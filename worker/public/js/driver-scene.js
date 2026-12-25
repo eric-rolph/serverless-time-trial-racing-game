@@ -1413,7 +1413,7 @@ class Actor {
     return b;
   }
 
-  onHips(d = 0.55) {
+  onHips(d = 0.95) {
     const m = this.m;
     for (let i = 0; i < 2; i++) {
       const s = i ? -1 : 1;
@@ -1421,7 +1421,7 @@ class Actor {
       m.hand(i, AT.PELVIS, [s * 0.182, 0.085, 0.040], [-s * 0.66, -0.42, 0.62], [-s * 0.76, 0.05, -0.65], d + i * 0.05, { grip: "soft", pole: [s, 0, -0.7], arc: [s * 0.05, 0, 0] });
     }
   }
-  folded(d = 0.7) {
+  folded(d = 1.0) {
     const m = this.m;
     if (!this.free(0) || !this.free(1)) {
       this.onHips(d);
@@ -1430,7 +1430,7 @@ class Actor {
     m.hand(1, AT.CHEST, [0.134, 0.023, 0.170], [0.89, 0.41, 0.19], [0.91, -0.07, -0.41], d, { grip: "soft", pole: [-0.58, 0.06, 0.81], arc: [0, 0, 0.08] });
     m.hand(0, AT.CHEST, [-0.136, -0.029, 0.273], [-0.98, 0.09, 0.16], [0.05, 0.09, -0.99], d + 0.18, { grip: "soft", pole: [0.45, -0.42, 0.79], arc: [0, 0, 0.12] });
   }
-  arms(d = 0.6) { for (let i = 0; i < 2; i++) if (this.free(i)) this.m.rest(i, d + i * 0.06); }
+  arms(d = 0.8) { for (let i = 0; i < 2; i++) if (this.free(i)) this.m.rest(i, d + i * 0.06); }
   /** Is this hand empty? */
   free(i) {
     const f = i ? AT.HAND_R : AT.HAND_L;

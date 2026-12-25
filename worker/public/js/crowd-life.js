@@ -47,6 +47,7 @@ const GLAD_R = 170; // so far away they still see that he waves [m]
 // and what is heavy and hangs goes a little too far before it settles. For each kind of joint: how fast it follows, and how much it is damped (1: no overshoot).
 const JOINTS = [2, 2, 2, 3, 3, 4, 4, 5, 4, 4, 5, 1, 1, 1, 1, 1, 1, 1, 5, 5]; // of the 20 channels: 1 legs and hips, 2 trunk, 3 head, 4 upper arms, 5 forearms
 const CHAIN = [null, null, [1.10, 0.82], [1.25, 0.76], [1.00, 0.62], [0.82, 0.56]], CHAIN_CREW = [null, null, [1.05, 0.90], [1.20, 0.82], [0.98, 0.76], [0.86, 0.72]]; // gloves full of tools swing less
+const EASY = 0.82; // how much more calmly than their own rate says
 const CHAIN_WORK = [null, null, [1.05, 0.97], [1.20, 0.85], [1.00, 0.99], [1.00, 0.99]]; // and at a wreck an arm goes where it has to and no farther, also when it lets go
 const QUICK = [7, 5, 7, 8, 8, 14, 14, 16, 14, 14, 16, 12, 15, 12, 15, 2.5, 6, 8, 12, 12]; // how fast people turn each joint at most [rad/s], in the order of the pose
 const MAX_PATH = 8;      // queued waypoints per walker
@@ -315,7 +316,7 @@ class Actor {
     this.seed = 0; this.time = 0;
     this.propR = -1; this.propL = -1; this.capProp = -1;
     this.fig = -1; this.look = -1; this.hands = null; this.simple = false; this.figT = 0; // the body from crew-figures.js
-    this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE); this.wasV = this.wasYaw = this.wasSpun = 0; this.wasDt = 0; this.worked = -9;
+    this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE); this.aim = new Float32Array(NPOSE); this.eased = false; this.wasV = this.wasYaw = this.wasSpun = 0; this.wasDt = 0; this.worked = -9;
     this.tgt = new Float32Array(NPOSE);
     this.fin = new Float32Array(NPOSE); this.was = new Float32Array(NPOSE);
     this.fr = new Float64Array(108);
@@ -6443,7 +6444,9 @@ export class CrowdLife {
     if (a.cast && !a.exact && !a.brace && !a.taken && isCrew(a.role) && G.walk < 0.99) {
       const low = Math.max(tg[KL], tg[KR]) > 1.35, plain = act === A_IDLE || act === A_POSE || act === A_KNEEL_WORK || act === A_RADIO;
       if (act === A_KNEEL_WORK) { osc[RE] *= 0.4; osc[LE] *= 0.4; osc[RR] *= 0.4; osc[SY] = 0; } else if (act === A_IDLE) osc[SR] = 0;
-      sway(osc, low ? "kneel" : tg[SB] > 0.55 ? "lift" : tg[SB] > 0.28 ? "lean" : "wait", t, s % 1, (low ? 0.8 : 0.9) * (1 - G.walk) * (1 - 0.9 * a.calm), plain ? a.propR >= 0 ? 0.25 : 0.8 : 0);
+      // Where there is little room the arms keep still, but nobody stops breathing, shifting his weight and holding his head up
+      const kind = low ? "kneel" : tg[SB] > 0.55 ? "lift" : tg[SB] > 0.28 ? "lean" : "wait", quiet = 1 - G.walk;
+      sway(osc, kind, t, s % 1, (low ? 0.8 : kind === "wait" ? 1.25 : 1) * quiet * (1 - 0.45 * a.calm), (plain ? a.propR >= 0 ? 0.25 : 0.7 : 0) * (1 - a.calm));
     }
 
     else if (!a.cast && !a.own && !a.taken && !a.set && !a.dodge && !a.panicStage && a.attachTo < 0 && G.walk < 0.99 && FEEL[act] === undefined && act !== A_LIE && act !== A_LEAP && act !== A_FALL && act !== A_GETUP && act !== A_NAP) {
@@ -6480,8 +6483,8 @@ export class CrowdLife {
       if (act !== A_POSE || !a.brace) {
         osc[SB] += w * (mix(0.028 * u, 0.13 + 0.012 * G.v, r) * away + mix(0.012, 0.03, r) * Math.cos(2 * TAU * (G.ph - 0.03)));
         const over = Math.sin(TAU * (G.ph - 0.06));
-        osc[SR] += w * mix(0.020, 0.014, r) * over * G.swing; // the shoulders stay nearly level over tilting hips
-        osc[SY] += w * mix(0.075 * u, 0.13, r) * cg * G.swing; osc[HY] -= w * mix(0.06 * u, 0.11, r) * cg * G.swing; osc[HP] -= w * mix(0.010, 0.09, r);
+        osc[SR] += w * mix(0.028, 0.018, r) * over * G.swing; // the shoulders stay nearly level over tilting hips
+        osc[SY] += w * mix(0.105 * u, 0.15, r) * cg * G.swing; osc[HY] -= w * mix(0.06 * u, 0.11, r) * cg * G.swing; osc[HP] -= w * mix(0.010, 0.09, r);
       }
     }
     G.close = a.exact && a.own && !(G.v > 0.4); // small steps only for whoever shifts about, not for whoever walks
@@ -6511,6 +6514,11 @@ export class CrowdLife {
       tg[HY] = clamp(rel - sy, -1.15, 1.15) + tg[HY] * 0.2;
       // the eyes do a part of it, and a back that is bent already another one
       tg[HP] = clamp(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz) + 0.3) * 0.85 - (tg[SB] - 0.05) * 0.8 * Math.cos(tg[HY]), -0.72, 0.72) + tg[HP] * 0.2;
+      // Whoever waits lets his eyes wander: to a sound, to a mate, along the road, and back to where they were
+      if (a.cast && !a.exact && !a.brace && !a.taken && !(a.own && a.ownRate > 1e3) && a.lookMode !== L_CAR && G.walk < 0.5 && !gaze) {
+        const span = 2.3 + 2.1 * (s * 3.7 % 1), q = Math.sin(Math.floor(t / span + s * 7) * 127.1 + s * 311.7) * 43758.5453, h = q - Math.floor(q);
+        if (h > 0.45) { tg[HY] = clamp(tg[HY] + (h - 0.725) * 2.2, -1.15, 1.15); tg[HP] += ((h * 57 % 1) - 0.6) * 0.22; if (!own) tg[SY] += (h - 0.725) * 0.35; }
+      }
     } else if (!own && act !== A_LIE) {
       osc[HY] += 0.18 * Math.sin(t * 0.23 + s * 11) + 0.08 * Math.sin(t * 0.61 + s * 3);
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
@@ -6533,34 +6541,41 @@ export class CrowdLife {
       }
     }
 
+    // Who turns begins with the eyes, then come the shoulders, and the hips and feet follow: never all in one piece like a door
+    if (!a.exact && !a.brace && !a.taken && !a.set && act !== A_LIE && !(a.own && a.ownRate > 1e3)) { const lead = clamp(G.w, -3, 3); tg[SY] += 0.11 * lead; tg[HY] += (hasLook ? 0.05 : 0.17) * lead; }
+
     // Ease base pose toward targets, then add oscillators
     // (springs without overshoot: a movement begins as softly as it ends)
     const k = 1 - Math.exp(-rate * dt), w = 2 * rate, e = Math.exp(-w * dt);
-    const ps = a.pose, fin = a.fin, sp = a.speeds;
+    const ps = a.pose, fin = a.fin, sp = a.speeds, aim = a.aim;
     a.feetLow += (a.feetWant - a.feetLow) * k;
     // Hands that rest on something, and limbs somebody else has laid out, come to it straight
     const loose = !a.exact && !a.brace && !a.taken && !a.set && rate < 100 && dt < 0.12, chain = !isCrew(a.role) ? CHAIN : a.own || a.time - a.worked < 1.5 ? CHAIN_WORK : CHAIN_CREW;
     if (a.own) a.worked = a.time; else if (a.worked > a.time) a.worked = -9;
     if (loose) {
-      for (let j = 2; j < 6; j++) { const W = w * chain[j][0], z = chain[j][1], D = W * Math.sqrt(1 - z * z); this._cw[j] = W; this._ce[j] = Math.exp(-z * W * dt); this._cc[j] = Math.cos(D * dt); this._cs[j] = Math.sin(D * dt) / D; }
+      for (let j = 2; j < 6; j++) { const W = w * (a.fast ? 1 : EASY) * chain[j][0], z = chain[j][1], D = W * Math.sqrt(1 - z * z); this._cw[j] = W; this._ce[j] = Math.exp(-z * W * dt); this._cc[j] = Math.cos(D * dt); this._cs[j] = Math.sin(D * dt) / D; }
       // What stops or turns under the shoulders does not stop them: arms and back swing on
       const v = G.v, y = a.yaw;
       if (a.posed && !a.zeroed && dt > 0.002) {
-        const swings = chain === CHAIN_WORK ? 0.25 : 1, push = swings * clamp(a.wasV - v, -0.35, 0.35), spun = clamp(wrapPi(y - a.wasYaw), -0.25, 0.25), more = spun - a.wasSpun * Math.min(2, dt / (a.wasDt || dt));
+        const crew = isCrew(a.role), swings = (chain === CHAIN_WORK ? 0.25 : crew ? 0.6 : 1) * (1 - a.calm), push = swings * clamp(a.wasV - v, -0.35, 0.35), spun = clamp(wrapPi(y - a.wasYaw), -0.25, 0.25), more = spun - a.wasSpun * Math.min(2, dt / (a.wasDt || dt));
         sp[LR] += 1.5 * push; sp[RR] += 1.5 * push; sp[LE] += 0.9 * push; sp[RE] += 0.9 * push; sp[SB] += 0.55 * push; sp[HP] += 0.5 * push;
-        if (Math.abs(more) < 0.2) { const m = swings * more; sp[SY] -= 3.2 * m; sp[LR] -= 4 * m; sp[RR] += 4 * m; sp[LA] += 2.5 * Math.abs(m); sp[RA] += 2.5 * Math.abs(m); }
+        if (Math.abs(more) < 0.2) { const m = swings * more; sp[LR] -= 4 * m; sp[RR] += 4 * m; if (!crew) { sp[LA] += 2.5 * Math.abs(m); sp[RA] += 2.5 * Math.abs(m); } } // among cars and doors no arm swings out to the side
         a.wasSpun = spun; a.wasDt = dt;
       }
       a.wasV = v; a.wasYaw = y;
     } else { a.wasV = G.v; a.wasYaw = a.yaw; a.wasSpun = 0; }
     for (let c = 0; c < NPOSE; c++) {
-      const j = loose ? JOINTS[c] : 1, d = ps[c] - tg[c];
+      const j = loose ? JOINTS[c] : 1;
+      // Muscles build up their force: the goal itself comes on softly, so that no movement begins with a kick
+      if (j > 1 && a.eased) aim[c] += (tg[c] - aim[c]) * (1 - Math.exp(-1.15 * this._cw[j] * dt)); else aim[c] = tg[c];
+      const d = ps[c] - aim[c];
       if (j > 1) {
         const W = this._cw[j], z = chain[j][1], E = this._ce[j], C = this._cc[j], S = this._cs[j], v = sp[c];
-        ps[c] = tg[c] + E * (d * C + (v + z * W * d) * S); sp[c] = E * (v * C - (z * W * v + W * W * d) * S);
+        ps[c] = aim[c] + E * (d * C + (v + z * W * d) * S); sp[c] = E * (v * C - (z * W * v + W * W * d) * S);
       } else { const q = (sp[c] + w * d) * dt; ps[c] = tg[c] + (d + q) * e; sp[c] = (sp[c] - w * q) * e; }
       fin[c] = ps[c] + osc[c];
     }
+    a.eased = loose && a.posed && !a.zeroed;
     if (loose) { if (fin[LE] < 0.04) fin[LE] = 0.04; if (fin[RE] < 0.04) fin[RE] = 0.04; } // an elbow stops when it is straight
     if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace && !a.exact);
     if (a.stand >= 0 && a.attachTo < 0) {

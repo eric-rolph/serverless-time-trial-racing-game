@@ -140,7 +140,7 @@ describe("CrashSynth", () => {
   });
 
   it("gets another character, not only more level, as crashes get worse", () => {
-    const [tap, mid, big] = [0.18, 0.6, 1.2].map((sev) => crash(6, [[0, (s) => s.hit(S.CONCRETE, sev, 40, 0, 0)]])[0]);
+    const [tap, mid, big] = [0.18, 0.6, 1.2].map((sev) => crash(6, [[0, (s) => s.hit(S.CONCRETE, sev, sev < 0.3 ? 8 : 40, 0, 0)]])[0]); // (a tap at speed also brushes along)
     expect(lasts(tap, 0, -40)).toBeLessThan(0.8); // a knock, its rattle and what the wall throws back
     expect(lasts(mid, 0, -40)).toBeGreaterThan(0.5);
     expect(lasts(big, 0, -40)).toBeGreaterThan(2);   // two to four seconds of things settling

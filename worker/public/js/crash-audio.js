@@ -620,8 +620,8 @@ export class CrashSynth extends GrainPool {
 
     // First contact: a click as hard as the surfaces
     this._burst(1, R.f(1300, 2600) * lerp(0.55, 1, absorb), 0.5, 1.1 * slam * absorb, 0.0002, 0.0006, lerp(0.0022, 0.005, heavy), bus, pan, w);
-    this._burst(2, lerp(170, 92, heavy) * R.r(0.9, 1.1), 0.7, 0.8 * slam * lerp(0.7, 1, absorb), 0.0006, 0.01, lerp(0.018, 0.05, heavy), bus, pan * 0.4, w);
-    this._crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh);
+    this._burst(2, lerp(170, 92, heavy) * R.r(0.9, 1.1), 0.7, 0.8 * slam * lerp(0.7, 1, absorb) * clamp(x / 0.35, 0.3, 1), 0.0006, 0.01, lerp(0.018, 0.05, heavy), bus, pan * 0.4, w);
+    this._crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh, spd);
     if (x > 0.14) {
       // Single cracks that stand out of the noise: laminate, suspension, windows
       const D = lerp(0.05, 0.34, heavy) * R.r(0.88, 1.15);
@@ -635,11 +635,12 @@ export class CrashSynth extends GrainPool {
   }
 
   /** The noise of the crash itself, after recordings of the same kind of thing. */
-  _crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh) {
+  _crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh, spd) {
     const R = this.rng, k = 0.5 * slam, light = 1 - heavy;
     if (bus === 0) this.roomAmount = inside ? 0.45 : 1;
     if (x < 0.3) { // a knock on the bodywork
-      this._body("hood", "hood", "hood", bus, pan, delay, k * 0.9, lerp(0.16, 0.8, (x / 0.3) ** 2), 1.5);
+      this._body("hood", "hood", "hood", bus, pan, delay, k * 0.75, lerp(0.16, 0.7, (x / 0.3) ** 2), 1);
+      if (spd > 10 && x > 0.1) this._body("hood", "swipe", "swipe", bus, pan, delay + 0.012, k * 0.45 * clamp(spd / 40, 0.3, 1), lerp(0.3, 0.6, x / 0.3), 0); // and at speed it brushes along
       if (x > 0.15) { // and something on it rattles
         this._body("hood", "fall2", "fall2", bus, -pan, delay + R.r(0.05, 0.09), k * 0.32, lerp(0.15, 0.4, x / 0.3), 1);
         this._grains(G.BOLT, bus, pan, delay + 0.03, 0.35, 16, 300, 1500, 0.22 * slam, 1.2, 1.2, 0);

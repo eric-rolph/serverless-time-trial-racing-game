@@ -812,6 +812,17 @@ describe("CrowdLife and how bad it looks", () => {
     expect(a.pose[LE]).toBeCloseTo(to[LE], 1); // and it settles
   });
 
+  it("begins no movement with a kick: muscles build up their force", () => {
+    const { cl, ctx, free } = audience(5), LR = 5;
+    run(cl, ctx, 4);
+    const a = free().find((p) => !p.moving && p.stand < 0 && !p.exact), from = Array.from(a.pose);
+    a.own = true; a.ownRate = 7; a.ownPose.set(from); a.lookMode = 0; a.gazeT = 0; run(cl, ctx, 1.5);
+    a.ownPose[LR] = from[LR] + 1; let was = a.speeds[LR], most = 0;
+    run(cl, ctx, 1.5, () => { most = Math.max(most, Math.abs(a.speeds[LR] - was) / DT); was = a.speeds[LR]; });
+    expect(most).toBeLessThan(75); // rad/s2 for one radian; it was close to 200, a filmed arm has 16 to 30
+    expect(a.pose[LR]).toBeCloseTo(from[LR] + 1, 1);
+  });
+
   it("holds the applause while something still burns", () => {
     const { cl, ctx, crash } = audience(5, { emitExtinguisherSpray: () => 0, suppressWorldFire: () => 1 });
     crash();
