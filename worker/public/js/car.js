@@ -13719,6 +13719,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     gear = 1,
     wetness = 0,
     wet = false,
+    darkness = 0,
     timeSec = 0,
     unit = "km/h",
     cameraMode = "chase",
@@ -14355,7 +14356,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
 
     // Rear brake arrays, night running lights, 4 Hz rain/pit/ERS-harvest strobe, diffuser bounce & asymmetric tarmac wash
-    const runningBase = headLevel > 0.3 ? 0.95 : 0.095;
+    const nightAmt = THREE.MathUtils.clamp(Math.max(headLevel, darkness), 0, 1);
+    const runningBase = nightAmt > 0.3 ? (headLevel > 0.3 ? 0.95 : 0.95 + 0.65 * nightAmt) : 0.095;
     const brakeGlow = runningBase + brake * 5.8;
     const strobePhase = Number.isFinite(rainLightPhase) ? rainLightPhase : defaultRainPhase;
     const ersHarvesting = typeof ersMode === "string" && ersMode.toUpperCase() === "HARV";
@@ -14367,7 +14369,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     brakeLightMat.emissiveIntensity = Math.max(brakeGlow, wetEndplatePulse);
     rainStrobeMat.emissiveIntensity = Math.max(brakeGlow, rainPulse);
     const wetAmt = THREE.MathUtils.clamp(wetness, 0, 1);
-    const nightAmt = THREE.MathUtils.clamp(headLevel, 0, 1);
     if (rearGlowWash) {
       const activeRear = wetAmt > 0.35 || brake > 0.15 || nightAmt > 0.3;
       if (activeRear) {

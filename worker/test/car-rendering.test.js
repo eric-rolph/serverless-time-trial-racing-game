@@ -437,6 +437,16 @@ describe("AR-01 rendering batches", () => {
     expect(uRearBounce.value).toBeGreaterThan(0.05);
     expect(uRearBounce.value).toBeLessThanOrEqual(0.11);
 
+    // Night darkness lights the rear running LED & subtle crimson tarmac wash even when head = 0
+    car.userData.setHeadlights(0);
+    const rearWash = named(car, "rear tarmac glow");
+    car.userData.updateTelemetry({ brake: 0, wetness: 0, darkness: 0, timeSec: 1.2 });
+    expect(rearWash.material.opacity).toBe(0);
+    expect(uRearBounce.value).toBe(0);
+    car.userData.updateTelemetry({ brake: 0, wetness: 0, darkness: 1.0, timeSec: 1.3 });
+    expect(rearWash.material.opacity).toBeGreaterThan(0.04);
+    expect(uRearBounce.value).toBeCloseTo(0.025, 4);
+
     // Conformal molded matte-carbon 3K dorsal glove guard pads mounted on steering rim (ZERO detached knuckle spheres!)
     const rim = named(car, "rim");
     const knuckleMeshes = [];

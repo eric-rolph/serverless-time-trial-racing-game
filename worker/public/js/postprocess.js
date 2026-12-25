@@ -358,6 +358,7 @@ uniform mat4 uCameraMatrixWorld;
 uniform int uSsrSteps;
 uniform float uWetness;
 uniform float uHeadlightInt;
+uniform float uNightLamp;
 uniform float uLowSun;
 uniform float uCockpit;
 uniform float uStillPhase;
@@ -420,12 +421,13 @@ void main() {
                  * smoothstep(0.06, 0.48, 0.04 + 0.96 * fresnel4)
                  * smoothstep(0.014, 0.09, srcLum);
 
-  // Gate 2: Road & wet/dusk tarmac (worldNormal.y > 0.78)
+  // Gate 2: Road & wet/dusk/night tarmac (worldNormal.y > 0.78)
   float isRoad = smoothstep(0.78, 0.92, worldN.y);
   float roadRange = (1.0 - smoothstep(26.0, 66.0, z)) * smoothstep(0.9, 2.2, z);
-  float duskDrive = clamp(uHeadlightInt * 0.95 + uLowSun * 0.52, 0.0, 1.0);
+  float nightDrive = clamp(uNightLamp, 0.0, 1.0);
+  float duskDrive = clamp(max(uHeadlightInt * 0.95, nightDrive * 0.92) + uLowSun * 0.52, 0.0, 1.0);
   float wetRoad = clamp(uWetness, 0.0, 1.0) * (0.24 + 0.76 * fresnel36);
-  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * 0.46;
+  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * mix(0.46, 0.78, nightDrive);
   float roadMask = isRoad * roadRange * max(wetRoad, dryDuskRoad);
 
   float elig = max(bodyMask, roadMask);
@@ -515,9 +517,9 @@ void main() {
     conf = isRoad * roadRange * wetRoad * 0.26;
   } else {
     // Dry dusk/night tarmac grazing specular sheen strictly driven by glowing taillights, rotors, sparks & floodlights
-    float emissiveGate = smoothstep(0.32, 1.75, hitLuma);
-    reflCol = roughGlow * 0.95 + crispCol * (0.28 * smoothstep(0.65, 2.2, hitLuma));
-    conf = isRoad * roadRange * dryDuskRoad * emissiveGate * 0.36;
+    float emissiveGate = smoothstep(mix(0.32, 0.20, nightDrive), mix(1.75, 1.15, nightDrive), hitLuma);
+    reflCol = roughGlow * mix(0.95, 1.20, nightDrive) + crispCol * (mix(0.28, 0.42, nightDrive) * smoothstep(0.55, 2.0, hitLuma));
+    conf = isRoad * roadRange * dryDuskRoad * emissiveGate * mix(0.36, 0.50, nightDrive);
   }
 
   conf = clamp(conf * edgeFade * travelFade, 0.0, 0.36);
@@ -2484,6 +2486,7 @@ export class PostProcessPipeline {
         uSsrSteps: { value: 12 },
         uWetness: { value: 0.0 },
         uHeadlightInt: { value: 0.0 },
+        uNightLamp: { value: 0.0 },
         uLowSun: { value: 0.0 },
         uCockpit: { value: 0.0 },
         uStillPhase: { value: 0.0 },
@@ -3434,6 +3437,7 @@ export class PostProcessPipeline {
         rU.uSsrSteps.value = activeSsrSteps;
         rU.uWetness.value = wetness;
         rU.uHeadlightInt.value = headInt;
+        rU.uNightLamp.value = WORLD_ATMO?.uNightLampStrength?.value ?? 0.0;
         rU.uLowSun.value = lowSunFactor;
         rU.uCockpit.value = effectiveCockpit;
         rU.uStillPhase.value = this._stillPhase;
