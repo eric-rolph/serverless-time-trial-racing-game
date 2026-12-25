@@ -7315,7 +7315,7 @@ const _effectsParams = {
 const _carTelParams = {
   renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
   steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rpm: 900,
-  brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, timeSec: 0,
+  brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, darkness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
   delta: null, lapTimeMs: 0, tireTemps: _carTireTemps, tireCoreC: _carTireCoreC, tireGrip: _carTireGrip,
   flatSpots: _flatSpotSev,
@@ -10637,6 +10637,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.gear = gearNow;
     _carTelParams.wet = !!(sim.wet ?? wet);
     _carTelParams.wetness = lighting.wetness;
+    _carTelParams.darkness = lighting.darkness;
     const carTelTimeSec = (_mfdPageDirty && _prevCarTelTimeSec > 0) ? _prevCarTelTimeSec : timeSec;
     _mfdPageDirty = false;
     _prevCarTelTimeSec = timeSec;
@@ -12112,6 +12113,7 @@ async function prewarmScene() {
       _carTelParams.gear = 4;
       _carTelParams.wet = !!(sim.wet ?? wet);
       _carTelParams.wetness = lighting.wetness;
+      _carTelParams.darkness = lighting.darkness;
       _carTelParams.timeSec = 0;
       _carTelParams.unit = speedUnit.textContent;
       _carTelParams.backfire = 0.5;

@@ -1016,4 +1016,47 @@ describe("circuit lighting", () => {
     lighting.update(10.065, camera, false, false);
     expect(renderSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("enables dry-night grazing Fresnel SSR via uNightLamp with zero new texture samplers and keeps night dry", () => {
+    const gl = {
+      RGBA16F: 0x881a, HALF_FLOAT: 0x140b, RGBA: 0x1908, TEXTURE_2D: 0x0de1,
+      LINEAR: 0x2601, TEXTURE_MIN_FILTER: 0x2801, TEXTURE_MAG_FILTER: 0x2800,
+      FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, FRAMEBUFFER_COMPLETE: 0x8cd5,
+      FRAMEBUFFER_BINDING: 0x8ca6, RENDERBUFFER_BINDING: 0x8ca7, TEXTURE_BINDING_2D: 0x8069,
+      MAX_SAMPLES: 0x8d57, NO_ERROR: 0,
+      getParameter: () => 0, createFramebuffer: () => ({}), createTexture: () => ({}),
+      bindTexture: () => {}, texParameteri: () => {}, texImage2D: () => {},
+      bindFramebuffer: () => {}, bindRenderbuffer: () => {}, framebufferTexture2D: () => {},
+      checkFramebufferStatus: () => 0x8cd5, deleteTexture: () => {}, deleteFramebuffer: () => {},
+      getError: () => 0,
+    };
+    const mockRenderer = {
+      capabilities: { isWebGL2: true },
+      extensions: { get: () => null },
+      getContext: () => gl,
+      getDrawingBufferSize: (v) => v.set(1280, 720),
+      getPixelRatio: () => 1,
+    };
+    const { scene, lighting } = rig();
+    const camera = new THREE.PerspectiveCamera();
+    const pipeline = new PostProcessPipeline(mockRenderer, scene, camera);
+
+    const ssrFrag = pipeline._ssrMat.fragmentShader;
+    expect(pipeline._ssrMat.uniforms.uNightLamp).toBeDefined();
+    expect(ssrFrag).toContain("uniform float uNightLamp;");
+    expect(ssrFrag).toContain("float nightDrive = clamp(uNightLamp, 0.0, 1.0);");
+    // Respect the Pixel 11 Pro / PowerVR 13-texture-unit fragment shader cap
+    const samplers = ssrFrag.match(/uniform\s+(?:highp\s+|mediump\s+|lowp\s+)?sampler(?:2D|3D|Cube)/g) || [];
+    expect(samplers.length).toBeLessThanOrEqual(5);
+
+    lighting.override = "night";
+    lighting.update(1, camera);
+    expect(lighting.wetness).toBe(0);
+    expect(WORLD_ATMO.uHeadlightInt.value).toBe(0);
+    expect(lighting.darkness).toBe(1);
+    expect(lighting.hemi.intensity).toBeLessThan(0.4);
+    expect(WORLD_ATMO.uHazeBoost.value).toBeGreaterThan(0.4);
+
+    pipeline.dispose();
+  });
 });

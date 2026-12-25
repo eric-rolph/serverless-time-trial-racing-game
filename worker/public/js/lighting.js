@@ -72,17 +72,18 @@ const COND = {
     gradeLift: [-0.009, -0.006, -0.002], gradeGain: [0.985, 1.0, 1.012], gradeSat: 0.93,
   },
   night: {
-    // A floodlit Grand Prix: the lamps light the road like a grey day, white and even, under a calm black sky
-    el: 47, az: 245, sunColor: 0xa9bcd8, sunInt: 0.42,
-    hemiSky: 0x2b323d, hemiGround: 0x17191d, hemiInt: 0.95,
-    skyTop: 0x040508, skyHorizon: 0x14171d, skyBottom: 0x0e1015,
-    glowC: 0x566074, haze: 0.14, disc: 0.0,
-    cloudCover: 0.10, cirrusCover: 0.10, cloudTint: 0x06070a, cloudShadow: 0x040507,
+    // A floodlit Grand Prix: deep black sky and crisp shadows carved by stadium floodlight pools,
+    // volumetric mist haze around the masts, and crisp dual-filter bloom on emissives.
+    el: 47, az: 245, sunColor: 0x9eb8df, sunInt: 0.16,
+    hemiSky: 0x1b2230, hemiGround: 0x07090d, hemiInt: 0.24,
+    skyTop: 0x040507, skyHorizon: 0x101319, skyBottom: 0x080a0e,
+    glowC: 0x4c6082, haze: 0.34, disc: 0.0,
+    cloudCover: 0.16, cirrusCover: 0.18, cloudTint: 0x0b0e14, cloudShadow: 0x04060a,
     stars: 1.0, wetness: 0.0, envInt: 0.44,
-    fog: 0x14171d, fogNear: 78, fogFar: 680,
-    exposure: 0.86, bloomStrength: 0.42, bloomThreshold: 1.25,
-    head: 0.0, dark: 1.0, glow: 2.15, pole: 1.0, atmoHaze: 0.05,
-    gradeLift: [-0.003, -0.003, -0.003], gradeGain: [1.015, 1.005, 1.0], gradeSat: 1.05,
+    fog: 0x0e1218, fogNear: 46, fogFar: 460,
+    exposure: 0.64, bloomStrength: 0.78, bloomThreshold: 0.86,
+    head: 0.0, dark: 1.0, glow: 3.25, pole: 1.0, atmoHaze: 0.56,
+    gradeLift: [-0.011, -0.007, -0.002], gradeGain: [1.045, 1.005, 0.965], gradeSat: 1.12,
   },
 };
 
@@ -110,9 +111,9 @@ const LABELS = {
 const MOOD = "today", MOOD_AT = ORDER.push(MOOD) - 1;
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
-const MAST_REACH = 47, MAST_POWER = 3.4, FENCE_REACH = 36, FENCE_POWER = 2.4, STRIP_REACH = 14, STRIP_POWER = 1.7, STAND_REACH = 17, STAND_POWER = 0.42;
-// The sum of all lamps is evened out: from LAMP_GAIN times the light in the gaps to no more than LAMP_FULL in the pools
-const LAMP_GAIN = 3.1, LAMP_FULL = 6.6;
+const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 0.48;
+// The sum of all lamps preserves floodlight pool contrast: from LAMP_GAIN in the gaps to LAMP_FULL in the pools
+const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
 // Metres beyond the edge of the road where the shades of the lamps begin to cut the light off, and where only LAMP_SPILL of it is left
 const SHADE_FROM = 11, SHADE_TO = 36, LAMP_SPILL = 0.2;
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
