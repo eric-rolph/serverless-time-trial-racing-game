@@ -64,7 +64,7 @@ import { LEVELS, nearestLevel } from "./rival-pace.js";
 import { moodFor } from "./track-moods.js";
 import { graphicsControls } from "./graphics.js";
 import { handheld } from "./graphics-levels.js";
-import { cardOf, keepWay, pictureArrives, plainer, refused, wayFor } from "./picture-check.js";
+import { cardOf, keepWay, pictureArrives, plainer, MOST_TEXTURES, refused, texturesOf, wayFor } from "./picture-check.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
@@ -211,6 +211,9 @@ renderer.domElement.addEventListener("webglcontextlost", () => { lostEarly = tru
 const packedPictures = packPictures(renderer.getContext(), LOW_PICTURES);
 slimShadows(renderer.getContext());
 answerAtOnce(renderer.getContext());
+/** three.js counts the pictures of both shader stages together, but warns at the limit of one: for every picture drawn. */
+function countBothStages() { renderer.capabilities.maxTextures = renderer.getContext().getParameter(renderer.getContext().MAX_COMBINED_TEXTURE_IMAGE_UNITS); }
+countBothStages();
 renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -11817,6 +11820,7 @@ const graphicsGone = (event) => {
   }, 12000);
 };
 const graphicsBack = () => {
+  countBothStages();
   if (goneWhileBuilding) { // the driver gave up over the shaders: ask it for less
     goneWhileBuilding = false;
     const next = plainer(postFx.way ?? "full");
@@ -11865,6 +11869,7 @@ function lookForMistakes(gl) {
     if (looked.has(p.program)) continue;
     looked.add(p.program);
     if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) console.error(`Shader of ${p.name || p.type}:`, gl.getProgramInfoLog(p.program), gl.getShaderInfoLog(p.vertexShader), gl.getShaderInfoLog(p.fragmentShader));
+    else { const n = texturesOf(gl, p.program, gl.getShaderSource(p.fragmentShader)); if (n > MOST_TEXTURES) console.error(`Shader of ${p.name || p.type} reads ${n} pictures, some telephones take ${MOST_TEXTURES}`); }
   }
 }
 /** Hands the shaders to the driver a few per frame, then waits until it has built them all. The page stays alive. */

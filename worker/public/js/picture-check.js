@@ -4,6 +4,8 @@
 
 /** From the richest way to the plainest: the whole last step, one without the visor and lens effects, no picture effects at all. */
 export const WAYS = ["full", "light", "plain"];
+// Count up when a shader has been made easier: every card then gets another chance at the whole picture.
+const SINCE = 2;
 const KEY = "sttr-picture-way", ROWS = [0.2, 0.45, 0.7];
 
 /** "ok", "empty" (nothing was drawn), "black", or "unknown" where nobody can tell. Ask right after drawing, in the same turn. */
@@ -34,12 +36,24 @@ export function pictureArrives(gl) {
 
 /** What to remember: the way that worked on this card. `store` has get and set. */
 export function wayFor(store, card) {
-  try { const kept = JSON.parse(store.get(KEY)); return kept?.card === card && WAYS.includes(kept.way) ? kept.way : WAYS[0]; } catch { return WAYS[0]; }
+  try { const kept = JSON.parse(store.get(KEY)); return kept?.card === card && kept.since === SINCE && WAYS.includes(kept.way) ? kept.way : WAYS[0]; } catch { return WAYS[0]; }
 }
-export function keepWay(store, card, way) { store.set(KEY, JSON.stringify({ card, way })); }
+export function keepWay(store, card, way) { store.set(KEY, JSON.stringify({ card, way, since: SINCE })); }
 
 /** The next plainer way, or null after the last one. */
 export const plainer = (way) => WAYS[WAYS.indexOf(way) + 1] ?? null;
+
+/** As many pictures as a fragment shader may read on every device seen so far: a Pixel 11 with its PowerVR chip takes 13, others 16. */
+export const MOST_TEXTURES = 13;
+/** How many pictures the fragment shader of a program reads. */
+export function texturesOf(gl, program, source) {
+  let n = 0;
+  for (let i = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) {
+    const { name, size } = gl.getActiveUniform(program, i);
+    if (new RegExp(`uniform[^;]*sampler[^;]*\\b${name.replace(/\[.*/, "")}\\b`).test(source)) n += size;
+  }
+  return n;
+}
 
 /** Every program the driver has refused, with its words. */
 export function refused(gl, programs) {

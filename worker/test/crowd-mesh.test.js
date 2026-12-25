@@ -20,10 +20,12 @@ function world() {
   const stand = crowd.seatStand(STAND, { seed: 5 }), wing = crowd.seatStand(WING, { seed: 6 });
   const bank = crowd.fillBank(BANK, { seed: 7, groundAt: ground }), rail = crowd.fillRail(RAIL, { seed: 8, groundAt: () => 1.5 });
   const step = (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) { wind.value += dt; crowd.update(); } };
+  let seen = 1e6; // every look comes a second after the last, however slow the computer is: a cut, not a camera that rushes past
   const see = (pos, look, fov = 50) => {
     const cam = new THREE.PerspectiveCamera(fov, 16 / 9, 0.1, 3000);
     cam.position.set(...pos); cam.lookAt(...look); cam.updateMatrixWorld();
-    crowd.group.update(cam);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(seen += 1000);
+    try { crowd.group.update(cam); } finally { clock.mockRestore(); }
     return { ...crowd.stats };
   };
   return { wind, cheer, wet, car, crowd, stand, wing, bank, rail, step, see };

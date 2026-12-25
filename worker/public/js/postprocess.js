@@ -13,6 +13,17 @@ void main() {
   vUv = uv;
   gl_Position = vec4(position.xy, 0.0, 1.0);
 }`;
+// The exposure is one value for the whole picture: read here, it leaves a texture free in the last step. Some telephones
+// (PowerVR) take only 13 of them in a fragment shader, and the last step needs every one.
+const LAST_VERT = /* glsl */ `
+uniform sampler2D uAutoExposure;
+varying vec2 vUv;
+flat varying float vAutoExposure;
+void main() {
+  vUv = uv;
+  vAutoExposure = clamp(textureLod(uAutoExposure, vec2(0.5), 0.0).r, 0.68, 1.46);
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}`;
 
 // Pass 1: Karis-weighted 5-tap Dual Kawase downsample + quadratic soft-knee
 // bright-pass extraction into half-res mip1. Kills single-pixel specular
@@ -1162,7 +1173,7 @@ uniform sampler2D uBloom;
 uniform sampler2D uBloomWide;
 uniform sampler2D uBloomGhost;
 uniform sampler2D uLensDirt;
-uniform sampler2D uAutoExposure;
+flat varying float vAutoExposure;
 uniform sampler2D uSSR;
 uniform float uSsrStrength;
 uniform vec2 uSunUv;
@@ -1906,8 +1917,7 @@ void main() {
   vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol, vec3(0.0));
 
   // Exposure (artist target × zero-stall 1×1 GPU auto-exposure) and AgX tone mapping
-  float autoExp = clamp(textureLod(uAutoExposure, vec2(0.5), 0.0).r, 0.68, 1.46);
-  float totalExp = uExposure * autoExp;
+  float totalExp = uExposure * vAutoExposure;
   hdr *= totalExp;
   vec3 col = agxFilmicPunchy(hdr);
 
@@ -2597,7 +2607,7 @@ export class PostProcessPipeline {
         uRenderScale: { value: 1 },
         uResolution: { value: new THREE.Vector2(1280, 720) },
       },
-      vertexShader: FULLSCREEN_VERT,
+      vertexShader: LAST_VERT,
       fragmentShader: COMPOSITE_FRAG,
       depthTest: false,
       depthWrite: false,
@@ -3102,7 +3112,7 @@ export class PostProcessPipeline {
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) return false;
       this._stillMat ??= new THREE.ShaderMaterial({
         uniforms:{...this._compMat.uniforms,uWeight:{value:1}},
-        defines:{...this._compMat.defines,STILL:1},vertexShader:FULLSCREEN_VERT,fragmentShader:COMPOSITE_FRAG,
+        defines:{...this._compMat.defines,STILL:1},vertexShader:LAST_VERT,fragmentShader:COMPOSITE_FRAG,
         transparent:true,depthTest:false,depthWrite:false,toneMapped:false,
       });
       this._resolveMat ??= new THREE.ShaderMaterial({
