@@ -66,6 +66,16 @@ describe("the engine as it is heard", () => {
     expect(Math.max(mean[0], mean[1]) - mean[3]).toBeLessThan(20); // 26 before
   });
 
+  it("does not hiss like a radio while it idles or rolls", () => {
+    // The valves once were bursts of plain noise: at idle the small parts were only 6 dB below the tailpipe, all of it hiss.
+    for (const at of [{ rpm: 900, load: 0, gear: 0, speed: 0 }, { rpm: 5000, load: 0, gear: 5, speed: 50 }]) {
+      const [pipe, inlet, small] = run(1.5, () => at), high = (x) => { let s = 0; for (let i = SR / 2; i < x.length; i++) s += (x[i] - 2 * x[i - 1] + x[i - 2]) ** 2; return s / x.length; };
+      expect(db(power(small, SR / 2) / power(pipe, SR / 2))).toBeLessThan(-25);
+      expect(db(high(small) / high(pipe))).toBeLessThan(6); // the same for the highest notes alone, 25 and more before
+      expect(db(power(inlet, SR / 2) / power(pipe, SR / 2))).toBeLessThan(-10);
+    }
+  });
+
   it("roars under load and burbles without", () => {
     for (const rpm of [3500, 5500, 7200]) {
       const on = power(run(1.5, () => ({ rpm, load: 1, ...driving }))[0], SR / 2), off = power(run(1.5, () => ({ rpm, load: 0, ...driving }))[0], SR / 2);
