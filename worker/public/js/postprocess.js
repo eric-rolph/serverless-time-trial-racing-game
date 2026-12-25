@@ -1344,6 +1344,7 @@ void main() {
   float visorSprayMist = 0.0;
   float visorGrimeDark = 0.0;
   float visorGrimeHaze = 0.0;
+  #ifndef LIGHT
   if (visorActive > 0.5 && uTearOffProgress > 0.001 && uTearOffProgress < 0.999) {
     float tearX = mix(-0.12, 1.12, clamp(uTearOffProgress, 0.0, 1.0));
     float tearBow = -0.065 * centered.y * centered.y + 0.024 * centered.y;
@@ -1654,6 +1655,7 @@ void main() {
     sampleUv += applyHeatPlume(uHeatPlume0, vUv, plumeLinDepth, invSceneRes, uTime, playerShear);
     sampleUv += applyHeatPlume(uHeatPlume1, vUv, plumeLinDepth, invSceneRes, uTime, rivalShear);
   }
+  #endif
   vec2 baseUv = clamp(sampleUv, vec2(0.001), vec2(0.999));
   vec4 sceneTap = texture2D(uScene, baseUv);
   vec3 sceneCol = sceneTap.rgb;
@@ -1732,6 +1734,7 @@ void main() {
       sceneCol.b = textureLod(uScene, clamp(baseUv - chOff, vec2(0.001), vec2(0.999)), 0.0).b;
     }
   }
+  #ifndef LIGHT
   if (dropInside > 0.001 || dropEdge > 0.001 || dropCaustic > 0.001 || dropSpec > 0.001) {
     // Refractive blurred lens interior sampled from HDR bloom mip + soft 4-tap scene blur
     // eliminates flat gray circles and gives beads realistic glossy sky/headlight bokeh
@@ -1763,6 +1766,7 @@ void main() {
   if (visorSprayMist > 0.002) {
     sceneCol = mix(sceneCol, sceneCol * 0.92 + vec3(0.11, 0.13, 0.16), min(visorSprayMist * 0.26, 0.26));
   }
+  #endif
   // Half-res bilateral contact AO + screen-space sun micro-contact shadow with
   // physical luminance protection: shaded crevices & tire patches stay grounded
   // while bright direct-sunlit scarlet paint, white kerbs, OLED digits & glowing rotors stay luminous.
@@ -1841,6 +1845,9 @@ void main() {
   float bloomAmt = uBloomStrength * 0.34 * (1.0 + 0.16 * clamp(uWetness, 0.0, 1.0));
   vec3 bloomMerged = bloom + bloomWide * 0.26;
 
+  #ifdef LIGHT
+  vec3 anamorphic = vec3(0.0), lensGhost = vec3(0.0);
+  #else
   // Wide horizontal anamorphic streaks derived from mip3/mip4/mip5 (uBloomWide)
   vec2 wideTexel = 1.0 / vec2(textureSize(uBloomWide, 0));
   vec3 ana1 = textureLod(uBloomWide, clamp(vUv + vec2( 1.5 * wideTexel.x, 0.0), vec2(0.001), vec2(0.999)), 0.0).rgb
@@ -1869,6 +1876,7 @@ void main() {
   vec3 lensGhost = min((gTap1 * vec3(0.72, 0.90, 1.24) * (smoothstep(0.20, 0.96, gLum1) * gMask1 * 0.075)
                       + gTap2 * vec3(1.18, 0.88, 0.68) * (smoothstep(0.20, 0.96, gLum2) * gMask2 * 0.055))
                       * clamp(uBloomStrength * 0.72, 0.0, 0.58), vec3(0.32));
+  #endif
 
   // Pre-baked procedural 256² optical lens-dirt / bokeh flare modulated by bloomWide + shafts
   vec3 lensDirtTex = texture2D(uLensDirt, vUv).rgb;
@@ -1877,6 +1885,7 @@ void main() {
 
   // Subtle sun-facing peripheral polycarbonate helmet visor micro-glint + grime smudge + tear-off film crease
   vec3 visorGlintCol = vec3(0.0);
+  #ifndef LIGHT
   if (visorActive > 0.5 && uVisorSun > 0.001 && uLens.y <= 0.01) {
     float visorRim = smoothstep(0.14, 0.72, r2);
     vec2 toSunV = uSunUv - vUv;
@@ -1892,6 +1901,7 @@ void main() {
   if (tearEdgeSpec > 0.002) {
     visorGlintCol += mix(vec3(0.86, 0.92, 1.0), max(uSunColor, vec3(0.7)), 0.25) * (tearEdgeSpec * 0.36);
   }
+  #endif
 
   vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol, vec3(0.0));
 
@@ -1948,6 +1958,7 @@ void main() {
   col *= vig;
 
   // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
+  #ifndef LIGHT
   if (uHelmetCam > 0.01) {
     float hBlend = clamp(uHelmetCam, 0.0, 1.0);
     float hRoll = clamp(uHelmetLag.z, -0.14, 0.14);
@@ -2089,6 +2100,7 @@ void main() {
       }
     }
   }
+  #endif
 
   #ifdef STILL
   // Normal alpha blending with weight 1/N updates a running linear mean.
@@ -2900,6 +2912,24 @@ export class PostProcessPipeline {
     this.setQualityTier(this._askedTier === undefined ? null : this._askedTier);
   }
 
+  /** Never more samples for the edges than this, whatever the card can do. */
+  limitSamples(most) {
+    this._mostSamples = most;
+    this._maxSamples = Math.min(this._maxSamples, most);
+    this._desiredSamples = Math.min(this._desiredSamples, most);
+  }
+
+  /** How the picture is put together at the end (picture-check.js): "full", "light" without visor and lens effects, or "plain" without effects. Needs its shaders built again. */
+  setWay(way) {
+    this.way = way;
+    if (way === "plain") { this._enabled = false; this.dispose(); return; }
+    if (!this._compMat || ("LIGHT" in this._compMat.defines) === (way === "light")) return;
+    if (way === "light") this._compMat.defines.LIGHT = 1; else delete this._compMat.defines.LIGHT;
+    this._compMat.needsUpdate = true;
+    this._stillMat?.dispose();
+    this._stillMat = null;
+  }
+
   /** Enable/disable half-res hybrid SSR cleanly (zero shader recompiles). */
   setSsrEnabled(enabled = true) {
     this._ssrEnabled = Boolean(enabled);
@@ -2967,9 +2997,7 @@ export class PostProcessPipeline {
     }
     const caps = probeHalfFloatSupport(this.renderer);
     this._enabled = caps.hdr;
-    this._maxSamples = caps.samples;
-    this._samples = caps.samples;
-    this._desiredSamples = caps.samples;
+    this._maxSamples = this._samples = this._desiredSamples = Math.min(caps.samples, this._mostSamples ?? 8);
     if (!this._enabled) {
       this.dispose();
     }
@@ -3074,7 +3102,7 @@ export class PostProcessPipeline {
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) return false;
       this._stillMat ??= new THREE.ShaderMaterial({
         uniforms:{...this._compMat.uniforms,uWeight:{value:1}},
-        defines:{STILL:1},vertexShader:FULLSCREEN_VERT,fragmentShader:COMPOSITE_FRAG,
+        defines:{...this._compMat.defines,STILL:1},vertexShader:FULLSCREEN_VERT,fragmentShader:COMPOSITE_FRAG,
         transparent:true,depthTest:false,depthWrite:false,toneMapped:false,
       });
       this._resolveMat ??= new THREE.ShaderMaterial({

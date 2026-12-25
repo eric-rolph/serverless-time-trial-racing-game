@@ -1,7 +1,7 @@
 // Downloads for a bad connection: a request that has gone quiet is given up and made again, a busy server gets time.
 // Whatever then still fails is the caller's to deal with: a missing picture never stops the game, a missing circuit asks.
 
-import { firstLevel } from "./graphics-levels.js";
+import { firstLevel, handheld } from "./graphics-levels.js";
 
 export const PATIENCE = { quiet: 15_000, pauses: [1000, 3000, 8000] };
 export const FOR_EXTRAS = { pauses: [1000] }; // pictures the game can do without
@@ -50,9 +50,11 @@ async function whole(url, quiet, options) {
 
 // The low step of the picture takes every large picture at half its size: a quarter of the memory on the graphics card.
 // Settled before the first one is asked for, which is while the modules load; a change of the step counts from the next visit on.
+// A telephone cannot pack its pictures (texture-pack.js) and shows them small: it takes the halves unless its owner asks for "high".
 export const LOW_PICTURES = (() => {
   try {
     const own = localStorage.getItem("sttr-picture");
+    if (handheld()) return own !== "high";
     return (own || JSON.parse(localStorage.getItem("sttr-picture-learned"))?.[0]?.level || firstLevel()) === "low";
   } catch { return false; }
 })();

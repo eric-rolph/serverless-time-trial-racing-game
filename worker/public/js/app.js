@@ -63,6 +63,8 @@ import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
 import { moodFor } from "./track-moods.js";
 import { graphicsControls } from "./graphics.js";
+import { handheld } from "./graphics-levels.js";
+import { cardOf, keepWay, pictureArrives, plainer, refused, wayFor } from "./picture-check.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
@@ -185,7 +187,10 @@ $("name").addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.b
 const resolution = $("resolution");
 const storedScale = Number(storageGet("sttr-resolution"));
 if (storedScale >= 50 && storedScale <= 150) resolution.value = storedScale;
-const pixelRatio = () => Math.min(devicePixelRatio, 2) * Number(resolution.value) / 100;
+const dotsPerPixel = () => Math.min(devicePixelRatio, 2) * Number(resolution.value) / 100;
+// A card with nothing to do draws finer than the screen shows (graphics-levels.js), unless the player has chosen a resolution
+let fineness = 1;
+const pixelRatio = () => dotsPerPixel() * (storageGet("sttr-resolution") ? 1 : Math.max(1, Math.min(fineness, Math.sqrt(19e6 / Math.max(1, innerWidth * innerHeight)) / dotsPerPixel())));
 $("scaleText").textContent = resolution.value + "%";
 resolution.oninput = () => { $("scaleText").textContent = resolution.value + "%"; };
 resolution.onchange = () => {
@@ -194,11 +199,15 @@ resolution.onchange = () => {
 };
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: true, powerPreference: "high-performance" });
+  // On a telephone the picture effects smooth the edges; a canvas that does it too would only cost memory and power
+  renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: !handheld(), powerPreference: "high-performance" });
 } catch (err) {
   setStatus("Your browser cannot show 3D graphics. Turn on hardware acceleration in its settings, or update the graphics driver.", "bad");
   throw err;
 }
+const asked = new URLSearchParams(location.search); // ?way=light or plain, ?report
+let lostEarly = false; // the graphics can go while the circuit is still being built, before anybody below listens
+renderer.domElement.addEventListener("webglcontextlost", () => { lostEarly = true; }, { once: true });
 const packedPictures = packPictures(renderer.getContext(), LOW_PICTURES);
 slimShadows(renderer.getContext());
 answerAtOnce(renderer.getContext());
@@ -535,6 +544,9 @@ orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.setMood(moodFor(trackHash, track)); // every circuit has its own light, until the player chooses another
 lighting.override = "today";
 const postFx = new PostProcessPipeline(renderer, scene, camera);
+const pictureStore = { get: storageGet, set: storageSet }, graphicsCard = cardOf(renderer.getContext());
+if (handheld()) postFx.limitSamples(0); // its dots are too small to need it, and its memory too slow
+postFx.setWay(asked.get("way") ?? wayFor(pictureStore, graphicsCard));
 /** How much the picture shows: "low", "medium" or "high". Builds no shaders; low halves pictures, so it is a matter for the menu. */
 function setPictureQuality(level) {
   lighting.setQuality(level);
@@ -6202,7 +6214,12 @@ if ($("postFx")) {
   });
 }
 
-graphics = graphicsControls(renderer, postFx, { automatic: () => !ownPicture(), apply: setPictureQuality });
+graphics = graphicsControls(renderer, postFx, {
+  automatic: () => !ownPicture(), apply: setPictureQuality,
+  size: () => `${Math.floor(innerWidth * dotsPerPixel())}x${Math.floor(innerHeight * dotsPerPixel())}`,
+  finer(times) { if (times !== fineness) { fineness = times; resize(); } },
+});
+if (!ownPicture() && graphics.fine > 1) { fineness = graphics.fine; resize(); }
 if (!ownPicture()) setPictureQuality(graphics.level);
 $("steerInvert").checked = input.steerSettings.invert;
 $("steerSens").value = input.steerSettings.sensitivity;
@@ -11725,8 +11742,63 @@ function forgetUploads() {
     }
   });
 }
-renderer.domElement.addEventListener("webglcontextlost", event => {
-  event.preventDefault();
+let warmed = false, goneWhileBuilding = false; // warmed: all shaders are there and everything has been drawn once
+/** For ?report, and for whoever sees no picture at all: what the graphics card is and what it would not do. */
+function graphicsReport(seen) {
+  const gl = renderer.getContext(), ask = (k) => gl.getParameter(gl[k]), no = refused(gl, renderer.info.programs), text = [
+    `Picture: ${seen} (${postFx.way ?? "full"}, ${pictureQuality()}, effects ${postFx.enabled ? "on" : "off"})`, graphicsCard,
+    `Canvas ${gl.drawingBufferWidth} x ${gl.drawingBufferHeight}, error ${gl.getError()}, lost ${gl.isContextLost()}`,
+    `Units ${ask("MAX_TEXTURE_IMAGE_UNITS")}/${ask("MAX_COMBINED_TEXTURE_IMAGE_UNITS")}, varyings ${ask("MAX_VARYING_VECTORS")}, uniforms ${ask("MAX_VERTEX_UNIFORM_VECTORS")}/${ask("MAX_FRAGMENT_UNIFORM_VECTORS")}, samples ${ask("MAX_SAMPLES")}`,
+    `Shaders ${renderer.info.programs?.length ?? 0}, refused ${no.length}`, ...no, String(sttrFault ?? "")].join("\n");
+  const box = $("graphicsReport") ?? document.body.appendChild(Object.assign(document.createElement("pre"), { id: "graphicsReport", title: "Tap to close" }));
+  box.textContent = text;
+  box.onclick = () => box.remove();
+  return text;
+}
+/** A material whose shader the driver refuses leaves a hole in the world. A simple one takes its place. Gives back how many. */
+function fillHoles() {
+  const gl = renderer.getContext(), known = new Map();
+  let holes = 0;
+  const own = (m) => {
+    if (known.has(m)) return known.get(m);
+    const program = m.isMeshStandardMaterial && renderer.properties.get(m).currentProgram?.program;
+    let use = m;
+    if (program && !gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const { color, map, alphaMap, alphaTest, transparent, opacity, side, depthWrite, vertexColors, emissive, emissiveMap, emissiveIntensity } = m;
+      use = new THREE.MeshLambertMaterial({ name: `${m.name || m.type}, simple`, color, map, alphaMap, alphaTest, transparent, opacity, side, depthWrite, vertexColors, emissive, emissiveMap, emissiveIntensity });
+      holes++;
+    }
+    known.set(m, use);
+    return use;
+  };
+  scene.traverse((o) => { if (o.material) o.material = Array.isArray(o.material) ? o.material.map(own) : own(o.material); });
+  return holes;
+}
+/** Draws, and looks whether anything has reached the screen. If not, the next plainer way of drawing is built and tried. */
+async function seePicture(part) {
+  const began = postFx.way;
+  let seen = "unknown";
+  for (;;) {
+    renderFrame(performance.now());
+    renderFrame(performance.now());
+    seen = pictureArrives(renderer.getContext());
+    if (seen !== "empty" && seen !== "black") break;
+    const next = plainer(postFx.way ?? "full");
+    console.warn(`[picture] ${seen} with "${postFx.way}" on ${graphicsCard}`, refused(renderer.getContext(), renderer.info.programs).slice(0, 4));
+    if (!next) break;
+    setStatus("Trying a simpler picture…");
+    postFx.setWay(next);
+    await buildShaders(undefined, undefined, part).catch(() => {});
+  }
+  if ((handheld() || postFx.way !== "full") && !renderer.getContext().isContextLost() && fillHoles()) {
+    await buildShaders(undefined, undefined, part).catch(() => {});
+    renderFrame(performance.now());
+  }
+  if (seen === "ok" && postFx.way !== began) { keepWay(pictureStore, graphicsCard, postFx.way); graphics.reset(); }
+  if (asked.has("report") || seen === "empty") graphicsReport(seen);
+}
+const graphicsGone = (event) => {
+  event?.preventDefault();
   graphicsLost = true;
   letLostObjectsGo(renderer.getContext());
   forgetUploads();
@@ -11737,8 +11809,19 @@ renderer.domElement.addEventListener("webglcontextlost", event => {
   else if (started && !frozen && !preparing) showMenu("Paused", "Waiting for graphics to recover.");
   $("graphicsLost").hidden = false;
   audio.sleep(); // nothing steers the sounds while no frame is drawn
-});
-renderer.domElement.addEventListener("webglcontextrestored", () => {
+  if (!warmed && !document.hidden) goneWhileBuilding = true;
+  setTimeout(() => {
+    if (!graphicsLost) return;
+    $("graphicsLost").textContent = "The graphics did not come back. Tap to load the game again.";
+    $("graphicsLost").onclick = () => location.reload();
+  }, 12000);
+};
+const graphicsBack = () => {
+  if (goneWhileBuilding) { // the driver gave up over the shaders: ask it for less
+    goneWhileBuilding = false;
+    const next = plainer(postFx.way ?? "full");
+    if (next) postFx.setWay(next);
+  }
   lighting.restoreContext();
   postFx.restoreContext();
   trackGroup.userData.restoreContext?.();
@@ -11762,7 +11845,10 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
   if (!document.hidden) audio.resume();
   if (menu.open && !frozen) $("response").textContent = "Graphics restored. Resume when ready.";
   else setStatus("Graphics restored");
-});
+};
+renderer.domElement.addEventListener("webglcontextlost", graphicsGone);
+renderer.domElement.addEventListener("webglcontextrestored", graphicsBack);
+if (lostEarly) { graphicsGone(); if (!renderer.getContext().isContextLost()) graphicsBack(); }
 
 await loading("shaders", "Preparing the picture…");
 // BEFORE the shaders are built: what this camera sees is built first.
@@ -11874,7 +11960,7 @@ lineSpeck.visible = lineSpeck.frustumCulled = false;
 let sttrFault = null;
 // The start screen comes as soon as its own shaders are there. The others are built behind it, and before the first drive everything
 // is drawn once behind the loading picture, so that nothing stutters later. Whoever is quicker than that sees the bar once more.
-let warmed = false, warming = false, warmth = null, restBuilt = null, restShare = 0;
+let warming = false, warmth = null, restBuilt = null, restShare = 0;
 function buildRest() {
   return restBuilt ??= (async () => {
     // One rival car, so that the first race need not stop for its shaders
@@ -11916,7 +12002,7 @@ function warmUp() {
     warmed = true;
     warming = false;
     loadMeter.cover(1, 80);
-    renderFrame(performance.now());
+    await seePicture("rest");
     document.body.classList.remove("loading");
     setStatus("");
   })();
@@ -12554,7 +12640,8 @@ if (shadersMissing) {
   await buildShaders(undefined, undefined, "first").catch(() => {});
 }
 car.userData.setHaloCockpitMode?.(haloMode);
-renderFrame(performance.now());
+while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
+await seePicture("first");
 onRetry(null);
 await loadMeter.done();
 $("drive").disabled = graphicsLost;
