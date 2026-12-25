@@ -11,7 +11,8 @@
 
 export const JOB = Object.freeze({ NONE: 0, PICK: 1, GROUND: 2, CROWD: 3, WARN: 4, CAR: 5, NOTES: 6, LINE: 7, TRIAGE: 8 });
 export const GESTURES = 5;
-const M1 = 0, M2 = 1, F1 = 2, F2 = 3, D1 = 4, D2 = 5, R1 = 11; // jobs of rescue.js
+const M1 = 0, M2 = 1, F1 = 2, F2 = 3, D1 = 4, D2 = 5, A1 = 9, A2 = 10, R1 = 11, M3 = 13, T4 = 15, RC = 18; // jobs of rescue.js
+const isMedic = (j) => j === D1 || j === D2 || j === A1 || j === A2 || j === T4;
 const T_NONE = -1, T_WAIT = 0, T_HOME = 1, T_LOOK = 3, T_FLAG = 10;
 const AT_ONCE = [0, 3, 1, 2, 1, 1, 1, 2, 1];             // how many do the same at a time
 const SPARE = 30;                                       // seconds without anything to do before somebody goes home
@@ -35,7 +36,7 @@ class Errand {
   start(h) {
     this.h = h; this.kind = 0; this.last = 0; this.n = 0; this.arg = 0; this.over = false; this.rest = 1; this.spare = 0; this.fails = 0;
     this.got = 0; this.want = 1; this.s = 0; this.dir = 1; this.time = 8; this.item = -1; this.free = 0;
-    this.gest = -1; this.gestT = 0; this.was = -1; this.rests = -1; this.q = null; this.key = 0;
+    this.gest = -1; this.gestT = 0; this.held = 0; this.was = -1; this.rests = -1; this.q = null; this.key = 0;
   }
 }
 
@@ -68,28 +69,30 @@ export class CrewIdle {
   /** Is he not needed again? */
   _spared(c, sc) {
     const D = sc.drv;
-    if (c.job === M1 || c.job === M2 || c.job === F1 || c.job === D1 || c.job >= R1) return false;
+    if (c.job === M1 || c.job === M2 || c.job === F1 || c.job === D1 || c.job >= R1 && c.job <= M3 || c.job === RC) return false;
     return !sc.burning && sc.driver >= 3 && (c.job === F2 ? sc.lift > 0 || !sc.canLift : sc.driverDone && !(D && D.wants === "medic" && !D.done));
   }
 
   _pick(c, sc, b) {
-    const R = this.R, n = this.count, full = c.prop === "BAG" || c.prop === "EXTINGUISHER", medic = c.job === D1 || c.job === D2 || c.job === 9 || c.job === 10;
-    n.fill(0); let flag = false;
-    for (const o of R.crew) if (o !== c && o.scene === sc) { const e = this.book[o.id]; if (e.h === o.h && o.phase === 3) n[e.kind]++; if (o.task === T_FLAG) flag = true; }
-    if (!sc.burning && c.prop !== "EXTINGUISHER" && !n[JOB.TRIAGE] && b.fails < 3) { // another car has crashed close by: how is the driver?
+    const R = this.R, n = this.count, full = c.prop === "BAG" || c.prop === "EXTINGUISHER", medic = isMedic(c.job);
+    n.fill(0); let flag = false, doctor = medic;
+    for (const o of R.crew) if (o !== c && o.scene === sc) { const e = this.book[o.id]; if (e.h === o.h && o.phase === 3) n[e.kind]++; if (o.task === T_FLAG) flag = true; if (isMedic(o.job) && o.phase === 3 && o.task === T_WAIT && e.fails < 3) doctor = true; }
+    if (!sc.burning && c.prop !== "EXTINGUISHER" && !n[JOB.TRIAGE] && b.fails < 3) { // another car has crashed close by: how is the driver? A doctor goes if one has nothing to do
       const q = R.unseenWreck(sc);
-      if (q) { b.q = q; b.key = q.carIndex * 2 + (q.byPlayer ? 1 : 0) + 3; return JOB.TRIAGE; }
+      if (q && (medic || !doctor)) { b.q = q; b.key = q.carIndex * 2 + (q.byPlayer ? 1 : 0) + 3; return JOB.TRIAGE; }
     }
+    if (medic && sc.hasCar && sc.level > 1 && sc.driver < 2 && !sc.driverDone) return 0; // a doctor has eyes for the driver only, as long as he sits in there
+    const D = sc.drv, beside = !!D && D.out && !D.done && (D.x - sc.pos.x) ** 2 + (D.z - sc.pos.z) ** 2 < 16;
     let sum = 0, best = 0;
     for (let k = 1; k < JOB.TRIAGE; k++) {
-      if (k === b.last || n[k] >= AT_ONCE[k]) continue;
+      if (k === b.last || n[k] >= AT_ONCE[k] || c.job === RC && (k === JOB.PICK || k === JOB.CAR || k === JOB.CROWD)) continue; // the chief sees to the road and the notes, not to the litter
       let w = 0;
       switch (k) {
         case JOB.PICK: w = full || sc.burning ? 0 : medic ? 1 : 3; break;
         case JOB.GROUND: w = full || sc.burning ? 0 : 1.2; break;
         case JOB.CROWD: w = full ? 0 : R.cast.castFolk?.(c.px, c.pz, 22) ? sc.burning ? 6 : 2 : 0; break;
         case JOB.WARN: w = sc.burning || medic ? 0 : flag ? 0.8 : 2; break;
-        case JOB.CAR: w = sc.burning || !sc.hasCar || sc.lift > 0 || sc.loaded || medic ? 0 : 2; break;
+        case JOB.CAR: w = beside || sc.burning || !sc.hasCar || sc.lift > 0 || sc.loaded || medic ? 0 : 2; break;
         case JOB.NOTES: w = full || sc.burning ? 0 : medic ? 2.5 : 1.2; break;
         case JOB.LINE: w = sc.burning ? 0 : 1.2; break;
       }
@@ -170,6 +173,7 @@ export class CrewIdle {
       case JOB.PICK: { // down on the haunches, a hand to the ground, up again and on
         const last = b.got === b.want - 1, k = smooth(0.15, 0.85, t) * (1 - smooth(1.25, 1.95, t)), f = c.id & 1 ? 0 : 2;
         R._look(c, 1, c.px + sx * 0.7, c.py, c.pz + cz * 0.7);
+        if (t < 0.16 && !R.space.free(c.id, c.px, c.pz, c.yaw, "reach", 0, true)) { R._act(c, "IDLE"); if ((b.held += dt) > 2.5) { b.held = 0; this._next(c, b); } else c.t = 0; return; } // somebody walks by where the head would go
         P.fill(0); P[0] = 1.18 * k + 0.05; P[3] = 0.12 * k; P[11 + f] = 1.32 * k; P[12 + f] = 1.98 * k + 0.06; P[13 - f] = 0.92 * k; P[14 - f] = 1.92 * k + 0.06;
         P[8] = 1.30 * k; P[9] = 0.10; P[10] = mix(0.9, 0.1, k); P[5] = 0.95 * k; P[6] = 0.20; P[7] = 0.25 + 0.55 * k;
         if (t > 0.95 && b.item < 0) { b.item = 1; R.cast.castHands?.(c.h, null, last ? "OPEN" : "GRIP"); }
@@ -210,7 +214,7 @@ export class CrewIdle {
         return;
       }
       case JOB.TRIAGE: { // bent down to the driver, a few words, and then the sign: he can wait, or he cannot
-        const q = b.q, k = smooth(0.1, 0.8, t) * (1 - smooth(5.6, 6.5, t)), bad = !!q && (q.overturned || q.level >= 3);
+        const q = b.q, k = smooth(0.1, 0.8, t) * (1 - smooth(5.6, 6.5, t)), bad = !!q && R.rank(q) < 3;
         if (!q?.on) { this._next(c, b); return; }
         if (t < 6.6) {
           R._look(c, 1, q.pos.x, c.py + 0.75, q.pos.z);

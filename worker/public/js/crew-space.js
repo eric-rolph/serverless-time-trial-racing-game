@@ -266,7 +266,7 @@ function extent(b, dx, dz) {
 
 // ================================================================ the space
 const CELL = 0.25, N = 320, HALF = N / 2, NCELL = N * N; // one map of 80 x 80 m per scene
-const MAX_BODY = 60, MAX_BOX = 96, MAX_KEEP = 40, MAX_WRECK = 5, MAX_MAP = 2, ABOUT = 2.4;
+const MAX_BODY = 72, MAX_BOX = 96, MAX_KEEP = 40, MAX_WRECK = 10, /* two scenes and all that wait, see the queue in rescue.js */ MAX_MAP = 2, ABOUT = 2.4;
 const FAR = 250; // clearance is kept in centimetres, up to this
 const HEAD = 2.0; // whatever hangs higher is walked under
 

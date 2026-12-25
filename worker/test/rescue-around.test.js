@@ -44,7 +44,7 @@ describe("what the crews know about", () => {
   it("every car that stands near, where it really stands", () => {
     const r = scene(4), at = r.C.pos, car = (dx, dz, yaw) => ({ m: { visible: true, position: new THREE.Vector3(at.x + dx, at.y, at.z + dz), quaternion: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw) }, speed: 0, n: 1, mine: false, ghost: false });
     r.rd.drivers._watch = () => {}; // the list by hand
-    r.rd.drivers.seenCars = [car(2.1, 0, 0.7), car(0, 9, 0), car(0, 70, 0), car(0, 0.3, 0), { ...car(9, 0, 0), speed: 20 }, { ...car(-9, 0, 0), ghost: true }];
+    r.rd.drivers.seenCars = [car(2.1, 0, 0.7), car(0, 9, 0), car(0, 110, 0), car(0, 0.3, 0), { ...car(9, 0, 0), speed: 20 }, { ...car(-9, 0, 0), ghost: true }];
     r.run(0.5);
     const boxes = r.S.boxes.filter((b) => b.on && b.id > 481 && b.id < 490);
     expect(boxes.length).toBe(2); // not the wreck itself, not one far off, nor one that drives, nor a ghost
