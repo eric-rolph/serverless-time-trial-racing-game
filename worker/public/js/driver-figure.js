@@ -7,6 +7,8 @@
 //
 // Frames are right-handed, y up, +z ahead, +x to the left, like the car's.
 import { FIGURE, FIGURE_DATA } from "./driver-figure-mesh.js";
+import { CH } from "./crew-space.js";
+import { sway } from "./crew-motion.js";
 
 const NAMES = [...FIGURE.bones, "gloveL", "gloveR"]; // the last two: the gloves once they are off
 export const BONES = Object.freeze(Object.fromEntries(NAMES.map((n, i) => [n, i])));
@@ -17,6 +19,10 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const mix = (a, b, t) => a + (b - a) * t;
 /** Start and stop without a jerk, the way a hand reaches. */
 export const reach = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (10 + t * (6 * t - 15)));
+/** What is left of the speed somebody had when he changed his mind: sets off with it, and is gone at the end. */
+const carry = (t) => (t <= 0 || t >= 1 ? 0 : t * (1 - t) * (1 - t) * (1 - t));
+/** A hand is fast early and arrives gently: most of the way is done before half of the time. */
+const early = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * (1.12 - 0.12 * t));
 const hump = (t) => (t <= 0 || t >= 1 ? 0 : 16 * t * t * (1 - t) * (1 - t));
 const wrap = (a) => {
     a = (a + Math.PI) % (2 * Math.PI);
@@ -774,9 +780,11 @@ export class Ramp { // a number on its way
   constructor(v = 0) {
     this.a = this.b = this.v = v;
     this.t = this.d = 1;
+    this.s = this.s0 = 0; // speed now, and when this way began
   }
   to(b, d = 0.4) {
     this.a = this.v;
+    this.s0 = this.t < this.d ? clamp(this.s, -4, 4) : 0;
     this.b = b;
     this.t = 0;
     this.d = d;
@@ -788,7 +796,9 @@ export class Ramp { // a number on its way
   step(dt) {
     if (this.t < this.d) {
       this.t += dt;
-      this.v = mix(this.a, this.b, reach(this.t / this.d));
+      const was = this.v, u = this.t / this.d;
+      this.v = mix(this.a, this.b, reach(u)) + this.s0 * this.d * carry(u);
+      if (dt > 0) this.s = (this.v - was) / dt;
     }
     return this.v;
   }
@@ -813,10 +823,19 @@ class Errand { // one hand, foot or the hips on the way to a target
     this.c = new Float64Array(4);
     this.c0 = new Float64Array(4);
     this.c1 = new Float64Array(4);
+    this.was = V(); this.vel = V(); this.v0 = V(); // where it was, how fast it goes and how fast it went when this way began, as the target sees it
+    this.dt = 0; this.seen = false;
   }
   get done() { return this.t >= this.d; }
   go(frames, f, p, q, d, arc, pole, c, late = 0) { // late: up first, across later
     const F = frames[f];
+    if (this.t < this.d && this.seen) { // still on the way somewhere else: it goes on from there, without a stop
+      turn(_c, frames[this.f].q, this.vel);
+      turn(this.v0, qinv(_r, F.q), _c);
+      const l = len(this.v0);
+      if (l > 2.5) for (let i = 0; i < 3; i++) this.v0[i] *= 2.5 / l;
+    } else set(this.v0, 0, 0, 0);
+    this.seen = false;
     F.into(this.p0, this.wp);
     qmul(this.q0, qinv(_r, F.q), this.wq);
     copy(this.pole0, this.pole);
@@ -833,15 +852,17 @@ class Errand { // one hand, foot or the hips on the way to a target
     if (c) copy(this.c1, c);
     this.auto = false;
   }
-  step(dt) { if (this.t < this.d) this.t += dt; }
+  step(dt) { this.dt = dt; if (this.t < this.d) this.t += dt; }
   solve(frames) {
     const F = frames[this.f],
       u = this.t / this.d,
       L = this.late,
-      k = L > 0 ? reach(Math.max(0, (u - L) / (1 - L))) : reach(u),
+      k = L > 0 ? reach(Math.max(0, (u - L) / (1 - L))) : reach(early(u)),
       h = hump(L > 0 ? Math.pow(Math.min(u, 1), 1 - L * 0.7) : u);
     lerp(_c, this.p0, this.p1, k);
     addS(_c, _c, this.arc, h);
+    addS(_c, _c, this.v0, this.d * carry(u));
+    if (u < 1 && this.dt > 1e-4) { if (this.seen) for (let i = 0; i < 3; i++) this.vel[i] = (_c[i] - this.was[i]) / this.dt; copy(this.was, _c); this.seen = true; }
     F.out(this.wp, _c);
     slerp(_p, this.q0, this.q1, k);
     if (this.bow && h > 0) {
@@ -928,6 +949,8 @@ export class Mover {
     this.sTurn = new Spring(13, 0.38);
     this.sDrop = new Spring(11, 0.6);
     this.sRoll = new Spring(13, 0.38);
+    this.live = new Float32Array(20); // what a filmed man does while he does nothing
+    this.hipWas = V(); this.hipSpeed = V(); this.hipPush = V();
     this.springs = [this.sLean, this.sSide, this.sNod, this.sTurn, this.sDrop, this.sRoll];
     this.props = Object.fromEntries(PROPS.map((n) => [n, new Prop()]));
     this.gait = [0, 1].map(() => ({ x: 0, z: 0, y: 0, yaw: 0, fx: 0, fz: 0, fy: 0, fyaw: 0, fp: 0, tx: 0, tz: 0, tyaw: 0, u: 1, d: 0.4, pitch: 0, since: 9 }));
@@ -1365,6 +1388,16 @@ export class Mover {
     cross(_h3, _h1, _h2);
     slerp(o.wq, o.wq, fromAxes(_hq, _h1, _h2, _h3), k);
   }
+  /** The hips lead: back and head stay behind when they set off, and swing on when they stop. */
+  _follow(dt, p) {
+    const W = this.hipWas, S = this.hipSpeed;
+    if (!(dt > 1e-4) || (p[0] - W[0]) ** 2 + (p[1] - W[1]) ** 2 + (p[2] - W[2]) ** 2 > 0.09 || this.anchor.v > 0.05 || this.flight) { copy(W, p); set(S, 0, 0, 0); return; }
+    const k = 1 - Math.exp(-18 * dt);
+    for (let i = 0; i < 3; i++) { const v = (p[i] - W[i]) / dt, was = S[i]; S[i] += (v - was) * k; this.hipPush[i] = clamp((S[i] - was) / dt, -9, 9); W[i] = p[i]; }
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw), A = this.hipPush, ahead = A[0] * s + A[2] * c, left = A[0] * c - A[2] * s;
+    this.sLean.v -= 1.15 * ahead * dt; this.sSide.v += 1.0 * left * dt;
+    this.sNod.v += (0.9 * A[1] - 1.3 * ahead) * dt; this.sRoll.v += 0.9 * left * dt;
+  }
   update(dt) {
     const b = this.body, F = this.frames, L = this.look;
     b.dt = dt;
@@ -1468,13 +1501,17 @@ export class Mover {
       this.stride *= 1 - Math.min(1, dt * 4);
       this.hipY = H.wp[1];
     }
+    this._follow(dt, H.wp);
     copy(b.pelvis, H.wp);
     b.pelvis[1] += sd;
     copy(b.pelvisQ, H.wq);
     this.auto += ((this.hipsAuto ? 1 : 0) - this.auto) * Math.min(1, dt * 5);
     if (this.auto < 1e-5) this.auto = 0;
     const auto = this.auto;
-    euler(_q, this.twist.v + auto * (0.16 * this.stride * brisk + 0.18 * clamp(L.yaw, -1, 1)), this.lean.v + sl + 0.012 * Math.sin(t * 0.7) - 0.034 * br * air, this.side.v + ss - auto * 0.05 * this.weight);
+    const Z = this.live, hangs = b.pos[B.neck][1] < b.pelvis[1], seated = this.anchor.v > 0.5;
+    Z.fill(0);
+    if (!hangs && !this.flight) sway(Z, this.lean.v > 0.45 ? "lean" : "wait", t, (this.seed * 0.618) % 1, this.alert.v * (seated ? 0.35 : 0.8) * (1 - 0.8 * brisk), 0);
+    euler(_q, this.twist.v + auto * (0.16 * this.stride * brisk + 0.18 * clamp(L.yaw, -1, 1)) + Z[CH.SY], this.lean.v + sl + Z[CH.SB] + 0.012 * Math.sin(t * 0.7) - 0.034 * br * air, this.side.v + ss + Z[CH.SR] - auto * 0.05 * this.weight);
     qmul(b.chestQ, b.pelvisQ, _q);
     // the head turns toward what it looks at, within what a neck allows, and starts and stops softly
     let wy = 0.10 * Math.sin(t * 0.43 + this.seed * 2) * this.alert.v, wp = 0.02 + 0.03 * Math.sin(t * 0.31 + this.seed);
@@ -1490,6 +1527,9 @@ export class Mover {
       wp = clamp(-Math.atan2(_c[1], Math.hypot(_c[0], _c[2])), -0.85, 0.80);
     } else if (this.hipsAuto) wp -= (this.lean.v + 0.05 * s) * 0.6;
     {
+      // no head is ever locked onto a thing: it drifts about it, and the eyes make up for that (hanging in the belts there is no room for it)
+      const e = hangs ? 0 : this.alert.v, n = this.seed * 1.7;
+      wy += e * (0.044 * Math.sin(t * 1.07 + n) + 0.024 * Math.sin(t * 2.21 + n * 2.3)); wp += e * (0.028 * Math.sin(t * 0.87 + n * 1.9) + 0.016 * Math.sin(t * 2.31 + n));
       const k = L.fast * 1.7, h = Math.min(dt, 0.03);
       L.vy += ((wy - L.yaw) * k * k - 2 * k * L.vy) * h;
       L.yaw += L.vy * h;
@@ -1503,7 +1543,7 @@ export class Mover {
       const u = clamp(O.t / O.d, 0, 1), w = O.a * Math.sin(u * O.n * 6.283) * Math.pow(Math.sin(Math.PI * u), 0.6);
       if (O.kind === 1) oy += w; else op += w;
     }
-    euler(_q, L.yaw + oy, L.pitch + op, this.tilt.v + this.sRoll.step(dt) + 0.02 * Math.sin(t * 0.53));
+    euler(_q, L.yaw + oy + 0.5 * Z[CH.HY], L.pitch + op + 0.5 * Z[CH.HP], this.tilt.v + this.sRoll.step(dt) + 0.02 * Math.sin(t * 0.53));
     qmul(b.headQ, b.chestQ, _q);
     b.solveTrunk();
     if (this.anchor.v > 0) {
@@ -1539,8 +1579,10 @@ export class Mover {
       const h = F[i ? AT.HANG_R : AT.HANG_L];
       copy(h.p, b.limbs[i].shoulder);
       turn(_a, b.chestQ, FWD);
-      euler(h.q, Math.atan2(_a[0], _a[2]), (i ? 1 : -1) * this.swing * (0.9 - 0.42 * this.pump) - 0.06 * brisk - 0.66 * this.pump, 0);
-      h.p[1] += 0.19 * this.pump;
+      // measured on people who walk (human-gait.js): one arm swings farther than the other, and the elbow folds as the arm goes ahead
+      const go = (i ? 1 : -1) * this.swing * (1 + (i ? 1 : -1) * 0.22 * Math.sin(this.seed * 2.3)), ahead = Math.max(0, -go) * (1 - this.pump);
+      euler(h.q, Math.atan2(_a[0], _a[2]), go * (0.9 - 0.42 * this.pump) - 0.06 * brisk - 0.66 * this.pump - 0.25 * ahead, 0);
+      h.p[1] += 0.19 * this.pump + 0.11 * ahead;
       addS(h.p, h.p, _a, -0.10 * this.pump);
     }
     for (let i = 0; i < 2; i++) {

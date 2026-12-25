@@ -308,7 +308,7 @@ export class Gait {
       if (air && (u < 0.6 || this.going) || !air && !this.FLAT[i]) continue;
       const g = i ? -1 : 1, late = !air && this.going && this._phase(i) > this.DUTY[i] * 0.5;
       let lift = air ? this._strike(i, 1) : this.P[i];
-      if (late) lift = Math.max(lift, 0.5); else if (!air && !this.going && this.U[1 - i] >= 0) lift = Math.max(lift, 0.35);
+      if (late) lift = Math.max(lift, mix(0.5, 0.85, run * W)); // a runner leaves the ground over his toes else if (!air && !this.going && this.U[1 - i] >= 0) lift = Math.max(lift, 0.35);
       rolled(lift);
       const px = air ? this.XT[i] : this.X[i], pz = air ? this.ZT[i] : this.Z[i], py = air ? this.YT[i] : this.Y[i], w = air ? this.WT[i] : this.W[i];
       const kx = (px - this.x) / s + Math.sin(w) * at[0], kz = (pz - this.z) / s + Math.cos(w) * at[0];
@@ -318,9 +318,10 @@ export class Gait {
       if (reach + soon < most) most = reach + soon;
     }
     let less = Math.max(0, high - most);
-    if (less > 0.20) less = 0.20; // farther down nobody goes for a foot that was left behind
+    const deep = mix(0.20, 0.06, Math.min(1, 1.6 * run) * W);
+    if (less > deep) less = deep; // farther down nobody goes for a foot that was left behind; a runner lets it go
     this.short += (less - this.short) * ease(less > this.short ? 32 : 9, dt);
-    if (this.short < less - 0.010) this.short = less - 0.010;
+    const lag = mix(0.010, 0.030, Math.min(1, 1.6 * run) * W); if (this.short < less - lag) this.short = less - lag;
     this.high = high - this.short; this.up = this.high + (base - y) / s;
   }
   _ease(dt, hips, y) { this.low = 0; this.high = this.up = this.soft = hips; this.base = y; this.softV = this.short = 0; this.lean *= 1 - ease(4, dt); this.dx *= 1 - ease(6, dt); this.roll *= 1 - ease(6, dt); this.turn *= 1 - ease(6, dt); this.side = this.sideV = 0; }

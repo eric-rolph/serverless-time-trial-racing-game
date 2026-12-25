@@ -97,3 +97,16 @@ it("is not seen from within by the cockpit camera that stays in the seat when he
   camPos.set(4, 2, 4); D.reset(); D.begin(0, { pos: { x: 0, y: 0.3, z: 0 }, quat: { x: 0, y: 0, z: 0, w: 1 }, severity: 0.4, seed: 1 }); for (let i = 0; i < 60 * 20; i++) { D.update(1 / 60, { camPos }, null); expect(mesh.visible).toBe(true); } // and from outside he never blinks
   D.dispose();
 });
+it("does not stop when he changes his mind: a hand goes on from where it is, as fast as it goes", () => {
+  const m = stand(), h = m.hands[0], at = []; for (let i = 0; i < 60; i++) m.update(DT);
+  m.hand(0, AT.WORLD, [0.6, 1.5, 0.5], [0, 1, 0], [0, 0, 1], 0.8); // to the front and up ...
+  for (let i = 0; i < 90; i++) { if (i === 24) m.hand(0, AT.WORLD, [0.6, 1.1, 0.9], [0, 1, 0], [0, 0, 1], 0.7); m.update(DT); at.push([...h.wp]); } // ... and on the way somewhere else
+  const speed = at.slice(1).map((p, i) => dist(p, at[i]) / DT), before = speed[22];
+  expect(before).toBeGreaterThan(0.5); for (let i = 23; i < 28; i++) expect(speed[i], `picture ${i}`).toBeGreaterThan(0.45 * before);
+  expect(dist(at.at(-1), [0.6, 1.1, 0.9])).toBeLessThan(0.01);
+});
+it("lets the back follow the hips: behind when they set off, on ahead when they stop", () => {
+  const m = stand(); for (let i = 0; i < 60; i++) m.update(DT); const rest = m.sLean.x; let back = 0, front = 0;
+  for (let i = 0; i < 180; i++) { m.x = 0; const u = Math.min(1, i / 60); m._follow(DT, [0, 0.95, 0.9 * u * u * (3 - 2 * u)]); m.sLean.step(DT); back = Math.min(back, m.sLean.x - rest); front = Math.max(front, m.sLean.x - rest); }
+  expect(back).toBeLessThan(-0.01); expect(front).toBeGreaterThan(0.01); expect(Math.abs(m.sLean.x)).toBeLessThan(0.02); expect(front).toBeLessThan(0.2);
+});

@@ -26,8 +26,9 @@ import { WORLD_ATMO } from "./lighting.js";
 import { boardAt, boardWay } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
+import { sway } from "./crew-motion.js";
 import { CrewSpace, CAR_RIDE, touch } from "./crew-space.js";
-import { DriverScene } from "./driver-scene.js";
+import { DriverScene, UNHURT } from "./driver-scene.js";
 import { DrawnSolids } from "./drawn-solids.js";
 import { MedicalStage } from "./rescue-medical.js";
 import { RescueRiders } from "./rescue-riders.js";
@@ -35,6 +36,8 @@ import { NGLOW, RescueLights } from "./rescue-lights.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const mix = (a, b, t) => a + (b - a) * t;
+/** Past somebody: the shoulder on that side goes back, the forearm before the belly. side 1 left, -1 right. */
+const tuckArm = (P, side) => { P[2] = 0.38 * side; const q = side > 0 ? 5 : 8; P[q] = 0.34; P[q + 1] = -0.24; P[q + 2] = 1.30; P[side > 0 ? 18 : 19] = 0.75; };
 const smooth = (t) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const OTHERS = 800; // from here on the bodies in the space are people who do not belong to the crews
 const headingOf = (q) => Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
@@ -722,6 +725,7 @@ function turn(out, p) {
 
 // ================================================================ crews
 // Jobs, in the order they are filled. Vehicles bring their own people; marshals come on foot.
+const HARD = 8; // how hard people brake, set off and swerve on foot [m/s2]
 const J_M1 = 0, J_M2 = 1, J_F1 = 2, J_F2 = 3, J_D1 = 4, J_D2 = 5, J_T1 = 6, J_T2 = 7, J_T3 = 8, J_A1 = 9, J_A2 = 10, J_R1 = 11, J_R2 = 12;
 const J_M3 = 13, J_D3 = 14, J_T4 = 15, J_T5 = 16, J_T6 = 17, J_RC = 18; // the flag, the driver of the medical car, the doctor, a helper and the leader of the extrication team, the Rescue Chief
 const NJOB = 19;
@@ -773,7 +777,7 @@ class Crew {
     this.waited = 0; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
     this.wayN = this.wayI = 0; this.plan = 0; this.stall = 0; this.mx = this.mz = this.my = 0; this.tries = 0; this.halt = 0; this.squeeze = 0; this.sqx = this.sqz = 0; this.jamT = 0; this.jx = this.jz = 0;
     // what they are doing
-    this.task = T_NONE; this.arg = 0; this.skip = T_NONE; this.skipT = 0; this.scan = 0; this.scanning = false; this.kind = "stand"; this.t = 0; this.age = 0; this.think = 0; this.wait = 0; this.until = 0; this.stage = 0;
+    this.wv = this.mvx = this.mvz = this.runs = this.goes = 0; this.task = T_NONE; this.arg = 0; this.skip = T_NONE; this.skipT = 0; this.scan = 0; this.scanning = false; this.kind = "stand"; this.t = 0; this.age = 0; this.think = 0; this.wait = 0; this.until = 0; this.stage = 0;
     this.sp = 1.5; this.carry = ""; this.wx = this.wz = this.turn = 0; this.idle = 0; this.eyes = 0; this.roam = false; this.lookK = -1; this.lx = this.ly = this.lz = 0; this.spray = 0;
     this.tight = this.sliding = this.calm = false; this.grab = 0; this.hold = -1; this.grip = 0; this.lean = this.head = 0;
   }
@@ -1488,9 +1492,10 @@ void main() {
       }
       room = Math.min(room, r);
     }
-    for (const sc of this.scenes) if (sc.on && sc.drv && sc.drv.out && !sc.driverDone) { // the driver has right of way
+    for (const sc of this.scenes) if (sc.on && sc.drv && sc.drv.out && !sc.drv.done && sc.drv.phase !== "in the car") { // the driver has right of way, for as long as he is about
       const D = sc.drv; this.plan.locate(D.x, D.z);
-      const lat = v.side * this.plan.lat, ahead = this.plan.gap(v.s, this.plan.s), touch = inFront(v, sy, cy, D.x, D.z, hw + 0.45, hl + 1.0);
+      const lat = v.side * this.plan.lat, ahead = this.plan.gap(v.s, this.plan.s), touch = Math.min(inFront(v, sy, cy, D.x, D.z, hw + 0.45, hl + 1.0), v.reaches(D.x, D.z, 0.5));
+      if (v.v > PAST) { const e = v.reaches(D.x, D.z, 1.7); if (e < 1e3) v.easy = Math.min(v.easy, Math.sqrt(PAST * PAST + v.spec.brake * e)); }
       people = Math.min(people, touch); room = Math.min(room, touch);
       if (ahead > 0 && ahead < 48 && ahead < v.sB - v.s + hl + 1.5) { this._swept(v, ahead); if (lat > this._lo - hw - 0.7 && lat < this._hi + hw + 0.7) room = Math.min(room, Math.max(0, ahead - hl - 2)); }
     }
@@ -2217,8 +2222,9 @@ void main() {
   _step(c, vx, vz, face, dt, slip) {
     const K = this.cast, S = this.space;
     let v = Math.sqrt(vx * vx + vz * vz), dir = v > 0.02 ? Math.atan2(vx, vz) : c.yaw;
-    const want = face === face ? face : dir, d = wrapPi(want - c.yaw), most = v > 2.4 ? 3.4 : 2.7;
-    let w = clamp(d * 5, -most, most);
+    const tightly = c.free || c.phase === C_BACK && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < 9; // round the open doors of a vehicle every step is measured
+    const want = face === face ? face : dir, d = wrapPi(want - c.yaw), most = v > 2.4 ? 3.4 : v > 0.3 || tightly ? 2.7 : 2.2; // on the spot a quarter turn takes about a second, with small steps
+    let w = clamp(d * (v > 0.3 || tightly ? 5 : 4), -most, most);
     if (Math.abs(d) < 0.004) w = 0;
     v *= 1 - 0.85 * (K.castLow?.(c.h) || 0); // on the feet first
     if (Math.abs(d) > 0.12 && (c.prop === "BAG" || c.prop === "EXTINGUISHER") && !c.free && (S.thing(c.px, c.pz, 0.73) < 0.72 || this.plan.hit(c.px, c.pz, 0.7))) { // what they carry swings with them: round the free way
@@ -2249,11 +2255,21 @@ void main() {
     }
     if (v > 0.08 && v < 0.2 && S.thing(c.px, c.pz, 0.6) >= 0.6 && !this.plan.hit(c.px, c.pz, 0.6)) v = 0.2; // the slowest step there is: with less they would stand there for good
     if (v > 0) { vx = Math.sin(dir) * v; vz = Math.cos(dir) * v; if (this._toLoad(c, vx, vz) || !(c.squeeze > 0 || (c.free ? S.mates(c.id, vx, vz, dt) : S.safe(c.id, vx, vz, dt) && this._besides(c, vx * dt * 2, vz * dt * 2)))) v = 0; }
+    // Nobody stops dead or changes his mind about a direction within a thirtieth of a second: as fast as legs can do it, unless something is in the way
+    if (v < 0.2) vx = vz = v = 0;
+    const ax = vx - c.mvx, az = vz - c.mvz, far = Math.sqrt(ax * ax + az * az), can = HARD * Math.min(dt, 0.05);
+    if (far > can && !(c.squeeze > 0) && !tightly) {
+      const ux = c.mvx + ax / far * can, uz = c.mvz + az / far * can, u = Math.sqrt(ux * ux + uz * uz), until = u / (2 * HARD) + 0.08; // all of the way he needs to stop has to be free
+      if (u < 0.2) { if (v > 0) { vx *= 0.2 / v; vz *= 0.2 / v; v = 0.2; } } // the first step
+      else if (!this._toLoad(c, ux, uz) && S.safe(c.id, ux, uz, dt) && S.safe(c.id, ux, uz, until * 0.45) && S.safe(c.id, ux, uz, until) && this._besides(c, ux * until, uz * until)) { vx = ux; vz = uz; v = u; }
+    }
+    c.mvx = vx; c.mvz = vz;
     K.castStop?.(c.h);
     if (v >= 0.2) { K.castWalk(c.h, c.px + vx / v, c.pz + vz / v, v); c.moving = true; }
     else { v = 0; c.moving = false; }
     c.v = Math.min(c.v, v + 0.5);
-    c.face = c.yaw + w / (c.moving ? 7 : 4.5);
+    c.wv = tightly ? w : w === 0 && !(Math.abs(d) < 0.004) ? 0 : c.wv + clamp(w - c.wv, -16 * dt, 16 * dt); // a body has to get going to turn as well; where it must not turn it stops
+    c.face = c.yaw + c.wv / (c.moving ? 7 : 4.5);
     K.castYaw?.(c.h, c.face);
     c.now = v;
   }
@@ -2284,22 +2300,43 @@ void main() {
   }
 
   _gapAt(x, z, r) { return this.space.thing(x, z, r) > r - 0.01 && !this.plan.hit(x, z, r); }
+  /** Is somebody close beside them, or about to be? c.tuck: on which side, 1 left, -1 right. */
+  _passing(c, dt) {
+    let near = 1.05, side = 0; const s = Math.sin(c.yaw), k = Math.cos(c.yaw), C = this.crew, E = this.scenes;
+    for (let i = 0; i < C.length + E.length; i++) {
+      const o = i < C.length ? C[i] : E[i - C.length].drv; if (!o || o === c || i < C.length && o.h < 0) continue;
+      const dx = (i < C.length ? o.px : o.x) - c.px, dz = (i < C.length ? o.pz : o.z) - c.pz, d = Math.hypot(dx, dz), l = dx * k - dz * s;
+      if (d < near && d > 0.05 && Math.abs(l) < 0.75 && dx * s + dz * k > -0.35) { near = d; side = l > 0 ? 1 : -1; }
+    }
+    if (side) { if (!(c.tuckT > 0)) c.tuck = side; c.tuckT = 0.35; } else c.tuckT = Math.max(0, (c.tuckT || 0) - dt);
+    return side !== 0;
+  }
   /** Something heavy in the hand hangs still at their side; where it is narrow they hold it before them with both arms. */
   _burden(c, dt) {
     if (c.hold > 0 || c.act !== "IDLE" && c.act !== "LOAD") return;
-    const load = c.prop === "BAG" || c.prop === "EXTINGUISHER", by = c.now > 0 && (this.space.beside < 0.6 || this.plan.hit(c.px, c.pz, 0.6) !== 0);
+    const load = c.prop === "BAG" || c.prop === "EXTINGUISHER", tightBy = c.now > 0 && (this.space.beside < 0.6 || this.plan.hit(c.px, c.pz, 0.6) !== 0), past = this._passing(c, dt), by = (c.nearBy = tightBy || past ? 0.7 : Math.max(0, (c.nearBy || 0) - dt)) > 0; // and a moment longer: not in and out with every post they pass
     if (!load && !by) { if (c.act === "LOAD") this._act(c, "IDLE"); return; }
     if (load && !((c.swap -= dt) > 0)) { // beside them if there is room for it
       const S = this.space, s = Math.sin(c.yaw), k = Math.cos(c.yaw), f = S.burden(c.px, c.pz, c.yaw, true), h = S.burden(c.px, c.pz, c.yaw, false);
-      if ((c.front ? !c.tight && this._gapAt(c.px - k * 0.36, c.pz + s * 0.36, 0.32) || f < 0.01 && h > 0.03 : (c.tight || h < 0.01) && f > 0.03) && this._gapAt(c.px + (s - k) * 0.28, c.pz + (k + s) * 0.28, 0.15)) { c.front = !c.front; c.swap = 0.6; }
+      if ((c.front ? !c.tight && this._gapAt(c.px - k * 0.36, c.pz + s * 0.36, 0.32) || f < 0.01 && h > 0.03 : (c.tight || h < 0.01) && f > 0.03) && this._gapAt(c.px + (s - k) * 0.28, c.pz + (k + s) * 0.28, 0.15)) { c.front = !c.front; c.swap = 0.6; c.moves = 0.5; }
     }
-    const P = c.P, run = c.now > 2.4, s = Math.sin(this.cast.castStride ? this.cast.castStride(c.h) : (c.gait += dt * c.now * (run ? 2.55 : 4.5))); // the arms go with the legs
+    c.runs += clamp((c.now > (c.runs > 0.5 ? 2.1 : 2.6) ? 1 : 0) - c.runs, -3.5 * dt, 3.5 * dt); c.goes += clamp((c.now > 0 ? 1 : 0) - c.goes, -5 * dt, 5 * dt);
+    const P = c.P, r = smooth(c.runs), g = smooth(c.goes), s = Math.sin(this.cast.castStride ? this.cast.castStride(c.h) : (c.gait += dt * c.now * (r > 0.5 ? 2.55 : 4.5))); // the arms go with the legs
+    const O = this.cast.castSwing?.(c.h) ?? null; // the free arm swings the way this person walks
     P.fill(0);
-    if (!load) { P[5] = -0.08 * s; P[8] = 0.08 * s; P[7] = P[10] = 0.22; } // close to the car the arms stay down
+    if (!load) { // close to the car the arms stay down, and who passes somebody takes the arm on that side before his body
+      P[5] = -0.08 * s * g; P[8] = 0.08 * s * g; P[7] = P[10] = 0.22;
+      if (c.tuckT > 0) tuckArm(P, c.tuck);
+    }
     else if (c.front) { P[0] = 0.05; P[5] = P[8] = 0.40; P[6] = -0.45; P[9] = -0.55; P[7] = P[10] = 1.35; }
-    else if (run) { P[0] = 0.2; P[8] = 0.05; P[9] = 0.16; P[10] = 0.55; P[5] = c.now ? 0.2 - 0.75 * s : 0; P[7] = 1.3; }
-    else { P[1] = 0.05; P[9] = 0.10; P[10] = 0.12; P[5] = c.now ? -0.32 * s : 0; P[7] = 0.3; }
-    this.cast.castPose?.(c.h, P, 0.18);
+    else { // from a walk to a run and back without a jump: how much of each
+      P[0] = 0.2 * r; P[1] = 0.05 * (1 - r); P[8] = 0.05 * r; P[9] = mix(0.10, 0.16, r); P[10] = mix(0.12, 0.55, r); 
+      if (O) { P[5] = g * (O[13] + O[5]); P[6] = g * (O[14] + 0.5 * O[6]); P[7] = mix(0.3, O[15] + O[7], g); P[18] = g * (O[16] + O[8]); }
+      else { P[5] = g * mix(-0.32 * s, 0.2 - 0.75 * s, r); P[7] = mix(0.3, 1.3, r) - 0.18 * r * g * s; }
+      if (c.tuckT > 0 && c.tuck > 0) { P[5] = 0; P[6] = -0.10; P[7] = 0.12; P[18] = 0; } // the right hand holds the load: no turn with it, the free arm hangs close and still
+    }
+    c.moves = Math.max(0, (c.moves || 0) - dt);
+    this.cast.castPose?.(c.h, P, 0.18 + 0.3 * c.moves); // from the side to the front with it takes a moment
     c.act = "LOAD"; c.hold = -1;
   }
 
@@ -2329,7 +2366,7 @@ void main() {
   }
   _arrive(c) {
     if (c.near && c.prop === "BAG") { c.carry = ""; this._prop(c, ""); } // the bag goes on the ground beside them
-    c.there = true; c.t = 0; c.v = c.now = 0; c.moving = false; c.idle = 0; c.stage = 0; }
+    c.there = true; c.t = 0; c.v = c.now = c.mvx = c.mvz = 0; c.moving = false; c.idle = 0; c.stage = 0; }
 
   /** Which outline somebody has at this moment. */
   _outline(c) {
@@ -2837,6 +2874,7 @@ void main() {
   _lay(c, sc, x, z, yaw, lift, slide, dt, blend) {
     const S = this.space, k = sc.index, P = c.P, o = O8, G = GRIP[c.grip], on = c.on, sx = Math.sin(yaw), cz = Math.cos(yaw), y = c.py;
     P.fill(0); P[0] = c.lean + 0.012 * Math.sin(this.time * 1.9 + c.id) + (c.task === T_TEND ? 0.03 * Math.sin(this.time * 0.37 + c.id) : 0); P[3] = c.head; P[4] = 0.10 * Math.sin(this.time * 0.6 + c.id * 2); this._stance(P, c.id, G);
+    if (!slide && !lift) sway(P, G.push ? "push" : c.lean > 0.5 ? "lift" : "lean", this.time, (c.id * 0.137) % 1, (c.calm ? 0.25 : 0.7) * smooth((c.t - 0.6) / 0.8), 0); // the back works and breathes, and the arms are worked out after it: the hands stay where they are
     if (G.push && slide) P[0] += 0.14 * Math.sin(Math.PI * clamp(sc.righting * 1.7, 0, 1)); // now all together
     let miss = 0;
     for (let i = 0; i < 2; i++) {
@@ -2979,7 +3017,7 @@ void main() {
       }
       case T_TEND: case T_STRAP:
         if (c.task === T_STRAP && c.hold > 0) this._look(c, 0); else this._look(c, 1, sc.pos.x, sc.gy + 0.9, sc.pos.z); // bent over it, a look down would take the head into the car
-        if (c.task === T_STRAP && sc.lift < L_HOOK) { c.kind = "stand"; this._act(c, "IDLE"); this._look(c, 1, f.x, f.y, f.z); return; }
+        if (c.task === T_STRAP && sc.lift < L_HOOK) { this._linger(c, sc, dt, f, true); return; } // the hook is still on its way
         if (!this._holdOn(c, sc, dt)) { this._letGo(c); c.skip = c.task; c.skipT = 6; c.task = T_NONE; c.think = 0; }
         return;
       case T_PUSH:
@@ -3312,7 +3350,7 @@ void main() {
       return;
     }
     sc.clearT += dt;
-    if (!sc.okSent && sc.driverT > 1.5) { sc.okSent = true; sc.applause = 6; this.crowdLife?.notify?.("driver_ok", sc.data); }
+    if (!sc.okSent && sc.driverT > 1.5) { sc.okSent = true; sc.applause = 6; sc.data.unhurt = sc.freed ? 0 : UNHURT[D.condition] ?? 0; this.crowdLife?.notify?.("driver_ok", sc.data); }
     if (D.wants === "ride" && sc.driver === 2) { sc.driver = 3; sc.driverT = 0; }
     if (sc.driver === 2 && sc.clearT > 80) { sc.driver = 3; sc.driverT = 0; }
     if (sc.driver < 3) return;

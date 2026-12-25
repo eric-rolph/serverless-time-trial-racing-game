@@ -136,6 +136,17 @@ describe("vehicles", () => {
     }
   });
 
+  it("who passes somebody close by takes the shoulder and the arm on that side out of the way", () => {
+    const { rd } = rig("gp"), [c, o] = rd.crew, keep = [c, o].map((q) => [q.h, q.px, q.pz, q.yaw]);
+    c.h = o.h = 1; c.px = c.pz = c.yaw = 0; c.tuckT = 0; o.pz = 0.5;
+    for (const side of [1, -1]) { c.tuckT = 0; o.px = 0.45 * side; expect(rd._passing(c, 1 / 60)).toBe(true); expect(c.tuck).toBe(side); }
+    o.px = 0.45; o.pz = -0.7; expect(rd._passing(c, 1 / 60)).toBe(false); // behind them: past already
+    expect(c.tuckT).toBeGreaterThan(0.2); // and only then does the arm come back
+    for (let k = 0; k < 30; k++) rd._passing(c, 1 / 60);
+    expect(c.tuckT).toBe(0);
+    [c, o].forEach((q, i) => { [q.h, q.px, q.pz, q.yaw] = keep[i]; });
+  });
+
   it("the version for other materials holds no glass, no pictures and nobody inside", () => {
     for (const kind of VEHICLE_KINDS) {
       const g = vehicleGeometry(kind, { plain: true });
@@ -727,8 +738,25 @@ describe("nobody passes through anybody or anything", () => {
     for (const b of rd.space.bodies) if (b.id !== c.id) b.on = false;
     let room = 3; rd.space.thing = () => room; rd.plan.hit = () => 0;
     const go = (v) => { rd._step(c, Math.sin(c.yaw) * v, Math.cos(c.yaw) * v, c.yaw, 1 / 60, true); return c.now; };
-    expect(go(0.12)).toBe(0.2); expect(go(0.02)).toBe(0); expect(go(0.5)).toBeCloseTo(0.5, 6);
-    room = 0.4; expect(go(0.12)).toBe(0); // beside a thing the foot would swing into it
+    const rest = () => { c.mvx = c.mvz = c.now = 0; }; rest(); // (nobody stops dead out of a walk)
+    expect(go(0.12)).toBe(0.2); expect(go(0.02)).toBe(0); expect(go(0.5)).toBeCloseTo(0.2, 6); for (let i = 0; i < 6; i++) go(0.5); expect(c.now).toBeCloseTo(0.5, 6);
+    rest(); room = 0.4; expect(go(0.12)).toBe(0); // beside a thing the foot would swing into it
+  });
+
+  it("walks like somebody with weight: no dead stop out of a run, no turn on the spot at speed, but never into anything", () => {
+    const r = rig("gp", { people: true }), { rd } = r;
+    crash(r, rd.plan.len * 0.62, -1, { level: 3 });
+    r.run(20);
+    const c = rd.crew.find((q) => q.phase === _test.C_WORK && !q.prop), dt = 1 / 60;
+    for (const b of rd.space.bodies) if (b.id !== c.id) b.on = false;
+    rd.space.thing = () => 3; rd.plan.hit = () => 0; let free = true; rd.space.safe = () => free; rd._besides = () => true;
+    const go = (vx, vz) => { rd._step(c, vx, vz, NaN, dt, true); return [c.mvx, c.mvz]; };
+    for (const stop of [[0, 0], [-3, 0], [0, 3]]) {
+      c.mvx = 3; c.mvz = 0; c.now = 3; let last = [3, 0], frames = 0;
+      for (; frames < 90; frames++) { const v = go(...stop); if (Math.hypot(...v) > 0) expect(Math.hypot(v[0] - last[0], v[1] - last[1]) / dt).toBeLessThan(Math.hypot(...last) > 0.25 ? 13 : 25); last = v; if (Math.hypot(v[0] - stop[0], v[1] - stop[1]) < 0.05) break; }
+      expect(frames).toBeGreaterThan(12); expect(frames).toBeLessThan(70);
+    }
+    c.mvx = 3; c.mvz = 0; c.now = 3; free = false; expect(go(0, 0)).toEqual([0, 0]); // somebody in the way: at once
   });
 
   it("gets away, or gives up, when a stopped car shuts it in", () => {

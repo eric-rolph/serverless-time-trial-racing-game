@@ -765,6 +765,75 @@ describe("CrowdLife and how bad it looks", () => {
     expect(kinds.size).toBeGreaterThanOrEqual(4);
   });
 
+  it("cheers when the driver climbs out unhurt: not all at once, not all the same way, and only then", () => {
+    const CHEER = 3, JUMPS = 9, glad = (a) => a.glad === 1 && a.react;
+    for (const seed of [5, 6, 7]) {
+      const { cl, ctx, crash, free, amb } = audience(seed);
+      crash();
+      cl.notify("wreck", { pos: ctx.carPos, level: 2, byPlayer: true });
+      run(cl, ctx, 20);
+      expect(cl.joy).toBe(0);
+      cl.notify("driver_ok", { pos: ctx.carPos, unhurt: 1 });
+      const starts = new Map(), kinds = new Set(); let peak = 0, far = 0;
+      run(cl, ctx, 7, (t) => { peak = Math.max(peak, cl.joy); far = Math.max(far, amb.userData.crowdReaction?.uCrowdGlad?.value.w ?? 1); for (const a of free()) if (glad(a)) { kinds.add(a.react); if (!starts.has(a.i)) starts.set(a.i, cl._gladT); } });
+      expect(cl.hush).toBe(0);
+      expect(peak).toBeGreaterThan(0.95);
+      expect(far).toBeGreaterThan(0.95); // the thousands in the stands hear of it too
+      expect(starts.size / free().length).toBeGreaterThan(0.6);
+      expect(kinds.size).toBeGreaterThanOrEqual(3);
+      expect(kinds.has(CHEER) || kinds.has(JUMPS)).toBe(true);
+      const T = [...starts.values()].sort((a, b) => a - b);
+      expect(T.at(-1) - T[0]).toBeGreaterThan(0.6); // it spreads
+      run(cl, ctx, 25);
+      expect(cl.joy).toBe(0);
+      expect(cl.applause).toBe(0);
+    }
+    // hurt, or cut out of the car: they clap, nobody jumps for joy
+    const other = audience(5); other.crash(); run(other.cl, other.ctx, 20);
+    other.cl.notify("driver_ok", { pos: other.ctx.carPos, unhurt: 0 });
+    let joy = 0; run(other.cl, other.ctx, 5, () => { joy = Math.max(joy, other.cl.joy); });
+    expect(joy).toBe(0);
+    expect(other.cl.applause).toBeGreaterThan(0.5);
+  });
+
+  it("moves people joint by joint: back first, forearms last, a little too far and back again", () => {
+    const { cl, ctx, free } = audience(5), LR = 5, LE = 7, SB = 0;
+    run(cl, ctx, 4);
+    const a = free().find((p) => !p.moving && p.stand < 0 && !p.exact);
+    const half = {}, most = {}, from = Array.from(a.pose), to = { [SB]: from[SB] + 0.5, [LR]: from[LR] + 1.2, [LE]: from[LE] + 1.2 };
+    a.own = true; a.exact = false; a.ownRate = 7; a.ownPose.set(from); for (const c in to) a.ownPose[c] = to[c]; a.lookMode = 0; a.gazeT = 0;
+    const base = Array.from(a.pose);
+    run(cl, ctx, 2.5, (t) => { for (const c in to) { const u = (a.pose[c] - base[c]) / (to[c] - base[c]); if (u > 0.5) half[c] ??= a.time; most[c] = Math.max(most[c] ?? 0, u); } });
+    expect(half[SB]).toBeLessThan(half[LR] + 1e-6);
+    expect(half[LR]).toBeLessThan(half[LE]);
+    expect(most[LR]).toBeGreaterThan(1.02);
+    expect(most[LE]).toBeGreaterThan(1.03);
+    expect(most[LE]).toBeLessThan(1.25);
+    expect(a.pose[LE]).toBeCloseTo(to[LE], 1); // and it settles
+  });
+
+  it("begins no movement with a kick: muscles build up their force", () => {
+    const { cl, ctx, free } = audience(5), LR = 5;
+    run(cl, ctx, 4);
+    const a = free().find((p) => !p.moving && p.stand < 0 && !p.exact), from = Array.from(a.pose);
+    a.own = true; a.ownRate = 7; a.ownPose.set(from); a.lookMode = 0; a.gazeT = 0; run(cl, ctx, 1.5);
+    a.ownPose[LR] = from[LR] + 1; let was = a.speeds[LR], most = 0;
+    run(cl, ctx, 1.5, () => { most = Math.max(most, Math.abs(a.speeds[LR] - was) / DT); was = a.speeds[LR]; });
+    expect(most).toBeLessThan(75); // rad/s2 for one radian; it was close to 200, a filmed arm has 16 to 30
+    expect(a.pose[LR]).toBeCloseTo(from[LR] + 1, 1);
+  });
+
+  it("runs with bent elbows that swing by turns, also somebody who stood there with his arms crossed", () => {
+    const { cl, ctx, free } = audience(5), LR = 5, LE = 7, RR = 8, LT = 18, near = free().find((p) => p.stand < 0), h = cl.castClaim("MARSHAL", near.x, NaN, near.z, 0); lookAt(ctx, new THREE.Vector3(near.x, near.y + 2, near.z + 6), new THREE.Vector3(near.x, near.y + 1, near.z));
+    expect(h).toBeGreaterThanOrEqual(0); const a = cl._castOf(h); a.seed = 0.1; a.tread.is(0.1); run(cl, ctx, 2);
+    expect(a.fin[LT]).toBeGreaterThan(1.2); // arms crossed
+    cl.castWalk(h, a.x + 30, a.z, 3.2); run(cl, ctx, 1.2);
+    let l = [9, -9], r = [9, -9], elbow = 9, twist = 0;
+    run(cl, ctx, 1.6, () => { const f = a.fin; l = [Math.min(l[0], f[LR]), Math.max(l[1], f[LR])]; r = [Math.min(r[0], f[RR]), Math.max(r[1], f[RR])]; elbow = Math.min(elbow, f[LE]); twist = Math.max(twist, f[LT]); });
+    expect(a.tread.run).toBeGreaterThan(0.9); expect(elbow).toBeGreaterThan(1.3); expect(twist).toBeLessThan(0.9);
+    for (const q of [l, r]) { expect(q[1] - q[0]).toBeGreaterThan(0.35); expect(q[0]).toBeLessThan(-0.4); expect(q[1]).toBeLessThan(0.5); } // elbows go back, hands do not reach out ahead
+  });
+
   it("holds the applause while something still burns", () => {
     const { cl, ctx, crash } = audience(5, { emitExtinguisherSpray: () => 0, suppressWorldFire: () => 1 });
     crash();
