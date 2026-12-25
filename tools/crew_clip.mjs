@@ -234,12 +234,14 @@ function solidsNear(R, x, z, r = 34) {
 
 const D = new Float64Array(8), isArm = (k) => k === 5 || k === 6 || k === 8 || k === 9;
 /** Everything that overlaps at this moment, as [key, depth, limit, what] through `report`. */
-export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool = Array.from({ length: 24 }, () => new Person()))) {
-  const { rd, cl, m } = R, on = [];
+export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool = Array.from({ length: 64 }, () => new Person()))) {
+  const { rd, cl, m } = R, on = [], eye = R.cc?.camPos, fwd = R.cc?.camFwd;
+  // Behind the camera nobody is drawn and the pose stays what it was, metres from where they are by now
+  const old = (a) => { const M = cl._bodyArr[PELVIS], i = a.mi * 16; return !!eye && Math.hypot(M[i + 12] - a.x, M[i + 14] - a.z) > 1.5 && (a.x - eye.x) * fwd.x + (a.z - eye.z) * fwd.z < 0; };
   for (const c of rd.crew) {
     if (!c.phase || !(c.h > 255)) continue;
     const a = cl._actors[c.h & 255];
-    if (!a || !a.active || a.gen !== c.h >>> 8 || a.zeroed || !a.posed || a.dodge || a.panicStage) continue;
+    if (!a || !a.active || a.gen !== c.h >>> 8 || a.zeroed || !a.posed || a.dodge || a.panicStage || old(a)) continue;
     const P = readPerson(cl, a, pool[on.length]); // drawn poses only
     P.id = c.job; P.veh = c.veh; P.boarding = c.phase === 1 || c.phase === 5 || c.phase === 2; P.name = `${c.job}:${c.act || a.act}/${c.task ?? c.station}${c.there ? "" : ">"}/${c.phase}`; P.inside = c.phase === 1;
     P.cr = c; P.driver = P.seated = false; on.push(P);
@@ -355,7 +357,7 @@ class DrawnWreck {
 
 const kind_ = (n) => crashKind(n);
 /** One whole rescue. Returns the faults and how it went. */
-export function measure(R, n, { seconds = kind_(n).two ? 480 : 300, kind = crashKind(n), each = null, every = EVERY } = {}) {
+export function measure(R, n, { kind = crashKind(n), seconds = kind.two ? 480 : 300, each = null, every = EVERY } = {}) {
   const { rd, cl, ctx, cc } = R, dt = 1 / kind.fps, c = crash(R, n, kind), wrecks = [new DrawnWreck(R, c)], solids = solidsNear(R, c.pos.x, c.pos.z);
   const open = new Map(), faults = [], done = {}; let look = 0, people = 0, t = 0, looks = 0, near = 0, worst = 0, before = 0, driver = 0, arrived = 0;
   let secondIn = c.second ? 2.5 : Infinity;

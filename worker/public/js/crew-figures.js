@@ -16,7 +16,7 @@ import { get, sized, startFirst } from "./loader.js";
 import { settle } from "./gait.js";
 import { BEATS, BEATS_GLSL } from "./rescue-lights.js";
 
-const CAP = 60, HELD = 20, ROWS = CAP + HELD;           // rows for people, then for what they hold
+const CAP = 72, HELD = 20, ROWS = CAP + HELD;           // rows for people, then for what they hold
 const WIDE = 128, NB = 31, LOOK = 96;                   // texels per row, bones, first texel of the looks
 const FILES = "/models/crew";
 const STEPS = 3, BODIES = 8, LAYERS = 11;               // one picture for each body, two for the smaller steps of all, one for the things

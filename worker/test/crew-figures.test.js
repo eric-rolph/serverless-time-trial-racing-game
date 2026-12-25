@@ -5,7 +5,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
 import { CrewFigures, HANDS, THING, bones, crewLook, lookOf, standing, unfold } from "../public/js/crew-figures.js";
 
-const MODELS = new URL("../public/models/", import.meta.url), BODIES = 8, STEPS = 3, THINGS = 5, NB = 31, CAP = 60, WIDE = 128;
+const MODELS = new URL("../public/models/", import.meta.url), BODIES = 8, STEPS = 3, THINGS = 5, NB = 31, CAP = 72, WIDE = 128;
 const F_HEAD = 36, F_HANDL = 48, F_HANDR = 60, FARM = 0.29, ROLES = ["MARSHAL", "FIRE", "MEDIC", "RECOVERY"];
 const read = () => { const raw = gunzipSync(readFileSync(new URL("crew.bin", MODELS))); return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength); };
 let kit;

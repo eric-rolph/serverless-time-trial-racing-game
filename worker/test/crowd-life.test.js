@@ -1012,23 +1012,23 @@ describe("CrowdLife people for other modules", () => {
     expect(heard[0][1]).toBe(data);
   });
 
-  it("keeps 26 crew and 20 camp places, and never takes a spectator's", () => {
+  it("keeps 38 crew and 20 camp places, and never takes a spectator's", () => {
     const { cl, ctx, o } = stage();
-    expect(CROWD_LIFE_LIMITS).toMatchObject({ maxActors: 82, crowdActors: 36, rescueActors: 26, campActors: 20 });
+    expect(CROWD_LIFE_LIMITS).toMatchObject({ maxActors: 94, crowdActors: 36, rescueActors: 38, campActors: 20 });
     const crew = [], camp = [];
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 42; i++) {
       crew.push(cl.castClaim(CREW[i % CREW.length], o.x + i * 0.7, NaN, o.z, 0, { group: 3 }));
       camp.push(cl.castClaim(CAMP[i % CAMP.length], o.x + i * 0.7, NaN, o.z + 3, 0, { group: 4 }));
     }
-    expect(crew.filter((h) => h > 0)).toHaveLength(26);
+    expect(crew.filter((h) => h > 0)).toHaveLength(38);
     expect(camp.filter((h) => h > 0)).toHaveLength(20);
-    expect(new Set([...crew, ...camp].filter((h) => h > 0)).size).toBe(46);
-    expect([cl.castCount(3), cl.castCount(4)]).toEqual([26, 20]);
+    expect(new Set([...crew, ...camp].filter((h) => h > 0)).size).toBe(58);
+    expect([cl.castCount(3), cl.castCount(4)]).toEqual([38, 20]);
     expect(cl.castClaim("DOG", o.x, NaN, o.z, 0)).toBe(-1);
     expect(cl.castClaim("MARSHAL", NaN, 0, o.z, 0)).toBe(-1);
     cl._dirTimer = 0;
     run(cl, ctx, 8);
-    expect(cl.stats.castActors).toBe(46);
+    expect(cl.stats.castActors).toBe(58);
     expect(activeActors(cl).filter((a) => a.i < 36 && !a.cast).length).toBeGreaterThan(5);
     // Everybody has a set of limbs to themselves
     const slots = activeActors(cl).map((a) => a.mi);

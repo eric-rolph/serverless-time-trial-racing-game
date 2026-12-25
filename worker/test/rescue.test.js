@@ -5,7 +5,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
-import { RescueDirector, RESCUE_LIMITS, _test } from "../public/js/rescue.js";
+import { RescueDirector, RESCUE_LIMITS, triage, _test } from "../public/js/rescue.js";
 import * as models from "../public/js/rescue-models.js";
 import * as space from "../public/js/crew-space.js";
 import * as rescue from "../public/js/rescue.js";
@@ -756,6 +756,59 @@ describe("traffic, queues and housekeeping", () => {
     expect(rd.stats.scenes).toBe(2);
     r.run(330, () => rd.active || rd.queue.some((q) => q.on), 1 / 15);
     expect(rd.wreckPose.length).toBe(RESCUE_LIMITS.scenes);
+    expectQuiet(r);
+  });
+
+  it("sorts by what the crash has done, not by who sits in the car", () => {
+    const hurt = (urgent, more = {}) => ({ condition: { urgent, awake: true, ...more } });
+    expect(triage({ level: 2, fire: true })).toBe(1);
+    expect(triage({ level: 3, ...hurt(3, { awake: false }) })).toBe(1);
+    expect(triage({ level: 2, overturned: true, ...hurt(0, { trapped: true }) })).toBe(1);
+    expect(triage({ level: 2, overturned: true })).toBe(2);
+    expect(triage({ level: 3, ...hurt(2, { carry: true }) })).toBe(2);
+    expect(triage({ level: 2, byPlayer: true, ...hurt(0) })).toBe(3);
+    expect(triage({ level: 1, hasCar: false })).toBe(3);
+  });
+
+  it("the worse of two cars in one place gets the crew, even if it is reported second", () => {
+    const r = rig("gp"), { rd } = r;
+    crash(r, 300, 1, { carIndex: 1, level: 2 });
+    r.run(0.5);
+    crash(r, 312, -1, { carIndex: 2, level: 3, condition: { urgent: 3, awake: false } });
+    r.run(0.5);
+    expect(rd.scenes.filter((s) => s.on).map((s) => s.carIndex)).toEqual([2]);
+    expect(rd.queue.filter((q) => q.on).map((q) => q.carIndex)).toEqual([1]);
+    r.run(330, () => !rd.scenes.some((s) => s.on && s.carIndex === 1), 1 / 15); // and the other one is not forgotten
+    expect(rd.scenes.some((s) => s.on && s.carIndex === 1)).toBe(true);
+  });
+
+  it("six cars in one place: the worst first, the others wait, and no one is forgotten or walked through", () => {
+    const r = rig("gp", { people: true }), { rd } = r, seen = new Set();
+    for (let k = 0; k < 6; k++) crash(r, 300 + k * 9, k & 1 ? 1 : -1, { carIndex: k + 1, level: 2, ...(k === 4 ? { level: 3, condition: { urgent: 3, awake: false } } : {}) });
+    r.run(1);
+    expect(rd.scenes.some((s) => s.on && s.carIndex === 5)).toBe(true);
+    expect(rd.queue.filter((q) => q.on).length + rd.scenes.filter((s) => s.on).length).toBe(6);
+    for (const q of rd.queue) if (q.on) expect(rd.space.wrecks.some((w) => w.on && Math.hypot(w.x - q.pos.x, w.z - q.pos.z) < 3)).toBe(true);
+    r.run(1500, () => { for (const s of rd.scenes) if (s.on) seen.add(s.carIndex); return seen.size < 6; }, 1 / 10);
+    expect([...seen].sort()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it("somebody who needs help at once does not wait for the crew next door", () => {
+    const r = rig("gp"), { rd } = r;
+    crash(r, 300, 1, { carIndex: 1, level: 2 });
+    r.run(8);
+    crash(r, 328, 1, { carIndex: 2, level: 3, condition: { urgent: 3, awake: false } });
+    r.run(1);
+    expect(rd.scenes.filter((s) => s.on)).toHaveLength(2);
+  });
+
+  it("sends the crew of a Grand Prix: 3 in the medical car, 6 to get somebody out, 3 marshals, the Rescue Chief", () => {
+    const r = rig("gp", { people: true }), { rd } = r, seen = new Map();
+    crash(r, 500, 1, { level: 3, carIndex: 1 });
+    r.run(70, () => { for (const c of rd.crew) if (c.phase !== 0) seen.set(c.job, c.veh?.kind ?? "post"); return true; });
+    const n = {}; for (const k of seen.values()) n[k] = (n[k] || 0) + 1;
+    expect(n).toMatchObject({ medicalCar: 3, rescueTruck: 6, firePickup: 3, ambulance: 2, post: 3 });
+    r.run(330, () => rd.active, 1 / 15); // and all of them go home again
     expectQuiet(r);
   });
 
