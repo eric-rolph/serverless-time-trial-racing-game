@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardOf, keepWay, pictureArrives, plainer, refused, WAYS, wayFor } from "../public/js/picture-check.js";
+import { cardOf, keepWay, pictureArrives, plainer, refused, texturesOf, WAYS, wayFor } from "../public/js/picture-check.js";
 
 /** A canvas that holds one colour, or a browser that does not let anybody look. */
 const canvas = (rgba, { lost = false, hides = false, w = 64, h = 32 } = {}) => {
@@ -41,8 +41,15 @@ describe("the way a picture is drawn", () => {
     keepWay(store, "A", "light");
     expect(wayFor(store, "A")).toBe("light");
     expect(wayFor(store, "B")).toBe("full");
+    m.set("sttr-picture-way", JSON.stringify({ card: "A", way: "light" })); // from before the shaders were made easier
+    expect(wayFor(store, "A")).toBe("full");
     m.set("sttr-picture-way", "{broken");
     expect(wayFor(store, "A")).toBe("full");
+  });
+  it("counts the pictures of the fragment shader, not those of the vertex shader", () => {
+    const all = [{ name: "uPeople", size: 1 }, { name: "uFaces", size: 1 }, { name: "shadows[0]", size: 2 }, { name: "uTime", size: 1 }];
+    const gl = { ACTIVE_UNIFORMS: 1, getProgramParameter: () => all.length, getActiveUniform: (_, i) => all[i] };
+    expect(texturesOf(gl, {}, "uniform float uTime;\nuniform highp sampler2D uFaces;\nuniform sampler2D shadows[ 2 ];")).toBe(3);
   });
   it("names the shaders the driver refused, and the card", () => {
     const gl = { LINK_STATUS: 1, RENDERER: 2, getExtension: () => null, getParameter: () => "PowerVR", getProgramParameter: (p) => p.good, getProgramInfoLog: () => "too\nlong", getShaderInfoLog: () => "" };
