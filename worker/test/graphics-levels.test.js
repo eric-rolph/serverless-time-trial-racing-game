@@ -76,3 +76,36 @@ describe("the picture of a first visit", () => {
     expect(new AutoLevel(store, "card A", "low").level).toBe("medium");
   });
 });
+
+describe("finer than the screen", () => {
+  const strong = () => { const store = memory(); return { store, level: new AutoLevel(store, "card|1", "high") }; };
+  it("goes up while the card has little to do, one step for each drive, and ends", () => {
+    const { store, level } = strong();
+    expect([4, 5, 7, 7].map((gpu) => level.finer(drive(new Judge(60), 16.7, gpu, 1)))).toEqual([1.25, 1.5, 1.5, 1.5]);
+    expect(new AutoLevel(store, "card|1", "high").fine).toBe(1.5);
+    expect(new AutoLevel(store, "card|2", "high").fine).toBe(1);
+  });
+  it("stays where the card is busy, unknown, or the picture is a simple one", () => {
+    expect(strong().level.finer(drive(new Judge(60), 16.7, 9, 1))).toBe(1);
+    expect(strong().level.finer(drive(new Judge(60), 16.7, 0, 1))).toBe(1);
+    expect(strong().level.finer(drive(new Judge(60), 16.7, 3, 1, 4))).toBe(1); // a few seconds only
+    expect(new AutoLevel(memory(), "phone", "medium").finer(drive(new Judge(60), 16.7, 3, 1))).toBe(1);
+  });
+  it("goes back at the first sign of trouble and does not try again", () => {
+    const { level } = strong();
+    level.finer(drive(new Judge(60), 16.7, 4, 1));
+    expect(level.finer(drive(new Judge(60), 28, 26, 1))).toBe(1);
+    expect(level.finer(drive(new Judge(60), 16.7, 4, 1))).toBe(1);
+  });
+});
+
+describe("what a telephone starts with", () => {
+  const page = (touch, more) => ({ matchMedia: () => ({ matches: touch }), ...more });
+  it("gets the better picture when it is a strong one", () => {
+    expect(firstLevel(page(false))).toBe("high");
+    expect(firstLevel(page(true, { navigator: { deviceMemory: 8 } }))).toBe("medium");
+    expect(firstLevel(page(true, { navigator: { deviceMemory: 4 }, devicePixelRatio: 3 }))).toBe("low");
+    expect(firstLevel(page(true, { navigator: {}, devicePixelRatio: 3 }))).toBe("medium"); // an iPhone
+    expect(firstLevel(page(true, { navigator: {}, devicePixelRatio: 2 }))).toBe("low");
+  });
+});

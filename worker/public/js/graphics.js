@@ -7,7 +7,7 @@ const statsKey = "sttr-engine-stats";
 const storageGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const storageSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
-/** `picture`: { automatic(), apply(level) }, asked and told when nobody drives. */
+/** `picture`: { automatic(), apply(level), finer(times), size() }, asked and told when nobody drives. size() is the canvas without what finer() adds. */
 export function graphicsControls(renderer, pipeline, picture = null) {
   const target = $("frameTarget"), stats = $("engineStats"), panel = $("frameMeter");
   const gl = renderer.getContext();
@@ -16,7 +16,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   if (Array.from(target.options).some(o=>o.value===saved)) target.value = saved;
   const budget = new FrameBudget(Number(target.value)), judge = new Judge(Number(target.value));
   const card = (() => { const info = gl.getExtension("WEBGL_debug_renderer_info"); return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""); })();
-  const place = () => `${card}|${gl.drawingBufferWidth}x${gl.drawingBufferHeight}|${target.value}`;
+  const place = () => `${card}|${picture?.size?.() ?? `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`}|${target.value}`;
   const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
   let settle = 0, lastFrame = 0, began = 0, busy = 0;
   let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
@@ -75,7 +75,11 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     }
     if (settle && now > settle) {
       settle = 0;
-      if (picture?.automatic() && budget.target) picture.apply(learned.next(judge));
+      if (picture?.automatic() && budget.target) {
+        if (pipeline.enabled) picture.finer?.(learned.finer(judge));
+        picture.apply(learned.next(judge));
+        reset();
+      }
     }
     if (live && budget.target) {
       if (lastFrame) judge.add(now - lastFrame, gpu, budget.scale, pipeline.enabled ? LOWEST : 1);
@@ -130,5 +134,5 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     const took = performance.now() - began;
     busy += (took - busy) * (busy ? 0.2 : 1);
   }
-  return { begin, end, reset, get level() { return learned.level; } };
+  return { begin, end, reset, get level() { return learned.level; }, get fine() { return learned.fine; } };
 }

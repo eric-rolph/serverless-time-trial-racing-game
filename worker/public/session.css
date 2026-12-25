@@ -1378,6 +1378,7 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 @media(max-width:759px) and (orientation:portrait) {
   body:not(.racing) #frameMeter { top:auto; bottom:calc(var(--dock) + 64px) }
 }
+#graphicsReport { position:fixed; inset:auto 8px 8px; z-index:30; max-height:70vh; margin:0; padding:12px; overflow:auto; background:#09101ef2; color:#dfe7f2; font:12px/1.4 ui-monospace,monospace; white-space:pre-wrap; border-radius:6px }
 #graphicsLost { position:fixed; inset:0; z-index:21; display:grid; place-items:center; padding:5vw; background:#09101e; font-weight:600 }
 
 /* Turn selection and rehearsal */
