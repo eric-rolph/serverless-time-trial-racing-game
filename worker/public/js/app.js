@@ -11754,7 +11754,7 @@ function graphicsReport(seen) {
     `Units ${ask("MAX_TEXTURE_IMAGE_UNITS")}/${ask("MAX_COMBINED_TEXTURE_IMAGE_UNITS")}, varyings ${ask("MAX_VARYING_VECTORS")}, uniforms ${ask("MAX_VERTEX_UNIFORM_VECTORS")}/${ask("MAX_FRAGMENT_UNIFORM_VECTORS")}, samples ${ask("MAX_SAMPLES")}`,
     `Shaders ${renderer.info.programs?.length ?? 0}, refused ${no.length}`, ...no, String(sttrFault ?? "")].join("\n");
   const box = $("graphicsReport") ?? document.body.appendChild(Object.assign(document.createElement("pre"), { id: "graphicsReport", title: "Tap to close" }));
-  box.textContent = text;
+  box.textContent = "Tap here to close\n" + text;
   box.onclick = () => box.remove();
   return text;
 }

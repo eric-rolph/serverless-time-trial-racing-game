@@ -197,17 +197,22 @@ const store = {
   get(id) { try { return localStorage.getItem("sttr-" + id); } catch { return null; } },
   set(id, value) { try { localStorage.setItem("sttr-" + id, value); } catch { /* No storage: it counts for this visit. */ } },
 };
+/** A telephone has a size of its own: what suits a monitor, or what a finger moved while scrolling, does not count there. */
+const sizeKey = () => (coarse() ? "hud-size-touch" : "hud-size");
 const RATIO = { centre: 16 / 9, wide: 21 / 9, full: 0 };
 
 /** Scale and side margins for a window. `size` in per cent, `width` one of centre, wide, full. */
 export function hudFrame(w, h, { size = 100, width = "centre", touch = false } = {}) {
   const auto = touch ? 1 : Math.max(1, Math.min(h / 800, w / 1280, 2.7));
   // Never larger than the window can hold: 1280 x 640 units at the least on a computer
-  const most = touch ? 1.6 : Math.max(1, Math.min(w / 1000, h / 560));
+  // and on a telephone so that time, gap and buttons stay side by side and the road stays free
+  const most = touch ? Math.max(1, Math.min(1.6, w / (w > h ? 580 : 400), h / 330)) : Math.max(1, Math.min(w / 1000, h / 560));
   const scale = Math.min(most, auto * Math.max(80, Math.min(200, size)) / 100);
   const ratio = RATIO[width] ?? RATIO.centre;
   return { scale, gutter: ratio && !touch ? Math.max(0, (w - h * ratio) / 2) / scale : 0 };
 }
+/** Whether a finger on a level slider was scrolling: the browser took it for that, or it went up or down rather than along. */
+export const scrolled = (type, dx, dy) => type === "pointercancel" || (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.5);
 export const hud = {
   size: 100, width: "centre", scale: 1, mode: "auto",
   /** "auto" follows the window; "wide" gives a replay or a photo the whole width. */
@@ -226,18 +231,33 @@ export const hud = {
   set({ size = this.size, width = this.width } = {}, keep = true) {
     this.size = Math.max(80, Math.min(200, Number(size) || 100));
     this.width = Object.hasOwn(RATIO, width) ? width : "centre";
-    if (keep) { store.set("hud-size", String(this.size)); store.set("hud-width", this.width); }
+    if (keep) { store.set(sizeKey(), String(this.size)); store.set("hud-width", this.width); }
     this.layout();
     clearTimeout(this.timer); // the mirror is drawn where its frame stands
     this.timer = setTimeout(() => dispatchEvent(new Event("resize")), 250);
   },
 };
 if (typeof document !== "undefined" && typeof matchMedia === "function") {
-  hud.size = Math.max(80, Math.min(200, Number(store.get("hud-size")) || 100));
+  hud.size = Math.max(80, Math.min(200, Number(store.get(sizeKey())) || 100));
   hud.width = Object.hasOwn(RATIO, store.get("hud-width") ?? "") ? store.get("hud-width") : "centre";
   hud.layout();
   // First in line, so that whoever measures the display on the same event sees the new size
   addEventListener("resize", () => hud.layout(), true);
+  // A finger that lands on a slider and then scrolls the page did not mean the slider: it goes back to where it was
+  let slid = null;
+  addEventListener("pointerdown", (e) => { slid = e.pointerType === "touch" && e.target.matches?.("input[type=range]") ? { slider: e.target, was: e.target.value, x: e.clientX, y: e.clientY } : null; }, true);
+  const letGo = (e) => {
+    const now = slid;
+    slid = null;
+    if (!now || !scrolled(e.type, e.clientX - now.x, e.clientY - now.y)) return;
+    setTimeout(() => { // after the slider's own last word
+      if (now.slider.value === now.was) return;
+      now.slider.value = now.was;
+      for (const type of ["input", "change"]) now.slider.dispatchEvent(new Event(type, { bubbles: true }));
+    });
+  };
+  addEventListener("pointercancel", letGo, true);
+  addEventListener("pointerup", letGo, true);
   document.addEventListener("fullscreenchange", () => hud.layout());
   let moved = 0;
   addEventListener("mousemove", (e) => {
