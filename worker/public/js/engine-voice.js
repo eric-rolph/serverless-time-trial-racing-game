@@ -68,7 +68,7 @@ export class EngineVoice {
     const B = (hz, q) => new Band(rate, hz, q);
     this.chest = B(150, 0.8); this.throat = B(420, 0.7); this.edge = B(2100, 0.6); this.roarBand = B(1500, 0.45); this.jet = B(1000, 0.35); this.scream = B(1500, 0.7); this.mouth = B(2600, 0.75);
     this.snorkel = B(190, 1.1); this.trumpet = B(560, 0.9); this.airRush = B(1700, 0.5); this.popBand = B(520, 0.8); this.popEdge = B(1700, 0.9);
-    this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(3600, 0.8); this.tap = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
+    this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.clunkEnv = 0; this.lastOpen = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.turboPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0, 0, 0]; this.gain = 0.2; this.dullness = 0; this.pre = 0;
@@ -197,20 +197,21 @@ export class EngineVoice {
       pipe[i] = (v - this.hp[0]) * 1.2;
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
-      const breath = suck * (0.10 + 0.90 * open), draw = breath * (0.55 + 0.45 * wB);
+      const breath = suck * (0.10 + 0.90 * open), draw = breath * (0.84 + 0.16 * wB); // the strokes carry the sound of the air, not the noise in it
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = 0.9 * this.snorkel.step(breath + 0.25 * pipeEnd) + 1.0 * this.trumpet.step(breath + 0.35 * push * 3) + 0.9 * this.airRush.step(draw * (0.5 + 0.8 * open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
       air = tanh((air + 0.4 * (z0 + z1)) * 0.62); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
-      inlet[i] = (air - this.hp[3]) * 1.05;
+      inlet[i] = (air - this.hp[3]) * 1.28;
       if (!aux) continue;
 
       // Turbocharger, motor on the shaft, gears going in
-      let small = (this.whistle.step(wB) * 1.1 + this.whistle2.step(wA) * 0.6) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
+      let small = (this.whistle.step(wB) * 0.7 + this.whistle2.step(wA) * 0.3) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
       if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += 23 / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * 1.5; }
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
-      // Valves and gears of the camshafts: a dry rattle that only stands out while the engine idles
-      this.tap *= 1 - 1 / (0.0026 * r); small += this.valves.step(wA * this.tap) * (0.16 + 0.34 * idle);
+      // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
+      // that rings, not a burst of noise: dozens of those a second run together into static.
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.20 * idle);
       const deploy = open * smooth(8, 25, this.speed) * (1 - 0.8 * smooth(68, 82, this.speed)), harvest = Math.max(this.brake, 0.45 * back) * smooth(10, 26, this.speed);
       this.motor += (deploy - this.motor) * this.t100; this.regen += (harvest - this.regen) * this.t100;
       this.motorPh += (cyc * 15.6) / r; if (this.motorPh >= 1) this.motorPh -= Math.floor(this.motorPh);
