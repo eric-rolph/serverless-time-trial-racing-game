@@ -259,6 +259,46 @@ export function tramGeometry({ n, distance, kappa, at }) {
   return g;
 }
 
+/** Cross-section of a flat painted kerb: m from the edge of the road, height above the ground, place in the kerb picture. */
+export const PAINT_ROWS = [[-0.03, 0.004, 0.05], [0.07, 0.024, 0.16], [0.58, 0.032, 0.50], [1.06, 0.027, 0.83], [1.14, -0.08, 0.98]];
+/**
+ * Flat painted kerbs of the faster corners, as on a Grand Prix circuit: inside at the apex, outside at the turn-in and on the way out.
+ * Paint only: the physics knows the raised ones (raised(s)), and beside those and in the pit area (clear(s)) none is painted.
+ * Returns runs { start, len, sign }, sign as in edgeGeometry's side (+1 = left of the road).
+ */
+export function paintedKerbs({ n, distance, kappa, turns, raised, clear = () => false }) {
+  const step = distance[n] / n, st = (m) => Math.round(m / step), on = [new Uint8Array(n), new Uint8Array(n)], runs = [];
+  for (const { start, peak, peakIdx, direction } of turns) {
+    const inside = direction > 0 ? 0 : 1, top = (peakIdx - start + n) % n, bend = (j) => direction * kappa[(start + j + n) % n];
+    let len = top + 1; // counted here: a turn over the finish line is cut off in the list
+    while (len < n / 2 && bend(len) > 0.006) len++;
+    const mark = (k, a, b) => { for (let j = a; j <= b; j++) on[k][(start + j + 2 * n) % n] = 1; };
+    let a = top, b = top;
+    while (a > 0 && top - a < st(45) && bend(a - 1) > 0.62 * peak) a--;
+    while (b < len - 1 && b - top < st(45) && bend(b + 1) > 0.62 * peak) b++;
+    mark(inside, Math.min(a, top - st(8)), Math.max(b, top + st(8)));
+    if (peak < 0.009) continue; // flat out: the car never needs the outside
+    mark(1 - inside, Math.max(b, len - st(22)), Math.max(b, len - st(22)) + st(52));
+    if (peak > 0.012) mark(1 - inside, -st(20), st(6));
+  }
+  const away = st(14);
+  for (let s = 0; s < n; s++) {
+    if (clear(s)) on[0][s] = on[1][s] = 0;
+    if (raised(s)) for (let j = -away; j <= away; j++) on[0][(s + j + n) % n] = on[1][(s + j + n) % n] = 0;
+  }
+  for (const k of [0, 1]) {
+    let first = 0;
+    while (first < n && on[k][first]) first++;
+    if (first === n) continue;
+    for (let i = 1, from = -1; i <= n; i++) {
+      const here = i < n && on[k][(first + i) % n];
+      if (here && from < 0) from = i;
+      else if (!here && from >= 0) { if (i - from >= st(12)) runs.push({ start: (first + from) % n, len: i - from, sign: k ? 1 : -1 }); from = -1; }
+    }
+  }
+  return runs.sort((p, q) => p.start - q.start);
+}
+
 /** Where the edging is concrete: in towns, along the start straight and beside kerbs, elsewhere now and then. */
 export function rimRule({ n, distance, city, kerbAt }) {
   const beside = [new Uint8Array(n), new Uint8Array(n)], step = distance[n] / n, pad = Math.ceil(9 / step), start = Math.ceil(120 / step);
