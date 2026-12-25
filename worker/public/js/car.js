@@ -13615,11 +13615,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       camera.up.copy(_chassisUp).lerp(_worldUp, hLock).normalize();
       camera.lookAt(gaze);
       camera.up.set(0, 1, 0);
-      const totalYaw = (feel.lookYaw || 0) * helmetGain + gYaw;
+      const totalYaw = (feel.eyeYaw ?? (feel.lookYaw || 0) * helmetGain) + gYaw;
       if (totalYaw) camera.rotateY(totalYaw);
       const totalPitch = ((feel.pitchOffset || 0) * helmetGain + seatPitch) * gCos;
       if (totalPitch) camera.rotateX(totalPitch);
-      const totalRoll = ((feel.rollOffset || 0) * helmetGain - gRoll * hLock * 0.55) * gCos;
+      const totalRoll = ((feel.eyeRoll ?? (feel.rollOffset || 0) * helmetGain) - gRoll * hLock * 0.55) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);

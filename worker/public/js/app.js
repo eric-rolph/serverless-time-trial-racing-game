@@ -13,6 +13,7 @@ import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM } from "./input.js";
+import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
@@ -10606,7 +10607,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       alpha,
     ) * 0.5;
     _carTelParams.virtualWheel = virtualWheelEl.checked;
-    _carTelParams.rimAngle = lastSteer * RIM_LOCK_DEG * Math.PI / 180;
+    _carTelParams.rimAngle = rimDeg(lastSteer, input.device, RIM_LOCK_DEG) * Math.PI / 180;
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;
