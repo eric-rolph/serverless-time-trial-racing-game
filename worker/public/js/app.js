@@ -281,7 +281,7 @@ scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
 // Crumple; the ghost keeps its own pristine geometries and gets none.
 const crumple = new Crumple(car);
-const ghostCar = buildCar(0xbfd9ff, 0.35, true, false, heroAssets); // translucent, with static wheels
+const ghostCar = buildCar(0xbfd9ff, 0.35, true, false, heroAssets, { shape: activeTeamLivery.id }); // translucent, with static wheels
 ghostCar.visible = false;
 ghostCar.userData.ghost = true; // nobody sits in it
 scene.add(ghostCar);
@@ -4923,6 +4923,12 @@ function selectTeamLivery(teamId) {
   activeTeamLivery = resolveTeamLivery(teamId);
   storageSet("sttr-team-livery", activeTeamLivery.id);
   car.userData.setLivery?.(activeTeamLivery.id);
+  if (car.userData.shape && car.userData.shape !== activeTeamLivery.id) { // each team has its own body: bend the undamaged one, then dents start from there
+    crumple.reset();
+    car.userData.setShape(activeTeamLivery.id);
+    crumple.rebase();
+    ghostCar.userData.setShape(activeTeamLivery.id);
+  }
   destruction.setTeamPalette?.(activeTeamLivery.primaryHex, activeTeamLivery.accentHex);
   for (let i = 0; i < wheelMeshes.length; i++) {
     wheelMeshes[i].userData.setRimAccent?.(activeTeamLivery.rimLipHex);

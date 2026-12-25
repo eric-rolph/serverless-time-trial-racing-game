@@ -188,7 +188,7 @@ export class PitStops {
       const R = o.userData.room; if (R) { v.set(R.x, 0, R.z).applyMatrix4(o.matrixWorld); this._into(v, t); const m = this.crews[0].room; m.open = Math.hypot(t[0] - this.side * R.at[0], t[2] - R.at[1]) < 0.15; m.base = t[1]; this.crews[0].settle(); } // the stools are where the crew looks for them
       const w = this.staff.people.find((p) => p.board); if (w) { const at = this._v3.set(0, w.board, 0).applyMatrix4(o.matrixWorld).y - this.frame.y; this.board.at = { x: w.x, y: w.y, z: w.z, wall: at }; this.held = true; this.staff.give(this.board); }
     });
-    if (car && this.spare?.of !== car) this._spareNose(car);
+    if (car && (this.spare?.of !== car || this.spare.shape !== car.userData.shape)) this._spareNose(car); // each team has its own nose
     this.player = car; this.playerWheels = wheels.length === 4 ? wheels : null;
   }
 
@@ -236,7 +236,7 @@ export class PitStops {
   /** A nose with its wing as it was made, from the parts of the car before anything has happened to it: one mesh. It waits on its stand. */
   _spareNose(car) {
     const T = this.#T, P = car.userData.detachableParts, had = this.spare; if (had?.mesh) for (const o of [had.mesh, had.wreck]) { o.removeFromParent(); o.geometry.dispose(); }
-    const S = this.spare = { of: car }, own = [P?.front_wing_L, P?.front_wing_R, P?.nose_cone]; if (own.some((p) => !p?.userData.bodyMeshes.length)) return;
+    const S = this.spare = { of: car, shape: car.userData.shape }, own = [P?.front_wing_L, P?.front_wing_R, P?.nose_cone]; if (own.some((p) => !p?.userData.bodyMeshes.length)) return;
     S.own = own; S.moved = S.bent = false; S.next = 0; S.parts = []; let total = 0;
     own.forEach((part, k) => part.userData.bodyMeshes.forEach((m) => { S.parts.push({ k, from: m.geometry, mesh: m, at: total }); total += m.geometry.attributes.position.count; }));
     const g = new T.BufferGeometry(), materials = [], lists = [], common = Object.keys(S.parts[0].from.attributes).filter((n) => S.parts.every((q) => q.from.attributes[n]));

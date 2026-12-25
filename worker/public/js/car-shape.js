@@ -1,0 +1,193 @@
+// Eight design houses from one body. Every team bends the space around the shared car a little: smoothly, the same on both
+// sides, and not at all where the wheels, the driver, the halo and the moving rear flap are. Whatever is joined on the
+// shared car stays joined on every team's car, because both sides of a joint go through the same bend.
+// Car space, metres: +X the car's left, +Y up, +Z ahead. No Three.js here.
+import { HUB_F, HUB_R } from "./car-size.js";
+
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
+const N = 256, Z0 = -2.3, ZL = 4.8;
+
+/** Monotone cubic through (station, value), sampled in even steps: no kinks, no overshoot. */
+function row(stations, values, z0 = Z0, len = ZL) {
+  const o = stations.map((s, i) => [s, values[i]]).sort((a, b) => a[0] - b[0]), n = o.length, d = [], m = [], out = new Float32Array(N + 1);
+  for (let i = 0; i < n - 1; i++) d.push((o[i + 1][1] - o[i][1]) / (o[i + 1][0] - o[i][0]));
+  for (let i = 0; i < n; i++) m.push(i === 0 || i === n - 1 || d[i - 1] * d[i] <= 0 ? 0 : (2 * d[i - 1] * d[i]) / (d[i - 1] + d[i]));
+  for (let k = 0; k <= N; k++) {
+    const z = z0 + (len * k) / N;
+    if (z <= o[0][0]) { out[k] = o[0][1]; continue; }
+    if (z >= o[n - 1][0]) { out[k] = o[n - 1][1]; continue; }
+    let i = 0;
+    while (z > o[i + 1][0]) i++;
+    const h = o[i + 1][0] - o[i][0], t = (z - o[i][0]) / h, t2 = t * t, t3 = t2 * t;
+    out[k] = (2 * t3 - 3 * t2 + 1) * o[i][1] + (t3 - 2 * t2 + t) * h * m[i] + (3 * t2 - 2 * t3) * o[i + 1][1] + (t3 - t2) * h * m[i + 1];
+  }
+  return out;
+}
+const read = (r, v, z0 = Z0, len = ZL) => { const f = Math.min(N - 1e-3, Math.max(0, ((v - z0) / len) * N)), i = f | 0; return r[i] + (r[i + 1] - r[i]) * (f - i); };
+
+// Stations of the team tables below.
+const POD_Z = [0.585, 0.30, -0.05, -0.45, HUB_R + 0.35], COVER_Z = [-0.60, -0.80, -1.00, HUB_R + 0.10];
+const FIN_Z = [-0.64, -0.80, -0.95, HUB_R + 0.22, HUB_R + 0.13, HUB_R + 0.05], SPAN = [0.17, 0.28, 0.40, 0.51, 0.60];
+// The shared body (tables POD and COVER in tools/blender/ar01_hero.py): outer side, roof, underside and widest line of the pod; duct and fin.
+const Z_POD = [0.585, 0.30, 0, -0.30, -0.60, -0.85, -0.95, HUB_R + 0.25, HUB_R + 0.12];
+const BASE = {
+  out: row(Z_POD, [0.702, 0.736, 0.738, 0.702, 0.602, 0.446, 0.366, 0.298, 0.232]), top: row(Z_POD, [0.345, 0.350, 0.331, 0.290, 0.238, 0.198, 0.180, 0.164, 0.138]),
+  low: row(Z_POD, [0.112, 0.086, 0.034, -0.040, -0.110, -0.142, -0.130, -0.108, -0.074]), mid: row(Z_POD, [0.236, 0.230, 0.200, 0.156, 0.102, 0.062, 0.053, 0.044, 0.040]),
+  duct: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.082, HUB_R + 0.05], [0.79, 0.70, 0.62, 0.52, 0.45, 0.39, 0.36]),
+  fin: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.112, HUB_R + 0.082, HUB_R + 0.05], [0.800, 0.782, 0.732, 0.686, 0.652, 0.610, 0.500, 0.372]),
+};
+const FLOOR_Y = -0.140; // the floor stays where it is
+const NONE = [0, 0, 0, 0, 0];
+
+/**
+ * What makes each house different. Lengths in metres added to the shared body, ratios where a 1 stands.
+ * nose [width x, tip up, tip back]; wingLe, wingTe front wing's leading and trailing edge along the span; plate its endplate's upper edge [rear, front];
+ * podOut, podTop, podLow, tilt outer side, roof, underside and slope of the roof; tuck body below the pod steps in; lip inlet [ahead, upper lip ahead of the lower];
+ * cover its width x; fin crest, never below the shared one, which stands on the lowest line the rules allow; air intake [width x, height x];
+ * rear [upper front corner of the endplate cut, pylons apart].
+ */
+export const SHAPES = Object.freeze({
+  valenza: { house: "low nose, long undercut", nose: [0.92, -0.012, 0], wingLe: NONE, wingTe: [0, 0.018, 0.028, 0.008, -0.010], plate: [0.010, 0.015],
+    podOut: [0.010, 0, 0.012, 0.030, 0.010], podTop: [0.012, 0, -0.012, -0.025, -0.012], podLow: [0.020, 0.050, 0.070, 0.050, 0.020], tilt: NONE, tuck: [0.02, 0.07, 0.09, 0.07, 0.02], lip: [0, 0.03],
+    cover: [0.94, 0.90, 0.92, 1], fin: [0, 0.005, 0.010, 0.010, 0.010], air: [0.84, 0.90], rear: [0.015, 0] },
+  kronos: { house: "short high nose, flat deck", nose: [1.12, 0.050, 0.055], wingLe: [0, 0.006, 0, 0, 0], wingTe: [0, -0.005, 0.010, 0.018, 0.010], plate: [0, 0],
+    podOut: [0.020, 0.005, 0.015, 0.060, 0.050], podTop: [0.010, 0.002, 0.018, 0.060, 0.060], podLow: [0.060, 0.080, 0.095, 0.080, 0.040], tilt: NONE, tuck: [0.04, 0.08, 0.10, 0.09, 0.03], lip: [0, 0.02],
+    cover: [0.90, 0.86, 0.88, 1], fin: [0, 0.020, 0.040, 0.050, 0.045], air: [0.95, 1.0], rear: [0.060, 0] },
+  solara: { house: "wide shoulders, water slide", nose: [1.15, -0.008, 0.020], wingLe: NONE, wingTe: [0, -0.015, 0, 0.034, 0.022], plate: [-0.030, -0.022],
+    podOut: [0.040, 0.016, 0.040, 0.085, 0.045], podTop: [0.016, 0.026, 0.012, -0.055, -0.045], podLow: [-0.030, -0.018, 0, 0, 0], tilt: [0, -0.024, -0.070, -0.075, -0.020], tuck: [-0.010, 0, 0, 0, 0], lip: [0.040, 0.020],
+    cover: [1.08, 1.14, 1.12, 1.03], fin: NONE, air: [1.16, 1.00], rear: [0, 0.035] },
+  marlin: { house: "almost no pods, tall fin", nose: [1.00, 0.018, 0.015], wingLe: NONE, wingTe: [0, -0.005, -0.028, 0.020, 0.024], plate: [0.040, 0.030],
+    podOut: [-0.130, -0.150, -0.150, -0.110, -0.035], podTop: [0.014, 0.022, 0.010, 0, 0], podLow: [-0.030, 0, 0.030, 0.030, 0.010], tilt: NONE, tuck: [0.08, 0.13, 0.15, 0.10, 0.03], lip: [-0.045, 0],
+    cover: [0.90, 0.82, 0.85, 0.96], fin: [0.020, 0.080, 0.125, 0.150, 0.140], air: [0.86, 1.10], rear: [0, 0] },
+  thornhill: { house: "broad nose, slab sides, inwash", nose: [1.42, 0.000, 0.015], wingLe: NONE, wingTe: [0, 0.006, 0.006, 0.006, 0.006], plate: [0.045, 0.045],
+    podOut: [0.035, 0.005, -0.045, -0.100, -0.060], podTop: [0.010, 0.014, 0.026, 0.034, 0.022], podLow: [-0.028, -0.024, 0, 0.010, 0], tilt: NONE, tuck: [0, 0, 0.02, 0.05, 0.03], lip: [0, -0.030],
+    cover: [1.04, 1.08, 1.05, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.20, 0.86], rear: [0, 0.035] },
+  kurokawa: { house: "tube pods, deepest undercut", nose: [0.92, 0.030, 0], wingLe: [0, -0.006, 0.012, -0.004, 0], wingTe: [0, 0.050, -0.016, 0.040, -0.006], plate: [0, 0.020],
+    podOut: [-0.030, -0.035, -0.050, -0.065, -0.020], podTop: [0.014, 0.018, 0.012, -0.010, -0.020], podLow: [0.080, 0.120, 0.135, 0.110, 0.045], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.08, 0.13, 0.14, 0.12, 0.05], lip: [0.025, 0.040],
+    cover: [0.86, 0.78, 0.80, 0.95], fin: [0.012, 0.035, 0.055, 0.065, 0.055], air: [0.80, 1.14], rear: [0.075, 0] },
+  nocturne: { house: "cooling over the driver, steep downwash", nose: [1.28, 0.012, 0], wingLe: NONE, wingTe: [0, 0.040, 0.020, -0.018, -0.025], plate: [-0.040, -0.035],
+    podOut: [-0.015, -0.010, -0.030, -0.110, -0.050], podTop: [0, -0.022, -0.080, -0.085, -0.045], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
+    cover: [1.14, 1.24, 1.18, 1.06], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.25, 1.14], rear: [0.070, 0] },
+  hyperion: { house: "forward wedge with an overbite", nose: [0.95, 0.055, 0.045], wingLe: [0, 0.010, 0.004, 0, 0], wingTe: [0, 0.050, 0.040, -0.024, -0.026], plate: [-0.040, 0.030],
+    podOut: [0.035, 0.014, 0.040, 0.085, 0.055], podTop: [0.016, 0.002, -0.014, -0.010, 0.010], podLow: [0.035, 0.055, 0.045, 0.015, 0], tilt: [0, -0.030, -0.070, -0.080, -0.030], tuck: [0.04, 0.07, 0.05, 0.02, 0], lip: [0.035, 0.090],
+    cover: [1, 1.02, 1.05, 1.04], fin: [0.010, 0.040, 0.070, 0.085, 0.075], air: [1.0, 0.88], rear: [0, 0] },
+});
+
+const made = new Map();
+/** The bend of one team: f(x, y, z, out) writes the new place and tells whether the point moved. */
+export function teamBend(id) {
+  const t = SHAPES[id];
+  if (!t) return null;
+  if (!made.has(id)) made.set(id, makeBend(t));
+  return made.get(id);
+}
+
+export function makeBend(t) {
+  const [noseW, noseUp, noseBack] = t.nose, le = row(SPAN, t.wingLe, 0, 1), te = row(SPAN, t.wingTe, 0, 1), [plateR, plateF] = t.plate;
+  const out = row(POD_Z, t.podOut), top = row(POD_Z, t.podTop), low = row(POD_Z, t.podLow), tilt = row(POD_Z, t.tilt), tuck = row(POD_Z, t.tuck), [lipZ, lipR] = t.lip;
+  const cover = row(COVER_Z, t.cover), fin = row(FIN_Z, [...t.fin, 0]), [airW, airH] = t.air, [cut, apart] = t.rear;
+  return function bend(x, y, z, o) {
+    const a = x < 0 ? -x : x;
+    let dx = 0, dy = 0, dz = 0;
+    if (z > HUB_F + 0.20) {
+      // Nose, with the cameras on its sides; the wing below it stays level.
+      const near = 1 - smooth(0.19, 0.36, a);
+      if (near > 0) {
+        const up = smooth(-0.10, -0.03, y) * near;
+        dx += (noseW - 1) * Math.min(a, 0.17) * smooth(HUB_F + 0.20, HUB_F + 0.85, z) * near;
+        dy += noseUp * smooth(HUB_F + 0.32, HUB_F + 1.10, z) * up;
+        dz -= noseBack * smooth(HUB_F + 0.45, HUB_F + 1.15, z) * up;
+      }
+      const wing = smooth(HUB_F + 0.38, HUB_F + 0.50, z);
+      if (a > 0.12 && wing > 0) {
+        const s = Math.min(a, 0.60), lead = HUB_F + 1.17 - 0.135 * (s / 0.56) ** 1.8, back = Math.min(1, Math.max(0, (lead - z) / 0.46));
+        dy += (read(le, s, 0, 1) + read(te, s, 0, 1) * back ** 1.25) * smooth(0.12, 0.22, a) * (1 - smooth(0.60, 0.70, a)) * wing;
+        const rear = smooth(HUB_F + 0.80, HUB_F + 0.60, z);
+        dy += (plateR * rear + plateF * (1 - rear)) * smooth(-0.06, 0.10, y) * smooth(0.585, 0.625, a) * wing;
+      }
+    } else if (z > -1.40 && z < 0.86 && a > 0.10) {
+      // Sidepods, their inside, and the dark body below them down to the floor.
+      const roof = read(BASE.top, z), under = read(BASE.low, z), side = read(BASE.out, z), high = 1 - smooth(roof + 0.015, roof + 0.10, y);
+      if (high > 0 && y > FLOOR_Y) {
+        const ends = smooth(HUB_R - 0.05, HUB_R + 0.22, z) * (1 - smooth(0.74, 0.86, z)), grow = read(out, z), wide = 1 - smooth(side + 0.012, side + 0.075 + 2 * Math.abs(grow), a);
+        const inner = smooth(0.27, 0.42, a), v = Math.min(1, Math.max(0, (y - under) / (roof - under))), reach = Math.max(0.20, side - 0.34), k = Math.min(1, Math.max(0, (a - side + reach) / reach));
+        const lift = read(low, z), all = ends * wide * high;
+        const rise = lift * (1 - v) * Math.min(1, (y - FLOOR_Y) / Math.max(0.06, under - FLOOR_Y)) + (read(top, z) + read(tilt, z) * k * k) * v; // nothing at the floor
+        dy += rise * inner * all;
+        const pod = smooth(under - 0.03, under + 0.09, y);
+        dx += (grow * k * pod - read(tuck, z) * smooth(0.22, 0.62, a) * (1 - pod) * smooth(FLOOR_Y, Math.max(FLOOR_Y + 0.07, under), y)) * all;
+        dz += (lipZ * smooth(0.05, 0.56, z) + lipR * (v - 0.5) * smooth(0.25, 0.585, z)) * inner * pod * all;
+      }
+    }
+    if (z < -0.26 && z > HUB_R && a < 0.52 && y > 0.05) {
+      // Intake over the driver with the camera on it, engine cover, spine.
+      const air = smooth(-0.26, -0.34, z) * smooth(-1.10, -0.62, z), mid = 1 - smooth(0.16, 0.24, a);
+      if (air * mid > 0) {
+        const up = smooth(0.46, 0.57, y) * air * mid;
+        dy += (airH - 1) * Math.min(0.131, Math.max(-0.104, y - 0.672)) * up;
+        dx += (airW - 1) * Math.min(a, 0.124) * up;
+      }
+      const top = read(BASE.duct, z);
+      dx += (read(cover, z) - 1) * Math.min(a, 0.33) * (1 - smooth(0.33, 0.52, a)) * smooth(-0.42, -0.60, z) * smooth(HUB_R + 0.04, HUB_R + 0.20, z) * smooth(0.06, 0.22, y) * (1 - 0.7 * air * smooth(0.50, 0.62, y));
+      if (a < 0.10) dy += read(fin, z) * Math.min(1, Math.max(0, (y - top) / Math.max(0.02, read(BASE.fin, z) - top))) * (1 - smooth(0.03, 0.10, a));
+    } else if (z < HUB_R - 0.10) {
+      if (a > 0.553) dy -= cut * smooth(0.55, 0.715, y) * smooth(HUB_R - 0.42, HUB_R - 0.18, z); // endplate, ahead of the moving flap
+      else if (apart && a < 0.22) dx += apart * smooth(0.028, 0.065, a) * (1 - smooth(0.095, 0.22, a)) * smooth(0.15, 0.36, y) * (1 - smooth(0.56, 0.585, y)); // rear wing pylons
+    }
+    o[0] = x + (x < 0 ? -dx : dx);
+    o[1] = y + dy;
+    o[2] = z + dz;
+    return dx !== 0 || dy !== 0 || dz !== 0;
+  };
+}
+
+const E = 0.002, _o = [0, 0, 0], _a = [0, 0, 0], _b = [0, 0, 0], _c = [0, 0, 0];
+/** Bends one point in car space with its normal; the normal turns with the local stretch. Results in out[0..5]. */
+export function bendPoint(f, x, y, z, nx, ny, nz, out) {
+  if (!f(x, y, z, _o)) { // the place may still tilt right at the edge of a bend, but there the slope is zero
+    out[0] = x; out[1] = y; out[2] = z; out[3] = nx; out[4] = ny; out[5] = nz;
+    return false;
+  }
+  f(x + E, y, z, _a); f(x, y + E, z, _b); f(x, y, z + E, _c);
+  const ax = _a[0] - _o[0], ay = _a[1] - _o[1], az = _a[2] - _o[2], bx = _b[0] - _o[0], by = _b[1] - _o[1], bz = _b[2] - _o[2], cx = _c[0] - _o[0], cy = _c[1] - _o[1], cz = _c[2] - _o[2];
+  const X = (by * cz - bz * cy) * nx + (cy * az - cz * ay) * ny + (ay * bz - az * by) * nz, Y = (bz * cx - bx * cz) * nx + (cz * ax - cx * az) * ny + (az * bx - ax * bz) * nz;
+  const Z = (bx * cy - by * cx) * nx + (cx * ay - cy * ax) * ny + (ax * by - ay * bx) * nz, l = 1 / (Math.hypot(X, Y, Z) || 1);
+  out[0] = _o[0]; out[1] = _o[1]; out[2] = _o[2]; out[3] = X * l; out[4] = Y * l; out[5] = Z * l;
+  return true;
+}
+
+const zonesMade = new Map();
+/** Where the printed marks of a team go: moved and sized with the body below them, never bent. */
+export function teamZones(id, zones) {
+  const f = teamBend(id);
+  if (!f) return zones;
+  if (zonesMade.has(id)) return zonesMade.get(id);
+  const side = {}, top = {}, o = [0, 0, 0];
+  for (const [k, v] of Object.entries(zones.side)) side[k] = { ...v };
+  for (const [k, v] of Object.entries(zones.top)) top[k] = { ...v };
+  const T = side.title, at = [];
+  for (let k = -4; k <= 4; k++) {
+    const z = T.z + (k / 8) * T.len, x = read(BASE.out, z) - 0.004, m = read(BASE.mid, z), h = 0.32 * (read(BASE.top, z) - read(BASE.low, z));
+    f(x, m, z, o); const dy = o[1] - m;
+    f(x, m + h, z, o); const hi = o[1];
+    f(x, m - h, z, o);
+    at.push([z - T.z, dy, (hi - o[1]) / (2 * h)]);
+  }
+  const zz = at.reduce((s, q) => s + q[0] * q[0], 0), room = Math.min(1, ...at.slice(1, -1).map((q) => q[2]));
+  T.y += at.reduce((s, q) => s + q[1], 0) / at.length;
+  T.tilt += at.reduce((s, q) => s + q[0] * q[1], 0) / zz;
+  T.cap *= room;
+  T.len *= Math.max(0.75, Math.min(1, room * 1.12));
+  const F = side.fin, tall = SHAPES[id].fin[2];
+  F.y += tall * 0.55;
+  F.cap *= 1 + 3 * tall;
+  F.len *= 1 + 3 * tall;
+  if (SHAPES[id].rear[0] > 0.05) { side.rearNumber.z -= 0.045; side.rearNumber.y -= 0.012; side.rearNumber.cap *= 0.88; }
+  const D = top.deck;
+  f(D.x, read(BASE.top, D.z), D.z, o);
+  D.x = o[0];
+  D.cap *= Math.min(1, 1 + 2.2 * Math.min(0, read(row(POD_Z, SHAPES[id].podOut), D.z)));
+  const made = { side, top };
+  zonesMade.set(id, made);
+  return made;
+}

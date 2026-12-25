@@ -1816,7 +1816,9 @@ describe("AR-01 rendering batches", () => {
     }
     extCameras.push([0, 0.55, 3.6], [0, 0.55, -3.6]);
 
-    for (const [label, car] of [["ar01_body.glb", glbCar], ["procedural", procCar]]) {
+    // Also the teams whose bodies differ most from the shared one: nothing inside may show through any of them.
+    const teamCars = ["marlin", "kurokawa", "nocturne"].map((id) => [`body of ${id}`, buildCar(id, 1, false, true, { ar01Body })]);
+    for (const [label, car] of [["ar01_body.glb", glbCar], ["procedural", procCar], ...teamCars]) {
       car.updateMatrixWorld(true);
       const internal = named(car, "internal reveals");
       const intRad = named(car, "internal radiators");
