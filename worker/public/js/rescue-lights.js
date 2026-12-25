@@ -53,7 +53,7 @@ export const LAMPS = {
   rescueTruck: { head: [0.71, 0.92, 3.16], lamps: [[0.54, 2.45, 1.32, BLUE, 0], [-0.54, 2.45, 1.32, BLUE, 1], [0.98, 2.83, -3.13, BLUE, 1], [-0.98, 2.83, -3.13, BLUE, 0], [0.98, 2.83, 0.80, BLUE, 0], [-0.98, 2.83, 0.80, BLUE, 1], [0.36, 0.60, 3.35, BLUE, 0], [-0.36, 0.60, 3.35, BLUE, 1]], hide: [[1.12, 0.5, 2.74, -3.20, 0.96], [0.94, 0.5, 2.30, 0.96, 2.10], [0.95, 0.4, 1.34, 2.0, 3.10]] },
   craneFlatbed: { head: [0.79, 0.70, 4.36], lamps: [[0.45, 2.89, 3.30, AMBER, 0], [-0.45, 2.89, 3.30, AMBER, 1], [0, 2.86, 2.46, AMBER, 2], [0.40, 1.44, 4.30, AMBER, 0], [-0.40, 1.44, 4.30, AMBER, 1]], hide: [[1.10, 0.6, 2.68, 2.35, 4.18], [1.18, 0.85, 1.08, -4.25, 2.30], [1.15, 1.0, 1.88, 1.60, 1.70]] },
 };
-const N4 = new Float64Array(4);
+const N4 = new Float64Array(4), MEDICAL = [0, 0.45, 1.08];
 /** Does the line from a lamp to the camera pass through the vehicle itself? */
 function hidden(boxes, x, y, z, cx, cy, cz) {
   for (let k = 0; k < boxes.length; k++) {
@@ -146,6 +146,12 @@ void main() {
     if (b + a > 0.02) beat.set(0.25 * b + 4.2 * a, 0.9 * b + 1.7 * a, 5.6 * b + 0.12 * a);
     if (h > 0.05 || b + a > 0.02) this._beat(e, far, H[2], h * dim, beat);
     if (h > 0.05 || b + a > 0.02) { this.m++; this._lay(v, ground, s, H[2]); }
+  }
+
+  /** The medical warning light of a crashed car, before the cockpit: blue, twice a second, for everybody who comes to help. e: the car's world matrix. */
+  medical(e, seed = 0) {
+    const ph = (this.time * 2 + seed) % 1, a = ph < 0.42 ? 1 : Math.max(0, 1 - (ph - 0.42) / 0.10); if (a < 0.02) return;
+    const s = a * (0.5 + 0.8 * this.night); this._glow(e, MEDICAL, 0.30 + 0.08 * this.night, 0.12 * s, 0.44 * s, 2.3 * s);
   }
 
   _beat(e, far, front, head, colour) {

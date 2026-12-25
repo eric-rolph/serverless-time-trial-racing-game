@@ -5284,7 +5284,7 @@ export class RaceEffects {
           const backSpd = Math.min(16.5, 4.4 + spd * 0.16);
           this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
           this._spawnVel.addScaledVector(this._rvRight, sideSign * (0.40 + spdN * 0.95) + (Math.random() - 0.5) * 1.35);
-          this._spawnVel.y = (isCenter ? 2.85 : 2.25) + spdN * 3.15 + Math.random() * 1.15;
+          this._spawnVel.y = ((isCenter ? 2.85 : 2.25) + spdN * 3.15 + Math.random() * 1.15) * (0.08 + 1.04 * Math.random());
 
           const lampCore = isCenter && rainFlash && Math.abs(lat) < 0.18 && aft < 2.30 && hgt < 0.95 && Math.random() < 0.16;
           const colHex = lampCore
@@ -5297,7 +5297,7 @@ export class RaceEffects {
             (isCenter ? 2.40 : 1.95) + spdN * 1.35,
             0.68 + Math.random() * 0.36,
             colHex,
-            (lampCore ? 0.15 : 0.095 + 0.060 * spdN) * w * (0.74 + 0.26 * distAtt),
+            (lampCore ? 0.15 : 0.095 + 0.125 * spdN) * w * (0.74 + 0.26 * distAtt),
             1.36,
             isCenter ? 1.05 : 0.82,
             1.40 + Math.random() * 0.38,
@@ -6070,7 +6070,7 @@ export class RaceEffects {
             ? outSign * (0.18 + sprayV * 0.45) + (Math.random() - 0.5) * (1.45 + sprayV * 0.95)
             : outSign * ((isRear ? 0.26 : 0.22) + sprayV * 0.48) + (Math.random() - 0.5) * (isRear ? 1.35 : 0.85);
           const jetUp = isUpperCurtain
-            ? (1.9 + sprayV * 2.2) + Math.random() * 1.2
+            ? ((1.9 + sprayV * 2.2) + Math.random() * 1.2) * (0.25 + 0.85 * Math.random())
             : (isRear ? (0.8 + sprayV * 1.1) : (0.7 + sprayV * 0.8)) + Math.random() * 0.8;
           this._spawnVel.set(
             this._right.x * jetLat - this._fwd.x * jetBack,
@@ -6411,7 +6411,7 @@ export class RaceEffects {
             .add(carGroup.position);
           const jetBack = 4.6 + speed * (0.14 + Math.random() * 0.08);
           const jetLat = vSign * (0.24 + sprayV * 0.52) + turbLat * 1.35;
-          const jetUp = (2.65 + sprayV * 3.75 + Math.random() * 1.25) * 1.25;
+          const jetUp = (2.65 + sprayV * 3.75 + Math.random() * 1.25) * (0.06 + 1.34 * Math.random()); // a curtain that stands on the road, not a cloud above it
           this._spawnVel.set(
             this._right.x * jetLat - this._fwd.x * jetBack,
             jetUp,
@@ -6422,10 +6422,10 @@ export class RaceEffects {
             this._spawnPos,
             this._spawnVel,
             0.34 + Math.random() * 0.16,
-            2.15 + sprayV * 1.12 * (0.84 + Math.random() * 0.30),
+            2.35 + sprayV * 1.45 * (0.84 + Math.random() * 0.30),
             0.68 + Math.random() * 0.36,
             mistTint,
-            (0.095 + 0.062 * sprayV) * opacityMult * wetness,
+            (0.095 + 0.135 * sprayV) * opacityMult * wetness,
             1.28,
             1.35,
             1.44 + Math.random() * 0.40,
@@ -6517,7 +6517,7 @@ export class RaceEffects {
             2.20 + sprayV * 1.12 * (0.82 + r2 * 0.30),
             life,
             (s % 3 === 0) ? 0xf2f7fd : ((s & 1) ? 0xe6f0fa : 0xd8e4f0),
-            (0.095 + 0.062 * sprayV) * opacityMult * wetness,
+            (0.095 + 0.135 * sprayV) * opacityMult * wetness,
             1.28,
             1.31,
             1.44 + r2 * 0.38,
