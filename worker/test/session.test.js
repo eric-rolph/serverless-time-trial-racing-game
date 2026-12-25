@@ -7,7 +7,7 @@ import { HUB_R, HUB_X, WING_TIP } from "../public/js/car-size.js";
 import { DistanceTrace } from "../public/js/trace.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { Input } from "../public/js/input.js";
-import { brakingZones, hudFrame, lineMode, untilText, venue } from "../public/js/session.js";
+import { brakingZones, hudFrame, lineMode, scrolled, untilText, venue } from "../public/js/session.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -193,6 +193,13 @@ describe("the driving display", () => {
     expect(hudFrame(1280, 720, { size: 200 }).scale).toBeLessThanOrEqual(1.3);
     expect(hudFrame(3440, 1440, { width: "full" }).gutter).toBe(0);
     expect(hudFrame(844, 390, { touch: true })).toEqual({ scale: 1, gutter: 0 });
+    // The largest size on a telephone leaves the road free
+    expect(hudFrame(952, 427, { touch: true, size: 200 }).scale).toBeCloseTo(1.294, 2);
+    expect(hudFrame(667, 375, { touch: true, size: 200 }).scale).toBeLessThan(1.16);
+    expect(hudFrame(390, 844, { touch: true, size: 200 }).scale).toBe(1);
+  });
+  it("takes a finger that scrolls over a slider for what it is", () => {
+    expect([scrolled("pointercancel", 0, 0), scrolled("pointerup", 5, -120), scrolled("pointerup", 90, 30), scrolled("pointerup", 0, 4)]).toEqual([true, true, false, false]);
   });
   it("keeps the old racing line switch working under the new choice", () => {
     expect(lineMode(null, "true", false)).toBe("full");
