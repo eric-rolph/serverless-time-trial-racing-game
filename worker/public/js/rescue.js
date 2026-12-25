@@ -3693,6 +3693,11 @@ void main() {
     }
     bm.count = nb; bm.visible = nb > 0;
     if (nb) { bm.instanceMatrix.needsUpdate = true; bm.instanceColor.needsUpdate = true; draws++; }
+    // Cars that were hit hard flash blue until the scene is over: the waiting ones too, for that is how the crews tell them apart
+    if (this.hasCam) for (const list of [this.scenes, this.queue]) for (const q of list) {
+      const e = q.on && q.hasCar !== false && q.model?.visible !== false && q.model?.matrixWorld?.elements;
+      if (e && (triage(q) < 3 || q.severity >= 0.8)) L.medical(e, (q.carIndex + 1) * 0.37);
+    }
     if (this.hasCam) draws += L.end(); else L.hide();
     this._quiet = false;
     const st = this._stats;

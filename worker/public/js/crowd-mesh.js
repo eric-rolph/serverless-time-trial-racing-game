@@ -30,6 +30,7 @@ import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { assignFaces, createNearPeople } from "./people-near.js";
 import { startFirst } from "./loader.js";
+import { CrowdPhones } from "./crowd-phones.js";
 
 // ---------------------------------------------------------------------------
 // Bodies. One mesh per detail level; the vertex shader poses it from a few numbers per person.
@@ -1533,6 +1534,8 @@ export function createCrowdSystem({
   group.add(close);
   group.levels = [{ distance: 0, hysteresis: 0, object: close }];
   group.update = (camera) => chooseLevels(camera);
+  const phones = new CrowdPhones(uniforms, { REC, ...F });
+  group.add(phones.points);
 
   const stats = { people: 0, draws: 0, seats: 0, smashed: 0, near: 0, mid: 0, far: 0, triangles: 0 };
   const venues = [];
@@ -1755,6 +1758,7 @@ export function createCrowdSystem({
   function chooseLevels(camera) {
     const cam = camera.matrixWorld.elements, cx = cam[12], cy = cam[13], cz = cam[14];
     if ((camera.layers.mask & 1) === 0) {
+      phones.points.visible = false;
       // Mirrors see the far bodies only; the blurred paint probe (a cube face, 90 degrees) sees nobody.
       const probe = Math.abs(camera.fov) > 89; // the faces of a cube camera have a negative angle
       lod.value.set(0, 0, 0, 0);
@@ -1766,6 +1770,7 @@ export function createCrowdSystem({
       }
       return;
     }
+    phones.step(version, venues);
     const e = camera.projectionMatrix.elements;
     // Metres that look like one metre does through the reference lens.
     const zoom = camera.isPerspectiveCamera ? Math.max(0.12, Math.min(2.2, 1 / e[5] / REF_TAN)) : 1;
@@ -2109,6 +2114,7 @@ export function createCrowdSystem({
       group.removeFromParent();
       group.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
       for (const m of mats) m.dispose();
+      phones.dispose();
     },
     stats,
   };

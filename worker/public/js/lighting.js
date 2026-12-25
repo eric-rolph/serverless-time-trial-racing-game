@@ -55,9 +55,9 @@ const COND = {
     cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xdde2e7, cloudShadow: 0x73808d,
     stars: 0.0, wetness: 0.0, envInt: 1.10,
     fog: 0xadb7c0, fogNear: 88, fogFar: 930,
-    exposure: 1.12, bloomStrength: 0.26, bloomThreshold: 1.08,
+    exposure: 1.03, bloomStrength: 0.26, bloomThreshold: 1.08,
     head: 0.0, dark: 0.14, glow: 0.52, pole: 0.0, atmoHaze: 0.42,
-    gradeLift: [-0.006, -0.002, 0.008], gradeGain: [0.975, 0.995, 1.03], gradeSat: 0.94,
+    gradeLift: [-0.016, -0.013, -0.006], gradeGain: [1.0, 1.005, 1.025], gradeSat: 1.04,
   },
   wet: { // the cloud is one bright white-grey lamp from edge to edge, and the distance goes under in it
     el: 52, az: 68, sunColor: 0xdfe3e8, sunInt: 0.42,
@@ -110,7 +110,7 @@ const LABELS = {
 const MOOD = "today", MOOD_AT = ORDER.push(MOOD) - 1;
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
-const MAST_REACH = 47, MAST_POWER = 3.4, FENCE_REACH = 36, FENCE_POWER = 2.4, STRIP_REACH = 14, STRIP_POWER = 1.7;
+const MAST_REACH = 47, MAST_POWER = 3.4, FENCE_REACH = 36, FENCE_POWER = 2.4, STRIP_REACH = 14, STRIP_POWER = 1.7, STAND_REACH = 17, STAND_POWER = 0.42;
 // The sum of all lamps is evened out: from LAMP_GAIN times the light in the gaps to no more than LAMP_FULL in the pools
 const LAMP_GAIN = 3.1, LAMP_FULL = 6.6;
 // Metres beyond the edge of the road where the shades of the lamps begin to cut the light off, and where only LAMP_SPILL of it is left
@@ -805,6 +805,7 @@ uniform float poleVis;
 uniform float hazeBoost;
 uniform float uFastSky;
 uniform vec3 sunDir;
+uniform vec4 uCircuitBounds;
 varying vec3 vDir;
 
 ${AIR_GLSL}
@@ -1085,6 +1086,15 @@ void main() {
   // The same air as over the land: whatever is far enough away ends in the colour of the horizon
   float up = max(d.y, 0.0), bent = up + 0.055 * exp(-up * 14.0);
   skyCol = mix(airToward(d, sDir, discVis, glowColor), skyCol, airThrough(7.2 / (bent * uAir.y), uSkyEyeY, 20.0 / uAir.y));
+  // A floodlit circuit stands under a dome of its own light: dust in the beams, brightest low and towards the track. A
+  // town far away leaves a warm one. The land stays dark in front of them, and so the night has a distance.
+  float lampDome = poleVis * starVis;
+  if (lampDome > 0.01) {
+    vec2 side = normalize(d.xz + vec2(1e-5)), hub = uCircuitBounds.xy + 0.5 / max(uCircuitBounds.zw, vec2(1e-5)) - cameraPosition.xz;
+    float reach = length(hub), facing = dot(side, hub / max(reach, 1.0)) * min(reach / 450.0, 1.0);
+    skyCol += vec3(0.046, 0.047, 0.049) * ((exp(-up * 5.5) + 0.8 * exp(-up * 22.0)) * (0.66 + 0.34 * facing) * lampDome);
+    skyCol += vec3(0.105, 0.058, 0.026) * (pow(max(dot(side, vec2(-0.56, 0.83)), 0.0), 9.0) * exp(-up * 15.0) * lampDome);
+  }
   #endif
 
   #ifdef BAKE_ENV
@@ -1594,6 +1604,7 @@ function lampOnGround(s, ox, oz, h2, r2) {
 
 const _haloTint = new THREE.Color();
 const LAMP_MAP = 1024, LAMP_SCALE = 1 / 8;
+const STAND_LIGHT = new THREE.Color(0xfff1dc), NO_SIDE = new THREE.Vector3(0, -1, 0);
 
 /** Three light values in one shared-exponent texel (RGB9E5): fine steps in the dark, and no ceiling a pool could hit. */
 function packLight(r, g, b) {
@@ -2247,7 +2258,7 @@ export class Lighting {
       cloudNoise: { value: WORLD_ATMO.uCloudNoise.value },
       ...AIR,
       ...this.clouds.uniforms,
-      uSkyEyeY: { value: 0 },
+      uSkyEyeY: { value: 0 }, uCircuitBounds: WORLD_ATMO.uCircuitBounds,
       uSkyOriginXZ: { value: new THREE.Vector2(0, 0) },
       uProbeEnvBoost: { value: 0.0 },
       poleVis: { value: 0 },
@@ -2450,6 +2461,17 @@ export class Lighting {
       roof.updateWorldMatrix(true, false);
       const color = new THREE.Color(0xf4f8ff), normal = new THREE.Vector3(0, 0, -1).transformDirection(roof.matrixWorld);
       for (const at of roof.userData.strips) strips.push({ pos: new THREE.Vector3(...at).applyMatrix4(roof.matrixWorld), color, normal, level: 1, reach: STRIP_REACH, power: STRIP_POWER });
+    }
+    // The stands and banks have lamps of their own, soft and all round: a night race is watched by people who can be seen
+    for (const venue of this.scene.getObjectByName("Spectators")?.children ?? []) {
+      const a = venue.userData.records, cells = new Map();
+      if (!a?.length || /^Rail/.test(venue.name)) continue;
+      for (let o = 0; o < a.length; o += 20) {
+        const key = `${Math.round(a[o] / 13)},${Math.round(a[o + 2] / 13)}`, c = cells.get(key) ?? { x: 0, y: 0, z: 0, n: 0 };
+        c.x += a[o]; c.y += a[o + 1]; c.z += a[o + 2]; c.n++;
+        cells.set(key, c);
+      }
+      for (const { x, y, z, n } of cells.values()) if (n >= 12) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
     }
     _lamps = this._poleLampPos;
     const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track);
