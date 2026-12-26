@@ -2029,16 +2029,28 @@ void main() {
     const S = v.spec, van = S.L > 5.9, outer = v.side > 0 ? 0 : 1;
     let side = i & 1 || job === J_D3 ? 1 - outer : outer; // one on each side, the next behind them; the seat behind the door on the verge is for the driver who has crashed
     if (S.crane) { const cy = Math.cos(v.yaw), sy = Math.sin(v.yaw); side = (sc.pos.x - v.x) * cy - (sc.pos.z - v.z) * sy > 0 ? 0 : 1; } // both toward the wreck, not all the way round the truck
-    if (!this._doorFree(v, side)) side = 1 - side;
-    if (!this._doorFree(v, side)) side = i & 1;
-    let mate = 0; for (const o of this.crew) if (o.veh === v && o.phase === C_SEAT && (o.door === side || !van && o.door === side + 2)) mate++;
-    if (!van && mate > 1) return; // both seats on this side are taken and the other side is blocked: the third one stays in the car
-    const door = !van && mate & 1 ? side + 2 : side, c = this._claim(sc, job, v.x, v.z, v.yaw);
+    // A rail beside the rear step can leave the front door clear. Choose
+    // the actual seat before checking the landing and the step beyond it.
+    let mate = this._seated(v, side, van);
+    let door = !van && mate ? side + 2 : side;
+    if ((!van && mate > 1) || !this._doorFree(v, door)) {
+      side = 1 - side;
+      mate = this._seated(v, side, van);
+      door = !van && mate ? side + 2 : side;
+      if ((!van && mate > 1) || !this._doorFree(v, door)) return;
+    }
+    const c = this._claim(sc, job, v.x, v.z, v.yaw);
     if (!c) return;
     c.veh = v; c.door = door; c.mid = van && mate > 0; c.under = mate > 1 || c.mid && this._middle(c); if (c.under) this.cast.castDraw?.(c.h, false); // nobody sits on somebody else's knees
     c.phase = C_SEAT; c.wait = 0.15 + i * (mate ? 1.6 : 0.55);
     this._sit(c);
     if (!c.mid) this.riders.give(v, door, c.h);
+  }
+  _seated(v, side, van) {
+    let n = 0;
+    for (const o of this.crew) if (o.veh === v && o.phase === C_SEAT &&
+      (o.door === side || !van && o.door === side + 2)) n++;
+    return n;
   }
   /** Where they are on the way out of their seat, t seconds after they moved. */
   _sit(c, t = 0) {
@@ -2067,8 +2079,8 @@ void main() {
     }
     O4[0] = v.yaw + w * (b ? b.turn : Math.PI / 2);
   }
-  _doorFree(v, side) {
-    this._doorWay(v, side);
+  _doorFree(v, door) {
+    this._doorWay(v, door);
     for (let k = 2; k < 8; k += 2) {
       if (k > 2 && this.plan.hit(W[k], W[k + 1], 0.36)) return false;
       for (let q = 0; q < this.space.wrecks.length; q++) if (this.space.beyond(q, W[k], W[k + 1]) < 0.55) return false; // a wreck right beside it
@@ -2551,7 +2563,7 @@ void main() {
     const v = c.veh, d = c.door;
     if (v.guest !== d + 1) return;
     for (let q = v.spec.L > 5.9 ? 1 : 3; q > 0; q--) { // on his side if there is a second door
-      const k = q === 3 ? d ^ 2 : q === 2 ? d ^ 1 : v.spec.L > 5.9 ? d ^ 1 : d ^ 3; let mine = this._doorFree(v, k & 1);
+      const k = q === 3 ? d ^ 2 : q === 2 ? d ^ 1 : v.spec.L > 5.9 ? d ^ 1 : d ^ 3; let mine = this._doorFree(v, k);
       for (const o of this.crew) if (o !== c && o.phase !== C_FREE && o.veh === v && o.door === k) mine = false;
       if (mine) { c.door = k; return; }
     }
@@ -3495,7 +3507,7 @@ void main() {
       let at = 0;
       for (let i = 0; i < 6; i++) {
         const v = sc.vehicles[RIDES[i >> 1]], side = v ? (v.side > 0 ? 0 : 1) ^ (i & 1) : 0;
-        if (!v || v.state !== V_PARKED || !this._doorFree(v, side)) continue;
+        if (!v || v.state !== V_PARKED || !this._doorFree(v, side + (v.spec.L > 5.9 ? 0 : 2))) continue;
         if (pass && at === (sc.noWay || 0) % n) { this._rideSide = side; return v; }
         at++;
       }

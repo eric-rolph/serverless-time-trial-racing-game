@@ -269,6 +269,7 @@ export class MedicalStage {
     if (!a || !a.active) return;
     const A = this.at, m = A.side < 0; this.world(p.x, p.y, p.z);
     a.x = _w[0]; a.y = _w[1]; a.z = _w[2]; a.yaw = a.faceYaw = this.worldYaw(p.yaw); a.lift = 0; a.spin = 0; a.moving = false; a.speed = 0; a.lookMode = 0; a.shown = p.shown;
+    if (a.tread) a.tread.onPod = p.onCar;
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     p.shapes[0] = this._shape(p, m ? 1 : 0); p.shapes[1] = this._shape(p, m ? 0 : 1); a.hands = p.shapes;
   }
@@ -887,7 +888,13 @@ export class MedicalStage {
   _since(r) {
     if (!r.then) return;
     const e = this.local([this.eye.x, this.eye.y, this.eye.z]); r.then(e[0] > 0 ? 1 : -1, e);
-    for (const p of this.people) if (p.actor && p.used && p.late) { p.late = false; p.shown = true; if (!p.behind) this._keepOff(p); p.settle(this.room); }
+    for (const p of this.people) if (p.actor && p.used && p.late) {
+      p.late = false;
+      p.shown = true;
+      if (!p.behind) this._keepOff(p);
+      p.settle(this.room);
+      if (!p.behind) this.bodies.placeObserver(p, this.people);
+    }
     this._overScreens(r);
   }
   /** Heads show above the screens, also where he lies in a hollow: the camera goes up as far as that takes. */

@@ -34,9 +34,9 @@ const SEAT_Y = 0.236, HELMET = V(0, 0.526, -0.144), COLUMN = V(0, 0.341, 0.517),
 * over: across the halo, the front leg first. Found by a search that keeps the body off the halo, the cockpit and itself.
 */
 export const EXIT = {
-  grab: [0.144, 0.03], rise: [0, 0.56, -0.02, 0.267, 0.383], feet: [0.08, 0.13], up: [0, 0.88, -0.05, 0.34, 0.23], top: [0.127, 0.387, -0.09], footF: [-0.08, 0.33], footR: [-0.08, 0], turn: [-0.327, 1.065, 0.2, 0.36, 0.735],
-  over: { a: [-0.049, 1.117, 0.271, 0.373, 0.733], lead: [0.458, -0.254, 1.688, 0, 0.071], b: [0.448, 1.129, 0.668, -0.34, 0.405], tail: [0.526, 0.156, 1.505, 0.255, 0.244], c: [0.478, 1.087, 0.045, 0.466, 0.065], wait: [0.015, 0.496], foot: [0.397, 0.113] },
-  wheel: [0.790, 0.42, 0.42, 0.62, 0.70], stand: [0.645, 0.500, 0.172], hold: [0.101], done: [0.62, 0.91, 0.40], bare: { foot: [0.15, -0.05], lead: [0.500, -0.254, 1.688, 0, 0.071], b: [0.50, 1.129, 0.50, -0.34, 0.405], c: [0.50, 1.087, 0, 0.466, 0.065] },
+  grab: [0.144, 0.03], rise: [0, 0.56, -0.02, 0.267, 0.383], feet: [0.08, 0.13], up: [0, 0.88, -0.05, 0.34, 0.23], top: [0.127, 0.387, -0.09], footF: [-0.096, 0.298], footR: [-0.08, 0], turn: [-0.221, 1.035, 0.17, 0.30, 0.69],
+  over: { a: [-0.14, 1.108, 0.19, 0.35, 0.645], lead: [0.586, 0.72, 1.275, 0.05, 0.063], b: [0.082, 1.130, 0.166, 0.08, 0.26], tail: [0.61, 0.78, 1.32, 0.03, 0.092], c: [0.478, 1.087, 0.169, 0.24, 0.20], wait: [0.32, 0.70], foot: [0.397, 0.113] },
+  wheel: [0.790, 0.42, 0.42, 0.62, 0.70], stand: [0.645, 0.500, 0.172], hold: [0.101], done: [0.62, 0.91, 0.40], bare: { foot: [0.15, -0.05], lead: [0.62, 0.30, 1.43, 0.05, 0.063], b: [0.117, 1.094, 0.136, 0.09, 0.30], c: [0.50, 1.045, 0.044, 0.22, 0.21] },
 };
 const line = (T, z, k = 1) => {
   let i = 0;
@@ -1006,7 +1006,7 @@ class Actor {
     m.body.close = true;
     this.keepFree(s, 0, 1.0, 2.0, 0.42);
     this.ahead(6);
-    for (let i = 0; i < 2; i++) this.halo(i, sg(i), 0.44, T(0.46 + 0.04 * i), { from: "top", arc: [-sg(i) * 0.09, 0.03, 0], pole: [sg(i) * 0.3, -1, -0.2] });
+    for (let i = 0; i < 2; i++) this.halo(i, sg(i), 0.44, T(0.46 + 0.04 * i), { from: "top", arc: [-sg(i) * 0.09, 0.03, 0], pole: [sg(i) * -0.20, -1, -0.35] });
     yield T(0.44);
     // up out of the tunnel: the feet come back to the seat one after the other, toes down under the edge of the nose
     m.anchor.to(0, T(0.5));
@@ -1018,17 +1018,21 @@ class Actor {
     yield T(0.26);
     m.foot(F, AT.CAR, [sg(F) * 0.095, SEAT_Y, E.feet[1]], 0, T(0.60), { arc: [0, 0, -0.06], bow: 0.6, knee: [sg(F) * -0.2, 1, 0.35] });
     yield T(0.60);
+    while (!m.feet[F].done) yield 0;
     this.mark("stands on the seat");
     hips(E.up, s * 0.12, T(0.62));
     m.lookAt(AT.CAR, s * 3, 0, 1.2, 5);
-    for (let i = 0; i < 2; i++) this.halo(i, sg(i), 0.14, T(0.40), { arc: [0, 0.03, 0], turn: 0.3, pole: [sg(i) * -0.5, -0.4, -0.7] });
+    for (let i = 0; i < 2; i++) this.halo(i, sg(i), 0.14, T(0.40), { arc: [-sg(i) * 0.026, 0.035, 0], turn: 0.3, pole: [sg(i) * -0.5, -0.4, -0.7] });
     yield T(0.50);
     m.body.close = false;
     m.foot(F, AT.CAR, [s * E.footF[0], SEAT_Y, E.footF[1]], q * 0.86, T(0.34), { arc: [0, 0.05, 0] });
     this.halo(F, s, E.top[1], T(0.45), { arc: [0, 0.14, 0], pole: [sg(F) * 0.7, 0, -0.7] });
     yield T(0.36);
+    // The animation clock overlaps successive gestures. Do not overlap
+    // the two supports when changing feet.
+    while (!m.feet[F].done) yield 0;
     hips(E.turn, q * 0.95, T(0.60));
-    m.foot(R, AT.CAR, [s * E.footR[0], SEAT_Y, E.footR[1]], q, T(0.34), { arc: [0, 0.05, 0] });
+    m.foot(R, AT.CAR, [s * E.footR[0], SEAT_Y, E.footR[1]], q, T(0.34), { arc: [0, 0.05, 0], knee: [sg(R) * 1.55, 0.35, 1] });
     this.halo(R, s, E.top[2], T(0.45), { turn: -0.2, arc: [0, 0.14, 0], pole: [sg(R) * 0.7, 0, -0.7] });
     yield T(0.50);
     if (!fast && this.r() < 0.45) {
@@ -1044,20 +1048,30 @@ class Actor {
       own = 0.94 + 0.16 * this.r(),
       U = (t) => T(t) * own,
       tilt = (lead ? 1 : -1),
-      x1 = 0.525;
+      x1 = G ? 0.46 : 0.525;
     m.lookAt(AT.CAR, s * 0.75, 0.2, 0.2, 5);
     const [zL, zT] = O.foot;
     hips(O.a, q, U(0.5), tilt * 0.10);
     yield U(0.16);
-    this.balance(lead, U(0.5));
-    m.foot(lead, AT.CAR, [s * x1, this.podY(x1, zL) + (G ? 0.10 : 0), zL], q, U(0.86), { arc: [s * O.lead[4], O.lead[0], 0], knee: [sg(lead) * O.lead[1], O.lead[2], 1], late: O.lead[3] });
+    // Release the forward hand first. Its elbow opens as a counterweight
+    // while the other arm stays bent near the body on the loaded side.
+    const steady = (i, front) => {
+      const sign = sg(i);
+      m.hand(i, AT.CHEST, [sign * (front ? 0.365 : 0.31), front ? -0.19 : -0.27, front ? 0.34 : 0.19],
+        [sign * 0.24, -0.68, 0.65], [-sign * 0.45, -0.84, -0.25], U(front ? 0.54 : 0.62),
+        { grip: "soft", pole: [sign * 0.56, -0.93, -0.45] });
+    };
+    steady(lead, true);
+    m.foot(lead, AT.CAR, [s * x1, this.podY(x1, zL), zL], q, U(1.13), { bow: -0.455, arc: [s * O.lead[4], O.lead[0], 0.062], knee: [sg(lead) * O.lead[1], O.lead[2], 1], late: O.lead[3] });
     yield U(0.42);
-    this.balance(tail, U(0.5));
-    yield U(0.20);
-    hips(O.b, q, U(0.55));
-    if (G) m.foot(lead, AT.CAR, [s * x1, this.podY(x1, zL), zL], q, U(0.60));
+    steady(tail, false);
+    yield U(0.23);
+    // Straddle the rim. The forward foot takes the load before the
+    // other boot leaves the seat, including on the lower exposed bar.
+    hips(O.b, q, U(0.58));
     yield U(O.wait[0]);
-    m.foot(tail, AT.CAR, [s * (x1 - 0.02), this.podY(x1, zT), zT], q * (tail === F ? 0.92 : 1.05), U(0.90), { arc: [s * O.tail[4], O.tail[0], 0], knee: [sg(tail) * O.tail[1], O.tail[2], 1], late: O.tail[3] });
+    while (!m.feet[lead].done) yield 0;
+    m.foot(tail, AT.CAR, [s * (x1 - 0.02), this.podY(x1, zT), zT], q * (tail === F ? 0.92 : 1.05), U(1.12), { bow: -0.48, arc: [s * O.tail[4], O.tail[0], -0.192], knee: [sg(tail) * O.tail[1], O.tail[2], 1], late: O.tail[3] });
     yield U(O.wait[1]);
     hips(O.c, q, U(0.78), -tilt * 0.07);
     yield U(0.60);
@@ -2027,6 +2041,9 @@ class Actor {
     m.bend(0.16, 0, 0, T(0.5));
     for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.10, -0.42, 0.42], 0, T(0.5), { pitch: 0.2 });
     yield T(0.60);
+    // Once the hand goes into the lap it moves with the pelvis. Let the
+    // weight settle on the rail first, especially when climbing uphill.
+    while (!m.hips.done) yield 0;
     const way = this.r() < 0.5 ? 1 : -1;
     m.bend(-0.10, 0, 0, T(0.4));
     for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.09, -0.02, 0.50 + 0.04 * i], 0, T(0.42) + 0.10 * i, { pitch: 0.15, knee: [sg(i) * 0.12, 1, 0.25] });
