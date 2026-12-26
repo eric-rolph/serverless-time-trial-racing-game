@@ -18,6 +18,14 @@ on:
       - worker/public/js/medical-*.js
       - worker/public/js/crew-figures.js
       - worker/public/models/crew.bin
+      - tools/reference/**
+      - tools/car_table.mjs
+      - physics/references/**
+      - physics/include/**
+      - physics/build_wasm.sh
+      - worker/public/js/sim.js
+      - worker/public/js/car-data.js
+      - worker/public/js/car-setup.js
       - physics/src/**
       - assets/practice/ar01.wasm
       - worker/public/js/online-pedals.js
@@ -35,7 +43,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, all]
+        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, all]
 
 permissions:
   contents: read
@@ -72,7 +80,7 @@ jobs:
             while IFS= read -r path; do
               case "$path" in
                 .github/workflows/simulation-checks.yml)
-                  cases+=("${baseline[@]}" "${regression[@]}") ;;
+                  cases+=("${baseline[@]}" "${regression[@]}" audit) ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
@@ -81,8 +89,10 @@ jobs:
                   cases+=(people medical-0 medical-1) ;;
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
                   cases+=(crew people medical-0 medical-1) ;;
-                physics/src/*|assets/practice/ar01.wasm|worker/public/js/online-pedals.js)
-                  cases+=(vehicle brakes club) ;;
+                tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
+                  cases+=(audit vehicle brakes club grid links duel) ;;
+                worker/public/js/online-pedals.js)
+                  cases+=(vehicle brakes club grid) ;;
                 worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
                   cases+=(grid links duel) ;;
               esac
@@ -90,15 +100,15 @@ jobs:
             if ((${#cases[@]} == 0)); then cases=("${regression[@]}"); fi
           else
             case "$SUITE" in
-              all) cases=("${baseline[@]}" "${regression[@]}") ;;
+              all) cases=("${baseline[@]}" "${regression[@]}" audit) ;;
               baseline) cases=("${baseline[@]}") ;;
               regression) cases=("${regression[@]}") ;;
               medical) cases=(medical-0 medical-1) ;;
-              people|vehicle|grid|crew|brakes|club|links|duel) cases=("$SUITE") ;;
+              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
-          json=$(jq -cn --args '$ARGS.positional | unique' "${cases[@]}")
+          json=$(jq -cn --args '$ARGS.positional | unique | sort_by(startswith("medical-") | not)' "${cases[@]}")
           echo "cases=$json" >> "$GITHUB_OUTPUT"
 
   simulate:
@@ -116,18 +126,38 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
           package-manager-cache: false
       - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
+        if: matrix.test != 'audit' && matrix.test != 'reference'
       - name: Run fixed cases against checked-in tracks and WASM
         shell: bash
         run: |
           out="$RUNNER_TEMP/results.json"
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            audit|reference)
+              node --test tools/reference/*.test.mjs
+              args=()
+              if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then args+=(--protect-base); fi
+              if [[ "$TEST" == reference ]]; then args+=(--require-reference); fi
+              summary="$RUNNER_TEMP/reference.md"
+              status=0
+              node tools/reference/verify.mjs "${args[@]}" --report "$summary" --out "$out" || status=$?
+              # Keep the report on failed comparisons too. No uploads or write token.
+              if [[ -s "$summary" && -s "$out" ]]; then
+                cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+                jq -c . "$out"
+              else
+                echo "No comparison available. Check calibration and verifier errors." >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+              exit "$status"
+              ;;
             people|vehicle|grid)
               node tools/cpu-regression.mjs "$TEST"
               ;;

@@ -442,6 +442,18 @@ async function completeLap(rematch = false) {
     assert.equal(r.phase, "done");
     assert.equal(r.stamp, world.stamp());
   }
+  // Hash the actual RGBA8 texture used by the road material. With the
+  // same surface, both seats must leave the same marks, even after a stall.
+  const maps = await both(page => page.evaluate(async () => {
+    const data = window.__sttr.aiRace.track.trackEvoTex.image.data;
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    const totals = [0,0,0,0];
+    data.forEach((v, i) => { totals[i%4] += v; });
+    return { digest: [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, "0")).join(""), totals };
+  }));
+  assert.deepEqual(maps[0], maps[1], "the two drivers see different tyre marks");
+  assert.ok(maps[0].totals[0] > 0, "the race deposited no rubber");
+  console.log("Road at the flag", maps[0]);
   const winner = world.result.winner;
   if (winner >= 2) {
     for (const p of pages) assert.equal((await p.locator("#onlineVerdict").innerText()).toLowerCase(), "ai " + (winner - 1) + " wins");

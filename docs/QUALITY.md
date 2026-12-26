@@ -468,6 +468,12 @@ This measures draw work. Hardware frame times and physical phones need a
 separate test. Run `worker/test/mirrors.test.js` for camera selection, cadence,
 damage, context recovery and invalidation at the size boundary.
 
+### Wheel contact in a shared race
+
+Run `worker/test/tyre-marks.test.js` and the Club WebRTC smoke test with two and four seats. The smoke test compares the complete road texture on both peers at the flag as well as the winner and car states against the offline race. A matching empty texture fails. On the dry Club fixture the two drivers finished at tick 30,201 with matching red-channel totals of 54,306. With two additional AI cars the totals were 101,170 at tick 27,699.
+
+The texture integrates confirmed contact every ten physics ticks. This keeps the rubber budget constant at 30, 60 and 144 Hz even during skipped draws. Near-camera skid strips and smoke are cosmetic and can differ by viewpoint. Line-following rivals use approximate contact. The referee, grip model, network messages and ghost format are unchanged.
+
 ### Seeing an overlap and reading a split
 
 A driver moving past two metres to either side first triggers the flank warning at the existing boundary. The light persists briefly as the other car leaves. A fixture moves that car by one centimetre per step with five centimetres of alternating position error. The light comes on once and clears once on both sides. The lateral and rear sweeps exercise amber and red as well. These tests use calculated car positions. They do not measure whether a driver sees or reacts to the warning.
