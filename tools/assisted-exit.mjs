@@ -25,6 +25,8 @@ const tests = [
   // The left and right escort cases also run in the full hand-reach suite.
   ["club", 117, "arm2", "nose up", 48],
   ["gp", 108, "arm2", "against a rail", 48],
+  ["club", 110, "arm", "on wheels"],
+  ["club", 125, "leg1", "on its side"],
 ];
 const precision = v => +v.toFixed(4);
 const vec = a => Array.from(a, precision);
@@ -96,7 +98,7 @@ function sample([circuit, n, hurt, pose, fps]) {
   return { ...summary, holds, walking, contact };
 }
 const runs = tests.map(sample);
-assert.equal(runs.length, 14);
+assert.equal(runs.length, 16);
 assert.ok(runs.every(x => x.seen > 0), "Missing rescue action");
 for (const r of runs) {
   assert.deepEqual(r.hits, [], r.id + " crew clearance");
