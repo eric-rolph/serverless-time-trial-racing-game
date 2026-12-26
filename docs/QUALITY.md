@@ -215,6 +215,14 @@ On top of the medical changes, the same 128 scenes retained zero sustained overl
 
 In Club scene 158 the right knee moved about 7 cm away from the pickup at the turn. In matching samples over the turn the two right boot capsule endpoints differed from the previous path by at most 9 mm. Trying to turn the entire responder earlier had changed other scenes' timing and introduced new contacts, so the change is confined to leg placement. In Club scene 169 a reachable grip let the helper continue working. The scene ended 27 s earlier. Mean completion time for the second set went from 152.60 to 152.23 s.
 
+## Assisted walks and helmet support
+
+In two-person walks the driver's arms now come over the shoulders from behind. Both helpers support the back at reachable points. In the cockpit the doctor stands clear of the side board, and the helper moves the near hand up the helmet while the headrest is still in place.
+
+On GP 111 and Club 116, 121, 123 and 124, a 15 Hz sample of the two helpers' four wrist targets during the walk found 220 misses over 6 cm in 2,240 observations before and 9 afterwards. The 95th percentile fell from 6.49 cm to 1.80 cm. These are hand target errors in the pose solver. Finger contact and appearance still need visual review. The 30 Hz tests now require all four wrist targets to stay within 6 cm simultaneously for more than 98% of three walks. Two more fixtures check the helmet and side board.
+
+Using the two medical batches above and identical thresholds, sustained crew overlaps fell from 41 in 26 scenes to 29 in 21. Summed time fell from 24.73 to 10.67 seconds. All 100 scenes finished with the same duration as before. No previously clear scene acquired a crew overlap. Fourteen remaining events occur while turning over the car. The separate 480 driver-only flags still require investigation.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
