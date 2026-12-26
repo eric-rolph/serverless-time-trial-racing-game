@@ -151,6 +151,36 @@ function validate(log, event) {
   return view;
 }
 
+function sameIncident(a, b) {
+  return a.kind === b.kind && a.tick === b.tick && a.seats.join() === b.seats.join();
+}
+
+// The open race has already been replayed locally. Compare the actual control
+// bytes and every claim checked by replayReview. Two unsigned files cannot
+// establish identity or intent. Keep device timings and personal marks local.
+export function compareReviews(open, other) {
+  const a = validate(open, open.event), b = validate(other, other?.event);
+  check(other.event === open.event && other.cars === open.cars && other.v === open.v,
+    "Different circuit, grid or version.");
+  check(other.seat !== open.seat, open.seat ? "Choose the host’s replay." : "Choose the guest’s replay.");
+  const bytes = Math.min(a.byteLength, b.byteLength);
+  for (let i = 0; i < bytes; i++) {
+    if (a.getUint8(i) === b.getUint8(i)) continue;
+    // Tick 10 still uses the first pair. Retirement has no physics tick.
+    const start = Math.floor(i / PAIR) * GROUP;
+    return { kind: "input", tick: Math.min(open.tick, start + 1), seat: i % PAIR >= PAIR / 2 ? 1 : 0 };
+  }
+  if (a.byteLength !== b.byteLength || open.tick !== other.tick) return { kind: "length" };
+  if (open.reason !== other.reason || open.winner !== other.winner) return { kind: "result" };
+  if (open.stamp !== other.stamp || open.checks.length !== other.checks.length ||
+      open.checks.some((value, i) => value !== other.checks[i])) return { kind: "state" };
+  const automatic = item => item.kind !== "Marked";
+  const first = open.incidents.filter(automatic), second = other.incidents.filter(automatic);
+  if (first.length !== second.length || !first.every((item, i) => sameIncident(item, second[i])))
+    return { kind: "events" };
+  return { kind: "match", marks: other.incidents.filter(item => item.kind === "Marked") };
+}
+
 export function saveReview(log) {
   try {
     validate(log, log.event);
@@ -329,10 +359,8 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   } else if (log.reason !== "Void")
     check(world.result?.winner === log.winner && world.result?.reason === log.reason, mismatch);
   const incidents = markers(world, log.incidents.filter(item => item.kind === "Marked"));
-  check(incidents.length === log.incidents.length && incidents.every((a, i) => {
-    const b = log.incidents[i];
-    return a.kind === b.kind && a.tick === b.tick && a.seats.join() === b.seats.join();
-  }), mismatch);
+  check(incidents.length === log.incidents.length &&
+    incidents.every((item, i) => sameIncident(item, log.incidents[i])), mismatch);
   onProgress?.(1);
   return player(log, view, incidents, snapshots, scale, impacts, applied);
 }

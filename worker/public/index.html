@@ -736,7 +736,12 @@
   <div class="netTrace"><div>Driver</div><div>Steer</div><div>Gas</div><div>Brake</div></div>
   <div class="netTrace"><button id="onlineHost" type="button">Host</button><span></span><span></span><span></span></div>
   <div class="netTrace"><button id="onlineGuest" type="button">Guest</button><span></span><span></span><span></span></div>
-  <div id="onlineFrame"></div>
+  <div class="netFooter">
+    <div id="onlineFrame"></div>
+    <button id="onlineCompare" type="button" title="Compare the other driver’s replay on this device">Compare</button>
+    <input id="onlineOther" type="file" accept=".json,application/json" hidden>
+  </div>
+  <div id="onlineComparison" role="status"></div>
 </aside>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
   <div id="resultTop">

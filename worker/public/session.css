@@ -2558,7 +2558,11 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 #onlineInspector select { flex:1; min-width:0; padding:5px; font-size:14px }
 #onlineInspector .netTrace { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; text-align:center; align-items:center; margin-top:4px }
 .netTrace div,#onlineFrame { color:var(--muted); font-size:11px }
-#onlineFrame { margin-top:8px; text-align:center }
+#onlineInspector .netFooter { display:flex; align-items:center; gap:6px; margin-top:5px }
+#onlineFrame { flex:1; text-align:center }
+#onlineCompare { font:600 14px "Titillium Web",sans-serif; color:var(--accent); background:#182333; padding:4px 10px; border-radius:3px }
+#onlineComparison:not(:empty) { margin-top:5px; font-size:12px; text-align:center; color:#f3d58d }
+#onlineComparison[data-match] { color:var(--accent) }
 .netTrace button { font:600 14px "Titillium Web",sans-serif; background:#223247; border-radius:3px; padding:4px 0 }
 .netTrace button[aria-pressed=true] { background:var(--accent); color:#071320 }
 .netTrace span { white-space:nowrap; font-size:clamp(10px,3.2vw,13px); padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
