@@ -26,7 +26,7 @@ use crate::input::{
     detect_gamepads, parse_binding, parse_shift_button, Binding, SelectedInput, WheelConfig, WheelInput,
 };
 use crate::laplog::LapLog;
-use crate::sim::{Sim, SimBackend, STATUS_ERROR, STATUS_LAP_COMPLETE, STATUS_LAP_INVALID};
+use crate::sim::{Sim, SimBackend, STATUS_ERROR, STATUS_LAP_COMPLETE, STATUS_LAP_INVALID, STATUS_LIMITS};
 use crate::signing::Identity;
 use crate::track::Track;
 
@@ -372,6 +372,9 @@ fn cmd_replay(args: ReplayArgs) -> Result<()> {
     let mut sim = Sim::load(&args.sim_wasm)?;
     sim.load_track(&track_bytes)?;
     sim.reset()?;
+    if let Some(setup) = log.setup {
+        sim.set_setup(setup)?;
+    }
 
     println!("replaying {} ticks …", log.ticks.len());
     let started = std::time::Instant::now();
@@ -391,9 +394,9 @@ fn cmd_replay(args: ReplayArgs) -> Result<()> {
     );
 
     let hash_ok = final_hash == log.final_state_hash;
-    let ticks_ok = lap_ticks == log.claimed_lap_ticks;
+    let ticks_ok = lap_ticks == log.claimed_lap_ticks && lap_ticks as usize == log.ticks.len();
     let complete = status & STATUS_LAP_COMPLETE != 0;
-    let invalid = status & (STATUS_LAP_INVALID | STATUS_ERROR) != 0;
+    let invalid = status & (STATUS_LAP_INVALID | STATUS_LIMITS | STATUS_ERROR) != 0;
 
     if hash_ok && ticks_ok && complete && !invalid {
         println!("VERDICT: MATCH — this lap replays deterministically");
@@ -409,7 +412,7 @@ fn cmd_replay(args: ReplayArgs) -> Result<()> {
             eprintln!("MISMATCH: replay did not reach LAP_COMPLETE");
         }
         if invalid {
-            eprintln!("MISMATCH: replay flagged LAP_INVALID/ERROR");
+            eprintln!("MISMATCH: replay flagged LAP_INVALID/LIMITS/ERROR");
         }
         std::process::exit(3);
     }

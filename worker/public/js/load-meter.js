@@ -9,7 +9,7 @@
 
 // [step, ms on a first visit, ms on a later one]. The first visit builds every shader.
 export const STEPS = [
-  ["code", 700, 300], ["data", 250, 130], ["track", 500, 520], ["assets", 60, 20], ["land", 2000, 2000], ["car", 1500, 1000],
+  ["code", 700, 300], ["data", 250, 130], ["track", 500, 520], ["assets", 60, 20], ["car", 600, 500], ["land", 2900, 2500],
   ["light", 370, 80], ["shaders", 10000, 3500], ["grid", 1000, 700],
 ];
 const DOWNLOADS = new Set(["code", "data", "assets"]);

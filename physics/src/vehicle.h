@@ -104,7 +104,7 @@ typedef struct Vehicle
 	// directly (gearing scales forces, so divergence surfaces in the chassis
 	// hash within ticks).
 	float engine_omega; // crank speed (rad/s), >= idle; sim_rpm() reads this
-	int gear;			// engaged gear: 0 = reverse, 1..6 (spawn/reset = 1)
+	int gear;			// engaged gear: 0 = reverse, 1..8 (spawn/reset = 1)
 	int shift_ticks;	// 400 Hz ticks remaining in the shift in progress (0 = engaged)
 	int shift_target;	// gear engaged when shift_ticks reaches 0
 	int shift_is_down;	// downshift: rev-match snap + driveline shock on engage
@@ -139,13 +139,16 @@ typedef struct Vehicle
 	float draft_drag_scale;
 	float draft_front_aero_scale;
 	int in_pit_lane;
-	// Energy store (J), rear wing and boost. sim.c says each tick whether the car
+	// Energy store (J), active wings and boost. sim.c says each tick whether the car
 	// is inside a DRS zone.
+	int wing, bias, gearing; // signed setup detents from sim_set_setup
+	float recovered; // J harvested this lap
+	float electric_w; // instantaneous deployment at the motor
 	float energy;
 	int drs_allowed;
 	int drs_shut;	// brake or lift closed it: the request must be let go first
 	float drs_open; // 0 shut .. 1 open
-	float boost;	// crank torque the electric motor adds right now (Nm)
+	float boost;	// requested electric power (W)
 	// Accumulated per-tick external forces/torques applied to the chassis
 	// before b3World_Step, so the crush contacts can solve against the velocity
 	// the car would have at the end of the tick.
@@ -335,7 +338,7 @@ float vehicle_tire_condition( uint32_t compound, float wear, float flat );
 // (like vehicle_brush_patch: internal linkage, NOT wasm exports)
 
 // Overall gear ratio (incl. final drive), engine:wheel. gear 0 = reverse
-// (negative), 1..6 forward. Out of range returns 0.
+// (negative), 1..8 forward. Out of range returns 0.
 float vehicle_gear_ratio( int gear );
 
 // Viscous-LSD torque split (docs/DRIVETRAIN.md §3): base 50/50 of t_axle plus

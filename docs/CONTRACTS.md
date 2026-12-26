@@ -33,6 +33,7 @@ sim_abi_version() -> u32                  // = 1
 sim_alloc(len: u32) -> u32                // allocate buffer for host→wasm data
 sim_load_track(ptr: u32, len: u32) -> i32 // parse TRK1 blob; 0 = ok, <0 = error
 sim_reset() -> void                       // car to spawn pose, tick = 0
+sim_set_setup(wing, bias, gearing) -> i32  // signed detents (§3), 1 on success at tick 0, else 0
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)
@@ -62,7 +63,7 @@ sim_rpm() -> f32                          // ABI 1.4: engine speed (rpm) for HUD
                                           // dynamics (never hashed directly — it
                                           // feeds forces). No world → 0.
 sim_gear() -> i32                         // ABI 1.4: engaged gear, 0 = reverse,
-                                          // 1..6. Reports the outgoing gear during
+                                          // 1..8. Reports the outgoing gear during
                                           // a shift. Output-only. No world → 1.
 sim_set_wetness(wetness: f32)            // ABI 1.5: 0 dry to 1 wet, practice
 sim_tire_load(wheel: u32) -> f32         // normal load, N
@@ -91,7 +92,7 @@ sim_drs_zone_count() / sim_drs_zone_ptr() -> u32
                                           // ABI 1.9: at most 2 zones of f32[4]:
                                           // detection, start, end, length in metres
                                           // from the line; end < start crosses it
-sim_drs_open() -> f32                     // rear wing, 0 shut .. 1 open
+sim_drs_open() -> f32                     // both wings, 0 shut .. 1 open
 sim_energy() -> f32                       // battery charge 0..1, full at reset
 sim_boost() -> f32                        // how hard the motor pushes, 0..1
 sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
@@ -110,7 +111,7 @@ driven on medium tires that do not wear.
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry
-conditions. LAPLOG v1 does not encode wetness, so practice must store that
+conditions. Neither LAPLOG version encodes wetness, so practice must store that
 context separately. The referee uses the default dry condition.
 The additional telemetry functions return zero before loading a world or
 for an invalid wheel. The packed state layout is unchanged.
@@ -218,10 +219,10 @@ of them, and a run after a reset is bit-identical to a run after a fresh load.
 - `flags`: u16 bitfield — bit 0 = handbrake; bit 1 = shift up; bit 2 = shift
   down (docs/DRIVETRAIN.md §1: the kernel EDGE-DETECTS bits 1–2 — a rising
   edge vs the previous tick is one shift request, holding the bit does nothing
-  further, so replays are bit-honest by construction); bit 3 = open the rear
-  wing; bit 4 = spend the battery; bits 5–15 reserved (must be 0). The kernel
-  decides whether bits 3 and 4 do anything: the wing opens inside a zone only,
-  shuts on the brake or a closed throttle and stays shut until the bit is
+  further, so replays are bit-honest by construction); bit 3 = open both
+  wings; bit 4 = spend the battery; bits 5–15 reserved (must be 0). The kernel
+  decides whether bits 3 and 4 do anything: both wings open in a dry zone only,
+  close on the brake or a closed throttle and stay shut until the bit is
   released. An empty battery ignores bit 4. A request that does nothing leaves
   the state hash as it is.
 
@@ -230,19 +231,27 @@ sample, quantizes it, feeds the sim, and appends the quantized record to the log
 The quantized values are the canonical truth — both executions consume exactly
 these integers, so no analog nuance is lost between client run and validator replay.
 
-## 3. Input log format: `LAPLOG` v1 (little-endian)
+## 3. Input log format: `LAPLOG` v1 and v2 (little-endian)
 
 ```
 offset      size  field
 0           4     magic "STLG" (0x53544C47 as bytes S,T,L,G)
-4           2     version = 1
+4           2     version = 1 or 2
 6           2     tick_rate = 400
 8           8     track_hash — FNV-1a-64 of the exact track.bin bytes
 16          4     tick_count N  (1 ≤ N ≤ 72000, i.e. ≤ 3 minutes)
 20          8·N   tick records: { i16 steer, u16 throttle, u16 brake, u16 flags }
-20+8N       8     final_state_hash (sim_state_hash after last tick)
-28+8N       4     claimed_lap_ticks (u32)
+20+8N       S     setup, S = 0 for v1 or 4 for v2
+20+8N+S     8     final_state_hash (sim_state_hash after last tick)
+28+8N+S     4     claimed_lap_ticks (u32)
 ```
+
+A stock v1 log occupies 32 + 8N bytes. A v2 log occupies 36 + 8N bytes.
+Its setup is signed i8 wing trim (−3…3), i8 front brake offset (−4…4
+percentage points from 58%), i8 final drive (−3…3 steps of 2% from 100%)
+and one reserved u8 equal to zero. Reject invalid ranges, padding and lengths.
+The signature covers the setup along with all other bytes. Reset restores
+stock. Apply the recorded setup after reset or grid placement, before tick one.
 
 Max size ≈ 576 KiB — fits one WebSocket binary message (< 1 MiB Workers limit).
 
@@ -447,6 +456,6 @@ bytes as before.
 
 ## 9. Versioning
 
-`sim_abi_version() = 1`, LAPLOG v1, TRK1 v1 move in lockstep; a breaking change to
-any of them bumps all three and invalidates in-flight submissions. Weekly track
-rotation partitions the leaderboard naturally via `track_hash`.
+ABI 1 gains an additive setup export. LAPLOG v2 preserves the v1 input
+layout. The track format is unchanged. A change of kernel bytes changes the
+event key (§7), keeping old and new standings separate even on the same road.

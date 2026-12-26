@@ -29,7 +29,7 @@ These are the keys the game starts with. Under **Setup → Controls** every driv
 | Steer | `A` `D` or `←` `→` | Left stick |
 | Fine steering, half pedals | Hold `Shift` | |
 | Shift down, up | `Q` `E` | `LB` `RB`, or `X` `B` |
-| Open the rear wing | `F` | Press the right stick |
+| Open both wings | `F` | Press the right stick |
 | Battery boost | `X` | `A` |
 | Automatic or manual gears | `G` | |
 | Handbrake | `Space` | Press the left stick |
@@ -98,7 +98,9 @@ The yellow mark on the brake bar shows how much pedal the tires can take at this
 
 A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
 
-The **rear wing** opens only in the marked zones, usually the longest straights, and shuts when you brake. The **battery** charges when you brake and pushes for as long as you hold the key. Use it early on a straight, where the car is still slow enough to gain from it.
+On **Easy** the car manages both wings and the battery. For manual control, tap **F** in the marked dry straight zones. Both wings flatten together. You can do this even when driving alone. Braking or lifting closes them. Tap again to reopen them when back on the throttle. Hold **X** for electric assist above 50 km/h. It tapers at high speed and stops when the battery empties. Braking recovers energy. Try deploying on corner exits once the rear tyres hook up.
+
+Under **Setup → Driving**, change one setting at a time. More wing gives grip in fast bends at the cost of straight speed. More front brake balance steadies the rear, but too much locks the front wheels first. A higher final drive percentage shortens all eight gears. Try a lower percentage if you reach the limiter before the end of the longest straight. Stock is 0, 58% and 100%. Your changes carry over to the next start and stay fixed for that run. Ghosts keep their own setup.
 
 ## Medals and rules
 

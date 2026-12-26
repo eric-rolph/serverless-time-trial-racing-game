@@ -1,19 +1,22 @@
-//! LAPLOG v1 serialization — CONTRACTS.md §3, little-endian throughout.
+//! LAPLOG v1 and v2 serialization — CONTRACTS.md §3, little-endian throughout.
 //!
 //! ```text
 //! offset      size  field
 //! 0           4     magic "STLG"
-//! 4           2     version = 1
+//! 4           2     version = 1 (stock) or 2 (explicit setup)
 //! 6           2     tick_rate = 400
 //! 8           8     track_hash (FNV-1a-64 of exact track.bin bytes)
 //! 16          4     tick_count N (1 ≤ N ≤ 72000)
 //! 20          8·N   tick records { i16 steer, u16 throttle, u16 brake, u16 flags }
-//! 20+8N       8     final_state_hash
-//! 28+8N       4     claimed_lap_ticks
+//! 20+8N       S     v1: S=0. v2: S=4 { i8 wing, i8 bias, i8 gearing, 0 }
+//! 20+8N+S     8     final_state_hash
+//! 28+8N+S     4     claimed_lap_ticks
 //! ```
 
 pub const MAGIC: [u8; 4] = *b"STLG";
-pub const VERSION: u16 = 1;
+const STOCK_VERSION: u16 = 1;
+const SETUP_VERSION: u16 = 2;
+const SETUP_LEN: usize = 4;
 pub const TICK_RATE: u16 = 400;
 pub const MAX_TICKS: u32 = 72_000;
 pub const HEADER_LEN: usize = 20;
@@ -61,10 +64,20 @@ impl TickRecord {
     }
 }
 
+/// Signed adjustments from the stock setup, as in public/js/car-setup.js.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarSetup {
+    pub wing: i8,
+    pub bias: i8,
+    pub gearing: i8,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LapLog {
     pub track_hash: u64,
     pub ticks: Vec<TickRecord>,
+    /// None preserves a v1 log byte-for-byte. Some(all zeros) is still v2.
+    pub setup: Option<CarSetup>,
     pub final_state_hash: u64,
     pub claimed_lap_ticks: u32,
 }
@@ -76,6 +89,7 @@ pub enum LapLogError {
     BadVersion(u16),
     BadTickRate(u16),
     BadTickCount(u32),
+    BadSetup,
     LengthMismatch { expected: usize, actual: usize },
     ReservedFlags(u16),
 }
@@ -88,6 +102,7 @@ impl std::fmt::Display for LapLogError {
             LapLogError::BadVersion(v) => write!(f, "unsupported laplog version {v}"),
             LapLogError::BadTickRate(r) => write!(f, "unexpected tick rate {r} (expected 400)"),
             LapLogError::BadTickCount(n) => write!(f, "tick count {n} out of range 1..=72000"),
+            LapLogError::BadSetup => write!(f, "invalid car setup or nonzero reserved byte"),
             LapLogError::LengthMismatch { expected, actual } => {
                 write!(f, "laplog length mismatch: expected {expected} bytes, got {actual}")
             }
@@ -103,18 +118,23 @@ impl std::error::Error for LapLogError {}
 impl LapLog {
     pub fn serialized_len(&self) -> usize {
         HEADER_LEN + TICK_RECORD_LEN * self.ticks.len() + TRAILER_LEN
+            + if self.setup.is_some() { SETUP_LEN } else { 0 }
     }
 
     /// Serialize to the exact §3 byte layout.
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.serialized_len());
         out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
+        let version = if self.setup.is_some() { SETUP_VERSION } else { STOCK_VERSION };
+        out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&TICK_RATE.to_le_bytes());
         out.extend_from_slice(&self.track_hash.to_le_bytes());
         out.extend_from_slice(&(self.ticks.len() as u32).to_le_bytes());
         for t in &self.ticks {
             out.extend_from_slice(&t.to_bytes());
+        }
+        if let Some(s) = self.setup {
+            out.extend_from_slice(&[s.wing as u8, s.bias as u8, s.gearing as u8, 0]);
         }
         out.extend_from_slice(&self.final_state_hash.to_le_bytes());
         out.extend_from_slice(&self.claimed_lap_ticks.to_le_bytes());
@@ -122,7 +142,7 @@ impl LapLog {
     }
 
     /// Parse and validate a §3 blob. Rejects bad magic/version/rate/count and
-    /// any length that does not exactly equal 20 + 8·N + 12.
+    /// any length that does not match its version exactly.
     pub fn deserialize(bytes: &[u8]) -> Result<LapLog, LapLogError> {
         if bytes.len() < HEADER_LEN + TRAILER_LEN {
             return Err(LapLogError::TooShort);
@@ -131,9 +151,11 @@ impl LapLog {
             return Err(LapLogError::BadMagic);
         }
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != VERSION {
-            return Err(LapLogError::BadVersion(version));
-        }
+        let setup_len = match version {
+            STOCK_VERSION => 0,
+            SETUP_VERSION => SETUP_LEN,
+            _ => return Err(LapLogError::BadVersion(version)),
+        };
         let tick_rate = u16::from_le_bytes([bytes[6], bytes[7]]);
         if tick_rate != TICK_RATE {
             return Err(LapLogError::BadTickRate(tick_rate));
@@ -143,23 +165,37 @@ impl LapLog {
         if n == 0 || n > MAX_TICKS {
             return Err(LapLogError::BadTickCount(n));
         }
-        let expected = HEADER_LEN + TICK_RECORD_LEN * n as usize + TRAILER_LEN;
+        let end = HEADER_LEN + TICK_RECORD_LEN * n as usize;
+        let toff = end + setup_len;
+        let expected = toff + TRAILER_LEN;
         if bytes.len() != expected {
             return Err(LapLogError::LengthMismatch { expected, actual: bytes.len() });
         }
+        let setup = if version == SETUP_VERSION {
+            let wing = bytes[end] as i8;
+            let bias = bytes[end + 1] as i8;
+            let gearing = bytes[end + 2] as i8;
+            if !(-3..=3).contains(&wing) || !(-4..=4).contains(&bias)
+                || !(-3..=3).contains(&gearing) || bytes[end + 3] != 0
+            {
+                return Err(LapLogError::BadSetup);
+            }
+            Some(CarSetup { wing, bias, gearing })
+        } else {
+            None
+        };
         let mut ticks = Vec::with_capacity(n as usize);
         for i in 0..n as usize {
             let off = HEADER_LEN + i * TICK_RECORD_LEN;
             let rec = TickRecord::from_bytes(&bytes[off..off + TICK_RECORD_LEN]);
-            if (rec.flags & !0x0007) != 0 {
+            if (rec.flags & !0x001f) != 0 {
                 return Err(LapLogError::ReservedFlags(rec.flags));
             }
             ticks.push(rec);
         }
-        let toff = HEADER_LEN + TICK_RECORD_LEN * n as usize;
         let final_state_hash = u64::from_le_bytes(bytes[toff..toff + 8].try_into().unwrap());
         let claimed_lap_ticks = u32::from_le_bytes(bytes[toff + 8..toff + 12].try_into().unwrap());
-        Ok(LapLog { track_hash, ticks, final_state_hash, claimed_lap_ticks })
+        Ok(LapLog { track_hash, ticks, setup, final_state_hash, claimed_lap_ticks })
     }
 }
 
@@ -178,6 +214,7 @@ mod tests {
     fn three_tick_log() -> LapLog {
         LapLog {
             track_hash: 0x1122334455667788,
+            setup: None,
             ticks: vec![
                 TickRecord { steer: -32767, throttle: 0, brake: 65535, flags: 1 },
                 TickRecord { steer: 0, throttle: 32768, brake: 0, flags: 0 },
@@ -227,6 +264,38 @@ mod tests {
     }
 
     #[test]
+    fn v2_keeps_tick_offsets_and_signed_detents() {
+        let stock = three_tick_log().serialize();
+        for setup in [
+            CarSetup { wing: -3, bias: 4, gearing: -3 },
+            CarSetup { wing: 3, bias: -4, gearing: 3 },
+            CarSetup { wing: 0, bias: 0, gearing: 0 },
+        ] {
+            let mut bytes = stock.clone();
+            bytes[4] = 2;
+            bytes.splice(44..44, [setup.wing as u8, setup.bias as u8, setup.gearing as u8, 0]);
+            let log = LapLog::deserialize(&bytes).unwrap();
+            assert_eq!(log.setup, Some(setup));
+            assert_eq!(log.ticks, three_tick_log().ticks);
+            assert_eq!(log.final_state_hash, three_tick_log().final_state_hash);
+            assert_eq!(log.serialize(), bytes);
+        }
+    }
+
+    #[test]
+    fn v2_rejects_out_of_range_or_truncated_setup() {
+        let mut bytes = three_tick_log().serialize();
+        bytes[4] = 2;
+        assert!(matches!(LapLog::deserialize(&bytes), Err(LapLogError::LengthMismatch { .. })));
+        bytes.splice(44..44, [0u8; 4]);
+        for (offset, value) in [(44, 4), (44, 252), (45, 5), (45, 251), (46, 128), (46, 4), (47, 1)] {
+            bytes[offset] = value;
+            assert_eq!(LapLog::deserialize(&bytes), Err(LapLogError::BadSetup));
+            bytes[offset] = 0;
+        }
+    }
+
+    #[test]
     fn rejects_malformed() {
         let log = three_tick_log();
         let good = log.serialize();
@@ -236,8 +305,8 @@ mod tests {
         assert_eq!(LapLog::deserialize(&bad_magic), Err(LapLogError::BadMagic));
 
         let mut bad_version = good.clone();
-        bad_version[4] = 2;
-        assert_eq!(LapLog::deserialize(&bad_version), Err(LapLogError::BadVersion(2)));
+        bad_version[4] = 3;
+        assert_eq!(LapLog::deserialize(&bad_version), Err(LapLogError::BadVersion(3)));
 
         let mut bad_rate = good.clone();
         bad_rate[6..8].copy_from_slice(&500u16.to_le_bytes());
@@ -260,13 +329,12 @@ mod tests {
 
     #[test]
     fn rejects_reserved_flag_bits() {
-        // Valid bits 0..=2 (mask 0x0007) are accepted.
+        // Bits 3 and 4 are active aero and electric deployment on both versions.
         let mut valid = three_tick_log();
-        valid.ticks[0].flags = 0x0007;
+        valid.ticks[0].flags = 0x001f;
         assert_eq!(LapLog::deserialize(&valid.serialize()), Ok(valid));
 
-        // Bit 3 (0x0008) and high bits must be rejected.
-        for bad_flags in [0x0008u16, 0x0010, 0x8000, 0xFFFF] {
+        for bad_flags in [0x0020u16, 0x0040, 0x8000, 0xFFFF] {
             let mut bad = three_tick_log();
             bad.ticks[1].flags = bad_flags;
             assert_eq!(

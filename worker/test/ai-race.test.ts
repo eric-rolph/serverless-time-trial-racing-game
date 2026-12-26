@@ -24,7 +24,11 @@ import type { LedgerClient } from "../src/ledger";
 // @ts-expect-error browser ES module without .d.ts
 import { AIRaceManager, BLUE_FLAG_LINES, buildLocalFallbackGrid, computeGridSlot } from "../public/js/ai-race.js";
 // @ts-expect-error browser ES module without .d.ts
-import { OPTIMAL_MANUAL_SHIFT_RPM } from "../public/js/input.js";
+import { OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "../public/js/input.js";
+// @ts-expect-error browser ES module without .d.ts
+import { CAR } from "../public/js/car-data.js";
+// @ts-expect-error measurement tool without .d.ts
+import { flatOval } from "../../tools/car_table.mjs";
 // @ts-expect-error browser ES module without .d.ts
 import { Sim } from "../public/js/sim.js";
 // @ts-expect-error browser ES module without .d.ts
@@ -347,15 +351,18 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     expect(blow(true)).toBe(0);
   });
 
-  it("gives skilled Manual shifting a genuine slight powertrain timing advantage over Automatic on real sim.wasm", async () => {
-    async function runStraightSprint(mode: "manual" | "auto", shiftAt = OPTIMAL_MANUAL_SHIFT_RPM) {
+  it("rewards a well-timed manual shift on engine power and uses all eight gears with deployment", async () => {
+    // The faster car can reach the first corner of the regular test circuit.
+    // Use the kernel's measurement oval for the full nine-second sprint.
+    const runway = flatOval();
+    async function runStraightSprint(mode: "manual" | "auto", shiftAt = OPTIMAL_MANUAL_SHIFT_RPM, deploy = false) {
       const sim = await Sim.instantiate(simModule);
-      sim.loadTrack(trackBytes, false);
+      sim.loadTrack(runway, false);
       let dist = 0;
       let upHold = 0;
       let cd = 0;
       let pulseT = 0;
-      for (let i = 0; i < 400 * 9; i++) { // in sixth gear, and the straight is not over yet
+      for (let i = 0; i < 400 * 9; i++) {
         let flags = 0;
         const rpm = sim.rpm();
         const gear = sim.gear();
@@ -364,12 +371,12 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
           pulseT -= 0.0025;
           flags = 2;
         } else if (mode === "manual") {
-          if (cd <= 0 && gear < 6 && rpm >= shiftAt) {
+          if (cd <= 0 && gear < CAR.gears.length && rpm >= shiftAt) {
             flags = 2;
             pulseT = 0.02;
             cd = 0.14;
           }
-        } else if (cd <= 0 && gear < 6 && rpm >= 6950) {
+        } else if (cd <= 0 && gear < CAR.gears.length && rpm >= CAR.shiftUpRpm) {
           upHold += 0.0025;
           if (upHold >= 0.055) {
             flags = 2;
@@ -380,7 +387,7 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
         } else {
           upHold = 0;
         }
-        sim.step(0, 65535, 0, flags);
+        sim.step(0, 65535, 0, deploy ? flags | 16 : flags);
         dist += sim.state().speed * 0.0025;
       }
       return { dist, gear: sim.gear(), speedKmh: sim.state().speed * 3.6 };
@@ -390,16 +397,22 @@ describe("Cloudflare Workers AI Race Director, Free-Tier Guard, Multi-Car Physic
     const auto = await runStraightSprint("auto");
     expect(man.gear).toBe(6);
     expect(auto.gear).toBe(6);
-    // The six gears of this car lie close together, so changing at the best moment is worth about 0.2 m in nine
-    // seconds. What must not happen is that somebody who changes well by hand is slower for it.
     expect(man.dist).toBeGreaterThan(auto.dist + 0.1);
     expect(man.dist).toBeLessThan(auto.dist + 18.0);
     expect(man.speedKmh).toBeGreaterThan(auto.speedKmh);
-    // Between 7050 and 7350 the moment is worth no more than a few centimetres in nine seconds.
-    for (const at of [7050, 7100, 7150, 7250, 7300, 7350]) {
+    for (const delta of [-150, -100, -50, 50, 100, 150]) {
+      const at = OPTIMAL_MANUAL_SHIFT_RPM + delta;
       const near = await runStraightSprint("manual", at);
       expect(near.dist, `changing up at ${at}`).toBeGreaterThan(auto.dist - 0.05);
       expect(near.dist, `changing up at ${at}`).toBeLessThan(man.dist + 0.1);
+    }
+    const withBattery = await runStraightSprint("manual", OPTIMAL_BOOST_SHIFT_RPM, true);
+    const autoBattery = await runStraightSprint("auto", OPTIMAL_BOOST_SHIFT_RPM, true);
+    expect(withBattery.dist).toBeGreaterThan(autoBattery.dist);
+    for (const boosted of [withBattery, autoBattery]) {
+      expect(boosted.gear).toBe(8);
+      expect(boosted.dist).toBeGreaterThan(man.dist);
+      expect(boosted.speedKmh).toBeGreaterThan(290);
     }
   });
 

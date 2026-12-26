@@ -181,7 +181,7 @@ describe("VehicleContacts with the real physics", () => {
       up = Math.max(0, up - 1);
       let flags = 0;
       if (up > 180) flags = 2;
-      else if (up === 0 && sim.rpm() > 6400 && sim.gear() < 6) up = 200;
+      else if (up === 0 && sim.rpm() > 6400 && sim.gear() < 8) up = 200;
       sim.step(0, 65535, 0, flags);
       const s = sim.state();
       vTop = Math.max(vTop, s.speed);

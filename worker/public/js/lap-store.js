@@ -3,7 +3,8 @@
 const DB = "sttr", STORES = ["laps", "packs", "outbox"];
 const OPEN_MS = 4000; // some private windows never answer
 const BEST = "sttr-best-", SECTORS = "sttr-sectors-";
-const HEAD = 20, TAIL = 12, TICK = 8;
+const HEAD = 20, TICK = 8;
+const tailBytes = bytes => bytes[4] === 2 && bytes[5] === 0 ? 16 : 12;
 const RAW = 0, GZIP = 1;
 export const KEEP_CIRCUITS = 60;
 const KEEP_TRACES = 4; // a trace saves a second at the start and can always be made again
@@ -18,6 +19,7 @@ async function through(stream, bytes) {
 
 /** Differences from tick to tick, channel by channel and low bytes apart from high ones: held inputs become zeros. */
 export async function packLog(log) {
+  const TAIL = tailBytes(log);
   const n = (log.length - HEAD - TAIL) / TICK;
   if (!Number.isInteger(n) || n < 0) throw new Error("Not a complete lap");
   const flat = new Uint8Array(log.length);
@@ -40,6 +42,7 @@ export async function packLog(log) {
 
 export async function unpackLog(pack) {
   const flat = pack[0] === GZIP ? await through(new DecompressionStream("gzip"), pack.subarray(1)) : pack.subarray(1);
+  const TAIL = tailBytes(flat);
   const n = (flat.length - HEAD - TAIL) / TICK;
   if (!Number.isInteger(n) || n < 0) throw new Error("Stored lap is damaged");
   const log = new Uint8Array(flat.length);
@@ -126,7 +129,7 @@ async function parseText(key, text) {
     // The first version kept only the inputs: no circuit, no final state to check against
     const ticks = fromBase64(old.ticksB64);
     if (ticks.length !== TICK * old.lapTicks) return null;
-    const log = new Uint8Array(HEAD + ticks.length + TAIL), view = new DataView(log.buffer);
+    const log = new Uint8Array(HEAD + ticks.length + 12), view = new DataView(log.buffer);
     log.set([0x53, 0x54, 0x4c, 0x47, 1, 0, 0x90, 1]);
     const hash = circuitOf(key);
     if (/^[0-9a-f]{16}$/.test(hash)) view.setBigUint64(8, BigInt("0x" + hash), true);

@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use wasmtime::{Engine, Instance, Linker, Memory, Module, Store, TypedFunc};
 
-use crate::laplog::TickRecord;
+use crate::laplog::{CarSetup, TickRecord};
 
 // §1.3 status bits (full contract set; not all are consumed by the client yet)
 #[allow(dead_code)]
@@ -15,6 +15,7 @@ pub const STATUS_LAP_COMPLETE: u32 = 0x0000_0002;
 #[allow(dead_code)]
 pub const STATUS_OFF_TRACK: u32 = 0x0000_0004;
 pub const STATUS_LAP_INVALID: u32 = 0x0000_0008;
+pub const STATUS_LIMITS: u32 = 0x0000_0010;
 pub const STATUS_ERROR: u32 = 0x8000_0000;
 
 pub const SIM_STATE_SIZE: usize = 200;
@@ -150,6 +151,7 @@ pub struct Sim {
     f_alloc: TypedFunc<u32, u32>,
     f_load_track: TypedFunc<(u32, u32), i32>,
     f_reset: TypedFunc<(), ()>,
+    f_set_setup: Option<TypedFunc<(i32, i32, i32), i32>>,
     f_step: TypedFunc<(i32, u32, u32, u32), u32>,
     f_replay: TypedFunc<(u32, u32), u32>,
     f_state_ptr: TypedFunc<(), u32>,
@@ -227,6 +229,7 @@ impl Sim {
             f_alloc: func!("sim_alloc"),
             f_load_track: func!("sim_load_track"),
             f_reset: func!("sim_reset"),
+            f_set_setup: instance.get_typed_func(&mut store, "sim_set_setup").ok(),
             f_step: func!("sim_step"),
             f_replay: func!("sim_replay"),
             f_state_ptr: func!("sim_state_ptr"),
@@ -325,6 +328,16 @@ impl Sim {
     /// Car to spawn pose, tick = 0.
     pub fn reset(&mut self) -> Result<()> {
         self.f_reset.call(&mut self.store, ()).map_err(werr)
+    }
+
+    /// A v2 log must have its setup applied between the reset and the first tick.
+    pub fn set_setup(&mut self, setup: CarSetup) -> Result<()> {
+        let f = self.f_set_setup.as_ref().context("LAPLOG v2 requires sim_set_setup")?;
+        let args = (i32::from(setup.wing), i32::from(setup.bias), i32::from(setup.gearing));
+        if f.call(&mut self.store, args).map_err(werr)? != 1 {
+            bail!("physics kernel rejected the recorded car setup");
+        }
+        Ok(())
     }
 
     /// One 400 Hz tick with quantized inputs (§2); returns status bits (§1.3).
@@ -432,6 +445,27 @@ mod tests {
             game.advance_ns(DT_NANOS, &mut sim, &input)?;
         }
         Ok((sim, game, input))
+    }
+
+    #[test]
+    fn replay_applies_setup_only_on_the_grid() -> Result<()> {
+        let mut sim = Sim::load(Path::new("../assets/practice/ar01.wasm"))?;
+        sim.load_track(&std::fs::read("../assets/tracks/club/track.bin")?)?;
+        let setup = CarSetup { wing: -2, bias: 3, gearing: 2 };
+        let ticks = vec![TickRecord { throttle: 45000, ..Default::default() }; 800];
+        sim.reset()?;
+        sim.set_setup(setup)?;
+        sim.replay(&ticks)?;
+        let tuned = sim.state_hash()?;
+        assert!(sim.set_setup(setup).is_err());
+        sim.reset()?;
+        sim.replay(&ticks)?;
+        assert_ne!(sim.state_hash()?, tuned);
+        sim.reset()?;
+        sim.set_setup(setup)?;
+        sim.replay(&ticks)?;
+        assert_eq!(sim.state_hash()?, tuned);
+        Ok(())
     }
 
     #[test]

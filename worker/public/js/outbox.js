@@ -42,7 +42,7 @@ export class Outbox {
   }
 
   /** Laps from earlier visits. Those of a circuit that has ended would only be refused, so they are taken out. */
-  async resume(track) {
+  async resume(track, eventKey = null) {
     let rows = [];
     try {
       rows = await transact(["outbox"], "readonly", (t, answer) => {
@@ -52,7 +52,7 @@ export class Outbox {
     let found = 0;
     for (const { pack, ...row } of rows) {
       if (this._laps.has(row.id)) continue;
-      if (row.track !== track) {
+      if (row.track !== track || (eventKey && row.facts?.eventKey !== eventKey)) {
         await this._forget(row);
         this._tell("over", { lap: row });
         continue;

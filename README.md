@@ -16,8 +16,9 @@ Apex is an open-wheel racing sim that runs in your browser. Drive against the cl
 | Session | What it is | Ranked |
 | --- | --- | --- |
 | **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Yes |
-| **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with a movable rear wing, a battery, stewards and pit stops. Six circuits in a row make a season | No |
+| **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with active front and rear wings, a hybrid power unit, stewards and pit stops. Six circuits in a row make a season | No |
 | **Practice** | Repeat one turn, watch a guide lap, drive freely, or do any of it in the rain | No |
+| **[Private duel](tools/duel/README.md)** | Two drivers on a trusted LAN race a live ghost on Club. A local PC runs both cars in a separate top-down game | No |
 | **Past circuits** | Circuits that are over, with their final times | No |
 
 | Cockpit | Rain |
@@ -34,7 +35,7 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 | Steer | `A` `D` or `←` `→` | Left stick |
 | Fine steering, half pedals | Hold `Shift` | |
 | Shift down or up | `Q` `E` | `LB` and `RB` |
-| Open the rear wing | `F` | Press the right stick |
+| Open both wings | `F` | Press the right stick |
 | Battery boost | `X` | `A` or `✕` |
 | Automatic or manual gears | `G` | |
 | Change camera | `C`, or `1` to `7` | `Y` or `△` |
@@ -46,6 +47,8 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 A phone or tablet shows a thumb pad and pedals, and can steer by tilting.
 
 New drivers start on **Easy**, with all driving help and automatic gears. **Normal** leaves the wing, the battery and part of the stability to you. **Pro** switches the help off. The choice is under **Setup → Driving**, separately for each kind of controller.
+
+Set wing trim, front brake balance and final drive in **Setup → Driving**. Changes take effect at your next start. See the [car measurements and test procedure](docs/FORMULA-26.md).
 
 The rest are in the [full key list](docs/DRIVING-GUIDE.md#all-keys), including pit stops, traces, photos and replays. In the game, press `F1`. Under **Setup → Controls** every action can have two keys and two buttons of your choice.
 

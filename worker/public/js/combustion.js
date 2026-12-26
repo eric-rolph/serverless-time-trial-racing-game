@@ -70,7 +70,7 @@ export const GEAR_RATIOS = Object.freeze([CAR.gears[0], ...CAR.gears]);
  * counts add up to a constant and the smaller ratio has the bigger driving wheel: the whine climbs with the gear.
  */
 export function gearTeeth(ratios = GEAR_RATIOS) {
-  return Array.from({ length: 7 }, (_, g) => {
+  return Array.from({ length: GEAR_RATIOS.length }, (_, g) => {
     const r = Math.abs(Number(ratios?.[g])) || GEAR_RATIOS[g];
     return clamp(Math.round(40 / (1 + r / 3.4)), 8, 24);
   });
@@ -808,7 +808,7 @@ export class Combustion {
     // 2. Physical 2026 MGU-H-Free Turbocharger Shaft Inertia (24k -> 125k RPM), Gear-Coupled Boost & Lift-Off Wastegate/Flutter
     // Real power units limit boost in Neutral (unloaded free-rev) & 1st/2nd gear traction, building
     // progressively deeper cylinder & manifold charge pressure through 3rd -> 4th -> 5th -> 6th!
-    const gCur = clamp(this.gearSmooth, 0, 6);
+    const gCur = clamp(this.gearSmooth, 0, CAR.gears.length);
     const isNeutralState = gCur < 0.45 && spd < 1.8;
     const gearBoostCap = isNeutralState
       ? 0.28
@@ -970,7 +970,7 @@ export class Combustion {
 
     // Tooth-mesh frequency of the engaged gear. The whine itself is made once, on the gearbox channel of audio.js;
     // here it only places the clunk of the case.
-    const gIdxAux = clamp(Math.round(gCur), 0, 6);
+    const gIdxAux = clamp(Math.round(gCur), 0, GEAR_TEETH.length - 1);
     this.gearMeshHz = gIdxAux === 0 ? 0 : clamp((revs / 60) * GEAR_TEETH[gIdxAux] * dopC, 60, nyqAux);
 
     this.mgukHz = clamp((f1Rpm / 60) * 7.8 * dopC, 390 * lowC, Math.min(2100 * hiC, nyqAux * 0.86));

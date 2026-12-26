@@ -18,7 +18,7 @@ export const ACTIONS = Object.freeze([
   action("brake", "Brake", ["KeyS", "ArrowDown"], ["lt", null]),
   action("shiftUp", "Gear up", ["KeyE", null], ["rb", "east"]),
   action("shiftDown", "Gear down", ["KeyQ", null], ["lb", "west"]),
-  action("drs", "Open the rear wing", ["KeyF", null], ["rs", null]),
+  action("drs", "Open both wings", ["KeyF", null], ["rs", null]),
   action("boost", "Battery boost", ["KeyX", null], ["south", null]),
   action("handbrake", "Handbrake", ["Space", null], ["ls", null]),
   action("fine", "Fine steering", ["ShiftLeft", "ShiftRight"], [null, null]),
@@ -213,7 +213,7 @@ export class Bindings {
     const b = (id) => this.label(id, { device: "pad" });
     const stick = this.pad.steerLeft[0] === "lx-" && this.pad.steerRight[0] === "lx+" ? "Left stick" : `${b("steerLeft")} ${b("steerRight")}`;
     const parts = [[stick, "steer"], [b("gas"), "accelerate"], [b("brake"), "brake"], [`${b("shiftDown")} ${b("shiftUp")}`, "gears"], [b("boost"), "boost"],
-      [b("drs"), "rear wing"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit"], [b("reset"), "restart"]];
+      [b("drs"), "active aero"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit"], [b("reset"), "restart"]];
     return parts.filter(([key]) => key.trim()).map(([key, what]) => `${key} ${what}`).join(" · ");
   }
 

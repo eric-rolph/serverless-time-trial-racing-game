@@ -116,7 +116,8 @@ describe("the safety car", () => {
     expect(step).toBe(3);
     expect(back.said.filter((t) => /Give the place back/.test(t)).length).toBeGreaterThan(0);
     expect(back.said.filter((t) => /Passed under the safety car: /.test(t))).toEqual([]);
-    const past = ride((M, p, v) => (M.sc.on ? (p.lat = 4.5, 60) : v));
+    // Take the clear side and catch the safety car before it returns to the pits.
+    const past = ride((M, p, v) => (M.sc.on ? (p.lat = -4.5, 80) : v));
     expect(past.said.at(-1)).toBe("you: Passed the safety car: 10 seconds added.");
   });
 

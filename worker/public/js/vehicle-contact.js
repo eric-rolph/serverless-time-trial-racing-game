@@ -57,18 +57,29 @@ export class VehicleContacts {
       const sx = oz, sz = -ox;
 
       // Separating axes: the two directions of each box. The shallowest overlap is the contact normal.
-      let pen = Infinity, nx = 0, nz = 0;
+      let pen = Infinity, nx = 0, nz = 0, enter = 0, leave = Math.min(dt, 1 / 400);
       for (let a = 0; a < 4; a++) {
         const ax = a === 0 ? fx : a === 1 ? rx : a === 2 ? ox : sx;
         const az = a === 0 ? fz : a === 1 ? rz : a === 2 ? oz : sz;
         const d = dx * ax + dz * az;
         const reach = Math.abs(fx * ax + fz * az) * CAR_HALF_L + Math.abs(rx * ax + rz * az) * CAR_HALF_W
           + Math.abs(ox * ax + oz * az) * o.halfL + Math.abs(sx * ax + sz * az) * o.halfW;
+        // Include the closing distance of the next fixed step. The kernel
+        // spreads impact force over several ticks, so waiting until the
+        // first overlapping sample adds up to 24 cm at racing speed.
+        const relative = (state.linVel[0] - (o.vx || 0)) * ax + (state.linVel[2] - (o.vz || 0)) * az;
         const p = reach - Math.abs(d);
-        if (p <= 0) { pen = 0; break; }
+        if (Math.abs(relative) < 1e-6) {
+          if (p <= 0) { leave = -1; break; }
+        } else {
+          const t0 = (-reach - d) / relative, t1 = (reach - d) / relative;
+          enter = Math.max(enter, Math.min(t0, t1));
+          leave = Math.min(leave, Math.max(t0, t1));
+          if (enter > leave) break;
+        }
         if (p < pen) { pen = p; const s = d >= 0 ? 1 : -1; nx = ax * s; nz = az * s; }
       }
-      if (pen <= 0) continue;
+      if (enter > leave) continue;
       touched = true;
 
       // Middle of the shared stretch along the contact face, on the car's near side

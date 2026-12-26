@@ -134,12 +134,19 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
   }));
   if (faces) html = html.replace("</body>", `${sheet("fonts", small(faces))}\n</body>`);
   // The loading bar counts real bytes, and these are not the ones of the plain files
+  const models = [];
   const list = join(from, "js/load-meter.js");
   if (existsSync(list)) {
     const { FILES, landFiles } = await import(pathToFileURL(list)), size = (f) => (existsSync(f) ? statSync(f).size : 0);
     const sizes = { code: 0, assets: 0 };
     for (const url of first) sizes.code += size(join(to, url));
-    for (const f of [...FILES ?? [], ...landFiles?.("eifel") ?? []]) sizes.assets += size(join(to, "." + (folders.get(f.split("/")[0]) ?? "/") + f.split("/").slice(1).join("/")));
+    for (const f of [...FILES ?? [], ...landFiles?.("eifel") ?? []]) {
+      const [folder, ...path] = f.split("/");
+      const url = (folders.get(folder) ?? `/${folder}/`) + path.join("/");
+      const bytes = size(join(to, url));
+      sizes.assets += bytes;
+      if (bytes && f.endsWith(".glb")) models.push(url);
+    }
     html = html.replace("</head>", `<script>globalThis.apexBytes=${JSON.stringify(sizes)}</script>\n</head>`);
   }
   const preload = first.map((url) => `<link rel="modulepreload" href="${url}">`);
@@ -147,6 +154,9 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
     const at = { track: `/api/track/${circuit.track}`, sim: `/api/sim/${circuit.sim}` };
     preload.push(...Object.values(at).map((u) => `<link rel="preload" as="fetch" crossorigin href="${u}">`), `<script>globalThis.apexCircuit=${JSON.stringify(at)}</script>`);
   }
+  // Always used, even in the archive. Let slow connections get a head start while JS parses.
+  // Same-origin credentials match get() so the app can reuse the response, even when packed.
+  for (const url of models) preload.push(`<link rel="preload" as="fetch" crossorigin fetchpriority="low" href="${url}">`);
   html = rename(html).replace("</head>", preload.join("\n") + "\n</head>");
   writeFileSync(join(to, "index.html"), html);
 

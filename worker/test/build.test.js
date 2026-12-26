@@ -79,6 +79,17 @@ describe("the build", () => {
     expect(text("models/car.glb")).toBe("model");
   });
 
+  it("starts only the models the page needs, at the same hashed URLs the loader uses", async () => {
+    write(from, {
+      "js/load-meter.js": 'export const FILES = ["models/car.glb", "media/a.png", "models/missing.glb"];',
+      "models/later.glb": "extra",
+    });
+    const { files } = await make(), page = text("index.html");
+    const models = [...page.matchAll(/<link rel="preload" as="fetch" crossorigin fetchpriority="low" href="([^"]+)">/g)];
+    expect(models.map((m) => m[1])).toEqual([files.find((f) => f.endsWith("/models/car.glb"))]);
+    expect(page).toContain('"assets":12');
+  });
+
   it("changes the name of what changed and nothing else", async () => {
     const name = (files, part) => files.find((f) => f.includes(part)), before = (await make()).files;
     write(from, { "media/a.png": "another picture" });

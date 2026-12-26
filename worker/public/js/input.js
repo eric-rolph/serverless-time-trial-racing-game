@@ -304,13 +304,15 @@ const FLAG_BOOST = 16;
 
 // Client auto-shifter (DRIVETRAIN.md §6): emits the same logged shift bits
 // from sim_rpm()/sim_gear() thresholds — still just input, replay-honest.
-// GEAR_RATIOS: index 1..6 are the gears, [0] = |reverse|, so a doomed downshift (matched rpm past the kernel's
+// GEAR_RATIOS: index 1..8 are the gears, [0] = |reverse|, so a doomed downshift (matched rpm past the kernel's
 // 7800 refuse line) is skipped instead of spamming refused requests.
 const GEAR_RATIOS = [CAR.gears[0], ...CAR.gears];
 // The automatic changes up at 6950 rpm with a short pause to think, safely early.
 // A driver who shifts at the best moment by hand is a little faster out of every
 // corner, can hold a gear through a chicane and brakes harder with the engine.
-export const OPTIMAL_MANUAL_SHIFT_RPM = 7200;
+// Nine-second standing sprints give different cues under electric load.
+export const OPTIMAL_MANUAL_SHIFT_RPM = 6750;
+export const OPTIMAL_BOOST_SHIFT_RPM = 7250;
 const AUTO_UP_RPM = CAR.shiftUpRpm;
 const AUTO_UP_DELAY_S = 0.055; // realistic ECU shift-confirmation latency (~55 ms)
 const AUTO_DOWN_RPM = 3650;
@@ -633,7 +635,7 @@ export class Input {
     return s.e?.sim_rpm ? s.e.sim_rpm() : null;
   }
 
-  /** Current gear (0 = R, 1..6) — null when unavailable. */
+  /** Current gear (0 = R, 1..8) — null when unavailable. */
   simGear() {
     const s = this.sim();
     if (!s) return null;
@@ -750,11 +752,11 @@ export class Input {
     const downRpm = AUTO_DOWN_RPM + (AUTO_DOWN_BRAKE_RPM - AUTO_DOWN_RPM) * trailT;
     // Inhibit premature upshift while rear wheels are actively spinning (> 16% slip)
     const rearSpinning = Number.isFinite(rearLon) && rearLon > 0.16;
-    const wantUp = gear < 6 && rpm >= AUTO_UP_RPM && !rearSpinning;
+    const wantUp = gear < CAR.gears.length && rpm >= AUTO_UP_RPM && !rearSpinning;
     // Guard against trail-braking wheel-slip fooling the downshift matcher into a
     // mechanical over-rev: floor the matched RPM check with vehicle ground speed.
     const groundRpm = Number.isFinite(speed) && speed > 1.0
-      ? (speed / CAR.wheelRadius) * GEAR_RATIOS[gear] * 9.5492966
+      ? (speed / CAR.wheelRadius) * GEAR_RATIOS[gear] * (this.finalDrive ?? 1) * 9.5492966
       : 0;
     const downCheckRpm = Math.max(rpm, groundRpm);
     const wantDown =
@@ -1317,7 +1319,7 @@ export class Input {
       this.kSteer = moveToward(this.kSteer, 0, 9 * dtSec);
     } else {
       const returnRate = 5 + 3.2 * Math.max(0, Math.min(1, (tel.speed - 15) / 55));
-      const microBoost = dir && Math.abs(this.kSteer) < 0.18 ? 1.28 : 1.0;
+      const microBoost = dir && Math.abs(this.kSteer) < 0.18 ? 1.04 : 1.0;
       // Downforce makes the same turn of the wheel far stronger at speed.
       const calm = 1 - 0.3 * unit((tel.speed - 30) / 40);
       const rate = !dir ? returnRate : 2.9 * response * calm * (fine ? 0.55 : 1) * microBoost;
@@ -1369,7 +1371,7 @@ export class Input {
     this.kTcEnv = gas && this.kThrottleDemand ? this.kThrottle / this.kThrottleDemand : 1;
 
     const brakeRise = 11.5;
-    const baseTarget = (wet ? 0.070 : 0.095) * (0.65 + 0.35 * frontGrip);
+    const baseTarget = (wet ? 0.070 : 0.087) * (0.65 + 0.35 * frontGrip);
     const latFrac = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
     const targetLock = baseTarget * Math.sqrt(Math.max(0.32, 1 - 0.52 * latFrac * latFrac));
     const rearLock = tel.rearLock;
@@ -1831,7 +1833,7 @@ export class Input {
 
 /** Quantize per CONTRACTS §2 — these integers are the canonical truth.
  *  flags: bit 0 = handbrake, bit 1 = shift up, bit 2 = shift down (held
- *  state; the kernel edge-detects, DRIVETRAIN §1), bit 3 = rear wing, bit 4 =
+ *  state; the kernel edge-detects, DRIVETRAIN §1), bit 3 = active aero, bit 4 =
  *  battery. */
 export function quantize(raw, out = {}) {
   const steer = Number.isFinite(raw.steer) ? raw.steer : 0;

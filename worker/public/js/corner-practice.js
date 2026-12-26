@@ -38,6 +38,7 @@ export async function prepareCorner(track, exercise, signal, progress, worldColl
   const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
   if (colliders.length) sim.registerColliders?.(colliders);
   const { recording, start } = exercise;
+  if (recording.setup) sim.setSetup(recording.setup);
   for (const gate of exercise.gates) gate.actual = null;
   const ticks = recording.ticks;
   let slice = performance.now();

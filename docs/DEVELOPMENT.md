@@ -22,10 +22,10 @@ Run every command from the repository root unless it says otherwise.
 
 A C17 kernel built on Erin Catto's [Box3D](https://github.com/erincatto/box3d). It is compiled once to WebAssembly with strict IEEE-754 determinism (`-ffp-contract=off`). The browser client and the native Rust `wasmtime` client run it at a fixed 400 Hz timestep, with 1600 Hz wheel and tire substeps. The Cloudflare Worker replays the same bytes in V8 at full speed.
 
-- **Car:** 800 kg, 0 to 200 km/h in 6.5 s, about 290 km/h at the top, with a movable rear wing and a 120 kW battery. `worker/public/js/car-data.js` holds its measured numbers and is written by `node tools/car_table.mjs` after every kernel change.
+- **Car:** 800 kg, 0 to 200 km/h in 4.89 s, peak 341 km/h with both active wings and 350 kW electric assist available. See [test conditions](FORMULA-26.md). `worker/public/js/car-data.js` holds its measured numbers and is written by `node tools/car_table.mjs` after every kernel change.
 - **Tires:** three compounds, wear for races and practice, an N=16 brush contact patch with a continuous Stribeck transition into sliding, emergent pneumatic trail, a combined-slip friction circle, a slip relaxation length and a 2-node thermal model with track conduction.
 - **Suspension:** 1600 Hz quarter-car unsprung mass, kinematic camber and toe, and anti-roll bars.
-- **Drivetrain:** a 6-speed sequential gearbox with a viscous limited-slip differential and downshift rev-match shock.
+- **Drivetrain:** an 8-speed sequential gearbox with a viscous limited-slip differential and downshift rev-match shock.
 - **Body and road:** downforce that grows with speed squared, an analytic C1 road surface and deterministic soft-body crash damage.
 
 ### Browser game, in `worker/public/`

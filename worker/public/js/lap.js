@@ -1,7 +1,8 @@
-// LAPLOG v1 serialization, Ed25519 identity (noble, key persisted locally),
+// LAPLOG v1/v2 serialization, Ed25519 identity (noble, key persisted locally),
 // and WebSocket submission per CONTRACTS §§3-5.
 import * as ed from "../vendor/ed25519.js";
 import { fnv1a64 } from "./track.js";
+import { writeSetup } from "./car-setup.js";
 import { unpackLog } from "./lap-store.js";
 
 const KEY_STORAGE = "sttr-ed25519-seed";
@@ -137,19 +138,21 @@ export class LapInputs {
   get bytes() { return new Uint8Array(this.view.buffer,0,Math.min(this.length*8,this.view.byteLength)); }
 }
 
-export function buildLapLog(trackBytes, ticks, finalHash, lapTicks) {
+export function buildLapLog(trackBytes, ticks, finalHash, lapTicks, setup = null) {
   const n = ticks.length;
-  const buf = new ArrayBuffer(20 + 8 * n + 12);
+  const tail = 20 + 8 * n + (setup === null ? 0 : 4);
+  const buf = new ArrayBuffer(tail + 12);
   const dv = new DataView(buf);
   [0x53, 0x54, 0x4c, 0x47].forEach((b, i) => dv.setUint8(i, b)); // "STLG"
-  dv.setUint16(4, 1, true);
+  dv.setUint16(4, setup === null ? 1 : 2, true);
   dv.setUint16(6, 400, true);
   dv.setBigUint64(8, fnv1a64(trackBytes), true);
   dv.setUint32(16, n, true);
   if (ticks instanceof LapInputs) new Uint8Array(buf,20,n*8).set(ticks.bytes);
   else ticks.forEach((t, i) => writeCommand(dv,20+8*i,t));
-  dv.setBigUint64(20 + 8 * n, finalHash, true);
-  dv.setUint32(28 + 8 * n, lapTicks, true);
+  if (setup !== null) writeSetup(dv, tail - 4, setup);
+  dv.setBigUint64(tail, finalHash, true);
+  dv.setUint32(tail + 8, lapTicks, true);
   return new Uint8Array(buf);
 }
 

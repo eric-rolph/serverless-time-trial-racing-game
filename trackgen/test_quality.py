@@ -68,6 +68,7 @@ class Quality(unittest.TestCase):
 
     def test_tables_match_the_game(self):
         text = (HERE.parent / "worker/public/js/car-data.js").read_text(encoding="utf-8")
+        self.assertEqual(Q.VMAX, float(text.split("topSpeed: ", 1)[1].split(",", 1)[0]))
         for name, table in (("export const ACCEL = ", Q.ACCEL), ("dry: ", Q.BRAKE), ("LATERAL = {\n  dry: ", Q.LATERAL)):
             at = text.replace("\r\n", "\n").split(name, 1)[1]
             self.assertEqual(tuple(json.loads(at[:at.index("]") + 1])), tuple(float(x) for x in table), name)

@@ -10,6 +10,9 @@ const localDay = (at) => Math.floor((at - new Date(at).getTimezoneOffset() * 60_
 
 const int = (v, max = 2 ** 40) => (Number.isFinite(v) && v > 0 ? Math.min(max, Math.round(v)) : 0);
 const blank = () => ({ v: 1, c: [], t: [0, 0, 0, 0, 0], g: 0, a: {}, s: [] });
+// Keep old, unversioned keys readable. A different car starts a separate row
+// even if the same track stays live across a physics update.
+const recordKey = (track, sim) => track && sim ? `${track}-${sim}` : track;
 
 /** A closed centre line as two characters per point, for a thumbnail. */
 export function packOutline(center, points = OUTLINE) {
@@ -55,6 +58,7 @@ export const LICENCES = Object.freeze([
 ]);
 
 export class Career {
+  sim = ""; // set once the page knows which kernel it loaded
   /** @param {{getItem:Function,setItem:Function}|null} storage usually localStorage */
   constructor(storage = globalThis.localStorage ?? null, now = Date.now) {
     this.storage = storage;
@@ -82,7 +86,7 @@ export class Career {
 
   // [0 id, 1 name, 2 last day driven, 3 best ms, 4 medal, 5 rank, 6 laps, 7 improved turns, 8 author ms, 9 outline, 10 metres, 11 period]
   row(circuit) {
-    const id = String(circuit?.id ?? "").slice(0, 16);
+    const id = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
     if (!id) return null;
     let row = this.data.c.find((c) => c[0] === id);
     if (!row) {
@@ -138,13 +142,28 @@ export class Career {
   /** Metres driven outside counted laps. */
   drive(metres) { this.data.t[0] += int(metres, 1e6); this.save(); }
 
+  // Lifetime progress counts a circuit once. Compare each PB only to the
+  // house time in its own row, never to the time of another car.
+  progress() {
+    const tracks = new Map();
+    for (const r of this.data.c) {
+      const id = r[0].slice(0, 16);
+      const record = tracks.get(id) ?? { medal: 0, laps: 0, turns: 0, apex: false };
+      record.medal = Math.max(record.medal, r[4] | 0);
+      record.laps += int(r[6]);
+      record.turns += int(r[7]);
+      if (r[8] && r[3] && r[3] < r[8]) record.apex = true;
+      tracks.set(id, record);
+    }
+    return [...tracks.values()];
+  }
   settle({ wet = false, finished = false, gained = 0 } = {}) {
-    const c = this.data.c, t = this.data.t, got = [];
-    const golds = c.filter((r) => r[4] === 3).length;
+    const c = this.data.c, tracks = this.progress(), t = this.data.t, got = [];
+    const golds = tracks.filter((r) => r.medal === 3).length;
     const has = {
       first: t[1] > 0, bronze: c.some((r) => r[4] >= 1), silver: c.some((r) => r[4] >= 2), gold: golds > 0,
-      apex: c.some((r) => r[8] && r[3] && r[3] < r[8]), golds: golds >= 5, ten: c.some((r) => r[6] >= 10), hundred: t[1] >= 100,
-      km100: t[0] >= 1e5, km1000: t[0] >= 1e6, turn: c.some((r) => r[7] >= 1), turns: c.some((r) => r[7] >= 10),
+      apex: tracks.some((r) => r.apex), golds: golds >= 5, ten: tracks.some((r) => r.laps >= 10), hundred: t[1] >= 100,
+      km100: t[0] >= 1e5, km1000: t[0] >= 1e6, turn: tracks.some((r) => r.turns >= 1), turns: tracks.some((r) => r.turns >= 10),
       race: finished || Boolean(this.data.a.race), win: t[3] > 0, podiums: t[4] >= 10, charge: gained >= 4,
       top10: c.some((r) => r[5] >= 1 && r[5] <= 10), leader: c.some((r) => r[5] === 1), rain: wet, streak: this.streak() >= 5,
     };
@@ -168,20 +187,23 @@ export class Career {
   }
 
   circuits() {
-    return this.data.c.map((r) => ({ id: r[0], name: r[1] || "Circuit", at: r[2] * DAY, ms: r[3] || null, medal: MEDALS[r[4]] ?? null,
+    return this.data.c.map((r) => ({ id: r[0].slice(0, 16), sim: r[0].slice(17),
+      name: (r[1] || "Circuit") + (this.sim && this.sim !== r[0].slice(17) ? " · Earlier car" : ""),
+      at: r[2] * DAY, ms: r[3] || null, medal: MEDALS[r[4]] ?? null,
       rank: r[5] || null, laps: r[6], turns: r[7], authorMs: r[8] || null, outline: r[9], lengthM: r[10],
-      pace: r[3] && r[8] ? r[3] / r[8] : null })).sort((a, b) => b.at - a.at);
+      pace: r[3] && r[8] ? r[3] / r[8] : null }))
+      .sort((a, b) => b.at - a.at || Number(b.sim === this.sim) - Number(a.sim === this.sim));
   }
   totals() {
     const [m, laps, races, wins, podiums] = this.data.t;
-    const list = this.circuits();
+    const list = this.progress();
     return { km: m / 1000, laps, races, wins, podiums, circuits: list.length, streak: this.streak(),
-      gold: list.filter((c) => c.medal === "gold").length, silver: list.filter((c) => c.medal === "silver").length, bronze: list.filter((c) => c.medal === "bronze").length };
+      gold: list.filter((c) => c.medal === 3).length, silver: list.filter((c) => c.medal === 2).length, bronze: list.filter((c) => c.medal === 1).length };
   }
   /** { level, id, name, next, have, need, nextName }: the licence and how far it is to the one after it. */
   licence() {
-    const c = this.data.c, medals = (m) => c.filter((r) => r[4] >= m).length;
-    const have = [this.data.t[1] > 0 ? 1 : 0, medals(1), medals(2), medals(3), c.filter((r) => r[8] && r[3] && r[3] < r[8]).length];
+    const c = this.progress(), medals = (m) => c.filter((r) => r.medal >= m).length;
+    const have = [this.data.t[1] > 0 ? 1 : 0, medals(1), medals(2), medals(3), c.filter((r) => r.apex).length];
     let level = 0;
     while (level < have.length && have[level] >= LICENCES[level][3]) level++;
     const [id, name, next, need] = LICENCES[level];
@@ -189,10 +211,10 @@ export class Career {
   }
   /** Achievements that can be counted and are still open, the nearest first: [{ title, how, have, need }]. */
   nearest(count = 3) {
-    const c = this.data.c, [m, laps, races, wins, podiums] = this.data.t, most = (i) => c.reduce((a, r) => Math.max(a, r[i] | 0), 0);
-    const counted = { first: [laps, 1], bronze: [c.filter((r) => r[4] >= 1).length, 1], silver: [c.filter((r) => r[4] >= 2).length, 1], gold: [c.filter((r) => r[4] === 3).length, 1],
-      race: [races, 1], turn: [most(7), 1], ten: [most(6), 10], golds: [c.filter((r) => r[4] === 3).length, 5], hundred: [laps, 100], km100: [Math.floor(m / 1000), 100],
-      km1000: [Math.floor(m / 1000), 1000], turns: [most(7), 10], win: [wins, 1], podiums: [podiums, 10], streak: [this.streak(), 5] };
+    const c = this.progress(), [m, laps, races, wins, podiums] = this.data.t, most = (k) => c.reduce((a, r) => Math.max(a, r[k]), 0);
+    const counted = { first: [laps, 1], bronze: [c.filter((r) => r.medal >= 1).length, 1], silver: [c.filter((r) => r.medal >= 2).length, 1], gold: [c.filter((r) => r.medal === 3).length, 1],
+      race: [races, 1], turn: [most("turns"), 1], ten: [most("laps"), 10], golds: [c.filter((r) => r.medal === 3).length, 5], hundred: [laps, 100], km100: [Math.floor(m / 1000), 100],
+      km1000: [Math.floor(m / 1000), 1000], turns: [most("turns"), 10], win: [wins, 1], podiums: [podiums, 10], streak: [this.streak(), 5] };
     return Object.entries(counted).filter(([id]) => !this.data.a[id]).map(([id, [have, need]], order) => ({ id, title: ACHIEVEMENTS[id][0], how: ACHIEVEMENTS[id][1], have: Math.min(have, need), need, order }))
       .sort((a, b) => b.have / b.need - a.have / a.need || a.order - b.order).slice(0, count);
   }
@@ -207,7 +229,7 @@ export class Career {
   adopt(circuit, bestMs, medal = null) {
     if (this.data.g) return false;
     this.data.g = 1;
-    const now = String(circuit?.id ?? "").slice(0, 16);
+    const now = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
     for (const [id, ms] of this.storedLaps()) {
       if (id === now || this.data.c.some((c) => c[0] === id)) continue;
       this.data.c.unshift([id, "Earlier circuit", 0, ms, 0, 0, 1, 0, 0, "", 0, 0]);
@@ -221,7 +243,8 @@ export class Career {
     const found = new Map();
     try {
       for (let i = 0; i < this.storage.length; i++) {
-        const key = this.storage.key(i), id = /^sttr-best-([0-9a-f]{16})(?!.*-wet$)/.exec(key)?.[1];
+        const key = this.storage.key(i);
+        const id = /^sttr-best-([0-9a-f]{16}(?:-[0-9a-f]{16})?)(?!.*-wet$)/.exec(key)?.[1];
         const ticks = id && Number(/^\{"lapTicks":(\d+)/.exec(this.storage.getItem(key).slice(0, 40))?.[1]);
         if (ticks > 4000) found.set(id, Math.min(found.get(id) ?? Infinity, Math.round(ticks * 2.5)));
       }

@@ -1,9 +1,8 @@
 // test_drivetrain.c — gearbox / engine / LSD validation gates
 // (docs/DRIVETRAIN.md §7 gate 2).
 //
-//   1. ratio table sanity: 6 forward gears strictly decreasing, reverse ≈ -1st,
-//      1st redline speed ~95 km/h, 6th redline speed high enough that drag
-//      (not the limiter) sets the 270-280 km/h top speed.
+//   1. ratio table sanity: 8 forward gears strictly decreasing, reverse ≈ -1st,
+//      and enough headroom in 8th to exceed 350 km/h at the limiter.
 //   2. edge-triggered shifts: holding the bit = exactly ONE shift.
 //   3. cut timing in ticks: upshift engages after exactly 28 ticks, downshift
 //      after exactly 48, with the auto-blip rev-match snap on engage.
@@ -164,8 +163,8 @@ static void request_shift( uint32_t bit, int n, uint32_t throttle, uint32_t brak
 
 static void test_ratios( void )
 {
-	float r[7];
-	for ( int g = 0; g <= 6; ++g )
+	float r[9];
+	for ( int g = 0; g <= 8; ++g )
 	{
 		r[g] = vehicle_gear_ratio( g );
 	}
@@ -173,22 +172,22 @@ static void test_ratios( void )
 			(double)r[3], (double)r[4], (double)r[5], (double)r[6] );
 
 	int decreasing = 1;
-	for ( int g = 1; g < 6; ++g )
+	for ( int g = 1; g < 8; ++g )
 	{
 		if ( r[g + 1] >= r[g] )
 		{
 			decreasing = 0;
 		}
 	}
-	CHECK( decreasing && r[6] > 0.0f, "forward ratios strictly decreasing, all positive" );
+	CHECK( decreasing && r[8] > 0.0f, "forward ratios strictly decreasing, all positive" );
 	CHECK( r[0] < 0.0f && fabsf( r[0] + r[1] ) < 0.05f * r[1], "reverse ratio ~ -1st" );
-	CHECK( vehicle_gear_ratio( 7 ) == 0.0f && vehicle_gear_ratio( -1 ) == 0.0f, "out-of-range gear ratio = 0" );
+	CHECK( vehicle_gear_ratio( 9 ) == 0.0f && vehicle_gear_ratio( -1 ) == 0.0f, "out-of-range gear ratio = 0" );
 
 	float v1 = LIMITER_W / r[1] * WHEEL_RADIUS; // 1st redline speed (m/s)
-	float v6 = LIMITER_W / r[6] * WHEEL_RADIUS;
-	printf( "redline speeds: 1st %.1f km/h, 6th %.1f km/h\n", (double)( v1 * 3.6f ), (double)( v6 * 3.6f ) );
+	float v8 = LIMITER_W / r[8] * WHEEL_RADIUS;
+	printf( "redline speeds: 1st %.1f km/h, 8th %.1f km/h\n", (double)( v1 * 3.6f ), (double)( v8 * 3.6f ) );
 	CHECK( v1 * 3.6f > 103.0f && v1 * 3.6f < 113.0f, "1st tops ~108 km/h at the limiter" );
-	CHECK( v6 * 3.6f > 280.0f, "6th redline above the 270-280 km/h drag-limited top (power-limited, not gear-limited)" );
+	CHECK( v8 * 3.6f > 350.0f, "8th has headroom for straight mode" );
 }
 
 // --- 2+3. edge-triggered shifts + cut timing -------------------------------
@@ -467,13 +466,13 @@ static uint64_t state_hash( void )
 // Closed-loop recording driver: launch, shift 1->6 at ~7200 rpm, brake with
 // downshifts at ~3500 rpm to 2nd, stop, shuffle into reverse and back, pull
 // away again. Every quantized input is recorded for the replay passes.
-static void crown_record( int* saw_gear6, int* saw_reverse, float* min_rpm )
+static void crown_record( int* saw_gear8, int* saw_reverse, float* min_rpm )
 {
 	const SimStateV1* s = sim_state();
 	sim_reset();
 	s_nearest = 0;
 	s_log_len = 0;
-	*saw_gear6 = 0;
+	*saw_gear8 = 0;
 	*saw_reverse = 0;
 	*min_rpm = 1.0e9f;
 
@@ -506,17 +505,17 @@ static void crown_record( int* saw_gear6, int* saw_reverse, float* min_rpm )
 					phase_ticks = 0;
 				}
 				break;
-			case 1: // launch, short-shift at 6000 rpm all the way to 6th
+			case 1: // launch, short-shift at 6000 rpm all the way to 8th
 				steer = pursuit_steer( s );
 				throttle = 65535;
-				if ( gear < 6 && rpm > 6000.0f && cooldown == 0 )
+				if ( gear < 8 && rpm > 6000.0f && cooldown == 0 )
 				{
 					flags |= SIM_FLAG_SHIFT_UP;
 					cooldown = 40;
 				}
-				if ( gear == 6 )
+				if ( gear == 8 )
 				{
-					*saw_gear6 = 1;
+					*saw_gear8 = 1;
 					phase = 2;
 					phase_ticks = 0;
 				}
@@ -599,15 +598,15 @@ static void crown_record( int* saw_gear6, int* saw_reverse, float* min_rpm )
 
 static void test_crown_gate( void )
 {
-	int saw6 = 0, sawR = 0;
+	int saw8 = 0, sawR = 0;
 	float min_rpm = 0.0f;
 
 	// Pass 1: closed-loop recording (this IS the first sim_step run).
-	crown_record( &saw6, &sawR, &min_rpm );
+	crown_record( &saw8, &sawR, &min_rpm );
 	uint64_t h1 = state_hash();
-	printf( "crown pass 1 (record, sim_step): %d ticks, hash %016llx, saw6=%d sawR=%d min_rpm=%.0f\n", s_log_len,
-			(unsigned long long)h1, saw6, sawR, (double)min_rpm );
-	CHECK( saw6, "crown log reaches 6th gear" );
+	printf( "crown pass 1 (record, sim_step): %d ticks, hash %016llx, saw8=%d sawR=%d min_rpm=%.0f\n", s_log_len,
+			(unsigned long long)h1, saw8, sawR, (double)min_rpm );
+	CHECK( saw8, "crown log reaches 8th gear" );
 	CHECK( sawR, "crown log shuffles through reverse" );
 	CHECK( min_rpm >= 899.0f, "engine never stalls (900 rpm idle floor)" );
 

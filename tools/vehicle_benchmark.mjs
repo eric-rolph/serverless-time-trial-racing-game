@@ -54,7 +54,7 @@ function run(braking = 1) {
     assert.equal(state.tick, ++expectedTick, "Physics tick failed to advance");
     assert.equal(sim.damage(0), 0, "Damage during benchmark");
     assert(Number.isFinite(state.speed) && state.speed >= 0 && Number.isFinite(state.pos[1]));
-    assert(Number.isFinite(sim.rpm()) && sim.gear() >= 1 && sim.gear() <= 6, "Invalid drivetrain");
+    assert(Number.isFinite(sim.rpm()) && sim.gear() >= 1 && sim.gear() <= CAR.gears.length, "Invalid drivetrain");
     for (const { pos: [x, , z], slipRatio } of state.wheels) {
       assert(x >= -2.49 && x <= 149.99 && Math.abs(z) < 4.75, "Wheel left the grid straight");
       assert(Number.isFinite(slipRatio), "Invalid tire slip");
@@ -74,7 +74,7 @@ function run(braking = 1) {
   while (state.speed * 3.6 < 100) {
     assert(state.tick - start.tick < 12 * TICK_RATE, "Failed to reach 100 km/h");
     const gear = sim.gear();
-    const shift = gear < 6 && gear > lastShiftGear && sim.rpm() >= CAR.shiftUpRpm;
+    const shift = gear < CAR.gears.length && gear > lastShiftGear && sim.rpm() >= CAR.shiftUpRpm;
     if (shift) lastShiftGear = gear;
     state = tick(65535, 0, shift ? 2 : 0);
     if (state.speed * 3.6 >= 10) {

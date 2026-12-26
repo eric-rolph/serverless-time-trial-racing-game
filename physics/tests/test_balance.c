@@ -152,7 +152,7 @@ static int g_wait;
 
 static uint32_t drive( float steer, float throttle, float brake, uint32_t flags )
 {
-	if ( --g_wait <= 0 && sim_rpm() > 6950.0f && sim_gear() < 6 )
+	if ( --g_wait <= 0 && sim_rpm() > 6950.0f && sim_gear() < 8 )
 	{
 		flags |= SIM_FLAG_SHIFT_UP;
 		g_wait = 60;
@@ -445,7 +445,7 @@ static void test_wing_and_battery( void )
 	printf( "800 m from 150 km/h: %.3f s, with wing and battery %.3f s, %.0f %% of the charge\n", (double)plain,
 			(double)both, (double)( 100.0f * spent ) );
 	CHECK( wing == 1.0f && spent > 0.1f, "the wing opens and the battery empties" );
-	CHECK( plain - both > 0.4f && plain - both < 0.8f, "together they are worth 0.4 to 0.8 s" );
+	CHECK( plain - both > 1.4f && plain - both < 2.4f, "straight mode and hybrid save 1.4 to 2.4 s over 800 m" );
 
 	// Shut on the brake, and shut until the driver asks again.
 	for ( int i = 0; i < HZ / 4; ++i )
@@ -459,7 +459,7 @@ static void test_wing_and_battery( void )
 		drive( 0.0f, 0.0f, 0.5f, 0u );
 	}
 	printf( "one second of braking: charge %.3f to %.3f\n", (double)before, (double)sim_energy() );
-	CHECK( sim_energy() > before + 0.02f && sim_energy() <= before + 0.0601f, "braking charges it with 120 kW at most" );
+	CHECK( sim_energy() > before + 0.02f && sim_energy() <= before + 0.0876f, "braking charges it with 350 kW at most" );
 	at_speed( 200.0f );
 	for ( int i = 0; i < HZ / 2; ++i )
 	{

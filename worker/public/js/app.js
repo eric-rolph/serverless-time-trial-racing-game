@@ -12,7 +12,7 @@ import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
-import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM } from "./input.js";
+import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -38,10 +38,12 @@ import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
 import { GapPill, OneMessage, besideOrBehind, raceSector } from "./race-display.js";
 import { get, holdExtras, LOW_PICTURES, onRetry } from "./loader.js";
+import { startPrograms } from "./startup-shaders.js";
 import { nearStage } from "./people-near.js";
 import { guardFrames, letLostObjectsGo } from "./frame-guard.js";
 import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
+import { STOCK, validSetup } from "./car-setup.js";
 import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
@@ -226,6 +228,12 @@ scene.background = new THREE.Color(0x0e1420); // Lighting owns bg/fog from frame
 scene.fog = new THREE.Fog(0x0e1420, 150, 480);
 const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 2400);
 
+const postFx = new PostProcessPipeline(renderer, scene, camera);
+const pictureStore = { get: storageGet, set: storageSet }, graphicsCard = cardOf(renderer.getContext());
+if (handheld()) postFx.limitSamples(0); // its dots are too small to need it, and its memory too slow
+postFx.setWay(asked.get("way") ?? wayFor(pictureStore, graphicsCard));
+let postFxEnabled = storageGet("sttr-postfx") !== "false";
+
 await loading("track", "Laying the track surface…");
 const trackGroup = buildTrackMeshes(track);
 scene.add(trackGroup);
@@ -234,6 +242,17 @@ scene.add(trackGroup);
 await loading("assets", "Fetching the car and the mountains…");
 const [heroAssets, gisMountain] = await Promise.all([heroAssetsPromise, gisPromise, tracksidePictures]);
 const plainWorld = !gisMountain || Object.values(heroAssets).some((part) => !part);
+await loading("car", "Preparing the AR-01…");
+setStaticWheelLoad(CAR.weightN / 4); // the tyres sit on the road as deep as in the kernel
+let carPaint = cleanPaint(null); // the player's own paint: "team" three times is the paint of the team
+try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
+let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
+const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
+if (!handheld() && postFxEnabled && postFx.enabled && !lostEarly) {
+  try {
+    startPrograms(renderer, camera, scene, postFx._sceneRT, trackGroup, car);
+  } catch (error) { console.warn("Early shader preparation deferred to the grid", error); }
+}
 await loading("land", "Building the paddock and landscape…");
 const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
 scene.add(ambience);
@@ -287,12 +306,6 @@ if (ambience.userData.worldColliders?.length) {
   sim.registerColliders?.(ambience.userData.worldColliders);
 }
 
-await loading("car", "Preparing the AR-01…");
-setStaticWheelLoad(CAR.weightN / 4); // the tyres sit on the road as deep as in the kernel
-let carPaint = cleanPaint(null); // the player's own paint: "team" three times is the paint of the team
-try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
-let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
-const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
 // Crumple; the ghost keeps its own pristine geometries and gets none.
@@ -546,10 +559,6 @@ syncCamPips();
 orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.setMood(moodFor(trackHash, track)); // every circuit has its own light, until the player chooses another
 lighting.override = "today";
-const postFx = new PostProcessPipeline(renderer, scene, camera);
-const pictureStore = { get: storageGet, set: storageSet }, graphicsCard = cardOf(renderer.getContext());
-if (handheld()) postFx.limitSamples(0); // its dots are too small to need it, and its memory too slow
-postFx.setWay(asked.get("way") ?? wayFor(pictureStore, graphicsCard));
 /** How much the picture shows: "low", "medium" or "high". Builds no shaders; low halves pictures, so it is a matter for the menu. */
 function setPictureQuality(level) {
   lighting.setQuality(level);
@@ -569,7 +578,6 @@ $("graphicsLevel")?.addEventListener("click", (e) => {
   storageSet("sttr-picture", asked);
   setPictureQuality(pictureQuality());
 });
-let postFxEnabled = storageGet("sttr-postfx") !== "false";
 let syncTimingBottom = null;
 const _vmRect = { x: 0, y: 0, w: 0, h: 0, valid: false };
 
@@ -595,6 +603,36 @@ function ensureCanvasSize() {
   const pr = pixelRatio();
   const cv = renderer.domElement;
   if (cv.width !== Math.floor(innerWidth * pr) || cv.height !== Math.floor(innerHeight * pr)) resize();
+}
+
+// Sliders describe the next start. The current settings stay fixed through
+// pauses and crossing the line, even if another tab changes local storage.
+const carKey = "sttr-car-setup-v2";
+let nextCar = STOCK, runCar = STOCK;
+try {
+  const saved = JSON.parse(localStorage.getItem(carKey));
+  if (validSetup(saved)) nextCar = saved;
+} catch { /* private browsing still allows a session setup */ }
+for (const [key, id, label] of [
+  ["wing", "carWing", n => n > 0 ? "+" + n : String(n)],
+  ["bias", "carBias", n => (58 + n) + "%"],
+  ["gearing", "carGearing", n => (100 + n * 2) + "%"],
+]) {
+  const field = $(id), value = $(id + "Val");
+  field.value = nextCar[key];
+  value.textContent = field.ariaValueText = label(nextCar[key]);
+  field.addEventListener("input", () => {
+    const n = field.valueAsNumber;
+    nextCar = { ...nextCar, [key]: n };
+    value.textContent = field.ariaValueText = label(n);
+    try { localStorage.setItem(carKey, JSON.stringify(nextCar)); } catch {}
+  });
+}
+
+function startCarSetup() {
+  runCar = nextCar;
+  sim.setSetup(runCar);
+  input.finalDrive = 1 + 0.02 * runCar.gearing;
 }
 
 // ---------------------------------------------------------------- ghost (PB)
@@ -4215,7 +4253,13 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   $("lapLabel").textContent = drill ? `Turn ${drill.number}` : "Lap time";
   sim.setCompound?.(1); // ranked laps: medium tyres that do not wear
   sim.setWear?.(0);
-  if (!drill) sim.reset();
+  if (!drill) {
+    sim.reset();
+    startCarSetup();
+  } else {
+    runCar = drill.recording.setup ?? STOCK; // continue with the car used for the recorded entry
+    input.finalDrive = 1 + 0.02 * runCar.gearing;
+  }
   pitMgr.reset();
   pitMgr.setNextCompound?.(_playerTargetCompound);
   pitMgr.setServiceEnabled(isLiveAiRace() || practice);
@@ -4597,6 +4641,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   sim.setWear?.(aiRace.tyreWearRate);
   // Place player cleanly in their staggered starting grid slot (ABI 1.7!)
   sim.setGridPose?.(setup.playerPose.pos[0], setup.playerPose.pos[1], setup.playerPose.pos[2], setup.playerPose.yaw);
+  startCarSetup();
   prev = curr = gridState(sim);
   // Register AI car meshes into live PaintProbe before compile -> rich reflections & zero mid-drive WebGL hitches!
   // Compile with postFx._sceneRT + NoToneMapping (never bare ACESFilmic srgb compile which doubles shader count!)
@@ -5586,6 +5631,7 @@ function syncReplayGhostToTick(targetTick) {
   const clamped = Math.max(0, Math.min(maxTick, targetTick | 0));
   if (clamped < replayGhostTick || replayGhostCurr === null) {
     replayGhostSim.reset();
+    if (replayGhostRef.setup) replayGhostSim.setSetup(replayGhostRef.setup);
     replayGhostPrev = replayGhostCurr = gridState(replayGhostSim);
     replayGhostTick = 0;
   }
@@ -5839,7 +5885,7 @@ async function watch(source, start = 0, { pick = false, pinned = -1, rival = nul
     }
     const guideMode = source === "guide";
     const best = source === "best" && pace.best ? {
-      ticks:pace.best.ticks, lapTicks:pace.best.lapTicks, finalHash:pace.best.finalHash,
+      ticks:pace.best.ticks, lapTicks:pace.best.lapTicks, finalHash:pace.best.finalHash, setup:pace.best.setup,
     } : null;
     const recording = (guideMode && guideRecording) || await prepareRecording({
       source: source === "rival" ? "last" : source,
@@ -6509,7 +6555,7 @@ async function refreshBoard(fresh = false) {
       }
       return row;
     }));
-    medalTargets = pastCircuit.times;
+    medalTargets = pastCircuit.sameCar ? pastCircuit.times : null;
     return;
   }
   boardAt = performance.now();
@@ -6760,14 +6806,14 @@ function updateResetLabel() {
 }
 
 // Cryptographically verified unclaimed hot-lap staging (deferred driver name claim).
-const UNCLAIMED_KEY = `sttr-unclaimed-v1:${trackHashHex}`;
+const UNCLAIMED_KEY = `sttr-unclaimed-v1:${eventKey}`;
 function loadUnclaimedLap() {
   if (practice) return null;
   try {
     const raw = storageGet(UNCLAIMED_KEY);
     if (!raw) return null;
     const obj = JSON.parse(raw);
-    if (!obj || typeof obj.claimId !== "string" || typeof obj.claimMac !== "string" || typeof obj.eventKey !== "string") return null;
+    if (!obj || typeof obj.claimId !== "string" || typeof obj.claimMac !== "string" || obj.eventKey !== eventKey) return null;
     if (!Number.isFinite(obj.expiresAt) || obj.expiresAt <= Date.now()) {
       storageSet(UNCLAIMED_KEY, "");
       return null;
@@ -6965,7 +7011,7 @@ if (ranked) {
     refreshBoard(true);
   });
   outbox.on("over", () => setStatus("A lap from your last visit could not be sent before its circuit ended. The time is kept on this device.", "warn"));
-  void outbox.resume(trackHashHex);
+  void outbox.resume(trackHashHex, eventKey);
 }
 
 async function onLapComplete() {
@@ -6996,7 +7042,7 @@ async function onLapComplete() {
   const notCounted = unranked(), counts = !notCounted;
   const deferredClaim = counts && (!cleanDriver || cleanDriver.toLowerCase() === "anon" || cleanDriver.toLowerCase() === "anonymous");
   const driver = deferredClaim ? "" : (cleanDriver || "anon");
-  const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks);
+  const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks, runCar);
   const activeSession = counts ? sessionMgr.consume() : null;
   const submissionProof = counts
     ? {
@@ -7186,7 +7232,7 @@ async function onLapComplete() {
   try {
     const result = await outbox.send({
       log, name: driver, proof: submissionProof, claimMode: deferredClaim ? "deferred" : "immediate",
-      facts: { run: lapId, ms: lastMs },
+      facts: { run: lapId, ms: lastMs, eventKey },
     });
     if (result.status === "unclaimed") {
       const projRank = Number.isFinite(result.projectedRank) ? `#${result.projectedRank}` : "the standings";
@@ -8001,7 +8047,7 @@ function drawLapSigns() {
   }
 }
 
-/** What a race allows, and how the driver wants the battery used: the wing belongs to a car within a second of the one ahead. */
+/** What a race allows, and how the driver wants the battery used: straight mode is available to every car in a dry zone. */
 function raceFlags(flags, raw) {
   if (!aiRace.playerDrsEligible || aiRace.vsc?.active) flags &= ~FLAG.DRS;
   if (_ersUserMode === "HARVEST" || aiRace.vsc?.active) flags &= ~FLAG.BOOST;
@@ -8434,6 +8480,7 @@ function advance(dtMs, frameEndMs = Infinity) {
         const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
         const ctr = track.center[stIdx], tang = track.tangent[stIdx];
         sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
+        sim.setSetup(runCar);
         prev = curr = sim.state();
         endPlayerWreck();
         setStatus("You are back on the track", "warn");
@@ -8447,6 +8494,7 @@ function advance(dtMs, frameEndMs = Infinity) {
           const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
           const ctr = track.center[stIdx], tang = track.tangent[stIdx];
           sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
+          sim.setSetup(runCar);
           prev = curr = sim.state();
           endPlayerWreck();
           setStatus(helped ? "The marshals have you back on your wheels" : "Back on your wheels", "warn");
@@ -9301,7 +9349,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const rpmNow = gridRevNow ? gridLaunchRpm : sim.rpm();
   const gearNow = sim.gear() ?? 1;
   const manualShiftNow = !viewer && !input.gearAuto;
-  const shiftCueRpm = manualShiftNow ? OPTIMAL_MANUAL_SHIFT_RPM : SHIFT_LIGHT_RPM;
+  const shiftCueRpm = !manualShiftNow ? SHIFT_LIGHT_RPM :
+    sim.boost() > 0.05 ? OPTIMAL_BOOST_SHIFT_RPM : OPTIMAL_MANUAL_SHIFT_RPM;
   if (ffb && !viewer) {
     if (input.kbAssist.keyboardOnly || idle || document.hidden || !document.hasFocus() || curr.speed <= 1.5) ffb.release();
     else ffb.flush();
@@ -10658,7 +10707,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.yellowFlag = aiYellowNow;
     _carTelParams.tcActive = tcActiveNow;
     _carTelParams.absActive = absActiveNow;
-    _carTelParams.brakeBias = 57.5;
+    _carTelParams.brakeBias = 58 + ((viewer ? viewer.recording.setup : runCar)?.bias ?? 0);
     _carTelParams.draftLevel = draftLevelNow;
     _carTelParams.otsActive = _ersMode === "OTS" || draftLevelNow > 0.22;
     _carTelParams.brakeTempC = _carBrakeTempC;

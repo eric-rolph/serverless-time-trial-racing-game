@@ -1,9 +1,11 @@
-// Binding contracts from docs/CONTRACTS.md — LAPLOG v1 (§3), quantization (§2).
+// Binding contracts from docs/CONTRACTS.md — LAPLOG v1/v2 (§3), quantization (§2).
 import {
   CLAIM_NAME_DOMAIN_TAG,
   sanitizeDriverName,
   SUBMIT_V2_DOMAIN_TAG,
 } from "./integrity";
+
+import { readSetup, type CarSetup } from "../public/js/car-setup.js";
 
 export const TICK_RATE = 400;
 export const MAX_TICKS = 72_000; // 3 minutes
@@ -17,6 +19,7 @@ export const TICK_FLAG_MASK = 0x001f;
 
 export interface LapLog {
   version: number;
+  setup?: CarSetup;
   tickRate: number;
   trackHash: bigint;
   tickCount: number;
@@ -47,16 +50,22 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== LAPLOG_MAGIC) throw new LogFormatError("bad magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new LogFormatError(`unsupported version ${version}`);
+  if (version !== 1 && version !== 2) throw new LogFormatError(`unsupported version ${version}`);
   const tickRate = dv.getUint16(6, true);
   if (tickRate !== TICK_RATE) throw new LogFormatError(`tick rate ${tickRate} != ${TICK_RATE}`);
   const trackHash = dv.getBigUint64(8, true);
   const tickCount = dv.getUint32(16, true);
   if (tickCount < 1 || tickCount > MAX_TICKS) throw new LogFormatError("tick count out of range");
-  const expected = 20 + 8 * tickCount + 12;
+  const tail = 20 + 8 * tickCount + (version === 2 ? 4 : 0);
+  const expected = tail + 12;
   if (buf.byteLength !== expected)
     throw new LogFormatError(`length ${buf.byteLength} != expected ${expected}`);
 
+  let setup: CarSetup | undefined;
+  if (version === 2) {
+    try { setup = readSetup(dv, tail - 4); }
+    catch { throw new LogFormatError("invalid car setup"); }
+  }
   const steer = new Int16Array(tickCount);
   const throttle = new Uint16Array(tickCount);
   const brake = new Uint16Array(tickCount);
@@ -79,9 +88,10 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
     throttle,
     brake,
     flags,
+    setup,
     ticksByteOffset: 20,
-    finalStateHash: dv.getBigUint64(20 + 8 * tickCount, true),
-    claimedLapTicks: dv.getUint32(28 + 8 * tickCount, true),
+    finalStateHash: dv.getBigUint64(tail, true),
+    claimedLapTicks: dv.getUint32(tail + 8, true),
   };
 }
 

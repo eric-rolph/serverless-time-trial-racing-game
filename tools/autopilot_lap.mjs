@@ -138,7 +138,7 @@ const FLAG_UP = 0x2, FLAG_DOWN = 0x4; // CONTRACTS §2 flag bits 1 / 2
 let lastShiftTick = -SHIFT_GAP_TICKS;
 let upArmed = true, downArmed = true;
 let upRequests = 0, downRequests = 0;
-const gearTicks = [0, 0, 0, 0, 0, 0, 0]; // [R,1..6] time-in-gear histogram
+const gearTicks = Array(9).fill(0); // [R,1..8] time-in-gear histogram
 
 function shiftFlags(t) {
   if (!rpmFn) return 0;
@@ -146,13 +146,13 @@ function shiftFlags(t) {
   // sim_gear() is the same ABI revision as sim_rpm(); if it were somehow
   // absent, gear=1 keeps the reverse guard engaged (no downshifts).
   const gear = gearFn ? gearFn() : 1;
-  if (gear >= 0 && gear <= 6) gearTicks[gear]++;
+  if (gear >= 0 && gear <= 8) gearTicks[gear]++;
   // Hysteresis: a threshold crossing only re-arms after rpm retreats 300 rpm
   // back past it (so bouncing on 7000/3000 cannot machine-gun requests).
   if (rpm < UP_RPM - HYST_RPM) upArmed = true;
   if (rpm > DOWN_RPM + HYST_RPM) downArmed = true;
   if (t - lastShiftTick < SHIFT_GAP_TICKS) return 0;
-  if (rpm >= UP_RPM && upArmed && gear >= 1 && gear < 6) {
+  if (rpm >= UP_RPM && upArmed && gear >= 1 && gear < 8) {
     upArmed = false;
     lastShiftTick = t;
     upRequests++;

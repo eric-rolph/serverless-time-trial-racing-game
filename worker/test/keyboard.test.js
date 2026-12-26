@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flatOval } from "../../tools/car_table.mjs";
+import { parseTrack } from "../public/js/track.js";
 import { brakePedalAt } from "../public/js/car-data.js";
 import { Input, quantize } from "../public/js/input.js";
 import { registerHidDevice } from "../public/js/hid-input.js";
@@ -271,6 +273,33 @@ describe("keyboard source selection", () => {
 // The Copper Ridge start straight has enough room to validate both surfaces
 // against the packaged car, including replaying every quantized keyboard tick.
 const asset = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url)));
+it("lets a new driver use eighth and both wings without braking on an empty straight", async () => {
+  const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
+  const track = parseTrack(flatOval().buffer);
+  sim.loadTrack(track.bytes);
+  driver.setLevel("easy", { device: "keyboard" });
+  driver.attachSim(sim);
+  driver.brakeHelp.load(track);
+  driver.keys = new Set(["KeyS"]);
+  let at200 = null, peak = 0, brake = 0;
+  for (let i = -TICK_RATE; i < 16 * TICK_RATE; i++) {
+    if (!i) driver.keys = new Set(["KeyW"]);
+    const q = quantize(driver.sample(dt, sim.state()));
+    sim.step(q.steer, q.throttle, q.brake, q.flags);
+    const speed = sim.state().speed * 3.6;
+    if (speed >= 200) at200 ??= (i + 1) * dt;
+    if (speed >= 280) brake = Math.max(brake, q.brake);
+    peak = Math.max(peak, speed);
+  }
+  expect(at200).toBeGreaterThan(4.5);
+  expect(at200).toBeLessThan(5.6);
+  expect(peak).toBeGreaterThan(330);
+  expect(peak).toBeLessThan(355);
+  expect(brake).toBe(0);
+  expect(sim.gear()).toBe(8);
+  expect(sim.drsOpen()).toBe(1);
+});
+
 async function launch(wet) {
   const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
   sim.loadTrack(asset("tracks/gp/track.bin"), wet);
@@ -475,7 +504,7 @@ it("brakes cleanly from 240 to 50 km/h at 400 Hz with rapid auto-downshifts on k
     let shiftHold = 0;
     for (let i = 0; i < TICK_RATE * 35 && state.speed * 3.6 < targetKmh; i++) {
       if (shiftHold > 0) { shiftHold--; inp.keys = new Set(["KeyW", "KeyE"]); }
-      else if (sim.gear() < 6 && sim.rpm() >= 6850) { shiftHold = 8; inp.keys = new Set(["KeyW", "KeyE"]); }
+      else if (sim.gear() < 8 && sim.rpm() >= 6850) { shiftHold = 8; inp.keys = new Set(["KeyW", "KeyE"]); }
       else inp.keys = new Set(["KeyW"]);
       step();
     }
@@ -559,7 +588,7 @@ it("corners a 190 km/h high-speed aero sweeper above 1.30 g at 400 Hz without sn
   let shiftHold = 0;
   for (let i = 0; i < TICK_RATE * 25 && state.speed * 3.6 < 190; i++) {
     if (shiftHold > 0) { shiftHold--; driver.keys = new Set(["KeyW", "KeyE"]); }
-    else if (sim.gear() < 6 && sim.rpm() >= 6850) { shiftHold = 8; driver.keys = new Set(["KeyW", "KeyE"]); }
+    else if (sim.gear() < 8 && sim.rpm() >= 6850) { shiftHold = 8; driver.keys = new Set(["KeyW", "KeyE"]); }
     else driver.keys = new Set(["KeyW"]);
     step();
   }

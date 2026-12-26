@@ -37,7 +37,10 @@ export class BrakeHelp {
     this.reset();
     this.speeds = null;
     if (!(track?.S > 8)) return;
-    this.speeds = Float32Array.from(speedPlan(track, lateralAt(0, wet), brakingAt(0, wet), wet));
+    // The closed-wing engine-only maximum caps the guide driver. Using it
+    // here makes Easy brake on an empty straight when hybrid power arrives.
+    const planningCeiling = (360 / 3.6) / (LAST_DRY - FAST);
+    this.speeds = Float32Array.from(speedPlan(track, lateralAt(0, wet), brakingAt(0, wet), wet, planningCeiling));
     this.tangent = track.tangent;
     this.S = track.S;
     this.wet = wet;

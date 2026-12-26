@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="/duel.css">
+  <title>APEX | Club duel</title>
+  <script type="module" src="/duel.js"></script>
+</head>
+<body>
+  <canvas id="road" aria-label="Club circuit, overhead race view"></canvas>
+  <header>
+    <div><b>APEX</b> CLUB DUEL</div><time id="clock">00:00.000</time>
+    <span id="network">Connecting</span>
+  </header>
+  <aside>
+    <div id="one"></div>
+    <div id="two"></div>
+    <canvas id="map" width="360" height="210" aria-label="Circuit map"></canvas>
+    <button id="retire" hidden>Retire</button>
+  </aside>
+  <section>
+    <small>UNRANKED &nbsp; / &nbsp; 1 LAP &nbsp; / &nbsp; NO CONTACT</small>
+    <h1 id="headline" aria-live="polite">Joining the grid</h1>
+    <p id="help">The first clean lap wins.</p>
+    <button id="ready" hidden>Ready</button>
+  </section>
+  <output id="cue"></output>
+  <div id="dash"><b id="speed">0</b> KM/H &nbsp; GEAR <strong id="gear">1</strong> &nbsp; ERS <strong id="charge">100%</strong></div>
+  <footer>
+    <span>WASD / arrows to drive &nbsp; · &nbsp; Space to boost &nbsp; · &nbsp; Esc to retire</span>
+    <div id="touch">
+      <button data-key="KeyA" aria-label="Left">◀</button><button data-key="KeyD" aria-label="Right">▶</button>
+      <button data-key="Space">ERS</button><button data-key="KeyS">Brake</button><button data-key="KeyW">Gas</button>
+    </div>
+  </footer>
+</body>
+</html>
