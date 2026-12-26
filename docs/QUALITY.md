@@ -44,6 +44,19 @@ These are means from seconds 2 through 4 under a held input. They cannot tell us
 
 At 55% pedal, dry 100 to 10 km/h took 27.75, 26.64 and 30.17 m across the −4, stock and +4 bias settings. Only +4 locked the front in that test. At full pedal all three locked the front, with 30.43–30.45 m stopping distances. The integrated front share of retarding tyre force converged near 63.5%. Check the rear brake cap and load transfer before changing bias or grip.
 
+### Braking into a turn
+
+The follow-up sweep used eight pedal positions across three bias settings on both surfaces. A second test held the initial braking request for 0.25 seconds. Over the next 0.75 seconds the pedal fell to zero as the steering request rose to 2°. The table shows the integrated yaw for that first second with stock balance, turning left from 100 km/h. The mirrored turn differed by at most 0.015° across the sweep.
+
+| Surface | Initial pedal | Front lock | Direction change | Exit speed |
+|---|---:|---:|---:|---:|
+| Dry | 35% | None | 5.34° | 72.7 km/h |
+| Dry | 55% | None | 4.85° | 62.6 km/h |
+| Wet | 35% | None | 5.11° | 72.5 km/h |
+| Wet | 55% | 158 ms | 0.05° | 69.8 km/h |
+
+The car almost stopped turning after the wet front lock. In the straight-line wet test, stock balance and 35% pedal reached 10 km/h in 37.33 m. At 55% pedal the same stop took 46.14 m. These open-loop tests bypass input assists. Next, run identical requests through Normal and Easy with the same starting tyre temperatures. Look for short lock events before changing the slip controller. No change was made to the vehicle's forces or setup defaults.
+
 ## Critic findings and the next tests
 
 | Perspective | Specific shortfall | Evidence needed to close it |
@@ -69,6 +82,12 @@ iRacing's hosted AI depends on the host transmitting AI state. In Apex, each pee
 Wheel calibration and actual device testing are separate from numerical validation. [iRacing setup and calibration](https://support.iracing.com/support/solutions/articles/31000133335-controller-setup-and-calibration)
 
 Footplant constraints provide a measurable way to tackle skating during movement. [Kovar, Schreiner and Gleicher, Footskate Cleanup](https://graphics.cs.wisc.edu/Papers/2002/KSG02/)
+
+## Regression coverage
+
+The combined run included 132 test files. It passed 2,189 checks. A crowd setup hook timed out before 32 tests could run, and one loader test raced native decompression against a synthetic clock. The loader test now awaits the actual byte buffer and checks the request count. All 42 checks in those two files passed together when rerun in isolation. That covers all 2,222 tests across runs. The 22 grounding tests passed in the original combined run.
+
+The repeat virtual network experiment matched the same reference tick and winner in 14 cases. A 451 ms start was refused and a 950 ms delivery gap voided the race. This covers protocol timing under the specified conditions. It says nothing about whether two home routers can establish a direct connection.
 
 ## Source checks
 
