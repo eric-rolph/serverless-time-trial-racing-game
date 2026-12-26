@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack, buildTrackMeshes } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
+import { fenceCountdowns } from "../public/js/trackside-signs.js";
 import { HERB_KINDS, rowOf } from "../public/js/nature-trees.js";
 import { RaceEffects } from "../public/js/effects.js";
 import {
@@ -123,6 +124,60 @@ const CIRCUITS = [
 ];
 
 describe("Track and trackside terrain grounding", () => {
+  it("counts down to the two Caldanche hairpins on their existing catch fences, including after impact and reset", () => {
+    const track = loadTrack("../../assets/tracks/rot-916937/track.bin"), group = buildAmbience(track);
+    const { layout, destructibleWorld } = group.userData, { distance, turns, boards } = layout.guide;
+    const posts = group.getObjectByName("Perimeter uprights"), signs = group.getObjectByName("Circuit signs");
+    const lamps = group.getObjectByName("Fence floodlights"), mounts = signs.userData.countdowns;
+    expect(mounts.map(({ turn, meters }) => [turn, meters])).toEqual([[8, 150], [8, 100], [8, 50], [11, 150], [11, 100], [11, 50]]);
+    expect(new Set(mounts.map(({ post }) => post)).size).toBe(6);
+    const { position, normal } = signs.geometry.attributes;
+    const physical = layout.signPlacements.length;
+    expect(group.getObjectByName("Circuit marker supports").count).toBe(physical);
+    expect(layout.signPlacements.filter((p) => p.meters)).toHaveLength(12);
+    expect(position.count).toBe(physical * 6 + 18 * mounts.length);
+    const m = new THREE.Matrix4(), v = new THREE.Vector3();
+    for (const [j, { turn, meters, post }] of mounts.entries()) {
+      const { start, direction } = turns[turn - 1];
+      expect(boards.some((b) => b.start === start)).toBe(false);
+      const station = distance[start] - meters;
+      const i = distance.findIndex((d) => d > station) - 1;
+      const sample = (a) => new THREE.Vector3(...a[i]).lerp(new THREE.Vector3(...a[i + 1]), (station - distance[i]) / (distance[i + 1] - distance[i]));
+      const tangent = sample(track.tangent).setY(0).normalize(), c = sample(track.center);
+      posts.getMatrixAt(post, m);
+      const delta = v.setFromMatrixPosition(m).sub(c);
+      expect(Math.abs(delta.dot(tangent))).toBeLessThan(1.5);
+      expect(direction * (delta.x * tangent.z - delta.z * tangent.x)).toBeGreaterThan(track.width[i] / 2 + 3);
+      const first = physical * 6 + 18 * j;
+      expect(v.fromBufferAttribute(normal, first).dot(tangent)).toBeLessThan(-0.95);
+      expect(position.getY(first + 1)).toBeCloseTo(m.elements[13] + m.elements[5] / 2 - 0.08, 4);
+    }
+    // A hard preceding corner or missing post suppresses the whole set. There
+    // must be no lone 150 m marker or countdown across a chicane.
+    const kappa = layout.kappa.slice();
+    kappa[turns[7].start - 40] = 0.03;
+    expect(fenceCountdowns(track, { ...layout, kappa }, posts, lamps).map((p) => p.turn)).toEqual([11, 11, 11]);
+    const blocked = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    posts.getMatrixAt(mounts[1].post, m);
+    blocked.setMatrixAt(0, m);
+    expect(fenceCountdowns(track, layout, posts, blocked).map((p) => p.turn)).toEqual([11, 11, 11]);
+
+    const original = position.array.slice(), normals = normal.array.slice(), first = physical * 6;
+    posts.getMatrixAt(mounts[0].post, m);
+    const hit = v.setFromMatrixPosition(m).clone();
+    hit.y = posts.userData.perimPostMeta[mounts[0].post].groundY + 0.58;
+    const inward = new THREE.Vector3(...track.center[turns[7].start - 60]).sub(hit).setY(0).normalize();
+    expect(destructibleWorld.deformArmco(hit, inward, 1.35, hit.clone().addScaledVector(inward, 2.5))).toBe(true);
+    expect(position.array.slice(0, first * 3)).toEqual(original.slice(0, first * 3));
+    expect(position.array.slice(first * 3)).not.toEqual(original.slice(first * 3));
+    const middle = v.fromBufferAttribute(position, first + 1).lerp(new THREE.Vector3().fromBufferAttribute(position, first + 4), 0.5);
+    posts.getMatrixAt(mounts[0].post, m);
+    expect(middle.distanceTo(new THREE.Vector3(0, 0.5, 0).applyMatrix4(m))).toBeCloseTo(0.10, 3);
+    destructibleWorld.resetDestructibles();
+    expect(position.array).toEqual(original);
+    expect(normal.array).toEqual(normals);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
   for (const [name, relPath] of CIRCUITS) {
     it(`grounds kerbs, Astroturf, tire walls, Armco posts, and gravel traps on ${name}`, () => {
       const track = loadTrack(relPath);
@@ -348,6 +403,7 @@ describe("Track and trackside terrain grounding", () => {
       const circuitSignsMesh = ambGroup.getObjectByName("Circuit signs");
       expect(signSupports).toBeTruthy();
       expect(circuitSignsMesh).toBeTruthy();
+      expect(circuitSignsMesh.userData.countdowns).toEqual([]);
       expect(circuitSignsMesh.material.polygonOffset).toBe(true);
       const supPos = signSupports.geometry.attributes.position;
       let supportMaxZ = -Infinity;

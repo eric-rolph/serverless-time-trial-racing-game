@@ -22,6 +22,7 @@ const NEUTRAL = 0x8000;
 const REPORT_MS = 8;
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
+const IMPACT_SLEW = 380; // simulated N·m/s
 const WHEEL_RADIUS_M = 0.33;
 
 // The AR-01 weighs 800 kg, so its rack is light in slow corners, and its wings
@@ -235,6 +236,16 @@ function softLimit(value) {
   return Math.sign(value) * (0.85 + 0.15 * Math.tanh((a - 0.85) / 0.15));
 }
 
+function forceValue(demand, floor) {
+  let shaped = softLimit(demand);
+  const magnitude = Math.abs(shaped);
+  if (floor > 0 && magnitude > 1e-4) {
+    const ramp = Math.min(1, magnitude / 0.015);
+    shaped = Math.sign(shaped) * (floor * ramp + (1 - floor) * magnitude);
+  }
+  return NEUTRAL + Math.round(shaped * 32767);
+}
+
 function smoothstep(x, lo, hi) {
   const t = Math.max(0, Math.min(1, (x - lo) / (hi - lo)));
   return t * t * (3 - 2 * t);
@@ -287,6 +298,9 @@ export class FanatecFFB {
     if (this._pid) this.reportId = this._pid.constForceReportId;
     this.lastSent = -Infinity;
     this.lastValue = null;
+    this._lastDemand = null;
+    this._previousDemand = null;
+    this._demandAt = -Infinity;
     this.stopped = false;
     this.command = 0; // signed, quantized command actually issued, [-1, 1]
     this.saturated = false; // pre-knee demand reached full scale
@@ -300,11 +314,12 @@ export class FanatecFFB {
     // True steering-velocity damping & Seat-of-Pants yaw-rate gyro gains (inert until hints supplied)
     this.dampingGain = 1.0;
     this.gyroGain = 1.0;
-    // Wrist-safe crash/impact torque slew limiter (Nm/s, active on tactile driving path; never slows unloading)
-    this.impactSlewNmPerSec = 380;
+    // Limit rising simulated torque on the driving path. Physical torque depends on the base.
+    this.impactSlewNmPerSec = IMPACT_SLEW;
     this.smoothed = 0;
     this.impulse = 0;
     this.seconds = 0;
+    this._bufferedAt = null;
     this.watchdog = null;
     this.pending = 0;
     // Live FFB headroom & clipping telemetry (smoothed 0..1)
@@ -352,6 +367,7 @@ export class FanatecFFB {
     this._steerVel = 0;
     this._prevMeanNm = 0;
     this._prevOutNm = 0;
+    this._driveNm = 0;
     this._hasPrevOut = false;
     receivers.wheel = this;
     this.resetStats();
@@ -391,11 +407,8 @@ export class FanatecFFB {
     return this._pumpTimer !== null;
   }
 
-  /**
-   * Decoupled 125–200 Hz WebHID flush pump so 60 Hz displays still deliver true
-   * high-rate wheel torque instead of 60 Hz rAF throttling. Auto-cleans on stop
-   * or HID device disconnect.
-   */
+  /** Give buffered samples an output opportunity between rendered frames.
+   *  The timer cannot create fresh physics samples or guarantee a device rate. */
   startHighRatePump(intervalMs = 5) {
     this.stopHighRatePump();
     if (this.stopped || !this.device || typeof setInterval !== "function") return false;
@@ -415,7 +428,7 @@ export class FanatecFFB {
         this.stopHighRatePump();
         return;
       }
-      if (!this.pending && this.seconds > 0) {
+      if (this.seconds > 0) {
         this.flush();
       }
     }, ms);
@@ -651,6 +664,12 @@ export class FanatecFFB {
       return;
     }
     if (hints && typeof hints === "object") {
+      // Match the driving loop's standstill cutoff before adding road cues.
+      // A soft stop, shift or old yaw rate can otherwise pull on a quiet rack.
+      if (hints.speedMps != null && (!Number.isFinite(hints.speedMps) || hints.speedMps <= 1.5)) {
+        this.release();
+        return;
+      }
       this.setTactileHints(
         hints.kerbDelta ?? 0,
         hints.frontUndersteer ?? 0,
@@ -672,6 +691,7 @@ export class FanatecFFB {
     // Integrate *signed* torque so an oscillating kerb cannot become a steady
     // pull when the display happens to sample only one phase of the vibration.
     const dtClamped = Math.min(dtSec, 0.05);
+    if (!this.seconds) this._bufferedAt = performance.now();
     const k = 1 - Math.exp(-2 * Math.PI * 120 * dtClamped);
     this.smoothed += (torqueNm - this.smoothed) * k;
     this.impulse += this.smoothed * dtSec;
@@ -824,10 +844,14 @@ export class FanatecFFB {
 
   /** One output opportunity per frame, including samples from skipped frames. */
   flush() {
-    if (this.stopped || !this.seconds) return;
+    if (this.stopped) return;
     const now = performance.now();
-    // Drop accumulated catch-up ticks rather than replaying stale impacts.
-    if (this.seconds > STALE_MS / 1000 + 1e-9) return this.release();
+    // The watchdog itself can be delayed by a blocked frame. A single tick
+    // can also sit behind a slow write for much longer than its simulated dt.
+    if (this.seconds > STALE_MS / 1000 + 1e-9 ||
+        (this._bufferedAt != null && now - this._bufferedAt >= STALE_MS) ||
+        (this.command && now - this.lastSent >= STALE_MS)) return this.release();
+    if (!this.seconds) return;
     // Do not queue additional force behind a slow write. Release reports
     // bypass this gate, including if the transport itself has stalled.
     const minReportMs = this._reportMs ?? REPORT_MS;
@@ -837,6 +861,7 @@ export class FanatecFFB {
     const meanTactileNm = this._tactileImpulse / seconds;
     const meanUs = this._usImpulse / seconds;
     this.impulse = this.seconds = 0;
+    this._bufferedAt = null;
     this._tactileImpulse = this._usImpulse = 0;
 
     let effNm = meanNm;
@@ -853,12 +878,12 @@ export class FanatecFFB {
       effNm = meanNm * usScale + meanTactileNm + dampFallbackNm;
       this._prevMeanNm = meanNm;
 
-      // Safe impact torque slew limiter (protects wrists on sudden crash spikes
-      // while never slowing wheel unloading back toward zero).
+      // Limit sudden impacts while allowing immediate unloading toward zero.
       const slew = Number.isFinite(this.impactSlewNmPerSec) && this.impactSlewNmPerSec > 0
         ? this.impactSlewNmPerSec
-        : Infinity;
-      if (this._hasPrevOut && slew < Infinity) {
+        : IMPACT_SLEW;
+      const requested = effNm;
+      if (this._hasPrevOut) {
         const prev = this._prevOutNm;
         const delta = effNm - prev;
         const towardZero = Math.abs(effNm) < Math.abs(prev) && effNm * prev >= 0;
@@ -871,6 +896,18 @@ export class FanatecFFB {
       }
       this._prevOutNm = effNm;
       this._hasPrevOut = true;
+
+      // Keep the signed slew trajectory above as an upper bound. While it
+      // still points the wrong way after a reversal, let go immediately.
+      // Start a fresh rise from neutral on connection and after every release.
+      const sameSide = this._driveNm * effNm > 0;
+      const rise = sameSide ? Math.abs(this._driveNm) + slew * seconds
+        : slew * Math.min(seconds, minReportMs / 1000);
+      // A report can straddle the crossing. Let go if the latest filtered
+      // rack has reversed and outweighs the other cues in this interval.
+      const reversed = this.smoothed * meanNm < 0 && this.smoothed * effNm < 0 &&
+        Math.abs(this.smoothed) > Math.abs(meanTactileNm);
+      this._driveNm = reversed || requested * effNm < 0 ? 0 : Math.sign(effNm) * Math.min(Math.abs(effNm), rise);
     }
 
     // Base sign −1: the kernel's rack-torque convention lands opposite the
@@ -892,22 +929,27 @@ export class FanatecFFB {
     const prevLoad = Number.isFinite(this.lastLoadFrac) ? this.lastLoadFrac : 0;
     this.lastClipFrac = prevClip + ((saturated ? 1 : 0) - prevClip) * clipAlpha;
     this.lastLoadFrac = prevLoad + (Math.min(1, absDemand) - prevLoad) * loadAlpha;
-    let shaped = softLimit(demand);
     const mf = Number.isFinite(this.minForce) ? Math.max(0, Math.min(0.25, this.minForce)) : 0;
-    if (mf > 0) {
-      const absS = Math.abs(shaped);
-      if (absS > 1e-4) {
-        const ramp = Math.min(1, absS / 0.015);
-        shaped = Math.sign(shaped) * (mf * ramp + (1 - mf) * absS);
-      }
-    }
-    const u16 = NEUTRAL + Math.round(shaped * 32767);
+    const u16 = forceValue(demand, mf);
+    const output = this._tactileActive && this._driveNm !== effNm
+      ? forceValue((this._driveNm / this.maxNm) * this.gain * (this.invert ? 1 : -1), mf) : u16;
+    const age = now - this._demandAt;
+    const steady = this._previousDemand === u16;
+    this._previousDemand = u16;
     if (this.lastValue !== null && this.saturated === saturated &&
-        (u16 === NEUTRAL) === (this.lastValue === NEUTRAL) &&
-        Math.abs(u16 - this.lastValue) < 64 && now - this.lastSent < KEEPALIVE_MS) {
-      return; // unchanged within deadband — 50 ms keepalive still applies
+        (u16 === NEUTRAL) === (this._lastDemand === NEUTRAL) &&
+        Math.abs(u16 - this._lastDemand) < 64 && age < KEEPALIVE_MS) {
+      // A constant target can still have a rising output. Use ordinary free
+      // slots up to that target and leave room for the scheduled refresh.
+      if (!steady || this.lastValue === this._lastDemand || age + minReportMs > KEEPALIVE_MS) return;
+      const low = Math.min(NEUTRAL, this._lastDemand), high = Math.max(NEUTRAL, this._lastDemand);
+      const progress = Math.max(low, Math.min(high, output));
+      if (Math.abs(progress - this.lastValue) >= 64) {
+        this.writeForce(progress, saturated, now, this._lastDemand, this._demandAt);
+      }
+      return;
     }
-    this.writeForce(u16, saturated, now);
+    this.writeForce(output, saturated, now, u16);
   }
 
   // Also accept a single sample for hosts that already aggregate per frame.
@@ -916,10 +958,12 @@ export class FanatecFFB {
     this.flush();
   }
 
-  writeForce(u16, saturated, now) {
+  writeForce(u16, saturated, now, requested = u16, demandAt = now) {
     this.command = (u16 - NEUTRAL) / 32767;
     this.saturated = saturated;
     this.lastValue = u16;
+    this._lastDemand = requested;
+    this._demandAt = demandAt;
     this.lastSent = now;
     // Best effort only. Browser timers cannot protect against a blocked
     // event loop or failed USB transport. Never synthesize continuing force.
@@ -951,13 +995,23 @@ export class FanatecFFB {
 
   _clearFilterHistory() {
     this.impulse = this.seconds = this.smoothed = 0;
+    this._bufferedAt = null;
+    this._lastDemand = NEUTRAL;
+    this._previousDemand = null;
+    this.saturated = false;
+    this.lastLoadFrac = this.lastClipFrac = 0;
+    this._tactileActive = false;
+    this._tactileKerb = this._tactileUndersteer = this._tactileSpeed = 0;
+    this._tactileYawRate = this._tactileLock = 0;
+    this._tactileSteer = this._tactileRawSteer = null;
     this._tactileImpulse = this._usImpulse = 0;
     this._kerbHpPrev = this._kerbHpOut = this._prevMeanNm = 0;
-    this._lockPhase = this._steerVel = this._prevOutNm = 0;
+    this._lockPhase = this._steerVel = this._prevOutNm = this._driveNm = 0;
     this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
     this._tactileSuspBump = this._prevSuspBump = this._suspBumpJolt = this._suspBumpPhase = 0;
     this._tactileWheelSpeed = 0;
     this._cue = null;
+    this._cueSec = 0;
     this._hasWheelImperfection = false;
     if (this._wheelDmg) this._wheelDmg.fill(0);
     if (this._flatSpot) this._flatSpot.fill(0);
@@ -982,7 +1036,6 @@ export class FanatecFFB {
   neutral() {
     if (this.stopped) return;
     this._clearFilterHistory();
-    this.lastLoadFrac = 0;
     this.writeForce(NEUTRAL, false, performance.now());
   }
 

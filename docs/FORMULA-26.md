@@ -46,7 +46,7 @@ In the dry at 2.5° without boost, the car spent the entire measurement window a
 
 ### Pro keyboard braking
 
-The digital brake and the yellow pedal mark use the average measured load of the two front tires, the model's load sensitivity, a wet speed correction, wheel radius and front brake torque for the selected balance. The reference assumes a straight line on medium tires. It does not sense lock or correct steering. A real pedal remains under the driver's control.
+In solo driving the digital brake and the yellow pedal mark use the average measured load of the two front tires, the model's load sensitivity, a wet speed correction, wheel radius and front brake torque for the selected balance. The reference assumes a straight line on medium tires. It does not sense lock or correct steering. A real pedal remains under the driver's control.
 
 These paired runs used the same practice kernel, stock wings and gearing and the scripted launch in `tools/handling-check.mjs`. They held the brake key with ABS off, left the car in the entry gear and measured horizontal travel from 200 to 10 km/h. A locked tick means at least one front slip ratio at or below −0.99.
 
@@ -59,7 +59,26 @@ These paired runs used the same practice kernel, stock wings and gearing and the
 
 Across 50 stops from 60, 100, 150, 200 and 250 km/h with five balance settings and both surfaces, the previous reference locked a front wheel in 39. The new one had zero locks. Forty-four distances decreased. The other six increased by 0.35–0.88 m, five of them from 60 km/h. These results cover the test surfaces and setups. A turn, curb, worn tire or damaged car can still produce a lock.
 
-Queued online input keeps the existing speed table. A 25 ms delay in a dry 200 km/h test made the load estimate stale, increasing the stopping distance from 72.09 to 78.52 m. Changing the timing of authoritative controls would require a separate multiplayer review.
+### Queued online brake commands
+
+Using current axle load for a future command made a dry 200 km/h stop with one 25 ms command queued longer, from 72.09 to 78.52 m. Online driving therefore keeps the speed table as its reference. When a Pro keyboard driver starts braking at 180 km/h or more with at least 200 ms of commands queued, the input can taper below that reference from the fourth held command onward. This applies only to a dry stock car in manual gears. The first three commands, fine control, handbrake, analog devices, touch, Easy and Normal keep their previous behavior.
+
+The input compares the scheduled tick of the driver's next 40 Hz command to the latest local car tick. It estimates speed at the end of each 25 ms hold using the measured deceleration curve. The estimate counts only time under the current key press. A dry pressure curve then limits the request before recording. It reads no wheel slip, opponent position or network messages. The driver still initiates and releases braking. Neither peer changes a committed command.
+
+The following pairs used the same dry oval launch to 210 km/h, then 28 coasting commands. The brake reached the car at 199.87 km/h. Travel starts with the first applied brake command and ends at 10 km/h. The queue depth is local simulation time ahead of the car, independent of network round-trip time.
+
+| Queue at press | Previous travel | Current travel | Previous front lock | Current front lock |
+| --- | ---: | ---: | ---: | ---: |
+| 25 ms | 70.50 m | 70.50 m | 0 ms | 0 ms |
+| 100 ms | 76.11 m | 76.11 m | 2,005 ms | 2,005 ms |
+| 200 ms | 78.79 m | 76.36 m | 2,503 ms | 0 ms |
+| 500 ms | 78.95 m | 76.61 m | 2,550 ms | 0 ms |
+
+In an earlier trial two coast-in stops with 100 ms queued took 2.01 and 3.61 m longer. Keeping shorter queues on the original table avoids that regression. Locks can still occur with short queues or below the activation speed.
+
+Across 600 distinct dry Pro straight stops on the oval and nine circuits, 417 shortened by 1.32–6.44 m and 183 ended in identical car states. The 417 changed stops averaged 3.40 m shorter. Front lock occurred in all 417 before the change and in eight afterward, for at most 338 ms. A further 164 unchanged stops still locked. These are local simulations of queued input. They exclude 14 baseline launches or straight runs that could not stay on track.
+
+In 320 fixed-duration turn entries the change affected 192. In those entries the number with front lock fell from 78 to zero, with pressure fully released 75–125 ms after the release command. At the same elapsed time the car could travel up to 1.22 m farther and carry up to 5.51 km/h more speed. Drivers may need to start braking earlier for a bend.
 
 ## Reproduce and improve
 

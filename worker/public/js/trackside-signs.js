@@ -162,8 +162,56 @@ function paint(g, sign, seed) {
   g.fillRect(0, 0, W, 1.5); g.fillRect(0, H - 2, W, 2); g.fillRect(0, 0, 1.5, H); g.fillRect(W - 1.5, 0, 1.5, H);
 }
 
+/**
+ * A fast sweeper can hide a hairpin. The free-standing boards stop at the first bend.
+ * On an otherwise unmarked approach, look for a complete countdown on the outside
+ * catch fence. Leave chicanes, the grid and the physical layout alone.
+ */
+export function fenceCountdowns(track, layout, posts, lamps) {
+  const meta = posts?.userData.perimPostMeta, result = [];
+  if (!meta?.length || ![50, 100, 150].every((m) => layout.signPlacements.some((p) => p.meters === m))) return result;
+  const { distance, turns, boards } = layout.guide, { kappa, signPlacements } = layout;
+  const at = posts.instanceMatrix.array, lights = lamps?.instanceMatrix.array;
+  const occupied = (x, z) => {
+    for (let i = 0; i < lamps?.count; i++) if (Math.hypot(lights[i * 16 + 12] - x, lights[i * 16 + 14] - z) < 2) return true;
+    return layout.mastSites?.some(({ p }) => Math.hypot(p[0] - x, p[2] - z) < 2);
+  };
+  turns.forEach(({ start, peak, direction }, t) => {
+    const entry = distance[start], turn = t + 1;
+    if (peak < 0.026 || entry < 150 || boards.some((b) => b.start === start)) return;
+    if (!signPlacements.some((p) => p.label === "T" + turn)) return;
+    const set = [];
+    for (let i = start - 1, meters = 50; i >= 0 && meters <= 150; i--) {
+      // The guide treats curvature at 0.01 / m or more as another braking corner.
+      if (Math.abs(kappa[i]) >= 0.01) return;
+      const station = entry - meters;
+      if (distance[i] > station || distance[i + 1] === distance[i]) continue;
+      const f = (station - distance[i]) / (distance[i + 1] - distance[i]);
+      const sample = (a) => new THREE.Vector3(...a[i]).lerp(new THREE.Vector3(...a[i + 1]), f);
+      const c = sample(track.center), tangent = sample(track.tangent).setY(0).normalize();
+      const half = track.width[i] * 0.5;
+      let post = -1, best = 1.5; // metres along the road from the exact distance plane
+      for (let j = 0; j < posts.count; j++) {
+        if (meta[j].height < 3.99) continue;
+        const x = at[16 * j + 12], z = at[16 * j + 14], dx = x - c.x, dz = z - c.z;
+        const side = direction * (dx * tangent.z - dz * tangent.x), error = Math.abs(dx * tangent.x + dz * tangent.z);
+        if (side < half + 3 || side > half + 14 || error >= best || occupied(x, z)) continue;
+        post = j;
+        best = error;
+      }
+      if (post < 0) return;
+      const normal = new THREE.Vector3(-tangent.x - 0.24 * direction * tangent.z, 0, -tangent.z + 0.24 * direction * tangent.x).normalize();
+      const foot = new THREE.Vector3(at[16 * post + 12], meta[post].groundY, at[16 * post + 14]);
+      set.push({ turn, meters, post, foot, normal, mount: meta[post] });
+      meters += 50;
+    }
+    if (set.length === 3) result.push(...set.reverse());
+  });
+  return result;
+}
+
 /** All faces in one mesh and one picture; eighteen numbers a board, which the breakage counts on. */
-export function circuitSigns(placements) {
+export function circuitSigns(placements, countdowns = []) {
   const labels = [...new Set(placements.map((p) => p.label))], cols = Math.ceil(Math.sqrt(labels.length / 2)), rows = Math.ceil(labels.length / cols);
   const canvas = document.createElement("canvas");
   canvas.width = cols * TILE_W;
@@ -188,6 +236,40 @@ export function circuitSigns(placements) {
       // The inset stops neighbours bleeding into the small mip levels
       uv.push(((i % cols) + 0.014 + 0.972 * x) / cols, 1 - (Math.floor(i / cols) + 0.027 + 0.946 * (1 - y)) / rows);
     }
+  }
+  // Keep the first six vertices per breakable board untouched. The fence signs
+  // reuse the numerals and turn arrows already on the sheet, including at night.
+  for (const { turn, meters, foot, normal, mount } of countdowns) {
+    const start = pos.length, bottom = mount.midLocalY + mount.height / 2 - 0.08;
+    const face = (label, lo, hi, back = false) => {
+      const i = labels.indexOf(label), named = placements.find((p) => p.label === label)?.name;
+      for (const [x, y] of [[0, 1], [0, 0], [1, 1], [0, 0], [1, 0], [1, 1]]) {
+        const dx = (x - 0.5) * (back ? -3.2 : 3.2), dz = back ? 0 : 0.06, sign = back ? -1 : 1;
+        pos.push(foot.x + normal.z * dx + normal.x * dz, foot.y + bottom + lo + (hi - lo) * y, foot.z - normal.x * dx + normal.z * dz);
+        nor.push(sign * normal.x, 0, sign * normal.z);
+        // Crop the name strip from the short header. The back is unlettered.
+        const u = back ? 0.045 : named ? 0.17 + 0.66 * x : 0.014 + 0.972 * x;
+        const w = back ? 0.12 : named ? 0.027 + 0.61 * (1 - y) : 0.027 + 0.946 * (1 - y);
+        uv.push(((i % cols) + u) / cols, 1 - (Math.floor(i / cols) + w) / rows);
+      }
+    };
+    face(String(meters), 0, 1.72);
+    face("T" + turn, 1.72, 2.82);
+    face(String(meters), 0, 2.82, true);
+    const end = pos.length;
+    // Fence impacts and reset move the plates about the very same ground pivot.
+    mount.leanSign = (q, bx = 0, bz = 0) => {
+      const { position, normal } = geo.attributes;
+      for (let i = start; i < end; i += 3) {
+        v.fromArray(pos, i);
+        if (q) v.sub(foot).applyQuaternion(q).add(foot);
+        position.setXYZ(i / 3, v.x + bx, v.y, v.z + bz);
+        v.fromArray(nor, i);
+        if (q) v.applyQuaternion(q);
+        normal.setXYZ(i / 3, v.x, v.y, v.z);
+      }
+      position.needsUpdate = normal.needsUpdate = true;
+    };
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -226,6 +308,7 @@ export function circuitSigns(placements) {
   };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = "Circuit signs";
+  mesh.userData.countdowns = countdowns.map(({ turn, meters, post }) => ({ turn, meters, post }));
   mesh.receiveShadow = true;
   return mesh;
 }

@@ -6,7 +6,7 @@ import { brakeReference } from "../public/js/brake-reference.js";
 import { brakePedalAt } from "../public/js/car-data.js";
 import { STOCK } from "../public/js/car-setup.js";
 import { Input, quantize, quantizeOnline } from "../public/js/input.js";
-import { ABS, TC } from "../public/js/online-pedals.js";
+import { ABS, TC, OnlinePedals } from "../public/js/online-pedals.js";
 import { Sim, STATUS, TICK_RATE as HZ } from "../public/js/sim.js";
 
 const asset = path => new Uint8Array(readFileSync(new URL("../../assets/" + path, import.meta.url)));
@@ -137,4 +137,176 @@ describe.each([false, true])("Pro digital brake on the packaged car, wet %s", we
     const left = await drive(track, wet, 100, 0, 1), right = await drive(track, wet, 100, 0, -1);
     expect(Math.abs(left.yaw - right.yaw)).toBeLessThan(.015);
   });
+});
+
+function onlineInput(sim, baseline, level = "pro", setup = STOCK) {
+  const input = new Input();
+  input.attachSim(sim);
+  input.setLevel(level, { device: "keyboard" });
+  input.setCarSetup(setup);
+  input.setOnlineDriving(true);
+  // Keep the complete speed table and both pedal ramps for the control run.
+  if (baseline) input.queuedBrake.limit = () => 1;
+  return input;
+}
+
+describe("queued Pro key presses", () => {
+  // Sample several commands from the same state, then settle at the chosen
+  // queue depth. Supply exactly the same telemetry to both controllers here.
+  function trace(baseline, { level, setup, wet = false, key, lead = 120, speed = 55, slip = 0, tap = 24, auto } = {}) {
+    const input = onlineInput({ wet }, baseline, level, setup);
+    if (auto) input.setGearMode(true);
+    const wheels = Array.from({ length: 4 }, () => ({ slipRatio: slip, slipAngle: 0 }));
+    const result = [];
+    input.beginFrame();
+    for (let i = 0; i < 56; ++i) {
+      const k = i - 24;
+      if (k === 0) {
+        input.keys.add("KeyS");
+        if (key) input.keys.add(key);
+      }
+      if (k === 12) input.keys.add("KeyA");
+      if (k === tap) input.keys.delete("KeyS");
+      const state = { tick: Math.max(0, i * 10 - lead), speed: speed - Math.max(0, k) * .65, wheels };
+      const raw = input.sampleOnline(.025, state, 25 * i, true);
+      if (k >= 0) result.push(quantizeOnline(raw));
+    }
+    input.endFrame();
+    return result;
+  }
+
+  it("only backs off sustained high-speed key pressure without slip feedback", () => {
+    const old = trace(true), q = trace(false);
+    expect(q).toEqual(trace(false, { slip: -.99 }));
+    expect(q.slice(0, 3)).toEqual(old.slice(0, 3));
+    expect(q.some((c, i) => c.brake < old[i].brake)).toBe(true);
+    for (let i = 0; i < q.length; i++) {
+      expect(q[i]).toEqual({ ...old[i], brake: q[i].brake });
+      expect(q[i].flags & (ABS | TC)).toBe(0);
+      expect(q[i].brake).toBeLessThanOrEqual(old[i].brake);
+      if (i >= 24) expect(q[i].brake).toBeLessThanOrEqual(q[i - 1].brake);
+    }
+    expect(q.at(-1).brake).toBe(0);
+  });
+
+  it("leaves shorter queues, taps, fine control, handbrake and other setups alone", () => {
+    for (const options of [
+      { lead: 0 }, { lead: 10 }, { lead: 79 }, { tap: 3 }, { speed: 49 },
+      { key: "ShiftLeft" }, { key: "Space" }, { wet: true }, { auto: true },
+      { level: "normal" }, { level: "easy" }, { setup: { ...STOCK, bias: 4 } },
+      { setup: { ...STOCK, bias: -4 } }, { setup: { ...STOCK, wing: 1 } },
+    ]) expect(trace(false, options)).toEqual(trace(true, options));
+  });
+
+  it("leaves a calibrated physical pedal in charge even with a brake key held", () => {
+    const pedal = { id: "pedal", index: 0, connected: true, axes: [.87], buttons: [] };
+    vi.stubGlobal("navigator", { getGamepads: () => [pedal] });
+    const input = onlineInput({ wet: false });
+    input.setLevel("pro", { device: "wheel" });
+    input.cal = { brake: { id: pedal.id, axis: 0, rest: 0, ext: 1 } };
+    input.beginFrame();
+    for (let i = 0; i < 40; i++) {
+      if (i === 12) input.keys.add("KeyS");
+      const state = { speed: i < 18 ? 55 : 30, tick: Math.max(0, i * 10 - 120) };
+      const raw = input.sampleOnline(.025, state, Infinity, true);
+      expect(raw.source).toBe("analog");
+      expect(quantizeOnline(raw).brake).toBe(Math.round(.87 * 65535));
+    }
+    input.endFrame();
+  });
+
+  it("clears pressure on blur, keeps the deadline and forgets old lead on rematch", () => {
+    const input = onlineInput({ wet: false });
+    input.beginFrame();
+    for (let i = 0; i < 25; i++) {
+      if (i === 12) input.keys.add("KeyS");
+      input.sampleOnline(.025, { tick: Math.max(0, i * 10 - 120), speed: 52 }, Infinity, true);
+    }
+    input.releaseControls();
+    expect(input.sampleOnline(.025, { tick: 130, speed: 52 }, Infinity, true).brake).toBe(0);
+    expect(input.queuedBrake.next).toBe(260);
+    input.setOnlineDriving(false);
+    input.setOnlineDriving(true);
+    expect(input.sampleOnline(.025, { tick: 0, speed: 0 }, Infinity, true).brake).toBe(0);
+    expect(input.queuedBrake.next).toBe(10);
+    input.endFrame();
+  });
+});
+
+// Stream timed 40 Hz inputs through the production online pedal interpreter.
+// The car is stepped 400 times a second, even during bursts of input collection.
+async function queuedStop(track, kmh, lag, gas, turn, baseline) {
+  const sim = await Sim.instantiate(module);
+  let { s } = launch(sim, track, false, kmh);
+  const input = onlineInput(sim, baseline), pedals = new OnlinePedals();
+  const commands = [], applied = {}, start = 28, release = 18;
+  let distance = 0, locked = 0, yaw = 0, status = 0, ticks = 0, entry, off;
+  while (turn ? ticks < 10 * (start + release + 30) : s.speed * 3.6 > 10) {
+    if (ticks > 12 * HZ) throw Error("Car did not stop");
+    const lead = lag === "varying" ? (ticks < 410 ? 120 : ticks < 600 ? 200 : 93) : lag;
+    const due = ticks + lead;
+    if (commands.length * 10 <= due) {
+      input.beginFrame();
+      while (commands.length * 10 <= due) {
+        const k = commands.length - start;
+        input.keys.clear();
+        if (k < 0 && gas) input.keys.add("KeyW");
+        if (k >= 0 && (!turn || k < release)) input.keys.add("KeyS");
+        if (turn && k >= release - 6 && k < release + 8) input.keys.add(turn > 0 ? "KeyA" : "KeyD");
+        const raw = input.sampleOnline(.025, s, commands.length * 25, commands.length * 10 + 10 > due);
+        const c = quantizeOnline(raw);
+        if (turn && k >= release && !c.brake) off ??= 25 * (k - release);
+        commands.push(c);
+      }
+      input.endFrame();
+    }
+    const q = commands[Math.floor(ticks / 10)];
+    if (ticks === 10 * start) entry = sim.stateHash();
+    pedals.apply(sim, s, q, applied);
+    const [x, , z] = s.pos;
+    status |= sim.step(q.steer, applied.throttle, applied.brake, applied.flags);
+    s = sim.state();
+    if (ticks >= 10 * start) {
+      distance += Math.hypot(s.pos[0] - x, s.pos[2] - z);
+      if (s.wheels.some(w => w.slipRatio <= -.99)) locked++;
+      yaw += turn * s.angVel[1] / HZ;
+    }
+    ticks++;
+  }
+  expect(status).toBe(STATUS.RUNNING);
+  expect(commands.every(q => !q.flags)).toBe(true);
+  const final = sim.stateHash();
+  launch(sim, track, false, kmh);
+  for (let i = 0; i < ticks; i++) {
+    const q = commands[Math.floor(i / 10)];
+    sim.step(q.steer, q.throttle, q.brake, q.flags);
+  }
+  expect(sim.stateHash()).toBe(final);
+  return { entry, distance, locked, off, yaw, commands };
+}
+
+it.each([
+  ["oval", 210, 80, false], ["oval", 250, 200, true],
+  ["gp", 193, 112, false], ["rot-916936", 207, "varying", true],
+  ["rot-916937", 182, 91, true],
+])("reduces dry stop distance and lock time on %s from a %i km/h launch at %s ticks of lead", async (name, kmh, lag, gas) => {
+  const track = name === "oval" ? oval : asset("tracks/" + name + "/track.bin");
+  const old = await queuedStop(track, kmh, lag, gas, 0, true);
+  const current = await queuedStop(track, kmh, lag, gas, 0, false);
+  expect(current.entry).toBe(old.entry);
+  expect(current.distance).toBeLessThan(old.distance - 2);
+  expect(current.locked).toBe(0);
+  expect(old.locked).toBeGreaterThan(0);
+});
+
+it.each([-1, 1])("keeps steering and releases to coast while trailing into turn %i", async dir => {
+  const old = await queuedStop(oval, 200, "varying", false, dir, true);
+  const current = await queuedStop(oval, 200, "varying", false, dir, false);
+  expect(current.entry).toBe(old.entry);
+  expect(current.commands.some(q => dir * q.steer > 2500)).toBe(true);
+  expect(current.yaw).toBeGreaterThan(.1);
+  expect(current.off).toBeLessThanOrEqual(old.off);
+  expect(current.off).toBeLessThanOrEqual(125);
+  expect(current.locked).toBe(0);
+  expect(current.commands.at(-1)).toEqual({ steer: 0, throttle: 0, brake: 0, flags: 0 });
 });

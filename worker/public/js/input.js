@@ -22,7 +22,7 @@ import {
 import { DEFAULT_LEVEL, DEVICES, LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
 import { CAR, lateralAt, steeringAt } from "./car-data.js";
-import { brakeReference } from "./brake-reference.js";
+import { brakeReference, QueuedKeyBrake } from "./brake-reference.js";
 import { autoDeploy } from "./guide-lap.js";
 import { BrakeHelp } from "./brake-help.js";
 import { CarSignals } from "./haptics.js";
@@ -398,6 +398,7 @@ export class Input {
   }
 
   resetSmoothing() {
+    if (this.queuedBrake) this.queuedBrake.held = 0;
     this.kFine = false;
     this.kSteer = this.kThrottle = this.kBrake = 0;
     this.kTcEnv = this.kAbsEnv = 1;
@@ -578,7 +579,8 @@ export class Input {
     this.drivenAt = -Infinity;
     if (this.touch) {
       this.releaseTouch();
-      if (this.onlineControls) this.setOnlineDriving(true);
+      // Drop pending hardware readings while keeping the race's command clock.
+      if (this.onlineControls) this.onlineControls = new OnlineControls(this._touch);
       this.touch.awake(false);
     }
     this.kbOwned = false;
@@ -597,9 +599,10 @@ export class Input {
   }
 
   // Use the setup locked for this run, including a recorded corner entry.
-  setCarSetup({ gearing, bias }) {
+  setCarSetup({ gearing, bias, wing }) {
     this.finalDrive = 1 + .02 * gearing;
     this.brakeBias = bias;
+    this.stockSetup = gearing === 0 && bias === 0 && wing === 0;
   }
 
   sim() {
@@ -878,6 +881,7 @@ export class Input {
 
   setOnlineDriving(enabled) {
     this.onlineControls = enabled ? new OnlineControls(this._touch) : null;
+    this.queuedBrake = enabled ? new QueuedKeyBrake() : null;
   }
 
   sampleOnline(dt, state, at, latest) {
@@ -887,7 +891,14 @@ export class Input {
     this._touch = clock.sample(at, latest);
     this._deferPedals = true;
     try {
-      return this.sample(dt, state, at, clock.pads);
+      const out = this.sample(dt, state, at, clock.pads);
+      const pressed = out.source === "keyboard" && this.levels.get("keyboard") === "pro" &&
+        this.stockSetup && this.simHandle?.wet === false && !this.gearAuto && !out.onlineAids &&
+        !this.kFine && !out.handbrake && this.bindings.pressed(this.keys, "brake");
+      const limit = this.queuedBrake.limit(dt, state, pressed);
+      // Start the usual release ramp at the pressure actually committed.
+      if (pressed && out.brake > limit) this.kBrake = this.kBrakeDemand = out.brake = limit;
+      return out;
     } finally {
       this._deferPedals = false;
       this._touch = this._liveTouch;
@@ -1232,7 +1243,7 @@ export class Input {
     // A key has no in-between, so without ABS it stops where the tyres brake best on a
     // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
     // Online commits several 25 ms commands ahead. A load dip seen now can
-    // be over by the time that brake is applied, so retain its speed table.
+    // be over by the time that brake is applied, so start from its speed table.
     const best = brHeld && !(enabled && abs)
       ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
       : 1;

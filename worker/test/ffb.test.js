@@ -25,6 +25,167 @@ function rig() {
 }
 
 const zero = [0x11, 8, 0, 0x80, 0, 0, 1];
+const moving = { speedMps: 50, steer: 0, rawSteer: 0 };
+
+describe("driving force at the mock endpoint", () => {
+  it("discards one pending tick after a wall-clock stall, even from neutral", async () => {
+    const { ffb, advance, last, reports } = rig();
+    ffb.neutral();
+    await advance(1);
+    ffb.update(16, .0025, moving);
+    expect(ffb.seconds).toBe(.0025);
+    // Only the monotonic clock advances. A stalled page missed its timers.
+    await advance(100);
+    ffb.flush();
+    expect([ffb.command, ffb.seconds, ffb.smoothed]).toEqual([0, 0, 0]);
+    expect(last()).toEqual(zero);
+    expect(reports).toHaveLength(1);
+    ffb.update(8, .0025, moving);
+    expect(ffb.command).toBeLessThan(0);
+    ffb.release();
+  });
+
+  it("requests neutral before waiting for a stalled write, then forgets the old queue", async () => {
+    const { ffb, device, advance, last, reports } = rig();
+    let finish;
+    device.sendReport.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    ffb.update(14, .01, moving);
+    await advance(30);
+    ffb.update(-12, .01, moving);
+    expect(reports).toHaveLength(1);
+    await advance(70);
+    ffb.flush();
+    expect(last()).toEqual(zero);
+    expect(ffb.seconds).toBe(0);
+    finish();
+    await advance(10);
+    ffb.flush();
+    expect(reports).toHaveLength(2);
+  });
+
+  it("clears every tactile hint and live meter on release while keeping session statistics", async () => {
+    const { ffb, advance, last } = rig();
+    ffb.gain = 1.5;
+    ffb.update(40, .01, {
+      ...moving, rawSteer: 1.18, kerbDelta: 1, frontLock: 1, yawRate: 1.6,
+      shiftDir: 1, frontUtil: .95, frontUndersteer: .5, bumpstop: 1, wheelDamage: .5, flatSpotSev: 1,
+    });
+    expect(ffb.lastClipFrac).toBeGreaterThan(0);
+    expect(ffb.lastLoadFrac).toBeGreaterThan(0);
+    ffb.release();
+    expect([ffb.command, ffb.lastClipFrac, ffb.lastLoadFrac]).toEqual([0, 0, 0]);
+    expect(ffb.saturatedSec).toBe(.01);
+    await advance(12);
+    ffb.update(0, .01);
+    expect(last()).toEqual(zero);
+    expect(ffb.command).toBe(0);
+  });
+
+  it.each([0, 1.5, -1, NaN, Infinity])("unloads immediately with explicit speed %s", async speedMps => {
+    const { ffb, advance, last } = rig();
+    ffb.update(10, .01, moving);
+    await advance(1);
+    ffb.update(20, .0025, { speedMps, rawSteer: 1.3, kerbDelta: 1, shiftDir: 1 });
+    expect(last()).toEqual(zero);
+    expect([ffb.seconds, ffb.command]).toEqual([0, 0]);
+  });
+
+  it.each([-1, 1])("bounds the first driving tick and each restart in direction %i", async sign => {
+    const { ffb, advance } = rig();
+    for (const slew of [380, 180, 85]) {
+      ffb.impactSlewNmPerSec = slew;
+      ffb.update(sign * 120, .0025, moving);
+      const allowed = Math.round(slew * .0025 * ffb.gain / ffb.maxNm * 32767);
+      expect(ffb.command).toBe(-sign * allowed / 32767);
+      ffb.release();
+      await advance(10);
+    }
+  });
+
+  it.each([5, 8])("advances a steady demand during the 50 ms keepalive with %i ms report spacing", async interval => {
+    const { ffb, advance, reports } = rig();
+    ffb._reportMs = interval;
+    const target = rackWeight(24) * ffb.gain / ffb.maxNm;
+    let last = 0, previous = 0, start = null, reverse = null, rises = 0;
+    for (let tick = 1; tick <= 160; ++tick) {
+      const now = tick * 2.5, before = reports.length;
+      await advance(2.5);
+      ffb.update(tick <= 80 ? 24 : -24, .0025, moving);
+      if (reports.length === before) continue;
+      if (last) expect(now - last).toBeGreaterThanOrEqual(interval);
+      const magnitude = Math.abs(ffb.command);
+      // Account for one count of rounding between the two wire samples.
+      const step = ffb.impactSlewNmPerSec * (now - last) / 1000 * ffb.gain / ffb.maxNm;
+      expect(magnitude - previous).toBeLessThanOrEqual(step + 1 / 32767);
+      expect(magnitude).toBeLessThanOrEqual(target + 1 / 32767);
+      if (tick <= 80 && magnitude > previous) rises++;
+      if (-ffb.command >= .995 * target) start ??= now;
+      if (ffb.command >= .995 * target) reverse ??= now - 200;
+      previous = magnitude;
+      last = now;
+    }
+    expect(rises).toBeGreaterThanOrEqual(6);
+    expect(start).not.toBeNull();
+    expect(start).toBeLessThanOrEqual(55);
+    expect(reverse).not.toBeNull();
+    expect(reverse).toBeLessThanOrEqual(95);
+    ffb.release();
+  });
+
+  // Exercise the two ordinary report intervals without starting a timer or
+  // enumerating devices. A frame can cover several 400 Hz physics samples.
+  it.each([30, 50, 60, 90, 100, 120, 144, 165, 240])(
+    "unloads on the first available reversal report at %i fps", async fps => {
+      const { ffb, advance, reports } = rig();
+      for (const interval of [5, 8]) {
+        ffb._reportMs = interval;
+        let tick = 0, late = 0, firstOpposite = null;
+        for (let frame = 1; frame <= 2 * fps; frame++) {
+          await advance(1000 / fps);
+          const before = reports.length;
+          while (tick < Math.floor(frame * 400 / fps)) {
+            ffb.sample(++tick <= 400 ? 24 : -24, .0025, moving);
+          }
+          ffb.flush();
+          if (frame === fps) expect(ffb.command).toBeCloseTo(-rackWeight(24) * .8 / 18, 3);
+          if (frame <= fps) continue;
+          if (reports.length !== before) expect(ffb.command).toBeGreaterThanOrEqual(0);
+          if (ffb.command < 0) late += 1000 / fps;
+          if (ffb.command > 0) firstOpposite ??= (frame - fps) * 1000 / fps;
+        }
+        expect(late).toBeLessThanOrEqual(interval);
+        expect(firstOpposite).not.toBeNull();
+        expect(firstOpposite).toBeLessThan(75);
+        expect(ffb.command).toBeCloseTo(rackWeight(24) * .8 / 18, 3);
+        ffb.release();
+        await advance(12);
+      }
+    }
+  );
+
+  it("preserves the steady grip cue and a signed kerb pulse without a lingering pull", async () => {
+    const { ffb, advance } = rig();
+    const hold = async (torque, hints) => {
+      for (let i = 0; i < 30; ++i) {
+        await advance(10);
+        for (let k = 0; k < 4; ++k) ffb.sample(torque, .0025, hints);
+        ffb.flush();
+      }
+      return ffb.command;
+    };
+    const corner = await hold(8, moving);
+    expect(corner).toBeCloseTo(-rackWeight(8) * .8 / 18, 3);
+    expect(await hold(8, { ...moving, frontUndersteer: 1 })).toBeCloseTo(.78 * corner, 3);
+    await hold(0, moving);
+    for (const sign of [-1, 1]) {
+      await advance(10);
+      ffb.update(0, .0025, { ...moving, kerbDelta: sign });
+      expect(sign * ffb.command).toBeLessThan(-.03);
+      expect(await hold(0, moving)).toBe(0);
+    }
+    ffb.release();
+  });
+});
 
 describe("WebHID force output", async () => {
   it.each([30, 50, 60, 90, 100, 120, 144, 165, 240])(
