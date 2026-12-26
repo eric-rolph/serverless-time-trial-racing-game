@@ -62,7 +62,7 @@ const COMMON = ["compressionRiseMm", "compressionP2pMm", "verticalP2pG", ...UNPA
 const routes = ["development", "holdout"];
 const supported = {
   sim: "rFactor 2", vehicle: "FISI 2012", version: "2.25",
-  plugin: "3.7.15.1", extractor: "rf2-session-v1",
+  plugin: "3.7.15.1", extractor: "rf2-study-v1",
 };
 const tracks = {
   development: { circuit: "Portland 2019", version: "1.10" },
@@ -89,7 +89,25 @@ function verifyInput(x) {
   }
 }
 
-function validateGroup(group, input) {
+export function validateObservation(o, input) {
+  const turn = input.kind === "steer";
+  const travel = ["frontRollMm", "rearRollMm", "pitchMm"];
+  keys(o, ["endKmh", "meanKmh", ...(turn ? ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : [])],
+    travel);
+  number(o.endKmh, 5, 400, "end speed");
+  number(o.meanKmh, 5, 400, "mean speed");
+  if (turn) {
+    number(o.peakSpeedKmh, 5, 400, "speed at peak lateral acceleration");
+    number(o.minDeg, input.roadWheelDeg - .075, input.roadWheelDeg + .075, "held steering");
+    number(o.maxDeg, o.minDeg, input.roadWheelDeg + .075, "held steering");
+    const maxError = Math.max(Math.abs(o.minDeg - input.roadWheelDeg), Math.abs(o.maxDeg - input.roadWheelDeg));
+    number(o.rmsErrorDeg, 0, Math.min(.035, maxError + 1e-5), "held steering RMS error");
+  } else assert(Math.abs(o.endKmh - input.exitKmh) <= .75, "Exit crossing mismatch");
+  if (travel.some(name => name in o))
+    for (const name of travel) number(o[name], -400, 400, "travel");
+}
+
+function validateGroup(group, input, trialNumbers) {
   keys(group, ["condition", "trials", "uncertainty"]);
   const c = group.condition;
   keys(c, ["surface", "setup", "compound", "assists", "gear", "wing", "rateHz",
@@ -99,7 +117,7 @@ function validateGroup(group, input) {
   choice(c.assists, ["off", "auto-clutch-only"]);
   choice(c.wing, ["closed"]); choice(c.profile, ["straight-level"]);
   integer(c.gear, 1, 8);
-  number(c.rateHz, 20, 400, "sample rate");
+  assert.equal(c.rateHz, 50, "Use the telemetry clock, not the force callback");
   number(c.trackC, 0, 65, "surface temperature");
   number(c.fuelL, 0, 220, "fuel");
   const turn = input.kind === "steer";
@@ -118,20 +136,28 @@ function validateGroup(group, input) {
     const [, , lo, hi] = CHANNELS[name];
     number(group.uncertainty[name], 0, hi - lo, "absolute uncertainty");
   }
-  const seen = new Set();
+
   for (const r of group.trials) {
-    keys(r, ["trial", "entryKmh", "rampS", "pedal01", "steer01", "maxGapMs", "values"]);
-    integer(r.trial, 1, 999);
-    assert(!seen.has(r.trial), "Repeated trial number"); seen.add(r.trial);
-    number(r.entryKmh, input.entryKmh - 1, input.entryKmh + 1, "measured speed");
+    keys(r, ["trial", "entryKmh", "rampS", "pedal01", "steer01", "maxGapMs", "values", "observation", "rpm"]);
+    integer(r.trial, 1, 9999);
+    assert(!trialNumbers.has(r.trial), "Trial numbers must be unique across both tracks and cases");
+    trialNumbers.add(r.trial);
+    number(r.rpm, 500, 25000, "entry rpm");
+    validateObservation(r.observation, input);
+    number(r.entryKmh, input.entryKmh - .5, input.entryKmh + .5, "measured speed");
     number(r.rampS, Math.max(0, input.rampS - .04), input.rampS + .04, "measured rise");
     number(r.maxGapMs, 1000 / c.rateHz - .1, 1550 / c.rateHz, "telemetry gap");
     number(r.pedal01, 0, 1, "pedal");
     assert(Math.abs(r.pedal01 - (turn ? input.throttle01 : input.brake01)) <= .02, "Pedal mismatch");
     // Filtered steering is positive right in the source, positive left in Apex.
     number(r.steer01, -1, 1, "steering");
-    if (turn) assert(Math.abs(-r.steer01 * c.steering.lockDeg - input.roadWheelDeg) <= .075, "Steer mismatch");
-    else assert(Math.abs(r.steer01) <= .005, "Steering during braking");
+    if (turn) {
+      const actual = -r.steer01 * c.steering.lockDeg;
+      assert(Math.abs(actual - input.roadWheelDeg) <= .075, "Steer mismatch");
+      // A mean over complete plateau samples must be inside the extrema
+      // of the full plateau, including the interpolated end points.
+      number(actual, r.observation.minDeg - 1e-5, r.observation.maxDeg + 1e-5, "mean outside steering range");
+    } else assert(Math.abs(r.steer01) <= .005, "Steering during braking");
     keys(r.values, names);
     for (const name of names) {
       const [, , lo, hi] = CHANNELS[name];
@@ -151,22 +177,26 @@ function validateGroup(group, input) {
 
 export function validateReference(r) {
   keys(r, ["schema", "edition", "status", "source", "tracks", "cases"]);
-  assert.equal(r.schema, 1);
+  assert.equal(r.schema, r.edition === 1 ? 1 : 2);
   integer(r.edition, 1, 9999);
   keys(r.source, [...Object.keys(supported), "build"]);
   integer(r.source.build, 1, 1e9);
-  assert.deepEqual(r.source, { ...supported, build: r.source.build });
+  assert.deepEqual(r.source, { ...supported, build: r.source.build,
+    extractor: r.edition === 1 ? "rf2-session-v1" : supported.extractor });
   assert.deepEqual(r.tracks, tracks);
   choice(r.status, ["pending", "measured"]);
   assert(Array.isArray(r.cases) && r.cases.length <= 24, "Too many cases");
   assert.equal(r.status === "measured", r.cases.length > 0, "Empty or unlabelled reference");
-  const ids = new Set();
+  if (r.edition === 1) assert.equal(r.status, "pending");
+  const ids = new Set(), trialNumbers = new Set();
   for (const c of r.cases) {
     keys(c, ["input", ...routes]); verifyInput(c.input);
     assert(!ids.has(c.input.id)); ids.add(c.input.id);
-    for (const route of routes) validateGroup(c[route], c.input);
+    for (const route of routes) validateGroup(c[route], c.input, trialNumbers);
     const a = c.development.condition, b = c.holdout.condition;
     for (const key of ["gear", "compound", "steering", "assists", "wing"]) assert.deepEqual(a[key], b[key]);
+    assert(Math.abs(median(c.development.trials.map(r => r.rpm)) - median(c.holdout.trials.map(r => r.rpm))) <= 350,
+      "Different engine speed between tracks");
     assert(Math.abs(a.fuelL - b.fuelL) <= 3 && Math.abs(a.trackC - b.trackC) <= 6,
       "Holdout conditions differ");
     assert.deepEqual(Object.keys(c.development.uncertainty).sort(), Object.keys(c.holdout.uncertainty).sort());

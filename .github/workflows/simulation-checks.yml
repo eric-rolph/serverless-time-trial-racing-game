@@ -153,7 +153,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          # Record validation can inspect the measured commit just before
+          # the ledger entry. All other jobs need only the current tree.
+          fetch-depth: ${{ (matrix.test == 'audit' || matrix.test == 'reference') && 6 || 1 }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

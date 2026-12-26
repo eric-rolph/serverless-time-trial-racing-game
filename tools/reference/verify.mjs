@@ -19,7 +19,7 @@ const utf8 = path => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const pad = n => String(n).padStart(4, "0");
 export const verifier = hashRecord([
-  ...["apex-probe.mjs", "compare.mjs", "library.mjs"].map(file => sha(utf8(join(here, file)))),
+  ...["apex-probe.mjs", "windows.mjs", "compare.mjs", "library.mjs", "verify.mjs"].map(file => sha(utf8(join(here, file)))),
   sha(flatOval.toString().replaceAll("\r\n", "\n")),
 ]);
 
@@ -61,8 +61,19 @@ export function readLibrary(dir = catalog, preparing = false) {
       assert.equal(name, pad(i + 1) + ".json", "Ledger must be sequential");
       return readData(join(ledger, name));
     });
-    const hash = edition === editions.length ? verifier : records[0].verifier;
+    // The published Windows baseline predates the matched-window protocol.
+    // Pin that closed edition exactly, including the verifier it was run with.
+    if (edition === 1) {
+      assert.equal(records.length, 1);
+      assert.equal(hashRecord(records[0]), "6a501817caa7abf2a322f81904509e8b2d930d41a7e87f8fb8ef8ffecbdb0557");
+    }
+    const hash = edition > 1 && edition === editions.length ? verifier : records[0].verifier;
     const history = validateHistory(reference, records, hash);
+    if (active?.reference.cases.length) {
+      const protocols = new Set(reference.cases.map(c => hashRecord(c.input)));
+      assert(active.reference.cases.every(c => protocols.has(hashRecord(c.input))),
+        "An existing measured scenario was dropped");
+    }
     active = { reference, history, ledger };
     if (edition > 1) assert.equal(reference.status, "measured", "Cannot retire calibration to a pending edition");
   }
@@ -86,10 +97,25 @@ async function main() {
   const revision = git("rev-parse", "HEAD");
   const probe = await runApexProbe(scenarios(reference), { repeats: 3, kernelPath: values.kernel });
   const sample = summarise(probe, reference, revision);
-  const run = experiment(reference, verifier, history, sample, values.record);
+  const archive = reference.edition === 1;
+  assert(!archive || !values.record, "Edition 1 is closed. Create a measured edition before recording.");
+  const run = experiment(reference, archive ? history[0].verifier : verifier, history, sample, values.record);
+  if (archive) {
+    // No comparisons are possible yet. Report the new observer separately
+    // from the pinned release and its seven original test inputs.
+    run.auditVerifier = verifier;
+    run.windows = probe.scenarios.filter(s => s.observation).map(({ id, observation }) => ({ id, ...observation }));
+  }
   if (values["protect-base"]) {
     const incoming = git("diff", "--no-renames", "--name-only", "--diff-filter=A", "HEAD^1", "HEAD", "--", libraryPath);
     const prefix = libraryPath + "/rf2-v" + reference.edition;
+    const entering = incoming.split("\n").includes(prefix + ".json");
+    if (entering) {
+      const sources = git("diff", "--name-only", "HEAD^1", "HEAD", "--", "assets/practice/ar01.wasm",
+        "physics/src", "physics/include", "worker/public/js/sim.js", "worker/public/js/car-data.js", "worker/public/js/car-setup.js");
+      assert(!sources, "Admit references separately from vehicle changes");
+      assert.equal(history.length, 1, "New editions start with a single baseline");
+    }
     // Only the active edition may receive entries. A new accepted point must
     // reproduce from this checkout even if someone composed a valid-looking file.
     for (const path of incoming.split("\n").filter(Boolean)) {
@@ -98,6 +124,15 @@ async function main() {
       const entry = history[Number(path.slice(prefix.length + 1, -5)) - 1];
       assert(entry);
       if (["accepted", "baseline"].includes(entry.disposition)) {
+        const ref = entry.sample.revision;
+        assert.equal(git("rev-parse", ref + "^{commit}"), ref);
+        // A ledger commit follows the measured revision on the PR branch.
+        // Use a bounded, local history. There is no network fallback.
+        git("merge-base", "--is-ancestor", ref, "HEAD");
+        const delta = git("diff", "--name-only", ref, "HEAD", "--", "assets/practice/ar01.wasm",
+          "physics/src", "physics/include", "worker/public/js/sim.js", "worker/public/js/car-data.js",
+          "worker/public/js/car-setup.js", "tools/reference", "tools/car_table.mjs");
+        assert(!delta, "Apex or verifier differs from recorded revision");
         assert.deepEqual({ ...entry.sample, revision }, sample, "Recorded promotion differs from checkout");
       }
     }
@@ -110,7 +145,8 @@ async function main() {
   if (values.record !== undefined) {
     assert.notEqual(values.record, "check");
     assert(!git("status", "--porcelain", "--", "physics/src", "physics/include", "assets/practice/ar01.wasm",
-      "worker/public/js/car-data.js", "worker/public/js/car-setup.js", "worker/public/js/sim.js", "tools/car_table.mjs"),
+      "worker/public/js/car-data.js", "worker/public/js/car-setup.js", "worker/public/js/sim.js", "tools/car_table.mjs",
+      "tools/reference"),
       "Commit Apex physics changes before recording a result");
     if (values.record === "accepted" || values.record === "baseline") {
       assert(!values.kernel, "Lock the baseline or accept only from the published kernel");

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { validateReference, hashRecord } from "./library.mjs";
-import { compare, experiment } from "./compare.mjs";
+import { compare, experiment, scenarios, errors } from "./compare.mjs";
 import { readLibrary, validateHistory, verifier } from "./verify.mjs";
 import { report } from "./report.mjs";
 
@@ -21,18 +21,30 @@ function fixture() {
     uncertainty: { yawMeanDegS: .1, leftMeanG: .05, leftPeak200msG: .05,
       compressionP2pMm: .5, steeringShaftMeanNm: .1, forceCommandPeak: .05 },
     trials: [1, 2, 3].map(trial => ({
-      trial, entryKmh: 100, rampS: .1, pedal01: 0, steer01: -.1, maxGapMs: 20,
+      trial: target === 20 ? trial : trial + 3, entryKmh: 100, rpm: 7725,
+      observation: { endKmh: 90, meanKmh: 92, peakSpeedKmh: 97, minDeg: 2, maxDeg: 2, rmsErrorDeg: 0 }, rampS: .1, pedal01: 0, steer01: -.1, maxGapMs: 20,
       values: { yawMeanDegS: target + (trial - 2) * .15, leftMeanG: 1, leftPeak200msG: 1.2,
         steeringShaftMeanNm: 6, forceCommandPeak: .5, compressionP2pMm: 25 },
     })),
   });
-  return validateReference({ ...structuredClone(pending), edition: 2, status: "measured",
+  return validateReference({ ...structuredClone(pending), edition: 2, schema: 2, status: "measured",
+    source: { ...pending.source, extractor: "rf2-study-v1" },
     cases: [{ input, development: group(20), holdout: group(21) }] });
 }
 function sample(r, yaw, mark) {
+  const base = JSON.parse(readFileSync(new URL("../../physics/references/rf2-v1/0001.json", import.meta.url))).sample;
+  for (const [i, row] of base.cases.entries()) {
+    const c = scenarios(r)[i];
+    if (c.kind === "steer") {
+      row.observation = { endKmh: row.value.endKmh, meanKmh: row.value.endKmh, peakSpeedKmh: c.entryKmh,
+        minDeg: row.value.roadWheelMeanDeg, maxDeg: row.value.roadWheelMeanDeg, rmsErrorDeg: Math.abs(row.value.roadWheelMeanDeg - c.roadWheelDeg) };
+    }
+    if (c.kind === "brake") row.observation = { endKmh: c.exitKmh, meanKmh: 91 };
+  }
   return { revision: mark.repeat(40), kernel: mark.repeat(64), road: "e".repeat(64),
-    protocol: hashRecord(r.cases.map(c => c.input)),
-    cases: [{ id: "turn-01", gear: 2, entryKmh: 100, rpm: 6000, commands: "b".repeat(64),
+    protocol: hashRecord(scenarios(r)),
+    cases: [...base.cases, { id: "turn-01", gear: 3, entryKmh: 100, rpm: 6000,
+      observation: { endKmh: 91, meanKmh: 92, peakSpeedKmh: 97, minDeg: 2, maxDeg: 2, rmsErrorDeg: 0 }, commands: "b".repeat(64),
       states: mark.repeat(64), value: { yawMeanDegS: yaw, leftMeanG: 1, leftPeak200msG: 1.2,
         roadWheelMeanDeg: 2, endKmh: 91, ffbMeanNm: 8, ffbPeakAbsNm: 9,
         verticalP2pG: .4, compressionRiseMm: 16, compressionP2pMm: 15 } }],
@@ -58,7 +70,7 @@ test("both error signs, physical units and both gain baselines survive a rejecte
   const first = good.comparison.pairs[0];
   assert.equal(first.unit, "deg/s");
   assert.deepEqual(first.development, { n: 3, low: 19.85, mid: 20, high: 20.15,
-    noise: .25, error: -1, vsAccepted: 1, vsOriginal: 3 });
+    noise: .25, error: -1, vsAccepted: 1, vsOriginal: 3, worstVsAccepted: 1, worstVsOriginal: 3 });
   assert.equal(first.holdout.error, -2);
   assert.match(report(good), /Zandvoort holdout/);
   assert.match(report(good), /different signal/);
@@ -82,7 +94,7 @@ test("a track-specific win cannot hide a held-out regression or contradictory si
   assert.equal(a.result, "reject");
   assert.deepEqual(compare(r, s, s, sample(r, 20.5, "3")).ranked, []);
   r.cases[0].holdout.trials[2].values.yawMeanDegS = 25;
-  const noisy = compare(r, s, s, sample(r, 19, "4"));
+  const noisy = compare(r, s, s, sample(r, 19.5, "4"));
   assert.equal(noisy.pairs[0].holdout.noise, 4);
   assert.deepEqual(noisy.ranked, []);
   assert.equal(noisy.result, "no confirmed gain");
@@ -94,7 +106,10 @@ test("drop mismatched controls, labels, raw data, bad gaps and incomplete repeat
     r => { r.cases[0].input.path = "other"; }, r => { r.cases[0].input.roadWheelDeg = "2"; },
     (r, g) => { g.trials.pop(); }, (r, g) => { g.trials[0].series = [0, 1]; },
     (r, g) => { g.condition.assists = "on"; }, (r, g) => { g.condition.rateHz = 0; },
-    (r, g) => { g.trials[0].steer01 = .1; }, (r, g) => { g.trials[0].maxGapMs = 42; },
+    (r, g) => { g.trials[0].steer01 = .1; },
+    (r, g) => { g.trials[0].steer01 = -.099; },
+    (r, g) => { g.condition.rateHz = 400; },
+    (r, g) => { g.trials[0].observation.minDeg = 1.82; }, (r, g) => { g.trials[0].maxGapMs = 42; },
     (r, g) => { g.trials[1].trial = 1; }, (r, g) => { g.trials[0].values.leftMeanG = NaN; },
     (r, g) => { g.trials[0].values.yawMeanDegS = -10; },
     (r, g) => { g.condition.steering = null; }, (r, g) => { delete g.trials[0].values.leftMeanG; },
@@ -106,7 +121,7 @@ test("drop mismatched controls, labels, raw data, bad gaps and incomplete repeat
   }
   const r = fixture(), s = sample(r, 18, "5");
   const bad = structuredClone(s);
-  bad.cases[0].gear++;
+  bad.cases.at(-1).gear++;
   assert.throws(() => compare(r, s, s, bad));
   assert.throws(() => compare(r, s, s, { ...s, driver: "other" }));
 });
@@ -119,6 +134,7 @@ test("reject a stopping distance inconsistent with elapsed time or speed crossin
     g.condition.steering = null;
     g.uncertainty = { distanceM: 1, timeS: .02, decelMeanG: .02, decelPeak200msG: .04 };
     for (const t of g.trials) Object.assign(t, { entryKmh: 180, pedal01: .4, steer01: 0,
+      observation: { endKmh: 80, meanKmh: 95 },
       values: { distanceM: 70, timeS: 2, decelMeanG: 100 / (7.2 * 9.81), decelPeak200msG: 1.6 } });
   }
   validateReference(r);
@@ -137,10 +153,39 @@ test("version one contains a real Apex baseline only. An explicit comparison fai
     assert.equal(history[0].sample.cases.length, 7);
     assert.equal(history[0].comparison.result, "pending");
     assert.equal(history[0].comparison.pairs.length, 0);
-    assert.throws(() => experiment(pending, verifier, history, history[0].sample, "accepted"));
+    assert.throws(() => experiment(reference, verifier, history, history[0].sample, "accepted"));
     const proc = spawnSync(process.execPath, [fileURLToPath(new URL("./verify.mjs", import.meta.url)),
       "--require-reference"], { encoding: "utf8" });
     assert.equal(proc.status, 1);
     assert.match(proc.stderr, /Calibration pending/);
   }
+});
+
+test("a better median alone cannot justify crossing an uncertain target", () => {
+  const g = { trials: [69, 70, 71].map(distanceM => ({ values: { distanceM } })),
+    uncertainty: { distanceM: 1 } };
+  const x = errors(g, "distanceM", 72, 72, 69.5);
+  assert.equal(x.vsAccepted, 1.5);
+  assert.equal(x.worstVsAccepted, -.5);
+  const r = fixture();
+  const p = sample(r, 20.5, "1"), q = sample(r, 19.875, "2");
+  for (const trial of r.cases[0].holdout.trials) trial.values.yawMeanDegS--;
+  const pair = compare(r,p,p,q).pairs[0];
+  assert.equal(pair.development.vsAccepted, .375);
+  assert.equal(pair.outcome, "unresolved");
+});
+
+test("lost speed match blocks a gain even when the same steering angle was held", () => {
+  const r = fixture(), p = sample(r, 16, "1"), q = sample(r, 19, "2");
+  assert.equal(compare(r,p,p,q).result, "review");
+  q.cases.at(-1).observation.meanKmh = 85;
+  const analysis = compare(r,p,p,q);
+  assert.equal(analysis.result, "reject");
+  assert.equal(analysis.pairs[0].matched, false);
+  assert.equal(analysis.pairs[2].matched, true);
+  assert.equal(analysis.ranked.length, 0);
+  assert.equal(analysis.conditions[0].development.gear, 2);
+  assert.equal(analysis.conditions[0].development.apex[2].gear, 3);
+  q.cases.at(-1).observation.minDeg = 1.8;
+  assert.throws(() => compare(r,p,p,q));
 });
