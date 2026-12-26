@@ -2947,6 +2947,19 @@ export class RaceEffects {
     }
   }
 
+  // Use the same bounded pools for confirmed rival contact and local VFX.
+  rivalSkid(from, right, to, nextRight, u, v, alpha) {
+    this._writeSkidQuad(from, right, to, nextRight, u, v, .006, .007, .009, alpha);
+  }
+
+  rivalSmoke(point, velocity, opacity) {
+    this._spawnPos.copy(point);
+    this._spawnPos.y += .09;
+    this._spawnVel.fromArray(velocity).multiplyScalar(.10);
+    this._spawnVel.y += 1.25;
+    this._spawnSmoke(this._spawnPos, this._spawnVel, .16, 1.13, .64, 0xd8e0ea, .32 * opacity, 2.6, .48, 1.15);
+  }
+
   _writeSkidQuad(p0, r0, p1, r1, v0, v1, r, g, b, alpha) {
     const seg = this._skidHead;
     this._skidHead = (seg + 1) % MAX_SKIDS;
