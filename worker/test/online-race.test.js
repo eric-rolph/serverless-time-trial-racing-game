@@ -1,0 +1,323 @@
+import { setImmediate as yieldIO } from "node:timers/promises";
+import { expect, it } from "vitest";
+import { OnlineRace } from "../public/js/online-race.js";
+
+// The world tests exercise the actual WASM. Here each driver has an independent
+// state, a different clock origin and a FIFO copy of every message. Only the
+// peer transport is simulated. Commitments use the real WebCrypto implementation.
+const inputs = [
+  { steer: -120, throttle: 2300, brake: 0, flags: 8 },
+  { steer: 20, throttle: 0, brake: 4100, flags: 0 },
+];
+
+function world(finishAt = 1000, start = 0) {
+  return {
+    tick: 0, position: [start, 0], result: null,
+    stamp() { return [this.tick, ...this.position].join("/"); },
+    step(pair) {
+      ++this.tick;
+      pair.forEach((q, i) => { this.position[i] += q.throttle - q.brake + q.steer; });
+      if (this.tick === finishAt) this.result = { winner: 0, tick: this.tick, reason: "Finish" };
+    },
+  };
+}
+
+function room() {
+  const wire = [], sent = [];
+  const clock = { t: 0, transit: 0 };
+  const peers = [0, 1].map(seat => new OnlineRace({
+    seat, event: "track-kernel-w3", now: () => clock.t + seat * 71123,
+    send(packet) {
+      sent.push([seat, packet]);
+      wire.push([seat, structuredClone(packet)]);
+      return true;
+    },
+    sample: () => inputs[seat], change: () => {},
+  }));
+  const [a, b] = peers;
+  function deliver(filter) {
+    while (wire.length) {
+      const [seat, packet] = wire.shift();
+      if (filter?.(seat, packet) === false) continue;
+      if (["ping", "pong", "go"].includes(packet[0])) clock.t += clock.transit;
+      peers[1 - seat].receive(packet);
+    }
+  }
+  function pair() {
+    a.open();
+    b.open();
+    deliver();
+  }
+  function grid(finishAt) {
+    a.ready(world(finishAt));
+    b.ready(world(finishAt));
+    deliver();
+  }
+  function begin(finishAt) {
+    pair();
+    grid(finishAt);
+    clock.t += a.remaining;
+  }
+  // Yield solely for outstanding native hashes. These turns never advance
+  // either race clock, and a missing message cannot spin the test forever.
+  async function settle(done, filter) {
+    const deadline = Date.now() + 5000;
+    do {
+      deliver(filter);
+      if (done() || peers.some(p => p.phase === "void")) return;
+      await yieldIO();
+    } while (Date.now() < deadline);
+    throw Error("Timed out waiting for the peers' commitment exchange");
+  }
+  async function drive(ms, filter) {
+    clock.t += ms;
+    for (const p of peers) p.pump();
+    await settle(() => peers.every(p => [...p.frames.values()].every(f => f.other)), filter);
+    if (peers.some(p => p.phase === "void")) return;
+    for (const p of peers) while (p.step()) { /* spend all locally budgeted ticks */ }
+    deliver(filter);
+  }
+  return { peers, a, b, sent, clock, deliver, pair, grid, begin, settle, drive };
+}
+
+it("agrees on launch, tick budget, car order, checkpoints and finish despite different clock origins", async () => {
+  const r = room(), { a, b } = r;
+  r.clock.transit = 30;
+  r.pair();
+  expect(a.session).toEqual(b.session);
+  r.grid(427);
+  expect(a.remaining).toBe(b.remaining);
+  expect(a.delay).toBe(b.delay);
+  expect(a.delay).toBeGreaterThanOrEqual(60);
+  await r.drive(a.remaining - 1);
+  expect(a.phase).toBe("lights");
+  expect(a.world.tick).toBe(0);
+  await r.drive(1 + a.delay + 25);
+  expect(a.world.tick).toBe(10);
+  expect(a.world.position).toEqual([21800, -40800]);
+  expect(a.world.position).toEqual(b.world.position);
+  await r.drive(0);
+  expect(a.world.tick).toBe(10);
+  for (let i = 0; i < 11; i++) await r.drive(100);
+  for (const p of r.peers) {
+    expect(p.phase).toBe("done");
+    expect(p.result).toEqual({ tick: 427, winner: 0, reason: "Finish" });
+    expect(p.checks.size).toBe(0);
+  }
+  expect(r.sent.filter(([, p]) => p[0] === "check").map(([, p]) => p[2])).toEqual([400, 400]);
+});
+
+it("keeps lights together after a slow timing probe and a late start message", async () => {
+  const r = room();
+  r.pair();
+  r.clock.transit = 20;
+  r.a.ready(world());
+  r.b.ready(world());
+  r.deliver((_, p) => {
+    if (p[0] === "go") r.clock.t += 275;
+    if (p[0] === "pong" && p[2] === 2) r.clock.t += 500;
+  });
+  expect(r.a.remaining).toBe(2925);
+  expect(r.b.remaining).toBe(r.a.remaining);
+  expect(r.a.delay).toBe(100);
+  await r.drive(r.a.remaining + 125);
+  expect(r.peers.map(p => p.world.tick)).toEqual([10, 10]);
+});
+
+it("rejects an unbounded launch time or repeated timing probe", () => {
+  for (const kind of ["go", "ping"]) {
+    const r = room();
+    r.pair();
+    r.a.ready(world());
+    r.b.ready(world());
+    r.deliver((_, p) => {
+      if (kind === "go" && p[0] === kind) p[4] += 5000;
+      if (kind === "ping" && p[0] === kind && p[2] === 1) p[2] = 0;
+    });
+    expect(r.b.phase).toBe("void");
+  }
+});
+
+it("withholds controls until both peers commit and stalls if a disclosure is missing", async () => {
+  const r = room();
+  r.begin();
+  r.clock.t += 100;
+  r.a.pump();
+  await r.settle(() => r.sent.some(([, p]) => p[0] === "c"));
+  expect(r.sent.some(([, p]) => p[0] === "d")).toBe(false);
+  expect(r.a.step()).toBeNull();
+  r.b.pump();
+  await r.settle(() => r.sent.some(([seat, p]) => seat === 1 && p[0] === "d"),
+    (seat, p) => !(seat === 1 && p[0] === "d"));
+  expect(r.a.step()).toBeNull();
+  expect(r.a.world.tick).toBe(0);
+  r.clock.t += 1000;
+  r.a.pump();
+  expect(r.a.phase).toBe("void");
+});
+
+it("voids a changed but otherwise legal control before either car can consume that input", async () => {
+  const r = room();
+  r.begin();
+  await r.drive(100, (seat, p) => { if (seat === 1 && p[0] === "d" && p[2] === 0) p[4]++; });
+  expect(r.a.error).toMatch(/changed after commitment/);
+  expect(r.a.world.tick).toBe(0);
+});
+
+it("a complete valid commitment and disclosure cannot move to a different session", async () => {
+  const previous = room(), next = room();
+  previous.begin();
+  await previous.drive(100);
+  next.begin();
+  await next.drive(100, (seat, p) => {
+    if (seat !== 1 || p[2] !== 0 || !["c", "d"].includes(p[0])) return;
+    const [, old] = previous.sent.find(([s, packet]) => s === seat && packet[0] === p[0] && packet[2] === 0);
+    p.splice(0, p.length, ...old);
+  });
+  expect(next.a.error).toMatch(/changed after commitment/);
+  expect(next.a.world.tick).toBe(0);
+});
+
+it("voids a race if a peer stops sending periodic checks but keeps driving", async () => {
+  const r = room();
+  r.begin(2000);
+  for (let i = 0; i < 32; ++i) await r.drive(100, (_, p) => p[0] !== "check");
+  for (const p of r.peers) {
+    expect(p.phase).toBe("void");
+    expect(p.result).toBeNull();
+  }
+});
+
+it("compares grid, periodic and final states independently of claimed wins", async () => {
+  const wrong = room();
+  wrong.pair();
+  wrong.a.ready(world());
+  wrong.b.ready(world(100, 1));
+  wrong.deliver();
+  expect(wrong.peers.every(p => p.phase === "void")).toBe(true);
+
+  const drift = room();
+  drift.begin();
+  drift.b.world.position[0]++;
+  for (let i = 0; i < 11; i++) await drift.drive(100);
+  expect(drift.peers.every(p => p.error?.includes("disagree"))).toBe(true);
+
+  const fake = room();
+  fake.begin(6);
+  await fake.drive(100, (seat, p) => { if (seat === 1 && p[0] === "finish") p[3] = "claimed win"; });
+  expect(fake.a.phase).toBe("void");
+  expect(fake.a.result).toBeNull();
+});
+
+it("rejects replayed, malformed, out-of-order and implausibly early input", async () => {
+  const hash = "1".repeat(64);
+  for (const packet of [null, ["teleport", 1, 0, 3], ["c", 1, 0, "bad"], ["c", 2, 0, hash],
+    ["c", 1, 1, hash], ["c", 1, 0, hash, 4], ["d", 1, 0, "f".repeat(32), 0, 0, 0, 0]]) {
+    const r = room();
+    r.begin();
+    r.a.receive(packet);
+    expect(r.a.phase).toBe("void");
+  }
+  const early = room();
+  early.pair();
+  early.grid();
+  early.a.receive(["c", 1, 0, hash]);
+  expect(early.a.phase).toBe("void");
+
+  const duplicate = room();
+  duplicate.begin();
+  duplicate.a.receive(["c", 1, 0, hash]);
+  expect(duplicate.a.phase).toBe("lights");
+  duplicate.a.receive(["c", 1, 0, hash]);
+  expect(duplicate.a.phase).toBe("void");
+
+  for (const [index, value] of [[4, -32768], [5, 1.2], [6, 65536], [7, 63], [7, 32]]) {
+    const r = room();
+    r.begin();
+    await r.drive(100, (seat, p) => { if (seat === 1 && p[0] === "d") p[index] = value; });
+    expect(r.a.error).toMatch(/Unexpected driving data/);
+  }
+});
+
+it("requires a fresh matching peer identity, event and round", async () => {
+  const mirror = room();
+  mirror.a.open();
+  mirror.a.receive(mirror.sent[0][1]);
+  expect(mirror.a.phase).toBe("void");
+  const different = room();
+  different.b.event = "old car";
+  different.pair();
+  expect(different.a.error).toMatch(/Different circuit/);
+
+  const repeat = room();
+  repeat.begin(4);
+  await repeat.drive(100);
+  expect(repeat.a.round).toBe(2);
+  repeat.b.ready(world());
+  repeat.deliver();
+  expect(repeat.a.phase).toBe("done");
+  repeat.a.ready(world());
+  repeat.deliver();
+  expect(repeat.a.phase).toBe("lights");
+  await repeat.drive(repeat.a.remaining + 100);
+  expect(repeat.a.world.tick).toBe(10);
+  repeat.a.receive(repeat.sent.find(([, p]) => p[0] === "c")[1]);
+  expect(repeat.a.phase).toBe("void");
+});
+
+it("expires incomplete handshakes, excessive round trips and unconfirmed finishes", async () => {
+  const none = room();
+  none.clock.t += 12001;
+  none.a.pump();
+  expect(none.a.phase).toBe("void");
+
+  const waiting = room();
+  waiting.pair();
+  waiting.a.ready(world());
+  waiting.b.ready(world());
+  waiting.deliver((_, p) => p[0] !== "pong");
+  waiting.clock.t += 6001;
+  waiting.a.pump();
+  expect(waiting.a.phase).toBe("void");
+
+  const slow = room();
+  slow.clock.transit = 226;
+  slow.pair();
+  slow.grid();
+  expect(slow.a.phase).toBe("void");
+
+  const incomplete = room();
+  incomplete.begin(5);
+  await incomplete.drive(100, (_, p) => p[0] !== "finish");
+  expect(incomplete.a.phase).toBe("confirm");
+  expect(incomplete.a.result).toBeNull();
+  incomplete.clock.t += 3501;
+  incomplete.a.pump();
+  expect(incomplete.a.phase).toBe("void");
+  expect(incomplete.a.result).toBeNull();
+});
+
+it("confirms a retirement on the first group or later and treats two retirements as a draw", async () => {
+  for (const [delay, both] of [[0, false], [100, false], [100, true]]) {
+    const r = room();
+    r.begin();
+    if (delay) await r.drive(delay);
+    r.a.retiring = true;
+    r.b.retiring = both;
+    await r.drive(125);
+    for (const p of r.peers) {
+      expect(p.phase).toBe("done");
+      expect(p.result).toEqual({ winner: both ? -1 : 1, tick: delay ? 50 : 0, reason: "Retirement" });
+    }
+  }
+});
+
+it("a failed ready transmission cannot resurrect a disconnected session", () => {
+  const r = room();
+  r.pair();
+  r.b.ready(world());
+  r.deliver();
+  r.a.send = () => false;
+  r.a.ready(world());
+  expect(r.a.phase).toBe("void");
+});

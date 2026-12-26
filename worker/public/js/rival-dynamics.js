@@ -94,12 +94,15 @@ function reach(fx, fz, x, z, halfL = CAR_HALF_L, halfW = CAR_HALF_W) {
 // Project each rectangle on both cars' axes. The shallowest overlap gives the
 // contact normal. Include both yaw velocities and lever arms at the contact
 // point. Returns the impulse on A, in world coordinates, in reusable storage.
-export function carContact(a, b, out) {
+// A paired WASM race supplies unit axes from its quaternions directly. This
+// avoids engine-dependent trigonometry in the shared simulation.
+export function carContact(a, b, out, axes = null) {
   const dx = a.pos[0] - b.pos[0], dz = a.pos[2] - b.pos[2];
   if (!b.half && (dx * dx + dz * dz > 24 || Math.abs(a.pos[1] - b.pos[1]) > 1.1)) return false;
   if (b.half && Math.abs(a.pos[1] + 0.45 - b.pos[1]) > 0.55 + b.half[1]) return false;
   const len = b.half?.[2] ?? CAR_HALF_L, width = b.half?.[0] ?? CAR_HALF_W;
-  const ax = Math.sin(a.yaw), az = Math.cos(a.yaw), bx = Math.sin(b.yaw), bz = Math.cos(b.yaw);
+  const ax = axes ? axes[0] : Math.sin(a.yaw), az = axes ? axes[1] : Math.cos(a.yaw);
+  const bx = axes ? axes[2] : Math.sin(b.yaw), bz = axes ? axes[3] : Math.cos(b.yaw);
   let overlap = Infinity, nx = 0, nz = 0;
   for (let k = 0; k < 4; ++k) {
     const x = k === 0 ? ax : k === 1 ? az : k === 2 ? bx : bz;
@@ -134,7 +137,8 @@ export function carContact(a, b, out) {
     + jn * (armA * alongA * invA + armB * alongB * invB) / YAW_R2;
   const jt = clamp(-sliding / (invA + invB + (alongA * alongA * invA + alongB * alongB * invB) / YAW_R2), -0.25 * jn, 0.25 * jn);
   // Same ceiling as sim_apply_car_contact.
-  const impulse = Math.hypot(jn, jt), scale = Math.min(1, (closing < 4.6 ? 16000 : 45000) / impulse);
+  const impulse = axes ? Math.sqrt(jn * jn + jt * jt) : Math.hypot(jn, jt);
+  const scale = Math.min(1, (closing < 4.6 ? 16000 : 45000) / impulse);
   out.impulse = impulse * scale;
   out.x = a.pos[0] + nx * alongA - nz * armA;
   out.z = a.pos[2] + nz * alongA + nx * armA;
