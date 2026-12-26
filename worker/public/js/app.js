@@ -595,6 +595,7 @@ function setPictureQuality(level) {
   crowdLife?.setDetail(level);
   campLife?.setDetail(level);
   car.userData.setLiveryDetail?.(level !== "low");
+  car.userData.mirrorEconomy = level === "low";
 }
 const ownPicture = () => (["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : null);
 let graphics = null;
@@ -802,11 +803,12 @@ audio.setSurroundings(track, ambience.userData.worldColliders, {
 const cockpitFeel = new CockpitFeel();
 const haptics = new GamepadHaptics();
 
-// Zero-alloc GPU Virtual Center Mirror blit pass (samples dedicated single-camera 512x128 virtualMirrorTexture with ACES Filmic)
+// Blit the live, continuous rear panorama inside the HUD bezel.
 const _vmCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const _vmScene = new THREE.Scene();
 const _vmUniforms = {
   uMirrorTex: { value: null },
+  uMirrorSpan: { value: 1 },
   uWarnL: { value: 0 },
   uWarnR: { value: 0 },
   uExposure: { value: 1.05 },
@@ -825,6 +827,7 @@ const _vmMat = new THREE.ShaderMaterial({
   `,
   fragmentShader: `
     uniform sampler2D uMirrorTex;
+    uniform float uMirrorSpan;
     uniform float uWarnL;
     uniform float uWarnR;
     uniform float uExposure;
@@ -846,13 +849,14 @@ const _vmMat = new THREE.ShaderMaterial({
     }
     void main() {
       // Seamless single-camera wide rearview horizontally mirrored like an automotive center mirror.
-      vec2 uv = vec2(mix(0.996, 0.004, vUv.x), clamp(vUv.y, 0.004, 0.996));
+      // The HUD is wider than the camera. Crop sky instead of stretching cars.
+      vec2 uv = vec2(mix(0.996, 0.004, vUv.x), mix(0.004, 0.996, vUv.y * uMirrorSpan));
       vec3 col = texture2D(uMirrorTex, uv).rgb;
       col = acesFilmic(max(col, vec3(0.0)) * max(uExposure, 0.1));
       col = linearToSRGB(col);
-      float edgeV = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+      float edgeV = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
       col *= (0.90 + 0.10 * edgeV);
-      float leftGlow = smoothstep(0.11, 0.0, vUv.x) * clamp(uWarnL, 0.0, 1.0);
+      float leftGlow = (1.0 - smoothstep(0.0, 0.11, vUv.x)) * clamp(uWarnL, 0.0, 1.0);
       float rightGlow = smoothstep(0.89, 1.0, vUv.x) * clamp(uWarnR, 0.0, 1.0);
       vec3 warnColL = uWarnL > 0.55 ? vec3(1.0, 0.22, 0.18) : vec3(1.0, 0.72, 0.18);
       vec3 warnColR = uWarnR > 0.55 ? vec3(1.0, 0.22, 0.18) : vec3(1.0, 0.72, 0.18);
@@ -886,11 +890,12 @@ function refreshVirtualMirrorRect() {
   _vmRect.valid = true;
 }
 function blitVirtualMirror() {
-  if (!virtualMirrorOn || !started || photo.active || viewer || raceReplayViewer || hudMode === "broadcast") return;
-  const tex = car.userData.virtualMirrorTexture || car.userData.mirrorTexture;
+  if (!wantsVirtualMirror()) return;
+  const tex = car.userData.virtualMirrorTexture;
   if (!tex || !_vmRect.valid) return;
   if (typeof renderer.setViewport !== "function" || typeof renderer.setScissor !== "function") return;
   _vmUniforms.uMirrorTex.value = tex;
+  _vmUniforms.uMirrorSpan.value = Math.min(1, 4 * _vmRect.h / _vmRect.w);
   _vmUniforms.uWarnL.value = _warnLeft;
   _vmUniforms.uWarnR.value = _warnRight;
   _vmUniforms.uExposure.value = lighting.currentExposure ?? 1.05;
@@ -1843,6 +1848,9 @@ const lpSplitEl = $("lpSplit");
 const launchRaceBtnEl = $("launchRaceBtn");
 const flagErsEl = $("flagErs");
 const virtualMirrorEl = $("virtualMirror");
+if (virtualMirrorEl && typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(refreshVirtualMirrorRect).observe(virtualMirrorEl);
+}
 const vmEdgeLEl = $("vmEdgeL");
 const vmEdgeREl = $("vmEdgeR");
 const vscBannerEl = $("vscBanner");
@@ -3002,8 +3010,14 @@ function cycleHudMode() {
   return setHudMode(order[(order.indexOf(hudMode) + 1) % order.length], true);
 }
 
+function wantsVirtualMirror() {
+  // The TV director may be following someone else. Never show the player's
+  // rear camera over a spectator, recovery, photo or replay shot.
+  return virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer &&
+    !carGivenUp && !_hurtShown && cameraMode !== "tv" && hudMode !== "broadcast";
+}
 function syncVirtualMirrorVisibility() {
-  const show = virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer && hudMode !== "broadcast";
+  const show = wantsVirtualMirror();
   if (virtualMirrorEl) {
     const changed = virtualMirrorEl.hidden !== !show;
     virtualMirrorEl.hidden = !show;
@@ -5852,6 +5866,10 @@ function openRaceReplay(review = null, incident = null) {
   tvPrevFocusStation = -1;
   cameraMode = "tv";
   document.body.dataset.cam = cameraMode;
+  // Race review uses its own draw path and can follow a different car.
+  // Release the live driver's panorama and wing feeds before the first cut.
+  car.userData.renderMirrors?.(renderer, scene, 0, false);
+  syncVirtualMirrorVisibility();
   resetBroadcastDirector();
   snapCamera = snapLens = true;
   rewindRaceWorld();
@@ -7584,7 +7602,7 @@ const _effectsParams = {
   latOffset: 0, trackHalfWidth: 6.0, rpm: 900, flatSpots: _flatSpotSev,
 };
 const _carTelParams = {
-  renderer, scene, sim: null, wheels: null, wheelSteer: _wheelSteer,
+  renderer, scene, mirrorCamera: camera, sim: null, wheels: null, wheelSteer: _wheelSteer,
   steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rpm: 900,
   brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, darkness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
@@ -11106,6 +11124,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const visualWetNow = !!(sim.wet ?? wet) || lighting.wetness > 0.35;
   const activeCompWord = visualWetNow ? "wet"
     : _playerActiveCompound === "H" ? "hard" : _playerActiveCompound === "M" ? "medium" : "soft";
+  const showMirror = wantsVirtualMirror();
+  if (virtualMirrorEl && virtualMirrorEl.hidden === showMirror) syncVirtualMirrorVisibility();
+  const wantVirtualMirrorNow = showMirror && _vmRect.valid;
   if (car.userData.updateTelemetry) {
     const cornersTel = driverWheelIndices(curr);
     for (let i = 0; i < 4; i++) {
@@ -11170,14 +11191,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.ersMode = _ersMode;
     _carTelParams.proxLeft = _warnLeft;
     _carTelParams.proxRight = _warnRight;
-    const wantVirtualMirrorNow = Boolean(virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer && hudMode !== "broadcast");
     _carTelParams.compound = activeCompWord;
     _carTelParams.raceWear = _raceWear;
     _carTelParams.virtualMirror = wantVirtualMirrorNow;
     car.userData.updateTelemetry(_carTelParams);
-  } else if (virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer && hudMode !== "broadcast") {
-    // Ensure dedicated 512x128 virtualMirrorTexture stays fresh when updateTelemetry is unavailable
-    car.userData.renderMirrors?.(renderer, scene, timeSec, isCockpitLike(cameraMode), true);
+  } else if (wantVirtualMirrorNow) {
+    car.userData.renderMirrors?.(renderer, scene, timeSec, isCockpitLike(cameraMode), true, camera);
   }
   car.userData.setRaceWear?.(_raceWear);
 

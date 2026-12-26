@@ -73,13 +73,6 @@
     background: transparent; overflow: hidden;
   }
   #virtualMirror[hidden] { display: none !important; }
-  #virtualMirror .vmLbl {
-    position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
-    padding: 1px 6px; border-radius: 3px;
-    background: rgba(7, 12, 22, 0.56);
-    font: 700 12px/1.1 "JetBrains Mono", monospace; letter-spacing: .14em;
-    color: rgba(240, 246, 255, 0.72); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-  }
   #virtualMirror .vmEdge {
     position: absolute; top: 0; bottom: 0; width: 4px; opacity: 0; transition: opacity 90ms linear;
   }
@@ -2556,6 +2549,11 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
 @media (pointer:coarse) and (max-width:599px) and (orientation:portrait) {
   #dockBL { top:64px } #map, .ai-race-active #map { width:92px; height:92px }
   #dockTC { top:164px }
+  /* The timing tower occupies the left side below the clock. */
+  .ai-race-active #dockTC > #virtualMirror {
+    justify-self:end; margin-right:14px;
+    width:clamp(120px,calc(100vw / var(--hud,1) - 192px),220px); height:auto; aspect-ratio:5;
+  }
   body:not(.ai-race-active) #dockTC:has(#delta:not(:empty)) { --slot:58px }
   body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { min-width:230px }
   #delta { font-size:24px } #deltaPred { display:none }
