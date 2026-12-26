@@ -167,6 +167,25 @@ All 32 scenes cleared. The separate geometry sweep still flags two existing over
 
 For comparison, append a checkout path to the foot test, relative to this repository. Use a fresh output path each time. The tests exercise animation matrices without a GPU. Review the poses in motion before drawing conclusions about acting quality.
 
+## Space around recovery vehicles
+
+The crew now checks the whole path before stepping out of a standstill. In a narrow gap the safety check still covers people, loads, obstacles, moving vehicles and the next foot placement. Helpers near an overturned car reserve the driver's actual helmet and pelvis positions. A waiting responder looks for space with a direct path to the door and lowers their arms before turning in.
+
+The same 128 Club and GP scenes ran before and after these changes. Each batch reset its seed and reused the rig between scenes. This exercises both fresh and reused crews. The tests report sustained geometric overlaps, not injuries or a visual quality score.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Recorded crew overlaps | 18 | 3 |
+| Scenes with a crew overlap | 15 | 3 |
+| Worst crew overlap | 17.0 cm | 6.0 cm |
+| Samples with centres closer than 30 cm | 3 | 0 |
+| Recoveries still active at the time limit | 1 | 0 |
+| Mean seconds to clear, capped at the scene limit | 147.59 | 146.59 |
+
+The remaining three contacts also occurred in the original run. A hand reaches into the airbox in scene 76, two responders touch at the chest and upper arm in 106, and the doctor's thigh intersects the side board in 126. Separate driver-only checks still counted 16 overlaps. They are excluded from the crew figures in both runs. A separate fresh run of 126 showed a waiting spot across a barrier. Picking one with a clear return path reduced the full recovery from 306.1 to 286.8 seconds.
+
+For each starting index 0, 32, 64 and 96, run `node tools/crew_clip.mjs --tracks club,gp --from 0 --runs 32 --json clip0.json` with the corresponding index and a distinct file name. The tool returns a failure status when it records a crew fault. Keep the reports from every batch.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.

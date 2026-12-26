@@ -1,0 +1,121 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { CrewSpace } from "../public/js/crew-space.js";
+import { RescueDirector, _test } from "../public/js/rescue.js";
+import { loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
+
+describe("space around the rescue team", () => {
+  it("checks the whole path out of a jam, including an occupied midpoint", () => {
+    const space = new CrewSpace();
+    space.body(2, 0, 0);
+    space.body(3, 0, 0.72);
+    expect(space.canPass(2, 0, 1.5)).toBe(false);
+    expect(space.canPass(2, 0.9, 0)).toBe(true);
+    space.body(3, 0, 0.48);
+    expect(space.canPass(2, 0, -0.3)).toBe(true);
+    expect(space.canPass(2, 0, 0.1)).toBe(false);
+    space.drop(3);
+    expect(space.canPass(2, 0, 1.5)).toBe(true);
+  });
+
+  it("leaves room for an extended load beyond a person's radius", () => {
+    const space = new CrewSpace();
+    space.body(2, 0, 0, 0.3, "stand", 0);
+    space.body(3, 0, 1.5);
+    expect(space.canPass(2, 0, 0.75)).toBe(true);
+    space.holding(2, 0.57, 0.32);
+    expect(space.canPass(2, 0, 0.75)).toBe(false);
+    expect(space.canPass(2, 0, -0.75)).toBe(true);
+  });
+
+  it("keeps physical limits when a jam forces a smaller gap", () => {
+    const space = new CrewSpace();
+    space.body(2, 0, 0);
+    space.body(3, 0, 0.72);
+    space.berth(2, 0.20);
+    expect(space.safe(2, 0, 1, 1 / 60)).toBe(false);
+    expect(space.stepFits(2, 0, 1, 1 / 60, true)).toBe(true);
+    space.body(3, 0, 0.64);
+    expect(space.stepFits(2, 0, 1, 1 / 60, true)).toBe(false);
+    expect(space.stepFits(2, 0, -1, 1 / 60, true)).toBe(true);
+  });
+
+  it.each([0, 1])("queues on the door side of the rail for entrance %i", door => {
+    const side = door ? -1 : 1;
+    const vehicle = { x: 0, z: 0, yaw: 0, spec: { W: 2 }, pivots: { [5 + door]: [side,0,0] } };
+    // A rail between the usual queue and the step ends beyond the pillar.
+    // The forward spot has a direct walk back to the door.
+    const space = new CrewSpace({ hit: (x, z) => Math.abs(x - side * 2.45) < 0.12 && z < -0.08 });
+    space.body(1, side * 2, -0.45);
+    const c = { id: 1, door, veh: vehicle, x: side * 2, z: -0.45 };
+    RescueDirector.prototype._queueAt.call({ crew: [c], space }, c);
+    const body = space._body(1);
+    expect(body.held).toBe(true);
+    expect(body.to.x * side).toBeGreaterThan(2.5);
+    expect(body.to.z).toBeGreaterThan(0);
+    expect(space.straight(body.to.x, body.to.z, c.x, c.z, 0.29)).toBe(true);
+  });
+
+  it.each([-1, 1])("covers the actual helmet and hips on exit side %i", side => {
+    const space = new CrewSpace();
+    // The driver is moving diagonally. The helmet has cleared the sill
+    // before the hips. The toes are still in the car.
+    const capsules = new Float64Array(16 * 7);
+    capsules.set([0.78 * side, 0.38, 0.05], 0);
+    capsules.set([1.26 * side, 0.35, 0.44], 3 * 7);
+    const scene = { index: 0, upside: true, yaw: 0, pos: {x:0,z:0}, drv: { phase: "crawls out", out: false } };
+    const director = { space, _exit: () => side, _bones: () => capsules };
+    RescueDirector.prototype._driverRoom.call(director, scene);
+    const head = space._body(900), hips = space._body(910);
+    expect(Math.hypot(head.x - capsules[21], head.z - capsules[23])).toBeLessThan(head.r);
+    expect(head.x * side).toBeGreaterThan(capsules[21] * side);
+    expect(Math.hypot(hips.x - capsules[0], hips.z - capsules[2])).toBeLessThan(0.01);
+    scene.drv.phase = "in the car";
+    RescueDirector.prototype._driverRoom.call(director, scene);
+    expect(space._body(900)).toBeNull();
+    expect(space._body(910)).toBeNull();
+  });
+
+  it("releases the old flag footprint when joining the vehicle queue", () => {
+    const member = { veh: { state: _test.V_PARKED }, scene: {}, kind: "flag", job: -1 };
+    const director = {
+      _letGo() {}, _act() {}, cast: {}, space: { release() {} },
+      _seat() {}, _doorWay() {}, _go() {},
+    };
+    RescueDirector.prototype._home.call(director, member);
+    expect(RescueDirector.prototype._outline.call(director, { ...member, there: true })).toBe("stand");
+  });
+
+  it("turns into the pickup without the forearm crossing the open door", async () => {
+    const m = await loadModules();
+    const bytes = readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url));
+    const track = m.parseTrack(Uint8Array.from(bytes).buffer);
+    const rig = makeRig(m, {track, layout: m.buildWorldLayout(track), seed: 5});
+    let entries = 0;
+    const run = measure(rig, 58, { each() {
+      if (rig.rd.crew.some(c => c.phase === _test.C_IN && c.job === 3 && c.veh.kind === "firePickup")) entries++;
+    }});
+    expect(entries).toBeGreaterThan(20);
+    expect(run.hung).toBe(false);
+    expect(run.faults.filter(f => f.group === "in and out")).toEqual([]);
+  }, 90_000);
+
+  it("lets a driver crawl out without a responder turning across the helmet", async () => {
+    const m = await loadModules();
+    const bytes = readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url));
+    const track = m.parseTrack(Uint8Array.from(bytes).buffer);
+    const rig = makeRig(m, {track, layout: m.buildWorldLayout(track), seed: 5});
+    let samples = 0, nearest = Infinity;
+    const run = measure(rig, 12, { seconds: 14, every: 1 / 30, each() {
+      const {rd} = rig, sc = rd.scenes[0], c = rd.crew.find(p => p.phase === _test.C_WORK && p.job === 0);
+      if (!c || sc.drv?.phase !== "crawls out" || sc.drv.out) return;
+      const caps = rd._bones(sc);
+      if (!caps) return;
+      samples++;
+      nearest = Math.min(nearest, Math.hypot(c.px - caps[21], c.pz - caps[23]));
+    }});
+    expect(samples).toBeGreaterThan(10);
+    expect(nearest).toBeGreaterThan(0.25);
+    expect(run.faults.filter(f => f.group === "people")).toEqual([]);
+  }, 90_000);
+});
