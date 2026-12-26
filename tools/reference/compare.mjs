@@ -1,0 +1,177 @@
+// Compare only like manoeuvres, in physical units. Torque at the rim, torque
+// at the shaft and a normalised force command are different observations.
+import assert from "node:assert/strict";
+import { CHANNELS, UNPAIRED, keys, median, hashRecord, number, digest, choice } from "./library.mjs";
+import { DEFAULT_SCENARIOS } from "./apex-probe.mjs";
+
+export const scenarios = reference => reference.cases.length
+  ? reference.cases.map(c => c.input) : DEFAULT_SCENARIOS;
+
+const unavailable = new Set([...UNPAIRED, "compressionRiseMm", "compressionP2pMm", "verticalP2pG"]);
+const extra = ["ffbMeanNm", "ffbPeakAbsNm", "verticalP2pG", "compressionRiseMm", "compressionP2pMm"];
+const metrics = {
+  steer: ["yawMeanDegS", "leftMeanG", "leftPeak200msG", "roadWheelMeanDeg", "endKmh", ...extra],
+  brake: ["distanceM", "timeS", "decelMeanG", "decelPeak200msG", ...extra],
+  bump: ["compressionResidual500msMm", "verticalRms500msG", "positiveLoadImpulseNs", ...extra],
+};
+const round = x => Math.round(x * 1e6) / 1e6 || 0;
+const select = (names, obj) => Object.fromEntries(names.map(k => {
+  assert(Number.isFinite(obj[k]), "Missing measurement " + k);
+  return [k, round(obj[k])];
+}));
+
+// Preserve small, reproducible summaries and trajectory fingerprints, never
+// raw samples. The input protocol lives in the versioned verifier and library.
+export function summarise(probe, reference, revision) {
+  assert.equal(probe.hz, 400);
+  assert.equal(probe.repeats, 3);
+  assert(probe.setup.surface === "stock-v2" && !probe.setup.wet && !probe.setup.wear &&
+    probe.setup.compound === "medium" && !probe.setup.boost && !probe.setup.drs &&
+    ["wing", "bias", "gearing"].every(k => probe.setup[k] === 0), "Apex setup drift");
+  const input = scenarios(reference);
+  const result = {
+    revision, kernel: probe.kernelSha256, road: probe.trackSha256,
+    protocol: hashRecord(input), cases: probe.scenarios.map((s, i) => {
+      assert.deepEqual(s.input, input[i]);
+      const { entry, applied, proof } = s;
+      if (s.kind === "steer") {
+        assert(Math.abs(applied.throttle01 - s.input.throttle01) <= 1 / 65535);
+        assert(Math.abs(applied.durationS - s.input.durationS) < .00251);
+      }
+      if (s.kind === "brake") assert(Math.abs(applied.brake01 - s.input.brake01) <= 1 / 65535);
+      const value = select(metrics[s.kind], s.metrics);
+      const row = { id: s.id, gear: entry.gear, rpm: round(entry.rpm), entryKmh: round(s.metrics.entryKmh),
+        commands: proof.commandSha256, states: proof.statesSha256, value };
+      if (s.kind === "bump") {
+        assert.equal(s.flatControl.proof.commandSha256, row.commands);
+        row.control = { states: s.flatControl.proof.statesSha256, value: select(metrics.bump, s.flatControl.metrics) };
+      } else assert.equal(proof.trackSha256, probe.trackSha256);
+      return row;
+    }),
+  };
+  return validateSample(result, reference);
+}
+
+export function validateSample(sample, reference) {
+  keys(sample, ["revision", "kernel", "road", "protocol", "cases"]);
+  digest(sample.revision, 40); digest(sample.kernel); digest(sample.road);
+  const inputs = scenarios(reference);
+  assert.equal(sample.protocol, hashRecord(inputs), "Different test inputs");
+  assert(Array.isArray(sample.cases) && sample.cases.length === inputs.length);
+  for (const [i, s] of sample.cases.entries()) {
+    const { kind, id, entryKmh, roadWheelDeg } = inputs[i];
+    const bump = kind === "bump";
+    keys(s, ["id", "gear", "rpm", "entryKmh", "commands", "states", "value", ...(bump ? ["control"] : [])]);
+    assert.equal(id, s.id);
+    assert(Number.isInteger(s.gear)); number(s.gear, 1, 8, "gear");
+    number(s.rpm, 0, 30000, "rpm");
+    number(s.entryKmh, entryKmh - .25, entryKmh + .25, "entry speed");
+    digest(s.commands); digest(s.states);
+    if (bump) {
+      keys(s.control, ["states", "value"]); digest(s.control.states);
+    }
+    for (const vals of bump ? [s.value, s.control.value] : [s.value]) {
+      keys(vals, metrics[kind]);
+      for (const [k, v] of Object.entries(vals)) {
+        const [, , lo, hi] = CHANNELS[k] ?? ["", "", -1e5, 1e5];
+        number(v, lo, hi, k);
+      }
+    }
+    if (kind === "steer") assert(Math.abs(s.value.roadWheelMeanDeg - roadWheelDeg) <= .075,
+      "Apex failed to achieve the requested angle");
+  }
+  return sample;
+}
+
+function response(group, name) {
+  const readings = group.trials.map(t => t.values[name]);
+  const mid = median(readings), low = Math.min(...readings), high = Math.max(...readings);
+  const noise = Math.max(group.uncertainty[name], mid - low, high - mid, CHANNELS[name][4]);
+  return { n: readings.length, low: round(low), high: round(high), mid: round(mid), noise: round(noise) };
+}
+
+function errors(group, name, start, prior, value) {
+  const ref = response(group, name);
+  const delta = v => round(v - ref.mid);
+  const error = delta(value);
+  // Positive improvement always means closer to the central measurement.
+  const gain = v => round(Math.abs(delta(v)) - Math.abs(error));
+  return { ...ref, error, vsOriginal: gain(start), vsAccepted: gain(prior) };
+}
+
+// A conservative priority order for *investigation*. One metre of stopping
+// distance and a quarter degree per second of yaw are different quantities.
+// Group by primary driver consequence first. Noise multiples break ties.
+const priority = ["distanceM", "yawMeanDegS", "leftMeanG", "timeS",
+  "decelMeanG", "leftPeak200msG", "decelPeak200msG"];
+
+export function compare(reference, original, accepted, candidate) {
+  for (const sample of [original, accepted, candidate]) {
+    validateSample(sample, reference);
+    assert.equal(sample.road, original.road, "New course requires a new baseline");
+  }
+  const pairs = [], excluded = [];
+  for (const [i, entry] of reference.cases.entries()) {
+    const id = entry.input.id;
+    const selected = Object.keys(entry.development.uncertainty);
+    const compatible = priority.filter(name => selected.includes(name));
+    assert(compatible.length);
+    const rows = [original, accepted, candidate].map(x => x.cases[i]);
+    assert(rows.every(r => r.gear === rows[0].gear), "Apex gear changed. Rematch the scenario.");
+    assert.equal(entry.development.condition.gear, rows[0].gear, "Incompatible gear");
+    for (const name of unavailable) {
+      const recorded = selected.includes(name);
+      excluded.push({ id, name, reason: !recorded ? "unmeasured" :
+        UNPAIRED.has(name) ? "different signal" : "different sampling or surface",
+        ...(recorded ? { development: response(entry.development, name), holdout: response(entry.holdout, name) } : {}) });
+    }
+    for (const name of compatible) {
+      const [system, unit] = CHANNELS[name];
+      const [start, prior, value] = rows.map(r => r.value[name]);
+      const d = errors(entry.development, name, start, prior, value);
+      const h = errors(entry.holdout, name, start, prior, value);
+      const beyond = Math.abs(d.error) > d.noise && Math.abs(h.error) > h.noise;
+      const reproducible = beyond && Math.sign(d.error) === Math.sign(h.error);
+      const regression = [d, h].some(x => x.vsAccepted < -x.noise || x.vsOriginal < -x.noise);
+      const improved = [d, h].every(x => x.vsAccepted > x.noise);
+      const outcome = regression ? "regression" : improved ? "improved" : "unresolved";
+      pairs.push({ id, name, system, unit, start, prior, value, development: d, holdout: h,
+        reproducible, outcome });
+    }
+  }
+  const significance = p => Math.min(...[p.development, p.holdout].map(x => Math.abs(x.error) / x.noise));
+  const ranked = pairs.filter(p => p.reproducible)
+    .sort((a, b) => priority.indexOf(a.name) - priority.indexOf(b.name) || significance(b) - significance(a))
+    .map(p => [p.id, p.name]);
+  const result = !pairs.length ? "pending" : pairs.some(x => x.outcome === "regression") ? "reject" :
+    pairs.some(x => x.outcome === "improved") ? "review" : "no confirmed gain";
+  return { result, ranked, pairs, excluded };
+}
+
+export function experiment(reference, verifier, history, sample, disposition = "check") {
+  digest(verifier); validateSample(sample, reference);
+  choice(disposition, ["baseline", "accepted", "rejected", "observed", "check"]);
+  const origin = history[0], previous = history.at(-1);
+  const prior = history.findLast(run => ["accepted", "baseline"].includes(run.disposition));
+  if (disposition === "baseline") assert(!origin, "Baseline already locked");
+  else assert(prior, "Missing original baseline");
+  const library = hashRecord(reference);
+  if (origin) {
+    assert.equal(library, origin.library, "Reference changed. Start a new edition.");
+    assert.equal(verifier, origin.verifier, "Verifier changed. Re-run the baseline under a new edition.");
+    const same = history.find(r => r.sample.kernel === sample.kernel);
+    if (same) assert.deepEqual({ ...sample, revision: same.sample.revision }, same.sample,
+      "Same binary gave different measurements or trajectories");
+  }
+  const comparison = compare(reference, origin?.sample ?? sample, prior?.sample ?? sample, sample);
+  if (disposition === "accepted") assert.equal(comparison.result, "review",
+    "Acceptance needs improvement beyond noise on both tracks and no regression");
+  if (disposition === "observed") assert.notEqual(comparison.result, "reject", "Log a rejection");
+  return {
+    schema: 1, edition: reference.edition, number: history.length + 1,
+    library, verifier, previous: previous ? hashRecord(previous) : null,
+    baseline: origin?.sample.revision ?? sample.revision,
+    priorAccepted: prior?.sample.revision ?? sample.revision,
+    disposition, sample, comparison,
+  };
+}

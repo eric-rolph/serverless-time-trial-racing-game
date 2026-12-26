@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "edition": 1,
+  "number": 1,
+  "library": "5cc2cdae2f6be6bd4cf414625a2ff05842da3f1fc6c05405a2866c458ea20d36",
+  "verifier": "905ba36a8ea61f860a675dcdcab511888b1ec7408e0910739fdfc91bf39658c9",
+  "previous": null,
+  "baseline": "3a8774e0bf4adf61a561562f563b160384c42a57",
+  "priorAccepted": "3a8774e0bf4adf61a561562f563b160384c42a57",
+  "disposition": "baseline",
+  "sample": {
+    "revision": "3a8774e0bf4adf61a561562f563b160384c42a57",
+    "kernel": "06f3f4d08ae1bf7b281e4f7728851b3da79c615fc4ebf5acfc7154bb631dfe1b",
+    "road": "d606dc69fc38f6aad7f18fa0707eb6c59590ce1e55d13dad57a857c09f55326a",
+    "protocol": "231d866ee76c89b60dcb0be5c775c3c35bc5e1be1a654ba6f5b89c591a9ded06",
+    "cases": [
+      {
+        "id": "steer-100-left",
+        "gear": 2,
+        "rpm": 5406.021484,
+        "entryKmh": 100.078424,
+        "commands": "3fcc7c0bc11862a066fd762d36045e316e52ab53834c3b27fb2b2945025948db",
+        "states": "5477ec6ce6c6cf084653cf772ff88699d7c1513a649c0259f6a5ef70383fb657",
+        "value": {
+          "yawMeanDegS": 17.512161,
+          "leftMeanG": 0.784939,
+          "leftPeak200msG": 0.928223,
+          "roadWheelMeanDeg": 1.99983,
+          "endKmh": 87.728997,
+          "ffbMeanNm": 7.541459,
+          "ffbPeakAbsNm": 10.055512,
+          "verticalP2pG": 0.546014,
+          "compressionRiseMm": 13.842848,
+          "compressionP2pMm": 13.683751
+        }
+      },
+      {
+        "id": "steer-100-right",
+        "gear": 2,
+        "rpm": 5406.021484,
+        "entryKmh": 100.078424,
+        "commands": "1ff22518cc637e066c79764954319dc188f9607ec8419d6aaf2f11827969131d",
+        "states": "dd27a0c9a7644416a7c95950589a1869dcf78c5f7e933e4c6e90a6193af54fb8",
+        "value": {
+          "yawMeanDegS": -17.515533,
+          "leftMeanG": -0.784893,
+          "leftPeak200msG": -0.928156,
+          "roadWheelMeanDeg": -1.99983,
+          "endKmh": 87.728749,
+          "ffbMeanNm": -7.543412,
+          "ffbPeakAbsNm": 10.048849,
+          "verticalP2pG": 0.543181,
+          "compressionRiseMm": 13.838877,
+          "compressionP2pMm": 13.709828
+        }
+      },
+      {
+        "id": "steer-150-left",
+        "gear": 3,
+        "rpm": 6538.884277,
+        "entryKmh": 150.078925,
+        "commands": "aa5c434254418168c4e668bee98ec62ab35b1e942c5b774e0515fd51b79c3951",
+        "states": "e397a3d8ad0084f9fee536272e84ccc3201e4b21bd359f7cd0e095b36c9b0bad",
+        "value": {
+          "yawMeanDegS": 22.750063,
+          "leftMeanG": 1.532945,
+          "leftPeak200msG": 1.758007,
+          "roadWheelMeanDeg": 1.99983,
+          "endKmh": 131.850295,
+          "ffbMeanNm": 13.89329,
+          "ffbPeakAbsNm": 18.206297,
+          "verticalP2pG": 0.483405,
+          "compressionRiseMm": 20.2963,
+          "compressionP2pMm": 24.862498
+        }
+      },
+      {
+        "id": "steer-150-right",
+        "gear": 3,
+        "rpm": 6538.884277,
+        "entryKmh": 150.078925,
+        "commands": "fb528601ab5897bd882c6801466d0c8501f7bb6b1c360e8d5a0aaf603270866d",
+        "states": "8cfcee76497d77431bff11930fed4504911a4684756e54c3eed88761c5e83000",
+        "value": {
+          "yawMeanDegS": -22.740532,
+          "leftMeanG": -1.533147,
+          "leftPeak200msG": -1.757608,
+          "roadWheelMeanDeg": -1.99983,
+          "endKmh": 131.850041,
+          "ffbMeanNm": -13.890382,
+          "ffbPeakAbsNm": 18.169977,
+          "verticalP2pG": 0.476861,
+          "compressionRiseMm": 20.27864,
+          "compressionP2pMm": 24.698406
+        }
+      },
+      {
+        "id": "brake-180-80-040",
+        "gear": 4,
+        "rpm": 6514.657227,
+        "entryKmh": 180.10517,
+        "commands": "e1c6bfb5aefdb3f36dd9c74acdfeab9459e70b5d14f4c85297063182b2240007",
+        "states": "3dac0e1e4fa4788233cfbfe40c0ca7a3060f478412ab9db8aecf8d58a134f86d",
+        "value": {
+          "distanceM": 71.291706,
+          "timeS": 1.9807,
+          "decelMeanG": 1.429584,
+          "decelPeak200msG": 1.557707,
+          "ffbMeanNm": -0.000005,
+          "ffbPeakAbsNm": 0.016745,
+          "verticalP2pG": 0.629512,
+          "compressionRiseMm": 9.789654,
+          "compressionP2pMm": 30.582398
+        }
+      },
+      {
+        "id": "brake-180-80-070",
+        "gear": 4,
+        "rpm": 6514.657227,
+        "entryKmh": 180.10517,
+        "commands": "003f558ec6a24d52b3241a5929cff9ddad4f422e0ccb979106a9bf194766e41b",
+        "states": "dc4f13e8e38327b901bd200279fb8a56fc6e2749218535e827d9a9ea91b3a66f",
+        "value": {
+          "distanceM": 49.005432,
+          "timeS": 1.373256,
+          "decelMeanG": 2.061945,
+          "decelPeak200msG": 2.415422,
+          "ffbMeanNm": 0.009021,
+          "ffbPeakAbsNm": 0.064063,
+          "verticalP2pG": 0.636036,
+          "compressionRiseMm": 12.699344,
+          "compressionP2pMm": 34.826115
+        }
+      },
+      {
+        "id": "bump-100-20mm",
+        "gear": 2,
+        "rpm": 5396.562988,
+        "entryKmh": 100.009376,
+        "commands": "3630a6c9dd6a91b3a2ba42824a0afd60d33935a724c9f4e58a213048b78a8d64",
+        "states": "47f59eeafb5eaf30c54df9507adb5814cb95fae336565a17a0ca20160caed409",
+        "value": {
+          "compressionResidual500msMm": 0.755169,
+          "verticalRms500msG": 0.180635,
+          "positiveLoadImpulseNs": 368.589887,
+          "ffbMeanNm": 0.000833,
+          "ffbPeakAbsNm": 0.017119,
+          "verticalP2pG": 0.977138,
+          "compressionRiseMm": 8.788874,
+          "compressionP2pMm": 23.329601
+        },
+        "control": {
+          "states": "62236e08c37ad3e3524a2313ced525a84f67bbf170fbb0e4ab615dad04b0d816",
+          "value": {
+            "compressionResidual500msMm": 1.130027,
+            "verticalRms500msG": 0.146469,
+            "positiveLoadImpulseNs": 152.205202,
+            "ffbMeanNm": 0.000834,
+            "ffbPeakAbsNm": 0.01697,
+            "verticalP2pG": 0.587106,
+            "compressionRiseMm": 2.784332,
+            "compressionP2pMm": 7.020384
+          }
+        }
+      }
+    ]
+  },
+  "comparison": {
+    "result": "pending",
+    "ranked": [],
+    "pairs": [],
+    "excluded": []
+  }
+}
