@@ -85,7 +85,7 @@ Footplant constraints provide a measurable way to tackle skating during movement
 
 ## Regression coverage
 
-The combined run included 132 test files. It passed 2,189 checks. A crowd setup hook timed out before 32 tests could run, and one loader test raced native decompression against a synthetic clock. The loader test now awaits the actual byte buffer and checks the request count. All 42 checks in those two files passed together when rerun in isolation. That covers all 2,222 tests across runs. The 22 grounding tests passed in the original combined run.
+The combined run included 132 test files. It passed 2,189 checks. A crowd setup hook timed out before 32 tests could run, and one loader test raced native decompression against a synthetic clock. The loader test now awaits the actual byte buffer and checks the request count. All 42 checks in those two files passed together when rerun in isolation. That covers all 2,222 tests across runs. The 22 grounding tests passed in the original combined run. Two additional inspector checks passed separately. These verify steering, pedal levels, focus and rewind for recordings made from each seat, bringing the total to 2,224 checks.
 
 The repeat virtual network experiment matched the same reference tick and winner in 14 cases. A 451 ms start was refused and a 950 ms delivery gap voided the race. This covers protocol timing under the specified conditions. It says nothing about whether two home routers can establish a direct connection.
 
