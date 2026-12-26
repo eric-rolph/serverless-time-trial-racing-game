@@ -69,7 +69,7 @@ async function launch(module, wet, longRun = false) {
   // The 0.8 s speed average lags a quick car by more than 10 km/h.
   while (s.speed * 3.6 < (longRun ? 185 : 80) && s.pos[0] - startX < 405) {
     assert(tick < TICK_RATE * 20, "Could not reach launch target");
-    const shift = sim.gear() > shiftGear && sim.gear() < 6 && sim.rpm() >= CAR.shiftUpRpm;
+    const shift = sim.gear() > shiftGear && sim.gear() < 8 && sim.rpm() >= CAR.shiftUpRpm;
     if (shift) shiftGear = sim.gear();
     s = step(0, 1, 0, shift);
     if (longRun && tick % toTicks(50) === 0) path.push([...s.pos]);

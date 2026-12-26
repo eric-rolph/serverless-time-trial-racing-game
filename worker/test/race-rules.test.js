@@ -9,7 +9,7 @@ import { PitLaneManager } from "../public/js/pit-lane.js";
 import { RaceEngineerDirector, URGENT_LINES, clipIdFor } from "../public/js/race-engineer.js";
 import * as spoken from "../public/js/ai-race.js";
 import { ADAPT_STEP, LEVELS, adaptPace, authorMs, boostAccel, engineAccel, levelAfterRace, levelFactor, levelFromSettings, seeded } from "../public/js/rival-pace.js";
-import { boostAccelAt, accelAt } from "../public/js/car-data.js";
+import { HYBRID, boostAccelAt, accelAt } from "../public/js/car-data.js";
 import { POINTS, ROUND_MS, SEASON_KEY, Season, periodOf } from "../public/js/season.js";
 
 let DT = 1 / 400;
@@ -108,7 +108,21 @@ describe("how fast the rivals are", () => {
 
   it("gives them the battery of the player's car, which pushes less the faster it goes", () => {
     for (const v of [50, 55, 60, 65, 70, 75]) expect(Math.abs(boostAccel(v) - (boostAccelAt(v) - accelAt(v)))).toBeLessThan(0.55);
-    expect(boostAccel(25)).toBe(0);
+    expect(boostAccel(HYBRID.minSpeed)).toBe(0);
+    expect(boostAccel(50)).toBeGreaterThan(0);
+  });
+
+  it("allows straight mode with a clear road, closing both wings in rain and under caution", () => {
+    const { M } = race({ cars: 4, slot: 1 });
+    const zone = M.drsZones[0];
+    const at = zone.startS + 0.5 * zone.length;
+    M.cars.length = 0;
+    expect(M.getPlayerAeroContext(at, 60)).toMatchObject({ drsEligible: true, aheadGapSec: Infinity });
+    M.vsc.active = true;
+    expect(M.getPlayerAeroContext(at, 60).drsEligible).toBe(false);
+    M.vsc.active = false;
+    M.setWet(true);
+    expect(M.getPlayerAeroContext(at, 60).drsEligible).toBe(false);
   });
 
   it("draws a rival between two steps, as the player's car is, whatever the picture rate", () => {

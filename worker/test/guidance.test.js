@@ -188,10 +188,50 @@ describe("career", () => {
   });
   it("keeps 200 circuits under 40 KB, and drops the oldest after that", () => {
     const store = memory(); let now = 20000 * DAY; const career = new Career(store, () => now);
+    career.sim = "0123456789abcdef";
     for (let i = 0; i < 210; i++) { now += 3 * DAY; career.lap({ circuit: circuit(i), ms: 95000 + i * 13, medal: "silver", rank: 57 }); }
     expect(career.circuits()).toHaveLength(200);
     expect(new TextEncoder().encode(store.m.get(CAREER_KEY)).length).toBeLessThan(40 * 1024);
     expect(career.streak()).toBeGreaterThanOrEqual(199);
+  });
+  it("keeps the prior car's PB, medal, rank and house lap together without counting the circuit twice", () => {
+    const store = memory(), old = new Career(store), track = circuit(1);
+    for (let i = 0; i < 9; i++) old.lap({ circuit: track, ms: 101000, medal: "gold", rank: 1 });
+    const next = new Career(store);
+    next.sim = "0123456789abcdef";
+    const revised = { ...track, authorMs: 105000 };
+    const achievements = next.lap({ circuit: revised, ms: 118000, medal: "silver" });
+    expect(achievements).toContain("ten");
+    expect(achievements).not.toContain("apex"); // old PB is faster than the new author
+    expect(next.circuits().find((c) => c.sim === next.sim)).toMatchObject({
+      ms: 118000, rank: null, authorMs: 105000, medal: "silver", laps: 1, name: track.name,
+    });
+    next.rank(revised, 27);
+    const again = new Career(store);
+    again.sim = next.sim;
+    expect(again.circuits().find((c) => c.sim === "")).toMatchObject({
+      ms: 101000, rank: 1, authorMs: 100000, medal: "gold", name: expect.stringContaining("Earlier car"),
+    });
+    expect(again.circuits().find((c) => c.sim === next.sim).rank).toBe(27);
+    expect(again.totals()).toMatchObject({ circuits: 1, laps: 10, gold: 1, silver: 0, km: 26.73 });
+    expect(again.licence()).toMatchObject({ id: "bronze", have: 1 });
+    again.sim = "fedcba9876543210";
+    again.lap({ circuit: { ...track, authorMs: null }, ms: 125000 });
+    expect(again.circuits().find((c) => c.sim === again.sim)).toMatchObject({ ms: 125000, rank: null, authorMs: null, medal: null });
+  });
+  it("adopts dry laps by build without promoting an old lap on today's circuit", () => {
+    const track = circuit(1), sim = "0123456789abcdef", previous = "fedcba9876543210";
+    const store = memory({
+      [`sttr-best-${track.id}-${previous}-w5`]: '{"lapTicks":40000}',
+      [`sttr-best-${track.id}-${previous}-w5-wet`]: '{"lapTicks":38000}',
+      [`sttr-best-${track.id}-${sim}-w5`]: '{"lapTicks":42000}',
+    });
+    const career = new Career(store);
+    career.sim = sim;
+    career.adopt(track, 105000, "silver");
+    expect(career.totals()).toMatchObject({ circuits: 1, laps: 2, silver: 1 });
+    expect(career.circuits().find((c) => c.sim === previous)).toMatchObject({ ms: 100000, medal: null });
+    expect(career.circuits().find((c) => c.sim === sim)).toMatchObject({ ms: 105000, medal: "silver" });
   });
   it("starts from the best laps a player already has, once", () => {
     const store = memory({ ["sttr-best-" + circuit(7).id + "-abc-w5"]: '{"lapTicks":42000,"logB64":"AAAA"}', ["sttr-best-" + circuit(1).id + "-abc-w5"]: '{"lapTicks":41000,"logB64":"AAAA"}', ["sttr-best-" + circuit(8).id + "-abc-w5-wet"]: '{"lapTicks":50000}' });

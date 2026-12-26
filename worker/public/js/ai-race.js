@@ -1,8 +1,7 @@
 // Races against rivals: the grid, how the rivals drive, contacts between cars, the timing of the race and its end.
 //
-// The player's car is the real simulation. Rivals are lighter: each one moves along the track (arclength `s`, offset
-// `lat`) at 400 steps a second with the player's own engine table and tyres. How fast a driver dares to go comes from
-// rival-pace.js, who he is from data/rivals.json.
+// Rivals plan their line and pace in rival-pace.js, then steer and brake a
+// two-axle car in rival-dynamics.js at the player's 400 Hz physics rate.
 
 import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
@@ -10,10 +9,12 @@ import { buildCar } from "./car.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 import { boxTeams } from "./pit-lane.js";
 import {
-  ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, boostShare, brakeAccel, castReady, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
+  ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, castReady, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
   STOP_LAPS, nearestLevel, paceOf, pickCast, raceWearRate, racingLine, seeded, solvePace, speedFactor, speedsFor, spread, standingLossMs, straightsAhead, styleOf,
   tyreCondition, tyreLoad,
 } from "./rival-pace.js";
+import { CAR as SPEC } from "./car-data.js";
+import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival, barrierIndex } from "./rival-dynamics.js";
 import { RaceStory } from "./race-story.js";
 import { SafetyCar } from "./safety-car.js";
 import { Stewards } from "./stewards.js";
@@ -27,12 +28,9 @@ const signedDeltaS = (fromS, toS, total) => {
   return d;
 };
 
-// Matches vehicle.c AR-01 physical dimensions & mass
-export const CAR_HALF_W = 0.95;
-export const CAR_HALF_L = 2.20;
+export { CAR_HALF_L, CAR_HALF_W };
 export const CAR_MASS = CAR.mass;
-const WHEEL_RADIUS = 0.33;
-const GEAR_RATIOS = [CAR.gears[0], ...CAR.gears];
+const WHEEL_RADIUS = SPEC.wheelRadius;
 
 /** How far away a rival can still be heard, in metres. */
 export const RIVAL_HEAR_M = 350;
@@ -362,6 +360,8 @@ export function buildTrackKinematics(track) {
       if (i === S - 1) geom[wet ? "refWetSec" : "refDrySec"] = t;
     }
     geom[wet ? "baseWetSpeeds" : "baseDrySpeeds"] = speeds;
+    // When pinched off line there may be no room to open the next turn.
+    geom[wet ? "laneWet" : "laneDry"] = speedsFor(geom, { kappa, len: segLen }, 0.97, undefined, wet);
     geom[wet ? "cumWetTime" : "cumDryTime"] = cum;
     // The author's lap, driven like a time trial from standstill
     geom[wet ? "refWetMs" : "refDryMs"] = authorMs(track, geom, wet) + standingLossMs(track, geom, wet);
@@ -640,7 +640,12 @@ export class AIRaceManager {
     this.lapOffTracks = 0;
     this.lapContacts = 0;
     this.totalContacts = 0;
+    this.rivalContacts = 0;
+    this.rivalBarrierHits = 0;
     this.contactCooldowns = new Float32Array(8);
+    this._pairReadyMs = new Float64Array(64);
+    this._hit = {};
+    this._playerBody = { pos: [0, 0, 0], vel: [0, 0, 0], yaw: 0, yawRate: 0 };
     this.basePace = 1 / 1.18;   // the middle of the field as a share of the author's pace, at the start ...
     this.pace = this.basePace;  // ... and now, once an adaptive field has seen the player drive
     this.referenceMs = null;    // the author's lap from standstill, if the game knows one
@@ -1089,7 +1094,10 @@ export class AIRaceManager {
         yaw: pose.yaw,
         slipYaw: 0,
         crab: 0,      // angle of the nose to the road
-        crabRate: 0,
+        yawRate: 0,
+        fixed: false,
+        nextWallHit: 0,
+        ay: 0,
         lift: 0,      // height over the road's own surface
         lightSec: 0,  // how much longer the brake light stays on
         was: [...pose.pos],   // where he was a step ago
@@ -1139,6 +1147,8 @@ export class AIRaceManager {
         atkSees: 0,
         atkWay: 0,
         energy: 1,
+        recovered: 0,
+        wingOpen: 0,
         boostOn: false,
         shy: 0,        // s left of keeping well away from the player after a touch
         shyLift: 1.1,
@@ -1274,7 +1284,11 @@ export class AIRaceManager {
     this.lapOffTracks = 0;
     this.lapContacts = 0;
     this.totalContacts = 0;
+    this.rivalContacts = 0;
+    this.rivalBarrierHits = 0;
     this.contactCooldowns.fill(0);
+    this._pairReadyMs.fill(0);
+    if (this._worldColliders) this._barriers ??= barrierIndex(this._worldColliders);
     this.playerDraftDrag = 1.0;
     this.playerDraftAero = 1.0;
     this.playerDraftBest = 0;
@@ -1587,9 +1601,10 @@ export class AIRaceManager {
     this.retiredCount = 0;
   }
 
-  /** World colliders are only read once per retirement, to find a verge spot that is not inside a barrier. */
+  /** Reuse the player’s barriers. Build the index only for a race. */
   setWorldColliders(list) {
     this._worldColliders = Array.isArray(list) ? list : null;
+    this._barriers = null;
   }
 
   /**
@@ -1663,10 +1678,12 @@ export class AIRaceManager {
 
   /** The engine is gone: no crash, the car rolls out with smoke behind it. Never with somebody close behind, and not in a bend. */
   _breakDown(c, index) {
-    if (this.vsc.active || Math.abs(this.geom.kappa[c.idx]) > 0.006 || !this._canRetire(c)) return;
+    if (this.vsc.active || Math.abs(this.geom.kappa[this.idxAt(c.s)]) > 0.006 || !this._canRetire(c)) return;
     const L = this.geom.totalLen;
-    if (wrapS(c.s - this.playerTotalDist, L) < 28) return;
-    for (const o of this.cars) if (o !== c && !o.retired && wrapS(c.s - o.s, L) < 28) return;
+    // At a shared speed, leave enough room for the 6.6 m/s² coast and
+    // 1.75 s to react. A car closing fast needs the extra distance too.
+    if (!this._ghostPlayer && wrapS(c.s - this.playerTotalDist, L) < 28 + 1.75 * Math.max(0, this.playerPrevSpeed - c.v)) return;
+    for (const o of this.cars) if (o !== c && !o.retired && wrapS(c.s - o.s, L) < 17 + 1.75 * Math.max(0, o.v - c.v)) return;
     const damage = c.damage;
     this._failCar = -1;
     this._cause = "engine";
@@ -1680,6 +1697,7 @@ export class AIRaceManager {
   _retire(c, index, severity, nx = 0, nz = 0, lateralKick = 0, always = false) {
     if (!(always ? !c.retired && c.pitPhase === "track" : this._canRetire(c))) return false;
     c.retired = true;
+    c.yawRate = 0;
     c.wreck = WRECK_COASTING;
     c.wreckClock = 0;
     c.wreckLook = 0;
@@ -1688,6 +1706,7 @@ export class AIRaceManager {
     c.damage = Math.max(c.damage, RETIRE_DAMAGE);
     c.spinTimer = 0;
     c.drs = false;
+    c.wingOpen = 0;
     c.defendTimer = c.blueFlagTimer = c.lockupTimer = c.slipKind = c.slipNext = c.rejoin = 0;
     c.atkOn = c.boostOn = false;
     this.retiredCount++;
@@ -2006,11 +2025,7 @@ export class AIRaceManager {
     const dirtyAmt = clamp(hasExplicitS ? bestDirty : Math.max(bestDirty, this.playerDirtyAirBest), 0, 1);
     const drsZone = this._findActiveDrsZone(pS);
     const drsZoneId = drsZone ? drsZone.id : 0;
-    const drsEligible = !this.wet
-      && !this.vsc.active
-      && this.playerTotalDist > 260
-      && drsZoneId > 0
-      && minGapSec < 1.0;
+    const drsEligible = !this.wet && !this.vsc.active && drsZoneId > 0;
 
     out.inSlipstream = slipAmt > 0.05 && pSpd > 20;
     out.slipstreamAmt = out.inSlipstream ? slipAmt : 0;
@@ -2248,6 +2263,7 @@ export class AIRaceManager {
 
   /** Zero-GC AI lap crossing timer & best-lap recorder. */
   _completeCarLap(c, nowMs) {
+    c.recovered = 0;
     if (c.sectorCheckIdx <= 2) {
       this._recordCarSector(c, 2, nowMs);
     }
@@ -2857,6 +2873,7 @@ export class AIRaceManager {
             c.pitTimer = 0;
             c.pitWait = c.pitSide = 0;
             c.drs = false;
+            c.wingOpen = 0;
             c.pitEntryStartPos[0] = c.pos[0];
             c.pitEntryStartPos[1] = c.pos[1];
             c.pitEntryStartPos[2] = c.pos[2];
@@ -2954,6 +2971,7 @@ export class AIRaceManager {
               c.s = this.geom.cumS[exitIdx];
               c.lat = this.pitLane.sideOut * Math.max(2.2, this.track.width[exitIdx] * 0.5 - 0.35);
               c.vLat = 0;
+              c.crab = c.yawRate = c.steerRad = 0;
               c.rejoin = 400;
               sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
               halfW = sample.width * 0.5;
@@ -3120,7 +3138,7 @@ export class AIRaceManager {
         blueForPlayer = i;
       }
       if (dsPlayerToCar > 8 && dsPlayerToCar < 75 && c.v < 11 && this.raceElapsedMs > 4000 && !c.finished && !this.sc.on
-        && c.v < 0.6 * (this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds)[c.idx]) spotYellow = true; // slower than this bend asks for
+        && c.v < 0.6 * (this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds)[sample.idx]) spotYellow = true; // slower than this bend asks for
 
       for (let j = 0; j < this.cars.length; j++) {
         if (j === i) continue;
@@ -3262,7 +3280,11 @@ export class AIRaceManager {
       // Brakes later than on his own, down to the same speed at the slowest point
       if (c.late > 0) {
         const left = wrapS(this.geom.cumS[c.apex[sample.idx]] - c.s, totalLen);
-        if (left < 150) targetV = Math.sqrt(targetV * targetV + 2 * c.late * brakeAccel(c.v, this.wet) * left);
+        if (left < 150) targetV = Math.min(targetV + 2, Math.sqrt(targetV * targetV + 2 * c.late * brakeAccel(c.v, this.wet) * left));
+      }
+      if (!onLine || lineDev > 0.9) {
+        const lane = this.wet ? this.geom.laneWet : this.geom.laneDry;
+        targetV = Math.min(targetV, (lane[k0] + (lane[(k0 + 1) % S] - lane[k0]) * kf) * Math.sqrt(grip));
       }
       if (c.tactic === "conserve") targetV *= 0.985;
       targetV *= 1 - 0.004 * c.pressure; // his eyes are in the mirrors
@@ -3276,81 +3298,52 @@ export class AIRaceManager {
       if (c.blueFlagTimer > 0) targetV *= 0.94;
       if (this.sc.on) targetV = Math.min(targetV, this.sc.paceFor(c, c.s, c.v, sample.idx));
       else if (this.vsc.active) targetV = Math.min(targetV * 0.95, this._vscSpeedAt(sample.idx));
-      if (this.phase === "red") targetV = Math.min(targetV, 25);
-      if (c.finished) targetV *= 0.6;
+      // Gentle slowing after the flag applies to the cooldown target only.
+      // Corner entrances and traffic still require the full brake envelope.
+      if (this.phase === "red" || c.finished) {
+        const cruise = this.phase === "red" ? 25 : targetV * 0.6;
+        targetV = Math.min(targetV, Math.max(cruise, c.v - 5 * CONTROL_SEC));
+      }
       const dmgFactor = 1 - 0.24 * c.damage;
       targetV = Math.min(targetV * Math.sqrt(dmgFactor), obs.speedCap);
       if (Math.abs(c.slipYaw) > 0.3) targetV = Math.min(targetV, 5.5); // still pointing the wrong way
 
-      const drag = CAR.drag * c.v * c.v;
-      const drsZone = (!this.wet && !neutral) ? this._findActiveDrsZone(c.s) : null;
-      c.drs = drsZone !== null && c.totalDist > 260 && c.v > 38 && absKNow < 0.0065 && c.brake < 0.1 && obs.minGapAheadSec < 1.0;
-      let push = drag * CAR.towDrag * slipstream + (c.drs ? drag * (1 - CAR.drsDrag) : 0);
-      // Everybody spends what his brakes win back; the rest of the battery is for a fight
-      const motor = neutral ? 0 : c.deploy;
-      push += motor * boostAccel(c.v);
-      if (c.boostOn && c.energy > 0 && c.v > CAR.boostFrom) {
-        push += (1 - motor) * boostAccel(c.v);
-        c.energy = Math.max(0, c.energy - (((1 - motor) * boostShare(c.v)) / CAR.boostSec) * dt);
-      } else if (c.brake > 0.15 && c.v > 12) {
-        c.energy = Math.min(1, c.energy + (0.5 / CAR.boostSec) * dt);
-      }
-      const launch = 1 + (c.launchBite - 1) * (1 - clamp(c.v / 28, 0, 1));
-      const engine = engineAccel(c.v, this.wet);
-      const maxAx = (engine > 0 ? engine * launch * dmgFactor : engine) + push;
-      const maxBrake = brakeAccel(c.v, this.wet) * (1 - 0.06 * coldDeficit) * (c.lockupTimer > 0 ? 0.86 : 1.0);
-      let ax = (targetV - c.v) / CONTROL_SEC;
-      if (c.finished || this.phase === "red") ax = Math.max(ax, -5); // nobody stands on the brakes after the flag
-      ax = clamp(ax, -maxBrake, maxAx);
-      if (ax > -drag) {
-        const thr = clamp((ax + drag) / Math.max(0.6, maxAx + drag), 0, 1);
-        c.throttle += (thr - c.throttle) * Math.min(1, 14 * dt);
-        c.brake = Math.max(0, c.brake - 12 * dt);
-      } else {
-        c.throttle = 0;
-        c.brake += (clamp((-ax - drag) / (maxBrake * 0.72), 0, 1) - c.brake) * Math.min(1, 30 * dt);
-      }
-      c.lightSec = c.brake > 0.1 ? 0.15 : c.lightSec - dt; // the brake light never flickers
-      c.v = Math.max(0, c.v + ax * dt);
-      c.ax = ax;
-      c.draftLevel = slipstream;
-      if (c.lapDirty === false && (obs.speedCap < c.v + 0.5 || !onLine)) c.lapDirty = true;
+      // Recover grip before trying to get back on line. A driver who has
+      // run wide cannot keep accelerating simply because the next plan
+      // sample is a straight.
+      const outwards = c.lat * c.vLat > 0 ? Math.abs(c.vLat) : 0;
+      const runout = Math.abs(c.lat) + outwards * (0.15 + outwards / 22);
+      if (c.offRoad) targetV = Math.min(targetV, 12);
+      else if (runout > halfW && outwards > 3) targetV = Math.min(targetV, Math.max(12, c.v - 1.5));
 
-      // 5. Steering. On the line he already knows where it goes next; a change of lane is a calmer move
+      const drsZone = !this.wet && !neutral ? this._findActiveDrsZone(c.s) : null;
+      c.drs = drsZone !== null && c.v > 38 && absKNow < 0.0065 && c.brake < 0.1 && targetV > c.v;
+      const launch = 1 + (c.launchBite - 1) * (1 - clamp(c.v / 28, 0, 1));
+      const motor = neutral ? 0 : c.boostOn ? 1 : c.deploy;
+      const demand = (targetV - c.v) / CONTROL_SEC;
+
+      // 5. Aim for the lane. Tyre slip, yaw inertia and brake demand decide
+      // whether the car makes it. A change of lane is a calmer move.
       const latErr = c.targetLat - c.lat;
       const ffV = onLine ? line.slope[lineIdx] * c.v : 0;
       const stiff = onLine ? 9 : 3.6 + (1 - prof.smoothness) * 1.8, damp = onLine ? 6 : 3.7 + prof.smoothness * 0.8;
-      const maxLatRate = clamp(2.8 + c.v * 0.11, 2.5, 7.5);
-      const aLat = clamp(latErr * stiff + (ffV - c.vLat) * damp, -14, 14);
-      c.vLat = clamp(c.vLat + aLat * dt, -maxLatRate, maxLatRate);
-      c.lat = clamp(c.lat + c.vLat * dt, -(halfW + 3.0), halfW + 3.0);
-      // The nose turns into a change of lane with some weight behind it
-      const crabRate = clamp((Math.atan2(c.vLat, Math.max(8, c.v)) * 0.9 - c.crab) * 12, -1.2, 1.2);
-      c.crabRate += (crabRate - c.crabRate) * Math.min(1, 24 * dt);
-      c.crab += c.crabRate * dt;
-
-      // Visual steering (positive steerRad = LEFT; kappa > 0 = RIGHT turn -> subtract kappa!) & outward body roll
-      const yawRate = c.v * sample.kappa;
-      const targetSteer = clamp((aLat / Math.max(36, c.v * c.v)) * 2.9 - sample.kappa * 2.9, -0.45, 0.45);
-      c.steerRad += (targetSteer - c.steerRad) * Math.min(1, 14 * dt);
+      const next = (sample.idx + Math.round(c.v * 0.13 / this.geom.avgStep)) % S;
+      const turnIn = c.v * c.v * (sample.kappa - this.geom.kappa[next]);
+      const laneAx = clamp(latErr * stiff + (ffV - c.vLat) * damp + turnIn, -16, 16);
+      c.draftLevel = slipstream;
+      driveRival(c, dt, this.wet, sample, demand, laneAx, grip, launch, motor);
+      c.lightSec = c.brake > 0.1 ? 0.15 : c.lightSec - dt;
+      if (!c.lapDirty && (obs.speedCap < c.v + 0.5 || !onLine)) c.lapDirty = true;
       c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
-      c.pitch += (clamp(-ax * 0.0032, -0.042, 0.042) - c.pitch) * Math.min(1, 10 * dt);
-      // Outward body roll: right turn (kappa > 0) leans top of car toward +X (LEFT) -> negative roll around +Z!
-      const targetRoll = clamp(-(c.v * yawRate) * 0.0028 + aLat * 0.0016, -0.055, 0.055);
-      c.roll += (targetRoll - c.roll) * Math.min(1, 10 * dt);
+      c.pitch += (clamp(-c.ax * 0.0032, -0.042, 0.042) - c.pitch) * Math.min(1, 10 * dt);
+      c.roll += (clamp(c.ay * 0.0028, -0.055, 0.055) - c.roll) * Math.min(1, 10 * dt);
       // Kinetic carbon-ceramic disc thermal model (heating ~ brake * v^2, convective airflow + rain cooling)
       const vNormSq = clamp((c.v * c.v) / (60 * 60), 0, 1.45);
       const heatRate = (c.brake > 0.15 && c.v > 10) ? c.brake * vNormSq * 3.4 : 0;
       const coolRate = (0.28 + c.v * 0.011 + (this.wet ? 0.32 : 0)) * c.brakeGlow;
       c.brakeGlow = clamp(c.brakeGlow + (heatRate - coolRate) * dt, 0, 1);
 
-      // Authentic 6-speed sequential RPM tracking + downshift, high-RPM upshift ignition-cut & lift exhaust pops
-      const wheelOmega = c.v / WHEEL_RADIUS;
-      let g = c.gear;
-      while (g < 6 && wheelOmega * GEAR_RATIOS[g] * 9.5493 > 6850) g++;
-      while (g > 1 && wheelOmega * GEAR_RATIOS[g - 1] * 9.5493 < 6500 && wheelOmega * GEAR_RATIOS[g] * 9.5493 < 4600) g--;
-      c.gear = g;
-      c.rpm = clamp(Math.max(1150, wheelOmega * GEAR_RATIOS[g] * 9.5493), 900, 7500);
+      rivalGear(c);
       if (c.gear < c.prevGear && c.rpm > 4400) {
         c.overrunPop = Math.max(c.overrunPop, 0.95);
       } else if (c.gear > c.prevGear && c.throttle > 0.72 && c.v > 18) {
@@ -3382,7 +3375,7 @@ export class AIRaceManager {
         this._completeCarLap(c, this.raceElapsedMs);
       }
 
-      this._updateCarWorldPos(c, sample);
+      this._updateCarWorldPos(c, sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf));
     }
 
     // Update exposed player draft metric, dirty-air wake, official DRS zone eligibility, wake pan & live spotter state (zero GC!)
@@ -3403,9 +3396,7 @@ export class AIRaceManager {
     this.playerDrsEligible = this.phase === "racing"
       && !this.wet
       && !this.vsc.active
-      && this.playerTotalDist > 260
-      && this.playerDrsZoneId > 0
-      && playerMinGapAheadSec < 1.0;
+      && this.playerDrsZoneId > 0;
     const spot = this.spotterState;
     spot.carLeft = this.phase === "racing" && spotLeft;
     spot.carRight = this.phase === "racing" && spotRight;
@@ -3443,13 +3434,10 @@ export class AIRaceManager {
 
     // Apply aerodynamic slipstream / symmetric dirty-air front downforce wake + official DRS drag reduction to player car (ABI 1.7!)
     if (this.phase === "racing" && playerSim?.setDraftFactor) {
-      // A car that opens its wing itself needs no help from here
-      const wing = this.playerDrsOpen && this.playerDrsEligible && !(playerSim.drsOpen?.() > 0);
-      const drsMulDrag = wing ? 0.90 : 1.0;
-      const drsMulAero = wing ? 0.92 : 1.0;
-      const targetDrag = clamp((1 - CAR.towDrag * playerDraftBest) * drsMulDrag, 0.80, 1.0);
+      // The kernel handles both wings. Only the wake belongs here.
+      const targetDrag = clamp(1 - CAR.towDrag * playerDraftBest, 0.80, 1.0);
       const dirtyAeroPenalty = playerDirtyAirBest > 0.01 ? (0.06 + 0.04 * playerDirtyAirBest) : 0;
-      const targetAero = clamp((1 - 0.06 * playerDraftBest - dirtyAeroPenalty) * drsMulAero, 0.82, 1.0);
+      const targetAero = clamp(1 - 0.06 * playerDraftBest - dirtyAeroPenalty, 0.82, 1.0);
       this.playerDraftDrag += (targetDrag - this.playerDraftDrag) * Math.min(1, 8 * dt);
       this.playerDraftAero += (targetAero - this.playerDraftAero) * Math.min(1, 8 * dt);
       playerSim.setDraftFactor(this.playerDraftDrag, this.playerDraftAero);
@@ -3633,9 +3621,9 @@ export class AIRaceManager {
       left -= len;
       const B = brakeAccel(v, this.wet);
       let lim = plan[i] * mul;
-      if (left < 150) lim = Math.sqrt(lim * lim + 2 * lunge * B * left);
+      if (left < 150) lim = Math.min(lim + 2, Math.sqrt(lim * lim + 2 * lunge * B * left));
       let push = engineAccel(v, this.wet) + CAR.drag * v * v * CAR.towDrag * 0.5;
-      if (spark > 0) { push += boostAccel(v); spark -= (len / v) * (1 - c.deploy); }
+      if (spark > 0) { push += boostAccel(v); spark -= len * boostAccel(v) / CAR.boost; }
       const nv = Math.max(Math.min(lim, Math.sqrt(v * v + 2 * push * len)), Math.sqrt(Math.max(9, v * v - 1.9 * B * len)));
       mine += (2 * len) / (v + nv);
       v = nv;
@@ -3837,169 +3825,90 @@ export class AIRaceManager {
     c.vel[2] = sample.tz * c.v + sample.sz * c.vLat;
   }
 
-  _resolveCarCollisions(playerSim, playerState) {
-    const px = playerState.pos[0], py = playerState.pos[1], pz = playerState.pos[2];
-    const pvx = playerState.linVel[0], pvz = playerState.linVel[2];
-    const q = playerState.quat;
-    const pFx = 2 * (q[0] * q[2] + q[3] * q[1]);
-    const pFz = 1 - 2 * (q[0] * q[0] + q[1] * q[1]);
-    const pRx = 1 - 2 * (q[1] * q[1] + q[2] * q[2]);
-    const pRz = 2 * (q[0] * q[2] - q[3] * q[1]);
-
-    // Player <-> AI car contacts, in the pit lane too
-    for (let i = 0; i < this.cars.length && !this._alone && !this.playerCarTaken; i++) {
-      const c = this.cars[i];
-      if (c.wreck === WRECK_REMOVED || c.wreckPosed) continue;
-      const dx = px - c.pos[0];
-      const dz = pz - c.pos[2];
-      if (dx * dx + dz * dz > 26) continue; // fast broad-phase (5.1 m radius)
-
-      // Express relative displacement in player's local XZ frame for tight OBB overlap
-      const locX = dx * pRx + dz * pRz;
-      const locZ = dx * pFx + dz * pFz;
-      const penX = CAR_HALF_W * 2.02 - Math.abs(locX);
-      const penZ = CAR_HALF_L * 1.98 - Math.abs(locZ);
-      if (penX <= 0 || penZ <= 0) continue;
-
-      // Minimum translation axis normal pointing FROM AI car INTO player car
-      let nx, nz, pen;
-      if (penX < penZ) {
-        const sgn = locX >= 0 ? 1 : -1;
-        nx = pRx * sgn;
-        nz = pRz * sgn;
-        pen = penX;
-      } else {
-        const sgn = locZ >= 0 ? 1 : -1;
-        nx = pFx * sgn;
-        nz = pFz * sgn;
-        pen = penZ;
-      }
-
-      // Relative closing speed along separation normal (> 0 = approaching)
-      const rvx = c.vel[0] - pvx;
-      const rvz = c.vel[2] - pvz;
-      const closing = Math.max(0, rvx * nx + rvz * nz);
-
-      // Gentle position separation on the AI car so hulls never visually interpenetrate
-      const sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
-      const sepLat = -(nx * sample.sx + nz * sample.sz) * (pen * 0.65 + 0.04);
-      const sepLon = -(nx * sample.tx + nz * sample.tz) * (pen * 0.55);
-      const pitting = c.pitPhase !== "track";
-      if (!pitting) {
-        c.lat = clamp(c.lat + sepLat, -(sample.width * 0.5 + 3.5), sample.width * 0.5 + 3.5);
-        c.s = wrapS(c.s + sepLon, this.geom.totalLen);
-        c.totalDist += sepLon;
-      }
-
-      if (this.contactCooldowns[i] > 0) continue;
-      // Bodies that rest on each other are pushed apart softly: leaning on somebody must not steer his car.
-      // In the pit lane the other car does not move over, so it has to hold on its own.
-      const effApproach = Math.max(closing, Math.min(pitting ? 2.4 : 0.6, pen * 6.5));
-      if (effApproach < 0.35) continue;
-
-      // Reduced mass m_eff = m/2; light rub restitution 0.28, firmer shunt 0.38
-      const mEff = CAR_MASS * (pitting ? 0.9 : 0.5);
-      const restitution = effApproach < 4.6 ? 0.26 : 0.36;
-      const impulseMag = clamp(mEff * (1 + restitution) * effApproach, 260, 14500);
-
-      const hitX = 0.5 * (px + c.pos[0]);
-      const hitY = Math.max(py, c.pos[1] + 0.45);
-      const hitZ = 0.5 * (pz + c.pos[2]);
-
-      // Apply symmetric real Box3D impulse + tuned wheel-to-wheel damage to PLAYER!
-      playerSim?.applyCarContact?.(hitX, hitY, hitZ, nx, 0, nz, effApproach, impulseMag, i + 1);
-
-      // Symmetric momentum reaction & tuned damage on the AI car!
-      const dvAi = (pitting ? 0.15 : 1) * impulseMag / CAR_MASS;
-      const dLatAi = -(nx * sample.sx + nz * sample.sz) * dvAi;
-      const dLonAi = -(nx * sample.tx + nz * sample.tz) * dvAi;
-      c.vLat = clamp(c.vLat + dLatAi * 0.85, -8, 8);
-      c.v = Math.max(0, c.v + dLonAi * 0.82);
-
-      // Light bumps (< 4.6 m/s) cause ZERO damage & mild wobble; real shunts cause realistic damage/spin!
-      if (effApproach >= 4.6) {
-        const dmgAdd = clamp((effApproach - 4.6) * 0.042, 0.03, 0.42);
-        c.damage = clamp(c.damage + dmgAdd, 0, 1);
-        c.slipYaw = clamp(c.slipYaw + (dLatAi >= 0 ? 0.14 : -0.14) * clamp(effApproach / 8, 0.4, 1.5), -0.65, 0.65);
-        const nowSec = this.raceElapsedMs * 0.001;
-        if (effApproach >= 9.6 && !pitting) {
-          c.spinTimer = clamp(0.9 + (effApproach - 9.6) * 0.14, 0.9, 2.4);
-          c.spinVelYaw = (dLatAi >= 0 ? 1 : -1) * clamp(2.8 + effApproach * 0.18, 2.5, 5.4);
-          this._recordHeavyIncident(i, nowSec);
-          this._recordHeavyIncident(-1, nowSec);
-          if (effApproach >= RETIRE_APPROACH || c.damage > RETIRE_DAMAGE) {
-            this._retire(c, i, clamp(0.55 + effApproach * 0.024, 0.8, 1.25), -nx, -nz, dLatAi);
-          }
-          if (c.retired) c.spinTimer = 0;
-        } else if (dmgAdd >= 0.12) {
-          this._recordHeavyIncident(i, nowSec);
-        }
-      } else {
-        c.slipYaw = clamp(c.slipYaw + (dLatAi >= 0 ? 0.04 : -0.04), -0.16, 0.16);
-      }
-
-      // Post-contact caution memory: immediately back off & preserve the car for 14 s!
-      c.incidentCaution = Math.max(c.incidentCaution, 0.25);
-      if (this.stewards.mode !== "off" && !this._alone) {
-        if (Math.abs(locZ) > 3) this.stewards.contact({ front: locZ > 0 ? PLAYER : i, back: locZ > 0 ? i : PLAYER, approach: closing });
-        else if (closing > 1.2 && (c.vLat * sample.sx * nx + c.vLat * sample.sz * nz) > 0.6) this.stewards.excuse(PLAYER);
-      }
-      c.shy = 1.7; // one touch is enough: away from him, and off the throttle for a moment
-      c.atkOn = false;
-
-      this.contactCooldowns[i] = pitting ? 0.05 : 0.14;
-      this.lapContacts++;
-      this.totalContacts++;
-      this.onCarContact?.({
-        worldPos: [hitX, hitY, hitZ],
-        normal: [nx, 0, nz],
-        approachSpeed: effApproach,
-        impulse: impulseMag,
-        index: i,
-        retired: c.retired,
-        rival: c.profile,
-        lightRub: effApproach < 4.6,
-      });
+  _rivalHit(c, i, approach, nx, nz) {
+    c.incidentCaution = Math.max(c.incidentCaution, 0.25);
+    c.atkOn = false;
+    if (approach < 4.6) return;
+    c.damage = clamp(c.damage + clamp((approach - 4.6) * 0.042, 0.03, 0.42), 0, 1);
+    if (approach > 8.5) this._recordHeavyIncident(i, this.raceElapsedMs * 0.001);
+    if (c.pitPhase !== "track" || c.retired) return;
+    if (approach >= RETIRE_APPROACH || c.damage > RETIRE_DAMAGE) {
+      this._retire(c, i, clamp(0.55 + approach * 0.024, 0.8, 1.25), nx, nz);
     }
+    // A high yaw impulse can spin the car. A centred hit need not do so.
+    if (!c.retired && Math.abs(c.yawRate) > 2.8) {
+      c.spinTimer = clamp(Math.abs(c.yawRate) * 0.25, 0.9, 2.4);
+      c.spinVelYaw = c.yawRate;
+      c.yawRate = 0;
+    }
+  }
 
-    // AI <-> AI clean separation & realistic wheel-to-wheel bump exchange (skip pitting cars!)
+  _resolveCarCollisions(playerSim, playerState) {
+    const p = this._playerBody, q = playerState.quat, h = this._hit;
+    p.pos[0] = playerState.pos[0]; p.pos[1] = playerState.pos[1] - 0.45; p.pos[2] = playerState.pos[2];
+    p.vel[0] = playerState.linVel[0]; p.vel[2] = playerState.linVel[2];
+    p.yaw = Math.atan2(2 * (q[0] * q[2] + q[3] * q[1]), 1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+    p.yawRate = playerState.angVel?.[1] ?? 0;
+    for (const c of this.cars) c.fixed = c.pitPhase !== "track"; // the pit path is constrained
+
     for (let i = 0; i < this.cars.length; i++) {
       const a = this.cars[i];
-      if (a.pitPhase !== "track" || a.wreck === WRECK_REMOVED || a.wreckPosed) continue;
-      for (let j = i + 1; j < this.cars.length; j++) {
-        const b = this.cars[j];
-        if (b.pitPhase !== "track" || b.wreck === WRECK_REMOVED || b.wreckPosed) continue;
-        const ds = signedDeltaS(a.s, b.s, this.geom.totalLen);
-        if (Math.abs(ds) > 4.5) continue;
-        const dLat = b.lat - a.lat;
-        if (Math.abs(dLat) > 1.98) continue;
-        const penLat = 1.98 - Math.abs(dLat);
-        const sgn = dLat >= 0 ? 1 : -1;
-        const push = Math.min(penLat * 0.52, 0.02); // at most 8 m/s, so nobody jumps sideways
-        a.lat -= sgn * push;
-        b.lat += sgn * push;
-        const avgVLat = 0.5 * (a.vLat + b.vLat);
-        a.vLat = avgVLat - sgn * 0.45;
-        b.vLat = avgVLat + sgn * 0.45;
-        a.incidentCaution = Math.max(a.incidentCaution, 0.25);
-        b.incidentCaution = Math.max(b.incidentCaution, 0.25);
-        const relV = Math.abs(a.v - b.v);
-        if (relV > 4.6 && Math.abs(ds) > 3 && !this._alone) this.stewards.contact({ front: ds > 0 ? j : i, back: ds > 0 ? i : j, approach: relV });
-        if (relV > 5.5) {
-          const avgV = 0.5 * (a.v + b.v);
-          a.v = avgV * 0.95;
-          b.v = avgV * 0.95;
-          a.damage = clamp(a.damage + 0.06, 0, 1);
-          b.damage = clamp(b.damage + 0.06, 0, 1);
-          if (relV > 8.5 || a.damage > 0.25 || b.damage > 0.25) {
-            const nowSec = this.raceElapsedMs * 0.001;
-            this._recordHeavyIncident(i, nowSec);
-            this._recordHeavyIncident(j, nowSec);
-          }
-          const sev = clamp(0.55 + relV * 0.024, 0.8, 1.2);
-          if (relV >= RETIRE_APPROACH || a.damage > RETIRE_DAMAGE) this._retire(a, i, sev, 0, 0, -sgn * relV * 0.2);
-          if (relV >= RETIRE_APPROACH || b.damage > RETIRE_DAMAGE) this._retire(b, j, sev, 0, 0, sgn * relV * 0.2);
+      if (a.wreck === WRECK_REMOVED || a.wreckPosed) continue;
+      const walls = !a.fixed && !a.retired && this._barriers?.(a.pos);
+      if (walls) for (const wall of walls) {
+        if (!carContact(a, wall, h)) continue;
+        strikeRival(a, sampleTrackAtS(this.track, this.geom, a.s, this._sampleBuf), h.jx, h.jz, h.dwA);
+        if (h.approach >= 0.35 && this.raceElapsedMs >= a.nextWallHit) {
+          a.nextWallHit = this.raceElapsedMs + 140;
+          this.rivalBarrierHits++;
+          this._rivalHit(a, i, h.approach, h.nx, h.nz);
         }
+      }
+      // The player and every rival use the same contact manifold. A heavy
+      // Box3D hit delivers its impulse over several ticks. Allow this before
+      // solving a second hit. Damage and radio calls have a longer cooldown.
+      if (!this._alone && !this.playerCarTaken && this.contactCooldowns[i] <= 0.104 && carContact(p, a, h)) {
+        const road = sampleTrackAtS(this.track, this.geom, a.s, this._sampleBuf);
+        const hit = this.contactCooldowns[i] <= 0 && h.approach >= 0.35;
+        const hitY = playerState.pos[1];
+        playerSim?.applyCarContact?.(h.x, hitY, h.z, h.jx / h.impulse, 0, h.jz / h.impulse,
+          hit ? Math.min(150, h.approach) : Math.min(4.5, h.approach), h.impulse, i + 1);
+        p.vel[0] += h.jx / CAR_MASS;
+        p.vel[2] += h.jz / CAR_MASS;
+        p.yawRate += h.dwA;
+        const lateralBefore = a.vLat * (road.sx * h.nx + road.sz * h.nz);
+        strikeRival(a, road, -h.jx, -h.jz, h.dwB);
+        if (hit) {
+          const locZ = (p.pos[0] - a.pos[0]) * Math.sin(p.yaw) + (p.pos[2] - a.pos[2]) * Math.cos(p.yaw);
+          if (this.stewards.mode !== "off") {
+            if (Math.abs(locZ) > 3) this.stewards.contact({ front: locZ > 0 ? PLAYER : i, back: locZ > 0 ? i : PLAYER, approach: h.approach });
+            else if (h.approach > 1.2 && lateralBefore > 0.6) this.stewards.excuse(PLAYER);
+          }
+          this._rivalHit(a, i, h.approach, -h.nx, -h.nz);
+          if (h.approach >= 9.6) this._recordHeavyIncident(PLAYER, this.raceElapsedMs * 0.001);
+          a.shy = 1.7;
+          this.contactCooldowns[i] = h.approach >= 4.6 ? 0.14 : 0.1;
+          this.lapContacts++;
+          this.totalContacts++;
+          this.onCarContact?.({
+            worldPos: [h.x, hitY, h.z], normal: [h.nx, 0, h.nz], approachSpeed: h.approach,
+            impulse: h.impulse, index: i, retired: a.retired, rival: a.profile, lightRub: h.approach < 4.6,
+          });
+        }
+      }
+      for (let j = i + 1; j < this.cars.length; ++j) {
+        const b = this.cars[j];
+        if (b.wreck === WRECK_REMOVED || b.wreckPosed || !carContact(a, b, h)) continue;
+        strikeRival(a, sampleTrackAtS(this.track, this.geom, a.s, this._sampleBuf), h.jx, h.jz, h.dwA);
+        strikeRival(b, sampleTrackAtS(this.track, this.geom, b.s, this._sampleBuf), -h.jx, -h.jz, h.dwB);
+        const pair = 8 * i + j;
+        if (this._pairReadyMs[pair] > this.raceElapsedMs || h.approach < 0.35) continue;
+        this._pairReadyMs[pair] = this.raceElapsedMs + 140;
+        this.rivalContacts++;
+        const ds = signedDeltaS(a.s, b.s, this.geom.totalLen);
+        if (h.approach > 4.6 && Math.abs(ds) > 3 && !this._alone) this.stewards.contact({ front: ds > 0 ? j : i, back: ds > 0 ? i : j, approach: h.approach });
+        this._rivalHit(a, i, h.approach, h.nx, h.nz);
+        this._rivalHit(b, j, h.approach, -h.nx, -h.nz);
       }
     }
   }
@@ -4303,7 +4212,7 @@ export class AIRaceManager {
       tel.rimAngle = nearFull ? c.steerRad * 2.4 : 0;
       tel.steer = nearFull ? clamp(c.steerRad / 0.52, -1, 1) : 0;
       tel.wetness = wetness;
-      tel.drsOpen = drsFlag ? 1 : 0;
+      tel.drsOpen = c.wingOpen;
       tel.drs = drsFlag;
       tel.backfire = c.overrunPop;
       tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;
@@ -4547,7 +4456,7 @@ export class AIRaceManager {
     pRow.pitStops = this.playerPitStops;
     pRow.compound = this.wet ? "W" : this.playerCompound;
     pRow.bestLapMs = this.playerBestLapMs;
-    pRow.drs = this.phase === "racing" && (this.playerDrsOpen || this.playerDrsEligible || this.playerDraftBest > 0.28);
+    pRow.drs = this.phase === "racing" && this.playerDrsOpen;
     pRow.sectorStates[0] = this.playerSectorStates[0];
     pRow.sectorStates[1] = this.playerSectorStates[1];
     pRow.sectorStates[2] = this.playerSectorStates[2];

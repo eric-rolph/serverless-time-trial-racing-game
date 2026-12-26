@@ -183,6 +183,11 @@ export class Sim {
 
   reset() { this.e.sim_reset(); }
 
+  /** Setup is a grid operation. Refuse to silently replay a different car. */
+  setSetup({ wing, bias, gearing }) {
+    if (!this.e.sim_set_setup?.(wing, bias, gearing)) throw new Error("Setup unavailable outside the grid");
+  }
+
   step(steer, throttle, brake, flags) {
     return this.e.sim_step(steer, throttle, brake, flags) >>> 0;
   }
@@ -269,7 +274,7 @@ export class Sim {
    *  chassis hash within ticks because gearing scales forces. */
   rpm() { return this.e.sim_rpm ? this.e.sim_rpm() : null; }
 
-  /** Engaged gear: 0 = reverse, 1..6 (ABI 1.4 export; null on older binaries).
+  /** Engaged gear: 0 = reverse, 1..8 (ABI 1.4 export; null on older binaries).
    *  Reports the OUTGOING gear during a shift in progress (DRIVETRAIN.md
    *  §6.5 item 10), so the HUD numeral flips at engagement, not request. */
   gear() { return this.e.sim_gear ? this.e.sim_gear() : null; }

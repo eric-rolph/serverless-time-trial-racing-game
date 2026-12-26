@@ -2390,7 +2390,7 @@ export class EngineAudio {
     if (this._open > 0 || this._light > 1) return;
     lap.x = (lap.x + dt / 47) % 1; // a lap takes 47 s
     const a = lap.x * Math.PI * 2, corner = Math.max(0, Math.sin(a * 5 + 0.7)), speed = 78 - 46 * corner * corner;
-    const gear = clamp(Math.round(1.4 + speed / 15), 2, 6), low = (gear - 1.9) * 15, rpm = 4300 + 2700 * clamp((speed - low) / 17);
+    const gear = clamp(Math.round(1.4 + speed / 15), 2, 8), low = (gear - 1.9) * 15, rpm = 4300 + 2700 * clamp((speed - low) / 17);
     lap.rpm += (rpm - lap.rpm) * (gear === lap.gear ? 1 - Math.exp(-dt * 6) : 1);
     lap.gear = gear;
     const x = 215 * Math.cos(a), z = 90 + 235 * Math.sin(a), dist = Math.hypot(x, z), rate = speed * (-x * Math.sin(a) + z * Math.cos(a)) / Math.max(1, dist);
@@ -4675,7 +4675,7 @@ export class EngineAudio {
         if (gear > this._cutGear) this._gripAt = t;
         else if (up) { hold(up, t); rampLin(up, 0, t + 0.004, 0, 1); }
       }
-    } else if (gear < 6 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
+    } else if (gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
       this._cutting = true; this._cutGear = gear; this._cutAt = t;
       if (up) { hold(up, t); setParamAt(up, 1, t, 0, 1); }
     }
@@ -5128,8 +5128,8 @@ export class EngineAudio {
     const nyqCap = Math.min(nyq, (this.ctx.sampleRate || 44100) * 0.42);
     // Teeth follow the ratios of the gearbox, so each gear sings its own note and a shift moves the note the way it
     // moves the engine. The final drive follows the wheels and does not care about the gear.
-    const gIdx = (gear != null && gear >= 0 && gear <= 6) ? (gear | 0) : -1;
-    const teeth = this._teeth[gIdx >= 0 ? gIdx : 6];
+    const gIdx = (gear != null && gear >= 0 && gear < this._ratios.length) ? (gear | 0) : -1;
+    const teeth = this._teeth[gIdx >= 0 ? gIdx : this._teeth.length - 1];
     const meshHz = clamp((turning / 60) * teeth * pitchAll, 40, nyqCap * 0.48);
     const pinionHz = clamp(shaftHz * 36 * pitchAll, 30, nyqCap * 0.45);
     target(this.gearPitch, meshHz, t, 0.02, 0.001);
@@ -5162,7 +5162,7 @@ export class EngineAudio {
       if (rpm < shiftCueRpm - 260 || (gear != null && gear !== this._shiftPipGear)) {
         this._shiftPipArmed = true;
       }
-      if (manualShift && rpm >= 7380 && throttle > 0.45 && gear >= 1 && gear < 6 && t >= this._overRevPipAfter) {
+      if (manualShift && rpm >= 7380 && throttle > 0.45 && gear >= 1 && gear < this._ratios.length - 1 && t >= this._overRevPipAfter) {
         const pipEnv = this.shiftPipEnv;
         const pipFreq = this.shiftPipFreq;
         this.cueBranch?.wake(t, 1);
@@ -5177,7 +5177,7 @@ export class EngineAudio {
         rampLin(pipEnv, warnPeak, t + 0.042, 0, 1);
         rampLin(pipEnv, 0, t + 0.068, 0, 1);
         this._overRevPipAfter = t + 0.22;
-      } else if (this._shiftPipArmed && rpm >= shiftCueRpm && throttle > 0.6 && gear >= 1 && gear < 6 && t >= this._shiftPipAfter) {
+      } else if (this._shiftPipArmed && rpm >= shiftCueRpm && throttle > 0.6 && gear >= 1 && gear < this._ratios.length - 1 && t >= this._shiftPipAfter) {
         const pipEnv = this.shiftPipEnv;
         const pipFreq = this.shiftPipFreq;
         this.cueBranch?.wake(t, 1);

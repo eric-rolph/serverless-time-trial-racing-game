@@ -68,7 +68,7 @@ export class TestDriver {
   step(steer, throttle, brake, flags = 0) {
     if (--this.wait <= 0) {
       const rpm = this.sim.rpm(), gear = this.sim.gear();
-      if (rpm > SHIFT_UP_RPM && gear < 6) { flags |= FLAG.SHIFT_UP; this.wait = 60; }
+      if (rpm > SHIFT_UP_RPM && gear < 8) { flags |= FLAG.SHIFT_UP; this.wait = 60; }
       else if (rpm < SHIFT_DOWN_RPM && gear > 1) { flags |= FLAG.SHIFT_DOWN; this.wait = 70; }
     }
     this.sim.step(Math.round(Math.max(-1, Math.min(1, steer)) * 32767), axis(throttle), axis(brake), flags);
@@ -197,7 +197,7 @@ export async function measure(wasmPath) {
   // Engine turns against wheel turns, past the clutch and well after the last change.
   const gears = [], gearRun = await TestDriver.create(module);
   let turned = 0, engine = 0, last = [0, 0], held = 0;
-  for (let i = 0; i < 60 * HZ && gears.length < 6; i++) {
+  for (let i = 0; i < 60 * HZ && gears.length < 8; i++) {
     gearRun.step(0, 1, 0);
     const now = [gearRun.s.wheels[2].spin, gearRun.s.wheels[3].spin];
     if (gearRun.sim.gear() !== gears.length + 1 || gearRun.sim.rpm() < 5000) held = 0;
@@ -292,7 +292,7 @@ export const CAR = Object.freeze({
   massKg: ${m.massKg},
   weightN: ${Math.round(m.massKg * G)},
   wheelRadius: 0.33,
-  /** Engine turns per wheel turn, 1st to 6th. */
+  /** Engine turns per wheel turn, 1st to 8th. */
   gears: Object.freeze(${list(m.gears)}),
   redlineRpm: 7500,
   /** Best automatic changes. */
@@ -308,9 +308,9 @@ export const CAR = Object.freeze({
 });
 
 /** Hybrid battery and movable wing (physics/src/vehicle.c). The motor gives full
- *  power up to fadeFrom m/s and fadeShare of it from fadeTo on. */
-export const HYBRID = Object.freeze({ capacityJ: 2e6, powerW: 120e3, minSpeed: 100 / 3.6, fadeFrom: 50, fadeTo: 75, fadeShare: 0.45 });
-export const DRS = Object.freeze({ drag: 0.85, rearDownforce: 0.75, minThrottle: 0.2 });
+ *  power up to fadeFrom, tapering to zero at fadeTo (m/s). */
+export const HYBRID = Object.freeze({ capacityJ: 4e6, powerW: 350e3, minSpeed: 50 / 3.6, fadeFrom: 290 / 3.6, fadeTo: 345 / 3.6, fadeShare: 0 });
+export const DRS = Object.freeze({ drag: 0.68, frontDownforce: 0.66, rearDownforce: 0.62, minThrottle: 0.2 });
 
 /** Full throttle with automatic gears; with the battery; with the wing open. */
 export const ACCEL = ${list(m.accel)};

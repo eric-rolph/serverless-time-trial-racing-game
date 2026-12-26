@@ -12,15 +12,14 @@ differs, it is history: the rules hold, the numbers belong to the 1,350 kg car.
 | | |
 | --- | --- |
 | Mass | 800 kg with driver, 41% on the front axle |
-| Ratios 1st to 6th, reverse | 8.6 / 6.7 / 5.4 / 4.42 / 3.62 / 2.95, 9.0 |
-| Speed at the limiter 1st to 5th | 108 / 139 / 173 / 211 / 258 km/h |
-| Top speed in 6th | 289 km/h (drag) |
-| Engine | 738 Nm at 4,200 rpm, 445 kW near 6,600 rpm, limiter 7,500 rpm |
-| Torque map | at most 300 / 355 / 480 / 610 / 715 / 800 Nm at the crank in reverse and 1st to 5th gear. In the rain 35% less in 1st, falling to nothing less in 6th |
-| Best automatic changes | up at 6,950 rpm, down at 4,300 rpm |
-| Brakes | 2,250 Nm front, 1,630 Nm rear per wheel. By wire the rear is held to 540 Nm + 0.27 Nm per m²/s², 30% less on a soaked road |
+| Ratios 1st to 8th, reverse | 8.60 / 6.70 / 5.40 / 4.48 / 3.92 / 3.44 / 3.06 / 2.59, −9.00. Setup scales these by 94–106% |
+| Peak in 8th | 341 km/h with active aero and boost requested, [test procedure](FORMULA-26.md) |
+| Engine | Effective crank model with 738 Nm at 4,200 rpm and a soft cut near 7,500 rpm |
+| Torque map | 300 Nm reverse, then 390 / 515 / 650 / 775 / 800 / 800 / 800 / 800 Nm. The wet map reduces engine torque by up to 47% |
+| Shift cues | 6,750 rpm on combustion alone, 7,250 rpm with electric assist |
+| Brakes | 2,250 Nm front and 1,630 Nm rear per wheel before brake management at stock bias. Each detent transfers 1% of the total |
 | Anti-roll bars | 23 kN/m front, 11 kN/m rear |
-| Battery | 2 MJ, 120 kW from 100 km/h, falling to 45% of that at 270 km/h. At most 260 Nm at the crank |
+| Battery | 4 MJ, up to 350 kW above 50 km/h, 500 Nm motor limit, 8.5 MJ recovery cap per lap |
 
 The cap lets a driver put the throttle down in 1st and 2nd gear without
 spinning the rear wheels on a warm, dry road, and still leaves enough torque to
@@ -30,11 +29,7 @@ the same, so charging never changes the balance.
 
 ## 1. Gearbox (sequential, no clutch pedal)
 
-- **6 forward gears + reverse.** Overall ratios (incl. final drive), tuned so:
-  1st tops ~95 km/h @ redline with launch wheelspin available (drive force >
-  rear grip in 1st/2nd), 6th tops ~270–280 km/h (power-limited: 178 kW vs
-  0.42·v² drag ⇒ v_max ≈ 75 m/s). Starting point: 11.8 / 8.9 / 7.0 / 5.6 /
-  4.4 / 3.5, reverse ≈ 1st. Refine against the torque curve.
+- **8 forward gears + reverse.** See the stock ratios and setup range above.
 - **Shift inputs are part of the deterministic input log** (CONTRACTS §2):
   flags bit 1 = shift_up, bit 2 = shift_down. The kernel **edge-detects**
   (rising edge = one shift request; previous-flags state lives in Vehicle).
@@ -78,7 +73,7 @@ the same, so charging never changes the balance.
 ## 4. New exports (ABI 1.4, additive)
 
 - `float sim_rpm(void)` — engine rpm. Output-only, unhashed.
-- `int32_t sim_gear(void)` — 0 = reverse, 1..6. Output-only, unhashed.
+- `int32_t sim_gear(void)` — 0 = reverse, 1..8. Output-only, unhashed.
 - Gear/ω_e are dynamics state like tire temps and damage: not in SimStateV1
   (its 200-byte layout is frozen), not hashed directly — divergence would
   surface in the chassis hash within ticks because gearing scales forces.

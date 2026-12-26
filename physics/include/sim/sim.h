@@ -43,7 +43,7 @@ extern "C" {
 // deterministic input log, so replays are bit-honest by construction.
 #define SIM_FLAG_SHIFT_UP 0x0002u
 #define SIM_FLAG_SHIFT_DOWN 0x0004u
-#define SIM_FLAG_DRS 0x0008u   // ABI 1.9: open the rear wing (works inside a zone only)
+#define SIM_FLAG_DRS 0x0008u   // ABI 1.9: open both wings (works inside a zone only)
 #define SIM_FLAG_BOOST 0x0010u // ABI 1.9: spend the energy store
 
 // ---------------------------------------------------------------------------
@@ -182,7 +182,7 @@ float sim_damage( uint32_t component );
 // tire temperature). Added in ABI 1.4 (additive); hosts may ignore.
 float sim_rpm( void );
 
-// Engaged gear: 0 = reverse, 1..6 forward (docs/DRIVETRAIN.md §4). During a
+// Engaged gear: 0 = reverse, 1..8 forward (docs/DRIVETRAIN.md §4). During a
 // shift the outgoing gear is reported until the new gear engages. No loaded
 // world returns 1 (the spawn gear). Output-only. Added in ABI 1.4 (additive).
 int32_t sim_gear( void );
@@ -402,8 +402,12 @@ sim_ptr_t sim_drs_zone_ptr( void );
 // or the zone ends.
 float sim_drs_open( void );
 
-// Energy store 0..1 (2 MJ), full at reset. Braking fills it at up to 120 kW,
-// SIM_FLAG_BOOST spends it at up to 120 kW above 100 km/h.
+// ABI 1.10: signed setup detents. Only before the first tick, after reset/grid placement.
+// Returns 1 on success, 0 for invalid settings or a car already under way.
+int32_t sim_set_setup( int32_t wing, int32_t bias, int32_t gearing );
+
+// Energy store 0..1 (4 MJ), full at reset. Braking recovers up to 350 kW.
+// SIM_FLAG_BOOST requests up to 350 kW above 50 km/h.
 float sim_energy( void );
 float sim_boost( void ); // 0..1, how hard the motor pushes right now
 

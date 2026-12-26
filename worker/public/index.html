@@ -499,7 +499,7 @@
         <div id="gearLine">
           <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
           <div id="assistFlags">
-            <span class="aflag" id="flagDrs" title="The rear wing is open">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Wheel locked</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
+            <span class="aflag" id="flagDrs" title="Both wings are in straight mode">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Wheel locked</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
             <span id="damage"></span>
           </div>
         </div>
@@ -765,6 +765,10 @@
       <div class="row" id="cueSetting" hidden><label for="turnCues">Turn signs<small>Next turn, distance and speed</small></label><input type="checkbox" id="turnCues" checked></div>
       <div class="row"><label for="ghostChoice">Ghost to race<small>The lap you drive against</small></label><select id="ghostChoice"><option value="next">Next rival</option><option value="best">My best</option><option value="first">First place</option><option value="off">Off</option></select><input type="checkbox" id="showGhost" checked hidden></div>
       <div class="row"><label>Driving hints<small>The tips of your first laps</small></label><button id="hintsAgain" type="button">Show again</button></div>
+      <h3>Car setup · next start</h3>
+      <div class="row"><label for="carWing">Wing trim<small>Less drag to the left, more grip to the right</small></label><input type="range" id="carWing" min="-3" max="3" value="0"><output for="carWing" id="carWingVal">0</output></div>
+      <div class="row"><label for="carBias">Front brake balance<small>Move braking force toward the front to steady the rear</small></label><input type="range" id="carBias" min="-4" max="4" value="0"><output for="carBias" id="carBiasVal">58%</output></div>
+      <div class="row"><label for="carGearing">Final drive<small>Longer gears to the left, shorter to the right</small></label><input type="range" id="carGearing" min="-3" max="3" value="0"><output for="carGearing" id="carGearingVal">100%</output></div>
       <details class="moreRows" data-tab="driving"><summary>More</summary>
         <h3>Keyboard</h3>
         <div class="row"><label for="keyResponse">Steering speed<small>How fast the wheel follows the keys</small></label><input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
@@ -869,14 +873,14 @@
   <div id="keys">
     <section><h3>Drive</h3>
       <p><span><kbd data-action="gas" data-slot="0"></kbd> <kbd data-action="gas" data-slot="1"></kbd></span>Accelerate</p><p><span><kbd data-action="brake" data-slot="0"></kbd> <kbd data-action="brake" data-slot="1"></kbd></span>Brake</p><p><span><kbd data-action="steerLeft" data-slot="0"></kbd> <kbd data-action="steerRight" data-slot="0"></kbd> <kbd data-action="steerLeft" data-slot="1"></kbd> <kbd data-action="steerRight" data-slot="1"></kbd></span>Steer</p>
-      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open the rear wing</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p><p><span><kbd>Esc</kbd></span>Menu</p></section>
+      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open both wings</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p><p><span><kbd>Esc</kbd></span>Menu</p></section>
     <section><h3>Race</h3>
       <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd>N</kbd></span>Page on the wheel display</p></section>
     <section><h3>Camera</h3>
       <p><span><kbd data-action="camera"></kbd> <kbd>1</kbd>–<kbd>7</kbd></span>Change camera</p><p><span><kbd>[</kbd> <kbd>]</kbd></span>Look left, right</p><p><span><kbd data-action="lookBack"></kbd></span>Look back</p><p><span><kbd>V</kbd></span>Mirror at the top</p><p><span><kbd>H</kbd></span>Halo in the cockpit</p><p><span><kbd>O</kbd></span>Clear the visor</p></section>
     <section><h3>Other</h3>
       <p><span><kbd>Shift+V</kbd></span>Racing line</p><p><span><kbd>T</kbd></span>Pedal and tyre traces</p><p><span><kbd>U</kbd></span>Display layout</p><p><span><kbd>L</kbd></span>Light</p><p><span><kbd>M</kbd></span>Sound</p><p><span><kbd>I</kbd></span>Setup</p><p><span><kbd>F1</kbd></span>This page</p></section>
-    <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS rear wing · LS handbrake · Y camera · D-pad ↓ pit · View restart</p>
+    <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS active aero · LS handbrake · Y camera · D-pad ↓ pit · View restart</p>
   </div>
   <div id="rules"><h3>Rules</h3>
     <ul><li>A lap starts from standstill. In a time trial the clock starts when you accelerate.</li><li>Be on the track at every sector line, or the lap does not count.</li><li>A lap is not ranked if all four wheels leave the track three times, or once for more than a second.</li><li>Every posted lap is driven again by the referee before it is ranked.</li><li>The circuit changes every three days. Your medals stay.</li></ul></div>

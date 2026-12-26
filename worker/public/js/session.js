@@ -1,7 +1,7 @@
 import { circuitGuide } from "./track.js";
 import { fmtMs } from "./lap.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
-import { DT_MS } from "./sim.js";
+import { DT_MS, Sim } from "./sim.js";
 import { resultView } from "./result-view.js";
 import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard } from "./next-goal.js";
 import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
@@ -104,6 +104,7 @@ export function loadingCircuit(track, hash) {
 
 export function describeTrack(track, hash, practice) {
   const { guide, route } = placeOfTrack(track, hash);
+  career.sim = Sim.build ?? "";
   loadingCircuit(track, hash);
   resultView.circuit(route, guide, track);
   driverPage.connect(career, place);
@@ -673,7 +674,7 @@ export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, 
   const { house, entries } = screens.data;
   const medal = medalOf(lapMs, medalTimes(house, entries?.length ? entries[0].ms : null)) ?? MEDAL_WORD[m.medal] ?? null;
   if (m.counts !== false && place.id) {
-    const before = career.circuits().find((c) => c.id === place.id)?.medal ?? null;
+    const before = career.circuits().find((c) => c.id === place.id && c.sim === career.sim)?.medal ?? null;
     const licence = career.licence().level;
     news.push(...achieved(career.lap({ circuit: circuitEntry(house?.author ?? null), ms: lapMs, medal, wet: Boolean(m.wet) })));
     if (medal && medal !== before && (!before || ["bronze", "silver", "gold"].indexOf(medal) > ["bronze", "silver", "gold"].indexOf(before))) {

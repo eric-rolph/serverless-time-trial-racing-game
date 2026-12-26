@@ -2,13 +2,15 @@
 // that sets how fast he takes corners, how late he brakes and how early he is back on the throttle. It is solved per
 // circuit so that he laps in the time his level asks for.
 
-import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, brakingAt, lateralAt } from "./car-data.js";
+import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt } from "./car-data.js";
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 // Shares of what the car can do at the most, in the lap an author's time stands for
 const CORNER = 0.9, BRAKE = 0.8, EXIT = 0.62;
-const WET_TRACTION = 0.4; // full throttle in the rain, as a share of the grip in corners
+// The rain torque map in vehicle.c acts before drag. Approximate the
+// engaged gear from the upshift speed when planning a full-throttle exit.
+const UPSHIFT = KERNEL.gears.map(ratio => KERNEL.shiftUpRpm * KERNEL.wheelRadius * Math.PI / (30 * ratio));
 const WET_CARE = 0.9;     // nobody goes as near to the limit in the rain
 const sideGrip = (v, wet) => (wet ? WET_CARE * lateralAt(v, true) : lateralAt(v, false));
 
@@ -31,13 +33,26 @@ export const CAR = (() => {
   });
 })();
 
-/** Full-throttle acceleration at speed `v`, air drag included. */
-export const engineAccel = (v, wet = false) => (wet ? Math.min(accelAt(v), WET_TRACTION * lateralAt(v, true)) : accelAt(v));
-/** The share of its power the electric motor still gives at speed `v`: it comes in late and fades when the car is fast. */
-export const boostShare = (v) => (v > CAR.boostFrom
-  ? Math.min(1, (v - CAR.boostFrom) / 3) * (1 - (1 - HYBRID.fadeShare) * clamp((v - HYBRID.fadeFrom) / (HYBRID.fadeTo - HYBRID.fadeFrom), 0, 1)) : 0);
-/** What the electric motor adds at full power. */
-export const boostAccel = (v) => (v > CAR.boostFrom ? (boostShare(v) * CAR.boost) / v : 0);
+/** Full-throttle acceleration includes drag. Continue drag above the end of
+ * the table so a tow or deployment cannot accelerate a car indefinitely. */
+export const engineAccel = (v, wet = false) => {
+  const pull = v > CAR.vmax ? CAR.drag * (CAR.vmax ** 3 / v - v * v) : accelAt(v);
+  if (!wet) return pull;
+  let gear = 1;
+  while (gear < UPSHIFT.length && v >= UPSHIFT[gear - 1]) ++gear;
+  const rain = 0.47 * clamp((7 - gear) / 5, 0, 1);
+  return pull - (pull + CAR.drag * v * v) * rain;
+};
+/** Same normal deployment limit as vehicle.c. No Overtake permission. */
+export const boostShare = (v) => {
+  if (v <= CAR.boostFrom) return 0;
+  const kmh = v * 3.6;
+  return clamp(Math.min(1800 - 5 * kmh, 6900 - 20 * kmh) * 1000 / HYBRID.powerW, 0, 1);
+};
+/** Low gears run into the torque limit first. Use the sampled extra pull
+ * there. At high speed the DC power limit tapers to zero. */
+export const boostAccel = (v) => v <= CAR.boostFrom ? 0
+  : Math.min(Math.max(0, boostAccelAt(v) - accelAt(v)), CAR.boost * boostShare(v) / v);
 /** The hardest braking at speed `v`. */
 export const brakeAccel = (v, wet = false) => brakingAt(v, wet);
 

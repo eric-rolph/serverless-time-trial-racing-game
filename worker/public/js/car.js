@@ -13926,6 +13926,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       const fwL = detParts.front_wing_L;
       const fwR = detParts.front_wing_R;
+      // Straight mode flattens both front halves around the mounting line.
+      // Their groups share the chassis origin. Translate back to the hinge
+      // after pitching so the wing stays attached to the nose.
+      const fwPitch = -0.08 * drsOpen, fwY = 1.96 * Math.sin(fwPitch), fwZ = 1.96 * (1 - Math.cos(fwPitch));
       const fwBaseAng = aeroQ > 1e-6 ? 0.015 * aeroQ : 0;
       if (fwL && fwL.parent === group) {
         const dL = partDmg("front_wing_L");
@@ -13933,8 +13937,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const lDroop = lLoose > 0 ? lLoose * 0.085 + Math.sin(timeSec * (20.0 + lLoose * 14.0) + 0.6) * 0.048 * lLoose * spdFlap : 0;
         const angL = fwBaseAng + fwOscL + lDroop;
         fwL.rotation.z = angL !== 0 ? -angL : 0;
-        fwL.rotation.x = fwOscL * 1.2 + (lLoose > 0 ? Math.cos(timeSec * 25.0) * 0.035 * lLoose * spdFlap : 0);
-        fwL.position.set(0, angL !== 0 ? 0.17 * Math.sin(angL) : 0, 0);
+        fwL.rotation.x = fwPitch + fwOscL * 1.2 + (lLoose > 0 ? Math.cos(timeSec * 25.0) * 0.035 * lLoose * spdFlap : 0);
+        fwL.position.set(0, fwY + 0.17 * Math.sin(angL), fwZ);
       }
       if (fwR && fwR.parent === group) {
         const dR = partDmg("front_wing_R");
@@ -13942,8 +13946,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         const rDroop = rLoose > 0 ? rLoose * 0.085 + Math.sin(timeSec * (21.0 + rLoose * 14.0) + 1.9) * 0.048 * rLoose * spdFlap : 0;
         const angR = fwBaseAng + fwOscR + rDroop;
         fwR.rotation.z = angR;
-        fwR.rotation.x = fwOscR * 1.2 + (rLoose > 0 ? Math.sin(timeSec * 27.0) * 0.035 * rLoose * spdFlap : 0);
-        fwR.position.set(0, angR !== 0 ? 0.17 * Math.sin(angR) : 0, 0);
+        fwR.rotation.x = fwPitch + fwOscR * 1.2 + (rLoose > 0 ? Math.sin(timeSec * 27.0) * 0.035 * rLoose * spdFlap : 0);
+        fwR.position.set(0, fwY + 0.17 * Math.sin(angR), fwZ);
       }
       // Pre-detachment loose-part flutter & droop on damaged left/right mirror housings
       for (let mi = 0; mi < 2; mi++) {

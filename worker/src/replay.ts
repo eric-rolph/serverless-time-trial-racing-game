@@ -27,6 +27,7 @@ interface SimExports {
   sim_load_track(ptr: number, len: number): number;
   sim_register_colliders?(ptr: number, count: number): number;
   sim_reset(): void;
+  sim_set_setup?(wing: number, bias: number, gearing: number): number;
   sim_replay(logPtr: number, tickCount: number): number;
   sim_state_hash_lo(): number;
   sim_state_hash_hi(): number;
@@ -131,6 +132,9 @@ export function replayLap(
       }
     }
     sim.sim_reset();
+    if (log.version === 2 && (!log.setup || sim.sim_set_setup?.(log.setup.wing, log.setup.bias, log.setup.gearing) !== 1)) {
+      return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+    }
 
     // Tick records live at rawLog[ticksByteOffset .. +8*tickCount] — copy them
     // verbatim into preallocated wasm memory; sim_replay consumes the exact quantized integers.

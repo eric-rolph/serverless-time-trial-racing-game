@@ -3,8 +3,8 @@
 //
 //   node tools/rival_calibrate.mjs [track.bin ...]
 //
-// It drives the real car flat out along the longest straight of the circuits and prints how the engine table of
-// rival-pace.js (or of car-data.js, once that exists) compares, then checks the lap times of all four levels.
+// Compare the WASM car and the two-axle rival from a standing start on the
+// longest straight in dry and wet conditions. Check all four pace plans.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,6 +15,8 @@ const { buildTrackKinematics } = await js("ai-race.js");
 const { parseTrack } = await js("track.js");
 const { Sim } = await js("sim.js");
 const pace = await js("rival-pace.js");
+const { CAR } = await js("car-data.js");
+const { driveRival, rivalGear } = await js("rival-dynamics.js");
 const DT = 1 / 400;
 
 const files = process.argv.length > 2 ? process.argv.slice(2) : readdirSync(join(root, "assets/tracks"))
@@ -37,14 +39,17 @@ let from = best.end;
 for (let d = 0; d < best.len - 10; d += geom.segLen[from]) from = (from - 1 + S) % S;
 console.log(`straight of ${best.len.toFixed(0)} m on ${name}`);
 
-const wasm = new WebAssembly.Module(readFileSync(join(root, "worker/assets/sim.wasm")));
+const wasm = new WebAssembly.Module(readFileSync(join(root, "assets/practice/ar01.wasm")));
 let bad = 0;
 for (const wet of [false, true]) {
   const sim = await Sim.instantiate(wasm);
   sim.loadTrack(bytes, wet);
   const c = track.center[from], t = track.tangent[from], u = track.up[from];
   sim.setGridPose(c[0] + u[0] * 0.9, c[1] + u[1] * 0.9, c[2] + u[2] * 0.9, Math.atan2(t[0], t[2]));
-  let s = sim.state(), v = 0, throttle = 0.5, way = 0, shift = 0;
+  let s = sim.state(), throttle = 0.5, way = 0, shift = 0;
+  const road = { kappa: 0 };
+  const rival = { v: 0, vLat: 0, lat: 0, steerRad: 0, crab: 0, yawRate: 0, damage: 0, gear: 1,
+    dirtyAirLevel: 0, draftLevel: 0, energy: 1, recovered: 0, wingOpen: 0, brake: 0, throttle: 0 };
   const real = [], table = [];
   for (let k = 0; k < 400 * 14 && way < best.len - 20; k++) {
     // Straight on, and just as much throttle as the rear tyres take
@@ -54,12 +59,13 @@ for (const wet of [false, true]) {
     const slip = Math.max(s.wheels[2].slipRatio, s.wheels[3].slipRatio);
     throttle = Math.max(0.2, Math.min(1, throttle + (slip > 0.14 ? -0.03 : 0.01)));
     let flags = 0;
-    if (--shift <= 0 && sim.rpm() > 7150 && sim.gear() < 6) { flags = 2; shift = 110; }
+    if (--shift <= 0 && sim.rpm() > CAR.shiftUpRpm && sim.gear() < CAR.gears.length) { flags = 2; shift = 110; }
     sim.step(Math.round(steer * 32767), Math.round(throttle * 65535), 0, flags);
     s = sim.state();
     way += s.speed * DT;
-    v += pace.engineAccel(v, wet) * DT;
-    if (k % 400 === 399) { real.push(s.speed); table.push(v); }
+    driveRival(rival, DT, wet, road, 100, 0, 1, 1, 0);
+    rivalGear(rival);
+    if (k % 400 === 399) { real.push(s.speed); table.push(rival.v); }
   }
   console.log(wet ? "wet" : "dry", "speed after each second, car   ", real.map((x) => x.toFixed(1)).join(" "));
   console.log("   ", "                         rivals", table.map((x) => x.toFixed(1)).join(" "));
@@ -68,7 +74,7 @@ for (const wet of [false, true]) {
   if (Number.isFinite(a - b)) {
     console.log(`    100 to 173 km/h: car ${a.toFixed(2)} s, rivals ${b.toFixed(2)} s`);
     if (Math.abs(a - b) > 0.4) bad++;
-  }
+  } else { console.error("No 100 to 173 km/h comparison on this straight"); bad++; }
 }
 
 for (const { name: n, track: tr, geom: g } of circuits) {
@@ -83,5 +89,5 @@ for (const { name: n, track: tr, geom: g } of circuits) {
   }
   console.log(`${n}: author ${(pace.authorMs(tr, g) / 1000).toFixed(1)} s, levels dry ${line.slice(0, 4).join(" ")} wet ${line.slice(4).join(" ")}`);
 }
-console.log(bad ? `${bad} numbers are off: set CAR in rival-pace.js from the car's table.` : "The rivals have the player's car.");
+console.log(bad ? `${bad} numbers differ from the selected tolerances.` : "Sprint and pace plans within tolerance.");
 process.exitCode = bad ? 1 : 0;

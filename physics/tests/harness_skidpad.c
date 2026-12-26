@@ -1,6 +1,6 @@
 // harness_skidpad.c — docs/DRIVETRAIN.md §5/§7 gate 5: steady-state balance.
 //
-//   1. steady-state lateral grip on a R = 60 m skidpad lands in 1.67-1.80 g
+//   1. steady-state lateral grip on a R = 60 m skidpad lands in 1.85-2.05 g
 //      (measured as v^2/r over a sustained window at the limit).
 //   2. mild limit understeer: the FRONT axle runs the larger slip angle at
 //      the limit (front slips first — stable).
@@ -43,7 +43,7 @@ static int g_failures = 0;
 // Mirrors of kTuning constants (deliberately static in src/vehicle.c).
 #define TRACK_HALF 0.84f
 #define WHEEL_RADIUS 0.33f
-#define AERO_CL_TOTAL ( 1.15f + 2.20f )
+#define AERO_CL_TOTAL ( 1.72f + 3.38f )
 #define MASS_TOTAL 800.0f
 
 static double s_cx[N_SAMPLES], s_cz[N_SAMPLES];
@@ -158,7 +158,7 @@ int main( void )
 			shift_cd--;
 		}
 		uint32_t flags = 0;
-		if ( sim_gear() < 6 && sim_rpm() > 7200.0f && shift_cd == 0 )
+		if ( sim_gear() < 8 && sim_rpm() > 7200.0f && shift_cd == 0 )
 		{
 			flags = SIM_FLAG_SHIFT_UP;
 			shift_cd = 40;
@@ -281,14 +281,14 @@ int main( void )
 			(double)( max_roll * 57.29578f ) );
 
 	// Tyres near 1.45 g on their own, the rest is downforce at ~115 km/h.
-	CHECK( best_alat / G >= 1.67f && best_alat / G <= 1.80f, "steady-state 1.67-1.80 g" );
+	CHECK( best_alat / G >= 1.85f && best_alat / G <= 2.05f, "steady-state 1.85-2.05 g" );
 	CHECK( mean_slip_f > mean_slip_r + 0.002f, "mild limit understeer: front axle runs the larger slip angle" );
 	CHECK( mean_slip_f - mean_slip_r < 0.09f, "understeer stays MILD (< ~5 deg of push)" );
 
 	// Quasi-static rollover threshold with the downforce term at limit speed:
 	// a_roll = (g + F_down/m) * track_half / h_com. Downforce adds restoring
 	// moment (applied at axle height ~ near the roll axis) without lateral
-	// force, so it raises the tipping limit; grip (1.67-1.80 g) must stay
+	// force, so it raises the tipping limit; grip (1.85-2.05 g) must stay
 	// clearly below it.
 	float f_down = AERO_CL_TOTAL * mean_v * mean_v;
 	float a_roll = ( G + f_down / MASS_TOTAL ) * TRACK_HALF / h_com;

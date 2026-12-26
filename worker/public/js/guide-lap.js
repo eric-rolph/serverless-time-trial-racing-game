@@ -16,9 +16,8 @@ export const guidePace = wet => wet
 
 // Back-propagate a braking envelope from each bend, using actual sample
 // distances. Two passes account for approaches across the timing line.
-export function speedPlan(track, lateral = 8.2, braking = 8.6, wet = false) {
+export function speedPlan(track, lateral = 8.2, braking = 8.6, wet = false, top = CAR.topSpeed - 2) {
   const grip = lateral / lateralAt(0, wet), stop = braking / brakingAt(0, wet);
-  const top = CAR.topSpeed - 2;
   const kappa = smoothedCurvature(track, 7).map(k => Math.max(.0001, Math.abs(k)));
   const speeds = kappa.map(k => {
     let lo = 0, hi = top;
@@ -48,12 +47,12 @@ export function speedPlan(track, lateral = 8.2, braking = 8.6, wet = false) {
  *  the car can do without the downforce. The battery waits while a rear tyre
  *  spins: its push would turn the car of a player who keeps the throttle down. */
 export function autoDeploy({ speed, throttle, brake, steer = 0, energy = 1, slip = 0 }) {
-  if (brake > .02 || throttle < .8 || speed < 25) return 0;
+  if (brake > .02 || throttle < .8 || speed < 50 / 3.6) return 0;
   const turn = Math.abs(steer) * speed;
   return (turn < 4 ? FLAG.DRS : 0) | (energy > .02 && turn < 6 && slip < .1 ? FLAG.BOOST : 0);
 }
 
-export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false, colliders = null } = {}) {
+export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false, colliders = null, setup = null } = {}) {
   // A wet run starts braking earlier and uses less of the polished line.
   const pace = guidePace(wet);
   const speeds = speedPlan(track, lateral ?? pace.lateral, braking ?? pace.braking, wet);
@@ -68,6 +67,7 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
   const ticks = new LapInputs(TICK_RATE * 300);
   const q = {}, drive = { speed: 0, throttle: 0, brake: 0, steer: 0, energy: 1 };
   sim.loadTrack(track.bytes, wet);
+  if (setup) sim.setSetup(setup);
   const worldColliders = Array.isArray(colliders) ? colliders : buildWorldColliders(track);
   if (worldColliders.length) sim.registerColliders?.(worldColliders);
   let s = sim.state(), throttle = 0, brake = 0, steer = 0, cooldown = 0;
@@ -102,7 +102,7 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
     brake += (pressure - brake) * .055;
     let flags = 0;
     if (--cooldown <= 0) {
-      if (sim.rpm() > CAR.shiftUpRpm && sim.gear() < 6) flags = 2;
+      if (sim.rpm() > CAR.shiftUpRpm && sim.gear() < CAR.gears.length) flags = 2;
       else if (sim.rpm() < CAR.shiftDownRpm && sim.gear() > 1) flags = 4;
       if (flags) cooldown = 150;
     }
@@ -119,7 +119,7 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
     if (status & (STATUS.ERROR | STATUS.LAP_INVALID | STATUS.OFF_TRACK | STATUS.LIMITS)) break;
     if (status & STATUS.LAP_COMPLETE) {
       if (sim.lapTimeTicks() !== ticks.length) break;
-      return buildLapLog(track.bytes, ticks, sim.stateHash(), ticks.length);
+      return buildLapLog(track.bytes, ticks, sim.stateHash(), ticks.length, setup);
     }
   }
   throw new Error(`Guide lap unavailable at ${Math.round(100 * s.lapProgress)}% of this circuit`);

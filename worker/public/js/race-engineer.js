@@ -414,7 +414,7 @@ export class StrategyAdvisor {
       ? ctx.behindCode
       : (cached?.behindCode || (pos > 0 ? `P${pos + 1}` : "the car behind"));
     const drsActive = Boolean(ctx?.drsActive ?? cached?.drsActive);
-    const drsEligible = Boolean(ctx?.drsEligible ?? cached?.drsEligible) || (Number.isFinite(gapAhead) && gapAhead > 0.02 && gapAhead < 1.0);
+    const drsEligible = Boolean(ctx?.drsEligible ?? cached?.drsEligible);
 
     if (pos === 1 || (!Number.isFinite(gapAhead) && Number.isFinite(gapBehind))) {
       if (Number.isFinite(gapBehind)) {
@@ -436,8 +436,8 @@ export class StrategyAdvisor {
       } else if (tr.samplesAhead >= 2 && tr.aheadDeltaPerLap >= 0.05) {
         line += `, and pulls away by ${tr.aheadDeltaPerLap.toFixed(1)} a lap`;
       }
-      if (drsActive) line += ". Your wing is open, go.";
-      else if (drsEligible) line += ". Close enough to open the wing.";
+      if (drsActive) line += ". Straight mode active, go.";
+      else if (drsEligible) line += ". Straight mode is available.";
       else line += ".";
 
       if (Number.isFinite(gapBehind) && (gapBehind <= 2.2 || (tr.samplesBehind >= 2 && tr.behindDeltaPerLap <= -0.08))) {
@@ -1035,9 +1035,7 @@ export class RaceEngineerDirector {
 
     if (norm === "gap") {
       msg = this.strategy.formatGapQuery(ctx, this._cachedTel);
-      const gAhead = Number.isFinite(ctx?.gapAheadSec) ? ctx.gapAheadSec : this._cachedTel.gapAheadSec;
-      const drsNow = Boolean(ctx?.drsActive ?? ctx?.drsEligible ?? this._cachedTel.drsEligible)
-        || (Number.isFinite(gAhead) && gAhead > 0.02 && gAhead < 1.0);
+      const drsNow = Boolean((ctx?.drsActive ?? this._cachedTel.drsActive) || (ctx?.drsEligible ?? this._cachedTel.drsEligible));
       chime = drsNow ? "drs" : "query";
       emotion = drsNow ? "focused" : "calm";
     } else if (norm === "pit") {
@@ -1278,9 +1276,9 @@ export class RaceEngineerDirector {
         && this._mayCall("drs_range", 2, t)) {
         const v = this._wording("drs_range"), g = gapAhead.toFixed(1), m = Math.round(drsM / 50) * 50, who = tel.aheadCode;
         return this.emit("drs_range", m >= 50
-          ? (v === 0 ? `You may open the wing in ${m} metres. ${who} is ${g} ahead.` : v === 1 ? `${who} is ${g} ahead. Wing zone in ${m} metres.`
-            : v === 2 ? `You're close enough to ${who}. You may open the wing in ${m} metres.` : `${m} metres to the wing zone, stay close to ${who}.`)
-          : (v === 0 ? `Open the wing and go after ${who}.` : v === 1 ? `${who} is ${g} ahead. Open the wing.` : v === 2 ? `Wing open now, go after ${who}.` : `Within a second of ${who}, use the wing.`),
+          ? (v === 0 ? `Straight mode in ${m} metres. ${who} is ${g} ahead.` : v === 1 ? `${who} is ${g} ahead. Straight mode in ${m} metres.`
+            : v === 2 ? `Stay in ${who}'s tow. Straight mode in ${m} metres.` : `${m} metres to straight mode, stay close to ${who}.`)
+          : (v === 0 ? `Open the wings and go after ${who}.` : v === 1 ? `${who} is ${g} ahead. Open the wings.` : v === 2 ? `Straight mode now, go after ${who}.` : `Use straight mode to catch ${who}.`),
         ENGINEER_PRIORITY.TACTICAL, t, FOCUSED);
       }
 

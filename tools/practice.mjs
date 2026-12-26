@@ -11,6 +11,7 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { fnv1a64 } from "../worker/public/js/track.js";
+import { WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
 
 const host = "127.0.0.1";
 const worker = fileURLToPath(new URL("../worker/", import.meta.url));
@@ -56,12 +57,23 @@ async function indexPublic(files, dir, prefix = "/") {
 }
 
 /**
- * The laps the game brings along are driven before a circuit goes live. Here they are driven when a page first asks for
- * them, which takes about a minute, and kept in the temporary folder for the next time.
+ * Reuse the staged set when all laps match this car, layout and circuit.
+ * Otherwise generate on demand once per layout and keep the local cache.
  */
-function houseLaps(sim, tracks) {
-  const hex = (n) => n.toString(16).padStart(16, "0"), kernel = hex(fnv1a64(sim)), folder = join(tmpdir(), "apex-house-laps");
+function houseLaps(sim, tracks, files) {
+  const hex = (n) => n.toString(16).padStart(16, "0"), kernel = hex(fnv1a64(sim)), folder = join(tmpdir(), "apex-house-laps", "w" + WORLD_LAYOUT_VERSION);
   const known = new Map(tracks.map((bytes) => [hex(fnv1a64(bytes)), bytes])), jobs = new Map();
+  const staged = new Map();
+  const hasSet = async base => {
+    const src = files.get("/house/" + base + ".json");
+    if (!src) return false;
+    try {
+      const h = JSON.parse(await readFile(src, "utf8"));
+      return h.v === 1 && h.layout === WORLD_LAYOUT_VERSION && h.track + "-" + h.sim === base &&
+        ["author", "gold", "silver", "bronze"].every(m =>
+          h.laps.some(l => l.medal === m) && files.has("/house/" + base + "-" + m + ".lap"));
+    } catch { return false; }
+  };
   let last = Promise.resolve();
   const drive = async (bytes) => {
     const input = join(await mkdtemp(join(tmpdir(), "apex-track-")), "track.bin");
@@ -76,6 +88,11 @@ function houseLaps(sim, tracks) {
     async file(name) {
       if (!/^[0-9a-f]{16}-[0-9a-f]{16}(-\w+\.lap|\.json)$/.test(name) || name.slice(17, 33) !== kernel) return null;
       const track = known.get(name.slice(0, 16)), read = () => readFile(join(folder, name)).catch(() => null);
+      const base = name.slice(0, 33), src = files.get("/house/" + name);
+      if (track && src) {
+        if (!staged.has(base)) staged.set(base, hasSet(base));
+        if (await staged.get(base)) return readFile(src).catch(() => null);
+      }
       let body = await read();
       if (!body && track) {
         if (!jobs.has(track)) jobs.set(track, last = last.then(() => drive(track)).catch(() => {}));
@@ -121,7 +138,7 @@ async function main() {
     if (bytes.toString("ascii", 0, 4) !== "STRK") throw new Error(`Invalid practice track: ${layout}`);
     circuits.set("/api/practice/" + layout, bytes);
   }
-  const house = houseLaps(sim, [...circuits.values()]), trackHash = fnv1a64(track).toString(16).padStart(16, "0");
+  const house = houseLaps(sim, [...circuits.values()], files), trackHash = fnv1a64(track).toString(16).padStart(16, "0");
   circuits.set(`/api/track/${trackHash}`, track);
   const server = createServer(async (req, res) => {
     const send = (status, body, type = "text/plain; charset=utf-8") => {

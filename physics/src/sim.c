@@ -759,6 +759,7 @@ static void sUpdateLap( uint32_t* status )
 			sim->lap_time_ticks = sim->state.tick - sim->lap_start_tick;
 			sim->state.lap_time_ticks = sim->lap_time_ticks;
 			*status |= SIM_STATUS_LAP_COMPLETE;
+			sim->vehicle.recovered = 0.0f;
 			*status |= sim->limit_broken ? SIM_STATUS_LIMITS : 0u;
 		}
 		else if ( mask != 0 || sim->lap_invalid )
@@ -851,6 +852,19 @@ void sim_reset( void )
 	sim->contact_grace = 0u;
 
 	sExportState();
+}
+
+int32_t sim_set_setup( int32_t wing, int32_t bias, int32_t gearing )
+{
+	if ( !g_sim.world_valid || !g_sim.track_valid || g_sim.state.tick != 0 ||
+		 wing < -3 || wing > 3 || bias < -4 || bias > 4 || gearing < -3 || gearing > 3 )
+	{
+		return 0;
+	}
+	g_sim.vehicle.wing = wing;
+	g_sim.vehicle.bias = bias;
+	g_sim.vehicle.gearing = gearing;
+	return 1;
 }
 
 uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t flags )

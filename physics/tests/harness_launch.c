@@ -1,10 +1,10 @@
 // harness_launch.c — docs/DRIVETRAIN.md §7 gate 4 (+ §5 brake-bias check):
 //
-//   A. 0-100 km/h in 2.8-3.4 s with an auto-shifting driver (up at ~7200 rpm),
+//   A. 0-100 km/h in 2.5-3.1 s with an auto-shifting driver (up at ~7200 rpm),
 //      WITH measurable 1st-gear wheelspin (rear slip ratio > 0.15 transiently).
-//   B. gear/top-speed table: redline speeds for gears 1-5 (analytic), 6th
+//   B. gear/top-speed table: redline speeds for gears 1-7 (analytic), 8th
 //      driven to its drag-limited top on the big circle — must land in the
-//      283-295 km/h window.
+//      290-305 km/h window.
 //   C. stopping distance from 29 m/s with the pedal on the floor (fronts
 //      locked) within +/-10% of the baseline of this car (32.4 m).
 //
@@ -105,7 +105,7 @@ static uint32_t auto_up_flags( void )
 	{
 		s_shift_cooldown--;
 	}
-	if ( sim_gear() >= 1 && sim_gear() < 6 && sim_rpm() > 6600.0f && s_shift_cooldown == 0 )
+	if ( sim_gear() >= 1 && sim_gear() < 8 && sim_rpm() > 6600.0f && s_shift_cooldown == 0 )
 	{
 		flags = SIM_FLAG_SHIFT_UP;
 		s_shift_cooldown = 40;
@@ -190,18 +190,18 @@ int main( void )
 	printf( "0-100 km/h: %.2f s (gear at 100: %d), max 1st-gear rear slip ratio %.3f\n", (double)t100_s, sim_gear(),
 			(double)max_rear_slip_1st );
 	CHECK( t100 > 0, "reaches 100 km/h" );
-	CHECK( t100_s >= 2.8f && t100_s <= 3.4f, "0-100 km/h in 2.8-3.4 s" );
+	CHECK( t100_s >= 2.5f && t100_s <= 3.1f, "0-100 km/h in 2.5-3.1 s" );
 	CHECK( max_rear_slip_1st > 0.15f, "1st-gear launch wheelspin (rear slip ratio > 0.15 transiently)" );
 
 	// ---------------- B. gear / top-speed table ----------------
 	printf( "\ngear/top-speed table (redline %d rpm, wheel %.2f m):\n", 7500, (double)WHEEL_RADIUS );
-	for ( int g = 1; g <= 5; ++g )
+	for ( int g = 1; g <= 7; ++g )
 	{
 		float v = LIMITER_W / vehicle_gear_ratio( g ) * WHEEL_RADIUS;
 		printf( "  %d: %6.1f km/h (redline-limited)\n", g, (double)( v * 3.6f ) );
 	}
 
-	// 6th: keep accelerating until the speed plateaus (drag-limited top; the
+	// 8th: keep accelerating until the speed plateaus (drag-limited top; the
 	// approach is asymptotic with tau ~ 20 s, so "no +0.05 m/s in 4 s" cuts
 	// the run within ~0.25 m/s of the true equilibrium).
 	float v_top = 0.0f;
@@ -224,10 +224,10 @@ int main( void )
 	{
 		v_top = s->speed;
 	}
-	printf( "  6: %6.1f km/h (drag-limited, measured; gear %d, %.0f rpm)\n", (double)( v_top * 3.6f ), sim_gear(),
+	printf( "  8: %6.1f km/h (drag-limited, measured; gear %d, %.0f rpm)\n", (double)( v_top * 3.6f ), sim_gear(),
 			(double)sim_rpm() );
-	CHECK( sim_gear() == 6, "top-speed run ends in 6th" );
-	CHECK( v_top * 3.6f >= 283.0f && v_top * 3.6f <= 295.0f, "6th gear top speed in the 283-295 km/h window" );
+	CHECK( sim_gear() == 8, "top-speed run ends in 8th" );
+	CHECK( v_top * 3.6f >= 290.0f && v_top * 3.6f <= 305.0f, "8th gear top speed in the 290-305 km/h window" );
 
 	float v1 = LIMITER_W / vehicle_gear_ratio( 1 ) * WHEEL_RADIUS * 3.6f;
 	CHECK( v1 > 103.0f && v1 < 113.0f, "1st tops ~108 km/h" );

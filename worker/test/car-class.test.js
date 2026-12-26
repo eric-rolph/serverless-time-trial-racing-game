@@ -46,10 +46,12 @@ describe("kernel and car data", () => {
 
   it("is a light, quick car that stops and corners hard", () => {
     expect(data.CAR.massKg).toBe(800);
-    expect(data.CAR.zeroTo200).toBeGreaterThan(6);
-    expect(data.CAR.zeroTo200).toBeLessThan(7.7);
+    expect(data.CAR.gears).toHaveLength(8);
+    expect(data.HYBRID).toMatchObject({ capacityJ: 4e6, powerW: 350e3 });
+    expect(data.CAR.zeroTo200).toBeGreaterThan(6); // engine only
+    expect(data.CAR.zeroTo200).toBeLessThan(6.6);
     expect(data.CAR.stop200).toBeLessThan(90);
-    expect(data.lateralAt(250 / 3.6)).toBeGreaterThan(2.5 * 9.81);
+    expect(data.lateralAt(250 / 3.6)).toBeGreaterThan(4 * 9.81);
     for (const wet of [false, true]) {
       for (let v = 5; v < 80; v += 5) {
         expect(data.steeringAt(v + 5, wet)).toBeLessThanOrEqual(data.steeringAt(v, wet));
@@ -122,7 +124,7 @@ describe("wing and battery", () => {
       const throttle = v < goal - .5 ? 1 : v < goal + .3 ? .35 : 0, brake = v > goal + 1.2 ? Math.min(.8, .25 + (v - goal) * .1) : 0;
       let flags = 0;
       if (--gearPause <= 0) {
-        if (sim.rpm() > data.CAR.shiftUpRpm && sim.gear() < 6) flags = 2;
+        if (sim.rpm() > data.CAR.shiftUpRpm && sim.gear() < data.CAR.gears.length) flags = 2;
         else if (sim.rpm() < 4300 && sim.gear() > 1 && v > 8) flags = 4;
         if (flags) gearPause = 90;
       }
@@ -143,11 +145,11 @@ describe("wing and battery", () => {
 // Recorded in Node outside the test runner. A change means that stored laps no
 // longer replay.
 const GOLDEN = {
-  "gp": { ticks: 39035, hash: "5e24a72d1581d128" },
-  "club": { ticks: 26356, hash: "a1bc6e3f7acb20ea" },
-  "week-902651": { ticks: 36569, hash: "e6d179824664e29c" },
-  "rot-916936": { ticks: 42419, hash: "62b4fef87e4b85a7" },
-  "circuit1": { ticks: 36090, hash: "a13420cd5115872" },
+  "gp": { ticks: 35984, hash: "e163c1710bb90f3f" },
+  "club": { ticks: 25057, hash: "f6f2c7c30d144156" },
+  "week-902651": { ticks: 34270, hash: "de4a77ed95fd0517" },
+  "rot-916936": { ticks: 40076, hash: "64c203f023d25eaf" },
+  "circuit1": { ticks: 33861, hash: "d5cd8075f3ce3271" },
 };
 
 describe("guide lap", () => {

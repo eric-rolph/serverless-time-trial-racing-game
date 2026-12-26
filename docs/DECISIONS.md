@@ -213,3 +213,18 @@ size.
 **Consequences.** Nothing with a collider, no kerb, no braking board and no other
 car is ever left out on a lower step. Every step uses the shaders that were
 prepared while loading.
+
+## ADR-015 — Record the car setup once per start
+
+**Context.** Brake split, final drive and wing trim change the result of a
+replay even when every driver input matches.
+
+**Decision.** LAPLOG v2 puts three bounded signed settings and one zero byte
+between the ticks and the hash. The signed message includes those bytes.
+The kernel accepts the settings only on a loaded grid at tick zero.
+Readers keep support for stock v1 logs. See [the wire format](CONTRACTS.md).
+
+**Consequences.** Ghosts and the referee can reproduce a driver's setup
+without trusting a client-supplied time. Tick offsets and stock logs survive.
+New kernel bytes create a separate event. Regenerate the reference laps
+and medals with the matching kernel and track before serving the new build.
