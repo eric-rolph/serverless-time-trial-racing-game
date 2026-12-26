@@ -89,11 +89,15 @@ jobs:
               ;;
             medical-0|medical-1)
               node tools/medic_clip.mjs --part "${TEST#medical-}/2" --json "$out"
+              jq -c '.[] | select(.hung or any(.faults[]; .group != "driver alone")) | {track, n, hurt, pose, hung, faults: [.faults[] | select(.group != "driver alone")]}' "$out"
               jq -e 'length == 50 and all(.[]; (.hung == false) and (.faults | all(.[]; .group == "driver alone")))' "$out"
+              # Broad hull reports count passengers inside the van. Check the drawn walls and doors too.
+              if [[ "$TEST" == medical-0 ]]; then cabin=gp; else cabin=club; fi
+              node tools/ambulance-check.mjs "$cabin"
               ;;
             crew)
               node tools/arm_check.mjs
-              node tools/crew_clip.mjs --tracks club,gp --runs 32 --json "$out"
+              node tools/crew_clip.mjs --tracks club,gp --runs 32 --verbose --show 3 --json "$out"
               jq -e 'length == 32' "$out"
               ;;
             brakes)
@@ -125,7 +129,7 @@ jobs:
               ;;
             links|duel)
               jq -e '(.results | length) > 0 and (.profiles | length) == (.results | length)' "$out"
-              jq -c '.results[] | {name,status,p95,buffer}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              jq -c '.results[] | {name,status,buffer,slowerP95:([.peers[].p95]|max),longestGap:([.peers[].longestGap]|max)}' "$out" >> "$GITHUB_STEP_SUMMARY"
               ;;
             medical-*|crew)
               jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" >> "$GITHUB_STEP_SUMMARY"
