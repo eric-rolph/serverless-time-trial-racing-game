@@ -631,16 +631,17 @@
       <button id="stepBack" class="stepBtn" aria-label="Previous frame" title="Step back 1 frame (,)">‹</button>
       <button id="stepFwd" class="stepBtn" aria-label="Next frame" title="Step forward 1 frame (.)">›</button>
       <span id="playhead"></span><span id="duration"></span>
-      <span class="spacer"></span>
-      <button id="reviewGhost" aria-pressed="false" hidden title="Show the other ghost (G)">Ghost</button>
-      <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Traces</button>
-      <button id="reviewFocus" hidden title="Cycle focus car (Tab)">Auto Cam</button>
-      <button id="reviewDirector" aria-pressed="true" title="Switch between trackside and onboard cameras">Director</button>
       <select id="reviewRate" aria-label="Playback speed">
         <option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
       </select>
-      <select id="reviewTurn" aria-label="Jump to corner"></select>
-      <button id="reviewCamera" aria-label="Change replay camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg><span></span></button>
+      <div class="viewControls">
+        <button id="reviewGhost" aria-pressed="false" hidden title="Show the other ghost (G)">Ghost</button>
+        <button id="reviewTelemetry" aria-pressed="false" title="Toggle telemetry (T)">Traces</button>
+        <button id="reviewFocus" hidden title="Cycle focus car (Tab)">Auto Cam</button>
+        <button id="reviewDirector" aria-pressed="true" title="Switch between trackside and onboard cameras">Director</button>
+        <select id="reviewTurn" aria-label="Jump to corner"></select>
+        <button id="reviewCamera" aria-label="Change replay camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg><span></span></button>
+      </div>
     </div>
     <div id="scrub">
       <div id="replayGates"></div>

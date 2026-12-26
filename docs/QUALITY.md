@@ -194,6 +194,7 @@ Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timi
 - `node tools/online-smoke.mjs --dir dist --grid --lap --profile --out mixed`
 - `node tools/drive-report.mjs --check --native mixed/host.json`
 - `node tools/online-smoke.mjs --dir dist --grid --delay 20`
+- `node tools/review-touch.mjs --dir dist --out touch`
 - `node tools/handling-check.mjs assets/practice/ar01.wasm handling.json`
 - `node tools/online-delay.mjs`
 - `node tools/pedal-check.mjs pedals.json`
