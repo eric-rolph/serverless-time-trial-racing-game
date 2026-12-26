@@ -409,6 +409,15 @@ describe("a whole incident with people", () => {
     expect(loose).toBe(0);
   });
 
+  it("a restart while the crane is lifting leaves no ropes in the air", () => {
+    const r = rig("gp", { people: true }), { rd } = r;
+    crash(r, 300, 1);
+    for (let t = 0; t < 260 && !rd.sling.visible; t++) r.run(1);
+    expect(rd.sling.visible).toBe(true); expect(rd.sling.count).toBeGreaterThan(0);
+    rd.reset();
+    expect(rd.sling.visible).toBe(false); expect(rd.sling.count).toBe(0);
+  });
+
   it("people keep out of the vehicles' way and out of each other's boxes", () => {
     const r = rig("gp", { people: true }), { rd } = r;
     crash(r, 900, -1, { level: 3 });

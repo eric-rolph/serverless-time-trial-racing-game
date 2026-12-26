@@ -1706,7 +1706,7 @@ void main() {
   _idle() {
     if (!this._quiet) {
       this._quiet = true;
-      this.blobs.visible = false; this.lights.hide();
+      this.blobs.visible = this.sling.visible = false; this.sling.count = 0; this.lights.hide();
       for (const o of this._obstacles) o.active = false;
       for (const e of this._emitters) e.active = false;
       this._caution.level = 0;
@@ -3860,7 +3860,7 @@ void main() {
     if (this.cast && "externalRescue" in this.cast) this.cast.externalRescue = false;
     this.root.parent?.remove(this.root);
     for (const v of this.vehicles) { v.mesh.geometry.dispose(); v.mesh.skeleton.dispose(); v.mat.dispose(); }
-    { const m = this.blobs; m.geometry.dispose(); m.material.dispose(); m.dispose(); }
+    for (const m of [this.blobs, this.sling]) { m.geometry.dispose(); m.material.dispose(); m.dispose(); }
     this.lights.dispose();
   }
 }
