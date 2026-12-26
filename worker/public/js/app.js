@@ -12,7 +12,7 @@ import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
-import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -6280,17 +6280,21 @@ $("clearCal").addEventListener("click", () => {
   input.clearCalibration();
   finishDetection("Your wheel setup is cleared. Detect steering and pedals again.");
 });
-const range = $("wheelRange");
+const range = $("wheelRange"), carLock = $("carLock");
 range.value = String(input.steerSettings.range);
+carLock.value = input.steerSettings.classicLock ? "classic" : "car";
 function explainRange() {
-  const deg = Number(range.value);
-  $("rangeHint").textContent = deg === 0 ? "The steering strength decides"
-    : deg >= 2 * RIM_LOCK_DEG ? "Turns like the wheel in the car, 390° each way"
-    : "Your full turn is the car's full turn";
+  const s = input.steerSettings;
+  $("rangeHint").textContent = s.range ? wheelLockDeg(s) + "° each way" : "Uses steering strength";
+  $("lockRow").hidden = s.range <= 2 * RIM_LOCK_DEG;
 }
 explainRange();
 range.onchange = () => {
   input.setSteerSettings({ range: Number(range.value) });
+  explainRange();
+};
+carLock.onchange = () => {
+  input.setSteerSettings({ classicLock: carLock.value === "classic" });
   explainRange();
 };
 for (const key of ["deadZone", "brakeStart", "brakeEnd"]) {
@@ -11011,7 +11015,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       alpha,
     ) * 0.5;
     _carTelParams.virtualWheel = virtualWheelEl.checked;
-    _carTelParams.rimAngle = rimDeg(lastSteer, input.device, RIM_LOCK_DEG) * Math.PI / 180;
+    _carTelParams.rimAngle = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;
@@ -12052,7 +12056,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ffbPeakEl.value = ffb?.activeSec ? ffb.peakNm.toFixed(1) + " N·m" : "—";
     ffbClipEl.value = ffb?.activeSec ? (100 * ffb.saturatedSec / ffb.activeSec).toFixed(1) + "%" : "—";
     mSteerEl.value = -raw.steer; // -1 left .. +1 right visually on HTML meter
-    const angle = Math.round(raw.steer * RIM_LOCK_DEG);
+    const angle = Math.round(raw.steer * (input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG));
     rimAngleEl.value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");
     brakePctEl.value = Math.round(100 * raw.brake) + "%";
     mThrottleEl.value = raw.throttle;

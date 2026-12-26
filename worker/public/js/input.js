@@ -29,8 +29,16 @@ import { TouchControls } from "./touch-controls.js";
 
 const CAL_KEY = "sttr-input-cal-v2"; // v1 was single-device; ignored on load
 const STEER_KEY = "sttr-steer-settings";
-// The front wheels turn ±30°, the steering wheel 13 times as far.
-export const RIM_LOCK_DEG = CAR.steeringLockDeg * 13;
+// Nominal centre steer and the rack ratio in physics/src/vehicle.c.
+// Keep the original gain for drivers who had already selected a wide base.
+export const RIM_LOCK_DEG = CAR.steeringLockDeg * 11.4;
+const CLASSIC_LOCK_DEG = CAR.steeringLockDeg * 13;
+
+export function wheelLockDeg(settings) {
+  if (!settings.range) return RIM_LOCK_DEG;
+  return Math.min(settings.range / 2, settings.classicLock ? CLASSIC_LOCK_DEG : RIM_LOCK_DEG);
+}
+
 const finiteRange = (value, min, max, fallback) =>
   Number.isFinite(value) && value >= min && value <= max ? value : fallback;
 
@@ -48,7 +56,8 @@ const DEFAULT_STEER_SETTINGS = Object.freeze({
   sign2: true,
   invert: false,
   sensitivity: 1,
-  range: 0, // 0 preserves legacy sensitivity
+  range: 0, // Auto uses the sensitivity slider
+  classicLock: false,
   deadZone: 0,
   brakeStart: 0,
   brakeEnd: 1,
@@ -77,6 +86,7 @@ export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
     invert: typeof s?.invert === "boolean" ? s.invert : b.invert,
     sensitivity: finiteRange(s?.sensitivity, 0.4, 2.6, b.sensitivity),
     range: s?.range === 0 ? 0 : finiteRange(s?.range, 180, 2520, b.range),
+    classicLock: typeof s?.classicLock === "boolean" ? s.classicLock : b.classicLock === true,
     deadZone,
     brakeStart,
     brakeEnd,
@@ -92,7 +102,9 @@ function steeringOptions() {
   let s;
   try { s = JSON.parse(storageGet(STEER_KEY)); } catch { /* reset malformed settings */ }
   if (!s || typeof s !== "object" || Array.isArray(s)) return sanitizeSteerSettings(null);
-  return sanitizeSteerSettings({ ...s, invert: !!s.sign2 && !!s.invert });
+  const settings = sanitizeSteerSettings({ ...s, invert: !!s.sign2 && !!s.invert });
+  if (!Object.hasOwn(s, "classicLock") && settings.range > 2 * RIM_LOCK_DEG) settings.classicLock = true;
+  return settings;
 }
 const EMPTY_PADS = Object.freeze([]);
 const KB_ASSIST_KEY = "sttr-kb-assist";
@@ -285,6 +297,7 @@ export class Input {
     this.calibrating = null;
     this.onCalDone = null;
     this.steerSettings = steeringOptions();
+    this.rimActive = false;
     // Preallocated hot-path buffers (zero GC at 400 Hz).
     this._pads = [];
     this._framePadsReady = false;
@@ -558,6 +571,7 @@ export class Input {
   }
 
   releaseControls() {
+    this.rimActive = false;
     this.keys.clear();
     if (this.pendingKeys) this.pendingKeys.length = 0;
     this.drivenAt = -Infinity;
@@ -1458,6 +1472,7 @@ export class Input {
     const s = this.steerSettings;
     const out = this._sampleOut;
     out.onlineAids = 0;
+    this.rimActive = false;
     const hasKbDrive = this._hasKbDrive(), touch = this._touch;
     const kbMoving = hasKbDrive || Math.abs(this.kSteer) > 1e-4 || this.kThrottle > 1e-4 || this.kBrake > 1e-4;
     let sampled = false;
@@ -1475,7 +1490,7 @@ export class Input {
         const rigConnected =
           rawSteer !== null || rawThrottle !== null || rawBrake !== null || rawHb !== null;
         if (rigConnected) {
-          const rigScale = s.range ? Math.max(1, s.range / (2 * RIM_LOCK_DEG)) : s.sensitivity;
+          const rigScale = s.range ? s.range / (2 * wheelLockDeg(s)) : s.sensitivity;
           const unclampedRigSteer = rawSteer !== null
             ? rawSteer * rigScale * (s.invert ? -1 : 1)
             : null;
@@ -1515,6 +1530,7 @@ export class Input {
             }
             // Match rim degrees on high-rotation bases. Shorter ranges scale
             // to full car lock, so tight turns remain accessible.
+            this.rimActive = rigSteer !== null;
             out.steer = rigSteer !== null ? rigSteer : kb.steer;
             out.rawSteer = unclampedRigSteer !== null ? unclampedRigSteer : out.steer;
             out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;

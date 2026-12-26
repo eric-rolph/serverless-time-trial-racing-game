@@ -26,11 +26,11 @@ const WHEEL_RADIUS_M = 0.33;
 
 // The AR-01 weighs 800 kg, so its rack is light in slow corners, and its wings
 // press the front down so hard that the rack passes 25 Nm in fast ones. The
-// curve lifts the light end and bends the heavy one towards RACK_TOP: the wheel
+// curve lifts the light end and bends the heavy one towards a ceiling: the wheel
 // still gets heavier with speed, and its loudest moment stays below the point
 // where the output would flatten.
 const RACK_LIFT = 1.25;
-const RACK_BEND_NM = 18.4;
+const RACK_BEND_NM = 16;
 export function rackWeight(nm) {
   const x = nm / RACK_BEND_NM;
   return RACK_LIFT * nm / Math.sqrt(1 + x * x);
