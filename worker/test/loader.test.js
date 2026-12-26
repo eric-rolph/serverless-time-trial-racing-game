@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { get, holdExtras, onRetry, PATIENCE, picture, startFirst } from "../public/js/loader.js";
+import { get, holdExtras, onRetry, PATIENCE, picture, sceneryImage, stageScenery, stageSceneryWith, startFirst } from "../public/js/loader.js";
 import { fetchPacked } from "../public/js/packed.js";
 import { guardFrames, letLostObjectsGo } from "../public/js/frame-guard.js";
 import { gzipSync } from "node:zlib";
@@ -9,6 +9,60 @@ const good = () => new Response(bytes, { headers: { "content-type": "application
 /** A request that is never answered, but can be given up. */
 const silent = (_, { signal }) => new Promise((_ok, no) => signal.addEventListener("abort", () => no(signal.reason)));
 const dropped = () => new Response(new ReadableStream({ start(c) { c.enqueue(bytes); }, pull(c) { c.error(new TypeError("network error")); } }));
+
+describe("optional scenery", () => {
+  afterEach(() => { vi.unstubAllGlobals(); stageSceneryWith(null); });
+
+  it("decodes the fetched bytes once and keeps colour and alpha data", async () => {
+    const image = { width: 128, height: 128 }, bitmap = vi.fn(async () => image);
+    vi.stubGlobal("fetch", vi.fn(good));
+    vi.stubGlobal("createImageBitmap", bitmap);
+    expect(await sceneryImage("textures/picture.webp")).toBe(image);
+    expect(bitmap).toHaveBeenCalledTimes(1);
+    const [blob, options] = bitmap.mock.calls[0];
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
+    expect(options).toEqual({ colorSpaceConversion: "none", premultiplyAlpha: "none" });
+  });
+
+  it("waits for the image element on browsers that reject bitmap options", async () => {
+    const decode = vi.fn(async () => {});
+    vi.stubGlobal("fetch", vi.fn(good));
+    vi.stubGlobal("createImageBitmap", async () => { throw Error("unsupported"); });
+    vi.stubGlobal("Image", class { decode = decode; });
+    const image = await sceneryImage("textures/picture.webp");
+    expect(image.src).toMatch(/^blob:/);
+    expect(decode).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps uploads in order across sets and recovers from a failed upload", async () => {
+    const fake = () => ({ dispose: vi.fn(), image: { close: vi.fn() } });
+    const a = fake(), b = fake(), c = fake(), d = fake(), order = [];
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    stageSceneryWith(async t => {
+      order.push(t);
+      if (t === a) await hold;
+      if (t === b) throw Error("lost");
+    });
+    const first = stageScenery([a, b, c]), second = stageScenery([d]);
+    await Promise.resolve();
+    expect(order).toEqual([a]);
+    release();
+    await expect(first).rejects.toThrow("lost");
+    expect(await second).toEqual([d]);
+    expect(order).toEqual([a, b, d]);
+    for (const t of [a, b, c]) {
+      expect(t.dispose).toHaveBeenCalledOnce();
+      expect(t.image.close).toHaveBeenCalledOnce();
+    }
+    expect(d.dispose).not.toHaveBeenCalled();
+  });
+
+  it("uses the normal draw path without a renderer", async () => {
+    const set = [{}];
+    expect(await stageScenery(set)).toBe(set);
+  });
+});
 
 describe("downloads on a bad connection", () => {
   let asked, answers;

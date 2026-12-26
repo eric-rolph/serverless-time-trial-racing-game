@@ -5,7 +5,7 @@
  * Until the pictures are there every sample is white, so the plain models look as they always did.
  */
 import * as THREE from "../vendor/three.module.js";
-import { picture, sizedTexture } from "./loader.js";
+import { sceneryImage, stageScenery } from "./loader.js";
 import { SHEET, TV_STEP } from "./camp-atlas.js";
 
 export const PHOTO = 8, CUT = 16, WORN = 32, FIRE = 64, CLOSE = 128, SCREEN = WORN | FIRE; // a picture that is both is a television: four pictures in turn
@@ -20,12 +20,14 @@ let asked = null;
 /** Resolves once all pictures are in place; rejects when one cannot be had, and nothing has changed then. */
 export function loadCampMaps() {
   if (asked) return asked;
-  const loader = new THREE.TextureLoader();
-  const get = (name, srgb, wrap) => picture("textures/" + name, async (url) => sizedTexture(await loader.loadAsync(url), false)).then((t) => {
-    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = wrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  const get = async (name, srgb, wrap) => {
+    const t = new THREE.Texture(await sceneryImage("textures/" + name));
+    t.flipY = false;
+    t.name = name; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = wrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
     t.anisotropy = 8; t.premultiplyAlpha = false; t.needsUpdate = true; return t;
-  });
+  };
   return (asked = Promise.all([get("camps.webp", true, false), get("camps_n.webp", false, false), get("fleet_d.webp", false, true)])
+    .then(stageScenery)
     .then(([map, relief, wear]) => { CAMP_MAPS.uCampMap.value = map; CAMP_MAPS.uCampRelief.value = relief; CAMP_MAPS.uCampWear.value = wear; }));
 }
 

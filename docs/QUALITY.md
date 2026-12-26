@@ -223,6 +223,20 @@ On GP 111 and Club 116, 121, 123 and 124, a 15 Hz sample of the two helpers' fou
 
 Using the two medical batches above and identical thresholds, sustained crew overlaps fell from 41 in 26 scenes to 29 in 21. Summed time fell from 24.73 to 10.67 seconds. All 100 scenes finished with the same duration as before. No previously clear scene acquired a crew overlap. Fourteen remaining events occur while turning over the car. The separate 480 driver-only flags still require investigation.
 
+## Delayed scenery on a live lap
+
+To reproduce the slow-network case, run `node tools/solo-profile.mjs --dir dist --native --late-textures --no-shader-cache --out delayed.json` after a production build. This holds the optional character and camp images until 4.5 seconds into the drive. It also checks that the detailed people replaced the loading geometry and that the finished lap matches the reference physics. The Chrome flag disables the browser shader disk cache. It cannot flush the graphics driver's own cache.
+
+The previous client could ask the graphics driver for its first indexed character draw mid-corner. The prewarm pass now draws a triangle with the same vertex layout as the loaded crowd. Image decoding preserves packed colour channels. A failed set leaves the simple models available. Complete sets upload one texture per animation frame.
+
+| Chrome 159 on Windows at native 1920 × 1080 | Average fps | 99th percentile | Worst frame | Frames over 50 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Before, release 93 | 153.9 | 12.2 ms | 145.5 ms | 3 |
+| Scenery changes alone | 153.6 | 12.2 ms | 36.4 ms | 0 |
+| With assisted walks included | 155.3 | 12.2 ms | 42.5 ms | 0 |
+
+These single runs used the same 74.845 s Club driving trace, nine held files and a 56,295-vertex replacement mesh on a Ryzen 7 9800X3D and an RTX 5090. They measure a specific hitch on that machine. They do not establish GTX 1080 performance, a faster average or a shorter download. `--draws` adds per-draw timing and upload data for diagnosis and changes the workload. Leave it off for performance comparisons.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.

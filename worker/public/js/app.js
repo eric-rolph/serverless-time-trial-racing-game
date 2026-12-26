@@ -38,7 +38,7 @@ import { RotationWatch, rotationText } from "./rotation-watch.js";
 import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
 import { GapPill, OneMessage, besideOrBehind, raceSector } from "./race-display.js";
-import { get, holdExtras, LOW_PICTURES, onRetry } from "./loader.js";
+import { get, holdExtras, LOW_PICTURES, onRetry, stageSceneryWith } from "./loader.js";
 import { startPrograms } from "./startup-shaders.js";
 import { nearStage } from "./people-near.js";
 import { guardFrames, letLostObjectsGo } from "./frame-guard.js";
@@ -12949,6 +12949,10 @@ if (!wet && new URLSearchParams(location.search).get("review") === "1") {
   online.openTransfer();
 }
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
+  stageSceneryWith(async texture => {
+    await new Promise(requestAnimationFrame);
+    if (!graphicsLost) renderer.initTexture(texture);
+  });
   letExtrasCome();
   sendPicturesWhenIdle();
   buildFleetWhenIdle();
