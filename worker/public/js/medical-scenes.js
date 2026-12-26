@@ -517,13 +517,21 @@ function tipped(S, k) {
 /** Five on one side, all together, and it comes over slowly: it must not fall with him in it. */
 function turnOver(S, k) {
   const awake = k.kind !== "unconscious" && k.kind !== "lost", push = S.pushSide(); S.dSeat({ awake }); S.actor.lap(0);
-  const near = S.reachOf(push), P = [["m1", "MARSHAL", -1, 0.77], ["m3", "MARSHAL", -1, -0.26], ["m4", "MARSHAL", -1, 0.25], ["f1", "FIRE", -1, -0.76]];
-  for (const [n, role, look, z] of P) { const p = S.who(n, role, look).at(push * (near + 0.50), z, push * TO_CAR).pose("PUSH", 0, { SB: 0.62 }); p.both(S.onSide(p, 0.13), S.onSide(p, -0.13), 0, "FLAT").look(S.put(0, 0.9, z)); p.behind = true; }
+  // Leave room for the outside foot and elbow when the car starts to tip.
+  const pitch = 0.62, near = S.reachOf(push);
+  const P = [["m1", "MARSHAL", -1, 1.5 * pitch], ["m3", "MARSHAL", -1, -0.5 * pitch], ["m4", "MARSHAL", -1, 0.5 * pitch], ["f1", "FIRE", -1, -1.5 * pitch]];
+  for (const [n, role, look, z] of P) {
+    // Outboard hands press toward the sidepod, away from the wheel opening.
+    const inward = Math.abs(z) > pitch ? -Math.sign(z) * push : 0, grip = inward * 0.065;
+    const p = S.who(n, role, look).at(push * (near + 0.44), z, push * TO_CAR + inward * 0.19).pose("PUSH", 0, { SB: 0.62 });
+    p.both(S.onSide(p, grip + 0.13), S.onSide(p, grip - 0.13), 0, "FLAT").look(S.put(0, 0.9, z));
+    p.bracing = p.behind = true;
+  }
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0); doc.at(push * (near + 1.9), 2.7, push * -2.3).pose("STAND", 0, { SB: 0.08 }).hand(push > 0 ? R : L, S.put(push * (near + 1.6), 1.36, 2.25), 0, "OPEN").look(watch(S)); aid.at(push * (near + 2.2), -2.9, push * -0.9).pose("EASY", 0).look(watch(S)); S.prop(aid, "BAG");
   S.who("m2").at(push * (near + 1.15), -2.45, push * -0.95).pose("STAND", 0, { SB: 0.10 }).hand(push > 0 ? L : R, S.put(push * (near + 0.75), 1.22, -2.05), 0, "OPEN").look(S.put(0, 0.6, -1.2)); // he calls when the wheels touch
   S.do(0.5, () => S.say("marshal", "All together. Slowly.")); S.do(1.2, () => { for (const [n] of P) S.who(n).pose("PUSH", 0.6, { SB: 0.56 }); });
   S.every((t, dt) => { S.roll(t < 5.3 ? 0.72 * mix(clamp((t - 1.3) / 4, 0, 1), ease((t - 1.3) / 4), 0.5) : Math.min(1, 0.72 + 0.28 * (t - 5.3) / 0.72)); S.settle(dt); });
-  S.do(3.0, () => { for (const [n] of P) S.who(n).pose("PUSH", 1.4, { SB: 0.30 }); });
+  S.do(3.0, () => { for (const [n] of P) S.who(n).pose("PUSH", 1.4, { SB: 0.40 }); });
   S.do(5.2, () => { for (const [n] of P) { const p = S.who(n); p.letGo(0.45).pose("STAND", 0.8, { SB: 0.12 }); } });
   S.do(6.6, () => { S.say("doctor", awake ? "Good. Stay with me." : "Let me in."); doc.hand(L, null, 0.6).hand(R, null, 0.6).walk(1.3, [[push * (near + 0.9), 1.0]], push * TO_CAR); });
   return { d: 7.8, tells: 0, see: [S.put(0, 1.1, 0.3), S.put(push * (near + 0.5), 1.4, 0.3)], cams: [

@@ -10,7 +10,7 @@
  * it belongs. The chain starts from where it was in the last frame, so an arm that went over the halo stays over it.
  * Everything is in the axes of the scene (mirrored for a driver who leaves to the right); nothing is allocated after the start.
  */
-import { armFrom, bodyCapsules, BODY, carPieces, inCockpit, nearCar } from "./crew-space.js";
+import { armFrom, armTo, bodyCapsules, BODY, carPieces, inCockpit, nearCar } from "./crew-space.js";
 
 const CAPS = 16, U = BODY.UARM, F = BODY.FARM, BODY_CAPS = [0, 1, 2, 3, 10, 11, 12, 13, 14, 15], CORE = [0, 1, 2, 3, 4, 7, 10, 11, 12, 13, 14, 15];
 const GAP = 0.012;                      // everything keeps so far off [m]
@@ -126,9 +126,12 @@ export class BodyRoom {
     }
     for (const b of this.list) {
       if (b === p || Math.hypot(b.x - p.x, b.z - p.z) > 1.3) continue; const B = this.C[b.id];
+      // The line of pushers needs room to load the outside arm as one
+      // shoulder drops. Keep that room while returning to the stance too.
+      const shoulderRoom = p.bracing && b.bracing ? 0.02 : 0;
       for (const k of CORE) for (const j of CORE) {
         const o = k * 7; segments(C[o], C[o + 1], C[o + 2], C[o + 3], C[o + 4], C[o + 5], B, j * 7);
-        const d = (C[o + 6] + B[j * 7 + 6] - _g[2]) * (b.up || b.onCar ? 1 : 0.6); if (d <= worst) continue;
+        const d = (C[o + 6] + B[j * 7 + 6] + shoulderRoom - _g[2]) * (b.up || b.onCar ? 1 : 0.6); if (d <= worst) continue;
         const h = Math.hypot(_q[0], _q[2]), fx = p.x - b.x, fz = p.z - b.z, l = Math.hypot(fx, fz) || 1;
         worst = d; if (h > 0.03) { wx = _q[0] / h; wz = _q[2] / h; } else { wx = fx / l; wz = fz / l; }
       }
@@ -162,8 +165,11 @@ export class BodyRoom {
   /** Everything in the way of one arm pushes it; returns how deep it still was. k: 0 upper arm, 1 forearm with the hand. */
   _way(p, i, k, A, B, r, wa, wb) {
     let deep = 0; const m = 5, C = this.C;
-    if (this.nNear[p.id]) for (let j = k ? 0 : 1; j < m; j++) { // against the car in points, the last of them the fingertips
-      const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
+    const brace = k && p.bracing, count = brace ? 9 : m;
+    if (this.nNear[p.id]) for (let j = k ? 0 : 1; j < count; j++) {
+      // A narrow board can slip between the wrist and fingertip samples.
+      const u = k ? 0.25 + (brace ? 0.1225 : 0.245) * j : j / (m - 1);
+      const q = k && u > 0.88 ? R_HAND + (brace ? 0.006 : 0) : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
       if (d > 0) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, _n[3], _n[4], _n[5], wa, wb); }
     }
     if (this.van && !p.up) for (let j = 1; j < m; j++) {
@@ -226,7 +232,7 @@ export class BodyRoom {
       for (let a = 0; a < 3; a++) { E[a] = A.keep[a]; } H.set(this._kh ??= new Float64Array(3)); H.set(this.bH);
       A.bent = Math.hypot(E[0] - e[0], E[1] - e[1], E[2] - e[2]) > 0.004 || Math.hypot(H[0] - g[0], H[1] - g[1], H[2] - g[2]) > 0.004;
     } else {
-      if (!A.bent && !p.pushed) { // free as it is?
+      if (!p.bracing && !A.bent && !p.pushed) { // free as it is?
         for (let a = 0; a < 3; a++) E[a] = e0[a];
         const x = this._pre ??= new Float64Array(6); for (let a = 0; a < 3; a++) { x[a] = E[a]; x[3 + a] = H[a]; }
         const d = Math.max(this._way(p, i, 0, S, E, R_UP * s, 0, 1), this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1)), moved = Math.abs(E[0] - x[0]) + Math.abs(E[1] - x[1]) + Math.abs(E[2] - x[2]) + Math.abs(H[0] - x[3]) + Math.abs(H[1] - x[4]) + Math.abs(H[2] - x[5]);
@@ -240,15 +246,35 @@ export class BodyRoom {
       for (let a = 0; a < 6; a++) { back += D[a] * L[a]; L[a] = D[a]; }
       if (A.fn !== h.fn) { A.fn = h.fn; A.k = 1; } // a new order: he sets out with all he has
       A.k = back < -4e-5 ? Math.max(0.06, A.k * 0.6) : Math.min(1, A.k * (1 + 3 * dt));
-      const far = Math.max(Math.hypot(D[0], D[1], D[2]), Math.hypot(D[3], D[4], D[5])), k1 = Math.min(Math.sqrt(A.k), far > 1e-6 ? 3 * this.dt / far : 1);
+      const far = Math.max(Math.hypot(D[0], D[1], D[2]), Math.hypot(D[3], D[4], D[5])), k1 = Math.min(Math.sqrt(A.k), far > 1e-6 ? (p.bracing ? 2.4 : 3) * this.dt / far : 1);
       if (k1 < 1) {
         for (let a = 0; a < 3; a++) { E[a] = S[a] + A.e[a] + D[a] * k1; H[a] = S[a] + A.h[a] + D[3 + a] * k1; }
         this._length(S, E, U * s, 0, 1); this._length(E, H, F * s, 0, 1);
       }
       A.bent = Math.hypot(E[0] - e0[0], E[1] - e0[1], E[2] - e0[2]) > 0.006;
     }
+    if (p.bracing || A.bent || p.pushed || h.on) {
+      const side = i ? -1 : 1, a = i ? 8 : 5;
+      armFrom(p.P, side, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]);
+      if (p.bracing && !cut && p.P[a + 2] < 0.65) {
+        // Near extension the elbow can change sides while the wrist hardly
+        // moves. Limit twist as Person.write does, then aim at the same wrist.
+        const delta = p.P[18 + i] - p.hung[i], angle = Math.atan2(Math.sin(delta), Math.cos(delta));
+        const limit = 10 * dt;
+        if (Math.abs(angle) > limit) {
+          armTo(p.P, side, p.x, p.y, p.z, p.yaw, s, H[0], H[1], H[2], p.hung[i] + Math.sign(angle) * limit);
+          const pose = this._reached ??= new Float64Array(CAPS * 7);
+          bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, s, pose);
+          for (let j = 0; j < 3; j++) {
+            E[j] = pose[o + 3 + j];
+            H[j] = E[j] + (pose[o + 10 + j] - E[j]) * F / 0.23;
+          }
+        }
+      }
+      for (let c = 0; c < 3; c++) h.now[c] = p.P[a + c];
+      h.now[3] = p.P[18 + i];
+    }
     for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; }
-    if (A.bent || p.pushed || h.on) { armFrom(p.P, i ? -1 : 1, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]); for (let c = 0; c < 4; c++) h.now[c] = p.P[i ? (c < 3 ? 8 + c : 19) : (c < 3 ? 5 + c : 18)]; }
     this._put(p, i);
   }
 

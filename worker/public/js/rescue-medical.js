@@ -376,7 +376,7 @@ export class MedicalStage {
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
-    for (const p of this.people) { p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
+    for (const p of this.people) { p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
@@ -405,6 +405,7 @@ export class MedicalStage {
   onSide(p, dz) {
     const surface = new Float64Array(8);
     const o = [0, 0, 0], v = this.rescue._v0.clone(), q = this.sc.Q.clone(), sc = this.sc;
+    const approach = v.clone(), path = v.clone();
     return () => {
       const s = Math.sin(p.yaw), c = Math.cos(p.yaw); this.world(p.x + s * 0.30 + c * dz, p.y + 0.98, p.z + c * 0.30 - s * dz, _v);
       const P = sc.posed ? sc.P : sc.P0, Q = sc.posed ? sc.Q : sc.Q0; v.set(_v[0] - P.x, _v[1] - P.y, _v[2] - P.z).applyQuaternion(q.copy(Q).invert());
@@ -413,12 +414,32 @@ export class MedicalStage {
       // The cross-section misses protrusions such as the air intake.
       // Leave room for the palm at the local surface of the actual part.
       v.set(bx, by, v.z);
-      const room = nearCar(v.x, v.y, v.z, sc.flags, surface);
-      if (room < 0.035) {
-        v.x += surface[3] * (0.035 - room);
-        v.y += surface[4] * (0.035 - room);
-        v.z += surface[5] * (0.035 - room);
+      if (p.bracing) {
+        // Approach from the shoulder. A thin panel can have a second,
+        // closer surface on the far side, beyond the fingers' reach.
+        this.world(p.x + c * dz, p.y + 1.02, p.z - s * dz, _v);
+        approach.set(_v[0] - P.x, _v[1] - P.y, _v[2] - P.z).applyQuaternion(q);
+        path.subVectors(v, approach);
+        const len = path.length() + 0.12 * p.scale;
+        path.normalize();
+        for (let d = 0, j = 0; j < 8 && d <= len; j++) {
+          const room = nearCar(approach.x + path.x * d, approach.y + path.y * d, approach.z + path.z * d, sc.flags, surface);
+          const cosine = Math.max(0, -(path.x * surface[3] + path.y * surface[4] + path.z * surface[5]));
+          const gap = room - (0.030 + 0.026 * cosine) * p.scale;
+          if (gap <= 0.001) { v.copy(approach).addScaledVector(path, d); break; }
+          d += gap;
+        }
       }
+      const room = nearCar(v.x, v.y, v.z, sc.flags, surface);
+      // If the ray went through a recess, reach towards the nearest
+      // facing panel by at most the length of the hand.
+      let move = Math.max(0, 0.035 - room);
+      if (p.bracing && room > 0.060 && path.x * surface[3] + path.y * surface[4] + path.z * surface[5] < 0) {
+        move = Math.max(-0.095 * p.scale, 0.060 - room);
+      }
+      v.x += surface[3] * move;
+      v.y += surface[4] * move;
+      v.z += surface[5] * move;
       v.applyQuaternion(Q); _v[0] = P.x + v.x; _v[1] = P.y + v.y; _v[2] = P.z + v.z; return this.local(_v, o);
     };
   }
@@ -428,7 +449,11 @@ export class MedicalStage {
     if (!(sc.righting > 0)) this._readyToRoll();
     sc.righting = Math.max(u, 1e-3); R._rolled(sc, u);
     const L = this.lies; if (L) { if (!L.on) { L.on = true; L.x -= sc.P.x; L.z -= sc.P.z; } const k = 1 - ease(u / 0.4); sc.P.x += L.x * k; sc.P.z += L.z * k; sc.P.y = R._restsAt(sc.Q, sc.P.x, sc.P.z) - (sc.byPlayer ? 0 : 0.30); } // from where it lay
-    R._pushPose(sc); if (u >= 1) this._isUp();
+    R._pushPose(sc);
+    // The crew solves its arms later in this frame. Update the rolling
+    // panels now, before a hand can follow the previous frame's surface.
+    if (u >= 1) this._isUp();
+    else R.space.wreck(sc.index, R._origin(sc, R._v0), sc.Q, sc.flags);
   }
   /** Down on its wheels it still rocks a little. */
   settle(dt) {
