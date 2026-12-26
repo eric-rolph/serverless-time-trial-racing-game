@@ -1,6 +1,6 @@
 import { setImmediate as yieldIO } from "node:timers/promises";
-import { expect, it } from "vitest";
-import { OnlineRace } from "../public/js/online-race.js";
+import { expect, it, vi } from "vitest";
+import { OnlineRace, startInputClock } from "../public/js/online-race.js";
 
 // The world tests exercise the actual WASM. Here each driver has an independent
 // state, a different clock origin and a FIFO copy of every message. Only the
@@ -442,4 +442,50 @@ it("does not award a retired race to a disqualified opponent", async () => {
   r.a.retiring = true;
   await r.drive(100);
   expect(r.peers.map(p => p.result?.winner)).toEqual([-1, -1]);
+});
+
+it("commits between frames without spending simulation ticks or duplicating a group", () => {
+  vi.useFakeTimers();
+  const r = room(), stamps = [];
+  r.begin();
+  r.a.sample = (dt, at, latest) => { stamps.push([at - r.a.zero, latest]); return inputs[0]; };
+  r.a.pump();
+  const stop = startInputClock(r.a);
+  try {
+    const budget = r.a.budget;
+    r.clock.t += 24;
+    vi.advanceTimersByTime(25); // an early wake must recheck the deadline
+    expect(stamps).toEqual([[0, true]]);
+    r.clock.t++;
+    vi.advanceTimersByTime(1);
+    expect(stamps.at(-1)).toEqual([25, true]);
+    expect(r.a.world.tick).toBe(0);
+    expect(r.a.budget).toBe(budget);
+    r.a.pump();
+    r.clock.t += 80;
+    vi.advanceTimersByTime(25);
+    r.a.pump();
+    expect(stamps).toEqual([[0,true], [25,true], [50,false], [75,false], [100,true]]);
+    stop();
+    r.clock.t += 100;
+    vi.advanceTimersByTime(200);
+    expect(stamps).toHaveLength(5);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { stop(); r.a.fail(); vi.useRealTimers(); }
+});
+
+it("stops the timer and voids an overdue race before sending a backlog", () => {
+  vi.useFakeTimers();
+  const r = room();
+  r.begin();
+  r.a.pump();
+  const stop = startInputClock(r.a);
+  try {
+    r.clock.t += 950;
+    vi.advanceTimersByTime(1000);
+    expect(r.a.phase).toBe("void");
+    expect(r.a.world.tick).toBe(0);
+    expect(r.a.next).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { stop(); vi.useRealTimers(); }
 });

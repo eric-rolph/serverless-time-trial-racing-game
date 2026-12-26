@@ -14,6 +14,9 @@ const { ABS, TC } = await import(here("public/js/online-pedals.js"));
 const aids = process.argv.includes("--aids");
 const grid = process.argv.includes("--grid");
 const matrix = process.argv.includes("--matrix");
+// Model an input timer delivered 1.5 ms after its deadline. A blocked
+// main thread still delays both the timer and the next frame.
+const frameOnly = process.argv.includes("--frame-only");
 async function field() {
   const a = await create();
   return grid ? new OnlineWorld([...a.sims, ...(await create()).sims], club) : a;
@@ -89,7 +92,8 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
   function arrivalAt(i) { return available(i, wires[i][0]?.at ?? Infinity); }
   for (let watchdog = 0; watchdog < 250000; ++watchdog) {
     const draw = [available(0, drawAt(0)), available(1, drawAt(1))];
-    time = Math.min(draw[0], draw[1], arrivalAt(0), arrivalAt(1));
+    const input = racers.map((p, i) => frameOnly ? Infinity : available(i, p.nextInputAt - origin[i] + 1.5));
+    time = Math.min(draw[0], draw[1], input[0], input[1], arrivalAt(0), arrivalAt(1));
     for (let i = 0; i < 2; ++i) {
       while (arrivalAt(i) <= time + 1e-7) racers[i].receive(wires[i].shift().data);
     }
@@ -99,6 +103,7 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     }
     await settle();
     for (let i = 0; i < 2; ++i) {
+      if (time >= input[i] - 1e-7) racers[i].collectDue();
       if (time < draw[i] - 1e-7) continue;
       do { ++frame[i]; } while (drawAt(i) <= time + 1e-7);
       const p = racers[i], w = worlds[i], r = readings[i], before = w.tick;
@@ -168,4 +173,4 @@ for (const [index, row] of results.entries()) {
   const refusal = profiles[index].rtt > 450 || profiles[index].outage > 700 || profiles[index].stall > 700;
   assert.equal(row.status, refusal ? "void" : "matched", row.name);
 }
-console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,aids,profiles,results},null,2));
+console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,aids,frameOnly,profiles,results},null,2));

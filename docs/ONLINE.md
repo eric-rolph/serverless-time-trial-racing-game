@@ -59,20 +59,24 @@ Direct races need no Worker, database, GitHub Action or hosted signaling service
 
 ## Racing on different displays
 
-Run `node tools/online-delay.mjs --matrix` for two drivers. Add `--grid` for two drivers and two AI. The simulation uses separate frame clocks, different clock origins and a 4.25 ms offset. Each commitment and disclosure receives an assumed 1.5 ms scheduling cost. The fixture uses real WebCrypto with a virtual network. It cannot measure input devices, displays, the players’ actual routes or subjective handling.
+The browser now wakes at each 25 ms input deadline as well as on display frames. Both paths share the same slot number. The timer only collects due controls. The display loop still runs every verified 2.5 ms simulation step, handles the lights and limits catch-up. No new messages or server calls are required. A busy browser can still delay both callbacks.
+
+Run `node tools/online-delay.mjs --matrix --aids` for two drivers or add `--grid` for two drivers and two AI. Add `--frame-only` for the previous scheduler. The fixture uses real WebCrypto with separate virtual clocks, a 4.25 ms frame offset and a 1.5 ms scheduling allowance for each commitment, disclosure and deadline timer. The table shows the two-car results with the timer.
 
 | Simulated round trip | Host / guest Hz | Sample to physics p95, host / guest | Scheduled time to physics p95, host / guest |
 | ---: | ---: | ---: | ---: |
-| 35 ms | 60 / 120 | 66.7 / 58.3 ms | 67.5 / 63.4 ms |
-| 80 ms | 60 / 120 | 100 / 100 ms | 115 / 102.6 ms |
-| 100 ms | 120 / 30 | 125 / 133.3 ms | 125 / 162.6 ms |
-| 150 ms | 60 / 120 | 183.3 / 175 ms | 183.3 / 179.3 ms |
-| 190 ms | 60 / 120 | 216.7 / 208.3 ms | 228.3 / 215.9 ms |
-| 200 ms | 60 / 120 | 233.3 / 225 ms | 233.3 / 229.3 ms |
+| 35 ms | 60 / 120 | 66.7 / 61.9 ms | 67.5 / 63.4 ms |
+| 80 ms | 60 / 120 | 113.5 / 101.1 ms | 115 / 102.6 ms |
+| 100 ms | 120 / 30 | 125 / 152.8 ms | 125 / 154.3 ms |
+| 150 ms | 60 / 120 | 183.3 / 177.8 ms | 183.3 / 179.3 ms |
+| 190 ms | 60 / 120 | 226.8 / 214.4 ms | 228.3 / 215.9 ms |
+| 200 ms | 60 / 120 | 233.3 / 227.8 ms | 233.3 / 229.3 ms |
 
-The scheduled measurement includes time waiting to poll a device. Both peers reproduced the result and all car hashes of their reference lap in 15 of 16 scenarios for each grid. A 950 ms freeze voided the remaining scenario on each grid. The two-car reference finished on tick 29,948. The four-car reference finished on tick 28,689. The times above come from the two-car fixture.
+Scheduled time includes the wait to poll controls. Sampling earlier can increase the time a sample spends waiting for physics. At 100 ms round trip with a 30 Hz guest, that guest sampled 29.3 ms late at p95 with frame polling and 1.5 ms late with the timer. Scheduled time to physics fell from 162.6 to 154.3 ms while sample to physics rose from 133.3 to 152.8 ms. These measurements exclude device, rendering and display latency.
 
-At 150 ms round trip, blocking the 30 Hz guest for 350 ms previously produced a 207.5 ms simulation jump in one frame. Recovery now spreads pending verified ticks over multiple frames. The largest guest jump measured 62.5 ms, and the 60 Hz host's largest jump fell from 185 to 27.5 ms. The freeze itself remains visible. With the host blocked for 150 ms instead, the guest's longest pause rose from 133.3 to 166.7 ms as the extra buffer shrank. At 100 ms round trip on 120 and 30 Hz screens, guest p95 improved from 166.7 to 133.3 ms.
+Both schedulers reproduced all car hashes and the result in 15 of 16 cases per grid, finishing on tick 30,201 with two cars or 27,699 with four. A 950 ms freeze voided the remaining case on each grid. With 35 ms round trip, 60/30 Hz displays and a recurring 100 ms delay, stalled host/guest frames fell from 82/76 to 8/2 in the duel and from 76/70 to 8/2 with AI. The longest pause fell from 100/100 to 83.3/66.7 ms. At 150 ms round trip with a 350 ms guest freeze, the largest catch-up step remained 27.5/62.5 ms.
+
+For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --lap --profile` after building the site. In one local two-browser run on a Ryzen 7 9800X3D and RTX 5090, p95 input lateness fell from 16.4/17.3 to 9.9/10.3 ms. The negotiated buffer changed from 40 to 35 ms. Repeat on the target machines and network before drawing conclusions about driving feel.
 
 ## Local timing comparison
 
