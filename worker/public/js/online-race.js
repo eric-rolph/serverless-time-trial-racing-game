@@ -268,6 +268,23 @@ export class OnlineRace {
     }).catch(() => this.fail());
   }
   get remaining() { return this.zero - this.now(); }
+  // The display and the input timer share one cursor. Only the display
+  // may open the lights, budget ticks or step the simulation.
+  get nextInputAt() {
+    return this.phase === "live" && this.next < LIMIT ? this.zero + this.next * MS : Infinity;
+  }
+  collectDue(now = this.now()) {
+    if (this.phase !== "live") return;
+    const elapsed = now - this.zero;
+    const lag = elapsed - this.delay - this.world.tick * STEP;
+    if (lag > MAX_LAG || this.checks.size > 2) return this.fail(late);
+    while (this.next < LIMIT && this.next * MS <= elapsed) {
+      if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
+      const i = this.next++;
+      this.collect(i, this.next === LIMIT || this.next * MS > elapsed);
+    }
+    return lag;
+  }
   pump() {
     const now = this.now();
     if (["pairing", "sync", "confirm"].includes(this.phase) && now > this.expires) return this.fail(late);
@@ -281,15 +298,8 @@ export class OnlineRace {
       this.outgoing = 0;
       this.change(this);
     }
+    const lag = this.collectDue(now);
     if (this.phase !== "live") return;
-    const elapsed = now - this.zero;
-    const lag = elapsed - this.delay - this.world.tick * STEP;
-    if (lag > MAX_LAG || this.checks.size > 2) return this.fail(late);
-    while (this.next < LIMIT && this.next * MS <= elapsed) {
-      if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
-      const i = this.next++;
-      this.collect(i, this.next === LIMIT || this.next * MS > elapsed);
-    }
     // Only limit catch-up. The shared start, sample deadlines, timeout,
     // input order, checkpoints and final tick remain independent of jitter.
     const gap = this.lastPump == null ? 0 : now - this.lastPump;
@@ -363,4 +373,22 @@ export class OnlineRace {
     this.frames.clear();
     this.change(this);
   }
+}
+
+// Wake for the next 25 ms input slot even if a slow display has no
+// frame due. Always recheck the local deadline. Late timers and drawing
+// in the same turn can never sample or publish the same slot twice.
+export function startInputClock(race) {
+  let timer, cancelled = false;
+  function arm() {
+    const at = race.nextInputAt;
+    if (!cancelled && Number.isFinite(at)) timer = setTimeout(wake, Math.max(1, Math.ceil(at - race.now())));
+  }
+  function wake() {
+    if (cancelled || race.phase !== "live") return;
+    race.collectDue();
+    arm();
+  }
+  arm();
+  return () => { cancelled = true; clearTimeout(timer); };
 }

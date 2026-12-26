@@ -305,6 +305,12 @@ async function completeLap() {
       const { input, onlinePhase } = window.__sttr;
       let i = 0;
       const normal = input.sample.bind(input);
+      const collect = input.sampleOnline.bind(input);
+      const late = window.sampleLag = [];
+      input.sampleOnline = (dt, state, at, latest) => {
+        late.push(performance.now() - at);
+        return collect(dt, state, at, latest);
+      };
       input.sample = (dt, ...args) => {
         if (dt !== .025 || onlinePhase() !== "live") return normal(dt, ...args);
         const q = tape[Math.min(i++, tape.length - 1)];
@@ -331,7 +337,15 @@ async function completeLap() {
       assert.ok(report.frames > 0 && report.mode === (values.grid ? "mixed" : "online"));
       await writeFile(join(values.out, i ? "guest.json" : "host.json"), JSON.stringify(report, null, 2));
     }
-    const links = final.map(({ tick, rtt, delay, stalls, worstWait, reserve }) => ({ tick, rtt, delay, stalls, worstWait, reserve }));
+    const sampling = await both(p => p.evaluate(() => {
+      const ms = window.sampleLag.sort((a,b) => a - b);
+      const percentile = p => +ms[Math.ceil(ms.length * p) - 1].toFixed(2);
+      return { count: ms.length, min: ms[0], p50: percentile(.5), p95: percentile(.95), max: percentile(1) };
+    }));
+    const links = final.map(({ tick, rtt, delay, stalls, worstWait, reserve }, i) => {
+      assert.ok(sampling[i].count >= Math.ceil(tick / 10) && sampling[i].min >= -0.001, "invalid input deadline");
+      return { tick, rtt, delay, stalls, worstWait, reserve, sampleLagMs: sampling[i] };
+    });
     await writeFile(join(values.out, "links.json"), JSON.stringify(links, null, 2));
     const host = results[0];
     assert.deepEqual([host.width, host.height, host.targetFps], [1920, 1080, 60]);

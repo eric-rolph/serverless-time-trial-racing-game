@@ -1,5 +1,5 @@
 import { OnlineLink } from "./online-link.js";
-import { OnlineRace } from "./online-race.js";
+import { OnlineRace, startInputClock } from "./online-race.js";
 import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
   reviewTarget, stageReview, takeReview } from "./online-review.js";
 import { seatLabel, waitCount } from "./online-field.js";
@@ -10,7 +10,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
-  let nextInterval = 0;
+  let stopClock, nextInterval = 0;
   const interval = el("Interval");
   let link, race, busy = false, preparing = false;
   if (replayOnly) {
@@ -112,6 +112,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     ready.disabled = preparing || !!reader || !!race?.localReady;
   }
   function disconnect() {
+    stopClock?.();
+    stopClock = null;
     link?.close();
     link = race = null;
     busy = preparing = false;
@@ -145,6 +147,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   }
   function change(r) {
     if (r !== race) return;
+    if (stopClock && r.phase !== "live") { stopClock(); stopClock = null; }
     if (r.phase === "void") return failed(r.error);
     if (r.phase === "lights") {
       r.tape = new OnlineTape(r);
@@ -159,7 +162,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       start(r);
       return;
     }
-    if (r.phase === "live") { el("Mark").disabled = false; return; }
+    if (r.phase === "live") { stopClock ??= startInputClock(r); el("Mark").disabled = false; return; }
     if (r.phase === "sync") return status("Synchronising the start lights…");
     clearCodes();
     el("Pair").hidden = relay.hidden = true;
