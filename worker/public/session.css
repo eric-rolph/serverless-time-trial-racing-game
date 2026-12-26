@@ -674,12 +674,6 @@ body.ai-race-mode h1 { font-size: min(5.8vw, 8.0vh); margin: .6vh 0 1.0vh -.02em
 }
 #rtPosBig { font: 800 italic 21px/1 Barlow, sans-serif; color: #fff; }
 #rtLap { font: 700 12px/1 var(--mono); color: #b4c2d4; letter-spacing: .04em; }
-#rtGapMode {
-  padding: 2px 6px; font: 700 12px/1.1 var(--mono); letter-spacing: .08em;
-  color: var(--accent); background: rgba(89,225,214,.12); border: 1px solid rgba(89,225,214,.32);
-  border-radius: 3px;
-}
-#rtGapMode:hover { background: rgba(89,225,214,.24); color: #fff; }
 #rtAiTag { font: 700 12px/1 var(--mono); color: var(--accent); padding: 2px 5px; border-radius: 3px; }
 #rtList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 #rtList li {
@@ -740,19 +734,24 @@ body[data-cam="chase"] #proxRadar {
   0%, 100% { transform: scale(1); opacity: .95; }
   50%      { transform: scale(1.18); opacity: .62; }
 }
-#flankAlerts { position: fixed; inset: 0; pointer-events: none; z-index: 15; }
+#flankAlerts {
+  position:absolute; inset:0; pointer-events:none; z-index:15;
+  --flank-inset:min(32%,clamp(248px,24vw,390px));
+}
 .flankChevron {
-  position: fixed; font: 800 26px/1 var(--mono); color: #ffb830;
+  position: absolute; font: 800 26px/1 var(--mono); color: #ffb830;
   opacity: 0; transition: opacity 100ms ease, color 100ms ease;
   text-shadow: 0 0 14px rgba(255,184,48,.85), 0 2px 6px rgba(0,0,0,.92);
   pointer-events: none;
 }
-.flankChevron.left  { left: clamp(248px, 24vw, 390px); top: 52%; transform: translateY(-50%); }
-.flankChevron.right { right: clamp(248px, 24vw, 390px); top: 52%; transform: translateY(-50%); }
-.flankChevron.rear  { left: 50%; bottom: 238px; transform: translateX(-50%); font-size: 20px; }
-body:not([data-cam]) .flankChevron.rear,
-body[data-cam="chase"] .flankChevron.rear {
-  bottom: 138px; left: 300px; transform: translateX(-50%);
+/* Keep the warning on the car's side of the road, even on narrow screens.
+   The pulse owns transform. Independent translation keeps its centre still. */
+.flankChevron.left  { left:var(--flank-inset); top:52%; translate:0 -50% }
+.flankChevron.right { right:var(--flank-inset); top:52%; translate:0 -50% }
+.flankChevron.rear  { left:50%; bottom:min(26%,200px); translate:-50% 0; font-size:20px }
+@media (orientation:portrait) {
+  #flankAlerts { --flank-inset:12% }
+  .flankChevron.rear { bottom:calc(max(12px,env(safe-area-inset-bottom)) + 222px) }
 }
 .flankChevron.amber { opacity: .78; color: #ffb830; }
 .flankChevron.crit  { opacity: 1; color: #ff3b30; text-shadow: 0 0 18px rgba(255,59,48,.96), 0 2px 6px rgba(0,0,0,.95); animation: flankPulse .26s ease-in-out infinite; }
@@ -1622,7 +1621,7 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 }
 
 /* Driving display: one frame that grows with the window, a dock in every corner. */
-#race { position:fixed; inset:0 var(--hud-gutter,0px); contain:layout; pointer-events:none; zoom:var(--hud,1) }
+#race { position:fixed; inset:0 var(--hud-gutter,0px); contain:layout; container:race / inline-size; pointer-events:none; zoom:var(--hud,1) }
 #race button, #race #touchPad { pointer-events:auto }
 .dock { position:absolute; display:flex; flex-direction:column; gap:8px; z-index:4 }
 .dock > *, .dockRow > *, .dockStack > *, #orderBox > * { flex:none }
@@ -1683,12 +1682,9 @@ body.ai-race-active #lapInfo > :is(div,span:has(.val)) { display:none!important 
 #relativeBox .relHead { display:none }
 .rtHead { padding-bottom:5px; gap:5px }
 #rtLap { margin-right:auto; font:700 13px "Titillium Web",sans-serif; letter-spacing:0; white-space:nowrap }
-.rtHead button { white-space:nowrap }
-#orderSwitch { display:flex; align-items:center; gap:5px; min-height:20px; padding:2px 4px; font:700 12px/1.1 "Titillium Web",sans-serif; letter-spacing:0; border:1px solid transparent; border-radius:3px; background:none; color:#b4c2d4 }
-#orderSwitch svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round }
+#orderSwitch { flex:none; width:44px; min-height:22px; padding:0; font:700 12px/1.1 "Titillium Web",sans-serif; letter-spacing:.03em; border:1px solid #59e1d640; border-radius:4px; background:#59e1d616; color:var(--accent) }
 #orderSwitch:hover, #orderSwitch:focus-visible { background:#ffffff2b; color:#fff }
-#orderWords { display:none }
-#orderBox:hover #orderWords, body:has(#menu[open]) #orderWords { display:inline }
+body:not(.ai-race-active) :is(#orderSwitch,#quickGaps,label[for=quickGaps]) { display:none }
 #rtList, #relList { gap:1px }
 #rtList li { height:18px; padding:0 4px; font-size:12px }
 #rtList .rtCode { width:31px }
@@ -1698,6 +1694,22 @@ body.ai-race-active #lapInfo > :is(div,span:has(.val)) { display:none!important 
 #rtList .rtTyre, #relList .rlComp { width:15px; height:15px; line-height:12px; font-size:12px; border-width:1px }
 #rtList .rtBadge { padding:1px 3px }
 #relList li { height:18px; padding:0 4px; grid-template-columns:20px 3px 38px 1fr 16px; font-size:12px }
+
+/* Only TV uses the rows as camera targets. Let a thumb steer through the clocks
+   and both lists. The header button remains a separate target above the pad. */
+body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #raceTower { pointer-events:none }
+@media (pointer:coarse) {
+  .rtHead { gap:3px }
+  #orderSwitch { min-width:calc(44px/var(--hud,1)); min-height:calc(44px/var(--hud,1)); margin-block:calc(11px - 22px/var(--hud,1)) }
+  #rtList li, #relList li { padding-inline:1px; gap:3px }
+  #rtList .rtDelta, #rtList li:has(.rtBadge:not([hidden])) .rtTyre { display:none }
+  #relList li { grid-template-columns:18px 3px 30px 1fr 15px }
+}
+@media (pointer:coarse) and (max-height:740px), (pointer:coarse) and (max-width:599px), (max-height:500px) {
+  body.ai-race-active:not([data-cam=tv]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
+  /* Rows that just entered this shortened list have no previous screen position. */
+  body.ai-race-active:not([data-cam=tv]) #rtList li { transition-property:background-color }
+}
 
 #comparison { text-align:center }
 #delta { font-size:32px; line-height:1.1 }
@@ -1812,6 +1824,14 @@ body.rel-open #pitMfd, body.show-telem.rel-open #pitMfd { top:auto; right:auto }
 /* A ghost cannot be hit, and a label without a time says nothing. */
 body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #comparison:not(.battle-pill):not(:has(#delta:not(:empty))) { display:none!important }
 #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #cornerCue { display:none }
+/* During the countdown the normal radio slot is directly behind the lights. */
+#race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio {
+  grid-area:auto; position:absolute; left:50%; translate:-50% 0; top:calc(max(68px,15vh / var(--hud,1)) + 94px);
+  width:max-content; max-width:clamp(208px,100cqw - 452px,470px); padding:4px 8px; font-size:14px; line-height:1.2;
+}
+@container race (max-width:1000px) {
+  #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio :is(.rrTag,.rrWave) { display:none }
+}
 #proxRadar { width:98px; height:98px; opacity:0; transition:opacity .15s ease }
 #proxRadar.active { opacity:.94 }
 .ai-race-active #dockBL .dockStack { left:146px }
@@ -1859,10 +1879,7 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 
 /* Everything open: the traces and the tyre picture replace the small tyre widget. */
 .show-telem #hud > #tireTemps, .tel-open #hud > #tireTemps { display:none }
-#flankAlerts { position:absolute }
-.flankChevron { position:absolute }
-.flankChevron.rear, body[data-cam="chase"] .flankChevron.rear, body:not([data-cam]) .flankChevron.rear { left:50%; bottom:200px }
-#startGantryWrap { position:absolute; top:15% }
+#startGantryWrap { position:absolute; top:max(68px,15%) }
 #countdown.launch { font-size:28px }
 #race.pb-pulse::after, #race.record-pulse::after { position:absolute; inset:0 calc(-1*var(--hud-gutter,0px)) }
 .racing #status { font-size:calc(15px*var(--hud,1)) }
@@ -1878,6 +1895,52 @@ body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--h
 .keyLine kbd { min-width:28px; height:28px; display:inline-grid; place-items:center; padding:0 7px; font-size:14px; border-radius:5px; background:#ffffff1c; border-color:#ffffff4d; color:#fff }
 #howDrive.big { bottom:auto; top:42%; border-color:var(--accent) }
 #howDrive.big .keyLine { font-size:24px }
+@media (prefers-reduced-motion:no-preference) {
+  #howDrive[hidden] { opacity:0; transition:opacity .2s ease-out, display .2s allow-discrete }
+}
+/* Use the width between the map and instruments, including HUD zoom and monitor margins. */
+@media (pointer:fine) {
+  @container race (max-width:1200px) {
+    #howDrive:not(.big) { left:calc(50% - 74px); max-width:calc(100% - 524px); bottom:16px; padding:8px 10px }
+    #howDrive .keyLine { gap:6px 12px; font-size:14px }
+    #howDrive .keyLine span { gap:4px; min-width:0; flex-wrap:wrap }
+    #howDrive .keyLine kbd { min-width:24px; height:24px; padding:0 5px; font-size:13px }
+  }
+  @container race (max-width:990px) {
+    #howDrive:is([data-shows=keyskeyboard],[data-shows=keyspad]) .keyLine { display:grid; grid-template-columns:repeat(2,auto) }
+  }
+  @container race (max-width:759px) {
+    #howDrive:not(.big) { left:calc(50% - 44px); max-width:calc(100% - 392px) }
+    body:not(.reviewing) #hud { --side:0px }
+    body:not(.reviewing) #hud > #tireTemps { display:none!important }
+    body:not(.reviewing) :is(#timing,#orderBox) { width:clamp(145px,calc(50cqw - 142px),206px) }
+  }
+  @container race (max-width:635px) {
+    #howDrive:not(.big) .keyLine span:not(:first-child) { display:none }
+  }
+  @container race (max-width:555px) {
+    #howDrive:not(.big) { left:50%; bottom:186px; max-width:calc(100% - 32px) }
+  }
+}
+@container race (max-width:759px) {
+  #startGantry { padding:6px 10px; gap:8px }
+  .gantryPod { padding:4px 5px; gap:5px }
+}
+/* Keep the top of the dash below the cockpit mirrors on short monitors. */
+@media (pointer:fine) and (max-height:500px) {
+  body:not(.reviewing) #hud { padding-block:5px }
+  body:not(.reviewing) #gear { font-size:42px }
+  body:not(.reviewing) #speed { font-size:36px }
+  body:not(.reviewing) #hud .pedal { margin-top:1px }
+}
+@media (pointer:fine) and (max-height:400px) {
+  body:not(.reviewing) #dockBR { bottom:7px }
+  #dockTL { top:10px; gap:4px }
+  body:not(.reviewing) #hud { padding-block:3px }
+  body:not(.reviewing) #hud #gear { font-size:35px }
+  body:not(.reviewing) #hud #speed { font-size:30px }
+  body:not(.reviewing) #hud #hudSlots { margin-top:0 }
+}
 body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } /* one text at a time: the lights already say "get ready" */
 @media (max-height:500px),(max-width:600px) { body:has(#howDrive:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } }
 
@@ -1924,12 +1987,17 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   #dockTC { top:150px; width:100% }
   #dockBR { bottom:112px }
   .reviewing #dockBR { bottom:calc(134px/var(--hud,1)) }
-  #startGantryWrap { top:27% }
+  #startGantryWrap { top:max(226px,27%) }
   #howDrive, #howDrive.big { bottom:206px }
   .racing #status { bottom:250px; max-width:92vw }
 }
 @media (pointer:coarse) and (max-height:480px) {
-  #rtList { display:none } #orderSwitch { display:none } .rtHead { border:0; padding:0 }
+  /* The lap and position remain above the steering zone. Change gaps in Pause. */
+  #orderSwitch { display:none }
+  .rtHead { border:0; padding:0 }
+  .ai-race-active .rtHead::after { content:attr(data-gaps); font-size:12px; font-weight:700; color:#b4c2d4 }
+  body:not(.ai-race-active) #rtList, #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) :is(#rtList,#relList) { display:none }
+  body.ai-race-active:not([data-cam=tv]) #rtList li:has(+ .you:not(:last-child)), #relList li.you { display:none }
   #launchPill { font-size:12px; padding-inline:12px } #launchPill.penalty #lpSplit { display:none }
   #map, .ai-race-active #map { width:92px; height:92px }
   #cornerCue, body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { min-width:230px } #cornerCue { padding-block:4px }
@@ -1956,6 +2024,7 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
     width:calc((100% - max(12px,env(safe-area-inset-left)) - max(12px,env(safe-area-inset-right)) - 12px)/2)
   }
   body.touch-pad #hud { --side:0px; width:100%; padding:4px 7px; display:block }
+  body.touch-pad #dockBR .dockRow { width:100% }
   body.touch-pad #hudArcSvg { display:none }
   body.touch-pad #rpmBar { margin:0; height:4px }
   body.touch-pad #gear { font-size:28px }
@@ -1963,6 +2032,37 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   body.touch-pad #gearLine { height:auto; margin:0 }
   body.touch-pad #assistFlags { flex-wrap:wrap; justify-content:flex-start }
   body.touch-pad #assistFlags .aflag:not(.on) { display:none }
+}
+/* The transparent padding above the pedals must not intercept a Wing or Boost press. */
+#touchPad .tcKeys { z-index:1 }
+/* The visible corners are rounded. Keep the whole rectangle tappable. */
+#touchPad .tcKeys button { position:relative }
+#touchPad .tcKeys button::after { content:""; position:absolute; inset:-1px }
+/* Two 72 × 48 buttons fit beside the mirror if the space under the map
+   and above the pedals is at least 76 × 100. Otherwise keep one row. */
+@media (pointer:coarse) and (min-height:390px) and (max-height:480px) and (min-aspect-ratio:43/20) {
+  body.gear-auto #touchPad .tcKeys {
+    --clear:min(calc(50vw - 84vh - var(--r) - 76px),calc(100vh - var(--b) - 224px - 154px * var(--hud,1)));
+    height:clamp(48px,calc(100px + var(--clear)),100px);
+    bottom:calc(var(--b) + 124px + clamp(0px,calc(-1 * var(--clear)),10px));
+    display:grid; grid-auto-flow:column; grid-template-rows:repeat(auto-fit,48px); row-gap:4px; align-content:end;
+  }
+}
+@media (pointer:coarse) and (orientation:landscape) and (min-width:501px) and (max-width:699px) and (max-height:480px) {
+  body.touch-pad:not(.reviewing) #dockBR { zoom:calc(1/var(--hud,1)); left:calc(50% - 4px) }
+  body.touch-pad #hud { display:grid; width:clamp(120px,100vw - 430px,184px); gap:1px; padding:6px 6px 3px }
+  body.touch-pad #hud :is(#speedRow,#gearLine,#assistFlags,#hudSlots) { justify-content:center; flex-wrap:wrap }
+}
+/* Touch controls keep their physical size independently of HUD zoom. */
+body.touch-pad #howDrive[data-shows=keystouch] {
+  zoom:calc(1/var(--hud,1)); left:clamp(110px,17%,180px); bottom:calc(max(12px,env(safe-area-inset-bottom)) + 72px);
+  padding:3px 10px; border-radius:5px;
+}
+body.touch-pad #howDrive[data-shows=keystouch] .keyLine { font-size:14px; line-height:18px }
+body.touch-pad:has(#touchPad.buttons) #howDrive[data-shows=keystouch] { bottom:calc(max(12px,env(safe-area-inset-bottom)) + 96px) }
+@media (max-width:600px) and (orientation:portrait), (max-width:500px) {
+  body.touch-pad #howDrive[data-shows=keystouch] { left:25% }
+  body.touch-pad:has(#touchPad.buttons) #howDrive[data-shows=keystouch], body.touch-pad #howDrive.big { bottom:calc(max(12px,env(safe-area-inset-bottom)) + 226px); left:50% }
 }
 @media (prefers-reduced-motion:reduce) {
   #rpmBar.shift, .flankChevron.crit, #vscBanner.ending { animation:none!important }
@@ -1991,7 +2091,8 @@ dialog.panel { zoom:var(--ui,1) }
 #menu.result #launchRaceBtn { order:-2 }
 #menu.result .sessionContext { margin-bottom:4px }
 #verdict { font-size:clamp(30px,5.4vh,52px) }
-#sessionClock { display:flex; align-items:center; justify-content:space-between; border-block:var(--rule); margin:14px 0 10px; padding:10px 0; font-weight:600; font-size:17px }
+#pausedSplit { flex:1 1 100%; margin-top:.35em; font:600 13px/1.4 var(--mono); white-space:pre-wrap }
+#sessionClock { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; border-block:var(--rule); margin:14px 0 10px; padding:10px 0; font-weight:600; font-size:17px }
 #sessionClock time { font:700 23px var(--mono); color:var(--accent) }
 #resultLap { display:flex; align-items:baseline; flex-wrap:wrap; gap:0 18px }
 #resultTime { font:700 clamp(40px,7.4vh,56px)/1.12 var(--mono); letter-spacing:-.045em; color:var(--accent) }
@@ -2095,6 +2196,8 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #pauseQuick { display:grid; grid-template-columns:auto 1fr 52px; align-items:center; gap:6px 14px; margin-top:12px; font-size:15px; font-weight:600 }
 #pauseQuick input { height:30px; margin:0 }
 #pauseQuick output { font:600 14px var(--mono); text-align:right; color:var(--accent) }
+#quickGaps { grid-column:2/-1; min-width:0; width:100%; min-height:34px; font-size:15px; scroll-margin-block:6px }
+@media (pointer:coarse) { #quickGaps { min-height:44px } }
 /* A race has one page: the order. */
 #menu.result:has(.raceResultsTable)[open] { display:flex; width:min(860px,94vw) }
 #menu.result:has(.raceResultsTable) #resultTop { flex:none; padding-bottom:12px }
@@ -2519,10 +2622,11 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
 /* A telephone on its side: the road and the car come first. Time on the left, gap and next corner in small type at the top,
    messages under the time. Nothing stands before the car. */
 @media (pointer:coarse) and (max-height:480px) and (orientation:landscape) {
+  #startGantryWrap { top:max(64px,15%) }
   #dockTL { left:max(10px,calc(env(safe-area-inset-left)/var(--hud,1))); top:max(8px,calc(env(safe-area-inset-top)/var(--hud,1))) }
   #dockTC { top:max(8px,calc(env(safe-area-inset-top)/var(--hud,1))) }
   body:not(.ai-race-active) #dockTC:has(#delta:not(:empty)) { --slot:47px }
-  #timing, #orderBox { width:150px }
+  #timing, body.ai-race-active #timing, #orderBox { width:150px }
   #timing { padding:5px 9px 6px }
   .lapTop { font-size:11px; line-height:1.2 }
   #lapTime, body.ai-race-active #lapTime { font-size:21px }
@@ -2547,6 +2651,12 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
 }
 /* Held upright: buttons, map and gap below each other instead of over each other. */
 @media (pointer:coarse) and (max-width:599px) and (orientation:portrait) {
+  body.ai-race-active #timing { width:min(150px,calc(100vw / var(--hud,1) - 182px)) }
+  body.ai-race-active #dockTC { grid-template-rows:minmax(48px,auto) auto minmax(var(--slot,36px),auto) auto }
+  #startGantryWrap { top:max(268px,27%) }
+  #raceRadio { max-width:calc(100% - 24px); padding:4px 8px; gap:6px; font-size:14px }
+  #raceRadio .rrWave { display:none }
+  #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio { top:48px; max-width:calc(100% - 24px) }
   #dockBL { top:64px } #map, .ai-race-active #map { width:92px; height:92px }
   #dockTC { top:164px }
   /* The timing tower occupies the left side below the clock. */

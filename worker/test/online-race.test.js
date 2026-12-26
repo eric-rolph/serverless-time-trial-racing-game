@@ -674,3 +674,28 @@ it("stops the timer and voids an overdue race before sending a backlog", () => {
     expect(vi.getTimerCount()).toBe(0);
   } finally { stop(); vi.useRealTimers(); }
 });
+
+it("times each verified 25 ms group at its first step using only this driver's clock", async () => {
+  const r = room();
+  r.begin();
+  const { a, b, peers, clock } = r;
+  const start = a.zero;
+  clock.t += 4;
+  for (const p of peers) p.pump();
+  await r.settle(() => peers.every(p => p.frames.get(0)?.other));
+  clock.t += 26;
+  for (const p of peers) p.pump();
+  await r.settle(() => peers.every(p => p.frames.get(1)?.other));
+  clock.t += 80;
+  for (const p of peers) {
+    p.budget = 52.5;
+    const see = vi.fn();
+    while (p.step(see)) { /* group two has no input yet */ }
+    const origin = p === b ? start + 71123 : start;
+    expect(p.world.tick).toBe(20);
+    expect(see.mock.calls).toEqual([[origin, origin + 4, origin + 110], [origin + 25, origin + 30, origin + 110]]);
+    p.budget = 5;
+    expect(p.step(see)).toBeNull();
+    expect(see).toHaveBeenCalledTimes(2);
+  }
+});

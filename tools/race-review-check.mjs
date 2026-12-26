@@ -39,9 +39,19 @@ try {
     await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 150000 });
     // Send an early ruling through the real steward callback, then feed
     // synthetic fixtures to the local recorder until its tail has rolled.
-    const result = await page.evaluate(async () => {
+    const personal = await $("gridBest").textContent();
+    await page.evaluate(async () => {
       const game = window.__sttr;
       await game.startAIRace();
+      // A race is allowed a faster flying lap than the standing-start PB.
+      // It must remain in the HUD for this race only.
+      game.aiRace.onLapProgress({ type: "lap_complete", lapMs: 61234, lap: 1, nextLap: 2 });
+      game.aiRace.onLapProgress({ type: "lap_complete", lapMs: 62500, lap: 2, nextLap: 3 });
+    });
+    await page.waitForFunction(() => document.getElementById("bestVal").textContent === "1:01.234" &&
+      document.getElementById("lastVal").textContent === "1:02.500");
+    const result = await page.evaluate(() => {
+      const game = window.__sttr;
       const race = game.aiRace, rec = game.raceReplay;
       const { pos, quat, camera } = game.info();
       const p = { pos: [...pos], quat: [...quat], speed: 35, steer: 0.4, gear: 3, rpm: 5600, flags: 34 };
@@ -146,6 +156,10 @@ try {
     assert.ok(await $("reviewBrake").isHidden());
     assert.ok(await page.evaluate(() => !document.body.classList.contains("localReview")));
     assert.ok(await list.isVisible());
+    await page.evaluate(() => document.getElementById("returnGrid").click());
+    await page.waitForFunction(() => !window.__sttr.info().started);
+    assert.equal(await $("gridBest").textContent(), personal);
+    assert.notEqual(personal, "1:01.234");
     assert.deepEqual(errors, []);
     console.log("Passed early incident review, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
   } catch (error) {

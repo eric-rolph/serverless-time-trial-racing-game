@@ -40,7 +40,7 @@ import { BoardFeed } from "./board-feed.js";
 import { RotationWatch, rotationText } from "./rotation-watch.js";
 import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
-import { GapPill, OneMessage, besideOrBehind, raceSector } from "./race-display.js";
+import { GapPill, OneMessage, besideOrBehind, flankWarning, rearWarning, raceSector, signedSplit as signed, splitClass } from "./race-display.js";
 import { get, holdExtras, LOW_PICTURES, onRetry, stageSceneryWith } from "./loader.js";
 import { startPrograms } from "./startup-shaders.js";
 import { nearStage } from "./people-near.js";
@@ -49,6 +49,7 @@ import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
+import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
 import { fleet, hideFleet, OnlineField, seatLabel, visibleReviewFocus } from "./online-field.js";
 import { replayReview } from "./online-review.js";
@@ -301,7 +302,14 @@ const _infoBoardSectorBestsMs = [0, 0, 0];
 const _infoBoardSectorStates = [0, 0, 0];
 const _infoBoardCarPos = [0, 0, 0];
 const _infoBoardGhostPos = [0, 0, 0];
-let sessionSpeedTrapKmh = 0;
+let raceTiming = null;
+const trialTiming = {
+  peak: 0,
+  get best() { return bestMs; },
+  get last() { return lastMs; },
+  get sectors() { return sectorBests; },
+};
+function runTiming() { return raceTiming ?? trialTiming; }
 let _infoBoardLastRawName = null;
 let _infoBoardCachedCode = "YOU";
 const _infoBoardState = {
@@ -1837,7 +1845,7 @@ const gantryPods = startGantryEl ? [...startGantryEl.querySelectorAll(".gantryPo
 const raceTowerEl = $("raceTower");
 const rtPosBigEl = $("rtPosBig");
 const rtLapEl = $("rtLap");
-const orderSwitchEl = $("orderSwitch"), orderWordsEl = $("orderWords");
+const orderSwitchEl = $("orderSwitch"), quickGaps = $("quickGaps");
 const rtAiTagEl = $("rtAiTag");
 const rtListEl = $("rtList");
 const raceRadioEl = $("raceRadio");
@@ -2134,17 +2142,27 @@ let raceSettings = (() => {
 })();
 const saveRaceSettings = () => storageSet("sttr-race-settings", JSON.stringify(raceSettings));
 
-// One button goes round the three views of the table. Its words come with the mouse and in the pause menu.
-const nameOrderView = () => { orderWordsEl.textContent = relativeBoxOn ? "Near me" : rtGapMode === "int" ? "To next" : "To first"; };
-orderSwitchEl.addEventListener("click", () => {
-  if (relativeBoxOn) { rtGapMode = "int"; toggleRelativeBox(false); }
-  else if (rtGapMode === "int") rtGapMode = "ldr";
-  else toggleRelativeBox(true);
-  nameOrderView();
+// The pause selector also works with the controller's normal menu navigation.
+function nameOrderView() {
+  quickGaps.value = relativeBoxOn ? "near" : rtGapMode;
+  const mode = quickGaps.selectedOptions[0];
+  orderSwitchEl.textContent = mode.dataset.short;
+  orderSwitchEl.parentElement.dataset.gaps = mode.dataset.short;
+  orderSwitchEl.title = `Race gaps · ${mode.text}. Change view (F2 for nearby cars)`;
+  orderSwitchEl.setAttribute("aria-label", orderSwitchEl.title);
+}
+function setOrderView(mode) {
+  if (!isLiveAiRace()) return;
+  if (mode !== "near") rtGapMode = mode;
+  toggleRelativeBox(mode === "near");
   renderRaceTower(true);
-  orderSwitchEl.blur();
+}
+nameOrderView();
+quickGaps.addEventListener("change", () => setOrderView(quickGaps.value));
+orderSwitchEl.addEventListener("click", (event) => {
+  setOrderView(quickGaps.options[(quickGaps.selectedIndex + 1) % quickGaps.length].value);
+  if (event.detail) orderSwitchEl.blur();
 });
-$("orderBox").addEventListener("pointerenter", nameOrderView);
 
 // ---- One message at a time (race-display.js). The answer stands on <body data-note>, session.css does the rest.
 const MESSAGES = ["wrong", "pit", "overlay", "status", "radio", "off", "hint", "launch", "sector"];
@@ -2501,9 +2519,8 @@ const aiRace = new AIRaceManager(track, {
   onLapProgress: (ev) => {
     if (ev.type === "lap_complete") {
       if (ev.lapMs > 0) {
-        lastMs = ev.lapMs;
-        if (!bestMs || ev.lapMs < bestMs) bestMs = ev.lapMs;
-        recordLastRaceSector(ev.lapMs, true);
+        raceTiming.lap(ev.lapMs);
+        recordLastRaceSector(ev.lapMs);
       }
       sectorTicks = [];
       prevCpMask = 0;
@@ -2531,7 +2548,6 @@ const aiRace = new AIRaceManager(track, {
     } else if (ev.type === "last_call" && !carGivenUp) {
       if (!_hurtShown) setStatus(`${ev.home ? "The winner is home" : "The others are out"}. Your race ends in ${ev.seconds} s unless you drive on`, "warn");
     } else if (ev.type === "race_finished") {
-      if (ev.lapMs > 0) recordLastRaceSector(ev.lapMs, false);
       onAIRaceFinished(ev.standings, ev.red);
     }
   },
@@ -3482,21 +3498,16 @@ function applyMiniDmgCls(el, baseCls, code) {
   el.className = code === 3 ? `${baseCls} off` : code === 2 ? `${baseCls} crit` : code === 1 ? `${baseCls} warn` : baseCls;
 }
 
-function _evalProxTarget(tx, tz, cpx, cpz, ufx, ufz, urx, urz, maxR2) {
+function _evalProxTarget(tx, tz, cpx, cpz, ufx, ufz, urx, urz, maxR2, left, right, rear) {
   const dx = tx - cpx, dz = tz - cpz;
   const dSq = dx * dx + dz * dz;
   if (dSq > maxR2 || dSq < 0.04) return;
   const localZ = dx * ufx + dz * ufz; // + ahead, - behind
   const localX = dx * urx + dz * urz; // + right, - left
-  if (Math.abs(localZ) < 5.4 && Math.abs(localX) < 4.8) {
-    const w = Math.max(0, Math.min(1, 1 - (Math.abs(localX) - 1.8) / 3.0));
-    if (localX < 0) _warnLeft = Math.max(_warnLeft, w);
-    else _warnRight = Math.max(_warnRight, w);
-  }
-  if (localZ < -2.4 && localZ > -9.5 && Math.abs(localX) < 3.4) {
-    const rw = Math.max(0, Math.min(1, 1 - (-localZ - 3.0) / 6.5));
-    _warnRear = Math.max(_warnRear, rw);
-  }
+  const side = flankWarning(localX, localZ, localX < 0 ? -left : right);
+  if (side < 0) _warnLeft = Math.max(_warnLeft, -side);
+  else _warnRight = Math.max(_warnRight, side);
+  _warnRear = Math.max(_warnRear, rearWarning(localX, localZ, rear));
 }
 
 /** Zero-GC hoisted proximity evaluator feeding cockpit mirror BSM LEDs, flank chevrons, and radar. */
@@ -3505,7 +3516,8 @@ function proximityCars() {
   return isLiveAiRace() ? aiRace.cars : null;
 }
 
-function computeProximityState(currState, ghostActive = false) {
+function computeProximityState(currState) {
+  const left = _warnLeft, right = _warnRight, rear = _warnRear;
   _warnLeft = 0;
   _warnRight = 0;
   _warnRear = 0;
@@ -3521,10 +3533,8 @@ function computeProximityState(currState, ghostActive = false) {
   if (cars) {
     for (let i = 0; i < cars.length; i++) {
       if (cars[i].wreck === 3) continue; // taken away
-      _evalProxTarget(cars[i].pos[0], cars[i].pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2);
+      _evalProxTarget(cars[i].pos[0], cars[i].pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2, left, right, rear);
     }
-  } else if (!netField && ghostActive && ghostCurr?.pos) {
-    _evalProxTarget(ghostCurr.pos[0], ghostCurr.pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2);
   }
 }
 
@@ -3732,14 +3742,18 @@ function skipCheckeredBanner() {
 let flagShown = false, _stoodTicks = 0;
 /** The player's own flag: he and the others drive on for 20 s. Any key, or stopping, goes straight to the result. */
 /** The last sector of a race lap: his own split, and the one that is measured for everybody. */
-function recordLastRaceSector(lapMs, keep) {
-  const i = sectorCount - 1, own = Math.round(lapMs / DT_MS) - (sectorTicks[sectorTicks.length - 1] ?? 0);
+function recordLastRaceSector(lapMs) {
+  const lapTicks = Math.round(lapMs / DT_MS);
+  finishRaceMinis(lapTicks);
+  const i = sectorCount - 1, own = lapTicks - (sectorTicks[sectorTicks.length - 1] ?? 0);
   if (own * DT_MS <= 1000 || sectorTicks.length < i) return;
-  const faster = !(sectorBests[i] > 0) || own < sectorBests[i], shared = Math.min(i, 2);
-  if (faster && keep) sectorBests[i] = own;
+  const faster = !(raceTiming.sectors[i] > 0) || own < raceTiming.sectors[i], shared = Math.min(i, 2);
+  raceTiming.split(i, own);
   aiRace.recordPlayerSector?.(shared, lapMs - Math.round((sectorTicks[shared - 1] ?? 0) * DT_MS), faster);
 }
-function onRaceFlag({ place, lapsDown }) {
+function onRaceFlag({ place, lapsDown, lapMs }) {
+  raceTiming.lap(lapMs);
+  if (lapMs > 0) recordLastRaceSector(lapMs);
   flagShown = true;
   _stoodTicks = 0;
   showOverlay(place === 1 ? "You win" : `Finished P${place}`, { color: place === 1 ? "#ffd038" : "#ffffff", hideAfterMs: 3500 });
@@ -4099,11 +4113,11 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
     diff = (durationTicks - bestTicks) / 400;
   } else if (!(bestTicks > 0)) {
     diff = ghost && ghostSectorTicks?.[sectorIdx] > 0 ? (durationTicks - ghostSectorTicks[sectorIdx]) / 400 : null;
-    cls = diff === null ? "neutral" : diff < 0 ? "green" : "amber";
-    statusTxt = diff === null ? "Sector time" : diff < 0 ? "Faster than the ghost" : "Behind the ghost";
+    cls = !diff ? "neutral" : diff < 0 ? "green" : "amber";
+    statusTxt = diff === null ? "Sector time" : !diff ? "Even with ghost" : diff < 0 ? "Faster than the ghost" : "Behind the ghost";
   } else {
-    cls = "amber";
-    statusTxt = "Slower";
+    cls = durationTicks === bestTicks ? "neutral" : "amber";
+    statusTxt = durationTicks === bestTicks ? "Matched best" : "Slower";
     diff = (durationTicks - bestTicks) / 400;
   }
   sbBadgeEl.textContent = `S${sectorIdx + 1}`;
@@ -4164,6 +4178,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     if (grid) qualifyingForRace = false;
   }
   const inAiRace = !grid && (keepAiRace || isLiveAiRace());
+  raceTiming = inAiRace || (!grid && online?.race) ? new RaceTiming() : null;
   document.body.classList.toggle("ai-race-active", inAiRace);
   if (!keepAiRace) {
     track.resetTrackEvolution?.();
@@ -4450,7 +4465,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   rivalMiniSectorTicks = ghost && ghost === sessionGhost ? ghostMiniSectorDurations(ghost) : null;
   ghostSectorTicks = ghost ? ghostSectorDurations(ghost) : null;
   pbMiniSectorTicks = pace.best || ghost ? ghostMiniSectorDurations(pace.best ?? ghost) : null;
-  if (keepAiRace || isLiveAiRace()) aiSessionMiniBests.fill(0);
   resetLiveMiniSectors();
   drawLine();
   ghostCar.visible = false;
@@ -4881,6 +4895,14 @@ function showMenu(reason = "Paused", message = "") {
   $("sessionClock").querySelector("span").textContent = drill
     ? "Turn " + drill.number : "Sector " + Math.min(sectorCount,sectorTicks.length+1) + " / " + sectorCount;
   $("sessionClock").querySelector("time").textContent = fmtMs(Math.round(ticks.length * DT_MS));
+  const latest = raceTiming?.lastSplit;
+  const split = $("pausedSplit");
+  split.hidden = !latest;
+  if (latest) {
+    const { index, ticks: duration, difference } = latest;
+    split.textContent = "S" + (index + 1) + "  " + fmtMs(Math.round(duration * DT_MS))
+      + (difference == null ? "" : "   " + signed(difference / 400) + " vs best");
+  }
   $("result").replaceChildren();
   // Nobody mentions a knock he drove on from
   resultView.drivers(after.you.rank > 1 || after.out.solemn || playerCarAbandoned() ? rescue?.medical?.known?.(after) ?? after.lines() : []);
@@ -6873,7 +6895,6 @@ try {
   if (Array.isArray(savedMini) && savedMini.length === totalMiniCount &&
       savedMini.every(t => Number.isInteger(t) && t >= 0 && t < pace.limit)) miniSectorBests = savedMini;
 } catch { /* Ignore corrupt mini-sector records. */ }
-const aiSessionMiniBests = new Array(totalMiniCount).fill(0);
 let rivalMiniSectorTicks = null;
 let pbMiniSectorTicks = null;
 const liveMiniTicks = new Int32Array(totalMiniCount);
@@ -6925,9 +6946,16 @@ function resetLiveMiniSectors() {
   }
 }
 
+function finishRaceMinis(lapTicks) {
+  // Only the last mini-sector is still open on a complete lap. Never
+  // manufacture one-tick bests when an AI race skipped a checkpoint.
+  if (liveMiniCursor === totalMiniCount - 1 && lapTicks > liveMiniPrevTick) {
+    advanceMiniSectors(1, lapTicks, true);
+  }
+}
+
 function advanceMiniSectors(lapProg, elapsedLapTicks, forceFinish = false) {
   if (drill || viewer) return;
-  if (!forceFinish && liveMiniCursor === 0 && lapProg > 0.5 && elapsedLapTicks < 400) return;
   while (liveMiniCursor < totalMiniCount && (forceFinish || (liveMiniCursor < totalMiniCount - 1 && lapProg >= miniBoundaries[liveMiniCursor]))) {
     const m = liveMiniCursor++;
     const dur = Math.max(1, elapsedLapTicks - liveMiniPrevTick);
@@ -6936,21 +6964,13 @@ function advanceMiniSectors(lapProg, elapsedLapTicks, forceFinish = false) {
     const mEl = miniSectorEls[m];
     if (mEl) {
       let cls = "done";
-      if (isLiveAiRace()) {
-        const sessBest = aiSessionMiniBests[m];
-        if (!(sessBest > 0) || dur < sessBest) {
-          aiSessionMiniBests[m] = dur;
-          cls = sessBest > 0 ? "purple" : (miniSectorBests[m] > 0 ? (dur < miniSectorBests[m] ? "faster" : "slower") : "done");
-        } else if (miniSectorBests[m] > 0) {
-          cls = dur < miniSectorBests[m] ? "faster" : "slower";
-        } else {
-          cls = "slower";
-        }
+      if (raceTiming) {
+        cls = raceTiming.mini(m, dur);
       } else {
         const rRef = againstLeader() && rivalMiniSectorTicks ? rivalMiniSectorTicks[m] : 0;
         const pRef = miniSectorBests[m] > 0 ? miniSectorBests[m] : (pbMiniSectorTicks ? pbMiniSectorTicks[m] : 0);
         if (rRef > 0 && dur < rRef) cls = "purple";
-        else if (pRef > 0) cls = dur < pRef ? "faster" : "slower";
+        else if (pRef > 0) cls = splitClass(dur - pRef);
         else cls = "done";
       }
       mEl.className = `miniSec ${cls} pop`;
@@ -6975,10 +6995,9 @@ function commitMiniSectorBests(lapTicks) {
   if (changed) storageSet(MINI_SECT_KEY, JSON.stringify(miniSectorBests));
 }
 
-const signed = (s) => (Math.round(s * 100) === 0 ? "0.00" : `${s > 0 ? "+" : "−"}${Math.abs(s).toFixed(2)}`);
-
 function renderSectors(durations) {
-  const best = sectorBests;
+  if (!durations.length) raceTiming?.startLap();
+  const best = raceTiming?.prior ?? runTiming().sectors;
   const known = sectorEls.map((_, i) => best[i] ?? durations[i] ?? null);
   const filled = known.filter((k) => k !== null);
   const avg = filled.length ? filled.reduce((a, b) => a + b, 0) / filled.length : 1;
@@ -6990,20 +7009,21 @@ function renderSectors(durations) {
     el.style.flexGrow = (widths[i] / total).toFixed(4);
     sectorTimeEls[i].style.flexGrow = el.style.flexGrow;
     if (i < durations.length) {
-      const rivalTicks = againstLeader() && rivalSectorTicks ? rivalSectorTicks[i] : 0;
-      const isPurple = rivalTicks > 0 && durations[i] < rivalTicks;
+      const fastest = raceTiming?.purple[i];
+      const rivalTicks = fastest ?? (againstLeader() && rivalSectorTicks ? rivalSectorTicks[i] : 0);
+      const isPurple = fastest != null || (rivalTicks > 0 && durations[i] < rivalTicks);
       const diff = best[i] ? (durations[i] - best[i]) / 400 : null;
-      const cls = isPurple ? "purple" : diff === null ? "done" : diff < 0 ? "faster" : "slower";
-      const gap = isPurple ? (durations[i] - rivalTicks) / 400 : diff ?? (ghostSectorTicks?.[i] > 0 ? (durations[i] - ghostSectorTicks[i]) / 400 : null);
+      const shownDiff = isPurple && rivalTicks > 0 ? (durations[i] - rivalTicks) / 400 : diff;
+      const cls = isPurple ? "purple" : splitClass(diff);
+      const gap = shownDiff ?? (ghostSectorTicks?.[i] > 0 ? (durations[i] - ghostSectorTicks[i]) / 400 : null);
       el.className = `sector ${cls}`;
       // The sign says it without the colour. Without anything to measure by, the time itself.
-      sectorTimeEls[i].textContent = gap === null ? fmtMs(Math.round((durations[i] * 1000) / 400)).replace(/^0:/, "").slice(0, -1) : innerWidth < 600 ? signed(gap).slice(0, -1) : signed(gap);
-      sectorTimeEls[i].className = gap === null || isPurple ? cls : gap < 0 ? "faster" : "slower";
-      const shownDiff = isPurple ? (durations[i] - rivalTicks) / 400 : diff;
+      sectorTimeEls[i].textContent = gap === null ? fmtMs(Math.round((durations[i] * 1000) / 400)).replace(/^0:/, "").slice(0, -1) : signed(gap);
+      sectorTimeEls[i].className = gap === null || isPurple ? cls : splitClass(gap);
       el.title = `S${i + 1} ${fmtMs(Math.round((durations[i] * 1000) / 400))}${shownDiff !== null ? ` (${signed(shownDiff)})` : ""}`;
       if (i === durations.length - 1 && shownDiff !== null) {
         note = `S${i + 1} ${signed(shownDiff)}`;
-        noteCls = isPurple ? "purple" : shownDiff < 0 ? "faster" : "slower";
+        noteCls = isPurple ? "purple" : splitClass(shownDiff);
       }
     } else {
       el.className = i === durations.length && !drill ? "sector current" : "sector";
@@ -8466,7 +8486,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       behavior.setAssist(input.level);
       behavior.beginLap(activeSession?.sid, performance.now());
     }
-    const pair = match?.step();
+    const pair = match?.step(graphics.control);
     if (match && !pair) { acc = 0; break; }
     let raw;
     if (match) {
@@ -8710,9 +8730,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
     if (!drill && !invalid) {
       const lapElapsedTicks = isLiveAiRace() || match?.laps > 1 ? Math.max(1, ticks.length - raceLapStartTicks) : ticks.length;
-      const preStartWrap = (isLiveAiRace() && aiRace.playerTotalDist < 0)
-        || (liveMiniCursor === 0 && sectorTicks.length === 0 && curr.lapProgress > 0.5 && lapElapsedTicks < 400);
-      const effLapProg = preStartWrap ? 0 : curr.lapProgress;
+      const effLapProg = timingProgress(curr.lapProgress, liveMiniCursor, isLiveAiRace() && aiRace.playerTotalDist < 0);
       advanceMiniSectors(effLapProg, lapElapsedTicks);
     }
     // Rescue vehicles are not in the simulation's world, so touching one makes this run local only
@@ -8727,16 +8745,23 @@ function advance(dtMs, frameEndMs = Infinity) {
     after.tick(ticks.length, prev, curr, sim.impacts?.(), null, looseMass);
     // Only OnlineWorld adjudicates a duel. No solo result, recording, rescue impulse or reset.
     if (match) {
-      if (match.laps > 1 && match.world.lastLapTick[match.seat] === match.world.tick && !match.world.result) {
-        raceLapStartTicks = ticks.length;
-        prevCpMask = 0;
-        sectorTicks = [];
-        resetLiveMiniSectors();
-        renderSectors([]);
+      if (match.world.lastLapTick[match.seat] === match.world.tick) {
+        const lapTicks = match.world.tick - raceLapStartTicks;
+        finishRaceMinis(lapTicks);
+        raceTiming.crossing(lapTicks, sectorTicks, sectorCount, DT_MS);
+        if (!match.world.result) {
+          raceLapStartTicks = match.world.tick;
+          prevCpMask = 0;
+          sectorTicks = [];
+          resetLiveMiniSectors();
+          renderSectors([]);
+        }
       } else if (curr.checkpoints & ~prevCpMask) {
         prevCpMask = curr.checkpoints;
-        sectorTicks.push(ticks.length - raceLapStartTicks);
-        renderSectors(sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0)));
+        sectorTicks.push(match.world.tick - raceLapStartTicks);
+        const durations = sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0));
+        renderSectors(durations);
+        raceTiming.split(durations.length - 1, durations.at(-1));
       }
       if (match.phase !== "live") { acc = 0; break; }
       continue;
@@ -8750,9 +8775,8 @@ function advance(dtMs, frameEndMs = Infinity) {
         sectorTicks.push(relTick);
         prevCpMask = curr.checkpoints;
         const durations = sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0));
-        renderSectors(durations);
         const si = durations.length - 1;
-        const bestSect = sectorBests;
+        const bestSect = raceTiming.sectors;
         const faster = !(bestSect[si] > 0) || durations[si] < bestSect[si];
         const shared = raceSector(si, sectorCount);
         const prevSessMs = aiRace.sessionSectorBestsMs?.[shared];
@@ -8760,9 +8784,10 @@ function advance(dtMs, frameEndMs = Infinity) {
         const aiSectState = aiRace.recordPlayerSector?.(shared, Math.round(durations[si] * DT_MS), faster) ?? (faster ? 2 : 1);
         const isAiPurple = aiSectState === 3;
         showSectorBanner(si, durations[si], bestSect[si] ?? 0, curr.speed, prevSessTicks, isAiPurple);
+        raceTiming.split(si, durations[si], isAiPurple ? prevSessTicks : null);
+        renderSectors(durations);
         if (isAiPurple) engineer.notifySector(si, 3, performance.now() * 0.001);
         if (faster || isAiPurple) {
-          if (faster) bestSect[si] = durations[si];
           audio.triggerCrowdCheer?.("sector", isAiPurple ? 0.85 : 0.58, 0);
         }
         const chimeKind = isAiPurple ? "purple" : faster ? "green" : "slow";
@@ -10793,11 +10818,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     }
   }
-  const lastLap = netField?.world.laps > 1 ? Math.round(sim.lapTimeTicks() * DT_MS) : lastMs;
+  const timing = runTiming();
+  const lastLap = timing.last;
   // Live trackside audience information boards (Giant Broadcast Jumbotrons + 3-Sided Pit Timing Tower)
   if (ambience.userData.updateInfoBoards) {
     const liveKmh = curr.speed * 3.6;
-    if (!idle && liveKmh > sessionSpeedTrapKmh) sessionSpeedTrapKmh = liveKmh;
+    if (!idle && !viewer && !raceReplayViewer && !drill && liveKmh > timing.peak) timing.peak = liveKmh;
     const rawName = $("name")?.value ?? "";
     if (rawName !== _infoBoardLastRawName) {
       _infoBoardLastRawName = rawName;
@@ -10819,24 +10845,26 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _infoBoardState.weatherKey = lighting.conditionKey;
     _infoBoardState.speedUnit = speedUnit.textContent === "mph" ? "mph" : "km/h";
     _infoBoardState.liveSpeedKmh = liveKmh;
-    _infoBoardState.speedTrapKmh = sessionSpeedTrapKmh;
-    _infoBoardState.bestMs = bestMs;
+    _infoBoardState.speedTrapKmh = timing.peak;
+    _infoBoardState.bestMs = timing.best;
     _infoBoardState.lastMs = lastLap;
 
     let optSum = 0;
-    let optFull = sectorCount > 0;
+    let optFull = timing.sectors.length === sectorCount && sectorCount > 0;
     for (let si = 0; si < 3; si++) {
-      const sb = sectorBests[si];
+      const sb = timing.sectors[si];
       _infoBoardSectorBestsMs[si] = sb ? Math.round(sb * DT_MS) : 0;
-      if (si < sectorCount) {
-        if (sb) optSum += sb;
-        else optFull = false;
-      }
       const cls = sectorEls[si]?.className || "";
       _infoBoardSectorStates[si] = cls.includes("purple") ? 4
         : cls.includes("faster") ? 3
           : (cls.includes("slower") || cls.includes("done")) ? 2
             : cls.includes("current") ? 1 : 0;
+    }
+    // Circuits can have more timing lines than the board's three slots.
+    for (let i = 0; i < sectorCount && optFull; i++) {
+      const t = timing.sectors[i];
+      if (t > 0) optSum += t;
+      else optFull = false;
     }
     _infoBoardState.optimalMs = optFull && optSum > 0 ? Math.round(optSum * DT_MS) : null;
     _infoBoardState.standings = netField ? netField.board.rows : aiRace.active ? aiRace.getStandings(sanitizeClientDriverName(rawName) || "YOU") : null;
@@ -11006,7 +11034,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const liveDeltaSec = hasLiveDelta ? deltaSeconds(ghost, curr.lapProgress, ticks.length + (drill?.start ?? 0)) : null;
 
   // Hoist proximity & damage zones BEFORE hero car updateTelemetry & RaceEngineerDirector (zero 1-frame lag!)
-  computeProximityState(curr, ghostEligible);
+  computeProximityState(curr);
   const pfTel = sim.partFlags?.() ?? 0;
   const noseOffTel = (pfTel & 4) !== 0;
   _damageZones.nose_cone = noseOffTel ? 1 : (sim.zoneDamage?.(0) ?? 0);
@@ -11655,7 +11683,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     refBrakeEl.style.left = `${ref.brake * 100}%`;
     refGasEl.style.left = `${ref.throttle * 100}%`;
   }
-  const bestStr = bestMs ? fmtMs(bestMs) : "—";
+  const bestStr = timing.best ? fmtMs(timing.best) : "—";
   if (bestValEl.textContent !== bestStr) { bestValEl.textContent = bestStr; bestValEl.parentElement.classList.remove("none"); }
   const lastStr = lastLap ? fmtMs(lastLap) : "—";
   if (lastValEl.textContent !== lastStr) { lastValEl.textContent = lastStr; lastValEl.parentElement.classList.remove("none"); }
@@ -11743,20 +11771,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else if (isQualifyingTower()) {
     renderRaceTower();
     if (relativeBoxEl && !relativeBoxEl.hidden) { relativeBoxEl.hidden = true; document.body.classList.remove("rel-open"); }
-    if (netField || ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
+    if (netField || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
       drawProxRadar(now, curr);
     }
   } else {
     if (relativeBoxEl && !relativeBoxEl.hidden) { relativeBoxEl.hidden = true; document.body.classList.remove("rel-open"); }
-    if (netField || ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
+    if (netField || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
       drawProxRadar(now, curr);
     }
   }
   if (!viewer && !drill && !frozen) {
-    const lapElapsedTicks = isLiveAiRace() || netField?.world.laps > 1 ? Math.max(0, ticks.length - raceLapStartTicks) : ticks.length;
-    const preStartWrap = (isLiveAiRace() && aiRace.playerTotalDist < 0)
-      || (liveMiniCursor === 0 && sectorTicks.length === 0 && curr.lapProgress > 0.5 && lapElapsedTicks < 400);
-    const effLapProg = preStartWrap ? 0 : curr.lapProgress;
+    const effLapProg = timingProgress(curr.lapProgress, liveMiniCursor, isLiveAiRace() && aiRace.playerTotalDist < 0);
     const i = sectorTicks.length;
     const start = track.checkpoints[i - 1] ?? 0;
     const end = track.checkpoints[i] ?? track.S;
@@ -12163,7 +12188,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ffbPeakEl.value = ffb?.activeSec ? ffb.peakNm.toFixed(1) + " N·m" : "—";
     ffbClipEl.value = ffb?.activeSec ? (100 * ffb.saturatedSec / ffb.activeSec).toFixed(1) + "%" : "—";
     mSteerEl.value = -raw.steer; // -1 left .. +1 right visually on HTML meter
-    const angle = Math.round(raw.steer * (input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG));
+    const angle = Math.round(rimDeg(raw.steer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)));
     rimAngleEl.value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");
     brakePctEl.value = Math.round(100 * raw.brake) + "%";
     mThrottleEl.value = raw.throttle;

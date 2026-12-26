@@ -457,11 +457,22 @@ async function completeLap(rematch = false) {
   const winner = world.result.winner;
   if (winner >= 2) {
     for (const p of pages) assert.equal((await p.locator("#onlineVerdict").innerText()).toLowerCase(), "ai " + (winner - 1) + " wins");
-  } else assert.equal((await pages[winner].locator("#onlineVerdict").innerText()).toLowerCase(), "you win");
+  } else {
+    const page = pages[winner];
+    assert.equal((await page.locator("#onlineVerdict").innerText()).toLowerCase(), "you win");
+    const minis = page.locator("#sectors .miniSec");
+    assert.ok(await minis.count() > 0);
+    assert.match(await minis.last().getAttribute("class"), /\b(done|faster|slower)\b/, "the line closes the final split");
+    assert.equal(await page.locator("#sectors .miniSec.current").count(), 0);
+  }
   if (values.profile) {
     const results = await both(p => p.evaluate(() => window.__sttr.drivePerformance()));
     for (const [i, report] of results.entries()) {
       assert.ok(report.frames > 0 && report.mode === (values.grid ? "mixed" : "online"));
+      const c = report.controls;
+      assert.ok(c.groups > 300 && c.groups <= c.totalGroups && c.totalGroups <= Math.ceil(final[i].tick / 10));
+      assert.ok(c.sampleLateMs.p50 >= 0 && c.dueToPhysicsMs.p95 >= c.sampleToPhysicsMs.p95);
+      assert.ok(c.sampleToSubmitMs.p95 >= c.sampleToPhysicsMs.p95);
       await writeFile(join(values.out, i ? "guest.json" : "host.json"), JSON.stringify(report, null, 2));
     }
     const sampling = await both(p => p.evaluate(() => {

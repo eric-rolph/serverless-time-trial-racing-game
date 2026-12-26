@@ -26,10 +26,30 @@ let table = null;
 export const useNames = (bindings) => { table = bindings; };
 export const names = () => (table ??= new Bindings({ get: (key) => { try { return localStorage.getItem(key); } catch { return null; } }, set() {} }));
 const caps = (id, pad) => [0, 1].map((slot) => names().label(id, { device: pad ? "pad" : "keyboard", slot })).filter(Boolean);
+const padSteer = () => names().pad.steerLeft[0] === "lx-" && names().pad.steerRight[0] === "lx+"
+  ? ["Left stick"] : [caps("steerLeft", true)[0], caps("steerRight", true)[0]];
+function touchGuide() {
+  // The loading screen precedes the controls. Once mounted, trust the live
+  // mode, including the fallback when the phone declines motion access.
+  const modes = $("touchPad")?.classList;
+  let steer = ["buttons", "tilt", "thumb"].find((mode) => modes?.contains(mode));
+  let auto = modes?.contains("auto");
+  if (!steer) {
+    try {
+      const saved = JSON.parse(localStorage.getItem("sttr-touch"));
+      steer = saved?.steer;
+      auto = saved?.autoGas === true;
+    } catch { /* first visit */ }
+  }
+  return {
+    steer: steer === "buttons" ? "Tap arrows to steer" : steer === "tilt" ? "Tilt to steer" : "Slide to steer",
+    pedals: auto ? "Auto gas · hold Brake to slow" : "Gas and Brake on the right",
+  };
+}
 const keysFor = {
   keyboard: () => [[caps("gas"), "Accelerate"], [caps("brake"), "Brake"], [[caps("steerLeft")[0], caps("steerRight")[0]], "Steer"], [caps("reset"), "Restart"]],
-  pad: () => [[caps("gas", true), "Accelerate"], [caps("brake", true), "Brake"], [["Left stick"], "Steer"], [["Menu"], "Pause"]],
-  touch: () => [[[], "Steer with the left thumb"], [[], "Gas and brake with the right"]],
+  pad: () => [[caps("gas", true), "Accelerate"], [caps("brake", true), "Brake"], [padSteer(), "Steer"], [["Menu"], "Pause"]],
+  touch: () => { const t = touchGuide(); return [[[], t.steer], [[], t.pedals]]; },
   wheel: () => [[[], "Pedals and wheel are ready"], [["I"], "Setup, if one does not answer"]],
 };
 export const goWords = (kind = device()) => (kind === "touch" ? "Hold Gas to accelerate" : kind === "wheel" ? "Press the throttle to accelerate"
@@ -107,6 +127,10 @@ export const firstSteps = {
     addEventListener("touchstart", () => seen("touch"), { capture: true, passive: true });
     addEventListener("gamepadconnected", () => seen("pad"));
     addEventListener("gamepaddisconnected", () => { used = null; this.showKeys(); });
+    const pad = $("touchPad");
+    if (pad) new MutationObserver(() => {
+      if (this.on && device() === "touch") this.showKeys();
+    }).observe(pad, { attributes: true, attributeFilter: ["class"] });
     $("hintSkip").onclick = () => this.skip();
     if (!this.on) return;
     this.load();
@@ -125,7 +149,14 @@ export const firstSteps = {
     if (this.on) { box.className = "keyLine"; box.replaceChildren(...keyLine()); }
     if (!$("howDrive").hidden && !this.big) $("howDrive").replaceChildren(this.lineBox());
   },
-  lineBox() { const d = document.createElement("div"); d.className = "keyLine"; d.append(...keyLine()); return d; },
+  lineBox(kind = device()) {
+    const d = document.createElement("div");
+    d.className = "keyLine";
+    // The pedals already have labels. Place one cue beside the steering control.
+    if (kind === "touch") d.textContent = touchGuide().steer;
+    else d.append(...keyLine(kind));
+    return d;
+  },
   watch() { if (!this.timer) this.timer = setInterval(() => this.tick(200), 200); },
   /** Five times a second while a new driver drives. */
   tick(ms) {
@@ -137,16 +168,20 @@ export const firstSteps = {
       if (this.hintUntil && !s.paused) this.hide();
       return;
     }
+    const kind = device();
     if (s.waiting) { this.wasWaiting = true; this.keysUntil = now + 10_000; }
-    this.stillMs = !s.waiting && !s.inPit && s.speed < 1 && !(s.throttle > 0.1) ? this.stillMs + ms : 0;
-    if (this.stillMs >= 3000) this.big = true;
-    if (s.speed >= 5) this.big = false;
+    const canStart = !s.waiting && !s.inPit && !s.over && !(kind === "touch" && $("touchPad")?.classList.contains("auto"));
+    this.stillMs = canStart && s.speed < 1 && !(s.throttle > 0.1) ? this.stillMs + ms : 0;
+    if (!canStart) this.big = false;
+    else if (this.stillMs >= 3000) this.big = true;
+    if (s.speed >= 5) { this.big = false; this.keysUntil = 0; }
     const want = this.big ? "big" : !this.said.size && !this.done.has("lap") && now < this.keysUntil ? "keys" : "";
-    if (how.dataset.shows !== want + device()) {
-      how.dataset.shows = want + device();
+    // Leave the last layout intact until its fade has finished.
+    if (want && (how.hidden || how.dataset.shows !== want + kind)) {
+      how.dataset.shows = want + kind;
       how.classList.toggle("big", want === "big");
-      if (want === "big") { const p = document.createElement("div"); p.className = "keyLine"; p.textContent = goWords(); how.replaceChildren(p); }
-      else if (want) how.replaceChildren(this.lineBox());
+      if (want === "big") { const p = document.createElement("div"); p.className = "keyLine"; p.textContent = goWords(kind); how.replaceChildren(p); }
+      else how.replaceChildren(this.lineBox(kind));
     }
     how.hidden = !want;
     if (this.hintUntil && now > this.hintUntil) { this.hide(); this.quietUntil = now + 2500; }

@@ -1,4 +1,4 @@
-// 320 KiB per page. Keep the last 16,384 live frame intervals, enough for
+// 320 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
 // three minutes at 90 Hz or a little over a minute at 240 Hz. No per-frame
 // allocation or sorting. Only copying a report touches the full window.
 const CAPACITY = 16384, MIN_SECONDS = 60, MIN_FRAMES = 300;
@@ -23,6 +23,54 @@ function measurements(metadata) {
   return out;
 }
 
+// Allocate 96 KiB on the first live online input. Retain 204.8 s of
+// samples at 40 Hz. A frame can consume several groups while catching up.
+// Store elapsed times only, never steering, pedals, ticks or peer data.
+const GROUPS = 8192;
+class ControlTimes {
+  constructor() {
+    this.late = new Float32Array(GROUPS);
+    this.wait = new Float32Array(GROUPS);
+    this.submit = new Float32Array(GROUPS);
+    this.pending = new Float64Array(3 * 32); // full online input window
+    this.count = this.total = 0;
+  }
+
+  add(due, sample, step) {
+    if (!Number.isFinite(due) || !Number.isFinite(sample) || !Number.isFinite(step) ||
+        due > sample || sample > step || this.count >= this.pending.length) return;
+    this.pending[this.count++] = due;
+    this.pending[this.count++] = sample;
+    this.pending[this.count++] = step;
+  }
+
+  end(now) {
+    for (let j = 0; j < this.count; j += 3) {
+      const due = this.pending[j], sample = this.pending[j + 1], step = this.pending[j + 2];
+      if (!Number.isFinite(now) || step > now) continue;
+      const k = this.total++ % GROUPS;
+      this.late[k] = sample - due;
+      this.wait[k] = step - sample;
+      this.submit[k] = now - sample;
+    }
+    this.count = 0;
+  }
+
+  report() {
+    const groups = Math.min(this.total, GROUPS);
+    const start = new Float32Array(groups);
+    let over150 = 0;
+    for (let i = 0; i < groups; ++i) {
+      start[i] = this.late[i] + this.wait[i];
+      if (this.submit[i] > 150) ++over150;
+    }
+    const percentiles = a => stats(a.slice(0, groups).sort(), groups);
+    return { groups, totalGroups: this.total, truncated: this.total !== groups,
+      sampleLateMs: percentiles(this.late), sampleToPhysicsMs: percentiles(this.wait),
+      dueToPhysicsMs: stats(start.sort(), groups), sampleToSubmitMs: percentiles(this.submit), over150 };
+  }
+}
+
 export class DrivePerformance {
   constructor() {
     this.frame = new Float32Array(CAPACITY);
@@ -33,7 +81,13 @@ export class DrivePerformance {
     this.reset();
   }
 
-  reset() { this.total = 0; }
+  reset() { this.total = 0; this.controls = null; }
+
+  control(due, sample, step) {
+    (this.controls ??= new ControlTimes()).add(due, sample, step);
+  }
+
+  submit(now) { this.controls?.end(now); }
 
   // Call only for consecutive active frames. Do not drop foreground freezes.
   // Supply each resolved GPU timer query once, never the running average.
@@ -78,8 +132,11 @@ export class DrivePerformance {
       before = this.programs[i] || null;
     }
     const seconds = rounded(ms / 1000);
+    const context = measurements(metadata);
+    const online = context.mode === "online" || context.mode === "mixed";
     return {
-      version: 1, ...measurements(metadata),
+      version: 1, ...context,
+      ...(online && this.controls?.total ? { controls: this.controls.report() } : {}),
       frames, totalFrames: this.total, truncated: frames !== this.total, seconds, fps: ms ? rounded(frames * 1000 / ms) : 0,
       enoughData: seconds >= MIN_SECONDS && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,
       frameMs: stats(frame, frames), over33, over50, hitches,
