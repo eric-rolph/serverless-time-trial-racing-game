@@ -3,7 +3,8 @@ import { clearReview, importReview, loadReview, OnlineTape, replayReview, saveRe
 import { OnlineWorld } from "../public/js/online-world.js";
 import { RaceReplayRecorder } from "../public/js/replay.js";
 import { fnv1a64 } from "../public/js/world-colliders.js";
-import { club, create, go, park, pilot } from "./online-club.js";
+import { readFileSync } from "node:fs";
+import { alternate, club, create, go, park, pilot } from "./online-club.js";
 
 const event = "club-physics-w3";
 const retire = { ...park, brake: 0, flags: 32 };
@@ -52,6 +53,23 @@ describe("private online review", () => {
     expect(world.stamp()).toBe(log.stamp);
   });
 
+  it("replays the original Caldanche race with its own AI and rejects a different driver revision", async () => {
+    const raw = readFileSync(new URL("./fixtures/club-race-v1.json", import.meta.url));
+    const old = await importReview(new Blob([raw]), "76254e5178f0a52f-9089b4f6971adab3-w3");
+    const sims = [...(await create(alternate)).sims, ...(await create(alternate)).sims];
+    const next = new OnlineWorld(sims, alternate);
+    await expect(replayReview(old, next)).rejects.toThrow(/revision/);
+    const current = next.stamp();
+    const original = new OnlineWorld(sims, alternate, old.v);
+    expect(current).not.toEqual(original.stamp());
+    const review = await replayReview(old, original);
+    expect(original.tick).toBe(40601);
+    expect(original.stamp()).toEqual(old.stamp);
+    expect(review.incidents).toContainEqual({ tick: 731, kind: "Contact", seats: [0, 1] });
+    expect(() => new OnlineWorld(sims, alternate, 57)).toThrow(/revision/);
+    await expect(importReview(file({ ...old, v: 57 }), old.event)).rejects.toThrow(/revision/);
+  }, 45000);
+
   it("reconstructs the four-car grid and a retirement exactly on a checkpoint", async () => {
     const race = start(await mixed()), tape = new OnlineTape(race);
     drive(tape, 10, [park, park]);
@@ -61,6 +79,7 @@ describe("private online review", () => {
     expect(log.checks).toHaveLength(2);
     expect(log.tick).toBe(800);
     expect(log.cars).toBe(4);
+    expect(log.v).toBe(2);
     await expect(replayReview(log, await create())).rejects.toThrow(/matching grid/);
     const replay = await replayReview(log, await mixed());
     const cars = RaceReplayRecorder.createSamplePool(4);

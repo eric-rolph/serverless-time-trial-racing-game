@@ -2,6 +2,7 @@
 // Two controls every 25 ms, no SDP, network addresses, identities or positions.
 // v1 fixes the dry stock setup, starting grid and deterministic AI rules.
 import { RaceReplayRecorder } from "./replay.js";
+import { CLUB_REVISION } from "./club-driver.js";
 import { TICK_RATE } from "./sim.js";
 import { fnv1a64 } from "./world-colliders.js";
 
@@ -84,7 +85,7 @@ export class OnlineTape {
     if (!groups || this.count < groups || race.world !== this.world) return null;
     const bytes = new Uint8Array(this.view.buffer, 0, groups * PAIR);
     return {
-      v: 1, seat: this.seat, event: this.event, cars: sims.length, tick,
+      v: this.world.revision ?? 1, seat: this.seat, event: this.event, cars: sims.length, tick,
       winner: result?.winner ?? -1, reason: result?.reason ?? "Void",
       delay: metric(race.delay), rtt: metric(race.rtt), stalls: metric(race.stalls), worstWait: metric(race.worstWait),
       checks: this.checks.slice(0, Math.floor((groups - 1) * GROUP / TICK_RATE)),
@@ -99,7 +100,8 @@ export class OnlineTape {
 function validate(log, event) {
   check(fields(log, ["v", "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
     "worstWait", "checks", "stamp", "incidents", "inputs", "checksum"]));
-  check(log.v === 1 && bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, END));
+  check(log.v === 1 || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
+  check(bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, END));
   check(typeof log.event === "string" && /^[a-zA-Z0-9._:-]{1,200}$/.test(log.event));
   check(log.event === event, "Open the same circuit and game version as the review.");
   check(bounded(log.winner, log.cars - 1, -1) && REASONS.includes(log.reason));
@@ -193,6 +195,7 @@ export function downloadReview(log) {
 export async function replayReview(log, world, { signal, onProgress } = {}) {
   const view = validate(log, log.event);
   check(world.tick === 0 && world.sims.length === log.cars, "This review needs a fresh matching grid.");
+  check(log.v === (world.revision ?? 1), "This recording needs the matching race revision.");
   const mismatch = "Review does not match the simulated race.";
   const snapshots = new RaceReplayRecorder(), cars = RaceReplayRecorder.createSamplePool(log.cars);
   const rivals = cars.slice(1);

@@ -5089,7 +5089,7 @@ online = onlineRoom({
   async watch(log, options) {
     await warmUp();
     options.signal.throwIfAborted();
-    const world = new OnlineWorld(await onlineSims(log.cars), track);
+    const world = new OnlineWorld(await onlineSims(log.cars), track, log.v);
     const tape = await replayReview(log, world, options);
     options.signal.throwIfAborted();
     if (!openRaceReplay(tape)) throw Error("This race cannot be opened.");
