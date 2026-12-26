@@ -1,8 +1,10 @@
 # AR-01 dynamics and steering tests
 
-The AR-01 weighs 800 kg with its driver, has rear drive, six gears, a 2 MJ battery and a rear wing that opens on the straights. Until December 2026 it weighed 1,350 kg. The tables below compare the two builds. The current kernel's SHA-256 is written into `worker/public/js/car-data.js`, together with speed tables for acceleration, braking, cornering and steering that `tools/car_table.mjs` measures in it. Records are scoped to the physics build. A recorded input sequence for another build takes a different path.
+For the current eight-speed car, see [AR-01 performance](FORMULA-26.md) and [steering feedback](FFB.md). The acceleration, brake, wing and energy figures below describe the earlier six-speed car.
 
-## What the car does
+## Historical six-speed comparison
+
+The six-speed AR-01 weighed 800 kg with its driver and used a 2 MJ battery. Its predecessor weighed 1,350 kg. Lap records are scoped to the physics build. A recorded input sequence for another build can take a different path.
 
 | Test on a flat road, dry, warm tires | Before | Now |
 | --- | ---: | ---: |

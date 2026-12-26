@@ -219,7 +219,7 @@ The file has 55 columns, including the track condition, per-wheel load, longitud
 ## Calibrate a wheel and pedals
 
 1. **Prepare.** Open **Setup** with `I` and select **Controls**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display → More**, uncheck **Steering wheel and hands** to hide them in cockpit view.
-2. **Steering.** Choose **Detect**. Wait for the prompt and save each stop separately. The game preserves your previous binding until you finish. With no **quiet zone in the middle**, steering tracks the rim degree for degree up to ±390° on bases with at least 780° rotation. Shorter ranges scale to full lock. The **Auto** wheel range uses the steering gain instead.
+2. **Steering.** Choose **Detect**. Save each stop when prompted. The old binding stays until both stops are saved. Set **Wheel range** to the full travel of your physical wheel. With the quiet zone at zero, the cockpit wheel follows yours up to 342° each way. On a shorter base, your stop still gives full steering. **Auto** uses steering strength instead. If you already set a wide wheel range, **More → Car lock** keeps the old **Classic** setting. Choose **AR-01** there for the current car's 684° lock-to-lock travel.
 3. **Pedals.** Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake starts at** removes initial input and **Full brake at** sets the point that produces 100% braking. **Brake curve** at 1.0 is linear between them.
 4. **Shifters.** Under **More**, set **Shift up** and **Shift down** to your paddles.
 

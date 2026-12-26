@@ -20,7 +20,7 @@ one simulated steering torque in N·m per 400 Hz physics tick through
 `sim_ffb_torque()`.
 
 ```text
-Σ_front gain · [ Fy · (signed_trail + caster_trail) + s · Fx · scrub_radius ] / steering_ratio
+Σ_front gain · [ Fy · (signed_trail + caster_trail) + (s · Fx + Fz · sin(KPI) · sin(steer)) · scrub_radius ] / steering_ratio
 ```
 
 Here `s` is the sign of local hub X, positive on the driver's left.
@@ -29,8 +29,16 @@ of its Ackermann angle with respect to virtual central steer. Signed trail
 follows rolling direction, while caster stays fixed to the upright.
 With the rack straight, symmetric braking cancels the scrub
 terms, and a difference in braking forces produces a signed contribution.
-Pneumatic trail falls as the patch slides. The AR-01 uses 25 mm of
-mechanical trail, 8 mm of scrub radius and a 13:1 steering ratio.
+Pneumatic trail falls as the patch slides. The AR-01 starts with 20 mm of
+mechanical trail, 18 mm of scrub radius and 9 degrees of kingpin inclination.
+The effective mechanical trail decreases under dive. See the [tyre model](TIRE-MODEL.md#3-steering-feedback).
+
+The central lock of 30 degrees and the 11.4:1 rack give 342 degrees of rim
+movement each way. The two CSV exports use this nominal angle from the
+quantized command for every driver. A shorter physical range still reaches
+full lock. Classic preserves the previous 390-degree mapping for existing
+wide rigs. Overtravel drives the soft stop in the selected mapping. See
+[steering calibration](DRIVING-GUIDE.md).
 
 ## Native output
 
@@ -79,25 +87,31 @@ if the browser event loop is blocked. No software timer guarantees release.
 
 ### Weight of the wheel
 
-The car weighs 800 kg and its wings load the front axle with speed. Its rack
-gives 9 N·m in a corner at 70 km/h, 12 to 20 N·m above 200 km/h and up to
-25 N·m over a bump there. `rackWeight()` in `ffb.js` bends that range:
+The steering load grows with speed. A simulated 30.9 N·m in a fast corner
+on the GP guide lap left too little room for additional road cues. With
+driving hints the browser now applies the following curve before adding
+the other effects. A bare `sample(torque, dt)` still bypasses this shaping.
 
 ```text
-wheel = 1.25 · rack / √(1 + (rack / 18.4)²)
+wheel = 1.25 · rack / √(1 + (rack / 16)²)
 ```
 
-Slow corners keep a wheel that can be felt, fast ones stay below the soft
-limiter, and the wheel still gets heavier with speed. The curve only works on
-torque that comes with driving hints. A bare `sample(torque, dt)` passes
-through unchanged. On the grand prix track, driven by the guide at 1.45 times
-its usual pace:
+The GP guide used 1.45 times its normal pace and the default settings in
+`node tools/feedback-regression.mjs lap`. Commands are shares of full output.
+These are simulated commands to a mock endpoint. A real base can respond differently.
 
-| | first season's car | this car without the curve | with the curve |
-|---|---|---|---|
-| peak command | 0.82 | 0.98 | 0.82 |
-| corners at 50, 100, 200 km/h, median | 0.63, 0.69, not reached | 0.50, 0.55, 0.79 | 0.54, 0.58, 0.71 |
-| time at full scale | 0 s | 0.08 s | 0 s |
+| GP lap | Previous curve | Current curve |
+|---|---:|---:|
+| Peak wheel command | 0.926 | 0.838 |
+| Slow, medium and fast corner medians | 0.58, 0.65, 0.80 | 0.56, 0.62, 0.74 |
+| Time at full scale | 0 s | 0 s |
+| Peak high-frequency pad motor | 0.542 | 0.649 |
+
+For a spinning rear tyre on launch, the pad estimates tread speed from the
+positive slip ratio up to the full-spin threshold. It only uses that extra
+detail on a loaded wheel, above 1.5 m/s and below 9 m/s. On pads with impulse
+triggers the right trigger keeps its separate traction cue. A fresh gearshift
+pulse now starts at the same strength regardless of the previous frame's length.
 
 ### Short signals
 

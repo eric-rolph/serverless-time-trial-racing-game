@@ -438,7 +438,7 @@ export class GamepadHaptics {
     let peakBite = 0;
     let peakHardLock = 0;
     let peakLock = 0;
-    let peakRearTraction = 0;
+    let peakRearTraction = 0, launchSpin = 0;
     let frontLatPeak = 0;
     let rearLatPeak = 0;
     let compBumpstop = 0;
@@ -490,6 +490,13 @@ export class GamepadHaptics {
           // Rear traction wheelspin & oversteer slip -> right impulse trigger
           if (i >= 2) {
             const spin = sr > spinOnset ? fade(sr, spinOnset, spinFull) : 0;
+            // On launch the driven tread is moving faster than the car.
+            // Estimate its speed from longitudinal slip and bound the boost
+            // at full spin. Only a loaded tyre contributes.
+            if (spin > 0 && speed < 9 && moving > 0) {
+              const tread = speed * (1 + Math.min(spinFull, sr));
+              launchSpin = Math.max(launchSpin, spin * Math.min(1, load) * fade(tread, 1.5, 9));
+            }
             const oversteer = lat > 0.85 ? fade(lat, 0.85, 1.45) * 0.55 : 0;
             const rearSlip = Math.max(spin, oversteer) * Math.min(1, load);
             if (rearSlip > peakRearTraction) peakRearTraction = rearSlip;
@@ -514,14 +521,14 @@ export class GamepadHaptics {
       ? Math.max(peakRearTraction, fade(rearUtilMax, 0.80, 0.98) * 0.34)
       : peakRearTraction;
 
-    let shifted = false;
-    if (subShift > 0.01 && moving > 0.2) {
-      this.shiftEnv = Math.max(this.shiftEnv, clamp(subShift * 0.34, 0, 0.45));
-      shifted = true;
-    }
-    if (gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
-      this.shiftEnv = Math.max(this.shiftEnv, 0.34);
-      shifted = true;
+    // A fresh shift reaches the motor at its initial strength even if
+    // this frame took a long time. Only the previous pulse has aged.
+    this.shiftEnv *= Math.exp(-dt / 0.045);
+    const gearChange = gear != null && this.prevGear != null && gear !== this.prevGear;
+    const shifted = moving > 0.2 && (subShift > 0.01 || gearChange);
+    if (shifted) {
+      const pulse = Math.max(subShift, gearChange ? 1 : 0);
+      this.shiftEnv = Math.max(this.shiftEnv, Math.min(pulse * 0.23, 0.45));
     }
     this.prevGear = gear;
 
@@ -531,7 +538,6 @@ export class GamepadHaptics {
     }
 
     this.impactEnv *= Math.exp(-dt / 0.11);
-    this.shiftEnv *= Math.exp(-dt / 0.045);
     this.bumpstopEnv *= Math.exp(-dt / 0.055);
     this.shiftPointEnv *= Math.exp(-dt / 0.028);
 
@@ -690,7 +696,7 @@ export class GamepadHaptics {
     const scrubWeak = Math.max(baseScrubWeak, utilGrainWeak);
     const lockWeak = moving * effLockAbs * 0.62 * absPulse;
     const gravelWeak = offTrack ? moving * clamp(speed / 28) * 0.30 : 0;
-    const rearWeak = !useTriggers ? moving * effRearTraction * 0.38 * throttleEmphasis : 0;
+    const rearWeak = !useTriggers ? Math.max(moving * effRearTraction, launchSpin) * 0.38 * throttleEmphasis : 0;
     const allowShiftCue = manualShift !== false;
     const cueRpm = Number.isFinite(shiftCueRpm) && shiftCueRpm > 1000 ? shiftCueRpm : 7300;
     let redlineWeak = 0;

@@ -80,7 +80,7 @@ The car almost stopped turning after the wet front lock. In the straight-line we
 
 | Perspective | Specific shortfall | Evidence needed to close it |
 |---|---|---|
-| Wheel driver | No physical steering calibration or clipping trace. Check the apparent difference between steering ratios used for representation and force. | Sweep a calibrated wheel with torque disabled first. Then log commanded versus measured travel and clipping on a supported device. Repeat dry, wet, straight, trail braking and kerb passes. |
+| Wheel driver | No physical steering calibration or clipping trace. The mock rig now checks the nominal steering ratio and both front wheels. | Sweep a calibrated wheel with torque disabled first. Then log commanded versus measured travel and clipping on a supported device. Repeat dry, wet, straight, trail braking and kerb passes. |
 | Vehicle engineer | Held-steer response does not show the limit, and full braking hides some bias effects. | Sweep slip and speed on a constant-radius fixture. Compare tyre force, load, lock onset and yaw with an independent reference. Retain original times until evidence justifies a versioned physics update. |
 | Track designer | These are fictional circuits. A smooth racing line and aligned paint do not demonstrate interesting passing opportunities. | Count clean overtakes, overlap duration, contact and missed apexes by corner in paired seat-swapped races. Validate banking, sight lines and runoff against authored survey points. |
 | Driver coach | The new drivers leave space and use energy, but the scripted players are predictable. | Record consenting pairs using different lines, measure overlap and time lost to traffic, and test delayed starts, abrupt lane changes and defensive braking. |
@@ -250,10 +250,20 @@ Previously all four tyres used the first tyre's rotation. Counting each tyre's f
 
 With the moving hubs and distance-based detail enabled, two 69.25 s Club runs on this PC produced 77.6 and 79.4 fps on the 1080p host and 75.8 and 77.3 fps on the 1024 x 640 guest. Both hosts measured 18.3 ms p95 and 24.3 ms p99. One run exceeded 50 ms once on each client and the other passed the full frame gate. Both browsers and the offline world agreed on the state of all cars and a finish on tick 27,699. These runs preceded the final audio and inspector changes. The results still vary, especially when both clients share hardware.
 
+## Wheel and controller calibration
+
+A simulated wheel swept 41 positions on each of 16 ranges from 180 to 2,520 degrees, including a sensor with different travel on each side of centre. A separate check measured the two front uprights at eleven positions in the released WASM. After removing toe, each angle was within 0.01 degrees of the steering geometry. Chrome showed 90.001 and 134.996 degrees of rim rotation for 90 degrees left and 135 degrees right. The setup test covered range changes, reset, undo and the previous 900-degree profile.
+
+Three independent GP guide laps updated the pad every seven, eight or nine physics ticks. The minimum and maximum gearshift peaks changed from 0.206 and 0.230 to 0.230 in all three. The peak wheel command fell from 0.926 to 0.838. The high-frequency motor peaked at 0.648 to 0.649, up from 0.542 to 0.553. All runs produced the same simulation state on tick 30,103. The original [feedback test](FFB.md) also checks neutral output and a simulated crash. The driving tests used mock endpoints only.
+
+A separate comparison used the normal guide pace on Club and Caldanche in dry and wet conditions. All four laps kept the original tick count and state hash. Neither build saturated output. A local Chrome run also passed the 400 Hz CSV, steering reversal, keyboard override, pause, resume and mock wheel disconnect tests.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
 
+- `node tools/rig-smoke.mjs`
+- `node tools/feedback-regression.mjs lap`
 - `node tools/solo-profile.mjs --dir dist --trace --out solo.json --native`
 - `node tools/online-smoke.mjs --dir dist --grid --lap --profile --out mixed`
 - `node tools/drive-report.mjs --check --native mixed/host.json`

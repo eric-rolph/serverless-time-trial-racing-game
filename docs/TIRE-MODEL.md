@@ -92,7 +92,7 @@ set of the chosen compound at 85 °C.
 
 ## 3. Steering feedback
 
-The virtual central wheel uses ±30° for ±390° of rim input. For each
+The virtual central wheel uses ±30° for ±342° at the nominal 11.4:1 ratio. For each
 front hub define `D = cos(δ) − side (0.84/2.60) sin(δ)`. Its heading
 is `atan2(sin(δ),D)` plus toe. The 20 mm of caster trail shrink as the nose
 dives. The virtual-work multiplier at that

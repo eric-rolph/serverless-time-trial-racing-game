@@ -935,14 +935,16 @@
       <div class="row"><label for="mSteer">Steering</label><meter id="mSteer" min="-1" max="1" value="0"></meter><output id="rimAngle">0°</output><button data-cal="steer">Detect</button></div>
       <div class="row"><label for="mThrottle">Throttle</label><meter id="mThrottle" min="0" max="1" value="0"></meter><button data-cal="throttle">Detect</button></div>
       <div class="row"><label for="mBrake">Brake</label><meter id="mBrake" min="0" max="1" value="0"></meter><output id="brakePct">0%</output><button data-cal="brake">Detect</button></div>
-      <div class="row"><label for="wheelRange">Wheel turns<small id="rangeHint"></small></label>
+      <div class="row"><label for="wheelRange">Wheel range<small id="rangeHint"></small></label>
         <select id="wheelRange"><option value="0">Auto</option>
-          <option>180</option><option>270</option><option>360</option><option>450</option>
-          <option>540</option><option>600</option><option>720</option><option>780</option>
-          <option>900</option><option>1080</option><option>1200</option><option>1440</option>
-          <option>1800</option><option>2160</option><option>2520</option></select></div>
+          <option value="180">180°</option><option value="270">270°</option><option value="360">360°</option><option value="450">450°</option>
+          <option value="540">540°</option><option value="600">600°</option><option value="684">684°</option><option value="720">720°</option>
+          <option value="780">780°</option><option value="900">900°</option><option value="1080">1080°</option><option value="1200">1200°</option>
+          <option value="1440">1440°</option><option value="1800">1800°</option><option value="2160">2160°</option><option value="2520">2520°</option></select></div>
       <details class="moreRows" data-tab="rig"><summary>More</summary>
         <h3>Steering</h3>
+        <div class="row" id="lockRow" hidden><label for="carLock">Car lock</label>
+          <select id="carLock"><option value="car">AR-01 · 684°</option><option value="classic">Classic · 780°</option></select></div>
         <div class="row"><label for="steerSens">Steering strength</label><input type="range" id="steerSens" min="0.4" max="2.6" step="0.05" value="1"><output id="steerSensVal" for="steerSens">1.0×</output></div>
         <div class="row"><label for="deadZone">Quiet zone in the middle</label><input id="deadZone" type="range" min="0" max="10" value="0" step="0.1"><output id="deadZoneVal"></output></div>
         <div class="row"><label for="steerInvert">Swap left and right</label><input type="checkbox" id="steerInvert"></div>
