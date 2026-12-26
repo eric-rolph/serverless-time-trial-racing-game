@@ -1160,11 +1160,11 @@ body[data-cam="chase"] .flankChevron.rear {
 #saveClip i { width:12px; height:12px; margin-right:8px; border-radius:50%; background:#ff5449 } #saveClip.on i { border-radius:2px } #saveClip.on { background:#5b1a18; border-color:#ff5449 }
 #clipNote { position:absolute; left:50%; bottom:calc(var(--rim) + 92px); transform:translateX(-50%); display:flex; align-items:center; gap:14px; padding:9px 16px; border-radius:6px; background:#0c1524f2; border:1px solid #ffffff2b; font-size:15px; font-weight:600; pointer-events:auto } #clipNote[hidden] { display:none }
 #clipSend { min-height:34px; padding:3px 14px; background:#143640; border:1px solid #59e1d680; border-radius:4px; color:var(--accent); font-weight:700 }
-.spacer { flex:1; min-width:4px }
+.viewControls { display:flex; align-items:center; gap:inherit; margin-left:auto }
 #transport button,#transport select { background:#ffffff10; padding:5px 8px; min-height:32px; border:none; border-radius:4px; font-size:13px; font-weight:700; cursor:pointer; color:white; white-space:nowrap; flex-shrink:0 }
 #transport button:hover,#transport select:hover { background:#ffffff23 }
 #transport option { background:#101825 }
-#reviewSpeed { min-width:52px }
+#reviewRate { min-width:52px }
 #reviewTurn { width:88px }
 #reviewCamera { min-width:104px }
 #reviewCamera svg { width:16px; height:16px }
@@ -1181,7 +1181,7 @@ body[data-cam="chase"] .flankChevron.rear {
 #replayGates i { position:absolute; top:4px; height:14px; width:2px; background:white; opacity:.7 }
 
 @media (max-width:1120px) {
-  #transport { width:calc(100vw - 420px) }
+  #transport { width:min(760px,100vw - 20px) }
   #reviewCamera { min-width:0 }
   #reviewCamera span { display:none }
   
@@ -1189,7 +1189,7 @@ body[data-cam="chase"] .flankChevron.rear {
 }
 @media (max-width:950px) {
   #review { --rim:10px }
-  #transport { width:calc(100vw - 20px); padding:7px 10px 4px; gap:2px }
+  #transport { padding:7px 10px 4px; gap:2px }
   
   
   
@@ -1212,7 +1212,32 @@ body[data-cam="chase"] .flankChevron.rear {
   
   
 }
-@media (max-width:365px) { #reviewTurn { width:65px } .transportRow { gap:3px } }
+/* Layout follows the space between the HUD docks, including small laptops. */
+#transport { container-type:inline-size }
+@container (max-width:680px) {
+  #reviewCamera { min-width:0 }
+  #reviewCamera span { display:none }
+  #duration { display:none }
+}
+@media (max-width:577px), (max-width:635px) and (pointer:fine) {
+  .transportRow { flex-wrap:wrap; gap:5px }
+  .viewControls { width:100%; margin:0 }
+  #transport button,#transport select { min-height:36px }
+  #transport :is(#playRecording,.stepBtn) { min-width:36px }
+  #playhead { margin:auto }
+  .viewControls :is(button,select) { flex:1; min-width:0 }
+  .viewControls #reviewTurn { flex:1.4 }
+  #transport #reviewCamera { min-width:36px }
+}
+@media (pointer:coarse) {
+  /* Touch HUDs already suppress the detailed traces. */
+  #reviewTelemetry { display:none }
+}
+@media (max-width:365px) {
+  #reviewTurn { width:65px }
+  #transport { padding-inline:6px }
+  #saveClip i { display:none }
+}
 
 #reviewActions #practiceTurn { color:var(--accent); border:1px solid #59e1d666; padding-block:7px }
 .drilling #lapInfo,.drilling #sectors { display:none }
@@ -1861,6 +1886,10 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
 /* Replay: the transport needs the bottom edge. */
 .reviewing :is(#dockBL,#dockBR) { bottom:calc(124px/var(--hud,1)) }
 .reviewing :is(#orderBox,#dockTC) { display:none!important }
+@media (max-width:635px) and (pointer:fine) {
+  .reviewing :is(#dockBL,#dockBR) { bottom:calc(134px/var(--hud,1)) }
+  .reviewing #map { width:clamp(60px,100vw - 252px,124px); height:auto; aspect-ratio:1 }
+}
 
 /* A window too low or narrow for the traces and the tyre picture. */
 @media (max-height:640px), (max-width:900px) {
@@ -1896,6 +1925,7 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   #lapInfo .val { text-align:right }
   #dockTC { top:150px; width:100% }
   #dockBR { bottom:112px }
+  .reviewing #dockBR { bottom:calc(134px/var(--hud,1)) }
   #startGantryWrap { top:27% }
   #howDrive, #howDrive.big { bottom:206px }
   .racing #status { bottom:250px; max-width:92vw }
@@ -1911,6 +1941,14 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   #hud :is(#speedRow,#gearLine,#hudSlots) { margin:0; height:auto } #gear { font-size:28px } #speed { font-size:26px } #hudSlots { gap:10px }
   #hudSlots:not(:has(> :not([hidden]))) { display:none }
   #howDrive, #howDrive.big { bottom:178px }
+}
+/* Keep the rear view of the car clear on a phone held sideways. */
+@media (pointer:coarse) and (max-height:480px) and (min-width:520px) {
+  .reviewing #dockBR { left:max(14px,env(safe-area-inset-left)); bottom:calc(90px/var(--hud,1)); transform:none }
+  .reviewing .transportRow { flex-wrap:nowrap }
+  .reviewing #playhead { margin:0 }
+  .reviewing .viewControls { width:auto; margin-left:auto }
+  .reviewing .viewControls :is(button,select) { flex:none }
 }
 /* Keep the speed display above the steering thumb, beside Wing and Boost. */
 @media (max-width:600px) and (orientation:portrait), (max-width:500px) {
@@ -2568,6 +2606,13 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 .netTrace span { white-space:nowrap; font-size:clamp(10px,3.2vw,13px); padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
 .netTrace span:last-child { background:linear-gradient(to right,#ed4a4b80 var(--level,0%),#ffffff0c 0) }
 .netReview :is(#reviewLabel,#reviewActions,#tvCamPill,#status) { display:none!important }
+@media(max-width:365px) {
+  #onlineInspector { left:6px; width:calc(100vw - 12px); padding-inline:6px }
+  #onlineInspector .netActions { gap:4px }
+  #onlineInspector .netActions button { padding-inline:7px }
+  #onlineInspector select { font-size:13px }
+  #onlineFrame { font-size:10px }
+}
 @media(max-height:460px) {
   #onlineInspector { top:4px; left:6px; width:min(320px,100vw - 12px); padding:5px; font-size:11px }
   #onlineInspector :is(button,select) { min-height:24px; padding:2px 4px; font-size:12px }
