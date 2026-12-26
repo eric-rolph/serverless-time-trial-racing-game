@@ -223,6 +223,19 @@ On GP 111 and Club 116, 121, 123 and 124, a 15 Hz sample of the two helpers' fou
 
 Using the two medical batches above and identical thresholds, sustained crew overlaps fell from 41 in 26 scenes to 29 in 21. Summed time fell from 24.73 to 10.67 seconds. All 100 scenes finished with the same duration as before. No previously clear scene acquired a crew overlap. Fourteen remaining events occur while turning over the car. The separate 480 driver-only flags still require investigation.
 
+## Starting a fresh browser
+
+Run `node tools/startup-benchmark.mjs --dir dist --max-ready-ms 18000 --max-task-ms 1500` after building the site. Add `--surface wet` for rain. Chrome opens one 1920 × 1080 tab on loopback, selects Time Trial and presses Drive as soon as the grid opens. The longest task comes from the browser's Long Tasks API. It measures time the main thread could not handle other work. Neither gate measures download time over a phone network.
+
+| Dry circuit 916937 | Grid | Drive | Longest task |
+|---|---:|---:|---:|
+| Before, release 98 | 12.97 s | 16.36 s | 3.96 s |
+| Staged scenery | 11.32 s | 14.64 s | 0.99 s |
+
+These are column medians from six alternating fresh-browser launches in the order ABBAAB on the Ryzen 7 9800X3D and RTX 5090, Chrome 159 on Windows. The queue reserved the PC exclusively for each short measurement with normal process priority. Other desktop programs and the driver cache can affect these results. Drive ranged from 15.89 to 16.58 seconds before and 14.22 to 15.04 seconds after. All launches prepared 269 programs by Drive and drew a frame without WebGL errors.
+
+The landscape now yields between construction steps. The flag masks reuse adjacent samples and match the original filter at all 65,536 flag texels. On desktops with parallel shader compilation the browser can queue another batch and upload pending textures while the driver works. The full warm-up and final image checks still run. Phones and synchronous drivers retain their existing shader fences.
+
 ## Delayed scenery on a live lap
 
 To reproduce the slow-network case, run `node tools/solo-profile.mjs --dir dist --native --late-textures --no-shader-cache --out delayed.json` after a production build. This holds the optional character and camp images until 4.5 seconds into the drive. It also checks that the detailed people replaced the loading geometry and that the finished lap matches the reference physics. The Chrome flag disables the browser shader disk cache. It cannot flush the graphics driver's own cache.

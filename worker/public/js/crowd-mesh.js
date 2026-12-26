@@ -423,15 +423,29 @@ export function flagTexel(k, u, v, out) {
   out[0] = 0.92 + 0.08 * Math.sin(u * 40) * Math.sin(v * 31); out[1] = g; out[2] = 0;
 }
 
-/** The same with soft edges: a ramp from colour to colour that the shader cuts sharp again at any size. */
-function flagRamp(k, u, v, out) {
-  const N = 7, wide = 6 / 128;
-  let r = 0, g = 0;
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    flagTexel(k, Math.max(0.001, Math.min(0.999, u + (x / (N - 1) - 0.5) * wide)), Math.max(0.001, Math.min(0.999, v + (y / (N - 1) - 0.5) * wide)), out);
-    r += out[0]; g += out[1];
+// Each flag uses a 7×7 box filter. Its samples lie exactly one texel
+// apart, so neighbouring boxes can reuse the same padded cloth.
+function paintFlags(data) {
+  const size = 128, radius = 3, side = size + 2 * radius;
+  const red = new Float64Array(side * side), green = new Uint8Array(red.length), rgb = [0, 0, 0];
+  const uv = (i) => Math.max(0.001, Math.min(0.999, (i - radius + 0.5) / size));
+  for (let k = 0; k < 4; k++) {
+    const x0 = 768 + (k & 1) * size, y0 = 512 + (k >> 1) * size;
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      flagTexel(k, uv(x), uv(y), rgb);
+      red[y * side + x] = rgb[0]; green[y * side + x] = rgb[1];
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      let r = 0, g = 0;
+      for (let j = 0; j < 7; j++) {
+        const row = (y + j) * side + x;
+        for (let i = row; i < row + 7; i++) { r += red[i]; g += green[i]; }
+      }
+      const o = ((y0 + y) * ATLAS + x0 + x) * 4;
+      data[o] = Math.round(255 * (r / 49)); data[o + 1] = Math.round(255 * (g / 49));
+      data[o + 2] = 0; data[o + 3] = 255;
+    }
   }
-  out[0] = r / (N * N); out[1] = g / (N * N);
 }
 
 const BANNER_TEXT = ["COME ON!", "FULL THROTTLE", "WE LOVE RACING", "GO GO GO"];
@@ -481,7 +495,7 @@ function crowdAtlas() {
   cell(256, 512, 256, 256, headTexel, 1);
   cell(512, 512, 256, 128, (_k, _u, _v, o) => { o[0] = 1; o[1] = 0; o[2] = 0; }, 0);                       // plain
   cell(512, 640, 256, 128, (_k, u, v, o) => { o[0] = 0.80 + 0.20 * Math.sin(u * 190 + Math.sin(v * 7) * 2.5); o[1] = 0; o[2] = 0; }, 0); // hair
-  for (let k = 0; k < 4; k++) cell(768 + (k & 1) * 128, 512 + (k >> 1) * 128, 128, 128, flagRamp, k);
+  paintFlags(data);
   paintBanners(data);
   const tex = new THREE.DataTexture(data, ATLAS, ATLAS, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.name = "Crowd atlas";

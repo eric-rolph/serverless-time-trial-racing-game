@@ -3724,6 +3724,15 @@ function fenceLine(S, o, ax, az, bx, bz, groundAt) {
 
 /** @returns THREE.Group (userData.glowMaterials, userData.setStartLights, userData.updateAmbience). */
 export function buildAmbience(track, hash = null, heroAssets = null) {
+  const build = buildScenery(track, hash, heroAssets);
+  let next;
+  do next = build.next(); while (!next.done);
+  return next.value;
+}
+
+/** The browser can paint progress and handle input between large construction
+ * steps. Keep all draws from the circuit seed in the synchronous builder's order. */
+export function* buildScenery(track, hash = null, heroAssets = null) {
   const group = new THREE.Group();
   const glowMaterials = [];
   group.userData.glowMaterials = glowMaterials;
@@ -3759,7 +3768,9 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 
+  yield 0.08;
   const layout = buildWorldLayout(track, hash);
+  yield 0.20;
   const worldColliders = layout.worldColliders;
   // Everything that can be knocked over, pushed about or broken, by collider id. parts = [InstancedMesh, index]
   // pairs that move together, foot = where it stands. The rest position comes from the collider itself.
@@ -4196,6 +4207,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     sponsorMat.onBeforeCompile = (shader) => { weather(shader); boardDents(shader); };
   }
 
+  yield 0.30;
   // ------------------------------------------- Modern Stadium Grandstands + Sponsor Boards
   const flagSites = layout.flagSites;
   const pitWindsockSite = layout.pitWindsockSite;
@@ -4681,6 +4693,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   }
 
+  yield 0.42;
   // ------------------------------------------- Trackside Stadium Floodlight Masts (12–14 towers)
   {
     const mastSites = layout.mastSites;
@@ -5346,6 +5359,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     }
   }
 
+  yield 0.49;
   // ------------------------------------------- Conifers + Broadleaves + Desert Junipers & Sandstone Outcrops
   const toV3Entries = (arr) => arr.map((it) => ({ ...it, p: v3(it.p) }));
   const conifers = toV3Entries(layout.conifers);
@@ -5685,12 +5699,14 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     group.add(patches);
   }
 
+  yield 0.55;
   const grown = plantForest(forest, {
     track, layout: { ...layout, solidTrees: { conifers, broads, woodland, woodlandBroad, sage: moabValleySage } }, biome, seed: forestSeed,
     woods, scrub: landScrub, solid: solidTrees, y: drawnY, gap: landTint.gap, free: (x, z) => !tramped(x, z) && (!layout.city || layout.clearOfTrack(x, z, 17.5)), // the pavement of a town is clean
   });
   turf.shade(forest.crowns(120, landTint.gap));
 
+  yield 0.67;
   // ------------------------------------------- Collision-Aligned Barriers (v2) / Heuristics (v1)
   // Realistic vulcanized charcoal-black tire rubber PBR (zero bright plastic red/white donuts!)
   const tireMaps = tireRubberPBRMaps();
@@ -6305,6 +6321,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     group.userData.focusVerge = turf.focus;
   }
 
+  yield 0.71;
   // ------------------------------------------- Corrugated Galvanized Armco + I-Posts + Precast Walls + Catch-Fence
   const armcoMat = railMaterial((shader) => applyFenceRippleShader(shader, fenceRipple, 0.85));
   const postSteelMat = zincMat;
@@ -8981,6 +8998,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
     resetMarshals();
   };
 
+  yield 0.76;
   const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue, {
     crowdReaction,
     uCrowdCars: crowdSystem.uniforms.cars,
@@ -9152,5 +9170,6 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   // Only now: an empty instance would spoil the bounds taken above
   for (const c of tyreChunks) setTyreChunk(c, true);
 
+  yield 0.96;
   return group;
 }

@@ -20,7 +20,7 @@ import {
 // @ts-expect-error Node script without .d.ts
 import { computeLapFingerprint, sweepPending } from "../../tools/validate_pending.mjs";
 // @ts-expect-error browser ES module without .d.ts
-import { buildAmbience } from "../public/js/ambience.js";
+import { buildAmbience, buildScenery } from "../public/js/ambience.js";
 // @ts-expect-error browser ES module without .d.ts
 import { circuitGuide, parseTrack } from "../public/js/track.js";
 // @ts-expect-error browser ES module without .d.ts
@@ -250,7 +250,16 @@ describe("worldColliders determinism & multi-host physics parity", () => {
 
       const pureCols = buildWorldColliders(trackBytes);
       const ambNoHero = buildAmbience(track);
-      const ambMoabOffset = buildAmbience(track, null, { gis: { dem: { rInOffset: 180 } } });
+      const staged = buildScenery(track, null, { gis: { dem: { rInOffset: 180 } } });
+      let fraction = 0, step = staged.next();
+      while (!step.done) {
+        expect(step.value).toBeGreaterThan(fraction);
+        expect(step.value).toBeLessThan(1);
+        fraction = step.value;
+        step = staged.next();
+      }
+      expect(fraction).toBeGreaterThan(0);
+      const ambMoabOffset = step.value;
 
       expect(pureCols.length).toBeGreaterThan(80);
       expect(pureCols.length).toBeLessThanOrEqual(MAX_WORLD_COLLIDERS);

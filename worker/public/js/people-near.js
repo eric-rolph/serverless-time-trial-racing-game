@@ -24,6 +24,7 @@ import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 function shadeMaterial() {
   const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.name = "Shade below people";
+  mat.userData.atOnce = true;
   mat.customProgramCacheKey = () => "PeopleShade_v2";
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aDark;\nvarying vec3 vShade;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvShade = vec3(position.xz, aDark);");
