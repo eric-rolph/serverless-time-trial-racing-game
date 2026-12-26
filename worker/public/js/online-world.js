@@ -7,6 +7,7 @@ import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
 import { CLUB_REVISION, ClubDriver } from "./club-driver.js";
 import { OnlineBot } from "./online-bots.js";
+import { OnlinePedals, pedalStamp, RACE_REVISION } from "./online-pedals.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 
 const END = 180 * TICK_RATE;
@@ -53,11 +54,12 @@ function wake(leader, dx, dz, fx, fz, aligned) {
 }
 
 export class OnlineWorld {
-  constructor(sims, track, revision = sims.length === 4 ? CLUB_REVISION : 1) {
+  constructor(sims, track, revision = RACE_REVISION) {
     const n = sims.length;
     if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
-    if (revision !== 1 && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
+    if (revision !== 1 && revision !== RACE_REVISION && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
     this.revision = revision;
+    this.pedals = revision === RACE_REVISION ? [new OnlinePedals(), new OnlinePedals()] : null;
     this.sims = sims;
     this.states = sims.map((s, i) => place(s, track, i, n));
     const Driver = revision === 1 ? OnlineBot : ClubDriver;
@@ -80,11 +82,11 @@ export class OnlineWorld {
 
   stamp() {
     const r = this.result, radix = this.bots.length ? 36 : 10;
-    // Keep the duel's wire format and include the two drivers' decision
-    // state in a mixed race. The stamp must fit inside a 240 byte finish.
-    // A mixed pair with different controllers must fail before lights out.
+    // Preserve the original v1/v2 stamps. Use base 36 for the same 64-bit
+    // car hashes in v3 to leave room for pedal memory in a 240 byte finish.
     const prefix = this.revision === 1 ? "" : this.revision + ":";
-    return prefix + [this.tick, ...this.sims.map(s => s.stateHash().toString(16)),
+    const aids = this.pedals ? [pedalStamp(this.pedals)] : [];
+    return prefix + [this.tick, ...this.sims.map(s => s.stateHash().toString(this.pedals ? 36 : 16)), ...aids,
       ...Array.from(this.damageAfter, v => v.toString(radix)), ...this.status.map(v => v.toString(radix)),
       ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
@@ -104,8 +106,9 @@ export class OnlineWorld {
       applied.throttle = q.throttle;
       applied.brake = q.brake;
       applied.flags = q.flags;
+      if (i < 2 && this.pedals) this.pedals[i].apply(sim, this.states[i], q, applied);
       const previous = this.status[i];
-      const status = this.status[i] = sim.step(q.steer, q.throttle, q.brake, q.flags);
+      const status = this.status[i] = sim.step(applied.steer, applied.throttle, applied.brake, applied.flags);
       this.states[i] = sim.state();
       if ((status & STATUS.ERROR) || this.states[i].tick !== this.tick) fault = true;
       if ((status & STATUS.OFF_TRACK) && !(previous & STATUS.OFF_TRACK) && this.tick >= this.offAfter[i]) {

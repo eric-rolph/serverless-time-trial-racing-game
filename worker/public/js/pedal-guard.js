@@ -1,0 +1,207 @@
+// Shared pedal controller. No DOM, device polling or wall clock. Each
+// driver owns a separate pressure and slip history.
+import { lateralAt } from "./car-data.js";
+
+const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
+const finite = v => Number.isFinite(v) ? v : 0;
+const unit = v => (v > 0 ? (v < 1 ? v : 1) : 0);
+// A tyre that corners has this much left for the brakes; a little always stays.
+export const pedalShare = use => Math.max(0.25, Math.sqrt(1 - 0.85 * use * use));
+// Downforce lets the rear run at a wider angle before it slides.
+export const rearRoom = speed => 0.05 * unit((speed - 52) / 24);
+
+const INNER_SHARE = 0.5, INNER_MOST = 0.2;
+// Quadratic load-weighted axle braking slip so an unloaded inside tire during
+// trail-braking never collapses brake pressure while the heavily loaded outside
+// tire still has threshold grip. Smoothly enforces peak slip when straight
+// (balanced axle load) so straight-line dry/wet braking stays arrow-straight.
+// Falls back to peak slip when suspension compression is unavailable (mocks).
+export function computeAxleLock(sr0, sr1, comp0, comp1) {
+  const l0 = Math.max(0, -sr0);
+  const l1 = Math.max(0, -sr1);
+  const peakLock = Math.max(l0, l1);
+  const c0 = Math.max(0, comp0);
+  const c1 = Math.max(0, comp1);
+  if (c0 + c1 <= 1e-4) return peakLock;
+  const maxC = Math.max(c0, c1);
+  const minC = Math.min(c0, c1);
+  const balance = minC / maxC;
+  const heavyLock = c0 >= c1 ? l0 : l1;
+  const lightLock = c0 >= c1 ? l1 : l0;
+  const wH = maxC * maxC;
+  const wL = minC * minC;
+  const bT = Math.max(0, Math.min(1, (balance - 0.55) / 0.35));
+  const bSmooth = bT * bT * (3 - 2 * bT);
+  const lightEff = Math.min(lightLock, heavyLock + 0.015 + 0.38 * bSmooth);
+  const weighted = (wH * heavyLock + wL * lightEff) / (wH + wL);
+  const sT = Math.max(0, Math.min(1, (balance - 0.86) / 0.10));
+  const straight = sT * sT * (3 - 2 * sT);
+  // The inner wheel may slip twice as much as the outer one, but it has to turn: a
+  // locked one steers nothing, smokes and is ground flat.
+  return Math.max(weighted + (peakLock - weighted) * straight, Math.min(INNER_MOST, INNER_SHARE * lightLock));
+}
+
+/** How much of its cornering grip the car uses now, 0..1. */
+export function cornerUse(tel, wet) {
+  const speed = finite(tel.speed);
+  if (!(speed > 4)) return 0;
+  const now = unit(Math.abs(finite(tel.yawRate)) * speed / lateralAt(speed, wet));
+  return now;
+}
+
+/** Hot rear tyres get less wheelspin, 1 = no change. */
+export function rearHeat(sim) {
+  if (typeof sim?.tireTemp !== "function") return 1;
+  const hot = Math.max(finite(sim.tireTemp(2)), finite(sim.tireTemp(3)));
+  return 1 - 0.3 * unit((hot - 110) / 25);
+}
+
+/** Traction control and ABS for pedals that a foot, a trigger or a thumb moves:
+ *  the pedal passes untouched until the tyres slip more than they should. */
+export class PedalGuard {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.gas = this.brake = this.rear = this.front = 0;
+    this.gasShare = this.brakeShare = 1;
+  }
+
+  limitGas(want, tel, wet, dt, use, heat) {
+    // The tyres pull hardest at this much slip; sideways force takes its part of it.
+    const target = (wet ? 0.085 : 0.105) * (0.65 + 0.35 * (finite(tel.rearGrip) || 1)) * heat * (1 - 0.4 * use);
+    const rear = Math.max(0, tel.rearLon), rise = Math.max(0, rear - this.rear);
+    this.rear = rear;
+    let step = (target - tel.rearLon) * 60 * dt - 12 * rise;
+    const angle = (wet ? 0.064 : 0.09) + rearRoom(tel.speed) * (wet ? 0.6 : 1);
+    if (tel.speed > 5) step = Math.min(step, (angle - Math.abs(tel.rearSlip)) * 70 * dt);
+    step = Math.min(step, (9 - 7 * unit((use - 0.4) / 0.35)) * dt);
+    const fall = (tel.rearLon > target || rise > 0.004 ? 48 : 14) * dt;
+    this.gas = Math.max(0, Math.min(1, want + 0.1, this.gas + Math.max(-fall, step)));
+    const out = Math.min(want, this.gas);
+    this.gasShare = want > 0.05 ? out / want : 1;
+    return out;
+  }
+
+  limitBrake(want, tel, wet, dt, use) {
+    const base = (wet ? 0.074 : 0.105) * (0.65 + 0.35 * (finite(tel.frontGrip) || 1));
+    const side = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
+    const target = base * Math.sqrt(Math.max(0.35, 1 - 0.5 * side * side));
+    const lock = tel.rearLock > target + 0.012 ? Math.max(tel.frontLock, tel.rearLock - 0.012) : tel.frontLock;
+    const front = Math.max(0, lock - 0.016), rise = bounded(front - this.front, 0.075);
+    this.front = front;
+    const room = target - lock;
+    const step = room >= 0
+      ? Math.min(14 * dt, (4 + room * 95) * dt - 5.5 * Math.max(0, rise))
+      : Math.max(-14.5 * dt, room * 65 * dt - 2.8 * rise);
+    const least = lock < 0.26 ? Math.min(want, wet ? 0.1 : 0.15) : 0;
+    this.brake = Math.max(least, Math.min(1, want + 0.12, this.brake + step));
+    const out = Math.min(want, this.brake, pedalShare(use));
+    this.brakeShare = want > 0.05 ? out / want : 1;
+    return out;
+  }
+
+  /** Read-only snapshot of live vehicle speed, wheel slip, load weighting, and
+   *  thermal tire grip directly from either the caller's SimStateV1 or wasm linear
+   *  memory (never flips Sim._stateBufs). */
+  read(sim, simState, out) {
+    const e = sim?.e;
+    // Resolve optional exact tire loads (N) and thermal grip multipliers [0.88..1.00]
+    // identically whether simState is supplied or read directly from wasm memory.
+    const extLoads = simState?.tireLoads;
+    const hasExtLoads = extLoads && extLoads.length >= 4;
+    let l0 = NaN, l1 = NaN, l2 = NaN, l3 = NaN;
+    if (hasExtLoads) {
+      l0 = extLoads[0]; l1 = extLoads[1]; l2 = extLoads[2]; l3 = extLoads[3];
+    } else if (typeof sim?.tireLoad === "function") {
+      l0 = sim.tireLoad(0); l1 = sim.tireLoad(1); l2 = sim.tireLoad(2); l3 = sim.tireLoad(3);
+    } else if (typeof e?.sim_tire_load === "function") {
+      l0 = e.sim_tire_load(0); l1 = e.sim_tire_load(1); l2 = e.sim_tire_load(2); l3 = e.sim_tire_load(3);
+    }
+    const useFrontLoad = Number.isFinite(l0) && Number.isFinite(l1) && (l0 + l1) > 10;
+    const useRearLoad = Number.isFinite(l2) && Number.isFinite(l3) && (l2 + l3) > 10;
+
+    let frontGrip = 1;
+    let rearGrip = 1;
+    const extGrip = simState?.tireGrip;
+    if (typeof extGrip === "number" && Number.isFinite(extGrip) && extGrip > 0) {
+      frontGrip = rearGrip = Math.max(0.5, Math.min(1.2, extGrip));
+    } else if (extGrip && extGrip.length >= 4) {
+      const g0 = extGrip[0], g1 = extGrip[1], g2 = extGrip[2], g3 = extGrip[3];
+      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
+        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
+      }
+      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
+        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
+      }
+    } else if (typeof sim?.tireGrip === "function") {
+      const g0 = sim.tireGrip(0), g1 = sim.tireGrip(1), g2 = sim.tireGrip(2), g3 = sim.tireGrip(3);
+      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
+        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
+      }
+      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
+        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
+      }
+    } else if (typeof e?.sim_tire_grip === "function") {
+      const g0 = e.sim_tire_grip(0), g1 = e.sim_tire_grip(1), g2 = e.sim_tire_grip(2), g3 = e.sim_tire_grip(3);
+      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
+        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
+      }
+      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
+        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
+      }
+    }
+    out.frontGrip = frontGrip;
+    out.rearGrip = rearGrip;
+
+    if (simState?.wheels?.length === 4) {
+      const w = simState.wheels;
+      const a = w[0], b = w[1], c = w[2], d = w[3];
+      const sr0 = finite(a.slipRatio), sr1 = finite(b.slipRatio);
+      const sr2 = finite(c.slipRatio), sr3 = finite(d.slipRatio);
+      out.speed = finite(simState.speed);
+      out.steerAngle = 0.5 * (finite(a.steer) + finite(b.steer));
+      out.frontSlip = 0.5 * (finite(a.slipAngle) + finite(b.slipAngle));
+      out.rearSlip = 0.5 * (finite(c.slipAngle) + finite(d.slipAngle));
+      out.rearLon = Math.max(sr2, sr3);
+      out.rearMinLon = Math.min(sr2, sr3);
+      out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : finite(c.compression), useRearLoad ? l3 : finite(d.compression));
+      out.frontMinLon = Math.min(sr0, sr1);
+      out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : finite(a.compression), useFrontLoad ? l1 : finite(b.compression));
+      out.yawRate = finite(simState.angVel?.[1]);
+      return out;
+    }
+    if (!e?.memory || !e?.sim_state_ptr) {
+      out.speed = finite(simState?.speed);
+      out.steerAngle = 0;
+      out.frontSlip = 0;
+      out.rearSlip = 0;
+      out.rearLon = 0;
+      out.rearMinLon = 0;
+      out.rearLock = 0;
+      out.frontMinLon = 0;
+      out.frontLock = 0;
+      out.yawRate = finite(simState?.angVel?.[1]);
+      return out;
+    }
+    const ptr = e.sim_state_ptr();
+    if (this._liveDv?.buffer !== e.memory.buffer || this._liveDv.byteOffset !== ptr) {
+      this._liveDv = new DataView(e.memory.buffer, ptr, 200);
+    }
+    const dv = this._liveDv;
+    const read = offset => finite(dv.getFloat32(offset, true));
+    const wheel = (i, offset) => read(56 + i * 32 + offset);
+    const sr0 = wheel(0, 24), sr1 = wheel(1, 24);
+    const sr2 = wheel(2, 24), sr3 = wheel(3, 24);
+    out.speed = read(184);
+    out.steerAngle = 0.5 * (wheel(0, 16) + wheel(1, 16));
+    out.frontSlip = 0.5 * (wheel(0, 28) + wheel(1, 28));
+    out.rearSlip = 0.5 * (wheel(2, 28) + wheel(3, 28));
+    out.rearLon = Math.max(sr2, sr3);
+    out.rearMinLon = Math.min(sr2, sr3);
+    out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : wheel(2, 20), useRearLoad ? l3 : wheel(3, 20));
+    out.frontMinLon = Math.min(sr0, sr1);
+    out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20));
+    out.yawRate = read(48);
+    return out;
+  }
+}

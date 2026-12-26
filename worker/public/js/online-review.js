@@ -2,11 +2,12 @@
 // Two controls every 25 ms, no SDP, network addresses, identities or positions.
 // v1 fixes the dry stock setup, starting grid and deterministic AI rules.
 import { RaceReplayRecorder } from "./replay.js";
+import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
 import { CLUB_REVISION } from "./club-driver.js";
 import { TICK_RATE } from "./sim.js";
 import { fnv1a64 } from "./world-colliders.js";
 
-const GROUP = 10, END = 180 * TICK_RATE, PAIR = 14, RETIRE = 32;
+const GROUP = 10, END = 180 * TICK_RATE, PAIR = 14;
 const KEY = "apex.online.review.v1", WEEK = 7 * 86400000;
 const MAX_BYTES = 192 * 1024, MAX_MARKS = 32, MAX_AUTO = 96;
 const FAULTS = ["Track limits", "Missed checkpoint", "Invalid lap clock"];
@@ -100,7 +101,7 @@ export class OnlineTape {
 function validate(log, event) {
   check(fields(log, ["v", "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
     "worstWait", "checks", "stamp", "incidents", "inputs", "checksum"]));
-  check(log.v === 1 || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
+  check(log.v === 1 || log.v === RACE_REVISION || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
   check(bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, END));
   check(typeof log.event === "string" && /^[a-zA-Z0-9._:-]{1,200}$/.test(log.event));
   check(log.event === event, "Open the same circuit and game version as the review.");
@@ -139,7 +140,7 @@ function validate(log, event) {
   for (let i = 0; i < groups; ++i) {
     const pair = readPair(view, i);
     for (const q of pair)
-      check(q.steer !== -32768 && (q.flags < RETIRE || (retired(q) && !(q.steer || q.throttle || q.brake))));
+      check(q.steer !== -32768 && validFlags(q.flags, q.steer, q.throttle, q.brake, log.v));
     const isFinalRetirement = retiring && i === groups - 1;
     check(pair.some(retired) === isFinalRetirement);
     if (isFinalRetirement) {
@@ -205,6 +206,9 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   const marked = new Set(log.incidents.map(item => item.tick));
   const exits = new Uint32Array(log.cars), impacts = [];
   const maxImpacts = 32;
+  // Four uint16s per tick, at most 563 KiB. Rebuild applied pressures
+  // locally. The file only carries the two agreed requests.
+  const applied = log.v === RACE_REVISION ? new Uint16Array(4 * log.tick) : null;
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
   const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts;
   const stride = Math.max(scale, Math.ceil(log.tick / room));
@@ -240,6 +244,11 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
     if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
     check(!world.result, mismatch);
     world.step(pair, repeatImpact);
+    if (applied) for (let seat = 0; seat < 2; ++seat) {
+      const cmd = world.inputs[seat], offset = i * 4 + seat * 2;
+      applied[offset] = exits[seat] ? 0 : cmd.throttle;
+      applied[offset + 1] = exits[seat] ? 0 : cmd.brake;
+    }
     const t = i + 1;
     // An eliminated car still occupies its final pose on the offending
     // tick. Record both sides of the boundary so nearest-frame flags
@@ -274,11 +283,11 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
     return a.kind === b.kind && a.tick === b.tick && a.seats.join() === b.seats.join();
   }), mismatch);
   onProgress?.(1);
-  return player(log, view, incidents, snapshots, scale, impacts);
+  return player(log, view, incidents, snapshots, scale, impacts, applied);
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player(log, view, incidents, snapshots, scale, impacts) {
+function player(log, view, incidents, snapshots, scale, impacts, applied) {
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
   function inputsAt(tick) {
@@ -288,6 +297,11 @@ function player(log, view, incidents, snapshots, scale, impacts) {
   }
   return {
     log, incidents, inputsAt,
+    pedalsAt(tick) {
+      const t = Math.round(tick);
+      if (!applied || t < 1 || t > log.tick || (t === log.tick && log.reason === "Retirement")) return null;
+      return applied.subarray((t - 1) * 4, t * 4);
+    },
     // Only the verified, original markers are serialised. Extra impacts are
     // derived from the replayed simulation in either version of the race.
     highlights: incidents.concat(impacts).sort((a, b) => a.tick - b.tick),

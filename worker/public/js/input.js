@@ -8,6 +8,9 @@
 // Browser quirk: a device only appears in navigator.getGamepads() after you
 // interact with it once (press/turn it) — the setup panel says so.
 
+import { PedalGuard, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
+export { computeAxleLock } from "./pedal-guard.js";
+import { ABS, TC } from "./online-pedals.js";
 import { OnlineControls } from "./online-controls.js";
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
 import {
@@ -150,47 +153,11 @@ const shapeSteer = (v, scale, invert) => Math.max(-1, Math.min(1, v * scale * (i
 const pedalStep = (value, target, rise, release, dt) =>
   moveToward(value, target, (value < target ? rise : release) * dt);
 const unit = v => (v > 0 ? (v < 1 ? v : 1) : 0);
-// A tyre that corners has this much left for the brakes; a little always stays.
-const pedalShare = use => Math.max(0.25, Math.sqrt(1 - 0.85 * use * use));
-// Downforce lets the rear run at a wider angle before it slides.
-const rearRoom = speed => 0.05 * unit((speed - 52) / 24);
-
 // Integrate pressure up to the driver's request. The slip error determines
 // the rate of application or release. Damping the rise in slip prevents
 // repeated lock and spin while the simulated contact patch is catching up.
 function limitPedal(value, demand, step, release, dt) {
   return Math.max(0, Math.min(demand, value + Math.max(-release * dt, step)));
-}
-
-const INNER_SHARE = 0.5, INNER_MOST = 0.2;
-// Quadratic load-weighted axle braking slip so an unloaded inside tire during
-// trail-braking never collapses brake pressure while the heavily loaded outside
-// tire still has threshold grip. Smoothly enforces peak slip when straight
-// (balanced axle load) so straight-line dry/wet braking stays arrow-straight.
-// Falls back to peak slip when suspension compression is unavailable (mocks).
-export function computeAxleLock(sr0, sr1, comp0, comp1) {
-  const l0 = Math.max(0, -sr0);
-  const l1 = Math.max(0, -sr1);
-  const peakLock = Math.max(l0, l1);
-  const c0 = Math.max(0, comp0);
-  const c1 = Math.max(0, comp1);
-  if (c0 + c1 <= 1e-4) return peakLock;
-  const maxC = Math.max(c0, c1);
-  const minC = Math.min(c0, c1);
-  const balance = minC / maxC;
-  const heavyLock = c0 >= c1 ? l0 : l1;
-  const lightLock = c0 >= c1 ? l1 : l0;
-  const wH = maxC * maxC;
-  const wL = minC * minC;
-  const bT = Math.max(0, Math.min(1, (balance - 0.55) / 0.35));
-  const bSmooth = bT * bT * (3 - 2 * bT);
-  const lightEff = Math.min(lightLock, heavyLock + 0.015 + 0.38 * bSmooth);
-  const weighted = (wH * heavyLock + wL * lightEff) / (wH + wL);
-  const sT = Math.max(0, Math.min(1, (balance - 0.86) / 0.10));
-  const straight = sT * sT * (3 - 2 * sT);
-  // The inner wheel may slip twice as much as the outer one, but it has to turn: a
-  // locked one steers nothing, smokes and is ground flat.
-  return Math.max(weighted + (peakLock - weighted) * straight, Math.min(INNER_MOST, INNER_SHARE * lightLock));
 }
 
 // Axis channels (per-device analog detect). Shifter buttons ("shiftUp" /
@@ -241,51 +208,6 @@ class Stability {
     this.yaw += (yawTrim - this.yaw) * Math.min(1, 55 * dt);
     if (steer * this.yaw > 0) steer -= bounded(this.yaw, Math.abs(steer));
     return bounded(steer + this.counter, 1);
-  }
-}
-
-/** Traction control and ABS for pedals that a foot, a trigger or a thumb moves:
- *  the pedal passes untouched until the tyres slip more than they should. */
-class PedalGuard {
-  constructor() { this.reset(); }
-
-  reset() {
-    this.gas = this.brake = this.rear = this.front = 0;
-    this.gasShare = this.brakeShare = 1;
-  }
-
-  limitGas(want, tel, wet, dt, use, heat) {
-    // The tyres pull hardest at this much slip; sideways force takes its part of it.
-    const target = (wet ? 0.085 : 0.105) * (0.65 + 0.35 * (finite(tel.rearGrip) || 1)) * heat * (1 - 0.4 * use);
-    const rear = Math.max(0, tel.rearLon), rise = Math.max(0, rear - this.rear);
-    this.rear = rear;
-    let step = (target - tel.rearLon) * 60 * dt - 12 * rise;
-    const angle = (wet ? 0.064 : 0.09) + rearRoom(tel.speed) * (wet ? 0.6 : 1);
-    if (tel.speed > 5) step = Math.min(step, (angle - Math.abs(tel.rearSlip)) * 70 * dt);
-    step = Math.min(step, (9 - 7 * unit((use - 0.4) / 0.35)) * dt);
-    const fall = (tel.rearLon > target || rise > 0.004 ? 48 : 14) * dt;
-    this.gas = Math.max(0, Math.min(1, want + 0.1, this.gas + Math.max(-fall, step)));
-    const out = Math.min(want, this.gas);
-    this.gasShare = want > 0.05 ? out / want : 1;
-    return out;
-  }
-
-  limitBrake(want, tel, wet, dt, use) {
-    const base = (wet ? 0.074 : 0.105) * (0.65 + 0.35 * (finite(tel.frontGrip) || 1));
-    const side = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
-    const target = base * Math.sqrt(Math.max(0.35, 1 - 0.5 * side * side));
-    const lock = tel.rearLock > target + 0.012 ? Math.max(tel.frontLock, tel.rearLock - 0.012) : tel.frontLock;
-    const front = Math.max(0, lock - 0.016), rise = bounded(front - this.front, 0.075);
-    this.front = front;
-    const room = target - lock;
-    const step = room >= 0
-      ? Math.min(14 * dt, (4 + room * 95) * dt - 5.5 * Math.max(0, rise))
-      : Math.max(-14.5 * dt, room * 65 * dt - 2.8 * rise);
-    const least = lock < 0.26 ? Math.min(want, wet ? 0.1 : 0.15) : 0;
-    this.brake = Math.max(least, Math.min(1, want + 0.12, this.brake + step));
-    const out = Math.min(want, this.brake, pedalShare(use));
-    this.brakeShare = want > 0.05 ? out / want : 1;
-    return out;
   }
 }
 
@@ -368,20 +290,20 @@ export class Input {
     this._framePadsReady = false;
     this._sampleOut = {
       steer: 0, rawSteer: 0, throttle: 0, brake: 0, handbrake: false,
-      shiftUp: false, shiftDown: false, drs: false, boost: false, source: "keyboard", padTs: 0, device: "keyboard",
+      onlineAids: 0, shiftUp: false, shiftDown: false, drs: false, boost: false, source: "keyboard", padTs: 0, device: "keyboard",
     };
     this._normPad = createNormalizedPadState();
     this._uiPad = createNormalizedPadState();
     this._rawPad = createNormalizedPadState();
     this.drivenAt = -Infinity; // when the physics last asked for inputs
     this.answerHelp = null; // a question on the screen takes the d-pad
-    this._kbOut = { steer: 0, throttle: 0, brake: 0, handbrake: false };
+    this._deferPedals = false;
+    this._kbOut = { steer: 0, throttle: 0, brake: 0, handbrake: false, onlineAids: 0 };
     this._liveOut = {
       speed: 0, steerAngle: 0, frontSlip: 0, rearSlip: 0,
       rearLon: 0, rearMinLon: 0, rearLock: 0, frontMinLon: 0, frontLock: 0,
       frontGrip: 1, rearGrip: 1, yawRate: 0,
     };
-    this._liveDv = null;
     this._boundIds = [];
     this._calSnap = [null, null, null, null];
     this._calSnapIds = [null, null, null, null];
@@ -942,9 +864,11 @@ export class Input {
     if (!clock) return this.sample(dt, state, at);
     this._liveTouch = this._touch;
     this._touch = clock.sample(at, latest);
+    this._deferPedals = true;
     try {
       return this.sample(dt, state, at, clock.pads);
     } finally {
+      this._deferPedals = false;
       this._touch = this._liveTouch;
       this._liveTouch = null;
     }
@@ -1229,126 +1153,8 @@ export class Input {
     return (low + (high - low) * speedNorm) * this.padSpeedSteerScale(speedMps);
   }
 
-  /** How much of its cornering grip the car uses now, 0..1. */
-  _corneringUse(tel, wet) {
-    const speed = finite(tel.speed);
-    if (!(speed > 4)) return 0;
-    const now = unit(Math.abs(finite(tel.yawRate)) * speed / lateralAt(speed, wet));
-    return now;
-  }
-
-  /** Hot rear tyres get less wheelspin, 1 = no change. */
-  _rearHeat() {
-    const sim = this.sim();
-    if (typeof sim?.tireTemp !== "function") return 1;
-    const hot = Math.max(finite(sim.tireTemp(2)), finite(sim.tireTemp(3)));
-    return 1 - 0.3 * unit((hot - 110) / 25);
-  }
-
-  /** Read-only snapshot of live vehicle speed, wheel slip, load weighting, and
-   *  thermal tire grip directly from either the caller's SimStateV1 or wasm linear
-   *  memory (never flips Sim._stateBufs). */
   readLiveTelemetry(simState = null, out = this._liveOut) {
-    const sim = this.sim();
-    const e = sim?.e;
-    // Resolve optional exact tire loads (N) and thermal grip multipliers [0.88..1.00]
-    // identically whether simState is supplied or read directly from wasm memory.
-    const extLoads = simState?.tireLoads;
-    const hasExtLoads = extLoads && extLoads.length >= 4;
-    let l0 = NaN, l1 = NaN, l2 = NaN, l3 = NaN;
-    if (hasExtLoads) {
-      l0 = extLoads[0]; l1 = extLoads[1]; l2 = extLoads[2]; l3 = extLoads[3];
-    } else if (typeof sim?.tireLoad === "function") {
-      l0 = sim.tireLoad(0); l1 = sim.tireLoad(1); l2 = sim.tireLoad(2); l3 = sim.tireLoad(3);
-    } else if (typeof e?.sim_tire_load === "function") {
-      l0 = e.sim_tire_load(0); l1 = e.sim_tire_load(1); l2 = e.sim_tire_load(2); l3 = e.sim_tire_load(3);
-    }
-    const useFrontLoad = Number.isFinite(l0) && Number.isFinite(l1) && (l0 + l1) > 10;
-    const useRearLoad = Number.isFinite(l2) && Number.isFinite(l3) && (l2 + l3) > 10;
-
-    let frontGrip = 1;
-    let rearGrip = 1;
-    const extGrip = simState?.tireGrip;
-    if (typeof extGrip === "number" && Number.isFinite(extGrip) && extGrip > 0) {
-      frontGrip = rearGrip = Math.max(0.5, Math.min(1.2, extGrip));
-    } else if (extGrip && extGrip.length >= 4) {
-      const g0 = extGrip[0], g1 = extGrip[1], g2 = extGrip[2], g3 = extGrip[3];
-      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
-        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
-      }
-      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
-        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
-      }
-    } else if (typeof sim?.tireGrip === "function") {
-      const g0 = sim.tireGrip(0), g1 = sim.tireGrip(1), g2 = sim.tireGrip(2), g3 = sim.tireGrip(3);
-      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
-        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
-      }
-      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
-        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
-      }
-    } else if (typeof e?.sim_tire_grip === "function") {
-      const g0 = e.sim_tire_grip(0), g1 = e.sim_tire_grip(1), g2 = e.sim_tire_grip(2), g3 = e.sim_tire_grip(3);
-      if (Number.isFinite(g0) && Number.isFinite(g1) && g0 > 0 && g1 > 0) {
-        frontGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g0 + g1)));
-      }
-      if (Number.isFinite(g2) && Number.isFinite(g3) && g2 > 0 && g3 > 0) {
-        rearGrip = Math.max(0.5, Math.min(1.2, 0.5 * (g2 + g3)));
-      }
-    }
-    out.frontGrip = frontGrip;
-    out.rearGrip = rearGrip;
-
-    if (simState?.wheels?.length === 4) {
-      const w = simState.wheels;
-      const a = w[0], b = w[1], c = w[2], d = w[3];
-      const sr0 = finite(a.slipRatio), sr1 = finite(b.slipRatio);
-      const sr2 = finite(c.slipRatio), sr3 = finite(d.slipRatio);
-      out.speed = finite(simState.speed);
-      out.steerAngle = 0.5 * (finite(a.steer) + finite(b.steer));
-      out.frontSlip = 0.5 * (finite(a.slipAngle) + finite(b.slipAngle));
-      out.rearSlip = 0.5 * (finite(c.slipAngle) + finite(d.slipAngle));
-      out.rearLon = Math.max(sr2, sr3);
-      out.rearMinLon = Math.min(sr2, sr3);
-      out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : finite(c.compression), useRearLoad ? l3 : finite(d.compression));
-      out.frontMinLon = Math.min(sr0, sr1);
-      out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : finite(a.compression), useFrontLoad ? l1 : finite(b.compression));
-      out.yawRate = finite(simState.angVel?.[1]);
-      return out;
-    }
-    if (!e?.memory || !e?.sim_state_ptr) {
-      out.speed = finite(simState?.speed);
-      out.steerAngle = 0;
-      out.frontSlip = 0;
-      out.rearSlip = 0;
-      out.rearLon = 0;
-      out.rearMinLon = 0;
-      out.rearLock = 0;
-      out.frontMinLon = 0;
-      out.frontLock = 0;
-      out.yawRate = finite(simState?.angVel?.[1]);
-      return out;
-    }
-    const ptr = e.sim_state_ptr();
-    if (this._liveDv?.buffer !== e.memory.buffer || this._liveDv.byteOffset !== ptr) {
-      this._liveDv = new DataView(e.memory.buffer, ptr, 200);
-    }
-    const dv = this._liveDv;
-    const read = offset => finite(dv.getFloat32(offset, true));
-    const wheel = (i, offset) => read(56 + i * 32 + offset);
-    const sr0 = wheel(0, 24), sr1 = wheel(1, 24);
-    const sr2 = wheel(2, 24), sr3 = wheel(3, 24);
-    out.speed = read(184);
-    out.steerAngle = 0.5 * (wheel(0, 16) + wheel(1, 16));
-    out.frontSlip = 0.5 * (wheel(0, 28) + wheel(1, 28));
-    out.rearSlip = 0.5 * (wheel(2, 28) + wheel(3, 28));
-    out.rearLon = Math.max(sr2, sr3);
-    out.rearMinLon = Math.min(sr2, sr3);
-    out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : wheel(2, 20), useRearLoad ? l3 : wheel(3, 20));
-    out.frontMinLon = Math.min(sr0, sr1);
-    out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20));
-    out.yawRate = read(48);
-    return out;
+    return this.guard.read(this.sim(), simState, out);
   }
 
   /** Shape digital keyboard steering/throttle/brake BEFORE quantize() so
@@ -1366,7 +1172,7 @@ export class Input {
     const tel = this.readLiveTelemetry(simState);
     const wet = !!this.sim()?.wet;
     const { enabled, stability, traction, abs, soft } = this._keyAids, { response } = this.kbAssist;
-    const use = this.cornerUse = this._corneringUse(tel, wet);
+    const use = this.cornerUse = cornerUse(tel, wet);
     const fine = b.pressed(keys, "fine");
     this.kFine = fine;
     const travel = fine ? 0.5 : 1;
@@ -1406,7 +1212,7 @@ export class Input {
     // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
     const best = brakePedalAt(tel.speed, wet);
     const press = brPressed ? travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1) : 0;
-    const brakeTarget = Math.max(press, help.brake) * (enabled && abs ? pedalShare(use) : 1);
+    const brakeTarget = Math.max(press, help.brake) * (enabled && abs && !this._deferPedals ? pedalShare(use) : 1);
     // Below 4% slip, let the pedals take up normally. Throttle watches the
     // highest-spin rear tire; braking uses quadratic load-weighted front slip
     // plus friction-circle & rear-lock stability modulation so trail-braking
@@ -1418,7 +1224,7 @@ export class Input {
     let gasStep = gasRise * dtSec;
     let tcRelease = 12;
     if (enabled && traction && gas && !hbHeld) {
-      const tcTarget = (wet ? 0.080 : 0.095) * (0.65 + 0.35 * rearGrip) * this._rearHeat() * (1 - 0.35 * use);
+      const tcTarget = (wet ? 0.080 : 0.095) * (0.65 + 0.35 * rearGrip) * rearHeat(this.sim()) * (1 - 0.35 * use);
       const error = tcTarget - tel.rearLon;
       gasStep = Math.min(gasStep, error * 65 * dtSec - 13.0 * dRear);
       if (tel.speed > 5) gasStep = Math.min(gasStep, ((wet ? 0.075 : 0.092) + rearRoom(tel.speed) - Math.abs(tel.rearSlip)) * 75 * dtSec);
@@ -1493,6 +1299,13 @@ export class Input {
     kbOut.throttle = this.kThrottle;
     kbOut.brake = this.kBrake;
     kbOut.handbrake = hbHeld;
+    kbOut.onlineAids = 0;
+    // Commit driver demand after the key ramps. Shared feedback must
+    // see current slip on the tick the command takes effect.
+    if (this._deferPedals && enabled) {
+      if (traction && !hbHeld) { kbOut.throttle = this.kThrottleDemand; kbOut.onlineAids |= TC; }
+      if (abs) { kbOut.brake = this.kBrakeDemand; kbOut.onlineAids |= ABS; }
+    }
     return kbOut;
   }
 
@@ -1573,14 +1386,20 @@ export class Input {
       gas = Math.min(gas, help.gas);
       brake = Math.max(brake, help.brake);
     }
-    const use = this.cornerUse = tel ? this._corneringUse(tel, wet) : 0;
+    const use = this.cornerUse = tel ? cornerUse(tel, wet) : 0;
     const guard = this.guard;
     if (helped && aids.stability && speed > 6 && !handbrake) this.stickSteer = this.padStability.apply(steer, tel, dt, wet, aids.soft ? 0.55 : 1);
     else {
       this.stickSteer = steer;
       this.padStability.reset();
     }
-    if (helped && aids.traction && !handbrake) this.stickGas = guard.limitGas(gas, tel, wet, dt, use, this._rearHeat());
+    if (this._deferPedals && helped) {
+      this.stickGas = gas;
+      this.stickBrake = brake;
+      this._sampleOut.onlineAids = (aids.abs ? ABS : 0) | (aids.traction && !handbrake ? TC : 0);
+      return;
+    }
+    if (helped && aids.traction && !handbrake) this.stickGas = guard.limitGas(gas, tel, wet, dt, use, rearHeat(this.sim()));
     else {
       this.stickGas = gas;
       guard.gas = gas;
@@ -1638,6 +1457,7 @@ export class Input {
     this.kFine = false;
     const s = this.steerSettings;
     const out = this._sampleOut;
+    out.onlineAids = 0;
     const hasKbDrive = this._hasKbDrive(), touch = this._touch;
     const kbMoving = hasKbDrive || Math.abs(this.kSteer) > 1e-4 || this.kThrottle > 1e-4 || this.kBrake > 1e-4;
     let sampled = false;
@@ -1699,15 +1519,26 @@ export class Input {
             out.rawSteer = unclampedRigSteer !== null ? unclampedRigSteer : out.steer;
             out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;
             out.brake = rigBrake !== null ? rigBrake : kb.brake;
+            // A rim may share the keyboard's pedals, or just one of them.
+            if (rigBrake === null) out.onlineAids |= kb.onlineAids & ABS;
+            if (rigThrottle === null) out.onlineAids |= kb.onlineAids & TC;
             out.handbrake = rigHb || this.bindings.pressed(this.keys, "handbrake");
             // Pedal help only: the front wheels stay where the driver's hands are.
             const wheel = this.wheelAssist;
             if ((wheel.traction || wheel.abs) && simState !== null && (rigThrottle !== null || rigBrake !== null)) {
               if (!telRead) { this.readLiveTelemetry(simState); telRead = true; }
-              const tel = this._liveOut, wet = !!this.sim()?.wet, use = this.cornerUse = this._corneringUse(tel, wet);
+              const tel = this._liveOut, wet = !!this.sim()?.wet, use = this.cornerUse = cornerUse(tel, wet);
               const help = this._helpBrake(wheel, simState, rigBrake ?? 0);
-              if (wheel.traction && rigThrottle !== null && !out.handbrake) out.throttle = this.guard.limitGas(Math.min(rigThrottle, help.gas), tel, wet, dtSec, use, this._rearHeat());
-              if (wheel.abs && rigBrake !== null && tel.speed > 2.5) out.brake = this.guard.limitBrake(Math.max(rigBrake, help.brake), tel, wet, dtSec, use);
+              if (wheel.traction && rigThrottle !== null && !out.handbrake) {
+                const demand = Math.min(rigThrottle, help.gas);
+                if (this._deferPedals) { out.throttle = demand; out.onlineAids |= TC; }
+                else out.throttle = this.guard.limitGas(demand, tel, wet, dtSec, use, rearHeat(this.sim()));
+              }
+              if (wheel.abs && rigBrake !== null && (this._deferPedals || tel.speed > 2.5)) {
+                const demand = Math.max(rigBrake, help.brake);
+                if (this._deferPedals) { out.brake = demand; out.onlineAids |= ABS; }
+                else out.brake = this.guard.limitBrake(demand, tel, wet, dtSec, use);
+              }
             }
             out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";
             out.padTs = rigTs;
@@ -1775,6 +1606,7 @@ export class Input {
       out.throttle = kb.throttle;
       out.brake = kb.brake;
       out.handbrake = kb.handbrake;
+      out.onlineAids = kb.onlineAids;
       out.source = out.device = touch.buttons ? "touch" : "keyboard";
       out.padTs = 0;
     }
@@ -1906,4 +1738,12 @@ export function quantize(raw, out = {}) {
   out.flags = (raw.handbrake ? FLAG_HANDBRAKE : 0) | (raw.shiftUp ? FLAG_SHIFT_UP : 0) |
     (raw.shiftDown ? FLAG_SHIFT_DOWN : 0) | (raw.drs ? FLAG_DRS : 0) | (raw.boost ? FLAG_BOOST : 0);
   return out;
+}
+
+// Only private races can carry assist requests. Solo and ranked commands
+// keep the kernel's five original flags.
+export function quantizeOnline(raw) {
+  const q = quantize(raw);
+  q.flags |= raw.onlineAids & (ABS | TC);
+  return q;
 }

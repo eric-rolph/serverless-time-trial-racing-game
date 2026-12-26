@@ -12,7 +12,7 @@ import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
-import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -5143,7 +5143,7 @@ online = onlineRoom({
     const raw = input.sampleOnline(dt, curr, at, latest);
     if (after.out.cut || carGivenUp) letGo(raw);
     lastInputSource = raw.source ?? "keyboard";
-    return quantize(raw);
+    return quantizeOnline(raw);
   },
 });
 $("drive").onclick = startFirstRun;
@@ -8369,7 +8369,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     if (match && !pair) { acc = 0; break; }
     let raw;
     if (match) {
-      const own = pair[match.seat];
+      const own = match.world.inputs[match.seat];
       raw = { throttle: own.throttle / 65535, brake: own.brake / 65535, handbrake: !!(own.flags & FLAG.HANDBRAKE),
         steer: own.steer / 32767, source: lastInputSource };
       netField.advance();
@@ -8390,7 +8390,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     lastBrake = raw.brake;
     lastHandbrake = !!raw.handbrake;
     lastInputSource = raw.source ?? "keyboard";
-    const q = match ? pair[match.seat] : quantize(raw,command);
+    const q = match ? match.world.inputs[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
     lastSteer = q.steer / 32767;
     const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);

@@ -31,14 +31,17 @@ export function inspector(view, { jump, focus, close }) {
       if (tick === last) return;
       last = tick;
       frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + log.stalls + " waits";
+      const applied = view.review.pedalsAt?.(tick);
       inputsAt(tick).forEach(({ steer, throttle, brake }, i) => {
         const row = rows[i].parentElement.children;
         const s = Math.round(100 * steer / 32767);
         row[1].textContent = s ? (s > 0 ? "L " : "R ") + Math.abs(s) + "%" : "0%";
         for (const [k, v] of [[2, throttle], [3, brake]]) {
-          const level = Math.round(v / 65535 * 100) + "%";
-          row[k].textContent = level;
-          row[k].style.setProperty("--level", level);
+          const demand = Math.round(v / 65535 * 100);
+          const actual = Math.round((applied?.[i * 2 + k - 2] ?? v) / 65535 * 100);
+          row[k].textContent = (demand === actual ? actual : demand + "→" + actual) + "%";
+          row[k].title = demand + "% requested, " + actual + "% applied";
+          row[k].style.setProperty("--level", actual + "%");
         }
       });
     },
