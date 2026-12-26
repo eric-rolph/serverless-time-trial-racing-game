@@ -118,4 +118,27 @@ describe("space around the rescue team", () => {
     expect(nearest).toBeGreaterThan(0.25);
     expect(run.faults.filter(f => f.group === "people")).toEqual([]);
   }, 90_000);
+
+  it.each([
+    [33, "gets in", 74],
+    [115, "waves the marshals in", 17],
+  ])("keeps the driver's arms clear in GP scene %i", async (n, action, seconds) => {
+    const m = await loadModules();
+    const bytes = readFileSync(new URL("../../assets/tracks/gp/track.bin", import.meta.url));
+    const track = m.parseTrack(Uint8Array.from(bytes).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 6 });
+    const drivers = rig.rd.drivers;
+    expect(drivers.vehicles).toBe(rig.rd.vehicles);
+    let poses = 0, raised = 0;
+    const run = measure(rig, n, { seconds, every: 1 / 30, each() {
+      const a = drivers.actors[0];
+      if (a.st.phase !== action) return;
+      poses++;
+      const arm = a.m.body.limbs[1];
+      if (arm.palm[1] > arm.shoulder[1]) raised++;
+    }});
+    expect(poses).toBeGreaterThan(25);
+    expect(raised).toBeGreaterThan(8);
+    expect(run.faults.filter(f => f.who === "driver:" + action && /arm|hand/.test(f.what))).toEqual([]);
+  }, 90_000);
 });

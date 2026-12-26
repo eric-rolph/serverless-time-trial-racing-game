@@ -466,7 +466,6 @@ if (crowdLife && worldLayout) {
   try {
     rescue = new RescueDirector(shared);
     if (rescue.drivers) {
-      rescue.drivers.vehicles = rescue.vehicles; // he looks before he walks in front of one
       // What a driver and his pit wall say after a crash; only for the player's own car
       rescue.drivers.onRadio = (e) => { if (e.byPlayer) showRaceRadio(e.text, e.who === "pit" ? "pit-wall" : "driver", { code: "crash", priority: 2 }); };
     }
