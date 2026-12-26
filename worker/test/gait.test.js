@@ -116,6 +116,36 @@ describe("how people walk", () => {
     expect(first(gait)).toEqual(first(new Gait(0.7)));
   });
 
+  it.each([-1, 1])("clears a sill on side %i without shifting the ankle", side => {
+    const pose = new Float64Array(20);
+    const hipX = 0.145 * side, x = hipX + side * 0.09;
+    const pelvis = [1, 0, 0, 0, 1, 0, 0, 0, 1, x, 0.82, 0];
+    const solve = sill => {
+      const g = new Gait();
+      g.s = 1;
+      g.X.set([x + 0.09, x - 0.09]);
+      g.W.fill(-side * 0.92);
+      if (sill) { g.sill = 0; g.sillX = side; g.sillZ = 0; }
+      g.legs(pelvis, 0, pose, 11, 12, 13, 14, 17);
+      const i = side > 0 ? 1 : 0;
+      const [yaw, spread, hip, knee] = g.leg.slice(6 * i, 6 * i + 4);
+      expect(spread).toBeCloseTo(0);
+      // The ankle is directly below the hip. Reconstruct both segments
+      // from the angles delivered to the renderer.
+      const shin = hip - knee;
+      const kneeX = hipX + Math.sin(yaw) * 0.40 * Math.sin(hip);
+      const reach = 0.40 * Math.sin(hip) + 0.36 * Math.sin(shin);
+      const height = 0.77 - 0.40 * Math.cos(hip) - 0.36 * Math.cos(shin);
+      expect(reach).toBeCloseTo(0, 5);
+      expect(height).toBeCloseTo(0.097, 5);
+      g.is(0.8);
+      expect(g.sill).toBeNull();
+      return side * kneeX;
+    };
+    expect(solve(false)).toBeLessThan(0.03);
+    expect(solve(true)).toBeGreaterThanOrEqual(0.065);
+  });
+
   it("makes no garbage of its own", () => {
     const g = new Gait(0.3), P = new Float64Array(20), flat = { under: () => 0 }, keep = Object.entries(g).filter(([, v]) => typeof v === "object").map(([k, v]) => [k, v]);
     for (let i = 0; i < 300; i++) { g.clock(0, i / 60, 0, 1, 1 / 60); g.home(P, 11, 12, 13, 14, 17, 15); g.solve(0, 0.9, flat); }

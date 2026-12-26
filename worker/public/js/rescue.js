@@ -37,7 +37,14 @@ import { NGLOW, RescueLights } from "./rescue-lights.js";
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const mix = (a, b, t) => a + (b - a) * t;
 /** Past somebody: the shoulder on that side goes back, the forearm before the belly. side 1 left, -1 right. */
-const tuckArm = (P, side) => { P[2] = 0.38 * side; const q = side > 0 ? 5 : 8; P[q] = 0.34; P[q + 1] = -0.24; P[q + 2] = 1.30; P[side > 0 ? 18 : 19] = 0.75; };
+const tuckArm = (P, side, lowElbow) => {
+  // An elbow sticking out at chest height calls for a small lean as well.
+  // Keep the head upright where the other arm is raised to signal.
+  P[1] = lowElbow ? 0.15 * side : 0;
+  P[2] = (lowElbow ? 0.48 : 0.38) * side;
+  const q = side > 0 ? 5 : 8;
+  P[q] = 0.34; P[q + 1] = lowElbow ? -0.36 : -0.24; P[q + 2] = 1.30; P[side > 0 ? 18 : 19] = 0.75;
+};
 const smooth = (t) => { const u = clamp(t, 0, 1); return u * u * (3 - 2 * u); };
 const OTHERS = 800; // from here on the bodies in the space are people who do not belong to the crews
 const headingOf = (q) => Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
@@ -2370,6 +2377,21 @@ void main() {
     if (side) { if (!(c.tuckT > 0)) c.tuck = side; c.tuckT = 0.35; } else c.tuckT = Math.max(0, (c.tuckT || 0) - dt);
     return side !== 0;
   }
+  _elbowBeside(c) {
+    const driver = c.scene?.drv;
+    if (!driver?.out || (driver.x - c.px) ** 2 + (driver.z - c.pz) ** 2 > 1.1 ** 2) return false;
+    const C = this._bones(c.scene);
+    if (!C) return false;
+    // The two upper arms end at the elbows. Check height and lateral reach
+    // against this worker's own side of the path.
+    const a = Math.cos(c.yaw), b = Math.sin(c.yaw);
+    for (let j = 31; j <= 73; j += 42) {
+      const x = C[j] - c.px, z = C[j + 2] - c.pz, height = (C[j + 1] - c.py) / c.scale;
+      if (height > 0.85 && height < 1.46 && x * x + z * z < 0.58 ** 2 &&
+          (x * a - z * b) * c.tuck > 0.10) return true;
+    }
+    return false;
+  }
   /** Something heavy in the hand hangs still at their side; where it is narrow they hold it before them with both arms. */
   _burden(c, dt) {
     if (c.hold > 0 || c.act !== "IDLE" && c.act !== "LOAD") return;
@@ -2385,7 +2407,7 @@ void main() {
     P.fill(0);
     if (!load) { // close to the car the arms stay down, and who passes somebody takes the arm on that side before his body
       P[5] = -0.08 * s * g; P[8] = 0.08 * s * g; P[7] = P[10] = 0.22;
-      if (c.tuckT > 0) tuckArm(P, c.tuck);
+      if (c.tuckT > 0) tuckArm(P, c.tuck, this._elbowBeside(c));
     }
     else if (c.front) { P[0] = 0.05; P[5] = P[8] = 0.40; P[6] = -0.45; P[9] = -0.55; P[7] = P[10] = 1.35; }
     else { // from a walk to a run and back without a jump: how much of each
@@ -2436,6 +2458,7 @@ void main() {
   _stepCrew(c, dt) {
     const K = this.cast, sc = c.scene, p = this._v0, S = this.space;
     if (!K.castPos(c.h, p)) { this._lost(c); return; } // taken back by crowd-life
+    K.castSill?.(c.h, c.phase === C_IN && c.wayI === 0 ? c.veh : null, c.door);
     K.castBrace?.(c.h, c.hold > 0, c.prop === "BAG" || c.prop === "EXTINGUISHER" ? 0.6 : 0);
     c.px = p.x; c.pz = p.z; c.py = p.y; S.about(c.px, c.pz);
     if (((c.beat = (c.beat | 0) + 1) & 7) === 0) c.tightly = this.plan.hit(c.px, c.pz, 0.5) ? 1 : 1 - clamp((S.room(c.px, c.pz, c.id) - 0.35) / 0.45, 0, 1);
@@ -2923,7 +2946,10 @@ void main() {
       let ok = true;
       for (let i = 0; i < 2 && ok; i++) {
         const sd = i ? -1 : 1; ok = false;
-        for (let f = G.far; f > 0.2 && !ok; f -= 0.12) {
+        // Stay close to the edge of an overturned floor. A distant palm
+        // target leaves no path for the forearm around the projecting lip.
+        const reach = sc.upside && c.task === T_TEND ? Math.min(0.60, G.far) : G.far;
+        for (let f = reach; f > 0.2 && !ok; f -= 0.12) {
           S.surface(k, x + sx * f + cz * sd * G.wide, y + G.high - (0.6 - f) * 0.25, z + cz * f - sx * sd * G.wide, o);
           if (o[3] * sx + o[5] * cz > 0.4 || o[1] < y + 0.25) continue; // behind it, or too low
           if (S.press(k, P, sd, x, y, z, yaw, s, o[0], o[1], o[2], o[3], o[4], o[5]) > 0.004) continue;

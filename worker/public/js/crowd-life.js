@@ -2399,6 +2399,16 @@ export class CrowdLife {
     const a = this._castOf(h);
     if (a) a.hands = left || right ? [left, right] : null;
   }
+  /** Vehicle side plane for the last step and turn before climbing aboard. */
+  castSill(h, vehicle, door) {
+    const g = this._castOf(h)?.tread;
+    if (!g) return;
+    if (!vehicle) { g.sill = null; return; }
+    const side = door & 1 ? -1 : 1;
+    g.sillX = side * Math.cos(vehicle.yaw);
+    g.sillZ = -side * Math.sin(vehicle.yaw);
+    g.sill = vehicle.x * g.sillX + vehicle.z * g.sillZ + vehicle.spec.W / 2;
+  }
   /** Their hands rest on something (a car, somebody hurt): nothing below them may sway. `load`: 0 to 1, how heavy what they carry is. */
   castBrace(h, on, load = 0) { const a = this._castOf(h); if (a) { a.brace = !!on; a.tread.load = load; } }
   /** Somebody or something stands within arm's reach: the closer, the less they move about while they stand there. 0: free, 1: right beside them. */
