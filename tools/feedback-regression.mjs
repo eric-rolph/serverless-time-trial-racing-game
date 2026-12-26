@@ -20,7 +20,7 @@ async function lap() {
   const root = new URL("../", import.meta.url);
   const bytes = async (path) => Uint8Array.from(await readFile(new URL(path, root)));
   const track = parseTrack((await bytes("assets/tracks/gp/track.bin")).buffer);
-  const sim = await Sim.instantiate(new WebAssembly.Module(await bytes("worker/assets/sim.wasm")));
+  const sim = await Sim.instantiate(new WebAssembly.Module(await bytes("assets/practice/ar01.wasm")));
   // The lap runs faster than real time, so the clock comes from the simulation.
   let ms = 0;
   const realNow = performance.now, realTimeout = globalThis.setTimeout;
