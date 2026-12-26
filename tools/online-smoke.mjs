@@ -209,6 +209,14 @@ async function run(driver, label) {
     const race = window.__sttr.online();
     return race?.phase === "live" && race.tick >= 40 && race.peerVisible;
   }));
+  await both(async page => {
+    await page.locator("#proxRadar.active").waitFor({ state: "visible", timeout: 3000 });
+    assert.ok(await page.locator("#nextLine").isHidden(), "online race showed a solo medal");
+    const interval = page.locator("#onlineInterval");
+    assert.ok(await interval.isVisible(), "online interval missing");
+    assert.match(await interval.innerText(), /^(Host|Guest|AI [12]) · (Alongside|\d+ m (ahead|behind))$/);
+  });
+  if (label === "first") await picture(leader, "grid-radar");
   if (values.grid && label === "first") {
     await leader.waitForFunction(() => window.__sttr.online()?.tick >= 400);
     await leader.locator("#onlineMark").click();
@@ -390,6 +398,8 @@ try {
     }
     await host.locator("#onlineLeave").click();
     await host.waitForFunction(() => !document.querySelector("#onlineRoom").open && !window.__sttr.info().started);
+    assert.ok(await host.locator("#proxRadar").isHidden() && await host.locator("#onlineInterval").isHidden(),
+      "race warnings remained after leaving the grid");
     if (!delay) {
       await guest.locator("#onlineReady").waitFor({ state: "hidden" });
       assert.equal((await guest.locator("#onlineVerdict").innerText()).toLowerCase(), "you win");

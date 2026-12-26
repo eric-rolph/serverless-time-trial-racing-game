@@ -2,6 +2,7 @@
 // simulation owns their poses. No second controller runs on these meshes.
 import { STATUS } from "./sim.js";
 
+export const waitCount = count => count + (count === 1 ? " wait" : " waits");
 export const seatLabel = i => ["Host", "Guest", "AI 1", "AI 2"][i];
 
 // Replay camera indices use -1 for the local car after the host/guest
@@ -47,11 +48,28 @@ export class OnlineStandings {
       i, id: "online" + i, code: seatLabel(i), isPlayer: seat === i,
       hexCss: ["#eb4141", "#59e1d6", "#ffb34e", "#e898ff"][i],
     }));
+    this.player = this.rows[seat];
     this.metres = new Float64Array(track.S + 1);
     for (let i = 0; i < track.S; ++i) {
       const a = track.center[i], b = track.center[(i + 1) % track.S];
       this.metres[i + 1] = this.metres[i] + Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
     }
+  }
+
+  // The closest opponent along the course, even across the start line.
+  // On a tie, prefer the driver in front (rows are sorted by distance).
+  interval() {
+    const own = this.player;
+    if (own.out || own.finished) return "";
+    let other, gap = Infinity;
+    for (const row of this.rows) {
+      if (row === own || row.out || row.finished) continue;
+      const d = row.distance - own.distance;
+      if (Math.abs(d) < Math.abs(gap)) { other = row; gap = d; }
+    }
+    if (!other) return "";
+    const metres = Math.round(Math.abs(gap));
+    return other.code + " · " + (metres ? metres + (gap > 0 ? " m ahead" : " m behind") : "Alongside");
   }
 
   update() {
@@ -85,6 +103,7 @@ export class OnlineField {
     this.world = world;
     this.rows = fleet(ai, world.sims.length, seat);
     this.dots = [];
+    this.nearby = [];
     this.voices = [];
     this.advance();
   }
@@ -98,7 +117,8 @@ export class OnlineField {
 
   draw(now, alpha, poseGroup) {
     this.board.update();
-    this.dots.length = 0;
+    this.dots.length = this.nearby.length = 0;
+    const own = this.board.player, height = this.world.states[own.i].pos[1];
     for (const r of this.rows) {
       const { mesh, i, state } = r;
       mesh.visible = !this.world.out?.[i];
@@ -107,6 +127,14 @@ export class OnlineField {
       const w = state.wheels[0], speed = state.speed;
       r.pos = state.pos;
       this.dots.push(r);
+      // Keep cars on another level on the map without triggering a
+      // blind-spot warning under a bridge. Match the on-track rotation.
+      if (!own.out && !own.finished && Math.abs(r.pos[1] - height) <= 3) {
+        const q = state.quat;
+        r.yaw = Math.atan2(2 * (q[0] * q[2] + q[3] * q[1]), 1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+        r.v = speed;
+        this.nearby.push(r);
+      }
       poseGroup(mesh, r.prev, state, alpha);
       mesh.userData.setWheelPose?.(w.steer, w.spin, 0, 0, speed);
       mesh.userData.updateTelemetry?.({

@@ -3467,6 +3467,11 @@ function _evalProxTarget(tx, tz, cpx, cpz, ufx, ufz, urx, urz, maxR2) {
 }
 
 /** Zero-GC hoisted proximity evaluator feeding cockpit mirror BSM LEDs, flank chevrons, and radar. */
+function proximityCars() {
+  if (netField) return online?.race?.phase === "live" ? netField.nearby : null;
+  return isLiveAiRace() ? aiRace.cars : null;
+}
+
 function computeProximityState(currState, ghostActive = false) {
   _warnLeft = 0;
   _warnRight = 0;
@@ -3479,13 +3484,13 @@ function computeProximityState(currState, ghostActive = false) {
   const ufx = fx / fLen, ufz = fz / fLen;
   const urx = -ufz, urz = ufx; // +right, -left
   const maxR2 = 15.0 * 15.0;
-  if (isLiveAiRace() && aiRace.cars.length) {
-    const cars = aiRace.cars;
+  const cars = proximityCars();
+  if (cars) {
     for (let i = 0; i < cars.length; i++) {
       if (cars[i].wreck === 3) continue; // taken away
       _evalProxTarget(cars[i].pos[0], cars[i].pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2);
     }
-  } else if (ghostActive && ghostCurr?.pos) {
+  } else if (!netField && ghostActive && ghostCurr?.pos) {
     _evalProxTarget(ghostCurr.pos[0], ghostCurr.pos[2], cp[0], cp[2], ufx, ufz, urx, urz, maxR2);
   }
 }
@@ -3524,7 +3529,8 @@ function _drawOpenWheelSilhouette(ctx, w, l, fill, stroke = null) {
 function drawProxRadar(nowMs, currState) {
   syncFlankChevrons();
   if (!proxRadarEl || !proxRadarCtx) return;
-  const hasRivals = isLiveAiRace() && aiRace.cars.length > 0;
+  const cars = proximityCars();
+  const hasRivals = !!cars?.length;
   const active = started && !viewer && !raceReplayViewer && !photo.active && !frozen && hasRivals && countdownMs <= 0;
   if (!active) {
     if (radarVisibleNow || !proxRadarEl.hidden) {
@@ -3545,7 +3551,6 @@ function drawProxRadar(nowMs, currState) {
   const playerYaw = Math.atan2(ufx, ufz);
   const urx = -ufz, urz = ufx; // +right, -left
 
-  const cars = aiRace.cars;
   if (besideOrBehind(cp, ufx, ufz, cars)) _radarSeenMs = nowMs;
   if (nowMs - _radarSeenMs > 1000) {
     if (radarVisibleNow) {
@@ -3624,7 +3629,9 @@ function drawProxRadar(nowMs, currState) {
       const ry = cy - lz * pxPerLonM;
       const rYaw = Number.isFinite(c.yaw) ? c.yaw : playerYaw;
       const rSpd = Number.isFinite(c.v) ? c.v : 0;
-      const rvx = rSpd * Math.sin(rYaw), rvz = rSpd * Math.cos(rYaw);
+      const velocity = netField && c.state.linVel;
+      const rvx = velocity ? velocity[0] : rSpd * Math.sin(rYaw);
+      const rvz = velocity ? velocity[2] : rSpd * Math.cos(rYaw);
       const closingSpd = dist > 0.2 ? -((dx * (rvx - pvx) + dz * (rvz - pvz)) / dist) : 0;
       const isCrit = dist < 4.4 || (Math.abs(lz) < 5.0 && Math.abs(lx) < 2.8) || (dist < 7.4 && closingSpd > 5.0);
       const isWarn = dist < 8.4 || (Math.abs(lz) < 5.2 && Math.abs(lx) < 4.4) || (dist < 12.2 && closingSpd > 5.5);
@@ -9418,7 +9425,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Smooth interpolated ghost proximity fade (10.0m -> 4.5m onboard, 7.5m -> 3.2m chase)
   // and depth-prepass cutoff so nearly-invisible ghosts never punch a Z-buffer hole.
   // Also supports Dual-Car Ghost Replay in Time Trial watch() (G key)!
-  netField?.draw(now, alpha, poseGroup);
+  if (netField) {
+    netField.draw(now, alpha, poseGroup);
+    online.showStandings(netField.board, now);
+  }
   const replayGhostEligible = Boolean(viewer && replayGhostOn && replayGhostRef && replayGhostCurr && replayGhostTick < replayGhostRef.lapTicks);
   const liveGhostEligible = !viewer && !isLiveAiRace() && !!ghost && !!ghostCurr && !loadingGhost && ghostIdx < ghost.lapTicks && showGhostEl.checked;
   const ghostEligible = liveGhostEligible || replayGhostEligible;
@@ -11539,12 +11549,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else if (isQualifyingTower()) {
     renderRaceTower();
     if (relativeBoxEl && !relativeBoxEl.hidden) { relativeBoxEl.hidden = true; document.body.classList.remove("rel-open"); }
-    if (ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
+    if (netField || ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
       drawProxRadar(now, curr);
     }
   } else {
     if (relativeBoxEl && !relativeBoxEl.hidden) { relativeBoxEl.hidden = true; document.body.classList.remove("rel-open"); }
-    if (ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
+    if (netField || ghostEligible || radarVisibleNow || _lastFlankL || _lastFlankR || _lastFlankB) {
       drawProxRadar(now, curr);
     }
   }

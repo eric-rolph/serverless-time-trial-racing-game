@@ -1626,14 +1626,15 @@ body:not(.ai-race-active) #dockTC:has(#delta:not(:empty)) { --slot:78px }
 #lapInfo:has(~ #nextLine:not(:empty)) > :is(div,span:has(.val)) { display:none!important }
 #lapInfo .lbl { letter-spacing:.03em }
 #lapInfo .val { margin-right:0 }
-#nextLine { margin-top:5px; font-size:13px; font-weight:600; line-height:1.25; color:#e6eef9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#nextLine, #onlineInterval { margin-top:5px; font-size:13px; font-weight:600; line-height:1.25; color:#e6eef9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 #lapInfo.none { display:none!important }
 #sectorTimes { display:flex; gap:4px; height:17px; margin-top:4px; font:700 13px/17px var(--mono); letter-spacing:-.04em; color:#e6eef9 }
 #sectorTimes span { flex:1 1 0; min-width:0; text-align:center; white-space:nowrap }
 #sectorTimes .faster { color:var(--delta-pb) } #sectorTimes .slower { color:var(--delta-off) } #sectorTimes .purple { color:#d3aaff }
 @media (max-width:600px) { #sectorTimes { gap:2px; font-size:11.5px; letter-spacing:-.05em } }
 body.ai-race-active #sectorTimes, .drilling #sectorTimes { display:none }
-#nextLine:empty { display:none }
+#nextLine:empty, #onlineInterval:empty, body:not(.onlineRace) #onlineInterval,
+body.onlineRace #nextLine { display:none }
 @media (max-width:600px) { #nextLine { white-space:normal } } /* the time stands at the end: never cut it off */
 body:not(.ai-race-active,.drilling):has(#sectorTimes span:not(:empty)) #sectorNote { display:none } /* the row above says the same for every sector */
 #race:has(#countdown:is(.pb-banner,.record-banner,.finish-banner)) #comparison { visibility:hidden } /* the plate has the difference */
@@ -1786,7 +1787,7 @@ body.rel-open #pitMfd, body.show-telem.rel-open #pitMfd { top:auto; right:auto }
 .ai-race-active #map { width:138px; height:138px }
 #contactForces { width:212px; height:124px; transform:none }
 /* A ghost cannot be hit, and a label without a time says nothing. */
-body:not(.ai-race-active) :is(#proxRadar,#flankAlerts), #comparison:not(.battle-pill):not(:has(#delta:not(:empty))) { display:none!important }
+body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #comparison:not(.battle-pill):not(:has(#delta:not(:empty))) { display:none!important }
 #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #cornerCue { display:none }
 #proxRadar { width:98px; height:98px; opacity:0; transition:opacity .15s ease }
 #proxRadar.active { opacity:.94 }
@@ -2478,7 +2479,7 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
   #lapTime, body.ai-race-active #lapTime { font-size:21px }
   #sectorTimes { height:13px; margin-top:3px; font:700 10px/13px var(--mono) }
   #sectorTimes:not(:has(span:not(:empty))) { display:none }
-  #nextLine { margin-top:3px; font-size:10.5px; white-space:normal }
+  #nextLine, #onlineInterval { margin-top:3px; font-size:10.5px; white-space:normal }
   body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue), #comparison:has(#deltaLabel:not(:empty)) { min-width:0 }
   #comparison:has(#delta:not(:empty)), #comparison:has(#deltaLabel:not(:empty)) { padding:2px 12px 4px }
   #delta { font-size:20px } #deltaBar { width:112px; height:4px; margin:1px auto 2px }

@@ -1,4 +1,4 @@
-import { seatLabel } from "./online-field.js";
+import { seatLabel, waitCount } from "./online-field.js";
 
 // Use absolute grid slots in the evidence file, even on the guest's device.
 export function inspector(view, { jump, focus, close }) {
@@ -30,7 +30,7 @@ export function inspector(view, { jump, focus, close }) {
       });
       if (tick === last) return;
       last = tick;
-      frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + log.stalls + " waits";
+      frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + waitCount(log.stalls);
       const applied = view.review.pedalsAt?.(tick);
       inputsAt(tick).forEach(({ steer, throttle, brake }, i) => {
         const row = rows[i].parentElement.children;

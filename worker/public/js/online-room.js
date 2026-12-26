@@ -2,7 +2,7 @@ import { OnlineLink } from "./online-link.js";
 import { OnlineRace } from "./online-race.js";
 import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
   reviewTarget, stageReview, takeReview } from "./online-review.js";
-import { raceProgress, seatLabel } from "./online-field.js";
+import { seatLabel, waitCount } from "./online-field.js";
 
 // The dialog owns one connection across rematches. Opening it never contacts
 // a server. Only creating or answering an invite starts ICE gathering.
@@ -10,6 +10,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
+  let nextInterval = 0;
+  const interval = el("Interval");
   let link, race, busy = false, preparing = false;
   if (replayOnly) {
     el("Tab").textContent = el("Title").textContent = "Replays";
@@ -149,6 +151,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       el("Mark").disabled = true;
       el("Mark").textContent = "Mark";
       box.close();
+      interval.textContent = "";
+      nextInterval = 0;
       el("Hud").hidden = false;
       el("Retire").disabled = false;
       el("Retire").textContent = "Retire";
@@ -175,7 +179,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       if (!box.open && !reviewing) box.showModal();
       capture(r);
       finish();
-      status(r.peerReady ? "Rival ready for a rematch." : "Agreed · " + r.delay + " ms buffer · " + r.stalls + " waits");
+      status(r.peerReady ? "Rival ready for a rematch." : "Agreed · " + r.delay + " ms buffer · " + waitCount(r.stalls));
     } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : link.relayed ? "Relay connected. Choose Ready to race." : "Connected directly. Choose Ready to race.");
     controls();
   }
@@ -300,6 +304,24 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       controls();
     },
     get open() { return box.open; },
+    showStandings(board, now) {
+      if (!race || el("Hud").hidden) {
+        if (interval.textContent) interval.textContent = "";
+        return;
+      }
+      const row = board.player;
+      const place = row.out ? "Out" : "P" + row.pos + " / " + race.cars;
+      const gap = race.phase === "confirm" ? "Checking finish" : "1 lap";
+      if (el("Place").textContent !== place) el("Place").textContent = place;
+      if (el("Gap").textContent !== gap) el("Gap").textContent = gap;
+      if (race.phase !== "live" || row.out || row.finished) {
+        if (interval.textContent) interval.textContent = "";
+      } else if (now >= nextInterval) {
+        nextInterval = now + 100;
+        const text = board.interval();
+        if (interval.textContent !== text) interval.textContent = text;
+      }
+    },
     pump() {
       race?.pump();
       if (race?.phase === "lobby" && race.round === 1 && race.testTimes.length >= 3) {
@@ -309,22 +331,12 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
         if (el("Quality").textContent !== label) el("Quality").textContent = label;
       }
       if (!race || el("Hud").hidden) return;
-      const { states, out } = race.world;
-      const own = raceProgress(states[race.seat]);
-      const d = own - raceProgress(states[1 - race.seat]);
-      let position = 1;
-      for (let i = 0; i < states.length; i++) if (!out[i] && raceProgress(states[i]) > own) position++;
-      const place = out[race.seat] ? "Out" : race.cars === 2 && Math.abs(d) < 0.0001 ? "Side by side" : "P" + position + " / " + race.cars;
       const lagging = race.waitAt != null && race.now() - race.waitAt > 80;
       const ping = lagging ? "Waiting" : race.exchange + " ms";
       if (el("Ping").textContent !== ping) {
         el("Ping").textContent = ping;
         el("Ping").toggleAttribute("data-slow", lagging || race.exchange > 80);
       }
-      const gap = race.phase === "confirm" ? "Checking finish" : race.phase === "lights" ? "1 lap" :
-        race.cars === 4 || Math.abs(d) < 0.0001 ? "1 lap" : Math.abs(100 * d).toFixed(1) + "% " + (d > 0 ? "ahead" : "behind");
-      if (el("Place").textContent !== place) el("Place").textContent = place;
-      if (el("Gap").textContent !== gap) el("Gap").textContent = gap;
     },
   };
 }
