@@ -885,12 +885,13 @@ export class CrewSpace {
     return here < 0.02 || this.thing(me.x + vx * f, me.z + vz * f, 0.1) > 0.07 && !this.hit(me.x + vx * f, me.z + vz * f, 0.05); // and for the foot that swings ahead
   }
   _free1(me, x, z, vx, vz, h) {
+    const room = vx * vx + vz * vz > 0.1 ? me.room ?? 0.08 : 0.02; // whoever walks swings his arms and legs: a hand's breadth more than for a careful step
     for (const b of this.bodies) {
       if (!b.on || b === me) continue;
       const bx = b.x + b.vx * h * 0.5, bz = b.z + b.vz * h * 0.5, dx = bx - x, dz = bz - z;
       if (dx * dx + dz * dz > 4) continue;
       const now = this.gap(me, b), then = this.gap(me, b, x, z, bx, bz);
-      if (then < 0.02 && then < now - 1e-4 && dx * dx + dz * dz < (b.x - me.x) ** 2 + (b.z - me.z) ** 2) return false;
+      if (then < room && then < now - 1e-4 && dx * dx + dz * dz < (b.x - me.x) ** 2 + (b.z - me.z) ** 2) return false;
     }
     const d = this._spareRoom(me, x, z);
     if (d < 0 && d < this._spareRoom(me, me.x, me.z) - 1e-3) return false;
@@ -910,6 +911,8 @@ export class CrewSpace {
     }
     return true;
   }
+  /** How far off they keep from others while they walk: more for whoever only strolls about. */
+  berth(id, m) { const b = this._body(id); if (b) b.room = m; }
   /** Is there room for this step among the people alone? For whoever climbs out of a vehicle. */
   mates(id, vx, vz, dt) {
     const me = this._body(id), h = dt * 1.4 + 0.02;

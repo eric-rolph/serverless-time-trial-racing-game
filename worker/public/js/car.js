@@ -387,15 +387,16 @@ function getGloveTextures() {
       const fineWeft = Math.sin(y * 0.78) * 0.04 + Math.sin(x * 0.78) * 0.03;
 
       // Multi-panel leather/aramid reinforcement zones (dark charcoal vs slate-charcoal panel break)
-      const isGripPanel = (u > 0.16 && u < 0.42) || (v > 0.62 && v < 0.86);
-      // External French seam borders tracing panel edges
-      const seamDistU = Math.min(Math.abs(u - 0.16), Math.abs(u - 0.42), Math.abs(u - 0.78));
-      const seamDistV = Math.min(Math.abs(v - 0.24), Math.abs(v - 0.62), Math.abs(v - 0.86));
+      // u runs round a finger or the hand: 0.25 is the back of it, 0.75 the palm. Pale cloth on the back, black grip suede
+      // on the palm and the sides of the fingers, sewn together with the seams outside.
+      const isGripPanel = u > 0.42 || u < 0.08;
+      const seamDistU = Math.min(Math.abs(u - 0.08), Math.abs(u - 0.42));
+      const seamDistV = 1;
+      const flex = !isGripPanel && u > 0.10 && u < 0.40 ? Math.max(0, 1 - Math.abs(((Math.abs(v - 0.37) < 0.05 ? v - 0.37 : v - 0.68) * 50 + 100.5) % 1 - 0.5) * 4) * (Math.min(Math.abs(v - 0.37), Math.abs(v - 0.68)) < 0.05 ? 1 : 0) : 0; // stretch ribs over the joints
       const seamDist = Math.min(seamDistU, seamDistV);
       const seamChannel = seamDist < 0.008 ? (1 - seamDist / 0.008) * 0.26 : 0;
       const isStitchA = (Math.abs(seamDistU - 0.009) < 0.0022 && ((y % 12) < 6));
-      const isStitchB = (Math.abs(seamDistV - 0.009) < 0.0022 && ((x % 12) < 6));
-      const isStitch = isStitchA || isStitchB;
+      const isStitch = isStitchA;
 
       // Micro-perforated breathability zones across dorsal panels (recessed tiny pinholes)
       let perf = 0;
@@ -417,8 +418,8 @@ function getGloveTextures() {
         ad[idx + 3] = 255;
       } else {
         // Pale cloth: hands have to stand out against a black wheel in a black tub. palmLeather tints it dark.
-        const base = (isGripPanel ? 166 : 186) + (h - 0.5) * 42 - perf * 46 - seamChannel * 150;
-        const lum = Math.max(70, Math.min(214, Math.round(base)));
+        const base = isGripPanel ? 44 + (h - 0.5) * 30 : 190 + (h - 0.5) * 42 - perf * 46 - seamChannel * 150 - flex * 62;
+        const lum = Math.max(26, Math.min(214, Math.round(base)));
         ad[idx] = lum;
         ad[idx + 1] = Math.round(lum * 0.995);
         ad[idx + 2] = Math.round(lum * 0.975);
@@ -437,17 +438,17 @@ function getGloveTextures() {
   const map = new THREE.CanvasTexture(albRes.cv);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(1.5, 1.5);
+  map.repeat.set(1, 1);
   map.anisotropy = 6;
 
   const roughnessMap = new THREE.CanvasTexture(rghRes.cv);
   roughnessMap.colorSpace = THREE.NoColorSpace;
   roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.repeat.set(1.5, 1.5);
+  roughnessMap.repeat.set(1, 1);
   roughnessMap.anisotropy = 4;
 
   const normalMap = heightFieldToNormalTexture(heights, S, S, 2.2, true);
-  if (normalMap) normalMap.repeat.set(1.5, 1.5);
+  if (normalMap) normalMap.repeat.set(1, 1);
 
   _gloveCache = { map, normalMap, roughnessMap };
   return _gloveCache;
@@ -5764,6 +5765,9 @@ function applyBodyDamageShader(mat, baseKey = "body", isPainted = true) {
   return mat;
 }
 
+/** How far the floor of the cockpit has gone down at z, on its slope from the front edge of the seat to the pedals [m]. */
+function footwellDrop(z) { return 0.155 * Math.min(1, Math.max(0, (z - 0.075) / 0.48)); }
+
 /**
  * Triplanar stitched charcoal aramid/suede shader with subtle cockpit-depth
  * footwell ambient occlusion so the monocoque tub looks tactile and grounded.
@@ -7666,6 +7670,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       tcam_accent: tcamMat,
     };
     const paintedShell = [];
+    // The bottom of the cockpit lies like a lid over the legs and the pedals: the player's car has a well there, see footwellDrop().
+    // It is level under the thighs and climbs from the knees to the dash.
+    const lid = (x, y, z) => Math.abs(x) < 0.236 && z > 0.05 && z < 0.66 && (y > 0.16 && y < 0.236 || z > 0.30 && Math.abs(y - 0.22 - (z - 0.32) * 0.69) < 0.04);
+    const open = (g) => (g && !translucent ? partitionTrianglesInRegion(g, lid).kept : g);
     heroAssets.ar01Body.scene.updateMatrixWorld(true);
     heroAssets.ar01Body.scene.traverse((node) => {
       if (!node.isMesh || !node.name.startsWith(heroBodyLevel)) return;
@@ -7681,9 +7689,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             && (Math.abs(x) < 0.10 || nx * x < 0.02),
         );
         geo = splitTub.kept;
-        if (splitTub.extracted) add(splitTub.extracted, bulkheadMat);
+        const tub = open(splitTub.extracted);
+        if (tub) add(tub, bulkheadMat);
       }
-      add(geo, heroMatMap[srcMatName] || carbonGloss);
+      add(open(geo), heroMatMap[srcMatName] || carbonGloss);
     });
 
     // Hyper-realistic Asymmetric NACA-Airfoil Carbon-Shrouded Halo Assembly:
@@ -7919,8 +7928,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (!translucent) {
       // Flush sculpted dark matte-carbon bulkhead baffle (driver-facing face at z = 0.641, clear of cowl exterior)
       const bulkheadBaffle = buildExtrudedAero([
-        [-0.242, 0.185], [0.242, 0.185], [0.244, 0.325], [0.214, 0.362],
-        [0.145, 0.379], [0.000, 0.384], [-0.145, 0.379], [-0.214, 0.362], [-0.244, 0.325],
+        [-0.150, 0.026], [0.150, 0.026], [0.196, 0.110], [0.242, 0.200], [0.244, 0.325], [0.214, 0.362],
+        [0.145, 0.379], [0.000, 0.384], [-0.145, 0.379], [-0.214, 0.362], [-0.244, 0.325], [-0.242, 0.200], [-0.196, 0.110],
       ], 0.010, 0.002, 2);
       add(bulkheadBaffle, bulkheadMat, 0, 0, 0.648);
 
@@ -7938,7 +7947,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
 
       // Recessed black footwell lower apron floor step
-      add(new THREE.BoxGeometry(0.41, 0.016, 0.11), bulkheadMat, 0, 0.196, 0.596);
+      add(new THREE.BoxGeometry(0.33, 0.012, 0.10), bulkheadMat, 0, 0.196 - footwellDrop(0.6), 0.601);
 
       // Compact machined carbon steering-column bulkhead bearing housing & CNC U-joint socket (zero giant flat saucer!)
       const colBoot = new THREE.CylinderGeometry(0.022, 0.030, 0.052, 18);
@@ -9999,12 +10008,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // in a tub this narrow; driver-rig.js keeps the forearms off them (thighTopAt and its neighbours).
       thighGeos.push(
         buildLoftedSurface([
-          { z: 0.486, cx: s * 0.068, cy: 0.228, rx: 0.022, ryTop: 0.018, ryBot: 0.018, nTop: 2.0, nBot: 2.0 },
-          { z: 0.455, cx: s * 0.070, cy: 0.221, rx: 0.038, ryTop: 0.023, ryBot: 0.018, nTop: 2.0, nBot: 2.2 },
-          { z: 0.415, cx: s * 0.072, cy: 0.212, rx: 0.051, ryTop: 0.025, ryBot: 0.011, nTop: 2.0, nBot: 2.4 },
-          { z: 0.360, cx: s * 0.074, cy: 0.208, rx: 0.060, ryTop: 0.0250, ryBot: 0.007, nTop: 1.9, nBot: 2.4 },
-          { z: 0.310, cx: s * 0.075, cy: 0.208, rx: 0.064, ryTop: 0.0245, ryBot: 0.007, nTop: 1.9, nBot: 2.4 },
-          { z: 0.210, cx: s * 0.077, cy: 0.208, rx: 0.069, ryTop: 0.0240, ryBot: 0.007, nTop: 2.0, nBot: 2.5 },
+          { z: 0.500, cx: s * 0.068, cy: 0.080, rx: 0.026, ryTop: 0.024, ryBot: 0.016, nTop: 2.0, nBot: 2.0 },
+          { z: 0.488, cx: s * 0.068, cy: 0.104, rx: 0.034, ryTop: 0.046, ryBot: 0.034, nTop: 2.0, nBot: 2.0 },
+          { z: 0.470, cx: s * 0.069, cy: 0.130, rx: 0.042, ryTop: 0.064, ryBot: 0.050, nTop: 2.0, nBot: 2.0 },
+          { z: 0.446, cx: s * 0.070, cy: 0.152, rx: 0.049, ryTop: 0.068, ryBot: 0.056, nTop: 2.0, nBot: 2.2 },
+          { z: 0.415, cx: s * 0.072, cy: 0.170, rx: 0.054, ryTop: 0.060, ryBot: 0.056, nTop: 2.0, nBot: 2.4 },
+          { z: 0.360, cx: s * 0.074, cy: 0.184, rx: 0.060, ryTop: 0.0490, ryBot: 0.050, nTop: 1.9, nBot: 2.4 },
+          { z: 0.310, cx: s * 0.075, cy: 0.192, rx: 0.064, ryTop: 0.0405, ryBot: 0.044, nTop: 1.9, nBot: 2.4 },
+          { z: 0.210, cx: s * 0.077, cy: 0.204, rx: 0.069, ryTop: 0.0280, ryBot: 0.024, nTop: 2.0, nBot: 2.5 },
           { z: 0.080, cx: s * 0.079, cy: 0.212, rx: 0.072, ryTop: 0.0200, ryBot: 0.011, nTop: 2.2, nBot: 2.6 },
           { z: 0.000, cx: s * 0.080, cy: 0.212, rx: 0.073, ryTop: 0.0200, ryBot: 0.011, nTop: 2.2, nBot: 2.6 },
         ], 20, true),
@@ -10026,8 +10037,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             new THREE.Vector3(s * 0.146, 0.2205, 0.04),
             new THREE.Vector3(s * 0.138, 0.2215, 0.21),
             new THREE.Vector3(s * 0.131, 0.2215, 0.31),
-            new THREE.Vector3(s * 0.116, 0.2245, 0.415),
-            new THREE.Vector3(s * 0.099, 0.2320, 0.462),
+            new THREE.Vector3(s * 0.124, 0.1840, 0.415),
+            new THREE.Vector3(s * 0.116, 0.1500, 0.456),
+            new THREE.Vector3(s * 0.102, 0.1040, 0.489),
           ]),
           18,
           0.0030,
@@ -10118,9 +10130,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         return pivot;
       };
       const leftBoot = buildBootMesh("left");
-      leftBoot.position.set(0.068, 0.205, 0.518);
+      leftBoot.position.set(0.068, 0.205 - footwellDrop(0.518), 0.518);
       const rightBoot = buildBootMesh("right");
-      rightBoot.position.set(-0.068, 0.205, 0.518);
+      rightBoot.position.set(-0.068, 0.205 - footwellDrop(0.518), 0.518);
       driverLegsGroup.add(leftBoot, rightBoot);
       group.userData._bootPivots = { left: leftBoot, right: rightBoot };
     }
@@ -11544,6 +11556,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // 5. DEEP-AO SURVIVAL-CELL CARBON FLOOR, MOLDED BULKHEAD RIBS, BRAIDED BRAKE
     //    PLUMBING, MOUNTING BRACKETS & LIVE ANIMATED CNC BILLET PEDAL BOX
     // -------------------------------------------------------------------------
+    // Everything below is laid out on a level floor and then put down into the well, see footwellDrop().
+    const floorSets = [cockpitWallGeos, cockpitCarbonGeos, cockpitTiGeos, cockpitGoldGeos, cockpitRedGeos, cockpitBraidGeos, cockpitGripTapeGeos, cockpitCyanGlowGeos, cockpitYellowGeos].map((list) => [list, list.length]);
     // Smooth autoclave 2×2 twill carbon survival-cell floor pan + twin sleek outboard structural rails (matches ref_05, zero waffle grid!)
     cockpitWallGeos.push(
       new THREE.BoxGeometry(0.45, 0.006, 0.48).translate(0, 0.201, 0.315),
@@ -11653,6 +11667,42 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       new THREE.CylinderGeometry(0.0070, 0.0070, 0.012, 10).rotateZ(Math.PI / 2).translate(-0.052, 0.222, 0.598),
     );
 
+    for (const [list, from] of floorSets) for (let i = from; i < list.length; i++) {
+      const p = list[i].attributes.position;
+      for (let k = 0; k < p.count; k++) p.setY(k, p.getY(k) - footwellDrop(p.getZ(k)));
+      list[i].computeVertexNormals();
+    }
+    // The well itself: walls that draw in toward the floor, foam where the knees rest, a toe board, a plate between the
+    // feet, the loom along the left wall, and the reservoirs of the two brake circuits on the bulkhead.
+    for (const s of [-1, 1]) {
+      const NZ = 12, NY = 6, pos = [], uv = [], idx = [];
+      for (let i = 0; i <= NZ; i++) for (let j = 0; j <= NY; j++) {
+        const z = 0.075 + (0.646 - 0.075) * i / NZ, t = j / NY, top = 0.212, low = 0.199 - footwellDrop(z), side = (z <= 0.32 ? 0.246 : 0.246 - (z - 0.32) * 0.155) - 0.004;
+        pos.push(s * (side - 0.050 * t * t * Math.min(1, footwellDrop(z) / 0.10)), top + (low - top) * t, z); uv.push(z, t * 0.2);
+      }
+      for (let i = 0; i < NZ; i++) for (let j = 0; j < NY; j++) { const a = i * (NY + 1) + j, b = a + NY + 1; if (s > 0) idx.push(a, a + 1, b, b, a + 1, b + 1); else idx.push(a, b, a + 1, b, b + 1, a + 1); }
+      const wall = new THREE.BufferGeometry(); wall.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); wall.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); wall.setIndex(idx); wall.computeVertexNormals();
+      cockpitWallGeos.push(wall);
+      cockpitAlcantaraGeos.push(buildLoftedSurface([
+        { z: 0.300, cx: s * 0.222, cy: 0.170, rx: 0.006, ryTop: 0.020, ryBot: 0.020, nTop: 3.4, nBot: 3.4 },
+        { z: 0.312, cx: s * 0.217, cy: 0.166, rx: 0.014, ryTop: 0.034, ryBot: 0.034, nTop: 3.4, nBot: 3.4 },
+        { z: 0.450, cx: s * 0.200, cy: 0.152, rx: 0.014, ryTop: 0.040, ryBot: 0.040, nTop: 3.4, nBot: 3.4 },
+        { z: 0.464, cx: s * 0.202, cy: 0.150, rx: 0.006, ryTop: 0.024, ryBot: 0.024, nTop: 3.4, nBot: 3.4 },
+      ], 16, true));
+      cockpitCarbonGeos.push(new THREE.BoxGeometry(0.004, 0.092, 0.070).translate(s * 0.108, 0.092, 0.602));
+      cockpitGoldGeos.push(new THREE.CylinderGeometry(0.0090, 0.0090, 0.007, 14).rotateZ(Math.PI / 2).translate(s * 0.108, 0.212 - footwellDrop(0.598), 0.598));
+      for (const [y, z] of [[0.128, 0.576], [0.128, 0.628], [0.062, 0.576], [0.062, 0.628]]) cockpitTiGeos.push(new THREE.CylinderGeometry(0.0030, 0.0030, 0.0064, 6).rotateZ(Math.PI / 2).translate(s * 0.108, y, z));
+      cockpitBlueGeos.push(new THREE.CylinderGeometry(0.0115, 0.0115, 0.026, 14).translate(s * 0.142, 0.166, 0.624));
+      cockpitYellowGeos.push(new THREE.CylinderGeometry(0.0125, 0.0125, 0.007, 14).translate(s * 0.142, 0.1825, 0.624));
+      cockpitBraidGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(s * 0.142, 0.153, 0.624), new THREE.Vector3(s * 0.140, 0.128, 0.622), new THREE.Vector3(s * 0.112, 0.110, 0.630), new THREE.Vector3(s * 0.070, 0.096, 0.636)]), 14, 0.0030, 6, false));
+    }
+    for (let i = 0; i < 7; i++) cockpitTiGeos.push(new THREE.BoxGeometry(0.200, 0.0034, 0.005).translate(0, 0.066 + i * 0.015, 0.6385)); // toe board
+    cockpitCarbonGeos.push(new THREE.BoxGeometry(0.004, 0.074, 0.120).translate(0, 0.086, 0.560)); // between the feet
+    const loomAt = [[0.236, 0.186, 0.14], [0.222, 0.128, 0.31], [0.196, 0.098, 0.47], [0.172, 0.100, 0.585], [0.164, 0.150, 0.634]].map((q) => new THREE.Vector3(...q));
+    cockpitLoomGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(loomAt), 28, 0.0060, 8, false));
+    cockpitKaptonGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(loomAt.map((q) => q.clone().add(new THREE.Vector3(-0.007, 0.010, 0)))), 28, 0.0030, 6, false));
+    for (const q of [0.25, 0.5, 0.72]) { const c = new THREE.CatmullRomCurve3(loomAt).getPoint(q); cockpitTiGeos.push(new THREE.BoxGeometry(0.018, 0.024, 0.006).translate(c.x - 0.002, c.y + 0.004, c.z)); }
+
     // Helper: build a single-draw-call vertex-colored CNC billet assembly (zero extra draw calls!)
     const buildTintedMesh = (entries, mat, name) => {
       const merged = buildMergedGeometry(entries.map(([g]) => g));
@@ -11689,7 +11739,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // LIVE ANIMATED Left-Foot CNC Milled Tilton/AP Billet Brake Pedal (pivots at 0.068, 0.212, 0.598 from params.brake!)
     brakePedalPivot = new THREE.Group();
     brakePedalPivot.name = "AR-01 / brake pedal";
-    brakePedalPivot.position.set(0.068, 0.212, 0.598);
+    brakePedalPivot.position.set(0.068, 0.212 - footwellDrop(0.598), 0.598);
     const brakeTilt = 0.22;
     const placeBrakeFace = (geo) => geo.rotateX(-brakeTilt).translate(0, 0.052, -0.020);
     const brakePlateGeo = scalePedalUvs(
@@ -11766,7 +11816,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // LIVE ANIMATED Right-Foot CNC Milled Tilton/AP Billet Throttle Pedal (pivots at -0.068, 0.212, 0.598 from params.throttle!)
     throttlePedalPivot = new THREE.Group();
     throttlePedalPivot.name = "AR-01 / throttle pedal";
-    throttlePedalPivot.position.set(-0.068, 0.212, 0.598);
+    throttlePedalPivot.position.set(-0.068, 0.212 - footwellDrop(0.598), 0.598);
     const throtTilt = 0.24;
     const placeThrotFace = (geo) => geo.rotateX(-throtTilt).translate(0, 0.054, -0.015);
     const throtPlateGeo = scalePedalUvs(
@@ -12889,19 +12939,20 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // Upright left-to-right readable woven white homologation patch:
       // Left: u = 0.19 (x = 96), Right: u = 0.31 (x = 160)
       const badgeX = isLeft ? 96 : 160;
-      ctx.fillStyle = "#cfd6e0";
-      ctx.fillRect(badgeX - 34, 22, 68, 36);
-      ctx.strokeStyle = "#8a1c1a";
-      ctx.lineWidth = 2.0;
-      ctx.strokeRect(badgeX - 31, 25, 62, 30);
-      ctx.fillStyle = "#181d26";
-      ctx.font = "900 11px Arial,sans-serif";
+      ctx.fillStyle = "#26282c"; // black suede under the wrist, and the strap that closes it
+      ctx.fillRect(248, 0, 264, 69);
+      ctx.fillRect(0, 0, 8, 69);
+      ctx.fillStyle = "#1b1d21";
+      ctx.fillRect(0, 40, 512, 20);
+      ctx.fillStyle = "#c4372f";
+      ctx.fillRect(badgeX + 44, 41, 20, 18);
+      ctx.fillStyle = "#e6e8ec";
+      ctx.font = "italic 900 17px Arial,sans-serif";
       ctx.textAlign = "center";
       ctx.save();
-      ctx.translate(badgeX, 41);
-      ctx.fillText("SAFETY", 0, -2);
-      ctx.font = "800 7.5px Arial,sans-serif";
-      ctx.fillText("FIREPROOF", 0, 9);
+      ctx.translate(badgeX, 56);
+      ctx.scale(1.7, 1);
+      ctx.fillText("APEX", 0, 0);
       ctx.restore();
       for (let k = 0; k < 12000; k++) {
         ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.15)" : "rgba(255,255,255,.045)";

@@ -727,7 +727,7 @@ describe("AR-01 rendering batches", () => {
         m.geometry.computeBoundingBox();
         const { min, max } = m.geometry.boundingBox;
         expect(Math.max(Math.abs(min.x), Math.abs(max.x))).toBeLessThan(0.46);
-        expect(min.y).toBeGreaterThan(0.16);
+        expect(min.y).toBeGreaterThan(0.02); // the well for the feet
         expect(max.y).toBeLessThan(0.56);
         expect(min.z).toBeGreaterThan(-0.46);
         expect(max.z).toBeLessThan(1.18);
