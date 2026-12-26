@@ -18,6 +18,17 @@ on:
       - worker/public/js/medical-*.js
       - worker/public/js/crew-figures.js
       - worker/public/models/crew.bin
+      - tools/feedback-regression.mjs
+      - tools/foot-support.mjs
+      - tools/check-support.mjs
+      - tools/gait_check.mjs
+      - tools/online-browsers.mjs
+      - tools/package*.json
+      - worker/public/js/online-review.js
+      - worker/public/js/ffb.js
+      - worker/public/js/haptics.js
+      - worker/public/js/cockpit-feel.js
+      - worker/public/js/guide-lap.js
       - tools/reference/**
       - tools/car_table.mjs
       - physics/references/**
@@ -43,7 +54,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, all]
+        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, feedback, feet, browsers, all]
 
 permissions:
   contents: read
@@ -72,6 +83,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
+          extended=(audit feedback feet-0 feet-1 browsers)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -80,31 +92,38 @@ jobs:
             while IFS= read -r path; do
               case "$path" in
                 .github/workflows/simulation-checks.yml)
-                  cases+=("${baseline[@]}" "${regression[@]}" audit) ;;
+                  cases+=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
+                tools/feedback-regression.mjs|worker/public/js/ffb.js|worker/public/js/cockpit-feel.js|worker/public/js/haptics.js|worker/public/js/guide-lap.js)
+                  cases+=(feedback) ;;
+                tools/foot-support.mjs|tools/gait_check.mjs|tools/check-support.mjs)
+                  cases+=(feet-0 feet-1) ;;
+                tools/online-browsers.mjs|tools/package*.json|worker/public/js/online-review.js)
+                  cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
-                  cases+=(crew) ;;
+                  cases+=(crew feet-0 feet-1) ;;
                 tools/medic_clip.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
                   cases+=(people medical-0 medical-1) ;;
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
-                  cases+=(crew people medical-0 medical-1) ;;
+                  cases+=(crew people medical-0 medical-1 feet-0 feet-1) ;;
                 tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
-                  cases+=(audit vehicle brakes club grid links duel) ;;
+                  cases+=(audit vehicle brakes club grid links duel feedback) ;;
                 worker/public/js/online-pedals.js)
-                  cases+=(vehicle brakes club grid) ;;
+                  cases+=(vehicle brakes club grid browsers) ;;
                 worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
-                  cases+=(grid links duel) ;;
+                  cases+=(grid links duel browsers) ;;
               esac
             done <<< "$changes"
             if ((${#cases[@]} == 0)); then cases=("${regression[@]}"); fi
           else
             case "$SUITE" in
-              all) cases=("${baseline[@]}" "${regression[@]}" audit) ;;
+              all) cases=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
               baseline) cases=("${baseline[@]}") ;;
               regression) cases=("${regression[@]}") ;;
               medical) cases=(medical-0 medical-1) ;;
-              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference) cases=("$SUITE") ;;
+              feet) cases=(feet-0 feet-1) ;;
+              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference|feedback|browsers) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -134,12 +153,31 @@ jobs:
           package-manager-cache: false
       - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
         if: matrix.test != 'audit' && matrix.test != 'reference'
+      - name: Prepare the pinned Playwright client and Firefox
+        if: matrix.test == 'browsers'
+        run: |
+          npm ci --prefix tools --ignore-scripts --no-audit --no-fund
+          node tools/node_modules/playwright/cli.js install firefox
       - name: Run fixed cases against checked-in tracks and WASM
         shell: bash
         run: |
           out="$RUNNER_TEMP/results.json"
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            feedback)
+              node tools/feedback-regression.mjs lap | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
+            browsers)
+              # The runner supplies Chrome. Local game modules are fulfilled
+              # from the checkout. No public STUN, relay or game server.
+              node tools/online-browsers.mjs --host firefox --guest chrome | tee -a "$GITHUB_STEP_SUMMARY"
+              node tools/online-browsers.mjs --grid --lap | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
+            feet-0|feet-1)
+              # Each half starts with an empty pose pool.
+              node tools/foot-support.mjs "$out" 16 "$((16 * ${TEST#feet-}))" | tee -a "$GITHUB_STEP_SUMMARY"
+              node tools/check-support.mjs "$out" "${TEST#feet-}" | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
             audit|reference)
               node --test tools/reference/*.test.mjs
               args=()
