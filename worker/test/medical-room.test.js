@@ -9,6 +9,15 @@ import { armFrom, armTo, bodyCapsules, inCockpit, nearCar } from "../public/js/c
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
+function onTarget(C, h, i) {
+  if (!h.on || h.t < 1) return false;
+  // The forearm capsule stops short of the wrist.
+  const o = (5 + i * 3) * 7;
+  let error = 0;
+  for (let a = 0; a < 3; a++) error += (C[o + a] + (C[o + 3 + a] - C[o + a]) * 0.29 / 0.23 - h.at[a]) ** 2;
+  return error <= 0.06 ** 2;
+}
+
 describe("arms and the shape of the car", () => {
   it("armFrom undoes armTo, on both sides", () => {
     for (const side of [1, -1]) {
@@ -75,13 +84,7 @@ describe("nobody passes through the car, the driver or anybody else", () => {
           if (!helper) return;
           const C = scene.bodies.C[helper.id];
           // Count actual wrist contact. Standing farther away and missing the driver does not count.
-          const touching = helper.hands.some((h, i) => {
-            if (!h.on || h.t < 1) return false;
-            const o = (5 + i * 3) * 7;
-            let error = 0;
-            for (let a = 0; a < 3; a++) error += (C[o + a] + (C[o + 3 + a] - C[o + a]) * 0.29 / 0.23 - h.at[a]) ** 2;
-            return error <= 0.06 ** 2;
-          });
+          const touching = helper.hands.some((h, i) => onTarget(C, h, i));
           if (touching && shot === "under the arms") lift += dt;
           if (touching && shot === "over the side") step += dt;
         }
@@ -90,6 +93,42 @@ describe("nobody passes through the car, the driver or anybody else", () => {
         expect(lift).toBeGreaterThan(3);
         expect(step).toBeGreaterThan(3);
       } else expect(approach).toBeGreaterThan(1);
+      expect(result.faults).toEqual([]);
+    }, 60000);
+  }
+  for (const [circuit, seed, n, pose] of [["club", 6, 124, "upside down"], ["gp", 5, 111, "against a rail"], ["club", 6, 116, "on wheels"]]) {
+    it(`both helpers hold the driver during the walk on ${circuit} #${n}`, async () => {
+      const m = await loadModules(root);
+      const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks", circuit, "track.bin"))).buffer);
+      const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed });
+      const kind = { ...crashKind(n * 2), pose, level: 2, hurt: HURT.leg, fire: false, worldFire: false, two: false, player: true };
+      let walking = 0, connected = 0;
+      const result = measure(rig, n, { kind, seconds: 58, every: 1 / 30, each(t, dt) {
+        const scene = rig.rd.medical;
+        if (scene?.shot?.name !== "away") return;
+        walking += dt;
+        const helpers = scene.people.filter(p => (p.name0 === "m1" || p.name0 === "m2") && p.used && p.shown && p.actor?.posed);
+        if (helpers.length === 2 && helpers.every(p => p.hands.every((h, i) => onTarget(scene.bodies.C[p.id], h, i)))) connected += dt;
+      } });
+      expect(walking).toBeGreaterThan(6);
+      expect(connected / walking).toBeGreaterThan(0.98);
+      expect(result.faults).toEqual([]);
+    }, 60000);
+  }
+  for (const [n, hurt, shot, helper] of [[125, "leg1", "under the arms", "doc"], [131, "back", "do not move", "aid"]]) {
+    it(`keeps both hands in reach during ${shot} on Club #${n}`, async () => {
+      const m = await loadModules(root);
+      const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks/club/track.bin"))).buffer);
+      const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 6 });
+      const kind = { ...crashKind(n * 2), pose: "on its side", level: 2, hurt: HURT[hurt], fire: false, worldFire: false, two: false, player: true };
+      let held = 0;
+      const result = measure(rig, n, { kind, seconds: n === 125 ? 40 : 32, every: 1 / 30, each(t, dt) {
+        const scene = rig.rd.medical;
+        if (scene?.shot?.name !== shot) return;
+        const p = scene.people.find(p => p.name0 === helper && p.used && p.shown && p.actor?.posed);
+        if (p?.hands.every((h, i) => onTarget(scene.bodies.C[p.id], h, i))) held += dt;
+      } });
+      expect(held).toBeGreaterThan(3);
       expect(result.faults).toEqual([]);
     }, 60000);
   }
