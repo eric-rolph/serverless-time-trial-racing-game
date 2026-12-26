@@ -108,6 +108,14 @@ The combined run included 132 test files. It passed 2,189 checks. A crowd setup 
 
 The repeat virtual network experiment matched the same reference tick and winner in 14 cases. A 451 ms start was refused and a 950 ms delivery gap voided the race. This covers protocol timing under the specified conditions. It says nothing about whether two home routers can establish a direct connection.
 
+## Brake calibration
+
+With **Brake curve** at 1.0, half travel asks for half pressure. A setting of 2.0 asks for a quarter at the same position. Pedal trims apply first. Touch smoothing and enabled assists can change the pressure that reaches the tyres.
+
+The test sends simulated wheel, trigger, thumb, key and touch button inputs through the real controller into the stock practice kernel. With aids off, 180 analog readings now agree with the meter after the thumb slider settles. Previously, driving at 1.0 silently selected a curve of 1.48 for the trigger and thumb.
+
+In Normal, on a flat oval from 100 to 10 km/h, at 55% trigger travel and 400 Hz, dry distance fell from 31.96 to 27.31 m. Wet distance fell from 35.36 to 34.02 m. All twenty full-pedal straight stops kept identical final state hashes. In the separate 40 Hz wet trigger test the distance rose from 35.75 to 36.17 m, matching the wheel at the same travel. Online races currently use a dry track. The 40 Hz test holds commands for 25 ms with immediate feedback. It does not simulate network delay.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
@@ -118,3 +126,4 @@ Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timi
 - `node tools/online-smoke.mjs --dir dist --grid --delay 20`
 - `node tools/handling-check.mjs assets/practice/ar01.wasm handling.json`
 - `node tools/online-delay.mjs`
+- `node tools/pedal-check.mjs pedals.json`

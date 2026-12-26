@@ -143,6 +143,9 @@ const moveToward = (current, target, delta) =>
   current + Math.max(-delta, Math.min(delta, target - current));
 const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
 const finite = v => Number.isFinite(v) ? v : 0;
+// Apply the selected curve once after trimming. The calibration display
+// and the driving controls must agree before smoothing and brake assists.
+const brakeResponse = (travel, curve) => curve > 1 ? Math.pow(travel, curve) : travel;
 const shapeSteer = (v, scale, invert) => Math.max(-1, Math.min(1, v * scale * (invert ? -1 : 1)));
 const pedalStep = (value, target, rise, release, dt) =>
   moveToward(value, target, (value < target ? rise : release) * dt);
@@ -1191,7 +1194,7 @@ export class Input {
     if (Number.isFinite(c.max) && c.max >= 0.5 && c.max <= 1 && c.max >= lo + 0.05) hi = c.max;
     const raw = (lo > 0 || hi < 1) ? (n - lo) / (hi - lo) : n;
     const clamped = Math.max(0, Math.min(1, raw));
-    return ch === "brake" && s.brakeCurve > 1 ? Math.pow(clamped, s.brakeCurve) : clamped;
+    return ch === "brake" ? brakeResponse(clamped, s.brakeCurve) : clamped;
   }
 
   /** Share of the lock that a held key reaches: where the front tyres grip most. */
@@ -1552,11 +1555,9 @@ export class Input {
     const gasRaw = gasIn < 0.01 ? 0 : gasIn, brakeRaw = brakeIn < 0.01 ? 0 : brakeIn;
     let gas = s.throttleStart > 0 || s.throttleEnd < 1 ? unit((gasRaw - s.throttleStart) / (s.throttleEnd - s.throttleStart)) : gasRaw;
     let brake = s.brakeStart > 0 || s.brakeEnd < 1 ? unit((brakeRaw - s.brakeStart) / (s.brakeEnd - s.brakeStart)) : brakeRaw;
-    // Progressive braking and a gentler gas in the low gears while driving; the
-    // calibration meter (simState === null) shows the plain values.
+    brake = brakeResponse(brake, s.brakeCurve);
+    // Low gears soften throttle only while driving.
     const driving = simState !== null && (simState !== undefined || this.sim() !== null);
-    const curve = s.brakeCurve > 1 ? s.brakeCurve : (driving ? 1.48 : 1);
-    if (curve > 1) brake = Math.pow(brake, curve);
     if (driving && gasRate !== BUTTON_GAS && gas > 0 && gas < 1) {
       const gear = this.simGear() ?? (Number.isFinite(simState?.gear) ? simState.gear : null);
       if (gear !== null && gear >= 1 && gear <= 2) gas = 0.55 * gas + 0.45 * gas * gas;

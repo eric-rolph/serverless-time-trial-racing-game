@@ -49,7 +49,7 @@ export function brakingShare(front, rear) {
   return 100 * front / (front + rear);
 }
 
-function launch(sim, oval, wet, kmh, bias = 0) {
+export function launch(sim, oval, wet, kmh, bias = 0) {
   sim.loadTrack(oval, wet);
   sim.setCompound(COMPOUND.MEDIUM);
   sim.setSetup({ ...STOCK, bias });
