@@ -165,13 +165,13 @@ export class BodyRoom {
   /** Everything in the way of one arm pushes it; returns how deep it still was. k: 0 upper arm, 1 forearm with the hand. */
   _way(p, i, k, A, B, r, wa, wb) {
     let deep = 0; const m = 5, C = this.C;
-    const brace = k && p.bracing, count = brace ? 9 : m;
-    // The drawn fingertip is 18 mm off the forearm axis. Allow its full
-    // sweep when the operator is walking back with a grip on the floor.
-    const hand = R_HAND + (brace ? (p.back ? 0.018 : 0.006) : 0);
+    const count = k ? 9 : m;
+    // The drawn fingertip is 18 mm off the forearm axis. A fixed grip
+    // while pushing has less sweep than a free hand reaching past the halo.
+    const hand = R_HAND + (p.bracing && !p.back ? 0.006 : 0.018);
     if (this.nNear[p.id]) for (let j = k ? 0 : 1; j < count; j++) {
       // A narrow board can slip between the wrist and fingertip samples.
-      const u = k ? 0.25 + (brace ? 0.1225 : 0.245) * j : j / (m - 1);
+      const u = k ? 0.25 + 0.1225 * j : j / (m - 1);
       const q = k && u > 0.88 ? hand : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
       if (d > 0) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, _n[3], _n[4], _n[5], wa, wb); }
     }
@@ -279,6 +279,28 @@ export class BodyRoom {
     }
     for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; }
     this._put(p, i);
+  }
+
+  // The camera determines where the observers stand, after the crew
+  // has settled. Move only the new arrival before the cut becomes visible.
+  placeObserver(p, people) {
+    if (!this.on || !this.S.sc || !p.shown) return;
+    this._look(people);
+    let room = 0.5; // same maximum correction as the initial crew placement
+    for (let n = 0; n < 12 && room > 0; ++n) {
+      const d = this._pressed(p);
+      if (d < 0.002) break;
+      const step = Math.min(room, d + 0.003);
+      const x = p.x + _p[0] * step, z = p.z + _p[2] * step;
+      if (!this.S.stands(x, z, 0.2)) break;
+      p.x = x;
+      p.z = z;
+      p.y = this.S.ground(x, z) + p.up;
+      this._caps(p);
+      this._reachOf(p);
+      room -= step;
+    }
+    p.tight = this._tight(p);
   }
 
   settle(people) {

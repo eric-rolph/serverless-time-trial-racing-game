@@ -77,6 +77,7 @@ export class Gait {
 
   reset() {
     this.cut = true;
+    this.onPod = false;
     this.sill = null;
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
@@ -106,7 +107,9 @@ export class Gait {
     this.n++;
     this.x = x; this.z = z; this.yaw = yaw;
     const root = Math.sqrt(s), v = this.v / root, f = Math.sin(yaw) * this.vx + Math.cos(yaw) * this.vz, was = this.going;
-    this.going = this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
+    // On a sidepod the root follows the lift. That weight shift is
+    // not a walking stride, even when the car rocks under the medic.
+    this.going = this.onPod || this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
     const away = this.v > 0.05 && f < -0.35 * this.v ? 1 : 0;
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);
@@ -333,8 +336,10 @@ export class Gait {
   /** The hips rise and fall over the legs that carry them, and never higher than those reach. */
   _height(hips, dt, W, run, y, p) {
     const s = this.s, h = Math.min(dt, 0.04);
-    const more = this.leans ? this._rise(hips, y) : 0; this.more += (more - this.more) * ease(more > this.more ? 40 : 12, dt);
-    if (this.brace && Math.abs(this.soft - hips) < 0.03) { this.soft = hips; this.high = this.up = hips + this.more; this.base = y; this.softV = this.short = this.low = 0; return; }
+    const more = this.leans && !this.onPod ? this._rise(hips, y) : 0; this.more += (more - this.more) * ease(more > this.more ? 40 : 12, dt);
+    // The medic on the sidepod already rises with the driver's head.
+    // Filtering that motion twice puts the drawn shoulders below the grip.
+    if (this.brace && (this.onPod || Math.abs(this.soft - hips) < 0.03)) { this.soft = hips; this.high = this.up = hips + this.more; this.base = y; this.softV = this.short = this.low = 0; return; }
     const want = hips - 0.014 * Math.abs(this.side);
     if (!(this.soft > 0)) this.soft = want;
     this.softV = clamp(this.softV + (15 * 15 * (want - this.soft) - 30 * this.softV) * h, -0.95, 0.52); this.soft += this.softV * h; // nobody jumps up from his knees
