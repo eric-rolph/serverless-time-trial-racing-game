@@ -11,14 +11,24 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
   const show = seat => focus(slot(seat) - 1);
   const start = { tick: 0, kind: "Start", seats: [] };
   const own = view.review.highlights ?? incidents;
-  let markers = [];
+  const humans = [0, 1];
+  let markers = [], last = -1, drivers = humans;
+  // Keep the two cars involved in view when rewinding the approach.
+  // Their seat numbers always refer to the grid, regardless of the file owner.
+  function showPair() {
+    const seats = markers[list.selectedIndex]?.seats;
+    drivers = seats?.length === 2 ? seats : seats?.[0] >= 2 ? [seats[0], log.seat] : humans;
+    rows.forEach((b, i) => { b.textContent = seatLabel(drivers[i]); });
+    last = -1;
+  }
   function setMarkers(extra = []) {
     const selected = markers[list.selectedIndex];
     markers = [start, ...own, ...extra].sort((a, b) => a.tick - b.tick);
-    list.replaceChildren(...markers.map(({ tick, kind, seats, closingKmh }) => new Option(
-      [(tick / 400).toFixed(2) + " s", closingKmh ? kind + " · " + closingKmh + " km/h closing" : kind,
+    list.replaceChildren(...markers.map(({ tick, kind, seats }) => new Option(
+      [(tick / 400).toFixed(2) + " s", kind,
         seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
     if (selected) list.selectedIndex = Math.max(0, markers.indexOf(selected));
+    showPair();
   }
   setMarkers();
   const compare = el("Compare"), other = el("Other"), status = el("Comparison");
@@ -76,32 +86,46 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
   };
   list.onchange = () => {
     const m = markers[list.selectedIndex];
+    showPair(); // several impacts can share one tick
     jump(m.tick / 400, false);
     if (m.seats.length) show(m.seats[0]);
   };
   el("Rewind").onclick = () => jump(Math.max(0, view.timeSec - 5), true);
   el("ReviewExit").onclick = close;
-  rows.forEach((b, seat) => { b.onclick = () => show(seat); });
+  rows.forEach((b, i) => { b.onclick = () => show(drivers[i]); });
   box.hidden = false;
-  let last = -1;
   return {
     update(index) {
       const tick = Math.min(log.tick, Math.round(view.timeSec * 400));
-      rows.forEach((b, seat) => {
-        const active = slot(seat) === index + 1;
+      rows.forEach((b, i) => {
+        const active = slot(drivers[i]) === index + 1;
         if (b.getAttribute("aria-pressed") !== String(active)) b.setAttribute("aria-pressed", String(active));
       });
       if (tick === last) return;
       last = tick;
-      frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + waitCount(log.stalls);
+      const m = markers[list.selectedIndex];
+      const hit = m?.tick === tick && Number.isInteger(m.closingKmh);
+      const link = log.rtt + " ms ping  ·  " + waitCount(log.stalls);
+      frame.textContent = "Tick " + tick + "  ·  " + (hit ? m.closingKmh + " km/h closing" : link);
+      frame.title = hit ? "Closing speed at the point of contact. " + link : "";
       const { requested, applied } = view.review.drivingAt(tick);
-      requested.forEach(({ steer, throttle, brake }, i) => {
+      drivers.forEach((seat, i) => {
         const row = rows[i].parentElement.children;
+        const control = seat < 2 ? requested[seat] : view.review.aiAt(tick, seat);
+        if (!control) {
+          for (let j = 1; j < 4; j++) {
+            row[j].textContent = "\u2014";
+            row[j].style.setProperty("--level", "0%");
+            row[j].title = "";
+          }
+          return;
+        }
+        const { steer, throttle, brake } = control;
         const s = Math.round(100 * steer / 32767);
         row[1].textContent = s ? (s > 0 ? "L " : "R ") + Math.abs(s) + "%" : "0%";
         for (const [k, v] of [[2, throttle], [3, brake]]) {
           const demand = Math.round(v / 65535 * 100);
-          const actual = Math.round((applied?.[i * 2 + k - 2] ?? v) / 65535 * 100);
+          const actual = seat < 2 ? Math.round((applied?.[seat * 2 + k - 2] ?? v) / 65535 * 100) : demand;
           row[k].textContent = (demand === actual ? actual : demand + "→" + actual) + "%";
           row[k].title = demand + "% requested, " + actual + "% applied";
           row[k].style.setProperty("--level", actual + "%");
@@ -117,7 +141,7 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
       box.hidden = true;
       list.replaceChildren();
       list.onchange = el("Rewind").onclick = el("ReviewExit").onclick = null;
-      for (const b of rows) b.onclick = null;
+      rows.forEach((b, i) => { b.onclick = null; b.textContent = seatLabel(i); });
     },
   };
 }

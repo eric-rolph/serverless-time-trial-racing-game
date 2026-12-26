@@ -63,6 +63,49 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
   expect(dom.Inspector.hidden).toBe(true);
 });
 
+it("keeps a selected contact readable at zero speed and when two pairs touch on one tick", () => {
+  const { list, dom } = panel();
+  const idle = { steer: 0, throttle: 0, brake: 0 };
+  const view = { timeSec: 0, review: {
+    log: { seat: 1, tick: 2000, rtt: 42, stalls: 2 },
+    drivingAt: () => ({ requested: [idle, idle], applied: [0, 1000, 65535, 0] }),
+    aiAt: (tick, seat) => tick > 380 ? null : { steer: -32767, throttle: seat === 3 ? 65535 : 0, brake: 32768 },
+    incidents: [],
+    highlights: [
+      { tick: 307, kind: "Contact", seats: [0, 3], closingKmh: 0 },
+      { tick: 307, kind: "Contact", seats: [1, 2], closingKmh: 90 },
+      { tick: 380, kind: "Impact", seats: [0, 3], closingKmh: 28 },
+    ],
+  } };
+  const focus = vi.fn();
+  const ui = inspector(view, { jump: t => { view.timeSec = t; }, focus, close: vi.fn() });
+  for (const [index, speed, camera] of [[1, 0, 0], [2, 90, -1], [3, 28, 0]]) {
+    list.selectedIndex = index;
+    list.onchange();
+    ui.update(camera);
+    expect(dom.Frame.textContent).toContain(speed + " km/h closing");
+    expect(dom.Host.textContent).toBe(index === 2 ? "Guest" : "Host");
+    expect(dom.Host.parentElement.children[2].textContent).toBe(index === 2 ? "0\u2192100%" : "0%");
+    expect(dom.Guest.textContent).toBe(index === 2 ? "AI 1" : "AI 2");
+    expect(dom.Guest.parentElement.children.slice(1).map(b => b.textContent)).toEqual(
+      ["R 100%", index === 2 ? "0%" : "100%", "50%"]);
+    expect(focus).toHaveBeenLastCalledWith(camera);
+    dom.Guest.onclick();
+    expect(focus).toHaveBeenLastCalledWith(index === 2 ? 1 : 2);
+  }
+  view.timeSec += 1 / 400;
+  ui.update(0);
+  expect(dom.Frame.textContent).toContain("42 ms ping");
+  expect(dom.Frame.textContent).not.toContain("closing");
+  expect(dom.Frame.title).toBe("");
+  expect(dom.Guest.parentElement.children[2].textContent).toBe("\u2014");
+  list.selectedIndex = 0;
+  list.onchange();
+  ui.update(0);
+  expect([dom.Host.textContent, dom.Guest.textContent]).toEqual(["Host", "Guest"]);
+  ui.hide();
+});
+
 function compareFixture(rebuildReview) {
   const { dom, list } = panel();
   const { seat, incidents } = log;

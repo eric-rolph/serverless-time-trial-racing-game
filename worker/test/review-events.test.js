@@ -32,6 +32,10 @@ it.each([0, 1])("keeps eliminated human %i and AI visible until the exact incide
   expect(log.incidents.map(e => e.tick)).toEqual([13, 27]);
   for (const seat of [0, 1]) {
     const view = await replayReview({ ...log, seat }, await field(offender));
+    expect(view.aiAt(27, 2)).toEqual(expect.objectContaining({ steer: expect.any(Number) }));
+    expect(view.aiAt(28, 2)).toBeNull();
+    expect(view.aiAt(0, 3)).toEqual({ steer: 0, throttle: 0, brake: 0 });
+    for (const seat of [1, 4]) expect(view.aiAt(20, seat)).toBeNull();
     const rows = RaceReplayRecorder.createSamplePool(4);
     const flat = new Float32Array(4 * RaceReplayRecorder.STRIDE);
     for (const [at, index] of [[13, offender], [27, 2]]) {
@@ -53,7 +57,7 @@ it.each([0, 1])("keeps eliminated human %i and AI visible until the exact incide
 });
 
 it("distinguishes a second damaging hit from a continuing scrape without changing recorded events", async () => {
-  const w = await create(), onHit = vi.fn();
+  const w = await create(), onHit = vi.fn(), first = vi.fn();
   w.states = [-1, 1].map(sign => ({
     pos: [.9 * sign, 0, 0], linVel: [-6 * sign, 0, 0], speed: 6,
     quat: [0, 0, 0, 1], angVel: [0, 0, 0],
@@ -61,8 +65,10 @@ it("distinguishes a second damaging hit from a continuing scrape without changin
   w.sims = w.sims.map(() => ({ applyCarContact: vi.fn() }));
   for (const tick of [10, 11, 65, 66]) {
     w.tick = tick;
-    w.interactPair(0, 1, 0, onHit);
+    w.interactPair(0, 1, 0, onHit, first);
   }
+  expect(first).toHaveBeenCalledTimes(1);
+  expect(first).toHaveBeenCalledWith(10, 0, 1, 12);
   expect(onHit).toHaveBeenCalledTimes(1);
   expect(onHit).toHaveBeenCalledWith(66, 0, 1, 12);
   expect(w.incidents).toEqual([{ tick: 10, kind: "Contact", seats: [0, 1] }]);

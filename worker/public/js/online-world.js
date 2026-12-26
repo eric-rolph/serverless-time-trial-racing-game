@@ -91,7 +91,7 @@ export class OnlineWorld {
       ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
 
-  step(inputs, onRepeatImpact) {
+  step(inputs, onRepeatImpact, onContact) {
     if (this.result) return this.result;
     if (this.tick % 10 === 0) for (const bot of this.bots) {
       if (!this.out[bot.seat]) bot.decide(this);
@@ -145,19 +145,19 @@ export class OnlineWorld {
     } else if (this.out[0] && this.out[1]) reason = disqualification;
     else if (this.tick >= END) reason = "Time limit";
     else {
-      this.interact(onRepeatImpact);
+      this.interact(onRepeatImpact, onContact);
       return null;
     }
     return this.result = { winner, reason, tick: this.tick };
   }
 
-  interact(onRepeatImpact) {
+  interact(onRepeatImpact, onContact) {
     this.tow.fill(0);
     // A fixed pair order for pileups. Charge damage independently per pair
     // and take only the strongest slipstream each car encountered this tick.
     for (let i = 0, pair = 0; i < this.sims.length; ++i) {
       for (let j = i + 1; j < this.sims.length; ++j, ++pair) {
-        if (!this.out[i] && !this.out[j]) this.interactPair(i, j, pair, onRepeatImpact);
+        if (!this.out[i] && !this.out[j]) this.interactPair(i, j, pair, onRepeatImpact, onContact);
       }
     }
     for (let i = 0; i < this.sims.length; ++i) {
@@ -166,7 +166,7 @@ export class OnlineWorld {
     }
   }
 
-  interactPair(i, j, pair, onRepeatImpact) {
+  interactPair(i, j, pair, onRepeatImpact, onContact) {
     const a = this.states[i], b = this.states[j], x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2];
     const u = this.bodies[i], v = this.bodies[j], f = this.axes;
     if (x*x + z*z > 56*56 || Math.abs(a.pos[1] - b.pos[1]) > 6 || !body(a, u, f, 0) || !body(b, v, f, 2)) return;
@@ -176,7 +176,12 @@ export class OnlineWorld {
     const h = this.hit;
     if (!carContact(u, v, h, f)) return;
     const repeat = this.tick < this.contactAfter[pair];
-    if (!repeat) this.incidents.push({ tick: this.tick, kind: "Contact", seats: [i, j] });
+    if (!repeat) {
+      this.incidents.push({ tick: this.tick, kind: "Contact", seats: [i, j] });
+      // The local review reads the relative velocity at this contact point
+      // before either car receives the impulse or a damage cap is applied.
+      onContact?.(this.tick, i, j, h.approach);
+    }
     this.contactAfter[pair] = this.tick + TICK_RATE / 2;
     // One shared impulse, opposite signs. WASM subtracts any pending crush
     // impulse itself. Don't charge damage again for every tick of a scrape.
@@ -185,7 +190,7 @@ export class OnlineWorld {
       this.damageAfter[pair] = this.tick + 56;
       // A second impact can charge damage during the longer contact
       // debounce. Expose it to the replay viewer without altering the log.
-      if (repeat) onRepeatImpact?.(this.tick, i, j, speed);
+      if (repeat) onRepeatImpact?.(this.tick, i, j, h.approach);
     }
     const nx = h.jx / h.impulse, nz = h.jz / h.impulse, y = (a.pos[1] + b.pos[1]) * .5;
     this.sims[i].applyCarContact(h.x, y, h.z, nx, 0, nz, speed, h.impulse, j + 1);

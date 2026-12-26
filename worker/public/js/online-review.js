@@ -303,6 +303,15 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   const stride = Math.max(scale, Math.ceil(log.tick / room));
   const capacity = Math.min(RaceReplayRecorder.MAX_FRAMES, log.tick + 1);
   const motion = new ReviewMotion(log.cars, capacity, log.tick, GROUP);
+  // Only retain pairs present in the bounded input log. Two different
+  // contacts can share a tick, even when one car is involved in both.
+  const contacts = new Map();
+  for (const e of log.incidents) if (e.kind === "Contact")
+    contacts.set(e.tick + "/" + e.seats.join("/"), null);
+  function firstContact(tick, a, b, speed) {
+    const key = tick + "/" + a + "/" + b;
+    if (contacts.has(key)) contacts.set(key, Math.round(3.6 * speed));
+  }
   function repeatImpact(tick, a, b, speed) {
     if (impacts.length >= maxImpacts) return;
     impacts.push({ tick, kind: "Impact", seats: [a, b], closingKmh: Math.round(3.6 * speed) });
@@ -337,7 +346,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   for (let i = 0; i < log.tick; ++i) {
     if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
     check(!world.result, mismatch);
-    world.step(pair, repeatImpact);
+    world.step(pair, repeatImpact, firstContact);
     motion.step(world.states);
     if (i % GROUP === 0) motion.recordControls(i + 1, world.inputs);
     if (applied) for (let seat = 0; seat < 2; ++seat) {
@@ -376,12 +385,18 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   const incidents = markers(world, log.incidents.filter(item => item.kind === "Marked"));
   check(incidents.length === log.incidents.length &&
     incidents.every((item, i) => sameIncident(item, log.incidents[i])), mismatch);
+  const highlights = incidents.map(e => {
+    if (e.kind !== "Contact") return e;
+    const closingKmh = contacts.get(e.tick + "/" + e.seats.join("/"));
+    check(Number.isInteger(closingKmh), mismatch);
+    return { ...e, closingKmh };
+  }).concat(impacts).sort((a, b) => a.tick - b.tick);
   onProgress?.(1);
-  return player(log, view, incidents, snapshots, scale, impacts, applied, motion, marked, stride);
+  return player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits });
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player(log, view, incidents, snapshots, scale, impacts, applied, motion, marked, stride) {
+function player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits }) {
   const interval = {};
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
@@ -405,6 +420,12 @@ function player(log, view, incidents, snapshots, scale, impacts, applied, motion
   }
   return {
     log, incidents, inputsAt, drivingAt,
+    // AI commands are rebuilt locally for the recording's driver revision.
+    // Don't show the final command if this car has already left the race.
+    aiAt(tick, seat) {
+      if (!bounded(tick, log.tick) || !bounded(seat, log.cars - 1, 2) || (exits[seat] && tick > exits[seat])) return null;
+      return motion.commandAt(tick, seat);
+    },
     pedalsAt(tick) {
       const t = Math.round(tick);
       if (!applied || t < 1 || t > log.tick || (t === log.tick && log.reason === "Retirement")) return null;
@@ -412,7 +433,7 @@ function player(log, view, incidents, snapshots, scale, impacts, applied, motion
     },
     // Only the verified, original markers are serialised. Extra impacts are
     // derived from the replayed simulation in either version of the race.
-    highlights: incidents.concat(impacts).sort((a, b) => a.tick - b.tick),
+    highlights,
     getStartTime: () => 0, getEndTime: () => log.tick / TICK_RATE,
     getFrameCount: () => snapshots.getFrameCount(),
     hasPoseAt: tick => bounded(tick, log.tick) && (tick === log.tick || tick % stride === 0 || marked.has(tick)),

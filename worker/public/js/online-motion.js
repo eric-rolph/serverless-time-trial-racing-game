@@ -109,6 +109,11 @@ export class ReviewMotion {
       this.commands[o++] = q.brake;
     }
   }
+  commandAt(tick, seat) {
+    const group = Math.ceil(tick / this.group);
+    const start = (group * this.cars.length + seat) * 3;
+    return { steer: this.commands[start], throttle: this.commands[start + 1], brake: this.commands[start + 2] };
+  }
   capture(slot, world) {
     const data = this.frames;
     let o = slot * this.cars.length * STRIDE;

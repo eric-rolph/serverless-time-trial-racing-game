@@ -65,7 +65,14 @@ describe("private online review", () => {
     const review = await replayReview(old, original);
     expect(original.tick).toBe(40601);
     expect(original.stamp()).toEqual(old.stamp);
-    expect(review.incidents).toContainEqual({ tick: 731, kind: "Contact", seats: [0, 1] });
+    const contact = { tick: 731, kind: "Contact", seats: [0, 1] };
+    expect(review.incidents).toContainEqual(contact);
+    const highlight = review.highlights.find(e => e.kind === "Contact" && e.tick === 731);
+    expect(highlight).toEqual({ ...contact, closingKmh: 14 });
+    expect(review.highlights).toContainEqual({ tick: 5288, kind: "Contact", seats: [1, 2], closingKmh: 2 });
+    expect(review.highlights.filter(e => e.kind === "Contact")).toHaveLength(10);
+    expect(old.incidents).toEqual(review.incidents);
+    await expect(importReview(file({ ...old, incidents: review.highlights }), old.event)).rejects.toThrow();
     expect(() => new OnlineWorld(sims, alternate, 57)).toThrow(/revision/);
     await expect(importReview(file({ ...old, v: 57 }), old.event)).rejects.toThrow(/revision/);
   }, 45000);
