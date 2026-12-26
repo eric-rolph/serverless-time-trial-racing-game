@@ -1,0 +1,82 @@
+# Apex driving and review tests
+
+**Local test build.** Private races support two people and optionally two AI drivers. The race uses both PCs. There is no new paid service, cloud log, or ranked result. A direct connection can reveal IP addresses and may be blocked by a router. Share invite codes privately. [Race and replay instructions](ONLINE.md)
+
+## Run a check
+
+1. In the extracted game, launch **Play-Club.cmd**. To inspect a full scripted race by yourself, leave the default dry layout selected, choose **Online → Open replay**, and pick **Apex-Club-Example.json**. Follow Host and Guest around the first contact.
+2. For a frame report, choose 1920 × 1080 with a 60 fps target and drive for at least 60 active seconds. In Graphics, use **Save report** before starting another drive. The rolling window holds 16,384 foreground intervals. It excludes menus and replay. A new drive, drawing buffer size, target or race mode starts a new window.
+3. In the extracted folder run `node tools/drive-report.mjs --check --native apex-drive.json` with the saved file path. Leave off `--native` to allow adaptive resolution. There is no hardware ID, network address, player name, control tape or upload in this report. Record PC, browser, camera and settings separately.
+
+The proposed 1080p gate requires at least 300 frames over 60 seconds, mean ≥59 fps, 95th percentile ≤20 ms, 99th percentile ≤33.34 ms and zero intervals above 50 ms. Native means scale 1 throughout relative to the drawing buffer. A browser animation callback measures cadence. It cannot measure physical screen refresh, input-to-photon time or how often a network peer waits. GPU timer replies are sampled asynchronously, so a peak GPU measurement and peak CPU time can represent different frames.
+
+## What ran on the available PC
+
+Ryzen 7 9800X3D, RTX 5090, Windows, headless Chrome with hardware acceleration requested. Fresh browser contexts on a shared PC. The job queue reserved these benchmark windows exclusively among queued jobs. Other processes could still compete for resources. The intended GTX 1080 and older Intel CPU remain untested.
+
+| Test | Seconds | Mean fps | p95 ms | p99 ms | Worst ms | Over 50 ms | Scale |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Club solo, 1080p | 74.87 | 139.2 | 12.2 | 12.2 | 290.9 | 5 | 1 |
+| Club mixed, host 1080p | 73.21 | 66.0 | 24.3 | 30.3 | 315.1 | 2 | 1 |
+| Same mixed race, guest 1024 × 640 | 73.20 | 64.5 | 24.3 | 30.4 | 321.2 | 2 | 1 |
+
+Both 1080p tests missed the gate. The five long solo frames fell between 2.66 and 6.18 seconds into the drive. The renderer reported 267 programs before and after each. That observation alone cannot identify a cause. The mixed race used two clients sharing a GPU. Its timings came from the first profiling build, before separating the final verification phase from active driving.
+
+The mixed test drove two scripted humans through real browser WebRTC on loopback. At tick 29,265, both peers and an offline reference agreed on all four car states and the AI 1 win. At 400 Hz this is 73.1625 s of simulation. A separate four-car test added 20 ms one way, marked a moment, compared live states, exported the recording, opened it on the guest, restored the guest's own race, ran a rematch, cut the link and recovered solo play. A real internet pair, cross-browser determinism and racing on two separate machines are still open checks.
+
+## Where the driving changed
+
+- **Controls.** The online control loop now uses the scheduled time of each 25 ms sample. A short key press during a slow render no longer applies to all the samples it delayed. The input tests include a press 12 ms after lights out and release at 57 ms during an 80 ms frame. Confirmed simulation still governs contact, times and review. See the [delay and interruption comparison](ONLINE.md#local-timing-comparison).
+- **Race context.** Grid paint uses the physical slots of the private race. The prior offset reached 18.45 m. The placement checks cover both field sizes on four circuits. The timing boards show the active order with distances along the circuit. They exclude a backwards crossing from a false lead. The crowd receives the active rivals and the confirmed clock.
+- **Kerbs.** The banked v2 cross-section now follows the nominal physics profile. In 602 sampled station and side combinations across four circuits, mean absolute height error 70 cm from the asphalt fell from 37.43 mm to 1.35 mm. This comparison accounts for the 5 mm drawing lift. It omits end caps, the outer terrain seam, micro-relief and tyre contact. Legacy terrain and the physics binary are unchanged.
+- **Frame pacing.** Under sustained CPU load the graphics controller can now shed effects even when GPU queries are inexpensive. In eight synthetic frame patterns repeated with three seeds, six passed at baseline and eight passed after the change. Average trigger time in the CPU case was 470 ms. The resolution remained at 1.0. This is a controller test, separate from the browser gate above.
+
+## Handling checks before tuning
+
+The staged WASM kernel starts with SHA-256 `06f3f4d0`. The test runs on a synthetic flat oval with medium tyres, stock wing and gearing. Each manoeuvre is repeated left and right. No steering wheel was connected for this test.
+
+| Held input | Dry, left / right | Wet, left / right |
+|---|---:|---:|
+| 250 km/h, 2° road-wheel request | 3.500 / 3.500 g | 2.837 / 2.835 g |
+| 100 km/h, 4° road-wheel request | about 1.51 g | about 1.38 g |
+
+These are means from seconds 2 through 4 under a held input. They cannot tell us the maximum cornering force. A previous steering ramp produced a transient peak, so it should not be used to scale these results to a headline g target.
+
+At 55% pedal, dry 100 to 10 km/h took 27.75, 26.64 and 30.17 m across the −4, stock and +4 bias settings. Only +4 locked the front in that test. At full pedal all three locked the front, with 30.43–30.45 m stopping distances. The integrated front share of retarding tyre force converged near 63.5%. Check the rear brake cap and load transfer before changing bias or grip.
+
+## Critic findings and the next tests
+
+| Perspective | Specific shortfall | Evidence needed to close it |
+|---|---|---|
+| Wheel driver | No physical steering calibration or clipping trace. Check the apparent difference between steering ratios used for representation and force. | Sweep a calibrated wheel with torque disabled first. Then log commanded versus measured travel and clipping on a supported device. Repeat dry, wet, straight, trail braking and kerb passes. |
+| Vehicle engineer | Held-steer response does not show the limit, and full braking hides some bias effects. | Sweep slip and speed on a constant-radius fixture. Compare tyre force, load, lock onset and yaw with an independent reference. Retain original times until evidence justifies a versioned physics update. |
+| Track designer | These are fictional circuits. A smooth racing line and aligned paint do not demonstrate interesting passing opportunities. | Count clean overtakes, overlap duration, contact and missed apexes by corner in paired seat-swapped races. Validate banking, sight lines and runoff against authored survey points. |
+| Driver coach | The two bots still aim mainly for the centre and omit active aero and boost. | Compare a clearance-aware line with the current pilots. Require no stationary-grid contact, no deployment under braking and identical results on both peers. Version any changed AI behaviour to protect existing replays. |
+| Marshal and animator | Prior character tests found 1.5 cm p95 foot slip, a 34 cm worst case and six idle waits over 20 seconds. | Record the support point, assigned task, hand target and obstruction. Constrain the support foot through turns. Proposed gates are ≤2 cm p95, no >10 cm stance and no unexplained >20 s waits. [Character measurements](CHARACTER-MOTION.md) |
+| Race steward | Locally reproduced controls can explain contact. An unsigned file cannot identify a driver or prove intent. | Compare both perspectives, reject altered logs and keep private results out of ranked play. Test two independent networks with packet delay, loss and asymmetric routes before broad play. |
+| Performance reviewer | The 1080p average hides cold-run hitches. Target hardware is unverified. | Repeat cold and warm on the target machine, three runs each. Compare identical cameras and laps, timing worst frames separately. Retain the full gate for every run. |
+
+These are engineering reviews and proposed gates. No independent human panel has certified the driving feel.
+
+## Comparison sources
+
+iRacing describes how it measures track surfaces and evolves rubber and heat. A useful Apex comparison is repeatable wheel contact on the depicted surface. Any grip evolution needs a deterministic clock and recorded state for both peers and the referee. [iRacing track technology](https://www.iracing.com/track-technology/)
+
+The rFactor 2 road and curb shader separates the racing groove, loose rubber and surface detail. Validate that visible layers correspond to measured grip before calling the surface dynamic. [Studio 397 road and curb shader](https://docs.studio-397.com/pages/viewpage.action?pageId=37945397)
+
+iRacing's hosted AI depends on the host transmitting AI state. In Apex, each peer computes the same AI inputs to avoid server traffic. That choice requires cross-machine verification of every controller update. [Hosted AI FAQ](https://support.iracing.com/support/solutions/articles/31000161915-hosted-ai-faq)
+
+Wheel calibration and actual device testing are separate from numerical validation. [iRacing setup and calibration](https://support.iracing.com/support/solutions/articles/31000133335-controller-setup-and-calibration)
+
+Footplant constraints provide a measurable way to tackle skating during movement. [Kovar, Schreiner and Gleicher, Footskate Cleanup](https://graphics.cs.wisc.edu/Papers/2002/KSG02/)
+
+## Source checks
+
+Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
+
+- `node tools/solo-profile.mjs --dir dist --trace --out solo.json --native`
+- `node tools/online-smoke.mjs --dir dist --grid --lap --profile --out mixed`
+- `node tools/drive-report.mjs --check --native mixed/host.json`
+- `node tools/online-smoke.mjs --dir dist --grid --delay 20`
+- `node tools/handling-check.mjs assets/practice/ar01.wasm handling.json`
+- `node tools/online-delay.mjs`
