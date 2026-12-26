@@ -43,6 +43,8 @@ import { nearStage } from "./people-near.js";
 import { guardFrames, letLostObjectsGo } from "./frame-guard.js";
 import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
+import { onlineRoom } from "./online-room.js";
+import { OnlineWorld } from "./online-world.js";
 import { STOCK, validSetup } from "./car-setup.js";
 import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
@@ -3926,6 +3928,10 @@ let last = performance.now();
 let bestMs = pace.bestMs;
 let lastMs = null;
 let inputOverride = null; // test hook: (state) => RawInput
+let online = null, netMesh = null, netPrev = null, netPeer = null, netInput = null;
+let savedDuelVoice;
+const duelVoice = [{ id: "online", draft: 0, pop: 0, lockup: 0 }];
+const duelDot = [{ hexCss: "#59e1d6", code: "P2" }];
 let runTainted = false;   // true if inputOverride or external debug advance touched this run
 let slowLap = false; // past the three minutes of a counted lap: the drive goes on, the lap does not count
 let rescueTouched = false; // the car ran into a rescue vehicle, which the referee cannot reproduce
@@ -4256,7 +4262,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   sim.setWear?.(0);
   if (!drill) {
     sim.reset();
-    startCarSetup();
+    if (online?.race) {
+      runCar = STOCK;
+      input.finalDrive = 1;
+    } else startCarSetup();
   } else {
     runCar = drill.recording.setup ?? STOCK; // continue with the car used for the recorded entry
     input.finalDrive = 1 + 0.02 * runCar.gearing;
@@ -4360,7 +4369,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   impactCooldown = 0;
   prevDamage = sim.damage(0) ?? 0;  // warm starts can include earlier impacts
   ticks.clear();
-  runTainted = !!inputOverride || debugHidRegistered;
+  runTainted = !!online?.race || !!inputOverride || debugHidRegistered;
   rescueTouched = lapLimits = slowLap = false;
   runChanged = rotation.changed;
   if (grid) freeRun = false;
@@ -4368,7 +4377,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   document.body.classList.toggle("drilling", Boolean(drill));
   document.body.classList.toggle("practising", !grid && !drill && (freeRun || (practice && !localServer)));
   sessionMgr.clearLap();
-  behavior.reset(!grid && !exercise && ranked ? sessionMgr.current?.sid : undefined);
+  behavior.reset(!online?.race && !grid && !exercise && ranked ? sessionMgr.current?.sid : undefined);
   lapTrace = new DistanceTrace();
   frozen = false;
   invalid = false;
@@ -4397,7 +4406,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   audio.stopCrowdCheer?.();
   ambience.userData.setCrowdCheer?.(0);
   // Live Bug #1 fix: NEVER spawn a translucent Time Trial ghost car during AI Races!
-  ghost = (grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
+  ghost = (online?.race || grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
   rivalSectorTicks = ghost && ghost === sessionGhost ? ghostSectorDurations(ghost) : null;
   rivalMiniSectorTicks = ghost && ghost === sessionGhost ? ghostMiniSectorDurations(ghost) : null;
   ghostSectorTicks = ghost ? ghostSectorDurations(ghost) : null;
@@ -4415,7 +4424,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   }
   // Competitive runs wait briefly (<= 1200 ms) if /api/session is still in flight
   // so the token is minted before tick 0 rather than missing or arriving mid-lap.
-  if (!grid && ranked && !runChanged && !isLiveAiRace()) {
+  if (!online?.race && !grid && ranked && !runChanged && !isLiveAiRace()) {
     rotation.look();
     const pendingSession = sessionMgr.refresh(rotation.due);
     if (sessionMgr.state !== "ready") {
@@ -4473,7 +4482,7 @@ function safeReset(opts) {
 const menu = $("menu"), config = $("config");
 const lightNames = { today: "Today's light", golden: "Golden hour", midday: "Midday", hazy: "Hazy", overcast: "Overcast", wet: "Rain", night: "Night", auto: "Local time" };
 const turnsDialog = $("turnsDialog");
-const gridBlocked = () => turnsDialog.open || $("circuits").open || config.open || menu.open || $("keysDialog").open || $("driverDialog").open || !$("practicePage").hidden || !$("board").hidden || document.activeElement === $("name");
+const gridBlocked = () => online?.open || turnsDialog.open || $("circuits").open || config.open || menu.open || $("keysDialog").open || $("driverDialog").open || !$("practicePage").hidden || !$("board").hidden || document.activeElement === $("name");
 let padReady = false;
 let runId = 0;
 let replayId = 0;
@@ -4776,6 +4785,7 @@ function releaseSession() {
   padReady = false;
 }
 function showSetup() {
+  if (online?.race) return;
   if (config.open) return config.close();
   if (menu.open) return;
   holdSession();
@@ -4806,6 +4816,7 @@ function stopCountIn() {
 }
 config.addEventListener("close", releaseSession);
 function showMenu(reason = "Paused", message = "") {
+  if (online?.race) return setStatus("Online races cannot pause. Choose Retire to stop.", "warn");
   if (config.open || menu.open || !started) return;
   holdSession();
   document.body.classList.remove("cleanView");
@@ -4836,6 +4847,7 @@ function leaveTrack() {
   syncOptions();
 }
 function startFirstRun() {
+  if (online?.open || online?.race) return;
   if (document.body.classList.contains("loading") || graphicsLost || started || config.open || menu.open) return;
   audio.start(); // at once: browsers allow sound only from the click itself
   if (!warmed) return void readyToStart().then((go) => { if (go) startFirstRun(); });
@@ -5067,6 +5079,65 @@ $("btnSetup").onclick = showSetup;
 $("btnShift").onclick = () => input.setGearMode(!input.gearAuto);
 input.onGearMode = msg => { syncOptions(); if (started) setStatus(msg); };
 $("mute").onclick = mute;
+$("onlineTab").hidden = wet || !!pastCircuit;
+online = onlineRoom({
+  event: eventKey,
+  enabled: () => !started && !wet && !pastCircuit && !graphicsLost && !document.body.classList.contains("loading"),
+  async prepare(r) {
+    audio.start();
+    await warmUp();
+    if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
+    const other = await Sim.instantiate();
+    other.loadTrack(new Uint8Array(trackBuf), false);
+    if (ambience.userData.worldColliders?.length) other.registerColliders(ambience.userData.worldColliders);
+    if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
+    holdSession();
+    savedDuelVoice ??= engineer.voiceEnabled;
+    engineer.setVoiceEnabled(false);
+    qualifyingForRace = freeRun = false;
+    await resetRun({ countdownMs: 3200 });
+    const world = new OnlineWorld(r.seat ? [other, sim] : [sim, other], track);
+    prev = curr = world.states[r.seat];
+    netPrev = netPeer = world.states[1 - r.seat];
+    netInput = null;
+    duelDot[0].code = "G" + (2 - r.seat);
+    // Borrow one prewarmed rival model. Its pose comes only from the second kernel.
+    netMesh = aiRace._meshPool.values().next().value;
+    if (!netMesh) throw Error("The rival car could not be prepared.");
+    if (netMesh.userData.tagSprite) netMesh.userData.tagSprite.visible = false;
+    return world;
+  },
+  start(r) {
+    document.body.classList.add("onlineRace");
+    countdownMs = countdownTotalMs = Math.max(1, r.remaining);
+    $("lapLabel").textContent = "Online duel";
+    releaseSession();
+  },
+  finish() {
+    if (!started) return;
+    frozen = true;
+    holdSession();
+    $("countdown").style.display = "none";
+  },
+  exit() {
+    if (netMesh) {
+      netMesh.visible = false;
+      if (netMesh.userData.tagSprite) netMesh.userData.tagSprite.visible = true;
+    }
+    netMesh = netPeer = netPrev = netInput = null;
+    document.body.classList.remove("onlineRace");
+    if (savedDuelVoice !== undefined) engineer.setVoiceEnabled(savedDuelVoice);
+    savedDuelVoice = undefined;
+    if (started) leaveTrack();
+    releaseSession();
+  },
+  sample(dt) {
+    const raw = input.sample(dt, curr);
+    if (after.out.cut || carGivenUp) letGo(raw);
+    lastInputSource = raw.source ?? "keyboard";
+    return quantize(raw);
+  },
+});
 $("drive").onclick = startFirstRun;
 $("pause").onclick = () => showMenu();
 $("restart").onclick = $("again").onclick = restartSession;
@@ -5116,6 +5187,7 @@ addEventListener("pagehide", teardownHardwareOnExit);
 addEventListener("beforeunload", teardownHardwareOnExit);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    if (["lights", "live"].includes(online?.race?.phase)) online.race.fail("Race tab hidden. Race void.");
     behavior.onFocusLoss();
     ffb?.stopHighRatePump?.();
     ffb?.release();
@@ -5173,6 +5245,7 @@ function handleBoxRequestPress() {
   return true;
 }
 addEventListener("keydown", e => {
+  if (online?.open) return;
   if (document.body.classList.contains("loading")) return; // nothing to drive or set up yet
   // Live Cockpit Seat Ergonomics: Alt+ArrowUp/Down (seatY), Alt+ArrowLeft/Right (seatZ), Alt+BracketLeft/Right (seatPitch)
   if (e.altKey && !e.ctrlKey && !e.metaKey && started && !viewer && !raceReplayViewer && !config.open && !menu.open && !e.target.closest?.("input,textarea,select")) {
@@ -5280,7 +5353,7 @@ addEventListener("keydown", e => {
     setStatus("Visor clean");
     return;
   }
-  if (started && !drill && page === "KeyP" && (isLiveAiRace() || practice) && ambience.userData.pitLane) {
+  if (!online?.race && started && !drill && page === "KeyP" && (isLiveAiRace() || practice) && ambience.userData.pitLane) {
     if (e.shiftKey) {
       handleBoxRequestPress();
     } else {
@@ -5293,7 +5366,7 @@ addEventListener("keydown", e => {
     if (page === "BracketRight" || page === "Numpad6") { glanceKeys.right = true; return; }
     if (act === "lookBack") { glanceKeys.back = true; return; }
   }
-  if (started && !drill && act === "limiter" && ambience.userData.pitLane) {
+  if (!online?.race && started && !drill && act === "limiter" && ambience.userData.pitLane) {
     const on = pitMgr.toggleManualLimiter();
     setStatus(on ? "Pit limiter on (80 km/h)" : "Pit limiter off");
     return;
@@ -6058,6 +6131,7 @@ async function startCorner(exercise) {
 }
 
 function restartSession() {
+  if (online?.race) return;
   if (drill) startCorner(drill);
   else if (freeRun) safeReset({ countdownMs: 900 });
   else if (isLiveAiRace()) startAIRace({ qualifyingLapMs: lastQualifyingLapMs }).catch(() => safeReset());
@@ -6944,7 +7018,7 @@ screens.install({
   wet,
   start: () => { boardView(false); $("trialTab").click(); },
   state: () => ({
-    driving: started && !hold && !viewer && !raceReplayViewer, waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
+    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer, waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
     speed: curr.speed, throttle: lastThrottle, progress: curr.lapProgress, offTrack: lastOffTrack, sector: sectorTicks.length,
     spin: curr.speed > 3 && Math.abs(slipAngle()) > 1.4, line: Boolean(referenceLine?.visible),
     busy: Boolean(_noteShown) && _noteShown !== "none", toTurnM: cueAt?.(curr, drill)?.distance ?? null, ghostNear: Boolean(ghostCar.visible && sessionGhost),
@@ -6995,7 +7069,7 @@ houseReady.then(() => {
 // The referee is asked while somebody looks at the menu, not during a lap and not in a tab in the background
 const menuVisible = () => !document.hidden && !viewer && (!started || menu.open);
 function pollReferee() {
-  if (!ranked || !menuVisible()) return;
+  if (online?.open || online?.race || !ranked || !menuVisible()) return;
   updateResetLabel();
   if (performance.now() - boardAt > 55_000) { refreshBoard(); sessionMgr.refresh(); }
 }
@@ -7570,7 +7644,7 @@ function pollGamepadUI(dtMs = 16.67) {
   _prevPad.down = np.dpadDown;
   _prevPad.left = np.dpadLeft;
   _prevPad.right = np.dpadRight;
-  if (document.body.classList.contains("loading")) return; // nothing is operated behind the loading picture
+  if (online?.open || document.body.classList.contains("loading")) return; // nothing is operated behind the loading picture
 
   // Left-stick menu navigation with comfortable 220 ms repeat
   const stickX = np.steerX < -0.58 ? -1 : np.steerX > 0.58 ? 1 : 0;
@@ -8059,7 +8133,10 @@ function raceFlags(flags, raw) {
 /** Step physics by dtMs of wall time. Apart from the frame, so that tests can step it when frames are throttled. */
 function advance(dtMs, frameEndMs = Infinity) {
   if (graphicsLost || viewer || raceReplayViewer || preparing || !started || !running()) return;
+  const match = online?.race;
+  if (match && match.phase !== "lights" && match.phase !== "live") return;
   if (countdownMs > 0) {
+    if (match) countdownMs = dtMs + Math.max(0, match.remaining);
     // Skip-on-input: an eager driver cuts the theater short. Pure client-side
     // presentation — the lap still starts at tick 0 from rest.
     let raw;
@@ -8118,7 +8195,7 @@ function advance(dtMs, frameEndMs = Infinity) {
         const dtS = Math.min(0.05, dtMs * 0.001);
         const revTarget = Math.min(7350, 950 + raw.throttle * 6810) + (raw.throttle > 0.72 ? Math.sin(performance.now() * 0.055) * 140 : 0);
         gridLaunchRpm += (revTarget - gridLaunchRpm) * Math.min(1, dtS * (revTarget > gridLaunchRpm ? 9.5 : 5.5));
-      } else if (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5) {
+      } else if (!match && (raw.throttle >= 0.5 || Math.abs(raw.steer) > 0.5)) {
         countdownMs = Math.min(countdownMs, 1);
       }
     }
@@ -8190,46 +8267,55 @@ function advance(dtMs, frameEndMs = Infinity) {
   if (frozen) return;
   // Recover a dropped render frame without dropping 400 Hz inputs. A long
   // suspension contributes at most 100 ticks, plus any fractional remainder.
-  acc += Math.min(250,Math.max(0,dtMs));
+  acc = match ? match.budget : acc + Math.min(250,Math.max(0,dtMs));
   const ticksBefore = ticks.length;
   while (acc >= DT_MS) {
     acc -= DT_MS;
-    if (!drill && ticks.length === 0) {
+    if (!match && !drill && ticks.length === 0) {
       const activeSession = ranked && !runChanged ? sessionMgr.snapshotForLap() : null;
       behavior.setAssist(input.level);
       behavior.beginLap(activeSession?.sid, performance.now());
     }
+    const pair = match?.step();
+    if (match && !pair) { acc = 0; break; }
     let raw;
-    if (inputOverride) {
+    if (match) {
+      const own = pair[match.seat];
+      raw = { throttle: own.throttle / 65535, brake: own.brake / 65535, handbrake: !!(own.flags & FLAG.HANDBRAKE),
+        steer: own.steer / 32767, source: lastInputSource };
+      netPrev = netPeer;
+      netPeer = match.world.states[1 - match.seat];
+      netInput = pair[1 - match.seat];
+    } else if (inputOverride) {
       runTainted = true;
       raw = inputOverride(curr);
     } else {
       raw = input.sample(DT_MS / 1000, curr, frameEndMs - acc);
     }
     lastPreLimThrottle = raw.throttle;
-    if (!drill && pitMgr.pitLane) {
+    if (!match && !drill && pitMgr.pitLane) {
       pitMgr.setServiceEnabled(isLiveAiRace() || practice);
       pitMgr.setCarAhead?.(isLiveAiRace() ? aiRace.pitCarAhead?.() : null);
       pitMgr.filterInputs(raw, curr.speed);
     }
-    if (after.out.cut || carGivenUp) letGo(raw); // recorded like any other input, so the referee sees the same lap
+    if (!match && (after.out.cut || carGivenUp)) letGo(raw); // recorded like any other input, so the referee sees the same lap
     lastThrottle = raw.throttle;
     lastBrake = raw.brake;
     lastHandbrake = !!raw.handbrake;
     lastInputSource = raw.source ?? "keyboard";
-    const q = quantize(raw,command);
+    const q = match ? pair[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
     lastSteer = q.steer / 32767;
-    const status = sim.step(q.steer, q.throttle, q.brake, q.flags);
+    const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);
     const wasOff = lastOffTrack;
     lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
     if (lastOffTrack && !wasOff && offTrackAt.length < 40) offTrackAt.push(curr.lapProgress);
     if (status & STATUS.LIMITS && !drill) lapLimits = true; // the kernel counts excursions, and the referee counts with the same kernel
     ticks.push(q);
-    if (!drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
+    if (!match && !drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
     prev = curr;
-    curr = sim.state();
-    const told = drill ? null : lapWatch.step(sim, status, curr);
+    curr = match ? match.world.states[match.seat] : sim.state();
+    const told = match || drill ? null : lapWatch.step(sim, status, curr);
     if (told) tellLap(told);
     if (curr.speed > lapTopSpeedMps) lapTopSpeedMps = curr.speed;
     if (launchArmed && !drill) {
@@ -8370,7 +8456,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       }
       _ffbHints.frontLock = frontLock;
     }
-    if (!drill && pitMgr.pitLane) {
+    if (!match && !drill && pitMgr.pitLane) {
       const fastLaneBlocked = isLiveAiRace() ? aiRace.isPitFastLaneBlocked(pitMgr.along) : false;
       pitMgr.step(DT_MS / 1000, curr, sim, fastLaneBlocked);
     }
@@ -8440,7 +8526,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       advanceMiniSectors(effLapProg, lapElapsedTicks);
     }
     // Rescue vehicles are not in the simulation's world, so touching one makes this run local only
-    if (rescue?.active && !playerCarTaken() && vehicleContacts.step(DT_MS / 1000, rescue.obstacles, curr, sim, onRescueVehicleHit)) {
+    if (!match && rescue?.active && !playerCarTaken() && vehicleContacts.step(DT_MS / 1000, rescue.obstacles, curr, sim, onRescueVehicleHit)) {
       if (!rescueTouched && !isLiveAiRace() && !carGivenUp) {
         setStatus(`You touched a rescue vehicle, so this lap will not count. ${pressReset()} to restart`, "warn");
         showOverlay("You hit a rescue vehicle. This lap does not count.", { color: "var(--bad)", fontSize: "42px", hideAfterMs: 2000 });
@@ -8449,6 +8535,16 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
     detectImpact(prev, curr); // cosmetic crash denting; no sim coupling
     after.tick(ticks.length, prev, curr, sim.impacts?.(), null, looseMass);
+    // Only OnlineWorld adjudicates a duel. No solo result, recording, rescue impulse or reset.
+    if (match) {
+      if (curr.checkpoints & ~prevCpMask) {
+        prevCpMask = curr.checkpoints;
+        sectorTicks.push(ticks.length);
+        renderSectors(sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0)));
+      }
+      if (match.phase !== "live") { acc = 0; break; }
+      continue;
+    }
 
     if (isLiveAiRace()) {
       captureRaceWorld();
@@ -8592,7 +8688,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
   }
   const stepped = ticks.length - ticksBefore;
-  if (!drill && stepped > 0) behavior.recordFrame(dtMs, stepped);
+  if (!match && !drill && stepped > 0) behavior.recordFrame(dtMs, stepped);
   if (!gantryFadedForLap && countdownMs <= 0) {
     const simElapsedMs = (drill ? ticks.length : Math.max(ticks.length, curr?.lapTicks || 0)) * DT_MS;
     if (simElapsedMs >= 700 || (curr?.lapTime >= 0.70)) fadeStartGantryForLap();
@@ -9122,6 +9218,7 @@ function renderFrame(now) {
       if (raw.throttle < 0.15) padReady = true;
       if (padReady && raw.throttle > 0.5) startFirstRun();
     }
+    online?.pump();
     advance(dtMs, last);
 
     if (drill) {
@@ -9202,6 +9299,21 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Smooth interpolated ghost proximity fade (10.0m -> 4.5m onboard, 7.5m -> 3.2m chase)
   // and depth-prepass cutoff so nearly-invisible ghosts never punch a Z-buffer hole.
   // Also supports Dual-Car Ghost Replay in Time Trial watch() (G key)!
+  if (netPeer && netMesh && online?.race?.world) {
+    const rival = online.race.world.sims[1 - online.race.seat];
+    netMesh.visible = true;
+    duelDot[0].pos = netPeer.pos;
+    poseGroup(netMesh, netPrev, netPeer, alpha);
+    const w = netPeer.wheels[0], speed = netPeer.speed;
+    netMesh.userData.setWheelPose?.(w.steer, w.spin, 0, 0, speed);
+    netMesh.userData.updateTelemetry?.({
+      rpm: rival.rpm(), gear: rival.gear(), speed, speedKmh: speed * 3.6,
+      throttle: (netInput?.throttle ?? 0) / 65535, brake: (netInput?.brake ?? 0) / 65535,
+      steerAngle: w.steer, rimAngle: w.steer * 2.4, steer: w.steer / .52,
+      drsOpen: rival.drsOpen(), drs: rival.drsOpen() > .5, wetness: 0, latG: 0, lonG: 0,
+      timeSec: now * .001, cameraMode: "chase", backfire: 0,
+    });
+  }
   const replayGhostEligible = Boolean(viewer && replayGhostOn && replayGhostRef && replayGhostCurr && replayGhostTick < replayGhostRef.lapTicks);
   const liveGhostEligible = !viewer && !isLiveAiRace() && !!ghost && !!ghostCurr && !loadingGhost && ghostIdx < ghost.lapTicks && showGhostEl.checked;
   const ghostEligible = liveGhostEligible || replayGhostEligible;
@@ -10384,7 +10496,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     } else {
       _infoBoardState.ghostPos = null;
     }
-    _infoBoardState.aiDots = aiFrame?.minimapDots ?? null;
+    _infoBoardState.aiDots = netMesh?.visible ? duelDot : aiFrame?.minimapDots ?? null;
     _infoBoardState.playerCode = _infoBoardCachedCode;
     _infoBoardState.playerHexCss = pHexCss;
     let pRank = null;
@@ -10970,7 +11082,20 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     );
     audio.update(curr, lastThrottle, sim, dtMs, idle, visualOffTrack, lastBrake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, liveBrakeHeat, _wallProx, undefined, _audioExtras);
-    audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode);
+    if (netMesh?.visible && netPeer && !idle) {
+      const voice = duelVoice[0], rival = online.race.world.sims[1 - online.race.seat];
+      const [vx, vy, vz] = netPeer.linVel;
+      const dx = netPeer.pos[0] - camera.position.x, dy = netPeer.pos[1] - camera.position.y, dz = netPeer.pos[2] - camera.position.z;
+      voice.x = netPeer.pos[0]; voice.y = netPeer.pos[1] + .45; voice.z = netPeer.pos[2];
+      voice.dist = Math.max(.2, Math.hypot(dx, dy, dz));
+      const closing = ((_camVel.x - vx) * dx + (_camVel.y - vy) * dy + (_camVel.z - vz) * dz) / voice.dist;
+      voice.doppler = 343 / (343 - Math.max(-95, Math.min(82, closing)));
+      voice.pan = (audioCamRight.x * dx + audioCamRight.y * dy + audioCamRight.z * dz) / voice.dist;
+      voice.rpm = rival.rpm(); voice.gear = rival.gear(); voice.speed = netPeer.speed;
+      voice.throttle = (netInput?.throttle ?? 0) / 65535;
+      voice.brake = (netInput?.brake ?? 0) / 65535;
+      audio.updateRivals?.(duelVoice, cameraMode);
+    } else audio.updateRivals?.(aiFrame?.nearestAudio ?? null, cameraMode);
   }
   // Live grandstand stadium crowd cheer: signed flyby Doppler, overtake/P1 cheers, and finish triumphs.
   {
@@ -11273,7 +11398,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     : null;
   _minimapExtras.drsActive = Boolean(drsActive);
   _minimapExtras.progress = curr.lapProgress;
-  minimap.draw(_carMinimapPos, curr.checkpoints, ghostPos, Math.atan2(forward.z, forward.x), aiFrame?.minimapDots ?? null, _minimapExtras);
+  minimap.draw(_carMinimapPos, curr.checkpoints, ghostPos, Math.atan2(forward.z, forward.x), netMesh?.visible ? duelDot : aiFrame?.minimapDots ?? null, _minimapExtras);
 
   // Virtual Safety Car (VSC) top-center delta bar
   if (vscBannerEl) {
@@ -11856,6 +11981,7 @@ async function seePicture(part) {
 const graphicsGone = (event) => {
   event?.preventDefault();
   graphicsLost = true;
+  if (online?.race && online.race.phase !== "done") online.race.fail("Graphics lost. Race void.");
   letLostObjectsGo(renderer.getContext());
   forgetUploads();
   $("drive").disabled = $("resume").disabled = $("again").disabled = true;
@@ -12724,6 +12850,7 @@ function frame(now) {
 const frames = guardFrames(frame, () => {
   try { holdSession(); } catch { ffb?.neutral(); } // whatever broke, the wheel must not keep pulling
   if (menu.open) menu.close();
+  if (online?.race) online.race.fail("Driving stopped. Race void.");
   $("fault").showModal();
 });
 function afterFault(next) {
@@ -12742,6 +12869,10 @@ $("faultReload").onclick = () => location.reload();
 // competitive runs so they cannot submit to /api/submit.
 const allowDebugHooks = practice || location.hostname === "localhost" || location.hostname === "127.0.0.1";
 const sttrHandle = {
+  online: () => {
+    const r = online?.race;
+    return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netMesh?.visible } : null;
+  },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up
   info: () => ({ wet, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },

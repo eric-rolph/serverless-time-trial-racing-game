@@ -120,6 +120,7 @@
     <nav aria-label="Session">
       <button id="trialTab" aria-pressed="true">Time trial</button>
       <button id="raceTab" aria-pressed="false">Race</button>
+      <button id="onlineTab" type="button" aria-haspopup="dialog" aria-controls="onlineRoom">Online</button>
       <button id="practiceTab" aria-pressed="false" hidden>Practice</button>
       <button id="boardTab" aria-pressed="false">Standings</button>
     </nav>
@@ -631,6 +632,38 @@
   <b id="pixelCount"></b>
 </aside>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
+<dialog id="onlineRoom" class="panel" aria-labelledby="onlineTitle">
+  <div class="netTitle"><h2 id="onlineTitle">Online duel</h2><span>Unranked</span></div>
+  <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · 1 lap · Stock AR-01</p>
+  <div id="onlinePair">
+    <div id="onlineFirst">
+      <p>Race a friend in the same 3D circuit. Both cars can make contact. Each browser checks both drivers’ inputs.</p>
+      <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes with free Cloudflare STUN</label>
+      <small>Share codes privately. A direct connection can reveal your IP address to the other driver. Some networks block these races.</small>
+      <button id="onlineCreate" class="primary">Create invite</button>
+    </div>
+    <div id="onlineSender" hidden>
+      <label for="onlineOut" id="onlineOutLabel">Send your invite</label>
+      <div class="netCode"><textarea id="onlineOut" rows="2" readonly spellcheck="false" aria-describedby="onlineSafe"></textarea><button id="onlineCopy">Copy</button></div>
+      <small id="onlineSafe">Send the whole code privately to your friend. It expires in 3 minutes.</small>
+    </div>
+    <div id="onlineReceiver">
+      <label for="onlineIn" id="onlineInLabel">Or paste a friend’s invite</label>
+      <div class="netCode"><textarea id="onlineIn" rows="2" maxlength="32768" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste code here"></textarea>
+        <button id="onlineJoin" disabled>Join</button><button id="onlineAccept" hidden disabled>Connect</button>
+      </div>
+    </div>
+  </div>
+  <div id="onlineGrid" hidden>
+    <h3 id="onlineVerdict" hidden></h3>
+    <div class="netRow"><span>You</span><b id="onlineMine"></b></div>
+    <div class="netRow"><span>Rival</span><b id="onlinePeer"></b></div>
+    <p>Keep this tab open. Both drivers must be ready. A missed gate or track-limit penalty loses the race. Disconnects void the result.</p>
+  </div>
+  <p id="onlineStatus" role="status"></p>
+  <div class="netFoot"><button id="onlineLeave">Back to grid</button><button id="onlineReady" class="primary" hidden>Ready</button></div>
+</dialog>
+<div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><button id="onlineRetire" type="button">Retire</button></div>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
   <div id="resultTop">
     <div class="sessionContext" id="pauseContext"></div>

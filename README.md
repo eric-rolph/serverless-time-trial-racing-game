@@ -18,6 +18,7 @@ Apex is an open-wheel racing sim that runs in your browser. Drive against the cl
 | **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Yes |
 | **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with active front and rear wings, a hybrid power unit, stewards and pit stops. Six circuits in a row make a season | No |
 | **Practice** | Repeat one turn, watch a guide lap, drive freely, or do any of it in the rain | No |
+| **[Online duel](docs/ONLINE.md)** | Invite a friend to a one-lap 3D race with contact. Both browsers verify the inputs and simulate both cars | No |
 | **[Private duel](tools/duel/README.md)** | Two drivers on a trusted LAN race a live ghost on Club. A local PC runs both cars in a separate top-down game | No |
 | **Past circuits** | Circuits that are over, with their final times | No |
 
@@ -71,6 +72,8 @@ node tools/practice.mjs --open
 **Past circuits.** When a circuit is over, the site keeps its final times and the three fastest laps, without driver names.
 
 **Race.** The site sends race settings, lap times and positions to choose rivals and adjust them.
+
+**Online duel.** Exchange invite codes only with a trusted friend. Browser-to-browser WebRTC can reveal your IP address to that driver. Optional Cloudflare STUN helps find a direct route. Race inputs travel between the two players, and the results stay off the leaderboard. [Connection guide and limits](docs/ONLINE.md)
 
 **Race engineer.** The voice is off by default. If you turn it on, the text of each radio line goes to the server to be spoken.
 

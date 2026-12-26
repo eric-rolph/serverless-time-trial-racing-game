@@ -2401,3 +2401,36 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
   .racing #frameMeter { top:302px }
 }
 input[type=range] { touch-action:pan-y } /* a finger that goes up or down scrolls the page */
+
+/* The two starting boxes mirror the grid, with a narrow live timing strip. */
+#onlineRoom { width: min(510px, 94vw); border-top-color: var(--accent); text-align: left; line-height: 1.35; font-size: 16px; overflow-y: auto }
+#onlineRoom .netTitle, #onlineRoom .netFoot, #onlineRoom .netRow, #onlineRoom .netCode, #onlineRoom .netTrack, #onlineRoom .netDiscovery { display:flex; align-items:center; gap:10px }
+#onlineRoom .netTitle, #onlineRoom .netFoot, #onlineRoom .netRow { justify-content:space-between }
+#onlineRoom h2 { margin:0; line-height:1.08 }
+#onlineRoom .netTitle span { color:var(--accent); font-weight:700 }
+#onlineRoom p { margin:12px 0 }
+#onlineRoom .netTrack { color:var(--muted); border-bottom:var(--rule); padding-bottom:12px; flex-wrap:wrap; gap:6px }
+#onlineRoom .netTrack strong { color:white; font-weight:700 }
+#onlineRoom .netTrack svg { width:18px; height:18px; margin-right:4px }
+#onlineRoom small { display:block; color:var(--muted); font-size:14px; margin:6px 0 12px }
+#onlineRoom label { display:block; font-weight:600; margin-bottom:6px }
+#onlineRoom input { margin:0; accent-color:var(--accent); width:17px; height:17px; flex-shrink:0 }
+#onlineRoom .primary { font-size:18px; padding:10px 22px; min-height:44px }
+#onlineRoom #onlineCreate { width:100%; margin:3px 0 16px }
+#onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
+#onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
+#onlineRoom #onlineStatus { color:var(--accent); font-weight:600; overflow-wrap:anywhere }
+#onlineRoom #onlineStatus[data-error] { color:var(--bad) }
+#onlineRoom .netFoot { margin-top:14px; padding-top:14px; border-top:var(--rule) }
+#onlineRoom .netRow { border-left:4px solid var(--red); margin:6px 0; background:#ffffff0a; padding:10px 14px; font-size:18px }
+#onlineRoom .netRow + .netRow { border-left-color:var(--accent) }
+#onlineRoom .netRow b { font:600 14px var(--mono) }
+#onlineRoom #onlineVerdict { font-size:30px; margin:8px 0 }
+#onlineHud { position:fixed; z-index:12; display:flex; align-items:center; gap:10px; top:max(8px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); color:white; background:#090f1aec; border-bottom:2px solid var(--accent); font:600 14px var(--mono); white-space:nowrap; padding-left:12px }
+body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { display:none!important }
+#onlinePlace { color:var(--accent) }
+#onlineRetire { font:700 15px "Titillium Web",sans-serif; padding:8px 12px; border-left:var(--rule) }
+#onlineRetire:hover { background:var(--red) }
+@media (max-width:1050px) { #grid header nav { gap:6px } #grid header nav button { font-size:15px; padding:0 5px } }
+@media (max-width:780px) { #onlineHud { top:auto; bottom:max(6px,env(safe-area-inset-bottom)); font-size:12px; gap:6px } }
+@media (max-width:450px) { #grid header nav { gap:0 } #grid header nav button { font-size:14px; padding:0 2px } #onlineRoom { padding:16px } }

@@ -1,0 +1,259 @@
+// Symmetric two-car lockstep. The wire never carries a position, a lap time
+// or an instruction to move the clock. Only a verified pair can spend ticks.
+const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
+const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
+const LIMIT = 180000 / MS;
+const text = new TextEncoder();
+const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
+const salt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+const nonce = x => typeof x === "string" && /^[a-f0-9]{32}$/.test(x);
+const inRange = (v, max, min = 0) => Number.isInteger(v) && v >= min && v <= max;
+const bad = "Unexpected driving data. Race void.";
+const late = "Connection too slow to verify both cars. Race void.";
+const mismatch = "The two simulations disagree. Race void.";
+
+async function digest(session, seat, packet) {
+  const bytes = text.encode(JSON.stringify([session, seat, ...packet]));
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+}
+
+function command([, , , , steer, throttle, brake, flags]) {
+  return { steer, throttle, brake, flags };
+}
+
+export class OnlineRace {
+  constructor({ seat, event, send, sample, change, now = () => performance.now() }) {
+    Object.assign(this, { seat, event, send, sample, change, now });
+    this.mine = salt();
+    this.phase = "pairing";
+    this.round = 1;
+    this.expires = now() + 12000;
+    this.frames = new Map();
+    this.checks = new Map();
+  }
+
+  open() { this.emit(["hello", 1, this.seat, this.event, this.mine]); }
+  emit(data) {
+    if (this.phase !== "void" && !this.send(data)) this.fail("Lost connection. Race void.");
+  }
+  fail(reason = bad) {
+    if (this.phase === "void") return;
+    this.phase = "void";
+    this.error = reason;
+    this.frames.clear();
+    this.change(this);
+  }
+  // A ready message commits to a freshly reset stock grid. Both sides finish
+  // warming shaders and allocating the second kernel before starting the clock.
+  ready(world) {
+    if (!["lobby", "done"].includes(this.phase) || this.localReady) return;
+    this.world = world;
+    this.result = null;
+    this.phase = "lobby";
+    this.localReady = world.stamp();
+    this.emit(["ready", this.round, this.localReady]);
+    this.arm();
+  }
+  arm() {
+    if (this.phase === "void") return;
+    if (!this.peerReady || !this.localReady) return this.change(this);
+    if (this.peerReady !== this.localReady) return this.fail(mismatch);
+    this.phase = "sync";
+    this.expires = this.now() + 6000;
+    this.change(this);
+    this.probes = [];
+    if (!this.seat) this.probe();
+  }
+  probe() {
+    const id = this.probes.length;
+    this.probes.push({ at: this.now(), id });
+    this.emit(["ping", this.round, id]);
+  }
+  start(delay, zero) {
+    this.phase = "lights";
+    this.delay = delay;
+    this.zero = zero;
+    this.localReady = this.peerReady = null;
+    this.retiring = false;
+    this.next = this.incoming = this.disclose = this.reveal = this.checkIn = 0;
+    this.otherEnd = this.end = null;
+    this.frames.clear();
+    this.checks.clear();
+    this.change(this);
+  }
+  receive(p) {
+    if (this.phase === "void") return;
+    if (!Array.isArray(p) || p.length < 2) return this.fail();
+    const [kind, round, i, value] = p;
+    if (this.phase === "pairing") {
+      if (kind !== "hello" || p.length !== 5 || round !== 1 || i !== 1 - this.seat ||
+          !nonce(p[4]) || p[4] === this.mine) return this.fail();
+      if (value !== this.event) return this.fail("Different circuit, physics or layout. Reload the same dry circuit.");
+      this.session = [this.event, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
+      this.phase = "lobby";
+      return this.change(this);
+    }
+    if (round !== this.round) return this.fail();
+    if (kind === "ready" && p.length === 3 && ["lobby", "done"].includes(this.phase) &&
+        !this.peerReady && typeof i === "string" && i.length > 0 && i.length <= 200) {
+      this.peerReady = i;
+      return this.arm();
+    }
+    if (this.phase === "sync") {
+      // Reference the quickest ping, whose midpoint best estimates its arrival
+      // at the guest. Neither peer shares its clock. A delayed final message
+      // shortens the lights shown to the guest without delaying their launch.
+      if (kind === "ping" && p.length === 3 && this.seat && i === this.probes.length && i < 3) {
+        this.probes.push(this.now());
+        return this.emit(["pong", round, i]);
+      }
+      if (kind === "pong" && p.length === 3 && !this.seat && i === this.probes.length - 1) {
+        const now = this.now();
+        this.probes[i].rtt = now - this.probes[i].at;
+        if (this.probes.length < 3) return this.probe();
+        const best = this.probes.reduce((a, b) => a.rtt < b.rtt ? a : b);
+        if (best.rtt > 450) return this.fail(late);
+        const delay = Math.min(500, Math.max(75, Math.ceil((best.rtt + 48) / MS) * MS));
+        const zero = now + LIGHTS + best.rtt * .5;
+        this.emit(["go", round, delay, best.id, zero - (best.at + best.rtt * .5)]);
+        if (this.phase !== "void") this.start(delay, zero);
+        return;
+      }
+      if (kind === "go" && p.length === 5 && this.seat && this.probes.length === 3 && inRange(i, 500, 75) &&
+          !(i % MS) && inRange(value, 2) && Number.isFinite(p[4])) {
+        const zero = this.probes[value] + p[4], remaining = zero - this.now();
+        if (remaining < LIGHTS - 1200 || remaining > LIGHTS + 300) return this.fail(late);
+        return this.start(i, zero);
+      }
+      return this.fail();
+    }
+    if (!["lights", "live", "confirm"].includes(this.phase)) return this.fail();
+    if (kind === "check" || kind === "finish") {
+      if (p.length !== 4 || !inRange(i, LIMIT * GROUP, kind === "finish" ? 0 : 1) || typeof value !== "string" || value.length > 240 ||
+          Math.abs(i - this.world.tick) > WINDOW * GROUP || this.otherEnd) return this.fail();
+      if (kind === "finish") {
+        this.otherEnd = i + "/" + value;
+        return this.confirm();
+      }
+      if (i !== this.checkIn + 400) return this.fail();
+      this.checkIn = i;
+      return this.compare(i, value);
+    }
+    // Ignore no stray packets. Each ordered side must commit and disclose
+    // consecutive groups, even when the network delivers several together.
+    if (!inRange(i, LIMIT - 1) || i < Math.floor(this.world.tick / GROUP) ||
+        i >= Math.floor(this.world.tick / GROUP) + WINDOW ||
+        i * MS > this.now() - this.zero + 200 || this.otherEnd) return this.fail();
+    const f = this.frame(i);
+    if (kind === "c" && p.length === 4 && i === this.incoming && typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) {
+      this.incoming++;
+      f.commit = value;
+      return this.publish();
+    }
+    if (kind !== "d" || p.length !== 8 || i !== this.reveal || !f.commit || !f.sent || !nonce(value) ||
+        !inRange(p[4], 32767, -32767) || !inRange(p[5], 65535) || !inRange(p[6], 65535) ||
+        !(inRange(p[7], 31) || (p[7] === 32 && !(p[4] || p[5] || p[6])))) return this.fail();
+    this.reveal++;
+    digest(this.session, 1 - this.seat, p).then(hash => {
+      if (this.frames.get(i) !== f) return;
+      if (hash !== f.commit) return this.fail("An input changed after commitment. Race void.");
+      f.other = command(p);
+    }).catch(() => this.fail());
+  }
+  frame(i) {
+    if (!this.frames.has(i)) this.frames.set(i, {});
+    return this.frames.get(i);
+  }
+  publish() {
+    // A peer cannot wait to see your steering before choosing its own.
+    // Commitments include a fresh random salt, seat, session, round and index.
+    while (this.phase === "live") {
+      const f = this.frames.get(this.disclose);
+      if (!f?.sent || !f.commit) break;
+      this.disclose++;
+      this.emit(f.packet);
+    }
+  }
+  collect(i) {
+    const f = this.frame(i), q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: 32 } : this.sample(MS / 1000);
+    const p = ["d", this.round, i, salt(), q.steer, q.throttle, q.brake, q.flags];
+    f.packet = p;
+    f.own = command(p);
+    digest(this.session, this.seat, p).then(hash => {
+      if (this.frames.get(i) !== f || this.phase !== "live") return;
+      f.hash = hash;
+      // WebCrypto promises may complete out of order.
+      while (this.frames.get(this.outgoing)?.hash && this.phase === "live") {
+        const n = this.outgoing++, row = this.frames.get(n);
+        row.sent = true;
+        this.emit(["c", this.round, n, row.hash]);
+      }
+      this.publish();
+    }).catch(() => this.fail());
+  }
+  get remaining() { return this.zero - this.now(); }
+  pump() {
+    const now = this.now();
+    if (["pairing", "sync", "confirm"].includes(this.phase) && now > this.expires) return this.fail(late);
+    if (this.phase === "lights" && now >= this.zero) {
+      this.phase = "live";
+      this.outgoing = 0;
+      this.change(this);
+    }
+    if (this.phase !== "live") return;
+    const elapsed = now - this.zero;
+    const lag = elapsed - this.delay - this.world.tick * STEP;
+    if (lag > MAX_LAG || this.checks.size > 2) return this.fail(late);
+    while (this.next < LIMIT && this.next * MS <= elapsed) {
+      if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
+      this.collect(this.next++);
+    }
+    this.budget = Math.max(0, lag);
+  }
+  // The render loop may request fewer ticks. No frame can make time run
+  // faster, skip a missing input, or replace an input that was already used.
+  step() {
+    if (this.phase !== "live" || !(this.budget >= STEP)) return null;
+    const world = this.world, i = Math.floor(world.tick / GROUP), f = this.frames.get(i);
+    if (!f?.other || !f.own) return null;
+    this.budget -= STEP;
+    const pair = this.seat ? [f.other, f.own] : [f.own, f.other];
+    if (pair.some(q => q.flags === 32)) {
+      const winner = pair[0].flags === pair[1].flags ? -1 : pair[0].flags === 32 ? 1 : 0;
+      this.finish({ winner, reason: "Retirement", tick: world.tick });
+      return null;
+    }
+    world.step(pair);
+    if (world.tick % GROUP === 0) this.frames.delete(i);
+    if (world.result) this.finish(world.result);
+    else if (world.tick % 400 === 0) {
+      const mark = world.stamp();
+      this.emit(["check", this.round, world.tick, mark]);
+      this.compare(world.tick, mark);
+    }
+    return pair;
+  }
+  compare(i, value) {
+    if (!this.checks.has(i)) this.checks.set(i, value);
+    else if (this.checks.get(i) === value) this.checks.delete(i);
+    else this.fail(mismatch);
+  }
+  finish(result) {
+    const stamp = JSON.stringify([this.world.stamp(), result.winner, result.reason]);
+    this.phase = "confirm";
+    this.expires = this.now() + 3500;
+    this.outcome = result;
+    this.end = result.tick + "/" + stamp;
+    this.emit(["finish", this.round, result.tick, stamp]);
+    this.confirm();
+  }
+  confirm() {
+    if (!this.end || !this.otherEnd || this.phase !== "confirm") return;
+    if (this.end !== this.otherEnd || this.checks.size) return this.fail(mismatch);
+    this.phase = "done";
+    this.result = this.outcome;
+    this.round++;
+    this.frames.clear();
+    this.change(this);
+  }
+}
