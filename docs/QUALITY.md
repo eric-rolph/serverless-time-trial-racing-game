@@ -223,6 +223,26 @@ On GP 111 and Club 116, 121, 123 and 124, a 15 Hz sample of the two helpers' fou
 
 Using the two medical batches above and identical thresholds, sustained crew overlaps fell from 41 in 26 scenes to 29 in 21. Summed time fell from 24.73 to 10.67 seconds. All 100 scenes finished with the same duration as before. No previously clear scene acquired a crew overlap. Fourteen remaining events occur while turning over the car. The separate 480 driver-only flags still require investigation.
 
+## Rolling a car back onto its wheels
+
+The four responders stand about 62 cm apart and the outer two turn in toward the sidepod. Each hand approaches from the outside. The arm solver tracks the moving panels, leaves room for neighbours and aims at the same wrist position when limiting twist near a straight elbow.
+
+The following tests read the hand capsules from the drawn skeleton. Each row covers 60 scenes on GP and Club. The 30 Hz seeds were 0, 67 and 139. The 60 Hz seeds were 19, 47 and 92. Use `node tools/rollover-grip.mjs 60 19 both` with the corresponding rate, seed and starting position (`roof`, `side` or `both`). These are tuning cases. The before and after measurements use the same crew and fault thresholds.
+
+| Start | Sustained overlaps before and after | Hands within 4 cm during the push | Peak fingertip speed |
+| --- | ---: | ---: | ---: |
+| Roof, 30 Hz | 56 to 0 | 59.9% to 79.3% | 6.97 to 3.55 m/s |
+| Roof, 60 Hz | 33 to 0 | 60.8% to 79.2% | 18.32 to 4.83 m/s |
+| Side, 60 Hz | 1 to 0 | 30.6% to 57.2% | 16.01 to 6.04 m/s |
+
+At 60 Hz, 230 of 450,240 hand samples still crossed 2 cm of penetration, down from 1,954. Distance to a panel is a proxy for contact. It cannot tell whether the fingers grip correctly or whether a hand is bearing weight. A further Club case at seed 307 had no room for any of the four operators beside a barrier in both builds. The measurement rejects that case as incomplete.
+
+Across the 100 medical cases sampled at 15 Hz the 14 sustained rollover overlaps cleared. The 15 other crew events remain, 4.80 s in total. All scenes finished in the same time and none of the previously clear cases gained a fault.
+
+### Inside the ambulance
+
+`node tools/ambulance-check.mjs` cross-checks the driver against the vehicle model and doors while loaded. All 480 driver-only hull flags in the medical sweep fell within this phase. In the 30 ambulance cases the detailed check sampled 62,704 body capsules. The maximum reported depth was 1.5 cm and no sample exceeded 2 cm. The model uses 3 cm cells, so this check cannot rule out small contacts. The original hull flags are retained.
+
 ## Starting a fresh browser
 
 Run `node tools/startup-benchmark.mjs --dir dist --max-ready-ms 18000 --max-task-ms 1500` after building the site. Add `--surface wet` for rain. Chrome opens one 1920 × 1080 tab on loopback, selects Time Trial and presses Drive as soon as the grid opens. The longest task comes from the browser's Long Tasks API. It measures time the main thread could not handle other work. Neither gate measures download time over a phone network.
