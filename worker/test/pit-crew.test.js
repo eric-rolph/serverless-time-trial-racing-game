@@ -5,9 +5,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PitBoard } from "../public/js/pit-board.js";
 import { garageWalls } from "../public/js/pit-garage.js";
 import { PitCrew } from "../public/js/pit-crew.js";
+import { Body, GRIP } from "../public/js/pit-body.js";
 import { PitStaff } from "../public/js/pit-staff.js";
 import { PitRoom, STACKS, STOOLS } from "../public/js/pit-room.js";
-import { BONE, standingFrames, unfold } from "../public/js/pit-figures.js";
+import { BODY, BONE, standingFrames, unfold } from "../public/js/pit-figures.js";
 
 const DT = 1 / 60, STOP = 2.45, START = [0.18, 0.3, 0.22, 0.34];
 
@@ -38,6 +39,92 @@ function stop({ side = 1, at = 0.1, out = 0, yaw = 0, last = STOP, hurt = false,
 const wrist = (body, k) => { const o = (BONE.ARM + k * BONE.SIDE + 4) * 12; return [body.f[o + 9], body.f[o + 10], body.f[o + 11]]; };
 const held = (h) => [0, 1, 2].map((i) => h.now[i] - h.now[6 + i] * 0.078 - h.now[3 + i] * 0.030);
 const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+describe("pit crew movement", () => {
+  const stance = { hip: 0.875, back: 0, lean: 0.03, left: [0.12, 0.13, 0.16, 0], right: [-0.12, 0.09, -0.16, 0] };
+  it("spawns away from the origin with both resting hands on a valid rig", () => {
+    const body = new Body();
+    body.place(4, 6, 0.4, stance);
+    body.rest(0); body.rest(1, "knee");
+    const f = body.solve(DT);
+    expect(Math.hypot(f[9] - 4, f[11] - 6)).toBeLessThan(0.001);
+    expect(f[10]).toBeGreaterThan(0.85);
+    for (const side of [0, 1]) {
+      const wrist = (BONE.ARM + side * BONE.SIDE + 4) * 12;
+      for (const axis of [0, 3, 6]) expect(Math.hypot(...f.slice(wrist + axis, wrist + axis + 3))).toBeCloseTo(1, 6);
+    }
+  });
+  it("turns the palm over without collapsing the glove and closes the fingers on contact", () => {
+    const body = new Body(), hand = body.hands[0], w = (BONE.ARM + 4) * 12;
+    body.place(0, 0, 0, stance);
+    for (let tick = 0; tick <= 24; tick++) {
+      const prev = body.f.slice(w, w + 3), roll = hand.roll;
+      body.hold(0, tick ? "gun" : "ready", 0.24, 1.12, tick ? 0.30 : 0.18, tick ? 1 : -1, 0, 0, 0, 0, 1, tick ? GRIP.TUBE : GRIP.OPEN, 0.4);
+      body.rest(1);
+      const f = body.solve(DT);
+      for (const axis of [0, 3, 6]) expect(Math.hypot(...f.slice(w + axis, w + axis + 3))).toBeCloseTo(1, 6);
+      if (tick) {
+        expect(far(prev, f.slice(w, w + 3))).toBeLessThan(0.22);
+        expect(Math.abs(hand.roll - roll)).toBeLessThan(0.151);
+      }
+      expect(far(wrist(body, 0), held(hand))).toBeLessThan(0.001);
+      if (tick === 12) expect(Math.max(...hand.curl)).toBeLessThan(0.1);
+      if (tick === 16) expect(hand.curl[0]).toBeGreaterThan(hand.curl[2]);
+    }
+    expect(Array.from(hand.curl)).toEqual(GRIP.TUBE);
+    expect(Array.from(hand.now)).toEqual(Array.from(hand.to));
+  });
+  it("swings the opposite wrist and shoulder with each stride", () => {
+    const body = new Body();
+    let left = 0, right = 0;
+    for (let tick = 0; tick < 180; tick++) {
+      body.place(0, 1.3 * tick * DT, 0, stance);
+      body.rest(0); body.rest(1);
+      const f = body.solve(DT), lead = body.feet[1].z - body.feet[0].z;
+      if (tick < 60 || Math.abs(lead) < 0.35) continue;
+      const direction = Math.sign(lead);
+      if (lead > 0) left++; else right++;
+      expect(direction * (wrist(body, 0)[2] - wrist(body, 1)[2])).toBeGreaterThan(0);
+      expect(direction * f[BONE.TORSO * 12 + 2]).toBeGreaterThan(0);
+    }
+    expect(Math.min(left, right)).toBeGreaterThan(10);
+  });
+  for (const hz of [30, 60]) for (const speed of [0, 1.3, 1.75, 2.6]) {
+    it(`keeps the rig in reach at ${speed} m/s and ${hz} Hz, with flight only at a run`, () => {
+      const body = new Body();
+      if (speed === 0) body.floor = 0.37; // turn on a raised support
+      let low = Infinity, high = -Infinity, lag = 0, steps = 0, flight = 0;
+      for (let frame = 0; frame <= hz * 4; frame++) {
+        const yaw = frame / hz * (speed ? 0.4 : 1), x = speed / 0.4 * (1 - Math.cos(yaw)), z = speed / 0.4 * Math.sin(yaw);
+        body.place(x, z, yaw, stance);
+        body.rest(0); body.rest(1);
+        const f = body.solve(1 / hz);
+        if (frame < hz) continue; // three seconds at a steady pace
+        lag = Math.max(lag, Math.hypot(f[9] - x, f[11] - z));
+        let ground = Infinity;
+        for (let k = 0; k < 2; k++) {
+          if (body.feet[k].t === 0) steps++;
+          // Use the actual ankle transform, undo its bind angle, then measure heel, ball and toe.
+          const o = (BONE.LEG + k * BONE.SIDE + 4) * 12, angle = (k ? -1 : 1) * BODY.LEG_OUT;
+          const up = Math.sin(angle) * f[o + 1] + Math.cos(angle) * f[o + 4], ahead = f[o + 7];
+          const sole = f[o + 10] - body.floor + Math.min(-0.09 * up - 0.07 * ahead, -0.09 * up + 0.11 * ahead, -0.072 * up + 0.172 * ahead);
+          ground = Math.min(ground, sole);
+        }
+        low = Math.min(low, ground); high = Math.max(high, ground);
+        if (ground > 0.001) flight++;
+      }
+      expect(low).toBeGreaterThan(-0.001);
+      expect(lag).toBeLessThan(0.09);
+      expect(steps).toBeGreaterThan(3);
+      if (speed < 2) expect(high).toBeLessThan(0.001);
+      else {
+        expect(flight).toBeGreaterThan(0);
+        expect(flight).toBeLessThan(hz * 1.5);
+        expect(steps).toBeLessThan(15);
+      }
+    });
+  }
+});
 
 describe("a pit stop", () => {
   for (const [name, how] of Object.entries({ "on the mark": {}, "garages on the right": { side: -1, at: -0.4 }, "two metres long and crooked": { at: 2.0, out: 0.3, yaw: -0.08 } })) {

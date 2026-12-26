@@ -83,6 +83,39 @@ describe("how people walk", () => {
     go(lame, 0.8);
     expect(lame.DUTY[1]).toBeGreaterThan(lame.DUTY[0] + 0.05); // the good leg carries longer
   });
+  it.each([30, 60, 120])("keeps walking speed across short queued segments at %i Hz", hz => {
+    const { cl } = R;
+    const a = { x: 0, y: 5, z: 0, stand: -1, f_delay: 0, deck: 5, yOff: 0, path: new Float32Array(24) };
+    cl._moveTo(a, 0, 5, 0.13, 2.25);
+    for (const z of [0.28, 0.28, 0.29, 0.45, 0.61, 0.72, 0.86, 1.03]) cl._queue(a, 0, 5, z);
+    for (let i = 1; i <= hz; i++) {
+      cl._move(a, 1 / hz);
+      expect(a.z).toBeCloseTo(Math.min(1.03, 2.25 * i / hz), 5);
+    }
+    expect(a.moving).toBe(false);
+    expect(a.pathN).toBe(0);
+  });
+
+  it("does not inherit a previous actor's knees or ankle corrections", () => {
+    const gait = new Gait(0.3), P = new Float64Array(20), flat = { under: () => 0 };
+    const pelvis = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0];
+    const first = g => {
+      g.clock(0, 0, 0, 1, 1 / 60);
+      g.home(P, 11, 12, 13, 14, 17, 15);
+      g.solve(0, 0.88, flat);
+      g.legs(pelvis, 0, P, 11, 12, 13, 14, 17);
+      return [...g.leg];
+    };
+    first(gait);
+    gait.leg[3] = 2.2;
+    gait.NEED.fill(0.5);
+    gait.contacts.fill(1);
+    gait.is(0.7);
+    expect(gait.NEED[0]).toBe(0);
+    expect(gait.contacts[4]).toBe(0);
+    expect(first(gait)).toEqual(first(new Gait(0.7)));
+  });
+
   it("makes no garbage of its own", () => {
     const g = new Gait(0.3), P = new Float64Array(20), flat = { under: () => 0 }, keep = Object.entries(g).filter(([, v]) => typeof v === "object").map(([k, v]) => [k, v]);
     for (let i = 0; i < 300; i++) { g.clock(0, i / 60, 0, 1, 1 / 60); g.home(P, 11, 12, 13, 14, 17, 15); g.solve(0, 0.9, flat); }

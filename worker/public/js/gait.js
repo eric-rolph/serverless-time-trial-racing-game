@@ -60,6 +60,8 @@ export class Gait {
     this.FLAT = new Float64Array([1, 1]); this.LOW = pair(); this.LIE = pair(); this.TT = pair(); this.ST = pair(); this.GX = pair(); this.GZ = pair(); // a shin that lies on the ground: height of the ankle, how far the foot has turned over
     this.OX = pair(); this.OZ = pair(); this.OW = pair();                     // how they like to stand
     this.DUTY = pair(); this.leg = new Float64Array(33); this.was = new Float64Array(14); this.cut = true;                      // see legs(); 12: how far the legs are the ones worked out here, from 13 on how the feet lie
+    // Left and right boarding contacts: world x, y, z, yaw, weight.
+    this.contacts = new Float64Array(10);
     this.on = false;
     this.is(seed);
   }
@@ -74,6 +76,9 @@ export class Gait {
   }
 
   reset() {
+    this.cut = true;
+    this.NEED.fill(0);
+    this.contacts.fill(0);
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
     this.walk = this.run = this.back = this.across = 0; this.cad = 2; this.side = 0; this.sideV = 0; this.low = 0; this.high = this.up = NaN; this.base = this.soft = this.softV = this.short = 0; this.front = 0; this.drop = 0; this.reach = 0; this.lower = 0; this.dx = 0; this.roll = this.turn = 0; this.dz = 0;
     this.blend = 1; this.lean = 0; this.leans = false; this.more = 0; this.rest = 1 + 6 * some(this.seed, 8); this.settle = 0; this.calm = 0; this.k = 0; this.dt = 0; this.miss = 0; this.relax = 0; this.sat = false;
@@ -90,7 +95,7 @@ export class Gait {
     const far = this.on ? Math.hypot(x - this.x, z - this.z) : 9;
     this.dt = dt; this.s = s;
     if (!(dt > 0)) { this.dt = 0; return; }
-    if (!this.on || dt > 0.6 || far > 0.6 + 7 * dt) { this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.going = false; this.walk = 0; }
+    if (!this.on || dt > 0.6 || far > 0.6 + 7 * dt) { this.cut = true; this.NEED.fill(0); this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.going = false; this.walk = 0; }
     else {
       const k = this.n === 1 ? 1 : ease(13, dt);
       this.vx += ((x - this.x) / dt - this.vx) * k; this.vz += ((z - this.z) / dt - this.vz) * k;
@@ -265,7 +270,20 @@ export class Gait {
     }
     this.blend = !free && this.sat ? 1 : clamp(this.blend + (free ? this.held ? -10 : -4 : 4) * dt, 0, 1); // up from a seat: the feet stay where they stood before it
     this.sat = free && (this.held || this.sits && !this.free);
-    if (free) { this._ease(dt, hips, y); return; }
+    if (free) {
+      this._ease(dt, hips, y);
+      // Only a foot reaching the road is constrained. The other follows
+      // its fitted path over the door sill or stays on the cab step.
+      if (this.held) for (let i = 0; i < 2; i++) {
+        const o = i * 5, at = this.contacts;
+        if (!(at[o + 4] > 0)) continue;
+        this.X[i] = at[o]; this.Y[i] = at[o + 1]; this.Z[i] = at[o + 2]; this.W[i] = at[o + 3];
+        this.LIE[i] = 0; this.FLAT[i] = 1;
+        this._slope(i, ground);
+        this.TILT[i] = this.TT[i]; this.SIDE[i] = this.ST[i];
+      }
+      return;
+    }
     if (this.leans) this.brace = true;
     this._feet(y, ground, dt);
     // --- the hips
@@ -420,9 +438,10 @@ export class Gait {
   legs(f, o, P, HL, KL, HR, KR, HA) {
     // no leg jumps, whatever it was told; only after a cut it may be somewhere else at once
     const was = this.was, keep = !this.cut && this.dt > 0 && this.dt < 0.25 && Math.hypot(f[o + 9] - was[12], f[o + 11] - was[13]) < 0.4 + 8 * this.dt; was.set(this.leg.subarray(0, 12)); was[12] = f[o + 9]; was[13] = f[o + 11]; this.cut = false;
-    const out = this.leg, b = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
+    const out = this.leg, blend = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
     for (let i = 0; i < 2; i++) {
       const g = i ? -1 : 1, q = i * 6, ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
+      const b = this.held ? this.contacts[5 * i + 4] : blend;
       if (b <= 0) { out[31 + i] = 0; out[q] = 0; out[q + 1] = pa; out[q + 2] = ph; out[q + 3] = pk; out[q + 4] = 0; out[q + 5] = 0; continue; }
       const jx = f[o + 9] + f[o] * g * HIP_X - f[o + 3] * HIP_H, jy = f[o + 10] + f[o + 1] * g * HIP_X - f[o + 4] * HIP_H, jz = f[o + 11] + f[o + 2] * g * HIP_X - f[o + 5] * HIP_H;
       const w = this.W[i], sw = Math.sin(w), cw = Math.cos(w), lie = this.LIE[i];
@@ -438,7 +457,7 @@ export class Gait {
         if (sw * x + cw * z < 0) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
         else { if (lift <= -0.5) break; lift = Math.max(-0.5, Math.min(lift, 0) - (D - LONGEST) * 9 - 0.004); }
       }
-      if (this.leans && this.U[i] >= 0 && D < LONGEST - 0.003) { // through the air the leg swings back, straight: a knee that is raised would go into what he leans over
+      if (!this.held && this.leans && this.U[i] >= 0 && D < LONGEST - 0.003) { // through the air the leg swings back, straight: a knee that is raised would go into what he leans over
         const a = Math.sin(this.yaw), c = Math.cos(this.yaw), h = -(x * a + z * c), e = Math.min(0.16 * s, Math.sqrt(h * h + (LONGEST * LONGEST - D * D) * s * s) - h) * smooth(0, 0.18, this.U[i]) * (1 - smooth(0.80, 1, this.U[i]));
         x -= a * e; z -= c * e; D = Math.sqrt(x * x + y * y + z * z) / s;
       }

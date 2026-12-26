@@ -771,11 +771,12 @@ const ROOM = { stand: 0.32, talk: 0.36, hips: 0.38, reach: 0.46, push: 0.4, cut:
 /** How far the doors of a vehicle swing [rad]. The step of the crane truck lies right behind the hinge: its doors open wider. */
 export const DOOR_OPEN = 1.22, DOOR_WIDE = 1.5;
 const TAIL_OPEN = 2.45;
-const ROOF_HAND = [0.62, 1.74]; // edge of the medical car's roof over its rear doors: where a hand goes
+const ROOF_HAND = [0.705, 1.75]; // edge of the medical car's roof over its rear doors: where a hand goes
 const DOOR_CLEAR = [0.92, 1.24]; // clear of the open leaf: out from the side of the body, back from the hinge [m]
 /** Mirrors: how far out, how far forward and how high on the vehicle [m]. */
 const MIRROR = { firePickup: [1.14, 0.83, 1.3], medicalCar: [1.16, 0.86, 1.2], ambulance: [1.32, 1.88, 1.6], rescueTruck: [1.32, 2.10, 1.6], craneFlatbed: [1.41, 4.08, 1.9] };
 const STEP_IN = 0.46, HANDS_UP = 0.3, BAG_OUT = 0.53; // how far along the car they come up to it [m]; hands off it before they turn away [s]
+const doorFeet = new Float64Array(10);
 const W = new Float64Array(8), O2 = new Float64Array(2), O3 = new Float64Array(3), O4 = new Float64Array(5), O8 = new Float64Array(8), LEVEL = Object.freeze({ x: 0, y: 0, z: 0, w: 1 });
 const C_FREE = 0, C_SEAT = 1, C_OUT = 2, C_WORK = 3, C_BACK = 4, C_IN = 5;
 const WATCH = [0.25, 0.2, 0.15, 0.2, 0, 0, 0, 0, 0, 0.3, 0.3, 0.1, 0.1, 0.1, 0.1, 0.3, 0.1, 0.1, 0.1];
@@ -2034,10 +2035,10 @@ void main() {
   _sit(c, t = 0) {
     const v = c.veh, w = boardWay(v.kind, c.door, c.mid);
     if (!w) return 0;
-    boardAt(w, v.body, v.yaw, c.door, t, c.scale, this.ground, c.P, O4);
+    boardAt(w, v.body, v.yaw, c.door, t, c.scale, this.ground, c.P, O4, doorFeet);
     this._feetIn(c, t > 0 || !c.mid && !c.sat ? 0 : 1);
     if (c.ofT > 0) { const k = smooth(c.ofT / 0.45); O4[0] += c.ofx * k; O4[2] += c.ofz * k; O4[3] += c.ofy * k; }
-    this.cast.castPlace?.(c.h, O4[0], O4[1], O4[2], O4[3], O4[4]);
+    this.cast.castPlace?.(c.h, O4[0], O4[1], O4[2], O4[3], O4[4], doorFeet);
     this.cast.castPose?.(c.h, c.P, 0);
     c.px = O4[0]; c.pz = O4[2]; c.yaw = c.face = O4[3]; c.act = "DOOR"; c.hold = -1; c.now = c.v = 0; c.moving = false;
     return w.time;
@@ -3866,4 +3867,4 @@ void main() {
 }
 
 export const RESCUE_LIMITS = Object.freeze({ crew: MAX_CREW, vehicles: FLEET.length, scenes: MAX_SCENES, glows: NGLOW, blobs: NBLOB });
-export const _test = { T_PUSH, boxesTouch, segmentBox, turn, A, V_IDLE, V_IN, V_PARKED, V_OUT, C_FREE, C_OUT, C_WORK, L_SWING, L_DONE, VEH_KIND, VEH_SLOTS, LANE_CAR, LANE_TRUCK, LANE_W, LANE_L };
+export const _test = { ROOF_HAND, T_PUSH, boxesTouch, segmentBox, turn, A, V_IDLE, V_IN, V_PARKED, V_OUT, C_FREE, C_OUT, C_WORK, L_SWING, L_DONE, VEH_KIND, VEH_SLOTS, LANE_CAR, LANE_TRUCK, LANE_W, LANE_L };

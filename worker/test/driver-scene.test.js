@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { AT, BONES, kit } from "../public/js/driver-figure.js";
 import { DRIVER_SLOTS, DriverScene, RADIO, _test } from "../public/js/driver-scene.js";
+import { Matrix4 } from "../public/vendor/three.module.js";
+import { boardWay } from "../public/js/rescue-boarding.js";
+import * as models from "../public/js/rescue-models.js";
+import { DOOR_OPEN, _test as rescue } from "../public/js/rescue.js";
+import { capsulesInVehicle } from "../../tools/crew_solid.mjs";
 
 // The driver after a crash, without a picture: what happens, in which order, and where the body is meanwhile.
 
@@ -96,6 +101,36 @@ describe("the usual ending", () => {
     const vehicle = { x: 6, y: 0.4, z: 9, yaw: 0.4 }, r = play({ seed: 2 }, { until: 140, ride: { at: 45, vehicle, door: [1.25, 0.1], seat: [0.42, 0.44, -0.12], floor: 0.14, side: 1 } });
     expect(r.a.st.done).toBe(true); expect(r.a.st.phase).toBe("in the car"); const f = r.a.m.frames[AT.OTHER], p = new Float64Array(3); f.into(p, r.a.m.body.pelvis); expect(Math.hypot(p[0] - 0.42, p[2] + 0.12)).toBeLessThan(0.05); expect(p[1]).toBeGreaterThan(0.44); expect(p[1]).toBeLessThan(0.62);
     vehicle.x += 4; r.D.update(DT, null, null); f.into(p, r.a.m.body.pelvis); expect(Math.hypot(p[0] - 0.42, p[2] + 0.12)).toBeLessThan(0.06); // drives off with the car
+  });
+  it.each([-1, 1])("raises the free hand over the roof edge on side %s before sitting", (side) => {
+    const door = side < 0 ? 3 : 2, pivots = models.vehicleBones("medicalCar"), z = pivots[5 + door][2];
+    const body = new Matrix4().makeTranslation(6, 0, 9);
+    const bones = pivots.map((p, index) => {
+      const matrixWorld = body.clone();
+      if (index === 5 + door) {
+        matrixWorld.multiply(new Matrix4().makeTranslation(...p)).multiply(new Matrix4().makeRotationY(-side * DOOR_OPEN))
+          .multiply(new Matrix4().makeTranslation(-p[0], -p[1], -p[2]));
+      }
+      return { matrixWorld };
+    });
+    const vehicle = { kind: "medicalCar", x: 6, y: 0, z: 9, yaw: 0, body, bones, pivots };
+    const ride = { at: 45, vehicle, door: [side * 1.47, z - 0.80], seat: [side * 0.42, 0.62, z - 0.74],
+      side, floor: 0.32, way: boardWay("medicalCar", door), roof: rescue.ROOF_HAND };
+    const C = new Float64Array(32 * 7);
+    let samples = 0, overlap = 0, high = 0;
+    const r = play({ seed: 2 }, { ride, until: 100, each: (a, t, D) => {
+      if (a.st.phase !== "gets in" || D.capsules(0, C) < 13) return;
+      samples++;
+      for (const part of [5, 11]) { // forearm followed by hand
+        high = Math.max(high, C[(part + 1) * 7 + 1]);
+        const hit = capsulesInVehicle(models, C.subarray(part * 7), 2, vehicle);
+        overlap = Math.max(overlap, hit.deep);
+      }
+    } });
+    expect(r.a.st.done).toBe(true);
+    expect(samples).toBeGreaterThan(60);
+    expect(high).toBeGreaterThan(1.68);
+    expect(overlap).toBeLessThan(0.04);
   });
   it("waits beside a shut door, and goes in only when it stands open", () => {
     const doors = [0, 0, 0, 0], pivots = []; pivots[7] = [0.97, 0.9, 0.9]; const vehicle = { x: 6, y: 0.1, z: 9, yaw: 0.4, doors, pivots }, ride = { at: 45, vehicle, door: [1.45, 0.1], seat: [0.42, 0.44, -0.12], floor: 0.14, side: 1 };
