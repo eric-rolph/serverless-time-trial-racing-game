@@ -61,7 +61,7 @@ export class Gait {
     this.OX = pair(); this.OZ = pair(); this.OW = pair();                     // how they like to stand
     this.DUTY = pair(); this.leg = new Float64Array(33); this.was = new Float64Array(14); this.cut = true;                      // see legs(); 12: how far the legs are the ones worked out here, from 13 on how the feet lie
     // Left and right boarding contacts: world x, y, z, yaw, weight.
-    this.contacts = new Float64Array(10);
+    this.contacts = new Float64Array(10); this.entry = new Float64Array(10);
     this.on = false;
     this.is(seed);
   }
@@ -78,7 +78,7 @@ export class Gait {
   reset() {
     this.cut = true;
     this.NEED.fill(0);
-    this.contacts.fill(0);
+    this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
     this.walk = this.run = this.back = this.across = 0; this.cad = 2; this.side = 0; this.sideV = 0; this.low = 0; this.high = this.up = NaN; this.base = this.soft = this.softV = this.short = 0; this.front = 0; this.drop = 0; this.reach = 0; this.lower = 0; this.dx = 0; this.roll = this.turn = 0; this.dz = 0;
     this.blend = 1; this.lean = 0; this.leans = false; this.more = 0; this.rest = 1 + 6 * some(this.seed, 8); this.settle = 0; this.calm = 0; this.k = 0; this.dt = 0; this.miss = 0; this.relax = 0; this.sat = false;
@@ -264,6 +264,23 @@ export class Gait {
    */
   solve(y, hips, ground) {
     const dt = this.dt, s = this.s, free = this.free || this.sits; this.hips = hips;
+    // A walk to the door rarely ends exactly on the fitted boarding marks.
+    // Finish the last step, then adjust the other foot before climbing in.
+    if (this.held && (!this.sat || this.cut)) {
+      for (let i = 0; i < 2; i++) {
+        const o = 5 * i, keep = this.entry, at = this.contacts;
+        keep[o + 4] = 0;
+        if (!this.on || this.cut || this.blend < 0.95 || this.leg[31 + i] < 0.95 ||
+            at[o + 4] < 0.95 || Math.hypot(this.X[i] - at[o], this.Z[i] - at[o + 2]) > 0.32 * s ||
+            Math.abs(this.Y[i] - at[o + 1]) > 0.08 * s) continue;
+        keep[o] = this.X[i]; keep[o + 1] = this.Y[i]; keep[o + 2] = this.Z[i];
+        keep[o + 3] = this.W[i];
+        keep[o + 4] = Math.hypot(this.X[i] - at[o], this.Z[i] - at[o + 2], 0.11 * s * wrap(this.W[i] - at[o + 3])) / s;
+      }
+      this.entryTime = 0;
+      this.entryFirst = this.U[0] >= 0 ? 0 : this.U[1] >= 0 ? 1 : this.entry[4] > this.entry[9] ? 0 : 1;
+      this.entryLift = this.C[this.entryFirst];
+    } else if (this.held) this.entryTime += dt;
     if (free || !this.on) {
       this._plant(y, ground); this.on = true; this.settle = 0;
       if (this.n <= 1 || !(this.high > 0)) { this.blend = free ? 0 : 1; this.base = y; this.high = this.up = this.soft = hips; this.softV = this.short = this.side = this.sideV = this.dx = this.roll = this.turn = 0; }
@@ -275,9 +292,21 @@ export class Gait {
       // Only a foot reaching the road is constrained. The other follows
       // its fitted path over the door sill or stays on the cab step.
       if (this.held) for (let i = 0; i < 2; i++) {
-        const o = i * 5, at = this.contacts;
-        if (!(at[o + 4] > 0)) continue;
-        this.X[i] = at[o]; this.Y[i] = at[o + 1]; this.Z[i] = at[o + 2]; this.W[i] = at[o + 3];
+        const o = i * 5, at = this.contacts, keep = this.entry, weight = at[o + 4];
+        if (!(weight > 0)) { keep[o + 4] = 0; continue; }
+        let k = 0;
+        if (keep[o + 4]) {
+          // Lift before moving across the road. Let the first boot settle
+          // before picking up the other one. Small adjustments stay low.
+          const first = i === this.entryFirst, u = clamp(this.entryTime / 0.225 - (first ? 0 : 1), 0, 1);
+          k = (1 - smooth(0.16, 0.84, u)) * weight;
+          const up = Math.min(0.042, 0.014 + 0.18 * keep[o + 4]);
+          this.C[i] = mix(first ? this.entryLift : 0, up, smooth(0, 0.30, u)) * (1 - smooth(0.70, 1, u)) * weight;
+          if (u === 1) keep[o + 4] = 0;
+        }
+        this.X[i] = mix(at[o], keep[o], k); this.Y[i] = mix(at[o + 1], keep[o + 1], k);
+        this.Z[i] = mix(at[o + 2], keep[o + 2], k);
+        this.W[i] = at[o + 3] + wrap(keep[o + 3] - at[o + 3]) * k;
         this.LIE[i] = 0; this.FLAT[i] = 1;
         this._slope(i, ground);
         this.TILT[i] = this.TT[i]; this.SIDE[i] = this.ST[i];
