@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Two independent 3D clients, their normal controls and the real RTC data channel.
-// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap] [--grid] [--profile] [--relay]
+// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap] [--grid] [--profile] [--both-hd] [--timing] [--cpu-profile] [--relay]
 // Requires Chrome and tools' Playwright dependency. Queue this GPU job on the shared PC.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -14,11 +14,15 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 
 const { values } = parseArgs({ options: {
+  "both-hd": { type: "boolean" }, timing: { type: "boolean" }, "cpu-profile": { type: "boolean" },
   lap: { type: "boolean" }, profile: { type: "boolean" }, grid: { type: "boolean" }, relay: { type: "boolean" },
   dir: { type: "string", default: "public" }, out: { type: "string" }, delay: { type: "string", default: "0" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
 assert.ok(!values.profile || (values.lap && values.out), "Use --profile with --lap and --out. Queue performance runs alone.");
+assert.ok(!(values["both-hd"] || values["cpu-profile"]) || values.profile, "Use diagnostic flags with --profile");
+assert.ok(!values.timing || (values.profile && values.dir === "public" && !values["cpu-profile"]),
+  "Use --timing with --dir public --profile, separately from CPU profiling");
 const delay = Number(values.delay);
 assert.ok(Number.isFinite(delay) && delay >= 0 && delay <= 150);
 if (values.out) mkdirSync(values.out, { recursive: true });
@@ -36,7 +40,7 @@ const picture = async (page, name) => {
 };
 
 async function open(browser, url, seat) {
-  const context = await browser.newContext({ viewport: values.profile && seat === 0 ? { width: 1920, height: 1080 } : { width: 1024, height: 640 }, serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport: values.profile && (seat === 0 || values["both-hd"]) ? { width: 1920, height: 1080 } : { width: 1024, height: 640 }, serviceWorkers: "block" });
   const fail = message => errors.push("Driver " + (seat + 1) + " " + redact(message).slice(0, 240));
   if (relay) await context.addInitScript(() => { globalThis.apexRelay = "wss://relay.invalid/duel"; });
   await context.routeWebSocket(/.*/, async ws => {
@@ -328,6 +332,33 @@ async function completeLap() {
     for (let t = 0; t < 10 && !world.result; t++) world.step(pair);
   }
   assert.equal(world.result.reason, "Finish");
+  // The unbundled build lets us observe timing without shipping runtime
+  // hooks. Keep only relative times and tick numbers, never packet contents.
+  if (values.timing) await both(page => page.evaluate(async () => {
+    const { OnlineRace } = await import("/js/online-race.js");
+    const p = OnlineRace.prototype;
+    const { start, pump, step, noteArrival } = p;
+    const trace = window.raceTiming = { step: [], ready: [], reads: [], waits: [] };
+    p.start = function (delay, zero) {
+      trace.delay = delay;
+      return start.call(this, delay, zero);
+    };
+    p.noteArrival = function (i, at) {
+      trace.ready.push([i, at - this.zero, this.now() - this.zero]);
+      return noteArrival.call(this, i, at);
+    };
+    p.pump = function () {
+      const result = pump.call(this);
+      if (this.phase === "live") trace.step.push([this.now() - this.zero, this.world.tick, this.reserve, this.trim]);
+      return result;
+    };
+    p.step = function () {
+      const tick = this.world.tick, before = this.stalls, result = step.call(this);
+      if (this.stalls > before) trace.waits.push([this.now() - this.zero, tick]);
+      if (tick % 10 === 0 && this.world.tick === tick + 1) trace.reads.push([this.now() - this.zero, tick]);
+      return result;
+    };
+  }));
   await both(async (page, seat) => {
     await page.evaluate(tape => {
       const { input, onlinePhase } = window.__sttr;
@@ -348,8 +379,22 @@ async function completeLap() {
     }, tapes[seat]);
     await page.locator("#onlineReady").click();
   });
+  // Only profile the race. Keep the pairing codes and all lobby activity out
+  // of the capture. Measure release pacing separately without the sampler.
+  let cdp;
+  if (values["cpu-profile"]) {
+    cdp = await pages[0].context().newCDPSession(pages[0]);
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 1000 });
+    await cdp.send("Profiler.start");
+  }
   await both(page => page.waitForFunction(() => ["done", "void"].includes(window.__sttr.onlinePhase()),
     null, { timeout: 200000 }));
+  if (cdp) {
+    const { profile } = await cdp.send("Profiler.stop");
+    await cdp.detach();
+    await writeFile(join(values.out, "host.cpuprofile"), JSON.stringify(profile));
+  }
   const final = await both(page => page.evaluate(() => window.__sttr.online()));
   for (const r of final) {
     assert.equal(r.phase, "done");
@@ -374,10 +419,27 @@ async function completeLap() {
       assert.ok(sampling[i].count >= Math.ceil(tick / 10) && sampling[i].min >= -0.001, "invalid input deadline");
       return { tick, rtt, delay, stalls, worstWait, reserve, sampleLagMs: sampling[i] };
     });
+    if (values.timing) await both(async (page, i) => {
+      const trace = await page.evaluate(() => window.raceTiming);
+      const link = links[i];
+      assert.equal(trace.reads.length, Math.ceil(link.tick / 10));
+      assert.equal(trace.waits.length, link.stalls);
+      assert.equal(trace.delay, link.delay);
+      const ms = trace.reads.map(([time, tick]) => time - tick * 2.5).sort((a, b) => a - b);
+      const at = p => +ms[Math.ceil(ms.length * p) - 1].toFixed(2);
+      link.appliedMs = { p50: at(.5), p95: at(.95), p99: at(.99), max: at(1) };
+      link.heldFrames = trace.step.filter(([, tick], j, steps) => tick && tick === steps[j - 1]?.[1]).length;
+      await writeFile(join(values.out, i ? "b-timing.json" : "a-timing.json"), JSON.stringify(trace));
+    });
     await writeFile(join(values.out, "links.json"), JSON.stringify(links, null, 2));
     const host = results[0];
     assert.deepEqual([host.width, host.height, host.targetFps], [1920, 1080, 60]);
     assert.ok(host.enoughData, "host drive too short to evaluate");
+    if (values["both-hd"]) {
+      const guest = results[1];
+      assert.deepEqual([guest.width, guest.height, guest.targetFps], [1920, 1080, 60]);
+      assert.ok(guest.enoughData, "guest drive too short to evaluate");
+    }
   }
   await picture(pages[0], "finish");
   console.log("PASS  Complete Club race through WebRTC matches offline ticks, winner and all car hashes", world.result);

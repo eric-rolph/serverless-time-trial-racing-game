@@ -89,7 +89,7 @@ export class OnlineRace {
     this.stalls = this.worstWait = this.reserve = 0;
     this.lastPump = this.frameMs = null;
     this.arrivals = [];
-    this.jitter = this.trim = 0;
+    this.jitter = this.trim = this.wakeLag = 0;
     this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
     this.cover = 0;
@@ -207,6 +207,12 @@ export class OnlineRace {
   noteArrival(i, collectedAt) {
     const arrivals = this.arrivals;
     const now = this.now(), elapsed = now - collectedAt;
+    // Measure lost time between the fixed sampling deadline and dispatch
+    // separately from transit. One late callback should not tax a whole lap.
+    // Ignore ordinary timer rounding. Cap a single observation at
+    // one group and smooth over about 400 ms of verified pairs.
+    const overdue = collectedAt - (this.zero + i * MS);
+    this.wakeLag += (Math.max(0, Math.min(MS, overdue - 1.5)) - this.wakeLag) / 16;
     // Several disclosures arriving together after a pause are one
     // observation. Keep the freshest without losing the spike signal.
     if (now - this.lastArrival < 4) arrivals[arrivals.length - 1] = Math.min(arrivals.at(-1), elapsed);
@@ -231,12 +237,15 @@ export class OnlineRace {
     const floor = i <= this.coverThrough ? this.cover : 0;
     if (arrivals.length === HISTORY) {
       const high = arrivals.slice().sort((a, b) => a - b)[Math.floor(HISTORY * .9)];
-      const room = this.delay - high;
-      // Short frames run out of verified inputs sooner. Allow up to
-      // 16 ms extra, stepping up by 2 ms or down by 1 ms per update.
+      // Both commitment and disclosure can sit behind a busy paint.
+      // Allow at most 6 ms per pass. On an idle tab this adds nothing.
+      const busy = Math.min(6, this.wakeLag);
+      const room = this.delay - high - 2 * busy;
+      // Short frames run out of verified inputs sooner. Add at most
+      // 5 ms or give back 1 ms per update, preserving the transit readout.
       const cushion = Math.max(-12, 7 - (this.frameMs ?? MS) * .65);
-      const want = Math.max(0, Math.min(16, cushion - room));
-      this.jitter += Math.max(-1, Math.min(2, want - this.jitter));
+      const want = Math.max(0, Math.min(16 + busy, cushion - room));
+      this.jitter += Math.max(-1, Math.min(5, want - this.jitter));
 
       // Give back excess launch delay only on a consistently faster
       // connection. Leave 14 ms of headroom and a full input group.
@@ -328,12 +337,18 @@ export class OnlineRace {
     // A long render or a drained network queue must not teleport the field
     // through a corner. Base recovery on the preceding display cadence.
     // Unspent time remains in lag, so no 400 Hz tick or control is skipped.
-    const target = Math.max(0, lag - this.reserve + this.trim);
+    // Keep moving as the buffer grows. Bank at most a quarter of the
+    // current frame when verified input is available. Never borrow time.
+    const available = Math.max(0, lag + this.trim);
+    const pace = this.world.tick ? Math.min(available, gap * 0.75) : 0;
+    const target = Math.max(available - this.reserve, pace);
     // A second pump in the same paint must not initialise the estimator
     // with a fraction of a millisecond and starve a slower display.
     if (gap > 0 && this.frameMs == null) this.frameMs = Math.max(MS / 3, Math.min(100, gap));
     const limit = Math.max(MS, STEP * Math.ceil(1.6 * (this.frameMs ?? MS) / STEP));
-    this.budget = Math.min(target, limit);
+    // A short paint following a long frame can otherwise spend nearly
+    // two frames of physics at once. Carry the rest of the debt forward.
+    this.budget = Math.min(target, limit, this.world.tick ? gap + MS / 2 : limit);
     if (gap > 0) this.frameMs += (Math.min(gap, 2 * this.frameMs, 125) - this.frameMs) / 8;
   }
   // The render loop may request fewer ticks. No frame can make time run

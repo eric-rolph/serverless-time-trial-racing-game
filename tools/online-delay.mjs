@@ -1,5 +1,6 @@
 // Run with Node 22+ from the root of the Apex source checkout. No network.
 // --matrix for asymmetric clocks and stalls, --grid for mixed four-car races.
+// --busy to delay input and packet handlers while each browser draws.
 // --links for repeatable relay-free jitter, ordered retries and route changes.
 // --aids runs both drivers' pedals through the shared tyre controller.
 // Replays one fixed pair of pre-recorded, legal inputs. This tests the protocol
@@ -16,6 +17,7 @@ const aids = process.argv.includes("--aids");
 const grid = process.argv.includes("--grid");
 const matrix = process.argv.includes("--matrix");
 const links = process.argv.includes("--links");
+const busy = process.argv.includes("--busy");
 const seed = Number(process.argv.find(a => a.startsWith("--seed="))?.slice(7) ?? 0);
 assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff);
 assert.ok(!(matrix && links), "choose either --matrix or --links");
@@ -85,7 +87,10 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
       // Optional fixed scheduling cost per commitment and disclosure. The
       // actual WebCrypto calls still run. This is an assumption, not a CPU timing.
       if (data[0] === "c" || data[0] === "d") transit += dispatch;
-      let arrival = time + transit;
+      // A WebCrypto completion scheduled inside a paint runs once
+      // the main thread is free to dispatch the input packet.
+      const input = data[0] === "c" || data[0] === "d";
+      let arrival = (input ? afterPaint(seat, time) : time) + transit;
       if (elapsed >= 2000 && spike && ((elapsed - 2000) % 1000) < 25) arrival += spike;
       if (elapsed >= 5000 && elapsed < 5000 + outage) arrival = Math.max(arrival, start + 5000 + outage);
       arrival = Math.max(arrival, wire.at(-1)?.at ?? 0);
@@ -106,10 +111,22 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     return at >= start && at < start + stall ? start + stall : at;
   }
   function drawAt(i) { return frame[i] * 1000 / rate[i] + (i ? phase : 0); }
-  function arrivalAt(i) { return available(i, wires[i][0]?.at ?? Infinity); }
+  // Deterministic load from lights out. Each frame occupies 35-85% of
+  // the display period, capped at 20 ms. Calendar-based so rechecking
+  // an arrival never samples a new delay or consumes a network RNG draw.
+  function afterPaint(i, at) {
+    if (!busy || !Number.isFinite(at) || !(at >= racers[i].zero - origin[i])) return at;
+    const period = 1000 / rate[i], offset = i ? phase : 0;
+    const index = Math.floor((at - offset) / period + 1e-8);
+    const start = offset + index * period;
+    const fraction = ((Math.imul(index + seed, 1597334677) ^ (i ? 0x51234891 : 0)) >>> 0) / 4294967296;
+    return Math.max(at, start + Math.min(20, period * (0.35 + fraction * 0.50)));
+  }
+  const handlerAt = (i, at) => afterPaint(i, available(i, at));
+  function arrivalAt(i) { return handlerAt(i, wires[i][0]?.at ?? Infinity); }
   for (let watchdog = 0; watchdog < 250000; ++watchdog) {
     const draw = [available(0, drawAt(0)), available(1, drawAt(1))];
-    const input = racers.map((p, i) => frameOnly ? Infinity : available(i, p.nextInputAt - origin[i] + 1.5));
+    const input = racers.map((p, i) => frameOnly ? Infinity : handlerAt(i, p.nextInputAt - origin[i] + 1.5));
     time = Math.min(draw[0], draw[1], input[0], input[1], arrivalAt(0), arrivalAt(1));
     for (let i = 0; i < 2; ++i) {
       while (arrivalAt(i) <= time + 1e-7) racers[i].receive(wires[i].shift().data);
@@ -215,4 +232,4 @@ for (const [index, row] of results.entries()) {
   const refusal = profiles[index].rtt > 450 || profiles[index].outage > 700 || profiles[index].stall > 700;
   assert.equal(row.status, refusal ? "void" : "matched", row.name);
 }
-console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,links,seed,aids,frameOnly,profiles,results},null,2));
+console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,links,busy,seed,aids,frameOnly,profiles,results},null,2));
