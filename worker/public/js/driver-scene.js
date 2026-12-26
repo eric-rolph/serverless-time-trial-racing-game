@@ -1474,7 +1474,11 @@ class Actor {
       m.shake(1.5, 0.22, 1.1);
       yield 0.9;
     }
-    this.arms(0.7);
+    // Retract the wrist toward the body as the driver rises past the tyre.
+    if (d < 1.0) {
+      m.rest(i, 0.62, { arc: [0, 0.08, -0.19] });
+      if (this.free(1 - i)) m.rest(1 - i, 0.7);
+    } else this.arms(0.7);
     m.bend(0.05, 0, 0, 0.7);
     m.onFeet(0.85);
     yield 0.85;
@@ -2509,9 +2513,11 @@ class Actor {
     if (this.free(i)) {
       // Reach up outside the door frame before laying the palm on the roof.
       // The contact belongs to the tilted car, just like the seat and sill.
+      // With the back hand occupied, brace the free hand above the
+      // doorway and keep that elbow outside the front pillar.
       const roof = [0, 0, 0];
-      set3(roof, d * R.roof[0], R.roof[1], w.z + (i === back ? -0.24 : 0.20));
-      m.hand(i, AT.OTHER, roof, [-d, 0, 0], [0, -1, 0], 0.7, { grip: "flat", arc: [d * 0.16, 0.23, 0], pole: [0, -0.6, -1] });
+      set3(roof, d * R.roof[0], R.roof[1], w.z + (i === back ? -0.24 : -0.06));
+      m.hand(i, AT.OTHER, roof, [-d, 0, 0], [0, -1, 0], 0.7, { grip: "flat", arc: [d * 0.16, 0.23, 0], pole: i === back ? [0, -0.6, -1] : [d, 0.1, 0.6] });
     }
     if (this.free(1 - i)) m.rest(1 - i, 0.5);
     const thigh = (k) => {
@@ -2692,7 +2698,10 @@ class Actor {
     yield 0.5;
     this.mark("waves the marshals in");
     this.st.wants = "marshal";
+    // Turn to face the marshals before swinging the arms past a nearby barrier.
+    const tight = !sp.clear(m.x, m.z, 0.70, BODY_ID + this.slot);
     for (let k = 0; k < 7; k++) {
+      if (tight && Math.abs(wrap(this.face - m.yaw)) > 0.8) { yield k ? 0.37 : 0.5; continue; }
       for (let i = 0; i < 2; i++) {
         const s = i ? -1 : 1;
         m.hand(i, AT.CHEST, [s * (k % 2 ? 0.44 : 0.10), 0.66, 0.08], [s * (k % 2 ? 0.5 : -0.4), 1, 0], [0, 0, 1], k ? 0.36 : 0.5, { grip: "open", pole: [s, -0.2, -0.1], arc: k ? null : [s * 0.10, 0, 0.32] });

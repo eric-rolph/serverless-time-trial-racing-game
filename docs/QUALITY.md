@@ -186,6 +186,15 @@ The remaining three contacts also occurred in the original run. A hand reaches i
 
 For each starting index 0, 32, 64 and 96, run `node tools/crew_clip.mjs --tracks club,gp --from 0 --runs 32 --json clip0.json` with the corresponding index and a distinct file name. The tool returns a failure status when it records a crew fault. Keep the reports from every batch.
 
+## Driver movement near responders
+
+The browser and the scene tests now give the driver the same list of moving rescue vehicles. The browser already did this in the entry point. Connecting the list in the incident simulation itself removed an artificial crossing with the crane truck from the test. With that correction alone, the first 128 scenes had seven sustained driver overlaps. The following comparison uses that corrected baseline on both sides.
+
+- The driver draws the hand away from the tyre while standing, faces the marshals before waving near a barrier and braces the free hand above the doorway while carrying the helmet.
+- A first trial added time to the gestures. Two other scenes developed new overlaps. The retained version follows the original schedule.
+- The same four batches above went from seven sustained driver overlaps to zero. Three crew contacts remained. A further 64 scenes went from one sustained driver overlap to zero, with eight separate crew contacts. All 192 scenes finished with the same recorded completion times and sets of crew actions as their baselines.
+- To repeat the second check, run `node tools/crew_clip.mjs --tracks club,gp,rot-916937 --from 128 --runs 32 --json check128.json`, then repeat from 160 using a new file. The tool counts sustained overlap for at least 0.1 seconds. Brief contact can remain. The tests measure geometry and timing, with no score for how natural a gesture looks.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.

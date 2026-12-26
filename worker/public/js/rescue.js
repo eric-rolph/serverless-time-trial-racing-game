@@ -916,6 +916,8 @@ export class RescueDirector {
     /** The driver of each wreck (driver-scene.js). */
     this._ownDrivers = drivers === undefined;
     this.drivers = drivers !== undefined ? drivers : new DriverScene({ THREE: T, scene, ambience, layout: this.layout, track, crowdLife, applyWorldAtmosphere, seed });
+    // The incident simulation also runs without the browser entry point.
+    if (this._ownDrivers) this.drivers.vehicles = this.vehicles;
     if (this.drivers) this.drivers.held = (slot) => { const s = this.scenes[slot]; return s?.on && s.posed ? s : null; };
     this.queue = Array.from({ length: 8 }, () => ({ on: false, asked: false, looked: 0, pos: new T.Vector3(), quat: new T.Quaternion(), hasQuat: false, level: 1, fire: false, overturned: false, byPlayer: false, carIndex: -1, hasCar: true, rolling: false, age: 0, flags: 0, severity: 0.5, hitBy: undefined, model: undefined, team: undefined, condition: undefined }));
     this.crew = Array.from({ length: MAX_CREW }, (_, i) => new Crew(i));
