@@ -945,7 +945,8 @@ export class AIRaceManager {
       const team = resolveTeamLivery(p.teamId ?? p);
       const key = team.id;
       if (this._meshPool.has(key)) continue;
-      const mesh = buildCar(team, 1, true, false, this.heroAssets, { rival: true });
+      // The online field borrows at most the first three entries in insertion order.
+      const mesh = buildCar(team, 1, true, false, this.heroAssets, { rival: true, movingHubs: this._meshPool.size < 3 });
       mesh.visible = false;
       mesh.userData.isAICar = true;
       const badgeHex = team.id === "nocturne" ? team.accentHex : team.primaryHex;

@@ -1,6 +1,7 @@
 // Render the other seats with the existing local AI fleet. The online
 // simulation owns their poses. No second controller runs on these meshes.
 import { STATUS } from "./sim.js";
+import { brakingLock, carMotion, drawRival, liveMotion } from "./online-motion.js";
 
 export const waitCount = count => count + (count === 1 ? " wait" : " waits");
 export const seatLabel = i => ["Host", "Guest", "AI 1", "AI 2"][i];
@@ -23,6 +24,7 @@ export function fleet(ai, count, seat) {
     if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = false;
     return {
       id: "online" + i, i, mesh, code: seatLabel(i), hexCss: ["#59e1d6", "#ffb34e", "#e898ff"][j],
+      motion: carMotion(), poseAt: -Infinity, lightsAt: -Infinity,
       voice: { id: "online" + i, draft: 0, pop: 0, lockup: 0 },
     };
   });
@@ -31,6 +33,7 @@ export function fleet(ai, count, seat) {
 export function hideFleet(rows) {
   for (const { mesh } of rows) {
     mesh.visible = false;
+    mesh.userData.setWheelPose?.(0, 0, 0, 0, 0);
     if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = true;
   }
 }
@@ -115,7 +118,7 @@ export class OnlineField {
     }
   }
 
-  draw(now, alpha, poseGroup) {
+  draw(now, alpha, poseGroup, eye = null, forward = null) {
     this.board.update();
     this.dots.length = this.nearby.length = 0;
     const own = this.board.player, height = this.world.states[own.i].pos[1];
@@ -124,7 +127,7 @@ export class OnlineField {
       mesh.visible = !this.world.out?.[i];
       if (!mesh.visible) continue;
       const sim = this.world.sims[i], input = this.world.inputs?.[i];
-      const w = state.wheels[0], speed = state.speed;
+      const speed = state.speed;
       r.pos = state.pos;
       this.dots.push(r);
       // Keep cars on another level on the map without triggering a
@@ -136,14 +139,22 @@ export class OnlineField {
         this.nearby.push(r);
       }
       poseGroup(mesh, r.prev, state, alpha);
-      mesh.userData.setWheelPose?.(w.steer, w.spin, 0, 0, speed);
-      mesh.userData.updateTelemetry?.({
-        rpm: sim.rpm(), gear: sim.gear(), speed, speedKmh: speed * 3.6,
-        throttle: (input?.throttle ?? 0) / 65535, brake: (input?.brake ?? 0) / 65535,
-        steerAngle: w.steer, rimAngle: w.steer * 2.4, steer: w.steer / .52,
-        drsOpen: sim.drsOpen(), drs: sim.drsOpen() > .5, wetness: 0, latG: 0, lonG: 0,
-        timeSec: now * .001, cameraMode: "chase", backfire: 0,
-      });
+      // The chassis, audio and proximity always follow every frame. In
+      // mirrors and far from the camera, spend less time on the suspension
+      // and cockpit. A brake or wing change is immediately visible.
+      const dx = eye ? r.pos[0] - eye.x : 0;
+      const dy = eye ? r.pos[1] - eye.y : 0;
+      const dz = eye ? r.pos[2] - eye.z : 0;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const behind = forward && dx * forward.x + dy * forward.y + dz * forward.z < -3;
+      const far = d2 > 60 * 60 || (behind && d2 > 18 * 18);
+      const lights = (input?.brake > 3276 ? 1 : 0) | (sim.drsOpen() > .5 ? 2 : 0);
+      const changed = lights !== r.lights;
+      if (far && !changed && now - r.poseAt < (d2 > 125 * 125 ? 100 : 33)) continue;
+      r.poseAt = now;
+      const details = changed || (d2 <= 35 * 35 && !behind) || now - r.lightsAt >= 66;
+      if (details) { r.lightsAt = now; r.lights = lights; }
+      drawRival(mesh, liveMotion(r.motion, r.prev, state, sim, input, alpha), details);
     }
   }
 
@@ -160,6 +171,7 @@ export class OnlineField {
       voice.rpm = sim.rpm(); voice.gear = sim.gear(); voice.speed = state.speed;
       voice.throttle = (input?.throttle ?? 0) / 65535;
       voice.brake = (input?.brake ?? 0) / 65535;
+      voice.lockup = brakingLock(state, voice.brake);
       this.voices.push(voice);
     }
     return this.voices;

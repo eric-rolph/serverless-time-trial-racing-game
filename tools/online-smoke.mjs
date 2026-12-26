@@ -117,6 +117,20 @@ async function reviewRace(page, driver, finish) {
     const app = window.__sttr, r = app.postFx.renderer;
     return !app.fault && !r.getContext().isContextLost() && r.info.render.calls > 0;
   }), "3D review stopped rendering");
+  // The big gauges must follow the focus, including the pedal result
+  // after assists. A replay opened after a race used to show stale bars.
+  for (const name of ["Guest", "Host"]) {
+    await page.locator("#online" + name).click();
+    await page.waitForFunction(n => document.getElementById("shiftMode").textContent === n, name);
+    const hud = await page.evaluate(n => {
+      const el = id => document.getElementById(id);
+      const row = el("online" + n).parentElement.children;
+      const bar = id => Math.round(100 * new DOMMatrix(el(id).style.transform).a);
+      return { bars: [bar("gas"), bar("braking")],
+        trace: [2, 3].map(k => parseInt(row[k].style.getPropertyValue("--level"), 10)) };
+    }, name);
+    assert.deepEqual(hud.bars, hud.trace, name + " pedals do not match the review");
+  }
   const markedValues = await page.locator("#onlineInspector .netTrace span").allTextContents();
   await picture(page, "incident-review");
   await page.locator("#onlineReviewExit").click();

@@ -237,6 +237,19 @@ The previous client could ask the graphics driver for its first indexed characte
 
 These single runs used the same 74.845 s Club driving trace, nine held files and a 56,295-vertex replacement mesh on a Ryzen 7 9800X3D and an RTX 5090. They measure a specific hitch on that machine. They do not establish GTX 1080 performance, a faster average or a shorter download. `--draws` adds per-draw timing and upload data for diagnosis and changes the workload. Leave it off for performance comparisons.
 
+## Incident review and wheel motion
+
+Run `node tools/review-motion.mjs` with the staged kernel. The default case uses the archived Caldanche revision 1 race. Give it a four-car recording from that circuit to check another version. It replays the inputs in a second world, checks each active driver's controls on every tick and compares all the wheels at recorded marks, incidents, start and finish. It samples intermediate wheel errors every ten ticks.
+
+| Four-car review | Wheel samples | Prior rotation error p95 | New rotation error p95 | Hub position error p95 | Peak hub error |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Archived revision 1 | 64,976 | 167.39 deg | 0.34 deg | 1.93 mm | 10.35 mm |
+| Assisted revision 3 | 62,112 | 167.95 deg | 0.36 deg | 2.11 mm | 4.89 mm |
+
+Previously all four tyres used the first tyre's rotation. Counting each tyre's full turns between samples preserves rotation through wraps and reversals. The two recordings produced 317,672 matching sets of steering and pedal values. At the 304 selected wheel poses, hub errors were below 0.01 mm and rotation errors below 0.0001 degrees. This measures agreement with the simulation. It does not measure a real tyre. The extra local wheel and command cache is bounded at 2.86 MiB for a four-car race. It adds no bytes to network packets or exported recordings.
+
+With the moving hubs and distance-based detail enabled, two 69.25 s Club runs on this PC produced 77.6 and 79.4 fps on the 1080p host and 75.8 and 77.3 fps on the 1024 x 640 guest. Both hosts measured 18.3 ms p95 and 24.3 ms p99. One run exceeded 50 ms once on each client and the other passed the full frame gate. Both browsers and the offline world agreed on the state of all cars and a finish on tick 27,699. These runs preceded the final audio and inspector changes. The results still vary, especially when both clients share hardware.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.

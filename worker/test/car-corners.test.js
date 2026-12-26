@@ -128,6 +128,33 @@ describe("joints of the front corners", () => {
 });
 
 describe("drums and wheels that steer", () => {
+  it("follows four simulated hubs in a banked turn and resets the pooled mesh", () => {
+    const rival = buildCar(0x2a62c8, 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
+    rival.position.set(83, 1, -507);
+    rival.rotation.set(.05, 1.87, -.21);
+    rival.updateMatrixWorld(true);
+    const wheels = rival.userData.attachedWheels;
+    const rest = wheels.map(p => p.position.clone());
+    const pose = rest.map((v, i) => ({
+      pos: v.clone().add(new Vector3(0, (i - 2) * .015, 0)).applyMatrix4(rival.matrixWorld).toArray(),
+      spin: i * .82, steer: [.11, .15, .004, -.006][i], load: .8, temp: 85,
+      slipRatio: i ? .1 : -1, slipAngle: .05, compression: .047,
+    }));
+    rival.userData.setWheelPose(0, 0, 0, 0, 32, 1, pose);
+    wheels.forEach((pivot, i) => {
+      const w = pose[i];
+      expect(pivot.getWorldPosition(new Vector3()).distanceTo(new Vector3(...w.pos))).toBeLessThan(1e-6);
+      expect(pivot.rotation.y).toBeCloseTo(w.steer);
+      expect(pivot.children[0].rotation.x).toBeCloseTo(w.spin);
+    });
+    rival.userData.setWheelPose(.18, .57);
+    wheels.forEach((pivot, i) => {
+      expect(pivot.position.distanceTo(rest[i])).toBeLessThan(1e-6);
+      expect(pivot.rotation.y).toBeCloseTo(i < 2 ? .18 : 0);
+      expect(pivot.children[0].rotation.x).toBeCloseTo(.57);
+    });
+  });
+
   it("turn the front drums and track rods of a rival with its wheels", () => {
     const rival = buildCar(0x2a62c8, 1, true, false, { ar01Body }, { rival: true });
     for (const [slot, wheel] of [["FR", 0], ["FL", 1]]) {

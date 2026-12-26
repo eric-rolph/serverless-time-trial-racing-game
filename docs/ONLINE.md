@@ -78,6 +78,12 @@ Both schedulers reproduced all car hashes and the result in 15 of 16 cases per g
 
 For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --lap --profile` after building the site. In one local two-browser run on a Ryzen 7 9800X3D and RTX 5090, p95 input lateness fell from 16.4/17.3 to 9.9/10.3 ms. The negotiated buffer changed from 40 to 35 ms. Repeat on the target machines and network before drawing conclusions about driving feel.
 
+## Following one car
+
+The main pedals, rev lights, battery and lock warning follow the selected car, including an AI driver. The smaller rows keep both human requests visible. At the start, the pedals are at rest. At retirement the controls still describe the last driving tick. The retire message advances no physics.
+
+The viewer rebuilds the sixteen wheel positions, steering angles, rotations, tyre loads and temperatures from a four-car recording. The tyre audio uses each wheel's slip. Stepping back restores the wing position. The hands use the steering command because replays contain no device calibration. Pausing at one of your recorded marks shows the simulated pose at that tick. Between samples, including another driver's private marks added by Compare, the viewer interpolates the visuals. The displayed inputs still come from the selected tick.
+
 ## When the connection changes
 
 A fast display can paint the same car position twice while the next pair of inputs is in transit. Apex keeps up to 40 recent observations from verified pairs. A short history tracks the typical exchange. The slower end of the longer history determines whether to hold up to 16 ms extra for ordinary variation. On a consistently faster connection, the browser gradually gives back up to 100 ms of unused launch delay. It keeps at least one 25 ms group of delay. A missing input stops advancement and uses up the recovered time.

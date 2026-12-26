@@ -6,7 +6,7 @@ export function inspector(view, { jump, focus, close }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Inspector"), list = el("Incident"), frame = el("Frame");
   const rows = [el("Host"), el("Guest")];
-  const { log, incidents, inputsAt } = view.review;
+  const { log, incidents, drivingAt } = view.review;
   const slot = seat => seat < 2 ? seat ^ log.seat : seat;
   const show = seat => focus(slot(seat) - 1);
   const start = { tick: 0, kind: "Start", seats: [] };
@@ -78,8 +78,8 @@ export function inspector(view, { jump, focus, close }) {
       if (tick === last) return;
       last = tick;
       frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + waitCount(log.stalls);
-      const applied = view.review.pedalsAt?.(tick);
-      inputsAt(tick).forEach(({ steer, throttle, brake }, i) => {
+      const { requested, applied } = drivingAt(tick);
+      requested.forEach(({ steer, throttle, brake }, i) => {
         const row = rows[i].parentElement.children;
         const s = Math.round(100 * steer / 32767);
         row[1].textContent = s ? (s > 0 ? "L " : "R ") + Math.abs(s) + "%" : "0%";

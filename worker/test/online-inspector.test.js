@@ -20,12 +20,12 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
     Compare: {}, Other: {}, Comparison: { removeAttribute: vi.fn() } };
   vi.stubGlobal("document", { getElementById: id => dom[id.slice("online".length)] });
   vi.stubGlobal("Option", class { constructor(label, value) { Object.assign(this, { label, value }); } });
-  const inputsAt = vi.fn(() => [
+  const drivingAt = vi.fn(() => ({ requested: [
     { steer: -16384, throttle: 65535, brake: 0 },
     { steer: 32767, throttle: 0, brake: 16384 },
-  ]);
+  ], applied: null }));
   const view = { timeSec: 0, review: {
-    log: { seat, tick: 4000, rtt: 40, stalls: 1 }, inputsAt,
+    log: { seat, tick: 4000, rtt: 40, stalls: 1 }, drivingAt,
     incidents: [{ kind: "Contact", tick: 731, seats: [0, 1] }],
   } };
   const focus = vi.fn(), jump = vi.fn(t => { view.timeSec = t; });
@@ -34,7 +34,7 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
   expect(jump).toHaveBeenCalledWith(731 / 400, false);
   expect(focus).toHaveBeenCalledWith(seat - 1);
   ui.update(seat - 1);
-  expect(inputsAt).toHaveBeenCalledWith(731);
+  expect(drivingAt).toHaveBeenCalledWith(731);
   const displayed = btn => btn.parentElement.children.slice(1).map(el => el.textContent);
   expect(displayed(host)).toEqual(["R 50%", "100%", "0%"]);
   expect(displayed(guest)).toEqual(["L 100%", "0%", "25%"]);
@@ -44,7 +44,7 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
   ui.update(guestIndex);
   expect(guest["aria-pressed"]).toBe("true");
   expect(host["aria-pressed"]).toBe("false");
-  expect(inputsAt).toHaveBeenCalledTimes(1);
+  expect(drivingAt).toHaveBeenCalledTimes(1);
   expect(guest.parentElement.children[3].style.setProperty).toHaveBeenCalledWith("--level", "25%");
   dom.Rewind.onclick();
   expect(jump).toHaveBeenLastCalledWith(0, true);
