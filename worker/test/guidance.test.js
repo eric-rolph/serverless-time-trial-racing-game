@@ -3,7 +3,7 @@ import { boardRows, ghostPlan, goalLine, medalOf, medalTimes, nextGoal, nextMeda
 import { adviceFor, plannedReference, QUIET_SEC, turnTimes, turnWindows } from "../public/js/lap-advice.js";
 import { Career, CAREER_KEY, outlinePath, packOutline } from "../public/js/career.js";
 import { guardNameBox, nameProblem, refereeState } from "../public/js/result-view.js";
-import { hintFor, HINTS } from "../public/js/first-steps.js";
+import { firstSteps, hintFor, HINTS, keyLine } from "../public/js/first-steps.js";
 import { challengeCard, challengeLink, challengeText, readChallenge } from "../public/js/challenge.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -297,6 +297,24 @@ describe("the result page", () => {
 });
 
 describe("the first laps", () => {
+  it.each([["thumb", "Slide to steer"], ["buttons", "Tap arrows to steer"], ["tilt", "Tilt to steer"]])(
+    "names %s and only the available pedals on the loading screen, grid and track", (steer, phrase) => {
+      const pad = { classList: { contains: () => false } };
+      vi.stubGlobal("document", {
+        getElementById: () => pad,
+        createElement: () => ({ textContent: "", append(text) { this.textContent += text; } }),
+      });
+      const guide = () => keyLine("touch").map((node) => node.textContent);
+      for (const autoGas of [false, true]) {
+        pad.classList.contains = () => false;
+        vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ steer, autoGas }) });
+        expect(guide()).toEqual([phrase, autoGas ? "Auto gas · hold Brake to slow" : "Gas and Brake on the right"]);
+        // Changing setup without reloading must win over the loading screen's values.
+        pad.classList.contains = (name) => name === steer || (name === "auto" && !autoGas);
+        expect(guide()[1]).toBe(autoGas ? "Gas and Brake on the right" : "Auto gas · hold Brake to slow");
+        expect(firstSteps.lineBox("touch").textContent).toBe(phrase);
+      }
+    });
   const calm = { speed: 30, progress: 0.3, offTrack: false, spin: false, toTurnM: null, sector: 0, ghostNear: false, line: true };
   it("speaks when it matters, once each", () => {
     const said = new Set();

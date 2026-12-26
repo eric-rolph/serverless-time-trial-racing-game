@@ -377,7 +377,7 @@
     </div>
     <div id="orderBox">
       <aside id="raceTower" class="hud" hidden aria-label="Live race standings">
-        <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">Lap 1 / 3</span><button id="orderSwitch" type="button" aria-label="Change what the table shows" title="Gap to the next car, gap to the first, or the cars near you (F2)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h9M2 8h12M2 12h6"/></svg><span id="orderWords">To next</span></button><span id="rtAiTag" hidden></span></div>
+        <div class="rtHead"><span id="rtPosBig">P1</span><span id="rtLap">Lap 1 / 3</span><button id="orderSwitch" type="button" aria-label="Change race gaps">INT</button><span id="rtAiTag" hidden></span></div>
         <ol id="rtList"></ol>
       </aside>
       <aside id="relativeBox" class="hud" hidden aria-label="Cars around you on the road">
@@ -756,7 +756,7 @@
     </div>
     <p id="response" role="status"></p>
     <div id="driverNotes" hidden></div>
-    <div id="sessionClock"><span></span><time></time></div>
+    <div id="sessionClock"><span></span><time></time><small id="pausedSplit" hidden></small></div>
     <div id="claimPrompt" class="claimBox" hidden>
       <span id="claimPromptMsg">Enter a driver name to post this lap.</span>
       <div class="claimRow">
@@ -771,6 +771,12 @@
     <div id="pauseQuick">
       <label for="quickVolume">Volume</label><input type="range" id="quickVolume" min="0" max="100" step="5"><output id="quickVolumeVal"></output>
       <label for="quickHud">Display size</label><input type="range" id="quickHud" min="80" max="200" step="5"><output id="quickHudVal"></output>
+      <label for="quickGaps">Race gaps</label>
+      <select id="quickGaps">
+        <option value="int" data-short="INT">To car ahead</option>
+        <option value="ldr" data-short="LEAD">To leader</option>
+        <option value="near" data-short="NEAR">Nearby cars</option>
+      </select>
     </div>
   </div>
   <section id="advice" aria-labelledby="adviceTitle" hidden>
@@ -848,7 +854,7 @@
           <span id="frameHint" class="sub"></span></div>
         <div class="row"><label for="postFx">Picture effects<small>Glow, contact shadows and lens effects</small></label><input type="checkbox" id="postFx" checked></div>
         <div class="row"><label for="engineStats">Show speed of the game<small>Pictures a second and graphics time</small></label><input type="checkbox" id="engineStats"></div>
-        <div class="row"><label for="saveDriveStats">Drive performance<small>Frame times from this drive. Saved locally.</small></label><button type="button" id="saveDriveStats" disabled>Save report</button></div>
+        <div class="row"><label for="saveDriveStats">Drive performance<small>Frame times and online input delay. Saved locally.</small></label><button type="button" id="saveDriveStats" disabled>Save report</button></div>
         <h3>While driving</h3>
         <div class="row"><label for="hudMode">Layout <kbd>U</kbd><small>Full, only the wheel in the cockpit, or like television</small></label>
           <select id="hudMode"><option value="full" selected>Full</option><option value="diegetic">Cockpit wheel only</option><option value="broadcast">Television</option></select></div>

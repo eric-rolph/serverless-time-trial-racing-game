@@ -300,7 +300,7 @@ With picture effects, exports up to nine megapixels average eight subpixel views
 
 ## About the car and circuits
 
-The cockpit uses a single rear camera shared between the mirrors. The update rate drops under load and narrow screens skip the camera. The front halo post is hidden by default for a clear single-screen view. Tire bulge and shear are visual estimates driven by the simulated load and slip.
+The cockpit shares a rear camera across the wing mirrors and the virtual mirror, including on narrow screens. Press V to toggle the virtual mirror. The camera updates less often under load and stops when all three mirrors are out of view. The front halo post is hidden by default for a clear single-screen view. Tire bulge and shear are visual estimates driven by the simulated load and slip.
 
 Generated circuits carry their own fictional name. Older track files get a stable one from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Weather and the added perimeter fencing are visual effects, except that wet practice also reduces grip.
 

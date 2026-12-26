@@ -423,7 +423,7 @@ The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs
 ### Braking references, queued braking and wheel output
 
 - The dry approach survey covered 14 Caldanche turns with a speed loss of at least 100 km/h and braking at least 70 m before entry. Twelve previously had the full 150, 100 and 50 m sequence. All 14 now do. The cockpit check saw all 47 boards by day and at night on both default and low detail (188 views). The six new boards add 36 triangles and share the existing batch. Short approaches retain only the signs that fit.
-- In 600 paired dry Pro keyboard stops with local simulations of online input queues, 417 shortened and 183 stayed identical. Across the changed stops, front lock dropped from 417 to eight. The 164 other locks remain. Short queues, analog controls and Normal mode keep their behavior. See [the test conditions and corner entry trade-off](FORMULA-26.md#queued-online-brake-commands).
+- In 592 paired dry Pro keyboard stops with local simulations of online input queues, 411 shortened and 181 stayed identical. Across the changed stops, front lock dropped from 411 to eight. The 162 other locks remain. An audit removed eight duplicate road and input combinations from the original 600. Short queues, analog controls and Normal mode keep their behavior. See [the test conditions and corner entry trade-off](FORMULA-26.md#queued-online-brake-commands).
 - In the wheel output harness, after 175 ms without a frame, the old buffered impulse was dropped. Peak initial demand in the startup probe fell from 74.73% to 4.22%. Reversed effort spent at most 6 ms pushing the old way in the sampled traces, down from 33–44 ms. These readings describe browser output. Physical motor response, driver comfort and the effect of device-specific filtering still require a wheel test. See [FFB timing](FFB.md#startup-steering-reversals-and-release).
 - The combined local run passed 173 tests in 11 suites. No changes to physics, saved driving commands or leaderboard formats.
 
@@ -465,3 +465,11 @@ the image. The repeated four-frame sample eliminated two extra scene passes.
 This measures draw work. Hardware frame times and physical phones need a
 separate test. Run `worker/test/mirrors.test.js` for camera selection, cadence,
 damage, context recovery and invalidation at the size boundary.
+
+### Seeing an overlap and reading a split
+
+A driver moving past two metres to either side first triggers the flank warning at the existing boundary. The light persists briefly as the other car leaves. A fixture moves that car by one centimetre per step with five centimetres of alternating position error. The light comes on once and clears once on both sides. The lateral and rear sweeps exercise amber and red as well. These tests use calculated car positions. They do not measure whether a driver sees or reacts to the warning.
+
+Time trial, an AI start and an online grid have separate records. Each grid gets a fresh clock. The timing tests compare sectors against the previous lap's bests, check both signs at 2.5 ms, and keep a tie neutral. The elapsed time to the last checkpoint must be subtracted once on a four-sector lap. A finish closes the final mini-sector. Driving backwards across the start cannot paint a whole strip green.
+
+The focused checks for timing, warning lights, guidance and frame reports passed 70 tests. Run `node tools/race-review-check.mjs` for an AI clock and review transition, or `node tools/online-smoke.mjs --dir dist --lap --grid --profile` for both seats, the finish line and the [local delay report](ONLINE.md#check-your-own-controls). Browser tests require a local build and the tools dependencies.

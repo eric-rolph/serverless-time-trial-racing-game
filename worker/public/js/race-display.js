@@ -91,3 +91,42 @@ export function besideOrBehind(pos, fx, fz, cars, reach = 12) {
  * A circuit with more timing lines has shorter sectors after the second one, which nobody else is measured in: -1.
  */
 export const raceSector = (sector, sectorCount) => (sectorCount <= 3 || sector < 2 ? sector : -1);
+
+// A close car should appear immediately. Require a little more clearance
+// before dropping a warning so a slow overlap does not strobe on the edge.
+// Use the same value for the flank arrow, real mirrors and virtual mirror.
+function warningLevel(level, previous, low, margin) {
+  if (previous > .55 && level > .55 - margin) return Math.max(.551, level);
+  if (previous > low && level > low - margin) return Math.max(low + .001, level);
+  return level > low ? level : 0;
+}
+
+// Positive to the right. A car centred behind never lights a flank.
+// The 12–16 cm release bands exceed 5 cm of jitter in either direction.
+export function flankWarning(x, z, previous = 0) {
+  const side = Math.abs(x);
+  const same = x * previous > 0 ? Math.abs(previous) : 0;
+  if (side <= (same ? .28 : .4) || Math.abs(z) >= (same ? 5.56 : 5.4)) return 0;
+  const level = warningLevel(Math.min(1, (4.8 - side) / 3), same, .08, .05);
+  return level ? Math.sign(x) * level : 0;
+}
+
+export function rearWarning(x, z, previous = 0) {
+  if (z >= (previous ? -2.24 : -2.4) || Math.abs(x) >= (previous ? 3.56 : 3.4)) return 0;
+  return warningLevel(Math.min(1, 1 + (z + 3) / 6.5), previous, .12, .025);
+}
+
+// Keep the narrow timing strip at hundredths except for close calls. A
+// single timing tick is 2.5 ms. Round its magnitude before adding a sign.
+export function signedSplit(seconds) {
+  const secondsAbs = Math.abs(seconds);
+  const ms = Math.round(secondsAbs * 1000);
+  if (!ms) return "0.00";
+  const places = secondsAbs < .01 ? 3 : 2;
+  const value = places === 3 ? ms / 1000 : Math.round(secondsAbs * 100) / 100;
+  return (seconds < 0 ? "−" : "+") + value.toFixed(places);
+}
+
+export function splitClass(seconds) {
+  return seconds == null || seconds === 0 ? "done" : seconds < 0 ? "faster" : "slower";
+}

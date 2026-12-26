@@ -104,3 +104,50 @@ it("separates target pacing from native resolution, incomplete data and invalid 
   perf.add(80, 72, null, 1);
   expect(assessDrive(perf.report(meta))).toMatchObject({ status: "miss", misses: ["no frames over 50 ms"] });
 });
+
+it("reports each applied input once, including catch-up groups in the same submitted frame", () => {
+  const perf = new DrivePerformance();
+  perf.add(17, 5, 8, 1);
+  const meta = { mode: "mixed", player: "private", network: "invite" };
+  perf.control(5000, 5005, 5121);
+  perf.control(5025, 5025.5, 5122);
+  expect(perf.report(meta)).not.toHaveProperty("controls");
+  perf.submit(5158);
+  perf.submit(5164);
+  const report = perf.report(meta);
+  expect(report.controls).toEqual({
+    groups: 2, totalGroups: 2, truncated: false,
+    sampleLateMs: { p50: .5, p95: 5, p99: 5, max: 5 },
+    sampleToPhysicsMs: { p50: 96.5, p95: 116, p99: 116, max: 116 },
+    dueToPhysicsMs: { p50: 97, p95: 121, p99: 121, max: 121 },
+    sampleToSubmitMs: { p50: 132.5, p95: 153, p99: 153, max: 153 },
+    over150: 1,
+  });
+  expect(JSON.stringify(report)).not.toMatch(/private|invite|5005|5158/);
+  for (const mode of ["ai", "solo", "unknown", null]) expect(perf.report({ mode })).not.toHaveProperty("controls");
+  perf.control(5200, 5201, 5290);
+  perf.reset();
+  perf.submit(5298);
+  expect(perf.report(meta)).not.toHaveProperty("controls");
+});
+
+it("rejects invalid group clocks and keeps the most recent 8,192 complete measurements", () => {
+  const perf = new DrivePerformance(), meta = { mode: "online" };
+  for (const row of [[null, 2, 3], [1, NaN, 3], [1, 2, Infinity], [2, 1, 3], [1, 3, 2], [1, 2, 7]])
+    perf.control(...row);
+  perf.submit(5);
+  perf.control(1, 2, 3);
+  perf.submit(NaN);
+  expect(perf.report(meta)).not.toHaveProperty("controls");
+  perf.control(0, 12, 150);
+  perf.submit(165);
+  for (let i = 1; i <= 8192; ++i) {
+    perf.control(25 * i, 25 * i + 1, 25 * i + 98);
+    perf.submit(25 * i + 102);
+  }
+  expect(perf.report(meta).controls).toMatchObject({
+    groups: 8192, totalGroups: 8193, truncated: true, over150: 0,
+    sampleLateMs: { max: 1 }, dueToPhysicsMs: { max: 98 }, sampleToPhysicsMs: { max: 97 },
+    sampleToSubmitMs: { p95: 101, max: 101 },
+  });
+});

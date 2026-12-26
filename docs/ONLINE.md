@@ -87,6 +87,24 @@ Both schedulers reproduced all car hashes and the result in 15 of 16 cases per g
 
 For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --lap --profile` after building the site. In one local two-browser run on a Ryzen 7 9800X3D and RTX 5090, p95 input lateness fell from 16.4/17.3 to 9.9/10.3 ms. The negotiated buffer changed from 40 to 35 ms. Repeat on the target machines and network before drawing conclusions about driving feel.
 
+### Check your own controls
+
+After an online race open **Setup → Display → Save report** on each PC before starting the next drive. Compare the `controls` sections of the two local `apex-drive.json` files. Each PC uses its own clock. No peer messages, addresses, controller values or player identifiers are in this section. The report stays on your PC unless you choose to share it.
+
+| Field | What one sample measures |
+| --- | --- |
+| `sampleLateMs` | Scheduled sampling time to actual collection. Large values can come from a busy browser. |
+| `sampleToPhysicsMs` | Collection to the first verified physics step using that input group. Includes all local queuing, confirmation and pacing. |
+| `dueToPhysicsMs` | Scheduled sampling time to that step. Compare this to the online delay fixture. |
+| `sampleToSubmitMs` | Collection to the end of CPU submission for the frame processing that group. |
+| `over150` | Count of retained groups taking over 150 ms from sample to submission. This threshold is a diagnostic, not a verdict on playability. |
+
+Each series lists the median, 95th percentile, 99th percentile and maximum in milliseconds. Compare each series directly. The slowest samples can be different for each stage, so adding percentiles gives misleading results. Both reports can show low sample lateness and long verification waits. A delay before submission can also reflect the work to draw a frame.
+
+These are local software measurements. They exclude time before collection, including USB polling and the wait for a 25 ms group. They cannot measure display scanout, completed GPU work, visual interpolation or reaction time. A race result and a drive report serve different purposes. The timing file cannot prove a driving offence.
+
+Only active online driving frames contribute. Each verified group counts once even if a frame catches up with multiple groups. Retiring, waiting without stepping, menus and replays add none. `groups` counts up to the most recent 8,192 groups (204.8 seconds at full cadence). `totalGroups` includes earlier groups in this drive and `truncated` tells you if the window wrapped. Frame times have their own window. A new drive, target, drawing buffer or race mode resets the data.
+
 ## Following one car
 
 The main pedals, rev lights, battery and lock warning follow the selected car, including an AI driver. The smaller rows keep both human requests visible. At the start, the pedals are at rest. At retirement the controls still describe the last driving tick. The retire message advances no physics.

@@ -10,6 +10,7 @@ import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 const here=p=>pathToFileURL(resolve('worker',p)).href;
 const {OnlineRace}=await import(here('public/js/online-race.js'));
+const {DrivePerformance}=await import(here('public/js/drive-performance.js'));
 const {create,pilot,club,park}=await import(here('test/online-club.js'));
 const { OnlineWorld } = await import(here("public/js/online-world.js"));
 const { ABS, TC } = await import(here("public/js/online-pedals.js"));
@@ -62,6 +63,8 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
   let time = 0, ready = false, bytes = 0, sent = 0;
   const origin = [0, 53421], frame = [0, 0], rate = [fps, guest];
   const wires = [[], []], worlds = await Promise.all([field(), field()]);
+  const trace = worlds.map(() => new DrivePerformance());
+  const onInput = trace.map(t => t.control.bind(t));
   const samples = [[], []], readings = worlds.map(() => ({
     due: 0, paused: 0, held: 0, moved: null, longest: 0, maxStep: 0,
     applied: [], observed: [], lateSample: [], reserve: [], gaps: [], steady: [],
@@ -143,7 +146,7 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
       const p = racers[i], w = worlds[i], r = readings[i], before = w.tick;
       p.pump();
       const due = p.phase === "live" && p.budget >= 2.5;
-      while (p.step()) {
+      while (p.step(onInput[i])) {
         if (w.tick % 10 !== 1) continue;
         const { scheduled, sampled } = samples[i][Math.floor(w.tick / 10)];
         r.applied.push(time - scheduled);
@@ -152,6 +155,7 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
         r.lateSample.push(sampled - scheduled);
         r.reserve.push(p.reserve);
       }
+      trace[i].submit(time + origin[i]);
       if (due) {
         ++r.due;
         if (w.tick === before) ++r.paused;
@@ -175,6 +179,19 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
   } else assert.ok(racers.some(p => p.phase === "void"));
   if (!ok) for (const r of readings) {
     if (r.moved !== null) r.longest = Math.max(r.longest, time - r.moved);
+  }
+  // Compare the local report against the independent clock above. In
+  // this fixture a frame ends at the same virtual instant as its steps.
+  for (const [i, r] of readings.entries()) {
+    if (!r.observed.length) continue;
+    const c = trace[i].report({ mode: grid ? "mixed" : "online" }).controls;
+    assert.equal(c.totalGroups, r.observed.length);
+    for (const [series, field] of [[r.observed, "sampleToPhysicsMs"], [r.observed, "sampleToSubmitMs"],
+        [r.applied, "dueToPhysicsMs"], [r.lateSample, "sampleLateMs"]]) {
+      const independent = series.slice(-c.groups).sort((a, b) => a - b);
+      const p95 = independent[Math.ceil(independent.length * .95) - 1];
+      assert.ok(Math.abs(p95 - c[field].p95) < .002, name + ": " + field);
+    }
   }
   const peers = readings.map((r, i) => ({
     fps: rate[i], median: qtile(r.observed, .5), p95: qtile(r.observed, .95), max: qtile(r.observed, 1),

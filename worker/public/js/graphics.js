@@ -167,10 +167,17 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       frames++;
     }
   }
+  // All three timestamps share the browser's local monotonic clock.
+  function control(due, sample, step) {
+    if (previousDrive !== null && (meta.mode === "online" || meta.mode === "mixed"))
+      drive.control(due, sample, step);
+  }
   function end() {
     timer.end();
-    const took = lastBusy = performance.now() - began;
+    const submitted = performance.now();
+    drive.submit(submitted);
+    const took = lastBusy = submitted - began;
     busy += (took - busy) * (busy ? 0.2 : 1);
   }
-  return { begin, end, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };
+  return { begin, end, control, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };
 }

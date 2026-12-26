@@ -365,7 +365,7 @@ export class OnlineRace {
   }
   // The render loop may request fewer ticks. No frame can make time run
   // faster, skip a missing input, or replace an input that was already used.
-  step() {
+  step(onInput) {
     if (this.phase !== "live" || !(this.budget >= STEP)) return null;
     const world = this.world, i = Math.floor(world.tick / GROUP), f = this.frames.get(i);
     if (!f?.other || !f.own) {
@@ -394,6 +394,8 @@ export class OnlineRace {
       this.finish({ winner, reason: "Retirement", tick: world.tick });
       return null;
     }
+    // One local timing per verified group, excluding waits and retirement.
+    if (world.tick % GROUP === 0) onInput?.(this.zero + i * MS, f.collectedAt, this.now());
     world.step(pair);
     if (world.tick % GROUP === 0) this.frames.delete(i);
     if (world.result) this.finish(world.result);
