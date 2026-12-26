@@ -22,6 +22,9 @@ const tests = [
   ["gp", 100, "bruised", "on wheels"],
   ["club", 124, "leg", "upside down"],
   ["gp", 111, "leg", "against a rail"],
+  // The left and right escort cases also run in the full hand-reach suite.
+  ["club", 117, "arm2", "nose up", 48],
+  ["gp", 108, "arm2", "against a rail", 48],
 ];
 const precision = v => +v.toFixed(4);
 const vec = a => Array.from(a, precision);
@@ -44,7 +47,7 @@ function wrist(C, index, point) {
   assert.ok(Number.isFinite(miss));
   return { miss, tip, shoulder, span: gap(shoulder) };
 }
-function sample([circuit, n, hurt, pose], fps) {
+function sample([circuit, n, hurt, pose, fps]) {
   const rig = prepare(circuit);
   const kind = { ...crashKind(n * 2), pose, level: 2, hurt: HURT[hurt], two: false, player: true, worldFire: false, fire: false };
   if (fps) kind.fps = fps;
@@ -83,7 +86,7 @@ function sample([circuit, n, hurt, pose], fps) {
       if (paired === 2) contact += dt;
     }
   } });
-  const hits = result.faults.filter(f => f.group !== "driver alone" && [...heldShots].some(s => f.who.includes(s)))
+  const hits = result.faults.filter(f => f.group !== "driver alone" && (hurt === "arm2" || [...heldShots].some(s => f.who.includes(s))))
     .map(f => ({ who: f.who, what: f.what, depth: precision(f.deep), from: precision(f.from), last: precision(f.last) }));
   const gaps = Object.fromEntries(Object.entries(holds).map(([k, v]) => [k, precision(v.lost / v.held)]));
   const connected = walking > 0 ? precision(contact / walking) : null;
@@ -92,8 +95,8 @@ function sample([circuit, n, hurt, pose], fps) {
   if (process.argv.includes("--details")) console.log(JSON.stringify({ id, detail }));
   return { ...summary, holds, walking, contact };
 }
-const runs = tests.map(t => sample(t, 0));
-assert.equal(runs.length, 12);
+const runs = tests.map(sample);
+assert.equal(runs.length, 14);
 assert.ok(runs.every(x => x.seen > 0), "Missing rescue action");
 for (const r of runs) {
   assert.deepEqual(r.hits, [], r.id + " crew clearance");
