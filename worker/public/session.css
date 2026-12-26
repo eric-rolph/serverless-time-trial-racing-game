@@ -859,7 +859,15 @@ body[data-cam="chase"] .flankChevron.rear {
 .raceStory text.you { fill: #fff; }
 #result .levelAdvice { margin-top: 10px; }
 #result .stewardList { margin-top: 8px; font-size: 14px; }
-#result .stewardList ul { margin: 6px 0 0; padding-left: 18px; }
+#result .stewardList summary { padding-block: 9px; cursor: pointer; font-weight: 700; }
+#result .stewardList ul { margin: 0; padding: 0; list-style: none; }
+#result .stewardList li { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:5px 0; border-top:var(--rule); line-height:1.35 }
+#result .stewardList small { flex:none; color:var(--muted); font-size:13px }
+#result .stewardList button, #reviewActions #reviewIncident {
+  flex:none; min-height:40px; padding-inline:12px; border-radius:4px; font-size:14px; font-weight:700;
+  color:var(--accent); background:#143640; border:1px solid #59e1d666; font-variant-numeric:tabular-nums
+}
+#result .stewardList button:hover { background:#1d4852 }
 #speedRow { display:flex; align-items:baseline; gap:8px; margin:3px 0 1px }
 #gear { display:inline-block; font-size:62px; line-height:.96; color:var(--accent); margin-right:auto;
         transform-origin:center bottom; transition:transform 110ms cubic-bezier(.2,.9,.3,1), color 110ms ease }
@@ -1121,6 +1129,10 @@ body[data-cam="chase"] .flankChevron.rear {
 #replayProgress { width:100%; height:10px; margin:18px 0; accent-color:var(--accent) }
 .reviewing :is(#timing,#touchPad,#comparison,#quickBar,#startGantryWrap,#countdown,#startGantry,#sectorBanner,#damage,#damageDiagram,#raceTower,#proxRadar,#flankAlerts,#raceRadio,#pitHud,#launchPill) { display:none!important }
 .reviewing:not(.show-telem) :is(#telemetryWrap,#tireTemps) { display:none!important }
+/* A local grid stores engine speed and brake/lock flags, without analog
+   pedals, battery state, tyre temperatures or full traces. */
+.localReview :is(#reviewTelemetry,#telemetryWrap,#tireTemps,#hudSlots,#towBar,#hudArcTow,#hudArcDrs,#hud .pedal,#flagErs,#flagTc,#flagAbs,#flagStab,#flagFine,#flagClip) { display:none!important }
+.localReview #assistFlags #reviewBrake { color:#ffbab4; border-color:#f7645870; background:#681f1c80 }
 
 .reviewing #status { bottom:116px }
 #review { position:fixed; inset:0; pointer-events:none; color:#fff; --rim:20px }
@@ -1171,6 +1183,7 @@ body[data-cam="chase"] .flankChevron.rear {
 #replaySeek::-moz-range-track { height:4px; background:#8496af70 }
 #replaySeek::-moz-range-progress { height:4px; background:var(--accent) }
 #replayGates i { position:absolute; top:4px; height:14px; width:2px; background:white; opacity:.7 }
+#replayGates i.incident { top:1px; height:20px; margin-left:-2px; width:4px; border-radius:2px; background:#ffd038; opacity:1 }
 
 @media (max-width:1120px) {
   #transport { width:min(760px,100vw - 20px) }
@@ -2626,7 +2639,7 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 }
 @media(max-width:580px) {
   #onlineHud { max-width:100vw }
-  #onlineHud #onlineGap { display:none }
+  #onlineHud:not([data-multi]) #onlineGap { display:none }
   #onlineHud button { padding:6px 9px }
 }
 @media (max-width:1050px) { #grid header nav { gap:6px } #grid header nav button { font-size:15px; padding:0 5px } }

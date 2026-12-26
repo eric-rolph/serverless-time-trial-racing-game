@@ -540,6 +540,7 @@
         <div id="gearLine">
           <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
           <div id="assistFlags">
+            <span class="aflag on" id="reviewBrake" hidden>Braking</span>
             <span class="aflag" id="flagDrs" title="Both wings are in straight mode">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Wheel locked</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
             <span id="damage"></span>
           </div>
@@ -621,6 +622,7 @@
     <button id="takePhoto" title="Photo mode (P)" aria-label="Photo mode"><svg class="icon"><use href="#lens"/></svg><span>Photo</span></button>
     <button id="saveClip" type="button" aria-pressed="false" title="The next ten seconds as a video file" hidden><i></i><span>Clip</span></button>
     <button id="practiceTurn" title="Practice this turn from the replay approach">Drive T1</button>
+    <button id="reviewIncident" type="button" hidden></button>
     <button id="raceRecording">Race ghost</button>
     <button id="leaveReview">Exit replay</button>
   </div>
@@ -675,10 +677,11 @@
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
 <dialog id="onlineRoom" class="panel" aria-labelledby="onlineTitle">
   <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span id="onlineBadge">Unranked</span></div>
-  <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · 1 lap · Stock AR-01</p>
+  <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · <span id="onlineDistance">1 lap</span> · Stock AR-01</p>
   <div id="onlinePair">
     <div id="onlineFirst">
       <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
+      <label class="netDiscovery"><input type="checkbox" id="onlineThree"> 3 laps (direct only)</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
       <small>Share codes privately. Your friend may see your IP address.</small>
       <button id="onlineCreate" class="primary">Create invite</button>
@@ -697,7 +700,7 @@
   </div>
   <details id="onlineRelay" hidden>
     <summary>Use a private relay</summary>
-    <small>Only if a direct race fails. The relay operator can see race inputs. Each driver needs a separate ticket.</small>
+    <small>One lap only. The relay operator can see race inputs. Each driver needs a separate ticket.</small>
     <label for="onlineTicket">One-use ticket</label>
     <div class="netCode">
       <input type="password" id="onlineTicket" autocomplete="off" spellcheck="false" maxlength="43">

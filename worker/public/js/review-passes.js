@@ -29,8 +29,10 @@ export class ReviewPasses {
     for (let i = 0; i < states.length; ++i) {
       const s = states[i], t = route.track.tangent[Math.round(s.lapProgress * route.track.S) % route.track.S];
       const v = s.linVel, forward = v[0]*t[0] + v[1]*t[1] + v[2]*t[2];
-      distance[i] = route.at(s);
-      if (out[i] || status[i] & (STATUS.OFF_TRACK | STATUS.LAP_COMPLETE) || forward < 5)
+      const completed = world.completedLaps?.[i] ?? 0;
+      const finished = world.laps > 1 ? completed === world.laps : status[i] & STATUS.LAP_COMPLETE;
+      distance[i] = route.at(s, completed);
+      if (out[i] || status[i] & STATUS.OFF_TRACK || finished || forward < 5)
         blocked[i] = tick + HOLD;
     }
     // Contact with a third car can change the order too. The world keeps

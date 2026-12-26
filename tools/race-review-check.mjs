@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+// Local practice and Chrome only. Run in the shared GPU queue.
+// node tools/race-review-check.mjs [optional screenshot directory]
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const out = process.argv[2];
+if (out) await mkdir(out, { recursive: true });
+const server = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)), "--port", "0"],
+  { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
+let browser;
+try {
+  const lines = createInterface({ input: server.stdout });
+  const [url] = (await lines[Symbol.asyncIterator]().next()).value?.match(/http:\/\/127\.0\.0\.1:\d+\//) ?? [];
+  assert.ok(url, "practice server did not start");
+  const args = ["--mute-audio", "--enable-gpu", "--ignore-gpu-blocklist"];
+  if (process.platform === "win32") args.push("--use-angle=d3d11");
+  browser = await chromium.launch({ channel: "chrome", args });
+  const page = await browser.newPage({ isMobile: true, hasTouch: true, deviceScaleFactor: 1,
+    viewport: { width: 844, height: 390 }, serviceWorkers: "block" });
+  const errors = [], $ = id => page.locator("#" + id);
+  const shot = async name => { if (out) await page.screenshot({ path: join(out, name + ".png") }); };
+  page.setDefaultTimeout(25000);
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 240)); });
+  await page.route("**/*", route => {
+    const req = route.request();
+    if (req.method() !== "GET" || !req.url().startsWith(url)) return route.abort();
+    if (req.url().startsWith(url + "house/")) return route.fulfill({ json: null });
+    return route.continue();
+  });
+  try {
+    await page.goto(url + "?layout=club", { waitUntil: "commit" });
+    await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 150000 });
+    // Send an early ruling through the real steward callback, then feed
+    // synthetic fixtures to the local recorder until its tail has rolled.
+    const result = await page.evaluate(async () => {
+      const game = window.__sttr;
+      await game.startAIRace();
+      const race = game.aiRace, rec = game.raceReplay;
+      const { pos, quat, camera } = game.info();
+      const p = { pos: [...pos], quat: [...quat], speed: 35, steer: 0.4, gear: 3, rpm: 5600, flags: 34 };
+      const base = p.pos[0];
+      race.playerLap = 1;
+      for (let tick = 0; tick <= 30 * 270; tick++) {
+        race.raceElapsedMs = tick * (1000 / 30);
+        if (tick === 30 * 16) race.stewards.add(race, { reason: "contact", text: "Contact from behind. Five seconds added.", seconds: 5 });
+        if (tick === 30 * 32) rec.impact(32, 1, { colliderKind: 1, approachSpeed: 12, flags: 0 });
+        if (tick === 30 * 58) race.onIncident({ type: "ai_retired", index: 0, cause: "engine",
+          pos: race.cars[0].pos, normal: [0, 1, 0] });
+        p.pos[0] = base + (tick > 30 * 120 ? 4 : Math.sin(tick / 30));
+        rec.recordFrame(tick / 30, p, race.cars);
+      }
+      race.phase = "finished";
+      race.onLapProgress({ type: "race_finished", lap: 3, lapMs: 0, red: false, standings: race.getStandings() });
+      return { camera, base, start: rec.getStartTime(), code: race.cars[0].code };
+    });
+    assert.ok(result.start > 150);
+    const list = page.locator("#result .stewardList");
+    await list.waitFor({ state: "visible" });
+    const buttons = list.locator("button");
+    assert.deepEqual(await buttons.allTextContents(), ["Replay 0:16", "Replay 0:32", "Replay 0:58"]);
+    assert.match(await $("watchRaceReplay").innerText(), /Watch last /);
+    await buttons.first().scrollIntoViewIfNeeded();
+    await shot("race-decisions");
+    await buttons.first().tap();
+    await $("reviewIncident").tap();
+    await page.waitForFunction(() => document.getElementById("playhead").textContent.includes("08.0"));
+    assert.ok(await page.locator("#replayGates i.incident").isVisible());
+    assert.match(await $("reviewFocus").innerText(), /YOU/);
+    assert.ok(await $("reviewBrake").isVisible());
+    assert.ok(await $("flagErs").isHidden());
+    assert.ok(await $("reviewTelemetry").isHidden());
+    assert.equal(await $("revs").textContent(), "5600 RPM");
+    assert.equal(await $("playRecording").getAttribute("aria-label"), "Play replay");
+    const x = await page.evaluate(() => window.__sttr.car.position.x);
+    assert.ok(Math.abs(x - result.base - Math.sin(16)) < 0.02, "wrong archived car position");
+    await shot("race-decision-paused");
+    // The selected player cameras use the actual eye rig in the full model.
+    await page.evaluate(() => {
+      const ud = window.__sttr.car.userData, place = ud.placeCockpitEye;
+      ud.placeCockpitEye = function(...args) {
+        place(...args);
+        window.lastEye = { height: args[0].position.y, helmet: args[8].isHelmet, fov: args[3] };
+      };
+    });
+    await page.keyboard.press("2");
+    await page.waitForFunction(() => window.lastEye?.helmet === false && window.__sttr.scene.userData.apexCockpit);
+    await shot("race-cockpit");
+    await $("reviewCamera").tap();
+    await page.waitForFunction(() => window.lastEye?.helmet === true);
+    await $("reviewFocus").tap();
+    await page.waitForFunction(() => window.__sttr.info().camera === "tcam" && !window.__sttr.scene.userData.apexCockpit);
+    assert.ok((await $("reviewFocus").innerText()).includes(result.code));
+    await $("reviewRate").selectOption(".25");
+    await $("stepBack").tap();
+    assert.equal(await $("replaySeek").inputValue(), "239");
+    await $("stepFwd").tap();
+    assert.equal(await $("replaySeek").inputValue(), "240");
+    await $("replaySeek").evaluate(e => {
+      e.value = e.max;
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.keyboard.press("Space");
+    await page.waitForFunction(() => Number(document.getElementById("replaySeek").value) < 30);
+    await page.keyboard.press("j");
+    assert.equal(await $("replaySeek").inputValue(), "240");
+    for (const [width, height] of [[390,844],[320,568],[568,320],[667,375],[1121,700],[1280,720]]) {
+      await page.setViewportSize({ width, height });
+      const problems = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const out = [];
+        for (const e of document.querySelectorAll("#review :is(button,input,select)")) {
+          if (!e.getClientRects().length) continue;
+          const r = e.getBoundingClientRect();
+          if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) out.push(e.id + " clipped");
+          if (!e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) out.push(e.id + " covered");
+        }
+        return out;
+      });
+      errors.push(...problems.map(text => width + " " + text));
+      if (width === 320 || width === 568) await shot("race-review-" + width);
+    }
+    await $("leaveReview").tap();
+    assert.ok(await buttons.first().evaluate(e => e === document.activeElement));
+    await buttons.nth(1).tap();
+    await $("reviewIncident").tap();
+    assert.equal(await $("reviewIncident").textContent(), "Incident 0:32");
+    assert.match(await $("reviewFocus").innerText(), /YOU/);
+    await $("leaveReview").tap();
+    await buttons.last().tap();
+    assert.ok((await $("reviewFocus").innerText()).includes(result.code));
+    await $("reviewIncident").tap();
+    await $("leaveReview").tap();
+    await $("watchRaceReplay").tap();
+    assert.ok(await $("reviewIncident").isHidden());
+    assert.equal(await page.locator("#replayGates i.incident").count(), 0);
+    assert.equal(await $("reviewFocus").innerText(), "Auto Cam");
+    await $("leaveReview").tap();
+    assert.equal(await page.evaluate(() => window.__sttr.info().camera), result.camera);
+    assert.ok(await $("reviewBrake").isHidden());
+    assert.ok(await page.evaluate(() => !document.body.classList.contains("localReview")));
+    assert.ok(await list.isVisible());
+    assert.deepEqual(errors, []);
+    console.log("Passed early incident review, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
+  } catch (error) {
+    await shot("race-review-failed");
+    console.error(errors, await page.evaluate(() => ({ state: window.__sttr?.info(), message: document.getElementById("playhead").textContent })));
+    throw error;
+  }
+} finally {
+  await browser?.close();
+  server.kill();
+}

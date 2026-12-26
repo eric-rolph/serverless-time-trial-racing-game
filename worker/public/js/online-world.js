@@ -7,10 +7,10 @@ import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
 import { CLUB_REVISION, ClubDriver } from "./club-driver.js";
 import { OnlineBot } from "./online-bots.js";
-import { OnlinePedals, pedalStamp, RACE_REVISION } from "./online-pedals.js";
+import { OnlinePedals, pedalStamp } from "./online-pedals.js";
+import { RACE_REVISION, hasPedalAids, raceLaps, raceTicks } from "./online-format.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 
-const END = 180 * TICK_RATE;
 const clamp = x => Math.max(0, Math.min(1, x));
 
 function place(sim, track, seat, count) {
@@ -57,9 +57,13 @@ export class OnlineWorld {
   constructor(sims, track, revision = RACE_REVISION) {
     const n = sims.length;
     if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
-    if (revision !== 1 && revision !== RACE_REVISION && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
+    if (revision !== 1 && !hasPedalAids(revision) && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
     this.revision = revision;
-    this.pedals = revision === RACE_REVISION ? [new OnlinePedals(), new OnlinePedals()] : null;
+    this.pedals = hasPedalAids(revision) ? [new OnlinePedals(), new OnlinePedals()] : null;
+    this.laps = raceLaps(revision);
+    this.endTick = raceTicks(revision);
+    this.completedLaps = new Uint8Array(n);
+    this.lastLapTick = new Uint32Array(n);
     this.track = track;
     this.sims = sims;
     this.states = sims.map((s, i) => place(s, track, i, n));
@@ -87,8 +91,16 @@ export class OnlineWorld {
     // car hashes in v3 to leave room for pedal memory in a 240 byte finish.
     const prefix = this.revision === 1 ? "" : this.revision + ":";
     const aids = this.pedals ? [pedalStamp(this.pedals)] : [];
+    // v4 preserves every status bit, the completed lap count and the tick
+    // of each last valid crossing. The error flag is the high bit. A race
+    // runs at most 216,000 ticks, so the lower 18 bits hold the clock.
+    const status = this.status.map((v, i) => {
+      if (this.laps === 1) return v.toString(radix);
+      const flags = (v >>> 31 ? "-" : "") + (v & 0x7fffffff).toString(36);
+      return flags + "." + (this.completedLaps[i] * 2**18 + this.lastLapTick[i]).toString(36);
+    });
     return prefix + [this.tick, ...this.sims.map(s => s.stateHash().toString(this.pedals ? 36 : 16)), ...aids,
-      ...Array.from(this.damageAfter, v => v.toString(radix)), ...this.status.map(v => v.toString(radix)),
+      ...Array.from(this.damageAfter, v => v.toString(radix)), ...status,
       ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
 
@@ -118,7 +130,7 @@ export class OnlineWorld {
       }
       // Reversing across the line resets the kernel clock. Reject a shortened lap.
       const finished = status & STATUS.LAP_COMPLETE;
-      const invalidClock = finished && sim.lapTimeTicks() !== this.tick;
+      const invalidClock = finished && sim.lapTimeTicks() !== this.tick - this.lastLapTick[i];
       if (invalidClock || (status & (STATUS.LAP_INVALID | STATUS.LIMITS))) {
         const kind = invalidClock ? "Invalid lap clock" : status & STATUS.LIMITS ? "Track limits" : "Missed checkpoint";
         this.out[i] = true;
@@ -129,7 +141,10 @@ export class OnlineWorld {
       } else {
         ++remaining;
         last = i;
-        if (finished) { ++finishers; first = i; }
+        if (finished) {
+          this.lastLapTick[i] = this.tick;
+          if (++this.completedLaps[i] === this.laps) { ++finishers; first = i; }
+        }
       }
     }
 
@@ -144,7 +159,7 @@ export class OnlineWorld {
       winner = finishers === 1 ? first : -1;
       reason = winner < 0 ? "Dead heat" : "Finish";
     } else if (this.out[0] && this.out[1]) reason = disqualification;
-    else if (this.tick >= END) reason = "Time limit";
+    else if (this.tick >= this.endTick) reason = "Time limit";
     else {
       this.interact(onRepeatImpact, onContact);
       return null;

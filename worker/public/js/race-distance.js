@@ -1,4 +1,4 @@
-// One-lap distances for the timing display and local replay. The referee,
+// Course distances for the timing display and local replay. The referee,
 // simulation and driving decisions continue to use the original state.
 export class RaceDistance {
   constructor(track) {
@@ -11,7 +11,7 @@ export class RaceDistance {
     this.length = this.metres[track.S];
   }
 
-  at(s) {
+  at(s, completedLaps = 0) {
     const { track, metres, length } = this, n = track.S;
     const x = Math.max(0, Math.min(n, s.lapProgress * n));
     const j = Math.min(n - 1, Math.floor(x));
@@ -32,7 +32,8 @@ export class RaceDistance {
       }
     }
     // Crossing the line backwards clears the checkpoint mask.
-    return !s.checkpoints && s.lapProgress > .75 ? d - length : d;
+    const beforeLine = !s.checkpoints && s.lapProgress > .75;
+    return (completedLaps - Number(beforeLine)) * length + d;
   }
 }
 

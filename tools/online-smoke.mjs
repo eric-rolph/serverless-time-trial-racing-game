@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Two independent 3D clients, their normal controls and the real RTC data channel.
-// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap] [--grid] [--profile] [--both-hd] [--timing] [--cpu-profile] [--relay]
+// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap [--three] [--rematch]] [--grid] [--low] [--profile] [--both-hd] [--timing] [--cpu-profile] [--relay]
 // Requires Chrome and tools' Playwright dependency. Queue this GPU job on the shared PC.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,10 +15,14 @@ import { chromium } from "playwright";
 
 const { values } = parseArgs({ options: {
   "both-hd": { type: "boolean" }, timing: { type: "boolean" }, "cpu-profile": { type: "boolean" },
-  lap: { type: "boolean" }, profile: { type: "boolean" }, grid: { type: "boolean" }, relay: { type: "boolean" },
+  lap: { type: "boolean" }, three: { type: "boolean" }, low: { type: "boolean" }, rematch: { type: "boolean" },
+  profile: { type: "boolean" }, grid: { type: "boolean" }, relay: { type: "boolean" },
   dir: { type: "string", default: "public" }, out: { type: "string" }, delay: { type: "string", default: "0" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
+assert.ok(!values.three || values.lap, "Use --three with --lap for a complete direct race.");
+assert.ok(!values.rematch || (values.lap && !values.profile), "Use --rematch with --lap outside a performance run.");
+assert.ok(!values.low || !values.profile, "Keep the performance profile at its usual graphics settings.");
 assert.ok(!values.profile || (values.lap && values.out), "Use --profile with --lap and --out. Queue performance runs alone.");
 assert.ok(!(values["both-hd"] || values["cpu-profile"]) || values.profile, "Use diagnostic flags with --profile");
 assert.ok(!values.timing || (values.profile && values.dir === "public" && !values["cpu-profile"]),
@@ -42,6 +46,13 @@ const picture = async (page, name) => {
 async function open(browser, url, seat) {
   const context = await browser.newContext({ viewport: values.profile && (seat === 0 || values["both-hd"]) ? { width: 1920, height: 1080 } : { width: 1024, height: 640 }, serviceWorkers: "block" });
   const fail = message => errors.push("Driver " + (seat + 1) + " " + redact(message).slice(0, 240));
+  // Two full 3D clients share the same GPU. For functional checks on a
+  // busy machine use the normal low graphics options in the test profiles.
+  if (values.low) await context.addInitScript(() => {
+    localStorage.setItem("sttr-picture", "low");
+    localStorage.setItem("sttr-resolution", "60");
+    localStorage.setItem("sttr-postfx", "false");
+  });
   if (relay) await context.addInitScript(() => { globalThis.apexRelay = "wss://relay.invalid/duel"; });
   await context.routeWebSocket(/.*/, async ws => {
     if (!relay || ws.url() !== "wss://relay.invalid/duel") {
@@ -313,15 +324,18 @@ async function run(driver, label) {
   console.log(label, { matched: shared.length, ticks: states.map(s => s.tick), kmh: states.map(s => Math.round(s.speed * 3.6)), verdicts });
 }
 
-// Reproduce a complete Club lap through both live network connections.
+// Reproduce a complete Club race through both live network connections.
 // Feed the loopback-only input hook the controls of a clean reference drive.
 // Even the finish time and both car hashes must match the offline simulation.
-async function completeLap() {
+async function completeLap(rematch = false) {
   const { club, create, pilot } = await import("../worker/test/online-club.js");
   const first = await create(), tapes = [[], []];
   const { OnlineWorld } = await import("../worker/public/js/online-world.js");
   const { TC, ABS } = await import("../worker/public/js/online-pedals.js");
-  const world = values.grid ? new OnlineWorld([...first.sims, ...(await create()).sims], club) : first;
+  const { RACE_REVISION, THREE_LAP_REVISION } = await import("../worker/public/js/online-format.js");
+  const sims = values.grid ? [...first.sims, ...(await create()).sims] : first.sims;
+  const world = new OnlineWorld(sims, club, values.three ? THREE_LAP_REVISION : RACE_REVISION);
+  const crossings = [];
   const drive = [pilot(club, world.sims[0], 0), pilot(club, world.sims[1], 1100)];
   while (!world.result) {
     const pair = drive.map((fn, i) => {
@@ -329,7 +343,12 @@ async function completeLap() {
       return { ...q, flags: q.flags | ABS | TC };
     });
     pair.forEach((q, i) => tapes[i].push(q));
-    for (let t = 0; t < 10 && !world.result; t++) world.step(pair);
+    for (let t = 0; t < 10 && !world.result; t++) {
+      world.step(pair);
+      if (values.three) world.completedLaps.forEach((count, seat) => {
+        if (world.lastLapTick[seat] === world.tick && count < 3) crossings.push({ tick: world.tick, lap: count + 1, seat });
+      });
+    }
   }
   assert.equal(world.result.reason, "Finish");
   // The unbundled build lets us observe timing without shipping runtime
@@ -363,8 +382,9 @@ async function completeLap() {
     await page.evaluate(tape => {
       const { input, onlinePhase } = window.__sttr;
       let i = 0;
-      const normal = input.sample.bind(input);
-      const collect = input.sampleOnline.bind(input);
+      const { normal, collect } = window.referenceControls ??= {
+        normal: input.sample.bind(input), collect: input.sampleOnline.bind(input),
+      };
       const late = window.sampleLag = [];
       input.sampleOnline = (dt, state, at, latest) => {
         late.push(performance.now() - at);
@@ -387,6 +407,28 @@ async function completeLap() {
     await cdp.send("Profiler.enable");
     await cdp.send("Profiler.setSamplingInterval", { interval: 1000 });
     await cdp.send("Profiler.start");
+  }
+  if (rematch) {
+    // Do not mistake the previous confirmed result for a second finish
+    // while the two browsers are still preparing the fresh grid.
+    await both(page => page.waitForFunction(() => {
+      const phase = window.__sttr.onlinePhase();
+      if (phase === "void") throw Error("Could not start the rematch");
+      return phase === "lights" || phase === "live";
+    }, null, { timeout: 60000 }));
+  }
+  if (values.three) {
+    for (const lap of [1, 2, 3]) {
+      await both(page => page.waitForFunction(n => {
+        const phase = window.__sttr.onlinePhase();
+        if (phase === "done" || phase === "void") throw Error("Race ended before lap " + n);
+        const gap = document.getElementById("onlineGap");
+        return phase === "live" && gap.offsetWidth && gap.textContent === "Lap " + n + "/3";
+      }, lap, { timeout: 150000 }));
+      // Avoid a screenshot readback during live verification. Both
+      // browsers must keep processing controls at normal deadlines.
+      console.log("PASS  Both drivers on lap", lap);
+    }
   }
   await both(page => page.waitForFunction(() => ["done", "void"].includes(window.__sttr.onlinePhase()),
     null, { timeout: 200000 }));
@@ -441,8 +483,30 @@ async function completeLap() {
       assert.ok(guest.enoughData, "guest drive too short to evaluate");
     }
   }
-  await picture(pages[0], "finish");
-  console.log("PASS  Complete Club race through WebRTC matches offline ticks, winner and all car hashes", world.result);
+  await picture(pages[0], rematch ? "rematch-finish" : "finish");
+  console.log("PASS  Complete Club", rematch ? "rematch" : "race", "through WebRTC matches offline ticks, winner and all car hashes", world.result);
+  if (values.three) {
+    assert.ok(crossings.length >= 2);
+    await both(async (page, i) => {
+      await page.locator("#onlineReview").click();
+      await page.locator("#onlineInspector").waitFor({ state: "visible", timeout: 120000 });
+      const markers = page.locator("#onlineIncident");
+      const recorded = await markers.evaluate(el => [...el.options].filter(o => / · Lap [23] · /.test(o.text)).map(o => ({
+        tick: +o.value, label: o.text.split(" · ").slice(1).join(" · "),
+      })));
+      assert.deepEqual(recorded, crossings.map(({ tick, lap, seat }) => ({
+        tick, label: "Lap " + lap + " · " + ["Host", "Guest", "AI 1", "AI 2"][seat],
+      })));
+      const start = crossings.find(c => c.lap === 3 && c.seat === i);
+      await markers.selectOption(String(start.tick));
+      await page.waitForFunction(tick => document.getElementById("onlineFrame").textContent.startsWith("Tick " + tick + " "), start.tick);
+      await picture(page, (rematch ? "rematch-" : "") + "review-lap-3-" + i);
+      await page.locator("#onlineReviewExit").click();
+      await page.locator("#onlineRoom[open]").waitFor();
+      assert.equal(await page.evaluate(() => window.__sttr.online().stamp), world.stamp());
+    });
+    console.log("PASS  Both WebRTC replays match the reference lap markers, including the final lap", crossings);
+  }
 }
 
 const practice = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)),
@@ -472,8 +536,9 @@ try {
     await page.locator("#onlineRoom[open]").waitFor();
     await page.locator("#onlineStun").uncheck();
   });
-  if (values.grid) {
-    await host.locator("#onlineBots").check();
+  if (values.grid || values.three) {
+    if (values.grid) await host.locator("#onlineBots").check();
+    if (values.three) await host.locator("#onlineThree").check();
     await picture(host, "host-setup");
   }
   if (relay) {
@@ -491,6 +556,7 @@ try {
     await host.locator("#onlineAccept").click();
   }
   await both(page => page.locator("#onlineReady").waitFor({ state: "visible" }));
+  await both(async page => assert.equal(await page.locator("#onlineDistance").innerText(), values.three ? "3 laps" : "1 lap"));
   if (values.grid) {
     await both(page => page.locator("#onlineBotRow").waitFor({ state: "visible" }));
     await guest.waitForFunction(() => document.getElementById("onlineQuality").textContent.includes("ms peak"));
@@ -498,6 +564,13 @@ try {
   await picture(guest, "paired");
   if (values.lap) {
     await completeLap();
+    if (values.rematch) {
+      await both(async page => {
+        assert.equal((await page.locator("#onlineReady").innerText()).toLowerCase(), "rematch");
+        assert.equal(await page.locator("#onlineDistance").innerText(), values.three ? "3 laps" : "1 lap");
+      });
+      await completeLap(true);
+    }
     assert.deepEqual(errors, []);
   } else {
     await run(0, "first");

@@ -1,6 +1,10 @@
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { OnlineRace, startInputClock } from "../public/js/online-race.js";
+import { OnlineWorld } from "../public/js/online-world.js";
+import { THREE_LAP_REVISION } from "../public/js/online-format.js";
+import { OnlineTape, compareReviews, importReview, replayReview } from "../public/js/online-review.js";
+import { club, create, park, pilot } from "./online-club.js";
 
 // The world tests exercise the actual WASM. Here each driver has an independent
 // state, a different clock origin and a FIFO copy of every message. Only the
@@ -22,10 +26,11 @@ function world(finishAt = 1000, start = 0) {
   };
 }
 
-function room() {
+function room(options = {}) {
   const wire = [], sent = [];
   const clock = { t: 0, transit: 0 };
   const peers = [0, 1].map(seat => new OnlineRace({
+    ...options,
     seat, event: "track-kernel-w3", now: () => clock.t + seat * 71123,
     send(packet) {
       sent.push([seat, packet]);
@@ -493,6 +498,109 @@ it("binds the host grid to both sessions and rejects incompatible clients and sw
     expect(other.b.phase).toBe("void");
   }
 });
+
+it("keeps one lap as the default and restricts three laps to direct host proposals", () => {
+  for (const r of [room(), room({ laps: 3, relayed: true })]) {
+    r.pair();
+    expect(r.peers.map(p => p.laps)).toEqual([1, 1]);
+    expect(r.sent.every(([, p]) => p.length === 6 && p[1] === 3)).toBe(true);
+    expect(r.a.maxGroups).toBe(7200);
+  }
+  for (const [seat, relayed, laps] of [[1, false, 3], [0, true, 3], [0, false, 1], [0, false, 99]]) {
+    const r = room({ relayed });
+    r.peers[1 - seat].receive(["hello", THREE_LAP_REVISION, seat, r.a.event, "a".repeat(32), 2, laps]);
+    expect(r.peers[1 - seat].phase).toBe("void");
+  }
+  const wrong = room({ laps: 3 });
+  wrong.pair();
+  wrong.b.ready(world());
+  expect(wrong.b.phase).toBe("void");
+});
+
+it("agrees on the nine-minute timeout after precisely 21,600 verified input pairs", async () => {
+  const r = room({ laps: 3 });
+  r.pair();
+  for (const p of r.peers) {
+    p.sample = () => park;
+    p.ready(new OnlineWorld((await create()).sims, club, THREE_LAP_REVISION));
+  }
+  r.deliver();
+  r.clock.t += r.a.remaining;
+  for (let i = 0; i < 5420 && r.a.phase !== "done" && r.a.phase !== "void"; ++i)
+    await r.drive(i ? 100 : 0);
+  for (const p of r.peers) {
+    expect(p.phase).toBe("done");
+    expect(p.result).toEqual({ reason: "Time limit", winner: -1, tick: 216000 });
+    expect(p.next).toBe(21600);
+    expect(p.reveal).toBe(21600);
+    expect(p.checks.size).toBe(0);
+    expect(p.frames.size).toBe(0);
+  }
+  expect(r.a.world.stamp()).toEqual(r.b.world.stamp());
+}, 120000);
+
+it.each([2, 4])("verifies a three-lap %i-car finish and reconstructs the guest's exact lap crossings", async cars => {
+  const r = room({ laps: 3, cars });
+  r.pair();
+  expect(r.a.session).toEqual(r.b.session);
+  const grid = async () => {
+    const sims = (await create()).sims;
+    if (cars === 4) sims.push(...(await create()).sims);
+    return new OnlineWorld(sims, club, THREE_LAP_REVISION);
+  };
+  for (const p of r.peers) {
+    expect(p.laps).toBe(3);
+    expect(p.maxGroups).toBe(21600);
+    const w = await grid();
+    const driver = pilot(club, w.sims[p.seat], p.seat * 1100);
+    p.sample = () => driver(w.states[p.seat]);
+    p.ready(w);
+    p.tape = new OnlineTape(p);
+  }
+  r.deliver();
+  expect(r.a.phase).toBe("lights");
+  r.clock.t += r.a.remaining;
+  const marked = new Set();
+  for (let i = 0; i < 21610 && r.a.phase !== "done" && r.a.phase !== "void"; ++i) {
+    await r.drive(i ? 25 : 0);
+    for (const p of r.peers) if (!marked.has(p) && p.world.completedLaps[p.seat] === p.seat + 1) {
+      p.tape.mark();
+      marked.add(p);
+    }
+  }
+  expect(r.peers.map(p => p.phase)).toEqual(["done", "done"]);
+  expect(r.a.result).toEqual(r.b.result);
+  expect(r.a.result.reason).toBe("Finish");
+  expect(r.a.result.tick).toBeGreaterThan(72000);
+  expect(r.a.world.completedLaps[r.a.result.winner]).toBe(3);
+  expect(r.a.world.stamp()).toEqual(r.b.world.stamp());
+  const [host, guest] = r.peers.map(p => p.tape.finish(p));
+  expect(guest).toMatchObject({ v: 4, laps: 3, cars });
+  const comparison = compareReviews(guest, host);
+  expect(comparison.kind).toBe("match");
+  expect(comparison.marks).toHaveLength(1);
+  const log = await importReview(new Blob([JSON.stringify(guest)]), r.b.event);
+  const replay = await replayReview(log, await grid(), { extraTicks: comparison.marks.map(m => m.tick) });
+  const laps = replay.highlights.filter(m => m.kind.startsWith("Lap ") && m.seats[0] === 1);
+  expect(laps.map(m => m.kind)).toEqual(["Lap 2", "Lap 3"]);
+  for (const m of [...laps, ...comparison.marks]) expect(replay.hasPoseAt(m.tick)).toBe(true);
+  expect(replay.getEndTime()).toBe(r.b.result.tick / 400);
+  expect(replay.pedalsAt(laps[1].tick)).toHaveLength(4);
+  if (cars === 4) expect(replay.aiAt(laps[0].tick, 2)).toBeTruthy();
+  for (const p of r.peers) {
+    p.sample = () => inputs[p.seat];
+    p.ready(await grid());
+  }
+  r.deliver();
+  expect(r.peers.map(p => [p.phase, p.round, p.laps, ...p.world.completedLaps]))
+    .toEqual(r.peers.map(() => ["lights", 2, 3, ...Array(cars).fill(0)]));
+  r.clock.t += r.a.remaining;
+  r.a.retiring = true;
+  await r.drive(100);
+  expect(r.peers.map(p => p.result)).toEqual(r.peers.map(() => ({ winner: 1, tick: 0, reason: "Retirement" })));
+  r.grid(); // A rematch cannot downgrade to an unversioned one-lap world.
+  expect(r.peers.map(p => p.phase)).toEqual(["void", "void"]);
+}, 120000);
 
 it("uses a short delay on good connections and invalidates fabricated start budgets", () => {
   for (const [transit, expected] of [[0, 25], [17.5, 55], [40, 100], [80, 180], [225, 470]]) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OnlineWorld } from "../public/js/online-world.js";
+import { THREE_LAP_REVISION } from "../public/js/online-format.js";
 import { STATUS, TICK_RATE } from "../public/js/sim.js";
 import { alternate, club, create, go, park } from "./online-club.js";
 
@@ -61,6 +62,28 @@ describe("two human drivers and two local AI", () => {
     });
     world.result = { winner: -1, reason: "Simulation error", tick: world.tick };
     expect(JSON.stringify([world.stamp(), -1, world.result.reason]).length).toBeLessThanOrEqual(240);
+  });
+
+  it("includes every lap clock in the three-lap stamp without increasing packet limits", async () => {
+    const world = new OnlineWorld((await field()).sims, club, THREE_LAP_REVISION);
+    expect(world.stamp().length).toBeLessThanOrEqual(200);
+    world.tick = 216000;
+    for (const sim of world.sims) sim.stateHash = () => 0xffffffffffffffffn;
+    world.status.fill(STATUS.ERROR | STATUS.RUNNING);
+    world.damageAfter.fill(world.tick + 56);
+    world.completedLaps.fill(3);
+    world.lastLapTick.fill(world.tick);
+    for (const driver of world.bots) Object.assign(driver, {
+      lane: -640, cooldown: 15, steer: -32767, throttle: 65535, brake: 65535, flags: 24,
+    });
+    world.result = { winner: -1, reason: "Simulation error", tick: world.tick };
+    const stamp = world.stamp();
+    expect(JSON.stringify([stamp, -1, world.result.reason]).length).toBeLessThanOrEqual(240);
+    for (const array of [world.lastLapTick, world.completedLaps]) for (let i = 0; i < 4; ++i) {
+      array[i]--;
+      expect(world.stamp()).not.toBe(stamp);
+      array[i]++;
+    }
   });
 
   it("detects bot decision divergence and removes an invalid AI without ending the race", async () => {

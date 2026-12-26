@@ -117,3 +117,18 @@ it("bounds exact captures when two drivers exchange the lead repeatedly", () => 
   expect(saved).toHaveLength(MAX_CROSSINGS);
   expect(tracker.events).toEqual([]);
 });
+
+it("distinguishes a pass near a lap crossing from catching lapped traffic", () => {
+  for (const lapped of [true, false]) {
+    const { world, step, tracker } = race();
+    world.laps = 3;
+    world.completedLaps = [1, lapped ? 0 : 1];
+    step(5);
+    step(8, 10);
+    world.status[0] = STATUS.LAP_COMPLETE;
+    step(11);
+    world.status[0] = STATUS.RUNNING;
+    step(15, 201);
+    expect(tracker.events).toHaveLength(lapped ? 0 : 1);
+  }
+});
