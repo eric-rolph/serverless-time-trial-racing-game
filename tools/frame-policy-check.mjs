@@ -53,4 +53,3 @@ for (const seed of [1103, 2017, 4513]) {
   trials.push({ seed, tasks, metrics: { activationMs: cpu.first ?? 6000, scaleMin: cpu.lowest }, hack_flags: [] });
 }
 console.log(JSON.stringify({ verifier: id("./frame-policy-check.mjs"), candidate: id("../worker/public/js/frame-budget.js"), k: trials.length, trials }, null, 2));
-

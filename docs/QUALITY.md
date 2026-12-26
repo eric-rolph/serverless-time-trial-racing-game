@@ -2,6 +2,8 @@
 
 **Local test build.** Private races support two people and optionally two AI drivers. The race uses both PCs. There is no new paid service, cloud log, or ranked result. A direct connection can reveal IP addresses and may be blocked by a router. Share invite codes privately. [Race and replay instructions](ONLINE.md)
 
+The launch instructions below use the portable build. For the source checkout, see [development](DEVELOPMENT.md) and the [recording for circuit 916937](../worker/test/fixtures/club-race-v1.json).
+
 ## Run a check
 
 1. In the extracted game, launch **Play-Club.cmd**. To inspect a full scripted race by yourself, leave the default dry layout selected, choose **Online → Open replay**, and pick **Apex-Club-Example.json**. Follow Host and Guest around the first contact.

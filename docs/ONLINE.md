@@ -14,7 +14,7 @@
 
 ## Try a replay by yourself
 
-In the portable build, leave the default circuit and dry conditions selected. Choose **Online → Open replay**, then select **Apex-Club-Example.json** from the extracted folder. This is a scripted race on Caldanche. Choose the first mark, then the first contact. Select Host and Guest to compare the two sets of inputs.
+In the portable build, leave the default circuit and dry conditions selected. Choose **Online → Open replay**, then select **Apex-Club-Example.json** from the extracted folder. This is a scripted race on Caldanche. In the source checkout use the [same recording](../worker/test/fixtures/club-race-v1.json) with dry track 916937. Once the active circuit rotates, that recording needs the matching archived circuit. Choose the first mark, then the first contact. Select Host and Guest to compare the two sets of inputs.
 
 ## Review a moment
 
