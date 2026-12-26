@@ -301,6 +301,22 @@ function leaves(S, k) {
 }
 
 // ================================================================ helped out
+// Take the forearm at two separated points, one near the wrist and
+// one under the elbow. Follow the solved joints as the driver turns.
+function forearmSupport(S, i, fraction) {
+  const a = [0, 0, 0], b = [0, 0, 0];
+  return () => {
+    const l = S.m.body.limbs[S._i(i)];
+    S.local(l.elbow, a);
+    S.local(l.wrist, b);
+    for (let j = 0; j < 3; j++) a[j] += fraction * (b[j] - a[j]);
+    a[0] += 0.066;
+    a[1] -= fraction > 0.5 ? 0.015 : 0.048;
+    a[2] += (i ? 1 : -1) * 0.031;
+    return a;
+  };
+}
+
 /** Two take him under the arms: he stands up on the seat, sits down on the edge, and the legs come over one by one. */
 function helpedOut(S, k) {
   const m = S.m; S.dSeat({ bare: true }); m.body.close = false;
@@ -333,11 +349,13 @@ function helpedOut(S, k) {
     S.do(3.1, () => p.hand(f, S.on(AT.CHEST, s * 0.20, -0.02, 0.08), 0.9, "FLAT"));
   };
   held(a, 1, -0.16); held(b, -1, -0.06); S.do(1.2, () => b.hand(L, S.onCar(-0.58, 0.355, -0.32), 0.8, "LAY")); // on the far side one hand under his arm is all that still reaches
-  S.do(4.3, () => a.hand(R, S.on(AT.CHEST, 0.19, 0.10, -0.03), 0.9, "FLAT").hand(L, S.on(AT.CHEST, 0.15, 0.08, 0.13), 0.9, "FLAT")); // he turns towards them: one hand under his arm, one before his shoulder
+  S.do(3.55, () => a.hand(R, forearmSupport(S, 0, 0.16), 0.75, "FLAT")
+    .hand(L, forearmSupport(S, 0, 0.81), 0.83, "GRIP"));
   S.do(4.5, () => { a.pose("LEAN_FAR", 0.7, { SB: 0.34 }).walk(0.45, [[0.98, -0.34]], -PI / 2 + 0.2, true); b.hand(R, S.onCar(-0.52, 0.44, 0.30), 0.8, "LAY").pose("LEAN_FAR", 0.8, { SB: 0.30 }).walk(0.4, [[-1.04, -0.08]], PI / 2, true); }); S.do(5.6, () => b.letGo(0.7).pose("STAND", 0.8, { SB: 0.12 })); // to the other side of the car nobody can hold him any longer
   doc.besideSill = true;
   doc.at(1.10, 0.62, TO_CAR - 0.2).pose("STAND", 0, { SB: 0.30 }).hand(R, S.onCar(0.52, 0.445, 0.45), 0, "LAY").hand(L, S.onCar(0.34, HALO, 0.30), 0, "GRIP").look(watch(S));
-  S.do(4.6, () => doc.hand(R, null, 0.8).pose("STAND", 1.2, { SB: 0.22 }).hand(L, S.on(AT.PELVIS, 0.02, 0.10, 0.14), 1.0, "FLAT")); // ready at his hips
+  S.do(4.6, () => doc.hand(R, null, 0.8).pose("STAND", 1.2, { SB: 0.32 })
+    .hand(L, forearmSupport(S, 1, 0.77), 1.0, "FLAT"));
   aid.at(2.3, -0.9, -1.2).pose("STAND", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
   return { d: 7.6, front: true, see: [watch(S), [0.1, 1.45, 0]], cams: [
@@ -352,7 +370,7 @@ const UNDER = (S) => [
 /** He does it himself, stiffly. A marshal stands ready and gives him a hand when he sits down on the edge. */
 function aHand(S, k, a, doc, aid) {
   a.at(1.22, -0.40, -1.15).pose("STAND", 0, { SB: 0.14 }).hand(L, S.put(0.80, 1.00, -0.02), 0, "OPEN").look(watch(S));
-  S.do(4.5, () => a.hand(L, S.on(AT.CHEST, 0.185, 0.035, 0.03), 1.0, "FLAT").hand(R, S.on(AT.CHEST, 0.10, 0.03, -0.15), 1.1, "FLAT"));
+  S.do(4.5, () => a.hand(L, forearmSupport(S, 0, 0.81), 1.0, "GRIP").hand(R, forearmSupport(S, 0, 0.16), 1.1, "FLAT"));
   S.who("m2").at(-1.85, 0.85, 1.95).pose("EASY", 0).look(watch(S));
   doc.at(1.95, 1.05, -2.15).pose("STAND", 0).look(watch(S)); S.prop(doc, "BAG"); aid.at(2.9, -1.5, -1.0).pose("EASY", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
@@ -384,12 +402,16 @@ function overTheSide(S, k) {
   const grip = (i) => { if (i === bad) S.dHand(i, AT.CHEST, [i ? 0.02 : -0.02, -0.03, 0.155], [i ? 0.95 : -0.95, 0.2, 0], [0, 0, -1], 0, { grip: "soft", pole: [i ? -0.8 : 0.8, -0.8, -0.1] }); };
   const A = S.who("m1"), B = S.who("m2"), doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0);
   const alone = k.kind === "shaken";
-  // on either side of him: one hand before the shoulder, one under the arm. Behind his back there is only the cockpit
+  // Keep a hand under each elbow until both feet clear the cockpit.
   A.besideSill = true;
-  A.at(1.10, -0.65, -1.05).pose("STAND", 0, { SB: 0.23 }).look(watch(S)); A.hand(L, S.on(AT.CHEST, 0.14, 0.09, 0.13), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.205, -0.02, -0.01), 0, "FLAT");
+  A.at(1.14, -0.54, -1.15).pose("LEAN", 0, { SB: 0.45 }).look(watch(S))
+    .hand(L, forearmSupport(S, 0, 0.81), 0, "GRIP")
+    .hand(R, forearmSupport(S, 0, 0.16), 0, "FLAT");
   B.besideSill = !alone;
   if (alone) B.at(-1.45, 0.85, PI / 2).pose("EASY", 0).look(watch(S)); // one hand is enough for him; the other waits across the car
-  else B.at(1.12, hurt >= 0 ? 0.77 : 0.66, -2.09).pose("STAND", 0, { SB: 0.14 }).look(watch(S)).hand(R, S.on(AT.CHEST, -0.14, 0.09, 0.13), 0, "FLAT"), S.do(1.7, () => B.hand(L, S.on(AT.CHEST, -0.24, 0.07, 0.03), 0.8, "FLAT"));
+  else B.at(1.12, hurt >= 0 ? 0.77 : 0.66, -2.09).pose("LEAN", 0, { SB: 0.45 }).look(watch(S))
+    .hand(R, forearmSupport(S, 1, 0.81), 0, "GRIP")
+    .hand(L, forearmSupport(S, 1, 0.16), 0, "FLAT");
   for (let i = 0; i < 2; i++) {
     if (i === bad) grip(i);
     else braceHand(S, i, 0);
@@ -433,7 +455,7 @@ function overTheSide(S, k) {
         return t;
       };
     };
-    doc.at(1.68, 0.048, TO_CAR).pose("KNEE", 0, { SB: 0.12 }).look(at);
+    doc.at(1.38, 0.16, TO_CAR).pose("KNEE", 0, { SB: 0.39 }).look(at);
     S.do(hurt ? 1.65 : 3.54, () => doc
       .hand(R, cradle(0.148, -0.02, 0.044), 0.48, "FLAT")
       .hand(L, cradle(0.115, 0.02, -0.055), 0.52, "FLAT"));
@@ -522,7 +544,7 @@ function away(S, k) {
     keep(A, 1); keep(B, -1); A.gait = 0.1; B.gait = 0.55;
     for (const [p, s, i] of [[A, 1, 0], [B, -1, 1]]) {
       const far = shoulderGrip(p, s > 0 ? 0 : 1); if (i !== bad) S.every(() => { const w = far(), h = m.hands[S._i(i)]; if (S.t < 0.03) S.dHand(i, AT.WORLD, w, [s * 0.6, -0.5, 0.6], [0, -0.8, -0.5], 0, { grip: "hold", pole: [s * 0.1, 0.45, -1.55] }); const c = S.world(w[0], w[1], w[2]); h.p1[0] = c[0]; h.p1[1] = c[1]; h.p1[2] = c[2]; });
-      p.hand(s > 0 ? R : L, S.on(AT.CHEST, s * 0.15, s > 0 ? -0.09 : -0.07, -0.125), 0, "FLAT"); if (i !== bad) p.hand(s > 0 ? L : R, S.on(s > 0 ? AT.HAND_L : AT.HAND_R, 0, -0.02, 0), 0, "GRIP", 0.1);
+      p.hand(s > 0 ? R : L, S.on(AT.CHEST, s * 0.16, -0.065, -0.142), 0, "FLAT"); if (i !== bad) p.hand(s > 0 ? L : R, S.on(s > 0 ? AT.HAND_L : AT.HAND_R, 0, -0.02, 0), 0, "GRIP", 0.1);
     }
     if (hurt >= 0) { const i = hurt, s = i ? -1 : 1; S.dFoot(i, AT.PELVIS, [s * 0.10, -0.70, -0.26], 0, 0, { pitch: 0.75, knee: [s * 0.1, 0.1, 1] }); S.every(() => { const g = m.gait[S._i(i)], o = m.gait[1 - S._i(i)]; g.u = 1; g.x = g.tx = m.x; g.z = g.tz = m.z; g.pitch = 0; g.since = 9; void o; }); }
     if (k.dizzy) { m.tilt.to(0.12 * side, 0); S.every((t) => { m.side.v = 0.07 * Math.sin(t * 1.9) * side; }); S.dLook(AT.SELF, 0, 0.3, 2.2, 3); }
