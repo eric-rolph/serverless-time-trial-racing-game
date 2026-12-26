@@ -550,6 +550,23 @@ describe("a whole incident with people", () => {
 
 // ================================================================
 describe("nobody passes through anybody or anything", () => {
+  it("keeps the wheel path clear as the wreck comes over and lets responders back out", () => {
+    const director = Object.create(RescueDirector.prototype);
+    director.space = { beyond: (_slot, x) => Math.abs(x) - 1 };
+    const scene = { righting: 0.92, index: 0, yaw: 0, pos: { x: 0, z: 0 }, push: 1 };
+    const responder = { scene, task: 0, px: 1.94, pz: 0 };
+    expect(director._toLoad(responder, -1, 0)).toBe(true);
+    expect(director._toLoad(responder, 1, 0)).toBe(false);
+    expect(director._toLoad(responder, 0, 1)).toBe(false);
+    // More space on the landing side. A responder already inside can step back.
+    responder.px = -2.6;
+    expect(director._toLoad(responder, 0.7, 0)).toBe(true);
+    expect(director._toLoad(responder, -0.7, 0)).toBe(false);
+    responder.px = 1.94;
+    expect(director._toLoad({ ...responder, task: _test.T_PUSH }, -1, 0)).toBe(false);
+    scene.righting = 1;
+    expect(director._toLoad(responder, -1, 0)).toBe(false);
+  });
   // The short form of tools/crew_clip.mjs: whole bodies in the poses that are drawn, against each other, the wreck, the
   // vehicles and the circuit. The tool itself goes over hundreds of crashes.
   const kit = { THREE, CrowdLife, models, space, rescue, parseTrack, buildWorldLayout };

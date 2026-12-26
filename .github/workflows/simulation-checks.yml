@@ -5,6 +5,29 @@ on:
     paths:
       - .github/workflows/simulation-checks.yml
       - tools/cpu-regression.mjs
+      - tools/crew_clip.mjs
+      - worker/public/js/rescue.js
+      - worker/public/js/crew-space.js
+      - worker/public/js/crowd-life.js
+      - worker/public/js/gait.js
+      - tools/medic_clip.mjs
+      - tools/driver-exit.mjs
+      - tools/ambulance-check.mjs
+      - worker/public/js/driver-scene.js
+      - worker/public/js/rescue-medical.js
+      - worker/public/js/medical-*.js
+      - worker/public/js/crew-figures.js
+      - worker/public/models/crew.bin
+      - physics/src/**
+      - assets/practice/ar01.wasm
+      - worker/public/js/online-pedals.js
+      - worker/public/js/online-world.js
+      - worker/public/js/online-field.js
+      - worker/public/js/online-race.js
+      - worker/public/js/online-link.js
+      - worker/public/js/online-bots.js
+      - worker/public/js/online-motion.js
+      - worker/public/js/online-controls.js
   workflow_dispatch:
     inputs:
       suite:
@@ -39,22 +62,43 @@ jobs:
           SUITE: ${{ inputs.suite }}
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # The first parent of the test merge is the target branch.
-            changed=$(git diff --name-only HEAD^1 HEAD -- .github/workflows/simulation-checks.yml)
-            if [[ -n "$changed" ]]; then SUITE=all; else SUITE=regression; fi
-          fi
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          case "$SUITE" in
-            all) cases=("${baseline[@]}" "${regression[@]}") ;;
-            baseline) cases=("${baseline[@]}") ;;
-            regression) cases=("${regression[@]}") ;;
-            medical) cases=(medical-0 medical-1) ;;
-            people|vehicle|grid|crew|brakes|club|links|duel) cases=("$SUITE") ;;
-            *) echo 'Invalid simulation suite' >&2; exit 2 ;;
-          esac
-          json=$(jq -cn --args '$ARGS.positional' "${cases[@]}")
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Classify paths on the merge commit against its first parent. No PR
+            # text or filenames are ever evaluated as shell or job names.
+            changes=$(git diff --name-only HEAD^1 HEAD)
+            cases=()
+            while IFS= read -r path; do
+              case "$path" in
+                .github/workflows/simulation-checks.yml)
+                  cases+=("${baseline[@]}" "${regression[@]}") ;;
+                tools/cpu-regression.mjs)
+                  cases+=(people vehicle grid) ;;
+                tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
+                  cases+=(crew) ;;
+                tools/medic_clip.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
+                  cases+=(people medical-0 medical-1) ;;
+                worker/public/js/crew-figures.js|worker/public/models/crew.bin)
+                  cases+=(crew people medical-0 medical-1) ;;
+                physics/src/*|assets/practice/ar01.wasm|worker/public/js/online-pedals.js)
+                  cases+=(vehicle brakes club) ;;
+                worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
+                  cases+=(grid links duel) ;;
+              esac
+            done <<< "$changes"
+            if ((${#cases[@]} == 0)); then cases=("${regression[@]}"); fi
+          else
+            case "$SUITE" in
+              all) cases=("${baseline[@]}" "${regression[@]}") ;;
+              baseline) cases=("${baseline[@]}") ;;
+              regression) cases=("${regression[@]}") ;;
+              medical) cases=(medical-0 medical-1) ;;
+              people|vehicle|grid|crew|brakes|club|links|duel) cases=("$SUITE") ;;
+              *) echo 'Invalid simulation suite' >&2; exit 2 ;;
+            esac
+          fi
+          json=$(jq -cn --args '$ARGS.positional | unique' "${cases[@]}")
           echo "cases=$json" >> "$GITHUB_OUTPUT"
 
   simulate:
