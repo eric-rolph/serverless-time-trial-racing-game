@@ -143,6 +143,30 @@ These are actual WebRTC data channels between independent browser processes on o
 
 A separate 390 px Chrome check used the game dialog, a local copy of the circuit archive and the original Caldanche example. The tab reloaded the matching archive, reproduced all 40,601 ticks and discarded the transfer without replacing the last race.
 
+## Foot placement at vehicle doors
+
+A rescuer used to switch directly from the last walking pose to the vehicle's foot targets. The new handoff finishes a step in progress, then moves each boot in turn. The first 450 ms of the original entry timeline cover the approach. The climb uses the remaining time. Exits keep their previous timing.
+
+We measured the heel, midsole, ball and toe from the same bones used by the renderer. The table compares b139314 with the handoff and retimed climb. Run the two sets separately so each begins with a fresh crew pool. The second set was reserved for validation.
+
+| First 450 ms of visible entries | First 16 scenes | Next 16 scenes |
+| --- | ---: | ---: |
+| Entries and sampled frames | 145 / 3,052 | 135 / 2,828 |
+| Frames with either midsole moving over 10 cm | 82 → 0 | 98 → 3 |
+| Frames with both soles over 2 cm above ground | 9 → 5 | 3 → 4 |
+| Frames with a sole over 2 cm below ground | 0 → 0 | 4 → 1 |
+| 99th percentile of faster midsole, m/s | 6.82 → 1.68 | 7.19 → 1.92 |
+
+The three remaining jumps are in GP scene 29. The full-sequence contact counter also reports a 96 s gap between submitted poses in GP scene 15. The entry metric excludes off-camera gaps. Both raw counters remain available. Counting every elevated foot as an error includes intended steps, so check the supporting boot as well.
+
+All 32 scenes cleared. The separate geometry sweep still flags two existing overlaps, a crew member and the escaping driver's head in Club scene 12 and two bags in Club scene 30. The same sweep found zero entry, exit, door or vehicle faults on either build. The driver-only test still reports contact in two crashes.
+
+- `node tools/foot-support.mjs first.json 16 0`
+- `node tools/foot-support.mjs next.json 16 16`
+- `node tools/crew_clip.mjs --tracks club,gp --runs 32 --json overlaps.json`
+
+For comparison, append a checkout path to the foot test, relative to this repository. Use a fresh output path each time. The tests exercise animation matrices without a GPU. Review the poses in motion before drawing conclusions about acting quality.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.

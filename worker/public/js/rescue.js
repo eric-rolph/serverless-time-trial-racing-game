@@ -2592,7 +2592,9 @@ void main() {
     }
     if (c.wayI === 1) {
       c.t = clamp(c.t + way * dt, 0, b.time); c.ofT = way < 0 ? Math.max(0, c.ofT - dt) : 0;
-      this._sit(c, c.t);
+      // On the way in, leave the boots on the ground until the 450 ms
+      // approach ends. Keep the door and crew schedules unchanged.
+      this._sit(c, way < 0 ? Math.min(b.time, c.t * b.time / (b.time - 0.45)) : c.t);
       if (way > 0 ? c.t < b.time : c.t > 0) return false;
       if (way < 0) return true;
       this.cast.castPlace?.(c.h, null); c.wayI = 2; c.stall = 0; this._act(c, "IDLE");
