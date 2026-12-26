@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearReview, importReview, loadReview, OnlineTape, replayReview, saveReview } from "../public/js/online-review.js";
+import { clearReview, compareReviews, importReview, loadReview, OnlineTape, replayReview, saveReview } from "../public/js/online-review.js";
 import { OnlineWorld } from "../public/js/online-world.js";
 import { RaceReplayRecorder } from "../public/js/replay.js";
 import { fnv1a64 } from "../public/js/world-colliders.js";
@@ -222,5 +222,56 @@ describe("private online review", () => {
     vi.stubGlobal("localStorage", null);
     expect(saveReview(log)).toBe(false);
     expect(loadReview(event)).toBeNull();
+  });
+});
+
+describe("comparing two private recordings", () => {
+  async function recordings() {
+    const race = start(await create());
+    const tape = new OnlineTape(race);
+    drive(tape, 500, [go, park]);
+    tape.mark();
+    const open = tape.finish(race);
+    const other = { ...structuredClone(open), seat: 0, rtt: 90, stalls: 12,
+      incidents: [{ kind: "Marked", tick: 120, seats: [0] }] };
+    return { open, other };
+  }
+
+  it("matches controls independently of timing and keeps the other driver’s markers separate", async () => {
+    const { open, other } = await recordings(), original = structuredClone(open);
+    expect(compareReviews(open, other)).toEqual({ kind: "match", marks: other.incidents });
+    expect(compareReviews(other, open)).toEqual({ kind: "match", marks: open.incidents });
+    expect(open).toEqual(original);
+    expect(() => compareReviews(open, open)).toThrow(/host/);
+    expect(() => compareReviews(open, { ...other, event: "another" })).toThrow(/circuit/);
+    expect(() => compareReviews(open, { ...other, inputs: "broken" })).toThrow();
+  });
+
+  it("distinguishes state, length and incident differences even with identical controls", async () => {
+    const { open, other } = await recordings();
+    const compare = fields => compareReviews(open, { ...other, ...fields }).kind;
+    expect(compare({ stamp: "different" })).toBe("state");
+    expect(compare({ checks: ["different"] })).toBe("state");
+    expect(compare({ incidents: [{ kind: "Contact", tick: 10, seats: [0,1] }] })).toBe("events");
+    expect(compare({ tick: 499 })).toBe("length");
+    expect(compare({ reason: "Time limit" })).toBe("result");
+  });
+
+  it("locates a different retirement at the actual last tick, without adding a physics step", async () => {
+    const race = start(await create()), tape = new OnlineTape(race);
+    drive(tape, 400, [go, park]);
+    const end = { ...race, phase: "done", result: { winner: 0, reason: "Retirement" } };
+    tape.record([go, retire]);
+    const open = tape.finish(end);
+    const bytes = atob(open.inputs);
+    const changed = bytes.slice(0, -14) + String.fromCharCode(bytes.charCodeAt(bytes.length - 14) ^ 1) + bytes.slice(-13);
+    expect(compareReviews(open, { ...open, seat: 0, ...packed(changed) })).toEqual({ kind: "input", tick: 400, seat: 0 });
+  });
+
+  it.each([[0,0,1],[1,1,11],[1,49,491]])("finds seat %i’s first different command in group %i", async (seat, group, tick) => {
+    const { open, other } = await recordings();
+    const bytes = atob(other.inputs), i = group * 14 + seat * 7;
+    const changed = bytes.slice(0, i) + String.fromCharCode(bytes.charCodeAt(i) ^ 1) + bytes.slice(i + 1);
+    expect(compareReviews(open, { ...other, ...packed(changed) })).toEqual({ kind: "input", seat, tick });
   });
 });

@@ -1,3 +1,4 @@
+import { compareReviews, readReviewFile } from "./online-review.js";
 import { seatLabel, waitCount } from "./online-field.js";
 
 // Use absolute grid slots in the evidence file, even on the guest's device.
@@ -8,9 +9,55 @@ export function inspector(view, { jump, focus, close }) {
   const { log, incidents, inputsAt } = view.review;
   const slot = seat => seat < 2 ? seat ^ log.seat : seat;
   const show = seat => focus(slot(seat) - 1);
-  const markers = [{ tick: 0, kind: "Start", seats: [] }, ...(view.review.highlights ?? incidents)];
-  list.replaceChildren(...markers.map(({ tick, kind, seats, closingKmh }) => new Option(
-    [(tick / 400).toFixed(2) + " s", closingKmh ? kind + " · " + closingKmh + " km/h closing" : kind, seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
+  const start = { tick: 0, kind: "Start", seats: [] };
+  const own = view.review.highlights ?? incidents;
+  let markers = [];
+  function setMarkers(extra = []) {
+    const selected = markers[list.selectedIndex];
+    markers = [start, ...own, ...extra].sort((a, b) => a.tick - b.tick);
+    list.replaceChildren(...markers.map(({ tick, kind, seats, closingKmh }) => new Option(
+      [(tick / 400).toFixed(2) + " s", closingKmh ? kind + " · " + closingKmh + " km/h closing" : kind,
+        seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
+    if (selected) list.selectedIndex = Math.max(0, markers.indexOf(selected));
+  }
+  setMarkers();
+  const compare = el("Compare"), other = el("Other"), status = el("Comparison");
+  let revision = 0;
+  compare.onclick = () => other.click();
+  other.onchange = async () => {
+    const file = other.files?.[0];
+    if (!file) return;
+    other.value = "";
+    const token = ++revision;
+    setMarkers();
+    status.removeAttribute("data-match");
+    status.textContent = "Checking…";
+    try {
+      const incoming = await readReviewFile(file);
+      if (revision !== token) return;
+      const result = compareReviews(log, incoming);
+      if (result.kind === "match") {
+        setMarkers(result.marks);
+        const n = result.marks.length;
+        status.setAttribute("data-match", "");
+        status.textContent = "Race data matches" + (n ? " · " + n + (n === 1 ? " mark added" : " marks added") : "");
+      } else if (result.kind === "input") {
+        const { tick, seat } = result;
+        const diff = { tick, kind: "Input differs", seats: [seat] };
+        setMarkers([diff]);
+        list.selectedIndex = markers.indexOf(diff);
+        status.textContent = seatLabel(seat) + " input differs at tick " + tick;
+        list.onchange();
+      } else {
+        status.textContent = {
+          length: "Recordings end at different times.", result: "Results differ.",
+          state: "Simulation checks differ.", events: "Incidents differ.",
+        }[result.kind];
+      }
+    } catch (error) {
+      if (revision === token) status.textContent = error.message;
+    }
+  };
   list.onchange = () => {
     const m = markers[list.selectedIndex];
     jump(m.tick / 400, false);
@@ -46,6 +93,10 @@ export function inspector(view, { jump, focus, close }) {
       });
     },
     hide() {
+      revision++;
+      compare.onclick = other.onchange = null;
+      status.textContent = "";
+      status.removeAttribute("data-match");
       box.hidden = true;
       list.replaceChildren();
       list.onchange = el("Rewind").onclick = el("ReviewExit").onclick = null;

@@ -16,7 +16,8 @@ function fakeRow() {
 it.each([0, 1])("keeps the controls under the correct driver when seat %i saves a review", seat => {
   const list = { replaceChildren: vi.fn(), selectedIndex: 1 };
   const host = fakeRow(), guest = fakeRow();
-  const dom = { Host: host, Guest: guest, Inspector: {}, Incident: list, Frame: {}, Rewind: {}, ReviewExit: {} };
+  const dom = { Host: host, Guest: guest, Inspector: {}, Incident: list, Frame: {}, Rewind: {}, ReviewExit: {},
+    Compare: {}, Other: {}, Comparison: { removeAttribute: vi.fn() } };
   vi.stubGlobal("document", { getElementById: id => dom[id.slice("online".length)] });
   vi.stubGlobal("Option", class { constructor(label, value) { Object.assign(this, { label, value }); } });
   const inputsAt = vi.fn(() => [
@@ -50,5 +51,8 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
   ui.hide();
   expect(host.onclick).toBeNull();
   expect(list.onchange).toBeNull();
+  expect(dom.Compare.onclick).toBeNull();
+  expect(dom.Other.onchange).toBeNull();
+  expect(dom.Comparison.textContent).toBe("");
   expect(dom.Inspector.hidden).toBe(true);
 });
