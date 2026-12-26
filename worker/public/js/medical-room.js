@@ -166,10 +166,13 @@ export class BodyRoom {
   _way(p, i, k, A, B, r, wa, wb) {
     let deep = 0; const m = 5, C = this.C;
     const brace = k && p.bracing, count = brace ? 9 : m;
+    // The drawn fingertip is 18 mm off the forearm axis. Allow its full
+    // sweep when the operator is walking back with a grip on the floor.
+    const hand = R_HAND + (brace ? (p.back ? 0.018 : 0.006) : 0);
     if (this.nNear[p.id]) for (let j = k ? 0 : 1; j < count; j++) {
       // A narrow board can slip between the wrist and fingertip samples.
       const u = k ? 0.25 + (brace ? 0.1225 : 0.245) * j : j / (m - 1);
-      const q = k && u > 0.88 ? R_HAND + (brace ? 0.006 : 0) : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
+      const q = k && u > 0.88 ? hand : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = q + GAP - this._toCar(p, x, y, z, true);
       if (d > 0) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, _n[3], _n[4], _n[5], wa, wb); }
     }
     if (this.van && !p.up) for (let j = 1; j < m; j++) {

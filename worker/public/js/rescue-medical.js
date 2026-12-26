@@ -399,6 +399,26 @@ export class MedicalStage {
   }
   /** The side they push from, in the scene: the car comes over away from it. */
   pushSide() { if (!(this.sc.righting > 0)) this._readyToRoll(); return this.sc.push * this.at.side; }
+  /** A barrier can be exactly where the four people need to stand.
+   * Keep the roll itself unchanged. On the open side they must have room
+   * to step back together, clear of the wheels as the car comes over. */
+  braceLine() {
+    const push = this.pushSide(), room = (side, pitch, back) => {
+      const near = this.reachOf(side) + (back ? 0.54 : 0.44);
+      for (const slot of [-1.5, -0.5, 0.5, 1.5]) {
+        for (let i = 0; i <= (back ? 7 : 0); i++) {
+          if (!this.stands(side * (near + i * 0.18), slot * pitch, back ? 0.27 : 0.22)) return false;
+        }
+      }
+      return true;
+    };
+    // On the roof _roll already chooses the accessible side. That longer
+    // arc needs a different path than the retreat from a side-resting car.
+    if (Math.abs(this.sc.phi) <= 2.3 && !room(push, 0.62, false)) {
+      for (const pitch of [0.69, 0.66, 0.62]) if (room(-push, pitch, true)) return { side: -push, pitch, pull: true };
+    }
+    return { side: push, pitch: 0.62, pull: false };
+  }
   /** How far the car reaches out to that side now. */
   reachOf(side) { const A = this.at, X = side * A.side; return this.rescue.space.reaches(this.sc.Q0, A.c * X, -A.s * X); }
   /** Nearest place on the outside of the car, at the height of his chest: for hands that push, in every position of it. */
@@ -422,10 +442,13 @@ export class MedicalStage {
         path.subVectors(v, approach);
         const len = path.length() + 0.12 * p.scale;
         path.normalize();
+        // The hand turns with the forearm when stepping backwards under
+        // load. Leave a fingertip of room for that sweep against the floor.
+        const palm = p.back ? 0.044 : 0.030;
         for (let d = 0, j = 0; j < 8 && d <= len; j++) {
           const room = nearCar(approach.x + path.x * d, approach.y + path.y * d, approach.z + path.z * d, sc.flags, surface);
           const cosine = Math.max(0, -(path.x * surface[3] + path.y * surface[4] + path.z * surface[5]));
-          const gap = room - (0.030 + 0.026 * cosine) * p.scale;
+          const gap = room - (palm + 0.026 * cosine) * p.scale;
           if (gap <= 0.001) { v.copy(approach).addScaledVector(path, d); break; }
           d += gap;
         }

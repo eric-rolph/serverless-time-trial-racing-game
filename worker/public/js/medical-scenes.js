@@ -499,9 +499,11 @@ function drivenOff(S) {
 // ================================================================ the car lies on its side or on its back
 /** Nobody touches him yet: one holds the car still, one goes down to the ground and talks to him. */
 function tipped(S, k) {
-  const awake = k.kind !== "unconscious" && k.kind !== "lost", push = S.pushSide(); S.dSeat({ awake });
+  const awake = k.kind !== "unconscious" && k.kind !== "lost";
+  const { side: push, pull } = S.braceLine();
+  S.dSeat({ awake });
   const m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), doc = S.who("doc", "MEDIC", 1), f1 = S.who("f1", "FIRE"), near = S.reachOf(push);
-  m1.at(push * (near + 5.6), 3.2).pose("STAND", 0).walk(3.2, [[push * (near + 1.4), 0.7], [push * (near + 0.62), 0.24]], push * TO_CAR).going();
+  m1.at(push * (near + 5.6), 3.2).pose("STAND", 0).walk(3.2, [[push * (near + 1.4), 0.7], [push * (near + (pull ? 0.68 : 0.62)), 0.24]], push * TO_CAR).going();
   m1.onEnd = () => { m1.pose("LOW", 0.9).look(watch(S)); S.say("marshal", awake ? "Can you hear me? Don't undo the belts." : "Can you hear me?"); };
   if (awake) { S.do(5.0, () => S.say("driver", k.kind === "shaken" ? "I'm okay. Get me out of here." : "I hear you. It hurts.")); S.do(4.4, () => S.m.nod(1, 0.12, 1.2)); }
   m2.at(push * (near + 6.6), -3.0).pose("STAND", 0).walk(2.9, [[push * (near + 1.3), -1.0], [push * (near + 0.55), -0.58]], push * TO_CAR).going();
@@ -514,25 +516,54 @@ function tipped(S, k) {
     { from: [push * 7.0, 2.2, -7.6], to: [push * 5.8, 1.9, -6.3], at: [push * 0.5, 0.72, 0], fov: 33, fovTo: 21 },
     { from: [push * -3.4, 2.2, 9.8], to: [push * -2.8, 2.0, 8.0], at: [push * 0.3, 0.72, 0.1], fov: 33, fovTo: 21 } ] };
 }
-/** Five on one side, all together, and it comes over slowly: it must not fall with him in it. */
+/** Four on one side, all together, and it comes over slowly: it must not fall with him in it. */
 function turnOver(S, k) {
-  const awake = k.kind !== "unconscious" && k.kind !== "lost", push = S.pushSide(); S.dSeat({ awake }); S.actor.lap(0);
+  const awake = k.kind !== "unconscious" && k.kind !== "lost";
+  const { side: push, pitch, pull } = S.braceLine();
+  S.dSeat({ awake }); S.actor.lap(0);
   // Leave room for the outside foot and elbow when the car starts to tip.
-  const pitch = 0.62, near = S.reachOf(push);
+  const near = S.reachOf(push);
   const P = [["m1", "MARSHAL", -1, 1.5 * pitch], ["m3", "MARSHAL", -1, -0.5 * pitch], ["m4", "MARSHAL", -1, 0.5 * pitch], ["f1", "FIRE", -1, -1.5 * pitch]];
   for (const [n, role, look, z] of P) {
     // Outboard hands press toward the sidepod, away from the wheel opening.
-    const inward = Math.abs(z) > pitch ? -Math.sign(z) * push : 0, grip = inward * 0.065;
-    const p = S.who(n, role, look).at(push * (near + 0.44), z, push * TO_CAR + inward * 0.19).pose("PUSH", 0, { SB: 0.62 });
-    p.both(S.onSide(p, grip + 0.13), S.onSide(p, grip - 0.13), 0, "FLAT").look(S.put(0, 0.9, z));
+    const inward = Math.abs(z) > pitch ? -Math.sign(z) * push : 0;
+    // As the row spreads, keep the rear grip at the same place on the floor,
+    // inboard of the tyre. Its operator stands 1.5 pitches from centre.
+    const rear = pull && z < -pitch;
+    const grip = inward * (rear ? 0.05 + (pitch - 0.62) * 1.5 : 0.065);
+    const p = S.who(n, role, look).at(push * (near + (pull ? 0.54 : 0.44)), z, push * TO_CAR + inward * 0.19).pose("PUSH", 0, { SB: pull ? 0.46 : 0.62 });
+    const palm = rear ? 0.08 : 0.13;
+    p.both(S.onSide(p, grip + palm), S.onSide(p, grip - palm), 0, pull ? "GRIP" : "FLAT").look(S.put(0, 0.9, z));
     p.bracing = p.behind = true;
   }
-  const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0); doc.at(push * (near + 1.9), 2.7, push * -2.3).pose("STAND", 0, { SB: 0.08 }).hand(push > 0 ? R : L, S.put(push * (near + 1.6), 1.36, 2.25), 0, "OPEN").look(watch(S)); aid.at(push * (near + 2.2), -2.9, push * -0.9).pose("EASY", 0).look(watch(S)); S.prop(aid, "BAG");
+  const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0);
+  let watchX = push * (near + 1.9), watchZ = 2.7;
+  if (pull && !S.stands(watchX, watchZ, 0.48)) {
+    search: for (const dz of [0, -0.5, 0.5, -0.9, 0.9]) {
+      for (const dx of [0, 0.4, -0.4, 0.8, -0.8]) {
+        if (S.stands(watchX + dx * push, watchZ + dz, 0.48)) {
+          watchX += dx * push; watchZ += dz; break search;
+        }
+      }
+    }
+  }
+  doc.at(watchX, watchZ, push * -2.3).pose("STAND", 0, { SB: 0.08 })
+    .hand(push > 0 ? R : L, S.put(watchX - 0.3 * push, 1.36, watchZ - 0.45), 0, "OPEN").look(watch(S));
+  aid.at(push * (near + 2.2), -2.9, push * -0.9).pose("EASY", 0).look(watch(S)); S.prop(aid, "BAG");
   S.who("m2").at(push * (near + 1.15), -2.45, push * -0.95).pose("STAND", 0, { SB: 0.10 }).hand(push > 0 ? L : R, S.put(push * (near + 0.75), 1.22, -2.05), 0, "OPEN").look(S.put(0, 0.6, -1.2)); // he calls when the wheels touch
-  S.do(0.5, () => S.say("marshal", "All together. Slowly.")); S.do(1.2, () => { for (const [n] of P) S.who(n).pose("PUSH", 0.6, { SB: 0.56 }); });
+  S.do(0.5, () => S.say("marshal", "All together. Slowly.")); S.do(1.2, () => { for (const [n] of P) S.who(n).pose("PUSH", 0.6, { SB: pull ? 0.44 : 0.56 }); });
   S.every((t, dt) => { S.roll(t < 5.3 ? 0.72 * mix(clamp((t - 1.3) / 4, 0, 1), ease((t - 1.3) / 4), 0.5) : Math.min(1, 0.72 + 0.28 * (t - 5.3) / 0.72)); S.settle(dt); });
+  // Follow the floor, then step clear together after the wheels touch.
+  function retreat(offset, speed, inner = speed) {
+    for (const [n, , , z] of P) {
+      const p = S.who(n);
+      p.walk(Math.abs(z) < pitch ? inner : speed, [[push * (near + offset), z]], p.yaw, true);
+    }
+  }
+  if (pull) S.do(1.9, () => retreat(1.35, 0.40, 0.44));
   S.do(3.0, () => { for (const [n] of P) S.who(n).pose("PUSH", 1.4, { SB: 0.40 }); });
-  S.do(5.2, () => { for (const [n] of P) { const p = S.who(n); p.letGo(0.45).pose("STAND", 0.8, { SB: 0.12 }); } });
+  S.do(5.2, () => { for (const [n] of P) { const p = S.who(n); p.letGo(pull ? 0.60 : 0.45).pose("STAND", pull ? 0.96 : 0.8, { SB: 0.12 }); } });
+  if (pull) S.do(6.12, () => retreat(1.80, 0.46));
   S.do(6.6, () => { S.say("doctor", awake ? "Good. Stay with me." : "Let me in."); doc.hand(L, null, 0.6).hand(R, null, 0.6).walk(1.3, [[push * (near + 0.9), 1.0]], push * TO_CAR); });
   return { d: 7.8, tells: 0, see: [S.put(0, 1.1, 0.3), S.put(push * (near + 0.5), 1.4, 0.3)], cams: [
     { from: [push * 3.4, 2.3, 9.6], to: [push * 3.1, 2.2, 8.9], at: [push * 0.35, 0.95, 0], fov: 25 },
