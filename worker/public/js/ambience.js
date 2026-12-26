@@ -9087,6 +9087,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   group.userData.photoSites = photoSites;
   group.userData.tvHelicopter = heliGroup;
   group.userData.sampleGroundHeight = sampleGroundHeight;
+  group.userData.dropFence = venues.dropFence;
   group.userData.snapScuffToBarrier = snapScuffToBarrier;
   group.userData.destructibleWorld = {
     deformArmco,

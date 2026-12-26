@@ -491,9 +491,9 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + L2 * 0.75, 0,  0.000, 0.0296, 0.0312, 0.0294, 2.5, 2.5, 0.80, 1.0],
     [L1 + L2 * 0.84, 0,  0.000, 0.0280, 0.0300, 0.0284, 2.6, 2.6, 0.84, 0.7], // sleeveEndIdx (Group 0 -> Group 1!)
     // Group 1: Dark charcoal glove gauntlet stepping +2.4 mm OUTWARD OVER the aramid sleeve!
-    [L1 + L2 * 0.86, 0,  0.000, 0.0304, 0.0324, 0.0308, 2.7, 2.7, 0.86, 0.3], // crisp flared gauntlet lip
-    [L1 + L2 * 0.91, 0,  0.000, 0.0272, 0.0304, 0.0292, 2.7, 2.7, 0.91, 0.2], // elastic ribbed wrist cinch
-    [L1 + L2 * 0.96, 0,  0.000, 0.0218, 0.0284, 0.0274, 2.7, 2.7, 0.96, 0.1], // radiocarpal crease
+    [L1 + L2 * 0.86, 0,  0.000, 0.0294, 0.0314, 0.0299, 2.7, 2.7, 0.86, 0.3], // crisp flared gauntlet lip
+    [L1 + L2 * 0.91, 0,  0.000, 0.0240, 0.0270, 0.0262, 2.5, 2.5, 0.91, 0.2], // elastic ribbed wrist cinch
+    [L1 + L2 * 0.96, 0,  0.000, 0.0202, 0.0258, 0.0250, 2.5, 2.5, 0.96, 0.1], // radiocarpal crease
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
     [L1 + L2 + 0.012,0,  0.000, 0.0164, 0.0262, 0.0252, 2.8, 2.8, 1.00, 0.0], // tapers seamlessly into handBack heel!
   ];
@@ -680,9 +680,9 @@ function buildSculptedGloveHand({
   const dorsalRoll = s * -0.34;
   const handBack = buildAnatomicalLoft([
     // Distal MCP knuckle crest (tight athletic fit across index-to-pinky)
-    { z: 0.015, cx: s * 0.0120, cy: 0.004, rx: 0.0125, ryTop: 0.0372, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll },
+    { z: 0.013, cx: s * 0.0115, cy: 0.002, rx: 0.0085, ryTop: 0.0350, ryBot: 0.0355, nTop: 2.6, nBot: 2.6, roll: dorsalRoll },
     // Integrated organic dorsal knuckle arch swell
-    { z: 0.003, cx: s * 0.0145, cy: 0.001, rx: 0.0142, ryTop: 0.0385, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.96 },
+    { z: 0.002, cx: s * 0.0140, cy: 0.001, rx: 0.0128, ryTop: 0.0382, ryBot: 0.0375, nTop: 2.6, nBot: 2.6, roll: dorsalRoll * 0.96 },
     // Mid-metacarpal dorsal arch
     { z: -0.011, cx: s * 0.0148, cy: -0.003, rx: 0.0144, ryTop: 0.0368, ryBot: 0.0358, nTop: 2.5, nBot: 2.6, roll: dorsalRoll * 0.90 },
     // Proximal metacarpal taper aligned directly along wrist-to-metacarpal centerline
@@ -721,14 +721,15 @@ function buildSculptedGloveHand({
   const thumbOriginZ = -0.031;
   const thumbCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(thumbOriginX, thumbOriginY, thumbOriginZ), // CMC base
-    new THREE.Vector3(s * -0.004, 0.010, -0.025),                // MCP knuckle
-    new THREE.Vector3(s * -0.015, 0.020, -0.022),                // IP joint
-    new THREE.Vector3(s * -0.026, 0.023, -0.019),                // thumb pad on suede saddle!
+    new THREE.Vector3(s * -0.003, 0.013, -0.032),                // MCP knuckle
+    new THREE.Vector3(s * -0.021, 0.0255, -0.0315),              // IP joint, bent
+    new THREE.Vector3(s * -0.0315, 0.0275, -0.0255),
+    new THREE.Vector3(s * -0.040, 0.0265, -0.0185),              // thumb pad pressed on the spoke
   ]);
   const thumbGeo = buildAnatomicalDigit(thumbCurve, {
-    rBaseX: 0.0108, rBaseY: 0.0095, rTipX: 0.0080, rTipY: 0.0064,
-    tubularSegs: 16, radialSegs: 12,
-    knuckleTs: [0.38, 0.72], knuckleBoost: 0.10,
+    rBaseX: 0.0116, rBaseY: 0.0104, rTipX: 0.0082, rTipY: 0.0056,
+    tubularSegs: 22, radialSegs: 14,
+    knuckleTs: [0.28, 0.62], knuckleBoost: 0.17,
     palmarFlat: 0.75, ipCreaseT: 0.68,
     dorsalHint: new THREE.Vector3(s * 0.25, 0.45, -0.85),
   });
@@ -736,9 +737,9 @@ function buildSculptedGloveHand({
 
   const thumbSeamCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(s * 0.011, 0.008, -0.032),
-    new THREE.Vector3(s * 0.004, 0.015, -0.025),
-    new THREE.Vector3(s * -0.008, 0.023, -0.022),
-    new THREE.Vector3(s * -0.020, 0.026, -0.020),
+    new THREE.Vector3(s * 0.004, 0.020, -0.033),
+    new THREE.Vector3(s * -0.014, 0.0335, -0.031),
+    new THREE.Vector3(s * -0.034, 0.0365, -0.024),
   ]);
   const thumbSeamGeo = new THREE.TubeGeometry(thumbSeamCurve, 14, 0.0007, 5, false);
   thumbSeamGeo.translate(-thumbOriginX, -thumbOriginY, -thumbOriginZ);
@@ -760,10 +761,10 @@ function buildSculptedGloveHand({
   //    - Middle, Ring & Pinky: articulated `gripFingersPivot` around MCP knuckle ridge so fingers
   //      visibly release & open off the suede handle whenever the hand lifts during re-grip!
   const fingerSpecs = [
-    [ 0.031,  0.002, 0.0088, 0.0080, 0.0072, 0.0064, 0.021, 0.036], // Index (raised & poised at carbon paddle z~+0.024)
-    [ 0.010,  0.004, 0.0094, 0.0086, 0.0076, 0.0068, 0.025, 0.038], // Middle (longest & deepest wrap)
-    [-0.009,  0.001, 0.0088, 0.0080, 0.0071, 0.0063, 0.023, 0.037], // Ring
-    [-0.028, -0.005, 0.0077, 0.0070, 0.0062, 0.0055, 0.018, 0.032], // Pinky (shorter, stepped aft!)
+    [ 0.031,  0.002, 0.0096, 0.0092, 0.0080, 0.0072, 0.021, 0.036], // Index (raised & poised at carbon paddle z~+0.024)
+    [ 0.010,  0.004, 0.0098, 0.0096, 0.0082, 0.0074, 0.025, 0.038], // Middle (longest & deepest wrap)
+    [-0.010,  0.001, 0.0094, 0.0090, 0.0078, 0.0070, 0.023, 0.037], // Ring
+    [-0.029, -0.005, 0.0085, 0.0079, 0.0070, 0.0062, 0.018, 0.032], // Pinky (shorter, stepped aft!)
   ];
 
   const fingerGeos = [];
@@ -778,30 +779,30 @@ function buildSculptedGloveHand({
     const fCurve = i === 0
       ? new THREE.CatmullRomCurve3([
           // Raised index finger with relaxed distal curl poised right against carbon shift paddle (z ≈ +0.024)
-          new THREE.Vector3(s * 0.014,          fy,         -0.002 + zMcpOff), // MCP knuckle
-          new THREE.Vector3(s * 0.016,          fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
+          new THREE.Vector3(s * 0.0168,         fy,         -0.002 + zMcpOff), // MCP knuckle
+          new THREE.Vector3(s * 0.0178,         fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
           new THREE.Vector3(s * 0.004,          fy - 0.001, zPeak * 0.96),     // Middle phalanx
           new THREE.Vector3(s * -reachIn * 0.52, fy - 0.001, 0.031),           // DIP joint
           new THREE.Vector3(s * -reachIn,       fy - 0.001, 0.022),            // Fingertip poised at shift paddle!
         ])
       : new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * 0.014,          fy,         -0.002 + zMcpOff), // MCP knuckle
-          new THREE.Vector3(s * 0.016,          fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
+          new THREE.Vector3(s * 0.0168,         fy,         -0.002 + zMcpOff), // MCP knuckle
+          new THREE.Vector3(s * 0.0178,         fy,         zPeak * 0.62),     // Proximal phalanx -> PIP
           new THREE.Vector3(s * 0.005,          fy - 0.002, zPeak),            // Middle phalanx across +Z grip face
           new THREE.Vector3(s * -reachIn * 0.60, fy - 0.003, zPeak * 0.68),    // DIP joint
           new THREE.Vector3(s * -reachIn,       fy - 0.003, 0.006),            // Fingertip seated inside grip hollow!
         ]);
     const fGeo = buildAnatomicalDigit(fCurve, {
       rBaseX: rXB, rBaseY: rYB, rTipX: rXT, rTipY: rYT,
-      tubularSegs: 16, radialSegs: 10,
-      knuckleTs: [0.32, 0.68], knuckleBoost: 0.09,
+      tubularSegs: 20, radialSegs: 12,
+      knuckleTs: [0.06, 0.36, 0.68], knuckleBoost: 0.16,
       dorsalHint: new THREE.Vector3(s * 0.82, 0.12, 0.56),
     });
 
     if (i === 0) {
       // Articulate index finger cleanly around MCP knuckle for 110 ms paddle-shift pull & lift open!
       // Preserves exact name & single-child contract tested by car-rendering.test.js!
-      const kx = s * 0.014;
+      const kx = s * 0.0168;
       const ky = fy;
       const kz = -0.002 + zMcpOff;
       shiftFingerPivot = new THREE.Group();

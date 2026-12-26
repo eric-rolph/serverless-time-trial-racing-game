@@ -862,18 +862,21 @@ export function buildVenues(parent, layout, { mats, glowMaterials, venueName, dr
   }
 
   // Grass banks and rail areas: rope along the front, advertising boards, worn posts on the real ground
+  const fences = []; // one entry to a post, with the ropes that lead to it from the one before
   const rope = (fr, pts, hex) => {
     for (let i = 0; i < pts.length; i++) {
       const [x, y, z] = pts[i];
+      fences.push({ at: vb.loose(["steel", "fine"], fr, () => {
       vb.box("steel", fr, x, y + 0.40, z, 0.07, 1.2, 0.07, 0xd8d4c6, { faces: "xXzZ" });
       vb.box("fine", fr, x, y + 1.02, z, 0.085, 0.10, 0.085, 0xa8483a, { faces: "xXyzZ" });
-      if (!i) continue;
+      }), lines: i ? vb.loose(["fine"], fr, () => {
       const [xa, ya, za] = pts[i - 1];
       for (const h of [0.92, 0.52]) {
         const mx = (x + xa) * 0.5, my = (y + ya) * 0.5 + h - 0.09, mz = (z + za) * 0.5;
         vb.bar("fine", fr, xa, ya + h, za, mx, my, mz, 0.014, hex, { metal: 0, sides: 3 });
         vb.bar("fine", fr, mx, my, mz, x, y + h, z, 0.014, hex, { metal: 0, sides: 3 });
       }
+      }) : null });
     }
   };
   const line = (fr, x0, z0, x1, z1, step) => {
@@ -1057,6 +1060,7 @@ export function buildVenues(parent, layout, { mats, glowMaterials, venueName, dr
     }
   };
   const update = (dt) => {
+    stepFences(dt);
     for (let i = 0; i < WRECK_SLOTS; i++) {
       const l = live[i];
       if (l.t < 0) continue;
@@ -1074,6 +1078,50 @@ export function buildVenues(parent, layout, { mats, glowMaterials, venueName, dr
       if (c.t >= 0.3) cracking.splice(i, 1);
     }
   };
+  // ---- the ropes before the banks: what drives into them takes them down, and a marshal lets them down to get through
+  for (const q of fences) {
+    q.at = q.at(); q.lines = q.lines ? q.lines() : [];
+    const a = q.at[0], p = a.attr.array; let x = 0, z = 0, y = Infinity;
+    for (let i = a.first; i < a.first + a.count; i += 3) { x += p[i]; z += p[i + 2]; y = Math.min(y, p[i + 1]); }
+    q.x = x / (a.count / 3); q.z = z / (a.count / 3); q.y = y + 0.2; q.post = q.cord = 0; q.dx = q.dz = 0; q.was = null; q.mx = q.x; q.mz = q.z;
+    if (q.lines.length) { const l = q.lines[0], o = l.attr.array; q.mx = (q.x + o[l.first]) / 2; q.mz = (q.z + o[l.first + 2]) / 2; }
+  }
+  const falling = [], REST = 1.45;
+  const bend = (q) => {
+    q.was ??= [...q.at, ...q.lines].map((r) => r.attr.array.slice(r.first, r.first + r.count));
+    let k = 0; const e = (t) => { const u = Math.min(1, t); return u * u * (3 - 2 * u); }, a = e(q.post) * REST, c = Math.cos(a), s = Math.sin(a), fall = e(q.cord);
+    for (const r of [...q.at, ...q.lines]) {
+      const w = q.was[k], p = r.attr.array, cord = k++ >= q.at.length;
+      for (let i = 0; i < r.count; i += 3) {
+        const x = w[i] - q.x, y = w[i + 1] - q.y, z = w[i + 2] - q.z, j = r.first + i;
+        if (cord) { p[j] = w[i] + q.dx * 0.5 * fall; p[j + 1] = w[i + 1] - Math.max(0, y - 0.03 - 0.02 * Math.sin(i)) * fall; p[j + 2] = w[i + 2] + q.dz * 0.5 * fall; continue; }
+        const l = x * q.dx + z * q.dz, up = Math.max(0, y), g = l * c + up * s; // the post tips over its foot
+        p[j] = w[i] + q.dx * (g - l); p[j + 1] = q.y + (y < 0 ? y : up * c - l * s + 0.05 * (1 - c)); p[j + 2] = w[i + 2] + q.dz * (g - l);
+      }
+      r.attr.addUpdateRange(r.first, r.count); r.attr.needsUpdate = true;
+    }
+  };
+  /** Whatever of a rope fence stands within r of (x, z) comes down: all of it, along (dx, dz), or only the ropes. */
+  const dropFence = (x, z, r, dx = 0, dz = 0, ropes = false) => {
+    let n = 0;
+    for (const q of fences) {
+      const a = x - q.x, b = z - q.z, m = (x - q.mx) ** 2 + (z - q.mz) ** 2;
+      if (Math.abs(a) > r + 3 || Math.abs(b) > r + 3) continue;
+      const hit = a * a + b * b < r * r, near = m < (r + 0.6) ** 2; if (!hit && !near) continue;
+      let start = false;
+      if (near && !q.cord) { q.cord = 1e-3; start = true; }
+      if (hit && !ropes && !q.post) { const l = Math.hypot(dx, dz), o = Math.hypot(a, b) || 1; q.dx = l > 0.5 ? dx / l : -a / o; q.dz = l > 0.5 ? dz / l : -b / o; q.post = 1e-3; q.cord ||= 1e-3; start = true; }
+      if (start) { n++; if (!falling.includes(q)) falling.push(q); }
+    }
+    return n;
+  };
+  const stepFences = (dt) => {
+    for (let i = falling.length - 1; i >= 0; i--) {
+      const q = falling[i]; if (q.post) q.post = Math.min(1, q.post + dt / 0.45); if (q.cord) q.cord = Math.min(1, q.cord + dt / 0.5);
+      bend(q); if ((!q.post || q.post >= 1) && (!q.cord || q.cord >= 1)) falling.splice(i, 1);
+    }
+  };
+  const mendFences = () => { falling.length = 0; for (const q of fences) if (q.post || q.cord) { q.post = q.cord = 0; q.dx = q.dz = 0; bend(q); } };
   /** Railings, trusses and stair treads are not worth drawing from far away. reach in metres from the edge of their square. */
   const lod = (cam, reach = 120) => {
     for (const mesh of fine) {
@@ -1082,6 +1130,7 @@ export function buildVenues(parent, layout, { mats, glowMaterials, venueName, dr
     }
   };
   const reset = () => {
+    mendFences();
     for (let i = 0; i < WRECK_SLOTS; i++) {
       live[i].t = -1;
       live[i].pn = null;
@@ -1102,6 +1151,6 @@ export function buildVenues(parent, layout, { mats, glowMaterials, venueName, dr
     hurt.setXYZW(pn.index, 0, 0, 0, 0);
     hurt.needsUpdate = true;
   };
-  return { panels, boards, parts, meshes: meshes.map((e) => e[1]), wreck, hurt, update, smash, shove, mend, lod, reset };
+  return { panels, boards, parts, meshes: meshes.map((e) => e[1]), wreck, hurt, update, smash, shove, mend, lod, reset, dropFence, fences };
 }
 

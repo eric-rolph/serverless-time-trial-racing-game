@@ -287,7 +287,7 @@ function craneArm(M, P) {
     M.smooth(); if (f) both((s) => M.tube([[s * 0.022, ty, tz], [s * 0.022, ty - 0.15, tz]], 0.007, C.cable, 5)); else M.tube([[0, ty, tz], [0, ty - 0.16, tz]], 0.021, C.steel, 5); M.flat().box(0, ty - 0.20, tz, 0.10, 0.14, 0.07, C.plantYellow, { ch: 0.02 }); if (f) { M.smooth().cyl(0, ty - 0.18, tz, 0.052, 0.085, "z", C.ink, 14, { ch: 0.008 }); M.cyl(0, ty - 0.18, tz, 0.018, 0.10, "z", C.steel, 8); M.cyl(0, ty - 0.285, tz, 0.022, 0.05, "y", C.steel, 10); }
     const h = []; for (let k = 0; k <= (f ? 9 : 3); k++) { const a = mix(1.35, -3.6, k / (f ? 9 : 3)); h.push([Math.cos(a) * 0.045, ty - 0.355 + Math.sin(a) * 0.045, tz]); } M.smooth().tube(h, 0.0135, C.steel, 7); if (f) M.tube([[0.008, ty - 0.312, tz], [-0.040, ty - 0.342, tz]], 0.005, C.red, 5); M.flat();
   });
-  M.on_(17, () => { M.smooth(); if (f) M.tube([[-0.03, ty - 0.375, tz], [0, ty - 0.402, tz], [0.03, ty - 0.375, tz], [0, ty - 0.348, tz], [-0.03, ty - 0.375, tz]], 0.008, C.steel, 6); for (const [x, z] of [[0.42, 0.62], [-0.42, 0.62], [0.42, -0.62], [-0.42, -0.62]]) { M.tube([[0, ty - 0.385, tz], [x * 0.5, ty - 0.375 - P.sling * 0.49, tz + z * 0.5], [x, ty - 0.36 - P.sling, tz + z]], 0.016, C.strap, 6, "strap"); } M.flat(); });
+  M.on_(17, () => { M.smooth(); if (f) M.tube([[-0.03, ty - 0.375, tz], [0, ty - 0.402, tz], [0.03, ty - 0.375, tz], [0, ty - 0.348, tz], [-0.03, ty - 0.375, tz]], 0.008, C.steel, 6); /* the legs are ropes, see _drawSling in rescue.js */ M.flat(); });
 }
 
 // ---------------------------------------------------------------- 6. telehandler

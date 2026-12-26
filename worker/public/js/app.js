@@ -1382,6 +1382,7 @@ function stepRescue(dt, c) {
   r.condition = r.car !== null && after.you.blows ? after.condition : undefined;
   r.partFlags = viewer || raceReplayViewer ? 0 : sim.partFlags?.() ?? 0;
   r.loose = rescue.active ? looseCarParts() : null; // they walk round what lies about
+  if (r.car && r.carVel.lengthSq() > 4) ambience.userData.dropFence?.(r.carPos.x, r.carPos.z, 1.7, r.carVel.x, r.carVel.z); // a rope does not stop a car
   rescue.update(dt, r);
   if (isLiveAiRace() && dt > 0) {
     aiRace.setRescueCaution?.(rescue.caution);

@@ -33,6 +33,24 @@ const mats = () => ({ maps: { map: null, normalMap: null }, soffit: plain(), spo
 const draw = { registerGlow: (_list, m) => m, printedFascia: vi.fn(), printPanel: () => null, wordmark() {} };
 const venues = (layout, extra) => { const group = new THREE.Group(); return { group, out: buildVenues(group, layout, { mats: mats(), glowMaterials: [], venueName: "TEST", draw, extra }) }; };
 
+describe("rope fences before the grass banks", () => {
+  it("come down where a car drives through, let a marshal through with the ropes alone, and stand again after a reset", () => {
+    let q = null, out = null;
+    for (const name of ["rot-916937", "rot-916936"]) { out = venues(world(name).layout).out; if ((q = out.fences.find((f) => f.lines.length))) break; }
+    expect(q).toBeTruthy();
+    const top = (r) => { const p = r.attr.array; let y = -Infinity; for (let i = r.first + 1; i < r.first + r.count; i += 3) y = Math.max(y, p[i]); return y - q.y; };
+    const before = [...q.at, ...q.lines].map((r) => Array.from(r.attr.array.slice(r.first, r.first + r.count)));
+    expect(top(q.at[0])).toBeGreaterThan(0.9); expect(top(q.lines[0])).toBeGreaterThan(0.7);
+    out.dropFence(q.mx, q.mz, 0.3, 0, 0, true); for (let i = 0; i < 40; i++) out.update(1 / 30);
+    expect(top(q.lines[0])).toBeLessThan(0.45); expect(top(q.at[0])).toBeGreaterThan(0.9); // ropes down, posts up
+    out.dropFence(q.x, q.z, 1, 20, 0); for (let i = 0; i < 40; i++) out.update(1 / 30);
+    expect(top(q.at[0])).toBeLessThan(0.35);
+    out.reset();
+    [...q.at, ...q.lines].forEach((r, k) => { for (let i = 0; i < r.count; i++) expect(r.attr.array[r.first + i]).toBeCloseTo(before[k][i], 4); });
+    expect(out.dropFence(1e5, 1e5, 2)).toBe(0);
+  });
+});
+
 describe("textures of the things beside the road", () => {
   const source = readFileSync(path("../public/js/trackside-tex.js"), "utf8");
   const names = [...source.matchAll(/^ {2}(\w+): \[\[/gm)].map((m) => m[1]);

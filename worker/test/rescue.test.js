@@ -365,6 +365,59 @@ describe("a whole incident with people", () => {
     expect(rd.scenes[0].burning).toBe(false);
   });
 
+  it("a car that catches fire while they work on the driver: everybody back, the fire first, then the driver", () => {
+    const r = rig("gp", { people: true }), { rd, ctx, effects } = r;
+    let knock = 0, lit = false, near = 0, closest = 9, out = -1;
+    effects.isEngineFireActive = () => lit && knock < 1;
+    effects.suppressEngineFire = (a) => { if (lit) knock = Math.min(1, knock + a); };
+    const { pos } = crash(r, 300, 1, { byPlayer: true, carIndex: -1, level: 3, fire: false, condition: "trapped" });
+    ctx.carPos.copy(pos);
+    const fights = (c) => c.carry === "EXTINGUISHER" || c.prop === "EXTINGUISHER";
+    r.run(120, (t) => {
+      if (t > 24 && !lit) { lit = true; near = rd.crew.filter((c) => c.scene && c.there && Math.hypot(c.px - pos.x, c.pz - pos.z) < 3.4).length; }
+      const burns = lit && knock < 1;
+      if (burns && t > 30) for (const c of rd.crew) if (c.scene === rd.scenes[0] && c.phase === 2 && !fights(c)) closest = Math.min(closest, Math.hypot(c.px - pos.x, c.pz - pos.z));
+      if (lit && !burns && out < 0) out = t;
+    });
+    expect(rd.scenes[0].on).toBe(true);
+    expect(near).toBeGreaterThan(0); // they were at the car when it went up
+    expect(out).toBeGreaterThan(30); expect(out).toBeLessThan(65);
+    expect(closest).toBeGreaterThan(3.2);
+  });
+
+  it("the wreck hangs from the crane by four ropes that end at the car, and swings like a load", () => {
+    const r = rig("gp", { people: true }), { rd } = r, sc = rd.scenes[0], M = rd.sling, m = new THREE.Matrix4(), e = new THREE.Vector3(), at = new THREE.Vector3(), last = new THREE.Vector3();
+    crash(r, 300, 1);
+    let seen = 0, worst = 0, wide = 0, jump = 0, loose = 0, was = 0;
+    r.run(260, () => {
+      if (sc.on && sc.loaded === 1) {
+        seen++; wide = Math.max(wide, Math.hypot(sc.P.x - sc.vehicles[4].crane.tipX, sc.P.z - sc.vehicles[4].crane.tipZ));
+        if (sc.lift >= 4 && sc.lift <= 7) for (let k = 0; k < 4; k++) {
+          M.getMatrixAt(k * 8 + 7, m); e.set(0, -0.5, 0).applyMatrix4(m);
+          at.set(...[[0.15, 0.62, -0.50], [-0.15, 0.62, -0.50], [0.24, 0.27, 0.95], [-0.24, 0.27, 0.95]][k]).applyQuaternion(sc.Q).add(sc.P);
+          worst = Math.max(worst, e.distanceTo(at));
+        }
+      }
+      if (sc.loaded && was && sc.lift < 9) jump = Math.max(jump, last.distanceTo(sc.P));
+      last.copy(sc.P); was = sc.loaded;
+      if (!sc.on && M.visible) loose++;
+    });
+    expect(seen).toBeGreaterThan(200);
+    expect(worst).toBeLessThan(0.05);
+    expect(wide).toBeGreaterThan(0.03); expect(wide).toBeLessThan(0.75);
+    expect(jump).toBeLessThan(0.12);
+    expect(loose).toBe(0);
+  });
+
+  it("a restart while the crane is lifting leaves no ropes in the air", () => {
+    const r = rig("gp", { people: true }), { rd } = r;
+    crash(r, 300, 1);
+    for (let t = 0; t < 260 && !rd.sling.visible; t++) r.run(1);
+    expect(rd.sling.visible).toBe(true); expect(rd.sling.count).toBeGreaterThan(0);
+    rd.reset();
+    expect(rd.sling.visible).toBe(false); expect(rd.sling.count).toBe(0);
+  });
+
   it("people keep out of the vehicles' way and out of each other's boxes", () => {
     const r = rig("gp", { people: true }), { rd } = r;
     crash(r, 900, -1, { level: 3 });
