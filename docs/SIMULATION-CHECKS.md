@@ -6,7 +6,7 @@ Use **Actions → Simulation checks → Run workflow** in the public repository.
 | --- | --- |
 | `regression` | Run the next three jobs in parallel. |
 | `people` | Both exit sides at 30, 48 and 60 Hz, fire, missing panels and 24 assisted reach cases. |
-| `vehicle` | Three repeated launch, speed, cornering and brake trials. A bounded Club setup search rechecks the winning dry and wet laps against fresh physics and a ghost. |
+| `vehicle` | Live and replay force traces, wheel loads and bump stops. Three repeated launch, speed, cornering and brake trials. A bounded Club setup search rechecks the winning dry and wet laps against fresh physics and a ghost. |
 | `grid` | Two software inputs and two AI cars over three laps. Save and read the local review in memory, rewind it into a fresh world and check its events, lap poses and final state. |
 | `medical`, `crew` | 100 medical cases across two jobs, or arm checks and 32 mixed rescue scenes. Driver-only observations are counted separately. Check the patient against the drawn walls and doors in 30 ambulance scenes. |
 | `brakes`, `club` | Pedals, handling and an extended four-car study. Inspect the summary for unmet research targets even on a passing job. |

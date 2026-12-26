@@ -76,6 +76,10 @@ async function people() {
 }
 
 async function vehicle() {
+  for (const test of ["check-replay-forces", "check-ride-readout"]) {
+    execFileSync(process.execPath, ["tools/" + test + ".mjs"],
+      { cwd: root, stdio: "inherit", windowsHide: true });
+  }
   const { KERNEL } = await import("../worker/public/js/car-data.js");
   const { STOCK, validSetup } = await import("../worker/public/js/car-setup.js");
   const report = measure("formula-rsi", ["assets/practice/ar01.wasm"]);

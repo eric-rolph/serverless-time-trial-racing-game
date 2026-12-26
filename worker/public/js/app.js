@@ -5664,6 +5664,7 @@ function exitReplay(race) {
   if (!viewer) return;
   const { recording, title, fromMenu, seat, rival } = viewer;
   viewer = null;
+  telemetry.closeReplay();
   replayGhostOn = false;
   replayGhostRef = null;
   replayGhostPrev = replayGhostCurr = null;
@@ -6238,6 +6239,7 @@ async function startCorner(exercise) {
     if (viewer) {
       cameraMode = viewer.seat;
       viewer = null;
+      telemetry.closeReplay();
       controls.hide();
       clip.stop();
       document.body.classList.remove("reviewing");
@@ -11787,12 +11789,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       miniSectorEls[liveMiniCursor].style.setProperty("--miniPct", mPct + "%");
     }
   }
-  if (viewer && telemetry.visible) {
-    telemetry.syncFromTape(sim, !!(sim.wet ?? wet));
-    telemetry.draw(null, now);
-  } else if (!viewer) {
-    telemetry.draw(ffb, now);
-  }
+  const telemetryPanel = viewer && telemetry.visible ? telemetry.replayPanel(sim, !!(sim.wet ?? wet)) : telemetry;
+  if (telemetry.visible) telemetryPanel.draw(viewer ? null : ffb, now);
 
   // Slipstream TOW micro-bar (visible only when drafting an AI rival)
   if (towBarEl && towFillEl) {
@@ -11849,7 +11847,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   contactForcesEl.classList.toggle("onboard", isCockpitLike(cameraMode));
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
   if (contactForcesEl.hidden !== !tireData) contactForcesEl.hidden = !tireData;
-  if (tireData) telemetry.drawTires(contactForcesEl, curr, sim, wet);
+  if (tireData) telemetryPanel.drawTires(contactForcesEl, curr, sim, sim.wet ?? wet);
   const showUnifiedTires = sim.tireTemp(0) !== null && !telemetry.visible && !viewer;
   if (showUnifiedTires) {
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
