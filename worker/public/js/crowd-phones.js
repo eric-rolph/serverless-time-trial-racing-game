@@ -57,6 +57,7 @@ export class CrowdPhones {
     });
     const points = this.points = new THREE.Points(geo, mat);
     points.name = "Crowd phones";
+    mat.userData.atOnce = true;
     points.frustumCulled = false;
     points.matrixAutoUpdate = false;
     points.visible = false;

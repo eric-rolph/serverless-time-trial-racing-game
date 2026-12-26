@@ -63,7 +63,7 @@ import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
-import { buildAmbience } from "./ambience.js";
+import { buildScenery } from "./ambience.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
@@ -272,7 +272,16 @@ if (!handheld() && postFxEnabled && postFx.enabled && !lostEarly) {
   } catch (error) { console.warn("Early shader preparation deferred to the grid", error); }
 }
 await loading("land", "Building the paddock and landscape…");
-const ambience = buildAmbience(track, trackHash, { ...heroAssets, gis: gisMountain });
+async function loadScenery() {
+  const build = buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain });
+  for (;;) {
+    const step = build.next();
+    if (step.done) return step.value;
+    loadMeter.progress(step.value);
+    if (!document.hidden) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+const ambience = await loadScenery();
 scene.add(ambience);
 track.resetTrackEvolution?.();
 const raceDayWorldGroup = ambience.children.find(
@@ -12224,6 +12233,9 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
   const programs = () => renderer.info.programs; // a new list after the graphics were lost
   // Some browsers do not say when a program is ready, only wait until it is: ask that of a few at a time
   const telling = renderer.extensions.has("KHR_parallel_shader_compile");
+  // The initial desktop batches can overlap when the driver reports completion.
+  // Keep the GPU fences on mobile, on synchronous drivers and for later rebuilds.
+  const overlap = telling && !handheld() && !roots && (part === "first" || part === "rest");
   let waitedFor = 0;
   const count = () => {
     const all = programs();
@@ -12238,6 +12250,11 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
   while (asking && !asking.next().done) {
     if (telling) tell(0.9 * count() / Math.max(programs().length, part === "first" ? 150 : 250));
     if (document.hidden) continue; // nobody is watching, and pauses are long in the background
+    if (overlap) {
+      gl.flush();
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      continue;
+    }
     // Not before the driver has read this batch: it does so on the thread that also shows the page
     const read = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), late = performance.now() + 500;
     gl.flush();
@@ -12245,6 +12262,7 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
     gl.deleteSync(read);
   }
   if (post) postFx.queuePrograms?.();
+  const uploads = overlap && part === "first" ? pendingPictures() : null;
   if (part !== "first") {
     const target = renderer.getRenderTarget();
     renderer.setRenderTarget(null);
@@ -12256,6 +12274,15 @@ async function buildShaders(roots, post = postFxEnabled && postFx.enabled, part 
     if (ready >= all || performance.now() > until) return practice && lookForMistakes(gl);
     if (part !== "rest") setStatus(`Preparing the picture: ${ready} of ${all}`);
     tell(ready / all);
+    // A texture upload can itself take longer than the slice. Check the clock
+    // between images. Anything left when the shaders finish uses the normal draw.
+    if (uploads && !graphicsLost && !document.hidden) {
+      for (const start = performance.now(); performance.now() - start < 10;) {
+        const next = uploads.next();
+        if (next.done) break;
+        renderer.initTexture(next.value);
+      }
+    }
     await new Promise((r) => setTimeout(r, telling ? 60 : 4));
   }
 }
@@ -12280,8 +12307,8 @@ function buildFleetWhenIdle() {
   };
   if (pictureQuality() !== "low") later(step, 800);
 }
-/** While somebody reads the start screen: the pictures of everything that is not in view go to the graphics card, a few at a time. Then warmUp() has less to do. */
-function sendPicturesWhenIdle() {
+/** The same image can serve many materials. Collect only pending uploads, once per texture. */
+function pendingPictures() {
   const all = new Set(), known = renderer.properties;
   const look = (v) => { if (v?.isTexture && v.image && v.image.complete !== false && !v.isRenderTargetTexture && !v.isVideoTexture && v.version > 0 && known.get(v).__version !== v.version) all.add(v); };
   scene.traverse((o) => {
@@ -12291,7 +12318,11 @@ function sendPicturesWhenIdle() {
       for (const k in own) { const v = own[k]?.value; if (Array.isArray(v)) v.forEach(look); else look(v); }
     }
   });
-  const list = all.values(), step = () => {
+  return all.values();
+}
+/** Keep sending pictures while the player reads the start screen. */
+function sendPicturesWhenIdle() {
+  const list = pendingPictures(), step = () => {
     if (warmth || graphicsLost) return;
     if (!document.hidden && !config.open && !menu.open) for (const t0 = performance.now(); performance.now() - t0 < 6;) {
       const { value, done } = list.next();

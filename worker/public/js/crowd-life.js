@@ -1177,6 +1177,8 @@ export class CrowdLife {
     this._bodyMat = mkMat("ApexCrowdLifeBody2026_v3", { color: 0xffffff, roughness: 0.84, metalness: 0.02, vertexColors: true }, BODY_VERTEX_PARS, BODY_COLOR, BODY_VERTEX);
     this._propMat = mkMat("ApexCrowdLifeProp2026_v2", { color: 0xffffff, roughness: 0.46, metalness: 0.18, vertexColors: true }, KIT_VERTEX_PARS, KIT_COLOR, KIT_VERTEX);
     this._balloonMat = mkMat("ApexCrowdLifeBalloon2026_v1", { color: 0xffffff, roughness: 0.24, metalness: 0.06, vertexColors: true });
+    // These are filled at draw time, after the grid has chosen its visible meshes.
+    this._bodyMat.userData.atOnce = this._propMat.userData.atOnce = true;
     this._materials = [this._bodyMat, this._propMat, this._balloonMat];
 
     // ---------------------------------------------------------- meshes

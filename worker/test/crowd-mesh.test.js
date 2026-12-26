@@ -38,6 +38,23 @@ const compile = (mat) => {
 };
 
 describe("crowd-mesh", () => {
+  it("matches the 49-sample cloth filter at every flag texel, including clamped borders", () => {
+    const { crowd } = world();
+    const { data, width } = compile(findMesh(crowd.group, /near bodies/).material).uniforms.uCrowdAtlas.value.image;
+    const rgb = [0, 0, 0];
+    const sample = (x, i) => Math.max(0.001, Math.min(0.999, (x + 0.5) / 128 + (i / 6 - 0.5) * (6 / 128)));
+    for (let k = 0; k < 4; k++) for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+      let r = 0, g = 0;
+      for (let j = 0; j < 7; j++) for (let i = 0; i < 7; i++) {
+        flagTexel(k, sample(x, i), sample(y, j), rgb);
+        r += rgb[0]; g += rgb[1];
+      }
+      const o = ((512 + (k >> 1) * 128 + y) * width + 768 + (k & 1) * 128 + x) * 4;
+      if (data[o] !== Math.round(255 * (r / 49)) || data[o + 1] !== Math.round(255 * (g / 49)) ||
+          data[o + 2] !== 0 || data[o + 3] !== 255) throw Error(`Flag ${k} changed at ${x},${y}`);
+    }
+  });
+
   it("prints fan flags in two colours, never as three level stripes or a disc on a plain field", () => {
     const at = (k, u, v) => { const o = [0, 0, 0]; flagTexel(k, u, v, o); expect(o[2]).toBe(0); return o[1]; }; // the third mask would add white
     for (let k = 0; k < 4; k++) {

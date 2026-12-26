@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Time a fresh browser from navigation to the grid, then immediately press Drive.
-// Run on an idle machine: node tools/startup-benchmark.mjs [--dir dist] [--surface wet] [--max-ready-ms N]
+// Run on an idle machine: node tools/startup-benchmark.mjs [--dir dist] [--surface wet] [--max-ready-ms N] [--max-task-ms N]
 // Use --dir for another worker-relative public folder. All requests stay on loopback.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -11,11 +11,13 @@ import { chromium } from "playwright";
 
 const { values } = parseArgs({ options: {
   dir: { type: "string", default: "public" }, surface: { type: "string", default: "dry" }, sim: { type: "string" },
-  "max-ready-ms": { type: "string" },
+  "max-ready-ms": { type: "string" }, "max-task-ms": { type: "string" },
 } });
 assert.ok(["dry", "wet"].includes(values.surface));
 const budget = values["max-ready-ms"] === undefined ? Infinity : Number(values["max-ready-ms"]);
 assert.ok(budget > 0, "provide the startup budget in milliseconds");
+const taskBudget = values["max-task-ms"] === undefined ? Infinity : Number(values["max-task-ms"]);
+assert.ok(taskBudget > 0, "provide the long task budget in milliseconds");
 const practice = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)),
   "--port", "0", "--dir", values.dir, "--visitor", ...(values.sim ? ["--sim", values.sim] : [])],
   { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
@@ -38,6 +40,13 @@ try {
     if (address.startsWith(url + "house/")) return route.fulfill({ json: null });
     return route.continue();
   });
+  // A good total can still hide a frozen progress bar or unresponsive tab.
+  await page.addInitScript(() => {
+    if (!PerformanceObserver.supportedEntryTypes.includes("longtask")) throw Error("Chrome long-task reporting unavailable");
+    window.bootTasks = [];
+    window.bootObserver = new PerformanceObserver((list) => window.bootTasks.push(...list.getEntries()));
+    window.bootObserver.observe({ type: "longtask" });
+  });
   await page.goto(url + "?surface=" + values.surface, { waitUntil: "commit" });
   await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 90000 });
   const grid = await page.evaluate(() => {
@@ -54,7 +63,13 @@ try {
   const drive = await page.evaluate(() => {
     const readyMs = Math.round(performance.now());
     const app = window.__sttr, renderer = app.postFx.renderer, gl = renderer.getContext();
-    return { readyMs, width: gl.drawingBufferWidth, height: gl.drawingBufferHeight,
+    const tasks = window.bootTasks.concat(window.bootObserver.takeRecords());
+    window.bootObserver.disconnect();
+    const land = performance.getEntriesByName("load:land")[0], light = performance.getEntriesByName("load:light")[0];
+    const longest = (list) => list.reduce((ms, t) => Math.max(ms, t.duration), 0);
+    const longestTaskMs = longest(tasks);
+    const sceneryTaskMs = longest(tasks.filter((t) => t.startTime < light.startTime && t.startTime + t.duration > land.startTime));
+    return { readyMs, longestTaskMs, sceneryTaskMs, width: gl.drawingBufferWidth, height: gl.drawingBufferHeight,
       shaders: renderer.info.programs.length, error: gl.getError(), lost: gl.isContextLost(),
       fault: app.fault && String(app.fault), drawn: renderer.info.render.calls > 0 };
   });
@@ -62,6 +77,7 @@ try {
   console.log(JSON.stringify({ ...values, chrome: browser.version(), gridMs, stepsMs, gridPrograms, startMs: drive.readyMs - gridMs, ...drive }));
   assert.deepEqual(errors, []);
   assert.ok(!drive.error && !drive.fault && !drive.lost && drive.drawn);
+  assert.ok(drive.longestTaskMs <= taskBudget, `Longest task took ${drive.longestTaskMs} ms, budget ${taskBudget} ms`);
   assert.ok(drive.readyMs <= budget, `Drive took ${drive.readyMs} ms, budget ${budget} ms`);
 } finally {
   practice.kill();
