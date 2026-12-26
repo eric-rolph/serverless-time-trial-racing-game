@@ -11,6 +11,7 @@ import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, b
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
+import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
@@ -5168,6 +5169,7 @@ online = onlineRoom({
     const world = new OnlineWorld(sims, track, r.revision);
     prev = curr = world.states[r.seat];
     netField = new OnlineField(aiRace, world, r.seat, track);
+    netField.trails = new RivalTyres(effects, camera.position, r.seat);
     trackGroup.userData.setOnlineGrid(r.cars);
     return world;
   },
@@ -8657,6 +8659,8 @@ function advance(dtMs, frameEndMs = Infinity) {
         sim.setDraftFactor(dragScale, frontAeroScale);
       }
     }
+    leaveTyreMarks(track, aiRace, isLiveAiRace(), match?.world, curr, sim, lastBrake,
+      pitMgr.onPitAsphalt || playerCarTaken(), lighting.wetness, netField?.trails);
     const rackNm = sim.ffbTorque();
     lastRackNm = rackNm;
     rackTrace.record(rackNm, curr.speed, q.steer);
@@ -10946,29 +10950,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       ? (curr.linVel[0] * gdx + curr.linVel[2] * gdz) / dGantry
       : 0;
     _wallProx.overheadDoppler = 1 + Math.max(-0.22, Math.min(0.22, gApproach / 343));
-  }
-  // LiveTrack Track Evolution: rubber-in racing line, spatial drying groove & off-line marbles (zero GC)
-  if (!idle && !viewer && started && !photo.active && track.splatTrackEvolution) {
-    const totalTrackLen = aiRace.geom?.totalLen || 1000;
-    const playerS = (Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * totalTrackLen;
-    if (curr.speed > 4) {
-      const loadNorm = Math.max(0.25, Math.min(2.2, (_subtickLoads[0] + _subtickLoads[1] + _subtickLoads[2] + _subtickLoads[3]) / CAR.weightN));
-      const cwEv = curr.wheels;
-      const slipMag = cwEv?.length >= 4
-        ? Math.max(Math.abs(cwEv[0]?.slipAngle ?? 0), Math.abs(cwEv[2]?.slipAngle ?? 0), Math.abs(cwEv[0]?.slipRatio ?? 0), Math.abs(cwEv[2]?.slipRatio ?? 0))
-        : 0;
-      track.splatTrackEvolution(playerS, trackLatOffNow, loadNorm, slipMag, lighting.wetness, lastBrake, dtSec);
-    }
-    if (isLiveAiRace() && aiRace.phase === "racing" && aiRace.cars.length) {
-      const cars = aiRace.cars;
-      for (let i = 0; i < cars.length; i++) {
-        const rc = cars[i];
-        if (rc.pitPhase !== "track" || rc.v < 4) continue;
-        const rSlip = Math.min(1, Math.abs(rc.slipYaw || 0) * 3.0 + (rc.lockupTimer > 0 ? 0.6 : 0));
-        track.splatTrackEvolution(rc.s, rc.lat, 1.0, rSlip, lighting.wetness, rc.brake || 0, dtSec);
-      }
-    }
-    track.tickTrackEvolution?.(dtSec, lighting.wetness);
   }
 
   _effectsParams.state = curr;

@@ -351,7 +351,7 @@ export function cullIndexedLoop(mesh, facesPerSpan) {
   return mesh;
 }
 
-const roadH = f => 0.005 - 0.025 * f * f;
+export const roadH = f => 0.005 - 0.025 * f * f;
 
 /** Also worn by the stand-in that the game draws while loading: one text, so the shader made then is the one the line needs. */
 export const referenceLineMaterial = () => new THREE.MeshBasicMaterial({
@@ -2414,15 +2414,15 @@ export function buildTrackMeshes(track) {
     }
   };
 
-  const splatTrackEvolution = (s, latOffset, loadNorm = 1, slipMag = 0, wetness = 0, brakeAmt = 0, dt = 0.016) => {
+  const splatTrackEvolution = (s, latOffset, loadNorm = 1, slipMag = 0, wetness = 0, brakeAmt = 0, dt = 0.016, halfWidth = null) => {
     if (!Number.isFinite(s) || !Number.isFinite(latOffset) || !Number.isFinite(dt) || dt <= 0) return;
     const cDt = dt > 0.1 ? 0.1 : dt;
     let u = s * evoInvTotalLen;
     u = u - Math.floor(u);
     const cx = (u * EVO_W) & EVO_W_MASK;
-    const hw = evoHalfW[cx];
+    const hw = halfWidth ?? evoHalfW[cx];
     const latNorm = latOffset / hw;
-    if (latNorm < -1.08 || latNorm > 1.08) return;
+    if (latNorm < -1 || latNorm > 1) return;
 
     const v = 0.5 + 0.5 * (latNorm < -1 ? -1 : latNorm > 1 ? 1 : latNorm);
     const cy = Math.max(0, Math.min(EVO_H - 1, (v * (EVO_H - 1) + 0.5) | 0));
@@ -2510,7 +2510,7 @@ export function buildTrackMeshes(track) {
       evoDirty = true;
     }
 
-    // Fallback upload throttle (~6 frames @ 60 Hz = 95 ms) if tickTrackEvolution isn't invoked by caller
+    // Fallback upload throttle (~4 updates at 40 Hz) if tickTrackEvolution isn't invoked by caller
     if (evoDirty && (evoTickFrames === 0 || evoLastUploadMs === 0)) {
       const nowMs = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : 0;
       if (nowMs === 0 || evoLastUploadMs === 0 || nowMs - evoLastUploadMs >= 95) {
@@ -2528,7 +2528,7 @@ export function buildTrackMeshes(track) {
     if (wet > 0.45 && cDt > 0 && evoHasWetOrMarble) {
       evoRainAccumDt += cDt;
     }
-    if (!forceUpload && evoTickFrames < 6) return;
+    if (!forceUpload && evoTickFrames < 4) return; // 100 ms at the 40 Hz wear cadence
     evoTickFrames = 0;
 
     // Gentle uniform rain refill of spatial dry lines (G) & subtle marble wash-off (B) when wetness > 0.45
