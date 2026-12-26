@@ -18,6 +18,8 @@ const aids = process.argv.includes("--aids");
 const grid = process.argv.includes("--grid");
 const matrix = process.argv.includes("--matrix");
 const links = process.argv.includes("--links");
+const launch = process.argv.includes("--launch");
+assert.ok(!launch || !(matrix || links), "use --launch separately");
 const busy = process.argv.includes("--busy");
 const seed = Number(process.argv.find(a => a.startsWith("--seed="))?.slice(7) ?? 0);
 assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff);
@@ -52,7 +54,7 @@ function qtile(a,p){const b=[...a].sort((x,y)=>x-y);return b.length?+b[Math.ceil
 // to sample a control from time spent waiting to apply the verified pair.
 async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
   shift = 0, outage = 0, asym = 0, stall = 0, blocked = 1, dispatch = 0,
-  jitter = 0, every = 0, retry = 0, restore = Infinity }) {
+  jitter = 0, every = 0, retry = 0, restore = Infinity, probeExtra = 0 }) {
   const sequences = [0, 0], seeds = [14929 ^ seed, 7411 ^ seed];
   // Deterministic and independent of the commitment bytes. Vary the
   // transit of each packet without changing control deadlines or clocks.
@@ -82,6 +84,9 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     send: data => {
       const wire = wires[1 - seat], start = racers[seat].zero - origin[seat], elapsed = time - start;
       let transit = rtt / 2 + (seat ? -asym : asym);
+      // The first launch probe travels at base RTT. Delay only the other
+      // two echoes, without modifying the negotiated clock or any race data.
+      if (data[0] === "pong" && data[2] > 0) transit += probeExtra;
       if (elapsed >= 2000 && elapsed < restore) transit += shift / 2;
       if (elapsed >= 0 && (jitter || every)) {
         transit = Math.max(1, transit + vary(seat));
@@ -207,7 +212,19 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     status: ok ? "matched" : "void", tick: worlds[0].tick, bytes, sent, reason: racers.find(p => p.error)?.error };
 }
 
-const profiles = links ? [
+const profiles = launch ? [
+  { name: "clean probes", probeExtra: 0 },
+  { name: "slow probes" },
+  { name: "84/78 Hz", fps: 84, guest: 78 },
+  { name: "asymmetric rates", fps: 60, guest: 120 },
+  { name: "slow display", guest: 30 },
+  { name: "low variation", jitter: 5 },
+  { name: "high variation", jitter: 22 },
+  { name: "ordered retry", jitter: 6, every: 113, retry: 100 },
+  { name: "worse route", jitter: 5, shift: 60 },
+  { name: "later disruption", outage: 350 },
+  { name: "timeout", outage: 950 },
+].map(p => ({ rtt: 80, phase: 4.25, dispatch: 1.5, guest: 60, probeExtra: 25, ...p })) : links ? [
   // The RTT is a base, with independent one-way variation after launch.
   // Reliable delivery keeps later messages behind an occasional retry.
   { name: "stable", rtt: 35 },
@@ -248,5 +265,6 @@ for(const p of profiles){const row=await run(p);results.push(row);console.error(
 for (const [index, row] of results.entries()) {
   const refusal = profiles[index].rtt > 450 || profiles[index].outage > 700 || profiles[index].stall > 700;
   assert.equal(row.status, refusal ? "void" : "matched", row.name);
+  if (launch) assert.equal(row.buffer, profiles[index].probeExtra ? 125 : 100, row.name);
 }
-console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,links,busy,seed,aids,frameOnly,profiles,results},null,2));
+console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,links,launch,busy,seed,aids,frameOnly,profiles,results},null,2));

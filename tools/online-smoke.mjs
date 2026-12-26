@@ -371,8 +371,9 @@ async function completeLap(rematch = false) {
       if (this.phase === "live") trace.step.push([this.now() - this.zero, this.world.tick, this.reserve, this.trim]);
       return result;
     };
-    p.step = function () {
-      const tick = this.world.tick, before = this.stalls, result = step.call(this);
+    p.step = function (onInput) {
+      // Preserve the normal control timing callback while tracing this step.
+      const tick = this.world.tick, before = this.stalls, result = step.call(this, onInput);
       if (this.stalls > before) trace.waits.push([this.now() - this.zero, tick]);
       if (tick % 10 === 0 && this.world.tick === tick + 1) trace.reads.push([this.now() - this.zero, tick]);
       return result;
