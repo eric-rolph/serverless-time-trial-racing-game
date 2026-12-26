@@ -54,14 +54,14 @@ export function launch(sim, oval, wet, kmh, bias = 0) {
   sim.setCompound(COMPOUND.MEDIUM);
   sim.setSetup({ ...STOCK, bias });
   let wait = 0;
-  function step(steer, gas, brake) {
+  function step(steer, gas, brake, boost = false) {
     let shift = 0;
     if (--wait <= 0 && sim.gear() < 8 && sim.rpm() > CAR.shiftUpRpm) {
       shift = FLAG.SHIFT_UP;
       wait = Math.round(.15 * HZ);
     }
     const status = sim.step(Math.round(steer * 32767), Math.round(clamp(gas) * 65535),
-      Math.round(clamp(brake) * 65535), shift);
+      Math.round(clamp(brake) * 65535), shift | (boost ? FLAG.BOOST : 0));
     assert(!(status & (STATUS.ERROR | STATUS.LAP_INVALID | STATUS.LIMITS | STATUS.OFF_TRACK)),
       "Invalid sample on handling fixture");
     const s = sim.state();

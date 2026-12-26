@@ -227,14 +227,6 @@
   }
   #pitMfd .pmRadioRow button:hover { background: rgba(89, 225, 214, 0.24); color: #ffffff; }
 
-  /* True-FOV 2-field calculator & seat ergonomics compact controls in Setup -> Display */
-  .fovCalcRow { gap: 6px; flex-wrap: wrap; }
-  .fovCalcRow input[type="number"] {
-    width: 58px; padding: 3px 6px; border-radius: 4px;
-    background: rgba(9, 13, 21, 0.86); border: 1px solid rgba(255, 255, 255, 0.18);
-    color: #f4f7fc; font: 600 12px/1.2 "JetBrains Mono", monospace;
-  }
-  .fovCalcRow .fovUnit { font-size: 12px; color: #8fa2bc; }
   .reviewing :is(#virtualMirror, #vscBanner, #relativeBox, #pitMfd) { display: none !important; }
   :root {
     --ink: #f5f8fc;
@@ -2415,7 +2407,20 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 .moreRows[open] summary::after { transform:rotate(90deg) }
 #setupBody h3 { margin:16px 0 2px; font-size:14px; letter-spacing:.06em }
 .slot:empty { display:none }
-#setupBody .fovCalcRow { flex-wrap:nowrap; gap:8px }
+#setupBody .fovCalcRow { flex-wrap:wrap; gap:8px }
+#setupBody .fovMeasurements { display:flex; flex-wrap:wrap; gap:10px; margin-left:auto }
+#setupBody .row .fovMeasurements label { width:auto; font-size:14px; color:var(--muted) }
+#setupBody .fovMeasurements input {
+  width:66px; min-height:36px; padding:4px 6px; border-radius:4px; font:600 14px var(--mono);
+  background:#0c1420; border:1px solid #ffffff40; color:var(--ink)
+}
+#setupBody .fovMeasurements input:invalid { border-color:var(--red) }
+#setupBody #fovCalcOut { width:auto; min-width:36px; max-width:145px }
+#setupBody #fovCalcBtn { min-width:78px }
+@media (max-width:720px) {
+  #setupBody .fovCalcRow > label:not(.short) { flex-basis:100% }
+  #setupBody .fovMeasurements { margin-left:0; margin-right:auto }
+}
 @media (pointer:coarse) { #setupBody .fovCalcRow input { min-height:40px } }
 .searching #settingsTabs { opacity:.45 }
 .searching #setupBody > section, .searching .moreRows > * { display:block!important }

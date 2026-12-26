@@ -2,7 +2,7 @@
 //
 //   track limits       the third time off is the last warning, the fourth costs 5 s
 //   safety car         more than a second faster than the given speed costs 5 s
-//   yellow flags       a place won there is given back within 15 s or costs 5 s
+//   yellow flags       give the place back within 15 s (30 s in the queue) or by the flag, or pay 5 s
 //   contact from behind   above 4.6 m/s, if it cost the other driver more than a second: 5 s
 //
 // Whoever was hit himself has two seconds in which nothing counts against him.
@@ -14,7 +14,7 @@ const PLAYER = -1;
 const LAST_WARNING = 3;       // times off the road
 const OFF_MIN_SEC = 0.25, OFF_AGAIN_SEC = 0.8;
 const DELTA_REACT_SEC = 3, DELTA_LIMIT_SEC = 1.0;
-const GIVE_BACK_SEC = 15;
+const GIVE_BACK_SEC = 15, CLEAR_M = 3;
 const HARD_HIT = 4.6, HIT_WATCH_SEC = 6, HIT_LOSS_SEC = 1.0;
 const EXCUSE_SEC = 2;
 
@@ -35,7 +35,7 @@ export class Stewards {
     this._limits = null;      // what the simulation had counted before
     this._neutralSec = 0;
     this._order = new Int8Array(8);
-    this._cases = [];         // places won under yellow: { by, from, left }
+    this._cases = [];         // places won under yellow: { by, from, left, under }
     this._hits = [];          // hits from behind that are still being looked at
     this._race = null;
     this._t = 0;
@@ -93,7 +93,7 @@ export class Stewards {
     }
 
     this._places(race, t);
-    if (this._cases.length) this._giveBack(race, dt, t);
+    if (this._cases.length) this._giveBack(race, dt);
     if (this._hits.length) this._lookAtHits(race, t);
   }
 
@@ -170,19 +170,21 @@ export class Stewards {
   _places(race, t) {
     for (let i = 0; i < race.cars.length; i++) {
       const c = race.cars[i], d = race.playerTotalDist - c.totalDist;
-      const now = d > 3 ? 1 : d < -3 ? -1 : 0, was = this._order[i];
+      const now = d > CLEAR_M ? 1 : d < -CLEAR_M ? -1 : 0, was = this._order[i];
       if (!now) continue;
       this._order[i] = now;
-      if (!was || was === now || c.retired || c.finished || c.pitPhase !== "track" || Math.abs(d) > 30) continue;
+      if (!was || was === now || c.retired || c.finished || c.pitPhase !== "track" || race.playerInPits || Math.abs(d) > 30) continue;
       if (!race.isYellowAt(c.s) || c.spinTimer > 0 || (race.sc.on && race.sc.clock < 4)) continue; // what was under way when it came out counts
       const by = now > 0 ? PLAYER : i, from = now > 0 ? i : PLAYER;
       // A car that crawls, spins or has just been hit may be passed anywhere
       const slow = race.sc.on ? 7 : 0.6 * race._vscSpeedAt(race.idxAt(c.s));
       if ((from === PLAYER ? race.playerPrevSpeed : c.v) < slow || t - this._file(by).hitAt < EXCUSE_SEC || race._ghostPlayer) continue;
-      if (this._cases.some((k) => k.by === by && k.from === from)) continue;
-      if (by !== PLAYER && this.owes(by)) continue; // he only takes back what was his
-      this._cases.push({ by, from, left: GIVE_BACK_SEC });
-      if (by === PLAYER) this._say(by, "yellow", `Passed under ${race.sc.on ? "the safety car" : "yellow"}. Give the place back to ${this._code(from)}.`, 0);
+      // Either driver may be taking back a place. Resolve the existing
+      // case below before considering another pass between these two.
+      if (this._cases.some((k) => k.by === i || k.from === i)) continue;
+      const under = race.sc.on ? "the safety car" : "yellow";
+      this._cases.push({ by, from, left: GIVE_BACK_SEC, under });
+      if (by === PLAYER) this._say(by, "yellow", `Passed under ${under}. Give the place back to ${this._code(from)}.`, 0);
       else race.cars[by].yieldTo = GIVE_BACK_SEC; // a rival lets him by again
     }
   }
@@ -193,20 +195,27 @@ export class Stewards {
     return false;
   }
 
-  _giveBack(race, dt, t) {
+  /** Once either driver takes the flag, even a narrow lead decides who kept the place. */
+  atFlag(who) {
+    if (!this._cases.length) return;
+    this._t = this._race.raceElapsedMs * 0.001;
+    this._giveBack(this._race, 0, who);
+  }
+
+  _giveBack(race, dt, flagged = null) {
     for (let k = this._cases.length - 1; k >= 0; k--) {
       const w = this._cases[k];
-      const back = this._dist(race, w.from) > this._dist(race, w.by) + 3.5; // by as much as _places needs to see it
-      if (race.sc.on && !back) w.left += dt * 0.5; // in the queue it takes a little longer
-      const gone = w.from !== PLAYER && (race.cars[w.from].retired || race.cars[w.from].pitPhase !== "track");
-      w.left -= dt;
-      if (!back && !gone && w.left > 0) continue;
+      if (flagged !== null && flagged !== w.by && flagged !== w.from) continue;
+      const back = flagged !== null ? flagged === w.from : this._dist(race, w.from) > this._dist(race, w.by) + CLEAR_M;
+      const gone = w.from === PLAYER ? race.playerInPits || race.playerOut || race.playerCarLeft
+        : race.cars[w.from].retired || race.cars[w.from].pitPhase !== "track";
+      w.left -= race.sc.on ? dt * 0.5 : dt;
+      if (flagged === null && !back && !gone && w.left > 0) continue;
       this._cases.splice(k, 1);
       if (w.by !== PLAYER) race.cars[w.by].yieldTo = 0;
       if (back) { if (w.by === PLAYER) this._say(w.by, "yellow", "Place given back, no penalty.", 0); }
-      else if (!gone) this._fine(w.by, this._file(w.by), "yellow", `Passed under ${race.sc.on ? "the safety car" : "yellow"}`);
+      else if (!gone) this._fine(w.by, this._file(w.by), "yellow", `Passed under ${w.under}`);
     }
-    void t;
   }
 
   /** Some seconds after a hit from behind: how much time did it cost the car in front? */

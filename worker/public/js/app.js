@@ -10,7 +10,8 @@ import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelecto
 import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
-import { CAR, brakePedalAt } from "./car-data.js";
+import { CAR } from "./car-data.js";
+import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { rimDeg } from "./onboard-motion.js";
@@ -658,7 +659,7 @@ for (const [key, id, label] of [
 function startCarSetup() {
   runCar = nextCar;
   sim.setSetup(runCar);
-  input.finalDrive = 1 + 0.02 * runCar.gearing;
+  input.setCarSetup(runCar);
 }
 
 // ---------------------------------------------------------------- ghost (PB)
@@ -1888,7 +1889,7 @@ const seatErgo = (() => {
   } catch {}
   return { seatY: 0, seatZ: 0, seatPitch: 0 };
 })();
-const _cockpitErgo = { seatY: seatErgo.seatY, seatZ: seatErgo.seatZ, seatPitch: seatErgo.seatPitch, isHelmet: false };
+const _cockpitErgo = { seatY: seatErgo.seatY, seatZ: seatErgo.seatZ, seatPitch: seatErgo.seatPitch, isHelmet: false, calibrated: false };
 const _helmetLagVec = new THREE.Vector3();
 let _impactChroma = 0;
 
@@ -3033,13 +3034,6 @@ function setSeatErgo(partial, announce = false) {
   return { ...seatErgo };
 }
 
-function computeTrueVerticalFov(diagIn, distCm) {
-  const d = Number.isFinite(diagIn) && diagIn > 5 ? diagIn : 27;
-  const dist = Number.isFinite(distCm) && distCm > 10 ? distCm : 65;
-  const raw = Math.round(2 * Math.atan((d * 2.54 * 0.4903 * 0.5) / dist) * 180 / Math.PI);
-  return Math.max(34, Math.min(78, raw));
-}
-
 function setErsMode(mode, announce = false) {
   const norm = String(mode || "BALANCED").toUpperCase();
   _ersUserMode = (norm === "OVERTAKE" || norm === "OTS") ? "OVERTAKE"
@@ -3911,6 +3905,7 @@ const flagDrsEl = $("flagDrs"), flagFineEl = $("flagFine"), flagTcEl = $("flagTc
 const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), flagClipEl = $("flagClip"), timingEl = $("timing");
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
+const fixedCockpitFovEl = $("fixedCockpitFov");
 const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
@@ -4278,11 +4273,11 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     sim.reset();
     if (online?.race) {
       runCar = STOCK;
-      input.finalDrive = 1;
+      input.setCarSetup(runCar);
     } else startCarSetup();
   } else {
     runCar = drill.recording.setup ?? STOCK; // continue with the car used for the recorded entry
-    input.finalDrive = 1 + 0.02 * runCar.gearing;
+    input.setCarSetup(runCar);
   }
   pitMgr.reset();
   pitMgr.setNextCompound?.(_playerTargetCompound);
@@ -4487,11 +4482,19 @@ function drawLine() {
   }
   const from = drill?.recording ?? (isLiveAiRace() ? null : ghost) ?? houseGhost ?? pace.best ?? guideRecording;
   if (!from) return;
-  referenceLine = buildReferenceLine(track, from.graph, drill?.target ?? 1);
+  referenceLine = buildReferenceLine(track, from.graph, drill?.target ?? 1, $("lineShapes").checked);
+  referenceLine.material.opacity = $("lineOpacity").valueAsNumber / 100;
   if ($("lineMode").value === "zones") brakingZones(referenceLine);
   scene.add(referenceLine);
 }
-$("lineMode").addEventListener("input", () => { if (started) drawLine(); });
+$("lineMode").addEventListener("input", e => {
+  const mode = e.target.value;
+  if (started && mode !== "off" && Boolean(referenceLine?.userData.zonesOnly) !== (mode === "zones")) drawLine();
+});
+$("lineShapes").addEventListener("input", () => { if (started) drawLine(); });
+$("lineOpacity").addEventListener("input", e => {
+  if (referenceLine) referenceLine.material.opacity = e.target.valueAsNumber / 100;
+});
 function safeReset(opts) {
   return resetRun(opts).catch((err) => setStatus(`The car could not be put back. ${err?.message ?? err}`, "bad"));
 }
@@ -5418,7 +5421,7 @@ addEventListener("keydown", e => {
   }
 });
 
-// Wire Display panel Halo Mode, HUD Layout, Virtual Mirror, Live Seat Ergonomics & 2-Field True-FOV Calculator
+// Wire Display panel Halo Mode, HUD Layout, Virtual Mirror and seat ergonomics
 setHaloMode(haloMode, false);
 setHudMode(hudMode, false);
 setVirtualMirror(virtualMirrorOn, false);
@@ -5430,27 +5433,6 @@ $("seatY")?.addEventListener("input", () => setSeatErgo({ seatY: Number($("seatY
 $("seatZ")?.addEventListener("input", () => setSeatErgo({ seatZ: Number($("seatZ").value) / 1000 }, false));
 $("seatPitch")?.addEventListener("input", () => setSeatErgo({ seatPitch: Number($("seatPitch").value) * Math.PI / 180 }, false));
 $("resetSeatErgo")?.addEventListener("click", () => setSeatErgo({ seatY: 0, seatZ: 0, seatPitch: 0 }, true));
-function updateTrueFovPreview() {
-  const diag = Number($("fovDiagIn")?.value);
-  const dist = Number($("fovDistCm")?.value);
-  const vf = computeTrueVerticalFov(diag, dist);
-  if ($("fovCalcOut")) $("fovCalcOut").textContent = `${vf}°`;
-  return vf;
-}
-$("fovDiagIn")?.addEventListener("input", updateTrueFovPreview);
-$("fovDistCm")?.addEventListener("input", updateTrueFovPreview);
-$("fovCalcBtn")?.addEventListener("click", () => {
-  const vf = updateTrueFovPreview();
-  if (cockpitFovEl) {
-    cockpitFovEl.value = String(vf);
-    cockpitFovEl.dispatchEvent(new Event("input", { bubbles: true }));
-    cockpitFovEl.dispatchEvent(new Event("change", { bubbles: true }));
-  }
-  if ($("fovText")) $("fovText").textContent = `${vf}°`;
-  snapLens = true;
-  setStatus(`Field of view set to ${vf}°`);
-});
-updateTrueFovPreview();
 const seat = storageGet("sttr-seat");
 if (CAMERA_SEATS.includes(seat)) cameraMode = seat;
 document.body.dataset.cam = cameraMode;
@@ -8903,7 +8885,7 @@ const _rrFwd = new THREE.Vector3();
 const _rrFx = { state: _rrFxState, carGroup: car, wheelMeshes, camera, dtSec: 0, worldDtSec: 0, frozen: true, wetness: 0, sim: null };
 // A replay follows the selected driver. Never leave the previous driver's
 // rev lights or pedals on screen when changing seats or rewinding.
-function refreshPedals(rpmNow, lastBrake, lastThrottle, speed, wetTrack) {
+function refreshPedals(rpmNow, lastBrake, lastThrottle, speed, wetTrack, source = null, bias = 0) {
   const rpmInt = rpmNow == null ? -1 : Math.round(rpmNow);
   if (rpmInt !== _lastRpmInt) {
     _lastRpmInt = rpmInt;
@@ -8913,8 +8895,7 @@ function refreshPedals(rpmNow, lastBrake, lastThrottle, speed, wetTrack) {
     _lastBrakeHud = lastBrake;
     brakingEl.style.transform = `scaleX(${lastBrake})`;
   }
-  // Where the tyres stop best at this speed: more pedal than that locks the wheels
-  const bite = Math.round(100 * brakePedalAt(speed, wetTrack));
+  const bite = Math.round(100 * brakeReference(speed, wetTrack, bias, source));
   if (bite !== _lastBite) {
     _lastBite = bite;
     brakeBiteEl.style.left = `${bite}%`;
@@ -10152,6 +10133,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _cockpitErgo.seatZ = seatErgo.seatZ;
     _cockpitErgo.seatPitch = seatErgo.seatPitch;
     _cockpitErgo.isHelmet = cameraMode === "helmet";
+    _cockpitErgo.calibrated = fixedCockpitFovEl.checked;
     car.userData.placeCockpitEye(
       camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel,
       horizonLockVal, glanceYawSmooth, feel.gradeRoll ?? 0, _cockpitErgo,
@@ -10439,6 +10421,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = snapLens ? tvTargetFov : fov + (tvTargetFov - fov) * (1 - Math.exp(-5.8 * dtSec));
+    } else if (isCockpitLike(cameraMode) && (fixedCockpitFovEl.checked || stable)) {
+      // A physical lens stays fixed through shifts, acceleration, braking and pit camera transitions.
+      fov = fovBase = cockpitFovEl.valueAsNumber;
+      fovDyn = 0;
     } else {
       const speedKmh = curr.speed * 3.6;
       const vNorm = Math.max(0, Math.min(1, speedKmh / 295));
@@ -10494,7 +10480,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const dynTau = (Math.abs(targetDyn) > Math.abs(fovDyn) || targetDyn < fovDyn) ? 0.065 : 0.17;
         fovDyn += (targetDyn - fovDyn) * (1 - Math.exp(-dtSec / dynTau));
       }
-      fov = Math.max(34, Math.min(98, fovBase + fovDyn));
+      fov = Math.max(isCockpitLike(cameraMode) && seatBase < 34 ? 10 : 34, Math.min(98, fovBase + fovDyn));
     }
     snapLens = false;
   }
@@ -11552,7 +11538,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     updateCue(cueActionEl, brakeHelped ? "Braking for you" : cue.brake ? "Brake" : "Apex");
     updateCue(cueSpeedEl, Math.round(cue.target * (unitText === "mph" ? 2.236936 : 3.6)) + " " + unitText);
   }
-  refreshPedals(rpmNow, lastBrake, lastThrottle, curr.speed, !!(sim.wet ?? wet));
+  refreshPedals(rpmNow, lastBrake, lastThrottle, curr.speed, !!(sim.wet ?? wet),
+    online?.race ? null : sim, (viewer ? viewer.recording.setup : runCar)?.bias);
   const ref = !viewer && ghost && !idle ? referenceAt(ghost, curr.lapProgress) : null;
   if (refBrakeEl.hidden !== !ref) refBrakeEl.hidden = refGasEl.hidden = !ref;
   if (ref) {
