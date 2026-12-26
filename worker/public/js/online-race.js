@@ -100,7 +100,6 @@ export class OnlineRace {
     this.lastPump = this.frameMs = null;
     this.arrivals = [];
     this.jitter = this.trim = this.wakeLag = 0;
-    this.launchTrim = false;
     this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
     this.cover = 0;
@@ -263,16 +262,8 @@ export class OnlineRace {
       // Give back excess launch delay only on a consistently faster
       // connection. Leave 14 ms of headroom and a full input group.
       // Hysteresis prevents a marginal link from switching every update.
-      // Two slow start probes can leave substantially more than the
-      // normal 18–22 ms above the best RTT. A full history of verified
-      // exchanges can pay that excess back without waiting for a route
-      // change. Retain the same 14 ms headroom and all existing rate caps.
-      const padded = this.delay >= this.rtt + 30 && room < 40 && (!this.trim || this.launchTrim);
-      const threshold = padded ? 14 + STEP : this.trim ? 22 : 40;
-      const spare = room >= threshold ? Math.min(padded ? 10 : 100, this.delay - MS, room - 14) : 0;
-      const waiting = padded && (this.reserve > 0 || this.waitAt != null);
-      const targetTrim = floor || lateBy > 0 || waiting ? 0 : spare;
-      this.launchTrim = padded && (targetTrim > 0 || this.trim > 0);
+      const spare = room >= (this.trim ? 22 : 40) ? Math.min(100, this.delay - MS, room - 14) : 0;
+      const targetTrim = floor || lateBy > 0 ? 0 : spare;
       const difference = targetTrim - this.trim;
       // Remove delay slowly (time constant about 6.4 s). If the route
       // deteriorates, restore the cushion by up to 5 ms every 100 ms.
@@ -360,19 +351,7 @@ export class OnlineRace {
     // Unspent time remains in lag, so no 400 Hz tick or control is skipped.
     // Keep moving as the buffer grows. Bank at most a quarter of the
     // current frame when verified input is available. Never borrow time.
-    let paid = this.trim;
-    if (this.launchTrim && paid > 0) {
-      // Keep part of the last confirmed group moving until its normal
-      // boundary if the following pair is still in flight. Never commit
-      // the last tick earlier on the strength of old timing observations.
-      const cursor = now - this.zero - this.delay;
-      const next = Math.floor(cursor / MS) + 1;
-      const margin = next * MS - cursor;
-      // A consumed group has already been verified and evicted.
-      if (this.world.tick < next * GROUP && !this.frames.get(next - 1)?.other) paid = 0;
-      else if (margin < 3 * paid && !this.frames.get(next)?.other) paid = margin / 3;
-    }
-    const available = Math.max(0, lag + paid);
+    const available = Math.max(0, lag + this.trim);
     const pace = this.world.tick ? Math.min(available, gap * 0.75) : 0;
     const target = Math.max(available - this.reserve, pace);
     // A second pump in the same paint must not initialise the estimator

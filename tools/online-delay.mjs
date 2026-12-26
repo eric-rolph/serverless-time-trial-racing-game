@@ -40,13 +40,27 @@ while(!ref.result && ref.tick<72000){
   ref.step(commands.at(-1));
 }
 assert.equal(ref.result?.reason,'Finish');
-// Wait for real WebCrypto work to finish between virtual instants, without
-// charging machine-dependent CPU scheduling to the simulated network.
-let pending=[];
-const web=crypto.subtle, real=web.digest.bind(web);
-web.digest=(...args)=>{ const task=real(...args); pending.push(task); return task; };
-async function settle(){
-  while(pending.length) { const tasks=pending;pending=[]; await Promise.all(tasks);await Promise.resolve(); }
+// Perform the original WebCrypto operations. Deliver completions in call
+// order within each virtual instant, so host thread scheduling cannot move
+// a reveal to a different side of a simulated packet interruption.
+let pending = [];
+const web = crypto.subtle, real = web.digest.bind(web);
+web.digest = (...args) => new Promise((resolve, reject) => {
+  pending.push({ task: real(...args), resolve, reject });
+});
+async function settle() {
+  while (pending.length) {
+    const batch = pending;
+    pending = [];
+    const done = await Promise.allSettled(batch.map(item => item.task));
+    for (const [i, result] of done.entries()) {
+      if (result.status === "fulfilled") batch[i].resolve(result.value);
+      else batch[i].reject(result.reason);
+    }
+    // Let the async digest and the commitment / disclosure callbacks run.
+    await Promise.resolve();
+    await Promise.resolve();
+  }
 }
 function qtile(a,p){const b=[...a].sort((x,y)=>x-y);return b.length?+b[Math.ceil(b.length*p)-1].toFixed(1):null}
 // Simulate two independent rendering schedules. No peer sends a wall clock,
