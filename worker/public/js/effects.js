@@ -18,6 +18,26 @@ import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
+// Visit a slice of the original ring so translucent effects keep their
+// draw order. The end stays live during a pass: a bouncing spark can
+// spawn children further down the same ring, or wrap behind the cursor.
+class ParticleSpan {
+  constructor(size) {
+    this.size = size;
+    this.reset();
+  }
+  reset() { this.first = this.size; this.end = 0; }
+  add(index) {
+    this.first = Math.min(this.first, index);
+    this.end = Math.max(this.end, index + 1);
+  }
+  trim(pool) {
+    while (this.first < this.end && !pool[this.first].alive) ++this.first;
+    while (this.end > this.first && !pool[this.end - 1].alive) --this.end;
+    if (this.first === this.end) this.reset();
+  }
+}
+
 const MAX_SKIDS = 2000;
 const MAX_SMOKE = 1280;
 const TRAIL_STEP = 0.15, TRAIL_MAX = 12; // tyre smoke: metres between two puffs, puffs per wheel and picture
@@ -1782,6 +1802,7 @@ export class RaceEffects {
     this._trailCount = new Uint32Array(4);
     this._brakeGlow = new Float32Array(4); // what the eye sees of the discs, slower than _brakeHeat
     this._smokeCursor = 0;
+    this._smokeSpan = new ParticleSpan(MAX_SMOKE);
     scene.add(this._smokeMesh);
 
     // --------------------------------------------------------- 2a2. GPU Sunbeam Atmospheric Dust Motes
@@ -1870,6 +1891,7 @@ export class RaceEffects {
       lean: 0,
     }));
     this._fireCursor = 0;
+    this._fireSpan = new ParticleSpan(MAX_FIRE);
     scene.add(this._fireMesh);
 
     // --------------------------------------------------------- 2c. Permanent Wall Impact Scuff Decal Pool
@@ -2112,6 +2134,7 @@ export class RaceEffects {
       hex: VISOR_SHRAPNEL_COLORS[0],
     }));
     this._visorShrapnelCursor = 0;
+    this._visorShrapnelSpan = new ParticleSpan(MAX_VISOR_SHRAPNEL);
     scene.add(this._visorShrapnelMesh);
 
     // --------------------------------------------------------- 3. HDR Titanium spark pool
@@ -2168,6 +2191,7 @@ export class RaceEffects {
       seed: 0.0,
     }));
     this._sparkCursor = 0;
+    this._sparkSpan = new ParticleSpan(MAX_SPARKS);
     scene.add(this._sparkMesh);
 
     // Pre-allocated ground-hugging additive underbody spark bounce decal beneath rear titanium plank (zero allocs)
@@ -2378,6 +2402,7 @@ export class RaceEffects {
       hex: PEBBLE_COLORS[0],
     }));
     this._pebbleCursor = 0;
+    this._pebbleSpan = new ParticleSpan(MAX_PEBBLES);
     scene.add(this._pebbleMesh);
 
     // --------------------------------------------------------- 5. GPU-Wrapped Physically Lit 3D Atmospheric Rain Streaks
@@ -2712,6 +2737,11 @@ export class RaceEffects {
     for (const pebble of this._pebblePool) pebble.alive = false;
     for (const flame of this._firePool) flame.alive = false;
     for (const shrap of this._visorShrapnelPool) shrap.alive = false;
+    this._smokeSpan.reset();
+    this._sparkSpan.reset();
+    this._pebbleSpan.reset();
+    this._fireSpan.reset();
+    this._visorShrapnelSpan.reset();
     this._smokeCursor = this._sparkCursor = this._pebbleCursor = this._fireCursor = this._visorShrapnelCursor = 0;
     this._smokeMesh.count = this._sparkMesh.count = this._pebbleMesh.count = this._fireMesh.count = this._visorShrapnelMesh.count = 0;
     this._smokeMesh.visible = this._sparkMesh.visible = this._pebbleMesh.visible = this._fireMesh.visible = this._visorShrapnelMesh.visible = false;
@@ -2966,6 +2996,7 @@ export class RaceEffects {
 
   _spawnSmoke(pos, vel, size0, size1, life, hexColor, peakAlpha = 0.52, drag = 2.0, vyAccel = 0.35, aspect = 1.0, groundY = null) {
     const p = this._smokePool[this._smokeCursor];
+    this._smokeSpan.add(this._smokeCursor);
     this._smokeCursor = (this._smokeCursor + 1) % MAX_SMOKE;
     p.alive = true;
     p.age = 0;
@@ -3014,6 +3045,7 @@ export class RaceEffects {
     wakeScale = 1.0,
   ) {
     const p = this._sparkPool[this._sparkCursor];
+    this._sparkSpan.add(this._sparkCursor);
     this._sparkCursor = (this._sparkCursor + 1) % MAX_SPARKS;
     p.alive = true;
     p.age = 0;
@@ -3034,6 +3066,7 @@ export class RaceEffects {
 
   _spawnFire(pos, vel, size0, size1, life, peakAlpha = 0.85, r = 5.0, g = 2.1, b = 0.25) {
     const f = this._firePool[this._fireCursor];
+    this._fireSpan.add(this._fireCursor);
     this._fireCursor = (this._fireCursor + 1) % MAX_FIRE;
     f.alive = true;
     f.age = 0;
@@ -3350,6 +3383,7 @@ export class RaceEffects {
 
   _spawnPebble(pos, vel, groundY, hexOverride = -1, scaleMul = 1.0) {
     const p = this._pebblePool[this._pebbleCursor];
+    this._pebbleSpan.add(this._pebbleCursor);
     this._pebbleCursor = (this._pebbleCursor + 1) % MAX_PEBBLES;
     p.alive = true;
     p.age = 0;
@@ -4227,6 +4261,7 @@ export class RaceEffects {
     const count = Math.min(MAX_VISOR_SHRAPNEL, Math.max(12, Math.round(sev * 24)));
     for (let k = 0; k < count; k++) {
       const s = this._visorShrapnelPool[this._visorShrapnelCursor];
+      this._visorShrapnelSpan.add(this._visorShrapnelCursor);
       this._visorShrapnelCursor = (this._visorShrapnelCursor + 1) % MAX_VISOR_SHRAPNEL;
       const side = (k & 1) === 0 ? -1 : 1;
       s.alive = true;
@@ -6437,7 +6472,7 @@ export class RaceEffects {
     // ---- One-shot tall velocity-sheared rooster-tail mist curtain pre-seed (10-16 m trailing wake!)
     if (!frozen && wetness > 0.45 && speed > 7 && !offTrack && this._smokeMesh.count === 0) {
       let hasLive = false;
-      for (let i = 0; i < MAX_SMOKE; i++) {
+      for (let i = this._smokeSpan.first; i < this._smokeSpan.end; i++) {
         if (this._smokePool[i].alive) { hasLive = true; break; }
       }
       if (!hasLive) {
@@ -6534,7 +6569,7 @@ export class RaceEffects {
     const wind = this._wind;
     const SCOL = this._smokeColArr;
     const SMETA = this._smokeMetaArr;
-    for (let i = 0; i < MAX_SMOKE; i++) {
+    for (let i = this._smokeSpan.first; i < this._smokeSpan.end; i++) {
       const p = this._smokePool[i];
       if (!p.alive) continue;
       p.age += poolDt;
@@ -6608,6 +6643,7 @@ export class RaceEffects {
       SMETA[o + 2] = p.groundY;
       SMETA[o + 3] = p.rot;
     }
+    this._smokeSpan.trim(this._smokePool);
     this._smokeMesh.count = smokeCount;
     this._smokeMesh.visible = smokeCount > 0;
     if (smokeCount) {
@@ -6625,7 +6661,7 @@ export class RaceEffects {
     // ---- Advance HDR engine-bay fire tongues (zero GC, additive glow)
     let fireCount = 0;
     const FCOL = this._fireColArr;
-    for (let i = 0; i < MAX_FIRE; i++) {
+    for (let i = this._fireSpan.first; i < this._fireSpan.end; i++) {
       const f = this._firePool[i];
       if (!f.alive) continue;
       f.age += poolDt;
@@ -6674,6 +6710,7 @@ export class RaceEffects {
       FCOL[o + 2] = f.b * (1.0 - 0.78 * u);
       FCOL[o + 3] = f.peakAlpha * fadeIn * fadeOut;
     }
+    this._fireSpan.trim(this._firePool);
     this._fireMesh.count = fireCount;
     this._fireMesh.visible = fireCount > 0;
     if (fireCount) {
@@ -6712,7 +6749,7 @@ export class RaceEffects {
     } else {
       this._camVel.set(0, 0, 0);
     }
-    for (let i = 0; i < MAX_SPARKS; i++) {
+    for (let i = this._sparkSpan.first; i < this._sparkSpan.end; i++) {
       const p = this._sparkPool[i];
       if (!p.alive) continue;
       p.age += poolDt;
@@ -6828,6 +6865,7 @@ export class RaceEffects {
       KMETA[o + 2] = p.isTitanium;
       KMETA[o + 3] = p.widthScale;
     }
+    this._sparkSpan.trim(this._sparkPool);
     this._sparkMesh.count = sparkCount;
     this._sparkMesh.visible = sparkCount > 0;
     if (sparkCount) {
@@ -6847,7 +6885,7 @@ export class RaceEffects {
 
     // ---- Advance tumbling 3D gravel pebbles (ballistic arc + ground bounce, zero GC)
     let pebbleCount = 0;
-    for (let i = 0; i < MAX_PEBBLES; i++) {
+    for (let i = this._pebbleSpan.first; i < this._pebbleSpan.end; i++) {
       const p = this._pebblePool[i];
       if (!p.alive) continue;
       p.age += dt;
@@ -6879,6 +6917,7 @@ export class RaceEffects {
       this._pebbleMesh.setColorAt(pebbleCount, this._cScratch.setHex(p.hex));
       pebbleCount++;
     }
+    this._pebbleSpan.trim(this._pebblePool);
     this._pebbleMesh.count = pebbleCount;
     this._pebbleMesh.visible = pebbleCount > 0;
     if (pebbleCount) {
@@ -6895,7 +6934,7 @@ export class RaceEffects {
     // ---- Advance cockpit visor micro-shrapnel specks (camera-space whip across near-plane, zero GC)
     let visorCount = 0;
     if (camera) {
-      for (let i = 0; i < MAX_VISOR_SHRAPNEL; i++) {
+      for (let i = this._visorShrapnelSpan.first; i < this._visorShrapnelSpan.end; i++) {
         const s = this._visorShrapnelPool[i];
         if (!s.alive) continue;
         s.age += dt;
@@ -6922,6 +6961,7 @@ export class RaceEffects {
         visorCount++;
       }
     }
+    this._visorShrapnelSpan.trim(this._visorShrapnelPool);
     this._visorShrapnelMesh.count = visorCount;
     this._visorShrapnelMesh.visible = visorCount > 0;
     if (visorCount) {

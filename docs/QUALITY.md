@@ -314,6 +314,23 @@ Run `node tools/panel-shadow-check.mjs` with Chrome and the tools dependencies i
 
 These counts cover the car model in one shadow pass. Total frame time also depends on the rest of the scene, reflections, shading and browser load.
 
+### Two online drivers at 1080p
+
+On release 104, two local Chrome clients ran the same dry race with two AI. Both rendered 1920 × 1080 on the 9800X3D and RTX 5090. Added transport delay was 35 ms in each direction and measured round trip was 72 ms. Both clients finished on tick 27,699 and replayed the same result. This was a local network test with scripted inputs.
+
+| Client | Average fps | Frame p95 | Frame p99 | Longest frame | Frames over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Host | 70.4 | 24.3 ms | 36.3 ms | 60.6 ms | 2 |
+| Guest | 65.7 | 24.3 ms | 36.4 ms | 72.6 ms | 7 |
+
+The averages hide slow frames. A steady 60 fps would require 16.7 ms frames. Test separate machines over a real route and repeat on older hardware.
+
+### Smoke, fire and debris
+
+The five particle rings contain 3,300 slots. Empty rings are skipped. Each occupied ring retains its original drawing order, including sparks that bounce and spawn new sparks. The check in `worker/test/world-fire.test.js` compares the same bursts with and without a full scan and checks that clear frames read zero particle slots.
+
+A local comparison with release 105 covered 245 frames each of a stationary car, a dry run, spray, a crash, fire suppression and mixed bursts with resets. Counts, cursors, visibility and the active instance data matched on every frame. A separate warmed Node check on the 9800X3D took about 1.3 µs per dry-road update, down from 6.7 µs. That is a small part of the frame. This check excludes the renderer.
+
 ## Incident review and wheel motion
 
 Run `node tools/review-motion.mjs` with the staged kernel. The default case uses the archived Caldanche revision 1 race. Give it a four-car recording from that circuit to check another version. It replays the inputs in a second world, checks each active driver's controls on every tick and compares all the wheels at recorded marks, incidents, start and finish. It samples intermediate wheel errors every ten ticks.

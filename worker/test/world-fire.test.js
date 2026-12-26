@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { RaceEffects } from "../public/js/effects.js";
@@ -571,5 +572,91 @@ describe("engine smoke", () => {
     expect(engine).toBeGreaterThan(5 * grill);
     expect(engine).toBeGreaterThan(3 * stands);
     expect(stands).toBeGreaterThan(0);
+  });
+});
+
+describe("particle pool ranges", () => {
+  const names = ["smoke", "spark", "fire", "pebble", "visorShrapnel"];
+
+  it("never reads a particle slot on a clear frame or after reset", () => {
+    const { fx, step } = rig();
+    let reads = 0;
+    for (const name of names) {
+      const k = "_" + name + "Pool";
+      fx[k] = new Proxy(fx[k], { get(pool, key) {
+        if (typeof key === "string" && /^\d+$/.test(key)) ++reads;
+        return pool[key];
+      } });
+    }
+    step(5);
+    expect(reads).toBe(0);
+    fx.emitImpactBurst([0, .5, 0], [0, 0, 1], 1);
+    fx.emitCockpitShrapnel();
+    step();
+    expect(reads).toBeGreaterThan(0);
+    fx.reset();
+    reads = 0;
+    step(3);
+    expect(reads).toBe(0);
+  });
+
+  it("matches a full scan down to the displayed transforms and colours", () => {
+    function capture(full) {
+      seedRandom(21);
+      const { fx, step } = rig(), hash = createHash("sha256");
+      for (const name of names) fx["_" + name + "Cursor"] = fx["_" + name + "Pool"].length - 2;
+      for (let i = 0; i < 120; ++i) {
+        if (i === 0) fx.emitWorldFire([0, 0, 6], 1, 3);
+        if (i === 75) fx.reset();
+        if (i < 8 || i === 80) {
+          fx.emitImpactBurst([0, .5, 0], [0, 0, 1], 1, 1);
+          fx.emitCockpitShrapnel();
+        }
+        if (full) for (const name of names) {
+          const span = fx["_" + name + "Span"];
+          span.first = 0;
+          span.end = span.size;
+        }
+        step(1, 1 / 60, { frozen: i % 17 === 4 });
+        for (const name of names) {
+          const key = "_" + name, mesh = fx[key + "Mesh"];
+          hash.update([name, mesh.count, mesh.visible, fx[key + "Cursor"]].join("/") + "\n");
+          for (const attr of [mesh.instanceMatrix, mesh.instanceColor, fx[key + "ColAttr"],
+            fx[key + "MetaAttr"], fx[key + "GroundAttr"]]) {
+            if (attr?.array) hash.update(attr.array.subarray(0, mesh.count * attr.itemSize));
+          }
+        }
+      }
+      return hash.digest("hex");
+    }
+    expect(capture(false)).toEqual(capture(true));
+  });
+
+  it("keeps the live range through wraparound, ricochets, pauses and expiry", () => {
+    const { fx, step } = rig();
+    seedRandom();
+    const pos = new THREE.Vector3(0, .04, 0), v = new THREE.Vector3(2, -7, 2);
+    for (const name of names) fx["_" + name + "Cursor"] = fx["_" + name + "Pool"].length - 2;
+    fx.emitCockpitShrapnel();
+    for (let i = 0; i < 4; ++i) {
+      fx._spawnSmoke(pos, v, .2, .7, .4, 0xffffff);
+      fx._spawnSpark(pos, v, .4, 0, 2, 1, 0, 1, .5, 0);
+      fx._spawnFire(pos, v, .1, .2, .3);
+      fx._spawnPebble(pos, v, 0);
+    }
+    step(1, 1 / 60, { frozen: true });
+    expect(alive(fx._visorShrapnelPool)).toBeGreaterThan(0);
+    step();
+    expect(fx._sparkPool.some(p => p.alive && p.isChild && p.age > 0)).toBe(true);
+    for (let i = 0; i < 90; ++i) {
+      step(1, 1 / 30);
+      for (const name of names) {
+        const pool = fx["_" + name + "Pool"], span = fx["_" + name + "Span"];
+        const first = pool.findIndex(p => p.alive), last = pool.findLastIndex(p => p.alive);
+        if ((first === -1 ? pool.length : first) !== span.first || last + 1 !== span.end)
+          throw Error(name + " missed a live particle at frame " + i);
+      }
+    }
+    for (const name of names) expect(alive(fx["_" + name + "Pool"])).toBe(0);
   });
 });
