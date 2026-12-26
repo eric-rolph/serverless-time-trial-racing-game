@@ -37,6 +37,12 @@ for (const tick of extraTicks) marked.add(tick);
 marked.add(0);
 marked.add(log.tick);
 
+const passes = viewer.highlights.filter(e => e.kind === "Pass");
+for (const e of passes) {
+  assert.ok(viewer.hasPoseAt(e.tick));
+  assert.ok(e.overlapTicks > 0);
+}
+console.log("Passes", JSON.stringify(passes));
 const contacts = viewer.highlights.filter(e => e.kind === "Contact");
 assert.equal(contacts.length, log.incidents.filter(e => e.kind === "Contact").length);
 for (const e of contacts) assert.ok(Number.isInteger(e.closingKmh) && e.closingKmh >= 0);

@@ -1,5 +1,6 @@
 // Render the other seats with the existing local AI fleet. The online
 // simulation owns their poses. No second controller runs on these meshes.
+import { RaceDistance } from "./race-distance.js";
 import { STATUS } from "./sim.js";
 import { brakingLock, carMotion, drawRival, liveMotion } from "./online-motion.js";
 
@@ -38,11 +39,6 @@ export function hideFleet(rows) {
   }
 }
 
-export function raceProgress(s) {
-  // A backwards crossing clears the gate mask. Don't award a lead for it.
-  return s.lapProgress - (!s.checkpoints && s.lapProgress > .75 ? 1 : 0);
-}
-
 // One-lap display only. Segment lengths need not be uniform through bends.
 export class OnlineStandings {
   constructor(world, seat, track) {
@@ -52,11 +48,7 @@ export class OnlineStandings {
       hexCss: ["#eb4141", "#59e1d6", "#ffb34e", "#e898ff"][i],
     }));
     this.player = this.rows[seat];
-    this.metres = new Float64Array(track.S + 1);
-    for (let i = 0; i < track.S; ++i) {
-      const a = track.center[i], b = track.center[(i + 1) % track.S];
-      this.metres[i + 1] = this.metres[i] + Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
-    }
+    this.route = new RaceDistance(track);
   }
 
   // The closest opponent along the course, even across the start line.
@@ -76,17 +68,13 @@ export class OnlineStandings {
   }
 
   update() {
-    const { world, metres, rows } = this;
-    const n = metres.length - 1, length = metres[n];
+    const { world, route, rows } = this;
     for (const row of rows) {
       const i = row.i, s = world.states[i];
-      const index = Math.max(0, Math.min(n, s.lapProgress * n));
-      const j = Math.min(n - 1, Math.floor(index));
-      row.distance = metres[j] + (metres[j + 1] - metres[j]) * (index - j);
-      if (raceProgress(s) < 0) row.distance -= length;
+      row.distance = route.at(s);
       row.out = world.out[i];
       row.finished = !row.out && !!(world.status[i] & STATUS.LAP_COMPLETE);
-      if (row.finished) row.distance = length;
+      if (row.finished) row.distance = route.length;
     }
     rows.sort(order);
     for (let i = 0; i < rows.length; i++) {
