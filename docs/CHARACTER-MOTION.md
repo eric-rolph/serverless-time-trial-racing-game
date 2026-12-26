@@ -55,3 +55,9 @@ Use a WebGL camera as well. Compare matching seeds at normal speed, then frame-s
 For the next capture session, use licensed or original footage of stopping, turning through 90° and 180°, stepping sideways with equipment and transferring a load between people. Capture a close view of the grip and an unobstructed full-body view together. Mark first contact, load transfer, release, planted feet and gaze target. Inspect whether the source actually records finger motion. A skeleton can contain finger bones with no animated channels.
 
 Keep decisions separately observable. When somebody waits or reaches in the wrong direction, record their action, goal, current waypoint, obstruction and hand target alongside the pose. That distinguishes a task assignment or path problem from a bad pose. Use hand and foot constraints for contact, and judge a captured or learned replacement on unseen turns and carries before integrating it.
+
+### People leaving the stands
+
+In a close shot, shoulders lead the arms and the fingers close as a runner braces or takes a step. The response depends on build, urgency, room to move and the person's phase in the run. The existing pose texture carries finger curl in the unused fourth component of the bone origin. The wrist and carried objects follow the same pose. Distant spectators keep the simpler animation.
+
+The camera now tests where a fleeing spectator has moved. For active escapes only, the CPU estimates displacement along the row and across the slope for visibility and detail selection. The vertex shader still owns movement. Distance to the original seat still controls the change between rendering tiers. Test both directions of escape by following a front row until its original seats leave the frame, then return to the seats as the alarm clears. See [the movement and visibility checks](QUALITY.md#spectators-in-a-moving-camera).

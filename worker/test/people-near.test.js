@@ -174,6 +174,40 @@ describe("who is drawn", () => {
     expect(near.mesh.visible).toBe(false);
   });
 
+  it("keeps a runner in a tight tracking shot after the original seat leaves the lens", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 1);
+    pool.array[0] = 5.5;
+    cam.fov = 27;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const inFrame = new THREE.Vector3(0, 0.8, -2);
+    const show = (radius, moved) => {
+      const s = near.choose(cam, radius, 1, 1, moved);
+      return [s.fine, s.fine + s.plain + s.coarse, s.draws];
+    };
+    expect(show(12)).toEqual([0, 0, 0]);
+    expect(show(12, () => inFrame)).toEqual([1, 1, 1]);
+    expect(show(4, () => inFrame)).toEqual([0, 0, 0]); // middle tier still owns this seat
+    expect(show(12)).toEqual([0, 0, 0]);
+    pool.array[0] = 0;
+    expect(show(12, () => new THREE.Vector3(5, 0.8, -2))).toEqual([0, 0, 0]);
+    expect(show(12)).toEqual([1, 1, 1]);
+  });
+
+  it("spends the same limited fine slots and draw on the shifted crowd at each quality", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 60);
+    const at = new THREE.Vector3();
+    const moved = (a, o) => at.set(a[o] * 0.8, 0.8, a[o+2] + 0.1);
+    for (const quality of [0.4, 0.7, 1]) {
+      const s = near.choose(cam, 12, 1, quality, moved);
+      expect([s.fine, s.fine + s.plain + s.coarse, s.draws]).toEqual([Math.round(8 * quality), 60, 1]);
+    }
+  });
+
   it("takes over walkers and gives them back unharmed", () => {
     const { near, cam } = stage();
     near.use(file(), {});

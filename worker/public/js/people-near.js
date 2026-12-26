@@ -211,9 +211,10 @@ vec3 nUnpack(float f) {
 float nHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
 
 int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
+float nCurl = 0.0;
 void nearBone(int k, int row, out vec3 o, out mat3 M) {
   vec3 y, z;
-  if (nFrom == 0) { o = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0).xyz; }
+  if (nFrom == 0) { vec4 origin = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0); o = origin.xyz; nCurl = origin.w; y = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0).xyz; }
   else if (nFrom == 2) { o = texelFetch(uPoseDay, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseDay, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseDay, ivec2(k * 3 + 2, row), 0).xyz; }
   else { o = texelFetch(uPoseLife, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0).xyz; }
   y -= o; z -= o;
@@ -277,9 +278,21 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     if (k == 2) l *= vec3(1.0 + 0.09 * (fract(seed * 57.3) - 0.5), 1.0 + 0.05 * (fract(seed * 91.9) - 0.5), 1.0 + 0.05 * (fract(seed * 23.7) - 0.5));
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
+    vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
+    if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
+      // Bend the fingers towards the palm, leaving the wrist in the
+      // forearm frame. The pose texture carries grip in its spare alpha.
+      float side = k == 4 ? 1.0 : -1.0;
+      float s = side * nCurl * smoothstep(2.2, 2.94, arm);
+      float c = sqrt(max(0.0, 1.0 - s * s));
+      mat2 flex = mat2(c, -s, s, c);
+      vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
+      l.xy = knuckle + flex * (l.xy - knuckle);
+      ln.xy = flex * ln.xy;
+    }
     pos += w[i] * (o - here + M * (show ? l : vec3(0.0)));
     sum += w[i];
-    nrm += w[i] * (M * vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n)));
+    nrm += w[i] * (M * ln);
   }
   pos = here + pos / max(sum, 0.01);
   if (!show) { pos = here; nrm = vec3(0.0, 1.0, 0.0); }
@@ -700,8 +713,8 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     ["iA", "iB", "iC", "iD", "iE"].forEach((name, i) => probeGeo.setAttribute(name, new THREE.InterleavedBufferAttribute(pool.buffer, 4, i * 4)));
     const mat = new THREE.ShaderMaterial({
       name: "Poses of the crowd", uniforms: { ...crowd, uCrowdKind: { value: -1 } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
-      vertexShader: `${crowdVertex}\nattribute float aCol;\nvarying vec3 vPose;\nvoid main() {\n  vec3 n;\n  crowdVertex(vPose, n);\n  gl_Position = vec4((aCol + 0.5) / ${POINTS}.0 * 2.0 - 1.0, (float(gl_InstanceID) + 0.5) / ${pool.cap}.0 * 2.0 - 1.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}`,
-      fragmentShader: "varying vec3 vPose;\nvoid main() { gl_FragColor = vec4(vPose, 1.0); }",
+      vertexShader: `${crowdVertex}\nattribute float aCol;\nvarying vec4 vPose;\nvoid main() {\n  vec3 n;\n  crowdVertex(vPose.xyz, n);\n  vPose.w = gCurl;\n  gl_Position = vec4((aCol + 0.5) / ${POINTS}.0 * 2.0 - 1.0, (float(gl_InstanceID) + 0.5) / ${pool.cap}.0 * 2.0 - 1.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}`,
+      fragmentShader: "varying vec4 vPose;\nvoid main() { gl_FragColor = vPose; }",
     });
     const points = new THREE.Points(probeGeo, mat);
     points.frustumCulled = false;
@@ -943,7 +956,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     person[12] = i + 1; person[13] = face; person[14] = pair[0]; person[15] = pair[1];
   }
 
-  function choose(camera, radius, zoom, quality) {
+  function choose(camera, radius, zoom, quality, moved = null) {
     const e = camera.matrixWorld.elements;
     eye.set(e[12], e[13], e[14]);
     wide = 1 / Math.max(zoom, 0.25);
@@ -957,8 +970,11 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       if (!(fl & 4) || fl & F.SMASHED) continue;
       const dx = A[o] - eye.x, dy = A[o + 1] + 0.8 - eye.y, dz = A[o + 2] - eye.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (d >= radius * (0.86 + 0.14 * fract(Math.fround(A[o + 4] * 73.1)))) continue;
-      if (!seen(A[o], A[o + 1] + 0.8, A[o + 2])) continue;
-      dist[n] = d; who[n++] = i;
+      const p = moved && moved(A, o);
+      if (p ? !seen(p.x, p.y, p.z) : !seen(A[o], A[o + 1] + 0.8, A[o + 2])) continue;
+      // Keep tier ownership at the original distance above, but assign
+      // scarce fine bodies to the people now closest to the lens.
+      dist[n] = p ? eye.distanceTo(p) : d; who[n++] = i;
     }
     if (life.n) for (let i = 0; i < LIFE_ROWS && n < MAX; i++) {
       if (!life.on[i]) continue;

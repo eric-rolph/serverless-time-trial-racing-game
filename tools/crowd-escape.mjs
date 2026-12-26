@@ -3,6 +3,7 @@
 // people-near, and read their world motion back via WebGL 2 transform feedback.
 // Run with node tools/crowd-escape.mjs in the GPU queue. No external requests.
 import { readFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import { chromium } from "playwright";
 import { strict as assert } from "node:assert";
 
@@ -12,9 +13,13 @@ try {
   await page.route("**/*", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
+    if (path === "/gestures.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-gestures.mjs", import.meta.url)) });
+    if (path === "/visibility.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-visibility.mjs", import.meta.url)) });
+    if (path === "/people.bin") return route.fulfill({ body: gunzipSync(await readFile(new URL("../worker/public/models/people.bin", import.meta.url))) });
     if (!/^\/(js|vendor)\/[\w.-]+\.js$/.test(path)) return route.abort();
     let body = await readFile(new URL("../worker/public" + path, import.meta.url), "utf8");
-    if (path === "/js/crowd-mesh.js") body += "\nexport { CROWD_VERTEX };";
+    if (path === "/js/crowd-mesh.js") body += "\nexport { CROWD_VERTEX, createStandView };";
+    if (path === "/js/people-near.js") body += "\nexport { VERTEX, JOINTS };";
     if (path === "/js/race-day-world.js") body += "\nexport { PEOPLE_GLSL, poseTexture, CLIP_AT };";
     await route.fulfill({ contentType: "application/javascript", body });
   });
@@ -47,7 +52,8 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       gl.linkProgram(p);
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
       gl.useProgram(p);
-      gl.bindVertexArray(gl.createVertexArray());
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
       const set = (name, arr) => {
         const i = attr(p, name);
         if (i < 0) return;
@@ -74,7 +80,12 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
         if (err || !data.every(Number.isFinite)) throw Error("Invalid GPU output " + err);
         return data.slice();
       }
-      return { uniform, set, sample };
+      function activate() {
+        gl.useProgram(p);
+        gl.bindVertexArray(vao);
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, output);
+      }
+      return { uniform, set, sample, activate, program: p };
     }
     function spread(list) {
       const v = list.slice().sort((a,b) => a-b);
@@ -146,16 +157,32 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       }
       prev = pos;
     }
-    return { perScene: n, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
+    const { checkGestures } = await import("/gestures.js");
+    const gestures = await checkGestures(gl, probe, CROWD_VERTEX);
+    const { checkStandView } = await import("/visibility.js");
+    const visibility = await checkStandView(probe, CROWD_VERTEX);
+    return { perScene: n, gestures, visibility, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
   });
   console.log(JSON.stringify(report, null, 2));
   if (!process.argv.includes("--observe")) {
-    const { stand, trackside } = report;
+    const { stand, trackside, gestures: g } = report;
     assert(stand.spacing > 0.25 && stand.clearance >= 6, "keep seat order and clear the car");
     assert(stand.drift < 0.02, "the feet of a runner must not keep cycling without displacement");
     assert(trackside.peak[2] - trackside.peak[0] > 1.2 && trackside.start[2] - trackside.start[0] > 0.24, "vary starts and pace");
     assert(trackside.peakJump < 5.1 && trackside.endpoint < 0.002 && report.reverse < 0.002, "no teleport, reversal or overshoot");
+    assert(g.feet < 0.00001 && g.upperArmError < 0.00001, "keep the foot poses, hip motion and upper-arm lengths");
+    assert(g.self === 0 && g.worst >= 0.9, "hands and forearms must clear the stomach");
+    assert((g.neighbour + g.behind) / g.total < 0.05, "limit deep contact with adjacent spectators in a compressed row");
+    assert(g.staggered > 28 && g.shoulder > 0.04 && g.shoulder < 0.12, "stagger the hands and let the shoulders lead");
+    assert(g.minGrip >= 0 && g.minGrip < 0.15 && g.maxGrip > 0.7 && g.maxGrip <= 1, "open the fingers on recoil, close them on the run");
+    const v = report.visibility;
+    assert(v.moved > 500 && v.restored, "exercise shifted positions and return to the stationary path");
+    assert(v.sideError < 0.002 && v.groundError < 0.002 && v.seatError < 0.272, "track the GPU shift within the walking strip");
+    assert(v.outsideCell === 0, "keep every moving person inside the expanded cell");
+    const { before, high, low, after } = v.shot;
+    assert(before.front === 0 && high.front > 0 && low.front > 0 && after.front === 0, "follow people after their seats leave the shot");
+    assert(high.fine <= 8 && low.fine <= 3 && Object.values(v.shot).every(s => s.draws === 1 && s.pool <= 1200), "respect fine and total crowd budgets");
   }
 } finally {
   await browser.close();
