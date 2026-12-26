@@ -2,7 +2,7 @@
 // Do bodies keep the shape of a body? Whole rescues are played without a browser; several times a second the skin of every rescuer and
 // of the driver is bent as the graphics card would bend it, and every edge of it is compared with the standing body.
 //
-//   node tools/body_shape.mjs [--tracks gp] [--runs 6] [--from 0] [--hurt arm,unconscious | none] [--every 0.2] [--top 12] [--json out.json]
+//   node tools/body_shape.mjs [--tracks gp] [--runs 6] [--from 0] [--hurt arm,unconscious | none] [--every 0.2] [--top 12] [--json out.json] [--poses rig.json] [--pose-seed 193]
 //
 // Reported per region: how far edges are pulled apart (1 = as when standing) and how many of them, joints beyond what a person can do, and
 // limbs that turn faster than muscles turn them. --tell 1 prints the picture before and after each jump.
@@ -73,7 +73,10 @@ async function main() {
     turned.set(id, { t, N, more });
   };
   // --poses file: some hundred of all these bodies, for whoever fits the weights of the skin to them
-  const kept = { crew: { n: 0, L: [] }, driver: { n: 0, L: [] } }, MOST = 420, keep = (K, m) => { if (!arg("poses")) return; const i = K.n++ < MOST ? K.n - 1 : Math.floor(Math.random() * K.n); if (i < MOST) K.L[i] = Array.from(m, (v) => +v.toFixed(5)); };
+  // Sampling has its own seed so it never consumes the simulator's randomness.
+  let sampleState = Number(arg("pose-seed", 0x1e35a7bd)) >>> 0;
+  const sample = () => ((sampleState = (Math.imul(sampleState, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const kept = { crew: { n: 0, L: [] }, driver: { n: 0, L: [] } }, MOST = 420, keep = (K, m) => { if (!arg("poses")) return; const i = K.n++ < MOST ? K.n - 1 : Math.floor(sample() * K.n); if (i < MOST) K.L[i] = Array.from(m, (v) => +v.toFixed(5)); };
   const turned = new Map(), T = { frames: 0 };
   const every = Number(arg("every", 0.2)), jobs = [], hurt = arg("hurt", "arm,unconscious,trapped").split(",").filter((h) => HURT[h]);
   for (const t of arg("tracks", "gp").split(",")) { for (let n = Number(arg("from", 0)); n < Number(arg("from", 0)) + Number(arg("runs", 4)); n++) jobs.push([t, n, null]); for (const [h, k] of hurt.entries()) jobs.push([t, 100 + h * 5, { ...crashKind(h * 2), pose: POSES[(h * 2 + Number(arg("pose", 0))) % 5], level: 2, hurt: HURT[k], fire: false, worldFire: false, two: false, player: true }, k]); }
