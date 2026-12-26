@@ -499,14 +499,32 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
       if (mode > 1.5) { W.d *= vec4(1.35, 1.2, 1.35, 1.2); W.a.x += aLane.w * (1.0 - 2.0 * back) > 0.0 ? 0.12 : -0.02; }
       P = pedMix(P, W, moving);
     } else {
-      // got out of the way of something that broke here, and stays there to watch
-      float s = clamp((T - aPath.z - 0.25 * seed) * 3.9 / len, 0.0, 1.0);
-      moving = s < 1.0 ? smoothstep(0.0, 0.06, s) : 0.0;
+      // An individual start, push off, free run and brake. Integrate a
+      // trapezoidal velocity curve so the last stride lands at the waypoint.
+      float age = T - aPath.z, ready = 0.12 + 0.43 * fract(seed * 21.9) + 0.18 * seated;
+      float v = (2.85 + 2.12 * fract(seed * 59.3)) * min(1.05, sqrt(size));
+      float cruise = len / v, push = min(cruise, 0.38 + 0.39 * fract(seed * 31.7));
+      float brake = min(cruise, 0.54 + 0.46 * fract(seed * 71.3)), end = cruise + (push + brake) * 0.5;
+      float t = clamp(age - ready, 0.0, end), remaining = end - t;
+      float s = (t < push ? t * t * 0.5 / push : remaining < brake ? cruise - remaining * remaining * 0.5 / brake : t - push * 0.5) / cruise;
+      float start = smoothstep(-0.21, 0.16, age - ready), finish = smoothstep(0.0, brake, remaining);
+      moving = start * smoothstep(0.0, 0.46 * brake, remaining);
       off = vec3(aPath.x * s, pedLaneY(s), aPath.y * s);
-      yaw = s <= 0.0 ? yaw0 : dirYaw + 3.14159 * smoothstep(0.96, 1.0, s);
-      P = pedMix(pedClip(${clipVec("idle")}, T / 7.0 + seed), pedClip(${clipVec("run")}, s * len / 2.3 + seed), moving);
-      if (s >= 1.0 && seed < 0.35) P = pedMix(P, pedClip(${clipVec("rHead")}, T / 3.0), 1.0 - smoothstep(6.0, 9.0, T - aPath.z));
-      seated = 0.0; react = max(react, 1.0); prop = prop == ${num(P_CUP)} ? 0.0 : prop;
+      float side = fract(seed * 113.1) < 0.5 ? -1.0 : 1.0;
+      float faceBack = smoothstep(end - brake * 0.43, end + 0.54 + 0.41 * seed, age - ready);
+      yaw += pedWrap(dirYaw - yaw0) * smoothstep(-0.24, 0.32, age - ready) + side * 3.14159 * faceBack;
+      float stride = (1.96 + 0.52 * fract(seed * 47.3)) * size;
+      PedPose R = pedClip(${clipVec("run")}, s * len / stride + seed);
+      float drive = (v - 3.75) * 0.085, lookBack = step(0.52, fract(seed * 87.7)) * smoothstep(0.44, 0.71, s) * finish * side;
+      R.a.x += 0.18 * (1.0 - smoothstep(0.0, push, t)) + drive;
+      R.a.z += 0.27 * lookBack; R.b.x += 0.84 * lookBack;
+      R.b.w += drive; R.c.z += drive;
+      PedPose watch = pedClip(${clipVec("idle")}, T / 7.0 + seed);
+      if (seed < 0.42) watch = pedMix(watch, pedClip(${clipVec("rHead")}, T / 3.0 + seed), faceBack * (1.0 - smoothstep(6.0, 9.0, age)));
+      float rise = smoothstep(-0.28, 0.09, age - ready);
+      P = pedMix(pedMix(P, watch, rise), R, moving);
+      seated *= 1.0 - rise; react = 0.0;
+      if (rise > 0.15) prop = 0.0;
     }
   }
   vec3 w = at0 + off;
@@ -528,7 +546,7 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
       PedPose R = pedClip(${clipVec("idle")}, T / 7.0 + seed);
       if (seed < 0.35) R = pedMix(R, pedClip(${clipVec("rHead")}, T / 3.0), 0.9);
       R = pedMix(R, pedClip(${clipVec("walk")}, seed - stride / 1.42), home);
-      R = pedMix(R, pedClip(${clipVec("run")}, stride / 2.3 + T * 0.6 + seed), run);
+      R = pedMix(R, pedClip(${clipVec("run")}, stride / (1.99 + 0.49 * fract(seed * 47.3)) + seed), run);
       P = pedMix(P, R, go); yaw = mix(yaw, atan(mv.x, mv.z) + 3.14159 * (1.0 - run), go); // out with their backs to it, then they turn round
       seated *= 1.0 - go; moving = max(moving, go * max(run, home)); prop = prop == ${num(P_CUP)} && go * run > 0.5 ? 0.0 : prop;
       off += mv;
@@ -545,7 +563,7 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
   float body = turns * seen * (1.0 - moving);
   float bodyTurn = body * sign(rel) * max(0.0, abs(rel) - 0.55);
   yaw += bodyTurn; rel -= bodyTurn;
-  float reach = seen * (1.0 - smoothstep(2.0, 2.7, abs(rel)));
+  float reach = seen * (1.0 - moving) * (1.0 - smoothstep(2.0, 2.7, abs(rel)));
   float twist = clamp(rel * 0.35, -0.6, 0.6) * reach;
   P.a.z = P.a.z * (1.0 - 0.7 * reach) + twist;
   P.b.x = mix(P.b.x, clamp(rel - twist, -1.15, 1.15), reach);
@@ -564,6 +582,7 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
     P.a.x = mix(P.a.x, R.a.x + (seated > 0.5 ? 0.0 : P.a.x * 0.3), act); P.b.yzw = mix(P.b.yzw, R.b.yzw, act); P.c.xyz = mix(P.c.xyz, R.c.xyz, act); P.e.zw = mix(P.e.zw, R.e.zw, act);
     if (react < 1.5 && kind >= 5.0 && seated < 0.5) P.d.w += abs(sin(T * 3.49 + seed * 6.28)) * 0.10 * act; // a small jump
   }
+  duck *= 1.0 - moving; // a full crouch must never replace the running legs
   if (duck > 0.01) {
     PedPose D = pedClip(${clipVec("rDuck")}, 0.0);
     if (seated > 0.5) { D.c.w = P.c.w; D.d.xyz = P.d.xyz; D.a.x = 0.95; }
@@ -6266,9 +6285,9 @@ class Footprints {
       }
     }
   }
-  walk(ax, az, bx, bz, r = 0.32) {
+  walk(ax, az, bx, bz, r = 0.32, skip = null) {
     const n = Math.max(2, Math.ceil(Math.hypot(bx - ax, bz - az) / 0.3));
-    for (let i = 0; i <= n; i++) if (this.hit(mixN(ax, bx, i / n), mixN(az, bz, i / n), r)) return false;
+    for (let i = 0; i <= n; i++) if (this.hit(mixN(ax, bx, i / n), mixN(az, bz, i / n), r, skip)) return false;
     return true;
   }
 }
@@ -6492,14 +6511,15 @@ function buildVenues(layout, windUniform, U0, track) {
   // Nobody walks through anybody: lanes keep clear of people who stay where they are, and of other lanes.
   const offSeg = (x, z, a, dx, dz) => { const t = clampN(((x - a[0]) * dx + (z - a[2]) * dz) / (dx * dx + dz * dz || 1), 0, 1); return Math.hypot(a[0] + dx * t - x, a[2] + dz * t - z); };
   const nearCrowds = (x, z, reach) => crowds.filter((c) => Math.hypot(c.center.x - x, c.center.z - z) < c.r + 24 + reach);
-  const laneFree = (a, b, strict) => {
+  const laneFree = (a, b, strict, self = null) => {
     const dx = b[0] - a[0], dz = b[2] - a[2], len = Math.hypot(dx, dz);
     for (const c of nearCrowds((a[0] + b[0]) / 2, (a[2] + b[2]) / 2, len / 2)) for (const q of c.batch.list) {
-      if (Math.abs(q.pos[1] - a[1]) > 2) continue;
-      if (!q.path) { if (offSeg(q.pos[0], q.pos[2], a, dx, dz) < (q.seated ? 0.5 : 0.46)) return false; continue; }
-      if (q.path.mode !== 1) continue;
-      const ex = q.pos[0] + q.path.dx, ez = q.pos[2] + q.path.dz, side = (x, z) => (x - a[0]) * dz - (z - a[2]) * dx, own = (x, z) => (x - q.pos[0]) * q.path.dz - (z - q.pos[2]) * q.path.dx;
-      const gap = Math.min(offSeg(q.pos[0], q.pos[2], a, dx, dz), offSeg(ex, ez, a, dx, dz), offSeg(a[0], a[2], q.pos, q.path.dx, q.path.dz), offSeg(b[0], b[2], q.pos, q.path.dx, q.path.dz));
+      if (q === self || Math.abs(q.pos[1] - a[1]) > 2) continue;
+      const path = q.fled || q.path;
+      if (!path) { if (offSeg(q.pos[0], q.pos[2], a, dx, dz) < (q.seated ? 0.5 : 0.46)) return false; continue; }
+      if (path.mode !== 1) continue;
+      const ex = q.pos[0] + path.dx, ez = q.pos[2] + path.dz, side = (x, z) => (x - a[0]) * dz - (z - a[2]) * dx, own = (x, z) => (x - q.pos[0]) * path.dz - (z - q.pos[2]) * path.dx;
+      const gap = Math.min(offSeg(q.pos[0], q.pos[2], a, dx, dz), offSeg(ex, ez, a, dx, dz), offSeg(a[0], a[2], q.pos, path.dx, path.dz), offSeg(b[0], b[2], q.pos, path.dx, path.dz));
       if (gap < 0.44) return false; // side by side or end to end; a plain crossing is only a second choice
       if (strict && side(q.pos[0], q.pos[2]) * side(ex, ez) < 0 && own(a[0], a[2]) * own(b[0], b[2]) < 0) return false;
     }
@@ -6705,19 +6725,28 @@ function buildVenues(layout, windUniform, U0, track) {
 
   // ------------------------------------------------------------ people who lose their place
   let now = 0;
-  const tmpH = [0, 0, 0, 0];
   const scatterPeople = (o, vel) => {
+    if (!o.people.length) return;
+    const skip = [o.it.index]; // the table or chair that just moved
     for (const q of o.people) {
       const C = crowds.find((c) => c.batch.list[q.i] === q);
       if (!C || !C.batch.lod || q.fled) continue;
-      q.fled = true;
-      const away = Math.atan2(q.pos[0] - o.p.x + (vel ? vel.x * 0.05 : 0), q.pos[2] - o.p.z + (vel ? vel.z * 0.05 : 0));
-      // look for open ground in a fan around the way out
-      for (let k = 0; k < 14; k++) {
-        const a = away + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.42, r = 5.5 + 3 * hash01(q.i * 3.3 + k), x = q.pos[0] + Math.sin(a) * r, z = q.pos[2] + Math.cos(a) * r;
-        if (k < 13 && (!layout.clearOfTrack(x, z, 9) || !solids.free(x, z, 0.4))) continue;
-        for (let s = 0; s < 4; s++) tmpH[s] = gy(mixN(q.pos[0], x, (s + 1) / 4), mixN(q.pos[2], z, (s + 1) / 4)) - q.pos[1];
-        C.batch.flee(q, x - q.pos[0], z - q.pos[2], tmpH, now);
+      const [x, y, z] = q.pos, away = Math.atan2(x - o.p.x + (vel ? vel.x * 0.05 : 0), z - o.p.z + (vel ? vel.z * 0.05 : 0));
+      // Reserve the whole lane. Try shorter runs inside a tight site.
+      // If boxed in, keep ducking instead of accepting an unchecked last ray.
+      for (let k = 0; k < 33; k++) {
+        const j = k % 11, a = away + (j % 2 ? 1 : -1) * Math.ceil(j / 2) * 0.34;
+        const r = (5.5 + 3 * hash01(q.i * 3.3 + k)) * (k < 11 ? 1 : k < 22 ? 0.63 : 0.34);
+        const dx = Math.sin(a) * r, dz = Math.cos(a) * r;
+        if (!solids.walk(x, z, x + dx, z + dz, 0.26, skip) || !solids.free(x + dx, z + dz, 0.4, skip)) continue;
+        if (!layout.clearOfTrack(x + dx, z + dz, 9) || !layout.clearOfTrack(x + dx * 0.5, z + dz * 0.5, 7)) continue;
+        if (!laneFree(q.pos, [x + dx, y, z + dz], true, q)) continue;
+        const h = lane(x, z, x + dx, z + dz);
+        if (!flatLane(h, r)) continue;
+        const ground = gy(x, z) - y;
+        for (let i = 0; i < 4; i++) h[i] += ground;
+        q.fled = { mode: 1, dx, dz };
+        C.batch.flee(q, dx, dz, h, now);
         break;
       }
     }
@@ -6782,7 +6811,7 @@ function buildVenues(layout, windUniform, U0, track) {
         o.p.copy(o.p0); o.q.copy(o.q0); o.broken = false; o.moved = false; o.hits = 0; o.ground = o.ground0;
         mend(o); o.links.forEach(mend);
         setShade(o, true);
-        for (const q of o.people) if (q.fled) { q.fled = false; crowds.find((c) => c.batch.list[q.i] === q)?.batch.back(q); }
+        for (const q of o.people) if (q.fled) { q.fled = null; crowds.find((c) => c.batch.list[q.i] === q)?.batch.back(q); }
         smoke?.start(o);
         applyLive(venue);
         venue.touch();

@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// Exercise the production vertex programs, including the poses used by
+// people-near, and read their world motion back via WebGL 2 transform feedback.
+// Run with node tools/crowd-escape.mjs in the GPU queue. No external requests.
+import { readFile } from "node:fs/promises";
+import { chromium } from "playwright";
+import { strict as assert } from "node:assert";
+
+const browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || "chrome", args: ["--enable-gpu", "--ignore-gpu-blocklist", "--mute-audio"] });
+try {
+  const page = await browser.newPage();
+  await page.route("**/*", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
+    if (!/^\/(js|vendor)\/[\w.-]+\.js$/.test(path)) return route.abort();
+    let body = await readFile(new URL("../worker/public" + path, import.meta.url), "utf8");
+    if (path === "/js/crowd-mesh.js") body += "\nexport { CROWD_VERTEX };";
+    if (path === "/js/race-day-world.js") body += "\nexport { PEOPLE_GLSL, poseTexture, CLIP_AT };";
+    await route.fulfill({ contentType: "application/javascript", body });
+  });
+  await page.goto("http://localhost/");
+  const report = await page.evaluate(async () => {
+    const { CROWD_VERTEX, CROWD_GLSL } = await import("/js/crowd-mesh.js");
+    const { PEOPLE_GLSL, poseTexture, CLIP_AT } = await import("/js/race-day-world.js");
+    const gl = document.querySelector("canvas").getContext("webgl2");
+    const attr = (program, name) => gl.getAttribLocation(program, name);
+    const shader = (type, source) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, "#version 300 es\nprecision highp float;\nprecision highp int;\n" + source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+      return s;
+    };
+    function probe(source, main, n) {
+      const p = gl.createProgram();
+      gl.attachShader(p, shader(gl.VERTEX_SHADER, `
+#define attribute in
+#define varying out
+uniform mat4 modelMatrix;
+uniform vec3 cameraPosition;
+in vec3 normal, position;
+out vec4 result;
+${source}
+void main() { gl_Position = vec4(0.0); ${main} }`));
+      gl.attachShader(p, shader(gl.FRAGMENT_SHADER, "out vec4 c; void main() { c = vec4(1.); }"));
+      gl.transformFeedbackVaryings(p, ["result"], gl.INTERLEAVED_ATTRIBS);
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+      gl.useProgram(p);
+      gl.bindVertexArray(gl.createVertexArray());
+      const set = (name, arr) => {
+        const i = attr(p, name);
+        if (i < 0) return;
+        if (arr.length === 4) { gl.vertexAttrib4fv(i, arr); return; }
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(arr), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i, 4, gl.FLOAT, false, 0, 0);
+      };
+      const output = gl.createBuffer(), data = new Float32Array(n * 4);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, output);
+      gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, data.byteLength, gl.STREAM_READ);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, output);
+      gl.enable(gl.RASTERIZER_DISCARD);
+      const uniform = (key, ...v) => gl["uniform" + v.length + "fv"](gl.getUniformLocation(p, key), v);
+      gl.uniformMatrix4fv(gl.getUniformLocation(p, "modelMatrix"), false, [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+      function sample(time) {
+        uniform("uWindTime", time);
+        gl.beginTransformFeedback(gl.POINTS);
+        gl.drawArrays(gl.POINTS, 0, n);
+        gl.endTransformFeedback();
+        gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, data);
+        const err = gl.getError();
+        if (err || !data.every(Number.isFinite)) throw Error("Invalid GPU output " + err);
+        return data.slice();
+      }
+      return { uniform, set, sample };
+    }
+    function spread(list) {
+      const v = list.slice().sort((a,b) => a-b);
+      return [0.1, 0.5, 0.9].map(q => +v[Math.floor(q * v.length)].toFixed(3));
+    }
+    const seed = i => (i * 0.618033989 + 0.1357) % 1;
+    const rows = 8, cols = 28, n = rows * cols;
+    const stand = probe(CROWD_VERTEX, `
+      crowdDrive(iB.x, int(iB.z), iB.w);
+      result = vec4(iA.x + gMove.x, gAnkL.z - gAnkR.z, gArmL.x, gHip.y);
+    `, n);
+    const seats = Array.from({length:n}, (_, i) => i);
+    stand.set("iA", seats.flatMap(i => [0.65 * (i % cols + 0.5), 1, -0.91 - 0.83 * Math.floor(i / cols), 0]));
+    stand.set("iB", seats.flatMap(i => [seed(i), seed(i>>1), 4, 1]));
+    stand.set("iD", [0, 1, 60, 0]);
+    stand.uniform("uCrowdZone[0]", 0, 0, 0, 24);
+    let spacing = Infinity, drift = 0, reverse = 0;
+    const peaks = new Float32Array(n), starts = new Float32Array(n);
+    let prev = null;
+    for (let f = 0; f <= 240; f++) {
+      const t = f / 60;
+      stand.uniform("uCrowdZoneK[0]", 1, t, 0, 0);
+      const xyz = stand.sample(t);
+      for (const i of seats) {
+        const k = i * 4;
+        if (i % cols) spacing = Math.min(spacing, xyz[k] - xyz[k-4]);
+        if (!prev) continue;
+        const v = 60 * (xyz[k] - prev[k]);
+        if (v > 0.25 && !starts[i]) starts[i] = t;
+        peaks[i] = Math.max(peaks[i], v);
+        reverse = Math.max(reverse, -v);
+      }
+      if (f === 81) {
+        const held = stand.sample(t + 7.12);
+        for (const i of seats) if (peaks[i] > 2) drift = Math.max(drift, Math.abs(held[4*i+1] - xyz[4*i+1]));
+      }
+      prev = xyz;
+    }
+    // A second, non-negotiable exclusion area for a live car.
+    stand.uniform("uCrowdZoneK[0]", 0, 0, 0, 0);
+    stand.uniform("uCrowdClear[0]", 0, 0, 6, 0.97);
+    const clear = stand.sample(4);
+    const clearance = Math.min(...seats.map(i => Math.hypot(clear[4*i], 0.91 + 0.83 * Math.floor(i / cols))));
+    const tex = poseTexture().image;
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, tex.width, tex.height, 0, gl.RGBA, gl.FLOAT, tex.data);
+    for (const key of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, key, gl.NEAREST);
+    const track = probe(PEOPLE_GLSL(CROWD_GLSL.pars), `
+      vec3 p,n;
+      apexEvalPedestrian(vec3(0.0), vec3(0.,1.,0.), mat4(1.0), p,n);
+      result = vec4(p, n.y);
+    `, n);
+    track.set("aSpec", seats.flatMap(i => [seed(i), 0, 0, 0]));
+    track.set("aPath", [7, 0, 0, 3]);
+    track.set("aJob", [CLIP_AT.idle.row, CLIP_AT.idle.n, 7, 0]);
+    track.set("aBone", [0, 0, 0, 0]);
+    let endpoint = 0, peakJump = 0;
+    const pace = new Float32Array(n), delays = new Float32Array(n);
+    prev = null;
+    for (let f = 0; f <= 240; f++) {
+      const t = f / 60, pos = track.sample(t);
+      for (const i of seats) {
+        const x = pos[i*4], v = 60 * (x - (prev?.[i*4] ?? 0));
+        if (v > 0.25 && !delays[i]) delays[i] = t;
+        pace[i] = Math.max(pace[i], v);
+        peakJump = Math.max(peakJump, v);
+        reverse = Math.max(reverse, -v);
+        if (f === 240) endpoint = Math.max(endpoint, Math.abs(x - 7));
+      }
+      prev = pos;
+    }
+    return { perScene: n, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
+      trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
+  });
+  console.log(JSON.stringify(report, null, 2));
+  if (!process.argv.includes("--observe")) {
+    const { stand, trackside } = report;
+    assert(stand.spacing > 0.25 && stand.clearance >= 6, "keep seat order and clear the car");
+    assert(stand.drift < 0.02, "the feet of a runner must not keep cycling without displacement");
+    assert(trackside.peak[2] - trackside.peak[0] > 1.2 && trackside.start[2] - trackside.start[0] > 0.24, "vary starts and pace");
+    assert(trackside.peakJump < 5.1 && trackside.endpoint < 0.002 && report.reverse < 0.002, "no teleport, reversal or overshoot");
+  }
+} finally {
+  await browser.close();
+}
