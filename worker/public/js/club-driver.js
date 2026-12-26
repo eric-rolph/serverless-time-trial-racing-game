@@ -76,6 +76,9 @@ export class ClubDriver extends OnlineBot {
       traffic[k] = entry;
     }
 
+    // The base plan leaves extra braking and lateral reserve for two
+    // cars abreast. Use a little of that grip when the whole road is free.
+    if (!count) targetSpeed = Math.min(CAR.topSpeed - 2, targetSpeed * 1.04);
     for (let k = 0; k < count; ++k) {
       const { gap, seat: j } = traffic[k], other = world.states[j];
       const i = Math.round(other.lapProgress * n) % n, t = track.tangent[i];
@@ -83,7 +86,8 @@ export class ClubDriver extends OnlineBot {
       const drift = clamp(.24 * (other.linVel[0] * t[2] - other.linVel[2] * t[0]), -.8, .8);
       // A stationary car needs less room than a moving car turning
       // across our nose. Never cross behind a car which is still alongside.
-      const rolling = clamp((other.speed - 2) / 8, 0, 1);
+      // While launching abreast, the faster car must not reserve both lanes.
+      const rolling = clamp((Math.min(other.speed, s.speed) - 8) / 4, 0, 1);
       const room = 2.26 + 1.95 * rolling;
       const low = side - room + Math.min(0, drift), high = side + room + Math.max(0, drift);
       const preferLeft = mySide < side || (mySide === side && seat < j);
@@ -112,8 +116,8 @@ export class ClubDriver extends OnlineBot {
       }
     }
 
-    // Keep wheels straight through a tight launch until the rows separate.
-    const wanted = s.speed < 10 && count && s.tick < 1600 ? this.lane : line[ahead];
+    // Aim between stationary opponents once the nearest row clears.
+    const wanted = s.speed < 14 && count ? 0 : line[ahead];
     const target = Math.round(clamp(wanted, left * 100, right * 100));
     this.lane += clamp(target - this.lane, -12, 12);
     const p = track.center[ahead], t = track.tangent[ahead], [x, y, z, w] = s.quat;
