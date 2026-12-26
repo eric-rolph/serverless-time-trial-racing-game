@@ -37,6 +37,10 @@ for (const tick of extraTicks) marked.add(tick);
 marked.add(0);
 marked.add(log.tick);
 
+const contacts = viewer.highlights.filter(e => e.kind === "Contact");
+assert.equal(contacts.length, log.incidents.filter(e => e.kind === "Contact").length);
+for (const e of contacts) assert.ok(Number.isInteger(e.closingKmh) && e.closingKmh >= 0);
+console.log("First contacts", contacts.length, contacts.slice(0, 2));
 const phase = d => Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) * 180 / Math.PI;
 const old = [], spin = [], steering = [], centre = [];
 let samples = 0, exact = 0, controls = 0;
@@ -54,6 +58,8 @@ for (let t = 0; t <= log.tick; ++t) {
       assert.equal(applied?.[2*i] ?? requested[i].throttle, q.throttle);
       assert.equal(applied?.[2*i+1] ?? requested[i].brake, q.brake);
       assert.equal(requested[i].steer, q.steer);
+    } else {
+      assert.deepEqual(viewer.aiAt(t, i), { steer: q.steer, throttle: q.throttle, brake: q.brake });
     }
     if (marked.has(t)) {
       assert.ok(viewer.hasPoseAt(t));
