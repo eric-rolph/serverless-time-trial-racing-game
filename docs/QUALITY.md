@@ -377,3 +377,9 @@ Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timi
 - `node tools/online-delay.mjs --matrix --grid --aids`
 - `node tools/online-browsers.mjs --grid --lap`
 - `node tools/online-browsers.mjs --host firefox --guest chrome --lap`
+
+## A crowd getting clear
+
+Use `worker/test/crowd-escape.test.js` for pit and ground actors. The first reaction and preferred pace have separate seeds. A hesitant start can lead to a sprint. On steps or in a queue a person's preferred pace is an upper bound. The actors accelerate and brake, and the animation follows actual travel. The test also checks that the escape route is open and that changing the frame rate doesn't change who gets away.
+
+Run `node tools/crowd-escape.mjs` from the repo root on a WebGL 2 machine with Chrome and the tools dependencies. It samples the live vertex programs by transform feedback. In the fixed trackside sample of 224 runners the 10th, 50th and 90th percentiles of peak speed went from 3.9 m/s for all three to 3.04, 3.87 and 4.77 m/s. The stand sample held its position at full evacuation and kept row order on the way back. The minimum center spacing there was 0.354 m. These are scripted checks on the centers of the people. They do not test every seat layout or contact between arms.

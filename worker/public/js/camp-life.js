@@ -3971,7 +3971,7 @@ export class CampLife {
       const score = Math.min(off, 11) * 1.6 + same - far * 0.7 - (n >= S.back.length ? 5 : 0) + hash01(a.seed, n) * 2.5;
       if (score > bs) { bs = score; bx = s.x; bz = s.z; }
     }
-    this._go(a, bx + (this._rand() - 0.5) * 0.9, bz + (this._rand() - 0.5) * 0.9, 4.3 + (a.seed % 9) * 0.09);
+    this._go(a, bx + (this._rand() - 0.5) * 0.9, bz + (this._rand() - 0.5) * 0.9, (a.role === R_KID ? 3.25 : 3.85) + 1.53 * hash01(a.seed, 77));
   }
 
   /** Straight out of the path of the car, now: no route, only a look whether the ground is free. */
@@ -4060,7 +4060,7 @@ export class CampLife {
       if (a.overStep === 0) {
         a.overStep = 1;
         const d = hyp(a.x - wx, a.z - wz);
-        if (d < 6 || a.spot === null) { const s = this._standSpot(a, wx, wz); if (s) { this._claimSpot(a, s); this._go(a, s.x, s.z, 1.5); } }
+        if (d < 6 || a.spot === null) { const s = this._standSpot(a, wx, wz); if (s) { this._claimSpot(a, s); this._go(a, s.x, s.z, 1.13 + 0.79 * hash01(a.seed, 78)); } }
         a.overAct = (a.seed >>> 2) % 6;
       }
       if (a.nav) return;

@@ -666,44 +666,58 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   look /= wSum;
 
-  // ---- Fright: two zones that spread outward; duck first, then get away along the row.
-  float duck = 0.0, run = 0.0, afraid = 0.0, shift = 0.0, side = 1.0, away = 1.0;
+  // Each row shares some urgency. Keep the variation in translation between
+  // adjacent seats small enough for people to keep their order. Flinches,
+  // posture, arm drive and step length are independent for each spectator.
+  float duck = 0.0, run = 0.0, afraid = 0.0, shift = 0.0, side = 1.0, away = 1.0, speed = 0.0;
   for (int i = 0; i < 2; i++) {
-    vec4 P = uCrowdZone[i], K = uCrowdZoneK[i];   // K: amount, age (s), speed of going back
+    vec4 P = uCrowdZone[i], K = uCrowdZoneK[i];   // amount, age, rate of return
+    if (K.x < 0.004 || P.w < 0.1) continue;
     vec3 rel = wp - P.xyz;
     float d = length(rel.xz), du = dot(rel, row), perp = abs(dot(rel, fwd));
-    float in1 = (1.0 - smoothstep(P.w * 0.55, P.w, d)) * min(K.x, 1.0);
-    float a = K.y - d / 17.0 - 0.08 - 0.32 * h1;
-    float f0 = 0.60 + 0.55 * h2, f1 = f0 + 1.2 + 0.7 * h3;
-    float out1 = smoothstep(f0, f1, a);
-    duck = max(duck, in1 * smoothstep(0.0, 0.20, a) * (1.0 - smoothstep(f0 - 0.05, f0 + 0.45, a)));
-    float S = max(P.w, 6.0), s = min(S * 0.30, 7.0) * max(1.0 - abs(du) / S, 0.0) * (1.0 - smoothstep(4.0, 11.0, perp)) * in1 * out1;
-    side = s > shift ? (du >= 0.0 ? 1.0 : -1.0) : side;
-    shift = max(shift, s);
-    run = max(run, in1 * smoothstep(f0, f0 + 0.25, a) * (1.0 - smoothstep(f1 - 0.3, f1, a)) * smoothstep(0.15, 0.8, s / max(out1, 0.05)));
-    float back = K.z * out1 * smoothstep(0.2, 0.9, s);
-    away = back > run ? -1.0 : away;
-    run = max(run, back);
-    afraid = max(afraid, in1 * smoothstep(0.0, 0.2, a));
+    if (d >= P.w) continue;
+    float rowBeat = abs(fract(perp * 0.337 + abs(du) * 0.017) * 2.0 - 1.0);
+    float start = max(0.0, d - 6.0) / 15.0;
+    float age = K.y - start, flinch = age - 0.06 - 0.35 * h1;
+    float alarm = (1.0 - smoothstep(P.w * 0.55, P.w, d)) * min(K.x, 1.0);
+    float reach = min(P.w * 0.25, 6.4) * (1.0 - d / P.w) * (1.0 - smoothstep(4.0, 11.0, perp));
+    float ready = 0.58 + 0.52 * rowBeat + (h2 - 0.5) * 0.15 / max(1.0, reach);
+    float duration = 0.51 + reach / mix(3.95, 2.23, rowBeat);
+    float u = clamp((age - ready) / duration, 0.0, 1.0);
+    float out1 = u * u * (3.0 - 2.0 * u);
+    duck = max(duck, alarm * smoothstep(0.0, 0.20, flinch) * (1.0 - smoothstep(ready - 0.09, ready + 0.24, age)));
+    float homeAt = 0.065 + 0.12 * rowBeat;
+    float h = clamp((K.x - homeAt) / 0.73, 0.0, 1.0);
+    float hold = h * h * (3.0 - 2.0 * h), s = reach * hold * out1;
+    if (s > shift) {
+      side = du >= 0.0 ? 1.0 : -1.0;
+      shift = s;
+      speed = reach * 6.0 * (u * (1.0 - u) * hold / duration - h * (1.0 - h) * out1 * K.z / 0.73);
+    }
+    afraid = max(afraid, alarm * smoothstep(0.0, 0.2, flinch));
   }
-  // ---- Circles that must be empty (a car is coming, or the seats are gone). Everybody in the row
-  // shifts, the nearest the most, so that nobody ends up inside a neighbour.
+  // An approaching car or damaged seating sets a hard deadline. Everyone
+  // clears the original radius, with a different push and recovery per row.
   float inside = 0.0;
   for (int i = 0; i < 4; i++) {
     vec4 C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+    if (C.w < 0.004) continue;
     vec2 rel = wp.xz - C.xy;
-    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 1e-4)), S = 3.4 * rr + 0.5, l = abs(du);
-    float on = step(0.004, C.w) * step(0.1, rr);
-    float a = smoothstep(0.20 * h1, 0.68 + 0.30 * h1, C.w);
-    float full = (rr * 1.05 + 0.2) * max(1.0 - l / S, 0.0) * on, s = full * a;
-    side = s > shift ? (du >= 0.0 ? 1.0 : -1.0) : side;
-    shift = max(shift, s);
-    float rate = uCrowdRates[i];
-    float m = min(abs(rate) * 1.4, 1.0) * smoothstep(0.2, 0.9, full) * (1.0 - abs(a * 2.0 - 1.0) * 0.6);
-    away = m > run ? (rate >= 0.0 ? 1.0 : -1.0) : away;
-    run = max(run, m);
-    afraid = max(afraid, on * C.w * (1.0 - smoothstep(rr, rr * 2.4, l)) * 0.7);
-    inside = max(inside, on * step(l, rr) * smoothstep(0.93, 1.0, C.w) * (1.0 - smoothstep(rr * 0.86, rr * 0.97, l + shift)));
+    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
+    if (rr < 0.1) continue;
+    float S = 3.4 * rr + 0.5, l = abs(du);
+    float full = (rr * 1.05 + 0.2) * max(1.0 - l / S, 0.0);
+    float beat = abs(fract(perp * 0.381) * 2.0 - 1.0);
+    float span = 0.66 + 0.085 * beat;
+    float u = clamp((C.w - 0.173 * beat - (h1 - 0.5) * 0.058 / max(1.0, full)) / span, 0.0, 1.0);
+    float s = full * u * u * (3.0 - 2.0 * u);
+    if (s > shift) {
+      side = du >= 0.0 ? 1.0 : -1.0;
+      shift = s;
+      speed = uCrowdRates[i] * full * 6.0 * u * (1.0 - u) / span;
+    }
+    afraid = max(afraid, C.w * (1.0 - smoothstep(rr, rr * 2.4, l)) * 0.7);
+    inside = max(inside, step(l, rr) * smoothstep(0.93, 1.0, C.w) * (1.0 - smoothstep(rr * 0.86, rr * 0.97, l + shift)));
   }
   gMove = row * side * shift;
   gGone = inside;
@@ -715,7 +729,9 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   // Past the end of the row they have left.
   gGone = max(gGone, smoothstep(0.0, 0.7, abs(iD.y + side * shift) - iD.z) * step(0.3, shift));
-  run = clamp(run, 0.0, 1.0);
+  run = smoothstep(0.04, 1.12, abs(speed));
+  away = speed < 0.0 ? -1.0 : 1.0;
+  duck *= 1.0 - run;
 
   // ---- Shock and hush
   float shock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8) * (1.0 - duck);
@@ -868,22 +884,44 @@ void crowdDrive(float seed, int fl, float scl) {
   gBend -= 0.10 * g1 * step(0.3, uCrowdShock);
 
   // ---- Duck, then go.
-  vec4 coverHead = vec4(2.15, 0.30, 1.95, 0.60);
-  gArmL = mix(gArmL, coverHead, crouch); gArmR = mix(gArmR, coverHead, crouch);
-  gBend = mix(gBend, mix(0.95, 0.75, seatRise), crouch);
+  vec4 coverHead = vec4(2.07 + 0.23 * h4, 0.21 + 0.25 * h5, 1.88 + 0.21 * h6, 0.60);
+  gArmL = mix(gArmL, coverHead, crouch); gArmR = mix(gArmR, coverHead + vec4(0.28 * (h3 - 0.5), 0.0, 0.0, 0.0), crouch);
+  gBend = mix(gBend, mix(0.95, 0.75, seatRise) + 0.24 * (h3 - 0.5), crouch);
+  gRoll += 0.21 * (h2 - 0.5) * crouch;
   lp = mix(lp, 0.45, crouch); ly *= 1.0 - 0.7 * crouch;
-  if (run > 0.01 && !wheels) {
-    float ph = t * 14.0 + seed * 40.0, s1 = sin(ph), c1 = cos(ph);
-    float stride = 0.34 * run;
-    gAnkL.z = mix(gAnkL.z, zStand + stride * s1, run); gAnkR.z = mix(gAnkR.z, zStand - stride * s1, run);
-    gAnkL.y += 0.17 * run * max(c1, 0.0); gAnkR.y += 0.17 * run * max(-c1, 0.0);
-    gToe = vec2(max(-s1, 0.0), max(s1, 0.0)) * 0.7 * run;
-    gHip.y -= 0.035 * run * (1.0 + 0.5 * cos(ph * 2.0));
-    gArmL = mix(gArmL, vec4(-0.55 * s1, 0.12, 1.45, 0.25), run); gArmR = mix(gArmR, vec4(0.55 * s1, 0.12, 1.45, 0.25), run);
-    gBend = mix(gBend, 0.26, run);
-    gTurn = mix(gTurn, -side * away * 1.32, run);
-    gTwist *= 1.0 - run;
-    ly = mix(ly, 0.0, run); lp = mix(lp, 0.1, run);
+  if (run > 0.001) {
+    // Distance, not wind time, clocks the steps. Reverse the phase on
+    // the way home. The head stays level while the shoulders counterturn.
+    float drive = smoothstep(1.35, 4.0, abs(speed));
+    float cycle = wheels ? 1.69 : (1.74 + 0.54 * h6) * max(scl, 0.79);
+    float ph = seed * 40.0 + away * length(gMove) * 6.2831853 / cycle;
+    float s1 = sin(ph), c1 = cos(ph), direction = -side * away;
+    if (!wheels) {
+      float stride = (0.235 + 0.092 * h6) * (0.88 + 0.24 * drive);
+      float lift = 0.068 + (0.085 + 0.063 * h1) * drive;
+      // Turn on the walking strip in front of the seat, not around its post.
+      gMove += fwd * zStand * scl * run;
+      gHip.z -= zStand * run;
+      gAnkL.z = mix(gAnkL.z, stride * s1, run); gAnkR.z = mix(gAnkR.z, -stride * s1, run);
+      gAnkL.y += lift * run * max(c1, 0.0); gAnkR.y += lift * run * max(-c1, 0.0);
+      gToe = vec2(max(-s1, 0.0), max(s1, 0.0)) * (0.44 + 0.34 * drive) * run;
+      gHip.y -= (0.019 + 0.028 * drive) * run * (0.46 + s1 * s1);
+      float swing = (0.34 + 0.21 * h4 + 0.15 * drive) * (s1 - 0.12 * c1);
+      float elbow = 0.78 + 0.37 * h7 + 0.44 * drive;
+      gArmL = mix(gArmL, vec4(-swing, 0.085 + 0.10 * h5, elbow - 0.23 * s1, 0.31), run);
+      gArmR = mix(gArmR, vec4(swing, 0.085 + 0.10 * h8, elbow + 0.23 * s1, 0.30), run);
+    } else {
+      // Seated push and recovery, with both hands moving together.
+      vec4 push = vec4(-0.35 + 0.46 * s1, 0.17, 0.61 - 0.32 * s1 + 0.17 * c1, 0.09);
+      gArmL = mix(gArmL, push, run); gArmR = mix(gArmR, push, run);
+    }
+    float check = step(0.54, h7) * smoothstep(0.9, 2.0, shift) * (1.0 - smoothstep(2.0, 3.8, shift)) * step(0.0, speed);
+    gBend = mix(gBend, wheels ? 0.19 + 0.085 * s1 : 0.07 + drive * (0.12 + 0.13 * h8), run);
+    gTurn = mix(gTurn, direction * (1.57 + (openGround ? 0.29 * away : 0.0)) - (bodyYaw - yaw), run);
+    gTwist = mix(gTwist, (wheels ? 0.0 : 0.135 * s1) - direction * 0.24 * check, run);
+    gRoll = mix(gRoll, wheels ? 0.0 : -0.051 * c1, run);
+    ly = mix(ly, gTurn + (h4 - 0.5) * 0.25 - direction * 1.08 * check, run);
+    lp = mix(lp, 0.03 + 0.14 * h5, run);
   }
   if (mode >= 2) {                                  // feet follow the slope
     float down = -so * zFoot * (1.0 - seatRise);
@@ -985,7 +1023,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       float ck = clamp((C_THIGH * C_THIGH + L * L - l2 * l2) / (2.0 * C_THIGH * L), -1.0, 1.0);
       vec3 want = vec3(sg * gKneeOut, 0.55, 1.0), kd = normalize(want - ax * dot(want, ax));
       vec3 K = H + ax * (C_THIGH * ck) + kd * (C_THIGH * sqrt(1.0 - ck * ck)), E = H + ax * L;
-      mat3 YW = cMy(iA.w + (chain == ${CH.CHAIR} ? 0.0 : gTurn));
+      mat3 YW = cMy(iA.w + gTurn);
       float size = scl * (1.0 - gGone);
 #ifdef CROWD_FAR
       // Joints first, then a ribbon that faces the camera.
@@ -2051,7 +2089,7 @@ export function createCrowdSystem({
       else zoneAge[i] = 1e3;
       const k = zoneK.value[i], fall = dt > 0 ? Math.max(0, (zonePrev[i] - a) / dt) : 0;
       zone.value[i].copy(p);
-      k.set(a, zoneAge[i], k.z + (Math.min(0.55, fall * 2.2) - k.z) * Math.min(1, dt * 5), 0);
+      k.set(a, zoneAge[i], k.z + (Math.min(0.55, fall) - k.z) * Math.min(1, dt * 5), 0);
       zonePrev[i] = a;
       if (a > watch) { watch = a; lw.x = p.x; lw.y = p.y + 0.6; lw.z = p.z; }
     }

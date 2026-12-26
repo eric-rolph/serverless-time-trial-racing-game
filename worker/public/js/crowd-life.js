@@ -302,6 +302,7 @@ class Actor {
     this.react = 0; this.reactT = 0; this.passCd = 0; this.feelAct = 0; this.feelT = 0; this.rise = 0;
     this.busy = false;
     this.panicStage = 0; this.panicT = 0; this.panicX = 0; this.panicZ = 0;
+    this.fleeAge = 0; this.fleeSpeed = 0; this.fleePush = 0; this.fleeCheck = 0; this.fleeLook = 0;
     this.moving = false; this.speed = 1.3;
     this.sx = 0; this.sy = 0; this.sz = 0; this.tx = 0; this.ty = 0; this.tz = 0; this.moveLen = 0; this.moveD = 0;
     this.path = new Float32Array(MAX_PATH * 3); this.pathN = 0; this.pathI = 0;
@@ -3275,7 +3276,8 @@ export class CrowdLife {
     }
     const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
     a.panicStage = wait > 0.05 ? 5 : 1;
-    a.panicT = wait > 0.05 ? wait : 0.4 + a.seed * 0.5;
+    a.panicT = wait > 0.05 ? wait : 0.31 + hash2(a.seed, 42) * 0.70;
+    a.f_delay = 0; // interrupt a queued entrance too
     a.panicX = px; a.panicZ = pz;
     a.homeX = a.x; a.homeZ = a.z;
     a.react = 0; a.reactT = 0;
@@ -5680,15 +5682,15 @@ export class CrowdLife {
     if (a.panicT > 0) return;
     switch (a.panicStage) {
       case 5: // the fright has reached them
-        a.panicStage = 1; a.panicT = 0.4 + a.seed * 0.5;
+        a.panicStage = 1; a.panicT = 0.31 + hash2(a.seed, 42) * 0.70;
         break;
       case 1:
         // ducked; now stumble/fall or flee, or first to the child
         if (a.pair >= 0) this._toChild(a);
-        else if (a.f_fall) { a.panicStage = 2; a.panicT = 1.1 + a.seed * 0.5; }
+        else if (a.f_fall) { a.panicStage = 2; a.panicT = 0.85 + hash2(a.seed, 43) * 0.88; }
         else this._startFlee(a);
         break;
-      case 2: a.panicStage = 3; a.panicT = 1.2; break;
+      case 2: a.panicStage = 3; a.panicT = 0.90 + hash2(a.seed, 44) * 0.59; break;
       case 3: this._startFlee(a); break;
       case 6: { // a grown-up on the way to the child; the child just waits
         const o = a.pair >= 0 ? this._actors[a.pair] : null;
@@ -5703,7 +5705,7 @@ export class CrowdLife {
         if (a.role === R_KID) { if (a.pair < 0 || !this._actors[a.pair].panicStage) { a.pair = -1; this._startFlee(a); } else a.panicT = 0.1; break; }
         const o = a.pair >= 0 ? this._actors[a.pair] : null;
         this._startFlee(a);
-        a.speed = 1.55 + a.seed * 0.3;
+        a.speed = 1.56 + hash2(a.seed, 45) * 0.38;
         if (o && o.active) { o.panicStage = 8; o.panicT = 0; }
         break;
       }
@@ -5726,7 +5728,7 @@ export class CrowdLife {
           this._dismiss(a);
           a.solemn = 0;
           a.leaveWait = 9 + a.seed * 6 + (this._inc.on ? 40 : 0); // stand back and watch before leaving
-        } else a.panicT = 0.5;
+        } else a.panicT = 0;
         break;
       default: a.panicStage = 0;
     }
@@ -5756,7 +5758,13 @@ export class CrowdLife {
 
   _startFlee(a) {
     a.panicStage = 4;
-    a.panicT = 0.5;
+    a.panicT = 0;
+    // Independent draws, so the first person up need not be the fastest
+    // and the fastest need not always have the longest journey.
+    const pace = hash2(a.seed, 46);
+    a.fleeAge = a.fleeSpeed = a.fleeLook = 0;
+    a.fleePush = 4.3 + 3.9 * hash2(a.seed, 47);
+    a.fleeCheck = hash2(a.seed, 48) < 0.54 ? 1.15 + 1.75 * hash2(a.seed, 49) : Infinity;
     a.lookMode = L_NONE;
     a.faceMode = FM_MOVE;
     const p = this._v3;
@@ -5764,7 +5772,7 @@ export class CrowdLife {
       const crash = this._standAlong(a.stand, a.panicX, a.panicZ);
       const lx = this._standAlong(a.stand, a.x, a.z);
       const ax = Number.isFinite(a.f_evacAisle) ? a.f_evacAisle : this._aisleNear(a.stand, lx, crash);
-      this._climbOut(a, ax, ax > crash ? 1 : -1, 3.0 + a.seed * 0.8);
+      this._climbOut(a, ax, ax > crash ? 1 : -1, (a.role === R_KID ? 2.35 : 2.65) + 1.57 * pace);
       return;
     }
     if (a.inPit && this._pit) {
@@ -5772,7 +5780,7 @@ export class CrowdLife {
       const along = (a.x - this._pit.bx) * this._pit.tx + (a.z - this._pit.bz) * this._pit.tz;
       const crash = (a.panicX - this._pit.bx) * this._pit.tx + (a.panicZ - this._pit.bz) * this._pit.tz;
       this._pitPt(along + (along > crash ? 5 : -5), 2.4, p);
-      this._moveTo(a, p.x, p.y, p.z, 3.4);
+      this._moveTo(a, p.x, p.y, p.z, 2.95 + 1.98 * pace);
       return;
     }
     let dx = a.x - a.panicX, dz = a.z - a.panicZ;
@@ -5781,7 +5789,7 @@ export class CrowdLife {
     // Out of the frightening circle and some more, but not across the road or through a stall
     const run = clamp(this._panicR + 9 - l, 15, 30) * (0.8 + 0.4 * a.seed);
     this._wayOut(a, dx, dz, run, p);
-    this._moveTo(a, p.x, p.y, p.z, a.role === R_KID ? 2.4 + a.seed * 0.6 : 2.7 + a.seed * 1.4);
+    this._moveTo(a, p.x, p.y, p.z, a.role === R_KID ? 2.40 + 1.07 * pace : 2.78 + 2.25 * pace);
   }
 
   /** The child keeps to the left of whoever leads it, on the side away from the danger. */
@@ -5871,10 +5879,53 @@ export class CrowdLife {
     out.y = this._floor(a, out.x, out.z);
   }
 
+  /** Follow the chosen route. Starting, braking for a turn and taking the steps
+   * change actual distance travelled, which in turn drives the planted feet.
+   * An imminent car has its own jump and sprint and never waits in this queue. */
+  _escapeStep(a, dt) {
+    const dx = (a.tx - a.sx) / a.moveLen, dz = (a.tz - a.sz) / a.moveLen;
+    const left = a.moveLen - a.moveD, slope = Math.abs(a.ty - a.sy) / a.moveLen;
+    const stairs = a.stand >= 0 && slope > 0.12;
+    let pace = a.speed * (stairs ? 0.72 : 1);
+    a.fleeAge += dt;
+    // A few steal a look back mid-run, others concentrate on their footing.
+    const since = a.fleeAge - a.fleeCheck;
+    a.fleeLook = !stairs && a.pair < 0 ? smooth01(since / 0.28) * smooth01((0.95 - since) / 0.37) * smooth01((left - 1) / 2) : 0;
+    pace *= 1 - a.fleeLook * 0.21;
+    const brake = 5.2, v = a.fleeSpeed;
+    let exit = 0;
+    if (a.pathI < a.pathN) {
+      const i = 3 * a.pathI, x = a.path[i] - a.tx, z = a.path[i + 2] - a.tz;
+      const turn = (dx * x + dz * z) / Math.max(0.01, Math.hypot(x, z));
+      exit = pace * (0.56 + 0.44 * turn);
+    }
+    // Limit the velocity at the end of this frame. The stopping distance
+    // must include the trapezoid travelled inside the frame itself.
+    const dv = brake * dt;
+    pace = Math.min(pace, Math.sqrt(Math.max(0, exit * exit + 2 * brake * left - dv * (v - 0.25 * dv))) - 0.5 * dv);
+    let room = Infinity;
+    // In single file, take shorter steps behind a slower neighbour. A person
+    // crossing the lane or walking the other way must not lock up both paths.
+    if (a.stand >= 0 || a.inPit) for (const o of this._actors) {
+      if (!o.active || o === a || o.panicStage !== 4 || !o.moving || o.stand !== a.stand || o.inPit !== a.inPit || Math.abs(o.y - a.y) > 0.75) continue;
+      const x = o.x - a.x, z = o.z - a.z, ahead = x * dx + z * dz;
+      if (ahead <= 0 || ahead > 3 || Math.abs(x * dz - z * dx) >= 0.39) continue;
+      const alignment = ((o.tx - o.sx) * dx + (o.tz - o.sz) * dz) / o.moveLen;
+      if (alignment < 0.85) continue;
+      const gap = Math.max(0, ahead - 0.49);
+      room = Math.min(room, gap);
+      pace = Math.min(pace, o.fleeSpeed * alignment + (gap - 0.25) * 2);
+    }
+    a.fleeSpeed = Math.max(0, v + clamp(pace - v, -brake * dt, a.fleePush * dt));
+    const step = (v + a.fleeSpeed) * 0.5 * dt;
+    if (room < step) a.fleeSpeed = room / dt;
+    return Math.min(step + 1e-7 >= left ? Math.max(step, left) : step, room);
+  }
+
   _move(a, dt) {
     if (!a.moving) return;
     if (a.f_delay > 0) return;
-    a.moveD += a.speed * dt;
+    a.moveD += a.panicStage === 4 && !a.dodge ? this._escapeStep(a, dt) : a.speed * dt;
     // A frame may span several waypoints. Spend the remaining distance on
     // the next segment so the gait never sees a false stop at a corner.
     while (a.moveD >= a.moveLen) {
@@ -6186,11 +6237,17 @@ export class CrowdLife {
         tg[RR] = 0.94; tg[RA] = 0.11; tg[RE] = 2.39; tg[RT] = 0.55; tg[LR] = 0.86; tg[LA] = 0.15; tg[LE] = 2.39; tg[LT] = 0.57; tg[SB] = -0.16; tg[HP] = -0.08;
         rate = 16;
         break;
-      case A_DUCK:
+      case A_DUCK: {
         tg[HL] = 1.65; tg[HR] = 1.65; tg[KL] = 2.25; tg[KR] = 2.25; legsSet = true;
         tg[SB] = 0.6; tg[LR] = 2.2; tg[RR] = 2.2; tg[LA] = 0.3; tg[RA] = 0.3; tg[LE] = 1.85; tg[RE] = 1.85; tg[LT] = 0.6; tg[RT] = 0.6; tg[HP] = 0.55;
-        rate = 18;
+        const flank = (s * 33 % 1) - 0.5;
+        tg[SB] += 0.24 * (s * 13 % 1);
+        tg[SR] = 0.34 * flank;
+        tg[LR] += 0.42 * flank; tg[RR] -= 0.42 * flank;
+        tg[LA] += 0.35 * Math.max(0, flank); tg[RA] += 0.35 * Math.max(0, -flank);
+        rate = 14 + 8 * (s * 23 % 1);
         break;
+      }
       case A_FALL:
         tg[HL] = 1.52; tg[HR] = 2.3; tg[KL] = 0.1; tg[KR] = 1.9; legsSet = true;
         tg[SB] = -0.5; tg[LR] = -0.75; tg[RR] = -0.75; tg[LE] = 0.2; tg[RE] = 0.25; tg[LA] = 0.3; tg[RA] = 0.3; tg[HP] = 0.25;
@@ -6660,6 +6717,18 @@ export class CrowdLife {
       }
     }
 
+    if (act === A_RUN && a.panicStage === 4 && !a.dodge && !a.own && a.moving) {
+      const push = 1 - smooth01(a.fleeAge / 0.72), check = a.fleeLook;
+      tg[SB] += 0.21 * push + (s * 19 % 1 - 0.45) * 0.10 * G.run;
+      tg[HP] -= 0.09 * push;
+      if (check > 0 && !hasLook) {
+        const angle = wrapPi(Math.atan2(a.panicX - a.x, a.panicZ - a.z) - a.yaw);
+        const side = Math.abs(angle) > 2.9 ? (s < 0.5 ? 1 : -1) : clamp(angle, -1, 1);
+        tg[HY] += 0.94 * check * side;
+        tg[SY] += 0.29 * check * check * side;
+      }
+    }
+
     // Who turns begins with the eyes, then come the shoulders, and the hips and feet follow: never all in one piece like a door
     if (!a.exact && !a.brace && !a.taken && !a.set && act !== A_LIE && !(a.own && a.ownRate > 1e3)) { const lead = clamp(G.w, -3, 3); tg[SY] += 0.11 * lead; tg[HY] += (hasLook ? 0.05 : 0.17) * lead; }
 
@@ -6723,7 +6792,7 @@ export class CrowdLife {
       case A_ARMS_CROSSED: l = r = HANDS.TUCK; break;
       case A_WAVE: if (a.seed > 0.5) l = HANDS.OPEN; r = HANDS.OPEN; break;
       case A_WAVE_BACK: case A_CATCH: l = r = HANDS.PALM; break;
-      case A_CLAP: case A_HANDS_HEAD: case A_COVER_MOUTH: l = r = HANDS.OPEN; break;
+      case A_DUCK: case A_CLAP: case A_HANDS_HEAD: case A_COVER_MOUTH: l = r = HANDS.OPEN; break;
       case A_POINT: case A_HIGHFIVE: case A_SIGNAL: r = HANDS.OPEN; break;
       case A_THUMBS_UP: r = HANDS.THUMB; break;
       case A_RADIO: l = HANDS.RADIO; break;
