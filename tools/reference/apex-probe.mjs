@@ -7,6 +7,7 @@ import { CAR, KERNEL } from "../../worker/public/js/car-data.js";
 import { STOCK } from "../../worker/public/js/car-setup.js";
 import { COMPOUND, FLAG, Sim, STATUS, TICK_RATE as HZ } from "../../worker/public/js/sim.js";
 import { flatOval } from "../car_table.mjs";
+import { observe } from "./windows.mjs";
 
 const G = 9.81, DEG = 180 / Math.PI, LOCK = CAR.steeringLockDeg, RATIO = 11.4;
 const PRE = HZ / 5, HALF = HZ / 2, MAX_TICKS = 70 * HZ;
@@ -300,7 +301,7 @@ async function drive(module, road, input, onSample) {
     baseline.forEach((p, j) => send(p, j + 1 - PRE));
     samples.forEach((p, j) => send(p, j + 1));
   }
-  return { entry, applied, metrics, proof };
+  return { entry, applied, metrics, proof, observation: observe(input, baseline, samples, HZ) };
 }
 
 /**

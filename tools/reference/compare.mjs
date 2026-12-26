@@ -1,11 +1,11 @@
 // Compare only like manoeuvres, in physical units. Torque at the rim, torque
 // at the shaft and a normalised force command are different observations.
 import assert from "node:assert/strict";
-import { CHANNELS, UNPAIRED, keys, median, hashRecord, number, digest, choice } from "./library.mjs";
+import { CHANNELS, UNPAIRED, validateObservation, keys, median, hashRecord, number, digest, choice } from "./library.mjs";
 import { DEFAULT_SCENARIOS } from "./apex-probe.mjs";
 
-export const scenarios = reference => reference.cases.length
-  ? reference.cases.map(c => c.input) : DEFAULT_SCENARIOS;
+// Always repeat the stock suite, even if only one reference case is ready.
+export const scenarios = reference => [...DEFAULT_SCENARIOS, ...reference.cases.map(c => c.input)];
 
 const unavailable = new Set([...UNPAIRED, "compressionRiseMm", "compressionP2pMm", "verticalP2pG"]);
 const extra = ["ffbMeanNm", "ffbPeakAbsNm", "verticalP2pG", "compressionRiseMm", "compressionP2pMm"];
@@ -45,7 +45,10 @@ export function summarise(probe, reference, revision) {
       if (s.kind === "bump") {
         assert.equal(s.flatControl.proof.commandSha256, row.commands);
         row.control = { states: s.flatControl.proof.statesSha256, value: select(metrics.bump, s.flatControl.metrics) };
-      } else assert.equal(proof.trackSha256, probe.trackSha256);
+      } else {
+        assert.equal(proof.trackSha256, probe.trackSha256);
+        if (reference.edition > 1) row.observation = s.observation;
+      }
       return row;
     }),
   };
@@ -61,7 +64,7 @@ export function validateSample(sample, reference) {
   for (const [i, s] of sample.cases.entries()) {
     const { kind, id, entryKmh, roadWheelDeg } = inputs[i];
     const bump = kind === "bump";
-    keys(s, ["id", "gear", "rpm", "entryKmh", "commands", "states", "value", ...(bump ? ["control"] : [])]);
+    keys(s, ["id", "gear", "rpm", "entryKmh", "commands", "states", "value", ...(bump ? ["control"] : reference.edition === 1 ? [] : ["observation"])]);
     assert.equal(id, s.id);
     assert(Number.isInteger(s.gear)); number(s.gear, 1, 8, "gear");
     number(s.rpm, 0, 30000, "rpm");
@@ -77,6 +80,14 @@ export function validateSample(sample, reference) {
         number(v, lo, hi, k);
       }
     }
+    if (reference.edition !== 1 && !bump) {
+      validateObservation(s.observation, inputs[i]);
+      if (kind === "steer") {
+        const a = s.value.roadWheelMeanDeg;
+        assert(a >= s.observation.minDeg - 1e-6 && a <= s.observation.maxDeg + 1e-6);
+        assert.equal(s.observation.endKmh, s.value.endKmh);
+      }
+    }
     if (kind === "steer") assert(Math.abs(s.value.roadWheelMeanDeg - roadWheelDeg) <= .075,
       "Apex failed to achieve the requested angle");
   }
@@ -90,13 +101,42 @@ function response(group, name) {
   return { n: readings.length, low: round(low), high: round(high), mid: round(mid), noise: round(noise) };
 }
 
-function errors(group, name, start, prior, value) {
+export function errors(group, name, start, prior, value) {
   const ref = response(group, name);
   const delta = v => round(v - ref.mid);
   const error = delta(value);
   // Positive improvement always means closer to the central measurement.
   const gain = v => round(Math.abs(delta(v)) - Math.abs(error));
-  return { ...ref, error, vsOriginal: gain(start), vsAccepted: gain(prior) };
+  // Difference of absolute distances is monotone between the two tested
+  // values and constant outside them. Its worst value is at an endpoint.
+  const worst = v => round(Math.min(...[ref.mid-ref.noise, ref.mid+ref.noise]
+    .map(t => Math.abs(v - t) - Math.abs(value - t))));
+  return { ...ref, error, vsOriginal: gain(start), vsAccepted: gain(prior),
+    worstVsOriginal: worst(start), worstVsAccepted: worst(prior) };
+}
+
+function condition(group, rows, input) {
+  const trials = group.trials;
+  const range = values => [round(Math.min(...values)), round(Math.max(...values))];
+  const observed = ["endKmh", "meanKmh", ...(input.kind === "steer" ?
+    ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : []),
+    "frontRollMm", "rearRollMm", "pitchMm"];
+  const reference = Object.fromEntries(observed.map(k => {
+    const v = trials.map(t => t.observation[k]);
+    return [k, v.every(Number.isFinite) ? range(v) : null];
+  }));
+  return {
+    gear: group.condition.gear, rpm: range(trials.map(t => t.rpm)), reference,
+    apex: rows.map(row => ({ gear: row.gear, rpm: row.rpm, ...row.observation })),
+  };
+}
+
+// Match the coast as well as the entry. Left acceleration scales roughly
+// with speed squared. Comparing very different late speeds would reward drag.
+function comparable(c, name, index) {
+  if (c.apex[index].peakSpeedKmh === undefined) return true;
+  const keys = name === "leftPeak200msG" ? ["peakSpeedKmh"] : ["endKmh", "meanKmh"];
+  return keys.every(k => c.reference[k].every(x => Math.abs(c.apex[index][k] - x) <= 1));
 }
 
 // A conservative priority order for *investigation*. One metre of stopping
@@ -110,15 +150,17 @@ export function compare(reference, original, accepted, candidate) {
     validateSample(sample, reference);
     assert.equal(sample.road, original.road, "New course requires a new baseline");
   }
-  const pairs = [], excluded = [];
+  const pairs = [], excluded = [], conditions = [];
   for (const [i, entry] of reference.cases.entries()) {
     const id = entry.input.id;
     const selected = Object.keys(entry.development.uncertainty);
     const compatible = priority.filter(name => selected.includes(name));
     assert(compatible.length);
-    const rows = [original, accepted, candidate].map(x => x.cases[i]);
+    const rows = [original, accepted, candidate].map(x => x.cases[DEFAULT_SCENARIOS.length + i]);
     assert(rows.every(r => r.gear === rows[0].gear), "Apex gear changed. Rematch the scenario.");
-    assert.equal(entry.development.condition.gear, rows[0].gear, "Incompatible gear");
+    const dev = condition(entry.development, rows, entry.input);
+    const hold = condition(entry.holdout, rows, entry.input);
+    conditions.push({ id, development: dev, holdout: hold });
     for (const name of unavailable) {
       const recorded = selected.includes(name);
       excluded.push({ id, name, reason: !recorded ? "unmeasured" :
@@ -131,12 +173,15 @@ export function compare(reference, original, accepted, candidate) {
       const d = errors(entry.development, name, start, prior, value);
       const h = errors(entry.holdout, name, start, prior, value);
       const beyond = Math.abs(d.error) > d.noise && Math.abs(h.error) > h.noise;
-      const reproducible = beyond && Math.sign(d.error) === Math.sign(h.error);
-      const regression = [d, h].some(x => x.vsAccepted < -x.noise || x.vsOriginal < -x.noise);
-      const improved = [d, h].every(x => x.vsAccepted > x.noise);
-      const outcome = regression ? "regression" : improved ? "improved" : "unresolved";
+      const matches = [0, 1, 2].map(j => comparable(dev, name, j) && comparable(hold, name, j));
+      const matched = matches.every(Boolean);
+      const reproducible = matched && beyond && Math.sign(d.error) === Math.sign(h.error);
+      const regression = matches[1] && !matches[2] || matched &&
+        [d, h].some(x => x.worstVsAccepted < -x.noise || x.worstVsOriginal < -x.noise);
+      const improved = matched && [d, h].every(x => x.vsAccepted > x.noise && x.worstVsAccepted > 0);
+      const outcome = regression ? "regression" : !matched ? "speed mismatch" : improved ? "improved" : "unresolved";
       pairs.push({ id, name, system, unit, start, prior, value, development: d, holdout: h,
-        reproducible, outcome });
+        matched, reproducible, outcome });
     }
   }
   const significance = p => Math.min(...[p.development, p.holdout].map(x => Math.abs(x.error) / x.noise));
@@ -145,7 +190,7 @@ export function compare(reference, original, accepted, candidate) {
     .map(p => [p.id, p.name]);
   const result = !pairs.length ? "pending" : pairs.some(x => x.outcome === "regression") ? "reject" :
     pairs.some(x => x.outcome === "improved") ? "review" : "no confirmed gain";
-  return { result, ranked, pairs, excluded };
+  return { result, ranked, pairs, excluded, ...(reference.edition === 1 ? {} : { conditions }) };
 }
 
 export function experiment(reference, verifier, history, sample, disposition = "check") {
