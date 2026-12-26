@@ -8461,12 +8461,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
   }
 
-  // Live Dual-Scissor Stereo Wing Mirror Renderer + Dedicated Seamless Centered Virtual Center Mirror Target
+  // One rear target. The wings normally have separate views. With a centre
+  // mirror or a small graphics budget all visible glass shares one panorama.
   let rearView = null, rearTarget = null, mirrorFeed = null;
-  let virtualCam = null, virtualTarget = null;
-  let nextRearMirror = 0, nextVirtualMirror = 0;
-  let mirrorHalfToggle = 0, mirrorBothPainted = false, mirrorDeferred = 0, lastDeferredAt = -Infinity;
-  let previousTime = 0, cadence = .016, lastRearEnv, lastVirtualEnv;
+  let nextRearMirror = 0, mirrorHalfToggle = 0, mirrorDeferred = 0, lastDeferredAt = -Infinity;
+  let previousTime = 0, cadence = .016, lastRearEnv, lastRearScene;
+  let lastGlass = 0, lastWidth = 0, lastHeight = 0;
+  const RIGHT_GLASS = 1, LEFT_GLASS = 2, CENTRE_GLASS = 4;
+  const mirrorPanorama = { value: 0 };
+  const mirrorClip = new THREE.Matrix4(), paneClip = new THREE.Matrix4(), paneBounds = new THREE.Box3();
   const MIRROR_YAW_RAD = 11 * Math.PI / 180;
   const MIRROR_AIM_DX = 18 * Math.sin(MIRROR_YAW_RAD);
   const MIRROR_AIM_DZ = 18 * Math.cos(MIRROR_YAW_RAD);
@@ -8488,6 +8491,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const mirrorBroken = [false, false]; // [0] = right (-X), [1] = left (+X)
   group.userData.mirrorTexture = null;
   group.userData.virtualMirrorTexture = null;
+  group.userData.mirrorEconomy = false;
   group.userData.mirrorStereoLayout = {
     width: 512,
     height: 128,
@@ -8509,6 +8513,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (face) {
       face.visible = !isBroken;
       if (isBroken) face.material = mirrorGlass;
+      if (isBroken) lastGlass &= ~(1 << idx);
     }
     syncMirrorBsmTransforms();
   };
@@ -8517,55 +8522,68 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       for (const face of mirrorFaces) face.material = mirrorGlass;
     }
     rearTarget?.dispose();
-    virtualTarget?.dispose();
     mirrorFeed?.dispose();
     rearTarget = null;
     rearView = null;
-    virtualTarget = null;
-    virtualCam = null;
     mirrorFeed = null;
     group.userData.mirrorTexture = null;
     group.userData.virtualMirrorTexture = null;
     lastRearEnv = undefined;
-    lastVirtualEnv = undefined;
+    lastRearScene = undefined;
     nextRearMirror = 0;
-    nextVirtualMirror = 0;
-    mirrorBothPainted = false;
+    lastGlass = 0;
     mirrorDeferred = 0;
     lastDeferredAt = -Infinity;
   };
-  function renderMirrors(renderer, scene, now, cockpit, forceVirtual = false) {
+  // Use the actual lens and seat. A narrow calibrated FOV often puts both
+  // mirrors outside the picture, while a glance may reveal just one.
+  function visibleGlass(camera, width, height) {
+    if (camera) mirrorClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    else if (width < height * 1.16) return 0; // boot prewarm has no driver camera
+    let mask = 0;
+    for (let i = 0; i < mirrorFaces.length; i++) {
+      const face = mirrorFaces[i];
+      if (mirrorBroken[i] || !face.visible) continue;
+      if (camera) {
+        face.updateWorldMatrix(true, false);
+        if (!face.geometry.boundingBox) face.geometry.computeBoundingBox();
+        paneClip.multiplyMatrices(mirrorClip, face.matrixWorld);
+        const { min, max } = paneBounds.copy(face.geometry.boundingBox).applyMatrix4(paneClip);
+        if (max.z < -1 || min.z > 1) continue;
+        const pixelsX = (Math.min(1, max.x) - Math.max(-1, min.x)) * width * 0.5;
+        const pixelsY = (Math.min(1, max.y) - Math.max(-1, min.y)) * height * 0.5;
+        if (pixelsX < 16 || pixelsY < 5) continue;
+      }
+      mask |= 1 << i;
+    }
+    return mask;
+  }
+  function renderMirrors(renderer, scene, now, cockpit, forceVirtual = false, camera = null) {
     if (isRival) return;
-    const wantVirtual = forceVirtual === true;
-    const wantRear = Boolean(cockpit) && !(mirrorBroken[0] && mirrorBroken[1]);
-    if (!wantRear && !wantVirtual) {
-      if (!cockpit) {
-        for (let i = 0; i < mirrorFaces.length; i++) {
-          if (mirrorFaces[i].material !== mirrorGlass) mirrorFaces[i].material = mirrorGlass;
-        }
-      }
+    const width = renderer?.domElement?.width, height = renderer?.domElement?.height;
+    const live = scene && width > 0 && height > 0;
+    const wantVirtual = live && forceVirtual === true;
+    const wings = live && cockpit ? visibleGlass(camera, width, height) : 0;
+    const glass = wings | (wantVirtual ? CENTRE_GLASS : 0);
+    if (!wantVirtual) group.userData.virtualMirrorTexture = null;
+    for (let i = 0; i < mirrorFaces.length; i++) {
+      if (!(wings & (1 << i))) mirrorFaces[i].material = mirrorGlass;
+    }
+    if (!glass) {
+      lastGlass = 0;
       return;
     }
-    const live = renderer && scene && renderer.domElement.width >= 820 &&
-      renderer.domElement.width >= renderer.domElement.height * 1.16;
-    if (!live) {
-      for (let i = 0; i < mirrorFaces.length; i++) {
-        if (mirrorFaces[i].material !== mirrorGlass) mirrorFaces[i].material = mirrorGlass;
-      }
-      return;
-    }
-    if (!cockpit) {
-      for (let i = 0; i < mirrorFaces.length; i++) {
-        if (mirrorFaces[i].material !== mirrorGlass) mirrorFaces[i].material = mirrorGlass;
-      }
-    }
-    const useHalfFloat = !!(renderer.capabilities?.isWebGL2 &&
-      (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
-       renderer.extensions?.has?.("EXT_color_buffer_float")));
-    let allocRear = false;
-    if (wantRear && !rearView) {
-      allocRear = true;
-      rearTarget = new THREE.WebGLRenderTarget(512, 128, {
+    const canScissor = typeof renderer.setViewport === "function"
+      && typeof renderer.setScissor === "function"
+      && typeof renderer.setScissorTest === "function";
+    const economy = group.userData.mirrorEconomy || width < 820;
+    const panorama = wantVirtual || economy || !canScissor;
+    const targetWidth = economy ? 320 : 512;
+    if (!rearView) {
+      const useHalfFloat = renderer.capabilities?.isWebGL2 &&
+        (renderer.extensions?.has?.("EXT_color_buffer_half_float") ||
+         renderer.extensions?.has?.("EXT_color_buffer_float"));
+      rearTarget = new THREE.WebGLRenderTarget(targetWidth, targetWidth / 4, {
         type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
         colorSpace: THREE.LinearSRGBColorSpace,
         depthBuffer: true,
@@ -8576,10 +8594,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         anisotropy: 4,
       });
       group.userData.mirrorTexture = rearTarget.texture;
-      rearView = new THREE.PerspectiveCamera(36, 512 / 128, 0.15, 2000);
+      rearView = new THREE.PerspectiveCamera(30, 4, 0.15, 2000);
       mirrorFeed = new THREE.MeshBasicMaterial({ color: 0xd4dae2, map: rearTarget.texture });
-      mirrorFeed.customProgramCacheKey = () => "apex_mirror_feed_2026_v4";
+      mirrorFeed.customProgramCacheKey = () => "apex_mirror_feed_2026_v5";
       mirrorFeed.onBeforeCompile = (shader) => {
+        shader.uniforms.uMirrorPanorama = mirrorPanorama;
         shader.uniforms.uMirrorWet = mirrorWetUniform;
         shader.uniforms.uTime = mirrorTimeUniform;
         shader.uniforms.uSpeed = mirrorSpeedUniform;
@@ -8597,7 +8616,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             vMirrorViewDir = -mvPosition.xyz;`,
           );
         shader.fragmentShader =
-          "uniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nuniform float uMirrorNight;\nuniform float uMirrorShake;\nuniform vec2 uMirrorAlert;\nuniform float uHeadlightInt;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
+          "uniform float uMirrorPanorama;\nuniform float uMirrorWet;\nuniform float uTime;\nuniform float uSpeed;\nuniform float uMirrorNight;\nuniform float uMirrorShake;\nuniform vec2 uMirrorAlert;\nuniform float uHeadlightInt;\nvarying vec2 vMirrorLocal;\nvarying vec3 vMirrorViewN;\nvarying vec3 vMirrorViewDir;\n" +
           shader.fragmentShader.replace(
             "#include <map_fragment>",
             `#ifdef USE_MAP
@@ -8666,6 +8685,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   }
                 }
               }
+              if (uMirrorPanorama > 0.5) {
+                // Project this pane's 34° vertical, 2:1, 11° outward rays
+                // into the 30° vertical, 4:1 centre camera. The overlapping
+                // views keep a car directly behind visible on both sides.
+                float x = (mUv.x - (0.5 + mSide * 0.25)) * 4.0 * 0.61146;
+                float z = 0.98163 - mSide * x * 0.19081;
+                mUv = clamp(vec2(0.5 + (x * 0.98163 + mSide * 0.19081) / (2.14359 * z),
+                                 0.5 + (mUv.y - 0.5) * 1.141 / z), 0.004, 0.996);
+              }
               vec4 sampledDiffuseColor = texture2D(map, mUv);
               if (mRing > 0.0) sampledDiffuseColor.rgb *= 1.0 - mRing;
               // Electrochromic sapphire night headlight auto-dimming (compresses following high-beam glare!)
@@ -8705,78 +8733,28 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           );
       };
     }
-    let allocVirtual = false;
-    if (wantVirtual && !virtualTarget) {
-      allocVirtual = true;
-      virtualTarget = new THREE.WebGLRenderTarget(512, 128, {
-        type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: true,
-        stencilBuffer: false,
-        generateMipmaps: false,
-        minFilter: THREE.LinearFilter,
-        magFilter: THREE.LinearFilter,
-      });
-      virtualCam = new THREE.PerspectiveCamera(30, 4.0, 0.15, 2000);
-      group.userData.virtualMirrorTexture = virtualTarget.texture;
-    }
-    let enteringRear = false;
-    if (wantRear && mirrorFeed) {
-      for (let i = 0; i < mirrorFaces.length; i++) {
-        if (!mirrorBroken[i] && mirrorFaces[i].material !== mirrorFeed) {
-          enteringRear = true;
-          break;
-        }
-      }
-    }
-    const rearEnvChanged = wantRear && scene.environment !== lastRearEnv;
-    const virtEnvChanged = wantVirtual && scene.environment !== lastVirtualEnv;
-    const urgentInit = allocRear || allocVirtual || enteringRear || (wantRear && !mirrorBothPainted) || rearEnvChanged || virtEnvChanged;
-    if (now === lastDeferredAt && !urgentInit) return;
     const delta = now - previousTime;
     const seek = delta < 0 || (delta === 0 &&
-      (!lastMirrorPosition.equals(group.position) || !lastMirrorRotation.equals(group.quaternion)));
-    const doRear = wantRear && (allocRear || enteringRear || seek || rearEnvChanged || now >= nextRearMirror);
-    const doVirtual = wantVirtual && (allocVirtual || seek || virtEnvChanged || now >= nextVirtualMirror);
-    if (!doRear && !doVirtual) {
-      if (delta > 0 && delta < .12) cadence += .08 * (delta - cadence);
-      previousTime = now;
-      return;
-    }
-    // Frame-phase stagger: avoid running Wing Mirror pass on the exact same frame as PaintProbe.stepLive,
-    // capped strictly at 1 consecutive deferred tick so mirrors NEVER starve even at <= 35 FPS!
-    const urgentMirror = urgentInit || seek;
-    if (!urgentMirror && scene.userData?._probeSteppedAt === now && mirrorDeferred < 1) {
-      mirrorDeferred++;
+      (!lastMirrorPosition.equals(group.position) || !lastMirrorRotation.equals(group.quaternion))) ||
+      lastMirrorPosition.distanceToSquared(group.position) > 25 * 25;
+    const repaint = seek || glass !== lastGlass || width !== lastWidth || height !== lastHeight ||
+      scene !== lastRearScene || scene.environment !== lastRearEnv ||
+      rearTarget.width !== targetWidth || mirrorPanorama.value !== Number(panorama);
+    if (delta > 0 && delta < .12) cadence += .08 * (delta - cadence);
+    previousTime = now;
+    if (!repaint && (now < nextRearMirror || now === lastDeferredAt)) return;
+    // Stagger ordinary frames with the paint probe, at most once. Never
+    // postpone a resize, seek or view change with the wrong picture on screen.
+    if (!repaint && scene.userData?._probeSteppedAt === now && !mirrorDeferred) {
+      mirrorDeferred = 1;
       lastDeferredAt = now;
       return;
     }
-    if (delta > 0 && delta < .12) cadence += .08 * (delta - cadence);
-    previousTime = now;
-    if (seek) {
-      nextRearMirror = 0;
-      nextVirtualMirror = 0;
-    }
     mirrorDeferred = 0;
     lastDeferredAt = -Infinity;
-    if (enteringRear && wantRear && mirrorFeed) {
-      for (let i = 0; i < mirrorFaces.length; i++) {
-        if (!mirrorBroken[i]) mirrorFaces[i].material = mirrorFeed;
-      }
-    }
-    lastMirrorPosition.copy(group.position);
-    lastMirrorRotation.copy(group.quaternion);
-    // Alternating single-half stereo updates halve per-tick mirror work (~25-30 Hz per glass at 60 FPS;
-    // steps smoothly to 1/20 under extreme CPU load < 40 FPS to prevent CPU spiral!).
-    const stepCadence = cadence > 0.025 ? 1 / 20 : 0.016;
-    if (doRear) {
-      lastRearEnv = scene.environment;
-      nextRearMirror = now + stepCadence;
-    }
-    if (doVirtual) {
-      lastVirtualEnv = scene.environment;
-      nextVirtualMirror = now + stepCadence;
-    }
+    lastGlass = 0;
+    group.userData.virtualMirrorTexture = null;
+    if (rearTarget.width !== targetWidth) rearTarget.setSize(targetWidth, targetWidth / 4);
     if (scene.userData?.probeLayerReady) {
       // Ensure rival cars & detached wheels stay tagged on REFLECT_CAR_LAYER in both dry & wet sessions!
       const kids = scene.children;
@@ -8796,26 +8774,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           }
         }
       }
-      if (doRear && rearView) {
-        rearView.layers.set(REFLECT_PROBE_LAYER);
-        rearView.layers.enable(REFLECT_CAR_LAYER);
-      }
-      if (doVirtual && virtualCam) {
-        virtualCam.layers.set(REFLECT_PROBE_LAYER);
-        virtualCam.layers.enable(REFLECT_CAR_LAYER);
-      }
+      rearView.layers.set(REFLECT_PROBE_LAYER);
+      rearView.layers.enable(REFLECT_CAR_LAYER);
     } else {
-      if (doRear && rearView) rearView.layers.set(0);
-      if (doVirtual && virtualCam) virtualCam.layers.set(0);
+      rearView.layers.set(0);
     }
     const old = renderer.getRenderTarget();
     const auto = renderer.shadowMap.autoUpdate;
     const pending = renderer.shadowMap.needsUpdate;
     const prevToneMapping = renderer.toneMapping;
     const prevAutoClear = renderer.autoClear;
-    const canScissor = typeof renderer.setViewport === "function"
-      && typeof renderer.setScissor === "function"
-      && typeof renderer.setScissorTest === "function";
+    const wasVisible = group.visible;
     const prevScissorTest = canScissor && typeof renderer.getScissorTest === "function"
       ? renderer.getScissorTest()
       : false;
@@ -8871,100 +8840,55 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const dpr = typeof renderer.getPixelRatio === "function" ? (renderer.getPixelRatio() || 1) : 1;
       const invDpr = 1 / dpr;
 
-      if (doRear) {
-        rearView.up.set(0, 1, 0).applyQuaternion(group.quaternion);
-        if (canScissor) {
-          // True Dual-Scissor Stereo Wing Mirrors on a single 512x128 RT (256x128 per glass, ~1.5x supersampled):
-          //   - Right half of car (-X, mirrorFaces[0] u in [0.005, 0.495]) -> viewport (0, 0, 256, 128), aft-outward -11° right
-          //   - Left  half of car (+X, mirrorFaces[1] u in [0.505, 0.995]) -> viewport (256, 0, 256, 128), aft-outward +11° left
-          // Paint BOTH halves on first frame / view enter / seek; alternate 1 half per tick during continuous driving (50% fewer mirror draws!).
-          if (rearView.aspect !== 2.0 || rearView.fov !== 34) {
-            rearView.aspect = 2.0;
-            rearView.fov = 34;
-            rearView.updateProjectionMatrix();
-          }
-          const paintBoth = allocRear || enteringRear || seek || !mirrorBothPainted || rearEnvChanged;
-          const paintRight = !mirrorBroken[0] && (paintBoth || mirrorBroken[1] || mirrorHalfToggle === 0);
-          const paintLeft = !mirrorBroken[1] && (paintBoth || mirrorBroken[0] || mirrorHalfToggle === 1);
-          mirrorHalfToggle ^= 1;
-          if (paintBoth) mirrorBothPainted = true;
-
-          if (paintRight) {
-            // Pass 0: Right mirror housing (-X) -> RT left half (0, 0, 256, 128)
-            rearView.position.set(-0.62, 0.72, -0.35).applyQuaternion(group.quaternion).add(group.position);
-            rearAim.set(-0.62 - MIRROR_AIM_DX, 0.56, -0.35 - MIRROR_AIM_DZ).applyQuaternion(group.quaternion).add(group.position);
-            rearView.lookAt(rearAim);
-            if (sky) sky.position.copy(rearView.position);
-            rearTarget.viewport.set(0, 0, 256, 128);
-            rearTarget.scissor.set(0, 0, 256, 128);
-            rearTarget.scissorTest = true;
-            renderer.setRenderTarget(rearTarget);
-            renderer.setViewport(0, 0, 256 * invDpr, 128 * invDpr);
-            renderer.setScissor(0, 0, 256 * invDpr, 128 * invDpr);
-            renderer.setScissorTest(true);
-            renderer.render(scene, rearView);
-          }
-
-          if (paintLeft) {
-            // Pass 1: Left mirror housing (+X) -> RT right half (256, 0, 256, 128)
-            rearView.position.set(0.62, 0.72, -0.35).applyQuaternion(group.quaternion).add(group.position);
-            rearAim.set(0.62 + MIRROR_AIM_DX, 0.56, -0.35 - MIRROR_AIM_DZ).applyQuaternion(group.quaternion).add(group.position);
-            rearView.lookAt(rearAim);
-            if (sky) sky.position.copy(rearView.position);
-            rearTarget.viewport.set(256, 0, 256, 128);
-            rearTarget.scissor.set(256, 0, 256, 128);
-            rearTarget.scissorTest = true;
-            renderer.setRenderTarget(rearTarget);
-            renderer.setViewport(256 * invDpr, 0, 256 * invDpr, 128 * invDpr);
-            renderer.setScissor(256 * invDpr, 0, 256 * invDpr, 128 * invDpr);
-            renderer.setScissorTest(true);
-            renderer.render(scene, rearView);
-          }
-        } else {
-          // Fallback single-pass wide-angle render for mocked/headless renderers without setScissor
-          if (rearView.aspect !== 4.0 || rearView.fov !== 36) {
-            rearView.aspect = 4.0;
-            rearView.fov = 36;
-            rearView.updateProjectionMatrix();
-          }
-          rearView.position.set(0, 0.78, -0.95).applyQuaternion(group.quaternion).add(group.position);
-          rearAim.set(0, 0.56, -18).applyQuaternion(group.quaternion).add(group.position);
+      rearView.up.set(0, 1, 0).applyQuaternion(group.quaternion);
+      if (!panorama) {
+        // Full-size glass uses two outward-looking cameras in one 512 × 128
+        // texture. Refresh both halves after a cut, then alternate visible panes.
+        if (rearView.aspect !== 2 || rearView.fov !== 34) {
+          rearView.aspect = 2;
+          rearView.fov = 34;
+          rearView.updateProjectionMatrix();
+        }
+        for (let i = 0; i < 2; i++) {
+          if (!(wings & (1 << i))) continue;
+          if (!repaint && wings === (LEFT_GLASS | RIGHT_GLASS) && i !== mirrorHalfToggle) continue;
+          const side = i === 0 ? -1 : 1, offset = i * 256;
+          rearView.position.set(side * 0.62, 0.72, -0.35).applyQuaternion(group.quaternion).add(group.position);
+          rearAim.set(side * (0.62 + MIRROR_AIM_DX), 0.56, -0.35 - MIRROR_AIM_DZ).applyQuaternion(group.quaternion).add(group.position);
           rearView.lookAt(rearAim);
           if (sky) sky.position.copy(rearView.position);
+          rearTarget.viewport.set(offset, 0, 256, 128);
+          rearTarget.scissor.set(offset, 0, 256, 128);
+          rearTarget.scissorTest = true;
           renderer.setRenderTarget(rearTarget);
+          renderer.setViewport(offset * invDpr, 0, 256 * invDpr, 128 * invDpr);
+          renderer.setScissor(offset * invDpr, 0, 256 * invDpr, 128 * invDpr);
+          renderer.setScissorTest(true);
           renderer.render(scene, rearView);
         }
-      }
-
-      if (doVirtual) {
-        // Dedicated 100% seamless centered rear panoramic pass for Virtual Center Mirror (0 ms when OFF!)
-        virtualCam.up.set(0, 1, 0).applyQuaternion(group.quaternion);
-        virtualCam.position.set(0, 0.94, -0.58).applyQuaternion(group.quaternion).add(group.position);
+        mirrorHalfToggle ^= 1;
+      } else {
+        if (rearView.aspect !== 4 || rearView.fov !== 30) {
+          rearView.aspect = 4;
+          rearView.fov = 30;
+          rearView.updateProjectionMatrix();
+        }
+        rearView.position.set(0, 0.94, -0.58).applyQuaternion(group.quaternion).add(group.position);
         rearAim.set(0, 0.62, -40).applyQuaternion(group.quaternion).add(group.position);
-        virtualCam.lookAt(rearAim);
-        if (sky) sky.position.copy(virtualCam.position);
-        virtualTarget.viewport.set(0, 0, 512, 128);
-        virtualTarget.scissor.set(0, 0, 512, 128);
-        virtualTarget.scissorTest = false;
-        renderer.setRenderTarget(virtualTarget);
+        rearView.lookAt(rearAim);
+        if (sky) sky.position.copy(rearView.position);
+        renderer.setRenderTarget(rearTarget);
         if (canScissor) {
           renderer.setScissorTest(false);
-          renderer.setViewport(0, 0, 512 * invDpr, 128 * invDpr);
+          renderer.setViewport(0, 0, rearTarget.width * invDpr, rearTarget.height * invDpr);
         }
-        renderer.render(scene, virtualCam);
+        renderer.render(scene, rearView);
       }
     } finally {
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = prevFastShadow;
-      if (rearTarget) {
-        rearTarget.viewport.set(0, 0, 512, 128);
-        rearTarget.scissor.set(0, 0, 512, 128);
-        rearTarget.scissorTest = false;
-      }
-      if (virtualTarget) {
-        virtualTarget.viewport.set(0, 0, 512, 128);
-        virtualTarget.scissor.set(0, 0, 512, 128);
-        virtualTarget.scissorTest = false;
-      }
+      rearTarget.viewport.set(0, 0, rearTarget.width, rearTarget.height);
+      rearTarget.scissor.set(0, 0, rearTarget.width, rearTarget.height);
+      rearTarget.scissorTest = false;
       if (canScissor) {
         renderer.setScissorTest(prevScissorTest);
         if (hasSavedScissor) renderer.setScissor(_savedMirrorScissor);
@@ -8979,11 +8903,26 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       renderer.shadowMap.autoUpdate = auto;
       renderer.shadowMap.needsUpdate = pending;
       for (let i = 0; i < _hiddenMirrorChildren.length; i++) _hiddenMirrorChildren[i].visible = true;
-      if (!hasAttachedLights) {
-        group.visible = true;
-      }
+      group.visible = wasVisible;
       _hiddenMirrorChildren.length = 0;
     }
+    // Publish only a complete picture. A failed draw will retry immediately.
+    mirrorPanorama.value = panorama ? 1 : 0;
+    group.userData.virtualMirrorTexture = wantVirtual ? rearTarget.texture : null;
+    for (let i = 0; i < mirrorFaces.length; i++) {
+      if (wings & (1 << i)) mirrorFaces[i].material = mirrorFeed;
+    }
+    lastGlass = glass;
+    lastWidth = width;
+    lastHeight = height;
+    lastRearScene = scene;
+    lastRearEnv = scene.environment;
+    lastMirrorPosition.copy(group.position);
+    lastMirrorRotation.copy(group.quaternion);
+    // Alternate stereo panes at full detail. A single panorama updates both
+    // together, so it needs only half that rate, less again on a small GPU.
+    const interval = economy ? 1 / 18 : cadence > 0.025 ? 1 / 20 : panorama ? 1 / 30 : 0.016;
+    nextRearMirror = now + interval;
   }
   group.userData.renderMirrors = renderMirrors;
 
@@ -13777,7 +13716,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     timeSec = 0,
     unit = "km/h",
     cameraMode = "chase",
-    sim, wheels, renderer, scene,
+    sim, wheels, renderer, scene, mirrorCamera = null,
     backfire = 0,
     delta = null,
     lapTimeMs = null,
@@ -14184,7 +14123,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // Volume cones render outside the car. Keep the projected light on
       // the pavement without showing the cone interior through the visor.
     }
-    if (!isRival) renderMirrors(renderer, scene, timeSec, cockpit, virtualMirror === true);
+    if (!isRival) renderMirrors(renderer, scene, timeSec, cockpit || (cameraMode === "tcam" && virtualMirror), virtualMirror === true, mirrorCamera);
 
     // A change in lit lamp count, pit-limiter wave, launch-ready pulse or limiter flash
     // is the only reason to upload new colours. Unified cleanly with OLED shiftCueRpm!

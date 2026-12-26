@@ -443,3 +443,25 @@ All measured hip and leg paths matched the fallback. The 224-person movement run
 For a tracking shot the same test compares 1,432 displaced positions against the shader on curves, slopes, multiple scares and recovery. The row displacement and ground checks each differed by less than 0.01 mm. A separate 27 cm forward path in the shader stays inside the original 1.3 m visibility sphere. The previously missing runner appears on high and low detail. This fixture kept one detailed batch and its respective limits of eight and three fine bodies. Escapes cost extra visibility work and can place more occupied cells in view. Sustained frame time on older graphics cards remains unverified.
 
 The integrated local regression run passed 292 tests across eight suites.
+
+### Mirrors at small render sizes
+
+With three Club rivals behind the player, lock the grid clock and compare
+the same view with and without those cars in the rear pass. Check a wide
+cockpit, a 29° cockpit, driver glances, T-cam, chase and the TV director.
+Include a resize to 768 × 432 with the top mirror switched on, a 1024 × 576
+viewport at 70% scale and a 390 × 844 portrait viewport. The first frame
+after a switch needs a live view. Traffic on the driver's left must appear on
+the left and move toward the centre as it pulls into line. Spectator, photo
+and review cuts must drop the live player's picture.
+
+The top view uses one continuous rear camera shared with any visible glass.
+Large cockpits with just the two wings can alternate side cameras. A visible
+part smaller than 16 × 5 drawing-buffer pixels can skip the wing feed. Low
+detail or a buffer less than 820 pixels wide uses a 320 × 80 panorama with
+up to 18 scheduled updates per second. Cuts and resizes can refresh earlier.
+At a 29° cockpit field of view with the top view off, both wings were outside
+the image. The repeated four-frame sample eliminated two extra scene passes.
+This measures draw work. Hardware frame times and physical phones need a
+separate test. Run `worker/test/mirrors.test.js` for camera selection, cadence,
+damage, context recovery and invalidation at the size boundary.
