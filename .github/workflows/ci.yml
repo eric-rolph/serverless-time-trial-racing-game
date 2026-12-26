@@ -13,8 +13,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  worker:
-    name: Worker (typecheck + tests)
+  worker-shard:
+    if: github.event.repository.private == false
+    name: Worker tests ${{ matrix.part }}/6
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -24,16 +29,29 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: worker/package-lock.json
+          package-manager-cache: false
       - run: npm ci
         working-directory: worker
       - run: npm run check
+        if: matrix.part == 1
         working-directory: worker
       - run: npm run build
         working-directory: worker
-      - run: npm test
+      - run: npm test -- --shard=${{ matrix.part }}/6
         working-directory: worker
+
+  # Keep the required check stable. A failed or skipped shard blocks it.
+  worker:
+    name: Worker (typecheck + tests)
+    needs: worker-shard
+    if: always() && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every shard
+        env:
+          RESULT: ${{ needs.worker-shard.result }}
+        run: test "$RESULT" = success
 
   physics-native:
     name: Physics kernel (native tests, ASan)

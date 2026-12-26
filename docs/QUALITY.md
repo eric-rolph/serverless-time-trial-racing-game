@@ -4,6 +4,8 @@
 
 The launch instructions below use the portable build. For the source checkout, see [development](DEVELOPMENT.md) and the [recording for circuit 916937](../worker/test/fixtures/club-race-v1.json).
 
+For parallel physics, AI and animation tests, see [Run the CPU checks on GitHub](SIMULATION-CHECKS.md).
+
 ## Run a check
 
 1. In the extracted game, launch **Play-Club.cmd**. To inspect a full scripted race by yourself, leave the default dry layout selected, choose **Online → Open replay**, and pick **Apex-Club-Example.json**. Follow Host and Guest around the first contact.

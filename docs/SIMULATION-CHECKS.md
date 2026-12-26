@@ -1,0 +1,18 @@
+# Run the CPU checks on GitHub
+
+Use **Actions → Simulation checks → Run workflow** in the public repository. Select the branch to verify and a suite. The job checks out that revision and uses the tracks and physics binary from the checkout. The workflow accepts only fixed suite names. It has read-only contents access, limits concurrency and time per job and saves results in the job log and summary. It uses [standard GitHub-hosted runners](https://docs.github.com/en/actions/concepts/billing-and-usage) for a public repository and skips this workflow for a private repository. No custom cache or artifact is uploaded.
+
+| Choice | Coverage |
+| --- | --- |
+| `regression` | Run the next three jobs in parallel. |
+| `people` | Both exit sides at 30, 48 and 60 Hz, fire, missing panels and 24 assisted reach cases. |
+| `vehicle` | Three repeated launch, speed, cornering and brake trials. A bounded Club setup search rechecks the winning dry and wet laps against fresh physics and a ghost. |
+| `grid` | Two software inputs and two AI cars over three laps. Save and read the local review in memory, rewind it into a fresh world and check its events, lap poses and final state. |
+| `medical`, `crew` | 100 medical cases across two jobs, or arm checks and 32 mixed rescue scenes. Driver-only observations are counted separately. Check the patient against the drawn walls and doors in 30 ambulance scenes. |
+| `brakes`, `club` | Pedals, handling and an extended four-car study. Inspect the summary for unmet research targets even on a passing job. |
+| `links`, `duel` | Four-car delay and outage profiles or two-car refresh and jitter tests with a virtual clock. |
+| `baseline`, `all` | The established seven jobs or all ten jobs. |
+
+Use `node tools/cpu-regression.mjs people`, `vehicle`, `grid` or `all` on Node 22 to reproduce the three portable checks. On a shared test PC submit these as simulation jobs through its resource queue. The searches never edit setups, push changes or contact the live game. Preserve the candidate revision and verifier version when comparing results. A passing workflow alone cannot approve a change to a research target. Check each trial, the held-out cases and the original regression limits.
+
+The normal CI workflow splits the Worker tests across six jobs. The existing **Worker (typecheck + tests)** result requires all six. A change to the simulation workflow runs all ten groups. Changes to the portable guard run its three groups. Selected crew, medical, vehicle and multiplayer files trigger the relevant groups automatically. The exact paths and mapping live in `.github/workflows/simulation-checks.yml`. You can also run any suite manually. Rendering, actual input devices, real Internet links and frame pacing still need a separate test machine.

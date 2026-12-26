@@ -2347,12 +2347,18 @@ void main() {
     c.now = v;
   }
 
-  /** Nobody goes after the car while it hangs, or toward it. */
+  /** Keep the approach clear during the whole roll. A last step can
+   * leave a boot planted under a wheel even after the person stops. */
   _toLoad(c, vx, vz) {
     const sc = c.scene;
-    if (!sc || sc.loaded !== 1 || sc.lift < L_UP || sc.lift > L_LOWER || sc.over >= 1) return false;
+    if (!sc) return false;
+    const rolling = sc.righting > 0 && sc.righting < 1 && c.task !== T_PUSH;
+    if (!rolling && (sc.loaded !== 1 || sc.lift < L_UP || sc.lift > L_LOWER || sc.over >= 1)) return false;
     const d = this.space.beyond(sc.index, c.px, c.pz);
-    return d < 2 && this.space.beyond(sc.index, c.px + vx * 0.4, c.pz + vz * 0.4) < Math.min(1.2, d - 0.02);
+    if (d >= (rolling ? 3.5 : 2)) return false;
+    const x = c.px + vx * 0.4, z = c.pz + vz * 0.4;
+    const room = rolling ? this._rollRoom(sc, x, z) : 1.2;
+    return this.space.beyond(sc.index, x, z) < Math.min(room, d - 0.02);
   }
   /** Can they turn this far (q: 1 to the left) without knocking against something with what they carry? */
   _swings(c, q, far) {
@@ -3531,16 +3537,20 @@ void main() {
     if (sc.QE.w < 0) sc.QE.set(-sc.QE.x, -sc.QE.y, -sc.QE.z, -sc.QE.w);
   }
 
+  _rollRoom(sc, x, z) {
+    const across = ((x - sc.pos.x) * Math.cos(sc.yaw) - (z - sc.pos.z) * Math.sin(sc.yaw)) * sc.push;
+    return across < 0.4 ? 1.9 : 0.8; // more space where it will land
+  }
   /** Is somebody near it who does not push? The car comes over away from the hands. */
   _inTheRoll(sc) {
-    const dx = -Math.cos(sc.yaw) * sc.push, dz = Math.sin(sc.yaw) * sc.push; let any = false;
+    let any = false;
     for (const c of this.crew) {
       if (c.scene !== sc || c.phase < C_OUT || c.task === T_PUSH && c.there) continue;
-      const far = (c.px - sc.pos.x) * dx + (c.pz - sc.pos.z) * dz > -0.4;
+      const needed = this._rollRoom(sc, c.px, c.pz);
       const room = this.space.beyond(sc.index, c.px, c.pz);
-      if (room >= (far ? 1.9 : 0.8)) continue;
+      if (room >= needed) continue;
       if (c.phase === C_WORK && c.now < 0.3 && c.task !== T_PUSH) for (let k = 0; k < 7 && c.task !== T_ASIDE; k++) { // "stand clear!"
-        const a = Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z) + (k & 1 ? 1 : -1) * ((k + 1) >> 1) * 0.4, r = (far ? 2.3 : 1.2) - room; this._shove(c, c.px + Math.sin(a) * r, c.pz + Math.cos(a) * r);
+        const a = Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z) + (k & 1 ? 1 : -1) * ((k + 1) >> 1) * 0.4, r = needed + 0.4 - room; this._shove(c, c.px + Math.sin(a) * r, c.pz + Math.cos(a) * r);
       }
       any = true;
     }
