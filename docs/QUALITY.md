@@ -391,3 +391,17 @@ Run `node tools/crowd-escape.mjs` from the repo root on a WebGL 2 machine with C
 - `node tools/medical-reach.mjs reach.json` uses eight staged recoveries at three frame rates. Of 10,048 settled grip samples, 8,923 came within 6 cm of the scripted target, up from 7,336. This counts the distance to the glove, including misses. A successful script alone does not imply a good grip.
 - The 100-case split medical sweep above went from 15 sustained crew contacts in 12 scenes to zero at its 15 Hz sampling rate. All scenes ended and cleared the area. The 480 separate driver-only ambulance hull reports were unchanged. See “Inside the ambulance” for the vehicle check. This test does not prove clearance between samples or in every crash.
 - The rear passenger exits at the door assigned to that seat. A blocked door or occupied aisle delays boarding or prompts a check of the other side. A sideways step on a pod no longer starts a second walking stride.
+
+## Suit deformation under load
+
+Treat the mesh as cloth panels around moving joints. We fit only the existing weights. A corner at a texture seam shares the fit of its matching corner, and a painted finger, visor or shoe sole stays anchored. The helper fits the driver suit below the belt and the eight crew bodies at three levels of detail. It adds no joint, vertex, material or browser code. The compressed crew file grew by 393 bytes.
+
+Use the original inputs at `c874536` or a fresh export of the same models. The solver expects unmodified inputs. Capture on that same revision with the seeded version of `body_shape.mjs`. These are development jobs. Use the shared queue for captures and fitting.
+
+```sh
+node tools/body_shape.mjs --tracks gp,club --from 15 --runs 5 --hurt helped,arm,unconscious,leg,trapped --every 0.26 --poses poses.json --pose-seed 193
+python tools/fit-suits.py poses.json out --device cuda --assets path/to/original/worker/public
+node tools/body_shape.mjs --tracks circuit1,rot-916937 --from 27 --runs 4 --hurt arm,leg,unconscious --every 0.26 --poses holdout.json --pose-seed 672
+```
+
+The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs before copying them to `worker/public/models/crew.bin` and `worker/public/js/driver-figure-mesh.js`. No texture, index, rest position, normal or bone ID changed. On the two unseen circuits, the driver thigh went from 25 flagged poses to zero out of 6,900. Worst sampled thigh stretch fell from 3.81 to 2.68 times the standing edge length. The sampled crew knees went from 1.42 to 1.29. Some local folds remain. On that same sparse sample the worst elbow edge rose from 2.05 to 2.34. Inspect sleeves in motion as well as checking the body totals.
