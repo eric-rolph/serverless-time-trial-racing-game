@@ -82,7 +82,7 @@ For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --la
 
 The main pedals, rev lights, battery and lock warning follow the selected car, including an AI driver. The smaller rows keep both human requests visible. At the start, the pedals are at rest. At retirement the controls still describe the last driving tick. The retire message advances no physics.
 
-The viewer rebuilds the sixteen wheel positions, steering angles, rotations, tyre loads and temperatures from a four-car recording. The tyre audio uses each wheel's slip. Stepping back restores the wing position. The hands use the steering command because replays contain no device calibration. Pausing at one of your recorded marks shows the simulated pose at that tick. Between samples, including another driver's private marks added by Compare, the viewer interpolates the visuals. The displayed inputs still come from the selected tick.
+The viewer rebuilds the sixteen wheel positions, steering angles, rotations, tyre loads and temperatures from a four-car recording. The tyre audio uses each wheel's slip. Stepping back restores the wing position. The hands use the steering command because replays contain no device calibration. Pausing at either driver's mark shows the simulated pose at that tick. If Compare needs a pose between stored frames, it replays the open recording locally and checks the race again before adding the marks. You can keep watching, choose a different file or close the viewer while it works. Neither file changes. For a differing input the pose comes from the open recording. Between stored poses the viewer interpolates the visuals and reads the selected tick's inputs.
 
 ## When the connection changes
 

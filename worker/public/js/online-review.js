@@ -275,7 +275,7 @@ export function downloadReview(log) {
 
 // Re-simulate on a clean world once, yielding during long races. Afterwards
 // arbitrary seeks and camera switches read a compact, interpolated frame cache.
-export async function replayReview(log, world, { signal, onProgress } = {}) {
+export async function replayReview(log, world, { signal, onProgress, extraTicks = [] } = {}) {
   const view = validate(log, log.event);
   check(world.tick === 0 && world.sims.length === log.cars, "This review needs a fresh matching grid.");
   check(log.v === (world.revision ?? 1), "This recording needs the matching race revision.");
@@ -286,6 +286,13 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   // The shared recorder rejects frames <1/30 s apart. Expand its private
   // time axis so two marked ticks can be adjacent, then undo it on seek.
   const marked = new Set(log.incidents.map(item => item.tick));
+  // A comparison contributes seek points only. Use our verified inputs,
+  // preserve all original events and never copy another car's poses.
+  check(Array.isArray(extraTicks) && extraTicks.length <= MAX_MARKS);
+  for (const tick of extraTicks) {
+    check(bounded(tick, log.tick));
+    marked.add(tick);
+  }
   const exits = new Uint32Array(log.cars), impacts = [];
   const maxImpacts = 32;
   // Four uint16s per tick, at most 563 KiB. Rebuild applied pressures
@@ -370,11 +377,11 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   check(incidents.length === log.incidents.length &&
     incidents.every((item, i) => sameIncident(item, log.incidents[i])), mismatch);
   onProgress?.(1);
-  return player(log, view, incidents, snapshots, scale, impacts, applied, motion);
+  return player(log, view, incidents, snapshots, scale, impacts, applied, motion, marked, stride);
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player(log, view, incidents, snapshots, scale, impacts, applied, motion) {
+function player(log, view, incidents, snapshots, scale, impacts, applied, motion, marked, stride) {
   const interval = {};
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
@@ -408,6 +415,7 @@ function player(log, view, incidents, snapshots, scale, impacts, applied, motion
     highlights: incidents.concat(impacts).sort((a, b) => a.tick - b.tick),
     getStartTime: () => 0, getEndTime: () => log.tick / TICK_RATE,
     getFrameCount: () => snapshots.getFrameCount(),
+    hasPoseAt: tick => bounded(tick, log.tick) && (tick === log.tick || tick % stride === 0 || marked.has(tick)),
     motion: motion.cars,
     sampleAt(timeSec, outCars) {
       const count = snapshots.sampleAt(timeSec * scale, outCars, interval);

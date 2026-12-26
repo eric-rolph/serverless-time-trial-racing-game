@@ -263,6 +263,12 @@ Previously all four tyres used the first tyre's rotation. Counting each tyre's f
 
 With the moving hubs and distance-based detail enabled, two 69.25 s Club runs on this PC produced 77.6 and 79.4 fps on the 1080p host and 75.8 and 77.3 fps on the 1024 x 640 guest. Both hosts measured 18.3 ms p95 and 24.3 ms p99. One run exceeded 50 ms once on each client and the other passed the full frame gate. Both browsers and the offline world agreed on the state of all cars and a finish on tick 27,699. These runs preceded the final audio and inspector changes. The results still vary, especially when both clients share hardware.
 
+### Comparing two recordings
+
+For Caldanche, run `node tools/review-motion.mjs host.json guest.json` and repeat with the files reversed. Both orders of the assisted example passed 155,264 control comparisons and 96 wheel checks each. That includes each driver's two private marks, the start and the finish. The comparison uses the existing frame limit. A second local cache can exist during verification until the viewer switches over. The old view stays available if the check fails.
+
+`node tools/online-smoke.mjs --dir dist --grid --delay 35` compares all four rendered car transforms at a host mark from both seats. With interpolation the host position differed by 1.39 mm in one run. With the additional sampled ticks the test found identical positions and orientations. These are two automated browsers using WebRTC on one PC.
+
 ## Wheel and controller calibration
 
 A simulated wheel swept 41 positions on each of 16 ranges from 180 to 2,520 degrees, including a sensor with different travel on each side of centre. A separate check measured the two front uprights at eleven positions in the released WASM. After removing toe, each angle was within 0.01 degrees of the steering geometry. Chrome showed 90.001 and 134.996 degrees of rim rotation for 90 degrees left and 135 degrees right. The setup test covered range changes, reset, undo and the previous 900-degree profile.
