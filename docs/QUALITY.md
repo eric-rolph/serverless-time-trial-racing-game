@@ -426,3 +426,20 @@ The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs
 - In 600 paired dry Pro keyboard stops with local simulations of online input queues, 417 shortened and 183 stayed identical. Across the changed stops, front lock dropped from 417 to eight. The 164 other locks remain. Short queues, analog controls and Normal mode keep their behavior. See [the test conditions and corner entry trade-off](FORMULA-26.md#queued-online-brake-commands).
 - In the wheel output harness, after 175 ms without a frame, the old buffered impulse was dropped. Peak initial demand in the startup probe fell from 74.73% to 4.22%. Reversed effort spent at most 6 ms pushing the old way in the sampled traces, down from 33–44 ms. These readings describe browser output. Physical motor response, driver comfort and the effect of device-specific filtering still require a wheel test. See [FFB timing](FFB.md#startup-steering-reversals-and-release).
 - The combined local run passed 173 tests in 11 suites. No changes to physics, saved driving commands or leaderboard formats.
+
+### Spectators in a moving camera
+
+The WebGL2 check in `node tools/crowd-escape.mjs` now records wrists, forearms and fingers from the same shaders and model that draw the crowd. A close-up pass follows 112 people over 137 frames, including three wheelchair users and seven builds. The check samples 48 vertices per hand. A contact counts once per actor and frame if a sample enters the inner 88% of a moving torso ellipse.
+
+| Measure | Previous | Current |
+| --- | ---: | ---: |
+| Frames with a hand or forearm deep in the person's own shirt | 5,964 | 0 |
+| Contacts with the next spectator | 2,185 | 517 |
+| Contacts with the previous spectator | 103 | 0 |
+| People with hands at least 17 cm apart vertically in the flinch sample | 3 | 61 |
+
+All measured hip and leg paths matched the fallback. The 224-person movement run retained its 10th, 50th and 90th percentile start times of 0.783, 1.167 and 1.600 seconds. Peak speeds at those percentiles were 2.307, 3.002 and 3.854 m/s. Three further layouts with broad builds recorded zero deep self contacts in 46,032 samples. The proxy leaves some overlap in compressed rows unmeasured.
+
+For a tracking shot the same test compares 1,432 displaced positions against the shader on curves, slopes, multiple scares and recovery. The row displacement and ground checks each differed by less than 0.01 mm. A separate 27 cm forward path in the shader stays inside the original 1.3 m visibility sphere. The previously missing runner appears on high and low detail. This fixture kept one detailed batch and its respective limits of eight and three fine bodies. Escapes cost extra visibility work and can place more occupied cells in view. Sustained frame time on older graphics cards remains unverified.
+
+The integrated local regression run passed 292 tests across eight suites.
