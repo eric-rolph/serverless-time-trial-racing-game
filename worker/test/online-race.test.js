@@ -80,6 +80,83 @@ function room() {
   return { peers, a, b, sent, clock, deliver, pair, grid, begin, settle, drive };
 }
 
+// Replay a sequence of already verified timings on the local clock.
+// Other cases below exercise the wire and verification end to end.
+function measured(delay, frameMs, count, time) {
+  const r = room();
+  r.begin();
+  const { a, clock } = r;
+  a.start(delay, clock.t);
+  a.frameMs = frameMs;
+  for (let i = 0; i < count; ++i) {
+    clock.t = a.zero + 25 * i + time(i);
+    a.noteArrival(i, a.zero + 25 * i);
+  }
+  return r;
+}
+
+it("absorbs ordinary jitter on fast displays without taxing a slow one", () => {
+  const times = i => i % 5 ? 78 : 97;
+  const fast = measured(90, 1000 / 120, 120, times).a;
+  const slow = measured(90, 1000 / 30, 120, times).a;
+  expect(fast.reserve).toBeGreaterThan(5);
+  expect(fast.reserve).toBeLessThanOrEqual(16);
+  expect(slow.reserve).toBe(0);
+  expect(fast.exchange).toBe(slow.exchange);
+  expect(fast.trim).toBe(0);
+});
+
+it("gives back only sustained excess delay and resets it between rounds", () => {
+  expect(measured(155, 16, 38, () => 35).a.trim).toBe(0);
+  expect(measured(55, 16, 200, () => 35).a.trim).toBe(0);
+  const { a, clock } = measured(155, 16, 1200, () => 35);
+  expect(a.arrivals.length).toBe(40);
+  expect(a.delay).toBe(155);
+  expect(a.trim).toBeGreaterThan(90);
+  expect(a.trim).toBeLessThanOrEqual(100);
+  expect(a.world.tick).toBe(0);
+  a.start(25, clock.t);
+  expect(a.trim).toBe(0);
+  expect(a.jitter).toBe(0);
+  expect(a.arrivals).toEqual([]);
+});
+
+it("does not treat a backlog delivered together as a faster route", () => {
+  const { a, clock } = measured(155, 16, 1, () => 40);
+  clock.t += 500;
+  for (let i = 1; i <= 50; ++i) a.noteArrival(i, clock.t - 8);
+  expect(a.arrivals).toHaveLength(2);
+  expect(a.trim).toBe(0);
+});
+
+it("gives up recovered time on a missing disclosure without advancing either car", () => {
+  const { a, clock } = room();
+  a.world = world();
+  a.start(155, clock.t);
+  a.phase = "live";
+  a.trim = 90;
+  a.budget = 10;
+  clock.t += 145;
+  expect(a.step()).toBeNull();
+  expect(a.world.tick).toBe(0);
+  expect(a.trim).toBe(10);
+  clock.t += 20;
+  expect(a.step()).toBeNull();
+  expect(a.trim).toBe(0);
+  expect(a.stalls).toBe(1);
+});
+
+it("does not grant extra time before voiding a frozen race", () => {
+  const { a, clock } = room();
+  a.world = world();
+  a.start(155, clock.t);
+  a.trim = 90;
+  clock.t += 155 - 90 + 701;
+  a.pump();
+  expect(a.phase).toBe("void");
+  expect(a.world.tick).toBe(0);
+});
+
 it("samples each held key at its own deadline when rendering stalls across a tap", async () => {
   const r = room(), taps = [];
   r.begin();

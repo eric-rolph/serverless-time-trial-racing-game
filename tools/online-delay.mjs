@@ -1,5 +1,6 @@
 // Run with Node 22+ from the root of the Apex source checkout. No network.
 // --matrix for asymmetric clocks and stalls, --grid for mixed four-car races.
+// --links for repeatable relay-free jitter, ordered retries and route changes.
 // --aids runs both drivers' pedals through the shared tyre controller.
 // Replays one fixed pair of pre-recorded, legal inputs. This tests the protocol
 // and the local WASM worlds. It cannot test subjective handling or ICE success.
@@ -14,6 +15,10 @@ const { ABS, TC } = await import(here("public/js/online-pedals.js"));
 const aids = process.argv.includes("--aids");
 const grid = process.argv.includes("--grid");
 const matrix = process.argv.includes("--matrix");
+const links = process.argv.includes("--links");
+const seed = Number(process.argv.find(a => a.startsWith("--seed="))?.slice(7) ?? 0);
+assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff);
+assert.ok(!(matrix && links), "choose either --matrix or --links");
 // Model an input timer delivered 1.5 ms after its deadline. A blocked
 // main thread still delays both the timer and the next frame.
 const frameOnly = process.argv.includes("--frame-only");
@@ -43,13 +48,21 @@ function qtile(a,p){const b=[...a].sort((x,y)=>x-y);return b.length?+b[Math.ceil
 // and inputs always come from the reference lap. Separate time spent waiting
 // to sample a control from time spent waiting to apply the verified pair.
 async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
-  shift = 0, outage = 0, asym = 0, stall = 0, blocked = 1, dispatch = 0 }) {
+  shift = 0, outage = 0, asym = 0, stall = 0, blocked = 1, dispatch = 0,
+  jitter = 0, every = 0, retry = 0, restore = Infinity }) {
+  const sequences = [0, 0], seeds = [14929 ^ seed, 7411 ^ seed];
+  // Deterministic and independent of the commitment bytes. Vary the
+  // transit of each packet without changing control deadlines or clocks.
+  const vary = seat => {
+    seeds[seat] = (Math.imul(1664525, seeds[seat]) + 1013904223) >>> 0;
+    return (seeds[seat] / 2147483648 - 1) * jitter;
+  };
   let time = 0, ready = false, bytes = 0, sent = 0;
   const origin = [0, 53421], frame = [0, 0], rate = [fps, guest];
   const wires = [[], []], worlds = await Promise.all([field(), field()]);
   const samples = [[], []], readings = worlds.map(() => ({
     due: 0, paused: 0, held: 0, moved: null, longest: 0, maxStep: 0,
-    applied: [], observed: [], lateSample: [], reserve: [],
+    applied: [], observed: [], lateSample: [], reserve: [], gaps: [], steady: [],
   }));
   const racers = worlds.map((world, seat) => new OnlineRace({
     seat, event: "virtual-club", cars: grid ? 4 : 2, now: () => time + origin[seat],
@@ -64,7 +77,11 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     send: data => {
       const wire = wires[1 - seat], start = racers[seat].zero - origin[seat], elapsed = time - start;
       let transit = rtt / 2 + (seat ? -asym : asym);
-      if (elapsed >= 2000) transit += shift / 2;
+      if (elapsed >= 2000 && elapsed < restore) transit += shift / 2;
+      if (elapsed >= 0 && (jitter || every)) {
+        transit = Math.max(1, transit + vary(seat));
+        if (every && ++sequences[seat] % every === 0) transit += retry;
+      }
       // Optional fixed scheduling cost per commitment and disclosure. The
       // actual WebCrypto calls still run. This is an assumption, not a CPU timing.
       if (data[0] === "c" || data[0] === "d") transit += dispatch;
@@ -113,6 +130,7 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
         if (w.tick % 10 !== 1) continue;
         const { scheduled, sampled } = samples[i][Math.floor(w.tick / 10)];
         r.applied.push(time - scheduled);
+        if (scheduled >= p.zero - origin[i] + 4000) r.steady.push(time - scheduled);
         r.observed.push(time - sampled);
         r.lateSample.push(sampled - scheduled);
         r.reserve.push(p.reserve);
@@ -122,7 +140,10 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
         if (w.tick === before) ++r.paused;
       }
       if (w.tick > before) {
-        if (r.moved !== null) r.longest = Math.max(r.longest, time - r.moved);
+        if (r.moved !== null) {
+          r.longest = Math.max(r.longest, time - r.moved);
+          r.gaps.push(time - r.moved);
+        }
         r.moved = time;
         r.maxStep = Math.max(r.maxStep, (w.tick - before) * 2.5);
       } else if (r.moved !== null && p.phase === "live") ++r.held;
@@ -143,6 +164,8 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     scheduleP95: qtile(r.applied, .95), scheduleMax: qtile(r.applied, 1), sampleP95: qtile(r.lateSample, .95),
     reserveP95: qtile(r.reserve, .95), stallFrames: r.paused, dueFrames: r.due, stationary: r.held,
     longestGap: +r.longest.toFixed(1), maxStep: r.maxStep,
+    over50: r.gaps.filter(t => t > 50 + 1e-6).length, gapP99: qtile(r.gaps, .99),
+    settledP50: qtile(r.steady, .5), settledP95: qtile(r.steady, .95),
   }));
   const skew = racers[0].zero - (racers[1].zero - origin[1]);
   return { name, rtt, buffer: racers[0].delay ?? null, ...peers[0], peers,
@@ -150,7 +173,26 @@ async function run({ name, rtt, fps = 60, guest = fps, phase = 0, spike = 0,
     status: ok ? "matched" : "void", tick: worlds[0].tick, bytes, sent, reason: racers.find(p => p.error)?.error };
 }
 
-const profiles = matrix ? [
+const profiles = links ? [
+  // The RTT is a base, with independent one-way variation after launch.
+  // Reliable delivery keeps later messages behind an occasional retry.
+  { name: "stable", rtt: 35 },
+  { name: "mild", rtt: 35, jitter: 5 },
+  { name: "uneven", rtt: 35, jitter: 18 },
+  { name: "slow screen", rtt: 35, jitter: 18, guest: 30 },
+  { name: "uneven fast", rtt: 70, jitter: 22, fps: 120, guest: 120 },
+  { name: "cross region", rtt: 160, jitter: 18, asym: 25 },
+  { name: "ordered retry", rtt: 45, jitter: 6, every: 113, retry: 100 },
+  { name: "short bursts", rtt: 45, jitter: 10, spike: 60 },
+  { name: "increasing", rtt: 35, shift: 100, jitter: 6 },
+  { name: "recovering", rtt: 135, shift: -100, jitter: 6 },
+  { name: "temporary", rtt: 35, shift: 100, jitter: 6, restore: 9000 },
+  { name: "brief improvement", rtt: 135, shift: -100, restore: 11000, jitter: 6 },
+  { name: "borderline", rtt: 90, shift: -32, jitter: 7 },
+  { name: "strong variation", rtt: 75, jitter: 32, fps: 60, guest: 120 },
+  { name: "one outage", rtt: 45, outage: 350, jitter: 8 },
+  { name: "long outage", rtt: 45, outage: 950, jitter: 8 },
+].map(p => ({ phase: 4.25, dispatch: 1.5, guest: 60, ...p })) : matrix ? [
   ...[35, 80, 100, 150, 190, 200].map(rtt => ({ name: rtt + " ms 60/120", rtt, fps: 60, guest: 120 })),
   ...[35, 100, 150, 200].map(rtt => ({ name: rtt + " ms 120/30", rtt, fps: 120, guest: 30 })),
   { name: "100 ms 30/60", rtt: 100, fps: 30, guest: 60 },
@@ -173,4 +215,4 @@ for (const [index, row] of results.entries()) {
   const refusal = profiles[index].rtt > 450 || profiles[index].outage > 700 || profiles[index].stall > 700;
   assert.equal(row.status, refusal ? "void" : "matched", row.name);
 }
-console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,aids,frameOnly,profiles,results},null,2));
+console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,links,seed,aids,frameOnly,profiles,results},null,2));
