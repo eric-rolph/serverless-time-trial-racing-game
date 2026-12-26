@@ -4,6 +4,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { AIR, AIR_GLSL, CLOUD_VIEW, CloudLayer, patchFogChunk, setAir } from "./nature-sky.js";
 import { LOW_PICTURES } from "./loader.js";
+import { batchPanelShadows } from "./panel-shadows.js";
 
 const smoothstep = (u) => u * u * (3 - 2 * u);
 const DEG = Math.PI / 180;
@@ -1923,6 +1924,7 @@ export class Lighting {
     this._applyShadowFlags();
     this._drawOnce();
     this._tagProbeLayer();
+    batchPanelShadows(renderer, car);
 
     if (!(scene.background instanceof THREE.Color)) scene.background = new THREE.Color();
     this.update();
@@ -2054,6 +2056,7 @@ export class Lighting {
   // Context restoration recreates buffers from CPU data, but offscreen
   // textures have lost their pixels. Re-bake them on the next real frame.
   restoreContext() {
+    batchPanelShadows(this.renderer, this.car);
     this._probe?.dispose();
     this._probe = null;
     this._probeFailed = false;

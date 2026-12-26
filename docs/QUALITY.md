@@ -284,6 +284,21 @@ The previous client could ask the graphics driver for its first indexed characte
 
 These single runs used the same 74.845 s Club driving trace, nine held files and a 56,295-vertex replacement mesh on a Ryzen 7 9800X3D and an RTX 5090. They measure a specific hitch on that machine. They do not establish GTX 1080 performance, a faster average or a shorter download. `--draws` adds per-draw timing and upload data for diagnosis and changes the workload. Leave it off for performance comparisons.
 
+## Car shadows
+
+The side panels use several paint materials. When the entire indexed surface casts the same opaque shadow, a single draw can cover all those groups. The colour pass still uses the original paint. Movement, crumpling and visibility use the same meshes.
+
+Run `node tools/panel-shadow-check.mjs` with Chrome and the tools dependencies installed. It compares every byte of the 1024 × 1024 shadow map and a 384 × 384 colour image on the same GPU, before and after grouping. Cases include the starting grid, low sun, a dent, a missing wing and reset. All ten comparisons matched on the RTX 5090.
+
+| Isolated body, one directional light | Triangles | Previous shadow draws | Grouped |
+| --- | ---: | ---: | ---: |
+| Detailed body | 111,356 | 76 | 59 |
+| Detailed, missing wing | 106,764 | 74 | 58 |
+| Fallback body | 49,136 | 89 | 62 |
+| Fallback, missing wing | 48,548 | 86 | 61 |
+
+These counts cover the car model in one shadow pass. Total frame time also depends on the rest of the scene, reflections, shading and browser load.
+
 ## Incident review and wheel motion
 
 Run `node tools/review-motion.mjs` with the staged kernel. The default case uses the archived Caldanche revision 1 race. Give it a four-car recording from that circuit to check another version. It replays the inputs in a second world, checks each active driver's controls on every tick and compares all the wheels at recorded marks, incidents, start and finish. It samples intermediate wheel errors every ten ticks.
