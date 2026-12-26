@@ -2,6 +2,7 @@
 // Two controls every 25 ms, no SDP, network addresses, identities or positions.
 // v1 fixes the dry stock setup, starting grid and deterministic AI rules.
 import { RaceReplayRecorder } from "./replay.js";
+import { MAX_CROSSINGS, ReviewPasses } from "./review-passes.js";
 import { ReviewMotion } from "./online-motion.js";
 import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
 import { CLUB_REVISION } from "./club-driver.js";
@@ -295,11 +296,12 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   }
   const exits = new Uint32Array(log.cars), impacts = [];
   const maxImpacts = 32;
+  const passes = world.track ? new ReviewPasses(world) : null;
   // Four uint16s per tick, at most 563 KiB. Rebuild applied pressures
   // locally. The file only carries the two agreed requests.
   const applied = log.v === RACE_REVISION ? new Uint16Array(4 * log.tick) : null;
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
-  const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts;
+  const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts - MAX_CROSSINGS;
   const stride = Math.max(scale, Math.ceil(log.tick / room));
   const capacity = Math.min(RaceReplayRecorder.MAX_FRAMES, log.tick + 1);
   const motion = new ReviewMotion(log.cars, capacity, log.tick, GROUP);
@@ -347,6 +349,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
     check(!world.result, mismatch);
     world.step(pair, repeatImpact, firstContact);
+    if (passes?.step(world)) marked.add(world.tick);
     motion.step(world.states);
     if (i % GROUP === 0) motion.recordControls(i + 1, world.inputs);
     if (applied) for (let seat = 0; seat < 2; ++seat) {
@@ -390,7 +393,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     const closingKmh = contacts.get(e.tick + "/" + e.seats.join("/"));
     check(Number.isInteger(closingKmh), mismatch);
     return { ...e, closingKmh };
-  }).concat(impacts).sort((a, b) => a.tick - b.tick);
+  }).concat(impacts, passes?.events ?? []).sort((a, b) => a.tick - b.tick);
   onProgress?.(1);
   return player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits });
 }

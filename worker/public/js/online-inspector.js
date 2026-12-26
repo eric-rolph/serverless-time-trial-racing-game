@@ -25,8 +25,8 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
     const selected = markers[list.selectedIndex];
     markers = [start, ...own, ...extra].sort((a, b) => a.tick - b.tick);
     list.replaceChildren(...markers.map(({ tick, kind, seats }) => new Option(
-      [(tick / 400).toFixed(2) + " s", kind,
-        seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
+      [(tick / 400).toFixed(2) + " s", kind === "Pass" ? seats.map(seatLabel).join(" passes ") : kind,
+        kind === "Pass" ? "" : seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
     if (selected) list.selectedIndex = Math.max(0, markers.indexOf(selected));
     showPair();
   }
@@ -105,9 +105,11 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
       last = tick;
       const m = markers[list.selectedIndex];
       const hit = m?.tick === tick && Number.isInteger(m.closingKmh);
+      const pass = m?.tick === tick && m.kind === "Pass";
       const link = log.rtt + " ms ping  ·  " + waitCount(log.stalls);
-      frame.textContent = "Tick " + tick + "  ·  " + (hit ? m.closingKmh + " km/h closing" : link);
-      frame.title = hit ? "Closing speed at the point of contact. " + link : "";
+      frame.textContent = "Tick " + tick + "  ·  " + (hit ? m.closingKmh + " km/h closing" :
+        pass ? (m.overlapTicks / 400).toFixed(1) + " s alongside" : link);
+      frame.title = hit ? "Closing speed at the point of contact. " + link : pass ? link : "";
       const { requested, applied } = view.review.drivingAt(tick);
       drivers.forEach((seat, i) => {
         const row = rows[i].parentElement.children;

@@ -60,6 +60,7 @@ export class OnlineWorld {
     if (revision !== 1 && revision !== RACE_REVISION && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
     this.revision = revision;
     this.pedals = revision === RACE_REVISION ? [new OnlinePedals(), new OnlinePedals()] : null;
+    this.track = track;
     this.sims = sims;
     this.states = sims.map((s, i) => place(s, track, i, n));
     const Driver = revision === 1 ? OnlineBot : ClubDriver;

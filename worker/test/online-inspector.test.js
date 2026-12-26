@@ -167,3 +167,27 @@ it("ignores abandoned builds after a new comparison, a failure or closing the re
   expect(view.review).toBe(original);
   expect(view.recording).toBe(original);
 });
+
+it("opens a pass on the overtaking driver and keeps both controls on rewind", () => {
+  const { list, host, guest, dom } = panel();
+  const view = { timeSec: 0, review: {
+    log: { seat: 1, tick: 6400, rtt: 44, stalls: 0 },
+    highlights: [{ tick: 4000, kind: "Pass", seats: [2, 1], overlapTicks: 600 }],
+    drivingAt: () => ({ requested: [{}, { steer: 0, throttle: 0, brake: 0 }] }),
+    aiAt: () => ({ steer: 0, throttle: 65535, brake: 0 }),
+  } };
+  const focus = vi.fn(), jump = vi.fn(t => { view.timeSec = t; });
+  const ui = inspector(view, { jump, focus, close: vi.fn() });
+  expect(list.replaceChildren.mock.calls[0][1].label).toContain("AI 1 passes Guest");
+  list.onchange();
+  ui.update(1);
+  expect(focus).toHaveBeenLastCalledWith(1);
+  expect(dom.Frame.textContent).toContain("1.5 s alongside");
+  dom.Rewind.onclick();
+  ui.update(1);
+  expect(dom.Frame.textContent).toContain("44 ms ping");
+  expect([host.textContent, guest.textContent]).toEqual(["AI 1", "Guest"]);
+  guest.onclick();
+  expect(focus).toHaveBeenLastCalledWith(-1);
+  ui.hide();
+});

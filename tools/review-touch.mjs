@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Exercise both replay transports in the 3D client. Run through the shared GPU queue.
-// node tools/review-touch.mjs [--dir dist] [--out path/to/screenshots]
+// node tools/review-touch.mjs [--dir dist] [--out path/to/screenshots] [--passes Apex-Club-Pedals.json]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 
-const { values: { dir, out } } = parseArgs({ options: {
-  dir: { type: "string", default: "public" }, out: { type: "string" },
+const { values: { dir, out, passes } } = parseArgs({ options: {
+  dir: { type: "string", default: "public" }, out: { type: "string" }, passes: { type: "string" },
 } });
 assert.ok(["public", "dist"].includes(dir));
 if (out) await mkdir(out, { recursive: true });
@@ -53,7 +53,7 @@ try {
         return errors;
       });
       for (const id of ["playRecording", "stepBack", "stepFwd", "reviewRate", "reviewCamera", "reviewDirector",
-        mode === "online" ? "reviewFocus" : "reviewTurn"]) assert.ok(await el(id).isVisible(), id);
+        mode === "guide" ? "reviewTurn" : "reviewFocus"]) assert.ok(await el(id).isVisible(), id);
       errors.push(...issues.map(e => mode + " " + width + " " + e));
       if (out) await page.screenshot({ path: join(out, mode + width + ".png") });
     }
@@ -66,8 +66,21 @@ try {
   }
   await el("onlineTab").tap();
   await page.locator("#onlineRoom[open]").waitFor();
-  await el("onlineFile").setInputFiles(file("../worker/test/fixtures/club-race-v1.json"));
-  await el("onlineInspector").waitFor({ timeout: 120000 });
+  async function openReplay(source) {
+    await el("onlineFile").setInputFiles(source);
+    try {
+      await page.waitForFunction(() => !document.getElementById("onlineInspector").hidden ||
+        document.getElementById("onlineStatus").hasAttribute("data-error") ||
+        !document.getElementById("onlineSwitch").hidden, null, { timeout: 120000 });
+      assert.ok(await el("onlineInspector").isVisible());
+    } catch (e) {
+      console.error("Replay did not open", await el("onlineStatus").textContent(),
+        await el("onlineCircuit").textContent(), errors);
+      if (out) await page.screenshot({ path: join(out, "failed.png") });
+      throw e;
+    }
+  }
+  await openReplay(file("../worker/test/fixtures/club-race-v1.json"));
   await el("onlineIncident").selectOption({ value: "731" });
   await page.waitForFunction(() => document.getElementById("onlineFrame").textContent.includes("km/h closing"));
   const impact = await el("onlineFrame").innerText();
@@ -89,6 +102,20 @@ try {
   assert.deepEqual(await pair(), ["Host", "Guest"]);
   await el("reviewFocus").tap();
   await el("onlineReviewExit").tap();
+  if (passes) {
+    // The two-driver practice kit also contains the same event with the newer AI.
+    await openReplay(passes);
+    await el("onlineIncident").selectOption({ value: "4541" });
+    await page.waitForFunction(() => document.getElementById("onlineFrame").textContent.includes("3.9 s alongside"));
+    assert.deepEqual(await pair(), ["AI 2", "Host"]);
+    assert.match(await page.locator("#onlineIncident option:checked").innerText(), /AI 2 passes Host/);
+    assert.equal(await el("reviewFocus").innerText(), "AI 2");
+    await check("passes");
+    await el("onlineIncident").selectOption({ value: "10169" });
+    await page.waitForFunction(() => document.getElementById("onlineFrame").textContent.includes("3.2 s alongside"));
+    assert.deepEqual(await pair(), ["AI 1", "Host"]);
+    await el("onlineReviewExit").tap();
+  }
   await el("onlineLeave").tap();
   await page.setViewportSize({ width: 390, height: 844 });
   await el("watchGuide").tap();

@@ -43,6 +43,21 @@ A pass requires a change of order by more than two track stations and a half sec
 
 Run `node tools/club-check.mjs new-report.json --extended` on an unused path. Check the contact counts, finish reasons, deployment during braking, synchronisation and laps. The comparison used the same evaluator and kernel throughout. The extra patterns include simultaneous starts, a sudden stop and a pair of late starts. The sudden stop observation ends after 12 seconds.
 
+### Timing passes in a saved race
+
+Run `node tools/club-corners.mjs path-to-new-report.json` in the shared queue. The report records the lane at peak curvature, nearby traffic, time alongside, place changes, events, finish and final state. Each track has four starts with the two scripted drivers swapping seats against the same two AI. Data below begins four seconds after the lights. A jump is more than 0.5 m in a single 400 Hz step, equivalent to over 720 km/h. The comparison uses the same simulation state for both readings.
+
+| Track | Car steps | Jumps before | Jumps after | Largest step before / after | Passes | In turns |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Club | 429,040 | 10,745 | 0 | 1.572 / 0.167 m | 7 | 7 |
+| GP | 633,032 | 24,387 | 0 | 1.473 / 0.195 m | 12 | 5 |
+| 916936 | 708,752 | 20,023 | 0 | 1.614 / 0.195 m | 16 | 8 |
+| 916937 | 596,344 | 19,047 | 0 | 1.565 / 0.181 m | 9 | 9 |
+
+The nearest road sample can be ahead of the car. Projecting between adjacent road sections removes the jump as the nearest sample changes. Only the timing display and replay use this distance. The referee, AI and finishing order keep the original physics.
+
+All sixteen races finished without a logged collision or track exit. The viewer looks for one full length clear for half a second after drawing level. This differs from the older station count above. Most overtakes are early because the scripted starts are staggered. A judgement about the quality of the racing needs drivers of similar pace over a full lap.
+
 ## Where the driving changed
 
 - **Controls.** The online control loop now uses the scheduled time of each 25 ms sample. A short key press during a slow render no longer applies to all the samples it delayed. The input tests include a press 12 ms after lights out and release at 57 ms during an 80 ms frame. Confirmed simulation still governs contact, times and review. See the [delay and interruption comparison](ONLINE.md#local-timing-comparison).
