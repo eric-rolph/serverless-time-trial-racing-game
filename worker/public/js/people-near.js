@@ -16,7 +16,7 @@
 // a table, so everybody carries one hair and one hat at most and no style costs a draw.
 import * as THREE from "../vendor/three.module.js";
 import { atmoCacheKey } from "./lighting.js";
-import { get, picture, sizedTexture, FOR_EXTRAS } from "./loader.js";
+import { get, sceneryImage, stageScenery, FOR_EXTRAS } from "./loader.js";
 import { unpacked } from "./packed.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 
@@ -574,14 +574,23 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   people.name = "Who is close by";
   const byte = () => ({ value: blank(THREE.UnsignedByteType) }), num = () => ({ value: blank(THREE.FloatType) });
   const own = {
-    uPeople: { value: people }, uPoseCrowd: { value: null }, uPoseDay: num(), uPoseLife: { value: poseLife }, uBodies: num(), uShapes: num(), uGrid: { value: new THREE.Vector2(24, 13) },
+    uPeople: { value: people }, uPoseCrowd: { value: null }, uPoseDay: num(), uPoseLife: { value: poseLife }, uBodies: { value: blank(THREE.FloatType, BODY_TEXELS) }, uShapes: num(), uGrid: { value: new THREE.Vector2(24, 13) },
     uMask: byte(), uFolds: byte(), uFaces: byte(), uShirts: byte(), uStrands: byte(), uCrowdWet: crowd.uCrowdWet, uCrowdNight: crowd.uCrowdNight,
   };
   // One draw call: three.js sends the list of ranges to the graphics card in one go, and the shader finds its person by the
   // number of the range. Only the lists are used, not the matrices of a batched mesh.
   const mesh = new THREE.BatchedMesh(CAP_ALL, 3, 3, nearMaterial(own, atmosphere));
   mesh.name = "People close by";
-  for (const [name, n] of [["position", 3], ["normal", 3], ["nUv", 4], ["nBone", 4], ["nWeight", 4], ["nEx", 4]]) mesh.geometry.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * n), n));
+  // Draw an empty triangle while the loading screen is up. The driver
+  // needs the same integer formats and indexed batch as the real mesh.
+  const attributes = [
+    ["position", Int16Array, true], ["normal", Int8Array, true], ["nUv", Uint16Array, true],
+    ["nBone", Uint8Array, false], ["nWeight", Uint8Array, true], ["nEx", Uint8Array, false],
+  ];
+  for (const [name, ArrayType, normalized] of attributes) {
+    mesh.geometry.setAttribute(name, new THREE.BufferAttribute(new ArrayType(12), 4, normalized));
+  }
+  mesh.geometry.setIndex(new THREE.BufferAttribute(new Uint16Array([0, 1, 2]), 1));
   mesh.frustumCulled = mesh.sortObjects = mesh.perObjectFrustumCulled = false;
   mesh.matrixAutoUpdate = false;
   mesh.castShadow = false;
@@ -589,7 +598,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   mesh.visible = false;
   mesh.raycast = () => {};
   mesh.userData.skipShadowCast = mesh.userData.skipProbe = true;
-  mesh.onBeforeRender = (renderer) => capture(renderer);
+  mesh.onBeforeRender = (renderer, scene) => {
+    capture(renderer);
+    if (scene?.userData.apexPrewarm && !drawn) {
+      mesh._multiDrawStarts[0] = 0;
+      mesh._multiDrawCounts[0] = 3;
+      mesh._multiDrawCount = 1;
+    }
+  };
+  mesh.onAfterRender = () => { mesh._multiDrawCount = drawn; };
   root.add(mesh);
   // Shadows of the people of crowd-life.js; the stands have flat ones of their own, and race-day-world.js casts its own.
   const casters = blank(THREE.FloatType, INSTANCE / 4, CAST_MAX), castRows = casters.image.data, [unseen, castMaterial] = shadowMaterials({ ...own, uPeople: { value: casters } });
@@ -1014,6 +1031,8 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       t.needsUpdate = true;
       return t;
     };
+    g.dispose();
+    mesh._multiDrawCount = 0;
     own.uGrid.value.set(file.nt, file.nr);
     own.uShapes.value = table(file.shapes, file.wide, "Hair and hats");
     own.uBodies.value = table(file.frames, BODY_TEXELS, "Bodies at rest");
@@ -1029,9 +1048,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
 
   async function load(base = "") {
     try {
-      const loader = new THREE.TextureLoader();
       const tex = async (file, { srgb = false, repeat = false } = {}) => {
-        const t = await picture(base + "/textures/" + file + ".webp", async (u) => sizedTexture(await loader.loadAsync(u), false));
+        const t = new THREE.Texture(await sceneryImage(base + "/textures/" + file + ".webp"));
+        t.flipY = false;
         t.name = file;
         t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
         t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
@@ -1044,8 +1063,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
         if (!r.ok) throw new Error(`people.bin: ${r.status}`);
         return readPeople((await unpacked(new Uint8Array(await r.arrayBuffer()))).buffer);
       };
-      tex("people_windows", { srgb: true }).then((t) => { windowPeople.value = t; }, () => {});
+      tex("people_windows", { srgb: true }).then(t => stageScenery([t])).then(([t]) => { windowPeople.value = t; }, () => {});
       const [file, uFaces, uShirts, uStrands, uMask, uFolds] = await Promise.all([model(), tex("people_faces", { srgb: true }), tex("people_shirts"), tex("people_hair", { repeat: true }), tex("people_masks"), tex("people_folds")]);
+      await stageScenery([uFaces, uShirts, uStrands, uMask, uFolds]);
       use(file, { uFaces, uShirts, uStrands, uMask, uFolds });
     } catch (error) {
       broken = true;

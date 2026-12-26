@@ -125,6 +125,31 @@ describe("who is drawn", () => {
     expect(renderer.at).toBe(home); expect(near.ready).toBe(false);
   });
 
+  it("primes an indexed batch with the actual layout, only during warm-up", () => {
+    const { near } = stage(), { mesh } = near, scene = new THREE.Scene();
+    const layout = () => Object.entries(mesh.geometry.attributes).map(([name, attr]) =>
+      [name, attr.array.constructor.name, attr.itemSize, attr.normalized]);
+    const before = layout(), index = mesh.geometry.index.array.constructor;
+    const draw = () => {
+      mesh.onBeforeRender({}, scene);
+      const n = mesh._multiDrawCount;
+      mesh.onAfterRender();
+      return n;
+    };
+    expect(draw()).toBe(0);
+    scene.userData.apexPrewarm = true;
+    expect(draw()).toBe(1);
+    expect(mesh._multiDrawCounts[0]).toBe(3);
+    expect(mesh._multiDrawCount).toBe(0);
+    expect(mesh.visible).toBe(false);
+    near.use(file(), {});
+    expect(layout()).toEqual(before);
+    expect(mesh.geometry.index.array.constructor).toBe(index);
+    expect(draw()).toBe(1);
+    delete scene.userData.apexPrewarm;
+    expect(draw()).toBe(0);
+  });
+
   it("draws nobody until the files are there", () => {
     const { pool, near, cam } = stage();
     people(pool, 20);

@@ -74,6 +74,58 @@ export async function sizedTexture(t, flip = t.flipY) {
   return t;
 }
 
+let upload = null, staged = Promise.resolve();
+export function stageSceneryWith(send) { upload = send; }
+/** Upload a complete set after all of its files decode. One missing image
+ * leaves the simple models in use without stranding any textures on the GPU. */
+export function stageScenery(textures) {
+  if (!upload) return Promise.resolve(textures);
+  const send = upload;
+  const next = staged.then(async () => {
+    try {
+      for (const texture of textures) await send(texture);
+      return textures;
+    } catch (error) {
+      for (const texture of textures) {
+        texture.dispose();
+        texture.image?.close?.();
+      }
+      throw error;
+    }
+  });
+  staged = next.catch(() => {});
+  return next;
+}
+
+/** Decode unflipped scenery images off the draw path. Colour conversion
+ * stays with the material so normal maps and masks keep their data. */
+export function sceneryImage(url) {
+  return picture(url, async (here, compact, blob) => {
+    let image;
+    if (typeof createImageBitmap === "function") {
+      try {
+        image = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+      } catch { /* A browser may only support this image format in an image element. */ }
+    }
+    if (!image) {
+      image = new Image();
+      if (image.decode) {
+        image.src = here;
+        await image.decode();
+      } else {
+        await new Promise((resolve, reject) => {
+          image.onload = resolve;
+          image.onerror = reject;
+          image.src = here;
+        });
+      }
+    }
+    const result = compact ? image : await sized(image);
+    if (result !== image) image.close?.();
+    return result;
+  });
+}
+
 /** The second argument tells the decoder when the file is already half size.
  *  An older build or the practice server can still use the original file. */
 export async function picture(url, load, options = FOR_EXTRAS) {
@@ -86,6 +138,6 @@ export async function picture(url, load, options = FOR_EXTRAS) {
 }
 
 async function decode(response, load, compact) {
-  const here = URL.createObjectURL(await response.blob());
-  try { return await load(here, compact); } finally { URL.revokeObjectURL(here); }
+  const blob = await response.blob(), here = URL.createObjectURL(blob);
+  try { return await load(here, compact, blob); } finally { URL.revokeObjectURL(here); }
 }
