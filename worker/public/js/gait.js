@@ -77,6 +77,7 @@ export class Gait {
 
   reset() {
     this.cut = true;
+    this.sill = null;
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
@@ -460,6 +461,28 @@ export class Gait {
     this.P[i] += clamp(want - this.P[i], -rate * dt, rate * dt);
   }
 
+  // Swivel the thigh about the hip-to-ankle line beside a vehicle.
+  // Keep the foot planted and prefer the smallest turn that clears the sill.
+  _turnKnee(f, o, gap, yaw, x, y, z, d, previous) {
+    const nx = this.sillX, nz = this.sillZ;
+    const u = nx * f[o] + nz * f[o + 2], v = nx * f[o + 3] + nz * f[o + 5], w = nx * f[o + 6] + nz * f[o + 8];
+    const k = Math.acos(clamp((d * d - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -0.92, 1));
+    const bend = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k));
+    let best = yaw, score = Infinity;
+    for (let j = 0; j <= 12; j++) {
+      const trial = clamp(yaw + (j & 1 ? 1 : -1) * Math.ceil(j / 2) * 0.1, -1.05, 1.05);
+      const s = Math.sin(trial), c = Math.cos(trial);
+      const a = Math.atan2(c * x - s * z, Math.max(1e-4, -y));
+      const h = Math.asin(clamp(s * x + c * z, -1, 1)) + bend;
+      const side = Math.sin(a) * Math.cos(h), ahead = Math.sin(h);
+      const room = gap + THIGH * (u * (c * side + s * ahead) - v * Math.cos(a) * Math.cos(h) + w * (c * ahead - s * side));
+      const cost = Math.max(0, 0.07 * this.s - room) + 0.012 * Math.abs(trial - yaw) + 0.007 * Math.abs(trial - previous);
+      if (cost < score) { score = cost; best = trial; }
+      if (!j && room >= 0.07 * this.s) break;
+    }
+    return best;
+  }
+
   /**
    * Both legs from the pelvis as it is drawn (columns x, y, z and the place, at `o` in `f`) to the feet. For each side: turned out, spread,
    * hip, knee, foot against the shin, foot tilted. `P` with its indices: the angles of the pose, for those who sit or lie.
@@ -494,7 +517,13 @@ export class Gait {
       if (this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;
       // into the frame of the pelvis
       const dx = (f[o] * x + f[o + 1] * y + f[o + 2] * z), dy = (f[o + 3] * x + f[o + 4] * y + f[o + 5] * z), dz = (f[o + 6] * x + f[o + 7] * y + f[o + 8] * z), l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      const face = Math.atan2(f[o + 6], f[o + 8]), t = clamp(wrap(w - face), -0.95, 0.95), ct = Math.cos(t), st = Math.sin(t);
+      const face = Math.atan2(f[o + 6], f[o + 8]);
+      let t = clamp(wrap(w - face), -0.95, 0.95);
+      if (this.sill !== null && !this.held && b > 0.95) {
+        const gap = jx * this.sillX + jz * this.sillZ - this.sill;
+        if (gap < 0.5 * s) t = this._turnKnee(f, o, gap, t, dx / l, dy / l, dz / l, D, keep ? was[q] : t);
+      }
+      const ct = Math.cos(t), st = Math.sin(t);
       const x1 = (ct * dx - st * dz) / l, z1 = (st * dx + ct * dz) / l, y1 = dy / l;
       const k = Math.acos(clamp((D * D - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -0.92, 1));
       const be = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k)), a = Math.atan2(x1, Math.max(1e-4, -y1)), h = Math.asin(clamp(z1, -1, 1)) + be;

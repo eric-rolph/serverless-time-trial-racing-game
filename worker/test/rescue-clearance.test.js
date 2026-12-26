@@ -86,6 +86,35 @@ describe("space around the rescue team", () => {
     expect(RescueDirector.prototype._outline.call(director, { ...member, there: true })).toBe("stand");
   });
 
+  it.each([-1, 1])("only gives extra room to an elbow in the walking path on side %i", side => {
+    const pose = new Float64Array(16 * 7), director = { _bones: () => pose };
+    const helper = { scene: { drv: { out: true, x: 0.7 * side, z: 0 } }, px: 0, py: 0, pz: 0, yaw: 0, scale: 1, tuck: side };
+    const close = () => RescueDirector.prototype._elbowBeside.call(director, helper);
+    const end = side > 0 ? 31 : 73;
+    pose.set([side * 0.35, 1.24, 0.08], end);
+    expect(close()).toBe(true);
+    pose[end + 1] = 1.65;
+    expect(close()).toBe(false);
+    pose[end + 1] = 1.24;
+    pose[end] *= -1;
+    expect(close()).toBe(false);
+    pose[end] = side * 0.70;
+    expect(close()).toBe(false);
+  });
+
+  it("keeps the forearms clear while reaching over the inverted floor", async () => {
+    const m = await loadModules();
+    const bytes = readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url));
+    const track = m.parseTrack(Uint8Array.from(bytes).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
+    let working = 0;
+    const run = measure(rig, 169, { seconds: 33, every: 1 / 30, each(t, dt) {
+      if (t > 29 && rig.rd.crew.some(c => c.phase === _test.C_WORK && c.job === 4 && c.hold === 1 && c.scene.upside)) working += dt;
+    }});
+    expect(working).toBeGreaterThan(2);
+    expect(run.faults).toEqual([]);
+  }, 60_000);
+
   it("turns into the pickup without the forearm crossing the open door", async () => {
     const m = await loadModules();
     const bytes = readFileSync(new URL("../../assets/tracks/club/track.bin", import.meta.url));

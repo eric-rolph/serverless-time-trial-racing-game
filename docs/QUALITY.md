@@ -207,6 +207,14 @@ The dedicated medical sweep is harder. Run `node tools/medic_clip.mjs --part 0/2
 
 The new 30 Hz fixtures also check that the helper keeps a wrist at a target for at least three seconds in each assisted exit shot and that the first marshal reaches the car with the extinguisher carrier nearby. These checks catch a missing or unreachable helper even if a scene records zero overlaps.
 
+## Stepping past a driver and into a vehicle
+
+A planted ankle now stays at its target as the knee turns clear of the sill. Walkers also leave room for a driver's low elbow and choose a nearer grip on the underside of an overturned car. No contact thresholds changed.
+
+On top of the medical changes, the same 128 scenes retained zero sustained overlaps. In the 64 additional scenes the count went from three to zero. All 192 scenes ended and none recorded two people with centres closer than 30 cm. These scenes were used for tuning. This result does not cover every rig, injury, camera cut or momentary touch.
+
+In Club scene 158 the right knee moved about 7 cm away from the pickup at the turn. In matching samples over the turn the two right boot capsule endpoints differed from the previous path by at most 9 mm. Trying to turn the entire responder earlier had changed other scenes' timing and introduced new contacts, so the change is confined to leg placement. In Club scene 169 a reachable grip let the helper continue working. The scene ended 27 s earlier. Mean completion time for the second set went from 152.60 to 152.23 s.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
