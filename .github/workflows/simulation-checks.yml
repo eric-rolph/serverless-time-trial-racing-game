@@ -1,0 +1,133 @@
+name: Simulation checks
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/simulation-checks.yml
+      - tools/cpu-regression.mjs
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: CPU checks to run on this ref
+        type: choice
+        required: true
+        default: regression
+        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, all]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulation-${{ github.event_name }}-${{ github.ref }}-${{ inputs.suite || 'pr' }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    outputs:
+      cases: ${{ steps.select.outputs.cases }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: select
+        env:
+          SUITE: ${{ inputs.suite }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The first parent of the test merge is the target branch.
+            changed=$(git diff --name-only HEAD^1 HEAD -- .github/workflows/simulation-checks.yml)
+            if [[ -n "$changed" ]]; then SUITE=all; else SUITE=regression; fi
+          fi
+          baseline=(medical-0 medical-1 crew brakes club links duel)
+          regression=(people vehicle grid)
+          case "$SUITE" in
+            all) cases=("${baseline[@]}" "${regression[@]}") ;;
+            baseline) cases=("${baseline[@]}") ;;
+            regression) cases=("${regression[@]}") ;;
+            medical) cases=(medical-0 medical-1) ;;
+            people|vehicle|grid|crew|brakes|club|links|duel) cases=("$SUITE") ;;
+            *) echo 'Invalid simulation suite' >&2; exit 2 ;;
+          esac
+          json=$(jq -cn --args '$ARGS.positional' "${cases[@]}")
+          echo "cases=$json" >> "$GITHUB_OUTPUT"
+
+  simulate:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        test: ${{ fromJSON(needs.plan.outputs.cases) }}
+    name: CPU / ${{ matrix.test }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
+      - name: Run fixed cases against checked-in tracks and WASM
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/results.json"
+          echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          case "$TEST" in
+            people|vehicle|grid)
+              node tools/cpu-regression.mjs "$TEST"
+              ;;
+            medical-0|medical-1)
+              node tools/medic_clip.mjs --part "${TEST#medical-}/2" --json "$out"
+              jq -e 'length == 50 and all(.[]; (.hung == false) and (.faults | all(.[]; .group == "driver alone")))' "$out"
+              ;;
+            crew)
+              node tools/arm_check.mjs
+              node tools/crew_clip.mjs --tracks club,gp --runs 32 --json "$out"
+              jq -e 'length == 32' "$out"
+              ;;
+            brakes)
+              node tools/online-pedals.mjs "$RUNNER_TEMP/online.json" --compare
+              node tools/handling-check.mjs assets/practice/ar01.wasm "$RUNNER_TEMP/handling.json"
+              jq -c '{kernel, track, harness, dry, wet}' "$RUNNER_TEMP/handling.json"
+              node tools/pedal-check.mjs "$out"
+              ;;
+            club)
+              node tools/club-check.mjs "$out" --extended
+              ;;
+            links)
+              node tools/online-delay.mjs --links --grid --aids --busy > "$out"
+              ;;
+            duel)
+              node tools/online-delay.mjs --matrix --aids > "$out"
+              ;;
+            *) exit 2 ;;
+          esac
+          case "$TEST" in
+            brakes|club)
+              # These probes record experimental objectives separately from
+              # their hard assertions. List every missed target for review.
+              jq -e '.k > 0 and .k == (.trials | length) and all(.trials[]; (.tasks | length) > 0 and .hack_flags == [])' "$out"
+              jq -c '.trials[] | {seed,metrics,missed:(.tasks | to_entries | map(select(.value != true).key))}' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+              if jq -e 'any(.trials[].tasks[]; . != true)' "$out" >/dev/null; then
+                echo "::warning::Experimental targets missed. Review the job summary before accepting this candidate."
+              fi
+              ;;
+            links|duel)
+              jq -e '(.results | length) > 0 and (.profiles | length) == (.results | length)' "$out"
+              jq -c '.results[] | {name,status,p95,buffer}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            medical-*|crew)
+              jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+          esac
