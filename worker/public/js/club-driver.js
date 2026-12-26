@@ -128,9 +128,16 @@ export class ClubDriver extends OnlineBot {
     const front = Math.min(s.wheels[0].slipRatio, s.wheels[1].slipRatio);
     const error = targetSpeed - s.speed;
     const gas = clamp(.13 + error * .27, 0, .88);
-    const pressure = clamp(-.22 * error, 0, Math.min(.56, brakePedalAt(s.speed)) * (front < -.13 ? .4 : .88));
+    let pressure = clamp(-.22 * error, 0, Math.min(.56, brakePedalAt(s.speed)) * .88);
+    // The inside wheel may leave the road over a kerb. Slip then reads as
+    // zero, but adding brake before it lands can lock it on contact.
+    if (pressure && s.speed > 5) {
+      const a = sim.tireLoad(0), b = sim.tireLoad(1);
+      if (a != null && b != null) pressure *= clamp(3 * Math.min(a, b) / Math.max(1, a + b), .12, 1);
+    }
     this.throttle += Math.round((gas * 65535 - this.throttle) * .34);
-    this.brake += Math.round((pressure * 65535 - this.brake) * .43);
+    if (front < -.13 && s.speed > 5) this.brake = Math.round(this.brake * .25);
+    else this.brake += Math.round((pressure * 65535 - this.brake) * .43);
     if (spin > .11 && s.speed > 3) this.throttle = Math.min(this.throttle, Math.round(.38 * 65535));
     if (this.brake === 1) this.brake = 0;
     this.flags = 0;
