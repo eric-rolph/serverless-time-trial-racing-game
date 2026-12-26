@@ -25,6 +25,8 @@ import { WreckView } from "./wreck-view.js";
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
 const RIDE = 0.30;                 // the origin of a racing car above the ground
 const V_IDLE = 0, V_IN = 1, V_PARKED = 2, V_OUT = 3;
+const FIRE_LIMIT = 75, FLARE = 3.5;  // s: how long the medics wait for a fire at most, and how long a new one lives while they are there
+const _from = [0, 0, 0], _jet = [0, 0, 0];
 const SENT = [1.0, 0.4, 1.6, 0.8]; // the medical car first
 const CROWD_KINDS = { shaken: 0, helped: 1, carried: 1, unconscious: 1, lost: 2 };
 
@@ -122,7 +124,7 @@ export class MedicalStage {
   /** Is this scene of rescue.js played here? Asked every frame before it does anything itself. */
   takes(sc, dt) {
     if (this.starts) { if (this.starts !== sc) return false; if (this.seen-- > 0) return true; this._cut(); return this.live; }
-    if (this.live) { if (this.sc !== sc) return false; if (sc.standDown) { this.reset(); return false; } if (this.over) { this._release(); return false; } this._vehicles(dt); return true; }
+    if (this.live) { if (this.sc !== sc) return false; if (sc.standDown) { this.reset(); return false; } if (this.over) { this._release(); return false; } if (sc.burning) this._flare(sc, dt); this._vehicles(dt); return true; }
     if (sc.medicalDone > 0 && sc.t < sc.medicalDone) sc.medicalDone = 0; // the same object, another accident
     if (sc.medicalDone || !sc.hasCar || sc.pack || sc.begun || sc.driverDone || !this.crowd?.casualties?.shown) return false;
     if (sc.byPlayer && !this.rescue.runOverNow || sc.t < 0.3) return false;
@@ -134,11 +136,34 @@ export class MedicalStage {
   /** The fire first: nobody is lifted out of flames, and nobody may start anything else with him meanwhile. */
   waits(sc) {
     const c = sc.condition;
-    if (sc.medicalDone || !sc.burning || sc.t > 40 || !c?.level || c.level === "unhurt" || c.level === "bruised") return false;
+    if (sc.medicalDone || !(sc.burning || sc.damp > 0) || sc.t > FIRE_LIMIT || !c?.level || c.level === "unhurt" || c.level === "bruised") return false;
     return !!this.crowd?.casualties?.shown && (!sc.byPlayer || this.rescue.runOverNow);
+  }
+  /**
+   * It burns (again) while people are with him: another car hit the wreck, or fuel reached something hot. The car's own
+   * extinguisher goes off over the engine, whoever stands by with one in his hands uses it, and the flames are out in seconds.
+   */
+  _flare(sc, dt) {
+    const fx = this.rescue.effects, step = (this._spray = (this._spray || 0) + dt);
+    sc.sprayT += dt * 14 / FLARE; // rescue.js puts out a car without an engine bay of its own after 14
+    if (step < 0.045) return; // effects.js has its own limit
+    this._spray = 0;
+    if (sc.fireId) fx?.suppressWorldFire?.(sc.fireId, step / FLARE); else if (sc.byPlayer) fx?.suppressEngineFire?.(step / FLARE);
+    if (!fx?.emitExtinguisherSpray) return;
+    const f = sc.fireAt, s = Math.sin(sc.yaw), c = Math.cos(sc.yaw); let by = null, near = 7.5;
+    for (const p of this.people) if (p.actor && p.used && p.load && p.holds === "EXTINGUISHER") { this.world(p.x, p.y, p.z); const d = Math.hypot(_w[0] - f.x, _w[2] - f.z); if (d < near) { near = d; by = p; } }
+    if (by && (this._turn = !this._turn)) {
+      this.world(by.x, by.y + 1.02, by.z); const k = 0.45 / Math.max(near, 0.6); _w[0] += (f.x - _w[0]) * k; _w[2] += (f.z - _w[2]) * k; // the nozzle, an arm's length before him
+      _from[0] = _w[0]; _from[1] = _w[1]; _from[2] = _w[2]; _jet[0] = f.x - _w[0]; _jet[1] = f.y - _w[1]; _jet[2] = f.z - _w[2];
+      fx.emitExtinguisherSpray(_from, _jet, 1.15, sc.gy);
+    } else {
+      _from[0] = f.x + s * 0.35; _from[1] = f.y + 0.1; _from[2] = f.z + c * 0.35; _jet[0] = -s * 0.5; _jet[1] = 0.35; _jet[2] = -c * 0.5;
+      fx.emitExtinguisherSpray(_from, _jet, 0.7, sc.gy);
+    }
   }
   /** He has tried and cannot get out of this car by himself, whatever is wrong with him: he is fetched. False: nobody can come. */
   fetch(sc) {
+    if (!this.live && (sc.burning || sc.damp > 0) && sc.t < FIRE_LIMIT) return true; // not into the flames: they are put out first
     if (this.live) return this.sc === sc || sc.t < 400; // one after the other
     if (sc.medicalDone || !sc.hasCar || sc.pack || !this.crowd?.casualties?.shown) return false;
     const c = sc.condition, R = this.rescue;
@@ -238,7 +263,7 @@ export class MedicalStage {
     if (p.name0) this.cast.delete(p.name0);
     p.name0 = ""; p.clear();
   }
-  prop(p, name) { p.load = !!name; if (p.actor) this.crowd._handProp(p.actor, name ? this.crowd.casualties.props[name] : null, false); return p; }
+  prop(p, name) { p.load = !!name; p.holds = name || ""; if (p.actor) this.crowd._handProp(p.actor, name ? this.crowd.casualties.props[name] : null, false); return p; }
   _write(p) {
     const a = p.actor;
     if (!a || !a.active) return;
@@ -363,9 +388,14 @@ export class MedicalStage {
     this._himself();
     for (const p of this.people) if (p.actor) { if (p.used) { this._keepOff(p); p.settle(this.room); if (!p.late && p.shown) this._placed(p); } else { p.shown = false; p.actor.shown = false; } }
     this.bodies.settle(this.people);
-    for (const p of this.people) if (p.actor && p.used) { p.actor.tread?.reset(); this._write(p); } // everybody stands anew: no feet left where the last shot had them
+    for (const p of this.people) if (p.actor && p.used) { p.actor.tread?.reset(); this._write(p); if (p.v > 0.6 && p.wayN) this._onTheMove(p); } // everybody stands anew: no feet left where the last shot had them
     this._aim(r);
     this._since(r);
+  }
+  /** He walks or runs when the picture begins: his feet are in the middle of a stride, not together under a body that has left already. */
+  _onTheMove(p) {
+    const dx = p.way[p.wayI * 2] - p.x, dz = p.way[p.wayI * 2 + 1] - p.z, d = Math.hypot(dx, dz); if (!(d > 0.05) || !this.crowd._runIn || !p.actor.tread) return;
+    const a = p.actor, x = a.x, z = a.z; this.world(p.x + dx / d, 0, p.z + dz / d); this.crowd._runIn(a, (_w[0] - x) * p.v, (_w[2] - z) * p.v);
   }
   /** The side they push from, in the scene: the car comes over away from it. */
   pushSide() { if (!(this.sc.righting > 0)) this._readyToRoll(); return this.sc.push * this.at.side; }
