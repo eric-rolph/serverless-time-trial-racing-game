@@ -1,5 +1,7 @@
 // Two human drivers, optional deterministic AI. The wire never carries a position, a lap time
 // or an instruction to move the clock. Only a verified pair can spend ticks.
+import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
+
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
 const LIMIT = 180000 / MS;
@@ -36,7 +38,7 @@ export class OnlineRace {
     this.checks = new Map();
   }
 
-  open() { this.emit(["hello", 2, this.seat, this.event, this.mine, this.cars]); }
+  open() { this.emit(["hello", RACE_REVISION, this.seat, this.event, this.mine, this.cars]); }
   emit(data) {
     if (this.phase !== "void" && !this.send(data)) this.fail("Lost connection. Race void.");
   }
@@ -101,13 +103,13 @@ export class OnlineRace {
     if (!Array.isArray(p) || p.length < 2) return this.fail();
     const [kind, round, i, value] = p;
     if (this.phase === "pairing") {
-      if (kind === "hello" && round !== 2) return this.fail("Different game versions. Both drivers should reload.");
+      if (kind === "hello" && round !== RACE_REVISION) return this.fail("Different game versions. Both drivers should reload.");
       if (kind !== "hello" || p.length !== 6 || i !== 1 - this.seat ||
           !(p[5] === 2 || (this.seat && p[5] === 4)) ||
           !nonce(p[4]) || p[4] === this.mine) return this.fail();
       if (value !== this.event) return this.fail("Different circuit, physics or layout. Reload the same dry circuit.");
       if (this.seat) this.cars = p[5];
-      this.session = [2, this.event, this.cars, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
+      this.session = [RACE_REVISION, this.event, this.cars, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
       this.phase = "lobby";
       return this.change(this);
     }
@@ -189,7 +191,7 @@ export class OnlineRace {
     }
     if (kind !== "d" || p.length !== 8 || i !== this.reveal || !f.commit || !f.sent || !nonce(value) ||
         !inRange(p[4], 32767, -32767) || !inRange(p[5], 65535) || !inRange(p[6], 65535) ||
-        !(inRange(p[7], 31) || (p[7] === 32 && !(p[4] || p[5] || p[6])))) return this.fail();
+        !validFlags(p[7], p[4], p[5], p[6], this.world.revision)) return this.fail();
     this.reveal++;
     digest(this.session, 1 - this.seat, p).then(hash => {
       if (this.frames.get(i) !== f) return;
@@ -247,7 +249,7 @@ export class OnlineRace {
     f.collectedAt = this.now();
     // Use each group's own deadline. When the device has no timestamp,
     // only the latest due group may use the newly observed reading.
-    const q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: 32 }
+    const q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: RETIRE }
       : this.sample(MS / 1000, this.zero + i * MS, latest);
     const p = ["d", this.round, i, salt(), q.steer, q.throttle, q.brake, q.flags];
     f.packet = p;
@@ -322,8 +324,8 @@ export class OnlineRace {
     this.budget -= STEP;
     const pair = this.seat ? [f.other, f.own] : [f.own, f.other];
     if (world.tick % GROUP === 0) this.tape?.record(pair);
-    if (pair.some(q => q.flags === 32)) {
-      const opponent = pair[0].flags === 32 ? 1 : 0;
+    if (pair.some(q => q.flags === RETIRE)) {
+      const opponent = pair[0].flags === RETIRE ? 1 : 0;
       const winner = pair[0].flags === pair[1].flags || world.out?.[opponent] ? -1 : opponent;
       this.finish({ winner, reason: "Retirement", tick: world.tick });
       return null;

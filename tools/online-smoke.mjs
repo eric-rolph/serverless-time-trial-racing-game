@@ -143,7 +143,14 @@ async function reviewRace(page, driver, finish) {
     return [steer ? (steer > 0 ? "L " : "R ") + Math.abs(steer) + "%" : "0%",
       ...[2, 4].map(k => Math.round(controls.readUInt16LE(i + k) * 100 / 65535) + "%")];
   });
-  assert.deepEqual(markedValues, expected, "displayed marker controls disagree with the verified tape");
+  const requests = markedValues.map((cell, i) => {
+    if (!(i % 3)) return cell;
+    const pressure = /^(\d+)(?:→(\d+))?%$/.exec(cell);
+    assert.ok(pressure && +pressure[1] <= 100 && +(pressure[2] ?? pressure[1]) <= +pressure[1],
+      "Invalid requested or applied pressure");
+    return pressure[1] + "%";
+  });
+  assert.deepEqual(requests, expected, "displayed marker controls disagree with the verified tape");
   assert.deepEqual(marks[0].seats, [driver]);
   assert.ok(marks[0].tick > 0 && marks[0].tick <= finish.tick);
   assert.ok(marks[0].tick > 0 && marks[0].tick < log.tick);
@@ -158,6 +165,9 @@ async function reviewRace(page, driver, finish) {
   await guest.locator("#onlineInspector").waitFor({ state: "visible" });
   await guest.locator("#onlineIncident").selectOption({ index });
   await guest.locator("#onlineGuest").click();
+  await guest.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await guest.locator("#onlineInspector .netTrace span").allTextContents(), markedValues,
+    "The two drivers reconstructed different controls on the same review tick");
   await guest.locator('#onlineGuest[aria-pressed="true"]').waitFor({ timeout: 5000 });
   await guest.locator("#onlineReviewExit").click();
   await guest.locator("#onlineRoom[open]").waitFor();
@@ -257,10 +267,14 @@ async function completeLap() {
   const { club, create, pilot } = await import("../worker/test/online-club.js");
   const first = await create(), tapes = [[], []];
   const { OnlineWorld } = await import("../worker/public/js/online-world.js");
+  const { TC, ABS } = await import("../worker/public/js/online-pedals.js");
   const world = values.grid ? new OnlineWorld([...first.sims, ...(await create()).sims], club) : first;
   const drive = [pilot(club, world.sims[0], 0), pilot(club, world.sims[1], 1100)];
   while (!world.result) {
-    const pair = drive.map((fn, i) => fn(world.states[i]));
+    const pair = drive.map((fn, i) => {
+      const q = fn(world.states[i]);
+      return { ...q, flags: q.flags | ABS | TC };
+    });
     pair.forEach((q, i) => tapes[i].push(q));
     for (let t = 0; t < 10 && !world.result; t++) world.step(pair);
   }
@@ -274,7 +288,7 @@ async function completeLap() {
         if (dt !== .025 || onlinePhase() !== "live") return normal(dt, ...args);
         const q = tape[Math.min(i++, tape.length - 1)];
         return { steer: q.steer / 32767, throttle: q.throttle / 65535, brake: q.brake / 65535,
-          shiftUp: !!(q.flags & 2), shiftDown: !!(q.flags & 4), source: "keyboard" };
+          shiftUp: !!(q.flags & 2), shiftDown: !!(q.flags & 4), onlineAids: q.flags & 192, source: "keyboard" };
       };
     }, tapes[seat]);
     await page.locator("#onlineReady").click();

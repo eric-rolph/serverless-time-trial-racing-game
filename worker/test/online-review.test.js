@@ -70,6 +70,47 @@ describe("private online review", () => {
     await expect(importReview(file({ ...old, v: 57 }), old.event)).rejects.toThrow(/revision/);
   }, 45000);
 
+  it("regenerates an unmodified revision 2 checkpoint from the last release", async () => {
+    const race = start(new OnlineWorld((await mixed()).sims, club, 2)), tape = new OnlineTape(race);
+    drive(tape, 801, [go, park]);
+    const log = tape.finish({ ...race, phase: "void" });
+    // Captured at 7e22cef. This checks the actual algorithm and stamp, not
+    // just whether a new recorder and a new player agree with each other.
+    expect(log.stamp).toBe("2:801/fa31ade4e2e65df0/43bf9f148d1a55f2/936aba28ccd446c6/ec9c58d10dee49f6/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
+    expect(log.checksum).toBe("e242bb33dccd0305");
+    const playback = await replayReview(await importReview(file(log), event), new OnlineWorld((await mixed()).sims, club, 2));
+    expect(playback.inputsAt(801)).toEqual([go, park]);
+    expect(playback.pedalsAt(801)).toBeNull();
+    const original = atob(log.inputs);
+    await expect(importReview(file({ ...log, ...packed(original.slice(0, 6) + "\x40" + original.slice(7)) }), event)).rejects.toThrow();
+  });
+
+  it("recovers requested and applied pedals at exact ticks without expanding the input file", async () => {
+    const world = await create(), race = start(world), tape = new OnlineTape(race);
+    const gas = Object.freeze({ ...go, flags: 192 }), brake = Object.freeze({ ...park, flags: 192 });
+    drive(tape, 1, [gas, park]);
+    const first = world.inputs[0].throttle;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(gas.throttle);
+    expect(world.inputs[0].flags).toBe(0);
+    drive(tape, 599, [gas, park]);
+    drive(tape, 1, [brake, park]);
+    const pressure = world.inputs[0].brake;
+    expect(pressure).toBeGreaterThan(0);
+    expect(pressure).toBeLessThan(brake.brake);
+    drive(tape, 199, [brake, park]);
+    const log = tape.finish({ ...race, phase: "void" });
+    expect(atob(log.inputs).length).toBe(80 * 14);
+    const playback = await replayReview(await importReview(file(log), event), await create());
+    expect(playback.inputsAt(601)[0]).toEqual(brake);
+    expect(playback.pedalsAt(601)[1]).toBe(pressure);
+    expect(playback.inputsAt(600)[0]).toEqual(gas);
+    expect(playback.pedalsAt(600)[1]).toBe(0);
+    expect(playback.pedalsAt(1)[0]).toBe(first);
+    expect(playback.pedalsAt(0)).toBeNull();
+    expect(playback.pedalsAt(601)[1]).toBe(pressure);
+  });
+
   it("reconstructs the four-car grid and a retirement exactly on a checkpoint", async () => {
     const race = start(await mixed()), tape = new OnlineTape(race);
     drive(tape, 10, [park, park]);
@@ -79,7 +120,7 @@ describe("private online review", () => {
     expect(log.checks).toHaveLength(2);
     expect(log.tick).toBe(800);
     expect(log.cars).toBe(4);
-    expect(log.v).toBe(2);
+    expect(log.v).toBe(3);
     await expect(replayReview(log, await create())).rejects.toThrow(/matching grid/);
     const replay = await replayReview(log, await mixed());
     const cars = RaceReplayRecorder.createSamplePool(4);

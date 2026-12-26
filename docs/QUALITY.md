@@ -116,6 +116,25 @@ The test sends simulated wheel, trigger, thumb, key and touch button inputs thro
 
 In Normal, on a flat oval from 100 to 10 km/h, at 55% trigger travel and 400 Hz, dry distance fell from 31.96 to 27.31 m. Wet distance fell from 35.36 to 34.02 m. All twenty full-pedal straight stops kept identical final state hashes. In the separate 40 Hz wet trigger test the distance rose from 35.75 to 36.17 m, matching the wheel at the same travel. Online races currently use a dry track. The 40 Hz test holds commands for 25 ms with immediate feedback. It does not simulate network delay.
 
+## Online pedal feedback
+
+The original online assist reacted to wheel slip from an earlier part of a stop. A 25 ms command could arrive after the tyres had already locked. Both peers now regulate a verified pedal request at 400 Hz and check the controller state along with the cars. The guest and host can independently choose their assists. Each driver still uses seven bytes per group in a saved review.
+
+Dry stock test, 100 to 10 km/h, full trigger, Normal, measured in metres from the first applied command. The backlog is the age of the feedback used for the next group. It is separate from the connection’s ping.
+
+| Queued feedback | Previously | Revision 3 |
+| --- | ---: | ---: |
+| 0 ms | 26.00 | 24.59 |
+| 25 ms | 39.82 | 24.60 |
+| 50 ms | 39.91 | 24.60 |
+| 100 ms | 42.92 | 24.63 |
+| 150 ms | 43.79 | 24.61 |
+| 225 ms | 45.41 | 24.54 |
+
+At 100 km/h the car travels another 2.78 m during 100 ms before a brake command arrives. The table excludes that travel. The full stress test includes 144 stops from 100 and 180 km/h at two demands, three brake balances, six backlogs and two surfaces. Peak slip on a tyre carrying more than 250 N was 22.5%. Wet and non-stock conditions are bench tests only.
+
+With assisted pedals, the two simulated peers agreed with the offline reference in 15 of 16 timing scenarios for each grid. The 950 ms freeze correctly voided the remaining case. The two-car race finished at tick 30,201, the four-car race at 27,699. These scripted laps exercise the protocol and physics with synthetic network delivery.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
@@ -127,3 +146,6 @@ Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timi
 - `node tools/handling-check.mjs assets/practice/ar01.wasm handling.json`
 - `node tools/online-delay.mjs`
 - `node tools/pedal-check.mjs pedals.json`
+- `node tools/online-pedals.mjs feedback.json --compare`
+- `node tools/online-delay.mjs --matrix --aids`
+- `node tools/online-delay.mjs --matrix --grid --aids`

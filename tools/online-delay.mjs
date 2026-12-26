@@ -1,5 +1,6 @@
 // Run with Node 22+ from the root of the Apex source checkout. No network.
 // --matrix for asymmetric clocks and stalls, --grid for mixed four-car races.
+// --aids runs both drivers' pedals through the shared tyre controller.
 // Replays one fixed pair of pre-recorded, legal inputs. This tests the protocol
 // and the local WASM worlds. It cannot test subjective handling or ICE success.
 import {pathToFileURL} from 'node:url';
@@ -9,6 +10,8 @@ const here=p=>pathToFileURL(resolve('worker',p)).href;
 const {OnlineRace}=await import(here('public/js/online-race.js'));
 const {create,pilot,club,park}=await import(here('test/online-club.js'));
 const { OnlineWorld } = await import(here("public/js/online-world.js"));
+const { ABS, TC } = await import(here("public/js/online-pedals.js"));
+const aids = process.argv.includes("--aids");
 const grid = process.argv.includes("--grid");
 const matrix = process.argv.includes("--matrix");
 async function field() {
@@ -17,7 +20,10 @@ async function field() {
 }
 const ref=await field(), drivers=ref.sims.slice(0, 2).map((s,i)=>pilot(club,s,1100*i)), commands=[];
 while(!ref.result && ref.tick<72000){
-  if(ref.tick%10===0) commands.push(drivers.map((d,i)=>d(ref.states[i])));
+  if (ref.tick % 10 === 0) commands.push(drivers.map((drive, i) => {
+    const q = drive(ref.states[i]);
+    return aids ? { ...q, flags: q.flags | ABS | TC } : q;
+  }));
   ref.step(commands.at(-1));
 }
 assert.equal(ref.result?.reason,'Finish');
@@ -162,4 +168,4 @@ for (const [index, row] of results.entries()) {
   const refusal = profiles[index].rtt > 450 || profiles[index].outage > 700 || profiles[index].stall > 700;
   assert.equal(row.status, refusal ? "void" : "matched", row.name);
 }
-console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,profiles,results},null,2));
+console.log(JSON.stringify({reference:ref.result,groups:commands.length,grid,matrix,aids,profiles,results},null,2));

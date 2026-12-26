@@ -409,7 +409,7 @@ it("binds the host grid to both sessions and rejects incompatible clients and sw
   expect(r.a.session).toEqual(r.b.session);
   r.b.ready({ ...world(), sims: [{}, {}] });
   expect(r.b.phase).toBe("void");
-  for (const [index, value] of [[1, 1], [5, 5]]) {
+  for (const [index, value] of [[1, 1], [1, 2], [5, 5]]) {
     const other = room();
     other.a.open();
     other.deliver((_, p) => { p[index] = value; });

@@ -2558,7 +2558,7 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 #onlineFrame { margin-top:8px; text-align:center }
 .netTrace button { font:600 14px "Titillium Web",sans-serif; background:#223247; border-radius:3px; padding:4px 0 }
 .netTrace button[aria-pressed=true] { background:var(--accent); color:#071320 }
-.netTrace span { padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
+.netTrace span { white-space:nowrap; font-size:clamp(10px,3.2vw,13px); padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
 .netTrace span:last-child { background:linear-gradient(to right,#ed4a4b80 var(--level,0%),#ffffff0c 0) }
 .netReview :is(#reviewLabel,#reviewActions,#tvCamPill,#status) { display:none!important }
 @media(max-height:460px) {
