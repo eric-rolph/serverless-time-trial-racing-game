@@ -672,13 +672,13 @@
 </aside>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
 <dialog id="onlineRoom" class="panel" aria-labelledby="onlineTitle">
-  <div class="netTitle"><h2 id="onlineTitle">Online duel</h2><span>Unranked</span></div>
+  <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span>Unranked</span></div>
   <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · 1 lap · Stock AR-01</p>
   <div id="onlinePair">
     <div id="onlineFirst">
-      <p>Race a friend in the same 3D circuit. Both cars can make contact. Each browser checks both drivers’ inputs.</p>
-      <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes with free Cloudflare STUN</label>
-      <small>Share codes privately. A direct connection can reveal your IP address to the other driver. Some networks block these races.</small>
+      <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
+      <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
+      <small>Share codes privately. Your friend may see your IP address.</small>
       <button id="onlineCreate" class="primary">Create invite</button>
     </div>
     <div id="onlineSender" hidden>
@@ -706,12 +706,36 @@
     <h3 id="onlineVerdict" hidden></h3>
     <div class="netRow"><span>You</span><b id="onlineMine"></b></div>
     <div class="netRow"><span>Rival</span><b id="onlinePeer"></b></div>
-    <p>Keep this tab open. Both drivers must be ready. A missed gate or track-limit penalty loses the race. Disconnects void the result.</p>
+    <div class="netRow" id="onlineBotRow" hidden><span>AI drivers</span><b>Grid 3 &amp; 4</b></div>
+    <small id="onlineQuality" role="status" hidden></small>
+    <p id="onlineRules">Stay in this tab. A missed gate or track penalty puts you out. Retire ends the race.</p>
+  </div>
+  <div id="onlineFiles">
+    <span id="onlineSummary" hidden></span>
+    <div class="netActions">
+      <button type="button" id="onlineReview" hidden>Replay</button>
+      <button type="button" id="onlineDownload" hidden>Save file</button>
+      <button type="button" id="onlineImport">Open replay</button>
+      <button type="button" id="onlineForget" hidden>Clear</button>
+    </div>
+    <input id="onlineFile" type="file" accept=".json,application/json" hidden>
+    <small id="onlineLocal">Last race kept on this device for 7 days.</small>
   </div>
   <p id="onlineStatus" role="status"></p>
   <div class="netFoot"><button id="onlineLeave">Back to grid</button><button id="onlineReady" class="primary" hidden>Ready</button></div>
 </dialog>
-<div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><button id="onlineRetire" type="button">Retire</button></div>
+<div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><span id="onlinePing"></span><button id="onlineMark" type="button" title="Mark this moment for review">Mark</button><button id="onlineRetire" type="button">Retire</button></div>
+<aside id="onlineInspector" hidden aria-label="Race review">
+  <div class="netActions">
+    <select id="onlineIncident" aria-label="Jump to incident"></select>
+    <button id="onlineRewind" type="button" title="Play from five seconds before this moment">−5 s</button>
+    <button id="onlineReviewExit" type="button">Done</button>
+  </div>
+  <div class="netTrace"><div>Driver</div><div>Steer</div><div>Gas</div><div>Brake</div></div>
+  <div class="netTrace"><button id="onlineHost" type="button">Host</button><span></span><span></span><span></span></div>
+  <div class="netTrace"><button id="onlineGuest" type="button">Guest</button><span></span><span></span><span></span></div>
+  <div id="onlineFrame"></div>
+</aside>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
   <div id="resultTop">
     <div class="sessionContext" id="pauseContext"></div>

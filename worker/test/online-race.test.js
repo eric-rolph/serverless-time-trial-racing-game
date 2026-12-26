@@ -119,8 +119,10 @@ it("keeps lights together after a slow timing probe and a late start message", a
   });
   expect(r.a.remaining).toBe(2925);
   expect(r.b.remaining).toBe(r.a.remaining);
-  expect(r.a.delay).toBe(100);
-  await r.drive(r.a.remaining + 125);
+  expect(r.a.delay).toBe(60);
+  expect(r.b.delay).toBe(60);
+  expect(r.b.rtt).toBe(40);
+  await r.drive(r.a.remaining + r.a.delay + 25);
   expect(r.peers.map(p => p.world.tick)).toEqual([10, 10]);
 });
 
@@ -259,7 +261,7 @@ it("requires a fresh matching peer identity, event and round", async () => {
   repeat.a.ready(world());
   repeat.deliver();
   expect(repeat.a.phase).toBe("lights");
-  await repeat.drive(repeat.a.remaining + 100);
+  await repeat.drive(repeat.a.remaining + repeat.a.delay + 25);
   expect(repeat.a.world.tick).toBe(10);
   repeat.a.receive(repeat.sent.find(([, p]) => p[0] === "c")[1]);
   expect(repeat.a.phase).toBe("void");
@@ -320,4 +322,71 @@ it("a failed ready transmission cannot resurrect a disconnected session", () => 
   r.a.send = () => false;
   r.a.ready(world());
   expect(r.a.phase).toBe("void");
+});
+
+it("checks up to twelve lobby echoes without costing a start tick or blocking Ready", () => {
+  const r = room();
+  r.pair();
+  for (let i = 0; i < 15; ++i) {
+    for (const p of r.peers) p.pump();
+    r.clock.t += 31;
+    r.deliver();
+    r.clock.t += 205;
+  }
+  expect(r.a.testTimes).toEqual(Array(12).fill(31));
+  expect(r.b.testTimes).toEqual(r.a.testTimes);
+  r.grid();
+  expect(r.peers.map(p => p.delay)).toEqual([25, 25]);
+  expect(r.a.world.tick).toBe(0);
+
+  const edge = room();
+  edge.pair();
+  edge.a.pump();
+  edge.grid();
+  expect(edge.a.phase).toBe("lights");
+  edge.a.receive(["echo", 0]);
+  expect(edge.a.phase).toBe("void");
+});
+
+it("binds the host grid to both sessions and rejects incompatible clients and swapped fields", () => {
+  const r = room();
+  r.a.cars = 4;
+  r.pair();
+  expect(r.b.cars).toBe(4);
+  expect(r.a.session).toEqual(r.b.session);
+  r.b.ready({ ...world(), sims: [{}, {}] });
+  expect(r.b.phase).toBe("void");
+  for (const [index, value] of [[1, 1], [5, 5]]) {
+    const other = room();
+    other.a.open();
+    other.deliver((_, p) => { p[index] = value; });
+    expect(other.b.phase).toBe("void");
+  }
+});
+
+it("uses a short delay on good connections and invalidates fabricated start budgets", () => {
+  for (const [transit, expected] of [[0, 25], [17.5, 55], [40, 100], [80, 180], [225, 470]]) {
+    const r = room();
+    r.clock.transit = transit;
+    r.begin();
+    for (const p of r.peers) {
+      expect(p.rtt).toBe(transit * 2);
+      expect(p.delay).toBe(expected);
+    }
+  }
+  const r = room();
+  r.pair();
+  r.a.ready(world());
+  r.b.ready(world());
+  r.deliver((_, p) => { if (p[0] === "go") p[2] = 500; });
+  expect(r.b.phase).toBe("void");
+});
+
+it("does not award a retired race to a disqualified opponent", async () => {
+  const r = room();
+  r.begin();
+  for (const p of r.peers) p.world.out = [false, true, false, false];
+  r.a.retiring = true;
+  await r.drive(100);
+  expect(r.peers.map(p => p.result?.winner)).toEqual([-1, -1]);
 });

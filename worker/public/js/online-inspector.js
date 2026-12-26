@@ -1,0 +1,52 @@
+import { seatLabel } from "./online-field.js";
+
+// Use absolute grid slots in the evidence file, even on the guest's device.
+export function inspector(view, { jump, focus, close }) {
+  const el = id => document.getElementById("online" + id);
+  const box = el("Inspector"), list = el("Incident"), frame = el("Frame");
+  const rows = [el("Host"), el("Guest")];
+  const { log, incidents, inputsAt } = view.review;
+  const slot = seat => seat < 2 ? seat ^ log.seat : seat;
+  const show = seat => focus(slot(seat) - 1);
+  const markers = [{ tick: 0, kind: "Start", seats: [] }, ...incidents];
+  list.replaceChildren(...markers.map(({ tick, kind, seats }) => new Option(
+    [(tick / 400).toFixed(2) + " s", kind, seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
+  list.onchange = () => {
+    const m = markers[list.selectedIndex];
+    jump(m.tick / 400, false);
+    if (m.seats.length) show(m.seats[0]);
+  };
+  el("Rewind").onclick = () => jump(Math.max(0, view.timeSec - 5), true);
+  el("ReviewExit").onclick = close;
+  rows.forEach((b, seat) => { b.onclick = () => show(seat); });
+  box.hidden = false;
+  let last = -1;
+  return {
+    update(index) {
+      const tick = Math.min(log.tick, Math.round(view.timeSec * 400));
+      rows.forEach((b, seat) => {
+        const active = slot(seat) === index + 1;
+        if (b.getAttribute("aria-pressed") !== String(active)) b.setAttribute("aria-pressed", String(active));
+      });
+      if (tick === last) return;
+      last = tick;
+      frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + log.stalls + " waits";
+      inputsAt(tick).forEach(({ steer, throttle, brake }, i) => {
+        const row = rows[i].parentElement.children;
+        const s = Math.round(100 * steer / 32767);
+        row[1].textContent = s ? (s > 0 ? "L " : "R ") + Math.abs(s) + "%" : "0%";
+        for (const [k, v] of [[2, throttle], [3, brake]]) {
+          const level = Math.round(v / 65535 * 100) + "%";
+          row[k].textContent = level;
+          row[k].style.setProperty("--level", level);
+        }
+      });
+    },
+    hide() {
+      box.hidden = true;
+      list.replaceChildren();
+      list.onchange = el("Rewind").onclick = el("ReviewExit").onclick = null;
+      for (const b of rows) b.onclick = null;
+    },
+  };
+}
