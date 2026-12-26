@@ -941,7 +941,7 @@
         <h3>Pedals</h3>
         <div class="row"><label for="brakeStart">Brake starts at</label><input id="brakeStart" type="range" min="0" max="20" value="0"><output id="brakeStartVal"></output></div>
         <div class="row"><label for="brakeEnd">Full brake at</label><input id="brakeEnd" type="range" min="50" max="100" value="100"><output id="brakeEndVal"></output></div>
-        <div class="row"><label for="brakeCurve">Brake curve<small>1.0 for load cells, more for soft pedals</small></label><input id="brakeCurve" type="range" min="1.0" max="2.4" step="0.1" value="1.0"><output id="brakeCurveVal">1.0</output></div>
+        <div class="row"><label for="brakeCurve">Brake curve<small>1.0 linear · Higher softens light braking</small></label><input id="brakeCurve" type="range" min="1.0" max="2.4" step="0.1" value="1.0"><output id="brakeCurveVal">1.0</output></div>
         <div class="row"><label for="mHandbrake">Handbrake</label><meter id="mHandbrake" min="0" max="1" value="0"></meter><button data-cal="handbrake">Detect</button></div>
         <h3>Buttons</h3>
         <div class="row"><label>Shift up</label><span id="bindShiftUp" class="sub grow">Unbound</span><button id="mapShiftUp">Set</button></div>
