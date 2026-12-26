@@ -19,9 +19,30 @@ export class FrameBudget {
     this.rafFiltered = 0;
     this.over = this.under = this.settle = 0;
     this.processorBound = false;
+    this.cpuPressureMs = this.cpuReliefMs = 0;
   }
 
   get scale() { return scales[this.step]; }
+
+  // GPU queries alone miss CPU-limited frames. Watch presentation and
+  // main-thread work together. Long isolated stalls do not change quality.
+  // Only the effects tier is affected here, never resolution or simulation.
+  observeCadence(dtMs, busyMs) {
+    if (!this.target || !Number.isFinite(dtMs) || !Number.isFinite(busyMs) ||
+        dtMs < 1 || dtMs > 150 || busyMs < 0) return;
+    const budget = 1000 / this.target, delta = Math.min(dtMs, 50);
+    const late = dtMs > budget * 1.16 && busyMs >= budget * .85 && busyMs > dtMs * .65;
+    this.cpuPressureMs = late ? Math.min(450, this.cpuPressureMs + delta) : Math.max(0, this.cpuPressureMs - 2 * delta);
+    if (this.cpuPressureMs >= 450) this.processorBound = true;
+    if (late || busyMs > budget * .72) this.cpuReliefMs = 0;
+    else if (this.processorBound) {
+      this.cpuReliefMs += delta;
+      if (this.cpuReliefMs >= 2600) {
+        this.processorBound = false;
+        this.cpuReliefMs = 0;
+      }
+    }
+  }
 
   // Feed asynchronous GPU times from EXT_disjoint_timer_query_webgl2.
   // Fast asymmetric downscale: drops 2 steps immediately when sustained load exceeds
@@ -59,7 +80,7 @@ export class FrameBudget {
   // are unavailable (Safari, Firefox, certain ANGLE/integrated drivers).
   // Uses >1.14x budget threshold so healthy VSync-locked displays (1.00x) stay crisp at 1.0x!
   // `busyMs`: what the game's own code takes of a frame. When that fills the frame, fewer pixels change nothing: the picture stays
-  // sharp and `processorBound` asks for lighter effects instead, until the next restart.
+  // sharp and `processorBound` asks for lighter effects instead, until sustained headroom returns.
   sampleFrame(dtMs, busyMs = 0) {
     if (!this.target || !Number.isFinite(dtMs) || dtMs <= 1 || dtMs > 150) return;
     if (this.settle > 0) { this.settle--; return; }

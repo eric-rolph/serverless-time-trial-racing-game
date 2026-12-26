@@ -82,7 +82,13 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       }
     }
     if (live && budget.target) {
-      if (lastFrame) judge.add(now - lastFrame, gpu, budget.scale, pipeline.enabled ? LOWEST : 1);
+      if (lastFrame) {
+        judge.add(now - lastFrame, gpu, budget.scale, pipeline.enabled ? LOWEST : 1);
+        if (!target.disabled && pipeline.enabled && !document.hidden) {
+          budget.observeCadence(now - lastFrame, busy);
+          pipeline.processorBound = budget.processorBound;
+        }
+      }
       lastFrame = now;
     }
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
