@@ -78,6 +78,21 @@ Both schedulers reproduced all car hashes and the result in 15 of 16 cases per g
 
 For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --lap --profile` after building the site. In one local two-browser run on a Ryzen 7 9800X3D and RTX 5090, p95 input lateness fell from 16.4/17.3 to 9.9/10.3 ms. The negotiated buffer changed from 40 to 35 ms. Repeat on the target machines and network before drawing conclusions about driving feel.
 
+## When the connection changes
+
+A fast display can paint the same car position twice while the next pair of inputs is in transit. Apex keeps up to 40 recent observations from verified pairs. A short history tracks the typical exchange. The slower end of the longer history determines whether to hold up to 16 ms extra for ordinary variation. On a consistently faster connection, the browser gradually gives back up to 100 ms of unused launch delay. It keeps at least one 25 ms group of delay. A missing input stops advancement and uses up the recovered time.
+
+Run `node tools/online-delay.mjs --links --aids`, then repeat with `--grid`. Use `--seed=2198933` for a second packet sequence. These are simulated ordered links. A retry delays subsequent packets. The table compares the default sequence against the same harness with the previous scheduler at 6db6c49. Each cell uses the larger reading of the two drivers. A held frame is a paint after movement starts with no physics step. Times measure the scheduled input deadline to the first physics step for that group, excluding the first four seconds.
+
+| Connection | Grid | Held frames before / after | Median before / after | p95 before / after |
+| --- | --- | ---: | ---: | ---: |
+| 35 ms round trip at 60 Hz | Duel | 0 / 0 | 63.4 / 63.4 ms | 71.8 / 71.8 ms |
+| 70 ms with ±22 ms each way at 120 Hz | Duel | 399 / 83 | 97.6 / 110 ms | 114.3 / 114.3 ms |
+| Same variation at 120 Hz | Four cars | 358 / 76 | 97.6 / 110 ms | 114.3 / 114.3 ms |
+| 135 ms dropping to 35 ms after two seconds at 60 Hz | Both | 0 / 0 | 163.4 / 75.8 ms | 171.8 / 117.5 ms |
+
+Smoother motion can cost some response time. At 120 Hz the longest gap between advances fell from 33.3 to 25 ms, while median delay rose by 12.4 ms. If the improvement lasted only nine seconds, the sudden return to 135 ms caused three held frames and a 50 ms gap. A 350 ms outage still interrupted motion for 316.7 ms. A 950 ms outage voided the race on both grids. This adjustment adds no packets, relay, prediction or change to how results are decided.
+
 ## Local timing comparison
 
 Run `node tools/online-delay.mjs` from the repository root for the repeatable delay experiment. Protocol v2 in the local multiplayer branch was compared with the multiplayer release at commit 63caacf. These tests use the same scripted Club lap in two copies of the real online simulation with a virtual clock. Both versions finished on tick 29,948 with the same driver winning in 14 of the 16 scenarios. Each refused a 451 ms launch and voided a 950 ms interruption.

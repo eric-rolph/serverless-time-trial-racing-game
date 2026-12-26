@@ -5,6 +5,7 @@ import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
 const LIMIT = 180000 / MS;
+const HISTORY = 40; // one second of separate input groups
 const text = new TextEncoder();
 const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 const salt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -88,6 +89,7 @@ export class OnlineRace {
     this.stalls = this.worstWait = this.reserve = 0;
     this.lastPump = this.frameMs = null;
     this.arrivals = [];
+    this.jitter = this.trim = 0;
     this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
     this.cover = 0;
@@ -197,38 +199,57 @@ export class OnlineRace {
       if (this.frames.get(i) !== f) return;
       if (hash !== f.commit) return this.fail("An input changed after commitment. Race void.");
       f.other = command(p);
-      // Sample only after verification. Repeated late groups warrant a small
-      // playout cushion. Isolated spikes should never slow the rest of a lap.
-      const arrivals = this.arrivals;
-      const now = this.now(), elapsed = now - f.collectedAt;
-      // A busy local frame is not a route change. Several disclosures
-      // arriving together after a pause are one observation of the link.
-      // Keep the freshest one, without losing the spike signal below.
-      if (now - this.lastArrival < 4) arrivals[arrivals.length - 1] = Math.min(arrivals.at(-1), elapsed);
-      else arrivals.push(elapsed);
-      this.lastArrival = now;
-      if (arrivals.length > 9) arrivals.shift();
-      // Retransmits can block several consecutive groups on an ordered
-      // channel. Count a burst once. Give recurring bursts up to 55 ms of
-      // cover and expire it after two quiet seconds.
-      if (elapsed > this.delay + 32 && i - this.lastSpike >= 16) {
-        if (i - this.lastSpike <= 80) {
-          this.cover = Math.min(55, Math.ceil(elapsed - this.delay));
-          this.coverThrough = i + 80;
-        }
-        this.lastSpike = i;
-      }
-      if (arrivals.length === 9 && i % 4 === 0) {
-        const typical = arrivals.slice().sort((a, b) => a - b)[4];
-        this.exchange = Math.max(0, Math.round(typical));
-        const lateBy = Math.ceil(typical - this.delay);
-        const floor = i <= this.coverThrough ? this.cover : 0;
-        const target = Math.max(floor, lateBy > 0 ? Math.min(150, lateBy + 12) : 0);
-        // Absorb delay already spent waiting. Otherwise ease back towards
-        // the original deadline without a large catch-up frame.
-        this.reserve = Math.max(target, this.reserve - 5);
-      }
+      this.noteArrival(i, f.collectedAt);
     }).catch(() => this.fail());
+  }
+  // Only a verified pair supplies a link observation. Never change the
+  // negotiated lights, input deadlines or commitment order to smooth a frame.
+  noteArrival(i, collectedAt) {
+    const arrivals = this.arrivals;
+    const now = this.now(), elapsed = now - collectedAt;
+    // Several disclosures arriving together after a pause are one
+    // observation. Keep the freshest without losing the spike signal.
+    if (now - this.lastArrival < 4) arrivals[arrivals.length - 1] = Math.min(arrivals.at(-1), elapsed);
+    else arrivals.push(elapsed);
+    this.lastArrival = now;
+    if (arrivals.length > HISTORY) arrivals.shift();
+    // Retransmits can block consecutive groups on an ordered channel.
+    // Give recurring bursts up to 55 ms of cover for two seconds.
+    if (elapsed > this.delay + 32 && i - this.lastSpike >= 16) {
+      if (i - this.lastSpike <= 80) {
+        this.cover = Math.min(55, Math.ceil(elapsed - this.delay));
+        this.coverThrough = i + 80;
+      }
+      this.lastSpike = i;
+    }
+    if (arrivals.length < 9 || i % 4) return;
+    // Respond quickly to a rise in the median. The longer window keeps
+    // ordinary jitter separate from a persistent change in transit time.
+    const typical = arrivals.slice(-9).sort((a, b) => a - b)[4];
+    this.exchange = Math.max(0, Math.round(typical));
+    const lateBy = Math.ceil(typical - this.delay);
+    const floor = i <= this.coverThrough ? this.cover : 0;
+    if (arrivals.length === HISTORY) {
+      const high = arrivals.slice().sort((a, b) => a - b)[Math.floor(HISTORY * .9)];
+      const room = this.delay - high;
+      // Short frames run out of verified inputs sooner. Allow up to
+      // 16 ms extra, stepping up by 2 ms or down by 1 ms per update.
+      const cushion = Math.max(-12, 7 - (this.frameMs ?? MS) * .65);
+      const want = Math.max(0, Math.min(16, cushion - room));
+      this.jitter += Math.max(-1, Math.min(2, want - this.jitter));
+
+      // Give back excess launch delay only on a consistently faster
+      // connection. Leave 14 ms of headroom and a full input group.
+      // Hysteresis prevents a marginal link from switching every update.
+      const spare = room >= (this.trim ? 22 : 40) ? Math.min(100, this.delay - MS, room - 14) : 0;
+      const targetTrim = floor || lateBy > 0 ? 0 : spare;
+      const difference = targetTrim - this.trim;
+      // Remove delay slowly (time constant about 6.4 s). If the route
+      // deteriorates, restore the cushion by up to 5 ms every 100 ms.
+      this.trim += difference < 0 ? Math.max(difference, -5) : difference / 64;
+    }
+    const target = Math.max(floor, this.jitter, lateBy > 0 ? Math.min(150, lateBy + 12) : 0);
+    this.reserve = Math.max(target, this.reserve - 5);
   }
   frame(i) {
     if (!this.frames.has(i)) this.frames.set(i, {});
@@ -277,7 +298,7 @@ export class OnlineRace {
     if (this.phase !== "live") return;
     const elapsed = now - this.zero;
     const lag = elapsed - this.delay - this.world.tick * STEP;
-    if (lag > MAX_LAG || this.checks.size > 2) return this.fail(late);
+    if (lag + this.trim > MAX_LAG || this.checks.size > 2) return this.fail(late);
     while (this.next < LIMIT && this.next * MS <= elapsed) {
       if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
       const i = this.next++;
@@ -307,7 +328,7 @@ export class OnlineRace {
     // A long render or a drained network queue must not teleport the field
     // through a corner. Base recovery on the preceding display cadence.
     // Unspent time remains in lag, so no 400 Hz tick or control is skipped.
-    const target = Math.max(0, lag - this.reserve);
+    const target = Math.max(0, lag - this.reserve + this.trim);
     // A second pump in the same paint must not initialise the estimator
     // with a fraction of a millisecond and starve a slower display.
     if (gap > 0 && this.frameMs == null) this.frameMs = Math.max(MS / 3, Math.min(100, gap));
@@ -321,6 +342,12 @@ export class OnlineRace {
     if (this.phase !== "live" || !(this.budget >= STEP)) return null;
     const world = this.world, i = Math.floor(world.tick / GROUP), f = this.frames.get(i);
     if (!f?.other || !f.own) {
+      // A wait has already restored part of the original buffer. Keep
+      // that time instead of rushing into the next missing group.
+      if (this.trim) {
+        const remaining = world.tick * STEP + this.delay - (this.now() - this.zero);
+        this.trim = Math.min(this.trim, Math.max(0, remaining));
+      }
       if (this.waitAt == null) {
         ++this.stalls;
         this.waitAt = this.now();
