@@ -4,6 +4,15 @@ import { STATUS } from "./sim.js";
 
 export const seatLabel = i => ["Host", "Guest", "AI 1", "AI 2"][i];
 
+// Replay camera indices use -1 for the local car after the host/guest
+// swap. A broadcast hold must never leave the camera on an empty slot.
+export function visibleReviewFocus(focus, cars, count) {
+  const slot = focus + 1;
+  if (slot >= 0 && slot < count && !(cars[slot].flags & 64)) return focus;
+  for (let i = 0; i < count; ++i) if (!(cars[i].flags & 64)) return i - 1;
+  return -1;
+}
+
 export function fleet(ai, count, seat) {
   ai.ensureFleetPool(null, count - 1);
   const meshes = [...ai._meshPool.values()];

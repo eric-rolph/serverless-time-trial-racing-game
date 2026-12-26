@@ -22,7 +22,7 @@ Four-car reviews keep the AI rules they were recorded with. The original rules r
 
 Choose **Replay** at the finish or return to **Online** on the same circuit. The last race is kept on this device for up to seven days, subject to browser storage. Saving a new race replaces it. **Clear** removes the stored race. When storage is blocked, use **Save file** before leaving the result.
 
-- Pick a moment to pause at its exact tick. Contacts and track violations appear automatically. Each driver can add 32 private marks. The replay retains the latest 96 automatic events. Select **−5 s** to watch the approach.
+- Pick a moment to pause at its exact tick. Contacts and track violations appear automatically. A second damaging contact during the half-second contact filter appears as **Impact**. Its closing speed is measured along the contact normal. It does not assign fault. Select an elimination to see the car at its final tick, then rewind to see how it got there. Each driver can add 32 private marks. The file keeps the latest 96 automatic events. The viewer can reconstruct up to 32 extra impacts. Select **−5 s** to watch the approach.
 - Select **Host** or **Guest** to follow that driver and compare steering, gas and braking. Cycle focus to see the AI cars. Use the camera control or **C** for other angles. **Done** returns to the room. A void can still contain a reviewable prefix of confirmed driving.
 - **Save file** downloads a small JSON recording. Share it privately. The recipient selects **Open replay** with the same build and circuit. Opening a file does not overwrite their saved race. Imports over 192 KiB or with incompatible inputs, state checkpoints or results are refused.
 - The file contains the paired controls, car count, circuit and version key, highlights, timing diagnostics and state checks. It excludes invite codes, addresses, driver names and account keys. The local replay runs the simulation again. The file is unsigned. It can help explain a collision but cannot establish intent or independently authenticate the players. Results are never submitted from a review.
@@ -34,9 +34,9 @@ Choose **Replay** at the finish or return to **Online** on the same circuit. The
 ## How the race stays fair
 
 - Each browser runs the same two or four cars. In a mixed race the two AI drivers start behind the humans. They compute their own controls locally from the common world at 40 Hz. Each car uses the same WebAssembly physics. Both verify the circuit, physics build, layout version, AI revision and initial simulation hashes. Each driver sees the other car in a contrasting local livery. Custom paints and driver names stay local.
-- The lobby tries up to 12 short probes while you read the grid. Ready can proceed immediately. During the race, the millisecond display measures typical time from a scheduled control group to verified input, which includes waiting for the other driver. It can exceed a network ping. A wait counts an episode when a due input is missing.
+- The lobby tries up to 12 short probes while you read the grid. Ready can proceed immediately. During the race, the millisecond display measures typical time from local sampling to verified input, which includes waiting for the other driver. It can exceed a network ping. A wait counts an episode when a due input is missing.
 - Protocol v2 binds the field size into the match. Three start probes establish the launch clock and a shared initial buffer of 25–500 ms. It uses the median ping with an 18 ms allowance, limits the impact of outliers and rounds to 5 ms. A best ping over 450 ms prevents launch. If repeated packets arrive late, either browser can hold up to 150 ms of extra catch-up time. Input deadlines, timeouts and the adjudicated tick remain unchanged.
-- Controls are sampled every 25 ms. The local cockpit gets immediate input feedback. Car movement, contact and results use only confirmed inputs at 400 Hz. The review stores each confirmed pair once and reconstructs intermediate ticks before playback. Visual frames are interpolated with exact samples for marked moments.
+- Controls are sampled every 25 ms. During a delayed frame, the game reads keys and touch events at their recorded times and keeps separate histories for each controller. Untimed controller changes go to the latest group. A browser cannot recover hardware transitions that it never observed. [Gamepad timestamps](https://www.w3.org/TR/gamepad/#dom-gamepad-timestamp) The local cockpit gets immediate input feedback. Car movement, contact and results use only confirmed inputs at 400 Hz. The review stores each confirmed pair once and reconstructs intermediate ticks before playback. Visual frames are interpolated with exact samples for marked moments.
 - Each side sends a SHA-256 commitment before disclosing its controls. It includes the session, round, seat, input index and a fresh random salt. The other browser verifies the disclosure before moving either car. Late changes, duplicate or out-of-order inputs and values outside the control ranges fail verification. Each computer measures elapsed time independently.
 - Both simulations calculate slipstream, front downforce loss, contact impulses, gate crossings and the winner. The protocol never accepts a remote position, speed or lap time. The browsers compare state hashes every simulation second and require matching final states, ticks and outcomes. A result stays outside personal bests, medal times, ranked laps and seasons.
 - Direct WebRTC encrypts the data channel between drivers. The private exchange establishes which peer to trust. The application accepts one ordered data channel, limits messages to 1 KiB and caps queues, message rate and input lookahead. It requests no camera or microphone. [WebRTC security architecture](https://www.rfc-editor.org/rfc/rfc8827.html)
@@ -51,9 +51,26 @@ Direct races need no Worker, database, GitHub Action or hosted signaling service
 
 ## Reproduce the checks in the source repository
 
-- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/club-driver.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
+- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/online-controls.test.js test/review-events.test.js test/club-driver.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
 - In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Use `--grid` for four cars, a manual incident, file export, independent guest replay and rematch. In a separate run add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. These loopback tests disable STUN and block external HTTP requests.
 - Use the shared PC queue for the game and test jobs on the development machine. The Windows launcher detects that queue. Stop the local server with Ctrl+C when finished.
+
+## Racing on different displays
+
+Run `node tools/online-delay.mjs --matrix` for two drivers. Add `--grid` for two drivers and two AI. The simulation uses separate frame clocks, different clock origins and a 4.25 ms offset. Each commitment and disclosure receives an assumed 1.5 ms scheduling cost. The fixture uses real WebCrypto with a virtual network. It cannot measure input devices, displays, the players’ actual routes or subjective handling.
+
+| Simulated round trip | Host / guest Hz | Sample to physics p95, host / guest | Scheduled time to physics p95, host / guest |
+| ---: | ---: | ---: | ---: |
+| 35 ms | 60 / 120 | 66.7 / 58.3 ms | 67.5 / 63.4 ms |
+| 80 ms | 60 / 120 | 100 / 100 ms | 115 / 102.6 ms |
+| 100 ms | 120 / 30 | 125 / 133.3 ms | 125 / 162.6 ms |
+| 150 ms | 60 / 120 | 183.3 / 175 ms | 183.3 / 179.3 ms |
+| 190 ms | 60 / 120 | 216.7 / 208.3 ms | 228.3 / 215.9 ms |
+| 200 ms | 60 / 120 | 233.3 / 225 ms | 233.3 / 229.3 ms |
+
+The scheduled measurement includes time waiting to poll a device. Both peers reproduced the result and all car hashes of their reference lap in 15 of 16 scenarios for each grid. A 950 ms freeze voided the remaining scenario on each grid. The two-car reference finished on tick 29,948. The four-car reference finished on tick 28,689. The times above come from the two-car fixture.
+
+At 150 ms round trip, blocking the 30 Hz guest for 350 ms previously produced a 207.5 ms simulation jump in one frame. Recovery now spreads pending verified ticks over multiple frames. The largest guest jump measured 62.5 ms, and the 60 Hz host's largest jump fell from 185 to 27.5 ms. The freeze itself remains visible. With the host blocked for 150 ms instead, the guest's longest pause rose from 133.3 to 166.7 ms as the extra buffer shrank. At 100 ms round trip on 120 and 30 Hz screens, guest p95 improved from 166.7 to 133.3 ms.
 
 ## Local timing comparison
 
@@ -74,7 +91,7 @@ The p95 is the host time by which 95% of sampled inputs had reached physics. It 
 | 450 ms | 516.7 ms | 483.3 ms | 0 | 0 |
 | 35 ms at 30 fps | 133.3 ms | 66.7 ms | 0 | 0 |
 | 35 ms with recurring 100 ms spikes | 116.7 ms | 116.7 ms | 146 | 81 |
-| 35 ms rising to 135 ms | 150 ms | 166.7 ms | 1459 | 7 |
+| 35 ms rising to 135 ms | 150 ms | 150 ms | 1459 | 7 |
 | 160 ms split 105 / 55 | 233.3 ms | 183.3 ms | 0 | 0 |
 | 35 ms with a single 350 ms gap | 116.7 ms | 66.7 ms | 15 | 18 |
 

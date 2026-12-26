@@ -203,8 +203,16 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   // The shared recorder rejects frames <1/30 s apart. Expand its private
   // time axis so two marked ticks can be adjacent, then undo it on seek.
   const marked = new Set(log.incidents.map(item => item.tick));
+  const exits = new Uint32Array(log.cars), impacts = [];
+  const maxImpacts = 32;
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
-  const stride = Math.max(scale, Math.ceil(log.tick / (RaceReplayRecorder.MAX_FRAMES - 1 - marked.size)));
+  const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts;
+  const stride = Math.max(scale, Math.ceil(log.tick / room));
+  function repeatImpact(tick, a, b, speed) {
+    if (impacts.length >= maxImpacts) return;
+    impacts.push({ tick, kind: "Impact", seats: [a, b], closingKmh: Math.round(3.6 * speed) });
+    marked.add(tick);
+  }
   let pair = readPair(view, 0);
   function capture() {
     for (let i = 0; i < cars.length; ++i) {
@@ -220,7 +228,7 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
       car.damage = sim.damage(0);
       car.compoundIdx = 1; // Medium
       const q = world.inputs?.[i] ?? pair[i];
-      car.flags = (i < 2 ? 32 : 0) | (q?.brake > 13107 ? 2 : 0) | (world.out?.[i] ? 64 : 0);
+      car.flags = (i < 2 ? 32 : 0) | (q?.brake > 13107 ? 2 : 0) | (exits[i] && world.tick > exits[i] ? 64 : 0);
     }
     snapshots.recordFrame(world.tick / TICK_RATE * scale, cars[0], rivals);
   }
@@ -231,8 +239,18 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   for (let i = 0; i < log.tick; ++i) {
     if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
     check(!world.result, mismatch);
-    world.step(pair);
+    world.step(pair, repeatImpact);
     const t = i + 1;
+    // An eliminated car still occupies its final pose on the offending
+    // tick. Record both sides of the boundary so nearest-frame flags
+    // cannot make it vanish early, even after a seek or a rewind.
+    for (let seat = 0; seat < log.cars; ++seat) {
+      if (world.out?.[seat] && !exits[seat]) {
+        exits[seat] = t;
+        marked.add(t);
+        marked.add(t + 1);
+      }
+    }
     if (t === log.tick || t % stride === 0 || marked.has(t)) capture();
     if (t % TICK_RATE === 0 && t / TICK_RATE <= log.checks.length)
       check(world.stamp() === log.checks[t / TICK_RATE - 1], mismatch);
@@ -256,11 +274,11 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
     return a.kind === b.kind && a.tick === b.tick && a.seats.join() === b.seats.join();
   }), mismatch);
   onProgress?.(1);
-  return player(log, view, incidents, snapshots, scale);
+  return player(log, view, incidents, snapshots, scale, impacts);
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player(log, view, incidents, snapshots, scale) {
+function player(log, view, incidents, snapshots, scale, impacts) {
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
   function inputsAt(tick) {
@@ -270,6 +288,9 @@ function player(log, view, incidents, snapshots, scale) {
   }
   return {
     log, incidents, inputsAt,
+    // Only the verified, original markers are serialised. Extra impacts are
+    // derived from the replayed simulation in either version of the race.
+    highlights: incidents.concat(impacts).sort((a, b) => a.tick - b.tick),
     getStartTime: () => 0, getEndTime: () => log.tick / TICK_RATE,
     getFrameCount: () => snapshots.getFrameCount(),
     sampleAt: (timeSec, outCars) => snapshots.sampleAt(timeSec * scale, outCars),
