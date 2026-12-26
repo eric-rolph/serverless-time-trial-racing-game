@@ -1,11 +1,11 @@
 // Compare the viewer with a second, independent run of the four-car
 // simulation. Uses the bundled Caldanche lap, or a local replay for that track.
-// node tools/review-motion.mjs [race.json]
+// node tools/review-motion.mjs [race.json [other-driver.json]]
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Sim, TICK_RATE } from "../worker/public/js/sim.js";
 import { OnlineWorld } from "../worker/public/js/online-world.js";
-import { replayReview } from "../worker/public/js/online-review.js";
+import { compareReviews, replayReview } from "../worker/public/js/online-review.js";
 import { RaceReplayRecorder } from "../worker/public/js/replay.js";
 import { parseTrackBytes, buildWorldColliders } from "../worker/public/js/world-colliders.js";
 
@@ -24,9 +24,16 @@ async function grid() {
   return new OnlineWorld(sims, track, log.v);
 }
 
-const viewer = await replayReview(log, await grid());
+const extraTicks = [];
+if (process.argv[3]) {
+  const result = compareReviews(log, JSON.parse(readFileSync(process.argv[3], "utf8")));
+  assert.equal(result.kind, "match", "Choose matching driver recordings");
+  extraTicks.push(...result.marks.map(mark => mark.tick));
+}
+const viewer = await replayReview(log, await grid(), { extraTicks });
 const pool = RaceReplayRecorder.createSamplePool(log.cars), world = await grid();
 const marked = new Set(viewer.highlights.map(e => e.tick));
+for (const tick of extraTicks) marked.add(tick);
 marked.add(0);
 marked.add(log.tick);
 
@@ -47,6 +54,10 @@ for (let t = 0; t <= log.tick; ++t) {
       assert.equal(applied?.[2*i] ?? requested[i].throttle, q.throttle);
       assert.equal(applied?.[2*i+1] ?? requested[i].brake, q.brake);
       assert.equal(requested[i].steer, q.steer);
+    }
+    if (marked.has(t)) {
+      assert.ok(viewer.hasPoseAt(t));
+      assert.deepEqual(pool[i].pos, state.pos, "Body position at tick " + t);
     }
     ++controls;
     for (let j = 0; j < 4; ++j) {
@@ -78,5 +89,5 @@ if (!process.argv[2]) {
   assert.ok(summary(spin).p95 < 1, "95th percentile wheel phase exceeds one degree");
   assert.ok(summary(centre).p95 < 3, "95th percentile hub error exceeds 3 mm");
 }
-console.log(JSON.stringify({ revision: log.v, ticks: log.tick, controls, exact, samples, priorSpinDeg: summary(old),
+console.log(JSON.stringify({ revision: log.v, ticks: log.tick, controls, exact, compared: extraTicks.length, samples, priorSpinDeg: summary(old),
   spinDeg: summary(spin), steerDeg: summary(steering), hubMm: summary(centre) }, null, 2));

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import log from "./fixtures/club-race-v1.json";
 import { inspector } from "../public/js/online-inspector.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -13,13 +14,18 @@ function fakeRow() {
   return button;
 }
 
-it.each([0, 1])("keeps the controls under the correct driver when seat %i saves a review", seat => {
+function panel() {
   const list = { replaceChildren: vi.fn(), selectedIndex: 1 };
   const host = fakeRow(), guest = fakeRow();
   const dom = { Host: host, Guest: guest, Inspector: {}, Incident: list, Frame: {}, Rewind: {}, ReviewExit: {},
-    Compare: {}, Other: {}, Comparison: { removeAttribute: vi.fn() } };
+    Compare: {}, Other: {}, Comparison: { removeAttribute: vi.fn(), setAttribute: vi.fn() } };
   vi.stubGlobal("document", { getElementById: id => dom[id.slice("online".length)] });
   vi.stubGlobal("Option", class { constructor(label, value) { Object.assign(this, { label, value }); } });
+  return { list, host, guest, dom };
+}
+
+it.each([0, 1])("keeps the controls under the correct driver when seat %i saves a review", seat => {
+  const { list, host, guest, dom } = panel();
   const drivingAt = vi.fn(() => ({ requested: [
     { steer: -16384, throttle: 65535, brake: 0 },
     { steer: 32767, throttle: 0, brake: 16384 },
@@ -55,4 +61,66 @@ it.each([0, 1])("keeps the controls under the correct driver when seat %i saves 
   expect(dom.Other.onchange).toBeNull();
   expect(dom.Comparison.textContent).toBe("");
   expect(dom.Inspector.hidden).toBe(true);
+});
+
+function compareFixture(rebuildReview) {
+  const { dom, list } = panel();
+  const { seat, incidents } = log;
+  const original = { log, incidents, hasPoseAt: () => false };
+  const view = { timeSec: 0, review: original, recording: original };
+  const ui = inspector(view, { rebuildReview, jump: vi.fn(), focus: vi.fn(), close: vi.fn() });
+  const compare = (tick, extra) => {
+    const marks = [...incidents.filter(m => m.kind !== "Marked"), { tick, kind: "Marked", seats: [1 - seat] }];
+    const file = { ...log, seat: 1 - seat, incidents: marks.sort((a, b) => a.tick - b.tick), ...extra };
+    dom.Other.files = [new Blob([JSON.stringify(file)])];
+    return dom.Other.onchange();
+  };
+  return { dom, ui, list, compare, view, original };
+}
+
+it("uses the verified local recording for a comparison and reuses existing poses", async () => {
+  const ready = { log, hasPoseAt: tick => tick === 333 };
+  const rebuild = vi.fn(async () => ready);
+  const { dom, list, compare, view, original } = compareFixture(rebuild);
+  await compare(333, { stamp: "different" });
+  expect(rebuild).not.toHaveBeenCalled();
+  expect(view.recording).toBe(original);
+  await compare(333);
+  expect(rebuild.mock.calls[0][0]).toBe(log);
+  expect(rebuild.mock.calls[0][1].extraTicks).toEqual([333]);
+  expect(view.recording).toBe(ready);
+  expect(view.review).toBe(ready);
+  expect(list.replaceChildren.mock.lastCall.some(o => o.value === "333")).toBe(true);
+  expect(dom.Comparison.textContent).toMatch(/1 mark added/);
+  await compare(333);
+  expect(rebuild).toHaveBeenCalledTimes(1);
+});
+
+it("ignores abandoned builds after a new comparison, a failure or closing the review", async () => {
+  const tasks = [];
+  const rebuild = vi.fn((_, options) => new Promise((resolve, reject) => tasks.push({ ...options, resolve, reject })));
+  const { dom, ui, compare, view, original } = compareFixture(rebuild);
+  const first = compare(111);
+  await vi.waitFor(() => expect(tasks).toHaveLength(1));
+  tasks[0].onProgress(0.25);
+  expect(dom.Comparison.textContent).toMatch(/25%/);
+  const second = compare(222);
+  expect(tasks[0].signal.aborted).toBe(true);
+  tasks[0].resolve({ stale: true });
+  await first;
+  await vi.waitFor(() => expect(tasks).toHaveLength(2));
+  tasks[1].reject(Error("Could not verify the grid."));
+  await second;
+  expect(dom.Comparison.textContent).toMatch(/grid/);
+  expect(view.recording).toBe(original);
+  const third = compare(333);
+  await vi.waitFor(() => expect(tasks).toHaveLength(3));
+  ui.hide();
+  tasks[2].onProgress(1);
+  tasks[2].resolve({ late: true });
+  await third;
+  expect(tasks[2].signal.aborted).toBe(true);
+  expect(dom.Comparison.textContent).toBe("");
+  expect(view.review).toBe(original);
+  expect(view.recording).toBe(original);
 });

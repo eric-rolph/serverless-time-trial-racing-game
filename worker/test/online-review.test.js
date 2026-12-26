@@ -275,6 +275,50 @@ describe("comparing two private recordings", () => {
     expect(() => compareReviews(open, { ...other, inputs: "broken" })).toThrow();
   });
 
+  it("uses exact four-car poses at both drivers' adjacent marks without changing the recording", async () => {
+    const race = start(await mixed()), tape = new OnlineTape(race);
+    const ticks = [611, 612, 613], saved = new Map();
+    const pair = [{ ...go, steer: 5200 }, park];
+    for (let tick = 1; tick <= 800; tick++) {
+      drive(tape, 1, pair);
+      if (tick === 612) tape.mark();
+      if (ticks.includes(tick)) saved.set(tick, structuredClone(race.world.states));
+    }
+    const log = tape.finish(race), before = structuredClone(log);
+    const other = { ...log, seat: 0, incidents: [611, 613].map(tick => ({ tick, kind: "Marked", seats: [0] })) };
+    const { marks } = compareReviews(log, other);
+    const old = await replayReview(log, await mixed());
+    const pins = marks.map(mark => mark.tick);
+    expect(pins.map(old.hasPoseAt)).toEqual([false, false]);
+    const exact = await replayReview(log, await mixed(), { extraTicks: pins });
+    expect(exact.getFrameCount()).toBe(old.getFrameCount() + 2);
+    expect(exact.incidents).toEqual(before.incidents);
+    expect(log).toEqual(before);
+    const pool = RaceReplayRecorder.createSamplePool(4);
+    for (const tick of [613, 611, 612, 613]) {
+      expect(exact.hasPoseAt(tick)).toBe(true);
+      expect(exact.sampleAt(tick / 400, pool)).toBe(4);
+      saved.get(tick).forEach((state, i) => {
+        expect(pool[i].pos).toEqual(state.pos);
+        for (const [k, wheel] of state.wheels.entries()) {
+          const w = exact.motion[i].wheels[k];
+          expect(w.pos).toEqual(wheel.pos);
+          expect(Math.sin(w.spin)).toBeCloseTo(Math.sin(wheel.spin), 5);
+        }
+      });
+    }
+    expect([0, 14, 800].every(old.hasPoseAt)).toBe(true);
+    expect(old.hasPoseAt(812)).toBe(false);
+  });
+
+  it("bounds local comparison ticks and rechecks the original race before replacing any frames", async () => {
+    const { open } = await recordings(), grid = await create();
+    for (const extraTicks of [[-1], [1.1], [501], [NaN], ["23"], null, Array(33).fill(12)])
+      await expect(replayReview(open, grid, { extraTicks })).rejects.toThrow(/Invalid/);
+    expect(grid.tick).toBe(0);
+    await expect(replayReview({ ...open, stamp: "different" }, grid, { extraTicks: [120] })).rejects.toThrow(/match/);
+  });
+
   it("distinguishes state, length and incident differences even with identical controls", async () => {
     const { open, other } = await recordings();
     const compare = fields => compareReviews(open, { ...other, ...fields }).kind;

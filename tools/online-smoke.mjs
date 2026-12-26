@@ -104,6 +104,17 @@ async function snapshot(page) {
   });
 }
 
+// The local model and first fleet mesh swap seats in a guest review.
+// Compare actual rendered transforms in grid order, independent of the HUD.
+function reviewPoses(page, seat) {
+  return page.evaluate(localSeat => {
+    const { car, aiRace } = window.__sttr;
+    const grid = [car, ...[...aiRace._meshPool.values()].slice(0, 3)];
+    if (localSeat === 1) [grid[0], grid[1]] = [grid[1], grid[0]];
+    return grid.map(mesh => [...mesh.position.toArray(), ...mesh.quaternion.toArray()]);
+  }, seat);
+}
+
 async function reviewRace(page, driver, finish) {
   await page.locator("#onlineReview").click();
   await page.locator("#onlineInspector").waitFor({ state: "visible" });
@@ -132,6 +143,8 @@ async function reviewRace(page, driver, finish) {
     assert.deepEqual(hud.bars, hud.trace, name + " pedals do not match the review");
   }
   const markedValues = await page.locator("#onlineInspector .netTrace span").allTextContents();
+  const poses = await reviewPoses(page, driver);
+  assert.equal(poses.length, 4);
   await picture(page, "incident-review");
   await page.locator("#onlineReviewExit").click();
   await page.locator("#onlineRoom[open]").waitFor();
@@ -197,6 +210,7 @@ async function reviewRace(page, driver, finish) {
   await guest.locator('#onlineHost[aria-pressed="true"]').waitFor({ timeout: 5000 });
   await guest.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.deepEqual(await guest.locator("#onlineInspector .netTrace span").allTextContents(), markedValues);
+  assert.deepEqual(await reviewPoses(guest, 1 - driver), poses, "Compared mark changed the visible car poses");
   await picture(guest, "compare-replays");
   await guest.locator("#onlineOther").setInputFiles({ name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{}") });
   await guest.locator("#onlineComparison:not([data-match])").waitFor();

@@ -5102,12 +5102,16 @@ async function onlineSims(count, ownSeat = -1) {
     return other;
   }));
 }
+async function rebuildReview(log, options) {
+  options.signal.throwIfAborted();
+  const sims = await onlineSims(log.cars);
+  options.signal.throwIfAborted();
+  return replayReview(log, new OnlineWorld(sims, track, log.v), options);
+}
 online = onlineRoom({
   async watch(log, options) {
     await warmUp();
-    options.signal.throwIfAborted();
-    const world = new OnlineWorld(await onlineSims(log.cars), track, log.v);
-    const tape = await replayReview(log, world, options);
+    const tape = await rebuildReview(log, options);
     options.signal.throwIfAborted();
     if (!openRaceReplay(tape)) throw Error("This race cannot be opened.");
   },
@@ -5870,7 +5874,9 @@ function openRaceReplay(review = null) {
     trackGroup.userData.setOnlineGrid(review.log.cars);
     document.body.classList.add("netReview");
     const view = raceReplayViewer;
+    const ownSeat = review.log.seat;
     view.inspector = inspector(view, {
+      rebuildReview,
       jump(time, play) {
         view.playing = play;
         view.timeSec = time;
@@ -5882,7 +5888,7 @@ function openRaceReplay(review = null) {
         tvManualFocusIdx = tvFocusIdx = i;
         tvFocusHoldSec = 0;
         snapCamera = snapLens = true;
-        if (reviewFocusEl) reviewFocusEl.textContent = i < 0 ? seatLabel(review.log.seat) : rivalMeta[i].code;
+        if (reviewFocusEl) reviewFocusEl.textContent = i < 0 ? seatLabel(ownSeat) : rivalMeta[i].code;
       },
       close: exitRaceReplay,
     });

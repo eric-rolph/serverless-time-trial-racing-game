@@ -2,11 +2,11 @@ import { compareReviews, readReviewFile } from "./online-review.js";
 import { seatLabel, waitCount } from "./online-field.js";
 
 // Use absolute grid slots in the evidence file, even on the guest's device.
-export function inspector(view, { jump, focus, close }) {
+export function inspector(view, { jump, focus, close, rebuildReview }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Inspector"), list = el("Incident"), frame = el("Frame");
   const rows = [el("Host"), el("Guest")];
-  const { log, incidents, drivingAt } = view.review;
+  const { log, incidents } = view.review;
   const slot = seat => seat < 2 ? seat ^ log.seat : seat;
   const show = seat => focus(slot(seat) - 1);
   const start = { tick: 0, kind: "Start", seats: [] };
@@ -22,20 +22,34 @@ export function inspector(view, { jump, focus, close }) {
   }
   setMarkers();
   const compare = el("Compare"), other = el("Other"), status = el("Comparison");
-  let revision = 0;
+  let pending = null;
   compare.onclick = () => other.click();
   other.onchange = async () => {
     const file = other.files?.[0];
     if (!file) return;
     other.value = "";
-    const token = ++revision;
+    pending?.abort();
+    pending = new AbortController();
+    const { signal } = pending;
     setMarkers();
     status.removeAttribute("data-match");
     status.textContent = "Checking…";
     try {
       const incoming = await readReviewFile(file);
-      if (revision !== token) return;
+      if (signal.aborted) return;
       const result = compareReviews(log, incoming);
+      const extraTicks = result.kind === "match" ? result.marks.map(m => m.tick)
+        : result.kind === "input" ? [result.tick] : [];
+      if (extraTicks.some(tick => !view.review.hasPoseAt(tick))) {
+        // Keep the open recording usable until its replacement has passed
+        // every checkpoint. A later file or closing the viewer cancels it.
+        const rebuilt = await rebuildReview(log, {
+          signal, extraTicks,
+          onProgress(f) { if (!signal.aborted) status.textContent = "Replaying " + Math.floor(100 * f) + "%"; },
+        });
+        if (signal.aborted) return;
+        view.review = view.recording = rebuilt;
+      }
       if (result.kind === "match") {
         setMarkers(result.marks);
         const n = result.marks.length;
@@ -55,7 +69,9 @@ export function inspector(view, { jump, focus, close }) {
         }[result.kind];
       }
     } catch (error) {
-      if (revision === token) status.textContent = error.message;
+      if (!signal.aborted) status.textContent = error.message;
+    } finally {
+      if (!signal.aborted) pending = null;
     }
   };
   list.onchange = () => {
@@ -78,7 +94,7 @@ export function inspector(view, { jump, focus, close }) {
       if (tick === last) return;
       last = tick;
       frame.textContent = "Tick " + tick + "  ·  " + log.rtt + " ms ping  ·  " + waitCount(log.stalls);
-      const { requested, applied } = drivingAt(tick);
+      const { requested, applied } = view.review.drivingAt(tick);
       requested.forEach(({ steer, throttle, brake }, i) => {
         const row = rows[i].parentElement.children;
         const s = Math.round(100 * steer / 32767);
@@ -93,7 +109,8 @@ export function inspector(view, { jump, focus, close }) {
       });
     },
     hide() {
-      revision++;
+      pending?.abort();
+      pending = null;
       compare.onclick = other.onchange = null;
       status.textContent = "";
       status.removeAttribute("data-match");
