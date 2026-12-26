@@ -57,6 +57,42 @@ describe("nobody passes through the car, the driver or anybody else", () => {
     const seen = Object.keys(HOLD).filter((n) => held[n]); expect(seen.length).toBeGreaterThan(1);
     expect(seen.filter((n) => held[n][1] / held[n][0] > HOLD[n]).map((n) => `${n} ${(held[n][1] / held[n][0]).toFixed(2)}`)).toEqual([]);
   }, 60000);
+  for (const [circuit, seed, n, seconds] of [["club", 5, 106, 136], ["rot-916937", 7, 136, 112]]) {
+    it(`keeps a working grip and space to move on ${circuit} #${n}`, async () => {
+      const m = await loadModules(root);
+      const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks", circuit, "track.bin"))).buffer);
+      const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed });
+      let lift = 0, step = 0, approach = 0;
+      const result = measure(rig, n, { seconds, every: 1 / 30, each(t, dt) {
+        const scene = rig.rd.medical, shot = scene?.shot?.name;
+        if (!shot) return;
+        const visible = name => scene.people.find(p => p.name0 === name && p.used && p.shown && p.actor?.posed);
+        if (shot === "he tries") {
+          const first = visible("m1"), next = visible("m3");
+          if (first?.hands.some(h => h.on && h.t >= 1) && next?.holds === "EXTINGUISHER" && next.x < 3.5) approach += dt;
+        } else if (shot === "under the arms" || shot === "over the side") {
+          const helper = visible("m2");
+          if (!helper) return;
+          const C = scene.bodies.C[helper.id];
+          // Count actual wrist contact. Standing farther away and missing the driver does not count.
+          const touching = helper.hands.some((h, i) => {
+            if (!h.on || h.t < 1) return false;
+            const o = (5 + i * 3) * 7;
+            let error = 0;
+            for (let a = 0; a < 3; a++) error += (C[o + a] + (C[o + 3 + a] - C[o + a]) * 0.29 / 0.23 - h.at[a]) ** 2;
+            return error <= 0.06 ** 2;
+          });
+          if (touching && shot === "under the arms") lift += dt;
+          if (touching && shot === "over the side") step += dt;
+        }
+      } });
+      if (n === 106) {
+        expect(lift).toBeGreaterThan(3);
+        expect(step).toBeGreaterThan(3);
+      } else expect(approach).toBeGreaterThan(1);
+      expect(result.faults).toEqual([]);
+    }, 60000);
+  }
   it("who leans over the car stands beside it with straight legs, who kneels on it stays up there", () => {
     let leans = 0, inside = 0, kneels = 0, low = 0, flat = 0, bent = 0;
     measure(R, 100, { kind: { ...crashKind(200), pose: "on wheels", level: 2, hurt: HURT.back, fire: false, worldFire: false, two: false, player: true }, each: () => {

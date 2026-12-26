@@ -53,12 +53,14 @@ function arrive(S, k) {
     }
   }
   // they
-  const high = !!S._hangs(); m1.at(6.2, 4.4).pose("STAND", 0).walk(3.3, high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 0.9], [1.22, 0.42]], TO_CAR).going();
+  const high = !!S._hangs(); m1.at(6.2, 4.4).pose("STAND", 0).walk(3.3, high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 0.9], [1.36, 0.42]], TO_CAR).going();
   if (high) m1.onEnd = () => { m1.pose("CALL", 0.6).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
   else m1.onEnd = () => { m1.hand(L, S.onCar(0.31, HALO, 0.30), 0.55).look(watch(S)); S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 })); S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY")); if (awake) S.say("marshal", "Stay still. The doctor is coming."); };
   m2.at(7.4, -2.6).pose("STAND", 0).walk(3.0, [[2.9, -1.9], [2.0, -1.5]], 0.9).going();
   m2.onEnd = () => { m2.pose("CALL", 0.5); S.do(S.t + 2.2, () => m2.pose("STAND", 0.6).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR)); };
-  m3.at(8.8, 6.4).pose("CARRY", 0).walk(2.6, [[3.9, 3.7], [3.1, 3.2]], -2.2).going(); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
+  m3.at(8.8, 6.4).pose("CARRY", 0);
+  // Let the first marshal pass before following with the extinguisher.
+  S.do(0.6, () => m3.walk(2.6, [[3.9, 3.7], [3.1, 3.2]], -2.2).going()); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
   m3.onEnd = () => m3.pose("EASY", 0.7);
   doc.at(10.5, 2.6).pose("STAND", 0).walk(2.7, high ? [[4.4, 1.1], [3.15, 0.70]] : [[3.6, 2.05], [2.40, 1.62]], -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   return { d: 7.6, front: true, see: [watch(S), [0.95, 1.1, 0.46]], cams: [
@@ -78,7 +80,7 @@ function talk(S, k) {
   if (stay) holdsHead(S, aid); else { aid.at(0.92, -0.36, TO_CAR).pose("LEAN_FAR", 0).hand(R, S.on(AT.CHEST, 0.17, 0.13, 0.05), 0, "FLAT").hand(L, S.onCar(0.34, HALO, -0.02), 0).look(watch(S)); }
   // the wheel goes from hand to hand and out of the way
   const w = S.m.props.wheel; w.on = true;
-  m1.at(-1.02, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
+  m1.at(-1.11, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
   S.wheelAt = [-0.36, 1.10, 0.56]; S.every((t) => { const p = line([[0, -0.36, 1.10, 0.56], [0.4, -0.36, 1.10, 0.56], [1.8, -0.92, 1.12, 0.68], [2.4, -0.92, 1.12, 0.68]], t); if (t < 1.9) S.wheelAt = p; else { const y = m1.yaw, s = Math.sin(y), c = Math.cos(y); S.wheelAt = [m1.x + s * 0.36, m1.y + 1.08, m1.z + c * 0.36]; } showWheel(S, t < 1.9 ? PI / 2 + 0.25 : m1.yaw); });
   if (!S.stands(-1.62, 0.62, 0.50)) { m1.shown = false; w.on = false; } // something stands there: he has carried it off already
   S.do(0.5, () => m1.walk(0.45, [[-1.48, 0.70]], PI / 2 + 0.25, true).pose("STAND", 1.2, { SB: 0.05 }));
@@ -306,6 +308,7 @@ function helpedOut(S, k) {
   if (k.kind === "shaken") return aHand(S, k, a, doc, aid);
   // While he sits, nobody gets a hand behind his back: they take him at the shoulder and by the upper arm. Behind the back only when he is up.
   const held = (p, s, z) => {
+    p.supportsShoulder = true;
     const r = s > 0 ? R : L, f = 1 - r; p.at(s * 0.92, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: 0.90 }).look(watch(S));
     p.hand(r, S.on(AT.CHEST, s * 0.17, 0.17, 0.0), 0, "FLAT").hand(f, S.on(AT.CHEST, s * 0.20, 0.06, 0.11), 0, "FLAT");
     S.do(1.0, () => p.pose("LEAN_FAR", 2.6, { SB: 0.50 }).hand(f, S.onCar(s * 0.52, 0.44, 0.34), 0.8, "LAY")); // the hoop is in the way of the second hand until he is above it
@@ -347,8 +350,9 @@ function overTheSide(S, k) {
   const alone = k.kind === "shaken";
   // on either side of him: one hand before the shoulder, one under the arm. Behind his back there is only the cockpit
   A.at(0.98, -0.64, -1.05).pose("STAND", 0, { SB: 0.14 }).look(watch(S)); A.hand(L, S.on(AT.CHEST, 0.14, 0.09, 0.13), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.205, -0.02, -0.01), 0, "FLAT");
+  B.besideSill = !alone;
   if (alone) B.at(-1.45, 0.85, PI / 2).pose("EASY", 0).look(watch(S)); // one hand is enough for him; the other waits across the car
-  else B.at(0.98, 0.66, -2.09).pose("STAND", 0, { SB: 0.14 }).look(watch(S)).hand(R, S.on(AT.CHEST, -0.14, 0.09, 0.13), 0, "FLAT"), S.do(1.7, () => B.hand(L, S.on(AT.CHEST, -0.24, 0.07, 0.03), 0.8, "FLAT"));
+  else B.at(1.12, 0.66, -2.09).pose("STAND", 0, { SB: 0.14 }).look(watch(S)).hand(R, S.on(AT.CHEST, -0.14, 0.09, 0.13), 0, "FLAT"), S.do(1.7, () => B.hand(L, S.on(AT.CHEST, -0.24, 0.07, 0.03), 0.8, "FLAT"));
   for (let i = 0; i < 2; i++) { grip(i); if (i !== bad) S.dHand(i, AT.CHEST, [i ? -0.30 : 0.30, -0.02, 0.20], [i ? -0.5 : 0.5, -0.2, 0.8], [0, -1, 0], 0, { grip: "hold" }); }
   // the near leg, then the far one
   const over = (i, t, z, d) => { S.do(t, () => S.dFoot(i, AT.CAR, [0.40, 0.90, z + 0.02], 1.35, d * 0.55, { arc: [0, 0.06, 0], knee: [i ? -0.2 : 0.2, 1, 0.8] })); S.do(t + d * 0.55, () => S.dFoot(i, AT.CAR, [0.66, 0.36, z], 1.5, d * 0.5, { knee: [i ? -0.2 : 0.2, 1, 0.8] })); };
@@ -361,8 +365,13 @@ function overTheSide(S, k) {
   S.do(4.9, () => {
     for (let i = 0; i < 2; i++) S.dFoot(i, AT.WORLD, [1.20, i === hurt ? g + 0.16 : g, i ? -0.06 : 0.16], PI / 2, 1.35, { arc: [0.10, 0.04, 0], knee: [i ? -0.1 : 0.1, 0.2, 1], pitch: i === hurt ? 0.5 : 0, late: 0.15 });
     S.dHips(AT.WORLD, [1.16, g + (hurt >= 0 ? 0.90 : 0.93), 0.05], PI / 2, 0.14, 0, 1.5, { arc: [0.05, 0.05, 0] }); S.dBend(0.22, 0, 0, 1.4);
-    A.pose("STAND", 0.9, { SB: 0.03 }).walk(0.6, [[1.36, -0.60]], -0.35, true).hand(R, null, 0.7).hand(L, S.on(AT.CHEST, 0.20, -0.04, 0.02), 0.9, "FLAT"); if (!alone) B.pose("STAND", 0.9, { SB: 0.03 }).walk(0.6, [[1.36, 0.70]], -2.75, true).hand(L, null, 0.7).hand(R, S.on(AT.CHEST, -0.20, -0.04, 0.02), 0.9, "FLAT");
+    A.pose("STAND", 0.9, { SB: 0.03 }).walk(0.6, [[1.36, -0.60]], -0.35, true).hand(R, null, 0.7).hand(L, S.on(AT.CHEST, 0.20, -0.04, 0.02), 0.9, "FLAT");
+    // Lift the released hand clear of the mirror before lowering it.
+    if (!alone) B.pose("STAND", 0.9, { SB: 0.03 }).walk(0.38, [[1.36, 0.70]], -2.75, true)
+      .hand(L, S.put(1.02, g + 0.96, 0.53), 0.45, "OPEN")
+      .hand(R, S.on(AT.CHEST, -0.20, -0.04, 0.02), 0.9, "FLAT");
   });
+  if (!alone) S.do(5.35, () => B.hand(L, null, 0.52));
   S.do(6.6, () => { S.actor.st.seated = false; S.say("doctor", hurt >= 0 ? "No weight on it." : "Easy. Take your time."); });
   aid.at(2.35, -2.35, -0.70).pose("EASY", 0).look(watch(S));
   return { d: 8.0, front: true, see: [watch(S), [1.2, 0.9, 0.05]], cams: [

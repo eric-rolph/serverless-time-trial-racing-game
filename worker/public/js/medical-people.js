@@ -70,6 +70,7 @@ export class Person {
     this.clear();
   }
   clear() {
+    this.supportsShoulder = this.besideSill = false;
     this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
     this.x = this.z = this.y = this.yaw = 0; this.sx = this.sz = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;

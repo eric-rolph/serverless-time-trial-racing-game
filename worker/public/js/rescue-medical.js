@@ -15,7 +15,7 @@
  * nothing in here is read by the simulation, and the same crash always leads to the same scene.
  */
 import { AT, BONES, kit as K3 } from "./driver-figure.js";
-import { bodyCapsules } from "./crew-space.js";
+import { bodyCapsules, nearCar } from "./crew-space.js";
 import { Person, clamp, ease, mix } from "./medical-people.js";
 import { MedicalKit, PARTS } from "./medical-kit.js";
 import { SCENES } from "./medical-scenes.js";
@@ -376,7 +376,7 @@ export class MedicalStage {
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
-    for (const p of this.people) { p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
+    for (const p of this.people) { p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
@@ -403,13 +403,23 @@ export class MedicalStage {
   reachOf(side) { const A = this.at, X = side * A.side; return this.rescue.space.reaches(this.sc.Q0, A.c * X, -A.s * X); }
   /** Nearest place on the outside of the car, at the height of his chest: for hands that push, in every position of it. */
   onSide(p, dz) {
+    const surface = new Float64Array(8);
     const o = [0, 0, 0], v = this.rescue._v0.clone(), q = this.sc.Q.clone(), sc = this.sc;
     return () => {
       const s = Math.sin(p.yaw), c = Math.cos(p.yaw); this.world(p.x + s * 0.30 + c * dz, p.y + 0.98, p.z + c * 0.30 - s * dz, _v);
       const P = sc.posed ? sc.P : sc.P0, Q = sc.posed ? sc.Q : sc.Q0; v.set(_v[0] - P.x, _v[1] - P.y, _v[2] - P.z).applyQuaternion(q.copy(Q).invert());
       let bx = 0, by = 0, best = 1e9;
       for (let i = 0; i < HULL.length; i++) { const a = HULL[i], b = HULL[(i + 1) % HULL.length], ex = b[0] - a[0], ey = b[1] - a[1], u = clamp(((v.x - a[0]) * ex + (v.y - a[1]) * ey) / (ex * ex + ey * ey), 0, 1), x = a[0] + ex * u, y = a[1] + ey * u, d = (x - v.x) ** 2 + (y - v.y) ** 2; if (d < best) { const e = Math.sqrt(d) || 1; best = d; bx = x + (v.x - x) / e * 0.045; by = y + (v.y - y) / e * 0.045; } } // the palm lies on it, the bones of the hand do not
-      v.set(bx, by, v.z).applyQuaternion(Q); _v[0] = P.x + v.x; _v[1] = P.y + v.y; _v[2] = P.z + v.z; return this.local(_v, o);
+      // The cross-section misses protrusions such as the air intake.
+      // Leave room for the palm at the local surface of the actual part.
+      v.set(bx, by, v.z);
+      const room = nearCar(v.x, v.y, v.z, sc.flags, surface);
+      if (room < 0.035) {
+        v.x += surface[3] * (0.035 - room);
+        v.y += surface[4] * (0.035 - room);
+        v.z += surface[5] * (0.035 - room);
+      }
+      v.applyQuaternion(Q); _v[0] = P.x + v.x; _v[1] = P.y + v.y; _v[2] = P.z + v.z; return this.local(_v, o);
     };
   }
   /** The car part of the way over, 0 to 1. */
