@@ -178,6 +178,46 @@ describe("a hurt driver", () => {
     expect([...said].some((s) => /survive/.test(s))).toBe(false); expect(said.has("The doctors are with you")).toBe(true);
   });
 
+  it("a car that catches fire while they are with him is put out at once, and they go on", () => {
+    for (const [hurt, after] of [["back", 9], ["leg", 2], ["trapped", 14]]) {
+      const R = makeRig(m, { ...worlds.gp, seed: 5 }), fx = R.effects; let lit = -1, out = -1, sprays = 0, far = 0;
+      fx.emitExtinguisherSpray = (at, jet) => { if (lit >= 0 && out < 0) { sprays++; if (![...at, ...jet].every(Number.isFinite)) far = 99; } };
+      const r = play(R, 100, HURT[hurt], { each: (M, t, cam, c) => {
+        if (M.live && M.age > after && lit < 0) { lit = t; fx.engine = 1; fx.engineFire = true; }
+        if (lit >= 0 && out < 0 && !fx.engineFire) out = t;
+        if (lit >= 0 && out < 0 && Math.hypot(R.rd.scenes[0].fireAt.x - R.rd.scenes[0].pos.x, R.rd.scenes[0].fireAt.z - R.rd.scenes[0].pos.z) > 2) far++;
+      } });
+      expect(lit, hurt).toBeGreaterThan(0); expect(out - lit, hurt).toBeGreaterThan(2); expect(out - lit, hurt).toBeLessThan(5);
+      expect(sprays, hurt).toBeGreaterThan(30); expect(far, hurt).toBeLessThan(15); expect(r.ended, hurt).toBeGreaterThan(out);
+    }
+  });
+  it("who is on his way when a picture begins is in the middle of a stride, not dragging both feet behind him", () => {
+    const seen = {}, was = new Map(); let hops = 0, frames = 0; // hops: both feet well behind the body or both before it, which no runner ever has
+    for (const hurt of ["back", "leg", "dizzy"]) {
+      const R = makeRig(m, { ...worlds.gp, seed: 5 }); was.clear();
+      play(R, 100, HURT[hurt], { each: (M) => {
+        if (!M.live || M.t > 0.9) return false;
+        for (const p of M.people) {
+          if (!p.actor || !p.used || !p.shown) continue;
+          const a = p.actor, G = a.tread, key = `${hurt} ${M.k} ${p.name0}`, w = was.get(p); was.set(p, [a.x, a.z]);
+          if (M.t < 0.05) { seen[key] = p.v > 1.5; continue; }
+          if (!seen[key] || !w || p.v < 1.5) continue;
+          const dx = a.x - w[0], dz = a.z - w[1], d = Math.hypot(dx, dz); if (!(d > 0.02)) continue;
+          const at = [0, 6].map((q) => 0.40 * Math.sin(G.leg[q + 2]) + 0.45 * Math.sin(G.leg[q + 2] - G.leg[q + 3])); // the legs as they are drawn
+          frames++; if (Math.max(...at) < -0.24 || Math.min(...at) > 0.18) hops++;
+        }
+        return false;
+      } });
+    }
+    expect(Object.values(seen).filter(Boolean).length).toBeGreaterThan(3);
+    expect(frames).toBeGreaterThan(80); expect(hops / frames).toBeLessThan(0.04);
+  });
+  it("nobody goes to him while his car burns, however long that takes", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), fx = R.effects; let out = -1;
+    R.rd._sprayAt = () => {}; // nothing comes out of the extinguishers: it burns itself out
+    const r = play(R, 100, HURT.back, { fire: true, each: (M, t) => { if (out < 0 && t > 1 && !fx.engineFire) out = t; return M.live; } });
+    expect(out).toBeGreaterThan(50); expect(r.began).toBeGreaterThanOrEqual(out);
+  });
   it("a restart ends it at any moment and leaves nothing behind", () => {
     const R = makeRig(m, { ...worlds.gp, seed: 5 }), names = Object.keys(HURT);
     for (let k = 0; k < 24; k++) {

@@ -2365,6 +2365,13 @@ export class CrowdLife {
   castLow(h) { const a = this._castOf(h); return a && a.posed ? a.tread.low : 0; }
   /** Where they are in their stride, for arms that somebody else moves: the sine is the way the left leg swings, forwards above 0. */
   castStride(h) { const a = this._castOf(h); return a ? a.gait : 0; }
+  /** A picture begins with somebody on his way already, `vx`, `vz` metres a second: his feet have walked up to here before anybody sees them.
+   *  Four seconds: after a start out of nothing it takes the stride nearly three to become even. */
+  _runIn(a, vx, vz) {
+    const G = a.tread, P = this._upright ??= new Float32Array(NPOSE), dt = 1 / 30; G.reset(); this._treadOf = a;
+    P[HL] = P[HR] = 0.03; P[KL] = P[KR] = 0.06; const hips = HIP_H + THIGH * Math.cos(0.03) + SHIN * Math.cos(-0.03); // the hips go by a standing man, as in _pose()
+    for (let k = 119; k >= 0; k--) { G.clock(a.x - vx * k * dt, a.z - vz * k * dt, a.yaw, a.scale, dt); G.home(P, HL, KL, HR, KR, HA, BOB); G.solve(a.y, hips, this._tread); }
+  }
   /** How this person's arms swing at this moment (human-gait.js), or null; good until somebody else asks. */
   castSwing(h) {
     const a = this._castOf(h); if (!a) return null;
