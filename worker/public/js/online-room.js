@@ -1,16 +1,26 @@
 import { OnlineLink } from "./online-link.js";
 import { OnlineRace } from "./online-race.js";
-import { OnlineTape, saveReview, loadReview, clearReview, importReview, downloadReview } from "./online-review.js";
+import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
+  reviewTarget, stageReview, takeReview } from "./online-review.js";
 import { raceProgress, seatLabel } from "./online-field.js";
 
 // The dialog owns one connection across rematches. Opening it never contacts
 // a server. Only creating or answering an invite starts ICE gathering.
-export function onlineRoom({ event, enabled, prepare, start, finish, exit, sample, watch }) {
+export function onlineRoom({ event, enabled, prepare, start, finish, exit, sample, watch, archive, replayOnly = false }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
   let link, race, busy = false, preparing = false;
+  if (replayOnly) {
+    el("Tab").textContent = el("Title").textContent = "Replays";
+    el("Badge").hidden = true;
+  }
+  function hideSwitch() {
+    el("Switch").hidden = true;
+    el("Circuit").onclick = null;
+  }
   const status = (msg, bad = false) => {
+    hideSwitch();
     el("Status").textContent = msg;
     el("Status").toggleAttribute("data-error", bad);
   };
@@ -36,15 +46,30 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     }
     files();
   }
-  async function review(file) {
+  async function review(file, transferred) {
     if (reader || reviewing || !box.open || el("Files").hidden) return;
     const job = reader = new AbortController();
     controls();
     status("Checking replay…");
     try {
-      const selected = file ? await importReview(file, event) : log;
+      const selected = transferred ?? (file ? await readReviewFile(file) : log);
       job.signal.throwIfAborted();
       if (!selected?.tick) throw Error("No driving to replay.");
+      if (selected.event !== event) {
+        const target = reviewTarget(selected.event, event, globalThis.apexCircuit?.trackHash, await archive.index());
+        job.signal.throwIfAborted();
+        status("");
+        el("Switch").hidden = false;
+        el("Circuit").textContent = "Watch on " + target.name;
+        el("Circuit").onclick = () => {
+          // If tab storage is denied the destination opens its file picker
+          // panel. A shared file never replaces the saved home race.
+          if (!box.open || reader || busy || preparing) return;
+          stageReview(selected);
+          location.assign(location.pathname + target.query);
+        };
+        return;
+      }
       await watch(selected, {
         signal: job.signal,
         onProgress: fraction => status("Checking replay · " + Math.round(fraction * 100) + "%"),
@@ -52,7 +77,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       if (!job.signal.aborted) {
         reviewing = true;
         box.close();
-        status(file ? "File replayed locally. Results unchanged." : "Replay checked on this device.");
+        status("Replay verified locally.");
       }
     } catch (e) {
       if (!job.signal.aborted) status(e.message || "Could not check the replay.", true);
@@ -91,6 +116,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     clearCodes();
   }
   function leave() {
+    hideSwitch();
     reader?.abort();
     disconnect();
     el("Hud").hidden = true;
@@ -169,7 +195,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     return l;
   }
   async function exchange(mode) {
-    if (busy) return;
+    if (busy || reader || replayOnly) return;
+    hideSwitch();
     const code = input.value;
     const l = mode === "accept" ? link : connect(mode === "join" ? 1 : 0);
     busy = true;
@@ -197,27 +224,29 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       if (l === link || !link) { busy = false; controls(); }
     }
   }
-  el("Tab").onclick = () => {
+  function openRoom() {
     if (box.open || !enabled()) return;
     disconnect();
-    log = loadReview(event);
+    log = lastSavedReview();
     const track = document.getElementById("trackName");
     el("Track").textContent = [...track.children].map(n => n.textContent.trim()).join(" ") || track.textContent;
     el("Sender").hidden = el("Accept").hidden = el("Grid").hidden = ready.hidden = true;
     el("Join").hidden = el("First").hidden = el("Receiver").hidden = false;
-    el("Pair").hidden = false;
-    relay.hidden = !globalThis.apexRelay;
+    el("Pair").hidden = replayOnly;
+    relay.hidden = replayOnly || !globalThis.apexRelay;
     relay.open = false;
     el("InLabel").textContent = "Or paste a friend’s invite";
     el("Copy").textContent = "Copy";
     status("");
     controls();
     box.showModal();
-    if (!globalThis.isSecureContext || !globalThis.crypto?.subtle || !globalThis.RTCPeerConnection)
+    if (!replayOnly && (!globalThis.isSecureContext || !globalThis.crypto?.subtle || !globalThis.RTCPeerConnection))
       failed("Use HTTPS or localhost in a browser with WebRTC support.");
-  };
+    return true;
+  }
+  el("Tab").onclick = openRoom;
   el("ConnectRelay").onclick = () => {
-    if (!globalThis.apexRelay || reader || race || !box.open || relay.hidden) return;
+    if (replayOnly || !globalThis.apexRelay || reader || race || !box.open || relay.hidden) return;
     const code = ticket.value.trim();
     if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return status("Enter your one-use ticket.", true);
     const connection = connect();
@@ -259,6 +288,12 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   });
   return {
     get race() { return race; },
+    openTransfer() {
+      if (!openRoom()) return;
+      const pending = takeReview(event);
+      if (pending) void review(null, pending);
+      else status("Choose the replay file again.");
+    },
     resume() {
       reviewing = false;
       if (!box.open) box.showModal();

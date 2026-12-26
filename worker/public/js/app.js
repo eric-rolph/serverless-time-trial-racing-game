@@ -146,9 +146,9 @@ const pastCircuitsReady = archive.index(); // empty where the site has no archiv
 async function fetchCircuit() {
   const query = new URLSearchParams(location.search), past = query.get("archive");
   const circuit = globalThis.apexCircuit;
-  const [simLoaded, trackResp] = await Promise.all([Sim.load(), get(circuit?.track ?? "/api/track/current")]);
-  if (!trackResp.ok) throw new Error(`the server answered ${trackResp.status}`);
-  localServer = trackResp.headers.get("X-Apex-Practice") === "1";
+  const [simLoaded, trackResp] = await Promise.all([Sim.load(), past ? null : get(circuit?.track ?? "/api/track/current")]);
+  if (trackResp && !trackResp.ok) throw new Error(`the server answered ${trackResp.status}`);
+  localServer = trackResp?.headers.get("X-Apex-Practice") === "1";
   practice = localServer || query.get("surface") === "wet";
   if (localServer && Object.hasOwn(circuitStyles, query.get("layout"))) selectedCircuit = query.get("layout");
   if (past) pastCircuit = await archive.open(past, { sim: Sim.build });
@@ -157,6 +157,7 @@ async function fetchCircuit() {
     : selectedCircuit === "current" ? await trackResp.arrayBuffer() : await practiceCircuit(selectedCircuit);
   track = parseTrack(trackBuf);
   trackHash = fnv1a64(track.bytes);
+  if (past && trackHash.toString(16).padStart(16, "0") !== past) throw Error("Archived circuit does not match its ID.");
   if (!pastCircuit && selectedCircuit === "current" && circuit?.trackHash && trackHash.toString(16).padStart(16, "0") !== circuit.trackHash) {
     throw new Error("The downloaded circuit does not match the page");
   }
@@ -5075,7 +5076,7 @@ $("btnSetup").onclick = showSetup;
 $("btnShift").onclick = () => input.setGearMode(!input.gearAuto);
 input.onGearMode = msg => { syncOptions(); if (started) setStatus(msg); };
 $("mute").onclick = mute;
-$("onlineTab").hidden = wet || !!pastCircuit;
+$("onlineTab").hidden = wet;
 async function onlineSims(count, ownSeat = -1) {
   return Promise.all(Array.from({ length: count }, async (_, seat) => {
     if (seat === ownSeat) return sim;
@@ -5094,9 +5095,10 @@ online = onlineRoom({
     options.signal.throwIfAborted();
     if (!openRaceReplay(tape)) throw Error("This race cannot be opened.");
   },
-  event: eventKey,
-  enabled: () => !started && !wet && !pastCircuit && !graphicsLost && !document.body.classList.contains("loading"),
+  event: eventKey, archive, replayOnly: !!pastCircuit,
+  enabled: () => !started && !wet && !graphicsLost && !document.body.classList.contains("loading"),
   async prepare(r) {
+    if (pastCircuit) throw Error("Replay only on past circuits.");
     audio.start();
     await warmUp();
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
@@ -12931,6 +12933,12 @@ await loadMeter.done();
 $("drive").disabled = graphicsLost;
 document.body.classList.remove("loading");
 setStatus(plainWorld ? "Some of the scenery did not arrive. The game works without it." : "");
+if (!wet && new URLSearchParams(location.search).get("review") === "1") {
+  const path = new URL(location.href);
+  path.searchParams.delete("review");
+  history.replaceState(history.state, "", path);
+  online.openTransfer();
+}
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
   letExtrasCome();
   sendPicturesWhenIdle();

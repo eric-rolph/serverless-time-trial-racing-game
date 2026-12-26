@@ -163,7 +163,7 @@ export function saveReview(log) {
 export function clearReview() {
   try { localStorage.removeItem(KEY); } catch { /* Storage unavailable. */ }
 }
-export function loadReview(event) {
+export function lastSavedReview() {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
@@ -172,15 +172,66 @@ export function loadReview(event) {
     const now = Date.now();
     check(bounded(saved, now, now - WEEK));
     validate(log, log.event);
-    return log.event === event ? log : null;
+    return log;
   } catch { clearReview(); return null; }
 }
-export async function importReview(file, event) {
+export function loadReview(event) {
+  const log = lastSavedReview();
+  return log?.event === event ? log : null;
+}
+
+// File metadata is only a request to find an installed circuit. Never use
+// it as a URL, or run an input on an unverified track or kernel.
+export async function readReviewFile(file) {
   check(bounded(file?.size, MAX_BYTES, 1), "Choose a race review under 192 KB.");
   let log;
   try { log = JSON.parse(await file.text()); } catch { throw Error("Cannot read this race review."); }
-  validate(log, event);
+  validate(log, log?.event);
   return log;
+}
+export async function importReview(file, event) {
+  const log = await readReviewFile(file);
+  check(event === log.event, "Open the same circuit and game version as the review.");
+  return log;
+}
+
+export function reviewTarget(requested, here, live, archive) {
+  if (requested === here) return null;
+  const key = /^([0-9a-f]{16})-[0-9a-f]{16}-w[0-9]+$/;
+  const id = key.exec(requested)?.[1];
+  check(id && key.test(here) && requested.slice(16) === here.slice(16),
+    "This replay needs a different car or track layout version.");
+  if (id === live) return { name: "current circuit", query: "?review=1" };
+  const target = archive.find(c => c.id === id && c.drivable);
+  check(target, "The circuit for this replay is unavailable.");
+  return { name: target.name, query: "?archive=" + id + "&review=1" };
+}
+
+// A circuit change reloads the page. Keep the in-transit recording in this
+// tab only, separate from the driver's last race. Remove it on first read.
+const PENDING = "apex.online.review.pending";
+export function stageReview(log) {
+  validate(log, log.event);
+  try {
+    sessionStorage.removeItem(PENDING);
+    const raw = JSON.stringify([Date.now(), log]);
+    if (raw.length > MAX_BYTES) return false;
+    sessionStorage.setItem(PENDING, raw);
+    return true;
+  } catch { return false; }
+}
+export function takeReview(event) {
+  try {
+    const raw = sessionStorage.getItem(PENDING);
+    if (!raw) return null;
+    sessionStorage.removeItem(PENDING);
+    check(raw.length <= MAX_BYTES);
+    const [saved, log] = JSON.parse(raw);
+    const now = Date.now();
+    check(bounded(saved, now, now - 5 * 60000));
+    validate(log, event);
+    return log;
+  } catch { return null; }
 }
 export function downloadReview(log) {
   validate(log, log.event);
