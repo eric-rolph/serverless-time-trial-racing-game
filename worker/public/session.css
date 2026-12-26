@@ -2510,7 +2510,7 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom { width: min(510px, 94vw); border-top-color: var(--accent); text-align: left; line-height: 1.35; font-size: 16px; overflow-y: auto }
 #onlineRoom .netTitle, #onlineRoom .netFoot, #onlineRoom .netRow, #onlineRoom .netCode, #onlineRoom .netTrack, #onlineRoom .netDiscovery { display:flex; align-items:center; gap:10px }
 #onlineRoom .netTitle, #onlineRoom .netFoot, #onlineRoom .netRow { justify-content:space-between }
-#onlineRoom h2 { margin:0; line-height:1.08 }
+#onlineRoom h2 { margin:0; line-height:1.08; font-size:clamp(22px, 7.2vw, 36px) }
 #onlineRoom .netTitle span { color:var(--accent); font-weight:700 }
 #onlineRoom p { margin:12px 0 }
 #onlineRoom .netTrack { color:var(--muted); border-bottom:var(--rule); padding-bottom:12px; flex-wrap:wrap; gap:6px }
@@ -2526,6 +2526,8 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom #onlineRelay { margin-top:10px }
 #onlineRoom #onlineRelay summary { padding:10px 0; cursor:pointer; font-weight:600 }
 #onlineRoom #onlineTicket { flex:1; min-width:0; height:44px; padding:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px }
+#onlineRoom #onlineStatus:empty { display:none }
+#onlineSwitch { margin-top:10px }
 #onlineRoom #onlineStatus { color:var(--accent); font-weight:600; overflow-wrap:anywhere }
 #onlineRoom #onlineStatus[data-error] { color:var(--bad) }
 #onlineRoom .netFoot { margin-top:14px; padding-top:14px; border-top:var(--rule) }

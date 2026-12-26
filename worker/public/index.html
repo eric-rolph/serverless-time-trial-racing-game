@@ -672,7 +672,7 @@
 </aside>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
 <dialog id="onlineRoom" class="panel" aria-labelledby="onlineTitle">
-  <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span>Unranked</span></div>
+  <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span id="onlineBadge">Unranked</span></div>
   <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · 1 lap · Stock AR-01</p>
   <div id="onlinePair">
     <div id="onlineFirst">
@@ -719,9 +719,10 @@
       <button type="button" id="onlineForget" hidden>Clear</button>
     </div>
     <input id="onlineFile" type="file" accept=".json,application/json" hidden>
-    <small id="onlineLocal">Last race kept on this device for 7 days.</small>
+    <small id="onlineLocal">Last race stays here for 7 days.</small>
   </div>
   <p id="onlineStatus" role="status"></p>
+  <div class="netActions" id="onlineSwitch" hidden><button type="button" id="onlineCircuit"></button></div>
   <div class="netFoot"><button id="onlineLeave">Back to grid</button><button id="onlineReady" class="primary" hidden>Ready</button></div>
 </dialog>
 <div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><span id="onlinePing"></span><button id="onlineMark" type="button" title="Mark this moment for review">Mark</button><button id="onlineRetire" type="button">Retire</button></div>

@@ -135,6 +135,14 @@ At 100 km/h the car travels another 2.78 m during 100 ms before a brake command 
 
 With assisted pedals, the two simulated peers agreed with the offline reference in 15 of 16 timing scenarios for each grid. The 950 ms freeze correctly voided the remaining case. The two-car race finished at tick 30,201, the four-car race at 27,699. These scripted laps exercise the protocol and physics with synthetic network delivery.
 
+## Browser interoperability
+
+A Chrome 159 host and Firefox 162 guest finished a four-car race with AI 1 winning at tick 27,699. With Firefox hosting a duel, the host won at tick 30,201. In both runs the two browsers agreed with the Node reference, regenerated the final state from the saved controls and could seek to their marked moments. The four-car check also covered a retirement at tick 1,600.
+
+These are actual WebRTC data channels between independent browser processes on one PC. The test runs the car and track code without a 3D renderer, STUN, a relay, or external HTTP requests. It cannot verify a connection between houses or frame pacing with the scene loaded. The browser test uses installed Chrome plus Playwright Firefox. Both are needed for the default pairing.
+
+A separate 390 px Chrome check used the game dialog, a local copy of the circuit archive and the original Caldanche example. The tab reloaded the matching archive, reproduced all 40,601 ticks and discarded the transfer without replacing the last race.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
@@ -149,3 +157,5 @@ Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timi
 - `node tools/online-pedals.mjs feedback.json --compare`
 - `node tools/online-delay.mjs --matrix --aids`
 - `node tools/online-delay.mjs --matrix --grid --aids`
+- `node tools/online-browsers.mjs --grid --lap`
+- `node tools/online-browsers.mjs --host firefox --guest chrome --lap`
