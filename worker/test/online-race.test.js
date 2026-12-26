@@ -80,6 +80,20 @@ function room() {
   return { peers, a, b, sent, clock, deliver, pair, grid, begin, settle, drive };
 }
 
+it("samples each held key at its own deadline when rendering stalls across a tap", async () => {
+  const r = room(), taps = [];
+  r.begin();
+  r.a.sample = (dt, at) => {
+    const ms = at - r.a.zero;
+    const down = ms >= 12 && ms < 57;
+    taps.push([dt, ms, down]);
+    return inputs[down ? 0 : 1];
+  };
+  await r.drive(80);
+  expect(taps).toEqual([[.025, 0, false], [.025, 25, true], [.025, 50, true], [.025, 75, false]]);
+  expect(r.a.world.position).toEqual(r.b.world.position);
+});
+
 it("agrees on launch, tick budget, car order, checkpoints and finish despite different clock origins", async () => {
   const r = room(), { a, b } = r;
   r.clock.transit = 30;

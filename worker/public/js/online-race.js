@@ -236,7 +236,11 @@ export class OnlineRace {
     }
   }
   collect(i) {
-    const f = this.frame(i), q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: 32 } : this.sample(MS / 1000);
+    const f = this.frame(i);
+    // If a frame spans multiple groups, consume only the key events that had
+    // arrived by each deadline. A later tap must not rewrite the whole frame.
+    const q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: 32 }
+      : this.sample(MS / 1000, this.zero + i * MS);
     const p = ["d", this.round, i, salt(), q.steer, q.throttle, q.brake, q.flags];
     f.packet = p;
     f.own = command(p);

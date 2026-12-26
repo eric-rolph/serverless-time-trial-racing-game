@@ -1,0 +1,102 @@
+// 320 KiB per page. Keep the last 16,384 live frame intervals, enough for
+// three minutes at 90 Hz or a little over a minute at 240 Hz. No per-frame
+// allocation or sorting. Only copying a report touches the full window.
+const CAPACITY = 16384, MIN_SECONDS = 60, MIN_FRAMES = 300;
+const rounded = n => Math.round(n * 1000) / 1000;
+const rank = (a, n, p) => rounded(a[Math.ceil(n * p / 100) - 1]);
+
+function stats(a, count) {
+  if (!count) return null;
+  // The numeric TypedArray sort puts missing samples (NaN) last.
+  return { p50: rank(a, count, 50), p95: rank(a, count, 95), p99: rank(a, count, 99), max: rounded(a[count - 1]) };
+}
+
+// Keep arbitrary page state, browser identifiers and driver data out of the file.
+function measurements(metadata) {
+  const out = {};
+  if (metadata) {
+    for (const k of ["width", "height", "targetFps"]) {
+      if (Number.isSafeInteger(metadata[k]) && metadata[k] >= (k === "targetFps" ? 0 : 1)) out[k] = metadata[k];
+    }
+    if (["solo", "ai", "online", "mixed"].includes(metadata.mode)) out.mode = metadata.mode;
+  }
+  return out;
+}
+
+export class DrivePerformance {
+  constructor() {
+    this.frame = new Float32Array(CAPACITY);
+    this.busy = new Float32Array(CAPACITY);
+    this.gpu = new Float32Array(CAPACITY);
+    this.scale = new Float32Array(CAPACITY);
+    this.programs = new Uint32Array(CAPACITY);
+    this.reset();
+  }
+
+  reset() { this.total = 0; }
+
+  // Call only for consecutive active frames. Do not drop foreground freezes.
+  // Supply each resolved GPU timer query once, never the running average.
+  add(frameMs, busyMs, gpuMs, scale, programs = 0) {
+    if (!(frameMs > 0) || !Number.isFinite(frameMs)) return;
+    const i = this.total++ % CAPACITY;
+    this.frame[i] = frameMs;
+    this.programs[i] = Number.isSafeInteger(programs) && programs > 0 ? programs : 0;
+    this.busy[i] = Number.isFinite(busyMs) && busyMs >= 0 ? busyMs : NaN;
+    this.gpu[i] = Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : NaN;
+    this.scale[i] = Number.isFinite(scale) && scale > 0 && scale <= 1 ? scale : NaN;
+  }
+
+  report(metadata) {
+    const frames = Math.min(this.total, CAPACITY);
+    const frame = this.frame.slice(0, frames).sort(), busy = this.busy.slice(0, frames).sort();
+    const gpu = this.gpu.slice(0, frames).sort(), scales = this.scale.slice(0, frames).sort();
+    let ms = 0, over33 = 0, over50 = 0, busySamples = 0, gpuSamples = 0, scaleSamples = 0, belowNative = 0;
+    for (let i = 0; i < frames; ++i) {
+      ms += frame[i];
+      if (frame[i] > 1000 / 30 + 0.01) ++over33;
+      if (frame[i] > 50) ++over50;
+      if (Number.isFinite(busy[i])) ++busySamples;
+      if (Number.isFinite(gpu[i])) ++gpuSamples;
+      if (Number.isFinite(scales[i])) ++scaleSamples;
+      if (scales[i] < 1) ++belowNative;
+    }
+    // Find the worst active intervals in the retained window. Program counts
+    // bracket the CPU submission, not the completion of an asynchronous query.
+    const hitches = [];
+    let elapsed = 0, before = null;
+    for (let j = this.total - frames; j < this.total; j++) {
+      const i = j % CAPACITY;
+      if (this.frame[i] > 50 && (hitches.length < 12 || this.frame[i] > hitches[11].frameMs)) {
+        hitches.push({ frame: j + 1, atSec: rounded(elapsed / 1000), frameMs: rounded(this.frame[i]),
+          busyMs: Number.isFinite(this.busy[i]) ? rounded(this.busy[i]) : null,
+          programsBefore: before, programsAfter: this.programs[i] || null });
+        hitches.sort((a, b) => b.frameMs - a.frameMs);
+        if (hitches.length > 12) hitches.pop();
+      }
+      elapsed += this.frame[i];
+      before = this.programs[i] || null;
+    }
+    const seconds = rounded(ms / 1000);
+    return {
+      version: 1, ...measurements(metadata),
+      frames, totalFrames: this.total, truncated: frames !== this.total, seconds, fps: ms ? rounded(frames * 1000 / ms) : 0,
+      enoughData: seconds >= MIN_SECONDS && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,
+      frameMs: stats(frame, frames), over33, over50, hitches,
+      busySamples, busyMs: stats(busy, busySamples), gpuSamples, gpuMs: stats(gpu, gpuSamples),
+      // Relative to the requested buffer. A separate manual resolution
+      // choice or supersampling can change that buffer's absolute size.
+      scaleSamples, scale: scaleSamples ? { min: rounded(scales[0]), p50: rank(scales, scaleSamples, 50),
+        max: rounded(scales[scaleSamples - 1]), belowNative } : null,
+    };
+  }
+
+  download(metadata) {
+    const file = new Blob([JSON.stringify(this.report(metadata), null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file);
+    a.download = "apex-drive.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+}

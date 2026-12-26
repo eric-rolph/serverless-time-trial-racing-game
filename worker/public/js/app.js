@@ -4105,6 +4105,7 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = 
 }
 
 async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false } = {}) {
+  if (!grid) graphics?.resetDrive();
   input.dismissHelp?.();
   input.spins.reset();
   if (countInTimer) { stopCountIn(); releaseSession(); }
@@ -5109,7 +5110,8 @@ online = onlineRoom({
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
     const world = new OnlineWorld(sims, track);
     prev = curr = world.states[r.seat];
-    netField = new OnlineField(aiRace, world, r.seat);
+    netField = new OnlineField(aiRace, world, r.seat, track);
+    trackGroup.userData.setOnlineGrid(r.cars);
     return world;
   },
   start(r) {
@@ -5127,14 +5129,15 @@ online = onlineRoom({
   exit() {
     if (netField) hideFleet(netField.rows);
     netField = null;
+    trackGroup.userData.setOnlineGrid(0);
     document.body.classList.remove("onlineRace");
     if (savedDuelVoice !== undefined) engineer.setVoiceEnabled(savedDuelVoice);
     savedDuelVoice = undefined;
     if (started) leaveTrack();
     releaseSession();
   },
-  sample(dt) {
-    const raw = input.sample(dt, curr);
+  sample(dt, at) {
+    const raw = input.sample(dt, curr, at);
     if (after.out.cut || carGivenUp) letGo(raw);
     lastInputSource = raw.source ?? "keyboard";
     return quantize(raw);
@@ -5843,6 +5846,7 @@ function openRaceReplay(review = null) {
   syncRaceReplayTransport();
   if (!document.hidden) audio.start();
   if (review) {
+    trackGroup.userData.setOnlineGrid(review.log.cars);
     document.body.classList.add("netReview");
     const view = raceReplayViewer;
     view.inspector = inspector(view, {
@@ -5871,6 +5875,7 @@ function exitRaceReplay() {
   if (!raceReplayViewer) return;
   const { fromMenu, seat, inspector: panel, rivalMeta } = raceReplayViewer;
   if (panel) {
+    trackGroup.userData.setOnlineGrid(netField?.world.sims.length ?? 0);
     document.body.classList.remove("netReview");
     panel.hide();
     hideFleet(rivalMeta);
@@ -8213,8 +8218,14 @@ function advance(dtMs, frameEndMs = Infinity) {
     if (inputOverride) {
       runTainted = true;
       raw = inputOverride(curr);
+    } else if (match?.phase === "live" && match.latest) {
+      // The first live frame may already have consumed several control
+      // deadlines. Sampling again would drain keys from the next group.
+      const q = match.latest;
+      raw = { throttle: q.throttle / 65535, brake: q.brake / 65535, handbrake: !!(q.flags & FLAG.HANDBRAKE),
+        steer: q.steer / 32767, source: lastInputSource };
     } else {
-      raw = input.sample(dtMs / 1000, curr);
+      raw = input.sample(dtMs / 1000, curr, frameEndMs);
     }
     lastInputSource = raw.source ?? "keyboard";
     const nextCountdownMs = countdownMs - dtMs;
@@ -10428,9 +10439,18 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     c.cheer = _crowdReact.lastVisual;
     c.flagMode = flagMode;
     c.caution = _crowdReact.prevCaution;
-    c.leaderIsPlayer = _crowdReact.standPos === 1 && isLiveAiRace();
-    c.rivals = isLiveAiRace() && _crowdLifeRivalsOut.length ? _crowdLifeRivalsOut : null;
-    c.tick = isLiveAiRace() ? Math.round(aiRace.raceElapsedMs / DT_MS) : ticks.length;
+    if (netField) {
+      beginCrowdRivals();
+      for (const { state } of netField.dots) {
+        const { pos, speed, quat: q } = state;
+        offerCrowdRival(pos[0], pos[1], pos[2], speed,
+          Math.atan2(2 * (q[0]*q[2] + q[3]*q[1]), 1 - 2 * (q[0]*q[0] + q[1]*q[1])));
+      }
+      endCrowdRivals();
+    }
+    c.leaderIsPlayer = _crowdReact.standPos === 1 && (!!netField || isLiveAiRace());
+    c.rivals = (netField || isLiveAiRace()) && _crowdLifeRivalsOut.length ? _crowdLifeRivalsOut : null;
+    c.tick = netField ? netField.world.tick : isLiveAiRace() ? Math.round(aiRace.raceElapsedMs / DT_MS) : ticks.length;
     c.carYaw = headingOf(car.quaternion); // which way it points: a car that slides sideways sweeps more ground
     c.throttle = after.out.cut ? 0 : lastThrottle;
     c.offTrack = lastOffTrack;
@@ -10529,7 +10549,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
     _infoBoardState.mode = viewer ? "replay"
       : !started ? "grid"
-        : isLiveAiRace() ? "ai_race"
+        : (netField || isLiveAiRace()) ? "ai_race"
           : qualifyingForRace ? "qualifying" : "trial";
     _infoBoardState.lap = isLiveAiRace() ? Math.min(aiRace.playerLap, aiRace.totalLaps) : 1;
     _infoBoardState.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 1;
@@ -10558,7 +10578,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
             : cls.includes("current") ? 1 : 0;
     }
     _infoBoardState.optimalMs = optFull && optSum > 0 ? Math.round(optSum * DT_MS) : null;
-    _infoBoardState.standings = aiRace.active ? aiRace.getStandings(sanitizeClientDriverName(rawName) || "YOU") : null;
+    _infoBoardState.standings = netField ? netField.board.rows : aiRace.active ? aiRace.getStandings(sanitizeClientDriverName(rawName) || "YOU") : null;
     _infoBoardState.boardEntries = boardEntries;
     _infoBoardCarPos[0] = car.position.x;
     _infoBoardCarPos[1] = car.position.y;
@@ -11200,18 +11220,18 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     let myPos = 0;
     let totalCars = 0;
     let leaderKey = "";
-    if (liveAi) {
-      const sRows = aiRace.getStandings();
+    if (netField || liveAi) {
+      const sRows = netField ? netField.board.rows : aiRace.getStandings();
       totalCars = sRows.length;
       for (let si = 0; si < sRows.length; si++) {
-        if (sRows[si].isPlayer) { myPos = sRows[si].pos; break; }
+        if (sRows[si].isPlayer) { myPos = netField && sRows[si].out ? 0 : sRows[si].pos; break; }
       }
       const r0 = sRows[0];
       if (r0) leaderKey = r0.isPlayer ? "__player__" : (r0.id ?? r0.code ?? "");
     }
     _crowdReact.standPos = myPos;
     _crowdReact.standTotal = totalCars;
-    const racingNow = liveAi && aiRace.phase === "racing" && started && !viewer;
+    const racingNow = (netField ? online?.race?.phase === "live" : liveAi && aiRace.phase === "racing") && started && !viewer;
     const posFactor = totalCars > 1 && myPos > 0 ? 1 - (myPos - 1) / (totalCars - 1) : 0.5;
     const standingLightsNow = !viewer && started && countdownMs > 0 && !frozen && running()
       && !drill && (isLiveAiRace() || countdownTotalMs >= 2000);
@@ -11222,7 +11242,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     } else if (activeLap) {
       // Audible grandstand flyby crowd energy at racing speed
       liveExcite = bestProx * 0.34 * speedNormC;
-      if (liveAi && myPos > 0) {
+      if ((netField || liveAi) && myPos > 0) {
         const heldPos = _crowdReact.position;
         const pitCycle = Boolean(pitMgr.state && pitMgr.state !== "track");
         if (!racingNow || !heldPos.value) heldPos.reset(myPos);
@@ -11253,7 +11273,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const battleBoost = nearRival < 18 ? 0.38 * (1 - 0.45 * Math.max(0, nearRival - 6) / 12) : 0;
         const sideBySideBoost = (aiRace.spotterState?.carLeft || aiRace.spotterState?.carRight) ? 0.22 : 0;
         const podiumBoost = myPos <= 3 ? (4 - myPos) * 0.14 : 0;
-        const finalLap = aiRace.playerLap >= aiRace.totalLaps;
+        const finalLap = !!netField || aiRace.playerLap >= aiRace.totalLaps;
         const finalLapCrescendo = (finalLap && myPos <= 3 && (prog > 0.78 || mainProx > 0.45)) ? 0.30 : 0;
         // Base excitement follows the player's running position (the crowd backs a front-runner)
         const positionBed = 0.14 * posFactor;
@@ -12906,7 +12926,10 @@ function frame(now) {
   if (!viewer && !raceReplayViewer && (!started || menu.open) && !config.open && now - last < 32) return;
   const active = postFxEnabled && !preparing && !config.open && !menu.open &&
     (raceReplayViewer ? raceReplayViewer.playing : viewer ? viewer.recording.tape.playing : started && running() && !frozen && countdownMs <= 0);
-  graphics.begin(now,active);
+  const driving = started && !frozen && !viewer && !raceReplayViewer && !photo.active && !preparing &&
+    !config.open && !menu.open && !online?.open && (!online?.race || online.race.phase === "live") && running() && countdownMs <= 0;
+  const mode = !driving ? null : online?.race ? online.race.cars === 4 ? "mixed" : "online" : isLiveAiRace() ? "ai" : "solo";
+  graphics.begin(now, active, mode);
   try { renderFrame(now); } finally { graphics.end(); }
 }
 const frames = guardFrames(frame, () => {
@@ -12931,10 +12954,12 @@ $("faultReload").onclick = () => location.reload();
 // competitive runs so they cannot submit to /api/submit.
 const allowDebugHooks = practice || location.hostname === "localhost" || location.hostname === "127.0.0.1";
 const sttrHandle = {
+  drivePerformance: () => graphics.driveReport(),
+  onlinePhase: () => online?.race?.phase,
   online: () => {
     const r = online?.race;
     return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netField?.rows[0].mesh.visible,
-      cars: r.cars, rtt: r.rtt, delay: r.delay, stalls: r.stalls, reserve: r.reserve,
+      cars: r.cars, rtt: r.rtt, delay: r.delay, stalls: r.stalls, worstWait: r.worstWait, reserve: r.reserve,
       botVisible: netField?.dots.filter(row => row.i >= 2).length ?? 0 } : null;
   },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up

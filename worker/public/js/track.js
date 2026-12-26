@@ -17,6 +17,8 @@ import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
+import { onlineGridSlot } from "./online-grid-layout.js";
+import { KERB_KAPPA, makeKerbSampler } from "./kerb-profile.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
 
 export { inferCircuitBiome };
@@ -411,7 +413,7 @@ export function buildReferenceLine(track, graph, finish = 1) {
   return mesh;
 }
 
-export const KERB_KAPPA = 0.022;
+export { KERB_KAPPA };
 export const KERB_SMOOTH = 15;
 /** m on both sides of the line without painted kerbs: the pit lane leaves and joins the road there. */
 const PAINT_CLEAR = 90;
@@ -1092,6 +1094,53 @@ function gridPlaces(track) {
     const s = (n - 3 - slot * 3 + n * 4) % n;
     return { s, lat: (slot % 2 === 0 ? -1 : 1) * Math.min(2.35, track.width[s] * 0.23) };
   });
+}
+
+const CHECKER_LENGTH = 2.05;
+
+// A single instanced draw covers all formats, including live changes for
+// replay or rematches. Rebuild only the matrices and their culling bounds.
+export function installGridPaint(group, track, startMesh, gridMat) {
+  const offline = gridPlaces(track);
+  const gridGeo = new THREE.PlaneGeometry(2.55, 3.1);
+  gridGeo.rotateX(-Math.PI / 2);
+  gridGeo.rotateY(Math.PI); // stop bar above the front axle (+Z travel)
+  const batch = new THREE.InstancedMesh(gridGeo, gridMat, offline.length);
+  batch.name = "Starting grid";
+  batch.renderOrder = 4;
+  batch.receiveShadow = true;
+  batch.castShadow = false;
+  batch.userData.skipShadowCast = true;
+  group.add(batch);
+
+  const checker = startMesh.position.clone(), forward = v3(track.tangent[0]).normalize();
+  const scale = new THREE.Vector3(1, 1, 1), transform = new THREE.Matrix4();
+  let active;
+  group.userData.setOnlineGrid = (count) => {
+    if (count === active) return;
+    if (count !== 0 && count !== 2 && count !== 4) throw Error("Expected a grid of 0, 2 or 4 cars.");
+    const slots = count ? Array.from({ length: count }, (_, i) => onlineGridSlot(track, i, count)) : offline;
+    for (let seat = 0; seat < slots.length; seat++) {
+      const { s, lat } = slots[seat];
+      const up = v3(track.up[s]).normalize(), tangent = v3(track.tangent[s]).normalize();
+      const side = new THREE.Vector3().crossVectors(up, tangent).normalize();
+      const q = new THREE.Quaternion().setFromRotationMatrix(transform.makeBasis(side, up, tangent));
+      const position = v3(track.center[s]).addScaledVector(side, lat)
+        .addScaledVector(up, roadH(lat / (track.width[s] * 0.5)) + 0.011);
+      batch.setMatrixAt(seat, transform.compose(position, q, scale));
+    }
+    batch.count = slots.length;
+    batch.instanceMatrix.needsUpdate = true;
+    batch.boundingBox = null;
+    batch.computeBoundingSphere();
+    // The rear row straddles station zero. End the checkers at that line
+    // so the white front-axle marks stay legible on asphalt.
+    startMesh.position.copy(checker);
+    if (count && track.spawnIndex === 0) startMesh.position.addScaledVector(forward, -CHECKER_LENGTH / 2);
+    startMesh.updateMatrix();
+    active = count;
+  };
+  group.userData.setOnlineGrid(0);
 }
 
 /** Realistic dark inlaid sector timing-loop tarmac strip with fine metallic sensor wire cut. */
@@ -2947,7 +2996,8 @@ varying vec3 vMarkWorld;`,
       }
     }
 
-    // 6-point sculpted sawtooth concrete cross-section:
+    // Legacy TRK1 v1 cross-section and shared UVs. The v2 profile uses
+    // the same six vertices per ring, with its own banked geometry.
     //   p=0: flush asphalt edge (-0.06m tucked cleanly under curved ribbon margin)
     //   p=1: inner bevel rise
     //   p=2: inner sawtooth tread
@@ -2967,7 +3017,8 @@ varying vec3 vMarkWorld;`,
     const astroIdx = [];
     const A = 4; // 4-point terrain-hugging Astroturf cross-section with feathered outer edge
 
-    const sampleKerbRing = (sA, frac, sign, sawAmp, wScale, hScale) => {
+    const sampleV2 = track.bytes[4] === 2 ? makeKerbSampler(track, kappa, pos, R, sampleExactTerrY) : null;
+    const sampleLegacyKerb = (sA, frac, sign, sawAmp, wScale, hScale) => {
       const pts = [];
       for (let p = 0; p < P; p++) {
         const dOut = p === 0 ? PROF_D[0] : PROF_D[p] * wScale;
@@ -3024,7 +3075,7 @@ varying vec3 vMarkWorld;`,
     };
 
     // 18 sub-steps per 2.5 m station (~0.139 m) resolves 3 samples per 0.42 m sawtooth
-    // tooth (6 teeth per 2.5 m sample), phase-locked 1:1 to physics/src/road.c:764-774.
+    // tooth (6 teeth per 2.5 m sample), phase-locked to the TRK1 v2 profile in physics/src/road.c.
     const KERB_SUBDIV = 18;
     const ASTRO_SUBDIV = 2;
     const kerbTotalLen = Math.max(1, microSync.totalLen);
@@ -3066,20 +3117,23 @@ varying vec3 vMarkWorld;`,
           let ramp = 1.0, hScale = 1.0;
           if (!run.closed) {
             const dEnd = Math.min(kFloat, totalStations - 1 - kFloat);
-            ramp = smooth01(dEnd / Math.max(1, rampSpan));
+            // Each v2 run has two padding stations. Finish the width taper
+            // in the first, before curvature can start raising the kerb.
+            ramp = sampleV2 ? smooth01(dEnd) : smooth01(dEnd / Math.max(1, rampSpan));
             // Full height within 2 m: a long shallow end sinks into the setts tooth by tooth and looks torn
             hScale = smooth01(dEnd / Math.min(0.8, rampSpan));
           }
           const wScale = 0.04 + 0.96 * Math.pow(ramp, 0.78);
 
-          // Phase-locked 1:1 to road.c:764-774 and to the kerb picture (red, white, red, white = 24 teeth)
+          // Phase-locked to the TRK1 v2 profile and to the kerb picture (red, white, red, white = 24 teeth)
           const toothCycles = kerbCyclesLoop * (sUnwrapped / kerbTotalLen);
           const sawPhi = (toothCycles % 1) * Math.PI * 2;
           const sawNorm = 0.50 + 0.46 * Math.sin(sawPhi) - 0.10 * Math.sin(2 * sawPhi);
           const saw = 0.020 * sawNorm;
           const uCoord = toothCycles / 24;
 
-          rings.push(sampleKerbRing(sA, frac, sign, saw, wScale, hScale));
+          rings.push(sampleV2 ? sampleV2(sA, frac, sign, saw, wScale)
+            : sampleLegacyKerb(sA, frac, sign, saw, wScale, hScale));
           uVals.push(uCoord);
         }
 
@@ -3293,7 +3347,7 @@ varying vec3 vMarkWorld;`,
     const basis0 = new THREE.Matrix4().makeBasis(s0, u0, t0);
     const q0 = new THREE.Quaternion().setFromRotationMatrix(basis0);
 
-    const startGeo = buildCrownedStripGeo(track.width[0] - 0.44, 2.05, track.width[0] * 0.5, 0.008);
+    const startGeo = buildCrownedStripGeo(track.width[0] - 0.44, CHECKER_LENGTH, track.width[0] * 0.5, 0.008);
     startMat = new THREE.MeshStandardMaterial({
       map: checkerTexture(),
       roughness: 0.62,
@@ -3348,31 +3402,7 @@ varying vec3 vMarkWorld;`,
       });
       applyWetRoadMarkingShader(shader, 0.02);
     };
-    const gridGeo = new THREE.PlaneGeometry(2.55, 3.1);
-    gridGeo.rotateX(-Math.PI / 2);
-    gridGeo.rotateY(Math.PI); // aligns front stop bar (+top of canvas) to +Z travel direction
-    const places = gridPlaces(track), gridBatch = new THREE.InstancedMesh(gridGeo, gridMat, places.length);
-    const gridPos = new THREE.Vector3();
-    const gridScale = new THREE.Vector3(1, 1, 1);
-    const gridM4 = new THREE.Matrix4();
-    for (let slot = 0; slot < places.length; slot++) {
-      const { s: idxBack, lat } = places[slot];
-      const cs = v3(track.center[idxBack]), us = v3(track.up[idxBack]).normalize(), ts = v3(track.tangent[idxBack]).normalize();
-      const ss = new THREE.Vector3().crossVectors(us, ts).normalize();
-      const qs = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(ss, us, ts));
-      gridPos.copy(cs)
-        .addScaledVector(ss, lat)
-        .addScaledVector(us, roadH(lat / (track.width[idxBack] * 0.5)) + 0.011);
-      gridM4.compose(gridPos, qs, gridScale);
-      gridBatch.setMatrixAt(slot, gridM4);
-    }
-    gridBatch.instanceMatrix.needsUpdate = true;
-    gridBatch.computeBoundingSphere();
-    gridBatch.renderOrder = 4;
-    gridBatch.receiveShadow = true;
-    gridBatch.castShadow = false;
-    gridBatch.userData.skipShadowCast = true;
-    group.add(gridBatch);
+    installGridPaint(group, track, startMesh, gridMat);
   }
 
   // ---- Realistic Dark Inlaid Timing-Loop Tarmac Strips at Checkpoints (zero neon cyan glow)

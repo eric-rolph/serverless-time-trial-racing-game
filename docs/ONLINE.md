@@ -12,6 +12,10 @@
 6. Click **Mark** during the race to bookmark an incident privately. Both players can keep driving. The first valid finisher wins, including an AI driver. A missed gate, a track-limit penalty or an invalid lap clock puts that driver out. In a four-car race, the others continue until a valid finish, only one eligible car remains, both humans are out or the three-minute limit expires.
 7. **Retire** ends the race for everyone and concedes to the other eligible human. Simultaneous retirements, tied finishes and timeouts give no winner. Hiding the race tab, losing the link or disagreeing on the outcome can void an unfinished race. There is no pause or reset. Both choose **Rematch** for another race with the same seats, or leave with **Back to grid**.
 
+## Try a replay by yourself
+
+In the portable build, leave the default circuit and dry conditions selected. Choose **Online → Open replay**, then select **Apex-Club-Example.json** from the extracted folder. This is a scripted race on Caldanche. Choose the first mark, then the first contact. Select Host and Guest to compare the two sets of inputs.
+
 ## Review a moment
 
 Choose **Replay** at the finish or return to **Online** on the same circuit. The last race is kept on this device for up to seven days, subject to browser storage. Saving a new race replaces it. **Clear** removes the stored race. When storage is blocked, use **Save file** before leaving the result.
@@ -48,3 +52,28 @@ Direct races need no Worker, database, GitHub Action or hosted signaling service
 - In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
 - In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Use `--grid` for four cars, a manual incident, file export, independent guest replay and rematch. In a separate run add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. These loopback tests disable STUN and block external HTTP requests.
 - Use the shared PC queue for the game and test jobs on the development machine. The Windows launcher detects that queue. Stop the local server with Ctrl+C when finished.
+
+## Local timing comparison
+
+Run `node tools/online-delay.mjs` from the repository root for the repeatable delay experiment. Protocol v2 in the local multiplayer branch was compared with the multiplayer release at commit 63caacf. These tests use the same scripted Club lap in two copies of the real online simulation with a virtual clock. Both versions finished on tick 29,948 with the same driver winning in 14 of the 16 scenarios. Each refused a 451 ms launch and voided a 950 ms interruption.
+
+The p95 is the host time by which 95% of sampled inputs had reached physics. It excludes the device, rendering, actual cryptography scheduling and display delays. Steady cases use 60 frames per second unless marked.
+
+| Round trip or disruption | Previous p95 | New p95 | Previous stalled frames | New stalled frames |
+|---|---:|---:|---:|---:|
+| 20 ms | 83.3 ms | 50 ms | 0 | 0 |
+| 35 ms | 116.7 ms | 66.7 ms | 0 | 0 |
+| 50 ms | 116.7 ms | 83.3 ms | 0 | 0 |
+| 75 ms | 133.3 ms | 100 ms | 0 | 0 |
+| 100 ms | 166.7 ms | 133.3 ms | 0 | 0 |
+| 150 ms | 216.7 ms | 183.3 ms | 0 | 0 |
+| 160 ms | 233.3 ms | 183.3 ms | 0 | 0 |
+| 190 ms | 250 ms | 216.7 ms | 0 | 0 |
+| 450 ms | 516.7 ms | 483.3 ms | 0 | 0 |
+| 35 ms at 30 fps | 133.3 ms | 66.7 ms | 0 | 0 |
+| 35 ms with recurring 100 ms spikes | 116.7 ms | 116.7 ms | 146 | 81 |
+| 35 ms rising to 135 ms | 150 ms | 166.7 ms | 1459 | 7 |
+| 160 ms split 105 / 55 | 233.3 ms | 183.3 ms | 0 | 0 |
+| 35 ms with a single 350 ms gap | 116.7 ms | 66.7 ms | 15 | 18 |
+
+A stalled frame is one where the host was due to advance but verified controls were missing. The in-game wait counter groups consecutive blocked frames into one episode. The shorter initial buffer makes isolated interruptions more visible. During a 350 ms delivery gap, the longest pause rose from about 267 to 317 ms. On a sustained ping increase the new policy reduced the number of stalls, with a 100 ms longest pause compared with 50 ms previously. Real household connections may behave differently.

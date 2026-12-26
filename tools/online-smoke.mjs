@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Two independent 3D clients, their normal controls and the real RTC data channel.
-// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap | --grid] [--relay]
+// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap] [--grid] [--profile] [--relay]
 // Requires Chrome and tools' Playwright dependency. Queue this GPU job on the shared PC.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -14,11 +14,11 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 
 const { values } = parseArgs({ options: {
-  lap: { type: "boolean" }, grid: { type: "boolean" }, relay: { type: "boolean" },
+  lap: { type: "boolean" }, profile: { type: "boolean" }, grid: { type: "boolean" }, relay: { type: "boolean" },
   dir: { type: "string", default: "public" }, out: { type: "string" }, delay: { type: "string", default: "0" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
-assert.ok(!values.grid || !values.lap, "Use --grid for a four-car race or --lap for the two-car Club reference.");
+assert.ok(!values.profile || (values.lap && values.out), "Use --profile with --lap and --out. Queue performance runs alone.");
 const delay = Number(values.delay);
 assert.ok(Number.isFinite(delay) && delay >= 0 && delay <= 150);
 if (values.out) mkdirSync(values.out, { recursive: true });
@@ -36,7 +36,7 @@ const picture = async (page, name) => {
 };
 
 async function open(browser, url, seat) {
-  const context = await browser.newContext({ viewport: { width: 1024, height: 640 }, serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport: values.profile && seat === 0 ? { width: 1920, height: 1080 } : { width: 1024, height: 640 }, serviceWorkers: "block" });
   const fail = message => errors.push("Driver " + (seat + 1) + " " + redact(message).slice(0, 240));
   if (relay) await context.addInitScript(() => { globalThis.apexRelay = "wss://relay.invalid/duel"; });
   await context.routeWebSocket(/.*/, async ws => {
@@ -117,6 +117,7 @@ async function reviewRace(page, driver, finish) {
     const app = window.__sttr, r = app.postFx.renderer;
     return !app.fault && !r.getContext().isContextLost() && r.info.render.calls > 0;
   }), "3D review stopped rendering");
+  const markedValues = await page.locator("#onlineInspector .netTrace span").allTextContents();
   await picture(page, "incident-review");
   await page.locator("#onlineReviewExit").click();
   await page.locator("#onlineRoom[open]").waitFor();
@@ -135,6 +136,14 @@ async function reviewRace(page, driver, finish) {
   assert.ok(log.inputs?.length > 0, "missing paired controls");
   const marks = log.incidents.filter(i => i.kind === "Marked");
   assert.equal(marks.length, 1);
+  const controls = Buffer.from(log.inputs, "base64");
+  const offset = Math.floor((marks[0].tick - 1) / 10) * 14;
+  const expected = [offset, offset + 7].flatMap(i => {
+    const steer = Math.round(controls.readInt16LE(i) * 100 / 32767);
+    return [steer ? (steer > 0 ? "L " : "R ") + Math.abs(steer) + "%" : "0%",
+      ...[2, 4].map(k => Math.round(controls.readUInt16LE(i + k) * 100 / 65535) + "%")];
+  });
+  assert.deepEqual(markedValues, expected, "displayed marker controls disagree with the verified tape");
   assert.deepEqual(marks[0].seats, [driver]);
   assert.ok(marks[0].tick > 0 && marks[0].tick <= finish.tick);
   assert.ok(marks[0].tick > 0 && marks[0].tick < log.tick);
@@ -246,7 +255,9 @@ async function run(driver, label) {
 // Even the finish time and both car hashes must match the offline simulation.
 async function completeLap() {
   const { club, create, pilot } = await import("../worker/test/online-club.js");
-  const world = await create(), tapes = [[], []];
+  const first = await create(), tapes = [[], []];
+  const { OnlineWorld } = await import("../worker/public/js/online-world.js");
+  const world = values.grid ? new OnlineWorld([...first.sims, ...(await create()).sims], club) : first;
   const drive = [pilot(club, world.sims[0], 0), pilot(club, world.sims[1], 1100)];
   while (!world.result) {
     const pair = drive.map((fn, i) => fn(world.states[i]));
@@ -256,11 +267,11 @@ async function completeLap() {
   assert.equal(world.result.reason, "Finish");
   await both(async (page, seat) => {
     await page.evaluate(tape => {
-      const { input, online } = window.__sttr;
+      const { input, onlinePhase } = window.__sttr;
       let i = 0;
       const normal = input.sample.bind(input);
       input.sample = (dt, ...args) => {
-        if (dt !== .025 || online()?.phase !== "live") return normal(dt, ...args);
+        if (dt !== .025 || onlinePhase() !== "live") return normal(dt, ...args);
         const q = tape[Math.min(i++, tape.length - 1)];
         return { steer: q.steer / 32767, throttle: q.throttle / 65535, brake: q.brake / 65535,
           shiftUp: !!(q.flags & 2), shiftDown: !!(q.flags & 4), source: "keyboard" };
@@ -268,16 +279,31 @@ async function completeLap() {
     }, tapes[seat]);
     await page.locator("#onlineReady").click();
   });
-  await both(page => page.waitForFunction(() => ["done", "void"].includes(window.__sttr.online()?.phase),
+  await both(page => page.waitForFunction(() => ["done", "void"].includes(window.__sttr.onlinePhase()),
     null, { timeout: 200000 }));
   const final = await both(page => page.evaluate(() => window.__sttr.online()));
   for (const r of final) {
     assert.equal(r.phase, "done");
     assert.equal(r.stamp, world.stamp());
   }
-  assert.equal((await pages[world.result.winner].locator("#onlineVerdict").innerText()).toLowerCase(), "you win");
+  const winner = world.result.winner;
+  if (winner >= 2) {
+    for (const p of pages) assert.equal((await p.locator("#onlineVerdict").innerText()).toLowerCase(), "ai " + (winner - 1) + " wins");
+  } else assert.equal((await pages[winner].locator("#onlineVerdict").innerText()).toLowerCase(), "you win");
+  if (values.profile) {
+    const results = await both(p => p.evaluate(() => window.__sttr.drivePerformance()));
+    for (const [i, report] of results.entries()) {
+      assert.ok(report.frames > 0 && report.mode === (values.grid ? "mixed" : "online"));
+      await writeFile(join(values.out, i ? "guest.json" : "host.json"), JSON.stringify(report, null, 2));
+    }
+    const links = final.map(({ tick, rtt, delay, stalls, worstWait, reserve }) => ({ tick, rtt, delay, stalls, worstWait, reserve }));
+    await writeFile(join(values.out, "links.json"), JSON.stringify(links, null, 2));
+    const host = results[0];
+    assert.deepEqual([host.width, host.height, host.targetFps], [1920, 1080, 60]);
+    assert.ok(host.enoughData, "host drive too short to evaluate");
+  }
   await picture(pages[0], "finish");
-  console.log("PASS  Complete Club race through WebRTC matches offline ticks, winner and both hashes", world.result);
+  console.log("PASS  Complete Club race through WebRTC matches offline ticks, winner and all car hashes", world.result);
 }
 
 const practice = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)),

@@ -3,9 +3,9 @@
 import { CAR } from "./car-data.js";
 import { speedPlan } from "./guide-lap.js";
 import { FLAG } from "./sim.js";
+import { BOT_LANE } from "./online-grid-layout.js";
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-export const BOT_LANE = 1.16; // metres either side of centre on the grid
 
 // Project each car onto its own section of road, including through a bend.
 function offset(track, state, i) {

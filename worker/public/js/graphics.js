@@ -1,3 +1,4 @@
+import { DrivePerformance } from "./drive-performance.js";
 import { FrameBudget, GpuTimer, LOWEST } from "./frame-budget.js";
 import { AutoLevel, firstLevel, Judge } from "./graphics-levels.js";
 
@@ -23,7 +24,21 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const times = new Float32Array(240);
   let last = 0, rafLast = 0, count = 0;
 
+  const drive = new DrivePerformance();
+  let previousDrive = null, lastBusy = 0, lastScale = 1, meta = null;
+  const save = $("saveDriveStats");
+  function resetDrive() {
+    previousDrive = meta = null;
+    drive.reset();
+    if (save) save.disabled = true;
+  }
+  if (save) {
+    save.disabled = true;
+    save.onclick = () => drive.download(meta);
+  }
+  document.addEventListener("visibilitychange", () => { previousDrive = null; lastFrame = rafLast = 0; });
   function reset() {
+    previousDrive = null;
     timer.clear();
     if (learned.place !== place()) learned.move(place());
     budget.reset(Number(target.value), learned.scale);
@@ -65,7 +80,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   });
   refresh();
 
-  function begin(now, active) {
+  function begin(now, active, mode = null) {
     began = performance.now();
     if (active !== live) {
       if (live && budget.target && pipeline.enabled) learned.learnScale(budget.scale);
@@ -92,11 +107,12 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       lastFrame = now;
     }
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
-    if (!adaptive && !visible) return;
-    if (timer.ext) {
+    let sample = null;
+    if (timer.ext && (adaptive || visible)) {
       if (now >= nextQuery) {
         const ms = timer.poll();
         if (ms != null && ms > 0) {
+          sample = ms;
           gpu = gpu ? gpu * .78 + ms * .22 : ms;
           if (adaptive) { budget.sample(ms, busy); pipeline.processorBound = budget.processorBound; }
         }
@@ -117,6 +133,22 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       rafLast = 0;
       pipeline.scale = 1;
     }
+    // Keep the previous frame's actual submission time separate from the
+    // smoothed budget estimate. Never count an idle, menu or replay interval.
+    if (mode && !document.hidden) {
+      const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+      if (!meta || mode !== meta.mode || width !== meta.width || height !== meta.height ||
+          meta.targetFps !== budget.target) {
+        resetDrive();
+        meta = { width, height, mode, targetFps: budget.target };
+      }
+      if (previousDrive !== null) {
+        drive.add(now - previousDrive, lastBusy, sample, lastScale, renderer.info.programs?.length);
+        if (save?.disabled) save.disabled = false;
+      }
+      previousDrive = now;
+      lastScale = pipeline.enabled ? pipeline.scale : 1;
+    } else previousDrive = null;
     if (visible) {
       if (!start) start = now;
       if (last && now>last) times[count++ % times.length] = now-last;
@@ -137,8 +169,8 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   }
   function end() {
     timer.end();
-    const took = performance.now() - began;
+    const took = lastBusy = performance.now() - began;
     busy += (took - busy) * (busy ? 0.2 : 1);
   }
-  return { begin, end, reset, get level() { return learned.level; }, get fine() { return learned.fine; } };
+  return { begin, end, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };
 }

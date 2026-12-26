@@ -5,26 +5,21 @@ import { STOCK } from "./car-setup.js";
 import { gridState } from "./presentation.js";
 import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
-import { BOT_LANE, OnlineBot } from "./online-bots.js";
+import { OnlineBot } from "./online-bots.js";
+import { onlineGridSlot } from "./online-grid-layout.js";
 
 const END = 180 * TICK_RATE;
 const clamp = x => Math.max(0, Math.min(1, x));
 
-function place(sim, track, seat, mixed) {
+function place(sim, track, seat, count) {
   if (sim.wet || !sim.e.sim_set_grid_pose || !sim.e.sim_apply_car_contact) {
     throw new Error("Online races require the current car on a dry track.");
   }
-  // Keep the timing line behind every car. In a mixed field the humans
-  // share the front row about 10 m ahead, leaving a central escape lane
-  // for the two AI if a player doesn't get away at the lights.
-  const i = track.spawnIndex + (mixed && seat < 2 ? 4 : 0);
-  if (i >= track.S || (mixed && i >= track.checkpoints[0])) throw new Error("No clear starting grid on this circuit.");
+  const { s: i, lat } = onlineGridSlot(track, seat, count);
   const p = track.center[i], u = track.up[i], t = track.tangent[i];
   const x = u[1] * t[2] - u[2] * t[1], y = u[2] * t[0] - u[0] * t[2], z = u[0] * t[1] - u[1] * t[0];
-  const lane = !mixed ? Math.min(2.3, track.width[i] * .23)
-    : seat < 2 ? Math.min(3.5, track.width[i] / 2 - 1.3) : BOT_LANE;
-  const side = (seat % 2 ? 1 : -1) * lane / Math.sqrt(x*x + y*y + z*z);
-  if (!Number.isFinite(side) || track.width[i] < 6) throw new Error("No safe starting grid on this circuit.");
+  const side = lat / Math.sqrt(x*x + y*y + z*z);
+  if (!Number.isFinite(side)) throw new Error("No safe starting grid on this circuit.");
   // TRK1 stores the spawn index and exact f32 yaw after its triangle indices.
   const yaw = new DataView(track.tris.buffer, track.tris.byteOffset + track.tris.byteLength + 4, 4).getFloat32(0, true);
   sim.setCompound(COMPOUND.MEDIUM);
@@ -61,7 +56,7 @@ export class OnlineWorld {
     const n = sims.length;
     if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
     this.sims = sims;
-    this.states = sims.map((s, i) => place(s, track, i, n === 4));
+    this.states = sims.map((s, i) => place(s, track, i, n));
     this.bots = n === 4 ? [new OnlineBot(track, 2), new OnlineBot(track, 3)] : [];
     this.inputs = sims.map(() => ({ steer: 0, throttle: 0, brake: 0, flags: 0 }));
     this.status = Array(n).fill(STATUS.RUNNING);

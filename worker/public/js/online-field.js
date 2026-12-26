@@ -1,5 +1,7 @@
 // Render the other seats with the existing local AI fleet. The online
 // simulation owns their poses. No second controller runs on these meshes.
+import { STATUS } from "./sim.js";
+
 export const seatLabel = i => ["Host", "Guest", "AI 1", "AI 2"][i];
 
 export function fleet(ai, count, seat) {
@@ -23,8 +25,54 @@ export function hideFleet(rows) {
   }
 }
 
+export function raceProgress(s) {
+  // A backwards crossing clears the gate mask. Don't award a lead for it.
+  return s.lapProgress - (!s.checkpoints && s.lapProgress > .75 ? 1 : 0);
+}
+
+// One-lap display only. Segment lengths need not be uniform through bends.
+export class OnlineStandings {
+  constructor(world, seat, track) {
+    this.world = world;
+    this.rows = world.sims.map((_, i) => ({
+      i, id: "online" + i, code: seatLabel(i), isPlayer: seat === i,
+      hexCss: ["#eb4141", "#59e1d6", "#ffb34e", "#e898ff"][i],
+    }));
+    this.metres = new Float64Array(track.S + 1);
+    for (let i = 0; i < track.S; ++i) {
+      const a = track.center[i], b = track.center[(i + 1) % track.S];
+      this.metres[i + 1] = this.metres[i] + Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
+    }
+  }
+
+  update() {
+    const { world, metres, rows } = this;
+    const n = metres.length - 1, length = metres[n];
+    for (const row of rows) {
+      const i = row.i, s = world.states[i];
+      const index = Math.max(0, Math.min(n, s.lapProgress * n));
+      const j = Math.min(n - 1, Math.floor(index));
+      row.distance = metres[j] + (metres[j + 1] - metres[j]) * (index - j);
+      if (raceProgress(s) < 0) row.distance -= length;
+      row.out = world.out[i];
+      row.finished = !row.out && !!(world.status[i] & STATUS.LAP_COMPLETE);
+      if (row.finished) row.distance = length;
+    }
+    rows.sort(order);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.pos = i && row.distance === rows[i-1].distance && row.out === rows[i-1].out ? rows[i-1].pos : i + 1;
+      row.gapMetres = Math.max(0, Math.round(rows[0].distance - row.distance));
+    }
+    return rows;
+  }
+}
+
+function order(a, b) { return a.out - b.out || b.distance - a.distance || a.i - b.i; }
+
 export class OnlineField {
-  constructor(ai, world, seat) {
+  constructor(ai, world, seat, track) {
+    this.board = new OnlineStandings(world, seat, track);
     this.world = world;
     this.rows = fleet(ai, world.sims.length, seat);
     this.dots = [];
@@ -40,6 +88,7 @@ export class OnlineField {
   }
 
   draw(now, alpha, poseGroup) {
+    this.board.update();
     this.dots.length = 0;
     for (const r of this.rows) {
       const { mesh, i, state } = r;

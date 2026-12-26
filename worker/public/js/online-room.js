@@ -1,7 +1,7 @@
 import { OnlineLink } from "./online-link.js";
 import { OnlineRace } from "./online-race.js";
 import { OnlineTape, saveReview, loadReview, clearReview, importReview, downloadReview } from "./online-review.js";
-import { seatLabel } from "./online-field.js";
+import { raceProgress, seatLabel } from "./online-field.js";
 
 // The dialog owns one connection across rematches. Opening it never contacts
 // a server. Only creating or answering an invite starts ICE gathering.
@@ -275,9 +275,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       }
       if (!race || el("Hud").hidden) return;
       const { states, out } = race.world;
-      const [a, b] = states;
-      const d = (a.lapProgress - b.lapProgress) * (race.seat ? -1 : 1);
-      const position = 1 + states.filter((s, i) => !out[i] && s.lapProgress > states[race.seat].lapProgress).length;
+      const own = raceProgress(states[race.seat]);
+      const d = own - raceProgress(states[1 - race.seat]);
+      let position = 1;
+      for (let i = 0; i < states.length; i++) if (!out[i] && raceProgress(states[i]) > own) position++;
       const place = out[race.seat] ? "Out" : race.cars === 2 && Math.abs(d) < 0.0001 ? "Side by side" : "P" + position + " / " + race.cars;
       const lagging = race.waitAt != null && race.now() - race.waitAt > 80;
       const ping = lagging ? "Waiting" : race.exchange + " ms";
