@@ -503,7 +503,7 @@ export class RaceReplayRecorder {
    * Accepts either a pre-allocated array of car sample objects OR a flat Float32Array.
    * Returns number of cars written into `outCars`.
    */
-  sampleAt(timeSec, outCars) {
+  sampleAt(timeSec, outCars, interval = null) {
     const n = this._frameCount;
     if (!n || !outCars) return 0;
     const oldest = n < RACE_MAX_FRAMES ? 0 : this._writeIdx;
@@ -529,6 +529,12 @@ export class RaceReplayRecorder {
     const dt = tB - tA;
     const alpha = dt > 1e-6 ? Math.max(0, Math.min(1, (t - tA) / dt)) : 0;
 
+    // The private race viewer has additional wheel samples in the same slots.
+    if (interval) {
+      interval.from = slotA;
+      interval.to = slotB;
+      interval.alpha = alpha;
+    }
     const countA = this._counts[slotA];
     const countB = this._counts[slotB];
     const carCount = Math.min(countA, countB);

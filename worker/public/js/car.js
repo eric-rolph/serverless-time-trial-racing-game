@@ -13782,7 +13782,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     tireCoreC = null,
     tireGrip = null,
     flatSpots = null,
-    drs,
+    drs, wingPosition,
     tcActive = false,
     absActive = false,
     latG,
@@ -13907,7 +13907,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Active Rear-Wing DRS Articulation (~33° open on high-speed straights, instant snap shut on braking!)
     const drsAuto = throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08 && brake < 0.05;
     const drsActive = typeof drs === "boolean" ? drs : drsAuto;
-    if (brake >= 0.05) {
+    // A verified position must survive a seek, including midway through travel.
+    if (Number.isFinite(wingPosition)) {
+      drsOpen = THREE.MathUtils.clamp(wingPosition, 0, 1);
+    } else if (brake >= 0.05) {
       drsOpen = 0;
     } else if (drsActive) {
       drsOpen = telDt > 0 ? drsOpen + (1 - drsOpen) * (1 - Math.exp(-12 * telDt)) : 1;
@@ -14524,7 +14527,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   }
 
   // Collapse all rigid static AI rival body/wing/halo/mirror/exhaust/suspension-duct/caliper/trim meshes
-  // (AI rivals don't detach panels or articulate suspension after static settle — only DRS flap, wheels & helmet move!).
+  // Cars shared with online races keep their suspension links and hubs free.
   // Handles negative-determinant mirrored geometry via winding flip + vertex-color batches plain solid trim,
   // collapsing each AI car from ~61 visible draws -> ~30 draws (~155 fewer draws across 5 rivals!) with 0% visual diff.
   if (isRival && !translucent) {
@@ -14540,9 +14543,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       flameGroup,
       rearGlowWash,
     ]);
-    // Keep steering front wheel hubs (ducts + calipers) parented so front ducts & calipers turn cleanly in corners!
-    if (suspRigs[0]?.hubNode) dynamicSubtrees.add(suspRigs[0].hubNode);
-    if (suspRigs[1]?.hubNode) dynamicSubtrees.add(suspRigs[1].hubNode);
+    // The front ducts steer on every car. Online cars also move both rear hubs.
+    const movingHubs = opts?.movingHubs && withWheels;
+    for (const r of suspRigs) if (r.front || movingHubs) dynamicSubtrees.add(r.hubNode);
     // Keep calipers out of static batch (caliper-local vCalPos.x thermal glow shader); keep emissive,
     // team-color T-cam & mirror glass out of vertex-color pooling (still allowing exact-material merge!).
     const noBatchMats = new Set([
@@ -14654,7 +14657,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const steerRods = [];
     const instM = new THREE.Matrix4();
     const instWorld = new THREE.Matrix4();
-    for (const inst of [wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks]) {
+    const rigidLinks = movingHubs ? [tieRods] : [wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks];
+    for (const inst of rigidLinks) {
       if (!inst || !inst.isInstancedMesh || !inst.material || !inst.geometry?.attributes?.position) continue;
       const m = inst.material;
       const k = m.uuid;
@@ -14681,7 +14685,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       inst.parent?.remove(inst);
     }
-    wishbones = pushrods = halfShafts = cvBoots = toeLinks = null;
+    if (!movingHubs) wishbones = pushrods = halfShafts = cvBoots = toeLinks = null;
     group.add(...steerRods);
     tieRods = { setMatrixAt: (i, m) => steerRods[i].matrix.copy(m), instanceMatrix: {} };
     for (const b of rBuckets.values()) {
@@ -14743,21 +14747,37 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
   }
   group.userData.attachedWheels = attachedWheelPivots;
-  /** Zero-allocation wheel steering, rolling, brake glow, grooved wet tires, spoke blur, camber & contact-patch load update for AI rival cars. */
-  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed, loadRatio = 1.0) => {
+  const hubs = attachedWheelPivots.map(p => p.position);
+  const restHubs = hubs.map(p => p.clone());
+  const intoCar = hubs.length ? new THREE.Matrix4() : null;
+  let posedHubs = false;
+  // Online cars supply four simulated wheel centres in world space. The
+  // fleet also serves local AI, so restore its rest pose when handed back.
+  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed, loadRatio = 1.0, corners = null) => {
     const effWet = wetness !== undefined ? wetness : Math.max(0, lastWetness);
     const effSpd = speed !== undefined ? speed : lastTelSpeed;
     const effLoad = Number.isFinite(loadRatio) ? Math.max(0, loadRatio) : 1.0;
+    if (corners && intoCar && wishbones) {
+      group.updateWorldMatrix(true, false);
+      intoCar.copy(group.matrixWorld).invert();
+    }
     for (let i = 0; i < attachedWheelPivots.length; i++) {
-      attachedWheelPivots[i].rotation.y = i < 2 ? steerRad : 0;
-      if (i < 2 && suspRigs[i]) steerCorner(i, steerRad); // the drum, its duct and the track rod steer along
+      const c = corners?.[i], steer = c?.steer ?? (i < 2 ? steerRad : 0), spin = c?.spin ?? spinRad;
+      if (c && wishbones) hubs[i].fromArray(c.pos).applyMatrix4(intoCar);
+      else if (posedHubs) hubs[i].copy(restHubs[i]);
+      attachedWheelPivots[i].rotation.y = steer;
+      if (suspRigs[i] && (i < 2 || c || posedHubs)) steerCorner(i, steer);
       const w = attachedWheelSpinners[i];
-      w.rotation.set(spinRad, 0, 0);
-      w.userData.flex?.(spinRad, effLoad, 0, 0, effSpd, i, i < 2 ? 0.04627 : 0.056898, effWet);
+      w.rotation.set(spin, 0, 0);
+      if (c || posedHubs) w.userData.setTireTemp?.(c?.temp ?? 80);
+      w.userData.flex?.(spin, c?.load ?? effLoad, c?.slipAngle ?? 0, c?.slipRatio ?? 0, effSpd, i,
+        c?.compression ?? (i < 2 ? 0.04627 : 0.056898), effWet);
       const cornerGlow = i < 2 ? brakeGlow : brakeGlow * 0.84;
       w.userData.setBrakeGlow?.(cornerGlow);
       group.userData.setCaliperGlow?.(i, cornerGlow);
     }
+    if (wishbones && (corners || posedHubs)) group.userData.updateSuspension(hubs);
+    posedHubs = !!corners;
   };
   if (withWheels && !translucent) {
     group.userData.setWheelPose(0, 0, 0, 0, 0);

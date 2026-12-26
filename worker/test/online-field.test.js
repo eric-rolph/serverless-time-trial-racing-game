@@ -79,6 +79,34 @@ it("uses live human and AI poses for proximity without cars under a bridge or al
   expect(field.nearby).toHaveLength(0);
 });
 
+it("keeps distant chassis, radar, brakes and wings current between suspension updates", () => {
+  const { track, world } = grid();
+  let wing = 0, poses = 0, wheels = 0, instruments = 0;
+  world.inputs = world.sims.map(() => ({ steer: 0, throttle: 0, brake: 0 }));
+  world.sims = world.sims.map(() => ({ rpm: () => 6000, gear: () => 3, drsOpen: () => wing }));
+  for (const s of world.states) Object.assign(s, {
+    tick: 0, pos: [0, 0, -30], quat: [0,0,0,1], speed: 20,
+    wheels: Array.from({ length: 4 }, () => ({ pos: [0,0,-30], spin: 0, steer: 0, compression: .05 })),
+  });
+  const target = { userData: { setWheelPose() { ++wheels; }, updateTelemetry() { ++instruments; } } };
+  const ai = { ensureFleetPool() {}, _meshPool: new Map([[0,target], [1,{ userData: {} }], [2,{ userData: {} }]]) };
+  const field = new OnlineField(ai, world, 0, track);
+  const draw = t => field.draw(t, .5, mesh => { if (mesh === target) ++poses; }, { x:0, y:0, z:0 }, { x:0, y:0, z:1 });
+  draw(0);
+  draw(8);
+  expect([poses, wheels, instruments]).toEqual([2,1,1]);
+  expect(field.nearby).toHaveLength(3);
+  world.inputs[1].brake = 16000;
+  draw(16);
+  wing = 1;
+  draw(24);
+  expect([poses, wheels, instruments]).toEqual([4,3,3]);
+  world.states[1].pos[2] = 18;
+  draw(32);
+  draw(40);
+  expect([poses, wheels, instruments]).toEqual([6,5,5]);
+});
+
 it("uses the same wait count in results and incident review", () => {
   expect([0,1,2].map(waitCount)).toEqual(["0 waits","1 wait","2 waits"]);
 });

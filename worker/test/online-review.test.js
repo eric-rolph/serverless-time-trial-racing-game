@@ -102,6 +102,16 @@ describe("private online review", () => {
     const log = tape.finish({ ...race, phase: "void" });
     expect(atob(log.inputs).length).toBe(80 * 14);
     const playback = await replayReview(await importReview(file(log), event), await create());
+    const pool = RaceReplayRecorder.createSamplePool(2);
+    for (const tick of [601, 1, 600, 0, 601]) {
+      playback.sampleAt(tick / 400, pool);
+      const m = playback.motion[0];
+      expect(m.brake * 65535).toBeCloseTo(tick === 601 ? pressure : 0);
+      if (tick === 1) expect(m.throttle * 65535).toBeCloseTo(first);
+      if (tick === 600) expect(m.throttle).toBeGreaterThan(0);
+    }
+    expect(playback.drivingAt(0).requested[0]).toEqual({ steer: 0, brake: 0, throttle: 0 });
+    expect(playback.drivingAt(601).applied[1]).toBe(pressure);
     expect(playback.inputsAt(601)[0]).toEqual(brake);
     expect(playback.pedalsAt(601)[1]).toBe(pressure);
     expect(playback.inputsAt(600)[0]).toEqual(gas);
@@ -126,10 +136,28 @@ describe("private online review", () => {
     const cars = RaceReplayRecorder.createSamplePool(4);
     expect(replay.sampleAt(2, cars)).toBe(4);
     expect(cars.map(c => c.pos)).toEqual(race.world.states.map(s => s.pos));
+    // Recreate all 16 tyres from the original controls. No wheel poses
+    // are taken from the file, even after a rewind.
+    replay.sampleAt(.1, cars);
+    replay.sampleAt(2, cars);
+    for (let i = 0; i < 4; ++i) {
+      const m = replay.motion[i];
+      expect(m.steer).toBeCloseTo(race.world.inputs[i].steer / 32767);
+      for (const [j, w] of m.wheels.entries()) {
+        const actual = race.world.states[i].wheels[j];
+        expect(w.pos).toEqual(actual.pos);
+        expect(w.steer).toBeCloseTo(actual.steer, 5);
+        expect(Math.cos(w.spin)).toBeCloseTo(Math.cos(actual.spin), 5);
+        expect(Math.sin(w.spin)).toBeCloseTo(Math.sin(actual.spin), 5);
+      }
+    }
     expect(replay.inputsAt(10)).toEqual([park, park]);
     expect(replay.inputsAt(11)).toEqual([go, park]);
     expect(replay.inputsAt(799)).toEqual([go, park]);
     expect(replay.inputsAt(800)).toEqual([go, retire]);
+    const lastDrive = replay.drivingAt(800);
+    expect(lastDrive.requested).toEqual([go, park]);
+    expect(lastDrive.applied[3]).toBe(Math.round(replay.motion[1].brake * 65535));
     await expect(importReview(file({ ...log, winner: 1 }), event)).rejects.toThrow();
     // Lost acknowledgement means no retirement result or invented extra input.
     const unconfirmed = tape.finish({ ...race, phase: "void" });

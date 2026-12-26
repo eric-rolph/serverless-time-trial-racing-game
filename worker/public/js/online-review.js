@@ -2,6 +2,7 @@
 // Two controls every 25 ms, no SDP, network addresses, identities or positions.
 // v1 fixes the dry stock setup, starting grid and deterministic AI rules.
 import { RaceReplayRecorder } from "./replay.js";
+import { ReviewMotion } from "./online-motion.js";
 import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
 import { CLUB_REVISION } from "./club-driver.js";
 import { TICK_RATE } from "./sim.js";
@@ -293,6 +294,8 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
   const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts;
   const stride = Math.max(scale, Math.ceil(log.tick / room));
+  const capacity = Math.min(RaceReplayRecorder.MAX_FRAMES, log.tick + 1);
+  const motion = new ReviewMotion(log.cars, capacity, log.tick, GROUP);
   function repeatImpact(tick, a, b, speed) {
     if (impacts.length >= maxImpacts) return;
     impacts.push({ tick, kind: "Impact", seats: [a, b], closingKmh: Math.round(3.6 * speed) });
@@ -305,7 +308,7 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
       car.pos = state.pos;
       car.quat = state.quat;
       car.speed = state.speed;
-      car.steer = state.wheels[0].steer / 0.42;
+      car.steer = world.inputs[i].steer / 32767;
       car.wSpin = state.wheels[0].spin;
       car.rpm = sim.rpm();
       car.gear = sim.gear();
@@ -315,16 +318,21 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
       const q = world.inputs?.[i] ?? pair[i];
       car.flags = (i < 2 ? 32 : 0) | (q?.brake > 13107 ? 2 : 0) | (exits[i] && world.tick > exits[i] ? 64 : 0);
     }
-    snapshots.recordFrame(world.tick / TICK_RATE * scale, cars[0], rivals);
+    const slot = snapshots.getFrameCount();
+    check(slot < RaceReplayRecorder.MAX_FRAMES && snapshots.recordFrame(world.tick / TICK_RATE * scale, cars[0], rivals), mismatch);
+    motion.capture(slot, world);
   }
 
   signal?.throwIfAborted();
+  motion.step(world.states);
   capture();
   let deadline = performance.now() + 8;
   for (let i = 0; i < log.tick; ++i) {
     if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
     check(!world.result, mismatch);
     world.step(pair, repeatImpact);
+    motion.step(world.states);
+    if (i % GROUP === 0) motion.recordControls(i + 1, world.inputs);
     if (applied) for (let seat = 0; seat < 2; ++seat) {
       const cmd = world.inputs[seat], offset = i * 4 + seat * 2;
       applied[offset] = exits[seat] ? 0 : cmd.throttle;
@@ -362,11 +370,12 @@ export async function replayReview(log, world, { signal, onProgress } = {}) {
   check(incidents.length === log.incidents.length &&
     incidents.every((item, i) => sameIncident(item, log.incidents[i])), mismatch);
   onProgress?.(1);
-  return player(log, view, incidents, snapshots, scale, impacts, applied);
+  return player(log, view, incidents, snapshots, scale, impacts, applied, motion);
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player(log, view, incidents, snapshots, scale, impacts, applied) {
+function player(log, view, incidents, snapshots, scale, impacts, applied, motion) {
+  const interval = {};
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
   function inputsAt(tick) {
@@ -374,8 +383,21 @@ function player(log, view, incidents, snapshots, scale, impacts, applied) {
     const t = Math.min(log.tick, Math.max(1, Math.round(tick)));
     return readPair(view, Math.floor((t - 1) / GROUP));
   }
+  // The input log also contains the unstepped retirement message.
+  // The inspector shows what actually drove the car on the visible tick.
+  function drivingAt(tick) {
+    const t = Math.min(log.tick, Math.max(0, Math.round(tick)));
+    if (!t) {
+      const idle = { steer: 0, throttle: 0, brake: 0 };
+      return { requested: [idle, idle], applied: null };
+    }
+    return {
+      requested: readPair(view, Math.floor((t - 1) / GROUP)),
+      applied: applied?.subarray((t - 1) * 4, t * 4) ?? null,
+    };
+  }
   return {
-    log, incidents, inputsAt,
+    log, incidents, inputsAt, drivingAt,
     pedalsAt(tick) {
       const t = Math.round(tick);
       if (!applied || t < 1 || t > log.tick || (t === log.tick && log.reason === "Retirement")) return null;
@@ -386,6 +408,11 @@ function player(log, view, incidents, snapshots, scale, impacts, applied) {
     highlights: incidents.concat(impacts).sort((a, b) => a.tick - b.tick),
     getStartTime: () => 0, getEndTime: () => log.tick / TICK_RATE,
     getFrameCount: () => snapshots.getFrameCount(),
-    sampleAt: (timeSec, outCars) => snapshots.sampleAt(timeSec * scale, outCars),
+    motion: motion.cars,
+    sampleAt(timeSec, outCars) {
+      const count = snapshots.sampleAt(timeSec * scale, outCars, interval);
+      if (count && Array.isArray(outCars)) motion.sample(interval, outCars, count, timeSec, applied);
+      return count;
+    },
   };
 }
