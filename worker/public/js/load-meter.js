@@ -25,7 +25,7 @@ export const landFiles = (site) => [`textures/land/${site}_land.bin`, `textures/
   ...(site === "moab" ? named("textures/land", "webp", "moab_wall rocks_color rocks_relief rocks_face rocks_scree").concat("textures/land/rocks_land.bin", "textures/land/sand.webp")
     : named("textures", "webp", "tree_far_wood_s tree_far_wood_n_s ground_turf land/trees land/canopy")), ...(site === "alpine" ? ["textures/land/alpine_wall.webp"] : [])];
 // Size of the plain files. build.mjs packs them and writes the sizes it got into the page.
-export const BYTES = globalThis.apexBytes ?? { code: 9_300_000, assets: 7_400_000 };
+export const BYTES = globalThis.apexBytes ?? { code: 10_400_000, assets: 7_400_000 };
 const NO_NEWS = 20_000; // so long without a file while the code arrives, and the page says that it is waiting
 const KEY = "sttr-load-times";
 // One visit on a busy computer should not set the pace for the next
