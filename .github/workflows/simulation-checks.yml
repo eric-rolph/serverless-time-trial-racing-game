@@ -18,6 +18,12 @@ on:
       - worker/public/js/medical-*.js
       - worker/public/js/crew-figures.js
       - worker/public/models/crew.bin
+      - tools/pit-traffic.mjs
+      - worker/public/js/ai-race.js
+      - worker/public/js/pit-lane.js
+      - worker/public/js/pit-strategy.js
+      - worker/public/js/pit-traffic.js
+      - worker/public/js/rival-pace.js
       - tools/feedback-regression.mjs
       - tools/foot-support.mjs
       - tools/check-support.mjs
@@ -54,7 +60,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, feedback, feet, browsers, all]
+        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, feedback, feet, browsers, pits, all]
 
 permissions:
   contents: read
@@ -83,7 +89,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(audit feedback feet-0 feet-1 browsers)
+          extended=(audit feedback feet-0 feet-1 browsers pits)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -95,6 +101,8 @@ jobs:
                   cases+=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
+                tools/pit-traffic.mjs|worker/public/js/ai-race.js|worker/public/js/pit-lane.js|worker/public/js/pit-strategy.js|worker/public/js/pit-traffic.js|worker/public/js/rival-pace.js)
+                  cases+=(pits club) ;;
                 tools/feedback-regression.mjs|worker/public/js/ffb.js|worker/public/js/cockpit-feel.js|worker/public/js/haptics.js|worker/public/js/guide-lap.js)
                   cases+=(feedback) ;;
                 tools/foot-support.mjs|tools/gait_check.mjs|tools/check-support.mjs)
@@ -123,7 +131,7 @@ jobs:
               regression) cases=("${regression[@]}") ;;
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
-              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference|feedback|browsers) cases=("$SUITE") ;;
+              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -164,6 +172,14 @@ jobs:
           out="$RUNNER_TEMP/results.json"
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            pits)
+              node tools/pit-traffic.mjs --self-test
+              status=0
+              node tools/pit-traffic.mjs --all --json > "$out" || status=$?
+              jq -c '.results[]' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+              jq -e '.ok and .hz == 400 and (.results | length == 18) and all(.results[]; .finishers == 7 and .visits >= 5 and .overlaps == 0 and .maxServiceMps == 0 and (.issues | length == 0))' "$out"
+              exit "$status"
+              ;;
             feedback)
               node tools/feedback-regression.mjs lap | tee -a "$GITHUB_STEP_SUMMARY"
               ;;
