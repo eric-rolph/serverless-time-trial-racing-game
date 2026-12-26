@@ -243,6 +243,20 @@ Across the 100 medical cases sampled at 15 Hz the 14 sustained rollover overlaps
 
 `node tools/ambulance-check.mjs` cross-checks the driver against the vehicle model and doors while loaded. All 480 driver-only hull flags in the medical sweep fell within this phase. In the 30 ambulance cases the detailed check sampled 62,704 body capsules. The maximum reported depth was 1.5 cm and no sample exceeded 2 cm. The model uses 3 cm cells, so this check cannot rule out small contacts. The original hull flags are retained.
 
+### A car on its side against a barrier
+
+Club case 435 from the extra seed 307 run now has all four people in view. If the normal line is blocked, the crew checks the open side for standing room and a clear retreat. They grip the underside and step back as the wheels come down. The roll itself is unchanged. This requires space on the opposite side. Cars on their roof use the existing choice of roll direction.
+
+Run `node tools/rail-clearance.mjs 48 313` from the repository root. The test covers 50 fixed crash sites on Club, GP and rot-916937. They were selected for an obstruction in the push line and enough room opposite. A missing responder, a blocked position, a retreat under one metre or a sustained overlap on approach or during turnover fails the check.
+
+| Cases | Four responders throughout | Sustained overlaps on approach | During turnover |
+| --- | ---: | ---: | ---: |
+| Seed 313 at 30, 48 and 60 Hz, before | 0 of 150 | 905 | 163 |
+| Same cases, after | 150 of 150 | 0 | 0 |
+| Seed 67 at 43 Hz and seed 29 at 39 Hz, after | 100 of 100 | 0 | 0 |
+
+There were 18 runs with nobody at the car before this change. All 250 runs now finish the lift. Tracking both hand capsules on each frame still found 31 of 688,000 samples more than 2 cm inside a panel. Peak fingertip speed was 4.97 m/s or less. The sustained threshold is 0.1 s. These counts cover the approach and lift only. The driver extraction, transport and ambulance tests are separate.
+
 ## Starting a fresh browser
 
 Run `node tools/startup-benchmark.mjs --dir dist --max-ready-ms 18000 --max-task-ms 1500` after building the site. Add `--surface wet` for rain. Chrome opens one 1920 × 1080 tab on loopback, selects Time Trial and presses Drive as soon as the grid opens. The longest task comes from the browser's Long Tasks API. It measures time the main thread could not handle other work. Neither gate measures download time over a phone network.
