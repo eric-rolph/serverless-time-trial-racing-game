@@ -1,6 +1,7 @@
 // Three steps of driving help for every device. All of it shapes the inputs before
 // they are rounded and recorded, so a replay needs to know nothing about it.
 
+export const DEFAULT_LEVEL = "normal";
 export const LEVELS = Object.freeze(["easy", "normal", "pro"]);
 export const DEVICES = Object.freeze(["keyboard", "pad", "touch", "wheel"]);
 
@@ -44,8 +45,8 @@ export class LevelStore {
     this.store.set(KEY, JSON.stringify(this.chosen));
   }
 
-  get offered() { return this.store.get(OFFER_KEY) === "1"; }
-  set offered(on) { this.store.set(OFFER_KEY, on ? "1" : "0"); }
+  get offered() { return this._offered || this.store.get(OFFER_KEY) === "1"; }
+  set offered(on) { this._offered = on; this.store.set(OFFER_KEY, on ? "1" : "0"); }
 }
 
 /** Counts spins and says once when the second one of a lap has happened. */
@@ -81,7 +82,6 @@ export class SpinWatch {
 }
 
 const DEVICE_NAMES = Object.freeze({ keyboard: "the keyboard", pad: "the controller", touch: "the touch screen", wheel: "the wheel" });
-const LEVEL_NAMES = Object.freeze({ easy: "Easy", normal: "Normal", pro: "Pro" });
 // The single switches under the three buttons: element -> what it shows
 const SWITCHES = Object.freeze({
   kbAssist: ["keyboard", "enabled"], kbSpeedSteer: ["keyboard", "speedSteer"], kbStability: ["keyboard", "stability"], kbTraction: ["keyboard", "traction"], kbAbs: ["keyboard", "abs"], kbBrakes: ["keyboard", "brakes"],
@@ -117,6 +117,11 @@ export class LevelButtons {
       line.value = want;
       line.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
     }
+    this.syncSwitches();
+  }
+
+  syncSwitches() {
+    const { input, doc } = this;
     for (const id in SWITCHES) {
       const box = doc.getElementById(id), [device, aid] = SWITCHES[id], aids = input.aidsFor(device);
       if (!box) continue;
@@ -133,46 +138,62 @@ export class LevelButtons {
   }
 }
 
-const OFFER_STYLE = `#helpOffer{position:absolute;left:50%;top:24%;transform:translateX(-50%);z-index:7;display:flex;align-items:center;gap:12px;max-width:min(92vw,620px);padding:10px 12px 10px 18px;border-radius:8px;background:#0b1321f2;border:1px solid #ffffff3d;color:#fff;font-size:17px;font-weight:600;pointer-events:auto}
-#helpOffer button{min-height:44px;padding:4px 16px;border-radius:6px;border:1px solid #ffffff4d;background:#263144;color:#fff;font-size:16px;font-weight:700;white-space:nowrap}#helpOffer button.yes{background:#1c7f5c}#helpOffer kbd{margin-left:8px;font-size:13px}`;
+/** A one-time, non-blocking suggestion. Only an explicit choice changes the car. */
+export function offerHelp(input, { root = document.getElementById("race"), ms = 15000 } = {}) {
+  const doc = root?.ownerDocument, template = doc?.getElementById("easySuggestion");
+  if (!template || root.querySelector("#helpOffer") || doc.querySelector("dialog[open]")) return null;
+  const win = doc.defaultView, box = template.content.firstElementChild.cloneNode(true);
+  const yes = box.querySelector(".takeEasy"), no = box.querySelector(".keepNormal");
+  const device = input.device, pad = device === "pad", touch = device === "touch";
+  const up = pad && !input.bindings.padUsed.has("dpadUp");
+  const left = pad && !input.bindings.padUsed.has("dpadLeft");
+  const back = !input.bindings.actionFor({ code: "Backspace" });
+  const hint = (button, symbol, label) => {
+    if (!label || touch) return;
+    const key = doc.createElement("kbd");
+    key.textContent = symbol;
+    key.title = label;
+    key.setAttribute("aria-hidden", "true");
+    if (!pad) button.setAttribute("aria-keyshortcuts", label);
+    button.append(key);
+  };
+  hint(yes, pad ? "↑" : "↵", pad ? up && "D-pad up" : "Enter");
+  hint(no, pad ? "←" : "⌫", pad ? left && "D-pad left" : back && "Backspace");
 
-/** Asked once, after the second spin of a lap: more help? Answered with a click, a
- *  tap, Enter or the d-pad, and gone after `ms`. */
-export function offerHelp(input, level, { root = document.getElementById("race"), ms = 12000, now = () => performance.now() } = {}) {
-  if (!root || root.querySelector("#helpOffer")) return null;
-  const doc = root.ownerDocument, win = doc.defaultView, box = doc.createElement("div"), pad = input.device === "pad", touch = input.device === "touch";
-  const el = (tag, text, cls = "") => { const e = doc.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
-  const yes = el("button", "Yes", "yes"), no = el("button", "No");
-  yes.type = no.type = "button";
-  if (!touch) { yes.append(el("kbd", pad ? "D-pad ↑" : "Enter")); no.append(el("kbd", pad ? "D-pad ←" : "Backspace")); }
-  box.id = "helpOffer";
-  box.setAttribute("role", "status");
-  box.append(el("style", OFFER_STYLE), el("span", `Two spins this lap. Drive with ${LEVEL_NAMES[level]}?`), yes, no);
-  const end = now() + ms;
-  let timer = 0;
-  const close = (take) => {
-    win.clearInterval(timer);
+  let timer, poll, closed = false;
+  const active = () => input.device === device && !doc.querySelector("dialog[open]")
+    && (!input.canOfferHelp || input.canOfferHelp());
+  function close(take = false) {
+    if (closed) return;
+    closed = true;
+    win.clearTimeout(timer);
+    win.clearInterval(poll);
     win.removeEventListener("keydown", key, true);
     box.remove();
-    input.asking = false;
-    if (take) input.setLevel(level);
-  };
-  const key = (e) => {
-    if (e.code !== "Enter" && e.code !== "Backspace") return;
-    if (doc.querySelector("dialog[open]")) return;
+    input.answerHelp = null;
+    input.dismissHelp = null;
+    if (take && active()) input.levelButtons.choose("easy");
+  }
+  function key(e) {
+    if (!active() || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.code !== "Enter" && !(back && e.code === "Backspace")) return;
+    if (e.target.closest?.("input,textarea,select,button,[contenteditable]")) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     close(e.code === "Enter");
-  };
-  win.addEventListener("keydown", key, true);
-  timer = win.setInterval(() => {
-    const p = pad ? input.readPadRaw?.() : null;
-    if (p?.dpadUp) close(true);
-    else if (p?.dpadLeft || now() > end) close(false);
-  }, 60);
+  }
   yes.onclick = () => close(true);
-  no.onclick = () => close(false);
+  no.onclick = () => close();
+  input.dismissHelp = () => close();
+  if (pad) input.answerHelp = (upEdge, leftEdge) => {
+    if (left && leftEdge) close();
+    else if (up && upEdge) close(true);
+    else return false;
+    return true;
+  };
   root.append(box);
-  input.asking = pad;
-  return { box, close };
+  win.addEventListener("keydown", key, true);
+  timer = win.setTimeout(input.dismissHelp, ms);
+  poll = win.setInterval(() => { if (!active()) close(); }, 200);
+  return box;
 }

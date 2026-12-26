@@ -8,11 +8,13 @@
 // --keep also takes over the hashed files of the build that is live now. Whoever has that page open can then still load
 // the parts it fetches later, such as the replay worker.
 import { createHash } from "node:crypto";
+import { publishedBoard } from "./static-board.mjs";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as esbuild from "esbuild";
+import { mobilePictures } from "./mobile-assets.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const OLD_BUILDS = 1; // how many builds before this one stay loadable
@@ -24,10 +26,19 @@ const short = (data) => createHash("sha256").update(data).digest("hex").slice(0,
 const walk = (dir) => readdirSync(dir, { withFileTypes: true })
   .flatMap((e) => (e.name.startsWith(".") ? [] : e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])).sort();
 
-/** The hashes the referee will report, or null when no circuit is staged: then the page asks for the current one. */
-function stagedCircuit(assets) {
-  const track = join(assets, "track.bin"), sim = join(assets, "sim_wasm.bin");
-  return existsSync(track) && existsSync(sim) ? { track: fnv(readFileSync(track)), sim: fnv(readFileSync(sim)) } : null;
+/** Use exactly the referee's bytes. Unstaged development builds still use the local practice endpoints. */
+function stagedCircuit(assets, to) {
+  const track = join(assets, "track.bin"), sim = join(assets, "sim_wasm.bin"), kernel = join(assets, "sim.wasm");
+  if (!existsSync(track) && !existsSync(sim) && !existsSync(kernel)) return null;
+  const publish = (name, bytes) => {
+    const hash = fnv(bytes), dir = join(to, "f", hash);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, name), bytes);
+    return hash;
+  };
+  const bytes = readFileSync(sim);
+  if (existsSync(kernel) && !bytes.equals(readFileSync(kernel))) throw new Error("The browser and referee physics builds differ");
+  return { track: publish("track.bin", readFileSync(track)), sim: publish("sim.wasm", bytes) };
 }
 function fnv(bytes) { // FNV-1a 64 as in src/protocol.ts, in two halves because this runs over a megabyte
   let high = 0xcbf29ce4, low = 0x84222325;
@@ -40,7 +51,7 @@ function fnv(bytes) { // FNV-1a 64 as in src/protocol.ts, in two halves because 
   return high.toString(16).padStart(8, "0") + low.toString(16).padStart(8, "0");
 }
 
-export async function build({ from = join(root, "public"), to = join(root, "dist"), assets = join(root, "assets"), keep = "", say = () => {} } = {}) {
+export async function build({ from = join(root, "public"), to = join(root, "dist"), assets = join(root, "assets"), keep = "", relay = "", say = () => {} } = {}) {
   from = resolve(from);
   rmSync(to, { recursive: true, force: true });
   cpSync(from, to, { recursive: true, filter: (f) => !basename(f).startsWith(".") });
@@ -58,12 +69,10 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
   };
   for (const e of readdirSync(from, { withFileTypes: true })) if (e.isDirectory() && !BY_NAME.has(e.name)) addFolder(e.name);
   if (existsSync(join(from, "vendor/fonts"))) addFolder("vendor/fonts");
-  const circuit = stagedCircuit(assets), names = [...folders.keys()].sort((a, b) => b.length - a.length).join("|");
+  const mobile = await mobilePictures(from, to, folders.get("textures"));
+  const circuit = stagedCircuit(assets, to), names = [...folders.keys()].sort((a, b) => b.length - a.length).join("|");
   /** "/models/x", "models/x" and "../models/x" at the start of a string, a template or a CSS url. */
   const rename = (text) => (names ? text.replace(new RegExp(`(["'\`(])(?:\\.\\./|/)?(${names})/`, "g"), (_, q, name) => q + folders.get(name)) : text);
-  // The page names the circuit, the code only asks the page: a new circuit then leaves every bundle as it is
-  const askPage = (code) => code.replace(/(["'`])\/api\/(track|sim)\/current\1/g, '(globalThis.apexCircuit?.$2 ?? "/api/$2/current")');
-
   // ---- code. Workers and audio worklets load by address, so they are bundled first and their addresses written in
   const js = join(from, "js"), byAddress = /new URL\(\s*["']\.\/([\w-]+\.js)["']\s*,\s*import\.meta\.url\s*\)/g;
   const loose = new Set(walk(js).flatMap((f) => [...readFileSync(f, "utf8").matchAll(byAddress)].map((m) => m[1])));
@@ -75,7 +84,7 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
       name: "addresses",
       setup(b) {
         b.onLoad({ filter: /\.js$/ }, ({ path }) => ({
-          contents: askPage(rename(readFileSync(path, "utf8"))).replace(byAddress, (all, file) =>
+          contents: rename(readFileSync(path, "utf8")).replace(byAddress, (all, file) =>
             (addresses.has(file) ? `new URL(${JSON.stringify(addresses.get(file))}, location.origin)` : all)),
           loader: "js",
         }));
@@ -138,21 +147,47 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
   const list = join(from, "js/load-meter.js");
   if (existsSync(list)) {
     const { FILES, landFiles } = await import(pathToFileURL(list)), size = (f) => (existsSync(f) ? statSync(f).size : 0);
-    const sizes = { code: 0, assets: 0 };
+    const sizes = { code: 0, assets: 0, mobileAssets: 0 };
     for (const url of first) sizes.code += size(join(to, url));
     for (const f of [...FILES ?? [], ...landFiles?.("eifel") ?? []]) {
       const [folder, ...path] = f.split("/");
       const url = (folders.get(folder) ?? `/${folder}/`) + path.join("/");
       const bytes = size(join(to, url));
       sizes.assets += bytes;
+      sizes.mobileAssets += mobile[url] ? size(join(to, mobile[url])) : bytes;
       if (bytes && f.endsWith(".glb")) models.push(url);
     }
     html = html.replace("</head>", `<script>globalThis.apexBytes=${JSON.stringify(sizes)}</script>\n</head>`);
   }
   const preload = first.map((url) => `<link rel="modulepreload" href="${url}">`);
+  if (relay) {
+    const endpoint = new URL(relay);
+    if (endpoint.protocol !== "wss:" || relay !== `wss://${endpoint.host}/duel`) throw Error("Use a fixed wss://host/duel relay URL");
+    preload.push(`<script>globalThis.apexRelay=${JSON.stringify(endpoint.href)}</script>`);
+  }
+  if (Object.keys(mobile).length) preload.push(`<script>globalThis.apexMobilePictures=${JSON.stringify(mobile)}</script>`);
   if (circuit) {
-    const at = { track: `/api/track/${circuit.track}`, sim: `/api/sim/${circuit.sim}` };
-    preload.push(...Object.values(at).map((u) => `<link rel="preload" as="fetch" crossorigin href="${u}">`), `<script>globalThis.apexCircuit=${JSON.stringify(at)}</script>`);
+    if (keep) {
+      try {
+        const board = await publishedBoard(keep, circuit);
+        if (board) {
+          const data = JSON.stringify(board);
+          const path = `/f/${short(data)}/standings.json`;
+          mkdirSync(dirname(join(to, path)), { recursive: true });
+          writeFileSync(join(to, path), data);
+          preload.push(`<script>globalThis.apexBoard=${JSON.stringify(path)}</script>`);
+        }
+      } catch { say("No matching standings snapshot. Live standings remain available on request."); }
+    }
+    const house = join(to, "house", `${circuit.track}-${circuit.sim}`);
+    if (![".json", "-gold.lap", "-silver.lap", "-bronze.lap", "-author.lap"].every(suffix => existsSync(house + suffix))) {
+      preload.push("<script>globalThis.apexNoHouse=true</script>");
+    }
+    // Keep the addresses out of the bundles so rotating a circuit only invalidates the page and track.
+    // /f/ is immutable and retained for one previous deployment by --keep.
+    const at = { track: `/f/${circuit.track}/track.bin`, sim: `/f/${circuit.sim}/sim.wasm`,
+      trackHash: circuit.track, simHash: circuit.sim };
+    preload.push(...[at.track, at.sim].map((u) => `<link rel="preload" as="fetch" crossorigin href="${u}">`), `<script>globalThis.apexCircuit=${JSON.stringify(at)}</script>`);
   }
   // Always used, even in the archive. Let slow connections get a head start while JS parses.
   // Same-origin credentials match get() so the app can reuse the response, even when packed.
@@ -202,7 +237,7 @@ async function takeOver(site, to, have, say) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === join(process.argv[1])) {
   const at = process.argv.indexOf("--keep"), keep = (at > 0 ? process.argv[at + 1] : process.env.KEEP_BUILD_OF ?? "").replace(/\/$/, "");
-  const made = await build({ keep, say: console.warn }), kb = (n) => `${Math.round(n / 1024)} KB`;
+  const made = await build({ keep, relay: process.env.APEX_RELAY_URL, say: console.warn }), kb = (n) => `${Math.round(n / 1024)} KB`;
   for (const f of made.first) console.log(`${f.url.padEnd(34)} ${kb(f.bytes).padStart(8)}, packed ${kb(gzipSync(readFileSync(join(root, "dist", f.url))).length)}`);
   console.log(`dist/: ${made.files.length} hashed files${made.kept.length ? `, ${made.kept.length} of the live build kept` : ""}; circuit ${made.circuit ? made.circuit.track : "not staged"}`);
 }

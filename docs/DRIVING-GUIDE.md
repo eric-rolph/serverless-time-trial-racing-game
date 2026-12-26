@@ -8,6 +8,7 @@ How to get more out of Apex once you can get round a lap. For the main controls 
 | Choose how much the game helps | [Easy, Normal and Pro](#easy-normal-and-pro) |
 | Know when a lap counts | [Medals and rules](#medals-and-rules) |
 | Race other cars | [Race](#race) |
+| Race a friend | [Online duel](ONLINE.md) |
 | Drive better with a keyboard | [Drive with the keyboard](#drive-with-the-keyboard) |
 | Drive on a phone | [Drive with a phone or tablet](#drive-with-a-phone-or-tablet) |
 | Learn a circuit turn by turn | [Learn a turn](#learn-a-turn) |
@@ -96,7 +97,9 @@ The **braking help** steps on the brake when you are about to be too fast for th
 
 The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
 
-A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
+Every new device starts on **Normal**. Your saved choices stay in place. In solo driving, after two spins in one lap on Normal, the game offers **Easy** once. Choose **Use Easy** for help slowing down for turns. Choose **Keep Normal** or keep driving to leave things as they are. You can change your mind anytime in **Setup → Driving**.
+
+All three modes are eligible for ranked time trials. The help changes your inputs before they are recorded, so the referee replays what the car was given.
 
 On **Easy** the car manages both wings and the battery. For manual control, tap **F** in the marked dry straight zones. Both wings flatten together. You can do this even when driving alone. Braking or lifting closes them. Tap again to reopen them when back on the throttle. Hold **X** for electric assist above 50 km/h. It tapers at high speed and stops when the battery empties. Braking recovers energy. Try deploying on corner exits once the rear tyres hook up.
 
@@ -104,7 +107,9 @@ Under **Setup → Driving**, change one setting at a time. More wing gives grip 
 
 ## Medals and rules
 
-Every circuit comes with laps of bronze, silver and gold, and the medals ask for the same all over the world until the circuit is over. The first ghost is the bronze lap. After your first lap your own best takes over. Choose any row of **Standings** to race that lap instead.
+**Ranked** is off by default. You can earn medals and save personal bests locally. For a place on the standings, choose **Time trial**, turn on **Ranked** and select **Drive ranked**. If the referee cannot verify the start, Ranked switches off and your lap stays local. You can try again on a new lap.
+
+Every circuit comes with laps of bronze, silver and gold, and the medals ask for the same all over the world until the circuit is over. The first ghost is the bronze lap. After your first lap your own best takes over. Open **Standings** to choose another driver's ghost. A snapshot shows when the times were recorded. Choose **Show live times** if there’s no snapshot, or **Refresh times** for an update.
 
 A lap counts when:
 
@@ -118,7 +123,7 @@ The game says so on the screen while you drive when a lap no longer counts. The 
 
 The page after a lap shows your medal, the next goal, where the time went and one sentence of advice. **Your driver page**, beside your name, keeps medals and best times of every circuit you have driven.
 
-If the connection breaks, the lap waits on your device and is sent on your next visit, as long as its circuit is still running.
+If a ranked submission loses its connection, the game saves it for another try. Returning to the site resumes pending submissions when you start a ranked attempt while the same circuit is active.
 
 ## Race
 
@@ -144,7 +149,7 @@ Choose **Race** on the grid, set it up and press **Start race**.
 - **Season:** the next six circuits are its rounds. You have three tries on each, and the best one counts.
 - **Crashes:** marshals, a tow truck and an ambulance come to a wreck, and the race slows down around them. After a very hard crash a driver can be seriously hurt. **Setup → Display → Serious injuries** turns that part of the scene off.
 
-Race laps are never sent to the leaderboard. The lap you drive under **Qualify first** counts as a time trial and is sent.
+Qualifying sets your grid position. Both qualifying and race laps stay local.
 
 ## Drive with the keyboard
 
@@ -154,7 +159,7 @@ Under **Setup → Driving → More**, start at **100% steering speed**. Lower th
 
 ## Drive with a phone or tablet
 
-Hold it sideways. The left thumb steers: wherever it lands is the middle, and the further you slide, the more the car turns. The right thumb has gas and brake, and can slide from one to the other. **Setup → Controls** offers arrows or tilt steering instead, and gas that works by itself.
+Turn your phone sideways for a wider view or keep it upright. Your left thumb steers from wherever it lands. Slide your right thumb between Gas and Brake. The pedal stays pressed across the gap until you reach the other one. **Setup → Controls** offers arrows or tilt steering instead, and gas that works by itself.
 
 ## Drive in the wet
 

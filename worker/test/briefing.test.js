@@ -11,7 +11,8 @@ describe("what the start screen says", () => {
   it("puts the times to beat and your own in one ladder", () => {
     const rows = ladder(board, house, 82000);
     expect(rows.map((r) => r.kind)).toEqual(["leader", "you", "gold", "silver", "bronze"]);
-    expect(rows.find((r) => r.kind === "you").rank).toBe(3);
+    expect(rows.find((r) => r.kind === "you").rank).toBeNull();
+    expect(ladder(board, house, 82500, "cleo").find(r => r.kind === "you").rank).toBe(3);
     expect(rows.find((r) => r.kind === "gold").name).toBe("Gold medal"); // not the house lap of the same name
     expect(rows.filter((r) => r.won).map((r) => r.kind)).toEqual(["gold", "silver", "bronze"]);
     expect(ladder([], null, null)).toEqual([]);
@@ -24,12 +25,12 @@ describe("what the start screen says", () => {
     expect(kinds(null)).toHaveLength(4);
   });
   it("names the nearest thing worth driving for", () => {
-    expect(nextStep({ entries: board, house })).toBe("One clean lap puts you in the standings.");
-    expect(nextStep({ entries: [], house })).toMatch(/you lead/);
+    expect(nextStep({ entries: board, house })).toBe("Set your first clean lap.");
+    expect(nextStep({ entries: [], house })).toMatch(/first clean lap/);
     expect(nextStep({ entries: [], offline: true })).toMatch(/No connection/);
     expect(nextStep({ entries: board, house, bestMs: 83000 })).toBe("0.32 s to gold.");
     expect(nextStep({ entries: board, house, bestMs: 81200 })).toBe("0.20 s to ben in P2.");
-    expect(nextStep({ entries: board, house: { author: 90000 }, bestMs: 79000 })).toMatch(/^You lead/);
+    expect(nextStep({ entries: board, house: { author: 90000 }, bestMs: 79000 })).toMatch(/fastest time shown/);
   });
   it("tells what happened since the last visit, and only when something did", () => {
     const hours = 3600e3, before = snapshot(board, 82500, "cleo", 0);

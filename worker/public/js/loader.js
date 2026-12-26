@@ -56,7 +56,7 @@ export const LOW_PICTURES = (() => {
     const own = localStorage.getItem("sttr-picture");
     if (handheld()) return own !== "high";
     return (own || JSON.parse(localStorage.getItem("sttr-picture-learned"))?.[0]?.level || firstLevel()) === "low";
-  } catch { return false; }
+  } catch { return handheld(); } // Some in-app browsers disable storage.
 })();
 /** Half of a picture, or the picture itself where that is wanted or cannot be helped. `flip`: upside down, as textures of three.js are by default. */
 export async function sized(image, flip = false, least = 1024) {
@@ -74,10 +74,18 @@ export async function sizedTexture(t, flip = t.flipY) {
   return t;
 }
 
-/** A picture for `load`, which gets an address that is sure to answer. */
+/** The second argument tells the decoder when the file is already half size.
+ *  An older build or the practice server can still use the original file. */
 export async function picture(url, load, options = FOR_EXTRAS) {
-  const response = await get(url, options);
+  const compact = LOW_PICTURES && globalThis.apexMobilePictures?.[url];
+  let response = await get(compact || url, options);
+  if (compact && response.status === 404) response = await get(url, options);
+  else if (compact && response.ok) return decode(response, load, true);
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  return decode(response, load, false);
+}
+
+async function decode(response, load, compact) {
   const here = URL.createObjectURL(await response.blob());
-  try { return await load(here); } finally { URL.revokeObjectURL(here); }
+  try { return await load(here, compact); } finally { URL.revokeObjectURL(here); }
 }

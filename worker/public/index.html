@@ -297,6 +297,7 @@
     <p id="ghostHelp">Choose a row to race that lap.</p>
     <div id="boardBar">
       <button id="boardMe" type="button" hidden>Jump to me</button><button id="boardTop" type="button" hidden>Top</button>
+      <button id="boardLive" type="button" hidden>Refresh times</button>
       <button id="boardRetry" type="button" hidden>Try again</button>
       <button id="studyCircuit" hidden>Watch guide lap</button>
       <button id="watchRecord" hidden>Watch my best</button>
@@ -311,6 +312,7 @@
   <div id="howTo" hidden></div>
   <footer>
     <div id="options">
+      <button type="button" id="btnRanked" role="switch" aria-label="Ranked time trial" aria-checked="false" title="Have the referee check your lap for the standings" hidden><span>Ranked<b id="rankTag">Off</b></span></button>
       <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnLight" title="Lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Light<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnCam" title="Camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
@@ -319,6 +321,43 @@
     <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
   </footer>
 </main>
+<template id="easySuggestion">
+  <section id="helpOffer" aria-labelledby="easyTitle" aria-description="Easy helps you brake for turns.">
+    <svg viewBox="0 0 124 108" aria-hidden="true" focusable="false">
+      <defs>
+        <path id="easyBend" d="M-8 83H41A52 52 0 0 0 93 31V-6"/>
+        <linearGradient id="easyPace" x1="0" x2="1" y1="1" y2="0">
+          <stop stop-color="#ff8657" offset=".2"/><stop stop-color="#ffcf70" offset=".45"/>
+          <stop stop-color="#59e1d6" offset=".7"/>
+        </linearGradient>
+      </defs>
+      <g fill="none">
+        <use href="#easyBend" stroke="#213945" stroke-width="66"/>
+        <use href="#easyBend" stroke="#728997" stroke-width="42"/>
+        <use href="#easyBend" stroke="#303f52" stroke-width="39"/>
+        <path d="M25 59H41A28 28 0 0 0 69 31V16" stroke="#f7f9fc" stroke-width="6"/>
+        <path d="M25 59H41A28 28 0 0 0 69 31V16" stroke="#ff574f" stroke-width="6" stroke-dasharray="8 8"/>
+        <use href="#easyBend" stroke="url(#easyPace)" stroke-width="3.5" stroke-dasharray="6 4"/>
+        <path d="m86 17 7-7 7 7" stroke="#59e1d6" stroke-width="3"/>
+      </g>
+      <g class="easyCar">
+        <path d="M-11-7V7M10-7V7" stroke="#0a111b" stroke-width="4"/>
+        <path d="M-15-10h9v6h-9zm0 14h9v6h-9zM7-10h7v6H7zm0 14h7v6H7z" fill="#07101a"/>
+        <path d="M-16-3h7l5-3H4l5 4 10 1v2L9 2 4 6h-8l-5-3h-7z" fill="#ec3936" stroke="#ff7867"/>
+        <path d="M-17-7V7M17-8V8" stroke="#fff" stroke-width="3.5"/>
+        <circle r="4.4" fill="#101822"/><circle r="2.6" fill="#ffd45c"/>
+        <path class="easyLamp" d="M-19-5V5" stroke="#ff3d2d" stroke-width="3.5"/>
+      </g>
+    </svg>
+    <div class="easyCopy">
+      <strong id="easyTitle" role="status">Want help with turns?</strong>
+      <div class="easyActions">
+        <button type="button" class="takeEasy">Use Easy</button>
+        <button type="button" class="keepNormal">Keep Normal</button>
+      </div>
+    </div>
+  </section>
+</template>
 <div id="race">
   <div id="wrongWay" hidden aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M37 43V19a11 11 0 0 0-22 0v14M5 24l10 11 10-11"/></svg><b>Wrong way</b></div>
   <div class="dock" id="dockTL">
@@ -633,13 +672,13 @@
 </aside>
 <div id="status" role="status"><span class="info" id="statusText">Loading circuit…</span><button id="tryAgain" type="button" class="primary" hidden>Try again</button></div>
 <dialog id="onlineRoom" class="panel" aria-labelledby="onlineTitle">
-  <div class="netTitle"><h2 id="onlineTitle">Online duel</h2><span>Unranked</span></div>
+  <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span>Unranked</span></div>
   <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · 1 lap · Stock AR-01</p>
   <div id="onlinePair">
     <div id="onlineFirst">
-      <p>Race a friend in the same 3D circuit. Both cars can make contact. Each browser checks both drivers’ inputs.</p>
-      <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes with free Cloudflare STUN</label>
-      <small>Share codes privately. A direct connection can reveal your IP address to the other driver. Some networks block these races.</small>
+      <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
+      <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
+      <small>Share codes privately. Your friend may see your IP address.</small>
       <button id="onlineCreate" class="primary">Create invite</button>
     </div>
     <div id="onlineSender" hidden>
@@ -654,16 +693,49 @@
       </div>
     </div>
   </div>
+  <details id="onlineRelay" hidden>
+    <summary>Use a private relay</summary>
+    <small>Only if a direct race fails. The relay operator can see race inputs. Each driver needs a separate ticket.</small>
+    <label for="onlineTicket">One-use ticket</label>
+    <div class="netCode">
+      <input type="password" id="onlineTicket" autocomplete="off" spellcheck="false" maxlength="43">
+      <button type="button" id="onlineConnectRelay">Connect</button>
+    </div>
+  </details>
   <div id="onlineGrid" hidden>
     <h3 id="onlineVerdict" hidden></h3>
     <div class="netRow"><span>You</span><b id="onlineMine"></b></div>
     <div class="netRow"><span>Rival</span><b id="onlinePeer"></b></div>
-    <p>Keep this tab open. Both drivers must be ready. A missed gate or track-limit penalty loses the race. Disconnects void the result.</p>
+    <div class="netRow" id="onlineBotRow" hidden><span>AI drivers</span><b>Grid 3 &amp; 4</b></div>
+    <small id="onlineQuality" role="status" hidden></small>
+    <p id="onlineRules">Stay in this tab. A missed gate or track penalty puts you out. Retire ends the race.</p>
+  </div>
+  <div id="onlineFiles">
+    <span id="onlineSummary" hidden></span>
+    <div class="netActions">
+      <button type="button" id="onlineReview" hidden>Replay</button>
+      <button type="button" id="onlineDownload" hidden>Save file</button>
+      <button type="button" id="onlineImport">Open replay</button>
+      <button type="button" id="onlineForget" hidden>Clear</button>
+    </div>
+    <input id="onlineFile" type="file" accept=".json,application/json" hidden>
+    <small id="onlineLocal">Last race kept on this device for 7 days.</small>
   </div>
   <p id="onlineStatus" role="status"></p>
   <div class="netFoot"><button id="onlineLeave">Back to grid</button><button id="onlineReady" class="primary" hidden>Ready</button></div>
 </dialog>
-<div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><button id="onlineRetire" type="button">Retire</button></div>
+<div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><span id="onlinePing"></span><button id="onlineMark" type="button" title="Mark this moment for review">Mark</button><button id="onlineRetire" type="button">Retire</button></div>
+<aside id="onlineInspector" hidden aria-label="Race review">
+  <div class="netActions">
+    <select id="onlineIncident" aria-label="Jump to incident"></select>
+    <button id="onlineRewind" type="button" title="Play from five seconds before this moment">−5 s</button>
+    <button id="onlineReviewExit" type="button">Done</button>
+  </div>
+  <div class="netTrace"><div>Driver</div><div>Steer</div><div>Gas</div><div>Brake</div></div>
+  <div class="netTrace"><button id="onlineHost" type="button">Host</button><span></span><span></span><span></span></div>
+  <div class="netTrace"><button id="onlineGuest" type="button">Guest</button><span></span><span></span><span></span></div>
+  <div id="onlineFrame"></div>
+</aside>
 <dialog id="menu" class="panel" aria-labelledby="verdict">
   <div id="resultTop">
     <div class="sessionContext" id="pauseContext"></div>
@@ -766,6 +838,7 @@
           <span id="frameHint" class="sub"></span></div>
         <div class="row"><label for="postFx">Picture effects<small>Glow, contact shadows and lens effects</small></label><input type="checkbox" id="postFx" checked></div>
         <div class="row"><label for="engineStats">Show speed of the game<small>Pictures a second and graphics time</small></label><input type="checkbox" id="engineStats"></div>
+        <div class="row"><label for="saveDriveStats">Drive performance<small>Frame times from this drive. Saved locally.</small></label><button type="button" id="saveDriveStats" disabled>Save report</button></div>
         <h3>While driving</h3>
         <div class="row"><label for="hudMode">Layout <kbd>U</kbd><small>Full, only the wheel in the cockpit, or like television</small></label>
           <select id="hudMode"><option value="full" selected>Full</option><option value="diegetic">Cockpit wheel only</option><option value="broadcast">Television</option></select></div>
@@ -789,8 +862,8 @@
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
       <div id="assistLevel" class="choice" role="group" aria-label="Driving help">
-        <button type="button" data-level="easy">Easy<small>All help, automatic gears</small></button>
-        <button type="button" data-level="normal">Normal<small>Help on, your own gears if you like</small></button>
+        <button type="button" data-level="easy">Easy<small>Helps you brake for turns</small></button>
+        <button type="button" data-level="normal">Normal<small>Helps you stay steady</small></button>
         <button type="button" data-level="pro">Pro<small>No help, manual gears</small></button>
       </div>
       <div class="row"><label for="autoGear">Automatic gears <kbd>G</kbd><small>Off: you change the gears</small></label><input type="checkbox" id="autoGear" checked></div>
@@ -813,14 +886,14 @@
           <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Stability help</span></label>
           <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-lock brakes</span></label>
-          <label class="chk"><input type="checkbox" id="kbBrakes" checked> <span>Braking help</span></label>
+          <label class="chk"><input type="checkbox" id="kbBrakes"> <span>Braking help</span></label>
         </div>
         <h3>Controller</h3>
         <div class="assist-grid">
           <label class="chk"><input type="checkbox" id="padTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="padAbs" checked> <span>Anti-lock brakes</span></label>
           <label class="chk"><input type="checkbox" id="padStability" checked> <span>Stability help</span></label>
-          <label class="chk"><input type="checkbox" id="padBrakes" checked> <span>Braking help</span></label>
+          <label class="chk"><input type="checkbox" id="padBrakes"> <span>Braking help</span></label>
         </div>
       </details>
     </section>

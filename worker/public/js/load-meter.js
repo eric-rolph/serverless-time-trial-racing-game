@@ -7,6 +7,8 @@
  * The movement is an animation of the compositor, so it goes on while a step keeps the page busy.
  */
 
+import { LOW_PICTURES } from "./loader.js";
+
 // [step, ms on a first visit, ms on a later one]. The first visit builds every shader.
 export const STEPS = [
   ["code", 700, 300], ["data", 250, 130], ["track", 500, 520], ["assets", 60, 20], ["car", 600, 500], ["land", 2900, 2500],
@@ -25,7 +27,8 @@ export const landFiles = (site) => [`textures/land/${site}_land.bin`, `textures/
   ...(site === "moab" ? named("textures/land", "webp", "moab_wall rocks_color rocks_relief rocks_face rocks_scree").concat("textures/land/rocks_land.bin", "textures/land/sand.webp")
     : named("textures", "webp", "tree_far_wood_s tree_far_wood_n_s ground_turf land/trees land/canopy")), ...(site === "alpine" ? ["textures/land/alpine_wall.webp"] : [])];
 // Size of the plain files. build.mjs packs them and writes the sizes it got into the page.
-export const BYTES = globalThis.apexBytes ?? { code: 9_300_000, assets: 7_400_000 };
+const sizes = globalThis.apexBytes ?? { code: 10_400_000, assets: 7_400_000 };
+export const BYTES = LOW_PICTURES && sizes.mobileAssets ? { ...sizes, assets: sizes.mobileAssets } : sizes;
 const NO_NEWS = 20_000; // so long without a file while the code arrives, and the page says that it is waiting
 const KEY = "sttr-load-times";
 // One visit on a busy computer should not set the pace for the next

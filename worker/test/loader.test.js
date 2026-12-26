@@ -78,7 +78,11 @@ describe("downloads on a bad connection", () => {
 
   it("unpacks what travels packed", async () => {
     answers = [() => new Response(gzipSync(bytes))];
-    expect(new Uint8Array((await settle(fetchPacked("/models/x.glb"))).v)).toEqual(bytes);
+    // Native decompression runs outside the fake timer queue. Await its
+    // completion instead of racing a fixed number of event loop turns.
+    const unpacked = await fetchPacked("/models/x.glb");
+    expect(new Uint8Array(unpacked)).toEqual(bytes);
+    expect(asked).toBe(1);
   });
 });
 

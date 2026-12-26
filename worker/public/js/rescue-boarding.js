@@ -31,12 +31,13 @@ export const WAYS = {
     [1.95, 1.036, 0.869, -0.656, 1.801, 0.141, -0.012, -0.046, 0.098, 1.108, 0, -0.847, 1.341, 0, -0.56, 0.275, 0.206, 0.597, 0.337, 0.069, 0.431],
     [2.4, 1.204, 0.893, -0.703, 2.103, 0.03, 0, 0, 0.03, 1.108, 0, -0.847, 1.341, 0, -0.56, 0.105, 0.165, 0.374, 0.12, 0.081, 0.296],
   ],
+  // The inner arm folds up and out as the knee passes through the door.
   medicalCar: [
     [0, 0.43, 0.764, 0.113, 0, -0.234, 0, 0.089, 0.02, 0.532, 0.446, 0.759, 0.425, 0.432, 0.63, 0.398, 0.015, 1.072, 0.59, 0.248, 0.401],
-    [0.55, 0.419, 0.759, 0.224, 0.598, 0.041, -0.319, 0.17, 0.35, 0.964, 0.683, 0.84, 0.425, 0.432, 0.63, 0.357, -0.025, 0.866, 0.12, 0.074, 0.582],
-    [1.05, 0.79, 0.855, 0.346, 0.8, 0.701, -0.387, 0.205, 0.237, 1.176, 0, 0.289, 0.825, 0.569, 0.63, 0.28, -0.04, 0.846, 0.499, -0.126, 0.72],
-    [1.5, 1.002, 0.892, 0.333, 0.925, 0.276, -0.029, -0.195, 0.03, 1.176, 0, 0.289, 1.143, 0.585, 0.525, 0.366, -0.035, 0.687, 0.224, -0.169, 0.636],
-    [1.95, 1.023, 0.861, 0.432, 1.863, 0.081, 0.112, -0.028, 0.025, 1.176, 0, 0.289, 1.286, 0, 0.491, 0.288, -0.064, 0.532, 0.033, -0.065, 0.694],
+    [0.55, 0.419, 0.759, 0.224, 0.598, 0.041, -0.319, 0.17, 0.35, 0.964, 0.683, 0.84, 0.425, 0.432, 0.63, 0.357, 0.23, 0.98, 0.24, 0.20, 0.95],
+    [1.05, 0.79, 0.855, 0.346, 0.8, 0.701, -0.387, 0.205, 0.237, 1.176, 0, 0.289, 0.825, 0.569, 0.63, 0.28, 0.19, 0.846, 0.42, 0.13, 1.05],
+    [1.5, 1.002, 0.892, 0.333, 0.925, 0.276, -0.029, -0.195, 0.03, 1.176, 0, 0.289, 1.143, 0.585, 0.525, 0.366, 0.07, 0.687, 0.24, 0.15, 1.03],
+    [1.95, 1.023, 0.861, 0.432, 1.863, 0.081, 0.112, -0.028, 0.025, 1.176, 0, 0.289, 1.286, 0, 0.491, 0.288, 0.04, 0.532, 0.033, 0.06, 0.70],
     [2.4, 1.211, 0.893, 0.39, 1.724, 0.03, 0, 0, 0.03, 1.176, 0, 0.289, 1.286, 0, 0.491, 0.041, 0.108, 0.309, 0.036, 0.08, 0.4],
   ],
   medicalCarRear: [
@@ -150,7 +151,7 @@ function leg(ahead, down) {
 }
 
 /** Where they are t seconds after they began to get out: angles in P; place, heading and roll in out. On a seat they lean with the vehicle, on their feet they stand upright. */
-export function boardAt(w, body, yaw, door, t, scale, ground, P, out) {
+export function boardAt(w, body, yaw, door, t, scale, ground, P, out, contacts = null) {
   at(w, t);
   const g = door & 1 ? -1 : 1, e = body.elements, sill = Math.max(0.2, w.V[8 + 1]), first = w.V[0], edge = Math.min(1, Math.max(0, (Q[0] - first) / Math.max(0.1, w.x - first))), k0 = edge * edge;
   place(e, ground, g * Q[0], Q[1] + (scale - 1) * 0.89 * k0, Q[2], k0); // on their feet the tall ones stand taller
@@ -164,6 +165,14 @@ export function boardAt(w, body, yaw, door, t, scale, ground, P, out) {
   for (let k = 0; k < 2; k++) { // the outer leg is the left one on the left side
     const o = 8 + k * 3, left = k === 0 === g > 0;
     place(e, ground, g * Q[o], Q[o + 1], Q[o + 2], 1 - Math.min(1, Math.max(0, Q[o + 1] / sill)));
+    if (contacts) {
+      // The old sagittal angles alone lose sideways placement as the hips
+      // turn. Pass the world contact to the same two-link solver as walking.
+      const j = left ? 0 : 5, u = Math.max(0, 1 - Q[o + 1] / 0.15);
+      contacts[j] = G[0]; contacts[j + 1] = G[1]; contacts[j + 2] = G[2];
+      contacts[j + 3] = yaw + g * w.turn + (left ? 0.10 : -0.10);
+      contacts[j + 4] = u * u * (3 - 2 * u);
+    }
     const dx = G[0] - x, dy = G[1] - y, dz = G[2] - z;
     leg((dx * Fx + dy * Fy + dz * Fz) / scale, (-(dx * Ux + dy * Uy + dz * Uz) - HIP_H * scale) / scale / ca);
     P[left ? HL : HR] = LEG[0]; P[left ? KL : KR] = LEG[1]; low = Math.max(low, LEG[2]);

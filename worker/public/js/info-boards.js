@@ -567,7 +567,9 @@ export function createJumbotronBoardController(track, venue = "APEX CIRCUIT") {
           posStr = String(r.pos ?? (i + 1));
           barCol = r.hexCss || barCol;
           codeStr = toThreeLetterCode(r.code || r.name);
-          valStr = i === 0 ? "LEADER" : `+${Math.max(0, Number(r.gapSec) || 0).toFixed(1)}s`;
+          valStr = r.out ? "OUT" : r.finished ? "FIN" : i === 0 ? "LEADER"
+            : r.gapMetres != null ? (r.pos === 1 ? "TIED" : `+${r.gapMetres} m`)
+              : `+${Math.max(0, Number(r.gapSec) || 0).toFixed(1)}s`;
           isHighlight = !!r.isPlayer;
         } else {
           isDim = true;

@@ -328,3 +328,93 @@ describe("what the crews hold", () => {
     F.finish(); expect(F.thing(THING.BAG, m, 0)).toBe(true);
   });
 });
+
+describe("movement through the arms and hands", () => {
+  it("gives a running medic a backswing, an articulated wrist and a soft fist", () => {
+    const { cl, step } = show(), h = cl.castClaim("MEDIC", 0, 0, -4, 0, { seed: 1 }), a = cl._castOf(h);
+    cl.castWalk(h, 0, 18, 2.65);
+    step(65);
+    const z = [], roll = [], curl = [];
+    for (let i = 0; i < 100; i++) {
+      step(1);
+      z.push(a.fr[F_HANDL + 11] - a.z);
+      roll.push(a.leftHand[0]); curl.push(a.leftHand[2]);
+      expect(cl.figures.rows[a.fig].hl[2]).toBeCloseTo(a.leftHand[2], 5);
+    }
+    const range = (v) => Math.max(...v) - Math.min(...v);
+    expect(range(z)).toBeGreaterThan(0.30);
+    expect(range(roll)).toBeGreaterThan(0.09);
+    expect(range(roll)).toBeLessThan(0.6);
+    expect(range(curl)).toBeGreaterThan(0.045);
+    expect(Math.min(...curl)).toBeGreaterThan(HANDS.LOOSE[2]);
+    expect(Math.max(...curl)).toBeLessThan(HANDS.GRIP[2]);
+    cl.castStop(h);
+    step(40);
+    const winded = a.effort;
+    step(300);
+    expect(winded).toBeGreaterThan(0.45);
+    expect(a.effort).toBeLessThan(0.3 * winded);
+  });
+
+  it("leaves the grip on a one-handed bag closed and the other hand free", () => {
+    const { cl, step } = show(), h = cl.castClaim("MEDIC", 0, 0, -4, 0, { seed: 12 }), a = cl._castOf(h);
+    cl.castAct(h, "CARRY"); cl.castProp(h, "BAG"); cl.castWalk(h, 0, 6, 1.4);
+    step(60);
+    const z = [];
+    for (let i = 0; i < 90; i++) {
+      step(1);
+      expect(Array.from(a.rightHand)).toEqual(Array.from(Float32Array.from(HANDS.GRIP)));
+      expect(a.leftHand[2]).toBeLessThan(0.75);
+      z.push(a.fr[F_HANDL + 11] - a.z);
+    }
+    expect(Math.max(...z) - Math.min(...z)).toBeGreaterThan(0.10);
+    cl.castProp(h, null); cl.castHands(h, "FLAT", "RADIO");
+    step(1);
+    expect(a.leftHand[1]).toBeCloseTo(HANDS.FLAT[1]);
+    expect(a.rightHand[0]).toBeCloseTo(HANDS.RADIO[0]);
+  });
+
+  it("moves both lightweight palms independently of the cuffs in the same forearm draw", () => {
+    const { cl, step } = show(), h = cl.castClaim("GUEST", 0, 0, 0), a = cl._castOf(h);
+    const forearm = cl._body[5].geometry, joint = forearm.attributes.aAux;
+    const marked = new Set(Array.from({ length: joint.count }, (_, i) => joint.getY(i)));
+    expect(marked).toEqual(new Set([0, 1, 2]));
+    const fingers = new Set(Array.from({ length: joint.count }, (_, i) => joint.getZ(i)).filter((v) => v > 0));
+    expect(fingers.size).toBe(4);
+    expect(cl._body).toHaveLength(8);
+    expect(cl._body.every((m) => m.geometry.attributes.iPalm)).toBe(true);
+    const p = forearm.attributes.iPalm.array, offset = a.mi * 8;
+    cl.castAct(h, "WAVE_BACK"); step(45);
+    const bend = p[offset + 1];
+    expect(bend).toBeGreaterThan(0.45);
+    expect(p[offset + 5]).toBeCloseTo(bend);
+    expect(p[offset + 3]).toBeGreaterThan(0);
+    expect(p[offset + 7]).toBeLessThan(0);
+    step(32);
+    expect(Math.abs(p[offset + 1] - bend)).toBeGreaterThan(0.06);
+  });
+
+  it("articulates the mouth while gesturing, then settles when listening", () => {
+    const { cl, step } = show(), h = cl.castClaim("MEDIC", 0, 0, 0), a = cl._castOf(h);
+    cl.castAct(h, "TALK");
+    let most = 0;
+    for (let i = 0; i < 150; i++) { step(1); most = Math.max(most, cl.figures.rows[a.fig].talk); }
+    expect(most).toBeGreaterThan(0.12);
+    cl.castAct(h, "IDLE"); step(40);
+    expect(cl.figures.rows[a.fig].talk).toBe(0);
+  });
+
+  it("looks into a bend before changing course and honours an explicit look target", () => {
+    function approach(look) {
+      const { cl, step } = show(), h = cl.castClaim("MEDIC", 0, 0, -2, 0, { seed: 4 }), a = cl._castOf(h);
+      cl.castWalk(h, 0, 0, 1.2); cl.castWalk(h, 3, 0, 1.2);
+      if (look) cl.castLook(h, 1, -5, 1.6, 0);
+      step(98);
+      expect(a.x).toBe(0);
+      expect(a.yaw).toBeCloseTo(0);
+      return a.fin[4];
+    }
+    expect(approach(false)).toBeGreaterThan(0.15);
+    expect(approach(true)).toBeLessThan(-0.25);
+  });
+});

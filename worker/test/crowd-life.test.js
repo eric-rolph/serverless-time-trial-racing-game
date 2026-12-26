@@ -628,10 +628,17 @@ describe("CrowdLife stand crash", () => {
     const [parent, kid] = castOf(cl, sceneOf(cl, "shoulders"));
     run(cl, ctx, 2);
     expect(kid.y - ground(kid.x, kid.z)).toBeGreaterThan(1);
+    expect(kid.tread.leg[12]).toBe(0);
+    for (const side of [0, 6]) {
+      expect(kid.tread.leg[side + 1]).toBeCloseTo(0.55, 1);
+      expect(kid.tread.leg[side + 3]).toBeCloseTo(1.35, 1);
+    }
     cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: 0.9, nearStand: true });
     run(cl, ctx, 0.5);
     expect(Math.abs(kid.y + kid.lift - ground(kid.x, kid.z))).toBeLessThan(0.1);
     expect(flat(kid, parent)).toBeLessThan(1.5);
+    expect(kid.attachTo).toBe(-1);
+    expect(kid.tread.on).toBe(true);
 
     // This terrace stands almost five metres above world zero; whoever happens to be there gets a cup
     const drop = crashAtStand("gp", 1, 0);

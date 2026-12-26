@@ -309,7 +309,7 @@ function choices(box, sets, attribute, order) {
   return reflect;
 }
 
-function setupTabs() {
+function setupTabs(input) {
   const tabs = [...$("settingsTabs").querySelectorAll('[role="tab"]')];
   function select(index) {
     tabs.forEach((tab,i) => {
@@ -369,12 +369,13 @@ function setupTabs() {
   }
 
   // Back to the values the page came with, and back again for eight seconds
-  let undo = null, timer = 0;
-  const forget = () => { undo = null; $("undoReset").hidden = true; };
+  let undo = null, undoHelp = null, timer = 0;
+  const forget = () => { undo = undoHelp = null; $("undoReset").hidden = true; };
   $("resetTab").onclick = () => {
     const panel = $(tabs.find((t) => t.getAttribute("aria-selected") === "true").getAttribute("aria-controls"));
     const fields = [...panel.querySelectorAll("input:not([hidden]), select")].filter((el) => !el.disabled);
     undo = fields.map((el) => [el, el.type === "checkbox" ? el.checked : el.value]);
+    undoHelp = panel.id === "assistsPanel" ? input.resetDrivingHelp() : null;
     if (panel.id === "soundPanel") { $("resetSound").click(); put("soundOn", true); }
     else for (const el of fields) {
       put(el, el.type === "checkbox" ? el.defaultChecked : el.tagName === "SELECT"
@@ -385,7 +386,7 @@ function setupTabs() {
     clearTimeout(timer);
     timer = setTimeout(forget, 8000);
   };
-  $("undoReset").onclick = () => { for (const [el, value] of undo ?? []) put(el, value); forget(); };
+  $("undoReset").onclick = () => { for (const [el, value] of undo ?? []) put(el, value); undoHelp?.(); forget(); };
   $("config").addEventListener("close", () => { forget(); if ($("setupSearch").value) { $("setupSearch").value = ""; search(""); } });
 }
 
@@ -404,8 +405,8 @@ export function brakingZones(mesh) {
   return mesh;
 }
 
-export function sessionPreferences() {
-  setupTabs();
+export function sessionPreferences(input) {
+  setupTabs(input);
   const saved = store.get;
   const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues"];
   const update = () => {
@@ -793,7 +794,7 @@ export const screens = {
     if (!career.data.g && place.id && (entries.length || house)) {
       career.adopt(circuitEntry(house?.author ?? null), bestMs, medalOf(bestMs, medalTimes(house, entries[0]?.ms)));
     }
-    challenge.arrive({ hash: place.id, entries, race: (entry, rank) => { picked = true; app?.race?.(entry, rank); }, archive: app?.archive });
+    challenge.arrive({ hash: place.id, entries, find: app?.raceChallenge, race: (entry, rank) => { picked = true; app?.race?.(entry, rank); }, archive: app?.archive });
   },
   /** The ghost for the next run, as chosen in Setup. A lap picked by hand stays until it is given back. */
   armGhost() {

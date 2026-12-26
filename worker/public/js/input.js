@@ -15,7 +15,7 @@ import {
   padGlyphs,
   readNormalizedPad,
 } from "./gamepad-profiles.js";
-import { LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
+import { DEFAULT_LEVEL, DEVICES, LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
 import { CAR, brakePedalAt, lateralAt, steeringAt } from "./car-data.js";
 import { autoDeploy } from "./guide-lap.js";
@@ -342,7 +342,8 @@ export class Input {
     this.touch = new TouchControls(this, { get: storageGet, set: storageSet });
     this.onLevel = null; // (level, aids, device): the page follows with racing line and buttons
     this.onDevice = null; // (device): another one has started to drive, so hints change
-    this.onOffer = (level) => offerHelp(this, level); // (level, device): two spins in a lap
+    this.onOffer = () => offerHelp(this);
+    this.dismissHelp = null;
     this.lastDevice = null;
     this.resetSmoothing();
     this.cal = null; // { steer: {id, axis, rest, ext}, throttle: {...}, ... }
@@ -369,7 +370,7 @@ export class Input {
     this._uiPad = createNormalizedPadState();
     this._rawPad = createNormalizedPadState();
     this.drivenAt = -Infinity; // when the physics last asked for inputs
-    this.asking = false; // a question on the screen takes the d-pad
+    this.answerHelp = null; // a question on the screen takes the d-pad
     this._kbOut = { steer: 0, throttle: 0, brake: 0, handbrake: false };
     this._liveOut = {
       speed: 0, steerAngle: 0, frontSlip: 0, rearSlip: 0,
@@ -381,15 +382,15 @@ export class Input {
     this._calSnap = [null, null, null, null];
     this._calSnapIds = [null, null, null, null];
     // Driving help shapes the inputs strictly before quantize(), which keeps
-    // replays honest. Switches saved earlier stay as they are; who has none
-    // starts with all the help.
+    // replays honest. Keep old switches, even if only one was explicitly set.
     const kbSaved = savedObject(KB_ASSIST_KEY), padSaved = savedObject(PAD_ASSIST_KEY);
-    // A step chosen before a new help existed brings that help along.
-    const kbLevel = this.levels.get("keyboard") ?? (kbSaved ? null : "easy"), padLevel = this.levels.get("pad") ?? (padSaved ? null : "easy");
+    const initial = (device, saved) => this.levels.get(device)
+      ?? (AID_KEYS.some(key => typeof saved?.[key] === "boolean") ? null : DEFAULT_LEVEL);
+    const kbLevel = initial("keyboard", kbSaved), padLevel = initial("pad", padSaved);
     this.kbAssist = keyboardOptions(kbSaved, kbLevel ? { ...DEFAULT_KB_ASSIST, ...aidsOf(kbLevel), speedSteer: true } : DEFAULT_KB_ASSIST);
     this.padAssist = padOptions(padSaved, padLevel ? aidsOf(padLevel) : DEFAULT_PAD_ASSIST);
-    this.touchAssist = aidsOf(this.levels.get("touch") ?? "easy");
-    this.wheelAssist = aidsOf(this.levels.get("wheel") ?? "pro");
+    this.touchAssist = aidsOf(initial("touch"));
+    this.wheelAssist = aidsOf(initial("wheel"));
     // Gearbox mode: AUTO by default; mapping a wheel shifter flips the
     // profile to MANUAL (DRIVETRAIN §6 — wheel users shift for themselves).
     this.gearAuto = (storageGet(GEARBOX_KEY) ?? "auto") !== "manual";
@@ -429,7 +430,6 @@ export class Input {
   wirePages(doc = globalThis.document) {
     const at = (id) => doc?.getElementById?.(id) ?? null;
     const levels = at("assistLevel"), table = at("bindings");
-    if (levels) this.levelButtons ??= new LevelButtons(levels, this);
     if (table && !this.bindingsPanel) {
       // Beside it, not inside: the page writes the wheel's own buttons into #bindings.
       const keys = doc.createElement("div"), touch = doc.createElement("div");
@@ -438,6 +438,8 @@ export class Input {
       this.bindingsPanel = new BindingsPanel(keys, this.bindings, { readPad: () => this.readPadRaw() });
       this.touch.mount(at("touchPad")).settings(touch);
     } else this.touch.mount(at("touchPad"));
+    // Mounting touch controls determines the active device on a fresh page.
+    if (levels) this.levelButtons ??= new LevelButtons(levels, this);
     this.bindings.fillHints(doc);
   }
 
@@ -508,6 +510,8 @@ export class Input {
   /** Choose a step of help. Only the named device changes; the gearbox is shared. */
   setLevel(level, { device = this.device } = {}) {
     if (!LEVELS.includes(level)) return false;
+    this.dismissHelp?.();
+    if (device === this.device) this.spins.reset();
     const aids = aidsOf(level);
     if (device === "keyboard") this.setKbAssist({ ...aids, speedSteer: true }); // a key has no in-between
     else if (device === "pad") this.setPadAssist(aids);
@@ -522,6 +526,25 @@ export class Input {
     this.levelButtons?.show();
     this.onLevel?.(level, LEVEL_AIDS[level], device);
     return true;
+  }
+
+  /** Reset this tab includes the switches without checkboxes (stability strength,
+   *  wing and battery). The tab itself owns undo for the gearbox and line. */
+  resetDrivingHelp() {
+    const previous = DEVICES.map(device => [device, this.levels.get(device), { ...this.aidsFor(device) }]);
+    for (const device of DEVICES) this.setLevel(DEFAULT_LEVEL, { device });
+    this.levelButtons?.syncSwitches();
+    return () => {
+      for (const [device, level, aids] of previous) {
+        if (device === "keyboard") this.setKbAssist(aids);
+        else if (device === "pad") this.setPadAssist(aids);
+        else if (device === "touch") this.touchAssist = aids;
+        else this.wheelAssist = aids;
+        this.levels.set(device, level);
+      }
+      this.levelButtons?.syncSwitches();
+      this.onLevel?.(this.level, LEVEL_AIDS[this.level], this.device);
+    };
   }
 
   /** Touch controls as their own source: `steer` -1 left .. +1 right like a stick,
@@ -697,7 +720,7 @@ export class Input {
     const b = this.bindings;
     const camera = b.padPressed(out, "camera"), limiter = b.padPressed(out, "limiter"), gears = b.padPressed(out, "gears");
     const reset = b.padPressed(out, "reset"), back = b.padPressed(out, "lookBack");
-    for (const name of DPAD) if (this.asking || b.padUsed.has(name)) out[name] = false;
+    for (const name of DPAD) if (b.padUsed.has(name)) out[name] = false;
     if (b.padUsed.has("rx-") || b.padUsed.has("rx+")) out.rightX = 0;
     out.north = camera;
     out.west = limiter;
@@ -1786,6 +1809,10 @@ export class Input {
 
   _drivenBy(device) {
     if (device === this.lastDevice) return;
+    if (this.lastDevice) {
+      this.dismissHelp?.();
+      this.spins.reset();
+    }
     this.lastDevice = device;
     this.touch.follow(device);
     if (device === "pad") this.bindings.useFamily(this.activeHandheldPad());
@@ -1796,10 +1823,9 @@ export class Input {
 
   /** Two spins in one lap: ask once, ever, whether more help is welcome. */
   _offerHelp() {
-    const device = this.device, now = LEVELS.indexOf(this.levelOf(device));
-    if (now <= 0 || !this.onOffer || this.levels.offered) return;
-    this.levels.offered = true;
-    this.onOffer(LEVELS[now - 1], device);
+    if (this.level !== "normal" || this.aidsFor(this.device).brakes || this.levels.offered || !this.onOffer) return;
+    if (this.canOfferHelp && !this.canOfferHelp()) return;
+    if (this.onOffer("easy", this.device) !== null) this.levels.offered = true;
   }
 
   setSteerSettings(patch) {

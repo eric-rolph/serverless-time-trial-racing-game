@@ -2506,9 +2506,21 @@ class Actor {
     const up = e ? F.into([0, 0, 0], set(_v, F.p[0] + e[4], F.p[1] + e[5], F.p[2] + e[6])) : [0, 1, 0], tip = (yaw, k) => [Math.atan2(up[0] * Math.sin(yaw) + up[2] * Math.cos(yaw), up[1]) * k, -Math.asin(clamp(up[0] * Math.cos(yaw) - up[2] * Math.sin(yaw), -1, 1)) * k];
     this.plant(0, 0, 0.3);
     const back = d > 0 ? 0 : 1, i = this.free(back) ? back : 1 - back; // the hand toward the back of the car
-    if (this.free(i)) m.hand(i, AT.OTHER, [d * R.roof[0], R.roof[1], w.z + (i === back ? -0.24 : 0.20)], [-d, 0, 0], [0, -1, 0], 0.7, { grip: "flat", pole: [0, -0.6, -1] });
+    if (this.free(i)) {
+      // Reach up outside the door frame before laying the palm on the roof.
+      // The contact belongs to the tilted car, just like the seat and sill.
+      const roof = [0, 0, 0];
+      set3(roof, d * R.roof[0], R.roof[1], w.z + (i === back ? -0.24 : 0.20));
+      m.hand(i, AT.OTHER, roof, [-d, 0, 0], [0, -1, 0], 0.7, { grip: "flat", arc: [d * 0.16, 0.23, 0], pole: [0, -0.6, -1] });
+    }
     if (this.free(1 - i)) m.rest(1 - i, 0.5);
-    const thigh = (k) => { if (this.free(k)) m.hand(k, AT.PELVIS, [(k ? -1 : 1) * 0.12, 0.10, 0.36], [(k ? 1 : -1) * 0.1, -0.1, 1], [0, -1, 0], 0.8, { grip: "soft" }); };
+    const thigh = (k) => {
+      if (!this.free(k)) return;
+      const s = k ? -1 : 1;
+      m.hand(k, AT.PELVIS, [s * 0.105, 0.16, 0.27], [-s * 0.1, -0.1, 1], [0, -1, 0], 0.8,
+        { grip: "soft", arc: k === i ? [0, 0.06, 0.27] : null, pole: [s * 0.14, -1, -0.2] });
+    };
+    if (m.props.helmet.f === AT.HAND_L) m.carry("helmet", 0, AT.CHEST, [0, -0.18, 0.28], kit.euler(_q, 0.9, 0.15, 0), 0.6);
     const end = Array.from(wayAt(w, w.time)), a0 = d * end[3]; // two steps back to the sill first; a copy: whoever gets in elsewhere in the meantime uses the same list
     set3(hips, d * end[0], end[1], end[2]);
     m.bend(0.12, 0, 0, 0.6);
@@ -2523,17 +2535,23 @@ class Actor {
     let held = true;
     for (let t = w.time, u = 0; ; u += this.dt) {
       const q = wayAt(w, t), dt = Math.max(1e-3, this.dt), in0 = clamp(u / 0.4, 0, 1);
+      const across = clamp((q[0] - w.V[0]) / (w.x - w.V[0]), 0, 1);
       set3(hips, d * q[0], q[1], q[2]);
-      const [tp, tr] = tip(d * q[3], 1 - clamp((q[0] - w.V[0]) / (w.x - w.V[0]), 0, 1) ** 2);
+      const [tp, tr] = tip(d * q[3], 1 - across ** 2);
       m.pelvis(AT.OTHER, hips, d * q[3], q[4] * 0.45 + tp, -d * q[5] * 0.5 + tr, dt + (1 - in0) * 0.25);
       m.bend(q[4] * 0.55, -d * q[5] * 0.5, 0, dt + (1 - in0) * 0.25);
       for (let k = 0; k < 2; k++) { // the outer leg is the left one on the left side
         const o = 8 + k * 3, leg = k === 0 === d > 0 ? 0 : 1, f = foot[leg];
         set3(f, d * q[o], q[o + 1], q[o + 2]);
-        knee[0] = Math.sin(d * q[3]) * 0.4; knee[1] = 1.2; knee[2] = Math.cos(d * q[3]) * 0.4; // over the sill with the knee up, not under the foot
+        // Lead the inside knee toward the doorway while the pelvis turns.
+        // A nearly vertical pole here lets the knee flip into the front seat.
+        const out = k && R.vehicle.kind === "medicalCar" ? Math.sin(Math.PI * across) ** 4 : 0;
+        knee[0] = Math.sin(d * q[3]) * 0.4 * (1 - out);
+        knee[1] = 1.2; knee[2] = Math.cos(d * q[3]) * 0.4 + out;
         m.foot(leg, AT.OTHER, f, d * q[3], dt + (1 - in0) * 0.25, K);
       }
-      if (held && t < w.time * 0.5) { held = false; thigh(i); }
+      // Bring the elbow inside before the shoulder crosses the rear pillar.
+      if (held && t < w.time * 0.59) { held = false; thigh(i); }
       if (t <= 0) break;
       t = Math.max(0, t - this.dt * 0.9 * in0);
       yield 0;

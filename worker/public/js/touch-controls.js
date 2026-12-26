@@ -61,9 +61,20 @@ const STYLE = `#race #touchPad{position:absolute;inset:0;display:none;pointer-ev
 #touchPad.buttons .tcArrows{display:flex}#touchPad.buttons .tcSteer,#touchPad.tilt .tcSteer{display:none}
 #touchPad .tcTilt{position:absolute;left:var(--l);bottom:var(--b);display:none;pointer-events:none}#touchPad.tilt .tcTilt{display:block}#touchPad .tcTilt .tcRing{position:relative;margin:0}
 #touchPad .tcNote{position:absolute;left:50%;top:44%;transform:translateX(-50%);max-width:86%;padding:9px 16px;border-radius:8px;background:#09101dde;border:1px solid #ffffff3d;color:#fff;font-size:15px;text-align:center}
-@media (max-width:600px) and (orientation:portrait){#touchPad .tcKeys{flex-direction:column;bottom:calc(var(--b) + 102px)}#touchPad .tcKeys .tcGear{width:72px}#touchPad .tcKeys .tcGear:nth-child(2){order:-1}
-#touchPad .tcPedals{gap:8px;padding:8px 0 0 8px}#touchPad .tcPedal{width:84px;height:92px}#touchPad .tcPedal.brake{width:76px;height:84px}#touchPad.auto .tcPedal.brake{height:92px}}
-@media (max-width:389px) and (orientation:portrait){#touchPad .tcRing:not(.held){transform:scale(.8);margin-left:-110px}#touchPad .tcTilt .tcRing:not(.held){margin:0 0 0 -18px}}`;
+/* Two equal thumb areas in narrow browsers without orientation lock. */
+@media (max-width:600px) and (orientation:portrait), (max-width:500px) {
+  #race #touchPad{--lane:calc((100% - var(--l) - var(--r) - 12px)/2);--travel:clamp(25px,calc(25vw - 42px),70px)}
+  #touchPad .tcSteer{width:calc(var(--lane) + var(--l))}
+  #touchPad .tcRing{width:clamp(104px,calc(50vw - 24px),196px);margin-left:clamp(-98px,calc(12px - 25vw),-52px)}
+  #touchPad .tcSteer .tcRing:not(.held){left:calc((100% + var(--l))/2)!important}
+  #touchPad :is(.tcArrows,.tcKeys,.tcPedals){width:var(--lane);gap:8px}
+  #touchPad .tcKeys{display:grid;grid-template-columns:1fr 1fr;bottom:calc(var(--b) + 104px)}
+  #touchPad .tcKeys button,#touchPad .tcKeys .tcGear{width:100%}
+  #touchPad .tcPedals{box-sizing:border-box;padding:8px 0 0}
+  #touchPad .tcPedal,#touchPad .tcArrows b{flex:1;min-width:0;height:92px}
+  #touchPad .tcPedal.brake{height:84px}
+  #touchPad.auto .tcPedal.brake{height:92px}
+}`;
 
 const SETTINGS_STYLE = `.touchSet .row label{flex:1}.touchSet .tiltRow[hidden]{display:none}`;
 
@@ -76,7 +87,7 @@ export class TouchControls {
     // One object for every event: nothing to collect while driving
     this.value = { steer: 0, throttle: 0, brake: 0, shiftUp: false, shiftDown: false, drs: false, boost: false, autoGas: this.set.autoGas };
     this.steerId = this.pedalId = this.arrowId = null;
-    this.x0 = this.room = 0;
+    this.x0 = this.room = this.roomRight = 0;
     this.pedal = null;
     this.held = new Map(); // pointer -> the small button it holds
     this.arrow = null;
@@ -126,14 +137,16 @@ export class TouchControls {
     this.gasEl = pedal("gas", "Gas");
     this.pedals = el("div", "tcPedals", this.brakeEl, this.gasEl);
     const key = (id, text, name, cls = "") => { const b = el("button", cls, text); b.type = "button"; b.dataset.hold = id; b.setAttribute("aria-label", name); return b; };
-    this.keysEl = el("div", "tcKeys", key("shiftDown", "−", "Gear down", "tcGear"), key("shiftUp", "+", "Gear up", "tcGear"), key("drs", "Wing", "Open the rear wing"), key("boost", "Boost", "Battery boost"));
+    this.keysEl = el("div", "tcKeys", key("shiftDown", "−", "Gear down", "tcGear"), key("shiftUp", "+", "Gear up", "tcGear"), key("drs", "Wing", "Open both wings"), key("boost", "Boost", "Battery boost"));
     this.note = el("div", "tcNote");
     this.note.hidden = true;
     root.replaceChildren(el("style", "", STYLE), this.zone, this.tiltBox, this.arrows, this.keysEl, this.pedals, this.note);
 
-    this.wire(this.zone, "steerId", (e) => this.steerDown(e), (e) => this.steerMove(e), () => this.steerUp());
-    this.wire(this.pedals, "pedalId", (e) => this.pedalDown(e), (e) => this.pedalMove(e), () => this.pedalUp());
-    this.wire(this.arrows, "arrowId", (e) => this.arrowDown(e), (e) => this.arrowMove(e), () => this.arrowTo(null));
+    this.wire(this.zone, "steerId", (e) => this.steerDown(e), (e) => this.steerMove(e), (e) => this.steerUp(e));
+    this.wire(this.pedals, "pedalId", (e) => this.pedalDown(e), (e) => this.pedalMove(e), (e) => this.pedalUp(e));
+    this.wire(this.arrows, "arrowId", (e) => this.arrowDown(e), (e) => this.arrowMove(e), (e) => this.arrowTo(null, e));
+    // Rotating moves each pedal. Release old captures before sampling new ones.
+    win.matchMedia?.("(orientation: portrait)")?.addEventListener?.("change", () => this.input.releaseTouch());
     for (const b of this.keysEl.children) {
       b.addEventListener("pointerdown", (e) => { this.grab(b, e); this.held.set(e.pointerId, b.dataset.hold); this.holdKeys(); this.report(b.dataset.hold, true, e); });
       const up = (e) => { if (this.held.delete(e.pointerId)) { this.holdKeys(); this.report(b.dataset.hold, false, e); } };
@@ -179,7 +192,7 @@ export class TouchControls {
     this.knob(this.ring, 0);
   }
 
-  knob(ring, steer) { ring.lastElementChild.style.transform = `translateX(${(steer * 70).toFixed(1)}px)`; }
+  knob(ring, steer) { ring.lastElementChild.style.transform = `translateX(calc(${steer.toFixed(4)} * var(--travel,70px)))`; }
   fill(pedal, v) { pedal.firstElementChild.style.transform = `scaleY(${v.toFixed(3)})`; }
 
   grab(el, e) {
@@ -211,6 +224,7 @@ export class TouchControls {
     const box = this.zone.getBoundingClientRect();
     this.x0 = e.clientX;
     this.room = e.clientX - box.left - 8;
+    this.roomRight = box.width < 2 * LOCK_PX ? box.right - e.clientX : Infinity;
     const s = this.ring.style;
     s.left = `${(e.clientX - box.left).toFixed(0)}px`;
     s.top = `${(e.clientY - box.top).toFixed(0)}px`;
@@ -221,7 +235,7 @@ export class TouchControls {
   }
   steerMove(e) {
     const dx = e.clientX - this.x0;
-    this.value.steer = thumbSteer(dx, dx < 0 ? this.room : Infinity);
+    this.value.steer = thumbSteer(dx, dx < 0 ? this.room : this.roomRight);
     this.knob(this.ring, this.value.steer);
     this.send(e);
   }
@@ -240,7 +254,9 @@ export class TouchControls {
   }
   pedalMove(e) {
     const { gasBox, brakeBox, value } = this;
-    const gas = !this.set.autoGas && e.clientX > (brakeBox.right + gasBox.left) / 2;
+    // Keep holding the pedal across the gap until the finger reaches its neighbour.
+    const boundary = this.pedal === "gas" ? brakeBox.right : this.pedal === "brake" ? gasBox.left : (brakeBox.right + gasBox.left) / 2;
+    const gas = !this.set.autoGas && e.clientX > boundary;
     const pedal = gas ? "gas" : "brake", box = gas ? gasBox : brakeBox;
     if (pedal !== this.pedal) {
       if (this.pedal) this.report(this.pedal, false, e);
@@ -267,7 +283,8 @@ export class TouchControls {
 
   // ---- arrow buttons: the same as keys, with the smoothing that keys get ----------------
   arrowDown(e) {
-    this.arrowMid = this.arrows.children[1].getBoundingClientRect().left - 5;
+    const [left, right] = this.arrows.children;
+    this.arrowMid = (left.getBoundingClientRect().right + right.getBoundingClientRect().left) / 2;
     this.arrowMove(e);
   }
   arrowMove(e) { this.arrowTo(e.clientX < this.arrowMid ? "steerLeft" : "steerRight", e); }

@@ -1,24 +1,25 @@
-// Each driver steps both cars in seat order from the same controls. Never accept
+// Each driver steps every car in seat order from the same controls. Never accept
 // a transform, winning time or collision from the wire.
 import { COMPOUND, STATUS, TICK_RATE } from "./sim.js";
 import { STOCK } from "./car-setup.js";
 import { gridState } from "./presentation.js";
 import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
+import { OnlineBot } from "./online-bots.js";
+import { onlineGridSlot } from "./online-grid-layout.js";
 
 const END = 180 * TICK_RATE;
 const clamp = x => Math.max(0, Math.min(1, x));
 
-function place(sim, track, seat) {
+function place(sim, track, seat, count) {
   if (sim.wet || !sim.e.sim_set_grid_pose || !sim.e.sim_apply_car_contact) {
     throw new Error("Online races require the current car on a dry track.");
   }
-  const i = track.spawnIndex, p = track.center[i], u = track.up[i], t = track.tangent[i];
-  // Move the standard grid pose sideways in the banked road plane. A stagger
-  // behind the timing line would reset one driver's lap clock on launch.
+  const { s: i, lat } = onlineGridSlot(track, seat, count);
+  const p = track.center[i], u = track.up[i], t = track.tangent[i];
   const x = u[1] * t[2] - u[2] * t[1], y = u[2] * t[0] - u[0] * t[2], z = u[0] * t[1] - u[1] * t[0];
-  const side = (seat ? 1 : -1) * Math.min(2.3, track.width[i] * 0.23) / Math.sqrt(x*x + y*y + z*z);
-  if (!Number.isFinite(side) || track.width[i] < 6) throw new Error("No two-car grid on this circuit.");
+  const side = lat / Math.sqrt(x*x + y*y + z*z);
+  if (!Number.isFinite(side)) throw new Error("No safe starting grid on this circuit.");
   // TRK1 stores the spawn index and exact f32 yaw after its triangle indices.
   const yaw = new DataView(track.tris.buffer, track.tris.byteOffset + track.tris.byteLength + 4, 4).getFloat32(0, true);
   sim.setCompound(COMPOUND.MEDIUM);
@@ -43,65 +44,98 @@ function body(state, out, axes, offset) {
 
 // The car following the leader gets less drag and less front load. Fade with
 // distance, lateral separation, speed and relative heading, without prediction.
-function wake(sim, leader, dx, dz, fx, fz, aligned) {
+function wake(leader, dx, dz, fx, fz, aligned) {
   const gap = dx * fx + dz * fz;
   const side = Math.abs(dx * fz - dz * fx);
-  const tow = gap > 4 && gap < 55 && side < 3
+  return gap > 4 && gap < 55 && side < 3
     ? clamp((55-gap)/50) * (1 - side/3) * clamp((leader.speed-15)/30) * aligned : 0;
-  sim.setDraftFactor(Math.max(.8, 1 - CAR.towDrag*tow), 1 - .16*tow);
 }
 
 export class OnlineWorld {
   constructor(sims, track) {
-    if (sims.length !== 2 || sims[0] === sims[1]) throw new Error("Two distinct cars required.");
+    const n = sims.length;
+    if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
     this.sims = sims;
-    this.states = sims.map((s, i) => place(s, track, i));
-    this.status = [STATUS.RUNNING, STATUS.RUNNING];
+    this.states = sims.map((s, i) => place(s, track, i, n));
+    this.bots = n === 4 ? [new OnlineBot(track, 2), new OnlineBot(track, 3)] : [];
+    this.inputs = sims.map(() => ({ steer: 0, throttle: 0, brake: 0, flags: 0 }));
+    this.status = Array(n).fill(STATUS.RUNNING);
+    this.out = Array(n).fill(false);
+    this.incidents = [];
     this.tick = 0;
     this.result = null;
-    this.bodies = [{}, {}];
+    this.bodies = sims.map(() => ({}));
     this.axes = new Float64Array(4);
+    this.tow = new Float64Array(n);
     this.hit = {};
-    this.damageAfter = 0;
+    const pairs = n * (n - 1) / 2;
+    this.damageAfter = new Uint32Array(pairs);
+    this.contactAfter = new Uint32Array(pairs);
+    this.offAfter = new Uint32Array(n);
   }
 
   stamp() {
-    const [a, b] = this.sims, r = this.result;
-    return [this.tick, a.stateHash().toString(16), b.stateHash().toString(16), this.damageAfter,
-      this.status[0], this.status[1], r ? r.winner : "", r?.reason ?? ""].join("/");
+    const r = this.result, radix = this.bots.length ? 36 : 10;
+    // Keep the duel's wire format and include the two drivers' decision
+    // state in a mixed race. The stamp must fit inside a 240 byte finish.
+    return [this.tick, ...this.sims.map(s => s.stateHash().toString(16)),
+      ...Array.from(this.damageAfter, v => v.toString(radix)), ...this.status.map(v => v.toString(radix)),
+      ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
 
   step(inputs) {
     if (this.result) return this.result;
+    if (this.tick % 10 === 0) for (const bot of this.bots) {
+      if (!this.out[bot.seat]) bot.decide(this);
+    }
     ++this.tick;
-    for (let i = 0; i < 2; ++i) {
-      const sim = this.sims[i], q = inputs[i];
-      this.status[i] = sim.step(q.steer, q.throttle, q.brake, q.flags);
+    let remaining = 0, last = -1, finishers = 0, first = -1, fault = false, disqualification;
+    for (let i = 0; i < this.sims.length; ++i) {
+      if (this.out[i]) continue;
+      const sim = this.sims[i], q = i < 2 ? inputs[i] : this.bots[i - 2];
+      const applied = this.inputs[i];
+      applied.steer = q.steer;
+      applied.throttle = q.throttle;
+      applied.brake = q.brake;
+      applied.flags = q.flags;
+      const previous = this.status[i];
+      const status = this.status[i] = sim.step(q.steer, q.throttle, q.brake, q.flags);
       this.states[i] = sim.state();
+      if ((status & STATUS.ERROR) || this.states[i].tick !== this.tick) fault = true;
+      if ((status & STATUS.OFF_TRACK) && !(previous & STATUS.OFF_TRACK) && this.tick >= this.offAfter[i]) {
+        this.offAfter[i] = this.tick + TICK_RATE / 2;
+        this.incidents.push({ tick: this.tick, kind: "Off track", seats: [i] });
+      }
+      // Reversing across the line resets the kernel clock. Reject a shortened lap.
+      const finished = status & STATUS.LAP_COMPLETE;
+      const invalidClock = finished && sim.lapTimeTicks() !== this.tick;
+      if (invalidClock || (status & (STATUS.LAP_INVALID | STATUS.LIMITS))) {
+        const kind = invalidClock ? "Invalid lap clock" : status & STATUS.LIMITS ? "Track limits" : "Missed checkpoint";
+        this.out[i] = true;
+        this.incidents.push({ tick: this.tick, kind, seats: [i] });
+        if (invalidClock || !disqualification || (kind === "Track limits" && disqualification !== "Invalid lap clock")) {
+          disqualification = kind;
+        }
+      } else {
+        ++remaining;
+        last = i;
+        if (finished) { ++finishers; first = i; }
+      }
     }
 
-    // Resolve the same tick as a pair. A kernel fault voids the race. A sole
-    // missed gate or track-limits breach concedes it to the other car.
-    const [a, b] = this.status;
-    const invalid = STATUS.LAP_INVALID | STATUS.LIMITS;
-    const fa = a & STATUS.LAP_COMPLETE, fb = b & STATUS.LAP_COMPLETE;
-    // Reversing across the line resets the kernel's lap timer. A driver
-    // cannot use that to claim a shorter lap or void their opponent's finish.
-    const resetA = fa && this.sims[0].lapTimeTicks() !== this.tick;
-    const resetB = fb && this.sims[1].lapTimeTicks() !== this.tick;
-    const dqA = (a & invalid) || resetA, dqB = (b & invalid) || resetB;
+    // Resolve all cars on the same tick. A fault voids the race. A single
+    // disqualification leaves the rest of the field racing in mixed mode.
     let winner = -1, reason;
-    if ((a | b) & STATUS.ERROR || this.states[0].tick !== this.tick || this.states[1].tick !== this.tick) {
-      reason = "Simulation error";
-    } else if (dqA || dqB) {
-      winner = !dqA ? 0 : !dqB ? 1 : -1;
-      reason = resetA || resetB ? "Invalid lap clock" : (a | b) & STATUS.LIMITS ? "Track limits" : "Missed checkpoint";
-    } else if (fa || fb) {
-      winner = fa && fb ? -1 : fa ? 0 : 1;
+    if (fault) reason = "Simulation error";
+    else if (remaining <= 1) {
+      winner = last;
+      reason = disqualification;
+    } else if (finishers) {
+      winner = finishers === 1 ? first : -1;
       reason = winner < 0 ? "Dead heat" : "Finish";
-    } else if (this.tick >= END) {
-      reason = "Time limit";
-    } else {
+    } else if (this.out[0] && this.out[1]) reason = disqualification;
+    else if (this.tick >= END) reason = "Time limit";
+    else {
       this.interact();
       return null;
     }
@@ -109,25 +143,37 @@ export class OnlineWorld {
   }
 
   interact() {
-    const a = this.states[0], b = this.states[1], x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2];
-    const u = this.bodies[0], v = this.bodies[1], f = this.axes;
-    const first = this.sims[0], second = this.sims[1];
-    if (x*x + z*z > 56*56 || Math.abs(a.pos[1] - b.pos[1]) > 6 || !body(a, u, f, 0) || !body(b, v, f, 2)) {
-      first.setDraftFactor();
-      second.setDraftFactor();
-      return;
+    this.tow.fill(0);
+    // A fixed pair order for pileups. Charge damage independently per pair
+    // and take only the strongest slipstream each car encountered this tick.
+    for (let i = 0, pair = 0; i < this.sims.length; ++i) {
+      for (let j = i + 1; j < this.sims.length; ++j, ++pair) {
+        if (!this.out[i] && !this.out[j]) this.interactPair(i, j, pair);
+      }
     }
+    for (let i = 0; i < this.sims.length; ++i) {
+      const tow = this.tow[i];
+      if (!this.out[i]) this.sims[i].setDraftFactor(Math.max(.8, 1 - CAR.towDrag*tow), 1 - .16*tow);
+    }
+  }
+
+  interactPair(i, j, pair) {
+    const a = this.states[i], b = this.states[j], x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2];
+    const u = this.bodies[i], v = this.bodies[j], f = this.axes;
+    if (x*x + z*z > 56*56 || Math.abs(a.pos[1] - b.pos[1]) > 6 || !body(a, u, f, 0) || !body(b, v, f, 2)) return;
     const aligned = clamp((f[0]*f[2] + f[1]*f[3] - .85) / .15);
-    wake(first, b, x, z, f[2], f[3], aligned);
-    wake(second, a, -x, -z, f[0], f[1], aligned);
+    this.tow[i] = Math.max(this.tow[i], wake(b, x, z, f[2], f[3], aligned));
+    this.tow[j] = Math.max(this.tow[j], wake(a, -x, -z, f[0], f[1], aligned));
     const h = this.hit;
     if (!carContact(u, v, h, f)) return;
+    if (this.tick >= this.contactAfter[pair]) this.incidents.push({ tick: this.tick, kind: "Contact", seats: [i, j] });
+    this.contactAfter[pair] = this.tick + TICK_RATE / 2;
     // One shared impulse, opposite signs. WASM subtracts any pending crush
     // impulse itself. Don't charge damage again for every tick of a scrape.
-    const speed = Math.min(this.tick >= this.damageAfter ? 150 : 4.5, h.approach);
-    if (speed >= 4.6) this.damageAfter = this.tick + 56;
+    const speed = Math.min(this.tick >= this.damageAfter[pair] ? 150 : 4.5, h.approach);
+    if (speed >= 4.6) this.damageAfter[pair] = this.tick + 56;
     const nx = h.jx / h.impulse, nz = h.jz / h.impulse, y = (a.pos[1] + b.pos[1]) * .5;
-    first.applyCarContact(h.x, y, h.z, nx, 0, nz, speed, h.impulse, 2);
-    second.applyCarContact(h.x, y, h.z, -nx, 0, -nz, speed, h.impulse, 1);
+    this.sims[i].applyCarContact(h.x, y, h.z, nx, 0, nz, speed, h.impulse, j + 1);
+    this.sims[j].applyCarContact(h.x, y, h.z, -nx, 0, -nz, speed, h.impulse, i + 1);
   }
 }

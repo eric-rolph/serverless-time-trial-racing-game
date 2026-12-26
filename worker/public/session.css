@@ -427,6 +427,15 @@ footer { position: absolute; inset: auto var(--edge) 0; height: var(--dock); bor
 h2 { font-size: clamp(32px,3.8vw,62px); line-height: 1; margin:0 }
 #board .reset, #ghostHelp, #response { color:var(--muted); font-size:15px }
 
+#options #btnRanked { flex:0 1 auto; min-width:76px }
+#options #btnRanked[hidden], body.practice-page #options #btnRanked { display:none }
+#options #btnRanked[aria-checked=true] b { color:var(--accent) }
+#options #btnRanked b::before { content:""; display:inline-block; width:.5em; height:.5em; border-radius:50%; border:2px solid currentColor; margin-right:.4em; vertical-align:.06em }
+#options #btnRanked[aria-checked=true] b::before { background:currentColor }
+@media (max-width:980px) {
+  #options #btnRanked { min-width:0; flex:1 }
+  #options:has(#btnRanked:not([hidden])) :is(.arrow,.icon) { display:none }
+}
 .sessionStatus { font-size:12px; font-weight:600; margin-top:3px; color:var(--muted); letter-spacing:.02em }
 .sessionStatus.ready { color:var(--accent) }
 .sessionStatus.offline { color:var(--delta-off) }
@@ -1680,6 +1689,68 @@ body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { 
 #cornerCue #cueSpeed { font-size:13px }
 #cornerCue.brakeNow { background:#b72818f5; border-color:#ff8a7a; color:#fff }
 #cornerCue.brakeNow #cueAction { background:none; padding:0; font-size:15px }
+/* Corner help shares the upper HUD slot and leaves the road and pedals clear. */
+#race:has(#helpOffer) :is(#hint,#howDrive,#cornerCue,#comparison) { visibility:hidden }
+#helpOffer {
+  position:absolute; z-index:9; top:max(14px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+  width:max-content; max-width:calc(100% - 20px); display:flex; align-items:center; gap:16px;
+  padding:10px 14px 10px 10px; border:1px solid #ffffff36; border-radius:10px; background:#09121ff7;
+  color:var(--ink); box-shadow:0 6px 24px #0005; line-height:1.2;
+}
+#helpOffer svg { flex:none; width:100px; background:#12212e; border-radius:6px }
+#helpOffer strong { display:block; margin-bottom:10px; font-size:22px; font-weight:700 }
+#helpOffer .easyActions { display:flex; gap:8px }
+#helpOffer button { flex:auto; min-height:44px; padding:5px 12px; border:1px solid #ffffff45; border-radius:5px; background:#243144; color:white; font-size:16px; font-weight:700; gap:8px }
+#helpOffer .takeEasy { color:#071924; background:var(--accent); border-color:transparent }
+#helpOffer button:hover { filter:brightness(1.14) }
+#helpOffer button:focus-visible { outline:3px solid white; outline-offset:2px }
+#helpOffer kbd { color:inherit; border-color:currentColor; font:15px/1.15 "Segoe UI Symbol",system-ui,sans-serif; padding:1px 4px; opacity:.8 }
+#helpOffer .easyCar { transform:translate(71px,74px) rotate(-35deg) }
+#helpOffer .easyLamp { filter:drop-shadow(-2px 0 3px #ff3418) }
+@media (prefers-reduced-motion:no-preference) {
+  #helpOffer .easyCar { animation:easyTurn 3.6s linear 3 }
+  #helpOffer .easyLamp { animation:easyBrake 3.6s linear 3 }
+}
+/* Cover the straight quickly, brake before turn-in and accelerate on exit. */
+@keyframes easyTurn {
+  0% { transform:translate(-21px,83px) }
+  14% { transform:translate(23px,83px) }
+  23% { transform:translate(41px,83px) }
+  33% { transform:translate(54px,81px) rotate(-15deg) }
+  44% { transform:translate(67px,76px) rotate(-30deg) }
+  55% { transform:translate(78px,68px) rotate(-45deg) }
+  65% { transform:translate(86px,57px) rotate(-60deg) }
+  74% { transform:translate(91px,44px) rotate(-75deg) }
+  81% { transform:translate(93px,31px) rotate(-90deg) }
+  100% { transform:translate(93px,-22px) rotate(-90deg) }
+}
+@keyframes easyBrake { 0%,8%,50%,100% { opacity:0 } 10%,42% { opacity:1 } }
+@media (max-width:560px), (max-height:500px) {
+  #helpOffer { top:max(6px,env(safe-area-inset-top)); gap:10px; padding:8px 10px }
+  #helpOffer svg { width:90px }
+  #helpOffer strong { font-size:19px; margin-bottom:6px }
+  #helpOffer button { padding:4px 7px; font-size:15px; gap:4px }
+}
+@media (max-width:455px) {
+  #helpOffer { gap:8px; padding:8px }
+  #helpOffer svg { width:clamp(60px,20vw,86px) }
+  #helpOffer button { padding:4px 8px }
+  #helpOffer kbd { display:none }
+}
+/* Leave the menu reachable when there is no gap between the two HUD corners. */
+@media (max-width:760px) {
+  #race:has(#helpOffer) #map { visibility:hidden }
+  #helpOffer { top:calc(104px + max(16px,env(safe-area-inset-top))) }
+}
+@media (max-width:760px) and (max-height:559px) {
+  #race:has(#helpOffer) #timing { visibility:hidden }
+  #helpOffer { left:max(8px,env(safe-area-inset-left)); top:max(6px,env(safe-area-inset-top)); transform:none; max-width:calc(100% - 80px) }
+}
+@media (max-width:540px) and (max-height:559px) {
+  #race:has(#helpOffer) :is(#raceCam,#restart) { visibility:hidden }
+  #helpOffer svg { flex-shrink:1; min-width:0 }
+}
+
 #hint { max-width:min(520px,70vw); display:flex; align-items:center; gap:14px; padding:9px 10px 9px 18px; border:1px solid #59e1d680; border-radius:6px; background:#07131dee }
 #hint[hidden] { display:none }
 #hint p { margin:0; font-size:18px; font-weight:600; line-height:1.3 }
@@ -1839,6 +1910,22 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   #hud :is(#speedRow,#gearLine,#hudSlots) { margin:0; height:auto } #gear { font-size:28px } #speed { font-size:26px } #hudSlots { gap:10px }
   #hudSlots:not(:has(> :not([hidden]))) { display:none }
   #howDrive, #howDrive.big { bottom:178px }
+}
+/* Keep the speed display above the steering thumb, beside Wing and Boost. */
+@media (max-width:600px) and (orientation:portrait), (max-width:500px) {
+  body.touch-pad.racing:not(.reviewing) #dockBR {
+    zoom:calc(1/var(--hud,1)); left:max(12px,env(safe-area-inset-left)); right:auto;
+    bottom:calc(max(12px,env(safe-area-inset-bottom)) + 104px); transform:none;
+    width:calc((100% - max(12px,env(safe-area-inset-left)) - max(12px,env(safe-area-inset-right)) - 12px)/2)
+  }
+  body.touch-pad #hud { --side:0px; width:100%; padding:4px 7px; display:block }
+  body.touch-pad #hudArcSvg { display:none }
+  body.touch-pad #rpmBar { margin:0; height:4px }
+  body.touch-pad #gear { font-size:28px }
+  body.touch-pad #speed { font-size:26px }
+  body.touch-pad #gearLine { height:auto; margin:0 }
+  body.touch-pad #assistFlags { flex-wrap:wrap; justify-content:flex-start }
+  body.touch-pad #assistFlags .aflag:not(.on) { display:none }
 }
 @media (prefers-reduced-motion:reduce) {
   #rpmBar.shift, .flankChevron.crit, #vscBanner.ending { animation:none!important }
@@ -2238,6 +2325,23 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 }
 @media (max-width:420px) {
   nav button { font-size:15px } #name { width:82px } .tools { gap:4px } #options b { font-size:14px }
+  #options #envTag, #options #camTag { white-space:normal; line-height:1.05 }
+  #ladder .medalWord { display:none }
+}
+@media (max-width:375px) {
+  header { column-gap:4px }
+  header .wordmark { width:58px }
+  #nameWrap { padding:0 4px }
+  #name { width:68px }
+  nav { gap:0 }
+  nav button { font-size:14px; padding:0 3px }
+  #options button { padding-inline:2px!important }
+  #options span { font-size:11px }
+  #options b { font-size:13px }
+  #briefing { padding-inline:9px }
+  #today { gap:10px }
+  .briefHead { gap:4px; font-size:12px }
+  #briefLeft { white-space:nowrap }
 }
 
 /* Setup: one choice first, a few rows, the rest under More. */
@@ -2419,6 +2523,9 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom #onlineCreate { width:100%; margin:3px 0 16px }
 #onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
 #onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
+#onlineRoom #onlineRelay { margin-top:10px }
+#onlineRoom #onlineRelay summary { padding:10px 0; cursor:pointer; font-weight:600 }
+#onlineRoom #onlineTicket { flex:1; min-width:0; height:44px; padding:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px }
 #onlineRoom #onlineStatus { color:var(--accent); font-weight:600; overflow-wrap:anywhere }
 #onlineRoom #onlineStatus[data-error] { color:var(--bad) }
 #onlineRoom .netFoot { margin-top:14px; padding-top:14px; border-top:var(--rule) }
@@ -2431,6 +2538,40 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 #onlinePlace { color:var(--accent) }
 #onlineRetire { font:700 15px "Titillium Web",sans-serif; padding:8px 12px; border-left:var(--rule) }
 #onlineRetire:hover { background:var(--red) }
+#onlineRoom .netChoice { color:#fff; padding:10px 0 8px; font-size:18px }
+#onlineRoom .netDiscovery { display:flex }
+#onlineFiles { margin-top:14px; padding-top:10px; border-top:var(--rule) }
+#onlineSummary { display:block; font:600 13px/1.6 var(--mono); color:var(--ink); margin-bottom:5px }
+#onlineFiles small { margin:3px 0 0; font-size:13px }
+.netActions { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
+.netActions button,#onlineMark,#onlineInspector select { border:1px solid #ffffff26; background:#182333; color:white; font:600 15px "Titillium Web",sans-serif; min-height:36px; padding:6px 12px; border-radius:4px }
+#onlineReview,#onlineMark,#onlineReviewExit { color:var(--accent) }
+#onlineFiles button:disabled { opacity:.5 }
+.netActions button:hover,#onlineMark:hover { background:#2b4154 }
+#onlinePing { color:var(--muted); font-size:12px }
+#onlinePing[data-slow] { color:#ffbb66 }
+#onlineInspector { position:fixed; z-index:16; top:max(12px,env(safe-area-inset-top)); left:max(12px,env(safe-area-inset-left)); width:min(374px,100vw - 24px); padding:10px 12px; background:#070f1bec; border:var(--rule); border-top:2px solid var(--accent); box-shadow:0 12px 24px #0004; border-radius:4px; color:#fff; font:600 13px/1.2 var(--mono) }
+#onlineInspector .netActions { flex-wrap:nowrap; margin-bottom:8px }
+#onlineInspector select { flex:1; min-width:0; padding:5px; font-size:14px }
+#onlineInspector .netTrace { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; text-align:center; align-items:center; margin-top:4px }
+.netTrace div,#onlineFrame { color:var(--muted); font-size:11px }
+#onlineFrame { margin-top:8px; text-align:center }
+.netTrace button { font:600 14px "Titillium Web",sans-serif; background:#223247; border-radius:3px; padding:4px 0 }
+.netTrace button[aria-pressed=true] { background:var(--accent); color:#071320 }
+.netTrace span { padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
+.netTrace span:last-child { background:linear-gradient(to right,#ed4a4b80 var(--level,0%),#ffffff0c 0) }
+.netReview :is(#reviewLabel,#reviewActions,#tvCamPill,#status) { display:none!important }
+@media(max-height:460px) {
+  #onlineInspector { top:4px; left:6px; width:min(320px,100vw - 12px); padding:5px; font-size:11px }
+  #onlineInspector :is(button,select) { min-height:24px; padding:2px 4px; font-size:12px }
+  #onlineInspector .netActions { margin-bottom:3px }
+  #onlineFrame { margin-top:3px }
+}
+@media(max-width:580px) {
+  #onlineHud { max-width:100vw }
+  #onlineHud #onlineGap { display:none }
+  #onlineHud button { padding:6px 9px }
+}
 @media (max-width:1050px) { #grid header nav { gap:6px } #grid header nav button { font-size:15px; padding:0 5px } }
 @media (max-width:780px) { #onlineHud { top:auto; bottom:max(6px,env(safe-area-inset-bottom)); font-size:12px; gap:6px } }
 @media (max-width:450px) { #grid header nav { gap:0 } #grid header nav button { font-size:14px; padding:0 2px } #onlineRoom { padding:16px } }

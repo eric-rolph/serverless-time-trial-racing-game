@@ -22,7 +22,7 @@ async function loadGLB(url) {
 async function loadTex(url, { srgb = true, repeat = false, anisotropy = 8, whole = false } = {}) {
   if (!texLoader) return null;
   try {
-    const tex = await picture(url, async (here) => { const t = await texLoader.loadAsync(here); return whole ? t : sizedTexture(t); });
+    const tex = await picture(url, async (here, compact) => { const t = await texLoader.loadAsync(here); return whole || compact ? t : sizedTexture(t); });
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
     tex.anisotropy = anisotropy;
@@ -65,7 +65,7 @@ async function loadTrees(land) {
     wood: ["tree_far_wood_s", true, 1], woodN: ["tree_far_wood_n_s", false, 1], dry: ["tree_far_dry_s", true, 1], dryN: ["tree_far_dry_n_s", false, 1],
     turf: ["ground_turf", true, 1], sand: ["land/sand", true, 1], strip: ["ground_strip", true, 4], props: ["ground_props", true, 1],
   }).map(async ([key, [file, srgb, anisotropy]]) => [key, (await land === "dry" ? key.startsWith("wood") || key === "turf" : key === "sand") ? null : await loadTex(`/textures/${file}.webp`, { srgb, repeat: false, anisotropy, whole: LAYERED.has(key) })])));
-  for (const [key, file] of Object.entries(FAR_TREES)) if (t[key]) sharpen(t[key], `/textures/${file}.webp`);
+  if (!LOW_PICTURES) for (const [key, file] of Object.entries(FAR_TREES)) if (t[key]) sharpen(t[key], `/textures/${file}.webp`);
   return t.leaf && t.leafN && t.bark ? t : null;
 }
 

@@ -84,7 +84,7 @@ export class OnlineLink {
   }
 
   _start(host, id) {
-    if (this.pc || this.closed) throw Error("Start a fresh connection.");
+    if (this.pc || this.channel || this.closed) throw Error("Start a fresh connection.");
     if (typeof RTCPeerConnection !== "function") throw Error("This browser has no WebRTC support.");
     this.host = host;
     this.id = id;
@@ -162,16 +162,44 @@ export class OnlineLink {
       this.onOpen?.();
     };
     channel.onclose = channel.onerror = () => this._fail("The race connection closed.");
-    channel.onmessage = ({ data }) => {
-      if (this.closed) return;
-      if (!this.open || !admit(this.incoming, performance.now()) || !packetSize(data))
-        return this._fail("Race traffic exceeded the connection limits.");
-      let packet;
-      try { packet = JSON.parse(data); } catch { /* invalid packet */ }
-      if (!Array.isArray(packet)) return this._fail("Invalid race message.");
-      this.onMessage?.(packet);
-    };
+    channel.onmessage = ({ data }) => this._receive(data);
     if (channel.readyState === "open") channel.onopen();
+  }
+
+  // An operator may provision a private, capped transport. Never take a URL
+  // from an invite, page query or player. Authentication is the first TLS frame.
+  relay(ticket) {
+    if (this.pc || this.channel || this.closed) throw Error("Start a fresh connection.");
+    const target = globalThis.apexRelay;
+    if (!target || !/^wss:\/\/[^/?#@]+\/duel$/.test(target)) throw Error("No private relay configured.");
+    if (typeof ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) throw Error("Enter your one-use ticket.");
+    const socket = this.channel = new WebSocket(target);
+    this.relayed = true;
+    this._deadline(180000, "The relay ticket expired.");
+    this.onStatus?.("Waiting for the other driver…");
+    socket.onopen = () => {
+      if (!this.closed) socket.send("APEX-RELAY-1 " + ticket);
+      ticket = "";
+    };
+    socket.onclose = socket.onerror = () => this._fail("Relay unavailable. Try a direct race.");
+    socket.onmessage = ({ data }) => {
+      if (this.closed) return;
+      if (this.open) return this._receive(data);
+      if (data !== "READY 0" && data !== "READY 1") return this._fail("Invalid relay response.");
+      clearTimeout(this.timer);
+      this.open = true;
+      this.onOpen?.(Number(data.at(-1)));
+    };
+  }
+
+  _receive(data) {
+    if (this.closed) return;
+    if (!this.open || !admit(this.incoming, performance.now()) || !packetSize(data))
+      return this._fail("Race traffic exceeded the connection limits.");
+    let packet;
+    try { packet = JSON.parse(data); } catch { /* invalid packet */ }
+    if (!Array.isArray(packet)) return this._fail("Invalid race message.");
+    this.onMessage?.(packet);
   }
 
   send(packet) {
@@ -182,7 +210,7 @@ export class OnlineLink {
       const size = packetSize(data);
       if (!size || !admit(this.outgoing, performance.now()) || ch.bufferedAmount + size > MAX_QUEUE)
         return this._fail("Race traffic exceeded the connection limits.");
-      if (ch.readyState !== "open") return this._fail("The race connection closed.");
+      if (ch.readyState !== (this.relayed ? WebSocket.OPEN : "open")) return this._fail("The race connection closed.");
       ch.send(data);
       return true;
     } catch { return this._fail("Could not send a race message."); }

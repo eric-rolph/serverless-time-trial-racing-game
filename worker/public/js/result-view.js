@@ -105,7 +105,8 @@ function standing() {
   const times = medalTimes(house, known ? Math.min(...entries.map((e) => e.ms)) : null);
   const best = Number.isFinite(last.bestMs) ? Math.min(last.bestMs, lapMs) : lapMs;
   const goal = nextGoal(entries, house, best, { ownKey });
-  const slower = best < lapMs, place = valid === false ? null : last.rank ?? (known ? placeOf(entries, best, ownKey) : null);
+  const posted = known && ownKey && entries.some(e => e.pubkey === ownKey && e.ms === best);
+  const slower = best < lapMs, place = valid === false ? null : last.rank ?? (posted ? placeOf(entries, best, ownKey) : null);
   const medal = valid === false ? null : medalOf(lapMs, times) ?? (times ? null : last.medal ?? null);
   const parts = [place ? `${slower ? "Still " : ""}P${place}` : "", medal ? MEDAL_NAME[medal] : ""].filter(Boolean);
   text("standingPlace", parts.join(" \u00b7 "));
@@ -113,6 +114,7 @@ function standing() {
   text("standingGap", goal && goal.gapMs !== null ? `${((lapMs - goal.ms) / 1000).toFixed(2)} s to ${goalName(goal)}`
     : place === 1 ? "The fastest lap of this circuit" : "");
   const rows = valid === false ? [] : aroundYou(entries, house, best, { ownKey });
+  if (!posted) for (const row of rows) row.rank = null;
   drawAround(rows, goal);
   const race = $("raceNext"), can = goal && last.raceNext && !rows.length;
   race.hidden = !can;

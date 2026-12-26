@@ -46,6 +46,6 @@ export function pilot(track, sim, delay) {
       else if (sim.rpm() < 4300 && sim.gear() > 1) flags = FLAG.SHIFT_DOWN;
       if (flags) cooldown = 15;
     }
-    return { steer: Math.round(steer * 32767), throttle: Math.round(gas * 65535), brake: Math.round(brake * 65535), flags };
+    return { steer: Math.round(Math.max(-1, Math.min(1, steer)) * 32767), throttle: Math.round(gas * 65535), brake: Math.round(brake * 65535), flags };
   };
 }

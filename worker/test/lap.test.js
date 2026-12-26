@@ -241,12 +241,12 @@ describe("SessionManager lifecycle & generation races", () => {
     expect(mgr.activeLapSession.sid).toBe("sid-1");
     expect(mgr.snapshotForLap().sid).toBe("sid-1");
 
-    // consume() returns sid-1 and proactively fetches a fresh token (sid-3)
+    // Consuming a proof never starts another request. A newer challenge stays available.
     const used = mgr.consume();
     expect(used.sid).toBe("sid-1");
     expect(mgr.activeLapSession).toBeNull();
-    await mgr.inFlight;
-    expect(mgr.current.sid).toBe("sid-3");
+    expect(mgr.inFlight).toBeNull();
+    expect(mgr.current.sid).toBe("sid-2");
     expect(states).toContain("ready");
   });
 
@@ -313,7 +313,7 @@ describe("SessionManager lifecycle & generation races", () => {
 });
 
 describe("fetchLeaderboard cache behavior", () => {
-  it("requests /api/leaderboard by default and cache-busts with no-store when fresh: true", async () => {
+  it("uses the same shared leaderboard URL for explicit refreshes", async () => {
     const entries = [{ name: "ApexDriver", ms: 61234, pubkey: "aa".repeat(32) }];
     const fetchMock = vi.fn(async () => ({
       ok: true,
@@ -324,13 +324,13 @@ describe("fetchLeaderboard cache behavior", () => {
 
     const cached = await fetchLeaderboard();
     expect(cached).toEqual(entries);
-    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/leaderboard");
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/leaderboard", { cache: "default", signal: expect.any(AbortSignal) });
 
     const fresh = await fetchLeaderboard({ fresh: true });
     expect(fresh).toEqual(entries);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [url, init] = fetchMock.mock.calls[1];
-    expect(url).toMatch(/^\/api\/leaderboard\?_=\d+$/);
-    expect(init).toEqual({ cache: "no-store" });
+    expect(url).toBe("/api/leaderboard");
+    expect(init).toEqual({ cache: "reload", signal: expect.any(AbortSignal) });
   });
 });

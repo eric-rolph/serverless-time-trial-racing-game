@@ -1,0 +1,57 @@
+# Apex character motion
+
+## What to watch
+
+Watch the glove as a medic runs. The elbow opens on the backswing and the fingers curl more as the runner accelerates. Compare it to the hand around a bag handle. The bag hand keeps its grip while the free arm counterbalances the weight. A person walking a queued path glances into the next turn unless they already have a look target.
+
+After a stop, the rib cage and shoulders settle over several breaths. The speaker turns a palm outward and nods with a gesture. Both palms signal when asking people to stand back. The lightweight crowd uses four finger shapes, a thumb and a bending wrist on the existing forearm mesh. The detailed crew use their original skinned models. The distant grandstand crowd uses its own animation and is outside this change.
+
+In the pits, the shoulder and free arm respond to footfalls. The wrist turns on a continuous rotation and the fingers close as the hand reaches the equipment. A crew member walking on a platform keeps a supporting foot on its surface. During a run the feet may leave the ground together.
+
+Check the boot of a medic getting out of the response car. The leg solver keeps its contact in world space while the hips turn. The other boot follows the path over the sill. The inside hand now clears the knee.
+
+## What the measurements mean
+
+| Check | Earlier build | Updated build |
+| --- | ---: | ---: |
+| Hand travel at 1.35 m/s | 33.0 cm | 39.4 cm |
+| Hand travel at 2.65 m/s | 19.6 cm | 41.1 cm |
+| Hand travel at 4.30 m/s | 23.7 cm | 50.3 cm |
+| Wrist excursion at those speeds | 0° each | 12.2°, 17.8°, 20.5° |
+| Knuckle excursion at those speeds | 0° each | 6.4°, 6.9°, 8.0° |
+| Foot slide per stance, 95th percentile | 3.0 cm | 1.5 cm |
+| Stances with over 3 cm of slide | 5.0% | 3.1% |
+| Largest foot slide | 67.3 cm | 34.0 cm |
+
+The driver reaches up outside the door, takes the weight on the roof edge and then releases the hand before sitting. The other hand tucks the helmet closer. A separate check exercises both rear doors. Across eight rescue simulations the collision checker flagged zero sustained overlaps for crew or drivers. It uses approximate body volumes and duration thresholds, so short contacts are still possible. A trace of the driver entering the rear seat showed a momentary knee overlap in one case.
+
+The arm check follows six unencumbered medics on level ground. Each trial settles for one second, then samples both arms at 60 Hz for 2.5 seconds. Swing is the front-to-back range of the palm anchor relative to the body. Wrist excursion is an approximation using the combined range of forearm rotation and wrist bend. A hand in a fixed grip should have much less excursion. The test measures the rig, so it cannot establish that a person's choices make sense.
+
+The gait check covers sixteen simulated incidents on Club and GP. It samples heel, midsole and toe contacts across a stance. Different contact timing changes the number of steps. All sixteen rescues finished. The worst slip still needs review. Two stationary episodes over 12 seconds and six waits without a task over 20 seconds remain.
+
+## Reproduce the checks
+
+Run from the repository root through the shared PC queue on a shared workstation. For a comparison, run each command against both checkouts. Use the same tracks and scenario count.
+
+```sh
+node tools/arm_check.mjs
+node tools/arm_check.mjs --root ../baseline
+node tools/gait_check.mjs --runs 16 --tracks club,gp
+node tools/crew_clip.mjs --runs 8 --tracks club,gp
+```
+
+In the worker directory, the focused tests cover turns, loaded hands, mouth movement, the two character rigs, pit work, foot placement and vehicle clearance.
+
+```sh
+node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/crew-figures.test.js test/crowd-life.test.js test/gait.test.js test/rescue-boarding.test.js test/pit-crew.test.js test/driver-scene.test.js
+```
+
+Use a WebGL camera as well. Compare matching seeds at normal speed, then frame-step the hands, shoulders and soles. Check the lightweight spectator with fog enabled, the detailed crew after their models load, a grip before and after release, and the door from both sides.
+
+## Capture priorities
+
+[walk_fit](https://github.com/syrma0001-ui/walk_fit#what-it-cannot-do) can fit a straight walk on flat ground to a different body offline. Its solver covers leg movement and hip height. Apex already has captured gait curves. This pass uses those curves and the current game rigs. It adds no clip downloads, inference service, model training or new runtime library.
+
+For the next capture session, use licensed or original footage of stopping, turning through 90° and 180°, stepping sideways with equipment and transferring a load between people. Capture a close view of the grip and an unobstructed full-body view together. Mark first contact, load transfer, release, planted feet and gaze target. Inspect whether the source actually records finger motion. A skeleton can contain finger bones with no animated channels.
+
+Keep decisions separately observable. When somebody waits or reaches in the wrong direction, record their action, goal, current waypoint, obstruction and hand target alongside the pose. That distinguishes a task assignment or path problem from a bad pose. Use hand and foot constraints for contact, and judge a captured or learned replacement on unseen turns and carries before integrating it.

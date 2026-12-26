@@ -63,7 +63,7 @@ describe("braking help", () => {
 
   it("belongs to Easy only and keeps switches that were saved earlier", () => {
     const input = new Input();
-    expect(input.kbAssist.brakes).toBe(true); // new here: all the help
+    expect(input.kbAssist.brakes).toBe(false); // Normal leaves braking to the driver
     for (const device of ["keyboard", "pad", "touch", "wheel"]) {
       for (const level of ["easy", "normal", "pro"]) {
         input.setLevel(level, { device });

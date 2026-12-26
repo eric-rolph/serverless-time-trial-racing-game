@@ -188,22 +188,21 @@ async function signTagged(priv, tagStr, payload) {
 }
 
 /** Fetch a stateless HMAC-signed session challenge bound to this driver's pubkey prefix (ADR-009). */
-export async function fetchSession() {
+export async function fetchSession(signal) {
   let qs = "";
   try {
     const pkHex = await myPubkeyHex();
     if (pkHex && pkHex.length >= 16) qs = `?pk=${pkHex.slice(0, 16)}`;
   } catch {}
-  const r = await fetch(`/api/session${qs}`, { cache: "no-store" });
+  const r = await fetch(`/api/session${qs}`, { cache: "no-store", signal });
   if (!r.ok) throw new Error(`session: ${r.status}`);
   return r.json();
 }
 
 const SESSION_REFRESH_MS = 20 * 60 * 1000;
 
-/** Owns the competitive /api/session token lifecycle: proactive 20-minute
- *  refresh, monotonic generation guard discarding stale in-flight fetches,
- *  and an immutable per-lap snapshot locked at tick 0 until consume(). */
+/** Only a requested ranked start may obtain a challenge. Pin it before tick
+ *  zero and discard out-of-order or expired responses. */
 export class SessionManager {
   constructor({ fetchFn = fetchSession, now = () => Date.now(), ttlMs = SESSION_REFRESH_MS, onStateChange = null } = {}) {
     this._fetchFn = fetchFn;
@@ -283,9 +282,33 @@ export class SessionManager {
     return p;
   }
 
+  /** Wait only at a ranked start. A timed-out result cannot turn a local lap
+   *  into a ranked one after driving has begun, even if key storage stalled. */
+  async forStart({ force = false, timeout = 1200 } = {}) {
+    if (globalThis.navigator?.onLine === false) return null;
+    let timer;
+    if (force) this._current = null;
+    const pending = this.refresh(force);
+    try {
+      const reply = await Promise.race([
+        pending,
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), timeout); }),
+      ]);
+      if (!reply && this._inFlight === pending) {
+        this._gen++;
+        this._inFlight = null;
+        this._current = null;
+        this._setState("offline");
+      }
+      return reply && reply === this._current && this._isFresh(reply) ? reply : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   snapshotForLap() {
     if (this._activeLap) return this._activeLap;
-    if (this._current?.token && this._current?.sid) {
+    if (this._isFresh(this._current)) {
       this._activeLap = this._current;
     }
     return this._activeLap;
@@ -301,7 +324,6 @@ export class SessionManager {
     if (used && this._current === used) {
       this._current = null;
     }
-    this.refresh(true);
     return used;
   }
 }
@@ -435,6 +457,7 @@ export async function claimDriverName({ eventKey, claimId, claimMac, name }) {
   const sig = await signTagged(priv, "sttr-claim-name-v1", msg);
   const resp = await fetch("/api/claim-name", {
     method: "POST",
+    signal: AbortSignal.timeout(6000),
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       eventKey,
@@ -467,9 +490,9 @@ export async function myPubkeyHex() {
 export async function fetchLeaderboardPayload({ fresh = false, track = "" } = {}) {
   const query = new URLSearchParams();
   if (track) query.set("track", track);
-  if (fresh) query.set("_", String(Date.now()));
   const url = `/api/leaderboard${query.size ? `?${query}` : ""}`;
-  const r = fresh ? await fetch(url, { cache: "no-store" }) : await fetch(url);
+  const r = await fetch(url, { cache: fresh ? "reload" : "default", signal: AbortSignal.timeout(4000) });
+  if (r.status === 409) return r.json(); // the rotation watcher needs the current circuit hashes
   if (!r.ok) throw new Error(`leaderboard: ${r.status}`);
   return r.json();
 }
@@ -480,7 +503,7 @@ export async function fetchLeaderboard(options = {}) {
 
 /** Download a leaderboard lap's validated input log (LAPLOG bytes). With its time `ms` from the board it is asked for only once. */
 export async function fetchReplay(player16, track = "", ms = 0) {
-  const r = await fetch(`/api/replay?player=${player16}${track ? `&track=${track}` : ""}${ms ? `&ms=${ms}` : ""}&pack=1`);
+  const r = await fetch(`/api/replay?player=${player16}${track ? `&track=${track}` : ""}${ms ? `&ms=${ms}` : ""}&pack=1`, { signal: AbortSignal.timeout(6000) });
   if (r.status === 404) throw new Error("no replay stored for this lap");
   if (!r.ok) throw new Error(`replay: ${r.status}`);
   const bytes = new Uint8Array(await r.arrayBuffer());

@@ -63,10 +63,15 @@ export const challenge = {
   asked: undefined, shown: false,
   read(location) { return readChallenge(location); },
   /** Standings are in: show the card once if the address asks for it. */
-  arrive({ hash, entries, race, archive = null }) {
+  arrive({ hash, entries, race, archive = null, find = null }) {
     if (this.asked === undefined) this.asked = readChallenge(globalThis.location);
     if (!this.asked || this.shown || document.body.classList.contains("racing")) return;
     const card = challengeCard(this.asked, { hash, entries, archived: Boolean(archive?.has?.(this.asked.track)) });
+    const lookUp = find && this.asked.vs && !card.old && !card.entry;
+    if (lookUp) {
+      card.text = "A friend shared a lap. Race their ghost?";
+      card.go = "Accept";
+    }
     this.shown = true;
     $("challengeText").textContent = card.text;
     $("challengeGo").textContent = card.go;
@@ -78,6 +83,7 @@ export const challenge = {
     $("challengeClose").onclick = close;
     $("challengeGo").onclick = () => {
       close();
+      if (lookUp) return find(this.asked.vs);
       if (card.entry) return race(card.entry, card.rank);
       if (card.old && archive?.has?.(this.asked.track)) return archive.open(this.asked.track);
       $("trialTab").click(); $("drive").click();

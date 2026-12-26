@@ -1,36 +1,79 @@
-# Apex · Online duel
+# Apex · Private racing
 
-**Two drivers. One dry lap. Stock AR-01s.** You can race a friend in the 3D game from two computers. Both cars share the track and can collide. The race is private and unranked.
+**Two friends, with room for two AI drivers.** Race one dry lap in stock AR-01s. All cars share the track and can collide. The result is private and unranked.
 
 ## Race a friend
 
-1. Give both drivers the same build. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Online.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
+1. Give both drivers the same build. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Club.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
 2. Both drivers choose **Online** on the starting screen. In a checkout use the same current dry circuit. The practice server listens on your own computer. Do not send your localhost address or open a router port.
-3. One driver selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
+3. The host can tick **Add two AI drivers** before pairing. Leave it off for a two-car duel. The host selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
 4. The other driver pastes that code, selects **Join**, then sends the complete reply code back. The host pastes the reply and selects **Connect**. The invitation window lasts three minutes. If a messaging app truncates long messages, send the code in a private text file.
-5. Both choose **Ready** and keep the race tab visible. Wait for lights out. Drive with **W** to accelerate, **S** to brake, **A/D** to steer and **C** to change camera, or use your configured controls. Stock gearing, wings, brake bias and medium tyres apply for this race. Your saved solo setup stays intact.
-6. The first valid finisher wins. A missed gate, a track-limit penalty, an invalid lap clock or **Retire** concedes the race. Simultaneous finishes, simultaneous faults and the three-minute time limit give no winner. A hidden race tab, disconnection, prolonged stall or disagreement voids an unfinished race. There is no pause or restart. After the result, both can choose **Rematch**, or leave with **Back to grid**.
+5. Check the grid and the connection estimate. Both choose **Ready** and keep the race tab visible. Wait for lights out. Drive with **W** to accelerate, **S** to brake, **A/D** to steer and **C** to change camera, or use your configured controls. Stock gearing, wings, brake bias and medium tyres apply for this race. Your saved solo setup stays intact.
+6. Click **Mark** during the race to bookmark an incident privately. Both players can keep driving. The first valid finisher wins, including an AI driver. A missed gate, a track-limit penalty or an invalid lap clock puts that driver out. In a four-car race, the others continue until a valid finish, only one eligible car remains, both humans are out or the three-minute limit expires.
+7. **Retire** ends the race for everyone and concedes to the other eligible human. Simultaneous retirements, tied finishes and timeouts give no winner. Hiding the race tab, losing the link or disagreeing on the outcome can void an unfinished race. There is no pause or reset. Both choose **Rematch** for another race with the same seats, or leave with **Back to grid**.
 
-**If pairing fails**, use fresh codes. Leave internet route discovery enabled on both computers for internet play. On the same LAN you can try turning it off. Some routers, carrier networks and firewalls prohibit direct connections. Try another connection or a private network you already share. No public matchmaking or fallback relay is included. [Why some WebRTC connections require TURN](https://webrtc.org/getting-started/turn-server)
+## Try a replay by yourself
+
+In the portable build, leave the default circuit and dry conditions selected. Choose **Online → Open replay**, then select **Apex-Club-Example.json** from the extracted folder. This is a scripted race on Caldanche. In the source checkout use the [same recording](../worker/test/fixtures/club-race-v1.json) with dry track 916937. Once the active circuit rotates, that recording needs the matching archived circuit. Choose the first mark, then the first contact. Select Host and Guest to compare the two sets of inputs.
+
+## Review a moment
+
+Choose **Replay** at the finish or return to **Online** on the same circuit. The last race is kept on this device for up to seven days, subject to browser storage. Saving a new race replaces it. **Clear** removes the stored race. When storage is blocked, use **Save file** before leaving the result.
+
+- Pick a moment to pause at its exact tick. Contacts and track violations appear automatically. Each driver can add 32 private marks. The replay retains the latest 96 automatic events. Select **−5 s** to watch the approach.
+- Select **Host** or **Guest** to follow that driver and compare steering, gas and braking. Cycle focus to see the AI cars. Use the camera control or **C** for other angles. **Done** returns to the room. A void can still contain a reviewable prefix of confirmed driving.
+- **Save file** downloads a small JSON recording. Share it privately. The recipient selects **Open replay** with the same build and circuit. Opening a file does not overwrite their saved race. Imports over 192 KiB or with incompatible inputs, state checkpoints or results are refused.
+- The file contains the paired controls, car count, circuit and version key, highlights, timing diagnostics and state checks. It excludes invite codes, addresses, driver names and account keys. The local replay runs the simulation again. The file is unsigned. It can help explain a collision but cannot establish intent or independently authenticate the players. Results are never submitted from a review.
+
+**If pairing fails**, use fresh codes. Leave internet route discovery enabled on both computers for internet play. On the same LAN you can try turning it off. Some routers, carrier networks and firewalls prohibit direct connections. Try another connection or a private network you already share. [Why some WebRTC connections require TURN](https://webrtc.org/getting-started/turn-server)
+
+**Private relay.** If **Online → Use a private relay** is visible, a trusted operator can give each driver a different one-use ticket. Paste your own ticket and select **Connect** within three minutes. The operator can see and alter race traffic. There is no automatic fallback. [Setup and limits](RELAY.md)
 
 ## How the race stays fair
 
-- Each browser runs both cars from the same two grid positions. Both verify the circuit, physics build, layout version and initial simulation hashes. Each driver sees the other car in a contrasting local livery. Custom paints and driver names stay local.
-- Three round-trip probes establish a common start using the fastest sample. Both choose inputs every 25 ms. The game buffers 75–500 ms depending on round-trip time. It steps each approved pair ten times at 400 Hz. Delayed controls can feel less responsive than solo driving.
+- Each browser runs the same two or four cars. In a mixed race the two AI drivers start behind the humans. They compute their own controls locally from the common world at 40 Hz. Each car uses the same WebAssembly physics. Both verify the circuit, physics build, layout version and initial simulation hashes. Each driver sees the other car in a contrasting local livery. Custom paints and driver names stay local.
+- The lobby tries up to 12 short probes while you read the grid. Ready can proceed immediately. During the race, the millisecond display measures typical time from a scheduled control group to verified input, which includes waiting for the other driver. It can exceed a network ping. A wait counts an episode when a due input is missing.
+- Protocol v2 binds the field size into the match. Three start probes establish the launch clock and a shared initial buffer of 25–500 ms. It uses the median ping with an 18 ms allowance, limits the impact of outliers and rounds to 5 ms. A best ping over 450 ms prevents launch. If repeated packets arrive late, either browser can hold up to 150 ms of extra catch-up time. Input deadlines, timeouts and the adjudicated tick remain unchanged.
+- Controls are sampled every 25 ms. The local cockpit gets immediate input feedback. Car movement, contact and results use only confirmed inputs at 400 Hz. The review stores each confirmed pair once and reconstructs intermediate ticks before playback. Visual frames are interpolated with exact samples for marked moments.
 - Each side sends a SHA-256 commitment before disclosing its controls. It includes the session, round, seat, input index and a fresh random salt. The other browser verifies the disclosure before moving either car. Late changes, duplicate or out-of-order inputs and values outside the control ranges fail verification. Each computer measures elapsed time independently.
 - Both simulations calculate slipstream, front downforce loss, contact impulses, gate crossings and the winner. The protocol never accepts a remote position, speed or lap time. The browsers compare state hashes every simulation second and require matching final states, ticks and outcomes. A result stays outside personal bests, medal times, ranked laps and seasons.
-- The data channel is encrypted. The private exchange establishes which peer to trust. The application accepts one ordered data channel, limits messages to 1 KiB and caps queues, message rate and input lookahead. It requests no camera or microphone. [WebRTC security architecture](https://www.rfc-editor.org/rfc/rfc8827.html)
+- Direct WebRTC encrypts the data channel between drivers. The private exchange establishes which peer to trust. The application accepts one ordered data channel, limits messages to 1 KiB and caps queues, message rate and input lookahead. It requests no camera or microphone. [WebRTC security architecture](https://www.rfc-editor.org/rfc/rfc8827.html)
 
 **Trust boundary.** One honest client can enforce what happens in its own race. A modified client can automate legal inputs, display a false result locally or refuse to finish. Two cooperating players can fabricate agreement. A competitive leaderboard would need independent verification of both input streams and separate measures against automation. Keep peer results unranked.
 
 ## Hosting decision
 
-The portable package serves the game locally on each PC. Drivers exchange connection codes themselves. WebRTC sends racing data directly between them. Optional Cloudflare STUN helps browsers discover reachable addresses. Cloudflare lists this service as free and unlimited. It carries no race data. [Cloudflare pricing](https://developers.cloudflare.com/realtime/turn/faq/)
+Drivers exchange connection codes themselves. Direct WebRTC sends racing data between them without the ranked referee. Optional Cloudflare STUN helps browsers discover reachable addresses. Cloudflare lists this service as free and unlimited. It carries no race data. [Cloudflare pricing](https://developers.cloudflare.com/realtime/turn/faq/)
 
-No Worker, Durable Object, database, GitHub Action, TURN allocation or hosted signaling service is created for matches. There are no account credentials in the package. Hosting a future public build and running normal repository CI would remain subject to those accounts' existing plans. A central referee could adjudicate disconnects and ranked results, but would require independent computing capacity. The direct design prioritizes private races with no metered multiplayer infrastructure.
+Direct races need no Worker, database, GitHub Action or hosted signaling service. The optional WSS relay is disabled by default. Enabling it requires a separate host with its own network cost controls. A race data limit alone cannot bound the host's bill. See [Scaling](SCALING.md) for the rest of the game's infrastructure.
 
 ## Reproduce the checks in the source repository
 
-- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
-- In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. These loopback tests disable STUN and block external HTTP requests.
+- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
+- In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Use `--grid` for four cars, a manual incident, file export, independent guest replay and rematch. In a separate run add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. These loopback tests disable STUN and block external HTTP requests.
 - Use the shared PC queue for the game and test jobs on the development machine. The Windows launcher detects that queue. Stop the local server with Ctrl+C when finished.
+
+## Local timing comparison
+
+Run `node tools/online-delay.mjs` from the repository root for the repeatable delay experiment. Protocol v2 in the local multiplayer branch was compared with the multiplayer release at commit 63caacf. These tests use the same scripted Club lap in two copies of the real online simulation with a virtual clock. Both versions finished on tick 29,948 with the same driver winning in 14 of the 16 scenarios. Each refused a 451 ms launch and voided a 950 ms interruption.
+
+The p95 is the host time by which 95% of sampled inputs had reached physics. It excludes the device, rendering, actual cryptography scheduling and display delays. Steady cases use 60 frames per second unless marked.
+
+| Round trip or disruption | Previous p95 | New p95 | Previous stalled frames | New stalled frames |
+|---|---:|---:|---:|---:|
+| 20 ms | 83.3 ms | 50 ms | 0 | 0 |
+| 35 ms | 116.7 ms | 66.7 ms | 0 | 0 |
+| 50 ms | 116.7 ms | 83.3 ms | 0 | 0 |
+| 75 ms | 133.3 ms | 100 ms | 0 | 0 |
+| 100 ms | 166.7 ms | 133.3 ms | 0 | 0 |
+| 150 ms | 216.7 ms | 183.3 ms | 0 | 0 |
+| 160 ms | 233.3 ms | 183.3 ms | 0 | 0 |
+| 190 ms | 250 ms | 216.7 ms | 0 | 0 |
+| 450 ms | 516.7 ms | 483.3 ms | 0 | 0 |
+| 35 ms at 30 fps | 133.3 ms | 66.7 ms | 0 | 0 |
+| 35 ms with recurring 100 ms spikes | 116.7 ms | 116.7 ms | 146 | 81 |
+| 35 ms rising to 135 ms | 150 ms | 166.7 ms | 1459 | 7 |
+| 160 ms split 105 / 55 | 233.3 ms | 183.3 ms | 0 | 0 |
+| 35 ms with a single 350 ms gap | 116.7 ms | 66.7 ms | 15 | 18 |
+
+A stalled frame is one where the host was due to advance but verified controls were missing. The in-game wait counter groups consecutive blocked frames into one episode. The shorter initial buffer makes isolated interruptions more visible. During a 350 ms delivery gap, the longest pause rose from about 267 to 317 ms. On a sustained ping increase the new policy reduced the number of stalls, with a 100 ms longest pause compared with 50 ms previously. Real household connections may behave differently.

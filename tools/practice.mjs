@@ -130,7 +130,10 @@ async function main() {
   await indexPublic(files, join(worker, values.dir));
   const loaded = await loadAssets(values.track), track = loaded.track;
   const sim = values.sim ? await readFile(values.sim) : loaded.sim;
-  const build = createHash("sha256").update(sim).digest("hex").slice(0, 16);
+  // A bundled page knows the same hashes as the deployed referee. Preserve
+  // the old local best-lap keys when serving an unbundled practice checkout.
+  const page = await readFile(files.get("/index.html"), "utf8");
+  const packaged = page.includes("globalThis.apexCircuit=");
   const circuits = new Map([["/api/track/current", track]]);
   for (const layout of ["club", "gp"]) {
     const file = new URL(`../assets/tracks/${layout}/track.bin`, import.meta.url);
@@ -139,7 +142,14 @@ async function main() {
     circuits.set("/api/practice/" + layout, bytes);
   }
   const house = houseLaps(sim, [...circuits.values()], files), trackHash = fnv1a64(track).toString(16).padStart(16, "0");
+  const build = packaged ? house.kernel : createHash("sha256").update(sim).digest("hex").slice(0, 16);
   circuits.set(`/api/track/${trackHash}`, track);
+  // Explicit local files take precedence over a package's pinned pair.
+  // Only overrides on this loopback server need the local API fallback.
+  const override = packaged && (values.track || values.sim)
+    ? page.replace(/<script>globalThis\.apexCircuit=[^<]*<\/script>/, "")
+      .replace(/<link rel="preload" as="fetch" crossorigin href="\/f\/[0-9a-f]{16}\/(track\.bin|sim\.wasm)">/g, "")
+    : null;
   const server = createServer(async (req, res) => {
     const send = (status, body, type = "text/plain; charset=utf-8") => {
       res.writeHead(status, {
@@ -153,6 +163,7 @@ async function main() {
     let path;
     try { path = decodeURIComponent(req.url.split("?", 1)[0]); }
     catch { return send(400, "Bad path"); }
+    if (override && (path === "/" || path === "/index.html")) return send(200, override, mime[".html"]);
     if (circuits.has(path)) return send(200, circuits.get(path), "application/octet-stream");
     if (path === "/api/sim/current" || path === `/api/sim/${house.kernel}`) return send(200, sim, "application/wasm");
     if (path === "/api/leaderboard") return send(200, '{"entries":[]}', "application/json");

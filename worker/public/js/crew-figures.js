@@ -131,7 +131,7 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     ry(f, b + 12, turned); rz(f, b + 12, g * out); rx(f, b + 12, -hip); copy(f, b + 24, b + 12); move(f, b + 24, 0, -THIGH, 0); copy(f, b + 36, b + 24);
     rx(f, b + 24, knee * 0.5); rx(f, b + 36, knee);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
-    if (legs && legs[12] > 0) { const k = legs[12]; rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
+    if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
   }
 }
@@ -628,8 +628,8 @@ worldPosition = figHere;`);
   }
 
   /** @param pelvis frame of the pelvis (12 numbers at o), @param P the 20 angles, @param root frame at the feet (12 numbers at q), @param legs and base: see bones() */
-  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1) {
-    const r = this.rows[i], f = this._f, d = this.data, B = this._rest, k = r.fresh ? 1 : 1 - Math.exp(-9 * dt);
+  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false) {
+    const r = this.rows[i], f = this._f, d = this.data, B = this._rest, k = handsReady || r.fresh ? 1 : 1 - Math.exp(-9 * dt);
     for (let n = 0; n < 12; n++) f[n] = frames[o + n];
     const s = Math.hypot(frames[q + 3], frames[q + 4], frames[q + 5]) || 1;
     for (let n = 0; n < 3; n++) { this._up[n] = frames[q + 3 + n] / s; this._ground[n] = frames[q + 9 + n]; }

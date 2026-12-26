@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { WAYS, boardAt, boardWay } from "../public/js/rescue-boarding.js";
+import { WAYS, boardAt, boardWay, wayAt } from "../public/js/rescue-boarding.js";
+import { soles } from "../../tools/gait_check.mjs";
+import * as figures from "../public/js/crew-figures.js";
 import * as models from "../public/js/rescue-models.js";
 import { DOOR_OPEN, DOOR_WIDE } from "../public/js/rescue.js";
 import { loadModules, makeRig } from "../../tools/crew_clip.mjs";
@@ -34,8 +36,10 @@ function vehicle(kind, door, roll = 0) {
 }
 /** Seat them t seconds into their way and give their parts the matrices they are drawn with. */
 function put(a, v, way, door, t, scale = 1) {
-  boardAt(way, v.body, 0, door, t, scale, flat, P, out);
+  boardAt(way, v.body, 0, door, t, scale, flat, P, out, a.tread.contacts);
   a.scale = scale; a.fin.set(P); a.x = out[0]; a.y = out[1]; a.z = out[2]; a.yaw = out[3]; a.roll = out[4]; a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
+  a.tread.clock(a.x, a.z, a.yaw, scale, 1 / 60);
+  a.tread.cut = true;
   a.set = a.tread.free = a.tread.held = true; a.tread.blend = 0; // as after castPlace()
   cl._rig(a);
 }
@@ -63,9 +67,46 @@ describe("in and out of the vehicles", () => {
     expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055); // as deep as a cushion gives
   });
 
+  it.each([0, 1])("holds the rendered boot on the road as the medic pivots, door %i", door => {
+    const a = person("MEDIC"), way = boardWay("medicalCar", door), v = vehicle("medicalCar", door);
+    const foot = 12 * door, xyz = new Float64Array(24);
+    let drift = 0, height = 0;
+    for (let i = 0; i <= 144; i++) {
+      const t = i / 60;
+      put(a, v, way, door, t);
+      const marker = wayAt(way, t);
+      if (marker[9] > 0.0001) continue;
+      soles(figures, a, xyz);
+      // The ankle's projection lies 55 mm forward from the heel towards the ball.
+      const at = j => xyz[foot + j] + (xyz[foot + 6 + j] - xyz[foot + j]) * 55 / 170;
+      drift = Math.max(drift, Math.hypot(at(0) - (door ? -1 : 1) * marker[8], at(2) - marker[10]));
+      height = Math.max(height, Math.abs(at(1)));
+    }
+    expect(drift).toBeLessThan(0.01);
+    expect(height).toBeLessThan(0.015);
+  });
+
+  it.each([0, 1])("keeps the inside glove clear of the raised knee, door %i", door => {
+    const a = person("MEDIC"), way = boardWay("medicalCar", door), v = vehicle("medicalCar", door);
+    const f = new Float64Array(31 * 12), relaxed = [0, 0, 0, 0, 0], side = door ? 0 : 13;
+    const joint = index => new THREE.Vector3().fromArray(f, (index + side) * 12 + 9);
+    const near = new THREE.Vector3();
+    let gap = Infinity;
+    for (let i = 60; i <= 114; i++) {
+      put(a, v, way, door, i / 60);
+      f.set(a.fr.subarray(12, 24));
+      figures.bones(f, a.fin, relaxed, relaxed, a.fr.subarray(9, 12), [0, 1, 0], null, a.tread.leg, a.fr, 96);
+      const thigh = new THREE.Line3(joint(14), joint(16)), shin = new THREE.Line3(joint(16), joint(17));
+      for (const point of [joint(9), joint(10), joint(11)]) for (const bone of [thigh, shin]) {
+        gap = Math.min(gap, bone.closestPointToPoint(point, true, near).distanceTo(point));
+      }
+    }
+    expect(gap).toBeGreaterThan(0.115);
+  });
+
   it("the check does see somebody who stands upright in a cab", () => {
     const v = vehicle("craneFlatbed", 0), a = person("RECOVERY");
-    P.fill(0); a.scale = 1; a.fin.set(P); a.x = 0.56; a.y = 0; a.z = 3.1; a.yaw = 0; a.roll = a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
+    a.tread.contacts.fill(0); P.fill(0); a.scale = 1; a.fin.set(P); a.x = 0.56; a.y = 0; a.z = 3.1; a.yaw = 0; a.roll = a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
     cl._rig(a);
     expect(depthInVehicle(models, cl, a, v).deep).toBeGreaterThan(0.12);
   });

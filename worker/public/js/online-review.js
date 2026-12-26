@@ -1,0 +1,274 @@
+// Private reviews are an input log, never a trusted result or an uploaded lap.
+// Two controls every 25 ms, no SDP, network addresses, identities or positions.
+// v1 fixes the dry stock setup, starting grid and deterministic AI rules.
+import { RaceReplayRecorder } from "./replay.js";
+import { TICK_RATE } from "./sim.js";
+import { fnv1a64 } from "./world-colliders.js";
+
+const GROUP = 10, END = 180 * TICK_RATE, PAIR = 14, RETIRE = 32;
+const KEY = "apex.online.review.v1", WEEK = 7 * 86400000;
+const MAX_BYTES = 192 * 1024, MAX_MARKS = 32, MAX_AUTO = 96;
+const FAULTS = ["Track limits", "Missed checkpoint", "Invalid lap clock"];
+const AUTO = ["Contact", "Off track", ...FAULTS];
+const REASONS = ["Finish", "Dead heat", "Time limit", "Simulation error", "Retirement", "Void", ...FAULTS];
+const bounded = (x, hi, lo = 0) => Number.isInteger(x) && x >= lo && x <= hi;
+const metric = x => Math.min(999999, Math.max(0, Math.round(x || 0)));
+const stamp = x => typeof x === "string" && /^[a-zA-Z0-9 .,:/_=|+-]{1,240}$/.test(x);
+function check(ok, reason = "Invalid race review.") {
+  if (!ok) throw Error(reason);
+}
+function fields(o, keys) {
+  return !!o && typeof o === "object" && !Array.isArray(o) &&
+    Object.keys(o).length === keys.length && keys.every(k => Object.hasOwn(o, k));
+}
+
+function encode(bytes) {
+  let data = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    data += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(data);
+}
+function command(view, i) {
+  return {
+    steer: view.getInt16(i, true), throttle: view.getUint16(i + 2, true),
+    brake: view.getUint16(i + 4, true), flags: view.getUint8(i + 6),
+  };
+}
+const readPair = (view, i) => [command(view, i * PAIR), command(view, i * PAIR + 7)];
+const retired = q => q.flags === RETIRE;
+function markers(world, manual) {
+  // Keep the end of a long sequence, where the deciding incident occurred.
+  const events = (world.incidents ?? []).slice(-MAX_AUTO).map(({tick, kind, seats}) => ({tick, kind, seats: [...seats]}));
+  return events.concat(manual).sort((a, b) => a.tick - b.tick);
+}
+
+export class OnlineTape {
+  constructor(race) {
+    this.world = race.world;
+    this.view = new DataView(new ArrayBuffer(END / GROUP * PAIR));
+    this.seat = race.seat;
+    this.event = race.event;
+    this.count = 0;
+    this.checks = [];
+    this.manual = [];
+  }
+
+  // Only called for a verified pair about to be consumed by the official world.
+  record(pair) {
+    const { tick } = this.world;
+    if (tick !== this.count * GROUP || tick >= END) return;
+    if (tick && tick % TICK_RATE === 0) this.checks.push(this.world.stamp());
+    let i = this.count++ * PAIR;
+    for (const q of pair) {
+      this.view.setInt16(i, q.steer, true);
+      this.view.setUint16(i + 2, q.throttle, true);
+      this.view.setUint16(i + 4, q.brake, true);
+      this.view.setUint8(i + 6, q.flags);
+      i += 7;
+    }
+  }
+
+  mark() {
+    const tick = this.world.tick;
+    if (this.manual.length >= MAX_MARKS || this.manual.at(-1)?.tick === tick) return false;
+    this.manual.push({ tick, kind: "Marked", seats: [this.seat] });
+    return true;
+  }
+
+  finish(race) {
+    const { tick, sims } = this.world;
+    const result = race.phase === "done" ? race.result : null;
+    // Retirement consumes controls but spends no physics tick. A disconnect
+    // during confirmation keeps only the last simulated prefix.
+    const groups = Math.ceil(tick / GROUP) + Number(result?.reason === "Retirement");
+    if (!groups || this.count < groups || race.world !== this.world) return null;
+    const bytes = new Uint8Array(this.view.buffer, 0, groups * PAIR);
+    return {
+      v: 1, seat: this.seat, event: this.event, cars: sims.length, tick,
+      winner: result?.winner ?? -1, reason: result?.reason ?? "Void",
+      delay: metric(race.delay), rtt: metric(race.rtt), stalls: metric(race.stalls), worstWait: metric(race.worstWait),
+      checks: this.checks.slice(0, Math.floor((groups - 1) * GROUP / TICK_RATE)),
+      stamp: this.world.stamp(), incidents: markers(this.world, this.manual),
+      inputs: encode(bytes), checksum: fnv1a64(bytes).toString(16),
+    };
+  }
+}
+
+// Reject unknown metadata, extraneous groups and values the wire refuses.
+// Recheck the physics separately before presenting an imported review.
+function validate(log, event) {
+  check(fields(log, ["v", "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
+    "worstWait", "checks", "stamp", "incidents", "inputs", "checksum"]));
+  check(log.v === 1 && bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, END));
+  check(typeof log.event === "string" && /^[a-zA-Z0-9._:-]{1,200}$/.test(log.event));
+  check(log.event === event, "Open the same circuit and game version as the review.");
+  check(bounded(log.winner, log.cars - 1, -1) && REASONS.includes(log.reason));
+  check(bounded(log.delay, 500) && bounded(log.rtt, 450) && bounded(log.stalls, END / GROUP) && bounded(log.worstWait, 999999));
+  const retiring = log.reason === "Retirement";
+  if (log.reason === "Void") check(log.winner === -1);
+  if (retiring) check(log.tick % GROUP === 0 && log.tick < END);
+  const groups = Math.ceil(log.tick / GROUP) + Number(retiring);
+  check(groups > 0 && stamp(log.stamp) && Array.isArray(log.checks) &&
+    log.checks.length === Math.floor((groups - 1) * GROUP / TICK_RATE) && log.checks.every(stamp));
+  check(Array.isArray(log.incidents) && log.incidents.length <= MAX_AUTO + MAX_MARKS);
+  let marks = 0, last = 0, lastMark = -1;
+  for (const item of log.incidents) {
+    check(fields(item, ["tick", "kind", "seats"]) && bounded(item.tick, log.tick, last));
+    const seats = item.seats;
+    check(Array.isArray(seats) && seats.length === (item.kind === "Contact" ? 2 : 1) &&
+      seats.every(i => bounded(i, log.cars - 1)) && seats[0] !== seats[1]);
+    if (item.kind === "Marked") {
+      check(++marks <= MAX_MARKS && seats[0] === log.seat && item.tick !== lastMark);
+      lastMark = item.tick;
+    } else check(AUTO.includes(item.kind));
+    last = item.tick;
+  }
+  check(log.incidents.length - marks <= MAX_AUTO);
+  check(typeof log.inputs === "string" && log.inputs.length === 4 * Math.ceil(groups * PAIR / 3));
+  let data;
+  try { data = atob(log.inputs); } catch { throw Error("Invalid race controls."); }
+  check(data.length === groups * PAIR && btoa(data) === log.inputs);
+  const bytes = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; ++i) bytes[i] = data.charCodeAt(i);
+  // File corruption can change a control without changing the car (e.g. at
+  // rest). This checksum is not a signature or an identity claim.
+  check(log.checksum === fnv1a64(bytes).toString(16), "Review controls do not match the checksum.");
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < groups; ++i) {
+    const pair = readPair(view, i);
+    for (const q of pair)
+      check(q.steer !== -32768 && (q.flags < RETIRE || (retired(q) && !(q.steer || q.throttle || q.brake))));
+    const isFinalRetirement = retiring && i === groups - 1;
+    check(pair.some(retired) === isFinalRetirement);
+    if (isFinalRetirement) {
+      const winner = pair.every(retired) ? -1 : retired(pair[0]) ? 1 : 0;
+      check(log.winner === winner || (log.cars === 4 && log.winner === -1));
+    }
+  }
+  return view;
+}
+
+export function saveReview(log) {
+  try {
+    validate(log, log.event);
+    const raw = JSON.stringify([Date.now(), log]);
+    if (raw.length > MAX_BYTES) return false;
+    localStorage.setItem(KEY, raw);
+    return true;
+  } catch { return false; } // Quota or private-mode storage must never break a race.
+}
+export function clearReview() {
+  try { localStorage.removeItem(KEY); } catch { /* Storage unavailable. */ }
+}
+export function loadReview(event) {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    check(raw.length <= MAX_BYTES);
+    const [saved, log] = JSON.parse(raw);
+    const now = Date.now();
+    check(bounded(saved, now, now - WEEK));
+    validate(log, log.event);
+    return log.event === event ? log : null;
+  } catch { clearReview(); return null; }
+}
+export async function importReview(file, event) {
+  check(bounded(file?.size, MAX_BYTES, 1), "Choose a race review under 192 KB.");
+  let log;
+  try { log = JSON.parse(await file.text()); } catch { throw Error("Cannot read this race review."); }
+  validate(log, event);
+  return log;
+}
+export function downloadReview(log) {
+  validate(log, log.event);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(log)], { type: "application/json" }));
+  a.download = "apex-review.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Re-simulate on a clean world once, yielding during long races. Afterwards
+// arbitrary seeks and camera switches read a compact, interpolated frame cache.
+export async function replayReview(log, world, { signal, onProgress } = {}) {
+  const view = validate(log, log.event);
+  check(world.tick === 0 && world.sims.length === log.cars, "This review needs a fresh matching grid.");
+  const mismatch = "Review does not match the simulated race.";
+  const snapshots = new RaceReplayRecorder(), cars = RaceReplayRecorder.createSamplePool(log.cars);
+  const rivals = cars.slice(1);
+  // Reserve room for exact incident poses as well as the start and finish.
+  // The shared recorder rejects frames <1/30 s apart. Expand its private
+  // time axis so two marked ticks can be adjacent, then undo it on seek.
+  const marked = new Set(log.incidents.map(item => item.tick));
+  const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
+  const stride = Math.max(scale, Math.ceil(log.tick / (RaceReplayRecorder.MAX_FRAMES - 1 - marked.size)));
+  let pair = readPair(view, 0);
+  function capture() {
+    for (let i = 0; i < cars.length; ++i) {
+      const car = cars[i], state = world.states[i], sim = world.sims[i];
+      car.pos = state.pos;
+      car.quat = state.quat;
+      car.speed = state.speed;
+      car.steer = state.wheels[0].steer / 0.42;
+      car.wSpin = state.wheels[0].spin;
+      car.rpm = sim.rpm();
+      car.gear = sim.gear();
+      car.drs = sim.drsOpen();
+      car.damage = sim.damage(0);
+      car.compoundIdx = 1; // Medium
+      const q = world.inputs?.[i] ?? pair[i];
+      car.flags = (i < 2 ? 32 : 0) | (q?.brake > 13107 ? 2 : 0) | (world.out?.[i] ? 64 : 0);
+    }
+    snapshots.recordFrame(world.tick / TICK_RATE * scale, cars[0], rivals);
+  }
+
+  signal?.throwIfAborted();
+  capture();
+  let deadline = performance.now() + 8;
+  for (let i = 0; i < log.tick; ++i) {
+    if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
+    check(!world.result, mismatch);
+    world.step(pair);
+    const t = i + 1;
+    if (t === log.tick || t % stride === 0 || marked.has(t)) capture();
+    if (t % TICK_RATE === 0 && t / TICK_RATE <= log.checks.length)
+      check(world.stamp() === log.checks[t / TICK_RATE - 1], mismatch);
+    if (t % 64 === 0 && performance.now() >= deadline) {
+      onProgress?.(t / log.tick);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      deadline = performance.now() + 8;
+    }
+  }
+  check(world.tick === log.tick && world.stamp() === log.stamp, mismatch);
+  if (log.reason === "Retirement") {
+    const final = readPair(view, log.tick / GROUP), opponent = retired(final[0]) ? 1 : 0;
+    const winner = final.every(retired) || world.out[opponent] ? -1 : opponent;
+    check(!world.result && log.winner === winner, mismatch);
+  } else if (log.reason !== "Void")
+    check(world.result?.winner === log.winner && world.result?.reason === log.reason, mismatch);
+  const incidents = markers(world, log.incidents.filter(item => item.kind === "Marked"));
+  check(incidents.length === log.incidents.length && incidents.every((a, i) => {
+    const b = log.incidents[i];
+    return a.kind === b.kind && a.tick === b.tick && a.seats.join() === b.seats.join();
+  }), mismatch);
+  onProgress?.(1);
+  return player(log, view, incidents, snapshots, scale);
+}
+
+// Keep seeking independent of the replay world so its WASM heaps can be freed.
+function player(log, view, incidents, snapshots, scale) {
+  // Contact on tick 10 was caused by the first input, not the controls
+  // for tick 11. Retirement alone consumes a group without a physics step.
+  function inputsAt(tick) {
+    if (tick >= log.tick && log.reason === "Retirement") return readPair(view, log.tick / GROUP);
+    const t = Math.min(log.tick, Math.max(1, Math.round(tick)));
+    return readPair(view, Math.floor((t - 1) / GROUP));
+  }
+  return {
+    log, incidents, inputsAt,
+    getStartTime: () => 0, getEndTime: () => log.tick / TICK_RATE,
+    getFrameCount: () => snapshots.getFrameCount(),
+    sampleAt: (timeSec, outCars) => snapshots.sampleAt(timeSec * scale, outCars),
+  };
+}

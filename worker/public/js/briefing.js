@@ -14,7 +14,7 @@ export function ladder(entries, house, bestMs, ownKey = null) {
   const times = medalTimes(house, first?.ms ?? null), rows = [];
   if (first && (!ownKey || first.pubkey !== ownKey)) rows.push({ kind: "leader", name: String(first.name ?? ""), ms: first.ms, rank: 1 });
   if (times) for (const level of ["gold", "silver", "bronze"]) rows.push({ kind: level, name: `${MEDAL[level]} medal`, ms: times[level], won: mine !== null && mine <= times[level] });
-  if (mine !== null) rows.push({ kind: "you", name: "You", ms: mine, rank: list.length ? placeOf(list, mine, ownKey) : null });
+  if (mine !== null) rows.push({ kind: "you", name: "You", ms: mine, rank: ownKey && list.some(e => e.pubkey === ownKey && e.ms === mine) ? placeOf(list, mine, ownKey) : null });
   return rows.sort((a, b) => a.ms - b.ms || (a.kind === "you" ? -1 : 1));
 }
 
@@ -50,13 +50,13 @@ export function visitNews(before, now, entries = []) {
 
 /** One sentence: the nearest thing worth driving for. */
 export function nextStep({ entries = [], house = null, bestMs = null, ownKey = null, offline = false } = {}) {
-  if (offline && !entries.length && !(bestMs > 0)) return "No connection. You can drive; your laps are kept and sent later.";
-  if (!(bestMs > 0)) return entries.length ? "One clean lap puts you in the standings." : offline ? "Finish one clean lap." : "Nobody has set a time yet. One clean lap and you lead.";
+  if (offline && !entries.length && !(bestMs > 0)) return "No connection. Laps stay on this device.";
+  if (!(bestMs > 0)) return "Set your first clean lap.";
   const goal = nextGoal(entries, house, bestMs, { ownKey }), times = medalTimes(house, entries[0]?.ms ?? null), medal = nextMedal(bestMs, times);
   const person = goal && !goal.house ? goal : null;
   if (medal && (!person || bestMs - medal.ms <= person.gapMs)) return `${sec(bestMs - medal.ms)} s to ${MEDAL[medal.level].toLowerCase()}.`;
   if (person) return `${sec(person.gapMs)} s to ${goalName(person)} in P${person.rank}.`;
-  if (entries.length && entries[0].ms >= bestMs) return "You lead. The next one is after your time.";
+  if (entries.length && entries[0].ms >= bestMs) return ownKey && entries[0].pubkey === ownKey && entries[0].ms === bestMs ? "You lead." : "You matched or beat the fastest time shown.";
   return medalOf(bestMs, times) === "gold" ? "Gold is yours. Now for the drivers ahead." : "Next: a faster lap of your own.";
 }
 
@@ -106,6 +106,10 @@ export const briefing = {
     const goal = bestMs > 0 ? null : rows[rows.length - 1];
     $("ladder").replaceChildren(...rows.map((row) => {
       const li = el("li", `${row.kind}${row.won ? " won" : ""}${row === goal ? " first" : ""}`), name = el("span", "who", row.kind === "you" && row.rank ? `You, P${row.rank}` : row.name);
+      if (MEDAL[row.kind] && row.kind !== "author") {
+        name.textContent = MEDAL[row.kind];
+        name.append(el("span", "medalWord", " medal"));
+      }
       if (row.won) name.append(el("span", "sr", ", reached"));
       li.append(el("i"), name, el("b", "", fmtMs(row.ms)));
       return li;
