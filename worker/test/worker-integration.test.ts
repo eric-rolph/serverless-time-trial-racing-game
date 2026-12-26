@@ -136,6 +136,7 @@ interface MockKVHandle {
   store: Map<string, StoredKVRecord>;
   counts: { get: number; put: number; delete: number; list: number };
   onGet?: (key: string) => void;
+  beforePut?: (key: string) => Promise<void>;
 }
 
 function createMockKV(): MockKVHandle {
@@ -165,6 +166,7 @@ function createMockKV(): MockKVHandle {
       value: string | ArrayBuffer | ArrayBufferView,
       opts?: { metadata?: unknown; expirationTtl?: number },
     ) => {
+      if (handle.beforePut) await handle.beforePut(key);
       counts.put++;
       let stored: string | ArrayBuffer;
       if (typeof value === "string") {
@@ -1447,48 +1449,56 @@ describe("worker referee end-to-end integration", () => {
     expect(warmRes.lapTimeMs).toBe(freshRes.lapTimeMs);
   });
 
-  it("blocks concurrent WS bursts sharing one sessionToken and burns session tokens on failed heuristic/replay probes", async () => {
+  it("blocks concurrent WS claims by other drivers and lets the original driver check progress", async () => {
     const mockKv = createMockKV();
-    // Add async yield on sid: KV reads so concurrent submissions definitely race inside tryClaimSession
-    const origGet = mockKv.kv.get.bind(mockKv.kv);
-    (mockKv.kv as unknown as { get: (k: string, t?: string) => Promise<unknown> }).get = async (
-      key: string,
-      type?: string,
-    ) => {
-      if (key.startsWith("sid:")) await new Promise((r) => setTimeout(r, 5));
-      return origGet(key, type as never);
+    const env = makeEnv(mockKv.kv);
+    const [driver, other] = await Promise.all([makeDriverKeypair(), makeDriverKeypair()]);
+    const sess = await issueSession(env);
+    clockMs += cleanLapMs + 2_000;
+    const opts = { sessionToken: sess.token, behavior: buildCleanBehavior(cleanLapRaw, sess.sid) };
+
+    // Hold the first claim after the pending answer is visible but before
+    // sid is written. Neither a driver's name nor a timer orders the requests.
+    let reached!: () => void, resume!: () => void;
+    const pending = new Promise<void>((r) => { reached = r; });
+    const release = new Promise<void>((r) => { resume = r; });
+    let writes = 0;
+    mockKv.beforePut = async (key) => {
+      if (key !== `sid:${sess.sid}`) return;
+      writes++;
+      if (writes > 1) return;
+      reached();
+      await release;
     };
+    const send = async (kp: typeof driver, name: string) =>
+      (await submitSignedLap(env, kp, cleanLapRaw, { name, ...opts })).find((m) => m.type === "result")!;
+    const first = send(driver, "ConcurrentA");
+    try {
+      // A premature verdict should fail the test instead of waiting forever.
+      expect(await Promise.race([pending.then(() => true), first.then(() => false)])).toBe(true);
+      const [retry, reuse] = await Promise.all([send(driver, "Renamed"), send(other, "ConcurrentB")]);
+      expect(retry).toMatchObject({ status: "checking", retryAfterMs: 3000 });
+      expect(reuse).toMatchObject({
+        status: "rejected",
+        reason: "telemetry_tampered",
+        detail: "session_token_reused",
+      });
+    } finally {
+      resume();
+    }
+    const verdict = await first;
+    expect(verdict).toMatchObject({ status: "accepted" });
+    expect(await send(driver, "Renamed")).toEqual(verdict);
+    expect(writes).toBe(1);
+    expect([...mockKv.store.keys()].filter((k) => k.startsWith(`lb:${eventHashHex}:`))).toHaveLength(1);
+  });
+
+  it("burns session tokens on failed heuristic and replay probes", async () => {
+    const mockKv = createMockKV();
     const env = makeEnv(mockKv.kv);
     const kp = await makeDriverKeypair();
 
-    // 1. Two concurrent WS submissions sharing a single sessionToken: at most 1 accepted, 2nd session_token_reused
-    const raceSess = await issueSession(env);
-    clockMs += cleanLapMs + 2_000;
-    const raceBehavior = buildCleanBehavior(cleanLapRaw, raceSess.sid);
-    const [msgsA, msgsB] = await Promise.all([
-      submitSignedLap(env, kp, cleanLapRaw, {
-        name: "ConcurrentA",
-        sessionToken: raceSess.token,
-        behavior: raceBehavior,
-      }),
-      submitSignedLap(env, kp, cleanLapRaw, {
-        name: "ConcurrentB",
-        sessionToken: raceSess.token,
-        behavior: raceBehavior,
-      }),
-    ]);
-    const raceResults = [
-      msgsA.find((m) => m.type === "result")!,
-      msgsB.find((m) => m.type === "result")!,
-    ];
-    expect(raceResults.filter((r) => r.status === "accepted")).toHaveLength(1);
-    expect(
-      raceResults.filter(
-        (r) => r.status === "rejected" && r.reason === "telemetry_tampered" && r.detail === "session_token_reused",
-      ),
-    ).toHaveLength(1);
-
-    // 2. Probe failing heuristics_failed burns the sessionToken immediately
+    // 1. Probe failing heuristics_failed burns the sessionToken immediately
     const tasTicks = new LapInputs(8000);
     const levels = [0, 15000, -22000, 8000, 0, -15000, 26000, 0];
     for (let t = 0; t < 8000; t++) {
@@ -1519,7 +1529,7 @@ describe("worker referee end-to-end integration", () => {
       detail: "session_token_reused",
     });
 
-    // 3. Probe failing replay_mismatch burns the sessionToken immediately
+    // 2. Probe failing replay_mismatch burns the sessionToken immediately
     const replaySess = await issueSession(env);
     clockMs += cleanLapMs + 2_000;
     const replayRes = (
