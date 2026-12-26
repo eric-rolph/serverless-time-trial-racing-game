@@ -90,7 +90,12 @@ export function loadLand(site, hash = null) {
   if (cache.has(name)) return cache.get(name);
   const loader = typeof window === "undefined" ? null : new THREE.TextureLoader();
   const picture = async (url, set) => {
-    const t = await getPicture(url, async (here) => sizedTexture(await loader.loadAsync(here), false));
+    const t = await getPicture(url, async (here, compact) => {
+      const image = await loader.loadAsync(here);
+      if (!compact) return sizedTexture(image, false);
+      image.flipY = false;
+      return image;
+    });
     t.wrapS = THREE.RepeatWrapping;
     t.wrapT = THREE.ClampToEdgeWrapping;
     Object.assign(t, set);

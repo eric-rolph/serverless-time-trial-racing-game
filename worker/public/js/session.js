@@ -794,7 +794,7 @@ export const screens = {
     if (!career.data.g && place.id && (entries.length || house)) {
       career.adopt(circuitEntry(house?.author ?? null), bestMs, medalOf(bestMs, medalTimes(house, entries[0]?.ms)));
     }
-    challenge.arrive({ hash: place.id, entries, race: (entry, rank) => { picked = true; app?.race?.(entry, rank); }, archive: app?.archive });
+    challenge.arrive({ hash: place.id, entries, find: app?.raceChallenge, race: (entry, rank) => { picked = true; app?.race?.(entry, rank); }, archive: app?.archive });
   },
   /** The ghost for the next run, as chosen in Setup. A lap picked by hand stays until it is given back. */
   armGhost() {

@@ -46,11 +46,11 @@ export function tracksideTexture(name) {
   if (!image.data) { t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
   shared.set(name, t);
   if (inBrowser && !image.data) {
-    coming.push(picture(`/textures/${name}.webp`, async (here) => {
+    coming.push(picture(`/textures/${name}.webp`, async (here, compact) => {
       const img = new Image();
       img.src = here;
       await img.decode();
-      const image = await sized(img, true);
+      const image = compact ? img : await sized(img, true);
       t.dispose(); t.image = image; t.flipY = image === img; t.needsUpdate = true;
     }).catch(() => { /* the plain shade stays */ }));
   }

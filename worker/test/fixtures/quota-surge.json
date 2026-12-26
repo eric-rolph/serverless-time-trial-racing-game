@@ -1,0 +1,14 @@
+{
+  "data": {
+    "viewer": {
+      "accounts": [{
+        "workersInvocationsAdaptive": [{ "sum": { "requests": 74000, "errors": 12 } }],
+        "kvOperationsAdaptiveGroups": [
+          { "dimensions": { "actionType": "read" }, "sum": { "requests": 33000 } },
+          { "dimensions": { "actionType": "write" }, "sum": { "requests": 940 } }
+        ]
+      }]
+    }
+  },
+  "errors": null
+}

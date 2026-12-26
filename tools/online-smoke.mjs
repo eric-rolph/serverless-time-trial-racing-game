@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Two independent 3D clients, their normal controls and the real RTC data channel.
-// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap]
+// node tools/online-smoke.mjs [--dir dist] [--out path/to/screenshots] [--delay 35] [--lap] [--relay]
 // Requires Chrome and tools' Playwright dependency. Queue this GPU job on the shared PC.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 
 const { values } = parseArgs({ options: {
-  lap: { type: "boolean" },
+  lap: { type: "boolean" }, relay: { type: "boolean" },
   dir: { type: "string", default: "public" }, out: { type: "string" }, delay: { type: "string", default: "0" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
@@ -20,22 +21,45 @@ const delay = Number(values.delay);
 assert.ok(Number.isFinite(delay) && delay >= 0 && delay <= 150);
 if (values.out) mkdirSync(values.out, { recursive: true });
 
+assert.ok(!values.relay || (!delay && !values.lap), "test the relay separately");
+let relay, temp, credentials;
 const errors = [], pages = [];
 const both = fn => Promise.all(pages.map(fn));
 const redact = text => String(text).replace(/APEX1\.[IR]\.[^\s"']+/g, "<private code>");
 const picture = async (page, name) => {
   if (values.out) await page.screenshot({
     path: join(values.out, name + ".png"), timeout: 15000,
-    mask: [page.locator("#onlineIn:visible, #onlineOut:visible")], maskColor: "#223541",
+    mask: [page.locator("#onlineIn:visible, #onlineOut:visible, #onlineTicket:visible")], maskColor: "#223541",
   });
 };
 
 async function open(browser, url, seat) {
   const context = await browser.newContext({ viewport: { width: 1024, height: 640 }, serviceWorkers: "block" });
   const fail = message => errors.push("Driver " + (seat + 1) + " " + redact(message).slice(0, 240));
-  await context.routeWebSocket(/.*/, ws => { fail("unexpected WebSocket"); void ws.close(); });
+  if (relay) await context.addInitScript(() => { globalThis.apexRelay = "wss://relay.invalid/duel"; });
+  await context.routeWebSocket(/.*/, async ws => {
+    if (!relay || ws.url() !== "wss://relay.invalid/duel") {
+      fail("unexpected WebSocket");
+      return ws.close();
+    }
+    // Model the TLS reverse proxy on loopback. No external host or real tickets.
+    const { WebSocket } = await import("ws");
+    const socket = new WebSocket("ws://127.0.0.1:" + relay.port + "/duel", { origin: "https://game.example" });
+    socket.on("message", data => ws.send(data.toString()));
+    socket.on("error", () => fail("relay error"));
+    socket.on("close", () => void ws.close());
+    ws.onClose(() => socket.close());
+    ws.onMessage(data => {
+      if (socket.readyState === WebSocket.CONNECTING) socket.once("open", () => socket.send(data));
+      else if (socket.readyState === WebSocket.OPEN) socket.send(data);
+    });
+  });
   await context.route("**/*", route => {
     const req = route.request();
+    if (values.dir === "dist" && !values.lap && req.url().startsWith(url + "api/")) {
+      fail("unexpected referee request");
+      return route.abort();
+    }
     if (req.method() !== "GET" || !req.url().startsWith(url)) {
       fail("blocked " + req.method() + " " + new URL(req.url()).pathname);
       return route.abort();
@@ -183,6 +207,14 @@ try {
   const args = ["--enable-gpu", "--ignore-gpu-blocklist", "--mute-audio", "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"];
   if (process.platform === "win32") args.push("--use-angle=d3d11");
+  if (values.relay) {
+    const { initialize, serve, tickets } = await import("./duel-relay.mjs");
+    temp = mkdtempSync(join(tmpdir(), "apex-relay-smoke-"));
+    const state = join(temp, "private");
+    initialize(state, "https://game.example", 1);
+    relay = await serve(state, 0);
+    credentials = tickets(state);
+  }
   browser = await chromium.launch({ channel: "chrome", args });
   await Promise.all([0, 1].map(i => open(browser, url, i)));
   const [host, guest] = pages;
@@ -192,12 +224,20 @@ try {
     await page.locator("#onlineRoom[open]").waitFor();
     await page.locator("#onlineStun").uncheck();
   });
-  await host.locator("#onlineCreate").click();
-  await passCode(host, guest);
-  await picture(host, "invitation");
-  await guest.locator("#onlineJoin").click();
-  await passCode(guest, host);
-  await host.locator("#onlineAccept").click();
+  if (relay) {
+    await both(async (page, i) => {
+      await page.locator("#onlineRelay summary").click();
+      await page.locator("#onlineTicket").fill(i ? credentials.guest : credentials.host);
+      await page.locator("#onlineConnectRelay").click();
+    });
+  } else {
+    await host.locator("#onlineCreate").click();
+    await passCode(host, guest);
+    await picture(host, "invitation");
+    await guest.locator("#onlineJoin").click();
+    await passCode(guest, host);
+    await host.locator("#onlineAccept").click();
+  }
   await both(page => page.locator("#onlineReady").waitFor({ state: "visible" }));
   await picture(guest, "paired");
   if (values.lap) {
@@ -241,4 +281,6 @@ try {
 } finally {
   practice.kill();
   await browser?.close();
+  await relay?.close();
+  if (temp && temp.startsWith(join(tmpdir(), "apex-relay-smoke-"))) rmSync(temp, { recursive: true, force: true });
 }

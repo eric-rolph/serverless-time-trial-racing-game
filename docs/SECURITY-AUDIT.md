@@ -28,7 +28,7 @@ This document records the comprehensive security audit of the `sttr-referee` Clo
 - **Risk**: KV `lb:*` entries and metadata carried no cryptographic MAC; any corrupted or unauthorized KV write could inject arbitrary times (`0:00.002`) onto the public leaderboard.
 - **Fix**:
   - Every standings entry is sealed with a domain-separated server **HMAC-SHA256 attestation** (`sttr-lb-entry-v1` -> `entry.mac`) binding `eventKey`, `pubkey`, `name`, `ticks`, `ms`, `stateHash`, `logSha256`, `trust`, `flags`, `fp`, and `submittedAt`.
-  - Every `/api/leaderboard` read verifies entry MACs in constant time (`crypto.subtle.verify`) and quarantines/strips any tampered row.
+  - The referee verifies entry MACs with `crypto.subtle.verify` when building the public board. Cached responses reuse that verified snapshot. Claims, duplicate checks and ranking decisions read current verified records. [Snapshot rules](CONTRACTS.md#7-leaderboard-cloudflare-kv-binding-leaderboard)
   - Exposes a deterministic SHA-256 **Leaderboard Root Digest** (`digest` + `X-Leaderboard-Root` header) and transparency endpoint `GET /api/integrity`.
 
 ### Finding 3 — Cross-POP KV Eventual-Consistency & TOCTOU Races (`CRITICAL`)
@@ -44,6 +44,7 @@ This document records the comprehensive security audit of the `sttr-referee` Clo
 ### Finding 4 — Offline Solver Legacy Bypass & Soft-Flagged Physical Impossibilities (`HIGH`)
 - **Risk**: Omitting `sessionToken` + `behaviorJson` added only 1 advisory flag (`no_session_proof`), and `session_clock_impossible` (finishing an 85 s lap in 2 s of wall-clock time) or `synthetic_dom_events` (`untrustedEventCount > 0`) only added 1 flag — passing the `>= 2` flag gate.
 - **Fix**:
+  - The browser asks for a challenge only on a ranked start. A failed or late challenge leaves that run local. The referee still checks every submission.
   - Production sets `REQUIRE_SESSION_PROOF = "true"` in `worker/wrangler.toml`, hard-rejecting submissions lacking a live `/api/session` token or signed `RuntimeBehaviorV1`.
   - `session_clock_impossible`, `synthetic_dom_events`, and `telemetry_log_mismatch` are now **hard rejections** (`telemetry_tampered`).
   - `/api/session?pk=<pubkey16>` cryptographically binds session tokens to both the driver's Ed25519 pubkey prefix (`pk`, hard-rejected on mismatch) and a privacy-preserving HMAC of the client IP subnet (`iph`).
@@ -76,7 +77,8 @@ This document records the comprehensive security audit of the `sttr-referee` Clo
 
 ### Finding 9 — Cost of One Request (`LOW`)
 - No CPU limit of our own is set: the account is on the free plan, where Cloudflare refuses one, so only Cloudflare's own cap applies. On Workers Paid, set `limits.cpu_ms = 5000`. The longest lap that counts (180 s) took 0.9 to 1.3 s of CPU in a fresh instance on a busy desktop computer. This has not been measured on Cloudflare's own machines.
-- `/api/track/<hash>` and `/api/sim/<hash>` may be cached for a year, because the name is the hash. A hash that is not live is sent on to `/current` and never cached.
+- Bundled clients use static physics and circuit files under `/f/`. The referee checks the event and replays the input against its own staged files. See [Scaling](SCALING.md) and [quota checks](QUOTAS.md).
+- Legacy routes `/api/track/<hash>` and `/api/sim/<hash>` may be cached for a year, because the name is the hash. A hash that is not live is sent on to `/current` and never cached.
 - The daily check (`tools/live_check.mjs`) and the archive (`tools/archive_circuit.mjs`) only read. The check blocks every other request and every WebSocket inside its browser. The archive holds times and medals, no names and no public keys.
 
 ## 3. Automated 3-Day Procedural Track Rotation

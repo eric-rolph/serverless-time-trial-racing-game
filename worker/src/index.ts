@@ -9,6 +9,7 @@ import SIM_WASM_BYTES from "../assets/sim_wasm.bin";
 import TRACK_BIN from "../assets/track.bin";
 
 import { verifyAndAnalyzeBehavior } from "./behavior";
+import { BoardSnapshots, BOARD_FRESH_MS, BOARD_RETRY_S } from "./board-snapshot";
 import {
   AI_DAILY_SOFT_CAP_NEURONS,
   adaptAIRace,
@@ -288,6 +289,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   const trackHash = fnv1a64(trackBytes);
   const trackHashHex = hex64(trackHash);
   const simHashHex = hex64(fnv1a64(simBytes));
+  const boards = new BoardSnapshots({ track: trackHashHex, sim: simHashHex });
 
   // A change of physics or of what stands beside the road creates a new competition even on the same circuit.
   const eventKey = (track: string) => `${track}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
@@ -419,7 +421,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     return new Response(body, { headers });
   };
 
-  function handleSubmission(ws: WebSocket, env: Env, ctx: ExecutionContext, ip: string | null): void {
+  function handleSubmission(ws: WebSocket, env: Env, ctx: ExecutionContext, ip: string | null, origin: string): void {
     ws.accept();
     let header: SubmitHeader | null = null;
     let settled = false;
@@ -468,7 +470,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
               return;
             }
             try {
-              await processLog(ws, env, h, raw, ip);
+              await processLog(ws, env, h, raw, ip, origin);
             } catch (err) {
               safeSend(
                 ws,
@@ -499,6 +501,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     header: SubmitHeader,
     raw: ArrayBuffer,
     ip: string | null,
+    origin: string,
   ): Promise<void> {
     const rawBytes = new Uint8Array(raw);
     const done = (msg: Record<string, unknown>) => {
@@ -731,7 +734,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     };
     try {
       await judge({
-        ws, env, header, raw, rawBytes, log, pubkeyHex, ledger, masterSecret, logSha256, hasBehavior, combinedFlags,
+        origin, ws, env, header, raw, rawBytes, log, pubkeyHex, ledger, masterSecret, logSha256, hasBehavior, combinedFlags,
         heuristicContext, labels, settle,
       });
     } catch (err) {
@@ -788,6 +791,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   }
 
   interface Submission {
+    origin: string;
     ws: WebSocket;
     env: Env;
     header: SubmitHeader;
@@ -995,6 +999,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     }
 
     if (improved) {
+      await boards.invalidate(submission.origin, evKey);
       await env.LEADERBOARD.put(`log:${evKey}:${pubkeyHex.slice(0, 16)}`, raw, {
         expirationTtl: 30 * 24 * 3600,
       });
@@ -1208,6 +1213,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     // Promote the verified replay log so other drivers can race this newly claimed ghost!
     const stagedLogKey = `unclaimed-log:${activeEvKey}:${pubkeyHex}`;
     if (improved) {
+      await boards.invalidate(new URL(request.url).origin, activeEvKey);
       const stagedLog = await env.LEADERBOARD.get(stagedLogKey, "arrayBuffer");
       if (stagedLog) {
         await env.LEADERBOARD.put(`log:${activeEvKey}:${pubkeyHex.slice(0, 16)}`, stagedLog, {
@@ -1393,31 +1399,39 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           return binaryWithEtag(request, simBuf, "application/wasm", "x-sim-hash", simHashHex, true);
 
         case "/api/leaderboard": {
+          if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "GET only" }, 405);
           const track = url.searchParams.get("track") ?? trackHashHex;
           if (!/^[0-9a-f]{16}$/.test(track)) return json({ error: "bad track hash" }, 400);
-          const ledger = createLedgerClient(env.REFEREE_LEDGER);
-          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+          // Old events are in the static archive. Never create a storage read or
+          // an independent cache key for an arbitrary track supplied by a visitor.
+          if (track !== trackHashHex) return json({
+            error: "track_mismatch", live: { track: trackHashHex, sim: simHashHex }, rotation: currentRotationInfo(),
+          }, 409, { "cache-control": "no-store" });
           const evKey = eventKey(track);
-          const { entries, chainHead } = await loadVerifiedStandings(env, ledger, secret, evKey, 100);
-          const digest = await computeLeaderboardDigest(evKey, entries);
-          return json(
-            {
-              track,
-              sim: simHashHex,
-              event: evKey,
-              rotation: currentRotationInfo(),
-              // What is checked now, whichever circuit was asked for: an open page learns of the change from this
-              live: { track: trackHashHex, sim: simHashHex },
-              digest,
-              chainHead,
-              entries,
-            },
-            200,
-            {
-              "cache-control": "public, max-age=15, stale-while-revalidate=30",
-              "x-leaderboard-root": digest,
-            },
-          );
+          const board = await boards.read(url.origin, track, evKey, async () => {
+            const ledger = createLedgerClient(env.REFEREE_LEDGER);
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            return loadVerifiedStandings(env, ledger, secret, evKey, 100);
+          });
+          if (!board) return json({ error: "standings_unavailable" }, 503, {
+            "retry-after": String(BOARD_RETRY_S), "cache-control": "no-store",
+          });
+          const etag = `"${board.digest}-${board.generatedAtMs}"`;
+          const expires = Math.min(board.generatedAtMs + BOARD_FRESH_MS, board.rotation.nextRotationMs);
+          const maxAge = Math.max(0, Math.min(15, Math.floor((expires - Date.now()) / 1000)));
+          const headers: Record<string, string> = {
+            ...SECURITY_HEADERS,
+            "access-control-allow-origin": "*",
+            "content-type": "application/json",
+            "cache-control": board.stale ? "no-store" : `public, max-age=${maxAge}, must-revalidate`,
+            "x-leaderboard-root": board.digest,
+            "x-leaderboard-stale": String(board.stale),
+          };
+          if (!board.stale) {
+            headers.etag = etag;
+            if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+          }
+          return new Response(request.method === "HEAD" ? null : JSON.stringify(board), { headers });
         }
 
         case "/api/ai/status": {
@@ -1668,7 +1682,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
             }
           }
           const pair = new WebSocketPair();
-          handleSubmission(pair[1], env, ctx, ip);
+          handleSubmission(pair[1], env, ctx, ip, url.origin);
           return new Response(null, { status: 101, webSocket: pair[0] });
         }
 

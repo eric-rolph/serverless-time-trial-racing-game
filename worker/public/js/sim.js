@@ -1,5 +1,5 @@
 // Browser host for sim.wasm — the same canonical binary the referee replays
-// (fetched from /api/sim/current so client and validator can never diverge).
+// (the deployed page names the exact kernel and its referee hash).
 
 import { get } from "./loader.js";
 
@@ -74,9 +74,10 @@ let cachedModule = null;
 export class Sim {
   static async load() {
     if (!cachedModule) {
-      const resp = await get("/api/sim/current");
+      const circuit = globalThis.apexCircuit;
+      const resp = await get(circuit?.sim ?? "/api/sim/current");
       if (!resp.ok) throw new Error(`sim fetch failed: ${resp.status}`);
-      Sim.build = resp.headers.get("x-sim-hash") ?? "legacy";
+      Sim.build = circuit?.simHash ?? resp.headers.get("x-sim-hash") ?? "legacy";
       // Streaming compile overlaps download and compilation, but the engine
       // requires content-type application/wasm. Branch BEFORE touching the
       // body — a Response body is single-use.

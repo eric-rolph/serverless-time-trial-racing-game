@@ -268,17 +268,20 @@ Max size ≈ 576 KiB — fits one WebSocket binary message (< 1 MiB Workers limi
 
 ## 5. WebSocket protocol — `wss://…/api/submit` & `GET /api/session`
 
-Before starting a competitive run, clients request a stateless HMAC-signed session
-challenge from `GET /api/session` → `{ token, sid, issuedAtMs, track, sim }`.
+The browser starts with **Ranked** off. Only a ranked attempt needs a fresh HMAC-signed
+challenge from `GET /api/session?pk=<pubkey16>` → `{ token, sid, issuedAtMs, track, sim, event, rotation }`.
+If the challenge is unavailable or mismatched, the browser starts a local run.
+A late response cannot promote a lap already underway. Production requires all
+three proof fields below.
 
 Client sends one JSON text frame, then one binary frame:
 
 ```json
 { "type": "submit", "pubkey": "<base64 32B>", "sig": "<base64 64B>",
   "name": "<display name ≤ 24 chars>", "logBytes": 123456,
-  "sessionToken": "<optional HMAC session token>",
-  "behaviorJson": "<optional canonical JSON string of RuntimeBehaviorV1>",
-  "behaviorSig": "<optional base64 64B Ed25519 over sttr-behavior-v1 || behaviorJson>" }
+  "sessionToken": "<HMAC session token>",
+  "behaviorJson": "<canonical JSON string of RuntimeBehaviorV1>",
+  "behaviorSig": "<base64 64B Ed25519 over sttr-behavior-v1 || behaviorJson>" }
 ```
 
 Server responses (JSON text frames):
@@ -297,15 +300,15 @@ Server responses (JSON text frames):
   "detail": "…" }
 ```
 
-- Session tokens are **single-use**: once a validated submission consumes `sid`,
-  re-submitting with the same `sessionToken` hard-rejects with
-  `reason: "telemetry_tampered"`, `detail: "session_token_reused"`.
+- Session tokens are **single-use**. The production ledger can return the original
+  result for the same key and log. Using that token for another log is rejected
+  with `reason: "telemetry_tampered"`, `detail: "session_token_reused"`.
 - Logs exceeding `MAX_LOG_BYTES` (1 MiB) — whether declared in `header.logBytes`
   or observed on the binary frame — reject with `reason: "too_large"`.
 
 ## 6. Heuristic & behavioral gate (anti-TAS telemetry analysis — ADR-006 / ADR-009)
 
-Runs across all four LAPLOG channels (`steer`, `throttle`, `brake`, `flags`), optional
+Runs across all four LAPLOG channels (`steer`, `throttle`, `brake`, `flags`),
 signed `RuntimeBehaviorV1` telemetry + server session challenge, and top leaderboard
 behavioral fingerprints before the expensive replay:
 
@@ -339,17 +342,26 @@ leaderboard entry for audit.
 - The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. It is 3 since the barriers were closed around everything hard: masts, light panels and screens stand behind rails, and tyres lie before rail ends and walls that are met head-on; a lap from before gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
-  identically in KV entry `metadata` so `GET /api/leaderboard` reads top 100
-  from a single `kv.list()` without N+1 `kv.get()` calls.
-  KV list is lexicographic ⇒ prefix scan returns ascending lap times for free.
+  in KV entry `metadata` so `kv.list()` can return laps in time order without
+  reading each value. Legacy entries can require extra reads. When the ledger
+  is enabled, the referee merges verified results from both stores and keeps
+  the fastest time per driver.
 - Personal best: `best:{event}:{pubkey_hex}` → ticks. New entry written
   only on improvement; the superseded `lb:` key is deleted.
 - Replay input is stored at `log:{event}:{pubkey_hex[:16]}` (30-day TTL).
 - Single-use session markers are stored at `sid:{session_id}` (TTL 6h + 5m;
   written only on validated submission, 0 KV writes on `GET /api/session`).
-- `GET /api/leaderboard?track=<hex>` → top 100 JSON with track and simulation
-  hashes (`cache-control: public, max-age=15, stale-while-revalidate=30`).
-- `GET /api/track/current` → active track.bin (binary) + `x-track-hash` header.
+- `GET /api/leaderboard?track=<hex>` returns up to 100 verified standings with
+  `event`, `track`, `sim`, `generatedAtMs`, `digest` and `stale`. The edge can reuse
+  a snapshot for 60 seconds. On an upstream failure, it can serve a snapshot
+  younger than five minutes within the same rotation, marked stale and
+  `no-store`. Without one, the response is 503 with `Retry-After`. A different
+  circuit returns 409 and the live hashes without a storage read.
+- A matching build may include a static `/f/<hash>/standings.json`. All snapshots
+  are display data. The referee uses current verified records for decisions.
+- The deployed browser loads `/f/<track_hash>/track.bin` and `/f/<sim_hash>/sim.wasm`
+  from the page's `apexCircuit` manifest. The legacy `/api/track/current` and
+  `/api/sim/current` endpoints remain available to other clients.
 
 ## 8. Track data: `TRK1` (little-endian)
 

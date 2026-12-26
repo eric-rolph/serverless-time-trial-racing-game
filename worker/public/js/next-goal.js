@@ -152,7 +152,7 @@ export function drawBoard(list, { entries, house, ownKey, bestMs, armedKey = nul
   if (offline) out.push(line(mine === null ? "No connection. Your own times stay on this device." : `No connection. Your own times are still here: best ${fmtMs(mine)}.`));
   else if (!rows.some((r) => !r.house)) {
     const gold = medalTimes(house)?.gold;
-    out.push(line(`Nobody has set a time yet.${gold ? ` Gold target ${fmtMs(gold)}.` : " Be the first."}`));
+    if (gold) out.push(line(`Gold target ${fmtMs(gold)}`));
   }
   const gap = (ms) => {
     if (mine === null || ms === mine) return cell("toYou", "");

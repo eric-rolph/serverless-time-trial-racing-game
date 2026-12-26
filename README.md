@@ -5,7 +5,7 @@
 [![Physics](https://img.shields.io/badge/Physics-400%20Hz%20%2F%201600%20Hz%20WASM-ff3b2e?style=flat)](#architecture)
 [![Renderer](https://img.shields.io/badge/Renderer-Three.js%20PBR%20%2B%20Rust%20wgpu-1f6feb?style=flat)](#layout)
 
-Apex is an open-wheel racing sim that runs in your browser. Drive against the clock, against the ghost of any lap on the standings, or against a grid of rivals, on a circuit that changes every three days. Before a lap counts, a server drives your inputs again through the same physics to check that it was real.
+Apex is an open-wheel racing sim that runs in your browser. Drive against the clock, against the ghost of any lap on the standings, or against a grid of rivals, on a circuit that changes every three days. Before a ranked lap reaches the standings, the referee replays your inputs through the same physics.
 
 **[▶ Play in the browser](https://sttr-referee.ericrolph.workers.dev)** · [Driving guide](docs/DRIVING-GUIDE.md) · [Development guide](docs/DEVELOPMENT.md)
 
@@ -15,7 +15,7 @@ Apex is an open-wheel racing sim that runs in your browser. Drive against the cl
 
 | Session | What it is | Ranked |
 | --- | --- | --- |
-| **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Yes |
+| **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Opt in |
 | **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with active front and rear wings, a hybrid power unit, stewards and pit stops. Six circuits in a row make a season | No |
 | **Practice** | Repeat one turn, watch a guide lap, drive freely, or do any of it in the rain | No |
 | **[Online duel](docs/ONLINE.md)** | Invite a friend to a one-lap 3D race with contact. Both browsers verify the inputs and simulate both cars | No |
@@ -67,13 +67,15 @@ node tools/practice.mjs --open
 
 ## What the live site sends and stores
 
-**Time trial.** When you complete a valid lap, the game sends your recorded inputs to the referee. The lap also carries the driving help you used and measurements used to spot bots, such as frame timing and how long keys are held. If the connection breaks, the lap waits on your device and is sent later. Your driver name, time and lap recording are public once the lap is on the standings. A lap without a name stays off the standings until you add one.
+**Time trial.** Ranked is off by default. Clean laps can set a personal best on this device. To compete for a place on the standings, turn on **Ranked** and select **Drive ranked**. If the referee is unavailable at the start, you can still drive locally.
+
+**Ranked laps.** The game sends your recorded inputs to the referee. The lap also carries the driving help you used and measurements used to spot bots, such as frame timing and how long keys are held. If the connection breaks, the lap waits on your device and is sent later. Your driver name, time and lap recording are public once the lap is on the standings. A lap without a name stays off the standings until you add one.
 
 **Past circuits.** When a circuit is over, the site keeps its final times and the three fastest laps, without driver names.
 
-**Race.** The site sends race settings, lap times and positions to choose rivals and adjust them.
+**Race.** Your browser chooses the rivals and runs the race locally. Qualifying and race laps stay off the standings.
 
-**Online duel.** Exchange invite codes only with a trusted friend. Browser-to-browser WebRTC can reveal your IP address to that driver. Optional Cloudflare STUN helps find a direct route. Race inputs travel between the two players, and the results stay off the leaderboard. [Connection guide and limits](docs/ONLINE.md)
+**Online duel.** Exchange invite codes only with a trusted friend. Browser-to-browser WebRTC can reveal your IP address to that driver. Optional Cloudflare STUN helps find a direct route. If both players opt into a [private relay](docs/RELAY.md), its operator can see their inputs. Results stay off the leaderboard. [Connection guide and limits](docs/ONLINE.md)
 
 **Race engineer.** The voice is off by default. If you turn it on, the text of each radio line goes to the server to be spoken.
 
@@ -85,12 +87,12 @@ Settings, personal bests, medals, your season and your signing key are stored in
 
 ## Architecture
 
-The physics engine is compiled once to WebAssembly. The browser, the native client and the referee all run it. Strict floating-point settings make it give the same answer in each, so the referee never has to trust the client. It only needs the signed input log.
+The physics engine is compiled once to WebAssembly. The browser, the native client and the referee all run it. The deployed game loads its physics and circuit as static files. Solo driving, local AI and direct duels work independently of the ranked service. For ranked attempts, the browser gets a session challenge before the start and signs the input log and driving telemetry.
 
 ```text
-Your controls
-→ Browser or Rust client, 400 Hz
-→ Input log, Ed25519-signed, ~400 KB
+Ranked time trial
+→ Browser, 400 Hz
+→ Signed input log, behavior and session proof
 → Cloudflare Worker referee
    1. Checks the signature
    2. Looks for scripted driving
@@ -116,6 +118,8 @@ Read the [architecture](docs/ARCHITECTURE.md) for the details and the [developme
 | Race in the native Rust client | [Run the native client](docs/DEVELOPMENT.md#run-the-native-client) |
 | Run the tests and benchmarks | [Reproduce the checks](docs/DEVELOPMENT.md#reproduce-the-checks) |
 | Deploy the Worker | [Deploy](docs/DEVELOPMENT.md#deploy) |
+| Prepare for a traffic spike | [Scaling and outage tests](docs/SCALING.md) · [Check quotas](docs/QUOTAS.md) |
+| Offer a private relay for blocked connections | [Host and limit a relay](docs/RELAY.md) |
 | Edit the car in Blender | [Edit the AR-01](docs/DEVELOPMENT.md#edit-the-ar-01) |
 
 ## Layout

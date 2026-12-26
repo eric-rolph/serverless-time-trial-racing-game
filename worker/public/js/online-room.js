@@ -6,12 +6,13 @@ import { OnlineRace } from "./online-race.js";
 export function onlineRoom({ event, enabled, prepare, start, finish, exit, sample }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
+  const relay = el("Relay"), ticket = el("Ticket");
   let link, race, busy = false, preparing = false;
   const status = (msg, bad = false) => {
     el("Status").textContent = msg;
     el("Status").toggleAttribute("data-error", bad);
   };
-  const clearCodes = () => { out.value = input.value = ""; };
+  const clearCodes = () => { out.value = input.value = ticket.value = ""; };
   function controls() {
     el("Create").disabled = el("Stun").disabled = busy;
     el("Join").disabled = el("Accept").disabled = busy || !input.value.trim();
@@ -41,6 +42,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     clearCodes();
     el("Pair").hidden = el("Grid").hidden = ready.hidden = el("Hud").hidden = true;
     if (!box.open) box.showModal();
+    relay.hidden = !globalThis.apexRelay || !!race || link?.relayed;
     finish();
     status(reason, true);
   }
@@ -58,7 +60,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     if (r.phase === "live") return;
     if (r.phase === "sync") return status("Synchronising the start lights…");
     clearCodes();
-    el("Pair").hidden = true;
+    el("Pair").hidden = relay.hidden = true;
     el("Grid").hidden = ready.hidden = false;
     el("Mine").textContent = r.localReady ? "Ready" : "Grid " + (r.seat + 1);
     el("Peer").textContent = r.peerReady ? "Ready" : "Grid " + (2 - r.seat);
@@ -71,16 +73,16 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       if (!box.open) box.showModal();
       finish();
       status(reason + " · " + (tick / 400).toFixed(3) + " s · Both simulations agree");
-    } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : "Connected directly. Choose Ready to race.");
+    } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : link.relayed ? "Relay connected. Choose Ready to race." : "Connected directly. Choose Ready to race.");
     controls();
   }
   function connect(seat) {
     disconnect();
     const l = link = new OnlineLink({
       stun: el("Stun").checked,
-      onOpen() {
+      onOpen(assignedSeat = seat) {
         if (l !== link) return;
-        race = new OnlineRace({ event, seat, send: p => l.send(p), change, sample });
+        race = new OnlineRace({ event, seat: assignedSeat, send: p => l.send(p), change, sample });
         race.open();
       },
       onStatus: msg => { if (l === link) status(msg); },
@@ -126,6 +128,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     el("Sender").hidden = el("Accept").hidden = el("Grid").hidden = ready.hidden = true;
     el("Join").hidden = el("First").hidden = el("Receiver").hidden = false;
     el("Pair").hidden = false;
+    relay.hidden = !globalThis.apexRelay;
+    relay.open = false;
     el("InLabel").textContent = "Or paste a friend’s invite";
     el("Copy").textContent = "Copy";
     status("");
@@ -133,6 +137,15 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     box.showModal();
     if (!globalThis.isSecureContext || !globalThis.crypto?.subtle || !globalThis.RTCPeerConnection)
       failed("Use HTTPS or localhost in a browser with WebRTC support.");
+  };
+  el("ConnectRelay").onclick = () => {
+    if (!globalThis.apexRelay || race || !box.open || relay.hidden) return;
+    const code = ticket.value.trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return status("Enter your one-use ticket.", true);
+    const connection = connect();
+    el("Pair").hidden = relay.hidden = true;
+    try { connection.relay(code); }
+    catch { failed("Relay unavailable. Try a direct race."); }
   };
   el("Create").onclick = () => exchange("create");
   el("Join").onclick = () => exchange("join");

@@ -14,7 +14,7 @@ import { CAR, brakePedalAt } from "./car-data.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, RIM_LOCK_DEG, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { rimDeg } from "./onboard-motion.js";
-import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, fetchAIGrid, buildLocalFallbackGrid } from "./ai-race.js";
+import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
 import {
@@ -33,6 +33,7 @@ import * as lapApi from "./lap.js";
 import { archive } from "./archive.js";
 import { houseLaps, medalFor } from "./house-laps.js";
 import { outbox } from "./outbox.js";
+import { BoardFeed } from "./board-feed.js";
 import { RotationWatch, rotationText } from "./rotation-watch.js";
 import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
@@ -67,7 +68,7 @@ import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
 import { moodFor } from "./track-moods.js";
 import { graphicsControls } from "./graphics.js";
-import { handheld } from "./graphics-levels.js";
+import { firstLevel, handheld } from "./graphics-levels.js";
 import { cardOf, keepWay, pictureArrives, plainer, MOST_TEXTURES, refused, texturesOf, wayFor } from "./picture-check.js";
 import { PostProcessPipeline } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
@@ -127,11 +128,11 @@ addEventListener("unhandledrejection", (e) => {
   // Later on the parts that use the network say themselves what did not work
   if (document.body.classList.contains("loading")) setStatus(`The game could not start: ${e.reason?.message ?? e.reason}. Reload to try again.`, "bad");
 });
-let sim, trackBuf, track, practice, localServer, wet = false, selectedCircuit = "current";
+let sim, trackBuf, track, trackHash, practice, localServer, wet = false, selectedCircuit = "current";
 let pastCircuit = null; // what archive.open() returned, when the page was opened for a circuit of the past
 const circuitStyles = { club: "Club", current: "National", gp: "Grand Prix" };
 async function practiceCircuit(id) {
-  const url = id === "current" ? "/api/track/current" : "/api/practice/" + id;
+  const url = id === "current" ? globalThis.apexCircuit?.track ?? "/api/track/current" : "/api/practice/" + id;
   const res = await get(url);
   if (!res.ok || res.headers.get("X-Apex-Practice") !== "1") throw new Error("Practice circuit unavailable");
   return res.arrayBuffer();
@@ -141,7 +142,8 @@ const heroAssetsPromise = loadHeroAssets(new Promise((r) => { tellLand = r; }));
 const pastCircuitsReady = archive.index(); // empty where the site has no archive yet
 async function fetchCircuit() {
   const query = new URLSearchParams(location.search), past = query.get("archive");
-  const [simLoaded, trackResp] = await Promise.all([Sim.load(), get("/api/track/current")]);
+  const circuit = globalThis.apexCircuit;
+  const [simLoaded, trackResp] = await Promise.all([Sim.load(), get(circuit?.track ?? "/api/track/current")]);
   if (!trackResp.ok) throw new Error(`the server answered ${trackResp.status}`);
   localServer = trackResp.headers.get("X-Apex-Practice") === "1";
   practice = localServer || query.get("surface") === "wet";
@@ -151,10 +153,14 @@ async function fetchCircuit() {
   trackBuf = pastCircuit ? pastCircuit.trackBuffer
     : selectedCircuit === "current" ? await trackResp.arrayBuffer() : await practiceCircuit(selectedCircuit);
   track = parseTrack(trackBuf);
+  trackHash = fnv1a64(track.bytes);
+  if (!pastCircuit && selectedCircuit === "current" && circuit?.trackHash && trackHash.toString(16).padStart(16, "0") !== circuit.trackHash) {
+    throw new Error("The downloaded circuit does not match the page");
+  }
   wet = practice && query.get("surface") === "wet";
   sim = simLoaded;
   sim.loadTrack(new Uint8Array(trackBuf), wet);
-  loadingCircuit(track, fnv1a64(track.bytes));
+  loadingCircuit(track, trackHash);
   return true;
 }
 for (;;) {
@@ -165,12 +171,17 @@ for (;;) {
     await new Promise(() => {});
   } catch (err) {
     console.error(err);
-    globalThis.apexCircuit = null; // the page may name a circuit that is over by now
+    // An old tab may outlive its static files. Reload both together instead of
+    // mixing versions or sending everyone to the referee when the CDN recovers.
+    if (globalThis.apexCircuit) {
+      await loadMeter.ask("The circuit did not arrive. Check your connection and reload.", "Reload");
+      location.reload();
+      await new Promise(() => {});
+    }
     await loadMeter.ask("The circuit did not arrive. Check your connection. If it works, the server may be busy for a moment.");
     setStatus("Loading simulation and circuit…");
   }
 }
-const trackHash = fnv1a64(track.bytes);
 const trackHashHex = trackHash.toString(16).padStart(16, "0");
 const gisSite = inferCircuitBiome(track, trackHash);
 const gisPromise = loadGisMountain(gisSite, trackHash);
@@ -572,7 +583,7 @@ function setPictureQuality(level) {
 }
 const ownPicture = () => (["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : null);
 let graphics = null;
-const pictureQuality = () => ownPicture() ?? graphics?.level ?? "high";
+const pictureQuality = () => ownPicture() ?? graphics?.level ?? firstLevel();
 setPictureQuality(pictureQuality());
 $("graphicsLevel")?.addEventListener("click", (e) => {
   const asked = e.target.closest("button")?.dataset.quality;
@@ -656,7 +667,7 @@ await pace.restore(trackHash);
 
 // The laps the game brings along: fixed medals, and a ghost for whoever has no lap of their own yet.
 let house = null, houseGhost = null;
-const houseReady = wet ? Promise.resolve() : (async () => {
+const houseReady = wet || (!pastCircuit && globalThis.apexNoHouse) ? Promise.resolve() : (async () => {
   house = pastCircuit ? pastCircuit.house : await houseLaps.load(trackHashHex, Sim.build);
   const lap = pace.best ? null : houseLaps.ghostFor(house);
   if (!lap) return;
@@ -741,43 +752,23 @@ input.onLevel = (level) => { behavior.setAssist(level); syncOptions(); };
 input.canOfferHelp = () => started && !hold && !frozen && !viewer && !raceReplayViewer
   && !online?.race && !isLiveAiRace() && !photo.active && !carGivenUp;
 useNames(input.bindings);
-let sessionStatusEl = null;
-function renderSessionStatus() {
-  if (!sessionStatusEl) return;
-  if (!ranked) {
-    sessionStatusEl.hidden = true;
-    return;
-  }
-  sessionStatusEl.hidden = false;
-  const st = sessionMgr.state;
-  if (rotation.changed) {
-    sessionStatusEl.textContent = "Laps on this circuit no longer count";
-    sessionStatusEl.className = "sessionStatus offline";
-  } else if (st === "ready") {
-    sessionStatusEl.textContent = "Your laps will be checked and ranked";
-    sessionStatusEl.className = "sessionStatus ready";
-  } else if (st === "pending") {
-    sessionStatusEl.textContent = "Connecting to the referee…";
-    sessionStatusEl.className = "sessionStatus pending";
-  } else {
-    sessionStatusEl.textContent = "No connection. Your laps stay on this device for now.";
-    sessionStatusEl.className = "sessionStatus offline";
-  }
-}
 const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build });
-const ranked = !practice && !pastCircuit; // can a lap driven on this page count at all?
+const ranked = !practice && !pastCircuit; // eligibility, independent of a driver's opt-in
+let rankSelected = false, rankThisRun = false, resumedOutbox = false;
+function selectRanked(on) {
+  rankSelected = on && ranked && !rotation.changed;
+  $("btnRanked").setAttribute("aria-checked", String(rankSelected));
+  $("rankTag").textContent = rankSelected ? "On" : "Off";
+}
+$("btnRanked").onclick = () => { selectRanked(!rankSelected); syncOptions(); };
 const sessionMgr = new SessionManager({
   fetchFn: async () => {
-    const answer = await lapApi.fetchSession();
+    const answer = await lapApi.fetchSession(AbortSignal.timeout(1200));
     rotation.see(answer);
+    if (answer?.event !== eventKey || answer.track !== trackHashHex || answer.sim !== Sim.build) return null;
     return answer;
   },
-  onStateChange: () => {
-    if (sessionMgr.current?.sid) behavior.setSessionId(sessionMgr.current.sid);
-    renderSessionStatus();
-  },
 });
-if (ranked) sessionMgr.refresh();
 input.setVirtualPads(hidVirtualPads);
 input.attachSim(sim); // auto-gearbox reads sim.rpm()/sim.gear() thresholds (DRIVETRAIN §6)
 input.brakeHelp.load(track, wet);
@@ -2272,6 +2263,7 @@ let engineerOn = false; // set by the radio choice on the Sound page
 const engineer = new RaceEngineerDirector({
   enabled: engineerOn,
   voiceEnabled: engineerOn,
+  ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
     const wantVoice = engineer.voiceEnabled && !audio.muted && !viewer;
@@ -4381,7 +4373,9 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   document.body.classList.toggle("drilling", Boolean(drill));
   document.body.classList.toggle("practising", !grid && !drill && (freeRun || (practice && !localServer)));
   sessionMgr.clearLap();
-  behavior.reset(!online?.race && !grid && !exercise && ranked ? sessionMgr.current?.sid : undefined);
+  rankThisRun = rankSelected && ranked && !runChanged && !grid && !exercise && !freeRun
+    && !online?.race && !keepAiRace && !qualifyingForRace && !isLiveAiRace() && !runTainted;
+  behavior.reset();
   lapTrace = new DistanceTrace();
   frozen = false;
   invalid = false;
@@ -4426,22 +4420,25 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     syncTimingBottom?.();
     return;
   }
-  // Competitive runs wait briefly (<= 1200 ms) if /api/session is still in flight
-  // so the token is minted before tick 0 rather than missing or arriving mid-lap.
-  if (!online?.race && !grid && ranked && !runChanged && !isLiveAiRace()) {
+  if (rankThisRun) {
     rotation.look();
-    const pendingSession = sessionMgr.refresh(rotation.due);
-    if (sessionMgr.state !== "ready") {
-      loadingGhost = true;
-      try {
-        await Promise.race([pendingSession, new Promise((r) => setTimeout(r, 1200))]);
-      } finally {
-        if (currentRun === runId) loadingGhost = false;
+    loadingGhost = true;
+    const challenge = await sessionMgr.forStart({ force: rotation.due });
+    if (currentRun !== runId) return;
+    loadingGhost = false;
+    runChanged ||= rotation.changed;
+    rankThisRun = !!challenge && !runChanged;
+    if (rankThisRun) {
+      behavior.reset(challenge.sid);
+      if (!resumedOutbox) {
+        resumedOutbox = true;
+        void outbox.resume(trackHashHex, eventKey);
       }
-      if (currentRun !== runId) return;
-      behavior.reset(sessionMgr.current?.sid);
+    } else {
+      selectRanked(false);
+      syncOptions();
+      setStatus("Ranked unavailable. Driving locally.", "warn");
     }
-    runChanged ||= rotation.changed; // found out only now: the lap says so from its start
   }
   if (ghost) {
     ghostPath = new GhostPath(ghost.path, ghost.lapTicks);
@@ -4500,7 +4497,7 @@ function syncOptions() {
   $("envTag").textContent = lighting.override === "today" ? lighting.mood.name : lightNames[lighting.override ?? "auto"];
   $("camTag").textContent = CAMERA_LABELS[cameraMode] ?? (cameraMode[0].toUpperCase() + cameraMode.slice(1));
   document.body.dataset.cam = cameraMode;
-  $("gearTag").textContent = input.gearAuto ? "Automatic" : "Manual";
+  $("gearTag").textContent = input.gearAuto ? "Auto" : "Manual";
   document.body.classList.toggle("gear-auto", input.gearAuto);
   const rcGear = $("rcGearQuick");
   if (rcGear) {
@@ -4514,8 +4511,9 @@ function syncOptions() {
   document.body.classList.toggle("ai-race-mode", isAiTab && $("board").hidden);
   if ($("raceConfig")) $("raceConfig").hidden = !isAiTab;
   if ($("drive")) {
+    $("btnRanked").hidden = !ranked || rotation.changed || isAiTab;
     $("drive").childNodes[0].nodeValue = !isAiTab
-      ? $("board").hidden ? "Drive" : "Drive this circuit"
+      ? rankSelected ? "Drive ranked" : $("board").hidden ? "Drive" : "Drive this circuit"
       : (raceSettings.raceFormat === "qualify_race" ? "Start qualifying" : "Start race");
   }
   $("gridBest").textContent = bestMs == null ? "—" : fmtMs(bestMs);
@@ -4547,7 +4545,6 @@ function selectSessionMode(mode) {
   saveRaceSettings();
   boardView(false);
   syncOptions();
-  if (raceSettings.sessionMode === "ai_race") refreshAiBudgetHint();
 }
 let goalsReady = false; // the season is made further down
 function syncRaceConfigUI() {
@@ -4594,9 +4591,6 @@ function syncRaceConfigUI() {
   }
   syncOptions();
 }
-function refreshAiBudgetHint() {
-  // Keep infrastructure quota telemetry off the racing UI; /api/ai/status still warms quietly if needed.
-}
 /** The settings of the next race, without the rivals who are still hurt. Qualifying and race need the same field. */
 const raceSetup = () => ({ ...raceSettings, out: season.absent() });
 async function startAIRace({ qualifyingLapMs = null } = {}) {
@@ -4621,12 +4615,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
       preferredTransmission: input.gearAuto ? "auto" : "manual",
     },
   };
-  // Skip POST /api/ai/grid on read-only local practice server / offline localhost so ZERO 405 errors hit console!
-  const isLocalPractice = practice
-    || ((location.hostname === "127.0.0.1" || location.hostname === "localhost") && sessionMgr.state !== "ready");
-  const gridResp = isLocalPractice
-    ? buildLocalFallbackGrid(aiGridReq)
-    : await fetchAIGrid(aiGridReq);
+  // Opponents are always available, even if the referee is at its daily limit.
+  const gridResp = buildLocalFallbackGrid(aiGridReq);
   // Whoever is faster than the start screen waits for the cars that are still missing
   for (let have = 0, all = gridResp?.rivals?.length ?? 0; have < all;) {
     aiRace.ensureFleetPool(gridResp.rivals, ++have);
@@ -4876,7 +4866,7 @@ function startFirstRun() {
   qualifyingForRace = false;
   safeReset({ countdownMs: 3000 });
 }
-$("boardTab").onclick = () => { boardView(true); };
+$("boardTab").onclick = () => { boardView(true); void refreshBoard(); };
 $("trialTab").onclick = () => selectSessionMode("trial");
 $("raceTab")?.addEventListener("click", () => selectSessionMode("ai_race"));
 if ($("rcFormat")) {
@@ -6570,7 +6560,23 @@ $("hapticsGain")?.addEventListener("input", () => syncForceSettings());
 
 // ---------------------------------------------------------------- leaderboard
 // The whole list stays in memory; next-goal.js draws it, session.js decides what goes with it.
-let boardEntries = [], boardAt = -Infinity;
+let boardEntries = [];
+const boardFeed = new BoardFeed(eventKey, {
+  live: async fresh => {
+    const data = await fetchLeaderboardPayload({ fresh, track: trackHashHex });
+    rotation.see(data);
+    return data;
+  },
+});
+$("boardLive").onclick = () => refreshBoard(true);
+async function raceChallenge(prefix) {
+  setStatus("Finding the lap…");
+  await refreshBoard(true);
+  if (started || online?.open || online?.race) return;
+  const index = boardEntries.findIndex(row => row.pubkey.startsWith(prefix));
+  if (index >= 0) return raceReplay(boardEntries[index], index + 1);
+  setStatus("That lap is unavailable. You can still drive.", "warn");
+}
 let medalTargets = null; // { gold, silver, bronze } ms: fixed for the circuit, or from the leader where there are no house laps
 let myKeyHex = null;     // this client's pubkey, lowercase hex (matches entry.pubkey)
 
@@ -6597,6 +6603,11 @@ syncArmedBoardRow = () => {
 const boardHouse = () => house && { author: house.author, gold: house.gold, silver: house.silver, bronze: house.bronze,
   laps: Object.fromEntries(house.laps.map((lap) => [lap.medal, lap])) };
 
+let boardWait;
+function boardPosted() {
+  boardFeed.posted();
+  if (!$("board").hidden) void refreshBoard(true);
+}
 async function refreshBoard(fresh = false) {
   if (practice) {
     $("board").querySelector(".caps").textContent = "Local records";
@@ -6640,25 +6651,34 @@ async function refreshBoard(fresh = false) {
     medalTargets = pastCircuit.sameCar ? pastCircuit.times : null;
     return;
   }
-  boardAt = performance.now();
-  try {
-    const payload = await fetchLeaderboardPayload({ fresh, track: trackHashHex });
-    rotation.see(payload);
-    boardEntries = Array.isArray(payload?.entries) ? payload.entries : []; // keep everything the API returns
-    serverRotationSeed = payload?.rotation?.seed ?? null;
+  clearTimeout(boardWait);
+  $("boardLive").disabled = $("boardRetry").disabled = true;
+  const payload = await boardFeed.read(fresh);
+  const { entries, offline, snapshot, stale, generatedAtMs } = payload;
+  boardEntries = entries;
+  if (!offline && !snapshot) {
+    serverRotationSeed = payload.rotation?.seed ?? null;
     updateResetLabel();
-    if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
-    screens.board({ entries: boardEntries, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: false });
-    const p1 = boardEntries[0]?.ms;
-    medalTargets = house ?? (p1
-      ? { gold: Math.round(p1 * 1.02), silver: Math.round(p1 * 1.08), bronze: Math.round(p1 * 1.20) }
-      : null);
-    syncUnclaimedUi();
-    _infoBoardState.boardEntries = boardEntries;
-    ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
-  } catch {
-    screens.board({ entries: boardEntries, house: boardHouse(), bestMs, offline: true });
   }
+  if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
+  // Stale results are never used by the referee for validation or a claim.
+  screens.board({ entries, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
+  const stamp = generatedAtMs ? new Date(generatedAtMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
+  boardNote.textContent = offline ? (stamp ? "Last available times · " + stamp : "")
+    : snapshot || stale ? "Snapshot · " + stamp : "";
+  $("boardLive").hidden = !!offline;
+  $("boardLive").textContent = payload.empty ? "Show live times" : "Refresh times";
+  const remaining = boardFeed.nextRead - Date.now();
+  const ready = () => { $("boardLive").disabled = $("boardRetry").disabled = false; };
+  if (remaining > 0) boardWait = setTimeout(ready, remaining);
+  else ready();
+  const p1 = entries[0]?.ms;
+  medalTargets = house ?? (p1
+    ? { gold: Math.round(p1 * 1.02), silver: Math.round(p1 * 1.08), bronze: Math.round(p1 * 1.20) }
+    : null);
+  syncUnclaimedUi();
+  _infoBoardState.boardEntries = entries;
+  ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
 }
 // Row races that ghost; secondary Watch button opens it in the replay viewer.
 $("entries").addEventListener("click", (e) => {
@@ -6858,11 +6878,11 @@ const ROTATION_PERIOD_MS = 3 * 86_400_000;
 const resetEl = document.createElement("div");
 resetEl.className = "reset";
 document.querySelector("#board .caps").insertAdjacentElement("afterend", resetEl);
-sessionStatusEl = document.createElement("div");
-sessionStatusEl.id = "sessionStatus";
-sessionStatusEl.className = "sessionStatus";
-resetEl.insertAdjacentElement("afterend", sessionStatusEl);
-renderSessionStatus();
+const boardNote = document.createElement("div");
+boardNote.id = "sessionStatus";
+boardNote.className = "sessionStatus";
+boardNote.setAttribute("role", "status");
+resetEl.insertAdjacentElement("afterend", boardNote);
 function nextRotationMs(nowMs = Date.now()) {
   if (rotation.leftMs > 0) return nowMs + rotation.leftMs; // by the referee's clock
   return (Math.floor(nowMs / ROTATION_PERIOD_MS) + 1) * ROTATION_PERIOD_MS;
@@ -6871,7 +6891,7 @@ let serverRotationSeed = null; // the period the clock says it is; the circuit c
 for (const event of ["closing", "tooLate", "changed"]) {
   if (ranked) rotation.on(event, ({ leftMs }) => { setStatus(rotationText(event, leftMs), "warn"); updateResetLabel(); });
 }
-if (ranked) rotation.on("changed", () => { $("newCircuit").hidden = false; renderSessionStatus(); });
+if (ranked) rotation.on("changed", () => { $("newCircuit").hidden = false; selectRanked(false); syncOptions(); });
 $("newCircuit").onclick = () => location.reload();
 function updateResetLabel() {
   if (pastCircuit) return;
@@ -6980,7 +7000,7 @@ async function performDeferredClaim(rawName, statusEl = null) {
     }
     if (res.rank === 1) audio.triggerCrowdCheer?.("record", 1.15, 0);
     else if (res.rank <= 3) audio.triggerCrowdCheer?.("beat_ghost", 0.95, 0);
-    await refreshBoard(true);
+    boardPosted();
     return true;
   } catch (err) {
     const code = err?.code || "";
@@ -7032,7 +7052,13 @@ screens.install({
   }),
   race: (entry, rank) => { audio.start(); raceReplay(entry, rank); },
   raceHouse: (level) => { audio.start(); screens.picked(true); raceHouse(level); },
-  arm: (entry, rank, level) => (started && !frozen ? false : (armGhost(entry, rank, level), true)),
+  // A saved board is a list of times, never a reason to download a live replay.
+  arm: (entry, rank, level) => {
+    if ((started && !frozen) || (entry && (!rankSelected || boardFeed.value?.offline || boardFeed.value?.snapshot))) return false;
+    void armGhost(entry, rank, level);
+    return true;
+  },
+  raceChallenge,
   armed: () => sessionGhostPubkey,
   restart: restartSession,
   reload: () => refreshBoard(true),
@@ -7064,36 +7090,26 @@ function slipAngle() {
 }
 updateResetLabel();
 syncUnclaimedUi();
-refreshBoard();
+if (!ranked) refreshBoard();
 houseReady.then(() => {
-  if (house) {
-    medalTargets = house;
-    if (!practice) screens.board({ entries: boardEntries, house: boardHouse(), bestMs });
-  }
+  if (house) medalTargets = house;
+  if (ranked) screens.board({ entries: boardEntries, house: boardHouse(), bestMs });
   if (typeof requestIdleCallback === "function") requestIdleCallback(() => ensureGuide(), { timeout: 4000 });
   else setTimeout(ensureGuide, 1500);
 });
-// The referee is asked while somebody looks at the menu, not during a lap and not in a tab in the background
-const menuVisible = () => !document.hidden && !viewer && (!started || menu.open);
-function pollReferee() {
-  if (online?.open || online?.race || !ranked || !menuVisible()) return;
-  updateResetLabel();
-  if (performance.now() - boardAt > 55_000) { refreshBoard(); sessionMgr.refresh(); }
-}
-setInterval(pollReferee, 60_000);
-document.addEventListener("visibilitychange", pollReferee);
+// Update the countdown locally, even on a tab left open all day.
+setInterval(() => { if (ranked && !document.hidden && !started) updateResetLabel(); }, 60_000);
 if (ranked) {
   outbox.on("result", ({ lap, result }) => {
+    if (result.status === "accepted") boardPosted();
     if (result.status === "unclaimed" && result.claimId && result.claimMac && result.eventKey) keepUnclaimed(lap, result);
     if (!lap.earlier && lap.facts.run === runId) return; // the result page tells it
     const time = lap.facts.ms ? ` of ${fmtMs(lap.facts.ms)}` : "";
     setStatus(result.status === "accepted" ? `Your lap${time} has arrived: world rank #${result.rank}.`
       : result.status === "unclaimed" ? `Your lap${time} has arrived. Enter a driver name to post it.`
         : `Your lap${time} was not accepted. ${formatRejection(result.reason, result.detail, "")}`, result.status === "rejected" ? "bad" : "ok");
-    refreshBoard(true);
   });
   outbox.on("over", () => setStatus("A lap from your last visit could not be sent before its circuit ended. The time is kept on this device.", "warn"));
-  void outbox.resume(trackHashHex, eventKey);
 }
 
 async function onLapComplete() {
@@ -7121,7 +7137,8 @@ async function onLapComplete() {
     return;
   }
   const cleanDriver = sanitizeClientDriverName($("name").value);
-  const notCounted = unranked(), counts = !notCounted;
+  const notCounted = unranked();
+  const counts = !notCounted && !slowLap && rankThisRun && !!sessionMgr.activeLapSession;
   const deferredClaim = counts && (!cleanDriver || cleanDriver.toLowerCase() === "anon" || cleanDriver.toLowerCase() === "anonymous");
   const driver = deferredClaim ? "" : (cleanDriver || "anon");
   const log = lastLog = buildLapLog(track.bytes, ticks, sim.stateHash(), lapTicks, runCar);
@@ -7135,7 +7152,7 @@ async function onLapComplete() {
     : null;
   const priorBestMs = bestMs;
   lastMs = Math.round(lapTicks * DT_MS);
-  // A lap that cannot be ranked sets no best of any kind
+  // A clean local lap can set a personal best without a ranked proof.
   const clean = !rescueTouched && !lapLimits && !slowLap;
   const isPB = clean && (bestMs === null || lastMs < bestMs);
   if (isPB) bestMs = lastMs;
@@ -7167,9 +7184,6 @@ async function onLapComplete() {
   }
   syncOptions();
   screens.data.bestMs = bestMs;
-  if (finishCheerKind === "record") {
-    engineer.notifyTrackRecord(performance.now() * 0.001);
-  }
   const optimalTicks = sectorBests.length === sectorCount ? sectorBests.reduce((a, b) => a + b, 0) : 0;
   const vsPbMs = priorBestMs !== null ? (lastMs - priorBestMs) : null;
   const vsRivalMs = sessionGhost?.lapTicks > 0 ? (lastMs - Math.round(sessionGhost.lapTicks * DT_MS)) : null;
@@ -7251,7 +7265,7 @@ async function onLapComplete() {
     const isRecordBeat = beatRivalGhost && sessionGhostRank === 1;
     const refDiffMs = beatRivalGhost && vsRivalMs !== null ? vsRivalMs : vsPbMs;
     const diffTag = refDiffMs !== null && refDiffMs < 0 ? `  −${(Math.abs(refDiffMs) / 1000).toFixed(3)}` : "";
-    const head = isRecordBeat ? "New track record" : beatRivalGhost ? "Rival beaten" : isPB ? "New personal best" : "Ghost beaten";
+    const head = beatRivalGhost ? "Rival beaten" : isPB ? "New personal best" : "Ghost beaten";
     clearTimeout(checkeredCooldownTimer);
     checkeredPendingOpen = openDebrief;
     showOverlay(fmtMs(lastMs) + diffTag, { head });
@@ -7285,7 +7299,6 @@ async function onLapComplete() {
   syncOptions();
   if (rescueTouched) {
     report("You touched a rescue vehicle, so this lap does not count.", "warn");
-    refreshBoard();
     return;
   }
   if (practice) {
@@ -7296,11 +7309,14 @@ async function onLapComplete() {
   }
   if (notCounted || slowLap) {
     report(notCounted ?? "Over three minutes, so this lap does not count.", "warn");
-    refreshBoard();
+    return;
+  }
+  if (!counts) {
+    report(persisted ? (isPB ? "Personal best saved on this device." : "Local lap.") : "Could not save this lap on this device.", persisted ? "ok" : "warn");
     return;
   }
   if ($("claimPrompt")) $("claimPrompt").hidden = true;
-  // The lap is stored before it is sent and goes on being sent until the referee has answered, also on the next visit
+  // Store the signed lap before transmission. Retry only during ranked visits.
   const mine = ({ lap }) => lap.facts.run === lapId && !lap.earlier;
   const deaf = [
     outbox.on("stage", (e) => { if (mine(e)) report("Referee · " + e.stage); }),
@@ -7316,7 +7332,9 @@ async function onLapComplete() {
       log, name: driver, proof: submissionProof, claimMode: deferredClaim ? "deferred" : "immediate",
       facts: { run: lapId, ms: lastMs, eventKey },
     });
-    if (result.status === "unclaimed") {
+    if (result.status === "deferred") {
+      report(result.kept ? "Lap saved. Try Ranked on your next visit." : "Ranked unavailable. Lap not posted.", "warn");
+    } else if (result.status === "unclaimed") {
       const projRank = Number.isFinite(result.projectedRank) ? `#${result.projectedRank}` : "the standings";
       report(
         `Verified qualifying lap (projected ${projRank}${tier ? " · " + tier : ""}) — enter your driver name below to post it to the standings.`,
@@ -7348,8 +7366,8 @@ async function onLapComplete() {
       report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}${trustTag}`,
         result.trust === "flagged" ? "warn" : "ok", trustTitle);
       screens.ranked(result.rank);
-      if (result.rank === 1 && finishCheerKind !== "record") {
-        audio.triggerCrowdCheer?.("record", 1.15, 0);
+      if (result.rank === 1 && result.trust !== "flagged") {
+        if (finishCheerKind !== "record") audio.triggerCrowdCheer?.("record", 1.15, 0);
         engineer.notifyTrackRecord(performance.now() * 0.001);
       }
     } else if (result.status === "pending") {
@@ -7363,7 +7381,6 @@ async function onLapComplete() {
   } finally {
     for (const stop of deaf) stop();
   }
-  refreshBoard(true);
 }
 
 // ---------------------------------------------------------------- main loop
@@ -8282,7 +8299,11 @@ function advance(dtMs, frameEndMs = Infinity) {
   while (acc >= DT_MS) {
     acc -= DT_MS;
     if (!match && !drill && ticks.length === 0) {
-      const activeSession = ranked && !runChanged ? sessionMgr.snapshotForLap() : null;
+      const activeSession = rankThisRun && !runChanged ? sessionMgr.snapshotForLap() : null;
+      if (rankThisRun && !activeSession) {
+        rankThisRun = false;
+        setStatus("Ranked expired. Driving locally.", "warn");
+      }
       behavior.setAssist(input.level);
       behavior.beginLap(activeSession?.sid, performance.now());
     }
@@ -12884,7 +12905,7 @@ const sttrHandle = {
     return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netMesh?.visible } : null;
   },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up
-  info: () => ({ wet, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
+  info: () => ({ wet, ranked: rankThisRun && !!sessionMgr.activeLapSession, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },
   // Crash deformation (SOFTBODY.md Phase 1). Phase B can drive dents straight
   // from the kernel's deterministic damage signal via applyImpact(localDir,

@@ -643,6 +643,7 @@ describe("worker referee end-to-end integration", () => {
     expect((lbBody.digest as string)).toMatch(/^[0-9a-f]{64}$/);
     expect((lbBody.rotation as Record<string, unknown>)?.periodDays).toBe(3);
     expect((await req("/api/leaderboard?track=not-a-hash", env)).resp.status).toBe(400);
+    expect((await req("/api/leaderboard?track=0000000000000000", env)).resp.status).toBe(409);
 
     // GET /api/replay -> 400 bad id, 404 missing
     expect((await req("/api/replay?player=short", env)).resp.status).toBe(400);

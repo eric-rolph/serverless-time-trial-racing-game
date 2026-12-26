@@ -3,7 +3,7 @@
 import { packLog, transact, unpackLog } from "./lap-store.js";
 import { postLap, signLap, trackOfLog } from "./lap.js";
 
-const WAITS_S = [2, 5, 15, 60, 300]; // the last one repeats while the page is open
+const WAITS_S = [2, 5, 15, 60, 300]; // then park it until the next ranked visit
 const NOT_FINAL = new Set(["rate_limited", "internal"]);
 
 const isFinal = (answer) => answer.status !== "checking" && !(answer.status === "rejected" && NOT_FINAL.has(answer.reason));
@@ -29,7 +29,7 @@ export class Outbox {
 
   get waiting() { return this._laps.size; }
 
-  /** Resolves with the referee's final answer, however long that takes. `unranked` is whyUnranked(): such a lap never goes out. */
+  /** Resolves with the final answer or a deferred result after bounded retries. `unranked` is whyUnranked(): such a lap never goes out. */
   async send({ log, name = "", proof = null, claimMode = "immediate", unranked = null, facts = {} }) {
     if (unranked) throw new Error(unranked);
     const header = await this._sign(log, name, proof, { claimMode });
@@ -100,7 +100,12 @@ export class Outbox {
       return;
     }
     const checking = answer?.status === "checking";
-    const seconds = checking ? Math.max(1, (answer.retryAfterMs ?? 3000) / 1000) : WAITS_S[Math.min(lap.tries++, WAITS_S.length - 1)];
+    if ((lap.attempts = (lap.attempts ?? 0) + 1) > WAITS_S.length) {
+      this._laps.delete(lap.id);
+      lap.resolve?.({ status: "deferred", kept: lap.kept });
+      return; // retain the original signed packet in IndexedDB
+    }
+    const seconds = checking ? Math.max(1, (answer.retryAfterMs ?? 3000) / 1000) : WAITS_S[lap.tries++];
     lap.timer = this._wait(seconds * 1000, () => { lap.timer = null; void this._try(lap); });
     this._tell("waiting", { lap, seconds, checking, online: globalThis.navigator?.onLine !== false, error });
   }

@@ -4,8 +4,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "../build.mjs";
+import { computeLeaderboardDigest } from "../src/integrity.ts";
+import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 import { fnv1a64 } from "../public/js/track.js";
 
 const PAGE = `<!doctype html><head>
@@ -15,7 +17,7 @@ const PAGE = `<!doctype html><head>
 const FILES = {
   "index.html": PAGE, "session.css": `@font-face { src: url("vendor/fonts/f.woff2") } a { background: url(/media/a.png) }`,
   "js/app.js": `import { b } from "./b.js"; import { shared } from "./early.js"; import * as lib from "../vendor/three.module.js"; import("./later.js"); console.log(shared, lib.three); const w = new Worker(new URL("./job.js", import.meta.url), { type: "module" });
-fetch("/api/track/current"); fetch("/api/sim/current"); const m = (n) => \`/models/\${n}.glb\`; console.log(b, w, m("car"), "/media/a.png", new URL("../data/list.json", import.meta.url).href);`,
+fetch(globalThis.apexCircuit?.track ?? "/api/track/current"); fetch(globalThis.apexCircuit?.sim ?? "/api/sim/current"); const m = (n) => \`/models/\${n}.glb\`; console.log(b, w, m("car"), "/media/a.png", new URL("../data/list.json", import.meta.url).href);`,
   "js/early.js": `import { b } from "./b.js"; export const shared = { b, only: "once" };`, "js/b.js": `export const b = "bee";`, "js/later.js": `console.log("/media/a.png");`, "js/job.js": `import { b } from "./b.js"; postMessage(b);`,
   "media/a.png": "picture", "data/list.json": "[]", "models/car.glb": "model", "vendor/fonts/f.woff2": "font", "vendor/lib.js": "export {};", "vendor/three.module.js": `export const three = "the library";`,
   "house/.gitignore": "*", "house/x-y.json": "{}", "archive/index.json": "{}", "archive/0123/track.bin": "track track track track",
@@ -30,6 +32,17 @@ describe("the build", () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "apex-build-")); [from, to, assets] = ["public", "dist", "assets"].map((d) => join(dir, d)); write(from, FILES); write(assets, { "track.bin": "the track", "sim_wasm.bin": "the kernel" }); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+  it("only embeds a fixed secure private relay when configured", async () => {
+    await make();
+    expect(text("index.html")).not.toContain("apexRelay");
+    expect(text("index.html")).toContain("apexNoHouse=true");
+    await make({ relay: "wss://example.com/duel" });
+    expect(text("index.html")).toContain('globalThis.apexRelay="wss://example.com/duel"');
+    for (const relay of ["ws://example.com/duel", "wss://example.com/duel?t=secret", "wss://someone@example.com/duel"]) {
+      await expect(make({ relay })).rejects.toThrow("fixed");
+    }
+  });
+
   it("leads every address to a file that exists, and names the circuit by its hash", async () => {
     const made = await make(), page = text("index.html"), hash = (t) => fnv1a64(new TextEncoder().encode(t)).toString(16).padStart(16, "0");
     expect(made.circuit).toEqual({ track: hash("the track"), sim: hash("the kernel") });
@@ -40,7 +53,16 @@ describe("the build", () => {
     expect(all).toMatch(/\/f\/[0-9a-f]{10}\/models\/\$\{/); // names that the code puts together
     expect(all).not.toMatch(/["'`(](\.\.)?\/?(media|models|data|vendor\/fonts)\//);
     expect(all).toMatch(/new URL\("\/f\/[0-9a-f]{10}\/data\/list\.json",import\.meta\.url\)/);
-    expect(page).toContain(`globalThis.apexCircuit={"track":"/api/track/${made.circuit.track}","sim":"/api/sim/${made.circuit.sim}"}`);
+    const circuit = JSON.parse(page.match(/globalThis\.apexCircuit=([^<]+)/)[1]);
+    expect(circuit).toEqual({ track: `/f/${made.circuit.track}/track.bin`, sim: `/f/${made.circuit.sim}/sim.wasm`,
+      trackHash: made.circuit.track, simHash: made.circuit.sim });
+    expect(text(circuit.track)).toBe("the track");
+    expect(text(circuit.sim)).toBe("the kernel");
+    for (const url of [circuit.track, circuit.sim]) {
+      expect(made.files).toContain(url);
+      expect(page).toContain(`<link rel="preload" as="fetch" crossorigin href="${url}">`);
+    }
+    expect(page).not.toContain("/api/");
     expect(all).toContain('globalThis.apexCircuit?.track??"/api/track/current"');
     expect(all).not.toMatch(/"\.\/[\w-]+\.js",\s*import\.meta\.url/);
     expect(page.match(/rel="modulepreload"/g)).toHaveLength(made.first.length);
@@ -62,11 +84,35 @@ describe("the build", () => {
     expect(page.indexOf(fonts)).toBeGreaterThan(page.indexOf('type="module"'));
   });
 
-  it("sends a returning visitor nothing new but the page when only the circuit has changed", async () => {
+  it("runs the published kernel under the referee's identity without custom response headers", async () => {
+    const bytes = readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url));
+    write(assets, { "sim.wasm": bytes, "sim_wasm.bin": bytes });
+    await make();
+    const circuit = JSON.parse(text("index.html").match(/globalThis\.apexCircuit=([^<]+)/)[1]);
+    const fetchStatic = vi.fn(async url => new Response(readFileSync(join(to, url)), { headers: { "Content-Type": "application/wasm" } }));
+    vi.stubGlobal("apexCircuit", circuit);
+    vi.stubGlobal("fetch", fetchStatic);
+    try {
+      const { Sim } = await import("../public/js/sim.js");
+      const car = await Sim.load();
+      expect(car.e.sim_abi_version()).toBe(1);
+      expect(Sim.build).toBe(fnv1a64(bytes).toString(16).padStart(16, "0"));
+      expect(fetchStatic.mock.calls.map(([url]) => url)).toEqual([circuit.sim]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("rejects divergent browser and referee kernels before publishing", async () => {
+    write(assets, { "sim.wasm": "another kernel" });
+    await expect(make()).rejects.toThrow("browser and referee physics builds differ");
+  });
+
+  it("only changes the page and the track file when the circuit rotates", async () => {
     const before = (await make()).files.filter((f) => !f.endsWith(".map")), page = text("index.html");
     write(assets, { "track.bin": "the next track" });
     const after = (await make()).files.filter((f) => !f.endsWith(".map"));
-    expect(after).toEqual(before); expect(text("index.html")).not.toBe(page);
+    expect(after.filter(f => !before.includes(f))).toEqual([expect.stringMatching(/\/track\.bin$/)]);
+    expect(before.filter(f => !after.includes(f))).toEqual([expect.stringMatching(/\/track\.bin$/)]);
+    expect(text("index.html")).not.toBe(page);
   });
 
   it("packs models only for a game that unpacks them, and then under another name", async () => {
@@ -109,6 +155,31 @@ describe("the build", () => {
     expect(text("index.html")).not.toContain("/api/track/");
   });
 
+  it("publishes dated standings only from the same event and retains no private columns", async () => {
+    const { circuit } = await make();
+    const event = circuit.track + "-" + circuit.sim + "-w" + WORLD_LAYOUT_VERSION;
+    const entries = [{ pubkey: "a".repeat(64), name: "Ann", ticks: 34000, ms: 85000, mac: "internal" }];
+    const digest = await computeLeaderboardDigest(event, entries);
+    const server = createServer((q, r) => {
+      if (q.url !== "/api/leaderboard?track=" + circuit.track) { r.writeHead(404); return r.end(); }
+      r.writeHead(200, { "x-leaderboard-root": digest });
+      r.end(JSON.stringify({ event, live: circuit, digest, entries, generatedAtMs: Date.now() }));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const keep = "http://127.0.0.1:" + server.address().port;
+      const made = await make({ keep });
+      const path = made.files.find(f => f.endsWith("/standings.json"));
+      expect(path).toMatch(/^\/f\/[0-9a-f]+\/standings\.json$/);
+      expect(text("index.html")).toContain("globalThis.apexBoard=" + JSON.stringify(path));
+      expect(JSON.parse(text(path))).toMatchObject({ event, entries: [{ name: "Ann" }] });
+      expect(text(path)).not.toContain("internal");
+      write(assets, { "track.bin": "new circuit" });
+      await make({ keep });
+      expect(text("index.html")).not.toContain("apexBoard");
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  });
+
   it("takes over the files of the build that is live, and goes on without them", async () => {
     await make();
     const old = Object.fromEntries(["b/builds.json", ...JSON.parse(text("b/builds.json")).builds[0].files.map((f) => f.slice(1))].map((f) => [f, readFileSync(join(to, f))]));
@@ -116,8 +187,13 @@ describe("the build", () => {
     await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
     try {
       write(from, { "js/b.js": `export const b = "wasp";` });
+      write(assets, { "track.bin": "different track", "sim_wasm.bin": "different kernel" });
       const made = await make({ keep: `http://127.0.0.1:${server.address().port}` }), code = Object.keys(old).filter((f) => f.endsWith(".js"));
       for (const f of code) expect(existsSync(join(to, f)), f).toBe(true);
+      for (const f of Object.keys(old).filter(f => /\/(sim\.wasm|track\.bin)$/.test(f))) {
+        expect(made.kept).toContain("/" + f);
+        expect(readFileSync(join(to, f))).toEqual(old[f]);
+      }
       expect(made.kept.length).toBeGreaterThan(0);
       expect(JSON.parse(text("b/builds.json")).builds).toHaveLength(2);
     } finally { await new Promise((done) => server.close(done)); }

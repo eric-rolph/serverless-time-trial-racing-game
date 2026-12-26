@@ -249,6 +249,21 @@ describe("the outbox", () => {
     expect(idb.data.get("outbox").size).toBe(0);
   });
 
+  it.each([cut, { status: "checking" }])("parks a stalled submission with no more timers (%s)", async failure => {
+    const b = box([...Array(6).fill(failure), accepted]);
+    const done = b.out.send({ log, proof: { sessionToken: "original" } });
+    for (let i = 0; i < 5; i++) await b.next();
+    expect(await done).toEqual({ status: "deferred", kept: true });
+    b.out.hurry();
+    expect(b.waits).toHaveLength(0);
+    expect(b.sent).toHaveLength(6);
+    expect(idb.data.get("outbox").size).toBe(1);
+    expect(await b.out.resume(circuit)).toBe(1);
+    await until(() => !idb.data.get("outbox").size);
+    expect(b.sent[6].header).toEqual(b.sent[0].header);
+    expect(same(b.sent[6].bytes, log)).toBe(true);
+  });
+
   it("goes at once when the network returns", async () => {
     const b = box([cut, accepted]), done = b.out.send({ log });
     await until(() => b.waits.length);

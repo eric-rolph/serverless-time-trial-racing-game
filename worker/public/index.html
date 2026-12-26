@@ -297,6 +297,7 @@
     <p id="ghostHelp">Choose a row to race that lap.</p>
     <div id="boardBar">
       <button id="boardMe" type="button" hidden>Jump to me</button><button id="boardTop" type="button" hidden>Top</button>
+      <button id="boardLive" type="button" hidden>Refresh times</button>
       <button id="boardRetry" type="button" hidden>Try again</button>
       <button id="studyCircuit" hidden>Watch guide lap</button>
       <button id="watchRecord" hidden>Watch my best</button>
@@ -311,6 +312,7 @@
   <div id="howTo" hidden></div>
   <footer>
     <div id="options">
+      <button type="button" id="btnRanked" role="switch" aria-label="Ranked time trial" aria-checked="false" title="Have the referee check your lap for the standings" hidden><span>Ranked<b id="rankTag">Off</b></span></button>
       <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnLight" title="Lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Light<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnCam" title="Camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
@@ -691,6 +693,15 @@
       </div>
     </div>
   </div>
+  <details id="onlineRelay" hidden>
+    <summary>Use a private relay</summary>
+    <small>Only if a direct race fails. The relay operator can see race inputs. Each driver needs a separate ticket.</small>
+    <label for="onlineTicket">One-use ticket</label>
+    <div class="netCode">
+      <input type="password" id="onlineTicket" autocomplete="off" spellcheck="false" maxlength="43">
+      <button type="button" id="onlineConnectRelay">Connect</button>
+    </div>
+  </details>
   <div id="onlineGrid" hidden>
     <h3 id="onlineVerdict" hidden></h3>
     <div class="netRow"><span>You</span><b id="onlineMine"></b></div>

@@ -427,6 +427,15 @@ footer { position: absolute; inset: auto var(--edge) 0; height: var(--dock); bor
 h2 { font-size: clamp(32px,3.8vw,62px); line-height: 1; margin:0 }
 #board .reset, #ghostHelp, #response { color:var(--muted); font-size:15px }
 
+#options #btnRanked { flex:0 1 auto; min-width:76px }
+#options #btnRanked[hidden], body.practice-page #options #btnRanked { display:none }
+#options #btnRanked[aria-checked=true] b { color:var(--accent) }
+#options #btnRanked b::before { content:""; display:inline-block; width:.5em; height:.5em; border-radius:50%; border:2px solid currentColor; margin-right:.4em; vertical-align:.06em }
+#options #btnRanked[aria-checked=true] b::before { background:currentColor }
+@media (max-width:980px) {
+  #options #btnRanked { min-width:0; flex:1 }
+  #options:has(#btnRanked:not([hidden])) :is(.arrow,.icon) { display:none }
+}
 .sessionStatus { font-size:12px; font-weight:600; margin-top:3px; color:var(--muted); letter-spacing:.02em }
 .sessionStatus.ready { color:var(--accent) }
 .sessionStatus.offline { color:var(--delta-off) }
@@ -1902,6 +1911,22 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   #hudSlots:not(:has(> :not([hidden]))) { display:none }
   #howDrive, #howDrive.big { bottom:178px }
 }
+/* Keep the speed display above the steering thumb, beside Wing and Boost. */
+@media (max-width:600px) and (orientation:portrait), (max-width:500px) {
+  body.touch-pad.racing:not(.reviewing) #dockBR {
+    zoom:calc(1/var(--hud,1)); left:max(12px,env(safe-area-inset-left)); right:auto;
+    bottom:calc(max(12px,env(safe-area-inset-bottom)) + 104px); transform:none;
+    width:calc((100% - max(12px,env(safe-area-inset-left)) - max(12px,env(safe-area-inset-right)) - 12px)/2)
+  }
+  body.touch-pad #hud { --side:0px; width:100%; padding:4px 7px; display:block }
+  body.touch-pad #hudArcSvg { display:none }
+  body.touch-pad #rpmBar { margin:0; height:4px }
+  body.touch-pad #gear { font-size:28px }
+  body.touch-pad #speed { font-size:26px }
+  body.touch-pad #gearLine { height:auto; margin:0 }
+  body.touch-pad #assistFlags { flex-wrap:wrap; justify-content:flex-start }
+  body.touch-pad #assistFlags .aflag:not(.on) { display:none }
+}
 @media (prefers-reduced-motion:reduce) {
   #rpmBar.shift, .flankChevron.crit, #vscBanner.ending { animation:none!important }
   #race.pb-pulse::after, #race.record-pulse::after { display:none }
@@ -2300,6 +2325,23 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 }
 @media (max-width:420px) {
   nav button { font-size:15px } #name { width:82px } .tools { gap:4px } #options b { font-size:14px }
+  #options #envTag, #options #camTag { white-space:normal; line-height:1.05 }
+  #ladder .medalWord { display:none }
+}
+@media (max-width:375px) {
+  header { column-gap:4px }
+  header .wordmark { width:58px }
+  #nameWrap { padding:0 4px }
+  #name { width:68px }
+  nav { gap:0 }
+  nav button { font-size:14px; padding:0 3px }
+  #options button { padding-inline:2px!important }
+  #options span { font-size:11px }
+  #options b { font-size:13px }
+  #briefing { padding-inline:9px }
+  #today { gap:10px }
+  .briefHead { gap:4px; font-size:12px }
+  #briefLeft { white-space:nowrap }
 }
 
 /* Setup: one choice first, a few rows, the rest under More. */
@@ -2481,6 +2523,9 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom #onlineCreate { width:100%; margin:3px 0 16px }
 #onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
 #onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
+#onlineRoom #onlineRelay { margin-top:10px }
+#onlineRoom #onlineRelay summary { padding:10px 0; cursor:pointer; font-weight:600 }
+#onlineRoom #onlineTicket { flex:1; min-width:0; height:44px; padding:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px }
 #onlineRoom #onlineStatus { color:var(--accent); font-weight:600; overflow-wrap:anywhere }
 #onlineRoom #onlineStatus[data-error] { color:var(--bad) }
 #onlineRoom .netFoot { margin-top:14px; padding-top:14px; border-top:var(--rule) }
