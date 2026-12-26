@@ -1705,7 +1705,7 @@ body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #rac
   #rtList .rtDelta, #rtList li:has(.rtBadge:not([hidden])) .rtTyre { display:none }
   #relList li { grid-template-columns:18px 3px 30px 1fr 15px }
 }
-@media (pointer:coarse) and (max-height:740px) {
+@media (pointer:coarse) and (max-height:740px), (pointer:coarse) and (max-width:599px), (max-height:500px) {
   body.ai-race-active:not([data-cam=tv]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
   /* Rows that just entered this shortened list have no previous screen position. */
   body.ai-race-active:not([data-cam=tv]) #rtList li { transition-property:background-color }
@@ -1824,6 +1824,14 @@ body.rel-open #pitMfd, body.show-telem.rel-open #pitMfd { top:auto; right:auto }
 /* A ghost cannot be hit, and a label without a time says nothing. */
 body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #comparison:not(.battle-pill):not(:has(#delta:not(:empty))) { display:none!important }
 #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #cornerCue { display:none }
+/* During the countdown the normal radio slot is directly behind the lights. */
+#race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio {
+  grid-area:auto; position:absolute; left:50%; translate:-50% 0; top:calc(max(68px,15vh / var(--hud,1)) + 94px);
+  width:max-content; max-width:clamp(208px,100cqw - 452px,470px); padding:4px 8px; font-size:14px; line-height:1.2;
+}
+@container race (max-width:1000px) {
+  #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio :is(.rrTag,.rrWave) { display:none }
+}
 #proxRadar { width:98px; height:98px; opacity:0; transition:opacity .15s ease }
 #proxRadar.active { opacity:.94 }
 .ai-race-active #dockBL .dockStack { left:146px }
@@ -1904,7 +1912,7 @@ body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--h
   @container race (max-width:759px) {
     #howDrive:not(.big) { left:calc(50% - 44px); max-width:calc(100% - 392px) }
     body:not(.reviewing) #hud { --side:0px }
-    body:not(.reviewing) #hud > #tireTemps { display:none }
+    body:not(.reviewing) #hud > #tireTemps { display:none!important }
     body:not(.reviewing) :is(#timing,#orderBox) { width:clamp(145px,calc(50cqw - 142px),206px) }
   }
   @container race (max-width:635px) {
@@ -1914,11 +1922,9 @@ body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--h
     #howDrive:not(.big) { left:50%; bottom:186px; max-width:calc(100% - 32px) }
   }
 }
-@media (orientation:landscape) {
-  @container race (max-width:759px) {
-    #startGantry { padding:6px 10px; gap:8px }
-    .gantryPod { padding:4px 5px; gap:5px }
-  }
+@container race (max-width:759px) {
+  #startGantry { padding:6px 10px; gap:8px }
+  .gantryPod { padding:4px 5px; gap:5px }
 }
 /* Keep the top of the dash below the cockpit mirrors on short monitors. */
 @media (pointer:fine) and (max-height:500px) {
@@ -1926,6 +1932,14 @@ body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--h
   body:not(.reviewing) #gear { font-size:42px }
   body:not(.reviewing) #speed { font-size:36px }
   body:not(.reviewing) #hud .pedal { margin-top:1px }
+}
+@media (pointer:fine) and (max-height:400px) {
+  body:not(.reviewing) #dockBR { bottom:7px }
+  #dockTL { top:10px; gap:4px }
+  body:not(.reviewing) #hud { padding-block:3px }
+  body:not(.reviewing) #hud #gear { font-size:35px }
+  body:not(.reviewing) #hud #speed { font-size:30px }
+  body:not(.reviewing) #hud #hudSlots { margin-top:0 }
 }
 body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } /* one text at a time: the lights already say "get ready" */
 @media (max-height:500px),(max-width:600px) { body:has(#howDrive:not([hidden])) #countdown.launch:not(.go) { visibility:hidden } }
@@ -2021,6 +2035,24 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
 }
 /* The transparent padding above the pedals must not intercept a Wing or Boost press. */
 #touchPad .tcKeys { z-index:1 }
+/* The visible corners are rounded. Keep the whole rectangle tappable. */
+#touchPad .tcKeys button { position:relative }
+#touchPad .tcKeys button::after { content:""; position:absolute; inset:-1px }
+/* Two 72 × 48 buttons fit beside the mirror if the space under the map
+   and above the pedals is at least 76 × 100. Otherwise keep one row. */
+@media (pointer:coarse) and (min-height:390px) and (max-height:480px) and (min-aspect-ratio:43/20) {
+  body.gear-auto #touchPad .tcKeys {
+    --clear:min(calc(50vw - 84vh - var(--r) - 76px),calc(100vh - var(--b) - 224px - 154px * var(--hud,1)));
+    height:clamp(48px,calc(100px + var(--clear)),100px);
+    bottom:calc(var(--b) + 124px + clamp(0px,calc(-1 * var(--clear)),10px));
+    display:grid; grid-auto-flow:column; grid-template-rows:repeat(auto-fit,48px); row-gap:4px; align-content:end;
+  }
+}
+@media (pointer:coarse) and (orientation:landscape) and (min-width:501px) and (max-width:699px) and (max-height:480px) {
+  body.touch-pad:not(.reviewing) #dockBR { zoom:calc(1/var(--hud,1)); left:calc(50% - 4px) }
+  body.touch-pad #hud { display:grid; width:clamp(120px,100vw - 430px,184px); gap:1px; padding:6px 6px 3px }
+  body.touch-pad #hud :is(#speedRow,#gearLine,#assistFlags,#hudSlots) { justify-content:center; flex-wrap:wrap }
+}
 /* Touch controls keep their physical size independently of HUD zoom. */
 body.touch-pad #howDrive[data-shows=keystouch] {
   zoom:calc(1/var(--hud,1)); left:clamp(110px,17%,180px); bottom:calc(max(12px,env(safe-area-inset-bottom)) + 72px);
@@ -2164,7 +2196,7 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #pauseQuick { display:grid; grid-template-columns:auto 1fr 52px; align-items:center; gap:6px 14px; margin-top:12px; font-size:15px; font-weight:600 }
 #pauseQuick input { height:30px; margin:0 }
 #pauseQuick output { font:600 14px var(--mono); text-align:right; color:var(--accent) }
-#quickGaps { grid-column:2/-1; min-width:0; width:100%; min-height:34px; font-size:15px }
+#quickGaps { grid-column:2/-1; min-width:0; width:100%; min-height:34px; font-size:15px; scroll-margin-block:6px }
 @media (pointer:coarse) { #quickGaps { min-height:44px } }
 /* A race has one page: the order. */
 #menu.result:has(.raceResultsTable)[open] { display:flex; width:min(860px,94vw) }
@@ -2620,6 +2652,11 @@ body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-
 /* Held upright: buttons, map and gap below each other instead of over each other. */
 @media (pointer:coarse) and (max-width:599px) and (orientation:portrait) {
   body.ai-race-active #timing { width:min(150px,calc(100vw / var(--hud,1) - 182px)) }
+  body.ai-race-active #dockTC { grid-template-rows:minmax(48px,auto) auto minmax(var(--slot,36px),auto) auto }
+  #startGantryWrap { top:max(268px,27%) }
+  #raceRadio { max-width:calc(100% - 24px); padding:4px 8px; gap:6px; font-size:14px }
+  #raceRadio .rrWave { display:none }
+  #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) #raceRadio { top:48px; max-width:calc(100% - 24px) }
   #dockBL { top:64px } #map, .ai-race-active #map { width:92px; height:92px }
   #dockTC { top:164px }
   /* The timing tower occupies the left side below the clock. */
