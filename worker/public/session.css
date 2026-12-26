@@ -2431,6 +2431,40 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
 #onlinePlace { color:var(--accent) }
 #onlineRetire { font:700 15px "Titillium Web",sans-serif; padding:8px 12px; border-left:var(--rule) }
 #onlineRetire:hover { background:var(--red) }
+#onlineRoom .netChoice { color:#fff; padding:10px 0 8px; font-size:18px }
+#onlineRoom .netDiscovery { display:flex }
+#onlineFiles { margin-top:14px; padding-top:10px; border-top:var(--rule) }
+#onlineSummary { display:block; font:600 13px/1.6 var(--mono); color:var(--ink); margin-bottom:5px }
+#onlineFiles small { margin:3px 0 0; font-size:13px }
+.netActions { display:flex; gap:6px; align-items:center; flex-wrap:wrap }
+.netActions button,#onlineMark,#onlineInspector select { border:1px solid #ffffff26; background:#182333; color:white; font:600 15px "Titillium Web",sans-serif; min-height:36px; padding:6px 12px; border-radius:4px }
+#onlineReview,#onlineMark,#onlineReviewExit { color:var(--accent) }
+#onlineFiles button:disabled { opacity:.5 }
+.netActions button:hover,#onlineMark:hover { background:#2b4154 }
+#onlinePing { color:var(--muted); font-size:12px }
+#onlinePing[data-slow] { color:#ffbb66 }
+#onlineInspector { position:fixed; z-index:16; top:max(12px,env(safe-area-inset-top)); left:max(12px,env(safe-area-inset-left)); width:min(374px,100vw - 24px); padding:10px 12px; background:#070f1bec; border:var(--rule); border-top:2px solid var(--accent); box-shadow:0 12px 24px #0004; border-radius:4px; color:#fff; font:600 13px/1.2 var(--mono) }
+#onlineInspector .netActions { flex-wrap:nowrap; margin-bottom:8px }
+#onlineInspector select { flex:1; min-width:0; padding:5px; font-size:14px }
+#onlineInspector .netTrace { display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; text-align:center; align-items:center; margin-top:4px }
+.netTrace div,#onlineFrame { color:var(--muted); font-size:11px }
+#onlineFrame { margin-top:8px; text-align:center }
+.netTrace button { font:600 14px "Titillium Web",sans-serif; background:#223247; border-radius:3px; padding:4px 0 }
+.netTrace button[aria-pressed=true] { background:var(--accent); color:#071320 }
+.netTrace span { padding:4px 0; background:linear-gradient(to right,#4db47777 var(--level,0%),#ffffff0c 0); border-radius:2px }
+.netTrace span:last-child { background:linear-gradient(to right,#ed4a4b80 var(--level,0%),#ffffff0c 0) }
+.netReview :is(#reviewLabel,#reviewActions,#tvCamPill,#status) { display:none!important }
+@media(max-height:460px) {
+  #onlineInspector { top:4px; left:6px; width:min(320px,100vw - 12px); padding:5px; font-size:11px }
+  #onlineInspector :is(button,select) { min-height:24px; padding:2px 4px; font-size:12px }
+  #onlineInspector .netActions { margin-bottom:3px }
+  #onlineFrame { margin-top:3px }
+}
+@media(max-width:580px) {
+  #onlineHud { max-width:100vw }
+  #onlineHud #onlineGap { display:none }
+  #onlineHud button { padding:6px 9px }
+}
 @media (max-width:1050px) { #grid header nav { gap:6px } #grid header nav button { font-size:15px; padding:0 5px } }
 @media (max-width:780px) { #onlineHud { top:auto; bottom:max(6px,env(safe-area-inset-bottom)); font-size:12px; gap:6px } }
 @media (max-width:450px) { #grid header nav { gap:0 } #grid header nav button { font-size:14px; padding:0 2px } #onlineRoom { padding:16px } }

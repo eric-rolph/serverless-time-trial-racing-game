@@ -1,4 +1,4 @@
-// Symmetric two-car lockstep. The wire never carries a position, a lap time
+// Two human drivers, optional deterministic AI. The wire never carries a position, a lap time
 // or an instruction to move the clock. Only a verified pair can spend ticks.
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
@@ -22,9 +22,13 @@ function command([, , , , steer, throttle, brake, flags]) {
 }
 
 export class OnlineRace {
-  constructor({ seat, event, send, sample, change, now = () => performance.now() }) {
+  constructor({ seat, event, send, sample, change, cars = 2, now = () => performance.now() }) {
     Object.assign(this, { seat, event, send, sample, change, now });
+    this.cars = !seat && cars === 4 ? 4 : 2;
     this.mine = salt();
+    this.testSent = [];
+    this.testTimes = [];
+    this.testIn = 0;
     this.phase = "pairing";
     this.round = 1;
     this.expires = now() + 12000;
@@ -32,12 +36,13 @@ export class OnlineRace {
     this.checks = new Map();
   }
 
-  open() { this.emit(["hello", 1, this.seat, this.event, this.mine]); }
+  open() { this.emit(["hello", 2, this.seat, this.event, this.mine, this.cars]); }
   emit(data) {
     if (this.phase !== "void" && !this.send(data)) this.fail("Lost connection. Race void.");
   }
   fail(reason = bad) {
     if (this.phase === "void") return;
+    if (this.waitAt != null) this.worstWait = Math.max(this.worstWait, this.now() - this.waitAt);
     this.phase = "void";
     this.error = reason;
     this.frames.clear();
@@ -47,6 +52,8 @@ export class OnlineRace {
   // warming shaders and allocating the second kernel before starting the clock.
   ready(world) {
     if (!["lobby", "done"].includes(this.phase) || this.localReady) return;
+    if (world.sims && world.sims.length !== this.cars) return this.fail(mismatch);
+    this.tape = null;
     this.world = world;
     this.result = null;
     this.phase = "lobby";
@@ -75,6 +82,12 @@ export class OnlineRace {
     this.zero = zero;
     this.localReady = this.peerReady = null;
     this.retiring = false;
+    this.latest = this.waitAt = null;
+    this.stalls = this.worstWait = this.reserve = 0;
+    this.arrivals = [];
+    this.lastSpike = this.coverThrough = -Infinity;
+    this.cover = 0;
+    this.exchange = this.rtt;
     this.next = this.incoming = this.disclose = this.reveal = this.checkIn = 0;
     this.otherEnd = this.end = null;
     this.frames.clear();
@@ -86,12 +99,28 @@ export class OnlineRace {
     if (!Array.isArray(p) || p.length < 2) return this.fail();
     const [kind, round, i, value] = p;
     if (this.phase === "pairing") {
-      if (kind !== "hello" || p.length !== 5 || round !== 1 || i !== 1 - this.seat ||
+      if (kind === "hello" && round !== 2) return this.fail("Different game versions. Both drivers should reload.");
+      if (kind !== "hello" || p.length !== 6 || i !== 1 - this.seat ||
+          !(p[5] === 2 || (this.seat && p[5] === 4)) ||
           !nonce(p[4]) || p[4] === this.mine) return this.fail();
       if (value !== this.event) return this.fail("Different circuit, physics or layout. Reload the same dry circuit.");
-      this.session = [this.event, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
+      if (this.seat) this.cars = p[5];
+      this.session = [2, this.event, this.cars, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
       this.phase = "lobby";
       return this.change(this);
+    }
+    // One short test while people read the grid. Never hold up Ready.
+    // Reliable ordering puts the last echo before the first start lights.
+    if (kind === "test" || kind === "echo") {
+      if (this.round !== 1 || !["lobby", "sync"].includes(this.phase) ||
+          p.length !== 2 || !inRange(round, 11)) return this.fail();
+      if (kind === "test") {
+        if (this.peerReady || round !== this.testIn++) return this.fail();
+        return this.emit(["echo", round]);
+      }
+      if (round !== this.testTimes.length || round >= this.testSent.length) return this.fail();
+      this.testTimes.push(this.now() - this.testSent[round]);
+      return;
     }
     if (round !== this.round) return this.fail();
     if (kind === "ready" && p.length === 3 && ["lobby", "done"].includes(this.phase) &&
@@ -113,14 +142,20 @@ export class OnlineRace {
         if (this.probes.length < 3) return this.probe();
         const best = this.probes.reduce((a, b) => a.rtt < b.rtt ? a : b);
         if (best.rtt > 450) return this.fail(late);
-        const delay = Math.min(500, Math.max(75, Math.ceil((best.rtt + 48) / MS) * MS));
+        // Input groups are 25 ms long, but the physics clock can start on a finer boundary.
+        // Leave a frame for dispatch and hashing. Ignore a lone late probe.
+        this.rtt = Math.ceil(best.rtt);
+        const median = this.probes.map(p => p.rtt).sort((a, b) => a - b)[1];
+        const delay = Math.min(500, Math.max(25, 5 * Math.ceil((Math.min(median, best.rtt + 25) + 18) / 5)));
         const zero = now + LIGHTS + best.rtt * .5;
-        this.emit(["go", round, delay, best.id, zero - (best.at + best.rtt * .5)]);
+        this.emit(["go", round, delay, best.id, zero - (best.at + best.rtt * .5), this.rtt]);
         if (this.phase !== "void") this.start(delay, zero);
         return;
       }
-      if (kind === "go" && p.length === 5 && this.seat && this.probes.length === 3 && inRange(i, 500, 75) &&
-          !(i % MS) && inRange(value, 2) && Number.isFinite(p[4])) {
+      if (kind === "go" && p.length === 6 && this.seat && this.probes.length === 3 && inRange(i, 500, 25) &&
+          !(i % 5) && inRange(value, 2) && Number.isFinite(p[4]) && inRange(p[5], 450) &&
+          i >= p[5] + 18 && i <= p[5] + 47) {
+        this.rtt = p[5];
         const zero = this.probes[value] + p[4], remaining = zero - this.now();
         if (remaining < LIGHTS - 1200 || remaining > LIGHTS + 300) return this.fail(late);
         return this.start(i, zero);
@@ -158,6 +193,32 @@ export class OnlineRace {
       if (this.frames.get(i) !== f) return;
       if (hash !== f.commit) return this.fail("An input changed after commitment. Race void.");
       f.other = command(p);
+      // Sample only after verification. Repeated late groups warrant a small
+      // playout cushion. Isolated spikes should never slow the rest of a lap.
+      const arrivals = this.arrivals;
+      const elapsed = this.now() - this.zero - i * MS;
+      arrivals.push(elapsed);
+      if (arrivals.length > 9) arrivals.shift();
+      // Retransmits can block several consecutive groups on an ordered
+      // channel. Count a burst once. Give recurring bursts up to 55 ms of
+      // cover and expire it after two quiet seconds.
+      if (elapsed > this.delay + 32 && i - this.lastSpike >= 16) {
+        if (i - this.lastSpike <= 80) {
+          this.cover = Math.min(55, Math.ceil(elapsed - this.delay));
+          this.coverThrough = i + 80;
+        }
+        this.lastSpike = i;
+      }
+      if (arrivals.length === 9 && i % 4 === 0) {
+        const typical = arrivals.slice().sort((a, b) => a - b)[4];
+        this.exchange = Math.max(0, Math.round(typical));
+        const lateBy = Math.ceil(typical - this.delay);
+        const floor = i <= this.coverThrough ? this.cover : 0;
+        const target = Math.max(floor, lateBy > 0 ? Math.min(150, lateBy + 12) : 0);
+        // Absorb delay already spent waiting. Otherwise ease back towards
+        // the original deadline without a large catch-up frame.
+        this.reserve = Math.max(target, this.reserve - 5);
+      }
     }).catch(() => this.fail());
   }
   frame(i) {
@@ -179,6 +240,7 @@ export class OnlineRace {
     const p = ["d", this.round, i, salt(), q.steer, q.throttle, q.brake, q.flags];
     f.packet = p;
     f.own = command(p);
+    if (!this.retiring) this.latest = f.own;
     digest(this.session, this.seat, p).then(hash => {
       if (this.frames.get(i) !== f || this.phase !== "live") return;
       f.hash = hash;
@@ -195,6 +257,11 @@ export class OnlineRace {
   pump() {
     const now = this.now();
     if (["pairing", "sync", "confirm"].includes(this.phase) && now > this.expires) return this.fail(late);
+    if (this.phase === "lobby" && this.round === 1 && !this.localReady &&
+        this.testSent.length < 12 && (!this.testSent.length || now - this.testSent.at(-1) >= 200)) {
+      const seq = this.testSent.push(now) - 1;
+      this.emit(["test", seq]);
+    }
     if (this.phase === "lights" && now >= this.zero) {
       this.phase = "live";
       this.outgoing = 0;
@@ -208,18 +275,32 @@ export class OnlineRace {
       if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
       this.collect(this.next++);
     }
-    this.budget = Math.max(0, lag);
+    // Only limit catch-up. The shared start, sample deadlines, timeout,
+    // input order, checkpoints and final tick remain independent of jitter.
+    this.budget = Math.max(0, lag - this.reserve);
   }
   // The render loop may request fewer ticks. No frame can make time run
   // faster, skip a missing input, or replace an input that was already used.
   step() {
     if (this.phase !== "live" || !(this.budget >= STEP)) return null;
     const world = this.world, i = Math.floor(world.tick / GROUP), f = this.frames.get(i);
-    if (!f?.other || !f.own) return null;
+    if (!f?.other || !f.own) {
+      if (this.waitAt == null) {
+        ++this.stalls;
+        this.waitAt = this.now();
+      }
+      return null;
+    }
+    if (this.waitAt != null) {
+      this.worstWait = Math.max(this.worstWait, this.now() - this.waitAt);
+      this.waitAt = null;
+    }
     this.budget -= STEP;
     const pair = this.seat ? [f.other, f.own] : [f.own, f.other];
+    if (world.tick % GROUP === 0) this.tape?.record(pair);
     if (pair.some(q => q.flags === 32)) {
-      const winner = pair[0].flags === pair[1].flags ? -1 : pair[0].flags === 32 ? 1 : 0;
+      const opponent = pair[0].flags === 32 ? 1 : 0;
+      const winner = pair[0].flags === pair[1].flags || world.out?.[opponent] ? -1 : opponent;
       this.finish({ winner, reason: "Retirement", tick: world.tick });
       return null;
     }
