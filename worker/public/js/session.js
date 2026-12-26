@@ -395,22 +395,64 @@ export function lineMode(saved = store.get("line-mode"), old = store.get("drivin
   if (saved === "off" || saved === "zones" || saved === "full") return saved;
   return old === "true" ? "full" : old === "false" ? "off" : rookie ? "zones" : "off";
 }
-/** Keep only the yellow and red marks. Points of the others are folded away, so the order stays. */
+/** Hide the drive arrows by their pedal cue. Colours never decide what to show. */
 export function brakingZones(mesh) {
-  const at = mesh.geometry.getAttribute("position"), color = mesh.geometry.getAttribute("color");
-  for (let i = 0; i < color.count; i++) {
-    if (color.getX(i) < 0.6) at.setXYZ(i, at.getX(i - i % 3), at.getY(i - i % 3), at.getZ(i - i % 3)); // the calm colour has almost no red
+  const at = mesh.geometry.getAttribute("position");
+  const { cues, verticesPerMark } = mesh.userData;
+  for (let mark = 0; mark < cues.length; mark++) {
+    if (cues[mark]) continue;
+    const first = mark * verticesPerMark;
+    for (let i = first + 1; i < first + verticesPerMark; i++) at.setXYZ(i, at.getX(first), at.getY(first), at.getZ(first));
   }
   at.needsUpdate = true;
+  mesh.userData.zonesOnly = true;
   return mesh;
+}
+
+/** Vertical angle subtended by one flat screen at eye level. The slider uses whole degrees. */
+export function screenFov(diagonalIn, distanceCm, aspect) {
+  if (![diagonalIn, distanceCm, aspect].every(v => Number.isFinite(v) && v > 0)) return null;
+  const heightCm = diagonalIn * 2.54 / Math.hypot(aspect, 1);
+  return Math.round(2 * Math.atan(heightCm / (2 * distanceCm)) * 180 / Math.PI);
+}
+
+function setupScreenFov() {
+  const ratio = $("fovAspect"), diag = $("fovDiagIn"), dist = $("fovDistCm");
+  const use = $("fovCalcBtn"), output = $("fovCalcOut"), angle = $("cockpitFov"), fixed = $("fixedCockpitFov");
+  function preview() {
+    // A window can be a different shape from the physical panel. Use the actual
+    // pixel ratio for "This screen", including ultrawides marketed as 21:9.
+    const w = screen.width || innerWidth, h = screen.height || innerHeight;
+    ratio.options[0].textContent = `Auto · ${w} × ${h}`;
+    const [x, y] = ratio.value.split(":").map(Number);
+    const degrees = diag.validity.valid && dist.validity.valid
+      ? screenFov(diag.valueAsNumber, dist.valueAsNumber, ratio.value === "auto" ? w / h : x / y) : null;
+    const supported = degrees !== null && degrees >= Number(angle.min) && degrees <= Number(angle.max);
+    const applied = supported && fixed.checked && angle.valueAsNumber === degrees;
+    output.value = degrees === null ? "—" : supported ? `${degrees}°` : `${degrees}° (use ${angle.min}–${angle.max}°)`;
+    use.textContent = applied ? "Applied" : "Apply";
+    use.disabled = !supported || applied;
+    return supported ? degrees : null;
+  }
+  for (const control of [ratio, diag, dist, angle, fixed]) control.addEventListener("input", preview);
+  addEventListener("resize", preview);
+  use.addEventListener("click", () => {
+    const degrees = preview();
+    if (degrees === null) return;
+    put(angle, degrees);
+    put(fixed, true);
+  });
+  preview();
 }
 
 export function sessionPreferences(input) {
   setupTabs(input);
   const saved = store.get;
-  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues"];
+  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
+    "fixedCockpitFov","fovAspect","fovDiagIn","fovDistCm","lineShapes","lineOpacity"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
+    $("lineOpacityText").value = $("lineOpacity").value + "%";
     if ($("horizonText") && $("horizonLock")) $("horizonText").textContent = $("horizonLock").value + "%";
     if ($("headMotionText") && $("headMotion")) $("headMotionText").textContent = $("headMotion").value + "%";
     document.querySelector(".unit").textContent = $("units").value;
@@ -428,13 +470,18 @@ export function sessionPreferences(input) {
     if (!el) continue;
     const value = el.type === "checkbox" ? "checked" : "value";
     const stored = saved(id);
-    if (stored !== null) el[value] = value === "checked" ? stored === "true" : stored;
+    if (stored !== null) {
+      el[value] = value === "checked" ? stored === "true" : stored;
+      if (el.type === "number" && !el.validity.valid) el.value = el.defaultValue;
+      if (id === "fovAspect" && !el.value) el.value = "auto";
+    }
     el.addEventListener("input", () => {
       update();
-      store.set(id, el[value]);
+      if (el.validity.valid) store.set(id, el[value]);
     });
   }
   update();
+  setupScreenFov();
 
   line.value = mode;
   lineOn.checked = mode !== "off";
@@ -442,7 +489,7 @@ export function sessionPreferences(input) {
   lineOn.addEventListener("input", () => { // the key and the controller switch it too
     if (lineOn.checked === (line.value !== "off")) return;
     line.value = lineOn.checked ? "full" : "off";
-    store.set("line-mode", line.value);
+    fire(line, "input"); // redraw the selected marks after toggling the line during a lap
   });
   const choice = saved("ghost-choice");
   ghost.value = !ghostOn.checked ? "off" : ["next", "best", "first"].includes(choice) ? choice : "next";

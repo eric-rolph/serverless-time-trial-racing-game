@@ -405,3 +405,11 @@ node tools/body_shape.mjs --tracks circuit1,rot-916937 --from 27 --runs 4 --hurt
 ```
 
 The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs before copying them to `worker/public/models/crew.bin` and `worker/public/js/driver-figure-mesh.js`. No texture, index, rest position, normal or bone ID changed. On the two unseen circuits, the driver thigh went from 25 flagged poses to zero out of 6,900. Worst sampled thigh stretch fell from 3.81 to 2.68 times the standing edge length. The sampled crew knees went from 1.42 to 1.29. Some local folds remain. On that same sparse sample the worst elbow edge rose from 2.05 to 2.34. Inspect sleeves in motion as well as checking the body totals.
+
+### Driving and rules, December 2026
+
+- Run `node tools/cockpit-view-check.mjs` with a desktop browser. Check that 27-inch 16:9 and 34-inch 3440×1440 at 65 cm both measure 29° vertically. Verify the line controls and both cameras after changing speed and reloading.
+- Run `node tools/steady-corner.mjs` for steady dry, boosted and wet measurements. See [Formula 26](FORMULA-26.md) for the speed, slip and spread gates. Two 144-row runs agreed. Keep peak telemetry separate from sustained lateral acceleration.
+- In 50 paired straight-line stops on Pro, 39 front lockups fell to zero. Six shorter approaches grew by 0.35–0.88 m. Check the wet 200–10 km/h case at stock balance (119.11 m to 103.51 m). Preserve analog inputs and check for an inside lock if you stay on the brakes when turning.
+- In 92 scripted virtual safety car returns on both sides of the circuit at 90–95% of the limit, the previous controller left 32 unresolved after eight seconds and made 13 contacts. All 92 cleared without contact on the new controller. Race rule tests cover reciprocal passes, expiry, pits, retirement and the chequered flag.
+- The combined change passed 276 tests in 20 suites, including replay, input, AI and race rules. This is a browser and software check. Physical wheel response and multi-monitor setups remain unmeasured.

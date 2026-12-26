@@ -13658,7 +13658,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const shift = feel ? feel.headX : lateral * .24;
     const eyeY = .579 + seatY + (feel ? feel.headY : 0);
     const eyeZ = -.073 + seatZ + helmetForwardZ + (feel ? feel.headZ : longitudinal * .22);
-    const tilt = .203 - (Math.min(85, Math.max(40, fov)) - 40) * .0039;
+    // The centre of a calibrated screen is at eye level. For narrow manual
+    // angles ease out the original downward tilt so the horizon stays in view.
+    const tilt = ergo?.calibrated ? 0 : fov < 34 ? .203 * (fov / 34) ** 2
+      : .203 - (Math.min(85, Math.max(40, fov)) - 40) * .0039;
     camera.position.set(shift, eyeY, eyeZ).applyQuaternion(group.quaternion).add(group.position);
     const gazeX = feel ? shift : shift + lateral * 1.45;
     gaze.set(gazeX, eyeY - tilt * 30, eyeZ + 30)

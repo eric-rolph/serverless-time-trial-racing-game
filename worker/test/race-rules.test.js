@@ -342,18 +342,188 @@ describe("stewards", () => {
     for (const giveBack of [true, false]) {
       const { M, run, mine, p, geom } = judged({ cars: 4, slot: 4 });
       run(12, steady(0.95));
-      M.triggerVsc(20);
-      run(3.5, (q, m) => { q.v = m._vscSpeedAt(q.i) * 0.98; });
       const c = M.cars.slice().sort((a, b) => a.totalDist - b.totalDist)[0];
-      // From just behind the last car to just in front of it, at the speed that is allowed
+      // Establish the order in green. Dropping behind under yellow would
+      // make this an AI infringement and our subsequent pass a legal return.
       p.s = (c.s - 5 + geom.totalLen) % geom.totalLen;
       run(0.1, (q) => { q.v = c.v; q.lat = c.lat > 0 ? -3 : 3; });
+      M.triggerVsc(20);
+      run(3.5, (q, m) => { q.s = (c.s - 5 + geom.totalLen) % geom.totalLen; q.v = m._vscSpeedAt(q.i) * 0.98; });
       p.s = (c.s + 6) % geom.totalLen;
       run(1, (q, m) => { q.v = m._vscSpeedAt(q.i); });
       expect(mine().at(-1).text).toMatch(/Give the place back/);
       if (giveBack) run(6, (q) => { q.v = 5; });
       else run(16, (q, m) => { q.v = m.vsc.active ? m._vscSpeedAt(q.i) : 20; q.s = (c.s + 8) % geom.totalLen; });
       expect(mine().some((d) => d.reason === "yellow" && d.seconds === 5)).toBe(!giveBack);
+    }
+  });
+
+  // Distances relative to the player. Put both cars on the last straight,
+  // far enough into the race for normal stewardship to apply.
+  const caution = ({ mode = "full", pits = false, on = {} } = {}) => {
+    const r = race({ laps: 1, stewards: mode, pits, on: { onPlayerFlag() {}, ...on } });
+    const { M, geom } = r;
+    M.raceElapsedMs = 50_000;
+    M.playerTotalDist = geom.totalLen - 40;
+    M.playerPrevSpeed = 36;
+    M.triggerVsc(20);
+    const gaps = (...ahead) => {
+      M.raceElapsedMs += DT * 1000;
+      for (const [i, c] of M.cars.entries()) {
+        c.totalDist = c.s = M.playerTotalDist + (ahead[i] ?? -100 - i * 20);
+        c.v = 36;
+      }
+      M.stewards.step({ race: M, dt: DT });
+    };
+    return { ...r, gaps, decisions: M.stewards.list() };
+  };
+
+  it("lets the player take back a place from a yielding rival without owing it straight back", () => {
+    const { M, gaps, decisions } = caution();
+    gaps(-7);
+    gaps(7);
+    expect(M.cars[0].yieldTo).toBeGreaterThan(0);
+    gaps(-3.2);
+    expect(M.cars[0].yieldTo).toBe(0);
+    expect(M.stewards.owes(0)).toBe(false);
+    expect(decisions).toEqual([]);
+    // A new overtake after the green flag is legal in either direction.
+    M.vsc.active = false;
+    gaps(8);
+    gaps(-8);
+    expect(M.cars[0].yieldTo).toBe(0);
+    expect(decisions).toEqual([]);
+  });
+
+  it("gives the place back on either side without making the player break the virtual safety car limit", () => {
+    for (const lat of [-3, 3]) for (const share of [0.9, 0.95]) for (let n = 1; n < 24; n++) {
+      const { M, run, p, tick, geom, list } = judged({ laps: 3, level: 55 });
+      M.cars.length = 1;
+      const c = M.cars[0], s = geom.totalLen * n / 24;
+      M.raceElapsedMs = 50_000;
+      c.s = c.totalDist = s;
+      c.v = M._vscSpeedAt(M.idxAt(s));
+      c.lat = c.targetLat = lat > 0 ? -2.5 : 2.5;
+      c.launchElapsed = 6;
+      c.launchBite = 1;
+      p.lat = lat;
+      M.playerTotalDist = p.s = s + 7;
+      M.playerHintIdx = M.idxAt(p.s);
+      const legal = (q) => { q.v = share * M._vscSpeedAt(M.idxAt(q.s)); };
+      tick(legal);
+      M.triggerVsc(20);
+      p.s = c.s - 6; // Simulate the change of order. Let the AI drive the return.
+      tick(legal);
+      expect(c.yieldTo).toBeGreaterThan(0);
+      run(8, legal, () => !c.yieldTo);
+      const where = `point ${n}/24, lane ${lat}, pace ${share}`;
+      expect(M.playerTotalDist - c.totalDist, where).toBeGreaterThan(3);
+      expect(c.yieldTo, where).toBe(0);
+      expect(M.totalContacts, where).toBe(0);
+      expect(list, where).toEqual([]);
+    }
+  });
+
+  it("settles two passes separately when one place is returned and the other rival pits", () => {
+    const { M, gaps, decisions } = caution();
+    gaps(6, 14);
+    gaps(-12, -5);
+    expect([M.stewards.owes(0), M.stewards.owes(1)]).toEqual([true, true]);
+    gaps(-7, 3.2);
+    expect([M.stewards.owes(0), M.stewards.owes(1)]).toEqual([true, false]);
+    M.cars[0].pitPhase = "entering";
+    gaps(-9, 9);
+    expect(M.stewards.owes(0)).toBe(false);
+    M.vsc.active = false;
+    gaps(-16, -4);
+    expect(decisions.filter((d) => d.seconds)).toEqual([]);
+    expect(decisions.filter((d) => /Give the place back/.test(d.text))).toHaveLength(2);
+    expect(decisions.filter((d) => /Place given back/.test(d.text))).toHaveLength(1);
+  });
+
+  it("allows a fresh pass in green after a place was handed back in green", () => {
+    const { M, gaps, decisions } = caution();
+    gaps(7);
+    gaps(-7);
+    M.vsc.active = false;
+    gaps(3.2);
+    gaps(-6);
+    M._playerFlag(1, M.raceElapsedMs);
+    expect(decisions.map((d) => d.seconds)).toEqual([0, 0]);
+    expect(decisions.at(-1).text).toMatch(/Place given back/);
+  });
+
+  it("lets a rival stop waiting for a player who pits, without penalizing pit lane passes", () => {
+    const { M, gaps, decisions } = caution({ pits: true });
+    gaps(-7);
+    gaps(7);
+    expect(M.cars[0].yieldTo).toBeGreaterThan(0);
+    M._pitPath.playerAt = 10;
+    gaps(8);
+    expect(M.cars[0].yieldTo).toBe(0);
+    gaps(-7);
+    M._pitPath.playerAt = NaN;
+    gaps(-9);
+    expect(decisions).toEqual([]);
+  });
+
+  it("sets the safety car pace to the next car beyond the one giving the place back", () => {
+    const { M, gaps } = caution();
+    Object.assign(M.sc, { on: true, clock: 8, s: 100, v: 30 });
+    gaps(-6, 25);
+    gaps(6, 25);
+    const [yielding, next] = M.cars;
+    yielding.v = 15;
+    next.v = 12;
+    expect(yielding.yieldTo).toBeGreaterThan(0);
+    const pace = () => M.sc.paceFor(null, M.playerTotalDist, M.playerPrevSpeed, M.idxAt(M.playerTotalDist));
+    const target = pace();
+    yielding.pitPhase = "entering";
+    expect(pace()).toBe(target);
+    next.pitPhase = "entering";
+    expect(pace()).toBeGreaterThan(target);
+  });
+
+  it("settles an outstanding yellow before either driver is classified, including a close return at the line", () => {
+    for (const playerPassed of [true, false]) for (const returned of [false, true]) {
+      const classified = [];
+      const { M, gaps, decisions } = caution({ on: { onClassified: (r) => classified.push([r.id, r.penaltySec]) } });
+      const c = M.cars[0];
+      gaps(playerPassed ? 6 : -6);
+      gaps(playerPassed ? -6 : 6);
+      const playerFirst = playerPassed !== returned;
+      M.raceElapsedMs = 51_000;
+      const playerFlag = () => {
+        M._playerLapsDone = M.playerLap;
+        M.playerTotalDist = M.geom.totalLen;
+        M._playerFlag(M.playerLap, M.raceElapsedMs);
+      };
+      const carFlag = () => {
+        c.totalDist = M.geom.totalLen;
+        M._completeCarLap(c, M.raceElapsedMs);
+      };
+      M.playerTotalDist = c.totalDist = M.geom.totalLen - (returned ? 0.5 : 6);
+      (playerFirst ? playerFlag : carFlag)();
+      expect(classified[0]).toEqual([playerFirst ? "player" : c.id, returned ? 0 : 5]);
+      expect(M.stewards.owes(0)).toBe(false);
+      expect(c.yieldTo).toBe(0);
+      M.raceElapsedMs += 200;
+      (playerFirst ? carFlag : playerFlag)();
+      expect(decisions.filter((d) => d.seconds)).toHaveLength(returned ? 0 : 1);
+      expect(M.getStandings()[0].id).toBe(playerPassed ? c.id : "player");
+    }
+  });
+
+  it("keeps warnings and disabled stewards non-punitive at the flag", () => {
+    for (const mode of ["warnings", "off"]) {
+      const { M, gaps, decisions } = caution({ mode });
+      gaps(6);
+      gaps(-6);
+      M._playerFlag(1, M.raceElapsedMs);
+      expect(M.stewards.owes(0)).toBe(false);
+      expect(M.stewards.secondsFor("player")).toBe(0);
+      if (mode === "off") expect(decisions).toEqual([]);
+      else expect(decisions.at(-1).text).toMatch(/warning/);
     }
   });
 

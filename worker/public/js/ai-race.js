@@ -2283,6 +2283,7 @@ export class AIRaceManager {
       c.finishTimeMs = Math.round(nowMs);
       this._leaderHome = true;
       this._standingsDirty = true;
+      this.stewards.atFlag(c.idx);
       if (this.onClassified) this.onClassified(this.getStandings().find((r) => r.id === c.profile.id));
     } else {
       c.lap++;
@@ -2319,6 +2320,7 @@ export class AIRaceManager {
     this._leaderHome = true;
     this._lastLapMs = lapMs;
     this._standingsDirty = true;
+    this.stewards.atFlag(PLAYER);
     this.phase = "cooldown";
     this._holdSec = COOLDOWN_SEC;
     if (!this.onPlayerFlag) { this._endRace(lapMs); return; }
@@ -3172,6 +3174,11 @@ export class AIRaceManager {
         c.atkOn = false;
         if (obs.blueFlagPlayer) spotBlueFlag = true;
       }
+      if (c.yieldTo > 0) {
+        // Stay on our own side as the player takes the place back.
+        c.blueFlagYieldSide = c.lat >= pProj.lat ? 1 : -1;
+        c.blueFlagTimer = Math.max(c.blueFlagTimer, 0.5);
+      }
       if (c.blueFlagTimer > 0 && dsPlayerToCar > 2 && dsPlayerToCar < 48 && (this.playerTotalDist - c.totalDist) > totalLen * 0.65) spotBlueFlag = true;
 
       // Being hunted wears on a driver
@@ -3295,10 +3302,11 @@ export class AIRaceManager {
         const left = Math.max(0, signedDeltaS(c.s, this._pitPath.sIn, totalLen));
         targetV = Math.min(targetV, Math.sqrt(30 * 30 + 2 * 10 * left));
       }
-      if (c.yieldTo > 0) { targetV *= 0.8; c.blueFlagTimer = Math.max(c.blueFlagTimer, 0.5); }
       if (c.blueFlagTimer > 0) targetV *= 0.94;
       if (this.sc.on) targetV = Math.min(targetV, this.sc.paceFor(c, c.s, c.v, sample.idx));
       else if (this.vsc.active) targetV = Math.min(targetV * 0.95, this._vscSpeedAt(sample.idx));
+      // Lift below the caution pace so a player obeying the limit can pass.
+      if (c.yieldTo > 0) targetV *= 0.8;
       // Gentle slowing after the flag applies to the cooldown target only.
       // Corner entrances and traffic still require the full brake envelope.
       if (this.phase === "red" || c.finished) {

@@ -74,9 +74,13 @@ update_hz            = 400    # upper bound on effect updates
 
 ## Browser output
 
-The browser has an opt-in experimental Fanatec path through WebHID.
-The normal Gamepad API handles inputs separately. Output follows rendered
-frames and is rate limited to 125 updates per second during driving.
+The browser has experimental WebHID output for Fanatec, Logitech and
+USB HID PID constant-force devices. The input bindings can use either
+the Gamepad API or the same open HID connection. During active driving,
+the client checks for pending samples every 5 ms as well as on rendered
+frames. Ordinary reports are at least 5 ms apart with the timer active,
+8 ms otherwise. Actual output depends on fresh samples, browser scheduling
+and the device. These intervals do not measure the wheel's response.
 The browser scales low-speed demand from zero at 1.5 m/s to full at
 4.5 m/s. It filters at each 400 Hz tick, integrates signed torque and
 divides by elapsed simulation time when a write is available. The

@@ -171,6 +171,8 @@ export class SafetyCar {
     for (let i = -1; i < r.cars.length; i++) {
       const o = i < 0 ? null : r.cars[i];
       if (o === self || (o ? o.retired || o.finished || o.pitPhase !== "track" : r._ghostPlayer || r.playerInPits)) continue;
+      // The player can regain a place while still following the next car's pace.
+      if (!self && o.yieldTo > 0) continue;
       if ((o ? o.v : r.playerPrevSpeed) < 6 && this.v > 9 || (!o && self && r.playerPrevSpeed < 0.85 * this.v && r.stewards.owes(r.cars.indexOf(self)))) continue;
       const e = wrap((o ? o.s : r.playerTotalDist) - s, L);
       if (e < d) { d = e; vo = o ? o.v : r.playerPrevSpeed; want = 9.5 + 0.34 * v; }

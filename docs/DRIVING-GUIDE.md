@@ -87,7 +87,7 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 
 **Setup → Driving** has three steps. Each kind of controller keeps its own.
 
-| Step | Traction control and ABS | Stability help | Braking help | Gears | Rear wing and battery |
+| Step | Traction control and ABS | Stability help | Braking help | Gears | Wings and battery |
 | --- | --- | --- | --- | --- | --- |
 | **Easy** | On | Full | On | Automatic | Work by themselves |
 | **Normal** | On | Half | Off | Automatic, `G` for manual | Yours |
@@ -95,7 +95,7 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 
 The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are much quicker.
 
-The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
+The yellow mark estimates how much brake the front tires can take in a straight line. It follows front tire load, front brake balance and wet conditions. As you slow down and lose downforce, ease off. Release a little more as you turn in because the inside tire can still lock. Online driving uses a speed-based mark because the commands travel ahead of the car.
 
 Every new device starts on **Normal**. Your saved choices stay in place. In solo driving, after two spins in one lap on Normal, the game offers **Easy** once. Choose **Use Easy** for help slowing down for turns. Choose **Keep Normal** or keep driving to leave things as they are. You can change your mind anytime in **Setup → Driving**.
 
@@ -140,11 +140,11 @@ Choose **Race** on the grid, set it up and press **Start race**.
 | Style, under **Race rules** | Mixed, Clean, Balanced or Hard |
 | Penalties, under **Race rules** | Auto warns against slow rivals and adds seconds against fast ones |
 
-- **Rear wing:** within a second of the car in front you may open it in the marked zones. It stays shut in the rain and behind the safety car.
-- **Pit stops** change tires and repair the car. Only races of 10 laps need one. The limit in the pit lane is 80 km/h.
+- **Both wings** can open in a marked dry zone, even when you lead. They stay closed under a safety car or virtual safety car.
+- **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The limit in the pit lane is 80 km/h.
 - **The screen** shows five things at rest: the clock, the order, the menu button, the map with the number of the next turn, and one panel with speed, pedals and tyres. One message stands at a time. A small radar comes up only while a car is beside or behind you, and the gap to a rival only when you are within 1.5 seconds or a place has changed. The button above the order (or `F2`) changes between the gap to the next car, the gap to the first and the cars near you.
 - **Stewards** look at jump starts, contact, speeding in the pit lane and short cuts. The page after the race lists every decision.
-- **Safety car:** in races of 5 laps or more a white car comes out while a wreck is fetched from the road. Close up to the queue and do not pass. When it leaves, the first car chooses when to go, and the race is on again at the line. If you pass somebody by accident, slow down until that car is by again. Shorter races have a speed limit instead.
+- **Safety car:** in races of 5 laps or more a white car comes out while a wreck is fetched from the road. Close up to the queue and do not pass. When it leaves, the first car chooses when to go, and the race is on again at the line. Shorter races have a speed limit instead. If you pass under yellow, lift and let that car get clear. You have 15 seconds in a yellow zone and up to 30 behind the safety car. Give the place back before you finish. With time penalties on, keeping it costs five seconds.
 - **After the race** the result page tells how it went, with a chart of the places over the laps. Whoever you fight most becomes your rival, and the engineer names the score before the next start.
 - **Season:** the next six circuits are its rounds. You have three tries on each, and the best one counts.
 - **Crashes:** marshals, a tow truck and an ambulance come to a wreck, and the race slows down around them. After a very hard crash a driver can be seriously hurt. **Setup → Display → Serious injuries** turns that part of the scene off.
@@ -154,6 +154,8 @@ Qualifying sets your grid position. Both qualifying and race laps stay local.
 ## Drive with the keyboard
 
 **Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. **Hold either Shift** for finer steering and a 50% limit on the gas and brake pedals. On the grid, Shift holds slightly more throttle for a clean launch. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
+
+On **Pro**, holding the brake key or touch brake button builds toward 98% of the yellow mark above 9 km/h. The key follows the load on the front axle. It cannot detect a sliding wheel. Ease off before turning or crossing a wet curb. Analog pedals, triggers and touch sliders still follow your own pressure.
 
 Under **Setup → Driving → More**, start at **100% steering speed**. Lower that for gentler turn-in or raise it for a faster response. If a connected rig or gamepad takes over, enable **Keyboard only**. This pauses force feedback and keeps bindings for your next wheel session.
 
@@ -191,6 +193,8 @@ Each layout has a separate personal best, splits and ghost. Practice laps may ta
 2. **Drive it.** **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press `R` to restore the approach, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
 3. **Watch a whole lap.** Choose **Practice → Watch the guide**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach. Try ¼ speed to study brake release.
 4. **Chase it.** Choose **Race ghost** in a replay to run a full lap. `Shift+V` shows or hides the racing line while you drive. Yellow means lift, red means brake. **Setup → Driving → Racing line** can show the braking zones only.
+
+Under **Setup → Driving → More**, turn on **Racing line shapes** to read the marks without relying on colour. One bar means lift and two wider bars mean brake. In **Full** mode, arrows show the rest of the line. Raise **Racing line opacity** for more contrast or lower it to see more of the road through the marks.
 
 After a lap, click a turn in **Time lost by turn** to inspect the approach. These gaps include adjoining straights, divided halfway between apexes.
 
@@ -245,6 +249,12 @@ The browser filters signed steering torque at 400 Hz and averages samples over e
 While you drive, commands go out on their own timer rather than with each picture. A slow write blocks new force commands while release commands take priority. Pausing clears pending samples. If reports stop, a browser timer attempts to release the wheel after 100 ms. This depends on a responsive page and a working connection. See [force feedback design](FFB.md).
 
 ## Picture and speed
+
+For a cockpit or helmet view on one flat screen, open **Setup → Display → More**. Use full screen and sit with your eyes level with the centre of the display. **Screen shape** uses the screen dimensions reported by your browser. If these are wrong, choose the matching ratio. Enter the diagonal in inches and your eye distance in centimetres under **True field of view**, then select **Apply**.
+
+This sets the vertical angle to the nearest degree and turns on **Calibrated view**. A 27-inch 16:9 display at 65 cm gives 29°. The camera keeps that angle through braking, shifts and acceleration. You can still adjust seat tilt and head movement. Narrow angles may put the mirrors or wheel outside your view. Press `V` for the overhead mirror.
+
+The slider supports 10° to 85°. The calculator shows measurements outside this range and leaves your settings alone. Reapply after changing screens or moving your seat. For speed-dependent zoom again, turn off both **Calibrated view** and **Calm camera**.
 
 **Setup → Display** has four steps: **Low**, **Medium**, **High** and **Automatic**. Automatic finds out whether the graphics card or the processor holds the game back, changes the resolution or the detail to match, and remembers the answer for this computer.
 

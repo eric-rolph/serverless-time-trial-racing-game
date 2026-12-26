@@ -835,7 +835,7 @@
       </div>
       <div class="row"><label for="hudSize">Display size<small>Lap time, speed and map while driving</small></label><input type="range" id="hudSize" min="80" max="200" step="5" value="100"><output id="hudSizeVal" for="hudSize">100%</output></div>
       <div class="row"><label for="hudWidth">Display width<small>Where the corners are on a very wide screen</small></label><select id="hudWidth"><option value="centre">Centre 16:9</option><option value="wide">21:9</option><option value="full">Full screen</option></select></div>
-      <div class="row"><label for="cockpitFov">Field of view<small>How much you see from the cockpit</small></label><input type="range" id="cockpitFov" min="34" max="85" step="1" value="62"><output id="fovText">62°</output></div>
+      <div class="row"><label for="cockpitFov">Field of view<small>Vertical angle in cockpit and helmet views</small></label><input type="range" id="cockpitFov" min="10" max="85" step="1" value="62"><output id="fovText" for="cockpitFov">62°</output></div>
       <div class="row"><label for="units">Units</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote"></span></div>
       <div class="row"><label for="injuries">Serious injuries<small>After a very hard crash</small></label><select id="injuries"><option value="shown">Shown</option><option value="hidden">Not shown</option></select></div>
       <details class="moreRows" data-tab="display"><summary>More</summary>
@@ -862,10 +862,15 @@
         <div class="row"><label for="seatY">Seat height <kbd>Alt+↑↓</kbd></label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
         <div class="row"><label for="seatZ">Seat forward or back <kbd>Alt+←→</kbd></label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
         <div class="row"><label for="seatPitch">Look up or down <kbd>Alt+[ ]</kbd></label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>
-        <div class="row fovCalcRow"><label for="fovDiagIn">True field of view<small>From your screen size and distance</small></label>
-          <input id="fovDiagIn" type="number" min="13" max="85" step="0.5" value="27" aria-label="Screen diagonal in inches"><span class="fovUnit">in</span>
-          <input id="fovDistCm" type="number" min="30" max="250" step="1" value="65" aria-label="Distance to the screen in centimetres"><span class="fovUnit">cm</span>
-          <output id="fovCalcOut">34°</output><button id="fovCalcBtn" type="button">Use</button></div>
+        <div class="row"><label for="fixedCockpitFov">Calibrated view<small>Level view and fixed zoom in cockpit and helmet. Seat tilt and head movement still apply.</small></label><input id="fixedCockpitFov" type="checkbox"></div>
+        <div class="row"><label for="fovAspect">Screen shape<small>For full-screen field of view on one flat display</small></label>
+          <select id="fovAspect"><option value="auto">This screen</option><option>16:9</option><option>16:10</option><option>21:9</option><option>32:9</option><option>4:3</option></select></div>
+        <div class="row fovCalcRow"><label for="fovDiagIn">True field of view<small>Enter the diagonal and eye distance. Select Apply to turn on calibrated view.</small></label>
+          <span class="fovMeasurements">
+            <label><input id="fovDiagIn" type="number" min="13" max="85" step="any" value="27" required aria-label="Screen diagonal in inches"> in</label>
+            <label><input id="fovDistCm" type="number" min="30" max="250" step="any" value="65" required aria-label="Distance to the screen in centimetres"> cm</label>
+          </span>
+          <output id="fovCalcOut" for="fovAspect fovDiagIn fovDistCm" aria-live="polite"></output><button id="fovCalcBtn" type="button">Apply</button></div>
       </details>
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
@@ -884,6 +889,9 @@
       <div class="row"><label for="carBias">Front brake balance<small>Move braking force toward the front to steady the rear</small></label><input type="range" id="carBias" min="-4" max="4" value="0"><output for="carBias" id="carBiasVal">58%</output></div>
       <div class="row"><label for="carGearing">Final drive<small>Longer gears to the left, shorter to the right</small></label><input type="range" id="carGearing" min="-3" max="3" value="0"><output for="carGearing" id="carGearingVal">100%</output></div>
       <details class="moreRows" data-tab="driving"><summary>More</summary>
+        <h3>Racing line</h3>
+        <div class="row"><label for="lineShapes">Racing line shapes<small>One bar to lift, two to brake. Arrows show the rest of the line.</small></label><input type="checkbox" id="lineShapes"></div>
+        <div class="row"><label for="lineOpacity">Racing line opacity<small>Raise for more contrast on bright roads</small></label><input type="range" id="lineOpacity" min="20" max="100" step="2" value="76"><output for="lineOpacity" id="lineOpacityText">76%</output></div>
         <h3>Keyboard</h3>
         <div class="row"><label for="keyResponse">Steering speed<small>How fast the wheel follows the keys</small></label><input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
         <p class="sub" id="fineHint">Hold <kbd>Shift</kbd> for fine steering and half pedals.</p>

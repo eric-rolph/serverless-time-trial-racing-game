@@ -361,15 +361,20 @@ export const referenceLineMaterial = () => new THREE.MeshBasicMaterial({
 
 // One mesh for all the arrows. Each follows the recorded car's first
 // passage through a station, projected onto the asphalt crown.
-export function buildReferenceLine(track, graph, finish = 1) {
+export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
   const pos = [], colors = [];
   const drive = new THREE.Color(0x4fffea), lift = new THREE.Color(0xffce48);
   const hard = new THREE.Color(0xff4036);
   const n = graph.tick.length - 1;
   const point = new THREE.Vector3(), up = new THREE.Vector3();
   const side = new THREE.Vector3(), tangent = new THREE.Vector3();
-  const shape = [[-.49,-1], [0,.28], [0,.96], [-.49,-.31], [0,.28], [.49,-1], [.49,-.31], [0,.96]];
+  // A chevron, one crossbar, or two wider crossbars. Keep the same four
+  // triangles per station and the same shader in either display mode.
+  const arrow = [[-.49,-1], [0,.28], [0,.96], [-.49,-.31], [0,.28], [.49,-1], [.49,-.31], [0,.96]];
+  const single = [[-.52,-.45],[0,-.45],[0,.45],[-.52,.45], [0,-.45],[.52,-.45],[.52,.45],[0,.45]];
+  const pair = [[-.76,-.98],[.76,-.98],[.76,-.36],[-.76,-.36], [-.76,.36],[.76,.36],[.76,.98],[-.76,.98]];
   const indices = [0,1,2, 2,3,0, 4,5,6, 6,7,4];
+  const cues = new Uint8Array(Math.max(0, Math.ceil(track.S * finish / 2) - 1));
   for (let i = 2; i < track.S * finish; i += 2) {
     // Physics reports fractional sample index, including the closing
     // segment. Trace bin zero is the start time with no recorded position.
@@ -391,7 +396,10 @@ export function buildReferenceLine(track, graph, finish = 1) {
     const forward = tangent.x * dx + tangent.z * dz;
     const slope = forward > .1 ? THREE.MathUtils.clamp((side.x * dx + side.z * dz) / forward, -.45, .45) : 0;
     const cos = 1 / Math.sqrt(1 + slope * slope), sin = cos * slope;
-    const color = brake > .32 ? hard : brake > .04 ? lift : drive;
+    const cue = brake > .32 ? 2 : brake > .04 ? 1 : 0;
+    cues[i / 2 - 1] = cue;
+    const color = cue === 2 ? hard : cue === 1 ? lift : drive;
+    const shape = !shapes || !cue ? arrow : cue === 1 ? single : pair;
     for (const j of indices) {
       const [lateral, ahead] = shape[j];
       const x = offset + lateral * cos + ahead * sin;
@@ -406,9 +414,11 @@ export function buildReferenceLine(track, graph, finish = 1) {
   geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors,3));
   const mesh = new THREE.Mesh(geometry, referenceLineMaterial());
   mesh.name = "Reference line";
+  mesh.userData.cues = cues;
+  mesh.userData.verticesPerMark = indices.length;
   mesh.userData.showAhead = progress => {
     const first = Math.max(0, Math.floor(progress * track.S / 2)) * indices.length;
-    geometry.setDrawRange(first, Math.max(0, Math.min(26 * indices.length, pos.length / 3 - first)));
+    geometry.setDrawRange(first, Math.max(0, Math.min(26 * indices.length, geometry.attributes.position.count - first)));
   };
   return mesh;
 }

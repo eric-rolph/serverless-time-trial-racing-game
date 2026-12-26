@@ -29,6 +29,38 @@ The old 6.58 s and 289 km/h figures describe a different run with the battery an
 
 The AR-01 retains its 800 kg model, wheelbase, effective crank curve and 7,500 rpm scale. Setup choices are game rules. Event-specific deployment overrides, full sporting regulations and a team-specific combustion model are outside this calibration. Passing the tests establishes repeatability within the model. Handling quality still needs driver assessment.
 
+### Holding a corner at a target of 250 km/h
+
+The response table in `car-data.js` uses a steering ramp and a 200 ms window. To check how much cornering the car could sustain, `tools/steady-corner.mjs` holds each of 18 steering angles in both directions. On the flat oval the car approaches with the wings closed and a full battery. The driver takes half a second to turn in. The optional boost request begins at turn-in. The test measures seconds three to five.
+
+| Surface | Boost request | Accepted pairs | Best tested angle | Mean speed | Lateral acceleration | Fitted radius |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Dry | Off | 7 / 18 | 2.39° | 248.61 km/h | 3.774 g | 128.8 m |
+| Dry | On | 14 / 18 | 2.95° | 249.95 km/h | 3.958 g | 124.0 m |
+| Wet | Off | 18 / 18 | 3.25° | 249.88 km/h | 3.005 g | 163.4 m |
+| Wet | On | 18 / 18 | 3.25° | 249.89 km/h | 3.005 g | 163.4 m |
+
+Both directions must hold 248–252 km/h. The eight quarter-second averages may differ by at most 0.08 g. The path must stay within 30 cm of its fitted circle. Its radius and speed must reproduce the measured acceleration within 0.05 g, and mean yaw rate must agree within 0.025 rad/s. The table averages the best accepted pair for each condition.
+
+In the dry at 2.5° without boost, the car spent the entire measurement window at full throttle and slowed to 246.97 km/h. With boost the same angle passed at 249.95 km/h. At 3.5° with boost the car held speed and averaged 4.006 g, but the quarter-second averages varied by 0.104 g. Power, available battery charge and the test window all affect these results. They establish a measured response over two seconds, leaving the ultimate grip limit open.
+
+### Pro keyboard braking
+
+The digital brake and the yellow pedal mark use the average measured load of the two front tires, the model's load sensitivity, a wet speed correction, wheel radius and front brake torque for the selected balance. The reference assumes a straight line on medium tires. It does not sense lock or correct steering. A real pedal remains under the driver's control.
+
+These paired runs used the same practice kernel, stock wings and gearing and the scripted launch in `tools/handling-check.mjs`. They held the brake key with ABS off, left the car in the entry gear and measured horizontal travel from 200 to 10 km/h. A locked tick means at least one front slip ratio at or below −0.99.
+
+| Surface | Front balance | Previous distance | Current distance | Previous front lock | Current front lock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dry | 58% | 73.21 m | 71.99 m | 723 ms | 0 ms |
+| Dry | 62% | 81.89 m | 71.92 m | 2,788 ms | 0 ms |
+| Wet | 58% | 119.11 m | 103.51 m | 3,600 ms | 0 ms |
+| Wet | 62% | 122.49 m | 104.38 m | 4,083 ms | 0 ms |
+
+Across 50 stops from 60, 100, 150, 200 and 250 km/h with five balance settings and both surfaces, the previous reference locked a front wheel in 39. The new one had zero locks. Forty-four distances decreased. The other six increased by 0.35–0.88 m, five of them from 60 km/h. These results cover the test surfaces and setups. A turn, curb, worn tire or damaged car can still produce a lock.
+
+Queued online input keeps the existing speed table. A 25 ms delay in a dry 200 km/h test made the load estimate stale, increasing the stopping distance from 72.09 to 78.52 m. Changing the timing of authoritative controls would require a separate multiplayer review.
+
 ## Reproduce and improve
 
 Run from the repository root. On the shared PC, submit simulations, games and builds through the shared queue and use exclusive runs for timing. Choose fresh report names for every run.
@@ -36,6 +68,8 @@ Run from the repository root. On the shared PC, submit simulations, games and bu
 ```sh
 node tools/formula-rsi.mjs assets/practice/ar01.wasm baseline.json
 node tools/formula-rsi.mjs physics/out/sim.wasm candidate.json baseline.json
+node tools/steady-corner.mjs sustained.json
+npm test --prefix worker -- --maxWorkers=1 test/brake-reference.test.js test/handling-check.test.js
 node tools/setup-rsi.mjs assets/tracks/club/track.bin club-dry.json
 node tools/setup-rsi.mjs assets/tracks/club/track.bin club-wet.json --wet
 ```

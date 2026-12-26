@@ -21,7 +21,8 @@ import {
 } from "./gamepad-profiles.js";
 import { DEFAULT_LEVEL, DEVICES, LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
-import { CAR, brakePedalAt, lateralAt, steeringAt } from "./car-data.js";
+import { CAR, lateralAt, steeringAt } from "./car-data.js";
+import { brakeReference } from "./brake-reference.js";
 import { autoDeploy } from "./guide-lap.js";
 import { BrakeHelp } from "./brake-help.js";
 import { CarSignals } from "./haptics.js";
@@ -593,6 +594,12 @@ export class Input {
    *  back to the window.__sttr debug handle when never called. */
   attachSim(sim) {
     this.simHandle = sim;
+  }
+
+  // Use the setup locked for this run, including a recorded corner entry.
+  setCarSetup({ gearing, bias }) {
+    this.finalDrive = 1 + .02 * gearing;
+    this.brakeBias = bias;
   }
 
   sim() {
@@ -1224,7 +1231,11 @@ export class Input {
     const gasTarget = gas ? Math.min(help.gas, fine ? this.getLaunchThrottleTarget(tel.speed) : 1) : 0;
     // A key has no in-between, so without ABS it stops where the tyres brake best on a
     // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
-    const best = brakePedalAt(tel.speed, wet);
+    // Online commits several 25 ms commands ahead. A load dip seen now can
+    // be over by the time that brake is applied, so retain its speed table.
+    const best = brHeld && !(enabled && abs)
+      ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
+      : 1;
     const press = brPressed ? travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1) : 0;
     const brakeTarget = Math.max(press, help.brake) * (enabled && abs && !this._deferPedals ? pedalShare(use) : 1);
     // Below 4% slip, let the pedals take up normally. Throttle watches the
