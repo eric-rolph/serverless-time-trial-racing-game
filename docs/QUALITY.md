@@ -485,3 +485,16 @@ The focused checks for timing, warning lights, guidance and frame reports passed
 The 35 ms each-way browser test exercised two 1920×1080 Chrome windows and two AI cars at Club. Both seats finished the same tick as the offline field, with the same winner and hashes. Each captured 2,770 groups. The measured input-to-physics 95th percentiles were 145.4 and 151.2 ms. The corresponding times to CPU submission were 155.3 and 162.8 ms. The test excludes the wait before the input group, the GPU and the display. This is a repeatable local link simulation. A real long-distance race needs its own measurement.
 
 In the browser layout test, 40 flank cases, 60 active indicators, 69,453 steering points and 84 control hit areas passed. At 844 × 390, the wing control covered none of the right mirror glass in normal cockpit or helmet view. Smaller screens and manual shifts need a separate check.
+
+### Extra online launch delay
+
+The virtual clock reproduces an 80 ms best round trip with two late probes and a 125 ms starting buffer. It schedules paints independently of the real time the host spends on the checks. Real WebCrypto completions for a single simulated instant are delivered in request order in this test. The production protocol is unchanged.
+
+A first attempt added one stationary frame to each seat in a retry case. After stabilising the test clock we compared the unchanged scheduler (0ee6c87) and a two-second quiet period after a spike (2ac195b). Across both seeds, 32 ordinary cases kept identical timings and 22 launch cases retained their outcomes. No completed launch case added a stationary frame, a stall, a gap over 50 ms or a longer worst gap. A 350 ms interruption recovered and 950 ms voided.
+
+| Display | Settled input deadline to physics p95, before | After |
+| --- | ---: | ---: |
+| 84 Hz | 138.8 ms | 129.3 ms |
+| 78 Hz | 139.8 ms | 131.4 ms |
+
+Both seeds gave this result. Display refresh and route changes affect the benefit. These times exclude graphics and input hardware. For browser profiling, match the negotiated delay and both display rates before comparing runs.
