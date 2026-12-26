@@ -86,7 +86,7 @@ The viewer rebuilds the sixteen wheel positions, steering angles, rotations, tyr
 
 ## When the connection changes
 
-A fast display can paint the same car position twice while the next pair of inputs is in transit. Apex keeps up to 40 recent observations from verified pairs. A short history tracks the typical exchange. The slower end of the longer history determines whether to hold up to 16 ms extra for ordinary variation. On a consistently faster connection, the browser gradually gives back up to 100 ms of unused launch delay. It keeps at least one 25 ms group of delay. A missing input stops advancement and uses up the recovered time.
+A fast display can paint the same car position twice while the next pair of inputs is in transit. Apex keeps up to 40 recent observations from verified pairs. A short history tracks the typical exchange. The slower end of the longer history determines whether to hold up to 16 ms extra for ordinary variation, with up to 6 ms more when input timers are repeatedly late. On a consistently faster connection, the browser gradually gives back up to 100 ms of unused launch delay. It keeps at least one 25 ms group of delay. A missing input stops advancement and uses up the recovered time.
 
 Run `node tools/online-delay.mjs --links --aids`, then repeat with `--grid`. Use `--seed=2198933` for a second packet sequence. These are simulated ordered links. A retry delays subsequent packets. The table compares the default sequence against the same harness with the previous scheduler at 6db6c49. Each cell uses the larger reading of the two drivers. A held frame is a paint after movement starts with no physics step. Times measure the scheduled input deadline to the first physics step for that group, excluding the first four seconds.
 
@@ -98,6 +98,24 @@ Run `node tools/online-delay.mjs --links --aids`, then repeat with `--grid`. Use
 | 135 ms dropping to 35 ms after two seconds at 60 Hz | Both | 0 / 0 | 163.4 / 75.8 ms | 171.8 / 117.5 ms |
 
 Smoother motion can cost some response time. At 120 Hz the longest gap between advances fell from 33.3 to 25 ms, while median delay rose by 12.4 ms. If the improvement lasted only nine seconds, the sudden return to 135 ms caused three held frames and a 50 ms gap. A 350 ms outage still interrupted motion for 316.7 ms. A 950 ms outage voided the race on both grids. This adjustment adds no packets, relay, prediction or change to how results are decided.
+
+### While the browser is drawing
+
+A busy frame can delay reading the controller, sending a commitment or receiving the other driver's disclosure. Each browser now measures its own sampling lateness separately from the link. It builds a small reserve gradually, then limits catch-up on short frames. The cars still need both verified inputs to move. The start time, sample deadlines, 400 Hz simulation, checks and timeout stay the same.
+
+To exercise this, run `node tools/online-delay.mjs --links --busy --aids --grid`. Repeat with `--seed=38423`, then remove `--grid` and use `--seed=2198933`. The fixture blocks handlers for 35–85% of each virtual display period, up to 20 ms, from lights out. It uses actual WebCrypto and WASM. Compare the same fixture with the scheduling code from 2f03863.
+
+| Test | Held frames across both drivers before / after | Finishes with matching hashes |
+| --- | ---: | ---: |
+| Four cars, default sequence | 532 / 410 | 15 of 15 |
+| Four cars, second sequence | 526 / 381 | 15 of 15 |
+| Duel | 587 / 440 | 15 of 15 |
+
+The count covers completed races. Each sequence also voided a 950 ms outage. Across 90 driver results, 73 kept the same median delay and 87 kept the same p95. The largest increase in either was 8.4 ms. No driver had more held frames or a longer maximum pause. A sustained 350 ms outage still stopped the cars for up to 316.7 ms.
+
+For local browser measurements run `node tools/online-smoke.mjs --grid --lap --profile --both-hd --timing --delay 15 --out path/to/new-report` with the unbundled client. Both windows run at 1920 × 1080. The timing files record relative timestamps and tick indices. The link report measures sampling lateness separately from the time between the input deadline and the first confirmed tick. These measurements include the start and exclude scanout. To measure the production bundle, replace `--timing` with `--dir dist`. Use `--cpu-profile` separately for a host CPU profile. Keep all diagnostics and invite screenshots private.
+
+Two local Chrome windows share one machine. In one instrumented four-car run with 15 ms added each way, the peers finished on tick 27,699 with the same winner and car states as the offline race. They recorded 22 and 14 held frames and p95 application delays of 149.8 and 152.1 ms. The host averaged 61.9 fps, the guest 56.4 fps. This run missed the 60 fps target. Browser load and route conditions matter even on a short link.
 
 ## Local timing comparison
 
