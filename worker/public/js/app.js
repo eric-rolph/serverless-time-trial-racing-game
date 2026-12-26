@@ -46,7 +46,7 @@ import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
-import { fleet, hideFleet, OnlineField, seatLabel } from "./online-field.js";
+import { fleet, hideFleet, OnlineField, seatLabel, visibleReviewFocus } from "./online-field.js";
 import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { STOCK, validSetup } from "./car-setup.js";
@@ -1177,14 +1177,14 @@ function playerCarAbandoned() {
 // Wrecks are drawn where the crew is holding them. Everything else (camera, sound, the crowd) keeps to the place
 // where the simulation left the car, so this comes last, just before the picture is drawn.
 let _carTaken = false;
-function showCar(on) {
+function showCar(on, review = false) {
   if (_carTaken === !on) return;
   _carTaken = !on;
   // Its lamps must not disappear with it: another number of lights would recompile every material
-  if (!on && !carGivenUp) { _wreckCam.at.copy(car.position); lightWreck(); }
+  if (!review && !on && !carGivenUp) { _wreckCam.at.copy(car.position); lightWreck(); }
   car.visible = on;
   for (const w of wheelMeshes) w.visible = on;
-  if (on && !carGivenUp) lighting.setWorkLight?.();
+  if (!review && on && !carGivenUp) lighting.setWorkLight?.();
 }
 const _emptySeats = new Set();
 /** The driver has climbed out of this car (or is back in it). */
@@ -3388,7 +3388,7 @@ function cycleBroadcastFocus(dir = 1) {
   let nextPos = (curPos + dir + totalStates) % totalStates;
   // A car the truck has taken away is nothing to look at
   const gone = (i) => raceReplayViewer ? ((_raceReplaySamplePool[i + 1]?.flags | 0) & 64) !== 0 : aiRace.cars[i]?.wreck === 3;
-  for (let n = 0; n < totalStates && nextPos >= 2 && gone(nextPos - 2); n++) {
+  for (let n = 0; n < totalStates && nextPos >= (raceReplayViewer?.review ? 1 : 2) && gone(nextPos - 2); n++) {
     nextPos = (nextPos + dir + totalStates) % totalStates;
   }
   tvManualFocusIdx = nextPos === 0 ? null : (nextPos - 2);
@@ -5115,18 +5115,21 @@ online = onlineRoom({
     return world;
   },
   start(r) {
+    input.setOnlineDriving(true);
     document.body.classList.add("onlineRace");
     countdownMs = countdownTotalMs = Math.max(1, r.remaining);
     $("lapLabel").textContent = r.cars === 4 ? "Online race" : "Online duel";
     releaseSession();
   },
   finish() {
+    input.setOnlineDriving(false);
     if (!started) return;
     frozen = true;
     holdSession();
     $("countdown").style.display = "none";
   },
   exit() {
+    input.setOnlineDriving(false);
     if (netField) hideFleet(netField.rows);
     netField = null;
     trackGroup.userData.setOnlineGrid(0);
@@ -5136,8 +5139,8 @@ online = onlineRoom({
     if (started) leaveTrack();
     releaseSession();
   },
-  sample(dt, at) {
-    const raw = input.sample(dt, curr, at);
+  sample(dt, at, latest) {
+    const raw = input.sampleOnline(dt, curr, at, latest);
     if (after.out.cut || carGivenUp) letGo(raw);
     lastInputSource = raw.source ?? "keyboard";
     return quantize(raw);
@@ -5878,6 +5881,7 @@ function exitRaceReplay() {
     trackGroup.userData.setOnlineGrid(netField?.world.sims.length ?? 0);
     document.body.classList.remove("netReview");
     panel.hide();
+    showCar(true, true);
     hideFleet(rivalMeta);
     if (netField) for (const { mesh } of netField.rows) {
       if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = false;
@@ -8888,6 +8892,8 @@ function drawRaceReplayFrame(now, dtMs) {
   if (count < 1) return;
   rv.carCount = count;
   const p = _raceReplaySamplePool[0];
+  const playerGone = !!rv.review && !!(p.flags & 64);
+  if (rv.review) showCar(!playerGone, true);
   car.position.set(p.x, p.y, p.z);
   car.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   car.translateY(SHELL_Y);
@@ -8903,7 +8909,8 @@ function drawRaceReplayFrame(now, dtMs) {
     car.worldToLocal(_wheelLocals[i]);
   }
   car.userData.updateSuspension?.(_wheelLocals, null);
-  updateShadow(wheelMeshes, false, lighting.wetness);
+  if (playerGone) updateShadow.setVisible(false);
+  else updateShadow(wheelMeshes, false, lighting.wetness);
   _raceTape.time = Math.round((rv.timeSec * 1000) / DT_MS);
   _raceTape.playing = rv.playing;
   _raceTape.rate = rv.rate;
@@ -8914,9 +8921,9 @@ function drawRaceReplayFrame(now, dtMs) {
     showReplayWorld(_raceTape, dtSec);
     showRaceDents(_raceTape.time);
   }
-  _rrFxState.speed = p.speed;
+  _rrFxState.speed = playerGone ? 0 : p.speed;
   _rrFwd.set(0, 0, p.speed).applyQuaternion(car.quaternion).toArray(_rrFxState.linVel);
-  _rrFx.frozen = !(rv.playing && lighting.wetness > 0.3); // rain falls and the wheels throw spray while it plays
+  _rrFx.frozen = playerGone || !(rv.playing && lighting.wetness > 0.3); // rain falls and the wheels throw spray while it plays
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
@@ -8960,7 +8967,7 @@ function drawRaceReplayFrame(now, dtMs) {
     fSnap.pitState = (s.flags & 1) ? "in_pit_lane" : "track";
     fSnap.retired = s.speed < 1;
     _rrRivalFocusView.push(gone ? null : fSnap);
-    if (gone && tvManualFocusIdx === i) tvManualFocusIdx = null;
+    if (gone && !rv.review && tvManualFocusIdx === i) tvManualFocusIdx = null;
 
     const dot = _rrMinimapDots[i];
     dot.pos[0] = s.x; dot.pos[1] = s.y; dot.pos[2] = s.z;
@@ -8992,17 +8999,23 @@ function drawRaceReplayFrame(now, dtMs) {
   _tvFocusOpts.trackLength = totalLen;
   _tvFocusOpts.allowSwitch = atBoundary || snapCamera;
 
+  if (rv.review && tvManualFocusIdx !== null &&
+      visibleReviewFocus(tvManualFocusIdx, _raceReplaySamplePool, count) !== tvManualFocusIdx) {
+    tvManualFocusIdx = _tvFocusOpts.manualFocusIdx = null;
+    if (reviewFocusEl) reviewFocusEl.textContent = "Auto Cam";
+  }
   const focusRes = selectBroadcastFocusCar(
-    _tvFocusPlayerSnap,
+    playerGone ? null : _tvFocusPlayerSnap,
     _rrRivalFocusView,
     tvFocusIdx,
     tvFocusHoldSec,
     rv.playing ? dtSec : 0,
     _tvFocusOpts,
   );
-  if (focusRes.didSwitch) snapLens = true;
-  tvFocusIdx = focusRes.focusIdx;
-  tvFocusHoldSec = focusRes.holdTimerSec;
+  const visible = rv.review ? visibleReviewFocus(focusRes.focusIdx, _raceReplaySamplePool, count) : focusRes.focusIdx;
+  if (visible !== tvFocusIdx) snapLens = true;
+  tvFocusIdx = visible;
+  tvFocusHoldSec = visible === focusRes.focusIdx ? focusRes.holdTimerSec : 0;
 
   rv.inspector?.update(tvFocusIdx);
   const focusSlot = (tvFocusIdx >= 0 && tvFocusIdx < nRivals) ? _raceReplaySamplePool[tvFocusIdx + 1] : p;
@@ -9026,6 +9039,7 @@ function drawRaceReplayFrame(now, dtMs) {
     for (let i = 0; i < count; i++) {
       if ((tvFocusIdx === -1 && i === 0) || (tvFocusIdx >= 0 && i === tvFocusIdx + 1)) continue;
       const other = _raceReplaySamplePool[i];
+      if (rv.review && (other.flags & 64)) continue;
       const dx = other.x - focusSlot.x, dz = other.z - focusSlot.z;
       const dSq = dx * dx + dz * dz;
       if (dSq < bestSq) { bestSq = dSq; nearRival = other; }
@@ -9130,6 +9144,7 @@ function drawRaceReplayFrame(now, dtMs) {
     for (let i = 0; i <= nRivals; i++) {
       if (i === (tvFocusIdx >= 0 && tvFocusIdx < nRivals ? tvFocusIdx + 1 : 0)) continue;
       const o = _raceReplaySamplePool[i];
+      if (rv.review && (o.flags & 64)) continue;
       offerCrowdRival(o.x, o.y, o.z, o.speed, Math.atan2(2 * (o.qx * o.qz + o.qw * o.qy), 1 - 2 * (o.qx * o.qx + o.qy * o.qy)));
     }
     endCrowdRivals();
@@ -9191,6 +9206,7 @@ function drawRaceReplayFrame(now, dtMs) {
     for (let i = 0; i < count; i++) {
       if (i === focusPoolIdx) continue;
       const s = _raceReplaySamplePool[i];
+      if (rv.review && (s.flags & 64)) continue;
       const dx = s.x - camX, dy = (s.y + 0.45) - camY, dz = s.z - camZ;
       const dist = Math.hypot(dx, dy, dz);
       if (!Number.isFinite(dist) || dist > RIVAL_HEAR_M) continue;
@@ -9276,8 +9292,9 @@ function drawRaceReplayFrame(now, dtMs) {
     renderer.render(scene, camera);
   }
 
-  _carMinimapPos[0] = p.x; _carMinimapPos[1] = p.y; _carMinimapPos[2] = p.z;
-  _camA.set(0, 0, 1).applyQuaternion(car.quaternion);
+  const arrow = playerGone ? focusSlot : p;
+  _carMinimapPos[0] = arrow.x; _carMinimapPos[1] = arrow.y; _carMinimapPos[2] = arrow.z;
+  _camA.set(0, 0, 1).applyQuaternion(playerGone ? focusObj.quaternion : car.quaternion);
   _minimapYellowZones.length = 0;
   _minimapExtras.pitRejoinS = null;
   _minimapExtras.drsActive = false;

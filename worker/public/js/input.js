@@ -8,6 +8,7 @@
 // Browser quirk: a device only appears in navigator.getGamepads() after you
 // interact with it once (press/turn it) — the setup panel says so.
 
+import { OnlineControls } from "./online-controls.js";
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
 import {
   createNormalizedPadState,
@@ -445,11 +446,11 @@ export class Input {
 
   // Use event time on the same performance clock as requestAnimationFrame.
   // A press AND release between two rendered frames should still reach the
-  // physics ticks in between. Touch controls continue to update keys directly.
+  // physics ticks in between. Online touch events use the same clock.
   queueKey(e, down) {
     const { code, timeStamp, isTrusted } = e;
     if (!this.bindings.isHeld(code)) return;
-    if (this.touchLive) this.releaseTouch(); // a real key: the keyboard drives again
+    if (this.touchLive) this.releaseTouch(timeStamp); // a real key: the keyboard drives again
     const now = performance.now();
     const at = Number.isFinite(timeStamp) && timeStamp >= 0 && timeStamp <= now + 1000
       ? timeStamp : now;
@@ -554,9 +555,10 @@ export class Input {
     for (const key in patch) if (key in t) t[key] = patch[key];
     t.at = patch.at ?? performance.now();
     t.live = true;
+    this.onlineControls?.observeTouch(t, t.at);
   }
   /** The same for arrow buttons on the screen: held or not, smoothed like keys. */
-  touchKeys(steer, gas, brake, autoGas) {
+  touchKeys(steer, gas, brake, autoGas, at) {
     const t = this._touch;
     t.buttons = true;
     t.live = false;
@@ -565,24 +567,32 @@ export class Input {
     t.gas = gas;
     t.stop = brake;
     t.autoGas = autoGas;
+    this.onlineControls?.observeTouch(t, at);
   }
   /** Buttons that a thumb holds beside the pedals. */
-  touchButtons(shiftUp, shiftDown, drs, boost) {
+  touchButtons(shiftUp, shiftDown, drs, boost, at) {
     const t = this._touch;
     t.shiftUp = shiftUp;
     t.shiftDown = shiftDown;
     t.drs = drs;
     t.boost = boost;
+    this.onlineControls?.observeTouch(t, at);
   }
   /** The screen has the car, until another device takes it or everything is let go. */
   get touchLive() { return this._touch.live || this._touch.buttons; }
 
-  releaseTouch() {
+  releaseTouch(at) {
     const t = this._touch;
-    this.touch.drop();
+    // Do not discard a newer physical tap while replaying an older idle
+    // thumb reading in a frame that also contains gamepad movement.
+    const historical = this._liveTouch && this.onlineControls?.touch.queue.length;
+    if (!historical) this.touch.drop();
     t.left = t.right = t.gas = t.stop = false;
     t.live = t.buttons = t.handbrake = t.shiftUp = t.shiftDown = t.drs = t.boost = false;
     t.steer = t.throttle = t.brake = 0;
+    if (this._liveTouch) {
+      if (!historical) Object.assign(this._liveTouch, t);
+    } else this.onlineControls?.observeTouch(t, at);
   }
 
   /** True while the braking help presses harder than the driver. */
@@ -628,6 +638,7 @@ export class Input {
     this.drivenAt = -Infinity;
     if (this.touch) {
       this.releaseTouch();
+      if (this.onlineControls) this.setOnlineDriving(true);
       this.touch.awake(false);
     }
     this.kbOwned = false;
@@ -747,9 +758,13 @@ export class Input {
       down ||= b.padPressed(np, "shiftDown");
       up ||= b.padPressed(np, "shiftUp");
     }
-    if (!up && this.cal?.shiftUp) up = readReportBit(this.cal.shiftUp);
-    if (!down && this.cal?.shiftDown) down = readReportBit(this.cal.shiftDown);
-    return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
+    const hid = this._liveTouch ? this.onlineControls.shift.current : this.hidShifts();
+    return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0) | hid;
+  }
+
+  hidShifts() {
+    return (this.cal?.shiftUp && readReportBit(this.cal.shiftUp) ? FLAG_SHIFT_UP : 0)
+      | (this.cal?.shiftDown && readReportBit(this.cal.shiftDown) ? FLAG_SHIFT_DOWN : 0);
   }
 
   /** Auto-gearbox: pulse a shift bit when sim_rpm crosses the thresholds.
@@ -910,7 +925,26 @@ export class Input {
    *  never re-poll navigator.getGamepads() or allocate arrays. */
   beginFrame() {
     this._framePadsReady = true;
-    return this._refreshPads();
+    const pads = this._refreshPads();
+    this.onlineControls?.observePads(pads, this.hidShifts());
+    return pads;
+  }
+
+  setOnlineDriving(enabled) {
+    this.onlineControls = enabled ? new OnlineControls(this._touch) : null;
+  }
+
+  sampleOnline(dt, state, at, latest) {
+    const clock = this.onlineControls;
+    if (!clock) return this.sample(dt, state, at);
+    this._liveTouch = this._touch;
+    this._touch = clock.sample(at, latest);
+    try {
+      return this.sample(dt, state, at, clock.pads);
+    } finally {
+      this._touch = this._liveTouch;
+      this._liveTouch = null;
+    }
   }
 
   /** End the per-frame snapshot window so out-of-frame callers read live pads. */
@@ -1583,7 +1617,7 @@ export class Input {
 
   /** Latest sample as floats: steer -1..1 (+1 = LEFT, -1 = RIGHT), throttle/brake
    *  0..1, plus the momentary shift buttons (quantize() packs them into flags). */
-  sample(dtSec = 1 / 60, simState = undefined, tickEndMs = Infinity) {
+  sample(dtSec = 1 / 60, simState = undefined, tickEndMs = Infinity, scheduledPads = null) {
     while (this.pendingKeys?.length && this.pendingKeys[0].at <= tickEndMs) {
       const {code, down} = this.pendingKeys.shift();
       if (down) this.keys.add(code);
@@ -1599,7 +1633,7 @@ export class Input {
     if (!Number.isFinite(this.padThrottle)) this.padThrottle = 0;
     if (!Number.isFinite(this.padBrake)) this.padBrake = 0;
     const keyboardOnly = this.kbAssist?.keyboardOnly;
-    const pads = keyboardOnly ? EMPTY_PADS : this.gamepads();
+    const pads = keyboardOnly ? EMPTY_PADS : scheduledPads ?? this.gamepads();
     this.kFine = false;
     const s = this.steerSettings;
     const out = this._sampleOut;

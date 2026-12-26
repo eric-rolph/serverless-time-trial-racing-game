@@ -8,9 +8,9 @@ export function inspector(view, { jump, focus, close }) {
   const { log, incidents, inputsAt } = view.review;
   const slot = seat => seat < 2 ? seat ^ log.seat : seat;
   const show = seat => focus(slot(seat) - 1);
-  const markers = [{ tick: 0, kind: "Start", seats: [] }, ...incidents];
-  list.replaceChildren(...markers.map(({ tick, kind, seats }) => new Option(
-    [(tick / 400).toFixed(2) + " s", kind, seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
+  const markers = [{ tick: 0, kind: "Start", seats: [] }, ...(view.review.highlights ?? incidents)];
+  list.replaceChildren(...markers.map(({ tick, kind, seats, closingKmh }) => new Option(
+    [(tick / 400).toFixed(2) + " s", closingKmh ? kind + " · " + closingKmh + " km/h closing" : kind, seats.map(seatLabel).join(" / ")].filter(Boolean).join(" · "), String(tick))));
   list.onchange = () => {
     const m = markers[list.selectedIndex];
     jump(m.tick / 400, false);

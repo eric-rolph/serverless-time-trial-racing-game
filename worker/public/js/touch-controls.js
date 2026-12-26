@@ -148,8 +148,8 @@ export class TouchControls {
     // Rotating moves each pedal. Release old captures before sampling new ones.
     win.matchMedia?.("(orientation: portrait)")?.addEventListener?.("change", () => this.input.releaseTouch());
     for (const b of this.keysEl.children) {
-      b.addEventListener("pointerdown", (e) => { this.grab(b, e); this.held.set(e.pointerId, b.dataset.hold); this.holdKeys(); this.report(b.dataset.hold, true, e); });
-      const up = (e) => { if (this.held.delete(e.pointerId)) { this.holdKeys(); this.report(b.dataset.hold, false, e); } };
+      b.addEventListener("pointerdown", (e) => { this.grab(b, e); this.held.set(e.pointerId, b.dataset.hold); this.holdKeys(e); this.report(b.dataset.hold, true, e); });
+      const up = (e) => { if (this.held.delete(e.pointerId)) { this.holdKeys(e); this.report(b.dataset.hold, false, e); } };
       for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(type, up);
     }
     root.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -268,7 +268,7 @@ export class TouchControls {
     value.brake = gas ? 0 : v;
     this.fill(this.gasEl, value.throttle);
     this.fill(this.brakeEl, value.brake);
-    if (this.set.steer === "buttons") this.press();
+    if (this.set.steer === "buttons") this.press(e);
     else this.send(e);
   }
   pedalUp(e) {
@@ -277,7 +277,7 @@ export class TouchControls {
     this.value.throttle = this.value.brake = 0;
     this.fill(this.gasEl, 0);
     this.fill(this.brakeEl, 0);
-    if (this.set.steer === "buttons") this.press();
+    if (this.set.steer === "buttons") this.press(e);
     else this.send(e);
   }
 
@@ -295,19 +295,19 @@ export class TouchControls {
     this.arrow = way;
     this.arrows.children[0].classList.toggle("held", way === "steerLeft");
     this.arrows.children[1].classList.toggle("held", way === "steerRight");
-    this.press();
+    this.press(e);
   }
-  press() {
+  press(e) {
     const v = this.value;
-    this.input.touchKeys(this.arrow, v.throttle > 0, v.brake > 0, v.autoGas);
+    this.input.touchKeys(this.arrow, v.throttle > 0, v.brake > 0, v.autoGas, e?.timeStamp);
   }
 
-  holdKeys() {
+  holdKeys(e) {
     const v = this.value;
     for (const id of HOLDS) v[id] = false;
     for (const id of this.held.values()) v[id] = true;
     for (const b of this.keysEl.children) b.classList.toggle("held", v[b.dataset.hold]);
-    this.input.touchButtons(v.shiftUp, v.shiftDown, v.drs, v.boost);
+    this.input.touchButtons(v.shiftUp, v.shiftDown, v.drs, v.boost, e?.timeStamp);
   }
 
   /** input.js lets go of everything, for example at a pause: fingers that still

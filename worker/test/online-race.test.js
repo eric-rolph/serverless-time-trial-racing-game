@@ -94,6 +94,45 @@ it("samples each held key at its own deadline when rendering stalls across a tap
   expect(r.a.world.position).toEqual(r.b.world.position);
 });
 
+it("marks only the newest of six missed groups as eligible for an untimed reading", async () => {
+  const r = room(), groups = [];
+  r.begin();
+  r.a.sample = (dt, at, latest) => {
+    groups.push([at - r.a.zero, latest]);
+    return inputs[latest ? 0 : 1];
+  };
+  await r.drive(0);
+  await r.drive(150);
+  expect(groups).toEqual([[0, true], [25, false], [50, false], [75, false],
+    [100, false], [125, false], [150, true]]);
+  expect(r.a.world.position).toEqual(r.b.world.position);
+});
+
+it("spreads recovery over several renders without throwing away a physics tick", async () => {
+  const r = room();
+  r.begin(1000);
+  await r.drive(0);
+  for (let i = 0; i < 30; ++i) await r.drive(16);
+  const at = r.a.world.tick;
+  await r.drive(350);
+  expect(r.a.world.tick).toBeGreaterThan(at);
+  expect(r.a.world.tick - at).toBeLessThanOrEqual(12);
+  for (let i = 0; i < 45; ++i) await r.drive(16);
+  expect(r.a.world.tick).toBe(Math.floor((30 * 16 + 350 + 45 * 16 - r.a.delay) / 2.5));
+  expect(r.a.world.stamp()).toBe(r.b.world.stamp());
+});
+
+it("recovers from a very short first render on a 30 Hz screen", async () => {
+  const r = room();
+  r.begin(1800);
+  await r.drive(0);
+  await r.drive(.1);
+  for (let i = 0; i < 60; ++i) await r.drive(33);
+  expect(r.a.phase).toBe("live");
+  expect(r.a.world.tick).toBe(Math.floor((60 * 33 + .1 - r.a.delay) / 2.5));
+  expect(r.a.world.stamp()).toBe(r.b.world.stamp());
+});
+
 it("agrees on launch, tick budget, car order, checkpoints and finish despite different clock origins", async () => {
   const r = room(), { a, b } = r;
   r.clock.transit = 30;

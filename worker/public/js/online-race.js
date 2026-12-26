@@ -84,7 +84,9 @@ export class OnlineRace {
     this.retiring = false;
     this.latest = this.waitAt = null;
     this.stalls = this.worstWait = this.reserve = 0;
+    this.lastPump = this.frameMs = null;
     this.arrivals = [];
+    this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
     this.cover = 0;
     this.exchange = this.rtt;
@@ -196,8 +198,13 @@ export class OnlineRace {
       // Sample only after verification. Repeated late groups warrant a small
       // playout cushion. Isolated spikes should never slow the rest of a lap.
       const arrivals = this.arrivals;
-      const elapsed = this.now() - this.zero - i * MS;
-      arrivals.push(elapsed);
+      const now = this.now(), elapsed = now - f.collectedAt;
+      // A busy local frame is not a route change. Several disclosures
+      // arriving together after a pause are one observation of the link.
+      // Keep the freshest one, without losing the spike signal below.
+      if (now - this.lastArrival < 4) arrivals[arrivals.length - 1] = Math.min(arrivals.at(-1), elapsed);
+      else arrivals.push(elapsed);
+      this.lastArrival = now;
       if (arrivals.length > 9) arrivals.shift();
       // Retransmits can block several consecutive groups on an ordered
       // channel. Count a burst once. Give recurring bursts up to 55 ms of
@@ -235,12 +242,13 @@ export class OnlineRace {
       this.emit(f.packet);
     }
   }
-  collect(i) {
+  collect(i, latest) {
     const f = this.frame(i);
-    // If a frame spans multiple groups, consume only the key events that had
-    // arrived by each deadline. A later tap must not rewrite the whole frame.
+    f.collectedAt = this.now();
+    // Use each group's own deadline. When the device has no timestamp,
+    // only the latest due group may use the newly observed reading.
     const q = this.retiring ? { steer: 0, throttle: 0, brake: 0, flags: 32 }
-      : this.sample(MS / 1000, this.zero + i * MS);
+      : this.sample(MS / 1000, this.zero + i * MS, latest);
     const p = ["d", this.round, i, salt(), q.steer, q.throttle, q.brake, q.flags];
     f.packet = p;
     f.own = command(p);
@@ -277,11 +285,23 @@ export class OnlineRace {
     if (lag > MAX_LAG || this.checks.size > 2) return this.fail(late);
     while (this.next < LIMIT && this.next * MS <= elapsed) {
       if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
-      this.collect(this.next++);
+      const i = this.next++;
+      this.collect(i, this.next === LIMIT || this.next * MS > elapsed);
     }
     // Only limit catch-up. The shared start, sample deadlines, timeout,
     // input order, checkpoints and final tick remain independent of jitter.
-    this.budget = Math.max(0, lag - this.reserve);
+    const gap = this.lastPump == null ? 0 : now - this.lastPump;
+    this.lastPump = now;
+    // A long render or a drained network queue must not teleport the field
+    // through a corner. Base recovery on the preceding display cadence.
+    // Unspent time remains in lag, so no 400 Hz tick or control is skipped.
+    const target = Math.max(0, lag - this.reserve);
+    // A second pump in the same paint must not initialise the estimator
+    // with a fraction of a millisecond and starve a slower display.
+    if (gap > 0 && this.frameMs == null) this.frameMs = Math.max(MS / 3, Math.min(100, gap));
+    const limit = Math.max(MS, STEP * Math.ceil(1.6 * (this.frameMs ?? MS) / STEP));
+    this.budget = Math.min(target, limit);
+    if (gap > 0) this.frameMs += (Math.min(gap, 2 * this.frameMs, 125) - this.frameMs) / 8;
   }
   // The render loop may request fewer ticks. No frame can make time run
   // faster, skip a missing input, or replace an input that was already used.
