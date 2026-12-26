@@ -884,8 +884,8 @@ export class CrewSpace {
     }
     return here < 0.02 || this.thing(me.x + vx * f, me.z + vz * f, 0.1) > 0.07 && !this.hit(me.x + vx * f, me.z + vz * f, 0.05); // and for the foot that swings ahead
   }
-  _free1(me, x, z, vx, vz, h) {
-    const room = vx * vx + vz * vz > 0.1 ? me.room ?? 0.08 : 0.02; // whoever walks swings his arms and legs: a hand's breadth more than for a careful step
+  _free1(me, x, z, vx, vz, h, narrow = false) {
+    const room = !narrow && vx * vx + vz * vz > 0.1 ? me.room ?? 0.08 : 0.02; // whoever walks swings his arms and legs: a hand's breadth more than for a careful step
     for (const b of this.bodies) {
       if (!b.on || b === me) continue;
       const bx = b.x + b.vx * h * 0.5, bz = b.z + b.vz * h * 0.5, dx = bx - x, dz = bz - z;
@@ -913,6 +913,22 @@ export class CrewSpace {
   }
   /** How far off they keep from others while they walk: more for whoever only strolls about. */
   berth(id, m) { const b = this._body(id); if (b) b.room = m; }
+  /** A way out of a standstill must pass the other people, not just end
+   * beyond them. Check the closest point of the proposed short walk. */
+  canPass(id, dx, dz) {
+    const me = this._body(id), length2 = dx * dx + dz * dz;
+    if (!me || !length2) return true;
+    for (const b of this.bodies) {
+      if (!b.on || b === me) continue;
+      const x = b.x - me.x, z = b.z - me.z;
+      const u = Math.min(1, (x * dx + z * dz) / length2);
+      if (u <= 0) continue; // stepping away
+      if ((x - u * dx) ** 2 + (z - u * dz) ** 2 < (me.r + b.r) ** 2) return false;
+      const room = this.gap(me, b, me.x + u * dx, me.z + u * dz);
+      if (room < 0.04 && room < this.gap(me, b)) return false;
+    }
+    return true;
+  }
   /** Is there room for this step among the people alone? For whoever climbs out of a vehicle. */
   mates(id, vx, vz, dt) {
     const me = this._body(id), h = dt * 1.4 + 0.02;
@@ -928,10 +944,12 @@ export class CrewSpace {
   /** Is this place on one of the maps? */
   mapped(x, z) { return this._fieldAt(x, z, 1) !== null; }
   /** May they take this step? Whoever walks tells the others with it how fast they are going. */
-  safe(id, vx, vz, dt) {
+  safe(id, vx, vz, dt) { return this.stepFits(id, vx, vz, dt, false); }
+  /** When the normal berth is impossible, keep the physical checks. */
+  stepFits(id, vx, vz, dt, narrow) {
     const me = this._body(id), h = Math.max(dt, 1 / 60) * 1.4 + 0.02;
     if (!me) return true;
-    const ok = this._free1(me, me.x + vx * h, me.z + vz * h, vx, vz, h);
+    const ok = this._free1(me, me.x + vx * h, me.z + vz * h, vx, vz, h, narrow);
     me.vx = ok ? vx : 0; me.vz = ok ? vz : 0;
     return ok;
   }
