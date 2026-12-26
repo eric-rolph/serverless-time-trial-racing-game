@@ -89,6 +89,47 @@ A slow write postpones the next driving command. A release bypasses that
 gate. A 100 ms timer requests neutral on stale output, but cannot run
 if the browser event loop is blocked. No software timer guarantees release.
 
+### Startup, steering reversals and release
+
+The browser checks the age of the oldest buffered sample against the
+monotonic clock as well as checking accumulated simulation time. After a
+stall, the first output opportunity discards expired samples. A request
+for neutral can go out while an earlier write is still pending. Release
+clears pending effects, steering velocity, the last road and grip values,
+and live load and clipping meters. Session peak and clipping duration stay
+available for review.
+
+On the driving path, torque starts at zero after connection or release.
+The first rise uses at most one report interval of the 380 N·m/s simulated
+rise limit. When the signed ramp would keep pulling in the previous
+direction after a reversal, the client sends neutral until the ramp reaches
+the new side. The same applies when the newest filtered rack sample has
+reversed and outweighs the other road cues in that interval. When demand
+holds steady but the output is still rising, the client sends intermediate
+steps through the same rate and pending-write checks. Those steps cannot
+exceed the held target or postpone the 50 ms refresh.
+
+These measurements used a software endpoint with a controlled clock and
+default settings. Command magnitude is a percentage of full software output.
+
+| Test signal | Previous | Current |
+| --- | ---: | ---: |
+| First 2.5 ms sample at 120 N·m | 74.73% | 4.22% |
+| One 16 N·m tick buffered at 1 ms and flushed at 175 ms | 53.31% | 0% |
+| Zero input after releasing combined kerb, yaw, lock and soft-stop cues | 60.39% | 0% |
+| Frames still holding the old direction after a +24 to −24 N·m change | 33.33–44.44 ms | 0–6.06 ms |
+
+The reversal test covered 30, 50, 60, 90, 100, 120, 144, 165 and 240 fps
+with 5 and 8 ms report intervals. The old direction ends at the first
+eligible report. The opposite command waits for the signed ramp. These
+figures describe software scheduling. Actual rim response remains unmeasured.
+
+With samples and output checks every 2.5 ms, a constant 24 N·m input
+reached 99.5% of steady output in 45 ms with a 5 ms report interval and
+52.5 ms with an 8 ms interval. A full reversal took 87.5 and 82.5 ms
+respectively. The first available frame and the phase of each hold affect
+these times.
+
 ### Weight of the wheel
 
 The steering load grows with speed. A simulated 30.9 N·m in a fast corner

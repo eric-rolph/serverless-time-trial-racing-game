@@ -157,7 +157,9 @@ Qualifying sets your grid position. Both qualifying and race laps stay local.
 
 **Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. **Hold either Shift** for finer steering and a 50% limit on the gas and brake pedals. On the grid, Shift holds slightly more throttle for a clean launch. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
 
-On **Pro**, holding the brake key or touch brake button builds toward 98% of the yellow mark above 9 km/h. The key follows the load on the front axle. It cannot detect a sliding wheel. Ease off before turning or crossing a wet curb. Analog pedals, triggers and touch sliders still follow your own pressure.
+On **Pro**, holding the brake key or touch brake button builds toward 98% of the yellow mark above 9 km/h. In solo driving the mark follows front axle load. It cannot detect a sliding wheel. Ease off before turning or crossing a wet curb. Analog pedals, triggers and touch sliders still follow your own pressure.
+
+In an **online race** the mark shows the current speed reference. If you start braking at 180 km/h or more with at least 200 ms of commands queued, a sustained Pro keyboard press in manual gears can stay below that mark. Pressure tapers as the car loses downforce while the command waits. Short taps and Shift keep their usual response. You still choose when to brake and release. A short burst of braking can leave you carrying more speed into a turn.
 
 Under **Setup → Driving → More**, start at **100% steering speed**. Lower that for gentler turn-in or raise it for a faster response. If a connected rig or gamepad takes over, enable **Keyboard only**. This pauses force feedback and keeps bindings for your next wheel session.
 

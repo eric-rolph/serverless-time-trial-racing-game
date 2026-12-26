@@ -35,7 +35,7 @@ import { adoptTown, plantForest } from "./nature-forest.js";
 import { createGround, exclusions } from "./nature-ground.js";
 import { TEAM_LIVERIES } from "./liveries.js";
 import { boardNames } from "./corner-names.js";
-import { boardDents, circuitSigns, fenceCloth, openView, panelPost, signHardware } from "./trackside-signs.js";
+import { boardDents, circuitSigns, fenceCloth, fenceCountdowns, openView, panelPost, signHardware } from "./trackside-signs.js";
 import { BARS, buildVenues } from "./trackside-stands.js";
 import { flagMarshal, placeThings, planThings, wornGround } from "./trackside-things.js";
 import { tracksideTexture } from "./trackside-tex.js";
@@ -6852,7 +6852,8 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
       placements.forEach(({xf},i) => supports.setMatrixAt(i,xf));
       supports.instanceMatrix.needsUpdate = true;
       supports.computeBoundingSphere();
-      const signsMesh = circuitSigns(placements);
+      const countdowns = fenceCountdowns(track, layout, group.getObjectByName("Perimeter uprights"), group.getObjectByName("Fence floodlights"));
+      const signsMesh = circuitSigns(placements, countdowns);
       group.add(supports, signsMesh);
 
       const boardCenter = new THREE.Vector3();
@@ -8019,6 +8020,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
             );
             _dAxis.set(ax, ay, az);
             _dQuat.setFromUnitVectors(_dUp, _dAxis);
+            meta.leanSign?.(_dQuat, bx, bz);
             if (meta.turn) _dQuat.multiply(meta.turn);
             _dScl.set(1, meta.height, 1);
             _dM4.compose(_dPos, _dQuat, _dScl);
@@ -8934,6 +8936,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
         const off = idx * 16;
         for (let k = 0; k < 16; k++) dst[off + k] = src[off + k];
         grp.dirtyFlag[idx] = 0;
+        grp.perimPostMeta?.[idx].leanSign?.();
         const lamp = grp.perimPostMeta?.[idx].lamp;
         if (lamp && lamp.getX(idx) < 1) { lamp.setX(idx, 1); lamp.needsUpdate = true; }
         if (grp.postState) {
