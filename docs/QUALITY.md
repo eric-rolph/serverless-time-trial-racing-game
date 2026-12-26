@@ -1,6 +1,6 @@
 # Apex driving and review tests
 
-**Local test build.** Private races support two people and optionally two AI drivers. The race uses both PCs. There is no new paid service, cloud log, or ranked result. A direct connection can reveal IP addresses and may be blocked by a router. Share invite codes privately. [Race and replay instructions](ONLINE.md)
+**Private races** support two people and optionally two AI drivers. The race uses both PCs. There is no new paid service, cloud log, or ranked result. A direct connection can reveal IP addresses and may be blocked by a router. Share invite codes privately. [Race and replay instructions](ONLINE.md)
 
 The launch instructions below use the portable build. For the source checkout, see [development](DEVELOPMENT.md) and the [recording for circuit 916937](../worker/test/fixtures/club-race-v1.json).
 
@@ -24,7 +24,24 @@ Ryzen 7 9800X3D, RTX 5090, Windows, headless Chrome with hardware acceleration r
 
 Both 1080p tests missed the gate. The five long solo frames fell between 2.66 and 6.18 seconds into the drive. The renderer reported 267 programs before and after each. That observation alone cannot identify a cause. The shared queue ran out of time before the extra solo diagnostic could reserve enough memory. The mixed race used two clients sharing a GPU. Its timings came from the first profiling build, before separating the final verification phase from active driving.
 
-The mixed test drove two scripted humans through real browser WebRTC on loopback. At tick 29,265, both peers and an offline reference agreed on all four car states and the AI 1 win. At 400 Hz this is 73.1625 s of simulation. A separate four-car test added 20 ms one way, marked a moment, compared live states, exported the recording, opened it on the guest, restored the guest's own race, ran a rematch, cut the link and recovered solo play. A real internet pair, cross-browser determinism and racing on two separate machines are still open checks.
+The original mixed test (driver revision 1) drove two scripted humans through real browser WebRTC on loopback. At tick 29,265, both peers and an offline reference agreed on all four car states and the AI 1 win. At 400 Hz this is 73.1625 s of simulation. A separate four-car test added 20 ms one way, marked a moment, compared live states, exported the recording, opened it on the guest, restored the guest's own race, ran a rematch, cut the link and recovered solo play. A real internet pair, cross-browser determinism and racing on two separate machines are still open checks.
+
+## Four-car racing
+
+Two independent worlds drove each race from the same human inputs. The test covers Club, GP and rotations 916936 and 916937, with stationary players and a delayed start in each seat order. The original driver remains in the client so older reviews can reproduce it. The new driver reads wheel slip, front load and energy, and plans a lane around the nearest traffic. The kernel still decides whether the wing opens and how much power is delivered.
+
+| Twelve scripted races | Original | Revision 2 |
+| --- | ---: | ---: |
+| Average time to first finish | 100.19 s | 95.44 s |
+| Logged contacts involving an AI | 8 | 0 |
+| Sustained AI passes on moving test drivers | 8 | 14 |
+| AI samples with high wheelspin | 651 | 40 |
+| AI samples with front lock | 0 | 0 |
+| AI exits or track penalties | 0 | 0 |
+
+A pass requires a change of order by more than two track stations and a half second clear. Slip is sampled at 40 Hz above 5 m/s, with thresholds of +0.25 rear and −0.98 front. This measures samples, so brief events between samples may be missed. These are repeatable regression cases with scripted driving. They cannot establish a crash rate for real people.
+
+Run `node tools/club-check.mjs new-report.json --extended` on an unused path. Check the contact counts, finish reasons, deployment during braking, synchronisation and laps. The comparison used the same evaluator and kernel throughout. The extra patterns include simultaneous starts, a sudden stop and a pair of late starts. The sudden stop observation ends after 12 seconds.
 
 ## Where the driving changed
 
@@ -66,7 +83,7 @@ The car almost stopped turning after the wet front lock. In the straight-line we
 | Wheel driver | No physical steering calibration or clipping trace. Check the apparent difference between steering ratios used for representation and force. | Sweep a calibrated wheel with torque disabled first. Then log commanded versus measured travel and clipping on a supported device. Repeat dry, wet, straight, trail braking and kerb passes. |
 | Vehicle engineer | Held-steer response does not show the limit, and full braking hides some bias effects. | Sweep slip and speed on a constant-radius fixture. Compare tyre force, load, lock onset and yaw with an independent reference. Retain original times until evidence justifies a versioned physics update. |
 | Track designer | These are fictional circuits. A smooth racing line and aligned paint do not demonstrate interesting passing opportunities. | Count clean overtakes, overlap duration, contact and missed apexes by corner in paired seat-swapped races. Validate banking, sight lines and runoff against authored survey points. |
-| Driver coach | The two bots still aim mainly for the centre and omit active aero and boost. | Compare a clearance-aware line with the current pilots. Require no stationary-grid contact, no deployment under braking and identical results on both peers. Version any changed AI behaviour to protect existing replays. |
+| Driver coach | The new drivers leave space and use energy, but the scripted players are predictable. | Record consenting pairs using different lines, measure overlap and time lost to traffic, and test delayed starts, abrupt lane changes and defensive braking. |
 | Marshal and animator | Prior character tests found 1.5 cm p95 foot slip, a 34 cm worst case and six idle waits over 20 seconds. | Record the support point, assigned task, hand target and obstruction. Constrain the support foot through turns. Proposed gates are ≤2 cm p95, no >10 cm stance and no unexplained >20 s waits. [Character measurements](CHARACTER-MOTION.md) |
 | Race steward | Locally reproduced controls can explain contact. An unsigned file cannot identify a driver or prove intent. | Compare both perspectives, reject altered logs and keep private results out of ranked play. Test two independent networks with packet delay, loss and asymmetric routes before broad play. |
 | Performance reviewer | The 1080p average hides cold-run hitches. Target hardware is unverified. | Repeat cold and warm on the target machine, three runs each. Compare identical cameras and laps, timing worst frames separately. Retain the full gate for every run. |

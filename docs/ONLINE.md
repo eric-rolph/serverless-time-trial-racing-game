@@ -4,7 +4,7 @@
 
 ## Race a friend
 
-1. Give both drivers the same build. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Club.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
+1. Both drivers open [Apex](https://sttr-referee.ericrolph.workers.dev/) and refresh so the builds match. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Club.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
 2. Both drivers choose **Online** on the starting screen. In a checkout use the same current dry circuit. The practice server listens on your own computer. Do not send your localhost address or open a router port.
 3. The host can tick **Add two AI drivers** before pairing. Leave it off for a two-car duel. The host selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
 4. The other driver pastes that code, selects **Join**, then sends the complete reply code back. The host pastes the reply and selects **Connect**. The invitation window lasts three minutes. If a messaging app truncates long messages, send the code in a private text file.
@@ -15,6 +15,8 @@
 ## Try a replay by yourself
 
 In the portable build, leave the default circuit and dry conditions selected. Choose **Online → Open replay**, then select **Apex-Club-Example.json** from the extracted folder. This is a scripted race on Caldanche. In the source checkout use the [same recording](../worker/test/fixtures/club-race-v1.json) with dry track 916937. Once the active circuit rotates, that recording needs the matching archived circuit. Choose the first mark, then the first contact. Select Host and Guest to compare the two sets of inputs.
+
+Four-car reviews keep the AI rules they were recorded with. The original rules run for revision 1. Revision 2 adds a racing line, passing clearance, slip and load control, hybrid power and active aero. Duels retain their original format. Two browsers using different four-car rules stop at Ready. Both players should refresh and pair again.
 
 ## Review a moment
 
@@ -31,7 +33,7 @@ Choose **Replay** at the finish or return to **Online** on the same circuit. The
 
 ## How the race stays fair
 
-- Each browser runs the same two or four cars. In a mixed race the two AI drivers start behind the humans. They compute their own controls locally from the common world at 40 Hz. Each car uses the same WebAssembly physics. Both verify the circuit, physics build, layout version and initial simulation hashes. Each driver sees the other car in a contrasting local livery. Custom paints and driver names stay local.
+- Each browser runs the same two or four cars. In a mixed race the two AI drivers start behind the humans. They compute their own controls locally from the common world at 40 Hz. Each car uses the same WebAssembly physics. Both verify the circuit, physics build, layout version, AI revision and initial simulation hashes. Each driver sees the other car in a contrasting local livery. Custom paints and driver names stay local.
 - The lobby tries up to 12 short probes while you read the grid. Ready can proceed immediately. During the race, the millisecond display measures typical time from a scheduled control group to verified input, which includes waiting for the other driver. It can exceed a network ping. A wait counts an episode when a due input is missing.
 - Protocol v2 binds the field size into the match. Three start probes establish the launch clock and a shared initial buffer of 25–500 ms. It uses the median ping with an 18 ms allowance, limits the impact of outliers and rounds to 5 ms. A best ping over 450 ms prevents launch. If repeated packets arrive late, either browser can hold up to 150 ms of extra catch-up time. Input deadlines, timeouts and the adjudicated tick remain unchanged.
 - Controls are sampled every 25 ms. The local cockpit gets immediate input feedback. Car movement, contact and results use only confirmed inputs at 400 Hz. The review stores each confirmed pair once and reconstructs intermediate ticks before playback. Visual frames are interpolated with exact samples for marked moments.
@@ -49,7 +51,7 @@ Direct races need no Worker, database, GitHub Action or hosted signaling service
 
 ## Reproduce the checks in the source repository
 
-- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
+- In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/club-driver.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
 - In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Use `--grid` for four cars, a manual incident, file export, independent guest replay and rematch. In a separate run add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. These loopback tests disable STUN and block external HTTP requests.
 - Use the shared PC queue for the game and test jobs on the development machine. The Windows launcher detects that queue. Stop the local server with Ctrl+C when finished.
 
