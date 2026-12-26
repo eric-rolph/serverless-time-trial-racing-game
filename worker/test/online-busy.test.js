@@ -109,6 +109,13 @@ describe("verified launch padding", () => {
     expect(r.trim).toBe(0);
   });
 
+  it("does not treat arbitrary fixed delays as padding from the probes", () => {
+    const c = padded(135);
+    for (let i = 0; i < 480; ++i) c.arrive(i, 1.5, 110);
+    expect(c.race.trim).toBe(0);
+    expect(c.race.launchPadded).toBe(false);
+  });
+
   it("does not reclaim launch padding between recurring stalls", () => {
     const c = padded();
     for (let i = 0; i < 240; i++) {

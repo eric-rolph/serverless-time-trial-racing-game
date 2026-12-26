@@ -6,6 +6,9 @@ import { RACE_REVISION, THREE_LAP_REVISION, raceLaps, raceTicks } from "./online
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
 const HISTORY = 40; // one second of separate input groups
+function launchDelay(best, median) {
+  return Math.min(500, Math.max(25, 5 * Math.ceil((Math.min(median, best + 25) + 18) / 5)));
+}
 const text = new TextEncoder();
 const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 const salt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -100,6 +103,9 @@ export class OnlineRace {
     this.lastPump = this.frameMs = null;
     this.arrivals = [];
     this.jitter = this.trim = this.wakeLag = 0;
+    // Only negotiated buffers can contain probe padding. A fixed delay
+    // beyond the allowed launch range still needs a sustained route change.
+    this.launchPadded = delay >= this.rtt + 30 && delay <= launchDelay(this.rtt, Infinity);
     this.launchTrim = false;
     this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
@@ -165,7 +171,7 @@ export class OnlineRace {
         // Leave a frame for dispatch and hashing. Ignore a lone late probe.
         this.rtt = Math.ceil(best.rtt);
         const median = this.probes.map(p => p.rtt).sort((a, b) => a - b)[1];
-        const delay = Math.min(500, Math.max(25, 5 * Math.ceil((Math.min(median, best.rtt + 25) + 18) / 5)));
+        const delay = launchDelay(best.rtt, median);
         const zero = now + LIGHTS + best.rtt * .5;
         this.emit(["go", round, delay, best.id, zero - (best.at + best.rtt * .5), this.rtt]);
         if (this.phase !== "void") this.start(delay, zero);
@@ -267,7 +273,7 @@ export class OnlineRace {
       // normal 18–22 ms above the best RTT. A full history of verified
       // exchanges can pay that excess back without waiting for a route
       // change. Retain the same 14 ms headroom and all existing rate caps.
-      const padded = this.delay >= this.rtt + 30 && room < 40 && (!this.trim || this.launchTrim);
+      const padded = this.launchPadded && room < 40 && (!this.trim || this.launchTrim);
       const threshold = padded ? 14 + STEP : this.trim ? 22 : 40;
       const spare = room >= threshold ? Math.min(padded ? 10 : 100, this.delay - MS, room - 14) : 0;
       // A retry can block a whole run of messages. Observe two fresh
