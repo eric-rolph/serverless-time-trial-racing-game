@@ -98,12 +98,12 @@ describe("Thumbs on the screen", () => {
     expect(out.brake).toBeGreaterThan(0.4);
   });
 
-  it("hands over to a real key, and a player on a new phone starts on Easy", () => {
+  it("hands over to a real key, and a player on a new phone starts on Normal", () => {
     const input = new Input();
-    expect(input.touchAssist).toMatchObject({ traction: true, abs: true, stability: true, deploy: true });
+    expect(input.touchAssist).toMatchObject({ traction: true, abs: true, stability: true, deploy: false });
     input.setTouch({ steer: 0.4, throttle: 1 });
     drive(input);
-    expect(input.level).toBe("easy");
+    expect(input.level).toBe("normal");
     const down = addEventListener.mock.calls.find(([type]) => type === "keydown")[1];
     down({ code: "KeyW", timeStamp: nowMs, isTrusted: true, target: {} });
     expect(drive(input).source).toBe("keyboard");
@@ -142,8 +142,13 @@ describe("Thumbs on the screen", () => {
 });
 
 describe("Easy, Normal, Pro", () => {
-  it("starts new pads on Easy and keeps the switches of players who had set them", () => {
-    expect(new Input().levelOf("pad")).toBe("easy");
+  it("starts every device in Normal and keeps existing choices", () => {
+    const fresh = new Input();
+    for (const device of ["keyboard", "pad", "touch", "wheel"]) {
+      expect(fresh.levelOf(device)).toBe("normal");
+      expect(fresh.aidsFor(device)).toMatchObject({ soft: true, brakes: false, deploy: false, abs: true, traction: true });
+    }
+    expect(fresh.gearAuto).toBe(true);
     db.set("sttr-pad-assist", JSON.stringify({ traction: true, abs: false, stability: false }));
     const old = new Input();
     expect(old.padAssist).toMatchObject({ traction: true, abs: false, stability: false });
@@ -151,7 +156,37 @@ describe("Easy, Normal, Pro", () => {
     old.setLevel("pro", { device: "pad" });
     expect(old.padAssist).toMatchObject({ traction: false, abs: false, stability: false });
     expect(new Input().levelOf("pad")).toBe("pro");
+    expect(new Input().levelOf("touch")).toBe("normal");
+    old.setLevel("easy", { device: "touch" });
     expect(new Input().levelOf("touch")).toBe("easy");
+  });
+
+  it("does not mistake unrelated settings for a custom driving style", () => {
+    db.set("sttr-kb-assist", JSON.stringify({ response: 1.2, keyboardOnly: true }));
+    db.set("sttr-pad-assist", "{}");
+    const input = new Input();
+    expect(input.level).toBe("normal");
+    expect(input.kbAssist).toMatchObject({ response: 1.2, keyboardOnly: true, brakes: false });
+    expect(input.levelOf("pad")).toBe("normal");
+  });
+
+  it("resets hidden assists to Normal and lets Undo bring back each profile", () => {
+    const input = new Input();
+    input.setLevel("easy", { device: "wheel" });
+    input.setLevel("pro", { device: "touch" });
+    input.setLevel("easy", { device: "keyboard" });
+    input.setPadAssist({ abs: false });
+    const undo = input.resetDrivingHelp();
+    for (const device of ["keyboard", "pad", "wheel", "touch"]) {
+      expect(input.aidsFor(device)).toMatchObject({ soft: true, brakes: false, deploy: false, abs: true });
+    }
+    undo();
+    const next = new Input();
+    expect(next.kbAssist.deploy).toBe(true);
+    expect(next.wheelAssist.brakes).toBe(true);
+    expect(next.levelOf("touch")).toBe("pro");
+    expect(next.padAssist.abs).toBe(false);
+    expect(next.levels.get("pad")).toBeNull();
   });
 
   it("names the nearest step and survives damaged data", () => {
@@ -175,15 +210,46 @@ describe("Easy, Normal, Pro", () => {
     expect(phase(1.4, 1, 0.1)).toBe(0);
   });
 
-  it("offers more help once and never on Easy", () => {
+  it("suggests Easy once and keeps Normal unless the player chooses it", () => {
     const input = new Input(), offers = [];
     input.onOffer = (level) => offers.push(level);
     const spin = () => { drive(input, 200, input._t = (input._t ?? 1000) + 400, { wheels: state(0).wheels.map((w) => ({ ...w, slipAngle: 1.4 })) }); drive(input, 400, input._t += 400); };
-    input.setLevel("pro", { device: "keyboard" });
+    spin();
+    expect(offers).toEqual([]);
+    spin();
+    expect(offers).toEqual(["easy"]);
+    expect(input.level).toBe("normal");
+    input.spins.reset();
     spin(); spin();
-    expect(offers).toEqual(["normal"]);
-    spin(); spin(); spin();
-    expect(offers).toEqual(["normal"]);
+    const next = new Input();
+    next.onOffer = input.onOffer;
+    next._offerHelp();
+    expect(offers).toEqual(["easy"]);
+  });
+
+  it("waits for a solo Normal drive and remembers the offer even without storage", () => {
+    const input = new Input();
+    input.onOffer = vi.fn();
+    for (const level of ["pro", "easy"]) {
+      input.setLevel(level);
+      input._offerHelp();
+    }
+    input.setLevel("normal");
+    input.setKbAssist({ brakes: true });
+    input._offerHelp();
+    input.setKbAssist({ brakes: false });
+    input.canOfferHelp = () => false;
+    input._offerHelp();
+    expect(input.onOffer).not.toHaveBeenCalled();
+    input.canOfferHelp = () => true;
+    input.onOffer.mockReturnValueOnce(null);
+    input._offerHelp(); // could not display
+    expect(input.levels.offered).toBe(false);
+    localStorage.setItem = () => { throw new Error("storage disabled"); };
+    input._offerHelp();
+    input._offerHelp();
+    expect(input.onOffer).toHaveBeenCalledTimes(2);
+    expect(input.level).toBe("normal");
   });
 });
 

@@ -1680,6 +1680,68 @@ body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { 
 #cornerCue #cueSpeed { font-size:13px }
 #cornerCue.brakeNow { background:#b72818f5; border-color:#ff8a7a; color:#fff }
 #cornerCue.brakeNow #cueAction { background:none; padding:0; font-size:15px }
+/* Corner help shares the upper HUD slot and leaves the road and pedals clear. */
+#race:has(#helpOffer) :is(#hint,#howDrive,#cornerCue,#comparison) { visibility:hidden }
+#helpOffer {
+  position:absolute; z-index:9; top:max(14px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+  width:max-content; max-width:calc(100% - 20px); display:flex; align-items:center; gap:16px;
+  padding:10px 14px 10px 10px; border:1px solid #ffffff36; border-radius:10px; background:#09121ff7;
+  color:var(--ink); box-shadow:0 6px 24px #0005; line-height:1.2;
+}
+#helpOffer svg { flex:none; width:100px; background:#12212e; border-radius:6px }
+#helpOffer strong { display:block; margin-bottom:10px; font-size:22px; font-weight:700 }
+#helpOffer .easyActions { display:flex; gap:8px }
+#helpOffer button { flex:auto; min-height:44px; padding:5px 12px; border:1px solid #ffffff45; border-radius:5px; background:#243144; color:white; font-size:16px; font-weight:700; gap:8px }
+#helpOffer .takeEasy { color:#071924; background:var(--accent); border-color:transparent }
+#helpOffer button:hover { filter:brightness(1.14) }
+#helpOffer button:focus-visible { outline:3px solid white; outline-offset:2px }
+#helpOffer kbd { color:inherit; border-color:currentColor; font:15px/1.15 "Segoe UI Symbol",system-ui,sans-serif; padding:1px 4px; opacity:.8 }
+#helpOffer .easyCar { transform:translate(71px,74px) rotate(-35deg) }
+#helpOffer .easyLamp { filter:drop-shadow(-2px 0 3px #ff3418) }
+@media (prefers-reduced-motion:no-preference) {
+  #helpOffer .easyCar { animation:easyTurn 3.6s linear 3 }
+  #helpOffer .easyLamp { animation:easyBrake 3.6s linear 3 }
+}
+/* Cover the straight quickly, brake before turn-in and accelerate on exit. */
+@keyframes easyTurn {
+  0% { transform:translate(-21px,83px) }
+  14% { transform:translate(23px,83px) }
+  23% { transform:translate(41px,83px) }
+  33% { transform:translate(54px,81px) rotate(-15deg) }
+  44% { transform:translate(67px,76px) rotate(-30deg) }
+  55% { transform:translate(78px,68px) rotate(-45deg) }
+  65% { transform:translate(86px,57px) rotate(-60deg) }
+  74% { transform:translate(91px,44px) rotate(-75deg) }
+  81% { transform:translate(93px,31px) rotate(-90deg) }
+  100% { transform:translate(93px,-22px) rotate(-90deg) }
+}
+@keyframes easyBrake { 0%,8%,50%,100% { opacity:0 } 10%,42% { opacity:1 } }
+@media (max-width:560px), (max-height:500px) {
+  #helpOffer { top:max(6px,env(safe-area-inset-top)); gap:10px; padding:8px 10px }
+  #helpOffer svg { width:90px }
+  #helpOffer strong { font-size:19px; margin-bottom:6px }
+  #helpOffer button { padding:4px 7px; font-size:15px; gap:4px }
+}
+@media (max-width:455px) {
+  #helpOffer { gap:8px; padding:8px }
+  #helpOffer svg { width:clamp(60px,20vw,86px) }
+  #helpOffer button { padding:4px 8px }
+  #helpOffer kbd { display:none }
+}
+/* Leave the menu reachable when there is no gap between the two HUD corners. */
+@media (max-width:760px) {
+  #race:has(#helpOffer) #map { visibility:hidden }
+  #helpOffer { top:calc(104px + max(16px,env(safe-area-inset-top))) }
+}
+@media (max-width:760px) and (max-height:559px) {
+  #race:has(#helpOffer) #timing { visibility:hidden }
+  #helpOffer { left:max(8px,env(safe-area-inset-left)); top:max(6px,env(safe-area-inset-top)); transform:none; max-width:calc(100% - 80px) }
+}
+@media (max-width:540px) and (max-height:559px) {
+  #race:has(#helpOffer) :is(#raceCam,#restart) { visibility:hidden }
+  #helpOffer svg { flex-shrink:1; min-width:0 }
+}
+
 #hint { max-width:min(520px,70vw); display:flex; align-items:center; gap:14px; padding:9px 10px 9px 18px; border:1px solid #59e1d680; border-radius:6px; background:#07131dee }
 #hint[hidden] { display:none }
 #hint p { margin:0; font-size:18px; font-weight:600; line-height:1.3 }

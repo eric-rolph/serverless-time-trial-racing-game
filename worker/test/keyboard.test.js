@@ -83,7 +83,13 @@ describe("digital steering and pedals", () => {
   it("catches a sliding tail but allows deliberate handbrake turns and unassisted lock", () => {
     const wheels = [0,0,.15,.15].map((slipAngle,i) => ({ slipAngle, slipRatio: i < 2 ? -.6 : .5 }));
     const state = { speed: 30, wheels };
-    expect(hold([], 150, state).steer).toBeLessThan(-.15);
+    const normal = hold([], 150, state).steer;
+    expect(normal).toBeLessThan(-.10);
+    driver = new Input();
+    driver.setLevel("easy");
+    const easy = hold([], 150, state).steer;
+    expect(easy).toBeLessThan(-.15);
+    expect(normal / easy).toBeCloseTo(.55, 2);
     expect(hold(["Space"], 5, state)).toMatchObject({ handbrake: true, steer: 0 });
     driver.setKbAssist({enabled: false});
     expect(hold(["KeyA", "KeyW"], 400, state)).toMatchObject({ steer: 1, throttle: 1 });
@@ -273,7 +279,7 @@ describe("keyboard source selection", () => {
 // The Copper Ridge start straight has enough room to validate both surfaces
 // against the packaged car, including replaying every quantized keyboard tick.
 const asset = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url)));
-it("lets a new driver use eighth and both wings without braking on an empty straight", async () => {
+it("lets an Easy driver use eighth and both wings without braking on an empty straight", async () => {
   const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
   const track = parseTrack(flatOval().buffer);
   sim.loadTrack(track.bytes);
@@ -366,9 +372,13 @@ it.each([[false,"KeyA",1],[true,"KeyD",-1]])("turns from 100 km/h without a snap
 });
 
 it.each([
-  ["week-902651", 130],
-  ["gp", 115],
-])("trail-brakes cleanly into a corner at 400 Hz on %s without ABS collapse or spin", async (track, entryKmh) => {
+  ["week-902651", 130, "easy"],
+  ["gp", 115, "easy"],
+  ["week-902651", 130, "normal"],
+  ["gp", 115, "normal"],
+])("trail-brakes at 400 Hz on %s from %i km/h in %s without ABS collapse or spin", async (track, entryKmh, level) => {
+  if (level === "easy") driver.setLevel(level);
+  expect(driver.level).toBe(level);
   const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
   sim.loadTrack(asset(`tracks/${track}/track.bin`), false);
   driver.attachSim(sim);
@@ -409,7 +419,8 @@ it.each([
 
   // The pedal is stronger than its number: the car still has to lose 26 km/h below.
   const best = brakePedalAt(vEntry / 3.6);
-expect(sumBrake / ticks).toBeGreaterThan(0.38 * best);
+  // Normal permits more steering lock, so ABS trims the pedal a little more.
+  expect(sumBrake / ticks).toBeGreaterThan((level === "easy" ? 0.38 : 0.37) * best);
   expect(minBrake).toBeGreaterThan(0.14);
   expect(zeroDropouts).toBe(0);
   expect(vEntry - state.speed * 3.6).toBeGreaterThan(26);

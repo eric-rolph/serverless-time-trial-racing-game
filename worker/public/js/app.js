@@ -738,6 +738,8 @@ const input = new Input();
 const behavior = new RuntimeBehaviorCollector();
 input.onBehaviorKey = (code, down, isTrusted, atMs) => behavior.recordKeyEvent(code, down, isTrusted, atMs);
 input.onLevel = (level) => { behavior.setAssist(level); syncOptions(); };
+input.canOfferHelp = () => started && !hold && !frozen && !viewer && !raceReplayViewer
+  && !online?.race && !isLiveAiRace() && !photo.active && !carGivenUp;
 useNames(input.bindings);
 let sessionStatusEl = null;
 function renderSessionStatus() {
@@ -4111,6 +4113,8 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = 
 }
 
 async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false } = {}) {
+  input.dismissHelp?.();
+  input.spins.reset();
   if (countInTimer) { stopCountIn(); releaseSession(); }
   clearTimeout(checkeredCooldownTimer);
   checkeredCooldownTimer = 0;
@@ -4758,6 +4762,7 @@ function soundScene() {
   return frozen ? "results" : countdownMs > 0 || !running() ? "grid" : "drive";
 }
 function holdSession() {
+  input.dismissHelp?.();
   stopCountIn();
   hold = true;
   behavior.onPauseStart(performance.now());
@@ -5453,7 +5458,7 @@ function updateCue(element, label) {
 const turnRecords = aids ? new TurnRecords(eventKey, guide.turns.length) : null;
 $("cueSetting").hidden = !cueAt;
 $("drivingLine").checked = aids;
-sessionPreferences();
+sessionPreferences(input);
 syncOptions();
 $("closeCircuits").onclick = () => $("circuits").close();
 $("circuits").addEventListener("close", releaseSession);
@@ -6304,12 +6309,13 @@ for (const [id, key] of kbAssistPairs) {
   el.checked = !!input.kbAssist[key];
   el.addEventListener("change", () => {
     input.setKbAssist({ [key]: el.checked });
+    input.levelButtons?.show();
     syncKbAssistDisabled();
   });
 }
 syncKbAssistDisabled();
 
-// Optional controller assists (TC / ABS / Stability — 100% opt-in via input.setPadAssist)
+// Controller assists
 const padAssistPairs = [
   ["padTraction", "traction"],
   ["padAbs", "abs"],
@@ -6322,6 +6328,7 @@ for (const [id, key] of padAssistPairs) {
   el.checked = Boolean(input.padAssist?.[key]);
   el.addEventListener("change", () => {
     input.setPadAssist?.({ [key]: el.checked });
+    input.levelButtons?.show();
   });
 }
 
@@ -7789,6 +7796,9 @@ function pollGamepadUI(dtMs = 16.67) {
   }
 
   // 6. Live On-Track Driving shortcuts (steer/pedals/handbrake/shift run at 400 Hz in input.js)
+  // Read the choice after updating _prevPad so a held button cannot also change
+  // the lighting or telemetry when the suggestion disappears.
+  if (input.answerHelp?.(upEdge, leftEdge)) return;
   // Right-stick glance left / right / rear-view while racing
   if (np.rightY > 0.58 && Math.abs(np.rightX) < 0.45) {
     glancePadYaw = Math.PI;

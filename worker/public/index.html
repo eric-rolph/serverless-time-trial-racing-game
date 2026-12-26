@@ -319,6 +319,43 @@
     <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
   </footer>
 </main>
+<template id="easySuggestion">
+  <section id="helpOffer" aria-labelledby="easyTitle" aria-description="Easy helps you brake for turns.">
+    <svg viewBox="0 0 124 108" aria-hidden="true" focusable="false">
+      <defs>
+        <path id="easyBend" d="M-8 83H41A52 52 0 0 0 93 31V-6"/>
+        <linearGradient id="easyPace" x1="0" x2="1" y1="1" y2="0">
+          <stop stop-color="#ff8657" offset=".2"/><stop stop-color="#ffcf70" offset=".45"/>
+          <stop stop-color="#59e1d6" offset=".7"/>
+        </linearGradient>
+      </defs>
+      <g fill="none">
+        <use href="#easyBend" stroke="#213945" stroke-width="66"/>
+        <use href="#easyBend" stroke="#728997" stroke-width="42"/>
+        <use href="#easyBend" stroke="#303f52" stroke-width="39"/>
+        <path d="M25 59H41A28 28 0 0 0 69 31V16" stroke="#f7f9fc" stroke-width="6"/>
+        <path d="M25 59H41A28 28 0 0 0 69 31V16" stroke="#ff574f" stroke-width="6" stroke-dasharray="8 8"/>
+        <use href="#easyBend" stroke="url(#easyPace)" stroke-width="3.5" stroke-dasharray="6 4"/>
+        <path d="m86 17 7-7 7 7" stroke="#59e1d6" stroke-width="3"/>
+      </g>
+      <g class="easyCar">
+        <path d="M-11-7V7M10-7V7" stroke="#0a111b" stroke-width="4"/>
+        <path d="M-15-10h9v6h-9zm0 14h9v6h-9zM7-10h7v6H7zm0 14h7v6H7z" fill="#07101a"/>
+        <path d="M-16-3h7l5-3H4l5 4 10 1v2L9 2 4 6h-8l-5-3h-7z" fill="#ec3936" stroke="#ff7867"/>
+        <path d="M-17-7V7M17-8V8" stroke="#fff" stroke-width="3.5"/>
+        <circle r="4.4" fill="#101822"/><circle r="2.6" fill="#ffd45c"/>
+        <path class="easyLamp" d="M-19-5V5" stroke="#ff3d2d" stroke-width="3.5"/>
+      </g>
+    </svg>
+    <div class="easyCopy">
+      <strong id="easyTitle" role="status">Want help with turns?</strong>
+      <div class="easyActions">
+        <button type="button" class="takeEasy">Use Easy</button>
+        <button type="button" class="keepNormal">Keep Normal</button>
+      </div>
+    </div>
+  </section>
+</template>
 <div id="race">
   <div id="wrongWay" hidden aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M37 43V19a11 11 0 0 0-22 0v14M5 24l10 11 10-11"/></svg><b>Wrong way</b></div>
   <div class="dock" id="dockTL">
@@ -789,8 +826,8 @@
     </section>
     <section id="assistsPanel" role="tabpanel" aria-labelledby="assistsTab" hidden>
       <div id="assistLevel" class="choice" role="group" aria-label="Driving help">
-        <button type="button" data-level="easy">Easy<small>All help, automatic gears</small></button>
-        <button type="button" data-level="normal">Normal<small>Help on, your own gears if you like</small></button>
+        <button type="button" data-level="easy">Easy<small>Helps you brake for turns</small></button>
+        <button type="button" data-level="normal">Normal<small>Helps you stay steady</small></button>
         <button type="button" data-level="pro">Pro<small>No help, manual gears</small></button>
       </div>
       <div class="row"><label for="autoGear">Automatic gears <kbd>G</kbd><small>Off: you change the gears</small></label><input type="checkbox" id="autoGear" checked></div>
@@ -813,14 +850,14 @@
           <label class="chk"><input type="checkbox" id="kbStability" checked> <span>Stability help</span></label>
           <label class="chk"><input type="checkbox" id="kbTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="kbAbs" checked> <span>Anti-lock brakes</span></label>
-          <label class="chk"><input type="checkbox" id="kbBrakes" checked> <span>Braking help</span></label>
+          <label class="chk"><input type="checkbox" id="kbBrakes"> <span>Braking help</span></label>
         </div>
         <h3>Controller</h3>
         <div class="assist-grid">
           <label class="chk"><input type="checkbox" id="padTraction" checked> <span>Traction control</span></label>
           <label class="chk"><input type="checkbox" id="padAbs" checked> <span>Anti-lock brakes</span></label>
           <label class="chk"><input type="checkbox" id="padStability" checked> <span>Stability help</span></label>
-          <label class="chk"><input type="checkbox" id="padBrakes" checked> <span>Braking help</span></label>
+          <label class="chk"><input type="checkbox" id="padBrakes"> <span>Braking help</span></label>
         </div>
       </details>
     </section>

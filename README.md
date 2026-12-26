@@ -47,7 +47,7 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 
 A phone or tablet shows a thumb pad and pedals, and can steer by tilting.
 
-New drivers start on **Easy**, with all driving help and automatic gears. **Normal** leaves the wing, the battery and part of the stability to you. **Pro** switches the help off. The choice is under **Setup → Driving**, separately for each kind of controller.
+New drivers start on **Normal** with automatic gears. You steer and brake, and the car helps you stay steady. **Easy** adds help slowing down for turns and runs the wings and battery for you. **Pro** switches the help off. The choice is under **Setup → Driving**, separately for each kind of controller.
 
 Set wing trim, front brake balance and final drive in **Setup → Driving**. Changes take effect at your next start. See the [car measurements and test procedure](docs/FORMULA-26.md).
 

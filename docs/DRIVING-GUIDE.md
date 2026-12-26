@@ -96,7 +96,9 @@ The **braking help** steps on the brake when you are about to be too fast for th
 
 The yellow mark on the brake bar shows how much pedal the tires can take at this speed. Fast, it is the whole pedal. Ease off as the car slows down, or the front wheels lock.
 
-A new driver starts on **Easy**, a wheel on **Pro**. After two spins in one lap the game offers the step below once. Every step counts for the standings: the help changes your inputs before they are recorded, so the referee replays what the car was given.
+Every new device starts on **Normal**. Your saved choices stay in place. In solo driving, after two spins in one lap on Normal, the game offers **Easy** once. Choose **Use Easy** for help slowing down for turns. Choose **Keep Normal** or keep driving to leave things as they are. You can change your mind anytime in **Setup → Driving**.
+
+Every step counts for the standings. The help changes your inputs before they are recorded, so the referee replays what the car was given.
 
 On **Easy** the car manages both wings and the battery. For manual control, tap **F** in the marked dry straight zones. Both wings flatten together. You can do this even when driving alone. Braking or lifting closes them. Tap again to reopen them when back on the throttle. Hold **X** for electric assist above 50 km/h. It tapers at high speed and stops when the battery empties. Braking recovers energy. Try deploying on corner exits once the rear tyres hook up.
 
