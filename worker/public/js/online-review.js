@@ -4,14 +4,16 @@
 import { RaceReplayRecorder } from "./replay.js";
 import { MAX_CROSSINGS, ReviewPasses } from "./review-passes.js";
 import { ReviewMotion } from "./online-motion.js";
-import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
+import { RETIRE, validFlags } from "./online-pedals.js";
+import { THREE_LAP_REVISION, hasPedalAids, raceLaps, raceTicks } from "./online-format.js";
 import { CLUB_REVISION } from "./club-driver.js";
 import { TICK_RATE } from "./sim.js";
 import { fnv1a64 } from "./world-colliders.js";
 
-const GROUP = 10, END = 180 * TICK_RATE, PAIR = 14;
+const GROUP = 10, PAIR = 14;
 const KEY = "apex.online.review.v1", WEEK = 7 * 86400000;
 const MAX_BYTES = 192 * 1024, MAX_MARKS = 32, MAX_AUTO = 96;
+const byteLimit = revision => MAX_BYTES * raceLaps(revision);
 const FAULTS = ["Track limits", "Missed checkpoint", "Invalid lap clock"];
 const AUTO = ["Contact", "Off track", ...FAULTS];
 const REASONS = ["Finish", "Dead heat", "Time limit", "Simulation error", "Retirement", "Void", ...FAULTS];
@@ -49,7 +51,7 @@ function markers(world, manual) {
 export class OnlineTape {
   constructor(race) {
     this.world = race.world;
-    this.view = new DataView(new ArrayBuffer(END / GROUP * PAIR));
+    this.view = new DataView(new ArrayBuffer(raceTicks(this.world.revision) / GROUP * PAIR));
     this.seat = race.seat;
     this.event = race.event;
     this.count = 0;
@@ -60,7 +62,7 @@ export class OnlineTape {
   // Only called for a verified pair about to be consumed by the official world.
   record(pair) {
     const { tick } = this.world;
-    if (tick !== this.count * GROUP || tick >= END) return;
+    if (tick !== this.count * GROUP || this.count * PAIR >= this.view.byteLength) return;
     if (tick && tick % TICK_RATE === 0) this.checks.push(this.world.stamp());
     let i = this.count++ * PAIR;
     for (const q of pair) {
@@ -88,7 +90,8 @@ export class OnlineTape {
     if (!groups || this.count < groups || race.world !== this.world) return null;
     const bytes = new Uint8Array(this.view.buffer, 0, groups * PAIR);
     return {
-      v: this.world.revision ?? 1, seat: this.seat, event: this.event, cars: sims.length, tick,
+      v: this.world.revision ?? 1, ...(this.world.revision === THREE_LAP_REVISION ? { laps: 3 } : {}),
+      seat: this.seat, event: this.event, cars: sims.length, tick,
       winner: result?.winner ?? -1, reason: result?.reason ?? "Void",
       delay: metric(race.delay), rtt: metric(race.rtt), stalls: metric(race.stalls), worstWait: metric(race.worstWait),
       checks: this.checks.slice(0, Math.floor((groups - 1) * GROUP / TICK_RATE)),
@@ -101,17 +104,20 @@ export class OnlineTape {
 // Reject unknown metadata, extraneous groups and values the wire refuses.
 // Recheck the physics separately before presenting an imported review.
 function validate(log, event) {
-  check(fields(log, ["v", "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
+  const long = log?.v === THREE_LAP_REVISION;
+  check(fields(log, ["v", ...(long ? ["laps"] : []), "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
     "worstWait", "checks", "stamp", "incidents", "inputs", "checksum"]));
-  check(log.v === 1 || log.v === RACE_REVISION || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
-  check(bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, END));
+  check(log.v === 1 || hasPedalAids(log.v) || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
+  const end = raceTicks(log.v);
+  check(!long || log.laps === 3);
+  check(bounded(log.seat, 1) && [2, 4].includes(log.cars) && bounded(log.tick, end));
   check(typeof log.event === "string" && /^[a-zA-Z0-9._:-]{1,200}$/.test(log.event));
   check(log.event === event, "Open the same circuit and game version as the review.");
   check(bounded(log.winner, log.cars - 1, -1) && REASONS.includes(log.reason));
-  check(bounded(log.delay, 500) && bounded(log.rtt, 450) && bounded(log.stalls, END / GROUP) && bounded(log.worstWait, 999999));
+  check(bounded(log.delay, 500) && bounded(log.rtt, 450) && bounded(log.stalls, end / GROUP) && bounded(log.worstWait, 999999));
   const retiring = log.reason === "Retirement";
   if (log.reason === "Void") check(log.winner === -1);
-  if (retiring) check(log.tick % GROUP === 0 && log.tick < END);
+  if (retiring) check(log.tick % GROUP === 0 && log.tick < end);
   const groups = Math.ceil(log.tick / GROUP) + Number(retiring);
   check(groups > 0 && stamp(log.stamp) && Array.isArray(log.checks) &&
     log.checks.length === Math.floor((groups - 1) * GROUP / TICK_RATE) && log.checks.every(stamp));
@@ -187,7 +193,7 @@ export function saveReview(log) {
   try {
     validate(log, log.event);
     const raw = JSON.stringify([Date.now(), log]);
-    if (raw.length > MAX_BYTES) return false;
+    if (raw.length > byteLimit(log.v)) return false;
     localStorage.setItem(KEY, raw);
     return true;
   } catch { return false; } // Quota or private-mode storage must never break a race.
@@ -199,8 +205,9 @@ export function lastSavedReview() {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
-    check(raw.length <= MAX_BYTES);
+    check(raw.length <= byteLimit(THREE_LAP_REVISION));
     const [saved, log] = JSON.parse(raw);
+    check(raw.length <= byteLimit(log.v));
     const now = Date.now();
     check(bounded(saved, now, now - WEEK));
     validate(log, log.event);
@@ -215,9 +222,18 @@ export function loadReview(event) {
 // File metadata is only a request to find an installed circuit. Never use
 // it as a URL, or run an input on an unverified track or kernel.
 export async function readReviewFile(file) {
-  check(bounded(file?.size, MAX_BYTES, 1), "Choose a race review under 192 KB.");
+  const sizeError = "Choose a race review up to 192 KiB for one lap or 576 KiB for three.";
+  check(bounded(file?.size, byteLimit(THREE_LAP_REVISION), 1), sizeError);
+  // Only a three-lap export can need the larger allocation. Check its
+  // leading version before reading the body, then validate every field.
+  if (file.size > MAX_BYTES) {
+    check(typeof file.slice === "function", sizeError);
+    const header = await file.slice(0, 64).text();
+    check(/^\s*\{\s*"v"\s*:\s*4\s*,/.test(header), sizeError);
+  }
   let log;
   try { log = JSON.parse(await file.text()); } catch { throw Error("Cannot read this race review."); }
+  check(file.size <= byteLimit(log?.v), sizeError);
   validate(log, log?.event);
   return log;
 }
@@ -247,7 +263,7 @@ export function stageReview(log) {
   try {
     sessionStorage.removeItem(PENDING);
     const raw = JSON.stringify([Date.now(), log]);
-    if (raw.length > MAX_BYTES) return false;
+    if (raw.length > byteLimit(log.v)) return false;
     sessionStorage.setItem(PENDING, raw);
     return true;
   } catch { return false; }
@@ -257,8 +273,9 @@ export function takeReview(event) {
     const raw = sessionStorage.getItem(PENDING);
     if (!raw) return null;
     sessionStorage.removeItem(PENDING);
-    check(raw.length <= MAX_BYTES);
+    check(raw.length <= byteLimit(THREE_LAP_REVISION));
     const [saved, log] = JSON.parse(raw);
+    check(raw.length <= byteLimit(log.v));
     const now = Date.now();
     check(bounded(saved, now, now - 5 * 60000));
     validate(log, event);
@@ -294,14 +311,15 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     check(bounded(tick, log.tick));
     marked.add(tick);
   }
-  const exits = new Uint32Array(log.cars), impacts = [];
+  const exits = new Uint32Array(log.cars), impacts = [], crossings = [];
   const maxImpacts = 32;
   const passes = world.track ? new ReviewPasses(world) : null;
-  // Four uint16s per tick, at most 563 KiB. Rebuild applied pressures
+  // Four uint16s per tick, at most 1.65 MiB. Rebuild applied pressures
   // locally. The file only carries the two agreed requests.
-  const applied = log.v === RACE_REVISION ? new Uint16Array(4 * log.tick) : null;
+  const applied = hasPedalAids(log.v) ? new Uint16Array(4 * log.tick) : null;
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
-  const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts - MAX_CROSSINGS;
+  const lapFrames = (raceLaps(log.v) - 1) * log.cars;
+  const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts - MAX_CROSSINGS - lapFrames;
   const stride = Math.max(scale, Math.ceil(log.tick / room));
   const capacity = Math.min(RaceReplayRecorder.MAX_FRAMES, log.tick + 1);
   const motion = new ReviewMotion(log.cars, capacity, log.tick, GROUP);
@@ -362,6 +380,10 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     // tick. Record both sides of the boundary so nearest-frame flags
     // cannot make it vanish early, even after a seek or a rewind.
     for (let seat = 0; seat < log.cars; ++seat) {
+      if (lapFrames && world.lastLapTick[seat] === t && world.completedLaps[seat] < world.laps) {
+        crossings.push({ tick: t, kind: "Lap " + (world.completedLaps[seat] + 1), seats: [seat] });
+        marked.add(t);
+      }
       if (world.out?.[seat] && !exits[seat]) {
         exits[seat] = t;
         marked.add(t);
@@ -393,7 +415,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     const closingKmh = contacts.get(e.tick + "/" + e.seats.join("/"));
     check(Number.isInteger(closingKmh), mismatch);
     return { ...e, closingKmh };
-  }).concat(impacts, passes?.events ?? []).sort((a, b) => a.tick - b.tick);
+  }).concat(impacts, passes?.events ?? [], crossings).sort((a, b) => a.tick - b.tick);
   onProgress?.(1);
   return player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits });
 }

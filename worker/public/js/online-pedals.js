@@ -4,15 +4,16 @@
 import { FLAG, TICK_RATE } from "./sim.js";
 import { PedalGuard, cornerUse, rearHeat } from "./pedal-guard.js";
 import { fnv1a64 } from "./world-colliders.js";
+import { hasPedalAids } from "./online-format.js";
 
-export const RACE_REVISION = 3;
+export { RACE_REVISION } from "./online-format.js";
 export const RETIRE = 32, ABS = 64, TC = 128;
 const KERNEL_FLAGS = 31;
 
 export function validFlags(flags, steer, throttle, brake, revision) {
   if (!Number.isInteger(flags) || flags < 0 || flags > 255) return false;
   if (flags & RETIRE) return flags === RETIRE && !(steer || throttle || brake);
-  return flags <= KERNEL_FLAGS || revision === RACE_REVISION;
+  return flags <= KERNEL_FLAGS || hasPedalAids(revision);
 }
 
 const dt = 1 / TICK_RATE;

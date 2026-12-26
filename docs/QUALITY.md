@@ -413,3 +413,9 @@ The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs
 - In 50 paired straight-line stops on Pro, 39 front lockups fell to zero. Six shorter approaches grew by 0.35–0.88 m. Check the wet 200–10 km/h case at stock balance (119.11 m to 103.51 m). Preserve analog inputs and check for an inside lock if you stay on the brakes when turning.
 - In 92 scripted virtual safety car returns on both sides of the circuit at 90–95% of the limit, the previous controller left 32 unresolved after eight seconds and made 13 contacts. All 92 cleared without contact on the new controller. Race rule tests cover reciprocal passes, expiry, pits, retirement and the chequered flag.
 - The combined change passed 276 tests in 20 suites, including replay, input, AI and race rules. This is a browser and software check. Physical wheel response and multi-monitor setups remain unmeasured.
+
+### Longer direct races and local review
+
+- Use `node tools/online-smoke.mjs --grid --lap --three` to compare two local Chrome WebRTC clients with a four-car offline simulation. The reference race finished at tick 80,349. Check eight lap markers and seek to both players' third laps. `--grid --lap --rematch` covers two one-lap races on a single connection. Both reproduced tick 27,699. Two earlier runs voided on a timing fault. The cause remains unconfirmed. Never relax the input deadlines for a browser test.
+- Use `node tools/race-review-check.mjs` to inject synthetic race frames into the practice build. At 270 seconds, verify incidents at 16, 32 and 58 seconds after they have left the rolling buffer. Check keyboard, touch, result focus and player and rival camera placement. No network service or persistent storage is needed for local clips.
+- The combined regression run included 278 tests in 26 suites. All of the browser proofs use the local machine. They do not measure long-distance jitter or physical touch and wheel latency.

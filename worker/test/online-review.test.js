@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearReview, compareReviews, importReview, loadReview, OnlineTape, replayReview, saveReview } from "../public/js/online-review.js";
 import { OnlineWorld } from "../public/js/online-world.js";
+import { THREE_LAP_REVISION } from "../public/js/online-format.js";
 import { RaceReplayRecorder } from "../public/js/replay.js";
 import { fnv1a64 } from "../public/js/world-colliders.js";
 import { readFileSync } from "node:fs";
@@ -90,6 +91,20 @@ describe("private online review", () => {
     expect(playback.pedalsAt(801)).toBeNull();
     const original = atob(log.inputs);
     await expect(importReview(file({ ...log, ...packed(original.slice(0, 6) + "\x40" + original.slice(7)) }), event)).rejects.toThrow();
+  });
+
+  it("preserves the one-lap revision 3 checksum, stamp and file shape from c874536", async () => {
+    const race = start(await mixed()), tape = new OnlineTape(race);
+    drive(tape, 801, [go, park]);
+    const log = tape.finish({ ...race, phase: "void" });
+    expect(log.v).toBe(3);
+    expect(log).not.toHaveProperty("laps");
+    expect(log.checksum).toBe("e242bb33dccd0305");
+    expect(log.stamp).toBe("3:801/3syyo1mg9gmb4/113841wywbhma/28pdglb5j4h52/3lj96rprwx33q/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
+    const playback = await replayReview(await importReview(file(log), event), await mixed());
+    expect(playback.inputsAt(801)).toEqual([go, park]);
+    await expect(importReview(file({ ...log, laps: 3 }), event)).rejects.toThrow();
+    await expect(importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event)).rejects.toThrow(/192/);
   });
 
   it("recovers requested and applied pedals at exact ticks without expanding the input file", async () => {
@@ -202,6 +217,32 @@ describe("private online review", () => {
     expect(review.sampleAt(0, pool)).toBe(2);
     expect(pool[0].speed).toBe(0);
   });
+
+  it("replays nine minutes in the same frame budget and bounds the extended format", async () => {
+    const make = async () => new OnlineWorld((await create()).sims, club, THREE_LAP_REVISION);
+    const race = start(await make()), tape = new OnlineTape(race);
+    drive(tape, 180001, [park, park]);
+    expect(tape.mark()).toBe(true);
+    drive(tape, 216000 - 180001, [park, park]);
+    const log = tape.finish({ ...race, phase: "done", result: race.world.result });
+    expect(log).toMatchObject({ v: 4, laps: 3, tick: 216000, reason: "Time limit", winner: -1 });
+    expect(log.checks).toHaveLength(539);
+    expect(atob(log.inputs)).toHaveLength(302400);
+    expect(file(log).size).toBeGreaterThan(192 * 1024);
+    expect(file(log).size).toBeLessThan(576 * 1024);
+    const review = await replayReview(await importReview(file(log), event), await make());
+    expect(review.getFrameCount()).toBeLessThanOrEqual(RaceReplayRecorder.MAX_FRAMES);
+    expect(review.getEndTime()).toBe(540);
+    for (const tick of [0, 180001, 216000]) expect(review.hasPoseAt(tick)).toBe(true);
+    expect(review.inputsAt(216000)).toEqual([park, park]);
+    await expect(replayReview(log, await create())).rejects.toThrow(/revision/);
+    for (const override of [{ laps: undefined }, { laps: 1 }, { v: 3 }, { tick: 216001 }, { stalls: 21601 }])
+      await expect(importReview(file({ ...log, ...override }), event)).rejects.toThrow();
+    const tooLarge = { size: 576 * 1024 + 1, text: vi.fn(), slice: vi.fn() };
+    await expect(importReview(tooLarge, event)).rejects.toThrow(/576/);
+    expect(tooLarge.slice).not.toHaveBeenCalled();
+    expect(tooLarge.text).not.toHaveBeenCalled();
+  }, 45000);
 
   it("handles immediate double retirement, sub-frame disconnects and cancellation", async () => {
     const race = start(await create()), tape = new OnlineTape(race);

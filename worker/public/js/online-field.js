@@ -39,7 +39,8 @@ export function hideFleet(rows) {
   }
 }
 
-// One-lap display only. Segment lengths need not be uniform through bends.
+// Keep race order separate from physical proximity. Cars a lap apart
+// can still share the same corner and must still appear on the radar.
 export class OnlineStandings {
   constructor(world, seat, track) {
     this.world = world;
@@ -63,6 +64,8 @@ export class OnlineStandings {
       if (Math.abs(d) < Math.abs(gap)) { other = row; gap = d; }
     }
     if (!other) return "";
+    const laps = Math.floor(Math.abs(gap) / this.route.length);
+    if (this.world.laps > 1 && laps) return other.code + " · " + laps + (laps === 1 ? " lap" : " laps") + (gap > 0 ? " ahead" : " behind");
     const metres = Math.round(Math.abs(gap));
     return other.code + " · " + (metres ? metres + (gap > 0 ? " m ahead" : " m behind") : "Alongside");
   }
@@ -71,10 +74,11 @@ export class OnlineStandings {
     const { world, route, rows } = this;
     for (const row of rows) {
       const i = row.i, s = world.states[i];
-      row.distance = route.at(s);
+      const completed = world.completedLaps?.[i] ?? 0, laps = world.laps ?? 1;
+      row.lap = Math.min(laps, completed + 1);
       row.out = world.out[i];
-      row.finished = !row.out && !!(world.status[i] & STATUS.LAP_COMPLETE);
-      if (row.finished) row.distance = route.length;
+      row.finished = !row.out && (laps > 1 ? completed === laps : !!(world.status[i] & STATUS.LAP_COMPLETE));
+      row.distance = row.finished ? laps * route.length : route.at(s, completed);
     }
     rows.sort(order);
     for (let i = 0; i < rows.length; i++) {

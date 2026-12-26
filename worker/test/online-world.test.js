@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OnlineWorld } from "../public/js/online-world.js";
-import { COLLIDER_KIND, STATUS, TICK_RATE } from "../public/js/sim.js";
+import { THREE_LAP_REVISION } from "../public/js/online-format.js";
+import { COLLIDER_KIND, FLAG, STATUS, TICK_RATE } from "../public/js/sim.js";
 import { alternate, club, create, go, park, pilot } from "./online-club.js";
 
 describe("two-player WASM races", () => {
@@ -92,5 +93,53 @@ describe("two-player WASM races", () => {
     stalled.tick = 180 * TICK_RATE - 1;
     for (const sim of stalled.sims) sim.state = () => ({ tick: 180 * TICK_RATE });
     expect(stalled.step([park, park])).toEqual({ winner: -1, reason: "Time limit", tick: 180 * TICK_RATE });
+  });
+
+  it("rejects a shortened clock after driving backwards across the real start line", async () => {
+    const race = new OnlineWorld((await create()).sims, club, THREE_LAP_REVISION);
+    const sim = race.sims[0], drive = pilot(club, sim, 0);
+    function group(q) {
+      for (let i = 0; i < 10 && !race.result; ++i) race.step([q, park]);
+    }
+    const reverse = { ...go, throttle: 38000 };
+    group({ ...reverse, flags: FLAG.SHIFT_DOWN });
+    while (!race.result && race.tick < 2000 && race.states[0].lapProgress < .75) group(reverse);
+    expect(race.states[0].lapProgress).toBeGreaterThan(.75);
+    while (!race.result && race.tick < 3000 && race.states[0].speed >= .35) group(park);
+    const firstGear = { ...park, flags: FLAG.SHIFT_UP };
+    while (!race.result && race.tick < 4000 && sim.gear() === 0) group(firstGear);
+    expect(sim.gear()).toBe(1);
+    // Cross the line forward again, then drive every gate. The kernel has
+    // restarted its clock, but neither crossing earned a completed lap.
+    while (!race.result && race.tick < 45000) group(drive(race.states[0]));
+    expect(race.result).toMatchObject({ reason: "Invalid lap clock", winner: 1 });
+    expect(sim.lapTimeTicks()).toBeLessThan(race.tick);
+    expect(sim.lapTimeTicks()).toBeGreaterThan(0);
+    expect([...race.completedLaps]).toEqual([0, 0]);
+  }, 30000);
+
+  it("requires a valid clock and all gates on every lap, including the second", async () => {
+    const sims = (await create()).sims;
+    const step = sims.map(sim => sim.step.bind(sim));
+    for (const [fault, reason] of [[0, "Dead heat"], [STATUS.LIMITS, "Track limits"], [STATUS.LAP_INVALID, "Missed checkpoint"], ["reverse", "Invalid lap clock"]]) {
+      const race = new OnlineWorld(sims, club, THREE_LAP_REVISION);
+      // A backwards crossing clears the kernel clock but earns no lap.
+      // On the next valid forward crossing the elapsed time is short.
+      sims.forEach((sim, i) => {
+        sim.step = (...args) => {
+          const flags = step[i](...args);
+          if (race.tick % 10) return flags;
+          return flags | STATUS.LAP_COMPLETE | (i === 0 && race.tick === 20 && Number.isInteger(fault) ? fault : 0);
+        };
+        sim.lapTimeTicks = () => !i && race.tick === 20 && fault === "reverse" ? 6 : 10;
+      });
+      for (let k = 0; k < 19; ++k) race.step([park, park]);
+      expect(race.result).toBeNull();
+      expect([...race.completedLaps]).toEqual([1, 1]);
+      expect([...race.lastLapTick]).toEqual([10, 10]);
+      for (let k = 0; k < 11; ++k) race.step([park, park]);
+      expect(race.result).toEqual({ reason, winner: fault ? 1 : -1, tick: fault ? 20 : 30 });
+      expect([...race.completedLaps]).toEqual(fault ? [1, 2] : [3, 3]);
+    }
   });
 });

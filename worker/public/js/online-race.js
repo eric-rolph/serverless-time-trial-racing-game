@@ -1,10 +1,10 @@
 // Two human drivers, optional deterministic AI. The wire never carries a position, a lap time
 // or an instruction to move the clock. Only a verified pair can spend ticks.
-import { RACE_REVISION, RETIRE, validFlags } from "./online-pedals.js";
+import { RETIRE, validFlags } from "./online-pedals.js";
+import { RACE_REVISION, THREE_LAP_REVISION, raceLaps, raceTicks } from "./online-format.js";
 
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
-const LIMIT = 180000 / MS;
 const HISTORY = 40; // one second of separate input groups
 const text = new TextEncoder();
 const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
@@ -25,9 +25,10 @@ function command([, , , , steer, throttle, brake, flags]) {
 }
 
 export class OnlineRace {
-  constructor({ seat, event, send, sample, change, cars = 2, now = () => performance.now() }) {
-    Object.assign(this, { seat, event, send, sample, change, now });
+  constructor({ seat, event, send, sample, change, cars = 2, laps = 1, relayed = false, now = () => performance.now() }) {
+    Object.assign(this, { seat, event, send, sample, change, now, relayed });
     this.cars = !seat && cars === 4 ? 4 : 2;
+    this.revision = !seat && !relayed && laps === 3 ? THREE_LAP_REVISION : RACE_REVISION;
     this.mine = salt();
     this.testSent = [];
     this.testTimes = [];
@@ -39,7 +40,16 @@ export class OnlineRace {
     this.checks = new Map();
   }
 
-  open() { this.emit(["hello", RACE_REVISION, this.seat, this.event, this.mine, this.cars]); }
+  get laps() { return raceLaps(this.revision); }
+  get maxGroups() { return raceTicks(this.revision) / GROUP; }
+  open() {
+    // Both peers introduce themselves at once. Only the host can select
+    // the longer race. A guest confirms the choice with its Ready stamp.
+    const revision = this.seat ? RACE_REVISION : this.revision;
+    const hello = ["hello", revision, this.seat, this.event, this.mine, this.seat ? 2 : this.cars];
+    if (revision === THREE_LAP_REVISION) hello.push(this.laps);
+    this.emit(hello);
+  }
   emit(data) {
     if (this.phase !== "void" && !this.send(data)) this.fail("Lost connection. Race void.");
   }
@@ -55,7 +65,7 @@ export class OnlineRace {
   // warming shaders and allocating the second kernel before starting the clock.
   ready(world) {
     if (!["lobby", "done"].includes(this.phase) || this.localReady) return;
-    if (world.sims && world.sims.length !== this.cars) return this.fail(mismatch);
+    if ((world.sims && world.sims.length !== this.cars) || (world.revision ?? RACE_REVISION) !== this.revision) return this.fail(mismatch);
     this.tape = null;
     this.world = world;
     this.result = null;
@@ -105,13 +115,15 @@ export class OnlineRace {
     if (!Array.isArray(p) || p.length < 2) return this.fail();
     const [kind, round, i, value] = p;
     if (this.phase === "pairing") {
-      if (kind === "hello" && round !== RACE_REVISION) return this.fail("Different game versions. Both drivers should reload.");
-      if (kind !== "hello" || p.length !== 6 || i !== 1 - this.seat ||
+      const long = this.seat === 1 && !this.relayed && round === THREE_LAP_REVISION;
+      if (kind === "hello" && round !== RACE_REVISION && !long) return this.fail("Different game versions. Both drivers should reload.");
+      if (kind !== "hello" || (long ? p.length !== 7 || p[6] !== 3 : p.length !== 6) || i !== 1 - this.seat ||
           !(p[5] === 2 || (this.seat && p[5] === 4)) ||
           !nonce(p[4]) || p[4] === this.mine) return this.fail();
       if (value !== this.event) return this.fail("Different circuit, physics or layout. Reload the same dry circuit.");
-      if (this.seat) this.cars = p[5];
-      this.session = [RACE_REVISION, this.event, this.cars, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
+      if (this.seat) { this.cars = p[5]; this.revision = round; }
+      this.session = [this.revision, this.event, this.cars, ...(this.seat ? [p[4], this.mine] : [this.mine, p[4]])];
+      if (this.laps > 1) this.session.push(this.laps);
       this.phase = "lobby";
       return this.change(this);
     }
@@ -170,7 +182,7 @@ export class OnlineRace {
     }
     if (!["lights", "live", "confirm"].includes(this.phase)) return this.fail();
     if (kind === "check" || kind === "finish") {
-      if (p.length !== 4 || !inRange(i, LIMIT * GROUP, kind === "finish" ? 0 : 1) || typeof value !== "string" || value.length > 240 ||
+      if (p.length !== 4 || !inRange(i, this.maxGroups * GROUP, kind === "finish" ? 0 : 1) || typeof value !== "string" || value.length > 240 ||
           Math.abs(i - this.world.tick) > WINDOW * GROUP || this.otherEnd) return this.fail();
       if (kind === "finish") {
         this.otherEnd = i + "/" + value;
@@ -182,7 +194,7 @@ export class OnlineRace {
     }
     // Ignore no stray packets. Each ordered side must commit and disclose
     // consecutive groups, even when the network delivers several together.
-    if (!inRange(i, LIMIT - 1) || i < Math.floor(this.world.tick / GROUP) ||
+    if (!inRange(i, this.maxGroups - 1) || i < Math.floor(this.world.tick / GROUP) ||
         i >= Math.floor(this.world.tick / GROUP) + WINDOW ||
         i * MS > this.now() - this.zero + 200 || this.otherEnd) return this.fail();
     const f = this.frame(i);
@@ -301,17 +313,17 @@ export class OnlineRace {
   // The display and the input timer share one cursor. Only the display
   // may open the lights, budget ticks or step the simulation.
   get nextInputAt() {
-    return this.phase === "live" && this.next < LIMIT ? this.zero + this.next * MS : Infinity;
+    return this.phase === "live" && this.next < this.maxGroups ? this.zero + this.next * MS : Infinity;
   }
   collectDue(now = this.now()) {
     if (this.phase !== "live") return;
     const elapsed = now - this.zero;
     const lag = elapsed - this.delay - this.world.tick * STEP;
     if (lag + this.trim > MAX_LAG || this.checks.size > 2) return this.fail(late);
-    while (this.next < LIMIT && this.next * MS <= elapsed) {
+    while (this.next < this.maxGroups && this.next * MS <= elapsed) {
       if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
       const i = this.next++;
-      this.collect(i, this.next === LIMIT || this.next * MS > elapsed);
+      this.collect(i, this.next === this.maxGroups || this.next * MS > elapsed);
     }
     return lag;
   }

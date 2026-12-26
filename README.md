@@ -18,7 +18,7 @@ Apex is an open-wheel racing sim that runs in your browser. Drive against the cl
 | **Time trial** | One lap from a standing start, against your best lap, a rival's from **Standings**, or one of three laps the game brings along for bronze, silver and gold | Opt in |
 | **Race** | 3, 5 or 10 laps in a grid of 4, 6 or 8 cars, with active front and rear wings, a hybrid power unit, stewards and pit stops. Six circuits in a row make a season | No |
 | **Practice** | Repeat one turn, watch a guide lap, drive freely, or do any of it in the rain | No |
-| **[Online duel](docs/ONLINE.md)** | Invite a friend to a one-lap 3D race with contact. Both browsers verify the inputs and simulate both cars | No |
+| **[Online duel](docs/ONLINE.md)** | Race a friend for one lap or choose three on a direct connection. Both browsers verify the inputs and simulate every car, including two optional AI drivers | No |
 | **[Private duel](tools/duel/README.md)** | Two drivers on a trusted LAN race a live ghost on Club. A local PC runs both cars in a separate top-down game | No |
 | **Past circuits** | Circuits that are over, with their final times | No |
 

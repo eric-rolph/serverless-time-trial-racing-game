@@ -419,14 +419,14 @@ export class RaceReplayRecorder {
     return pool;
   }
 
-  constructor() {
-    this.maxFrames = RACE_MAX_FRAMES;
+  constructor(maxFrames = RACE_MAX_FRAMES) {
+    this.maxFrames = Math.max(1, Math.min(maxFrames | 0, RACE_MAX_FRAMES));
     this.maxCars = RACE_MAX_CARS;
     this.stride = RACE_CAR_STRIDE;
     this._frameFloats = RACE_MAX_CARS * RACE_CAR_STRIDE;
-    this._buf = new Float32Array(RACE_MAX_FRAMES * this._frameFloats);
-    this._times = new Float64Array(RACE_MAX_FRAMES);
-    this._counts = new Uint8Array(RACE_MAX_FRAMES);
+    this._buf = new Float32Array(this.maxFrames * this._frameFloats);
+    this._times = new Float64Array(this.maxFrames);
+    this._counts = new Uint8Array(this.maxFrames);
     this._writeIdx = 0;
     this._frameCount = 0;
     this._lastSampleTime = -Infinity;
@@ -470,8 +470,8 @@ export class RaceReplayRecorder {
 
     this._times[slot] = simTimeSec;
     this._counts[slot] = carIdx;
-    this._writeIdx = (slot + 1) % RACE_MAX_FRAMES;
-    if (this._frameCount < RACE_MAX_FRAMES) this._frameCount++;
+    this._writeIdx = (slot + 1) % this.maxFrames;
+    if (this._frameCount < this.maxFrames) this._frameCount++;
     this._lastSampleTime = simTimeSec;
     return true;
   }
@@ -482,19 +482,50 @@ export class RaceReplayRecorder {
 
   getStartTime() {
     if (!this._frameCount) return 0;
-    const oldest = this._frameCount < RACE_MAX_FRAMES ? 0 : this._writeIdx;
+    const oldest = this._frameCount < this.maxFrames ? 0 : this._writeIdx;
     return this._times[oldest];
   }
 
   getEndTime() {
     if (!this._frameCount) return 0;
-    const newest = (this._writeIdx - 1 + RACE_MAX_FRAMES) % RACE_MAX_FRAMES;
+    const newest = (this._writeIdx - 1 + this.maxFrames) % this.maxFrames;
     return this._times[newest];
   }
 
   getDuration() {
     if (this._frameCount < 2) return 0;
     return Math.max(0, this.getEndTime() - this.getStartTime());
+  }
+
+  /** Keep a short, independent section of a recording. Preserve the original
+   * race clock and packed car data, including across the ring's wrap. */
+  copyWindow(source, start, end) {
+    if (source === this) throw new Error("Cannot copy a race recording onto itself");
+    this.reset();
+    const size = source.maxFrames;
+    // Walk back from the newest frame. A local incident normally ends at
+    // that frame, so the work only scales with the length of the clip.
+    let first = source._writeIdx;
+    for (let i = 0; i < source._frameCount && this._frameCount < this.maxFrames; i++) {
+      const slot = (source._writeIdx - 1 - i + size) % size;
+      const t = source._times[slot];
+      if (t < start) break;
+      if (t > end) continue;
+      first = slot;
+      this._frameCount++;
+    }
+    const stride = this._frameFloats;
+    let offset = 0;
+    while (offset < this._frameCount) {
+      const last = first + Math.min(size - first, this._frameCount - offset);
+      this._times.set(source._times.subarray(first, last), offset);
+      this._counts.set(source._counts.subarray(first, last), offset);
+      this._buf.set(source._buf.subarray(first * stride, last * stride), offset * stride);
+      offset += last - first;
+      first = 0;
+    }
+    this._writeIdx = this._frameCount % this.maxFrames;
+    if (this._frameCount) this._lastSampleTime = this.getEndTime();
   }
 
   /**
@@ -506,10 +537,10 @@ export class RaceReplayRecorder {
   sampleAt(timeSec, outCars, interval = null) {
     const n = this._frameCount;
     if (!n || !outCars) return 0;
-    const oldest = n < RACE_MAX_FRAMES ? 0 : this._writeIdx;
+    const oldest = n < this.maxFrames ? 0 : this._writeIdx;
     const times = this._times;
     const tStart = times[oldest];
-    const newest = (oldest + n - 1) % RACE_MAX_FRAMES;
+    const newest = (oldest + n - 1) % this.maxFrames;
     const tEnd = times[newest];
     const t = Number.isFinite(timeSec) ? Math.max(tStart, Math.min(tEnd, timeSec)) : tStart;
 
@@ -517,13 +548,13 @@ export class RaceReplayRecorder {
     let hi = n - 1;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >>> 1;
-      const midSlot = (oldest + mid) % RACE_MAX_FRAMES;
+      const midSlot = (oldest + mid) % this.maxFrames;
       if (times[midSlot] <= t) lo = mid;
       else hi = mid;
     }
 
-    const slotA = (oldest + lo) % RACE_MAX_FRAMES;
-    const slotB = (oldest + hi) % RACE_MAX_FRAMES;
+    const slotA = (oldest + lo) % this.maxFrames;
+    const slotB = (oldest + hi) % this.maxFrames;
     const tA = times[slotA];
     const tB = times[slotB];
     const dt = tB - tA;

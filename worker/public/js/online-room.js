@@ -10,6 +10,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
+  const three = el("Three"), distance = el("Distance");
+  three.onchange = () => { distance.textContent = three.checked ? "3 laps" : "1 lap"; };
   let stopClock, nextInterval = 0;
   const interval = el("Interval");
   let link, race, busy = false, preparing = false;
@@ -32,7 +34,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     el("Files").hidden = busy || preparing || !!link && !link.closed && race?.phase !== "done";
     el("Download").hidden = el("Forget").hidden = el("Summary").hidden = !log;
     el("Review").hidden = !log?.tick;
-    el("Summary").textContent = log ? [log.reason, (log.tick / 400).toFixed(2) + " s", log.cars + " cars",
+    el("Summary").textContent = log ? [log.reason, (log.tick / 400).toFixed(2) + " s", ...(log.laps ? [log.laps + " laps"] : []), log.cars + " cars",
       log.incidents.length + (log.incidents.length === 1 ? " moment" : " moments")].join(" · ") : "";
     for (const b of el("Files").querySelectorAll("button")) b.disabled = !!reader;
   }
@@ -107,7 +109,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   };
   function controls() {
     files();
-    el("Create").disabled = el("Stun").disabled = el("Bots").disabled = busy || !!reader || !!link;
+    el("Create").disabled = el("Stun").disabled = el("Bots").disabled = three.disabled = busy || !!reader || !!link;
     el("Join").disabled = el("Accept").disabled = busy || !!reader || !input.value.trim();
     ready.disabled = preparing || !!reader || !!race?.localReady;
   }
@@ -156,6 +158,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       box.close();
       interval.textContent = "";
       nextInterval = 0;
+      el("Hud").toggleAttribute("data-multi", r.laps > 1);
       el("Hud").hidden = false;
       el("Retire").disabled = false;
       el("Retire").textContent = "Retire";
@@ -167,6 +170,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     clearCodes();
     el("Pair").hidden = relay.hidden = true;
     el("Grid").hidden = ready.hidden = false;
+    distance.textContent = r.laps === 3 ? "3 laps" : "1 lap";
     el("BotRow").hidden = r.cars !== 4;
     el("Rules").hidden = !!r.result;
     el("Quality").hidden = r.round !== 1 || !!r.localReady && r.testTimes.length < 3;
@@ -192,7 +196,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       stun: el("Stun").checked,
       onOpen(assignedSeat = seat) {
         if (l !== link) return;
-        race = new OnlineRace({ event, seat: assignedSeat, cars: el("Bots").checked ? 4 : 2, send: p => l.send(p), change, sample });
+        race = new OnlineRace({ event, seat: assignedSeat, cars: el("Bots").checked ? 4 : 2,
+          laps: three.checked ? 3 : 1, relayed: l.relayed, send: p => l.send(p), change, sample });
         race.open();
       },
       onStatus: msg => { if (l === link) status(msg); },
@@ -235,6 +240,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     if (box.open || !enabled()) return;
     disconnect();
     log = lastSavedReview();
+    three.checked = false;
+    distance.textContent = "1 lap";
     const track = document.getElementById("trackName");
     el("Track").textContent = [...track.children].map(n => n.textContent.trim()).join(" ") || track.textContent;
     el("Sender").hidden = el("Accept").hidden = el("Grid").hidden = ready.hidden = true;
@@ -257,6 +264,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     const code = ticket.value.trim();
     if (!/^[A-Za-z0-9_-]{43}$/.test(code)) return status("Enter your one-use ticket.", true);
     const connection = connect();
+    distance.textContent = "1 lap";
     el("Pair").hidden = relay.hidden = true;
     try { connection.relay(code); }
     catch { failed("Relay unavailable. Try a direct race."); }
@@ -314,7 +322,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       }
       const row = board.player;
       const place = row.out ? "Out" : "P" + row.pos + " / " + race.cars;
-      const gap = race.phase === "confirm" ? "Checking finish" : "1 lap";
+      const gap = race.phase === "confirm" ? "Checking finish" : race.laps > 1 ? "Lap " + row.lap + "/" + race.laps : "1 lap";
       if (el("Place").textContent !== place) el("Place").textContent = place;
       if (el("Gap").textContent !== gap) el("Gap").textContent = gap;
       if (race.phase !== "live" || row.out || row.finished) {

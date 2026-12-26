@@ -35,6 +35,26 @@ it("retains the finish order over the line, including ties and an excluded drive
   expect(board.rows[3].out).toBe(true);
 });
 
+it("keeps the leader ahead across the timing line, including lapped and reversing cars", () => {
+  const { world, board } = grid();
+  world.laps = 3;
+  world.completedLaps = [1, 0, 0, 0];
+  world.status[0] |= STATUS.LAP_COMPLETE;
+  world.states[0].lapProgress = 0;
+  world.states[3].checkpoints = 7;
+  expect(board.update()[0]).toMatchObject({ i: 0, lap: 2, finished: false, distance: 80 });
+  expect(board.interval()).toBe("AI 2 · 2 m behind");
+  world.completedLaps[0] = 2;
+  expect(board.update()[0]).toMatchObject({ i: 0, lap: 3, finished: false, distance: 160 });
+  expect(board.interval()).toBe("AI 2 · 1 lap behind");
+  world.states[0].lapProgress = .98;
+  world.status[0] = STATUS.RUNNING;
+  expect(board.update()[0].distance).toBeCloseTo(157.6);
+  world.completedLaps[0] = 3;
+  world.status[0] |= STATUS.LAP_COMPLETE;
+  expect(board.update()[0]).toMatchObject({ i: 0, lap: 3, finished: true, distance: 240 });
+});
+
 it("shows the nearest active rival in metres from either seat and handles a tie", () => {
   const { track, world, board } = grid();
   const guest = new OnlineStandings(world, 1, track);
