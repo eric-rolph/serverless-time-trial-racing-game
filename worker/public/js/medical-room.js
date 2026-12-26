@@ -14,7 +14,8 @@ import { armFrom, bodyCapsules, BODY, carPieces, inCockpit, nearCar } from "./cr
 
 const CAPS = 16, U = BODY.UARM, F = BODY.FARM, BODY_CAPS = [0, 1, 2, 3, 10, 11, 12, 13, 14, 15], CORE = [0, 1, 2, 3, 4, 7, 10, 11, 12, 13, 14, 15];
 const GAP = 0.012;                      // everything keeps so far off [m]
-const KNEE = 0.035;                     // legs that far more: a knee comes forward in every step
+const KNEE = 0.035, BY_SILL = 0.09;    // a planted foot beside the sill bends the knee farther
+const ARM_SWEEP = 0.06;                 // anticipate the elbow swinging up as the driver stands
 const R_UP = 0.050, R_FORE = 0.037, R_HAND = 0.022, TWISTS = [0.35, 0.9, 1.4, 0, -0.4];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (t * (6 * t - 15) + 10));
@@ -102,7 +103,7 @@ export class BodyRoom {
       this.O2[0] = g * M[i] / l; this.O2[1] = g * M[6 + i] / l;
     }
     if (this.nNear[p.id] && !p.up) for (const k of BODY_CAPS) {
-      const o = k * 7, r = C[o + 6] + GAP + (k > 9 && k !== 12 && k !== 15 ? KNEE : 0), m = k > 9 ? 4 : 2;
+      const o = k * 7, r = C[o + 6] + GAP + (k > 9 && k !== 12 && k !== 15 ? (p.besideSill ? BY_SILL : KNEE) : 0), m = k > 9 ? 4 : 2;
       for (let i = 0; i < m; i++) {
         const u = i / (m - 1), d = r - this._toCar(p, C[o] + (C[o + 3] - C[o]) * u, C[o + 1] + (C[o + 4] - C[o + 1]) * u, C[o + 2] + (C[o + 5] - C[o + 2]) * u, false);
         if (d <= worst) continue;
@@ -114,8 +115,11 @@ export class BodyRoom {
       const o = k * 7; for (let e = 0; e < 6; e += 3) { const x = C[o + e], z = C[o + e + 2]; const tail = this.van.z + this.van.lean * C[o + e + 1]; if (z > tail || Math.abs(x) > this.van.x + 0.1) continue; const d = z + C[o + 6] + GAP - (tail - (this.van.open && Math.abs(x) < 0.8 && C[o + e + 1] > 0.75 ? 9 : 0)); if (d > worst && d < 1) { worst = d; wx = 0; wz = -1; } }
     }
     if (this.nHim) for (const k of CORE) for (let j = 0; j < this.nHim; j++) {
-      const i = j < 4 ? -1 : (j - 4) % 6; if (i > 0 && i < 3 || i === 0 && k) continue; // his arms may lie on somebody, only not across a face
-      const o = k * 7, r = C[o + 6] + this.him[j * 7 + 6]; segments(C[o], C[o + 1], C[o + 2], C[o + 3], C[o + 4], C[o + 5], this.him, j * 7);
+      // A helper can support a forearm. A rising shoulder needs room
+      // beside the helper's chest as well as the helper's face.
+      const i = j < 4 ? -1 : (j - 4) % 6;
+      if (i === 1 || i === 2 || (i === 0 && k && (!p.supportsShoulder || k > 3))) continue;
+      const o = k * 7, r = C[o + 6] + this.him[j * 7 + 6] + (i === 0 && p.supportsShoulder ? ARM_SWEEP : 0); segments(C[o], C[o + 1], C[o + 2], C[o + 3], C[o + 4], C[o + 5], this.him, j * 7);
       const d = r - _g[2]; if (d <= worst) continue;
       const h = Math.hypot(_q[0], _q[2]), hx = this.him[0], hz = this.him[2], fx = p.x - hx, fz = p.z - hz, l = Math.hypot(fx, fz) || 1; // out of his way: away from his hips
       worst = d; if (h > 0.03 && _q[0] * fx + _q[2] * fz > 0) { wx = _q[0] / h; wz = _q[2] / h; } else { wx = fx / l; wz = fz / l; }

@@ -195,6 +195,18 @@ The browser and the scene tests now give the driver the same list of moving resc
 - The same four batches above went from seven sustained driver overlaps to zero. Three crew contacts remained. A further 64 scenes went from one sustained driver overlap to zero, with eight separate crew contacts. All 192 scenes finished with the same recorded completion times and sets of crew actions as their baselines.
 - To repeat the second check, run `node tools/crew_clip.mjs --tracks club,gp,rot-916937 --from 128 --runs 32 --json check128.json`, then repeat from 160 using a new file. The tool counts sustained overlap for at least 0.1 seconds. Brief contact can remain. The tests measure geometry and timing, with no score for how natural a gesture looks.
 
+## Matching the driver's traffic to the live scene
+
+The earlier driver count of 16 used a test rig missing the live list of recovery vehicles. The director now supplies it when constructing the same scene in the browser and in tests. Repeating the 128 scenes with that list on both versions gave seven driver contacts before the changes to signalling, reaching and boarding, and zero afterwards. Mean recovery time was 147.015 seconds on both versions. The next 64 scenes went from one driver contact to zero. The three crew contacts in the first 128 remained for the medical pass.
+
+## Medical crew at the cockpit
+
+The 128 scenes above recorded three sustained contacts with the previous medical poses and zero with the new poses. In two more batches with `--tracks club,gp,rot-916937 --from 128 --runs 32` and `--from 160`, contacts fell from eight to three. Scene durations, crew actions and peak headcounts matched throughout. The remaining contacts involve a responder entering a pickup, two arms crossing during loading, and a hand beside a sidepod.
+
+The dedicated medical sweep is harder. Run `node tools/medic_clip.mjs --part 0/2 --json even.json` and repeat with `--part 1/2` and a fresh output file. Across 100 injury and car position combinations, the crew detector went from 53 events in 29 scenes to 41 in 26. Summed duration fell from 36.27 to 24.73 seconds. All scenes ended. Those counts use the tool's crew categories. It also reports 480 unchanged driver-only flags, including the path into the ambulance, separately. Some hand contacts during righting and a long leg overlap during assistance still need work.
+
+The new 30 Hz fixtures also check that the helper keeps a wrist at a target for at least three seconds in each assisted exit shot and that the first marshal reaches the car with the extinguisher carrier nearby. These checks catch a missing or unreachable helper even if a scene records zero overlaps.
+
 ## Source checks
 
 Use the shared PC queue for game, heavy or graphics jobs. Request exclusive timing windows for measurements. Run from the checkout root, with dependencies installed, a staged kernel, and the production build prepared.
