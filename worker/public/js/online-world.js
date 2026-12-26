@@ -5,6 +5,7 @@ import { STOCK } from "./car-setup.js";
 import { gridState } from "./presentation.js";
 import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
+import { CLUB_REVISION, ClubDriver } from "./club-driver.js";
 import { OnlineBot } from "./online-bots.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 
@@ -52,12 +53,15 @@ function wake(leader, dx, dz, fx, fz, aligned) {
 }
 
 export class OnlineWorld {
-  constructor(sims, track) {
+  constructor(sims, track, revision = sims.length === 4 ? CLUB_REVISION : 1) {
     const n = sims.length;
     if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
+    if (revision !== 1 && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
+    this.revision = revision;
     this.sims = sims;
     this.states = sims.map((s, i) => place(s, track, i, n));
-    this.bots = n === 4 ? [new OnlineBot(track, 2), new OnlineBot(track, 3)] : [];
+    const Driver = revision === 1 ? OnlineBot : ClubDriver;
+    this.bots = n === 4 ? [new Driver(track, 2), new Driver(track, 3)] : [];
     this.inputs = sims.map(() => ({ steer: 0, throttle: 0, brake: 0, flags: 0 }));
     this.status = Array(n).fill(STATUS.RUNNING);
     this.out = Array(n).fill(false);
@@ -78,7 +82,9 @@ export class OnlineWorld {
     const r = this.result, radix = this.bots.length ? 36 : 10;
     // Keep the duel's wire format and include the two drivers' decision
     // state in a mixed race. The stamp must fit inside a 240 byte finish.
-    return [this.tick, ...this.sims.map(s => s.stateHash().toString(16)),
+    // A mixed pair with different controllers must fail before lights out.
+    const prefix = this.revision === 1 ? "" : this.revision + ":";
+    return prefix + [this.tick, ...this.sims.map(s => s.stateHash().toString(16)),
       ...Array.from(this.damageAfter, v => v.toString(radix)), ...this.status.map(v => v.toString(radix)),
       ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
