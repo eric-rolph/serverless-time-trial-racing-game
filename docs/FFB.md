@@ -119,6 +119,20 @@ A slow write postpones the next driving command. A release bypasses that
 gate. A 100 ms timer requests neutral on stale output, but cannot run
 if the browser event loop is blocked. No software timer guarantees release.
 
+### Wheel damping in a race
+
+The WebHID damper and the resistance beyond full lock follow the local
+rim. The browser measures the change between rim readings on the display
+clock. During an online race the car can still be applying steering from
+an earlier input. Replaying that old motion through the damper can push
+in the direction your hands are turning.
+
+At the next permitted output, Apex uses the most recent rim motion.
+It still averages the simulated rack and road forces over the verified
+physics ticks. If the steering device disappears or its last reading is
+at least 100 ms old, the next reading establishes a new starting position.
+Neither steering commands nor replay timing change.
+
 ### Startup, steering reversals and release
 
 The browser checks the age of the oldest buffered sample against the

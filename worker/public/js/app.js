@@ -7975,7 +7975,7 @@ const _feelShock = { maxVel: 0, bumpstop: 0, asymVel: 0 };
 const TRACK_AVG_DS = Math.max(0.5, (aiRace.geom?.totalLen || guide?.distance?.[guide.distance.length - 1] || (track.S * 3)) / Math.max(1, track.S));
 const _ffbHints = {
   kerbDelta: 0, frontUndersteer: 0, speedMps: 0, steer: 0, yawRate: 0,
-  frontLock: 0, rawSteer: 0, frontUtil: 0, shiftDir: 0,
+  frontLock: 0, rawSteer: null, rimTimeMs: 0, frontUtil: 0, shiftDir: 0,
   wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelContact,
 };
 const _tvTel = { speed: 0, brake: 0, lonG: 0, steer: 0 };
@@ -9092,8 +9092,9 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _ffbHints.speedMps = curr.speed;
       _ffbHints.steer = lastSteer;
       _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
-      const rim = match ? input.onlineRimSteer() : raw.rawSteer;
-      _ffbHints.rawSteer = after.out.cut || carGivenUp ? lastSteer : rim ?? lastSteer;
+      _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive
+        ? null : match ? input.onlineRimSteer() : raw.rawSteer;
+      _ffbHints.rimTimeMs = frameEndMs;
       _ffbHints.frontUtil = subFrontUtil;
       _ffbHints.shiftDir = _ffbShiftDir;
       _ffbHints.wheelDamage = _wheelDmgArr;
