@@ -117,6 +117,10 @@ async function grid() {
   };
   const world = await fresh();
   const drive = [pilot(club, world.sims[0], 0), pilot(club, world.sims[1], 1100)];
+  const { RaceDistance } = await import("../worker/public/js/race-distance.js");
+  const route = new RaceDistance(club);
+  const previous = new Float64Array(world.states.length);
+  let wraps = 0, lineStep = 0, projectedBeforeLine = 0;
   const race = { world, event: "cpu-club", seat: 0 };
   const tape = new OnlineTape(race), crossings = [];
   while (!world.result) {
@@ -129,6 +133,19 @@ async function grid() {
     for (let t = 0; t < 10 && !world.result; t++) {
       world.step(pair);
       world.completedLaps.forEach((n, seat) => {
+        // Use consecutive frames from the shipped WASM. The nearest sample can
+        // wrap before the chassis reaches the plane across the timing line.
+        const s = world.states[seat], distance = route.at(s, n);
+        if (world.lastLapTick[seat] === world.tick) {
+          ++wraps;
+          assert.equal(s.checkpoints, 0, "A completed lap restarts the gate mask");
+          assert.ok(Math.abs(distance - n * route.length) < 2, "Wrong lap in race order");
+          const step = distance - previous[seat];
+          assert.ok(step > 0 && step < .4, "Jump at a lap boundary");
+          lineStep = Math.max(lineStep, step);
+          if (s.lapProgress === 0 && distance < n * route.length) ++projectedBeforeLine;
+        }
+        previous[seat] = distance;
         if (world.lastLapTick[seat] === world.tick && n < 3)
           crossings.push({ tick: world.tick, kind: "Lap " + (n + 1), seats: [seat] });
       });
@@ -138,6 +155,9 @@ async function grid() {
   // the game's AI. Rebuild all four from the exported command log alone.
   assert.equal(world.result.reason, "Finish");
   assert.equal(crossings.length, 8);
+  assert.ok(wraps >= crossings.length + 1);
+  assert.ok(projectedBeforeLine > 0, "Missing pre-line timing sample");
+  console.log({ wraps, projectedBeforeLine, largestStepMetres: lineStep });
   const raw = tape.finish({ ...race, phase: "done", result: world.result });
   const log = await readReviewFile(new Blob([JSON.stringify(raw)]));
   const replay = await fresh();
