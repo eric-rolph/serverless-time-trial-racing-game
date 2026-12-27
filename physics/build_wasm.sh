@@ -53,7 +53,21 @@ done
 # memory is exported automatically by STANDALONE_WASM.
 EXPORTS=_sim_abi_version,_sim_alloc,_sim_load_track,_sim_reset,_sim_set_setup,_sim_step,_sim_replay,_sim_state_ptr,_sim_state_size,_sim_state_hash_lo,_sim_state_hash_hi,_sim_lap_time_ticks,_sim_ffb_torque,_sim_tire_temp,_sim_damage,_sim_rpm,_sim_gear,_sim_set_wetness,_sim_tire_load,_sim_tire_fx,_sim_tire_fy,_sim_tire_utilization,_sim_tire_grip,_sim_tire_core,_sim_register_colliders,_sim_impact_count,_sim_impact_ptr,_sim_zone_damage,_sim_part_flags,_sim_wheel_damage,_sim_wheel_toe,_sim_wheel_camber,_sim_engine_damage,_sim_scrape_intensity,_sim_collider_broken,_sim_set_grid_pose,_sim_apply_car_contact,_sim_set_draft_factor,_sim_pit_repair,_sim_set_pit_surface,_sim_moved_count,_sim_moved_ptr,_sim_drs_zone_count,_sim_drs_zone_ptr,_sim_drs_open,_sim_energy,_sim_boost,_sim_set_compound,_sim_set_wear,_sim_tire_wear,_sim_tire_flat,_sim_tire_surface,_sim_limits
 
-"$EMCC" \
+# A second, opt-in module for timed setup tests only. The ordinary build
+# neither includes the practice setter nor changes the size of Vehicle.
+output=out/sim.wasm
+extra=()
+case "${1:-}" in
+    "") ;;
+    --practice-balance)
+        output=out/practice-balance.wasm
+        extra=(-DSIM_PRACTICE_BALANCE)
+        EXPORTS=${EXPORTS/_sim_set_setup,/_sim_set_setup,_sim_set_practice_balance,}
+        ;;
+    *) echo "usage: bash physics/build_wasm.sh [--practice-balance]" >&2; exit 2 ;;
+esac
+
+"$EMCC" "${extra[@]}" \
     -O2 \
     -std=gnu17 \
     -ffp-contract=off \
@@ -68,12 +82,12 @@ EXPORTS=_sim_abi_version,_sim_alloc,_sim_load_track,_sim_reset,_sim_set_setup,_s
     -sINITIAL_MEMORY=33554432 \
     -sALLOW_MEMORY_GROWTH=1 \
     "${SRC[@]}" \
-    -o out/sim.wasm
+    -o "$output"
 
-echo "built out/sim.wasm"
-ls -la out/sim.wasm
+echo "built $output"
+ls -la "$output"
 
 # Show the import surface so hot-path WASI leakage is caught early.
 if command -v wasm-objdump >/dev/null 2>&1; then
-    wasm-objdump -x out/sim.wasm | sed -n '/Import\[/,/^$/p' || true
+    wasm-objdump -x "$output" | sed -n '/Import\[/,/^$/p' || true
 fi

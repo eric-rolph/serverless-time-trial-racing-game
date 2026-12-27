@@ -12,6 +12,9 @@ on:
       - worker/public/js/gait.js
       - tools/medic_clip.mjs
       - tools/assisted-exit.mjs
+      - tools/setup-sensitivity.mjs
+      - worker/public/js/setup-trial.js
+      - worker/public/setup-test/balance.wasm
       - tools/driver-exit.mjs
       - tools/ambulance-check.mjs
       - worker/public/js/driver-scene.js
@@ -37,6 +40,7 @@ on:
       - worker/public/js/grid-practice.js
       - worker/public/js/online-room.js
       - worker/public/session.css
+      - tools/setup-test-check.mjs
       - tools/online-browsers.mjs
       - tools/online-delay.mjs
       - tools/online-smoke.mjs
@@ -71,7 +75,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, grid-web, layout, all]
+        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, balance, setup-web, grid-web, layout, all]
 
 permissions:
   contents: read
@@ -100,7 +104,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(assist audit feedback feet-0 feet-1 browsers pits launch grid-web layout)
+          extended=(assist audit feedback feet-0 feet-1 browsers pits launch balance setup-web grid-web layout)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -110,6 +114,8 @@ jobs:
               case "$path" in
                 .github/workflows/simulation-checks.yml)
                   cases+=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
+                tools/setup-sensitivity.mjs|worker/public/js/setup-trial.js|worker/public/setup-test/balance.wasm)
+                  cases+=(balance vehicle audit) ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
                 tools/pit-traffic.mjs|assets/tracks/rot-*/track.bin|worker/public/js/ai-race.js|worker/public/js/pit-lane.js|worker/public/js/pit-strategy.js|worker/public/js/pit-traffic.js|worker/public/js/rival-pace.js)
@@ -125,7 +131,9 @@ jobs:
                 tools/grid-layout-check.mjs|worker/public/session.css)
                   cases+=(layout) ;;
                 tools/practice-browser.mjs|worker/public/js/online-room.js)
-                  cases+=(grid-web layout) ;;
+                  cases+=(grid-web layout setup-web) ;;
+                tools/setup-test-check.mjs)
+                  cases+=(setup-web) ;;
                 tools/online-browsers.mjs|tools/package*.json|worker/public/js/online-review.js)
                   cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
@@ -135,7 +143,7 @@ jobs:
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
                   cases+=(crew people assist medical-0 medical-1 feet-0 feet-1) ;;
                 tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
-                  cases+=(audit vehicle brakes club grid links duel feedback launch) ;;
+                  cases+=(audit vehicle brakes club grid links duel feedback launch balance) ;;
                 worker/public/js/online-pedals.js)
                   cases+=(vehicle brakes club grid browsers) ;;
                 worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
@@ -151,7 +159,7 @@ jobs:
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
               response) cases=(links duel launch) ;;
-              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits|grid-web|layout) cases=("$SUITE") ;;
+              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits|balance|setup-web|grid-web|layout) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -184,7 +192,7 @@ jobs:
       - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
         if: matrix.test != 'audit' && matrix.test != 'reference'
       - name: Prepare the pinned Playwright client for local Chrome
-        if: matrix.test == 'layout' || matrix.test == 'grid-web'
+        if: matrix.test == 'setup-web' || matrix.test == 'grid-web' || matrix.test == 'layout'
         run: npm ci --prefix tools --ignore-scripts --no-audit --no-fund
       - name: Prepare the pinned Playwright client and Firefox
         if: matrix.test == 'browsers'
@@ -204,6 +212,9 @@ jobs:
           }
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            setup-web)
+              APEX_SOFTWARE_GL=1 node tools/setup-test-check.mjs
+              ;;
             grid-web)
               node tools/practice-grid.mjs "$out"
               jq -e '(.runs | length) == 16' "$out"
@@ -211,6 +222,10 @@ jobs:
               ;;
             layout)
               APEX_SOFTWARE_GL=1 node tools/grid-layout-check.mjs
+              ;;
+            balance)
+              node tools/setup-sensitivity.mjs "$out" --practice --match | tee -a "$GITHUB_STEP_SUMMARY"
+              node tools/setup-sensitivity.mjs "$RUNNER_TEMP/exits.json" --practice --exits | tee -a "$GITHUB_STEP_SUMMARY"
               ;;
             pits)
               node tools/pit-traffic.mjs --self-test

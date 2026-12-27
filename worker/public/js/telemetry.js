@@ -312,7 +312,11 @@ export class TelemetryHUD {
     return this.visible;
   }
 
-  resetLap(state) {
+  resetLap(state, discardFinished = false) {
+    if (discardFinished) {
+      this._doneCount = 0;
+      this._doneRowsCache = null;
+    }
     this.head = 0;
     this.count = 0;
     this.traceRefBrake.fill(NaN);
@@ -755,7 +759,7 @@ export class TelemetryHUD {
   }
 
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */
-  exportCSV(trackHashHex = "track") {
+  exportCSV(trackHashHex = "track", suffix = "") {
     const useDone = this._doneCount > 0 && this._doneBuf;
     const buf = useDone ? this._doneBuf : this._lapBuf;
     const count = useDone ? this._doneCount : this._lapCount;
@@ -770,7 +774,7 @@ export class TelemetryHUD {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `sttr-telemetry-${trackHashHex.slice(0, 8)}.csv`;
+    a.download = `sttr-telemetry-${trackHashHex.slice(0, 8)}${suffix}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
