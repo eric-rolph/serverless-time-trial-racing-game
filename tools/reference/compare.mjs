@@ -1,7 +1,8 @@
 // Compare only like manoeuvres, in physical units. Torque at the rim, torque
 // at the shaft and a normalised force command are different observations.
 import assert from "node:assert/strict";
-import { CHANNELS, UNPAIRED, validateObservation, keys, median, hashRecord, number, digest, choice } from "./library.mjs";
+import { BRAKE_WINDOW, CHANNELS, UNPAIRED, validateObservation, keys, median, hashRecord,
+  number, digest, choice } from "./library.mjs";
 import { DEFAULT_SCENARIOS } from "./apex-probe.mjs";
 
 // Always repeat the stock suite, even if only one reference case is ready.
@@ -81,7 +82,7 @@ export function validateSample(sample, reference) {
       }
     }
     if (reference.edition !== 1 && !bump) {
-      validateObservation(s.observation, inputs[i]);
+      validateObservation(s.observation, inputs[i], s.value.timeS);
       if (kind === "steer") {
         const a = s.value.roadWheelMeanDeg;
         assert(a >= s.observation.minDeg - 1e-6 && a <= s.observation.maxDeg + 1e-6);
@@ -115,11 +116,21 @@ export function errors(group, name, start, prior, value) {
     worstVsOriginal: worst(start), worstVsAccepted: worst(prior) };
 }
 
+// A comparability screen, not a model of pedal-to-torque response. Spend
+// at most one telemetry interval and half either scoring floor. Express the
+// same time budget as a shift on the commanded ramp and area at full demand.
+function brakeLimits(input, hz) {
+  const dt = Math.min(1 / hz, CHANNELS.timeS[4] / 2, CHANNELS.distanceM[4] / (2 * input.entryKmh / 3.6));
+  // Sub-frame steps have no resolved slope. Use the held-pedal limit.
+  return { brakeLeadS: dt, brakeAtEntry01: input.rampS >= 1 / hz ? dt * input.brake01 / input.rampS : .02,
+    brakeIntegral200msS: dt * input.brake01 };
+}
+
 function condition(group, rows, input) {
   const trials = group.trials;
   const range = values => [round(Math.min(...values)), round(Math.max(...values))];
   const observed = ["endKmh", "meanKmh", ...(input.kind === "steer" ?
-    ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : []),
+    ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : BRAKE_WINDOW),
     "frontRollMm", "rearRollMm", "pitchMm"];
   const reference = Object.fromEntries(observed.map(k => {
     const v = trials.map(t => t.observation[k]);
@@ -127,6 +138,7 @@ function condition(group, rows, input) {
   }));
   return {
     gear: group.condition.gear, rpm: range(trials.map(t => t.rpm)), reference,
+    ...(input.kind === "brake" ? { brakeLimits: brakeLimits(input, group.condition.rateHz) } : {}),
     apex: rows.map(row => ({ gear: row.gear, rpm: row.rpm, ...row.observation })),
   };
 }
@@ -134,7 +146,12 @@ function condition(group, rows, input) {
 // Match the coast as well as the entry. Left acceleration scales roughly
 // with speed squared. Comparing very different late speeds would reward drag.
 function comparable(c, name, index) {
-  if (c.apex[index].peakSpeedKmh === undefined) return true;
+  if (c.brakeLimits) {
+    // Every repetition on both tracks must match. Allow 1 unit of summary
+    // rounding (two values rounded to six places) at the acceptance boundary.
+    return BRAKE_WINDOW.every(k => c.reference[k].every(x =>
+      Math.abs(c.apex[index][k] - x) <= c.brakeLimits[k] + 1e-6));
+  }
   const keys = name === "leftPeak200msG" ? ["peakSpeedKmh"] : ["endKmh", "meanKmh"];
   return keys.every(k => c.reference[k].every(x => Math.abs(c.apex[index][k] - x) <= 1));
 }
@@ -179,7 +196,8 @@ export function compare(reference, original, accepted, candidate) {
       const regression = matches[1] && !matches[2] || matched &&
         [d, h].some(x => x.worstVsAccepted < -x.noise || x.worstVsOriginal < -x.noise);
       const improved = matched && [d, h].every(x => x.vsAccepted > x.noise && x.worstVsAccepted > 0);
-      const outcome = regression ? "regression" : !matched ? "speed mismatch" : improved ? "improved" : "unresolved";
+      const mismatch = dev.brakeLimits ? "brake phase mismatch" : "speed mismatch";
+      const outcome = regression ? "regression" : !matched ? mismatch : improved ? "improved" : "unresolved";
       pairs.push({ id, name, system, unit, start, prior, value, development: d, holdout: h,
         matched, reproducible, outcome });
     }

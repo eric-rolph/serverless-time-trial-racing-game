@@ -7,6 +7,27 @@ const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
 const round = x => Math.round(x * 1e6) / 1e6 || 0;
 const span = (rows, key) => rows.map(row => row[key]);
 
+// Use the same interpolated speed crossing as distanceM. Tick 0 is the
+// final pre-roll command. The first action row is the command at tick 1.
+// Integrate the piecewise-linear pedal signal, including both partial cells.
+// The integral is fraction-seconds of input, not mechanical brake impulse.
+export function brakeWindow(entry, action, fromTick, toTick, hz) {
+  assert(Number.isInteger(hz) && hz > 0 && fromTick >= 0 && toTick <= action.length &&
+    toTick - fromTick >= hz / 5, "Need 200 ms after the entry crossing before exit");
+  const pedal = i => (i ? action[i-1] : entry).brake01;
+  const stop = fromTick + hz / 5;
+  let atEntry, area = 0;
+  for (let i = Math.floor(fromTick); i < stop; i++) {
+    const a = Math.max(0, fromTick-i), b = Math.min(1, stop-i);
+    const p = pedal(i), q = pedal(i+1);
+    assert([p, q].every(x => Number.isFinite(x) && x >= 0 && x <= 1), "Invalid pedal sample");
+    atEntry ??= p + (q-p)*a;
+    area += (b-a) * (p + (q-p)*(a+b)/2);
+  }
+  return { brakeLeadS: round(fromTick / hz), brakeAtEntry01: round(atEntry),
+    brakeIntegral200msS: round(area / hz) };
+}
+
 export function observe(input, baseline, action, hz) {
   const n = hz / 50;
   assert(Number.isInteger(n) && n > 0 && baseline.length === 10*n, "Need 200 ms of pre-roll");
@@ -43,11 +64,14 @@ export function observe(input, baseline, action, hz) {
     }
     return out;
   }
-  const pre = bins(baseline, 10), final = bins(action, 20);
-  const d = [0, 1, 2, 3].map(j => mean(span(final, j)) - mean(span(pre, j)));
-  q.frontRollMm = sign * (d[1] - d[0]);
-  q.rearRollMm = sign * (d[3] - d[2]);
-  q.pitchMm = (d[0] + d[1] - d[2] - d[3]) / 2;
+  // Omit the travel diagnostic if the brake ramp overlaps its 400 ms window.
+  if (action.length - 20*n >= Math.ceil(input.rampS * hz - 1e-8)) {
+    const pre = bins(baseline, 10), final = bins(action, 20);
+    const d = [0, 1, 2, 3].map(j => mean(span(final, j)) - mean(span(pre, j)));
+    q.frontRollMm = sign * (d[1] - d[0]);
+    q.rearRollMm = sign * (d[3] - d[2]);
+    q.pitchMm = (d[0] + d[1] - d[2] - d[3]) / 2;
+  }
   for (const key of Object.keys(q)) {
     assert(Number.isFinite(q[key]), "Missing channel " + key); q[key] = round(q[key]);
   }

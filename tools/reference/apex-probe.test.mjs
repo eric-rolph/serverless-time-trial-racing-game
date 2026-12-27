@@ -77,9 +77,18 @@ test("custom matched inputs, integer command quantisation and alternate byte sou
     { id: "stop", kind: "brake", entryKmh: 163.75, exitKmh: 72, brake01: .52, rampS: .165 },
   ];
   const options = { repeats: 1, moduleCache, expectedSha256: KERNEL };
+  let previous, crossing;
   const a = await runApexProbe(cases, {
     ...options, kernelPath: path,
     onSample(p) {
+      if (p.id === "stop" && p.tick >= 0) {
+        const target = cases[1].entryKmh;
+        if (crossing === undefined && previous?.speedKmh > target && p.speedKmh <= target) {
+          const f = (previous.speedKmh - target) / (previous.speedKmh - p.speedKmh);
+          crossing = previous.timeS + f * (p.timeS - previous.timeS);
+        }
+        previous = p;
+      }
       if (p.tick <= 0) return;
       if (p.id === "turn") {
         near(p.commandRoadWheelDeg, -1.13 * Math.min(1, p.timeS / .135), 30 / 65534);
@@ -94,6 +103,12 @@ test("custom matched inputs, integer command quantisation and alternate byte sou
   assert.deepEqual(a, b);
   assert.equal(moduleCache.size, 1);
   near(a.scenarios[0].metrics.roadWheelMeanDeg, -1.13, .1);
+  const o = a.scenarios[1].observation;
+  near(o.brakeLeadS, crossing, 1e-6);
+  // This 165 ms ramp ends on a tick. Account for quantisation and rounding.
+  near(o.brakeAtEntry01, .52 * Math.min(1, crossing / .165), 1 / 65535 + 1e-6);
+  const missing = Math.max(0, .165 - crossing) ** 2 / (2 * .165);
+  near(o.brakeIntegral200msS, .52 * (.2 - missing), .2 / 65535 + 1e-6);
 });
 
 test("rejects unverified conversions, incomplete windows and invalid controls", async () => {
