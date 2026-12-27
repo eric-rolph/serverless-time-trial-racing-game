@@ -17,9 +17,17 @@ kv_namespaces = [
 name = "REFEREE_LEDGER"
 class_name = "RefereeLedger"
 
+[[durable_objects.bindings]]
+name = "RACE_ROOM"
+class_name = "RaceRoom"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RefereeLedger"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["RaceRoom"]
 
 # Native Cloudflare Workers AI binding (zero API keys; hard-capped at 8,000/10,000
 # free Neurons/day in RefereeLedger SQLite DO -> strictly $0.00 spend).

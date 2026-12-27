@@ -702,6 +702,15 @@
         <button id="onlineJoin" disabled>Join</button><button id="onlineAccept" hidden disabled>Connect</button>
       </div>
     </div>
+    <details id="onlineMulti">
+      <summary>Room (up to 8 drivers)</summary>
+      <small>Share a 6-character code. Differing latency is handled per driver with rollback and lag-ghost protection.</small>
+      <div class="netCode">
+        <button type="button" id="onlineRoomCreate">Create room</button>
+        <input type="text" id="onlineRoomCode" maxlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="CODE">
+        <button type="button" id="onlineRoomJoin">Join room</button>
+      </div>
+    </details>
   </div>
   <details id="onlineRelay" hidden>
     <summary>Use a private relay</summary>

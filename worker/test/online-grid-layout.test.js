@@ -73,11 +73,30 @@ describe("online grid paint", () => {
     expect(line.position).toEqual(checker);
   });
 
+  it.each(["club", "gp", "rot-916936", "rot-916937"])("staggers 6- and 8-car online grids cleanly on %s", name => {
+    const track = load(name), { batch, set } = paint(track);
+    for (const count of [6, 8]) {
+      const world = new OnlineWorld(Array.from({ length: count }, seat), track, 7);
+      set(count);
+      expect(batch.count).toBe(count);
+      // Every pair of cars must start with clear physical separation (no overlap on launch).
+      for (let i = 0; i < count; ++i) {
+        for (let j = i + 1; j < count; ++j) {
+          const dist = vec(world.sims[i].pos).distanceTo(vec(world.sims[j].pos));
+          expect(dist).toBeGreaterThan(4.5);
+        }
+      }
+    }
+    set(0);
+    expect(batch.count).toBe(8);
+  });
+
   it("rejects invalid grids without corrupting the previous paint", () => {
     const track = load("club"), { batch, set } = paint(track);
     set(2);
     const original = batch.instanceMatrix.array.slice();
-    expect(() => set(3)).toThrow(/grid/);
+    expect(() => set(1)).toThrow(/grid/);
+    expect(() => set(9)).toThrow(/grid/);
     track.checkpoints[0] = track.spawnIndex + 4;
     expect(() => set(4)).toThrow(/grid/);
     expect(() => new OnlineWorld(Array.from({length: 4}, seat), track)).toThrow(/grid/);
