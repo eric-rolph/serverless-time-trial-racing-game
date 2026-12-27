@@ -314,6 +314,22 @@ class CornerTire {
     this.flatSpotF.ic2eq = 0;
   }
 
+  // A negative level is reserved for standalone synthesis without a
+  // physics source. Explicit zero is authoritative, even under full lock.
+  contact(level, strike) {
+    const measured = level >= 0;
+    this.hit = measured && this.measured && strike > 0 && strike !== this.strike && level > .02;
+    const cleared = measured && ((level <= .01 && this.flatSpot > .01) || (!strike && this.strike));
+    if (measured !== this.measured || cleared) {
+      this.flatThumpEnv = 0;
+      this.flatSpotF.ic1eq = this.flatSpotF.ic2eq = 0;
+      this.flatSpot = 0;
+    }
+    if (measured) this.flatSpot = level;
+    this.measured = measured;
+    this.strike = strike;
+  }
+
   step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0) {
     // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
     if (speed < 0.05) {
@@ -388,9 +404,9 @@ class CornerTire {
     const spNorm = clamp(sp / 55, 0, 1.2);
 
     // Persistent per-corner flat-spot memory & sharp lockup-unlock re-spin chirp
-    if (lk > 0.45 && sp > 18) {
+    if (!this.measured && lk > 0.45 && sp > 18) {
       this.flatSpot = clamp(this.flatSpot + (lk - 0.45) * clamp((sp - 18) / 28, 0.25, 1.4) * 0.95 * this.invSr, 0, 1);
-    } else if (this.flatSpot > 0 && sp > 0.05) {
+    } else if (!this.measured && this.flatSpot > 0 && sp > 0.05) {
       this.flatSpot = Math.max(0, this.flatSpot - (sp * this.invSr) / 900);
     }
     if (lk > 0.65) {
@@ -405,12 +421,12 @@ class CornerTire {
     // Wheel-rotation tread modulation, flat-spot revolution thump & coarse-tarmac grain impulses
     const wheelHz = (sp * (1 - 0.85 * lk) / WHEEL_CIRC) * dop;
     this.wheelPh += wheelHz * this.invSr;
-    if (this.wheelPh >= 1) {
-      this.wheelPh -= Math.floor(this.wheelPh);
-      if (lk < 0.3 && ld > 0.15 && this.flatSpot > 0.02) {
-        const fsAmp = Math.sqrt(this.flatSpot) * (0.62 + 0.38 * spNorm);
-        this.flatThumpEnv = Math.max(this.flatThumpEnv, clamp(fsAmp, 0.08, 1.0));
-      }
+    const turn = this.wheelPh >= 1;
+    if (turn) this.wheelPh -= Math.floor(this.wheelPh);
+    const strike = this.measured ? this.hit : turn;
+    if (strike && lk < .3 && ld > .15 && this.flatSpot > .02) {
+      const fsAmp = Math.sqrt(this.flatSpot) * (.62 + .38 * spNorm);
+      this.flatThumpEnv = Math.max(this.flatThumpEnv, clamp(fsAmp, .08, 1));
     }
     const treadPulse = 0.86 + 0.14 * sin(TWO_PI * this.wheelPh);
 
@@ -1016,6 +1032,10 @@ export class TiresRoadSynth {
         draftIn = get(p?.draft, i, 0, 0, 1);
         draftPanIn = get(p?.draftPan, i, 0, -1, 1);
         drsIn = get(p?.drs, i, 0, 0, 1);
+        this.fl.contact(get(p?.flatFL, i, -1, -1, 1), get(p?.strikeFL, i, 0, 0, 65535));
+        this.fr.contact(get(p?.flatFR, i, -1, -1, 1), get(p?.strikeFR, i, 0, 0, 65535));
+        this.rl.contact(get(p?.flatRL, i, -1, -1, 1), get(p?.strikeRL, i, 0, 0, 65535));
+        this.rr.contact(get(p?.flatRR, i, -1, -1, 1), get(p?.strikeRR, i, 0, 0, 65535));
         // What each wheel stands on: 0 road, 1 grass, 2 gravel. Not given: the car as a whole, on grass and stones.
         sfFL = get(p?.surfFL, i, -1, -1, 2); sfFR = get(p?.surfFR, i, -1, -1, 2);
         sfRL = get(p?.surfRL, i, -1, -1, 2); sfRR = get(p?.surfRR, i, -1, -1, 2);
@@ -1095,6 +1115,7 @@ export class TiresRoadSynth {
       const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR);
       const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL);
       const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR);
+      this.fl.hit = this.fr.hit = this.rl.hit = this.rr.hit = false;
 
       let tL = 0, tR = 0;
       const anyTire = yFL !== 0 || yFR !== 0 || yRL !== 0 || yRR !== 0 || Math.abs(this.dcTLy) > 1e-7 || Math.abs(this.dcTRy) > 1e-7;
@@ -1802,6 +1823,14 @@ if (typeof registerProcessor === "function") {
         { name: "draft", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "draftPan", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
         { name: "drs", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "flatFL", defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "flatFR", defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "flatRL", defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "flatRR", defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "strikeFL", defaultValue: 0, minValue: 0, maxValue: 65535, automationRate: "k-rate" },
+        { name: "strikeFR", defaultValue: 0, minValue: 0, maxValue: 65535, automationRate: "k-rate" },
+        { name: "strikeRL", defaultValue: 0, minValue: 0, maxValue: 65535, automationRate: "k-rate" },
+        { name: "strikeRR", defaultValue: 0, minValue: 0, maxValue: 65535, automationRate: "k-rate" },
         { name: "surfFL", defaultValue: -1, minValue: -1, maxValue: 2, automationRate: "k-rate" },
         { name: "surfFR", defaultValue: -1, minValue: -1, maxValue: 2, automationRate: "k-rate" },
         { name: "surfRL", defaultValue: -1, minValue: -1, maxValue: 2, automationRate: "k-rate" },

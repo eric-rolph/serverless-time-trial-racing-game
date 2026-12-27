@@ -2,6 +2,7 @@
 // 4-corner suspension shock impulses, sequential shift torque kick, and visual
 // steering-column micro-feedback. Read-only on simulation state; zero per-frame
 // allocations; zero effect on physics or replay determinism.
+import { contactPulse } from "./wheel-contact.js";
 import { heldRim, headLean, headLook, wheelForBend } from "./onboard-motion.js";
 import * as THREE from "../vendor/three.module.js";
 
@@ -505,6 +506,7 @@ export class CockpitFeel {
     }
     let wDmgMax = 0;
     let wDmgAsym = 0;
+    let damagedCorner = -1;
     if (wheelDamage) {
       if (typeof wheelDamage === "number") {
         wDmgMax = clamp(finite(wheelDamage), 0, 1);
@@ -514,13 +516,15 @@ export class CockpitFeel {
         const d2 = clamp(finite(wheelDamage[2]), 0, 1);
         const d3 = clamp(finite(wheelDamage[3]), 0, 1);
         wDmgMax = Math.max(d0, d1, d2, d3);
+        damagedCorner = wDmgMax === d0 ? 0 : wDmgMax === d1 ? 1 : wDmgMax === d2 ? 2 : 3;
         wDmgAsym = clamp((d1 + d3) - (d0 + d2), -1, 1);
       }
     }
     if (!idle && wDmgMax > 0.02 && moving > 0.05 && (shockGain > 0 || motion > 0)) {
-      // Wheel-rotation cyclic throb (tire radius ~0.33 m, clamped below 60 FPS Nyquist)
-      const wheelOmega = Math.min(138, spd / 0.33);
-      this.wheelDmgPhase = (this.wheelDmgPhase + dt * wheelOmega) % (Math.PI * 200);
+      // Follow the most damaged rolling corner. Scalar callers lack wheel angles.
+      const angle = wheelSpin?.[damagedCorner];
+      this.wheelDmgPhase = Number.isFinite(angle) ? angle
+        : (this.wheelDmgPhase + dt * Math.min(138, spd / .33)) % (Math.PI * 200);
       const wp = this.wheelDmgPhase;
       const throb = Math.sin(wp) + 0.42 * Math.sin(wp * 2.0 + 0.6);
       const wEnv = wDmgMax * moving;
@@ -563,9 +567,7 @@ export class CockpitFeel {
           ? finite(wheelSpin[i])
           : (scalarSpin !== null ? scalarSpin + i * 1.15 : this.flatSpotPhase + i * 1.15);
         // Sharp once-per-revolution flat-spot road-contact strike (cos^6 peak at contact patch)
-        const c = 0.5 + 0.5 * Math.cos(ang);
-        const c2 = c * c;
-        const pulse = (c2 * c2 * c2) - 0.18;
+        const pulse = contactPulse(ang) * .82;
         const sideSign = (i & 1) ? 1 : -1; // 0=FR (-1), 1=FL (+1), 2=RR (-1), 3=RL (+1)
         const isFront = i < 2;
         const wAmp = sev * moving;

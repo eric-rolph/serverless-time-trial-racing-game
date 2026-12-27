@@ -338,9 +338,11 @@ pub struct FfbTelemetry {
     pub gear: i32,
     /// Per-wheel structural damage [0..1] for [FR, FL, RR, RL] from `sim_wheel_damage()`.
     pub wheel_damage: [f32; 4],
-    /// Optional explicit tire flat-spot severity [0..1] for [FR, FL, RR, RL].
-    /// Combined via `max()` with automatic front lockup flat-spot tracking.
+    /// Kernel tire flat-spot severity [0..1] for [FR, FL, RR, RL].
     pub flat_spot: [f32; 4],
+    /// Corresponding signed rotation in radians, and contact load in N.
+    pub wheel_spin: [f32; 4],
+    pub wheel_load: [f32; 4],
 }
 
 fn smoothstep(x: f32, lo: f32, hi: f32) -> f32 {
@@ -348,7 +350,7 @@ fn smoothstep(x: f32, lo: f32, hi: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Zero-mean periodic once-per-revolution flat-spot impulse (parity with ffb.js:223-226):
+/// Zero-mean periodic once-per-revolution flat-spot impulse (parity with ffb.js):
 /// `((1 + cos(phase))/2)^3` has exact integral `5/16` (`0.3125`) over `[0, 2*pi]`,
 /// guaranteeing zero DC steering bias at every wheel speed.
 fn wheel_thump_wave(phase: f32) -> f32 {
@@ -383,10 +385,9 @@ struct RackWindow {
     bump_jolt: f32,
     bump_dir: f32,
     bump_phase: f32,
-    wheel_phase: [f32; 3],
-    auto_flat_spot: [f32; 4],
+    wheel_phase: [Option<f32>; 4],
+    rolling: [f32; 4],
     prev_out_nm: f32,
-    has_prev_out: bool,
 }
 
 impl RackWindow {
@@ -611,65 +612,39 @@ impl RackWindow {
             }
         }
 
-        // 8b. Wheel-rotation-locked flat-spot & wheel-damage rhythmic thump (zero-mean;
-        // parity with worker/public/js/ffb.js:717-737). Tracks lockup flat-spots automatically
-        // and honors explicit `tel.flat_spot` / `tel.wheel_damage`.
-        if brake > 0.25 && spd > 10.0 {
-            for (i, sr) in [sr_fr, sr_fl].iter().enumerate() {
-                if *sr < -0.55 {
-                    let sev = ((-*sr - 0.55) / 0.45).clamp(0.0, 1.0);
-                    let spd_fac = (spd / 30.0).min(1.5);
-                    self.auto_flat_spot[i] =
-                        (self.auto_flat_spot[i] + 0.08 * dt * sev * spd_fac).min(1.0);
-                }
+        // The car already accumulates damage. Only a turning, loaded wheel
+        // may transmit that damage, at the angle reported by this same tick.
+        let mut pulse = [0.0; 4];
+        for (i, out) in pulse.iter_mut().enumerate() {
+            let angle = tel.wheel_spin[i];
+            let load = tel.wheel_load[i];
+            let prev = self.wheel_phase[i].replace(angle);
+            let last = self.rolling[i];
+            self.rolling[i] = 0.0;
+            let Some(old) = prev else { continue };
+            if !angle.is_finite() || !old.is_finite() || !load.is_finite() || load <= 0.0 || spd <= 1.5 {
+                continue;
+            }
+            let mut delta = angle - old;
+            if delta.abs() > std::f32::consts::PI {
+                delta -= std::f32::consts::TAU.copysign(delta);
+            }
+            let omega = delta.abs() / dt;
+            if !(omega > 1.5 && omega < 500.0) {
+                continue;
+            }
+            let roll = ((omega - 1.5) / 10.0).min(1.0) * (load / 400.0).min(1.0);
+            self.rolling[i] = roll.min(last + 0.1);
+            let severity = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+            let damage = severity(tel.wheel_damage[i]) * if i < 2 { 0.85 } else { 0.5 };
+            let strength = damage.max(severity(tel.flat_spot[i]));
+            if strength > 0.01 {
+                *out = wheel_thump_wave(angle) * strength * self.rolling[i];
             }
         }
-        let mut flat_spot_nm = 0.0f32;
-        let wd = [
-            if tel.wheel_damage[0].is_finite() { tel.wheel_damage[0].clamp(0.0, 1.0) } else { 0.0 },
-            if tel.wheel_damage[1].is_finite() { tel.wheel_damage[1].clamp(0.0, 1.0) } else { 0.0 },
-            if tel.wheel_damage[2].is_finite() { tel.wheel_damage[2].clamp(0.0, 1.0) } else { 0.0 },
-            if tel.wheel_damage[3].is_finite() { tel.wheel_damage[3].clamp(0.0, 1.0) } else { 0.0 },
-        ];
-        let fs = [
-            (if tel.flat_spot[0].is_finite() { tel.flat_spot[0].clamp(0.0, 1.0) } else { 0.0 })
-                .max(self.auto_flat_spot[0]),
-            (if tel.flat_spot[1].is_finite() { tel.flat_spot[1].clamp(0.0, 1.0) } else { 0.0 })
-                .max(self.auto_flat_spot[1]),
-            (if tel.flat_spot[2].is_finite() { tel.flat_spot[2].clamp(0.0, 1.0) } else { 0.0 })
-                .max(self.auto_flat_spot[2]),
-            (if tel.flat_spot[3].is_finite() { tel.flat_spot[3].clamp(0.0, 1.0) } else { 0.0 })
-                .max(self.auto_flat_spot[3]),
-        ];
-        let sev_fr = fs[0].max(wd[0] * 0.85);
-        let sev_fl = fs[1].max(wd[1] * 0.85);
-        let sev_rear = fs[2].max(fs[3]).max(wd[2] * 0.5).max(wd[3] * 0.5);
-        let wheel_omega = spd / 0.33;
-        if (sev_fr > 0.01 || sev_fl > 0.01 || sev_rear > 0.01) && wheel_omega > 1.5 && spd > 1.5 {
-            let st_bias = steer.clamp(-1.0, 1.0) * 0.04;
-            let tau = std::f32::consts::TAU;
-            self.wheel_phase[0] = (self.wheel_phase[0] + wheel_omega * (1.0 + st_bias) * dt) % tau;
-            self.wheel_phase[1] = (self.wheel_phase[1] + wheel_omega * (1.0 - st_bias) * dt) % tau;
-            self.wheel_phase[2] = (self.wheel_phase[2] + wheel_omega * dt) % tau;
-            let roll_gate = (spd / 10.0).min(1.0);
-            let thump_fr = if sev_fr > 0.01 {
-                wheel_thump_wave(self.wheel_phase[0]) * sev_fr
-            } else {
-                0.0
-            };
-            let thump_fl = if sev_fl > 0.01 {
-                wheel_thump_wave(self.wheel_phase[1]) * sev_fl
-            } else {
-                0.0
-            };
-            let thump_r = if sev_rear > 0.01 {
-                wheel_thump_wave(self.wheel_phase[2]) * sev_rear
-            } else {
-                0.0
-            };
-            flat_spot_nm =
-                (((thump_fr - thump_fl) * 2.15 + thump_r * 0.45) * roll_gate).clamp(-2.2, 2.2);
-        }
+        let flat_spot_nm = (((pulse[0] - pulse[1]) * 2.15 + (pulse[2] - pulse[3]) * 0.45)
+            * (spd / 10.0).min(1.0))
+            .clamp(-2.2, 2.2);
 
         let tactile_nm = kerb_nm
             + lock_nm
@@ -715,20 +690,21 @@ impl RackWindow {
             let us_drop = (0.22 * cfg.understeer_drop * mean_us * mean_us).clamp(0.0, 0.45);
             eff_nm = mean_nm * (1.0 - us_drop) + mean_tactile;
 
-            // Wrist-safe 380 Nm/s torque slew limiter (never slows unloading back toward zero).
-            if self.has_prev_out {
-                let prev = self.prev_out_nm;
-                let delta = eff_nm - prev;
-                let toward_zero = eff_nm.abs() < prev.abs() && eff_nm * prev >= 0.0;
-                if !toward_zero {
-                    let max_step = IMPACT_SLEW_NM_PER_SEC * interval_sec.max(crate::game_loop::DT as f32);
-                    if delta.abs() > max_step {
-                        eff_nm = prev + delta.signum() * max_step;
-                    }
-                }
+            // Never send the old direction after a reversal. A report may
+            // straddle zero even when its mean still points the old way.
+            let last = self.filter.y;
+            let crossed = last * mean_nm < 0.0 && last * eff_nm < 0.0 && last.abs() > mean_tactile.abs();
+            let prev = self.prev_out_nm;
+            if crossed || eff_nm * prev < 0.0 {
+                eff_nm = 0.0;
+            } else {
+                // An initial report can contain many catch-up ticks. Build
+                // from rest over one tick, always permit immediate unloading.
+                let dt = if prev == 0.0 { crate::game_loop::DT as f32 } else { interval_sec.min(0.025) };
+                let limit = prev.abs() + IMPACT_SLEW_NM_PER_SEC * dt;
+                eff_nm = eff_nm.clamp(-limit, limit);
             }
             self.prev_out_nm = eff_nm;
-            self.has_prev_out = true;
         }
         Some(torque_to_magnitude(eff_nm, cfg))
     }
@@ -1598,6 +1574,42 @@ update_hz            = 400
     }
 
     #[test]
+    fn telemetry_engages_from_neutral_and_lets_go_on_reversal() {
+        let now = Instant::now();
+        let c = FfbConfig { smoothing_hz: 0.0, ..FfbConfig::default() };
+        let mut lim = RateLimiter::new(Duration::ZERO);
+        let initial = torque_to_magnitude(IMPACT_SLEW_NM_PER_SEC * crate::game_loop::DT as f32, &c);
+        for dir in [-1, 1] {
+            let mut r = RackWindow::default();
+            let mut t = base_tel();
+            t.torque_nm = 24.0 * dir as f32;
+            for _ in 0..28 { r.sample_telemetry(t, &c); }
+            assert_eq!(r.command(&c, &mut lim, now), Some(dir * initial));
+            for _ in 0..32 {
+                r.sample_telemetry(t, &c);
+                r.command(&c, &mut lim, now);
+            }
+            assert!((r.prev_out_nm - t.torque_nm).abs() < 0.001);
+            t.torque_nm = -t.torque_nm;
+            r.sample_telemetry(t, &c);
+            assert_eq!(r.command(&c, &mut lim, now), Some(0));
+            r.sample_telemetry(t, &c);
+            assert_eq!(r.command(&c, &mut lim, now), Some(-dir * initial));
+            // Mean still points the old way, but the newest sample reversed.
+            for _ in 0..3 { r.sample_telemetry(t, &c); }
+            t.torque_nm = -t.torque_nm;
+            r.sample_telemetry(t, &c);
+            assert_eq!(r.command(&c, &mut lim, now), Some(0));
+            t.speed_mps = f32::NAN;
+            r.sample_telemetry(t, &c);
+            assert_eq!(r.command(&c, &mut lim, now), Some(0));
+            t.speed_mps = 30.0;
+            r.sample_telemetry(t, &c);
+            assert_eq!(r.command(&c, &mut lim, now), Some(dir * initial));
+        }
+    }
+
+    #[test]
     fn telemetry_soft_lock_endstop_opposes_over_rotation_only() {
         let now = Instant::now();
         let c = FfbConfig {
@@ -1647,6 +1659,22 @@ update_hz            = 400
     }
 
     #[test]
+    fn no_damage_thump_on_locked_unloaded_or_fresh_tires() {
+        let c = FfbConfig::default();
+        for (spin, load, flat) in [(0.0_f32, 2400.0, 0.7), (0.1, 0.0, 0.7), (0.1, 2400.0, 0.0)] {
+            let mut rack = RackWindow::default();
+            let mut t = base_tel();
+            t.flat_spot[0] = flat;
+            t.wheel_load[0] = load;
+            for step in 0..400 {
+                t.wheel_spin[0] = spin * step as f32;
+                rack.sample_telemetry(t, &c);
+                assert!(rack.tactile_sum.abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn telemetry_wheel_phase_flat_spot_and_damage_thump_is_zero_mean() {
         let now = Instant::now();
         let c = FfbConfig {
@@ -1672,7 +1700,9 @@ update_hz            = 400
         let mut sum_fr = 0i64;
         let mut hi_fr = 0i32;
         let mut lo_fr = 0i32;
-        for _ in 0..400 {
+        t_fr.wheel_load[0] = 2400.0;
+        for step in 0..400 {
+            t_fr.wheel_spin[0] = (step % 40) as f32 * std::f32::consts::TAU / 40.0;
             r_fr.sample_telemetry(t_fr, &c);
             let m = r_fr.command(&c, &mut lim_fr, now).unwrap();
             sum_fr += i64::from(m);
@@ -1692,7 +1722,9 @@ update_hz            = 400
         let mut hi_fl = 0i32;
         let mut lo_fl = 0i32;
         let mut sum_fl = 0i64;
-        for _ in 0..400 {
+        t_fl.wheel_load[1] = 2400.0;
+        for step in 0..400 {
+            t_fl.wheel_spin[1] = (step % 40) as f32 * std::f32::consts::TAU / 40.0;
             r_fl.sample_telemetry(t_fl, &c);
             let m = r_fl.command(&c, &mut lim_fl, now).unwrap();
             sum_fl += i64::from(m);

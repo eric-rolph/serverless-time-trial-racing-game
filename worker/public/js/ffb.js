@@ -23,7 +23,6 @@ const REPORT_MS = 8;
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
 const IMPACT_SLEW = 380; // simulated N·m/s
-const WHEEL_RADIUS_M = 0.33;
 
 // The AR-01 weighs 800 kg, so its rack is light in slow corners, and its wings
 // press the front down so hard that the rack passes 25 Nm in fast ones. The
@@ -251,12 +250,17 @@ function smoothstep(x, lo, hi) {
   return t * t * (3 - 2 * t);
 }
 
-// Zero-mean periodic once-per-revolution flat-spot impulse:
-// ((1 + cos(phase))/2)^3 has exact integral 5/16 (0.3125) over [0, 2pi], so
-// subtracting 0.3125 guarantees zero DC steering bias at every wheel speed!
-function wheelThumpWave(phase) {
-  const u = 0.5 + 0.5 * Math.cos(phase);
-  return u * u * u - 0.3125;
+// Force supplements the rack only when a wheel is actually turning on
+// the ground. Preserve the old peak budget and mirror opposite sides.
+function wheelImpulse(contact, i, flat, damage) {
+  const roll = contact.roll[i], angle = contact.spin[i];
+  if (!(roll > 0) || !Number.isFinite(angle)) return 0;
+  const severity = Math.max(flat, damage * (i < 2 ? .85 : .5));
+  if (!(severity > .01)) return 0;
+  // Spread the narrow suspension impulse over the rim's lower bandwidth.
+  // The peak is still spin zero. The cubic's full-turn mean is 5/16.
+  const u = .5 + .5 * Math.cos(angle);
+  return (u * u * u - .3125) * severity * Math.min(1, roll);
 }
 
 export class FanatecFFB {
@@ -344,10 +348,9 @@ export class FanatecFFB {
     this._tactileLock = 0;
     this._tactileFrontUtil = 0;
     this._tactileSuspBump = 0;
-    this._tactileWheelSpeed = 0;
+    this._wheelContact = null;
     this._wheelDmg = new Float32Array(4);
     this._flatSpot = new Float32Array(4);
-    this._wheelPhase = new Float32Array([0, 1.7, 0.85]); // FR, FL, Rear phase offsets
     this._hasWheelImperfection = false;
     this._prevSuspBump = 0;
     this._suspBumpJolt = 0;
@@ -550,7 +553,7 @@ export class FanatecFFB {
    *   - wheelDamage: optional 4-element array [FR, FL, RR, RL] or scalar [0, 1] for wheel-phase damage thump
    *   - flatSpotSev: optional 4-element array [FR, FL, RR, RL] or scalar [0, 1] for wheel-phase flat-spot thump
    *   - bumpstop: optional [0, 1] suspension bottoming / packer jolt intensity
-   *   - wheelSpeed: optional wheel angular speed rad/s (defaults to speedMps / 0.33)
+   *   - wheelContact: measured roll gates and spin angles from this tick
    * Strictly inert when omitted or all zero (preserves bit-exact raw rack-torque path).
    */
   setTactileHints(
@@ -566,7 +569,7 @@ export class FanatecFFB {
     wheelDamage = null,
     flatSpotSev = null,
     bumpstop = 0,
-    wheelSpeed = 0,
+    wheelContact = null,
   ) {
     const kd = Number.isFinite(kerbDelta) ? Math.max(-2, Math.min(2, kerbDelta)) : 0;
     const us = Number.isFinite(frontUndersteer) ? Math.max(0, Math.min(1, frontUndersteer)) : 0;
@@ -578,7 +581,6 @@ export class FanatecFFB {
     const fu = Number.isFinite(frontUtil) ? Math.max(0, Math.min(1.4, frontUtil)) : 0;
     const sd = Number.isFinite(shiftDir) ? (shiftDir > 0 ? 1 : shiftDir < 0 ? -1 : 0) : 0;
     const bs = Number.isFinite(bumpstop) ? Math.max(0, Math.min(1, bumpstop)) : 0;
-    const ws = Number.isFinite(wheelSpeed) && wheelSpeed > 0 ? Math.min(450, wheelSpeed) : (sp / WHEEL_RADIUS_M);
     this._tactileKerb = kd;
     this._tactileUndersteer = us;
     this._tactileSpeed = sp;
@@ -588,7 +590,7 @@ export class FanatecFFB {
     this._tactileRawSteer = rs;
     this._tactileFrontUtil = fu;
     this._tactileSuspBump = bs;
-    this._tactileWheelSpeed = ws;
+    this._wheelContact = wheelContact?.roll?.length === 4 && wheelContact?.spin?.length === 4 ? wheelContact : null;
 
     let maxImp = 0;
     const wdArr = this._wheelDmg;
@@ -652,7 +654,7 @@ export class FanatecFFB {
   }
 
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
-   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelSpeed }`. */
+   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelContact }`. */
   sample(torqueNm, dtSec, hints = null) {
     if (this.stopped) return;
     // Never let NaN reach bitwise packing: it becomes 0x0000 (full negative
@@ -683,7 +685,7 @@ export class FanatecFFB {
         hints.wheelDamage ?? null,
         hints.flatSpotSev ?? null,
         hints.bumpstop ?? 0,
-        hints.wheelSpeed ?? 0,
+        hints.wheelContact ?? null,
       );
       torqueNm = rackWeight(torqueNm);
     }
@@ -783,24 +785,12 @@ export class FanatecFFB {
 
       // 8. Wheel-rotation-locked flat-spot & wheel-damage rhythmic thump (zero-mean)
       let flatSpotNm = 0;
-      const omega = this._tactileWheelSpeed;
-      if (this._hasWheelImperfection && omega > 1.5 && spd > 1.5) {
-        const stBias = st !== null ? st * 0.04 : 0;
-        const ph = this._wheelPhase;
-        const tau = Math.PI * 2;
-        ph[0] = (ph[0] + omega * (1 + stBias) * dtClamped) % tau; // FR (slot 0)
-        ph[1] = (ph[1] + omega * (1 - stBias) * dtClamped) % tau; // FL (slot 1)
-        ph[2] = (ph[2] + omega * dtClamped) % tau;                // Rear avg
-        const wd = this._wheelDmg;
-        const fs = this._flatSpot;
-        const sevFR = Math.max(fs[0], wd[0] * 0.85);
-        const sevFL = Math.max(fs[1], wd[1] * 0.85);
-        const sevRear = Math.max(fs[2], fs[3], wd[2] * 0.5, wd[3] * 0.5);
-        const rollGate = Math.min(1, spd / 10);
-        const thumpFR = sevFR > 0.01 ? wheelThumpWave(ph[0]) * sevFR : 0;
-        const thumpFL = sevFL > 0.01 ? wheelThumpWave(ph[1]) * sevFL : 0;
-        const thumpR = sevRear > 0.01 ? wheelThumpWave(ph[2]) * sevRear : 0;
-        flatSpotNm = Math.max(-2.2, Math.min(2.2, ((thumpFR - thumpFL) * 2.15 + thumpR * 0.45) * rollGate));
+      const contact = this._wheelContact;
+      if (this._hasWheelImperfection && contact && spd > 1.5) {
+        const wd = this._wheelDmg, fs = this._flatSpot;
+        const front = wheelImpulse(contact, 0, fs[0], wd[0]) - wheelImpulse(contact, 1, fs[1], wd[1]);
+        const rear = wheelImpulse(contact, 2, fs[2], wd[2]) - wheelImpulse(contact, 3, fs[3], wd[3]);
+        flatSpotNm = Math.max(-2.2, Math.min(2.2, (front * 2.15 + rear * .45) * Math.min(1, spd / 10)));
       }
 
       // 9. Sharp damped suspension bumpstop / bottoming jolt (32 ms rebound ring)
@@ -1009,17 +999,12 @@ export class FanatecFFB {
     this._lockPhase = this._steerVel = this._prevOutNm = this._driveNm = 0;
     this._scrubPhase = this._shiftKickNm = this._tactileFrontUtil = 0;
     this._tactileSuspBump = this._prevSuspBump = this._suspBumpJolt = this._suspBumpPhase = 0;
-    this._tactileWheelSpeed = 0;
+    this._wheelContact = null;
     this._cue = null;
     this._cueSec = 0;
     this._hasWheelImperfection = false;
     if (this._wheelDmg) this._wheelDmg.fill(0);
     if (this._flatSpot) this._flatSpot.fill(0);
-    if (this._wheelPhase) {
-      this._wheelPhase[0] = 0;
-      this._wheelPhase[1] = 1.7;
-      this._wheelPhase[2] = 0.85;
-    }
     this._prevSteer = null;
     this._hasPrevOut = false;
   }

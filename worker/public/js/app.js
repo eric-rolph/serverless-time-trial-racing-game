@@ -19,6 +19,7 @@ import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
+import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
@@ -2131,8 +2132,8 @@ let tvDirectorMode = storageGet("sttr-tv-director") !== "false";
 let _lastTvCamLabel = "";
 let _lastTvCamOnboard = false;
 let dualSense = null;
-const _flatSpotAngle = new Float32Array(4);
-const _flatSpotSev = new Float32Array(4);
+const wheelContact = new WheelContact();
+const _flatSpotSev = wheelContact.flat;
 const _wheelSpinArr = new Float32Array(4);
 const _raceWear = new Float32Array(4);
 const _damageZones = {
@@ -2654,8 +2655,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     crumple.reset();
     destruction.repairCarParts?.();
     car.userData.setWindscreenCrack?.(0);
-    _flatSpotAngle.fill(0);
-    _flatSpotSev.fill(0);
+    wheelContact.reset();
     for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setFlatSpot?.(0, 0);
     _raceWear.fill(0);
     car.userData.setRaceWear?.(0, 0, 0, 0);
@@ -4541,8 +4541,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _tearOffActive = false;
   _tearOffProgress = 0;
   postFx.setVisorState?.(0, 0, 0);
-  _flatSpotAngle.fill(0);
-  _flatSpotSev.fill(0);
+  wheelContact.reset();
   _wheelSpinArr.fill(0);
   for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setFlatSpot?.(0, 0);
   _raceWear.fill(0);
@@ -5969,8 +5968,7 @@ const controls = reviewControls(track, guide, {
     audio.resetMotion();
     cockpitFeel.reset();
     resetChaseShake();
-    _flatSpotAngle.fill(0);
-    _flatSpotSev.fill(0);
+    wheelContact.reset();
     _raceWear.fill(0);
     car.userData.setRaceWear?.(0, 0, 0, 0);
     _visorSpray = _visorGrime = _tearOffProgress = 0;
@@ -6058,8 +6056,7 @@ function exitReplay(race) {
   resetCrowd();
   showLiveBreakage(); // after the crowd: the camps hear here what is missing
   car.userData.setWindscreenCrack?.(0);
-  _flatSpotAngle.fill(0);
-  _flatSpotSev.fill(0);
+  wheelContact.reset();
   _raceWear.fill(0);
   car.userData.setRaceWear?.(0, 0, 0, 0);
   _visorSpray = _visorGrime = _tearOffProgress = 0;
@@ -7952,7 +7949,7 @@ const TRACK_AVG_DS = Math.max(0.5, (aiRace.geom?.totalLen || guide?.distance?.[g
 const _ffbHints = {
   kerbDelta: 0, frontUndersteer: 0, speedMps: 0, steer: 0, yawRate: 0,
   frontLock: 0, rawSteer: 0, frontUtil: 0, shiftDir: 0,
-  wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelSpeed: 0,
+  wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelContact,
 };
 const _tvTel = { speed: 0, brake: 0, lonG: 0, steer: 0 };
 const _heatPlume0 = new THREE.Vector4();
@@ -7977,8 +7974,8 @@ const _feelParams = {
   latG: 0, lonG: 0, steer: 0, gear: 1, rackNm: 0, offTrack: false,
   idle: true, horizonLock: 0.65, headMotion: 0.65, stableView: false,
   rpm: 900, draftLevel: 0, velSlip: 0,
-  subtickShock: _feelShock, scrapeIntensity: 0, wheelDamage: _wheelDmgArr, engineDamage: 0,
-  flatSpotSev: _flatSpotSev, wheelSpin: _wheelSpinArr, apexCurv: 0,
+  subtickShock: _feelShock, scrapeIntensity: 0, wheelDamage: new Float32Array(4), engineDamage: 0,
+  flatSpotSev: wheelContact.activeFlat, wheelSpin: _wheelSpinArr, apexCurv: 0,
 };
 const _audioTireUtil = new Float32Array(4);
 const _audioTireLoad = new Float32Array(4);
@@ -8025,6 +8022,7 @@ const _postFxParams = {
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
 };
 const _audioExtras = {
+  wheelContact: null,
   tireUtil: _audioTireUtil,
   tireLoad: _audioTireLoad,
   latOffset: 0,
@@ -9018,21 +9016,6 @@ function advance(dtMs, frameEndMs = Infinity) {
       const slipMax = Math.max(Math.abs(sr0), Math.abs(sr1), Math.abs(sr2), Math.abs(sr3));
       haptics.accumulateSubtick?.(dCompL, dCompR, slipMax, shiftPulse, bumpstopNow);
 
-      // 4-wheel lockup flat-spot accumulation (reset on pit stop & lap reset; zero-alloc)
-      if (!drill && lastBrake > 0.45 && curr.speed > 22) {
-        const spdMul = Math.min(1.5, curr.speed / 45);
-        for (let wi = 0; wi < 4; wi++) {
-          const ww = cw[wi];
-          const wSr = ww?.slipRatio ?? 0;
-          if (ww && (ww.compression ?? 0) > 0.008 && wSr < -0.35) {
-            const lockDepth = Math.min(1, (-wSr - 0.35) / 0.45);
-            const prevSev = _flatSpotSev[wi];
-            if (prevSev < 0.02) _flatSpotAngle[wi] = ww.spin ?? 0;
-            _flatSpotSev[wi] = Math.min(1, prevSev + (0.28 + 0.42 * lockDepth) * spdMul * (DT_MS * 0.001));
-          }
-        }
-      }
-
       // Front-axle bump-steer (FL - FR) so hitting a left kerb kicks the rack properly without rear contamination
       const kDiff = (dFL - dFR) * 0.14;
       lastKerbDelta += (Math.max(-1, Math.min(1, kDiff)) - lastKerbDelta) * 0.25;
@@ -9078,10 +9061,14 @@ function advance(dtMs, frameEndMs = Infinity) {
     const rackNm = sim.ffbTorque();
     lastRackNm = rackNm;
     rackTrace.record(rackNm, curr.speed, q.steer);
-    if (ffb && !input.kbAssist.keyboardOnly) {
+    const drivingWheel = ffb && !input.kbAssist.keyboardOnly;
+    if (drivingWheel) {
+      for (let wi = 0; wi < 4; wi++) _wheelDmgArr[wi] = sim.wheelDamage?.(wi) ?? 0;
+    }
+    wheelContact.sample(curr, sim, _wheelDmgArr);
+    if (drivingWheel) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
       const handover = drill ? Math.min(1, ticks.length / 400) : 1;
-      for (let wi = 0; wi < 4; wi++) _wheelDmgArr[wi] = sim.wheelDamage?.(wi) ?? 0;
       _ffbHints.kerbDelta = lastKerbDelta * fade;
       _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
       _ffbHints.speedMps = curr.speed;
@@ -9093,7 +9080,6 @@ function advance(dtMs, frameEndMs = Infinity) {
       _ffbHints.wheelDamage = _wheelDmgArr;
       _ffbHints.flatSpotSev = _flatSpotSev;
       _ffbHints.bumpstop = subBumpstopNow;
-      _ffbHints.wheelSpeed = curr.speed / 0.33;
       _ffbShiftDir = 0;
       ffb.sample(rackNm * fade * handover, DT_MS / 1000, _ffbHints);
     }
@@ -9357,7 +9343,9 @@ function poseWheels(prevS, currS, alpha, simRef = null, latGNow = 0) {
     const tTemp = simRef?.tireTemp?.(i);
     if (tTemp != null) wheelMeshes[i].userData.setTireTemp?.(tTemp);
     wheelMeshes[i].userData.setLatG?.(latGNow);
-    wheelMeshes[i].userData.setFlatSpot?.(_flatSpotAngle[i], _flatSpotSev[i]);
+    // Tread UV starts at the top. At spin zero the kernel's worn patch
+    // is against the road, half a turn from the seam.
+    wheelMeshes[i].userData.setFlatSpot?.(Math.PI, wDet ? 0 : simRef?.tireFlat?.(i) ?? 0);
     const comp = lerp(wp.compression ?? 0, wc.compression ?? 0, alpha);
     wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle ?? 0, wc.slipRatio ?? 0, currS.speed ?? 0, i, comp, lighting.wetness);
     _wheelLocals[i].copy(wheelMeshes[i].position);
@@ -10285,6 +10273,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioTireLoad[i] = loadI;
     _audioTireUtil[i] = sim.tireUtilization?.(i) ?? 0;
     _wheelDmgArr[i] = sim.wheelDamage?.(i) ?? 0;
+    _feelParams.wheelDamage[i] = viewer ? 0 : _wheelDmgArr[i] * wheelContact.roll[i];
   }
   // Predictive upcoming track curvature (rad/m, +left / -right) over 25–50 m speed-scaled lookahead
   let apexCurvNow = 0;
@@ -10321,7 +10310,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.velSlip = velSlipNow;
   _feelParams.scrapeIntensity = idle ? 0 : scrapeInt;
   _feelParams.engineDamage = engDmg;
-  _feelParams.flatSpotSev = _flatSpotSev;
+  _feelParams.flatSpotSev = viewer ? null : wheelContact.activeFlat;
   _feelParams.wheelSpin = _wheelSpinArr;
   _feelParams.apexCurv = apexCurvNow;
   const feel = cockpitFeel.step(_feelParams);
@@ -11397,7 +11386,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.latOffset = trackLatOffNow;
   _effectsParams.trackHalfWidth = trackHalfWNow;
   _effectsParams.rpm = rpmNow ?? 900;
-  _effectsParams.flatSpots = _flatSpotSev;
+  _effectsParams.flatSpots = viewer ? null : _flatSpotSev;
   effects.update(_effectsParams);
   if (!viewer && (radDmg > 0.30 || engDmg > 0.40 || overallDmgNow >= 0.90 || scrapeInt > 0.04)) {
     _carLinVelVec.set(curr.linVel[0], curr.linVel[1], curr.linVel[2]);
@@ -11579,7 +11568,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.tireTemps = _carTireTemps;
     _carTelParams.tireCoreC = _carTireCoreC;
     _carTelParams.tireGrip = _carTireGrip;
-    _carTelParams.flatSpots = _flatSpotSev;
+    _carTelParams.flatSpots = viewer ? null : _flatSpotSev;
     _carTelParams.drs = drsActive;
     _carTelParams.latG = liveLatG;
     _carTelParams.lonG = liveLonG;
@@ -11818,8 +11807,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
-  _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
-  _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
+    _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
+    _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
+    _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
     _audioExtras.absStroke=pedals.stroke;

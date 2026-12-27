@@ -7,6 +7,7 @@ import { CrowdCheerSynth, CrowdPlaces, crowdPlaces } from "./crowd-audio.js";
 import { crashStruct, IncidentAudio } from "./crash-audio.js";
 import { buildAcoustics, EchoField, wheelSurfaces } from "./acoustics.js";
 import { Breeze, roadBounce } from "./sound-math.js";
+import { ContactAudio } from "./wheel-contact.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 // A browser without sound (or with it switched off) still gets the race
@@ -671,6 +672,7 @@ export class EngineAudio {
     this._cornerLocks = new Float32Array(4);
     this._cornerPreLocks = new Float32Array(4);
     this._cornerBite = new Float32Array(4);
+    this._contactAudio = new ContactAudio();
     this._cornerRolls = new Float32Array(4);
     this._cornerComps = new Float32Array(4);
     this._cornerDComps = new Float32Array(4);
@@ -5649,6 +5651,7 @@ export class EngineAudio {
     // Drive sample-accurate stereo physical tires & road surface AudioWorklet (ar01-tires-road)
     if (this.tiresRoadWorklet) {
       const tp = this.tiresRoadWorklet.parameters;
+      this._contactAudio.update(tp, idle ? null : extras?.wheelContact ?? null, order, t);
       const kerbLVal = leftRumble > 0.08 ? clamp(leftRumble * asymWeight * (offTrack ? 0.2 : 1), 0, 1) : 0;
       const kerbRVal = rightRumble > 0.08 ? clamp(rightRumble * asymWeight * (offTrack ? 0.2 : 1), 0, 1) : 0;
       const bumpLVal = clamp(leftRumble * (1 - asymWeight * 0.7), 0, 1);
