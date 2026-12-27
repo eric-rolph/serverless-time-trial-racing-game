@@ -14,7 +14,7 @@ import { armFrom, armTo, bodyCapsules, BODY, carPieces, inCockpit, nearCar } fro
 
 const CAPS = 16, U = BODY.UARM, F = BODY.FARM, BODY_CAPS = [0, 1, 2, 3, 10, 11, 12, 13, 14, 15], CORE = [0, 1, 2, 3, 4, 7, 10, 11, 12, 13, 14, 15];
 const GAP = 0.012;                      // everything keeps so far off [m]
-const KNEE = 0.035, BY_SILL = 0.09;    // a planted foot beside the sill bends the knee farther
+const KNEE = 0.035, BY_SILL = 0.09, TOE_TURN = 0.066;    // a planted foot beside the sill bends the knee farther
 const ARM_SWEEP = 0.06;                 // anticipate the elbow swinging up as the driver stands
 const R_UP = 0.050, R_FORE = 0.037, R_HAND = 0.022, TWISTS = [0.35, 0.9, 1.4, 0, -0.4];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -103,7 +103,11 @@ export class BodyRoom {
       this.O2[0] = g * M[i] / l; this.O2[1] = g * M[6 + i] / l;
     }
     if (this.nNear[p.id] && !p.up) for (const k of BODY_CAPS) {
-      const o = k * 7, r = C[o + 6] + GAP + (k > 9 && k !== 12 && k !== 15 ? (p.besideSill ? BY_SILL : KNEE) : 0), m = k > 9 ? 4 : 2;
+      // Leave room for the front of the boot to turn as the helper
+      // changes from leaning over the hoop to stepping back with the driver.
+      const foot = k === 12 || k === 15;
+      const extra = k <= 9 ? 0 : foot ? (p.besideSill ? TOE_TURN : 0) : (p.besideSill ? BY_SILL : KNEE);
+      const o = k * 7, r = C[o + 6] + GAP + extra, m = k > 9 ? 4 : 2;
       for (let i = 0; i < m; i++) {
         const u = i / (m - 1), d = r - this._toCar(p, C[o] + (C[o + 3] - C[o]) * u, C[o + 1] + (C[o + 4] - C[o + 1]) * u, C[o + 2] + (C[o + 5] - C[o + 2]) * u, false);
         if (d <= worst) continue;
