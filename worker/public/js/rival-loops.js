@@ -9,7 +9,8 @@
  * of the head), which needs no panner nodes and no automation: one message a frame carries the whole field.
  */
 
-import { Breeze, roadBounce } from "./sound-math.js";
+import { Breeze, roadBounce, cycleHz } from "./sound-math.js";
+export { cycleHz };
 
 /** How far other cars can be heard, in metres: one constant for the race, the replay and the sound. */
 export const RIVAL_HEAR_M = 350;
@@ -34,8 +35,7 @@ const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
 const finite = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const fade = (x, a, b) => { const u = clamp((x - a) / (b - a)); return u * u * (3 - 2 * u); };
 
-/** Full engine cycles a second at this engine speed (the mapping of engine-voice.js). */
-export const cycleHz = (rpm) => (4050 + 9650 * Math.pow(clamp((rpm - 900) / 6700, 0, 1.15), 0.96)) / 120;
+
 
 /** Level by distance: as in open air, 1/r from 7 m; over the last 100 m it sinks by another 35 dB into nothing. */
 export const rivalGain = (dist) => (dist >= RIVAL_HEAR_M ? 0
@@ -54,7 +54,7 @@ function hash(id, fallback = 0) {
 /** Small lasting differences between the cars: pitch within 1.5 %, tone within 2 dB, own start in the loop. */
 export function rivalVoiceOf(id, fallback = 0) {
   const h = hash(id, fallback);
-  return { detune: 1 + (((h & 1023) / 1023) * 2 - 1) * 0.015, tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
+  return { detune: 1 + (((h & 1023) / 1023) * 2 - 1) * 0.0036, tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
 }
 
 /** The player's own engine, or the older one where that does not load. */
@@ -71,7 +71,7 @@ export function* renderRivalLoops(Engine, rate = LOOP_RATE) {
   const block = 64, pipe = new Float32Array(block), inlet = new Float32Array(block), aux = new Float32Array(block);
   const rpm = new Float32Array(1), load = new Float32Array(1), gear = new Float32Array(1), speed = new Float32Array(1);
   const brake = new Float32Array(1);
-  const extras = { gear, speed, engineBrake: brake };
+  const extras = { gear, speed, engineBrake: brake, deploy:[0], recover:[0] };
   const bank = { rate, rpm: LOOP_RPM.slice(), cycles: [], power: [], coast: [] };
   for (const pedal of LOADS) {
     const engine = new Engine(rate);
@@ -486,7 +486,7 @@ export class RivalField {
         s.near = dist < RIVAL_PACK_M * (s.near > 0.5 ? 1.05 : 0.95) && closer < this.maxNear + (s.near > 0.5 ? 1 : 0) ? 1 : 0;
         const rpm = clamp(finite(r.rpm, 3200), 900, 7600), load = clamp(finite(r.throttle, 0.5)), speed = clamp(finite(r.speed), 0, 120), brake = clamp(finite(r.brake));
         const gear = Number.isFinite(r.gear) ? r.gear | 0 : null;
-        if (s.gear !== null && gear !== null && gear !== s.gear) s.shift = (s.shift + 1) & 4095;
+        if (s.gear > 0 && gear > 0 && gear !== s.gear) s.shift = (s.shift + 1) & 4095;
         const lift = s.load > 0.5 && load < 0.24 && rpm > 3600, pop = Math.max(finite(r.pop), lift ? 0.7 : 0);
         if (pop > 0.25 && t >= s.popAfter) { s.pop = (s.pop + 1) & 4095; s.popAfter = t + 0.11; d[o + F.popLevel] = clamp(pop); }
         s.gear = gear; s.rpm = rpm; s.load = load;
@@ -498,7 +498,8 @@ export class RivalField {
         const nose = tv ? (speed > 8 ? clamp(((1 - 1 / doppler) * 343) / speed, -1, 1) : 0) : seen ? clamp(-((x - ear.x) * ear.fx + (z - ear.z) * ear.fz) / Math.max(3, dist), -1, 1) : 0;
         s.wind.step(clamp(t - s.at, 0, 0.1));
         const sway = (tv ? 0.15 : 0) + 3.2 * clamp((dist - (tv ? 0 : 25)) / 170);
-        const gain = rivalGain(dist) * level * Math.pow(doppler, 0.65) * Math.pow(10, (sway * s.wind.a - 1.8 * Math.max(0, nose)) / 20);
+        const presence=clamp(finite(r.level,1));
+        const gain = rivalGain(dist) * level * presence * Math.pow(doppler, 0.65) * Math.pow(10, (sway * s.wind.a - 1.8 * Math.max(0, nose)) / 20);
         // Rushing air of a car going past, and tyres of one that locks up beside you
         const close = clamp(1 - (dist - 3) / 30);
         s.rush = Math.max(clamp(Math.abs(doppler - 1) / 0.12), s.rush - clamp(t - s.at, 0, 0.1) * 1.5); s.at = t;
@@ -508,13 +509,13 @@ export class RivalField {
         d[o + F.pitch] = doppler;
         d[o + F.load] = load;
         d[o + F.gain] = gain;
-        d[o + F.cut] = airCutoff(dist) * tone;
+        d[o + F.cut] = airCutoff(dist) * tone * (r.safety ? .62 : 1);
         d[o + F.near] = s.near;
-        d[o + F.air] = close * close * fade(speed, 12, 58) * (0.4 + 0.6 * s.rush) * 0.15 * level;
+        d[o + F.air] = presence * close * close * fade(speed, 12, 58) * (0.4 + 0.6 * s.rush) * 0.15 * level;
         d[o + F.airHz] = (320 + speed * 9.5) * doppler;
         d[o + F.screech] = lock * gain;
         d[o + F.screechHz] = (1500 + 700 * clamp(speed / 65)) * doppler;
-        d[o + F.spray] = wet > 0.05 ? wet * fade(speed, 10, 55) * Math.pow(clamp(1 - (dist - 6) / 36), 0.6) * 0.70 * level * (tv ? 0.6 : 1) : 0;
+        d[o + F.spray] = wet > 0.05 ? presence * wet * fade(speed, 10, 55) * Math.pow(clamp(1 - (dist - 6) / 36), 0.6) * 0.70 * level * (tv ? 0.6 : 1) : 0;
         d[o + F.tilt] = s.voice.tilt - 1.9 * Math.max(0, nose) + 0.5 * Math.max(0, -nose) + 0.5 * sway * s.wind.b;
         d[o + F.bounce] = tv ? roadBounce(dist, (seen && Number.isFinite(r.y) ? ear.y - r.y : 2.5) + 0.35) : 0; d[o + F.detune] = s.voice.detune;
         d[o + F.shift] = s.shift; d[o + F.pop] = s.pop;

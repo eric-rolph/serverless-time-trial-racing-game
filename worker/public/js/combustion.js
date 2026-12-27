@@ -4,10 +4,8 @@
  *
  * Acoustic architecture of a modern single-seater power unit (raw exhaust + 350 kW electric motor):
  *   1. 6-Cylinder 90° V6 Slider-Crank & Wiebe Heat-Release Core (1-4-3-6-2-5):
- *      6 cylinders with +1.6° bank-collector stagger mapped across the sim's 900..7600 RPM
- *      envelope into authentic V6 firing speeds (4,050 RPM urgent idle ->
- *      13,700 RPM race shift peak, ~14,200 RPM redline), exciting true 1.5x, 3.0x primary
- *      (202..685 Hz), 4.5x, 6.0x, and 9.0x V6 orders.
+ *      The indicated 900 to 7600 RPM gives 45 to 380 exhaust pulses per
+ *      second. The collectors have a small ±1.6° stagger.
  *   2. 6 Unequal 3-into-1 Titanium/Inconel Primaries -> Turbine Volute -> Center Tailpipe:
  *      6 individual primary runners (Bank A: 0.295..0.312 m, Bank B: 0.318..0.336 m) ->
  *      twin 3-into-1 log banks -> pressurized turbine scroll/volute -> center tailpipe.
@@ -36,7 +34,7 @@
  *      zero per-sample allocations, denormal-safe, and NaN-proof.
  */
 import { CAR } from "./car-data.js";
-import { LowRate, sin, tanh } from "./sound-math.js";
+import { LowRate, sin, tanh, cycleHz } from "./sound-math.js";
 
 const TWO_PI = Math.PI * 2;
 const DEG = Math.PI / 180;
@@ -477,6 +475,7 @@ export class Combustion {
     this.wgDumpEnv = 0;
     this.wgDumpDec = Math.exp(-1 / (sr * 0.175));
     this.surgeEnv = 0;
+    this.ventOpen = false;
     this.surgeDec = Math.exp(-1 / (sr * 0.155));
     this.surgePh = 0;
     this.surgeHz = 21.5;
@@ -601,8 +600,8 @@ export class Combustion {
     this.screamBP = new SVF(sr, 3650, 0.95);      // Band 5a: High-RPM upper harmonic brilliance (3,650 Hz * egtRatio)
     this.airBP = new SVF(sr, 6450, 0.88);         // Band 5b: Post-tanh aerodynamic tailpipe & turbine air sheen (6,450 Hz)
     this.machShearF = new SVF(sr, 2400, 0.58);    // Wide combustion-pulsed exhaust-port Mach turbulent roar
-    this.idleBodyF = new SVF(sr, 104, 1.18);      // Urgent 4,050 RPM 1.5x V6 idle chest thump
-    this.idleChuffF = new SVF(sr, 385, 1.15);     // Compact 4,050 RPM 3.0x/6.0x race-cam V6 idle bark
+    this.idleBodyF = new SVF(sr, 104, 1.18);      // Chassis response to idle pulses
+    this.idleChuffF = new SVF(sr, 385, 1.15);     // Upper exhaust resonance
     this.deactGrowlF = new SVF(sr, 215, 1.05);    // deactivated-cylinder 3-of-6 off-throttle half-order chest growl
     this.deactThroatF = new SVF(sr, 465, 1.02);   // deactivated-cylinder 3-of-6 off-throttle dry rattling exhaust bark
     this.deactTubF = new SVF(sr, 195, 1.05);      // Cockpit/T-Cam carbon-tub 3-of-6 braking chest throb (aux-only)
@@ -769,7 +768,7 @@ export class Combustion {
     if (this.turbSpool < 1e-12) this.turbSpool = 0;
   }
 
-  _updateControl(revs, pedal, spin, lash, engBrk, brk, spd, dop) {
+  _updateControl(revs, pedal, spin, lash, engBrk, brk, spd, dop, deploy=-1, recover=-1, manifold=-1, vent=-1) {
     const dtC = this.ctlStride * this.invSr;
     const tb = clamp((revs - 900) / 6700, 0, 1.15);
     const effPedal = Math.max(pedal, this.blipSmooth * 0.96);
@@ -823,15 +822,17 @@ export class Combustion {
       : (turbTarget > this.turbRpm ? (0.21 - 0.04 * tb) : 0.42);
     this.turbRpm += (turbTarget - this.turbRpm) * (1 - Math.exp(-dtC / Math.max(0.05, tauTurb)));
     this.turbSpool = clamp((this.turbRpm - 24000) / 101000, 0, 1);
-    this.boostBar = clamp(3.6 * Math.pow(Math.max(0, this.turbRpm - 26000) / 96000, 1.38) * (0.14 + 0.86 * this.plateOpen), 0, 3.8);
+    this.boostBar = manifold>=0 ? 3.8*clamp(manifold,0,1) : clamp(3.6 * Math.pow(Math.max(0, this.turbRpm - 26000) / 96000, 1.38) * (0.14 + 0.86 * this.plateOpen), 0, 3.8);
 
     // Detect sharp throttle lift while genuinely ON BOOST (gated off on unloaded Neutral free-revs -> zero fake hiss!)
     if (this.wgLiftCool > 0) this.wgLiftCool = Math.max(0, this.wgLiftCool - dtC);
     this.recentPlatePeak = Math.max(this.plateOpen, this.recentPlatePeak * Math.exp(-dtC / 0.040));
     const plateDropRate = (this.prevPlateCtl - this.plateOpen) / Math.max(1e-6, dtC);
     this.prevPlateCtl = this.plateOpen;
-    if (!isNeutralState && plateDropRate > 4.5 && this.recentPlatePeak > 0.45 && this.turbRpm > 44000 && this.wgLiftCool <= 0 && this.blipSmooth < 0.15) {
-      const liftStr = clamp(this.recentPlatePeak * this.turbSpool * (0.90 + 0.30 * Math.min(1, plateDropRate / 14.0)), 0.42, 1.32);
+    const ventNow=vent>0 && !this.ventOpen;
+    this.ventOpen=vent>0;
+    if (vent>=0 ? ventNow : (!isNeutralState && plateDropRate > 4.5 && this.recentPlatePeak > 0.45 && this.turbRpm > 44000 && this.wgLiftCool <= 0 && this.blipSmooth < 0.15)) {
+      const liftStr = ventNow ? clamp(vent,0,1) : clamp(this.recentPlatePeak * this.turbSpool * (0.90 + 0.30 * Math.min(1, plateDropRate / 14.0)), 0.42, 1.32);
       this.wgCrackEnv = Math.min(1.35, Math.max(this.wgCrackEnv, liftStr * 1.15));
       this.wgDumpEnv = Math.min(1.05, Math.max(this.wgDumpEnv, liftStr * 0.82));
       this.surgeEnv = Math.min(1.25, Math.max(this.surgeEnv, liftStr * 1.02));
@@ -881,7 +882,7 @@ export class Combustion {
     this.inRunner.setSpeed(346, 8 + 40 * tb * effLoad, this.rate);
     this.inPlenum.setSpeed(346, 5 + 24 * tb * effLoad, this.rate);
 
-    // 5. Tight 2nd-order 4,050 RPM Pneumatic Idle Governor & Crankshaft Torsional Compliance
+    // 5. Idle governor and crankshaft torsion
     const torsRand = this.overrunRand() * 2 - 1;
     this.torsionD += (-this.torsionD * dtC / 0.036) + Math.sqrt(2 * dtC / 0.036) * 1.05 * torsRand;
     this.torsionD = clamp(this.torsionD, -2.0, 2.0);
@@ -901,9 +902,9 @@ export class Combustion {
       this.govD *= dec;
     }
 
-    // 6. 1.6L V6 RPM Mapping (4,050 RPM idle -> 13,700 RPM race peak)
-    const f1Rpm = 4050 + 9650 * Math.pow(tb, 0.96);
-    const fCycle = f1Rpm / 120; // 33.75 Hz idle -> 114.2 Hz peak
+    // 6. Physical crank rate before observer motion
+    const f1Rpm = revs;
+    const fCycle = cycleHz(revs);
     const kneeHz = clamp(fCycle * (56 + 52 * effLoad + 26 * this.tipIn + 14 * spin + 10 * this.boostBar), 1500, Math.min(10000, this.rate * 0.39));
     this.gradLpK = 1 - Math.exp(-TWO_PI * kneeHz / this.rate);
     this.kFlow = 0.017 + 0.009 * tb;
@@ -911,9 +912,9 @@ export class Combustion {
     // 7. 2026 350 kW MGU-K Deployment (disabled in pit lane; top-speed super-clipping) & Rear-Axle Regen Envelopes
     const pitMgukMute = 1 - smoothstep(0.12, 0.45, this.pitLimSmooth);
     const superClip = 1 - 0.82 * smoothstep(56, 78, spd);
-    const deployTgt = smoothstep(0.16, 0.72, effLoad) * smoothstep(3.0, 14.0, spd) * (0.18 + 0.82 * superClip) * pitMgukMute;
-    const clipHarvTgt = smoothstep(0.65, 0.90, effLoad) * smoothstep(60, 78, spd) * pitMgukMute;
-    const regenTgt = (1 - smoothstep(0.06, 0.22, effLoad)) * clamp(0.32 * engBrk + 0.92 * brk, 0, 1.15) * smoothstep(4.0, 20.0, spd);
+    const deployTgt = deploy>=0 ? Math.min(deploy,1) : smoothstep(0.16, 0.72, effLoad) * smoothstep(3.0, 14.0, spd) * (0.18 + 0.82 * superClip) * pitMgukMute;
+    const clipHarvTgt = deploy>=0 ? 0 : smoothstep(0.65, 0.90, effLoad) * smoothstep(60, 78, spd) * pitMgukMute;
+    const regenTgt = recover>=0 ? Math.min(recover,1) : (1 - smoothstep(0.06, 0.22, effLoad)) * clamp(0.32 * engBrk + 0.92 * brk, 0, 1.15) * smoothstep(4.0, 20.0, spd);
     this.deploySmooth += (deployTgt - this.deploySmooth) * (1 - Math.exp(-dtC / 0.045));
     this.superClipSmooth += (clipHarvTgt - this.superClipSmooth) * (1 - Math.exp(-dtC / 0.075));
     this.regenSmooth += (regenTgt - this.regenSmooth) * (1 - Math.exp(-dtC / (regenTgt > this.regenSmooth ? 0.032 : 0.085)));
@@ -1104,7 +1105,9 @@ export class Combustion {
         this.ctlCtr = 0;
         this._updateControl(
           rawRpm, rawLoad, this.spinSmooth, this.lashSmooth, this.engBrkSmooth,
-          this.brakeSmooth, this.speedSmooth, this.dopplerSmooth
+          this.brakeSmooth, this.speedSmooth, this.dopplerSmooth,
+          finite(extras?.deploy?.[0],-1),finite(extras?.recover?.[0],-1),
+          finite(extras?.manifold?.[0],-1),finite(extras?.vent?.[0],-1)
         );
       }
 
@@ -1201,11 +1204,11 @@ export class Combustion {
       }
       this.launchBarkEnv *= this.launchBarkDec;
 
-      // Authentic 1.6L V6 Turbo-Hybrid acoustic crankshaft speed: 4,050 -> 13,700 RPM
-      const f1Rpm = (4050 + 9650 * Math.pow(tb, 0.96)) * (1 + 0.045 * blip);
+      // No virtual redline. The player, fallback and rivals share the same tachometer.
+      const f1Rpm=rawRpm*(1+.012*blip);
       const govW = (1 - effLoad) * idleFrac;
       const torsMod = this.torsionD * (0.0014 + 0.0036 * (1 - effLoad)) * (1 - idleFrac);
-      const instRpm = Math.max(1400, f1Rpm + this.govX * govW * 0.95 + f1Rpm * (this.crankVel + torsMod + 0.015 * spinFlutter));
+      const instRpm = Math.max(420, f1Rpm + this.govX * govW * .35 + f1Rpm * (this.crankVel + torsMod + 0.015 * spinFlutter));
       const heardRpm = instRpm * this.dopplerSmooth; // the only place where the pitch factor meets the crank
       const dDeg = heardRpm * 6.0 * invSr;
       const dCycle = dDeg / CYCLE_DEG;
@@ -1220,7 +1223,7 @@ export class Combustion {
       if (this.crankDeg >= CYCLE_DEG) this.crankDeg -= CYCLE_DEG;
 
       // Keep maj3Ph advancing smoothly in [0, 1) (unit-test phase-continuity contract)
-      const fCycleNow = heardRpm / 120;
+      const fCycleNow = cycleHz(heardRpm);
       this.maj3Ph += fCycleNow * 9.0 * invSr;
       if (this.maj3Ph >= 1) this.maj3Ph -= Math.floor(this.maj3Ph);
 
@@ -1682,7 +1685,7 @@ export class Combustion {
       const airLayerPost = this.airBP.stepUnitBP(machAirExc)
         * (0.006 + 0.022 * effLoad + 0.095 * plateBloom + 0.048 * tipIn + 0.045 * blip + 0.05 * spin + 0.085 * boostCurve) * (0.75 + 0.25 * tb) * 0.72 * pulseMod * fireMod;
 
-      // Tight Urgent 4,050 RPM V6 Idle Bark (104 Hz 1.5x punch + 385 Hz 3.0x/6.0x crisp race-cam pulse!)
+      // Idle resonances of the body and exhaust
       const idleThump = this.idleBodyF.stepUnitBP(idleExcite * 0.85 + tailTube.fOut * 0.55 + bankDiffColl * 0.85) * (1.60 * idleFrac);
       const idleChuff = this.idleChuffF.stepUnitBP(idleExcite * 0.92 + radOut * 0.92 + bankDiffColl * 0.45 + this.rushLP * 0.10 * idleExcite) * (1.58 * idleFrac);
 
@@ -1923,6 +1926,10 @@ if (typeof registerProcessor === "function") {
         { name: "speed", defaultValue: 0, minValue: 0, maxValue: 130, automationRate: "k-rate" },
         { name: "gear", defaultValue: 1, minValue: 0, maxValue: 8, automationRate: "k-rate" },
         { name: "upshift", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name:"deploy", defaultValue:-1, minValue:-1, maxValue:1, automationRate:"k-rate" },
+        { name:"recover", defaultValue:-1, minValue:-1, maxValue:1, automationRate:"k-rate" },
+        { name:"manifold", defaultValue:-1, minValue:-1, maxValue:1, automationRate:"k-rate" },
+        { name:"vent", defaultValue:-1, minValue:-1, maxValue:1, automationRate:"k-rate" },
         { name: "pitchFactor", defaultValue: 1, minValue: PITCH_MIN, maxValue: PITCH_MAX, automationRate: "k-rate" },
         { name: "camMode", defaultValue: 0, minValue: 0, maxValue: 4, automationRate: "k-rate" },
         { name: "tvRecede", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
