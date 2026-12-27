@@ -5169,8 +5169,8 @@ function showSetup() {
   const {seconds,scale} = rackTrace.plot($("rackTrace"));
   $("saveRack").disabled = !rackTrace.length;
   $("rackSummary").textContent = rackTrace.length
-    ? "Last " + seconds.toFixed(2) + " s · Scale ±" + scale.toFixed(1) + " N·m · Raw peak " +
-      rackTrace.peak.toFixed(1) + " N·m · Before gain"
+    ? "Last " + seconds.toFixed(2) + " s · Scale ±" + scale.toFixed(1) + " N·m · Simulated peak " +
+      rackTrace.peak.toFixed(1) + " N·m · CSV includes estimated steering angle"
     : "Drive to record simulated steering torque. A wheel connection is optional.";
 }
 let countInTimer = 0;
@@ -7047,24 +7047,25 @@ $("ffbZero")?.addEventListener("click", () => {
   ffb?.neutral();
   if (ffb) $("ffbMsg").textContent = "Force zeroed (gain 0%).";
 });
-$("ffbAutoBtn")?.addEventListener("click", () => {
+$("ffbAutoBtn").addEventListener("click", () => {
   if (balanceTest) return;
-  const rec = rackTrace.computeAutoFfbMaxNm?.();
-  if (rec === null || rec === undefined) {
-    const msg = `Auto-FFB needs 400+ clean driving samples (>55 km/h) — currently ${rackTrace.histSamples ?? 0}. Drive a few corners first!`;
-    if ($("ffbMsg")) $("ffbMsg").textContent = msg;
+  const scale = $("ffbScale");
+  const current = Number(scale.value);
+  const estimate = rackTrace.computeAutoFfbMaxNm(current, Number($("ffbGain").value));
+  if (!Number.isFinite(estimate)) {
+    const msg = "Drive a few clean turns both ways above 54 km/h.";
+    $("ffbMsg").textContent = msg;
     setStatus(msg, "warn");
     return;
   }
-  const clampedRec = Math.max(5, Math.min(50, +rec.toFixed(1)));
-  const ffbScaleEl = $("ffbScale");
-  if (ffbScaleEl) ffbScaleEl.value = String(clampedRec);
-  syncForceSettings(true);
-  const appliedNm = ffbScaleEl
-    ? Math.max(5, Math.min(50, Math.round(Number(ffbScaleEl.value) * 10) / 10))
-    : clampedRec;
-  const msg = `Auto-FFB set ceiling to ${appliedNm.toFixed(1)} N·m (98th-pct clean rack torque)`;
-  if ($("ffbMsg")) $("ffbMsg").textContent = msg;
+  if (estimate > current) {
+    scale.value = String(estimate);
+    syncForceSettings(true);
+  }
+  const msg = estimate > current
+    ? `Scale raised to ${estimate.toFixed(1)} N·m. Strength unchanged.`
+    : `Scale kept at ${current.toFixed(1)} N·m.`;
+  $("ffbMsg").textContent = msg;
   setStatus(msg, "ok");
 });
 $("ffbGain").addEventListener("input", () => syncForceSettings());
@@ -9060,7 +9061,10 @@ function advance(dtMs, frameEndMs = Infinity) {
       pitMgr.onPitAsphalt || playerCarTaken(), lighting.wetness, netField?.trails);
     const rackNm = sim.ffbTorque();
     lastRackNm = rackNm;
-    rackTrace.record(rackNm, curr.speed, q.steer);
+    const lockDeg = input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG;
+    const excludeFromAuto = lastOffTrack || pitMgr.onPitAsphalt || after.out.cut || carGivenUp ||
+      sim.impacts?.().length > 0 || sim.damage(0) > DAMAGE_DELTA_MIN || Math.abs(curr.speed - prev.speed) > IMPACT_DV;
+    rackTrace.record(rackNm, curr.speed, q.steer, excludeFromAuto, lockDeg);
     const drivingWheel = ffb && !input.kbAssist.keyboardOnly;
     if (drivingWheel) {
       for (let wi = 0; wi < 4; wi++) _wheelDmgArr[wi] = sim.wheelDamage?.(wi) ?? 0;
@@ -9087,7 +9091,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     const refPedal = (!drill && !isLiveAiRace() && ghost && ((ticks.length % 20 === 0) || isLapDone))
       ? referenceAt(ghost, curr.lapProgress)
       : null;
-    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle);
+    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg);
     {
       const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
       const ctrT = track.center[stIdxT];

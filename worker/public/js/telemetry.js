@@ -6,6 +6,7 @@
 //   • Live 2D G-force friction circle with fading trail & peak G readout;
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
 import { RIM_LOCK_DEG } from "./input.js";
+import { rackWeight } from "./ffb.js";
 import { Sim, TICK_RATE } from "./sim.js";
 
 const TRACE_HZ = 100;
@@ -120,64 +121,72 @@ export function driverWheelIndices({ wheels, quat: [x, y, z, w] }) {
   return side > 0 ? LEFT_FIRST : RIGHT_FIRST;
 }
 
-// Keep raw steering effort independent of device calibration and frame
-// timing. These arrays are reused on every run. Only export formats strings.
+// Keep raw torque for the plot and CSV. Auto uses sustained turns only.
+const TURN_TICKS = TICK_RATE / 4;
+const RECOVERY_TICKS = TICK_RATE / 2;
+const MIN_TURN_STEER = .02 * 32767;
+const MIN_TURN_NM = 4;
+const MIN_TURN_MPS = 15;
+
 export class RackTrace {
   constructor(limit) {
     this.rack = new Float32Array(limit);
     this.speed = new Float32Array(limit);
-    this.steer = new Int16Array(limit);
-    // 0..25.6 Nm histogram in 0.1 Nm bins (256 buckets) for 1-click Auto-FFB
-    this.hist = new Uint32Array(256);
-    this.histSamples = 0;
+    this.steerDeg = new Float32Array(limit);
+    this.turn = new Int8Array(limit);
     this.clear();
   }
 
   clear() {
-    this.length = this.peak = 0;
-    this.hist.fill(0);
-    this.histSamples = 0;
+    this.length = this.peak = this.recovery = 0;
   }
 
-  record(nm, speed, steer, crashing = false) {
+  record(nm, speed, steer, excludeFromAuto = false, lockDeg = RIM_LOCK_DEG) {
+    if (this.length >= this.rack.length) return;
+    const i = this.length++;
     const absNm = Math.abs(nm);
-    if (this.length < this.rack.length) {
-      const i = this.length++;
-      this.rack[i] = nm;
-      this.speed[i] = speed;
-      this.steer[i] = steer;
-      this.peak = Math.max(this.peak, absNm);
-    }
-    // Accumulate clean-driving |rackNm| distribution (speed > 15 m/s, not crashing)
-    if (!crashing && Number.isFinite(absNm) && Number.isFinite(speed) && speed > 15) {
-      const bin = Math.min(255, Math.floor(absNm * 10));
-      this.hist[bin]++;
-      this.histSamples++;
+    this.rack[i] = nm;
+    this.speed[i] = speed;
+    this.steerDeg[i] = steer * lockDeg / 32767;
+    if (Number.isFinite(nm)) this.peak = Math.max(this.peak, absNm);
+
+    this.turn[i] = 0;
+    if (excludeFromAuto) this.recovery = RECOVERY_TICKS;
+    else if (this.recovery > 0) this.recovery--;
+    else if (Number.isFinite(nm) && absNm >= MIN_TURN_NM && Number.isFinite(speed) && speed > MIN_TURN_MPS &&
+        Math.abs(steer) >= MIN_TURN_STEER && Math.abs(steer) <= 32767) {
+      this.turn[i] = Math.sign(steer);
     }
   }
 
-  /**
-   * 1-click simulator-style Auto-FFB calibration:
-   * returns clamp(P98(|rackNm|) / 0.92, 4.5, 24.0), or null if fewer than 400 clean samples.
-   */
-  computeAutoFfbMaxNm() {
-    const n = this.histSamples;
-    if (n < 400) return null;
-    const target = Math.ceil(n * 0.98);
-    const hist = this.hist;
-    let cum = 0;
-    let p98Nm = 25.55;
-    for (let bin = 0; bin < 256; bin++) {
-      const c = hist[bin];
-      if (!c) continue;
-      cum += c;
-      if (cum >= target) {
-        p98Nm = (bin + 0.5) * 0.1;
-        break;
+  // Estimate only on request. Median effort over each continuous quarter
+  // second rejects short kicks, even when there is no collision event.
+  computeAutoFfbMaxNm(currentNm = 18, gain = 1) {
+    if (!Number.isFinite(currentNm) || currentNm < 5 || currentNm > 50 ||
+        !Number.isFinite(gain) || gain < 0 || gain > 1.5 || this.length < 4 * TICK_RATE) return null;
+    const block = new Float32Array(TURN_TICKS);
+    const loads = new Float32Array(Math.floor(this.length / TURN_TICKS));
+    let side = 0, fill = 0, count = 0, left = 0;
+    for (let i = 0; i < this.length; i++) {
+      if (this.turn[i] !== side) {
+        side = this.turn[i];
+        fill = 0;
       }
+      if (!side) continue;
+      block[fill++] = Math.abs(this.rack[i]);
+      if (fill !== TURN_TICKS) continue;
+      block.sort();
+      loads[count++] = (block[TURN_TICKS / 2 - 1] + block[TURN_TICKS / 2]) / 2;
+      if (side > 0) left++;
+      fill = 0;
     }
-    const maxNm = p98Nm / 0.92;
-    return Math.max(4.5, Math.min(24.0, maxNm));
+    if (count * TURN_TICKS < 4 * TICK_RATE || Math.min(left, count - left) * TURN_TICKS < TICK_RATE) return null;
+    // rackWeight is monotone. Apply the same curve as the driving path to
+    // P98, reserve 8% at unity or higher gain and round UP to a slider step.
+    // Only raise the divisor. Auto must never amplify the driver's setting.
+    const p98 = loads.subarray(0, count).sort()[Math.ceil(count * .98) - 1];
+    const estimate = rackWeight(p98) * Math.max(1, gain) / .92;
+    return Math.max(currentNm, Math.min(50, Math.ceil(estimate * 2) / 2));
   }
 
   // Plot min and max in each column. Sampling a single point per pixel
@@ -219,7 +228,7 @@ export class RackTrace {
     const rows = ["tick,time_s,speed_m_s,steer_wheel_deg,rack_nm"];
     for (let i=0; i<this.length; i++) {
       rows.push([i+1,(i+1)/TICK_RATE,this.speed[i].toFixed(4),
-        (this.steer[i]*RIM_LOCK_DEG/32767).toFixed(3),this.rack[i].toFixed(6)].join(","));
+        this.steerDeg[i].toFixed(3),this.rack[i].toFixed(6)].join(","));
     }
     return rows.join("\n")+"\n";
   }
@@ -464,7 +473,7 @@ export class TelemetryHUD {
   // Sample in the physics loop. The HUD gets a four-second history regardless
   // of screen refresh. Export every twentieth tick plus the exact finish.
   // Optional 7th/8th args accept `(refBrake, refThrottle)` (0..1 or null) OR a `{ brake, throttle }` ref object.
-  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined) {
+  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined, lockDeg = RIM_LOCK_DEG) {
     if (tick % (TICK_RATE / TRACE_HZ) && !finished) return;
     const dt = (tick - this.lastTick) / TICK_RATE;
     this.lastTick = tick;
@@ -528,7 +537,7 @@ export class TelemetryHUD {
     buf[base + 8] = this.latG;
     buf[base + 9] = this.lonG;
     buf[base + 10] = sim.ffbTorque();
-    buf[base + 19] = steer * RIM_LOCK_DEG;
+    buf[base + 19] = steer * lockDeg;
     buf[base + 20] = ffbCommand === null ? NaN : ffbCommand;
     buf[base + 21] = ffbCommand === null ? NaN : Number(ffb.saturated);
     buf[base + 26] = sim.wet ? 1 : 0;

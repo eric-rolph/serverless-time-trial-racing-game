@@ -33,12 +33,14 @@ Pneumatic trail falls as the patch slides. The AR-01 starts with 20 mm of
 mechanical trail, 18 mm of scrub radius and 9 degrees of kingpin inclination.
 The effective mechanical trail decreases under dive. See the [tyre model](TIRE-MODEL.md#3-steering-feedback).
 
-The central lock of 30 degrees and the 11.4:1 rack give 342 degrees of rim
-movement each way. The two CSV exports use this nominal angle from the
-quantized command for every driver. A shorter physical range still reaches
-full lock. Classic preserves the previous 390-degree mapping for existing
-wide rigs. Overtravel drives the soft stop in the selected mapping. See
-[steering calibration](DRIVING-GUIDE.md).
+The central lock of 30 degrees and the 11.4:1 rack give 342 degrees of nominal
+rim movement each way. In the run and lap CSVs, `steer_wheel_deg` estimates the
+angle from the quantized steering command and the mapping active at that tick.
+A 540° wheel reaches full lock at ±270°. Classic allows up to ±390° on wide
+rigs. Without an active rim or a configured range the estimate uses ±342°.
+This column cannot measure hand position or overtravel at the soft stop.
+The columns `rack_nm` and `ffb_nm` retain raw signed simulated steering torque
+before shaping and gain. See [steering calibration](DRIVING-GUIDE.md).
 
 ## Native output
 
@@ -84,7 +86,8 @@ and the device. These intervals do not measure the wheel's response.
 The browser scales low-speed demand from zero at 1.5 m/s to full at
 4.5 m/s. It filters at each 400 Hz tick, integrates signed torque and
 divides by elapsed simulation time when a write is available. The
-default gain is 0.8 and the scale ranges from 18 (default) to 50 N·m.
+settings panel starts at 30% strength and an 18 N·m scale, adjustable from
+5 to 50 N·m. A standalone `FanatecFFB` instance starts at 80% strength.
 A slow write postpones the next driving command. A release bypasses that
 gate. A 100 ms timer requests neutral on stale output, but cannot run
 if the browser event loop is blocked. No software timer guarantees release.
@@ -140,6 +143,45 @@ the other effects. A bare `sample(torque, dt)` still bypasses this shaping.
 ```text
 wheel = 1.25 · rack / √(1 + (rack / 16)²)
 ```
+
+### Reducing clipping in the browser
+
+In **Setup → Feedback**, **Reduce clipping** estimates a scale from this run.
+It can raise **Strongest force** to reduce demand. It never lowers the scale
+or changes **Strength**. If there is too little evidence, it keeps the current
+settings. A wheel connection is optional.
+
+Drive several loaded turns above 54 km/h. The estimator needs four seconds
+in total and at least one second each way. It counts continuous quarter-second
+blocks with at least 2% steering and 4 N·m of simulated torque. It skips impacts,
+damaged cars, excursions, pit pavement and the next half-second of recovery.
+These thresholds are software filters. Every sample still appears in the run CSV.
+
+The estimate uses the 98th percentile of block medians of absolute rack torque.
+It applies the wheel curve above, multiplies by the greater of unity and
+the selected gain, divides by 0.92 and rounds up to the next 0.5 N·m step.
+This leaves room for other signals without cancelling a low strength setting.
+Road effects or a harder corner can still cause clipping. Check **Output now**
+under **More**.
+
+The following software tests start at 18 N·m. The straight holds 0.01 N·m for
+one second at 25 m/s. The corner fixture holds ±30.9 N·m for three seconds each
+way. After calibration, a separate steady input at 50 m/s drives a mock endpoint.
+The percentages are decoded command magnitudes. Physical wheel torque is unknown.
+
+| Calibration | Strength | Separate rack input | Previous command | Current command |
+| --- | ---: | ---: | ---: | ---: |
+| Straight | 30% | 12 N·m | 72.0% | 20.0% |
+| Straight | 80% | 12 N·m | 100.0% | 53.3% |
+| Corners | 30% | 25.5 N·m | 21.2% | 26.1% |
+| Corners | 150% | 25.5 N·m | 98.3% | 87.6% |
+
+The previous corner estimate hit its 24 N·m limit in both rows. The new
+estimate gives 19.5 N·m at 30% and 29 N·m at 150%. The first retains more
+of the starting command. The second brings pre-compression demand below
+full scale. See `worker/test/rack-auto.test.js`.
+
+### Guided lap
 
 The GP guide used 1.45 times its normal pace and the default settings in
 `node tools/feedback-regression.mjs lap`. Commands are shares of full output.
