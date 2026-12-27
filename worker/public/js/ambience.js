@@ -3859,6 +3859,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
   const { land, formations, farms, paths } = layout;
   const fields = fieldGrid((baseSeed ^ 0x1b873593) >>> 0);
   const work = planThings(track, layout), landTint = landMap(track, layout, fields, biome, wornGround(layout, work));
+  yield 0.24;
   // The circuit's own land is drawn by track.js: it gets the same map as the valley floor as soon as both are in
   // one scene, before the first program is compiled.
   group.addEventListener("added", () => {
@@ -3925,8 +3926,8 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
   }
   const tramped = (x, z) => trodden.has(Math.round(x / 2) * 65536 + Math.round(z / 2));
 
-  const groundTex = grassTexture();
-  const groundNorm = grassNormalMap();
+  const groundTex = grassTexture(track);
+  const groundNorm = grassNormalMap(track);
   const turf = createGround({
     track, kappa, kerbKappa: KERB_KAPPA, biome, seed: forestSeed, textures: heroAssets?.trees ?? null, noise: groundTex,
     atmosphere: applyWorldAtmosphere, wind: windUniform, car: carPosUniform, wet: WORLD_ATMO.uWetness,
@@ -4095,6 +4096,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
   ground.renderOrder = 10;
   group.add(ground);
 
+  yield 0.27;
   // Distinct horizons make orientation possible even away from split boards.
   const ridgeProfile = biome === "eifel"
     ? { limestone:0x748052, treeLine:64, height:106, snow:500, rolling:true }
@@ -4217,6 +4219,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     glowMaterials, venueName: venue, draw: { registerGlow, printedFascia, printPanel, wordmark },
     extra: (vb, ground) => placeThings(vb, work, ground),
   });
+  yield 0.35;
   for (const pn of venues.panels) {
     if (!pn.collider) continue;
     const { fr } = pn, at = (y, z) => [fr.o[0] + fr.r[0] * pn.x + fr.f[0] * z, fr.o[1] + y, fr.o[2] + fr.r[1] * pn.x + fr.f[1] * z];
@@ -4255,6 +4258,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     for (const rd of layout.railCrowds || []) crowdSystem.fillRail(rd, { ...onGround, seed: baseSeed ^ Math.round(rd.base[0] * 200) });
   }
 
+  yield 0.38;
   // ------------------------------------------- Pit complex and timing tower
   const timingPulseMats = [];
   let timingTowerController = null;
@@ -5704,6 +5708,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     track, layout: { ...layout, solidTrees: { conifers, broads, woodland, woodlandBroad, sage: moabValleySage } }, biome, seed: forestSeed,
     woods, scrub: landScrub, solid: solidTrees, y: drawnY, gap: landTint.gap, free: (x, z) => !tramped(x, z) && (!layout.city || layout.clearOfTrack(x, z, 17.5)), // the pavement of a town is clean
   });
+  yield 0.63;
   turf.shade(forest.crowns(120, landTint.gap));
 
   yield 0.67;
@@ -6313,6 +6318,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
 
     // No lawn along a street: the strip behind the wall is gravel and paving
     const bare = layout.city ? new Set(Array.from({ length: track.S * 2 }, (_, k) => k)) : gravel;
+    yield 0.69;
     turf.plant({
       gravel: bare, blocked: exclusions(grassExclusions), rails: layout.city ? [] : layout.perimeterLayout?.railSpans, meadow: grown.meadow, litter: grown.litter, props: grown.props, y: props ? drawnY : null,
       clear: (x, z) => layout.clearOfTrack(x, z, 3.4) && layout.clearOfBuildings(x, z, 0.9) && !tramped(x, z) && !layout.land.nearPath(x, z, 3.1),
@@ -6605,6 +6611,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     }
   }
 
+  yield 0.74;
   // ------------------------------------------- Open Space-Frame Start/Finish Timing Gantry
   const startLightMats = [];
   {
@@ -9017,6 +9024,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     timingPulseMats.push(raceDayWorld.jumbotronBeaconMat);
   }
 
+  yield 0.83;
   const city = layout.city
     ? buildCity(layout.city, {
         layout, track, glowMaterials, registerGlow, addMovable, windUniform, carPosUniform, seed: forestSeed,
@@ -9123,10 +9131,12 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
   // One entry per object: who draws it. race-day-world.js brings its own.
   group.userData.movables = movables;
 
+  yield 0.89;
   forest.finish();
   group.add(forest.group);
   group.userData.forest = forest;
   group.userData.turf = turf;
+  yield 0.93;
 
   group.userData.generated = true;
   let step = DETAIL.high;

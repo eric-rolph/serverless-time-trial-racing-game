@@ -615,33 +615,40 @@ function hash2Periodic(ix, iy, period, seed) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-function tileValueNoise(u, v, period, seed) {
-  const fx = u * period;
-  const fy = v * period;
-  const ix = Math.floor(fx);
-  const iy = Math.floor(fy);
-  const tx = fx - ix;
-  const ty = fy - iy;
-  const sx = tx * tx * (3 - 2 * tx);
-  const sy = ty * ty * (3 - 2 * ty);
-  const n00 = hash2Periodic(ix, iy, period, seed);
-  const n10 = hash2Periodic(ix + 1, iy, period, seed);
-  const n01 = hash2Periodic(ix, iy + 1, period, seed);
-  const n11 = hash2Periodic(ix + 1, iy + 1, period, seed);
-  const nx0 = n00 + (n10 - n00) * sx;
-  const nx1 = n01 + (n11 - n01) * sx;
-  return nx0 + (nx1 - nx0) * sy;
+// Build the small periodic lattice once per layer. Repeat the seam at the
+// far edge so every texel uses the same four reads, even on the boundary.
+// Keep doubles throughout: rounding a corner can change a final byte.
+function tileValueNoise(period, seed) {
+  const stride = period + 1, grid = new Float64Array(stride * stride);
+  for (let y = 0; y <= period; y++) for (let x = 0; x <= period; x++) {
+    grid[y * stride + x] = hash2Periodic(x, y, period, seed);
+  }
+  const wrap = i => i >= 0 && i < period ? i : ((i % period) + period) % period;
+  return (u, v) => {
+    const fx = u * period, fy = v * period;
+    const ix = Math.floor(fx), iy = Math.floor(fy);
+    const tx = fx - ix, ty = fy - iy;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const at = wrap(iy) * stride + wrap(ix);
+    const n00 = grid[at], n10 = grid[at + 1];
+    const n01 = grid[at + stride], n11 = grid[at + stride + 1];
+    const nx0 = n00 + (n10 - n00) * sx;
+    const nx1 = n01 + (n11 - n01) * sx;
+    return nx0 + (nx1 - nx0) * sy;
+  };
 }
 
-function tileFbm(u, v, basePeriod, octaves, seed) {
-  let sum = 0, amp = 0.5, norm = 0, p = basePeriod;
-  for (let o = 0; o < octaves; o++) {
-    sum += amp * tileValueNoise(u, v, p, seed + o * 97);
-    norm += amp;
-    amp *= 0.5;
-    p <<= 1;
-  }
-  return sum / norm;
+function tileFbm(basePeriod, octaves, seed) {
+  const layers = Array.from({ length: octaves }, (_, i) => tileValueNoise(basePeriod << i, seed + i * 97));
+  return (u, v) => {
+    let sum = 0, amp = 0.5, norm = 0;
+    for (let i = 0; i < layers.length; i++) {
+      sum += amp * layers[i](u, v);
+      norm += amp;
+      amp *= 0.5;
+    }
+    return sum / norm;
+  };
 }
 
 /** Write OpenGL/Three.js tangent-space Sobel normal map from tileable heightfield. */
@@ -651,7 +658,12 @@ function buildSobelNormalCanvas(height, W, H, strength) {
   c.height = H;
   const g = c.getContext("2d");
   const img = g.createImageData(W, H);
-  const d = img.data;
+  writeSobelNormals(img.data, height, W, H, strength);
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+function writeSobelNormals(d, height, W, H, strength) {
   const maskX = W - 1;
   const maskY = H - 1;
   for (let y = 0; y < H; y++) {
@@ -677,8 +689,6 @@ function buildSobelNormalCanvas(height, W, H, strength) {
       d[o + 3] = 255;
     }
   }
-  g.putImageData(img, 0, 0);
-  return c;
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +699,9 @@ function buildSobelNormalCanvas(height, W, H, strength) {
  *  R = smooth puddle basins, G = macro resurfacing/weathering breakup,
  *  B = stretched streak/ripple modulation, A = fine aggregate porosity. */
 function buildPuddleNoiseTexture() {
+  const warpX = tileValueNoise(4, 17), warpY = tileValueNoise(4, 53);
+  const basins = tileFbm(4, 4, 101), weather = tileFbm(4, 4, 307);
+  const streaks = tileFbm(8, 3, 619), poresAt = tileFbm(16, 3, 911);
   const N = 512;
   const data = new Uint8Array(N * N * 4);
   const invN = 1 / N;
@@ -697,15 +710,15 @@ function buildPuddleNoiseTexture() {
     for (let x = 0; x < N; x++) {
       const u = x * invN;
       // R: multi-octave smooth organic puddle basins (warped slightly for natural pools)
-      const wx = tileValueNoise(u, v, 4, 17) * 0.08;
-      const wy = tileValueNoise(u, v, 4, 53) * 0.08;
-      const basin = tileFbm(u + wx, v + wy, 4, 4, 101);
+      const wx = warpX(u, v) * 0.08;
+      const wy = warpY(u, v) * 0.08;
+      const basin = basins(u + wx, v + wy);
       // G: medium-low frequency asphalt resurfacing / macro tonal breakup
-      const macro = tileFbm(u, v, 4, 4, 307);
+      const macro = weather(u, v);
       // B: medium-high frequency streak/wind variation
-      const streak = tileFbm(u, v, 8, 3, 619);
+      const streak = streaks(u, v);
       // A: fine porosity & damp-rim granulation
-      const pores = tileFbm(u, v, 16, 3, 911);
+      const pores = poresAt(u, v);
       const o = (y * N + x) * 4;
       data[o]     = Math.max(0, Math.min(255, (basin * 255) | 0));
       data[o + 1] = Math.max(0, Math.min(255, (macro * 255) | 0));
@@ -727,7 +740,7 @@ function buildPuddleNoiseTexture() {
  *  - Longitudinal paver roller passes & compacted wheel-lane tonal depth
  *  - Organic sealed tar-crack veins (seamless across tile borders, lower roughness)
  *  - True 3×3 Sobel tangent-space normal map; the roughness follows the brightness of the picture in the shader. */
-function asphaltPBRMaps(biome = "alpine") {
+function* asphaltPBRMaps(biome = "alpine") {
   const isMoab = biome === "moab";
   const N = 1024;
   const mask = N - 1;
@@ -783,6 +796,7 @@ function asphaltPBRMaps(biome = "alpine") {
     }
   }
 
+  yield 0.44;
   // Layer 3: Subtle low-frequency paver roller ripples & macro stone compaction
   // Precompute small 64×64 periodic grid and bilinearly add (blazing fast at 1024²)
   const G = 64;
@@ -843,6 +857,7 @@ function asphaltPBRMaps(biome = "alpine") {
     }
   }
 
+  yield 0.50;
   // Compose Albedo & Roughness canvases
   const cMap = document.createElement("canvas");
   cMap.width = cMap.height = N;
@@ -888,8 +903,10 @@ function asphaltPBRMaps(biome = "alpine") {
     gMap.fillRect((rnd() * N) | 0, (rnd() * N) | 0, 1 + ((rnd() * 2) | 0), 1 + ((rnd() * 2) | 0));
   }
 
+  yield 0.57;
   // True 3×3 Sobel normal map tuned for crisp fine motorsport SMA tarmac (zero popcorn stucco)
   const cNorm = buildSobelNormalCanvas(height, N, N, 0.85);
+  yield 0.66;
 
   const setup = (canvas, isSRGB) => {
     const t = new THREE.CanvasTexture(canvas);
@@ -912,16 +929,40 @@ function asphaltPBRMaps(biome = "alpine") {
 // 512×512 Lush Alpine Circuit Grass Albedo + Normal Map
 // ---------------------------------------------------------------------------
 
-/** Procedural 512×512 alpine circuit turf texture with mowed striping, organic
- *  FBM mottling, directional grass blades & natural clover/dry-stalk flecks. */
-export function grassTexture() {
-  const N = 512;
-  const c = document.createElement("canvas");
+// Both the apron and valley use the same deterministic pixels. Pass them
+// once between builders for this circuit. Keep separate canvases, sources
+// and textures so a quality toggle, UV change or disposal stays local.
+const grassPixels = new WeakMap(), normalPixels = new WeakMap();
+
+function turfLayer(track, pending, fill, srgb) {
+  const N = 512, c = document.createElement("canvas");
   c.width = c.height = N;
   const g = c.getContext("2d");
-  const img = g.createImageData(N, N);
-  const d = img.data;
+  let img = track && pending.get(track);
+  if (img) pending.delete(track);
+  else {
+    img = g.createImageData(N, N);
+    fill(img.data, N);
+    if (track) pending.set(track, img);
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+export function grassTexture(track) {
+  return turfLayer(track, grassPixels, fillGrass, true);
+}
+
+/** Procedural 512×512 alpine circuit turf texture with mowed striping, organic
+ *  FBM mottling, directional grass blades & natural clover/dry-stalk flecks. */
+function fillGrass(d, N) {
   const invN = 1 / N;
+  const broad = tileFbm(4, 3, 409), clumps = tileValueNoise(24, 733);
+  const grainAt = tileValueNoise(64, 977), warmth = tileValueNoise(8, 881);
   let s = 0x51a7beef;
   const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), s / 4294967296);
 
@@ -931,12 +972,12 @@ export function grassTexture() {
     const mowerStripe = Math.tanh(Math.sin(v * Math.PI * 8) * 3) * 1.2;
     for (let x = 0; x < N; x++) {
       const u = x * invN;
-      const macro = (tileFbm(u, v, 4, 3, 409) - 0.5) * 40;
-      const clump = (tileValueNoise(u, v, 24, 733) - 0.5) * 46;
-      const micro = (tileValueNoise(u, v, 64, 977) - 0.5) * 28;
+      const macro = (broad(u, v) - 0.5) * 40;
+      const clump = (clumps(u, v) - 0.5) * 46;
+      const micro = (grainAt(u, v) - 0.5) * 28;
       const grain = (rnd() - 0.5) * 34;
       const delta = mowerStripe + macro + clump + micro + grain;
-      const warm = (tileValueNoise(u, v, 8, 881) - 0.5) * 18;
+      const warm = (warmth(u, v) - 0.5) * 18;
       const o = (y * N + x) * 4;
       d[o]     = Math.max(0, Math.min(255, Math.round(196 + delta * 0.72 + warm)));
       d[o + 1] = Math.max(0, Math.min(255, Math.round(218 + delta * 0.96 + warm * 0.3)));
@@ -944,13 +985,6 @@ export function grassTexture() {
       d[o + 3] = 255;
     }
   }
-  g.putImageData(img, 0, 0);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
 }
 
 /** 256×256 woven synthetic emerald Astroturf texture with micro-tuft grain. */
@@ -989,10 +1023,14 @@ function astroTurfTexture() {
 
 /** Matching 512×512 tangent-space normal map for alpine turf so golden-hour sun
  *  grazes hillside meadows and mowed circuit verges with realistic depth. */
-export function grassNormalMap() {
-  const N = 512;
+export function grassNormalMap(track) {
+  return turfLayer(track, normalPixels, fillGrassNormals, false);
+}
+
+function fillGrassNormals(d, N) {
   const height = new Float32Array(N * N);
   const invN = 1 / N;
+  const clumps = tileFbm(8, 3, 521), blades = tileValueNoise(48, 947);
   let s = 0x77b4c9e1;
   const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0), s / 4294967296);
 
@@ -1002,16 +1040,12 @@ export function grassNormalMap() {
     const rowOff = y * N;
     for (let x = 0; x < N; x++) {
       const u = x * invN;
-      const clump = tileFbm(u, v, 8, 3, 521) * 0.55;
-      const blade = tileValueNoise(u, v, 48, 947) * 0.25;
+      const clump = clumps(u, v) * 0.55;
+      const blade = blades(u, v) * 0.25;
       height[rowOff + x] = clump + blade + stripe + rnd() * 0.16;
     }
   }
-  const cNorm = buildSobelNormalCanvas(height, N, N, 1.35);
-  const tex = new THREE.CanvasTexture(cNorm);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
-  return tex;
+  writeSobelNormals(d, height, N, N, 1.35);
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1081,7 @@ function checkerTexture() {
   }
   // Heavy twin launch rubber burnouts + asphalt stone-bleed chips through weathered paint
   const img = g.getImageData(0, 0, W, H);
+  const treadAt = tileValueNoise(12, 313), stoneAt = tileValueNoise(48, 709);
   const d = img.data;
   for (let y = 0; y < H; y++) {
     const v = y / H;
@@ -1060,8 +1095,8 @@ function checkerTexture() {
         Math.exp(-Math.pow((u - 0.63) / 0.036, 2)) +
         Math.exp(-Math.pow((u - 0.74) / 0.036, 2));
       const groove = Math.min(1.0, (burnoutL + burnoutR) * 0.85);
-      const tireTread = 0.72 + 0.28 * Math.sin(x * 0.42 + tileValueNoise(u, v, 12, 313) * 4.0);
-      const stoneNoise = tileValueNoise(u, v, 48, 709);
+      const tireTread = 0.72 + 0.28 * Math.sin(x * 0.42 + treadAt(u, v) * 4.0);
+      const stoneNoise = stoneAt(u, v);
       const fineChip = rnd();
       const bleed = (fineChip > 0.885 || (stoneNoise > 0.76 && fineChip > 0.62)) ? (0.35 + 0.50 * rnd()) : 0.0;
       const grit = (rnd() - 0.5) * 24;
@@ -2082,7 +2117,16 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
 // Track Mesh Builder
 // ---------------------------------------------------------------------------
 
+// Non-browser consumers and geometry tests can still build the whole
+// circuit synchronously. Both entry points execute the same sequence.
 export function buildTrackMeshes(track) {
+  const build = buildTrackSections(track);
+  let step = build.next();
+  while (!step.done) step = build.next();
+  return step.value;
+}
+
+export function* buildTrackSections(track) {
   const group = new THREE.Group();
   group.userData.generated = true; // its pictures may be halved on the low step
   const n = track.S;
@@ -2179,8 +2223,8 @@ export function buildTrackMeshes(track) {
     terrainGeo.setAttribute("aMow", new THREE.BufferAttribute(mowMask, 1));
     terrainGeo.setAttribute("aVergeEdge", new THREE.BufferAttribute(vergeEdge, 1));
   }
-  const turfTex = grassTexture();
-  const turfNorm = grassNormalMap();
+  const turfTex = grassTexture(track);
+  const turfNorm = grassNormalMap(track);
   const turfWetUniform = { value: 0.0 };
   const grassMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -2206,6 +2250,7 @@ export function buildTrackMeshes(track) {
   group.add(cullIndexedLoop(terrain, 320));
   group.userData.grassMat = grassMat;
   group.userData.grassTex = turfTex;
+  yield 0.19;
 
   // Fast exact rendered-terrain elevation sampler for 2x subdivided kerbs & Astroturf grounding
   const sampleExactTerrY = (() => {
@@ -2353,7 +2398,9 @@ export function buildTrackMeshes(track) {
     normals.setXYZ(last, avg.x, avg.y, avg.z);
   }
 
-  const pbrMaps = asphaltPBRMaps(biome);
+  yield 0.31;
+  const pbrMaps = yield* asphaltPBRMaps(biome);
+  yield 0.78;
   const seamHashTex = new THREE.DataTexture(microSync.seamHashBytes, microSync.seamCount, 1, THREE.RGBAFormat);
   seamHashTex.wrapS = THREE.ClampToEdgeWrapping;
   seamHashTex.wrapT = THREE.ClampToEdgeWrapping;
@@ -2908,6 +2955,7 @@ varying vec3 vMarkWorld;`,
     }
   }
 
+  yield 0.84;
   // ---- 3D Sculpted Sawtooth Chamfered Kerbs + Terrain-Hugging Tapered Astroturf
   const kerbMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
@@ -3348,6 +3396,7 @@ varying vec3 vMarkWorld;`,
     return g;
   };
 
+  yield 0.94;
   // ---- Checkered Start/Finish Line + Staggered Grid Boxes + Sector Strips
   let startMat = null;
   let gridMat = null;
