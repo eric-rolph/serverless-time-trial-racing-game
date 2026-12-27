@@ -26,6 +26,22 @@ Apex is an open-wheel racing sim that runs in your browser. Drive against the cl
 | --- | --- |
 | ![Cockpit view with steering wheel display and mirrors](docs/assets/apex-cockpit.jpg) | ![Approaching a braking board on a wet straight](docs/assets/apex-wet.jpg) |
 
+## After the flag
+
+A clean time trial or an on-track online win starts a cooldown lap. The result is already recorded. Choose **Pits** (P or the left face button) to jump to pit entry, or **Results** (Esc or the bottom face button) to skip the film. Reduced motion goes straight to results.
+
+The crew reacts to this finish. Your best helmet-off look stays on this device, even after a slower lap.
+
+| Look | How to earn it |
+| --- | --- |
+| Paper bag | Complete a clean lap |
+| Crayon | Earn bronze or improve an existing personal best |
+| Cartoon | Earn silver or beat a rival ghost |
+| Portrait | Earn gold |
+| Champion | Beat gold by at least 2%, beat the first-place ghost or win an online race on track |
+
+The face changes are cosmetic. Clearing site data resets the unlocks. Neither a skipped film nor a missing picture changes a lap, a replay or a race result.
+
 ## Controls
 
 Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow the [calibration steps](docs/DRIVING-GUIDE.md#calibrate-a-wheel-and-pedals).

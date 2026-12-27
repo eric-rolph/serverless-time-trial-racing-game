@@ -6,6 +6,7 @@
 //   DriverFigure one skinned mesh with one material: overalls, gloves, boots, helmet, face, hair and what is carried
 //
 // Frames are right-handed, y up, +z ahead, +x to the left, like the car's.
+import { paintPortrait, showPortrait, PORTRAIT_NORMAL, PORTRAIT_VERTEX, PORTRAIT_FRAGMENT } from "./driver-portrait.js";
 import { FIGURE, FIGURE_DATA } from "./driver-figure-mesh.js";
 import { CH } from "./crew-space.js";
 import { sway } from "./crew-motion.js";
@@ -672,6 +673,17 @@ export class Body {
     fromAxes(_q, _a, _c, h);
     qmul(rot[l.b.fore], _q, l.back);
     copy(pos[l.b.fore], l.elbow);
+    // A free greeting has no handle or palm target to support. Keep
+    // the knuckles over the forearm even as the elbow changes direction.
+    if (l.greeting) {
+      const bend = Math.acos(clamp(dot(_a, _e), -1, 1));
+      const limit = .50 - .24 * l.curl;
+      if (bend > limit) {
+        unit(_x1, cross(_x1, _a, _e));
+        spin(_e, _e, _x1, limit - bend);
+        spin(_f, _f, _x1, limit - bend);
+      }
+    }
     cross(_b, _e, _f);
     fromAxes(_r, _e, _f, _b);
     qmul(rot[l.b.hand], _r, l.handBack);
@@ -1008,6 +1020,7 @@ export class Mover {
     set(h.p, 0, 0, 0);
     h.q.set([0, 0, 0, 1]);
     this.body.stiff = this.body.tight = this.body.close = false;
+    this.body.right.greeting = false;
     for (const l of this.body.limbs) {
       l.bendA.fill(0);
       l.bendL.fill(0);
@@ -1094,6 +1107,7 @@ export class Mover {
   /** Feet on the ground again under their own control; comes up from whatever pose it was. */
   onFeet(d = 0.7) {
     this.body.stiff = this.body.tight = this.body.close = false;
+    this.body.right.greeting = false;
     for (let i = 0; i < 2; i++) {
       const e = this.feet[i], g = this.gait[i];
       if (e.auto) continue;
@@ -1830,12 +1844,13 @@ function drawNames(doc, teams) {
   return c;
 }
 
-const VERT_HEAD = "attribute vec2 aLook;\nuniform mat4 uHelmInv;\nuniform vec2 uHood;\nvarying vec3 vRest;\nvarying vec3 vRestN;\nvarying vec2 vFigUv;\nvarying vec2 vLook;\n";
+const VERT_HEAD = "uniform vec2 uPortrait;\nattribute vec2 aLook;\nuniform mat4 uHelmInv;\nuniform vec2 uHood;\nvarying vec3 vRest;\nvarying vec3 vRestN;\nvarying vec2 vFigUv;\nvarying vec2 vLook;\n";
 // The balaclava is the skin of the head, painted and drawn smooth. Its lower edge is higher in front: there he pulls.
 const VERT_NORMAL = `#include <beginnormal_vertex>
   float figEdge = position.y - 0.35 * position.z - uHood.y, figCloth = abs(aLook.x - 3.0) < 0.5 && uHood.x > 0.5 && figEdge > 0.0 ? 1.0 : 0.0;
   float figEye = (1.0 - smoothstep(0.045, 0.066, abs(position.x))) * (1.0 - smoothstep(0.020, 0.036, abs(position.y - 1.680))) * step(0.03, position.z);
-  if (figCloth > 0.5) objectNormal = normalize(mix(objectNormal, normalize(vec3(position.x, (position.y - 1.650) * 0.7, position.z + 0.004)), 0.72 * (1.0 - figEye)));`;
+  if (figCloth > 0.5) objectNormal = normalize(mix(objectNormal, normalize(vec3(position.x, (position.y - 1.650) * 0.7, position.z + 0.004)), 0.72 * (1.0 - figEye)));
+  ${PORTRAIT_NORMAL}`;
 const VERT = `#include <begin_vertex>
   vLook = aLook; vFigUv = uv; vRest = position; vRestN = objectNormal;
   if (abs(aLook.x - 5.0) < 0.5) { vRest = (uHelmInv * vec4(position, 1.0)).xyz; vRestN = normalize(mat3(uHelmInv) * objectNormal); }
@@ -1846,8 +1861,10 @@ const VERT = `#include <begin_vertex>
     transformed += objectNormal * (0.0024 * sin(position.x * 210.0 + position.y * 60.0) * sin(position.z * 150.0 - position.y * 80.0) - 0.0026); // hours under a helmet: flat and in strands
     if (uHood.x > 0.5) { float k = smoothstep(-0.005, 0.015, figEdge); vec3 mid = vec3(0.0, 1.665, -0.005); transformed = mix(transformed, mid + (transformed - mid) * 0.80, k); transformed.z = max(transformed.z, mix(-1.0, -0.07, k)); }
   }
+  ${PORTRAIT_VERTEX}
   if (abs(aLook.x - ${PART_LIMP}.0) < 0.5) vRest = vec3(0.0, 1.0, 0.0);`;
-const FRAG_HEAD = `uniform sampler2D uSuitMask; uniform sampler2D uNames; uniform sampler2D uHMap; uniform sampler2D uHNrm; uniform sampler2D uHOrm;
+const FRAG_HEAD = `uniform vec2 uPortrait; uniform sampler2D uPortraitMap;
+uniform sampler2D uSuitMask; uniform sampler2D uNames; uniform sampler2D uHMap; uniform sampler2D uHNrm; uniform sampler2D uHOrm;
 uniform vec3 uDark; uniform vec3 uPri; uniform vec3 uAcc; uniform vec3 uPipe; uniform vec3 uInk; uniform vec3 uHelmetPri; uniform vec3 uSkin; uniform vec3 uHair; uniform vec3 uHoodCol; uniform vec3 uIris;
 uniform vec2 uHood; uniform float uRow; uniform float uBelts; uniform vec3 uEye; uniform float uBeard; uniform float uDust; uniform vec2 uBare;
 varying vec3 vRest; varying vec3 vRestN; varying vec2 vFigUv; varying vec2 vLook;
@@ -1882,6 +1899,7 @@ const FRAG = `
   } else if (part == 1) { if (!limp) mk.r *= 1.0 - smoothstep(-0.0105, -0.0095, dot(vec3(abs(vRest.x), vRest.yz) - vec3(${num(WRIST[0])}, ${num(WRIST[1])}, ${num(WRIST[2])}), vec3(${FIGURE.palm.map(num).join(", ")}))); c = mix(mix(uDark * 0.92, uPri * 0.9, mk.r), uPipe, mk.g) * (1.0 - 0.4 * mk.b); figRough = 0.82; if (!limp && (vRest.x > 0.0 ? uBare.x : uBare.y) > 0.5) { float cuff = smoothstep(0.6115, 0.6125, along); c = mix(uDark, uSkin * (0.92 + 0.14 * figNoise(vRest * 150.0)), cuff); figRough = mix(0.9, 0.55, cuff); } }
   else if (part == 2) { c = mix(mix(mix(vec3(0.018), uPri, mk.r), uPipe, mk.g), vec3(0.55), mk.b * 0.6); figRough = 0.62; }
   else if (part == 9) { c = vec3(0.055); figRough = 0.95; }
+  ${PORTRAIT_FRAGMENT}
   else if (part == 3) {
     vec3 p = vRest; float ax = abs(p.x), n = figNoise(p * 160.0), front = step(0.055, p.z); c = uSkin * (0.94 + 0.12 * n);
     vec3 ck = (vec3(ax, p.yz) - vec3(0.044, 1.640, 0.070)) * 38.0; c = mix(c, uSkin * vec3(1.12, 0.74, 0.68), 0.45 * exp(-dot(ck, ck)) + 0.25 * exp(-pow((p.y - 1.640) * 90.0, 2.0) - pow(ax * 60.0, 2.0)) * step(0.09, p.z)); c = mix(c, uSkin * vec3(1.05, 0.78, 0.72), step(0.0775, ax) * 0.5);
@@ -1924,6 +1942,8 @@ export class FigureKit {
     this.THREE = THREE;
     this.atmosphere = applyWorldAtmosphere;
     this.teams = teams;
+    this.doc = doc;
+    this.bones = BONES;
     const f = withGloves(readFigure()), src = scene?.getObjectByName?.("AR-01 / hero helmet");
     let helm = null;
     src?.traverse?.((o) => { if (o.isMesh && !helm) helm = o; });
@@ -2013,6 +2033,14 @@ export class FigureKit {
     this.geometry.dispose();
     this.mask.dispose();
     this.names.dispose();
+    this.faces?.then(image => image?.close?.());
+    this.paper?.dispose();
+    this.disposed = true;
+    this.championReady?.then(hero => {
+      hero?.geometry.dispose();
+      hero?.map.dispose();
+      hero?.map.image.close?.();
+    });
   }
 }
 
@@ -2021,9 +2049,13 @@ export class DriverFigure {
     const { THREE } = kit, col = (h) => ({ value: new THREE.Color(h) }), val = (value) => ({ value });
     this.kit = kit;
     this.u = { uSuitMask: val(kit.mask), uNames: val(kit.names), uHMap: val(kit.hMap), uHNrm: val(kit.hNrm), uHOrm: val(kit.hOrm), uHelmInv: val(kit.helmInv), uDark: col(SUIT_DARK), uPri: col(0x888888), uAcc: col(0xcccccc), uPipe: col(0xffffff), uInk: col(0xffffff), uHelmetPri: col(0xffffff), uSkin: col(SKINS[0]), uHair: col(HAIRS[0]), uHoodCol: col(0xdedcd4), uIris: col(IRISES[0]), uHood: val(new THREE.Vector2(1, 1.4)), uRow: val(0), uBelts: val(1), uEye: val(new THREE.Vector3()), uBeard: val(0), uDust: val(0), uBare: val(new THREE.Vector2()) };
+    this.portrait = null;
+    this.portraitBare = false;
+    this.u.uPortrait = val(new THREE.Vector2(-1, -1));
+    this.u.uPortraitMap = val(kit.mask);
     const mat = this.material = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.045 });
     mat.userData.hasAtmo = true;
-    mat.customProgramCacheKey = () => "apex_driver_figure_2";
+    mat.customProgramCacheKey = () => "apex_driver_figure_3";
     mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, this.u);
       s.vertexShader = VERT_HEAD + s.vertexShader.replace("#include <beginnormal_vertex>", VERT_NORMAL).replace("#include <begin_vertex>", VERT);
@@ -2057,6 +2089,8 @@ export class DriverFigure {
   dispose() {
     this.mesh.removeFromParent();
     this.mesh.skeleton.dispose();
+    this.portraitMap?.dispose();
+    this.portraitMap = null;
     this.material.dispose();
   }
   /** Overalls of a team and a face of one's own. */
@@ -2084,6 +2118,15 @@ export class DriverFigure {
     this.hairB = r(5) < 0.35;
     u.uBeard.value = this.hairB ? 0 : r(6) < 0.45 ? 0.35 + 0.65 * r(7) : 0.12;
     u.uDust.value = 0;
+    if (this.portrait !== null) paintPortrait(this);
+  }
+  /** The default (null) is the ordinary driver. Levels 0..4 are an
+   * artistic progression on the bare face only, even when carrying a helmet. */
+  setPortrait(level = null) {
+    this.portrait = Number.isInteger(level) && level >= 0 && level <= 4 ? level : null;
+    const pending = paintPortrait(this);
+    showPortrait(this);
+    return pending;
   }
   /** Whoever sits in a car is drawn where the car is drawn, also when it is put there after the pose was made. Null: on his own feet. */
   seat(car) {
@@ -2108,7 +2151,7 @@ export class DriverFigure {
     const b = m.body,
       P = m.props,
       H = P.helmet,
-      bare = H.f !== AT.HEAD && m.hood.v < 0.96,
+      bare = (H.f !== AT.HEAD || (!H.on && this.portrait !== null)) && m.hood.v < 0.96,
       size = (i, k) => set(b.size[i], k, k, k),
       put = (i, p, on) => {
       copy(b.pos[i], p.wp);
@@ -2151,6 +2194,8 @@ export class DriverFigure {
       e[14] = p[2];
     }
     const u = this.u, h = clamp(m.hood.v, 0, 1);
+    this.portraitBare = !hide && h === 0 && (!H.on || H.f !== AT.HEAD);
+    showPortrait(this);
     u.uHood.value.set(h > 0 ? 1 : 0, mix(1.835, 1.42, h));
     u.uBelts.value = clamp(m.belts.v, 0, 1);
     u.uBare.value.set(m.bare[0], m.bare[1]);

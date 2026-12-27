@@ -330,6 +330,11 @@ export class PitStops {
     if (!crew.rows || livery !== this._livery) { this._livery = livery; crew.dress(this.figures, this._look3(livery), this._look3(livery, true)); }
     this.out[0] = true;
     if (this.player) this._track(car, this.player, dt, 0, 0);
+    if (this.welcome) {
+      this.welcome.draw(dt, crew, this.figures);
+      for (let h = 0; h < 4; h++) this._hose(h, 0, null);
+      return;
+    }
     if (b.serving && !car.serving) { car.rest = car.y; for (let k = 0; k < 4; k++) this.fitted[k] = false; this._base0(); }
     if (!b.serving && !b.released) { car.rest = car.y; }
     car.lift = Math.max(0, car.y - (car.rest ?? car.y));

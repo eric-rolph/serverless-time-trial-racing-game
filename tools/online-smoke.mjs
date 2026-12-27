@@ -461,6 +461,17 @@ async function completeLap(rematch = false) {
     for (const p of pages) assert.equal((await p.locator("#onlineVerdict").innerText()).toLowerCase(), "ai " + (winner - 1) + " wins");
   } else {
     const page = pages[winner];
+    if (world.result.reason === "Finish") {
+      await page.locator("#finishFilm").waitFor({ state: "visible" });
+      assert.equal(await pages[1 - winner].locator("#finishFilm").isVisible(), false);
+      assert.equal(await page.locator("#onlineRoom").isVisible(), false);
+      await page.locator("#toPits").click();
+      await page.locator("#toPits").waitFor({ state: "hidden" });
+      await picture(page, rematch ? "winner-again" : "winner");
+      await page.locator("#toResults").click();
+      assert.equal(await page.evaluate(() => window.__sttr.online().stamp), world.stamp());
+    }
+    await page.locator("#onlineVerdict").waitFor({ state: "visible" });
     assert.equal((await page.locator("#onlineVerdict").innerText()).toLowerCase(), "you win");
     const minis = page.locator("#sectors .miniSec");
     assert.ok(await minis.count() > 0);

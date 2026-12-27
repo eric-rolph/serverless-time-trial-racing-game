@@ -13,7 +13,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   const relay = el("Relay"), ticket = el("Ticket");
   const three = el("Three"), distance = el("Distance");
   three.onchange = () => { distance.textContent = three.checked ? "3 laps" : "1 lap"; };
-  let stopClock, nextInterval = 0;
+  let stopClock, nextInterval = 0, finished = null, presenting = null;
   const interval = el("Interval"), practice = el("Practice");
   const canInvite = () => !!(globalThis.isSecureContext && globalThis.crypto?.subtle && globalThis.RTCPeerConnection);
   const localHint = el("Local").textContent;
@@ -133,6 +133,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     stopClock = null;
     link?.close();
     if (race?.practice) log = null;
+    finished = presenting = null;
     link = race = null;
     busy = preparing = false;
     clearCodes();
@@ -204,9 +205,19 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       el("Verdict").textContent = out ? "You’re out" : r.practice && reason === "Retirement" ? "Retired"
         : winner === -1 ? reason : winner === r.seat ? "You win" : won;
       el("Hud").hidden = true;
-      if (!box.open && !reviewing) box.showModal();
-      capture(r);
-      finish();
+      // A rematch request may arrive during the winner's lap. Seal the
+      // tape first and leave the network running while the film plays.
+      if (finished !== r.result) {
+        const result = finished = r.result;
+        capture(r);
+        presenting = result;
+        if (!finish(r, () => {
+          if (r !== race || presenting !== result || r.result !== result) return;
+          presenting = null;
+          if (!box.open && !reviewing) box.showModal();
+        })) presenting = null;
+      }
+      if (!presenting && !box.open && !reviewing) box.showModal();
       if (r.practice) status(out ? r.world.incidents.findLast(e => e.seats.includes(0))?.kind ?? "Out" : "");
       else status(r.peerReady ? "Rival ready for a rematch." : "Agreed · " + r.delay + " ms buffer · " + waitCount(r.stalls));
     } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : link.relayed ? "Relay connected. Choose Ready to race." : "Connected directly. Choose Ready to race.");
