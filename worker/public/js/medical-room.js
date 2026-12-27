@@ -183,6 +183,18 @@ export class BodyRoom {
       const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = z + q + GAP + (this.van.open ? 0 : 0.04) - this.van.z - this.van.lean * y;
       if (d > 0 && d < 0.8 && Math.abs(x) < this.van.x + 0.02 && y < this.van.y && !(this.van.open && Math.abs(x) < 0.82 && y > 0.7)) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, 0, 0, -1, wa, wb); }
     }
+    // A hand cradling the head needs room to turn as the chin comes
+    // up. Keep the straight palm target outside a conservative inner
+    // sphere, before rotating the glove to follow the curved shell.
+    if (k && this.shell) {
+      const x = B[0] - this.shell[0], y = B[1] - this.shell[1], z = B[2] - this.shell[2];
+      const length = Math.hypot(x, y, z) || 1e-6;
+      if (length < 0.149) {
+        const d = 0.149 - length;
+        deep = Math.max(deep, d);
+        this._push(A, B, 1, d, x / length, y / length, z / length, wa, wb);
+      }
+    }
     const tx = k ? A[0] + (B[0] - A[0]) * 1.23 : B[0], ty = k ? A[1] + (B[1] - A[1]) * 1.23 : B[1], tz = k ? A[2] + (B[2] - A[2]) * 1.23 : B[2], long = k ? 1.23 : 1;
     if (this.nHim && !k) for (let j = 0; j < this.nHim; j++) { segments(A[0], A[1], A[2], tx, ty, tz, this.him, j * 7); const d = r + this.him[j * 7 + 6] - _g[2]; if (d > 0) { deep = Math.max(deep, d); this._push(A, B, _g[0], d, _q[0] / (_g[2] || 1), _q[1] / (_g[2] || 1), _q[2] / (_g[2] || 1), wa, wb); } }
     for (const b of this.list) {
@@ -218,7 +230,42 @@ export class BodyRoom {
     const C = this.C[p.id], S = this.S3, E = this.E, H = this.H, o = (4 + i * 3) * 7, f = 1.23;
     for (let a = 0; a < 3; a++) { C[o + a] = S[a]; C[o + 3 + a] = E[a]; C[o + 7 + a] = E[a]; C[o + 10 + a] = E[a] + (H[a] - E[a]) * 0.79; C[o + 14 + a] = E[a] + (H[a] - E[a]) * 0.9; C[o + 17 + a] = E[a] + (H[a] - E[a]) * f; }
   }
+  // The collision solver follows the shoulder. A glove supporting the driver
+  // must also have a continuous path in the frame of the car, even as the
+  // medic leans over or takes their weight off the rail.
+  _guide(p, prev, dt) {
+    const S = this.S3, E = this.E, H = this.H;
+    const dx = H[0] - prev[0], dy = H[1] - prev[1], dz = H[2] - prev[2];
+    const step = (p.role === "MEDIC" ? 1.64 : 2.72) * dt;
+    const distance = Math.hypot(dx, dy, dz);
+    if (distance <= step) return;
+    const k = step / distance;
+    // Keep the elbow in its chosen plane. On the line from shoulder to
+    // wrist the projection of the upper arm follows the law of cosines.
+    const x = prev[0] + dx * k - S[0], y = prev[1] + dy * k - S[1], z = prev[2] + dz * k - S[2];
+    const length = Math.hypot(x, y, z);
+    if (length < 1e-6) return;
+    const ax = x / length, ay = y / length, az = z / length;
+    const ex = E[0] - S[0], ey = E[1] - S[1], ez = E[2] - S[2], t = ex * ax + ey * ay + ez * az;
+    const bx = ex - ax * t, by = ey - ay * t, bz = ez - az * t;
+    const norm = Math.hypot(bx, by, bz);
+    if (norm < 1e-6) return;
+    const u = U * p.scale, f = F * p.scale, reach = clamp(length, 0.16 * p.scale, u + f - 0.002);
+    const along = (u * u - f * f + reach * reach) / (2 * reach);
+    const height = Math.sqrt(Math.max(0, u * u - along * along)) / norm;
+    E[0] = S[0] + ax * along + bx * height;
+    E[1] = S[1] + ay * along + by * height;
+    E[2] = S[2] + az * along + bz * height;
+    H[0] = S[0] + ax * reach;
+    H[1] = S[1] + ay * reach;
+    H[2] = S[2] + az * reach;
+  }
   _arm(p, i, cut, dt = 0) {
+    // Hold the helmet steady while its bearers are reaching over the
+    // cockpit. The other arms need full freedom to clear the halo.
+    const carrying = this.S.shot?.steadyHands;
+    const steady = carrying && (p.role === "MEDIC" || !this.S.shot.front);
+    this.shell = steady ? this.S.helmetCenter(p.hands[i]) : null;
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
     const k = h.on ? ease(h.t) : 0; for (let a = 0; a < 3; a++) T[a] = H[a] + (h.at[a] - H[a]) * k;
@@ -239,7 +286,9 @@ export class BodyRoom {
       for (let a = 0; a < 3; a++) { E[a] = A.keep[a]; } H.set(this._kh ??= new Float64Array(3)); H.set(this.bH);
       A.bent = Math.hypot(E[0] - e[0], E[1] - e[1], E[2] - e[2]) > 0.004 || Math.hypot(H[0] - g[0], H[1] - g[1], H[2] - g[2]) > 0.004;
     } else {
-      if (!p.bracing && !A.bent && !p.pushed) { // free as it is?
+      // Keep the previous chain while a bearer changes holds. Switching
+      // back to the free pose mid-reach can skip the last part of the arc.
+      if (!carrying && !p.bracing && !A.bent && !p.pushed) { // free as it is?
         for (let a = 0; a < 3; a++) E[a] = e0[a];
         const x = this._pre ??= new Float64Array(6); for (let a = 0; a < 3; a++) { x[a] = E[a]; x[3 + a] = H[a]; }
         const d = Math.max(this._way(p, i, 0, S, E, R_UP * s, 0, 1), this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1)), moved = Math.abs(E[0] - x[0]) + Math.abs(E[1] - x[1]) + Math.abs(E[2] - x[2]) + Math.abs(H[0] - x[3]) + Math.abs(H[1] - x[4]) + Math.abs(H[2] - x[5]);
@@ -260,10 +309,12 @@ export class BodyRoom {
       }
       A.bent = Math.hypot(E[0] - e0[0], E[1] - e0[1], E[2] - e0[2]) > 0.006;
     }
-    if (p.bracing || A.bent || p.pushed || h.on) {
+    if (steady && !cut && A.grasp) this._guide(p, A.grasp, dt);
+    if (steady || p.bracing || A.bent || p.pushed || h.on) {
       const side = i ? -1 : 1, a = i ? 8 : 5;
       armFrom(p.P, side, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]);
-      if (p.bracing && !cut && p.P[a + 2] < 0.65) {
+      const changing = carrying && h.on && h.t < 1;
+      if ((steady || changing || p.bracing) && !cut && p.P[a + 2] < 0.65) {
         // Near extension the elbow can change sides while the wrist hardly
         // moves. Limit twist as Person.write does, then aim at the same wrist.
         const delta = p.P[18 + i] - p.hung[i], angle = Math.atan2(Math.sin(delta), Math.cos(delta));
@@ -282,6 +333,7 @@ export class BodyRoom {
       h.now[3] = p.P[18 + i];
     }
     for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; }
+    if (steady) (A.grasp ??= new Float64Array(3)).set(H);
     this._put(p, i);
   }
 

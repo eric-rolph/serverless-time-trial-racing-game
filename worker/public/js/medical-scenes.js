@@ -7,6 +7,7 @@
  * board with handles, he is carried feet first and loaded head first, and the screens go up before anything else when it is bad.
  */
 import { AT } from "./driver-figure.js";
+import { receive } from "./medical-transfer.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
 export const VAN = Object.freeze({ PICKUP: 0, MEDICAL: 1, TRUCK: 2, AMBULANCE: 3 });
@@ -127,51 +128,99 @@ function lift(S, k) {
   const quick = k.quick || !awake && !k.trapped, q = quick ? 0.68 : 1; // nobody waits for a board when he does not answer
   S.dSeat({ bare: true, awake, hands: "chest" }); S.collar = !quick;
   m.alert.to(0, 0); m.lookFree(6);
+  // Cross the wrists while the shoulders are still below the lip.
+  // Aim the elbows down the rib cage rather than out over the hoop.
+  S.do(0.52 * q, () => {
+    for (let i = 0; i < 2; ++i) {
+      const s = i ? -1 : 1;
+      S.dHand(i, AT.CHEST, [-s * 0.028, i ? 0.053 : -0.01, i ? 0.163 : 0.176],
+        [-s * 0.94, 0.19, -0.05], [0, -0.1, -1], 0.94 * q,
+        { grip: "soft", pole: [s * 0.018, -1, 0.23] });
+    }
+  });
   const head = S.who("aid", "MEDIC", 0), a = S.who("m1"), b = S.who("m2"), c = S.who("f1", "FIRE"), e = S.who("m4"), doc = S.who("doc", "MEDIC", 1);
-  // where his hips are, in the axes of the car: height, back, lean of the trunk, and how far the knees are drawn up
-  const way = (t) => line([[0, 0.25, 0.13, -0.95, 0], [1.6 * q, 0.25, 0.13, -0.95, 0], [4.4 * q, 0.62, -0.02, -0.72, 0.8], [7.0 * q, 0.985, -0.03, -0.70, 1], [20, 0.985, -0.03, -0.70, 1]], t), side = (t) => mix(0, 0.05, ease((t - 7.0 * q) / 2.2)); // as far as those on the other side can still hold him
+  // Make room for the feet before the second lift. Both knees pass
+  // between the side rails. The boots stay behind the front crossbar
+  // until their soles clear it, then swing forward over the nose.
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
   S.every((t) => {
-    const p = way(t), x = side(t); if (t < 1.5 * q) return;
-    S.dHips(AT.CAR, [x, p[0], p[1]], 0, p[2], 0, 0); S.dBend(mix(0.25, quick ? 0.22 : 0.16, ease((t - 1.5 * q) / 3)), 0, 0, 0);
+    const u = t / q;
+    if (u < 1.5) return;
+    const lift = ease((u - 1.6) / 2.8), rise = ease((u - 4.4) / 2.6);
+    const height = 0.25 + 0.37 * lift + 0.365 * rise;
+    const x = 0.05 * ease((u - 7.2) / 1.85);
+    S.dHips(AT.CAR, [x, height, 0.13 - 0.15 * lift - 0.01 * rise], 0,
+      -0.95 + 0.23 * lift + 0.02 * rise, 0, 0);
+    S.dBend(mix(0.25, quick ? 0.22 : 0.16, ease((u - 1.5) / 3)), 0, 0, 0);
+    const align = ease((u - 1.72) / 1.8), retract = ease((u - 1.89) / 2.32);
+    const clear = ease((u - 6.90) / 1.65);
+    const arch = ease((u - 4.42) / 2.75);
     for (let i = 0; i < 2; i++) {
-      const s = i ? -1 : 1, u = p[3]; // the feet come back out of the tunnel, then hang from the seat
-      S.dFoot(i, AT.CAR, [x + s * mix(0.085, 0.10, u), mix(0.172, p[0] - 0.36, u), mix(0.828, p[1] + 0.62, u)], 0, 0, { pitch: mix(-0.55, 0.25, u), knee: [s * mix(1.4, 0.2, u), 1, 0.4] });
+      const s = i ? -1 : 1;
+      S.dFoot(i, AT.CAR, [
+        x + s * (0.085 - 0.01 * align + 0.02 * clear),
+        0.172 - 0.034 * retract + 0.688 * arch - 0.018 * clear,
+        0.828 - 0.485 * retract + 0.042 * arch + 0.191 * clear,
+      ], 0, 0, {
+        pitch: -0.55 + 0.49 * retract - 0.12 * arch + 0.26 * clear,
+        knee: [s * mix(1.4, 0.058, align), 1, 0.4 + 0.91 * align],
+      });
     }
-    if (!quick) board(S);
   });
-  if (!quick) board(S);
-  holdsHead(S, head, { z: -0.76, SB: 0.72 }); S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 })); S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q, { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 })); /* the knee at the car comes up: the other side is the next man's */ S.do(3.4 * q, () => head.hand(R, S.on(AT.HEAD, -0.150, 0.085, 0.02), 1.0 * q, "FLAT")); S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
+  // Near palm high on the helmet until it clears the headrest. Move
+  // the second glove over the crown before cupping the far side.
+  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
+  head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
+  // Allow extra room for the different head angle on a rapid lift.
+  const crown = quick ? S.on(AT.HEAD, 0.024, 0.268, 0.052) : S.on(AT.HEAD, 0.024, 0.263, 0.044);
+  head.hand(R, crown, 0, "FLAT", 0.72);
+  S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
+  S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.137, 0.080, 0.016), 0.64 * q, "FLAT"));
+  S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.094, 0.243, 0.050), 0.61 * q, "FLAT"));
+  S.do(4.30 * q, () => head.hand(R, S.on(AT.HEAD, -0.174, 0.117, 0.022), 0.72 * q, "FLAT"));
+  S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q,
+    { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 }));
+  S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
   // the vest has handles at the shoulders and at the hips; the knees come within reach only when he is half-way up
   // Each has his place along the car and holds what lies before it: the hand nearer the tail behind, the other one in front of it. The hips stay at the car, only the back comes up.
   // Two begin at his shoulders, under the halo; one hand after the other comes out and takes him again from above. Hips and knees come within reach only then: the two in front wait for them with their hands on the halo.
   const man = (p, x, z, behind, before) => {
-    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = (dz) => S.put(s * 0.47, 1.24, z + dz); p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 }).look(S.on(AT.CHEST, 0, 0.1, 0.1));
+    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = dz => S.onCar(s * 0.461, 0.925, z + dz); p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 }).look(S.on(AT.CHEST, 0, 0.1, 0.1));
     if (front) {
-      p.hand(r, S.onCar(s * 0.30, HALO + 0.015, 0.27), 0).hand(f, S.onCar(s * 0.205, HALO + 0.01, 0.50), 0);
-      S.do(5.0 * q, () => p.hand(r, behind(s), 1.0 * q)); S.do(5.5 * q, () => p.hand(f, before(s), 1.0 * q));
+      p.hand(r, S.onCar(s * 0.49, 0.445, 0.236), 0, "LAY").hand(f, S.onCar(s * 0.205, HALO + 0.01, 0.50), 0);
+      S.do(4.48 * q, () => p.hand(r, S.onCar(s * 0.524, 0.777, 0.127), 0.97 * q, "OPEN"));
+      S.do(5.45 * q, () => p.hand(r, behind(s), 1.42 * q)); S.do(5.32 * q, () => p.hand(f, before(s), 1.33 * q));
     } else {
       p.hand(r, S.on(AT.CHEST, s * 0.16, 0.17, 0.0), 0).hand(f, S.on(AT.CHEST, s * 0.15, 0.13, 0.10), 0);
-      S.do(2.3 * q, () => p.hand(r, out(0.02), 0.6 * q, "OPEN")); S.do(2.9 * q, () => p.hand(r, behind(s), 0.7 * q));
-      S.do(3.2 * q, () => p.hand(f, out(0.12), 0.6 * q, "OPEN")); S.do(3.8 * q, () => p.hand(f, before(s), 0.8 * q));
+      // Take the load in shifts. Draw the rear hand back outside the
+      // cockpit, then come over the rail to the upper strap.
+      const start = 1.83 + (s > 0 ? 0 : 0.16);
+      S.do(start * q, () => p.hand(r, out(-0.16), 0.89 * q, "OPEN"));
+      S.do((start + 0.89) * q, () => p.hand(r, behind(s), 0.89 * q));
+      S.do((start + 1.07) * q, () => p.hand(f, out(0.12), 0.97 * q, "OPEN"));
+      S.do((start + 2.80) * q, () => p.hand(f, before(s), 1.36 * q));
     }
     S.do(2.2 * q, () => p.pose("LEAN_FAR", 2.4 * q, { SB: 0.78 })); S.do(4.8 * q, () => p.pose("LEAN_FAR", 2.2 * q, { SB: front ? 0.42 : 0.30 }));
   };
-  const knee = (s) => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.02, -0.105, -0.13), low = (s) => (quick ? S.on(AT.PELVIS, s * 0.185, 0.01, 0.07) : onBoard(S, s * 0.255, -0.34)), mid = (s) => (quick ? S.on(AT.CHEST, s * 0.195, -0.08, 0.03) : onBoard(S, s * 0.255, -0.12)), high = (s) => (quick ? S.on(AT.CHEST, s * 0.195, 0.085, -0.04) : onBoard(S, s * 0.255, 0.10));
+  const knee = s => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.076, -0.156, -0.098);
+  const low = s => quick ? S.on(AT.PELVIS, s * 0.197, 0.01, 0.094) : onBoard(S, s * 0.255, -0.371, -0.106);
+  const mid = s => quick ? S.on(AT.CHEST, s * 0.195, -0.032, 0.089) : onBoard(S, s * 0.255, -0.05);
+  // Centre both hands on the top handles. The bearer next to the medic
+  // stands a little farther toward the feet to leave room at the helmet.
+  const high = s => quick ? S.on(AT.CHEST, s * 0.198, 0.117, 0.021) : onBoard(S, s * 0.255, 0.10);
   for (const [p, s] of [[a, 1], [b, -1]]) man(p, s * 0.90, 0.53, low, knee);
-  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, -0.05, high, mid);
+  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, s > 0 && !quick ? 0 : -0.05, high, mid);
   doc.at(1.75, 1.15, -2.4).pose("STAND", 0, { SB: 0.12 }).hand(R, S.put(1.35, 1.12, 0.85), 0, "OPEN").look(S.on(AT.CHEST, 0, 0.1, 0.1));
   S.do(quick ? 0.4 : 1.0, () => S.say("doctor", quick ? (k.bleeds ? "He's bleeding. Out, now." : "He can't wait. Out, now.") : "On my count. Three, two, one, up.")); S.do(1.2 * q, () => doc.hand(R, S.put(1.34, 1.24, 0.80), 1.0, "OPEN")); S.do(4.4 * q, () => doc.hand(R, S.put(1.32, 1.32, 0.78), 2.0 * q, "OPEN"));
   S.do(7.2 * q, () => doc.hand(R, null, 0.9));
   if (awake) S.do(5.2, () => S.m.eyes.to(0.35, 0.5));
-  return { d: quick ? 7.0 : 9.4, front: true, later: k.trapped ? "Twenty minutes later" : "", then: awake ? null : (side, e) => wall(S, ["s1", "s2", "s3"], 0, -0.3, 2.9, 3.1, e, true), see: [watch(S), [0, 1.35, 0.1]], cams: [
+  return { d: quick ? 7.0 : 9.4, board: !quick, steadyHands: true, front: true, later: k.trapped ? "Twenty minutes later" : "", then: awake ? null : (side, e) => wall(S, ["s1", "s2", "s3"], 0, -0.3, 2.9, 3.1, e, true), see: [watch(S), [0, 1.35, 0.1]], cams: [
     { from: [1.5, 2.25, 8.8], to: [1.2, 2.15, 8.2], at: [0.05, 1.10, 0.1], fov: 21 },
     { from: [-2.2, 2.25, 8.6], to: [-1.9, 2.15, 8.0], at: [0.05, 1.10, 0.1], fov: 21 },
     { from: [3.6, 2.5, 7.6], to: [3.3, 2.4, 7.0], at: [0.05, 1.10, 0.1], fov: 22 } ] };
 }
 /** The short board goes with his back: a place on it, in the axes of the chest. */
 function onBoard(S, x, y, z = -0.13) { return S.on(AT.CHEST, x, y, z); }
-function board(S) { const F = S.m.frames[AT.CHEST]; S.kit?.set("BOARD", F.p[0], F.p[1], F.p[2], F.q); }
 
 const HANDS_AT = 0.76; // where the bearers hold the rail, before and behind the middle
 function bearer(S, p, sx, sz, faces = 1) {
@@ -184,18 +233,40 @@ function strapped(S, k) {
   const b = S.bed, awake = k.kind === "carried"; Object.assign(S.bedOnGround(2.35, 0.35, 0.292), { on: true, yaw: 0, cover: true, blocks: true });
   S.collar = true; S.dLie({ face: true, awake, arms: "in" });
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), a = S.who("m1"), c = S.who("m2"), e = S.who("f1", "FIRE"), f = S.who("m4");
-  for (const [p, x, z] of [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]]) { bearer(S, p, x, z).pose("SQUAT", 0, { SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75 }).look(S.onBed(0, 0.2, -0.3)); }
+  const four = [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]];
+  for (const [p, x, z] of four) {
+    p.liftingBed = true;
+    bearer(S, p, x, z).pose("SQUAT", 0, {
+      SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75,
+    }).look(S.onBed(0, 0.2, -0.3));
+    p.z -= 0.075;
+  }
   doc.at(b.x + 0.12, b.z - 1.52, 0).pose("KNEES", 0, { SB: 0.42 }).both(S.on(AT.HEAD, 0.12, 0.05, 0.02), S.on(AT.HEAD, -0.12, 0.05, 0.02), 0, "FLAT").look(S.on(AT.HEAD, 0, 0.05, 0.1));
-  aid.at(b.x + 1.02, b.z + 0.02, TO_CAR).pose("KNEE", 0, { SB: 0.55 }).both(S.onBed(0.12, 0.27, -0.05), S.onBed(0.02, 0.27, -0.03), 0, "WORK").look(S.onBed(0.05, 0.25, -0.05));
+  // The crew mirrors with the scene, but the buckle stays on the same
+  // side of the blanket. Kneel at the waist, clear of the head bearer.
+  const buckle = 0.095 * S.at.side;
+  aid.at(b.x + 0.93 + buckle, b.z + 0.20, TO_CAR).pose("KNEE", 0, { SB: 0.55 })
+    .both(S.onBed(buckle + 0.045, 0.27, 0.17), S.onBed(buckle - 0.045, 0.27, 0.15), 0, "WORK").look(S.onBed(buckle, 0.27, 0.16));
   S.kitSet("BAG", b.x + 1.25, S.ground(b.x + 1.25, b.z - 0.75), b.z - 0.75, 1.2, 0.72);
   S.do(0.8, () => S.say("doctor", awake ? "You're doing fine. Off we go." : "Pulse is there. Let's go."));
   if (awake) { S.do(1.4, () => S.dLook(AT.CHEST, 0.15, 0.5, 0.35, 3, 0.35)); S.do(2.4, () => S.m.eyes.to(0.3, 0.3)); S.do(3.1, () => S.m.eyes.to(1, 0.3)); }
-  S.do(2.4, () => { aid.letGo(0.7).pose("STAND", 1.3).walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true); doc.letGo(0.6).pose("STAND", 1.4); });
+  // Draw both hands off the buckle before stepping away. Walking
+  // while still down on one knee pulls the hands through the straps.
+  S.do(2.06, () => aid.hand(R, S.onBed(0.43, 0.34, 0.10), 0.56, "OPEN"));
+  S.do(2.19, () => aid.hand(L, S.onBed(0.47, 0.34, 0.28), 0.58, "OPEN"));
+  S.do(2.4, () => { doc.letGo(0.6).pose("STAND", 1.4); });
+  S.do(2.78, () => aid.letGo(0.9).pose("STAND", 1.24));
+  S.do(3.77, () => aid.walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true));
   S.do(3.4, () => S.say("marshal", "Ready. Lift."));
   const y0 = b.y, r0 = b.roll, p0 = b.pitch; S.every((t) => { const u = ease((t - 3.9) / 2.3); b.roll = mix(r0, r0 * 0.35, u); b.pitch = mix(p0, p0 * 0.8, u); b.y = mix(y0, y0 + 0.553, ease((t - 3.9) / 2.3)); });
-  S.do(3.85, () => { for (const p of [a, c, e, f]) { p.pose("CARRY", 2.35); } });
+  // Keep knees soft and lean in over the handle as the hips come forward.
+  S.do(3.85, () => {
+    for (const [p, x] of four) p.pose("CARRY", 2.35, {
+      SR: -x * 0.065, HL: 0.29, KL: 0.49, HR: 0.22, KR: 0.42,
+    });
+  });
   S.do(6.6, () => { for (const p of [a, c, e, f]) p.look(S.put(b.x, 1.3, b.z + 9)); });
-  return { d: 7.4, see: [S.onBed(0, 0.25, -0.75), S.onBed(0, 0.6, 0)], cams: [
+  return { d: 7.4, steadyHands: true, see: [S.onBed(0, 0.25, -0.75), S.onBed(0, 0.6, 0)], cams: [
     { from: [b.x - 2.6, 2.15, b.z + 7.4], to: [b.x - 2.3, 2.05, b.z + 6.9], at: [b.x, 0.62, b.z - 0.1], fov: 24 },
     { from: [b.x + 3.2, 2.15, b.z + 7.2], to: [b.x + 2.9, 2.05, b.z + 6.7], at: [b.x, 0.62, b.z - 0.1], fov: 24 },
     { from: [b.x + 6.5, 2.1, b.z + 3.0], to: [b.x + 6.1, 2.0, b.z + 2.8], at: [b.x, 0.62, b.z - 0.1], fov: 24 } ] };
@@ -798,7 +869,13 @@ function cutFree(S, k) {
   m1.hand(L, S.onPiece(-0.34, 0.40), 0).hand(R, S.onPiece(-0.20, 0.55), 0); m2.hand(R, S.onPiece(-0.42, -0.30), 0).hand(L, S.onPiece(-0.42, -0.50), 0);
   // lifted off, over their side of the car, and laid down there
   S.every((t) => { const q = line([[3.5, 0, 0, 0], [4.7, -0.05, 0.30, 0], [6.1, -0.95, 0.12, 0.2], [30, -0.95, 0.12, 0.2]], Math.max(t, 3.5)); S.piece[0] = p0[0] + q[0]; S.piece[1] = p0[1] + q[1]; S.piece[2] = p0[2]; S.piece[3] = q[2] * 0.0; });
-  S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); }); S.do(4.7, () => { m1.walk(0.62, [[-1.86, 0.62]], PI / 2, true); m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true); });
+  S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); });
+  S.do(4.7, () => {
+    // The back step lands beyond the hips. Shorten the stride by the rail.
+    const pace = S.stands(-1.86, 0.62, 0.35) ? 0.62 : 0.44;
+    m1.walk(pace, [[-1.86, 0.62]], PI / 2, true);
+    m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true);
+  });
   S.do(3.5, () => { f1.pose("STAND", 1.0, { SB: 0.08 }).hand(R, null, 0.9).hand(L, null, 0.9).walk(0.6, [[1.65, 0.95]], TO_CAR - 0.2, true); });
   doc.at(0.92, 0.0, TO_CAR + 0.15).pose("LEAN_FAR", 0, { SB: 0.70 }).hand(L, S.on(AT.CHEST, 0.10, 0.05, 0.16), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.15, 0.18, 0.04), 0, "FLAT").look(watch(S)); // his own back between him and the sparks
   m3.at(1.95, -1.55, -0.7).pose("EASY", 0).look(S.put(0.3, 1.0, 0.6)); S.prop(m3, "EXTINGUISHER");
@@ -858,7 +935,7 @@ const shot = (name, fn, k) => ({ name, play: (S) => fn(S, k) });
 export const SCENES = {
   shaken: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he is all right"), shot("out by himself", helpedOut, k), shot("over the side", overTheSide, k), k.take ? shot("the blanket", sits, k) : shot("his breath", breath, k), shot("to the medical car", away, k), shot("driven off", drivenOff, k)]; },
   helped: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he tries"), shot("the doctor", talk, k), shot("under the arms", helpedOut, k), shot("over the side", overTheSide, k), shot("away", away, k), shot("the blanket", sits, k), shot("driven off", drivenOff, k)]; },
-  carried: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "they come"), ...(k.trapped ? [shot("his legs are stuck", noAnswer, k), shot("cut free", cutFree, k)] : [shot("do not move", talk, k)]), shot("the lift", lift, k), shot("strapped", strapped, k), shot("carried", carry, k), shot("loaded", load, k), shot("to hospital", leaves, k)]; },
+  carried: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "they come"), ...(k.trapped ? [shot("his legs are stuck", noAnswer, k), shot("cut free", cutFree, k)] : [shot("do not move", talk, k)]), shot("the lift", lift, k), ...(k.quick ? [] : [shot("onto the stretcher", receive, k)]), shot("strapped", strapped, k), shot("carried", carry, k), shot("loaded", load, k), shot("to hospital", leaves, k)]; },
   unconscious: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "no answer"), shot("the pulse", noAnswer, k), ...(k.trapped ? [shot("cut free", cutFree, k)] : []), shot("the lift", lift, k), shot("behind the screens", (s, q) => screened(s, q, false), k), shot("carried", carry, k), shot("loaded", load, k), shot("to hospital", leaves, k)]; },
   lost: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "no answer"), shot("the pulse", noAnswer, k), ...(k.trapped ? [shot("cut free", cutFree, k)] : []), shot("the lift", lift, k), shot("behind the screens", (s, q) => screened(s, q, false), k), shot("they stop", (s, q) => screened(s, q, true), k), shot("the last way", lastWay, k)]; },
 };

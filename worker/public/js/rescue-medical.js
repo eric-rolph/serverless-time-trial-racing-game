@@ -20,6 +20,7 @@ import { Person, clamp, ease, mix } from "./medical-people.js";
 import { MedicalKit, PARTS } from "./medical-kit.js";
 import { SCENES } from "./medical-scenes.js";
 import { BodyRoom } from "./medical-room.js";
+import { glovePose } from "./medical-gloves.js";
 import { WreckView } from "./wreck-view.js";
 
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
@@ -29,6 +30,7 @@ const FIRE_LIMIT = 75, FLARE = 3.5;  // s: how long the medics wait for a fire a
 const _from = [0, 0, 0], _jet = [0, 0, 0];
 const SENT = [1.0, 0.4, 1.6, 0.8]; // the medical car first
 const CROWD_KINDS = { shaken: 0, helped: 1, carried: 1, unconscious: 1, lost: 2 };
+const _helmet = [0, 0, 0], SHELL_CENTER = [0, 0.045, 0.005];
 
 // ---------------------------------------------------------------- which scene
 const mixBits = (h, v) => { h = Math.imul(h ^ (v | 0), 0x5bd1e995); h ^= h >>> 15; return Math.imul(h, 0x27d4eb2d) >>> 0; };
@@ -269,12 +271,30 @@ export class MedicalStage {
     if (!a || !a.active) return;
     const A = this.at, m = A.side < 0; this.world(p.x, p.y, p.z);
     a.x = _w[0]; a.y = _w[1]; a.z = _w[2]; a.yaw = a.faceYaw = this.worldYaw(p.yaw); a.lift = 0; a.spin = 0; a.moving = false; a.speed = 0; a.lookMode = 0; a.shown = p.shown;
-    if (a.tread) a.tread.onPod = p.onCar;
+    // Resolve a moving target once per step. The face will finish
+    // tracking it after the body, feet and neck have all been posed.
+    a.fixation = p.looking ? this.world(p.sight[0], p.sight[1], p.sight[2],
+      p.eyes ??= new Float64Array(3)) : null;
+    if (a.tread) {
+      a.tread.fixedLift = p.onCar || p.liftingBed;
+      a.tread.liftingBed = !!p.liftingBed;
+    }
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
-    p.shapes[0] = this._shape(p, m ? 1 : 0); p.shapes[1] = this._shape(p, m ? 0 : 1); a.hands = p.shapes;
+    for (let i = 0; i < 2; ++i) {
+      const h = p.hands[i];
+      const center = this.helmetCenter(h);
+      p.shapes[m ? 1 - i : i] = glovePose(p, i, this._shape(p, i), center);
+    }
+    a.hands = p.shapes;
   }
 
   // ---------------------------------------------------------------- the driver, told for a car he leaves to the left
+  helmetCenter(h) {
+    if (!h.on || h.fn?.anchor !== AT.HEAD || h.shape !== "FLAT" ||
+        !this.m?.props.helmet.on || this.m.props.helmet.f !== AT.HEAD) return null;
+    this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
+    return this.local(_v, _helmet);
+  }
   _flip(p) { const s = this.at.side; return s > 0 ? p : [-p[0], p[1], p[2]]; }
   _mate(f) { if (this.at.side > 0) return f; return f === AT.HAND_L ? AT.HAND_R : f === AT.HAND_R ? AT.HAND_L : f === AT.HANG_L ? AT.HANG_R : f === AT.HANG_R ? AT.HANG_L : f === AT.KNEE_L ? AT.KNEE_R : f === AT.KNEE_R ? AT.KNEE_L : f; }
   _i(i) { return this.at.side > 0 ? i : 1 - i; }
@@ -353,7 +373,12 @@ export class MedicalStage {
   }
   bedOnGround(x, z, up) { const b = this.bed, l = this.ground(x + 0.3, z), r = this.ground(x - 0.3, z), f = this.ground(x, z + 0.7), h = this.ground(x, z - 0.7); b.x = x; b.z = z; b.y = (l + r + f + h) / 4 + up; b.roll = Math.atan2(l - r, 0.6); b.pitch = -Math.atan2(f - h, 1.4); return b; }
   /** A place on the driver, for the hands of others: fn for Person.hand(). */
-  on(f, x, y, z) { const o = [0, 0, 0], p = this._flip([x, y, z]), k = this._mate(f); return () => { this.m.frames[k].out(_v, p); return this.local(_v, o); }; }
+  on(f, x, y, z) {
+    const o = [0, 0, 0], p = this._flip([x, y, z]), k = this._mate(f);
+    const target = () => { this.m.frames[k].out(_v, p); return this.local(_v, o); };
+    target.anchor = k;
+    return target;
+  }
   onBed(x, y, z) { const o = [0, 0, 0]; return () => { const b = this.bed, c = Math.cos(b.yaw), s = Math.sin(b.yaw); o[0] = b.x + c * x + s * z; o[1] = b.y + y - Math.sin(b.pitch) * z + Math.sin(b.roll) * x; o[2] = b.z - s * x + c * z; return o; }; }
   put(x, y, z) { const o = [x, y, z]; return () => o; }
   onCar(x, y, z) { return this.on(AT.CAR, x, y, z); } // a place on the car as it lies there, in its own axes
@@ -377,7 +402,7 @@ export class MedicalStage {
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
-    for (const p of this.people) { p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
+    for (const p of this.people) { p.liftingBed = p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
@@ -703,6 +728,10 @@ export class MedicalStage {
   _mirror(K) { return (this._m1 ??= new K.T.Vector3()).set(this.at.side, 1, 1); }
   _kit() {
     const K = this.kit, b = this.bed; if (!K || !this.m) return;
+    if (this.shot?.board) {
+      const F = this.m.frames[AT.CHEST];
+      K.set("BOARD", F.p[0], F.p[1], F.p[2], F.q);
+    }
     if (b.on) {
       this._bedFrame(); const F = this.m.frames[AT.OTHER], p = F.p, q = F.q;
       K.set("BED", p[0], p[1], p[2], q); if (b.cover) K.set("COVER", p[0], p[1], p[2], q); else K.hide("COVER"); if (b.sheet) K.set("SHEET", p[0], p[1], p[2], q); else K.hide("SHEET"); if (b.blocks) K.set("BLOCKS", p[0], p[1], p[2], q);

@@ -335,6 +335,7 @@ class Actor {
     // Borrowed people (cast API)
     this.cast = false; this.gen = 1; this.group = 0;
     this.shown = true;        // castDraw
+    this.fixation = null;
     this.taken = 0;           // 1 hurt, 2 helping: casualties.js moves them, nobody else gives them orders
     this.spin = 0;            // turned about their own length while lying: 0 on the back, pi on the face
     this.slow = false;        // rooted to the spot: notices a car too late
@@ -2031,6 +2032,7 @@ export class CrowdLife {
     for (let k = 0; k < this._props.length; k++) { const p = this._props[k]; if (p.active && p.owner === a.i && (p.kind === P_CAMERA || p.kind === P_PHONE || p.kind === P_LAPTOP)) this._freeProp(p); }
     this._handProp(a, null, true);
     this._leaveAnchor(a);
+    a.fixation = null;
     a.taken = how; a.busy = true; a.shown = true; a.own = false; a.slow = false;
     a.dodge = 0; a.panicStage = 0; a.react = 0; a.reactT = 0; a.solemn = 0; a.lift = 0;
     a.f_fall = a.f_ground = a.f_delay = 0; a.gazeT = 0; a.passOn = false; a.aside = false;
@@ -2040,6 +2042,7 @@ export class CrowdLife {
   /** They are their own master again: they stand about for a while and go home. */
   _giveBack(a, now = false) {
     if (!a.active || !a.taken) return;
+    a.fixation = null;
     a.taken = 0; a.own = false; a.spin = 0; a.moving = false;
     this._handProp(a, null, true); this._handProp(a, null, false);
     if (now) { this._freeActor(a); return; }
@@ -2051,6 +2054,7 @@ export class CrowdLife {
   _recast(a) {
     if (!a || !a.active) return -1;
     this._handProp(a, null, true); this._handProp(a, null, false);
+    a.fixation = null;
     a.taken = 0; a.own = false; a.spin = 0; a.lift = 0; a.moving = false; a.vig = -1; a.leaving = false;
     a.cast = true; a.busy = true; a.shown = true; a.gen = (a.gen % 0x3fffff) + 1;
     this._setAct(a, A_IDLE);
@@ -2825,6 +2829,7 @@ export class CrowdLife {
   /** Put somebody on the set. */
   _enter(a, role, x, y, z, yaw, v) {
     a.active = true;
+    a.fixation = null;
     a.fig = -1; a.hands = null; a.simple = false; a.look = this._variant ?? -1;
     for (let s = 0; s < MAX_ACTORS; s++) if (!this._slotUsed[s]) { a.mi = s; this._slotUsed[s] = 1; break; }
     a.role = role;
@@ -5629,7 +5634,7 @@ export class CrowdLife {
       a.simple = false; a.figT = this._time;
       this._simple(a, false);
     }
-    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true);
+    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true, a.fixation);
     if (a.speaking) F.talk(a.fig);
     a.figT = this._time;
   }
@@ -6801,7 +6806,12 @@ export class CrowdLife {
       case A_LIE: case A_FALL: case A_NAP: l = r = HANDS.LOOSE; break;
     }
     if (a.waveLift > 0.35) l = r = HANDS.OPEN;
-    if (a.hands) { l = HANDS[a.hands[0]] || l; r = HANDS[a.hands[1]] || r; }
+    if (a.hands) {
+      // Close medical scenes supply the five live angles of each glove.
+      const [left, right] = a.hands;
+      l = left instanceof Float32Array ? left : HANDS[left] || l;
+      r = right instanceof Float32Array ? right : HANDS[right] || r;
+    }
     if (a.propR >= 0) { r = HANDS.GRIP; if (this._props[a.propR].attach === AT_BOTH) l = r; }
     if (a.propL >= 0) l = HANDS.GRIP;
     const reset = a.zeroed || dt > 0.25 || (!a.posed && !a.taken);

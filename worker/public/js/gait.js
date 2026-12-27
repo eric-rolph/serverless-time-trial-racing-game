@@ -17,6 +17,7 @@
 
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45, SHANK = 0.36; // as in crowd-life.js; the ankle sits 0.36 below the knee
 const ANKLE = 0.097;                                    // height of the ankle over a flat sole
+const ANKLE_MIN = -0.62;                                // boot flex against the shin, radians
 const HEEL = -0.055, BALL = 0.115, TOE = 0.190, TIP = 0.0145; // along the sole from below the ankle; how far the toe cap stands off the ground
 const SPRING = Math.atan2(TIP, TOE - BALL);             // from here on a rolling foot stands on its toes
 const LONGEST = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(0.12)); // no knee is ever quite straight
@@ -53,6 +54,7 @@ export class Gait {
     this.X = pair(); this.Y = pair(); this.Z = pair(); this.W = pair();       // where each foot stands: place on the ground and direction
     this.P = pair(); this.TILT = pair(); this.SIDE = pair();                  // heel raised; slope of the ground along and across the foot
     this.U = new Float64Array([-1, -1]);                                      // how far a step has come, -1: the foot stands
+    this.shuffle = [false, false];
     this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair();
     this.XT = pair(); this.YT = pair(); this.ZT = pair(); this.WT = pair();
     this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair(); this.NEW = pair();
@@ -77,8 +79,10 @@ export class Gait {
 
   reset() {
     this.cut = true;
-    this.onPod = false;
+    this.fixedLift = false;
+    this.liftingBed = false;
     this.sill = null;
+    this.shuffle.fill(false);
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
@@ -107,9 +111,10 @@ export class Gait {
     this.n++;
     this.x = x; this.z = z; this.yaw = yaw;
     const root = Math.sqrt(s), v = this.v / root, f = Math.sin(yaw) * this.vx + Math.cos(yaw) * this.vz, was = this.going;
-    // On a sidepod the root follows the lift. That weight shift is
-    // not a walking stride, even when the car rocks under the medic.
-    this.going = this.onPod || this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
+    // A medic on a sidepod and the four people lifting the stretcher
+    // shift their hips over planted boots. A false stride here would
+    // drop the shoulders as the solver tries to reach a trailing foot.
+    this.going = this.fixedLift || this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
     const away = this.v > 0.05 && f < -0.35 * this.v ? 1 : 0;
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);
@@ -144,7 +149,8 @@ export class Gait {
   home(P, HL, KL, HR, KR, HA, BOB) {
     const cl = THIGH * Math.cos(P[HL]) + SHIN * Math.cos(P[HL] - P[KL]), cr = THIGH * Math.cos(P[HR]) + SHIN * Math.cos(P[HR] - P[KR]), ca = Math.cos(P[HA]);
     const top = Math.max(cl * ca, cr * ca, 0.06) + P[BOB];
-    this.sits = P[HL] > FREE_HIP && P[HR] > FREE_HIP;
+    // The stretcher bearers squat below seat height with weight on both boots.
+    this.sits = !this.liftingBed && P[HL] > FREE_HIP && P[HR] > FREE_HIP;
     for (let i = 0; i < 2; i++) {
       const g = i ? -1 : 1, h = P[i ? HR : HL], e = h - P[i ? KR : KL], c = THIGH * Math.cos(h) + SHANK * Math.cos(e);
       this.HX[i] = g * (HIP_X + Math.sin(P[HA]) * c); this.HZ[i] = THIGH * Math.sin(h) + SHANK * Math.sin(e);
@@ -196,6 +202,9 @@ export class Gait {
   _lies(i, w) { const s = Math.sin(w), c = Math.cos(w); this.TT[i] = Math.atan(this.GX[i] * s + this.GZ[i] * c); this.ST[i] = Math.atan(this.GX[i] * c - this.GZ[i] * s); }
 
   _lift(i, dur) {
+    // A speed change can switch the next step between a walk and a
+    // shuffle. Keep this boot on its chosen arc until it lands.
+    this.shuffle[i] = (this.close || this.leans) && (!this.going || this.run < 0.5);
     this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.SET[i] = 0; this.DUE[i] = 0;
     this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i]; this.NEW[i] = 1;
   }
@@ -251,7 +260,12 @@ export class Gait {
     const peak = mix(mix(0.22 + 0.78 * Math.min(1, l), 0.25, b), 0.95 + 0.35 * smooth(2.4, 4.6, this.v), r), land = this._strike(i, l);
     const a = u < 0.26 ? mix(this.P0[i], Math.max(peak, this.P0[i]), smooth(0, 0.26, u)) : mix(Math.max(peak, this.P0[i]), land, smooth(0.26, mix(0.82, 0.90, r), u));
     const up = Math.sin(Math.PI * Math.pow(u, mix(0.8, 0.72, r)));
-    if ((this.close || this.leans) && r < 0.5) { this.C[i] = 0.014 * up; return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u)); } // a shuffle
+    if (this.shuffle[i]) {
+      // Clear the ground before sliding the boot forward and stay low
+      // until its horizontal travel is nearly over.
+      this.C[i] = 0.014 * smooth(0, 0.20, Math.min(u, 1 - u));
+      return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u));
+    }
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
   }
@@ -336,10 +350,10 @@ export class Gait {
   /** The hips rise and fall over the legs that carry them, and never higher than those reach. */
   _height(hips, dt, W, run, y, p) {
     const s = this.s, h = Math.min(dt, 0.04);
-    const more = this.leans && !this.onPod ? this._rise(hips, y) : 0; this.more += (more - this.more) * ease(more > this.more ? 40 : 12, dt);
-    // The medic on the sidepod already rises with the driver's head.
-    // Filtering that motion twice puts the drawn shoulders below the grip.
-    if (this.brace && (this.onPod || Math.abs(this.soft - hips) < 0.03)) { this.soft = hips; this.high = this.up = hips + this.more; this.base = y; this.softV = this.short = this.low = 0; return; }
+    const more = this.leans && !this.fixedLift ? this._rise(hips, y) : 0; this.more += (more - this.more) * ease(more > this.more ? 40 : 12, dt);
+    // Planted lifts already track a moving grip. Filtering the height
+    // twice pulls the shoulders away from the helmet or stretcher.
+    if (this.brace && (this.fixedLift || Math.abs(this.soft - hips) < 0.03)) { this.soft = hips; this.high = this.up = hips + this.more; this.base = y; this.softV = this.short = this.low = 0; return; }
     const want = hips - 0.014 * Math.abs(this.side);
     if (!(this.soft > 0)) this.soft = want;
     this.softV = clamp(this.softV + (15 * 15 * (want - this.soft) - 30 * this.softV) * h, -0.95, 0.52); this.soft += this.softV * h; // nobody jumps up from his knees
@@ -410,7 +424,9 @@ export class Gait {
         }
       }
     }
-    if (!this.going) this._stand(y, ground, dt);
+    // A bearer moves over the feet already on the ground. A new home
+    // for a straight leg must not start a standing shuffle under load.
+    if (!this.going && !this.liftingBed) this._stand(y, ground, dt);
     for (let i = 0; i < 2; i++) this._pitch(i, dt, ground);
   }
 
@@ -509,6 +525,15 @@ export class Gait {
         const ax = (at[0] * cu - at[1] * su) * s, ay = (at[0] * su + at[1] * cu + this.C[i]) * s;
         x = this.X[i] + sw * ax - jx; y = this.Y[i] + ay - jy; z = this.Z[i] + cw * ax - jz;
         D = Math.sqrt(x * x + y * y + z * z) / s;
+        if (this.liftingBed && turn < 7 && D > 0 && D <= LONGEST && lift < 1.15) {
+          // In a squat facing uphill, the shin can reach the ankle long before
+          // the boot can flex enough to lie flat. Roll over the ball or toe,
+          // then solve again at the new ankle position, without moving the hips.
+          const angle = Math.asin(clamp((sw * x + cw * z) / (D * s), -1, 1));
+          const shin = angle - Math.acos(clamp((D * D + SHANK * SHANK - THIGH * THIGH) / (2 * D * SHANK), -1, 1));
+          const need = ANKLE_MIN - (lift - up + shin);
+          if (need > 0.0001) { lift = Math.min(1.15, lift + 0.8 * need); continue; }
+        }
         if (D <= LONGEST + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
         // out of reach: the heel comes up before the foot leaves its place, or the toes where the foot is ahead
         if (sw * x + cw * z < 0) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
@@ -534,7 +559,7 @@ export class Gait {
       const be = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k)), a = Math.atan2(x1, Math.max(1e-4, -y1)), h = Math.asin(clamp(z1, -1, 1)) + be;
       const down = -y1 > 0.05 ? 1 : 0; // a leg that points up is no leg to stand on
       const e = b * down;
-      out[q] = t * e; out[q + 1] = mix(pa, a * g, e); out[q + 2] = mix(ph, h, e); out[q + 3] = mix(pk, k, e); out[q + 4] = mix(clamp(lift - up + h - k, -0.62, 1.0), 0.95, lie);
+      out[q] = t * e; out[q + 1] = mix(pa, a * g, e); out[q + 2] = mix(ph, h, e); out[q + 3] = mix(pk, k, e); out[q + 4] = mix(clamp(lift - up + h - k, ANKLE_MIN, 1.0), 0.95, lie);
       if (this.U[i] < 0) this.NEED[i] = Math.max(0, -0.42 - (lift - up + h - k)); // no ankle bends farther: the heel has to come up
       out[q + 5] = clamp(this.SIDE[i] - a, -0.4, 0.4) * e * (1 - lie);
       if (keep) for (let n = 0; n < 5; n++) { const most = SWIFT[n] * this.dt, d = out[q + n] - was[q + n]; if (d > most) out[q + n] = was[q + n] + most; else if (d < -most) out[q + n] = was[q + n] - most; }

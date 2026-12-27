@@ -1,0 +1,103 @@
+import { expect, it } from "vitest";
+import { HANDS } from "../public/js/crew-figures.js";
+import { bodyCapsules, inForearm } from "../public/js/crew-space.js";
+import { glovePose } from "../public/js/medical-gloves.js";
+import { Person } from "../public/js/medical-people.js";
+
+it("finds the glove contact frame on either arm, including twist, body lean and scale", () => {
+  const p = new Person(0), caps = new Float64Array(16 * 7), out = [0, 0, 0];
+  const pose = [0.48, -0.12, 0.36, 0, 0, 0.83, 0.44, 1.25, -0.25, 0.41, 0.54];
+  p.P.set(pose);
+  p.P[18] = 0.61;
+  p.P[19] = -0.88;
+  for (const scale of [0.88, 1, 1.13]) {
+    const origin = [1.14, 0.18, -1.65, -1.7, scale];
+    bodyCapsules(p.P, ...origin, caps);
+    for (const i of [0, 1]) {
+      // end of the hand capsule in world coordinates
+      const o = (6 + i * 3) * 7 + 3;
+      const point = caps.subarray(o, o + 3);
+      inForearm(p.P, 1 - i * 2, ...origin, point, out);
+      expect(out[0]).toBeCloseTo(0, 5);
+      expect(out[1]).toBeCloseTo(-0.355, 5);
+      expect(out[2]).toBeCloseTo(0.018, 5);
+    }
+  }
+});
+
+it("curls the knuckles then the tips around a handle and opens before pulling away", () => {
+  const p = new Person(0), h = p.hands[0];
+  p.dt = 1 / 60;
+  const hold = t => { h.t = t; return [...glovePose(p, 0, h.shape)]; };
+  hold(1);
+  p.hand(0, () => [0, 1, 1], 1);
+  h.on = true;
+  const reach = Array.from({ length: 61 }, (_, i) => hold(i / 60));
+  expect(reach[30][2]).toBeCloseTo(HANDS.LOOSE[2], 5);
+  expect(reach[36][2]).toBeGreaterThan(HANDS.LOOSE[2]);
+  expect(reach[36][3]).toBeCloseTo(HANDS.LOOSE[3], 5);
+  for (let j = 0; j < 5; j++) expect(reach[60][j]).toBeCloseTo(HANDS.GRIP[j], 5);
+  p.letGo(1);
+  h.on = false;
+  const release = Array.from({ length: 61 }, (_, i) => hold(i / 60));
+  expect(release[0]).toEqual(reach[60]);
+  expect(release[28][3]).toBeCloseTo(HANDS.LOOSE[3], 5);
+  for (const phase of [reach, release]) {
+    let peak = 0;
+    for (let i = 1; i < phase.length; i++)
+      for (let j = 0; j < 5; j++) peak = Math.max(peak, Math.abs(phase[i][j] - phase[i - 1][j]) / p.dt);
+    expect(peak).toBeLessThan(9.501);
+  }
+});
+
+it("allows a fresh pose after a cut, mirrors the helmet hold and keeps both hands independent", () => {
+  const p = new Person(0), caps = new Float64Array(16 * 7);
+  p.dt = 1 / 48;
+  const grip = glovePose(p, 0, "GRIP");
+  expect(grip[3]).toBeCloseTo(1.25);
+  p.clear();
+  bodyCapsules(p.P, 0, 0, 0, 0, 1, caps);
+  const center = [0, caps[5 * 7 + 4] - 0.06, 0.012];
+  const a = glovePose(p, 0, "FLAT", center);
+  const b = glovePose(p, 1, "FLAT", center);
+  expect(a).not.toBe(b);
+  expect(a).toEqual(b);
+  expect(a[3]).toBeLessThan(0.35);
+  expect(Math.abs(a[1])).toBeLessThan(0.6);
+  expect(a.every(Number.isFinite)).toBe(true);
+  p.dt = 1 / 60;
+  const prior = [...b];
+  glovePose(p, 0, "FLAT");
+  expect([...b]).toEqual(prior);
+});
+
+it("lets a free hand follow walking pace without changing a fixed tool grip", () => {
+  const p = new Person(0);
+  p.dt = 1 / 30;
+  const loose = [...glovePose(p, 0, "LOOSE")];
+  p.v = 1.8;
+  p.P[5] = 0.55;
+  const carry = glovePose(p, 0, "LOOSE");
+  expect(carry[0]).toBeGreaterThan(loose[0]);
+  expect(carry[2]).toBeGreaterThan(loose[2]);
+  expect([...glovePose(p, 1, "GRIP")]).toEqual([...Float32Array.from(HANDS.GRIP)]);
+});
+
+it("starts mid-stride at a cut with the arms and feet on the same phase", () => {
+  const floor = { ground: () => 0, out() {} };
+  for (const speed of [1.02, 2.5]) {
+    for (const phase of [.13, .32, .61, .85]) {
+      const p = new Person(0);
+      p.at(.5, 1).pose("STAND", 0).walk(speed, [[.5, 10]]).going();
+      p.gait = phase;
+      p.settle(floor);
+      expect(p.z).toBe(1);
+      expect(p.gait).toBeCloseTo(phase, 6);
+      const start = p.P.slice();
+      p.step(1 / 240, floor);
+      for (const joint of [5, 7, 8, 10, 11, 12, 13, 14]) {
+        expect(Math.abs(p.P[joint] - start[joint])).toBeLessThan(.08);
+      }
+    }
+  }
+});
