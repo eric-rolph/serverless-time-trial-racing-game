@@ -77,3 +77,77 @@ describe("busy online displays", () => {
     expect(race.world.tick).toBe(100);
   });
 });
+
+describe("verified launch padding", () => {
+  function padded(delay = 125) {
+    const c = clock(), r = c.race;
+    r.rtt = 80;
+    r.start(delay, 0);
+    r.phase = "live";
+    r.frameMs = 1000 / 60;
+    return c;
+  }
+
+  it("uses a full history, keeps headroom, resets and leaves normal launch timing alone", () => {
+    const c = padded(), r = c.race, ordinary = padded(100), marginal = padded();
+    for (let i = 0; i < 480; ++i) {
+      c.arrive(i, 1.5, 100);
+      ordinary.arrive(i, 1.5, 83);
+      marginal.arrive(i, 1.5, 112);
+      if (i < 40) expect(r.trim).toBe(0);
+    }
+    expect(r.delay).toBe(125);
+    expect(r.trim).toBeGreaterThan(7);
+    expect(r.trim).toBeLessThanOrEqual(10);
+    expect(r.launchTrim).toBe(true);
+    expect(ordinary.race.trim).toBe(0);
+    expect(marginal.race.trim).toBe(0);
+    for (let i = 480; i < 500; ++i) c.arrive(i, 1.5, 160);
+    expect(r.trim).toBe(0);
+    r.start(125, 50000);
+    expect(r.launchTrim).toBe(false);
+    expect(r.trim).toBe(0);
+  });
+
+  it("does not treat arbitrary fixed delays as padding from the probes", () => {
+    const c = padded(135);
+    for (let i = 0; i < 480; ++i) c.arrive(i, 1.5, 110);
+    expect(c.race.trim).toBe(0);
+    expect(c.race.launchPadded).toBe(false);
+  });
+
+  it("does not reclaim launch padding between recurring stalls", () => {
+    const c = padded();
+    for (let i = 0; i < 240; i++) {
+      c.arrive(i, 1.5, i % 64 === 23 ? 183 : 100);
+      expect(c.race.trim).toBe(0);
+    }
+    for (let i = 240; i < 390; i++) c.arrive(i, 1.5, 100);
+    expect(c.race.trim).toBeGreaterThan(0);
+  });
+
+  it("retains the end of a group until the next verified pair is available", () => {
+    const { race: r, paint } = padded();
+    r.world.tick = 200;
+    r.trim = 9;
+    r.launchTrim = true;
+    // Availability markers only. No command, dispatch or simulation step.
+    r.frames.set(20, { other: true });
+    expect(paint(125 + 520, 20)).toBeCloseTo(20 + 5 / 3);
+    r.frames.set(21, { other: true });
+    expect(paint(125 + 520, 20)).toBeGreaterThanOrEqual(25);
+    r.frames.delete(20);
+    r.world.tick = 210;
+    expect(paint(125 + 520, 20)).toBe(4);
+    expect(r.world.tick).toBe(210);
+  });
+
+  it("retains the original frozen-race guard even with no ready pair", () => {
+    const { race: r, paint } = padded();
+    r.trim = 9;
+    r.launchTrim = true;
+    paint(125 - 9 + 701, 16);
+    expect(r.phase).toBe("void");
+    expect(r.world.tick).toBe(0);
+  });
+});
