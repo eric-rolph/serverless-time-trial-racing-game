@@ -135,6 +135,8 @@ function test([i, n, name], fps) {
           hand.worst = +minGap.toFixed(4);
           hand.moment = +S.t.toFixed(3);
           hand.pad = pad.map(x => +x.toFixed(3));
+          hand.pose = Array.from(pose, x => +x.toFixed(3));
+          hand.gaps = [gap,knuckle,fingertip].map(x => x == null ? null : +x.toFixed(3));
         }
         support = true;
         r.near++;
