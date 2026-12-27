@@ -28,6 +28,9 @@ const tests = [
   ["club", 110, "arm", "on wheels"],
   ["club", 125, "leg1", "on its side"],
   ["club", 116, "arm", "on its side"],
+  ["club", 126, "bruised", "against a rail", 48],
+  ["gp", 119, "bruised", "nose up"],
+  ["club", 111, "bruised", "on wheels"],
 ];
 const precision = v => +v.toFixed(4);
 const vec = a => Array.from(a, precision);
@@ -99,7 +102,7 @@ function sample([circuit, n, hurt, pose, fps]) {
   return { ...summary, holds, walking, contact };
 }
 const runs = tests.map(sample);
-assert.equal(runs.length, 17);
+assert.equal(runs.length, 20);
 assert.ok(runs.every(x => x.seen > 0), "Missing rescue action");
 for (const r of runs) {
   assert.deepEqual(r.hits, [], r.id + " crew clearance");
@@ -109,7 +112,9 @@ for (const r of runs) {
       assert.ok(c?.held && c.lost <= c.held * limit, r.id + " " + name);
     }
   }
-  if (r.id.includes("/leg/") && !r.id.startsWith("gp/115/") && !r.id.startsWith("gp/100/")) {
-    assert.ok(r.walking > 6 && r.contact > .98 * r.walking, r.id + " left without both helpers");
+  const side = r.holds["over the side"];
+  assert.ok(side?.held && side.lost <= side.held * .17, r.id + " crossing the sill");
+  if (/\/leg1?\//.test(r.id)) {
+    assert.ok(r.walking > 6 && r.contact > .99 * r.walking, r.id + " left without both helpers");
   }
 }

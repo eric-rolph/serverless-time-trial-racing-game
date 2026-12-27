@@ -380,8 +380,9 @@ const UNDER = (S) => [
   { from: [6.6, 2.0, 4.6], to: [6.2, 1.95, 4.3], at: [0.15, 1.05, 0.05], fov: 23 } ];
 /** He does it himself, stiffly. A marshal stands ready and gives him a hand when he sits down on the edge. */
 function aHand(S, k, a, doc, aid) {
-  a.at(1.22, -0.40, -1.15).pose("STAND", 0, { SB: 0.14 }).hand(L, S.put(0.80, 1.00, -0.02), 0, "OPEN").look(watch(S));
-  S.do(4.5, () => a.hand(L, forearmSupport(S, 0, 0.81), 1.0, "GRIP").hand(R, forearmSupport(S, 0, 0.16), 1.1, "FLAT"));
+  a.besideSill = true;
+  a.at(1.15, -0.53, -1.13).pose("STAND", 0, { SB: 0.22 }).hand(L, S.put(0.80, 1.00, -0.02), 0, "OPEN").look(watch(S));
+  S.do(4.5, () => a.pose("STAND", 0.9, { SB: 0.48 }).hand(L, forearmSupport(S, 0, 0.81), 1.0, "GRIP").hand(R, forearmSupport(S, 0, 0.16), 1.1, "FLAT"));
   S.who("m2").at(-1.85, 0.85, 1.95).pose("EASY", 0).look(watch(S));
   doc.at(1.95, 1.05, -2.15).pose("STAND", 0).look(watch(S)); S.prop(doc, "BAG"); aid.at(2.9, -1.5, -1.0).pose("EASY", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
@@ -597,7 +598,19 @@ function away(S, k) {
 }
 /** He sits on the ground, knees up, a blanket round him, and the doctor looks into his eyes. */
 function sits(S, k) {
-  const spot = [[2.5, 0.7], [2.9, -0.4], [3.3, 1.4], [2.3, 1.8]].find((p) => S.free(p[0], p[1], 0.8)) ?? [2.4, 0.6], [x, z] = spot, m = S.m, y = S.ground(x, z), yaw = PI / 2 * 0.72, s = Math.sin(yaw), c = Math.cos(yaw);
+  const yaw = PI / 2 * 0.72, s = Math.sin(yaw), c = Math.cos(yaw), m = S.m;
+  // Keep both kneeling carers on the same patch of ground as the driver.
+  // A free seat at a bank can leave the examiner half a metre uphill.
+  const nearLevel = ([x, z]) => {
+    const h = S.ground(x, z);
+    return [[1.06, 0.435], [-0.62, 0.22]].every(([f, q]) => {
+      const u = x + s * f + c * q, v = z + c * f - s * q;
+      return S.stands(u, v, 0.23) && Math.abs(S.ground(u, v) - h) < 0.16;
+    });
+  };
+  const seats = [[2.5, 0.7], [2.9, -0.4], [3.3, 1.4], [2.3, 1.8], [2.6, -1.5], [2.8, 2.4]]
+    .filter(([x, z]) => S.free(x, z, 0.8));
+  const [x, z] = seats.find(nearLevel) ?? seats[0] ?? [2.4, 0.6], y = S.ground(x, z);
   S.dStand(x, z, yaw, true); m.hipsAuto = false; S.dHips(AT.WORLD, [x, y + 0.125, z], yaw, -0.16, 0, 0); S.dBend(0.46, 0, 0, 0);
   for (let i = 0; i < 2; i++) { const e = i ? -1 : 1, f = i ? 0.56 : 0.62, q = e * 0.13; S.dFoot(i, AT.WORLD, [x + s * f + c * q, S.ground(x + s * f, z + c * f), z + c * f - s * q], yaw + e * 0.12, 0, { knee: [e * 0.15, 1, 0.4] }); }
   for (let i = 0; i < 2; i++) { const e = i ? -1 : 1; S.dHand(i, i ? AT.KNEE_R : AT.KNEE_L, [e * 0.0, 0.07, 0.03], [-e * 0.3, -0.5, 0.8], [0, -0.85, -0.5], 0, { grip: "soft", pole: [e, -0.3, -0.4] }); }
