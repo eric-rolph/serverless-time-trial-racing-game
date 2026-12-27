@@ -29,6 +29,7 @@ const WHEEL_M = 0.33; // radius of a tyre
 /** A trackside microphone hears a car at this distance at full level. */
 const TV_NEAR_M = 12;
 const SURF = ["surfFL", "surfFR", "surfRL", "surfRR"];
+const KERB = ["kerbFL", "kerbFR", "kerbRL", "kerbRR"];
 const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 7 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
 const SCENES = Object.freeze({
@@ -656,6 +657,7 @@ export class EngineAudio {
     this._profile = null;
     this._gravel = null;
     this._under = new Float32Array(4); this._onKerb = new Float32Array(4);
+    this._kerbHit = new Float32Array(4);
     this.echo = null;
     this._light = 0; // 0 everything, 1 fewer cars placed, 2 no rooms and echoes: see _watchLoad()
     this._teeth = gearTeeth();
@@ -5557,7 +5559,7 @@ export class EngineAudio {
     // would be loudest when it has long gone past
     target(this.engineSlow.gain, dB(giveWay + seat - 3 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);
     this._giveWay = giveWay;
-    // Speed-coupled stereo kerb rumble-strip tooth flutter (0.34 m tooth pitch)
+    // The oscillator fallback and the worklet use the same 0.42 m pitch.
     // Combine static L/R compression asymmetry with dynamic L/R rumble asymmetry so inside-apex
     // kerb strikes under cornering body roll still trigger cleanly while symmetrical 4-wheel crests stay 0!
     const leftRumble = Math.max(this.tires[0].rumble, this.tires[2].rumble);
@@ -5615,14 +5617,32 @@ export class EngineAudio {
       setParam(bp, "decel", this._decelG, t, 0.016);
       setParam(bp, "steer", steerNorm, t, 0.025);
     }
+    // A bump on asphalt and a kerb strike are different sounds. Live cars
+    // provide a per-wheel material. Recordings without it use track position.
+    // Suspension asymmetry is only an estimate when both readings are absent.
+    const kerb = this._onKerb.fill(0), hit = this._kerbHit;
+    const pit = extras?.pitAsphalt === true;
+    const mapped = !idle && !pit && this._track && state.pos;
+    const terrain = mapped ? wheelSurfaces(this._track, state, this._gravel, this._under, kerb) : null;
+    const under = extras?.wheelSurfaces ?? terrain;
+    const kerbGain = .9 * fade(speed, 4, 22);
+    for (let c = 0; c < 4; ++c) {
+      const idx = order?.[c] ?? c;
+      const surface = sim?.tireSurface?.(idx);
+      if (idle || pit || cornerLoads[c] <= .03) hit[c] = 0;
+      else if (Number.isFinite(surface)) hit[c] = surface === 1 ? kerbGain : 0;
+      else if (mapped) hit[c] = kerbGain * kerb[idx];
+      else hit[c] = this.tires[c].rumble > .08 ? clamp(this.tires[c].rumble * asymWeight * (offTrack ? .2 : 1)) : 0;
+    }
+    const kerbLVal = Math.max(hit[0], hit[2]), kerbRVal = Math.max(hit[1], hit[3]);
     if (roadVoices && this.kerbToothFreq && this.kerbFlutter) {
-      target(this.kerbToothFreq, clamp(speed / 0.34, 14, 145), t, 0.02);
-      const kerbGate = moving * fade(speed, 7, 20) * (offTrack ? 0.2 : 1) * (cockpit ? 0.14 : 0.09) * asymWeight;
+      target(this.kerbToothFreq, clamp(speed / 0.42, 14, 250), t, 0.02);
+      const kerbGate = moving * fade(speed, 7, 20) * (cockpit ? 0.14 : 0.09);
       const kerbHz = clamp(210 + speed * 5.2, 180, 720);
       target(this.kerbFlutter[0].frequency, kerbHz, t, 0.015);
       target(this.kerbFlutter[1].frequency, kerbHz * 1.04, t, 0.015);
-      target(this.kerbFlutter[0].level, leftRumble > 0.08 ? kerbGate * leftRumble : 0, t, 0.012);
-      target(this.kerbFlutter[1].level, rightRumble > 0.08 ? kerbGate * rightRumble : 0, t, 0.012);
+      target(this.kerbFlutter[0].level, kerbGate * kerbLVal, t, 0.012);
+      target(this.kerbFlutter[1].level, kerbGate * kerbRVal, t, 0.012);
     }
     // Off-line rubber marble pickup & wheel-shedding envelope (from lateral offset, exit kerbs, off-track return, or high slip)
     if (idle) {
@@ -5652,8 +5672,6 @@ export class EngineAudio {
     if (this.tiresRoadWorklet) {
       const tp = this.tiresRoadWorklet.parameters;
       this._contactAudio.update(tp, idle ? null : extras?.wheelContact ?? null, order, t);
-      const kerbLVal = leftRumble > 0.08 ? clamp(leftRumble * asymWeight * (offTrack ? 0.2 : 1), 0, 1) : 0;
-      const kerbRVal = rightRumble > 0.08 ? clamp(rightRumble * asymWeight * (offTrack ? 0.2 : 1), 0, 1) : 0;
       const bumpLVal = clamp(leftRumble * (1 - asymWeight * 0.7), 0, 1);
       const bumpRVal = clamp(rightRumble * (1 - asymWeight * 0.7), 0, 1);
       const camWind = cockpit ? 0.72 : bumper ? 1.65 : tcam ? 0.92 : tv ? 0.06 : 1.0;
@@ -5689,12 +5707,14 @@ export class EngineAudio {
       setParam(tp, "bumpR", bumpRVal, t, 0.016);
       setParam(tp, "offTrack", offTrack ? 1 : 0, t, 0.025);
       // What every wheel stands on: 0 road, 1 grass, 2 gravel. Without that, the whole car is on grass or not.
-      const under = extras?.wheelSurfaces ?? (this._track && !idle && state.pos ? wheelSurfaces(this._track, state, this._gravel, this._under, this._onKerb.fill(0)) : null), whole = offTrack ? 1 : 0;
-      // The teeth of a kerb pass faster than the pictures: the suspension of one frame does not show them, the place does
-      const kerb = this._onKerb, bite = 0.9 * fade(speed, 4, 22), o0 = order?.[0] ?? 0, o1 = order?.[1] ?? 1, o2 = order?.[2] ?? 2, o3 = order?.[3] ?? 3;
-      setParam(tp, "kerbL", Math.max(kerbLVal, bite * Math.max(kerb[o0], kerb[o2])), t, 0.012);
-      setParam(tp, "kerbR", Math.max(kerbRVal, bite * Math.max(kerb[o1], kerb[o3])), t, 0.012);
-      for (let c = 0; c < 4; c++) setParam(tp, SURF[c], under ? clamp(finite(under[order?.[c] ?? c], whole), 0, 2) : whole, t, 0.004);
+      const whole = offTrack ? 1 : 0;
+      setParam(tp, "kerbL", kerbLVal, t, .012);
+      setParam(tp, "kerbR", kerbRVal, t, .012);
+      for (let c = 0; c < 4; c++) {
+        discrete(tp.get(KERB[c]), hit[c], t);
+        const off = under ? clamp(finite(under[order?.[c] ?? c], whole), 0, 2) : whole;
+        setParam(tp, SURF[c], pit ? 0 : off, t, .004);
+      }
       setParam(tp, "wetness", wet, t, 0.06);
       setParam(tp, "brake", brake, t, 0.014);
       setParam(tp, "cockpit", cockpit ? 1 : tcam ? 0.45 : 0, t, 0.03);

@@ -11852,6 +11852,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
+    _audioExtras.pitAsphalt = !viewer && !online?.race && !drill && pitMgr.onPitAsphalt;
     _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
     _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;

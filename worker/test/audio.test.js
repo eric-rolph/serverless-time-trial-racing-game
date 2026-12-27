@@ -820,6 +820,76 @@ describe("Grip at each contact patch", () => {
   });
 });
 
+describe("Wheelbase and kerb contact", () => {
+  const keys = ["FL", "FR", "RL", "RR"];
+  it.each([0, 1, 2, 3])("uses kernel corner %i only when it is carrying load", index => {
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    sim.tireSurface = i => i === index ? 1 : 0;
+    const hit = (extra = {}) => {
+      state.tick += 7;
+      sound.ctx.currentTime += 1 / 60;
+      sound.update(state, .25, sim, 1000/60, false, false, 0, "cockpit", 0, null, 1, null, 0, null, extra);
+      return keys.map(k => params.get("kerb" + k)?.value);
+    };
+    const a = hit();
+    expect(a[index ^ 1]).toBeCloseTo(.9);
+    expect(a.filter(x => x > 0)).toHaveLength(1);
+    const flat = [0,0,0,0];
+    expect(hit({ pitAsphalt: true })).toEqual(flat);
+    expect(hit({ partFlags: 1 << (10 + index) })).toEqual(flat);
+    expect(hit({ tireLoad: [0,0,0,0] })).toEqual(flat);
+    sim.tireSurface = () => 0;
+    state.wheels[index].compression = .1;
+    expect(hit()).toEqual(flat); // even during an asymmetric pavement bump
+    expect(params.get("kerbL").value).toBe(0);
+    expect(params.get("kerbR").value).toBe(0);
+  });
+
+  it("keeps unloaded and missing wheels quiet even with an old side signal", () => {
+    const synth = new TiresRoadSynth(48000);
+    synth.spS = 30;
+    const buf = () => new Float32Array(7200);
+    synth.render(buf(), buf(), buf(), buf(), tiresRoadParams({
+      speed: [30], kerbL: [1], kerbR: [1], kerbFL: [1], loadFL: [0], kerbRR: [0]
+    }));
+    expect([synth.kerbImpLF, synth.kerbImpRF, synth.kerbImpLR, synth.kerbImpRR]).toEqual([0, 0, 0, 0]);
+  });
+
+  it("uses the sawtooth wavelength in the fallback oscillator", () => {
+    sound.update(state, .5, sim);
+    expect(sound.kerbToothFreq.value).toBeCloseTo(30 / .42, 4);
+  });
+
+  it.each([32000, 48000, 96000])("preserves the physical axle interval and individual strikes at %i Hz", rate => {
+    const n = 32, outputs = Array.from({length:4}, () => new Float32Array(n));
+    const synth = new TiresRoadSynth(rate), speed = 30;
+    synth.spS = speed;
+    synth.nextSeamM = .1;
+    const params = tiresRoadParams({ speed: [speed] });
+    let front, rear;
+    for (let at = 0; at < rate * .13; at += n) {
+      synth.render(...outputs, params);
+      if (synth.frontSeamEnv > .15) front ??= at;
+      if (synth.rearSeamEnv > .15) rear ??= at;
+    }
+    expect(Math.abs((rear - front) * speed / rate - 2.6)).toBeLessThanOrEqual((n + 1) * speed / rate);
+    expect(synth.kerbWbTeeth).toBeCloseTo(2.60 / .42, 6);
+    for (const wheel of keys) {
+      const tyre = new TiresRoadSynth(rate), active = new Set();
+      tyre.spS = speed;
+      // A single rear contact must not wait a second wheelbase interval.
+      const p = tiresRoadParams({ speed: [speed], kerbL: [1], kerbR: [1],
+        kerbFL: [0], kerbFR: [0], kerbRL: [0], kerbRR: [0], ["kerb" + wheel]: [1] });
+      for (let at = 0; at < .060 * rate; at += n) {
+        tyre.render(...outputs, p);
+        for (const k of keys) if (tyre["kerbImp" + k[1] + k[0]] > .1) active.add(k);
+      }
+      expect([...active]).toEqual([wheel]);
+    }
+  });
+});
+
 function tiresRoadParams(over = {}) {
   return {
     speed: [35],
@@ -985,7 +1055,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     // Cockpit carbon tub is warmer (less >2.5 kHz air than open-air chase)
     expect(hfRatio(straightCock.rL, SR, 2500)).toBeLessThan(hfRatio(straightChase.rL, SR, 2500) * 0.75);
 
-    // 3. Wheelbase-delayed expansion-joint seams: driving ~24 m triggers front seam then rear seam (2.75 m / speed later)
+    // 3. Rear tyres cross the expansion joint one wheelbase after the fronts.
     const seamSynth = new TiresRoadSynth(SR);
     let frontFiredAt = -1, rearFiredAt = -1;
     const blk = 128;
@@ -996,7 +1066,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
       if (frontFiredAt >= 0 && rearFiredAt < 0 && seamSynth.rearSeamEnv > 0.1) rearFiredAt = step * blk / SR;
     }
     expect(frontFiredAt).toBeGreaterThan(0);
-    expect(rearFiredAt - frontFiredAt).toBeCloseTo(2.75 / 30, 1);
+    expect(Math.abs(rearFiredAt - frontFiredAt - 2.60 / 30)).toBeLessThan(blk / SR + 1 / SR);
 
     // 4. Axle-distinct pre-limit scrub (Front brighter than Rear), L/R stereo slip pan, unloaded drops to 0
     const frontPre = render({ speed: [32], slipFL: [0.65], slipFR: [0.65] }, 0.7);
@@ -3216,6 +3286,17 @@ describe("gear changes as they are heard", () => {
     const on = at(34.4); // the inner wheels 0.45 m beyond the edge
     expect(Math.max(...on)).toBeGreaterThan(0.8);
     expect(Math.min(...on)).toBeLessThan(0.05);
+    // The live enum wins over the painted edge. A replay can then fall
+    // back to positions again, including a frame with no position.
+    sim.tireSurface = () => 0;
+    expect(at(34.4)).toEqual([0, 0]);
+    delete sim.tireSurface;
+    expect(Math.max(...at(34.4))).toBeGreaterThan(.8);
+    state.pos = undefined;
+    state.tick += 6;
+    sound.ctx.currentTime += 1 / 60;
+    sound.update(state, .5, sim, 1000 / 60, false, false, 0, "chase");
+    expect(["FL","FR","RL","RR"].map(k => params.get("kerb" + k).value)).toEqual([0,0,0,0]);
   });
 
   it("opens the throttle while the engine revs up into a lower gear, not after it", () => {

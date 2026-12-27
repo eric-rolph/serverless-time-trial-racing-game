@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { TestDriver } from "../../tools/car_table.mjs";
+import { TestDriver, flatOval } from "../../tools/car_table.mjs";
 import { WheelContact, ContactAudio, contactPulse } from "../public/js/wheel-contact.js";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
@@ -18,6 +18,36 @@ function rolling() {
   step(0);
   return { c, step, state, sim };
 }
+
+it("reads the stock road, kerb and grass surfaces per corner without changing the car", async () => {
+  const kernel = new WebAssembly.Module(readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url)));
+  const car = await TestDriver.create(kernel);
+  // Run straight across the first bend. Inside fronts and rears reach
+  // the kerb at different ticks, with at least one still carrying load.
+  car.sim.loadTrack(flatOval(120, 45, 6), false);
+  const mask = [0, 0, 0, 0];
+  let loaded = 0, mixed = 0;
+  for (let k = 0; k < 3000; k++) {
+    car.step(0, .55, 0);
+    if (k < 2450) continue;
+    const hash = car.sim.stateHash();
+    let active = 0;
+    for (let i = 0; i < 4; i++) {
+      const surface = car.sim.tireSurface(i);
+      mask[i] |= 1 << surface;
+      if (surface === 1) {
+        active++;
+        if (car.sim.tireLoad(i) > 100) loaded++;
+      }
+    }
+    expect(car.sim.stateHash()).toBe(hash);
+    if (active > 0 && active < 4) mixed++;
+    if (mask.every(m => m === 7)) break;
+  }
+  expect(mask).toEqual([7, 7, 7, 7]);
+  expect(loaded).toBeGreaterThan(0);
+  expect(mixed).toBeGreaterThan(0);
+});
 
 describe("observed tire wear", () => {
   it.each([0, 1])("matches a real lock, coast and tire change, wear rate %i", async rate => {
