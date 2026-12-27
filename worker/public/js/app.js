@@ -11,6 +11,9 @@ import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, b
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
+import { FinishFilm } from "./finish-film.js";
+import { PORTRAIT_KEY, reception } from "./finish-route.js";
+import { DriverScene } from "./driver-scene.js";
 import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
@@ -503,6 +506,7 @@ if (crowdLife && worldLayout) {
     rescue = new RescueDirector(shared);
     if (rescue.drivers) {
       // What a driver and his pit wall say after a crash; only for the player's own car
+      rescue.drivers.playerPortrait = () => reception({ previous: storageGet(PORTRAIT_KEY) }).portrait;
       rescue.drivers.onRadio = (e) => { if (e.byPlayer) showRaceRadio(e.text, e.who === "pit" ? "pit-wall" : "driver", { code: "crash", priority: 2 }); };
     }
     if (rescue.medical) rescue.medical.onSay = (e) => sayAtWreck(e);
@@ -1108,7 +1112,7 @@ function resetCrowd(delayMs = 0) {
 }
 
 /** Advance the living crowd, the camps and the rescue crews from the filled _crowdLifeCtx. */
-function stepCrowdLife(dtSec, paused) {
+function stepCrowdLife(dtSec, paused, finish = false) {
   const c = _crowdLifeCtx;
   c.paused = paused;
   if (performance.now() >= _crowdSettleAt) {
@@ -1122,7 +1126,7 @@ function stepCrowdLife(dtSec, paused) {
   const dt = paused ? 0 : dtSec;
   crowdLife.update?.(dt, c);
   campLife?.update(dt, c); // after crowdLife: what people hold follows the pose they have this frame
-  stepRescue(dt, c);
+  if (!finish) stepRescue(dt, c);
 
   const ud = ambience.userData;
   if (ud.setCrowdCars) {
@@ -3774,6 +3778,158 @@ function drawProxRadar(nowMs, currState) {
   ctx.restore();
 }
 
+// Results are already final by the time a finish film can start.
+// The camera and pit actors run on a presentation clock independent of 400 Hz.
+let finishFilm = null, finishFallback = null;
+const finishControls = $("finishFilm"), toPits = $("toPits");
+function keepPortrait(event) {
+  const result = reception({ ...event, previous: storageGet(PORTRAIT_KEY) });
+  storageSet(PORTRAIT_KEY, String(result.portrait));
+  return result;
+}
+function finishCheer(cue, at, result) {
+  crowdLife?.finishPass(at, result.level);
+  if (cue !== "pass") audio.triggerCrowdCheer?.(result.level >= 3 ? "record" : "finish",
+    result.joy * (cue === "reveal" ? 1.12 : .8), 0);
+}
+function closeFinishFilm() {
+  const film = finishFilm;
+  if (!film) return;
+  finishFilm = checkeredPendingOpen = null;
+  finishControls.hidden = true;
+  document.body.classList.remove("finishFilm");
+  ambience.userData.setCrowdCheer?.(0);
+  ambience.userData.setCrowdReaction?.({ waveActive: 0 });
+  try { film.close(); } catch (e) { console.warn("Closing the finish camera", e); }
+  camera.up.set(0, 1, 0);
+  camera.userData.tvDidCut = true;
+  snapCamera = snapLens = true;
+  audio.setScene(soundScene());
+}
+function playFinishFilm(result, label, openResults) {
+  const pit = ambience.userData.pitLane;
+  if (!pit || graphicsLost || carGivenUp || after.out.end || after.out.solemn || photo.active ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  try {
+    const drivers = rescue?.drivers ?? (finishFallback ??= new DriverScene({ THREE, scene, ambience, track, applyWorldAtmosphere }));
+    finishFilm = new FinishFilm({ track, pit, state: curr, drivers, result, cheer: finishCheer,
+      stops: raceDayWorldGroup?.userData?.pitStops, stands: ambience.userData.crowdStands,
+      ground: ambience.userData.sampleGroundHeight });
+    checkeredPendingOpen = () => { closeFinishFilm(); openResults(); };
+    clearTimeout(checkeredCooldownTimer);
+    checkeredCooldownTimer = 0;
+    finishControls.querySelector("bdi").textContent = label;
+    toPits.hidden = finishControls.hidden = false;
+    document.body.classList.add("finishFilm");
+    $("countdown").style.display = "none";
+    if (netField) hideFleet(netField.rows);
+    for (const patch of aiContactPatches) patch.setVisible(false);
+    if (referenceLine) referenceLine.visible = false;
+    ghostCar.visible = false;
+    car.userData.renderMirrors?.(renderer, scene, 0, false);
+    syncPitBox3D(false);
+    ambience.userData.setFlagMode?.(3);
+    input.releaseControls();
+    ffb?.stopHighRatePump?.();
+    ffb?.neutral();
+    haptics.stop();
+    dualSense?.stop();
+    engineer.setStill(true);
+    audio.updateRivals?.(null, "tv");
+    return true;
+  } catch (e) {
+    console.warn("Finish camera unavailable", e);
+    closeFinishFilm();
+    return false;
+  }
+}
+toPits.onclick = () => { finishFilm?.toPits(); toPits.hidden = true; };
+$("toResults").onclick = skipCheckeredBanner;
+
+function drawFinishFilm(now, dtMs) {
+  const film = finishFilm, dt = Math.min(.1, dtMs * .001), time = now * .001;
+  const state = film.advance(dt), t = film.telemetry, r = film.route;
+  toPits.hidden = film.inPits;
+  poseGroup(car, state, state, 0);
+  poseWheels(state, state, 0, null, r.latG);
+  updateShadow(wheelMeshes, false, lighting.wetness);
+  if (!film.driver) {
+    t.timeSec = time;
+    t.wetness = lighting.wetness;
+    t.darkness = lighting.darkness;
+    t.virtualWheel = virtualWheelEl.checked;
+    t.unit = speedUnit.textContent;
+    car.userData.updateTelemetry?.(t);
+  }
+  film.frame(dt, car, camera);
+  scene.userData.apexCockpit = false;
+  lighting.update(time, camera, false, false);
+  trackGroup.userData.setCarWake?.(car.position, r.forward, t.speed);
+  ambience.userData.updateAmbience?.(time, lighting.wetness, car.position);
+  ambience.userData.focusVerge(camera);
+  _camRightVec.setFromMatrixColumn(camera.matrixWorld, 0);
+  _camUp.setFromMatrixColumn(camera.matrixWorld, 1);
+  _camForwardVec.setFromMatrixColumn(camera.matrixWorld, 2).negate();
+  audio.setListenerPose?.(camera.position.x, camera.position.y, camera.position.z,
+    _camForwardVec.x, _camForwardVec.y, _camForwardVec.z, _camUp.x, _camUp.y, _camUp.z);
+  if (crowdLife) {
+    const c = _crowdLifeCtx;
+    c.carPos.copy(car.position);
+    c.camPos.copy(camera.position);
+    c.camFwd.copy(_camForwardVec);
+    c.timeSec = time;
+    c.carSpeed = t.speed;
+    c.carYaw = headingOf(car.quaternion);
+    c.cheer = film.result.joy;
+    c.flagMode = 3;
+    c.rivals = c.loose = null;
+    c.caution = c.cockpit = c.racing = c.offTrack = false;
+    c.throttle = t.throttle;
+    c.tick = state.tick;
+    stepCrowdLife(dt, false, true);
+  }
+  // The seated audience is animated on the GPU separately from the
+  // mobile spectators. Only the two highest results start a Mexican wave.
+  const reveal = film.welcome.reveal, dtReveal = film.welcome.clock - reveal;
+  const wave = reveal >= 0 && dtReveal < 4 && film.result.level >= 3;
+  const pulse = reveal < 0 ? .82 : .95 + .13 * Math.sin(2.8 * dtReveal);
+  ambience.userData.setCrowdCheer?.(film.result.joy * pulse);
+  ambience.userData.setCrowdReaction?.({ waveActive: wave ? film.result.joy : 0,
+    wavePhase: wave ? .27 + .205 * dtReveal : 0 });
+  audio.setScene("replay");
+  audio.setStill(!t.rpm);
+  if (!audio.muted && t.rpm) {
+    _rrAudioRpm = t.rpm;
+    _rrAudioGear = t.gear;
+    _rrAudioExtras.pitLimiter = t.pitLimiter ? .8 : 0;
+    _rrAudioExtras.drs = 0;
+    _rrAudioExtras.camRight = _camRightVec;
+    _rrAudioExtras.camVel = null;
+    audio.update(state, t.throttle, _rrAudioSim, dtMs, false, false, t.brake, "tv",
+      lighting.wetness, camera.position, 1, null, 0, null, _rrAudioExtras);
+  }
+  audio.updateCrowd?.({ excite: film.result.joy, applause: film.driver ? film.result.joy : 0,
+    proximity: film.driver ? .93 : .58, pan: 0, doppler: 1, silent: false, cockpit: 0 }, dt);
+  trackGroup.userData.reflectSurface(renderer, scene, camera, r.fraction, lighting.wetness, time);
+  const exposure = lighting.currentExposure ?? 1.05;
+  if (postFxEnabled) {
+    postFx.setVisorState?.(0, 0, 0);
+    postFx.render(Object.assign(_postFxParams, {
+      exposure, capture: false, focusDistance: film.focus, aperture: film.driver ? 4 : 3.5,
+      telephotoChroma: 0, bloomStrength: lighting.bloomStrength ?? .4, bloomThreshold: lighting.bloomThreshold ?? 1.05,
+      speedNorm: t.speed / 82, wetness: lighting.wetness, timeSec: time, cockpit: false,
+      helmetCam: 0, impactChroma: 0, latG: 0, dtSec: dt, cameraCut: film.cut,
+      heatPlume0: _heatPlume0.set(0, 0, 0, 0), heatPlume1: _heatPlume1.set(0, 0, 0, 0), heatPlume1Shear: -1,
+    }));
+  } else {
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = exposure;
+    renderer.render(scene, camera);
+  }
+  if (clip.recording) clipFrame();
+  if (film.done) skipCheckeredBanner();
+}
+
 function skipCheckeredBanner() {
   if (!checkeredPendingOpen) return false;
   const openFn = checkeredPendingOpen;
@@ -4297,6 +4453,7 @@ $("testBalance").onclick = async () => {
 };
 
 async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false, trial = null } = {}) {
+  closeFinishFilm();
   if (trial && trial !== balanceTest) return;
   balanceEpoch++;
   if (balanceTest) {
@@ -5376,15 +5533,19 @@ online = onlineRoom({
     $("lapLabel").textContent = r.practice ? "AI practice" : r.cars === 4 ? "Online race" : "Online duel";
     releaseSession();
   },
-  finish() {
+  finish(r, openResults) {
     input.setOnlineDriving(false);
     gridPause.close();
     if (!started) return;
     frozen = true;
     holdSession();
     $("countdown").style.display = "none";
+    const won = r?.result?.reason === "Finish" && r.result.winner === r.seat;
+    if (won && !r.practice) return playFinishFilm(keepPortrait({ won }), "P1", openResults);
+    return false;
   },
   exit() {
+    closeFinishFilm();
     input.setOnlineDriving(false);
     if (netField) hideFleet(netField.rows);
     netField = null;
@@ -5510,6 +5671,15 @@ function handleBoxRequestPress() {
   return true;
 }
 addEventListener("keydown", e => {
+  if (finishFilm) {
+    if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.code === "Tab") return;
+    if (e.code === "Escape" || e.code === "KeyR" || e.code === "Enter" || e.code === "Space") {
+      e.preventDefault();
+      if (e.target === toPits && (e.code === "Enter" || e.code === "Space")) toPits.click();
+      else skipCheckeredBanner();
+    } else if (e.code === "KeyP") { e.preventDefault(); toPits.click(); }
+    return;
+  }
   if (online?.open || gridPause.open) return;
   if (document.body.classList.contains("loading")) return; // nothing to drive or set up yet
   // Live Cockpit Seat Ergonomics: Alt+ArrowUp/Down (seatY), Alt+ArrowLeft/Right (seatZ), Alt+BracketLeft/Right (seatPitch)
@@ -7537,10 +7707,16 @@ async function onLapComplete() {
     finishCheerKind = "pb";
   }
   audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15 : finishCheerKind === "beat_ghost" ? 1.05 : finishCheerKind === "pb" ? 0.9 : 0.6, 0);
-  _clCheck.win = finishCheerKind !== "finish";
-  _clCheck.pos = 0;
-  crowdLife?.notify?.("checkered", _clCheck);
   const tier = earnedTier(lastMs);
+  const welcome = clean && !qualifyingForRace && !freeRun && !drill && !after.out.end && !after.out.solemn && !carGivenUp
+    ? keepPortrait({ tier, ms: lastMs, gold: medalTargets?.gold, improved: isPB && priorBestMs !== null,
+      rival: beatRivalGhost, record: beatRivalGhost && sessionGhostRank === 1 }) : null;
+  if (welcome) crowdLife?.finishPass(car.position, welcome.level);
+  else {
+    _clCheck.win = clean && finishCheerKind !== "finish";
+    _clCheck.pos = 0;
+    crowdLife?.notify?.("checkered", _clCheck);
+  }
   const prior = sectorBests;
   if (clean) commitMiniSectorBests(lapTicks);
   renderSectors(sectors);
@@ -7625,7 +7801,11 @@ async function onLapComplete() {
     if (pendingClaim) applyClaim(pendingClaim);
   };
 
-  // The time stands over the finish line for a moment before the page opens. Enter, Space or Escape goes on at once.
+  // Explicit skips still go straight to the results, even during the banner.
+  const afterBanner = () => {
+    if (debriefOpened || runId !== lapId) return;
+    if (!welcome || !playFinishFilm(welcome, fmtMs(lastMs), openDebrief)) openDebrief();
+  };
   const celebratePb = Boolean((isPB && priorBestMs !== null) || beatRivalGhost || beatOwnGhost);
   if (celebratePb) {
     const isRecordBeat = beatRivalGhost && sessionGhostRank === 1;
@@ -7637,14 +7817,14 @@ async function onLapComplete() {
     showOverlay(fmtMs(lastMs) + diffTag, { head });
     $("countdown")?.classList.add(isRecordBeat || beatRivalGhost ? "record-banner" : "pb-banner");
     raceEl?.classList.add(isRecordBeat || beatRivalGhost ? "record-pulse" : "pb-pulse");
-    checkeredCooldownTimer = setTimeout(openDebrief, 1300);
+    checkeredCooldownTimer = setTimeout(afterBanner, 1300);
   } else {
     clearTimeout(checkeredCooldownTimer);
     checkeredPendingOpen = openDebrief;
     const behind = vsPbMs ?? vsRivalMs;
     showOverlay(fmtMs(lastMs) + (behind > 0 ? `  +${(behind / 1000).toFixed(3)}` : ""), { head: clean ? "Lap complete" : "Lap does not count" });
     $("countdown")?.classList.add("finish-banner");
-    checkeredCooldownTimer = setTimeout(openDebrief, 1000);
+    checkeredCooldownTimer = setTimeout(afterBanner, 1000);
   }
 
   const report = (message, cls = "", title = "") => {
@@ -8039,6 +8219,11 @@ function pollGamepadUI(dtMs = 16.67) {
   _prevPad.down = np.dpadDown;
   _prevPad.left = np.dpadLeft;
   _prevPad.right = np.dpadRight;
+  if (finishFilm) {
+    if (southEdge || eastEdge || menuEdge) skipCheckeredBanner();
+    else if (westEdge) toPits.click();
+    return;
+  }
   if (online?.open || document.body.classList.contains("loading")) return; // nothing is operated behind the loading picture
 
   // Left-stick menu navigation with comfortable 220 ms repeat
@@ -9777,6 +9962,12 @@ function renderFrame(now) {
     const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
     if (now > last) last = now;
     pollGamepadUI(dtMs);
+    if (finishFilm) {
+      online?.pump();
+      try { drawFinishFilm(now, dtMs); }
+      catch (e) { console.warn("Returning to the results", e); skipCheckeredBanner(); }
+      return;
+    }
     if (raceReplayViewer) {
       drawRaceReplayFrame(now, dtMs);
       return;

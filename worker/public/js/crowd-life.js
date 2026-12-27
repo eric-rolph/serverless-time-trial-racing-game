@@ -1690,7 +1690,7 @@ export class CrowdLife {
       let playerIdx = 0;
       for (let i = 0; i < pl.boxes.length; i++) if (pl.boxes[i].isPlayer) playerIdx = i;
       this._pit = {
-        bx: pl.base[0], by: pl.base[1], bz: pl.base[2],
+        bx: pl.base[0], by: pl.base[1], bz: pl.base[2], walkwayY: ud.pitWalkwayY,
         tx: pl.th0[0], tz: pl.th0[2], fx: pl.fwdOut[0], fz: pl.fwdOut[2],
         boxes: pl.boxes.map((b) => b.along),
         playerIdx,
@@ -1800,7 +1800,8 @@ export class CrowdLife {
     const p = this._pit;
     out.x = p.bx + p.tx * along + p.fx * zOff;
     out.z = p.bz + p.tz * along + p.fz * zOff;
-    out.y = this._ground(out.x, out.z, p.by);
+    out.y = zOff < -4.60 && zOff > -5.92 && Number.isFinite(p.walkwayY)
+      ? p.walkwayY : this._ground(out.x, out.z, p.by);
     return out;
   }
   _groundSpot(anc, offX, offZ, out) {
@@ -3176,7 +3177,16 @@ export class CrowdLife {
   /** Free people react; so do the crew leaning on the pit wall. */
   _canReact(a) { return !a.busy || a.act === A_LEAN_WALL; }
 
-  _reactAll(act, dur, maxDist, px, pz, lookMode, py = 0) {
+  // A passing car brings the nearest rows to life in turn. A few
+  // enthusiasts always clap. Wins get the whole stand on its feet.
+  finishPass(p, level) {
+    if (!this._enabled || this._inc.hurt || this._quiet.on) return;
+    const act = level > 2 ? A_JUMP : level > 0 ? A_CHEER : A_CLAP;
+    this._celebrateT = Math.max(this._celebrateT, 2 + level);
+    this._reactAll(act, 2.2 + .7 * level, 89, p.x, p.z, L_CAR, p.y, level);
+  }
+
+  _reactAll(act, dur, maxDist, px, pz, lookMode, py = 0, finish = -1) {
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
       if (!a.active || a.taken || a.cast || a.panicStage || a.dodge || (a.attachTo >= 0 && act !== A_CHEER)) continue;
@@ -3195,6 +3205,15 @@ export class CrowdLife {
         else if (s < 0.38) ra = A_CLAP;
         else if (s > 0.82 && act === A_JUMP) ra = A_CHEER;
         else if (s > 0.56 && act === A_JUMP && this._handsFree(a)) ra = A_JOY;
+      }
+      if (finish >= 0) {
+        if (a.reactT > .5 || (s * 7.59) % 1 > .24 + .19 * finish) continue;
+        if (!this._subdued && this._handsFree(a) && a.stand < 0 && !a.moving) {
+          const pick = (s * 13.7) % 1;
+          if (pick < .14) ra = A_THUMBS_UP;
+          else if (finish >= 2 && pick < .32) ra = A_WAVE;
+          else if (finish >= 3 && pick < .47) ra = A_DANCE;
+        }
       }
       if (act === A_PHONE && a.propR < 0) ra = s < 0.5 ? A_CHEER : A_CLAP;
       if (act === A_GASP && s > 0.7) ra = A_HANDS_HEAD;
@@ -3677,7 +3696,7 @@ export class CrowdLife {
       if (ai < 0) continue;
       const a = this._actors[ai];
       if (a.role === R_PHOTOG) {
-        this._pitPt(along + 5.7, -4.85, this._v1); // beside the camera of the stop, not in its picture
+        this._pitPt(along + 5.7, -5.12, this._v1); // beside the camera of the stop, not in its picture
         this._moveTo(a, this._v1.x, this._v1.y, this._v1.z, 1.8);
         a.lookMode = L_CAR;
       } else {
@@ -4132,7 +4151,7 @@ export class CrowdLife {
       this._actors[eng].busy = true;
     }
     // Pit photographer on the wall side near box 27, beside the camera of the stop and not in its picture
-    this._pitPt(alongP + 5.7, -4.85, p);
+    this._pitPt(alongP + 5.7, -5.12, p);
     const ph = this._spawn(R_PHOTOG, p.x, p.y, p.z, pit.garageYaw - 0.6, v);
     if (ph >= 0) {
       const c = this._allocProp(P_CAMERA, ph, AT_HEAD);
@@ -4143,7 +4162,7 @@ export class CrowdLife {
     // Two of our crew leaning on the pit wall
     this._teamIdx = 0;
     for (let k = 0; k < 2; k++) {
-      this._pitPt(alongP - 2.2 + k * 0.85, -4.72, p);
+      this._pitPt(alongP - 2.2 + k * 0.85, -5.16, p);
       const c = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
       if (c < 0) break;
       this._setAct(this._actors[c], A_LEAN_WALL);
@@ -4193,7 +4212,7 @@ export class CrowdLife {
     this._teamIdx = 0;
     const n = win ? 6 : 3;
     for (let k = 0; k < n; k++) {
-      this._pitPt(along - 0.5 + k * 0.72, -4.7, p); // clear of the two already leaning at the wall
+      this._pitPt(along - 0.5 + k * 0.72, -5.16, p); // clear of the two already leaning at the wall
       const ai = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
       if (ai < 0) break;
       const a = this._actors[ai];
@@ -4202,7 +4221,7 @@ export class CrowdLife {
       a.lookMode = L_CAR;
     }
     if (v.n === 0) return this._abortVig(v);
-    this._pitPt(along, -4.7, p);
+    this._pitPt(along, -5.16, p);
     v.x = p.x; v.y = p.y; v.z = p.z;
     v.f[0] = win ? 22 : 10;
     v.k = win ? 1 : 0;

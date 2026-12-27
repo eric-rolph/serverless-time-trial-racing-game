@@ -1627,6 +1627,27 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 /* Driving display: one frame that grows with the window, a dock in every corner. */
 #race { position:fixed; inset:0 var(--hud-gutter,0px); contain:layout; container:race / inline-size; pointer-events:none; zoom:var(--hud,1) }
 #race button, #race #touchPad { pointer-events:auto }
+
+body.finishFilm :is(#race,#status,#review,#onlineHud,#virtualMirror) { display:none!important }
+#finishFilm:not([hidden]) {
+  position:fixed; z-index:30; inset:auto max(16px,env(safe-area-inset-right)) max(17px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  display:flex; align-items:center; gap:7px; color:#fff; pointer-events:none;
+}
+#finishFilm button,#finishScore {
+  color:#fff; background:rgba(10,17,24,.84); border:1px solid #ffffff36; border-radius:5px;
+  box-shadow:0 2px 10px #0002; padding:0 16px; min-height:42px; font:600 16px/1 "Titillium Web",sans-serif;
+}
+#finishFilm button { pointer-events:auto; touch-action:manipulation }
+#finishFilm button:is(:hover,:focus-visible) { background:#174450; border-color:#78ecdb }
+#toResults span { margin-left:4px; color:#7ff9df }
+#finishScore { display:flex; align-items:center; gap:11px; margin-right:auto; font-variant-numeric:tabular-nums }
+#finishScore span { display:block; height:18px; width:21px; transform:skewX(-10deg);
+  background:repeating-conic-gradient(white 0 25%,#fff1 0 50%) 0 0/9px 9px }
+@media (max-width:460px) {
+  #finishFilm button,#finishScore { padding:0 10px; font-size:15px }
+  #finishScore { gap:7px }
+  #finishScore span { width:16px; height:15px }
+}
 .dock { position:absolute; display:flex; flex-direction:column; gap:8px; z-index:4 }
 .dock > *, .dockRow > *, .dockStack > *, #orderBox > * { flex:none }
 .dock .hud { position:relative }

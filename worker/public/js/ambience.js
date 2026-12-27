@@ -4296,6 +4296,8 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
       const pitGroundY = Number.isFinite(sampledPitY) ? Math.min(base.y, sampledPitY + 0.02) : base.y;
       const wallSideLift = Number.isFinite(sampledWallY) ? Math.max(0, Math.min(0.85, sampledWallY - pitGroundY)) : 0;
       const pitWallTopY = Math.max(1.15, (base.y - pitGroundY) + 1.02);
+      // The kerb under the rail is higher than the sampled apron.
+      group.userData.pitWalkwayY = pitGroundY + wallSideLift * .88 + .06;
 
       const pg = new THREE.Group();
       pg.name = "Team garages and race control";
