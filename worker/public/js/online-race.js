@@ -99,6 +99,8 @@ export class OnlineRace {
     this.localReady = this.peerReady = null;
     this.retiring = false;
     this.latest = this.waitAt = null;
+    this.viewTick = -1;
+    this.viewFraction = 0;
     this.stalls = this.worstWait = this.reserve = 0;
     this.lastPump = this.frameMs = null;
     this.bridged = 0;
@@ -352,7 +354,12 @@ export class OnlineRace {
   bridgeFrame(now, lag, advance) {
     if (!advance || this.phase !== "live" || this.lastPump == null || !this.world.tick) return;
     const gap = now - this.lastPump;
-    if (gap < 2 * MS || gap > 250) return;
+    // A short paint after a hitch can leave a backlog. If fresh input
+    // just arrived, use one wake to repay time already owed at that paint.
+    // Never anticipate the next group or eat into the jitter reserve.
+    const recovery = !this.bridged && gap >= MS / 2 &&
+      lag - this.reserve - gap > MS / 2 && now - this.lastArrival <= MS;
+    if (gap > 250 || (gap < 2 * MS && !recovery)) return;
     const tick = this.world.tick;
     let count = Math.min(GROUP, Math.floor((lag - this.reserve) / STEP));
     if (!(count > 0)) return;
@@ -422,6 +429,16 @@ export class OnlineRace {
     this.budget = Math.min(target, limit, this.world.tick ? remaining : limit);
     this.bridged = 0;
     if (gap > 0) this.frameMs += (Math.min(gap, 2 * this.frameMs, 125) - this.frameMs) / 8;
+  }
+  // A larger reserve or a missing pair can shrink the leftover fraction
+  // without changing the two snapshots. Never redraw earlier motion or
+  // predict past the current verified state. This does not spend time.
+  viewAlpha(fraction) {
+    const tick = this.world.tick;
+    const next = this.waitAt == null ? Math.max(0, Math.min(1, fraction)) : 1;
+    this.viewFraction = tick === this.viewTick ? Math.max(this.viewFraction, next) : next;
+    this.viewTick = tick;
+    return this.viewFraction;
   }
   // The render loop may request fewer ticks. No frame can make time run
   // faster, skip a missing input, or replace an input that was already used.

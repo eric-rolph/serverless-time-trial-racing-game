@@ -81,7 +81,9 @@ Direct races need no Worker, database, GitHub Action or hosted signaling service
 
 ## Racing on different displays
 
-The browser now wakes at each 25 ms input deadline as well as on display frames. Both paths share the same slot number. The timer only collects due controls. The display loop still runs every verified 2.5 ms simulation step, handles the lights and limits catch-up. No new messages or server calls are required. A busy browser can still delay both callbacks.
+The browser collects due controls at each 25 ms input deadline and on display frames. Both paths share the same slot number. The display loop starts the race. During a rendering delay the timer can advance up to ten verified 2.5 ms steps per wake while preserving the network buffer. Normally this starts after a 50 ms gap. A single earlier wake can help if the previous frame left more than 12.5 ms of backlog beyond the buffer, a verified input arrived within 25 ms and at least 12.5 ms have passed since that frame.
+
+When an input is missing, the picture holds at the last verified pose. A buffer adjustment cannot move the picture back through an already displayed step. Both drivers and all AI cars use the same fraction of that step. No new messages or server calls are required. A busy browser can still delay both callbacks.
 
 Run `node tools/online-delay.mjs --matrix --aids` for two drivers or add `--grid` for two drivers and two AI. Add `--frame-only` for the previous scheduler. The fixture uses real WebCrypto with separate virtual clocks, a 4.25 ms frame offset and a 1.5 ms scheduling allowance for each commitment, disclosure and deadline timer. The table shows the two-car results with the timer.
 

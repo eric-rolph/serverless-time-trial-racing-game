@@ -10031,8 +10031,11 @@ function renderFrame(now) {
     }
     // Direct steering previews immediately. For assisted sticks the packet
     // carries stick demand, so show the angle actually applied to the car.
-    const live = online?.race?.phase === "live" ? online.race.latest : null;
-    drawFrame(now, dtMs, sim, prev, curr, Math.min(acc / DT_MS, 1),
+    const race = online?.race?.phase === "live" ? online.race : null;
+    const live = race?.latest;
+    const fraction = Math.min(acc / DT_MS, 1);
+    const alpha = race && !race.practice ? race.viewAlpha(fraction) : fraction;
+    drawFrame(now, dtMs, sim, prev, curr, alpha,
       live ? live.brake / 65535 : lastBrake, live ? live.throttle / 65535 : lastThrottle,
       live && !(live.flags & (STEER_SOFT | STEER_FULL)) ? live.steer / 32767 : lastSteer, lastOffTrack, started);
   } finally {
