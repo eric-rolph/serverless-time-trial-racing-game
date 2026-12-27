@@ -86,10 +86,10 @@ function test([i, n, name], fps) {
   const r = { n, name, fps, poses: 0, missing: 0, near: 0, facing: 0, reverse: 0, clear: 0, deep: 0, drift: 0,
     touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {} };
   let shot;
-  const report = measure(rig, n, { kind, seconds: 66, every: 1 / fps, each() {
+  const report = measure(rig, n, { kind, seconds: 66, every: 1 / fps, each(clock) {
     const S = rig.rd.medical;
     if (!S.live || !S.m || !["the lift", "onto the stretcher", "strapped"].includes(S.shot?.name)) return;
-    if (S.shot.name !== shot) { last.clear(); shot = S.shot.name; }
+    if (S.shot.name !== shot) { last.clear(); shot = S.shot.name; (r.begin ??= {})[shot] = +(clock - S.t).toFixed(4); }
     const H = S.m.frames[AT.HELMET], object = S.m.props.helmet;
     let support = false, touch = false;
     for (const p of S.people) {
@@ -113,12 +113,13 @@ function test([i, n, name], fps) {
             r.peak = speed;
             r.fastest = { id, shot, time: +S.t.toFixed(4), gap: +(S.t - prev.t).toFixed(5),
               tip: tip.map(x => +x.toFixed(4)), before: prev.tip.map(x => +x.toFixed(4)),
+              base: [prev.y, +p.y.toFixed(4), prev.hip, +a.fr[10].toFixed(4)],
               hand: h.shape, progress: +h.t.toFixed(3), angles: Array.from(h.now, v => +v.toFixed(3)),
               beforeAngles: prev.angles, wrist: pos(0, 0, 0).map(v => +v.toFixed(3)), beforeWrist: prev.wrist };
           }
           r.angle = Math.max(r.angle, rate);
         }
-        last.set(id, { tip, t: S.t, pose: [...pose], angles: Array.from(h.now, v => +v.toFixed(3)),
+        last.set(id, { tip, t: S.t, y: +p.y.toFixed(4), hip: +a.fr[10].toFixed(4), pose: [...pose], angles: Array.from(h.now, v => +v.toFixed(3)),
           wrist: pos(0, 0, 0).map(v => +v.toFixed(3)) });
         r.poses++;
         if (h.shape === "GRIP" && h.on && h.t >= 1 && pose[2] > .84 && pose[3] > 1.01) r.grip++;

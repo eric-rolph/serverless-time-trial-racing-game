@@ -313,7 +313,8 @@ export class BodyRoom {
     if (steady || p.bracing || A.bent || p.pushed || h.on) {
       const side = i ? -1 : 1, a = i ? 8 : 5;
       armFrom(p.P, side, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]);
-      if ((carrying || p.bracing) && !cut && p.P[a + 2] < 0.65) {
+      const changing = carrying && h.on && h.t < 1;
+      if ((steady || changing || p.bracing) && !cut && p.P[a + 2] < 0.65) {
         // Near extension the elbow can change sides while the wrist hardly
         // moves. Limit twist as Person.write does, then aim at the same wrist.
         const delta = p.P[18 + i] - p.hung[i], angle = Math.atan2(Math.sin(delta), Math.cos(delta));

@@ -235,7 +235,13 @@ function strapped(S, k) {
   S.kitSet("BAG", b.x + 1.25, S.ground(b.x + 1.25, b.z - 0.75), b.z - 0.75, 1.2, 0.72);
   S.do(0.8, () => S.say("doctor", awake ? "You're doing fine. Off we go." : "Pulse is there. Let's go."));
   if (awake) { S.do(1.4, () => S.dLook(AT.CHEST, 0.15, 0.5, 0.35, 3, 0.35)); S.do(2.4, () => S.m.eyes.to(0.3, 0.3)); S.do(3.1, () => S.m.eyes.to(1, 0.3)); }
-  S.do(2.4, () => { aid.letGo(0.7).pose("STAND", 1.3).walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true); doc.letGo(0.6).pose("STAND", 1.4); });
+  // Draw both hands off the buckle before stepping away. Walking
+  // while still down on one knee pulls the hands through the straps.
+  S.do(2.06, () => aid.hand(R, S.onBed(0.43, 0.34, -0.10), 0.56, "OPEN"));
+  S.do(2.19, () => aid.hand(L, S.onBed(0.47, 0.34, 0.12), 0.58, "OPEN"));
+  S.do(2.4, () => { doc.letGo(0.6).pose("STAND", 1.4); });
+  S.do(2.78, () => aid.letGo(0.9).pose("STAND", 1.24));
+  S.do(3.77, () => aid.walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true));
   S.do(3.4, () => S.say("marshal", "Ready. Lift."));
   const y0 = b.y, r0 = b.roll, p0 = b.pitch; S.every((t) => { const u = ease((t - 3.9) / 2.3); b.roll = mix(r0, r0 * 0.35, u); b.pitch = mix(p0, p0 * 0.8, u); b.y = mix(y0, y0 + 0.553, ease((t - 3.9) / 2.3)); });
   S.do(3.85, () => { for (const p of [a, c, e, f]) { p.pose("CARRY", 2.35); } });

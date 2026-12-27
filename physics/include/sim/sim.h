@@ -406,6 +406,12 @@ float sim_drs_open( void );
 // Returns 1 on success, 0 for invalid settings or a car already under way.
 int32_t sim_set_setup( int32_t wing, int32_t bias, int32_t gearing );
 
+#ifdef SIM_PRACTICE_BALANCE
+// Private practice binary only. After load/reset/grid, before tick one.
+// Each signed detent is -1, 0 or +1. Rejection leaves both unchanged.
+int32_t sim_set_practice_balance( int32_t roll, int32_t coast );
+#endif
+
 // Energy store 0..1 (4 MJ), full at reset. Braking recovers up to 350 kW.
 // SIM_FLAG_BOOST requests up to 350 kW above 50 km/h.
 float sim_energy( void );

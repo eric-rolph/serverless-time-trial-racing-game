@@ -808,6 +808,7 @@
     <button id="advanceTurn" hidden>Next turn</button><button id="openTurns" hidden>Practise a turn</button>
     <button id="watchLast" hidden>Watch lap</button><button id="watchRaceReplay" hidden>Watch the race</button>
     <button id="shareLap" type="button" hidden>Challenge a friend</button>
+    <button id="exportTest" type="button" hidden>Save test CSV</button>
     <button id="menuSetup" type="button">Setup</button><button id="menuKeys" type="button">Keys and rules</button>
     <button id="returnGrid">Leave track</button>
   </div>
@@ -904,6 +905,14 @@
       <div class="row"><label for="carWing">Wing trim<small>Less drag to the left, more grip to the right</small></label><input type="range" id="carWing" min="-3" max="3" value="0"><output for="carWing" id="carWingVal">0</output></div>
       <div class="row"><label for="carBias">Front brake balance<small>Move braking force toward the front to steady the rear</small></label><input type="range" id="carBias" min="-4" max="4" value="0"><output for="carBias" id="carBiasVal">58%</output></div>
       <div class="row"><label for="carGearing">Final drive<small>Longer gears to the left, shorter to the right</small></label><input type="range" id="carGearing" min="-3" max="3" value="0"><output for="carGearing" id="carGearingVal">100%</output></div>
+      <details class="moreRows" data-tab="balance" id="balanceSetup" hidden>
+        <summary>Practice setup</summary>
+        <div class="row"><label for="rollBars">Anti-roll bars<small>Front / rear in kN/m. Less front helps the car turn.</small></label>
+          <select id="rollBars"><option value="-1">19 / 15</option><option value="0" selected>23 / 11</option><option value="1">27 / 7</option></select></div>
+        <div class="row"><label for="coastLock">Differential on lift<small>More lock steadies the car off the throttle.</small></label>
+          <select id="coastLock"><option value="-1">12%</option><option value="0" selected>22%</option><option value="1">32%</option></select></div>
+        <div class="row" id="balanceDrive"><label for="testBalance">Free running<small id="testNote" role="status">These two settings apply only to this test. No scores.</small></label><button type="button" id="testBalance">Test drive</button></div>
+      </details>
       <details class="moreRows" data-tab="driving"><summary>More</summary>
         <h3>Racing line</h3>
         <div class="row"><label for="lineShapes">Racing line shapes<small>One bar to lift, two to brake. Arrows show the rest of the line.</small></label><input type="checkbox" id="lineShapes"></div>
