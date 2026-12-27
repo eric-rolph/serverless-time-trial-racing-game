@@ -58,6 +58,17 @@ export function report(run) {
     }
     const stops = comparison.conditions.filter(r => r.development.brakeLimits);
     if (stops.length) {
+      lines.push("", "#### Brake preparation", "",
+        "Each reference trial starts a new approach. The four rotor temperatures must each stay within a 10 °C band across both circuits. " +
+        "Apex starts from its own initial state. Rotor temperatures, brake bias, pedal maps, mass and tyres can differ between cars. " +
+        "Treat distances as a response to the input, never as a target for peak braking.",
+        "", "| Case | Track | FL °C | FR °C | RL °C | RR °C | Filtered throttle peaks (fraction) |",
+        "|---|---|---:|---:|---:|---:|---:|");
+      for (const { id, development, holdout } of stops) {
+        for (const [track, source] of [["Portland", development], ["Zandvoort", holdout]]) {
+          lines.push("| " + [id, track, ...source.rotorC.map(range), range(source.filteredThrottleMax01)].join(" | ") + " |");
+        }
+      }
       lines.push("", "#### Brake input at the entry speed crossing", "",
         "Lead starts at pedal onset. The integral covers the next 200 ms from the crossing. " +
         "Every trial must match all three Apex runs within the listed absolute differences. " +

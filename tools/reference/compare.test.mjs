@@ -27,8 +27,11 @@ function fixture() {
         steeringShaftMeanNm: 6, forceCommandPeak: .5, compressionP2pMm: 25 },
     })),
   });
-  return validateReference({ ...structuredClone(pending), edition: 2, schema: 2, status: "measured",
-    source: { ...pending.source, extractor: "rf2-study-v1" },
+  const tracks = structuredClone(pending.tracks);
+  tracks.development.layout = "Portland Full Course";
+  tracks.holdout.layout = "Zandvoort 2021";
+  return validateReference({ ...structuredClone(pending), edition: 2, schema: 3, status: "measured", tracks,
+    source: { ...pending.source, extractor: "rf2-study-v2" },
     cases: [{ input, development: group(20), holdout: group(21) }] });
 }
 function sample(r, yaw, mark) {
@@ -135,6 +138,8 @@ function stopFixture() {
     g.condition.steering = null;
     g.uncertainty = { distanceM: 1, timeS: .02, decelMeanG: .02, decelPeak200msG: .04 };
     for (const t of g.trials) Object.assign(t, { entryKmh: 180, pedal01: .4, steer01: 0,
+      brakeState: { stint: t.trial, application: 1, rotorC: [310, 310, 305, 305],
+        rawThrottleMax01: 0, filteredThrottleMax01: .02, clutchMax01: 0 },
       observation: { endKmh: 80, meanKmh: 95,
         brakeLeadS: .04, brakeAtEntry01: .16, brakeIntegral200msS: .0728 },
       values: { distanceM: 70, timeS: 2, decelMeanG: 100 / (7.2 * 9.81), decelPeak200msG: 1.6 } });
@@ -150,6 +155,42 @@ function stopSample(r, mark, distanceM) {
       verticalP2pG: .4, compressionRiseMm: 16, compressionP2pMm: 15 } });
   return result;
 }
+
+test("a brake group requires six independent approaches with comparable rotor temperatures", () => {
+  const state = r => r.cases[0].holdout.trials[2].brakeState;
+  for (const change of [
+    b => { b.stint = 1; }, b => { b.application = 2; },
+    b => { delete b.rotorC; }, b => { b.rotorC.pop(); }, b => { b.rotorC[1] = NaN; },
+    b => { b.rotorC[3] = 0; }, b => { b.rotorC[2] += 10.01; }, b => { b.series = []; },
+    b => { b.rawThrottleMax01 = .004; }, b => { b.filteredThrottleMax01 = .048; },
+    b => { b.clutchMax01 = .05; }, b => { delete b.clutchMax01; },
+  ]) {
+    const r = stopFixture();
+    change(state(r));
+    assert.throws(() => validateReference(r));
+  }
+  const r = stopFixture();
+  state(r).rotorC[3] += 10;
+  validateReference(r);
+  const run = experiment(r, verifier, [], stopSample(r, "2", 75), "baseline");
+  assert.match(report(run), /305–315/);
+  r.cases[0].development.trials[1].brakeState.rotorC[3] -= .01;
+  assert.throws(() => validateReference(r), /rotor temperatures/);
+});
+
+test("brake setup, track layout and trial provenance cannot be inferred", () => {
+  for (const change of [
+    r => { r.tracks.holdout.layout = "Zandvoort 2021 National"; },
+    r => { r.cases[0].input.approach = "third-115"; },
+    r => { r.cases[0].input.approach = "custom"; },
+    r => { delete r.cases[0].development.trials[0].brakeState; },
+    r => { r.source.extractor = "rf2-study-v1"; },
+  ]) {
+    const r = stopFixture();
+    change(r);
+    assert.throws(() => validateReference(r));
+  }
+});
 
 test("reject a stopping distance inconsistent with elapsed time or speed crossings", () => {
   const r = stopFixture(), c = r.cases[0];

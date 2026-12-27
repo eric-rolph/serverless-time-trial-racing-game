@@ -62,17 +62,26 @@ const COMMON = ["compressionRiseMm", "compressionP2pMm", "verticalP2pG", ...UNPA
 const routes = ["development", "holdout"];
 const supported = {
   sim: "rFactor 2", vehicle: "FISI 2012", version: "2.25",
-  plugin: "3.7.15.1", extractor: "rf2-study-v1",
+  plugin: "3.7.15.1", extractor: "rf2-study-v2",
 };
 const tracks = {
   development: { circuit: "Portland 2019", version: "1.10" },
   holdout: { circuit: "Zandvoort 2020", version: "2.62" },
 };
 
+// An optional preparation, always included in the protocol digest. A target
+// just above the threshold gives a resolved crossing early in this pedal ramp.
+export function checkApproach(input) {
+  if (!Object.hasOwn(input, "approach")) return;
+  assert(input.approach === "third-115" && input.kind === "brake" && input.entryKmh === 115 &&
+    input.exitKmh === 65 && input.brake01 === .25 && input.rampS === .12, "Invalid brake approach");
+}
+
 function verifyInput(x) {
   const turn = x?.kind === "steer";
   keys(x, ["id", "kind", "entryKmh", "rampS", ...(turn
-    ? ["roadWheelDeg", "throttle01", "durationS"] : ["brake01", "exitKmh"])]);
+    ? ["roadWheelDeg", "throttle01", "durationS"] : ["brake01", "exitKmh"])], turn ? [] : ["approach"]);
+  checkApproach(x);
   choice(x.kind, ["steer", "brake"]);
   assert(typeof x.id === "string" && /^(turn|stop)-[0-9]{2}$/.test(x.id));
   assert.equal(x.id.startsWith("turn"), turn);
@@ -116,13 +125,35 @@ export function validateObservation(o, input, stopTimeS) {
     for (const name of travel) number(o[name], -400, 400, "travel");
 }
 
+function checkBrakeState(b) {
+  keys(b, ["stint", "application", "rotorC", "rawThrottleMax01", "filteredThrottleMax01", "clutchMax01"]);
+  integer(b.stint, 1, 9999);
+  assert.equal(b.application, 1, "Only the first test application after an independent approach");
+  assert(Array.isArray(b.rotorC) && b.rotorC.length === 4, "Four entry rotor temperatures required");
+  for (const t of b.rotorC) number(t, 1, 1200, "rotor temperature");
+  number(b.rawThrottleMax01, 0, .003, "raw throttle during braking");
+  number(b.filteredThrottleMax01, 0, .04, "filtered throttle during braking");
+  number(b.clutchMax01, 0, .02, "clutch during braking");
+}
+
+function checkBrakeRepeats(trials) {
+  // One reading per fresh stint. The development and holdout samples
+  // together must fit the same per-corner window, including the extremes.
+  const starts = trials.map(t => t.brakeState);
+  assert.equal(new Set(starts.map(b => b.stint)).size, starts.length, "Reused approach");
+  for (let i = 0; i < 4; i++) {
+    const temp = starts.map(b => b.rotorC[i]);
+    assert(Math.max(...temp) - Math.min(...temp) <= 10, "Different rotor temperatures across brake trials");
+  }
+}
+
 function validateGroup(group, input, trialNumbers) {
   keys(group, ["condition", "trials", "uncertainty"]);
   const c = group.condition;
   keys(c, ["surface", "setup", "compound", "assists", "gear", "wing", "rateHz",
     "trackC", "fuelL", "steering", "profile"]);
   choice(c.surface, ["dry"]); choice(c.setup, ["default"]);
-  choice(c.compound, ["medium", "soft", "hard", "default-slick"]);
+  choice(c.compound, ["medium", "soft", "hard", "super-soft", "default-slick"]);
   choice(c.assists, ["off", "auto-clutch-only"]);
   choice(c.wing, ["closed"]); choice(c.profile, ["straight-level"]);
   integer(c.gear, 1, 8);
@@ -147,7 +178,9 @@ function validateGroup(group, input, trialNumbers) {
   }
 
   for (const r of group.trials) {
-    keys(r, ["trial", "entryKmh", "rampS", "pedal01", "steer01", "maxGapMs", "values", "observation", "rpm"]);
+    keys(r, ["trial", "entryKmh", "rampS", "pedal01", "steer01", "maxGapMs", "values", "observation", "rpm",
+      ...(turn ? [] : ["brakeState"])]);
+    if (!turn) checkBrakeState(r.brakeState);
     integer(r.trial, 1, 9999);
     assert(!trialNumbers.has(r.trial), "Trial numbers must be unique across both tracks and cases");
     trialNumbers.add(r.trial);
@@ -186,13 +219,16 @@ function validateGroup(group, input, trialNumbers) {
 
 export function validateReference(r) {
   keys(r, ["schema", "edition", "status", "source", "tracks", "cases"]);
-  assert.equal(r.schema, r.edition === 1 ? 1 : 2);
+  assert.equal(r.schema, r.edition === 1 ? 1 : 3);
   integer(r.edition, 1, 9999);
   keys(r.source, [...Object.keys(supported), "build"]);
   integer(r.source.build, 1, 1e9);
   assert.deepEqual(r.source, { ...supported, build: r.source.build,
     extractor: r.edition === 1 ? "rf2-session-v1" : supported.extractor });
-  assert.deepEqual(r.tracks, tracks);
+  assert.deepEqual(r.tracks, r.edition === 1 ? tracks : {
+    development: { ...tracks.development, layout: "Portland Full Course" },
+    holdout: { ...tracks.holdout, layout: "Zandvoort 2021" },
+  });
   choice(r.status, ["pending", "measured"]);
   assert(Array.isArray(r.cases) && r.cases.length <= 24, "Too many cases");
   assert.equal(r.status === "measured", r.cases.length > 0, "Empty or unlabelled reference");
@@ -203,6 +239,10 @@ export function validateReference(r) {
     assert(!ids.has(c.input.id)); ids.add(c.input.id);
     for (const route of routes) validateGroup(c[route], c.input, trialNumbers);
     const a = c.development.condition, b = c.holdout.condition;
+    if (c.input.kind === "brake") {
+      checkBrakeRepeats([...c.development.trials, ...c.holdout.trials]);
+      if (c.input.approach === "third-115") assert.equal(a.gear, 3, "Reference approach requires third gear");
+    }
     for (const key of ["gear", "compound", "steering", "assists", "wing"]) assert.deepEqual(a[key], b[key]);
     assert(Math.abs(median(c.development.trials.map(r => r.rpm)) - median(c.holdout.trials.map(r => r.rpm))) <= 350,
       "Different engine speed between tracks");

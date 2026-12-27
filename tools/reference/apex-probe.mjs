@@ -7,6 +7,7 @@ import { CAR, KERNEL } from "../../worker/public/js/car-data.js";
 import { STOCK } from "../../worker/public/js/car-setup.js";
 import { COMPOUND, FLAG, Sim, STATUS, TICK_RATE as HZ } from "../../worker/public/js/sim.js";
 import { flatOval } from "../car_table.mjs";
+import { checkApproach } from "./library.mjs";
 import { brakeWindow, observe } from "./windows.mjs";
 
 const G = 9.81, DEG = 180 / Math.PI, LOCK = CAR.steeringLockDeg, RATIO = 11.4;
@@ -53,7 +54,8 @@ function scenario(raw) {
   assert(["steer", "brake", "bump"].includes(kind), "Unknown manoeuvre");
   const allowed = ["id", "kind", "entryKmh"];
   if (kind === "steer") allowed.push("roadWheelDeg", "throttle01", "durationS", "rampS");
-  if (kind === "brake") allowed.push("brake01", "exitKmh", "rampS");
+  if (kind === "brake") allowed.push("brake01", "exitKmh", "rampS", "approach");
+  checkApproach(raw);
   for (const key of Object.keys(raw)) assert(allowed.includes(key), "Unsupported input " + key + " for " + kind);
   const input = { id, kind, entryKmh };
   if (kind === "bump") {
@@ -70,6 +72,7 @@ function scenario(raw) {
   } else {
     input.exitKmh = bounded(raw.exitKmh ?? 80, 30, entryKmh - 25, "exitKmh");
     input.brake01 = bounded(raw.brake01, .1, 1, "brake01");
+    if (raw.approach) input.approach = raw.approach;
   }
   return input;
 }
@@ -217,13 +220,15 @@ async function drive(module, road, input, onSample) {
   sim.setSetup(STOCK);
   const log = Buffer.alloc(MAX_TICKS * 8), states = createHash("sha256");
   const car = sim.e.sim_state_ptr();
+  const third = input.approach === "third-115";
   let s = sim.state(), cooldown = 0;
   function step(steerDeg, throttle, brake, preparation = false) {
     const before = s;
     assert(s.tick < MAX_TICKS, "Timed out during " + input.id);
     const at = s.tick * 8;
     let flags = 0;
-    if (preparation && --cooldown <= 0 && sim.gear() < 8 && sim.rpm() > CAR.shiftUpRpm) {
+    if (preparation && --cooldown <= 0 && sim.gear() < (third ? 3 : 8) &&
+        (sim.rpm() > CAR.shiftUpRpm || (third && sim.gear() === 2 && speed(s) > 103))) {
       flags = FLAG.SHIFT_UP;
       cooldown = 60;
     }
@@ -244,7 +249,8 @@ async function drive(module, road, input, onSample) {
 
   // Preparation is closed-loop. The small brake-case margin guarantees a
   // downward crossing of the chosen threshold within the 0.25 km/h band.
-  const target = input.entryKmh + (input.kind === "brake" ? .12 : 0);
+  const target = input.entryKmh + (third ? .08 : input.kind === "brake" ? .12 : 0);
+  const tolerance = third ? .004 : .08;
   let gas = .4;
   while (speed(s) < target) {
     const slip = Math.max(s.wheels[2].slipRatio, s.wheels[3].slipRatio);
@@ -264,12 +270,13 @@ async function drive(module, road, input, onSample) {
     if (input.kind === "bump") {
       const frontZ = Math.max(s.wheels[0].pos[2], s.wheels[1].pos[2]);
       if (frontZ + 2 * s.speed / HZ >= road.peakZ - 7.595) break;
-    } else if (i >= 2 * HZ && Math.abs(speed(s) - target) <= .08 &&
+    } else if (i >= 2 * HZ && Math.abs(speed(s) - target) <= tolerance &&
       baseline.every(p => Math.abs(p.speedKmh - input.entryKmh) <= .25)) break;
     assert(i <= 30 * HZ, "Cannot settle " + input.id + " at " + target + " km/h");
   }
   assert(baseline.length === PRE && baseline.every(p => Math.abs(p.speedKmh - input.entryKmh) <= .25),
     "Unmatched 200 ms entry in " + input.id);
+  if (third) assert.equal(sim.gear(), 3, "Failed to settle in third gear");
   const entry = {
     tick: s.tick, stateHash: stateHash(sim), commandSha256: sha(log.subarray(0, s.tick * 8)),
     gear: sim.gear(), rpm: sim.rpm(), throttle01: baseline.at(-1).throttle01,
