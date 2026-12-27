@@ -17,6 +17,7 @@
 
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45, SHANK = 0.36; // as in crowd-life.js; the ankle sits 0.36 below the knee
 const ANKLE = 0.097;                                    // height of the ankle over a flat sole
+const ANKLE_MIN = -0.62;                                // boot flex against the shin, radians
 const HEEL = -0.055, BALL = 0.115, TOE = 0.190, TIP = 0.0145; // along the sole from below the ankle; how far the toe cap stands off the ground
 const SPRING = Math.atan2(TIP, TOE - BALL);             // from here on a rolling foot stands on its toes
 const LONGEST = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(0.12)); // no knee is ever quite straight
@@ -78,6 +79,7 @@ export class Gait {
   reset() {
     this.cut = true;
     this.fixedLift = false;
+    this.liftingBed = false;
     this.sill = null;
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
@@ -145,7 +147,8 @@ export class Gait {
   home(P, HL, KL, HR, KR, HA, BOB) {
     const cl = THIGH * Math.cos(P[HL]) + SHIN * Math.cos(P[HL] - P[KL]), cr = THIGH * Math.cos(P[HR]) + SHIN * Math.cos(P[HR] - P[KR]), ca = Math.cos(P[HA]);
     const top = Math.max(cl * ca, cr * ca, 0.06) + P[BOB];
-    this.sits = P[HL] > FREE_HIP && P[HR] > FREE_HIP;
+    // The stretcher bearers squat below seat height with weight on both boots.
+    this.sits = !this.liftingBed && P[HL] > FREE_HIP && P[HR] > FREE_HIP;
     for (let i = 0; i < 2; i++) {
       const g = i ? -1 : 1, h = P[i ? HR : HL], e = h - P[i ? KR : KL], c = THIGH * Math.cos(h) + SHANK * Math.cos(e);
       this.HX[i] = g * (HIP_X + Math.sin(P[HA]) * c); this.HZ[i] = THIGH * Math.sin(h) + SHANK * Math.sin(e);
@@ -411,7 +414,9 @@ export class Gait {
         }
       }
     }
-    if (!this.going) this._stand(y, ground, dt);
+    // A bearer moves over the feet already on the ground. A new home
+    // for a straight leg must not start a standing shuffle under load.
+    if (!this.going && !this.liftingBed) this._stand(y, ground, dt);
     for (let i = 0; i < 2; i++) this._pitch(i, dt, ground);
   }
 
@@ -510,6 +515,15 @@ export class Gait {
         const ax = (at[0] * cu - at[1] * su) * s, ay = (at[0] * su + at[1] * cu + this.C[i]) * s;
         x = this.X[i] + sw * ax - jx; y = this.Y[i] + ay - jy; z = this.Z[i] + cw * ax - jz;
         D = Math.sqrt(x * x + y * y + z * z) / s;
+        if (this.liftingBed && turn < 7 && D > 0 && D <= LONGEST && lift < 1.15) {
+          // In a squat facing uphill, the shin can reach the ankle long before
+          // the boot can flex enough to lie flat. Roll over the ball or toe,
+          // then solve again at the new ankle position, without moving the hips.
+          const angle = Math.asin(clamp((sw * x + cw * z) / (D * s), -1, 1));
+          const shin = angle - Math.acos(clamp((D * D + SHANK * SHANK - THIGH * THIGH) / (2 * D * SHANK), -1, 1));
+          const need = ANKLE_MIN - (lift - up + shin);
+          if (need > 0.0001) { lift = Math.min(1.15, lift + 0.8 * need); continue; }
+        }
         if (D <= LONGEST + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
         // out of reach: the heel comes up before the foot leaves its place, or the toes where the foot is ahead
         if (sw * x + cw * z < 0) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
@@ -535,7 +549,7 @@ export class Gait {
       const be = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k)), a = Math.atan2(x1, Math.max(1e-4, -y1)), h = Math.asin(clamp(z1, -1, 1)) + be;
       const down = -y1 > 0.05 ? 1 : 0; // a leg that points up is no leg to stand on
       const e = b * down;
-      out[q] = t * e; out[q + 1] = mix(pa, a * g, e); out[q + 2] = mix(ph, h, e); out[q + 3] = mix(pk, k, e); out[q + 4] = mix(clamp(lift - up + h - k, -0.62, 1.0), 0.95, lie);
+      out[q] = t * e; out[q + 1] = mix(pa, a * g, e); out[q + 2] = mix(ph, h, e); out[q + 3] = mix(pk, k, e); out[q + 4] = mix(clamp(lift - up + h - k, ANKLE_MIN, 1.0), 0.95, lie);
       if (this.U[i] < 0) this.NEED[i] = Math.max(0, -0.42 - (lift - up + h - k)); // no ankle bends farther: the heel has to come up
       out[q + 5] = clamp(this.SIDE[i] - a, -0.4, 0.4) * e * (1 - lie);
       if (keep) for (let n = 0; n < 5; n++) { const most = SWIFT[n] * this.dt, d = out[q + n] - was[q + n]; if (d > most) out[q + n] = was[q + n] + most; else if (d < -most) out[q + n] = was[q + n] - most; }

@@ -151,8 +151,9 @@ export class Person {
   }
   /** Legs from where the feet are: a foot on the ground goes back exactly as fast as he goes forward. */
   _step(dt, way, cutSpeed) {
-    // A cut may start mid-stride. Sample the swing at that speed without
-    // advancing the feet or the route until the first real step.
+    // A cut may start mid-stride. Sample a free arm swing at that speed.
+    // Keep the planted solve for people holding a load. The foot solver
+    // already starts them in stride after their grips settle.
     const P = this.P, v = cutSpeed ?? Math.abs(way) / Math.max(dt, 1e-4), run = clamp((v - 1.9) / 0.8, 0, 1), turning = Math.abs(this.turn) > 0.25;
     const w = v < 0.9 && this.a1[HL] < -0.1 && this.a1[HR] < -0.1 ? 0 : v > 0.06 || turning && this.legs + v > -1 ? 1 : 0; // who leans over something shuffles, his feet stay behind him
     this.legs += clamp(w - this.legs, -dt / 0.28, dt / 0.16);
@@ -199,7 +200,7 @@ export class Person {
     P[SB] += 0.010 * Math.sin(t * 1.55 + s); // breath
     if (this.life) sway(P, this.life, t, this.seed % 1, (this.hands[0].on || this.hands[1].on ? 0.4 : this.life === "wait" ? 0.8 : 0.6) * (1 - this.legs), this.free ? 0.6 : 0); // with a hand on somebody he stays with him
     if (!snap) this._planted(ease(this.legs)); else this.foot = NaN;
-    this._step(dt, way, snap && this.legs > 0 ? this.v : undefined);
+    this._step(dt, way, snap && this.free && this.legs > 0 ? this.v : undefined);
     // eyes
     let ly = 0, lp = 0, w = 0; const at = this.lookFn?.();
     this.looking = !!at;

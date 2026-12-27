@@ -275,7 +275,10 @@ export class MedicalStage {
     // tracking it after the body, feet and neck have all been posed.
     a.fixation = p.looking ? this.world(p.sight[0], p.sight[1], p.sight[2],
       p.eyes ??= new Float64Array(3)) : null;
-    if (a.tread) a.tread.fixedLift = p.onCar || p.liftingBed;
+    if (a.tread) {
+      a.tread.fixedLift = p.onCar || p.liftingBed;
+      a.tread.liftingBed = !!p.liftingBed;
+    }
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     for (let i = 0; i < 2; ++i) {
       const h = p.hands[i];

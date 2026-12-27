@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { makeRig, loadModules, crashKind, measure } from "./crew_clip.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { AT } from "../worker/public/js/driver-figure.js";
-import { bones } from "../worker/public/js/crew-figures.js";
+import * as figures from "../worker/public/js/crew-figures.js";
+import { soles } from "./gait_check.mjs";
 
 const file = name => readFileSync(new URL(name, import.meta.url));
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -83,6 +84,7 @@ function test([i, n, name], fps) {
   const kind = { ...crashKind(n * 2), pose: "on wheels", level: 2, hurt: HURT[name], fire: false,
     worldFire: false, two: false, player: true, fps };
   const F = new Float64Array(31 * 12), last = new Map();
+  const plants = new Map(), feet = new Float64Array(24);
   const r = { n, name, fps, poses: 0, missing: 0, near: 0, facing: 0, reverse: 0, clear: 0, deep: 0, drift: 0,
     touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {}, rails: {}, walking: {} };
   let shot;
@@ -96,7 +98,7 @@ function test([i, n, name], fps) {
       const a = p.actor;
       if (!p.used || !a?.active || !a.posed || !a.shown) continue;
       F.set(a.fr.subarray(12, 24));
-      bones(F, a.fin, a.leftHand, a.rightHand, null, null, null, a.tread.leg, a.fr, 96);
+      figures.bones(F, a.fin, a.leftHand, a.rightHand, null, null, null, a.tread.leg, a.fr, 96);
       for (let k = 0; k < 2; ++k) {
         const side = 1 - 2*k, id = p.name0 + k, h = p.hands[S.at.side < 0 ? 1-k : k];
         const pose = k ? a.rightHand : a.leftHand;
@@ -129,6 +131,24 @@ function test([i, n, name], fps) {
           }
           rail.maxDrift = Math.max(rail.maxDrift ?? 0, miss);
           rail.near = (rail.near ?? 0) + (dist <= .042 ? 1 : 0);
+          if (shot === "strapped") {
+            // Measure the rendered boots, including the bottom of the squat.
+            // Testing only walking poses can miss a planted foot sliding.
+            soles(figures, a, feet);
+            if (!plants.has(id)) plants.set(id, feet.slice());
+            const origin = plants.get(id);
+            for (const start of [0, 12]) {
+              let low = Infinity;
+              for (let j = start; j < start + 12; j += 3) {
+                const ground = rig.rd.ground(feet[j], feet[j+2]);
+                low = Math.min(low, feet[j+1] - ground);
+                const drift = Math.hypot(feet[j] - origin[j], feet[j+2] - origin[j+2]);
+                rail.slide = Math.max(rail.slide ?? 0, drift);
+              }
+              rail.low = Math.min(rail.low ?? Infinity, low);
+              rail.high = Math.max(rail.high ?? -Infinity, low);
+            }
+          }
           const wrist = S.local(pos(0, 0, 0));
           const d = norm(sub(wrist, h.at));
           if (d > rail.worst) {
