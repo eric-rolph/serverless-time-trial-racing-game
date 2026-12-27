@@ -257,6 +257,8 @@ export class Sim {
   // Wheel-level forces come from the last integrated contact, in newtons.
   // Absent channels on older kernels stay null instead of indicating no grip.
   tireLoad(i) { return this.e.sim_tire_load?.(i) ?? null; }
+  // SIM_SURFACE_ROAD = 0, KERB = 1, GRASS = 2. Older modules may omit it.
+  tireSurface(i) { return this.e.sim_tire_surface?.(i) ?? null; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }

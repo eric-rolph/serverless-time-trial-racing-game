@@ -16,11 +16,12 @@
  * Strictly zero per-sample heap allocations, 100% deterministic across 128-sample quanta,
  * sample-rate invariant across 32–96 kHz, denormal-safe, NaN-proof, and exact 0.0 at rest.
  */
+import { HUB_F, HUB_R, TYRE_R } from "./car-size.js";
 import { LowRate, sin, tanh } from "./sound-math.js";
 
 const TWO_PI = Math.PI * 2;
-const WHEELBASE_M = 2.75;
-const WHEEL_CIRC = TWO_PI * 0.33; // ~2.073 m slick circumference
+const WHEELBASE_M = HUB_F - HUB_R;
+const WHEEL_CIRC = TWO_PI * TYRE_R; // ~2.073 m slick circumference
 const KERB_SPACING_M = 0.42;
 
 function clamp(v, lo, hi) {
@@ -751,7 +752,7 @@ export class TiresRoadSynth {
     this.prevDCompRR = 0;
 
     // 3. SAWTOOTH KERBS (two-axle unipolar upward impulse + rebound — ZERO square-wave sign flips!)
-    this.kerbWbTeeth = WHEELBASE_M / KERB_SPACING_M; // genuine 6.548-tooth wheelbase stagger behind front axle
+    this.kerbWbTeeth = WHEELBASE_M / KERB_SPACING_M;
     this.kerbDistLF = 0;
     this.kerbDistLR = -this.kerbWbTeeth;
     this.kerbDistRF = 0.18;
@@ -981,6 +982,7 @@ export class TiresRoadSynth {
     let still = true;
     for (const k in p) if (p[k] && p[k].length > 1) { still = false; break; }
     let bFL, bFR, bRL, bRR;
+    let kFL, kFR, kRL, kRR, exactL, exactR;
     let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
@@ -1015,6 +1017,23 @@ export class TiresRoadSynth {
         tRR = get(p?.tempRR, i, 0, 0, 140) || tempR;
         kerbLIn = get(p?.kerbL, i, 0, 0, 1);
         kerbRIn = get(p?.kerbR, i, 0, 0, 1);
+        // -1 means no channel. A measured zero must suppress legacy strikes.
+        kFL = get(p?.kerbFL, i, -1, -1, 1);
+        kFR = get(p?.kerbFR, i, -1, -1, 1);
+        kRL = get(p?.kerbRL, i, -1, -1, 1);
+        kRR = get(p?.kerbRR, i, -1, -1, 1);
+        exactL = kFL >= 0 || kRL >= 0;
+        exactR = kFR >= 0 || kRR >= 0;
+        if (exactL) {
+          if (lFL <= .03) kFL = 0;
+          if (lRL <= .03) kRL = 0;
+          kerbLIn = Math.max(0, kFL, kRL);
+        }
+        if (exactR) {
+          if (lFR <= .03) kFR = 0;
+          if (lRR <= .03) kRR = 0;
+          kerbRIn = Math.max(0, kFR, kRR);
+        }
         bumpLIn = get(p?.bumpL, i, 0, 0, 1);
         bumpRIn = get(p?.bumpR, i, 0, 0, 1);
         offIn = get(p?.offTrack, i, 0, 0, 1);
@@ -1314,8 +1333,7 @@ export class TiresRoadSynth {
           const seamAmp = clamp(0.45 + 0.55 * spNorm, 0.35, 1.0) * (1 - off);
           this.frontSeamEnv = Math.max(this.frontSeamEnv, seamAmp);
           this.rearSeamQueue = WHEELBASE_M;
-        }
-        if (this.rearSeamQueue > 0) {
+        } else if (this.rearSeamQueue > 0) {
           this.rearSeamQueue -= dm;
           if (this.rearSeamQueue <= 0) {
             this.rearSeamQueue = -1;
@@ -1387,53 +1405,60 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 3. TWO-AXLE IMPULSE-EXCITED SAWTOOTH KERBS (WOODY DOUBLE-AXLE B-R-R-R-T, ZERO SQUARE WAVE!)
+      // A measured rear contact already includes the car's travel to that
+      // wheel. Keep only the fractional tooth phase in that case. Side-only
+      // recordings need the full first delay. Vary strength, never the pitch.
       // ---------------------------------------------------------------------
-      if (moving > 0.01 && (kerbL > 0.02 || kerbR > 0.02)) {
-        const toothStep = (sp * dop / KERB_SPACING_M) * this.invRate;
-        if (kerbL > 0.02) {
-          this.kerbDistLF += toothStep;
-          this.kerbDistLR += toothStep;
-          if (this.kerbDistLF >= 1) {
-            this.kerbDistLF -= 0.86 + 0.28 * this.rngL.rand01(); // ±14% tooth-arrival jitter kills robotic buzz!
-            if (this.kerbDistLF >= 1) this.kerbDistLF -= Math.floor(this.kerbDistLF);
-            const amp = kerbL * (0.72 + 0.34 * spNorm) * (0.84 + 0.32 * this.rngL.rand01());
+      const toothStep = (sp * dop / KERB_SPACING_M) * this.invRate;
+      const frontL = exactL ? kFL : kerbL;
+      const rearL = exactL ? kRL : kerbL;
+      if (moving > .01 && (frontL > .02 || rearL > .02)) {
+        if (exactL && this.kerbDistLR < 0) this.kerbDistLR -= Math.floor(this.kerbDistLR);
+        this.kerbDistLF += toothStep;
+        this.kerbDistLR += toothStep;
+        if (this.kerbDistLF >= 1) {
+          this.kerbDistLF -= 1;
+          if (frontL > .02) {
+            const amp = frontL * (.72 + .34 * spNorm) * (.84 + .32 * this.rngL.rand01());
             this.kerbImpLF = Math.max(this.kerbImpLF, amp);
             this.kerbSnapLF = Math.max(this.kerbSnapLF, amp * 1.05);
           }
-          if (this.kerbDistLR >= 1) {
-            this.kerbDistLR -= 0.86 + 0.28 * this.rngL.rand01();
-            if (this.kerbDistLR >= 1) this.kerbDistLR -= Math.floor(this.kerbDistLR);
-            const amp = kerbL * (0.64 + 0.32 * spNorm) * (0.84 + 0.32 * this.rngL.rand01());
-            this.kerbImpLR = Math.max(this.kerbImpLR, amp);
-            this.kerbSnapLR = Math.max(this.kerbSnapLR, amp * 0.92);
-          }
-        } else if (kerbL < 0.005 && this.kerbImpLR < 1e-5) {
-          this.kerbDistLR = this.kerbDistLF - this.kerbWbTeeth;
         }
-        if (kerbR > 0.02) {
-          this.kerbDistRF += toothStep;
-          this.kerbDistRR += toothStep;
-          if (this.kerbDistRF >= 1) {
-            this.kerbDistRF -= 0.86 + 0.28 * this.rngR.rand01();
-            if (this.kerbDistRF >= 1) this.kerbDistRF -= Math.floor(this.kerbDistRF);
-            const amp = kerbR * (0.72 + 0.34 * spNorm) * (0.84 + 0.32 * this.rngR.rand01());
+        if (this.kerbDistLR >= 1) {
+          this.kerbDistLR -= 1;
+          if (rearL > .02) {
+            const amp = rearL * (.64 + .32 * spNorm) * (.84 + .32 * this.rngL.rand01());
+            this.kerbImpLR = Math.max(this.kerbImpLR, amp);
+            this.kerbSnapLR = Math.max(this.kerbSnapLR, amp * .92);
+          }
+        }
+      } else if (kerbL < .005 && this.kerbImpLR < 1e-5) {
+        this.kerbDistLR = this.kerbDistLF - this.kerbWbTeeth;
+      }
+      const frontR = exactR ? kFR : kerbR;
+      const rearR = exactR ? kRR : kerbR;
+      if (moving > .01 && (frontR > .02 || rearR > .02)) {
+        if (exactR && this.kerbDistRR < 0) this.kerbDistRR -= Math.floor(this.kerbDistRR);
+        this.kerbDistRF += toothStep;
+        this.kerbDistRR += toothStep;
+        if (this.kerbDistRF >= 1) {
+          this.kerbDistRF -= 1;
+          if (frontR > .02) {
+            const amp = frontR * (.72 + .34 * spNorm) * (.84 + .32 * this.rngR.rand01());
             this.kerbImpRF = Math.max(this.kerbImpRF, amp);
             this.kerbSnapRF = Math.max(this.kerbSnapRF, amp * 1.05);
           }
-          if (this.kerbDistRR >= 1) {
-            this.kerbDistRR -= 0.86 + 0.28 * this.rngR.rand01();
-            if (this.kerbDistRR >= 1) this.kerbDistRR -= Math.floor(this.kerbDistRR);
-            const amp = kerbR * (0.64 + 0.32 * spNorm) * (0.84 + 0.32 * this.rngR.rand01());
-            this.kerbImpRR = Math.max(this.kerbImpRR, amp);
-            this.kerbSnapRR = Math.max(this.kerbSnapRR, amp * 0.92);
-          }
-        } else if (kerbR < 0.005 && this.kerbImpRR < 1e-5) {
-          this.kerbDistRR = this.kerbDistRF - this.kerbWbTeeth;
         }
-      } else {
-        if (kerbL < 0.005 && this.kerbImpLR < 1e-5) this.kerbDistLR = this.kerbDistLF - this.kerbWbTeeth;
-        if (kerbR < 0.005 && this.kerbImpRR < 1e-5) this.kerbDistRR = this.kerbDistRF - this.kerbWbTeeth;
+        if (this.kerbDistRR >= 1) {
+          this.kerbDistRR -= 1;
+          if (rearR > .02) {
+            const amp = rearR * (.64 + .32 * spNorm) * (.84 + .32 * this.rngR.rand01());
+            this.kerbImpRR = Math.max(this.kerbImpRR, amp);
+            this.kerbSnapRR = Math.max(this.kerbSnapRR, amp * .92);
+          }
+        }
+      } else if (kerbR < .005 && this.kerbImpRR < 1e-5) {
+        this.kerbDistRR = this.kerbDistRF - this.kerbWbTeeth;
       }
 
       if (this.kerbImpLF > 1e-5 || this.kerbImpLR > 1e-5 || this.kerbImpRF > 1e-5 || this.kerbImpRR > 1e-5 ||
@@ -1806,6 +1831,8 @@ if (typeof registerProcessor === "function") {
         { name: "tempR", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },
         { name: "kerbL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "kerbR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        ...["kerbFL", "kerbFR", "kerbRL", "kerbRR"].map(name =>
+          ({ name, defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" })),
         { name: "bumpL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "bumpR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "offTrack", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
