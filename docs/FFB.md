@@ -53,6 +53,33 @@ after 100 ms at the next eligible opportunity. The DirectInput effect
 requests a 250 ms lifetime. Firmware and driver behavior can vary. Other
 platforms currently run without native force output.
 
+### Physical wheel range
+
+On Windows, add `--input wheel --wheel-range-deg 900` to a native `race`
+command for a wheel configured in its driver for 900° lock to lock. Supply
+the actual total range, from 180° to 2520°. The option leaves the device
+settings alone. Without it the existing steering and force settings apply.
+
+This mode requires one identifiable USB force-feedback wheel classified as
+a driving device by DirectInput, a unique matching vendor and product in
+gilrs, and a mapped horizontal steering axis (`leftstickx` or `rightstickx`).
+An unsupported or ambiguous match stops setup. A handheld controller cannot
+stand in for the wheel. Drivers that expose only a joystick cannot use this
+option. Only the selected rim axis bypasses the thumbstick dead zone and
+jitter filter, keeping small movements and the configured lock angle intact.
+The calibrated controls wait for the first axis reading. If the driver
+only reports changes, turn the wheel slightly to supply it.
+
+The car reaches full steering at ±342° or at the physical stops on shorter
+ranges. At ±342° a 900° wheel still has 108° each way. Only local feedback
+sees that extra travel and applies the progressive soft stop. The simulator
+and lap log receive the same bounded command. A 540° wheel uses ±270° with
+no extra travel. Losing focus, keyboard takeover or loss of the active wheel
+requests zero force. Restart the driving session after unplugging the wheel.
+The existing gain, rise limit and `--no-ffb` still apply.
+
+### Native force settings
+
 The client reads `ffb.toml` from its configuration directory at startup
 and writes the defaults on first run. The `--no-ffb` flag overrides the
 file. The torque scale normalizes simulated demand. The physical base

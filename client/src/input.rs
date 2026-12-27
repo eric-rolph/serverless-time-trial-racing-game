@@ -16,6 +16,8 @@ use crate::sim::SimState;
 pub struct RawInput {
     /// Kernel convention: +1.0 full left, −1.0 full right.
     pub steer: f32,
+    /// Signed physical travel in car locks. Local feedback only, never logged.
+    pub rim_travel: Option<f32>,
     /// 0.0 .. 1.0
     pub throttle: f32,
     /// 0.0 .. 1.0
@@ -79,8 +81,28 @@ pub fn parse_shift_button(name: &str) -> Result<Button, String> {
     }
 }
 
+/// Only set for a positively identified DirectInput driving device.
+#[derive(Debug, Clone, Copy)]
+pub struct Rim {
+    pub degrees: u16,
+    pub product: u32,
+}
+
+impl Rim {
+    fn matches(self, pad: &gilrs::Gamepad<'_>) -> bool {
+        pad.vendor_id() == Some(self.product as u16) && pad.product_id() == Some((self.product >> 16) as u16)
+    }
+
+    pub fn travel(self, axis: f32) -> Option<f32> {
+        // AR-01 has ±30° road lock and an 11.4:1 steering ratio.
+        let range = f32::from(self.degrees);
+        (-1.0..=1.0).contains(&axis).then(|| -axis * range / range.min(684.0))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct WheelConfig {
+    pub rim: Option<Rim>,
     pub steer: Binding,
     pub throttle: Binding,
     pub brake: Binding,
@@ -92,6 +114,7 @@ pub struct WheelConfig {
 impl Default for WheelConfig {
     fn default() -> Self {
         WheelConfig {
+            rim: None,
             steer: Binding::Axis(Axis::LeftStickX),
             throttle: Binding::Button(Button::RightTrigger2),
             brake: Binding::Button(Button::LeftTrigger2),
@@ -106,12 +129,18 @@ impl WheelConfig {
     fn read(&self, value: impl Fn(Binding) -> f32, pressed: impl Fn(Button) -> bool) -> RawInput {
         // gilrs horizontal axes are positive to the right. Keep custom
         // non-horizontal bindings in their original orientation.
-        let raw_steer = value(self.steer).clamp(-1.0, 1.0);
-        // Gate tiny resting thumbstick/trigger sensor drift without distorting active deflections.
-        let steer = if raw_steer.abs() < 0.025 { 0.0 } else { raw_steer };
-        let steer = match self.steer {
-            Binding::Axis(Axis::LeftStickX | Axis::RightStickX | Axis::DPadX) => -steer,
-            _ => steer,
+        let axis = value(self.steer);
+        let (steer, rim_travel) = if let Some(rim) = self.rim {
+            let Some(travel) = rim.travel(axis) else { return RawInput::default() };
+            (travel.clamp(-1.0, 1.0), Some(travel))
+        } else {
+            // Keep the handheld drift gate and existing bindings unchanged.
+            let x = if axis.abs() < 0.025 { 0.0 } else { axis.clamp(-1.0, 1.0) };
+            let steer = match self.steer {
+                Binding::Axis(Axis::LeftStickX | Axis::RightStickX | Axis::DPadX) => -x,
+                _ => x,
+            };
+            (steer, None)
         };
         let raw_throttle = value(self.throttle).clamp(0.0, 1.0);
         let raw_brake = value(self.brake).clamp(0.0, 1.0);
@@ -121,6 +150,7 @@ impl WheelConfig {
             && pressed(Button::South);
         RawInput {
             steer,
+            rim_travel,
             throttle: if raw_throttle < 0.01 { 0.0 } else { raw_throttle },
             brake: if raw_brake < 0.01 { 0.0 } else { raw_brake },
             handbrake: pressed(self.handbrake) || south_handbrake,
@@ -136,6 +166,7 @@ impl WheelConfig {
 
 pub struct WheelInput {
     latest: Arc<Mutex<Option<RawInput>>>,
+    product: Option<u32>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -147,7 +178,18 @@ impl WheelInput {
     pub fn new(config: WheelConfig) -> Result<WheelInput, String> {
         // Probe on the calling thread so failure is synchronous.
         let probe = Gilrs::new().map_err(|e| format!("gilrs init failed: {e}"))?;
-        if probe.gamepads().next().is_none() {
+        if let Some(rim) = config.rim {
+            let mut matches = probe.gamepads().filter(|(_, pad)| rim.matches(pad));
+            let Some((_, pad)) = matches.next() else {
+                return Err("no matching wheel input for the DirectInput device".into());
+            };
+            if matches.next().is_some() {
+                return Err("ambiguous wheel input for this USB product".into());
+            }
+            if !matches!(config.steer, Binding::Axis(a @ (Axis::LeftStickX | Axis::RightStickX)) if pad.axis_code(a).is_some()) {
+                return Err("wheel range requires a mapped horizontal steering axis".into());
+            }
+        } else if probe.gamepads().next().is_none() {
             return Err("no gamepad/wheel detected by gilrs".into());
         }
         drop(probe);
@@ -164,11 +206,15 @@ impl WheelInput {
             .spawn(move || poll_loop(config, latest_t, stop_t, paused_t))
             .map_err(|e| format!("failed to spawn input thread: {e}"))?;
 
-        Ok(WheelInput { latest, stop, paused, handle: Some(handle) })
+        Ok(WheelInput { latest, product: config.rim.map(|r| r.product), stop, paused, handle: Some(handle) })
     }
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
+        if self.product.is_some() {
+            // Do not replay a pre-pause angle before the next device poll.
+            *self.latest.lock().unwrap() = None;
+        }
     }
 }
 
@@ -231,7 +277,12 @@ fn poll_loop(
     paused: Arc<AtomicBool>,
 ) {
     // gilrs context lives on this thread (it is not Send on every platform).
-    let mut gilrs = match Gilrs::new() {
+    let defaults = config.rim.is_none();
+    let mut gilrs = match gilrs::GilrsBuilder::new()
+        .with_default_filters(defaults)
+        .set_update_state(defaults)
+        .build()
+    {
         Ok(g) => g,
         Err(e) => {
             eprintln!("input thread: gilrs init failed: {e}");
@@ -244,7 +295,15 @@ fn poll_loop(
 
     // Stick to one device for the session. A disconnected wheel must never
     // leave a held pedal in the sample or hand control to a different pad.
-    let mut device = None;
+    let mut device = if let Some(rim) = config.rim {
+        let mut pads = gilrs.gamepads().filter(|(_, p)| rim.matches(p));
+        match (pads.next(), pads.next()) {
+            (Some((id, _)), None) => Some(id),
+            _ => return, // missing or ambiguous between the probe and first poll
+        }
+    } else {
+        None
+    };
     let mut tracker = TriggerAxisTracker::default();
     while !stop.load(Ordering::Relaxed) {
         if paused.load(Ordering::Relaxed) {
@@ -254,19 +313,50 @@ fn poll_loop(
         let t0 = Instant::now();
 
         // Drain events so cached gamepad state is current.
-        while gilrs.next_event().is_some() {}
+        while let Some(event) = gilrs.next_event() {
+            if defaults { continue; } // gilrs already filtered and cached it
+            use gilrs::ev::filter::{axis_dpad_to_button, deadzone, Filter, Jitter};
+            use gilrs::EventType;
+            if device == Some(event.id) && matches!(event.event, EventType::Disconnected) {
+                // A replacement with the same product ID is not proof of
+                // the same physical wheel. Require a new range selection.
+                *latest.lock().unwrap() = None;
+                return;
+            }
+            // A stick's radial dead zone would move the stop and couple
+            // steering to the paired axis. Preserve all other gilrs filters.
+            if device == Some(event.id) &&
+                matches!(event.event, EventType::AxisChanged(a, ..) if config.steer == Binding::Axis(a)) {
+                gilrs.update(&event);
+            } else if let Some(filtered) = Some(event)
+                .filter_ev(&axis_dpad_to_button, &mut gilrs)
+                .filter_ev(&Jitter::new(), &mut gilrs)
+                .filter_ev(&deadzone, &mut gilrs)
+            {
+                gilrs.update(&filtered);
+            }
+        }
 
         if device.is_none() {
             device = gilrs.gamepads().next().map(|(id, _)| id);
         }
         let raw = device.and_then(|id| gilrs.connected_gamepad(id)).map(|pad| {
+            if config.rim.is_some() &&
+                !matches!(config.steer, Binding::Axis(axis) if pad.axis_data(axis).is_some()) {
+                return RawInput::default();
+            }
             let tr = std::cell::RefCell::new(&mut tracker);
             config.read(
                 |binding| read_binding(&pad, binding, &mut tr.borrow_mut()),
                 |button| pad.is_pressed(button),
             )
         });
-        *latest.lock().unwrap() = raw;
+        {
+            let mut sample = latest.lock().unwrap();
+            if !paused.load(Ordering::Relaxed) {
+                *sample = raw;
+            }
+        }
 
         if raw.is_none() {
             std::thread::sleep(Duration::from_millis(50));
@@ -314,6 +404,10 @@ impl SelectedInput {
 
     pub fn is_analog(&self) -> bool {
         self.wheel.is_some()
+    }
+
+    pub fn rim_product(&self) -> Option<u32> {
+        self.wheel.as_ref()?.product
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -637,6 +731,7 @@ impl InputSource for KeyboardInput {
         s.pedals(state, rear_slip, fine);
         RawInput {
             steer: s.steering(state, rear_slip, fine),
+            rim_travel: None,
             throttle: s.throttle_v,
             brake: s.brake_v,
             handbrake: s.handbrake,
@@ -650,6 +745,63 @@ impl InputSource for KeyboardInput {
 mod tests {
     use super::*;
     use crate::game_loop::quantize;
+
+    fn rim_sample(degrees: u16, axis: f32) -> RawInput {
+        let config = WheelConfig { rim: Some(Rim { degrees, product: 0x1234_5678 }), ..WheelConfig::default() };
+        config.read(|b| if b == config.steer { axis } else { 0.0 }, |_| false)
+    }
+
+    #[test]
+    fn physical_range_keeps_local_travel_out_of_lap_records() {
+        for side in [-1.0, 1.0] {
+            for degrees in [180, 540, 684, 720, 900, 1080, 2520] {
+                let end = 684.0_f32.min(degrees as f32) / degrees as f32;
+                let lock = rim_sample(degrees, -side * end);
+                assert!((lock.rim_travel.unwrap() - side).abs() < 1e-6);
+                assert_eq!(quantize(&lock).steer, (side * 32767.0) as i16);
+                let full = rim_sample(degrees, -side);
+                assert_eq!(quantize(&full), quantize(&lock));
+                assert_eq!(full.steer, side);
+                assert_eq!(full.rim_travel.unwrap().abs() > 1.0, degrees > 684);
+            }
+            let half = rim_sample(900, -side * 0.5);
+            assert!((half.steer * 342.0 - side * 225.0).abs() < 1e-4);
+        }
+        for axis in [f32::NAN, f32::INFINITY, -1.5, 1.5] {
+            assert_eq!(rim_sample(900, axis), RawInput::default());
+        }
+        let pad = WheelConfig::default().read(|_| 0.5, |_| false);
+        assert_eq!((pad.steer, pad.rim_travel), (-0.5, None));
+    }
+
+    #[test]
+    fn rim_travel_clears_on_release_focus_loss_keyboard_and_unplug() {
+        let state = SimState::default();
+        let held = rim_sample(900, -1.0);
+        let latest = Arc::new(Mutex::new(Some(held)));
+        let input = SelectedInput::new(Some(WheelInput {
+            latest: Arc::clone(&latest),
+            product: Some(0x1234_5678),
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        }));
+        assert!(input.sample(&state).rim_travel.unwrap() > 1.0);
+        *latest.lock().unwrap() = Some(rim_sample(900, 0.0));
+        assert_eq!(input.sample(&state).rim_travel, Some(0.0));
+        input.keyboard.set_control(Control::SteerLeft, true);
+        assert_eq!(input.sample(&state).rim_travel, None);
+        *latest.lock().unwrap() = Some(held);
+        assert_eq!(input.sample(&state), held);
+        input.keyboard.clear();
+        input.set_paused(true);
+        input.set_paused(false);
+        assert_eq!(input.sample(&state), RawInput::default());
+        *latest.lock().unwrap() = Some(held);
+        assert_eq!(input.sample(&state), held);
+        *latest.lock().unwrap() = None;
+        assert_eq!(input.sample(&state), RawInput::default());
+    }
 
     #[test]
     fn wheel_horizontal_axis_matches_keyboard_at_the_kernel() {
@@ -669,6 +821,7 @@ mod tests {
         let paused = Arc::new(AtomicBool::new(false));
         let input = SelectedInput::new(Some(WheelInput {
             latest: Arc::clone(&latest),
+            product: None,
             stop: Arc::new(AtomicBool::new(false)),
             paused: Arc::clone(&paused),
             handle: None,
@@ -860,6 +1013,7 @@ mod tests {
         let latest = Arc::new(Mutex::new(Some(idle)));
         let input = SelectedInput::new(Some(WheelInput {
             latest: Arc::clone(&latest),
+            product: None,
             stop: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             handle: None,

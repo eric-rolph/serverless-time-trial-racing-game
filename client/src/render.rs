@@ -2244,11 +2244,17 @@ impl RaceApp {
 
             let active = self.lap_result.is_none();
             let mut output = self.ffb.as_mut().filter(|f| f.connected() && active);
+            let calibrated = self.ctx.input.rim_product().is_some();
             let fr = self.game.frame_with_rec(
                 &mut self.ctx.sim,
                 &self.ctx.input,
-                |sim, state, rec| {
+                |sim, state, rec, rim_travel| {
                     if let Some(ffb) = &mut output {
+                        // No independent wheel input on unplug or keyboard takeover.
+                        if calibrated && rim_travel.is_none() {
+                            ffb.release();
+                            return;
+                        }
                         let w = &state.wheels;
                         let front_util =
                             0.5 * (sim.tire_utilization(0) + sim.tire_utilization(1));
@@ -2267,7 +2273,7 @@ impl RaceApp {
                             torque_nm: sim.ffb_torque(),
                             speed_mps: state.speed,
                             steer_norm,
-                            raw_steer: steer_norm,
+                            raw_steer: rim_travel.unwrap_or(steer_norm),
                             yaw_rate: state.ang_vel[1],
                             brake_norm: f32::from(rec.brake) / 65535.0,
                             susp_comp: [
@@ -2580,7 +2586,7 @@ impl ApplicationHandler for RaceApp {
             Ok(g) => self.gfx = Some(g),
             Err(e) => return self.fail(event_loop, e),
         }
-        self.ffb = Some(Ffb::new(self.ctx.ffb.clone(), &window));
+        self.ffb = Some(Ffb::new(self.ctx.ffb.clone(), &window, self.ctx.input.rim_product()));
         window.request_redraw();
         self.window = Some(window);
     }

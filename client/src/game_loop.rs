@@ -174,16 +174,16 @@ impl GameLoop {
         input: &dyn InputSource,
         mut on_tick: impl FnMut(&mut S, &SimState),
     ) -> Result<FrameResult> {
-        self.frame_with_rec(sim, input, |s, st, _rec| on_tick(s, st))
+        self.frame_with_rec(sim, input, |s, st, _, _| on_tick(s, st))
     }
 
     /// Run one render frame, also exposing the quantized `TickRecord` sent to
-    /// `sim.step()` on each 400 Hz tick (used by native 400 Hz FFB DSP).
+    /// `sim.step()` and optional local rim travel from the same sample.
     pub fn frame_with_rec<S: SimBackend>(
         &mut self,
         sim: &mut S,
         input: &dyn InputSource,
-        on_tick: impl FnMut(&mut S, &SimState, TickRecord),
+        on_tick: impl FnMut(&mut S, &SimState, TickRecord, Option<f32>),
     ) -> Result<FrameResult> {
         let now = Instant::now();
         let frame_ns = self
@@ -213,7 +213,7 @@ impl GameLoop {
         sim: &mut dyn SimBackend,
         input: &dyn InputSource,
     ) -> Result<FrameResult> {
-        self.advance_observed_rec_ns(frame_ns, sim, input, |_, _, _| {})
+        self.advance_observed_rec_ns(frame_ns, sim, input, |_, _, _, _| {})
     }
 
     #[allow(dead_code)]
@@ -224,7 +224,7 @@ impl GameLoop {
         input: &dyn InputSource,
         mut on_tick: impl FnMut(&mut S, &SimState),
     ) -> Result<FrameResult> {
-        self.advance_observed_rec_ns(frame_ns, sim, input, |s, st, _| on_tick(s, st))
+        self.advance_observed_rec_ns(frame_ns, sim, input, |s, st, _, _| on_tick(s, st))
     }
 
     fn advance_observed_rec_ns<S: SimBackend + ?Sized>(
@@ -232,7 +232,7 @@ impl GameLoop {
         frame_ns: u64,
         sim: &mut S,
         input: &dyn InputSource,
-        mut on_tick: impl FnMut(&mut S, &SimState, TickRecord),
+        mut on_tick: impl FnMut(&mut S, &SimState, TickRecord, Option<f32>),
     ) -> Result<FrameResult> {
         self.acc_ns += frame_ns.min(MAX_FRAME_NANOS);
 
@@ -241,14 +241,15 @@ impl GameLoop {
 
         while self.acc_ns >= DT_NANOS {
             self.acc_ns -= DT_NANOS;
-            let rec = quantize(&input.sample(&self.curr));
+            let raw = input.sample(&self.curr);
+            let rec = quantize(&raw);
             let status = sim.step(rec)?;
             self.last_status = status;
             if !self.frozen && self.log.len() < crate::laplog::MAX_TICKS as usize {
                 self.log.push(rec);
             }
             self.prev = std::mem::replace(&mut self.curr, sim.state()?);
-            on_tick(sim, &self.curr, rec);
+            on_tick(sim, &self.curr, rec, raw.rim_travel);
             ticks_run += 1;
 
             if !self.frozen {
@@ -351,6 +352,25 @@ mod tests {
         assert_eq!(r.steer, -32767);
         assert_eq!(r.throttle, 65535);
         assert_eq!(r.brake, 0);
+    }
+
+    #[test]
+    fn local_overtravel_never_reaches_sim_or_log() {
+        let mut sim = FakeSim { tick: 0, complete_at: None, last_rec: None };
+        let mut gl = GameLoop::new(SimState::default());
+        let inp = input(-1.0, 0.7, 0.0, false);
+        let expected = quantize(&inp.0.lock().unwrap());
+        let mut seen = Vec::new();
+        for travel in [Some(-1.0), Some(-1.25), None] {
+            inp.0.lock().unwrap().rim_travel = travel;
+            gl.advance_observed_rec_ns(DT_NANOS, &mut sim, &inp, |s, _, rec, rim| {
+                assert_eq!(s.last_rec, Some(expected));
+                assert_eq!(rec, expected);
+                seen.push(rim);
+            }).unwrap();
+        }
+        assert_eq!(seen, [Some(-1.0), Some(-1.25), None]);
+        assert_eq!(gl.log, [expected; 3]);
     }
 
     // -- accumulator --------------------------------------------------------
