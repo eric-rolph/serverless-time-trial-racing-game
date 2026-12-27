@@ -150,6 +150,26 @@ async function grid() {
   assert.ok(review.hasPoseAt(6400));
   for (const e of crossings) assert.ok(review.hasPoseAt(e.tick));
   console.log({ result: world.result, checks: log.checks.length, crossings: crossings.length, stamp: replay.stamp() });
+
+  const practice = measure("practice-grid");
+  assert.equal(practice.runs.length, 16);
+  const covered = new Set();
+  let checkpoints = 0, ticks = 0, passes = 0;
+  for (const r of practice.runs) {
+    covered.add([r.name, r.count, r.laps, r.human].join("/"));
+    assert.equal(r.result.reason, "Finish");
+    assert.equal(r.cars.length, r.count);
+    assert(r.replayChecks > 0);
+    assert(r.cars.every(c => !c.invalidTick && !c.offTrackTicks));
+    assert(r.highlights.every(e => e.kind !== "Contact"));
+    checkpoints += r.replayChecks;
+    ticks += r.result.tick;
+    passes += r.highlights.filter(e => e.kind === "Pass").length;
+  }
+  for (const name of ["club", "gp"]) for (const count of [2,4])
+    for (const laps of [1,3]) for (const human of ["moving","parked"])
+      assert(covered.has([name, count, laps, human].join("/")));
+  console.log({ localGrids: covered.size, checkpoints, ticks, passes });
 }
 
 const suites = { people, vehicle, grid };

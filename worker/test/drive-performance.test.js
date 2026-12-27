@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { DrivePerformance } from "../public/js/drive-performance.js";
-import { assessDrive } from "../../tools/drive-report.mjs";
+import { assessDrive, controlSummary } from "../../tools/drive-report.mjs";
 
 it("calculates nearest ranks and aggregate fps, retaining foreground freezes", () => {
   const perf = new DrivePerformance();
@@ -99,6 +99,8 @@ it("separates target pacing from native resolution, incomplete data and invalid 
   for (let i = 0; i < 3600; ++i) perf.add(1000 / 60, 4, null, .84);
   expect(assessDrive(perf.report())).toMatchObject({ status: "incomplete" });
   expect(assessDrive(perf.report(meta))).toMatchObject({ status: "pass", fullScale: false });
+  for (const mode of ["practice2", "practice4"])
+    expect(assessDrive(perf.report({ ...meta, mode })).status).toBe("pass");
   expect(assessDrive(perf.report(meta), true)).toMatchObject({ status: "miss" });
   expect(() => assessDrive({ ...perf.report(meta), seconds: 600 })).toThrow();
   perf.add(80, 72, null, 1);
@@ -124,6 +126,15 @@ it("reports each applied input once, including catch-up groups in the same submi
     over150: 1,
   });
   expect(JSON.stringify(report)).not.toMatch(/private|invite|5005|5158/);
+  expect(controlSummary(undefined)).toBeUndefined();
+  expect(() => controlSummary({ ...report.controls, totalGroups: 0 })).toThrow();
+  const safe = controlSummary({ ...report.controls, player: "private",
+    sampleLateMs: { ...report.controls.sampleLateMs, player: "private" } });
+  expect(safe.dueToPhysicsMs.p95).toBe(121);
+  expect(safe.sampleToPhysicsMs.p95).toBe(116);
+  expect(JSON.stringify(safe)).not.toContain("private");
+  for (const mode of ["practice2", "practice4"])
+    expect(perf.report({ mode })).toMatchObject({ mode, controls: { groups: 2 } });
   for (const mode of ["ai", "solo", "unknown", null]) expect(perf.report({ mode })).not.toHaveProperty("controls");
   perf.control(5200, 5201, 5290);
   perf.reset();

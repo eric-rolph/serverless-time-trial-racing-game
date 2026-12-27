@@ -6,6 +6,7 @@ import { brakingLock, carMotion, drawRival, liveMotion } from "./online-motion.j
 
 export const waitCount = count => count + (count === 1 ? " wait" : " waits");
 export const seatLabel = i => ["Host", "Guest", "AI 1", "AI 2"][i];
+export const gridLabel = (i, practice) => practice ? (i ? "AI " + i : "You") : seatLabel(i);
 
 // Replay camera indices use -1 for the local car after the host/guest
 // swap. A broadcast hold must never leave the camera on an empty slot.
@@ -16,7 +17,7 @@ export function visibleReviewFocus(focus, cars, count) {
   return -1;
 }
 
-export function fleet(ai, count, seat) {
+export function fleet(ai, count, seat, practice = false) {
   ai.ensureFleetPool(null, count - 1);
   const meshes = [...ai._meshPool.values()];
   if (meshes.length < count - 1) throw Error("Could not prepare the other cars.");
@@ -24,7 +25,7 @@ export function fleet(ai, count, seat) {
     const i = j ? j + 1 : 1 - seat, mesh = meshes[j];
     if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = false;
     return {
-      id: "online" + i, i, mesh, code: seatLabel(i), hexCss: ["#59e1d6", "#ffb34e", "#e898ff"][j],
+      id: "online" + i, i, mesh, code: gridLabel(i, practice), hexCss: ["#59e1d6", "#ffb34e", "#e898ff"][j],
       motion: carMotion(), poseAt: -Infinity, lightsAt: -Infinity,
       voice: { id: "online" + i, draft: 0, pop: 0, lockup: 0 },
     };
@@ -42,10 +43,10 @@ export function hideFleet(rows) {
 // Keep race order separate from physical proximity. Cars a lap apart
 // can still share the same corner and must still appear on the radar.
 export class OnlineStandings {
-  constructor(world, seat, track) {
+  constructor(world, seat, track, practice = false) {
     this.world = world;
     this.rows = world.sims.map((_, i) => ({
-      i, id: "online" + i, code: seatLabel(i), isPlayer: seat === i,
+      i, id: "online" + i, code: gridLabel(i, practice), isPlayer: seat === i,
       hexCss: ["#eb4141", "#59e1d6", "#ffb34e", "#e898ff"][i],
     }));
     this.player = this.rows[seat];
@@ -93,10 +94,10 @@ export class OnlineStandings {
 function order(a, b) { return a.out - b.out || b.distance - a.distance || a.i - b.i; }
 
 export class OnlineField {
-  constructor(ai, world, seat, track) {
-    this.board = new OnlineStandings(world, seat, track);
+  constructor(ai, world, seat, track, practice = false) {
+    this.board = new OnlineStandings(world, seat, track, practice);
     this.world = world;
-    this.rows = fleet(ai, world.sims.length, seat);
+    this.rows = fleet(ai, world.sims.length, seat, practice);
     this.dots = [];
     this.nearby = [];
     this.voices = [];

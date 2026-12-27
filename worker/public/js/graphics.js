@@ -1,4 +1,4 @@
-import { DrivePerformance } from "./drive-performance.js";
+import { DrivePerformance, groupedDrive } from "./drive-performance.js";
 import { FrameBudget, GpuTimer, LOWEST } from "./frame-budget.js";
 import { AutoLevel, firstLevel, Judge } from "./graphics-levels.js";
 
@@ -169,7 +169,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   }
   // All three timestamps share the browser's local monotonic clock.
   function control(due, sample, step) {
-    if (previousDrive !== null && (meta.mode === "online" || meta.mode === "mixed"))
+    if (previousDrive !== null && groupedDrive(meta.mode))
       drive.control(due, sample, step);
   }
   function end() {
