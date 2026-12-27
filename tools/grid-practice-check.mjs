@@ -37,7 +37,9 @@ try {
   // It checks behaviour and has no frame-time or hardware assertions.
   if (process.env.APEX_SOFTWARE_GL === "1") args.push("--use-angle=swiftshader");
   browser = await chromium.launch({ channel: "chrome", args });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, hasTouch: true });
+  const cpu = process.env.APEX_SOFTWARE_GL === "1";
+  const viewport = cpu ? { width: 800, height: 450 } : { width: 1280, height: 720 };
+  const page = await browser.newPage({ viewport, hasTouch: true });
   const errors = [], $ = id => page.locator("#online" + id);
   page.setDefaultTimeout(40000);
   const shot = async name => {
@@ -70,7 +72,7 @@ try {
       const race = window.__sttr.online();
       if (race && ["done", "void"].includes(race.phase)) throw Error("Premature end " + race.phase);
       return race?.phase === "live" && race.tick >= when && window.__sttr.info().speed > 2;
-    }, tick);
+    }, tick, { timeout: cpu ? 95000 : 40000 });
     assert.equal(await page.evaluate(() => window.__sttr.online().cars), cars);
     assert.equal(await $("Ping").textContent(), "AI");
     assert.equal(await page.evaluate(() => window.__sttr.info().ranked), false);
@@ -135,6 +137,7 @@ try {
       }
       await shot("local-" + width);
     }
+    if (cpu) await page.setViewportSize(viewport);
     await $("Practice").click();
     await lit();
     await drive(540, 4);
@@ -171,7 +174,7 @@ try {
     console.log("PASS partner-free starts, no WebRTC, HUD, four-car replay, practice rematch, previous review retained.");
   } catch (error) {
     await shot("practice-failed");
-    console.error(errors, await page.evaluate(() => ({ phase: window.__sttr?.onlinePhase(), status: document.querySelector("#onlineStatus")?.innerText })));
+    console.error(errors, await page.evaluate(() => ({ phase: window.__sttr?.onlinePhase(), tick: window.__sttr?.online()?.tick, status: document.querySelector("#onlineStatus")?.innerText })));
     throw error;
   }
 } finally {

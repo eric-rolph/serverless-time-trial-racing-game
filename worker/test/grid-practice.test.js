@@ -33,6 +33,38 @@ async function practice(cars = 2, laps = 1, sample = () => park) {
 
 describe("local grid practice", () => {
 
+  it("runs through sustained slow frames and replays only commands actually driven", async () => {
+    const entered = vi.fn(), { r, draw, advance } = await practice(4);
+    draw(3200);
+    for (let i = 0; i < 8; ++i) draw(135, entered);
+    expect(r.phase).toBe("live");
+    expect(r.world.tick).toBe(432);
+    expect(entered).toHaveBeenCalledTimes(44);
+    // At 1080 ms we have driven two ticks into a ten-tick command.
+    // A timer may sample next actions even when the screen cannot draw.
+    for (let i = 0; i < 12; ++i) { advance(25); r.collectDue(); }
+    draw(0, entered);
+    expect(r.world.tick).toBe(532);
+    expect(r.tape.count).toBe(54);
+    expect(entered.mock.calls.at(-1)[0]).toBe(4575);
+    expect(r.nextInputAt).toBe(4600);
+    for (let i = 0; i < 5; ++i) draw(400, entered);
+    expect(r.phase).toBe("live");
+    expect(r.world.tick).toBe(1032);
+    expect(r.queue.length).toBeLessThanOrEqual(1);
+    expect(r.tape.count).toBe(104);
+    draw(710);
+    expect(r.phase).toBe("paused");
+    r.resume();
+    r.retiring = true;
+    draw(25);
+    expect(r.result).toEqual({ reason: "Retirement", winner: 1, tick: 1040 });
+    const replica = await fresh(r);
+    await replayReview(r.tape.finish(r), replica);
+    expect(replica.stamp()).toBe(r.world.stamp());
+  });
+
+
   it("holds the start, wheel and inputs on pause without restarting the tape", async () => {
     const sample = vi.fn(() => park), entered = vi.fn();
     const { r, draw, advance } = await practice(4, 3, sample);

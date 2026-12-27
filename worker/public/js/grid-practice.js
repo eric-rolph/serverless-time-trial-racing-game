@@ -110,7 +110,20 @@ export class GridPractice {
       this.change(this);
     }
     const lag = this.collectDue(now);
-    if (this.phase === "live") this.budget = Math.min(100, lag);
+    if (this.phase !== "live") return;
+    // Match solo driving's 100-tick ceiling. At <10 fps a 100 ms
+    // budget used to accumulate delay on every draw until the grid
+    // paused. Skip whole, unplayed input slots on a slow draw only.
+    // Keep a partial command on the tape, the newest controls and
+    // the real timestamps of every surviving sample. A timer wake
+    // alone must never hide a genuine suspension from collectDue.
+    const skip = Math.max(0, Math.ceil((lag - 250) / PERIOD));
+    if (skip) {
+      this.zero += skip * PERIOD;
+      this.queue.splice(0, skip);
+      this.next -= skip;
+    }
+    this.budget = lag - skip * PERIOD;
   }
 
   step(onInput) {
