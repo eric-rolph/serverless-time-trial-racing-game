@@ -366,6 +366,9 @@ export class FanatecFFB {
     this._shiftKickNm = 0;
     this._cue = null;
     this._cueSec = 0;
+    this._rimNm = 0;
+    this._rimSource = null;
+    this._rimAt = null;
     this._prevSteer = null;
     this._steerVel = 0;
     this._prevMeanNm = 0;
@@ -544,10 +547,10 @@ export class FanatecFFB {
    *   - kerbDelta: signed L-R front suspension/kerb delta (400 Hz high-passed, zero steady pull)
    *   - frontUndersteer: [0, 1] high-slip front grip washout (smoothly lightens steady torque)
    *   - speedMps: vehicle speed (m/s) for speed-gated damping, gyro, and kerb scaling
-   *   - steer: optional normalized steering angle [-1, 1] (enables true steering-velocity damping)
+   *   - steer: normalized steering command, also used by legacy hosts without rawSteer
    *   - yawRate: optional chassis angVelY (rad/s) for Seat-of-Pants yaw-rate gyro self-aligning feel
    *   - frontLock: optional [0, 1] front brake lockup shudder intensity (400 Hz signed integration)
-   *   - rawSteer: optional unclamped rim steer (|rawSteer| > 1.0 engages progressive soft-lock bumpstop)
+   *   - rawSteer: local rim position including overtravel, null on loss of the steering device
    *   - frontUtil: optional [0, 1.4] front tire grip utilization (26..38 Hz peak-grip scrub texture)
    *   - shiftDir: optional -1 | 0 | +1 sequential dogbox shift direction (18 ms tactile shift kick <= 0.65 Nm)
    *   - wheelDamage: optional 4-element array [FR, FL, RR, RL] or scalar [0, 1] for wheel-phase damage thump
@@ -588,6 +591,14 @@ export class FanatecFFB {
     this._tactileYawRate = yr;
     this._tactileLock = lk;
     this._tactileRawSteer = rs;
+    // An omitted field is a single-channel host. Explicit null or an
+    // invalid reading disconnects the damper, even when the car is turning.
+    const source = rs !== null ? "rim" : rawSteer === undefined && st !== null ? "command" : null;
+    if (source !== this._rimSource) {
+      this._rimSource = source;
+      this._prevSteer = null;
+      this._steerVel = 0;
+    }
     this._tactileFrontUtil = fu;
     this._tactileSuspBump = bs;
     this._wheelContact = wheelContact?.roll?.length === 4 && wheelContact?.spin?.length === 4 ? wheelContact : null;
@@ -653,8 +664,26 @@ export class FanatecFFB {
     return s < cue.sec ? cue.nm * Math.sin(2 * Math.PI * cue.hz * s) * Math.sin(Math.PI * s / cue.sec) : 0;
   }
 
+  // A display snapshot can supply several physics ticks. Differentiate
+  // consecutive snapshots once on their own clock, never a queued command.
+  // Untimed hosts supply a new reading on every sample as before.
+  _observeRim(position, at, dt) {
+    const timed = at !== null;
+    const elapsed = timed ? (at - this._rimAt) * .001 : dt;
+    if (position === null || this._prevSteer === null || timed !== (this._rimAt !== null) ||
+        elapsed < 0 || elapsed >= STALE_MS / 1000) {
+      this._steerVel = 0;
+    } else if (elapsed > 0) {
+      const v = Math.max(-18, Math.min(18, (position - this._prevSteer) / Math.max(elapsed, .0001)));
+      if (v * this._steerVel <= 0) this._steerVel = 0;
+      this._steerVel += (v - this._steerVel) * (1 - Math.exp(-2 * Math.PI * 35 * elapsed));
+    }
+    this._prevSteer = position;
+    this._rimAt = at;
+  }
+
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
-   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelContact }`. */
+   *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, rimTimeMs, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelContact }`. */
   sample(torqueNm, dtSec, hints = null) {
     if (this.stopped) return;
     // Never let NaN reach bitwise packing: it becomes 0x0000 (full negative
@@ -699,9 +728,8 @@ export class FanatecFFB {
     this.impulse += this.smoothed * dtSec;
     this.seconds += dtSec;
 
-    // True 400 Hz integration of tactile kerb impulse, lockup shudder, steering-velocity
-    // damping, SoP yaw-rate gyro, progressive soft-lock endstop, wheel-phase flat-spot/
-    // damage thump, and damped suspension bumpstop jolt (zero display-rate aliasing).
+    // Integrate road and car cues per physics tick. A timed wheel uses the
+    // latest local motion for its damper and stop at each output slot.
     if (this._tactileActive) {
       const spd = this._tactileSpeed;
       const moveGate = spd > 0 ? Math.min(1, spd / 12) : 1;
@@ -731,26 +759,17 @@ export class FanatecFFB {
         gyroNm = Math.max(-2.8, Math.min(2.8, rawGyro));
       }
 
-      // 4. True steering-velocity damping (+steerVel turning left -> +Nm opposing motion)
-      let dampNm = 0;
-      const st = this._tactileSteer !== null ? this._tactileSteer : this._tactileRawSteer;
-      if (st !== null) {
-        if (this._prevSteer !== null) {
-          const rawVel = (st - this._prevSteer) / Math.max(dtClamped, 1e-4);
-          const velAlpha = 1 - Math.exp(-2 * Math.PI * 35 * dtClamped);
-          this._steerVel += (Math.max(-18, Math.min(18, rawVel)) - this._steerVel) * velAlpha;
-        }
-        this._prevSteer = st;
-        const dGain = Number.isFinite(this.dampingGain) ? Math.max(0, Math.min(2, this.dampingGain)) : 1;
-        if (dGain > 0) {
-          const dampCoeff = (0.18 + 0.42 * hiSp) * dGain;
-          dampNm = Math.max(-2.4, Math.min(2.4, this._steerVel * dampCoeff));
-        }
-      }
+      // The car's steering can be several command groups behind the rim.
+      // Only the driver's local motion supplies damping and stop velocity.
+      const st = this._tactileSteer ?? this._tactileRawSteer;
+      const rawSt = this._rimSource === "command" ? st : this._tactileRawSteer;
+      const at = Number.isFinite(hints?.rimTimeMs) ? hints.rimTimeMs : null;
+      this._observeRim(rawSt, at, dtClamped);
+      const dGain = Number.isFinite(this.dampingGain) ? Math.max(0, Math.min(2, this.dampingGain)) : 1;
+      const dampNm = Math.max(-2.4, Math.min(2.4, this._steerVel * (0.18 + 0.42 * hiSp) * dGain));
 
-      // 5. Progressive soft-lock bumpstop spring + one-way endstop damper past |rawSteer| > 1.0
+      // 5. Progressive soft-lock spring and one-way damper beyond full lock.
       let bumpstopNm = 0;
-      const rawSt = this._tactileRawSteer !== null ? this._tactileRawSteer : this._tactileSteer;
       if (rawSt !== null) {
         const absRaw = Math.abs(rawSt);
         if (absRaw > 1.0) {
@@ -818,7 +837,12 @@ export class FanatecFFB {
         if (this._suspBumpJolt < 1e-3) this._suspBumpJolt = 0;
       }
 
-      this._tactileImpulse += (kerbNm + lockNm + gyroNm + dampNm + bumpstopNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
+      // One output slot can span a reversal. A timed rim reports the
+      // driver's current movement, not the area under the previous push.
+      const rimNm = dampNm + bumpstopNm;
+      this._rimNm = at !== null ? rimNm : 0;
+      this._tactileImpulse += (kerbNm + lockNm + gyroNm + (at === null ? rimNm : 0) +
+        scrubNm + shiftNm + flatSpotNm + suspBumpNm + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
       this._usImpulse += this._tactileUndersteer * dtSec;
     }
 
@@ -848,7 +872,7 @@ export class FanatecFFB {
     if (this.pending || now - this.lastSent < minReportMs) return;
     const seconds = this.seconds;
     const meanNm = this.impulse / seconds;
-    const meanTactileNm = this._tactileImpulse / seconds;
+    const meanTactileNm = this._tactileImpulse / seconds + this._rimNm;
     const meanUs = this._usImpulse / seconds;
     this.impulse = this.seconds = 0;
     this._bufferedAt = null;
@@ -927,6 +951,9 @@ export class FanatecFFB {
     const steady = this._previousDemand === u16;
     this._previousDemand = u16;
     if (this.lastValue !== null && this.saturated === saturated &&
+        // A slew-limited target can stay large while the actual drive
+        // releases. Never suppress a release or a change in direction.
+        Math.sign(output - NEUTRAL) === Math.sign(this.lastValue - NEUTRAL) &&
         (u16 === NEUTRAL) === (this._lastDemand === NEUTRAL) &&
         Math.abs(u16 - this._lastDemand) < 64 && age < KEEPALIVE_MS) {
       // A constant target can still have a rising output. Use ordinary free
@@ -1005,6 +1032,9 @@ export class FanatecFFB {
     this._hasWheelImperfection = false;
     if (this._wheelDmg) this._wheelDmg.fill(0);
     if (this._flatSpot) this._flatSpot.fill(0);
+    this._rimNm = 0;
+    this._rimSource = null;
+    this._rimAt = null;
     this._prevSteer = null;
     this._hasPrevOut = false;
   }

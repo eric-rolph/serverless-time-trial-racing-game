@@ -870,7 +870,7 @@ export class Input {
   }
 
   // The confirmed online command is limited to full lock and can be old.
-  // Only the local end stop can use this frame's physical overtravel.
+  // The local damper and end stop use this frame's physical travel.
   onlineRimSteer() {
     if (!this.onlineControls || !this.rimActive || !this._framePadsReady || this.kbAssist.keyboardOnly) return null;
     return rimDemand(this.readChannel("steer", true, this._pads), this.steerSettings);
