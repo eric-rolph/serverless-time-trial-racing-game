@@ -14,9 +14,13 @@ export const GROUP_MS = 25;
 export const GROUP_TICKS = 10;
 export const LIGHTS_MS = 3200;
 export const DEFAULT_SEAL_WAIT_MS = 75;
-export const MAX_SEAL_WAIT_MS = 150;
+export const MIN_SEAL_WAIT_MS = 45;
+export const MAX_SEAL_WAIT_MS = 110;
+export const MAX_SEAL_WAIT_CAP_MS = 150;
 export const STALE_GHOST_GROUPS = 10; // 250 ms without fresh input -> contact-immune ghost
 export const GHOST_CLEAR_GROUPS = 4;  // 100 ms of fresh inputs -> solid again
+export const RECONNECT_GRACE_MS = 15_000;
+export const SEAL_HISTORY_LIMIT = 1200; // 30 s ring buffer for seamless reconnect catch-up (~88 KB max)
 export const MAX_CLIENT_LOOKAHEAD_GROUPS = 32;
 export const MAX_CLIENT_LATE_GROUPS = 2;
 export const ROOM_MAX_TEXT_BYTES = 1024;
@@ -25,11 +29,31 @@ export const SHIFT_BITS = FLAG.SHIFT_UP | FLAG.SHIFT_DOWN;
 
 export const NEUTRAL_INPUT = Object.freeze({ steer: 0, throttle: 0, brake: 0, flags: 0 });
 
+export function sanitizeDriverLabel(raw, fallback = "Driver") {
+  if (typeof raw !== "string") return fallback;
+  const cleaned = raw.replace(/\s+/g, " ").replace(/[\x00-\x1f\x7f<>]/g, "").trim().slice(0, 16);
+  return cleaned || fallback;
+}
+
 export function randomRoomCode(randomBytes = n => crypto.getRandomValues(new Uint8Array(n))) {
   const bytes = randomBytes(6);
   let out = "";
   for (let i = 0; i < 6; ++i) out += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
   return out;
+}
+
+export function randomRejoinToken(randomBytes = n => crypto.getRandomValues(new Uint8Array(n))) {
+  const bytes = randomBytes(16);
+  let hex = "";
+  for (let i = 0; i < bytes.length; ++i) hex += bytes[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+function sameToken(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; ++i) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 export function sanitizeHeldInput(q) {
@@ -134,14 +158,27 @@ export function decodeSealedGroup(bytes) {
   return { group, count, activeMask, staleMask, inputs };
 }
 
+export function computeAdaptiveSealWait(rtts, fallback = DEFAULT_SEAL_WAIT_MS) {
+  let maxRtt = 0;
+  let seen = 0;
+  for (const rtt of rtts) {
+    if (Number.isFinite(rtt) && rtt > 0) {
+      seen++;
+      if (rtt > maxRtt) maxRtt = rtt;
+    }
+  }
+  if (!seen) return fallback;
+  return Math.max(MIN_SEAL_WAIT_MS, Math.min(MAX_SEAL_WAIT_MS, Math.round(maxRtt * 0.5 + 25)));
+}
+
 /**
  * Pure room state machine for 2–8 human drivers.
- * The host adapter provides:
- *   - sendText(peerId, obj)
- *   - sendBinary(peerId, uint8Array)
- *   - closePeer(peerId, code, reason)
- *   - now() -> monotonic/wall ms
- *   - schedule(ms, fn) -> cancelFn (optional; tests may drive tick() directly)
+ * Features:
+ *   - Ephemeral sanitized driver names
+ *   - Adaptive hub sealWaitMs tightened for fast lobbies and padded for high-ping ones
+ *   - 15 s reconnect grace window with 128-bit rejoin tokens + 30 s sealed-group catch-up buffer
+ *   - Deterministic lag-ghost protection (staleMask) after 250 ms silence
+ *   - Clean mid-race disconnect retirement when grace expires
  */
 export function createRoomCore({
   code,
@@ -150,12 +187,14 @@ export function createRoomCore({
   closePeer = () => {},
   now = () => Date.now(),
   schedule = null,
-  sealWaitMs = DEFAULT_SEAL_WAIT_MS,
+  sealWaitMs = null, // null => adaptive from active players' RTTs
   staleGhostGroups = STALE_GHOST_GROUPS,
   ghostClearGroups = GHOST_CLEAR_GROUPS,
+  reconnectGraceMs = RECONNECT_GRACE_MS,
   onDesync = null,
 }) {
-  const clampedSealWait = Math.max(10, Math.min(MAX_SEAL_WAIT_MS, sealWaitMs));
+  const fixedSealWait = sealWaitMs == null ? null : Math.max(10, Math.min(MAX_SEAL_WAIT_CAP_MS, sealWaitMs));
+  let activeSealWait = fixedSealWait ?? DEFAULT_SEAL_WAIT_MS;
   let phase = "lobby"; // lobby | lights | live | done
   let event = null;
   let revision = MULTI_REVISION;
@@ -170,14 +209,11 @@ export function createRoomCore({
   let sealTimerCancel = null;
   let lastDesyncTick = -1;
 
-  // Map peerId -> slot object
-  const peers = new Map();
-  // Active lobby/race seats indexed by seat number
-  let seats = []; // [{ peerId, seat, ready, connected, rtt, lastInput, staleRun, freshRun, retired }]
-  // Pending per-group input overrides: group -> Map<seat, input>
-  const pending = new Map();
-  // Recent 1-second state hashes: tick -> Map<seat, stamp>
-  const checks = new Map();
+  const peers = new Map();       // peerId -> seat entry
+  let seats = [];                // [{ peerId, token, name, seat, ready, connected, graceUntil, rtt, lastInput, staleRun, freshRun, retired }]
+  const pending = new Map();     // group -> Map<seat, input>
+  const sealedHistory = new Map(); // group -> Uint8Array (bounded SEAL_HISTORY_LIMIT)
+  const checks = new Map();      // tick -> Map<seat, stamp>
 
   function cancelTimer() {
     if (sealTimerCancel) {
@@ -194,6 +230,19 @@ export function createRoomCore({
     for (const peerId of peers.keys()) sendBinary(peerId, bytes);
   }
 
+  function refreshSealWait() {
+    if (fixedSealWait != null) {
+      activeSealWait = fixedSealWait;
+      return;
+    }
+    const rtts = [];
+    for (let i = 0; i < seats.length; ++i) {
+      const s = seats[i];
+      if (s.connected && !s.retired && s.rtt > 0) rtts.push(s.rtt);
+    }
+    activeSealWait = computeAdaptiveSealWait(rtts, DEFAULT_SEAL_WAIT_MS);
+  }
+
   function lobbySnapshot() {
     return {
       t: "lobby",
@@ -203,13 +252,30 @@ export function createRoomCore({
       laps,
       revision,
       host: hostSeat,
-      seats: seats.map(s => ({ seat: s.seat, ready: s.ready, connected: s.connected, rtt: s.rtt })),
+      sealWaitMs: activeSealWait,
+      seats: seats.map(s => ({
+        seat: s.seat,
+        name: s.name,
+        ready: s.ready,
+        connected: s.connected,
+        reconnecting: !s.connected && s.graceUntil > now(),
+        rtt: s.rtt,
+      })),
     };
   }
 
   function connectedCount() {
     let n = 0;
     for (const s of seats) if (s.connected) n++;
+    return n;
+  }
+
+  function liveSeatCount() {
+    let n = 0;
+    for (let i = 0; i < count; ++i) {
+      const s = seats[i];
+      if (!s.retired && (s.connected || s.graceUntil > now())) n++;
+    }
     return n;
   }
 
@@ -230,6 +296,21 @@ export function createRoomCore({
     return true;
   }
 
+  function expireGraces(t) {
+    let changed = false;
+    for (let i = 0; i < count; ++i) {
+      const s = seats[i];
+      if (!s.connected && !s.retired && s.graceUntil > 0 && t >= s.graceUntil) {
+        s.retired = true;
+        s.graceUntil = 0;
+        activeMask &= ~(1 << i);
+        staleMask &= ~(1 << i);
+        changed = true;
+      }
+    }
+    if (changed) broadcastText(lobbySnapshot());
+  }
+
   function sealNextGroup() {
     if (phase !== "live" && phase !== "lights") return false;
     if (nextGroup >= maxGroups) {
@@ -238,6 +319,8 @@ export function createRoomCore({
       broadcastText({ t: "end", tick: maxGroups * GROUP_TICKS, reason: "Time limit" });
       return false;
     }
+    const t = now();
+    expireGraces(t);
     const g = nextGroup++;
     const bucket = pending.get(g);
     if (bucket) pending.delete(g);
@@ -245,11 +328,18 @@ export function createRoomCore({
     const frameInputs = new Array(count);
     for (let i = 0; i < count; ++i) {
       const s = seats[i];
-      if (!s.connected || s.retired) {
-        s.retired = true;
+      if (s.retired) {
         activeMask &= ~(1 << i);
         staleMask &= ~(1 << i);
         frameInputs[i] = { steer: 0, throttle: 0, brake: 0, flags: RETIRE };
+        continue;
+      }
+      if (!s.connected) {
+        // Inside reconnect grace window: stay ghosted & hold neutral/last input safely.
+        s.freshRun = 0;
+        s.staleRun = staleGhostGroups;
+        staleMask |= (1 << i);
+        frameInputs[i] = sanitizeHeldInput(s.lastInput);
         continue;
       }
       const received = bucket?.get(i);
@@ -277,10 +367,17 @@ export function createRoomCore({
     }
 
     const packet = encodeSealedGroup(g, frameInputs, activeMask, staleMask);
+    sealedHistory.set(g, packet);
+    if (sealedHistory.size > SEAL_HISTORY_LIMIT) {
+      const dropBefore = g - SEAL_HISTORY_LIMIT;
+      for (const k of sealedHistory.keys()) {
+        if (k <= dropBefore) sealedHistory.delete(k);
+        else break;
+      }
+    }
     broadcastBinary(packet);
 
-    // If everyone retired or disconnected, wrap up cleanly.
-    if (activeMask === 0) {
+    if (liveSeatCount() === 0) {
       phase = "done";
       cancelTimer();
       broadcastText({ t: "end", tick: (g + 1) * GROUP_TICKS, reason: "Ended" });
@@ -292,7 +389,7 @@ export function createRoomCore({
   function scheduleNextSeal() {
     cancelTimer();
     if (!schedule || phase !== "live") return;
-    const dueAt = zeroMs + nextGroup * GROUP_MS + clampedSealWait;
+    const dueAt = zeroMs + nextGroup * GROUP_MS + activeSealWait;
     const wait = Math.max(1, Math.ceil(dueAt - now()));
     sealTimerCancel = schedule(wait, () => {
       sealTimerCancel = null;
@@ -314,10 +411,9 @@ export function createRoomCore({
       }
       return;
     }
-    // Catch up any groups whose seal deadline has passed or whose inputs are all in.
     while (phase === "live" && nextGroup < maxGroups) {
       const openAt = zeroMs + nextGroup * GROUP_MS;
-      const deadline = openAt + clampedSealWait;
+      const deadline = openAt + activeSealWait;
       const t = now();
       if (hasAllActiveInputs(nextGroup) && t >= openAt) {
         sealNextGroup();
@@ -331,19 +427,22 @@ export function createRoomCore({
   }
 
   function startMatch() {
-    if (phase !== "lobby" || seats.length < MIN_ROOM_DRIVERS) return false;
+    if (phase !== "lobby" || connectedCount() < MIN_ROOM_DRIVERS) return false;
     count = seats.length;
     activeMask = (1 << count) - 1;
     staleMask = 0;
     nextGroup = 0;
     maxGroups = raceTicks(revision) / GROUP_TICKS;
     pending.clear();
+    sealedHistory.clear();
     checks.clear();
     lastDesyncTick = -1;
+    refreshSealWait();
     for (let i = 0; i < count; ++i) {
       const s = seats[i];
       s.seat = i;
       s.ready = false;
+      s.graceUntil = 0;
       s.lastInput = NEUTRAL_INPUT;
       s.staleRun = 0;
       s.freshRun = 0;
@@ -359,9 +458,10 @@ export function createRoomCore({
       revision,
       laps,
       cars: count,
+      names: seats.map(s => s.name),
       serverNow: now(),
       zeroMs,
-      sealWaitMs: clampedSealWait,
+      sealWaitMs: activeSealWait,
     });
     if (schedule) scheduleNextSealOrLights();
     return true;
@@ -406,11 +506,16 @@ export function createRoomCore({
       return;
     }
     const seat = seats.length;
+    const token = randomRejoinToken();
+    const name = sanitizeDriverLabel(msg.name, "Driver " + (seat + 1));
     const entry = {
       peerId,
+      token,
+      name,
       seat,
       ready: false,
       connected: true,
+      graceUntil: 0,
       rtt: 0,
       lastInput: NEUTRAL_INPUT,
       staleRun: 0,
@@ -419,7 +524,70 @@ export function createRoomCore({
     };
     seats.push(entry);
     peers.set(peerId, entry);
-    sendText(peerId, { t: "welcome", code, seat, host: hostSeat, event, laps, revision, serverNow: now() });
+    sendText(peerId, {
+      t: "welcome",
+      code,
+      seat,
+      host: hostSeat,
+      token,
+      name,
+      event,
+      laps,
+      revision,
+      serverNow: now(),
+    });
+    broadcastText(lobbySnapshot());
+  }
+
+  function handleRejoin(peerId, msg) {
+    if (phase !== "live" && phase !== "lights") {
+      sendText(peerId, { t: "err", msg: "Cannot rejoin this room." });
+      closePeer(peerId, 4004, "no_rejoin");
+      return;
+    }
+    const seat = msg.seat;
+    if (!Number.isInteger(seat) || seat < 0 || seat >= count) {
+      sendText(peerId, { t: "err", msg: "Invalid seat." });
+      closePeer(peerId, 4004, "invalid_seat");
+      return;
+    }
+    const s = seats[seat];
+    if (!s || s.connected || s.retired || !sameToken(s.token, msg.token) || (s.graceUntil && now() >= s.graceUntil)) {
+      sendText(peerId, { t: "err", msg: "Seat expired or invalid token." });
+      closePeer(peerId, 4004, "expired");
+      return;
+    }
+    const fromGroup = Number.isInteger(msg.fromGroup) && msg.fromGroup >= 0 ? msg.fromGroup : 0;
+    const oldestAvailable = sealedHistory.size ? Math.min(...sealedHistory.keys()) : nextGroup;
+    if (fromGroup < oldestAvailable) {
+      sendText(peerId, { t: "err", msg: "Too far behind to rejoin this race." });
+      closePeer(peerId, 4005, "too_late");
+      return;
+    }
+    s.peerId = peerId;
+    s.connected = true;
+    s.graceUntil = 0;
+    s.freshRun = 0;
+    peers.set(peerId, s);
+    sendText(peerId, {
+      t: "rejoined",
+      code,
+      seat,
+      host: hostSeat,
+      revision,
+      laps,
+      cars: count,
+      names: seats.map(x => x.name),
+      serverNow: now(),
+      zeroMs,
+      sealWaitMs: activeSealWait,
+      nextGroup,
+    });
+    // Catch the reconnecting client up bit-exactly on every missed sealed group.
+    for (let g = fromGroup; g < nextGroup; ++g) {
+      const packet = sealedHistory.get(g);
+      if (packet) sendBinary(peerId, packet);
+    }
     broadcastText(lobbySnapshot());
   }
 
@@ -434,6 +602,11 @@ export function createRoomCore({
       return handleJoin(peerId, msg);
     }
 
+    if (msg.t === "rejoin") {
+      if (peers.has(peerId)) return;
+      return handleRejoin(peerId, msg);
+    }
+
     const s = peers.get(peerId);
     if (!s) return;
 
@@ -441,9 +614,16 @@ export function createRoomCore({
       if (typeof msg.seq === "number" && Number.isFinite(msg.seq)) {
         if (typeof msg.rtt === "number" && Number.isFinite(msg.rtt) && msg.rtt >= 0 && msg.rtt <= 5000) {
           s.rtt = Math.round(msg.rtt);
+          refreshSealWait();
         }
-        sendText(peerId, { t: "pong", seq: msg.seq, serverNow: now() });
+        sendText(peerId, { t: "pong", seq: msg.seq, serverNow: now(), sealWaitMs: activeSealWait });
       }
+      return;
+    }
+
+    if (msg.t === "name" && phase === "lobby") {
+      s.name = sanitizeDriverLabel(msg.name, "Driver " + (s.seat + 1));
+      broadcastText(lobbySnapshot());
       return;
     }
 
@@ -470,8 +650,9 @@ export function createRoomCore({
     if (msg.t === "rematch" && phase === "done") {
       phase = "lobby";
       pending.clear();
+      sealedHistory.clear();
       checks.clear();
-      for (const seat of seats) { seat.ready = false; seat.retired = false; }
+      for (const seat of seats) { seat.ready = false; seat.retired = false; seat.graceUntil = 0; }
       broadcastText(lobbySnapshot());
       return;
     }
@@ -508,8 +689,6 @@ export function createRoomCore({
     if (group >= maxGroups) return;
     if (group > nextGroup + MAX_CLIENT_LOOKAHEAD_GROUPS) return;
 
-    // A high-latency packet arriving after its target group sealed is mapped
-    // cleanly onto the current live group instead of dropping or stalling peers.
     const targetGroup = group < nextGroup
       ? (nextGroup - group <= MAX_CLIENT_LATE_GROUPS ? nextGroup : -1)
       : group;
@@ -526,7 +705,7 @@ export function createRoomCore({
     }
   }
 
-  function handleLeave(peerId) {
+  function handleLeave(peerId, graceful = false) {
     const s = peers.get(peerId);
     if (!s) return;
     peers.delete(peerId);
@@ -545,10 +724,19 @@ export function createRoomCore({
       return;
     }
     s.connected = false;
-    s.retired = true;
-    activeMask &= ~(1 << s.seat);
-    staleMask &= ~(1 << s.seat);
-    if (phase === "live" && activeMask === 0) {
+    if (graceful || reconnectGraceMs <= 0) {
+      s.retired = true;
+      s.graceUntil = 0;
+      activeMask &= ~(1 << s.seat);
+      staleMask &= ~(1 << s.seat);
+    } else {
+      // Hold seat inside reconnect grace window as a contact-immune ghost.
+      s.graceUntil = now() + reconnectGraceMs;
+      s.staleRun = staleGhostGroups;
+      staleMask |= (1 << s.seat);
+      broadcastText(lobbySnapshot());
+    }
+    if (phase === "live" && liveSeatCount() === 0) {
       phase = "done";
       cancelTimer();
       broadcastText({ t: "end", tick: nextGroup * GROUP_TICKS, reason: "All drivers left" });
@@ -563,6 +751,7 @@ export function createRoomCore({
     get nextGroup() { return nextGroup; },
     get activeMask() { return activeMask; },
     get staleMask() { return staleMask; },
+    get sealWaitMs() { return activeSealWait; },
     get zeroMs() { return zeroMs; },
     handleText,
     handleBinary,

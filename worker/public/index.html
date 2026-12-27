@@ -704,9 +704,11 @@
     </div>
     <details id="onlineMulti">
       <summary>Room (up to 8 drivers)</summary>
-      <small>Share a 6-character code. Differing latency is handled per driver with rollback and lag-ghost protection.</small>
-      <div class="netCode">
-        <button type="button" id="onlineRoomCreate">Create room</button>
+      <small>Share a 6-character code or link. Each driver runs adaptive rollback; lagging cars become translucent ghosts until recovered.</small>
+      <label for="onlineDriverName">Your name</label>
+      <input type="text" id="onlineDriverName" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Driver">
+      <div class="netCode netRoomActions">
+        <button type="button" id="onlineRoomCreate" class="primary">Create room</button>
         <input type="text" id="onlineRoomCode" maxlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="CODE">
         <button type="button" id="onlineRoomJoin">Join room</button>
       </div>
@@ -723,9 +725,23 @@
   </details>
   <div id="onlineGrid" hidden>
     <h3 id="onlineVerdict" hidden></h3>
-    <div class="netRow"><span>You</span><b id="onlineMine"></b></div>
-    <div class="netRow"><span>Rival</span><b id="onlinePeer"></b></div>
-    <div class="netRow" id="onlineBotRow" hidden><span>AI drivers</span><b>Grid 3 &amp; 4</b></div>
+    <div id="onlineRoomBar" hidden>
+      <span class="netCodeBadge">ROOM <strong id="onlineCodeOut"></strong></span>
+      <div class="netBarBtns">
+        <button type="button" id="onlineCopyCode">Copy code</button>
+        <button type="button" id="onlineCopyLink">Copy link</button>
+      </div>
+    </div>
+    <div id="onlineHostBar" hidden>
+      <button type="button" id="onlineLapsToggle">1 lap</button>
+      <button type="button" id="onlineStartNow" class="primary">Start now</button>
+    </div>
+    <div id="onlineSeats" hidden></div>
+    <div id="onlineClassicRows">
+      <div class="netRow"><span>You</span><b id="onlineMine"></b></div>
+      <div class="netRow"><span>Rival</span><b id="onlinePeer"></b></div>
+      <div class="netRow" id="onlineBotRow" hidden><span>AI drivers</span><b>Grid 3 &amp; 4</b></div>
+    </div>
     <small id="onlineQuality" role="status" hidden></small>
     <p id="onlineRules">Stay in this tab. A missed gate or track penalty puts you out. Retire ends the race.</p>
   </div>

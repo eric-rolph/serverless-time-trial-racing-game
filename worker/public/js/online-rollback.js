@@ -74,6 +74,39 @@ export function copySimMemory(srcSim, dstSim, tracker = new WeakMap()) {
   if (dstInfo && dstInfo.highWater < copyLen) dstInfo.highWater = copyLen;
 }
 
+export function syncCarState(src, dst, i, tracker = new WeakMap()) {
+  copySimMemory(src.sims[i], dst.sims[i], tracker);
+  dst.status[i] = src.status[i];
+  dst.out[i] = src.out[i];
+  dst.offAfter[i] = src.offAfter[i];
+  dst.tow[i] = src.tow[i];
+  if (src.ghosted && dst.ghosted) dst.ghosted[i] = src.ghosted[i];
+  const si = src.inputs[i], di = dst.inputs[i];
+  di.steer = si.steer; di.throttle = si.throttle; di.brake = si.brake; di.flags = si.flags;
+  dst.completedLaps[i] = src.completedLaps[i];
+  dst.lastLapTick[i] = src.lastLapTick[i];
+  dst.states[i] = dst.sims[i].state();
+  if (src.pedals?.[i] && dst.pedals?.[i]) {
+    const sg = src.pedals[i].guard, dg = dst.pedals[i].guard;
+    dg.gas = sg.gas; dg.brake = sg.brake; dg.rear = sg.rear; dg.front = sg.front;
+    dg.gasShare = sg.gasShare; dg.brakeShare = sg.brakeShare;
+    const sf = sg.feedback, df = dg.feedback;
+    if (sf && df) {
+      df.stroke = sf.stroke; df.enabled = sf.enabled; df.active = sf.active;
+      df.releasing = sf.releasing; df.depth = sf.depth; df.kick = sf.kick;
+      df.rate = sf.rate; df.axle = sf.axle; df.drop = sf.drop; df.peak = sf.peak;
+      df.elapsed = sf.elapsed; df.applied = sf.applied; df.demand = sf.demand;
+    }
+    const ss = src.pedals[i].steering, ds = dst.pedals[i].steering;
+    if (ss && ds) {
+      ds.padSteer = ss.padSteer; ds.padSteerActive = ss.padSteerActive;
+      const sb = ss.stability, db = ds.stability;
+      db.counter = sb.counter; db.front = sb.front; db.yaw = sb.yaw;
+      db.lastYaw = sb.lastYaw; db.yawAcc = sb.yawAcc;
+    }
+  }
+}
+
 export function syncWorldState(src, dst, tracker = new WeakMap()) {
   const n = src.sims.length;
   for (let i = 0; i < n; ++i) {
@@ -557,11 +590,49 @@ export class OnlineMultiRollback extends OnlineRollback {
       maxSmoothDist: opts.maxSmoothDist ?? 12,
     });
     this.predictedGroups = new Map(); // group -> { inputs: Input[], staleMask: number }
+    this.selectiveRollbacks = 0;
+    this.fullRollbacks = 0;
+    this.disableSelective = !!opts.disableSelective;
   }
 
   reset() {
     super.reset();
     this.predictedGroups?.clear();
+    this.selectiveRollbacks = 0;
+    this.fullRollbacks = 0;
+  }
+
+  // Exact safety test for selective-car rollback: returns true iff no dirty car
+  // can possibly interact (within 56 m XZ / 6 m Y) with any clean car during
+  // [confirmedTick, targetTick].
+  _canSelectivelyRollback(dirtyMask, confirmed, pw, targetTick) {
+    if (this.disableSelective) return false;
+    const n = pw.sims.length;
+    const fullMask = (1 << n) - 1;
+    if (!dirtyMask || dirtyMask === fullMask) return false;
+    if (pw.tick !== targetTick || pw.result || confirmed.result) return false;
+    if (confirmed.bots?.length) return false;
+    const dtSec = Math.max(0, targetTick - confirmed.tick) * 0.0025;
+    if (dtSec <= 0) return false;
+    for (let i = 0; i < n; ++i) {
+      if (!(dirtyMask & (1 << i))) continue;
+      if (confirmed.out[i] || pw.out[i] || confirmed.ghosted?.[i] || pw.ghosted?.[i]) return false;
+      const ca = confirmed.states[i], pa = pw.states[i];
+      for (let j = 0; j < n; ++j) {
+        if (dirtyMask & (1 << j)) continue;
+        if (confirmed.out[j] || pw.out[j]) continue;
+        const cb = confirmed.states[j], pb = pw.states[j];
+        const marginXZ = 60 + (Math.max(ca.speed, pa.speed) + Math.max(cb.speed, pb.speed) + 40) * dtSec;
+        const marginY = 8 + 10 * dtSec;
+        const cdx = ca.pos[0] - cb.pos[0], cdz = ca.pos[2] - cb.pos[2], cdy = Math.abs(ca.pos[1] - cb.pos[1]);
+        const pdx = pa.pos[0] - pb.pos[0], pdz = pa.pos[2] - pb.pos[2], pdy = Math.abs(pa.pos[1] - pb.pos[1]);
+        if ((cdx * cdx + cdz * cdz <= marginXZ * marginXZ && cdy <= marginY) ||
+            (pdx * pdx + pdz * pdz <= marginXZ * marginXZ && pdy <= marginY)) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   _buildGroup(race, g, lastInputs, lastStaleMask) {
@@ -607,26 +678,32 @@ export class OnlineMultiRollback extends OnlineRollback {
     const targetTick = Math.max(confirmedTick, Math.min(capTick, clockTick));
 
     let needRollback = pw.tick < confirmedTick;
+    let dirtyMask = 0;
+    let forceFull = pw.tick < confirmedTick;
     for (const [g, pred] of this.predictedGroups) {
       const sealed = race.sealed?.get(g);
       if (sealed) {
-        let match = pred.staleMask === sealed.staleMask;
-        if (match) {
-          for (let i = 0; i < n; ++i) {
-            if (!sameInput(pred.inputs[i], sealed.inputs[i])) {
-              match = false;
-              break;
-            }
+        let groupDirty = 0;
+        if (pred.staleMask !== sealed.staleMask) {
+          forceFull = true;
+          groupDirty = (1 << n) - 1;
+        }
+        for (let i = 0; i < n; ++i) {
+          if (!sameInput(pred.inputs[i], sealed.inputs[i])) {
+            groupDirty |= (1 << i);
+            if (sealed.inputs[i].flags === RETIRE || pred.inputs[i].flags === RETIRE) forceFull = true;
           }
         }
-        if (match) {
+        if (groupDirty === 0) {
           this.predictionHits++;
           this.predictedGroups.delete(g);
         } else {
           needRollback = true;
+          dirtyMask |= groupDirty;
         }
       } else if (g < confirmedGroup) {
         needRollback = true;
+        forceFull = true;
       }
     }
 
@@ -646,35 +723,99 @@ export class OnlineMultiRollback extends OnlineRollback {
       }
       const t0 = typeof performance !== "undefined" ? performance.now() : 0;
       const oldTick = pw.tick;
-      syncWorldState(confirmed, pw, this.tracker);
-      this.predictedGroups.clear();
+      let didSelective = false;
 
-      if (targetTick === confirmedTick) {
-        if (confirmedTick === 0 || oldTick !== confirmedTick) this._capturePrev();
-        this._captureCurr();
-      } else {
-        const lastInputs = Array.from({ length: n }, (_, i) => race.lastConfirmedInputs?.[i] ?? NEUTRAL);
+      if (!forceFull && this._canSelectivelyRollback(dirtyMask, confirmed, pw, targetTick)) {
+        // Selective fast path: re-simulate ONLY isolated dirty car(s).
+        let ok = true;
+        const selLast = Array.from({ length: n }, (_, i) => race.lastConfirmedInputs?.[i] ?? NEUTRAL);
+        const selPredGroups = new Map();
+        for (let i = 0; i < n; ++i) {
+          if (dirtyMask & (1 << i)) syncCarState(confirmed, pw, i, this.tracker);
+        }
+        let t = confirmedTick;
         let lastStaleMask = race.lastConfirmedStaleMask ?? 0;
         let activeGroup = -1;
         let activeFrame = null;
-        while (pw.tick < targetTick && !pw.result) {
-          const g = Math.floor(pw.tick / GROUP);
+        while (t < targetTick && ok) {
+          const g = Math.floor(t / GROUP);
           if (g !== activeGroup) {
             activeGroup = g;
-            activeFrame = this._buildGroup(race, g, lastInputs, lastStaleMask);
+            activeFrame = this._buildGroup(race, g, selLast, lastStaleMask);
             lastStaleMask = activeFrame.nextStaleMask;
             if (activeFrame.predicted) {
-              this.predictedGroups.set(g, { inputs: activeFrame.inputs, staleMask: activeFrame.staleMask });
+              selPredGroups.set(g, { inputs: activeFrame.inputs, staleMask: activeFrame.staleMask });
             }
           }
-          this._capturePrev();
-          pw.step(activeFrame.inputs, undefined, undefined, activeFrame.staleMask);
-          if (pw.tick > this.lastEffectsTick) {
-            this.lastEffectsTick = pw.tick;
-            onForwardTick?.(pw, activeFrame.inputs);
+          if (t === targetTick - 1) {
+            for (let i = 0; i < n; ++i) {
+              if (dirtyMask & (1 << i)) cloneSimState(pw.states[i], this.prevStates[i]);
+            }
+          }
+          for (let i = 0; i < n; ++i) {
+            if (dirtyMask & (1 << i)) {
+              if (!pw.stepIsolatedCar(i, activeFrame.inputs[i])) { ok = false; break; }
+            }
+          }
+          // Safety check: confirm dirty car did not enter 56 m of any clean car on this tick.
+          if (ok) {
+            for (let i = 0; i < n && ok; ++i) {
+              if (!(dirtyMask & (1 << i))) continue;
+              const a = pw.states[i];
+              for (let j = 0; j < n; ++j) {
+                if ((dirtyMask & (1 << j)) || pw.out[j]) continue;
+                const b = pw.states[j];
+                const dx = a.pos[0] - b.pos[0], dz = a.pos[2] - b.pos[2];
+                if (dx * dx + dz * dz <= 56 * 56 && Math.abs(a.pos[1] - b.pos[1]) <= 6) {
+                  ok = false; break;
+                }
+              }
+            }
+          }
+          t++;
+        }
+        if (ok) {
+          didSelective = true;
+          this.selectiveRollbacks++;
+          this.predictedGroups = selPredGroups;
+          for (let i = 0; i < n; ++i) {
+            if (dirtyMask & (1 << i)) cloneSimState(pw.states[i], this.currStates[i]);
           }
         }
-        this._captureCurr();
+      }
+
+      if (!didSelective) {
+        this.fullRollbacks++;
+        syncWorldState(confirmed, pw, this.tracker);
+        this.predictedGroups.clear();
+
+        if (targetTick === confirmedTick) {
+          if (confirmedTick === 0 || oldTick !== confirmedTick) this._capturePrev();
+          this._captureCurr();
+        } else {
+          const lastInputs = Array.from({ length: n }, (_, i) => race.lastConfirmedInputs?.[i] ?? NEUTRAL);
+          let lastStaleMask = race.lastConfirmedStaleMask ?? 0;
+          let activeGroup = -1;
+          let activeFrame = null;
+          while (pw.tick < targetTick && !pw.result) {
+            const g = Math.floor(pw.tick / GROUP);
+            if (g !== activeGroup) {
+              activeGroup = g;
+              activeFrame = this._buildGroup(race, g, lastInputs, lastStaleMask);
+              lastStaleMask = activeFrame.nextStaleMask;
+              if (activeFrame.predicted) {
+                this.predictedGroups.set(g, { inputs: activeFrame.inputs, staleMask: activeFrame.staleMask });
+              }
+            }
+            this._capturePrev();
+            pw.step(activeFrame.inputs, undefined, undefined, activeFrame.staleMask);
+            if (pw.tick > this.lastEffectsTick) {
+              this.lastEffectsTick = pw.tick;
+              onForwardTick?.(pw, activeFrame.inputs);
+            }
+          }
+          this._captureCurr();
+        }
       }
 
       this.alpha = pw.result || pw.tick < targetTick || clockTick > capTick

@@ -8,12 +8,14 @@ import {
   CLIENT_INPUT_BYTES,
   GHOST_CLEAR_GROUPS,
   STALE_GHOST_GROUPS,
+  computeAdaptiveSealWait,
   createRoomCore,
   decodeClientInput,
   decodeSealedGroup,
   encodeClientInput,
   encodeSealedGroup,
   randomRoomCode,
+  sanitizeDriverLabel,
 } from "../public/js/online-room-protocol.js";
 import { club, create } from "./online-club.js";
 
@@ -274,8 +276,8 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
     for (let i = 0; i < 6; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
     now = hub.zeroMs;
     hub.tick();
-    hub.handleLeave("p2");
-    hub.handleLeave("p4");
+    hub.handleLeave("p2", true);
+    hub.handleLeave("p4", true);
     expect(hub.phase).toBe("live");
     expect(hub.activeMask).toBe(0b101011);
 
@@ -289,4 +291,202 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
     expect(sealed[0].activeMask).toBe(0b101011);
     hub.close();
   });
+
+  it("recovers a dropped driver seamlessly via rejoin token and catches up missed sealed groups", () => {
+    let now = 1000;
+    const inbox = new Map();
+    const record = (id, msg) => { if (!inbox.has(id)) inbox.set(id, []); inbox.get(id).push(msg); };
+    const closed = [];
+    const hub = createRoomCore({
+      code: "REJN88",
+      sealWaitMs: 40,
+      reconnectGraceMs: 15_000,
+      now: () => now,
+      sendText: (id, msg) => record(id, { type: "t", msg }),
+      sendBinary: (id, bytes) => record(id, { type: "b", frame: decodeSealedGroup(bytes) }),
+      closePeer: (id, code, reason) => closed.push({ id, code, reason }),
+    });
+    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1, name: "Racer " + i }));
+    const welcome2 = inbox.get("p2").find(x => x.type === "t" && x.msg.t === "welcome").msg;
+    expect(welcome2.token).toMatch(/^[a-f0-9]{32}$/);
+    expect(welcome2.name).toBe("Racer 2");
+
+    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
+    now = hub.zeroMs;
+    hub.tick();
+
+    // Seat 2 drops unexpectedly (graceful = false) -> enters grace & turns ghosted.
+    hub.handleLeave("p2", false);
+    expect(hub.staleMask & (1 << 2)).toBe(1 << 2);
+    expect(hub.activeMask & (1 << 2)).toBe(1 << 2);
+
+    // Seal 5 groups while seat 2 is offline.
+    for (let g = 0; g < 5; ++g) {
+      for (const s of [0, 1, 3]) {
+        hub.handleBinary("p" + s, encodeClientInput(g, { steer: g * 50, throttle: 65535, brake: 0, flags: 0 }));
+      }
+      now += 45;
+      hub.tick();
+    }
+
+    // Wrong token must be refused cleanly.
+    hub.handleText("p2_bad", JSON.stringify({ t: "rejoin", code: "REJN88", seat: 2, token: "0".repeat(32), fromGroup: 0 }));
+    expect(closed.at(-1)).toMatchObject({ id: "p2_bad", reason: "expired" });
+
+    // Valid token reattaches seat 2 and replays every missed sealed group in exact order.
+    const expectedGroups = Array.from({ length: hub.nextGroup }, (_, i) => i);
+    expect(expectedGroups.length).toBeGreaterThanOrEqual(5);
+    hub.handleText("p2_new", JSON.stringify({ t: "rejoin", code: "REJN88", seat: 2, token: welcome2.token, fromGroup: 0 }));
+    const rejoinMsgs = inbox.get("p2_new");
+    expect(rejoinMsgs.some(x => x.type === "t" && x.msg.t === "rejoined" && x.msg.seat === 2)).toBe(true);
+    const replayed = rejoinMsgs.filter(x => x.type === "b").map(x => x.frame.group);
+    expect(replayed).toEqual(expectedGroups);
+    hub.close();
+  });
+
+  it("adapts hub sealWaitMs and sanitizes driver labels safely", () => {
+    expect(computeAdaptiveSealWait([12, 18, 22])).toBe(45);
+    expect(computeAdaptiveSealWait([20, 80, 180])).toBe(110);
+    expect(computeAdaptiveSealWait([20, 90, 110])).toBe(80);
+    expect(sanitizeDriverLabel("  <script>Ada\nLovelace  ", "Driver 1")).toBe("scriptAda Lovela");
+    expect(sanitizeDriverLabel("   ", "Driver 2")).toBe("Driver 2");
+  });
+
+  it("runs selective-car rollback bit-identically to full rollback for an isolated mispredicted car", async () => {
+    const N = 4;
+    const confirmedA = await createMultiWorld(N);
+    const confirmedB = await createMultiWorld(N);
+    const predictA = await createMultiWorld(N);
+    const predictB = await createMultiWorld(N);
+    // Place car 0 cleanly far away (120 m laterally clear of cars 1..3) before tick 0.
+    confirmedA.sims[0].setGridPose(confirmedA.states[0].pos[0] + 120, confirmedA.states[0].pos[1], confirmedA.states[0].pos[2], 0);
+    confirmedA.states[0] = confirmedA.sims[0].state();
+    confirmedB.sims[0].setGridPose(confirmedB.states[0].pos[0] + 120, confirmedB.states[0].pos[1], confirmedB.states[0].pos[2], 0);
+    confirmedB.states[0] = confirmedB.sims[0].state();
+    const driveAway = [
+      { steer: 0, throttle: 0, brake: 65535, flags: 0 },
+      { steer: 0, throttle: 0, brake: 65535, flags: 0 },
+      { steer: 0, throttle: 0, brake: 65535, flags: 0 },
+      { steer: 0, throttle: 0, brake: 65535, flags: 0 },
+    ];
+    for (let t = 0; t < 80; ++t) {
+      confirmedA.step(driveAway);
+      confirmedB.step(driveAway);
+    }
+    const rbSel = new OnlineMultiRollback(confirmedA, predictA, 1);
+    const rbFull = new OnlineMultiRollback(confirmedB, predictB, 1, { disableSelective: true });
+    rbSel.reset();
+    rbFull.reset();
+
+    const baseGroup = 8;
+    const ownCmd = { steer: 0, throttle: 0, brake: 65535, flags: 0 };
+    const ownInputs = new Map([[baseGroup, ownCmd], [baseGroup + 1, ownCmd]]);
+    const raceSel = {
+      zero: 0, next: baseGroup + 2, latest: ownCmd,
+      lastConfirmedInputs: driveAway, lastConfirmedStaleMask: 0,
+      sealed: new Map(), ownInputs,
+    };
+    const raceFull = {
+      zero: 0, next: baseGroup + 2, latest: ownCmd,
+      lastConfirmedInputs: driveAway, lastConfirmedStaleMask: 0,
+      sealed: new Map(), ownInputs,
+    };
+
+    // Predict 2 groups (20 ticks) forward.
+    rbSel.syncAndPredict(raceSel, (baseGroup + 2) * 25);
+    rbFull.syncAndPredict(raceFull, (baseGroup + 2) * 25);
+    expect(rbSel.world.tick).toBe(100);
+
+    // Now sealed inputs arrive where ONLY isolated car 0 steered!
+    const corrected = [
+      { steer: 4000, throttle: 50000, brake: 0, flags: 0 },
+      driveAway[1], driveAway[2], driveAway[3],
+    ];
+    for (const g of [baseGroup, baseGroup + 1]) {
+      raceSel.sealed.set(g, { group: g, count: N, activeMask: 0xf, staleMask: 0, inputs: corrected });
+      raceFull.sealed.set(g, { group: g, count: N, activeMask: 0xf, staleMask: 0, inputs: corrected });
+    }
+    rbSel.syncAndPredict(raceSel, (baseGroup + 2) * 25);
+    rbFull.syncAndPredict(raceFull, (baseGroup + 2) * 25);
+
+    expect(rbSel.selectiveRollbacks).toBe(1);
+    expect(rbSel.fullRollbacks).toBe(0);
+    expect(rbFull.fullRollbacks).toBe(1);
+    expect(rbSel.world.stamp()).toBe(rbFull.world.stamp());
+  }, 30000);
+
+  it("handles 8 drivers with differing RTTs, jitter, and 5% packet loss bit-exactly", async () => {
+    const N = 8;
+    const baseOneWay = [6, 12, 20, 32, 45, 60, 82, 110];
+    let rng = 0x51a7c3;
+    const rand = () => {
+      rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
+      return rng / 4294967296;
+    };
+    let now = 1000;
+    const wire = [];
+    const desyncs = [];
+    const confirmed = await Promise.all(Array.from({ length: N }, () => createMultiWorld(N)));
+    const predicted = await Promise.all(Array.from({ length: N }, () => createMultiWorld(N)));
+    const rollbacks = Array.from({ length: N }, (_, seat) => new OnlineMultiRollback(confirmed[seat], predicted[seat], seat));
+
+    const hub = createRoomCore({
+      code: "JITT88",
+      now: () => now, // adaptive sealWaitMs!
+      onDesync: info => desyncs.push(info),
+      sendText: (id, msg) => wire.push({ kind: "st", to: Number(id.slice(1)), at: now + baseOneWay[Number(id.slice(1))], data: msg }),
+      sendBinary: (id, bytes) => wire.push({ kind: "sb", to: Number(id.slice(1)), at: now + baseOneWay[Number(id.slice(1))], data: bytes.slice() }),
+    });
+    const clients = Array.from({ length: N }, (_, seat) => new OnlineMultiRace({
+      event: "club-jitter",
+      name: "D" + (seat + 1),
+      now: () => now + seat * 1234,
+      sendText: msg => wire.push({ kind: "ct", from: seat, at: now + baseOneWay[seat] + Math.round(rand() * 12), data: msg }),
+      sendBinary: bytes => {
+        // Drop 5% of client->hub input packets to model real lossy Wi-Fi.
+        if (rand() < 0.05) return;
+        wire.push({ kind: "cb", from: seat, at: now + baseOneWay[seat] + Math.round(rand() * 15), data: bytes.slice() });
+      },
+      sample: () => ({ steer: Math.round(Math.sin((confirmed[seat].tick + seat * 23) / 70) * 1400), throttle: 65535, brake: 0, flags: ABS | TC | STEER_SOFT }),
+      change: () => {},
+    }));
+    const flush = () => {
+      const due = [];
+      for (let i = wire.length - 1; i >= 0; --i) if (wire[i].at <= now) due.push(wire.splice(i, 1)[0]);
+      due.sort((a, b) => a.at - b.at);
+      for (const m of due) {
+        if (m.kind === "ct") hub.handleText("s" + m.from, JSON.stringify(m.data));
+        else if (m.kind === "cb") hub.handleBinary("s" + m.from, m.data);
+        else if (m.kind === "st") clients[m.to].receiveText(m.data);
+        else if (m.kind === "sb") clients[m.to].receiveBinary(m.data);
+      }
+    };
+    for (const c of clients) c.open();
+    for (let k = 0; k < 25; ++k) { now += 25; flush(); for (const c of clients) c.pump(); }
+    for (let s = 0; s < N; ++s) clients[s].ready(confirmed[s]);
+    for (let k = 0; k < 25; ++k) { now += 25; flush(); for (const c of clients) c.pump(); }
+    expect(hub.phase).toBe("lights");
+    expect(hub.sealWaitMs).toBeGreaterThanOrEqual(45);
+    expect(hub.sealWaitMs).toBeLessThanOrEqual(110);
+
+    now = hub.zeroMs;
+    for (let s = 0; s < N; ++s) { clients[s].pump(); rollbacks[s].reset(); clients[s].rollback = rollbacks[s]; }
+    for (let f = 0; f < 180; ++f) {
+      now += 16.6667;
+      flush(); hub.tick(); flush();
+      for (let s = 0; s < N; ++s) {
+        const c = clients[s]; c.pump();
+        while (c.budget >= 2.5 && c.phase === "live") if (!c.step()) break;
+        if (c.phase === "live") rollbacks[s].syncAndPredict(c, c.now());
+      }
+    }
+    for (let k = 0; k < 30; ++k) {
+      now += 15; flush();
+      for (let s = 0; s < N; ++s) while (clients[s].step()) { /* drain */ }
+    }
+    expect(desyncs).toEqual([]);
+    const refStamp = confirmed[0].stamp();
+    for (let s = 1; s < N; ++s) expect(confirmed[s].stamp()).toBe(refStamp);
+    hub.close();
+  }, 60000);
 });

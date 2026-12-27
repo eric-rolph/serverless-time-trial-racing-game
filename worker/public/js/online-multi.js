@@ -1,9 +1,11 @@
 // Client engine for 2–8 human multiplayer rooms powered by the tick-ordering hub
 // (Cloudflare Durable Object RaceRoom or local tools/multi-hub.mjs).
 //
-// Each driver measures their own RTT & server clock offset via NTP-style min-RTT
-// filtering and sends inputs with an adaptive lead so every player lands smoothly
-// inside the hub's seal window without slowing down faster peers.
+// Features:
+//   - NTP-style min-RTT clock offset + smoothed jitter-aware adaptive inputLeadMs
+//   - Automatic seat-reclaim metadata (rejoinToken) for seamless Wi-Fi drop recovery
+//   - Ephemeral driver names for lobby, live standings, and podium
+//   - Compact binary sealed group stream with zero stalling on slower peers
 import { RETIRE } from "./online-pedals.js";
 import { MULTI_REVISION, MULTI_THREE_LAP_REVISION, raceLaps, raceTicks } from "./online-format.js";
 import {
@@ -12,6 +14,7 @@ import {
   NEUTRAL_INPUT,
   decodeSealedGroup,
   encodeClientInput,
+  sanitizeDriverLabel,
 } from "./online-room-protocol.js";
 
 const STEP_MS = 2.5;
@@ -20,9 +23,12 @@ const MAX_CATCHUP_GROUPS = 24;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
 export class OnlineMultiRace {
-  constructor({ event, sendText, sendBinary, sample, change, laps = 1, now = () => performance.now() }) {
+  constructor({ event, name = "", sendText, sendBinary, sample, change, laps = 1, now = () => performance.now() }) {
     Object.assign(this, { event, sendText, sendBinary, sample, change, now });
     this.isMulti = true;
+    this.name = sanitizeDriverLabel(name, "");
+    this.names = [];
+    this.rejoinToken = null;
     this.seat = -1;
     this.host = 0;
     this.code = "";
@@ -39,9 +45,10 @@ export class OnlineMultiRace {
     this.retiring = false;
     this.round = 1;
 
-    // Clock sync (NTP-style min-RTT filter so asymmetric spikes don't skew lead).
+    // Clock sync (NTP min-RTT offset + jitter pad for real Wi-Fi variance).
     this.rtt = 0;
     this.exchange = 0;
+    this.jitterMs = 0;
     this.clockOffsetMs = 0; // estimated (serverNow - localNow)
     this.inputLeadMs = 15;
     this.pingSeq = 0;
@@ -77,8 +84,22 @@ export class OnlineMultiRace {
   }
 
   open() {
-    this.sendText({ t: "join", event: this.event, laps: this.laps });
+    this.sendText({ t: "join", event: this.event, laps: this.laps, name: this.name });
     this._sendPing();
+  }
+
+  rejoin() {
+    if (this.seat < 0 || !this.rejoinToken || !this.code) return false;
+    const fromGroup = Math.floor((this.world?.tick ?? 0) / GROUP_TICKS);
+    this.sendText({
+      t: "rejoin",
+      code: this.code,
+      seat: this.seat,
+      token: this.rejoinToken,
+      fromGroup,
+    });
+    this._sendPing();
+    return true;
   }
 
   _sendPing() {
@@ -93,7 +114,7 @@ export class OnlineMultiRace {
     this.sendText({ t: "ping", seq, rtt: this.rtt });
   }
 
-  _onPong(seq, serverNow) {
+  _onPong(seq, serverNow, sealWaitMs) {
     const sentAt = this.pingSent.get(seq);
     if (sentAt == null) return;
     this.pingSent.delete(seq);
@@ -102,16 +123,21 @@ export class OnlineMultiRace {
     const offset = serverNow - (sentAt + rtt * 0.5);
     this.pingSamples.push({ rtt, offset });
     if (this.pingSamples.length > 8) this.pingSamples.shift();
-    // Pick the lowest-RTT sample for the cleanest clock offset estimate.
     let best = this.pingSamples[0];
+    let worstRtt = best.rtt;
     for (let i = 1; i < this.pingSamples.length; ++i) {
-      if (this.pingSamples[i].rtt < best.rtt) best = this.pingSamples[i];
+      const s = this.pingSamples[i];
+      if (s.rtt < best.rtt) best = s;
+      if (s.rtt > worstRtt) worstRtt = s.rtt;
     }
     this.rtt = Math.round(best.rtt);
     this.exchange = Math.round(rtt);
+    const rawJitter = Math.min(35, Math.max(0, worstRtt - best.rtt));
+    this.jitterMs = Math.round(this.jitterMs + (rawJitter - this.jitterMs) * 0.4);
     this.clockOffsetMs = best.offset;
-    // Target landing one-way RTT + small jitter pad ahead of the hub's seal.
-    this.inputLeadMs = Math.round(clamp(best.rtt * 0.5 + 12, 10, 180));
+    // Target landing one-way RTT + small pad + half of observed jitter ahead of hub seal.
+    this.inputLeadMs = Math.round(clamp(best.rtt * 0.5 + 10 + this.jitterMs * 0.5, 10, 190));
+    if (Number.isFinite(sealWaitMs)) this.sealWaitMs = sealWaitMs;
     if (this.phase === "lights" && this.serverZeroMs) {
       this.zero = this.serverZeroMs - this.clockOffsetMs;
     }
@@ -153,6 +179,16 @@ export class OnlineMultiRace {
     }
   }
 
+  driverName(seat) {
+    return this.names[seat] || this.seats[seat]?.name || ("Driver " + (seat + 1));
+  }
+
+  ghostedCount() {
+    let n = 0;
+    for (let m = this.staleMask; m; m &= m - 1) n++;
+    return n;
+  }
+
   receiveText(msg) {
     if (this.phase === "void") return;
     if (!msg || typeof msg !== "object") return;
@@ -161,10 +197,28 @@ export class OnlineMultiRace {
         this.code = msg.code;
         this.seat = msg.seat;
         this.host = msg.host;
+        this.rejoinToken = msg.token || null;
+        this.name = msg.name || this.name;
         this.laps = msg.laps;
         this.revision = msg.revision;
         this.clockOffsetMs = msg.serverNow - this.now();
         this.phase = "lobby";
+        this.change(this);
+        break;
+      case "rejoined":
+        this.code = msg.code;
+        this.seat = msg.seat;
+        this.host = msg.host;
+        this.revision = msg.revision;
+        this.laps = msg.laps;
+        this.cars = msg.cars;
+        if (Array.isArray(msg.names)) this.names = msg.names;
+        this.sealWaitMs = msg.sealWaitMs ?? this.sealWaitMs;
+        this.serverZeroMs = msg.zeroMs;
+        this.clockOffsetMs = msg.serverNow - this.now();
+        this.zero = msg.zeroMs - this.clockOffsetMs;
+        this.next = Math.max(this.next, msg.nextGroup ?? this.next);
+        this.phase = this.now() >= this.zero ? "live" : "lights";
         this.change(this);
         break;
       case "seat":
@@ -177,7 +231,9 @@ export class OnlineMultiRace {
         this.host = msg.host;
         this.laps = msg.laps;
         this.revision = msg.revision;
+        if (Number.isFinite(msg.sealWaitMs)) this.sealWaitMs = msg.sealWaitMs;
         this.seats = Array.isArray(msg.seats) ? msg.seats : [];
+        this.names = this.seats.map((s, i) => s.name || ("Driver " + (i + 1)));
         this.cars = Math.max(2, this.seats.length);
         if (this.phase === "done") {
           this.phase = "lobby";
@@ -189,7 +245,7 @@ export class OnlineMultiRace {
         break;
       case "pong":
         if (typeof msg.seq === "number" && typeof msg.serverNow === "number") {
-          this._onPong(msg.seq, msg.serverNow);
+          this._onPong(msg.seq, msg.serverNow, msg.sealWaitMs);
         }
         break;
       case "start":
@@ -197,6 +253,7 @@ export class OnlineMultiRace {
         this.revision = msg.revision;
         this.laps = raceLaps(msg.revision);
         this.cars = msg.cars;
+        if (Array.isArray(msg.names)) this.names = msg.names;
         this.sealWaitMs = msg.sealWaitMs ?? 75;
         this.serverZeroMs = msg.zeroMs;
         this.clockOffsetMs = msg.serverNow - this.now();
@@ -246,7 +303,6 @@ export class OnlineMultiRace {
 
   collectDue(now = this.now()) {
     if (this.phase !== "live" || !this.world) return 0;
-    // Transmit input early by our own adaptive lead so differing latencies arrive on time.
     const elapsed = now - this.zero + this.inputLeadMs;
     const maxG = this.maxGroups;
     const confirmedGroup = Math.floor(this.world.tick / GROUP_TICKS);
@@ -259,7 +315,6 @@ export class OnlineMultiRace {
       this.ownInputs.set(g, q);
       if (!this.retiring) this.latest = q;
       this.sendBinary(encodeClientInput(g, q));
-      // Keep ownInputs bounded.
       const pruneBefore = confirmedGroup - 4;
       if (this.ownInputs.size > 64) {
         for (const k of this.ownInputs.keys()) if (k < pruneBefore) this.ownInputs.delete(k);
@@ -280,7 +335,6 @@ export class OnlineMultiRace {
     }
     if (this.phase === "live") {
       this.collectDue(now);
-      // Allow draining every sealed group that has already arrived from the hub.
       const g = Math.floor((this.world?.tick ?? 0) / GROUP_TICKS);
       this.budget = this.sealed.has(g) ? GROUP_MS * MAX_CATCHUP_GROUPS : 0;
     }
@@ -324,15 +378,20 @@ export class OnlineMultiRace {
       cars: this.cars,
       rtt: this.rtt,
       exchange: this.exchange,
+      jitterMs: this.jitterMs,
+      sealWaitMs: this.sealWaitMs,
       clockOffsetMs: Math.round(this.clockOffsetMs),
       inputLeadMs: this.inputLeadMs,
       tick: this.world?.tick ?? 0,
       predictTick: this.rollback?.world.tick ?? null,
       rollbacks: this.rollback?.rollbacks ?? 0,
+      selectiveRollbacks: this.rollback?.selectiveRollbacks ?? 0,
+      fullRollbacks: this.rollback?.fullRollbacks ?? 0,
       predictionHits: this.rollback?.predictionHits ?? 0,
       maxRollbackTicks: this.rollback?.maxRollbackTicks ?? 0,
       lastRollbackMs: this.rollback?.lastRollbackMs ?? 0,
       ghostedMask: this.staleMask,
+      ghostedCount: this.ghostedCount(),
       activeMask: this.activeMask,
       desyncTick: this.desyncTick,
     };
