@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // After the same release copy as contour.mjs, run node tools/cloth-motion.mjs motion.json
+// Use --geometry-only for neutral mesh coverage without the rescue scenes.
 // Repose the actual extraction crew on every fine and middle suit. No camera or GPU.
 import { readFileSync as read, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -17,7 +18,8 @@ const packed = read(file("../worker/public/models/crew.bin"));
 const bytes = packed[0] === 31 ? gunzipSync(packed) : packed;
 const mesh = release.unfold(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 const bind = release.standing(), joints = [7, 20, 15, 28], names = ["elbowL", "elbowR", "kneeL", "kneeR"];
-const m = await loadModules();
+const geometryOnly = process.argv.includes("--geometry-only");
+const m = geometryOnly ? null : await loadModules();
 
 // Known shot windows from medical-reach.mjs. Select by pose only, before skinning.
 const scenes = [
@@ -71,8 +73,9 @@ function pose(lib, { fr, P, hands, legs }) {
   return f;
 }
 
-// Same release bind, material window, edge cutoffs and longitudinal interpolation as contour.mjs.
+// Same release bind, strain window, edge cutoffs and longitudinal interpolation as contour.mjs.
 const xyz = [0,1,2], cuts = [-.03, 0, .03];
+const coverage = [];
 const tr = (f,o,p,i) => f[o+9+i] + p[0]*f[o+i] + p[1]*f[o+3+i] + p[2]*f[o+6+i];
 const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
 function area(a,b,c) {
@@ -103,22 +106,27 @@ function region(part,j) {
     const p = xyz.map(i => mesh.position[4*v+i]/4096), rest = xyz.map(i => tr(bind,12*j,p,i));
     if (Math.abs(rest[1]) > .211 || Math.hypot(rest[0],rest[2]) > .175) return null;
     const ops = [];
-    let close = 0;
+    let close = 0, shoulder = 0;
     for (let k=4*v; k<4*v+4; k++) {
       const b = mesh.skin[k], w = mesh.weight[k]/255;
       if (!w) continue;
       if (Math.abs(j-b)<2) close += w;
+      // The sleeve above the elbow blends into the shoulder driver. Rejecting
+      // that weight cuts through the +30 mm material ring on several suits.
+      if ((j===7 || j===20) && b===j-2) shoulder += w;
       ops.push([12*b,w,xyz.map(i => tr(bind,12*b,p,i))]);
     }
-    if (close < .68) return null;
-    const node = {v,rest,ops,q:rest.slice()};
+    if (close + shoulder < .68) return null;
+    // Only the envelope needs these extra vertices. Retain exactly the
+    // original material samples for every edge and triangle statistic.
+    const node = {v,rest,ops,q:rest.slice(),core:close >= .68};
     nodes.push(node);
     cache.set(v,node);
     return node;
   }
   for (let n=start; n<start+count; n+=3) {
     const tri = xyz.map(k => vertex(mesh.index[n+k]));
-    if (tri.every(Boolean)) {
+    if (tri.every(node => node?.core)) {
       const [a,b,c] = tri, A = area(a.rest,b.rest,c.rest);
       if (A > 1e-6 && Math.abs(a.rest[1]+b.rest[1]+c.rest[1]) < 3*.065) faces.push([a,b,c,A]);
     }
@@ -129,7 +137,7 @@ function region(part,j) {
       if (seen.has(key)) continue;
       seen.add(key);
       const l = dist(a.rest,b.rest);
-      if (l > .01 && l < .15) edges.push([a,b,l]);
+      if (a.core && b.core && l > .01 && l < .15) edges.push([a,b,l]);
       if (l <= .0001 || l >= .21) continue;
       const y = a.rest[1], d = b.rest[1]-y;
       if (Math.abs(d)<1e-7) continue;
@@ -141,13 +149,15 @@ function region(part,j) {
   }
   // A projected envelope around the same three material rings. Convex hulls
   // span folds and holes, so this proxy is not the volume of a closed mesh.
-  function envelope() {
-    const sections = rings.map(ring => hull(ring.map(([a,b,t]) => [
-      a.q[0]+t*(b.q[0]-a.q[0]), a.q[2]+t*(b.q[2]-a.q[2]) ])));
-    return .01 * (sections[0] + 4*sections[1] + sections[2]);
-  }
-  const V = envelope();
-  checked(edges.length && faces.length && rings.every(r => r.length>=4) && V>0, "Missing cloth geometry " + part + "/" + j);
+  const sections = () => rings.map(ring => hull(ring.map(([a,b,t]) => [
+    a.q[0]+t*(b.q[0]-a.q[0]), a.q[2]+t*(b.q[2]-a.q[2]) ])));
+  const volume = ([a,b,c]) => .01 * (a + 4*b + c);
+  const rest = sections(), V = volume(rest);
+  const sample = { part, joint:j, edges:edges.length, faces:faces.length,
+    crossings:rings.map(r => r.length), areasMm2:rest.map(a => Math.round(a*1e6)) };
+  checked(edges.length && faces.length && rings.every(r => r.length>=4) && rest.every(a => a>0),
+    "Missing cloth geometry " + JSON.stringify(sample));
+  coverage.push(sample);
   return function inspect(ref,f) {
     // Project onto *release* axes, cancelling actor scale in both arms of the comparison.
     const o = j*12, inv = 1/(ref[o]**2 + ref[o+1]**2 + ref[o+2]**2);
@@ -167,7 +177,7 @@ function region(part,j) {
       pinched+=Number(r < .35); stretched+=Number(r > 1.9); strain+=Math.abs(r-1);
     }
     for (const [a,b,c,A] of faces) { lost+=Math.max(0,A-area(a.q,b.q,c.q)); base+=A; }
-    const ratio = envelope()/V;
+    const ratio = volume(sections())/V;
     return { peak, strain:strain/edges.length, pinched:pinched/edges.length, stretched:stretched/edges.length,
       areaLoss:lost/base, envelopeLoss:Math.max(0,1-ratio), envelopeGain:Math.max(0,ratio-1) };
   };
@@ -177,6 +187,18 @@ function region(part,j) {
 // and the largest local regression, even if a different actor sets the peak.
 const parts = Array.from({length:16}, (_,i) => 3*Math.floor(i/2) + i%2);
 const tests = joints.map(j => parts.map(part => region(part,j)));
+if (geometryOnly) {
+  const f = new Float64Array(31*12), P = new Float64Array(20), hand = [0,0,0,0,0];
+  f[0]=f[4]=f[8]=1; f[10]=.9; P[6]=P[9]=.55; P[17]=.09;
+  release.bones(f,P,hand,hand,null,null,null);
+  const neutralError = Math.max(...tests.flat().map(inspect => {
+    const {peak,...rest} = inspect(f,f);
+    return Math.max(Math.abs(peak-1), ...Object.values(rest));
+  }));
+  checked(coverage.length === 64 && neutralError < 1e-6, "Invalid neutral coverage " + neutralError);
+  console.log(JSON.stringify({regions:coverage.length,neutralError,coverage}));
+  process.exit(0);
+}
 const groups = new Map();
 function tally(key, a, b, at) {
   if (!groups.has(key)) groups.set(key, { count:0, release:{}, candidate:{}, worst:{} });
