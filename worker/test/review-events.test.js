@@ -32,6 +32,13 @@ it.each([0, 1])("keeps eliminated human %i and AI visible until the exact incide
   expect(log.incidents.map(e => e.tick)).toEqual([13, 27]);
   for (const seat of [0, 1]) {
     const view = await replayReview({ ...log, seat }, await field(offender));
+    for (const t of [12, 13, 14, 21, 65, 13]) {
+      // Both requests stay on the tape after one human is out.
+      expect(view.inputsAt(t)[offender]).toEqual(park);
+      const { requested } = view.drivingAt(t);
+      expect(requested[offender]).toEqual(t > 13 ? null : park);
+      expect(requested[1 - offender]).toEqual(park);
+    }
     expect(view.aiAt(27, 2)).toEqual(expect.objectContaining({ steer: expect.any(Number) }));
     expect(view.aiAt(28, 2)).toBeNull();
     expect(view.aiAt(0, 3)).toEqual({ steer: 0, throttle: 0, brake: 0 });
