@@ -4,8 +4,8 @@ import { gunzipSync } from "node:zlib";
 import { beforeAll, expect, it } from "vitest";
 import { crash, crashKind, loadModules, makeRig } from "../../tools/crew_clip.mjs";
 import { HURT } from "../../tools/medic_clip.mjs";
-import { unfold } from "../public/js/crew-figures.js";
-import { BONES, _test, kit, readFigure } from "../public/js/driver-figure.js";
+import { bones, unfold } from "../public/js/crew-figures.js";
+import { AT, BONES, _test, kit, readFigure } from "../public/js/driver-figure.js";
 
 // Check the actual drawn surfaces. A rig can report a perfect reach while
 // the wrist is rolled away or the planted foot has shifted the whole torso.
@@ -30,12 +30,13 @@ function drawn(data, row, v) {
   return p;
 }
 
-function sleeve(body, side, wrist) {
-  const suffix = side ? "R" : "L", center = REST[BONES[(wrist ? "hand" : "fore") + suffix]];
+function surface(body, side, joint) {
+  const suffix = side ? "R" : "L", center = joint === "glove" ? null : REST[BONES[joint + suffix]];
+  const first = BONES[(center ? "upper" : "hand") + suffix];
   const points = [], delta = kit.V();
   for (let v = 0; v < driver.position.length / 3; ++v) {
     const main = driver.skinIndex[4 * v], bind = driver.position.subarray(v * 3, v * 3 + 3);
-    if (main < BONES["upper" + suffix] || main > BONES["thumb2" + suffix] || distance(bind, center) > 0.115) continue;
+    if (main < first || main > BONES["thumb2" + suffix] || (center && distance(bind, center) > 0.115)) continue;
     const p = [0, 0, 0];
     for (let j = v * 4; j < v * 4 + 3; ++j) {
       const b = driver.skinIndex[j], w = driver.skinWeight[j];
@@ -47,6 +48,31 @@ function sleeve(body, side, wrist) {
     points.push(p);
   }
   return points;
+}
+
+function checkSteadyingArm(M, arm, a, i) {
+  // A driver with two sound arms can carry the supported hand forward.
+  // Check the whole glove in chest space, including the mirrored walk.
+  const body = M.m.body, chest = M.m.frames[AT.CHEST].p, inverse = kit.qinv(kit.Q(), body.chestQ);
+  const glove = surface(body, arm, "glove").map(p => kit.turn(p, inverse, kit.sub(p, p, chest)));
+  expect(glove.length).toBeGreaterThan(0);
+  expect(Math.min(...glove.map(p => (arm ? -1 : 1) * p[0]))).toBeGreaterThan(0.13);
+  expect(Math.min(...glove.map(p => p[2]))).toBeGreaterThan(0.18);
+
+  // Keep the hand within 15 degrees of the forearm, independent of
+  // the knuckles curling. The palm target is offset from the hand bone.
+  const l = body.limbs[arm], forearm = kit.sub(kit.V(), l.wrist, l.elbow);
+  const hand = kit.turn(kit.V(), body.rot[l.b.hand], l.arm0);
+  expect(kit.dot(kit.unit(forearm, forearm), hand)).toBeGreaterThan(Math.cos(Math.PI / 12));
+
+  // A glove can touch the sleeve but hide the helper's whole forearm
+  // from the front. Project the final elbow and wrist across the walk.
+  const f = new Float64Array(31 * 12);
+  f.set(a.fr.subarray(12, 24));
+  bones(f, a.fin, a.leftHand, a.rightHand, null, null, null, a.tread.leg, a.fr, 96);
+  const point = b => M.local(f.subarray(12 * (5 + 13 * i + b) + 9));
+  const e = point(3), w = point(4);
+  expect(Math.hypot(e[0] - w[0], e[1] - w[1])).toBeGreaterThan(0.08);
 }
 
 function checkArm(figures, a, i, target, surface) {
@@ -84,7 +110,8 @@ function checkArm(figures, a, i, target, surface) {
 let modules;
 beforeAll(async () => { modules = await loadModules(root); }, 30000);
 it.each([
-  ["gp", 100, "bruised", 1], ["club", 117, "arm2", 1], ["club", 116, "leg", 4],
+  ["gp", 100, "bruised", 1], ["club", 117, "bruised", 1],
+  ["club", 117, "arm2", 1], ["club", 116, "leg", 4],
 ])("keeps gloves under the driver's sleeve through the stride on %s #%i (%s)", (course, n, condition, holds) => {
   const track = modules.parseTrack(Uint8Array.from(readFileSync(root + "assets/tracks/" + course + "/track.bin")).buffer);
   const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed: course === "gp" ? 5 : 6 });
@@ -114,7 +141,8 @@ it.each([
       const side = p.name0 === "m1" ? 0 : 1, wrist = i === side;
       const arm = M._i(side), body = M.m.body;
       expect(arm + 1).not.toBe(HURT[condition].arm);
-      checkArm(F, p.actor, M._i(i), body.limbs[arm][wrist ? "wrist" : "elbow"], sleeve(body, arm, wrist));
+      checkArm(F, p.actor, M._i(i), body.limbs[arm][wrist ? "wrist" : "elbow"], surface(body, arm, wrist ? "hand" : "fore"));
+      if (condition === "bruised") checkSteadyingArm(M, arm, p.actor, M._i(i));
       checked++;
     }
     expect(checked).toBe(holds);
