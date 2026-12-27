@@ -285,7 +285,9 @@ export class BodyRoom {
       for (let a = 0; a < 3; a++) { E[a] = A.keep[a]; } H.set(this._kh ??= new Float64Array(3)); H.set(this.bH);
       A.bent = Math.hypot(E[0] - e[0], E[1] - e[1], E[2] - e[2]) > 0.004 || Math.hypot(H[0] - g[0], H[1] - g[1], H[2] - g[2]) > 0.004;
     } else {
-      if (!steady && !p.bracing && !A.bent && !p.pushed) { // free as it is?
+      // Keep the previous chain while a bearer changes holds. Switching
+      // back to the free pose mid-reach can skip the last part of the arc.
+      if (!this.S.shot?.steadyHands && !p.bracing && !A.bent && !p.pushed) { // free as it is?
         for (let a = 0; a < 3; a++) E[a] = e0[a];
         const x = this._pre ??= new Float64Array(6); for (let a = 0; a < 3; a++) { x[a] = E[a]; x[3 + a] = H[a]; }
         const d = Math.max(this._way(p, i, 0, S, E, R_UP * s, 0, 1), this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1)), moved = Math.abs(E[0] - x[0]) + Math.abs(E[1] - x[1]) + Math.abs(E[2] - x[2]) + Math.abs(H[0] - x[3]) + Math.abs(H[1] - x[4]) + Math.abs(H[2] - x[5]);

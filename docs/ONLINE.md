@@ -6,11 +6,19 @@
 
 1. Both drivers open [Apex](https://sttr-referee.ericrolph.workers.dev/) and refresh so the builds match. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Club.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
 2. Both drivers choose **Online** on the starting screen. In a checkout use the same current dry circuit. The practice server listens on your own computer. Do not send your localhost address or open a router port.
-3. Before pairing, the host can tick **Add two AI drivers** and **3 laps (direct only)** independently. Leave both off for a one-lap duel. The host selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
+3. Before pairing, the host can tick **Add two AI drivers** and **3 laps (no relay)** independently. Leave both off for a one-lap duel. The host selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
 4. The other driver pastes that code, selects **Join**, then sends the complete reply code back. The host pastes the reply and selects **Connect**. The invitation window lasts three minutes. If a messaging app truncates long messages, send the code in a private text file.
 5. Check the lap count, grid and connection estimate. Both choose **Ready** and keep the race tab visible. Wait for lights out. Drive with **W** to accelerate, **S** to brake, **A/D** to steer and **C** to change camera, or use your configured controls. Stock gearing, wings, brake bias and medium tyres apply for this race. Your saved solo setup stays intact.
 6. Click **Mark** during the race to bookmark an incident privately. Both players can keep driving. The first driver to complete the agreed distance wins. An AI driver can win too. A missed gate, a track-limit penalty or an invalid lap clock puts that driver out. In a four-car race, the others continue until a valid finish, only one eligible car remains, both humans are out or time expires. The time limit is three minutes for a one-lap race and nine minutes for a three-lap race.
 7. **Retire** ends the race for everyone and concedes to the other eligible human. Simultaneous retirements, tied finishes and timeouts give no winner. Hiding the race tab, losing the link or disagreeing on the outcome can void an unfinished race. There is no pause or reset. Both choose **Rematch** for another race with the same seats and distance. To change the distance, leave with **Back to grid** and create a fresh invite.
+
+## Practise the online grid
+
+On the dry circuit choose **Online → Race AI** for one opponent. Select **Add two AI drivers** for **Race 3 AI**. Both fields can race one or three laps. These opponents drive the same simulated cars used for a private race. All commands, including those for the second front-row car, are generated on this device. You can practise without an invite, WebRTC, relay, ranked session or another player.
+
+Use Escape or **Pause** to put the local grid on hold. Leaving the tab also pauses it. Choose **Back to grid** to abandon an interrupted attempt without waiting for another driving frame. In local practice a single interruption above 700 ms pauses the race. Slow draws consume up to 100 physics ticks at once. With longer gaps below that pause threshold the local clock slows and retains the latest controls. It never changes a command already in the replay. **Mark** flags an incident and **Retire** ends your run. Watch the local replay before leaving the room or starting again. Your last saved online review stays intact. Competitive results and shareable evidence are disabled in this mode.
+
+To check how much of a delay comes from your PC, save a report after practice and again after an online race. Use the same circuit, number of cars and graphics settings. The report identifies two- and four-car practice as `practice2` and `practice4`. Practice measures the first local physics step, with no peer confirmation. A difference between reports also includes variations in browser load and traffic. It cannot identify network time alone.
 
 ## Try a replay by yourself
 
@@ -89,7 +97,7 @@ For a real browser check run `node tools/online-smoke.mjs --dir dist --grid --la
 
 ### Check your own controls
 
-After an online race open **Setup → Display → Save report** on each PC before starting the next drive. Compare the `controls` sections of the two local `apex-drive.json` files. Each PC uses its own clock. No peer messages, addresses, controller values or player identifiers are in this section. The report stays on your PC unless you choose to share it.
+After an online race open **Setup → Display → Save report** on each PC before starting the next drive. Compare the `controls` sections of the two local `apex-drive.json` files. Each PC uses its own clock. No peer messages, addresses, controller values or player identifiers are in this section. The report stays on your PC unless you choose to share it. For a local baseline, use the same menu after a practice grid.
 
 | Field | What one sample measures |
 | --- | --- |
@@ -103,7 +111,7 @@ Each series lists the median, 95th percentile, 99th percentile and maximum in mi
 
 These are local software measurements. They exclude time before collection, including USB polling and the wait for a 25 ms group. They cannot measure display scanout, completed GPU work, visual interpolation or reaction time. A race result and a drive report serve different purposes. The timing file cannot prove a driving offence.
 
-Only active online driving frames contribute. Each verified group counts once even if a frame catches up with multiple groups. Retiring, waiting without stepping, menus and replays add none. `groups` counts up to the most recent 8,192 groups (204.8 seconds at full cadence). `totalGroups` includes earlier groups in this drive and `truncated` tells you if the window wrapped. Frame times have their own window. A new drive, target, drawing buffer or race mode resets the data.
+Only active frames in an online race or its local practice grid contribute. Each applied group counts once even if a frame catches up with multiple groups. Retiring, waiting without stepping, menus and replays add none. `groups` counts up to the most recent 8,192 groups (204.8 seconds at full cadence). `totalGroups` includes earlier groups in this drive and `truncated` tells you if the window wrapped. Frame times have their own window. A new drive, target, drawing buffer or race mode resets the data.
 
 ## Following one car
 

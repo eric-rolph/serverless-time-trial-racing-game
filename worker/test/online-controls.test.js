@@ -59,6 +59,29 @@ it("uses one hardware read for six groups, including a trigger changed in place"
   expect(poll).toHaveBeenCalledTimes(1);
 });
 
+it("observes a released trigger and a disconnect between two draws", () => {
+  const pad = device();
+  pad.buttons[7].value = 1;
+  pads.push(pad);
+  const input = controls();
+  poll.mockClear();
+  const timed = () => {
+    now += 25;
+    input.observeOnlineHardware();
+    return quantize(input.sampleOnline(.025, null, now, true)).throttle;
+  };
+  expect(timed()).toBe(65535);
+  pad.timestamp = 1032;
+  pad.buttons[7].value = 0;
+  expect(timed()).toBe(0);
+  pad.timestamp = 1055;
+  pad.buttons[7].value = 1;
+  expect(timed()).toBe(65535);
+  pads.pop();
+  expect(timed()).toBe(0);
+  expect(poll).toHaveBeenCalledTimes(4);
+});
+
 it("keeps steering and pedal deadlines separate across two bound USB devices", () => {
   const wheel = device("WebHID Wheel");
   const pedals = device("WebHID Pedals", 1);

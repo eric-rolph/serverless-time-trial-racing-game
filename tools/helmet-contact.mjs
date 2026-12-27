@@ -112,11 +112,14 @@ function test([i, n, name], fps) {
           if (speed > r.peak) {
             r.peak = speed;
             r.fastest = { id, shot, time: +S.t.toFixed(4), gap: +(S.t - prev.t).toFixed(5),
-              tip: tip.map(x => +x.toFixed(4)), before: prev.tip.map(x => +x.toFixed(4)) };
+              tip: tip.map(x => +x.toFixed(4)), before: prev.tip.map(x => +x.toFixed(4)),
+              hand: h.shape, progress: +h.t.toFixed(3), angles: Array.from(h.now, v => +v.toFixed(3)),
+              beforeAngles: prev.angles, wrist: pos(0, 0, 0).map(v => +v.toFixed(3)), beforeWrist: prev.wrist };
           }
           r.angle = Math.max(r.angle, rate);
         }
-        last.set(id, { tip, t: S.t, pose: [...pose] });
+        last.set(id, { tip, t: S.t, pose: [...pose], angles: Array.from(h.now, v => +v.toFixed(3)),
+          wrist: pos(0, 0, 0).map(v => +v.toFixed(3)) });
         r.poses++;
         if (h.shape === "GRIP" && h.on && h.t >= 1 && pose[2] > .84 && pose[3] > 1.01) r.grip++;
         if (p.name0 !== (shot === "strapped" ? "doc" : "aid") || h.shape !== "FLAT" ||

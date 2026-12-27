@@ -1,12 +1,13 @@
 import { compareReviews, readReviewFile } from "./online-review.js";
-import { seatLabel, waitCount } from "./online-field.js";
+import { gridLabel, waitCount } from "./online-field.js";
 
 // Use absolute grid slots in the evidence file, even on the guest's device.
 export function inspector(view, { jump, focus, close, rebuildReview }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Inspector"), list = el("Incident"), frame = el("Frame");
   const rows = [el("Host"), el("Guest")];
-  const { log, incidents } = view.review;
+  const { log, incidents, practice } = view.review;
+  const seatLabel = i => gridLabel(i, practice);
   const slot = seat => seat < 2 ? seat ^ log.seat : seat;
   const show = seat => focus(slot(seat) - 1);
   const start = { tick: 0, kind: "Start", seats: [] };
@@ -33,7 +34,8 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
   setMarkers();
   const compare = el("Compare"), other = el("Other"), status = el("Comparison");
   let pending = null;
-  compare.onclick = () => other.click();
+  compare.hidden = !!practice;
+  compare.onclick = () => { if (!practice) other.click(); };
   other.onchange = async () => {
     const file = other.files?.[0];
     if (!file) return;
@@ -106,7 +108,7 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
       const m = markers[list.selectedIndex];
       const hit = m?.tick === tick && Number.isInteger(m.closingKmh);
       const pass = m?.tick === tick && m.kind === "Pass";
-      const link = log.rtt + " ms ping  ·  " + waitCount(log.stalls);
+      const link = practice ? "AI practice" : log.rtt + " ms ping  ·  " + waitCount(log.stalls);
       frame.textContent = "Tick " + tick + "  ·  " + (hit ? m.closingKmh + " km/h closing" :
         pass ? (m.overlapTicks / 400).toFixed(1) + " s alongside" : link);
       frame.title = hit ? "Closing speed at the point of contact. " + link : pass ? link : "";
@@ -137,6 +139,7 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
     hide() {
       pending?.abort();
       pending = null;
+      compare.hidden = false;
       compare.onclick = other.onchange = null;
       status.textContent = "";
       status.removeAttribute("data-match");

@@ -2,18 +2,23 @@ import { OnlineLink } from "./online-link.js";
 import { OnlineRace, startInputClock } from "./online-race.js";
 import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
   reviewTarget, stageReview, takeReview } from "./online-review.js";
-import { seatLabel, waitCount } from "./online-field.js";
+import { GridPractice } from "./grid-practice.js";
+import { gridLabel, waitCount } from "./online-field.js";
 
 // The dialog owns one connection across rematches. Opening it never contacts
 // a server. Only creating or answering an invite starts ICE gathering.
-export function onlineRoom({ event, enabled, prepare, start, finish, exit, sample, watch, archive, replayOnly = false }) {
+export function onlineRoom({ event, enabled, prepare, start, finish, exit, pausePractice, observeHardware, sample, watch, archive, replayOnly = false }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
   const three = el("Three"), distance = el("Distance");
   three.onchange = () => { distance.textContent = three.checked ? "3 laps" : "1 lap"; };
   let stopClock, nextInterval = 0;
-  const interval = el("Interval");
+  const interval = el("Interval"), practice = el("Practice");
+  const canInvite = () => !!(globalThis.isSecureContext && globalThis.crypto?.subtle && globalThis.RTCPeerConnection);
+  const localHint = el("Local").textContent;
+  const describeGrid = () => { practice.textContent = el("Bots").checked ? "Race 3 AI" : "Race AI"; };
+  el("Bots").onchange = describeGrid;
   let link, race, busy = false, preparing = false;
   if (replayOnly) {
     el("Tab").textContent = el("Title").textContent = "Replays";
@@ -32,7 +37,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   let log = null, reviewing = false, reader = null, markTimer;
   function files() {
     el("Files").hidden = busy || preparing || !!link && !link.closed && race?.phase !== "done";
-    el("Download").hidden = el("Forget").hidden = el("Summary").hidden = !log;
+    const local = !!race?.practice;
+    el("Download").hidden = el("Forget").hidden = local || !log;
+    el("Import").hidden = local;
+    el("Summary").hidden = !log;
     el("Review").hidden = !log?.tick;
     el("Summary").textContent = log ? [log.reason, (log.tick / 400).toFixed(2) + " s", ...(log.laps ? [log.laps + " laps"] : []), log.cars + " cars",
       log.incidents.length + (log.incidents.length === 1 ? " moment" : " moments")].join(" · ") : "";
@@ -42,7 +50,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     if (!r?.tape) return;
     const latest = r.tape.finish(r);
     r.tape = null;
-    if (latest) {
+    if (r.practice) {
+      log = latest;
+      el("Local").textContent = log?.tick ? "Replay stays until you leave or race again." : "";
+    } else if (latest) {
       log = latest;
       el("Local").textContent = saveReview(log)
         ? "Last race on this device · 7 days"
@@ -75,6 +86,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
         return;
       }
       await watch(selected, {
+        practice: !!race?.practice && selected === log,
         signal: job.signal,
         onProgress: fraction => status("Checking replay · " + Math.round(fraction * 100) + "%"),
       });
@@ -92,9 +104,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   }
   el("Review").onclick = () => review();
   el("Download").onclick = () => {
+    if (race?.practice) return;
     try { downloadReview(log); } catch { status("Could not save the replay.", true); }
   };
-  el("Forget").onclick = () => { clearReview(); log = null; files(); status("Replay cleared."); };
+  el("Forget").onclick = () => { if (race?.practice) return; clearReview(); log = null; files(); status("Replay cleared."); };
   el("Import").onclick = () => el("File").click();
   el("File").onchange = () => {
     const file = el("File").files[0];
@@ -109,14 +122,17 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   };
   function controls() {
     files();
-    el("Create").disabled = el("Stun").disabled = el("Bots").disabled = three.disabled = busy || !!reader || !!link;
-    el("Join").disabled = el("Accept").disabled = busy || !!reader || !input.value.trim();
+    practice.disabled = replayOnly || !!race || busy || preparing || !!reader || !!link;
+    el("Bots").disabled = three.disabled = busy || preparing || !!reader || !!link || !!race;
+    el("Create").disabled = el("Stun").disabled = !canInvite() || three.disabled;
+    el("Join").disabled = el("Accept").disabled = !canInvite() || busy || preparing || !!reader || !input.value.trim();
     ready.disabled = preparing || !!reader || !!race?.localReady;
   }
   function disconnect() {
     stopClock?.();
     stopClock = null;
     link?.close();
+    if (race?.practice) log = null;
     link = race = null;
     busy = preparing = false;
     clearCodes();
@@ -150,8 +166,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
   function change(r) {
     if (r !== race) return;
     if (stopClock && r.phase !== "live") { stopClock(); stopClock = null; }
+    if (r.phase === "paused") return pausePractice();
     if (r.phase === "void") return failed(r.error);
     if (r.phase === "lights") {
+      if (r.practice) log = null;
       r.tape = new OnlineTape(r);
       el("Mark").disabled = true;
       el("Mark").textContent = "Mark";
@@ -165,7 +183,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       start(r);
       return;
     }
-    if (r.phase === "live") { stopClock ??= startInputClock(r); el("Mark").disabled = false; return; }
+    if (r.phase === "live") { stopClock ??= startInputClock(r, observeHardware); el("Mark").disabled = false; return; }
     if (r.phase === "sync") return status("Synchronising the start lights…");
     clearCodes();
     el("Pair").hidden = relay.hidden = true;
@@ -173,20 +191,24 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     distance.textContent = r.laps === 3 ? "3 laps" : "1 lap";
     el("BotRow").hidden = r.cars !== 4;
     el("Rules").hidden = !!r.result;
-    el("Quality").hidden = r.round !== 1 || !!r.localReady && r.testTimes.length < 3;
+    el("Quality").hidden = !!r.practice || r.round !== 1 || !!r.localReady && r.testTimes.length < 3;
     if (!r.testTimes.length) el("Quality").textContent = "Checking connection…";
     el("Mine").textContent = r.localReady ? "Ready" : "Grid " + (r.seat + 1);
-    el("Peer").textContent = r.peerReady ? "Ready" : "Grid " + (2 - r.seat);
-    ready.textContent = r.round > 1 ? "Rematch" : "Ready";
+    el("Peer").textContent = r.practice ? "AI 1" : r.peerReady ? "Ready" : "Grid " + (2 - r.seat);
+    ready.textContent = r.practice ? "Race again" : r.round > 1 ? "Rematch" : "Ready";
     el("Verdict").hidden = !r.result;
     if (r.result) {
       const { winner, reason } = r.result;
-      el("Verdict").textContent = winner === -1 ? reason : winner === r.seat ? "You win" : winner >= 2 ? seatLabel(winner) + " wins" : "Rival wins";
+      const out = r.practice && r.world.out[0];
+      const won = r.practice || winner >= 2 ? gridLabel(winner, r.practice) + " wins" : "Rival wins";
+      el("Verdict").textContent = out ? "You’re out" : r.practice && reason === "Retirement" ? "Retired"
+        : winner === -1 ? reason : winner === r.seat ? "You win" : won;
       el("Hud").hidden = true;
       if (!box.open && !reviewing) box.showModal();
       capture(r);
       finish();
-      status(r.peerReady ? "Rival ready for a rematch." : "Agreed · " + r.delay + " ms buffer · " + waitCount(r.stalls));
+      if (r.practice) status(out ? r.world.incidents.findLast(e => e.seats.includes(0))?.kind ?? "Out" : "");
+      else status(r.peerReady ? "Rival ready for a rematch." : "Agreed · " + r.delay + " ms buffer · " + waitCount(r.stalls));
     } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : link.relayed ? "Relay connected. Choose Ready to race." : "Connected directly. Choose Ready to race.");
     controls();
   }
@@ -207,7 +229,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     return l;
   }
   async function exchange(mode) {
-    if (busy || reader || replayOnly) return;
+    if (busy || preparing || race || reader || replayOnly || !canInvite()) return;
     hideSwitch();
     const code = input.value;
     const l = mode === "accept" ? link : connect(mode === "join" ? 1 : 0);
@@ -240,6 +262,9 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     if (box.open || !enabled()) return;
     disconnect();
     log = lastSavedReview();
+    el("Local").textContent = localHint;
+    if (!replayOnly) el("Title").textContent = "Online race";
+    describeGrid();
     three.checked = false;
     distance.textContent = "1 lap";
     const track = document.getElementById("trackName");
@@ -254,8 +279,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     status("");
     controls();
     box.showModal();
-    if (!replayOnly && (!globalThis.isSecureContext || !globalThis.crypto?.subtle || !globalThis.RTCPeerConnection))
-      failed("Use HTTPS or localhost in a browser with WebRTC support.");
+    if (!replayOnly && !canInvite()) {
+      el("Receiver").hidden = relay.hidden = true;
+      status("Invites need HTTPS and WebRTC. You can race AI here.");
+    }
     return true;
   }
   el("Tab").onclick = openRoom;
@@ -277,7 +304,17 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     try { await navigator.clipboard.writeText(out.value); el("Copy").textContent = "Copied"; }
     catch { out.focus(); out.select(); status("Code selected. Copy it and send it privately."); }
   };
-  ready.onclick = async () => {
+  practice.onclick = () => {
+    if (!box.open || replayOnly || busy || preparing || race || link || reader || reviewing) return;
+    clearCodes();
+    log = null;
+    el("Title").textContent = "AI practice";
+    el("Pair").hidden = relay.hidden = true;
+    race = new GridPractice({ event, sample, change, cars: el("Bots").checked ? 4 : 2, laps: three.checked ? 3 : 1 });
+    return prepareGrid();
+  };
+  ready.onclick = prepareGrid;
+  async function prepareGrid() {
     if (!race || preparing || reader || reviewing || race.localReady) return;
     const r = race;
     preparing = true;
@@ -288,8 +325,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       if (race === r && r.phase !== "void") r.ready(world);
     } catch (e) {
       if (race === r) r.fail(e.message);
-    } finally { preparing = false; controls(); }
-  };
+    } finally { if (race === r) { preparing = false; controls(); } }
+  }
   el("Leave").onclick = leave;
   box.oncancel = e => { e.preventDefault(); leave(); };
   el("Retire").onclick = () => {
@@ -299,10 +336,13 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
     el("Retire").textContent = "Retiring";
   };
   window.addEventListener("pagehide", () => {
-    if (link || box.open) leave();
+    if (link || race || box.open) leave();
   });
   return {
     get race() { return race; },
+    leavePractice() {
+      if (race?.practice && race.phase === "paused") leave();
+    },
     openTransfer() {
       if (!openRoom()) return;
       const pending = takeReview(event);
@@ -343,7 +383,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, sampl
       }
       if (!race || el("Hud").hidden) return;
       const lagging = race.waitAt != null && race.now() - race.waitAt > 80;
-      const ping = lagging ? "Waiting" : race.exchange + " ms";
+      const ping = race.practice ? "AI" : lagging ? "Waiting" : race.exchange + " ms";
       if (el("Ping").textContent !== ping) {
         el("Ping").textContent = ping;
         el("Ping").toggleAttribute("data-slow", lagging || race.exchange > 80);

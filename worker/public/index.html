@@ -680,10 +680,13 @@
   <div id="onlinePair">
     <div id="onlineFirst">
       <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
-      <label class="netDiscovery"><input type="checkbox" id="onlineThree"> 3 laps (direct only)</label>
+      <label class="netDiscovery"><input type="checkbox" id="onlineThree"> 3 laps (no relay)</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
       <small>Share codes privately. Your friend may see your IP address.</small>
-      <button id="onlineCreate" class="primary">Create invite</button>
+      <div class="netStarts">
+        <button id="onlineCreate" class="primary">Create invite</button>
+        <button id="onlinePractice" type="button" title="Practise the same start offline">Race AI</button>
+      </div>
     </div>
     <div id="onlineSender" hidden>
       <label for="onlineOut" id="onlineOutLabel">Send your invite</label>
@@ -728,6 +731,11 @@
   <p id="onlineStatus" role="status"></p>
   <div class="netActions" id="onlineSwitch" hidden><button type="button" id="onlineCircuit"></button></div>
   <div class="netFoot"><button id="onlineLeave">Back to grid</button><button id="onlineReady" class="primary" hidden>Ready</button></div>
+</dialog>
+<dialog id="gridPause" aria-labelledby="gridPauseTitle">
+  <h2 id="gridPauseTitle">Paused</h2>
+  <button type="button" class="primary" id="gridContinue" autofocus>Resume</button>
+  <button type="button" id="gridLeave">Back to grid</button>
 </dialog>
 <div id="onlineHud" hidden><b id="onlinePlace"></b><span id="onlineGap"></span><span id="onlinePing"></span><button id="onlineMark" type="button" title="Mark this moment for review">Mark</button><button id="onlineRetire" type="button">Retire</button></div>
 <aside id="onlineInspector" hidden aria-label="Race review">

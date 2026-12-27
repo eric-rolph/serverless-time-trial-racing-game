@@ -2326,8 +2326,23 @@ body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
   body.ai-race-mode #liveryPicker { width:min(440px,42vw) } body.ai-race-mode .lvSwatches { flex-wrap:nowrap; gap:6px } body.ai-race-mode .lvSwatch { flex:1 1 0; width:auto; min-width:0; height:32px }
 }
 
-/* The rules open beside the settings: below them they ran into the footer, where nobody could reach them. */
-@media (min-width:821px) and (min-height:561px) and (pointer:fine) {
+/* Leave the next row in view as the controller moves through the grid.
+   Otherwise a fixed footer button can be closer than the next race setting. */
+body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
+@media (min-width:821px) and (min-height:561px) and (max-height:799px) and (pointer:fine) {
+  body.ai-race-mode #event { width:min(536px,50vw); margin-left:-4px; padding:4px 8px 8px 4px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+  body.ai-race-mode #event :is(#raceConfig,#liveryPicker,#paintRow) { width:100%; max-width:none }
+  body.ai-race-mode #today { display:none }
+  body.ai-race-mode #howTo { max-width:39vw; gap:6px 14px }
+  body.ai-race-mode .lvSwatches { gap:6px; flex-wrap:nowrap }
+  body.ai-race-mode .lvSwatch { flex:1 1 0; min-width:0 }
+}
+@media (min-width:821px) and (min-height:561px) and (max-height:650px) and (pointer:fine) {
+  body.ai-race-mode h1 { font-size:34px; margin-bottom:4px }
+  body.ai-race-mode #raceConfig { gap:4px; margin-top:6px; padding-block:6px }
+}
+/* Larger grids have room for the rules beside the car. */
+@media (min-width:821px) and (min-height:800px) and (pointer:fine) {
   #raceConfig { position:relative }
   .rcMore[open] .rcMoreBody { position:absolute; left:calc(100% + 10px); bottom:-1px; z-index:3; width:min(440px,42vw); padding:12px 14px; border:1px solid #ffffff26; border-radius:6px; background:#0a1322f5; box-shadow:0 14px 40px #000a }
   .rcMore[open] summary::after { transform:none }
@@ -2409,6 +2424,9 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   .tools button { min-width:42px; height:44px; display:inline-flex!important } #nameWrap { margin:0; padding-right:4px } #name { width:96px; height:40px; font-size:15px }
   #event, #board, #practicePage { top:var(--head); bottom:var(--dock); left:0; right:0; width:auto; max-width:none; max-height:none; transform:none; padding:12px var(--edge); overflow:auto; overscroll-behavior:contain }
   #event { width:min(54vw,560px); right:auto }
+  #liveryPicker, #raceConfig, .rcPills { min-width:0 }
+  #rcSkill button, #rcAggression button, #rcStewards button { flex:1 1 auto; padding-inline:3px }
+  #rcSlotPills { display:grid; grid-template-columns:repeat(4,1fr) }
   #trackName, body.ai-race-mode h1 { font-size:clamp(34px,min(6.4vw,11vh),64px); margin:6px 0 10px; line-height:.9 }
   .eyeline, #stats { min-height:0; gap:8px } #series { display:inline }
   #pickCircuit, #watchGuide, #pickTurn, #watchBest, #newCircuit, #clearRival { min-height:40px; padding:4px 12px; font-size:14px; margin-left:0 }
@@ -2455,6 +2473,16 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   .ai-race-mode #event { width:auto; right:0; display:grid; grid-template-columns:minmax(0,300px) minmax(0,1fr); grid-auto-rows:max-content; gap:0 22px; align-content:start }
   .ai-race-mode #event > * { grid-column:1 } .ai-race-mode #event #raceConfig { grid-column:2; grid-row:1/12; margin:0; align-self:start; background:#0a1322f2; gap:6px; padding:8px 12px }
   .ai-race-mode :is(#layout,#vehicle) { display:none }
+}
+@media (max-width:740px) and (orientation:landscape) {
+  header { gap:6px }
+  header .wordmark { width:50px }
+  .tools { gap:2px } #nameWrap { padding-inline:4px } #name { width:66px }
+  .ai-race-mode #event { grid-template-columns:minmax(0,40%) minmax(0,1fr); column-gap:12px }
+  .eyeline { flex-wrap:wrap }
+  .ai-race-mode .eyeline :is(#series,.icon) { display:none }
+  .ai-race-mode #stats { font-size:14px }
+  .ai-race-mode #stats span + span { margin-left:.4em; padding-left:.4em }
 }
 /* One line for every lap, also on a phone. */
 @media (max-width:600px) {
@@ -2618,6 +2646,10 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 #paintRow select:hover, #paintRow button:hover { border-color:#fff }
 body.ai-race-mode #paintRow { flex-wrap:nowrap; width:min(520px,46vw) } body.ai-race-mode #paintRow select { flex:1 1 0; padding-inline:6px 2px; font-size:13px } body.ai-race-mode #paintRow button { flex:none; padding-inline:8px; font-size:13px }
 @media (max-width:820px) { #paintRow { gap:8px } #paintRow select, #paintRow button { min-height:40px } }
+@media (max-width:820px), (max-height:560px), (pointer:coarse) {
+  body.ai-race-mode #paintRow { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); width:100% }
+  body.ai-race-mode #paintTeam { grid-column:1/-1 }
+}
 
 /* A telephone on its side: the road and the car come first. Time on the left, gap and next corner in small type at the top,
    messages under the time. Nothing stands before the car. */
@@ -2685,7 +2717,8 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom label { display:block; font-weight:600; margin-bottom:6px }
 #onlineRoom input { margin:0; accent-color:var(--accent); width:17px; height:17px; flex-shrink:0 }
 #onlineRoom .primary { font-size:18px; padding:10px 22px; min-height:44px }
-#onlineRoom #onlineCreate { width:100%; margin:3px 0 16px }
+#onlineRoom .netStarts { display:flex; flex-wrap:wrap; gap:8px; margin:3px 0 16px }
+#onlineRoom .netStarts button { flex:1 0 auto; margin:0; min-height:44px; padding-inline:14px; white-space:nowrap }
 #onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
 #onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
 #onlineRoom #onlineRelay { margin-top:10px }
@@ -2701,7 +2734,9 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom .netRow b { font:600 14px var(--mono) }
 #onlineRoom #onlineVerdict { font-size:30px; margin:8px 0 }
 #onlineHud { position:fixed; z-index:12; display:flex; align-items:center; gap:10px; top:max(8px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); color:white; background:#090f1aec; border-bottom:2px solid var(--accent); font:600 14px var(--mono); white-space:nowrap; padding-left:12px }
-body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { display:none!important }
+#gridPause { width:min(280px,90vw); text-align:center }
+#gridPause button { min-height:48px; width:100%; margin-top:12px }
+body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #restart, body.onlineRace #howDrive { display:none!important }
 #onlinePlace { color:var(--accent) }
 #onlineRetire { font:700 15px "Titillium Web",sans-serif; padding:8px 12px; border-left:var(--rule) }
 #onlineRetire:hover { background:var(--red) }
@@ -2751,5 +2786,9 @@ body.onlineRace #quickBar :is(#pause,#restart), body.onlineRace #howDrive { disp
   #onlineHud button { padding:6px 9px }
 }
 @media (max-width:1050px) { #grid header nav { gap:6px } #grid header nav button { font-size:15px; padding:0 5px } }
+@media (max-width:740px) and (orientation:landscape) {
+  #grid header nav { flex:1; gap:0; justify-content:space-around }
+  #grid header nav button { padding-inline:3px; font-size:14px; min-width:44px }
+}
 @media (max-width:780px) { #onlineHud { top:auto; bottom:max(6px,env(safe-area-inset-bottom)); font-size:12px; gap:6px } }
 @media (max-width:450px) { #grid header nav { gap:0 } #grid header nav button { font-size:14px; padding:0 2px } #onlineRoom { padding:16px } }
