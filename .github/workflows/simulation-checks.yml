@@ -12,6 +12,9 @@ on:
       - worker/public/js/gait.js
       - tools/medic_clip.mjs
       - tools/assisted-exit.mjs
+      - tools/setup-sensitivity.mjs
+      - worker/public/js/setup-trial.js
+      - worker/public/setup-test/balance.wasm
       - tools/driver-exit.mjs
       - tools/ambulance-check.mjs
       - worker/public/js/driver-scene.js
@@ -64,7 +67,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
+        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, balance, all]
 
 permissions:
   contents: read
@@ -93,7 +96,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(assist audit feedback feet-0 feet-1 browsers pits launch)
+          extended=(assist audit feedback feet-0 feet-1 browsers pits launch balance)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -103,6 +106,8 @@ jobs:
               case "$path" in
                 .github/workflows/simulation-checks.yml)
                   cases+=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
+                tools/setup-sensitivity.mjs|worker/public/js/setup-trial.js|worker/public/setup-test/balance.wasm)
+                  cases+=(balance vehicle audit) ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
                 tools/pit-traffic.mjs|assets/tracks/rot-*/track.bin|worker/public/js/ai-race.js|worker/public/js/pit-lane.js|worker/public/js/pit-strategy.js|worker/public/js/pit-traffic.js|worker/public/js/rival-pace.js)
@@ -122,7 +127,7 @@ jobs:
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
                   cases+=(crew people assist medical-0 medical-1 feet-0 feet-1) ;;
                 tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
-                  cases+=(audit vehicle brakes club grid links duel feedback launch) ;;
+                  cases+=(audit vehicle brakes club grid links duel feedback launch balance) ;;
                 worker/public/js/online-pedals.js)
                   cases+=(vehicle brakes club grid browsers) ;;
                 worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
@@ -138,7 +143,7 @@ jobs:
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
               response) cases=(links duel launch) ;;
-              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
+              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits|balance) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -188,6 +193,10 @@ jobs:
           }
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            balance)
+              node tools/setup-sensitivity.mjs "$out" --practice --match | tee -a "$GITHUB_STEP_SUMMARY"
+              node tools/setup-sensitivity.mjs "$RUNNER_TEMP/exits.json" --practice --exits | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
             pits)
               node tools/pit-traffic.mjs --self-test
               status=0
