@@ -141,6 +141,9 @@ typedef struct Vehicle
 	int in_pit_lane;
 	// Energy store (J), active wings and boost. sim.c says each tick whether the car
 	// is inside a DRS zone.
+#ifdef SIM_PRACTICE_BALANCE
+	int practice_roll, practice_coast; // local practice only
+#endif
 	int wing, bias, gearing; // signed setup detents from sim_set_setup
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor

@@ -520,3 +520,9 @@ Use **Online → Race AI** on dry Club. Test with a partner disconnected, then w
 `node tools/practice-grid.mjs report.json` checks two circuits, one or three laps, two or four cars, and a parked or moving human. The 16 runs checked 1,085,510 ticks and 2,707 replay checkpoints. These are fixed inputs, with no claim about how a human will race. The pause tests cover a 200 ms control backlog, a 710 ms interruption, a combination of slow frames and a partial input group, and the time limit for each distance.
 
 On a shared PC use the graphics queue for the Chrome checks. Run `node tools/grid-practice-check.mjs` and `node tools/grid-layout-check.mjs` with ordinary drawing enabled for hardware review. The public CPU jobs check the DOM, navigation and simulation with WebGL draws suppressed. `grid-practice.test.js` also checks the final replay stamp with both fields and stale throttle released after a pause.
+
+## Private setup testing
+
+Use the test car on Club, restart, leave and drive a standard car. Check both CSV exports before restarting. In the optional setup, a failed module download must leave the garage usable. In the standard car, personal bests and online checks must still work. See [the setup tests](SETUP-SENSITIVITY.md) for inputs and expected directions of change.
+
+The automated Chrome check compares a complete lap with an independent Node replay, including its tick count and final state. It also tries an invalid module, retries, navigates the panels and checks the session requests. The public runner skips GPU drawing. A separate physics job exercises 20 steering runs and 40 power and lift-off runs. The stock WASM still has to match the referee build byte for byte.
