@@ -17,7 +17,7 @@ import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
-import { buildRaceDayWorld } from "./race-day-world.js";
+import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
 import { STOOLS, DOOR_AT } from "./pit-room.js";
 import { garageFloor, garageWalls, lampAt, lampLit, paintScreens, warmTyre, SCREEN, screenAt } from "./pit-garage.js";
@@ -3732,7 +3732,7 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
 
 /** The browser can paint progress and handle input between large construction
  * steps. Keep all draws from the circuit seed in the synchronous builder's order. */
-export function* buildScenery(track, hash = null, heroAssets = null) {
+export function* buildScenery(track, hash = null, heroAssets = null, { prepare, plannedLayout } = {}) {
   const group = new THREE.Group();
   const glowMaterials = [];
   group.userData.glowMaterials = glowMaterials;
@@ -3769,7 +3769,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
   const props = track.props && track.props.length ? track.props : null;
 
   yield 0.08;
-  const layout = buildWorldLayout(track, hash);
+  const layout = plannedLayout ?? buildWorldLayout(track, hash);
   yield 0.20;
   const worldColliders = layout.worldColliders;
   // Everything that can be knocked over, pushed about or broken, by collider id. parts = [InstancedMesh, index]
@@ -4209,6 +4209,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     sponsorMat.onBeforeCompile = (shader) => { weather(shader); boardDents(shader); };
   }
 
+  prepare?.(group);
   yield 0.30;
   // ------------------------------------------- Modern Stadium Grandstands + Sponsor Boards
   const flagSites = layout.flagSites;
@@ -4219,6 +4220,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     glowMaterials, venueName: venue, draw: { registerGlow, printedFascia, printPanel, wordmark },
     extra: (vb, ground) => placeThings(vb, work, ground),
   });
+  prepare?.(group);
   yield 0.35;
   for (const pn of venues.panels) {
     if (!pn.collider) continue;
@@ -4699,6 +4701,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     }
   }
 
+  prepare?.(group);
   yield 0.42;
   // ------------------------------------------- Trackside Stadium Floodlight Masts (12–14 towers)
   {
@@ -5365,6 +5368,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     }
   }
 
+  prepare?.(group);
   yield 0.49;
   // ------------------------------------------- Conifers + Broadleaves + Desert Junipers & Sandstone Outcrops
   const toV3Entries = (arr) => arr.map((it) => ({ ...it, p: v3(it.p) }));
@@ -5705,6 +5709,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     group.add(patches);
   }
 
+  prepare?.(group);
   yield 0.55;
   const grown = plantForest(forest, {
     track, layout: { ...layout, solidTrees: { conifers, broads, woodland, woodlandBroad, sage: moabValleySage } }, biome, seed: forestSeed,
@@ -6329,6 +6334,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     group.userData.focusVerge = turf.focus;
   }
 
+  prepare?.(group);
   yield 0.71;
   // ------------------------------------------- Corrugated Galvanized Armco + I-Posts + Precast Walls + Catch-Fence
   const armcoMat = railMaterial((shader) => applyFenceRippleShader(shader, fenceRipple, 0.85));
@@ -6613,6 +6619,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     }
   }
 
+  prepare?.(group);
   yield 0.74;
   // ------------------------------------------- Open Space-Frame Start/Finish Timing Gantry
   const startLightMats = [];
@@ -9010,8 +9017,9 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     resetMarshals();
   };
 
+  prepare?.(group);
   yield 0.76;
-  const raceDayWorld = buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue, {
+  const raceDayWorld = yield* buildRaceDaySections(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue, {
     crowdReaction,
     uCrowdCars: crowdSystem.uniforms.cars,
     uCrowdClear: crowdSystem.uniforms.clear,
@@ -9026,6 +9034,7 @@ export function* buildScenery(track, hash = null, heroAssets = null) {
     timingPulseMats.push(raceDayWorld.jumbotronBeaconMat);
   }
 
+  prepare?.(group);
   yield 0.83;
   const city = layout.city
     ? buildCity(layout.city, {
