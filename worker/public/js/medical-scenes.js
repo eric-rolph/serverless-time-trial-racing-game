@@ -634,10 +634,11 @@ function away(S, k) {
   const ahead = (p, x, y, d) => { const o = [0, 0, 0]; return () => { o[0] = p.x + x; o[1] = p.y + y; o[2] = p.z + d; return o; }; };
   // Stay half a step back, facing in at the shoulders. Both elbows
   // then bend forward and the free arm can swing outside the formation.
-  const width = two ? 0.60 : 0.59;
+  const steady = !two && bad < 0;
+  const [width, behind, turn] = two ? [0.60, 0.075, 0.56] : steady ? [0.70, 0.16, 0.85] : [0.59, 0.25, 0.25];
   const keep = (p, s) => {
-    p.at(s * width, two ? -0.075 : -0.25, 0)
-      .pose("STAND", 0, { SB: 0.12, SR: s * 0.05, SY: -s * (two ? 0.56 : 0.25) })
+    p.at(s * width, -behind, 0)
+      .pose("STAND", 0, { SB: 0.12, SR: s * 0.05, SY: -s * turn })
       .walk(v, [[s * width, 20]]).going();
     // Start at the height under the helper's boots even on a bank.
     p.y = S.ground(p.x, p.z);
@@ -660,12 +661,21 @@ function away(S, k) {
   } else {
     const s = bad === 0 ? -1 : 1, q = s > 0 ? A : B, r = s > 0 ? B : A;
     keep(q, s);
-    q.hand(s > 0 ? R : L, walkingHold(S, s > 0 ? 0 : 1, false), 0, "CRADLE", 0.10);
+    // With a light hold, keep the elbow near the helper's hip so the
+    // forearm approaches the driver from beside the sleeve.
+    q.hand(s > 0 ? R : L, walkingHold(S, s > 0 ? 0 : 1, false), 0, "CRADLE", steady ? 0.27 : 0.10);
     r.at(-s * 0.86, -0.9, 0).pose("STAND", 0).walk(v, [[-s * 0.86, 20]]).going().look(watch(S)); r.gait = 0.3;
-    const hold = bad >= 0 ? bad : 0; S.dHand(hold, AT.CHEST, [hold ? 0.02 : -0.02, -0.04, 0.165], [hold ? 0.95 : -0.95, 0.15, 0], [0, 0, -1], 0, { grip: "soft", pole: [hold ? -0.8 : 0.8, -0.8, -0.1] });
-    if (bad >= 0) S.dHand(1 - bad, AT.CHEST, [bad ? -0.08 : 0.08, -0.11, 0.205], [bad ? -0.9 : 0.9, 0.1, 0.2], [0, 0.6, -0.8], 0, { grip: "hold", pole: [bad ? 0.8 : -0.8, -0.8, 0] });
-    else if (k.later) { S.do(1.4, () => S.dHand(1, AT.HEAD, [-0.150, 0.100, 0.030], [0.15, 0.85, 0.35], [1, 0, -0.1], 0.8, { grip: "open", pole: [-0.12, -0.35, 1] })); S.do(4.6, () => S.dRest(1, 0.9)); S.do(2.6, () => S.say("doctor", "I want to see you again tonight.")); } // the headache comes later
-    else if (k.thumb) { S.do(3.0, () => S.dHand(1, AT.CHEST, [-0.30, 0.30, 0.36], [0.95, 0.1, 0.3], [0, -0.1, -1], 0.8, { grip: "thumb", pole: [-1, -0.7, -0.1] })); S.do(5.0, () => S.dRest(1, 0.9)); }
+    if (bad >= 0) {
+      S.dHand(bad, AT.CHEST, [bad ? 0.02 : -0.02, -0.04, 0.165], [bad ? 0.95 : -0.95, 0.15, 0], [0, 0, -1], 0, { grip: "soft", pole: [bad ? -0.8 : 0.8, -0.8, -0.1] });
+      S.dHand(1 - bad, AT.CHEST, [bad ? -0.08 : 0.08, -0.11, 0.205], [bad ? -0.9 : 0.9, 0.1, 0.2], [0, 0.6, -0.8], 0, { grip: "hold", pole: [bad ? 0.8 : -0.8, -0.8, 0] });
+    } else {
+      // Let the sound forearm lead from the supported elbow. Only a
+      // hurt wrist needs the opposite hand to cradle it across the chest.
+      S.dHand(L, AT.CHEST, [0.25, -0.10, 0.33], [-0.14, 0, 0.99], [-0.9, -0.15, -0.15],
+        0, { grip: "soft", pole: [0.35, -0.9, -0.1] });
+      if (k.later) { S.do(1.4, () => S.dHand(1, AT.HEAD, [-0.150, 0.100, 0.030], [0.15, 0.85, 0.35], [1, 0, -0.1], 0.8, { grip: "open", pole: [-0.12, -0.35, 1] })); S.do(4.6, () => S.dRest(1, 0.9)); S.do(2.6, () => S.say("doctor", "I want to see you again tonight.")); } // the headache comes later
+      else if (k.thumb) { S.do(3.0, () => S.dHand(1, AT.CHEST, [-0.30, 0.30, 0.36], [0.95, 0.1, 0.3], [0, -0.1, -1], 0.8, { grip: "thumb", pole: [-1, -0.7, -0.1] })); S.do(5.0, () => S.dRest(1, 0.9)); }
+    }
     m.limp = 0; S.dLook(AT.SELF, 0, 0.9, 5, 3);
   }
   const d = clamp((W.len + 0.9) / v, 4.4, 7.4), far = v * d;
