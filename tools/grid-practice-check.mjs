@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { softwareCheck } from "./practice-browser.mjs";
 
 import { OnlineTape } from "../worker/public/js/online-review.js";
 import { RETIRE } from "../worker/public/js/online-pedals.js";
@@ -40,6 +41,7 @@ try {
   const cpu = process.env.APEX_SOFTWARE_GL === "1";
   const viewport = cpu ? { width: 800, height: 450 } : { width: 1280, height: 720 };
   const page = await browser.newPage({ viewport, hasTouch: true });
+  await softwareCheck(page);
   const errors = [], $ = id => page.locator("#online" + id);
   page.setDefaultTimeout(40000);
   const shot = async name => {
@@ -170,6 +172,16 @@ try {
     assert.ok(await $("Import").isVisible());
     assert.ok(await $("Create").isEnabled());
     assert.equal(await page.evaluate(() => !!window.created), false);
+    assert.deepEqual(errors, []);
+    // An interruption must always have a way out, even on a machine
+    // where the next frame would miss the suspension deadline again.
+    await $("Practice").click();
+    await lit();
+    await page.keyboard.press("Escape");
+    await page.locator("#gridLeave").click();
+    await grid();
+    assert.equal(await page.evaluate(() => window.__sttr.online()), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem("apex.online.review.v1")), raw);
     assert.deepEqual(errors, []);
     console.log("PASS partner-free starts, no WebRTC, HUD, four-car replay, practice rematch, previous review retained.");
   } catch (error) {

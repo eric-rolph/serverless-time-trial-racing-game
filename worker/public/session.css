@@ -2703,7 +2703,7 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom #onlineVerdict { font-size:30px; margin:8px 0 }
 #onlineHud { position:fixed; z-index:12; display:flex; align-items:center; gap:10px; top:max(8px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%); color:white; background:#090f1aec; border-bottom:2px solid var(--accent); font:600 14px var(--mono); white-space:nowrap; padding-left:12px }
 #gridPause { width:min(280px,90vw); text-align:center }
-#gridContinue { min-height:48px; width:100%; margin-top:12px }
+#gridPause button { min-height:48px; width:100%; margin-top:12px }
 body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #restart, body.onlineRace #howDrive { display:none!important }
 #onlinePlace { color:var(--accent) }
 #onlineRetire { font:700 15px "Titillium Web",sans-serif; padding:8px 12px; border-left:var(--rule) }

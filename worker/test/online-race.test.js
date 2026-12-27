@@ -635,12 +635,14 @@ it("commits between frames without spending simulation ticks or duplicating a gr
   r.begin();
   r.a.sample = (dt, at, latest) => { stamps.push([at - r.a.zero, latest]); return inputs[0]; };
   r.a.pump();
-  const stop = startInputClock(r.a);
+  const observe = vi.fn();
+  const stop = startInputClock(r.a, observe);
   try {
     const budget = r.a.budget;
     r.clock.t += 24;
     vi.advanceTimersByTime(25); // an early wake must recheck the deadline
     expect(stamps).toEqual([[0, true]]);
+    expect(observe).not.toHaveBeenCalled();
     r.clock.t++;
     vi.advanceTimersByTime(1);
     expect(stamps.at(-1)).toEqual([25, true]);
@@ -651,6 +653,7 @@ it("commits between frames without spending simulation ticks or duplicating a gr
     vi.advanceTimersByTime(25);
     r.a.pump();
     expect(stamps).toEqual([[0,true], [25,true], [50,false], [75,false], [100,true]]);
+    expect(observe).toHaveBeenCalledTimes(2); // one read per due wake
     stop();
     r.clock.t += 100;
     vi.advanceTimersByTime(200);

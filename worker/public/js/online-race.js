@@ -464,7 +464,7 @@ export class OnlineRace {
 // Wake for the next 25 ms input slot even if a slow display has no
 // frame due. Always recheck the local deadline. Late timers and drawing
 // in the same turn can never sample or publish the same slot twice.
-export function startInputClock(race) {
+export function startInputClock(race, observeHardware) {
   let timer, cancelled = false;
   function arm() {
     const at = race.nextInputAt;
@@ -472,6 +472,7 @@ export function startInputClock(race) {
   }
   function wake() {
     if (cancelled || race.phase !== "live") return;
+    if (race.nextInputAt <= race.now()) observeHardware?.();
     race.collectDue();
     arm();
   }

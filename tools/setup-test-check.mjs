@@ -112,7 +112,9 @@ try {
       document.body.className, document.body.innerText.slice(0, 240)]), errors);
     throw err;
   });
-  const driving = () => page.waitForFunction(() => window.__sttr.info().started && !document.querySelector("#config").open);
+  // Closing a dialog clears .open before its close event releases input.
+  const driving = () => page.waitForFunction(() => window.__sttr.canAdvance() &&
+    !document.querySelector("#config").open && !document.querySelector("#menu").open);
   const open = async () => {
     await $("btnSetup").click();
     await $("assistsTab").click();
