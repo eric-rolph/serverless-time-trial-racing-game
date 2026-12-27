@@ -5670,7 +5670,7 @@ const turnRecords = aids ? new TurnRecords(eventKey, guide.turns.length) : null;
 $("cueSetting").hidden = !cueAt;
 $("drivingLine").checked = aids;
 sessionPreferences(input);
-syncOptions();
+boardView(!$("board").hidden);
 $("closeCircuits").onclick = () => $("circuits").close();
 $("circuits").addEventListener("close", releaseSession);
 /** Circuits of the past with their final times. They can be driven, but nothing there is ranked. */
