@@ -82,3 +82,22 @@ it("lets a free hand follow walking pace without changing a fixed tool grip", ()
   expect(carry[2]).toBeGreaterThan(loose[2]);
   expect([...glovePose(p, 1, "GRIP")]).toEqual([...Float32Array.from(HANDS.GRIP)]);
 });
+
+it("starts mid-stride at a cut with the arms and feet on the same phase", () => {
+  const floor = { ground: () => 0, out() {} };
+  for (const speed of [1.02, 2.5]) {
+    for (const phase of [.13, .32, .61, .85]) {
+      const p = new Person(0);
+      p.at(.5, 1).pose("STAND", 0).walk(speed, [[.5, 10]]).going();
+      p.gait = phase;
+      p.settle(floor);
+      expect(p.z).toBe(1);
+      expect(p.gait).toBeCloseTo(phase, 6);
+      const start = p.P.slice();
+      p.step(1 / 240, floor);
+      for (const joint of [5, 7, 8, 10, 11, 12, 13, 14]) {
+        expect(Math.abs(p.P[joint] - start[joint])).toBeLessThan(.08);
+      }
+    }
+  }
+});
