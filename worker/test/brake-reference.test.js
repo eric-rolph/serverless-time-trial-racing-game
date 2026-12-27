@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatOval } from "../../tools/car_table.mjs";
 import { launch } from "../../tools/handling-check.mjs";
-import { brakeReference } from "../public/js/brake-reference.js";
+import { brakeReference, QueuedKeyBrake } from "../public/js/brake-reference.js";
 import { brakePedalAt } from "../public/js/car-data.js";
 import { STOCK } from "../public/js/car-setup.js";
 import { Input, quantize, quantizeOnline } from "../public/js/input.js";
@@ -175,10 +175,14 @@ describe("queued Pro key presses", () => {
     return result;
   }
 
-  it("only backs off sustained high-speed key pressure without slip feedback", () => {
-    const old = trace(true), q = trace(false);
-    expect(q).toEqual(trace(false, { slip: -.99 }));
-    expect(q.slice(0, 3)).toEqual(old.slice(0, 3));
+  it.each([
+    [60, 200 / 3.6], [79, 60], [80, 50], [120, 55],
+  ])("only backs off sustained key pressure without slip feedback at %i ticks and %f m/s", (lead, speed) => {
+    const options = { lead, speed };
+    const old = trace(true, options), q = trace(false, options);
+    expect(q).toEqual(trace(false, { ...options, slip: -.99 }));
+    const unchanged = lead < 80 ? 20 : 3;
+    expect(q.slice(0, unchanged)).toEqual(old.slice(0, unchanged));
     expect(q.some((c, i) => c.brake < old[i].brake)).toBe(true);
     for (let i = 0; i < q.length; i++) {
       expect(q[i]).toEqual({ ...old[i], brake: q[i].brake });
@@ -191,11 +195,36 @@ describe("queued Pro key presses", () => {
 
   it("leaves shorter queues, taps, fine control, handbrake and other setups alone", () => {
     for (const options of [
-      { lead: 0 }, { lead: 10 }, { lead: 79 }, { tap: 3 }, { speed: 49 },
+      { lead: 0 }, { lead: 10 }, { lead: 59, speed: 70 }, { lead: 79 },
+      { lead: 60, speed: 199.99 / 3.6 }, { lead: 80, speed: 179.99 / 3.6 },
+      { tap: 3 }, { lead: 60, speed: 60, tap: 3 }, { speed: 49 },
       { key: "ShiftLeft" }, { key: "Space" }, { wet: true }, { auto: true },
       { level: "normal" }, { level: "easy" }, { setup: { ...STOCK, bias: 4 } },
       { setup: { ...STOCK, bias: -4 } }, { setup: { ...STOCK, wing: 1 } },
     ]) expect(trace(false, options)).toEqual(trace(true, options));
+  });
+
+  it("cancels a medium queue on acceleration or early drain and resets on release", () => {
+    const q = new QueuedKeyBrake();
+    for (let i = 0; i < 6; i++) q.limit(.025, { tick: 0, speed: 60 }, false);
+    const sample = (speed, lead = 60, pressed = true) =>
+      q.limit(.025, { tick: q.next - lead, speed }, pressed);
+
+    // Press with six groups pending. The first correction could be command 21.
+    for (const cancel of ["acceleration", "drain", "none"]) {
+      expect(sample(58)).toBe(1);
+      expect(sample(cancel === "acceleration" ? 59 : 58)).toBe(1);
+      for (let i = 2; i < 20; i++) expect(sample(54)).toBe(1);
+      if (cancel === "none") {
+        expect(sample(52.1)).toBe(1);
+        expect(sample(52)).toBeLessThan(.98 * brakePedalAt(52));
+        expect(sample(45, 0)).toBeCloseTo(.98 * brakePedalAt(45));
+      } else {
+        expect(sample(52, cancel === "drain" ? 59 : 60)).toBe(1);
+        expect(sample(51)).toBe(1);
+      }
+      expect(sample(45, cancel === "none" ? 0 : 60, false)).toBe(1);
+    }
   });
 
   it("leaves a calibrated physical pedal in charge even with a brake key held", () => {
@@ -235,11 +264,11 @@ describe("queued Pro key presses", () => {
 
 // Stream timed 40 Hz inputs through the production online pedal interpreter.
 // The car is stepped 400 times a second, even during bursts of input collection.
-async function queuedStop(track, kmh, lag, gas, turn, baseline) {
+async function queuedStop(track, kmh, lag, gas, turn, baseline, release = 18) {
   const sim = await Sim.instantiate(module);
   let { s } = launch(sim, track, false, kmh);
   const input = onlineInput(sim, baseline), pedals = new OnlinePedals();
-  const commands = [], applied = {}, start = 28, release = 18;
+  const commands = [], applied = {}, start = 28;
   let distance = 0, locked = 0, yaw = 0, status = 0, ticks = 0, entry, off;
   while (turn ? ticks < 10 * (start + release + 30) : s.speed * 3.6 > 10) {
     if (ticks > 12 * HZ) throw Error("Car did not stop");
@@ -286,6 +315,7 @@ async function queuedStop(track, kmh, lag, gas, turn, baseline) {
 }
 
 it.each([
+  ["oval", 210, 60, false], ["oval", 210, 70, false], ["gp", 216, 79, false],
   ["oval", 210, 80, false], ["oval", 250, 200, true],
   ["gp", 193, 112, false], ["rot-916936", 207, "varying", true],
   ["rot-916937", 182, 91, true],
@@ -299,10 +329,19 @@ it.each([
   expect(old.locked).toBeGreaterThan(0);
 });
 
-it.each([-1, 1])("keeps steering and releases to coast while trailing into turn %i", async dir => {
-  const old = await queuedStop(oval, 200, "varying", false, dir, true);
-  const current = await queuedStop(oval, 200, "varying", false, dir, false);
+it("preserves a throttle-to-brake stop when the queued car is still gaining speed", async () => {
+  const old = await queuedStop(oval, 243, 75, true, 0, true);
+  const current = await queuedStop(oval, 243, 75, true, 0, false);
+  expect(current).toEqual(old);
+});
+
+it.each([
+  [-1, 210, 60, 29], [1, 210, 60, 29], [-1, 200, "varying", 18], [1, 200, "varying", 18],
+])("keeps steering and releases to coast while trailing into turn %i from %i km/h at lead %s", async (dir, kmh, lag, release) => {
+  const old = await queuedStop(oval, kmh, lag, false, dir, true, release);
+  const current = await queuedStop(oval, kmh, lag, false, dir, false, release);
   expect(current.entry).toBe(old.entry);
+  expect(current.commands.some((q, i) => q.brake < old.commands[i].brake)).toBe(true);
   expect(current.commands.some(q => dir * q.steer > 2500)).toBe(true);
   expect(current.yaw).toBeGreaterThan(.1);
   expect(current.off).toBeLessThanOrEqual(old.off);
