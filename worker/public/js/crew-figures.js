@@ -128,7 +128,9 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
       scale += x * x;
     }
     const roll = 1 - clamp(dot / (scale || 1), -1, 1);
-    const cloth = e * (0.53 + 0.62 * roll) * (0.7 + 0.70 * e);
+    // A sleeve rolling nearly inside out has little spare material.
+    // Taper the expansion once the two arm segments turn past square.
+    const cloth = e * (0.36 + roll * (1.32 - 0.53 * roll)) * (0.7 + 0.70 * e);
     move(f, b + 24, 0, 0, -0.013 * cloth);
     widen(f, b + 24, 1 + 0.12 * cloth, 1, 1 + 0.27 * cloth);
     const w = b + 48;
