@@ -21,7 +21,7 @@ import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MA
 import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { rimDeg } from "./onboard-motion.js";
+import { gearLabel, rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { LocalRaceRecorder, incidentList, raceTime } from "./race-incidents.js";
@@ -2019,7 +2019,7 @@ const _raceReplayPlayerSnap = {
   pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, steer: 0, rpm: 900, gear: 1,
   drs: 0, damage: 0, wSpin: 0, compound: "S", flags: 0,
 };
-// Wheel centres in the car group's own frame at rest (the recording keeps no per-wheel travel)
+// Rest positions for body-only recordings without a wheel channel.
 const _raceReplayWheelOffs = [
   new THREE.Vector3(-0.84, 0.024, 1.3),
   new THREE.Vector3(0.84, 0.024, 1.3),
@@ -6223,7 +6223,8 @@ function openRaceReplay(review = null, incident = null) {
   const startTime = incident?.clip.startTime ?? recording.getStartTime();
   const endTime = incident?.clip.endTime ?? recording.getEndTime();
   const duration = Math.max(0.1, endTime - startTime);
-  const rivalMeta = review ? fleet(aiRace, review.log.cars, review.log.seat, review.practice) : aiRace.cars.map((c) => ({
+  const rivalMeta = review ? fleet(aiRace, review.log.cars, review.log.seat, review.practice) : aiRace.cars.map((c, i) => ({
+    i: i + 1,
     id: c.profile?.id || "",
     code: c.profile?.code || "AI",
     hexCss: c.hexCss || "#fff",
@@ -6264,6 +6265,7 @@ function openRaceReplay(review = null, incident = null) {
   document.body.classList.add("reviewing", "racing");
   if (!review) {
     document.body.classList.add("localReview");
+    document.body.classList.toggle("localPedals", !!recording.motion);
     $("review").setAttribute("aria-label", "Race replay");
     showCar(true, true);
   }
@@ -6344,7 +6346,7 @@ function exitRaceReplay() {
   $("saveClip").hidden = !clip.able;
   raceReplayViewer = null;
   if (!panel) {
-    document.body.classList.remove("localReview");
+    document.body.classList.remove("localReview", "localPedals");
     $("review").setAttribute("aria-label", "Lap replay");
     $("reviewIncident").hidden = $("reviewBrake").hidden = true;
     $("replayGates").replaceChildren();
@@ -9062,6 +9064,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       pitMgr.step(DT_MS / 1000, curr, sim, fastLaneBlocked, plannedPitCompound());
     }
     if (isLiveAiRace()) {
+      raceReplayRec.stepWheels(curr);
       aiRace.setPlayerDrs(sim.drsOpen() > .5);
       aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack, 0);
       if (aiRace.phase === "racing" && sim.setDraftFactor) {
@@ -9504,7 +9507,8 @@ function drawRaceReplayFrame(now, dtMs) {
   if (count < 1) return;
   rv.carCount = count;
   const p = _raceReplaySamplePool[0];
-  const motion = rv.review?.motion[rv.review.log.seat];
+  const poses = rv.recording.motion;
+  const motion = poses?.[rv.review?.log.seat ?? 0];
   const localEye = !rv.review && isCockpitLike(cameraMode);
   const playerGone = !!rv.review && !!(p.flags & 64);
   if (rv.review) showCar(!playerGone, true);
@@ -9530,21 +9534,25 @@ function drawRaceReplayFrame(now, dtMs) {
     car.worldToLocal(_wheelLocals[i]);
   }
   car.userData.updateSuspension?.(_wheelLocals, null);
-  if (motion) car.userData.updateTelemetry?.(motion);
+  if (rv.review) car.userData.updateTelemetry?.(motion);
   else if (rv.localTelemetry) {
     // Use the recorded inputs to pose the rim and instruments, and let the
     // full player rig switch the halo and helmet with the selected camera.
     // No extra mirror render or reads from the parked live simulation.
-    const t = rv.localTelemetry;
+    const t = motion ?? rv.localTelemetry;
+    t.virtualWheel = rv.localTelemetry.virtualWheel;
+    t.unit = rv.localTelemetry.unit;
     t.timeSec = rv.timeSec;
     t.cameraMode = cameraMode;
     t.speed = p.speed;
     t.gear = p.gear;
     t.rpm = p.rpm;
-    t.steerAngle = p.steer * 0.42;
-    t.rimAngle = rimDeg(p.steer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
-    t.brake = p.flags & 2 ? 0.85 : 0;
-    t.drs = Boolean(p.drs);
+    if (!motion) {
+      t.steerAngle = p.steer * 0.42;
+      t.rimAngle = rimDeg(p.steer) * Math.PI / 180;
+      t.brake = p.flags & 2 ? 0.85 : 0;
+      t.drs = Boolean(p.drs);
+    }
     t.wetness = lighting.wetness;
     t.darkness = lighting.darkness;
     car.userData.updateTelemetry?.(t);
@@ -9564,7 +9572,9 @@ function drawRaceReplayFrame(now, dtMs) {
     showRaceDents(_raceTape.time);
   }
   _rrFxState.speed = playerGone ? 0 : p.speed;
-  _rrFwd.set(0, 0, p.speed).applyQuaternion(car.quaternion).toArray(_rrFxState.linVel);
+  if (motion?.linVel) _rrFwd.fromArray(motion.linVel);
+  else _rrFwd.set(0, 0, p.speed).applyQuaternion(car.quaternion);
+  _rrFwd.toArray(_rrFxState.linVel);
   _rrFx.frozen = playerGone || !(rv.playing && lighting.wetness > 0.3); // rain falls and the wheels throw spray while it plays
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
@@ -9579,6 +9589,7 @@ function drawRaceReplayFrame(now, dtMs) {
     const s = _raceReplaySamplePool[i + 1];
     const meta = rv.rivalMeta[i];
     const mesh = meta?.mesh;
+    const pose = poses?.[meta.i];
     const gone = ((s.flags | 0) & 64) !== 0; // the crew has it, or has taken it away
     if (mesh) {
       mesh.visible = !gone;
@@ -9587,8 +9598,14 @@ function drawRaceReplayFrame(now, dtMs) {
       mesh.position.set(s.x, rv.review ? s.y : s.y + 0.30, s.z);
       mesh.quaternion.set(s.qx, s.qy, s.qz, s.qw);
       if (rv.review) mesh.translateY(SHELL_Y);
-      if (rv.review) drawRival(mesh, rv.review.motion[meta.i]);
-      else mesh.userData.setWheelPose?.(s.steer * 0.42, s.wSpin, (s.flags & 2) ? 0.7 : 0, lighting.wetness, s.speed);
+      if (rv.review) drawRival(mesh, pose);
+      else {
+        mesh.userData.setWheelPose?.(s.steer, pose?.spin ?? s.wSpin, (s.flags & 2) ? 0.7 : 0, lighting.wetness, s.speed);
+        if (pose && !gone && i === tvFocusIdx) {
+          pose.wetness = lighting.wetness;
+          mesh.userData.updateTelemetry?.(pose);
+        }
+      }
     }
     if (i < aiContactPatches.length) {
       _aiPatchPose.pos[0] = s.x;
@@ -9604,8 +9621,8 @@ function drawRaceReplayFrame(now, dtMs) {
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
     fSnap.s = (_stationFromXZ(s.x, s.z) / track.S) * (aiRace.geom.totalLen || 1000);
     fSnap.speed = s.speed;
-    fSnap.brake = rv.review ? rv.review.motion[meta.i].brake : (s.flags & 2) ? 0.85 : 0;
-    fSnap.lockup = rv.review ? rv.review.motion[meta.i].lockup : (s.flags & 4) ? 0.85 : 0;
+    fSnap.brake = pose?.brake ?? ((s.flags & 2) ? 0.85 : 0);
+    fSnap.lockup = pose?.lockup ?? ((s.flags & 4) ? 0.85 : 0);
     fSnap.spinning = (s.flags & 8) !== 0;
     fSnap.pitState = (s.flags & 1) ? "in_pit_lane" : "track";
     fSnap.retired = s.speed < 1;
@@ -9662,7 +9679,7 @@ function drawRaceReplayFrame(now, dtMs) {
 
   rv.inspector?.update(tvFocusIdx);
   const focusSlot = (tvFocusIdx >= 0 && tvFocusIdx < nRivals) ? _raceReplaySamplePool[tvFocusIdx + 1] : p;
-  const focusMotion = tvFocusIdx >= 0 && tvFocusIdx < nRivals ? rv.review?.motion[rv.rivalMeta[tvFocusIdx].i] : motion;
+  const focusMotion = tvFocusIdx >= 0 && tvFocusIdx < nRivals ? poses?.[rv.rivalMeta[tvFocusIdx].i] : motion;
   const focusBrake = focusMotion?.brake ?? ((focusSlot.flags & 2) ? 0.85 : 0);
   const focusObj = (tvFocusIdx >= 0 && tvFocusIdx < nRivals && rv.rivalMeta[tvFocusIdx]?.mesh)
     ? rv.rivalMeta[tvFocusIdx].mesh
@@ -9670,18 +9687,18 @@ function drawRaceReplayFrame(now, dtMs) {
   const focusCode = (tvFocusIdx >= 0 && tvFocusIdx < nRivals)
     ? (rv.rivalMeta[tvFocusIdx]?.code || `AI${tvFocusIdx + 1}`)
     : (rv.review ? gridLabel(rv.review.log.seat, rv.review.practice) : _infoBoardCachedCode || "YOU");
-  const kmh = Math.round(focusSlot.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = String(Math.max(1, focusSlot.gear | 0));
+  const kmh = Math.round(focusSlot.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
   if (kmh !== _lastSpeedInt) { _lastSpeedInt = kmh; setText(speedEl, String(kmh)); }
   if (gearEl && gearEl.textContent !== gearShown) gearEl.textContent = gearShown;
-  if (focusMotion) reviewGauges(focusMotion, focusCode);
-  else if (!rv.review) {
+  if (rv.review) reviewGauges(focusMotion, focusCode);
+  else {
     refreshRevLights(focusSlot.rpm, SHIFT_LIGHT_RPM, false, false, 0);
-    const rpm = Math.round(focusSlot.rpm);
-    if (rpm !== _lastRpmInt) { _lastRpmInt = rpm; setText(revsEl, rpm + " RPM"); }
+    refreshPedals(focusSlot.rpm, focusBrake, focusMotion?.throttle ?? 0, focusSlot.speed, lighting.wetness > .35);
+    gearEl.classList.remove("pop");
     setText(shiftModeEl, focusCode);
-    const brake = $("reviewBrake"), released = !(focusSlot.flags & 2);
+    const brake = $("reviewBrake"), released = focusBrake <= .2;
     if (brake.hidden !== released) brake.hidden = released;
-    flagLockEl?.classList.toggle("on", Boolean(focusSlot.flags & 4));
+    flagLockEl?.classList.toggle("on", focusMotion ? focusMotion.lockup > 0 : Boolean(focusSlot.flags & 4));
     flagDrsEl?.classList.toggle("on", Boolean(focusSlot.drs));
   }
 
@@ -9820,7 +9837,7 @@ function drawRaceReplayFrame(now, dtMs) {
     audio.setStill(false);
     const focusInPit = (focusSlot.flags & 1) !== 0;
     const focusRpm = focusSlot.rpm > 800 ? focusSlot.rpm : (950 + focusSlot.speed * 185);
-    const focusGear = focusSlot.gear >= 1 ? focusSlot.gear : 1;
+    const focusGear = focusSlot.gear ?? 1;
     const focusThr = focusMotion?.throttle ?? (focusBrake > 0.2 ? 0 : Math.max(0.08, Math.min(1, (focusRpm - 1800) / 5200)));
     _rrAudioRpm = focusRpm;
     _rrAudioGear = focusGear;
@@ -9830,17 +9847,17 @@ function drawRaceReplayFrame(now, dtMs) {
     _rrAudioState.pos[1] = focusSlot.y;
     _rrAudioState.pos[2] = focusSlot.z;
     const fqx = focusSlot.qx, fqy = focusSlot.qy, fqz = focusSlot.qz, fqw = focusSlot.qw;
-    _rrAudioState.linVel[0] = 2 * (fqx * fqz + fqw * fqy) * focusSlot.speed;
-    _rrAudioState.linVel[1] = 2 * (fqy * fqz - fqw * fqx) * focusSlot.speed;
-    _rrAudioState.linVel[2] = (1 - 2 * (fqx * fqx + fqy * fqy)) * focusSlot.speed;
+    _rrAudioState.linVel[0] = focusMotion?.linVel?.[0] ?? 2 * (fqx * fqz + fqw * fqy) * focusSlot.speed;
+    _rrAudioState.linVel[1] = focusMotion?.linVel?.[1] ?? 2 * (fqy * fqz - fqw * fqx) * focusSlot.speed;
+    _rrAudioState.linVel[2] = focusMotion?.linVel?.[2] ?? (1 - 2 * (fqx * fqx + fqy * fqy)) * focusSlot.speed;
     _rrAudioState.quat[0] = fqx;
     _rrAudioState.quat[1] = fqy;
     _rrAudioState.quat[2] = fqz;
     _rrAudioState.quat[3] = fqw;
     _rrAudioState.wheels = focusMotion?.wheels ?? _rrAudioWheels;
-    if (!focusMotion) {
+    if (!focusMotion?.wheels) {
       const focusLock = (focusSlot.flags & 4) ? -0.45 : 0;
-      const latSlipEst = Math.max(-0.22, Math.min(0.22, focusSlot.steer * Math.min(1, focusSlot.speed / 35) * 0.16));
+      const latSlipEst = Math.max(-0.22, Math.min(0.22, (focusMotion?.steer ?? focusSlot.steer) * Math.min(1, focusSlot.speed / 35) * 0.16));
       for (let w = 0; w < 4; w++) {
         _rrAudioWheels[w].slipAngle = latSlipEst;
         _rrAudioWheels[w].slipRatio = w < 2 ? focusLock : 0;
@@ -9856,7 +9873,7 @@ function drawRaceReplayFrame(now, dtMs) {
       || camera.userData.tvArchetype === "rearwing"
     ) ? "tcam" : cameraMode;
     audio.update(
-      _rrAudioState, focusThr, focusMotion ? _reviewAudioSim : _rrAudioSim, dtMs, false, false, focusBrake,
+      _rrAudioState, focusThr, focusMotion?.wheels ? _reviewAudioSim : _rrAudioSim, dtMs, false, false, focusBrake,
       audioCamMode, lighting.wetness, camera.position, rv.rate, null, 0, null, _rrAudioExtras,
     );
 
@@ -9888,7 +9905,7 @@ function drawRaceReplayFrame(now, dtMs) {
       const doppler = Math.max(0.72, Math.min(1.32, 343 / (343 - Math.max(-95, Math.min(95, toward)))));
       const pan = Math.max(-0.92, Math.min(0.92, (dx * rx + dy * ry + dz * rz) / Math.max(3.0, dist)));
       if (s.rpm < 500 && s.speed < 0.5) continue; // a wreck: its engine is off, or the car is gone
-      const rivalMotion = i ? rv.review?.motion[rv.rivalMeta[i - 1].i] : motion;
+      const rivalMotion = i ? poses?.[rv.rivalMeta[i - 1].i] : motion;
       const sBrake = rivalMotion?.brake ?? ((s.flags & 2) ? 0.85 : 0);
       const sRpm = s.rpm > 800 ? s.rpm : (1100 + s.speed * 185);
       slot.id = i === 0 ? "__player__" : (rv.rivalMeta[i - 1]?.id || rv.rivalMeta[i - 1]?.code || `rr_${i}`);
@@ -9899,7 +9916,7 @@ function drawRaceReplayFrame(now, dtMs) {
       slot.throttle = rivalMotion?.throttle ?? (sBrake > 0.2 ? 0.08 : Math.max(0.12, Math.min(1, (sRpm - 1600) / 5200)));
       slot.brake = sBrake;
       slot.speed = s.speed;
-      slot.gear = s.gear >= 1 ? s.gear : 1;
+      slot.gear = s.gear ?? 1;
       slot.lockup = rivalMotion?.lockup ?? ((s.flags & 4) ? 0.85 : 0);
       slot.pop = (s.flags & 16) ? 0.75 : 0;
       slot.x = s.x;
@@ -11537,7 +11554,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (telemetry.lockup) pFlags |= 4;
     if (backfireNow > 0.2) pFlags |= 16;
     _raceReplayPlayerSnap.flags = pFlags;
-    raceReplayRec.recordFrame(aiRace.raceElapsedMs * 0.001, _raceReplayPlayerSnap, aiRace.cars);
+    const rim = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
+    raceReplayRec.recordFrame(aiRace.raceElapsedMs * 0.001, _raceReplayPlayerSnap, aiRace.cars, curr, sim, command, rim);
   }
 
   const visualWetNow = !!(sim.wet ?? wet) || lighting.wetness > 0.35;
@@ -12232,7 +12250,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       rpmBarEl.style.display = "block";
     }
     const g = sim.gear();
-    const gearTxt = g === 0 ? "R" : String(g ?? 1);
+    const gearTxt = gearLabel(g);
     if (gearEl.textContent !== gearTxt) {
       const hadGear = gearEl.textContent !== "";
       gearEl.textContent = gearTxt;
