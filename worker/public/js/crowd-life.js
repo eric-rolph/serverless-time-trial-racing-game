@@ -3176,7 +3176,16 @@ export class CrowdLife {
   /** Free people react; so do the crew leaning on the pit wall. */
   _canReact(a) { return !a.busy || a.act === A_LEAN_WALL; }
 
-  _reactAll(act, dur, maxDist, px, pz, lookMode, py = 0) {
+  // A passing car brings the nearest rows to life in turn. A few
+  // enthusiasts always clap. Wins get the whole stand on its feet.
+  finishPass(p, level) {
+    if (!this._enabled || this._inc.hurt || this._quiet.on) return;
+    const act = level > 2 ? A_JUMP : level > 0 ? A_CHEER : A_CLAP;
+    this._celebrateT = Math.max(this._celebrateT, 2 + level);
+    this._reactAll(act, 2.2 + .7 * level, 89, p.x, p.z, L_CAR, p.y, level);
+  }
+
+  _reactAll(act, dur, maxDist, px, pz, lookMode, py = 0, finish = -1) {
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
       if (!a.active || a.taken || a.cast || a.panicStage || a.dodge || (a.attachTo >= 0 && act !== A_CHEER)) continue;
@@ -3195,6 +3204,15 @@ export class CrowdLife {
         else if (s < 0.38) ra = A_CLAP;
         else if (s > 0.82 && act === A_JUMP) ra = A_CHEER;
         else if (s > 0.56 && act === A_JUMP && this._handsFree(a)) ra = A_JOY;
+      }
+      if (finish >= 0) {
+        if (a.reactT > .5 || (s * 7.59) % 1 > .24 + .19 * finish) continue;
+        if (!this._subdued && this._handsFree(a) && a.stand < 0 && !a.moving) {
+          const pick = (s * 13.7) % 1;
+          if (pick < .14) ra = A_THUMBS_UP;
+          else if (finish >= 2 && pick < .32) ra = A_WAVE;
+          else if (finish >= 3 && pick < .47) ra = A_DANCE;
+        }
       }
       if (act === A_PHONE && a.propR < 0) ra = s < 0.5 ? A_CHEER : A_CLAP;
       if (act === A_GASP && s > 0.7) ra = A_HANDS_HEAD;

@@ -276,7 +276,8 @@ class Actor {
     this.wait = 0;
     if (o.kit && !on) {
       this.fig ??= o.figures[this.slot];
-      this.fig.dress(this.team, this.seed % 1013);
+      this.fig.dress(this.team, info.portrait == null ? this.seed % 1013 : 27);
+      if (info.portrait != null) this.fig.setPortrait(info.portrait);
       this._swap(true);
       this.draw(o._inside(this));
     }
@@ -333,6 +334,7 @@ class Actor {
     } else this._swap(false);
     if (this.fig) {
       this.fig.seat(null);
+      if (this.info.portrait != null) this.fig.setPortrait(null);
       this.fig.mesh.visible = false;
     }
     this.on = this.knocked = false;
@@ -985,7 +987,7 @@ class Actor {
     this.way = true;
   }
   /** From the belts to the ground, clear of the car. */
-  *leave(fast) {
+  *leave(fast, celebrate = false) {
     const m = this.m,
       s = this.side,
       F = s > 0 ? 1 : 0,
@@ -1094,8 +1096,41 @@ class Actor {
       }
       if (!G && this.level() && !this.fire && this.cond === "ok") yield* this.wheelOn(); // the rule asks for it; nobody does it in smoke, on a slope of a car or with sore ribs
     }
+    if (celebrate) {
+      // Both feet are planted on the sidepod. Leave both hands free for
+      // the wheel and halo until now, then lift the lid with both gloves.
+      while (!m.feet[0].done || !m.feet[1].done) yield 0;
+      yield* this.helmetOff();
+      yield* this.hoodOff();
+      m.lookAt(AT.CAR, s * 2.1, 1.55, 1.6, 4);
+      yield 1.4;
+    }
     yield* this.jump(fast || this.fire);
     if (!this.fire && this.sev > 0.8 && !this.shut) yield* this.steady();
+  }
+  *finish(level) {
+    const m = this.m, s = this.side;
+    this.ahead();
+    yield .55;
+    yield* this.leave(false, true);
+    this.face = this.carYaw + s * .36;
+    m.lookAt(AT.CAR, s * 1.9, 1.54, 2.5, 5);
+    yield .85;
+    if (level >= 3) {
+      this.mark("punches the air");
+      for (let i = 0; i < level - 1; i++) {
+        m.hand(1, AT.CHEST, [-.29, .31, .24], [.90, .25, .24], [0, .9, -.2], .3,
+          { grip: "fist", pole: [-.62, -.9, -.25] });
+        yield .34;
+        m.hand(1, AT.CHEST, [-.28, .68, .13], [.65, .1, -.45], [0, .9, -.18], .28,
+          { grip: "fist", pole: [-.77, -.1, -.6] });
+        yield .45;
+      }
+    }
+    if (level > 0) yield* this.wave(2 + level);
+    else { m.sNod.v += .6; yield .48; yield* this.thumb(1, false, 1.7); }
+    this.mark("home");
+    yield 1.35;
   }
   /** Does the car stand on the ground more or less as it was built to? */
   level() {
@@ -1240,6 +1275,7 @@ class Actor {
     const swing = (out, down, ahead, offset, curl, time) => {
       for (let i = 0; i < 2; i++) {
         const sign = sg(i), lead = sign * s;
+        if (!this.free(i)) continue; // the helmet stays in the carrying hand
         m.hand(i, AT.CHEST, [sign * (out - 0.018 * lead), down + 0.018 * lead, ahead + offset * lead],
           [sign * 0.14, -0.82, 0.56], [-sign * 0.84, -0.42, -0.32], time * (1 - 0.04 * lead),
           { grip: curl, pole: [sign * 0.52, -1, -0.93] });
@@ -1299,8 +1335,8 @@ class Actor {
     m.onFeet(0.62);
     m.bend(0.06, 0, 0, 0.6);
     this.face = yaw;
-    m.rest(0, 0.7);
-    m.rest(1, 0.75);
+    if (this.free(0)) m.rest(0, 0.7);
+    if (this.free(1)) m.rest(1, 0.75);
     yield 0.42;
   }
   *overNose() {
@@ -3332,6 +3368,32 @@ export class DriverScene {
       }
     }
   }
+  /** Borrow one idle rig for the parked car. No rescue event, injuries,
+   *  radio messages or updates to any other actor during a finish film. */
+  finishDriver({ model, side, portrait, level }) {
+    this.prepare();
+    const a = this.actors.find(actor => !actor.on);
+    if (!a) return null;
+    a.begin({ pos: model.position, quat: model.quaternion, model, condition: "ok", severity: 0, portrait });
+    a.side = a.st.side = side; // the landing strip between the two lines of mechanics
+    a.bare = a.shut = false;
+    a.radioT.it = null;
+    a.pace = .87;
+    a.it = a.finish(level);
+    return {
+      get phase() { return a.st.phase; },
+      get head() { return a.m.body.pos[BONES.head]; },
+      get landed() { return a.onGround; },
+      get done() { return !a.it; },
+      update(dt) {
+        const steps = Math.max(1, Math.ceil(dt * 60));
+        for (let i = 0; i < steps; i++) a.update(dt / steps);
+        a.draw();
+      },
+      close() { a.end(true); },
+    };
+  }
+
   /** How fast each vehicle moves, from where it was: x, z, vx, vz. */
   _drives(h) {
     const S = this._seen, V = this.vehicles;
