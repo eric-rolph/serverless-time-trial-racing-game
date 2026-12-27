@@ -6,9 +6,9 @@ import { RaceReplayRecorder } from "../public/js/replay.js";
 import { STATUS, TICK_RATE } from "../public/js/sim.js";
 import { club, create, park } from "./online-club.js";
 
-async function field(seat) {
+async function field(seat, revision) {
   const sims = [...(await create()).sims, ...(await create()).sims];
-  const world = new OnlineWorld(sims, club);
+  const world = new OnlineWorld(sims, club, revision);
   for (const [i, when, fault] of [[seat, 13, STATUS.LIMITS], [2, 27, STATUS.LAP_INVALID]]) {
     const sim = sims[i], step = sim.step.bind(sim);
     sim.step = (...args) => step(...args) | (world.tick === when ? fault : 0);
@@ -26,12 +26,19 @@ function record(world, seat, ticks) {
   return tape.finish(race);
 }
 
-it.each([0, 1])("keeps eliminated human %i and AI visible until the exact incident, including a rewind", async offender => {
-  const world = await field(offender);
+it.each([1, 2, 3, 4].flatMap(v => [[0, v], [1, v]]))("keeps human %i and AI through the incident in v%i, including a rewind", async (offender, revision) => {
+  const world = await field(offender, revision);
   const log = record(world, offender, 65);
   expect(log.incidents.map(e => e.tick)).toEqual([13, 27]);
   for (const seat of [0, 1]) {
-    const view = await replayReview({ ...log, seat }, await field(offender));
+    const view = await replayReview({ ...log, seat }, await field(offender, revision));
+    for (const t of [12, 13, 14, 21, 65, 13]) {
+      // Both requests stay on the tape after one human is out.
+      expect(view.inputsAt(t)[offender]).toEqual(park);
+      const { requested } = view.drivingAt(t);
+      expect(requested[offender]).toEqual(t > 13 ? null : park);
+      expect(requested[1 - offender]).toEqual(park);
+    }
     expect(view.aiAt(27, 2)).toEqual(expect.objectContaining({ steer: expect.any(Number) }));
     expect(view.aiAt(28, 2)).toBeNull();
     expect(view.aiAt(0, 3)).toEqual({ steer: 0, throttle: 0, brake: 0 });
