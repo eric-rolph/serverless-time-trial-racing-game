@@ -68,6 +68,10 @@ export function validateSample(sample, reference) {
     keys(s, ["id", "gear", "rpm", "entryKmh", "commands", "states", "value", ...(bump ? ["control"] : reference.edition === 1 ? [] : ["observation"])]);
     assert.equal(id, s.id);
     assert(Number.isInteger(s.gear)); number(s.gear, 1, 8, "gear");
+    if (inputs[i].approach === "third-115") {
+      assert.equal(s.gear, 3, "Apex preparation gear mismatch");
+      number(s.entryKmh, 115.076, 115.084, "approach speed");
+    }
     number(s.rpm, 0, 30000, "rpm");
     number(s.entryKmh, entryKmh - .25, entryKmh + .25, "entry speed");
     digest(s.commands); digest(s.states);
@@ -138,7 +142,11 @@ function condition(group, rows, input) {
   }));
   return {
     gear: group.condition.gear, rpm: range(trials.map(t => t.rpm)), reference,
-    ...(input.kind === "brake" ? { brakeLimits: brakeLimits(input, group.condition.rateHz) } : {}),
+    ...(input.kind === "brake" ? {
+      brakeLimits: brakeLimits(input, group.condition.rateHz),
+      rotorC: [0, 1, 2, 3].map(i => range(trials.map(t => t.brakeState.rotorC[i]))),
+      filteredThrottleMax01: range(trials.map(t => t.brakeState.filteredThrottleMax01)),
+    } : {}),
     apex: rows.map(row => ({ gear: row.gear, rpm: row.rpm, ...row.observation })),
   };
 }

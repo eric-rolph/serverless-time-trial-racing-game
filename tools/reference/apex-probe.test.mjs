@@ -9,6 +9,20 @@ const path = new URL("../../assets/practice/ar01.wasm", import.meta.url);
 const moduleCache = new Map();
 const near = (x, y, tolerance) => assert(Math.abs(x - y) <= tolerance, x + " vs " + y);
 
+test("115 to 65 km/h approach reaches third gear and measures the actual pedal at entry", async () => {
+  const input = { id: "stop-01", kind: "brake", entryKmh: 115, exitKmh: 65,
+    brake01: .25, rampS: .12, approach: "third-115" };
+  const { scenarios: [stop] } = await runApexProbe([input], { moduleCache });
+  assert.deepEqual(stop.input, input);
+  assert.equal(stop.entry.gear, 3);
+  near(stop.metrics.entryKmh, 115.08, .004);
+  assert(stop.entry.speedRangeKmh.every(v => Math.abs(v - 115) <= .25));
+  assert(stop.observation.brakeLeadS > 0 && stop.observation.brakeLeadS < input.rampS);
+  near(stop.observation.brakeAtEntry01, stop.observation.brakeLeadS * .25 / .12, 1 / 65535);
+  for (const invalid of [{ entryKmh: 116 }, { approach: "unknown" }, { rampS: .09 }])
+    await assert.rejects(runApexProbe([{ ...input, ...invalid }]), /approach/);
+});
+
 test("seven stock cases reproduce across three fresh instances with signed, measured outputs", async () => {
   const counts = new Map();
   const report = await runApexProbe(DEFAULT_SCENARIOS, {
