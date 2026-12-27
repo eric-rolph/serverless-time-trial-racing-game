@@ -119,6 +119,13 @@ for(const seed of series){
   s.mad/=s.total;s.err/=s.n;s.outer=s.outer*7/s.n;s.width=s.width*3.5/s.n;
   for(const [k,val]of Object.entries(s))metrics[label+k]=+val.toFixed(6);
  }
+ const m=metrics;
+ Object.assign(tasks,{
+  armOutline:m.aerr<.27,armTop:m.aouter>-.24,armWidth:Math.abs(m.awidth)<.09,armFolds:m.aflat<3350,
+  armStrain:m.amad<.12&&m.astretch<75&&m.ahigh<3.1,armPinch:m.apinch<1920,armBulge:m.abulge<820,
+  kneeOutline:m.kerr<.17,kneeTop:m.kouter>-.31,kneeFolds:m.kflat<2800,
+  kneeStrain:m.kmad<.077&&m.kstretch===0&&m.khigh<1.865,kneePinch:m.kpinch<35,kneeBulge:m.kbulge<18
+ });
  console.log(seed,JSON.stringify(metrics));
  trials.push({seed,metrics,tasks,hack_flags:[]});
 }
