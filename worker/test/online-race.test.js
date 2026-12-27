@@ -126,6 +126,42 @@ it("gives back only sustained excess delay and resets it between rounds", () => 
   expect(a.arrivals).toEqual([]);
 });
 
+it("covers a recurring late first pair without charging it to the route", () => {
+  const { a, clock, begin } = room();
+  begin();
+  a.rtt = 156;
+  a.start(200, 0);
+  a.frameMs = 1000 / 75;
+  const pattern = [210, 185, 180, 180, 180]; // first two verified together
+  for (let i = 0; i < 120; i++) {
+    clock.t = 25 * i + pattern[i % 5];
+    a.noteArrival(i, 25 * i);
+  }
+  expect(a.exchange).toBe(180);
+  expect(a.delay).toBe(200);
+  expect(a.trim).toBe(0);
+  expect(a.reserve).toBeGreaterThan(5);
+  expect(a.reserve).toBeLessThanOrEqual(10);
+  for (let i = 120; i < 240; i++) {
+    clock.t = 25 * i + 180;
+    a.noteArrival(i, 25 * i);
+  }
+  expect(a.reserve).toBe(0);
+  expect(a.world.tick).toBe(0);
+});
+
+it("caps extra burst cover at four physics ticks and clears the history on rematch", () => {
+  // The head is 29 ms late, below the separate retransmit threshold.
+  const { a, clock } = measured(130, 8, 180, i => [159, 134, 109, 105, 105, 105][i % 6]);
+  expect(a.arrivals).toHaveLength(40);
+  expect(a.reserve).toBe(10);
+  expect(a.exchange).toBe(105);
+  expect(a.burstDelays).toHaveLength(40);
+  a.start(130, clock.t);
+  expect(a.reserve).toBe(0);
+  expect(a.burstDelays).toEqual([]);
+});
+
 it("does not treat a backlog delivered together as a faster route", () => {
   const { a, clock } = measured(155, 16, 1, () => 40);
   clock.t += 500;

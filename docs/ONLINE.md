@@ -130,6 +130,8 @@ The viewer rebuilds the sixteen wheel positions, steering angles, rotations, tyr
 
 A fast display can paint the same car position twice while the next pair of inputs is in transit. Apex keeps up to 40 recent observations from verified pairs. A short history tracks the typical exchange. The slower end of the longer history determines whether to hold up to 16 ms extra for ordinary variation, with up to 6 ms more when input timers are repeatedly late. On a consistently faster connection, the browser gradually gives back up to 100 ms of unused launch delay. It keeps at least one 25 ms group of delay. A missing input stops advancement and uses up the recovered time.
 
+When inputs arrive less than 4 ms apart, Apex counts them as one batch. The quickest exchange still feeds the timing display. The longest wait from a scheduled sample tells the browser whether the first pair regularly arrives late. This can set aside up to 10 ms within the existing allowance. On a steady connection that reserve falls back to zero. Both drivers still have to verify every input.
+
 Run `node tools/online-delay.mjs --links --aids`, then repeat with `--grid`. Use `--seed=2198933` for a second packet sequence. These are simulated ordered links. A retry delays subsequent packets. The table compares the default sequence against the same harness with the previous scheduler at 6db6c49. Each cell uses the larger reading of the two drivers. A held frame is a paint after movement starts with no physics step. Times measure the scheduled input deadline to the first physics step for that group, excluding the first four seconds.
 
 | Connection | Grid | Held frames before / after | Median before / after | p95 before / after |

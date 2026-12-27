@@ -41,8 +41,8 @@ const size = new THREE.Vector4();
 
 /** uniforms: those of the crowd. personAt(flags) says whether somebody is there and 0..3 how he sits or stands. */
 export class CrowdPhones {
-  constructor(uniforms, { REC, PERSON, SMASHED, MODE }) {
-    this.bits = { REC, PERSON, SMASHED, MODE };
+  constructor(uniforms, { REC, PERSON, SMASHED, BANNER, MODE }) {
+    this.bits = { REC, PERSON, SMASHED, BANNER, MODE };
     this.night = uniforms.uCrowdNight;
     this.at = new Float32Array(PHONES * 3);
     this.seed = new Float32Array(PHONES);
@@ -70,13 +70,13 @@ export class CrowdPhones {
 
   /** Picks the people anew when seats were lost or restored. */
   pick(venues) {
-    const { REC, PERSON, SMASHED, MODE } = this.bits, { at, seed } = this;
+    const { REC, PERSON, SMASHED, BANNER, MODE } = this.bits, { at, seed } = this;
     let people = 0, n = 0;
     for (const v of venues) people += v.count;
     const share = Math.min(SHARE, PHONES * 0.94 / Math.max(1, people));
     for (const v of venues) for (let i = 0, o = 0; i < v.count && n < PHONES; i++, o += REC) {
       const a = v.array, fl = a[o + 6], s = fract(a[o + 4] * 413.77 + a[o] * 0.731 + a[o + 2] * 0.377);
-      if (s >= share || !(fl & PERSON) || fl & SMASHED) continue;
+      if (s >= share || !(fl & PERSON) || fl & (SMASHED | BANNER)) continue;
       const stands = fl & MODE & 1, tall = a[o + 7] || 1; // held up in front of the face or over the row before
       at[n * 3] = a[o]; at[n * 3 + 1] = a[o + 1] + (stands ? 1.72 : 1.36) * tall; at[n * 3 + 2] = a[o + 2];
       seed[n++] = s / share;

@@ -124,6 +124,42 @@ describe("crowd-mesh", () => {
     expect(flat.count).toBeGreaterThan(100);
   });
 
+  it("pins four banner hem vertices to the carriers across changes in hand span", () => {
+    const { crowd, stand, see } = world();
+    see([10, 5, -25], [10, 3, 0]);
+    const g = findMesh(crowd.group, /Crowd banners/).geometry;
+    const { iA, aUv, aPart, position } = g.attributes, props = iA.data.array;
+    const people = recordsOf(stand.group).array, holders = [];
+    for (let i = 0; i < people.length; i += REC) if (people[i + FLAGS] & 2048) holders.push(i);
+    expect(g.instanceCount).toBeGreaterThan(0);
+    expect(g.index.count / 3).toBeLessThanOrEqual(40);
+    for (let n = 0; n < g.instanceCount; n++) {
+      const p = n * REC;
+      const pair = holders.filter(i => people[i + 4] === props[p + 4]);
+      expect(pair).toHaveLength(2);
+      expect(props[p + 5]).toBe(0.5);
+      // Car proximity must be sampled at the same point for both holders.
+      const seats = pair.map(i => {
+        const dx = people[i + 13] - props[p + 13];
+        expect(dx + (people[i + 5] - 0.5) * 1.905).toBeCloseTo(0, 4);
+        expect(people[i + 7]).toBe(1);
+        expect(people[i + FLAGS] & (256 | 512 | 1024 | 4096)).toBe(0); // no cup, child, flag or umbrella
+        return dx;
+      });
+      // Local +x is the spectator's left, the opposite of seat order.
+      for (const reach of [0.18, 0.21, 0.23, 0.26]) {
+        const hem = [];
+        for (let i = 0; i < position.count; i++) if (aUv.getY(i) === 0) {
+          hem.push(position.getX(i) + aPart.getY(i) * (reach - 0.22));
+        }
+        for (const seat of seats) for (const side of [-1, 1]) {
+          expect(Math.min(...hem.map(x => Math.abs(x + seat - side * reach)))).toBeLessThan(0.001);
+        }
+        for (let i = 1; i < hem.length; i++) expect(hem[i]).toBeGreaterThan(hem[i - 1]);
+      }
+    }
+  });
+
   it("has watertight indexed bodies within their triangle budgets, facing outward", () => {
     const { crowd } = world(), seen = {};
     crowd.group.traverse((o) => {

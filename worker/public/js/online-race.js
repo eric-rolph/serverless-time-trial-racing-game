@@ -105,6 +105,7 @@ export class OnlineRace {
     this.lastPump = this.frameMs = null;
     this.bridged = 0;
     this.arrivals = [];
+    this.burstDelays = [];
     this.jitter = this.trim = this.wakeLag = 0;
     // Only negotiated buffers can contain probe padding. A fixed delay
     // beyond the allowed launch range still needs a sustained route change.
@@ -235,12 +236,23 @@ export class OnlineRace {
     // one group and smooth over about 400 ms of verified pairs.
     const overdue = collectedAt - (this.zero + i * MS);
     this.wakeLag += (Math.max(0, Math.min(MS, overdue - 1.5)) - this.wakeLag) / 16;
-    // Several disclosures arriving together after a pause are one
-    // observation. Keep the freshest without losing the spike signal.
-    if (now - this.lastArrival < 4) arrivals[arrivals.length - 1] = Math.min(arrivals.at(-1), elapsed);
-    else arrivals.push(elapsed);
+    // A batch counts once. The freshest pair estimates transit, but
+    // the oldest deadline is the one that can stop the displayed car.
+    const bursts = this.burstDelays;
+    const fromDeadline = now - (this.zero + i * MS);
+    if (now - this.lastArrival < 4) {
+      const last = arrivals.length - 1;
+      arrivals[last] = Math.min(arrivals[last], elapsed);
+      bursts[last] = Math.max(bursts[last], fromDeadline);
+    } else {
+      arrivals.push(elapsed);
+      bursts.push(fromDeadline);
+      if (arrivals.length > HISTORY) {
+        arrivals.shift();
+        bursts.shift();
+      }
+    }
     this.lastArrival = now;
-    if (arrivals.length > HISTORY) arrivals.shift();
     // Retransmits can block consecutive groups on an ordered channel.
     // Give recurring bursts up to 55 ms of cover for two seconds.
     if (elapsed > this.delay + 32 && i - this.lastSpike >= 16) {
@@ -266,7 +278,11 @@ export class OnlineRace {
       // Short frames run out of verified inputs sooner. Add at most
       // 5 ms or give back 1 ms per update, preserving the transit readout.
       const cushion = Math.max(-12, 7 - (this.frameMs ?? MS) * .65);
-      const want = Math.max(0, Math.min(16 + busy, cushion - room));
+      // Cover recurring late batches by up to four ticks. Leave a
+      // tick of slack and avoid adding this to the ordinary allowance.
+      const head = bursts.slice().sort((a, b) => a - b)[Math.floor(HISTORY * .9)];
+      const burstCover = Math.min(4 * STEP, head - this.delay + cushion - STEP);
+      const want = Math.max(0, Math.min(16 + busy, cushion - room), burstCover);
       this.jitter += Math.max(-1, Math.min(5, want - this.jitter));
 
       // Give back excess launch delay only on a consistently faster

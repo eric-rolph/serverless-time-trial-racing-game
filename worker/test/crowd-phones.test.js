@@ -3,7 +3,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { CrowdPhones, PHONES, SHARE } from "../public/js/crowd-phones.js";
 import { RescueLights } from "../public/js/rescue-lights.js";
 
-const BITS = { REC: 20, PERSON: 4, SMASHED: 32768, MODE: 3 };
+const BITS = { REC: 20, PERSON: 4, SMASHED: 32768, BANNER: 2048, MODE: 3 };
 const crowd = (n, flags = 4) => {
   const array = new Float32Array(n * 20);
   for (let i = 0; i < n; i++) array.set([i % 40, 5 + Math.floor(i / 40), i * 0.01, 0, (i * 0.618034) % 1, 0, flags, 1], i * 20);
@@ -34,6 +34,11 @@ describe("phones of the crowd", () => {
     const p = phones(1);
     expect(p.pick([crowd(3000, 4 | 32768)])).toBe(0);
     expect(p.pick([crowd(3000, 8)])).toBe(0);
+  });
+
+  it("keeps both hands free for the banner even after dark", () => {
+    const p = phones(1);
+    expect(p.pick([crowd(3000, BITS.PERSON | BITS.BANNER)])).toBe(0);
   });
 
   it("stay where they are until seats are lost", () => {
