@@ -23,8 +23,8 @@ function cup(p, side, center, out) {
   out[0] = turn;
   // Allow wrist extension over the crown. Open the fingers first
   // when a straight reach would fold the tips into the visor.
-  out[1] = clip(bend, -0.50, 1.10);
-  const open = smooth((bend - 0.78) / 0.32);
+  out[1] = clip(bend, -0.38, 1.24);
+  const open = smooth((bend - 0.66) / 0.34);
   out[2] = (0.08 + 0.21 * contact) * (1 - open);
   out[3] = (0.07 + 0.17 * contact) * (1 - open);
   out[4] = 0.17 + 0.14 * contact;
@@ -59,7 +59,7 @@ export function glovePose(p, i, shape, center) {
         next = open + (next - open) * smooth((t - (j === 3 ? 0.61 : 0.52)) / (j === 3 ? 0.39 : 0.48));
       } else next = start + (next - start) * smooth(t / (h.on ? 0.82 : 0.46));
     }
-    const limit = (j < 2 ? 5.5 : 9.5) * p.dt;
+    const limit = (j < 2 ? (center ? 7.2 : 5.5) : 9.5) * p.dt;
     out[j] = h.posed ? out[j] + clip(next - out[j], -limit, limit) : next;
   }
   h.posed = true;

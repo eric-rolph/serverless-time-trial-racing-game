@@ -138,6 +138,12 @@ function test([i, n, name], fps) {
           hand.moment = +S.t.toFixed(3);
           hand.pad = pad.map(x => +x.toFixed(3));
           hand.pose = Array.from(pose, x => +x.toFixed(3));
+          const vec = v => v.map(x => +x.toFixed(3));
+          hand.wrist = vec(local(pos(0, 0, 0)));
+          hand.target = vec(local(pos(0, 0, -.055)));
+          hand.straight = vec(local(pos(-1, 0, -.29)));
+          hand.tip = vec(local(pos(2, -side*.01, -.025)));
+          hand.elbow = vec(local(pos(-1, 0, 0)));
           hand.gaps = [gap,knuckle,fingertip].map(x => x == null ? null : +x.toFixed(3));
         }
         support = true;
