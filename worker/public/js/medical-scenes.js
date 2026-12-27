@@ -127,37 +127,84 @@ function lift(S, k) {
   const quick = k.quick || !awake && !k.trapped, q = quick ? 0.68 : 1; // nobody waits for a board when he does not answer
   S.dSeat({ bare: true, awake, hands: "chest" }); S.collar = !quick;
   m.alert.to(0, 0); m.lookFree(6);
+  // Cross the wrists while the shoulders are still below the lip.
+  // Aim the elbows down the rib cage rather than out over the hoop.
+  S.do(0.52 * q, () => {
+    for (let i = 0; i < 2; ++i) {
+      const s = i ? -1 : 1;
+      S.dHand(i, AT.CHEST, [-s * 0.028, i ? 0.053 : -0.01, i ? 0.163 : 0.176],
+        [-s * 0.94, 0.19, -0.05], [0, -0.1, -1], 0.94 * q,
+        { grip: "soft", pole: [s * 0.018, -1, 0.23] });
+    }
+  });
   const head = S.who("aid", "MEDIC", 0), a = S.who("m1"), b = S.who("m2"), c = S.who("f1", "FIRE"), e = S.who("m4"), doc = S.who("doc", "MEDIC", 1);
-  // where his hips are, in the axes of the car: height, back, lean of the trunk, and how far the knees are drawn up
-  const way = (t) => line([[0, 0.25, 0.13, -0.95, 0], [1.6 * q, 0.25, 0.13, -0.95, 0], [4.4 * q, 0.62, -0.02, -0.72, 0.8], [7.0 * q, 0.985, -0.03, -0.70, 1], [20, 0.985, -0.03, -0.70, 1]], t), side = (t) => mix(0, 0.05, ease((t - 7.0 * q) / 2.2)); // as far as those on the other side can still hold him
+  // Make room for the feet before the second lift. Both knees pass
+  // between the side rails. The boots stay behind the front crossbar
+  // until their soles clear it, then swing forward over the nose.
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
   S.every((t) => {
-    const p = way(t), x = side(t); if (t < 1.5 * q) return;
-    S.dHips(AT.CAR, [x, p[0], p[1]], 0, p[2], 0, 0); S.dBend(mix(0.25, quick ? 0.22 : 0.16, ease((t - 1.5 * q) / 3)), 0, 0, 0);
+    const u = t / q;
+    if (u < 1.5) return;
+    const lift = ease((u - 1.6) / 2.8), rise = ease((u - 4.4) / 2.6);
+    const height = 0.25 + 0.37 * lift + 0.365 * rise;
+    const x = 0.05 * ease((u - 7.2) / 1.85);
+    S.dHips(AT.CAR, [x, height, 0.13 - 0.15 * lift - 0.01 * rise], 0,
+      -0.95 + 0.23 * lift + 0.02 * rise, 0, 0);
+    S.dBend(mix(0.25, quick ? 0.22 : 0.16, ease((u - 1.5) / 3)), 0, 0, 0);
+    const align = ease((u - 1.72) / 1.8), retract = ease((u - 1.89) / 2.32);
+    const clear = ease((u - 6.90) / 1.65);
+    const arch = ease((u - 4.42) / 2.75);
     for (let i = 0; i < 2; i++) {
-      const s = i ? -1 : 1, u = p[3]; // the feet come back out of the tunnel, then hang from the seat
-      S.dFoot(i, AT.CAR, [x + s * mix(0.085, 0.10, u), mix(0.172, p[0] - 0.36, u), mix(0.828, p[1] + 0.62, u)], 0, 0, { pitch: mix(-0.55, 0.25, u), knee: [s * mix(1.4, 0.2, u), 1, 0.4] });
+      const s = i ? -1 : 1;
+      S.dFoot(i, AT.CAR, [
+        x + s * (0.085 - 0.01 * align + 0.02 * clear),
+        0.172 - 0.034 * retract + 0.688 * arch - 0.018 * clear,
+        0.828 - 0.485 * retract + 0.042 * arch + 0.191 * clear,
+      ], 0, 0, {
+        pitch: -0.55 + 0.49 * retract - 0.12 * arch + 0.26 * clear,
+        knee: [s * mix(1.4, 0.058, align), 1, 0.4 + 0.91 * align],
+      });
     }
     if (!quick) board(S);
   });
   if (!quick) board(S);
-  holdsHead(S, head, { z: -0.76, SB: 0.72 }); S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 })); S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q, { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 })); /* the knee at the car comes up: the other side is the next man's */ S.do(3.4 * q, () => head.hand(R, S.on(AT.HEAD, -0.150, 0.085, 0.02), 1.0 * q, "FLAT")); S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
+  // Near palm high on the helmet until it clears the headrest. Move
+  // the second glove over the crown before cupping the far side.
+  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
+  head.hand(L, S.on(AT.HEAD, 0.137, 0.157, -0.012), 0, "FLAT");
+  head.hand(R, S.on(AT.HEAD, 0.072, 0.175, 0.088), 0, "FLAT");
+  S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
+  S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.164, 0.084, 0.018), 0.64 * q, "FLAT"));
+  S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.013, 0.188, 0.063), 0.61 * q, "FLAT"));
+  S.do(4.30 * q, () => head.hand(R, S.on(AT.HEAD, -0.150, 0.085, 0.02), 0.72 * q, "FLAT"));
+  S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q,
+    { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 }));
+  S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
   // the vest has handles at the shoulders and at the hips; the knees come within reach only when he is half-way up
   // Each has his place along the car and holds what lies before it: the hand nearer the tail behind, the other one in front of it. The hips stay at the car, only the back comes up.
   // Two begin at his shoulders, under the halo; one hand after the other comes out and takes him again from above. Hips and knees come within reach only then: the two in front wait for them with their hands on the halo.
   const man = (p, x, z, behind, before) => {
-    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = (dz) => S.put(s * 0.47, 1.24, z + dz); p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 }).look(S.on(AT.CHEST, 0, 0.1, 0.1));
+    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = dz => S.onCar(s * 0.461, 0.925, z + dz); p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 }).look(S.on(AT.CHEST, 0, 0.1, 0.1));
     if (front) {
-      p.hand(r, S.onCar(s * 0.30, HALO + 0.015, 0.27), 0).hand(f, S.onCar(s * 0.205, HALO + 0.01, 0.50), 0);
-      S.do(5.0 * q, () => p.hand(r, behind(s), 1.0 * q)); S.do(5.5 * q, () => p.hand(f, before(s), 1.0 * q));
+      p.hand(r, S.onCar(s * 0.49, 0.445, 0.236), 0, "LAY").hand(f, S.onCar(s * 0.205, HALO + 0.01, 0.50), 0);
+      S.do(4.48 * q, () => p.hand(r, S.onCar(s * 0.524, 0.777, 0.127), 0.97 * q, "OPEN"));
+      S.do(5.45 * q, () => p.hand(r, behind(s), 1.42 * q)); S.do(5.32 * q, () => p.hand(f, before(s), 1.33 * q));
     } else {
       p.hand(r, S.on(AT.CHEST, s * 0.16, 0.17, 0.0), 0).hand(f, S.on(AT.CHEST, s * 0.15, 0.13, 0.10), 0);
-      S.do(2.3 * q, () => p.hand(r, out(0.02), 0.6 * q, "OPEN")); S.do(2.9 * q, () => p.hand(r, behind(s), 0.7 * q));
-      S.do(3.2 * q, () => p.hand(f, out(0.12), 0.6 * q, "OPEN")); S.do(3.8 * q, () => p.hand(f, before(s), 0.8 * q));
+      // Take the load in shifts. Draw the rear hand back outside the
+      // cockpit, then come over the rail to the upper strap.
+      const start = 1.83 + (s > 0 ? 0 : 0.16);
+      S.do(start * q, () => p.hand(r, out(-0.16), 0.89 * q, "OPEN"));
+      S.do((start + 0.89) * q, () => p.hand(r, behind(s), 0.89 * q));
+      S.do((start + 1.07) * q, () => p.hand(f, out(0.12), 0.97 * q, "OPEN"));
+      S.do((start + 2.80) * q, () => p.hand(f, before(s), 1.36 * q));
     }
     S.do(2.2 * q, () => p.pose("LEAN_FAR", 2.4 * q, { SB: 0.78 })); S.do(4.8 * q, () => p.pose("LEAN_FAR", 2.2 * q, { SB: front ? 0.42 : 0.30 }));
   };
-  const knee = (s) => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.02, -0.105, -0.13), low = (s) => (quick ? S.on(AT.PELVIS, s * 0.185, 0.01, 0.07) : onBoard(S, s * 0.255, -0.34)), mid = (s) => (quick ? S.on(AT.CHEST, s * 0.195, -0.08, 0.03) : onBoard(S, s * 0.255, -0.12)), high = (s) => (quick ? S.on(AT.CHEST, s * 0.195, 0.085, -0.04) : onBoard(S, s * 0.255, 0.10));
+  const knee = s => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.076, -0.156, -0.098);
+  const low = s => quick ? S.on(AT.PELVIS, s * 0.197, 0.01, 0.094) : onBoard(S, s * 0.255, -0.371, -0.106);
+  const mid = s => quick ? S.on(AT.CHEST, s * 0.195, -0.032, 0.089) : onBoard(S, s * 0.255, -0.05);
+  const high = s => quick ? S.on(AT.CHEST, s * 0.198, 0.117, 0.021) : onBoard(S, s * 0.255, 0.145);
   for (const [p, s] of [[a, 1], [b, -1]]) man(p, s * 0.90, 0.53, low, knee);
   for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, -0.05, high, mid);
   doc.at(1.75, 1.15, -2.4).pose("STAND", 0, { SB: 0.12 }).hand(R, S.put(1.35, 1.12, 0.85), 0, "OPEN").look(S.on(AT.CHEST, 0, 0.1, 0.1));
