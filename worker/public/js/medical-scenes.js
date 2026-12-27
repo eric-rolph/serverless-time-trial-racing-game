@@ -170,10 +170,10 @@ function lift(S, k) {
   if (!quick) board(S);
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
-  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
+  holdsHead(S, head, { z: -0.785, SB: 0.68, againstRest: true });
   head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
   head.hand(R, S.on(AT.HEAD, 0.010, 0.270, 0.061), 0, "FLAT");
-  S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
+  S.do(1.59 * q, () => head.pose("HEELS", 1.92 * q, { SY: -0.38, SR: 0.10, SB: 0.26 }));
   S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.137, 0.080, 0.016), 0.64 * q, "FLAT"));
   S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.094, 0.243, 0.050), 0.61 * q, "FLAT"));
   S.do(4.30 * q, () => head.hand(R, S.on(AT.HEAD, -0.174, 0.117, 0.022), 0.72 * q, "FLAT"));
