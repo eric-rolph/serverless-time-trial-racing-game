@@ -12,9 +12,9 @@ The measurement tool leaves the original physics and setup format intact.
 
 ## Try it on the circuit
 
-Open **Time trial → Setup → Driving → Practice setup**. Select the bars and differential, then choose **Test drive**. The car also uses the wing, brake balance and final drive shown in Setup. Enable the driving line for stock guidance.
+Open **Time trial → Setup → Driving → Practice setup**. Select the bars and differential, then choose **Test drive**. The car also uses the wing, brake balance and final drive shown in Setup. Wing, brake and gearing edits also apply to your next regular start. Restarting an existing test keeps its original settings. Service stops are disabled so a pit visit cannot reset the car during a comparison. Enable the driving line for stock guidance.
 
-The timer stops at the finish. Use **Save test CSV** for telemetry and **Setup** for the steering trace. Both filenames identify the weather, wing (w), brake balance (b) and gearing (g) in signed detents, then front and rear bar rates and coast lock. Save both before restarting or changing the car. A partial trace on a later attempt belongs to the current run.
+The timer stops at the finish. Use **Save test CSV** for telemetry and **Setup → Feedback → More → Save as CSV** for the steering trace. Both filenames identify the weather, wing (w), brake balance (b) and gearing (g) in signed detents, then front and rear bar rates and coast lock. Save both before restarting or changing the car. A partial trace on a later attempt belongs to the current run.
 
 **Restart lap** keeps the clean lap and sector comparisons for this setup. Another **Test drive** begins a fresh comparison. Leaving the track restores the regular car, records and tools. Track limits and rescue contact disqualify a test time. This mode has no replay, ghost competition, medals, submissions or ranking. The optional physics file only downloads after you request it.
 
@@ -58,8 +58,8 @@ to compare two independent instances of that file against the original car.
 The following PowerShell commands run from the repository root on the shared
 PC. Choose unused output paths and run each queue entry in the background.
 
-    $py = 'C:/Python313/python.exe'
-    $q = 'C:/Users/ericr/beamng-mcp/artifacts/pc_queue/q.py'
+    $py = (Get-Command python.exe).Source
+    $q = Join-Path $env:USERPROFILE 'beamng-mcp/artifacts/pc_queue/q.py'
     & $py $q run --name "Practice bars" --cpu 1 --ram 1.2 --workers 1 -- node tools/setup-sensitivity.mjs bars.json --practice --match
     & $py $q run --name "Practice coast" --cpu 1 --ram 1.2 --workers 1 -- node tools/setup-sensitivity.mjs coast.json --practice --exits
 
@@ -71,10 +71,23 @@ and before tick one. A mid-run adjustment must fail. The tool also resets
 each driven instance and replays the original commands with no selector
 call. **neutralReplays** counts these extra stock comparisons.
 
-Expect 40 neutral replays for bars and 80 for coast. The console shows
-the mean change from stock and how often it points in the expected
-direction across 20 turns. Check the rejection reasons as well. Missing
-or incompatible practice binaries stop the run. The ordinary stock-only
+The `balance` suite runs these same two commands. It checks 100 bar
+replays, 200 coast and power replays, and 120 extra neutral replays.
+A missing turn, a rejected hold, an unmatched steering comparison or
+a reversal in the expected direction fails the run. A fixed power trace
+is a replay control. The coast measurement uses lift-off only.
+
+| Setting | Mean change from stock | Cases in expected direction |
+| --- | ---: | ---: |
+| 19/15 bars | +0.0333 g held | 20/20 |
+| 27/7 bars | −0.0310 g held | 20/20 |
+| 12% coast | +0.3460°/s on lift | 20/20 |
+| 32% coast | −0.3070°/s on lift | 20/20 |
+
+Both detents matched all 20 speed and lateral acceleration targets.
+These figures describe this car on a flat fixture. They establish
+sensitivity and isolation. Independent reference calibration remains
+pending. Missing or incompatible practice binaries stop the run. The ordinary stock-only
 command and explicitly supplied comparison files work independently.
 
 ### Independent constant builds
@@ -97,8 +110,8 @@ queue and a pre-existing scratch directory in $lab, follow. The output names
 must be new. The labels identify source changes supplied by the experimenter.
 The tool records each input binary's actual hash.
 
-    $py = 'C:/Python313/python.exe'
-    $q = 'C:/Users/ericr/beamng-mcp/artifacts/pc_queue/q.py'
+    $py = (Get-Command python.exe).Source
+    $q = Join-Path $env:USERPROFILE 'beamng-mcp/artifacts/pc_queue/q.py'
     & $py $q run --name "Stock handling" --cpu 1 --ram 1.2 --workers 1 -- node tools/setup-sensitivity.mjs "$lab/stock.json"
     & $py $q run --name "Steering sensitivity" --cpu 1 --ram 1.2 --workers 1 -- node tools/setup-sensitivity.mjs "$lab/bars.json" --match "arb19=$lab/arb19/out/sim.wasm" "arb27=$lab/arb27/out/sim.wasm"
     & $py $q run --name "Differential sensitivity" --cpu 1 --ram 1.2 --workers 1 -- node tools/setup-sensitivity.mjs "$lab/diff.json" --exits "coast12=$lab/coast12/out/sim.wasm" "coast32=$lab/coast32/out/sim.wasm" "power25=$lab/power25/out/sim.wasm" "power55=$lab/power55/out/sim.wasm"

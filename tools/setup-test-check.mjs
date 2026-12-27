@@ -54,6 +54,9 @@ try {
   assert.ok(url, "practice server did not start");
   const args = ["--mute-audio", "--enable-gpu", "--ignore-gpu-blocklist"];
   if (process.platform === "win32") args.push("--use-angle=d3d11");
+  // The optional Linux check uses software drawing on a standard runner.
+  // It checks behaviour and has no frame-time or hardware assertions.
+  if (process.env.APEX_SOFTWARE_GL === "1") args.push("--use-angle=swiftshader");
   browser = await chromium.launch({ channel: "chrome", args });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, screen: { width: 3440, height: 1440 } });
   const errors = [], $ = id => page.locator("#" + id);
@@ -110,6 +113,7 @@ try {
     await $("practiceTag").waitFor({ state: "visible" });
     assert.match(await $("practiceTag").textContent(), /no scores/i);
     assert.ok(await $("ffbAutoBtn").isDisabled());
+    assert.equal(await page.evaluate(() => window.__sttr.pitMgr.serviceEnabled), false);
     assert.equal(await page.evaluate(() => {
       const { input, sim, info } = window.__sttr;
       return !info().ranked && sim !== window.originalCar && input.simHandle === sim
@@ -117,6 +121,13 @@ try {
     }), true);
   };
   const save = async (button, name) => {
+    // Feedback remembers its disclosure independently of the active tab.
+    // Search can leave this closed when a driver later returns to save.
+    if (button === "saveRack") {
+      const more = page.locator('#feedbackPanel details[data-tab="feedback"]');
+      if (!await more.evaluate(el => el.open)) await more.locator(":scope > summary").click();
+    }
+    await $(button).waitFor({ state: "visible" });
     assert.equal(await $(button).isDisabled(), false,
       button + ": " + await $("rackSummary").textContent() + " " + errors.join(", "));
     let download;

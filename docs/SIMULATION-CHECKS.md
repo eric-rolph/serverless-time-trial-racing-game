@@ -10,6 +10,7 @@ Use **Actions → Simulation checks → Run workflow** in the public repository.
 | `vehicle` | Live and replay force traces, wheel loads and bump stops. Three repeated launch, speed, cornering and brake trials. A bounded Club setup search rechecks the winning dry and wet laps against fresh physics and a ghost. |
 | `grid` | Two software inputs and two AI cars over three laps. Save and read the local review in memory, rewind it into a fresh world and check its events, lap poses and final state. |
 | `medical`, `crew` | 100 medical cases across two jobs, or arm checks and 32 mixed rescue scenes. Driver-only observations are counted separately. Check the patient against the drawn walls and doors in 30 ambulance scenes. |
+| `setup-web`, `grid-web` | Manual only. Local Chrome in software rendering mode exercises the setup car and the solo AI grid. No production sessions or file uploads. These runs provide no GPU performance evidence. |
 | `balance` | 20 matched steering runs and 40 power or lift-off runs on the optional setup car. Check fixed inputs, steering matches, direction of change and the return to stock after reset. |
 | `brakes`, `club` | Pedals, handling and an extended four-car study. Inspect the summary for unmet research targets even on a passing job. |
 | `links`, `duel` | Four-car delay and outage profiles or two-car refresh and jitter tests with a virtual clock. |

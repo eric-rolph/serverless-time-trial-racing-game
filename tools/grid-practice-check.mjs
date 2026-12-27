@@ -33,6 +33,9 @@ try {
   assert.ok(url, "practice server did not start");
   const args = ["--mute-audio", "--enable-gpu", "--ignore-gpu-blocklist"];
   if (process.platform === "win32") args.push("--use-angle=d3d11");
+  // The optional Linux check uses software drawing on a standard runner.
+  // It checks behaviour and has no frame-time or hardware assertions.
+  if (process.env.APEX_SOFTWARE_GL === "1") args.push("--use-angle=swiftshader");
   browser = await chromium.launch({ channel: "chrome", args });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, hasTouch: true });
   const errors = [], $ = id => page.locator("#online" + id);

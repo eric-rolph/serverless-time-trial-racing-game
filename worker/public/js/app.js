@@ -3158,8 +3158,14 @@ function setPitStrategy(opts = null) {
   };
 }
 
+// Keep a test on the same timed medium-tyre rules on either host.
+// A stop would silently repair damage and reset tyre state mid-comparison.
+function pitServiceAllowed() {
+  return !balanceTest && (practice || isLiveAiRace());
+}
+
 function togglePitMfd(force = undefined) {
-  const allowed = started && !viewer && !raceReplayViewer && !drill && (isLiveAiRace() || practice) && Boolean(ambience.userData.pitLane);
+  const allowed = started && !viewer && !raceReplayViewer && !drill && pitServiceAllowed() && Boolean(ambience.userData.pitLane);
   pitMfdOpen = force === undefined ? (allowed ? !pitMfdOpen : false) : (allowed && Boolean(force));
   if (pitMfdEl) pitMfdEl.hidden = !pitMfdOpen;
   document.body.classList.toggle("pit-mfd-open", pitMfdOpen);
@@ -4190,13 +4196,18 @@ function canTestBalance() {
     && !menu.open && !loadingGhost && !turnsDialog.open && $("practicePage").hidden
     && !document.body.classList.contains("loading");
 }
+function testDescription({ car }) {
+  const wing = car.wing > 0 ? "+" + car.wing : car.wing;
+  return `Wing ${wing} · ${58 + car.bias}% front · ${100 + car.gearing * 2}% gears`;
+}
+
 function showBalanceTest() {
   const allowed = canTestBalance();
   $("balanceSetup").hidden = !allowed;
   $("testBalance").disabled = !allowed || balanceLoading;
   for (const id of ["rollBars", "coastLock"]) $(id).disabled = !allowed || balanceLoading;
   $("testNote").textContent = balanceLoading ? "Preparing car…" : balanceTest
-    ? balanceName(balanceTest.setup) + ". Restart keeps this setup. Test drive applies edits and clears times." : setupNote;
+    ? testDescription(balanceTest.setup) + " · " + balanceName(balanceTest.setup) + ". Restart keeps these. Test drive starts fresh." : setupNote;
 }
 $("testBalance").onclick = async () => {
   if (!config.open || !canTestBalance() || balanceLoading) return;
@@ -4420,7 +4431,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   }
   pitMgr.reset();
   pitMgr.setNextCompound?.(_playerTargetCompound);
-  pitMgr.setServiceEnabled(isLiveAiRace() || practice);
+  pitMgr.setServiceEnabled(pitServiceAllowed());
   syncPitMfdUI();
   sim.setPitSurface?.(0);
   syncPitBox3D(false, false, false, 0);
@@ -5438,7 +5449,7 @@ function cycleMfdPage() {
 }
 const BOX_COMP_NAMES = { S: "Softs", M: "Mediums", H: "Hards", W: "Wets" };
 function handleBoxRequestPress() {
-  if (!started || drill || !(isLiveAiRace() || practice) || !ambience.userData.pitLane) return false;
+  if (!started || drill || !pitServiceAllowed() || !ambience.userData.pitLane) return false;
   const nowP = performance.now();
   const isDry = !(wet || lighting.wetness > 0.35);
   if (!pitMgr.boxRequested) {
@@ -5577,7 +5588,7 @@ addEventListener("keydown", e => {
     setStatus("Visor clean");
     return;
   }
-  if (!online?.race && started && !drill && page === "KeyP" && (isLiveAiRace() || practice) && ambience.userData.pitLane) {
+  if (!online?.race && started && !drill && page === "KeyP" && pitServiceAllowed() && ambience.userData.pitLane) {
     if (e.shiftKey) {
       handleBoxRequestPress();
     } else {
@@ -8167,7 +8178,7 @@ function pollGamepadUI(dtMs = 16.67) {
       pitMgr.inPitLane || pitMgr.nearPitEntry || pitMgr.inPitZone || pitMgr.onPitAsphalt
       || (pitMgr.state && pitMgr.state !== "track") || pitMgr.manualLimiter,
     );
-    if ((isLiveAiRace() || practice) && !inOrNearPit) {
+    if (pitServiceAllowed() && !inOrNearPit) {
       handleBoxRequestPress();
     } else {
       const on = pitMgr.toggleManualLimiter();
@@ -8662,7 +8673,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
     lastPreLimThrottle = raw.throttle;
     if (!match && !drill && pitMgr.pitLane) {
-      pitMgr.setServiceEnabled(isLiveAiRace() || practice);
+      pitMgr.setServiceEnabled(pitServiceAllowed());
       pitMgr.setCarAhead?.(isLiveAiRace() ? aiRace.pitCarAhead?.() : null);
       pitMgr.filterInputs(raw, curr.speed);
     }
@@ -11390,7 +11401,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.frontWingDamage = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R);
     _engTel.damage = overallDmgNow;
     _engTel.partFlags = pfTel;
-    _engTel.canRepair = practice || isLiveAiRace();
+    _engTel.canRepair = pitServiceAllowed();
     _engTel.gapAheadSec = raceGapAheadNow ?? Infinity;
     _engTel.gapBehindSec = raceGapBehindNow ?? Infinity;
     _engTel.aheadCode = aheadCodeNow;
