@@ -1,5 +1,5 @@
 import { DrivePerformance, groupedDrive } from "./drive-performance.js";
-import { FrameBudget, GpuTimer, LOWEST } from "./frame-budget.js";
+import { FrameBudget, GpuTimer, LOWEST, QueryCadence } from "./frame-budget.js";
 import { AutoLevel, firstLevel, Judge } from "./graphics-levels.js";
 
 const $ = id=>document.getElementById(id);
@@ -20,7 +20,9 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const place = () => `${card}|${picture?.size?.() ?? `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`}|${target.value}`;
   const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
   let settle = 0, lastFrame = 0, began = 0, busy = 0;
-  let live = false, visible = false, gpu = 0, frames = 0, start = 0, nextQuery = 0;
+  let live = false, visible = false, gpu = 0, frames = 0, start = 0;
+  const cadence = new QueryCadence();
+  let submittedQuery = null, lastProbe = 0;
   const times = new Float32Array(240);
   let last = 0, rafLast = 0, count = 0;
 
@@ -28,7 +30,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   let previousDrive = null, lastBusy = 0, lastScale = 1, meta = null;
   const save = $("saveDriveStats");
   function resetDrive() {
-    previousDrive = meta = null;
+    previousDrive = meta = submittedQuery = null;
     drive.reset();
     if (save) save.disabled = true;
   }
@@ -36,10 +38,16 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     save.disabled = true;
     save.onclick = () => drive.download(meta);
   }
-  document.addEventListener("visibilitychange", () => { previousDrive = null; lastFrame = rafLast = 0; });
-  function reset() {
-    previousDrive = null;
+  document.addEventListener("visibilitychange", () => {
+    previousDrive = submittedQuery = null;
+    lastFrame = rafLast = 0;
+    cadence.reset();
     timer.clear();
+  });
+  function reset() {
+    previousDrive = submittedQuery = null;
+    timer.clear();
+    cadence.reset();
     if (learned.place !== place()) learned.move(place());
     budget.reset(Number(target.value), learned.scale);
     if (judge.budget !== (budget.target ? 1000 / budget.target : 0)) judge.setTarget(budget.target);
@@ -47,7 +55,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     pipeline.scale = budget.scale;
     pipeline.processorBound = false;
     live = false;
-    gpu = frames = start = last = rafLast = count = nextQuery = 0;
+    gpu = frames = start = last = rafLast = count = 0;
   }
 
   function refresh() {
@@ -106,19 +114,38 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       }
       lastFrame = now;
     }
+    // Keep the previous frame's actual submission time separate from the
+    // smoothed budget estimate. Never count an idle, menu or replay interval.
+    if (mode && !document.hidden) {
+      const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+      if (!meta || mode !== meta.mode || width !== meta.width || height !== meta.height ||
+          meta.targetFps !== budget.target) {
+        resetDrive();
+        meta = { width, height, mode, targetFps: budget.target };
+      }
+      if (previousDrive !== null) {
+        const frame = drive.add(now - previousDrive, lastBusy, null, lastScale, renderer.info.programs?.length, lastProbe);
+        if (submittedQuery && frame != null) {
+          submittedQuery.drive = meta;
+          submittedQuery.frame = frame;
+        }
+        if (save?.disabled) save.disabled = false;
+      }
+      previousDrive = now;
+    } else previousDrive = null;
+    submittedQuery = null;
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
-    let sample = null;
     if (timer.ext && (adaptive || visible)) {
-      if (now >= nextQuery) {
+      if (cadence.due(now)) {
         const ms = timer.poll();
         if (ms != null && ms > 0) {
-          sample = ms;
+          const sample = timer.completed;
+          if (meta && sample.drive === meta) drive.resolveGpu(sample.frame, ms);
           gpu = gpu ? gpu * .78 + ms * .22 : ms;
-          if (adaptive) { budget.sample(ms, busy); pipeline.processorBound = budget.processorBound; }
+          if (adaptive) { budget.sample(ms, sample.busyMs); pipeline.processorBound = budget.processorBound; }
         }
         pipeline.scale = adaptive ? budget.scale : 1;
         timer.begin();
-        nextQuery = now + 48;
       }
     } else if (adaptive) {
       // Cross-browser smooth rAF frame-time governor fallback (skip hidden tabs)
@@ -133,22 +160,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       rafLast = 0;
       pipeline.scale = 1;
     }
-    // Keep the previous frame's actual submission time separate from the
-    // smoothed budget estimate. Never count an idle, menu or replay interval.
-    if (mode && !document.hidden) {
-      const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
-      if (!meta || mode !== meta.mode || width !== meta.width || height !== meta.height ||
-          meta.targetFps !== budget.target) {
-        resetDrive();
-        meta = { width, height, mode, targetFps: budget.target };
-      }
-      if (previousDrive !== null) {
-        drive.add(now - previousDrive, lastBusy, sample, lastScale, renderer.info.programs?.length);
-        if (save?.disabled) save.disabled = false;
-      }
-      previousDrive = now;
-      lastScale = pipeline.enabled ? pipeline.scale : 1;
-    } else previousDrive = null;
+    lastScale = pipeline.enabled ? pipeline.scale : 1;
     if (visible) {
       if (!start) start = now;
       if (last && now>last) times[count++ % times.length] = now-last;
@@ -172,11 +184,16 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     if (previousDrive !== null && groupedDrive(meta.mode))
       drive.control(due, sample, step);
   }
-  function end() {
-    timer.end();
+  function end(probe = 0) {
+    const slot = timer.end();
     const submitted = performance.now();
     drive.submit(submitted);
     const took = lastBusy = submitted - began;
+    lastProbe = probe;
+    if (slot) {
+      slot.busyMs = took;
+      if (previousDrive !== null) submittedQuery = slot;
+    }
     busy += (took - busy) * (busy ? 0.2 : 1);
   }
   return { begin, end, control, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };

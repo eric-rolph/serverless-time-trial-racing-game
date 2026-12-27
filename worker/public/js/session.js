@@ -894,6 +894,27 @@ export const screens = {
     $("pcTurn").onclick = () => app.turns?.();
     $("pcTurnNote").textContent = `One of ${place.turns} turns, again and again`;
     $("pcFree").onclick = () => app.free?.();
+    const shortcut = $("pcSetup"), config = $("config");
+    shortcut.onclick = () => {
+      if (page.hidden || config.open || document.body.classList.contains("racing")) return;
+      // Use the ordinary Time trial grid and its existing setup eligibility checks.
+      app.start?.();
+      const back = () => {
+        if (config.open || config.returnValue === "driving" || document.body.classList.contains("racing")) return;
+        show(true);
+        shortcut.focus();
+      };
+      config.returnValue = "";
+      $("btnSetup").click();
+      if (!config.open) return back();
+      config.addEventListener("close", back, { once: true });
+      $("assistsTab").click();
+      const setup = $("balanceSetup");
+      if (setup.hidden) return;
+      setup.open = true;
+      $("rollBars").focus({ preventScroll: true });
+      $("rollBars").scrollIntoView({ block: "center" });
+    };
     $("pcDry").setAttribute("aria-pressed", String(!app.wet)); $("pcWet").setAttribute("aria-pressed", String(Boolean(app.wet)));
     $("pcDry").onclick = () => app.wet && app.surface?.(false);
     $("pcWet").onclick = () => !app.wet && app.surface?.(true);

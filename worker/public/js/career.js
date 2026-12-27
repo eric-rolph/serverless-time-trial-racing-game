@@ -14,6 +14,13 @@ const blank = () => ({ v: 1, c: [], t: [0, 0, 0, 0, 0], g: 0, a: {}, s: [] });
 // even if the same track stays live across a physics update.
 const recordKey = (track, sim) => track && sim ? `${track}-${sim}` : track;
 
+// A lapped finisher or a red flag can shorten the drive. A driver taken
+// away before the flag can still appear in the frozen classification.
+export function careerRaceResult(row, grid, carGivenUp = false) {
+  const finished = Boolean(row && !row.retired && !carGivenUp);
+  return { position: row?.pos, grid, laps: finished ? int(row.lapsDone) : 0, finished };
+}
+
 /** A closed centre line as two characters per point, for a thumbnail. */
 export function packOutline(center, points = OUTLINE) {
   if (!center?.length) return "";
