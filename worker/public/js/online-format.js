@@ -1,9 +1,9 @@
 import { TICK_RATE } from "./sim.js";
 
-// Revision 3 remains the default on the wire and in exported one-lap
-// reviews. Revision 4 always means three laps. Neither peer can supply
-// an arbitrary race duration or a size for the input buffer.
-export const RACE_REVISION = 3, THREE_LAP_REVISION = 4;
-export const raceLaps = revision => revision === THREE_LAP_REVISION ? 3 : 1;
+// A race fixes both its control format and lap count. Revisions 3 and 4
+// remain available to the reader for earlier one- and three-lap reviews.
+export const RACE_REVISION = 5, THREE_LAP_REVISION = 6;
+export const raceLaps = revision => revision === 4 || revision === THREE_LAP_REVISION ? 3 : 1;
 export const raceTicks = revision => 180 * TICK_RATE * raceLaps(revision);
-export const hasPedalAids = revision => revision === RACE_REVISION || revision === THREE_LAP_REVISION;
+export const hasSteeringAids = revision => revision === RACE_REVISION || revision === THREE_LAP_REVISION;
+export const hasPedalAids = revision => revision === 3 || revision === 4 || hasSteeringAids(revision);

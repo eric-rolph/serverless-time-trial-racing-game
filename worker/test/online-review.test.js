@@ -12,7 +12,8 @@ const retire = { ...park, brake: 0, flags: 32 };
 const file = log => new Blob([JSON.stringify(log)]);
 const packed = bytes => ({ inputs: btoa(bytes), checksum: fnv1a64(Uint8Array.from(bytes, c => c.charCodeAt(0))).toString(16) });
 const start = world => ({ world, seat: 1, event, delay: 75, rtt: 18.4, stalls: 2, worstWait: 51.7 });
-const mixed = async () => new OnlineWorld([...(await create()).sims, ...(await create()).sims], club);
+const duel = async revision => new OnlineWorld((await create()).sims, club, revision);
+const mixed = async revision => new OnlineWorld([...(await create()).sims, ...(await create()).sims], club, revision);
 function drive(tape, count, pair) {
   const w = tape.world;
   for (let i = 0; i < count && !w.result; ++i) {
@@ -41,7 +42,7 @@ describe("private online review", () => {
     expect(log).toMatchObject({ cars: 2, tick: world.tick, reason: "Finish", winner: 0, delay: 75, rtt: 18, stalls: 2, worstWait: 52 });
     expect(log.incidents).toContainEqual({ tick: 400, kind: "Marked", seats: [1] });
     expect(log.checks.length).toBe(Math.floor((world.tick - 1) / 400));
-    expect(atob(log.inputs).length).toBe(Math.ceil(world.tick / 10) * 14);
+    expect(atob(log.inputs).length).toBe(Math.ceil(world.tick / 10) * 16);
     const review = await replayReview(await importReview(file(log), event), await create());
     expect(review.inputsAt(0)[1]).toEqual(park);
     const pool = RaceReplayRecorder.createSamplePool(2);
@@ -79,14 +80,14 @@ describe("private online review", () => {
   }, 45000);
 
   it("regenerates an unmodified revision 2 checkpoint from the last release", async () => {
-    const race = start(new OnlineWorld((await mixed()).sims, club, 2)), tape = new OnlineTape(race);
+    const race = start(await mixed(2)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
     // Captured at 7e22cef. This checks the actual algorithm and stamp, not
     // just whether a new recorder and a new player agree with each other.
     expect(log.stamp).toBe("2:801/fa31ade4e2e65df0/43bf9f148d1a55f2/936aba28ccd446c6/ec9c58d10dee49f6/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
     expect(log.checksum).toBe("e242bb33dccd0305");
-    const playback = await replayReview(await importReview(file(log), event), new OnlineWorld((await mixed()).sims, club, 2));
+    const playback = await replayReview(await importReview(file(log), event), await mixed(2));
     expect(playback.inputsAt(801)).toEqual([go, park]);
     expect(playback.pedalsAt(801)).toBeNull();
     const original = atob(log.inputs);
@@ -94,17 +95,91 @@ describe("private online review", () => {
   });
 
   it("preserves the one-lap revision 3 checksum, stamp and file shape from c874536", async () => {
-    const race = start(await mixed()), tape = new OnlineTape(race);
+    const race = start(await mixed(3)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
     expect(log.v).toBe(3);
     expect(log).not.toHaveProperty("laps");
     expect(log.checksum).toBe("e242bb33dccd0305");
     expect(log.stamp).toBe("3:801/3syyo1mg9gmb4/113841wywbhma/28pdglb5j4h52/3lj96rprwx33q/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
-    const playback = await replayReview(await importReview(file(log), event), await mixed());
+    const playback = await replayReview(await importReview(file(log), event), await mixed(3));
     expect(playback.inputsAt(801)).toEqual([go, park]);
     await expect(importReview(file({ ...log, laps: 3 }), event)).rejects.toThrow();
     await expect(importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event)).rejects.toThrow(/192/);
+  });
+
+  it("reads revision 4 three-lap pedal requests and stamps captured at f6c8f2f", async () => {
+    const race = start(await duel(4)), tape = new OnlineTape(race);
+    const pair = [{ ...go, steer: 17, flags: 192 }, park];
+    drive(tape, 801, pair);
+    const log = tape.finish(race);
+    expect(log).toMatchObject({
+      v: 4, laps: 3, checksum: "26c7d90b1140bb3c",
+      stamp: "4:801/33pa0v7b4k650/1t4b80e78obco/s7oy3npuls3w/0/1.0/1.0//",
+    });
+    expect(atob(log.inputs)).toBe("\x11\x00\xff\xff\x00\x00\xc0\x00\x00\x00\x00\xff\xff\x00".repeat(81));
+    // Exercise the larger-file header guard without simulating another nine minutes.
+    const legacy = await importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event);
+    const playback = await replayReview(legacy, await duel(4));
+    expect(playback.inputsAt(801)).toEqual(pair);
+    expect(playback.drivingAt(801)).toEqual({ requested: pair, applied: playback.pedalsAt(801) });
+    await expect(importReview(file({ ...log, laps: undefined }), event)).rejects.toThrow();
+    await expect(importReview(file({ ...log, v: 6 }), event)).rejects.toThrow();
+    await expect(replayReview(legacy, await duel(6))).rejects.toThrow(/revision/);
+  });
+
+  it.each([5, 6])("preserves both assisted requests and every applied steer in revision %i", async revision => {
+    const world = await duel(revision), race = start(world), tape = new OnlineTape(race);
+    const straight = [{ ...go, flags: 0x1c0 }, { ...go, flags: 0x2c0 }];
+    drive(tape, 800, straight);
+    const turn = [{ ...straight[0], steer: 0x1234 }, { ...straight[1], steer: -0x2345 }];
+    const actual = [];
+    for (let i = 0; i < 10; ++i) {
+      drive(tape, 1, turn);
+      actual.push(world.inputs.map(q => q.steer));
+    }
+    expect(actual[0][0]).toBeGreaterThan(0);
+    expect(actual[0][1]).toBeLessThan(0);
+    expect(actual[0]).not.toEqual(actual[9]);
+    const log = tape.finish(race);
+    expect(log.v).toBe(revision);
+    if (revision === 6) expect(log.laps).toBe(3);
+    else expect(log).not.toHaveProperty("laps");
+    const bytes = atob(log.inputs);
+    expect(bytes.length).toBe(81 * 16);
+    expect(bytes.slice(-16)).toBe("\x34\x12\xff\xff\x00\x00\xc0\x01\xbb\xdc\xff\xff\x00\x00\xc0\x02");
+    const review = await replayReview(await importReview(file(log), event), await duel(revision));
+    expect(review.inputsAt(800)).toEqual(straight);
+    const pool = RaceReplayRecorder.createSamplePool(2);
+    for (const tick of [810, 801, 805, 802, 810]) {
+      const { requested, steering } = review.drivingAt(tick);
+      expect(requested).toEqual(turn);
+      expect([...steering]).toEqual(actual[tick - 801]);
+      review.sampleAt(tick / 400, pool);
+      expect(review.motion.map(m => Math.round(m.steer * 32767))).toEqual(actual[tick - 801]);
+    }
+    for (const seat of [0, 1]) {
+      const i = 80 * 16 + seat * 8 + 7;
+      const changed = packed(bytes.slice(0, i) + String.fromCharCode(2 - seat) + bytes.slice(i + 1));
+      expect(compareReviews(log, { ...log, seat: 0, ...changed })).toEqual({ kind: "input", seat, tick: 801 });
+      await expect(importReview(file({ ...log, inputs: changed.inputs }), event)).rejects.toThrow(/checksum/);
+    }
+  });
+
+  it.each([5, 6])("rejects invalid command widths, versions and steering flags in revision %i", async revision => {
+    const race = start(await duel(revision)), tape = new OnlineTape(race);
+    drive(tape, 1, [go, park]);
+    const log = tape.finish(race), bytes = atob(log.inputs);
+    for (const invalid of [bytes.slice(0, 14), bytes.slice(0, 15), bytes + "\x00"])
+      await expect(importReview(file({ ...log, ...packed(invalid) }), event)).rejects.toThrow();
+    await expect(importReview(file({ ...log, v: revision - 2 }), event)).rejects.toThrow();
+    for (const seat of [0, 1]) {
+      for (const flags of [0x300, 0x400, 0x8000, 0x101, 0x220]) {
+        const i = seat * 8 + 6;
+        const changed = bytes.slice(0, i) + String.fromCharCode(flags & 255, flags >> 8) + bytes.slice(i + 2);
+        await expect(importReview(file({ ...log, ...packed(changed) }), event)).rejects.toThrow();
+      }
+    }
   });
 
   it("recovers requested and applied pedals at exact ticks without expanding the input file", async () => {
@@ -122,7 +197,7 @@ describe("private online review", () => {
     expect(pressure).toBeLessThan(brake.brake);
     drive(tape, 199, [brake, park]);
     const log = tape.finish({ ...race, phase: "void" });
-    expect(atob(log.inputs).length).toBe(80 * 14);
+    expect(atob(log.inputs).length).toBe(80 * 16);
     const playback = await replayReview(await importReview(file(log), event), await create());
     const pool = RaceReplayRecorder.createSamplePool(2);
     for (const tick of [601, 1, 600, 0, 601]) {
@@ -152,7 +227,7 @@ describe("private online review", () => {
     expect(log.checks).toHaveLength(2);
     expect(log.tick).toBe(800);
     expect(log.cars).toBe(4);
-    expect(log.v).toBe(3);
+    expect(log.v).toBe(5);
     await expect(replayReview(log, await create())).rejects.toThrow(/matching grid/);
     const replay = await replayReview(log, await mixed());
     const cars = RaceReplayRecorder.createSamplePool(4);
@@ -196,7 +271,7 @@ describe("private online review", () => {
     const review = await replayReview(log, await create());
     expect(review.incidents).toEqual(log.incidents);
     const altered = btoa("\x00\x00" + atob(log.inputs).slice(2));
-    for (const override of [{ inputs: altered }, packed("\x00".repeat(14 * 91)), { incidents: [] }, { stamp: "different" },
+    for (const override of [{ inputs: altered }, packed("\x00".repeat(16 * 91)), { incidents: [] }, { stamp: "different" },
       { checks: ["different", log.checks[1]] }, { reason: "Finish", winner: 0 }]) {
       await expect(replayReview({ ...log, ...override }, await create())).rejects.toThrow(/match/);
     }
@@ -207,7 +282,7 @@ describe("private online review", () => {
     drive(tape, 72000, [park, park]);
     const log = tape.finish({ ...race, phase: "done", result: race.world.result });
     expect(log.reason).toBe("Time limit");
-    expect(atob(log.inputs)).toHaveLength(100800);
+    expect(atob(log.inputs)).toHaveLength(115200);
     const review = await replayReview(await importReview(file(log), event), await create());
     expect(review.getFrameCount()).toBeLessThanOrEqual(RaceReplayRecorder.MAX_FRAMES);
     expect(review.getEndTime()).toBe(180);
@@ -219,15 +294,15 @@ describe("private online review", () => {
   });
 
   it("replays nine minutes in the same frame budget and bounds the extended format", async () => {
-    const make = async () => new OnlineWorld((await create()).sims, club, THREE_LAP_REVISION);
+    const make = () => duel(THREE_LAP_REVISION);
     const race = start(await make()), tape = new OnlineTape(race);
     drive(tape, 180001, [park, park]);
     expect(tape.mark()).toBe(true);
     drive(tape, 216000 - 180001, [park, park]);
     const log = tape.finish({ ...race, phase: "done", result: race.world.result });
-    expect(log).toMatchObject({ v: 4, laps: 3, tick: 216000, reason: "Time limit", winner: -1 });
+    expect(log).toMatchObject({ v: 6, laps: 3, tick: 216000, reason: "Time limit", winner: -1 });
     expect(log.checks).toHaveLength(539);
-    expect(atob(log.inputs)).toHaveLength(302400);
+    expect(atob(log.inputs)).toHaveLength(345600);
     expect(file(log).size).toBeGreaterThan(192 * 1024);
     expect(file(log).size).toBeLessThan(576 * 1024);
     const review = await replayReview(await importReview(file(log), event), await make());
@@ -384,13 +459,13 @@ describe("comparing two private recordings", () => {
     tape.record([go, retire]);
     const open = tape.finish(end);
     const bytes = atob(open.inputs);
-    const changed = bytes.slice(0, -14) + String.fromCharCode(bytes.charCodeAt(bytes.length - 14) ^ 1) + bytes.slice(-13);
+    const changed = bytes.slice(0, -16) + String.fromCharCode(bytes.charCodeAt(bytes.length - 16) ^ 1) + bytes.slice(-15);
     expect(compareReviews(open, { ...open, seat: 0, ...packed(changed) })).toEqual({ kind: "input", tick: 400, seat: 0 });
   });
 
   it.each([[0,0,1],[1,1,11],[1,49,491]])("finds seat %i’s first different command in group %i", async (seat, group, tick) => {
     const { open, other } = await recordings();
-    const bytes = atob(other.inputs), i = group * 14 + seat * 7;
+    const bytes = atob(other.inputs), i = group * 16 + seat * 8;
     const changed = bytes.slice(0, i) + String.fromCharCode(bytes.charCodeAt(i) ^ 1) + bytes.slice(i + 1);
     expect(compareReviews(open, { ...other, ...packed(changed) })).toEqual({ kind: "input", seat, tick });
   });

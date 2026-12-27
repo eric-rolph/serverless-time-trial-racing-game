@@ -10,7 +10,8 @@
 
 import { PedalGuard, BrakeFeedback, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
 export { computeAxleLock } from "./pedal-guard.js";
-import { ABS, TC } from "./online-pedals.js";
+import { TICK_RATE } from "./sim.js";
+import { ABS, TC, STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { OnlineControls } from "./online-controls.js";
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
 import {
@@ -21,7 +22,8 @@ import {
 } from "./gamepad-profiles.js";
 import { DEFAULT_LEVEL, DEVICES, LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
-import { CAR, lateralAt, steeringAt } from "./car-data.js";
+import { Stability, stickCurve, stickLimit, advanceStick, MAX_STICK_GAIN } from "./stick-steering.js";
+import { CAR, steeringAt } from "./car-data.js";
 import { brakeReference, QueuedKeyBrake } from "./brake-reference.js";
 import { autoDeploy } from "./guide-lap.js";
 import { BrakeHelp } from "./brake-help.js";
@@ -85,7 +87,7 @@ export function sanitizeSteerSettings(s, base = DEFAULT_STEER_SETTINGS) {
   return {
     sign2: true,
     invert: typeof s?.invert === "boolean" ? s.invert : b.invert,
-    sensitivity: finiteRange(s?.sensitivity, 0.4, 2.6, b.sensitivity),
+    sensitivity: finiteRange(s?.sensitivity, 0.4, MAX_STICK_GAIN, b.sensitivity),
     range: s?.range === 0 ? 0 : finiteRange(s?.range, 180, 2520, b.range),
     classicLock: typeof s?.classicLock === "boolean" ? s.classicLock : b.classicLock === true,
     deadZone,
@@ -155,6 +157,9 @@ function savedObject(key) {
   } catch { return null; }
 }
 
+// The same steering travel per physics tick, even when an online command
+// spans ten ticks. No extra hardware reads or predictions of future grip.
+const STEER_TICKS = TICK_RATE / 40;
 const moveToward = (current, target, delta) =>
   current + Math.max(-delta, Math.min(delta, target - current));
 const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
@@ -177,52 +182,6 @@ function limitPedal(value, demand, step, release, dt) {
 // "shiftDown") live in the same calibration blob but bind (reportId, byte,
 // bit) via hid-input's capture flow, not an axis.
 export const CHANNELS = ["steer", "throttle", "brake", "handbrake"];
-
-/** Keeps the car behind its front wheels: countersteers a sliding tail and takes
- *  back steering that the front tyres cannot use. One instance per device. */
-class Stability {
-  constructor() { this.reset(); }
-
-  reset() { this.counter = this.front = this.yaw = this.lastYaw = this.yawAcc = 0; }
-
-  /** `gain`: 1 = full help, less = softer. Returns the steering to send. */
-  apply(steer, tel, dt, wet, gain) {
-    const frontGrip = finite(tel.frontGrip) || 1;
-    const minGrip = Math.min(frontGrip, finite(tel.rearGrip) || 1);
-    const { speed, rearSlip, yawRate } = tel, v2 = speed * speed;
-    const rawAcc = dt > 1e-4 ? bounded((yawRate - this.lastYaw) / dt, 8) : 0;
-    this.lastYaw = yawRate;
-    this.yawAcc += (rawAcc - this.yawAcc) * Math.min(1, 24 * dt);
-    // The kernel exports signed radians. Positive rear slip corresponds to
-    // the tail moving right, requiring right (negative) countersteer.
-    const rearTrig = ((wet ? 0.052 : 0.063) + rearRoom(speed)) * (0.65 + 0.35 * minGrip);
-    const frontTrig = (wet ? 0.102 : 0.123) * (0.65 + 0.35 * frontGrip);
-    const maxLatA = lateralAt(speed, wet) * (0.65 + 0.35 * minGrip);
-    const maxSteadyYaw = maxLatA / Math.max(speed, 6);
-    const slide = Math.abs(rearSlip);
-    const slipCounter = -Math.sign(rearSlip) * Math.min(0.65, Math.max(0, slide - rearTrig) * 2.55);
-    // Yaw-rate and smoothed yaw-acceleration damping arrests snap oversteer
-    // without interfering with steady cornering.
-    const excessYaw = Math.sign(yawRate) * Math.max(0, Math.abs(yawRate) - maxSteadyYaw * 0.92);
-    const slideGate = unit((slide - rearTrig * 0.65) / 0.06);
-    const yawVelDamp = (yawRate * rearSlip > 0 ? -yawRate * slideGate * 0.14 : 0) - excessYaw * 0.22;
-    const yawAccGate = Math.max(slideGate, Math.min(1, Math.abs(excessYaw) / 0.25));
-    const yawAccDamp = -bounded(this.yawAcc * 0.028 * yawAccGate, 0.16);
-    const counter = bounded((slipCounter + yawVelDamp + yawAccDamp) * gain, 0.65);
-    this.counter += (counter - this.counter) * Math.min(1, 38 * dt);
-    const trim = Math.max(0, Math.abs(tel.frontSlip) - frontTrig) * 2.8 * gain;
-    this.front += (trim - this.front) * Math.min(1, 25 * dt);
-    if (steer * tel.frontSlip > 0) steer -= Math.sign(steer) * Math.min(Math.abs(steer) * 0.65, this.front);
-
-    // In the bicycle model, delta - alphaFront + alphaRear = wheelbase / radius.
-    // Unwind early when rotation rises too quickly for the grip at this speed.
-    const bend = tel.steerAngle - tel.frontSlip + rearSlip;
-    const yawTrim = Math.sign(bend) * Math.max(0, Math.abs(bend) - 2.6 * maxLatA / v2) * 5 * gain;
-    this.yaw += (yawTrim - this.yaw) * Math.min(1, 55 * dt);
-    if (steer * this.yaw > 0) steer -= bounded(this.yaw, Math.abs(steer));
-    return bounded(steer + this.counter, 1);
-  }
-}
 
 // Input flags bitfield per CONTRACTS §2. The kernel EDGE-DETECTS bits 1/2
 // (DRIVETRAIN.md §1) — the client reports held button state as-is; a rising
@@ -1187,8 +1146,7 @@ export class Input {
     if (aids?.enabled && aids.speedSteer) {
       // Full stick is a touch more than the tyres can use: the driver feels
       // the limit, and the finer part of the travel lies below it.
-      const cap = Math.min(1, steeringAt(Math.max(0, finite(speedMps)), !!this.sim()?.wet) * (aids.soft ? 1.15 : 1.02));
-      return (0.62 * mag + 0.38 * mag * mag) * cap;
+      return stickCurve(mag) * stickLimit(Math.max(0, finite(speedMps)), !!this.sim()?.wet, aids.soft);
     }
     const speedNorm = Math.max(0, Math.min(1, (speedMps - 12) / 58));
     const low = 0.72 * mag + 0.28 * mag * mag;
@@ -1224,18 +1182,21 @@ export class Input {
     // stay precise even at high speed, while a sustained press reaches lock.
     // Cross center quickly but never carry that rate into the opposite turn.
     // Speed-scale return-to-center (5 -> 8.2/s) for crisp high-speed recovery.
-    if (dir * this.kSteer < 0) {
-      this.kSteer = moveToward(this.kSteer, 0, 9 * dtSec);
-    } else {
-      const returnRate = 5 + 3.2 * Math.max(0, Math.min(1, (tel.speed - 15) / 55));
-      const microBoost = dir && Math.abs(this.kSteer) < 0.18 ? 1.04 : 1.0;
-      // Downforce makes the same turn of the wheel far stronger at speed.
-      const calm = 1 - 0.3 * unit((tel.speed - 30) / 40);
-      const rate = !dir ? returnRate : 2.9 * response * calm * (fine ? 0.55 : 1) * microBoost;
-      this.kSteer = moveToward(this.kSteer, dir * travel, rate * dtSec);
+    const steps = this._deferPedals && dtSec === 1 / 40 ? STEER_TICKS : 1;
+    const dt = dtSec / steps;
+    const calm = 1 - 0.3 * unit((tel.speed - 30) / 40);
+    const rate = dir ? 2.9 * response * calm * (fine ? 0.55 : 1) : 5 + 3.2 * unit((tel.speed - 15) / 55);
+    let u = this.kSteer, sum = 0;
+    for (let i = 0; i < steps; i++) {
+      if (dir * u < 0) u = moveToward(u, 0, 9 * dt);
+      else {
+        const microBoost = dir && Math.abs(u) < 0.18 ? 1.04 : 1.0;
+        u = moveToward(u, dir * travel, rate * microBoost * dt);
+      }
+      sum += u * (0.42 + 0.58 * Math.abs(u));
     }
-    const u = this.kSteer;
-    let steer = u * (0.42 + 0.58 * Math.abs(u)) * this.speedSteerCap(tel.speed);
+    this.kSteer = u;
+    let steer = sum / steps * this.speedSteerCap(tel.speed);
     const frontGrip = finite(tel.frontGrip) || 1;
     const rearGrip = finite(tel.rearGrip) || 1;
     if (enabled && stability && tel.speed > 5 && !hbHeld) {
@@ -1380,41 +1341,16 @@ export class Input {
     const rearSlip = tel ? finite(tel.rearSlip) : 0;
     const wet = !!this.sim()?.wet;
     const helped = Boolean(aids?.enabled) && Boolean(tel);
-    const speedNorm = Math.max(0, Math.min(1, (speed - 12) / 58));
     const pushed = -ax || 0;
     const scale = s.sensitivity * (s.invert ? -1 : 1);
-    const baseScale = this.padSpeedSteerScale(speed);
-    const absRear = Math.abs(rearSlip);
-    let target;
     const capped = helped && aids.speedSteer;
-    if (capped) target = bounded(Math.sign(pushed) * scale * this.padSteerShare(Math.abs(pushed), speed, aids), 1);
-    else target = shapeSteer(Math.sign(pushed) * this.padSteerShare(Math.abs(pushed), speed, null) / baseScale, s.sensitivity, s.invert) * baseScale;
-    const counterSteering = target * rearSlip < 0 && absRear > 0.055;
-    if (counterSteering) {
-      // Two-stage countersteer authority: a catch floor up to moderate slides of
-      // 10 degrees, and more of the lock to save a deep one.
-      const slipT = Math.min(1, (absRear - 0.055) / 0.12);
-      const deepT = absRear > 0.185 ? Math.min(1, (absRear - 0.185) / 0.175) : 0;
-      const catchFloor = 0.38 + (0.62 - 0.38) * slipT + (0.86 - 0.62) * deepT;
-      const own = capped ? Math.max(1e-3, this.padSteerShare(1, speed, aids)) : baseScale;
-      if (catchFloor > own) target = bounded(target / own * catchFloor, 1);
-    }
-    let steer = target;
-    if (speed > 6 && this.padSteerActive) {
-      const reversing = target * this.padSteer < 0;
-      const turningIn = target * this.padSteer >= 0 && Math.abs(target) > Math.abs(this.padSteer);
-      let catchRate = 12.5;
-      if (counterSteering) {
-        if (reversing) catchRate = 18.0;
-        else if (absRear > 0.185) catchRate = 12.5 + 5.5 * Math.min(1, (absRear - 0.185) / 0.14);
-      }
-      let rate = counterSteering ? catchRate : turningIn ? (6.4 - 2.4 * speedNorm) : (12.0 - 2.0 * speedNorm);
-      // With less lock to travel the same rate would be a jerk: a tenth of a second at least.
-      if (capped && turningIn && !counterSteering) rate = Math.min(rate, 10 * this.padSteerShare(1, speed, aids));
-      steer = moveToward(this.padSteer, target, rate * dt);
-      if (target === 0 && Math.abs(steer) < 0.002) steer = 0;
-    }
-    this.padSteer = steer;
+    const lock = capped ? stickLimit(speed, wet, aids.soft) : this.padSpeedSteerScale(speed);
+    const intent = Math.sign(pushed) * scale * stickCurve(Math.abs(pushed));
+    const target = capped
+      ? bounded(Math.sign(pushed) * scale * (stickCurve(Math.abs(pushed)) * lock), 1)
+      : shapeSteer(Math.sign(pushed) * this.padSteerShare(Math.abs(pushed), speed, null) / lock, s.sensitivity, s.invert) * lock;
+    const steps = this._deferPedals && dt === 1 / 40 ? STEER_TICKS : 1;
+    const steer = advanceStick(this, target, lock, capped, speed, rearSlip, dt, steps);
 
     // Rest-drift suppression (< 1%) keeps a worn trigger from dragging the brake
     // down the straights, and leaves 0.50 at exactly 0.50.
@@ -1451,6 +1387,10 @@ export class Input {
       this.stickGas = gas;
       this.stickBrake = brake;
       this._sampleOut.onlineAids = (aids.abs ? ABS : 0) | (aids.traction && !handbrake ? TC : 0);
+      if (capped && aids.stability && !handbrake) {
+        this._sampleOut.onlineAids |= aids.soft ? STEER_SOFT : STEER_FULL;
+        this._sampleOut.onlineSteer = intent / MAX_STICK_GAIN;
+      }
       return;
     }
     if (helped && aids.traction && !handbrake) this.stickGas = guard.limitGas(gas, tel, wet, dt, use, rearHeat(this.sim()));
@@ -1517,6 +1457,7 @@ export class Input {
     const s = this.steerSettings;
     const out = this._sampleOut;
     out.onlineAids = 0;
+    out.onlineSteer = 0;
     this.brakeFeedback=null;
     this.brakePedal=undefined;
     this.rimActive = false;
@@ -1812,6 +1753,7 @@ export function quantize(raw, out = {}) {
 // keep the kernel's five original flags.
 export function quantizeOnline(raw) {
   const q = quantize(raw);
-  q.flags |= raw.onlineAids & (ABS | TC);
+  q.flags |= raw.onlineAids & (ABS | TC | STEER_SOFT | STEER_FULL);
+  if (q.flags & (STEER_SOFT | STEER_FULL)) q.steer = Math.round(32767 * bounded(finite(raw.onlineSteer), 1));
   return q;
 }

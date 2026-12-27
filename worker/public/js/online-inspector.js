@@ -112,7 +112,7 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
       frame.textContent = "Tick " + tick + "  ·  " + (hit ? m.closingKmh + " km/h closing" :
         pass ? (m.overlapTicks / 400).toFixed(1) + " s alongside" : link);
       frame.title = hit ? "Closing speed at the point of contact. " + link : pass ? link : "";
-      const { requested, applied } = view.review.drivingAt(tick);
+      const { requested, applied, steering } = view.review.drivingAt(tick);
       drivers.forEach((seat, i) => {
         const row = rows[i].parentElement.children;
         const control = seat < 2 ? requested[seat] : view.review.aiAt(tick, seat);
@@ -125,7 +125,7 @@ export function inspector(view, { jump, focus, close, rebuildReview }) {
           return;
         }
         const { steer, throttle, brake } = control;
-        const s = Math.round(100 * steer / 32767);
+        const s = Math.round(100 * (steering?.[seat] ?? steer) / 32767);
         row[1].textContent = s ? (s > 0 ? "L " : "R ") + Math.abs(s) + "%" : "0%";
         for (const [k, v] of [[2, throttle], [3, brake]]) {
           const demand = Math.round(v / 65535 * 100);

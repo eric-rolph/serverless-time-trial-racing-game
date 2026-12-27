@@ -137,7 +137,7 @@ export class ReviewMotion {
       }
     }
   }
-  sample({ from, to, alpha: t }, poses, count, seconds, applied) {
+  sample({ from, to, alpha: t }, poses, count, seconds, applied, steering) {
     const data = this.frames, n = this.cars.length;
     const tick = Math.min(this.ticks, Math.max(0, Math.round(seconds * TICK_RATE))) || 0;
     const group = Math.ceil(tick / this.group), commands = this.commands;
@@ -159,7 +159,8 @@ export class ReviewMotion {
       m.ersSoc = mix(data[a+1], data[b+1], t);
       const q = (group * n + i) * 3, pedal = (tick - 1) * 4 + 2 * i;
       const assisted = applied && i < 2 && tick > 0;
-      controls(m, commands[q], assisted ? applied[pedal] : commands[q+1],
+      const steer = assisted && steering ? steering[(tick - 1) * 2 + i] : commands[q];
+      controls(m, steer, assisted ? applied[pedal] : commands[q+1],
         assisted ? applied[pedal+1] : commands[q+2], mix(data[a], data[b], t),
         p.speed, p.rpm, p.gear, Math.min(seconds, this.ticks / TICK_RATE));
     }

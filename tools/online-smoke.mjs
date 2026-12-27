@@ -179,8 +179,9 @@ async function reviewRace(page, driver, finish) {
   const marks = log.incidents.filter(i => i.kind === "Marked");
   assert.equal(marks.length, 1);
   const controls = Buffer.from(log.inputs, "base64");
-  const offset = Math.floor((marks[0].tick - 1) / 10) * 14;
-  const expected = [offset, offset + 7].flatMap(i => {
+  const width = log.v === 5 || log.v === 6 ? 8 : 7;
+  const offset = Math.floor((marks[0].tick - 1) / 10) * (2 * width);
+  const expected = [offset, offset + width].flatMap(i => {
     const steer = Math.round(controls.readInt16LE(i) * 100 / 32767);
     return [steer ? (steer > 0 ? "L " : "R ") + Math.abs(steer) + "%" : "0%",
       ...[2, 4].map(k => Math.round(controls.readUInt16LE(i + k) * 100 / 65535) + "%")];
@@ -395,7 +396,7 @@ async function completeLap(rematch = false) {
         if (dt !== .025 || onlinePhase() !== "live") return normal(dt, ...args);
         const q = tape[Math.min(i++, tape.length - 1)];
         return { steer: q.steer / 32767, throttle: q.throttle / 65535, brake: q.brake / 65535,
-          shiftUp: !!(q.flags & 2), shiftDown: !!(q.flags & 4), onlineAids: q.flags & 192, source: "keyboard" };
+          shiftUp: !!(q.flags & 2), shiftDown: !!(q.flags & 4), onlineAids: q.flags & ~31, onlineSteer: q.steer / 32767, source: "keyboard" };
       };
     }, tapes[seat]);
     await page.locator("#onlineReady").click();

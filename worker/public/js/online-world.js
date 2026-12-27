@@ -59,7 +59,7 @@ export class OnlineWorld {
     if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
     if (revision !== 1 && !hasPedalAids(revision) && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
     this.revision = revision;
-    this.pedals = hasPedalAids(revision) ? [new OnlinePedals(), new OnlinePedals()] : null;
+    this.pedals = hasPedalAids(revision) ? [new OnlinePedals(revision), new OnlinePedals(revision)] : null;
     this.laps = raceLaps(revision);
     this.endTick = raceTicks(revision);
     this.completedLaps = new Uint8Array(n);
