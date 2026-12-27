@@ -2617,6 +2617,18 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 .slot:empty { display:none }
 #setupBody .fovCalcRow { flex-wrap:wrap; gap:8px }
 #setupBody .fovMeasurements { display:flex; flex-wrap:wrap; gap:10px; margin-left:auto }
+.brakePlot { position:relative; flex:1; min-width:0; height:76px; margin:3px 0; padding:7px; border-radius:5px; background:#0c1420; color:var(--accent) }
+.brakePlot svg { display:block; width:100%; height:100%; overflow:visible; fill:none; stroke:currentColor }
+.brakePlot path { vector-effect:non-scaling-stroke; stroke-width:1 }
+.brakePlot .grid { stroke:#8496af38 }
+.brakePlot .linear { stroke:#aab8c995; stroke-dasharray:4 4 }
+#brakeTrace { stroke-width:2.5; stroke-linejoin:round }
+#brakeGuide { opacity:.72 }
+.brakePlot span { position:absolute; inset:7px }
+.brakePlot i { position:absolute; left:25%; bottom:25%; width:10px; height:10px; background:white; border:2px solid #0c1420; border-radius:50%; transform:translate(-50%,50%) }
+#setupBody .brakePlot #brakeTry { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:ew-resize }
+.brakePlot:focus-within { outline:2px solid var(--accent); outline-offset:2px }
+#brakeResult { font-variant-numeric:tabular-nums; color:var(--accent) }
 #setupBody .row .fovMeasurements label { width:auto; font-size:14px; color:var(--muted) }
 #setupBody .fovMeasurements input {
   width:66px; min-height:36px; padding:4px 6px; border-radius:4px; font:600 14px var(--mono);
