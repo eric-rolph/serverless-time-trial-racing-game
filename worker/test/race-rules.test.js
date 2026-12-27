@@ -199,6 +199,79 @@ describe("how fast the rivals are", () => {
 });
 
 describe("the end of a race", () => {
+  function slidingRival() {
+    const classified = [];
+    const r = race({ laps: 10, on: { onPlayerFlag() {}, onClassified: (row) => classified.push(row.id) } });
+    const { M, p, geom } = r, c = M.cars[0];
+    M.cars = [c];
+    M._failCar = -1;
+    p.s = geom.totalLen * .45;
+    Object.assign(c, { lap: 10, lapsDone: 9, lapStartMs: 540_000, sectorStartMs: 580_000,
+      sectorCheckIdx: 2, passedHalf: true, launchElapsed: 2, v: 40, vLat: 0, yawRate: 3 });
+    M._rivalHit(c, 0, 5, 1, 0);
+    expect(c.spinTimer).toBeGreaterThan(0);
+    function cross(s, ms) {
+      c.s = s - .05;
+      c.totalDist = (c.lap - 1) * geom.totalLen + c.s;
+      M.raceElapsedMs = ms - DT * 1000;
+      r.tick();
+    }
+    return { M, c, cross, classified, L: geom.totalLen };
+  }
+
+  it("times a rival sliding across the flag before the player and freezes the result", () => {
+    const { M, c, cross, classified, L } = slidingRival();
+    cross(L, 600_000);
+    expect(c.s).toBeLessThan(1);
+    expect(c).toMatchObject({ finished: true, finishTimeMs: 600_000, lapsDone: 10, lastLapMs: 60_000 });
+    M.playerLap = M._playerLapsDone = 10;
+    M.playerTotalDist = 10 * L;
+    M.raceElapsedMs += 100;
+    M._playerFlag(10, 60_100);
+    expect(M.getStandings().map(r => [r.id, r.gapSec])).toEqual([[c.profile.id, 0], ["player", .1]]);
+    c.passedHalf = true;
+    cross(L, 615_000);
+    expect(c).toMatchObject({ finishTimeMs: 600_000, lapsDone: 10, lastLapMs: 60_000 });
+    expect(classified).toEqual([c.profile.id, "player"]);
+  });
+
+  it("records both sectors, the halfway gate and one lap during slides", () => {
+    const { M, c, cross, L } = slidingRival();
+    Object.assign(c, { lap: 9, lapsDone: 8, lapStartMs: 480_000, sectorStartMs: 480_000, sectorCheckIdx: 0, passedHalf: false });
+    cross(M._sectorS0, 500_000);
+    cross(M._sectorS1, 520_000);
+    cross(L, 540_000);
+    expect([...c.lastSectors]).toEqual([20_000, 20_000, 20_000]);
+    expect(c).toMatchObject({ lap: 10, lapsDone: 9, passedHalf: false, finished: false });
+    cross(L, 540_100);
+    expect(c.finished).toBe(false);
+  });
+
+  it("classifies a sliding backmarker at its first crossing after the player wins", () => {
+    const { M, c, cross, classified, L } = slidingRival();
+    c.lap = 9;
+    c.lapsDone = 8;
+    M.playerLap = M._playerLapsDone = 10;
+    M.playerTotalDist = 10 * L;
+    M.raceElapsedMs = 600_000;
+    M._playerFlag(10, 60_000);
+    cross(L, 600_100);
+    expect(M.getStandings()[1]).toMatchObject({ finished: true, lapsDone: 9, lapsDown: 1 });
+    expect(classified).toEqual(["player", c.profile.id]);
+  });
+
+  it("does not count the start, a retired car rolling over the line or a stopped race", () => {
+    for (const reason of ["start", "retired", "red"]) {
+      const { M, c, cross, classified, L } = slidingRival();
+      if (reason === "start") c.passedHalf = false;
+      if (reason === "retired") c.retired = true;
+      if (reason === "red") M.redFlag({ holdSec: 10 });
+      cross(L, 600_000);
+      expect(c).toMatchObject({ finished: false, lapsDone: 9 });
+      expect(classified).toEqual([]);
+    }
+  });
+
   it("lets the rivals drive on after the player's flag and times everybody at the line", () => {
     const flags = [], classed = [];
     const { M, run } = race({ laps: 2, on: { onPlayerFlag: (e) => flags.push(e), onClassified: (r) => classed.push({ id: r.isPlayer ? "you" : r.id, ms: r.finishTimeMs }) } });

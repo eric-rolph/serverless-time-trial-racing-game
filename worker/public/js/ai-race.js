@@ -2309,6 +2309,26 @@ export class AIRaceManager {
     }
   }
 
+  // Road timing follows forward travel, including a slide. The pit lane
+  // crosses its own timing plane and retired cars can still roll.
+  _timeOnTrack(c, prevS, totalLen) {
+    if (c.finished || c.retired || c.pitPhase !== "track" ||
+        (this.phase !== "racing" && this.phase !== "cooldown")) return;
+    if (c.sectorCheckIdx === 0 && prevS < this._sectorS0 && c.s >= this._sectorS0 && c.s < totalLen * 0.85) {
+      this._recordCarSector(c, 0, this.raceElapsedMs);
+      c.sectorCheckIdx = 1;
+    } else if (c.sectorCheckIdx === 1 && prevS < this._sectorS1 && c.s >= this._sectorS1 && c.s < totalLen * 0.95) {
+      this._recordCarSector(c, 1, this.raceElapsedMs);
+      c.sectorCheckIdx = 2;
+    }
+    const frac = c.s / totalLen;
+    if (frac > 0.35 && frac < 0.72) c.passedHalf = true;
+    if (c.passedHalf && prevS > totalLen * 0.80 && c.s < totalLen * 0.20) {
+      c.passedHalf = false;
+      this._completeCarLap(c, this.raceElapsedMs);
+    }
+  }
+
   /** Zero-GC AI lap crossing timer & best-lap recorder. */
   _completeCarLap(c, nowMs) {
     c.recovered = 0;
@@ -2929,8 +2949,10 @@ export class AIRaceManager {
         c.vLat *= Math.exp(-2.8 * dt);
         c.lat = clamp(c.lat + c.vLat * dt, -(halfW + 4.5), halfW + 4.5);
         const dsSpin = c.v * dt; // it slides on the way it was going, whichever way it points
+        const prevCarS = c.s;
         c.s = wrapS(c.s + dsSpin, totalLen);
         c.totalDist += dsSpin;
+        this._timeOnTrack(c, prevCarS, totalLen);
         c.throttle = 0;
         c.brake = 0.85;
         if (c.spinTimer <= 0) {
@@ -3488,20 +3510,8 @@ export class AIRaceManager {
       const prevCarS = c.s;
       c.s = wrapS(c.s + ds, totalLen);
       c.totalDist += ds;
-      if (c.sectorCheckIdx === 0 && prevCarS < this._sectorS0 && c.s >= this._sectorS0 && c.s < totalLen * 0.85) {
-        this._recordCarSector(c, 0, this.raceElapsedMs);
-        c.sectorCheckIdx = 1;
-      } else if (c.sectorCheckIdx === 1 && prevCarS < this._sectorS1 && c.s >= this._sectorS1 && c.s < totalLen * 0.95) {
-        this._recordCarSector(c, 1, this.raceElapsedMs);
-        c.sectorCheckIdx = 2;
-      }
       c.offRoad = Math.abs(c.lat) - CAR_HALF_W > halfW;
-      const cFrac = c.s / totalLen;
-      if (cFrac > 0.35 && cFrac < 0.72) c.passedHalf = true;
-      if (c.passedHalf && prevCarS > totalLen * 0.80 && c.s < totalLen * 0.20) {
-        c.passedHalf = false;
-        this._completeCarLap(c, this.raceElapsedMs);
-      }
+      this._timeOnTrack(c, prevCarS, totalLen);
 
       this._updateCarWorldPos(c, sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf));
     }

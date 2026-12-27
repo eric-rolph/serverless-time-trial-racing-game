@@ -72,6 +72,7 @@ import { buildScenery } from "./ambience.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
+import { careerRaceResult } from "./career.js";
 import { SAFETY_CAR_LAPS } from "./safety-car.js";
 import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
@@ -3836,8 +3837,7 @@ function onAIRaceFinished(standings, red = false) {
     $("again").textContent = "Race again";
 
     const startSlot = (aiRace.playerGridSlot ?? 0) + 1;
-    const home = !out && !carGivenUp; // whoever was carried away has not finished, even if the order at the red flag still names him
-    screens.race({ position: myPos, grid: startSlot, laps: home ? raceSettings.laps : 0, finished: home });
+    screens.race(careerRaceResult(myRow, startSlot, carGivenUp));
     // Top-3 Broadcast Podium Cards (team stripe + grid delta + FL pip)
     const podiumWrap = document.createElement("div");
     podiumWrap.className = "podiumCards";
