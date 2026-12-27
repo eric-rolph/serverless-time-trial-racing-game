@@ -87,6 +87,7 @@ export function syncWorldState(src, dst, tracker = new WeakMap()) {
   dst.contactAfter.set(src.contactAfter);
   dst.offAfter.set(src.offAfter);
   dst.tow.set(src.tow);
+  if (src.ghosted && dst.ghosted) dst.ghosted.set(src.ghosted);
   dst.incidents.length = 0;
   for (let i = 0; i < n; ++i) {
     dst.status[i] = src.status[i];
@@ -538,5 +539,222 @@ export class OnlineRollback {
       const inv = 1 / (Math.hypot(x, y, z, w) || 1);
       mq.set(x * inv, y * inv, z * inv, w * inv);
     }
+  }
+}
+
+// Multi-driver (2–8 human) rollback engine paired with OnlineMultiRace.
+// Compares every hub-sealed canonical group against per-seat predicted inputs
+// and staleMask. When all remote seats match their held prediction (common on
+// straights and steady corners), zero rollback occurs. When any seat differs,
+// replays cleanly from the authoritative confirmedWorld while damping visual
+// offsets per car so healthy, non-colliding cars see zero jitter.
+export class OnlineMultiRollback extends OnlineRollback {
+  constructor(confirmedWorld, predictWorld, seat, opts = {}) {
+    super(confirmedWorld, predictWorld, seat, {
+      maxPredictTicks: opts.maxPredictTicks ?? 120,
+      smoothMs: opts.smoothMs ?? 85,
+      minSmoothDist: opts.minSmoothDist ?? 0.001,
+      maxSmoothDist: opts.maxSmoothDist ?? 12,
+    });
+    this.predictedGroups = new Map(); // group -> { inputs: Input[], staleMask: number }
+  }
+
+  reset() {
+    super.reset();
+    this.predictedGroups?.clear();
+  }
+
+  _buildGroup(race, g, lastInputs, lastStaleMask) {
+    const sealed = race.sealed?.get(g);
+    const n = this.world.sims.length;
+    if (sealed) {
+      const inputs = new Array(n);
+      for (let i = 0; i < n; ++i) {
+        inputs[i] = sealed.inputs[i];
+        lastInputs[i] = sealed.inputs[i].flags === RETIRE ? NEUTRAL : sealed.inputs[i];
+      }
+      return {
+        inputs,
+        staleMask: sealed.staleMask,
+        predicted: false,
+        nextStaleMask: sealed.staleMask,
+      };
+    }
+    const inputs = new Array(n);
+    const localOwn = race.ownInputs?.get(g) ?? race.latest ?? NEUTRAL;
+    for (let i = 0; i < n; ++i) {
+      if (i === this.seat) inputs[i] = sanitizeOwn(localOwn);
+      else inputs[i] = sanitizePredictedOther(lastInputs[i] ?? NEUTRAL);
+    }
+    return {
+      inputs,
+      staleMask: lastStaleMask,
+      predicted: true,
+      nextStaleMask: lastStaleMask,
+    };
+  }
+
+  syncAndPredict(race, now, onForwardTick) {
+    const confirmed = this.confirmed;
+    const pw = this.world;
+    const n = pw.sims.length;
+    const confirmedTick = confirmed.tick;
+    const confirmedGroup = Math.floor(confirmedTick / GROUP);
+    const elapsedMs = Math.max(0, now - race.zero);
+    const clockTick = Math.floor(elapsedMs / STEP);
+    const sampledLimit = race.next * GROUP;
+    const capTick = Math.min(confirmed.endTick, confirmedTick + this.maxPredictTicks, sampledLimit);
+    const targetTick = Math.max(confirmedTick, Math.min(capTick, clockTick));
+
+    let needRollback = pw.tick < confirmedTick;
+    for (const [g, pred] of this.predictedGroups) {
+      const sealed = race.sealed?.get(g);
+      if (sealed) {
+        let match = pred.staleMask === sealed.staleMask;
+        if (match) {
+          for (let i = 0; i < n; ++i) {
+            if (!sameInput(pred.inputs[i], sealed.inputs[i])) {
+              match = false;
+              break;
+            }
+          }
+        }
+        if (match) {
+          this.predictionHits++;
+          this.predictedGroups.delete(g);
+        } else {
+          needRollback = true;
+        }
+      } else if (g < confirmedGroup) {
+        needRollback = true;
+      }
+    }
+
+    if (needRollback) {
+      for (let i = 0; i < n; ++i) {
+        interpPose(this.prevStates[i], this.currStates[i], this.alpha, this._visPos[i], this._visQuat[i]);
+        this._visPos[i][0] += this.offsetPos[i][0];
+        this._visPos[i][1] += this.offsetPos[i][1];
+        this._visPos[i][2] += this.offsetPos[i][2];
+        if (this.offsetQuat[i][3] < 1 - 1e-6) {
+          quatMul(this.offsetQuat[i], this._visQuat[i], this._tmpQuat);
+          this._visQuat[i][0] = this._tmpQuat[0];
+          this._visQuat[i][1] = this._tmpQuat[1];
+          this._visQuat[i][2] = this._tmpQuat[2];
+          this._visQuat[i][3] = this._tmpQuat[3];
+        }
+      }
+      const t0 = typeof performance !== "undefined" ? performance.now() : 0;
+      const oldTick = pw.tick;
+      syncWorldState(confirmed, pw, this.tracker);
+      this.predictedGroups.clear();
+
+      if (targetTick === confirmedTick) {
+        if (confirmedTick === 0 || oldTick !== confirmedTick) this._capturePrev();
+        this._captureCurr();
+      } else {
+        const lastInputs = Array.from({ length: n }, (_, i) => race.lastConfirmedInputs?.[i] ?? NEUTRAL);
+        let lastStaleMask = race.lastConfirmedStaleMask ?? 0;
+        let activeGroup = -1;
+        let activeFrame = null;
+        while (pw.tick < targetTick && !pw.result) {
+          const g = Math.floor(pw.tick / GROUP);
+          if (g !== activeGroup) {
+            activeGroup = g;
+            activeFrame = this._buildGroup(race, g, lastInputs, lastStaleMask);
+            lastStaleMask = activeFrame.nextStaleMask;
+            if (activeFrame.predicted) {
+              this.predictedGroups.set(g, { inputs: activeFrame.inputs, staleMask: activeFrame.staleMask });
+            }
+          }
+          this._capturePrev();
+          pw.step(activeFrame.inputs, undefined, undefined, activeFrame.staleMask);
+          if (pw.tick > this.lastEffectsTick) {
+            this.lastEffectsTick = pw.tick;
+            onForwardTick?.(pw, activeFrame.inputs);
+          }
+        }
+        this._captureCurr();
+      }
+
+      this.alpha = pw.result || pw.tick < targetTick || clockTick > capTick
+        ? 1 : clamp01((elapsedMs - pw.tick * STEP) / STEP);
+      this.viewTick = pw.tick;
+
+      for (let i = 0; i < n; ++i) {
+        interpPose(this.prevStates[i], this.currStates[i], this.alpha, this._newPos, this._newQuat);
+        const dx = this._visPos[i][0] - this._newPos[0];
+        const dy = this._visPos[i][1] - this._newPos[1];
+        const dz = this._visPos[i][2] - this._newPos[2];
+        const dist = Math.hypot(dx, dy, dz);
+        quatDelta(this._visQuat[i], this._newQuat, this._deltaQuat);
+        if (dist > this.maxSmoothDist || (dist < this.minSmoothDist && Math.abs(1 - this._deltaQuat[3]) <= 1e-5)) {
+          this.offsetPos[i][0] = this.offsetPos[i][1] = this.offsetPos[i][2] = 0;
+          this.offsetQuat[i][0] = this.offsetQuat[i][1] = this.offsetQuat[i][2] = 0;
+          this.offsetQuat[i][3] = 1;
+        } else {
+          this.offsetPos[i][0] = dx;
+          this.offsetPos[i][1] = dy;
+          this.offsetPos[i][2] = dz;
+          this.offsetQuat[i][0] = this._deltaQuat[0];
+          this.offsetQuat[i][1] = this._deltaQuat[1];
+          this.offsetQuat[i][2] = this._deltaQuat[2];
+          this.offsetQuat[i][3] = this._deltaQuat[3];
+        }
+      }
+      this.rollbacks++;
+      this.maxRollbackTicks = Math.max(this.maxRollbackTicks, Math.max(0, oldTick - confirmedTick));
+      this.lastRollbackMs = (typeof performance !== "undefined" ? performance.now() : 0) - t0;
+    } else {
+      if (targetTick > pw.tick && !pw.result) {
+        const lastInputs = Array.from({ length: n }, (_, i) => race.lastConfirmedInputs?.[i] ?? NEUTRAL);
+        let lastStaleMask = race.lastConfirmedStaleMask ?? 0;
+        // Advance seed through any sealed groups already past confirmedGroup.
+        const startGroup = Math.floor(pw.tick / GROUP);
+        if (race.sealed && startGroup > confirmedGroup) {
+          for (let g = confirmedGroup; g < startGroup; ++g) {
+            const s = race.sealed.get(g);
+            if (!s) continue;
+            for (let i = 0; i < n; ++i) lastInputs[i] = s.inputs[i].flags === RETIRE ? NEUTRAL : s.inputs[i];
+            lastStaleMask = s.staleMask;
+          }
+        }
+        let activeGroup = -1;
+        let activeFrame = null;
+        while (pw.tick < targetTick && !pw.result) {
+          const g = Math.floor(pw.tick / GROUP);
+          if (g !== activeGroup) {
+            activeGroup = g;
+            activeFrame = this._buildGroup(race, g, lastInputs, lastStaleMask);
+            lastStaleMask = activeFrame.nextStaleMask;
+            if (activeFrame.predicted) {
+              this.predictedGroups.set(g, { inputs: activeFrame.inputs, staleMask: activeFrame.staleMask });
+            }
+          }
+          this._capturePrev();
+          pw.step(activeFrame.inputs, undefined, undefined, activeFrame.staleMask);
+          if (pw.tick > this.lastEffectsTick) {
+            this.lastEffectsTick = pw.tick;
+            onForwardTick?.(pw, activeFrame.inputs);
+          }
+        }
+        this._captureCurr();
+      }
+      const raw = pw.result || pw.tick < targetTick || clockTick > capTick
+        ? 1 : clamp01((elapsedMs - pw.tick * STEP) / STEP);
+      this.alpha = pw.tick === this.viewTick ? Math.max(this.alpha, raw) : raw;
+      this.viewTick = pw.tick;
+    }
+
+    if (race.sealed && pw.tick >= confirmedTick) {
+      for (const k of race.sealed.keys()) {
+        if (k < confirmedGroup) race.sealed.delete(k);
+      }
+    }
+  }
+
+  reconcileFinal() {
+    super.reconcileFinal();
+    this.predictedGroups.clear();
   }
 }

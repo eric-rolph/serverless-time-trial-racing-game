@@ -68,6 +68,7 @@ import {
   type StagedUnclaimedRecord,
   type VerdictLedger,
 } from "./ledger";
+import { RaceRoom } from "./race-room";
 import {
   b64decode,
   b64encode,
@@ -95,13 +96,15 @@ import {
 } from "./session";
 import { verifySignature, verifyTaggedSignature } from "./verify";
 
-export { RefereeLedger };
+export { RefereeLedger, RaceRoom };
 
 export interface Env {
   LEADERBOARD: KVNamespace;
   /** Strongly-consistent SQLite Durable Object backing atomic nonce burn,
    *  rate limits, hash-chained standings, and deferred driver name claims. */
   REFEREE_LEDGER?: DurableObjectNamespace;
+  /** SQLite Durable Object coordinating 2–8 human multiplayer rooms via WebSocket Hibernation. */
+  RACE_ROOM?: DurableObjectNamespace;
   /** The static files: the house laps of the circuit are read from here to recognise copies of them. */
   ASSETS?: Fetcher;
   /** "edge" (default): replay at the edge, needs Workers Paid CPU budget.
@@ -1687,6 +1690,30 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         }
 
         default: {
+          // 2–8 driver multiplayer room WebSocket upgrade (/api/room/ABCDEF).
+          const roomMatch = /^\/api\/room\/([2-9A-HJ-NP-Z]{6})$/i.exec(url.pathname);
+          if (roomMatch) {
+            if (!env.RACE_ROOM) return json({ error: "rooms unavailable" }, 503);
+            if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+              return json({ error: "expected websocket" }, 426);
+            }
+            if (!isAllowedWsOrigin(request, url)) {
+              return json({ error: "forbidden origin" }, 403);
+            }
+            const ledger = createLedgerClient(env.REFEREE_LEDGER);
+            const ip = clientIp(request);
+            if (ledger && ip) {
+              const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+              const ipHash = await computeIpSubnetHash(secret, ip);
+              const rl = await checkRateLimit(ledger, `rl:room:ip:${ipHash}`, SESSION_RATE_LIMIT, SESSION_WINDOW_MS);
+              if (!rl.allowed) {
+                return json({ error: "rate_limited" }, 429, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+              }
+            }
+            const code = roomMatch[1].toUpperCase();
+            const stub = env.RACE_ROOM.get(env.RACE_ROOM.idFromName(code));
+            return stub.fetch(request);
+          }
           // A page loaded in the seconds of a deploy may ask for the circuit before or after this one. It works out
           // for itself which one it got, so the current one is the right answer.
           const file = /^\/api\/(track|sim)\/[0-9a-f]{16}$/.exec(url.pathname);

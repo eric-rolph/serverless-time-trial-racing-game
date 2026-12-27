@@ -8,8 +8,9 @@ import { CAR } from "./rival-pace.js";
 import { CLUB_REVISION, ClubDriver } from "./club-driver.js";
 import { OnlineBot } from "./online-bots.js";
 import { OnlinePedals, pedalStamp } from "./online-pedals.js";
-import { RACE_REVISION, hasPedalAids, raceLaps, raceTicks } from "./online-format.js";
+import { RACE_REVISION, hasPedalAids, isMultiRevision, raceLaps, raceTicks } from "./online-format.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
+import { fnv1a64 } from "./world-colliders.js";
 
 const clamp = x => Math.max(0, Math.min(1, x));
 
@@ -56,19 +57,27 @@ function wake(leader, dx, dz, fx, fz, aligned) {
 export class OnlineWorld {
   constructor(sims, track, revision = RACE_REVISION) {
     const n = sims.length;
-    if ((n !== 2 && n !== 4) || new Set(sims).size !== n) throw new Error("Two or four distinct cars required.");
-    if (revision !== 1 && !hasPedalAids(revision) && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
+    const multi = isMultiRevision(revision);
+    if (new Set(sims).size !== n) throw new Error("Two to eight distinct cars required.");
+    if (multi) {
+      if (n < 2 || n > 8) throw new Error("Two to eight distinct cars required.");
+    } else {
+      if (n !== 2 && n !== 4) throw new Error("Two or four distinct cars required.");
+      if (revision !== 1 && !hasPedalAids(revision) && !(n === 4 && revision === CLUB_REVISION)) throw Error("Unsupported race revision.");
+    }
     this.revision = revision;
-    this.pedals = hasPedalAids(revision) ? [new OnlinePedals(revision), new OnlinePedals(revision)] : null;
+    this.humans = multi ? n : 2;
+    this.pedals = hasPedalAids(revision) ? Array.from({ length: this.humans }, () => new OnlinePedals(revision)) : null;
     this.laps = raceLaps(revision);
     this.endTick = raceTicks(revision);
     this.completedLaps = new Uint8Array(n);
     this.lastLapTick = new Uint32Array(n);
+    this.ghosted = new Uint8Array(n);
     this.track = track;
     this.sims = sims;
     this.states = sims.map((s, i) => place(s, track, i, n));
     const Driver = revision === 1 ? OnlineBot : ClubDriver;
-    this.bots = n === 4 ? [new Driver(track, 2), new Driver(track, 3)] : [];
+    this.bots = !multi && n === 4 ? [new Driver(track, 2), new Driver(track, 3)] : [];
     this.inputs = sims.map(() => ({ steer: 0, throttle: 0, brake: 0, flags: 0 }));
     this.status = Array(n).fill(STATUS.RUNNING);
     this.out = Array(n).fill(false);
@@ -86,7 +95,36 @@ export class OnlineWorld {
   }
 
   stamp() {
-    const r = this.result, radix = this.bots.length ? 36 : 10;
+    const r = this.result;
+    if (isMultiRevision(this.revision)) {
+      const n = this.sims.length;
+      const buf = new ArrayBuffer(n * 12 + this.damageAfter.length * 4);
+      const dv = new DataView(buf);
+      let o = 0;
+      for (let i = 0; i < n; ++i) {
+        dv.setUint32(o, this.status[i] >>> 0, true);
+        dv.setUint32(o + 4, (this.completedLaps[i] * 2**18 + this.lastLapTick[i]) >>> 0, true);
+        dv.setUint32(o + 8, this.out[i] ? 1 : 0, true);
+        o += 12;
+      }
+      for (let i = 0; i < this.damageAfter.length; ++i) {
+        dv.setUint32(o, this.damageAfter[i] >>> 0, true);
+        o += 4;
+      }
+      const meta = fnv1a64(new Uint8Array(buf)).toString(36);
+      let ghostMask = 0;
+      for (let i = 0; i < n; ++i) if (this.ghosted[i]) ghostMask |= (1 << i);
+      return this.revision + ":" + [
+        this.tick,
+        ...this.sims.map(s => s.stateHash().toString(36)),
+        pedalStamp(this.pedals),
+        meta,
+        ghostMask.toString(36),
+        r ? r.winner : "",
+        r?.reason ?? "",
+      ].join("/");
+    }
+    const radix = this.bots.length ? 36 : 10;
     // Preserve the original v1/v2 stamps. Use base 36 for the same 64-bit
     // car hashes in v3 to leave room for pedal memory in a 240 byte finish.
     const prefix = this.revision === 1 ? "" : this.revision + ":";
@@ -104,8 +142,12 @@ export class OnlineWorld {
       ...this.bots.map(b => b.stamp()), r ? r.winner : "", r?.reason ?? ""].join("/");
   }
 
-  step(inputs, onRepeatImpact, onContact) {
+  step(inputs, onRepeatImpact, onContact, staleMask = 0) {
     if (this.result) return this.result;
+    const multi = isMultiRevision(this.revision);
+    if (multi) {
+      for (let i = 0; i < this.sims.length; ++i) this.ghosted[i] = (staleMask & (1 << i)) ? 1 : 0;
+    }
     if (this.tick % 10 === 0) for (const bot of this.bots) {
       if (!this.out[bot.seat]) bot.decide(this);
     }
@@ -113,13 +155,19 @@ export class OnlineWorld {
     let remaining = 0, last = -1, finishers = 0, first = -1, fault = false, disqualification;
     for (let i = 0; i < this.sims.length; ++i) {
       if (this.out[i]) continue;
-      const sim = this.sims[i], q = i < 2 ? inputs[i] : this.bots[i - 2];
+      const sim = this.sims[i], q = i < this.humans ? inputs[i] : this.bots[i - this.humans];
+      if (multi && q.flags === 32) {
+        this.out[i] = true;
+        this.incidents.push({ tick: this.tick, kind: "Retirement", seats: [i] });
+        disqualification ??= "Retirement";
+        continue;
+      }
       const applied = this.inputs[i];
       applied.steer = q.steer;
       applied.throttle = q.throttle;
       applied.brake = q.brake;
       applied.flags = q.flags;
-      if (i < 2 && this.pedals) this.pedals[i].apply(sim, this.states[i], q, applied);
+      if (i < this.humans && this.pedals) this.pedals[i].apply(sim, this.states[i], q, applied);
       const previous = this.status[i];
       const status = this.status[i] = sim.step(applied.steer, applied.throttle, applied.brake, applied.flags);
       this.states[i] = sim.state();
@@ -149,16 +197,16 @@ export class OnlineWorld {
     }
 
     // Resolve all cars on the same tick. A fault voids the race. A single
-    // disqualification leaves the rest of the field racing in mixed mode.
+    // disqualification leaves the rest of the field racing in mixed/multi mode.
     let winner = -1, reason;
     if (fault) reason = "Simulation error";
     else if (remaining <= 1) {
       winner = last;
-      reason = disqualification;
+      reason = disqualification ?? "Ended";
     } else if (finishers) {
       winner = finishers === 1 ? first : -1;
       reason = winner < 0 ? "Dead heat" : "Finish";
-    } else if (this.out[0] && this.out[1]) reason = disqualification;
+    } else if (!multi && this.out[0] && this.out[1]) reason = disqualification;
     else if (this.tick >= this.endTick) reason = "Time limit";
     else {
       this.interact(onRepeatImpact, onContact);
@@ -173,12 +221,18 @@ export class OnlineWorld {
     // and take only the strongest slipstream each car encountered this tick.
     for (let i = 0, pair = 0; i < this.sims.length; ++i) {
       for (let j = i + 1; j < this.sims.length; ++j, ++pair) {
-        if (!this.out[i] && !this.out[j]) this.interactPair(i, j, pair, onRepeatImpact, onContact);
+        if (!this.out[i] && !this.out[j] && !this.ghosted[i] && !this.ghosted[j]) {
+          this.interactPair(i, j, pair, onRepeatImpact, onContact);
+        }
       }
     }
     for (let i = 0; i < this.sims.length; ++i) {
-      const tow = this.tow[i];
-      if (!this.out[i]) this.sims[i].setDraftFactor(Math.max(.8, 1 - CAR.towDrag*tow), 1 - .16*tow);
+      if (this.out[i]) continue;
+      if (this.ghosted[i]) this.sims[i].setDraftFactor(1, 1);
+      else {
+        const tow = this.tow[i];
+        this.sims[i].setDraftFactor(Math.max(.8, 1 - CAR.towDrag*tow), 1 - .16*tow);
+      }
     }
   }
 

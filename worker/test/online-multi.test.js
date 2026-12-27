@@ -1,0 +1,292 @@
+import { describe, expect, it } from "vitest";
+import { OnlineWorld } from "../public/js/online-world.js";
+import { OnlineMultiRace } from "../public/js/online-multi.js";
+import { OnlineMultiRollback } from "../public/js/online-rollback.js";
+import { MULTI_REVISION } from "../public/js/online-format.js";
+import { ABS, RETIRE, STEER_SOFT, TC } from "../public/js/online-pedals.js";
+import {
+  CLIENT_INPUT_BYTES,
+  GHOST_CLEAR_GROUPS,
+  STALE_GHOST_GROUPS,
+  createRoomCore,
+  decodeClientInput,
+  decodeSealedGroup,
+  encodeClientInput,
+  encodeSealedGroup,
+  randomRoomCode,
+} from "../public/js/online-room-protocol.js";
+import { club, create } from "./online-club.js";
+
+async function createMultiWorld(n, revision = MULTI_REVISION) {
+  const sims = [];
+  for (let k = 0; k < Math.ceil(n / 2); ++k) {
+    const pair = await create(club);
+    sims.push(...pair.sims);
+  }
+  return new OnlineWorld(sims.slice(0, n), club, revision);
+}
+
+describe("multi-driver room protocol & 8-player differing-latency rollback", () => {
+  it("encodes and decodes compact binary frames cleanly for 8 human drivers", () => {
+    const code = randomRoomCode();
+    expect(code).toMatch(/^[2-9A-HJ-NP-Z]{6}$/);
+
+    const q = { steer: -12345, throttle: 54321, brake: 6789, flags: ABS | TC | STEER_SOFT };
+    const up = encodeClientInput(42, q);
+    expect(up.byteLength).toBe(CLIENT_INPUT_BYTES);
+    expect(decodeClientInput(up)).toEqual({ group: 42, ...q });
+
+    const inputs = Array.from({ length: 8 }, (_, i) => ({
+      steer: (i - 4) * 1000,
+      throttle: 65535 - i * 1000,
+      brake: i * 500,
+      flags: ABS | TC,
+    }));
+    const down = encodeSealedGroup(17, inputs, 0xff, 0x20);
+    expect(down.byteLength).toBe(10 + 8 * 8); // 74 bytes for all 8 drivers
+    expect(decodeSealedGroup(down)).toEqual({
+      group: 17,
+      count: 8,
+      activeMask: 0xff,
+      staleMask: 0x20,
+      inputs,
+    });
+  });
+
+  it("enforces 8-driver room capacity, matching event keys, and host reassignment", () => {
+    const sent = [];
+    const closed = [];
+    const hub = createRoomCore({
+      code: "ABCDEF",
+      sendText: (id, msg) => sent.push({ id, msg }),
+      sendBinary: () => {},
+      closePeer: (id, code, reason) => closed.push({ id, code, reason }),
+      now: () => 1000,
+    });
+
+    for (let i = 0; i < 8; ++i) {
+      hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev1", laps: 1 }));
+    }
+    expect(hub.count).toBe(8);
+
+    // 9th driver refused as full.
+    hub.handleText("p8", JSON.stringify({ t: "join", event: "ev1", laps: 1 }));
+    expect(closed.at(-1)).toMatchObject({ id: "p8", reason: "full" });
+
+    // Leave host seat 0, verify mismatched event refused after rejoin slot opens.
+    hub.handleLeave("p0");
+    expect(hub.count).toBe(7);
+    hub.handleText("px", JSON.stringify({ t: "join", event: "other-track", laps: 1 }));
+    expect(closed.at(-1)).toMatchObject({ id: "px", reason: "event_mismatch" });
+    hub.close();
+  });
+
+  it("keeps all 8 human drivers bit-exact under differing RTTs (12–220 ms) with zero-stall sealing", async () => {
+    const N = 8;
+    const rtts = [12, 24, 40, 65, 90, 120, 165, 220];
+    const oneWay = rtts.map(r => r / 2);
+    const clockOffsets = [0, 4123, -982, 15007, -3301, 777, 8821, -4410];
+    let now = 1000;
+    const wire = []; // { kind: 't'|'b'|'ct'|'cb', to, at, data }
+    const desyncs = [];
+
+    const confirmed = await Promise.all(Array.from({ length: N }, () => createMultiWorld(N)));
+    const predicted = await Promise.all(Array.from({ length: N }, () => createMultiWorld(N)));
+    const rollbacks = Array.from({ length: N }, (_, seat) =>
+      new OnlineMultiRollback(confirmed[seat], predicted[seat], seat));
+
+    const hub = createRoomCore({
+      code: "APEX88",
+      sealWaitMs: 75,
+      now: () => now,
+      onDesync: info => desyncs.push(info),
+      sendText: (peerId, msg) => {
+        const seat = Number(peerId.slice(1));
+        wire.push({ kind: "st", to: seat, at: now + oneWay[seat], data: msg });
+      },
+      sendBinary: (peerId, bytes) => {
+        const seat = Number(peerId.slice(1));
+        wire.push({ kind: "sb", to: seat, at: now + oneWay[seat], data: bytes.slice() });
+      },
+    });
+
+    const clients = Array.from({ length: N }, (_, seat) => new OnlineMultiRace({
+      event: "club-8",
+      now: () => now + clockOffsets[seat],
+      sendText: msg => wire.push({ kind: "ct", from: seat, at: now + oneWay[seat], data: msg }),
+      sendBinary: bytes => wire.push({ kind: "cb", from: seat, at: now + oneWay[seat], data: bytes.slice() }),
+      sample: (_dt, _at) => ({
+        steer: Math.round(Math.sin((confirmed[seat].tick + seat * 17) / 80) * 1800),
+        throttle: 65535,
+        brake: 0,
+        flags: ABS | TC | STEER_SOFT,
+      }),
+      change: () => {},
+    }));
+
+    function flush() {
+      const due = [];
+      for (let i = wire.length - 1; i >= 0; --i) {
+        if (wire[i].at <= now) due.push(wire.splice(i, 1)[0]);
+      }
+      due.sort((a, b) => a.at - b.at);
+      for (const m of due) {
+        if (m.kind === "ct") hub.handleText("s" + m.from, JSON.stringify(m.data));
+        else if (m.kind === "cb") hub.handleBinary("s" + m.from, m.data);
+        else if (m.kind === "st") clients[m.to].receiveText(m.data);
+        else if (m.kind === "sb") clients[m.to].receiveBinary(m.data);
+      }
+    }
+
+    // Lobby join, ping sync, ready up all 8 drivers.
+    for (const c of clients) c.open();
+    for (let step = 0; step < 25; ++step) {
+      now += 20;
+      flush();
+      for (const c of clients) c.pump();
+    }
+    for (let seat = 0; seat < N; ++seat) clients[seat].ready(confirmed[seat]);
+    for (let step = 0; step < 25; ++step) {
+      now += 20;
+      flush();
+      for (const c of clients) c.pump();
+    }
+    expect(hub.phase).toBe("lights");
+    expect(clients.every(c => c.phase === "lights" && c.cars === 8)).toBe(true);
+    // High-latency driver must have computed a larger lead than low-latency driver.
+    expect(clients[7].inputLeadMs).toBeGreaterThan(clients[0].inputLeadMs);
+
+    // Advance past lights into live race.
+    now = hub.zeroMs;
+    for (let seat = 0; seat < N; ++seat) {
+      clients[seat].pump();
+      rollbacks[seat].reset();
+      clients[seat].rollback = rollbacks[seat];
+    }
+
+    // Simulate 4 full seconds (240 frames @ 60 Hz) of 8-driver racing with differing latency!
+    for (let f = 0; f < 240; ++f) {
+      now += 16.6667;
+      flush();
+      hub.tick();
+      flush();
+      for (let seat = 0; seat < N; ++seat) {
+        const c = clients[seat];
+        c.pump();
+        while (c.budget >= 2.5 && c.phase === "live") {
+          if (!c.step()) break;
+        }
+        if (c.phase === "live") rollbacks[seat].syncAndPredict(c, c.now());
+      }
+    }
+
+    // Drain any in-flight sealed groups so all 8 clients reach the same confirmed tick.
+    const targetGroup = hub.nextGroup;
+    for (let step = 0; step < 30; ++step) {
+      now += 15;
+      flush();
+      for (let seat = 0; seat < N; ++seat) {
+        const c = clients[seat];
+        while (c.step()) { /* drain */ }
+      }
+    }
+
+    expect(desyncs).toEqual([]);
+    expect(targetGroup).toBeGreaterThan(100); // ~160 groups sealed in 4s despite 220 ms driver!
+    const refTick = confirmed[0].tick;
+    const refStamp = confirmed[0].stamp();
+    for (let seat = 1; seat < N; ++seat) {
+      expect(confirmed[seat].tick).toBe(refTick);
+      expect(confirmed[seat].stamp()).toBe(refStamp);
+    }
+    // Every driver actively ran prediction & rollback/hit checks.
+    for (let seat = 0; seat < N; ++seat) {
+      expect(rollbacks[seat].rollbacks + rollbacks[seat].predictionHits).toBeGreaterThan(0);
+      rollbacks[seat].reconcileFinal();
+      expect(rollbacks[seat].world.stamp()).toBe(refStamp);
+    }
+    hub.close();
+  }, 60000);
+
+  it("ghosts a frozen lagging driver deterministically and resumes cleanly when packets return", async () => {
+    let now = 1000;
+    const packets = [];
+    const hub = createRoomCore({
+      code: "GH0ST2",
+      sealWaitMs: 40,
+      staleGhostGroups: STALE_GHOST_GROUPS,
+      ghostClearGroups: GHOST_CLEAR_GROUPS,
+      now: () => now,
+      sendText: () => {},
+      sendBinary: (_id, bytes) => packets.push(decodeSealedGroup(bytes)),
+    });
+    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1 }));
+    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
+    now = hub.zeroMs;
+    hub.tick();
+
+    // Seat 2 freezes completely; seats 0, 1, 3 keep sending every group.
+    for (let g = 0; g < STALE_GHOST_GROUPS + 2; ++g) {
+      for (const s of [0, 1, 3]) {
+        hub.handleBinary("p" + s, encodeClientInput(g, { steer: 0, throttle: 65535, brake: 0, flags: 0 }));
+      }
+      now += 45;
+      hub.tick();
+    }
+    expect(hub.staleMask & (1 << 2)).toBe(1 << 2);
+
+    // Seat 2 resumes sending fresh inputs -> clears ghost flag after GHOST_CLEAR_GROUPS.
+    const resumeG = hub.nextGroup;
+    for (let k = 0; k < GHOST_CLEAR_GROUPS + 2; ++k) {
+      const g = resumeG + k;
+      for (const s of [0, 1, 2, 3]) {
+        hub.handleBinary("p" + s, encodeClientInput(g, { steer: 0, throttle: 65535, brake: 0, flags: 0 }));
+      }
+      now += 25;
+      hub.tick();
+    }
+    expect(hub.staleMask & (1 << 2)).toBe(0);
+
+    // Verify in real OnlineWorld that ghosted cars cannot collide.
+    const w = await createMultiWorld(4);
+    const hitPair = [
+      { steer: 6000, throttle: 65535, brake: 0, flags: 0 },
+      { steer: -6000, throttle: 65535, brake: 0, flags: 0 },
+      { steer: 0, throttle: 0, brake: 0, flags: 0 },
+      { steer: 0, throttle: 0, brake: 0, flags: 0 },
+    ];
+    for (let t = 0; t < 650; ++t) w.step(hitPair, undefined, undefined, 0b0011);
+    expect(w.incidents.filter(e => e.kind === "Contact")).toEqual([]);
+    hub.close();
+  }, 30000);
+
+  it("lets remaining drivers continue cleanly when two drivers disconnect mid-race", () => {
+    let now = 1000;
+    const sealed = [];
+    const hub = createRoomCore({
+      code: "DROP26",
+      sealWaitMs: 40,
+      now: () => now,
+      sendText: () => {},
+      sendBinary: (id, bytes) => { if (id === "p0") sealed.push(decodeSealedGroup(bytes)); },
+    });
+    for (let i = 0; i < 6; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1 }));
+    for (let i = 0; i < 6; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
+    now = hub.zeroMs;
+    hub.tick();
+    hub.handleLeave("p2");
+    hub.handleLeave("p4");
+    expect(hub.phase).toBe("live");
+    expect(hub.activeMask).toBe(0b101011);
+
+    // Remaining 4 drivers trigger immediate seal without waiting for dropped seats.
+    for (const s of [0, 1, 3, 5]) {
+      hub.handleBinary("p" + s, encodeClientInput(0, { steer: 0, throttle: 65535, brake: 0, flags: 0 }));
+    }
+    expect(sealed.length).toBe(1);
+    expect(sealed[0].inputs[2].flags).toBe(RETIRE);
+    expect(sealed[0].inputs[4].flags).toBe(RETIRE);
+    expect(sealed[0].activeMask).toBe(0b101011);
+    hub.close();
+  });
+});

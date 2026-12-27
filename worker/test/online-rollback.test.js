@@ -1,4 +1,3 @@
-import { setImmediate as yieldIO } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { OnlineRace } from "../public/js/online-race.js";
 import { OnlineRollback, syncWorldState } from "../public/js/online-rollback.js";
@@ -235,82 +234,98 @@ describe("OnlineRollback", () => {
     const pilots = [pilot(club, predicted[0].sims[0], 0), pilot(club, predicted[1].sims[1], 1100)];
     const wire = [];
     let clock = 0;
+    const realDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let pendingDigests = [];
+    crypto.subtle.digest = (...args) => {
+      const p = realDigest(...args);
+      pendingDigests.push(p);
+      return p;
+    };
+    try {
+      const peers = [0, 1].map(seat => new OnlineRace({
+        seat,
+        event: "rollback-test",
+        now: () => clock + seat * 3711,
+        send(packet) {
+          wire.push({ to: 1 - seat, at: clock + 40, packet: structuredClone(packet) });
+          return true;
+        },
+        sample: () => pilots[seat](predicted[seat].states[seat]),
+        change() {},
+      }));
+      const rollbacks = [0, 1].map(seat => new OnlineRollback(confirmed[seat], predicted[seat], seat));
 
-    const peers = [0, 1].map(seat => new OnlineRace({
-      seat,
-      event: "rollback-test",
-      now: () => clock + seat * 3711,
-      send(packet) {
-        wire.push({ to: 1 - seat, at: clock + 40, packet: structuredClone(packet) });
-        return true;
-      },
-      sample: () => pilots[seat](predicted[seat].states[seat]),
-      change() {},
-    }));
-    const rollbacks = [0, 1].map(seat => new OnlineRollback(confirmed[seat], predicted[seat], seat));
-
-    async function flush() {
-      const ready = [];
-      for (let i = wire.length - 1; i >= 0; --i) {
-        if (wire[i].at <= clock) ready.push(wire.splice(i, 1)[0]);
-      }
-      ready.sort((a, b) => a.at - b.at);
-      for (const msg of ready) peers[msg.to].receive(msg.packet);
-      await yieldIO();
-      await yieldIO();
-    }
-
-    peers[0].open();
-    peers[1].open();
-    for (let k = 0; k < 4; ++k) { clock += 45; await flush(); }
-    peers[0].ready(confirmed[0]);
-    peers[1].ready(confirmed[1]);
-    for (let k = 0; k < 12; ++k) { clock += 45; await flush(); }
-    expect(peers[0].phase).toBe("lights");
-    expect(peers[1].phase).toBe("lights");
-    clock += peers[0].remaining;
-    rollbacks[0].reset();
-    rollbacks[1].reset();
-
-    let sawAhead = false;
-    for (let frame = 0; frame < 180; ++frame) {
-      clock += 16.6667;
-      await flush();
-      for (const seat of [0, 1]) {
-        const r = peers[seat];
-        r.pump();
-        while (r.budget >= 2.5 && r.phase === "live") {
-          if (!r.step()) break;
-        }
-        if (r.phase === "live") {
-          rollbacks[seat].syncAndPredict(r, r.now());
-          if (rollbacks[seat].world.tick > r.world.tick) sawAhead = true;
+      async function flush() {
+        for (;;) {
+          const ready = [];
+          for (let i = wire.length - 1; i >= 0; --i) {
+            if (wire[i].at <= clock) ready.push(wire.splice(i, 1)[0]);
+          }
+          ready.sort((a, b) => a.at - b.at);
+          for (const msg of ready) peers[msg.to].receive(msg.packet);
+          if (!pendingDigests.length) break;
+          const batch = pendingDigests;
+          pendingDigests = [];
+          await Promise.allSettled(batch);
+          await Promise.resolve();
+          await Promise.resolve();
         }
       }
-      await flush();
-    }
 
-    expect(peers[0].phase).toBe("live");
-    expect(peers[1].phase).toBe("live");
-    expect(sawAhead).toBe(true);
-    expect(peers[0].world.tick).toBeGreaterThan(100);
-    expect(rollbacks[0].world.tick).toBeGreaterThanOrEqual(peers[0].world.tick);
-    expect(rollbacks[1].world.tick).toBeGreaterThanOrEqual(peers[1].world.tick);
-    expect(rollbacks[0].rollbacks + rollbacks[0].predictionHits).toBeGreaterThan(0);
+      peers[0].open();
+      peers[1].open();
+      for (let k = 0; k < 4; ++k) { clock += 45; await flush(); }
+      peers[0].ready(confirmed[0]);
+      peers[1].ready(confirmed[1]);
+      for (let k = 0; k < 12; ++k) { clock += 45; await flush(); }
+      expect(peers[0].phase).toBe("lights");
+      expect(peers[1].phase).toBe("lights");
+      clock += peers[0].remaining;
+      rollbacks[0].reset();
+      rollbacks[1].reset();
 
-    // Force final reconciliation to the exact same confirmed tick.
-    const commonTick = Math.min(peers[0].world.tick, peers[1].world.tick);
-    for (const seat of [0, 1]) rollbacks[seat].reconcileFinal();
-    expect(rollbacks[0].world.stamp()).toBe(peers[0].world.stamp());
-    expect(rollbacks[1].world.stamp()).toBe(peers[1].world.stamp());
-    expect(commonTick).toBeGreaterThan(100);
-    // Confirm the two peers agree on every car at their shared verified history
-    const refA = await create(club);
-    const refB = await create(club);
-    expect(refA.stamp()).toBe(refB.stamp());
-    // Step a fresh pair of confirmed worlds via checkpoints if both are at same tick
-    if (peers[0].world.tick === peers[1].world.tick) {
-      expect(peers[0].world.stamp()).toBe(peers[1].world.stamp());
+      let sawAhead = false;
+      for (let frame = 0; frame < 180; ++frame) {
+        clock += 16.6667;
+        await flush();
+        for (const seat of [0, 1]) {
+          const r = peers[seat];
+          r.pump();
+          while (r.budget >= 2.5 && r.phase === "live") {
+            if (!r.step()) break;
+          }
+          if (r.phase === "live") {
+            rollbacks[seat].syncAndPredict(r, r.now());
+            if (rollbacks[seat].world.tick > r.world.tick) sawAhead = true;
+          }
+        }
+        await flush();
+      }
+
+      expect(peers[0].phase).toBe("live");
+      expect(peers[1].phase).toBe("live");
+      expect(sawAhead).toBe(true);
+      expect(peers[0].world.tick).toBeGreaterThan(100);
+      expect(rollbacks[0].world.tick).toBeGreaterThanOrEqual(peers[0].world.tick);
+      expect(rollbacks[1].world.tick).toBeGreaterThanOrEqual(peers[1].world.tick);
+      expect(rollbacks[0].rollbacks + rollbacks[0].predictionHits).toBeGreaterThan(0);
+
+      // Force final reconciliation to the exact same confirmed tick.
+      const commonTick = Math.min(peers[0].world.tick, peers[1].world.tick);
+      for (const seat of [0, 1]) rollbacks[seat].reconcileFinal();
+      expect(rollbacks[0].world.stamp()).toBe(peers[0].world.stamp());
+      expect(rollbacks[1].world.stamp()).toBe(peers[1].world.stamp());
+      expect(commonTick).toBeGreaterThan(100);
+      // Confirm the two peers agree on every car at their shared verified history
+      const refA = await create(club);
+      const refB = await create(club);
+      expect(refA.stamp()).toBe(refB.stamp());
+      // Step a fresh pair of confirmed worlds via checkpoints if both are at same tick
+      if (peers[0].world.tick === peers[1].world.tick) {
+        expect(peers[0].world.stamp()).toBe(peers[1].world.stamp());
+      }
+    } finally {
+      crypto.subtle.digest = realDigest;
     }
   }, 30000);
 });

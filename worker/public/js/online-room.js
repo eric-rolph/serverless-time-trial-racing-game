@@ -1,5 +1,7 @@
 import { OnlineLink } from "./online-link.js";
 import { OnlineRace, startInputClock } from "./online-race.js";
+import { OnlineMultiRace } from "./online-multi.js";
+import { ROOM_CODE_RE, randomRoomCode } from "./online-room-protocol.js";
 import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
   reviewTarget, stageReview, takeReview } from "./online-review.js";
 import { GridPractice } from "./grid-practice.js";
@@ -169,6 +171,60 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     if (stopClock && r.phase !== "live") { stopClock(); stopClock = null; }
     if (r.phase === "paused") return pausePractice();
     if (r.phase === "void") return failed(r.error);
+    if (r.isMulti) {
+      if (r.phase === "lights") {
+        if (!r.world && !preparing) {
+          preparing = true;
+          status("Preparing the grid (" + r.cars + " drivers)…");
+          prepare(r).then(world => {
+            if (race === r && r.phase !== "void") {
+              r.world = world;
+              box.close();
+              interval.textContent = "";
+              nextInterval = 0;
+              el("Hud").toggleAttribute("data-multi", r.laps > 1);
+              el("Hud").hidden = false;
+              el("Retire").disabled = false;
+              el("Retire").textContent = "Retire";
+              el("Mark").disabled = true;
+              start(r);
+            }
+          }).catch(e => { if (race === r) r.fail(e.message); })
+            .finally(() => { preparing = false; });
+        }
+        return;
+      }
+      if (r.phase === "live") { stopClock ??= startInputClock(r, observeHardware); return; }
+      clearCodes();
+      el("Pair").hidden = relay.hidden = true;
+      el("Grid").hidden = ready.hidden = false;
+      distance.textContent = r.laps === 3 ? "3 laps" : "1 lap";
+      el("BotRow").hidden = true;
+      el("Rules").hidden = !!r.result;
+      el("Quality").hidden = false;
+      el("Quality").textContent = "Room " + r.code + " · " + r.seats.length + "/8 drivers · " + r.rtt + " ms";
+      el("Mine").textContent = "Driver " + (r.seat + 1) + (r.localReady ? " · Ready" : "");
+      const peerList = r.seats.filter(s => s.seat !== r.seat)
+        .map(s => "D" + (s.seat + 1) + (s.ready ? " ✓" : "") + (s.rtt ? " " + s.rtt + "ms" : ""));
+      el("Peer").textContent = peerList.length ? peerList.join(", ") : "Waiting…";
+      ready.textContent = r.result ? "Rematch" : "Ready";
+      el("Verdict").hidden = !r.result;
+      if (r.result) {
+        const { winner, reason } = r.result;
+        el("Verdict").textContent = winner === -1 ? reason
+          : winner === r.seat ? "You win" : "Driver " + (winner + 1) + " wins";
+        el("Hud").hidden = true;
+        finish(r, () => {
+          if (r === race && !box.open && !reviewing) box.showModal();
+        });
+        if (!box.open && !reviewing) box.showModal();
+        status(reason + (r.desyncTick != null ? " · Desync at tick " + r.desyncTick : ""));
+      } else {
+        status(r.localReady ? "Waiting for other drivers…" : "Share room code " + r.code + " and choose Ready.");
+      }
+      controls();
+      return;
+    }
     if (r.phase === "lights") {
       if (r.practice) log = null;
       r.tape = new OnlineTape(r);
@@ -283,6 +339,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     el("Sender").hidden = el("Accept").hidden = el("Grid").hidden = ready.hidden = true;
     el("Join").hidden = el("First").hidden = el("Receiver").hidden = false;
     el("Pair").hidden = replayOnly;
+    el("Multi").hidden = replayOnly;
+    el("Multi").open = false;
     relay.hidden = replayOnly || !globalThis.apexRelay;
     relay.open = false;
     el("InLabel").textContent = "Or paste a friend’s invite";
@@ -310,6 +368,48 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   el("Create").onclick = () => exchange("create");
   el("Join").onclick = () => exchange("join");
   el("Accept").onclick = () => exchange("accept");
+  function openMultiRoom(code) {
+    if (busy || preparing || race || reader || replayOnly) return;
+    const clean = String(code || "").trim().toUpperCase();
+    if (!ROOM_CODE_RE.test(clean)) return status("Enter a 6-character room code.", true);
+    disconnect();
+    const wsBase = (globalThis.apexRoomUrl || location.origin.replace(/^http/, "ws")).replace(/\/$/, "");
+    let socket;
+    const r = race = new OnlineMultiRace({
+      event,
+      laps: three.checked ? 3 : 1,
+      sendText: obj => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(obj)); },
+      sendBinary: bytes => { if (socket?.readyState === WebSocket.OPEN) socket.send(bytes); },
+      change,
+      sample,
+    });
+    link = {
+      relayed: true,
+      get closed() { return !socket || socket.readyState >= WebSocket.CLOSING; },
+      close() { try { socket?.close(); } catch { /* ignore */ } },
+    };
+    el("Pair").hidden = relay.hidden = true;
+    status("Joining room " + clean + "…");
+    try {
+      socket = new WebSocket(wsBase + "/api/room/" + clean);
+      socket.binaryType = "arraybuffer";
+    } catch {
+      return failed("Could not open room connection.");
+    }
+    socket.onopen = () => { if (race === r) r.open(); };
+    socket.onmessage = ({ data }) => {
+      if (race !== r) return;
+      if (typeof data === "string") {
+        try { r.receiveText(JSON.parse(data)); } catch { /* ignore */ }
+      } else if (data instanceof ArrayBuffer) {
+        r.receiveBinary(new Uint8Array(data));
+      }
+    };
+    socket.onerror = () => { if (race === r) failed("Lost connection to room " + clean + "."); };
+    socket.onclose = () => { if (race === r && r.phase !== "done") failed("Disconnected from room " + clean + "."); };
+  }
+  el("RoomCreate").onclick = () => openMultiRoom(randomRoomCode());
+  el("RoomJoin").onclick = () => openMultiRoom(el("RoomCode").value);
   input.oninput = controls;
   el("Copy").onclick = async () => {
     try { await navigator.clipboard.writeText(out.value); el("Copy").textContent = "Copied"; }
@@ -327,6 +427,11 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   ready.onclick = prepareGrid;
   async function prepareGrid() {
     if (!race || preparing || reader || reviewing || race.localReady) return;
+    if (race.isMulti) {
+      if (race.phase === "done") race.requestRematch();
+      else race.ready(null);
+      return;
+    }
     const r = race;
     preparing = true;
     controls();

@@ -56,7 +56,7 @@ import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
-import { OnlineRollback } from "./online-rollback.js";
+import { OnlineRollback, OnlineMultiRollback } from "./online-rollback.js";
 import { STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
@@ -5543,7 +5543,8 @@ online = onlineRoom({
     let fieldWorld = world;
     if (confirmedSims) {
       const predictWorld = new OnlineWorld(sims, track, r.revision);
-      r.rollback = new OnlineRollback(world, predictWorld, r.seat);
+      const Rollback = r.isMulti ? OnlineMultiRollback : OnlineRollback;
+      r.rollback = new Rollback(world, predictWorld, r.seat);
       fieldWorld = predictWorld;
       prev = r.rollback.prevStates[r.seat];
       curr = r.rollback.currStates[r.seat];
@@ -5551,7 +5552,7 @@ online = onlineRoom({
       r.rollback = null;
       prev = curr = world.states[r.seat];
     }
-    netField = new OnlineField(aiRace, fieldWorld, r.seat, track, r.practice);
+    netField = new OnlineField(aiRace, fieldWorld, r.seat, track, r.practice, !!r.isMulti);
     if (r.rollback) netField.sync(r.rollback.prevStates, r.rollback.currStates);
     netField.trails = new RivalTyres(effects, camera.position, r.seat);
     trackGroup.userData.setOnlineGrid(r.cars);
@@ -13838,10 +13839,11 @@ const sttrHandle = {
   onlinePhase: () => online?.race?.phase,
   online: () => {
     const r = online?.race;
-    return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netField?.rows[0].mesh.visible,
+    return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netField?.rows[0]?.mesh.visible,
       cars: r.cars, rtt: r.rtt, delay: r.delay, stalls: r.stalls, worstWait: r.worstWait, reserve: r.reserve,
       predictTick: r.rollback?.world.tick ?? null, rollbacks: r.rollback?.rollbacks ?? 0,
       predictionHits: r.rollback?.predictionHits ?? 0, maxRollbackTicks: r.rollback?.maxRollbackTicks ?? 0,
+      isMulti: !!r.isMulti, inputLeadMs: r.inputLeadMs ?? 0, ghostedMask: r.staleMask ?? 0,
       botVisible: netField?.dots.filter(row => row.i >= 2).length ?? 0 } : null;
   },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up

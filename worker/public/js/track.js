@@ -1205,7 +1205,7 @@ export function installGridPaint(group, track, startMesh, gridMat) {
   let active;
   group.userData.setOnlineGrid = (count) => {
     if (count === active) return;
-    if (count !== 0 && count !== 2 && count !== 4) throw Error("Expected a grid of 0, 2 or 4 cars.");
+    if (!Number.isInteger(count) || (count !== 0 && (count < 2 || count > 8))) throw Error("Expected a grid of 0 or 2 to 8 cars.");
     const slots = count ? Array.from({ length: count }, (_, i) => onlineGridSlot(track, i, count)) : offline;
     for (let seat = 0; seat < slots.length; seat++) {
       const { s, lat } = slots[seat];
