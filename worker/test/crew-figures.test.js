@@ -94,6 +94,42 @@ describe("the bones", () => {
     }
   });
 
+  it("keeps cloth outside a bent joint without stretching the forearm or shin", () => {
+    const f = new Float64Array(NB * 12), pose = new Float64Array(20);
+    const axis = (b, c) => f.subarray(12 * b + 3 * c, 12 * b + 3 * c + 3);
+    const vec = (a, b) => a.map((x, j) => x - b[j]);
+    const length = v => Math.hypot(...v);
+    const dot = (a, b) => a.reduce((sum, x, j) => sum + x * b[j], 0);
+    for (const scale of [.89, 1.08]) {
+      f[0] = f[4] = f[8] = scale;
+      for (const bend of [0, .4, 1.25, 2.4, 2.6]) {
+        pose[5] = pose[8] = 1.2;
+        pose[6] = pose[9] = .43;
+        pose[7] = pose[10] = pose[12] = pose[14] = bend;
+        pose[18] = 1.9;
+        pose[19] = -.6;
+        bones(f, pose, HANDS.FLAT, HANDS.GRIP, null, null, null);
+        for (const b of [7, 20, 15, 28]) {
+          const arm = b === 7 || b === 20;
+          const seam = vec(axis(b, 3), axis(b + 1, 3));
+          const offset = dot(seam, axis(b, 2)) / length(axis(b, 2)) / scale;
+          const reach = length(vec(axis(b + 2, 3), axis(b + 1, 3))) / scale;
+          expect(reach).toBeCloseTo(arm ? .235 : .36, 9);
+          expect(Math.abs(offset)).toBeLessThan(.02);
+          const width = length(axis(b, 2)) / scale;
+          expect(width).toBeLessThan(1.45);
+          if (!bend) {
+            expect(offset).toBeCloseTo(0, 9);
+            expect(width).toBeCloseTo(1, 9);
+          } else {
+            expect(arm ? -offset : offset).toBeGreaterThan(0);
+            expect(width).toBeGreaterThan(1);
+          }
+        }
+      }
+    }
+  });
+
   it("put head and hands where the simple figure has them, in every act of a rescue", () => {
     const rest = standing(), joint = (b) => { const o = b * 12; return [0, 1, 2].map((r) => -(rest[o + r * 3] * rest[o + 9] + rest[o + r * 3 + 1] * rest[o + 10] + rest[o + r * 3 + 2] * rest[o + 11])); };
     // what a hand holds lies on the straight line through the forearm, a little beyond the wrist
@@ -267,6 +303,39 @@ describe("in the show", () => {
     const n = [...F.mesh._multiDrawCounts.slice(0, 4)].map((c) => c / 3);
     expect(n[0]).toBeGreaterThan(8000); expect(n[1]).toBeLessThanOrEqual(2700); expect(n[1]).toBeGreaterThan(1500); expect(n[2]).toBeLessThanOrEqual(750); expect(n[2]).toBeGreaterThan(0); expect(n[3]).toBe(0);
     expect(F.stats).toMatchObject({ draws: 3, triangles: n[0] + n[1] + n[2] });
+    expect(F.mesh._multiDrawCount).toBe(3);
+  });
+
+  it("trims only empty slots and restores equipment draw IDs after a hidden pass", () => {
+    const { cl } = show(), F = cl.figures;
+    const cam = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 500);
+    const away = cam.clone();
+    away.rotateY(Math.PI);
+    away.updateMatrixWorld();
+    const renderer = { getRenderTarget: () => null, getDrawingBufferSize: v => v.set(1920, 1080) };
+    const place = z => new THREE.Matrix4().makeTranslation(0, 0, z).elements;
+    F.thing(THING.BAG, place(-8), 0);
+    F.thing(THING.BAG, place(8), 0);
+    F.finish();
+    F._choose(renderer, cam, null);
+    expect(F.mesh._multiDrawCount).toBe(CAP + 1);
+    expect(F.mesh._multiDrawCounts[CAP]).toBeGreaterThan(0);
+    expect(F.stats.draws).toBe(1);
+    F.mesh.onBeforeShadow(renderer, null, cam, away);
+    expect(F.mesh._multiDrawCount).toBe(CAP + 2);
+    expect(F.mesh._multiDrawCounts[CAP]).toBe(0);
+    expect(F.mesh._multiDrawCounts[CAP + 1]).toBeGreaterThan(0);
+    F.thing(THING.BAG, place(-8), 0);
+    F.finish();
+    F._choose(renderer, away, null);
+    expect(F.mesh._multiDrawCount).toBe(0);
+    expect(F.stats.draws).toBe(0);
+    F._choose(renderer, cam, null);
+    expect(F.mesh._multiDrawCount).toBe(CAP + 1);
+    F.finish();
+    F._choose(renderer, cam, null);
+    expect(F.mesh._multiDrawCount).toBe(0);
+    expect(F.stats).toMatchObject({ triangles: 0, draws: 0 });
   });
 
   it("writes its shader into the standard one completely", () => {
@@ -417,4 +486,43 @@ describe("movement through the arms and hands", () => {
     expect(approach(false)).toBeGreaterThan(0.15);
     expect(approach(true)).toBeLessThan(-0.25);
   });
+});
+
+it("tracks a world-space target with the eyes when the head has already settled", () => {
+  const { cl } = show(), fig = cl.figures;
+  const at = fig.wear(lookOf("MEDIC", .35));
+  const P = new Float32Array(20), frames = new Float64Array(24);
+  const r = fig.rows[at];
+  const update = target => {
+    fig.pose(at, frames, 12, 0, P, HANDS.LOOSE, HANDS.LOOSE, 0, 0, 1 / 60, null, -1, true, target);
+    const i = (128 * at + 99) * 4;
+    return Array.from(fig.data.subarray(i, i + 3));
+  };
+  for (const size of [0.92, 1.07]) {
+    // Looking along world X, so negative world Z is left.
+    for (const b of [0, 12]) {
+      frames[b + 2] = -size; frames[b + 4] = frames[b + 6] = size;
+      frames[b + 9] = 5; frames[b + 10] = b ? size * .90 : 0;
+      frames[b + 11] = -11;
+    }
+    r.fresh = true; r.jx = .15; r.jy = -.15; r.look = 10; r.blink = 5;
+    const y = 1.59 * size;
+    const first = update([6, y - .17, -11.45]);
+    expect(first[0]).toBeGreaterThan(.4);
+    expect(first[1]).toBeLessThan(-.2);
+    expect(Math.hypot(...first.slice(0, 2))).toBeLessThan(1.05);
+    // Turn to the next target without an instant flip of the irises.
+    const next = [6, y + .12, -10.72];
+    let now = update(next);
+    expect(now[0]).toBeGreaterThan(-.3);
+    for (let j = 0; j < 12; j++) now = update(next);
+    expect(now[0]).toBeLessThan(-.4);
+    expect(now[1]).toBeGreaterThan(.1);
+    // Out of sight behind the head. Restore the ordinary small glances.
+    for (let j = 0; j < 18; j++) now = update([4, y, -11.4]);
+    expect(now[0]).toBeCloseTo(r.jx, 2);
+    expect(now[1]).toBeCloseTo(r.jy, 2);
+    r.blink = -.067;
+    expect(update(next)[2]).toBeGreaterThan(.95);
+  }
 });

@@ -1020,6 +1020,21 @@ export function bodyCapsules(P, x, y, z, yaw, s, out) {
   return CAPS;
 }
 
+/** Point in the frame of the forearm, measured from the elbow before wrist roll. */
+export function inForearm(P, side, x, y, z, yaw, s, point, out) {
+  const o = side > 0 ? 5 : 8;
+  shoulderAt(P, side, x, y, z, yaw, s, out);
+  rotX(F1, -P[o]); rotZ(F1, side * P[o + 1]); rotY(F1, -side * P[side > 0 ? 18 : 19]);
+  move(F1, 0, -UARM, 0);
+  rotX(F1, -P[o + 2]);
+  const dx = point[0] - F1[9], dy = point[1] - F1[10], dz = point[2] - F1[11], k = 1 / (s * s);
+  for (let j = 0; j < 3; ++j) {
+    const a = j * 3;
+    out[j] = (dx * F1[a] + dy * F1[a + 1] + dz * F1[a + 2]) * k;
+  }
+  return out;
+}
+
 /** Where a shoulder is in the world. */
 export function shoulderAt(P, side, x, y, z, yaw, s, out) {
   hips(P, x, y, z, yaw, s); chest(P); move(F1, side * SH_X, SH_Y, 0);

@@ -117,6 +117,25 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     copy(f, b + 36, b); rx(f, b + 36, -raise); rz(f, b + 36, g * out); ry(f, b + 36, -g * twist); // the forearm follows from here
     shoulder(f, b, at(2), b + 36, g);
     move(f, b + 36, 0, -UARM, 0); copy(f, b + 24, b + 36); rx(f, b + 24, -elbow * 0.5); rx(f, b + 36, -elbow);
+    // Preserve fabric on the outer elbow as the two sleeve sections
+    // fold together. Only the intermediate skin joint changes. The
+    // forearm, wrist and fingers keep their rigid transforms.
+    const e = Math.sin(elbow * 0.5) ** 2;
+    let dot = 0, skew = 0, scale = 0;
+    for (let j = 0; j < 3; ++j) {
+      const x = f[b + 12 + j];
+      dot += x * f[b + 24 + j];
+      skew += x * f[b + 30 + j];
+      scale += x * x;
+    }
+    const roll = 1 - clamp(dot / (scale || 1), -1, 1);
+    // Treat torsion and bend separately. A tightly wound sleeve
+    // gives more across the arm and less along the outer seam.
+    const relief = Math.max(0, 1 - (roll - 0.89) ** 2);
+    const cloth = e * (0.27 + 0.89 * relief) * (0.58 + 0.72 * e);
+    ry(f, b + 24, -0.16 * e * skew / (scale || 1));
+    move(f, b + 24, 0, 0, -0.013 * cloth);
+    widen(f, b + 24, 1 + 0.26 * e * roll * (1.2 - 0.32 * roll), 1, 1 + 0.28 * cloth);
     const w = b + 48;
     copy(f, w, b + 36); ry(f, b + 36, -g * h[0] * 0.45);
     move(f, w, 0, -WRIST, 0); ry(f, w, -g * h[0]); rz(f, w, g * h[1]);
@@ -130,6 +149,10 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     ry(f, b, turned * 0.5); rz(f, b, g * (out - LEG_OUT) * 0.5); rx(f, b, -hip * 0.5);
     ry(f, b + 12, turned); rz(f, b + 12, g * out); rx(f, b + 12, -hip); copy(f, b + 24, b + 12); move(f, b + 24, 0, -THIGH, 0); copy(f, b + 36, b + 24);
     rx(f, b + 24, knee * 0.5); rx(f, b + 36, knee);
+    const fold = Math.sin(knee * 0.5) ** 2;
+    const pad = fold * (1.54 - 0.85 * fold);
+    move(f, b + 24, 0, 0, 0.009 * pad);
+    widen(f, b + 24, 1, 1 + 0.20 * fold * (1 - 0.81 * fold), 1 + 0.29 * pad);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
     if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
@@ -498,8 +521,14 @@ worldPosition = figHere;`);
   /** Which step of whom is drawn in this pass: by the size on the screen; a shadow is content with less. */
   _choose(renderer, camera, light) {
     const mesh = this.mesh, starts = mesh._multiDrawStarts, counts = mesh._multiDrawCounts, view = light || camera;
-    const end = mesh._multiDrawCount = this._shown ? CAP + this._shown : this.top;
-    if (!end) return;
+    const end = this._shown ? CAP + this._shown : this.top;
+    // A missing multi-draw extension turns every slot into a separate
+    // draw. Keep draw IDs stable for both shaders, but skip empty tails.
+    mesh._multiDrawCount = 0;
+    if (!end) {
+      if (!light) this.stats.triangles = this.stats.draws = 0;
+      return;
+    }
     this._planes.setFromProjectionMatrix(this._pv.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
     const e = camera.matrixWorld.elements, target = renderer.getRenderTarget(), high = target ? target.height : renderer.getDrawingBufferSize(this._size).y;
     const scale = high * 0.5 * camera.projectionMatrix.elements[5];
@@ -527,6 +556,7 @@ worldPosition = figHere;`);
       if (!light) r.step = step;
       const p = this.parts[held ? BODIES * STEPS + r.body * FINE + step : r.body * STEPS + step];
       starts[i] = p.start * 4; counts[i] = p.count; triangles += p.count / 3; draws++;
+      mesh._multiDrawCount = i + 1;
     }
     if (!light) { this.stats.triangles = triangles; this.stats.draws = draws; }
   }
@@ -628,7 +658,7 @@ worldPosition = figHere;`);
   }
 
   /** @param pelvis frame of the pelvis (12 numbers at o), @param P the 20 angles, @param root frame at the feet (12 numbers at q), @param legs and base: see bones() */
-  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false) {
+  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false, target = null) {
     const r = this.rows[i], f = this._f, d = this.data, B = this._rest, k = handsReady || r.fresh ? 1 : 1 - Math.exp(-9 * dt);
     for (let n = 0; n < 12; n++) f[n] = frames[o + n];
     const s = Math.hypot(frames[q + 3], frames[q + 4], frames[q + 5]) || 1;
@@ -650,8 +680,31 @@ worldPosition = figHere;`);
     r.look -= dt; r.blink -= dt;
     if (r.look <= 0) { r.look = 0.5 + 2.4 * Math.random(); r.jx = (Math.random() - 0.5) * 0.7; r.jy = (Math.random() - 0.5) * 0.4; }
     if (r.blink < -0.17) r.blink = 2.8 + 3.2 * Math.random();
+    // With a prescribed head pose the angle error goes to zero. Work
+    // from the bridge of the nose on the *finished* head instead. Convert
+    // the bearing to iris travel, with one elliptical limit for both axes.
+    let drift = 1;
+    if (target) {
+      const b = 4 * 12, h = EYES[r.body][1] - (0.90 + WAIST + NECK);
+      const dx = target[0] - f[b+9] - h * f[b+3] - 0.087 * f[b+6];
+      const dy = target[1] - f[b+10] - h * f[b+4] - 0.087 * f[b+7];
+      const dz = target[2] - f[b+11] - h * f[b+5] - 0.087 * f[b+8];
+      const len = Math.hypot(dx, dy, dz);
+      const z = (dx * f[b+6] + dy * f[b+7] + dz * f[b+8]) / (s * r.face[2]);
+      // Let the head catch up before following a point behind the face.
+      if (len > 0.10 * s && z > 0) {
+        const x = (dx * f[b] + dy * f[b+1] + dz * f[b+2]) / (s * r.face[0]);
+        const y = (dx * f[b+3] + dy * f[b+4] + dz * f[b+5]) / (s * r.face[1]);
+        const u = 0.012 * x / (len * 0.005), v = 0.012 * y / (len * 0.0028);
+        const weight = Math.min(1, 2.8 * z / len, (len / s - 0.10) * 9);
+        const extent = Math.max(1, Math.hypot(u, v) / 0.95);
+        gazeX += (u / extent - gazeX) * weight;
+        gazeY += (v / extent - gazeY) * weight;
+        drift -= 0.84 * weight;
+      }
+    }
     const j = r.fresh ? 1 : 1 - Math.exp(-28 * dt), l = (i * WIDE + LOOK + 3) * 4;
-    r.gx += (clamp(gazeX + (r.jx || 0), -1, 1) - r.gx) * j; r.gy += (clamp(gazeY + (r.jy || 0), -1, 1) - r.gy) * j;
+    r.gx += (clamp(gazeX + drift * (r.jx || 0), -1, 1) - r.gx) * j; r.gy += (clamp(gazeY + drift * (r.jy || 0), -1, 1) - r.gy) * j;
     d[l] = r.gx; d[l + 1] = r.gy; d[l + 2] = Math.max(r.squint, r.blink < 0 ? 1 - Math.abs(r.blink + 0.085) / 0.085 : 0);
     r.time += dt; r.talk = Math.max(0, r.talk - dt * 5); d[l + 8 - 1] = r.talk;
     r.on = true; r.fresh = false; this._dirty = true;
