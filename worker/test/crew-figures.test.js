@@ -418,3 +418,42 @@ describe("movement through the arms and hands", () => {
     expect(approach(true)).toBeLessThan(-0.25);
   });
 });
+
+it("tracks a world-space target with the eyes when the head has already settled", () => {
+  const { cl } = show(), fig = cl.figures;
+  const at = fig.wear(lookOf("MEDIC", .35));
+  const P = new Float32Array(20), frames = new Float64Array(24);
+  const r = fig.rows[at];
+  const update = target => {
+    fig.pose(at, frames, 12, 0, P, HANDS.LOOSE, HANDS.LOOSE, 0, 0, 1 / 60, null, -1, true, target);
+    const i = (128 * at + 99) * 4;
+    return Array.from(fig.data.subarray(i, i + 3));
+  };
+  for (const size of [0.92, 1.07]) {
+    // Looking along world X, so negative world Z is left.
+    for (const b of [0, 12]) {
+      frames[b + 2] = -size; frames[b + 4] = frames[b + 6] = size;
+      frames[b + 9] = 5; frames[b + 10] = b ? size * .90 : 0;
+      frames[b + 11] = -11;
+    }
+    r.fresh = true; r.jx = .15; r.jy = -.15; r.look = 10; r.blink = 5;
+    const y = 1.59 * size;
+    const first = update([6, y - .17, -11.45]);
+    expect(first[0]).toBeGreaterThan(.4);
+    expect(first[1]).toBeLessThan(-.2);
+    expect(Math.hypot(...first.slice(0, 2))).toBeLessThan(1.05);
+    // Turn to the next target without an instant flip of the irises.
+    const next = [6, y + .12, -10.72];
+    let now = update(next);
+    expect(now[0]).toBeGreaterThan(-.3);
+    for (let j = 0; j < 12; j++) now = update(next);
+    expect(now[0]).toBeLessThan(-.4);
+    expect(now[1]).toBeGreaterThan(.1);
+    // Out of sight behind the head. Restore the ordinary small glances.
+    for (let j = 0; j < 18; j++) now = update([4, y, -11.4]);
+    expect(now[0]).toBeCloseTo(r.jx, 2);
+    expect(now[1]).toBeCloseTo(r.jy, 2);
+    r.blink = -.067;
+    expect(update(next)[2]).toBeGreaterThan(.95);
+  }
+});

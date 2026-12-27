@@ -55,8 +55,8 @@ const Q0 = [0, 0, 0], _s = new Float64Array(3), LONG = 0.545, MOST = [[-0.25, 1.
 
 /** One hand: where it goes, and from which angles of the arm it set out. */
 class Hand {
-  constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.clear(); }
-  clear() { this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
+  constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.glove = new Float32Array(5); this.opening = new Float32Array(5); this.clear(); }
+  clear() { this.posed = this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
 }
 
 const LATE = new Float32Array(N); LATE[LR] = LATE[RR] = 0.07; LATE[LA] = LATE[RA] = 0.10; LATE[LE] = LATE[RE] = 0.16; LATE[LT] = LATE[RT] = 0.14; LATE[HP] = 0.05;
@@ -65,6 +65,7 @@ export class Person {
   constructor(id) {
     this.id = id;
     this.P = new Float32Array(N); this.a0 = new Float32Array(N); this.a1 = new Float32Array(N); this.out = new Float32Array(N); this.ik = new Float32Array(N);
+    this.sight = new Float64Array(3);
     this.v0 = new Float32Array(N); this.vel = new Float32Array(N); this.base = new Float32Array(N);
     this.hands = [new Hand(), new Hand()]; this.shapes = ["LOOSE", "LOOSE"]; this.way = new Float64Array(32);
     this.clear();
@@ -76,7 +77,7 @@ export class Person {
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.anew = true; this.dt = 0; this.hung = [0, 0]; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
-    this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
+    this.looking = false; this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
     this.wayNew = false; this.jam = 0; this.left = 1e9; this.turnI = 0; this.close = true; this.foot = NaN;
     for (const h of this.hands) h.clear();
@@ -109,6 +110,7 @@ export class Person {
   /** fn returns a place [x, y, z] of the scene for the hand; null lets the arm go back to what the pose says. */
   hand(i, fn, d = 0.6, shape = fn ? "GRIP" : "LOOSE", twist = 0.35) {
     const h = this.hands[i];
+    h.opening.set(h.glove);
     h.from.set(h.now); h.fn = fn; h.t = d > 0 ? 0 : 1; h.d = Math.max(d, 1e-3); h.shape = shape; h.twist = twist; h.fresh = !!fn;
     return this;
   }
@@ -198,7 +200,9 @@ export class Person {
     this._step(dt, way);
     // eyes
     let ly = 0, lp = 0, w = 0; const at = this.lookFn?.();
+    this.looking = !!at;
     if (at) {
+      this.sight[0] = at[0]; this.sight[1] = at[1]; this.sight[2] = at[2];
       const dx = at[0] - this.x, dz = at[2] - this.z, hy = this.y + 1.5 * this.scale - (1 - Math.cos(P[SB])) * 0.45 - (P[KL] > 1.2 && P[KR] > 1.2 ? 0.42 : 0);
       ly = clamp(wrap(Math.atan2(dx, dz) - this.yaw - P[SY]), -1.2, 1.2); lp = clamp(Math.atan2(hy - at[1], Math.hypot(dx, dz) + 0.05) - P[SB], -0.95, 0.95); w = 1;
     }

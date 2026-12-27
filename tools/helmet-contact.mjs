@@ -1,0 +1,166 @@
+#!/usr/bin/env node
+// node tools/helmet-contact.mjs fresh.json [--extra]
+// Sample the rendered glove bones against the shell in both cockpit orientations.
+// Run in the shared queue. No display, network or physics change is needed.
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { makeRig, loadModules, crashKind, measure } from "./crew_clip.mjs";
+import { HURT } from "./medic_clip.mjs";
+import { AT } from "../worker/public/js/driver-figure.js";
+import { bones } from "../worker/public/js/crew-figures.js";
+
+const file = name => readFileSync(new URL(name, import.meta.url));
+const root = fileURLToPath(new URL("../", import.meta.url));
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = ([x, y, z], [a, b, c]) => [y*c - z*b, z*a - x*c, x*b - y*a];
+const norm = v => Math.hypot(...v);
+const out = process.argv[2];
+assert.ok(out && !out.startsWith("-"), "Supply a new path for the report.");
+
+// The in-game helmet uses the first mesh and its local car.js transform.
+// Cast rays from inside it and keep the outermost triangle in each direction.
+// The distance is radial, so an oblique miss can exceed the shortest distance.
+function shell(glb) {
+  const length = glb.readUInt32LE(12);
+  const doc = JSON.parse(glb.subarray(20, 20 + length));
+  const part = doc.meshes[0].primitives[0];
+  function read(index, Type, size) {
+    const a = doc.accessors[index], view = doc.bufferViews[a.bufferView];
+    assert.equal(a.componentType, Type === Float32Array ? 5126 : 5123);
+    assert(!view.byteStride || view.byteStride === size * Type.BYTES_PER_ELEMENT);
+    const offset = length + 28 + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    return new Type(glb.buffer, glb.byteOffset + offset, a.count * size);
+  }
+  const p = read(part.attributes.POSITION, Float32Array, 3), ix = read(part.indices, Uint16Array, 1);
+  const c = Math.cos(.05), s = Math.sin(.05), scale = 1.06;
+  const center = [0, .024 + c * .02 * scale, .004 + s * .02 * scale];
+  const vertex = i => {
+    const x = p[i*3], y = p[i*3+1] - .02, z = p[i*3+2];
+    return [scale * x, scale * (c*y - s*z), scale * (c*z + s*y)];
+  };
+  // inv([a b c]) d gives the unnormalised barycentric weights for ray d.
+  // The reciprocal of their sum gives the intersection distance.
+  const inv = [];
+  for (let i = 0; i < ix.length; i += 3) {
+    const a = vertex(ix[i]), b = vertex(ix[i+1]), c = vertex(ix[i+2]);
+    const u = cross(b, c), det = dot(a, u);
+    if (Math.abs(det) > 1e-12) inv.push(...[...u, ...cross(c, a), ...cross(a, b)].map(x => x / det));
+  }
+  const f = new Float64Array(inv);
+  function gap(point) {
+    const d = sub(point, center), l = norm(d), x = d[0]/l, y = d[1]/l, z = d[2]/l;
+    let min = Infinity;
+    for (let i = 0; i < f.length; i += 9) {
+      const a = f[i]*x + f[i+1]*y + f[i+2]*z;
+      if (a < 0 || a > min) continue;
+      const b = f[i+3]*x + f[i+4]*y + f[i+5]*z;
+      if (b < 0 || a+b > min) continue;
+      const c = f[i+6]*x + f[i+7]*y + f[i+8]*z;
+      if (c >= 0 && a+b+c < min) min = a+b+c;
+    }
+    return Number.isFinite(min) ? l - 1/min : null;
+  }
+  return { center, gap };
+}
+
+const helmet = shell(file("../worker/public/models/f1_helmet.glb"));
+const modules = await loadModules(root);
+const tracks = ["gp", "club"].map(name => {
+  const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);
+  return { name, track, layout: modules.buildWorldLayout(track) };
+});
+const extra = process.argv.includes("--extra");
+const cases = extra
+  ? [[1, 118, "back"], [0, 129, "back"], [1, 124, "trapped"], [0, 132, "trapped"],
+     [1, 114, "unconscious"], [0, 120, "unconscious"]]
+  : [[0, 100, "back"], [1, 109, "back"], [0, 106, "trapped"], [1, 112, "trapped"],
+     [0, 100, "unconscious"], [1, 109, "unconscious"]];
+
+function test([i, n, name], fps) {
+  const rig = makeRig(modules, { ...tracks[i], seed: 5 + i });
+  const kind = { ...crashKind(n * 2), pose: "on wheels", level: 2, hurt: HURT[name], fire: false,
+    worldFire: false, two: false, player: true, fps };
+  const F = new Float64Array(31 * 12), last = new Map();
+  const r = { n, name, fps, poses: 0, missing: 0, near: 0, facing: 0, reverse: 0, clear: 0, deep: 0, drift: 0,
+    touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {} };
+  let shot;
+  const report = measure(rig, n, { kind, seconds: 66, every: 1 / fps, each() {
+    const S = rig.rd.medical;
+    if (!S.live || !S.m || !["the lift", "onto the stretcher", "strapped"].includes(S.shot?.name)) return;
+    if (S.shot.name !== shot) { last.clear(); shot = S.shot.name; }
+    const H = S.m.frames[AT.HELMET], object = S.m.props.helmet;
+    let support = false, touch = false;
+    for (const p of S.people) {
+      const a = p.actor;
+      if (!p.used || !a?.active || !a.posed || !a.shown) continue;
+      F.set(a.fr.subarray(12, 24));
+      bones(F, a.fin, a.leftHand, a.rightHand, null, null, null, a.tread.leg, a.fr, 96);
+      for (let k = 0; k < 2; ++k) {
+        const side = 1 - 2*k, id = p.name0 + k, h = p.hands[S.at.side < 0 ? 1-k : k];
+        const pose = k ? a.rightHand : a.leftHand;
+        const pos = (joint, x, y) => {
+          const b = (9 + 13*k + joint) * 12;
+          return [0,1,2].map(j => F[b+9+j] + F[b+j]*x + F[b+3+j]*y);
+        };
+        const tip = pos(2, 0, -.038), prev = last.get(id);
+        if (prev) {
+          const rate = Math.max(...pose.map((x, j) => Math.abs(x - prev.pose[j]))) * fps;
+          if (rate > 18) r.jumps++;
+          r.peak = Math.max(r.peak, norm(sub(tip, prev.tip)) * fps);
+          r.angle = Math.max(r.angle, rate);
+        }
+        last.set(id, { tip, pose: [...pose] });
+        r.poses++;
+        if (h.shape === "GRIP" && h.on && h.t >= 1 && pose[2] > .84 && pose[3] > 1.01) r.grip++;
+        if (p.name0 !== (shot === "strapped" ? "doc" : "aid") || h.shape !== "FLAT" ||
+            !h.on || h.t < .98 || !object.on || object.f !== AT.HEAD) continue;
+        const local = point => { const v = [0, 0, 0]; H.into(v, point); return v; };
+        const palm = local(pos(0, 0, -.055)), pad = local(pos(0, -side*.019, -.055));
+        const inside = sub(pad, palm), aim = sub(helmet.center, palm);
+        const cosine = dot(inside, aim) / norm(inside) / norm(aim);
+        const gap = helmet.gap(pad);
+        if (gap == null) { r.missing++; continue; }
+        const knuckle = helmet.gap(local(pos(1, -side*.015, -.017)));
+        const fingertip = helmet.gap(local(pos(2, -side*.01, -.025)));
+        const minGap = Math.min(gap, knuckle ?? 0, fingertip ?? 0);
+        const name = shot + "/" + id;
+        const hand = r.hands[name] ??= { n: 0, facing: 0, deep: 0, drift: 0, worst: 0, moment: 0 };
+        ++hand.n;
+        if (cosine > .65) hand.facing++;
+        if (gap > .075) hand.drift++;
+        if (minGap < -.04) ++hand.deep;
+        if (minGap < hand.worst) {
+          hand.worst = +minGap.toFixed(4);
+          hand.moment = +S.t.toFixed(3);
+          hand.pad = pad.map(x => +x.toFixed(3));
+        }
+        support = true;
+        r.near++;
+        if (cosine > .65) r.facing++;
+        if (cosine < 0) r.reverse++;
+        if (Math.abs(gap) < .042) r.clear++;
+        if (minGap < -.040) r.deep++;
+        if (gap > .075) r.drift++;
+        if (cosine > .32 && Math.abs(gap) < .054) touch = true;
+      }
+    }
+    if (support) r.covered++;
+    if (touch) r.touch++;
+  } });
+  r.events = report.faults.filter(e => /the lift|onto the stretcher|strapped/.test(e.who) && e.group !== "driver alone");
+  return r;
+}
+
+const rows = [];
+for (const fps of extra ? [24, 45, 72] : [30, 48, 60]) {
+  const set = cases.map(c => test(c, fps));
+  rows.push(...set);
+  const sum = k => set.reduce((n, r) => n + r[k], 0);
+  assert(sum("near") && sum("grip") && sum("covered"), "Incomplete rescue");
+  console.log(fps, "Hz", { glovedFrames: sum("poses"), palms: sum("near"), facing: sum("facing"),
+    within42mm: sum("clear"), deep: sum("deep"), missing: sum("missing"), jumps: sum("jumps"),
+    grabs: sum("grip"), supportingFrames: sum("touch"), requestedFrames: sum("covered") });
+}
+writeFileSync(out, JSON.stringify(rows, null, 2) + "\n", { flag: "wx" });

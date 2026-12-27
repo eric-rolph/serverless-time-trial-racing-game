@@ -628,7 +628,7 @@ worldPosition = figHere;`);
   }
 
   /** @param pelvis frame of the pelvis (12 numbers at o), @param P the 20 angles, @param root frame at the feet (12 numbers at q), @param legs and base: see bones() */
-  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false) {
+  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false, target = null) {
     const r = this.rows[i], f = this._f, d = this.data, B = this._rest, k = handsReady || r.fresh ? 1 : 1 - Math.exp(-9 * dt);
     for (let n = 0; n < 12; n++) f[n] = frames[o + n];
     const s = Math.hypot(frames[q + 3], frames[q + 4], frames[q + 5]) || 1;
@@ -650,8 +650,31 @@ worldPosition = figHere;`);
     r.look -= dt; r.blink -= dt;
     if (r.look <= 0) { r.look = 0.5 + 2.4 * Math.random(); r.jx = (Math.random() - 0.5) * 0.7; r.jy = (Math.random() - 0.5) * 0.4; }
     if (r.blink < -0.17) r.blink = 2.8 + 3.2 * Math.random();
+    // With a prescribed head pose the angle error goes to zero. Work
+    // from the bridge of the nose on the *finished* head instead. Convert
+    // the bearing to iris travel, with one elliptical limit for both axes.
+    let drift = 1;
+    if (target) {
+      const b = 4 * 12, h = EYES[r.body][1] - (0.90 + WAIST + NECK);
+      const dx = target[0] - f[b+9] - h * f[b+3] - 0.087 * f[b+6];
+      const dy = target[1] - f[b+10] - h * f[b+4] - 0.087 * f[b+7];
+      const dz = target[2] - f[b+11] - h * f[b+5] - 0.087 * f[b+8];
+      const len = Math.hypot(dx, dy, dz);
+      const z = (dx * f[b+6] + dy * f[b+7] + dz * f[b+8]) / (s * r.face[2]);
+      // Let the head catch up before following a point behind the face.
+      if (len > 0.10 * s && z > 0) {
+        const x = (dx * f[b] + dy * f[b+1] + dz * f[b+2]) / (s * r.face[0]);
+        const y = (dx * f[b+3] + dy * f[b+4] + dz * f[b+5]) / (s * r.face[1]);
+        const u = 0.012 * x / (len * 0.005), v = 0.012 * y / (len * 0.0028);
+        const weight = Math.min(1, 2.8 * z / len, (len / s - 0.10) * 9);
+        const extent = Math.max(1, Math.hypot(u, v) / 0.95);
+        gazeX += (u / extent - gazeX) * weight;
+        gazeY += (v / extent - gazeY) * weight;
+        drift -= 0.84 * weight;
+      }
+    }
     const j = r.fresh ? 1 : 1 - Math.exp(-28 * dt), l = (i * WIDE + LOOK + 3) * 4;
-    r.gx += (clamp(gazeX + (r.jx || 0), -1, 1) - r.gx) * j; r.gy += (clamp(gazeY + (r.jy || 0), -1, 1) - r.gy) * j;
+    r.gx += (clamp(gazeX + drift * (r.jx || 0), -1, 1) - r.gx) * j; r.gy += (clamp(gazeY + drift * (r.jy || 0), -1, 1) - r.gy) * j;
     d[l] = r.gx; d[l + 1] = r.gy; d[l + 2] = Math.max(r.squint, r.blink < 0 ? 1 - Math.abs(r.blink + 0.085) / 0.085 : 0);
     r.time += dt; r.talk = Math.max(0, r.talk - dt * 5); d[l + 8 - 1] = r.talk;
     r.on = true; r.fresh = false; this._dirty = true;
