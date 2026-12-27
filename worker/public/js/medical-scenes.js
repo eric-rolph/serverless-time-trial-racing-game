@@ -323,9 +323,9 @@ function forearmSupport(S, i, fraction, bad = -1) {
 
 function cradleWrist(S, i) {
   const sign = i ? -1 : 1;
-  S.dHand(i, AT.CHEST, [-sign * 0.045, -0.094, 0.20],
+  S.dHand(i, AT.CHEST, [-sign * 0.038, -0.075, 0.245],
     [-sign * 0.95, 0.20, 0], [0, 0, -1], 0,
-    { grip: "soft", pole: [sign * 0.44, -1.0, 0.78] });
+    { grip: "soft", pole: [sign * 0.41, -0.87, 1.18] });
 }
 
 /** Two take him under the arms: he stands up on the seat, sits down on the edge, and the legs come over one by one. */
@@ -414,13 +414,13 @@ function overTheSide(S, k) {
   const alone = k.kind === "shaken";
   // Keep a hand under each elbow until both feet clear the cockpit.
   A.besideSill = true;
-  A.at(bad === 0 ? 1.015 : 1.15, -0.53, -1.13).pose("STAND", 0, { SB: bad === 0 ? 0.5 : 0.26 }).look(watch(S))
+  A.at(bad === 0 ? 1.07 : 1.15, -0.53, -1.13).pose("STAND", 0, { SB: bad === 0 ? 0.35 : 0.26 }).look(watch(S))
     .hand(L, forearmSupport(S, 0, 0.81, bad), 0, bad === 0 ? "FLAT" : "GRIP")
     .hand(R, forearmSupport(S, 0, 0.28, bad), 0, "FLAT");
   B.besideSill = !alone;
   if (alone) B.at(-1.45, 0.85, PI / 2).pose("EASY", 0).look(watch(S)); // one hand is enough for him; the other waits across the car
-  else B.at(bad === 1 ? 0.985 : 1.14, hurt >= 0 ? 0.77 : bad >= 0 ? 0.74 : 0.66, bad === 1 ? -1.92 : -2.09)
-    .pose("STAND", 0, { SB: bad === 1 ? 0.5 : 0.28 }).look(watch(S))
+  else B.at(bad === 1 ? 1.05 : 1.14, hurt >= 0 ? 0.77 : bad >= 0 ? 0.74 : 0.66, -2.09)
+    .pose("STAND", 0, { SB: bad === 1 ? 0.35 : 0.28 }).look(watch(S))
     .hand(R, forearmSupport(S, 1, 0.81, bad), 0, bad === 1 ? "FLAT" : "GRIP")
     .hand(L, forearmSupport(S, 1, 0.28, bad), 0, "FLAT");
   for (let i = 0; i < 2; i++) {
@@ -428,12 +428,6 @@ function overTheSide(S, k) {
     else braceHand(S, i, 0);
   }
   S.dLook(AT.CAR, 0.62, 0.38, 0.24, 4);
-  // The forearm tucked against the chest starts further inboard. Lean in
-  // and step back with it as the hips move towards the side of the car.
-  if (bad >= 0) S.do(1.47, () => {
-    if (bad === 0) A.pose("STAND", 0.98, { SB: 0.26 }).walk(0.34, [[1.15, -0.53]], -1.13, true);
-    else B.pose("STAND", 0.98, { SB: 0.28 }).walk(0.34, [[1.14, 0.74]], -2.09, true);
-  });
   S.warmDriver(14); // settle the knee and elbow poles before the first frame
   const settle = (i, d) => {
     if (i === bad) return;
