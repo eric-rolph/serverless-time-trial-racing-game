@@ -16,6 +16,7 @@ import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
+import { RotorTelemetry } from "./rotor-telemetry.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -2643,6 +2644,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     crowdLife?.notify?.("pit_stop_start");
   },
   onServiceComplete: (snap) => {
+    audioRotors.service();
     crumple.reset();
     destruction.repairCarParts?.();
     car.userData.setWindscreenCrack?.(0);
@@ -4060,6 +4062,7 @@ let ffb = null;
 let lastThrottle = 0;
 let lastBrake = 0;
 const _driverFeedback = new DriverFeedback();
+const audioRotors = new RotorTelemetry();
 let lastSteer = 0;
 let lastRackNm = 0;
 let lastOffTrack = false;
@@ -4471,6 +4474,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   renderPitHud(null);
   syncVirtualMirrorVisibility();
   prev = curr = drill && drill.start ? sim.state() : gridState(sim);
+  audioRotors.reset();
   if (drill) drill.previous = curr.lapProgress;
   _liveBlows.length = 0;
   crumple.reset(); // restore the player car to pristine (undented)
@@ -8725,6 +8729,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     if (!match && !drill) behavior.recordTick(raw.source ?? "keyboard", raw.padTs ?? 0, q.steer);
     prev = curr;
     curr = match ? match.world.states[match.seat] : sim.state();
+    audioRotors.observe(curr, sim, q, DT_MS * .001, (sim.wet ?? wet) ? 1 : 0, runCar?.bias ?? 0);
     const told = match || drill ? null : lapWatch.step(sim, status, curr);
     if (told) tellLap(told);
     if (curr.speed > lapTopSpeedMps) lapTopSpeedMps = curr.speed;
@@ -11620,7 +11625,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
-    _audioExtras.brakeHeat = liveBrakeHeat;
+  _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
+  _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
     _audioExtras.absStroke=pedals.stroke;
@@ -11650,7 +11656,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       isCockpitLike(cameraMode) ? 1 : cameraMode === "tcam" ? 0.35 : 0
     );
     audio.update(curr, pedals.gas, sim, dtMs, idle, visualOffTrack, pedals.brake,
-      cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, liveBrakeHeat, _wallProx, undefined, _audioExtras);
+      cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, _audioExtras.brakeHeat, _wallProx, undefined, _audioExtras);
     audio.updateRivals?.(netField && !idle ? netField.audio(camera.position, _camVel, audioCamRight) : aiFrame?.nearestAudio ?? null, cameraMode);
   }
   // Live grandstand stadium crowd cheer: signed flyby Doppler, overtake/P1 cheers, and finish triumphs.
