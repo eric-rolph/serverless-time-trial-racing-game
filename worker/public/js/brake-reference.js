@@ -7,6 +7,11 @@ import { TICK_RATE } from "./sim.js";
 // vehicle_update in physics/src/vehicle.c moves one percent of the total
 // hydraulic torque per setup detent. Both values are per wheel, in N·m.
 const FRONT = 2250, REAR = 1630;
+// Inverse of vehicle.c's progressive load-cell brake curve: r = b * (0.68 + 0.32 * b).
+export function brakePedalForTorque(ratio) {
+  const r = Math.max(0, Math.min(1, ratio));
+  return r <= 0 ? 0 : (-0.68 + Math.sqrt(0.68 * 0.68 + 4 * 0.32 * r)) / (2 * 0.32);
+}
 
 export function brakeReference(speed, wet, bias = 0, source = null) {
   const right = source?.tireLoad?.(0), left = source?.tireLoad?.(1);
@@ -15,7 +20,9 @@ export function brakeReference(speed, wet, bias = 0, source = null) {
     // Older recordings and the queued online controls have no current axle
     // measurement. Keep the stock speed table exact for the stock setup.
     const stock = brakePedalAt(speed, wet);
-    return bias ? Math.min(1, stock * FRONT / torque) : stock;
+    if (!bias) return stock;
+    const stockTorque = stock * (0.68 + 0.32 * stock);
+    return brakePedalForTorque(stockTorque * FRONT / torque);
   }
 
   // Average across the axle. Deliberately leave the inside tyre to the driver
@@ -24,7 +31,7 @@ export function brakeReference(speed, wet, bias = 0, source = null) {
   const load = .5 * (right + left);
   const sensitivity = Math.max(.70, 1 - .138 * (load / 3500 - 1));
   const surface = wet ? .73 - .12 * Math.min(1, speed * speed / (55 * 55)) : 1;
-  return Math.min(1, CAR.wheelRadius * 1.30 * sensitivity * surface * load / torque);
+  return brakePedalForTorque(CAR.wheelRadius * 1.30 * sensitivity * surface * load / torque);
 }
 
 // One command holds its pressure for all ten ticks. Count the local command
@@ -87,9 +94,9 @@ export class QueuedKeyBrake {
     const mid = state.speed - .5 * seconds * brakingAt(state.speed);
     const speed = Math.max(0, state.speed - seconds * brakingAt(mid));
     // Dry medium pressure fit, with the same 2% margin as the digital brake.
-    // Downforce falls with speed squared. Ease the last 8 percentage points
+    // Downforce falls with speed squared. Ease the last 11 percentage points
     // below 15 m/s to leave room for an unloaded tyre on uneven asphalt.
-    const base = .35 + .08 * Math.min(1, speed / 15);
-    return .98 * (base + .00021 * speed * speed);
+    const base = .34 + .11 * Math.min(1, speed / 15);
+    return .98 * brakePedalForTorque(base + .000225 * speed * speed);
   }
 }

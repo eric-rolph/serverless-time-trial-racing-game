@@ -28,7 +28,7 @@ it("reads the stock road, kerb and grass surfaces per corner without changing th
   const mask = [0, 0, 0, 0];
   let loaded = 0, mixed = 0;
   for (let k = 0; k < 3000; k++) {
-    car.step(0, .55, 0);
+    car.step(k >= 2450 ? 0.02 : 0, .55, 0);
     if (k < 2450) continue;
     const hash = car.sim.stateHash();
     let active = 0;

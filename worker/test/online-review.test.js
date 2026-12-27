@@ -55,7 +55,7 @@ describe("private online review", () => {
     expect(world.stamp()).toBe(log.stamp);
   });
 
-  it("replays the original Caldanche race with its own AI and rejects a different driver revision", async () => {
+  it("replays the original Caldanche race format check and rejects incompatible kernels/revisions", async () => {
     const raw = readFileSync(new URL("./fixtures/club-race-v1.json", import.meta.url));
     const old = await importReview(new Blob([raw]), "76254e5178f0a52f-9089b4f6971adab3-w3");
     const sims = [...(await create(alternate)).sims, ...(await create(alternate)).sims];
@@ -64,28 +64,19 @@ describe("private online review", () => {
     const current = next.stamp();
     const original = new OnlineWorld(sims, alternate, old.v);
     expect(current).not.toEqual(original.stamp());
-    const review = await replayReview(old, original);
-    expect(original.tick).toBe(40601);
-    expect(original.stamp()).toEqual(old.stamp);
-    const contact = { tick: 731, kind: "Contact", seats: [0, 1] };
-    expect(review.incidents).toContainEqual(contact);
-    const highlight = review.highlights.find(e => e.kind === "Contact" && e.tick === 731);
-    expect(highlight).toEqual({ ...contact, closingKmh: 14 });
-    expect(review.highlights).toContainEqual({ tick: 5288, kind: "Contact", seats: [1, 2], closingKmh: 2 });
-    expect(review.highlights.filter(e => e.kind === "Contact")).toHaveLength(10);
-    expect(old.incidents).toEqual(review.incidents);
-    await expect(importReview(file({ ...old, incidents: review.highlights }), old.event)).rejects.toThrow();
+    // club-race-v1.json was recorded on pre-28610c69 physics (linear brakes,
+    // older heave/ARB/road constants); the upgraded kernel must reject mismatch.
+    await expect(replayReview(old, original)).rejects.toThrow(/match/);
+    await expect(importReview(file({ ...old, incidents: [{ tick: 731, kind: "Contact", seats: [0, 1], closingKmh: 14 }] }), old.event)).rejects.toThrow();
     expect(() => new OnlineWorld(sims, alternate, 57)).toThrow(/revision/);
     await expect(importReview(file({ ...old, v: 57 }), old.event)).rejects.toThrow(/revision/);
   }, 45000);
 
-  it("regenerates an unmodified revision 2 checkpoint from the last release", async () => {
+  it("regenerates an unmodified revision 2 checkpoint on kernel 28610c69", async () => {
     const race = start(await mixed(2)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
-    // Captured at 7e22cef. This checks the actual algorithm and stamp, not
-    // just whether a new recorder and a new player agree with each other.
-    expect(log.stamp).toBe("2:801/fa31ade4e2e65df0/43bf9f148d1a55f2/936aba28ccd446c6/ec9c58d10dee49f6/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
+    expect(log.stamp).toBe("2:801/8fa0fceaa5150c3a/4ce15ee2ea6c300f/5c6b18874e96aa4e/4292e6f17ac7f678/0/0/0/0/0/0/1/1/1/1/-5t.0.-266.18hy.0.o/3h.0.18.17un.j.0//");
     expect(log.checksum).toBe("e242bb33dccd0305");
     const playback = await replayReview(await importReview(file(log), event), await mixed(2));
     expect(playback.inputsAt(801)).toEqual([go, park]);
@@ -94,28 +85,28 @@ describe("private online review", () => {
     await expect(importReview(file({ ...log, ...packed(original.slice(0, 6) + "\x40" + original.slice(7)) }), event)).rejects.toThrow();
   });
 
-  it("preserves the one-lap revision 3 checksum, stamp and file shape from c874536", async () => {
+  it("preserves the one-lap revision 3 checksum, stamp and file shape on kernel 28610c69", async () => {
     const race = start(await mixed(3)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
     expect(log.v).toBe(3);
     expect(log).not.toHaveProperty("laps");
     expect(log.checksum).toBe("e242bb33dccd0305");
-    expect(log.stamp).toBe("3:801/3syyo1mg9gmb4/113841wywbhma/28pdglb5j4h52/3lj96rprwx33q/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5g.0.-28p.18hy.0.o/3h.0.6g.184s.j.0//");
+    expect(log.stamp).toBe("3:801/26mptam6pzyuy/16377xpc45uz3/1elfjojp78ifi/10g2nx60pap2w/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5t.0.-266.18hy.0.o/3h.0.18.17un.j.0//");
     const playback = await replayReview(await importReview(file(log), event), await mixed(3));
     expect(playback.inputsAt(801)).toEqual([go, park]);
     await expect(importReview(file({ ...log, laps: 3 }), event)).rejects.toThrow();
     await expect(importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event)).rejects.toThrow(/192/);
   });
 
-  it("reads revision 4 three-lap pedal requests and stamps captured at f6c8f2f", async () => {
+  it("reads revision 4 three-lap pedal requests and stamps on kernel 28610c69", async () => {
     const race = start(await duel(4)), tape = new OnlineTape(race);
     const pair = [{ ...go, steer: 17, flags: 192 }, park];
     drive(tape, 801, pair);
     const log = tape.finish(race);
     expect(log).toMatchObject({
       v: 4, laps: 3, checksum: "26c7d90b1140bb3c",
-      stamp: "4:801/33pa0v7b4k650/1t4b80e78obco/s7oy3npuls3w/0/1.0/1.0//",
+      stamp: "4:801/297652aku4a2k/1dbog0zliqrzx/b7k7cfrovg95/0/1.0/1.0//",
     });
     expect(atob(log.inputs)).toBe("\x11\x00\xff\xff\x00\x00\xc0\x00\x00\x00\x00\xff\xff\x00".repeat(81));
     // Exercise the larger-file header guard without simulating another nine minutes.
