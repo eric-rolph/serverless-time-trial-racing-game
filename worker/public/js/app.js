@@ -17,6 +17,7 @@ import { DriverScene } from "./driver-scene.js";
 import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
+import { setupBrakePreview } from "./brake-preview.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
@@ -6755,6 +6756,7 @@ $("clearCal").addEventListener("click", () => {
   input.clearCalibration();
   finishDetection("Your wheel setup is cleared. Detect steering and pedals again.");
 });
+const updateBrakePreview = setupBrakePreview($("brakePreview"));
 const range = $("wheelRange"), carLock = $("carLock");
 range.value = String(input.steerSettings.range);
 carLock.value = input.steerSettings.classicLock ? "classic" : "car";
@@ -12620,6 +12622,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const angle = Math.round(rimDeg(raw.steer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)));
     rimAngleEl.value = Math.abs(angle) + "°" + (angle > 0 ? " L" : angle < 0 ? " R" : "");
     brakePctEl.value = Math.round(100 * raw.brake) + "%";
+    updateBrakePreview(input.steerSettings, input.setupBrake);
     mThrottleEl.value = raw.throttle;
     mBrakeEl.value = raw.brake;
     mHandbrakeEl.value = raw.handbrake ? 1 : 0;

@@ -170,13 +170,25 @@ const moveToward = (current, target, delta) =>
   current + Math.max(-delta, Math.min(delta, target - current));
 const bounded = (x, limit) => Math.max(-limit, Math.min(limit, x));
 const finite = v => Number.isFinite(v) ? v : 0;
-// Apply the selected curve once after trimming. The calibration display
-// and the driving controls must agree before smoothing and brake assists.
-const brakeResponse = (travel, curve) => curve > 1 ? Math.pow(travel, curve) : travel;
 const shapeSteer = (v, scale, invert) => Math.max(-1, Math.min(1, v * scale * (invert ? -1 : 1)));
 const pedalStep = (value, target, rise, release, dt) =>
   moveToward(value, target, (value < target ? rise : release) * dt);
 const unit = v => (v > 0 ? (v < 1 ? v : 1) : 0);
+
+// One transfer function for the setup graph and driving, before slew and assists.
+// Only uncalibrated triggers/touch have the 1% rest-drift filter. A calibrated
+// axis can run backwards and can carry its own legacy trim overrides.
+export function brakeDemand(travel, settings, binding = null) {
+  if (!binding && travel < .01) return 0;
+  let lo = settings.brakeStart, hi = settings.brakeEnd;
+  if (binding) {
+    const { min, max } = binding;
+    if (Number.isFinite(min) && min >= 0 && min <= .25) lo = min;
+    if (Number.isFinite(max) && max >= .5 && max <= 1 && max >= lo + .05) hi = max;
+  }
+  const value = unit(lo > 0 || hi < 1 ? (travel - lo) / (hi - lo) : travel);
+  return settings.brakeCurve > 1 ? Math.pow(value, settings.brakeCurve) : value;
+}
 // Integrate pressure up to the driver's request. The slip error determines
 // the rate of application or release. Damping the rise in slip prevents
 // repeated lock and spin while the simulated contact patch is catching up.
@@ -265,6 +277,8 @@ export class Input {
     this.calibrating = null;
     this.onCalDone = null;
     this.steerSettings = steeringOptions();
+    // Setup-only observer. Never packed in a driving command or saved replay.
+    this.setupBrake = { travel: 0, binding: null };
     this.rimActive = false;
     // Preallocated hot-path buffers (zero GC at 400 Hz).
     this._pads = [];
@@ -1092,7 +1106,7 @@ export class Input {
   }
 
   /** Read one calibrated channel from its own device. null = unbound/missing. */
-  readChannel(ch, signed, pads) {
+  readChannel(ch, signed, pads, preview = null) {
     const c = this.cal?.[ch];
     if (!c) return null;
     const gp = this.padById(c.id, pads);
@@ -1115,15 +1129,13 @@ export class Input {
       const magnitude = (Math.abs(n) - s.deadZone) / (1 - s.deadZone);
       return magnitude > 0 ? Math.sign(n) * Math.min(1, magnitude) : 0;
     }
-    // Per-channel min/max trim for brake, throttle, and handbrake (with optional
-    // per-binding c.min / c.max overrides). Linear load-cell response by default
-    // (brakeCurve = 1.0); values > 1.0 apply progressive trail-braking shaping.
+    if (ch === "brake") {
+      if (preview) { preview.travel = unit(n); preview.binding = c; }
+      return brakeDemand(n, s, c);
+    }
     let lo = 0;
     let hi = 1;
-    if (ch === "brake") {
-      lo = s.brakeStart;
-      hi = s.brakeEnd;
-    } else if (ch === "throttle") {
+    if (ch === "throttle") {
       lo = s.throttleStart ?? 0;
       hi = s.throttleEnd ?? 1;
     } else if (ch === "handbrake") {
@@ -1133,8 +1145,7 @@ export class Input {
     if (Number.isFinite(c.min) && c.min >= 0 && c.min <= 0.25) lo = c.min;
     if (Number.isFinite(c.max) && c.max >= 0.5 && c.max <= 1 && c.max >= lo + 0.05) hi = c.max;
     const raw = (lo > 0 || hi < 1) ? (n - lo) / (hi - lo) : n;
-    const clamped = Math.max(0, Math.min(1, raw));
-    return ch === "brake" ? brakeResponse(clamped, s.brakeCurve) : clamped;
+    return Math.max(0, Math.min(1, raw));
   }
 
   /** Share of the lock that a held key reaches: where the front tyres grip most. */
@@ -1368,10 +1379,13 @@ export class Input {
 
     // Rest-drift suppression (< 1%) keeps a worn trigger from dragging the brake
     // down the straights, and leaves 0.50 at exactly 0.50.
-    const gasRaw = gasIn < 0.01 ? 0 : gasIn, brakeRaw = brakeIn < 0.01 ? 0 : brakeIn;
+    const gasRaw = gasIn < 0.01 ? 0 : gasIn;
     let gas = s.throttleStart > 0 || s.throttleEnd < 1 ? unit((gasRaw - s.throttleStart) / (s.throttleEnd - s.throttleStart)) : gasRaw;
-    let brake = s.brakeStart > 0 || s.brakeEnd < 1 ? unit((brakeRaw - s.brakeStart) / (s.brakeEnd - s.brakeStart)) : brakeRaw;
-    brake = brakeResponse(brake, s.brakeCurve);
+    let brake = brakeDemand(brakeIn, s);
+    if (simState === null) {
+      this.setupBrake.travel = unit(brakeIn);
+      this.setupBrake.binding = null;
+    }
     // Low gears soften throttle only while driving.
     const driving = simState !== null && (simState !== undefined || this.sim() !== null);
     if (driving && gasRate !== BUTTON_GAS && gas > 0 && gas < 1) {
@@ -1474,6 +1488,8 @@ export class Input {
     out.onlineSteer = 0;
     this.brakeFeedback=null;
     this.brakePedal=undefined;
+    const preview = simState === null ? this.setupBrake : null;
+    if (preview) { preview.travel = 0; preview.binding = null; }
     this.rimActive = false;
     const hasKbDrive = this._hasKbDrive(), touch = this._touch;
     const kbMoving = hasKbDrive || Math.abs(this.kSteer) > 1e-4 || this.kThrottle > 1e-4 || this.kBrake > 1e-4;
@@ -1487,7 +1503,7 @@ export class Input {
       if (boundIds.length) {
         const rawSteer = this.readChannel("steer", true, pads);
         const rawThrottle = this.readChannel("throttle", false, pads);
-        const rawBrake = this.readChannel("brake", false, pads);
+        const rawBrake = this.readChannel("brake", false, pads, preview);
         const rawHb = this.readChannel("handbrake", false, pads);
         const rigConnected =
           rawSteer !== null || rawThrottle !== null || rawBrake !== null || rawHb !== null;
@@ -1616,6 +1632,8 @@ export class Input {
       }
     }
     if (!sampled) {
+      // A connected but idle rig may have yielded to the keyboard.
+      if (preview) { preview.travel = 0; preview.binding = null; }
       // Keyboard: speed-sensitive progressive steering + optional TC/ABS/stability.
       if (hasKbDrive) this.kbOwned = true;
       this._dropStick();
