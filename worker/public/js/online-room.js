@@ -7,7 +7,7 @@ import { gridLabel, waitCount } from "./online-field.js";
 
 // The dialog owns one connection across rematches. Opening it never contacts
 // a server. Only creating or answering an invite starts ICE gathering.
-export function onlineRoom({ event, enabled, prepare, start, finish, exit, pausePractice, observeHardware, sample, watch, archive, replayOnly = false }) {
+export function onlineRoom({ event, enabled, prepare, start, finish, exit, pausePractice, observeHardware, advanceVerified, sample, watch, archive, replayOnly = false }) {
   const el = id => document.getElementById("online" + id);
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
@@ -184,7 +184,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       start(r);
       return;
     }
-    if (r.phase === "live") { stopClock ??= startInputClock(r, observeHardware); el("Mark").disabled = false; return; }
+    if (r.phase === "live") { stopClock ??= startInputClock(r, observeHardware, advanceVerified); el("Mark").disabled = false; return; }
     if (r.phase === "sync") return status("Synchronising the start lights…");
     clearCodes();
     el("Pair").hidden = relay.hidden = true;
