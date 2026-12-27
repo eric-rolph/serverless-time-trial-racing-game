@@ -35,7 +35,7 @@ export const WORLD_COLLIDER_STRIDE = 48;
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
  * key, so a page with the old layout is told to reload instead of driving a lap the referee cannot reproduce.
  */
-export const WORLD_LAYOUT_VERSION = 3;
+export const WORLD_LAYOUT_VERSION = 4;
 
 // What a car does to each thing it can reach beside the road: kind, material, kg, the impact
 // speed (m/s) that moves or breaks it, and metres of crush. Light things are plastic or foam, so
@@ -4170,8 +4170,9 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
       const q = makeRect(x, z, way[0], way[1], hx, hz, "tyres", "");
       const hit = groundHit(x, z);
       if (!hit || hit.face.normal.y < APRON_COS || !rectClearOfRoad(q, room) || !rectClearOfProps(q, 0.05)) return false;
-      // The lane into the pits stays as wide as it was
-      if (pitLane?.waypoints.some((p) => rectDistance(q, p[0], p[2]) < pitLane.laneHalfWidth)) return false;
+      // The lane into the pits stays as wide as it was (on two-lane pits, clear the 2.35 m fast-lane half-width)
+      const pitClear = pitLane?.wallShift ? Math.min(pitLane.laneHalfWidth, 2.35) : pitLane?.laneHalfWidth;
+      if (pitLane?.waypoints.some((p) => rectDistance(q, p[0], p[2]) < pitClear)) return false;
       if (!rectClearOf(solidNear, q, -0.02) || !rectClearOf(railNear, q, why === "rail" ? -0.45 : -0.02) || (why !== "start" && !rectClearOf(tyreRects, q, -0.3))) return false;
       const pos = [x, hit.point.y + HIGH - 0.1, z], yaw = Math.atan2(-way[1], way[0]), half = [hx, HIGH, hz];
       addWorldCollider({ kind: CK_TIRE, material: CM_RUBBER, pos, yaw, half, deformMax: 0.35 });
@@ -4185,7 +4186,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     for (const side of [-1, 1]) before(road0.c[0] + road0.side[0] * side * postX, road0.c[2] + road0.side[2] * side * postX, 0.70, THICK * 1.5, THICK);
     if (pitPlacement) {
       const { base, th0, fwdOut, pitL, pitDepth } = pitPlacement, put = (along, out, hx, hz) => before(base[0] + th0[0] * along + fwdOut[0] * out, base[2] + th0[2] * along + fwdOut[2] * out, 0, hx, hz);
-      if (put(-(pitL + 1.6) * 0.5, -6.45, THICK * 1.5, THICK)) pitNose = THICK * 3 + 0.6; // the end of the pit wall
+      if (put(-(pitL + 1.6) * 0.5, -6.45 + (pitPlacement.wallShift ?? 0), THICK * 1.5, THICK)) pitNose = THICK * 3 + 0.6; // the end of the pit wall
       // and of the garages, as wide as the ground allows
       for (const [from, to] of [[0.3, pitDepth], [2.4, pitDepth], [4.6, pitDepth]]) if (put(-(pitL * 0.5 + 0.35), (from + to) * 0.5, THICK, (to - from) * 0.5)) break;
       // The first stand after the way out of the pits turns its end wall to the cars
@@ -4418,8 +4419,9 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
   // Canvas, poles and rope posts: things that give way at once
   if (pitPlacement) {
     const { base, th0, fwdOut, pitL } = pitPlacement;
+    const wallZ = -6.1 + (pitPlacement.wallShift ?? 0);
     const along = -pitL * 0.5 - 1.35 - pitNose;
-    addItem("pit_bollard", "pit", base[0] + th0[0] * along - fwdOut[0] * 6.1, base[2] + th0[2] * along - fwdOut[2] * 6.1, 0, [0.18, 0.6, 0.18]);
+    addItem("pit_bollard", "pit", base[0] + th0[0] * along + fwdOut[0] * wallZ, base[2] + th0[2] * along + fwdOut[2] * wallZ, 0, [0.18, 0.6, 0.18]);
   }
   registerItems(() => true);
   for (const c of city?.colliders ?? []) c.id = addWorldCollider(c);
