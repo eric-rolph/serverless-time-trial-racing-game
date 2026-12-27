@@ -111,6 +111,13 @@ export class OnlineField {
     }
   }
 
+  sync(prevStates, currStates) {
+    for (const r of this.rows) {
+      r.prev = prevStates[r.i];
+      r.state = currStates[r.i];
+    }
+  }
+
   draw(now, alpha, poseGroup, eye = null, forward = null) {
     this.board.update();
     this.dots.length = this.nearby.length = 0;
@@ -131,7 +138,7 @@ export class OnlineField {
         r.v = speed;
         this.nearby.push(r);
       }
-      poseGroup(mesh, r.prev, state, alpha);
+      poseGroup(mesh, r.prev, state, alpha, i);
       // The chassis, audio and proximity always follow every frame. In
       // mirrors and far from the camera, spend less time on the suspension
       // and cockpit. A brake or wing change is immediately visible.

@@ -1,0 +1,542 @@
+// Bit-exact WASM rollback & zero-delay local prediction for live online races.
+// Keeps the authoritative confirmed OnlineWorld untouched (commit-reveal, checks,
+// replays and results), while running a separate predicted display OnlineWorld
+// that steps local inputs immediately and smoothly hides rare mispredictions.
+import { FLAG } from "./sim.js";
+import { RETIRE } from "./online-pedals.js";
+
+const STEP = 2.5;
+const GROUP = 10;
+const PAGE_BYTES = 65536;
+const GUARD_BYTES = 65536;
+const TAIL_PAD_BYTES = 262144;
+const SHIFT_BITS = FLAG.SHIFT_UP | FLAG.SHIFT_DOWN;
+const NEUTRAL = Object.freeze({ steer: 0, throttle: 0, brake: 0, flags: 0 });
+
+const clamp01 = x => (x > 0 ? (x < 1 ? x : 1) : 0);
+const sameInput = (a, b) =>
+  a.steer === b.steer && a.throttle === b.throttle && a.brake === b.brake && a.flags === b.flags;
+
+function sanitizeOwn(q) {
+  return q.flags === RETIRE ? NEUTRAL : q;
+}
+
+function sanitizePredictedOther(q) {
+  const flags = q.flags & ~(RETIRE | SHIFT_BITS);
+  return flags === q.flags ? q : { steer: q.steer, throttle: q.throttle, brake: q.brake, flags };
+}
+
+function scanHighWater(buf) {
+  const u64 = new BigUint64Array(buf);
+  for (let i = u64.length - 1; i >= 0; --i) {
+    if (u64[i] !== 0n) {
+      const byteEnd = (i + 1) * 8;
+      return Math.min(buf.byteLength, Math.max(PAGE_BYTES, ((byteEnd + TAIL_PAD_BYTES) & ~(PAGE_BYTES - 1))));
+    }
+  }
+  return PAGE_BYTES;
+}
+
+function ensureHighWater(mem, tracker) {
+  const buf = mem.buffer;
+  let info = tracker.get(mem);
+  if (!info || info.byteLength !== buf.byteLength) {
+    info = { byteLength: buf.byteLength, highWater: scanHighWater(buf) };
+    tracker.set(mem, info);
+    return info.highWater;
+  }
+  if (info.highWater < buf.byteLength) {
+    const start = Math.max(0, info.highWater - GUARD_BYTES);
+    const guard = new BigUint64Array(buf, start, (info.highWater - start) / 8);
+    for (let i = 0; i < guard.length; ++i) {
+      if (guard[i] !== 0n) {
+        info.highWater = scanHighWater(buf);
+        break;
+      }
+    }
+  }
+  return info.highWater;
+}
+
+export function copySimMemory(srcSim, dstSim, tracker = new WeakMap()) {
+  const srcMem = srcSim.e.memory;
+  const dstMem = dstSim.e.memory;
+  const srcLen = srcMem.buffer.byteLength;
+  const dstLen = dstMem.buffer.byteLength;
+  if (dstLen < srcLen) {
+    dstMem.grow((srcLen - dstLen) / PAGE_BYTES);
+  }
+  const srcHigh = ensureHighWater(srcMem, tracker);
+  const dstHigh = ensureHighWater(dstMem, tracker);
+  const copyLen = Math.min(srcLen, dstMem.buffer.byteLength, Math.max(srcHigh, dstHigh));
+  new Uint8Array(dstMem.buffer, 0, copyLen).set(new Uint8Array(srcMem.buffer, 0, copyLen));
+  const dstInfo = tracker.get(dstMem);
+  if (dstInfo && dstInfo.highWater < copyLen) dstInfo.highWater = copyLen;
+}
+
+export function syncWorldState(src, dst, tracker = new WeakMap()) {
+  const n = src.sims.length;
+  for (let i = 0; i < n; ++i) {
+    copySimMemory(src.sims[i], dst.sims[i], tracker);
+  }
+  dst.tick = src.tick;
+  dst.result = src.result ? { ...src.result } : null;
+  dst.completedLaps.set(src.completedLaps);
+  dst.lastLapTick.set(src.lastLapTick);
+  dst.damageAfter.set(src.damageAfter);
+  dst.contactAfter.set(src.contactAfter);
+  dst.offAfter.set(src.offAfter);
+  dst.tow.set(src.tow);
+  dst.incidents.length = 0;
+  for (let i = 0; i < n; ++i) {
+    dst.status[i] = src.status[i];
+    dst.out[i] = src.out[i];
+    const si = src.inputs[i], di = dst.inputs[i];
+    di.steer = si.steer;
+    di.throttle = si.throttle;
+    di.brake = si.brake;
+    di.flags = si.flags;
+    dst.states[i] = dst.sims[i].state();
+  }
+  if (src.pedals && dst.pedals) {
+    for (let k = 0; k < src.pedals.length; ++k) {
+      const sg = src.pedals[k].guard, dg = dst.pedals[k].guard;
+      dg.gas = sg.gas;
+      dg.brake = sg.brake;
+      dg.rear = sg.rear;
+      dg.front = sg.front;
+      dg.gasShare = sg.gasShare;
+      dg.brakeShare = sg.brakeShare;
+      const sf = sg.feedback, df = dg.feedback;
+      if (sf && df) {
+        df.stroke = sf.stroke;
+        df.enabled = sf.enabled;
+        df.active = sf.active;
+        df.releasing = sf.releasing;
+        df.depth = sf.depth;
+        df.kick = sf.kick;
+        df.rate = sf.rate;
+        df.axle = sf.axle;
+        df.drop = sf.drop;
+        df.peak = sf.peak;
+        df.elapsed = sf.elapsed;
+        df.applied = sf.applied;
+        df.demand = sf.demand;
+      }
+      const ss = src.pedals[k].steering, ds = dst.pedals[k].steering;
+      if (ss && ds) {
+        ds.padSteer = ss.padSteer;
+        ds.padSteerActive = ss.padSteerActive;
+        const sb = ss.stability, db = ds.stability;
+        db.counter = sb.counter;
+        db.front = sb.front;
+        db.yaw = sb.yaw;
+        db.lastYaw = sb.lastYaw;
+        db.yawAcc = sb.yawAcc;
+      }
+    }
+  }
+  for (let k = 0; k < src.bots.length; ++k) {
+    const sb = src.bots[k], db = dst.bots[k];
+    db.lane = sb.lane;
+    db.cooldown = sb.cooldown;
+    db.steer = sb.steer;
+    db.throttle = sb.throttle;
+    db.brake = sb.brake;
+    db.flags = sb.flags;
+  }
+}
+
+export function blankSimState() {
+  return {
+    tick: 0,
+    pos: [0, 0, 0],
+    quat: [0, 0, 0, 1],
+    linVel: [0, 0, 0],
+    angVel: [0, 0, 0],
+    wheels: Array.from({ length: 4 }, () => ({
+      pos: [0, 0, 0],
+      spin: 0,
+      steer: 0,
+      compression: 0,
+      slipRatio: 0,
+      slipAngle: 0,
+    })),
+    speed: 0,
+    lapProgress: 0,
+    checkpoints: 0,
+    lapTimeTicks: 0,
+  };
+}
+
+export function cloneSimState(src, out = blankSimState()) {
+  out.tick = src.tick;
+  out.pos[0] = src.pos[0]; out.pos[1] = src.pos[1]; out.pos[2] = src.pos[2];
+  out.quat[0] = src.quat[0]; out.quat[1] = src.quat[1]; out.quat[2] = src.quat[2]; out.quat[3] = src.quat[3];
+  out.linVel[0] = src.linVel[0]; out.linVel[1] = src.linVel[1]; out.linVel[2] = src.linVel[2];
+  out.angVel[0] = src.angVel[0]; out.angVel[1] = src.angVel[1]; out.angVel[2] = src.angVel[2];
+  for (let i = 0; i < 4; ++i) {
+    const sw = src.wheels[i], dw = out.wheels[i];
+    dw.pos[0] = sw.pos[0]; dw.pos[1] = sw.pos[1]; dw.pos[2] = sw.pos[2];
+    dw.spin = sw.spin;
+    dw.steer = sw.steer;
+    dw.compression = sw.compression;
+    dw.slipRatio = sw.slipRatio;
+    dw.slipAngle = sw.slipAngle;
+  }
+  out.speed = src.speed;
+  out.lapProgress = src.lapProgress;
+  out.checkpoints = src.checkpoints;
+  out.lapTimeTicks = src.lapTimeTicks;
+  return out;
+}
+
+function slerpQuat(a, b, t, out) {
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (dot < 0) {
+    dot = -dot;
+    bx = -bx; by = -by; bz = -bz; bw = -bw;
+  }
+  if (dot > 0.9995) {
+    const x = a[0] + (bx - a[0]) * t;
+    const y = a[1] + (by - a[1]) * t;
+    const z = a[2] + (bz - a[2]) * t;
+    const w = a[3] + (bw - a[3]) * t;
+    const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+    out[0] = x * inv; out[1] = y * inv; out[2] = z * inv; out[3] = w * inv;
+    return out;
+  }
+  const theta = Math.acos(Math.min(1, dot));
+  const sinTheta = Math.sin(theta);
+  const wa = Math.sin((1 - t) * theta) / sinTheta;
+  const wb = Math.sin(t * theta) / sinTheta;
+  out[0] = a[0] * wa + bx * wb;
+  out[1] = a[1] * wa + by * wb;
+  out[2] = a[2] * wa + bz * wb;
+  out[3] = a[3] * wa + bw * wb;
+  return out;
+}
+
+// out = a * b
+function quatMul(a, b, out) {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  const bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  out[0] = aw * bx + ax * bw + ay * bz - az * by;
+  out[1] = aw * by - ax * bz + ay * bw + az * bx;
+  out[2] = aw * bz + ax * by - ay * bx + az * bw;
+  out[3] = aw * bw - ax * bx - ay * by - az * bz;
+  return out;
+}
+
+// out = a * conj(b), shortest hemisphere, normalized
+function quatDelta(a, b, out) {
+  const ax = a[0], ay = a[1], az = a[2], aw = a[3];
+  const bx = -b[0], by = -b[1], bz = -b[2], bw = b[3];
+  let x = aw * bx + ax * bw + ay * bz - az * by;
+  let y = aw * by - ax * bz + ay * bw + az * bx;
+  let z = aw * bz + ax * by - ay * bx + az * bw;
+  let w = aw * bw - ax * bx - ay * by - az * bz;
+  if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+  out[0] = x * inv; out[1] = y * inv; out[2] = z * inv; out[3] = w * inv;
+  return out;
+}
+
+function interpPose(prevS, currS, alpha, posOut, quatOut) {
+  posOut[0] = prevS.pos[0] + (currS.pos[0] - prevS.pos[0]) * alpha;
+  posOut[1] = prevS.pos[1] + (currS.pos[1] - prevS.pos[1]) * alpha;
+  posOut[2] = prevS.pos[2] + (currS.pos[2] - prevS.pos[2]) * alpha;
+  slerpQuat(prevS.quat, currS.quat, alpha, quatOut);
+}
+
+export class OnlineRollback {
+  constructor(confirmedWorld, predictWorld, seat, opts = {}) {
+    this.confirmed = confirmedWorld;
+    this.world = predictWorld;
+    this.seat = seat;
+    this.maxPredictTicks = opts.maxPredictTicks ?? 160;
+    this.smoothMs = opts.smoothMs ?? 85;
+    this.minSmoothDist = opts.minSmoothDist ?? 0.001;
+    this.maxSmoothDist = opts.maxSmoothDist ?? 12;
+    this.tracker = new WeakMap();
+    const n = confirmedWorld.sims.length;
+    this.prevStates = Array.from({ length: n }, blankSimState);
+    this.currStates = Array.from({ length: n }, blankSimState);
+    this.offsetPos = Array.from({ length: n }, () => [0, 0, 0]);
+    this.offsetQuat = Array.from({ length: n }, () => [0, 0, 0, 1]);
+    this._visPos = Array.from({ length: n }, () => [0, 0, 0]);
+    this._visQuat = Array.from({ length: n }, () => [0, 0, 0, 1]);
+    this._newPos = [0, 0, 0];
+    this._newQuat = [0, 0, 0, 1];
+    this._tmpQuat = [0, 0, 0, 1];
+    this._deltaQuat = [0, 0, 0, 1];
+    this.predictedOther = new Map();
+    this.rollbacks = 0;
+    this.predictionHits = 0;
+    this.maxRollbackTicks = 0;
+    this.lastRollbackMs = 0;
+    this.reset();
+  }
+
+  reset() {
+    syncWorldState(this.confirmed, this.world, this.tracker);
+    const n = this.world.sims.length;
+    for (let i = 0; i < n; ++i) {
+      cloneSimState(this.world.states[i], this.prevStates[i]);
+      cloneSimState(this.world.states[i], this.currStates[i]);
+      this.offsetPos[i][0] = this.offsetPos[i][1] = this.offsetPos[i][2] = 0;
+      this.offsetQuat[i][0] = this.offsetQuat[i][1] = this.offsetQuat[i][2] = 0;
+      this.offsetQuat[i][3] = 1;
+    }
+    this.predictedOther.clear();
+    this.lastEffectsTick = this.confirmed.tick;
+    this.alpha = 0;
+    this.viewTick = this.confirmed.tick;
+  }
+
+  _otherAtGroup(race, g, fallback) {
+    const verified = race.verifiedOther?.get(g) ?? race.frames?.get(g)?.other;
+    if (verified) return { q: verified.flags === RETIRE ? NEUTRAL : verified, predicted: false, verified };
+    return { q: sanitizePredictedOther(fallback), predicted: true, verified: null };
+  }
+
+  _seedLastOther(race, startGroup) {
+    const confirmedGroup = Math.floor(this.confirmed.tick / GROUP);
+    let seed = race.lastConfirmedOther ?? NEUTRAL;
+    if (race.verifiedOther && startGroup > confirmedGroup) {
+      for (let g = startGroup - 1; g >= confirmedGroup; --g) {
+        const v = race.verifiedOther.get(g);
+        if (v) {
+          seed = v.flags === RETIRE ? NEUTRAL : v;
+          break;
+        }
+      }
+    } else if (startGroup === confirmedGroup && race.verifiedOther) {
+      const prev = race.verifiedOther.get(confirmedGroup - 1);
+      if (prev) seed = prev.flags === RETIRE ? NEUTRAL : prev;
+    }
+    return seed;
+  }
+
+  _pairForGroup(race, g, lastOther) {
+    const f = race.frames?.get(g);
+    const rawOwn = f?.own ?? race.latest ?? NEUTRAL;
+    const own = sanitizeOwn(rawOwn);
+    const { q: other, predicted, verified } = this._otherAtGroup(race, g, lastOther);
+    const pair = this.seat ? [other, own] : [own, other];
+    const nextLast = verified && verified.flags !== RETIRE ? verified : lastOther;
+    return { pair, other, predicted, nextLast };
+  }
+
+  _capturePrev() {
+    for (let i = 0; i < this.world.sims.length; ++i) {
+      cloneSimState(this.world.states[i], this.prevStates[i]);
+    }
+  }
+
+  _captureCurr() {
+    for (let i = 0; i < this.world.sims.length; ++i) {
+      cloneSimState(this.world.states[i], this.currStates[i]);
+    }
+  }
+
+  syncAndPredict(race, now, onForwardTick) {
+    const confirmed = this.confirmed;
+    const pw = this.world;
+    const n = pw.sims.length;
+    const confirmedTick = confirmed.tick;
+    const confirmedGroup = Math.floor(confirmedTick / GROUP);
+    const elapsedMs = Math.max(0, now - race.zero);
+    const sampledLimit = race.next * GROUP;
+    const clockTick = Math.floor(elapsedMs / STEP);
+    const capTick = Math.min(confirmed.endTick, confirmedTick + this.maxPredictTicks, sampledLimit);
+    const targetTick = Math.max(confirmedTick, Math.min(capTick, clockTick));
+
+    let needRollback = pw.tick < confirmedTick;
+    for (const [g, pred] of this.predictedOther) {
+      const verified = race.verifiedOther?.get(g) ?? race.frames?.get(g)?.other;
+      if (verified) {
+        const cmp = verified.flags === RETIRE ? NEUTRAL : verified;
+        if (sameInput(cmp, pred)) {
+          this.predictionHits++;
+          this.predictedOther.delete(g);
+        } else {
+          needRollback = true;
+        }
+      } else if (g < confirmedGroup) {
+        needRollback = true;
+      }
+    }
+
+    if (needRollback) {
+      for (let i = 0; i < n; ++i) {
+        interpPose(this.prevStates[i], this.currStates[i], this.alpha, this._visPos[i], this._visQuat[i]);
+        this._visPos[i][0] += this.offsetPos[i][0];
+        this._visPos[i][1] += this.offsetPos[i][1];
+        this._visPos[i][2] += this.offsetPos[i][2];
+        if (this.offsetQuat[i][3] < 1 - 1e-6) {
+          quatMul(this.offsetQuat[i], this._visQuat[i], this._tmpQuat);
+          this._visQuat[i][0] = this._tmpQuat[0];
+          this._visQuat[i][1] = this._tmpQuat[1];
+          this._visQuat[i][2] = this._tmpQuat[2];
+          this._visQuat[i][3] = this._tmpQuat[3];
+        }
+      }
+      const t0 = typeof performance !== "undefined" ? performance.now() : 0;
+      const oldTick = pw.tick;
+      syncWorldState(confirmed, pw, this.tracker);
+      this.predictedOther.clear();
+      if (targetTick === confirmedTick) {
+        if (confirmedTick === 0 || oldTick !== confirmedTick) this._capturePrev();
+        this._captureCurr();
+      } else {
+        let lastOther = this._seedLastOther(race, confirmedGroup);
+        let activeGroup = -1;
+        let activePair = null;
+        while (pw.tick < targetTick && !pw.result) {
+          const g = Math.floor(pw.tick / GROUP);
+          if (g !== activeGroup) {
+            activeGroup = g;
+            const res = this._pairForGroup(race, g, lastOther);
+            activePair = res.pair;
+            lastOther = res.nextLast;
+            if (res.predicted) this.predictedOther.set(g, res.other);
+          }
+          this._capturePrev();
+          pw.step(activePair);
+          if (pw.tick > this.lastEffectsTick) {
+            this.lastEffectsTick = pw.tick;
+            onForwardTick?.(pw, activePair);
+          }
+        }
+        this._captureCurr();
+      }
+      this.alpha = pw.result || pw.tick < targetTick || clockTick > capTick
+        ? 1 : clamp01((elapsedMs - pw.tick * STEP) / STEP);
+      this.viewTick = pw.tick;
+
+      for (let i = 0; i < n; ++i) {
+        interpPose(this.prevStates[i], this.currStates[i], this.alpha, this._newPos, this._newQuat);
+        const dx = this._visPos[i][0] - this._newPos[0];
+        const dy = this._visPos[i][1] - this._newPos[1];
+        const dz = this._visPos[i][2] - this._newPos[2];
+        const dist = Math.hypot(dx, dy, dz);
+        quatDelta(this._visQuat[i], this._newQuat, this._deltaQuat);
+        if (dist > this.maxSmoothDist) {
+          this.offsetPos[i][0] = this.offsetPos[i][1] = this.offsetPos[i][2] = 0;
+          this.offsetQuat[i][0] = this.offsetQuat[i][1] = this.offsetQuat[i][2] = 0;
+          this.offsetQuat[i][3] = 1;
+        } else if (dist >= this.minSmoothDist || Math.abs(1 - this._deltaQuat[3]) > 1e-5) {
+          this.offsetPos[i][0] = dx;
+          this.offsetPos[i][1] = dy;
+          this.offsetPos[i][2] = dz;
+          this.offsetQuat[i][0] = this._deltaQuat[0];
+          this.offsetQuat[i][1] = this._deltaQuat[1];
+          this.offsetQuat[i][2] = this._deltaQuat[2];
+          this.offsetQuat[i][3] = this._deltaQuat[3];
+        } else {
+          this.offsetPos[i][0] = this.offsetPos[i][1] = this.offsetPos[i][2] = 0;
+          this.offsetQuat[i][0] = this.offsetQuat[i][1] = this.offsetQuat[i][2] = 0;
+          this.offsetQuat[i][3] = 1;
+        }
+      }
+      this.rollbacks++;
+      this.maxRollbackTicks = Math.max(this.maxRollbackTicks, Math.max(0, oldTick - confirmedTick));
+      this.lastRollbackMs = (typeof performance !== "undefined" ? performance.now() : 0) - t0;
+    } else {
+      if (targetTick > pw.tick && !pw.result) {
+        let lastOther = this._seedLastOther(race, Math.floor(pw.tick / GROUP));
+        let activeGroup = -1;
+        let activePair = null;
+        while (pw.tick < targetTick && !pw.result) {
+          const g = Math.floor(pw.tick / GROUP);
+          if (g !== activeGroup) {
+            activeGroup = g;
+            const res = this._pairForGroup(race, g, lastOther);
+            activePair = res.pair;
+            lastOther = res.nextLast;
+            if (res.predicted) this.predictedOther.set(g, res.other);
+          }
+          this._capturePrev();
+          pw.step(activePair);
+          if (pw.tick > this.lastEffectsTick) {
+            this.lastEffectsTick = pw.tick;
+            onForwardTick?.(pw, activePair);
+          }
+        }
+        this._captureCurr();
+      }
+      const raw = pw.result || pw.tick < targetTick || clockTick > capTick
+        ? 1 : clamp01((elapsedMs - pw.tick * STEP) / STEP);
+      this.alpha = pw.tick === this.viewTick ? Math.max(this.alpha, raw) : raw;
+      this.viewTick = pw.tick;
+    }
+
+    if (race.verifiedOther && pw.tick >= confirmedTick) {
+      for (const k of race.verifiedOther.keys()) {
+        if (k < confirmedGroup) race.verifiedOther.delete(k);
+      }
+    }
+  }
+
+  reconcileFinal() {
+    syncWorldState(this.confirmed, this.world, this.tracker);
+    this.predictedOther.clear();
+    const n = this.world.sims.length;
+    for (let i = 0; i < n; ++i) {
+      cloneSimState(this.world.states[i], this.prevStates[i]);
+      cloneSimState(this.world.states[i], this.currStates[i]);
+      this.offsetPos[i][0] = this.offsetPos[i][1] = this.offsetPos[i][2] = 0;
+      this.offsetQuat[i][0] = this.offsetQuat[i][1] = this.offsetQuat[i][2] = 0;
+      this.offsetQuat[i][3] = 1;
+    }
+    this.alpha = 1;
+    this.viewTick = this.world.tick;
+  }
+
+  decayOffsets(dtMs) {
+    const k = Math.exp(-Math.max(0, dtMs) / this.smoothMs);
+    for (let i = 0; i < this.offsetPos.length; ++i) {
+      const p = this.offsetPos[i];
+      p[0] *= k; p[1] *= k; p[2] *= k;
+      if (Math.hypot(p[0], p[1], p[2]) < 0.0005) {
+        p[0] = p[1] = p[2] = 0;
+      }
+      const q = this.offsetQuat[i];
+      if (q[3] < 1 - 1e-6) {
+        const x = q[0] * k;
+        const y = q[1] * k;
+        const z = q[2] * k;
+        const w = q[3] * k + (1 - k);
+        const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+        q[0] = x * inv; q[1] = y * inv; q[2] = z * inv; q[3] = w * inv;
+        if (q[3] >= 1 - 1e-6) {
+          q[0] = q[1] = q[2] = 0;
+          q[3] = 1;
+        }
+      }
+    }
+  }
+
+  applyOffset(mesh, seat) {
+    const p = this.offsetPos[seat];
+    if (p && (p[0] || p[1] || p[2])) {
+      mesh.position.x += p[0];
+      mesh.position.y += p[1];
+      mesh.position.z += p[2];
+    }
+    const q = this.offsetQuat[seat];
+    if (q && q[3] < 1 - 1e-6) {
+      const mq = mesh.quaternion;
+      const ax = q[0], ay = q[1], az = q[2], aw = q[3];
+      const bx = mq.x, by = mq.y, bz = mq.z, bw = mq.w;
+      const x = aw * bx + ax * bw + ay * bz - az * by;
+      const y = aw * by - ax * bz + ay * bw + az * bx;
+      const z = aw * bz + ax * by - ay * bx + az * bw;
+      const w = aw * bw - ax * bx - ay * by - az * bz;
+      const inv = 1 / (Math.hypot(x, y, z, w) || 1);
+      mq.set(x * inv, y * inv, z * inv, w * inv);
+    }
+  }
+}

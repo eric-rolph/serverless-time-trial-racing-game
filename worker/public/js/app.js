@@ -56,6 +56,7 @@ import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
+import { OnlineRollback } from "./online-rollback.js";
 import { STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
@@ -5528,6 +5529,8 @@ online = onlineRoom({
     audio.start();
     await warmUp();
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
+    const confirmedSims = r.practice ? null : await onlineSims(r.cars);
+    if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
     const sims = await onlineSims(r.cars, r.seat);
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
     holdSession();
@@ -5536,14 +5539,31 @@ online = onlineRoom({
     qualifyingForRace = freeRun = false;
     await resetRun({ countdownMs: 3200 });
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
-    const world = new OnlineWorld(sims, track, r.revision);
-    prev = curr = world.states[r.seat];
-    netField = new OnlineField(aiRace, world, r.seat, track, r.practice);
+    const world = new OnlineWorld(confirmedSims ?? sims, track, r.revision);
+    let fieldWorld = world;
+    if (confirmedSims) {
+      const predictWorld = new OnlineWorld(sims, track, r.revision);
+      r.rollback = new OnlineRollback(world, predictWorld, r.seat);
+      fieldWorld = predictWorld;
+      prev = r.rollback.prevStates[r.seat];
+      curr = r.rollback.currStates[r.seat];
+    } else {
+      r.rollback = null;
+      prev = curr = world.states[r.seat];
+    }
+    netField = new OnlineField(aiRace, fieldWorld, r.seat, track, r.practice);
+    if (r.rollback) netField.sync(r.rollback.prevStates, r.rollback.currStates);
     netField.trails = new RivalTyres(effects, camera.position, r.seat);
     trackGroup.userData.setOnlineGrid(r.cars);
     return world;
   },
   start(r) {
+    if (r.rollback) {
+      r.rollback.reset();
+      prev = r.rollback.prevStates[r.seat];
+      curr = r.rollback.currStates[r.seat];
+      netField?.sync(r.rollback.prevStates, r.rollback.currStates);
+    }
     input.setOnlineDriving(true);
     document.body.classList.add("onlineRace");
     document.body.classList.toggle("practiceGrid", !!r.practice);
@@ -5552,6 +5572,12 @@ online = onlineRoom({
     releaseSession();
   },
   finish(r, openResults) {
+    if (r?.rollback) {
+      r.rollback.reconcileFinal();
+      prev = r.rollback.prevStates[r.seat];
+      curr = r.rollback.currStates[r.seat];
+      netField?.sync(r.rollback.prevStates, r.rollback.currStates);
+    }
     input.setOnlineDriving(false);
     gridPause.close();
     if (!started) return;
@@ -8875,9 +8901,205 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     // The local grid has already sampled all due commands on the GO
     // paint. Use its budget now, so a slow second paint cannot erase
     // the launch. Duels still follow the peer clock.
-    if (!match?.practice || match.phase !== "live" || countdownMs > 0) return;
+    if ((!match?.practice && !match?.rollback) || match.phase !== "live" || countdownMs > 0) return;
   }
   if (frozen) return;
+  if (match?.rollback) {
+    const rb = match.rollback;
+    // 1. Drain verified inputs on the authoritative confirmed world first.
+    while (match.budget >= DT_MS && match.phase === "live") {
+      const pair = match.step(graphics.control);
+      if (!pair) break;
+      const verifiedState = match.world.states[match.seat];
+      if (match.world.lastLapTick[match.seat] === match.world.tick) {
+        const lapTicks = match.world.tick - raceLapStartTicks;
+        finishRaceMinis(lapTicks);
+        raceTiming.crossing(lapTicks, sectorTicks, sectorCount, DT_MS);
+        if (!match.world.result) {
+          raceLapStartTicks = match.world.tick;
+          prevCpMask = 0;
+          sectorTicks = [];
+          resetLiveMiniSectors();
+          renderSectors([]);
+        }
+      } else if (verifiedState.checkpoints & ~prevCpMask) {
+        prevCpMask = verifiedState.checkpoints;
+        sectorTicks.push(match.world.tick - raceLapStartTicks);
+        const durations = sectorTicks.map((t, i) => t - (sectorTicks[i - 1] ?? 0));
+        renderSectors(durations);
+        raceTiming.split(durations.length - 1, durations.at(-1));
+      }
+    }
+    if (match.phase !== "live") {
+      rb.reconcileFinal();
+      prev = rb.prevStates[match.seat];
+      curr = rb.currStates[match.seat];
+      netField?.sync(rb.prevStates, rb.currStates);
+      acc = 0;
+      return;
+    }
+    // 2. Sync on any misprediction and step predicted display world immediately.
+    if (!betweenFrames) {
+      const ticksBeforeRb = ticks.length;
+      rb.syncAndPredict(match, match.now(), (pw) => {
+        const own = pw.inputs[match.seat];
+        const status = pw.status[match.seat];
+        const raw = {
+          throttle: own.throttle / 65535,
+          brake: own.brake / 65535,
+          handbrake: !!(own.flags & FLAG.HANDBRAKE),
+          steer: own.steer / 32767,
+          source: lastInputSource,
+        };
+        lastPreLimThrottle = raw.throttle;
+        lastThrottle = raw.throttle;
+        lastBrake = raw.brake;
+        lastHandbrake = raw.handbrake;
+        const wasOff = lastOffTrack;
+        lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
+        lastSteer = own.steer / 32767;
+        prev = rb.prevStates[match.seat];
+        curr = pw.states[match.seat];
+        if (lastOffTrack && !wasOff && offTrackAt.length < 40) offTrackAt.push(curr.lapProgress);
+        if (status & STATUS.LIMITS) lapLimits = true;
+        ticks.push(own);
+        audioRotors.observe(curr, sim, own, DT_MS * .001, (sim.wet ?? wet) ? 1 : 0, runCar?.bias ?? 0);
+        if (curr.speed > lapTopSpeedMps) lapTopSpeedMps = curr.speed;
+        if (launchArmed) {
+          const nowPerf = performance.now();
+          const sinceGoSimMs = Math.max(0, (ticks.length - lightsOutTick) * DT_MS);
+          const sinceGoWall = Math.max(0, nowPerf - lightsOutPerfMs);
+          const sinceGoRt = (sinceGoSimMs > 0 && sinceGoWall < sinceGoSimMs * 0.5)
+            ? sinceGoSimMs
+            : Math.min(sinceGoWall, sinceGoSimMs + 50);
+          if (launchReactionMs === null) {
+            if (launchHadBrakeAtGo) {
+              if (raw.brake < 0.15 && !raw.handbrake && raw.throttle > 0.25) {
+                launchReactionMs = Math.max(40, Math.round(sinceGoRt));
+                const rating = launchReactionMs < 240 ? "very quick" : launchWasOptimalRpm ? "perfect revs" : launchReactionMs < 420 ? "good" : "slow";
+                showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
+              }
+            } else if (!launchHadGasAtGo && raw.throttle > 0.30) {
+              launchReactionMs = Math.max(40, Math.round(sinceGoRt));
+              const rating = launchReactionMs < 240 ? "very quick" : launchReactionMs < 420 ? "good" : "slow";
+              showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
+            } else if (launchHadGasAtGo && !launchHadBrakeAtGo) {
+              launchReactionMs = -2;
+            }
+          } else if (launchZeroTo100Ms === null && curr.speed >= 27.7778) {
+            launchZeroTo100Ms = Math.round(sinceGoSimMs);
+            if (launchReactionMs > 0) {
+              const rating = launchReactionMs < 240 ? "very quick" : launchWasOptimalRpm ? "perfect revs" : launchReactionMs < 420 ? "good" : "slow";
+              showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, launchReactionMs >= 420);
+            } else {
+              showLaunchPill("Start", `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, false);
+            }
+            launchArmed = false;
+          } else if (sinceGoSimMs > 10000) {
+            launchArmed = false;
+          }
+        }
+        let subFrontUtil = 0, subBumpstopNow = 0;
+        {
+          const cw = curr.wheels;
+          const gNow = sim.gear?.() ?? prevSubGear;
+          const shiftPulse = gNow !== prevSubGear ? 1 : 0;
+          if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
+          prevSubGear = gNow;
+          roadSample.sample(curr, sim, haptics, shiftPulse);
+          const contacts = roadSample.mask, rates = roadSample.rate;
+          const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
+          const bumpstopNow = roadSample.stop;
+          subBumpstopNow = bumpstopNow;
+          if (bumpstopNow > _lastSubBumpstop) _lastSubBumpstop = bumpstopNow;
+          const maxVelNow = Math.max(Math.abs(dFR), Math.abs(dFL), Math.abs(dRR), Math.abs(dRL));
+          if (maxVelNow > _feelShock.maxVel) _feelShock.maxVel = maxVelNow;
+          if (bumpstopNow > _feelShock.bumpstop) _feelShock.bumpstop = bumpstopNow;
+          const asymNow = 0.5 * (dFL + dRL) - 0.5 * (dFR + dRR);
+          if (Math.abs(asymNow) > Math.abs(_feelShock.asymVel)) _feelShock.asymVel = asymNow;
+          const sr0 = roadSample.ratio[0], sr1 = roadSample.ratio[1];
+          lastKerbDelta += (Math.max(-1, Math.min(1, (dFL - dFR) * 0.14)) - lastKerbDelta) * 0.25;
+          const fSlipLat = 0.5 * ((contacts & 1 ? Math.abs(cw[0]?.slipAngle ?? 0) : 0) + (contacts & 2 ? Math.abs(cw[1]?.slipAngle ?? 0) : 0));
+          const rSlipLat = 0.5 * ((contacts & 4 ? Math.abs(cw[2]?.slipAngle ?? 0) : 0) + (contacts & 8 ? Math.abs(cw[3]?.slipAngle ?? 0) : 0));
+          const fSlipLon = 0.5 * (Math.abs(sr0) + Math.abs(sr1));
+          const latGate = Math.min(1, Math.max(0, (fSlipLat - 0.025) / 0.075))
+            * (fSlipLat / Math.max(0.02, Math.hypot(fSlipLat, fSlipLon * 0.85)));
+          const fUtil = 0.5 * ((contacts & 1 ? sim.tireUtilization?.(0) ?? 0 : 0) + (contacts & 2 ? sim.tireUtilization?.(1) ?? 0 : 0));
+          subFrontUtil = fUtil;
+          const uRaw = Math.max((fSlipLat - rSlipLat - 0.035) * 6.5, (fUtil - 0.94) * 5.0);
+          lastFrontUndersteer += ((curr.speed > 8 ? Math.max(0, Math.min(1, uRaw * latGate)) : 0) - lastFrontUndersteer) * 0.12;
+          _ffbHints.frontLock = (lastBrake > 0.20 && curr.speed > 6)
+            ? Math.max(0, Math.min(1, (-Math.min(sr0, sr1) - 0.13) / 0.24)) : 0;
+        }
+        leaveTyreMarks(track, aiRace, false, pw, curr, sim, lastBrake,
+          pitMgr.onPitAsphalt || playerCarTaken(), lighting.wetness, netField?.trails);
+        const rackNm = sim.ffbTorque();
+        lastRackNm = rackNm;
+        const lockDeg = input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG;
+        const excludeFromAuto = lastOffTrack || pitMgr.onPitAsphalt || after.out.cut || carGivenUp ||
+          sim.impacts?.().length > 0 || sim.damage(0) > DAMAGE_DELTA_MIN || Math.abs(curr.speed - prev.speed) > IMPACT_DV;
+        rackTrace.record(rackNm, curr.speed, own.steer, excludeFromAuto, lockDeg);
+        const drivingWheel = ffb && !input.kbAssist.keyboardOnly;
+        if (drivingWheel) for (let wi = 0; wi < 4; wi++) _wheelDmgArr[wi] = sim.wheelDamage?.(wi) ?? 0;
+        wheelContact.sample(curr, sim, _wheelDmgArr);
+        if (drivingWheel) {
+          const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
+          _ffbHints.kerbDelta = lastKerbDelta * fade;
+          _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
+          _ffbHints.speedMps = curr.speed;
+          _ffbHints.steer = lastSteer;
+          _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
+          _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive ? null : input.onlineRimSteer();
+          _ffbHints.rimTimeMs = frameEndMs;
+          _ffbHints.frontUtil = subFrontUtil;
+          _ffbHints.shiftDir = _ffbShiftDir;
+          _ffbHints.wheelDamage = _wheelDmgArr;
+          _ffbHints.flatSpotSev = _flatSpotSev;
+          _ffbHints.bumpstop = subBumpstopNow;
+          _ffbShiftDir = 0;
+          ffb.sample(rackNm * fade, DT_MS / 1000, _ffbHints);
+        }
+        telemetry.record(curr, ticks.length, own, sim, ffb, false, null, null, lockDeg);
+        {
+          const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
+          const ctrT = track.center[stIdxT];
+          const latOffT = (curr.pos[0] - ctrT[0]) * wallProximity.sideX[stIdxT] + (curr.pos[2] - ctrT[2]) * wallProximity.sideZ[stIdxT];
+          let lockMaskT = 0;
+          if (lastBrake > 0.25 && curr.speed > 8 && curr.wheels?.length >= 4) {
+            for (let wi = 0; wi < 4; wi++) {
+              if ((curr.wheels[wi]?.compression ?? 0) > 0.008 && (curr.wheels[wi]?.slipRatio ?? 0) <= -0.45) lockMaskT |= (1 << wi);
+            }
+          }
+          _traceExtra.steer = lastSteer;
+          _traceExtra.gear = prevSubGear;
+          _traceExtra.latG = telemetry.latG;
+          _traceExtra.lonG = telemetry.lonG;
+          _traceExtra.latOffset = latOffT;
+          _traceExtra.wet = wet;
+          _traceExtra.lockupMask = lockMaskT;
+        }
+        lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
+        if (!invalid) {
+          const lapElapsedTicks = match.laps > 1 ? Math.max(1, ticks.length - raceLapStartTicks) : ticks.length;
+          advanceMiniSectors(timingProgress(curr.lapProgress, liveMiniCursor, false), lapElapsedTicks);
+        }
+        detectImpact(prev, curr);
+        after.tick(ticks.length, prev, curr, sim.impacts?.(), null, looseMass);
+      });
+      prev = rb.prevStates[match.seat];
+      curr = rb.currStates[match.seat];
+      netField?.sync(rb.prevStates, rb.currStates);
+      const pwOwn = rb.world.inputs[match.seat];
+      lastPreLimThrottle = lastThrottle = pwOwn.throttle / 65535;
+      lastBrake = pwOwn.brake / 65535;
+      lastHandbrake = !!(pwOwn.flags & FLAG.HANDBRAKE);
+      lastSteer = pwOwn.steer / 32767;
+      lastOffTrack = (rb.world.status[match.seat] & STATUS.OFF_TRACK) !== 0;
+      if (ticks.length > ticksBeforeRb) acc = 0;
+    }
+    acc = 0;
+    return;
+  }
   // Recover a dropped render frame without dropping 400 Hz inputs. A long
   // suspension contributes at most 100 ticks, plus any fractional remainder.
   acc = match ? match.budget : acc + Math.min(250,Math.max(0,dtMs));
@@ -10024,7 +10246,8 @@ function renderFrame(now) {
     const race = online?.race?.phase === "live" ? online.race : null;
     const live = race?.latest;
     const fraction = Math.min(acc / DT_MS, 1);
-    const alpha = race && !race.practice ? race.viewAlpha(fraction) : fraction;
+    const alpha = race?.rollback ? race.rollback.alpha : (race && !race.practice ? race.viewAlpha(fraction) : fraction);
+    race?.rollback?.decayOffsets(dtMs);
     drawFrame(now, dtMs, sim, prev, curr, alpha,
       live ? live.brake / 65535 : lastBrake, live ? live.throttle / 65535 : lastThrottle,
       live && !(live.flags & (STEER_SOFT | STEER_FULL)) ? live.steer / 32767 : lastSteer, lastOffTrack, started);
@@ -10041,6 +10264,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   const pitSnap = pitMgr.snapshot();
   poseGroup(car, prev, curr, alpha);
+  if (online?.race?.rollback && online.race.phase === "live") {
+    online.race.rollback.applyOffset(car, online.race.seat);
+  }
 
   // Render-only Pit-Stop Theater: hydraulic quick-jack lift (0.095 m),
   // 4 stereo wheel-gun chassis rock impulses (±0.014 rad) & gravity jack-drop bounce,
@@ -10096,7 +10322,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // and depth-prepass cutoff so nearly-invisible ghosts never punch a Z-buffer hole.
   // Also supports Dual-Car Ghost Replay in Time Trial watch() (G key)!
   if (netField) {
-    netField.draw(now, alpha, poseGroup, camera.position, _camForwardVec);
+    const rbDraw = online?.race?.rollback && online.race.phase === "live" ? online.race.rollback : null;
+    netField.draw(now, alpha, rbDraw ? (mesh, a, b, t, seat) => {
+      poseGroup(mesh, a, b, t);
+      rbDraw.applyOffset(mesh, seat);
+    } : poseGroup, camera.position, _camForwardVec);
     online.showStandings(netField.board, now);
   }
   const replayGhostEligible = Boolean(viewer && replayGhostOn && replayGhostRef && replayGhostCurr && replayGhostTick < replayGhostRef.lapTicks);
@@ -10234,7 +10464,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   const timeSec = photo.active ? photo.sceneTime : now * 0.001;
   const matchForAudio=!viewer && online?.race?.phase==="live" ? online.race : null;
-  const pedals=_driverFeedback.read(matchForAudio?.world,matchForAudio?.seat,viewer ? null : input,
+  const pedals=_driverFeedback.read(matchForAudio?.rollback?.world ?? matchForAudio?.world,matchForAudio?.seat,viewer ? null : input,
     lastThrottle,lastBrake,idle,dtMs);
   const tcActiveNow=pedals.tc;
   const absActiveNow=pedals.active;
@@ -13610,6 +13840,8 @@ const sttrHandle = {
     const r = online?.race;
     return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netField?.rows[0].mesh.visible,
       cars: r.cars, rtt: r.rtt, delay: r.delay, stalls: r.stalls, worstWait: r.worstWait, reserve: r.reserve,
+      predictTick: r.rollback?.world.tick ?? null, rollbacks: r.rollback?.rollbacks ?? 0,
+      predictionHits: r.rollback?.predictionHits ?? 0, maxRollbackTicks: r.rollback?.maxRollbackTicks ?? 0,
       botVisible: netField?.dots.filter(row => row.i >= 2).length ?? 0 } : null;
   },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up

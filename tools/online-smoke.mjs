@@ -111,6 +111,8 @@ async function snapshot(page) {
     const app = window.__sttr, net = app?.online?.(), info = app?.info();
     return { seat: net?.seat, phase: net?.phase, tick: net?.tick, peer: net?.peerVisible,
       cars: net?.cars, bots: net?.botVisible, rtt: net?.rtt, delay: net?.delay, stalls: net?.stalls,
+      predictTick: net?.predictTick, rollbacks: net?.rollbacks, predictionHits: net?.predictionHits,
+      maxRollbackTicks: net?.maxRollbackTicks,
       reviewing: !!document.querySelector("#onlineInspector:not([hidden])"),
       markers: document.querySelector("#onlineIncident")?.options?.length,
       speed: info?.speed, started: info?.started, countdown: info?.countdownMs,
@@ -322,7 +324,16 @@ async function run(driver, label) {
     assert.ok(host.stamp && host.stamp === guest.stamp, "different four-car outcomes");
     if (label === "first") await reviewRace(leader, driver, host);
   }
-  console.log(label, { matched: shared.length, ticks: states.map(s => s.tick), kmh: states.map(s => Math.round(s.speed * 3.6)), verdicts });
+  if (delay > 0) {
+    assert.ok(states.every(s => s.predictTick !== null && s.predictTick >= s.tick && (s.rollbacks + s.predictionHits) > 0),
+      "rollback prediction did not run under added delay: " + JSON.stringify(states.map(s => ({
+        seat: s.seat, tick: s.tick, predictTick: s.predictTick, rollbacks: s.rollbacks, hits: s.predictionHits,
+      }))));
+  }
+  console.log(label, { matched: shared.length, ticks: states.map(s => s.tick),
+    predict: states.map(s => s.predictTick), rollbacks: states.map(s => s.rollbacks),
+    hits: states.map(s => s.predictionHits), maxRb: states.map(s => s.maxRollbackTicks),
+    kmh: states.map(s => Math.round(s.speed * 3.6)), verdicts });
 }
 
 // Reproduce a complete Club race through both live network connections.
