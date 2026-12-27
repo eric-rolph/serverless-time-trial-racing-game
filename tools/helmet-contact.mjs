@@ -111,6 +111,22 @@ function test([i, n, name], fps) {
           const round = v => +v.toFixed(4);
           stance = [a.fr[106], G.up, G.soft, G.high, G.short, G.blend, G.walk, G.more, ...a.fin.slice(11,18)].map(round);
           const rail = r.rails[id] ??= { n: 0, held: 0, total: 0, worst: 0, jump: 0 };
+          // The grip centre is 55 mm along the palm. The rail runs along
+          // the bed, so measure distance to its axis as well as drift from
+          // the nominal hold. Keep the wrist measurement independent.
+          const hold = S.local(pos(0, 0, -.055)), delta = sub(hold, h.at);
+          const miss = norm(delta), yaw = S.bed.yaw;
+          const off = delta[0] * Math.cos(yaw) - delta[2] * Math.sin(yaw);
+          const along = delta[0] * Math.sin(yaw) + delta[2] * Math.cos(yaw);
+          const dist = Math.hypot(off + Math.sign(h.at[0] - S.bed.x) * .005,
+            delta[1] + .005 + Math.sin(S.bed.pitch) * along, Math.max(0, Math.abs(along) - .15));
+          rail.totalGap = (rail.totalGap ?? 0) + dist;
+          if (dist > (rail.maxGap ?? 0)) {
+            rail.maxGap = dist; rail.atGap = +S.t.toFixed(3); rail.offset = delta.map(round);
+            rail.help = p.help.map(round); rail.height = stance.slice(0, 7);
+          }
+          rail.maxDrift = Math.max(rail.maxDrift ?? 0, miss);
+          rail.near = (rail.near ?? 0) + (dist <= .042 ? 1 : 0);
           const wrist = S.local(pos(0, 0, 0));
           const d = norm(sub(wrist, h.at));
           if (d > rail.worst) {
