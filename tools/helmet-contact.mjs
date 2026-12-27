@@ -84,7 +84,7 @@ function test([i, n, name], fps) {
     worldFire: false, two: false, player: true, fps };
   const F = new Float64Array(31 * 12), last = new Map();
   const r = { n, name, fps, poses: 0, missing: 0, near: 0, facing: 0, reverse: 0, clear: 0, deep: 0, drift: 0,
-    touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {} };
+    touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {}, rails: {} };
   let shot;
   const report = measure(rig, n, { kind, seconds: 66, every: 1 / fps, each(clock) {
     const S = rig.rd.medical;
@@ -105,6 +105,23 @@ function test([i, n, name], fps) {
           return [0,1,2].map(j => F[b+9+j] + F[b+j]*x + F[b+3+j]*y);
         };
         const tip = pos(2, 0, -.038), prev = last.get(id);
+        let stance;
+        if (shot === "strapped" && h.on && p.inner != null && h.shape === "GRIP") {
+          const G = a.tread;
+          const round = v => +v.toFixed(4);
+          stance = [a.fr[106], G.up, G.soft, G.high, G.short, G.blend, G.walk, G.more, ...a.fin.slice(11,18)].map(round);
+          const rail = r.rails[id] ??= { n: 0, held: 0, total: 0, worst: 0, jump: 0 };
+          const wrist = S.local(pos(0, 0, 0));
+          const d = norm(sub(wrist, h.at));
+          if (d > rail.worst) {
+            rail.worst = d; rail.time = +S.t.toFixed(3);
+            rail.shift = sub(wrist, h.at).map(round);
+          }
+          rail.n++; rail.total += d;
+          if (d <= .075) rail.held++;
+          const jump = prev?.stance && Math.abs(stance[0] - prev.stance[0]);
+          if (jump > rail.jump) { rail.jump = jump; rail.at = +S.t.toFixed(3); }
+        }
         if (prev) {
           const rate = Math.max(...pose.map((x, j) => Math.abs(x - prev.pose[j]))) * fps;
           if (rate > 18) r.jumps++;
@@ -113,13 +130,13 @@ function test([i, n, name], fps) {
             r.peak = speed;
             r.fastest = { id, shot, time: +S.t.toFixed(4), gap: +(S.t - prev.t).toFixed(5),
               tip: tip.map(x => +x.toFixed(4)), before: prev.tip.map(x => +x.toFixed(4)),
-              base: [prev.y, +p.y.toFixed(4), prev.hip, +a.fr[10].toFixed(4)],
+              legs: stance, beforeLegs: prev.stance, base: [prev.y, +p.y.toFixed(4), prev.hip, +a.fr[10].toFixed(4)],
               hand: h.shape, progress: +h.t.toFixed(3), angles: Array.from(h.now, v => +v.toFixed(3)),
               beforeAngles: prev.angles, wrist: pos(0, 0, 0).map(v => +v.toFixed(3)), beforeWrist: prev.wrist };
           }
           r.angle = Math.max(r.angle, rate);
         }
-        last.set(id, { tip, t: S.t, y: +p.y.toFixed(4), hip: +a.fr[10].toFixed(4), pose: [...pose], angles: Array.from(h.now, v => +v.toFixed(3)),
+        last.set(id, { tip, stance, t: S.t, y: +p.y.toFixed(4), hip: +a.fr[10].toFixed(4), pose: [...pose], angles: Array.from(h.now, v => +v.toFixed(3)),
           wrist: pos(0, 0, 0).map(v => +v.toFixed(3)) });
         r.poses++;
         if (h.shape === "GRIP" && h.on && h.t >= 1 && pose[2] > .84 && pose[3] > 1.01) r.grip++;
