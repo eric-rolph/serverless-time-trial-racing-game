@@ -13,7 +13,7 @@ import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
 import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
-import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
+import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
 import { rimDeg } from "./onboard-motion.js";
@@ -260,8 +260,22 @@ if (handheld()) postFx.limitSamples(0); // its dots are too small to need it, an
 postFx.setWay(asked.get("way") ?? wayFor(pictureStore, graphicsCard));
 let postFxEnabled = storageGet("sttr-postfx") !== "false";
 
+// Keep the boot barrier: hand control to the browser between CPU-heavy
+// stages, then finish every part before adding the finished scene.
+function loadingBreak(share) {
+  loadMeter.progress(share);
+  if (!document.hidden) return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
+}
+async function buildDuringLoad(build) {
+  for (;;) {
+    const step = build.next();
+    if (step.done) return step.value;
+    await loadingBreak(step.value);
+  }
+}
+
 await loading("track", "Laying the track surface…");
-const trackGroup = buildTrackMeshes(track);
+const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
@@ -280,16 +294,7 @@ if (!handheld() && postFxEnabled && postFx.enabled && !lostEarly) {
   } catch (error) { console.warn("Early shader preparation deferred to the grid", error); }
 }
 await loading("land", "Building the paddock and landscape…");
-async function loadScenery() {
-  const build = buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain });
-  for (;;) {
-    const step = build.next();
-    if (step.done) return step.value;
-    loadMeter.progress(step.value);
-    if (!document.hidden) await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-}
-const ambience = await loadScenery();
+const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain }));
 scene.add(ambience);
 track.resetTrackEvolution?.();
 const raceDayWorldGroup = ambience.children.find(
@@ -351,6 +356,7 @@ if (ambience.userData.worldColliders?.length) {
 scene.add(car);
 // Cosmetic crash deformation (SOFTBODY.md Phase 1). Only the player car owns a
 // Crumple; the ghost keeps its own pristine geometries and gets none.
+await loadingBreak(0.97);
 const crumple = new Crumple(car);
 const ghostCar = buildCar(0xbfd9ff, 0.35, true, false, heroAssets, { shape: activeTeamLivery.id }); // translucent, with static wheels
 ghostCar.visible = false;
@@ -456,6 +462,7 @@ for (let i = 0; i < 4; i++) {
   scene.add(holder);
   wheelMeshes.push(holder);
 }
+await loadingBreak(0.98);
 const effects = new RaceEffects(scene);
 // 6-DOF tumbling detached car parts, rolling wheels, and destructible environment debris
 // (preallocated at boot and prewarmed below — zero mid-drive WebGL compiles or allocs).
@@ -465,6 +472,7 @@ destruction.setTeamPalette?.(activeTeamLivery.primaryHex, activeTeamLivery.accen
 // Living crowd: hero spectators, race-day vignettes and race reactions in the stands, concourses,
 // fan zones and pit lane. Presentation only (zero colliders, zero sim.wasm impact). Constructed
 // before Lighting so its one-time shadow traversal and prewarmScene() both see the crowd meshes.
+await loadingBreak(0.985);
 let crowdLife = null;
 try {
   // A new seed every visit (presentation only: nothing here reaches the sim or lap verification)
@@ -488,6 +496,7 @@ if (crowdLife && worldLayout) {
     console.warn("[camp-life] disabled:", err);
     campLife = null;
   }
+  await loadingBreak(0.99);
   try {
     rescue = new RescueDirector(shared);
     if (rescue.drivers) {

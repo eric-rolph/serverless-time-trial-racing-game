@@ -341,8 +341,16 @@ const THROUGH = /* glsl */ `
 export function layersOf(image, n, { srgb = true, relief = false, name = "", anisotropy = 4 } = {}) {
   const w = image?.width || 1, h = image ? Math.floor(image.height / n) : 1; let px = null;
   if (image && typeof document !== "undefined") { const c = document.createElement("canvas"); c.width = w; c.height = h * n; const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(image, 0, 0); px = g.getImageData(0, 0, w, h * n).data; }
-  let all = new Uint8Array(px ?? new Array(4 * n).fill(96)), layers = n;
-  if (relief) { layers = n - 1; const size = all.length / n, last = size * layers; for (let l = 0; l < Math.min(3, layers); l++) for (let i = 0; i < size; i += 4) all[l * size + i + 3] = all[last + i + l]; all = all.slice(0, last); }
+  // getImageData already returned a private copy. Keep its exact byte range
+  // as the upload buffer. Only the strip with a relief layer needs cropping.
+  let all = px?.BYTES_PER_ELEMENT === 1 ? new Uint8Array(px.buffer, px.byteOffset, px.byteLength)
+    : new Uint8Array(px ?? new Array(4 * n).fill(96)), layers = n;
+  if (relief) {
+    layers = n - 1;
+    const size = all.length / n, last = size * layers, source = all;
+    all = source.slice(0, last);
+    for (let l = 0; l < Math.min(3, layers); l++) for (let i = 0; i < size; i += 4) all[l * size + i + 3] = source[last + i + l];
+  }
   const t = new THREE.DataArrayTexture(all, px ? w : 1, px ? h : 1, layers);
   t.name = name; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = anisotropy; t.needsUpdate = true;
   return t;
