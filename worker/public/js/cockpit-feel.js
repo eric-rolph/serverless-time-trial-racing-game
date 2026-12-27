@@ -3,6 +3,7 @@
 // steering-column micro-feedback. Read-only on simulation state; zero per-frame
 // allocations; zero effect on physics or replay determinism.
 import { contactPulse } from "./wheel-contact.js";
+import { roadContactMask } from "./haptics.js";
 import { heldRim, headLean, headLook, wheelForBend } from "./onboard-motion.js";
 import * as THREE from "../vendor/three.module.js";
 
@@ -63,8 +64,11 @@ export class CockpitFeel {
       gradeRoll: 0,
       shiftFovKick: 0,
       kerbRollShock: 0,
+      rearSlipAvg: 0,
+      lockBuzzEnv: 0,
     };
     this.prevComp = new Float32Array(4);
+    this._compDelta = new Float64Array(4);
     this._headScale = 0.65;
     this.reset();
   }
@@ -119,6 +123,7 @@ export class CockpitFeel {
     this.out.gradeRoll = 0;
     this.out.shiftFovKick = 0;
     this.out.kerbRollShock = 0;
+    this.out.rearSlipAvg = this.out.lockBuzzEnv = 0;
   }
 
   /** Zero-allocation high-G crash whiplash impulse in chassis-local coordinates
@@ -187,6 +192,10 @@ export class CockpitFeel {
     dtSec = 1 / 60,
     quat,
     wheels = null,
+    tireLoads = null,
+    partFlags = 0,
+    brake = 0,
+    wet = false,
     speed = 0,
     latG = 0,
     lonG = 0,
@@ -258,32 +267,42 @@ export class CockpitFeel {
     let rearLockEnv = 0;
     const spd = Math.max(0, finite(speed));
     const moving = clamp((spd - 1.5) / 10, 0, 1);
+    const contacts = roadContactMask(wheels, tireLoads, partFlags);
+    this.out.lockBuzzEnv = 0;
     this.kerbBuzzEnv *= Math.exp(-14 * dt);
     if (!idle && wheels && wheels.length === 4) {
-      // Kernel slot order: 0=FR, 1=FL, 2=RR, 3=RL (symmetry still holds even if swapped)
-      const dc0 = finite(wheels[0]?.compression) - this.prevComp[0];
-      const dc1 = finite(wheels[1]?.compression) - this.prevComp[1];
-      const dc2 = finite(wheels[2]?.compression) - this.prevComp[2];
-      const dc3 = finite(wheels[3]?.compression) - this.prevComp[3];
-      for (let i = 0; i < 4; i++) this.prevComp[i] = finite(wheels[i]?.compression);
-      frontSlipAbs = Math.abs(0.5 * (finite(wheels[0]?.slipAngle) + finite(wheels[1]?.slipAngle)));
-      rearSlipAvg = 0.5 * (finite(wheels[2]?.slipAngle) + finite(wheels[3]?.slipAngle));
-
-      // Detect brake lockup on loaded wheels for crisp high-frequency wheel/chassis judder
+      // Always follow droop so the next landing uses the true travel. Only
+      // supported wheels feed chassis impulses, slip and lock in either view.
+      const dc = this._compDelta;
+      let frontSlip = 0, minFront = 0, minRear = 0;
+      for (let i = 0; i < 4; i++) {
+        const w = wheels[i], comp = finite(w?.compression);
+        const loaded = contacts & (1 << i);
+        dc[i] = loaded ? comp - this.prevComp[i] : 0;
+        this.prevComp[i] = comp;
+        if (!loaded) continue;
+        if (i < 2) frontSlip += 0.5 * finite(w?.slipAngle);
+        else rearSlipAvg += 0.5 * finite(w?.slipAngle);
+        // Old recordings without loads used spring compression as a lock guard.
+        if (!Number.isFinite(tireLoads?.[i]) && !Number.isFinite(w?.load)
+            && w?.compression !== undefined && comp <= 0.008) continue;
+        if (i < 2) minFront = Math.min(minFront, finite(w?.slipRatio));
+        else minRear = Math.min(minRear, finite(w?.slipRatio));
+      }
+      frontSlipAbs = Math.abs(frontSlip);
+      if (brake > 0 && spd * 3.6 >= 10 && Math.min(minFront, minRear) <= (wet ? -0.35 : -0.45)) {
+        this.out.lockBuzzEnv = 1;
+      }
       if (spd > 5) {
-        const sr0 = (wheels[0]?.compression === undefined || finite(wheels[0]?.compression) > 0.008) ? finite(wheels[0]?.slipRatio) : 0;
-        const sr1 = (wheels[1]?.compression === undefined || finite(wheels[1]?.compression) > 0.008) ? finite(wheels[1]?.slipRatio) : 0;
-        const sr2 = (wheels[2]?.compression === undefined || finite(wheels[2]?.compression) > 0.008) ? finite(wheels[2]?.slipRatio) : 0;
-        const sr3 = (wheels[3]?.compression === undefined || finite(wheels[3]?.compression) > 0.008) ? finite(wheels[3]?.slipRatio) : 0;
-        frontLockEnv = clamp((-Math.min(sr0, sr1) - 0.14) / 0.36, 0, 1);
-        rearLockEnv = clamp((-Math.min(sr2, sr3) - 0.16) / 0.36, 0, 1);
+        frontLockEnv = clamp((-minFront - 0.14) / 0.36, 0, 1);
+        rearLockEnv = clamp((-minRear - 0.16) / 0.36, 0, 1);
       }
 
       const invDt = 1 / Math.max(dt, 0.008);
-      const v0 = clamp(dc0 * invDt, -2.2, 2.2);
-      const v1 = clamp(dc1 * invDt, -2.2, 2.2);
-      const v2 = clamp(dc2 * invDt, -2.2, 2.2);
-      const v3 = clamp(dc3 * invDt, -2.2, 2.2);
+      const v0 = clamp(dc[0] * invDt, -2.2, 2.2);
+      const v1 = clamp(dc[1] * invDt, -2.2, 2.2);
+      const v2 = clamp(dc[2] * invDt, -2.2, 2.2);
+      const v3 = clamp(dc[3] * invDt, -2.2, 2.2);
 
       // Asymmetric single-side compression spike excites crisp 0.42 m sawtooth kerb buzz
       const asymFront = v1 - v0;
@@ -389,7 +408,7 @@ export class CockpitFeel {
 
     // Off-track gravel/grass high-frequency chatter (speed-scaled deterministic phase)
     let gravelJolt = 0;
-    if (!idle && offTrack && moving > 0.1) {
+    if (!idle && contacts && offTrack && moving > 0.1) {
       this.gravelPhase = (this.gravelPhase + dt * (40 + spd * 2.2)) % (Math.PI * 2);
       gravelJolt = Math.sin(this.gravelPhase) * 0.16 * moving * shockGain;
     }
@@ -507,14 +526,14 @@ export class CockpitFeel {
     let wDmgMax = 0;
     let wDmgAsym = 0;
     let damagedCorner = -1;
-    if (wheelDamage) {
+    if (contacts && wheelDamage) {
       if (typeof wheelDamage === "number") {
         wDmgMax = clamp(finite(wheelDamage), 0, 1);
       } else if (wheelDamage.length >= 4) {
-        const d0 = clamp(finite(wheelDamage[0]), 0, 1);
-        const d1 = clamp(finite(wheelDamage[1]), 0, 1);
-        const d2 = clamp(finite(wheelDamage[2]), 0, 1);
-        const d3 = clamp(finite(wheelDamage[3]), 0, 1);
+        const d0 = contacts & 1 ? clamp(finite(wheelDamage[0]), 0, 1) : 0;
+        const d1 = contacts & 2 ? clamp(finite(wheelDamage[1]), 0, 1) : 0;
+        const d2 = contacts & 4 ? clamp(finite(wheelDamage[2]), 0, 1) : 0;
+        const d3 = contacts & 8 ? clamp(finite(wheelDamage[3]), 0, 1) : 0;
         wDmgMax = Math.max(d0, d1, d2, d3);
         damagedCorner = wDmgMax === d0 ? 0 : wDmgMax === d1 ? 1 : wDmgMax === d2 ? 2 : 3;
         wDmgAsym = clamp((d1 + d3) - (d0 + d2), -1, 1);
@@ -559,6 +578,7 @@ export class CockpitFeel {
       let fsPitch = 0;
       let fsRack = 0;
       for (let i = 0; i < 4; i++) {
+        if (!(contacts & (1 << i))) continue;
         const sev = isArrSev
           ? clamp(finite(flatSpotSev[i]), 0, 1)
           : (typeof flatSpotSev === "number" ? clamp(finite(flatSpotSev), 0, 1) : 0);
@@ -705,6 +725,7 @@ export class CockpitFeel {
     this.out.gradeRoll = this.gradeRoll;
     this.out.shiftFovKick = this.shiftFovKick;
     this.out.kerbRollShock = this.rollShock;
+    this.out.rearSlipAvg = rearSlipAvg;
     return this.out;
   }
 }
