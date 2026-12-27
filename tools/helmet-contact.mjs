@@ -126,8 +126,10 @@ function test([i, n, name], fps) {
         const fingertip = helmet.gap(local(pos(2, -side*.01, -.025)));
         const minGap = Math.min(gap, knuckle ?? 0, fingertip ?? 0);
         const name = shot + "/" + id;
-        const hand = r.hands[name] ??= { n: 0, facing: 0, deep: 0, drift: 0, worst: 0, moment: 0 };
+        const hand = r.hands[name] ??= { n: 0, facing: 0, deep: 0, drift: 0, close: 0, total: 0, worst: 0, moment: 0 };
         ++hand.n;
+        hand.total += Math.round(1000 * gap);
+        if (Math.abs(gap) < .042) hand.close++;
         if (cosine > .65) hand.facing++;
         if (gap > .075) hand.drift++;
         if (minGap < -.04) ++hand.deep;
