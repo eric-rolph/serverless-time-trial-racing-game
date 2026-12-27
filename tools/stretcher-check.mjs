@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { crashKind, loadModules, makeRig, measure, Person, readPerson } from "./crew_clip.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { AT } from "../worker/public/js/driver-figure.js";
+import { bones } from "../worker/public/js/crew-figures.js";
 const here = path => new URL(path, import.meta.url);
 const m = await loadModules(fileURLToPath(here("../")));
 const tracks = ["gp", "club"].map(name => {
@@ -23,10 +24,31 @@ const series = (extra ? [[1, 131], [0, 126], [1, 105], [0, 120], [1, 110], [0, 1
 const roles = ["aid", "f1", "m4", "m1", "m2"];
 const cam = { position: { set() { } }, up: { set() { } }, lookAt() { } };
 const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+// A forearm can reach its goal even when the visible palm is clear of
+// the suit. Use the same glove bones as helmet-contact.mjs and the
+// driver's tapered thigh and shin radii from Body._off.
+function glovePoint(F, k, joint, radius, length) {
+  const o = (9 + k * 13 + joint) * 12;
+  return range(3, j => F[o + 9 + j] + (2 * k - 1) * radius * F[o + j] - length * F[o + 3 + j]);
+}
+function legContact(F, k, leg, calf) {
+  const point = (joint, radius, length) => glovePoint(F, k, joint, radius, length);
+  function gap(p, shin) {
+    const a = leg.kneeAt, b = shin ? leg.ankle : leg.hip;
+    const d = range(3, j => b[j] - a[j]);
+    const along = d.reduce((s, v, j) => s + v * (p[j] - a[j]), 0) / d.reduce((s, v) => s + v * v, 0);
+    const u = Math.max(0, Math.min(1, along));
+    return dist(p, range(3, j => a[j] + u * d[j])) - (shin ? .070 - .012 * u : .066 + .040 * u);
+  }
+  const pad = point(0, .019, .055), back = point(0, -.019, .055);
+  const tips = [pad, point(1, .015, .017), point(2, .010, .025), point(3, .014, .040)];
+  const palm = gap(pad, calf);
+  return { palm, facing: gap(back, calf) - palm, depth: Math.min(...tips.flatMap(p => [gap(p, true), gap(p, false)])) };
+}
 function run([i, n, name], fps) {
   const rig = makeRig(m, { ...tracks[i], seed: 5 + i });
   const kind = { ...crashKind(n * 2), pose: "on wheels", level: 2, hurt: HURT[name], fire: false, worldFire: false, two: false, player: true, fps };
-  const frames = [], cast = new Person(), show = "onto the stretcher";
+  const frames = [], cast = new Person(), show = "onto the stretcher", glove = new Float64Array(31 * 12);
   const result = measure(rig, n, { kind, seconds: 54, every: 1 / fps, each(t, dt) {
       const S = rig.rd.medical;
       if (!S.live || !S.m || S.shot?.name !== show)
@@ -64,11 +86,23 @@ function run([i, n, name], fps) {
             const r = Math.min(e, side);
             rails = Math.min(r, rails);
           }
+        const lower = p.name0 === "m1" ? 0 : p.name0 === "m2" ? 1 : -1;
+        const upper = p.name0 === "f1" ? 0 : p.name0 === "m4" ? 1 : -1;
+        if (lower >= 0 || upper >= 0) {
+          const a = p.actor;
+          glove.set(a.fr.subarray(12, 24));
+          bones(glove, a.fin, a.leftHand, a.rightHand, null, null, null, a.tread.leg, a.fr, 96);
+        }
         crew[p.name0] = range(2, j => {
           const h = p.hands[j], o = (5 + 3 * (side > 0 ? j : 1 - j)) * 7;
           const w = range(3, a => C[o + a] + (C[o + a + 3] - C[o + a]) * .29 / .23);
           const miss = h.on && h.t >= 1 ? dist(S.local(w), h.at) : null;
-          return { w: bed(w), e: find(o / 7, 0), miss, at: h.on ? bed(S.world(...h.at, [0, 0, 0])) : null };
+          const k = side > 0 ? j : 1 - j;
+          const touch = lower < 0 ? null : legContact(glove, k, b.limbs[side > 0 ? lower : 1 - lower], j === lower);
+          // The two upper bearers hold the middle and top handles in medical-kit.js.
+          const board = upper < 0 ? null : dist(bed(glovePoint(glove, k, 0, 0, .055)),
+            point(AT.CHEST, (upper ? -side : side) * .247, j === upper ? -.12 : .10, -.130));
+          return { w: bed(w), e: find(o / 7, 0), miss, touch, board, at: h.on ? bed(S.world(...h.at, [0, 0, 0])) : null };
         });
       }
       const E = S.eye, eye = bed([E.x, E.y, E.z]);
@@ -104,6 +138,7 @@ function summarize(F, hz) {
   const maxLimb = (k, a = names) => max(a, n => Math.max(...[0, 1].map(j => peak(f => f.crew[n][j][k]))));
   const L = F.flatMap(f => f.limb);
   const miss = p => max(during, f => max(p, n => max(f.crew[n] || [{}], h => h.miss ?? 1)));
+  const legs = ["m1", "m2"].flatMap(n => range(2, j => during.map(f => f.crew[n]?.[j]?.touch)));
   return {
     seconds: F.at(-1).t, missing: roles.length - names.length, live: F.filter(f => !f.live).length,
     clear: min(F, f => f.clear), sight: F.filter(f => Math.min(...f.visible) > 0).length / F.length,
@@ -117,6 +152,10 @@ function summarize(F, hz) {
     hands: min(during, f => roles.reduce((a, p) => a + grip(f, p, .10), 0)),
     held: min(during, f => roles.filter(p => grip(f, p, .10) > 0).length),
     head: miss(["aid"]), shoulder: miss(["f1", "m4"]), calf: miss(["m1", "m2"]),
+    board: max(during, f => max(["f1", "m4"], n => max(f.crew[n] || [{}], h => h.board ?? 1))),
+    palm: max(legs, hand => max(hand, c => c?.palm ?? 1)),
+    deepest: min(legs, hand => min(hand, c => c?.depth ?? -1)),
+    contact: min(legs, hand => hand.filter(c => c && Math.abs(c.palm) < .030 && c.facing > .012).length / hand.length),
     headSpeed: peak(f => f.helmet),
     feet: max(names, p => max([3, 4], j => max(F, f => dist(f.mass[p][j], F[0].mass[p][j])))),
     legs: min(names, p => F[0].mass[p][2][1] - F.at(-1).mass[p][2][1])
@@ -125,7 +164,7 @@ function summarize(F, hz) {
 const runs = [], trials = [];
 // Check the worst individual run at each rate. Loss of a bearer,
 // the last second of footage or either side of a rail must fail.
-const low = ["seconds", "clear", "sight", "drop", "gap", "rails", "heel", "extend", "hands", "held", "legs"];
+const low = ["seconds", "clear", "sight", "drop", "gap", "rails", "heel", "extend", "hands", "held", "legs", "deepest", "contact"];
 for (const fps of extra ? [24, 45, 72] : [30, 48, 60]) {
   const out = series.map(s => run(s, fps));
   runs.push(...out);
@@ -137,7 +176,9 @@ for (const fps of extra ? [24, 45, 72] : [30, 48, 60]) {
     complete: M.seconds > 5 && M.missing === 0, story: M.live === 0, ready: M.clear >= .6, view: M.sight > .94, frame: M.covered === 0,
     height: M.drop > .5 && M.height < .35, settle: M.settle < .022 && M.stop < .010, touch: M.gap > -.016,
     heel: M.heel > .052, foot: M.short < .025, extend: M.extend > .15, rail: M.rails > -.015,
-    head: M.head < .050, shoulders: M.shoulder < .076, knees: M.calf < .074, hold: M.hands >= 9, support: M.held === 5,
+    head: M.head < .050, shoulders: M.shoulder < .076 && M.board < .045,
+    knees: M.calf < .074 && M.palm < .05 && M.deepest > -.04 && M.contact > .9,
+    hold: M.hands >= 9, support: M.held === 5,
     post: M.legs > .285, plant: M.feet < .15, steady: M.headSpeed < .50, knee: M.knee < 1.4, wrist: M.wrist < 1.65, elbow: M.elbow < 1.95,
     close: out.every(o => o.events.length === 0)
   };

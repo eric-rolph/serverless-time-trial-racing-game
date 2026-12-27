@@ -205,9 +205,11 @@ function lift(S, k) {
   const knee = s => S.on(s > 0 ? AT.KNEE_L : AT.KNEE_R, s * 0.076, -0.156, -0.098);
   const low = s => quick ? S.on(AT.PELVIS, s * 0.197, 0.01, 0.094) : onBoard(S, s * 0.255, -0.371, -0.106);
   const mid = s => quick ? S.on(AT.CHEST, s * 0.195, -0.032, 0.089) : onBoard(S, s * 0.255, -0.05);
-  const high = s => quick ? S.on(AT.CHEST, s * 0.198, 0.117, 0.021) : onBoard(S, s * 0.255, 0.145);
+  // Centre both hands on the top handles. The bearer next to the medic
+  // stands a little farther toward the feet to leave room at the helmet.
+  const high = s => quick ? S.on(AT.CHEST, s * 0.198, 0.117, 0.021) : onBoard(S, s * 0.255, 0.10);
   for (const [p, s] of [[a, 1], [b, -1]]) man(p, s * 0.90, 0.53, low, knee);
-  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, -0.05, high, mid);
+  for (const [p, s] of [[c, 1], [e, -1]]) man(p, s * 0.90, s > 0 && !quick ? 0 : -0.05, high, mid);
   doc.at(1.75, 1.15, -2.4).pose("STAND", 0, { SB: 0.12 }).hand(R, S.put(1.35, 1.12, 0.85), 0, "OPEN").look(S.on(AT.CHEST, 0, 0.1, 0.1));
   S.do(quick ? 0.4 : 1.0, () => S.say("doctor", quick ? (k.bleeds ? "He's bleeding. Out, now." : "He can't wait. Out, now.") : "On my count. Three, two, one, up.")); S.do(1.2 * q, () => doc.hand(R, S.put(1.34, 1.24, 0.80), 1.0, "OPEN")); S.do(4.4 * q, () => doc.hand(R, S.put(1.32, 1.32, 0.78), 2.0 * q, "OPEN"));
   S.do(7.2 * q, () => doc.hand(R, null, 0.9));
@@ -240,14 +242,18 @@ function strapped(S, k) {
     p.z -= 0.075;
   }
   doc.at(b.x + 0.12, b.z - 1.52, 0).pose("KNEES", 0, { SB: 0.42 }).both(S.on(AT.HEAD, 0.12, 0.05, 0.02), S.on(AT.HEAD, -0.12, 0.05, 0.02), 0, "FLAT").look(S.on(AT.HEAD, 0, 0.05, 0.1));
-  aid.at(b.x + 1.02, b.z + 0.02, TO_CAR).pose("KNEE", 0, { SB: 0.55 }).both(S.onBed(0.12, 0.27, -0.05), S.onBed(0.02, 0.27, -0.03), 0, "WORK").look(S.onBed(0.05, 0.25, -0.05));
+  // The crew mirrors with the scene, but the buckle stays on the same
+  // side of the blanket. Kneel at the waist, clear of the head bearer.
+  const buckle = 0.095 * S.at.side;
+  aid.at(b.x + 0.93 + buckle, b.z + 0.20, TO_CAR).pose("KNEE", 0, { SB: 0.55 })
+    .both(S.onBed(buckle + 0.045, 0.27, 0.17), S.onBed(buckle - 0.045, 0.27, 0.15), 0, "WORK").look(S.onBed(buckle, 0.27, 0.16));
   S.kitSet("BAG", b.x + 1.25, S.ground(b.x + 1.25, b.z - 0.75), b.z - 0.75, 1.2, 0.72);
   S.do(0.8, () => S.say("doctor", awake ? "You're doing fine. Off we go." : "Pulse is there. Let's go."));
   if (awake) { S.do(1.4, () => S.dLook(AT.CHEST, 0.15, 0.5, 0.35, 3, 0.35)); S.do(2.4, () => S.m.eyes.to(0.3, 0.3)); S.do(3.1, () => S.m.eyes.to(1, 0.3)); }
   // Draw both hands off the buckle before stepping away. Walking
   // while still down on one knee pulls the hands through the straps.
-  S.do(2.06, () => aid.hand(R, S.onBed(0.43, 0.34, -0.10), 0.56, "OPEN"));
-  S.do(2.19, () => aid.hand(L, S.onBed(0.47, 0.34, 0.12), 0.58, "OPEN"));
+  S.do(2.06, () => aid.hand(R, S.onBed(0.43, 0.34, 0.10), 0.56, "OPEN"));
+  S.do(2.19, () => aid.hand(L, S.onBed(0.47, 0.34, 0.28), 0.58, "OPEN"));
   S.do(2.4, () => { doc.letGo(0.6).pose("STAND", 1.4); });
   S.do(2.78, () => aid.letGo(0.9).pose("STAND", 1.24));
   S.do(3.77, () => aid.walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true));
@@ -863,7 +869,13 @@ function cutFree(S, k) {
   m1.hand(L, S.onPiece(-0.34, 0.40), 0).hand(R, S.onPiece(-0.20, 0.55), 0); m2.hand(R, S.onPiece(-0.42, -0.30), 0).hand(L, S.onPiece(-0.42, -0.50), 0);
   // lifted off, over their side of the car, and laid down there
   S.every((t) => { const q = line([[3.5, 0, 0, 0], [4.7, -0.05, 0.30, 0], [6.1, -0.95, 0.12, 0.2], [30, -0.95, 0.12, 0.2]], Math.max(t, 3.5)); S.piece[0] = p0[0] + q[0]; S.piece[1] = p0[1] + q[1]; S.piece[2] = p0[2]; S.piece[3] = q[2] * 0.0; });
-  S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); }); S.do(4.7, () => { m1.walk(0.62, [[-1.86, 0.62]], PI / 2, true); m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true); });
+  S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); });
+  S.do(4.7, () => {
+    // The back step lands beyond the hips. Shorten the stride by the rail.
+    const pace = S.stands(-1.86, 0.62, 0.35) ? 0.62 : 0.44;
+    m1.walk(pace, [[-1.86, 0.62]], PI / 2, true);
+    m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true);
+  });
   S.do(3.5, () => { f1.pose("STAND", 1.0, { SB: 0.08 }).hand(R, null, 0.9).hand(L, null, 0.9).walk(0.6, [[1.65, 0.95]], TO_CAR - 0.2, true); });
   doc.at(0.92, 0.0, TO_CAR + 0.15).pose("LEAN_FAR", 0, { SB: 0.70 }).hand(L, S.on(AT.CHEST, 0.10, 0.05, 0.16), 0, "FLAT").hand(R, S.on(AT.CHEST, 0.15, 0.18, 0.04), 0, "FLAT").look(watch(S)); // his own back between him and the sparks
   m3.at(1.95, -1.55, -0.7).pose("EASY", 0).look(S.put(0.3, 1.0, 0.6)); S.prop(m3, "EXTINGUISHER");

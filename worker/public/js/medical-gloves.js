@@ -8,6 +8,8 @@ const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const aim = new Float64Array(3);
 const goal = new Float64Array(5);
+// Rest the fingers against the leg, leaving the thumb open beside it.
+const SUPPORT = [HANDS.FLAT[0], HANDS.FLAT[1], 0.03, -0.06, -0.47];
 
 function cup(p, side, center, out) {
   const v = inForearm(p.P, side, p.x, p.y, p.z, p.yaw, p.scale, center, aim);
@@ -34,6 +36,7 @@ export function glovePose(p, i, shape, center) {
   const h = p.hands[i], out = h.glove, t = h.t;
   const side = i ? -1 : 1;
   if (center) cup(p, side, center, goal);
+  else if (shape === "SUPPORT") goal.set(SUPPORT);
   else goal.set(HANDS[shape] ?? HANDS.LOOSE);
 
   if (!h.on && shape === "LOOSE") {

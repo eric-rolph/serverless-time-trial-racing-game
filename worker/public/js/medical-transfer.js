@@ -1,10 +1,55 @@
 // The cut moves the team clear of the cockpit. Keep the board and helmet
 // on until the driver's weight has settled on the waiting mattress.
+import { armTo, inForearm } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
 import { ease, mix } from "./medical-people.js";
 
 const L = 0, R = 1, HALF_PI = Math.PI / 2;
 const DOWN = 0.82, LOWER = 3.16;
+
+// The knee frame turns with the pelvis. Follow the solved leg instead,
+// with one palm just above the knee and the other partway down the calf.
+function legHold(S, p, side, hand, calf) {
+  const i = side * S.at.side > 0 ? L : R;
+  const g = hand === L ? 1 : -1, pose = new Float64Array(p.P.length);
+  const center = [0, 0, 0], out = [0, 0, 0], origin = [0, 0, 0], axis = [0, 0, 0];
+  const tip = [0, 0, 0];
+  const local = (point, result) => inForearm(pose, g, p.x, p.y, p.z, p.yaw, p.scale, point, result);
+  return () => {
+    const leg = S.m.body.limbs[i], end = calf ? leg.ankle : leg.hip;
+    for (let j = 0; j < 3; j++) out[j] = mix(leg.kneeAt[j], end[j], calf ? 0.435 : 0.19);
+    S.local(out, center);
+    // Preview the approach in a scratch pose. An arm coming up from a
+    // crouch meets a different part of the leg from one reaching down.
+    out[0] = center[0] + side * (calf ? 0.064 : 0.071);
+    out[1] = center[1] - 0.020;
+    out[2] = center[2];
+    pose.set(p.P);
+    armTo(pose, g, p.x, p.y, p.z, p.yaw, p.scale, out[0], out[1], out[2], p.hands[hand].twist);
+    local(out, origin);
+    // When the forearm slopes down the shin, leave room for the thumb
+    // on the near edge. Follow the leg angle as the heels come down.
+    if (calf) {
+      S.local(end, tip);
+      for (let j = 0; j < 3; ++j) tip[j] += out[j] - center[j];
+      local(tip, axis);
+      const length = Math.hypot(axis[0] - origin[0], axis[1] - origin[1], axis[2] - origin[2]) || 1;
+      const slope = Math.max(0, (origin[1] - axis[1]) / length);
+      center[0] += side * 0.45 * slope * Math.max(0, out[1] - tip[1]);
+    }
+    // Project the wrist offset onto the horizontal and vertical axes.
+    // The bent glove needs about 60 mm toward the elbow and 10 mm
+    // back from the fingers. Keep the hold fixed along the bed.
+    const reach = calf ? 0.059 : 0.061;
+    for (let j = 0; j < 2; ++j) {
+      out[j] += 1;
+      local(out, axis);
+      out[j] -= 1;
+      center[j] += p.scale * (reach * (axis[1] - origin[1]) - 0.010 * (axis[2] - origin[2]));
+    }
+    return center;
+  };
+}
 
 export function receive(S) {
   const b = S.bedOnGround(2.35, 0.35, 0.292);
@@ -50,17 +95,16 @@ export function receive(S) {
     const forward = s === 1 ? L : R, rear = 1 - forward;
     const high = s === 1 ? S.who("f1", "FIRE") : S.who("m4");
     const low = S.who(s === 1 ? "m1" : "m2");
-    const shin = s === 1 ? AT.KNEE_L : AT.KNEE_R;
     const grip = y => S.on(AT.CHEST, s * 0.253, y, -0.125);
-    const knee = S.on(shin, s * 0.078, 0.064, -0.043);
-    const calf = S.on(shin, s * 0.078, -0.18, -0.065);
+    const knee = legHold(S, low, s, rear, false);
+    const calf = legHold(S, low, s, forward, true);
     const stagger = s === 1 ? 0 : 0.09;
     high.at(b.x + s * 0.75, b.z - 0.29, -s * HALF_PI)
       .pose("STAND", 0, { SB: 0.48, HA: 0.16 })
       .hand(forward, grip(-0.12), 0, "GRIP").hand(rear, grip(0.10), 0, "GRIP").look(head);
     low.at(b.x + s * 0.78, b.z + 0.50, -s * HALF_PI)
       .pose("STAND", 0, { SB: 0.43, HA: 0.14 })
-      .hand(forward, calf, 0, "FLAT").hand(rear, knee, 0, "FLAT").look(knee);
+      .hand(forward, calf, 0, "SUPPORT").hand(rear, knee, 0, "SUPPORT").look(S.on(s === 1 ? AT.KNEE_L : AT.KNEE_R, 0, 0, 0));
     S.do(0.51 + stagger, () => high.look(grip(0.08)));
     S.do(0.69 + stagger, () => squat(high, LOWER + 0.12, 0.95, 0.22));
     S.do(0.82 + stagger, () => squat(low, LOWER, 0.85, 0.20));
