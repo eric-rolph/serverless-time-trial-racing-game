@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { FanatecFFB } from "../worker/public/js/ffb.js";
-import { CarSignals, GamepadHaptics, receivers } from "../worker/public/js/haptics.js";
+import { CarSignals, GamepadHaptics, RoadSample, receivers } from "../worker/public/js/haptics.js";
 import { CockpitFeel } from "../worker/public/js/cockpit-feel.js";
 import { guideLap, guidePace } from "../worker/public/js/guide-lap.js";
 import { Sim } from "../worker/public/js/sim.js";
@@ -29,27 +29,26 @@ async function lap() {
   const sent = [];
   const wheel = new FanatecFFB({ collections: [], async sendReport(id, b) { sent.push((b[2] | b[3] << 8) - 32768); }, async close() {} });
   const pad = { connected: true, id: "pad", mapping: "standard", vibrationActuator: { async playEffect() {}, async reset() {} } };
-  const motors = new GamepadHaptics(), head = new CockpitFeel(), signals = new CarSignals();
+  const motors = new GamepadHaptics(), road = new RoadSample(), head = new CockpitFeel(), signals = new CarSignals();
   const heard = [], play = motors.signal.bind(motors);
   motors.signal = (name) => { heard.push(name); play(name); };
-  const peak = { wheel: 0, low: 0, high: 0, head: 0 }, corner = [[], [], []], hints = {}, comp = [0, 0, 0, 0], loads = [0, 0, 0, 0], use = [0, 0, 0, 0];
+  const peak = { wheel: 0, low: 0, high: 0, head: 0 }, corner = [[], [], []], hints = {}, loads = road.loads, use = [0, 0, 0, 0];
   let kerb = 0, gear = 1, latG = 0;
   const step = sim.step.bind(sim);
   sim.step = (...input) => {
-    const status = step(...input), s = sim.state(), w = s.wheels;
+    const status = step(...input), s = sim.state();
     ms += 2.5;
-    let fast = [0, 0, 0, 0].map((_, i) => (w[i].compression - comp[i]) * 400);
-    if (s.tick < 4) fast = [0, 0, 0, 0];
-    for (let i = 0; i < 4; i++) { comp[i] = w[i].compression; loads[i] = sim.tireLoad(i); use[i] = sim.tireUtilization(i); }
-    kerb += (Math.max(-1, Math.min(1, (fast[1] - fast[0]) * 0.14)) - kerb) * 0.25;
-    const fade = Math.min(1, Math.max(0, (s.speed - 1.5) / 3)), now = sim.gear();
-    const brake = input[2] / 65535, steer = input[0] / 32767, stop = Math.max(0, Math.min(1, (Math.max(...comp) - 0.115) / 0.03));
-    const lock = brake > 0.2 && s.speed > 6 ? Math.max(0, Math.min(1, (-Math.min(w[0].slipRatio, w[1].slipRatio) - 0.13) / 0.24)) : 0;
-    Object.assign(hints, { kerbDelta: kerb * fade, speedMps: s.speed, steer, rawSteer: steer, yawRate: s.angVel[1], frontUtil: (use[0] + use[1]) / 2, shiftDir: Math.sign(now - gear), bumpstop: stop, frontLock: lock });
+    const now = sim.gear(), partFlags = sim.partFlags();
+    road.sample(s, sim, motors, now !== gear ? 1 : 0);
+    for (let i = 0; i < 4; i++) use[i] = road.mask & (1 << i) ? sim.tireUtilization(i) : 0;
+    kerb += (Math.max(-1, Math.min(1, (road.rate[1] - road.rate[0]) * 0.14)) - kerb) * 0.25;
+    const fade = Math.min(1, Math.max(0, (s.speed - 1.5) / 3));
+    const brake = input[2] / 65535, steer = input[0] / 32767;
+    const lock = brake > 0.2 && s.speed > 6 ? Math.max(0, Math.min(1, (-Math.min(road.ratio[0], road.ratio[1]) - 0.13) / 0.24)) : 0;
+    Object.assign(hints, { kerbDelta: kerb * fade, speedMps: s.speed, steer, rawSteer: steer, yawRate: s.angVel[1], frontUtil: (use[0] + use[1]) / 2, shiftDir: Math.sign(now - gear), bumpstop: road.stop, frontLock: lock });
     wheel.sample(sim.ffbTorque() * fade, 1 / 400, hints);
     wheel.flush();
     wheel.pending = 0;
-    motors.accumulateSubtick((fast[1] + fast[3]) / 2, (fast[0] + fast[2]) / 2, Math.max(...w.map((x) => Math.abs(x.slipRatio))), now !== gear ? 1 : 0, stop);
     gear = now;
     signals.step(s, sim, brake, ms);
     if (s.speed > 5) {
@@ -59,10 +58,10 @@ async function lap() {
     }
     if (s.tick % 7 === 0) {
       latG += (s.angVel[1] * s.speed / 9.81 - latG) * 0.3;
-      motors.update({ pads: [pad], state: s, gear, dtSec: 0.0175, brake, throttle: input[1] / 65535, rpm: sim.rpm(), tireLoads: loads, tireUtil: use, manualShift: false, nowMs: ms });
+      motors.update({ pads: [pad], state: s, gear, dtSec: 0.0175, brake, throttle: input[1] / 65535, rpm: sim.rpm(), tireLoads: loads, partFlags, tireUtil: use, manualShift: false, nowMs: ms });
       peak.low = Math.max(peak.low, motors.activeStrong);
       peak.high = Math.max(peak.high, motors.activeWeak);
-      peak.head = Math.max(peak.head, Math.abs(head.step({ dtSec: 0.0175, wheels: w, speed: s.speed, latG, steer, gear, rpm: sim.rpm() }).headX));
+      peak.head = Math.max(peak.head, Math.abs(head.step({ dtSec: 0.0175, wheels: s.wheels, speed: s.speed, latG, steer, gear, rpm: sim.rpm() }).headX));
     }
     return status;
   };

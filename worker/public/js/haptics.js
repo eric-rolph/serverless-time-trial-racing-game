@@ -65,13 +65,18 @@ export class CarSignals {
     const next = state.tick === this.tick + 1;
     this.tick = state.tick;
     const energy = sim?.energy?.() ?? 0, open = (sim?.drsOpen?.() ?? 0) > 0.5;
-    let kerb = 0;
+    let kerb = 0, slip = 0, flags;
     for (let i = 0; i < 4; ++i) {
       const c = finite(w[i].compression);
-      if (next) kerb = Math.max(kerb, Math.abs(c - this.comp[i]) * 400);
+      const rate = next ? Math.abs(c - this.comp[i]) * 400 : 0;
       this.comp[i] = c;
+      const ratio = i < 2 ? finite(w[i].slipRatio) : 0;
+      if (rate <= KERB_SPEED && ratio > -.12) continue;
+      flags ??= sim?.partFlags?.() ?? 0;
+      if (!roadContact(w[i], i, sim?.tireLoad?.(i), flags)) continue;
+      kerb = Math.max(kerb, rate);
+      slip = Math.min(slip, ratio);
     }
-    const slip = Math.min(finite(w[0].slipRatio), finite(w[1].slipRatio));
     if (!next) {
       // First tick after a start or a jump: learn the state, stay silent.
       this.locked = slip < -0.3;
@@ -107,6 +112,71 @@ const REST_COMP_R = 0.0445;
 // The springs reach their stops in the last 3 cm of travel.
 const STOP_FROM = 0.115;
 const STOP_RANGE = 0.03;
+
+// Kernel slots are FR, FL, RR, RL. Missing load telemetry keeps the old
+// compression fallback. A measured zero must never act like a loaded wheel.
+function roadContact(wheel, i, load, flags) {
+  if ((flags & (1 << (10 + i))) || wheel?.contact === false) return false;
+  return Number.isFinite(load) ? load > 0 : wheel?.load !== 0;
+}
+
+export function roadContactMask(wheels, loads, partFlags = 0) {
+  let mask = 0;
+  for (let i = 0; i < 4; ++i) {
+    if (roadContact(wheels?.[i], i, loads?.[i], partFlags)) mask |= 1 << i;
+  }
+  return mask;
+}
+
+// Capture contact before averaging sides or holding a peak. Filtering at
+// the display frame would lose brief real strikes between two frames.
+export class RoadSample {
+  constructor() {
+    this.prev = new Float32Array(4);
+    this.rate = new Float32Array(4);
+    this.ratio = new Float32Array(4);
+    this.loads = new Float32Array(4);
+    this.reset();
+  }
+
+  reset() { this.tick = -1; }
+
+  sample(state, sim, motors, shift) {
+    const wheels = state.wheels;
+    const continuous = this.tick >= 0 && this.tick + 1 === state.tick;
+    this.tick = state.tick;
+    for (let i = 0; i < 4; i++) this.loads[i] = sim.tireLoad?.(i) ?? NaN;
+    const mask = this.mask = roadContactMask(wheels, this.loads, sim.partFlags?.());
+    let peak = 0, stop = 0;
+    for (let i = 0; i < 4; i++) {
+      const comp = finite(wheels[i]?.compression);
+      const onRoad = mask & (1 << i);
+      this.rate[i] = onRoad && continuous ? (comp - this.prev[i]) * 400 : 0;
+      this.prev[i] = comp; // keep following droop, so a true landing still registers
+      this.ratio[i] = onRoad ? finite(wheels[i]?.slipRatio) : 0;
+      if (!onRoad) continue;
+      peak = Math.max(peak, Math.abs(this.ratio[i]));
+      stop = Math.max(stop, comp);
+    }
+    this.stop = clamp((stop - STOP_FROM) / STOP_RANGE);
+    const v = this.rate;
+    // Signed motion is useful at the rack. Opposite spring movement on
+    // the same side should still reach that hand on a controller.
+    motors.accumulateSubtick((Math.abs(v[1]) + Math.abs(v[3])) / 2,
+      (Math.abs(v[0]) + Math.abs(v[2])) / 2, peak, shift, this.stop);
+  }
+}
+
+// Feed the adaptive triggers from the same corners as ordinary rumble.
+export function triggerGrip(out, wheels, mask, use, brake, speed) {
+  const front = Math.min(mask & 1 ? finite(wheels?.[0]?.slipRatio) : 0,
+                         mask & 2 ? finite(wheels?.[1]?.slipRatio) : 0);
+  out.frontLock = brake > .15 && speed > 6 ? clamp((-front - .12) / .28) : 0;
+  out.rearSpin = Math.max(0, mask & 4 ? finite(wheels?.[2]?.slipRatio) : 0,
+                             mask & 8 ? finite(wheels?.[3]?.slipRatio) : 0);
+  out.rearUtil = Math.max(mask & 4 ? finite(use?.[2]) : 0, mask & 8 ? finite(use?.[3]) : 0);
+}
+
 
 // Sony DualSense (054c:0ce6) & DualSense Edge (054c:0df2) WebHID constants
 const SONY_VID = 0x054c;
@@ -351,6 +421,7 @@ export class GamepadHaptics {
     draftLevel = 0,
     frontUndersteer = 0,
     tireLoads = null,
+    partFlags = 0,
     tireUtil = null,
     pitLimiter = false,
     manualShift = true,
@@ -442,6 +513,9 @@ export class GamepadHaptics {
     let frontLatPeak = 0;
     let rearLatPeak = 0;
     let compBumpstop = 0;
+    const contacts = roadContactMask(wheels, tireLoads, partFlags);
+    if (!(contacts & 3)) absActive = false;
+    if (!contacts) offTrack = false;
     const hasExactLoads = tireLoads && tireLoads.length >= 4;
     if (hasWheels) {
       for (let i = 0; i < 4; i++) {
@@ -449,6 +523,7 @@ export class GamepadHaptics {
         const comp = finite(w.compression);
         const compRate = Math.abs(comp - this.prevComp[i]) / dt;
         this.prevComp[i] = comp;
+        if (!(contacts & (1 << i))) continue;
         if (compRate > peakBump) peakBump = compRate;
         if (i === 1 || i === 3) {
           if (compRate > peakBumpL) peakBumpL = compRate;
@@ -510,10 +585,10 @@ export class GamepadHaptics {
     let frontUtilMax = 0;
     let rearUtilMax = 0;
     if (hasTireUtil) {
-      const u0 = clamp(finite(tireUtil[0]), 0, 1.4);
-      const u1 = clamp(finite(tireUtil[1]), 0, 1.4);
-      const u2 = clamp(finite(tireUtil[2]), 0, 1.4);
-      const u3 = clamp(finite(tireUtil[3]), 0, 1.4);
+      const u0 = contacts & 1 ? clamp(finite(tireUtil[0]), 0, 1.4) : 0;
+      const u1 = contacts & 2 ? clamp(finite(tireUtil[1]), 0, 1.4) : 0;
+      const u2 = contacts & 4 ? clamp(finite(tireUtil[2]), 0, 1.4) : 0;
+      const u3 = contacts & 8 ? clamp(finite(tireUtil[3]), 0, 1.4) : 0;
       frontUtilMax = Math.max(u0, u1);
       rearUtilMax = Math.max(u2, u3);
     }
@@ -597,14 +672,13 @@ export class GamepadHaptics {
     const scrapeWeak = scrapeAmt > 0.01 ? scrapeAmt * (0.30 + 0.70 * moving) * 0.44 : 0;
 
     let wDmgMax = 0;
-    if (wheelDamage) {
+    if (wheelDamage && contacts) {
       if (typeof wheelDamage === "number") {
         wDmgMax = clamp(finite(wheelDamage));
       } else if (wheelDamage.length >= 4) {
-        wDmgMax = clamp(Math.max(
-          finite(wheelDamage[0]), finite(wheelDamage[1]),
-          finite(wheelDamage[2]), finite(wheelDamage[3]),
-        ));
+        for (let i = 0; i < 4; ++i) {
+          if (contacts & (1 << i)) wDmgMax = Math.max(wDmgMax, clamp(finite(wheelDamage[i])));
+        }
       }
     }
     let wheelDmgStrong = 0;
