@@ -639,16 +639,23 @@ describe("AR-01 BrakeSynth physical DSP", () => {
     expect(stCreep.rms).toBeGreaterThan(0.005);
     expect(1 - hfRatio(crL, SR, 150)).toBeLessThan(0.15);
 
-    // 4. Hydraulic ABS chatter adds distinct valve-pulse energy at preLock = 0.95 vs 0
+    // 4. Same pre-lock, only actual slip relief should add hydraulic valve pulses.
     const sNoAbs = new BrakeSynth(SR), sAbs = new BrakeSynth(SR);
     const naL = new Float32Array(SR), naR = new Float32Array(SR);
     const abL = new Float32Array(SR), abR = new Float32Array(SR);
-    sNoAbs.render(naL, naR, brakeParams({ preLockL: [0], preLockR: [0], speed: [32], cockpit: [1] }));
-    sAbs.render(abL, abR, brakeParams({ preLockL: [0.95], preLockR: [0.95], speed: [32], cockpit: [1] }));
+    sNoAbs.render(naL, naR, brakeParams({ absEnabled:[1],absRelief:[0],preLockL:[.95],preLockR:[.95],speed:[32],cockpit:[1] }));
+    sAbs.render(abL, abR, brakeParams({ absEnabled:[1],absRelief:[.95],preLockL:[.95],preLockR:[.95],speed:[32],cockpit:[1] }));
+    expect(sNoAbs.left.valveCount).toBe(0);
+    expect(sAbs.left.valveCount).toBeGreaterThan(10);
+    expect(sAbs.left.valveCount).toBe(sAbs.right.valveCount);
     let diffE = 0;
     for (let i = 0; i < SR; i++) diffE += (abL[i] - naL[i]) ** 2;
     expect(Math.sqrt(diffE / SR)).toBeGreaterThan(0.005);
-    expect(stats(abL, abR).rms).toBeGreaterThan(stats(naL, naR).rms);
+    // Pressure relief unloads the pads briefly. A louder continuous hiss
+    // must not pass as valve movement or erase the rest of the stop.
+    const level = stats(abL, abR).rms / stats(naL, naR).rms;
+    expect(level).toBeGreaterThan(.83);
+    expect(level).toBeLessThan(1);
 
     // 5. Cockpit vs Chase voicing: cockpit attenuates > 5.5 kHz air relative to open-air chase
     const sCock = new BrakeSynth(SR), sChase = new BrakeSynth(SR);

@@ -47,6 +47,7 @@ export class OnlinePedals {
     }
     if (abs) out.brake = pedal(g.limitBrake(brake, this.tel, sim.wet, dt, use));
     else {
+      g.feedback.off();
       g.brake = brake;
       g.front = 0;
       g.brakeShare = 1;

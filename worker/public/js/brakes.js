@@ -204,6 +204,40 @@ class DiscResonator {
   }
 }
 
+// The leading pressure ramp is already smoothed upstream. Measure its
+// rise over time, then latch until the pads have actually been released.
+// ABS can vent the line without a second application by the driver.
+export class PadEngagement {
+  constructor(sr) {
+    this.sense=1-Math.exp(-1/(sr*.012));
+    this.window=Math.round(.008*sr);
+    this.resetAfter=Math.round(.055*sr);
+    this.reference=0;
+    this.latched=false;
+    this.rising=0;
+    this.unloaded=0;
+  }
+  step(pressure,venting) {
+    const delta=pressure-this.reference;
+    this.reference+=this.sense*delta;
+    if(this.latched){
+      if(pressure>.012 || venting)this.unloaded=0;
+      else if(++this.unloaded>=this.resetAfter)this.latched=false;
+      return 0;
+    }
+    if(pressure<.032){
+      this.rising=0;
+      return 0;
+    }
+    // For a true step, fire immediately. With a gradual ramp, allow a
+    // short measurement interval to separate a stomp from trail pressure.
+    if(++this.rising<this.window && delta<.26)return 0;
+    this.rising=this.unloaded=0;
+    this.latched=true;
+    return clamp(.055+3.65*delta,.055,1);
+  }
+}
+
 class BrakeCorner {
   constructor(sampleRate, side) {
     this.sr = sampleRate;
@@ -240,7 +274,7 @@ class BrakeCorner {
     this.cBowRel = expCoeff(0.015, sampleRate); // guarantees bowState < 1e-5 well within 250 ms release
 
     this.bSmooth = 0;
-    this.bPrev = 0;
+    this.engagement = new PadEngagement(sampleRate);
     this.rollSmooth = 1;
     this.prevRoll = 1;
     this.speedSmooth = 0;
@@ -280,7 +314,11 @@ class BrakeCorner {
     this.slotBodyEnv = 0;
     this.slotBodyDec = Math.exp(-1 / (0.0022 * sampleRate));
     this.vanePhase = side < 0 ? 0.41 : 0.89;
-    this.absPhase = side < 0 ? 0.0 : 0.42;
+    this.absPhase = 0;
+    this.valveCount=0;
+    this.absFastDec=Math.exp(-1/(.005*sampleRate));
+    this.lastStroke=-1;
+    this.valve=false;
     this.absPulseEnv = 0;
     this.absPulseDec = Math.exp(-1 / (0.015 * sampleRate));
 
@@ -425,12 +463,20 @@ class BrakeCorner {
     if (Math.abs(this.dcPrevY) < 1e-18) this.dcPrevY = 0;
   }
 
-  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer, absEn = 1) {
+  step(brake, speed, roll, load, heat, preLock, wet, surf, cock, dop, bump, decel, steer, absEn = 1, pressure=0, stroke=-1, rear=false, omega=-1, grit=-1, measured=false, travel=dop) {
+    // Integrate shaft motion even through a silent coast. Chassis speed
+    // includes lateral travel, which never spins a disc during a slide.
+    const measuredHz=omega*travel/TWO_PI;
+    if(omega>=0){
+      this.wheelPhase+=measuredHz*this.invSr;
+      if(this.wheelPhase>=1)this.wheelPhase-=Math.floor(this.wheelPhase);
+    }
+    const bite=this.engagement.step(brake,absEn>.5 && pressure>.001);
     if (speed <= 0.25 || heat < 0.68) {
       this.wasHotBraking = false;
     }
     const coolTickActive = brake === 0 && heat > 0.72 && speed > 0.5 && this.wasHotBraking;
-    const active = (brake > 0.003 && speed > 0.04) || coolTickActive;
+    const active = (brake > 0.003 && (speed > 0.04 || omega>.12)) || coolTickActive || (absEn>.5 && pressure>.001);
     if (!active && this.bSmooth < 1e-5 && this.bowState < 1e-6 && this.mgukEnv < 1e-6 &&
         this.biteEnv < 1e-6 && this.biteAtk < 1e-6 && this.calClackEnv < 1e-6 && this.clunkEnv < 1e-6 && this.bobbinEnv < 1e-6 &&
         this.settleEnv < 1e-6 && this.absPulseEnv < 1e-6 && this.coolTickEnv < 1e-6 &&
@@ -442,9 +488,10 @@ class BrakeCorner {
       } else if (wet <= 0.02) {
         this.wetFilm *= 0.9995;
       }
-      this.bPrev = brake;
       this.prevRoll = roll;
       this.prevSpeed = speed;
+      this.valve=false;
+      this.lastStroke=stroke;
       this.prevBumpAbs = Math.abs(bump);
       this.lugreZ *= 0.96;
       this.modalFb = 0;
@@ -485,11 +532,12 @@ class BrakeCorner {
     // Positive steer loads outside corner; positive bump (compression) loads upright instantaneously!
     const steerBias = clamp(1 + this.side * str * 0.24, 0.72, 1.28);
     const bumpMod = clamp(1 + bmp * 0.16, 0.52, 1.48);
-    const ld = clamp(load * steerBias * bumpMod, 0.08, 1.85);
+    // Suspension and aero forces have already moved this load.
+    const ld = clamp(measured ? load : load*steerBias*bumpMod, .08, 1.85);
     const loadSqrt = Math.sqrt(ld);
-    const diveBoost = 1 + 0.22 * clamp(decG / 2.2, 0, 1.2);
+    const diveBoost = measured ? 1 : 1 + 0.22 * clamp(decG / 2.2, 0, 1.2);
 
-    const rotorSp = sp * r;
+    const rotorSp = omega>=0 ? .33*omega : sp*r;
     const movingGate = fade(rotorSp, 0.08, 0.75);
     const brakeGate = fade(b, 0.015, 0.075);
     const engage = movingGate * brakeGate * (0.45 + 0.55 * surf);
@@ -517,11 +565,13 @@ class BrakeCorner {
     const ouC = clamp(this.ouCreep.step(), -1.2, 1.2);
 
     // Physical wheel rotation & jittered stochastic C/C micro-drilling texture (ZERO periodic slot siren!)
-    const wheelHz = (rotorSp / WHEEL_CIRC) * dop;
+    const wheelHz = omega>=0 ? measuredHz : (rotorSp / WHEEL_CIRC) * travel;
     const slotHz = wheelHz * 20;
     const vaneHz = wheelHz * 48;
-    this.wheelPhase += wheelHz * this.invSr;
-    if (this.wheelPhase >= 1) this.wheelPhase -= Math.floor(this.wheelPhase);
+    if(omega<0){
+      this.wheelPhase += wheelHz * this.invSr;
+      if (this.wheelPhase >= 1) this.wheelPhase -= Math.floor(this.wheelPhase);
+    }
     this.slotPhase += slotHz * this.invSr;
     if (this.slotPhase >= 1) {
       this.slotPhase -= 0.78 + 0.44 * this.grainRng.rand01();
@@ -538,10 +588,8 @@ class BrakeCorner {
     if (this.vanePhase >= 1) this.vanePhase -= Math.floor(this.vanePhase);
 
     // Layer 1: Hydraulic pad-bite snap, monobloc caliper clack, G-load brake-dive thump & kerb bobbin clink
-    const db = brake - this.bPrev;
-    this.bPrev = brake;
-    if (db > 0.04 && speed > 1.5 && roll > 0.15 && this.biteEnv < 0.25) {
-      const stomp = clamp((db - 0.03) * 5.2, 0.25, 1.0) * fade(speed, 1.5, 16) * roll;
+    if (bite > 0 && speed > 1.5 && roll > 0.15) {
+      const stomp = bite * fade(speed, 1.5, 16) * roll;
       this.biteEnv = Math.max(this.biteEnv, stomp);
       this.calClackEnv = Math.max(this.calClackEnv, stomp * 0.95);
       this.clunkEnv = Math.max(this.clunkEnv, stomp * (0.90 + 0.38 * clamp(decG / 2.5, 0, 1)));
@@ -672,7 +720,9 @@ class BrakeCorner {
       + this.slotBodyEnv * pn * 0.34;
     const padAsperity = (pn * 0.82 + wn * 0.18) * (0.28 + 0.72 * this.grainEnv)
       * (0.64 + 0.36 * this.slotPulseEnv) * (0.74 + 0.26 * Math.abs(lugreForce));
-    const discIn = padAsperity * 0.88 + slotPerc * 0.72;
+    // As rolling contact becomes intermittent, sharpen the slot edges.
+    // The periodic valve movement is driven separately by pedal corrections.
+    const discIn = padAsperity * (0.88 - .09*pre) + slotPerc * (.72 + .24*pre);
     const hardDisc = this.discCombA.step(discIn * 0.64) + this.discCombB.step(discIn * 0.46);
 
     const hiSpWeight = fade(rotorSp, 5.5, 18.0);
@@ -846,7 +896,7 @@ class BrakeCorner {
     }
 
     let outGrit = 0;
-    const dirtAmt = clamp((0.65 - surf) / 0.45, 0, 1);
+    const dirtAmt = grit>=0 ? grit : clamp((0.65 - surf) / 0.45, 0, 1);
     if (dirtAmt > 0.05 && movingGate > 0.05 && brakeGate > 0.05) {
       const gritRate = clamp(18 + rotorSp * 2.4, 10, 120);
       this.gritPhase += gritRate * this.invSr;
@@ -859,30 +909,44 @@ class BrakeCorner {
     }
 
     // -----------------------------------------------------------------------
-    // Layer 6: Hydraulic ABS Solenoid Pulse & Torsional Pre-Lock Wheel-Hop
-    // Strictly gated on absEnabled so ABS-OFF drivers hear pure mechanical
-    // brake/tire lockup without fake hydraulic ABS solenoid pulsing.
-    // -----------------------------------------------------------------------
-    let outAbs = 0;
-    let absDuck = 1;
-    if (absEn > 0.05 && pre > 0.06 && engage > 0.02) {
-      const absGate = fade(pre, 0.06, 0.42) * fade(rotorSp, 3.5, 16) * b * absEn;
-      const absRate = 12.2 + 5.6 * pre;
-      this.absPhase += absRate * this.invSr;
-      if (this.absPhase >= 1) {
-        this.absPhase -= 1;
-        this.absPulseEnv = Math.max(this.absPulseEnv, 0.82 + 0.18 * pre);
-      }
-      this.absPulseEnv *= this.absPulseDec;
-      absDuck = 1 - 0.04 * absGate * this.absPulseEnv;
-      const thrum = this.absBodyF.stepUnitBP(pn * this.absPulseEnv) * 1.38
-        + this.absValveF.stepUnitBP(wn * this.absPulseEnv) * 0.28;
-      outAbs = thrum * absGate * (0.82 + 0.30 * cock) * 1.64;
-    } else if (this.absPulseEnv > 0) {
-      this.absPulseEnv *= this.absPulseDec;
+    // Front-pad vibration and pressure release are different phenomena.
+    // A pedal guard issues one command for the whole car. Use its stroke
+    // counter in both channels, with local filtering and suspension load.
+    const realStroke=stroke>=0;
+    const valve=pressure>.001 && absEn>.5 && speed>2.5;
+    const edge=valve && (realStroke ? stroke!==this.lastStroke : !this.valve);
+    this.lastStroke=stroke;
+    this.valve=valve;
+    let hydraulic=0;
+    if (edge) {
+      this.absPulseEnv=.48+.52*pressure;
+      this.valveCount++;
+      this.absPhase=0;
     }
+    // Legacy assist captures contain one intervention bit without the
+    // pressure trace. They only drive this fallback while the bit is high.
+    if(valve && !realStroke) {
+      this.absPhase+=(12.5+4*pressure)*this.invSr;
+      if (this.absPhase>=1) {
+        this.absPhase-=1;
+        this.absPulseEnv=.41+.59*pressure;
+        this.valveCount++;
+      }
+    }
+    if(this.absPulseEnv>1e-6 && absEn>.5) {
+      this.absPulseEnv*=valve?this.absPulseDec:this.absFastDec;
+      const moving=fade(speed,2.5,10);
+      const base=moving*(.58+.42*Math.min(1,loadSqrt))*(.78+.46*cock);
+      const body=this.absBodyF.stepUnitBP(pn*this.absPulseEnv)*1.66;
+      const click=this.absValveF.stepUnitBP(wn*this.absPulseEnv*this.absPulseEnv)*.44;
+      hydraulic=(body+click)*base*(rear?.79:1);
+    } else this.absPulseEnv=0;
+    // A pressure release briefly unloads pad contact. Keep the valve
+    // click corroborative and let the driver hear the interruption.
+    const absDuck=1-.49*this.absPulseEnv;
+    const outAbs=.71*hydraulic;
 
-    const sum = outBite + outFriction * absDuck + outSqueal + outSeize + outCoolTick + outMguk + outCreep + outSettle + outWet + outGrit + outAbs;
+    const sum = outBite + (outFriction + outSqueal) * absDuck + outSeize + outCoolTick + outMguk + outCreep + outSettle + outWet + outGrit + outAbs;
 
     const dcOut = sum - this.dcPrevX + this.dcR * this.dcPrevY;
     this.dcPrevX = sum;
@@ -947,6 +1011,16 @@ export class BrakeSynth {
     const bumpLA = p?.bumpL, bumpRA = p?.bumpR;
     const decelA = p?.decel, steerA = p?.steer;
     const absEnA = p?.absEnabled, rearLkA = p?.rearLock;
+    const pressureA=p?.absRelief, strokeA=p?.absStroke, axleA=p?.absAxle;
+    // k-rate inputs. -1 keeps older recordings and callers on the
+    // speed/roll and aggregate-surface fallback.
+    const missing=Math.round(clamp(finite(p?.missing?.[0],0),0,3));
+    const measured=p?.measuredLoad?.[0]>.5;
+    const rate=finite(p?.travelRate?.[0],-1);
+    const omegaL=clamp(finite(p?.omegaL?.[0],-1),-1,780);
+    const omegaR=clamp(finite(p?.omegaR?.[0],-1),-1,780);
+    const gritL=clamp(finite(p?.gritL?.[0],-1),-1,1);
+    const gritR=clamp(finite(p?.gritR?.[0],-1),-1,1);
 
     for (let i = 0; i < n; i++) {
       const b = clamp(finite(brakeA ? (brakeA.length === 1 ? brakeA[0] : brakeA[i]) : 0, 0), 0, 1);
@@ -968,6 +1042,9 @@ export class BrakeSynth {
       const dec = clamp(finite(decelA ? (decelA.length === 1 ? decelA[0] : decelA[i]) : 0, 0), 0, 4);
       const str = clamp(finite(steerA ? (steerA.length === 1 ? steerA[0] : steerA[i]) : 0, 0), -1, 1);
       const absEn = clamp(finite(absEnA ? (absEnA.length === 1 ? absEnA[0] : absEnA[i]) : 1, 1), 0, 1);
+      const pressure=clamp(finite(pressureA?.[pressureA.length===1?0:i],0),0,1);
+      const stroke=Math.round(clamp(finite(strokeA?.[strokeA.length===1?0:i],-1),-1,65535));
+      const rear=axleA?.[axleA.length===1?0:i]===2;
       const rearLk = clamp(finite(rearLkA ? (rearLkA.length === 1 ? rearLkA[0] : rearLkA[i]) : 0, 0), 0, 1);
 
       if ((this.tuneCounter++ & this.tuneMask) === 0 &&
@@ -979,8 +1056,11 @@ export class BrakeSynth {
         this.outR.tune(cut, 0.707);
       }
 
-      const rawL = this.left.step(b, sp, rL, lL, hL, pL, wet, surf, cock, dop, bmpL, dec, str, absEn);
-      const rawR = this.right.step(b, sp, rR, lR, hR, pR, wet, surf, cock, dop, bmpR, dec, str, absEn);
+      const travel=rate>0?clamp(rate,.05,3.5):dop;
+      const leftGone=missing&1,rightGone=missing&2;
+      const a=this.left.step(leftGone?0:b, leftGone?0:sp, rL, lL, hL, pL, wet, gritL<0?surf:1-.75*gritL, cock, dop, bmpL, dec, str, absEn, leftGone?0:pressure, stroke, rear, leftGone?0:omegaL,gritL,measured,travel);
+      const d=this.right.step(rightGone?0:b, rightGone?0:sp, rR, lR, hR, pR, wet, gritR<0?surf:1-.75*gritR, cock, dop, bmpR, dec, str, absEn, rightGone?0:pressure, stroke, rear, rightGone?0:omegaR,gritR,measured,travel);
+      const rawL=leftGone?0:a,rawR=rightGone?0:d;
 
       // Distinct rear-axle brake lockup / handbrake caliper snatch & dry bark (exact 0 when rearLock === 0)
       let rearBark = 0;
@@ -1038,6 +1118,11 @@ if (typeof registerProcessor === "function") {
       return [
         { name: "brake", defaultValue: 0, minValue: 0, maxValue: 1 },
         { name: "speed", defaultValue: 0, minValue: 0, maxValue: 150, automationRate: "k-rate" },
+        ...["omegaL","omegaR"].map(name=>({name,defaultValue:-1,minValue:-1,maxValue:780,automationRate:"k-rate"})),
+        ...["gritL","gritR"].map(name=>({name,defaultValue:-1,minValue:-1,maxValue:1,automationRate:"k-rate"})),
+        {name:"missing",defaultValue:0,minValue:0,maxValue:3,automationRate:"k-rate"},
+        {name:"measuredLoad",defaultValue:0,minValue:0,maxValue:1,automationRate:"k-rate"},
+        {name:"travelRate",defaultValue:-1,minValue:-1,maxValue:3.5,automationRate:"k-rate"},
         { name: "rollL", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "rollR", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "loadL", defaultValue: 1, minValue: 0, maxValue: 1.5, automationRate: "k-rate" },
@@ -1054,6 +1139,9 @@ if (typeof registerProcessor === "function") {
         { name: "bumpR", defaultValue: 0, minValue: -5, maxValue: 5, automationRate: "k-rate" },
         { name: "decel", defaultValue: 0, minValue: 0, maxValue: 4, automationRate: "k-rate" },
         { name: "steer", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
+        { name: "absRelief", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "absStroke", defaultValue: -1, minValue: -1, maxValue: 65535, automationRate: "k-rate" },
+        { name: "absAxle", defaultValue: 0, minValue: 0, maxValue: 2, automationRate: "k-rate" },
         { name: "absEnabled", defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "rearLock", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
       ];
