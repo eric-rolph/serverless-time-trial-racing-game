@@ -50,11 +50,36 @@ export class QueuedKeyBrake {
       return 1;
     }
 
-    // Only a sustained press starting at 180 km/h or more with at least
-    // 200 ms queued. Leave taps and shorter queues on the normal speed table.
-    if (!this.held) this.armed = lead >= 8 * GROUP && state.speed >= 50;
+    if (!this.held) {
+      this.medium = lead < 8 * GROUP;
+      this.entrySpeed = state.speed;
+      this.waiting = this.medium;
+      this.armed = lead >= 6 * GROUP && state.speed >= (this.medium ? 200 / 3.6 : 50);
+    }
     this.held += GROUP;
-    if (!this.armed || this.held < 4 * GROUP) return 1;
+    if (!this.armed) return 1;
+
+    // With six or seven commands queued, older throttle commands can
+    // still be accelerating the car. Cancel for this press if that happens
+    // or the queue drains before the first projected command.
+    if (this.waiting) {
+      if (lead < 6 * GROUP || state.speed > this.entrySpeed) {
+        this.armed = false;
+        return 1;
+      }
+      // Keep the initial half second at regular pressure. The dry coast-in
+      // tests put the start of the taper at or below 52 m/s.
+      if (this.held <= TICK_RATE / 2 || state.speed > 52) return 1;
+      this.waiting = false;
+    }
+    if (this.held < 4 * GROUP) return 1;
+
+    // A later drain returns to the table at the predicted command start.
+    // With no lead this equals the regular pedal.
+    if (this.medium && lead < 6 * GROUP) {
+      const start = Math.max(0, state.speed - lead / TICK_RATE * brakingAt(state.speed));
+      return .98 * brakePedalAt(start);
+    }
 
     // Project to the end of this hold. At the start of braking, some older
     // queued commands are still gas or coast. Never count them as braking.

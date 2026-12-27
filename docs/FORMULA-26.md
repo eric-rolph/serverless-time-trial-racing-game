@@ -61,24 +61,46 @@ Across 50 stops from 60, 100, 150, 200 and 250 km/h with five balance settings a
 
 ### Queued online brake commands
 
-Using current axle load for a future command made a dry 200 km/h stop with one 25 ms command queued longer, from 72.09 to 78.52 m. Online driving therefore keeps the speed table as its reference. When a Pro keyboard driver starts braking at 180 km/h or more with at least 200 ms of commands queued, the input can taper below that reference from the fourth held command onward. This applies only to a dry stock car in manual gears. The first three commands, fine control, handbrake, analog devices, touch, Easy and Normal keep their previous behavior.
+Using current axle load for a future command made a dry 200 km/h stop with one 25 ms command queued longer, from 72.09 to 78.52 m. Online driving therefore keeps the speed table as its reference. A dry stock car in Pro with manual gears can taper a sustained keyboard press below that reference. The rules use the speed visible to the input sampler when the press starts.
+
+- With less than 150 ms queued, the original table stays in control.
+- From 150 ms up to 200 ms exclusive, the press must start at 200 km/h or faster. The first half second stays on the regular table. The taper waits until the observed speed falls to 52 m/s or lower. If the car exceeds its entry speed or the queue falls below 150 ms before that first projected command, the press stays on the table. If the queue drains later, the controller uses the table at the estimated start of each shorter command.
+- At 200 ms or more, the existing taper can begin on the fourth command from 180 km/h.
+
+Fine control, handbrake, analog devices, touch, Easy and Normal keep their previous behavior.
 
 The input compares the scheduled tick of the driver's next 40 Hz command to the latest local car tick. It estimates speed at the end of each 25 ms hold using the measured deceleration curve. The estimate counts only time under the current key press. A dry pressure curve then limits the request before recording. It reads no wheel slip, opponent position or network messages. The driver still initiates and releases braking. Neither peer changes a committed command.
 
-The following pairs used the same dry oval launch to 210 km/h, then 28 coasting commands. The brake reached the car at 199.87 km/h. Travel starts with the first applied brake command and ends at 10 km/h. The queue depth is local simulation time ahead of the car, independent of network round-trip time.
+The following pairs compare the original speed table with the current controller. They used the same dry oval launch to 210 km/h, then 28 coasting commands. The brake reached the car at 199.87 km/h. Travel starts with the first applied brake command and ends at 10 km/h. The queue depth is local simulation time ahead of the car, independent of network round-trip time.
 
 | Queue at press | Previous travel | Current travel | Previous front lock | Current front lock |
 | --- | ---: | ---: | ---: | ---: |
 | 25 ms | 70.50 m | 70.50 m | 0 ms | 0 ms |
 | 100 ms | 76.11 m | 76.11 m | 2,005 ms | 2,005 ms |
+| 150 ms | 78.27 m | 75.20 m | 2,395 ms | 0 ms |
+| 175 ms | 78.68 m | 75.17 m | 2,478 ms | 0 ms |
 | 200 ms | 78.79 m | 76.36 m | 2,503 ms | 0 ms |
 | 500 ms | 78.95 m | 76.61 m | 2,550 ms | 0 ms |
 
 In an earlier trial two coast-in stops with 100 ms queued took 2.01 and 3.61 m longer. Keeping shorter queues on the original table avoids that regression. Locks can still occur with short queues or below the activation speed.
 
+#### Earlier validation at 200 ms and above
+
 The original 600 dry Pro straight stops used an oval and nine circuit files. Three files (`circuit1`, `week-902635` and `week-902640`) share the same centreline, banking and width samples. Eight combinations of road stations, starting conditions, speed and delay were identical, including both complete outputs. Counting each combination once leaves 592 pairs across an oval and seven circuit geometries. Of those, 411 shortened by 1.32–6.44 m and 181 ended in identical car states. The 411 changed stops averaged 3.39 m shorter. Front lock occurred in all 411 before the change and in eight afterward, for at most 338 ms. A further 162 unchanged stops still locked. These are local simulations of queued input. They exclude 14 baseline launches or straight runs that could not stay on track.
 
 In 320 fixed-duration turn entries the change affected 192. In those entries the number with front lock fell from 78 to zero, with pressure fully released 75–125 ms after the release command. At the same elapsed time the car could travel up to 1.22 m farther and carry up to 5.51 km/h more speed. Drivers may need to start braking earlier for a bend.
+
+#### Follow-up for 150 to under 200 ms
+
+The comparison used [the previous build](https://github.com/eric-rolph/serverless-time-trial-racing-game/commit/b3e4257fb0dd4639dc1edd33f8040786d2653eff) with the same car, track and first applied brake command. Each run measured front lock when either front slip ratio reached −0.99 or lower. This is a test of keyboard input timing. The physics, assist flags, replay commands and referee stayed the same.
+
+Four offline two-player races using the `online-delay` harness finished with matching results and simulation stamps. Their simulated round trips were 125, 143, 150 and 135 ms, with both peers sampled at 30 to 90 frames per second. The braking test replayed those command deadlines against the car on the oval, using both a coast and a throttle approach. It varied the launch speed from 214 to 264 km/h. These are simulated clocks. No packets crossed a real network.
+
+There were 240 paired straight stops. Counting each pair of final car hashes once left 160 distinct results. Of these, 105 were identical and 55 stopped 0.03 to 4.20 m shorter, averaging 3.01 m shorter. Of the 55 changed stops, all had front lock previously and 11 still had some lock. The throttle approaches stayed identical.
+
+The same timing profiles produced 96 fixed-duration turn entries. Of the 48 changed entries, front lock fell from 36 cases to 12. The brake released within 100 ms. At the same elapsed time the car could travel 0.41 m farther and carry 2.14 km/h more speed. Check the turn-in point before relying on a familiar braking marker.
+
+A wider change starting at 100 ms added up to 5.82 m to a throttle approach. An earlier version that kept tapering when a queue cleared added 5.93 m to one stop. Both were rejected. The controller still allows lock, including the 100 ms example above.
 
 ## Reproduce and improve
 
