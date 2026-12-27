@@ -56,6 +56,23 @@ export function report(run) {
       describe("Zandvoort", row.holdout);
       describe("Apex candidate", row.development.apex[2]);
     }
+    const stops = comparison.conditions.filter(r => r.development.brakeLimits);
+    if (stops.length) {
+      lines.push("", "#### Brake input at the entry speed crossing", "",
+        "Lead starts at pedal onset. The integral covers the next 200 ms from the crossing. " +
+        "Every trial must match all three Apex runs within the listed absolute differences. " +
+        "This tests pedal timing and demand only. Wheel torque can still differ.",
+        "", "| Case | Source | Lead (s) | Pedal fraction | Integral (fraction·s) |",
+        "|---|---|---:|---:|---:|");
+      for (const { id, development: d, holdout: h } of stops) {
+        const show = (label, o) => lines.push("| " + [id, label, range(o.brakeLeadS),
+          range(o.brakeAtEntry01), range(o.brakeIntegral200msS)].join(" | ") + " |");
+        show("Portland", d.reference);
+        show("Zandvoort", h.reference);
+        ["Original", "Accepted", "Candidate"].forEach((label, i) => show(label, d.apex[i]));
+        show("Allowed difference", d.brakeLimits);
+      }
+    }
     lines.push("", "#### Excluded from scoring", "");
     const exclusions = new Map();
     for (const { name, reason, id } of comparison.excluded) {
