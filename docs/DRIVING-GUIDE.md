@@ -141,7 +141,7 @@ Choose **Race** on the grid, set it up and press **Start race**.
 | Penalties, under **Race rules** | Auto warns against slow rivals and adds seconds against fast ones |
 
 - **Both wings** can open in a marked dry zone, even when you lead. They stay closed under a safety car or virtual safety car.
-- **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The limit in the pit lane is 80 km/h.
+- **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The limit in the pit lane is 80 km/h. Green at pit exit means the lane is open. Flashing blue warns of a car coming down the track. Check your mirrors before merging.
 - **The screen** shows five things at rest: the clock, the order, the menu button, the map with the number of the next turn, and one panel with speed, pedals and tyres. One message stands at a time. A small radar comes up only while a car is beside or behind you, and the gap to a rival only when you are within 1.5 seconds or a place has changed. The button above the order (or `F2`) changes between the gap to the next car, the gap to the first and the cars near you.
 - **Stewards** look at jump starts, contact, speeding in the pit lane and short cuts. The page after the race lists every decision.
 - **Review an incident** from the results. Open **Stewards & incidents** or **Incidents** and choose **Replay** beside the time. Tap the yellow time or press `J` to pause at the event or ruling. Press `Tab` to follow another car. Cockpit and helmet views put you back in your car. Switching to a rival from either view selects its T-Cam.

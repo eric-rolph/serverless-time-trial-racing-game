@@ -1837,7 +1837,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   const exitBlueLedMat = new THREE.MeshStandardMaterial({
     color: 0x0e2854,
     emissive: new THREE.Color(0x1c94ff),
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 0,
     roughness: 0.16,
     metalness: 0.08,
   });
@@ -2112,6 +2112,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   const outGantry = buildPitGantry(limitOutAlong + 2.2, "PIT EXIT · END 80", "MERGE CLEANLY", "#28e070", true);
   outGantry.name = "Pit exit gantry";
   group.add(outGantry);
+  group.userData.pitExitBlue = exitBlueLedMat;
 
   // High-vis PIT IN diverter bollard at pit-wall nose (helps spot pit entry from Turn N!)
   const nosePos = pitPos(-pitL * 0.5 - 1.35, 0, -6.10);
@@ -7252,6 +7253,8 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
   // the individual pit-prop draw calls down to a few batched draws with 0% visual diff.
   const protectedMats = new Set();
   if (ops?.userData?.jumbotronBeaconMat) protectedMats.add(ops.userData.jumbotronBeaconMat);
+  const exitBlue = pitVisuals?.userData.pitExitBlue;
+  if (exitBlue) protectedMats.add(exitBlue); // initially dark, keep the live lens out of static batching
   if (pitVisuals?.userData?.releaseLights) {
     const rl = pitVisuals.userData.releaseLights;
     if (rl.redMat) protectedMats.add(rl.redMat);
@@ -7719,6 +7722,11 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
     getPitCornerWorldPos,
     updatePitChoreography,
     tellPits: (state) => pitStops?.tell(state),
+    setPitExitWarning(approaching, seconds) {
+      // Pulse only the blue pair, independently of the green lane-open
+      // signal and the red/amber/green lamps at the service box.
+      if (exitBlue) exitBlue.emissiveIntensity = approaching ? 1.35 + 1.05 * Math.cos(seconds * 3 * Math.PI) : 0;
+    },
     updateJumbotrons: ops?.userData?.updateJumbotrons || null,
     jumbotronBeaconMat: ops?.userData?.jumbotronBeaconMat || null,
   };
