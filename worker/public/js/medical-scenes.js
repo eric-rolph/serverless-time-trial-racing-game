@@ -171,11 +171,11 @@ function lift(S, k) {
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
   holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
-  head.hand(L, S.on(AT.HEAD, 0.140, 0.147, -0.014), 0, "FLAT");
-  head.hand(R, S.on(AT.HEAD, -0.017, 0.264, 0.038), 0, "FLAT");
+  head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
+  head.hand(R, S.on(AT.HEAD, 0.010, 0.270, 0.061), 0, "FLAT");
   S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
-  S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.164, 0.084, 0.018), 0.64 * q, "FLAT"));
-  S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.091, 0.254, 0.049), 0.61 * q, "FLAT"));
+  S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.137, 0.080, 0.016), 0.64 * q, "FLAT"));
+  S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.094, 0.243, 0.050), 0.61 * q, "FLAT"));
   S.do(4.30 * q, () => head.hand(R, S.on(AT.HEAD, -0.174, 0.117, 0.022), 0.72 * q, "FLAT"));
   S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q,
     { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 }));
