@@ -8,7 +8,7 @@
 // Browser quirk: a device only appears in navigator.getGamepads() after you
 // interact with it once (press/turn it) — the setup panel says so.
 
-import { PedalGuard, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
+import { PedalGuard, BrakeFeedback, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
 export { computeAxleLock } from "./pedal-guard.js";
 import { ABS, TC } from "./online-pedals.js";
 import { OnlineControls } from "./online-controls.js";
@@ -273,6 +273,8 @@ export class Input {
     this.kbStability = new Stability();
     this.padStability = new Stability();
     this.guard = new PedalGuard();
+    this.keyBrakeFeedback=new BrakeFeedback();
+    this.brakeFeedback=null;
     this.brakeHelp = new BrakeHelp(); // the page tells it the circuit: brakeHelp.load(track, wet)
     this.spins = new SpinWatch();
     this.carSignals = new CarSignals();
@@ -411,6 +413,8 @@ export class Input {
     this.padBrake = 0;
     this.padStability?.reset();
     this.guard?.reset();
+    this.keyBrakeFeedback?.reset();
+    this.brakeFeedback=null;
     this.brakeHelp?.reset();
     this.drsOn = this.drsHeld = false;
     this.cornerUse = 0;
@@ -556,9 +560,9 @@ export class Input {
     return (this.kTcEnv < 0.94) || (this.padTcEnv < 0.94);
   }
 
-  /** True when either keyboard or controller ABS is actively modulating brake (< 0.94). */
+  /** The device that owns the actual pedal requested a slip-driven pressure release. */
   get absIntervening() {
-    return (this.kAbsEnv < 0.94) || (this.padAbsEnv < 0.94);
+    return !!this.brakeFeedback?.active;
   }
 
   /** Fine-control throttle target for Shift+W: holds LAUNCH_FINE_THROTTLE (0.58)
@@ -1255,6 +1259,7 @@ export class Input {
       ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
       : 1;
     const press = brPressed ? travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1) : 0;
+    this.brakePedal = press; // Driver movement before instructor pressure, cornering allowance and ABS.
     const brakeTarget = Math.max(press, help.brake) * (enabled && abs && !this._deferPedals ? pedalShare(use) : 1);
     // Below 4% slip, let the pedals take up normally. Throttle watches the
     // highest-spin rear tire; braking uses quadratic load-weighted front slip
@@ -1334,6 +1339,11 @@ export class Input {
       const floor = Math.min(nextBrake, brakeTarget, this.kBrake + brakeRise * dtSec, wet ? 0.10 : 0.15);
       brakeVal = Math.max(brakeVal, floor);
     }
+    if (absActive && !this._deferPedals) {
+      this.keyBrakeFeedback.observe(this.kBrake,Math.min(nextBrake,brakeTarget),brakeVal,
+        brakeStep,effLock>tel.frontLock,dtSec,press);
+    } else this.keyBrakeFeedback.off();
+    this.brakeFeedback=this.keyBrakeFeedback;
     this.kBrake = brakeVal;
     this.kAbsEnv = brHeld && this.kBrakeDemand ? this.kBrake / this.kBrakeDemand : 1;
 
@@ -1424,6 +1434,7 @@ export class Input {
     }
     this.padThrottle = gas;
     this.padBrake = brake;
+    this.brakePedal = brake;
     if (helped && !handbrake) {
       const help = this._helpBrake(aids, simState, brake);
       gas = Math.min(gas, help.gas);
@@ -1448,9 +1459,13 @@ export class Input {
       guard.gas = gas;
       guard.gasShare = 1;
     }
-    if (helped && aids.abs && speed > 2.5) this.stickBrake = guard.limitBrake(brake, tel, wet, dt, use);
+    if (helped && aids.abs && speed > 2.5) {
+      this.stickBrake = guard.limitBrake(brake, tel, wet, dt, use);
+      this.brakeFeedback=guard.feedback;
+    }
     else {
       this.stickBrake = brake;
+      guard.feedback.off();
       guard.brake = brake;
       guard.brakeShare = 1;
     }
@@ -1470,6 +1485,7 @@ export class Input {
     this.kThrottleDemand = this.kBrakeDemand = 0;
     this.kTcEnv = this.kAbsEnv = 1;
     this.kbStability.reset();
+    this.keyBrakeFeedback.off();
   }
   _dropStick() {
     this.padSteer = this.padThrottle = this.padBrake = 0;
@@ -1501,6 +1517,8 @@ export class Input {
     const s = this.steerSettings;
     const out = this._sampleOut;
     out.onlineAids = 0;
+    this.brakeFeedback=null;
+    this.brakePedal=undefined;
     this.rimActive = false;
     const hasKbDrive = this._hasKbDrive(), touch = this._touch;
     const kbMoving = hasKbDrive || Math.abs(this.kSteer) > 1e-4 || this.kThrottle > 1e-4 || this.kBrake > 1e-4;
@@ -1564,6 +1582,8 @@ export class Input {
             out.rawSteer = unclampedRigSteer !== null ? unclampedRigSteer : out.steer;
             out.throttle = rigThrottle !== null ? rigThrottle : kb.throttle;
             out.brake = rigBrake !== null ? rigBrake : kb.brake;
+            if(rigBrake!==null)this.brakePedal=rigBrake;
+            if(rigBrake!==null)this.brakeFeedback=null;
             // A rim may share the keyboard's pedals, or just one of them.
             if (rigBrake === null) out.onlineAids |= kb.onlineAids & ABS;
             if (rigThrottle === null) out.onlineAids |= kb.onlineAids & TC;
@@ -1582,7 +1602,10 @@ export class Input {
               if (wheel.abs && rigBrake !== null && (this._deferPedals || tel.speed > 2.5)) {
                 const demand = Math.max(rigBrake, help.brake);
                 if (this._deferPedals) { out.brake = demand; out.onlineAids |= ABS; }
-                else out.brake = this.guard.limitBrake(demand, tel, wet, dtSec, use);
+                else {
+                  out.brake = this.guard.limitBrake(demand, tel, wet, dtSec, use);
+                  this.brakeFeedback=this.guard.feedback;
+                }
               }
             }
             out.source = rawSteer !== null || rawThrottle !== null || rawBrake !== null ? "analog" : "keyboard";

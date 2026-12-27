@@ -210,7 +210,6 @@ class CornerTire {
 
     // Wheel-rotation tread roughness, flat-spot memory, breakaway squirm & unlock chirp state
     this.wheelPh = cornerIdx * 0.23;
-    this.shudderPh = cornerIdx * 0.37;
     this.hopPh = cornerIdx * 0.19;
     this.squirmPh = cornerIdx * 0.29;
     this.squirmEnv = 0;
@@ -522,15 +521,13 @@ class CornerTire {
       outSing = (tanh((singSum + 0.12 * singSum * singSum) * 0.84) + frontBodyLift) * singEnv * breath * 1.08;
     }
 
-    // --- STAGE 3A: Pre-Lock Threshold Shudder (15–21 Hz cyclic tread-grab warning) ---
-    let shudderMul = 1;
-    if (pre > 0.04 && lk < 0.85) {
-      const shRate = 15.0 + 6.0 * pre;
-      this.shudderPh += shRate * this.invSr;
-      if (this.shudderPh >= 1) this.shudderPh -= 1;
-      const shEnv = fade(pre, 0.04, 0.45) * (1 - lk);
-      shudderMul = 1 + 0.36 * shEnv * sin(TWO_PI * this.shudderPh);
-    }
+    // A stretched contact patch grips in irregular clusters, unlike a valve
+    // cycling. Reuse this wheel's tread and aggregate noise so a dry stop,
+    // a wet patch and the recovery all maintain continuous tread phase.
+    const grab = fade(pre, .075, .64) * (1 - lk);
+    const shudderMul = 1 + grab * (.37 * this.tearEnv + .23 * this.grainEnv + .11 * ouG - .13);
+    const tension = grab * (.60 + .40 * spNorm) * (1 - .32 * wet);
+    const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm));
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
@@ -589,7 +586,7 @@ class CornerTire {
       outWetSlip = this.wetSlipF.stepUnitBP((wn * 0.75 + pn * 0.25) * (0.65 + 0.35 * this.grainEnv)) * wEnv * 0.26;
     }
 
-    const total = ((outScrub + outSing) * shudderMul + outLock + outFlatSpot + outUnlockChirp + outWetSlip) * moveGate * loadGain;
+    const total = ((outScrub + outSing) * shudderMul + pull + outLock + outFlatSpot + outUnlockChirp + outWetSlip) * moveGate * loadGain;
 
     const dcOut = total - this.dcX + this.dcR * this.dcY;
     this.dcX = total;
@@ -934,7 +931,7 @@ export class TiresRoadSynth {
     // The values hold still for a whole block in the game, so they are read once
     let still = true;
     for (const k in p) if (p[k] && p[k].length > 1) { still = false; break; }
-    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, tempF, tempR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
+    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
       if (i === 0 || !still) {
@@ -955,6 +952,13 @@ export class TiresRoadSynth {
         pFR = get(p?.preLockFR, i, 0, 0, 1);
         tempF = get(p?.tempF, i, 80, 20, 140);
         tempR = get(p?.tempR, i, 80, 20, 140);
+        pRL = get(p?.preLockRL, i, 0, 0, 1);
+        pRR = get(p?.preLockRR, i, 0, 0, 1);
+        // A legacy capture may only contain axle averages.
+        tFL = get(p?.tempFL, i, 0, 0, 140) || tempF;
+        tFR = get(p?.tempFR, i, 0, 0, 140) || tempF;
+        tRL = get(p?.tempRL, i, 0, 0, 140) || tempR;
+        tRR = get(p?.tempRR, i, 0, 0, 140) || tempR;
         kerbLIn = get(p?.kerbL, i, 0, 0, 1);
         kerbRIn = get(p?.kerbR, i, 0, 0, 1);
         bumpLIn = get(p?.bumpL, i, 0, 0, 1);
@@ -1049,10 +1053,10 @@ export class TiresRoadSynth {
       // =====================================================================
       // OUTPUT 0: 4-CORNER RACING SLICK TIRES (Stereo L/R separation > 12 dB)
       // =====================================================================
-      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tempF, wet, this.offFL, dop);
-      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tempF, wet, this.offFR, dop);
-      const yRL = this.rl.step(speed, sRL, lRL, lkRL, 0, tempR, wet, this.offRL, dop);
-      const yRR = this.rr.step(speed, sRR, lRR, lkRR, 0, tempR, wet, this.offRR, dop);
+      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop);
+      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop);
+      const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop);
+      const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop);
 
       let tL = 0, tR = 0;
       const anyTire = yFL !== 0 || yFR !== 0 || yRL !== 0 || yRR !== 0 || Math.abs(this.dcTLy) > 1e-7 || Math.abs(this.dcTRy) > 1e-7;
@@ -1737,6 +1741,8 @@ if (typeof registerProcessor === "function") {
         { name: "lockRR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "preLockFL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "preLockFR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        ...["preLockRL", "preLockRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
+        ...["tempFL", "tempFR", "tempRL", "tempRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 140, automationRate: "k-rate" })),
         { name: "tempF", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },
         { name: "tempR", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },
         { name: "kerbL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
