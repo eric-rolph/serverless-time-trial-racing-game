@@ -245,14 +245,14 @@ try {
   await run();
   await page.keyboard.press("Escape");
   await $("again").waitFor();
-  assert.match(await $("pauseContext").textContent(), /19\/15 bars.*32%/);
+  assert.match(await $("pauseContext").textContent(), /32\/22 bars.*32%/);
   await $("again").click();
   await driving();
   assert.equal(await stock(), false);
   await run();
   await page.keyboard.press("i");
   await $("feedbackTab").click();
-  assert.ok(await save("saveRack", /-dry-w0-b0-g0-test-19-15-coast32\.csv$/) > 10);
+  assert.ok(await save("saveRack", /-dry-w0-b0-g0-test-32-22-coast32\.csv$/) > 10);
   await $("assistsTab").click();
   await $("rollBars").selectOption("1");
   await $("coastLock").selectOption("-1");
@@ -298,7 +298,7 @@ try {
   assert.match(await $("verdict").textContent(), /Test lap ·/);
   assert.match(await $("response").textContent(), /Best on this setup/);
   await shot("test-finish");
-  const suffix = /-dry-w0-b0-g0-test-27-7-coast12\.csv$/;
+  const suffix = /-dry-w0-b0-g0-test-40-14-coast12\.csv$/;
   const completeRows = await save("exportTest", suffix);
   assert.ok(completeRows > full.lap / 20, "missing finished telemetry");
   await $("menuSetup").click();
@@ -338,7 +338,7 @@ try {
   await run();
   assert.ok(await $("menu").isHidden(), "reconfiguring the test returned to Pause");
   await page.keyboard.press("Escape");
-  await save("exportTest", /-dry-w2-b1-g-1-test-19-15-coast32\.csv$/);
+  await save("exportTest", /-dry-w2-b1-g-1-test-32-22-coast32\.csv$/);
   await $("returnGrid").click();
   await onGrid();
   assert.ok(await stock());

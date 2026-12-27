@@ -14,8 +14,8 @@ earlier 1,350 kg car.
 | --- | ---: | ---: |
 | Spring | 40 kN/m | 46 kN/m |
 | Damper, bump / rebound | 3,380 / 4,420 N·s/m | 3,770 / 4,940 N·s/m |
-| Third spring, for both wheels moving together | 90 kN/m after 12 mm | 110 kN/m after 12 mm |
-| Anti-roll bar | 23 kN/m | 11 kN/m |
+| Third spring, for both wheels moving together | 145 kN/m after 10 mm (3,000 N·s/m) | 185 kN/m after 10 mm (3,900 N·s/m) |
+| Anti-roll bar | 36 kN/m | 18 kN/m |
 | Spring compression at rest | 36 mm | 45 mm |
 | Roll center height | 65 mm | 105 mm |
 

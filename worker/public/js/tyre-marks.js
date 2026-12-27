@@ -95,7 +95,7 @@ export class RivalTyres {
     this.effects = effects;
     this.eye = eye;
     this.own = own;
-    this.rows = Array.from({ length: 16 }, () => ({
+    this.rows = Array.from({ length: 32 }, () => ({
       last: -Infinity, at: new Vector3(), across: new Vector3(), length: 0,
     }));
     this.at = new Vector3();
@@ -121,7 +121,9 @@ export class RivalTyres {
     a.fromArray(track.center[i]).multiplyScalar(h).addScaledVector(this.dir.fromArray(track.center[j]), f)
       .addScaledVector(side, lat).addScaledVector(normal, roadH(lat / half) + .014);
 
-    const row = this.rows[slot], width = (w < 2 ? .127 : .159) * (1 + Math.min(.22, angle * .45));
+    const row = this.rows[slot];
+    if (!row) return;
+    const width = (w < 2 ? .127 : .159) * (1 + Math.min(.22, angle * .45));
     const consecutive = row.last === state.tick - STRIDE;
     row.last = state.tick;
     const dir = this.dir.subVectors(a, row.at), distance = dir.length();

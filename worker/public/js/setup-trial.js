@@ -11,7 +11,7 @@ export function testSetup(car, roll, coast) {
   const { wing, bias, gearing } = car;
   return Object.freeze({
     car: Object.freeze({ wing, bias, gearing }), roll, coast,
-    front: 23 + 4 * roll, rear: 11 - 4 * roll, lock: 22 + 10 * coast,
+    front: 36 + 4 * roll, rear: 18 - 4 * roll, lock: 22 + 10 * coast,
   });
 }
 

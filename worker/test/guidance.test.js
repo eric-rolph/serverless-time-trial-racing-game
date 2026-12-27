@@ -385,3 +385,21 @@ describe("a challenge", () => {
     expect(challengeText({ ms: 109120, circuit: "Orchard Yards" })).toBe("I drove 1:49.120 on Orchard Yards. Can you beat it?");
   });
 });
+
+describe("extended lap coaching rules", () => {
+  it("diagnoses front lockups and wrong apex gear when optional trace channels are present", () => {
+    const ref = drive();
+    const locked = drive({ apex: [14, 20, 20, 20] });
+    locked.lockupMask = new Uint8Array(BINS + 1);
+    for (let b = bin(160); b <= bin(240); b++) locked.lockupMask[b] = 1;
+    const advLock = adviceFor({ lap: locked, reference: ref, guide });
+    expect(advLock.rule).toBe("lockedBrakes");
+
+    const highGear = drive({ apex: [19, 20, 20, 20], top: [46, 50, 50, 50] });
+    ref.gear = new Uint8Array(BINS + 1).fill(3);
+    highGear.gear = new Uint8Array(BINS + 1).fill(3);
+    for (let b = bin(210); b <= bin(290); b++) highGear.gear[b] = 4;
+    const advGear = adviceFor({ lap: highGear, reference: ref, guide });
+    expect(advGear.rule).toBe("wrongGear");
+  });
+});

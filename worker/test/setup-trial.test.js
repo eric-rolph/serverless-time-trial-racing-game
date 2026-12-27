@@ -24,11 +24,11 @@ describe("an isolated test drive", () => {
     source.bias = 2;
     expect(choice.car.bias).toBe(-1);
     expect(Object.isFrozen(choice.car)).toBe(true);
-    expect(balanceName(choice)).toBe("19/15 bars · 32% coast");
-    expect(balanceName(stock)).toBe("23/11 bars · 22% coast");
-    expect(testSuffix(choice, true)).toBe("-wet-w2-b-1-g1-test-19-15-coast32");
-    expect(testSuffix(stock, false)).toBe("-dry-w2-b-1-g1-test-23-11-coast22");
-    expect(balanceName(testSetup(STOCK, 1, -1))).toBe("27/7 bars · 12% coast");
+    expect(balanceName(choice)).toBe("32/22 bars · 32% coast");
+    expect(balanceName(stock)).toBe("36/18 bars · 22% coast");
+    expect(testSuffix(choice, true)).toBe("-wet-w2-b-1-g1-test-32-22-coast32");
+    expect(testSuffix(stock, false)).toBe("-dry-w2-b-1-g1-test-36-18-coast22");
+    expect(balanceName(testSetup(STOCK, 1, -1))).toBe("40/14 bars · 12% coast");
     expect(() => testSetup({ ...custom, wing: 4 }, 0, 0)).toThrow();
     for (const value of [-2, 2, 0.1, NaN, undefined, true, "1"]) {
       expect(() => testSetup(custom, value, 0)).toThrow();

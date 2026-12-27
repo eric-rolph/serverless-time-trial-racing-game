@@ -64,7 +64,8 @@ export class RotorTelemetry {
   }
   step(sim, spin, contact, dt, demand, speed, along, wet, bias, gas) {
     const e=sim?.e, prev=this.pressure;
-    const pedal=clip(demand);
+    const raw=clip(demand);
+    const pedal=raw*(0.68+0.32*raw);
     // Four equal implicit substeps per 400 Hz tick. Also compute mean clamp
     // pressure over the tick so the first frame doesn't get full pad work.
     const k=1/(1+.25*dt/(pedal>=prev?.015:.010)), k2=k*k;

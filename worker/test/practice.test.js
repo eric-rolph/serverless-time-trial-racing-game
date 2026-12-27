@@ -168,9 +168,10 @@ describe("offline driving school", () => {
 
   it("rejects track cuts and a backwards crossing of the start line", () => {
     const attempt = () => ({ previous:.01, target:.07 });
-    for (const flag of [STATUS.ERROR, STATUS.LAP_INVALID, STATUS.OFF_TRACK]) {
+    for (const flag of [STATUS.ERROR, STATUS.LAP_INVALID, STATUS.LIMITS]) {
       expect(checkAttempt(attempt(), { lapProgress:.08 }, 10, flag)).toBe("Outside track limits");
     }
+    expect(checkAttempt(attempt(), { lapProgress:.02 }, 10, STATUS.OFF_TRACK)).toBeNull();
     expect(checkAttempt(attempt(), { lapProgress:.99 }, 10, STATUS.RUNNING)).toBe("Wrong direction");
     expect(checkAttempt(attempt(), { lapProgress:.02 }, TICK_RATE * 60, STATUS.RUNNING)).toBe("Time limit");
   });

@@ -230,7 +230,7 @@ it("records 20 Hz plus the exact finish without rendering or inventing a wheel c
   expect(hud.lapRows[0].slice(11,19)).toEqual(["0.010","0.000","0.030","0.020",61,60,63,62]);
   expect(hud.lapRows[0].slice(19,22)).toEqual(["342.00","",""]);
   expect(hud.lapRows[2].slice(19,23)).toEqual(["342.00","-0.90000",1,"-0.9990"]);
-  expect(hud.lapRows[2].slice(-4)).toEqual(Array(4).fill("39.00"));
+  expect(hud.lapRows[2].slice(51, 55)).toEqual(Array(4).fill("39.00"));
 });
 
 it("labels actual wheel sides on the +X start straight even if ABI order changes", () => {

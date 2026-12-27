@@ -489,4 +489,26 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
     for (let s = 1; s < N; ++s) expect(confirmed[s].stamp()).toBe(refStamp);
     hub.close();
   }, 60000);
+
+  it("restores room state across DO hibernation via exportSnapshot/restoreSnapshot and supports 32 RivalTyres slots", async () => {
+    const { RivalTyres } = await import("../public/js/tyre-marks.js");
+    const trails = new RivalTyres({ rivalSkid() {}, rivalSmoke() {} }, { x: 0, y: 0, z: 0 }, 0);
+    expect(trails.rows.length).toBe(32);
+
+    let now = 5000;
+    const hub1 = createRoomCore({ code: "H1BNT2", now: () => now, sendText: () => {}, sendBinary: () => {} });
+    hub1.handleText("p0", JSON.stringify({ t: "join", event: "ev", laps: 3, name: "Alice" }));
+    hub1.handleText("p1", JSON.stringify({ t: "join", event: "ev", laps: 3, name: "Bob" }));
+    const snap = hub1.exportSnapshot();
+    hub1.close();
+
+    const hub2 = createRoomCore({ code: "H1BNT2", now: () => now, sendText: () => {}, sendBinary: () => {} });
+    expect(hub2.restoreSnapshot(snap, new Set(["p0", "p1"]))).toBe(true);
+    expect(hub2.count).toBe(2);
+    expect(hub2.phase).toBe("lobby");
+    hub2.handleText("p0", JSON.stringify({ t: "ready", on: true }));
+    hub2.handleText("p1", JSON.stringify({ t: "ready", on: true }));
+    expect(hub2.phase).toBe("lights");
+    hub2.close();
+  });
 });

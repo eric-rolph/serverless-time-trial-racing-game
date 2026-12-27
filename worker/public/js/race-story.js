@@ -207,8 +207,14 @@ export class RaceStory {
     }
     for (const e of this.events) {
       if (e.type !== "stop" && e.type !== "out") continue;
-      const id = e.type === "out" ? e.who : e.other, p = this.chart.find((q) => q.at >= e.lap - 1 && q.ids.includes(id));
-      if (p && e.type === "out") out += `<text class="ax" x="${X(this.chart.filter((q) => q.ids.includes(id)).at(-1).at).toFixed(1)}" y="${Y(this.chart.filter((q) => q.ids.includes(id)).at(-1).ids.indexOf(id)) + 4}">×</text>`;
+      const id = e.type === "out" ? e.who : e.other;
+      if (e.type === "out") {
+        const last = this.chart.filter((q) => q.ids.includes(id)).at(-1);
+        if (last) out += `<text class="ax" x="${X(last.at).toFixed(1)}" y="${Y(last.ids.indexOf(id)) + 4}">×</text>`;
+      } else {
+        const p = this.chart.find((q) => q.at >= Math.max(0, e.lap - 1) && q.ids.includes(id));
+        if (p) out += `<circle class="stop" cx="${X(p.at).toFixed(1)}" cy="${Y(p.ids.indexOf(id)).toFixed(1)}" r="3"><title>Pit stop</title></circle>`;
+      }
     }
     return out + "</svg>";
   }

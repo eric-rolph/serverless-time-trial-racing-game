@@ -4,7 +4,8 @@ import { CAR, tyreCondition } from "./rival-pace.js";
 import { computePitLossAndRejoin, GOOD_STOP_SEC } from "./pit-lane.js";
 
 export const RIVAL_STOP_SEC = 3;
-export const replacementTyres = (compound, wet) => wet ? "W" : compound === "S" || compound === "W" ? "M" : "S";
+export const replacementTyres = (compound, wet, lapsLeft = 0) =>
+  wet ? "W" : (!wet && lapsLeft >= 8 && compound !== "H") ? "H" : compound === "S" || compound === "W" ? "M" : "S";
 
 /** Use the driver's pit-loss model with the rival's service time. Only credit
  * the part of the passage for which the rest of the field will still be slow. */

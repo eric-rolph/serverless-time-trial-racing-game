@@ -3047,7 +3047,7 @@ export class AIRaceManager {
               c.tireTempC = 66;
               c.plannedPitLap = 0;
               c.reactiveCoverLap = 0;
-              c.compound = replacementTyres(c.compound, this.wet);
+              c.compound = replacementTyres(c.compound, this.wet, Math.max(0, this.totalLaps - c.lap));
               c.pitPhase = "exiting";
             }
           } else {
@@ -3100,7 +3100,7 @@ export class AIRaceManager {
             if (stopping && c.v <= 1e-6) {
               c.v = c.ax = 0;
               c.pitPhase = "pitting";
-              c.pitTimer = RIVAL_STOP_SEC;
+              c.pitTimer = RIVAL_STOP_SEC + (c.damage > 0.2 ? Math.min(6.0, c.damage * 7.5) : 0);
               c.pitWait = 0;
             }
             if (c.pitProg >= totalSegs) {
@@ -3413,9 +3413,18 @@ export class AIRaceManager {
       c.tireWear = Math.min(1, c.tireWear + wearRate * comp.wear * tyreLoad(c.v * dt, absKNow) * (1 + 0.16 * c.dirtyAirLevel));
       const warmRef = this.wet ? 70 : 78;
       const targetTemp = this.wet ? 74 : 88;
-      if (c.tireTempC < targetTemp && c.v > 4) {
+      const isCaution = !!(this.vsc?.active || this.sc?.on);
+      if (isCaution) {
+        const coolTo = this.wet ? 54 : 62;
+        if (c.tireTempC > coolTo) c.tireTempC = Math.max(coolTo, c.tireTempC - 1.1 * dt);
+      } else if (c.v > 4) {
         const loadWork = clamp(c.v / 55, 0, 1) * (0.65 + 0.55 * clamp(absKNow * 45 + c.brake, 0, 1.4));
-        c.tireTempC = Math.min(targetTemp, c.tireTempC + (1.65 + 1.2 * loadWork) * dt);
+        const heatCap = targetTemp + Math.min(16, c.dirtyAirLevel * 10 + (slip !== 0 ? 8 : 0));
+        if (c.tireTempC < heatCap) {
+          c.tireTempC = Math.min(heatCap, c.tireTempC + (1.65 + 1.2 * loadWork) * dt);
+        } else if (c.tireTempC > targetTemp) {
+          c.tireTempC = Math.max(targetTemp, c.tireTempC - 0.85 * dt);
+        }
       }
       const coldDeficit = c.tireTempC < warmRef ? clamp((warmRef - c.tireTempC) / 24, 0, 1) : 0;
       const grip = comp.grip * tyreCondition(c.tireWear) * (1 - 0.07 * coldDeficit);
@@ -3784,9 +3793,11 @@ export class AIRaceManager {
     return (mine - theirs) * plan[at] * mul;
   }
 
-  /** The share of the brakes he adds in a lunge: more with more nerve, less in the rain and against the player. */
+  /** The share of the brakes he adds in a lunge: more with more nerve, less in the rain and against novice players. */
   _lunge(c) {
-    return c.spare * (0.5 + 0.5 * c.nerve) * (this.wet ? 0.6 : 1) * (c.atkIdx === PLAYER ? 0.6 : 1);
+    const lvl = levelFromSettings(this.settings);
+    const playerMul = lvl >= 85 ? 1.0 : lvl >= 60 ? 0.85 : 0.6;
+    return c.spare * (0.5 + 0.5 * c.nerve) * (this.wet ? 0.6 : 1) * (c.atkIdx === PLAYER ? playerMul : 1);
   }
 
   /** The lateral place an attack wants, or NaN. A driver commits once and then sees it through or gives it up. */
@@ -3818,13 +3829,16 @@ export class AIRaceManager {
       const quicker = his > 0 ? his / c.paceMs - 1 : 0; // share of a lap he could go faster
       const closing = c.v - hisV;
       const need = this.geom.totalLen * clamp(0.5 - 0.42 * c.nerve - 12 * Math.max(0, quicker), 0.04, 0.5);
-      if (!(closing > 2.2 || c.stalkDist > need * (oi === PLAYER ? 1.5 : 1))) return NaN;
+      const lvl = levelFromSettings(this.settings);
+      const stalkMul = lvl >= 85 ? 1.0 : lvl >= 60 ? 1.18 : 1.5;
+      const boldPlayer = lvl >= 85 ? (3 + 2 * c.nerve) : lvl >= 60 ? (2 + 1.8 * c.nerve) : (1 + 1.6 * c.nerve);
+      if (!(closing > 2.2 || c.stalkDist > need * (oi === PLAYER ? stalkMul : 1))) return NaN;
       if ((c.atkLook -= dt) > 0) return NaN; // ten times a second is often enough to think about it
       c.atkLook = 0.1;
       c.atkIdx = oi;
       c.atkSees = this._reach(c, env, obs.aheadDs, hisV);
       c.atkWay = this._toBrake;
-      if (c.atkSees > (oi === PLAYER ? 1 + 1.6 * c.nerve : 3 + 2 * c.nerve)) return NaN;
+      if (c.atkSees > (oi === PLAYER ? boldPlayer : 3 + 2 * c.nerve)) return NaN;
       c.atkOn = true;
       c.atkPhase = ATK_TOW;
       c.atkSide = 0;
@@ -3838,7 +3852,10 @@ export class AIRaceManager {
     c.atkT += dt;
     if (ds < -(player ? 8 : 6.2)) { // through
       c.atkOn = false; c.atkCool = 4; c.stalkDist = 0;
-      if (player) this._peaceSec = 20; // one at a time: nobody is passed by the whole queue in one straight
+      if (player) {
+        const lvl = levelFromSettings(this.settings);
+        this._peaceSec = lvl >= 85 ? 1.5 : lvl >= 60 ? 4 : 14;
+      }
       if (o && c.v > 15) { o.atkCool = 0; o.stalkIdx = c.idx; o.stalkDist = 900 * o.nerve; } // and the other one wants it back
       return NaN;
     }

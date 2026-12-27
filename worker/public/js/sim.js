@@ -321,6 +321,21 @@ export class Sim {
   /** Flat spot on tyre 0..3 from a long lock-up, 0..1. */
   tireFlat(i) { return this.e.sim_tire_flat ? this.e.sim_tire_flat(i) : 0; }
 
+  /** Brake rotor temperature in deg C (25 if unavailable). */
+  brakeTemp(i) { return this.e.sim_brake_temp?.(i) ?? 25; }
+
+  /** Hydraulic brake line pressure, 0..1. */
+  brakePressure() { return this.e.sim_brake_pressure?.() ?? 0; }
+
+  /** Wheel angular speed in rad/s. */
+  wheelOmega(i) { return this.e.sim_wheel_omega?.(i) ?? 0; }
+
+  /** 1 if wheel is in road contact, else 0. */
+  wheelContact(i) { return this.e.sim_wheel_contact?.(i) ?? 0; }
+
+  /** Cumulative energy harvested this lap in Joules. */
+  harvested() { return this.e.sim_harvested?.() ?? 0; }
+
   /** Track limits of this lap: how many excursions, the longest one, and the
    *  one under way (0 while a wheel is on the track). STATUS.LIMITS tells
    *  whether the lap still counts. */

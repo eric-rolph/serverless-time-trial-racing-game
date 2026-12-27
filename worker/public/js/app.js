@@ -2624,7 +2624,8 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   serviceEnabled: practice,
   onPitSpeeding: (_snap, speedKmh) => {
     audio.playTelemetryChime?.("pit_speeding");
-    engineer.notifyPitSpeeding(speedKmh, performance.now() * 0.001);
+    const pitLimitKmh = (ambience.userData.pitLane?.speedLimitMps ?? 22.2222) * 3.6;
+    engineer.notifyPitSpeeding(speedKmh, performance.now() * 0.001, pitLimitKmh);
     if (isLiveAiRace()) {
       aiPitSpeedingCount++;
       aiRace.stewards.add(aiRace, { reason: "pit_speed", text: "Too fast in the pit lane: 5 seconds added.", seconds: 5 });
@@ -9281,7 +9282,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack, 0);
       if (aiRace.phase === "racing" && sim.setDraftFactor) {
         const dirtyAir = aiRace.getPlayerDirtyAir?.(curr.speed) ?? aiRace.getPlayerAeroContext?.(null, curr.speed)?.dirtyAirAmt ?? 0;
-        const dragScale = Math.max(0.75, Math.min(1.05, aiRace.playerDraftDrag ?? 1.0));
+        const dragScale = Math.max(0.75, Math.min(1.0, aiRace.playerDraftDrag ?? 1.0));
         const dirtyFrontScale = 1.0 - dirtyAir * 0.14;
         const frontAeroScale = Math.max(0.76, Math.min(1.0, Math.min(aiRace.playerDraftAero ?? 1.0, dirtyFrontScale)));
         sim.setDraftFactor(dragScale, frontAeroScale);
@@ -9320,7 +9321,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       ffb.sample(rackNm * fade * handover, DT_MS / 1000, _ffbHints);
     }
     const isLapDone = (status & STATUS.LAP_COMPLETE) !== 0;
-    const refPedal = (!drill && !isLiveAiRace() && ghost && ((ticks.length % 20 === 0) || isLapDone))
+    const refPedal = (!drill && !isLiveAiRace() && ghost && ((ticks.length % 4 === 0) || isLapDone))
       ? referenceAt(ghost, curr.lapProgress)
       : null;
     telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg);
@@ -9788,7 +9789,7 @@ function drawRaceReplayFrame(now, dtMs) {
   if (motion?.linVel) _rrFwd.fromArray(motion.linVel);
   else _rrFwd.set(0, 0, p.speed).applyQuaternion(car.quaternion);
   _rrFwd.toArray(_rrFxState.linVel);
-  _rrFx.frozen = playerGone || !(rv.playing && lighting.wetness > 0.3); // rain falls and the wheels throw spray while it plays
+  _rrFx.frozen = playerGone || !rv.playing; // rain, spray, smoke, sparks and exhaust play live in race replays
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
@@ -10611,6 +10612,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (dualSense?.connected) {
     const contacts = roadContactMask(curr.wheels, _subtickLoads, _hapticsParams.partFlags);
     triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed);
+    _dsParams.frontUtil = (contacts & 3) ? Math.max(_audioTireUtil[0] ?? 0, _audioTireUtil[1] ?? 0) : 0;
+    _dsParams.wetness = lighting.wetness ?? 0;
     _dsParams.brake = lastBrake;
     _dsParams.throttle = lastThrottle;
     _dsParams.speed = curr.speed;
@@ -11870,6 +11873,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
     _engTel.raceElapsedSec = isLiveAiRace() ? (aiRace.raceElapsedMs * 0.001) : (ticks.length * DT_MS * 0.001);
     _engTel.neutral = isLiveAiRace() && aiRace.vsc.active;
+    _engTel.vscActive = isLiveAiRace() && Boolean(aiRace.vsc?.active && !aiRace.vsc?.ending);
+    _engTel.scActive = isLiveAiRace() && Boolean(aiRace.sc?.on && !aiRace.sc?.going);
+    _engTel.ersSoc = sim.energy ? sim.energy() : -1;
+    _engTel.tireWear = sim.tireWear ? Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3)) : 0;
+    _engTel.lapsRemaining = isLiveAiRace() ? Math.max(0, aiRace.totalLaps - (aiRace.playerLap ?? 1) + 1) : 0;
     _engTel.rivalLockupAhead = false;
     _engTel.rivalLockupCode = "";
     if (isLiveAiRace() && aiRace.cars.length) {

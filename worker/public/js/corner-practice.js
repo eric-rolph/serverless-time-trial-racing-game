@@ -30,16 +30,46 @@ export function cornerPractice(guide, recording, index) {
   return { start, finish, target, recording, gates, number:index+1, best:null, attempts:0 };
 }
 
-// Fast-forward a *fresh* instance through verified controls. A pose alone
-// cannot restore contact patches, wheel spin, temperatures or gear changes.
+const _cornerCache = new WeakMap();
+const CORNER_CACHE_MAX = 24;
+
+function getCornerCache(recording) {
+  let map = _cornerCache.get(recording);
+  if (!map) {
+    map = new Map();
+    _cornerCache.set(recording, map);
+  }
+  return map;
+}
+
+// Fast-forward a *fresh* instance through verified controls, caching the WASM
+// linear-memory snapshot so retries restore bit-identically in <5 ms.
 export async function prepareCorner(track, exercise, signal, progress, worldColliders = null) {
+  const { recording, start } = exercise;
+  for (const gate of exercise.gates) gate.actual = null;
+  const cache = recording ? getCornerCache(recording) : null;
+  const cacheKey = `${start}:${track.bytes.byteLength}:${worldColliders?.length ?? -1}`;
+  const cached = cache?.get(cacheKey);
+  if (cached) {
+    signal.throwIfAborted();
+    const sim = await Sim.instantiate();
+    sim.wet = !!recording.wet;
+    const needed = cached.bytes.byteLength - sim.e.memory.buffer.byteLength;
+    if (needed > 0) sim.e.memory.grow(Math.ceil(needed / 65536));
+    new Uint8Array(sim.e.memory.buffer, 0, cached.bytes.byteLength).set(cached.bytes);
+    sim._trackPtr = cached.trackPtr;
+    sim._trackCap = cached.trackCap;
+    sim._colliderPtr = cached.colliderPtr;
+    sim._colliderCap = cached.colliderCap;
+    sim._view = null;
+    progress(1);
+    return sim;
+  }
   const sim = await Sim.instantiate();
-  sim.loadTrack(track.bytes, exercise.recording.wet);
+  sim.loadTrack(track.bytes, recording.wet);
   const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
   if (colliders.length) sim.registerColliders?.(colliders);
-  const { recording, start } = exercise;
   if (recording.setup) sim.setSetup(recording.setup);
-  for (const gate of exercise.gates) gate.actual = null;
   const ticks = recording.ticks;
   let slice = performance.now();
   for (let i = 0; i < start; ++i) {
@@ -55,11 +85,21 @@ export async function prepareCorner(track, exercise, signal, progress, worldColl
     }
   }
   signal.throwIfAborted();
+  if (cache && start > 0) {
+    if (cache.size >= CORNER_CACHE_MAX) cache.delete(cache.keys().next().value);
+    cache.set(cacheKey, {
+      bytes: new Uint8Array(sim.e.memory.buffer).slice(),
+      trackPtr: sim._trackPtr,
+      trackCap: sim._trackCap,
+      colliderPtr: sim._colliderPtr,
+      colliderCap: sim._colliderCap,
+    });
+  }
   return sim;
 }
 
 export function checkAttempt(exercise, state, tick, status) {
-  if (status & (STATUS.OFF_TRACK | STATUS.LAP_INVALID | STATUS.ERROR)) return "Outside track limits";
+  if (status & (STATUS.LIMITS | STATUS.LAP_INVALID | STATUS.ERROR)) return "Outside track limits";
   const finished = status & STATUS.LAP_COMPLETE;
   if (!finished && state.lapProgress > exercise.previous + .1) return "Wrong direction";
   for (const gate of exercise.gates ?? []) {

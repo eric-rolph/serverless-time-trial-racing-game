@@ -28,7 +28,7 @@ const VIEW_G_LIMIT = 3.5;
 function sampleAcceleration(out, previous, state, dt, alpha) {
   const v = state.linVel;
   const ax = (v[0] - previous[0]) / dt;
-  const ay = (v[1] - previous[1]) / dt;
+  const ay = (v[1] - previous[1]) / dt + GRAVITY;
   const az = (v[2] - previous[2]) / dt;
   // Rotate the velocity difference by the inverse chassis quaternion.
   const q = state.quat;
@@ -54,7 +54,7 @@ function dialScale(radius, lat, lon) {
   return radius / Math.max(G_METER_MAX, Math.hypot(lat, lon));
 }
 
-const ROW_STRIDE = 55;
+const ROW_STRIDE = 69;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
 // 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
 const G_TRAIL_BUCKETS = Object.freeze([
@@ -81,6 +81,10 @@ const CSV_HEADER = [
   "surface", ...TIRE_CHANNELS.flatMap(([, quantity, unit]) =>
     WHEEL_NAMES.map(name => quantity + "_" + name + unit)),
   "compression_fl_mm", "compression_fr_mm", "compression_rl_mm", "compression_rr_mm",
+  "brake_temp_fl_c", "brake_temp_fr_c", "brake_temp_rl_c", "brake_temp_rr_c",
+  "brake_pressure", "ers_soc", "drs_open",
+  "tire_wear_fl", "tire_wear_fr", "tire_wear_rl", "tire_wear_rr",
+  "pos_x_m", "pos_y_m", "pos_z_m",
 ].join(",");
 
 function formatRow(buf, base) {
@@ -126,6 +130,22 @@ function formatRow(buf, base) {
   row[52] = buf[base + 52].toFixed(2);
   row[53] = buf[base + 53].toFixed(2);
   row[54] = buf[base + 54].toFixed(2);
+  for (let k = 0; k < 4; k++) {
+    const bt = buf[base + 55 + k];
+    row[55 + k] = Number.isFinite(bt) ? bt.toFixed(1) : "";
+  }
+  const bp = buf[base + 59], es = buf[base + 60], dr = buf[base + 61];
+  row[59] = Number.isFinite(bp) ? bp.toFixed(4) : "";
+  row[60] = Number.isFinite(es) ? es.toFixed(4) : "";
+  row[61] = Number.isFinite(dr) ? dr.toFixed(3) : "";
+  for (let k = 0; k < 4; k++) {
+    const tw = buf[base + 62 + k];
+    row[62 + k] = Number.isFinite(tw) ? tw.toFixed(4) : "";
+  }
+  for (let k = 0; k < 3; k++) {
+    const px = buf[base + 66 + k];
+    row[66 + k] = Number.isFinite(px) ? px.toFixed(3) : "";
+  }
   return row;
 }
 
@@ -573,7 +593,16 @@ export class TelemetryHUD {
       buf[base + 43 + k] = fnGrip ? (fnGrip.call(sim, idx) ?? NaN) : NaN;
       buf[base + 47 + k] = fnUtil ? (fnUtil.call(sim, idx) ?? NaN) : NaN;
       buf[base + 51 + k] = tire.compression * 1000;
+      buf[base + 55 + k] = sim.brakeTemp ? sim.brakeTemp(idx) : NaN;
+      buf[base + 62 + k] = sim.tireWear ? sim.tireWear(idx) : NaN;
     }
+    buf[base + 59] = sim.brakePressure ? sim.brakePressure() : NaN;
+    buf[base + 60] = sim.energy ? sim.energy() : NaN;
+    buf[base + 61] = sim.drsOpen ? sim.drsOpen() : NaN;
+    const p = state.pos;
+    buf[base + 66] = p ? p[0] : NaN;
+    buf[base + 67] = p ? p[1] : NaN;
+    buf[base + 68] = p ? p[2] : NaN;
     this._lapCount++;
     this._lapRowsCache = null;
   }

@@ -1285,6 +1285,36 @@ float sim_tire_flat( uint32_t wheel )
 	return w ? w->flat : 0.0f;
 }
 
+float sim_brake_temp( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->t_brake : 25.0f;
+}
+
+float sim_brake_pressure( void )
+{
+	const Sim* sim = &g_sim;
+	return ( sim->world_valid && sim->vehicle.valid ) ? sim->vehicle.brake_pressure : 0.0f;
+}
+
+float sim_wheel_omega( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->omega : 0.0f;
+}
+
+uint32_t sim_wheel_contact( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return ( w && w->in_contact ) ? 1u : 0u;
+}
+
+float sim_harvested( void )
+{
+	const Sim* sim = &g_sim;
+	return ( sim->world_valid && sim->vehicle.valid ) ? sim->vehicle.recovered : 0.0f;
+}
+
 uint32_t sim_tire_surface( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
@@ -1471,9 +1501,16 @@ void sim_set_draft_factor( float drag_scale, float front_aero_scale )
 	{
 		return;
 	}
-	sim->vehicle.draft_drag_scale = ( drag_scale >= 0.80f && drag_scale <= 1.0f ) ? drag_scale : 1.0f;
-	sim->vehicle.draft_front_aero_scale =
-		( front_aero_scale >= 0.82f && front_aero_scale <= 1.0f ) ? front_aero_scale : 1.0f;
+	if ( !( drag_scale == drag_scale ) )
+	{
+		drag_scale = 1.0f;
+	}
+	if ( !( front_aero_scale == front_aero_scale ) )
+	{
+		front_aero_scale = 1.0f;
+	}
+	sim->vehicle.draft_drag_scale = b3ClampFloat( drag_scale, 0.75f, 1.0f );
+	sim->vehicle.draft_front_aero_scale = b3ClampFloat( front_aero_scale, 0.76f, 1.0f );
 }
 
 void sim_pit_repair( void )

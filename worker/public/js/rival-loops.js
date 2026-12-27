@@ -54,7 +54,7 @@ function hash(id, fallback = 0) {
 /** Small lasting differences between the cars: pitch within 1.5 %, tone within 2 dB, own start in the loop. */
 export function rivalVoiceOf(id, fallback = 0) {
   const h = hash(id, fallback);
-  return { detune: 1 + (((h & 1023) / 1023) * 2 - 1) * 0.0036, tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
+  return { detune: 1 + (((h & 1023) / 1023) * 2 - 1) * 0.012, tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
 }
 
 /** The player's own engine, or the older one where that does not load. */

@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { RotorTelemetry, discHeat } from "../public/js/rotor-telemetry.js";
+import { Sim } from "../public/js/sim.js";
+import { flatOval } from "../../tools/car_table.mjs";
 
 describe("Pressure and rotor heat for brake audio", () => {
   const dt=1/400,four=[1,1,1,1];
@@ -7,9 +10,10 @@ describe("Pressure and rotor heat for brake audio", () => {
     const r=new RotorTelemetry();
     let actual=0;
     for(const demand of [1,1,1,.71,.8,.1,0,0,.8,1,.7,0,...new Array(53).fill(0)]){
+      const pedal=demand*(0.68+0.32*demand);
       for(let sub=0;sub<4;sub++) {
-        const tau=demand>=actual?.015:.010;
-        actual+=dt/4/(tau+dt/4)*(demand-actual);
+        const tau=pedal>=actual?.015:.010;
+        actual+=dt/4/(tau+dt/4)*(pedal-actual);
       }
       r.step(null,four,four,dt,demand,10,10,0,0,0);
       expect(r.pressure).toBeCloseTo(actual,10);
@@ -20,7 +24,7 @@ describe("Pressure and rotor heat for brake audio", () => {
     const r=new RotorTelemetry();
     for(let n=0;n<400;n++)r.step(null,[0,160,30,30],four,dt,.7,55,55,0,0,0);
     expect(r.celsius[0]).toBeLessThan(150);
-    expect(r.celsius[1]).toBeGreaterThan(240);
+    expect(r.celsius[1]).toBeGreaterThan(230);
     expect(r.power[0]).toBe(0);
     const now=r.celsius.slice();
     for(let n=0;n<800;n++)r.step(null,[0,0,0,0],four,dt,1,0,0,0,0,0);
@@ -62,7 +66,8 @@ describe("Pressure and rotor heat for brake audio", () => {
     expect(r.pressure).toBe(pressure);
     expect([...r.heat]).toEqual([...new Float32Array(4).fill(discHeat(250))]);
     r.observe(frame(4551, 6.60 - 2*Math.PI), null, pedal, dt);
-    expect(r.pressure).toBeCloseTo(.8 + (pressure - .8) / (1 + dt / 4 / .015) ** 4, 10);
+    const target = .8 * (0.68 + 0.32 * .8);
+    expect(r.pressure).toBeCloseTo(target + (pressure - target) / (1 + dt / 4 / .015) ** 4, 10);
     expect(r.omega[0]).toBeCloseTo(80, 7);
     expect(r.celsius[0]).toBeGreaterThan(250);
   });
@@ -93,5 +98,26 @@ describe("Pressure and rotor heat for brake audio", () => {
     r.observe(frame(3, .55), { partFlags: () => 1 << 10 }, pedal, dt);
     expect(r.power[0]).toBe(0);
     expect(r.power[1]).toBeGreaterThan(0);
+  });
+
+  it("reads the five kernel telemetry exports directly and clamps draft factors instead of resetting", async () => {
+    const wasm = readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url));
+    const sim = await Sim.instantiate(new WebAssembly.Module(wasm));
+    sim.loadTrack(flatOval(), false);
+    for (const fn of ["brakeTemp", "brakePressure", "wheelOmega", "wheelContact", "harvested"]) {
+      expect(typeof sim[fn]).toBe("function");
+    }
+    sim.setDraftFactor(0.75, 0.76);
+    const r = new RotorTelemetry();
+    for (let k = 0; k < 20; k++) {
+      sim.step(0, 0, 45000, 0);
+      r.observe(sim.state(), sim, { brake: 45000, throttle: 0 }, dt, 0, 0);
+    }
+    expect(r.measured).toBe(true);
+    expect(sim.brakePressure()).toBeGreaterThan(0);
+    expect(sim.brakeTemp(0)).toBeGreaterThanOrEqual(25);
+    expect(Number.isFinite(sim.wheelOmega(0))).toBe(true);
+    expect([0, 1]).toContain(sim.wheelContact(0));
+    expect(sim.harvested()).toBeGreaterThanOrEqual(0);
   });
 });

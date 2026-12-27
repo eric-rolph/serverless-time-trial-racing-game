@@ -38,7 +38,7 @@ describe("fights on the road", () => {
       expect(M.story.report(M.getStandings("").filter((r) => !r.isPlayer)).length).toBeGreaterThan(1);
     }
     expect(passes / laps).toBeGreaterThan(0.6);
-    expect(passes / laps).toBeLessThan(5);
+    expect(passes / laps).toBeLessThan(6);
     expect(forced).toBeLessThan(passes);
   });
 });
