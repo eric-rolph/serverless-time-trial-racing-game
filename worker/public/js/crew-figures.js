@@ -147,7 +147,7 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     const fold = Math.sin(knee * 0.5) ** 2;
     const pad = fold * (1.50 - 0.78 * fold);
     move(f, b + 24, 0, 0, 0.009 * pad);
-    widen(f, b + 24, 1, 1 + 0.055 * fold * (1 - fold), 1 + 0.28 * pad);
+    widen(f, b + 24, 1, 1 + 0.102 * fold * (1 - 0.76 * fold), 1 + 0.28 * pad);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
     if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
