@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GridPractice, practiceDriver } from "../public/js/grid-practice.js";
 import { OnlineWorld } from "../public/js/online-world.js";
+import { startInputClock } from "../public/js/online-race.js";
 import { OnlineTape, replayReview } from "../public/js/online-review.js";
 import { gridLabel } from "../public/js/online-field.js";
 import { onlineGridSlot } from "../public/js/online-grid-layout.js";
@@ -32,6 +33,20 @@ async function practice(cars = 2, laps = 1, sample = () => park) {
 }
 
 describe("local grid practice", () => {
+  it("collects between paints without running the peer recovery path", async () => {
+    const { r, draw, advance } = await practice();
+    draw(3207.5);
+    const tick = r.world.tick, next = r.next, recover = vi.fn();
+    vi.useFakeTimers();
+    const stop = startInputClock(r, undefined, recover);
+    try {
+      advance(175);
+      vi.advanceTimersByTime(25);
+      expect(r.next - next).toBe(7);
+      expect(r.world.tick).toBe(tick);
+      expect(recover).not.toHaveBeenCalled();
+    } finally { stop(); vi.useRealTimers(); }
+  });
 
   it.each([200, 710])("drops stale throttle when interrupted after %i ms without a draw", async lag => {
     const gas = { ...park, throttle: 65535, brake: 0 };

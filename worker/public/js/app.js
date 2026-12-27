@@ -5511,6 +5511,18 @@ online = onlineRoom({
   event: eventKey, archive, replayOnly: !!pastCircuit,
   pausePractice: showGridPause,
   observeHardware: () => input.observeOnlineHardware(),
+  advanceVerified(r, now) {
+    if (r !== online?.race || r.practice || document.hidden || countdownMs > 0 || frozen ||
+        graphicsLost || !frames.running || finishFilm || !running()) return;
+    try {
+      // Keep the wheel neutral until there is a picture to drive from.
+      ffb?.release();
+      advance(0, now, true);
+    } catch (error) {
+      console.error(error);
+      r.fail("Driving stopped. Race void.");
+    }
+  },
   enabled: () => !started && !wet && !graphicsLost && !document.body.classList.contains("loading"),
   async prepare(r) {
     if (pastCircuit) throw Error("Replay only on past circuits.");
@@ -8727,7 +8739,7 @@ function raceFlags(flags, raw) {
   return flags;
 }
 /** Step physics by dtMs of wall time. Apart from the frame, so that tests can step it when frames are throttled. */
-function advance(dtMs, frameEndMs = Infinity) {
+function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
   if (graphicsLost || viewer || raceReplayViewer || preparing || !started || !running()) return;
   const match = online?.race;
   if (match && match.phase !== "lights" && match.phase !== "live") return;
@@ -9068,7 +9080,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     const excludeFromAuto = lastOffTrack || pitMgr.onPitAsphalt || after.out.cut || carGivenUp ||
       sim.impacts?.().length > 0 || sim.damage(0) > DAMAGE_DELTA_MIN || Math.abs(curr.speed - prev.speed) > IMPACT_DV;
     rackTrace.record(rackNm, curr.speed, q.steer, excludeFromAuto, lockDeg);
-    const drivingWheel = ffb && !input.kbAssist.keyboardOnly;
+    const drivingWheel = !betweenFrames && ffb && !input.kbAssist.keyboardOnly;
     if (drivingWheel) {
       for (let wi = 0; wi < 4; wi++) _wheelDmgArr[wi] = sim.wheelDamage?.(wi) ?? 0;
     }

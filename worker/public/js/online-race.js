@@ -101,6 +101,7 @@ export class OnlineRace {
     this.latest = this.waitAt = null;
     this.stalls = this.worstWait = this.reserve = 0;
     this.lastPump = this.frameMs = null;
+    this.bridged = 0;
     this.arrivals = [];
     this.jitter = this.trim = this.wakeLag = 0;
     // Only negotiated buffers can contain probe padding. A fixed delay
@@ -328,8 +329,8 @@ export class OnlineRace {
     }).catch(() => this.fail());
   }
   get remaining() { return this.zero - this.now(); }
-  // The display and the input timer share one cursor. Only the display
-  // may open the lights, budget ticks or step the simulation.
+  // The display and input timer share one cursor. Only the display
+  // can open the lights. A timer cannot start a race on its own.
   get nextInputAt() {
     return this.phase === "live" && this.next < this.maxGroups ? this.zero + this.next * MS : Infinity;
   }
@@ -337,13 +338,40 @@ export class OnlineRace {
     if (this.phase !== "live") return;
     const elapsed = now - this.zero;
     const lag = elapsed - this.delay - this.world.tick * STEP;
-    if (lag + this.trim > MAX_LAG || this.checks.size > 2) return this.fail(late);
+    if (lag + this.trim + this.bridged > MAX_LAG || this.checks.size > 2) return this.fail(late);
     while (this.next < this.maxGroups && this.next * MS <= elapsed) {
       if (this.next - Math.floor(this.world.tick / GROUP) >= WINDOW) return this.fail(late);
       const i = this.next++;
       this.collect(i, this.next === this.maxGroups || this.next * MS > elapsed);
     }
     return lag;
+  }
+  // If painting stalls but the input timer still runs, spend at most one
+  // group per due wake. Keep the network cushion, never use launch trim,
+  // and do not manufacture a missing-input stall while waiting for a paint.
+  bridgeFrame(now, lag, advance) {
+    if (!advance || this.phase !== "live" || this.lastPump == null || !this.world.tick) return;
+    const gap = now - this.lastPump;
+    if (gap < 2 * MS || gap > 250) return;
+    const tick = this.world.tick;
+    let count = Math.min(GROUP, Math.floor((lag - this.reserve) / STEP));
+    if (!(count > 0)) return;
+    const i = Math.floor(tick / GROUP), first = this.frames.get(i);
+    if (!first?.own || !first.other) return;
+    const left = GROUP - tick % GROUP;
+    if (count > left) {
+      const next = this.frames.get(i + 1);
+      if (!next?.own || !next.other) count = left;
+    }
+    this.budget = count * STEP;
+    try {
+      advance(this, now);
+    } finally {
+      // Count time already advanced against both the next frame's budget
+      // and the original display timeout. Never hide a prolonged blackout.
+      this.bridged += (this.world.tick - tick) * STEP;
+      this.budget = 0;
+    }
   }
   pump() {
     const now = this.now();
@@ -390,7 +418,9 @@ export class OnlineRace {
     const limit = Math.max(MS, STEP * Math.ceil(1.6 * (this.frameMs ?? MS) / STEP));
     // A short paint following a long frame can otherwise spend nearly
     // two frames of physics at once. Carry the rest of the debt forward.
-    this.budget = Math.min(target, limit, this.world.tick ? gap + MS / 2 : limit);
+    const remaining = Math.max(0, gap + MS / 2 - this.bridged);
+    this.budget = Math.min(target, limit, this.world.tick ? remaining : limit);
+    this.bridged = 0;
     if (gap > 0) this.frameMs += (Math.min(gap, 2 * this.frameMs, 125) - this.frameMs) / 8;
   }
   // The render loop may request fewer ticks. No frame can make time run
@@ -464,7 +494,7 @@ export class OnlineRace {
 // Wake for the next 25 ms input slot even if a slow display has no
 // frame due. Always recheck the local deadline. Late timers and drawing
 // in the same turn can never sample or publish the same slot twice.
-export function startInputClock(race, observeHardware) {
+export function startInputClock(race, observeHardware, advance) {
   let timer, cancelled = false;
   function arm() {
     const at = race.nextInputAt;
@@ -473,7 +503,9 @@ export function startInputClock(race, observeHardware) {
   function wake() {
     if (cancelled || race.phase !== "live") return;
     if (race.nextInputAt <= race.now()) observeHardware?.();
-    race.collectDue();
+    const before = race.next, now = race.now();
+    const lag = race.collectDue(now);
+    if (advance && race.next > before) race.bridgeFrame?.(now, lag, advance);
     arm();
   }
   arm();
