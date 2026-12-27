@@ -670,6 +670,7 @@ export class EngineAudio {
     this._cornerLoads = new Float32Array(4);
     this._cornerLocks = new Float32Array(4);
     this._cornerPreLocks = new Float32Array(4);
+    this._cornerBite = new Float32Array(4);
     this._cornerRolls = new Float32Array(4);
     this._cornerComps = new Float32Array(4);
     this._cornerDComps = new Float32Array(4);
@@ -5160,7 +5161,7 @@ export class EngineAudio {
     const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
     const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
-    target(this.gearLevel, isNeutralGear ? 0 : moving * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul, t);
+    const meshLevel = moving * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;
 
     // Unified shiftCueRpm (default 7180) & manual-shift over-rev 2950 Hz double-chirp warning
     const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180), 4000, 8200);
@@ -5319,6 +5320,10 @@ export class EngineAudio {
     const cornerLoads = this._cornerLoads;
     const cornerLocks = this._cornerLocks;
     const cornerPreLocks = this._cornerPreLocks;
+    const cornerBite = this._cornerBite;
+    const absEnabled = extras?.absEnabled !== false;
+    const absActive = !idle && absEnabled && !!extras?.absActive;
+    const pressure = absActive ? clamp(finite(extras?.absRelief, 0)) : 0;
     const cornerRolls = this._cornerRolls;
     const cornerTemps = this._cornerTemps;
     const threshLo = wet > 0.35 ? 0.055 : 0.075;
@@ -5362,6 +5367,17 @@ export class EngineAudio {
       const lk = rolling ? fade(-sr, lockLo, 0.72) : 0;
       cornerLocks[c] = lk;
       cornerPreLocks[c] = rolling && resisting ? fade(-sr, threshLo, threshHi) * (1 - lk) : 0;
+      // Use measured slip here, not the larger utilisation proxy. A loaded
+      // tire can carry a lot of force in a bend without beginning to slide.
+      const pre = cornerPreLocks[c];
+      const stretch = fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84));
+      const brakeBite = stretch * (1 - .86 * pressure);
+      const lateral = Math.abs(lat);
+      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(lateral, 1, 1.45));
+      const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
+        fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .29));
+      cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
+        fade(cornerLoads[c], .03, .38) : 0;
       cornerTemps[c] = clamp(finite(sim?.tireTemp?.(idx), 80), 20, 140);
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
@@ -5370,8 +5386,8 @@ export class EngineAudio {
         const coolOut = this.brakeHeat[c] * (0.14 + speed * 0.0045 + wet * 0.22) * dtSec;
         this.brakeHeat[c] = clamp(this.brakeHeat[c] + heatIn - coolOut, 0.08, 1);
       }
-      if (front) frontPeak = Math.max(frontPeak, sl);
-      else rearPeak = Math.max(rearPeak, sl);
+      if (front) frontPeak = Math.max(frontPeak, cornerSlips[c]);
+      else rearPeak = Math.max(rearPeak, cornerSlips[c]);
     }
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
@@ -5385,9 +5401,7 @@ export class EngineAudio {
     const brakeMoving = fade(speed, 0.4, 6);
     const doppler = clamp(pitch * playbackRate, 0.6, 1.5);
     const cockpitBlend = cockpit ? 1 : tcam ? 0.35 : 0;
-    const absEnVal = extras?.absEnabled === false ? 0 : 1;
-    const absActive = !idle && absEnVal>0 && !!extras?.absActive;
-    const pressure = absActive ? clamp(finite(extras?.absRelief,0)) : 0;
+    const absEnVal = absEnabled ? 1 : 0;
     const stroke = clamp(Math.round(finite(extras?.absStroke,-1)),-1,65535);
     const rearLockVal = idle ? 0 : Math.max(cornerLocks[2],cornerLocks[3]);
     if (this.brakeWorklet) {
@@ -5435,6 +5449,10 @@ export class EngineAudio {
       if (this.lockHopFreq2) target(this.lockHopFreq2, hopHz * 1.43, t, 0.025);
     }
 
+    // Pull only the sustained mesh whine back as the tire loads up. Its
+    // upper partials can mask the front contact. The paddle still cuts through.
+    const bite = Math.max(cornerBite[0], cornerBite[1], cornerBite[2], cornerBite[3]);
+    target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite), t, .038);
     const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
     let maxComp = 0;
@@ -5462,6 +5480,7 @@ export class EngineAudio {
         const slip = cornerSlips[corner];
         const lock = cornerLocks[corner];
         const preLock = cornerPreLocks[corner];
+        const edge = cornerBite[corner];
         const temp = finite(sim?.tireTemp?.(index), 80);
         const grip = moving * load * (offTrack ? 0.28 : 1);
         if (voice.shudder) {
@@ -5477,8 +5496,8 @@ export class EngineAudio {
           : (1 + 0.34 * oversteerBias);
         target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.33 + 0.30 * lock) * (1 + (cockpit ? 0.06 : 0.24) * wet) + (front ? 0.16 * preLock : 0)), t, 0.020);
         target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 340 * lock - (front ? 140 * preLock : 0) + speed * 3 + wet * (cockpit ? (140 + 240 * scrub) : (320 + 480 * scrub)), t);
-        target(voice.bite.level, grip * Math.max(biteEnv, front ? 0.72 * preLock : 0) * (front ? 0.155 : 0.135) * axleEmphasis * (1 - 0.42 * wet * (1 - 0.4 * preLock)), t, 0.016);
-        target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 260 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5, t);
+        target(voice.bite.level, grip * (Math.max(biteEnv, front ? 0.72 * preLock : 0) + edge * 1.25) * (front ? 0.155 : 0.135) * axleEmphasis * (1 - 0.42 * wet * (1 - 0.4 * preLock)), t, 0.016);
+        target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 260 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5 + (front ? 420 : -100) * edge, t);
         const tirePitch = (front ? 1520 : 1060) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
         target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.34 * lock), t);
         const howlEnv = grip * fade(slip, 0.84, 1.54) * (1 - 0.68 * wet);
@@ -5653,6 +5672,10 @@ export class EngineAudio {
       setParam(tp, "preLockFR", cornerPreLocks[1], t, 0.006);
       setParam(tp, "preLockRL", cornerPreLocks[2], t, 0.006);
       setParam(tp, "preLockRR", cornerPreLocks[3], t, 0.006);
+      setParam(tp, "biteFL", cornerBite[0], t, .006);
+      setParam(tp, "biteFR", cornerBite[1], t, .006);
+      setParam(tp, "biteRL", cornerBite[2], t, .006);
+      setParam(tp, "biteRR", cornerBite[3], t, .006);
       setParam(tp, "tempFL", cornerTemps[0], t, 0.08);
       setParam(tp, "tempFR", cornerTemps[1], t, 0.08);
       setParam(tp, "tempRL", cornerTemps[2], t, 0.08);

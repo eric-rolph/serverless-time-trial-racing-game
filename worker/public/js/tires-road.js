@@ -200,6 +200,10 @@ class CornerTire {
     this.cSlipRel = expCoeff(0.042, sampleRate);
     this.cLoad = expCoeff(0.015, sampleRate);
     this.cLock = expCoeff(0.014, sampleRate);
+    this.biteS = 0;
+    this.releaseRng = new FastRng(seedBase ^ 0xa9);
+    this.releasePhase = this.releaseEnv = 0;
+    this.releaseDecay = Math.exp(-1 / ((isFront ? .010 : .020) * sampleRate));
     this.cSlow = expCoeff(0.055, sampleRate);
 
     this.slipS = 0;
@@ -233,6 +237,9 @@ class CornerTire {
     const fScrubHi = (isFront ? 960 : 590) * det;
     this.scrubLoF = new SVF(sampleRate, fScrubLo, 1.55);
     this.scrubHiF = new SVF(sampleRate, fScrubHi, 1.55);
+    // The exposed front contact carries sharper detail to the cockpit. The
+    // longer path through the rear bulkhead favours the lower tread chatter.
+    this.patchF = new SVF(sampleRate, (isFront ? 1610 : 570) * det, 2.25);
     this.carcassBodyF = new SVF(sampleRate, (isFront ? 290 : 225) * det, isFront ? 2.15 : 1.75);
 
     // Stage 2: Warm, Chewy Viscoelastic Slick Rubber Limit Bite (non-fatiguing low-mid focus!)
@@ -274,6 +281,7 @@ class CornerTire {
     this.ouPatch.flush();
     this.scrubLoF.flush();
     this.scrubHiF.flush();
+    this.patchF.flush();
     this.carcassBodyF.flush();
     this.singClusterA.flush();
     this.singClusterB.flush();
@@ -306,7 +314,7 @@ class CornerTire {
     this.flatSpotF.ic2eq = 0;
   }
 
-  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop) {
+  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0) {
     // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
     if (speed < 0.05) {
       this.flatSpot = 0;
@@ -318,7 +326,12 @@ class CornerTire {
     }
     // Exact 0.0 fast-path when tire is unloaded, stopped, or rolling cleanly without slip/flat-spot
     const hasFlatSpot = this.flatSpot > 0.02 && speed > 1.0 && load > 0.15;
-    const want = (speed > 0.25 && load > 0.005 && (slip > 0.04 || lock > 0.02 || preLock > 0.04))
+    // A wheel spinning in the air cannot make an unlock chirp on landing.
+    if (load <= .001 || speed < .05) {
+      this.prevLock = this.unlockChirpEnv = this.biteS = 0;
+    }
+    this.biteS += (bite - this.biteS) * this.cLock;
+    const want = (speed > 0.25 && load > 0.005 && (slip > 0.04 || lock > 0.02 || preLock > 0.04 || bite > .01))
       || hasFlatSpot || this.flatThumpEnv > 1e-5 || this.unlockChirpEnv > 1e-5;
     if (!want && this.slipS < 1e-4 && this.lockS < 1e-4 && this.preS < 1e-4 &&
         this.hopEnv < 1e-5 && Math.abs(this.dcY) < 1e-7) {
@@ -446,6 +459,7 @@ class CornerTire {
 
       this.scrubLoF.tune((this.isFront ? 360 : 235) * d * (0.86 + 0.24 * spNorm), 1.55);
       this.scrubHiF.tune((this.isFront ? 960 : 590) * d * (0.86 + 0.24 * spNorm), 1.55);
+      this.patchF.tune((this.isFront ? 1610 : 570) * d * (.89 + .15 * spNorm) * tempShift * driftShift, 2.25);
       this.carcassBodyF.tune((this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin), this.isFront ? 2.15 : 1.75);
 
       // Heavy rubbery lockup scrub, carcass flat-spot thump & crisp unlock chirp (ZERO piercing 3.5 kHz screech!)
@@ -524,10 +538,29 @@ class CornerTire {
     // A stretched contact patch grips in irregular clusters, unlike a valve
     // cycling. Reuse this wheel's tread and aggregate noise so a dry stop,
     // a wet patch and the recovery all maintain continuous tread phase.
+    // Keep the short onset separate from the slower transition to full lock.
     const grab = fade(pre, .075, .64) * (1 - lk);
     const shudderMul = 1 + grab * (.37 * this.tearEnv + .23 * this.grainEnv + .11 * ouG - .13);
     const tension = grab * (.60 + .40 * spNorm) * (1 - .32 * wet);
-    const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm));
+    const grains = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet)
+      * (.54 + .70 * this.tearEnv + .27 * this.grainEnv) * (1 - .65 * offTrack);
+    // Loaded rubber releases in short groups. Larger rear contact patches
+    // let go more slowly, with a little variation in spacing and strength.
+    if (this.biteS > .008) {
+      const rate = (this.isFront ? 15 + .20 * sp : 6 + .10 * sp) * (.86 + .16 * ld + .12 * ouG);
+      this.releasePhase += rate * this.invSr;
+      if (this.releasePhase >= 1) {
+        this.releasePhase -= .72 + .56 * this.releaseRng.rand01();
+        this.releaseEnv = .68 + .32 * this.releaseRng.rand01();
+      }
+      this.releaseEnv *= this.releaseDecay;
+    } else {
+      this.releasePhase = this.releaseEnv = 0;
+    }
+    const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex *
+      (.46 + 2.45 * this.releaseEnv));
+    const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
+      + grains * (patch * (this.isFront ? 12.5 : 21) + scrubHi * 2.6);
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
@@ -931,6 +964,7 @@ export class TiresRoadSynth {
     // The values hold still for a whole block in the game, so they are read once
     let still = true;
     for (const k in p) if (p[k] && p[k].length > 1) { still = false; break; }
+    let bFL, bFR, bRL, bRR;
     let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
@@ -954,6 +988,10 @@ export class TiresRoadSynth {
         tempR = get(p?.tempR, i, 80, 20, 140);
         pRL = get(p?.preLockRL, i, 0, 0, 1);
         pRR = get(p?.preLockRR, i, 0, 0, 1);
+        bFL = get(p?.biteFL, i, 0, 0, 1);
+        bFR = get(p?.biteFR, i, 0, 0, 1);
+        bRL = get(p?.biteRL, i, 0, 0, 1);
+        bRR = get(p?.biteRR, i, 0, 0, 1);
         // A legacy capture may only contain axle averages.
         tFL = get(p?.tempFL, i, 0, 0, 140) || tempF;
         tFR = get(p?.tempFR, i, 0, 0, 140) || tempF;
@@ -1053,10 +1091,10 @@ export class TiresRoadSynth {
       // =====================================================================
       // OUTPUT 0: 4-CORNER RACING SLICK TIRES (Stereo L/R separation > 12 dB)
       // =====================================================================
-      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop);
-      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop);
-      const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop);
-      const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop);
+      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL);
+      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR);
+      const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL);
+      const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR);
 
       let tL = 0, tR = 0;
       const anyTire = yFL !== 0 || yFR !== 0 || yRL !== 0 || yRR !== 0 || Math.abs(this.dcTLy) > 1e-7 || Math.abs(this.dcTRy) > 1e-7;
@@ -1741,7 +1779,7 @@ if (typeof registerProcessor === "function") {
         { name: "lockRR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "preLockFL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "preLockFR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
-        ...["preLockRL", "preLockRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
+        ...["preLockRL", "preLockRR", "biteFL", "biteFR", "biteRL", "biteRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
         ...["tempFL", "tempFR", "tempRL", "tempRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 140, automationRate: "k-rate" })),
         { name: "tempF", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },
         { name: "tempR", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },

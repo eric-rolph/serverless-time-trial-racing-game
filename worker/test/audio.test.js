@@ -719,6 +719,107 @@ describe("AR-01 BrakeSynth physical DSP", () => {
   }, 30_000);
 });
 
+describe("Grip at each contact patch", () => {
+  function frame({ gas = 0, wet = 0, brake = .8, camera = "cockpit", ...extras } = {}) {
+    state.tick += 7;
+    sound.update(state, gas, sim, 16, false, false, brake, camera, wet, null, 1, null, 0, null, extras);
+    return Array.from(sound._cornerBite);
+  }
+  it.each([0, 1, 2, 3])("routes corner %i from either axle order before any full lock", c => {
+    for (const reverse of [true, false]) {
+      const index = reverse ? c ^ 1 : c;
+      for (let i = 0; i < 4; i++) {
+        state.wheels[i].pos[0] = ((reverse ? i ^ 1 : i) % 2 ? -.84 : .84);
+        state.wheels[i].slipRatio = i === index ? -.101 : -.065;
+      }
+      for (const camera of ["cockpit", "chase", "tcam"]) {
+        const gain = frame({ camera });
+        expect(gain[c]).toBeGreaterThan(.85);
+        expect(gain.filter(x => x > 0)).toHaveLength(1);
+        expect(sound._cornerLocks[c]).toBe(0);
+        expect(sound.tires[c].bite.level.value).toBeGreaterThan(0);
+      }
+      state.wheels[index].slipRatio = -.96;
+      expect(frame()[c]).toBe(0);
+      expect(sound._cornerLocks[c]).toBe(1);
+    }
+  });
+
+  it("distinguishes a real pressure release from an enabled assist and preserves simultaneous loss", () => {
+    state.wheels[0].slipRatio = -.071;
+    const first = frame({ wet: .8, absEnabled: true, absRelief: 1 });
+    expect(first[1]).toBeGreaterThan(.85);
+    expect(first[2]).toBe(0);
+    state.wheels[3].slipRatio = -.074;
+    const next = frame({ wet: .8, absEnabled: true });
+    expect(next[1]).toBe(first[1]);
+    expect(next[2]).toBeGreaterThan(.85);
+    expect(frame({ wet: .8, absActive: true, absRelief: 1 })[1]).toBeLessThan(.18);
+    expect(frame({ wet: .8, absEnabled: false, absActive: true, absRelief: 1 })[1]).toBe(first[1]);
+    expect(frame({ wet: .8, rotors: { pressure: 0 } })).toEqual([0, 0, 0, 0]);
+  });
+
+  it("keeps crest, detached, coast, clean cadence and static tests free of incipient brake noise", () => {
+    for (const w of state.wheels) w.slipRatio = -.07;
+    for (const brake of [1, 0, 1, 0, .8]) {
+      expect(frame({ brake, tireUtil: [1, 1, 1, 1] })).toEqual([0, 0, 0, 0]);
+    }
+    for (const w of state.wheels) w.slipRatio = -.105;
+    expect(frame({ brake: 0 })).toEqual([0, 0, 0, 0]);
+    state.speed = 0;
+    expect(frame()).toEqual([0, 0, 0, 0]);
+    state.speed = 35;
+    state.wheels[0].contact = false;
+    state.wheels[1].load = 0;
+    state.wheels[2].detached = true;
+    expect(frame({ partFlags: 1 << 13 })).toEqual([0, 0, 0, 0]);
+    expect(frame({ brake: 0, handbrake: true })).toEqual([0, 0, 1, 0]);
+    expect(frame({ tireLoad: [0, 0, 0, 40] })).toEqual([0, 0, 0, 0]);
+  });
+
+  it("loads an outside front in a turn and the driven rear on exit without faking a brake warning", () => {
+    state.wheels[1].slipAngle = -.129;
+    state.wheels[0].slipRatio = .13;
+    state.wheels[2].slipRatio = .13;
+    const before = frame({ brake: 0 });
+    expect(before[0]).toBeGreaterThan(.5);
+    expect(before.slice(1)).toEqual([0, 0, 0]);
+    state.wheels[1].slipAngle = .012;
+    const exit = frame({ brake: 0, gas: .95 });
+    expect(exit.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(exit[3]).toBeGreaterThan(.6);
+    expect(Array.from(sound._cornerPreLocks)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("keeps grip directional, mono-compatible and continuous at 32 to 96 kHz", () => {
+    for (const rate of [32000, 44100, 48000, 96000]) {
+      for (const wheel of ["FL", "FR", "RL", "RR"]) {
+        const n = Math.floor(rate / 8), buf = () => new Float32Array(n);
+        const p = tiresRoadParams({ ["bite" + wheel]: [1], ["slip" + wheel]: [.81] });
+        const l = buf(), r = buf(), mono = buf();
+        new TiresRoadSynth(rate).render(l, r, buf(), buf(), p);
+        new TiresRoadSynth(rate).render(mono, mono, buf(), buf(), p);
+        const rms = a => Math.sqrt(a.reduce((v, x) => v + x * x, 0) / n);
+        const [near, far] = wheel[1] === "L" ? [l, r] : [r, l];
+        expect(rms(near)).toBeGreaterThan(3 * rms(far));
+        expect(rms(mono)).toBeGreaterThan(.005);
+        expect(mono.every((x, i) => Math.abs(x - .5 * (l[i] + r[i])) < 2e-6)).toBe(true);
+      }
+    }
+  }, 30000);
+
+  it("cannot replay an unlock chirp when a free-spinning wheel touches down", () => {
+    const synth = new TiresRoadSynth(48000), buf = () => new Float32Array(6000);
+    const play = params => synth.render(buf(), buf(), buf(), buf(), tiresRoadParams(params));
+    play({ slipFL: [3], lockFL: [1] });
+    expect(synth.fl.prevLock).toBeGreaterThan(.65);
+    play({ loadFL: [0] });
+    expect(synth.fl.prevLock).toBe(0);
+    play({ loadFL: [1], slipFL: [.1] });
+    expect(synth.fl.unlockChirpEnv).toBe(0);
+  });
+});
+
 function tiresRoadParams(over = {}) {
   return {
     speed: [35],
