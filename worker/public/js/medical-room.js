@@ -263,7 +263,8 @@ export class BodyRoom {
   _arm(p, i, cut, dt = 0) {
     // Hold the helmet steady while its bearers are reaching over the
     // cockpit. The other arms need full freedom to clear the halo.
-    const steady = this.S.shot?.steadyHands && (p.role === "MEDIC" || !this.S.shot.front);
+    const carrying = this.S.shot?.steadyHands;
+    const steady = carrying && (p.role === "MEDIC" || !this.S.shot.front);
     this.shell = steady ? this.S.helmetCenter(p.hands[i]) : null;
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
@@ -287,7 +288,7 @@ export class BodyRoom {
     } else {
       // Keep the previous chain while a bearer changes holds. Switching
       // back to the free pose mid-reach can skip the last part of the arc.
-      if (!this.S.shot?.steadyHands && !p.bracing && !A.bent && !p.pushed) { // free as it is?
+      if (!carrying && !p.bracing && !A.bent && !p.pushed) { // free as it is?
         for (let a = 0; a < 3; a++) E[a] = e0[a];
         const x = this._pre ??= new Float64Array(6); for (let a = 0; a < 3; a++) { x[a] = E[a]; x[3 + a] = H[a]; }
         const d = Math.max(this._way(p, i, 0, S, E, R_UP * s, 0, 1), this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1)), moved = Math.abs(E[0] - x[0]) + Math.abs(E[1] - x[1]) + Math.abs(E[2] - x[2]) + Math.abs(H[0] - x[3]) + Math.abs(H[1] - x[4]) + Math.abs(H[2] - x[5]);
@@ -312,7 +313,7 @@ export class BodyRoom {
     if (steady || p.bracing || A.bent || p.pushed || h.on) {
       const side = i ? -1 : 1, a = i ? 8 : 5;
       armFrom(p.P, side, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]);
-      if ((steady || p.bracing) && !cut && p.P[a + 2] < 0.65) {
+      if ((carrying || p.bracing) && !cut && p.P[a + 2] < 0.65) {
         // Near extension the elbow can change sides while the wrist hardly
         // moves. Limit twist as Person.write does, then aim at the same wrist.
         const delta = p.P[18 + i] - p.hung[i], angle = Math.atan2(Math.sin(delta), Math.cos(delta));
