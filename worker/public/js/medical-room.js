@@ -189,8 +189,8 @@ export class BodyRoom {
     if (k && this.shell) {
       const x = B[0] - this.shell[0], y = B[1] - this.shell[1], z = B[2] - this.shell[2];
       const length = Math.hypot(x, y, z) || 1e-6;
-      if (length < 0.145) {
-        const d = 0.145 - length;
+      if (length < 0.166) {
+        const d = 0.166 - length;
         deep = Math.max(deep, d);
         this._push(A, B, 1, d, x / length, y / length, z / length, wa, wb);
       }
