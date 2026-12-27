@@ -132,6 +132,25 @@ async function visit(page, ui, hasGarage) {
   await click("practiceTab");
   await ui.evaluate(test => test.selected("practiceTab"));
   await reach("pcFree");
+  if (hasGarage) {
+    const values = () => page.locator("#balanceSetup select").evaluateAll(fields => fields.map(el => el.value));
+    const before = await values();
+    // A previous successful launch must not prevent a later dismissal from returning.
+    await page.locator("#config").evaluate(dialog => { dialog.returnValue = "driving"; });
+    await reach("pcSetup");
+    await click("pcSetup");
+    await page.locator("#config[open] #balanceSetup[open]").waitFor();
+    assert.equal(await page.locator("#assistsTab").getAttribute("aria-selected"), "true");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "rollBars");
+    await ui.evaluate(test => test.check("rollBars"));
+    await ui.evaluate(test => test.garage());
+    await click("dismiss");
+    await page.waitForFunction(() => document.activeElement.id === "pcSetup" && !document.querySelector("#config").open);
+    await ui.evaluate(test => test.selected("practiceTab"));
+    await ui.evaluate(test => test.check("pcSetup"));
+    assert.deepEqual(await values(), before);
+    assert.equal(await page.evaluate(() => window.__sttr.info().started), false);
+  }
   await click("trialTab");
   await ui.evaluate(test => test.selected("trialTab"));
   await click("btnSetup");
