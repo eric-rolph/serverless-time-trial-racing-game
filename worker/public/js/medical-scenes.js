@@ -171,7 +171,7 @@ function lift(S, k) {
   // the second glove over the crown before cupping the far side.
   holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
   head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
-  // The rapid lift starts with the chin tucked further forward.
+  // Allow extra room for the different head angle on a rapid lift.
   const crown = quick ? S.on(AT.HEAD, 0.024, 0.268, 0.052) : S.on(AT.HEAD, 0.024, 0.263, 0.044);
   head.hand(R, crown, 0, "FLAT", 0.72);
   S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
