@@ -1,5 +1,6 @@
-// The driver keeps the same eyes, complexion, hair, neck rig and scale at
-// the collar. Only the way the bare head is drawn changes on the podium.
+import { paperHead } from "./driver-heads.js";
+// Rank changes the bare head only. Every look uses the same neck and head
+// bones, eye line, gaze controls, collision envelope and helmet.
 import { sceneryImage } from "./loader.js";
 
 const INK = "#251918";
@@ -40,6 +41,42 @@ function drawFace(g, stage, skin, hair, iris) {
   g.fillRect(0, 0, 512, 640);
   g.fillStyle = wax ? "#ffefc455" : "#ffce8a1c";
   g.fillRect(0, 0, 512, 640);
+  if (stage === -1) {
+    // The rookie brought wax crayons, one sheet of school paper and tape.
+    g.fillStyle = "#bb8352";
+    g.fillRect(0, 0, 512, 640);
+    g.fillStyle = "#fff2cc";
+    g.beginPath();
+    for (const [x, y] of [[19, 76], [471, 38], [494, 549], [463, 584], [38, 605], [16, 283], [22, 259]]) g.lineTo(x, y);
+    g.closePath(); g.fill();
+    for (let i = 0; i < 12; i++) stroke("#468ada84", 2.6, [27, 106 + i * 43, 473, 72 + i * 43]);
+    stroke("#f4525680", 3, [70, 73, 92, 598]);
+    for (let i = 0; i < 42; i++) {
+      const x = 49 + i * 9, y = 531 - Math.abs(i - 21) * 3;
+      stroke(i % 4 ? "#fc884f37" : "#ffd30b47", 7 + 8 * random(), [x, y, x + 17, 172, x + 26, y - 50]);
+    }
+    stroke(INK, 9, [38, 382, 33, 276, 67, 175, 131, 138, 329, 135, 430, 167, 443, 283, 465, 318, 454, 428, 389, 502, 296, 544, 142, 532, 68, 450, 38, 348], true);
+    for (let i = 0; i < 11; i++) {
+      const x = i * 33 + 63;
+      stroke(INK, 13, [x - 4, 189 + random() * 22, x + 13, 78 + random() * 61, x + 38, 180], true);
+    }
+    // A shaky, much-too-big eye, its tiny partner and a backwards nose.
+    stroke("#2d2942", 12, [83, 307, 85, 250, 107, 216, 164, 212, 204, 247, 202, 295, 167, 334, 111, 325, 79, 285], true);
+    stroke("#1e3eab", 21, [130, 261, 141, 284, 152, 245, 133, 292, 149, 287, 157, 268, 124, 274], true);
+    stroke("#2d2942", 11, [335, 258, 352, 225, 396, 243, 382, 279, 348, 285, 338, 252], true);
+    stroke("#1e3eab", 18, [354, 240, 367, 276, 366, 246, 351, 268], true);
+    stroke("#b54522", 13, [259, 258, 313, 335, 234, 348], true);
+    stroke("#c2142e", 19, [91, 390, 145, 411, 227, 414, 319, 404, 412, 361, 343, 444, 268, 490, 159, 465, 96, 395], true);
+    stroke("#972623", 9, [171, 411, 172, 437, 222, 440, 219, 419, 239, 419, 244, 454, 286, 442, 282, 411], true);
+    for (let i = 0; i < 5; i++) stroke("#e52c448c", 12, [87, 340 + i * 8, 157, 326 + i * 8], true);
+    for (const [x, y, angle] of [[19, 126, -.65], [381, 9, .57], [28, 543, .29], [371, 591, -.48]]) {
+      g.save(); g.translate(x, y); g.rotate(angle);
+      g.fillStyle = "#ecd99acc"; g.fillRect(0, 0, 126, 39);
+      stroke("#fff9d6ad", 3, [1, 4, 122, 4]);
+      g.restore();
+    }
+    return;
+  }
   if (wax) {
     for (let i = 0; i < 145; i++) {
       const x = random() * 620 - 120, y = random() * 700;
@@ -98,39 +135,35 @@ function drawFace(g, stage, skin, hair, iris) {
   }
 }
 
-// A painted intermediate between the comic drawing and the detailed
-// portrait. Lay clear brow, eyelid and iris shapes over the same features.
-function inkPortrait(g, hair, iris) {
-  g.save();
-  const oval = (x, y, w, h, fill) => {
-    g.fillStyle = fill;
-    g.beginPath(); g.ellipse(x, y, w, h, 0, 0, 2 * Math.PI); g.fill();
-  };
-  for (const side of [-1, 1]) {
-    g.save();
-    g.translate(128 + side * 47, 157);
-    g.scale(side, 1);
-    g.fillStyle = hair;
-    g.beginPath(); g.moveTo(-30, -22); g.quadraticCurveTo(-3, -38, 31, -23);
-    g.quadraticCurveTo(28, -32, 15, -35); g.quadraticCurveTo(-4, -40, -30, -28); g.fill();
-    g.fillStyle = INK;
-    g.beginPath(); g.moveTo(-24, 5); g.quadraticCurveTo(-7, -25, 25, 1);
-    g.quadraticCurveTo(2, 21, -24, 5); g.fill();
-    g.fillStyle = "#edd5ba";
-    g.beginPath(); g.moveTo(-21, 5); g.quadraticCurveTo(-4, -19, 21, 1);
-    g.quadraticCurveTo(2, 18, -21, 5); g.fill();
-    g.clip();
-    oval(0, 1, 10, 11, iris); oval(0, 1, 6, 6, INK);
-    oval(-side * 4, -1, 2.6, 2.6, "#fff9ec");
-    g.restore();
-  }
-  g.strokeStyle = "#4a1919"; g.lineCap = "round"; g.lineWidth = 4;
-  g.beginPath(); g.moveTo(93, 252); g.quadraticCurveTo(128, 261, 163, 252); g.stroke();
-  g.restore();
+// Create the additional geometry and its texture only for the unlocked
+// close-up. Share them across replays and release them with the figure kit.
+function loadChampion(kit) {
+  const { THREE } = kit;
+  kit.championReady ??= Promise.all([
+    sceneryImage("/textures/driver-champion.webp"),
+    import("./driver-champion.js"),
+  ]).then(([image, { championGeometry }]) => {
+    if (!image) return null;
+    if (kit.disposed) { image.close?.(); return null; }
+    const geometry = championGeometry(kit, kit.bones);
+    const map = new THREE.Texture(image);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.flipY = false;
+    map.anisotropy = 4;
+    map.needsUpdate = true;
+    return { geometry, map };
+  }).catch(() => null);
+  return kit.championReady;
 }
 
-// The portrait uses one canvas the size of one cell in the game's existing
-// face atlas. No new image file, scene node, shadow caster or draw call.
+export function showPortrait(figure) {
+  const active = figure.portraitBare ? figure.portrait ?? -1 : -1;
+  const hero = active === 4 ? figure.champion : null;
+  figure.mesh.geometry = active === 0 && figure.kit.paper ? figure.kit.paper : hero?.geometry ?? figure.kit.geometry;
+  figure.u.uPortraitMap.value = hero?.map ?? figure.portraitMap ?? figure.kit.mask;
+  figure.u.uPortrait.value.x = active;
+}
+
 export function paintPortrait(figure) {
   const { kit, u, portrait: level } = figure;
   if (level === null || !kit.doc) return;
@@ -150,10 +183,16 @@ export function paintPortrait(figure) {
   const t = figure.portraitMap, g = t.image.getContext("2d");
   figure.portraitKey = key;
   figure.portraitReady = null;
-  drawFace(g, Math.min(2, level), "#" + skin.getHexString(), "#" + hair.getHexString(), "#" + iris.getHexString());
+  if (level === 0) kit.paper ??= paperHead(kit);
+  drawFace(g, Math.min(2, level - 1), "#" + skin.getHexString(), "#" + hair.getHexString(), "#" + iris.getHexString());
   u.uPortrait.value.y = 0;
   t.needsUpdate = true;
   if (level < 3 || !doc.defaultView) return;
+  if (level === 4) return figure.portraitReady = loadChampion(kit).then(hero => {
+    if (figure.portraitKey !== key || figure.portraitMap !== t || !hero) return;
+    figure.champion = hero;
+    showPortrait(figure);
+  });
   // Only adult cells. The style is a property of the rank, the person a
   // property of dress(). Loading can finish after the driver has changed.
   const cell = figure.hairB ? (skin.r < 0.25 ? 17 : 14) : (skin.r < 0.25 ? 9 : skin.r < 0.6 ? 4 : 0);
@@ -162,10 +201,7 @@ export function paintPortrait(figure) {
     if (!image || figure.portraitKey !== key || figure.portraitMap !== t) return;
     const w = image.width / 6, h = image.height / 4;
     g.setTransform(1, 0, 0, 1, 0, 0);
-    if (level === 3) g.filter = "blur(1.4px)";
     g.drawImage(image, (cell % 6) * w, Math.floor(cell / 6) * h, w, h, 0, 0, 256, 336);
-    g.filter = "none";
-    if (level === 3) inkPortrait(g, "#" + hair.getHexString(), "#" + iris.getHexString());
     u.uPortrait.value.y = 1;
     t.needsUpdate = true;
   });
@@ -174,9 +210,9 @@ export function paintPortrait(figure) {
 // Pull facial relief toward a rounded craft shape in the early drawings.
 // Leave the neck untouched and keep the rest coordinates for the artwork.
 export const PORTRAIT_NORMAL = `
-  float portraitRank = uPortrait.x;
-  bool portraitHead = portraitRank >= 0.0 && uPortrait.y >= 0.0 && abs(aLook.x - 3.5) < 1.0;
-  float portraitRound = portraitHead ? smoothstep(1.53, 1.60, position.y) * max(0.0, 1.0 - portraitRank * 0.28) : 0.0;
+  float portraitRank = max(0.0, uPortrait.x - 1.0);
+  bool portraitHead = uPortrait.x >= 0.0 && uPortrait.y >= 0.0 && abs(aLook.x - 3.5) < 1.0;
+  float portraitRound = portraitHead ? smoothstep(1.53, 1.60, position.y) * max(0.0, 1.0 - portraitRank * 0.49) : 0.0;
   if (portraitHead) {
     vec3 n = normalize(vec3(position.x * 0.9, (position.y - 1.668) * 0.54, position.z + 0.009));
     objectNormal = normalize(mix(objectNormal, n, min(0.99, 0.24 + portraitRound)));
@@ -215,8 +251,81 @@ export const PORTRAIT_VERTEX = `
   }`;
 
 export const PORTRAIT_FRAGMENT = `
+  else if (part == 15 || part == 16) {
+    float grain = figNoise(vRest * 1370.0);
+    float band = 0.035 * sin(vFigUv.x * 368.0);
+    c = part == 15 ? texture2D(uPortraitMap, vFigUv).rgb : vec3(.48, .26, .106) * (.9 + band);
+    c *= .87 + .24 * grain;
+    figRough = .98;
+  }
+  else if (part == 17) { c = uSkin; figRough = .62; }
+  else if (part >= 11 && part <= 14) {
+    vec3 p = vRest;
+    float x = p.x * 4000.0, y = vFigUv.y, side = 1230.0 - p.z * 4000.0;
+    // Unfold the two cameras across the temples. The last strip covers
+    // the nape with the back of the hair, never the edge of the sheet.
+    float fx = 371.0 + x + 5.0 * exp(-pow(abs(y - 509.0) / 165.0, 2.0));
+    float sx = min(1496.0, side) - max(0.0, side - 1496.0) * 0.48;
+    float frontY = clamp(y, 22.0, 923.0), profileY = min(897.0, 128.0 + abs(128.0 - y));
+    float lateral = vFigUv.x;
+    float specEye = 0.0;
+    if (part == 11) {
+      // Move the irises under the lids. Close the top lids along the
+      // curve of the lower lashes instead of blanking the entire socket.
+      vec2 iris = vec2(x - sign(x) * 120.0, y - 462.0);
+      float eye = (1.0 - smoothstep(47.0, 62.0, abs(iris.x))) * (1.0 - smoothstep(14.0, 21.0, abs(iris.y)));
+      float shut = smoothstep(.0, .93, uEye.z);
+      float lens = 1.0 - smoothstep(24.0, 48.0, abs(iris.x));
+      fx -= lens * eye * uEye.x * 10.0;
+      frontY += lens * eye * uEye.y * 4.0;
+      float seam = 473.0 - iris.x * iris.x * .0021;
+      float lid = (1.0 - smoothstep(54.0, 66.0, abs(iris.x))) * (1.0 - smoothstep(16.0, 36.0, abs(iris.y)));
+      frontY -= lid * shut * (frontY < seam ? 26.0 + .53 * (frontY - 458.0) : -15.0);
+      specEye = eye * (1.0 - shut);
+      if (y < 230.0) {
+        // Pull the margins in over the crown.
+        fx = mix(fx, 374.0 + .73 * x, 1.0 - smoothstep(115.0, 223.0, y));
+        sx = max(sx, 995.0 + max(0.0, 187.0 - y) * .91);
+      }
+    } else if (part == 12) {
+      lateral = 1.0;
+      sx = 1310.0 + (sx - 1310.0) * .74;
+      profileY = 865.0 + 130.0 * smoothstep(751.0, 1170.0, y);
+      lateral = smoothstep(.46, .92, abs(x) / 219.0) + step(1310.0, side);
+      lateral = min(1.0, lateral);
+      fx = 372.0 + x * .78;
+      frontY = 938.0 + 77.0 * smoothstep(750.0, 1170.0, y);
+    } else if (part == 13) {
+      lateral = mix(.18, .91, smoothstep(265.0, 307.0, abs(x)));
+      sx = clamp(sx + 17.0, 1328.0, 1468.0);
+      fx = clamp(fx, 67.0, 663.0);
+    } else {
+      // Run strands along the curled tufts from the hair in the same map.
+      fx = 368.0 + 0.62 * x + vFigUv.x * 19.0;
+      frontY = 94.0 + 51.0 * sin(.012 * side + .005 * y);
+      lateral = 0.0;
+    }
+    vec2 size = vec2(1536.0, 1024.0);
+    vec3 a = texture2D(uPortraitMap, vec2(fx, frontY) / size).rgb;
+    vec3 b = texture2D(uPortraitMap, vec2(sx, profileY) / size).rgb;
+    c = mix(a, b, lateral);
+    if (part == 11) {
+      float irisDist = length(vec2(abs(fx - 376.0) - 120.0, frontY - 462.0));
+      c *= 1.0 - .52 * specEye * (1.0 - smoothstep(7.0, 12.0, irisDist));
+      float lash = abs(y - 473.0 + pow(abs(abs(x) - 120.0), 2.0) * .0021);
+      c *= 1.0 - .84 * step(0.0, p.z) * smoothstep(.5, .9, uEye.z) * (1.0 - smoothstep(1.0, 3.8, lash)) * (1.0 - smoothstep(37.0, 57.0, abs(abs(x) - 120.0)));
+    }
+    // Gentle bounce below the visor and a wet cornea. Retain light and
+    // shadow changes as the driver looks from the crew to the stands.
+    float hair = part == 14 ? 1.0 : 1.0 - smoothstep(.023, .11, c.r);
+    figRough = mix(.55 - .075 * figNoise(p * 1600.0), .78, hair);
+    figRough = mix(figRough, .16, specEye);
+    figCoat = .28 * specEye;
+    c *= vec3(1.10, 1.07, 1.06);
+    totalEmissiveRadiance += c * (.085 + .10 * specEye);
+  }
   else if ((part == 3 || part == 4) && uPortrait.x >= 0.0 && uPortrait.y >= 0.0) {
-    float rank = uPortrait.x;
+    float rank = uPortrait.x - 1.0;
     vec3 p = vRest;
     float ax = abs(p.x);
     float rim = abs(dot(normalize(vNormal), normalize(vViewPosition)));
@@ -227,17 +336,17 @@ export const PORTRAIT_FRAGMENT = `
       float strand = figNoise(vec3(p.x * 670.0 + p.y * 175.0, p.y * 49.0, p.z * 225.0));
       c = uHair * (0.55 + 0.90 * strand + 0.42 * lock);
       if (rank < 0.5) c = mix(c, vec3(0.45, 0.27, 0.14), (0.1 + 0.6 * step(0.78, lock)) * grain);
-      else if (rank < 2.5) c = mix(c, vec3(0.3, 0.135, 0.06), step(0.89, lock) * smoothstep(1.72, 1.76, p.y) * 0.48);
+      else if (rank < 1.5) c = mix(c, vec3(0.3, 0.135, 0.06), step(0.89, lock) * smoothstep(1.72, 1.76, p.y) * 0.48);
       else {
         float comb = figNoise(vec3(p.x * 790.0 + p.y * 150.0, p.y * 53.0, p.z * 305.0));
         c = uHair * (0.26 + 1.6 * comb * comb + 1.6 * strand * strand + 0.87 * lock * comb);
       }
-      figRough = rank < 2.5 ? 0.88 : 0.62 + 0.18 * strand;
+      figRough = rank < 1.5 ? 0.88 : 0.62 + 0.18 * strand;
     } else {
       float face = smoothstep(1.535, 1.57, p.y) * smoothstep(0.012, 0.060, p.z);
       float photo = uPortrait.y;
       float eyeX = ax - 0.031, eyeY = p.y - 1.675;
-      float eyeH = rank < 1.5 ? 0.019 : (rank < 2.5 ? 0.012 : 0.0072);
+      float eyeH = rank < 1.5 ? 0.019 : 0.0072;
       float eye = (1.0 - smoothstep(0.012, 0.022, abs(eyeX))) * (1.0 - smoothstep(eyeH * 0.5, eyeH * 1.6, abs(eyeY)));
       vec2 point = p.xy - uEye.xy * 0.006 * eye;
       vec2 uv = vec2(0.5 + point.x / 0.16, (1.78 - point.y) / 0.24);
@@ -253,27 +362,18 @@ export const PORTRAIT_FRAGMENT = `
       if (photo > 0.5) {
         vec3 ink = painting;
         painting = uSkin * painting * 4.45;
-        if (rank < 3.5) {
-          float detail = max(smoothstep(1.685, 1.696, p.y), 1.0 - smoothstep(0.007, 0.017, abs(p.y - 1.608)));
-          painting = mix(mix(uSkin, painting, 0.58), painting, detail);
-          painting *= vec3(1.10, 1.025, 0.93);
-          float paintedEye = (1.0 - smoothstep(0.014, 0.020, abs(eyeX))) * (1.0 - smoothstep(0.005, 0.009, abs(eyeY)));
-          float pen = 1.0 - smoothstep(0.04, 0.18, ink.r) + smoothstep(0.27, 0.56, ink.r);
-          painting = mix(painting, ink * 0.82, paintedEye * pen);
-        } else {
-          float pupil = length(vec2(abs(point.x) - 0.031, point.y - 1.675));
-          painting = mix(painting, ink * vec3(1.05, 0.91, 0.80), eye * 0.4 * smoothstep(0.20, 0.5, ink.r));
-          painting = mix(painting, uIris, (1.0 - smoothstep(0.004, 0.006, pupil)) * 0.29);
-          vec2 glint = vec2(point.x - sign(p.x) * 0.031 + 0.0019, point.y - 1.6765);
-          painting += vec3(0.55, 0.51, 0.42) * exp(-dot(glint, glint) * 560000.0);
-        }
+        float pupil = length(vec2(abs(point.x) - 0.031, point.y - 1.675));
+        painting = mix(painting, ink * vec3(1.05, 0.91, 0.80), eye * 0.4 * smoothstep(0.20, 0.5, ink.r));
+        painting = mix(painting, uIris, (1.0 - smoothstep(0.004, 0.006, pupil)) * 0.29);
+        vec2 glint = vec2(point.x - sign(p.x) * 0.031 + 0.0019, point.y - 1.6765);
+        painting += vec3(0.55, 0.51, 0.42) * exp(-dot(glint, glint) * 560000.0);
       }
       float shut = smoothstep(0.1, 0.85, uEye.z);
       float lid = 1.0 - smoothstep(0.0005, 0.0017, abs(eyeY + 0.001 - eyeX * eyeX * 12.0));
       painting = mix(painting, mix(uSkin, uHair, lid), eye * shut);
       if (rank < 0.5) painting *= 0.84 + 0.34 * grain;
       c = mix(c, painting, face);
-      figRough = mix(rank < 2.5 ? 0.90 : 0.52, 0.22, face * eye * (1.0 - shut));
+      figRough = mix(rank < 1.5 ? 0.90 : 0.52, 0.22, face * eye * (1.0 - shut));
     }
     if (rank < 1.5) c = mix(rank < 0.5 ? vec3(0.10, 0.043, 0.019) : vec3(0.012, 0.008, 0.01), c, smoothstep(0.16, 0.33, rim));
   }`;

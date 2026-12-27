@@ -506,6 +506,7 @@ if (crowdLife && worldLayout) {
     rescue = new RescueDirector(shared);
     if (rescue.drivers) {
       // What a driver and his pit wall say after a crash; only for the player's own car
+      rescue.drivers.playerPortrait = () => reception({ previous: storageGet(PORTRAIT_KEY) }).portrait;
       rescue.drivers.onRadio = (e) => { if (e.byPlayer) showRaceRadio(e.text, e.who === "pit" ? "pit-wall" : "driver", { code: "crash", priority: 2 }); };
     }
     if (rescue.medical) rescue.medical.onSay = (e) => sayAtWreck(e);
@@ -3797,6 +3798,8 @@ function closeFinishFilm() {
   finishFilm = checkeredPendingOpen = null;
   finishControls.hidden = true;
   document.body.classList.remove("finishFilm");
+  ambience.userData.setCrowdCheer?.(0);
+  ambience.userData.setCrowdReaction?.({ waveActive: 0 });
   try { film.close(); } catch (e) { console.warn("Closing the finish camera", e); }
   camera.up.set(0, 1, 0);
   camera.userData.tvDidCut = true;
@@ -3810,7 +3813,8 @@ function playFinishFilm(result, label, openResults) {
   try {
     const drivers = rescue?.drivers ?? (finishFallback ??= new DriverScene({ THREE, scene, ambience, track, applyWorldAtmosphere }));
     finishFilm = new FinishFilm({ track, pit, state: curr, drivers, result, cheer: finishCheer,
-      stops: raceDayWorldGroup?.userData?.pitStops });
+      stops: raceDayWorldGroup?.userData?.pitStops, stands: ambience.userData.crowdStands,
+      ground: ambience.userData.sampleGroundHeight });
     checkeredPendingOpen = () => { closeFinishFilm(); openResults(); };
     clearTimeout(checkeredCooldownTimer);
     checkeredCooldownTimer = 0;
@@ -3884,6 +3888,14 @@ function drawFinishFilm(now, dtMs) {
     c.tick = state.tick;
     stepCrowdLife(dt, false, true);
   }
+  // The seated audience is animated on the GPU separately from the
+  // mobile spectators. Only the two highest results start a Mexican wave.
+  const reveal = film.welcome.reveal, dtReveal = film.welcome.clock - reveal;
+  const wave = reveal >= 0 && dtReveal < 4 && film.result.level >= 3;
+  const pulse = reveal < 0 ? .82 : .95 + .13 * Math.sin(2.8 * dtReveal);
+  ambience.userData.setCrowdCheer?.(film.result.joy * pulse);
+  ambience.userData.setCrowdReaction?.({ waveActive: wave ? film.result.joy : 0,
+    wavePhase: wave ? .27 + .205 * dtReveal : 0 });
   audio.setScene("replay");
   audio.setStill(!t.rpm);
   if (!audio.muted && t.rpm) {

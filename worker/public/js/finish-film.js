@@ -22,10 +22,12 @@ const SHOTS = [
 ];
 
 export class FinishFilm {
-  constructor({ track, pit, state, stops, drivers, result, cheer }) {
+  constructor({ track, pit, state, stops, drivers, result, cheer, stands, ground }) {
     this.route = new FinishRoute(track, pit, state, stops?.frame);
     this.side = pit.sideOut;
-    this.welcome = new Welcome(this.side, result.level);
+    this.welcome = new Welcome(this.side, result.level, stops, ground);
+    this.stand = stands?.find(s => s.isMain && s.tiers >= 3 && s.columns > 3 && s.fwdOut && s.right);
+    this.vector = new Vector3();
     this.result = result;
     this.stops = stops;
     this.drivers = drivers;
@@ -51,6 +53,7 @@ export class FinishFilm {
     this.shot = "";
   }
   close() {
+    this.welcome.close();
     this.driver?.close();
     if (this.stops?.welcome === this.welcome) {
       this.stops.welcome = null;
@@ -96,7 +99,8 @@ export class FinishFilm {
       if (!this.driver) throw Error("Driver unavailable");
       this.cheer("stop", r.at, this.result);
     }
-    this.driver?.update(dt);
+    if (dt > 0 || !this.driver?.phase) this.driver?.update(dt || 1 / 400);
+    this.welcome.feet = this.driver?.feet;
     const phase = this.driver?.phase;
     if ((phase === "balaclava off" || this.driver?.landed) && !this.announced) {
       this.welcome.reveal = stopped;
@@ -145,11 +149,26 @@ export class FinishFilm {
         width = shot === "leaving" ? 3.65 : 2;
         followHead = .56;
       }
+    } else if (this.stand && this.announced && stopped - this.welcome.reveal < 1.84 && !this.driver.landed) {
+      // Cut after the helmet has cleared the head. The paper bag and the
+      // detailed head stay out of view until the fire hood is clear too.
+      const { base, right, stepD, stepH, fwdOut, L, tiers } = this.stand;
+      const u = ease((stopped - this.welcome.reveal) / 1.84);
+      const row = Math.min(3, tiers - 1);
+      const across = Math.min(5, L * .19) * (this.result.level % 2 ? -1 : 1);
+      this.aim.fromArray(base).addScaledVector(this.vector.fromArray(right), across + u * .7)
+        .addScaledVector(this.vector.fromArray(fwdOut), stepD * row + .47);
+      this.aim.y += (row + 1) * stepH + 1.24;
+      this.cam.fromArray(base).addScaledVector(this.vector.fromArray(right), across - 1.4 + u * .9)
+        .addScaledVector(this.vector.fromArray(fwdOut), -4.18);
+      this.cam.y += 4.74;
+      shot = "stands";
+      span = 6.38 - .64 * u; width = 4.43;
     } else if (!this.driver.landed && !["ready to jump", "jump"].includes(phase)) {
       shot = "portrait";
-      const u = this.announced ? ease((stopped - this.welcome.reveal - .2) / 3.2) : 0;
-      eye(2.02, 2.24, .74 + .26 * u);
-      span = 1.21 - .48 * u; width = .93 - .34 * u;
+      const u = this.announced ? ease((stopped - this.welcome.reveal - .4) / 3.4) : 0;
+      eye(2.02, 2.24, .74 + .38 * u);
+      span = 1.21 - .685 * u; width = .93 - .53 * u;
       followHead = 1;
       if (phase === "helmet off") { span = 1.32; width = 1.12; }
     } else if (!this.driver.landed || phase === "on the ground") {
@@ -159,7 +178,7 @@ export class FinishFilm {
       this.aim.addScaledVector(r.left, 1.03 * side).addScaledVector(Y, .61);
     } else {
       shot = "welcome";
-      eye(-.47 + .21 * ease((stopped - 23) / 4), 1.34, 3.68);
+      eye(.12 + .63 * ease((stopped - 23) / 4), 1.36, 3.79);
       span = 2.7; width = 3.62;
       followHead = .84;
     }
@@ -167,7 +186,7 @@ export class FinishFilm {
     this.shot = shot;
     if (followHead) {
       this.lastHead.fromArray(this.driver.head);
-      if (shot === "portrait") this.lastHead.y -= .048;
+      if (shot === "portrait") this.lastHead.y += -.048 + .103 * (this.announced ? ease((stopped - this.welcome.reveal - .4) / 3.4) : 0);
       if (shot === "welcome") this.lastHead.y -= .22;
       this.aim.lerp(this.lastHead, followHead);
     }

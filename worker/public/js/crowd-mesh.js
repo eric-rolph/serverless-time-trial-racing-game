@@ -860,16 +860,21 @@ void crowdDrive(float seed, int fl, float scl) {
     else { aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.08, 0.0); }
   } else if (jh > 0.36) {
     float hi = mix(0.62, 1.0, seatRise);
-    if (jh < 0.58) { aL = vec4(2.68 * hi + 0.20 * pump, 0.40 + 0.08 * half2, 0.36 + 0.24 * fore, 0.0); aR = vec4(2.68 * hi + 0.18 * off, 0.40 - 0.08 * half2, 0.36 + 0.22 * sin(pp - 1.5 - h3) * vigour, 0.0); }
+    if (jh < 0.58) { aL = vec4(2.68 * hi + 0.20 * pump, 0.135 + 0.061 * half2, 0.36 + 0.24 * fore, 0.0); aR = vec4(2.68 * hi + 0.18 * off, 0.135 - 0.061 * half2, 0.36 + 0.22 * sin(pp - 1.5 - h3) * vigour, 0.0); }
     else { aR = vec4(2.25 + 0.40 * pump, 0.14, 1.10 - 0.62 * fore, 0.2); aL = vec4(0.7, 0.10, 1.6, 0.4); }
   }
   gArmL = mix(gArmL, aL, jenv);
   gArmR = mix(gArmR, aR, jenv);
-  gArmL = mix(gArmL, vec4(2.85, 0.30, 0.18, 0.0), smoothstep(0.1, 0.7, wave));
-  gArmR = mix(gArmR, vec4(2.85, 0.30, 0.18, 0.0), smoothstep(0.1, 0.7, wave));
+  // Keep lifted arms inside the width of a seat. A wave ripples between
+  // rows, and from one shoulder to the other. Some fans keep one hand free.
+  float rise = smoothstep(0.06, 0.79, wave - .18 * h3);
+  float leftUp = rise * (h2 < .19 ? .12 : 1.0);
+  float rightUp = smoothstep(.06, .79, wave - .2 * h7) * (h2 > .88 ? .1 : 1.0);
+  gArmL = mix(gArmL, vec4(2.44 + .28 * h5 + .14 * pump, .09 + .05 * half2, .30 + .11 * fore, .11), leftUp);
+  gArmR = mix(gArmR, vec4(2.39 + .31 * h8 + .14 * off, .10 - .045 * half2, .34 + .10 * off, .09), rightUp);
   if (flagAction > 0.0) {
     float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
-    gArmR = mix(gArmR, mix(vec4(0.90, 0.15, 1.10, 0.20), vec4(2.35 + 0.22 * wv, 0.20 + 0.34 * wv, 0.42, 0.0), smoothstep(0.05, 0.4, excite)), flagAction);
+    gArmR = mix(gArmR, mix(vec4(0.90, 0.15, 1.10, 0.20), vec4(2.35 + 0.22 * wv, 0.11 + 0.095 * wv, 0.42, 0.0), smoothstep(0.05, 0.4, excite)), flagAction);
   }
   gHold = (1.0 - smoothstep(0.1, 0.4, afraid)) * (1.0 - smoothstep(0.75, 1.0, gPut));        // flags and banners are dropped when there is danger
   if (holder) {
@@ -943,6 +948,14 @@ void crowdDrive(float seed, int fl, float scl) {
     gShrug = (0.021 + 0.015 * first) * crouch + (0.63 + 0.37 * first) * tense;
     gReach = (0.021 + 0.017 * first) * crouch + (0.44 + 0.47 * first) * tense;
     gGrip = vec2(0.16 + h4 * 0.18 + 0.13 * g1) * (1.0 - 0.62 * crouch);
+    // Raise the clavicle into the reach and open the hand before the
+    // arm peaks. A pumping fist closes, a clapping palm stays open.
+    vec2 raised = smoothstep(vec2(1.6), vec2(2.74), vec2(gArmL.x, gArmR.x)) * (1.0 - crouch) * (1.0 - afraid);
+    gShrug += .041 * raised;
+    gReach += .012 * raised;
+    gGrip = mix(gGrip, vec2(.07, .09), raised);
+    if (jh < .36) gGrip = mix(gGrip, vec2(.12), jenv);
+    if (jh > .58 && jh < .74) gGrip.y = mix(gGrip.y, .83, jenv * (1.0 - rightUp));
   }
 #endif
   gArmL = mix(gArmL, coverL, crouch); gArmR = mix(gArmR, coverR, crouch);

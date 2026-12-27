@@ -101,7 +101,7 @@ export class FinishRoute {
     this.duration = pts[N].t;
     this.pitTime = Math.max(0, pts[end].t - 2);
     this.spin = state.wheels.map(w => w.spin || 0);
-    this.state = { pos: [0, 0, 0], quat: [0, 0, 0, 1], wheels: this.spin.map(() => ({ pos: [0, 0, 0] })) };
+    this.state = { pos: [0, 0, 0], quat: [0, 0, 0, 1], wheels: this.spin.map(() => ({ pos: [0, 0, 0], slipRatio: 0, slipAngle: 0, contact: true })) };
     this.at = new Vector3(); this.forward = new Vector3(); this.left = new Vector3(); this.up = new Vector3();
     this.q = new Quaternion(); this.basis = new Matrix4();
     this.back = new Vector3(); this.front = new Vector3(); this.temp = new Vector3();

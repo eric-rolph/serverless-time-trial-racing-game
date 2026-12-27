@@ -6,7 +6,7 @@
 //   DriverFigure one skinned mesh with one material: overalls, gloves, boots, helmet, face, hair and what is carried
 //
 // Frames are right-handed, y up, +z ahead, +x to the left, like the car's.
-import { paintPortrait, PORTRAIT_NORMAL, PORTRAIT_VERTEX, PORTRAIT_FRAGMENT } from "./driver-portrait.js";
+import { paintPortrait, showPortrait, PORTRAIT_NORMAL, PORTRAIT_VERTEX, PORTRAIT_FRAGMENT } from "./driver-portrait.js";
 import { FIGURE, FIGURE_DATA } from "./driver-figure-mesh.js";
 import { CH } from "./crew-space.js";
 import { sway } from "./crew-motion.js";
@@ -1930,6 +1930,7 @@ export class FigureKit {
     this.atmosphere = applyWorldAtmosphere;
     this.teams = teams;
     this.doc = doc;
+    this.bones = BONES;
     const f = withGloves(readFigure()), src = scene?.getObjectByName?.("AR-01 / hero helmet");
     let helm = null;
     src?.traverse?.((o) => { if (o.isMesh && !helm) helm = o; });
@@ -2020,6 +2021,13 @@ export class FigureKit {
     this.mask.dispose();
     this.names.dispose();
     this.faces?.then(image => image?.close?.());
+    this.paper?.dispose();
+    this.disposed = true;
+    this.championReady?.then(hero => {
+      hero?.geometry.dispose();
+      hero?.map.dispose();
+      hero?.map.image.close?.();
+    });
   }
 }
 
@@ -2103,8 +2111,9 @@ export class DriverFigure {
    * artistic progression on the bare face only, even when carrying a helmet. */
   setPortrait(level = null) {
     this.portrait = Number.isInteger(level) && level >= 0 && level <= 4 ? level : null;
-    this.u.uPortrait.value.x = this.portraitBare ? this.portrait ?? -1 : -1;
-    return paintPortrait(this);
+    const pending = paintPortrait(this);
+    showPortrait(this);
+    return pending;
   }
   /** Whoever sits in a car is drawn where the car is drawn, also when it is put there after the pose was made. Null: on his own feet. */
   seat(car) {
@@ -2173,7 +2182,7 @@ export class DriverFigure {
     }
     const u = this.u, h = clamp(m.hood.v, 0, 1);
     this.portraitBare = !hide && h === 0 && (!H.on || H.f !== AT.HEAD);
-    u.uPortrait.value.x = this.portraitBare ? this.portrait ?? -1 : -1;
+    showPortrait(this);
     u.uHood.value.set(h > 0 ? 1 : 0, mix(1.835, 1.42, h));
     u.uBelts.value = clamp(m.belts.v, 0, 1);
     u.uBare.value.set(m.bare[0], m.bare[1]);

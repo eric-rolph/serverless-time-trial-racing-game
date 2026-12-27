@@ -334,7 +334,7 @@ class Actor {
     } else this._swap(false);
     if (this.fig) {
       this.fig.seat(null);
-      if (this.info.portrait != null) this.fig.setPortrait(null);
+      if (this.fig.portrait != null) this.fig.setPortrait(null);
       this.fig.mesh.visible = false;
     }
     this.on = this.knocked = false;
@@ -1102,8 +1102,8 @@ class Actor {
       while (!m.feet[0].done || !m.feet[1].done) yield 0;
       yield* this.helmetOff();
       yield* this.hoodOff();
-      m.lookAt(AT.CAR, s * 2.1, 1.55, 1.6, 4);
-      yield 1.4;
+      m.lookAt(AT.CAR, s * 2.35, 1.85, 1.22, 4);
+      yield 1.65;
     }
     yield* this.jump(fast || this.fire);
     if (!this.fire && this.sev > 0.8 && !this.shut) yield* this.steady();
@@ -2161,6 +2161,12 @@ class Actor {
     if (this.ride && !this.ride.patient) return;
     if (st.safe && r() < 0.8) yield* this.gloves();
     if (st.safe && bare && !this.ride) {
+      // The same face when the player has walked clear unaided. Never put
+      // a celebratory expression on a patient or another team's driver.
+      if (this.info.byPlayer && this.cond === "ok" && this.fig && this.o.playerPortrait) {
+        this.fig.dress(this.team, 27);
+        this.fig.setPortrait(this.o.playerPortrait());
+      }
       yield* this.helmetOff();
       if (r() < 0.88) yield* this.hoodOff();
       if (this.behind && this.wall) yield* this.setDown();
@@ -3383,6 +3389,7 @@ export class DriverScene {
     return {
       get phase() { return a.st.phase; },
       get head() { return a.m.body.pos[BONES.head]; },
+      get feet() { return a.m.body.limbs; },
       get landed() { return a.onGround; },
       get done() { return !a.it; },
       update(dt) {
