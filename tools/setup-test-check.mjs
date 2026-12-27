@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { softwareCheck } from "./practice-browser.mjs";
 
 import { readFileSync } from "node:fs";
 import { guideLap } from "../worker/public/js/guide-lap.js";
@@ -59,6 +60,7 @@ try {
   if (process.env.APEX_SOFTWARE_GL === "1") args.push("--use-angle=swiftshader");
   browser = await chromium.launch({ channel: "chrome", args });
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, screen: { width: 3440, height: 1440 } });
+  await softwareCheck(page);
   const errors = [], $ = id => page.locator("#" + id);
   const shot = async name => { if (pictures) await page.screenshot({ path: join(pictures, name + ".png") }); };
   page.setDefaultTimeout(45000);
