@@ -246,3 +246,47 @@ for (const fps of extra ? [24, 45, 72] : [30, 48, 60]) {
     grabs: sum("grip"), supportingFrames: sum("touch"), requestedFrames: sum("covered") });
 }
 writeFileSync(out, JSON.stringify(rows, null, 2) + "\n", { flag: "wx" });
+
+// Guard each shot separately. A successful hand-off must not mask poor
+// support in the cockpit. Rates are thresholds on these fixtures only.
+const faults = [];
+const requireContact = (ok, where, why) => { if (!ok) faults.push(where + ": " + why); };
+for (const r of rows) {
+  const where = r.name + "-" + r.n + "@" + r.fps;
+  requireContact(r.near > 0 && r.covered > 0 && r.poses > 0 && r.grip > 0, where, "missing poses");
+  requireContact(!r.reverse && !r.missing && !r.jumps, where, "reversed palm, missed shell or angle jump");
+  requireContact(r.peak <= 7.5 && Number.isFinite(r.angle), where, "fingertip discontinuity");
+  requireContact(r.events.length === 0, where, "collision");
+  requireContact(r.touch >= .98 * r.covered, where, "both hands out of reach");
+  for (const shot of ["the lift", "onto the stretcher"]) {
+    if (shot === "onto the stretcher" && r.name === "unconscious") continue;
+    const hands = Object.entries(r.hands).filter(([key]) => key.startsWith(shot + "/"));
+    requireContact(hands.length === 2, where, "missing hand during " + shot);
+    for (const [id, hand] of hands) {
+      requireContact(hand.n >= (shot === "the lift" ? 5 : 4) * r.fps, where, id + " shortened hold");
+      requireContact(hand.worst >= -.060, where, id + " passed through the shell");
+    }
+  }
+  for (const [shot, group] of [["lift", r.rails], ["carry", r.walking]]) {
+    if (shot === "lift" && r.name === "unconscious") continue; // Rapid removal cuts straight to transport.
+    requireContact(Object.keys(group).length === 4, where, shot + " missing bearer");
+    for (const [id, rail] of Object.entries(group)) {
+      requireContact(rail.n >= 2 * r.fps && Number.isFinite(rail.totalGap), where, id + " incomplete " + shot);
+      if (shot === "lift") {
+        requireContact(rail.low >= -.02 && rail.high <= .02 && rail.slide <= .03,
+          where, id + " lost a planted boot");
+      }
+      requireContact(rail.maxGap <= .042 && rail.maxDrift <= .06, where, id + " lost the " + shot + " grip");
+      requireContact(rail.jump * r.fps <= .95, where, id + " hip jump in " + shot);
+    }
+  }
+}
+for (const shot of ["the lift", "onto the stretcher"]) {
+  const hands = rows.flatMap(r => Object.entries(r.hands)
+    .filter(([key]) => key.startsWith(shot + "/")).map(([, h]) => h));
+  const total = key => hands.reduce((n, h) => n + h[key], 0);
+  const n = total("n");
+  requireContact(n > 0 && total("close") >= .90*n && total("facing") >= .94*n, shot, "palm alignment");
+  requireContact(total("deep") <= .003*n && total("drift") <= .01*n, shot, "glove depth or drift");
+}
+assert.deepEqual(faults, [], "Glove and stretcher contacts\n" + faults.join("\n"));
