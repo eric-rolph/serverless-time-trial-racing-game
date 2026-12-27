@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
 import { HURT } from "../../tools/medic_clip.mjs";
 import { AT } from "../public/js/driver-figure.js";
+import { SCENES } from "../public/js/medical-scenes.js";
 import { _test } from "../public/js/driver-scene.js";
 
 const { HALO } = _test;
@@ -107,3 +108,71 @@ for (const [circuit, n, injury] of [["gp", 100, "back"], ["club", 109, "unconsci
     expect(report.faults.filter(f => f.group !== "driver alone" && f.who.includes("the lift"))).toEqual([]);
   }, 60000);
 }
+
+// Measure the file's actual board depth, pillow top and rail spacing.
+// Keep the entry and exit of the shot in the test. Losing the last
+// second on a trapped case can otherwise hide a broken handoff.
+for (const [circuit, n, injury] of [["gp", 100, "back"], ["club", 112, "trapped"]]) {
+  it(`sets the board on the waiting stretcher before the belts (${injury})`, async () => {
+    const shots = [];
+    let held = 0, secured = 0, height = null, end = 0, peak = 0;
+    let floor = Infinity, gapAtRest = Infinity, correct = true, count = 0, hits = 0;
+    const report = await play(circuit, n, injury, 57, (s, body, dt) => {
+      const shot = s.shot.name;
+      if (shots.at(-1) !== shot) shots.push(shot);
+      if (shot === "strapped") {
+        secured = s.t;
+        correct &&= s.bed.on && s.bed.cover && s.bed.blocks && !s.m.props.helmet.on;
+      }
+      if (shot !== "onto the stretcher") return;
+      held += dt;
+      correct &&= s.collar && s.shot.board && s.m.props.helmet.on && s.bed.on && !s.bed.cover && !s.bed.blocks;
+      const bed = s.m.frames[AT.OTHER], chest = s.m.frames[AT.CHEST];
+      const q = [0, 0, 0], v = [0, 0, 0];
+      bed.into(q, body.pelvis);
+      if (height == null) height = q[1];
+      else peak = Math.max(peak, Math.abs(q[1] - end) / dt);
+      end = q[1];
+      gapAtRest = Infinity;
+      for (let k = 0; k <= 18; k++) {
+        chest.out(v, [0, -.44 + k * .98 / 18, -.172]);
+        bed.into(q, v);
+        const clearance = q[1] - (Math.abs(q[2] + .80) < .135 ? .044 : 0);
+        floor = Math.min(floor, clearance);
+        gapAtRest = Math.min(gapAtRest, clearance);
+      }
+      if (s.t > 4) return;
+      for (const p of s.bodies.list) {
+        if (!["m1", "m2", "m4", "f1", "aid"].includes(p.name0)) continue;
+        const c = s.bodies.C[p.id];
+        for (const i of [0, 1]) {
+          const o = (5 + i * 3) * 7;
+          for (let j = 0; j < 3; j++) v[j] = c[o + j] + (c[o + j + 3] - c[o + j]) * .29 / .23;
+          count++;
+          if (p.hands[i].on && gap(v, p.hands[i].at) < .10) hits++;
+        }
+      }
+    });
+    const at = shots.indexOf("the lift");
+    expect(shots.slice(at, at + 3)).toEqual(["the lift", "onto the stretcher", "strapped"]);
+    expect(correct).toBe(true);
+    expect(held).toBeGreaterThan(5);
+    expect(secured).toBeGreaterThan(6.2);
+    expect(height - end).toBeGreaterThan(.50);
+    expect(peak).toBeLessThan(.40);
+    expect(floor).toBeGreaterThan(-.016);
+    expect(Math.abs(gapAtRest)).toBeLessThan(.022);
+    expect(count).toBeGreaterThan(1100);
+    expect(hits / count).toBeGreaterThan(.95);
+    expect(report.faults.filter(f => f.group !== "driver alone" && f.who.includes("onto the stretcher"))).toEqual([]);
+  }, 60000);
+}
+
+it("keeps urgent extractions and the screened cases out of the board transfer", () => {
+  const names = (kind, quick) => SCENES[kind]({ sc: {} }, { kind, quick }).map(s => s.name);
+  expect(names("carried", false)).toContain("onto the stretcher");
+  for (const kind of ["unconscious", "lost", "carried"]) {
+    expect(names(kind, true)).not.toContain("onto the stretcher");
+    if (kind !== "carried") expect(names(kind, false)).toContain("behind the screens");
+  }
+});

@@ -108,10 +108,15 @@ function test([i, n, name], fps) {
         if (prev) {
           const rate = Math.max(...pose.map((x, j) => Math.abs(x - prev.pose[j]))) * fps;
           if (rate > 18) r.jumps++;
-          r.peak = Math.max(r.peak, norm(sub(tip, prev.tip)) * fps);
+          const speed = norm(sub(tip, prev.tip)) * fps;
+          if (speed > r.peak) {
+            r.peak = speed;
+            r.fastest = { id, shot, time: +S.t.toFixed(4), gap: +(S.t - prev.t).toFixed(5),
+              tip: tip.map(x => +x.toFixed(4)), before: prev.tip.map(x => +x.toFixed(4)) };
+          }
           r.angle = Math.max(r.angle, rate);
         }
-        last.set(id, { tip, pose: [...pose] });
+        last.set(id, { tip, t: S.t, pose: [...pose] });
         r.poses++;
         if (h.shape === "GRIP" && h.on && h.t >= 1 && pose[2] > .84 && pose[3] > 1.01) r.grip++;
         if (p.name0 !== (shot === "strapped" ? "doc" : "aid") || h.shape !== "FLAT" ||

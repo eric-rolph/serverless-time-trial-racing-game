@@ -725,6 +725,10 @@ export class MedicalStage {
   _mirror(K) { return (this._m1 ??= new K.T.Vector3()).set(this.at.side, 1, 1); }
   _kit() {
     const K = this.kit, b = this.bed; if (!K || !this.m) return;
+    if (this.shot?.board) {
+      const F = this.m.frames[AT.CHEST];
+      K.set("BOARD", F.p[0], F.p[1], F.p[2], F.q);
+    }
     if (b.on) {
       this._bedFrame(); const F = this.m.frames[AT.OTHER], p = F.p, q = F.q;
       K.set("BED", p[0], p[1], p[2], q); if (b.cover) K.set("COVER", p[0], p[1], p[2], q); else K.hide("COVER"); if (b.sheet) K.set("SHEET", p[0], p[1], p[2], q); else K.hide("SHEET"); if (b.blocks) K.set("BLOCKS", p[0], p[1], p[2], q);
