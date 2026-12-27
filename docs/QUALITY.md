@@ -498,3 +498,17 @@ A first attempt added one stationary frame to each seat in a retry case. After s
 | 78 Hz | 139.8 ms | 131.4 ms |
 
 Both seeds gave this result. Display refresh and route changes affect the benefit. These times exclude graphics and input hardware. For browser profiling, match the negotiated delay and both display rates before comparing runs.
+
+### Cockpit exits and walking support
+
+For the unassisted exit, put weight on a hand and boot before lifting the pelvis. For the assisted exit the shots share one seated pose. The leading foot follows a curve over the edge. The driver uses the other leg to lower their weight. Helpers track the moving forearms. When a wrist is injured, one palm is near the elbow and the other is closer to the middle of the forearm. The helpers start the walk at the actual ground height.
+
+The wrist test compares each fully engaged hand's reach point to its assigned contact. A miss exceeds 6 cm. This checks the skeleton. It cannot detect every finger clipping the suit. The first twelve scenes stay fixed across trials. Each scene contributes equally to these means. The starting version already includes the new solo exit and leg path.
+
+| Measurement | Initial | Selected |
+| --- | ---: | ---: |
+| Missed while rising with help, 11 scenes | 33.46% | 7.94% |
+| Missed while crossing the cockpit edge, 12 scenes | 58.07% | 2.91% |
+| Time all four hands supported the walk, 8 leg injuries | 98.57% | 99.94% |
+
+A wider test exposed a medic's upper arm inside a thigh for 0.20 s. A shuffle to reach the injured arm cleared the collision but left 30.54% of grips short in one scene. Keeping the helper's feet planted and changing the cradle brought that case to 1.56%. The expanded checks also include the opposite arm, sloping ground and 48 Hz. Reproduce with `node tools/assisted-exit.mjs --details`.

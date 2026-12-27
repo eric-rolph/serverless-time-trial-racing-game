@@ -103,17 +103,17 @@ function sample([circuit, n, hurt, pose, fps]) {
 }
 const runs = tests.map(sample);
 assert.equal(runs.length, 20);
+assert.equal(runs.filter(r => r.holds["the blanket"]?.held).length, 19, "Missing ground treatment");
 assert.ok(runs.every(x => x.seen > 0), "Missing rescue action");
 for (const r of runs) {
   assert.deepEqual(r.hits, [], r.id + " crew clearance");
-  if (r.id.startsWith("gp/100/leg/")) {
-    for (const [name, limit] of [["under the arms", .25], ["over the side", .16]]) {
-      const c = r.holds[name];
-      assert.ok(c?.held && c.lost <= c.held * limit, r.id + " " + name);
-    }
+  const solo = r.id.includes("/bruised/");
+  const steps = [[solo ? "out by himself" : "under the arms", solo ? .04 : .20], ["over the side", .16]];
+  if (r.holds["the blanket"]) steps.push(["the blanket", .05]);
+  for (const [name, limit] of steps) {
+    const c = r.holds[name];
+    assert.ok(c?.held && c.lost <= c.held * limit, r.id + " " + name);
   }
-  const side = r.holds["over the side"];
-  assert.ok(side?.held && side.lost <= side.held * .17, r.id + " crossing the sill");
   if (/\/leg1?\//.test(r.id)) {
     assert.ok(r.walking > 6 && r.contact > .99 * r.walking, r.id + " left without both helpers");
   }

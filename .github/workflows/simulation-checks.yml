@@ -286,6 +286,8 @@ jobs:
               report_timing
               ;;
             medical-*|crew)
-              jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+              jq -c '.[] | select(any(.faults[]; .group == "driver alone")) |
+                {track, n, hurt, pose, faults: [.faults[] | select(.group == "driver alone") | {who, what, from, last, deep}]}' "$out" | sed -n '1,20p'
               ;;
           esac
