@@ -275,7 +275,7 @@ export class MedicalStage {
     // tracking it after the body, feet and neck have all been posed.
     a.fixation = p.looking ? this.world(p.sight[0], p.sight[1], p.sight[2],
       p.eyes ??= new Float64Array(3)) : null;
-    if (a.tread) a.tread.onPod = p.onCar;
+    if (a.tread) a.tread.fixedLift = p.onCar || p.liftingBed;
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     for (let i = 0; i < 2; ++i) {
       const h = p.hands[i];
@@ -399,7 +399,7 @@ export class MedicalStage {
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
-    for (const p of this.people) { p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
+    for (const p of this.people) { p.liftingBed = p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};

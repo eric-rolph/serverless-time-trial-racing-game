@@ -229,7 +229,7 @@ function strapped(S, k) {
   const b = S.bed, awake = k.kind === "carried"; Object.assign(S.bedOnGround(2.35, 0.35, 0.292), { on: true, yaw: 0, cover: true, blocks: true });
   S.collar = true; S.dLie({ face: true, awake, arms: "in" });
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), a = S.who("m1"), c = S.who("m2"), e = S.who("f1", "FIRE"), f = S.who("m4");
-  for (const [p, x, z] of [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]]) { bearer(S, p, x, z).pose("SQUAT", 0, { SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75 }).look(S.onBed(0, 0.2, -0.3)); }
+  for (const [p, x, z] of [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]]) { p.liftingBed = true; bearer(S, p, x, z).pose("SQUAT", 0, { SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75 }).look(S.onBed(0, 0.2, -0.3)); }
   doc.at(b.x + 0.12, b.z - 1.52, 0).pose("KNEES", 0, { SB: 0.42 }).both(S.on(AT.HEAD, 0.12, 0.05, 0.02), S.on(AT.HEAD, -0.12, 0.05, 0.02), 0, "FLAT").look(S.on(AT.HEAD, 0, 0.05, 0.1));
   aid.at(b.x + 1.02, b.z + 0.02, TO_CAR).pose("KNEE", 0, { SB: 0.55 }).both(S.onBed(0.12, 0.27, -0.05), S.onBed(0.02, 0.27, -0.03), 0, "WORK").look(S.onBed(0.05, 0.25, -0.05));
   S.kitSet("BAG", b.x + 1.25, S.ground(b.x + 1.25, b.z - 0.75), b.z - 0.75, 1.2, 0.72);
