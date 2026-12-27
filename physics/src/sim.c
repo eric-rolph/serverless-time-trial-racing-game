@@ -867,6 +867,20 @@ int32_t sim_set_setup( int32_t wing, int32_t bias, int32_t gearing )
 	return 1;
 }
 
+#ifdef SIM_PRACTICE_BALANCE
+int32_t sim_set_practice_balance( int32_t roll, int32_t coast )
+{
+	if ( !g_sim.world_valid || !g_sim.track_valid || g_sim.state.tick != 0 ||
+		 roll < -1 || roll > 1 || coast < -1 || coast > 1 )
+	{
+		return 0;
+	}
+	g_sim.vehicle.practice_roll = roll;
+	g_sim.vehicle.practice_coast = coast;
+	return 1;
+}
+#endif
+
 uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t flags )
 {
 	Sim* sim = &g_sim;

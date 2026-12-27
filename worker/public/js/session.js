@@ -343,8 +343,14 @@ function setupTabs(input) {
     $("noSettings")?.remove();
     if (!want) return;
     let hits = 0;
+    // A test needs both settings and its start button, even on a match by heading.
+    const practice = $("balanceSetup");
+    if (practice && !practice.hidden && [practice.textContent, "anti roll bars", "coast lock"].some(s => s.toLowerCase().includes(want))) {
+      for (const part of practice.querySelectorAll("summary, .row:not([hidden])")) part.classList.add("found");
+      hits++;
+    }
     for (const el of body.querySelectorAll(".row, .assist-grid .chk, .slot")) {
-      if (el.hidden || !el.textContent.toLowerCase().includes(want)) continue;
+      if (el.hidden || el.closest(".moreRows[hidden], #balanceSetup") || !el.textContent.toLowerCase().includes(want)) continue;
       el.classList.add("found");
       const group = el.closest(".assist-grid");
       group?.classList.add("found");
@@ -527,11 +533,12 @@ function menuKeys(opened) {
   keys.addEventListener("keydown", quiet);
   keys.addEventListener("click", (e) => { if (e.target === keys) keys.close(); });
   // Setup opens on its own, so the pause menu steps aside and comes back
-  $("menuSetup").onclick = () => { back = $("menuSetup"); menu.close(); $("btnSetup").click(); if (!config.open) { menu.showModal(); back = null; } };
+  $("menuSetup").onclick = () => { back = $("menuSetup"); config.returnValue = ""; menu.close(); $("btnSetup").click(); if (!config.open) { menu.showModal(); back = null; } };
   config.addEventListener("close", () => {
     if (!back) return;
     const to = back;
     back = null;
+    if (config.returnValue === "driving") return;
     menu.showModal();
     to.focus({ preventScroll: true });
   }, true);

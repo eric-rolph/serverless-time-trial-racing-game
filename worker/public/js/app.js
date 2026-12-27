@@ -54,6 +54,7 @@ import { drawRival } from "./online-motion.js";
 import { fleet, hideFleet, OnlineField, gridLabel, visibleReviewFocus } from "./online-field.js";
 import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
+import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
 import { STOCK, validSetup } from "./car-setup.js";
 import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
@@ -309,7 +310,7 @@ const trialTiming = {
   get last() { return lastMs; },
   get sectors() { return sectorBests; },
 };
-function runTiming() { return raceTiming ?? trialTiming; }
+function runTiming() { return balanceTest ?? raceTiming ?? trialTiming; }
 let _infoBoardLastRawName = null;
 let _infoBoardCachedCode = "YOU";
 const _infoBoardState = {
@@ -668,8 +669,9 @@ for (const [key, id, label] of [
 }
 
 function startCarSetup() {
-  runCar = nextCar;
+  runCar = balanceTest?.setup.car ?? nextCar;
   sim.setSetup(runCar);
+  if (balanceTest) applyTestBalance(sim, balanceTest.setup);
   input.setCarSetup(runCar);
 }
 
@@ -803,7 +805,7 @@ autoReconnectHid().then((n) => {
 });
 const minimap = new Minimap($("minimap"), track);
 minimap.setPitLane?.(ambience.userData.pitLane);
-const telemetry = new TelemetryHUD($("telemetryCanvas"));
+let telemetry = new TelemetryHUD($("telemetryCanvas"));
 const audio = new EngineAudio();
 audio.setSurroundings(track, ambience.userData.worldColliders, {
   gravelMask: ambience.userData.gravelMask,
@@ -3156,8 +3158,14 @@ function setPitStrategy(opts = null) {
   };
 }
 
+// Keep a test on the same timed medium-tyre rules on either host.
+// A stop would silently repair damage and reset tyre state mid-comparison.
+function pitServiceAllowed() {
+  return !balanceTest && (practice || isLiveAiRace());
+}
+
 function togglePitMfd(force = undefined) {
-  const allowed = started && !viewer && !raceReplayViewer && !drill && (isLiveAiRace() || practice) && Boolean(ambience.userData.pitLane);
+  const allowed = started && !viewer && !raceReplayViewer && !drill && pitServiceAllowed() && Boolean(ambience.userData.pitLane);
   pitMfdOpen = force === undefined ? (allowed ? !pitMfdOpen : false) : (allowed && Boolean(force));
   if (pitMfdEl) pitMfdEl.hidden = !pitMfdOpen;
   document.body.classList.toggle("pit-mfd-open", pitMfdOpen);
@@ -3969,7 +3977,7 @@ const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
 let curr = prev;
 const ticks = new LapInputs(PRACTICE_TICKS);
-const rackTrace = new RackTrace(PRACTICE_TICKS);
+let rackTrace = new RackTrace(PRACTICE_TICKS);
 const command = {};
 let lapTrace = new DistanceTrace();
 let frozen = false;
@@ -4158,7 +4166,106 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = 
   if (hideAfterMs) countdownHideTimer = setTimeout(() => (el.style.display = "none"), hideAfterMs);
 }
 
-async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false } = {}) {
+// Own the car and its recordings together. A test has no serializable lap,
+// no access to a ranked session and no influence on the driver's Auto FFB.
+let balanceTest = null, balanceLoading = false, balanceEpoch = 0;
+let stagingGrid = false;
+const setupNote = $("testNote").textContent;
+function trialFilename() {
+  return balanceTest ? testSuffix(balanceTest.setup, wet) : "";
+}
+function leaveBalanceTest() {
+  balanceEpoch++;
+  if (!balanceTest) return;
+  const normal = balanceTest.normal;
+  balanceTest = null;
+  freeRun = false;
+  sim = normal.sim;
+  input.attachSim(sim);
+  normal.telemetry.visible = telemetry.visible;
+  telemetry = normal.telemetry;
+  rackTrace = normal.rackTrace;
+  $("practiceTag").textContent = normal.tag;
+  $("exportTest").hidden = true;
+  $("ffbAutoBtn").disabled = normal.auto;
+}
+function canTestBalance() {
+  return (!started || !!balanceTest) && raceSettings.sessionMode === "trial" && !stagingGrid
+    && !viewer && !preparing && !raceReplayViewer && !online?.open && !online?.race
+    && !isLiveAiRace() && !qualifyingForRace && !drill && !graphicsLost && !input.calibrating
+    && !menu.open && !loadingGhost && !turnsDialog.open && $("practicePage").hidden
+    && !document.body.classList.contains("loading");
+}
+function testDescription({ car }) {
+  const wing = car.wing > 0 ? "+" + car.wing : car.wing;
+  return `Wing ${wing} · ${58 + car.bias}% front · ${100 + car.gearing * 2}% gears`;
+}
+
+function showBalanceTest() {
+  const allowed = canTestBalance();
+  $("balanceSetup").hidden = !allowed;
+  $("testBalance").disabled = !allowed || balanceLoading;
+  for (const id of ["rollBars", "coastLock"]) $(id).disabled = !allowed || balanceLoading;
+  $("testNote").textContent = balanceLoading ? "Preparing car…" : balanceTest
+    ? testDescription(balanceTest.setup) + " · " + balanceName(balanceTest.setup) + ". Restart keeps these. Test drive starts fresh." : setupNote;
+}
+$("testBalance").onclick = async () => {
+  if (!config.open || !canTestBalance() || balanceLoading) return;
+  const ticket = ++balanceEpoch, run = runId, replay = replayId;
+  const current = () => balanceEpoch === ticket && config.open && runId === run && replayId === replay
+    && !document.hidden && document.hasFocus() && canTestBalance();
+  let installed = false, problem = "";
+  balanceLoading = true;
+  showBalanceTest();
+  try {
+    audio.start();
+    if (!await readyToStart() || !current()) return;
+    const experiment = balanceTest?.sim ?? await loadTestCar(trackBuf, wet, ambience.userData.worldColliders, current);
+    if (!experiment || !current()) return;
+    const setup = testSetup(nextCar, Number($("rollBars").value), Number($("coastLock").value));
+    const normal = balanceTest?.normal ?? {
+      sim, telemetry, rackTrace, tag: $("practiceTag").textContent, auto: $("ffbAutoBtn").disabled,
+    };
+    const fresh = new TelemetryHUD($("telemetryCanvas")), trace = new RackTrace(PRACTICE_TICKS);
+    fresh.visible = telemetry.visible;
+    balanceTest = { normal, sim: experiment, setup, best: null, peak: 0, last: null, sectors: [], minis: [] };
+    installed = true;
+    sim = experiment;
+    telemetry = fresh;
+    rackTrace = trace;
+    input.attachSim(sim);
+    $("ffbAutoBtn").disabled = true;
+    $("practiceTag").textContent = "Setup test · no scores";
+    boardView(false);
+    await resetRun({ countdownMs: 3000, trial: balanceTest });
+    config.close("driving");
+    setStatus(balanceName(setup), "ok");
+  } catch (error) {
+    if (installed) {
+      leaveBalanceTest();
+      await safeReset({ grid: true });
+    }
+    if (installed || ticket === balanceEpoch) {
+      problem = "Test car unavailable. Try again or drive normally.";
+      console.warn("Setup test", error);
+    }
+  } finally {
+    balanceLoading = false;
+    if (config.open) {
+      showBalanceTest();
+      if (problem) $("testNote").textContent = problem;
+    }
+  }
+};
+
+async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exercise = null, keepAiRace = false, trial = null } = {}) {
+  if (trial && trial !== balanceTest) return;
+  balanceEpoch++;
+  if (balanceTest) {
+    if (keepTest(balanceTest, trial, { grid, race: keepAiRace, drill: exercise, online: online?.race, qualifying: qualifyingForRace })) {
+      freeRun = true;
+    } else leaveBalanceTest();
+  }
   if (!grid) graphics?.resetDrive();
   input.dismissHelp?.();
   input.spins.reset();
@@ -4324,13 +4431,12 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   }
   pitMgr.reset();
   pitMgr.setNextCompound?.(_playerTargetCompound);
-  pitMgr.setServiceEnabled(isLiveAiRace() || practice);
+  pitMgr.setServiceEnabled(pitServiceAllowed());
   syncPitMfdUI();
   sim.setPitSurface?.(0);
   syncPitBox3D(false, false, false, 0);
   renderPitHud(null);
   syncVirtualMirrorVisibility();
-  syncFfbHighRatePump();
   prev = curr = drill && drill.start ? sim.state() : gridState(sim);
   if (drill) drill.previous = curr.lapProgress;
   _liveBlows.length = 0;
@@ -4381,7 +4487,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     _suspDamageState.wheelDamage[i] = 0;
     _suspDamageState.wheelDetached[i] = false;
   }
-  telemetry.resetLap(curr);
+  telemetry.resetLap(curr, !!balanceTest);
   lastBrake = 0;
   lastSteer = 0;
   lastRackNm = 0;
@@ -4429,12 +4535,14 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   document.body.classList.toggle("drilling", Boolean(drill));
   document.body.classList.toggle("practising", !grid && !drill && (freeRun || (practice && !localServer)));
   sessionMgr.clearLap();
-  rankThisRun = rankSelected && ranked && !runChanged && !grid && !exercise && !freeRun
+  rankThisRun = !balanceTest && rankSelected && ranked && !runChanged && !grid && !exercise && !freeRun
     && !online?.race && !keepAiRace && !qualifyingForRace && !isLiveAiRace() && !runTainted;
   behavior.reset();
   lapTrace = new DistanceTrace();
   frozen = false;
   invalid = false;
+  // Re-arm after an automatic lap restart, once the old freeze has cleared.
+  syncFfbHighRatePump();
   acc = 0;
   sectorTicks = [];
   prevCpMask = 0;
@@ -4460,11 +4568,11 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   audio.stopCrowdCheer?.();
   ambience.userData.setCrowdCheer?.(0);
   // Live Bug #1 fix: NEVER spawn a translucent Time Trial ghost car during AI Races!
-  ghost = (online?.race || grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
+  ghost = (balanceTest || online?.race || grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
   rivalSectorTicks = ghost && ghost === sessionGhost ? ghostSectorDurations(ghost) : null;
   rivalMiniSectorTicks = ghost && ghost === sessionGhost ? ghostMiniSectorDurations(ghost) : null;
   ghostSectorTicks = ghost ? ghostSectorDurations(ghost) : null;
-  pbMiniSectorTicks = pace.best || ghost ? ghostMiniSectorDurations(pace.best ?? ghost) : null;
+  pbMiniSectorTicks = !balanceTest && (pace.best || ghost) ? ghostMiniSectorDurations(pace.best ?? ghost) : null;
   resetLiveMiniSectors();
   drawLine();
   ghostCar.visible = false;
@@ -4522,8 +4630,13 @@ function drawLine() {
     referenceLine.material.dispose();
     referenceLine = null;
   }
-  const from = drill?.recording ?? (isLiveAiRace() ? null : ghost) ?? houseGhost ?? pace.best ?? guideRecording;
-  if (!from) return;
+  // Leave a requested guide visible. Test laps use only a stock reference line.
+  const from = balanceTest ? houseGhost ?? guideRecording :
+    drill?.recording ?? (isLiveAiRace() ? null : ghost) ?? houseGhost ?? pace.best ?? guideRecording;
+  if (!from) {
+    if (balanceTest && drivingLineEl.checked) ensureGuide();
+    return;
+  }
   referenceLine = buildReferenceLine(track, from.graph, drill?.target ?? 1, $("lineShapes").checked);
   referenceLine.material.opacity = $("lineOpacity").valueAsNumber / 100;
   if ($("lineMode").value === "zones") brakingZones(referenceLine);
@@ -4531,7 +4644,7 @@ function drawLine() {
 }
 $("lineMode").addEventListener("input", e => {
   const mode = e.target.value;
-  if (started && mode !== "off" && Boolean(referenceLine?.userData.zonesOnly) !== (mode === "zones")) drawLine();
+  if (started && mode !== "off" && (!referenceLine || Boolean(referenceLine.userData.zonesOnly) !== (mode === "zones"))) drawLine();
 });
 $("lineShapes").addEventListener("input", () => { if (started) drawLine(); });
 $("lineOpacity").addEventListener("input", e => {
@@ -4657,7 +4770,7 @@ function syncRaceConfigUI() {
 /** The settings of the next race, without the rivals who are still hurt. Qualifying and race need the same field. */
 const raceSetup = () => ({ ...raceSettings, out: season.absent() });
 async function startAIRace({ qualifyingLapMs = null } = {}) {
-  if (graphicsLost || config.open) return;
+  if (graphicsLost || config.open || stagingGrid || balanceTest) return;
   if (menu.open) menu.close();
   audio.start();
   setStatus("The cars are lining up…");
@@ -4681,11 +4794,14 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   // Opponents are always available, even if the referee is at its daily limit.
   const gridResp = buildLocalFallbackGrid(aiGridReq);
   // Whoever is faster than the start screen waits for the cars that are still missing
-  for (let have = 0, all = gridResp?.rivals?.length ?? 0; have < all;) {
-    aiRace.ensureFleetPool(gridResp.rivals, ++have);
-    setStatus(`Preparing the other cars, ${have} of ${all}`);
-    await new Promise((r) => setTimeout(r, 0));
-  }
+  stagingGrid = true;
+  try {
+    for (let have = 0, all = gridResp?.rivals?.length ?? 0; have < all;) {
+      aiRace.ensureFleetPool(gridResp.rivals, ++have);
+      setStatus(`Preparing the other cars, ${have} of ${all}`);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  } finally { stagingGrid = false; }
   // Authentic 5-pod sequence (700 ms/pod = 3500 ms) + unpredictable 450–1900 ms lights-out hold!
   const raceStartMs = 3500 + 450 + Math.round(Math.random() * 1450);
   await resetRun({ countdownMs: raceStartMs, grid: false, keepAiRace: true });
@@ -4853,6 +4969,7 @@ function showSetup() {
   if (config.open) return config.close();
   if (menu.open) return;
   holdSession();
+  showBalanceTest();
   config.showModal();
   const {seconds,scale} = rackTrace.plot($("rackTrace"));
   $("saveRack").disabled = !rackTrace.length;
@@ -4878,7 +4995,7 @@ function stopCountIn() {
   countInTimer = 0;
   $("countdown").style.display = "none";
 }
-config.addEventListener("close", releaseSession);
+config.addEventListener("close", () => { balanceEpoch++; releaseSession(); });
 function showGridPause() {
   if (gridPause.open) return;
   holdSession();
@@ -4898,10 +5015,12 @@ function showMenu(reason = "Paused", message = "") {
   $("watchLast").hidden = true;
   if (watchRaceReplayEl) watchRaceReplayEl.hidden = true;
   $("advanceTurn").hidden = true;
-  $("openTurns").hidden = !aids || (!drill && !frozen && !invalid);
-  $("export").hidden = !!drill || !telemetry.lastCompletedRows.length && !telemetry.lapRows.length;
+  $("openTurns").hidden = !!balanceTest || !aids || (!drill && !frozen && !invalid);
+  const hasTrace = telemetry.completedRowCount || telemetry.lapRowCount;
+  $("export").hidden = !!drill || !hasTrace || !!balanceTest;
+  $("exportTest").hidden = !balanceTest || !hasTrace;
   $("verdict").textContent = reason;
-  $("pauseContext").textContent = sessionContext;
+  $("pauseContext").textContent = balanceTest ? balanceName(balanceTest.setup) + " · Practice only" : sessionContext;
   $("sessionClock").hidden = frozen;
   $("sessionClock").querySelector("span").textContent = drill
     ? "Turn " + drill.number : "Sector " + Math.min(sectorCount,sectorTicks.length+1) + " / " + sectorCount;
@@ -5163,6 +5282,7 @@ input.onGearMode = msg => { syncOptions(); if (started) setStatus(msg); };
 $("mute").onclick = mute;
 $("onlineTab").hidden = wet;
 async function onlineSims(count, ownSeat = -1) {
+  if (ownSeat >= 0 && balanceTest) throw new Error("Leave the setup test before racing online.");
   return Promise.all(Array.from({ length: count }, async (_, seat) => {
     if (seat === ownSeat) return sim;
     const other = await Sim.instantiate();
@@ -5257,7 +5377,7 @@ $("restart").onclick = $("again").onclick = restartSession;
 let resuming = false; // the menu closes to drive on, not to restart or to leave
 $("resume").onclick = () => { resuming = true; menu.close(); };
 $("returnGrid").onclick = leaveTrack;
-$("export").onclick = () => telemetry.exportCSV(trackHashHex);
+$("exportTest").onclick = $("export").onclick = () => telemetry.exportCSV(trackHashHex, trialFilename());
 $("dismiss").onclick = $("closeConfig").onclick = () => config.close();
 menu.addEventListener("cancel", e => {
   if (graphicsLost) return e.preventDefault();
@@ -5273,6 +5393,7 @@ const glanceKeys = { left: false, right: false, back: false };
 let glancePadYaw = 0;
 let glanceYawSmooth = 0;
 addEventListener("blur", () => {
+  balanceEpoch++;
   glanceKeys.left = glanceKeys.right = glanceKeys.back = false;
   glancePadYaw = 0;
   behavior.onFocusLoss();
@@ -5300,6 +5421,7 @@ addEventListener("pagehide", teardownHardwareOnExit);
 addEventListener("beforeunload", teardownHardwareOnExit);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    balanceEpoch++;
     if (!online?.race?.practice && ["lights", "live"].includes(online?.race?.phase)) online.race.fail("Race tab hidden. Race void.");
     behavior.onFocusLoss();
     ffb?.stopHighRatePump?.();
@@ -5329,7 +5451,7 @@ function cycleMfdPage() {
 }
 const BOX_COMP_NAMES = { S: "Softs", M: "Mediums", H: "Hards", W: "Wets" };
 function handleBoxRequestPress() {
-  if (!started || drill || !(isLiveAiRace() || practice) || !ambience.userData.pitLane) return false;
+  if (!started || drill || !pitServiceAllowed() || !ambience.userData.pitLane) return false;
   const nowP = performance.now();
   const isDry = !(wet || lighting.wetness > 0.35);
   if (!pitMgr.boxRequested) {
@@ -5424,7 +5546,7 @@ addEventListener("keydown", e => {
   }
   if (menu.open) {
     if (e.code === "KeyR") restartSession();
-    if (!drill && e.code === "KeyX") telemetry.exportCSV(trackHashHex);
+    if (!drill && e.code === "KeyX") telemetry.exportCSV(trackHashHex, trialFilename());
     return;
   }
   if (e.target.closest?.("input,textarea,select")) return;
@@ -5468,7 +5590,7 @@ addEventListener("keydown", e => {
     setStatus("Visor clean");
     return;
   }
-  if (!online?.race && started && !drill && page === "KeyP" && (isLiveAiRace() || practice) && ambience.userData.pitLane) {
+  if (!online?.race && started && !drill && page === "KeyP" && pitServiceAllowed() && ambience.userData.pitLane) {
     if (e.shiftKey) {
       handleBoxRequestPress();
     } else {
@@ -6115,7 +6237,9 @@ let offTrackAt = [];  // where the road was left, as shares of the lap
 let guideJob = null;
 /** Drives the guide lap in its worker while the start screen is up. Nothing depends on it. */
 function ensureGuide() {
-  if (guideRecording || guideJob || !aids || pace.best || houseGhost) return;
+  // A saved time trial may be on a different setup. Draw the stock
+  // guide for a test even if the driver has a personal recording.
+  if (guideRecording || guideJob || !aids || (!balanceTest && pace.best) || houseGhost) return;
   guideJob = new AbortController();
   prepareRecording({ source: "guide", module: Sim.module, trackBuffer: trackBuf, practice: true, wet, best: null, log: null }, () => {}, guideJob.signal)
     .then((rec) => { guideRecording ??= rec; if (started && !frozen) drawLine(); }, () => {})
@@ -6294,6 +6418,7 @@ async function startCorner(exercise) {
     }
     if (turnsDialog.open) turnsDialog.close();
     if (exercise.recording === guideRecording) exercise.best = turnRecords.best[exercise.number-1];
+    leaveBalanceTest();
     sim = warmed;
     input.attachSim(sim);
     boardView(false);
@@ -6318,7 +6443,7 @@ async function startCorner(exercise) {
 function restartSession() {
   if (online?.race) return;
   if (drill) startCorner(drill);
-  else if (freeRun) safeReset({ countdownMs: 900 });
+  else if (freeRun) safeReset({ countdownMs: 900, trial: balanceTest });
   else if (isLiveAiRace()) startAIRace({ qualifyingLapMs: lastQualifyingLapMs }).catch(() => safeReset());
   else if (isQualifyingTower()) {
     safeReset().then(() => {
@@ -6587,7 +6712,7 @@ $("saveRack").onclick = () => {
   if (!rackTrace.length) return;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([rackTrace.csv()], {type:"text/csv;charset=utf-8"}));
-  link.download = "apex-rack-" + trackHashHex.slice(0,8) + (wet ? "-wet" : "-dry") + ".csv";
+  link.download = "apex-rack-" + trackHashHex.slice(0,8) + (trialFilename() || (wet ? "-wet" : "-dry")) + ".csv";
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
@@ -6726,6 +6851,7 @@ $("ffbZero")?.addEventListener("click", () => {
   if (ffb) $("ffbMsg").textContent = "Force zeroed (gain 0%).";
 });
 $("ffbAutoBtn")?.addEventListener("click", () => {
+  if (balanceTest) return;
   const rec = rackTrace.computeAutoFfbMaxNm?.();
   if (rec === null || rec === undefined) {
     const msg = `Auto-FFB needs 400+ clean driving samples (>55 km/h) — currently ${rackTrace.histSamples ?? 0}. Drive a few corners first!`;
@@ -6992,7 +7118,7 @@ function advanceMiniSectors(lapProg, elapsedLapTicks, forceFinish = false) {
         cls = raceTiming.mini(m, dur);
       } else {
         const rRef = againstLeader() && rivalMiniSectorTicks ? rivalMiniSectorTicks[m] : 0;
-        const pRef = miniSectorBests[m] > 0 ? miniSectorBests[m] : (pbMiniSectorTicks ? pbMiniSectorTicks[m] : 0);
+        const pRef = balanceTest ? balanceTest.minis[m] : miniSectorBests[m] > 0 ? miniSectorBests[m] : (pbMiniSectorTicks ? pbMiniSectorTicks[m] : 0);
         if (rRef > 0 && dur < rRef) cls = "purple";
         else if (pRef > 0) cls = splitClass(dur - pRef);
         else cls = "done";
@@ -7322,10 +7448,29 @@ async function onLapComplete() {
     return;
   }
   const lapId = runId;
+  const clean = !rescueTouched && !lapLimits && !slowLap;
+  if (balanceTest) {
+    if (!clean) {
+      const reason = rescueTouched ? "Rescue vehicle contact" : lapLimits ? "Track limits" : "Time limit";
+      showMenu("Test lap not counted", reason);
+      return;
+    }
+    balanceTest.last = Math.round(lapTicks * DT_MS);
+    advanceMiniSectors(1, lapTicks, true);
+    recordTestLap(balanceTest, balanceTest.last, sectors, liveMiniTicks);
+    // Keep the wheel trace and telemetry on this lap until the driver
+    // has saved them, changed setup or explicitly chosen to restart.
+    showMenu("Test lap · " + fmtMs(balanceTest.last), "Best on this setup " + fmtMs(balanceTest.best));
+    return;
+  }
   if (freeRun) { // the time, and straight on from the grid
     const ms = Math.round(lapTicks * DT_MS);
     lastMs = ms;
-    setTimeout(() => { if (runId === lapId) safeReset({ countdownMs: 900 }).then(() => setStatus(`Last lap ${fmtMs(ms)}`, "ok")); }, 900);
+    setTimeout(() => {
+      if (runId === lapId && !balanceTest) {
+        safeReset({ countdownMs: 900 }).then(() => setStatus(`Last lap ${fmtMs(ms)}`, "ok"));
+      }
+    }, 900);
     return;
   }
   const cleanDriver = sanitizeClientDriverName($("name").value);
@@ -7345,7 +7490,6 @@ async function onLapComplete() {
   const priorBestMs = bestMs;
   lastMs = Math.round(lapTicks * DT_MS);
   // A clean local lap can set a personal best without a ranked proof.
-  const clean = !rescueTouched && !lapLimits && !slowLap;
   const isPB = clean && (bestMs === null || lastMs < bestMs);
   if (isPB) bestMs = lastMs;
   if (isQualifyingTower()) {
@@ -8038,7 +8182,7 @@ function pollGamepadUI(dtMs = 16.67) {
       pitMgr.inPitLane || pitMgr.nearPitEntry || pitMgr.inPitZone || pitMgr.onPitAsphalt
       || (pitMgr.state && pitMgr.state !== "track") || pitMgr.manualLimiter,
     );
-    if ((isLiveAiRace() || practice) && !inOrNearPit) {
+    if (pitServiceAllowed() && !inOrNearPit) {
       handleBoxRequestPress();
     } else {
       const on = pitMgr.toggleManualLimiter();
@@ -8536,7 +8680,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
     lastPreLimThrottle = raw.throttle;
     if (!match && !drill && pitMgr.pitLane) {
-      pitMgr.setServiceEnabled(isLiveAiRace() || practice);
+      pitMgr.setServiceEnabled(pitServiceAllowed());
       pitMgr.setCarAhead?.(isLiveAiRace() ? aiRace.pitCarAhead?.() : null);
       pitMgr.filterInputs(raw, curr.speed);
     }
@@ -8884,7 +9028,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       renderSectors(durations);
       // Sample-accurate Web Audio sector chime matching the bar colors (purple / green / slow).
       const si = durations.length - 1;
-      const bestSect = sectorBests;
+      const bestSect = runTiming().sectors;
       const rivalTicks = againstLeader() && rivalSectorTicks ? rivalSectorTicks[si] : 0;
       const isPurple = rivalTicks > 0 && durations[si] < rivalTicks;
       const faster = isPurple || !(bestSect[si] > 0) || durations[si] < bestSect[si];
@@ -8918,7 +9062,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       }
       break;
     }
-    if (!slowLap && ticks.length >= pace.limit && !practice) {
+    if (!slowLap && ticks.length >= pace.limit && !practice && !freeRun) {
       slowLap = true;
       setStatus("Over three minutes: this lap no longer counts. Drive on as long as you like.", "warn");
     }
@@ -8928,7 +9072,7 @@ function advance(dtMs, frameEndMs = Infinity) {
       break;
     }
     if (curr.pos[1] < fellOffY) {
-      safeReset();
+      safeReset({ trial: balanceTest });
       setStatus("Left the circuit. Back at the start line.", "bad");
       break;
     }
@@ -8937,7 +9081,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     const upY = 1 - 2 * (qx * qx + qz * qz);
     rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
     if (rolloverTicks > rolloverWait(rescueHoldsCar(), false) * 400) {
-      safeReset();
+      safeReset({ trial: balanceTest });
       setStatus("Car rolled over. Back at the start line.", "bad");
       break;
     }
@@ -11264,7 +11408,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.frontWingDamage = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R);
     _engTel.damage = overallDmgNow;
     _engTel.partFlags = pfTel;
-    _engTel.canRepair = practice || isLiveAiRace();
+    _engTel.canRepair = pitServiceAllowed();
     _engTel.gapAheadSec = raceGapAheadNow ?? Infinity;
     _engTel.gapBehindSec = raceGapBehindNow ?? Infinity;
     _engTel.aheadCode = aheadCodeNow;
@@ -13336,6 +13480,7 @@ const sttrHandle = {
 };
 if (allowDebugHooks) {
   Object.assign(sttrHandle, {
+    canAdvance: () => started && !graphicsLost && !viewer && !raceReplayViewer && !preparing && !frozen && running(),
     advance: (dtMs, frameEndMs = Infinity) => {
       runTainted = true;
       return advance(dtMs, frameEndMs);

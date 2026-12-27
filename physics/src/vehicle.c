@@ -560,6 +560,9 @@ static void sResetWingAndMotor( Vehicle* v )
 	v->energy = kTuning.ers_capacity;
 	v->recovered = 0.0f;
 	v->wing = v->bias = v->gearing = 0;
+#ifdef SIM_PRACTICE_BALANCE
+	v->practice_roll = v->practice_coast = 0;
+#endif
 	v->drs_allowed = 0;
 	v->drs_shut = 0;
 	v->drs_open = 0.0f;
@@ -1782,9 +1785,26 @@ float vehicle_gear_ratio( int gear )
 	return kTuning.gear_ratios[gear];
 }
 
-// Salisbury clutch-pack LSD: preload + asymmetric power (50%) / coast (28%)
-// ramp torque transfer through a smooth hyperbolic transition (omega_v = 1.8 rad/s).
-void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t_left, float* out_t_right )
+// Use exactly the same friction capacity in torque transfer and in the
+// implicit wheel-speed solve. Only negative axle torque uses coast lock.
+static float sLsdCapacity( const Vehicle* v, float t_axle )
+{
+	const VehicleTuning* t = &kTuning;
+	float coast = t->lsd_coast_lock;
+#ifdef SIM_PRACTICE_BALANCE
+	if ( v && v->practice_coast != 0 )
+	{
+		coast = v->practice_coast < 0 ? 0.12f : 0.32f;
+	}
+#else
+	(void)v;
+#endif
+	float lock_frac = t_axle >= 0.0f ? t->lsd_power_lock : coast;
+	return t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+}
+
+static void sLsdSplit( const Vehicle* v, float t_axle, float omega_l, float omega_r,
+					   float* out_t_left, float* out_t_right )
 {
 	const VehicleTuning* t = &kTuning;
 	float dw = omega_l - omega_r;
@@ -1794,11 +1814,16 @@ void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t
 		*out_t_right = 0.5f * t_axle;
 		return;
 	}
-	float lock_frac = ( t_axle >= 0.0f ) ? t->lsd_power_lock : t->lsd_coast_lock;
-	float cap = t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+	float cap = sLsdCapacity( v, t_axle );
 	float transfer = cap * dw / sqrtf( dw * dw + t->lsd_viscous_omega * t->lsd_viscous_omega );
 	*out_t_left = 0.5f * t_axle - transfer;
 	*out_t_right = 0.5f * t_axle + transfer;
+}
+
+// Preserve the stock single-function C test interface.
+void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t_left, float* out_t_right )
+{
+	sLsdSplit( NULL, t_axle, omega_l, omega_r, out_t_left, out_t_right );
 }
 
 // Engine braking (docs/DRIVETRAIN.md §2): closed throttle => negative crank
@@ -2056,11 +2081,10 @@ static void sRearSpinCoupleSolve( float w_l, float w_r, float i_w, float c_coup,
 	}
 }
 
-static float sLsdSecantStiffness( float t_axle, float omega_l, float omega_r )
+static float sLsdSecantStiffness( const Vehicle* v, float t_axle, float omega_l, float omega_r )
 {
 	const VehicleTuning* t = &kTuning;
-	float lock_frac = ( t_axle >= 0.0f ) ? t->lsd_power_lock : t->lsd_coast_lock;
-	float cap = t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+	float cap = sLsdCapacity( v, t_axle );
 	float dw = omega_l - omega_r;
 	return cap / sqrtf( dw * dw + t->lsd_viscous_omega * t->lsd_viscous_omega );
 }
@@ -2072,7 +2096,7 @@ static void sSplitRearAxleTorque( const Vehicle* v, float t_axle, float w_mean, 
 	int rl_off = ( v->part_flags & SIM_PART_WHEEL_RL ) != 0u;
 	if ( !rr_off && !rl_off )
 	{
-		vehicle_lsd_split( t_axle, v->wheels[3].omega, v->wheels[2].omega, out_t_rl, out_t_rr );
+		sLsdSplit( v, t_axle, v->wheels[3].omega, v->wheels[2].omega, out_t_rl, out_t_rr );
 		if ( v->shock_ticks > 0 )
 		{
 			float sgn = w_mean >= 0.0f ? 1.0f : -1.0f;
@@ -2211,8 +2235,8 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 			float wl_0 = v->wheels[3].omega;
 			float wr_0 = v->wheels[2].omega;
 			float t_rl_cut, t_rr_cut;
-			vehicle_lsd_split( 0.0f, wl_0, wr_0, &t_rl_cut, &t_rr_cut );
-			float k_lsd_dt = dt * sLsdSecantStiffness( 0.0f, wl_0, wr_0 );
+			sLsdSplit( v, 0.0f, wl_0, wr_0, &t_rl_cut, &t_rr_cut );
+			float k_lsd_dt = dt * sLsdSecantStiffness( v, 0.0f, wl_0, wr_0 );
 			float wl_new = wl_0, wr_new = wr_0;
 			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
 								  dt * d_tire_rear[0], t_rl_cut + reaction_rear[1], t_rr_cut + reaction_rear[0],
@@ -2304,7 +2328,7 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 		if ( !one_rear_off )
 		{
 			float c_coup = 0.25f * beta * t->engine_inertia * ratio * ratio;
-			float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_trial, wl_0, wr_0 );
+			float k_lsd_dt = dt * sLsdSecantStiffness( v, t_axle_trial, wl_0, wr_0 );
 			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, c_coup, k_lsd_dt, dt * d_tire_rear[1],
 								  dt * d_tire_rear[0], t_rl_trial + reaction_rear[1], t_rr_trial + reaction_rear[0],
 								  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
@@ -2349,7 +2373,7 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 
 			if ( !one_rear_off )
 			{
-				float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_slip, wl_0, wr_0 );
+				float k_lsd_dt = dt * sLsdSecantStiffness( v, t_axle_slip, wl_0, wr_0 );
 				sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
 									  dt * d_tire_rear[0], t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0],
 									  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
@@ -2383,7 +2407,7 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 
 		if ( !one_rear_off )
 		{
-			float k_lsd_dt = dt * sLsdSecantStiffness( t_axle_slip, wl_0, wr_0 );
+			float k_lsd_dt = dt * sLsdSecantStiffness( v, t_axle_slip, wl_0, wr_0 );
 			sRearSpinCoupleSolve( wl_0, wr_0, t->wheel_inertia, 0.0f, k_lsd_dt, dt * d_tire_rear[1],
 								  dt * d_tire_rear[0], t_rl_s + reaction_rear[1], t_rr_s + reaction_rear[0],
 								  brake_rear[1], brake_rear[0], dt, &wl_new, &wr_new );
@@ -2859,6 +2883,13 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	const float wheelbase = 2.0f * t->wheelbase_half;
 	const float h_com_nom = t->com_height;
 
+#ifdef SIM_PRACTICE_BALANCE
+	// Keep the sum of the two bars at 34 kN/m, with a 4 kN/m step.
+	const float balance = 4000.0f * (float)v->practice_roll;
+#else
+	const float balance = 0.0f;
+#endif
+
 	// --- Phase B: 1600 Hz sub-stepped pipeline ---
 	for ( int k = 0; k < SIM_TIRE_SUBSTEPS; ++k )
 	{
@@ -2877,9 +2908,9 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		float dc_front = c_fr - c_fl;
 		float dc_rear = c_rr - c_rl;
 		float f_arb[SIM_WHEEL_COUNT];
-		f_arb[0] = t->arb_front * dc_front;
+		f_arb[0] = ( t->arb_front + balance ) * dc_front;
 		f_arb[1] = -f_arb[0];
-		f_arb[2] = t->arb_rear * dc_rear;
+		f_arb[2] = ( t->arb_rear - balance ) * dc_rear;
 		f_arb[3] = -f_arb[2];
 
 		float c_avg_f = 0.5f * ( c_fr + c_fl );
