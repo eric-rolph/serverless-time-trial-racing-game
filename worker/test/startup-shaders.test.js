@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { startPrograms } from "../public/js/startup-shaders.js";
+import { startPrograms, startupQueue } from "../public/js/startup-shaders.js";
 import * as THREE from "../public/vendor/three.module.js";
 
 function driver(parallel = true) {
@@ -38,4 +38,84 @@ it("queues both roots without adding to the scene and restores the renderer on s
     expect(r.toneMapping).toBe(THREE.ACESFilmicToneMapping);
     expect(scene.children).toHaveLength(0);
   }
+});
+
+it("submits screen passes before scenery, visiting only newly assembled branches without reparenting them", () => {
+  const renderer = driver(), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  const calls = [], post = { _sceneRT: "hdr", queuePrograms: () => calls.push("passes") };
+  renderer.compile.mockImplementation((root) => root.traverse(o => { if (o.isMesh) calls.push(o.name); }));
+  const queue = startupQueue(renderer, camera, scene, post, () => true);
+  const scenery = new THREE.Group(), first = new THREE.Group(), box = new THREE.Mesh();
+  box.name = "stands";
+  first.add(box);
+  scenery.add(first);
+  queue.scenery(scenery);
+  queue.scenery(scenery);
+  const fence = new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ transparent: true, side: THREE.DoubleSide }));
+  fence.name = "fence";
+  const bridge = new THREE.Mesh();
+  bridge.name = "bridge";
+  scenery.add(fence, bridge);
+  queue.scenery(scenery);
+  // The final assembly selects a single pass for transparent double-sided
+  // surfaces. Never compile an extra variant while the choice is pending.
+  expect(calls).toEqual(["passes", "stands", "bridge"]);
+  expect(scenery.children).toEqual([first, fence, bridge]);
+  expect(first.parent).toBe(scenery);
+  expect(bridge.parent).toBe(scenery);
+  expect(fence.material.forceSinglePass).toBe(false);
+  expect(renderer.target).toBe("previous");
+  expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+});
+
+it("never starts a speculative batch on synchronous drivers and stops permanently after loss", () => {
+  const post = { _sceneRT: "hdr", queuePrograms: vi.fn() };
+  const renderer = driver(), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+  expect(startupQueue(driver(false), camera, scene, post, () => true)).toBeNull();
+  expect(startupQueue(renderer, camera, scene, post, () => false)).toBeNull();
+  expect(post.queuePrograms).not.toHaveBeenCalled();
+  let active = true;
+  const queue = startupQueue(renderer, camera, scene, post, () => active);
+  queue.roots("track", "car");
+  active = false;
+  queue.scenery(new THREE.Group().add(new THREE.Mesh()));
+  active = true;
+  queue.roots("retry", "retry");
+  expect(renderer.compile.mock.calls.map(([o]) => o)).toEqual(["track", "car"]);
+  expect(post.queuePrograms).toHaveBeenCalledOnce();
+});
+
+it("defers to the regular warm-up after a rejected batch and restores renderer state", () => {
+  const renderer = driver(), post = { _sceneRT: "hdr", queuePrograms: vi.fn() };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const queue = startupQueue(renderer, new THREE.PerspectiveCamera(), new THREE.Scene(), post, () => true);
+    renderer.compile.mockImplementation(() => { throw Error("driver unavailable"); });
+    queue.roots("track", "car");
+    queue.scenery(new THREE.Group().add(new THREE.Mesh()));
+    expect(warn).toHaveBeenCalledOnce();
+    expect(renderer.compile).toHaveBeenCalledOnce();
+    expect(renderer.getRenderTarget()).toBe("previous");
+    expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+  } finally { warn.mockRestore(); }
+});
+
+it("reuses the browser's precomputed circuit and still plans once on the ordinary path", async () => {
+  const layouts = await import("../public/js/world-colliders.js");
+  const crowd = await import("../public/js/crowd-mesh.js");
+  const { buildScenery } = await import("../public/js/ambience.js");
+  const track = { S: 42 }, hash = 77n;
+  const build = vi.spyOn(layouts, "buildWorldLayout").mockReturnValue({});
+  const people = vi.spyOn(crowd, "createCrowdSystem").mockReturnValue({ group: new THREE.Group(), uniforms: {} });
+  try {
+    for (const options of [{ plannedLayout: {} }, undefined]) {
+      const parts = buildScenery(track, hash, null, options);
+      // The first two pauses bracket the layout decision, before geometry.
+      expect(parts.next().value).toBe(.08);
+      expect(parts.next().value).toBe(.20);
+      parts.return();
+      expect(build).toHaveBeenCalledTimes(options ? 0 : 1);
+    }
+    expect(build).toHaveBeenCalledWith(track, hash);
+  } finally { people.mockRestore(); build.mockRestore(); }
 });

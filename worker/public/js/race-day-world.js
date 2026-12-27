@@ -7203,8 +7203,16 @@ function jumbotronMovables(layout, screens, out) {
   });
 }
 
-/** Master Race-Day World Builder called from buildAmbience(). */
+/** Synchronous callers assemble exactly the same sections as the loading screen. */
 export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheerUniform, track = null, venue = "APEX CIRCUIT", shared = null) {
+  const parts = buildRaceDaySections(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue, shared);
+  let step;
+  do step = parts.next(); while (!step.done);
+  return step.value;
+}
+
+/** The race-day section occupies 76–83% of the scenery progress bar. */
+export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdCheerUniform, track = null, venue = "APEX CIRCUIT", shared = null) {
   const root = new THREE.Group();
   root.name = "Race day world";
 
@@ -7229,9 +7237,11 @@ export function buildRaceDayWorld(layout, windUniform, carPosUniform, crowdCheer
   const { pedestrians, rvCamps, fanZone, movables, campPeople } = world;
   root.add(pedestrians, world.root);
 
+  yield 0.79;
   const pitVisuals = buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track, pitCrewUniforms);
   if (pitVisuals) root.add(pitVisuals);
 
+  yield 0.81;
   const ops = buildRaceDayOps(layout, track, venue);
   if (ops) {
     root.add(ops);
