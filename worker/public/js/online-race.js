@@ -6,6 +6,9 @@ import { RACE_REVISION, THREE_LAP_REVISION, raceLaps, raceTicks } from "./online
 const STEP = 2.5, GROUP = 10, MS = STEP * GROUP;
 const WINDOW = 32, MAX_LAG = 700, LIGHTS = 3200;
 const HISTORY = 40; // one second of separate input groups
+function launchDelay(best, median) {
+  return Math.min(500, Math.max(25, 5 * Math.ceil((Math.min(median, best + 25) + 18) / 5)));
+}
 const text = new TextEncoder();
 const hex = bytes => Array.from(bytes, x => x.toString(16).padStart(2, "0")).join("");
 const salt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
@@ -100,6 +103,10 @@ export class OnlineRace {
     this.lastPump = this.frameMs = null;
     this.arrivals = [];
     this.jitter = this.trim = this.wakeLag = 0;
+    // Only negotiated buffers can contain probe padding. A fixed delay
+    // beyond the allowed launch range still needs a sustained route change.
+    this.launchPadded = delay >= this.rtt + 30 && delay <= launchDelay(this.rtt, Infinity);
+    this.launchTrim = false;
     this.lastArrival = -Infinity;
     this.lastSpike = this.coverThrough = -Infinity;
     this.cover = 0;
@@ -164,7 +171,7 @@ export class OnlineRace {
         // Leave a frame for dispatch and hashing. Ignore a lone late probe.
         this.rtt = Math.ceil(best.rtt);
         const median = this.probes.map(p => p.rtt).sort((a, b) => a - b)[1];
-        const delay = Math.min(500, Math.max(25, 5 * Math.ceil((Math.min(median, best.rtt + 25) + 18) / 5)));
+        const delay = launchDelay(best.rtt, median);
         const zero = now + LIGHTS + best.rtt * .5;
         this.emit(["go", round, delay, best.id, zero - (best.at + best.rtt * .5), this.rtt]);
         if (this.phase !== "void") this.start(delay, zero);
@@ -262,8 +269,19 @@ export class OnlineRace {
       // Give back excess launch delay only on a consistently faster
       // connection. Leave 14 ms of headroom and a full input group.
       // Hysteresis prevents a marginal link from switching every update.
-      const spare = room >= (this.trim ? 22 : 40) ? Math.min(100, this.delay - MS, room - 14) : 0;
-      const targetTrim = floor || lateBy > 0 ? 0 : spare;
+      // Two slow start probes can leave substantially more than the
+      // normal 18–22 ms above the best RTT. A full history of verified
+      // exchanges can pay that excess back without waiting for a route
+      // change. Retain the same 14 ms headroom and all existing rate caps.
+      const padded = this.launchPadded && room < 40 && (!this.trim || this.launchTrim);
+      const threshold = padded ? 14 + STEP : this.trim ? 22 : 40;
+      const spare = room >= threshold ? Math.min(padded ? 10 : 100, this.delay - MS, room - 14) : 0;
+      // A retry can block a whole run of messages. Observe two fresh
+      // seconds after the last spike before reclaiming any launch padding.
+      const waiting = padded && (i - this.lastSpike <= 2 * HISTORY ||
+        this.reserve > 0 || this.waitAt != null);
+      const targetTrim = floor || lateBy > 0 || waiting ? 0 : spare;
+      this.launchTrim = padded && (targetTrim > 0 || this.trim > 0);
       const difference = targetTrim - this.trim;
       // Remove delay slowly (time constant about 6.4 s). If the route
       // deteriorates, restore the cushion by up to 5 ms every 100 ms.
@@ -351,7 +369,19 @@ export class OnlineRace {
     // Unspent time remains in lag, so no 400 Hz tick or control is skipped.
     // Keep moving as the buffer grows. Bank at most a quarter of the
     // current frame when verified input is available. Never borrow time.
-    const available = Math.max(0, lag + this.trim);
+    let paid = this.trim;
+    if (this.launchTrim && paid > 0) {
+      // Keep part of the last confirmed group moving until its normal
+      // boundary if the following pair is still in flight. Never commit
+      // the last tick earlier on the strength of old timing observations.
+      const cursor = now - this.zero - this.delay;
+      const next = Math.floor(cursor / MS) + 1;
+      const margin = next * MS - cursor;
+      // A consumed group has already been verified and evicted.
+      if (this.world.tick < next * GROUP && !this.frames.get(next - 1)?.other) paid = 0;
+      else if (margin < 3 * paid && !this.frames.get(next)?.other) paid = margin / 3;
+    }
+    const available = Math.max(0, lag + paid);
     const pace = this.world.tick ? Math.min(available, gap * 0.75) : 0;
     const target = Math.max(available - this.reserve, pace);
     // A second pump in the same paint must not initialise the estimator

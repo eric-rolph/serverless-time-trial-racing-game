@@ -29,6 +29,8 @@ on:
       - tools/check-support.mjs
       - tools/gait_check.mjs
       - tools/online-browsers.mjs
+      - tools/online-delay.mjs
+      - tools/online-smoke.mjs
       - tools/package*.json
       - worker/public/js/online-review.js
       - worker/public/js/ffb.js
@@ -60,7 +62,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, audit, reference, feedback, feet, browsers, pits, all]
+        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
 
 permissions:
   contents: read
@@ -89,7 +91,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(audit feedback feet-0 feet-1 browsers pits)
+          extended=(audit feedback feet-0 feet-1 browsers pits launch)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -107,6 +109,8 @@ jobs:
                   cases+=(feedback) ;;
                 tools/foot-support.mjs|tools/gait_check.mjs|tools/check-support.mjs)
                   cases+=(feet-0 feet-1) ;;
+                tools/online-delay.mjs|tools/online-smoke.mjs)
+                  cases+=(links duel launch) ;;
                 tools/online-browsers.mjs|tools/package*.json|worker/public/js/online-review.js)
                   cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
@@ -116,11 +120,11 @@ jobs:
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
                   cases+=(crew people medical-0 medical-1 feet-0 feet-1) ;;
                 tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
-                  cases+=(audit vehicle brakes club grid links duel feedback) ;;
+                  cases+=(audit vehicle brakes club grid links duel feedback launch) ;;
                 worker/public/js/online-pedals.js)
                   cases+=(vehicle brakes club grid browsers) ;;
                 worker/public/js/online-world.js|worker/public/js/online-field.js|worker/public/js/online-race.js|worker/public/js/online-link.js|worker/public/js/online-bots.js|worker/public/js/online-motion.js|worker/public/js/online-controls.js)
-                  cases+=(grid links duel browsers) ;;
+                  cases+=(grid links duel browsers launch) ;;
               esac
             done <<< "$changes"
             if ((${#cases[@]} == 0)); then cases=("${regression[@]}"); fi
@@ -131,7 +135,8 @@ jobs:
               regression) cases=("${regression[@]}") ;;
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
-              people|vehicle|grid|crew|brakes|club|links|duel|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
+              response) cases=(links duel launch) ;;
+              people|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -172,6 +177,13 @@ jobs:
         shell: bash
         run: |
           out="$RUNNER_TEMP/results.json"
+          report_timing() {
+            # Host and guest may have different display rates. Keep both.
+            jq -c --arg test "$TEST" '.seed as $seed | .results[] |
+              {test:$test,seed:$seed,name,status,tick,buffer,reason,peers}' "$out"
+            jq -r '.seed as $seed | .results[] |
+              "\(.name) (seed \($seed)) - \(.status), buffer \(.buffer) ms, settled p95 \([.peers[].settledP95]|join(", ")) ms, longest gap \([.peers[].longestGap]|max) ms  "' "$out" >> "$GITHUB_STEP_SUMMARY"
+          }
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
             pits)
@@ -239,6 +251,13 @@ jobs:
             club)
               node tools/club-check.mjs "$out" --extended
               ;;
+            launch)
+              for seed in 0 38423; do
+                node tools/online-delay.mjs --launch --grid --aids --busy --seed="$seed" > "$out"
+                jq -e '.launch and .grid and (.results | length == 11)' "$out"
+                report_timing
+              done
+              ;;
             links)
               node tools/online-delay.mjs --links --grid --aids --busy > "$out"
               ;;
@@ -259,7 +278,7 @@ jobs:
               ;;
             links|duel)
               jq -e '(.results | length) > 0 and (.profiles | length) == (.results | length)' "$out"
-              jq -c '.results[] | {name,status,buffer,slowerP95:([.peers[].p95]|max),longestGap:([.peers[].longestGap]|max)}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              report_timing
               ;;
             medical-*|crew)
               jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" >> "$GITHUB_STEP_SUMMARY"

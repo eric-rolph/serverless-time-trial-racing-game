@@ -11,6 +11,7 @@ Use **Actions → Simulation checks → Run workflow** in the public repository.
 | `medical`, `crew` | 100 medical cases across two jobs, or arm checks and 32 mixed rescue scenes. Driver-only observations are counted separately. Check the patient against the drawn walls and doors in 30 ambulance scenes. |
 | `brakes`, `club` | Pedals, handling and an extended four-car study. Inspect the summary for unmet research targets even on a passing job. |
 | `links`, `duel` | Four-car delay and outage profiles or two-car refresh and jitter tests with a virtual clock. |
+| `launch`, `response` | Two seeds with late launch probes on a mixed grid. Use `response` for launch, links and duel together. Each job logs both seats, with times in milliseconds. |
 | `audit` | Check the [physics reference library](PHYSICS-REFERENCES.md), real Apex repeats and any matched measurements. Calibration can be pending. |
 | `reference` | Require a measured cross-simulator comparison. Fails when the paired data is missing. |
 | `browsers` | Chrome and Firefox on one Linux runner. Check a two-car retirement and a complete four-car race with real local WebRTC, matching outcomes, state and incident replays. |
