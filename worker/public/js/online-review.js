@@ -5,12 +5,14 @@ import { RaceReplayRecorder } from "./replay.js";
 import { MAX_CROSSINGS, ReviewPasses } from "./review-passes.js";
 import { ReviewMotion } from "./online-motion.js";
 import { RETIRE, validFlags } from "./online-pedals.js";
-import { THREE_LAP_REVISION, hasPedalAids, raceLaps, raceTicks } from "./online-format.js";
+import { THREE_LAP_REVISION, hasPedalAids, hasSteeringAids, raceLaps, raceTicks } from "./online-format.js";
 import { CLUB_REVISION } from "./club-driver.js";
 import { TICK_RATE } from "./sim.js";
 import { fnv1a64 } from "./world-colliders.js";
 
-const GROUP = 10, PAIR = 14;
+const GROUP = 10;
+// Revisions 1–4 carry a byte of flags. Revisions 5 and 6 carry a little-endian uint16.
+const commandBytes = revision => hasSteeringAids(revision) ? 8 : 7;
 const KEY = "apex.online.review.v1", WEEK = 7 * 86400000;
 const MAX_BYTES = 192 * 1024, MAX_MARKS = 32, MAX_AUTO = 96;
 const byteLimit = revision => MAX_BYTES * raceLaps(revision);
@@ -34,13 +36,16 @@ function encode(bytes) {
     data += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(data);
 }
-function command(view, i) {
+function command(view, i, width) {
   return {
     steer: view.getInt16(i, true), throttle: view.getUint16(i + 2, true),
-    brake: view.getUint16(i + 4, true), flags: view.getUint8(i + 6),
+    brake: view.getUint16(i + 4, true), flags: width === 8 ? view.getUint16(i + 6, true) : view.getUint8(i + 6),
   };
 }
-const readPair = (view, i) => [command(view, i * PAIR), command(view, i * PAIR + 7)];
+function readPair(view, group, revision) {
+  const width = commandBytes(revision), i = group * 2 * width;
+  return [command(view, i, width), command(view, i + width, width)];
+}
 const retired = q => q.flags === RETIRE;
 function markers(world, manual) {
   // Keep the end of a long sequence, where the deciding incident occurred.
@@ -51,7 +56,8 @@ function markers(world, manual) {
 export class OnlineTape {
   constructor(race) {
     this.world = race.world;
-    this.view = new DataView(new ArrayBuffer(raceTicks(this.world.revision) / GROUP * PAIR));
+    this.width = commandBytes(this.world.revision);
+    this.view = new DataView(new ArrayBuffer(raceTicks(this.world.revision) / GROUP * 2 * this.width));
     this.seat = race.seat;
     this.event = race.event;
     this.count = 0;
@@ -62,15 +68,17 @@ export class OnlineTape {
   // Only called for a verified pair about to be consumed by the official world.
   record(pair) {
     const { tick } = this.world;
-    if (tick !== this.count * GROUP || this.count * PAIR >= this.view.byteLength) return;
+    let i = this.count * 2 * this.width;
+    if (tick !== this.count * GROUP || i >= this.view.byteLength) return;
     if (tick && tick % TICK_RATE === 0) this.checks.push(this.world.stamp());
-    let i = this.count++ * PAIR;
+    ++this.count;
     for (const q of pair) {
       this.view.setInt16(i, q.steer, true);
       this.view.setUint16(i + 2, q.throttle, true);
       this.view.setUint16(i + 4, q.brake, true);
-      this.view.setUint8(i + 6, q.flags);
-      i += 7;
+      if (this.width === 8) this.view.setUint16(i + 6, q.flags, true);
+      else this.view.setUint8(i + 6, q.flags);
+      i += this.width;
     }
   }
 
@@ -88,9 +96,9 @@ export class OnlineTape {
     // during confirmation keeps only the last simulated prefix.
     const groups = Math.ceil(tick / GROUP) + Number(result?.reason === "Retirement");
     if (!groups || this.count < groups || race.world !== this.world) return null;
-    const bytes = new Uint8Array(this.view.buffer, 0, groups * PAIR);
+    const bytes = new Uint8Array(this.view.buffer, 0, groups * 2 * this.width);
     return {
-      v: this.world.revision ?? 1, ...(this.world.revision === THREE_LAP_REVISION ? { laps: 3 } : {}),
+      v: this.world.revision ?? 1, ...(raceLaps(this.world.revision) === 3 ? { laps: 3 } : {}),
       seat: this.seat, event: this.event, cars: sims.length, tick,
       winner: result?.winner ?? -1, reason: result?.reason ?? "Void",
       delay: metric(race.delay), rtt: metric(race.rtt), stalls: metric(race.stalls), worstWait: metric(race.worstWait),
@@ -104,7 +112,7 @@ export class OnlineTape {
 // Reject unknown metadata, extraneous groups and values the wire refuses.
 // Recheck the physics separately before presenting an imported review.
 function validate(log, event) {
-  const long = log?.v === THREE_LAP_REVISION;
+  const long = raceLaps(log?.v) === 3;
   check(fields(log, ["v", ...(long ? ["laps"] : []), "seat", "event", "cars", "tick", "winner", "reason", "delay", "rtt", "stalls",
     "worstWait", "checks", "stamp", "incidents", "inputs", "checksum"]));
   check(log.v === 1 || hasPedalAids(log.v) || (log.v === CLUB_REVISION && log.cars === 4), "Unsupported race revision.");
@@ -135,10 +143,11 @@ function validate(log, event) {
     last = item.tick;
   }
   check(log.incidents.length - marks <= MAX_AUTO);
-  check(typeof log.inputs === "string" && log.inputs.length === 4 * Math.ceil(groups * PAIR / 3));
+  const length = groups * 2 * commandBytes(log.v);
+  check(typeof log.inputs === "string" && log.inputs.length === 4 * Math.ceil(length / 3));
   let data;
   try { data = atob(log.inputs); } catch { throw Error("Invalid race controls."); }
-  check(data.length === groups * PAIR && btoa(data) === log.inputs);
+  check(data.length === length && btoa(data) === log.inputs);
   const bytes = new Uint8Array(data.length);
   for (let i = 0; i < data.length; ++i) bytes[i] = data.charCodeAt(i);
   // File corruption can change a control without changing the car (e.g. at
@@ -146,7 +155,7 @@ function validate(log, event) {
   check(log.checksum === fnv1a64(bytes).toString(16), "Review controls do not match the checksum.");
   const view = new DataView(bytes.buffer);
   for (let i = 0; i < groups; ++i) {
-    const pair = readPair(view, i);
+    const pair = readPair(view, i, log.v);
     for (const q of pair)
       check(q.steer !== -32768 && validFlags(q.flags, q.steer, q.throttle, q.brake, log.v));
     const isFinalRetirement = retiring && i === groups - 1;
@@ -171,12 +180,12 @@ export function compareReviews(open, other) {
   check(other.event === open.event && other.cars === open.cars && other.v === open.v,
     "Different circuit, grid or version.");
   check(other.seat !== open.seat, open.seat ? "Choose the host’s replay." : "Choose the guest’s replay.");
-  const bytes = Math.min(a.byteLength, b.byteLength);
+  const bytes = Math.min(a.byteLength, b.byteLength), width = commandBytes(open.v);
   for (let i = 0; i < bytes; i++) {
     if (a.getUint8(i) === b.getUint8(i)) continue;
     // Tick 10 still uses the first pair. Retirement has no physics tick.
-    const start = Math.floor(i / PAIR) * GROUP;
-    return { kind: "input", tick: Math.min(open.tick, start + 1), seat: i % PAIR >= PAIR / 2 ? 1 : 0 };
+    const start = Math.floor(i / (2 * width)) * GROUP;
+    return { kind: "input", tick: Math.min(open.tick, start + 1), seat: Math.floor(i / width) % 2 };
   }
   if (a.byteLength !== b.byteLength || open.tick !== other.tick) return { kind: "length" };
   if (open.reason !== other.reason || open.winner !== other.winner) return { kind: "result" };
@@ -229,7 +238,8 @@ export async function readReviewFile(file) {
   if (file.size > MAX_BYTES) {
     check(typeof file.slice === "function", sizeError);
     const header = await file.slice(0, 64).text();
-    check(/^\s*\{\s*"v"\s*:\s*4\s*,/.test(header), sizeError);
+    const version = /^\s*\{\s*"v"\s*:\s*(\d)\s*,/.exec(header)?.[1];
+    check(raceLaps(Number(version)) === 3, sizeError);
   }
   let log;
   try { log = JSON.parse(await file.text()); } catch { throw Error("Cannot read this race review."); }
@@ -314,9 +324,10 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   const exits = new Uint32Array(log.cars), impacts = [], crossings = [];
   const maxImpacts = 32;
   const passes = world.track ? new ReviewPasses(world) : null;
-  // Four uint16s per tick, at most 1.65 MiB. Rebuild applied pressures
-  // locally. The file only carries the two agreed requests.
+  // Rebuild actual controls locally (at most 2.48 MiB for three laps).
+  // The file only carries the two agreed requests.
   const applied = hasPedalAids(log.v) ? new Uint16Array(4 * log.tick) : null;
+  const steering = hasSteeringAids(log.v) ? new Int16Array(2 * log.tick) : null;
   const scale = Math.ceil(TICK_RATE / RaceReplayRecorder.SAMPLE_HZ);
   const lapFrames = (raceLaps(log.v) - 1) * log.cars;
   const room = RaceReplayRecorder.MAX_FRAMES - 1 - marked.size - 2 * log.cars - maxImpacts - MAX_CROSSINGS - lapFrames;
@@ -337,7 +348,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     impacts.push({ tick, kind: "Impact", seats: [a, b], closingKmh: Math.round(3.6 * speed) });
     marked.add(tick);
   }
-  let pair = readPair(view, 0);
+  let pair = readPair(view, 0, log.v);
   function capture() {
     for (let i = 0; i < cars.length; ++i) {
       const car = cars[i], state = world.states[i], sim = world.sims[i];
@@ -364,7 +375,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   capture();
   let deadline = performance.now() + 8;
   for (let i = 0; i < log.tick; ++i) {
-    if (i && i % GROUP === 0) pair = readPair(view, i / GROUP);
+    if (i && i % GROUP === 0) pair = readPair(view, i / GROUP, log.v);
     check(!world.result, mismatch);
     world.step(pair, repeatImpact, firstContact);
     if (passes?.step(world)) marked.add(world.tick);
@@ -374,6 +385,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
       const cmd = world.inputs[seat], offset = i * 4 + seat * 2;
       applied[offset] = exits[seat] ? 0 : cmd.throttle;
       applied[offset + 1] = exits[seat] ? 0 : cmd.brake;
+      if (steering) steering[i * 2 + seat] = exits[seat] ? 0 : cmd.steer;
     }
     const t = i + 1;
     // An eliminated car still occupies its final pose on the offending
@@ -402,7 +414,7 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
   }
   check(world.tick === log.tick && world.stamp() === log.stamp, mismatch);
   if (log.reason === "Retirement") {
-    const final = readPair(view, log.tick / GROUP), opponent = retired(final[0]) ? 1 : 0;
+    const final = readPair(view, log.tick / GROUP, log.v), opponent = retired(final[0]) ? 1 : 0;
     const winner = final.every(retired) || world.out[opponent] ? -1 : opponent;
     check(!world.result && log.winner === winner, mismatch);
   } else if (log.reason !== "Void")
@@ -417,18 +429,18 @@ export async function replayReview(log, world, { signal, onProgress, extraTicks 
     return { ...e, closingKmh };
   }).concat(impacts, passes?.events ?? [], crossings).sort((a, b) => a.tick - b.tick);
   onProgress?.(1);
-  return player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits });
+  return player({ log, view, incidents, snapshots, scale, highlights, applied, steering, motion, marked, stride, exits });
 }
 
 // Keep seeking independent of the replay world so its WASM heaps can be freed.
-function player({ log, view, incidents, snapshots, scale, highlights, applied, motion, marked, stride, exits }) {
+function player({ log, view, incidents, snapshots, scale, highlights, applied, steering, motion, marked, stride, exits }) {
   const interval = {};
   // Contact on tick 10 was caused by the first input, not the controls
   // for tick 11. Retirement alone consumes a group without a physics step.
   function inputsAt(tick) {
-    if (tick >= log.tick && log.reason === "Retirement") return readPair(view, log.tick / GROUP);
+    if (tick >= log.tick && log.reason === "Retirement") return readPair(view, log.tick / GROUP, log.v);
     const t = Math.min(log.tick, Math.max(1, Math.round(tick)));
-    return readPair(view, Math.floor((t - 1) / GROUP));
+    return readPair(view, Math.floor((t - 1) / GROUP), log.v);
   }
   // The input log also contains the unstepped retirement message.
   // The inspector shows what actually drove the car on the visible tick.
@@ -440,11 +452,12 @@ function player({ log, view, incidents, snapshots, scale, highlights, applied, m
     }
     // Both commands stay on the tape after a mixed-grid elimination.
     // Match the car's last pose and the AI rows, including on rewind.
-    const requested = readPair(view, Math.floor((t - 1) / GROUP));
+    const requested = readPair(view, Math.floor((t - 1) / GROUP), log.v);
     for (let i = 0; i < 2; ++i) if (exits[i] && t > exits[i]) requested[i] = null;
     return {
       requested,
       applied: applied?.subarray((t - 1) * 4, t * 4) ?? null,
+      ...(steering ? { steering: steering.subarray((t - 1) * 2, t * 2) } : {}),
     };
   }
   return {
@@ -469,7 +482,7 @@ function player({ log, view, incidents, snapshots, scale, highlights, applied, m
     motion: motion.cars,
     sampleAt(timeSec, outCars) {
       const count = snapshots.sampleAt(timeSec * scale, outCars, interval);
-      if (count && Array.isArray(outCars)) motion.sample(interval, outCars, count, timeSec, applied);
+      if (count && Array.isArray(outCars)) motion.sample(interval, outCars, count, timeSec, applied, steering);
       return count;
     },
   };

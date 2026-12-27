@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Input, quantize, quantizeOnline } from "../public/js/input.js";
-import { ABS, TC, RETIRE, RACE_REVISION, validFlags } from "../public/js/online-pedals.js";
+import { ABS, TC, RETIRE, STEER_SOFT, STEER_FULL, RACE_REVISION, validFlags } from "../public/js/online-pedals.js";
 import { create, go, park } from "./online-club.js";
 
 let pads;
@@ -69,8 +69,15 @@ it("keeps raw controls intact and detects diverging feedback before the next ste
 it("reserves retirement and rejects unrecognized or oversized flags", () => {
   expect(validFlags(RETIRE, 0, 0, 0, RACE_REVISION)).toBe(true);
   expect(validFlags(RETIRE, 0, 0, 1, RACE_REVISION)).toBe(false);
-  for (const flag of [RETIRE | ABS, RETIRE | TC, 256, -1, 1.5, "3"]) {
+  for (const flag of [RETIRE | ABS, RETIRE | TC, 768, 1024, -1, 1.5, "3"]) {
     expect(validFlags(flag, 0, 0, 0, RACE_REVISION)).toBe(false);
+  }
+  for (const flag of [STEER_SOFT, STEER_FULL]) {
+    for (const version of [1, 2, 3, 4, 5, 6]) {
+      expect(validFlags(flag | ABS | TC, 0, 0, 0, version)).toBe(version >= 5);
+      expect(validFlags(flag | RETIRE, 0, 0, 0, version)).toBe(false);
+      expect(validFlags(flag | 1, 0, 0, 0, version)).toBe(false);
+    }
   }
   for (const v of [1, 2, 3]) {
     expect(validFlags(31, 0, 0, 0, v)).toBe(true);

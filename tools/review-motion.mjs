@@ -52,7 +52,7 @@ const old = [], spin = [], steering = [], centre = [];
 let samples = 0, exact = 0, controls = 0;
 for (let t = 0; t <= log.tick; ++t) {
   if (t) world.step(viewer.inputsAt(t === log.tick && log.reason === "Retirement" ? t - 1 : t));
-  const { requested, applied } = viewer.drivingAt(t);
+  const { requested, applied, steering: appliedSteer } = viewer.drivingAt(t);
   assert.equal(viewer.sampleAt(t / TICK_RATE, pool), log.cars);
   for (let i = 0; i < log.cars; ++i) {
     const state = world.states[i], m = viewer.motion[i], q = world.inputs[i];
@@ -63,7 +63,7 @@ for (let t = 0; t <= log.tick; ++t) {
     if (i < 2) {
       assert.equal(applied?.[2*i] ?? requested[i].throttle, q.throttle);
       assert.equal(applied?.[2*i+1] ?? requested[i].brake, q.brake);
-      assert.equal(requested[i].steer, q.steer);
+      assert.equal(appliedSteer?.[i] ?? requested[i].steer, q.steer);
     } else {
       assert.deepEqual(viewer.aiAt(t, i), { steer: q.steer, throttle: q.throttle, brake: q.brake });
     }

@@ -2,7 +2,7 @@ import { setImmediate as yieldIO } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { OnlineRace, startInputClock } from "../public/js/online-race.js";
 import { OnlineWorld } from "../public/js/online-world.js";
-import { THREE_LAP_REVISION } from "../public/js/online-format.js";
+import { RACE_REVISION, THREE_LAP_REVISION } from "../public/js/online-format.js";
 import { OnlineTape, compareReviews, importReview, replayReview } from "../public/js/online-review.js";
 import { club, create, park, pilot } from "./online-club.js";
 
@@ -503,7 +503,7 @@ it("keeps one lap as the default and restricts three laps to direct host proposa
   for (const r of [room(), room({ laps: 3, relayed: true })]) {
     r.pair();
     expect(r.peers.map(p => p.laps)).toEqual([1, 1]);
-    expect(r.sent.every(([, p]) => p.length === 6 && p[1] === 3)).toBe(true);
+    expect(r.sent.every(([, p]) => p.length === 6 && p[1] === RACE_REVISION)).toBe(true);
     expect(r.a.maxGroups).toBe(7200);
   }
   for (const [seat, relayed, laps] of [[1, false, 3], [0, true, 3], [0, false, 1], [0, false, 99]]) {
@@ -575,7 +575,7 @@ it.each([2, 4])("verifies a three-lap %i-car finish and reconstructs the guest's
   expect(r.a.world.completedLaps[r.a.result.winner]).toBe(3);
   expect(r.a.world.stamp()).toEqual(r.b.world.stamp());
   const [host, guest] = r.peers.map(p => p.tape.finish(p));
-  expect(guest).toMatchObject({ v: 4, laps: 3, cars });
+  expect(guest).toMatchObject({ v: THREE_LAP_REVISION, laps: 3, cars });
   const comparison = compareReviews(guest, host);
   expect(comparison.kind).toBe("match");
   expect(comparison.marks).toHaveLength(1);

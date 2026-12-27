@@ -51,6 +51,7 @@ import { tracksidePictures } from "./trackside-tex.js";
 import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
+import { STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
 import { fleet, hideFleet, OnlineField, gridLabel, visibleReviewFocus } from "./online-field.js";
@@ -2388,6 +2389,7 @@ const headingOf = (q) => Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * 
 const looseMass = (ev) => describeStruck(ev).mass;
 /** Hands off the wheel: the steering runs back to the middle by itself, no foot on anything. */
 function letGo(raw) {
+  if (raw.onlineAids) raw.onlineAids &= ~(STEER_SOFT | STEER_FULL);
   raw.steer = lastSteer * 0.985;
   raw.throttle = 0;
   raw.brake = after.out.end ? 0.7 : 0; // the session is over: the marshals have cut the engine
@@ -9810,12 +9812,12 @@ function renderFrame(now) {
       ghostPrev = tape.prev;
       ghostCurr = tape.curr;
     }
-    // Reflect the driver's own sampled controls on the wheel and pedals
-    // immediately. Car motion, contact, results and review use confirmed ticks.
+    // Direct steering previews immediately. For assisted sticks the packet
+    // carries stick demand, so show the angle actually applied to the car.
     const live = online?.race?.phase === "live" ? online.race.latest : null;
     drawFrame(now, dtMs, sim, prev, curr, Math.min(acc / DT_MS, 1),
       live ? live.brake / 65535 : lastBrake, live ? live.throttle / 65535 : lastThrottle,
-      live ? live.steer / 32767 : lastSteer, lastOffTrack, started);
+      live && !(live.flags & (STEER_SOFT | STEER_FULL)) ? live.steer / 32767 : lastSteer, lastOffTrack, started);
   } finally {
     input.endFrame();
   }
