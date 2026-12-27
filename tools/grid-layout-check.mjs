@@ -65,8 +65,22 @@ async function inspectGrid() {
     pad.press(root);
     await frame();
     if (!more.open) throw Error("Race rules did not open");
-    fits($("event"));
-    fits(settings);
+    const rules = more.querySelector(".rcMoreBody");
+    fits(rules);
+    // The wide desktop layout intentionally places the panel beside the grid.
+    // It contributes to scrollWidth even when no ancestor scrolls or clips it.
+    if (getComputedStyle(rules).position === "absolute") {
+      const { left, top, right, bottom } = rules.getBoundingClientRect();
+      if (left < settings.getBoundingClientRect().right || top < 0 || right > innerWidth || bottom > innerHeight) {
+        throw Error("Race rules outside free space at " + [left, top, right, bottom].map(Math.round));
+      }
+      for (const el of [$("event"), settings, more]) {
+        if (getComputedStyle(el).overflowX !== "visible") throw Error(el.id + " clips Race rules");
+      }
+    } else {
+      fits($("event"));
+      fits(settings);
+    }
     const controls = visible("#rcMore button");
     if (!controls.length) throw Error("No Race rules controls");
     for (const el of controls) {
