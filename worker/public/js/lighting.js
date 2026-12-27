@@ -1247,6 +1247,7 @@ class PaintProbe {
     this._liveEnvId = -1;
     this._lastLiveFaceT = -Infinity;
     this._probeSkipNext = false;
+    this._filterDeferredAt = null;
     this._pmremWasLive = false;
     this._appliedTex = null;
     this._lastSceneChildCount = -1;
@@ -1425,13 +1426,7 @@ class PaintProbe {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
-    // Frame-phase stagger: avoid running PMREM convolution on the exact same frame as a Cascade-1 sunFar shadow update.
-    if (deferFilter && this._liveReady && this._liveFace === 5) {
-      this.applyTexture(this.liveFiltered?.texture ?? null);
-      return true;
-    }
-    // Guarantee PaintProbe never renders on two consecutive live frames (< 250ms apart) once warm:
-    // lets Wing Mirrors & Wet Planar Reflections take alternating frames with ZERO collisions & ZERO starvation!
+    // Leave the frame after each warm capture for mirrors and wet reflections.
     if (this._liveReady && this._probeSkipNext && Number.isFinite(timeSec) && Math.abs(timeSec - this._lastLiveFaceT) < 0.25) {
       this._probeSkipNext = false;
       this.applyTexture(this.liveFiltered?.texture ?? null);
@@ -1443,6 +1438,17 @@ class PaintProbe {
       this.applyTexture(this.liveFiltered?.texture ?? null);
       return true;
     }
+    // Move the filtered face off a busy shadow frame once. Repeated
+    // camera cuts can invalidate the far shadow every frame, so finish
+    // the cube on the next eligible frame even if that one is busy too.
+    if (this._liveReady && this._liveFace === 5 &&
+        ((deferFilter && this._filterDeferredAt === null) ||
+         (Number.isFinite(timeSec) && this._filterDeferredAt === timeSec))) {
+      this._filterDeferredAt = timeSec ?? Infinity;
+      this.applyTexture(this.liveFiltered?.texture ?? null);
+      return true;
+    }
+    this._filterDeferredAt = null;
     this._probeSkipNext = true;
     if (Number.isFinite(timeSec)) this._lastLiveFaceT = timeSec;
     if (!this.liveFiltered) this._makeLive(renderer);
