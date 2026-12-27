@@ -4707,8 +4707,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _lastSubBumpstop = 0;
   glanceYawSmooth = 0;
   glanceKeys.left = glanceKeys.right = glanceKeys.back = false;
-  wetGrooveDry = 0;
-  trackGroup.userData.setGrooveDry?.(0);
   if (!keepAiRace) {
     for (let i = 0; i < aiContactPatches.length; i++) aiContactPatches[i].setVisible(false);
   }
@@ -8120,7 +8118,6 @@ let prevSubGear = 1;
 const _prevSubComp = new Float32Array(4);
 let lastKerbDelta = 0;
 let lastFrontUndersteer = 0;
-let wetGrooveDry = 0;
 const _prevPad = {
   south: false, east: false, west: false, north: false,
   lb: false, rb: false, view: false, menu: false,
@@ -9041,10 +9038,6 @@ function advance(dtMs, frameEndMs = Infinity) {
       const frontLock = (lastBrake > 0.20 && curr.speed > 6)
         ? Math.max(0, Math.min(1, (-frontMinSr - 0.13) / 0.24))
         : 0;
-      if (lighting.wetness > 0.25 && curr.speed > 10) {
-        const dryRate = (isLiveAiRace() ? 0.0042 : 0.0018) * (curr.speed / 55);
-        wetGrooveDry = Math.min(1, wetGrooveDry + dryRate * (DT_MS * 0.001));
-      }
       _ffbHints.frontLock = frontLock;
     }
     if (!match && !drill && pitMgr.pitLane) {
@@ -11346,9 +11339,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
   } else {
     for (let i = 0; i < aiContactPatches.length; i++) aiContactPatches[i].setVisible(false);
-  }
-  if (lighting.wetness > 0.20) {
-    trackGroup.userData.setGrooveDry?.(wetGrooveDry);
   }
   // O(1) track lateral groove offset, half-width & trackside wall / gantry acoustic proximity (zero alloc,
   // hoisted before effects.update & raceWear so off-line marble/clag kick-up & audio share live zero-lag state)

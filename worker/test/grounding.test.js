@@ -645,6 +645,79 @@ describe("Track and trackside terrain grounding", () => {
 });
 
 describe("Dynamic circuit VFX, shader uniform & prewarm contracts", () => {
+  it("puts Tannenhain's physical groove and basins on the asphalt, paint and kerbs", () => {
+    const track = loadTrack("../../assets/tracks/rot-916938/track.bin");
+    const group = buildTrackMeshes(track), road = group.userData;
+    const asphalt = group.children.find(o => o.material === road.asphaltMat);
+    const { aRoadData, aRoadPhys, position, uv } = asphalt.geometry.attributes;
+    const rows = position.count / (track.S + 1);
+    expect(rows).toBe(11);
+    for (let j = 0; j < rows; j++) {
+      const v = 107 * rows + j;
+      expect(aRoadPhys.getY(v) - aRoadData.getW(v)).toBeCloseTo(1.04698741, 5);
+      expect(aRoadData.getW(j + rows * track.S)).toBe(aRoadData.getW(j));
+    }
+
+    const compile = material => {
+      const lib = material.isMeshPhysicalMaterial ? THREE.ShaderLib.physical : THREE.ShaderLib.standard;
+      const shader = { vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader, uniforms: {} };
+      material.onBeforeCompile(shader);
+      return shader;
+    };
+    const { fragmentShader, uniforms } = compile(road.asphaltMat);
+    expect(fragmentShader).toContain("apexPuddle = roadWaterDepth( apexWp, apexLatEdge )");
+    expect(fragmentShader).toMatch(/polish\s*= 1.0 - smoothstep\( 1.1, 2.0, abs\( apexLine \) \)/);
+    expect(fragmentShader).toContain("apexBaseRubber = vRoadData.x * polish");
+    expect(fragmentShader).toContain("apexGroove = 1.0 - smoothstep( 0.9, 2.2, abs( apexLine ) )");
+    expect(fragmentShader).toContain("uRoadRain * apexGroove");
+    expect(fragmentShader).not.toMatch(/apexPuddle\s*[*+\-/]=/);
+    const field = fragmentShader.match(/float roadWaterDepth\([^}]+}/)[0];
+    const kerb = compile(road.kerbMat);
+    expect(kerb.fragmentShader).toContain(field);
+    expect(kerb.uniforms.uRoadRain).toBe(uniforms.uRoadRain);
+    const painted = group.children.filter(o => {
+      const key = o.material?.customProgramCacheKey?.() || "";
+      return key.startsWith("ApexWetRoadMarking") || key.startsWith("TracksideEdge");
+    });
+    expect(painted.map(o => o.name)).toEqual(expect.arrayContaining(["Road edge", "Road marks", "Starting grid"]));
+    for (const mesh of painted) {
+      const shader = compile(mesh.material);
+      expect(shader.uniforms.uRoadRain).toBe(uniforms.uRoadRain);
+      expect(shader.fragmentShader).toContain(field);
+      expect(shader.fragmentShader).toContain("roadWaterDepth(vAtmoWorldPos.xz, abs(vMarkFraction))");
+      const { aGridLane, aRoadFraction, position } = mesh.geometry.attributes;
+      if (mesh.isInstancedMesh) expect(aGridLane.count).toBe(mesh.count);
+      else {
+        expect(aRoadFraction.count).toBe(position.count);
+        expect(aRoadFraction.array.every(Number.isFinite)).toBe(true);
+      }
+    }
+
+    // Sample the compiled shader's wave coefficients at real ribbon vertices.
+    // road_query then road_water_depth(&query, 1) at 8779a91 supplies the
+    // references. GLSL sin differs slightly from normalized Box3D sine.
+    const [a, b, weights] = Array.from(field.matchAll(/vec2\(([-.\d]+),\s*([-.\d]+)\)/g),
+      ([, x, y]) => new THREE.Vector2(Number(x), Number(y)));
+    const [margin, basin] = Array.from(field.matchAll(/smoothstep\(([.\d]+),\s*([.\d]+),/g),
+      ([, lo, hi]) => x => THREE.MathUtils.smoothstep(x, Number(lo), Number(hi)));
+    const depth = (i, j) => {
+      const v = i * rows + j, xz = new THREE.Vector2(position.getX(v), position.getZ(v));
+      const waves = new THREE.Vector2(Math.sin(xz.dot(a)), Math.sin(xz.dot(b)));
+      return uniforms.uRoadRain.value * margin(Math.abs(uv.getY(v) * 2 - 1)) * basin(waves.dot(weights));
+    };
+    road.updateSurface(1);
+    for (const [i, j, native] of [
+      [12, 10, 1], [16, 0, 1], [7, 0, .28249007], [15, 1, .36721301], [24, 2, .41702044],
+      [3, 8, .39648113], [3, 9, .29755563], [11, 10, .38384640],
+      [2, 3, 0], [50, 5, 0], [98, 7, 0], // high basin wave inside the drained centre
+    ]) expect(Math.abs(depth(i, j) - native)).toBeLessThan(.004);
+    road.updateSurface(.5);
+    expect(depth(12, 10)).toBeCloseTo(.5, 6);
+    road.updateSurface(0, 20, .62);
+    expect(uniforms.uWetness.value).toBe(.62);
+    expect(depth(12, 10)).toBe(0);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
   it("updates Digi-Flag uniform via setFlagMode(0/1/2/3/null) with zero material.needsUpdate mutations", () => {
     const track = loadTrack("../../assets/tracks/week-902651/track.bin");
     const ambGroup = buildAmbience(track);
