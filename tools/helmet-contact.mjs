@@ -84,11 +84,11 @@ function test([i, n, name], fps) {
     worldFire: false, two: false, player: true, fps };
   const F = new Float64Array(31 * 12), last = new Map();
   const r = { n, name, fps, poses: 0, missing: 0, near: 0, facing: 0, reverse: 0, clear: 0, deep: 0, drift: 0,
-    touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {}, rails: {} };
+    touch: 0, covered: 0, jumps: 0, peak: 0, angle: 0, grip: 0, hands: {}, rails: {}, walking: {} };
   let shot;
   const report = measure(rig, n, { kind, seconds: 66, every: 1 / fps, each(clock) {
     const S = rig.rd.medical;
-    if (!S.live || !S.m || !["the lift", "onto the stretcher", "strapped"].includes(S.shot?.name)) return;
+    if (!S.live || !S.m || !["the lift", "onto the stretcher", "strapped", "carried"].includes(S.shot?.name)) return;
     if (S.shot.name !== shot) { last.clear(); shot = S.shot.name; (r.begin ??= {})[shot] = +(clock - S.t).toFixed(4); }
     const H = S.m.frames[AT.HELMET], object = S.m.props.helmet;
     let support = false, touch = false;
@@ -106,20 +106,22 @@ function test([i, n, name], fps) {
         };
         const tip = pos(2, 0, -.038), prev = last.get(id);
         let stance;
-        if (shot === "strapped" && h.on && p.inner != null && h.shape === "GRIP") {
+        if ((shot === "strapped" || shot === "carried") && h.on && p.inner != null && h.shape === "GRIP") {
           const G = a.tread;
           const round = v => +v.toFixed(4);
           stance = [a.fr[106], G.up, G.soft, G.high, G.short, G.blend, G.walk, G.more, ...a.fin.slice(11,18)].map(round);
-          const rail = r.rails[id] ??= { n: 0, held: 0, total: 0, worst: 0, jump: 0 };
+          const grips = shot === "carried" ? r.walking : r.rails;
+          const rail = grips[id] ??= { n: 0, held: 0, total: 0, worst: 0, jump: 0 };
           // The grip centre is 55 mm along the palm. The rail runs along
           // the bed, so measure distance to its axis as well as drift from
           // the nominal hold. Keep the wrist measurement independent.
-          const hold = S.local(pos(0, 0, -.055)), delta = sub(hold, h.at);
-          const miss = norm(delta), yaw = S.bed.yaw;
-          const off = delta[0] * Math.cos(yaw) - delta[2] * Math.sin(yaw);
-          const along = delta[0] * Math.sin(yaw) + delta[2] * Math.cos(yaw);
-          const dist = Math.hypot(off + Math.sign(h.at[0] - S.bed.x) * .005,
-            delta[1] + .005 + Math.sin(S.bed.pitch) * along, Math.max(0, Math.abs(along) - .15));
+          const center = pos(0, 0, -.055), delta = sub(S.local(center), h.at);
+          const miss = norm(delta), seat = [0, 0, 0];
+          // Use the same transform as the rendered kit, including bank and pitch.
+          S.m.frames[AT.OTHER].into(seat, center);
+          const along = Math.abs(seat[2]) - .76;
+          const dist = Math.hypot(Math.abs(seat[0]) - .285, seat[1] + .055,
+            Math.max(0, Math.abs(along) - .15));
           rail.totalGap = (rail.totalGap ?? 0) + dist;
           if (dist > (rail.maxGap ?? 0)) {
             rail.maxGap = dist; rail.atGap = +S.t.toFixed(3); rail.offset = delta.map(round);
@@ -198,10 +200,13 @@ function test([i, n, name], fps) {
         if (cosine > .32 && Math.abs(gap) < .054) touch = true;
       }
     }
+    if (support && !touch) {
+      (r.unsupported ??= []).push([shot, +S.t.toFixed(3)]);
+    }
     if (support) r.covered++;
     if (touch) r.touch++;
   } });
-  r.events = report.faults.filter(e => /the lift|onto the stretcher|strapped/.test(e.who) && e.group !== "driver alone");
+  r.events = report.faults.filter(e => /the lift|onto the stretcher|strapped|carried/.test(e.who) && e.group !== "driver alone");
   return r;
 }
 
