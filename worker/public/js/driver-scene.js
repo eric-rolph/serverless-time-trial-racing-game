@@ -924,7 +924,10 @@ class Actor {
     yield this.s(0.42) * k;
     m.sLean.v -= 0.35;
     m.attach("wheel", out ? AT.HAND_R : AT.HAND_L);
-    m.carry("wheel", out, AT.CAR, [0, 0.400, 0.400], axisQ(_q, 1, 0, 0, 0.45), this.s(0.30) * k, fast ? {} : { pole: [-s * 0.8, -0.35, 0.5] });
+    // Keep the carrying elbow below the hand, inside the tub. Turn the
+    // near grip toward the driver so the wrist can fold back to the headrest.
+    const tucked = fast ? {} : { pole: [0, -1, 0.1] };
+    m.carry("wheel", out, AT.CAR, [0, 0.400, 0.400], axisQ(_q, 1, 0, 0, 0.45), this.s(0.30) * k, tucked);
     yield this.s(0.36) * k;
     if (fast) {
       this.lap(0.3, inn);
@@ -937,12 +940,11 @@ class Actor {
       return;
     }
     this.lap(0.5, inn);
-    const a = kit.euler(Q(), s * 0.35, 1.15, 0);
+    const a = kit.euler(Q(), s, 1.15, 0);
     this.ledge = { p: V(s * 0.228, 0.455, 0.630), q: a };
-    const up = { pole: [-s * 0.35, 1, 0.1] };
-    m.carry("wheel", out, AT.CAR, [s * 0.13, 0.545, 0.480], kit.euler(_q, s * 0.2, 0.8, 0), this.s(0.42), up);
+    m.carry("wheel", out, AT.CAR, [s * 0.13, 0.545, 0.480], kit.euler(_q, s * 0.2, 0.8, 0), this.s(0.42), tucked);
     yield this.s(0.40);
-    m.carry("wheel", out, AT.CAR, this.ledge.p, a, this.s(0.42), up);
+    m.carry("wheel", out, AT.CAR, this.ledge.p, a, this.s(0.42), tucked);
     yield this.s(0.46);
     m.attach("wheel", AT.CAR);
     m.grip(out, "open", 0.15);
@@ -962,7 +964,7 @@ class Actor {
         this.halo(j, d, 0.44, this.s(0.8) * k, { from: "top", arc: [-d * 0.09, 0.03, 0], pole: [d * 0.3, -1, -0.2] });
         continue;
       }
-      m.hand(n, AT.REST, [d * 0.215, 0.070, 0.125], [d * 0.32, 0.40, -0.86], [-d * 0.6, -0.6, -0.5], this.s(0.45) * k, { grip: "hold", pole: [-d * 0.4, -0.55, 0.7], arc: [0, 0.02, 0.12] });
+      m.hand(n, AT.REST, [d * 0.215, 0.070, 0.125], [d * 0.32, 0.40, -0.86], [-d * 0.6, -0.6, -0.5], this.s(0.45) * k, { grip: "hold", pole: [d * 0.1, -0.55, 0.7], arc: [-d * 0.05, 0.02, 0.12] });
     }
     yield this.s(0.5) * k;
     m.attach("headrest", i ? AT.HAND_R : AT.HAND_L);
@@ -1028,14 +1030,16 @@ class Actor {
     yield T(0.50);
     m.body.close = false;
     m.foot(F, AT.CAR, [s * E.footF[0], SEAT_Y, E.footF[1]], q * 0.86, T(0.34), { arc: [0, 0.05, 0] });
-    this.halo(F, s, E.top[1], T(0.45), { arc: [0, 0.14, 0], pole: [sg(F) * 0.7, 0, -0.7] });
+    // Clear the bar without folding the elbow as the hips turn.
+    const overBar = [0, 0.08, 0];
+    this.halo(F, s, E.top[1], T(0.45), { arc: overBar, pole: [sg(F) * 0.7, 0, -0.7] });
     yield T(0.36);
     // The animation clock overlaps successive gestures. Do not overlap
     // the two supports when changing feet.
     while (!m.feet[F].done) yield 0;
     hips(E.turn, q * 0.95, T(0.60));
     m.foot(R, AT.CAR, [s * E.footR[0], SEAT_Y, E.footR[1]], q, T(0.34), { arc: [0, 0.05, 0], knee: [sg(R) * 1.55, 0.35, 1] });
-    this.halo(R, s, E.top[2], T(0.45), { turn: -0.2, arc: [0, 0.14, 0], pole: [sg(R) * 0.7, 0, -0.7] });
+    this.halo(R, s, E.top[2], T(0.45), { turn: -0.2, arc: overBar, pole: [sg(R) * 0.7, 0, -0.7] });
     yield T(0.50);
     if (!fast && this.r() < 0.45) {
       m.lookAt(AT.CAR, this.pick(s * 1.2, -s * 1.5), 0, this.pick(2.2, 1.6, -2.2), 3);
@@ -1611,9 +1615,13 @@ class Actor {
   }
   *wave(n = 4) {
     const m = this.m, i = this.free(1) ? 1 : 0, s = i ? -1 : 1;
+    const arm = m.body.limbs[i];
+    // A wave from rest passes in front of the shoulder. A fist already
+    // raised above the shoulder can open straight into the wave.
+    const lift = arm.greeting && arm.palm[1] < arm.shoulder[1] ? [s * 0.10, 0, 0.20] : null;
     this.mark("waves");
     for (let k = 0; k < n; k++) {
-      m.hand(i, AT.CHEST, [s * (k % 2 ? 0.42 : 0.24), 0.66, 0.10], [s * (k % 2 ? 0.35 : -0.25), 1, 0.05], [0, 0, 1], k ? 0.30 : 0.55, { grip: "open", pole: [s, -0.3, -0.1] });
+      m.hand(i, AT.CHEST, [s * (k % 2 ? 0.42 : 0.24), 0.66, 0.10], [s * (k % 2 ? 0.35 : -0.25), 1, 0.05], [0, 0, 1], k ? 0.30 : 0.55, { grip: "open", pole: [s, -0.3, -0.1], arc: k ? null : lift });
       yield k ? 0.31 : 0.56;
     }
     m.rest(i, 0.7);
@@ -2939,7 +2947,9 @@ class Actor {
     const lead = s > 0 ? 0 : 1;
     let u = L[3];
     palm(lead, L[4] + 0.42, T(0.75), 0.05);
-    m.hand(1 - lead, AT.CHEST, [sg(1 - lead) * -0.09, 0.12, 0.235], [sg(1 - lead) * -0.92, 0.38, 0.05], [0, 0, -1], T(0.30), { grip: "soft", pole: [sg(1 - lead) * -0.52, -0.5, 0.75], arc: [sg(1 - lead) * -0.05, 0, 0.05] });
+    // Fold the trailing palm toward the waist so it can open onto the
+    // ground without winding the wrist backwards through a half-turn.
+    m.hand(1 - lead, AT.CHEST, [sg(1 - lead) * -0.09, 0.12, 0.235], [sg(1 - lead) * -0.92, 0.38, 0.05], [0, -0.65, -1], T(0.30), { grip: "soft", pole: [sg(1 - lead) * -0.52, -0.5, 0.75], arc: [sg(1 - lead) * -0.05, 0, 0.05] });
     m.pelvis(AT.WORLD, way(L[3] - 0.03, 0, 0.047), Math.atan2(ox + fx * 0.8, oz + fz * 0.8), 2.24, 0, T(0.75));
     m.bend(-0.15, 0, 0, T(0.7));
     yield T(0.66);

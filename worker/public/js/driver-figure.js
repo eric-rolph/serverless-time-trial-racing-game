@@ -278,6 +278,7 @@ class Limb {
     this.elbow = V();
     this.wrist = V();
     this.sideS = this.rollS = 0;
+    this.sleeveRoll = null;
     this.swing = 0;
     this.was = Q();
     this.known = false;
@@ -691,8 +692,17 @@ export class Body {
     // the forearm turns with the hand, more toward the wrist
     turn(_b, rot[l.b.hand], l.thumb0);
     square(_b, _b, _a, _c);
-    const roll = Math.atan2(dot(_b, h), dot(_b, _c));
-    l.roll = roll;
+    l.roll = Math.atan2(dot(_b, h), dot(_b, _c));
+    // A whole turn is invisible at the hand but a 43% turn flips the
+    // sleeve. Follow the short arc across ±π, even on a locked grip.
+    // Outside that seam, return to the measured roll so turns can't
+    // accumulate. Only the cloth bones have a slew limit.
+    let roll = l.roll;
+    if (this.dt > 0 && l.sleeveRoll !== null) {
+      const delta = roll - l.sleeveRoll, step = Math.min(20 * this.dt, 0.4);
+      roll = l.sleeveRoll + clamp(Math.abs(roll) > 2.6 ? wrap(delta) : delta, -step, step);
+    }
+    l.sleeveRoll = roll;
     qmul(rot[l.b.half], axisQ(_q, _a[0], _a[1], _a[2], roll * 0.43), rot[l.b.fore]);
     copy(pos[l.b.half], l.elbow);
     qmul(rot[l.b.twist], axisQ(_q, _a[0], _a[1], _a[2], roll * 0.86), rot[l.b.fore]);
@@ -1022,6 +1032,8 @@ export class Mover {
     this.body.stiff = this.body.tight = this.body.close = false;
     this.body.right.greeting = false;
     for (const l of this.body.limbs) {
+      l.sleeveRoll = null;
+      l.sideS = l.rollS = l.swing = 0;
       l.bendA.fill(0);
       l.bendL.fill(0);
     }

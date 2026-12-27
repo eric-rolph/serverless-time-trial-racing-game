@@ -35,6 +35,33 @@ function pose(hood = 0, helmet = AT.HAND_L, hide = false) {
   return figure.u.uPortrait.value.x;
 }
 
+it("rolls both sides of the suit collar up to the nape without a step or split seam", () => {
+  const { position, normal, aLook } = kit.geometry.attributes;
+  const sides = [[], []], seams = new Map();
+  let duplicates = 0;
+  for (let i = 0; i < position.count; i++) {
+    const p = new THREE.Vector3().fromBufferAttribute(position, i);
+    if (aLook.getX(i) !== 0 || p.y < 1.510 || Math.abs(p.x) > .080 || Math.abs(p.z) > .041) continue;
+    sides[p.x > 0 ? 1 : 0].push(p);
+    const n = new THREE.Vector3().fromBufferAttribute(normal, i);
+    expect(Math.abs(n.length() - 1)).toBeLessThan(.01);
+    const key = p.toArray().join();
+    if (seams.has(key)) {
+      expect(n.equals(seams.get(key))).toBe(true);
+      duplicates++;
+    }
+    seams.set(key, n);
+  }
+  expect(duplicates).toBeGreaterThan(0);
+  // The back is 12 mm higher than the front. Sample the top edge across
+  // the 80 mm transition, including the former vertical ledge at z = 0.
+  for (const side of sides) for (let mm = -30; mm <= 30; mm += 10) {
+    const band = side.filter(p => Math.abs(p.z - mm / 1000) < .01);
+    const crest = Math.max(...band.map(p => p.y + .15 * p.z));
+    expect(Math.abs(crest - 1.544)).toBeLessThan(.002);
+  }
+});
+
 it("shows only on bare heads and leaves the original rescue figure intact on reuse", () => {
   expect(pose()).toBe(-1);
   expect(figure.portraitMap).toBeUndefined();
