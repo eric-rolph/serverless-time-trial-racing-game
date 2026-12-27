@@ -1,8 +1,10 @@
 import { RaceReplayRecorder } from "./replay.js";
+import { LocalRaceFrames } from "./local-race-motion.js";
 
 // Contact rulings can take six seconds. Keep the approach as well as the
 // decision, then a few seconds for the consequence. 364 frames includes the
-// recorder's sample tolerance. Eight nine-car buffers cost 1,703,520 bytes.
+// recorder's sample tolerance. Eight nine-car body buffers cost 1,703,520
+// bytes. Their optional contact and pedal data adds at most 896,896 bytes.
 const BEFORE = 8, AFTER = 4, LIMIT = 8;
 const CLIP_FRAMES = (BEFORE + AFTER) * RaceReplayRecorder.SAMPLE_HZ + 4;
 const HARD_CONTACT = 9.6; // approach speed in m/s, matching the grid's heavy incident threshold
@@ -19,7 +21,7 @@ function decisionInfo(d, cars) {
 
 /** The normal rolling replay, with a small in-memory archive for a solo grid.
  * The shared lap and online recordings never allocate the archive. */
-export class LocalRaceRecorder extends RaceReplayRecorder {
+export class LocalRaceRecorder extends LocalRaceFrames {
   _slots = [];
   _due = Infinity;
 
@@ -34,11 +36,11 @@ export class LocalRaceRecorder extends RaceReplayRecorder {
   }
 
   _reserve() {
-    if (!this._slots.length) this._slots = Array.from({ length: LIMIT }, () => ({ recording: new RaceReplayRecorder(CLIP_FRAMES) }));
+    if (!this._slots.length) this._slots = Array.from({ length: LIMIT }, () => ({ recording: new LocalRaceFrames(CLIP_FRAMES) }));
   }
 
-  recordFrame(time, player, rivals) {
-    if (!super.recordFrame(time, player, rivals)) return false;
+  recordFrame(time, player, rivals, state, sim, input, rim) {
+    if (!super.recordFrame(time, player, rivals, state, sim, input, rim)) return false;
     if (time >= this._due) this._capture(time);
     return true;
   }

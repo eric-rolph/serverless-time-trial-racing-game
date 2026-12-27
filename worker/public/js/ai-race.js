@@ -34,6 +34,14 @@ export { CAR_HALF_L, CAR_HALF_W };
 export const CAR_MASS = CAR.mass;
 const WHEEL_RADIUS = SPEC.wheelRadius;
 
+// Keep the live phase bounded as before. A replay needs the complete turns
+// too, or an accelerating car can appear to roll backwards between samples.
+function rollWheels(c, dt) {
+  const phase = c.spinRad + (c.v / WHEEL_RADIUS) * dt;
+  c.spinTurns += Math.trunc(phase / (Math.PI * 2));
+  c.spinRad = phase % (Math.PI * 2);
+}
+
 /** How far away a rival can still be heard, in metres. */
 export const RIVAL_HEAR_M = 350;
 
@@ -1121,6 +1129,7 @@ export class AIRaceManager {
         shown: [...pose.pos], // where he is drawn
         steerRad: 0,
         spinRad: 0,
+        spinTurns: 0,
         shownSpin: 0,
         pitch: 0,
         roll: 0,
@@ -1817,7 +1826,7 @@ export class AIRaceManager {
     const turning = Math.min(1, (0.35 + c.v * 0.10) * dt);
     if (c.v > 0) c.slipYaw += (c.wreckYaw - c.slipYaw) * turning;
     c.steerRad += (c.wreckSide * 0.22 - c.steerRad) * Math.min(1, 4 * dt);
-    c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+    rollWheels(c, dt);
     c.pitch += (0 - c.pitch) * Math.min(1, 6 * dt);
     c.roll += (c.wreckSide * -0.02 - c.roll) * Math.min(1, 4 * dt);
     const ds = c.v * dt;
@@ -2157,6 +2166,7 @@ export class AIRaceManager {
         yaw: 0,
         steerRad: 0,
         spinRad: 0,
+        spinTurns: 0,
         shownSpin: 0,
         gear: 1,
         rpm: 1200,
@@ -3163,7 +3173,7 @@ export class AIRaceManager {
             c.vel[0] = dirX * c.v;
             c.vel[1] = 0;
             c.vel[2] = dirZ * c.v;
-            c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+            rollWheels(c, dt);
             c.gear = Math.max(1, Math.min(2, Math.round(c.v / 14) + 1));
             c.rpm = clamp(1800 + c.v * 210, 1200, 6200);
             continue;
@@ -3484,7 +3494,7 @@ export class AIRaceManager {
       driveRival(c, dt, this.wet, sample, demand, laneAx, grip, launch, motor);
       c.lightSec = c.brake > 0.1 ? 0.15 : c.lightSec - dt;
       if (!c.lapDirty && (obs.speedCap < c.v + 0.5 || !onLine)) c.lapDirty = true;
-      c.spinRad = (c.spinRad + (c.v / WHEEL_RADIUS) * dt) % (Math.PI * 2);
+      rollWheels(c, dt);
       c.pitch += (clamp(-c.ax * 0.0032, -0.042, 0.042) - c.pitch) * Math.min(1, 10 * dt);
       c.roll += (clamp(c.ay * 0.0028, -0.055, 0.055) - c.roll) * Math.min(1, 10 * dt);
       // Kinetic carbon-ceramic disc thermal model (heating ~ brake * v^2, convective airflow + rain cooling)
