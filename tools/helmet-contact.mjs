@@ -195,6 +195,11 @@ function test([i, n, name], fps) {
         hand.total += Math.round(1000 * gap);
         if (Math.abs(gap) < .042) hand.close++;
         if (cosine > .65) hand.facing++;
+        if (gap > (hand.outer ?? 0)) {
+          hand.outer = +gap.toFixed(4); hand.outerTime = +S.t.toFixed(4);
+          hand.outerPose = Array.from(pose, x => +x.toFixed(3));
+          hand.outerPad = pad.map(x => +x.toFixed(4));
+        }
         if (gap > .075) hand.drift++;
         if (minGap < -.04) ++hand.deep;
         if (minGap < hand.worst) {
