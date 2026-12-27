@@ -714,6 +714,21 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
       const exitLights = exitGantry.getObjectByName("Pit exit traffic lights");
       expect(exitLights).toBeTruthy();
       expect(exitLights.children.length).toBeGreaterThanOrEqual(4);
+      const pitSignal = amb.userData.raceDayWorld;
+      const lens = (rgb: number) => exitLights.children.find((c: any) => c.material?.emissive?.getHex() === rgb).material;
+      const blue = lens(0x1c94ff), green = lens(0x22ff58);
+      const open = green.emissiveIntensity;
+      expect(open).toBeGreaterThan(0);
+      expect(blue.emissiveIntensity).toBe(0);
+      pitSignal.setPitExitWarning(true, 0);
+      const peak = blue.emissiveIntensity;
+      expect(peak).toBeGreaterThan(2);
+      pitSignal.setPitExitWarning(true, 1 / 3);
+      expect(blue.emissiveIntensity).toBeLessThan(peak / 4);
+      expect(green.emissiveIntensity).toBe(open);
+      pitSignal.setPitExitWarning(false, 0);
+      expect(blue.emissiveIntensity).toBe(0);
+      expect(green.emissiveIntensity).toBe(open);
 
       const box27Crew = amb.getObjectByName("Pit box 27 crew");
       expect(box27Crew).toBeTruthy();

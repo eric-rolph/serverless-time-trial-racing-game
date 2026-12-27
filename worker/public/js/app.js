@@ -9,7 +9,7 @@ import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
 import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
-import { Sim, STATUS, FLAG, DT_MS, LapWatch } from "./sim.js";
+import { Sim, STATUS, FLAG, DT_MS, TICK_RATE, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
 import { FinishFilm } from "./finish-film.js";
 import { PORTRAIT_KEY, reception } from "./finish-route.js";
@@ -76,6 +76,7 @@ import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
+import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
 import { playerPitRejoin } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
@@ -2615,6 +2616,7 @@ const _pitSavedLook = new THREE.Vector3();
 let _prevPitLimiter = false;
 
 aiRace.setWorldColliders?.(ambience.userData.worldColliders ?? []); // where a wreck can and cannot come to rest
+const pitExit = aiRace.pitLane ? new PitExitTraffic(track, aiRace.geom, aiRace.pitLane) : null;
 const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   serviceEnabled: practice,
   onPitSpeeding: (_snap, speedKmh) => {
@@ -9585,6 +9587,7 @@ function drawRaceReplayFrame(now, dtMs) {
   const nRivals = Math.min(count - 1, rv.rivalMeta.length, _rrRivalFocusSnaps.length);
   _rrDotsActive.length = 0;
   _rrRivalFocusView.length = 0;
+  let pitTraffic = false;
   for (let i = 0; i < nRivals; i++) {
     const s = _raceReplaySamplePool[i + 1];
     const meta = rv.rivalMeta[i];
@@ -9619,7 +9622,9 @@ function drawRaceReplayFrame(now, dtMs) {
     }
     const fSnap = _rrRivalFocusSnaps[i];
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
-    fSnap.s = (_stationFromXZ(s.x, s.z) / track.S) * (aiRace.geom.totalLen || 1000);
+    const station = _stationFromXZ(s.x, s.z);
+    fSnap.s = (station / track.S) * (aiRace.geom.totalLen || 1000);
+    if (pitExit && !pitTraffic) pitTraffic = pitExit.replay(s, station);
     fSnap.speed = s.speed;
     fSnap.brake = pose?.brake ?? ((s.flags & 2) ? 0.85 : 0);
     fSnap.lockup = pose?.lockup ?? ((s.flags & 4) ? 0.85 : 0);
@@ -9640,6 +9645,7 @@ function drawRaceReplayFrame(now, dtMs) {
   // Select focus car via Event-Scored Auto-Director or manual Tab override
   const totalLen = aiRace.geom.totalLen || 1000;
   const pSt = _stationFromXZ(p.x, p.z);
+  if (pitExit) ambience.userData.raceDayWorld?.setPitExitWarning(pitTraffic || pitExit.replay(p, pSt), rv.timeSec);
   _tvFocusPlayerSnap.pos[0] = p.x; _tvFocusPlayerSnap.pos[1] = p.y; _tvFocusPlayerSnap.pos[2] = p.z;
   _tvFocusPlayerSnap.s = (pSt / track.S) * totalLen;
   _tvFocusPlayerSnap.lapProgress = pSt / track.S;
@@ -11248,6 +11254,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   const timing = runTiming();
   const lastLap = timing.last;
+  if (pitExit) {
+    const traffic = started && !viewer && pitExit.live(curr, pitMgr.onPitAsphalt, aiFrame ? aiRace.cars : null, netField?.world);
+    ambience.userData.raceDayWorld?.setPitExitWarning(traffic, curr.tick / TICK_RATE);
+  }
   // Live trackside audience information boards (Giant Broadcast Jumbotrons + 3-Sided Pit Timing Tower)
   if (ambience.userData.updateInfoBoards) {
     const liveKmh = curr.speed * 3.6;
