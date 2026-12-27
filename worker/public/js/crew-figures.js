@@ -128,7 +128,7 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
       scale += x * x;
     }
     const roll = 1 - clamp(dot / (scale || 1), -1, 1);
-    const cloth = e * (0.45 + 0.7 * roll) * (0.9 + 0.32 * e);
+    const cloth = e * (0.53 + 0.62 * roll) * (0.7 + 0.70 * e);
     move(f, b + 24, 0, 0, -0.013 * cloth);
     widen(f, b + 24, 1 + 0.12 * cloth, 1, 1 + 0.27 * cloth);
     const w = b + 48;
@@ -145,8 +145,9 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     ry(f, b + 12, turned); rz(f, b + 12, g * out); rx(f, b + 12, -hip); copy(f, b + 24, b + 12); move(f, b + 24, 0, -THIGH, 0); copy(f, b + 36, b + 24);
     rx(f, b + 24, knee * 0.5); rx(f, b + 36, knee);
     const fold = Math.sin(knee * 0.5) ** 2;
-    const pad = fold * (1.8 - 1.0 * fold);
-    widen(f, b + 24, 1, 1 + (0.095 - 0.16 * fold ** 4) * fold, 1 + 0.37 * pad);
+    const pad = fold * (1.50 - 0.78 * fold);
+    move(f, b + 24, 0, 0, 0.009 * pad);
+    widen(f, b + 24, 1, 1 + 0.055 * fold * (1 - fold), 1 + 0.28 * pad);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
     if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
