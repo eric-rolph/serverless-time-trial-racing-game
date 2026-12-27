@@ -8850,9 +8850,9 @@ function advance(dtMs, frameEndMs = Infinity) {
       aiRace.setPlayerDrs(sim.drsOpen() > .5);
       aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack, 0);
       if (aiRace.phase === "racing" && sim.setDraftFactor) {
-        const aeroCtx = aiRace.getPlayerAeroContext?.(null, curr.speed);
+        const dirtyAir = aiRace.getPlayerDirtyAir?.(curr.speed) ?? aiRace.getPlayerAeroContext?.(null, curr.speed)?.dirtyAirAmt ?? 0;
         const dragScale = Math.max(0.75, Math.min(1.05, aiRace.playerDraftDrag ?? 1.0));
-        const dirtyFrontScale = 1.0 - (aeroCtx?.dirtyAirAmt ?? 0) * 0.14;
+        const dirtyFrontScale = 1.0 - dirtyAir * 0.14;
         const frontAeroScale = Math.max(0.76, Math.min(1.0, Math.min(aiRace.playerDraftAero ?? 1.0, dirtyFrontScale)));
         sim.setDraftFactor(dragScale, frontAeroScale);
       }
@@ -13357,7 +13357,8 @@ function frame(now) {
   const mode = !driving ? null : online?.race?.practice ? (online.race.cars === 4 ? "practice4" : "practice2")
     : online?.race ? online.race.cars === 4 ? "mixed" : "online" : isLiveAiRace() ? "ai" : "solo";
   graphics.begin(now, active, mode);
-  try { renderFrame(now); } finally { graphics.end(); }
+  scene.userData.paintProbeStep = 0;
+  try { renderFrame(now); } finally { graphics.end(scene.userData.paintProbeStep); }
 }
 const frames = guardFrames(frame, () => {
   try { holdSession(); } catch { ffb?.neutral(); } // whatever broke, the wheel must not keep pulling

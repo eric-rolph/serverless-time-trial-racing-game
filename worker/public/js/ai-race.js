@@ -59,6 +59,16 @@ const NEW_TYRES = 0.989;              // a qualifying lap against a race lap: ne
 /** The tow behind another car, 0..1: full right behind it, gone TOW_FAR metres back. */
 const towAt = (ds) => { const x = clamp((ds - 6) / (TOW_FAR - 6), 0, 1); return 1 - x * Math.sqrt(x); };
 
+function wakeStrength(gap, absDLat, pSpd, absK) {
+  const gapFac = clamp((1.2 - gap) / 0.95, 0, 1);
+  const latFac = clamp(1 - absDLat / 3.6, 0.25, 1);
+  const spdFac = clamp((pSpd - 30) / 22, 0.25, 1);
+  const kFac = clamp((absK - 0.004) / 0.012, 0.30, 1);
+  return gapFac * latFac * spdFac * kFac;
+}
+
+const dirtyAirAmount = strength => strength > 0.04 ? Math.min(1, strength) : 0;
+
 // Scratch math objects (ZERO per-frame / per-tick heap allocations)
 const _vU = new THREE.Vector3();
 const _vT = new THREE.Vector3();
@@ -1977,6 +1987,40 @@ export class AIRaceManager {
   }
 
   /**
+   * Only the wake used by the player's front wing at 400 Hz. Keep the stronger of
+   * the estimate before rivals moved and the reference-time gap after they moved.
+   * The latter uses interpolated curvature and the player's lap even for lapped cars.
+   */
+  getPlayerDirtyAir(playerSpeed = null) {
+    if (!this.active || this.phase !== "racing") return 0;
+    let best = this.playerDirtyAirBest;
+    const pSpd = Number.isFinite(playerSpeed) ? playerSpeed : this.playerPrevSpeed;
+    if (!(pSpd > 30) || !this.cars.length || best >= 1) return dirtyAirAmount(best);
+
+    const base = this.playerTotalDist, len = this.geom.totalLen, s = wrapS(base, len);
+    const absK = Math.abs(sampleTrackAtS(this.track, this.geom, s, this._sampleBuf).kappa);
+    if (!(absK > 0.004)) return dirtyAirAmount(best);
+
+    const lat = this._projBuf.lat;
+    let playerTime;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.pitPhase !== "track" || c.spinTimer > 0 || !(c.v > 22)) continue;
+      const ds = signedDeltaS(s, c.s, len);
+      if (ds <= 0.5 || ds > 120) continue;
+      const absDLat = Math.abs(c.lat - lat);
+      if (!(absDLat < 3.6)) continue;
+      playerTime ??= this._distToRefTimeSec(base);
+      const gap = this._distToRefTimeSec(base + ds) - playerTime;
+      if (gap > 0 && gap < 1.2) {
+        const da = wakeStrength(gap, absDLat, pSpd, absK);
+        if (da > best) best = da;
+      }
+    }
+    return dirtyAirAmount(best);
+  }
+
+  /**
    * Zero-allocation live player aero context for AI Race mode.
    * Returns `{ inSlipstream, slipstreamAmt, inDirtyAir, dirtyAirAmt, drsEligible, drsZoneId, aheadGapSec }`.
    */
@@ -2020,11 +2064,7 @@ export class AIRaceManager {
         if (tow > bestSlip) bestSlip = tow;
       }
       if (gap > 0 && gap < 1.2 && pSpd > 30 && absK > 0.004 && c.v > 22 && absDLat < 3.6) {
-        const gapFac = clamp((1.2 - gap) / 0.95, 0, 1);
-        const latFac = clamp(1 - absDLat / 3.6, 0.25, 1);
-        const spdFac = clamp((pSpd - 30) / 22, 0.25, 1);
-        const kFac = clamp((absK - 0.004) / 0.012, 0.30, 1);
-        const da = gapFac * latFac * spdFac * kFac;
+        const da = wakeStrength(gap, absDLat, pSpd, absK);
         if (da > bestDirty) bestDirty = da;
       }
     }

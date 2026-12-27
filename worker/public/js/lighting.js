@@ -1517,7 +1517,10 @@ class PaintProbe {
       const faceCam = this.liveCamera.children[this._liveFace];
       renderer.setRenderTarget(this.liveCube, this._liveFace, 0);
       renderer.render(scene, faceCam);
-      if (scene.userData && Number.isFinite(timeSec)) scene.userData._probeSteppedAt = timeSec;
+      if (scene.userData) {
+        if (Number.isFinite(timeSec)) scene.userData._probeSteppedAt = timeSec;
+        scene.userData.paintProbeStep = this._liveFace === 5 ? 2 : 1;
+      }
       this._liveFace++;
       if (this._liveFace >= 6) {
         this._liveFace = 0;

@@ -1,4 +1,4 @@
-// 320 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
+// 336 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
 // three minutes at 90 Hz or a little over a minute at 240 Hz. No per-frame
 // allocation or sorting. Only copying a report touches the full window.
 export const groupedDrive = mode => mode === "online" || mode === "mixed" || mode === "practice2" || mode === "practice4";
@@ -80,6 +80,7 @@ export class DrivePerformance {
     this.gpu = new Float32Array(CAPACITY);
     this.scale = new Float32Array(CAPACITY);
     this.programs = new Uint32Array(CAPACITY);
+    this.probe = new Uint8Array(CAPACITY);
     this.reset();
   }
 
@@ -93,14 +94,44 @@ export class DrivePerformance {
 
   // Call only for consecutive active frames. Do not drop foreground freezes.
   // Supply each resolved GPU timer query once, never the running average.
-  add(frameMs, busyMs, gpuMs, scale, programs = 0) {
+  add(frameMs, busyMs, gpuMs, scale, programs = 0, probe = 0) {
     if (!(frameMs > 0) || !Number.isFinite(frameMs)) return;
     const i = this.total++ % CAPACITY;
     this.frame[i] = frameMs;
+    this.probe[i] = probe === 1 || probe === 2 ? probe : 0;
     this.programs[i] = Number.isSafeInteger(programs) && programs > 0 ? programs : 0;
     this.busy[i] = Number.isFinite(busyMs) && busyMs >= 0 ? busyMs : NaN;
     this.gpu[i] = Number.isFinite(gpuMs) && gpuMs > 0 ? gpuMs : NaN;
     this.scale[i] = Number.isFinite(scale) && scale > 0 && scale <= 1 ? scale : NaN;
+    return this.total - 1;
+  }
+
+  // Timer results may arrive several frames later. The caller checks the
+  // current drive identity. Never write through a wrapped or reused slot.
+  resolveGpu(frame, ms) {
+    if (!Number.isSafeInteger(frame) || frame < Math.max(0, this.total - CAPACITY) ||
+        frame >= this.total || !Number.isFinite(ms) || ms <= 0) return;
+    this.gpu[frame % CAPACITY] = ms;
+  }
+
+  // These are whole frames grouped by reflection work, not isolated pass
+  // timings. Allocate the breakdown only when exporting a report.
+  _paint(frames) {
+    if (!this.probe.subarray(0, frames).some(n => n)) return null;
+    const result = {};
+    for (const [phase, name] of ["noFace", "face", "faceAndFilter"].entries()) {
+      const frame = [], busy = [], gpu = [];
+      for (let i = 0; i < frames; ++i) {
+        if (this.probe[i] !== phase) continue;
+        frame.push(this.frame[i]);
+        if (Number.isFinite(this.busy[i])) busy.push(this.busy[i]);
+        if (Number.isFinite(this.gpu[i])) gpu.push(this.gpu[i]);
+      }
+      const summary = values => stats(values.sort((a, b) => a - b), values.length);
+      result[name] = { frames: frame.length, frameMs: summary(frame), busyMs: summary(busy),
+        gpuSamples: gpu.length, gpuMs: summary(gpu) };
+    }
+    return result;
   }
 
   report(metadata) {
@@ -134,10 +165,12 @@ export class DrivePerformance {
       before = this.programs[i] || null;
     }
     const seconds = rounded(ms / 1000);
+    const paintProbe = this._paint(frames);
     const context = measurements(metadata);
     const grouped = groupedDrive(context.mode);
     return {
       version: 1, ...context,
+      ...(paintProbe ? { paintProbe } : {}),
       ...(grouped && this.controls?.total ? { controls: this.controls.report() } : {}),
       frames, totalFrames: this.total, truncated: frames !== this.total, seconds, fps: ms ? rounded(frames * 1000 / ms) : 0,
       enoughData: seconds >= MIN_SECONDS && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,

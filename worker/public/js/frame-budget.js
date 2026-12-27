@@ -111,50 +111,85 @@ export class FrameBudget {
   }
 }
 
+// At 60 Hz a 48 ms deadline always lands on every third frame. With
+// six reflection faces on alternate frames that misses eight phases out
+// of twelve. One additional frame every six queries advances the phase.
+// The full cycle is 6*n + 1 frames for any stable n, coprime to 12.
+export class QueryCadence {
+  constructor() { this.reset(); }
+  reset() { this.next = 0; this.count = 0; }
+  due(now) {
+    if (now < this.next) return false;
+    if (this.count === 6) {
+      this.count = 0;
+      return false;
+    }
+    this.next = now + 48;
+    this.count++;
+    return true;
+  }
+}
+
 // Poll only completed work. Never use finish(), readPixels or a busy wait
-// in the race loop. Unsupported drivers retain the requested fixed scale.
+// in the race loop. Each of the four reusable slots carries the submitting
+// frame's CPU cost and, for a recorded drive, its original frame index.
 export class GpuTimer {
   constructor(gl) {
     this.gl = gl;
     this.ext = gl.getExtension("EXT_disjoint_timer_query_webgl2");
     this.pending = [];
     this.free = [];
-    this.active = null;
+    this.active = this.completed = null;
   }
 
   begin() {
     if (!this.ext || this.active || this.pending.length >= 4) return;
-    this.active = this.free.pop() ?? this.gl.createQuery();
-    if (this.active) this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, this.active);
+    let slot = this.free.pop();
+    if (!slot) {
+      const query = this.gl.createQuery();
+      if (!query) return;
+      slot = { query, busyMs: 0, drive: null, frame: -1 };
+    }
+    slot.busyMs = 0;
+    slot.drive = null;
+    slot.frame = -1;
+    this.active = slot;
+    this.gl.beginQuery(this.ext.TIME_ELAPSED_EXT, slot.query);
   }
 
   end() {
     if (!this.active) return;
     this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
-    this.pending.push(this.active);
+    const slot = this.active;
+    this.pending.push(slot);
     this.active = null;
+    return slot;
   }
 
   poll() {
+    // Read completed before begin() can reuse the slot.
+    this.completed = null;
     const {gl, pending} = this;
     if (!pending.length) return null;
     if (gl.getParameter(this.ext.GPU_DISJOINT_EXT)) {
       this.clear();
       return null;
     }
-    if (!gl.getQueryParameter(pending[0], gl.QUERY_RESULT_AVAILABLE)) return null;
-    const q = pending.shift();
-    this.free.push(q);
-    return gl.getQueryParameter(q,gl.QUERY_RESULT) / 1e6;
+    if (!gl.getQueryParameter(pending[0].query, gl.QUERY_RESULT_AVAILABLE)) return null;
+    this.completed = pending.shift();
+    this.free.push(this.completed);
+    return gl.getQueryParameter(this.completed.query, gl.QUERY_RESULT) / 1e6;
   }
 
   clear() {
-    for (const q of this.pending) this.gl.deleteQuery(q);
+    this.completed = null;
+    for (const q of this.pending) this.gl.deleteQuery(q.query);
     this.pending.length = 0;
-    for (const q of this.free) this.gl.deleteQuery(q);
+    for (const q of this.free) this.gl.deleteQuery(q.query);
     this.free.length = 0;
     if (this.active) {
-      this.gl.deleteQuery(this.active);
+      this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+      this.gl.deleteQuery(this.active.query);
       this.active = null;
     }
   }
