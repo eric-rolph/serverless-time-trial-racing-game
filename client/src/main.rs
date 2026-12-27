@@ -23,7 +23,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::input::{
-    detect_gamepads, parse_binding, parse_shift_button, Binding, SelectedInput, WheelConfig, WheelInput,
+    detect_gamepads, parse_binding, parse_shift_button, Binding, Rim, SelectedInput, WheelConfig, WheelInput,
 };
 use crate::laplog::LapLog;
 use crate::sim::{Sim, SimBackend, STATUS_ERROR, STATUS_LAP_COMPLETE, STATUS_LAP_INVALID, STATUS_LIMITS};
@@ -70,6 +70,9 @@ struct RaceArgs {
     /// Force an input backend (default: wheel if a gamepad is detected).
     #[arg(long, value_enum)]
     input: Option<InputKind>,
+    /// Physical lock-to-lock rotation, Windows driving wheel only. Requires --input wheel.
+    #[arg(long, requires = "input", value_parser = clap::value_parser!(u16).range(180..=2520))]
+    wheel_range_deg: Option<u16>,
     /// gilrs binding for steering (e.g. leftstickx, rightstickx, leftz).
     #[arg(long, default_value = "leftstickx")]
     steer_axis: String,
@@ -183,6 +186,13 @@ fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
         shift_down: Some(args.shift_down_button),
         ..WheelConfig::default()
     };
+
+    if let Some(degrees) = args.wheel_range_deg {
+        if args.input != Some(InputKind::Wheel) {
+            bail!("--wheel-range-deg requires --input wheel");
+        }
+        config.rim = Some(Rim { degrees, product: ffb::driving_product()? });
+    }
 
     if args.input != Some(InputKind::Keyboard) {
         let axes = [config.steer, config.throttle, config.brake];

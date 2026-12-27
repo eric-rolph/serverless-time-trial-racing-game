@@ -730,9 +730,9 @@ impl Ffb {
     /// constant-force effect on it. Never fails: any problem (no device, no
     /// FFB support, non-Windows platform) logs one warning and yields an
     /// inert controller.
-    pub fn new(cfg: FfbConfig, window: &winit::window::Window) -> Ffb {
+    pub fn new(cfg: FfbConfig, window: &winit::window::Window, product: Option<u32>) -> Ffb {
         let device = if cfg.enabled {
-            match device::Device::open(window) {
+            match device::Device::open(window, product) {
                 Ok(d) => {
                     println!(
                         "ffb: constant force on '{}' (full force = {} Nm rack torque, gain {}, {} Hz updates)",
@@ -819,6 +819,14 @@ impl Ffb {
 // DirectInput8 device plumbing — Windows only
 // ---------------------------------------------------------------------------
 
+/// Identify the wheel without acquiring it or starting a force effect.
+pub fn driving_product() -> anyhow::Result<u32> {
+    #[cfg(windows)]
+    return device::driving_product();
+    #[cfg(not(windows))]
+    anyhow::bail!("--wheel-range-deg requires a Windows DirectInput driving wheel")
+}
+
 #[cfg(windows)]
 mod device {
     //! DirectInput8 constant-force effect host.
@@ -844,7 +852,7 @@ mod device {
         DIEP_START, DIEP_TYPESPECIFICPARAMS, DIERR_INPUTLOST, DIERR_NOTACQUIRED,
         DIERR_NOTEXCLUSIVEACQUIRED, DIDFT_ABSAXIS, DIDFT_ANYINSTANCE, DIDF_ABSAXIS,
         DIOBJECTDATAFORMAT, DIPH_DEVICE, DIPROPAUTOCENTER_OFF, DIPROPDWORD, DIPROPHEADER,
-        DIRECTINPUT_VERSION, DISCL_BACKGROUND, DISCL_EXCLUSIVE, DI8DEVCLASS_GAMECTRL,
+        DIRECTINPUT_VERSION, DISCL_BACKGROUND, DISCL_EXCLUSIVE, DI8DEVCLASS_GAMECTRL, DI8DEVTYPE_DRIVING,
         DI_FFNOMINALMAX, GUID_ConstantForce, GUID_XAxis,
     };
     use windows::Win32::Foundation::{HINSTANCE, HWND};
@@ -867,6 +875,23 @@ mod device {
     struct EnumHit {
         guid: GUID,
         name: String,
+        driving_product: Option<u32>,
+    }
+
+    fn wheel_product(kind: u32, guid: GUID) -> Option<u32> {
+        // DirectInput USB product GUIDs encode the PID and VID in Data1.
+        (kind & 0xff == DI8DEVTYPE_DRIVING && guid.data4[2..] == *b"PIDVID"
+            && guid.data1 as u16 != 0 && guid.data1 >> 16 != 0).then_some(guid.data1)
+    }
+
+    #[test]
+    fn only_driving_devices_with_usb_identity_can_supply_rim_travel() {
+        use windows::Win32::Devices::HumanInterfaceDevice::DI8DEVTYPE_GAMEPAD;
+        let id = GUID::from_u128(0x12345678_0000_0000_0000_504944564944);
+        assert_eq!(wheel_product(DI8DEVTYPE_DRIVING | 0x100, id), Some(0x1234_5678));
+        assert_eq!(wheel_product(DI8DEVTYPE_GAMEPAD, id), None);
+        assert_eq!(wheel_product(DI8DEVTYPE_DRIVING, GUID::zeroed()), None);
+        assert_eq!(wheel_product(DI8DEVTYPE_DRIVING, GUID { data1: 0x1234, ..id }), None);
     }
 
     unsafe extern "system" fn enum_ffb_devices(
@@ -883,6 +908,7 @@ mod device {
         hits.push(EnumHit {
             guid: inst.guidInstance,
             name: String::from_utf16_lossy(&inst.tszProductName[..end]),
+            driving_product: wheel_product(inst.dwDevType, inst.guidProduct),
         });
         BOOL(DIENUM_CONTINUE as i32)
     }
@@ -895,39 +921,56 @@ mod device {
         }
     }
 
+    fn enumerate() -> Result<(IDirectInput8W, Vec<EnumHit>)> {
+        unsafe {
+            let hmodule = GetModuleHandleW(PCWSTR::null()).context("GetModuleHandleW")?;
+            let mut raw: *mut c_void = std::ptr::null_mut();
+            DirectInput8Create(
+                HINSTANCE(hmodule.0),
+                DIRECTINPUT_VERSION,
+                &IDirectInput8W::IID,
+                &mut raw,
+                None,
+            )
+            .context("DirectInput8Create")?;
+            let di = IDirectInput8W::from_raw(raw);
+            let mut hits = Vec::new();
+            di.EnumDevices(
+                DI8DEVCLASS_GAMECTRL,
+                Some(enum_ffb_devices),
+                &mut hits as *mut Vec<EnumHit> as *mut c_void,
+                DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK,
+            )
+            .context("EnumDevices(game controllers with force feedback)")?;
+            Ok((di, hits))
+        }
+    }
+
+    pub(super) fn driving_product() -> Result<u32> {
+        let (_, hits) = enumerate()?;
+        let mut wheels = hits.iter().filter_map(|hit| hit.driving_product);
+        match (wheels.next(), wheels.next()) {
+            (Some(id), None) => Ok(id),
+            _ => anyhow::bail!("--wheel-range-deg needs one identifiable USB force-feedback driving wheel"),
+        }
+    }
+
     impl Device {
         pub fn name(&self) -> &str {
             &self.name
         }
 
-        /// Full acquisition sequence per docs/FFB.md: DirectInput8Create ->
-        /// enumerate FF game controllers -> CreateDevice -> SetDataFormat ->
-        /// SetCooperativeLevel(EXCLUSIVE|BACKGROUND) -> autocenter off ->
-        /// Acquire -> CreateEffect(constant force, one X axis, finite duration).
-        pub fn open(window: &winit::window::Window) -> Result<Device> {
+        pub fn open(window: &winit::window::Window, product: Option<u32>) -> Result<Device> {
             let hwnd =
                 win32_hwnd(window).context("window has no Win32 handle (FFB needs one)")?;
+            let (di, mut hits) = enumerate()?;
+            if let Some(id) = product {
+                hits.retain(|hit| hit.driving_product == Some(id));
+                if hits.len() != 1 {
+                    anyhow::bail!("selected wheel missing or ambiguous");
+                }
+            }
             unsafe {
-                let hmodule = GetModuleHandleW(PCWSTR::null()).context("GetModuleHandleW")?;
-                let mut raw: *mut c_void = std::ptr::null_mut();
-                DirectInput8Create(
-                    HINSTANCE(hmodule.0),
-                    DIRECTINPUT_VERSION,
-                    &IDirectInput8W::IID,
-                    &mut raw,
-                    None,
-                )
-                .context("DirectInput8Create")?;
-                let di = IDirectInput8W::from_raw(raw);
-
-                let mut hits: Vec<EnumHit> = Vec::new();
-                di.EnumDevices(
-                    DI8DEVCLASS_GAMECTRL,
-                    Some(enum_ffb_devices),
-                    &mut hits as *mut Vec<EnumHit> as *mut c_void,
-                    DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK,
-                )
-                .context("EnumDevices(game controllers with force feedback)")?;
                 if hits.len() > 1 {
                     let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
                     println!(
@@ -1088,7 +1131,7 @@ mod device {
         pub fn name(&self) -> &str {
             ""
         }
-        pub fn open(_window: &winit::window::Window) -> Result<Device> {
+        pub fn open(_window: &winit::window::Window, _product: Option<u32>) -> Result<Device> {
             bail!("force feedback is only implemented on Windows (DirectInput8)")
         }
         pub fn set_magnitude(&mut self, _magnitude: i32) -> Result<()> {
@@ -1606,6 +1649,33 @@ update_hz            = 400
             t.speed_mps = 30.0;
             r.sample_telemetry(t, &c);
             assert_eq!(r.command(&c, &mut lim, now), Some(dir * initial));
+        }
+    }
+
+    #[test]
+    fn mapped_rim_only_pushes_past_lock_and_releases_on_return() {
+        let rim = crate::input::Rim { degrees: 900, product: 0x1234_5678 };
+        let cfg = FfbConfig { damping: 0.0, friction: 0.0, ..FfbConfig::default() };
+        for side in [-1.0, 1.0] {
+            let mut rack = RackWindow::default();
+            let mut limiter = RateLimiter::new(Duration::ZERO);
+            let mut report = |degrees: f32| {
+                let mut t = base_tel();
+                t.raw_steer = rim.travel(-side * degrees / 450.0).unwrap();
+                t.steer_norm = t.raw_steer.clamp(-1.0, 1.0);
+                rack.sample_telemetry(t, &cfg);
+                rack.command(&cfg, &mut limiter, Instant::now()).unwrap()
+            };
+            assert_eq!(report(342.0), 0);
+            let first = report(450.0);
+            let rise = torque_to_magnitude(IMPACT_SLEW_NM_PER_SEC * crate::game_loop::DT as f32, &cfg);
+            assert_eq!(first, side as i32 * rise);
+            for _ in 0..32 {
+                let force = report(450.0) * side as i32;
+                assert!((rise..=DI_MAX_MAGNITUDE as i32).contains(&force));
+            }
+            assert_eq!(report(342.0), 0);
+            assert_eq!(report(0.0), 0);
         }
     }
 
