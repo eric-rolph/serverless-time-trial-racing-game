@@ -606,7 +606,7 @@ function pitDrainGrateTexture() {
 
 // Recessed team bays have a real floor, service partitions and equipment.
 // Only the rear cabinetry and the lintel numbers share printed atlases.
-function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = [], ahead = 1) {
+function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = [], ahead = 1, wallShift = 0) {
   const w = width / bays;
   const detail = buildingDetails(pg);
   const { block, beam, add } = detail;
@@ -1308,14 +1308,14 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
 
   // 5. Concrete Pit Retaining Wall (Jersey Profile + Expansion Seams) & Recessed Pit-Lane Drainage Trench Grate
   const wallH = Math.max(1.15, pitWallTopY);
-  block(0, 0.18, -6.08, width + 1.6, 0.36, 0.56, 0x868883);
-  block(0, wallH * 0.5, -6.08, width + 1.6, wallH, 0.40, concrete);
-  block(0, wallH + 0.04, -6.08, width + 1.64, 0.11, 0.48, concreteCap);
+  block(0, 0.18, -6.08 + wallShift, width + 1.6, 0.36, 0.56, 0x868883);
+  block(0, wallH * 0.5, -6.08 + wallShift, width + 1.6, wallH, 0.40, concrete);
+  block(0, wallH + 0.04, -6.08 + wallShift, width + 1.64, 0.11, 0.48, concreteCap);
   for (let ex = -width * 0.5; ex <= width * 0.5; ex += 4.0) {
-    block(ex, wallH * 0.5, -5.875, 0.028, wallH, 0.018, 0x4e5258);
+    block(ex, wallH * 0.5, -5.875 + wallShift, 0.028, wallH, 0.018, 0x4e5258);
   }
 
-  // Flush recessed cast-iron slotted pit-lane drainage trench grate along z = -4.42 (Ref Photo 1!)
+  // Flush recessed cast-iron slotted pit-lane drainage trench grate along z = -4.42 + wallShift (Ref Photo 1!)
   // Raised cleanly by wallSideLift so it stays 100% crisp & visible on sloped pit embankments!
   const drainY = wallSideLift * 0.78 + 0.085;
   const drainTex = pitDrainGrateTexture();
@@ -1332,17 +1332,17 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   }), "ApexPitDrainGrate2026_v1", 0.58);
   const drainMesh = new THREE.Mesh(drainGeo, drainMat);
   drainMesh.name = "Pit lane drainage grate";
-  drainMesh.position.set(0, drainY, -4.42);
+  drainMesh.position.set(0, drainY, -4.42 + wallShift);
   pg.add(drainMesh);
 
-  // 6. Galvanized Steel Safety Debris Catch-Fence atop concrete pit wall (z = -6.12, Ref Photo 1!)
+  // 6. Galvanized Steel Safety Debris Catch-Fence atop concrete pit wall (z = -6.12 + wallShift, Ref Photo 1!)
   const standXs = [width * 0.31, -width * 0.185];
   const fenceStart = -(width * 0.5 + 0.72);
   const fenceEnd = width * 0.5 + 0.72;
   const fenceSpan = fenceEnd - fenceStart;
   const postCount = Math.max(8, Math.round(fenceSpan / 3.2));
   const postStep = fenceSpan / postCount;
-  const fenceZ = -6.12;
+  const fenceZ = -6.12 + wallShift;
   const fenceBotY = wallH + 0.06;
   // The board of the house team is held out through a window of its own, midway between two posts beside the nearest stand
   const boardStand = standXs.reduce((a, b) => (Math.abs(b - (playerBoxLocalX ?? 0)) < Math.abs(a - (playerBoxLocalX ?? 0)) ? b : a));
@@ -1418,12 +1418,12 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     for (const g of catchFenceGeos) g.dispose();
   }
 
-  // 7. Galvanized Tubular Steel Pedestrian Safety Railings along pit-wall walkway (z = -4.68, Ref Photo 1!)
+  // 7. Galvanized Tubular Steel Pedestrian Safety Railings along pit-wall walkway (z = -4.68 + wallShift, Ref Photo 1!)
   // Seated cleanly on a flush concrete pit-wall curb lifted by wallSideLift so full 90 cm railing & base plates show!
-  const railZ = -4.68;
+  const railZ = -4.68 + wallShift;
   const railBaseY = wallSideLift * 0.88 + 0.04;
-  // Low concrete pit-wall service sidewalk curb under railings & command stands (z = -4.60 .. -5.92)
-  block(0, railBaseY * 0.5 - 0.08, -5.26, width + 1.2, railBaseY + 0.20, 1.34, 0x767a80);
+  // Low concrete pit-wall service sidewalk curb under railings & command stands (z = -4.60 .. -5.92 + wallShift)
+  block(0, railBaseY * 0.5 - 0.08, -5.26 + wallShift, width + 1.2, railBaseY + 0.20, 1.34, 0x767a80);
   const standExclusions = standXs
     .map((sx) => [sx - 2.52, sx + 2.52])
     .sort((a, b) => a[0] - b[0]);
@@ -1498,20 +1498,20 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   pushPlaneTo(telemetryQuads, 0, 6.36, -2.775, 4.25, 1.18, 0, Math.PI, 0, 1, 0.5, 1);
 
   const ground = wallSideLift * 0.96, step = Math.max(ground, wallH - 1.14); // high enough to reach over the wall
-  staffAt.push({ x: boardX, y: step, z: -5.46, yaw: Math.PI, seated: false, helmeted: false, color: red, board: fenceBotY });
+  staffAt.push({ x: boardX, y: step, z: -5.46 + wallShift, yaw: Math.PI, seated: false, helmeted: false, color: red, board: fenceBotY });
   if (step > ground + 0.1) {
     const h = step - ground;
-    block(boardX + 0.12, step - 0.025, -5.47, 1.50, 0.05, 0.72, graphite);
-    block(boardX + 1.04, ground + h * 0.5 - 0.02, -5.47, 0.32, 0.04, 0.66, graphite);
-    for (const lx of [-0.58, 0.12, 0.82]) for (const lz of [-5.78, -5.16]) beam(boardX + lx, ground, lz, boardX + lx, step - 0.05, lz, 0.022, galvSteel, 6);
-    for (const lz of [-5.78, -5.16]) beam(boardX + 0.86, step - 0.06, lz, boardX + 1.20, ground, lz, 0.020, galvSteel, 6);
+    block(boardX + 0.12, step - 0.025, -5.47 + wallShift, 1.50, 0.05, 0.72, graphite);
+    block(boardX + 1.04, ground + h * 0.5 - 0.02, -5.47 + wallShift, 0.32, 0.04, 0.66, graphite);
+    for (const lx of [-0.58, 0.12, 0.82]) for (const lz of [-5.78 + wallShift, -5.16 + wallShift]) beam(boardX + lx, ground, lz, boardX + lx, step - 0.05, lz, 0.022, galvSteel, 6);
+    for (const lz of [-5.78 + wallShift, -5.16 + wallShift]) beam(boardX + 0.86, step - 0.06, lz, boardX + 1.20, ground, lz, 0.020, galvSteel, 6);
   }
 
   // 9. Upgraded Gloss-Carbon 4-Screen Pit-Wall Telemetry Command Stands (Ref Photo 1 & Ref Photo 2!)
   // Elevated cleanly above the sloped pit embankment so chrome chair bases, footrests & carbon plinth sit 100% proud!
   const standLift = wallSideLift * 0.96 + 0.14;
   for (const x of standXs) {
-    const z = -5.34;
+    const z = -5.34 + wallShift;
     const y0 = standLift;
     // Heavy carbon base plinth with brushed-aluminum front kickplate (z = -6.08 .. -4.58, strictly clear of -4.45!)
     block(x, y0 + 0.10, z, 4.62, 0.18, 1.50, carbon);
@@ -4290,10 +4290,11 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         sampleApron(0.0, -0.35),
         sampleApron(0.35, -0.35),
       );
+      const wallShift = pitPlacement.wallShift ?? 0;
       const sampledWallY = Math.max(
-        sampleApron(-0.30, -5.2),
-        sampleApron(0.0, -5.2),
-        sampleApron(0.30, -5.2),
+        sampleApron(-0.30, -5.2 + wallShift),
+        sampleApron(0.0, -5.2 + wallShift),
+        sampleApron(0.30, -5.2 + wallShift),
       );
       const pitGroundY = Number.isFinite(sampledPitY) ? Math.min(base.y, sampledPitY + 0.02) : base.y;
       const wallSideLift = Number.isFinite(sampledWallY) ? Math.max(0, Math.min(0.85, sampledWallY - pitGroundY)) : 0;
@@ -4317,10 +4318,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       slab.scale.set(pitL + 2.5, 2.6, pitDepth + 0.6);
       slab.position.set(0, -1.28, pitDepth * 0.5 + 0.15);
       pg.add(slab);
-      // Ground-hugging pit retaining wall footing directly under z = -6.08
+      // Ground-hugging pit retaining wall footing directly under z = -6.08 + wallShift
       const pitWallFoot = new THREE.Mesh(makeAoBoxGeo(0.58, 0.92, 0.98, 0.70), archConcreteAoMat);
       pitWallFoot.scale.set(pitL + 1.8, 1.8, 0.62);
-      pitWallFoot.position.set(0, -0.88, -6.08);
+      pitWallFoot.position.set(0, -0.88, -6.08 + wallShift);
       pg.add(pitWallFoot);
 
       // Lower Garage Level: recessed dark interior + glowing warm overhead garage LED bays
@@ -4359,7 +4360,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         : null;
       const pitBoxes = layout.pitLane?.boxes ?? [], boxOf = boxTeams(pitBoxes), stalls = pitBoxes.map((b, i) => ({ x: rightAlong.dot(th0) * b.along, team: boxOf[i], isPlayer: b.isPlayer }));
       const prePaddockLen = pg.children.length;
-      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls, rightAlong.dot(th0));
+      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls, rightAlong.dot(th0), wallShift);
       // Recessed garage-bay interiors, equipment & floor decals are invisible inside 128px PaintProbe / 256px mirrors / 512px puddles;
       // outer facade, columns, mezzanine, hospitality glass, Race Control, canopy, sponsor barrier & Timing Tower stay on PROBE_LAYER!
       for (let pi = prePaddockLen; pi < pg.children.length; pi++) {
@@ -4638,7 +4639,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const pwRep = Math.max(1, Math.round(pitL / 20));
       for (let u = 0; u < pwUv.count; u++) pwUv.setX(u, pwUv.getX(u) * pwRep);
       const pwBoard = new THREE.Mesh(pwGeo, sponsorMat);
-      pwBoard.position.set(0, pitWallTopY - 0.54, -6.299);
+      pwBoard.position.set(0, pitWallTopY - 0.54, -6.299 + wallShift);
       pwBoard.rotation.y = Math.PI;
       pg.add(pwBoard);
 

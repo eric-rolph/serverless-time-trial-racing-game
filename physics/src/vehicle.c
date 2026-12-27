@@ -2884,7 +2884,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	const float h_com_nom = t->com_height;
 
 #ifdef SIM_PRACTICE_BALANCE
-	// Keep the sum of the two bars at 34 kN/m, with a 4 kN/m step.
+	// Keep the sum of the two bars at 54 kN/m (36/18 nominal), with a 4 kN/m step.
 	const float balance = 4000.0f * (float)v->practice_roll;
 #else
 	const float balance = 0.0f;

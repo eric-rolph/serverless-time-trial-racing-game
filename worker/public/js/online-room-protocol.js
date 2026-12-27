@@ -745,6 +745,85 @@ export function createRoomCore({
     }
   }
 
+  function exportSnapshot() {
+    return {
+      code,
+      phase,
+      event,
+      revision,
+      laps,
+      hostSeat,
+      zeroMs,
+      nextGroup,
+      maxGroups,
+      activeMask,
+      staleMask,
+      count,
+      activeSealWait,
+      lastDesyncTick,
+      seats: seats.map(s => ({
+        peerId: s.peerId,
+        token: s.token,
+        name: s.name,
+        seat: s.seat,
+        ready: s.ready,
+        connected: s.connected,
+        graceUntil: s.graceUntil,
+        rtt: s.rtt,
+        lastInput: s.lastInput,
+        staleRun: s.staleRun,
+        freshRun: s.freshRun,
+        retired: s.retired,
+      })),
+      sealedHistory: Array.from(sealedHistory.entries()).slice(-120).map(([g, pkt]) => [g, Array.from(pkt)]),
+    };
+  }
+
+  function restoreSnapshot(snap, livePeerIds = null) {
+    if (!snap || typeof snap !== "object" || !Array.isArray(snap.seats)) return false;
+    phase = typeof snap.phase === "string" ? snap.phase : "lobby";
+    event = snap.event ?? null;
+    revision = Number.isInteger(snap.revision) ? snap.revision : MULTI_REVISION;
+    laps = snap.laps === 3 ? 3 : 1;
+    hostSeat = Number.isInteger(snap.hostSeat) ? snap.hostSeat : 0;
+    zeroMs = Number.isFinite(snap.zeroMs) ? snap.zeroMs : 0;
+    nextGroup = Number.isInteger(snap.nextGroup) ? snap.nextGroup : 0;
+    maxGroups = Number.isInteger(snap.maxGroups) ? snap.maxGroups : raceTicks(revision) / GROUP_TICKS;
+    activeMask = Number.isInteger(snap.activeMask) ? snap.activeMask : 0;
+    staleMask = Number.isInteger(snap.staleMask) ? snap.staleMask : 0;
+    count = Number.isInteger(snap.count) ? snap.count : snap.seats.length;
+    activeSealWait = Number.isFinite(snap.activeSealWait) ? snap.activeSealWait : (fixedSealWait ?? DEFAULT_SEAL_WAIT_MS);
+    lastDesyncTick = Number.isInteger(snap.lastDesyncTick) ? snap.lastDesyncTick : -1;
+    seats = snap.seats.map((s, idx) => ({
+      peerId: s.peerId,
+      token: s.token,
+      name: sanitizeDriverLabel(s.name, "Driver " + (idx + 1)),
+      seat: Number.isInteger(s.seat) ? s.seat : idx,
+      ready: !!s.ready,
+      connected: livePeerIds ? livePeerIds.has(s.peerId) : !!s.connected,
+      graceUntil: Number.isFinite(s.graceUntil) ? s.graceUntil : 0,
+      rtt: Number.isFinite(s.rtt) ? s.rtt : 0,
+      lastInput: s.lastInput ?? NEUTRAL_INPUT,
+      staleRun: Number.isInteger(s.staleRun) ? s.staleRun : 0,
+      freshRun: Number.isInteger(s.freshRun) ? s.freshRun : 0,
+      retired: !!s.retired,
+    }));
+    peers.clear();
+    for (const s of seats) {
+      if (s.connected && s.peerId) peers.set(s.peerId, s);
+    }
+    sealedHistory.clear();
+    if (Array.isArray(snap.sealedHistory)) {
+      for (const entry of snap.sealedHistory) {
+        if (Array.isArray(entry) && Number.isInteger(entry[0]) && Array.isArray(entry[1])) {
+          sealedHistory.set(entry[0], new Uint8Array(entry[1]));
+        }
+      }
+    }
+    if (schedule && (phase === "lights" || phase === "live")) scheduleNextSealOrLights();
+    return true;
+  }
+
   return {
     get phase() { return phase; },
     get count() { return seats.length; },
@@ -758,6 +837,8 @@ export function createRoomCore({
     handleLeave,
     tick: drainDue,
     startMatch,
+    exportSnapshot,
+    restoreSnapshot,
     close: cancelTimer,
   };
 }

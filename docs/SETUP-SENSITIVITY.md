@@ -22,16 +22,16 @@ The timer stops at the finish. Use **Save test CSV** for telemetry and **Setup �
 
 Take the values from **kTuning** in [vehicle.c](../physics/src/vehicle.c).
 Use the compiled settings for this build. The rates and lock fractions are
-23/11 kN/m and power/coast fractions of 0.40/0.22, with 38 N·m of preload and
+36/18 kN/m and power/coast fractions of 0.40/0.22, with 38 N·m of preload and
 2.4 rad/s in the smooth transfer law.
 
 | Independent test | Low | Stock | High |
 | --- | ---: | ---: | ---: |
-| Front / rear bar rate, kN/m | 19 / 15 | 23 / 11 | 27 / 7 |
+| Front / rear bar rate, kN/m | 32 / 22 | 36 / 18 | 40 / 14 |
 | Coast lock fraction | 0.12 | 0.22 | 0.32 |
 | Power lock fraction, exploratory | 0.25 | 0.40 | 0.55 |
 
-The first row holds the sum at 34 kN/m. Each bar applies opposite forces
+The first row holds the sum at 54 kN/m. Each bar applies opposite forces
 proportional to the left/right difference in suspension compression. With
 equal axle tracks, the bars contribute the same combined nominal stiffness
 for a common roll angle. Chassis roll and tyre loads can still change.

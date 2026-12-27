@@ -315,6 +315,8 @@ export class FanatecFFB {
     this.invert = false;
     // Configurable deadband boost [0, 0.25] (default 0 = pure DD; ~0.08..0.15 for gear/belt wheels)
     this.minForce = 0;
+    // Pure rack mode: when true, bypasses synthetic kerb/lockup/scrub/understeer/gyro cues.
+    this.pureRack = false;
     // True steering-velocity damping & Seat-of-Pants yaw-rate gyro gains (inert until hints supplied)
     this.dampingGain = 1.0;
     this.gyroGain = 1.0;
@@ -752,10 +754,22 @@ export class FanatecFFB {
 
       // 3. 400 Hz Seat-of-Pants (SoP) yaw-rate gyro: +angVelY (left yaw / right tail slide)
       //    adds +Nm (pushes wheel RIGHT into countersteer, naturally leading oversteer catches).
+      //    When steering input is known at speed, attenuate the expected clean-corner yaw component
+      //    so steady-state turns stay pure while oversteer / opposite-lock gets full lead.
       let gyroNm = 0;
       const gGain = Number.isFinite(this.gyroGain) ? Math.max(0, Math.min(2, this.gyroGain)) : 1;
-      if (this._tactileYawRate !== 0 && gGain > 0) {
-        const rawGyro = this._tactileYawRate * (0.45 + 0.55 * hiSp) * moveGate * 1.15 * gGain;
+      if (!this.pureRack && this._tactileYawRate !== 0 && gGain > 0) {
+        let effYaw = this._tactileYawRate;
+        const stRef = this._tactileSteer ?? this._tactileRawSteer;
+        if (stRef !== null && Math.abs(stRef) > 0.02 && spd > 8) {
+          const expectedYaw = stRef * 0.5235988 * spd / (2.9 + 0.0022 * spd * spd);
+          const sameWay = Math.sign(effYaw) === Math.sign(expectedYaw);
+          if (sameWay) {
+            const excess = effYaw - expectedYaw * 0.72;
+            effYaw = Math.sign(effYaw) === Math.sign(excess) ? excess : 0;
+          }
+        }
+        const rawGyro = effYaw * (0.45 + 0.55 * hiSp) * moveGate * 1.15 * gGain;
         gyroNm = Math.max(-2.8, Math.min(2.8, rawGyro));
       }
 
@@ -841,9 +855,9 @@ export class FanatecFFB {
       // driver's current movement, not the area under the previous push.
       const rimNm = dampNm + bumpstopNm;
       this._rimNm = at !== null ? rimNm : 0;
-      this._tactileImpulse += (kerbNm + lockNm + gyroNm + (at === null ? rimNm : 0) +
-        scrubNm + shiftNm + flatSpotNm + suspBumpNm + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
-      this._usImpulse += this._tactileUndersteer * dtSec;
+      const synthNm = this.pureRack ? 0 : (kerbNm + lockNm + gyroNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm);
+      this._tactileImpulse += (synthNm + (at === null ? rimNm : 0) + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
+      this._usImpulse += (this.pureRack ? 0 : this._tactileUndersteer) * dtSec;
     }
 
     if (!Number.isFinite(this.impulse) || !Number.isFinite(this.smoothed / this.maxNm * this.gain)) {

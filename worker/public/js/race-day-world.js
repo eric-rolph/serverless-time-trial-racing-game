@@ -888,6 +888,8 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   group.name = "Pit lane driveable";
   const sampleH = layout.sampleGroundHeight;
   const { base, th0, fwdOut, sideOut, pitL, limitInAlong, limitOutAlong, mouthInAlong, mouthOutAlong, boxes, playerBox } = pitLane;
+  const ws = pitLane.wallShift ?? 0;
+  const isWideTwoLane = ws < -1.5;
 
   // Direct exact physics-ground sampling (sampleH) + razor-thin 6..10 mm clearance + polygonOffset
   // keeps pit entry, working lane & pit exit asphalt flush with sim.wasm tire raycasts (zero tire sinking!).
@@ -1038,26 +1040,30 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   const throatDetailMaps = pitDetailMaps;
 
   // 2a. Straight Working Pit Lane Texture (512x512, grounded in Ref Photo 1!):
-  //     Dark smooth asphalt fast lane (u = 0.00..0.48) + crisp solid white borders +
-  //     bright weathered brushed-concrete working apron (u = 0.50..1.00) with expansion joints & curved rubber burnout streaks!
+  //     Dark smooth asphalt fast lane (u = 0.00..splitU) + crisp solid white borders +
+  //     bright weathered brushed-concrete working apron (u = splitU..1.00) with expansion joints & curved rubber burnout streaks!
+  const splitU = isWideTwoLane ? 0.525 : 0.50;
+  const fastEdgeU = isWideTwoLane ? 0.145 : 0.052;
+  const trackLU = isWideTwoLane ? 0.24 : 0.14;
+  const trackRU = isWideTwoLane ? 0.38 : 0.30;
   const pitTex = makeCanvasTexture(512, 512, (ctx, w, h) => {
-    // Fast-lane dark weathered asphalt (left half u = 0.00 .. 0.49)
+    // Fast-lane dark weathered asphalt (left half u = 0.00 .. splitU)
     ctx.fillStyle = "#262a31";
-    ctx.fillRect(0, 0, w * 0.50, h);
-    // Light weathered brushed-concrete pit working apron (right half u = 0.50 .. 1.00, Ref Photo 1!)
-    const concGrad = ctx.createLinearGradient(w * 0.50, 0, w, 0);
+    ctx.fillRect(0, 0, w * splitU, h);
+    // Light weathered brushed-concrete pit working apron (right half u = splitU .. 1.00, Ref Photo 1!)
+    const concGrad = ctx.createLinearGradient(w * splitU, 0, w, 0);
     concGrad.addColorStop(0.0, "#7c8188");
     concGrad.addColorStop(0.18, "#8c9198");
     concGrad.addColorStop(0.76, "#969ba2");
     concGrad.addColorStop(1.0, "#838890");
     ctx.fillStyle = concGrad;
-    ctx.fillRect(w * 0.50, 0, w * 0.50, h);
+    ctx.fillRect(w * splitU, 0, w * (1 - splitU), h);
 
     // Fine aggregate micro-grain across both asphalt and poured concrete
     for (let i = 0; i < 9200; i++) {
       const x = (i * 113) % w;
       const y = (i * 197) % h;
-      if (x < w * 0.50) {
+      if (x < w * splitU) {
         const v = 30 + ((i * 29) % 24);
         ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
       } else {
@@ -1069,15 +1075,15 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
 
     // Subtle concrete slab expansion joints along working apron (Ref Photo 1!)
     ctx.fillStyle = "rgba(42, 46, 52, 0.34)";
-    ctx.fillRect(w * 0.74, 0, 2, h);
+    ctx.fillRect(w * (splitU + (1 - splitU) * 0.48), 0, 2, h);
     for (let y = 0; y < h; y += 128) {
-      ctx.fillRect(w * 0.50, y, w * 0.50, 2);
+      ctx.fillRect(w * splitU, y, w * (1 - splitU), 2);
     }
 
     // Dark fast-lane rubbered tire tracks
     ctx.fillStyle = "rgba(12, 14, 18, 0.28)";
-    ctx.fillRect(w * 0.14, 0, w * 0.10, h);
-    ctx.fillRect(w * 0.30, 0, w * 0.10, h);
+    ctx.fillRect(w * trackLU, 0, w * 0.10, h);
+    ctx.fillRect(w * trackRU, 0, w * 0.10, h);
 
     // Authentic curved dark vulcanized rubber pit-exit burnout & launch streaks curving from working apron into fast lane!
     ctx.strokeStyle = "rgba(18, 20, 24, 0.26)";
@@ -1092,14 +1098,14 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       }
     }
 
-    // Crisp white fast-lane outer edge line (pit-wall side u ~ 0.055)
+    // Crisp white fast-lane outer edge line (pit-wall side)
     ctx.fillStyle = "rgba(238, 241, 245, 0.90)";
-    ctx.fillRect(w * 0.052, 0, w * 0.022, h);
+    ctx.fillRect(w * fastEdgeU, 0, w * 0.022, h);
     // Crisp solid white fast/working lane border + dark asphalt border band (Ref Photo 1!)
     ctx.fillStyle = "rgba(32, 36, 42, 0.72)";
-    ctx.fillRect(w * 0.465, 0, w * 0.048, h);
+    ctx.fillRect(w * (splitU - 0.035), 0, w * 0.048, h);
     ctx.fillStyle = "rgba(242, 245, 248, 0.92)";
-    ctx.fillRect(w * 0.482, 0, w * 0.022, h);
+    ctx.fillRect(w * (splitU - 0.018), 0, w * 0.022, h);
     // Crisp thin white garage-apron safety margin line near threshold (u ~ 0.91)
     ctx.fillStyle = "rgba(240, 243, 246, 0.86)";
     ctx.fillRect(w * 0.908, 0, w * 0.014, h);
@@ -1212,7 +1218,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
     return [wx, sampleH(wx, wz) + 0.008, wz];
   };
 
-  const Z_PIT_IN = -5.78;
+  const Z_PIT_IN = -5.78 + ws;
   const Z_PIT_OUT = 0.55;
   const CROSS_FRACS = [0.0, 0.10, 0.22, 0.36, 0.50, 0.64, 0.78, 0.90, 1.0];
 
@@ -1851,10 +1857,10 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
 
   const buildPitGantry = (along, signTitle, signSub, accentHex, isExit = false) => {
     const g = new THREE.Group();
-    const pMid = pitPos(along, 0, -2.9);
+    const pMid = pitPos(along, 0, -2.9 + ws * 0.5);
     g.position.set(pMid[0], pMid[1], pMid[2]);
     g.rotation.y = pitYaw;
-    const spanW = 5.95;
+    const spanW = 5.95 - ws;
     const h = 4.35;
 
     // 1. Weathered concrete base plinths anchored cleanly below terrain (-0.95 .. +0.42 m)
@@ -1916,7 +1922,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
         trussGeos.push(makeStrutGeo(-trSpanHalf, ty, oz, trSpanHalf, ty, oz, 0.028, 6));
       }
     }
-    const bridgeBays = 10;
+    const bridgeBays = Math.max(10, Math.round(spanW * 1.7));
     for (let k = 0; k <= bridgeBays; k++) {
       const bx = -trSpanHalf + (k / bridgeBays) * (trSpanHalf * 2);
       for (const oz of [-trHalfZ, trHalfZ]) {
@@ -2085,7 +2091,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -3,
     });
-    const line = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 0.42), lineMat);
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(5.5 - ws, 0.42), lineMat);
     line.rotation.x = -Math.PI / 2;
     line.position.set(0, 0.055, 0);
     g.add(line);
@@ -2097,7 +2103,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
       polygonOffsetUnits: -4,
     });
     for (const lz of [-0.36, 0.36]) {
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 0.10), whiteLoopMat);
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(5.4 - ws, 0.10), whiteLoopMat);
       strip.rotation.x = -Math.PI / 2;
       strip.position.set(0, 0.056, lz);
       g.add(strip);
@@ -2115,7 +2121,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, track = null, p
   group.userData.pitExitBlue = exitBlueLedMat;
 
   // High-vis PIT IN diverter bollard at pit-wall nose (helps spot pit entry from Turn N!)
-  const nosePos = pitPos(-pitL * 0.5 - 1.35, 0, -6.10);
+  const nosePos = pitPos(-pitL * 0.5 - 1.35, 0, -6.10 + ws);
   const bollardGroup = new THREE.Group();
   bollardGroup.name = "Pit entry bollard";
   bollardGroup.position.set(nosePos[0], nosePos[1], nosePos[2]);

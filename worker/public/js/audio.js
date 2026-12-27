@@ -4707,7 +4707,7 @@ export class EngineAudio {
     const duck = this.engineDuck.gain;
     hold(duck, t, 0, 1);
     const cam = this._lastCam || "chase";
-    const paddleMul = cam === "cockpit" ? 1.0 : cam === "tcam" ? 0.72 : cam === "bumper" ? 0.35 : 0.18;
+    const paddleMul = (cam === "cockpit" || cam === "helmet") ? 1.0 : cam === "tcam" ? 0.72 : cam === "bumper" ? 0.35 : 0.18;
     const fromG = Number.isFinite(this._shiftFromGear) ? this._shiftFromGear : -1;
     const toG = Number.isFinite(this._shiftToGear) ? this._shiftToGear : -1;
     const isNeutralToFirst = !isDownshift && fromG === 0 && toG === 1;
@@ -5600,6 +5600,14 @@ export class EngineAudio {
       setParam(ep, "brake", idle ? 0 : brake, t, 0.015);
       setParam(ep, "speed", speed, t, 0.020);
       setParam(ep, "gear", (idle || allowRevOnGrid) ? 0 : clamp(finite(gear, 1), 0, 8), t, 0.010);
+      const deployVal = idle ? 0 : (Number.isFinite(extras?.deploy) ? clamp(extras.deploy, 0, 1)
+        : (typeof sim?.boost === "function" ? clamp(finite(sim.boost(), 0), 0, 1) : -1));
+      const recoverVal = idle ? 0 : (Number.isFinite(extras?.recover) ? clamp(extras.recover, 0, 1)
+        : (Number.isFinite(extras?.rotors?.recovery) ? clamp(extras.rotors.recovery, 0, 1) : -1));
+      setParam(ep, "deploy", deployVal, t, 0.020);
+      setParam(ep, "recover", recoverVal, t, 0.020);
+      if (Number.isFinite(extras?.manifold)) setParam(ep, "manifold", clamp(extras.manifold, 0, 1), t, 0.015);
+      if (Number.isFinite(extras?.vent)) setParam(ep, "vent", clamp(extras.vent, 0, 1), t, 0.012);
       setParam(ep, "camMode", cockpit ? 2 : tcam ? 1 : bumper ? 3 : tv ? 4 : 0, t, 0.030);
       setParam(ep, "tvRecede", 0.5 * tvRecede, t, 0.025);
     }

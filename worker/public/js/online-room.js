@@ -168,13 +168,24 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   }
   function renderSeats(r) {
     const container = el("Seats");
+    const targetLaps = r.world?.laps ?? r.laps ?? 1;
+    const winTick = Number.isFinite(r.result?.tick) ? r.result.tick : 0;
     const rows = r.result
-      ? r.seats.map((s, i) => ({
-          ...s,
-          won: r.result.winner === s.seat,
-          out: !!r.world?.out?.[s.seat],
-          pos: i + 1,
-        })).sort((a, b) => (b.won - a.won) || (a.out - b.out) || (a.seat - b.seat))
+      ? r.seats.map((s) => {
+          const seat = s.seat;
+          const won = r.result.winner === seat;
+          const out = !!r.world?.out?.[seat];
+          const doneLaps = r.world?.completedLaps?.[seat] ?? 0;
+          const lastLapTick = r.world?.lastLapTick?.[seat] ?? 0;
+          const finished = won || (!out && doneLaps >= targetLaps && lastLapTick > 0);
+          const progress = doneLaps + (r.world?.states?.[seat]?.lapProgress ?? 0);
+          return { ...s, won, out, finished, finishTick: finished ? (lastLapTick || winTick) : Infinity, progress };
+        }).sort((a, b) =>
+          (b.won - a.won)
+          || (a.out - b.out)
+          || (b.finished - a.finished)
+          || (a.finished && b.finished ? a.finishTick - b.finishTick : b.progress - a.progress)
+          || (a.seat - b.seat))
       : r.seats;
     const nodes = rows.map((s, idx) => {
       const row = document.createElement("div");
@@ -207,6 +218,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       if (r.result) {
         if (s.won) { state.textContent = "Winner"; state.classList.add("win"); }
         else if (s.out) { state.textContent = "Out"; state.classList.add("out"); }
+        else if (s.finished && winTick > 0 && s.finishTick >= winTick) { state.textContent = "+" + ((s.finishTick - winTick) / 400).toFixed(3) + " s"; }
+        else if (Number.isFinite(s.progress) && s.progress > 0) { state.textContent = Math.min(99, Math.floor((s.progress / targetLaps) * 100)) + "%"; }
         else { state.textContent = "Fin"; }
       } else if (s.reconnecting) {
         state.textContent = "Reconnecting";
@@ -452,7 +465,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     const chosenName = sanitizeDriverLabel(el("DriverName").value, "");
     try { if (chosenName) localStorage.setItem("apex.online.name", chosenName); } catch { /* ignore */ }
     const wsBase = (globalThis.apexRoomUrl || location.origin.replace(/^http/, "ws")).replace(/\/$/, "");
-    let socket, closedByUser = false, reconnecting = false;
+    const RECONNECT_DELAYS_MS = [450, 900, 1500, 2200, 3000];
+    let socket, closedByUser = false, reconnecting = false, reconnectAttempt = 0, reconnectTimer = null;
     const r = race = new OnlineMultiRace({
       event,
       name: chosenName,
@@ -465,15 +479,17 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     function dial(isRejoin) {
       if (closedByUser || race !== r) return;
       try {
-        socket = new WebSocket(wsBase + "/api/room/" + clean);
+        socket = new WebSocket(wsBase + "/api/room/" + clean + (isRejoin ? "?rejoin=1" : ""));
         socket.binaryType = "arraybuffer";
       } catch {
+        reconnecting = false;
         return failed("Could not open room connection.");
       }
       socket.onopen = () => {
         if (race !== r) return;
         reconnecting = false;
-        if (isRejoin) r.rejoin();
+        reconnectAttempt = 0;
+        if (isRejoin && (r.phase === "live" || r.phase === "lights") && r.rejoinToken) r.rejoin();
         else r.open();
       };
       socket.onmessage = ({ data }) => {
@@ -487,12 +503,15 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       socket.onerror = () => { /* onclose handles reconnect/fail */ };
       socket.onclose = () => {
         if (closedByUser || race !== r || r.phase === "done" || r.phase === "void") return;
-        if (r.phase === "live" && r.rejoinToken && !reconnecting) {
+        const recoverable = (r.phase === "lobby") || (r.rejoinToken && (r.phase === "lights" || r.phase === "live"));
+        if (recoverable && reconnectAttempt < RECONNECT_DELAYS_MS.length) {
+          const delay = RECONNECT_DELAYS_MS[reconnectAttempt++];
           reconnecting = true;
-          status("Reconnecting to room " + clean + "…");
-          setTimeout(() => dial(true), 450);
+          status("Reconnecting to room " + clean + " (" + reconnectAttempt + "/" + RECONNECT_DELAYS_MS.length + ")…");
+          reconnectTimer = setTimeout(() => { reconnectTimer = null; dial(r.phase !== "lobby"); }, delay);
           return;
         }
+        reconnecting = false;
         failed("Disconnected from room " + clean + ".");
       };
     }
@@ -501,6 +520,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       get closed() { return !socket || socket.readyState >= WebSocket.CLOSING; },
       close() {
         closedByUser = true;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        reconnecting = false;
         try { socket?.close(1000, "leave"); } catch { /* ignore */ }
       },
     };

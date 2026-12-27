@@ -86,6 +86,8 @@ const CATEGORY_COOLDOWNS = Object.freeze({
   purple_sector: 60.0,
   track_record: 20.0,
   drs_range: 75.0,
+  pit_window: 120.0,
+  ers_full: 90.0,
   defend_behind: 75.0,
   rival_lockup: 75.0,
   player_lockup: 90.0,
@@ -1159,12 +1161,13 @@ export class RaceEngineerDirector {
     return this.emit("track_record", msg, ENGINEER_PRIORITY.TACTICAL, timeSec, { emotion: "excited", role: "engineer" });
   }
 
-  notifyPitSpeeding(speedKmh = 90, timeSec = 0) {
+  notifyPitSpeeding(speedKmh = 90, timeSec = 0, limitKmh = 80) {
     if (!this.enabled) return null;
     const kmh = Math.round(Number.isFinite(speedKmh) ? speedKmh : 90);
+    const lim = Math.round(Number.isFinite(limitKmh) && limitKmh > 0 ? limitKmh : 80);
     return this.emit(
       "pit_speeding",
-      `Too fast into the pit lane, ${kmh}. The limit is 80.`,
+      `Too fast into the pit lane, ${kmh}. The limit is ${lim}.`,
       ENGINEER_PRIORITY.CRITICAL,
       timeSec,
       { emotion: "urgent", role: "engineer" },
@@ -1361,6 +1364,18 @@ export class RaceEngineerDirector {
       return this.emit("tires_hot", v === 0 ? "The rear tyres are getting hot. Go easy on the throttle out of slow corners."
         : v === 1 ? "Rear tyres are too hot now. Less wheelspin, please."
           : v === 2 ? "Rears are hotter still. Give them a calm lap." : "You're cooking the rear tyres. Wait longer with the throttle.", ENGINEER_PRIORITY.COACHING, t, CALMING);
+    }
+
+    const ersSoc = Number.isFinite(tel.ersSoc) ? tel.ersSoc : -1;
+    if (inRace && !inPit && ersSoc >= 0.96 && speed > 55 && (tel.raceElapsedSec ?? 0) > 25 && this._mayCall("ers_full", 1, t)) {
+      const ev = this.emit("ers_full", "Battery is full. Use boost down the next straight.", ENGINEER_PRIORITY.STRATEGY, t, FOCUSED);
+      if (ev) return ev;
+    }
+
+    const vscCheapStop = inRace && !inPit && (tel.vscActive || tel.scActive) && (tel.tireWear ?? 0) > 0.45 && (tel.lapsRemaining ?? 0) >= 2;
+    if (vscCheapStop && this._mayCall("pit_window", 2, t)) {
+      const ev = this.emit("pit_window", "Caution is out — cheap pit stop window if you want fresh tyres.", ENGINEER_PRIORITY.STRATEGY, t, FOCUSED);
+      if (ev) return ev;
     }
 
     const gapBehindP1 = Number.isFinite(tel.gapBehindSec) ? tel.gapBehindSec : 0;

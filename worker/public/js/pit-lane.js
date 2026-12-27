@@ -378,19 +378,22 @@ export class PitLaneManager {
     const along = dx * pl.th0[0] + dz * pl.th0[2];
     const zOff = dx * pl.fwdOut[0] + dz * pl.fwdOut[2];
 
+    const ws = pl.wallShift ?? 0;
     const inPitZone = (
       along >= pl.limitInAlong - 1.5 &&
       along <= pl.limitOutAlong + 1.5 &&
-      zOff >= -5.95 &&
+      zOff >= -5.95 + ws &&
       zOff <= 0.45
     );
 
     let onPitAsphalt = inPitZone;
-    if (!onPitAsphalt && zOff >= -11.2 && zOff <= 0.65 && Math.abs(along) <= pl.pitL * 0.5 + 36.0) {
+    if (!onPitAsphalt && zOff >= -11.2 + ws && zOff <= 0.65 && Math.abs(along) <= pl.pitL * 0.5 + 52.0) {
+      const wpRad = 3.35 + Math.abs(ws) * 0.35;
+      const wpRad2 = wpRad * wpRad;
       const wps = pl.waypoints;
       for (let i = 1; i < wps.length - 1; i++) {
         const d2 = (pos[0] - wps[i][0]) ** 2 + (pos[2] - wps[i][2]) ** 2;
-        if (d2 <= 3.35 * 3.35) {
+        if (d2 <= wpRad2) {
           onPitAsphalt = true;
           break;
         }
@@ -401,7 +404,7 @@ export class PitLaneManager {
       !inPitZone &&
       onPitAsphalt &&
       along < pl.limitInAlong &&
-      along >= pl.limitInAlong - 28.0
+      along >= pl.limitInAlong - 42.0
     );
 
     out.along = along;

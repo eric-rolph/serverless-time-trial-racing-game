@@ -55,7 +55,6 @@
 <link rel="modulepreload" href="js/lighting.js">
 <link rel="modulepreload" href="js/street-city.js">
 <link rel="modulepreload" href="js/crowd-mesh.js">
-<link rel="modulepreload" href="js/crowd-phones.js">
 <link rel="modulepreload" href="js/onboard-motion.js">
 <link rel="modulepreload" href="js/ar01-mesh.js">
 <link rel="modulepreload" href="vendor/GLTFLoader.js">
@@ -77,7 +76,6 @@
 <link rel="modulepreload" href="js/trackside-cars.js">
 <link rel="modulepreload" href="js/liveries.js">
 <link rel="modulepreload" href="js/medical-scenes.js">
-<link rel="modulepreload" href="js/fleet-trucks.js">
 </head>
 <body class="loading">
 <canvas id="gl" aria-hidden="true"></canvas>
@@ -681,7 +679,19 @@
   <div class="netTitle"><h2 id="onlineTitle">Online race</h2><span id="onlineBadge">Unranked</span></div>
   <p class="netTrack"><svg class="icon"><use href="#flag"/></svg><strong id="onlineTrack"></strong> · <span id="onlineDistance">1 lap</span> · Stock AR-01</p>
   <div id="onlinePair">
+    <details id="onlineMulti" open>
+      <summary>Room (up to 8 drivers)</summary>
+      <small>Share a 6-character code or link. Each driver runs adaptive rollback; lagging cars become translucent ghosts until recovered.</small>
+      <label for="onlineDriverName">Your name</label>
+      <input type="text" id="onlineDriverName" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Driver">
+      <div class="netCode netRoomActions">
+        <button type="button" id="onlineRoomCreate" class="primary">Create room</button>
+        <input type="text" id="onlineRoomCode" maxlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="CODE">
+        <button type="button" id="onlineRoomJoin">Join room</button>
+      </div>
+    </details>
     <div id="onlineFirst">
+      <small class="netSectionLabel">Direct 2-driver invite / offline LAN</small>
       <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineThree"> 3 laps (no relay)</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
@@ -702,17 +712,6 @@
         <button id="onlineJoin" disabled>Join</button><button id="onlineAccept" hidden disabled>Connect</button>
       </div>
     </div>
-    <details id="onlineMulti">
-      <summary>Room (up to 8 drivers)</summary>
-      <small>Share a 6-character code or link. Each driver runs adaptive rollback; lagging cars become translucent ghosts until recovered.</small>
-      <label for="onlineDriverName">Your name</label>
-      <input type="text" id="onlineDriverName" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="Driver">
-      <div class="netCode netRoomActions">
-        <button type="button" id="onlineRoomCreate" class="primary">Create room</button>
-        <input type="text" id="onlineRoomCode" maxlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="CODE">
-        <button type="button" id="onlineRoomJoin">Join room</button>
-      </div>
-    </details>
   </div>
   <details id="onlineRelay" hidden>
     <summary>Use a private relay</summary>
@@ -936,7 +935,7 @@
       <details class="moreRows" data-tab="balance" id="balanceSetup" hidden>
         <summary>Practice setup</summary>
         <div class="row"><label for="rollBars">Anti-roll bars<small>Front / rear in kN/m. Less front helps the car turn.</small></label>
-          <select id="rollBars"><option value="-1">19 / 15</option><option value="0" selected>23 / 11</option><option value="1">27 / 7</option></select></div>
+          <select id="rollBars"><option value="-1">32 / 22</option><option value="0" selected>36 / 18</option><option value="1">40 / 14</option></select></div>
         <div class="row"><label for="coastLock">Differential on lift<small>More lock steadies the car off the throttle.</small></label>
           <select id="coastLock"><option value="-1">12%</option><option value="0" selected>22%</option><option value="1">32%</option></select></div>
         <div class="row" id="balanceDrive"><label for="testBalance">Free running<small id="testNote" role="status">These two settings apply only to this test. No scores.</small></label><button type="button" id="testBalance">Test drive</button></div>

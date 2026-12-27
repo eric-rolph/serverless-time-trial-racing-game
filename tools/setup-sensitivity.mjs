@@ -41,7 +41,7 @@ export async function kernels(args = [], practiceAxis = null) {
     const practice = readFileSync(file);
     for (const sign of [-1, 1]) {
       const roll = practiceAxis === "roll" ? sign : 0, coast = practiceAxis === "coast" ? sign : 0;
-      const front = 23 + 4 * roll, rear = 11 - 4 * roll, lock = 22 + 10 * coast;
+      const front = 36 + 4 * roll, rear = 18 - 4 * roll, lock = 22 + 10 * coast;
       const name = roll ? "arb" + front : "coast" + lock;
       bytes.set(name, practice);
       selected.set(name, { roll, coast, frontKNPerM: front, rearKNPerM: rear, coastPercent: lock });
@@ -342,7 +342,7 @@ export function paired(cars, run, angle, phase, match = false) {
 export function checkBalance(report, exits) {
   const { kernel, tests, neutralReplays } = report;
   const phases = exits ? ["power", "coast"] : ["hold"];
-  const names = exits ? ["coast12", "coast32"] : ["arb19", "arb27"];
+  const names = exits ? ["coast12", "coast32"] : ["arb32", "arb40"];
   assert.equal(report.hz, 400);
   assert.deepEqual(kernel.map(k => k.name), ["stock", ...names]);
   assert.equal(kernel[1].sha256, kernel[2].sha256);

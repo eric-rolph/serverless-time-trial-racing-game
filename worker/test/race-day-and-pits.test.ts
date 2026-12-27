@@ -1038,4 +1038,21 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
     expect(rejoinedTrack).toBe(true);
     expect(rival.damage).toBe(0);
   });
+
+  it("provides a two-lane FIA pit complex with a parallel passing lane on gp, club, and week-902651", () => {
+    for (const [name, relPath] of CIRCUITS) {
+      const layout = buildWorldLayout(loadAsset(relPath))!;
+      const pl = layout.pitLane!;
+      expect(pl, name).toBeTruthy();
+      expect(pl.wallShift, `${name} wallShift`).toBeLessThanOrEqual(-2.4);
+      const laneSep = Math.abs(pl.boxZ - pl.laneZ);
+      expect(laneSep, `${name} lane separation`).toBeGreaterThanOrEqual(2.8);
+      // 1.90 m car width -> >= 0.90 m clear passing gap (at full -3.6 shift, laneSep is 4.10 m -> 2.20 m clear gap)
+      expect(laneSep - 1.9, `${name} clear passing gap`).toBeGreaterThanOrEqual(0.9);
+      if (pl.wallShift === -3.6) {
+        expect(laneSep, `${name} full FIA lane separation`).toBeCloseTo(4.1, 3);
+      }
+      expect(pl.laneHalfWidth, `${name} laneHalfWidth`).toBeGreaterThanOrEqual(3.5);
+    }
+  });
 });

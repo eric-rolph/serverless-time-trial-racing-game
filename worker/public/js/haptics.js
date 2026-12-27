@@ -1006,8 +1006,10 @@ export class DualSenseHaptics {
     rpm = 0,
     shiftCueRpm = 7300,
     frontLock = 0,
+    frontUtil = 0,
     rearUtil = 0,
     rearSpin = 0,
+    wetness = 0,
     absActive = false,
     tcActive = false,
     drs = false,
@@ -1044,6 +1046,8 @@ export class DualSenseHaptics {
     const brk = clamp(finite(brake, 0));
     const thr = clamp(finite(throttle, 0));
     const fLock = clamp(finite(frontLock, 0));
+    const fUtil = clamp(finite(frontUtil, 0), 0, 1.4);
+    const wet = clamp(finite(wetness, 0), 0, 1);
     const rUtil = clamp(finite(rearUtil, 0), 0, 1.4);
     const rSpin = clamp(finite(rearSpin, 0), 0, 1.5);
 
@@ -1060,11 +1064,13 @@ export class DualSenseHaptics {
         usb[23] = Math.round(ampNorm * 235 * gain);
         usb[24] = hz;
       } else {
-        // Mode 0x01: progressive hydraulic pedal stiffness scaling with speed & pressure
+        // Mode 0x01: progressive hydraulic pedal stiffness scaling with speed, pressure, grip & front utilization
         lMode = 0x01;
-        const stiffness = clamp((0.24 + 0.32 * fade(spd, 8, 78) + 0.34 * brk) * gain, 0.10, 0.92);
+        const wetSoft = wet > 0.05 ? 1 - 0.30 * clamp(wet, 0, 1) : 1;
+        const utilWarn = clamp(fUtil - 0.72, 0, 0.28) * 0.75;
+        const stiffness = clamp((0.24 + 0.32 * fade(spd, 8, 78) + 0.34 * brk - utilWarn * 0.35) * wetSoft * gain, 0.10, 0.92);
         usb[21] = lMode;
-        usb[22] = 0x20; // crisp initial free-play (~12.5%) before hydraulic bite
+        usb[22] = Math.round((0x20 + (wet > 0.05 ? 0x08 * clamp(wet, 0, 1) : 0))); // slightly later bite in rain
         usb[23] = Math.round(stiffness * 225);
       }
     }

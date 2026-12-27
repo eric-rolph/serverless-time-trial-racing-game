@@ -431,6 +431,13 @@ void sim_set_wear( float rate );
 float sim_tire_wear( uint32_t wheel ); // 0 new .. 1 worn out
 float sim_tire_flat( uint32_t wheel ); // flat spot, 0..1
 
+// Read-only brake/wheel/ERS telemetry (additive; never affects simulation or hashes).
+float sim_brake_temp( uint32_t wheel );     // rotor temperature (deg C; 25 if unavailable)
+float sim_brake_pressure( void );           // hydraulic line pressure 0..1
+float sim_wheel_omega( uint32_t wheel );    // wheel angular speed (rad/s)
+uint32_t sim_wheel_contact( uint32_t wheel ); // 1 if wheel is in road contact, else 0
+float sim_harvested( void );                // cumulative energy harvested this lap (J)
+
 #define SIM_SURFACE_ROAD 0u
 #define SIM_SURFACE_KERB 1u
 #define SIM_SURFACE_GRASS 2u
