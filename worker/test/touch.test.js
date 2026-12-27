@@ -295,6 +295,28 @@ describe("Short signals", () => {
     expect(motors.activeStrong).toBe(0);
   });
 
+  it("keeps a phone and pad quiet during wheel lift, then reports a loaded lock", () => {
+    const buzz = vi.fn(), heard = [];
+    receivers.phone = { buzz };
+    receivers.pad = { signal: name => heard.push(name) };
+    const cars = new CarSignals(), loads = [0, 1800, 2000, 2000];
+    const sim = { tireLoad: i => loads[i], partFlags: () => 1 << 11 };
+    const a = state(21), b = state(22), c = state(23);
+    cars.step(a, sim, .8, 2e6);
+    for (const wheel of b.wheels.slice(0,2)) {
+      wheel.compression = 0;
+      wheel.slipRatio = -.93;
+    }
+    cars.step(b, sim, .8, 2e6 + 2.5);
+    expect(heard).toEqual([]);
+    expect(buzz).not.toHaveBeenCalled();
+    loads[0] = 1750;
+    c.wheels[0].slipRatio = -.81;
+    cars.step(c, sim, .8, 2e6 + 5);
+    expect(heard).toEqual(["lock"]);
+    expect(buzz).toHaveBeenCalledWith(14, 2e6 + 5);
+  });
+
   it("gives a phone a tick for a kerb and for a crash", () => {
     const buzz = vi.fn();
     receivers.phone = { buzz };
