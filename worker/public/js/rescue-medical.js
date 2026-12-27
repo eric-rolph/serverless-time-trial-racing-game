@@ -28,9 +28,9 @@ const RIDE = 0.30;                 // the origin of a racing car above the groun
 const V_IDLE = 0, V_IN = 1, V_PARKED = 2, V_OUT = 3;
 const FIRE_LIMIT = 75, FLARE = 3.5;  // s: how long the medics wait for a fire at most, and how long a new one lives while they are there
 const _from = [0, 0, 0], _jet = [0, 0, 0];
-const _helmet = [0, 0, 0], SHELL_CENTER = [0, 0.045, 0.005];
 const SENT = [1.0, 0.4, 1.6, 0.8]; // the medical car first
 const CROWD_KINDS = { shaken: 0, helped: 1, carried: 1, unconscious: 1, lost: 2 };
+const _helmet = [0, 0, 0], SHELL_CENTER = [0, 0.045, 0.005];
 
 // ---------------------------------------------------------------- which scene
 const mixBits = (h, v) => { h = Math.imul(h ^ (v | 0), 0x5bd1e995); h ^= h >>> 15; return Math.imul(h, 0x27d4eb2d) >>> 0; };
