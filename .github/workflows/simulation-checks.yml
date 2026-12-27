@@ -64,7 +64,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
+        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, cloth, cloth-extra, all]
 
 permissions:
   contents: read
@@ -138,7 +138,7 @@ jobs:
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
               response) cases=(links duel launch) ;;
-              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
+              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits|cloth|cloth-extra) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -175,6 +175,15 @@ jobs:
         run: |
           npm ci --prefix tools --ignore-scripts --no-audit --no-fund
           node tools/node_modules/playwright/cli.js install firefox
+      - name: Read the release rig as an independent reference for the local cloth evaluator
+        if: startsWith(matrix.test, 'cloth')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7e377f43b82f50fde9c8c4005dc76c632aa59712
+          path: reference-release
+          persist-credentials: false
+          sparse-checkout: worker/public/js/crew-figures.js
+          sparse-checkout-cone-mode: false
       - name: Run fixed cases against checked-in tracks and WASM
         shell: bash
         run: |
@@ -188,6 +197,15 @@ jobs:
           }
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            cloth|cloth-extra)
+              cp reference-release/worker/public/js/crew-figures.js worker/public/js/crew-original.js
+              opts=()
+              if [[ "$TEST" == cloth-extra ]]; then opts+=(--extra); fi
+              node tools/contour.mjs "$out" "${opts[@]}"
+              jq -c 'del(.runs)' "$out" | sed 's/^/APEX-CLOTH /'
+              jq -c '.runs[]' "$out" | sed 's/^/SECTION /'
+              jq -e '.trials | length >= 3 and all(.[]; .tasks | all(.[]; .))' "$out"
+              ;;
             pits)
               node tools/pit-traffic.mjs --self-test
               status=0
