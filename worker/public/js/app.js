@@ -616,13 +616,17 @@ syncCamPips();
 orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.setMood(moodFor(trackHash, track)); // every circuit has its own light, until the player chooses another
 lighting.override = "today";
+// Distance thresholds only. Changing the mirror layout reallocates its target.
+function setPeopleDetail(level) {
+  crowdLife?.setDetail(level);
+  campLife?.setDetail(level);
+}
 /** How much the picture shows: "low", "medium" or "high". Builds no shaders; low halves pictures, so it is a matter for the menu. */
 function setPictureQuality(level) {
   lighting.setQuality(level);
   postFx.setQuality(level);
   ambience.userData.setDetail(level);
-  crowdLife?.setDetail(level);
-  campLife?.setDetail(level);
+  setPeopleDetail(level);
   car.userData.setLiveryDetail?.(level !== "low");
   car.userData.mirrorEconomy = level === "low";
 }
@@ -634,6 +638,7 @@ $("graphicsLevel")?.addEventListener("click", (e) => {
   const asked = e.target.closest("button")?.dataset.quality;
   if (!asked) return;
   storageSet("sttr-picture", asked);
+  graphics?.choose(asked);
   setPictureQuality(pictureQuality());
 });
 let syncTimingBottom = null;
@@ -6852,7 +6857,7 @@ if ($("postFx")) {
 }
 
 graphics = graphicsControls(renderer, postFx, {
-  automatic: () => !ownPicture(), apply: setPictureQuality,
+  automatic: () => !ownPicture(), apply: setPictureQuality, people: setPeopleDetail,
   size: () => `${Math.floor(innerWidth * dotsPerPixel())}x${Math.floor(innerHeight * dotsPerPixel())}`,
   finer(times) { if (times !== fineness) { fineness = times; resize(); } },
 });

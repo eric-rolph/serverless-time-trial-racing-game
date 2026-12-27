@@ -5,6 +5,9 @@
 const scales = [1, .92, .84, .76, .68, .6];
 export const LOWEST = scales.at(-1);
 const SHARP = 2; // the step below which a picture gets no smaller while the processor is what holds it up
+// A missed refresh can double the interval, even when the CPU missed its
+// deadline by just a millisecond. Judge work against the requested deadline.
+export const cpuBusy = (budget, busyMs) => busyMs >= budget * .85;
 export class FrameBudget {
   constructor(target = 60) {
     this.reset(target);
@@ -20,6 +23,8 @@ export class FrameBudget {
     this.over = this.under = this.settle = 0;
     this.processorBound = false;
     this.cpuPressureMs = this.cpuReliefMs = 0;
+    this.multiple = this.lockedMs = 0;
+    this.capped = false;
   }
 
   get scale() { return scales[this.step]; }
@@ -31,8 +36,10 @@ export class FrameBudget {
     if (!this.target || !Number.isFinite(dtMs) || !Number.isFinite(busyMs) ||
         dtMs < 1 || dtMs > 150 || busyMs < 0) return;
     const budget = 1000 / this.target, delta = Math.min(dtMs, 50);
-    const late = dtMs > budget * 1.16 && busyMs >= budget * .85 && busyMs > dtMs * .65;
-    this.cpuPressureMs = late ? Math.min(450, this.cpuPressureMs + delta) : Math.max(0, this.cpuPressureMs - 2 * delta);
+    const late = dtMs > budget * 1.14 && cpuBusy(budget, busyMs);
+    // A miss in every four or five frames matters. Isolated slow frames
+    // drain away before the next one and can add at most 50 ms each.
+    this.cpuPressureMs = late ? Math.min(450, this.cpuPressureMs + delta) : Math.max(0, this.cpuPressureMs - .2 * delta);
     if (this.cpuPressureMs >= 450) this.processorBound = true;
     if (late || busyMs > budget * .72) this.cpuReliefMs = 0;
     else if (this.processorBound) {
@@ -83,8 +90,22 @@ export class FrameBudget {
   // sharp and `processorBound` asks for lighter effects instead, until sustained headroom returns.
   sampleFrame(dtMs, busyMs = 0) {
     if (!this.target || !Number.isFinite(dtMs) || dtMs <= 1 || dtMs > 150) return;
-    if (this.settle > 0) { this.settle--; return; }
     const budget = 1000 / this.target;
+    // A 30 Hz cap and an overloaded GPU can both deliver a frame every
+    // other refresh. Try the whole ladder first. If the same multiple
+    // persists with an idle CPU, restore native until the cadence changes.
+    const interval = Math.round(dtMs / budget);
+    if (!this.step && !this.lockedMs) this.multiple = interval;
+    const locked = interval >= 2 && interval === this.multiple &&
+      Math.abs(dtMs - interval * budget) < .04 * dtMs && busyMs < .72 * budget;
+    this.lockedMs = locked ? Math.min(2600, this.lockedMs + dtMs) : Math.max(0, this.lockedMs - 3 * dtMs);
+    if (this.step === scales.length - 1 && this.lockedMs >= 2600) {
+      this.capped = true;
+      this.step = this.rafFiltered = this.filtered = this.over = this.under = this.settle = 0;
+    }
+    if (this.capped && this.lockedMs >= 1800) return;
+    this.capped = false;
+    if (this.settle > 0) { this.settle--; return; }
     const cost = Math.min(dtMs, budget * 2.5);
     this.rafFiltered = this.rafFiltered ? 0.82 * this.rafFiltered + 0.18 * cost : cost;
     this.filtered = this.rafFiltered;
@@ -99,8 +120,8 @@ export class FrameBudget {
       delta = -1;
     }
     if (!delta) return;
-    const prev = this.step, full = delta > 0 && busyMs > this.rafFiltered * 0.7;
-    if (full) this.processorBound = true;
+    const prev = this.step, full = delta > 0 && (this.processorBound || cpuBusy(budget, busyMs));
+    if (full && prev >= SHARP) this.processorBound = true;
     const next = Math.max(0, Math.min(full ? Math.max(prev, SHARP) : scales.length - 1, prev + delta));
     if (next === prev) return;
     this.step = next;

@@ -26,4 +26,44 @@ describe("a slow computer without a graphics clock", () => {
     expect(b.scale).toBeLessThan(0.7);
     expect(b.processorBound).toBe(false);
   });
+  it("stops cutting pixels when a refresh multiple survives the whole ladder", () => {
+    const b = new FrameBudget();
+    const tick = (dt, cpu) => { b.observeCadence(dt, cpu); b.sampleFrame(dt, cpu); };
+    let low = 1;
+    for (let i = 0; i < 400; i++) {
+      tick(i % 3 ? 33.33 : 33, 5);
+      low = Math.min(low, b.scale);
+      if (i > 100) expect(b.scale).toBe(1);
+    }
+    expect(low).toBe(.6); // try the complete range before assuming a cap
+    expect(b.processorBound).toBe(false);
+    tick(850, 800);
+    tick(63, 41);
+    for (let i = 0; i < 20; i++) tick(33.33, 6);
+    expect(b.scale).toBe(1);
+    for (let i = 0; i < 300; i++) tick(27, 6);
+    expect(b.scale).toBe(.6); // subsequent GPU pressure still matters
+  });
+  it("keeps the cheaper resolution if the fallback improves at half refresh", () => {
+    const b = new FrameBudget();
+    for (let i = 0; i < 180; i++) {
+      const dt = b.scale <= .68 ? 16.67 : 33.33;
+      b.observeCadence(dt, 5);
+      b.sampleFrame(dt, 5);
+    }
+    expect(b.scale).toBe(.68);
+    expect(b.processorBound).toBe(false);
+  });
+  it("keeps a partial GPU gain from three refreshes to two without probing again", () => {
+    const b = new FrameBudget();
+    let returns = 0;
+    for (let i = 0; i < 700; i++) {
+      const before = b.scale, dt = before <= .68 ? 33.33 : 50;
+      b.observeCadence(dt, 5);
+      b.sampleFrame(dt, 5);
+      if (b.scale > before) returns++;
+    }
+    expect(returns).toBe(0);
+    expect(b.scale).toBe(.6);
+  });
 });

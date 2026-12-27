@@ -8,7 +8,7 @@ const statsKey = "sttr-engine-stats";
 const storageGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
 const storageSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 
-/** `picture`: { automatic(), apply(level), finer(times), size() }, asked and told when nobody drives. size() is the canvas without what finer() adds. */
+/** Only people(level) can change in motion. The full picture and supersampling wait for the menu. */
 export function graphicsControls(renderer, pipeline, picture = null) {
   const target = $("frameTarget"), stats = $("engineStats"), panel = $("frameMeter");
   const gl = renderer.getContext();
@@ -20,7 +20,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const place = () => `${card}|${picture?.size?.() ?? `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`}|${target.value}`;
   const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
   let settle = 0, lastFrame = 0, began = 0, busy = 0;
-  let live = false, visible = false, gpu = 0, frames = 0, start = 0;
+  let live = false, visible = false, gpu = 0, freshGpu = 0, frames = 0, start = 0;
   const cadence = new QueryCadence();
   let submittedQuery = null, lastProbe = 0;
   const times = new Float32Array(240);
@@ -40,20 +40,31 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   }
   document.addEventListener("visibilitychange", () => {
     previousDrive = submittedQuery = null;
-    lastFrame = rafLast = 0;
+    lastFrame = rafLast = freshGpu = 0;
     cadence.reset();
     timer.clear();
   });
+  function pressure(bound) {
+    const changed = Boolean(pipeline.processorBound) !== bound;
+    pipeline.processorBound = bound;
+    if (changed && picture?.automatic()) picture.people?.(bound ? "low" : learned.level);
+  }
+  function choose(level) {
+    judge.clear();
+    if (level === "medium" || level === "low") learned.clearFine();
+    picture?.finer?.(level === "auto" ? learned.fine : 1);
+  }
   function reset() {
     previousDrive = submittedQuery = null;
     timer.clear();
     cadence.reset();
-    if (learned.place !== place()) learned.move(place());
+    const here = place();
+    if (learned.place !== here) { learned.move(here); judge.clear(); }
     budget.reset(Number(target.value), learned.scale);
     if (judge.budget !== (budget.target ? 1000 / budget.target : 0)) judge.setTarget(budget.target);
-    lastFrame = 0;
+    lastFrame = freshGpu = busy = 0;
     pipeline.scale = budget.scale;
-    pipeline.processorBound = false;
+    pressure(false);
     live = false;
     gpu = frames = start = last = rafLast = count = 0;
   }
@@ -91,7 +102,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   function begin(now, active, mode = null) {
     began = performance.now();
     if (active !== live) {
-      if (live && budget.target && pipeline.enabled) learned.learnScale(budget.scale);
+      if (live && budget.target && pipeline.enabled && picture?.automatic()) learned.learnScale(budget.scale);
       reset();
       live = active;
       settle = live ? 0 : now + 900; // another picture takes a moment to build: not while a result is just appearing
@@ -99,18 +110,20 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     if (settle && now > settle) {
       settle = 0;
       if (picture?.automatic() && budget.target) {
-        if (pipeline.enabled) picture.finer?.(learned.finer(judge));
-        picture.apply(learned.next(judge));
+        if (pipeline.enabled) learned.finer(judge);
+        const level = learned.next(judge);
+        if (pipeline.enabled) picture.finer?.(learned.fine);
+        picture.apply(level);
         reset();
       }
     }
-    if (live && budget.target) {
+    if (live && budget.target && !document.hidden) {
       if (lastFrame) {
-        judge.add(now - lastFrame, gpu, budget.scale, pipeline.enabled ? LOWEST : 1);
-        if (!target.disabled && pipeline.enabled && !document.hidden) {
-          budget.observeCadence(now - lastFrame, busy);
-          pipeline.processorBound = budget.processorBound;
-        }
+        // The smoothed panel value can remain unchanged for many frames.
+        // A single query must never count as a window of GPU evidence.
+        judge.add(now - lastFrame, freshGpu, budget.scale, pipeline.enabled ? LOWEST : 1, lastBusy);
+        freshGpu = 0;
+        if (!target.disabled && pipeline.enabled) budget.observeCadence(now - lastFrame, lastBusy);
       }
       lastFrame = now;
     }
@@ -134,32 +147,28 @@ export function graphicsControls(renderer, pipeline, picture = null) {
       previousDrive = now;
     } else previousDrive = null;
     submittedQuery = null;
-    const adaptive = live && !target.disabled && budget.target && pipeline.enabled;
-    if (timer.ext && (adaptive || visible)) {
+    const adaptive = live && !target.disabled && budget.target && pipeline.enabled && !document.hidden;
+    if (timer.ext && (adaptive || visible) && !document.hidden) {
       if (cadence.due(now)) {
         const ms = timer.poll();
         if (ms != null && ms > 0) {
           const sample = timer.completed;
           if (meta && sample.drive === meta) drive.resolveGpu(sample.frame, ms);
           gpu = gpu ? gpu * .78 + ms * .22 : ms;
-          if (adaptive) { budget.sample(ms, sample.busyMs); pipeline.processorBound = budget.processorBound; }
+          if (adaptive) { freshGpu = ms; budget.sample(ms, sample.busyMs); }
         }
         pipeline.scale = adaptive ? budget.scale : 1;
         timer.begin();
       }
     } else if (adaptive) {
-      // Cross-browser smooth rAF frame-time governor fallback (skip hidden tabs)
-      const hidden = typeof document !== "undefined" && document.hidden;
-      if (!hidden && rafLast && now > rafLast) {
-        budget.sampleFrame(now - rafLast, busy);
-        pipeline.processorBound = budget.processorBound;
-      }
-      rafLast = hidden ? 0 : now;
+      if (rafLast && now > rafLast) budget.sampleFrame(now - rafLast, busy);
+      rafLast = now;
       pipeline.scale = budget.scale;
     } else {
       rafLast = 0;
       pipeline.scale = 1;
     }
+    if (adaptive) pressure(budget.processorBound);
     lastScale = pipeline.enabled ? pipeline.scale : 1;
     if (visible) {
       if (!start) start = now;
@@ -196,5 +205,5 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     }
     busy += (took - busy) * (busy ? 0.2 : 1);
   }
-  return { begin, end, control, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };
+  return { begin, end, control, choose, reset, resetDrive, driveReport: () => drive.report(meta), get level() { return learned.level; }, get fine() { return learned.fine; } };
 }

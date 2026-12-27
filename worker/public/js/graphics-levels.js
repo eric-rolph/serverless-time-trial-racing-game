@@ -2,6 +2,8 @@
 // part. When the processor is, or when the resolution is at its lowest, this file finds that out from the frames of a
 // drive and asks for a simpler picture instead. What it learned is kept for this graphics card and window size.
 
+import { cpuBusy } from "./frame-budget.js";
+
 export const LEVELS = ["high", "medium", "low"];
 /** A telephone or tablet: a finger is all there is to point with. */
 export function handheld(page = globalThis) {
@@ -22,8 +24,17 @@ const KEY = "sttr-picture-learned", KEPT = 6;
 export class Judge {
   constructor(targetFps = 60) { this.setTarget(targetFps); }
   setTarget(fps) { this.budget = fps ? 1000 / fps : 0; this.clear(); }
-  clear() { this.windows = this.processor = this.card = this.allMs = this.allFrames = this.allGpu = this.allGpuFrames = this.lateWindows = 0; this._begin(); }
-  _begin() { this.ms = this.frames = this.late = this.gpuMs = this.gpuFrames = 0; }
+  clear() {
+    this.windows = this.processor = this.card = this.allMs = this.allFrames = this.allGpu = this.allGpuFrames = this.lateWindows = 0;
+    this.sinceGpu = 0;
+    this.steady = true;
+    this._begin();
+  }
+  _begin() { this.ms = this.frames = this.late = this.busyLate = this.cpuFrames = this.gpuMs = this.gpuFrames = 0; }
+  // The mean can hide a bad tail on high-refresh displays. Require at least
+  // 95% of frames near the target and a mean within 3%, in every window.
+  _onTime() { return this.late <= this.frames * .05 && this.ms <= this.budget * this.frames * 1.03; }
+  get canRefine() { return this.windows >= 2 && this.steady && (this.frames < LEAST_FRAMES || this._onTime()); }
   /** Mean time from picture to picture in this drive. */
   get mean() { return this.allFrames ? this.allMs / this.allFrames : 0; }
   /** How much of the time for one picture the card has worked, 0 where nobody knows it. */
@@ -33,20 +44,33 @@ export class Judge {
     const slow = this.processor + this.card;
     return !this.windows || slow * 2 < this.windows ? null : this.processor >= this.card ? "processor" : "card";
   }
-  /** frameMs: from picture to picture. gpuMs: time of the graphics card, or 0 where nobody knows it. scale: resolution in use. */
-  add(frameMs, gpuMs, scale, lowest) {
-    if (!this.budget || !(frameMs > 0) || frameMs > 250) return; // a pause or another tab, not a slow frame
+  /** gpuMs is a newly completed query or zero. busyMs is the work submitted on the previous frame. */
+  add(frameMs, gpuMs, scale, lowest, busyMs) {
+    if (!this.budget || !(frameMs > 0) || frameMs > 150) return; // a pause or another tab
     this.ms += frameMs; this.frames++; this.allMs += frameMs; this.allFrames++;
-    if (frameMs > this.budget * 1.3) this.late++;
-    if (gpuMs > 0) { this.gpuMs += gpuMs; this.gpuFrames++; this.allGpu += gpuMs; this.allGpuFrames++; }
+    if (Number.isFinite(busyMs)) this.cpuFrames++;
+    if (frameMs > this.budget * 1.14) {
+      this.late++;
+      if (cpuBusy(this.budget, busyMs)) this.busyLate++;
+    }
+    if (gpuMs > 0 && gpuMs <= 200) {
+      this.gpuMs += gpuMs; this.gpuFrames++; this.allGpu += gpuMs; this.allGpuFrames++;
+      this.sinceGpu = 0;
+    } else if ((this.sinceGpu += frameMs) > 1000) this.steady = false;
     if (this.ms < WINDOW_MS || this.frames < LEAST_FRAMES) return;
-    const slow = this.late > this.frames * 0.3, gpu = this.gpuFrames > 8 ? this.gpuMs / this.gpuFrames : 0;
+    const slow = this.late >= this.frames * .15 || this.ms >= this.budget * this.frames * 1.1;
+    const gpu = this.gpuFrames > 8 ? this.gpuMs / this.gpuFrames : 0;
+    const spare = gpu > 0 && gpu < this.budget * .8;
+    const processor = this.cpuFrames ? this.busyLate >= this.frames * .1 : spare;
+    this.steady &&= this._onTime() && gpu > 0;
     this._begin();
     this.windows++;
     if (!slow) return;
     this.lateWindows++;
-    if (gpu > 0 && gpu < this.budget * 0.8) this.processor++;
-    else if (scale <= lowest + 0.01) this.card++; // before that the resolution has its turn
+    // A low CPU cost and a fast GPU suggest a display cap. Without a timer
+    // a busy CPU is still evidence, even when resolution stopped at 84%.
+    if (processor && (spare || !gpu)) this.processor++;
+    else if (!spare && scale <= lowest + 0.01) this.card++; // before that the resolution has its turn
   }
 }
 
@@ -60,7 +84,7 @@ export class AutoLevel {
     this.scale = own?.scale >= 0.5 && own.scale <= 1 ? own.scale : 1;
     this.before = 0; // time of a frame before the last step down
     this.firm = own?.firm === true; // going lower has been tried and did not help
-    this.fine = FINE.includes(own?.fine) ? own.fine : 1;
+    this.fine = this.level === "high" && FINE.includes(own?.fine) ? own.fine : 1;
     this.fineFirm = own?.fineFirm === true; // finer was too much once
   }
   read() { try { const all = JSON.parse(this.store.get(KEY)); return Array.isArray(all) ? all.filter((e) => e && typeof e.place === "string") : []; } catch { return []; } }
@@ -69,12 +93,13 @@ export class AutoLevel {
     this.store.set(KEY, JSON.stringify([entry, ...this.read().filter((e) => e.place !== this.place)].slice(0, KEPT)));
   }
   learnScale(scale) { if (scale !== this.scale) { this.scale = scale; this.keep(); } }
+  clearFine() { if (this.fine !== 1) { this.fine = 1; this.keep(); } }
   /** After a drive, before next(): how fine the next picture is drawn. Up while the card has little to do, back at the first sign of trouble. */
   finer(judge) {
     const at = FINE.indexOf(this.fine);
     if (!judge.windows) return this.fine;
     if (at > 0 && (judge.lateWindows || this.scale < 1)) { this.fine = FINE[at - 1]; this.fineFirm = true; this.scale = 1; this.keep(); }
-    else if (this.level === "high" && !this.fineFirm && !judge.lateWindows && this.scale === 1 && at < FINE.length - 1 && judge.cardShare > 0 && judge.cardShare < IDLE[at]) { this.fine = FINE[at + 1]; this.keep(); }
+    else if (this.level === "high" && !this.fineFirm && judge.canRefine && this.scale === 1 && at < FINE.length - 1 && judge.cardShare > 0 && judge.cardShare < IDLE[at]) { this.fine = FINE[at + 1]; this.keep(); }
     return this.fine;
   }
   /** After a drive: the level for the next one. A step that gained nothing is taken back, so nobody looks at a poor picture for no reason. */
@@ -88,6 +113,7 @@ export class AutoLevel {
     if (judge.cause && !this.firm && at < LEVELS.length - 1) {
       this.before = mean;
       this.level = LEVELS[at + 1];
+      this.fine = 1;
       this.keep();
     }
     judge.clear();

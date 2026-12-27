@@ -97,6 +97,37 @@ describe("finer than the screen", () => {
     expect(level.finer(drive(new Judge(60), 28, 26, 1))).toBe(1);
     expect(level.finer(drive(new Judge(60), 16.7, 4, 1))).toBe(1);
   });
+  it("requires sustained cadence as well as spare GPU time", () => {
+    expect(strong().level.finer(drive(new Judge(60), 16.7, 4, 1, 7))).toBe(1);
+    const tail = new Judge(60);
+    // Fast average, but a miss every tenth frame.
+    for (let i = 0; i < 900; i++) tail.add(i % 10 ? 14.8 : 33.3, 4, 1, LOWEST, 6);
+    expect(tail.mean).toBeLessThan(1000 / 60);
+    expect(strong().level.finer(tail)).toBe(1);
+    const missing = drive(new Judge(60), 16.67, 4, 1, 6.2);
+    drive(missing, 16.67, 0, 1, 6.2);
+    expect(strong().level.finer(missing)).toBe(1);
+  });
+  it("does not confuse a capped display with a slow CPU or a missed refresh with GPU work", () => {
+    const capped = new Judge(), cpu = new Judge(), fallback = new Judge();
+    for (let i = 0; i < 600; i++) {
+      capped.add(33.33, 5, 1, LOWEST, 5);
+      cpu.add(i % 4 ? 16.67 : 33.33, 5, 1, LOWEST, 17);
+      fallback.add(33.33, 0, .84, LOWEST, 17);
+    }
+    expect([capped.cause, cpu.cause, fallback.cause]).toEqual([null, "processor", "processor"]);
+    expect(strong().level.finer(capped)).toBe(1);
+  });
+  it("does not carry a previously learned supersample into a simpler picture", () => {
+    const { store, level } = strong();
+    const fast = () => drive(new Judge(60), 16.67, 4, 1);
+    level.finer(fast());
+    level.finer(fast());
+    const slow = drive(new Judge(60), 20, 5, 1);
+    level.finer(slow);
+    expect(level.next(slow)).toBe("medium");
+    expect([level.fine, new AutoLevel(store, "card|1").fine]).toEqual([1, 1]);
+  });
 });
 
 describe("what a telephone starts with", () => {
