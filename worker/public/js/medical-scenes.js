@@ -171,7 +171,7 @@ function lift(S, k) {
   // the second glove over the crown before cupping the far side.
   holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
   head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
-  head.hand(R, S.on(AT.HEAD, 0.024, 0.263, 0.052), 0, "FLAT", 0.72);
+  head.hand(R, S.on(AT.HEAD, 0.024, quick ? 0.268 : 0.263, 0.052), 0, "FLAT", 0.72);
   S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
   S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.137, 0.080, 0.016), 0.64 * q, "FLAT"));
   S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.094, 0.243, 0.050), 0.61 * q, "FLAT"));
@@ -229,7 +229,14 @@ function strapped(S, k) {
   const b = S.bed, awake = k.kind === "carried"; Object.assign(S.bedOnGround(2.35, 0.35, 0.292), { on: true, yaw: 0, cover: true, blocks: true });
   S.collar = true; S.dLie({ face: true, awake, arms: "in" });
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), a = S.who("m1"), c = S.who("m2"), e = S.who("f1", "FIRE"), f = S.who("m4");
-  for (const [p, x, z] of [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]]) { p.liftingBed = true; bearer(S, p, x, z).pose("SQUAT", 0, { SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75 }).look(S.onBed(0, 0.2, -0.3)); }
+  const four = [[a, 1, 1], [c, -1, 1], [e, 1, -1], [f, -1, -1]];
+  for (const [p, x, z] of four) {
+    p.liftingBed = true;
+    bearer(S, p, x, z).pose("SQUAT", 0, {
+      SB: 0.60, HP: -0.1, LR: 1.05, LE: 0.75, RR: 1.05, RE: 0.75,
+    }).look(S.onBed(0, 0.2, -0.3));
+    p.z -= 0.075;
+  }
   doc.at(b.x + 0.12, b.z - 1.52, 0).pose("KNEES", 0, { SB: 0.42 }).both(S.on(AT.HEAD, 0.12, 0.05, 0.02), S.on(AT.HEAD, -0.12, 0.05, 0.02), 0, "FLAT").look(S.on(AT.HEAD, 0, 0.05, 0.1));
   aid.at(b.x + 1.02, b.z + 0.02, TO_CAR).pose("KNEE", 0, { SB: 0.55 }).both(S.onBed(0.12, 0.27, -0.05), S.onBed(0.02, 0.27, -0.03), 0, "WORK").look(S.onBed(0.05, 0.25, -0.05));
   S.kitSet("BAG", b.x + 1.25, S.ground(b.x + 1.25, b.z - 0.75), b.z - 0.75, 1.2, 0.72);
@@ -244,7 +251,12 @@ function strapped(S, k) {
   S.do(3.77, () => aid.walk(0.8, [[b.x + 1.42, b.z + 0.10]], TO_CAR, true));
   S.do(3.4, () => S.say("marshal", "Ready. Lift."));
   const y0 = b.y, r0 = b.roll, p0 = b.pitch; S.every((t) => { const u = ease((t - 3.9) / 2.3); b.roll = mix(r0, r0 * 0.35, u); b.pitch = mix(p0, p0 * 0.8, u); b.y = mix(y0, y0 + 0.553, ease((t - 3.9) / 2.3)); });
-  S.do(3.85, () => { for (const p of [a, c, e, f]) { p.pose("CARRY", 2.35); } });
+  // Keep knees soft and lean in over the handle as the hips come forward.
+  S.do(3.85, () => {
+    for (const [p, x] of four) p.pose("CARRY", 2.35, {
+      SR: -x * 0.065, HL: 0.29, KL: 0.49, HR: 0.22, KR: 0.42,
+    });
+  });
   S.do(6.6, () => { for (const p of [a, c, e, f]) p.look(S.put(b.x, 1.3, b.z + 9)); });
   return { d: 7.4, steadyHands: true, see: [S.onBed(0, 0.25, -0.75), S.onBed(0, 0.6, 0)], cams: [
     { from: [b.x - 2.6, 2.15, b.z + 7.4], to: [b.x - 2.3, 2.05, b.z + 6.9], at: [b.x, 0.62, b.z - 0.1], fov: 24 },
