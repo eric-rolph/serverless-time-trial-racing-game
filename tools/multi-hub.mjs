@@ -80,16 +80,16 @@ export function startMultiHub({ port = 0, host = "127.0.0.1", sealWaitMs = 75, o
           if (text.length <= ROOM_MAX_TEXT_BYTES) room.core.handleText(peerId, text);
         }
       });
-      const cleanup = () => {
+      const cleanup = code => {
         if (!room.sockets.delete(peerId)) return;
-        room.core.handleLeave(peerId);
+        room.core.handleLeave(peerId, code === 1000);
         if (room.sockets.size === 0) {
           room.core.close();
           rooms.delete(code);
         }
       };
-      ws.on("close", cleanup);
-      ws.on("error", cleanup);
+      ws.on("close", closeCode => cleanup(closeCode));
+      ws.on("error", () => cleanup(1011));
     });
   });
 

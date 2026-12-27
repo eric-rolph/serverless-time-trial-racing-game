@@ -57,6 +57,7 @@ import { answerAtOnce, packPictures, slimShadows } from "./texture-pack.js";
 import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
 import { OnlineRollback, OnlineMultiRollback } from "./online-rollback.js";
+import { GRID_COLOURS } from "./online-field.js";
 import { STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
@@ -5553,6 +5554,7 @@ online = onlineRoom({
       prev = curr = world.states[r.seat];
     }
     netField = new OnlineField(aiRace, fieldWorld, r.seat, track, r.practice, !!r.isMulti);
+    if (r.isMulti && r.names?.length) netField.setNames(r.names);
     if (r.rollback) netField.sync(r.rollback.prevStates, r.rollback.currStates);
     netField.trails = new RivalTyres(effects, camera.position, r.seat);
     trackGroup.userData.setOnlineGrid(r.cars);
@@ -5565,6 +5567,7 @@ online = onlineRoom({
       curr = r.rollback.currStates[r.seat];
       netField?.sync(r.rollback.prevStates, r.rollback.currStates);
     }
+    if (r.isMulti && r.names?.length) netField?.setNames(r.names);
     input.setOnlineDriving(true);
     document.body.classList.add("onlineRace");
     document.body.classList.toggle("practiceGrid", !!r.practice);
@@ -13842,8 +13845,10 @@ const sttrHandle = {
     return r ? { phase: r.phase, seat: r.seat, tick: r.world?.tick ?? 0, stamp: r.world?.stamp(), peerVisible: !!netField?.rows[0]?.mesh.visible,
       cars: r.cars, rtt: r.rtt, delay: r.delay, stalls: r.stalls, worstWait: r.worstWait, reserve: r.reserve,
       predictTick: r.rollback?.world.tick ?? null, rollbacks: r.rollback?.rollbacks ?? 0,
+      selectiveRollbacks: r.rollback?.selectiveRollbacks ?? 0, fullRollbacks: r.rollback?.fullRollbacks ?? 0,
       predictionHits: r.rollback?.predictionHits ?? 0, maxRollbackTicks: r.rollback?.maxRollbackTicks ?? 0,
-      isMulti: !!r.isMulti, inputLeadMs: r.inputLeadMs ?? 0, ghostedMask: r.staleMask ?? 0,
+      isMulti: !!r.isMulti, inputLeadMs: r.inputLeadMs ?? 0, jitterMs: r.jitterMs ?? 0,
+      sealWaitMs: r.sealWaitMs ?? 0, ghostedMask: r.staleMask ?? 0,
       botVisible: netField?.dots.filter(row => row.i >= 2).length ?? 0 } : null;
   },
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up

@@ -236,6 +236,25 @@ export class OnlineWorld {
     }
   }
 
+  // Isolated single-car step used by OnlineMultiRollback's exact selective rollback
+  // fast path when a mispredicted car stays strictly outside 56 m interaction range
+  // of every other car. Returns false if the car triggers DQ/finish/fault so caller
+  // can immediately fall back to a full-field rollback.
+  stepIsolatedCar(i, q) {
+    if (this.out[i] || this.result || q.flags === 32) return false;
+    const sim = this.sims[i];
+    const applied = this.inputs[i];
+    applied.steer = q.steer;
+    applied.throttle = q.throttle;
+    applied.brake = q.brake;
+    applied.flags = q.flags;
+    if (i < this.humans && this.pedals) this.pedals[i].apply(sim, this.states[i], q, applied);
+    const status = this.status[i] = sim.step(applied.steer, applied.throttle, applied.brake, applied.flags);
+    this.states[i] = sim.state();
+    if (status & (STATUS.ERROR | STATUS.LAP_COMPLETE | STATUS.LAP_INVALID | STATUS.LIMITS)) return false;
+    return true;
+  }
+
   interactPair(i, j, pair, onRepeatImpact, onContact) {
     const a = this.states[i], b = this.states[j], x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2];
     const u = this.bodies[i], v = this.bodies[j], f = this.axes;

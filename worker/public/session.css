@@ -2833,8 +2833,40 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 #onlineReview,#onlineMark,#onlineReviewExit { color:var(--accent) }
 #onlineFiles button:disabled { opacity:.5 }
 .netActions button:hover,#onlineMark:hover { background:#2b4154 }
-#onlinePing { color:var(--muted); font-size:12px }
+#onlinePing { color:var(--muted); font-size:12px; display:inline-flex; align-items:center; gap:5px }
 #onlinePing[data-slow] { color:#ffbb66 }
+#onlinePing[data-bad] { color:var(--bad) }
+#onlinePing[data-good] { color:var(--good) }
+#onlineRoom #onlineMulti { margin-top:10px }
+#onlineRoom #onlineMulti summary { padding:10px 0; cursor:pointer; font-weight:600; color:var(--accent) }
+#onlineRoom #onlineDriverName { width:100%; height:40px; padding:6px 10px; margin-bottom:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; font:600 15px var(--mono); box-sizing:border-box }
+#onlineRoom #onlineRoomCode { width:104px; height:44px; padding:6px 10px; background:#080f19; color:white; border:var(--rule); border-radius:4px; font:700 16px var(--mono); letter-spacing:.14em; text-transform:uppercase; text-align:center; box-sizing:border-box }
+#onlineRoom .netRoomActions { flex-wrap:wrap }
+#onlineRoomBar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; margin:6px 0 10px; border-radius:6px; background:rgba(89,225,214,.09); border:1px solid rgba(89,225,214,.32) }
+#onlineRoomBar[hidden] { display:none }
+.netCodeBadge { font:600 13px var(--mono); color:var(--muted); letter-spacing:.08em }
+.netCodeBadge strong { color:#fff; font-size:20px; letter-spacing:.16em; margin-left:4px }
+.netBarBtns { display:flex; gap:6px }
+.netBarBtns button { padding:6px 10px; font-size:13px; color:var(--accent) }
+#onlineHostBar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px }
+#onlineHostBar[hidden] { display:none }
+#onlineHostBar #onlineLapsToggle { padding:8px 14px; font-size:14px }
+#onlineSeats { display:flex; flex-direction:column; gap:5px; margin:8px 0 }
+#onlineSeats[hidden] { display:none }
+.netSeatRow { display:flex; align-items:center; gap:9px; padding:7px 12px; border-radius:5px; background:#ffffff0c; border-left:4px solid var(--seat-color, var(--accent)); font-size:15px }
+.netSeatRow.is-you { background:rgba(89,225,214,.14) }
+.netSeatRow.is-out { opacity:.55 }
+.netSeatPos { font:700 13px var(--mono); color:var(--muted); min-width:26px }
+.netSeatName { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; color:#fff }
+.netSeatTag { font:600 11px var(--mono); text-transform:uppercase; padding:2px 6px; border-radius:3px; background:#ffffff14; color:var(--muted) }
+.netSeatTag.ready { background:rgba(52,224,130,.2); color:#7dffb6 }
+.netSeatTag.win { background:rgba(255,208,56,.25); color:#ffe06b }
+.netSeatTag.warn { background:rgba(255,179,78,.2); color:#ffbb66 }
+.netSeatTag.out { background:rgba(255,59,46,.22); color:#ff8a80 }
+.netSeatPing { font:600 12px var(--mono); min-width:50px; text-align:right; color:var(--muted) }
+.netSeatPing.good { color:var(--good) }
+.netSeatPing.mid { color:#ffbb66 }
+.netSeatPing.bad { color:var(--bad) }
 #onlineInspector { position:fixed; z-index:16; top:max(12px,env(safe-area-inset-top)); left:max(12px,env(safe-area-inset-left)); width:min(374px,100vw - 24px); padding:10px 12px; background:#070f1bec; border:var(--rule); border-top:2px solid var(--accent); box-shadow:0 12px 24px #0004; border-radius:4px; color:#fff; font:600 13px/1.2 var(--mono) }
 #onlineInspector .netActions { flex-wrap:nowrap; margin-bottom:8px }
 #onlineInspector select { flex:1; min-width:0; padding:5px; font-size:14px }

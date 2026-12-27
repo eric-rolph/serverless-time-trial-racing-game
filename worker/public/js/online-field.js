@@ -20,7 +20,49 @@ export function visibleReviewFocus(focus, cars, count) {
 }
 
 const RIVAL_COLOURS = ["#59e1d6", "#ffb34e", "#e898ff", "#7cf29c", "#6ea8fe", "#ff7b9c", "#ffe066"];
-const GRID_COLOURS = ["#eb4141", ...RIVAL_COLOURS];
+export const GRID_COLOURS = ["#eb4141", ...RIVAL_COLOURS];
+
+const ghostSwapMap = new WeakMap();
+const ghostedMeshes = new WeakSet();
+
+// Clone a car's materials lazily on first ghost event so shared tire/glass/carbon
+// materials never bleed translucency onto healthy cars.
+function setMeshGhostOpacity(mesh, ghosted, opacity) {
+  const wasGhosted = ghostedMeshes.has(mesh);
+  if (!ghosted && !wasGhosted) return;
+  if (ghosted) {
+    ghostedMeshes.add(mesh);
+    let swaps = ghostSwapMap.get(mesh);
+    if (!swaps) {
+      swaps = [];
+      mesh.traverse?.(node => {
+        if (!node.material) return;
+        const orig = node.material;
+        const list = Array.isArray(orig) ? orig : [orig];
+        if (!list.every(m => typeof m?.clone === "function")) return;
+        const cloned = list.map(m => {
+          const c = m.clone();
+          c.transparent = true;
+          c.depthWrite = false;
+          c.opacity = Math.min(m.opacity ?? 1, opacity);
+          return c;
+        });
+        swaps.push({ node, orig, cloned: Array.isArray(orig) ? cloned : cloned[0], items: cloned, origOpacity: list.map(m => m.opacity ?? 1) });
+        node.material = Array.isArray(orig) ? cloned : cloned[0];
+      });
+      ghostSwapMap.set(mesh, swaps);
+    } else {
+      for (const s of swaps) {
+        s.node.material = s.cloned;
+        for (let k = 0; k < s.items.length; ++k) s.items[k].opacity = Math.min(s.origOpacity[k], opacity);
+      }
+    }
+  } else {
+    ghostedMeshes.delete(mesh);
+    const swaps = ghostSwapMap.get(mesh);
+    if (swaps) for (const s of swaps) s.node.material = s.orig;
+  }
+}
 
 export function fleet(ai, count, seat, practice = false, multi = false) {
   ai.ensureFleetPool(null, count - 1);
@@ -41,6 +83,7 @@ export function fleet(ai, count, seat, practice = false, multi = false) {
 
 export function hideFleet(rows) {
   for (const { mesh } of rows) {
+    setMeshGhostOpacity(mesh, false, 1);
     mesh.visible = false;
     mesh.userData.setWheelPose?.(0, 0, 0, 0, 0);
     if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = true;
@@ -58,6 +101,13 @@ export class OnlineStandings {
     }));
     this.player = this.rows[seat];
     this.route = new RaceDistance(track);
+  }
+
+  setNames(names) {
+    if (!Array.isArray(names)) return;
+    for (const row of this.rows) {
+      if (names[row.i]) row.code = names[row.i];
+    }
   }
 
   // The closest opponent along the course, even across the start line.
@@ -111,6 +161,14 @@ export class OnlineField {
     this.advance();
   }
 
+  setNames(names) {
+    this.board.setNames(names);
+    if (!Array.isArray(names)) return;
+    for (const r of this.rows) {
+      if (names[r.i]) r.code = names[r.i];
+    }
+  }
+
   advance() {
     for (const r of this.rows) {
       r.prev = r.state ?? this.world.states[r.i];
@@ -132,14 +190,14 @@ export class OnlineField {
     for (const r of this.rows) {
       const { mesh, i, state } = r;
       mesh.visible = !this.world.out?.[i];
-      if (!mesh.visible) continue;
-      // Ghosted (lagging/disconnected) cars remain visible as non-colliding hazards
-      // without triggering blind-spot warnings or physical contact.
-      const isGhosted = !!this.world.ghosted?.[i];
-      if (isGhosted && (Math.floor(now / 120) & 1)) {
-        mesh.visible = false;
+      if (!mesh.visible) {
+        setMeshGhostOpacity(mesh, false, 1);
         continue;
       }
+      // Ghosted (lagging/reconnecting) cars stay smoothly visible as translucent
+      // holograms so drivers always see their line without harsh flickering.
+      const isGhosted = !!this.world.ghosted?.[i];
+      setMeshGhostOpacity(mesh, isGhosted, 0.34 + 0.08 * Math.sin(now * 0.008));
       const sim = this.world.sims[i], input = this.world.inputs?.[i];
       const speed = state.speed;
       r.pos = state.pos;
