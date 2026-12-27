@@ -39,7 +39,8 @@ function sample(r, yaw, mark) {
       row.observation = { endKmh: row.value.endKmh, meanKmh: row.value.endKmh, peakSpeedKmh: c.entryKmh,
         minDeg: row.value.roadWheelMeanDeg, maxDeg: row.value.roadWheelMeanDeg, rmsErrorDeg: Math.abs(row.value.roadWheelMeanDeg - c.roadWheelDeg) };
     }
-    if (c.kind === "brake") row.observation = { endKmh: c.exitKmh, meanKmh: 91 };
+    if (c.kind === "brake") row.observation = { endKmh: c.exitKmh, meanKmh: 91,
+      brakeLeadS: .04, brakeAtEntry01: .4 * c.brake01, brakeIntegral200msS: .182 * c.brake01 };
   }
   return { revision: mark.repeat(40), kernel: mark.repeat(64), road: "e".repeat(64),
     protocol: hashRecord(scenarios(r)),
@@ -126,7 +127,7 @@ test("drop mismatched controls, labels, raw data, bad gaps and incomplete repeat
   assert.throws(() => compare(r, s, s, { ...s, driver: "other" }));
 });
 
-test("reject a stopping distance inconsistent with elapsed time or speed crossings", () => {
+function stopFixture() {
   const r = fixture();
   const c = r.cases[0];
   c.input = { id: "stop-01", kind: "brake", entryKmh: 180, exitKmh: 80, brake01: .4, rampS: .1 };
@@ -134,10 +135,24 @@ test("reject a stopping distance inconsistent with elapsed time or speed crossin
     g.condition.steering = null;
     g.uncertainty = { distanceM: 1, timeS: .02, decelMeanG: .02, decelPeak200msG: .04 };
     for (const t of g.trials) Object.assign(t, { entryKmh: 180, pedal01: .4, steer01: 0,
-      observation: { endKmh: 80, meanKmh: 95 },
+      observation: { endKmh: 80, meanKmh: 95,
+        brakeLeadS: .04, brakeAtEntry01: .16, brakeIntegral200msS: .0728 },
       values: { distanceM: 70, timeS: 2, decelMeanG: 100 / (7.2 * 9.81), decelPeak200msG: 1.6 } });
   }
-  validateReference(r);
+  return validateReference(r);
+}
+
+function stopSample(r, mark, distanceM) {
+  const result = sample(r, 0, mark), stop = result.cases.at(-1);
+  const trial = r.cases[0].development.trials[0];
+  Object.assign(stop, { id: "stop-01", entryKmh: 180.12, observation: { ...trial.observation },
+    value: { ...trial.values, distanceM, ffbMeanNm: 1, ffbPeakAbsNm: 2,
+      verticalP2pG: .4, compressionRiseMm: 16, compressionP2pMm: 15 } });
+  return result;
+}
+
+test("reject a stopping distance inconsistent with elapsed time or speed crossings", () => {
+  const r = stopFixture(), c = r.cases[0];
   const v = c.holdout.trials[2].values;
   v.distanceM = 120;
   assert.throws(() => validateReference(r));
@@ -188,4 +203,55 @@ test("lost speed match blocks a gain even when the same steering angle was held"
   assert.equal(analysis.conditions[0].development.apex[2].gear, 3);
   q.cases.at(-1).observation.minDeg = 1.8;
   assert.throws(() => compare(r,p,p,q));
+});
+
+test("braking observations require a complete, bounded, crossing-aligned window", () => {
+  for (const change of [
+    o => { delete o.brakeLeadS; }, o => { o.brakeLeadS = -.01; }, o => { o.brakeLeadS = 29; },
+    o => { delete o.brakeAtEntry01; }, o => { o.brakeAtEntry01 = NaN; }, o => { o.brakeAtEntry01 = 1.1; },
+    o => { delete o.brakeIntegral200msS; }, o => { o.brakeIntegral200msS = 0; },
+    o => { o.brakeIntegral200msS = .201; }, o => { o.raw = []; },
+  ]) {
+    const r = stopFixture(), p = stopSample(r, "1", 75), q = stopSample(r, "2", 70);
+    change(q.cases.at(-1).observation);
+    assert.throws(() => compare(r, p, p, q));
+    change(r.cases[0].holdout.trials[2].observation);
+    assert.throws(() => validateReference(r));
+  }
+  const r = stopFixture(), s = stopSample(r, "1", 75);
+  s.cases.at(-1).value.timeS = .199;
+  assert.throws(() => compare(r, s, s, s), /coverage/);
+  r.cases[0].holdout.trials[0].values.timeS = .199;
+  assert.throws(() => validateReference(r), /coverage/);
+});
+
+test("losing any brake match blocks a gain even if the distance error disappears", () => {
+  const r = stopFixture(), p = stopSample(r, "1", 75);
+  const history = [experiment(r, verifier, [], p, "baseline")];
+  // 180 km/h is 50 m/s. Half the one-metre floor buys 10 ms, a .04
+  // movement on the ramp and .004 fraction-seconds at the .4 target.
+  const limits = { brakeLeadS: .01, brakeAtEntry01: .04, brakeIntegral200msS: .004 };
+  for (const [key, limit] of Object.entries(limits)) {
+    const q = stopSample(r, "2", 70);
+    q.cases.at(-1).observation[key] += limit;
+    const matched = experiment(r, verifier, history, q, "accepted");
+    assert.equal(matched.comparison.result, "review");
+    assert.match(report(matched), /Allowed difference/);
+    q.cases.at(-1).observation[key] += .00001;
+    const result = compare(r, p, p, q);
+    assert.equal(result.result, "reject");
+    assert(result.pairs.every(x => !x.matched && x.outcome === "regression"));
+    assert.throws(() => experiment(r, verifier, history, q, "accepted"));
+  }
+});
+
+test("a single outlying holdout input excludes the entire stop, including a large gap", () => {
+  const r = stopFixture(), p = stopSample(r, "1", 75), q = stopSample(r, "2", 72);
+  assert(compare(r, p, p, q).ranked.length);
+  r.cases[0].holdout.trials[2].observation.brakeLeadS = .051;
+  validateReference(r);
+  const result = compare(r, p, p, q);
+  assert.equal(result.result, "no confirmed gain");
+  assert(result.pairs.every(x => !x.matched && x.outcome === "brake phase mismatch"));
+  assert.deepEqual(result.ranked, []);
 });

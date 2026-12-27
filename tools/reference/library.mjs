@@ -89,10 +89,12 @@ function verifyInput(x) {
   }
 }
 
-export function validateObservation(o, input) {
+export const BRAKE_WINDOW = Object.freeze(["brakeLeadS", "brakeAtEntry01", "brakeIntegral200msS"]);
+
+export function validateObservation(o, input, stopTimeS) {
   const turn = input.kind === "steer";
   const travel = ["frontRollMm", "rearRollMm", "pitchMm"];
-  keys(o, ["endKmh", "meanKmh", ...(turn ? ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : [])],
+  keys(o, ["endKmh", "meanKmh", ...(turn ? ["peakSpeedKmh", "minDeg", "maxDeg", "rmsErrorDeg"] : BRAKE_WINDOW)],
     travel);
   number(o.endKmh, 5, 400, "end speed");
   number(o.meanKmh, 5, 400, "mean speed");
@@ -102,7 +104,14 @@ export function validateObservation(o, input) {
     number(o.maxDeg, o.minDeg, input.roadWheelDeg + .075, "held steering");
     const maxError = Math.max(Math.abs(o.minDeg - input.roadWheelDeg), Math.abs(o.maxDeg - input.roadWheelDeg));
     number(o.rmsErrorDeg, 0, Math.min(.035, maxError + 1e-5), "held steering RMS error");
-  } else assert(Math.abs(o.endKmh - input.exitKmh) <= .75, "Exit crossing mismatch");
+  } else {
+    assert(Math.abs(o.endKmh - input.exitKmh) <= .75, "Exit crossing mismatch");
+    number(stopTimeS, .2, 30, "brake window coverage");
+    number(o.brakeLeadS, 0, 30 - stopTimeS + 1e-6, "brake lead");
+    number(o.brakeAtEntry01, 0, 1, "brake at entry");
+    number(o.brakeIntegral200msS, 0, .2, "200 ms pedal integral");
+    assert(o.brakeIntegral200msS > 0, "No brake input after the crossing");
+  }
   if (travel.some(name => name in o))
     for (const name of travel) number(o[name], -400, 400, "travel");
 }
@@ -143,7 +152,7 @@ function validateGroup(group, input, trialNumbers) {
     assert(!trialNumbers.has(r.trial), "Trial numbers must be unique across both tracks and cases");
     trialNumbers.add(r.trial);
     number(r.rpm, 500, 25000, "entry rpm");
-    validateObservation(r.observation, input);
+    validateObservation(r.observation, input, r.values.timeS);
     number(r.entryKmh, input.entryKmh - .5, input.entryKmh + .5, "measured speed");
     number(r.rampS, Math.max(0, input.rampS - .04), input.rampS + .04, "measured rise");
     number(r.maxGapMs, 1000 / c.rateHz - .1, 1550 / c.rateHz, "telemetry gap");

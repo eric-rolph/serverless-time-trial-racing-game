@@ -7,7 +7,7 @@ import { CAR, KERNEL } from "../../worker/public/js/car-data.js";
 import { STOCK } from "../../worker/public/js/car-setup.js";
 import { COMPOUND, FLAG, Sim, STATUS, TICK_RATE as HZ } from "../../worker/public/js/sim.js";
 import { flatOval } from "../car_table.mjs";
-import { observe } from "./windows.mjs";
+import { brakeWindow, observe } from "./windows.mjs";
 
 const G = 9.81, DEG = 180 / Math.PI, LOCK = CAR.steeringLockDeg, RATIO = 11.4;
 const PRE = HZ / 5, HALF = HZ / 2, MAX_TICKS = 70 * HZ;
@@ -159,6 +159,7 @@ function braking(input, entry, samples) {
   assert(from && to && to.tick > from.tick, "Speed crossings missing");
   const timeS = (to.tick - from.tick) / HZ;
   return {
+    window: brakeWindow(entry, samples, from.tick, to.tick, HZ),
     distanceM: to.distance - from.distance, timeS,
     decelMeanG: (input.entryKmh - input.exitKmh) / (3.6 * G * timeS),
     decelPeak200msG: peak200(samples.slice(Math.ceil(from.tick), Math.floor(to.tick)).map(p => -p.forwardG)),
@@ -180,7 +181,12 @@ function summary(input, baseline, samples, road) {
     verticalPeakAbsG: absMax(vertical), verticalP2pG: span(vertical),
     compressionRiseMm: Math.max(...comp.map(c => Math.max(...c))), compressionP2pMm: Math.max(...comp.map(span)),
   };
-  if (input.kind === "brake") Object.assign(metrics, braking(input, entry, samples));
+  const observation = observe(input, baseline, samples, HZ);
+  if (input.kind === "brake") {
+    const { window, ...stop } = braking(input, entry, samples);
+    Object.assign(metrics, stop);
+    Object.assign(observation, window);
+  }
   if (input.kind === "bump") {
     // A 100 ms window centred 0.5 s after both rear wheel centres clear
     // the support and the 95 mm longitudinal contact half-length.
@@ -197,7 +203,7 @@ function summary(input, baseline, samples, road) {
       .reduce((total, p) => total + Math.max(0, sumLoad(p) - nominal), 0) / HZ;
   }
   for (const [k, v] of Object.entries(metrics)) assert(Number.isFinite(v) && UNITS[k], "Invalid measurement " + k);
-  return metrics;
+  return { metrics, observation };
 }
 
 async function drive(module, road, input, onSample) {
@@ -284,7 +290,7 @@ async function drive(module, road, input, onSample) {
     assert.equal(sim.gear(), entry.gear, "Gear changed during " + input.id);
     if (input.kind === "brake" && p.speedKmh <= input.exitKmh) break;
   }
-  const metrics = summary(input, baseline, samples, road);
+  const { metrics, observation } = summary(input, baseline, samples, road);
   const lastCommand = samples.at(-1);
   const applied = {
     roadWheelDeg: lastCommand.commandRoadWheelDeg, throttle01: lastCommand.throttle01,
@@ -301,7 +307,7 @@ async function drive(module, road, input, onSample) {
     baseline.forEach((p, j) => send(p, j + 1 - PRE));
     samples.forEach((p, j) => send(p, j + 1));
   }
-  return { entry, applied, metrics, proof, observation: observe(input, baseline, samples, HZ) };
+  return { entry, applied, metrics, proof, observation };
 }
 
 /**

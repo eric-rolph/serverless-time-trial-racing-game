@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { observe } from "./windows.mjs";
+import { brakeWindow, observe } from "./windows.mjs";
 
 function record(sign, rate) {
   const s = { kind: "steer", roadWheelDeg: 2*sign, rampS: .1 };
@@ -37,4 +37,41 @@ test("a momentary opposite command or short measurement cannot masquerade as hol
   rows[100].yawDegS = -2;
   assert.throws(() => observe(s, pre, rows, 400));
   assert.throws(() => observe(s, pre, rows.slice(0,190), 400));
+});
+
+test("the pedal integral starts at the fractional speed crossing at either sample rate", () => {
+  for (const hz of [50, 400]) {
+    const entry = { brake01: 0 };
+    const pedal = t => .4 * Math.min(1, t / .1);
+    const rows = Array.from({ length: hz }, (_, i) => ({ brake01: pedal((i+1)/hz) }));
+    for (const t of [0, .001, .031, .04, .1, .16]) {
+      // Missing pedal area is a triangle from t to the end of the 100 ms ramp.
+      const missing = Math.max(0, .1-t) * (.4-pedal(t)) / 2;
+      assert.deepEqual(brakeWindow(entry, rows, t*hz, .5*hz, hz), {
+        brakeLeadS: t, brakeAtEntry01: Number(pedal(t).toFixed(6)),
+        brakeIntegral200msS: Number((.08-missing).toFixed(6)),
+      });
+    }
+    assert.throws(() => brakeWindow(entry, rows, 1, hz/5, hz), /200 ms/);
+    assert.throws(() => brakeWindow(entry, rows, 0, hz+1, hz));
+    rows[0].brake01 = NaN;
+    assert.throws(() => brakeWindow(entry, rows, .5, hz, hz), /pedal sample/);
+  }
+});
+
+test("both partial cells count when the integral ends during a ramp", () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({ brake01: (i+1)/50 }));
+  // At 50 Hz from 31 to 231 ms the mean pedal is .131.
+  assert.deepEqual(brakeWindow({ brake01: 0 }, rows, 1.55, 20, 50),
+    { brakeLeadS: .031, brakeAtEntry01: .031, brakeIntegral200msS: .0262 });
+});
+
+test("travel is available only after a full 400 ms of held brake", () => {
+  for (const rate of [50, 400]) {
+    const { pre, rows } = record(1, rate);
+    const held = observe({ kind: "brake", rampS: .6 }, pre, rows, rate);
+    assert.equal(held.pitchMm, 5);
+    const transient = observe({ kind: "brake", rampS: .6 }, pre, rows.slice(1), rate);
+    assert.deepEqual(Object.keys(transient).sort(), ["endKmh", "meanKmh"]);
+  }
 });
