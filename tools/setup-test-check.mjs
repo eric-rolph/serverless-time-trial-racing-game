@@ -264,13 +264,18 @@ try {
     // A lap can complete with all checkpoints and a track-limits flag.
     // Reproduce that status in this isolated local test car only.
     if (mask) game.sim.step = function(...args) { return original.apply(this, args) | mask; };
+    // The launch animation samples the pedals without advancing the
+    // kernel. Consume that one frame before reading command zero.
+    game.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 0, source: "keyboard" }));
+    game.skipCountdown();
+    game.advance(2.5);
+    if (game.info().ticks !== 0 || game.info().countdownMs > 0) throw Error("Unexpected launch state");
     let index = 0;
     game.setInputOverride(() => {
       const [steer, gas, brake, flags] = tape[index++] ?? [0, 0, 0, 0];
       return { steer: steer / 32767, throttle: gas / 65535, brake: brake / 65535, source: "keyboard",
         shiftUp: !!(flags & 2), shiftDown: !!(flags & 4), drs: !!(flags & 8), boost: !!(flags & 16) };
     });
-    game.skipCountdown();
     for (let i = 0; i < 2000 && !game.info().frozen && index < tape.length; i++) game.advance(100);
     game.setInputOverride(null);
     if (mask) game.sim.step = original;
