@@ -146,7 +146,13 @@ export class Person {
   _planted(k) {
     const P = this.P, T = BODY.THIGH, C = BODY.SHIN, stands = P[KL] < 1.0 && P[KR] < 1.0;
     const f = stands ? (1 - k) * 0.5 * this.scale * (T * (Math.sin(P[HL]) + Math.sin(P[HR])) + C * (Math.sin(P[HL] - P[KL]) + Math.sin(P[HR] - P[KR]))) : NaN, d = f - this.foot;
-    if (Math.abs(d) < 0.03) { this.x -= Math.sin(this.yaw) * d; this.z -= Math.cos(this.yaw) * d; }
+    if (Math.abs(d) < 0.03) {
+      // Keep a little weight over the heels as the bed rises. The
+      // planted boot solve takes up the rest of the knee extension.
+      const step = this.liftingBed ? 0.75 * d : d;
+      this.x -= Math.sin(this.yaw) * step;
+      this.z -= Math.cos(this.yaw) * step;
+    }
     this.foot = f;
   }
   /** Legs from where the feet are: a foot on the ground goes back exactly as fast as he goes forward. */

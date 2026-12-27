@@ -54,6 +54,7 @@ export class Gait {
     this.X = pair(); this.Y = pair(); this.Z = pair(); this.W = pair();       // where each foot stands: place on the ground and direction
     this.P = pair(); this.TILT = pair(); this.SIDE = pair();                  // heel raised; slope of the ground along and across the foot
     this.U = new Float64Array([-1, -1]);                                      // how far a step has come, -1: the foot stands
+    this.shuffle = [false, false];
     this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair();
     this.XT = pair(); this.YT = pair(); this.ZT = pair(); this.WT = pair();
     this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair(); this.NEW = pair();
@@ -81,6 +82,7 @@ export class Gait {
     this.fixedLift = false;
     this.liftingBed = false;
     this.sill = null;
+    this.shuffle.fill(false);
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.going = false;
@@ -200,6 +202,9 @@ export class Gait {
   _lies(i, w) { const s = Math.sin(w), c = Math.cos(w); this.TT[i] = Math.atan(this.GX[i] * s + this.GZ[i] * c); this.ST[i] = Math.atan(this.GX[i] * c - this.GZ[i] * s); }
 
   _lift(i, dur) {
+    // A speed change can switch the next step between a walk and a
+    // shuffle. Keep this boot on its chosen arc until it lands.
+    this.shuffle[i] = (this.close || this.leans) && (!this.going || this.run < 0.5);
     this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.SET[i] = 0; this.DUE[i] = 0;
     this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i]; this.NEW[i] = 1;
   }
@@ -255,7 +260,12 @@ export class Gait {
     const peak = mix(mix(0.22 + 0.78 * Math.min(1, l), 0.25, b), 0.95 + 0.35 * smooth(2.4, 4.6, this.v), r), land = this._strike(i, l);
     const a = u < 0.26 ? mix(this.P0[i], Math.max(peak, this.P0[i]), smooth(0, 0.26, u)) : mix(Math.max(peak, this.P0[i]), land, smooth(0.26, mix(0.82, 0.90, r), u));
     const up = Math.sin(Math.PI * Math.pow(u, mix(0.8, 0.72, r)));
-    if ((this.close || this.leans) && r < 0.5) { this.C[i] = 0.014 * up; return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u)); } // a shuffle
+    if (this.shuffle[i]) {
+      // Clear the ground before sliding the boot forward and stay low
+      // until its horizontal travel is nearly over.
+      this.C[i] = 0.014 * smooth(0, 0.20, Math.min(u, 1 - u));
+      return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u));
+    }
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
   }
