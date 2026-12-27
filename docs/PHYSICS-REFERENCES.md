@@ -2,7 +2,21 @@
 
 The [library](../physics/references/) records small, repeatable manoeuvres. A historic FISI 2012 is useful for diagnosing response shapes. Its acceleration, braking limits, grip and steering loads do not set 2026 Formula One performance targets.
 
-**Edition 1 contains Apex measurements only.** Its rFactor 2 manifest describes the planned build, car and tracks. The reference list is intentionally empty. An audit can verify the Apex runs in this state. That edition is closed. The CLI pins the original record, reproduces the original measures, checks the new windows and records its current observer digest separately. A requested calibration fails until an edition has compatible measurements from both tracks.
+## First measured comparison
+
+[Edition 2](../physics/references/rf2-v2.json) measures slowing from 115 to 65 km/h in third gear with a 120 ms rise to 25% brake. [The baseline](../physics/references/rf2-v2/0001.json) uses the production Apex car at `5d7203d`. The earlier Apex-only edition remains closed.
+
+| Source | Distance, m | Time, s | Mean deceleration, g | Peak 200 ms mean, g |
+|---|---:|---:|---:|---:|
+| Apex test road | 39.975 | 1.595 | 0.887 | 0.958 |
+| rFactor 2, Portland | 50.778 | 2.043 | 0.693 | 0.747 |
+| rFactor 2, Zandvoort | 50.886 | 2.047 | 0.692 | 0.752 |
+
+Each value is the median of three runs. The Apex command and state hashes repeated exactly. The FISI covered 50.758–50.814 m at Portland and 50.852–50.903 m on the full Zandvoort 2021 layout in package 2.62. On its own test road, Apex covered **10.80 m less than the Portland median and 10.91 m less than the Zandvoort median**. The distance uncertainty allowance is 1 m per site. Time and mean deceleration describe the same speed change.
+
+Each FISI run started from the garage with the default setup, 203 L of fuel and Super Soft tyres. Only the first prescribed application on each out lap counts. The three Portland runs followed a pilot. The Zandvoort group includes the first drive under the same protocol and two independent repeats. One interrupted Portland departure, the earlier second-gear trials with excess filtered throttle and all later applications within a run are excluded. Recorded temperatures at brake onset across all four corners of all six runs were 310.7–312.6 °C. Filtered throttle peaked near 2% with the accelerator released.
+
+Both sites show a stronger partial-pedal response in Apex. The brake commands pass the timing checks below, but the cars can deliver different wheel torque. Entry speed corresponds to about 5,019 rpm in Apex and 10,576–10,586 rpm in the FISI. Check coasting, pedal maps, brake temperature, mass and gearing before changing the car. This baseline establishes no gain or deficit in maximum braking. Steering, suspension and wheel force remain outside this comparison.
 
 ## Run a comparison
 
