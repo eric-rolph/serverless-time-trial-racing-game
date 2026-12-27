@@ -30,7 +30,15 @@ async function inspectGrid() {
   }
   function fits(el) {
     const extra = el.scrollWidth - el.clientWidth;
-    if (extra > 1) throw Error(el.id + " scrolls horizontally by " + extra + " px");
+    if (extra > 1) throw Error(describe(el) + " scrolls horizontally by " + extra + " px");
+  }
+  function skill(label) {
+    const el = document.activeElement;
+    if (!el.matches("#rcSkill button") || el.textContent.trim() !== label) {
+      throw Error("Expected keyboard focus on " + label + ", reached " + describe(el));
+    }
+    check(el);
+    fits(el);
   }
   function selected(id) {
     const active = visible('nav button[aria-pressed="true"]').map(el => el.id);
@@ -58,6 +66,7 @@ async function inspectGrid() {
       pad.move(root, step === 1 ? 1 : 0, step === 1 ? 0 : 1, first);
       const el = pad.at(root);
       check(el);
+      if (!settings.contains(el)) throw Error("Controller left Race settings for " + describe(el) + " via " + path);
       path.push(el.parentElement.id);
       if (el === more.querySelector("summary")) break;
     }
@@ -100,7 +109,7 @@ async function inspectGrid() {
       check(el);
     }
   }
-  return { race, selected, garage, check: id => check($(id)) };
+  return { race, selected, garage, skill, check: id => check($(id)) };
 }
 
 async function visit(page, ui, hasGarage) {
@@ -123,6 +132,25 @@ async function visit(page, ui, hasGarage) {
   await click("practiceTab");
   await ui.evaluate(test => test.selected("practiceTab"));
   await reach("pcFree");
+  if (hasGarage) {
+    const values = () => page.locator("#balanceSetup select").evaluateAll(fields => fields.map(el => el.value));
+    const before = await values();
+    // A previous successful launch must not prevent a later dismissal from returning.
+    await page.locator("#config").evaluate(dialog => { dialog.returnValue = "driving"; });
+    await reach("pcSetup");
+    await click("pcSetup");
+    await page.locator("#config[open] #balanceSetup[open]").waitFor();
+    assert.equal(await page.locator("#assistsTab").getAttribute("aria-selected"), "true");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "rollBars");
+    await ui.evaluate(test => test.check("rollBars"));
+    await ui.evaluate(test => test.garage());
+    await click("dismiss");
+    await page.waitForFunction(() => document.activeElement.id === "pcSetup" && !document.querySelector("#config").open);
+    await ui.evaluate(test => test.selected("practiceTab"));
+    await ui.evaluate(test => test.check("pcSetup"));
+    assert.deepEqual(await values(), before);
+    assert.equal(await page.evaluate(() => window.__sttr.info().started), false);
+  }
   await click("trialTab");
   await ui.evaluate(test => test.selected("trialTab"));
   await click("btnSetup");
@@ -186,6 +214,13 @@ try {
       console.log(touch ? "Touch" : "Desktop", width, height, hasGarage ? "with private setup" : "standard setup");
       await page.setViewportSize({ width, height });
       await ui.evaluate(test => test.race());
+      await page.locator("#rcSkill button").first().focus();
+      for (const label of ["Adaptive", "Rookie", "Club", "Pro", "Extreme"]) {
+        if (label !== "Adaptive") await page.keyboard.press("Tab");
+        await ui.evaluate((test, name) => test.skill(name), label);
+      }
+      await page.keyboard.press("Shift+Tab");
+      await ui.evaluate(test => test.skill("Pro"));
       if ([320, 390, 568, 844, 1024, 1280].includes(width)) await visit(page, ui, hasGarage);
       assert.equal(await page.evaluate(() => Boolean(window.__sttr.info().started || window.peerAttempt)), false);
       assert.deepEqual(errors, []);

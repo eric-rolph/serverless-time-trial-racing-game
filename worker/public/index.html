@@ -170,7 +170,7 @@
     </div>
     <div id="pbLine"><svg class="icon"><use href="#clock"/></svg>Best <b id="gridBest">—</b><button id="watchBest" hidden>Watch</button></div>
     <div id="rivalLine" hidden>Ghost <b id="rivalName"></b><button id="clearRival" aria-label="Switch back to personal best ghost">Clear</button></div>
-    <div id="raceConfig" hidden aria-label="Race settings">
+    <div id="raceConfig" hidden aria-label="Race settings" data-pad-column>
       <div class="rcHead" hidden>
         <span class="rcBadge">AI Grid</span>
         <span id="rcBudgetHint" class="rcMeta"></span>
@@ -280,6 +280,7 @@
       <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Drive as long as you like</small></button>
       <div id="pcSurface" role="group" aria-label="Surface"><span><b>Surface</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
       <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>Past circuits</b><small id="pcPastNote">Drive circuits that are over</small></button>
+      <button type="button" id="pcSetup" aria-haspopup="dialog" aria-controls="config"><svg class="icon"><use href="#tune"/></svg><b>Setup test</b><small>Try roll bars and differential</small></button>
     </div>
   </section>
   <section id="board" hidden>

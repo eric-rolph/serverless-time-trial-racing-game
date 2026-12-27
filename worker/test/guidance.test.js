@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardRows, ghostPlan, goalLine, medalOf, medalTimes, nextGoal, nextMedal, placeOf, standingLine } from "../public/js/next-goal.js";
 import { adviceFor, plannedReference, QUIET_SEC, turnTimes, turnWindows } from "../public/js/lap-advice.js";
-import { Career, CAREER_KEY, outlinePath, packOutline } from "../public/js/career.js";
+import { Career, CAREER_KEY, careerRaceResult, outlinePath, packOutline } from "../public/js/career.js";
 import { guardNameBox, nameProblem, refereeState } from "../public/js/result-view.js";
 import { firstSteps, hintFor, HINTS, keyLine } from "../public/js/first-steps.js";
 import { challengeCard, challengeLink, challengeText, readChallenge } from "../public/js/challenge.js";
@@ -168,6 +168,33 @@ const circuit = (i) => ({ id: (0x1000 + i).toString(16).padStart(16, "0"), name:
   outline: packOutline(Array.from({ length: 90 }, (_, k) => [Math.cos(k / 14.3 + i) * 300, 0, Math.sin(k / 14.3) * 200])) });
 
 describe("career", () => {
+  it("credits completed laps at the flag, including a lapped finish and a shortened race", () => {
+    const store = memory(), track = { ...circuit(1), lengthM: 2000 };
+    const career = new Career(store);
+    career.drive(80_000);
+    const lapped = { pos: 4, finished: true, lapsDone: 8, lapsDown: 2 };
+    const first = career.race({ circuit: track, ...careerRaceResult(lapped, 8) });
+    expect(first).toContain("charge");
+    expect(first).not.toContain("km100");
+    const next = new Career(store);
+    expect(next.totals()).toMatchObject({ km: 96, races: 1, podiums: 0 });
+    const red = { pos: 2, finished: true, lap: 3, lapsDone: 2, lapsDown: 0 };
+    expect(next.race({ circuit: track, ...careerRaceResult(red, 3) })).toContain("km100");
+    next.race({ circuit: track, ...careerRaceResult({ pos: 1, finished: true, lapsDone: 10 }, 1) });
+    expect(new Career(store).totals()).toMatchObject({ km: 120, races: 3, wins: 1, podiums: 2 });
+  });
+
+  it("preserves retirement and rescue exclusions even in a frozen order", () => {
+    const career = new Career(null), track = circuit(2);
+    for (const retired of [true, false]) {
+      const row = { pos: 1, retired, finished: !retired, lapsDone: 5 };
+      const result = careerRaceResult(row, 5, !retired);
+      expect(result).toMatchObject({ finished: false, laps: 0 });
+      expect(career.race({ circuit: track, ...result })).toEqual([]);
+    }
+    expect(career.totals()).toMatchObject({ km: 0, races: 2, wins: 0, podiums: 0 });
+  });
+
   it("remembers three circuits and two races", () => {
     let now = 20000 * DAY; const store = memory(), career = new Career(store, () => now);
     for (const [i, ms, medal] of [[0, 129000, "bronze"], [1, 114000, "silver"], [2, 105000, "gold"]]) {

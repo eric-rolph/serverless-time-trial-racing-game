@@ -9,7 +9,7 @@ function page(...els) {
     body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c) } },
   };
   for (const el of els) Object.assign(el, {
-    matches: () => true, getClientRects: () => (el.gone ? [] : [1]), getBoundingClientRect: () => el.box, scrollIntoView: vi.fn(),
+    matches: () => true, closest: () => null, getClientRects: () => (el.gone ? [] : [1]), getBoundingClientRect: () => el.box, scrollIntoView: vi.fn(),
     focus() { doc.activeElement = el; }, click: vi.fn(), dispatchEvent: vi.fn(),
   });
   return { doc, menu: new PadMenu(doc), root: { contains: (el) => els.includes(el), querySelectorAll: () => els } };
@@ -32,6 +32,21 @@ describe("Menus with a controller", () => {
     expect(doc.activeElement).toBe(c);
     expect(menu.press(root)).toBe(true);
     expect(c.click).toHaveBeenCalledOnce();
+  });
+  it("goes down the settings column, then out to the footer, with sideways access to paint", () => {
+    const format = { box: box(120, 0) }, paint = { box: box(0, 10) };
+    const rules = { box: box(120, 50) }, drive = { box: box(120, 100) };
+    const { doc, menu, root } = page(format, paint, rules, drive);
+    const column = { contains: el => el === format || el === rules };
+    format.closest = rules.closest = selector => selector === "[data-pad-column]" ? column : null;
+    menu.take(format);
+    menu.move(root, 0, 1);
+    expect(doc.activeElement).toBe(rules);
+    menu.move(root, 0, 1);
+    expect(doc.activeElement).toBe(drive);
+    menu.take(format);
+    menu.move(root, -1, 0);
+    expect(doc.activeElement).toBe(paint);
   });
   it("presses the main button, not what a mouse pressed last", () => {
     const tab = { box: box(0, 0) }, go = { box: box(0, 50) }, { doc, menu, root } = page(tab, go);
