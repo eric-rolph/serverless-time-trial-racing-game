@@ -61,6 +61,15 @@ export class GridPractice {
     if (this.phase !== "live" && this.phase !== "lights") return;
     this.resumePhase = this.phase;
     this.pausedAt = this.now();
+    // Blur can reach us before the next draw or timer. Keep a partial
+    // command already on the tape, but never play a backlog of held
+    // throttle after the driver has let go during the interruption.
+    if (this.phase === "live" && this.pausedAt - this.zero - this.world.tick * STEP >= PERIOD) {
+      this.zero = this.pausedAt - this.world.tick * STEP;
+      this.next = Math.ceil(this.world.tick / GROUP);
+      this.queue.length = this.budget = 0;
+      this.latest = null;
+    }
     this.phase = "paused";
     this.change(this);
   }
@@ -86,13 +95,7 @@ export class GridPractice {
     // A local grid can wait for the driver. After a suspension, cut
     // only unplayed commands. Finish a partial group with the inputs
     // already on tape. Never race through a corner to catch up.
-    if (lag > 700) {
-      this.zero = now - this.world.tick * STEP;
-      this.next = Math.ceil(this.world.tick / GROUP);
-      this.queue.length = this.budget = 0;
-      this.latest = null;
-      return this.pause();
-    }
+    if (lag > 700) return this.pause();
     while (this.nextInputAt <= now) {
       const at = this.nextInputAt;
       const latest = at + PERIOD > now;
@@ -110,7 +113,23 @@ export class GridPractice {
       this.change(this);
     }
     const lag = this.collectDue(now);
-    if (this.phase === "live") this.budget = Math.min(100, lag);
+    if (this.phase !== "live") return;
+    // Match solo driving's 100-tick ceiling. At <10 fps a 100 ms
+    // budget used to accumulate delay on every draw until the grid
+    // paused. Skip whole, unplayed input slots on a slow draw only.
+    // Keep a partial command on the tape, the newest controls and
+    // the real timestamps of every surviving sample. A timer wake
+    // alone must never hide a genuine suspension from collectDue.
+    // The clock has no samples past the time limit. Never skip past
+    // the last command that can actually be driven.
+    const due = Math.min(lag, (raceTicks(this.revision) - this.world.tick) * STEP);
+    const skip = Math.max(0, Math.ceil((due - 250) / PERIOD));
+    if (skip) {
+      this.zero += skip * PERIOD;
+      this.queue.splice(0, skip);
+      this.next -= skip;
+    }
+    this.budget = due - skip * PERIOD;
   }
 
   step(onInput) {

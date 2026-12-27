@@ -5187,6 +5187,7 @@ online = onlineRoom({
   },
   event: eventKey, archive, replayOnly: !!pastCircuit,
   pausePractice: showGridPause,
+  observeHardware: () => input.observeOnlineHardware(),
   enabled: () => !started && !wet && !graphicsLost && !document.body.classList.contains("loading"),
   async prepare(r) {
     if (pastCircuit) throw Error("Replay only on past circuits.");
@@ -5250,6 +5251,7 @@ $("gridContinue").onclick = () => {
   gridPause.close();
   countIn();
 };
+$("gridLeave").onclick = () => online?.leavePractice();
 gridPause.oncancel = e => { e.preventDefault(); $("gridContinue").click(); };
 $("restart").onclick = $("again").onclick = restartSession;
 let resuming = false; // the menu closes to drive on, not to restart or to leave
@@ -5546,7 +5548,7 @@ const turnRecords = aids ? new TurnRecords(eventKey, guide.turns.length) : null;
 $("cueSetting").hidden = !cueAt;
 $("drivingLine").checked = aids;
 sessionPreferences(input);
-syncOptions();
+boardView(!$("board").hidden);
 $("closeCircuits").onclick = () => $("circuits").close();
 $("circuits").addEventListener("close", releaseSession);
 /** Circuits of the past with their final times. They can be driven, but nothing there is ranked. */
@@ -7943,7 +7945,9 @@ function pollGamepadUI(dtMs = 16.67) {
   }
 
   if (gridPause.open) {
-    if (southEdge || eastEdge || menuEdge) $("gridContinue").click();
+    if (navY) padMenu.move(gridPause, 0, navY, $("gridContinue"));
+    else if (southEdge && padMenu.at(gridPause) === $("gridLeave")) $("gridLeave").click();
+    else if (southEdge || eastEdge || menuEdge) $("gridContinue").click();
     return;
   }
 
@@ -8495,7 +8499,10 @@ function advance(dtMs, frameEndMs = Infinity) {
         fadeStartGantryForLap();
       }, 700);
     }
-    return;
+    // The local grid has already sampled all due commands on the GO
+    // paint. Use its budget now, so a slow second paint cannot erase
+    // the launch. Duels still follow the peer clock.
+    if (!match?.practice || match.phase !== "live" || countdownMs > 0) return;
   }
   if (frozen) return;
   // Recover a dropped render frame without dropping 400 Hz inputs. A long

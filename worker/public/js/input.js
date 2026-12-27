@@ -879,6 +879,13 @@ export class Input {
     return pads;
   }
 
+  // The 40 Hz controls timer can wake between two render frames. Take
+  // one current snapshot for that wake, including released or unplugged
+  // devices. The next paint still owns its usual begin/endFrame window.
+  observeOnlineHardware() {
+    this.onlineControls?.observePads(this._refreshPads(), this.hidShifts());
+  }
+
   setOnlineDriving(enabled) {
     this.onlineControls = enabled ? new OnlineControls(this._touch) : null;
     this.queuedBrake = enabled ? new QueuedKeyBrake() : null;
