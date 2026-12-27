@@ -1234,25 +1234,54 @@ class Actor {
     m.lookAt(AT.WORLD, lx, gy, lz, 7);
     copy(_v, m.hips.wp);
     const yaw = Math.atan2(lx - _v[0], lz - _v[2]);
-    this.balance(0, 0.36 * k);
-    this.balance(1, 0.36 * k);
+    // The arm on the leading foot side trails slightly. Start low
+    // before pushing off. Open the gloves and reach to check pitch
+    // through landing, then let the elbows fold back in.
+    const swing = (out, down, ahead, offset, curl, time) => {
+      for (let i = 0; i < 2; i++) {
+        const sign = sg(i), lead = sign * s;
+        m.hand(i, AT.CHEST, [sign * (out - 0.018 * lead), down + 0.018 * lead, ahead + offset * lead],
+          [sign * 0.14, -0.82, 0.56], [-sign * 0.84, -0.42, -0.32], time * (1 - 0.04 * lead),
+          { grip: curl, pole: [sign * 0.52, -1, -0.93] });
+      }
+    };
+    // Quiet the idle sway as the driver braces. Bring it back across
+    // the recovery so it cannot switch on at full amplitude at touchdown.
+    m.alert.to(0, 0.34 * k);
+    swing(0.332, -0.332, 0.19, 0.026, "tips", 0.285 * k);
     if (!this.shut) {
       m.pelvis(AT.CAR, [s * 0.665, this.podY(0.6, 0.15) + 0.74, this.bare ? 0.03 : 0.155], Math.PI / 2 * s, 0.28, 0, 0.36 * k);
     } else m.pelvis(AT.CAR, [0, line(NOSE, 1.9) + 0.74, 1.98], 0, 0.28, 0, 0.36 * k);
     m.bend(0.40, 0, 0, 0.34 * k);
     yield 0.36 * k;
+    // Transfer the weight off the seat side before the ballistic arc.
+    // Keep each shoe anchored during this short extension.
+    const push = fast ? 0.106 : 0.135;
+    if (this.shut) m.pelvis(AT.CAR, [0, line(NOSE, 1.9) + 0.806, 2.04], 0, 0.22, 0, push);
+    else m.pelvis(AT.CAR, [s * 0.726, this.podY(0.6, 0.15) + 0.806, this.bare ? 0.03 : 0.155], Math.PI / 2 * s, 0.22, 0, push);
+    m.bend(0.34, 0, 0, push);
+    swing(0.344, 0.055, 0.489, -0.038, "open", 0.35);
+    yield push;
     this.mark("jump");
     const tf = m.leap(lx, gy, lz, yaw, 0.80);
-    for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.12, -0.70, 0.10], sg(i) * 0.1, tf * 0.42, { pitch: 0.25 });
+    for (let i = 0; i < 2; i++) {
+      const lead = s * sg(i);
+      m.foot(i, AT.PELVIS, [sg(i) * 0.12, -0.697 - 0.037 * lead, 0.093 + 0.046 * lead], sg(i) * 0.1, tf * 0.42, { pitch: 0.24 - 0.064 * lead });
+    }
     m.bend(0.30, 0, 0, tf);
-    yield tf * 0.45;
-    yield* this.land(lx, gy, lz, yaw, tf * 0.5);
+    yield tf * 0.54;
+    swing(0.384, -0.284, 0.266, 0.033, "soft", tf * 0.56);
+    yield* this.land(lx, gy, lz, yaw, tf * 0.5, swing);
   }
   /** Feet first, knees give, then up. */
-  *land(lx, gy, lz, yaw, d) {
+  *land(lx, gy, lz, yaw, d, swing = null) {
     const m = this.m, sg = (i) => (i ? -1 : 1);
-    for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.125, -0.80, 0.03], sg(i) * 0.1, d, { pitch: 0.05 });
+    for (let i = 0; i < 2; i++) {
+      const lead = swing ? this.side * sg(i) : 0;
+      m.foot(i, AT.PELVIS, [sg(i) * 0.125, -0.80, 0.03 + lead * 0.045], sg(i) * 0.1, d, { pitch: 0.05 });
+    }
     yield* this.until(() => m.landed, 1.5);
+    if (swing) m.alert.to(1, 0.58);
     this.mark("on the ground");
     this.onGround = true;
     this.st.out = true;
@@ -1265,6 +1294,7 @@ class Actor {
     const low = this.cond === "ok" ? 0.60 : 0.50;
     m.pelvis(AT.WORLD, [mix(m.hips.wp[0], lx, 0.7), gy + low, mix(m.hips.wp[2], lz, 0.7)], yaw, 0.34, 0, 0.24);
     m.bend(0.45, 0, 0, 0.22);
+    swing?.(0.370, 0.065, 0.508, 0.023, "open", 0.262);
     yield 0.24;
     m.onFeet(0.62);
     m.bend(0.06, 0, 0, 0.6);
