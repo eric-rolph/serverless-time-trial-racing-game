@@ -211,7 +211,7 @@ function lift(S, k) {
   S.do(quick ? 0.4 : 1.0, () => S.say("doctor", quick ? (k.bleeds ? "He's bleeding. Out, now." : "He can't wait. Out, now.") : "On my count. Three, two, one, up.")); S.do(1.2 * q, () => doc.hand(R, S.put(1.34, 1.24, 0.80), 1.0, "OPEN")); S.do(4.4 * q, () => doc.hand(R, S.put(1.32, 1.32, 0.78), 2.0 * q, "OPEN"));
   S.do(7.2 * q, () => doc.hand(R, null, 0.9));
   if (awake) S.do(5.2, () => S.m.eyes.to(0.35, 0.5));
-  return { d: quick ? 7.0 : 9.4, front: true, later: k.trapped ? "Twenty minutes later" : "", then: awake ? null : (side, e) => wall(S, ["s1", "s2", "s3"], 0, -0.3, 2.9, 3.1, e, true), see: [watch(S), [0, 1.35, 0.1]], cams: [
+  return { d: quick ? 7.0 : 9.4, steadyHands: true, front: true, later: k.trapped ? "Twenty minutes later" : "", then: awake ? null : (side, e) => wall(S, ["s1", "s2", "s3"], 0, -0.3, 2.9, 3.1, e, true), see: [watch(S), [0, 1.35, 0.1]], cams: [
     { from: [1.5, 2.25, 8.8], to: [1.2, 2.15, 8.2], at: [0.05, 1.10, 0.1], fov: 21 },
     { from: [-2.2, 2.25, 8.6], to: [-1.9, 2.15, 8.0], at: [0.05, 1.10, 0.1], fov: 21 },
     { from: [3.6, 2.5, 7.6], to: [3.3, 2.4, 7.0], at: [0.05, 1.10, 0.1], fov: 22 } ] };
@@ -242,7 +242,7 @@ function strapped(S, k) {
   const y0 = b.y, r0 = b.roll, p0 = b.pitch; S.every((t) => { const u = ease((t - 3.9) / 2.3); b.roll = mix(r0, r0 * 0.35, u); b.pitch = mix(p0, p0 * 0.8, u); b.y = mix(y0, y0 + 0.553, ease((t - 3.9) / 2.3)); });
   S.do(3.85, () => { for (const p of [a, c, e, f]) { p.pose("CARRY", 2.35); } });
   S.do(6.6, () => { for (const p of [a, c, e, f]) p.look(S.put(b.x, 1.3, b.z + 9)); });
-  return { d: 7.4, see: [S.onBed(0, 0.25, -0.75), S.onBed(0, 0.6, 0)], cams: [
+  return { d: 7.4, steadyHands: true, see: [S.onBed(0, 0.25, -0.75), S.onBed(0, 0.6, 0)], cams: [
     { from: [b.x - 2.6, 2.15, b.z + 7.4], to: [b.x - 2.3, 2.05, b.z + 6.9], at: [b.x, 0.62, b.z - 0.1], fov: 24 },
     { from: [b.x + 3.2, 2.15, b.z + 7.2], to: [b.x + 2.9, 2.05, b.z + 6.7], at: [b.x, 0.62, b.z - 0.1], fov: 24 },
     { from: [b.x + 6.5, 2.1, b.z + 3.0], to: [b.x + 6.1, 2.0, b.z + 2.8], at: [b.x, 0.62, b.z - 0.1], fov: 24 } ] };
