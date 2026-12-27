@@ -2708,7 +2708,7 @@ function renderPitHud(snap) {
   } else if (snap.state === "released") {
     badge = "Go";
     limitTxt = snap.limiterActive ? `${snap.speedLimitKmh} km/h` : "Pit exit";
-    msg = snap.stopPrecisionGrade ? `Stopped for ${(snap.serviceDuration || PIT_SERVICE_DURATION_SEC).toFixed(1)} s` : "Watch the cars at the pit exit";
+    msg = snap.stopPrecisionGrade ? `Stopped for ${(snap.stoppedSeconds || snap.serviceDuration || PIT_SERVICE_DURATION_SEC).toFixed(1)} s` : "Watch the cars at the pit exit";
     cls = "go";
   } else if (snap.state === "in_box") {
     badge = "Your box";

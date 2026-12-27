@@ -15,7 +15,7 @@ Use **Actions → Simulation checks → Run workflow** in the public repository.
 | `audit` | Check the [physics reference library](PHYSICS-REFERENCES.md), real Apex repeats and any matched measurements. Calibration can be pending. |
 | `reference` | Require a measured cross-simulator comparison. Fails when the paired data is missing. |
 | `browsers` | Chrome and Firefox on one Linux runner. Check a two-car retirement and a complete four-car race with real local WebRTC, matching outcomes, state and incident replays. |
-| `pits` | 18 ten-lap, seven-rival fields. Check swept car bodies at pit entry, in the lane and on rejoin. Require stationary service, speed compliance and lap counts. |
+| `pits` | 24 ten-lap, seven-rival fields across Club, GP, rotation 916937 and the latest checked-in rotation. Check swept car bodies at pit entry, in the lane and on rejoin. Require stationary service, speed compliance and lap counts. |
 | `feedback` | GP guide lap with simulated force feedback and pad motors, speed response, neutral after pause and crash recovery. No input devices required. |
 | `feet` | Two independent sets of 16 rescue scenes. Require enough visible door transitions and check midsole jumps, speed, height and penetration against [the measured baselines](QUALITY.md#foot-placement-at-vehicle-doors). |
 | `baseline`, `all` | The established seven jobs or all sixteen jobs including `audit`. |

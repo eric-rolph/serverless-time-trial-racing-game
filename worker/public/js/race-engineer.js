@@ -1142,7 +1142,8 @@ export class RaceEngineerDirector {
     this._damageBoxLatched = false;
     this._boxConfirmed = false;
     if (!this.enabled) return null;
-    const dur = Number.isFinite(pitSnap?.serviceDuration) ? pitSnap.serviceDuration.toFixed(1) : "2.5";
+    const seconds = pitSnap?.stoppedSeconds ?? pitSnap?.serviceDuration;
+    const dur = Number.isFinite(seconds) ? seconds.toFixed(1) : "2.5";
     const grade = pitSnap?.stopPrecisionGrade || "good";
     // Name the compound actually fitted (never "slicks" when we just bolted on wets/inters).
     const tyreLbl = normalizeCompoundLabel(
