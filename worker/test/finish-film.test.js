@@ -4,6 +4,7 @@ import { Group, PerspectiveCamera, Vector3, Quaternion } from "../public/vendor/
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { FinishRoute, reception } from "../public/js/finish-route.js";
+import { kit } from "../public/js/driver-figure.js";
 import { DriverScene } from "../public/js/driver-scene.js";
 import { FinishFilm } from "../public/js/finish-film.js";
 import { Welcome } from "../public/js/finish-crew.js";
@@ -86,6 +87,13 @@ describe("cooldown lap", () => {
     const model = { position: new Vector3(), quaternion: new Quaternion(), userData: {} };
     const camera = new PerspectiveCamera(55, .56, .05, 200);
     const shots = new Set(), phases = [];
+    const { V, sub, turn, unit, dot } = kit;
+    let raised = 1, lifting = 1, grips = 0;
+    function alignment(b, l) {
+      const forearm = unit(V(), sub(V(), l.wrist, l.elbow));
+      const knuckles = turn(V(), b.rot[l.b.hand], l.arm0);
+      return dot(forearm, knuckles);
+    }
     film.toPits();
     for (let i = 0; i < 620 && !film.done; i++) {
       const state = film.advance(.08);
@@ -93,9 +101,29 @@ describe("cooldown lap", () => {
       model.quaternion.fromArray(state.quat);
       film.frame(.08, model, camera);
       if (film.driver && phases.at(-1) !== film.driver.phase) phases.push(film.driver.phase);
+      const phase = film.driver?.phase;
+      if (phase === "punches the air" || phase === "waves") {
+        const b = drivers.actors.find(a => a.on).m.body;
+        raised = Math.min(raised, alignment(b, b.right));
+      }
+      if (phase === "helmet off") {
+        const { body, props } = drivers.actors.find(a => a.on).m;
+        const inverse = kit.qinv(kit.Q(), props.helmet.wq);
+        let onRim = 0;
+        for (const l of body.limbs) {
+          lifting = Math.min(lifting, alignment(body, l));
+          // During the two-handed lift, check the solved palm in shell space.
+          const p = turn(V(), inverse, sub(V(), l.palm, props.helmet.wp));
+          if (Math.hypot(p[0] - l.s * .14, p[1] + .045, p[2] - .025) < .01 && l.short < .005) onRim++;
+        }
+        if (onRim === 2) grips++;
+      }
       shots.add(film.shot);
       if (!Number.isFinite(film.focus + camera.fov)) throw Error(film.shot);
     }
+    expect(raised).toBeGreaterThan(Math.cos(Math.PI / 6));
+    expect(lifting).toBeGreaterThan(Math.cos(Math.PI / 3));
+    expect(grips).toBeGreaterThan(8);
     expect(film.driver.done).toBe(true);
     expect(film.driver.landed).toBe(true);
     const actions = ["hands on the halo", "on the side of the car", "wheel on", "helmet off", "balaclava off", "jump", "on the ground", "punches the air", "waves", "home"];

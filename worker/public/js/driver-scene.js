@@ -1116,14 +1116,15 @@ class Actor {
     this.face = this.carYaw + s * .36;
     m.lookAt(AT.CAR, s * 1.9, 1.54, 2.5, 5);
     yield .85;
+    m.body.right.greeting = true;
     if (level >= 3) {
       this.mark("punches the air");
       for (let i = 0; i < level - 1; i++) {
-        m.hand(1, AT.CHEST, [-.29, .31, .24], [.90, .25, .24], [0, .9, -.2], .3,
+        m.hand(1, AT.CHEST, [-.32, .425, .31], [.17, .94, .25], [.8, .05, -.62], .36,
           { grip: "fist", pole: [-.62, -.9, -.25] });
-        yield .34;
-        m.hand(1, AT.CHEST, [-.28, .68, .13], [.65, .1, -.45], [0, .9, -.18], .28,
-          { grip: "fist", pole: [-.77, -.1, -.6] });
+        yield .39;
+        m.hand(1, AT.CHEST, [-.39, .81, .22], [-.18, 1, .26], [.8, .05, -.62], .29,
+          { grip: "fist", pole: [-.79, -.38, -.34] });
         yield .45;
       }
     }
@@ -1715,16 +1716,16 @@ class Actor {
     yield 0.3;
     for (let i = 0; i < 2; i++) {
       const s = i ? -1 : 1;
-      m.hand(i, AT.HELMET, [s * 0.140, -0.050, 0.020], [-s * 0.12, 0.92, 0.3], [-s, 0, 0], 0.42, { grip: "open", pole: [s, -0.5, 0.1] });
+      m.hand(i, AT.HELMET, [s * 0.140, -0.045, 0.025], [-s * .15, .78, -.6], [-s, -.13, .05], .42, { grip: "open", pole: [s * .21, -.92, .9] });
     }
     yield 0.48;
     m.sNod.v += 0.6;
     m.lookFree(4);
     m.attach("helmet", AT.HAND_L);
     this.unhelmed = true;
-    m.carry("helmet", 0, AT.CHEST, [0, 0.700, 0.050], kit.euler(_q, 0, -0.30, 0), 0.62);
+    m.carry("helmet", 0, AT.CHEST, [0, 0.700, 0.050], kit.euler(_q, 0, -0.30, 0), 0.62, { pole: [.24, -.86, .88] });
     yield 0.60;
-    m.carry("helmet", 0, AT.CHEST, [0.02, 0.300, 0.420], kit.euler(_q, 0, 0.35, 0), 0.55);
+    m.carry("helmet", 0, AT.CHEST, [0.02, 0.300, 0.420], kit.euler(_q, 0, 0.35, 0), 0.55, { pole: [.54, -.92, .21] });
     yield 0.52;
     m.shake(2, 0.10, 0.6);
     if (m.holdsGlove(1)) {

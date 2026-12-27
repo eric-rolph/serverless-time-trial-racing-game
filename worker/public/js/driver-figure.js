@@ -673,6 +673,17 @@ export class Body {
     fromAxes(_q, _a, _c, h);
     qmul(rot[l.b.fore], _q, l.back);
     copy(pos[l.b.fore], l.elbow);
+    // A free greeting has no handle or palm target to support. Keep
+    // the knuckles over the forearm even as the elbow changes direction.
+    if (l.greeting) {
+      const bend = Math.acos(clamp(dot(_a, _e), -1, 1));
+      const limit = .50 - .24 * l.curl;
+      if (bend > limit) {
+        unit(_x1, cross(_x1, _a, _e));
+        spin(_e, _e, _x1, limit - bend);
+        spin(_f, _f, _x1, limit - bend);
+      }
+    }
     cross(_b, _e, _f);
     fromAxes(_r, _e, _f, _b);
     qmul(rot[l.b.hand], _r, l.handBack);
@@ -1009,6 +1020,7 @@ export class Mover {
     set(h.p, 0, 0, 0);
     h.q.set([0, 0, 0, 1]);
     this.body.stiff = this.body.tight = this.body.close = false;
+    this.body.right.greeting = false;
     for (const l of this.body.limbs) {
       l.bendA.fill(0);
       l.bendL.fill(0);
@@ -1095,6 +1107,7 @@ export class Mover {
   /** Feet on the ground again under their own control; comes up from whatever pose it was. */
   onFeet(d = 0.7) {
     this.body.stiff = this.body.tight = this.body.close = false;
+    this.body.right.greeting = false;
     for (let i = 0; i < 2; i++) {
       const e = this.feet[i], g = this.gait[i];
       if (e.auto) continue;
