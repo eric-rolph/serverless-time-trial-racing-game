@@ -115,6 +115,17 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+// Only full laps after the stop are available to recover its measured cost.
+function stopBudget(ctx, cached) {
+  const total = ctx?.totalLaps ?? cached?.totalLaps;
+  const remaining = ctx?.lapsRemaining ?? (total - ctx?.playerLap + 1);
+  const laps = Number.isFinite(remaining) ? Math.max(0, Math.floor(remaining) - 1) : null;
+  const loss = ctx?.pitLossSec;
+  const required = laps > 0 && Number.isFinite(loss) && loss > 0 ? loss / laps : null;
+  const sprint = total > 0 && total < STOP_LAPS;
+  return { laps, required, sprint };
+}
+
 function normalizeCompoundLabel(raw, wet = false) {
   if (typeof raw === "string" && raw.trim()) {
     const k = raw.trim().toLowerCase();
@@ -361,7 +372,11 @@ export class StrategyAdvisor {
       let bestBehindCode = "";
       for (let i = 0; i < standings.length; i++) {
         const row = standings[i];
-        if (!row || row.isPlayer || !Number.isFinite(row.gapSec)) continue;
+        if (!row || row.isPlayer || row.retired || !Number.isFinite(row.gapSec)) continue;
+        if (row.finished || row.inPit || row.pitPhase && row.pitPhase !== "track") {
+          if (row.gapSec <= projGap) aheadCount++;
+          continue;
+        }
         if (row.gapSec <= projGap) {
           aheadCount++;
           const diff = projGap - row.gapSec;
@@ -391,10 +406,10 @@ export class StrategyAdvisor {
       const basePos = Number.isFinite(ctx?.playerPos) ? ctx.playerPos : (cached?.playerPos || 1);
       out.rejoinPos = Math.max(1, basePos | 0);
     }
-    const wear = Number.isFinite(ctx?.tireWear) ? ctx.tireWear : (cached?.tireWear ?? 0);
-    out.undercut = typeof ctx?.undercutAvailable === "boolean"
-      ? ctx.undercutAvailable
-      : (Number.isFinite(out.aheadGapSec) ? (out.aheadGapSec > 0.7 && out.aheadGapSec <= 3.8) : wear >= 0.42);
+    // Nearby traffic can be a lap down. Proximity does not predict a pass.
+    const budget = stopBudget(ctx, cached);
+    out.undercut = ctx?.undercutAvailable === true && budget.required != null && !budget.sprint
+      && ctx.freshTyreGainSec > budget.required && !ctx.neutral && ctx.canRepair !== false;
     return out;
   }
 
@@ -460,16 +475,25 @@ export class StrategyAdvisor {
   }
 
   formatPitQuery(ctx = null, cached = null) {
+    if (ctx?.inPit) return "You're in the pit lane. Watch the exit.";
+    if (ctx?.totalLaps === 0) return "No race rejoin to predict.";
+    if (!(ctx?.pitLossSec > 0)) return "We can't call the rejoin yet.";
     const r = this.projectPitRejoin(ctx, cached);
-    const loss = r.pitLossSec.toFixed(0), laps = ctx?.totalLaps ?? cached?.totalLaps ?? 0;
-    let place;
-    if (r.aheadCode && Number.isFinite(r.aheadGapSec)) place = `P${r.rejoinPos}, ${r.aheadGapSec.toFixed(1)} behind ${r.aheadCode}`;
-    else if (r.behindCode && Number.isFinite(r.behindGapSec)) place = `P${r.rejoinPos}, ${r.behindGapSec.toFixed(1)} ahead of ${r.behindCode}`;
-    else place = `P${r.rejoinPos} with a clear road`;
-    if (laps > 0 && laps < STOP_LAPS) return `A stop costs ${loss} seconds. In a race this short it only pays if the car is broken.`;
-    if (r.undercut) return `A stop costs ${loss} seconds and puts you ${place}. New tyres could win you the place.`;
-    if (Number.isFinite(r.aheadGapSec) && r.aheadGapSec <= 0.7) return `A stop costs ${loss} seconds and puts you ${place}. You would come out in traffic.`;
-    return `A stop costs ${loss} seconds and puts you ${place}.`;
+    const budget = stopBudget(ctx, cached);
+    const cost = `A stop costs ${r.pitLossSec.toFixed(1)} seconds.`;
+    const front = r.aheadCode && Number.isFinite(r.aheadGapSec) ? r.aheadGapSec : Infinity;
+    const rear = r.behindCode && Number.isFinite(r.behindGapSec) ? r.behindGapSec : Infinity;
+    const near = Math.min(front, rear);
+    let place = ` Expected P${r.rejoinPos}.`;
+    if (Number.isFinite(near)) {
+      const where = front <= rear ? "behind " + r.aheadCode : "ahead of " + r.behindCode;
+      place += ` You'd come out ${near.toFixed(1)} seconds ${where}.`;
+      if (near <= 0.7) place += " Watch the traffic.";
+    }
+    if (budget.laps === 0) return cost + place + " Final lap. No time to recover a stop.";
+    if (budget.sprint) return cost + place + " In a race this short, only stop for damage.";
+    if (r.undercut && near > 0.7) return cost + place + " New tyres could win you the place.";
+    return cost + place;
   }
 
   formatTiresQuery(ctx = null, cached = null) {
@@ -501,11 +525,15 @@ export class StrategyAdvisor {
       : (fTemp < 68 && rTemp < 68)
         ? "still cold"
         : "at a good temperature";
-    const laps = ctx?.totalLaps ?? cached?.totalLaps ?? 0;
-    const wearRead = lifePct < 0 ? ""
-      : lifePct <= 24 ? ` Only ${lifePct}% left, ${laps >= STOP_LAPS ? "they won't last" : "go easy on them"}.`
-        : lifePct <= 48 && laps >= STOP_LAPS ? ` ${lifePct}% left, a stop would pay now.`
-          : ` ${lifePct}% left.`;
+    const budget = stopBudget(ctx, cached);
+    let wearRead = lifePct < 0 ? "" : ` ${lifePct}% left.`;
+    if (lifePct >= 0 && lifePct <= 48) {
+      if (budget.laps === 0 && ctx?.totalLaps > 0) wearRead += " Final lap. Look after them.";
+      else if (lifePct <= 24) wearRead += " Go easy on them.";
+      else if (!budget.sprint && budget.required != null && !ctx?.inPit && ctx?.canRepair !== false) {
+        wearRead += ` A stop would cost us ${budget.required.toFixed(1)} seconds per lap to recover.`;
+      }
+    }
 
     let flatSpot = Number.isFinite(ctx?.flatSpot) ? ctx.flatSpot : (cached?.flatSpot ?? 0);
     if (ctx?.flatSpots && ctx.flatSpots.length) {
@@ -519,7 +547,8 @@ export class StrategyAdvisor {
     const rwDmg = Number.isFinite(ctx?.rearWingDamage) ? clamp(ctx.rearWingDamage, 0, 1) : (cached?.rearWingDamage ?? 0);
     const bodyDmg = Number.isFinite(ctx?.damage) ? clamp(ctx.damage, 0, 1) : (cached?.damage ?? 0);
     let dmgNote = "";
-    if (fwDmg >= 0.35) dmgNote = " The front wing is badly damaged, come in for a new one.";
+    if (fwDmg >= 0.35) dmgNote = ctx?.canRepair === false || ctx?.inPit
+      ? " The front wing is badly damaged." : " The front wing is badly damaged, come in for a new one.";
     else if (fwDmg >= 0.08) dmgNote = " The front wing has a small knock.";
     else if (rwDmg >= 0.12) dmgNote = " The rear wing is damaged, careful in fast corners.";
     else if (bodyDmg >= 0.15) dmgNote = " The car has some damage.";
@@ -533,10 +562,12 @@ export class StrategyAdvisor {
     }
     const wet = Boolean(ctx?.wet ?? cached?.wet);
     const comp = normalizeCompoundLabel(ctx?.nextCompound || ctx?.compound || cached?.compound, wet);
-    const fwDmg = Number.isFinite(ctx?.frontWingDamage) ? clamp(ctx.frontWingDamage, 0, 1) : (cached?.frontWingDamage ?? 0);
-    return fwDmg >= 0.15
-      ? `Come in this lap. New ${comp.toLowerCase()} and a new front wing are ready.`
-      : `Come in this lap. New ${comp.toLowerCase()} are ready.`;
+    let message = `Come in this lap. New ${comp.toLowerCase()} are ready.`;
+    if (ctx?.repairSec > 0) {
+      const job = ctx.wingSwapActive ? "Front wing change" : "Bodywork repair";
+      message += ` ${job} required. That adds ${ctx.repairSec} seconds.`;
+    }
+    return message;
   }
 }
 
@@ -1024,7 +1055,8 @@ export class RaceEngineerDirector {
     if (norm !== "gap" && norm !== "pit" && norm !== "tires" && norm !== "box") return null;
 
     const t = this._resolveTimeSec(timeSec);
-    if ((t - this._lastQueryTime) < QUERY_DEBOUNCE_SEC) return null;
+    // An explicit order can be changed faster than ordinary radio queries.
+    if (t - this._lastQueryTime < QUERY_DEBOUNCE_SEC && !(norm === "box" && typeof ctx?.box === "boolean")) return null;
     this._lastQueryTime = t;
 
     let msg = "";
@@ -1047,6 +1079,9 @@ export class RaceEngineerDirector {
       msg = this.strategy.formatTiresQuery(ctx, this._cachedTel);
       chime = "query";
       emotion = "calm";
+    } else if (ctx?.inPit || ctx?.canRepair === false) {
+      msg = ctx?.inPit ? "You're already in the pit lane." : "No pit service in this session.";
+      code = "pit_unavailable";
     } else {
       const nextBox = (ctx && typeof ctx.box === "boolean") ? ctx.box : !this._boxConfirmed;
       this._boxConfirmed = nextBox;
@@ -1153,7 +1188,7 @@ export class RaceEngineerDirector {
     let msg;
     let emotion = "reassuring";
     if (grade === "pinpoint") {
-      msg = `${dur} seconds, right on the marks. Great stop, push now.`;
+      msg = `${dur} seconds, right on the marks. Watch the pit exit.`;
       emotion = "excited";
     } else if (grade === "long") {
       msg = `${dur} seconds. You stopped a little off the marks. Go, go.`;
@@ -1433,7 +1468,11 @@ export class RaceEngineerDirector {
     if (!this.enabled || !text || this.muted || (this.still && !isPreview) || !this.voiceEnabled) return false;
 
     const prio = clamp(Math.round(Number.isFinite(priority) ? priority : 1), 1, 5);
-    if (this._speaking && !(prio > this._speakingPriority || prio >= ENGINEER_PRIORITY.SPOTTER)) {
+    // The crew just took a different order. Never finish saying the old
+    // compound, even when both confirmations have the same priority.
+    const order = opts?.category === "query_box" && opts.code !== "pit_unavailable";
+    const replacesOrder = order && this._speakingOrder && prio === this._speakingPriority;
+    if (this._speaking && !replacesOrder && !(prio > this._speakingPriority || prio >= ENGINEER_PRIORITY.SPOTTER)) {
       return false;
     }
 
@@ -1450,6 +1489,8 @@ export class RaceEngineerDirector {
     const synth = getSpeechSynth();
     if (!useNeural && !synth) return false;
 
+    // Invalidate old completion callbacks before cancel() can invoke them.
+    const token = ++this._speechToken;
     if (this._speaking) {
       if (this._speakWatchdog !== null) {
         clearTimeout(this._speakWatchdog);
@@ -1467,7 +1508,7 @@ export class RaceEngineerDirector {
       // if it never gets to speak, its finish() closes it exactly once.
     }
 
-    const token = ++this._speechToken;
+    this._speakingOrder = order;
     this._speaking = true;
     this._speakingPriority = prio;
 
