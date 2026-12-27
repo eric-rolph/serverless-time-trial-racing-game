@@ -30,6 +30,8 @@ describe("online grid paint", () => {
   it.each(["club", "gp", "rot-916936", "rot-916937"])("matches both online starts on %s and restores the offline grid", name => {
     const track = load(name), { group, line, batch, set } = paint(track);
     const original = batch.instanceMatrix.array.slice(), checker = line.position.clone();
+    const lanes = batch.geometry.attributes.aGridLane, offline = lanes.array.slice();
+    expect(lanes.isInstancedBufferAttribute).toBe(true);
     const matrix = new THREE.Matrix4();
     const yaw = new DataView(track.tris.buffer, track.tris.byteOffset + track.tris.byteLength + 4, 4).getFloat32(0, true);
     expect(batch.count).toBe(8);
@@ -45,6 +47,8 @@ describe("online grid paint", () => {
         const lane = count === 2 ? Math.min(2.3, track.width[s] * .23)
           : i < 2 ? Math.min(3.5, track.width[s] / 2 - 1.3) : 1.16;
         const lat = lane * (i % 2 ? 1 : -1);
+        expect(lanes.getX(i)).toBeCloseTo(lat, 5);
+        expect(lanes.getY(i)).toBeCloseTo(2 / track.width[s], 6);
         const up = vec(track.up[s]), tangent = vec(track.tangent[s]);
         const side = new THREE.Vector3().crossVectors(up, tangent).normalize();
         const expected = vec(track.center[s]).addScaledVector(up, .9).addScaledVector(side, lat);
@@ -65,6 +69,7 @@ describe("online grid paint", () => {
     set(0);
     expect(batch.count).toBe(8);
     expect(batch.instanceMatrix.array).toEqual(original);
+    expect(lanes.array).toEqual(offline);
     expect(line.position).toEqual(checker);
   });
 

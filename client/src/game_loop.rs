@@ -81,7 +81,16 @@ pub fn interpolate(prev: &SimState, curr: &SimState, alpha: f32) -> RenderPose {
         let (a, b) = (&prev.wheels[i], &curr.wheels[i]);
         wheels[i] = WheelState {
             pos: lerp3(a.pos, b.pos, t),
-            spin_angle: lerp(a.spin_angle, b.spin_angle, t),
+            // The kernel wraps at ±pi. Interpolate across the seam.
+            spin_angle: {
+                let delta = b.spin_angle - a.spin_angle;
+                let shortest = if delta.abs() > std::f32::consts::PI {
+                    delta - std::f32::consts::TAU.copysign(delta)
+                } else {
+                    delta
+                };
+                a.spin_angle + shortest * t
+            },
             steer_angle: lerp(a.steer_angle, b.steer_angle, t),
             susp_compression: lerp(a.susp_compression, b.susp_compression, t),
             slip_ratio: lerp(a.slip_ratio, b.slip_ratio, t),
@@ -525,6 +534,18 @@ mod tests {
     }
 
     // -- interpolation ------------------------------------------------------
+
+    #[test]
+    fn wheel_spin_crosses_the_seam_in_both_directions() {
+        let mut a = SimState::default();
+        let mut b = SimState::default();
+        for sign in [-1.0_f32, 1.0] {
+            a.wheels[0].spin_angle = sign * 3.13;
+            b.wheels[0].spin_angle = -sign * 3.13;
+            let midpoint = interpolate(&a, &b, 0.5).wheels[0].spin_angle;
+            assert!((midpoint - sign * std::f32::consts::PI).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn interpolation_lerps_position_and_wheels() {

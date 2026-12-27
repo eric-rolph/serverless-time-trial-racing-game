@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { circuitGuide, parseTrack } from "../public/js/track.js";
+import { circuitGuide, parseTrack, surfaceGuide } from "../public/js/track.js";
 
 function loadCircuit(name) {
   const path = new URL("../../assets/tracks/" + name + "/track.bin", import.meta.url);
@@ -13,6 +13,26 @@ function distanceToEntry({ distance, length }, { start, index, fraction }) {
 }
 
 describe("circuit guide", () => {
+  // Metres left from Road.line[] after native road_load at 8779a91
+  // (Box3D 540ea38, FP contraction off). Include an entry, apex, exit,
+  // chicane and a braking approach spanning the timing line.
+  it.each([
+    ["rot-916938", 107, 2.46276546, { 107: 1.04698741, 153: -2.04554176, 167: -5.71549988, 189: 1.78151083 }],
+    ["rot-916936", 129, -2.54154158, { 129: -1.08961856, 175: 1.74887013, 189: 5.94255590, 213: 3.21949387 }],
+    ["rot-916937", 52, -1.97854817, { 52: -0.74032462, 99: 1.76329827, 112: 5.04921150, 149: -0.86669439 }],
+    ["week-902651", 601, -1.47381639, { 601: -0.63195008, 109: -1.35614395, 119: -5.00978708, 136: 4.40126801 }],
+    ["dev3", 376, 2.48887181, { 376: 1.43813217, 0: 1.88924980, 1: 2.31254935, 43: -1.43548334 }],
+  ])("matches the native groove on %s without moving the pilot or brake cues", (name, i, pilot, samples) => {
+    const track = loadCircuit(name), driver = circuitGuide(track), surface = surfaceGuide(track);
+    expect(driver.lineOff[i]).toBeCloseTo(pilot, 5);
+    for (const [station, metres] of Object.entries(samples)) {
+      expect(surface.lineOff[station]).toBeCloseTo(metres, 5);
+    }
+    expect(surface.turns).toEqual(driver.turns);
+    expect(surface.boards).toEqual(driver.boards);
+    expect(surface.brake).toEqual(driver.brake);
+  });
+
   it.each([["club",1876.42,10],["gp",4158.56,11],["week-902651",3105.25,14]])(
     "includes sustained fast bends on %s without adding braking boards", (name, length, turns) => {
       const guide = circuitGuide(loadCircuit(name));

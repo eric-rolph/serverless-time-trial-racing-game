@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Input, quantize, sanitizeSteerSettings } from "../public/js/input.js";
+import { Input, quantize, quantizeOnline, sanitizeSteerSettings } from "../public/js/input.js";
 
 let db;
 let pads;
@@ -122,6 +122,51 @@ describe("Input.sample() with NaN gamepad axes and triggers", () => {
     expect(q.throttle).toBe(0);
     expect(q.brake).toBe(0);
     expect(q.flags).toBe(0);
+  });
+});
+
+describe("local wheel position in online races", () => {
+  it("uses live travel only for the end stop and never replays it from a queued command", () => {
+    const wheel = { id: "rim", index: 0, mapping: "", connected: true, axes: [-1], buttons: [] };
+    pads.push(wheel);
+    const input = new Input();
+    input.cal = { steer: { id: wheel.id, axis: 0, rest: 0, ext: -1 } };
+    input.setSteerSettings({ range: 900, deadZone: 0, invert: false });
+    input.setOnlineDriving(true);
+    input.beginFrame();
+    expect(input.onlineRimSteer()).toBeNull();
+    const raw = input.sampleOnline(.025, { speed: 30 }, Infinity, true);
+    const command = quantizeOnline(raw);
+    expect(command.steer).toBe(32767);
+    expect(raw.rawSteer).toBeGreaterThan(1);
+    expect(input.onlineRimSteer()).toBeCloseTo(raw.rawSteer, 6);
+    input.endFrame();
+    expect(input.onlineRimSteer()).toBeNull();
+    wheel.axes[0] = 1;
+    input.beginFrame();
+    expect(input.onlineRimSteer()).toBeLessThan(-1);
+    expect(quantizeOnline(raw)).toEqual(command);
+    input.endFrame();
+    pads.length = 0;
+    input.beginFrame();
+    expect(input.onlineRimSteer()).toBeNull();
+    input.endFrame();
+    pads.push(wheel);
+    input.setOnlineDriving(false);
+    input.beginFrame();
+    expect(input.onlineRimSteer()).toBeNull();
+    input.endFrame();
+  });
+
+  it("never mistakes a bound pedal for a steering wheel", () => {
+    pads.push({ id: "pedals", index: 0, mapping: "", connected: true, axes: [1], buttons: [] });
+    const input = new Input();
+    input.cal = { brake: { id: "pedals", axis: 0, rest: 0, ext: 1 } };
+    input.setOnlineDriving(true);
+    input.beginFrame();
+    input.sampleOnline(.025, { speed: 30 }, Infinity, true);
+    expect(input.onlineRimSteer()).toBeNull();
+    input.endFrame();
   });
 });
 

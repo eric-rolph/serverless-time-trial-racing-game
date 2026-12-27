@@ -89,7 +89,7 @@ function adapter() {
   };
 }
 
-function display(gl = adapter()) {
+function display(gl = adapter(), picture = null) {
   let clock = 0;
   const nodes = {}, handlers = {};
   const ui = { hidden: false,
@@ -99,16 +99,18 @@ function display(gl = adapter()) {
   vi.stubGlobal("document", ui);
   vi.stubGlobal("window", ui);
   vi.stubGlobal("performance", { now: () => clock });
-  vi.stubGlobal("localStorage", { getItem() { return null; }, setItem() {} });
+  const store = new Map();
+  vi.stubGlobal("localStorage", { getItem(key) { return store.get(key) ?? null; }, setItem(key, value) { store.set(key, value); } });
   const renderer = { getContext: () => gl, domElement: ui, info: { programs: [] } };
-  const controls = graphicsControls(renderer, { enabled: true, scale: 1 });
+  const pipeline = { enabled: true, scale: 1 };
+  const controls = graphicsControls(renderer, pipeline, picture);
   function frame(t, busy, phase, mode = "ai") {
     clock = t;
     controls.begin(t, true, mode);
     clock += busy;
     controls.end(phase);
   }
-  return { controls, frame, gl, ui, handlers };
+  return { controls, frame, gl, ui, handlers, pipeline };
 }
 
 it("pairs a delayed result with its originating drive, reflection pass and CPU cost", () => {
@@ -152,4 +154,74 @@ it("never credits an old drive, menu or hidden tab to a new one", () => {
   expect(controls.driveReport()).toMatchObject({ frames: 2, gpuSamples: 1, paintProbe: {
     face: { frames: 2, gpuSamples: 1 }, faceAndFilter: { frames: 0, gpuSamples: 0 },
   } });
+});
+
+it.each([true, false])("relieves sustained missed refreshes only on automatic detail (automatic=%s)", automatic => {
+  const picture = { automatic: () => automatic, people: vi.fn(), apply: vi.fn() };
+  const { frame, gl, pipeline } = display(adapter(), picture);
+  gl.cost = 5;
+  let now = 1;
+  for (let i = 0; i < 600; i++) frame(now += i % 4 ? 16.67 : 33.33, 17);
+  expect(pipeline.processorBound).toBe(true);
+  expect(pipeline.scale).toBe(1);
+  expect(picture.people.mock.calls).toEqual(automatic ? [["low"]] : []);
+  for (let i = 0; i < 80; i++) frame(now += 16.67, 6);
+  expect(pipeline.processorBound).toBe(true);
+  for (let i = 0; i < 140; i++) frame(now += 16.67, 6);
+  expect(pipeline.processorBound).toBe(false);
+  expect(picture.people.mock.calls).toEqual(automatic ? [["low"], ["high"]] : []);
+  expect(picture.apply).not.toHaveBeenCalled();
+});
+
+it("can lower automatic detail without a GPU timer at the CPU resolution floor", () => {
+  const picture = { automatic: () => true, people: vi.fn(), apply: vi.fn() };
+  const { frame, pipeline, controls } = display({ ...adapter(), getExtension: () => null }, picture);
+  let now = 1;
+  for (let i = 0; i < 400; i++) frame(now += 33.33, 17);
+  expect(pipeline.scale).toBe(.84);
+  expect(pipeline.processorBound).toBe(true);
+  expect(picture.apply).not.toHaveBeenCalled();
+  controls.begin(now + 33, false);
+  controls.end();
+  controls.begin(now + 1000, false);
+  controls.end();
+  expect(picture.apply.mock.calls).toEqual([["medium"]]);
+  expect(controls.level).toBe("medium");
+});
+
+it("never learns from hidden or stale GPU results", () => {
+  const picture = { automatic: () => true, apply: vi.fn(), finer: vi.fn() };
+  const { frame, gl, controls, ui, handlers } = display(adapter(), picture);
+  gl.cost = 4;
+  let now = 1;
+  for (let i = 0; i < 400; i++) frame(now += 16.67, 6);
+  ui.hidden = true;
+  handlers.visibilitychange();
+  for (let i = 0; i < 400; i++) frame(now += 16.67, 6);
+  ui.hidden = false;
+  handlers.visibilitychange();
+  gl.ready = false;
+  for (let i = 0; i < 400; i++) frame(now += 16.67, 6);
+  controls.begin(now + 33, false);
+  controls.end();
+  controls.begin(now + 1000, false);
+  controls.end();
+  expect(controls.fine).toBe(1);
+});
+
+it.each(["medium", "low"])("clears learned and active supersampling on a manual %s choice", level => {
+  const picture = { automatic: () => true, apply: vi.fn(), finer: vi.fn() };
+  const { frame, gl, controls } = display(adapter(), picture);
+  gl.cost = 4;
+  let now = 1;
+  for (let i = 0; i < 800; i++) frame(now += 16.67, 6);
+  controls.begin(now + 33, false);
+  controls.end();
+  controls.begin(now + 1000, false);
+  controls.end();
+  expect(controls.fine).toBe(1.25);
+  controls.choose(level);
+  expect(controls.fine).toBe(1);
+  expect(picture.finer.mock.calls).toEqual([[1.25], [1]]);
+  expect(JSON.parse(localStorage.getItem("sttr-picture-learned"))[0].fine).toBeUndefined();
 });

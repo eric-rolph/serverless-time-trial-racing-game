@@ -42,6 +42,12 @@ export function wheelLockDeg(settings) {
   return Math.min(settings.range / 2, settings.classicLock ? CLASSIC_LOCK_DEG : RIM_LOCK_DEG);
 }
 
+function rimDemand(axis, settings) {
+  if (axis === null) return null;
+  const scale = settings.range ? settings.range / (2 * wheelLockDeg(settings)) : settings.sensitivity;
+  return axis * scale * (settings.invert ? -1 : 1);
+}
+
 const finiteRange = (value, min, max, fallback) =>
   Number.isFinite(value) && value >= min && value <= max ? value : fallback;
 
@@ -849,7 +855,15 @@ export class Input {
     this.onlineControls?.observePads(this._refreshPads(), this.hidShifts());
   }
 
+  // The confirmed online command is limited to full lock and can be old.
+  // Only the local end stop can use this frame's physical overtravel.
+  onlineRimSteer() {
+    if (!this.onlineControls || !this.rimActive || !this._framePadsReady || this.kbAssist.keyboardOnly) return null;
+    return rimDemand(this.readChannel("steer", true, this._pads), this.steerSettings);
+  }
+
   setOnlineDriving(enabled) {
+    this.rimActive = false;
     this.onlineControls = enabled ? new OnlineControls(this._touch) : null;
     this.queuedBrake = enabled ? new QueuedKeyBrake() : null;
   }
@@ -1478,10 +1492,7 @@ export class Input {
         const rigConnected =
           rawSteer !== null || rawThrottle !== null || rawBrake !== null || rawHb !== null;
         if (rigConnected) {
-          const rigScale = s.range ? s.range / (2 * wheelLockDeg(s)) : s.sensitivity;
-          const unclampedRigSteer = rawSteer !== null
-            ? rawSteer * rigScale * (s.invert ? -1 : 1)
-            : null;
+          const unclampedRigSteer = rimDemand(rawSteer, s);
           const rigSteer = unclampedRigSteer !== null
             ? Math.max(-1, Math.min(1, unclampedRigSteer))
             : null;

@@ -2253,6 +2253,16 @@ impl RaceApp {
                         let front_util =
                             0.5 * (sim.tire_utilization(0) + sim.tire_utilization(1));
                         let steer_norm = f32::from(rec.steer) / 32767.0;
+                        let wheel_damage: [f32; 4] = std::array::from_fn(|i| sim.wheel_damage(i as u32));
+                        let flat_spot: [f32; 4] = std::array::from_fn(|i| sim.tire_flat(i as u32));
+                        let flags = sim.part_flags();
+                        let wheel_load = std::array::from_fn(|i| {
+                            if flags & (1 << (10 + i)) == 0 && (wheel_damage[i] > 0.01 || flat_spot[i] > 0.01) {
+                                sim.tire_load(i as u32)
+                            } else {
+                                0.0
+                            }
+                        });
                         ffb.sample_telemetry(FfbTelemetry {
                             torque_nm: sim.ffb_torque(),
                             speed_mps: state.speed,
@@ -2275,13 +2285,10 @@ impl RaceApp {
                             front_slip_ratio: [w[0].slip_ratio, w[1].slip_ratio],
                             front_util,
                             gear: sim.gear().unwrap_or(0),
-                            wheel_damage: [
-                                sim.wheel_damage(0),
-                                sim.wheel_damage(1),
-                                sim.wheel_damage(2),
-                                sim.wheel_damage(3),
-                            ],
-                            flat_spot: [0.0; 4],
+                            wheel_damage,
+                            flat_spot,
+                            wheel_load,
+                            wheel_spin: std::array::from_fn(|i| w[i].spin_angle),
                         });
                     }
                 },

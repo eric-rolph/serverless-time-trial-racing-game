@@ -16,7 +16,7 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_3_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_4_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader
@@ -35,12 +35,12 @@ varying vec3 vEdge;
         vec4 eTex = textureGrad(map, eUv, dFdx(eStep), dFdy(eStep));
         diffuseColor *= eTex;`)
       .replace("#include <color_fragment>", /* glsl */ `#include <color_fragment>
-        vec4 eBig = texture2D(uEdgeNoise, vMarkWorld.xz * 0.017), eMid = texture2D(uEdgeNoise, vMarkWorld.zx * 0.083);
+        vec4 eBig = texture2D(uEdgeNoise, vAtmoWorldPos.xz * 0.017), eMid = texture2D(uEdgeNoise, vAtmoWorldPos.zx * 0.083);
         float eShift = (eBig.g + eMid.g) - 0.76, eSoil = smoothstep(0.30, 0.62, eOut);
         // No two stretches alike: the line is fresher here and thinner there, the grass comes closer or stays away
         diffuseColor.a *= eOut < -0.05 ? clamp(1.0 + eShift * 1.4, 0.55, 1.0) : 1.0;
         // The soil thins out in patches of two metres, half a metre and a hand, and is gone before the ribbon ends
-        vec2 eAt = vMarkWorld.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
+        vec2 eAt = vAtmoWorldPos.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
         diffuseColor.a = mix(diffuseColor.a, smoothstep(0.0, 0.55, diffuseColor.a * 0.6 + 0.62 - 0.86 * eOut + 0.62 * eRag) * (1.0 - smoothstep(1.18, 1.46, eOut)), eSoil);
         diffuseColor.rgb *= 1.0 + mix(eShift * 0.55, 0.30 * eRag + 0.22 * eHand - 0.10, eSoil);
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.61, 0.49), eSoil * smoothstep(-0.35, 0.55, eSpots(eAt * 1.7 + 3.1) + 0.5 * eHand));
@@ -52,9 +52,7 @@ varying vec3 vEdge;
       cloudShadows: true, dualCascade: true, aerialPerspective: true,
       cloudStrength: 0.62, farFadeStart: 150.0, farFadeEnd: 220.0,
     });
-    wetMarking(shader, 0.06);
-    // Rain stands on the paint and the paving, not on the gravel
-    shader.fragmentShader = shader.fragmentShader.replace(/(mPuddle = smoothstep\([^;]*)\* uWetness;/, "$1* uWetness * (1.0 - smoothstep(0.30, 0.62, vEdge.y * 2.0 - 0.46));");
+    wetMarking(shader, { edge: true }); // Fade the pool where paving gives way to soil.
   };
   mat.userData.wet = (w) => {
     mat.roughness = 0.80 - 0.60 * w;
@@ -70,6 +68,7 @@ varying vec3 vEdge;
  */
 export function edgeGeometry({ n, distance, half, at, on, rim }) {
   const M = EDGE_ROWS.length, row = M * 2, pos = new Float32Array((n + 1) * row * 3), uv = new Float32Array((n + 1) * row * 2), kind = new Float32Array((n + 1) * row), idx = [];
+  const lateral = new Float32Array(kind.length);
   const whole = Math.max(1, Math.round(distance[n] / EDGE_LONG)) / distance[n];
   for (let i = 0; i <= n; i++) {
     const s = i % n;
@@ -87,6 +86,7 @@ export function edgeGeometry({ n, distance, half, at, on, rim }) {
         pos.set([x, y, z], v * 3);
         uv.set([distance[i] * whole + k * 0.37, (out - EDGE_ROWS[0]) / 2], v * 2);
         kind[v] = rimHere;
+        lateral[v] = side * (1 + out / half(s));
       }
     }
     if (i === n) continue;
@@ -99,6 +99,7 @@ export function edgeGeometry({ n, distance, half, at, on, rim }) {
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   g.setAttribute("aRim", new THREE.BufferAttribute(kind, 1));
+  g.setAttribute("aRoadFraction", new THREE.BufferAttribute(lateral, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;
@@ -194,9 +195,10 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   }
   if (!strips.length) return null;
   strips.sort((a, b) => a.s - b.s);
-  const pos = [], uvs = [], idx = [], p = [0, 0, 0];
+  const pos = [], uvs = [], lateral = [], idx = [], p = [0, 0, 0];
   const point = (f, lat, lift) => { // between two stations
     const a = wrap(Math.floor(f)), t = f - Math.floor(f), A = on(a, lat, lift), B = on((a + 1) % n, lat, lift);
+    lateral.push(lat / (half(a) * (1 - t) + half((a + 1) % n) * t));
     for (let i = 0; i < 3; i++) p[i] = A[i] + (B[i] - A[i]) * t;
     return p;
   };
@@ -219,6 +221,7 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
   g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  g.setAttribute("aRoadFraction", new THREE.Float32BufferAttribute(lateral, 1));
   g.setIndex(pos.length / 3 > 65535 ? new THREE.BufferAttribute(new Uint32Array(idx), 1) : idx);
   g.computeVertexNormals();
   return g;
@@ -254,6 +257,8 @@ export function tramGeometry({ n, distance, kappa, at }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
   g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
+  // Trams share the marking material. Their whole bed lies beyond the edge.
+  g.setAttribute("aRoadFraction", new THREE.BufferAttribute(new Float32Array(pos.length / 3).fill(1), 1));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;

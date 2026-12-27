@@ -168,6 +168,9 @@ pub struct Sim {
     f_tire_utilization: Option<TypedFunc<u32, f32>>,
     /// Optional ABI 1.7 per-wheel structural damage [0..1] (for FFB wheel thump).
     f_wheel_damage: Option<TypedFunc<u32, f32>>,
+    f_tire_flat: Option<TypedFunc<u32, f32>>,
+    f_tire_load: Option<TypedFunc<u32, f32>>,
+    f_part_flags: Option<TypedFunc<(), u32>>,
     /// Optional ABI 1.6 world-collider registry.
     f_register_colliders: Option<TypedFunc<(u32, u32), i32>>,
 }
@@ -245,6 +248,9 @@ impl Sim {
             f_wheel_damage: instance
                 .get_typed_func::<u32, f32>(&mut store, "sim_wheel_damage")
                 .ok(),
+            f_tire_flat: instance.get_typed_func(&mut store, "sim_tire_flat").ok(),
+            f_tire_load: instance.get_typed_func(&mut store, "sim_tire_load").ok(),
+            f_part_flags: instance.get_typed_func(&mut store, "sim_part_flags").ok(),
             f_register_colliders: instance
                 .get_typed_func(&mut store, "sim_register_colliders")
                 .ok(),
@@ -397,6 +403,29 @@ impl Sim {
         match &self.f_wheel_damage {
             Some(f) => f.call(&mut self.store, wheel).unwrap_or(0.0),
             None => 0.0,
+        }
+    }
+
+    /// Optional readouts. Without measured normal force the wheel cannot
+    /// transmit a periodic impact. Older kernels still supply rack torque.
+    pub fn tire_flat(&mut self, wheel: u32) -> f32 {
+        match &self.f_tire_flat {
+            Some(f) => f.call(&mut self.store, wheel).unwrap_or(0.0),
+            None => 0.0,
+        }
+    }
+
+    pub fn tire_load(&mut self, wheel: u32) -> f32 {
+        match &self.f_tire_load {
+            Some(f) => f.call(&mut self.store, wheel).unwrap_or(0.0),
+            None => 0.0,
+        }
+    }
+
+    pub fn part_flags(&mut self) -> u32 {
+        match &self.f_part_flags {
+            Some(f) => f.call(&mut self.store, ()).unwrap_or(0),
+            None => 0,
         }
     }
 
