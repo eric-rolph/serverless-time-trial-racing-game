@@ -6,6 +6,8 @@
 // The hands stay at nine and three: the tightest corners took about 75 deg. The forearms point almost straight down, 12 deg outwards.
 // On the straights a thumb wanders by 4 to 5 mm and reaches for a button every 2 to 4 s.
 
+export const gearLabel = gear => gear === 0 ? "R" : String(gear ?? 1);
+
 const DIRECT = 225, FREE = 0.3, REST = 26; // deg per full steer, up to which steer it is direct, deg left beyond that
 /**
  * Angle of the drawn wheel, deg, for a steer of -1 to 1 when no real wheel is held: a hairpin takes about 75, as measured. It stops

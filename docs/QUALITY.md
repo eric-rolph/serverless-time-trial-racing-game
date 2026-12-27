@@ -28,6 +28,12 @@ Both 1080p tests missed the gate. The five long solo frames fell between 2.66 an
 
 The original mixed test (driver revision 1) drove two scripted humans through real browser WebRTC on loopback. At tick 29,265, both peers and an offline reference agreed on all four car states and the AI 1 win. At 400 Hz this is 73.1625 s of simulation. A separate four-car test added 20 ms one way, marked a moment, compared live states, exported the recording, opened it on the guest, restored the guest's own race, ran a rematch, cut the link and recovered solo play. A real internet pair, cross-browser determinism and racing on two separate machines are still open checks.
 
+## Local race review
+
+An incident from an AI race keeps the driver’s four wheel positions, steering angles, spin, travel, slip, load and temperature with the body samples. It also keeps the rim rotation and both pedals. Rivals use their own steering angle and shared axle rotation. Select a different driver to follow their pedals. Gear 0 appears as **R**. The live game counts turns between samples, so slowing down or stepping through a high-speed pass preserves the direction of rotation.
+
+The recorder samples at up to 30 Hz, interpolating between frames. A brief pulse entirely between samples can be missed. This is a viewing aid for local races. The additional data lives in RAM, up to 1,108,800 bytes for the main frame arrays plus 896,896 bytes for all eight incident buffers. The two-player file still rebuilds its independent wheels from verified controls.
+
 ## Four-car racing
 
 Two independent worlds drove each race from the same human inputs. The test covers Club, GP and rotations 916936 and 916937, with stationary players and a delayed start in each seat order. The original driver remains in the client so older reviews can reproduce it. The new driver reads wheel slip, front load and energy, and plans a lane around the nearest traffic. The kernel still decides whether the wing opens and how much power is delivered.
