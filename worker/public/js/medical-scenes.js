@@ -419,7 +419,7 @@ function overTheSide(S, k) {
     .hand(R, forearmSupport(S, 0, 0.28, bad), 0, "FLAT");
   B.besideSill = !alone;
   if (alone) B.at(-1.45, 0.85, PI / 2).pose("EASY", 0).look(watch(S)); // one hand is enough for him; the other waits across the car
-  else B.at(1.14, hurt >= 0 ? 0.77 : 0.66, -2.09).pose("STAND", 0, { SB: 0.28 }).look(watch(S))
+  else B.at(1.14, hurt >= 0 ? 0.77 : bad >= 0 ? 0.74 : 0.66, -2.09).pose("STAND", 0, { SB: 0.28 }).look(watch(S))
     .hand(R, forearmSupport(S, 1, 0.81, bad), 0, bad === 1 ? "FLAT" : "GRIP")
     .hand(L, forearmSupport(S, 1, 0.28, bad), 0, "FLAT");
   for (let i = 0; i < 2; i++) {
@@ -559,7 +559,13 @@ function away(S, k) {
   // A lone escort supports the back from just behind an injured arm.
   const lead = !two && bad >= 0 ? -0.12 : 0.22;
   const width = two ? 0.57 : 0.55;
-  const keep = (p, s) => { p.at(s * width, lead, 0).pose("STAND", 0, { SB: 0.14, SR: s * 0.05 }).walk(v, [[s * width, 20]]).going(); p.look(ahead(p, s * -0.35, s > 0 ? 0.6 : 1.1, 3.4)); };
+  const keep = (p, s) => {
+    p.at(s * width, lead, 0).pose("STAND", 0, { SB: 0.14, SR: s * 0.05 }).walk(v, [[s * width, 20]]).going();
+    // The driver reaches for this shoulder before the first walking step.
+    // Start at the height under the helper's boots even on a bank.
+    p.y = S.ground(p.x, p.z);
+    p.look(ahead(p, s * -0.35, s > 0 ? 0.6 : 1.1, 3.4));
+  };
   if (two) {
     keep(A, 1); keep(B, -1); A.gait = 0.1; B.gait = 0.55;
     for (const [p, s, i] of [[A, 1, 0], [B, -1, 1]]) {
