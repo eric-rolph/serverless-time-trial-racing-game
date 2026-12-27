@@ -438,8 +438,12 @@ function player({ log, view, incidents, snapshots, scale, highlights, applied, m
       const idle = { steer: 0, throttle: 0, brake: 0 };
       return { requested: [idle, idle], applied: null };
     }
+    // Both commands stay on the tape after a mixed-grid elimination.
+    // Match the car's last pose and the AI rows, including on rewind.
+    const requested = readPair(view, Math.floor((t - 1) / GROUP));
+    for (let i = 0; i < 2; ++i) if (exits[i] && t > exits[i]) requested[i] = null;
     return {
-      requested: readPair(view, Math.floor((t - 1) / GROUP)),
+      requested,
       applied: applied?.subarray((t - 1) * 4, t * 4) ?? null,
     };
   }
