@@ -183,6 +183,18 @@ export class BodyRoom {
       const u = k ? 0.25 + 0.245 * j : j / (m - 1), q = k && u > 0.88 ? R_HAND : r, x = A[0] + (B[0] - A[0]) * u, y = A[1] + (B[1] - A[1]) * u, z = A[2] + (B[2] - A[2]) * u, d = z + q + GAP + (this.van.open ? 0 : 0.04) - this.van.z - this.van.lean * y;
       if (d > 0 && d < 0.8 && Math.abs(x) < this.van.x + 0.02 && y < this.van.y && !(this.van.open && Math.abs(x) < 0.82 && y > 0.7)) { deep = Math.max(deep, d - GAP); this._push(A, B, u, d, 0, 0, -1, wa, wb); }
     }
+    // A hand cradling the head needs room to turn as the chin comes
+    // up. Keep the straight palm target outside a conservative inner
+    // sphere, before rotating the glove to follow the curved shell.
+    if (k && this.shell) {
+      const x = B[0] - this.shell[0], y = B[1] - this.shell[1], z = B[2] - this.shell[2];
+      const length = Math.hypot(x, y, z) || 1e-6;
+      if (length < 0.145) {
+        const d = 0.145 - length;
+        deep = Math.max(deep, d);
+        this._push(A, B, 1, d, x / length, y / length, z / length, wa, wb);
+      }
+    }
     const tx = k ? A[0] + (B[0] - A[0]) * 1.23 : B[0], ty = k ? A[1] + (B[1] - A[1]) * 1.23 : B[1], tz = k ? A[2] + (B[2] - A[2]) * 1.23 : B[2], long = k ? 1.23 : 1;
     if (this.nHim && !k) for (let j = 0; j < this.nHim; j++) { segments(A[0], A[1], A[2], tx, ty, tz, this.him, j * 7); const d = r + this.him[j * 7 + 6] - _g[2]; if (d > 0) { deep = Math.max(deep, d); this._push(A, B, _g[0], d, _q[0] / (_g[2] || 1), _q[1] / (_g[2] || 1), _q[2] / (_g[2] || 1), wa, wb); } }
     for (const b of this.list) {
@@ -252,6 +264,7 @@ export class BodyRoom {
     // Hold the helmet steady while its bearers are reaching over the
     // cockpit. The other arms need full freedom to clear the halo.
     const steady = this.S.shot?.steadyHands && (p.role === "MEDIC" || !this.S.shot.front);
+    this.shell = steady ? this.S.helmetCenter(p.hands[i]) : null;
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
     const k = h.on ? ease(h.t) : 0; for (let a = 0; a < 3; a++) T[a] = H[a] + (h.at[a] - H[a]) * k;

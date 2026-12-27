@@ -266,6 +266,12 @@ export class MedicalStage {
     p.name0 = ""; p.clear();
   }
   prop(p, name) { p.load = !!name; p.holds = name || ""; if (p.actor) this.crowd._handProp(p.actor, name ? this.crowd.casualties.props[name] : null, false); return p; }
+  helmetCenter(h) {
+    if (!h.on || h.fn?.anchor !== AT.HEAD || h.shape !== "FLAT" ||
+        !this.m?.props.helmet.on || this.m.props.helmet.f !== AT.HEAD) return null;
+    this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
+    return this.local(_v, _helmet);
+  }
   _write(p) {
     const a = p.actor;
     if (!a || !a.active) return;
@@ -279,12 +285,7 @@ export class MedicalStage {
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     for (let i = 0; i < 2; ++i) {
       const h = p.hands[i];
-      let center = null;
-      if (h.on && h.fn?.anchor === AT.HEAD && h.shape === "FLAT" &&
-          this.m?.props.helmet.on && this.m.props.helmet.f === AT.HEAD) {
-        this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
-        center = this.local(_v, _helmet);
-      }
+      const center = this.helmetCenter(h);
       p.shapes[m ? 1 - i : i] = glovePose(p, i, this._shape(p, i), center);
     }
     a.hands = p.shapes;
