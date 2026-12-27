@@ -21,9 +21,12 @@ function cup(p, side, center, out) {
   const bend = Math.atan2(y, run) - Math.asin(Math.min(0.90, 0.055 / Math.hypot(run, y)));
   const contact = 1 - smooth((Math.hypot(x, y, z) - 0.155) / 0.09);
   out[0] = turn;
-  out[1] = clip(bend, -0.50, 0.88);
-  out[2] = 0.08 + 0.21 * contact;
-  out[3] = 0.07 + 0.17 * contact;
+  // Allow wrist extension over the crown. Open the fingers first
+  // when a straight reach would fold the tips into the visor.
+  out[1] = clip(bend, -0.50, 1.10);
+  const open = smooth((bend - 0.78) / 0.32);
+  out[2] = (0.08 + 0.21 * contact) * (1 - open);
+  out[3] = (0.07 + 0.17 * contact) * (1 - open);
   out[4] = 0.17 + 0.14 * contact;
 }
 
