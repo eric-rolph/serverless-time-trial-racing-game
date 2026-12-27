@@ -6984,6 +6984,9 @@ export class CrowdLife {
       for (let k = 0; k < 9; k++) tmp[k] *= 0.86;
       fWrite(tmp, 0, this._bodyArr[M_HAIR], i * 16);
     } else fWrite(fr, F_HEAD, this._bodyArr[M_HAIR], i * 16);
+    // The planted foot can shift the spine after the medical pose was solved.
+    // A walking escort keeps both the simple rig and the detailed glove on the sleeve.
+    if (a.taken === 2) this.medical?.shot?.support?.(a, F_TORSO);
     // arms (L = +X side, R = -X side)
     for (let side = 0; side < 2; side++) {
       const sg = side === 0 ? 1 : -1;

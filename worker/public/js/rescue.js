@@ -32,6 +32,7 @@ import { DriverScene, UNHURT } from "./driver-scene.js";
 import { DrawnSolids } from "./drawn-solids.js";
 import { MedicalStage } from "./rescue-medical.js";
 import { RescueRiders } from "./rescue-riders.js";
+import { SlingBar, SlingHardware } from "./rescue-sling.js";
 import { NGLOW, RescueLights } from "./rescue-lights.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -766,7 +767,7 @@ const MAX_CREW = 38; // two accidents with everybody there: 3 marshals and 16 in
 // What they can be busy with
 const T_NONE = -1, T_WAIT = 0, T_HOME = 1, T_FIRE = 2, T_LOOK = 3, T_GUARD = 4, T_TEND = 5, T_CUT = 6, T_SCREEN = 7, T_PUSH = 8, T_STRAP = 9, T_FLAG = 10, T_CONTROL = 11, T_SWEEP = 12, T_HOST = 13, T_ASIDE = 14, T_ERRAND = 15;
 // Places round the wreck: angles from the nose [rad], or metres along the car
-const LOOK_AT = [0.75, 0.95, 0.55, -0.75, 1.2, 0.2], GUARD_AT = [2.1, 1.8, 2.5, 2.9, 2.3, 1.6, 2.7, 3.1], TEND_Z = [0.05, 0.35, -0.3, 0.6], PUSH_Z = [0.55, -0.45, 1.5, -1.4, 0.05, 1.0, -0.9, 0.3, -1.1, 1.25, -0.2, 1.75], STRAP_Z = [-0.55, -0.25, 0.1, 0.4, -0.85, 0.7],
+const LOOK_AT = [0.75, 0.95, 0.55, -0.75, 1.2, 0.2], GUARD_AT = [2.1, 1.8, 2.5, 2.9, 2.3, 1.6, 2.7, 3.1], TEND_Z = [0.05, 0.35, -0.3, 0.6], PUSH_Z = [0.55, -0.45, 1.5, -1.4, 0.05, 1.0, -0.9, 0.3, -1.1, 1.25, -0.2, 1.75],
   FIRE_FAN = [0, 0.62, -0.62, 1.24, -1.24, 1.86, -1.86, 2.48, -2.48, 3.1], HOST_AT = [1.7, 2.2, 1.2, 2.7, 0.8, 0.5, 3.1, 0.2];
 /** Where the loose group stands, by job: metres along the road from the wreck, and out from it. */
 const WAIT_AT = [[3.4, 1.8], [-3.6, 1.8], [-3.0, 1.6], [-4.3, 2.0], [4.4, 2.0], [5.4, 2.2], [-5.4, 1.6], [-6.2, 2.2], [-4.9, 2.6], [6.2, 1.8], [7.0, 2.2], [-2.6, 2.6], [-3.4, 2.8], [5, 2.4], [4.4, 2.8], [5.8, 2.8], [6.6, 1.6], [7.6, 2.8], [-4.4, 3.2]];
@@ -802,19 +803,18 @@ class Crew {
     // what they are doing
     this.wv = this.mvx = this.mvz = this.runs = this.goes = 0; this.task = T_NONE; this.arg = 0; this.skip = T_NONE; this.skipT = 0; this.scan = 0; this.scanning = false; this.kind = "stand"; this.t = 0; this.age = 0; this.think = 0; this.wait = 0; this.until = 0; this.stage = 0;
     this.sp = 1.5; this.carry = ""; this.wx = this.wz = this.turn = 0; this.idle = 0; this.eyes = 0; this.roam = false; this.lookK = -1; this.lx = this.ly = this.lz = 0; this.spray = 0;
-    this.tight = this.sliding = this.calm = false; this.grab = 0; this.hold = -1; this.grip = 0; this.lean = this.head = 0;
+    this.tight = this.sliding = this.calm = false; this.grab = 0; this.hold = -1; this.grip = 0; this.slingHands = ""; this.lean = this.head = 0;
   }
 }
 
 // ================================================================ scenes
 const L_NONE = 0, L_LEGS = 1, L_REACH = 2, L_HOOK = 3, L_RAISE = 4, L_UP = 5, L_SWING = 6, L_LOWER = 7, L_STOW = 8, L_DONE = 9;
-const LIFT_T = [0, 2.6, 4.6, 3.4, 2.8, 3.6, 6.2, 3.2, 6.0, 0];
+const LIFT_T = [0, 2.6, 4.6, 5.8, 2.8, 3.6, 6.2, 3.2, 6.0, 0];
 const SLING_DROP = 0.36 + 1.05;  // hook and legs of the sling below the boom tip
 const ROOF = 1.10;               // the ends of the sling's legs above the wheels of a car that stands under it
 const DAMP = 3;                  // seconds they go on spraying when the flames are gone
-// The sling: four legs from the ring under the hook to both sides of the roll hoop and of the chassis at the front
-// suspension (car axes). A leg has its length: slack it sags, with the weight on it is straight.
-const RING = 0.385, LEGS = [[0.15, 0.62, -0.50], [-0.15, 0.62, -0.50], [0.24, 0.27, 0.95], [-0.24, 0.27, 0.95]], LEG_L = LEGS.map(([x, y, z]) => Math.hypot(x, ROOF + SLING_DROP - RING - 0.31 - y, z));
+// A pair of legs at the roll hoop, a pair at the front bulkhead.
+const RING = 0.385, SEAT = 1.4;
 const LEG_N = 8, G = 9.81;
 
 class Scene {
@@ -825,6 +825,7 @@ class Scene {
     this.P = new T.Vector3(); this.Q = new T.Quaternion(); this.PH = new T.Vector3(); this.QH = new T.Quaternion(); this.QE = new T.Quaternion();
     this.pos = new T.Vector3();
     this.data = { pos: this.pos, level: 0 };
+    this.bars = [new SlingBar(T, false), new SlingBar(T, true)];
     this.jobs = new Array(NJOB).fill(null);
     this.vehicles = new Array(5).fill(null); // by VEH_* below
     this.sent = new Uint8Array(5); this.tries = new Uint8Array(5); this.retry = new Float32Array(5);
@@ -840,6 +841,7 @@ class Scene {
     this.carFire = false; this.burning = false; this.fireId = 0; this.fireT = 0; this.sprayT = 0; this.litT = 0; this.damp = 0;
     this.medT = 0; this.medDone = false; this.cutT = 0; this.okT = 0;
     this.driver = 0; this.driverT = 0; this.driverOut = false; this.driverDone = false; this.noWay = 0;
+    for (const b of this.bars) b.reset();
     this.lift = L_NONE; this.liftT = 0; this.flow = 1; this.heldT = 0; this.over = 0; this.feetT = 0; this.sits = false; this.sitsT = 0; this.canLift = false; this.loaded = 0; this.offX = this.offZ = 0; this.yaw0 = this.yaw1 = 0;
     this.r0 = this.u0 = this.c0 = this.r1 = this.u1 = this.c1 = 0; this.m0 = this.j0 = this.e0 = 0; this.removed = false; this.posed = false; this.backward = false; this.makeRoom = false;
     this.sentM = 0; this.sprayNow = 0; this.applause = 0; this.beyond = false; this.seekT = 0; this.seekN = 0; this.rideV = null; this.rideD = this.rideT = 0;
@@ -863,7 +865,7 @@ const VEH_SLOTS = [
 const FLATBED_ALONG = [-0.6, 0.5, -1.6, 1.5, 2.6];
 const FLATBED_BESIDE = [3.15, 3.45, 3.8, 4.2, 4.7, 5.2];
 const NOSE = [1.5, 0.8, 0, 0, 0];
-const CONTROL_AT = [3.5, 4.6, 3.2, 0]; // the crane operator, metres ahead of the middle of the truck: load side twice, then the other
+const CONTROL_AT = [4.85, 0.65, 4.85, 0]; // the crane operator, metres ahead of the middle of the truck: load side twice, then the other
 
 const MAX_SCENES = 2;
 const ONE_PLACE = 40;            // wrecks nearer to each other than this share a crew [m] ...
@@ -904,7 +906,7 @@ export class RescueDirector {
     this.root.userData.skipShadowCast = true; // set per mesh here
     this.plan = new RescuePlanner(track, this.layout, this.ground);
     this._m0 = new T.Matrix4(); this._v0 = new T.Vector3(); this._v1 = new T.Vector3(); this._q0 = new T.Quaternion(); this._q1 = new T.Quaternion(); this._qs = new T.Quaternion();
-    this._up = new T.Vector3(0, 1, 0);
+    this._up = new T.Vector3(0, 1, 0); this._ring = new T.Vector3();
     this._aside = false; this._ax = this._az = 0;
     this._opts = { seed: 0, scale: 1, group: 0, helmet: true };
     this.night = 0; this.time = 0;
@@ -1019,7 +1021,8 @@ void main() {
     this.blobs.name = "Rescue contact shadows"; this.blobs.renderOrder = 1;
     this.sling = new T.InstancedMesh(new T.CylinderGeometry(0.015, 0.015, 1, 6), new T.MeshStandardMaterial({ color: 0xc8501a, roughness: 0.85 }), this.scenes.length * 4 * LEG_N);
     this.sling.name = "Crane slings"; this.sling.instanceMatrix.setUsage(T.DynamicDrawUsage); this.sling.frustumCulled = false; this.sling.castShadow = true; this.sling.count = 0; this.sling.visible = false;
-    this.root.add(this.sling);
+    this.hardware = new SlingHardware(T, this.scenes.length);
+    this.root.add(this.sling, this.hardware.mesh);
     this.lights = new RescueLights(T); this.glows = this.lights.glows; this.root.add(this.glows, this.lights.pools);
     this._powder = Array.from({ length: 5 }, () => ({ on: false, x: 0, y: 0, z: 0, r: 0, a: 0, k: 0 }));
   }
@@ -1037,7 +1040,7 @@ void main() {
       if (!on && v.state !== V_IDLE) v._skin();
     }
     this.lights.prewarm(on, x, y, z);
-    for (const m of [this.blobs, this.glows, this.sling]) {
+    for (const m of [this.blobs, this.glows, this.sling, this.hardware.mesh]) {
       if (on) { m.setMatrixAt(0, this._m0.makeScale(0.02, 0.02, 0.02).setPosition(x, y, z)); m.instanceMatrix.needsUpdate = true; m.count = 1; }
       else m.count = 0;
       m.visible = !!on;
@@ -1716,7 +1719,7 @@ void main() {
   _idle() {
     if (!this._quiet) {
       this._quiet = true;
-      this.blobs.visible = this.sling.visible = false; this.sling.count = 0; this.lights.hide();
+      this.blobs.visible = this.sling.visible = this.hardware.mesh.visible = false; this.sling.count = this.hardware.mesh.count = 0; this.lights.hide();
       for (const o of this._obstacles) o.active = false;
       for (const e of this._emitters) e.active = false;
       this._caution.level = 0;
@@ -2353,11 +2356,11 @@ void main() {
     const sc = c.scene;
     if (!sc) return false;
     const rolling = sc.righting > 0 && sc.righting < 1 && c.task !== T_PUSH;
-    if (!rolling && (sc.loaded !== 1 || sc.lift < L_UP || sc.lift > L_LOWER || sc.over >= 1)) return false;
+    if (!rolling && (sc.loaded !== 1 || sc.lift < L_RAISE || sc.lift > L_LOWER || sc.over >= 1)) return false;
     const d = this.space.beyond(sc.index, c.px, c.pz);
     if (d >= (rolling ? 3.5 : 2)) return false;
     const x = c.px + vx * 0.4, z = c.pz + vz * 0.4;
-    const room = rolling ? this._rollRoom(sc, x, z) : 1.2;
+    const room = rolling ? this._rollRoom(sc, x, z) : sc.lift === L_RAISE ? 0.80 : 1.2;
     return this.space.beyond(sc.index, x, z) < Math.min(room, d - 0.02);
   }
   /** Can they turn this far (q: 1 to the left) without knocking against something with what they carry? */
@@ -2741,6 +2744,17 @@ void main() {
     }
     const broom = sc.sweepT > 0.01 && sc.sweepT < 14, lifting = sc.lift >= L_LEGS && sc.lift < L_STOW;
     const bad = D ? D.wants === "extrication" || D.wants === "medic" && inside : inside && sc.level >= 3 && !sc.medDone; // somebody has to be got out
+    // A marshal can take the far handle if a truck or a door is blocked.
+    if (sc.lift >= L_LEGS && sc.lift <= L_HOOK) {
+      for (let k = 0; k < 2; k++) {
+        const bar = sc.bars[k];
+        if (bar.released) continue;
+        const primary = sc.jobs[k ? J_R2 : J_F1], spare = sc.jobs[k ? J_F2 : J_M1];
+        const late = sc.lift === L_HOOK && sc.liftT > 5 && !bar.t;
+        const handler = (!primary || primary.sat || late) && spare && spare.phase === C_WORK ? spare : primary;
+        if (bar.worker >= 0 ? bar.worker === c.id : c === handler) { this._arg = k; this._sp = 2.1; return T_STRAP; }
+      }
+    }
     if (medic) this._p = "BAG";
     switch (j) {
       case J_M1:
@@ -2758,7 +2772,7 @@ void main() {
         this._sp = run; this._p = "EXTINGUISHER"; return T_GUARD;
       case J_F1:
         this._sp = c.task === T_NONE && sc.t < 30 ? 3.6 : 1.5; this._arg = 1;
-        if (sc.lift >= L_LEGS && sc.lift <= L_UP) return sc.lift > L_HOOK || sc.lift === L_HOOK && sc.liftT > 2.3 ? T_WAIT : T_STRAP;
+        if (sc.lift >= L_LEGS && sc.lift <= L_UP) return T_WAIT;
         if (broom && !lifting) return T_SWEEP;
         this._p = "EXTINGUISHER"; return lifting ? T_WAIT : T_GUARD;
       case J_F2:
@@ -2801,7 +2815,7 @@ void main() {
       case J_R2:
         this._sp = 2.1;
         if (sc.lift >= L_STOW) return T_HOME;
-        return sc.lift < L_HOOK || sc.lift === L_HOOK && sc.liftT < 2.3 ? T_STRAP : T_WAIT;
+        return T_WAIT;
       default: return T_WAIT;
     }
   }
@@ -2849,7 +2863,19 @@ void main() {
         return this._beside(sc, 0, (arg ? -1 : 1) * (0.98 + 0.15 * (k & 1)), (j & 1 ? -r : r) * Math.PI / 2, 0.95 + 0.25 * k, "screen");
       }
       case T_PUSH: this._near = true; return j < 36 ? this._beside(sc, 0, PUSH_Z[(arg + j) % 12], sc.push * Math.PI / 2, j < 12 ? 0.62 : j < 24 ? 0.54 : 0.33, j < 24 ? "push" : "hips", j < 24 ? 3 : 1) : 0; // with their weight behind it, or as near as they get
-      case T_STRAP: this._near = true; return j < 12 ? this._beside(sc, 0, STRAP_Z[j >> 1] * (arg ? 1 : 1), ((arg ^ j) & 1 ? -w : w) * Math.PI / 2, 0.33, "hips", 2) : 0;
+      case T_STRAP: {
+        if (j >= 6) return 0;
+        const bar = sc.bars[arg];
+        // Approach the nearest free end square on. A forearm points across
+        // the car, never diagonally across the other arm to a remote eye.
+        S.toCar(sc.index, c.px, c.py, c.pz, O3);
+        const side = (O3[0] > 0 ? 1 : -1) * (j & 1 ? -1 : 1);
+        this._near = true;
+        S.toWorld(sc.index, side * (bar.width + 0.54 + (j >> 1) * 0.055), bar.height, bar.z, O3);
+        this._cx = O3[0]; this._cz = O3[2]; this._cw = sc.yaw - side * Math.PI / 2;
+        this._ct = 0.30; this._ck = "hips";
+        return 1;
+      }
       case T_FLAG: {
         const n = 6 * 3; if (j >= n) return 0;
         const d = 38 - (j / 3 | 0) * 4, k = j % 3, g = sc.side > 0 ? 1 : 0, s = sc.s - d, lane = P.read(P.lanes[g][LANE_TRUCK], s), hw = P.read(P.half, s), far = LANE_W[LANE_TRUCK] / 2;
@@ -3014,7 +3040,7 @@ void main() {
         on[q] += (px - on[q]) * e; on[q + 1] += (py - on[q + 1]) * e; on[q + 2] += (pz - on[q + 2]) * e;
         if (S.surface(k, on[q], on[q + 1], on[q + 2], o) < -0.015) { on[q] = px; on[q + 1] = py; on[q + 2] = pz; S.surface(k, px, py, pz, o); }
       } else { // hands at work do not lie still
-        const to = c.calm ? 0 : (1 - lift) * (c.task === T_TEND ? 0.055 * Math.sin(this.time * 0.8 + c.id + i * 2.1) + 0.02 * Math.sin(this.time * 2.7 + i * 1.3) : c.task === T_STRAP ? 0.03 * Math.sin(this.time * 3.3 + i * 2) : 0);
+        const to = c.calm ? 0 : (1 - lift) * (c.task === T_TEND ? 0.055 * Math.sin(this.time * 0.8 + c.id + i * 2.1) + 0.02 * Math.sin(this.time * 2.7 + i * 1.3) : 0);
         S.toWorld(k, on[q], on[q + 1], on[q + 2], O3);
         const bx = O3[0], by = O3[1], bz = O3[2];
         S.toWorld(k, on[q], on[q + 1], on[q + 2] + to, O3); S.surface(k, O3[0], O3[1], O3[2], o);
@@ -3055,10 +3081,15 @@ void main() {
   /** Hands off first, and only then down with the arms. */
   _letGo(c) {
     if (c.back > 0) return;
+    if (c.slingHands) this._drop(c); // the bar pose already includes the withdrawal
     if (c.hold > 0) { c.back = HANDS_UP; c.hold = 2; }
     c.near = false;
   }
-  _drop(c) { if (c.hold > 0) this.cast.castPose?.(c.h, null); c.hold = -1; c.act = ""; this._act(c, "IDLE"); }
+  _drop(c) {
+    if (c.slingHands) { this.cast.castHands?.(c.h); c.slingHands = ""; }
+    if (c.hold > 0) this.cast.castPose?.(c.h, null);
+    c.hold = -1; c.act = ""; this._act(c, "IDLE");
+  }
 
   // ---- doing it
   _work(c, sc, dt) {
@@ -3143,9 +3174,22 @@ void main() {
         if (k === 1 || D && D.phase === "thumb up") this._thumb(c); else if (k === 2) this._linger(c, sc, dt, f); else this._act(c, "IDLE");
         return;
       }
-      case T_TEND: case T_STRAP:
-        if (c.task === T_STRAP && c.hold > 0) this._look(c, 0); else this._look(c, 1, sc.pos.x, sc.gy + 0.9, sc.pos.z); // bent over it, a look down would take the head into the car
-        if (c.task === T_STRAP && sc.lift < L_HOOK) { this._linger(c, sc, dt, f, true); return; } // the hook is still on its way
+      case T_STRAP: {
+        const bar = sc.bars[c.arg];
+        if (sc.lift !== L_HOOK || sc.liftT < SEAT || bar.released || c.prop || Math.abs(wrapPi(c.yaw - c.goal)) > 0.13) {
+          this._look(c, 1, f.x, f.y, f.z); this._act(c, "IDLE"); return;
+        }
+        this._look(c, 0);
+        if (bar.worker < 0) {
+          bar.worker = c.id;
+          bar.side = Math.sign(Math.sin(sc.yaw - c.goal));
+          bar.target(1, bar.left); bar.target(-1, bar.right);
+        }
+        if (bar.worker === c.id) bar.work(c, this.cast, dt);
+        return;
+      }
+      case T_TEND:
+        this._look(c, 1, sc.pos.x, sc.gy + 0.9, sc.pos.z);
         if (!this._holdOn(c, sc, dt)) { this._letGo(c); c.skip = c.task; c.skipT = 6; c.task = T_NONE; c.think = 0; }
         return;
       case T_PUSH:
@@ -3653,7 +3697,10 @@ void main() {
     if (sc.loaded === 2) this._onDeck(sc, v);
     if (v.state !== V_PARKED || sc.lift === L_DONE || !sc.canLift) return;
     if (sc.lift === L_NONE) {
-      if (v.stopT > 1.4 && !sc.pack && sc.hasCar && !sc.upside) { sc.lift = L_LEGS; sc.liftT = 0; }
+      if (v.stopT > 1.4 && !sc.pack && sc.hasCar && !sc.upside) {
+        for (const bar of sc.bars) bar.fit(sc.posed ? sc.Q : sc.Q0);
+        sc.lift = L_LEGS; sc.liftT = 0;
+      }
       return;
     }
     const C = v.crane, T = LIFT_T[sc.lift];
@@ -3681,13 +3728,25 @@ void main() {
         v.aimCrane(sc.r1, sc.u1);
         C.main = mix(sc.m0, C.main, lift); C.jib = mix(sc.j0, C.jib, lift); C.ext = mix(sc.e0, C.ext, smooth((u - 0.25) / 0.75));
         C.yaw = mix(sc.c0, sc.c1, turn);
-        C.sling = smooth((u - 0.45) / 0.3);
-        if (this.cast && sc.jobs[J_R2] && !this._at(sc, J_R2) && sc.liftT < 14) next = false; // somebody has to hook it on
+        C.sling = smooth((u - 0.50) / 0.50);
+        if (this.cast && sc.liftT < 12 && !this._handlersReady(sc)) next = false;
+        if (next) for (const b of sc.bars) b.adjust(sc, this.space, this.ground, O3);
         break;
       }
       case L_HOOK: // down onto the roof, legs of the sling made fast
-        v.aimCrane(sc.r1, sc.u1 - 0.75 * smooth(u * 1.8));
-        C.loaded = true; C.hookYaw = v.yaw + sc.c1 + wrapPi(sc.yaw - v.yaw - sc.c1) * smooth(u * 1.6);
+        v.aimCrane(sc.r1, sc.u1 - 0.75 * smooth(sc.liftT / SEAT));
+        C.loaded = true; C.hookYaw = v.yaw + sc.c1 + wrapPi(sc.yaw - v.yaw - sc.c1) * smooth(sc.liftT / SEAT);
+        if (!this.cast?.castPose) {
+          // The vehicle-only mode has no actors or hand API.
+          for (const bar of sc.bars) bar.t = Math.max(0, sc.liftT - SEAT);
+        } else if (next && !this._readyToLift(sc)) {
+          // A blocked recovery is left in place. No timeout lifts a car
+          // through a person or makes an unsecured attachment load-bearing.
+          if (sc.liftT > 35 || sc.pack) {
+            sc.lift = L_STOW; sc.liftT = 0; sc.m0 = C.main; sc.j0 = C.jib; sc.e0 = C.ext;
+          }
+          next = false;
+        }
         if (next) {
           v._skin();
           sc.offX = sc.pos.x - C.tipX; sc.offZ = sc.pos.z - C.tipZ;
@@ -3722,9 +3781,10 @@ void main() {
       }
       case L_STOW: // boom over the car and down: it travels folded behind the cab only when the deck is empty
         C.sling = 1 - smooth((u - 0.16) * 6); C.loaded = u < 0.16;
+        if (!sc.loaded) C.yaw = sc.c1 * (1 - smooth((u - 0.32) / 0.56));
         C.main = mix(sc.m0, 0.30, smooth((u - 0.1) / 0.5)); C.jib = mix(sc.j0, -0.30, smooth((u - 0.1) / 0.5)); C.ext = mix(sc.e0, 0, smooth((u - 0.1) / 0.5));
         C.legs = 1 - smooth((u - 0.6) / 0.4);
-        if (next) this.crowdLife?.notify?.("lift_done", sc.data);
+        if (next && sc.loaded) this.crowdLife?.notify?.("lift_done", sc.data);
         break;
       default:
     }
@@ -3734,28 +3794,55 @@ void main() {
     if (next) { sc.lift++; sc.liftT = 0; }
   }
 
-  /** The legs of the slings: from the ring to the car while it is hooked on, else straight down from the ring. */
+  _handlersReady(sc) {
+    let ready = 0;
+    for (const c of sc.jobs) if (c?.task === T_STRAP && c.there && !c.prop) ready |= 1 << c.arg;
+    return ready === 3;
+  }
+
+  _readyToLift(sc) {
+    for (const bar of sc.bars) if (!bar.released) return false;
+    for (const c of this.crew) if (c.phase >= C_OUT && this.space.beyond(sc.index, c.px, c.pz) < 0.75) return false;
+    return true;
+  }
+
+  /** Seven webbing sections between the ring and each eye, followed by
+   * the pin down to the chassis. Keep the same order during the whole lift. */
   _drawSling() {
-    const M = this.sling; let n = 0;
+    const M = this.sling, gear = this.hardware;
+    let n = 0;
+    gear.mesh.count = 0;
     for (const sc of this.scenes) {
-      const v = sc.on ? sc.vehicles[VEH_FLATBED] : null; if (!v || v.crane.sling < 0.02 || sc.lift < L_REACH || sc.lift > L_STOW) continue;
-      const C = v.crane, u = sc.liftT / LIFT_T[sc.lift], L = Math.hypot(C.swX, C.swZ, 2.2), cy = Math.cos(C.hookYaw), sy = Math.sin(C.hookYaw);
-      const rx = C.tipX + C.swX / L * RING, ry = C.tipY - RING * 2.2 / L, rz = C.tipZ + C.swZ / L * RING;
-      const P = sc.loaded || sc.righted ? sc.P : sc.byPlayer && this.hasCar ? this.carPos : sc.P0, Q = sc.loaded || sc.righted ? sc.Q : sc.byPlayer && this.hasCar ? this.carQuat : sc.Q0;
-      for (let k = 0; k < 4; k++) {
-        const at = LEGS[k], full = LEG_L[k], on = sc.lift === L_REACH ? 0 : sc.lift === L_HOOK ? smooth((u - 0.34 - k * 0.12) / 0.22) : sc.lift === L_STOW ? 1 - smooth((u - k * 0.025) / 0.06) : 1;
-        const e = this._v0.set(at[0], at[1], at[2]).applyQuaternion(Q).add(P), sx = Math.sign(at[0]) * 0.07, sz = Math.sign(at[2]) * 0.07, down = full * C.sling;
-        const ex = mix(rx + cy * sx + sy * sz, e.x, on), ey = mix(Math.max(ry - down, sc.gy + 0.05), e.y, on), ez = mix(rz - sy * sx + cy * sz, e.z, on);
-        const d = Math.hypot(ex - rx, ey - ry, ez - rz), sag = on > 0 && full > d ? Math.min(0.45, Math.sqrt(0.375 * d * (full - d))) : 0;
-        let ax = rx, ay = ry, az = rz;
-        for (let i = 1; i <= LEG_N; i++) {
-          const t = i / LEG_N, bx = mix(rx, ex, t), by = mix(ry, ey, t) - sag * 4 * t * (1 - t), bz = mix(rz, ez, t), dx = ax - bx, dy = ay - by, dz = az - bz, l = Math.hypot(dx, dy, dz);
-          if (l > 1e-4) { this._q0.setFromUnitVectors(this._up, this._v0.set(dx / l, dy / l, dz / l)); M.setMatrixAt(n++, this._m0.compose(this._v1.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2), this._q0, this._v0.set(1, l * 1.04, 1))); }
-          ax = bx; ay = by; az = bz;
+      const v = sc.on ? sc.vehicles[VEH_FLATBED] : null;
+      if (!v || v.state === V_IDLE) continue;
+      const C = v.crane, L = Math.hypot(C.swX, C.swZ, 2.2);
+      const ring = this._ring.set(C.tipX + C.swX / L * RING, C.tipY - RING * 2.2 / L, C.tipZ + C.swZ / L * RING);
+      const P = sc.loaded || sc.righted ? sc.P : sc.byPlayer && this.hasCar ? this.carPos : sc.P0;
+      const Q = sc.loaded || sc.righted ? sc.Q : sc.byPlayer && this.hasCar ? this.carQuat : sc.Q0;
+      const stow = sc.lift === L_STOW, unpin = stow ? smooth(sc.liftT / 0.52) : sc.lift === L_DONE ? 1 : 0;
+      const seat = sc.lift < L_HOOK || sc.lift === L_DONE ? 0 : sc.lift === L_HOOK ? smooth(sc.liftT / SEAT) : stow ? 1 - smooth((sc.liftT - 0.52) / 0.42) : 1;
+      for (const bar of sc.bars) {
+        bar.place(ring, C.loaded ? C.hookYaw : v.yaw + C.yaw, C.sling, seat, P, Q, sc.byPlayer, unpin);
+        gear.draw(bar);
+        for (let side = 1; side >= -1; side -= 2) {
+          const e = bar.point.set(bar.eye * side, 0, 0).applyQuaternion(bar.rotation).add(bar.centre);
+          const sag = 0.065 * seat * (stow ? unpin : sc.lift === L_HOOK ? 1 - smooth((sc.liftT - 4.6) / 1.20) : 0);
+          let ax = ring.x, ay = ring.y, az = ring.z;
+          for (let i = 1; i <= LEG_N; i++) {
+            const t = Math.min(1, i / (LEG_N - 1));
+            if (i === LEG_N) e.set(bar.eye * side, -bar.depth, 0).applyQuaternion(bar.rotation).add(bar.centre);
+            const bx = mix(ring.x, e.x, t), by = mix(ring.y, e.y, t) - sag * 4 * t * (1 - t), bz = mix(ring.z, e.z, t);
+            const dx = ax - bx, dy = ay - by, dz = az - bz, l = Math.hypot(dx, dy, dz);
+            this._q0.setFromUnitVectors(this._up, this._v0.set(dx, dy, dz).normalize());
+            M.setMatrixAt(n++, this._m0.compose(this._v1.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2), this._q0, this._v0.set(1, l * 1.025, 1)));
+            ax = bx; ay = by; az = bz;
+          }
         }
       }
     }
     if (n || M.count) { M.count = n; M.visible = n > 0; M.instanceMatrix.needsUpdate = true; }
+    gear.mesh.visible = gear.mesh.count > 0;
+    if (gear.mesh.visible) gear.mesh.instanceMatrix.needsUpdate = true;
   }
 
   /** Does anybody stand where the crane's feet come out? */
@@ -3907,7 +3994,7 @@ void main() {
     if (this.hasCam) draws += L.end(); else L.hide();
     this._quiet = false;
     const st = this._stats;
-    st.scenes = scenes; st.drawCalls = draws;
+    st.scenes = scenes; st.drawCalls = draws + Number(this.sling.visible) + Number(this.hardware.mesh.visible);
     let nq = 0; for (const q of this.queue) if (q.on) nq++;
     st.queued = nq;
   }
@@ -3949,7 +4036,7 @@ void main() {
     if (this.cast && "externalRescue" in this.cast) this.cast.externalRescue = false;
     this.root.parent?.remove(this.root);
     for (const v of this.vehicles) { v.mesh.geometry.dispose(); v.mesh.skeleton.dispose(); v.mat.dispose(); }
-    for (const m of [this.blobs, this.sling]) { m.geometry.dispose(); m.material.dispose(); m.dispose(); }
+    for (const m of [this.blobs, this.sling, this.hardware.mesh]) { m.geometry.dispose(); m.material.dispose(); m.dispose(); }
     this.lights.dispose();
   }
 }

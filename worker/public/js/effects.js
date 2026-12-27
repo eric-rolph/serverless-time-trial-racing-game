@@ -7,7 +7,7 @@
 //     with true per-instance linear alpha fading, continuous spin & turbulence
 //     for tire smoke, golden-lit off-track gravel roost, and multi-tiered F1
 //     wet-weather rooster-tail spray + diffuser vortex mist;
-//   • HDR incandescent titanium spark showers (MAX_SPARKS = 160) with ground
+//   • Short titanium streaks with ground
 //     bounce for chassis impacts, high-speed kerb hits, and floor-plank bottoming;
 //   • Automatic gear-change / overrun exhaust backfire pops with dual-layer HDR
 //     blue-orange plasma jet, glowing ember burst, rear flash PointLight, and
@@ -16,7 +16,7 @@
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
-import { HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
+import { HUB_F, HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
 // Visit a slice of the original ring so translucent effects keep their
 // draw order. The end stays live during a pass: a bouncing spark can
@@ -43,6 +43,9 @@ const MAX_SMOKE = 1280;
 const TRAIL_STEP = 0.15, TRAIL_MAX = 12; // tyre smoke: metres between two puffs, puffs per wheel and picture
 const PUFFS_WISHED = 480; // above this the trails grow thinner
 const MAX_SPARKS = 1200;
+// Fragment hits, wheel loss and damage notifications can all describe the same crash.
+// Reserve most of the burst for the actual metal strike, even in a debris field.
+const IMPACT_CAP = 88, IMPACT_REFILL = 36, HEAVY_RESERVE = 64;
 const MAX_RAIN = 1408;
 const MAX_RAIN_SPLASH = 240;
 const MAX_MOTES = 160;
@@ -90,6 +93,8 @@ const MAT_FOAM = 5;
 const MAT_PLASTIC = 6;
 
 const WHEEL_RADIUS = 0.33;
+// vehicle.c: 145 mm travel, with the bump rubber in the final 30 mm.
+const STOP_START = 0.115, STOP_TRAVEL = 0.030;
 const SKID_HALF_W = 0.135;
 
 const RAIN_SPAN_X = 20;
@@ -878,7 +883,8 @@ void main() {
   float pxLen = length(pxDir);
   vec2 pxSide = pxLen > 1e-3 ? vec2(-pxDir.y, pxDir.x) / pxLen : vec2(1.0, 0.0);
   float curHalfPx = length((ndcEdge - ndcCtr) / (2.0 * invVp));
-  float minHalfPx = mix(1.0, 1.7, smoothstep(-1.0, 0.68, posAlong)); // any thinner and the line breaks into beads
+  float minHalfPx = mix(1.0, 1.7, smoothstep(-1.0, 0.68, posAlong));
+  if (vTitanium > 0.5) minHalfPx *= 0.65;
   float extraHalfPx = max(0.0, minHalfPx - curHalfPx);
   vPxAtten = mix(0.5, 1.0, clamp(curHalfPx / minHalfPx, 0.0, 1.0));
   if (clipPos.w > 0.01 && extraHalfPx > 0.001) {
@@ -2525,7 +2531,7 @@ export class RaceEffects {
       id: "",
       sprayAcc: 0,
       smokeAcc: 0,
-      sparkCd: 0,
+      overrun: false,
       prevGear: -1,
       popCd: 0,
     }));
@@ -2611,11 +2617,12 @@ export class RaceEffects {
     this._engSmokeAcc = 0;
     this._engFireAcc = 0;
     this._scrapeSparkAcc = 0;
+    this._impactBudget = IMPACT_CAP;
     this._radSideToggle = 0;
     this._brakeHeat = [0, 0, 0, 0];
     this._tireDirt = [0, 0, 0, 0];
     this._tireMarbles = [0, 0, 0, 0];
-    this._prevComp = [0, 0, 0, 0];
+    this._prevAxle = [NaN, NaN];
     this._kerbSparkCd = 0;
     this._prevGear = -1;
     this._prevThrottle = 0;
@@ -2651,7 +2658,6 @@ export class RaceEffects {
       this._trailLeft[i] = 0;
       this._tireDirt[i] = 0;
       this._tireMarbles[i] = 0;
-      this._prevComp[i] = 0;
       this._brakeDustAcc[i] = 0;
     }
     this._prevBrake = 0;
@@ -2669,6 +2675,7 @@ export class RaceEffects {
     this._hasPrevCam = false;
     this._camVel.set(0, 0, 0);
     this._scrapeSparkAcc = 0;
+    this._impactBudget = IMPACT_CAP;
     this._radSideToggle = 0;
     this._kerbSparkCd = 0;
     this._prevGear = -1;
@@ -2689,7 +2696,7 @@ export class RaceEffects {
         rs.id = "";
         rs.sprayAcc = 0;
         rs.smokeAcc = 0;
-        rs.sparkCd = 0;
+        rs.overrun = false;
         rs.prevGear = -1;
         rs.popCd = 0;
       }
@@ -2701,6 +2708,7 @@ export class RaceEffects {
     this._flameLight.color.setHex(0xff8428);
     this._plankSparkGlow = 0;
     this._plankSparkAcc = 0;
+    this._prevAxle.fill(NaN);
     if (this._sparkBounceMesh) {
       this._sparkBounceMesh.visible = false;
       this._sparkBounceMesh.material.opacity = 0;
@@ -3055,7 +3063,7 @@ export class RaceEffects {
     isTitanium = 1.0,
     isChild = false,
     widthScale = 1.0,
-    wakeScale = 1.0,
+    wakeScale = isTitanium > 0.5 ? 0.1 : 1,
   ) {
     const p = this._sparkPool[this._sparkCursor];
     this._sparkSpan.add(this._sparkCursor);
@@ -3417,42 +3425,33 @@ export class RaceEffects {
     p.hex = hexOverride >= 0 ? hexOverride : PEBBLE_COLORS[(Math.random() * PEBBLE_COLORS.length) | 0];
   }
 
-  /** Burst fiery HDR titanium sparks at a world-space crash site. */
+  _impactCount(wanted, heavy = false) {
+    const available = Math.floor(this._impactBudget) - (heavy ? 0 : HEAVY_RESERVE);
+    if (!(wanted > 0) || available < 1) return 0;
+    const count = Math.min(available, Math.round(wanted * (0.9 + 0.2 * Math.random())));
+    this._impactBudget -= count;
+    return count;
+  }
+
+  /** A secondary hit or legacy damage pulse. The material-specific event owns the flash. */
   emitImpactSparks(worldPos, severity = 1.0) {
     if (!worldPos) return;
     const px = Array.isArray(worldPos) ? worldPos[0] : worldPos.x;
     const py = Array.isArray(worldPos) ? worldPos[1] : worldPos.y;
     const pz = Array.isArray(worldPos) ? worldPos[2] : worldPos.z;
     if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
-    const sev = Math.max(0.25, Math.min(2.0, severity));
-    const count = Math.min(86, Math.max(28, Math.round(sev * 54)));
-    const groundY = py - 0.25;
-    this._triggerCrashLight(px, py + 0.24, pz, sev * 1.15, 0xffcc78);
+    const sev = Number.isFinite(severity) ? Math.min(1.5, severity) : 0;
+    if (sev < 0.24) return;
+    const count = this._impactCount(1 + 8 * (sev - 0.24) ** 2);
+    if (!count) return;
+    const groundY = this._groundAt(px, pz, py - 0.25);
     for (let k = 0; k < count; k++) {
       const ang = Math.random() * Math.PI * 2;
-      const fast = (k % 3) === 0;
-      const spd = fast
-        ? (8.5 + Math.random() * (15.5 * sev + 6.5))
-        : (4.2 + Math.random() * (10.5 * sev + 4.5));
-      this._spawnPos.set(
-        px + (Math.random() - 0.5) * 0.44,
-        py + 0.12 + Math.random() * 0.38,
-        pz + (Math.random() - 0.5) * 0.44,
-      );
-      this._spawnVel.set(
-        Math.cos(ang) * spd,
-        2.4 + Math.random() * (7.6 * sev),
-        Math.sin(ang) * spd,
-      );
-      const hot = fast || Math.random() > 0.35;
-      this._spawnSpark(
-        this._spawnPos,
-        this._spawnVel,
-        fast ? (0.34 + Math.random() * 0.46) : (0.48 + Math.random() * 0.62),
-        groundY,
-        hot ? 7.6 : 5.4, hot ? 6.0 : 2.6, hot ? 3.4 : 0.42,
-        3.8, 0.72, 0.08,
-      );
+      const spd = 1.6 + Math.random() * (2 + 6 * sev);
+      this._spawnPos.set(px, py + 0.01, pz);
+      this._spawnVel.set(Math.cos(ang) * spd, 0.5 + Math.random() * (1 + 1.4 * sev), Math.sin(ang) * spd);
+      this._spawnSpark(this._spawnPos, this._spawnVel, 0.08 + Math.random() * 0.16, groundY,
+        5.4, 2.6, 0.42, 3.4, 0.6, 0.06);
     }
   }
 
@@ -3478,22 +3477,22 @@ export class RaceEffects {
     if (!(nLen > 1e-4)) { nx = 0; ny = 1; nz = 0; } else { nx /= nLen; ny /= nLen; nz /= nLen; }
     // Tangent along the contact (cars slide past each other) so sparks streak sideways, not just outward
     const tx = -nz, tz = nx;
-    const groundY = py - 0.42;
-    if (sev > 0.45) this._triggerCrashLight(px, py + 0.2, pz, sev * 0.8, 0xffc070);
+    const groundY = this._groundAt(px, pz, py - 0.42);
+    const sparkCount = sev < 0.25 ? 0 : this._impactCount(Math.min(20, (1 + 27 * (sev - 0.25) ** 2) * mul));
+    if (sparkCount >= 10 && sev >= 0.85) this._triggerCrashLight(px, py + 0.2, pz, sev * 0.8, 0xffc070);
 
-    const sparkCount = Math.min(90, Math.round((8 + 30 * sev) * mul));
     for (let k = 0; k < sparkCount; k++) {
       const along = (Math.random() - 0.5) * 2;
-      const spd = 4 + Math.random() * (9 + 11 * sev);
+      const spd = 2 + Math.random() * (5 + 6 * sev);
       this._spawnPos.set(px + (Math.random() - 0.5) * 0.3, py + (Math.random() - 0.3) * 0.25, pz + (Math.random() - 0.5) * 0.3);
       this._spawnVel.set(
         (nx * 0.55 + tx * along) * spd + (Math.random() - 0.5) * 2.5,
-        1.2 + Math.random() * (3.5 + 4 * sev),
+        0.45 + Math.random() * (1.2 + 1.6 * sev),
         (nz * 0.55 + tz * along) * spd + (Math.random() - 0.5) * 2.5,
       );
       const hot = Math.random() > 0.4;
       this._spawnSpark(
-        this._spawnPos, this._spawnVel, 0.22 + Math.random() * 0.4, groundY,
+        this._spawnPos, this._spawnVel, 0.09 + Math.random() * 0.18, groundY,
         hot ? 7.8 : 5.6, hot ? 6.2 : 2.8, hot ? 3.4 : 0.5,
         3.6, 0.7, 0.08,
       );
@@ -4129,13 +4128,14 @@ export class RaceEffects {
       const hex = RUBBER_CRUMB_COLORS[(Math.random() * RUBBER_CRUMB_COLORS.length) | 0];
       this._spawnPebble(this._spawnPos, this._spawnVel, gy, hex, 1.55);
     }
-    // Brief bright magnesium rim-spark flash
-    for (let k = 0; k < 8; k++) {
+    // Only a rim near hard ground can strike it.
+    const rimSparks = py - gy < 0.37 && !this._isSoft(px, pz) ? this._impactCount(4) : 0;
+    for (let k = 0; k < rimSparks; k++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 4.0 + Math.random() * 7.0;
-      this._spawnPos.set(px, py + 0.04, pz);
-      this._spawnVel.set(Math.cos(ang) * spd, 1.8 + Math.random() * 3.8, Math.sin(ang) * spd);
-      this._spawnSpark(this._spawnPos, this._spawnVel, 0.20 + Math.random() * 0.22, gy, 5.6, 3.8, 1.6, 2.8, 0.55, 0.06);
+      this._spawnPos.set(px, gy + 0.04, pz);
+      this._spawnVel.set(Math.cos(ang) * spd, 0.6 + Math.random() * 2.2, Math.sin(ang) * spd);
+      this._spawnSpark(this._spawnPos, this._spawnVel, 0.09 + Math.random() * 0.14, gy, 5.6, 3.8, 1.6, 2.8, 0.55, 0.06);
     }
   }
 
@@ -4334,51 +4334,41 @@ export class RaceEffects {
     }
     this._impTanB.crossVectors(this._impNrm, this._impTanA).normalize();
 
-    const sev = Math.max(0.15, Math.min(2.0, Number(severity) || 0.7));
-    const gy = Number.isFinite(groundY) ? groundY : (py - 0.28);
+    const sev = Number.isFinite(severity) ? Math.max(0.15, Math.min(2, severity)) : 0.15;
+    const gy = Number.isFinite(groundY) ? groundY : this._groundAt(px, pz, py - 0.28);
 
-    // 1. Directional Two-Tier HDR Tungsten & Magnesium Spark Fountains + Ignition Flash + Crash PointLight
-    let sparkCount = 0;
+    // Rubber and soft barriers shed dust and chips. Hard contact can expose metal.
     const isSteel = material === MAT_STEEL;
     const isSolidMasonry = material === MAT_CONCRETE || material === MAT_ROCK;
-    if (isSteel) {
-      sparkCount = Math.min(112, Math.max(32, Math.round(sev * 72)));
-      this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.24, pz + this._impNrm.z * 0.25, sev * 1.35, 0xffd896);
-    } else if (isSolidMasonry) {
-      sparkCount = Math.min(72, Math.max(20, Math.round(sev * 46)));
-      if (sev >= 0.35) {
-        this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.24, pz + this._impNrm.z * 0.25, sev * 1.05, 0xffae4a);
-      }
-    } else if (material === MAT_RUBBER && sev > 0.45) {
-      sparkCount = Math.min(22, Math.max(8, Math.round(sev * 14)));
-      if (sev >= 0.75) {
-        this._triggerCrashLight(px + this._impNrm.x * 0.22, py + 0.20, pz + this._impNrm.z * 0.22, sev * 0.65, 0xff9a38);
-      }
+    const wanted = isSteel && sev > 0.25 ? Math.min(68, 1 + 37 * (sev - 0.25) ** 2)
+      : isSolidMasonry && sev > 0.6 ? Math.min(18, 1 + 10 * (sev - 0.6) ** 2) : 0;
+    const sparkCount = this._impactCount(wanted, isSteel && sev >= 1);
+    const flash = sparkCount >= 10 && sev >= 0.9;
+    if (flash) {
+      this._triggerCrashLight(px + this._impNrm.x * 0.25, py + 0.24, pz + this._impNrm.z * 0.25,
+        sev * (isSteel ? 1.35 : 1.05), isSteel ? 0xffd896 : 0xffae4a);
     }
 
     for (let k = 0; k < sparkCount; k++) {
       const ang = Math.random() * Math.PI * 2;
       const needle = (k % 3) === 0;
-      const fan = isSteel ? (needle ? 0.42 + Math.random() * 0.95 : 0.60 + Math.random() * 1.35)
-        : (0.40 + Math.random() * 1.25);
-      const spd = isSteel
-        ? (needle ? (6.8 + Math.random() * (10.5 * sev + 4.5)) : (3.6 + Math.random() * (8.2 * sev + 3.2)))
-        : (needle ? (5.4 + Math.random() * (9.0 * sev + 3.6)) : (3.0 + Math.random() * (6.8 * sev + 2.8)));
+      const fan = 0.35 + Math.random() * 0.78;
+      const spd = (needle ? 4 : 2) + Math.random() * (2 + (needle ? 8 : 5) * sev);
       const ca = Math.cos(ang) * fan;
       const sa = Math.sin(ang) * fan;
       this._spawnPos.set(
         px + (Math.random() - 0.5) * 0.38,
-        py + 0.06 + Math.random() * 0.30,
+        py + 0.02 + Math.random() * 0.10,
         pz + (Math.random() - 0.5) * 0.38,
       );
       // Realistic grounded parabolic spark arcs (skip off tarmac instead of shooting into the sky!)
       this._spawnVel.set(
         (this._impNrm.x * 0.72 + this._impTanA.x * ca + this._impTanB.x * sa) * spd,
-        Math.max(0.85, (this._impNrm.y * 0.35 + 0.24 + Math.random() * 0.56) * spd * (needle ? 0.42 : 0.48)),
+        Math.min(4.5, 0.4 + (0.08 + Math.random() * 0.24) * spd),
         (this._impNrm.z * 0.72 + this._impTanA.z * ca + this._impTanB.z * sa) * spd,
       );
       const tungsten = needle && Math.random() > 0.35;
-      const life = needle ? (0.30 + Math.random() * 0.40) : (0.46 + Math.random() * 0.56);
+      const life = 0.11 + Math.random() * (needle ? 0.26 : 0.17);
       this._spawnSpark(
         this._spawnPos,
         this._spawnVel,
@@ -4394,7 +4384,7 @@ export class RaceEffects {
     }
 
     // Brief incandescent magnesium/titanium spark-ignition plasma flash on violent solid impacts
-    if ((isSteel || isSolidMasonry) && sev >= 0.72) {
+    if (flash) {
       const flashCount = Math.min(7, Math.max(3, Math.round(sev * 4)));
       for (let k = 0; k < flashCount; k++) {
         const ang = Math.random() * Math.PI * 2;
@@ -4658,8 +4648,8 @@ export class RaceEffects {
     }
 
     // 2. Incandescent brake-rotor embers (wheel shear) or titanium fastener snap sparks (aero detach)
-    const sparks = isWheel ? 36 : 12;
-    if (isWheel) this._triggerCrashLight(px, py + 0.18, pz, sev * 1.10, 0xffaa42);
+    const sparks = this._impactCount(isWheel ? Math.min(35, 26 * sev) : Math.min(5, 3 * sev), isWheel);
+    if (isWheel && sparks >= 10) this._triggerCrashLight(px, py + 0.18, pz, sev * 1.10, 0xffaa42);
     for (let k = 0; k < sparks; k++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (isWheel ? 3.8 : 3.2) + Math.random() * (7.5 * sev);
@@ -4670,14 +4660,14 @@ export class RaceEffects {
       );
       this._spawnVel.set(
         nx * 2.2 + Math.cos(ang) * spd,
-        1.1 + Math.random() * (3.2 * sev),
+        0.6 + Math.random() * (1.8 * sev),
         nz * 2.2 + Math.sin(ang) * spd,
       );
       const hot = isWheel ? (k % 3 === 0) : (k % 2 === 0);
       this._spawnSpark(
         this._spawnPos,
         this._spawnVel,
-        isWheel ? (0.38 + Math.random() * 0.52) : (0.22 + Math.random() * 0.32),
+        0.10 + Math.random() * (isWheel ? 0.22 : 0.10),
         gy,
         hot ? 6.2 : 5.0,
         hot ? 4.2 : 1.9,
@@ -4936,78 +4926,46 @@ export class RaceEffects {
     // On its roof the car slides on the halo and the roll hoop, not on the floor
     const inverted = this._dmgUp.y < -0.25;
 
-    // 3. Continuous Metallic Tarmac Scrape Sparks (dragged floor / wing / sheared wheel hub)
-    if (scrapeIntensity > 0.05 || (inverted && carSpd > 1.5)) {
-      const s = Math.min(1.5, inverted ? Math.max(scrapeIntensity, Math.min(1, carSpd / 14)) : scrapeIntensity);
-      const interval = Math.max(0.008, 0.036 - s * 0.022);
-      this._scrapeSparkAcc += dt;
-      if (this._scrapeSparkAcc >= interval) {
+    // The kernel reports a dragging hub or crushed floor. On its roof use the
+    // hoop instead, but in either case check the surface and horizontal speed.
+    const slide = Math.hypot(this._dmgVel.x, this._dmgVel.z);
+    if (scrapeIntensity > 0.05 || (inverted && slide > 1.5)) {
+      const s = Math.min(1, inverted ? Math.max(scrapeIntensity, slide / 24) : scrapeIntensity);
+      if (inverted) {
+        const hoop = Math.random() < 0.5;
+        this._scrapePos.set((Math.random() - 0.5) * 0.3, hoop ? 0.86 : 0.70, hoop ? -0.45 : 0.55)
+          .applyQuaternion(this._dmgQ).add(this._dmgPos);
+      } else if (!scrapeWorldPos || !this._readPos(scrapeWorldPos, this._scrapePos)) {
+        this._scrapePos.set(0, -0.22, 0.2).applyQuaternion(this._dmgQ).add(this._dmgPos);
+      }
+      const earth = this._isSoft(this._scrapePos.x, this._scrapePos.z);
+      const floorY = this._ground ? this._ground(this._scrapePos.x, this._scrapePos.z) : this._scrapePos.y - 0.02;
+      const touching = Math.abs(this._scrapePos.y - floorY) < 0.14;
+      if (touching && !earth && slide > 4) {
+        const intensity = s * Math.min(1, (slide - 4) / 28);
+        this._scrapeSparkAcc += dt * (6 + 48 * intensity) * intensity;
+        const count = Math.floor(this._scrapeSparkAcc);
+        this._scrapeSparkAcc -= count;
+        this._roadSparks(this._scrapePos, floorY, this._dmgVel.x, this._dmgVel.z, intensity, count);
+      } else {
         this._scrapeSparkAcc = 0;
-        if (inverted) {
-          const hoop = Math.random() < 0.5;
-          this._scrapePos.set((Math.random() - 0.5) * 0.3, hoop ? 0.86 : 0.70, hoop ? -0.45 : 0.55)
-            .applyQuaternion(this._dmgQ).add(this._dmgPos);
-        } else if (scrapeWorldPos) {
-          const sx = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[0] : scrapeWorldPos.x;
-          const sy = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[1] : scrapeWorldPos.y;
-          const sz = Array.isArray(scrapeWorldPos) ? scrapeWorldPos[2] : scrapeWorldPos.z;
-          if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz)) {
-            this._scrapePos.set(sx, sy, sz);
-          } else {
-            this._scrapePos.set(0, -0.14, 0.2).applyQuaternion(this._dmgQ).add(this._dmgPos);
-          }
+      }
+      if (touching && slide > 1.2 && this._scrapeMark.distanceToSquared(this._scrapePos) > 0.80) {
+        this._scrapeMark.copy(this._scrapePos);
+        this._gougeDir.copy(this._dmgVel).setY(0).normalize();
+        if (earth) {
+          this._gougePos.set(this._scrapePos.x, floorY, this._scrapePos.z);
+          this.addTurfGouge(this._gougePos, this._gougeDir, null, 0.55 + 0.5 * s, 1.9, this._wetness, 0.9);
+          this._spawnVel.copy(this._dmgVel).multiplyScalar(0.6);
+          this.emitTurfSpray(this._scrapePos, this._spawnVel, 0.22 + 0.4 * s);
+          this.emitDustCloud(this._scrapePos, this._spawnVel, 0.10 + 0.22 * s);
         } else {
-          this._scrapePos.set(0, -0.14, 0.2).applyQuaternion(this._dmgQ).add(this._dmgPos);
-        }
-
-        // Spray direction opposite car travel velocity (or car -forward)
-        const dirX = carSpd > 1.0 ? -this._dmgVel.x / carSpd : -this._dmgFwd.x;
-        const dirZ = carSpd > 1.0 ? -this._dmgVel.z / carSpd : -this._dmgFwd.z;
-        const earth = this._isSoft(this._scrapePos.x, this._scrapePos.z);
-        const floorY = this._groundAt(this._scrapePos.x, this._scrapePos.z, this._scrapePos.y - 0.02);
-        const touching = this._scrapePos.y - floorY < 0.45;
-        const burst = earth || !touching ? 0 : s > 0.65 ? 5 : (s > 0.25 ? 3 : 2);
-        const groundY = floorY;
-        if (touching && carSpd > 1.2 && this._scrapeMark.distanceToSquared(this._scrapePos) > 0.80) {
-          // One mark for every metre dragged: ploughed soil, or bright scratches in the asphalt
-          this._scrapeMark.copy(this._scrapePos);
-          this._gougeDir.copy(this._dmgVel).setY(0).normalize();
-          if (earth) {
-            this._gougePos.set(this._scrapePos.x, floorY, this._scrapePos.z);
-            this.addTurfGouge(this._gougePos, this._gougeDir, null, 0.55 + 0.5 * s, 1.9, this._wetness, 0.9);
-            this._spawnVel.copy(this._dmgVel).multiplyScalar(0.6);
-            this.emitTurfSpray(this._scrapePos, this._spawnVel, 0.22 + 0.4 * s);
-            this.emitDustCloud(this._scrapePos, this._spawnVel, 0.10 + 0.22 * s);
-          } else {
-            const yaw = Math.atan2(this._dmgVel.x, this._dmgVel.z);
-            this._addStain(STAIN_SCRAPE, this._scrapePos.x, floorY, this._scrapePos.z, 0.12 + 0.16 * s, 1.15, yaw, 0.62, 0.36, 0.35, 0.34);
-          }
-        }
-
-        for (let k = 0; k < burst; k++) {
-          const backSpd = 6.2 + carSpd * 0.40 + Math.random() * (5.5 * s + 3.4);
-          const latFan = (Math.random() - 0.5) * (3.0 + s * 2.6);
-          this._spawnPos.set(
-            this._scrapePos.x + (Math.random() - 0.5) * 0.18,
-            this._scrapePos.y + 0.03 + Math.random() * 0.09,
-            this._scrapePos.z + (Math.random() - 0.5) * 0.18,
-          );
-          this._spawnVel.set(
-            dirX * backSpd + this._dmgRight.x * latFan,
-            1.35 + Math.random() * (3.2 * s + 1.4),
-            dirZ * backSpd + this._dmgRight.z * latFan,
-          );
-          const bright = Math.random() > 0.25;
-          this._spawnSpark(
-            this._spawnPos,
-            this._spawnVel,
-            0.22 + Math.random() * 0.38,
-            groundY,
-            bright ? 7.2 : 5.4, bright ? 4.8 : 2.6, bright ? 1.85 : 0.36,
-            3.4, 0.62, 0.06,
-          );
+          const yaw = Math.atan2(this._dmgVel.x, this._dmgVel.z);
+          this._addStain(STAIN_SCRAPE, this._scrapePos.x, floorY, this._scrapePos.z, 0.12 + 0.16 * s, 1.15, yaw, 0.62, 0.36, 0.35, 0.34);
         }
       }
+    } else {
+      this._scrapeSparkAcc = 0;
     }
   }
 
@@ -5094,8 +5052,8 @@ export class RaceEffects {
       );
     }
 
-    // 2. Launch 36-54 crisp fiery orange->crimson carbon embers fanning organically off the exhaust jet
-    const count = Math.max(36, Math.min(54, Math.round(38 + 14 * inten)));
+    // One short spray per ignition cut. The flame has its own continuous mesh.
+    const count = Math.round((3 + Math.random() * 4) * inten);
     for (let k = 0; k < count; k++) {
       const backSpd = 3.5 + Math.random() * (10.0 * Math.min(1.0, inten)); // 3.5..13.5 m/s
       const spreadX = (Math.random() - 0.5) * 2.70; // ±1.35 m/s turbulent fan
@@ -5113,7 +5071,7 @@ export class RaceEffects {
       this._spawnSpark(
         this._spawnPos,
         this._spawnVel,
-        0.18 + Math.random() * 0.16, // 0.18..0.34 s
+        0.07 + Math.random() * 0.08,
         groundY,
         brightGold ? 4.8 : 4.5, brightGold ? 1.85 : 1.4, brightGold ? 0.18 : 0.12,
         2.2, 0.22, 0.02,
@@ -5127,62 +5085,62 @@ export class RaceEffects {
     }
   }
 
-  /** Emit high-density blistering titanium floor-plank / kerb bottoming spark showers underneath the car. */
-  _emitKerbSparks(carGroup, sideSign, speed, intensity) {
-    const count = Math.max(36, Math.min(68, Math.round(36 + intensity * 26)));
-    const groundY = carGroup.position.y - 0.34;
-    this._plankSparkGlow = Math.min(1.0, Math.max(this._plankSparkGlow, 0.72 + intensity * 0.34));
+  // A hot chip keeps a fraction of the car's world velocity. Throwing it
+  // backwards in world space makes the chase camera see twice the speed.
+  _roadSparks(pos, groundY, vx, vz, intensity, count) {
     for (let k = 0; k < count; k++) {
-      // Split into two physical populations:
-      //   55% low grazing floor-slap sparks (slam into tarmac 0.4..2.8 m behind diffuser -> 3-child V-starbursts!)
-      //   45% diffuser wake vortex sparks (wide lateral fan arcing upward & outward behind rear wing endplates)
-      const isFloorSlap = (k % 20) < 11;
-      const centerPlank = (k % 3) !== 0;
-      const latOff = centerPlank
-        ? (Math.random() - 0.5) * (isFloorSlap ? 0.40 : 0.56)
-        : sideSign * (0.14 + Math.random() * 0.30);
-      const spawnY = isFloorSlap
-        ? (-0.25 - Math.random() * 0.06) // -0.25..-0.31 m grazing floor slap
-        : (-0.18 - Math.random() * 0.06);
-      const spawnZ = isFloorSlap
-        ? (-0.85 - Math.random() * 0.95)
-        : (-0.60 - Math.random() * 1.10);
-      this._spawnPos.set(latOff, spawnY, spawnZ)
-        .applyQuaternion(carGroup.quaternion)
-        .add(carGroup.position);
+      const carry = 0.42 + Math.random() * 0.32;
+      this._spawnPos.set(pos.x + (Math.random() - 0.5) * 0.12, groundY + 0.018, pos.z + (Math.random() - 0.5) * 0.12);
+      this._spawnVel.set(vx * carry + (Math.random() - 0.5) * 2.2, 0.35 + Math.random() * (0.6 + 1.35 * intensity),
+        vz * carry + (Math.random() - 0.5) * 2.2);
+      this._spawnSpark(this._spawnPos, this._spawnVel, 0.07 + Math.random() * (0.06 + 0.08 * intensity), groundY,
+        5.2, 3.1, 0.95, 2.6, 0.38, 0.04, 16, false, 1, false, 0.62 + Math.random() * 0.22, 0.12);
+    }
+  }
 
-      // Real-world titanium plank physics: sparks shear off the moving skid block carrying
-      // ~56-64% of the car's forward world velocity, trailing aft at ~16-28 m/s relative to the car
-      // so floor-slap bounce V-starbursts & diffuser wake curl unfold visibly across 1-7 m behind the diffuser!
-      const worldFwdSpd = speed > 10
-        ? (speed * (isFloorSlap ? 0.56 : 0.64) - (isFloorSlap ? (7.5 + Math.random() * 5.5) : (5.5 + Math.random() * 4.5)))
-        : -(isFloorSlap ? (10.5 + Math.random() * 6.5) : (8.0 + Math.random() * 5.5));
-      const outDir = Math.abs(latOff) > 0.04 ? (latOff >= 0 ? 1 : -1) : ((k & 1) ? 1 : -1);
-      const latSpd = isFloorSlap
-        ? ((centerPlank ? (Math.random() - 0.5) * 2.8 : sideSign * (0.6 + Math.random() * 1.8)) + (Math.random() - 0.5) * 1.1)
-        : (outDir * (1.8 + Math.random() * 2.8)); // ±1.8..4.6 m/s outward fan
-      const upSpd = isFloorSlap
-        ? (-0.5 - Math.random() * 2.1) // -2.6..-0.5 m/s downward/grazing tarmac slap
-        : (0.5 + Math.random() * 2.2); // 0.5..2.7 m/s diffuser loft
-      this._spawnVel.set(0, 0, 0)
-        .addScaledVector(this._fwd, worldFwdSpd)
-        .addScaledVector(this._right, latSpd)
-        .addScaledVector(this._up, upSpd);
-
-      this._spawnSpark(
-        this._spawnPos,
-        this._spawnVel,
-        isFloorSlap ? (0.18 + Math.random() * 0.16) : (0.20 + Math.random() * 0.16), // 0.18..0.36 s
-        groundY,
-        6.5, 5.2, 2.4,
-        3.6, 0.24, 0.02,
-        isFloorSlap ? 26.0 : 16.5,
-        false,
-        1.0, // full multi-temperature white-gold -> magnesium-orange -> deep crimson titanium blackbody
-        false,
-        isFloorSlap ? (0.74 + Math.random() * 0.28) : (0.78 + Math.random() * 0.34),
-        isFloorSlap ? 0.15 : 1.0, // 0.15x upwash on floor-slap sparks guarantees real tarmac bounce starbursts
-      );
+  _updatePlank(dt, car, state, sim, offTrack) {
+    const { wheels, speed, linVel } = state;
+    this._kerbSparkCd = Math.max(0, this._kerbSparkCd - dt);
+    // Axle heave approximates centreline travel. One outside tyre loading
+    // in a corner or clipping a kerb does not mean the floor hit the road.
+    let axle = -1, compression = STOP_START, rate = 0;
+    for (let i = 0; i < 2; i++) {
+      const a = wheels[i * 2].compression, b = wheels[i * 2 + 1].compression;
+      const mean = (a + b) * 0.5;
+      const prev = this._prevAxle[i];
+      this._prevAxle[i] = mean;
+      if (mean > compression && Math.min(a, b) > 0.005 && Number.isFinite(prev) && dt > 0) {
+        if ((sim?.tireLoad?.(i * 2) ?? 1) <= 0 || (sim?.tireLoad?.(i * 2 + 1) ?? 1) <= 0) continue;
+        axle = i;
+        compression = mean;
+        rate = (mean - prev) / dt;
+      }
+    }
+    if (axle < 0 || speed < 25 || this._up.y < 0.75 || offTrack || sim?.scrapeIntensity?.() > 0.05) {
+      this._plankSparkAcc = 0;
+      return;
+    }
+    // No clean-car plank sensor. Check the low point by the loaded axle
+    // against the local surface, allowing 15 mm for road sampling error.
+    const pos = this._spawnPos.set(0, -0.205, (axle ? HUB_R : HUB_F) * 0.8).applyQuaternion(car.quaternion).add(car.position);
+    const ground = this._ground ? this._ground(pos.x, pos.z)
+      : 0.5 * (wheels[axle * 2].pos[1] + wheels[axle * 2 + 1].pos[1]) - WHEEL_RADIUS;
+    if (!Number.isFinite(ground) || pos.y - ground > 0.015 || ground - pos.y > 0.08 || this._isSoft(pos.x, pos.z)) {
+      this._plankSparkAcc = 0;
+      return;
+    }
+    const intensity = Math.min(1, (compression - STOP_START) / STOP_TRAVEL) * Math.min(1, (speed - 25) / 35);
+    this._plankSparkAcc += dt * 36 * intensity * intensity;
+    let count = Math.floor(this._plankSparkAcc);
+    this._plankSparkAcc -= count;
+    if (rate > 0.35 && intensity > 0.15 && this._kerbSparkCd <= 0) {
+      count += Math.round((4 + 6 * Math.random()) * intensity);
+      this._kerbSparkCd = 0.22;
+    }
+    if (count > 0) {
+      this._plankSparkGlow = Math.max(this._plankSparkGlow, intensity * Math.min(0.48, 0.12 + count * 0.06));
+      this._plankPos.copy(pos).setY(ground + 0.008);
+      this._roadSparks(this._plankPos, ground, linVel?.[0] ?? this._fwd.x * speed, linVel?.[2] ?? this._fwd.z * speed, intensity, count);
     }
   }
 
@@ -5201,7 +5159,6 @@ export class RaceEffects {
    * smoke/spray & spark emitters (ZERO new draw calls, ZERO per-frame allocations):
    *   • Towering backlit wet rooster-tail spray + crimson rain-light mist
    *   • Heavy dry lockup & spin tire smoke plumes
-   *   • High-speed floor-plank / kerb titanium sparks
    *   • Downshift / overrun exhaust backfire ember bursts
    * Optional camPos (THREE.Vector3 | THREE.Camera | [x,y,z]) eliminates 1-frame stale distance culling on TV cuts.
    */
@@ -5281,11 +5238,10 @@ export class RaceEffects {
         slot.id = rid;
         slot.sprayAcc = 0;
         slot.smokeAcc = 0;
-        slot.sparkCd = 0;
+        slot.overrun = false;
         slot.prevGear = typeof r.gear === "number" ? r.gear : -1;
         slot.popCd = 0;
       }
-      if (slot.sparkCd > 0) slot.sparkCd -= dt;
       if (slot.popCd > 0) slot.popCd -= dt;
 
       const px = Array.isArray(r.pos) ? r.pos[0] : r.pos.x;
@@ -5390,44 +5346,16 @@ export class RaceEffects {
         }
       }
 
-      // 3) AI high-speed floor-plank / kerb titanium sparks
-      const trackPhase = !r.pitPhase || r.pitPhase === "track";
-      if (trackPhase && spd > 42.0 && slot.sparkCd <= 0) {
-        const sparkChance = (spd > 52.0 || brakeVal > 0.45) ? 0.34 : 0.14;
-        if (Math.random() < sparkChance) {
-          const groundY = py + 0.02;
-          const count = 2 + ((Math.random() * 3) | 0);
-          for (let j = 0; j < count; j++) {
-            this._spawnPos.copy(this._rvPos)
-              .addScaledVector(this._rvFwd, -0.75 - Math.random() * 0.75)
-              .addScaledVector(this._rvRight, (Math.random() - 0.5) * 0.52);
-            this._spawnPos.y += 0.10;
-            const backSpd = 6.5 + spd * 0.20 + Math.random() * 4.5;
-            this._spawnVel.copy(this._rvFwd).multiplyScalar(-backSpd);
-            this._spawnVel.addScaledVector(this._rvRight, (Math.random() - 0.5) * 2.2);
-            this._spawnVel.y = 1.2 + Math.random() * 2.4;
-            this._spawnSpark(
-              this._spawnPos,
-              this._spawnVel,
-              0.16 + Math.random() * 0.24,
-              groundY,
-              5.4, 3.5, 1.35,
-              3.0, 0.58, 0.06,
-            );
-          }
-          slot.sparkCd = 0.22 + Math.random() * 0.35;
-        } else {
-          slot.sparkCd = 0.14;
-        }
-      }
-
-      // 4) AI downshift / overrun exhaust backfire carbon ember bursts
+      // Rival snapshots carry no suspension travel or floor-contact signal.
+      // Only the leading edge of each overrun or a downshift emits carbon flecks.
       const gearVal = typeof r.gear === "number" ? r.gear : -1;
       const downshiftPop = slot.prevGear > 0 && gearVal > 0 && gearVal < slot.prevGear && spd > 14.0;
       const overrunPop = (Number(r.overrunPop) || 0) > 0.15;
-      if ((downshiftPop || overrunPop) && slot.popCd <= 0) {
+      const pop = downshiftPop || (overrunPop && !slot.overrun);
+      slot.overrun = overrunPop;
+      if (pop && slot.popCd <= 0 && spd > 10 && !r.retired) {
         const groundY = py + 0.02;
-        const count = 10;
+        const count = 1 + Math.floor(Math.random() * 3);
         for (let j = 0; j < count; j++) {
           this._spawnPos.copy(this._rvPos)
             .addScaledVector(this._rvFwd, TAILPIPE[2]);
@@ -5440,7 +5368,7 @@ export class RaceEffects {
           this._spawnSpark(
             this._spawnPos,
             this._spawnVel,
-            0.10 + Math.random() * 0.15,
+            0.06 + Math.random() * 0.07,
             groundY,
             brightGold ? 6.8 : 5.8, brightGold ? 3.8 : 2.1, brightGold ? 0.85 : 0.20,
             2.8, 0.32, 0.03,
@@ -5487,6 +5415,7 @@ export class RaceEffects {
     // Fires, smoke and sparks already in the air carry on behind the results screen (worldDtSec, only while frozen)
     const poolDt = frozen && worldDtSec > 0 ? Math.min(worldDtSec, 0.05) * (sim?.rate ?? 1) : dt;
     this._fxTime += poolDt;
+    this._impactBudget = Math.min(IMPACT_CAP, this._impactBudget + IMPACT_REFILL * poolDt);
     this._flameOuterMat.uniforms.uTime.value = this._fxTime;
     this._flameInnerMat.uniforms.uTime.value = this._fxTime;
     this._vortexMat.uniforms.uTime.value = this._fxTime;
@@ -5590,41 +5519,6 @@ export class RaceEffects {
         .addScaledVector(this._up, 0.08);
       glow = (4.6 + 1.0 * Math.min(1.0, gScale)) * this.backfireGlow * flicker;
 
-      // Continuously bleed 5-8 fiery-orange/crimson pinpoint embers along the active flame body (-0.08..-0.55 m)
-      // to seamlessly bridge the flame tips and trailing turbulent ember cloud (zero dark gap!)
-      if (this.backfireGlow > 0.22 && dt > 0) {
-        const bleedCount = 5 + Math.floor(Math.min(1.0, (this.backfireGlow - 0.22) / 0.78) * 3.99);
-        const groundY = carGroup.position.y - 0.35;
-        for (let eb = 0; eb < bleedCount; eb++) {
-          const alongFlame = 0.08 + Math.random() * 0.47; // -0.08..-0.55 m
-          const backSpd = 1.5 + Math.random() * 9.5; // 1.5..11.0 m/s
-          const spreadX = (Math.random() - 0.5) * 2.90; // ±1.45 m/s
-          const spreadY = 0.12 + (Math.random() - 0.5) * 1.90; // ±0.95 m/s
-          this._spawnPos.copy(this._exhaustPos)
-            .addScaledVector(this._fwd, -alongFlame)
-            .addScaledVector(this._right, (Math.random() - 0.5) * 0.085)
-            .addScaledVector(this._up, (Math.random() - 0.5) * 0.045);
-          this._spawnVel.set(0, 0, 0)
-            .addScaledVector(this._fwd, -backSpd)
-            .addScaledVector(this._right, spreadX)
-            .addScaledVector(this._up, spreadY);
-          const hotAmber = (eb % 3) === 0;
-          this._spawnSpark(
-            this._spawnPos,
-            this._spawnVel,
-            0.14 + Math.random() * 0.16,
-            groundY,
-            hotAmber ? 4.8 : 4.2, hotAmber ? 1.75 : 1.15, hotAmber ? 0.14 : 0.08,
-            2.2, 0.20, 0.02,
-            5.8,
-            true,
-            0.0, // carbon ember blackbody (fiery orange -> deep crimson)
-            true,
-            0.40 + Math.random() * 0.35,
-            0.55,
-          );
-        }
-      }
     }
     this.exhaustFlamePulse = Math.max(0, Math.min(1, this.backfireGlow));
     {
@@ -5717,10 +5611,6 @@ export class RaceEffects {
     }
 
     // ---- Per-wheel brake thermal glow, feathered skidmarks, kerb sparks & volumetric plumes
-    if (this._kerbSparkCd > 0) this._kerbSparkCd -= dt;
-    let maxKerbImpulse = 0;
-    let kerbSide = 0;
-    let maxAeroBottom = 0;
     let maxLatSlip = 0;
     const effLatOffset = Number.isFinite(latOffset) && latOffset !== 0
       ? latOffset
@@ -5774,7 +5664,6 @@ export class RaceEffects {
       if (frozen) {
         this._hasPrevPatch[i] = false;
         this._hasPrevSmokePatch[i] = false;
-        this._prevComp[i] = w.compression;
         continue;
       }
 
@@ -5783,26 +5672,6 @@ export class RaceEffects {
       const slipLon = Math.abs(w.slipRatio);
       const slipMag = Math.hypot(slipLat * 1.15, slipLon);
       const temp = sim?.tireTemp?.(i) ?? 78;
-
-      // Detect sudden suspension compression spikes (kerb/bump strikes) & continuous high-speed aero-load plank bottoming
-      if (dt > 0.0005 && loaded && !offTrack && speed > 26) {
-        const dComp = (w.compression - this._prevComp[i]) / dt;
-        const kerbHit = dComp > 0.72 && w.compression > 0.035;
-        const bumpStrike = speed > 38 && dComp > 0.44 && w.compression > 0.034;
-        const bottomOut = speed > 42 && w.compression > 0.112 && dComp > 0.18;
-        if (kerbHit || bumpStrike || bottomOut) {
-          const imp = Math.min(1.25, Math.max(dComp * 0.72, (w.compression - 0.075) * 8.5));
-          if (imp > maxKerbImpulse) {
-            maxKerbImpulse = imp;
-            kerbSide = (i % 2 === 0) ? -1 : 1;
-          }
-        }
-        if (speed > 48 && w.compression > 0.072) {
-          const aeroLoad = Math.min(1.0, ((speed - 48) / 26) * 0.58 + ((w.compression - 0.072) / 0.055) * 0.75);
-          if (aeroLoad > maxAeroBottom) maxAeroBottom = aeroLoad;
-        }
-      }
-      this._prevComp[i] = w.compression;
 
       // Ground contact patch just above asphalt
       this._patch.set(w.pos[0], w.pos[1], w.pos[2]).addScaledVector(this._up, -(WHEEL_RADIUS - 0.016));
@@ -6148,73 +6017,20 @@ export class RaceEffects {
     }
     this._prevBrake = brake;
 
-    // Trigger kerb / floor-plank bottoming titanium spark burst & continuous high-speed aero-load shower
-    if (!frozen && maxKerbImpulse > 0.15 && this._kerbSparkCd <= 0) {
-      this._emitKerbSparks(carGroup, kerbSide, speed, maxKerbImpulse);
-      this._kerbSparkCd = 0.048;
-    }
-    if (!frozen && maxAeroBottom > 0.05) {
-      this._plankSparkAcc += dt;
-      const plankIntv = 0.020 - maxAeroBottom * 0.010;
-      if (this._plankSparkAcc >= plankIntv) {
-        this._plankSparkAcc = 0;
-        const groundY = carGroup.position.y - 0.34;
-        const streamCnt = Math.max(12, Math.min(22, Math.round(12 + maxAeroBottom * 10)));
-        this._plankSparkGlow = Math.min(1.0, Math.max(this._plankSparkGlow, 0.58 + maxAeroBottom * 0.42));
-        for (let k = 0; k < streamCnt; k++) {
-          // Two physical populations matching _emitKerbSparks: 55% floor-slap bounce sparks + 45% diffuser wake vortex sparks
-          const isFloorSlap = (k % 20) < 11;
-          const latOff = (Math.random() - 0.5) * (isFloorSlap ? 0.36 : 0.54);
-          this._spawnPos.set(
-            latOff,
-            isFloorSlap ? (-0.25 - Math.random() * 0.06) : (-0.18 - Math.random() * 0.06),
-            isFloorSlap ? (-0.85 - Math.random() * 0.95) : (-0.60 - Math.random() * 1.05),
-          ).applyQuaternion(carGroup.quaternion).add(carGroup.position);
-          const worldFwdSpd = speed > 10
-            ? (speed * (isFloorSlap ? 0.56 : 0.64) - (isFloorSlap ? (7.5 + Math.random() * 5.5) : (5.5 + Math.random() * 4.5)))
-            : -(isFloorSlap ? (10.5 + Math.random() * 6.5) : (8.0 + Math.random() * 5.5));
-          const outDir = Math.abs(latOff) > 0.04 ? (latOff >= 0 ? 1 : -1) : ((k & 1) ? 1 : -1);
-          const latSpd = isFloorSlap
-            ? (Math.random() - 0.5) * 3.0
-            : (outDir * (1.8 + Math.random() * 2.8));
-          const upSpd = isFloorSlap
-            ? (-0.5 - Math.random() * 2.1)
-            : (0.5 + Math.random() * 2.2);
-          this._spawnVel.set(0, 0, 0)
-            .addScaledVector(this._fwd, worldFwdSpd)
-            .addScaledVector(this._right, latSpd)
-            .addScaledVector(this._up, upSpd);
-          this._spawnSpark(
-            this._spawnPos,
-            this._spawnVel,
-            isFloorSlap ? (0.18 + Math.random() * 0.16) : (0.20 + Math.random() * 0.16),
-            groundY,
-            6.5, 5.2, 2.4,
-            3.6, 0.24, 0.02,
-            isFloorSlap ? 26.0 : 16.5,
-            false,
-            1.0,
-            false,
-            isFloorSlap ? (0.74 + Math.random() * 0.28) : (0.78 + Math.random() * 0.34),
-            isFloorSlap ? 0.15 : 1.0,
-          );
-        }
-      }
-    }
+    this._updatePlank(dt, carGroup, state, sim, offTrack);
 
     // Update pre-allocated underbody spark bounce decal + opportunistic warm-orange _flameLight (0 extra lights!)
     if (this._sparkBounceMesh) {
       if (this._plankSparkGlow > 0.02) {
         const sparkFlicker = frozen ? 1.0 : (0.78 + 0.44 * Math.random());
         const glowAmt = Math.min(1.0, this._plankSparkGlow * sparkFlicker);
-        this._plankPos.set(0, -0.31, -1.30).applyQuaternion(carGroup.quaternion).add(carGroup.position);
         this._sparkBounceMesh.position.copy(this._plankPos);
         this._sparkBounceMesh.quaternion.copy(carGroup.quaternion);
         this._sparkBounceMesh.material.opacity = Math.min(0.95, glowAmt * (0.72 + 0.23 * wetness));
         this._sparkBounceMesh.visible = true;
         if (this.backfireGlow < 0.05) {
           this._flameLight.color.setRGB(1.0, 0.52, 0.16);
-          this._flameLight.position.set(0, -0.08, HUB_R - 0.45).applyQuaternion(carGroup.quaternion).add(carGroup.position);
+          this._flameLight.position.copy(this._plankPos).addScaledVector(this._up, 0.2);
           glow = 3.8 * glowAmt;
         }
       } else {
@@ -6736,7 +6552,6 @@ export class RaceEffects {
     }
 
     // ---- Advance ballistic HDR titanium sparks & rising burning embers
-    // (exothermic asphalt-bounce micro-shatter starbursts + diffuser wake vortex upwash curl + blackbody cooling)
     let sparkCount = 0;
     const KCOL = this._sparkColArr;
     const KMETA = this._sparkMetaArr;
@@ -6759,8 +6574,9 @@ export class RaceEffects {
       }
       this._prevCamPos.copy(camera.position);
       this._hasPrevCam = true;
-    } else {
+    } else if (!camera) {
       this._camVel.set(0, 0, 0);
+      this._hasPrevCam = false;
     }
     for (let i = this._sparkSpan.first; i < this._sparkSpan.end; i++) {
       const p = this._sparkPool[i];
@@ -6772,8 +6588,7 @@ export class RaceEffects {
       }
       p.vel.y -= p.gravity * poolDt;
 
-      // Iconic diffuser wake vortex upwash & outward curl (modulated by per-spark wakeScale:
-      // 0.15x on floor-slap sparks so they slam into tarmac; 1.0x + 2.2x outward curl on wake vortex sparks!)
+      // Only the lightest embers follow the diffuser wake closely.
       if (poolDt > 0 && wakeSpdScale > 0 && p.gravity > 0 && p.wakeScale > 0) {
         const rx = p.pos.x - carX;
         const ry = p.pos.y - carY;
@@ -6802,47 +6617,28 @@ export class RaceEffects {
       p.vel.z *= sparkDrag;
       p.pos.addScaledVector(p.vel, poolDt);
 
-      // Elastic tarmac bounce + exothermic asphalt-bounce micro-shatter (3 vivid fiery-orange V-starburst child needles!)
-      if (p.pos.y < p.groundY && p.vel.y < 0) {
-        const vSqPre = p.vel.lengthSq();
-        const vyPre = -p.vel.y;
+      // Inelastic contact: do not add energy to a grazing chip or make a
+      // second shower at every bounce. Only the hardest first hits can split.
+      if (poolDt > 0 && p.pos.y < p.groundY && p.vel.y < 0) {
+        const down = -p.vel.y;
         p.pos.y = p.groundY + 0.004;
-        p.vel.y = Math.max(1.8, vyPre * 0.52);
-        p.vel.x *= 0.68;
-        p.vel.z *= 0.68;
-        if (!p.bounced && !p.isChild && p.age < p.life * 0.78 && (vSqPre > 16.0 || (speed > 14 && vyPre > 0.5))) {
-          p.bounced = true;
-          const baseFwd = p.vel.x * this._fwd.x + p.vel.z * this._fwd.z;
-          for (let sb = 0; sb < 3; sb++) {
-            const fanSide = sb === 0 ? -1.0 : (sb === 1 ? 1.0 : (Math.random() < 0.5 ? -1.0 : 1.0));
-            const childFwd = baseFwd * (0.45 + Math.random() * 0.35) - (2.0 + Math.random() * 4.5);
-            const childLat = fanSide * (3.2 + Math.random() * 4.8); // wide crisp lateral V-starburst across asphalt
-            const childUp = 1.9 + Math.random() * 3.1; // 1.9..5.0 m/s ricochet arc
-            this._spawnVel.set(0, 0, 0)
-              .addScaledVector(this._fwd, childFwd)
-              .addScaledVector(this._right, childLat)
-              .addScaledVector(this._up, childUp);
-            this._spawnSpark(
-              p.pos,
-              this._spawnVel,
-              0.15 + Math.random() * 0.11, // 0.15..0.26 s
-              p.groundY,
-              6.2, 1.55, 0.08,
-              3.6, 0.24, 0.02,
-              19.0,
-              true, // bounced
-              p.isTitanium,
-              true, // isChild — guarantees zero infinite recursion & zero allocations
-              0.74 + Math.random() * 0.28, // 0.74..1.02
-              0.25, // crisp ballistic V-starburst arcs
-            );
-          }
+        p.vel.y = down * 0.32;
+        p.vel.x *= 0.58;
+        p.vel.z *= 0.58;
+        if (!p.bounced && !p.isChild && p.age < p.life * 0.65 && (down > 5 || (down > 2 && p.seed < 0.12))) {
+          this._spawnVel.copy(p.vel).multiplyScalar(0.62);
+          this._spawnVel.x += (Math.random() - 0.5) * 2;
+          this._spawnVel.z += (Math.random() - 0.5) * 2;
+          this._spawnSpark(p.pos, this._spawnVel, 0.06 + Math.random() * 0.05, p.groundY,
+            4.8, 1.3, 0.08, 2.6, 0.24, 0.02, 16, true, p.isTitanium, true, 0.62, 0.1);
         }
+        p.bounced = true;
       }
       const u = p.age / p.life;
-      // The camera flies along with the car: what the shutter sees is the way of the spark past the car
+      // A trackside camera sees a different streak than a chase camera.
       this._streakVel.copy(p.vel);
-      if (state.linVel) { this._streakVel.x -= state.linVel[0]; this._streakVel.y -= state.linVel[1]; this._streakVel.z -= state.linVel[2]; }
+      if (p.isTitanium > 0.5 && camera) this._streakVel.sub(this._camVel);
+      else if (state.linVel) this._streakVel.fromArray(state.linVel).multiplyScalar(-1).add(p.vel);
       else this._streakVel.addScaledVector(this._fwd, -speed);
       const vLen = this._streakVel.length();
       if (vLen > 0.01) {
@@ -6858,9 +6654,9 @@ export class RaceEffects {
         if (dCam < 3.6) camFade = Math.min(1, Math.max(0, (dCam - 1.15) / 2.45));
       }
       const thick = (0.48 - u * 0.24) * (0.30 + 0.70 * camFade);
-      // Open for 1/60 s, no spark longer than 1.3 m
-      const rawStretch = Math.min(1.3, 0.12 + vLen * 0.016) / 0.24 * (1.0 - 0.35 * u) * (0.45 + 0.55 * camFade);
-      const stretch = p.isTitanium > 0.5 ? rawStretch : rawStretch * 0.20;
+      // Short shutter on metal, with a hard limit on a camera cut.
+      const length = p.isTitanium > 0.5 ? Math.min(0.46, 0.035 + vLen / 150) : Math.min(1.3, 0.12 + vLen * 0.016) * 0.2;
+      const stretch = length / 0.24 * (1.0 - 0.35 * u) * (0.45 + 0.55 * camFade);
       this._m4.compose(p.pos, this._q, this._s.set(thick, thick, stretch));
       this._sparkMesh.setMatrixAt(sparkCount, this._m4);
       this._sparkGroundArr[sparkCount] = p.groundY;

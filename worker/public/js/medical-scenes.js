@@ -7,6 +7,7 @@
  * board with handles, he is carried feet first and loaded head first, and the screens go up before anything else when it is bad.
  */
 import { AT } from "./driver-figure.js";
+import { supportPalm } from "./medical-gloves.js";
 import { receive } from "./medical-transfer.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
@@ -609,33 +610,35 @@ function overTheSide(S, k) {
     { from: [3.2, 2.1, 8.4], to: [3.0, 2.05, 7.8], at: [0.6, 0.98, 0.05], fov: 22 },
   ] };
 }
-/** Away from the car: between two of them if the leg will not carry him, else with an arm held to his chest or a hand on his back. */
+// A helper cups the driver's sleeve below the elbow, and (when carrying
+// weight) the wrist. Follow the solved bones after the driver's step. A
+// requested wrist can be several centimetres beyond the end of the arm.
+function walkingHold(S, i, wrist) {
+  const q = [0, 0, 0], side = i ? -1 : 1;
+  return () => {
+    const l = S.m.body.limbs[S._i(i)];
+    S.local(wrist ? l.wrist : l.elbow, q);
+    q[0] += side * (wrist ? 0.018 : 0.008);
+    q[1] -= wrist ? 0.072 : 0.076;
+    return q;
+  };
+}
+
+/** Away from the car: a steadying hand or a bearer on either side. */
 function away(S, k) {
   const W = lane(S, 2.0, 0.6, 6.4), o = S.world(W.x, 0, W.z), side = S.at.side; S._setFrame(o[0], S.at.oy, o[2], S.at.yaw + W.a * side, side);
   const m = S.m, hurt = k.leg ? (side > 0 ? k.leg - 1 : 2 - k.leg) : -1, bad = k.arm ? (side > 0 ? k.arm - 1 : 2 - k.arm) : -1, two = hurt >= 0 || k.dizzy, v = hurt >= 0 ? 0.62 : k.dizzy ? 0.60 : 0.85;
   S.dStand(0, 0, 0); m.limp = 0; m.air.to(0.9, 0); m.bend(0.16, 0, 0, 0);
   const A = S.who("m1"), B = S.who("m2"), doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0);
   S.dWalk(0, 20, v); S.dYaw = S.worldYaw(0);
-  // Drape his arms over the tops of the shoulders, just behind the
-  // neck. Aiming in front makes elbows pass through the helpers.
-  const shoulderGrip = (p, i) => {
-    const q = [0, 0, 0];
-    return () => {
-      p.shoulder(i, q);
-      q[0] += i ? 0.09 : -0.09;
-      q[1] += 0.070;
-      q[2] -= 0.025;
-      return q;
-    };
-  };
   const ahead = (p, x, y, d) => { const o = [0, 0, 0]; return () => { o[0] = p.x + x; o[1] = p.y + y; o[2] = p.z + d; return o; }; };
-  // Paired helpers need shoulders ahead of the driver to carry his arms.
-  // A lone escort supports the back from just behind an injured arm.
-  const lead = !two && bad >= 0 ? -0.12 : 0.22;
-  const width = two ? 0.57 : 0.55;
+  // Stay half a step back, facing in at the shoulders. Both elbows
+  // then bend forward and the free arm can swing outside the formation.
+  const width = two ? 0.60 : 0.59;
   const keep = (p, s) => {
-    p.at(s * width, lead, 0).pose("STAND", 0, { SB: 0.14, SR: s * 0.05 }).walk(v, [[s * width, 20]]).going();
-    // The driver reaches for this shoulder before the first walking step.
+    p.at(s * width, two ? -0.075 : -0.25, 0)
+      .pose("STAND", 0, { SB: 0.12, SR: s * 0.05, SY: -s * (two ? 0.56 : 0.25) })
+      .walk(v, [[s * width, 20]]).going();
     // Start at the height under the helper's boots even on a bank.
     p.y = S.ground(p.x, p.z);
     p.look(ahead(p, s * -0.35, s > 0 ? 0.6 : 1.1, 3.4));
@@ -643,13 +646,21 @@ function away(S, k) {
   if (two) {
     keep(A, 1); keep(B, -1); A.gait = 0.1; B.gait = 0.55;
     for (const [p, s, i] of [[A, 1, 0], [B, -1, 1]]) {
-      const far = shoulderGrip(p, s > 0 ? 0 : 1); if (i !== bad) S.every(() => { const w = far(), h = m.hands[S._i(i)]; if (S.t < 0.03) S.dHand(i, AT.WORLD, w, [s * 0.6, -0.5, 0.6], [0, -0.8, -0.5], 0, { grip: "hold", pole: [s * 0.1, 0.45, -1.55] }); const c = S.world(w[0], w[1], w[2]); h.p1[0] = c[0]; h.p1[1] = c[1]; h.p1[2] = c[2]; });
-      p.hand(s > 0 ? R : L, S.on(AT.CHEST, s > 0 ? 0.16 : -0.15, s > 0 ? -0.065 : -0.07, s > 0 ? -0.142 : -0.125), 0, "FLAT"); if (i !== bad) p.hand(s > 0 ? L : R, S.on(s > 0 ? AT.HAND_L : AT.HAND_R, 0, -0.02, 0), 0, "GRIP", 0.1);
+      if (i === bad) {
+        cradleWrist(S, i);
+        continue;
+      }
+      S.dHand(i, AT.CHEST, [s * 0.425, -0.05, 0.408], [s * 0.10, -0.17, 0.96], [0, -1, 0],
+        0, { grip: "soft", pole: [s * 0.1, -0.99, -0.12] });
+      p.hand(s > 0 ? R : L, walkingHold(S, i, false), 0, "CRADLE", 0.38)
+        .hand(s > 0 ? L : R, walkingHold(S, i, true), 0, "CRADLE", 0.72);
     }
     if (hurt >= 0) { const i = hurt, s = i ? -1 : 1; S.dFoot(i, AT.PELVIS, [s * 0.10, -0.70, -0.26], 0, 0, { pitch: 0.75, knee: [s * 0.1, 0.1, 1] }); S.every(() => { const g = m.gait[S._i(i)], o = m.gait[1 - S._i(i)]; g.u = 1; g.x = g.tx = m.x; g.z = g.tz = m.z; g.pitch = 0; g.since = 9; void o; }); }
     if (k.dizzy) { m.tilt.to(0.12 * side, 0); S.every((t) => { m.side.v = 0.07 * Math.sin(t * 1.9) * side; }); S.dLook(AT.SELF, 0, 0.3, 2.2, 3); }
   } else {
-    const s = bad === 0 ? -1 : 1, q = s > 0 ? A : B, r = s > 0 ? B : A; keep(q, s); q.hand(s > 0 ? R : L, S.on(AT.CHEST, 0, 0.0, -0.15), 0, "FLAT"); if (bad >= 0) q.hand(s > 0 ? L : R, S.on(AT.CHEST, s * 0.20, -0.12, 0.02), 0, "GRIP");
+    const s = bad === 0 ? -1 : 1, q = s > 0 ? A : B, r = s > 0 ? B : A;
+    keep(q, s);
+    q.hand(s > 0 ? R : L, walkingHold(S, s > 0 ? 0 : 1, false), 0, "CRADLE", 0.10);
     r.at(-s * 0.86, -0.9, 0).pose("STAND", 0).walk(v, [[-s * 0.86, 20]]).going().look(watch(S)); r.gait = 0.3;
     const hold = bad >= 0 ? bad : 0; S.dHand(hold, AT.CHEST, [hold ? 0.02 : -0.02, -0.04, 0.165], [hold ? 0.95 : -0.95, 0.15, 0], [0, 0, -1], 0, { grip: "soft", pole: [hold ? -0.8 : 0.8, -0.8, -0.1] });
     if (bad >= 0) S.dHand(1 - bad, AT.CHEST, [bad ? -0.08 : 0.08, -0.11, 0.205], [bad ? -0.9 : 0.9, 0.1, 0.2], [0, 0.6, -0.8], 0, { grip: "hold", pole: [bad ? 0.8 : -0.8, -0.8, 0] });
@@ -665,7 +676,15 @@ function away(S, k) {
   for (const p of [A, B, doc, aid]) { p.beside = true; p.way[1] = p.z + far + 1.2; }
   m.vz = 0; { const w = S.world(0, 0, v), u = S.world(0, 0, 0, new Float64Array(3)); m.vx = w[0] - u[0]; m.vz = w[2] - u[2]; }
   let last = 0, eye = 1.02; const at = () => { const p = S.local(m.body.pelvis); eye += (p[1] + 0.08 - eye) * clamp((S.t - last) * 1.5, 0, 1); last = S.t; return [p[0], eye, p[2]]; }; // the ground may rise or fall on the way
-  return { d, see: [watch(S)], end: [0, 1.2, far - 0.2], cams: [
+  const support = (a, torso) => {
+    const p = a === A.actor ? A : a === B.actor ? B : null;
+    if (!p) return;
+    for (let i = 0; i < 2; ++i) {
+      const h = p.hands[i];
+      if (h.on && h.shape === "CRADLE") supportPalm(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]));
+    }
+  };
+  return { d, support, see: [watch(S)], end: [0, 1.2, far - 0.2], cams: [
     { from: [1.9, 1.85, far + 6.4], at, fov: 23 }, { from: [-2.1, 1.85, far + 6.2], at, fov: 23 }, { from: [6.4, 1.9, far * 0.55 + 2.5], at, fov: 25 }, { from: [-6.4, 1.9, far * 0.55 + 2.5], at, fov: 25 } ] };
 }
 /** He sits on the ground, knees up, a blanket round him, and the doctor looks into his eyes. */
