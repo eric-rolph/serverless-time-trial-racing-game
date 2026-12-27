@@ -69,7 +69,8 @@ import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
-import { PitLaneManager, PIT_SERVICE_DURATION_SEC, PIT_WING_SWAP_SEC, needsWingRepair } from "./pit-lane.js";
+import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
+import { playerPitRejoin } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
 import { careerRaceResult } from "./career.js";
@@ -1874,8 +1875,8 @@ const relListEl = $("relList");
 const pitMfdEl = $("pitMfd");
 const pmBoxBtnEl = $("pmBoxBtn");
 const pmCompPillsEl = $("pmCompPills");
-const pmWingPillsEl = $("pmWingPills");
-const pmWingYesBtnEl = pmWingPillsEl?.querySelector?.('button[data-wing="1"]') ?? null;
+const pmRepairEl = $("pmRepair");
+const plannedWork = { repairSec: 0, wingSwapActive: false };
 const pmLimPillsEl = $("pmLimPills"), pmPowerPillsEl = $("pmPowerPills");
 const pmRejoinEl = $("pmRejoin");
 const pmRejoinLossEl = $("pmRejoinLoss");
@@ -1951,6 +1952,8 @@ let _lastPitLossSec = 0;
 let _lastRejoinPos = 1;
 let _lastRejoinAheadCode = "";
 let _lastRejoinAheadGapSec = Infinity;
+let _lastRejoinBehindCode = "";
+let _lastRejoinBehindGapSec = Infinity;
 let _prevInPitZone = false;
 const _prevCornerProg = new Float32Array(4);
 const _pitGunPos = new THREE.Vector3();
@@ -1967,7 +1970,8 @@ const _radioQueryCtx = {
   playerPos: 1, aheadCode: "", behindCode: "", gapAheadSec: Infinity, gapBehindSec: Infinity,
   drsEligible: false, drsActive: false, frontTireTemp: 80, rearTireTemp: 80,
   compound: "S", nextCompound: "M", wet: false, pitLossSec: 0, rejoinPos: 1,
-  rejoinAheadCode: "", rejoinAheadGapSec: Infinity, lapsRemaining: 1, box: undefined,
+  rejoinAheadCode: "", rejoinAheadGapSec: Infinity, rejoinBehindCode: "", rejoinBehindGapSec: Infinity,
+  repairSec: 0, wingSwapActive: false, canRepair: false, inPit: false, neutral: false, lapsRemaining: 1, box: undefined,
 };
 
 // Event-Scored Broadcast Director Focus Target state (AI Race TV + Multi-Car Race Replay)
@@ -2104,8 +2108,7 @@ let _visorGrime = 0;
 let _tearOffActive = false;
 let _tearOffProgress = 0;
 let _playerActiveCompound = "S";
-let _playerTargetCompound = "M";
-let _lastBoxKeyMs = 0;
+let _lastBoxKeyMs = -Infinity;
 let prevChaseSlipMag = 0;
 let chaseSlipSwing = 0;
 let tvDirectorMode = storageGet("sttr-tv-director") !== "false";
@@ -2622,7 +2625,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     }
     const dur = snap?.serviceDuration ?? PIT_SERVICE_DURATION_SEC;
     audio.playPitService?.(dur, isCockpitLike(cameraMode), true);
-    const pitComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
+    const pitComp = snap.nextCompound;
     syncPitBox3D(true, true, false, 0, pitMgr.getCornerProgress?.(), pitComp);
     const pitInMsg = PIT_IN_LINES[_pitInLineIdx];
     _pitInLineIdx = (_pitInLineIdx + 1) % PIT_IN_LINES.length;
@@ -2645,7 +2648,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     lastCrackLevel = 0;
     audio.setDamageState?.(0, 0, 0, 0, 0);
     audio.triggerCrowdCheer?.("sector", 0.65, 0);
-    const nextComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
+    const nextComp = snap.nextCompound;
     if (nextComp !== "W") _playerActiveCompound = nextComp;
     syncPitBox3D(true, false, true, 1, pitMgr.getCornerProgress?.(), nextComp);
     const nextCompFull = nextComp === "W" ? "wet" : nextComp === "H" ? "hard" : nextComp === "M" ? "medium" : "soft";
@@ -2663,7 +2666,8 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     crowdLife?.notify?.("pit_stop_complete", _clPit);
   },
   onPitStateChange: (state) => {
-    const pitComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
+    if (pitMfdOpen) syncPitMfdUI();
+    const pitComp = plannedPitCompound();
     if (state === "in_pit_lane" || state === "in_box") {
       syncPitBox3D(true, false, false, 0, pitMgr.getCornerProgress?.(), pitComp);
     } else if (state === "track") {
@@ -2753,8 +2757,7 @@ function renderPitHud(snap) {
     msg = dLim > 1 ? `Speed limit in ${dLim} m` : "Keep to the pit lane";
   } else if (snap.boxRequested && !snap.limiterActive) {
     badge = "Stop this lap";
-    const cLabel = (wet || lighting.wetness > 0.35) ? "Wet"
-      : _playerTargetCompound === "H" ? "Hard" : _playerTargetCompound === "M" ? "Medium" : "Soft";
+    const cLabel = BOX_COMP_NAMES[plannedPitCompound()];
     limitTxt = cLabel;
     msg = "The crew is ready";
     cls = "amber";
@@ -3096,35 +3099,54 @@ function setErsMode(mode, announce = false) {
   return _ersUserMode;
 }
 
-function syncPitMfdWingLabel(wingDmgNow) {
-  if (!pmWingYesBtnEl) return;
-  const lbl = wingDmgNow ? "Repair, +2.4 s" : "No damage";
-  if (pmWingYesBtnEl.textContent !== lbl) pmWingYesBtnEl.textContent = lbl;
+function pitCommitted() {
+  return pitMgr.onPitAsphalt || pitMgr.state === "servicing" || (isLiveAiRace() && aiRace.playerInPits);
+}
+
+function canPlanStop() {
+  return started && !viewer && !raceReplayViewer && !drill && pitServiceAllowed() && Boolean(pitMgr.pitLane);
+}
+
+function canSelectCompound() {
+  return isLiveAiRace() && aiRace.totalLaps >= 5 && !wet && lighting.wetness <= 0.35;
+}
+
+function plannedPitCompound() {
+  if (pitMgr.state === "servicing" && pitMgr.serviceCompound) return pitMgr.serviceCompound;
+  if (wet || lighting.wetness > 0.35) return "W";
+  return canSelectCompound() ? pitMgr.nextCompound : _playerActiveCompound;
+}
+
+function syncPitRepairs() {
+  const work = pitMgr.state === "servicing" ? pitMgr : pitRepairs(plannedWork, sim);
+  if (pmRepairEl) {
+    const seconds = work.repairSec;
+    const job = work.wingSwapActive ? "Front wing" : "Bodywork";
+    const label = seconds > 0 ? job + " +" + seconds + " s" : "No extra time";
+    if (pmRepairEl.textContent !== label) {
+      pmRepairEl.textContent = label;
+      pmRepairEl.classList.toggle("required", seconds > 0);
+    }
+  }
+  return work;
 }
 
 function syncPitMfdUI() {
+  const committed = pitCommitted();
   if (pmBoxBtnEl) {
+    pmBoxBtnEl.disabled = committed;
     pmBoxBtnEl.setAttribute("aria-pressed", String(Boolean(pitMgr.boxRequested)));
-    pmBoxBtnEl.textContent = pitMgr.boxRequested ? "Stopping this lap. Cancel?" : "Stop this lap";
+    pmBoxBtnEl.textContent = committed ? "In pit lane" : pitMgr.boxRequested ? "Stopping this lap. Cancel?" : "Stop this lap";
   }
   if (pmCompPillsEl) {
-    const curComp = pitMgr.nextCompound || _playerTargetCompound || "M";
+    const curComp = plannedPitCompound();
+    pmCompPillsEl.parentElement.hidden = !canSelectCompound();
     for (const b of pmCompPillsEl.querySelectorAll("button[data-comp]")) {
+      b.disabled = committed;
       b.setAttribute("aria-pressed", String(b.dataset.comp === curComp));
     }
   }
-  if (pmWingPillsEl) {
-    const rw = pitMgr.repairWing ? "1" : "0";
-    for (const b of pmWingPillsEl.querySelectorAll("button[data-wing]")) {
-      b.setAttribute("aria-pressed", String(b.dataset.wing === rw));
-    }
-    const overallDmg = sim?.damage?.() ?? 0;
-    const fwDmg = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R, _damageZones.nose_cone);
-    const pfTel = sim?.partFlags?.() ?? 0;
-    syncPitMfdWingLabel(needsWingRepair(overallDmg, fwDmg, pfTel));
-  }
-  // With a few laps to go everybody is on one set: nothing to choose
-  if (pmCompPillsEl) pmCompPillsEl.parentElement.hidden = isLiveAiRace() && aiRace.totalLaps < 5;
+  syncPitRepairs();
   if (pmPowerPillsEl) {
     pmPowerPillsEl.parentElement.hidden = !isLiveAiRace();
     for (const b of pmPowerPillsEl.querySelectorAll("button[data-power]")) b.setAttribute("aria-pressed", String(b.dataset.power === _ersUserMode));
@@ -3139,21 +3161,19 @@ function syncPitMfdUI() {
 
 function setPitStrategy(opts = null) {
   if (opts && typeof opts === "object") {
-    if (opts.compound != null) {
-      const c = pitMgr.setNextCompound?.(opts.compound) ?? String(opts.compound).toUpperCase();
-      if (c === "S" || c === "M" || c === "H") _playerTargetCompound = c;
+    if (opts.compound != null && canSelectCompound() && !pitCommitted()) {
+      pitMgr.setNextCompound(opts.compound);
     }
-    if (typeof opts.repairWing === "boolean") pitMgr.setRepairWing?.(opts.repairWing);
     if (typeof opts.manualLimiter === "boolean") pitMgr.setManualLimiterMode?.(opts.manualLimiter);
-    if (typeof opts.boxRequested === "boolean") {
+    if (typeof opts.boxRequested === "boolean" && canPlanStop() && !pitCommitted()) {
       pitMgr.setBoxRequested?.(opts.boxRequested);
       engineer.setBoxConfirmed?.(opts.boxRequested);
     }
   }
   syncPitMfdUI();
   return {
-    nextCompound: pitMgr.nextCompound,
-    repairWing: pitMgr.repairWing,
+    nextCompound: plannedPitCompound(),
+    repairWing: pitMgr.state === "servicing" ? pitMgr.wingSwapActive : plannedWork.wingSwapActive,
     manualLimiter: pitMgr.manualLimiter,
     boxRequested: pitMgr.boxRequested,
   };
@@ -3162,11 +3182,11 @@ function setPitStrategy(opts = null) {
 // Keep a test on the same timed medium-tyre rules on either host.
 // A stop would silently repair damage and reset tyre state mid-comparison.
 function pitServiceAllowed() {
-  return !balanceTest && (practice || isLiveAiRace());
+  return !balanceTest && !online?.race && (practice || isLiveAiRace());
 }
 
 function togglePitMfd(force = undefined) {
-  const allowed = started && !viewer && !raceReplayViewer && !drill && pitServiceAllowed() && Boolean(ambience.userData.pitLane);
+  const allowed = canPlanStop();
   pitMfdOpen = force === undefined ? (allowed ? !pitMfdOpen : false) : (allowed && Boolean(force));
   if (pitMfdEl) pitMfdEl.hidden = !pitMfdOpen;
   document.body.classList.toggle("pit-mfd-open", pitMfdOpen);
@@ -3190,36 +3210,42 @@ function setPitRejoinDisplay(lossTxt, posTxt) {
 }
 
 function updatePitRejoinEstimate(nowMs, force = false) {
-  const overallDmgNow = sim?.damage?.() ?? 0;
-  const pfTel = sim?.partFlags?.() ?? 0;
-  const fwDmg = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R, _damageZones.nose_cone);
-  const hasWingDmg = needsWingRepair(overallDmgNow, fwDmg, pfTel);
-  syncPitMfdWingLabel(hasWingDmg);
-
+  if (!force && nowMs - _lastPitRejoinMs < 200) return; // 5 Hz while the drawer is visible
+  _lastPitRejoinMs = nowMs;
+  const work = syncPitRepairs();
+  const committed = pitCommitted();
+  if (pitMfdOpen && pmBoxBtnEl && pmBoxBtnEl.disabled !== committed) syncPitMfdUI();
+  if (committed) {
+    _lastPitRejoinS = null;
+    _lastPitLossSec = 0;
+    const serving = pitMgr.state === "servicing";
+    const status = pitMgr.unsafeReleaseHold ? "Hold for traffic" : serving
+      ? pitMgr.serviceRemaining.toFixed(1) + " s remaining" : "Watch the pit exit";
+    setPitRejoinDisplay("In pit lane", status);
+    return;
+  }
   if (!isLiveAiRace() || !pitMgr.pitLane) {
     _lastPitRejoinS = null;
+    _lastPitLossSec = 0;
     setPitRejoinDisplay("Practice", "Your box is open");
     return;
   }
-  if (!force && nowMs - _lastPitRejoinMs < 200) return; // ~5 Hz zero-GC cadence
-  _lastPitRejoinMs = nowMs;
   const totalLen = aiRace.geom.totalLen || 1000;
   const refSec = (wet || lighting.wetness > 0.35) ? aiRace.geom.refWetSec : aiRace.geom.refDrySec;
   const avgSpd = Math.max(25, totalLen / Math.max(15, refSec));
-  const wingExtra = (pitMgr.repairWing && hasWingDmg) ? PIT_WING_SWAP_SEC : 0;
-  const estStop = (aiRace.vsc?.active ? 2.5 : 2.8) + wingExtra;
-  const rej = pitMgr.computePitLossAndRejoin?.(aiRace.playerTotalDist, totalLen, avgSpd, aiRace.cars, estStop);
-  if (!rej) return;
+  const rej = playerPitRejoin(pitMgr, aiRace, avgSpd, work.repairSec, curr.speed);
+  if (!rej) { _lastPitLossSec = 0; return; }
   _lastPitLossSec = rej.pitLossSec;
+  _lastRejoinBehindCode = rej.behindRival?.code || "";
+  _lastRejoinBehindGapSec = rej.behindRival?.gapSec ?? Infinity;
   _lastRejoinPos = rej.rejoinPos;
   _lastRejoinAheadCode = rej.aheadRival?.code || "";
   _lastRejoinAheadGapSec = rej.aheadRival ? rej.aheadRival.gapSec : Infinity;
   _lastPitRejoinS = rej.rejoinS;
-  const gapTxt = rej.aheadRival
-    ? `, ${rej.aheadRival.gapSec.toFixed(1)} s behind ${rej.aheadRival.code}`
-    : rej.behindRival
-      ? `, ${rej.behindRival.gapSec.toFixed(1)} s ahead of ${rej.behindRival.code}`
-      : ", nobody near";
+  const ahead = _lastRejoinAheadGapSec <= _lastRejoinBehindGapSec;
+  const near = ahead ? rej.aheadRival : rej.behindRival;
+  const side = ahead ? "behind" : "ahead of";
+  const gapTxt = near ? `, ${near.gapSec.toFixed(1)} s ${side} ${near.code}` : ", nobody near";
   setPitRejoinDisplay(`A stop costs ${rej.pitLossSec.toFixed(1)} s`, `You come out P${rej.rejoinPos}${gapTxt}`);
 }
 
@@ -3353,7 +3379,7 @@ function renderRelativeBox(nowMs, currState, force = false) {
 function queryEngineer(topic = "gap", boxOverride = undefined) {
   if (!engineer.query) return null;
   const normTopic = String(topic || "gap").trim().toLowerCase();
-  if (normTopic === "pit" || normTopic === "box" || normTopic === "strategy" || normTopic === "rejoin") {
+  if (normTopic !== "gap" && normTopic !== "gaps") {
     updatePitRejoinEstimate(performance.now(), true);
   }
   const fAvg = 0.5 * ((_carTireTemps[0] || 80) + (_carTireTemps[1] || 80));
@@ -3368,15 +3394,25 @@ function queryEngineer(topic = "gap", boxOverride = undefined) {
   _radioQueryCtx.frontTireTemp = fAvg;
   _radioQueryCtx.rearTireTemp = rAvg;
   _radioQueryCtx.compound = (wet || lighting.wetness > 0.35) ? "W" : _playerActiveCompound;
-  _radioQueryCtx.nextCompound = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
+  _radioQueryCtx.nextCompound = plannedPitCompound();
+  _radioQueryCtx.canRepair = canPlanStop();
+  _radioQueryCtx.inPit = pitCommitted();
+  _radioQueryCtx.neutral = Boolean(isLiveAiRace() && aiRace.vsc?.active);
   _radioQueryCtx.wet = Boolean(wet || lighting.wetness > 0.35);
+  const work = syncPitRepairs();
+  _radioQueryCtx.repairSec = work.repairSec;
+  _radioQueryCtx.wingSwapActive = work.wingSwapActive;
   _radioQueryCtx.pitLossSec = _lastPitLossSec;
+  _radioQueryCtx.rejoinBehindCode = _lastRejoinBehindCode;
+  _radioQueryCtx.rejoinBehindGapSec = _lastRejoinBehindGapSec;
   _radioQueryCtx.rejoinPos = _lastRejoinPos;
   _radioQueryCtx.rejoinAheadCode = _lastRejoinAheadCode;
   _radioQueryCtx.rejoinAheadGapSec = _lastRejoinAheadGapSec;
   _radioQueryCtx.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
   _radioQueryCtx.tireWear = isLiveAiRace() && sim.tireWear ? Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3)) : NaN;
-  _radioQueryCtx.lapsRemaining = isLiveAiRace() ? Math.max(0, aiRace.totalLaps - aiRace.playerLap + 1) : 1;
+  // Lapped cars see the flag on the next crossing once the winner is home.
+  _radioQueryCtx.lapsRemaining = isLiveAiRace() && !aiRace._leaderHome
+    ? Math.max(0, aiRace.totalLaps - aiRace.playerLap + 1) : 1;
   _radioQueryCtx.box = typeof boxOverride === "boolean" ? boxOverride : undefined;
   return engineer.query(topic, _radioQueryCtx, performance.now() * 0.001);
 }
@@ -3384,30 +3420,16 @@ function queryEngineer(topic = "gap", boxOverride = undefined) {
 // Wire Pit Strategy MFD interactive controls
 $("pitMfdClose")?.addEventListener("click", () => togglePitMfd(false));
 pmBoxBtnEl?.addEventListener("click", () => {
-  const nextBox = !pitMgr.boxRequested;
-  const ev = queryEngineer("box", nextBox);
-  if (!ev) setPitStrategy({ boxRequested: nextBox });
+  orderStop(!pitMgr.boxRequested);
   pmBoxBtnEl.blur();
 });
 pmCompPillsEl?.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-comp]");
   if (!btn) return;
+  if (!canSelectCompound() || pitCommitted()) return;
   setPitStrategy({ compound: btn.dataset.comp });
+  if (pitMgr.boxRequested) orderStop(true);
   setStatus(`${BOX_COMP_NAMES[btn.dataset.comp] || btn.dataset.comp} at the next stop`);
-  btn.blur();
-});
-pmWingPillsEl?.addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-wing]");
-  if (!btn) return;
-  const repair = btn.dataset.wing === "1";
-  setPitStrategy({ repairWing: repair });
-  updatePitRejoinEstimate(performance.now(), true);
-  const wingDmgNow = needsWingRepair(
-    sim?.damage?.() ?? 0,
-    Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R, _damageZones.nose_cone),
-    sim?.partFlags?.() ?? 0,
-  );
-  setStatus(repair ? (wingDmgNow ? "Front wing: repair, +2.4 s" : "Front wing: no damage") : "Front wing: skip the repair");
   btn.blur();
 });
 pmPowerPillsEl?.addEventListener("click", (e) => {
@@ -4353,7 +4375,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _raceWear.fill(0);
   car.userData.setRaceWear?.(0, 0, 0, 0);
   _playerActiveCompound = keepAiRace ? "S" : "M"; // the referee repeats a timed lap on medium tyres
-  _playerTargetCompound = keepAiRace ? "M" : "S";
   const initCompName = (wet || lighting.wetness > 0.35) ? "wet" : keepAiRace ? "soft" : "medium";
   for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setCompound?.(initCompName);
   prevChaseSlipMag = 0;
@@ -4430,7 +4451,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     input.setCarSetup(runCar);
   }
   pitMgr.reset();
-  pitMgr.setNextCompound?.(_playerTargetCompound);
+  _lastBoxKeyMs = -Infinity;
+  pitMgr.setNextCompound("M");
   pitMgr.setServiceEnabled(pitServiceAllowed());
   syncPitMfdUI();
   sim.setPitSurface?.(0);
@@ -5450,33 +5472,24 @@ function cycleMfdPage() {
   setStatus(`Wheel display: ${MFD_PAGE_NAMES[_mfdPage]}`);
 }
 const BOX_COMP_NAMES = { S: "Softs", M: "Mediums", H: "Hards", W: "Wets" };
+function orderStop(box) {
+  if (!canPlanStop() || pitCommitted()) return;
+  // The crew still needs the order when the radio is switched off.
+  if (!queryEngineer("box", box)) setPitStrategy({ boxRequested: box });
+}
+
 function handleBoxRequestPress() {
-  if (!started || drill || !pitServiceAllowed() || !ambience.userData.pitLane) return false;
-  const nowP = performance.now();
-  const isDry = !(wet || lighting.wetness > 0.35);
-  if (!pitMgr.boxRequested) {
-    pitMgr.toggleBoxRequest();
-    if (isDry) {
-      _playerTargetCompound = _playerActiveCompound === "S" ? "M" : _playerActiveCompound === "M" ? "H" : "S";
-    }
-    _lastBoxKeyMs = nowP;
-    const cWord = isDry ? (BOX_COMP_NAMES[_playerTargetCompound] || "Mediums") : "Wets";
-    const msg = `Copy, box this lap — boys are ready in Box 27 with fresh ${cWord}.`;
-    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused", bypassCooldown: true });
-    setStatus(`Stop this lap. Tyres: ${cWord.toLowerCase()}`);
-  } else if (isDry && (nowP - _lastBoxKeyMs) < 3500) {
-    _playerTargetCompound = _playerTargetCompound === "S" ? "M" : _playerTargetCompound === "M" ? "H" : "S";
-    _lastBoxKeyMs = nowP;
-    const cWord = BOX_COMP_NAMES[_playerTargetCompound];
-    const msg = `Copy that, switching the blankets over to fresh ${cWord}.`;
-    engineer.emitExternal?.(msg, "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_request", emotion: "focused", bypassCooldown: true });
-    setStatus(`Tyres at the stop: ${cWord.toLowerCase()}`);
-  } else {
-    pitMgr.toggleBoxRequest();
-    _lastBoxKeyMs = 0;
-    engineer.emitExternal?.("Copy, stay out — cancelling the pit stop.", "engineer", ENGINEER_PRIORITY.PIT, nowP * 0.001, { code: "pit_cancel", emotion: "reassuring", bypassCooldown: true });
-    setStatus("No stop. Stay out");
+  if (!canPlanStop() || pitCommitted()) return false;
+  const now = performance.now();
+  const cycle = pitMgr.boxRequested && canSelectCompound() && now - _lastBoxKeyMs < 3500;
+  if (cycle) {
+    const c = pitMgr.nextCompound;
+    setPitStrategy({ compound: c === "S" ? "M" : c === "M" ? "H" : "S" });
   }
+  const box = cycle || !pitMgr.boxRequested;
+  _lastBoxKeyMs = box ? now : -Infinity;
+  orderStop(box);
+  setStatus(box ? "Stop this lap. Tyres: " + BOX_COMP_NAMES[plannedPitCompound()].toLowerCase() : "No stop. Stay out");
   return true;
 }
 addEventListener("keydown", e => {
@@ -8844,7 +8857,7 @@ function advance(dtMs, frameEndMs = Infinity) {
     }
     if (!match && !drill && pitMgr.pitLane) {
       const fastLaneBlocked = isLiveAiRace() ? aiRace.isPitFastLaneBlocked(pitMgr.along) : false;
-      pitMgr.step(DT_MS / 1000, curr, sim, fastLaneBlocked);
+      pitMgr.step(DT_MS / 1000, curr, sim, fastLaneBlocked, plannedPitCompound());
     }
     if (isLiveAiRace()) {
       aiRace.setPlayerDrs(sim.drsOpen() > .5);
@@ -9948,7 +9961,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const isAct = isServ || isRel || pitSnap.state === "in_pit_lane" || pitSnap.state === "in_box";
     const servProg = isServ ? Math.max(0, Math.min(1, pitSnap.serviceProgress ?? 0)) : (isRel ? 1 : 0);
     const cornerProg = pitMgr.getCornerProgress?.() ?? null;
-    const pitComp = (wet || lighting.wetness > 0.35) ? "W" : (pitMgr.nextCompound || _playerTargetCompound);
+    const pitComp = plannedPitCompound();
     syncPitBox3D(isAct, isServ, isRel, servProg, cornerProg, pitComp);
     if (isServ && cornerProg) {
       const inCockpitAudio = isCockpitLike(cameraMode);
@@ -11408,7 +11421,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.frontWingDamage = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R);
     _engTel.damage = overallDmgNow;
     _engTel.partFlags = pfTel;
-    _engTel.canRepair = pitServiceAllowed();
+    _engTel.canRepair = canPlanStop() && !pitCommitted();
     _engTel.gapAheadSec = raceGapAheadNow ?? Infinity;
     _engTel.gapBehindSec = raceGapBehindNow ?? Infinity;
     _engTel.aheadCode = aheadCodeNow;
@@ -11877,7 +11890,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ghostPos = _ghostMinimapPos;
   }
   // Populate zero-alloc Tactical Minimap extras (yellowZones, pitRejoinS, drsActive) + 5 Hz Pit Rejoin predictor
-  if (isLiveAiRace() && (pitMfdOpen || pitMgr.boxRequested || pitMgr.onPitAsphalt)) {
+  if (pitMfdOpen || (isLiveAiRace() && (pitMgr.boxRequested || pitMgr.onPitAsphalt))) {
     updatePitRejoinEstimate(now);
   }
   _minimapYellowZones.length = 0;

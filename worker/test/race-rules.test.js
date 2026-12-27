@@ -819,7 +819,11 @@ describe("the radio", () => {
     const dir = new RaceEngineerDirector({ enabled: true });
     expect(dir.query("tires", { tireTempFL: 90, tireTempFR: 90, tireTempRL: 92, tireTempRR: 92 }, 1).message).not.toMatch(/%/);
     expect(dir.query("tires", { tireWear: 0.6, totalLaps: 3 }, 3).message).not.toMatch(/stop/);
-    expect(dir.query("tires", { tireWear: 0.6, totalLaps: 10 }, 5).message).toMatch(/40% left, a stop would pay/);
+    // Race length alone cannot say how much time remains to recover a stop.
+    const worn = dir.query("tires", { tireWear: 0.6, totalLaps: 10 }, 5).message;
+    expect(worn).toMatch(/40% left/);
+    expect(worn).not.toMatch(/stop would pay/);
+    expect(dir.query("tires", { tireWear: 0.6, totalLaps: 10, lapsRemaining: 6, pitLossSec: 20 }, 6).message).toMatch(/4\.0 seconds per lap/);
     expect(dir.query("pit", { pitLossSec: 18, totalLaps: 3 }, 7).message).toMatch(/this short/);
   });
 
