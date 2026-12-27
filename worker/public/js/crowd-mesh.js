@@ -39,6 +39,7 @@ import { CrowdPhones } from "./crowd-phones.js";
 // ---------------------------------------------------------------------------
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45;
 const WAIST = 0.06, NECK = 0.48, SH_X = 0.183, SH_Y = 0.42, UARM = 0.28, FARM = 0.29;
+const SEAT_PITCH = 0.635, BANNER_HALF = 1.5 * SEAT_PITCH, PALM_SPAN = 0.22;
 
 // aPart = (chain, blend to the next joint, colour slot, visibility rule)
 const CH = { TORSO: 0, HEAD: 1, ARM_L: 2, ARM_R: 3, LEG_L: 4, LEG_R: 5, FOOT_L: 6, FOOT_R: 7, SEAT: 8, CHAIR: 9, BANNER: 10, CANOPY: 11, BLANKET: 12, FLAG: 13 };
@@ -120,7 +121,7 @@ class BodyBuilder {
     const at = [];
     for (let b = 0; b <= nb; b++) for (let a = 0; a <= na; a++) {
       const p = fn(a / na, b / nb);
-      at.push(this.vert(p[0], p[1], p[2], a / na, b / nb, chain, bw, slot, vis));
+      at.push(this.vert(p[0], p[1], p[2], a / na, b / nb, chain, p[3] ?? bw, slot, vis));
     }
     for (let b = 0; b < nb; b++) for (let a = 0; a < na; a++) {
       const i = b * (na + 1) + a, v = [at[i], at[i + 1], at[i + na + 2], at[i + na + 1]];
@@ -314,7 +315,13 @@ const PROP_GEOS = {
   },
   banner() {
     const b = new BodyBuilder();
-    b.patch(10, 2, (a, r) => [a - 0.5, -r * 0.62 + 0.03, 0], { chain: CH.BANNER, bw: 1, slot: SL.BANNER, vis: VIS.PROP, flip: true });
+    // Each half has three intervals of free cloth and two between the
+    // carrier's hands. Bake the signed palm weights in the blend channel.
+    b.patch(10, 2, (a, r) => {
+      const col = Math.round(a * 10) - 5, span = Math.max(-1, Math.min(1, col / 3));
+      const weight = col - 4 * span;
+      return [span * BANNER_HALF + weight * PALM_SPAN, -r * 0.58, 0, weight];
+    }, { chain: CH.BANNER, slot: SL.BANNER, vis: VIS.PROP, flip: true });
     return b.build();
   },
   umbrella() {
@@ -642,6 +649,9 @@ void crowdDrive(float seed, int fl, float scl) {
   float yaw = iA.w;
   vec3 fwd = vec3(sin(yaw), 0.0, cos(yaw));
   vec3 row = vec3(-fwd.z, 0.0, fwd.x);          // the person's right, along the row
+  // Sample the same passing car and local reactions at the centre of the
+  // cloth. The two carriers and the banner share a seed and a lifting beat.
+  if (holder) wp += row * ((iB.y - 0.5) * ${2 * BANNER_HALF});
   float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
   float cheer = max(uCrowdCheer, 0.0), hush = clamp(-uCrowdCheer, 0.0, 1.0);
@@ -673,6 +683,7 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   look /= wSum;
 
+  wp = iA.xyz; // danger and clearance always use the person's actual seat
   // Each row shares some urgency. Keep the variation in translation between
   // adjacent seats small enough for people to keep their order. Flinches,
   // posture, arm drive and step length are independent for each spectator.
@@ -761,6 +772,7 @@ void crowdDrive(float seed, int fl, float scl) {
   float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
   busy *= (1.0 - up) * quiet;
   chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
+  if (holder) { busy = 0.0; chatWindow = 0.0; }
   float phoneLow = busy * step(0.10, eh), eat = busy * step(eh, 0.10);
   if ((fl & ${F.CUP}) != 0) { eat = max(eat, busy); phoneLow = 0.0; }
 
@@ -879,8 +891,11 @@ void crowdDrive(float seed, int fl, float scl) {
   gHold = (1.0 - smoothstep(0.1, 0.4, afraid)) * (1.0 - smoothstep(0.75, 1.0, gPut));        // flags and banners are dropped when there is danger
   if (holder) {
     float high = smoothstep(0.10, 0.45, excite + 0.18 * sin(t * 0.23 + h1 * 20.0)) * (1.0 - still), b1 = 0.05 * sin(t * 1.7 + h2 * 6.28);
-    vec4 grip = mix(vec4(1.15 + b1, 0.12, 1.25, 0.0), vec4(2.72 + b1, 0.10, 0.36, 0.0), high);
-    grip = mix(grip, vec4(0.42, 0.12, 0.80, 0.0), smoothstep(0.0, 0.5, gPut));
+    // End the lift in front of the brim. An elbow straight above the head
+    // lets the dangling cloth fall back through the face and forearm.
+    vec4 grip = mix(vec4(0.99 + b1, 0.055, 1.07, 0.0), vec4(2.49 + b1, 0.055, 0.30, 0.0), high);
+    grip = mix(grip, vec4(0.94, 0.055, 0.42, 0.0), smoothstep(0.0, 0.5, gPut));
+    gFilm = 0.0;
     gArmL = mix(gArmL, grip, gHold); gArmR = mix(gArmR, grip, gHold);
     float free = 1.0 - gHold;
     gTwist *= free; gTurn *= free; gRoll *= free; gBend = mix(gBend, 0.02, gHold); gHip.x *= free; bodyYaw = mix(bodyYaw, yaw, gHold);
@@ -1086,7 +1101,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   bool longHair = head == ${HEADS.LONG} || head == ${HEADS.LONG_CAP};
   show = show && (vis == ${VIS.PROP} || (fl & (vis == ${VIS.SEAT} ? ${F.SEAT} : ${F.PERSON})) != 0);
   show = show && (vis != ${VIS.DOME} || head != ${HEADS.SHAVED}) && (vis != ${VIS.VISOR} || visor) && (vis != ${VIS.BRIM} || head == ${HEADS.HAT}) && (vis != ${VIS.LONG_HAIR} || longHair);
-  show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP}) == 0);
+  show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP | F.BANNER}) == 0);
 
   show = show && (abs(uCrowdKind) > 0.5 || uCrowdClose < 0.5 || vis == ${VIS.SEAT} || vis == ${VIS.PHONE} || vis == ${VIS.CUP});
 
@@ -1137,6 +1152,13 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         if (sg < 0.0 && (fl & (${F.CUP} | ${F.FLAG} | ${F.UMBRELLA})) != 0) gCurl = max(gCurl, gHold * 0.85);
       }
 #endif
+      // A carrier and its prop may straddle a detail boundary. Use the
+      // same shoulder and finger grip on both sides and at every LOD.
+      if ((fl & ${F.BANNER}) != 0) {
+        float lift = smoothstep(1.6, 2.74, arm.x);
+        sh = mix(sh, vec3(sg * (C_SHX + 0.006), C_SHY + 0.041 * lift, 0.012 * lift), gHold);
+        gCurl = mix(gCurl, 0.92, gHold);
+      }
       mat3 UA = C * (cMx(-arm.x) * cMz(sg * arm.y) * cMy(-sg * arm.w));
       mat3 FA = UA * cMx(-arm.z);
       vec3 shoulder = co + C * sh, elbow = shoulder - UA[1] * C_UARM, hand = elbow + FA[1] * ${(HAND_Y + UARM).toFixed(3)};
@@ -1224,10 +1246,16 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         mat3 S = cMz(-0.42 * wv * (1.0 - furl)) * cMx(0.25);
         q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
       } else if (chain == ${CH.BANNER}) {
-        float fold = 1.0 - 0.93 * smoothstep(0.1, 0.7, gPut); p.y *= fold;
-        float sag = 1.0 - 4.0 * p.x * p.x, wv = uCrowdFlagPhase * 1.9 + seed * 20.0, amp = (0.3 - p.y * 1.4) * fold;
-        q = vec3(p.x * iE.z * gHold, hand.y + 0.02 + (p.y - 0.045 * sag * (1.0 + p.y)) * gHold, hand.z + 0.03 + 0.045 * sin(p.x * 9.0 + wv) * amp * gHold);
-        m = normalize(vec3(-0.4 * cos(p.x * 9.0 + wv) * amp, 0.0, 1.0));
+        // Mirror the very same hand transform at both seats. Only the
+        // unsupported span and the lower edge wave. Keep the hem on the
+        // front of each palm and draw the free edge away from the sleeves.
+        float fold = (1.0 - 0.93 * smoothstep(0.1, 0.7, gPut)) * gHold;
+        float seat = p.x - w * ${PALM_SPAN}, sag = 1.0 - seat * seat / ${BANNER_HALF * BANNER_HALF};
+        float ph = uCrowdFlagPhase * 1.9 + seed * 20.0 + aUv.x * 9.0;
+        float wave = (0.014 * sag - 0.063 * p.y) * fold;
+        q = vec3(seat + w * hand.x, hand.y + (p.y - 0.045 * sag) * fold,
+                 hand.z + 0.015 - 0.13 * p.y * fold + sin(ph) * wave);
+        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.13 + 0.063 * sin(ph), 1.0));
         float k = float((kinds >> 4) & 3);
         vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
       } else if (chain == ${CH.CANOPY}) {
@@ -1353,7 +1381,7 @@ diffuseColor.a = vShade.w * body * mix(1.0, 0.72, max(along, 0.0));`);
 // ---------------------------------------------------------------------------
 // Who sits where
 // ---------------------------------------------------------------------------
-const STEP_H = 0.49, STEP_D = 1.06, SEAT_PITCH = 0.635;
+const STEP_H = 0.49, STEP_D = 1.06;
 const BLOCK_COLS = 18;  // 11.4 m: one aisle per block, so blocks start and end at the same place in every bay
 const CELL_COLS = 9, CELL_ROWS = 4;
 
@@ -1497,7 +1525,7 @@ function peopleStand(v, def, seed, covered) {
   const chairs = new Set(), taken = new Map();
   // Wheelchair places: front row beside the stairs, with room to turn; the seats there are left out.
   for (let col = 7; col + 1 < cols - 1; col += 18) if (rnd() < 0.62) chairs.add(col);
-  // Banners: two people on their feet four seats apart, lower half of the stand. The two seats behind the cloth stay free.
+  // Banners: one person at each end of a four-seat span. Keep the two centre seats free.
   const bannerAt = new Map();
   for (let col = 9; col + 8 < cols; col += 18) if (rnd() < 0.5) {
     const row = 1 + Math.floor(rnd() * Math.min(4, tiers - 2)), c = col + Math.floor(rnd() * 5), id = rnd(), k = Math.floor(rnd() * 4);
@@ -1541,9 +1569,10 @@ function peopleStand(v, def, seed, covered) {
       p.flags |= F.SEAT;
       p.flags |= partnerLeft(size - left, size);
       if (banner) {
-        Object.assign(p, { scale: 1, kid: false, girth: 0, seed: banner.id });
+        // Instead of a chat group, iB.y identifies the end (1, 0) or centre (0.5).
+        Object.assign(p, { scale: 1, kid: false, girth: 0, seed: banner.id, group: banner.other });
         p.flags = (p.flags | F.BANNER) & ~(F.KID | F.CUP | F.FLAG);
-        if (banner.other) v.add("banner", block, cell, x + 1.5 * SEAT_PITCH, z, y, { ...p, girth: 3 * SEAT_PITCH + 0.16, kinds: banner.k << 4, shirt: pack(0xe9e5da), trim: TEAMS[zoneOf(j, i)] ? pack(TEAMS[zoneOf(j, i)][0]) : p.trim });
+        if (banner.other) v.add("banner", block, cell, x + BANNER_HALF, z, y, { ...p, group: 0.5, kinds: banner.k << 4, shirt: pack(0xe9e5da), trim: TEAMS[zoneOf(j, i)] ? pack(TEAMS[zoneOf(j, i)][0]) : p.trim });
       } else if (i > 0 && !p.kid && !(p.flags & F.CUP) && rnd() < 0.034) {
         p.flags |= F.FLAG;
         const t = TEAMS[zoneOf(j, i)];
