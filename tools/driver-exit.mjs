@@ -34,28 +34,62 @@ export function probeExit(seed, fps, fire, bare=false) {
   const D = new DriverScene({ track: road, layout:{worldColliders:[]}, ambience:{userData:{sampleGroundHeight:()=>0}}, seed:5 });
   D.begin(0, { pos: {x:0,y:0.3,z:0}, quat: {x:0,y:0,z:0,w:1}, severity:0.4, seed, fire, condition: "ok", partFlags: bare ? 48 : 0 });
   const a=D.actors[0], m=a.m, B=m.body, dt=1/fps;
-  const frames=[], E={seed,fps,fire,side:a.side,bare,frames};
+  const frames=[], landing=[], E={seed,fps,fire,side:a.side,bare,frames,landing};
   let k=0;
   while (++k<=fps*35) {
     D.update(dt,null,null);
     const step=a.log.at(-1)?.step;
-    if(step==="on the ground"){ E.ground=k*dt; break; }
-    if (!["hands on the halo","stands on the seat","over the halo","on the side of the car"].includes(step)) continue;
+    if (step==="on the ground" && !E.ground) E.ground=k*dt;
+    if (E.ground && k*dt > E.ground + .61) break;
+    const jump = ["ready to jump","jump","on the ground"].includes(step);
+    if (!jump && !["hands on the halo","stands on the seat","over the halo","on the side of the car"].includes(step)) continue;
     const f={step,t:k*dt,hips:point(B.pelvis),head:point(B.pos[BONES.head]),legs:[]};
     for (let i=0;i<2;i++) {
       const l=B.limbs[i], e=m.feet[i], h=m.hands[i];
       const j={hip:point(l.hip),knee:point(l.kneeAt),ankle:point(l.ankle),toe:point(B.pos[l.b.toe]),sole:point(l.sole),
         planted:e.done && e.f===AT.CAR, lift:l.legShort, wrist:point(l.wrist),grip:h.done && h.f===AT.CAR, miss:l.short,
-        shoulder:point(l.shoulder),elbow:point(l.elbow),
+        shoulder:point(l.shoulder),elbow:point(l.elbow),curl:l.curl,
         thigh:gap(l.hip,l.kneeAt,0.075),shin:gap(l.kneeAt,l.ankle,0.054),
         boot:gap(l.ankle,B.pos[l.b.toe],0.049), forearm:gap(l.elbow,l.wrist,0.047)};
       f.legs.push(j);
     }
-    frames.push(f);
+    (jump ? landing : frames).push(f);
   }
   E.side=a.side; E.bare=a.bare;
   return E;
 }
+/** Separate the airborne motion from the supported climb. Measure both arms
+ * relative to the travelling shoulder and each shoe relative to the ground. */
+export function landingReport({landing, side, fps}) {
+  const crouch = landing.filter(f=>f.step==="ready to jump");
+  const jump = landing.filter(f=>f.step==="jump");
+  const down = landing.filter(f=>f.step==="on the ground");
+  if (!crouch.length || !jump.length || !down.length) throw Error("Incomplete landing");
+  const reach = limb => side * (limb.wrist[0] - limb.shoulder[0]);
+  const lowest = Math.min(...down.map(f=>f.hips[1]));
+  const speed = read => Math.max(...landing.slice(1).map((f,i)=>dist(read(f),read(landing[i]))*fps));
+  const each = [0,1].map(i=>{
+    const curl = jump.map(f=>f.legs[i].curl);
+    return {
+      back: Math.max(...crouch.slice(-Math.ceil(.18*fps)).map(f=>-reach(f.legs[i]))),
+      lead: Math.max(...jump.slice(0,Math.ceil(.71*jump.length)).map(f=>reach(f.legs[i]))),
+      elbow: Math.min(...jump.map(f=>f.legs[i].shoulder[1]-f.legs[i].elbow[1])),
+      open: Math.max(...curl) - Math.min(...curl),
+      slide: Math.max(...down.map(f=>dist(f.legs[i].sole,down[0].legs[i].sole))),
+      ground: Math.max(...down.map(f=>Math.abs(f.legs[i].sole[1]+.3))),
+      wrist: speed(f=>f.legs[i].wrist),
+    };
+  });
+  return {
+    each, head: speed(f=>f.head), air: jump.length/fps,
+    height: Math.max(...jump.map(f=>Math.abs(f.legs[0].wrist[1]-f.legs[1].wrist[1]))),
+    stagger: Math.max(...jump.map(f=>Math.abs(f.legs[0].sole[1]-f.legs[1].sole[1]))),
+    step: Math.abs(down[0].legs[0].sole[0]-down[0].legs[1].sole[0]),
+    load: jump[0].hips[1] - Math.min(...crouch.map(f=>f.hips[1])),
+    dip: down[0].hips[1]-lowest, recover: down.at(-1).hips[1]-lowest,
+  };
+}
+
 export function report(E) {
  const F=E.frames.filter(f=>["stands on the seat","over the halo"].includes(f.step));
  const pairs=F.slice(1).map((f,i)=>[f,F[i]]);

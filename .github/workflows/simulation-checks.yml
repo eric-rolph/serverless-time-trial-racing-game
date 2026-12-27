@@ -11,6 +11,7 @@ on:
       - worker/public/js/crowd-life.js
       - worker/public/js/gait.js
       - tools/medic_clip.mjs
+      - tools/assisted-exit.mjs
       - tools/driver-exit.mjs
       - tools/ambulance-check.mjs
       - worker/public/js/driver-scene.js
@@ -63,7 +64,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
+        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
 
 permissions:
   contents: read
@@ -92,7 +93,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(audit feedback feet-0 feet-1 browsers pits launch)
+          extended=(assist audit feedback feet-0 feet-1 browsers pits launch)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -116,10 +117,10 @@ jobs:
                   cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
                   cases+=(crew feet-0 feet-1) ;;
-                tools/medic_clip.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
-                  cases+=(people medical-0 medical-1) ;;
+                tools/medic_clip.mjs|tools/assisted-exit.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
+                  cases+=(people assist medical-0 medical-1) ;;
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
-                  cases+=(crew people medical-0 medical-1 feet-0 feet-1) ;;
+                  cases+=(crew people assist medical-0 medical-1 feet-0 feet-1) ;;
                 tools/reference/*|physics/references/*|tools/car_table.mjs|physics/include/*|physics/build_wasm.sh|physics/src/*|assets/practice/ar01.wasm|worker/public/js/sim.js|worker/public/js/car-data.js|worker/public/js/car-setup.js)
                   cases+=(audit vehicle brakes club grid links duel feedback launch) ;;
                 worker/public/js/online-pedals.js)
@@ -137,7 +138,7 @@ jobs:
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
               response) cases=(links duel launch) ;;
-              people|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
+              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -227,6 +228,9 @@ jobs:
               fi
               exit "$status"
               ;;
+            assist)
+              node tools/assisted-exit.mjs --details
+              ;;
             people|vehicle|grid)
               node tools/cpu-regression.mjs "$TEST"
               ;;
@@ -282,6 +286,8 @@ jobs:
               report_timing
               ;;
             medical-*|crew)
-              jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" >> "$GITHUB_STEP_SUMMARY"
+              jq -c '{cases:length,driverFlags:([.[].faults[] | select(.group == "driver alone")] | length)}' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+              jq -c '.[] | select(any(.faults[]; .group == "driver alone")) |
+                {track, n, hurt, pose, faults: [.faults[] | select(.group == "driver alone") | {who, what, from, last, deep}]}' "$out" | sed -n '1,20p'
               ;;
           esac
