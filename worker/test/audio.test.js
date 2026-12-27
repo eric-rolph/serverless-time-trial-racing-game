@@ -318,6 +318,25 @@ describe("AR-01 sound", () => {
     expect(bp.get("cockpit").value).toBe(1);
     expect(bp.get("wetness").value).toBeCloseTo(0.5);
 
+    // Only a valid live measurement overrides the legacy pedal and visual heat.
+    state.wheels[1].slipRatio = -.18;
+    const rotors = { pressure: 0, heat: [.88,.12,.17,.27] };
+    const read = (brake, source) => live.update(state, 0, sim, 16, false, false, brake,
+      "cockpit", 0, null, 1, [.32,.78,.2,.2], 0, null, { rotors:source });
+    read(.9, rotors);
+    expect(bp.get("brake").value).toBe(0);
+    expect(bp.get("preLockL").value).toBe(0);
+    expect(bp.get("heatL").value).toBeCloseTo(.12);
+    expect(bp.get("heatR").value).toBeCloseTo(.88);
+    rotors.pressure = .23;
+    read(0, rotors);
+    expect(bp.get("brake").value).toBeCloseTo(.23);
+    expect(bp.get("preLockL").value).toBeGreaterThan(.5);
+    state.wheels[1].slipRatio = -.95;
+    read(.85, null);
+    expect(bp.get("brake").value).toBeCloseTo(.85);
+    expect(bp.get("heatL").value).toBeCloseTo(.78);
+
     // Internal rolling-energy thermal model heats rolling corner, freezes locked corner, cools faster in wet
     const dryHeatStart = live.brakeHeat[1];
     live.update(state, 0, sim, 100, false, false, 0.9, "cockpit", 0);

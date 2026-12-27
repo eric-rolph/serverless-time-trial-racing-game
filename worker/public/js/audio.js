@@ -5324,7 +5324,10 @@ export class EngineAudio {
     const threshLo = wet > 0.35 ? 0.055 : 0.075;
     const threshHi = wet > 0.35 ? 0.16 : 0.21;
     const lockLo = wet > 0.35 ? 0.18 : 0.24;
-    const heatSrc = brakeHeat ?? extras?.brakeHeat ?? null;
+    const rotors = extras?.rotors;
+    const hasLine = Number.isFinite(rotors?.pressure);
+    const line = idle ? 0 : hasLine ? clamp(rotors.pressure) : brake;
+    const heatSrc = rotors?.heat ?? brakeHeat ?? extras?.brakeHeat ?? null;
     const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
     const extTireUtil = extras?.tireUtil ?? null;
     const extTireLoad = extras?.tireLoad ?? null;
@@ -5355,7 +5358,7 @@ export class EngineAudio {
         cornerLoads[c] = cornerSlips[c] = 0;
       }
       const rolling = !idle && !missing && cornerLoads[c] > .03 && speed > 10 / 3.6;
-      const resisting = brake > .005 || (!front && !!extras?.handbrake);
+      const resisting = line > .005 || (!front && !!extras?.handbrake);
       const lk = rolling ? fade(-sr, lockLo, 0.72) : 0;
       cornerLocks[c] = lk;
       cornerPreLocks[c] = rolling && resisting ? fade(-sr, threshLo, threshHi) * (1 - lk) : 0;
@@ -5363,7 +5366,7 @@ export class EngineAudio {
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
       } else {
-        const heatIn = brake * speed * cornerRolls[c] * (front ? 0.011 : 0.0065) * dtSec;
+        const heatIn = line * speed * cornerRolls[c] * (front ? 0.011 : 0.0065) * dtSec;
         const coolOut = this.brakeHeat[c] * (0.14 + speed * 0.0045 + wet * 0.22) * dtSec;
         this.brakeHeat[c] = clamp(this.brakeHeat[c] + heatIn - coolOut, 0.08, 1);
       }
@@ -5373,7 +5376,7 @@ export class EngineAudio {
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
     if (this.brakeBus) {
-      if (brake > 0.005 || !this.brakeWorklet) this.brakeBranch.wake(t, 8); // the discs tick for a while as they cool
+      if (line > 0.005 || !this.brakeWorklet) this.brakeBranch.wake(t, 8); // the discs tick for a while as they cool
       const camBrakeBusGain = cockpit ? 1.12 : tcam ? 1.14 : bumper ? 1.60 : tv ? 1.04 : 0.98;
       target(this.brakeBus.gain, camBrakeBusGain, t, 0.04);
     }
@@ -5389,7 +5392,7 @@ export class EngineAudio {
     const rearLockVal = idle ? 0 : Math.max(cornerLocks[2],cornerLocks[3]);
     if (this.brakeWorklet) {
       const bp = this.brakeWorklet.parameters;
-      setParam(bp, "brake", brake, t, 0.008);
+      setParam(bp, "brake", line, t, hasLine ? 0.002 : 0.008);
       setParam(bp, "speed", speed, t, 0.016);
       setParam(bp, "rollL", cornerRolls[0], t, 0.010);
       setParam(bp, "rollR", cornerRolls[1], t, 0.010);
@@ -5412,14 +5415,14 @@ export class EngineAudio {
       if (this.brakeLoop) {
         target(this.brakeLoop.rate, clamp((0.86 + speed / 220) * pitch * playbackRate, 0.72, 1.32), t, 0.02);
         target(this.brakeLoop.cutoff, clampHz(cockpit ? 3600 : 11200, 40, 11200, nyq), t, 0.03);
-        target(this.brakeLoop.level, 2.1 * brakeMoving * Math.pow(brake, 0.78) * brakeSurface, t, 0.015);
+        target(this.brakeLoop.level, 2.1 * brakeMoving * Math.pow(line, 0.78) * brakeSurface, t, 0.015);
       }
       // Telemetry-coupled fallback brake voices (skipped when ar01-brakes worklet is live!)
       const frontHeat = 0.5 * (this.brakeHeat[0] + this.brakeHeat[1]);
-      target(this.brakes.level, 0.088 * brakeMoving * brake * (0.45 + 0.55 * fade(brake, 0.12, 0.8)) * brakeSurface, t, 0.017);
-      target(this.brakes.frequency, clampHz((3680 + brake * 95 - frontHeat * 110) * clamp(pitch * playbackRate, 0.6, 1.5), 40, 12000, nyq), t);
-      target(this.brakePad.level, 0.072 * brakeMoving * fade(brake, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
-      target(this.brakePad.frequency, clampHz(920 + speed * 12 + brake * 320, 40, 12000, nyq), t);
+      target(this.brakes.level, 0.088 * brakeMoving * line * (0.45 + 0.55 * fade(line, 0.12, 0.8)) * brakeSurface, t, 0.017);
+      target(this.brakes.frequency, clampHz((3680 + line * 95 - frontHeat * 110) * clamp(pitch * playbackRate, 0.6, 1.5), 40, 12000, nyq), t);
+      target(this.brakePad.level, 0.072 * brakeMoving * fade(line, 0.03, 0.55) * (0.55 + 0.45 * speedNorm) * brakeSurface, t, 0.016);
+      target(this.brakePad.frequency, clampHz(920 + speed * 12 + line * 320, 40, 12000, nyq), t);
     }
 
     // Speed-coupled organic dual-LFO threshold shudder & locked-slick carcass hop frequencies (fallback only)
