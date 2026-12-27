@@ -10,6 +10,23 @@ const integer = n => Number.isSafeInteger(n) && n >= 0;
 const times = t => t && [t.p50, t.p95, t.p99, t.max].every(x => Number.isFinite(x) && x >= 0) &&
   t.p50 <= t.p95 && t.p95 <= t.p99 && t.p99 <= t.max;
 
+// Read only the measured timing fields. Never echo arbitrary metadata from
+// somebody else's file into the comparison.
+export function controlSummary(c) {
+  if (c == null) return undefined;
+  const keys = ["sampleLateMs", "sampleToPhysicsMs", "dueToPhysicsMs", "sampleToSubmitMs"];
+  if (!integer(c.groups) || !c.groups || c.groups > 8192 || !integer(c.totalGroups) ||
+      c.totalGroups < c.groups || c.truncated !== (c.groups < c.totalGroups) ||
+      !integer(c.over150) || c.over150 > c.groups || !keys.every(k => times(c[k])))
+    throw Error("Invalid control statistics.");
+  const out = { groups: c.groups, totalGroups: c.totalGroups, over150: c.over150 };
+  for (const key of keys) {
+    const { p50, p95, p99, max } = c[key];
+    out[key] = { p50, p95, p99, max };
+  }
+  return out;
+}
+
 // These are proposed release targets, not a hardware score or a trust check.
 export function assessDrive(r, native = false) {
   if (r?.version !== 1 || !integer(r.frames) || !r.frames || !times(r.frameMs) ||
@@ -22,7 +39,7 @@ export function assessDrive(r, native = false) {
   const missing = [], misses = [];
   if (r.width !== 1920 || r.height !== 1080) missing.push("1920 × 1080 drawing buffer");
   if (r.targetFps !== 60) missing.push("60 fps target");
-  if (!["solo", "ai", "online", "mixed"].includes(r.mode)) missing.push("drive mode");
+  if (!["solo", "ai", "online", "mixed", "practice2", "practice4"].includes(r.mode)) missing.push("drive mode");
   if (r.seconds < 60 || r.frames < 300) missing.push("60 active seconds and 300 frames");
   if (r.scaleSamples !== r.frames) missing.push("scale on each frame");
   if (r.fps < 59) misses.push("at least 59 fps average");
@@ -47,7 +64,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const result = assessDrive(r, values.native);
       console.log(JSON.stringify({ run: i + 1, ...result, mode: r.mode, seconds: r.seconds, frames: r.frames,
         truncated: r.truncated, fps: r.fps, frameMs: r.frameMs, over50: r.over50,
-        busyMs: r.busyMs, gpuMs: r.gpuMs, gpuSamples: r.gpuSamples, scale: r.scale }));
+        busyMs: r.busyMs, gpuMs: r.gpuMs, gpuSamples: r.gpuSamples, scale: r.scale, controls: controlSummary(r.controls) }));
       if ((values.check || values.native) && result.status !== "pass") process.exitCode ||= 1;
     } catch {
       console.error("Run", i + 1, "could not be read as a nonempty Apex drive report, version 1.");

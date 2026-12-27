@@ -512,3 +512,11 @@ The wrist test compares each fully engaged hand's reach point to its assigned co
 | Time all four hands supported the walk, 8 leg injuries | 98.57% | 99.94% |
 
 A wider test exposed a medic's upper arm inside a thigh for 0.20 s. A shuffle to reach the injured arm cleared the collision but left 30.54% of grips short in one scene. Keeping the helper's feet planted and changing the cradle brought that case to 1.56%. The expanded checks also include the opposite arm, sloping ground and 48 Hz. Reproduce with `node tools/assisted-exit.mjs --details`.
+
+## Local grid practice and interrupted controls
+
+Use **Online → Race AI** on dry Club. Test with a partner disconnected, then with WebRTC unavailable. Choose **Add two AI drivers** for a four-car grid. Save an online review before testing. Mark a new incident, retire, rewind, swap seats, rematch and leave. The prior saved run should still open. A restart during a local pause must never create an opponent or publish evidence.
+
+`node tools/practice-grid.mjs report.json` checks two circuits, one or three laps, two or four cars, and a parked or moving human. The 16 runs checked 1,085,510 ticks and 2,707 replay checkpoints. These are fixed inputs, with no claim about how a human will race. The pause tests cover a 200 ms control backlog, a 710 ms interruption, a combination of slow frames and a partial input group, and the time limit for each distance.
+
+On a shared PC use the graphics queue for the Chrome checks. Run `node tools/grid-practice-check.mjs` and `node tools/grid-layout-check.mjs` with ordinary drawing enabled for hardware review. The public CPU jobs check the DOM, navigation and simulation with WebGL draws suppressed. `grid-practice.test.js` also checks the final replay stamp with both fields and stale throttle released after a pause.

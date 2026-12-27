@@ -51,7 +51,7 @@ import { onlineRoom } from "./online-room.js";
 import { OnlineWorld } from "./online-world.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
-import { fleet, hideFleet, OnlineField, seatLabel, visibleReviewFocus } from "./online-field.js";
+import { fleet, hideFleet, OnlineField, gridLabel, visibleReviewFocus } from "./online-field.js";
 import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { STOCK, validSetup } from "./car-setup.js";
@@ -3448,7 +3448,7 @@ function cycleBroadcastFocus(dir = 1) {
   }
   snapCamera = snapLens = true;
   let label = "Auto-Director";
-  if (tvManualFocusIdx === -1) label = raceReplayViewer?.review ? seatLabel(raceReplayViewer.review.log.seat) : "YOU";
+  if (tvManualFocusIdx === -1) label = raceReplayViewer?.review ? gridLabel(raceReplayViewer.review.log.seat, raceReplayViewer.review.practice) : "YOU";
   else if (tvManualFocusIdx !== null) {
     const rMeta = raceReplayViewer?.rivalMeta?.[tvManualFocusIdx];
     const rc = aiRace.cars[tvManualFocusIdx];
@@ -4543,7 +4543,7 @@ function safeReset(opts) {
 
 // Session controls. Only deliberate driving input launches a lap. Opening a
 // dialog freezes the accumulator without adding blank ticks to a recording.
-const menu = $("menu"), config = $("config");
+const menu = $("menu"), config = $("config"), gridPause = $("gridPause");
 const lightNames = { today: "Today's light", golden: "Golden hour", midday: "Midday", hazy: "Hazy", overcast: "Overcast", wet: "Rain", night: "Night", auto: "Local time" };
 const turnsDialog = $("turnsDialog");
 const gridBlocked = () => online?.open || turnsDialog.open || $("circuits").open || config.open || menu.open || $("keysDialog").open || $("driverDialog").open || !$("practicePage").hidden || !$("board").hidden || document.activeElement === $("name");
@@ -4835,7 +4835,8 @@ function holdSession() {
 function releaseSession() {
   // A dialog's close event can arrive after the next dialog has opened.
   // Never re-arm steering torque or advance the car underneath a pause.
-  if (config.open || menu.open || turnsDialog.open || $("circuits").open || $("fault").open) return;
+  if (config.open || menu.open || gridPause.open || turnsDialog.open || $("circuits").open || $("fault").open) return;
+  if (online?.race?.practice) online.race.resume();
   hold = false;
   last = performance.now();
   behavior.onPauseEnd(last);
@@ -4878,7 +4879,17 @@ function stopCountIn() {
   $("countdown").style.display = "none";
 }
 config.addEventListener("close", releaseSession);
+function showGridPause() {
+  if (gridPause.open) return;
+  holdSession();
+  gridPause.showModal();
+}
 function showMenu(reason = "Paused", message = "") {
+  if (online?.race?.practice) {
+    if (online.race.phase === "paused") showGridPause(); // interrupted count-in
+    else online.race.pause();
+    return;
+  }
   if (online?.race) return setStatus("Online races cannot pause. Choose Retire to stop.", "warn");
   if (config.open || menu.open || !started) return;
   holdSession();
@@ -5170,10 +5181,13 @@ online = onlineRoom({
   async watch(log, options) {
     await warmUp();
     const tape = await rebuildReview(log, options);
+    tape.practice = !!options.practice;
     options.signal.throwIfAborted();
     if (!openRaceReplay(tape)) throw Error("This race cannot be opened.");
   },
   event: eventKey, archive, replayOnly: !!pastCircuit,
+  pausePractice: showGridPause,
+  observeHardware: () => input.observeOnlineHardware(),
   enabled: () => !started && !wet && !graphicsLost && !document.body.classList.contains("loading"),
   async prepare(r) {
     if (pastCircuit) throw Error("Replay only on past circuits.");
@@ -5190,7 +5204,7 @@ online = onlineRoom({
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
     const world = new OnlineWorld(sims, track, r.revision);
     prev = curr = world.states[r.seat];
-    netField = new OnlineField(aiRace, world, r.seat, track);
+    netField = new OnlineField(aiRace, world, r.seat, track, r.practice);
     netField.trails = new RivalTyres(effects, camera.position, r.seat);
     trackGroup.userData.setOnlineGrid(r.cars);
     return world;
@@ -5198,12 +5212,14 @@ online = onlineRoom({
   start(r) {
     input.setOnlineDriving(true);
     document.body.classList.add("onlineRace");
+    document.body.classList.toggle("practiceGrid", !!r.practice);
     countdownMs = countdownTotalMs = Math.max(1, r.remaining);
-    $("lapLabel").textContent = r.cars === 4 ? "Online race" : "Online duel";
+    $("lapLabel").textContent = r.practice ? "AI practice" : r.cars === 4 ? "Online race" : "Online duel";
     releaseSession();
   },
   finish() {
     input.setOnlineDriving(false);
+    gridPause.close();
     if (!started) return;
     frozen = true;
     holdSession();
@@ -5214,7 +5230,8 @@ online = onlineRoom({
     if (netField) hideFleet(netField.rows);
     netField = null;
     trackGroup.userData.setOnlineGrid(0);
-    document.body.classList.remove("onlineRace");
+    gridPause.close();
+    document.body.classList.remove("onlineRace", "practiceGrid");
     if (savedDuelVoice !== undefined) engineer.setVoiceEnabled(savedDuelVoice);
     savedDuelVoice = undefined;
     if (started) leaveTrack();
@@ -5229,6 +5246,13 @@ online = onlineRoom({
 });
 $("drive").onclick = startFirstRun;
 $("pause").onclick = () => showMenu();
+$("gridContinue").onclick = () => {
+  if (!gridPause.open || online?.race?.phase !== "paused" || document.hidden || graphicsLost) return;
+  gridPause.close();
+  countIn();
+};
+$("gridLeave").onclick = () => online?.leavePractice();
+gridPause.oncancel = e => { e.preventDefault(); $("gridContinue").click(); };
 $("restart").onclick = $("again").onclick = restartSession;
 let resuming = false; // the menu closes to drive on, not to restart or to leave
 $("resume").onclick = () => { resuming = true; menu.close(); };
@@ -5276,7 +5300,7 @@ addEventListener("pagehide", teardownHardwareOnExit);
 addEventListener("beforeunload", teardownHardwareOnExit);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (["lights", "live"].includes(online?.race?.phase)) online.race.fail("Race tab hidden. Race void.");
+    if (!online?.race?.practice && ["lights", "live"].includes(online?.race?.phase)) online.race.fail("Race tab hidden. Race void.");
     behavior.onFocusLoss();
     ffb?.stopHighRatePump?.();
     ffb?.release();
@@ -5334,7 +5358,7 @@ function handleBoxRequestPress() {
   return true;
 }
 addEventListener("keydown", e => {
-  if (online?.open) return;
+  if (online?.open || gridPause.open) return;
   if (document.body.classList.contains("loading")) return; // nothing to drive or set up yet
   // Live Cockpit Seat Ergonomics: Alt+ArrowUp/Down (seatY), Alt+ArrowLeft/Right (seatZ), Alt+BracketLeft/Right (seatPitch)
   if (e.altKey && !e.ctrlKey && !e.metaKey && started && !viewer && !raceReplayViewer && !config.open && !menu.open && !e.target.closest?.("input,textarea,select")) {
@@ -5524,7 +5548,7 @@ const turnRecords = aids ? new TurnRecords(eventKey, guide.turns.length) : null;
 $("cueSetting").hidden = !cueAt;
 $("drivingLine").checked = aids;
 sessionPreferences(input);
-syncOptions();
+boardView(!$("board").hidden);
 $("closeCircuits").onclick = () => $("circuits").close();
 $("circuits").addEventListener("close", releaseSession);
 /** Circuits of the past with their final times. They can be driven, but nothing there is ranked. */
@@ -5860,7 +5884,7 @@ function openRaceReplay(review = null, incident = null) {
   const startTime = incident?.clip.startTime ?? recording.getStartTime();
   const endTime = incident?.clip.endTime ?? recording.getEndTime();
   const duration = Math.max(0.1, endTime - startTime);
-  const rivalMeta = review ? fleet(aiRace, review.log.cars, review.log.seat) : aiRace.cars.map((c) => ({
+  const rivalMeta = review ? fleet(aiRace, review.log.cars, review.log.seat, review.practice) : aiRace.cars.map((c) => ({
     id: c.profile?.id || "",
     code: c.profile?.code || "AI",
     hexCss: c.hexCss || "#fff",
@@ -5905,7 +5929,7 @@ function openRaceReplay(review = null, incident = null) {
     showCar(true, true);
   }
   camera.clearViewOffset();
-  $("replayName").textContent = review ? "Online review" : "Race replay";
+  $("replayName").textContent = review ? (review.practice ? "AI practice" : "Online review") : "Race replay";
   $("duration").textContent = "/ " + fmtMs(Math.round(duration * 1000));
   $("reviewRate").value = "1";
   $("reviewTurn").hidden = true;
@@ -5954,7 +5978,7 @@ function openRaceReplay(review = null, incident = null) {
         tvManualFocusIdx = tvFocusIdx = i;
         tvFocusHoldSec = 0;
         snapCamera = snapLens = true;
-        if (reviewFocusEl) reviewFocusEl.textContent = i < 0 ? seatLabel(ownSeat) : rivalMeta[i].code;
+        if (reviewFocusEl) reviewFocusEl.textContent = i < 0 ? gridLabel(ownSeat, review.practice) : rivalMeta[i].code;
       },
       close: exitRaceReplay,
     });
@@ -7920,6 +7944,13 @@ function pollGamepadUI(dtMs = 16.67) {
     return;
   }
 
+  if (gridPause.open) {
+    if (navY) padMenu.move(gridPause, 0, navY, $("gridContinue"));
+    else if (southEdge && padMenu.at(gridPause) === $("gridLeave")) $("gridLeave").click();
+    else if (southEdge || eastEdge || menuEdge) $("gridContinue").click();
+    return;
+  }
+
   // 4. Pause / Lap-Complete / Race-Finish menu
   if (menu.open) {
     if (typing) {
@@ -8468,7 +8499,10 @@ function advance(dtMs, frameEndMs = Infinity) {
         fadeStartGantryForLap();
       }, 700);
     }
-    return;
+    // The local grid has already sampled all due commands on the GO
+    // paint. Use its budget now, so a slow second paint cannot erase
+    // the launch. Duels still follow the peer clock.
+    if (!match?.practice || match.phase !== "live" || countdownMs > 0) return;
   }
   if (frozen) return;
   // Recover a dropped render frame without dropping 400 Hz inputs. A long
@@ -9267,7 +9301,7 @@ function drawRaceReplayFrame(now, dtMs) {
     : car;
   const focusCode = (tvFocusIdx >= 0 && tvFocusIdx < nRivals)
     ? (rv.rivalMeta[tvFocusIdx]?.code || `AI${tvFocusIdx + 1}`)
-    : (rv.review ? seatLabel(rv.review.log.seat) : _infoBoardCachedCode || "YOU");
+    : (rv.review ? gridLabel(rv.review.log.seat, rv.review.practice) : _infoBoardCachedCode || "YOU");
   const kmh = Math.round(focusSlot.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = String(Math.max(1, focusSlot.gear | 0));
   if (kmh !== _lastSpeedInt) { _lastSpeedInt = kmh; setText(speedEl, String(kmh)); }
   if (gearEl && gearEl.textContent !== gearShown) gearEl.textContent = gearShown;
@@ -13176,7 +13210,8 @@ function frame(now) {
     (raceReplayViewer ? raceReplayViewer.playing : viewer ? viewer.recording.tape.playing : started && running() && !frozen && countdownMs <= 0);
   const driving = started && !frozen && !viewer && !raceReplayViewer && !photo.active && !preparing &&
     !config.open && !menu.open && !online?.open && (!online?.race || online.race.phase === "live") && running() && countdownMs <= 0;
-  const mode = !driving ? null : online?.race ? online.race.cars === 4 ? "mixed" : "online" : isLiveAiRace() ? "ai" : "solo";
+  const mode = !driving ? null : online?.race?.practice ? (online.race.cars === 4 ? "practice4" : "practice2")
+    : online?.race ? online.race.cars === 4 ? "mixed" : "online" : isLiveAiRace() ? "ai" : "solo";
   graphics.begin(now, active, mode);
   try { renderFrame(now); } finally { graphics.end(); }
 }
