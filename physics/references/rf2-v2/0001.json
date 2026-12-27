@@ -1,0 +1,719 @@
+{
+  "schema": 1,
+  "edition": 2,
+  "number": 1,
+  "library": "7f7267db0040d3edffb5124cd826929068ba0dd2dc5e118ddf53d857fe6cdfbf",
+  "verifier": "86ae80480ff78a8f8bcec4d0fe837dd07501a1ef26d4b97c6cbed2689ba32160",
+  "previous": null,
+  "baseline": "5d7203d890649ff039e6dba8e2727f3e75ed19ae",
+  "priorAccepted": "5d7203d890649ff039e6dba8e2727f3e75ed19ae",
+  "disposition": "baseline",
+  "sample": {
+    "revision": "5d7203d890649ff039e6dba8e2727f3e75ed19ae",
+    "kernel": "06f3f4d08ae1bf7b281e4f7728851b3da79c615fc4ebf5acfc7154bb631dfe1b",
+    "road": "d606dc69fc38f6aad7f18fa0707eb6c59590ce1e55d13dad57a857c09f55326a",
+    "protocol": "63e8ec3178c8442806161ed015258c6d853556efc7ff002ee8198e4f1ced92a9",
+    "cases": [
+      {
+        "id": "steer-100-left",
+        "gear": 2,
+        "rpm": 5406.021484,
+        "entryKmh": 100.078424,
+        "commands": "3fcc7c0bc11862a066fd762d36045e316e52ab53834c3b27fb2b2945025948db",
+        "states": "5477ec6ce6c6cf084653cf772ff88699d7c1513a649c0259f6a5ef70383fb657",
+        "value": {
+          "yawMeanDegS": 17.512161,
+          "leftMeanG": 0.784939,
+          "leftPeak200msG": 0.928223,
+          "roadWheelMeanDeg": 1.99983,
+          "endKmh": 87.728997,
+          "ffbMeanNm": 7.541459,
+          "ffbPeakAbsNm": 10.055512,
+          "verticalP2pG": 0.546014,
+          "compressionRiseMm": 13.842848,
+          "compressionP2pMm": 13.683751
+        },
+        "observation": {
+          "endKmh": 87.728997,
+          "meanKmh": 89.697299,
+          "minDeg": 1.99983,
+          "maxDeg": 1.99983,
+          "rmsErrorDeg": 0.00017,
+          "peakSpeedKmh": 96.716454,
+          "frontRollMm": 16.738232,
+          "rearRollMm": 17.330462,
+          "pitchMm": 3.142017
+        }
+      },
+      {
+        "id": "steer-100-right",
+        "gear": 2,
+        "rpm": 5406.021484,
+        "entryKmh": 100.078424,
+        "commands": "1ff22518cc637e066c79764954319dc188f9607ec8419d6aaf2f11827969131d",
+        "states": "dd27a0c9a7644416a7c95950589a1869dcf78c5f7e933e4c6e90a6193af54fb8",
+        "value": {
+          "yawMeanDegS": -17.515533,
+          "leftMeanG": -0.784893,
+          "leftPeak200msG": -0.928156,
+          "roadWheelMeanDeg": -1.99983,
+          "endKmh": 87.728749,
+          "ffbMeanNm": -7.543412,
+          "ffbPeakAbsNm": 10.048849,
+          "verticalP2pG": 0.543181,
+          "compressionRiseMm": 13.838877,
+          "compressionP2pMm": 13.709828
+        },
+        "observation": {
+          "endKmh": 87.728749,
+          "meanKmh": 89.697761,
+          "minDeg": -1.99983,
+          "maxDeg": -1.99983,
+          "rmsErrorDeg": 0.00017,
+          "peakSpeedKmh": 96.716608,
+          "frontRollMm": 16.726538,
+          "rearRollMm": 17.297124,
+          "pitchMm": 3.152821
+        }
+      },
+      {
+        "id": "steer-150-left",
+        "gear": 3,
+        "rpm": 6538.884277,
+        "entryKmh": 150.078925,
+        "commands": "aa5c434254418168c4e668bee98ec62ab35b1e942c5b774e0515fd51b79c3951",
+        "states": "e397a3d8ad0084f9fee536272e84ccc3201e4b21bd359f7cd0e095b36c9b0bad",
+        "value": {
+          "yawMeanDegS": 22.750063,
+          "leftMeanG": 1.532945,
+          "leftPeak200msG": 1.758007,
+          "roadWheelMeanDeg": 1.99983,
+          "endKmh": 131.850295,
+          "ffbMeanNm": 13.89329,
+          "ffbPeakAbsNm": 18.206297,
+          "verticalP2pG": 0.483405,
+          "compressionRiseMm": 20.2963,
+          "compressionP2pMm": 24.862498
+        },
+        "observation": {
+          "endKmh": 131.850295,
+          "meanKmh": 134.723122,
+          "minDeg": 1.99983,
+          "maxDeg": 1.99983,
+          "rmsErrorDeg": 0.00017,
+          "peakSpeedKmh": 144.795274,
+          "frontRollMm": 31.376108,
+          "rearRollMm": 32.357776,
+          "pitchMm": 2.399956
+        }
+      },
+      {
+        "id": "steer-150-right",
+        "gear": 3,
+        "rpm": 6538.884277,
+        "entryKmh": 150.078925,
+        "commands": "fb528601ab5897bd882c6801466d0c8501f7bb6b1c360e8d5a0aaf603270866d",
+        "states": "8cfcee76497d77431bff11930fed4504911a4684756e54c3eed88761c5e83000",
+        "value": {
+          "yawMeanDegS": -22.740532,
+          "leftMeanG": -1.533147,
+          "leftPeak200msG": -1.757608,
+          "roadWheelMeanDeg": -1.99983,
+          "endKmh": 131.850041,
+          "ffbMeanNm": -13.890382,
+          "ffbPeakAbsNm": 18.169977,
+          "verticalP2pG": 0.476861,
+          "compressionRiseMm": 20.27864,
+          "compressionP2pMm": 24.698406
+        },
+        "observation": {
+          "endKmh": 131.850041,
+          "meanKmh": 134.722428,
+          "minDeg": -1.99983,
+          "maxDeg": -1.99983,
+          "rmsErrorDeg": 0.00017,
+          "peakSpeedKmh": 144.795261,
+          "frontRollMm": 31.354274,
+          "rearRollMm": 32.33925,
+          "pitchMm": 2.395587
+        }
+      },
+      {
+        "id": "brake-180-80-040",
+        "gear": 4,
+        "rpm": 6514.657227,
+        "entryKmh": 180.10517,
+        "commands": "e1c6bfb5aefdb3f36dd9c74acdfeab9459e70b5d14f4c85297063182b2240007",
+        "states": "3dac0e1e4fa4788233cfbfe40c0ca7a3060f478412ab9db8aecf8d58a134f86d",
+        "value": {
+          "distanceM": 71.291706,
+          "timeS": 1.9807,
+          "decelMeanG": 1.429584,
+          "decelPeak200msG": 1.557707,
+          "ffbMeanNm": -0.000005,
+          "ffbPeakAbsNm": 0.016745,
+          "verticalP2pG": 0.629512,
+          "compressionRiseMm": 9.789654,
+          "compressionP2pMm": 30.582398
+        },
+        "observation": {
+          "endKmh": 79.903543,
+          "meanKmh": 91.834352,
+          "frontRollMm": 0.007202,
+          "rearRollMm": 0.008559,
+          "pitchMm": 17.131952,
+          "brakeLeadS": 0.022302,
+          "brakeAtEntry01": 0.089205,
+          "brakeIntegral200msS": 0.067926
+        }
+      },
+      {
+        "id": "brake-180-80-070",
+        "gear": 4,
+        "rpm": 6514.657227,
+        "entryKmh": 180.10517,
+        "commands": "003f558ec6a24d52b3241a5929cff9ddad4f422e0ccb979106a9bf194766e41b",
+        "states": "dc4f13e8e38327b901bd200279fb8a56fc6e2749218535e827d9a9ea91b3a66f",
+        "value": {
+          "distanceM": 49.005432,
+          "timeS": 1.373256,
+          "decelMeanG": 2.061945,
+          "decelPeak200msG": 2.415422,
+          "ffbMeanNm": 0.009021,
+          "ffbPeakAbsNm": 0.064063,
+          "verticalP2pG": 0.636036,
+          "compressionRiseMm": 12.699344,
+          "compressionP2pMm": 34.826115
+        },
+        "observation": {
+          "endKmh": 79.949805,
+          "meanKmh": 95.656364,
+          "frontRollMm": -0.0056,
+          "rearRollMm": -0.010687,
+          "pitchMm": 23.600313,
+          "brakeLeadS": 0.020731,
+          "brakeAtEntry01": 0.145119,
+          "brakeIntegral200msS": 0.118008
+        }
+      },
+      {
+        "id": "bump-100-20mm",
+        "gear": 2,
+        "rpm": 5396.562988,
+        "entryKmh": 100.009376,
+        "commands": "3630a6c9dd6a91b3a2ba42824a0afd60d33935a724c9f4e58a213048b78a8d64",
+        "states": "47f59eeafb5eaf30c54df9507adb5814cb95fae336565a17a0ca20160caed409",
+        "value": {
+          "compressionResidual500msMm": 0.755169,
+          "verticalRms500msG": 0.180635,
+          "positiveLoadImpulseNs": 368.589887,
+          "ffbMeanNm": 0.000833,
+          "ffbPeakAbsNm": 0.017119,
+          "verticalP2pG": 0.977138,
+          "compressionRiseMm": 8.788874,
+          "compressionP2pMm": 23.329601
+        },
+        "control": {
+          "states": "62236e08c37ad3e3524a2313ced525a84f67bbf170fbb0e4ab615dad04b0d816",
+          "value": {
+            "compressionResidual500msMm": 1.130027,
+            "verticalRms500msG": 0.146469,
+            "positiveLoadImpulseNs": 152.205202,
+            "ffbMeanNm": 0.000834,
+            "ffbPeakAbsNm": 0.01697,
+            "verticalP2pG": 0.587106,
+            "compressionRiseMm": 2.784332,
+            "compressionP2pMm": 7.020384
+          }
+        }
+      },
+      {
+        "id": "stop-01",
+        "gear": 3,
+        "rpm": 5018.940918,
+        "entryKmh": 115.083273,
+        "commands": "fc4b573c668c7107e1a7fee80df86da4ec0734ddc5639da33956bec40c1561a1",
+        "states": "a625af8d671217626cbcec1d196692090b36bddc55d38b5ad5a09dc62c4f177a",
+        "value": {
+          "distanceM": 39.975448,
+          "timeS": 1.595336,
+          "decelMeanG": 0.887455,
+          "decelPeak200msG": 0.957776,
+          "ffbMeanNm": -0.000722,
+          "ffbPeakAbsNm": 0.012157,
+          "verticalP2pG": 0.638268,
+          "compressionRiseMm": 5.279612,
+          "compressionP2pMm": 19.920766
+        },
+        "observation": {
+          "endKmh": 64.96355,
+          "meanKmh": 72.634634,
+          "frontRollMm": 0.005022,
+          "rearRollMm": 0.011614,
+          "pitchMm": 14.327948,
+          "brakeLeadS": 0.02597,
+          "brakeAtEntry01": 0.054105,
+          "brakeIntegral200msS": 0.04079
+        }
+      }
+    ]
+  },
+  "comparison": {
+    "result": "no confirmed gain",
+    "ranked": [
+      [
+        "stop-01",
+        "distanceM"
+      ],
+      [
+        "stop-01",
+        "timeS"
+      ],
+      [
+        "stop-01",
+        "decelMeanG"
+      ],
+      [
+        "stop-01",
+        "decelPeak200msG"
+      ]
+    ],
+    "pairs": [
+      {
+        "id": "stop-01",
+        "name": "distanceM",
+        "system": "braking",
+        "unit": "m",
+        "start": 39.975448,
+        "prior": 39.975448,
+        "value": 39.975448,
+        "development": {
+          "n": 3,
+          "low": 50.75817,
+          "high": 50.813533,
+          "mid": 50.777803,
+          "noise": 1,
+          "error": -10.802355,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "holdout": {
+          "n": 3,
+          "low": 50.852445,
+          "high": 50.902639,
+          "mid": 50.885966,
+          "noise": 1,
+          "error": -10.910518,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "matched": true,
+        "reproducible": true,
+        "outcome": "unresolved"
+      },
+      {
+        "id": "stop-01",
+        "name": "timeS",
+        "system": "braking",
+        "unit": "s",
+        "start": 1.595336,
+        "prior": 1.595336,
+        "value": 1.595336,
+        "development": {
+          "n": 3,
+          "low": 2.041696,
+          "high": 2.043996,
+          "mid": 2.04281,
+          "noise": 0.04,
+          "error": -0.447474,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "holdout": {
+          "n": 3,
+          "low": 2.045488,
+          "high": 2.047118,
+          "mid": 2.046737,
+          "noise": 0.04,
+          "error": -0.451401,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "matched": true,
+        "reproducible": true,
+        "outcome": "unresolved"
+      },
+      {
+        "id": "stop-01",
+        "name": "decelMeanG",
+        "system": "braking",
+        "unit": "g",
+        "start": 0.887455,
+        "prior": 0.887455,
+        "value": 0.887455,
+        "development": {
+          "n": 3,
+          "low": 0.692657,
+          "high": 0.693438,
+          "mid": 0.693059,
+          "noise": 0.04,
+          "error": 0.194396,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "holdout": {
+          "n": 3,
+          "low": 0.691601,
+          "high": 0.692152,
+          "mid": 0.69173,
+          "noise": 0.04,
+          "error": 0.195725,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "matched": true,
+        "reproducible": true,
+        "outcome": "unresolved"
+      },
+      {
+        "id": "stop-01",
+        "name": "decelPeak200msG",
+        "system": "braking",
+        "unit": "g",
+        "start": 0.957776,
+        "prior": 0.957776,
+        "value": 0.957776,
+        "development": {
+          "n": 3,
+          "low": 0.745819,
+          "high": 0.747175,
+          "mid": 0.746645,
+          "noise": 0.1,
+          "error": 0.211131,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "holdout": {
+          "n": 3,
+          "low": 0.745595,
+          "high": 0.752443,
+          "mid": 0.751851,
+          "noise": 0.1,
+          "error": 0.205925,
+          "vsOriginal": 0,
+          "vsAccepted": 0,
+          "worstVsOriginal": 0,
+          "worstVsAccepted": 0
+        },
+        "matched": true,
+        "reproducible": true,
+        "outcome": "unresolved"
+      }
+    ],
+    "excluded": [
+      {
+        "id": "stop-01",
+        "name": "steeringShaftMeanNm",
+        "reason": "unmeasured"
+      },
+      {
+        "id": "stop-01",
+        "name": "steeringShaftPeakAbsNm",
+        "reason": "unmeasured"
+      },
+      {
+        "id": "stop-01",
+        "name": "forceCommandPeak",
+        "reason": "unmeasured"
+      },
+      {
+        "id": "stop-01",
+        "name": "compressionRiseMm",
+        "reason": "different sampling or surface",
+        "development": {
+          "n": 3,
+          "low": 0.701575,
+          "high": 0.728719,
+          "mid": 0.718789,
+          "noise": 1.5
+        },
+        "holdout": {
+          "n": 3,
+          "low": 1.081871,
+          "high": 1.109981,
+          "mid": 1.096691,
+          "noise": 1.5
+        }
+      },
+      {
+        "id": "stop-01",
+        "name": "compressionP2pMm",
+        "reason": "different sampling or surface",
+        "development": {
+          "n": 3,
+          "low": 9.220838,
+          "high": 9.283146,
+          "mid": 9.249857,
+          "noise": 2
+        },
+        "holdout": {
+          "n": 3,
+          "low": 8.917934,
+          "high": 8.957677,
+          "mid": 8.955489,
+          "noise": 2
+        }
+      },
+      {
+        "id": "stop-01",
+        "name": "verticalP2pG",
+        "reason": "different sampling or surface",
+        "development": {
+          "n": 3,
+          "low": 0.139919,
+          "high": 0.166143,
+          "mid": 0.158855,
+          "noise": 0.1
+        },
+        "holdout": {
+          "n": 3,
+          "low": 0.134788,
+          "high": 0.159722,
+          "mid": 0.158248,
+          "noise": 0.1
+        }
+      }
+    ],
+    "conditions": [
+      {
+        "id": "stop-01",
+        "development": {
+          "gear": 3,
+          "rpm": [
+            10584.13749,
+            10585.721657
+          ],
+          "reference": {
+            "endKmh": [
+              65,
+              65
+            ],
+            "meanKmh": [
+              70.64189,
+              70.650485
+            ],
+            "brakeLeadS": [
+              0.016848,
+              0.017698
+            ],
+            "brakeAtEntry01": [
+              0.035216,
+              0.037042
+            ],
+            "brakeIntegral200msS": [
+              0.03873,
+              0.038912
+            ],
+            "frontRollMm": [
+              0.099662,
+              0.10128
+            ],
+            "rearRollMm": [
+              -0.346852,
+              -0.330101
+            ],
+            "pitchMm": [
+              7.328202,
+              7.363755
+            ]
+          },
+          "brakeLimits": {
+            "brakeLeadS": 0.01565217391304348,
+            "brakeAtEntry01": 0.03260869565217392,
+            "brakeIntegral200msS": 0.00391304347826087
+          },
+          "rotorC": [
+            [
+              311.735732,
+              312.637096
+            ],
+            [
+              311.610188,
+              312.507735
+            ],
+            [
+              310.803427,
+              311.665418
+            ],
+            [
+              310.751839,
+              311.613032
+            ]
+          ],
+          "filteredThrottleMax01": [
+            0.019945,
+            0.019947
+          ],
+          "apex": [
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            },
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            },
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            }
+          ]
+        },
+        "holdout": {
+          "gear": 3,
+          "rpm": [
+            10575.935726,
+            10580.886393
+          ],
+          "reference": {
+            "endKmh": [
+              65,
+              65
+            ],
+            "meanKmh": [
+              70.63376,
+              70.63803
+            ],
+            "brakeLeadS": [
+              0.014765,
+              0.016739
+            ],
+            "brakeAtEntry01": [
+              0.030742,
+              0.034982
+            ],
+            "brakeIntegral200msS": [
+              0.038278,
+              0.038706
+            ],
+            "frontRollMm": [
+              -0.189567,
+              -0.167902
+            ],
+            "rearRollMm": [
+              0.273612,
+              0.295003
+            ],
+            "pitchMm": [
+              7.29069,
+              7.323557
+            ]
+          },
+          "brakeLimits": {
+            "brakeLeadS": 0.01565217391304348,
+            "brakeAtEntry01": 0.03260869565217392,
+            "brakeIntegral200msS": 0.00391304347826087
+          },
+          "rotorC": [
+            [
+              311.118313,
+              311.40653
+            ],
+            [
+              311.048201,
+              311.337053
+            ],
+            [
+              310.721535,
+              311.020939
+            ],
+            [
+              310.694895,
+              310.993444
+            ]
+          ],
+          "filteredThrottleMax01": [
+            0.019962,
+            0.019963
+          ],
+          "apex": [
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            },
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            },
+            {
+              "gear": 3,
+              "rpm": 5018.940918,
+              "endKmh": 64.96355,
+              "meanKmh": 72.634634,
+              "frontRollMm": 0.005022,
+              "rearRollMm": 0.011614,
+              "pitchMm": 14.327948,
+              "brakeLeadS": 0.02597,
+              "brakeAtEntry01": 0.054105,
+              "brakeIntegral200msS": 0.04079
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

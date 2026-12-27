@@ -1,0 +1,336 @@
+{
+  "cases": [
+    {
+      "development": {
+        "condition": {
+          "assists": "auto-clutch-only",
+          "compound": "super-soft",
+          "fuelL": 201.3738021,
+          "gear": 3,
+          "profile": "straight-level",
+          "rateHz": 50,
+          "setup": "default",
+          "steering": null,
+          "surface": "dry",
+          "trackC": 34.3608501,
+          "wing": "closed"
+        },
+        "trials": [
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.0199459,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                312.6370955,
+                312.5077348,
+                311.6654176,
+                311.6130317
+              ],
+              "stint": 1
+            },
+            "entryKmh": 115.284243,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.0370418,
+              "brakeIntegral200msS": 0.0389117,
+              "brakeLeadS": 0.0176979,
+              "endKmh": 65.0,
+              "frontRollMm": 0.1012798,
+              "meanKmh": 70.650485,
+              "pitchMm": 7.3637552,
+              "rearRollMm": -0.3468523
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10585.6085855,
+            "steer01": -1.53e-05,
+            "trial": 1,
+            "values": {
+              "compressionP2pMm": 9.2208379,
+              "compressionRiseMm": 0.7187894,
+              "decelMeanG": 0.6934378,
+              "decelPeak200msG": 0.7471748,
+              "distanceM": 50.75817,
+              "timeS": 2.0416955,
+              "verticalP2pG": 0.1661425
+            }
+          },
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.0199465,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                311.77869,
+                311.650867,
+                310.8199049,
+                310.7680075
+              ],
+              "stint": 2
+            },
+            "entryKmh": 115.2853711,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.0369295,
+              "brakeIntegral200msS": 0.0389005,
+              "brakeLeadS": 0.0176456,
+              "endKmh": 65.0,
+              "frontRollMm": 0.1003302,
+              "meanKmh": 70.6434257,
+              "pitchMm": 7.3508039,
+              "rearRollMm": -0.3464137
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10585.721657,
+            "steer01": -1.53e-05,
+            "trial": 2,
+            "values": {
+              "compressionP2pMm": 9.2498573,
+              "compressionRiseMm": 0.7287187,
+              "decelMeanG": 0.6930594,
+              "decelPeak200msG": 0.7466447,
+              "distanceM": 50.7778032,
+              "timeS": 2.0428103,
+              "verticalP2pG": 0.158855
+            }
+          },
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.0199454,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                311.7357323,
+                311.6101882,
+                310.803427,
+                310.7518387
+              ],
+              "stint": 3
+            },
+            "entryKmh": 115.271277,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.035216,
+              "brakeIntegral200msS": 0.0387299,
+              "brakeLeadS": 0.0168478,
+              "endKmh": 65.0,
+              "frontRollMm": 0.0996623,
+              "meanKmh": 70.64189,
+              "pitchMm": 7.3282023,
+              "rearRollMm": -0.3301011
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10584.1374903,
+            "steer01": -1.53e-05,
+            "trial": 3,
+            "values": {
+              "compressionP2pMm": 9.2831456,
+              "compressionRiseMm": 0.7015752,
+              "decelMeanG": 0.6926573,
+              "decelPeak200msG": 0.7458189,
+              "distanceM": 50.8135326,
+              "timeS": 2.0439963,
+              "verticalP2pG": 0.1399189
+            }
+          }
+        ],
+        "uncertainty": {
+          "compressionP2pMm": 2.0,
+          "compressionRiseMm": 1.5,
+          "decelMeanG": 0.04,
+          "decelPeak200msG": 0.1,
+          "distanceM": 1.0,
+          "timeS": 0.04,
+          "verticalP2pG": 0.1
+        }
+      },
+      "holdout": {
+        "condition": {
+          "assists": "auto-clutch-only",
+          "compound": "super-soft",
+          "fuelL": 201.173244,
+          "gear": 3,
+          "profile": "straight-level",
+          "rateHz": 50,
+          "setup": "default",
+          "steering": null,
+          "surface": "dry",
+          "trackC": 29.4668524,
+          "wing": "closed"
+        },
+        "trials": [
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.0199623,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                311.1183127,
+                311.0482006,
+                310.7215353,
+                310.694895
+              ],
+              "stint": 4
+            },
+            "entryKmh": 115.2675555,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.0346429,
+              "brakeIntegral200msS": 0.0386725,
+              "brakeLeadS": 0.016581,
+              "endKmh": 65.0,
+              "frontRollMm": -0.1722538,
+              "meanKmh": 70.6337595,
+              "pitchMm": 7.3200289,
+              "rearRollMm": 0.2736123
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10580.2942248,
+            "steer01": -1.53e-05,
+            "trial": 4,
+            "values": {
+              "compressionP2pMm": 8.9179339,
+              "compressionRiseMm": 1.0966906,
+              "decelMeanG": 0.6917299,
+              "decelPeak200msG": 0.7524431,
+              "distanceM": 50.8859655,
+              "timeS": 2.0467367,
+              "verticalP2pG": 0.159722
+            }
+          },
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.0199634,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                311.307587,
+                311.2381072,
+                310.935387,
+                310.90767
+              ],
+              "stint": 5
+            },
+            "entryKmh": 115.2307816,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.0307419,
+              "brakeIntegral200msS": 0.0382778,
+              "brakeLeadS": 0.0147646,
+              "endKmh": 65.0,
+              "frontRollMm": -0.1895675,
+              "meanKmh": 70.63803,
+              "pitchMm": 7.2906896,
+              "rearRollMm": 0.2950028
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10575.9357262,
+            "steer01": -1.53e-05,
+            "trial": 5,
+            "values": {
+              "compressionP2pMm": 8.9576773,
+              "compressionRiseMm": 1.0818709,
+              "decelMeanG": 0.6916011,
+              "decelPeak200msG": 0.7455949,
+              "distanceM": 50.902639,
+              "timeS": 2.0471178,
+              "verticalP2pG": 0.1347877
+            }
+          },
+          {
+            "brakeState": {
+              "application": 1,
+              "clutchMax01": 0.0,
+              "filteredThrottleMax01": 0.019963,
+              "rawThrottleMax01": 0.0,
+              "rotorC": [
+                311.4065298,
+                311.3370529,
+                311.0209388,
+                310.9934437
+              ],
+              "stint": 6
+            },
+            "entryKmh": 115.2702532,
+            "maxGapMs": 20.0,
+            "observation": {
+              "brakeAtEntry01": 0.0349815,
+              "brakeIntegral200msS": 0.0387064,
+              "brakeLeadS": 0.0167386,
+              "endKmh": 65.0,
+              "frontRollMm": -0.1679019,
+              "meanKmh": 70.6368008,
+              "pitchMm": 7.3235567,
+              "rearRollMm": 0.2784137
+            },
+            "pedal01": 0.2499886,
+            "rampS": 0.1209057,
+            "rpm": 10580.8863931,
+            "steer01": -1.53e-05,
+            "trial": 6,
+            "values": {
+              "compressionP2pMm": 8.955489,
+              "compressionRiseMm": 1.109981,
+              "decelMeanG": 0.6921521,
+              "decelPeak200msG": 0.7518511,
+              "distanceM": 50.8524448,
+              "timeS": 2.0454881,
+              "verticalP2pG": 0.1582483
+            }
+          }
+        ],
+        "uncertainty": {
+          "compressionP2pMm": 2.0,
+          "compressionRiseMm": 1.5,
+          "decelMeanG": 0.04,
+          "decelPeak200msG": 0.1,
+          "distanceM": 1.0,
+          "timeS": 0.04,
+          "verticalP2pG": 0.1
+        }
+      },
+      "input": {
+        "approach": "third-115",
+        "brake01": 0.25,
+        "entryKmh": 115,
+        "exitKmh": 65,
+        "id": "stop-01",
+        "kind": "brake",
+        "rampS": 0.12
+      }
+    }
+  ],
+  "edition": 2,
+  "schema": 3,
+  "source": {
+    "build": 26574909,
+    "extractor": "rf2-study-v2",
+    "plugin": "3.7.15.1",
+    "sim": "rFactor 2",
+    "vehicle": "FISI 2012",
+    "version": "2.25"
+  },
+  "status": "measured",
+  "tracks": {
+    "development": {
+      "circuit": "Portland 2019",
+      "layout": "Portland Full Course",
+      "version": "1.10"
+    },
+    "holdout": {
+      "circuit": "Zandvoort 2020",
+      "layout": "Zandvoort 2021",
+      "version": "2.62"
+    }
+  }
+}
