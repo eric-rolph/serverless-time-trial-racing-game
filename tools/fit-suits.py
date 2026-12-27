@@ -3,6 +3,9 @@
 
 Start with the unmodified assets and use the same pose file for all bodies.
 See docs/QUALITY.md for the capture and the independent checks.
+
+To round the driver's collar on an already fitted suit, without poses or
+PyTorch, run python tools/fit-suits.py --collar-only out
 """
 from pathlib import Path
 import argparse
@@ -12,10 +15,10 @@ import json
 import struct
 
 import numpy as np
-import torch
 
 
 def palette(frames, device, crew):
+    import torch
     # Native layout is four columns of three numbers. Remove world translation
     # before converting to floats, and remove the scale of the whole performer.
     p = np.asarray(frames, dtype=np.float64).reshape(len(frames), -1, 4, 3)
@@ -28,6 +31,7 @@ def palette(frames, device, crew):
 
 
 def fit(points, faces, bones, original, free, frames, steps, influence):
+    import torch
     # Tie duplicate UV corners. The same weld must survive the fit and the
     # final byte rounding. Leave rigid parts and single-weight vertices alone.
     key = np.column_stack((np.rint(points * 65536), bones, original))
@@ -109,6 +113,63 @@ def fit(points, faces, bones, original, free, frames, steps, influence):
     return integer[parent].astype(np.uint8)
 
 
+def round_collar(xyz, normals, faces, suit, lo, span):
+    # shapes.py raises the back of the stand collar by 12 mm at z = 0.
+    # Turn that vertical step into a ramp along each side of the ellipse.
+    points = lo + xyz / 65535 * span
+    x, y, z = points.T
+    band = suit & (np.abs(x) < .080) & (np.abs(z) < .041) & (y > 1.510)
+    if not np.any(band & (np.abs(z) < .004) & (y > 1.545)):
+        return 0  # no raised edge at the seam, including an already rounded asset
+
+    def smooth(t):
+        t = np.clip(t, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    # Ease the two lips toward their midpoint at 1.544 m. Separate them
+    # along the 70 mm ellipse to keep the top faces from collapsing.
+    fade = smooth((y - 1.510) / .025) * smooth((.041 - np.abs(z)) / .036)
+    d = fade[band] * np.clip(y[band] - 1.544, -.006, .006)
+    old = z[band] + .017
+    adjusted = points[band]
+    adjusted[:, 0] *= np.sqrt((.070**2 - (old - d)**2) / (.070**2 - old**2))
+    adjusted[:, 1] -= .82 * d
+    adjusted[:, 2] -= d
+    xyz[band] = np.rint((adjusted - lo) / span * 65535)
+
+    # Rebuild only the local normals from the final, quantized triangles.
+    # Sum by position so duplicated texture seams share their lighting.
+    tris = faces[band[faces].any(axis=1)]
+    rounded = lo + xyz / 65535 * span
+
+    def area(p):
+        a, b, c = p[tris.T]
+        return np.cross(b - a, c - a)
+
+    def unit(v):
+        size = np.linalg.norm(v, axis=1, keepdims=True)
+        if not np.all(size > 0):
+            raise ValueError("Invalid collar normal")
+        return v / size
+
+    before, after = area(points), area(rounded)
+    if np.any((before * after).sum(axis=1) <= 0):
+        raise ValueError("Folded collar triangle")
+    _, weld = np.unique(xyz, axis=0, return_inverse=True)
+    weld = weld.ravel()
+    total = np.zeros_like(points)
+    length = np.linalg.norm(after, axis=1)
+    for i, j, k in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+        v = tris[:, i]
+        a, b = rounded[tris[:, j]] - rounded[v], rounded[tris[:, k]] - rounded[v]
+        angle = np.arctan2(length, (a * b).sum(axis=1))
+        np.add.at(total, weld[v], after * (angle / length)[:, None])
+    source = normals[band] / 127
+    n = source + fade[band, None] * (unit(total[weld[band]]) - source)
+    normals[band] = np.rint(unit(n) * 127)
+    return int(band.sum())
+
+
 def driver(root, out, frames, steps):
     name = 'driver-figure-mesh.js'
     text = (root / 'js' / name).read_text(encoding='utf-8')
@@ -119,21 +180,25 @@ def driver(root, out, frames, steps):
     if len(raw) != n * 20 + m * 6:
         raise ValueError('Unknown driver format')
     xyz = np.frombuffer(raw, '<u2', 3 * n).reshape(-1, 3)
-    points = model['lo'] + xyz / 65535 * (np.array(model['hi']) - model['lo'])
+    lo = np.array(model['lo'])
+    span = np.array(model['hi']) - lo
     faces = np.frombuffer(raw, '<u2', m * 3, n * 10).reshape(-1, 3)
     bones = np.frombuffer(raw, 'u1', n * 3, 13 * n + m * 6).reshape(-1, 3)
     w = np.frombuffer(raw, 'u1', 2 * n, 16 * n + m * 6).reshape(-1, 2)
     free = np.frombuffer(raw, 'u1', n, len(raw) - n) == 0
-    old = np.column_stack((w, 255 - w.sum(axis=1, dtype=np.int32)))
-    # The legs meet at the gusset. Blend back to the prior fit by the
-    # waist. The harness and the shoulder gear stay exactly where drawn.
-    influence = np.clip((1.03 - points[:, 1]) / .12, 0, 1)
-    tuned = fit(points, faces, bones, old, free, frames, steps, influence)
-    w[:] = tuned[:, :2]
+    if frames is not None:
+        points = lo + xyz / 65535 * span
+        old = np.column_stack((w, 255 - w.sum(axis=1, dtype=np.int32)))
+        # The legs meet at the gusset. Blend back to the prior fit by the waist.
+        influence = np.clip((1.03 - points[:, 1]) / .12, 0, 1)
+        tuned = fit(points, faces, bones, old, free, frames, steps, influence)
+        w[:] = tuned[:, :2]
+        print('driver', int(np.any(tuned != old, axis=1).sum()), 'corners fitted', flush=True)
+    normals = np.frombuffer(raw, 'i1', n * 3, 10 * n + 6 * m).reshape(-1, 3)
+    print('collar', round_collar(xyz, normals, faces, free, lo, span), 'corners rounded', flush=True)
     head = header.replace('figure.py. Do not edit.', 'figure.py and tools/fit-suits.py. Do not edit.')
     (out / name).write_text(head + 'export const FIGURE_DATA = "' + base64.b64encode(raw).decode() + '";\n',
                             encoding='utf-8', newline='\n')
-    print('driver', int(np.any(tuned != old, axis=1).sum()), 'corners fitted', flush=True)
 
 def crew(root, out, frames, steps):
     raw = bytearray(gzip.decompress((root / 'models' / 'crew.bin').read_bytes()))
@@ -176,12 +241,22 @@ def crew(root, out, frames, steps):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('poses', type=Path, help='JSON from body_shape.mjs --poses')
-    ap.add_argument('out', type=Path, help='new directory for the two generated files')
+    ap.add_argument('poses', nargs='?', type=Path, help='JSON from body_shape.mjs --poses')
+    ap.add_argument('out', type=Path, help='new directory for generated files')
+    ap.add_argument('--collar-only', action='store_true', help='round the driver collar without fitting weights')
     ap.add_argument('--assets', type=Path, default=Path('worker/public'))
     ap.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
     ap.add_argument('--steps', type=int, default=145)
     args = ap.parse_args()
+    if args.collar_only:
+        if args.poses is not None:
+            ap.error('omit the pose file with --collar-only')
+        args.out.mkdir(parents=True, exist_ok=False)
+        driver(args.assets, args.out, None, 0)
+        return
+    if args.poses is None:
+        ap.error('a pose file is required unless using --collar-only')
+    import torch
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     torch.manual_seed(725)

@@ -4,7 +4,7 @@ import { Group, PerspectiveCamera, Vector3, Quaternion } from "../public/vendor/
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { FinishRoute, reception } from "../public/js/finish-route.js";
-import { kit } from "../public/js/driver-figure.js";
+import { AT, kit, Mover, PALM_BACK, PALM_THICK } from "../public/js/driver-figure.js";
 import { DriverScene } from "../public/js/driver-scene.js";
 import { FinishFilm } from "../public/js/finish-film.js";
 import { Welcome } from "../public/js/finish-crew.js";
@@ -76,6 +76,85 @@ describe("cooldown lap", () => {
     expect(state).toEqual(before);
     film.close();
     expect(() => new FinishRoute(club.track, null, state)).toThrow(/pit entry/);
+  });
+
+  it.each([[-1, { won: true }], [1, { tier: "BRONZE" }]])("keeps the sleeves continuous through the exit and wave on side %i", (side, result) => {
+    const { track, layout } = club, ground = layout.sampleGroundHeight;
+    const drivers = new DriverScene({ track, layout, ambience: { userData: { sampleGroundHeight: ground } } });
+    const film = new FinishFilm({ ...club, ground, drivers, result: reception(result), cheer() {} });
+    const model = { position: new Vector3(), quaternion: new Quaternion(), userData: {} };
+    const camera = new PerspectiveCamera(55, 16 / 9, .05, 200);
+    const previous = new Map(), q = new Quaternion(), p = kit.V();
+    let samples = 0, peak = 0, clearance = Infinity, twist = 0;
+    film.side = side;
+    film.toPits();
+    for (let i = 0; i < 60 * 60 && !film.done; i++) {
+      const state = film.advance(1 / 60);
+      model.position.fromArray(state.pos);
+      model.quaternion.fromArray(state.quat);
+      film.frame(1 / 60, model, camera);
+      if (!film.driver) continue;
+      const { body, frames } = drivers.actors.find(a => a.on).m;
+      if (film.driver.phase === "head surround") samples++;
+      for (const l of body.limbs) {
+        if (film.driver.phase === "head surround") {
+          clearance = Math.min(clearance, l.s * frames[AT.CAR].into(p, l.elbow)[0]);
+          twist = Math.max(twist, Math.abs(l.roll));
+        }
+        for (const i of [l.b.half, l.b.twist]) {
+          q.fromArray(body.rot[i]).normalize();
+          if (previous.has(i)) peak = Math.max(peak, previous.get(i).angleTo(q));
+          else previous.set(i, new Quaternion());
+          previous.get(i).copy(q);
+        }
+      }
+    }
+    expect(film.driver.done).toBe(true);
+    film.close();
+    expect(samples).toBeGreaterThan(40);
+    expect(clearance).toBeGreaterThan(.10);
+    expect(twist).toBeLessThan(2.4);
+    expect(peak).toBeLessThan(.40);
+  });
+
+  it("follows a locked wrist across the angle seam without accumulating turns", () => {
+    const { V, Q, set, addS, axisQ, turn } = kit;
+    const m = new Mover(), b = m.body;
+    for (const l of b.limbs) {
+      // Fix the elbow and turn the grip around the wrist in either hand.
+      const wrist = V(l.s * .18, 0, .42);
+      function pose(fingers, normal) {
+        b.tight = b.stiff = true;
+        set(l.shoulder, l.s * .18, 0, 0);
+        set(l.pole, 0, -1, 0);
+        l.fingers.set(fingers);
+        l.normal.set(normal);
+        addS(l.palm, wrist, fingers, PALM_BACK);
+        addS(l.palm, l.palm, normal, PALM_THICK);
+        b.solveArm(l);
+      }
+      b.dt = 0;
+      pose([0, 0, 1], [1, 0, 0]);
+      const f = turn(V(), b.rot[l.b.fore], l.arm0), n = turn(V(), b.rot[l.b.fore], l.palm0);
+      const grip = degrees => pose(f, turn(V(), axisQ(Q(), ...f, degrees * l.s * Math.PI / 180), n));
+      grip(174);
+      b.dt = 1 / 60;
+      const before = new Quaternion().fromArray(b.rot[l.b.half]).normalize();
+      grip(186);
+      expect(l.roll * l.s).toBeLessThan(-3);
+      expect(before.angleTo(new Quaternion().fromArray(b.rot[l.b.half]).normalize())).toBeLessThan(.11);
+      let peak = 0;
+      for (let i = 192; i <= 1080; i += 6) {
+        grip(i);
+        peak = Math.max(peak, Math.abs(l.sleeveRoll));
+      }
+      expect(peak).toBeLessThan(3.7);
+      expect(l.sleeveRoll).toBeCloseTo(0, 3);
+      grip(15);
+      m.reset();
+      grip(-90);
+      expect(l.sleeveRoll).toBeCloseTo(l.roll, 6);
+    }
   });
 
   it("keeps both hands free until the wheel is back, then removes the helmet, lands and celebrates", () => {

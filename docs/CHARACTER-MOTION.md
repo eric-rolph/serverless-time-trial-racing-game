@@ -48,6 +48,14 @@ node node_modules/vitest/vitest.mjs run --maxWorkers=2 test/crew-figures.test.js
 
 Use a WebGL camera as well. Compare matching seeds at normal speed, then frame-step the hands, shoulders and soles. Check the lightweight spectator with fog enabled, the detailed crew after their models load, a grip before and after release, and the door from both sides.
 
+## Driver exits
+
+At the head surround, follow the elbow as the driver sets the steering wheel on the nose. The elbow should travel below the hand and the palm should arrive on the near edge without crossing the other arm. Watch the next palm transfer as the driver stands on the seat. Check both exit sides and the first wave from a relaxed arm. For a roof escape, watch the trailing palm turn from the waist toward the ground.
+
+A locked hand can cross the signed angle boundary while the elbow turns. The sleeve follows the shorter rotation across that boundary. Only the two intermediate sleeve bones limit the rotation per step. The hands, props and grip targets keep their original timing. The tests also cover repeated turns and reuse of an actor.
+
+The stand collar rises gradually at each side of the neck. The fit pass rounds the edge in the mesh before distribution. To check the adjustment on an existing fitted mesh, run `python tools/fit-suits.py --collar-only out` from the repository root. The command needs NumPy. A second pass on the rounded mesh should leave the bytes unchanged. Inspect the edge from both sides when the driver takes off the balaclava.
+
 ## Capture priorities
 
 [walk_fit](https://github.com/syrma0001-ui/walk_fit#what-it-cannot-do) can fit a straight walk on flat ground to a different body offline. Its solver covers leg movement and hip height. Apex already has captured gait curves. This pass uses those curves and the current game rigs. It adds no clip downloads, inference service, model training or new runtime library.
