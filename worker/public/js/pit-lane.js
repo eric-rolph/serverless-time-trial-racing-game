@@ -230,6 +230,7 @@ export class PitLaneManager {
       serviceDuration: PIT_TIRE_BASE_MAX_SEC,
       serviceRemaining: 0,
       serviceElapsed: 0,
+      stoppedSeconds: 0,
       serviceProgress: 0,
       stopPrecisionGrade: "",
       unsafeReleaseHold: false,
@@ -515,14 +516,16 @@ export class PitLaneManager {
       this._speedingCheckedThisVisit = false;
       this.state = "track";
     } else if (this.state === "servicing") {
-      // Unsafe-release fast-lane traffic hold during final 0.30 s of service (max 1.8 s hold)
-      if (this.serviceRemaining <= 0.30 && blocked && this.unsafeHoldElapsed < 1.8) {
-        this.unsafeReleaseHold = true;
-        this.unsafeHoldElapsed = Math.min(1.8, this.unsafeHoldElapsed + dt);
-      } else {
-        this.unsafeReleaseHold = false;
-        this.serviceRemaining = Math.max(0, this.serviceRemaining - dt);
-      }
+      // Only the first part of a long tick can precede the traffic check.
+      // Waiting advances the stopwatch, never the jack or the service clock.
+      // Re-check clearance all the way through release, even after a brief gap.
+      const frame = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+      const beforeGate = Math.max(0, this.serviceRemaining - 0.30);
+      const work = blocked ? Math.min(frame, beforeGate) : frame;
+      this.unsafeHoldElapsed += frame - work;
+      this.serviceRemaining = Math.max(0, this.serviceRemaining - work);
+      this.unsafeReleaseHold = blocked && this.serviceRemaining <= 0.30 + 1e-8;
+      if (!blocked && this.serviceRemaining < 1e-8) this.serviceRemaining = 0;
       const elapsed = Math.max(0, this.serviceDuration - this.serviceRemaining);
       this.serviceProgress = clamp(1 - this.serviceRemaining / Math.max(0.1, this.serviceDuration), 0, 1);
       for (let k = 0; k < 4; k++) {
@@ -641,6 +644,7 @@ export class PitLaneManager {
     snap.serviceElapsed = this.state === "servicing"
       ? Math.max(0, this.serviceDuration - this.serviceRemaining)
       : (this.servicedThisVisit ? this.serviceDuration : 0);
+    snap.stoppedSeconds = snap.serviceElapsed + this.unsafeHoldElapsed;
     snap.serviceProgress = this.serviceProgress;
     snap.stopPrecisionGrade = this.stopPrecisionGrade;
     snap.unsafeReleaseHold = this.unsafeReleaseHold;

@@ -19,6 +19,7 @@ on:
       - worker/public/js/crew-figures.js
       - worker/public/models/crew.bin
       - tools/pit-traffic.mjs
+      - assets/tracks/rot-*/track.bin
       - worker/public/js/ai-race.js
       - worker/public/js/pit-lane.js
       - worker/public/js/pit-strategy.js
@@ -103,7 +104,7 @@ jobs:
                   cases+=("${baseline[@]}" "${regression[@]}" "${extended[@]}") ;;
                 tools/cpu-regression.mjs)
                   cases+=(people vehicle grid) ;;
-                tools/pit-traffic.mjs|worker/public/js/ai-race.js|worker/public/js/pit-lane.js|worker/public/js/pit-strategy.js|worker/public/js/pit-traffic.js|worker/public/js/rival-pace.js)
+                tools/pit-traffic.mjs|assets/tracks/rot-*/track.bin|worker/public/js/ai-race.js|worker/public/js/pit-lane.js|worker/public/js/pit-strategy.js|worker/public/js/pit-traffic.js|worker/public/js/rival-pace.js)
                   cases+=(pits club) ;;
                 tools/feedback-regression.mjs|worker/public/js/ffb.js|worker/public/js/cockpit-feel.js|worker/public/js/haptics.js|worker/public/js/guide-lap.js)
                   cases+=(feedback) ;;
@@ -191,7 +192,7 @@ jobs:
               status=0
               node tools/pit-traffic.mjs --all --json > "$out" || status=$?
               jq -c '.results[]' "$out" | tee -a "$GITHUB_STEP_SUMMARY"
-              jq -e '.ok and .hz == 400 and (.results | length == 18) and all(.results[]; .finishers == 7 and .visits >= 5 and .overlaps == 0 and .maxServiceMps == 0 and (.issues | length == 0))' "$out"
+              jq -e '.ok and .hz == 400 and (.results | length == 24) and ([.results[].name] | unique | length == 4) and all(.results[]; .finishers == 7 and .visits >= 5 and .overlaps == 0 and .maxServiceMps == 0 and (.issues | length == 0))' "$out"
               exit "$status"
               ;;
             feedback)
