@@ -1,6 +1,8 @@
 // 320 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
 // three minutes at 90 Hz or a little over a minute at 240 Hz. No per-frame
 // allocation or sorting. Only copying a report touches the full window.
+export const groupedDrive = mode => mode === "online" || mode === "mixed" || mode === "practice2" || mode === "practice4";
+
 const CAPACITY = 16384, MIN_SECONDS = 60, MIN_FRAMES = 300;
 const rounded = n => Math.round(n * 1000) / 1000;
 const rank = (a, n, p) => rounded(a[Math.ceil(n * p / 100) - 1]);
@@ -18,12 +20,12 @@ function measurements(metadata) {
     for (const k of ["width", "height", "targetFps"]) {
       if (Number.isSafeInteger(metadata[k]) && metadata[k] >= (k === "targetFps" ? 0 : 1)) out[k] = metadata[k];
     }
-    if (["solo", "ai", "online", "mixed"].includes(metadata.mode)) out.mode = metadata.mode;
+    if (metadata.mode === "solo" || metadata.mode === "ai" || groupedDrive(metadata.mode)) out.mode = metadata.mode;
   }
   return out;
 }
 
-// Allocate 96 KiB on the first live online input. Retain 204.8 s of
+// Allocate 96 KiB on the first grouped input. Retain 204.8 s of
 // samples at 40 Hz. A frame can consume several groups while catching up.
 // Store elapsed times only, never steering, pedals, ticks or peer data.
 const GROUPS = 8192;
@@ -133,10 +135,10 @@ export class DrivePerformance {
     }
     const seconds = rounded(ms / 1000);
     const context = measurements(metadata);
-    const online = context.mode === "online" || context.mode === "mixed";
+    const grouped = groupedDrive(context.mode);
     return {
       version: 1, ...context,
-      ...(online && this.controls?.total ? { controls: this.controls.report() } : {}),
+      ...(grouped && this.controls?.total ? { controls: this.controls.report() } : {}),
       frames, totalFrames: this.total, truncated: frames !== this.total, seconds, fps: ms ? rounded(frames * 1000 / ms) : 0,
       enoughData: seconds >= MIN_SECONDS && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,
       frameMs: stats(frame, frames), over33, over50, hitches,

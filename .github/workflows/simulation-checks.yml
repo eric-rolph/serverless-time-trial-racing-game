@@ -30,6 +30,13 @@ on:
       - tools/foot-support.mjs
       - tools/check-support.mjs
       - tools/gait_check.mjs
+      - tools/practice-grid.mjs
+      - tools/grid-practice-check.mjs
+      - tools/practice-browser.mjs
+      - tools/grid-layout-check.mjs
+      - worker/public/js/grid-practice.js
+      - worker/public/js/online-room.js
+      - worker/public/session.css
       - tools/online-browsers.mjs
       - tools/online-delay.mjs
       - tools/online-smoke.mjs
@@ -64,7 +71,7 @@ on:
         type: choice
         required: true
         default: regression
-        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, all]
+        options: [regression, people, assist, vehicle, grid, baseline, medical, crew, brakes, club, links, duel, launch, response, audit, reference, feedback, feet, browsers, pits, grid-web, layout, all]
 
 permissions:
   contents: read
@@ -93,7 +100,7 @@ jobs:
         run: |
           baseline=(medical-0 medical-1 crew brakes club links duel)
           regression=(people vehicle grid)
-          extended=(assist audit feedback feet-0 feet-1 browsers pits launch)
+          extended=(assist audit feedback feet-0 feet-1 browsers pits launch grid-web layout)
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # Classify paths on the merge commit against its first parent. No PR
             # text or filenames are ever evaluated as shell or job names.
@@ -113,6 +120,12 @@ jobs:
                   cases+=(feet-0 feet-1) ;;
                 tools/online-delay.mjs|tools/online-smoke.mjs)
                   cases+=(links duel launch) ;;
+                tools/practice-grid.mjs|tools/grid-practice-check.mjs|worker/public/js/grid-practice.js)
+                  cases+=(grid grid-web) ;;
+                tools/grid-layout-check.mjs|worker/public/session.css)
+                  cases+=(layout) ;;
+                tools/practice-browser.mjs|worker/public/js/online-room.js)
+                  cases+=(grid-web layout) ;;
                 tools/online-browsers.mjs|tools/package*.json|worker/public/js/online-review.js)
                   cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
@@ -138,7 +151,7 @@ jobs:
               medical) cases=(medical-0 medical-1) ;;
               feet) cases=(feet-0 feet-1) ;;
               response) cases=(links duel launch) ;;
-              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits) cases=("$SUITE") ;;
+              people|assist|vehicle|grid|crew|brakes|club|links|duel|launch|audit|reference|feedback|browsers|pits|grid-web|layout) cases=("$SUITE") ;;
               *) echo 'Invalid simulation suite' >&2; exit 2 ;;
             esac
           fi
@@ -170,6 +183,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
         if: matrix.test != 'audit' && matrix.test != 'reference'
+      - name: Prepare the pinned Playwright client for local Chrome
+        if: matrix.test == 'layout' || matrix.test == 'grid-web'
+        run: npm ci --prefix tools --ignore-scripts --no-audit --no-fund
       - name: Prepare the pinned Playwright client and Firefox
         if: matrix.test == 'browsers'
         run: |
@@ -188,6 +204,14 @@ jobs:
           }
           echo "### $TEST · $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           case "$TEST" in
+            grid-web)
+              node tools/practice-grid.mjs "$out"
+              jq -e '(.runs | length) == 16' "$out"
+              APEX_SOFTWARE_GL=1 node tools/grid-practice-check.mjs
+              ;;
+            layout)
+              APEX_SOFTWARE_GL=1 node tools/grid-layout-check.mjs
+              ;;
             pits)
               node tools/pit-traffic.mjs --self-test
               status=0
