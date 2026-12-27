@@ -130,9 +130,9 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     const roll = 1 - clamp(dot / (scale || 1), -1, 1);
     // A sleeve rolling nearly inside out has little spare material.
     // Taper the expansion once the two arm segments turn past square.
-    const cloth = e * (0.36 + roll * (1.32 - 0.53 * roll)) * (0.7 + 0.70 * e);
+    const cloth = e * (0.27 + roll * (1.4 - 0.57 * roll)) * (0.58 + 0.81 * e);
     move(f, b + 24, 0, 0, -0.013 * cloth);
-    widen(f, b + 24, 1 + 0.12 * cloth, 1, 1 + 0.27 * cloth);
+    widen(f, b + 24, 1 + 0.27 * cloth, 1 + 0.06 * e * (1 - e), 1 + 0.23 * cloth);
     const w = b + 48;
     copy(f, w, b + 36); ry(f, b + 36, -g * h[0] * 0.45);
     move(f, w, 0, -WRIST, 0); ry(f, w, -g * h[0]); rz(f, w, g * h[1]);
@@ -147,9 +147,9 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     ry(f, b + 12, turned); rz(f, b + 12, g * out); rx(f, b + 12, -hip); copy(f, b + 24, b + 12); move(f, b + 24, 0, -THIGH, 0); copy(f, b + 36, b + 24);
     rx(f, b + 24, knee * 0.5); rx(f, b + 36, knee);
     const fold = Math.sin(knee * 0.5) ** 2;
-    const pad = fold * (1.50 - 0.78 * fold);
-    move(f, b + 24, 0, 0, 0.009 * pad);
-    widen(f, b + 24, 1, 1 + 0.102 * fold * (1 - 0.76 * fold), 1 + 0.28 * pad);
+    const pad = fold * (1.60 - 0.88 * fold);
+    move(f, b + 24, 0, 0, 0.0135 * pad);
+    widen(f, b + 24, 1, 1 + 0.31 * fold * (1 - 0.90 * fold), 1 + 0.34 * pad);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
     if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
