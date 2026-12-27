@@ -663,32 +663,43 @@ describe("the pit lane", () => {
   };
 
   it("keeps the player's box free and never lets a rival drive through him", () => {
-    const { M, state } = race({ laps: 6, cars: 8, pits: true });
     const box = layout.pitLane.playerBox;
-    for (const c of M.cars) expect(c.pitBox.isPlayer).toBe(false);
-    // The player stands in his box while a rival comes in for one beyond it
-    const c = M.cars[0];
-    M.cars = [c];
     const beyond = layout.pitLane.boxes.at(-1);
-    c.pitBox = beyond; c.pitBoxAlong = beyond.along;
-    c.plannedPitLap = 1;
-    const sIn = M.geom.cumS[layout.pitLane.entryTrackIdx];
-    c.s = sIn - 120; c.totalDist = c.s; c.v = 40; c.passedHalf = true;
-    Object.assign(state, { pos: at(box.along), linVel: [0, 0, 0], speed: 0 });
+    const sIn = race({ laps: 6, cars: 8, pits: true }).M.geom.cumS[layout.pitLane.entryTrackIdx];
     const yaw = Math.atan2(layout.pitLane.th0[0], layout.pitLane.th0[2]);
-    state.quat = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
-    let nearest = Infinity, waited = 0, passed = false;
-    for (let k = 0; k < 400 * 60 && !passed; k++) {
-      M.stepPhysics(DT, null, state, false, 0);
-      if (c.pitPhase === "track") { if (c.pitStops) passed = true; continue; }
-      const dx = c.pos[0] - state.pos[0], dz = c.pos[2] - state.pos[2], { th0 } = layout.pitLane;
-      const along = Math.abs(dx * th0[0] + dz * th0[2]), side = Math.abs(dx * th0[2] - dz * th0[0]);
-      if (along < 4.2) nearest = Math.min(nearest, side);
-      if (c.pitPhase === "entering" && c.v < 0.2) waited += DT;
-    }
-    expect(passed).toBe(true);           // he does not wait there for ever
-    expect(waited).toBeGreaterThan(5);   // but he does wait
-    expect(nearest).toBeGreaterThan(1.75);
+    const runWithPlayerAt = (z) => {
+      const { M, state } = race({ laps: 6, cars: 8, pits: true });
+      for (const c of M.cars) expect(c.pitBox.isPlayer).toBe(false);
+      const c = M.cars[0];
+      M.cars = [c];
+      c.pitBox = beyond; c.pitBoxAlong = beyond.along;
+      c.plannedPitLap = 1;
+      c.s = sIn - 120; c.totalDist = c.s; c.v = 40; c.passedHalf = true;
+      Object.assign(state, { pos: at(box.along, z), linVel: [0, 0, 0], speed: 0 });
+      state.quat = [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)];
+      let nearest = Infinity, nearestBeside = Infinity, waited = 0, passed = false;
+      for (let k = 0; k < 400 * 60 && !passed; k++) {
+        M.stepPhysics(DT, null, state, false, 0);
+        if (c.pitPhase === "track") { if (c.pitStops) passed = true; continue; }
+        const dx = c.pos[0] - state.pos[0], dz = c.pos[2] - state.pos[2], { th0 } = layout.pitLane;
+        const along = Math.abs(dx * th0[0] + dz * th0[2]), side = Math.abs(dx * th0[2] - dz * th0[0]);
+        if (along < 4.2) nearest = Math.min(nearest, side);
+        if (along < 2.2) nearestBeside = Math.min(nearestBeside, side);
+        if (c.pitPhase === "entering" && c.v < 0.2) waited += DT;
+      }
+      return { nearest, nearestBeside, waited, passed };
+    };
+    // Player standing in Box #27 -> rival passes cleanly via the parallel fast lane
+    // (pull-in toward the next box on short dev4 begins once past the player's nose)
+    const inBox = runWithPlayerAt(layout.pitLane.boxZ);
+    expect(inBox.passed).toBe(true);
+    expect(inBox.waited).toBeLessThan(0.25);
+    expect(inBox.nearestBeside).toBeGreaterThan(3.4);
+    // Player parked in the fast lane -> rival waits, then steers safely around
+    const inLane = runWithPlayerAt(layout.pitLane.laneZ);
+    expect(inLane.passed).toBe(true);
+    expect(inLane.waited).toBeGreaterThan(5);
+    expect(inLane.nearest).toBeGreaterThan(1.75);
   });
 
   it("keeps the player's limiter off the car that stops ahead of him", () => {

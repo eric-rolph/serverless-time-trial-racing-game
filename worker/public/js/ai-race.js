@@ -2585,9 +2585,11 @@ export class AIRaceManager {
     out.speed = 0;
     const at = this._pitPath?.playerAt;
     if (!(at >= 0)) return out;
+    const parallelLane = Math.abs((this.pitLane?.boxZ ?? -2.15) - (this.pitLane?.laneZ ?? -2.65)) >= 2.8;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.pitPhase === "track" || c.pitSide > 1.5 || c.pitSide < -1.5) continue;
+      if (parallelLane && c.pitPhase === "pitting") continue;
       const gap = c.pitAt - at;
       if (gap > 0 && gap < out.gapM) { out.gapM = gap; out.speed = c.v; }
     }
@@ -2597,10 +2599,12 @@ export class AIRaceManager {
   /** Speed a car may do in the pit lane because of the one ahead of it. Keeps count of how long it has been waiting. */
   _pitQueue(c, limit, dt) {
     const P = this._pitPath;
+    const parallelLane = Math.abs((this.pitLane?.boxZ ?? -2.15) - (this.pitLane?.laneZ ?? -2.65)) >= 2.8;
     let gap = Infinity, v = 0, parked = false;
     for (let i = 0; i < this.cars.length; i++) {
       const o = this.cars[i];
       if (o === c || o.pitPhase === "track") continue;
+      if (parallelLane && o.pitPhase === "pitting" && !(c.pitPhase === "entering" && Math.abs(o.pitBoxAlong - c.pitBoxAlong) < 7.0)) continue;
       const d = o.pitAt - c.pitAt;
       if (d > 0 && d < gap) {
         gap = d;
@@ -2650,11 +2654,13 @@ export class AIRaceManager {
    * to ours. A car on the same lap but clear of the lane costs nothing. */
   _pitDelay(c, arrival) {
     const P = this._pitPath, limit = this.pitLane.speedLimitMps;
+    const parallelLane = Math.abs((this.pitLane?.boxZ ?? -2.15) - (this.pitLane?.laneZ ?? -2.65)) >= 2.8;
     const clear = RIVAL_STOP_SEC + limit / 9; // stationary service and launch at 9 m/s²
     let delay = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const o = this.cars[i];
       if (o === c || o.finished || o.retired || o.pitBoxAlong > c.pitBoxAlong + PIT_GAP) continue;
+      if (parallelLane && Math.abs(o.pitBoxAlong - c.pitBoxAlong) >= 7.0) continue;
       if (o.pitPhase === "track") {
         if (!o.pitComing || signedDeltaS(c.s, o.s, this.geom.totalLen) < 0) continue;
         const metres = signedDeltaS(o.s, P.sIn, this.geom.totalLen);
@@ -3004,25 +3010,48 @@ export class AIRaceManager {
           if (dsToEntry > 220 || dsToEntry < -8) c.pitComing = "";
           else if (!c.pitComing || this.phase === "red") c.pitComing = this._pitReason(c, dsToEntry);
           if (c.pitComing && dsToEntry <= Math.max(1, c.v * dt)) {
-            c.pitPhase = "entering";
-            c.pitReason = c.pitComing;
-            c.pitAt = 0;
-            c.pitComing = "";
-            c.pitProg = 0;
-            c.pitTimer = 0;
-            c.pitWait = c.pitSide = 0;
-            c.drs = false;
-            c.wingOpen = 0;
-            c.pitEntryStartPos[0] = c.pos[0];
-            c.pitEntryStartPos[1] = c.pos[1];
-            c.pitEntryStartPos[2] = c.pos[2];
-            const wp0 = this.pitLane.waypoints[0];
-            const latJump = Math.hypot(wp0[0] - c.pos[0], wp0[2] - c.pos[2]);
-            c.pitEntryBlendLen = clamp(latJump * 2.2 + 8.0, 8.0, 22.0);
-            c.pitEntryDist = 0;
-            c.pitCrossedSF = false;
-            c.pitPrevAlong = (c.pos[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (c.pos[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
-            this._pitRadio(c);
+            let entryBlocked = false;
+            if (this.phase !== "red") {
+              const side = this.pitLane.sideOut;
+              const edgeLat = side * maxLat;
+              if (side * (edgeLat - c.lat) > 1.6) {
+                for (let j = 0; j < this.cars.length; j++) {
+                  const o = this.cars[j];
+                  if (o === c || o.retired || o.pitPhase !== "track") continue;
+                  const dso = signedDeltaS(c.s, o.s, totalLen);
+                  if (dso >= -5 && dso <= 9
+                    && side * o.lat > side * c.lat + 0.5
+                    && side * o.lat <= side * edgeLat + 1.5) {
+                    entryBlocked = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (entryBlocked) {
+              c.pitComing = "";
+              c.pitChecked = 0;
+            } else {
+              c.pitPhase = "entering";
+              c.pitReason = c.pitComing;
+              c.pitAt = 0;
+              c.pitComing = "";
+              c.pitProg = 0;
+              c.pitTimer = 0;
+              c.pitWait = c.pitSide = 0;
+              c.drs = false;
+              c.wingOpen = 0;
+              c.pitEntryStartPos[0] = c.pos[0];
+              c.pitEntryStartPos[1] = c.pos[1];
+              c.pitEntryStartPos[2] = c.pos[2];
+              const wp0 = this.pitLane.waypoints[0];
+              const latJump = Math.hypot(wp0[0] - c.pos[0], wp0[2] - c.pos[2]);
+              c.pitEntryBlendLen = clamp(latJump * 2.2 + 8.0, 8.0, 22.0);
+              c.pitEntryDist = 0;
+              c.pitCrossedSF = false;
+              c.pitPrevAlong = (c.pos[0] - this.pitLane.base[0]) * this.pitLane.th0[0] + (c.pos[2] - this.pitLane.base[2]) * this.pitLane.th0[2];
+              this._pitRadio(c);
+            }
           }
         }
         if (c.pitPhase !== "track") {
@@ -3100,7 +3129,7 @@ export class AIRaceManager {
             if (stopping && c.v <= 1e-6) {
               c.v = c.ax = 0;
               c.pitPhase = "pitting";
-              c.pitTimer = RIVAL_STOP_SEC + (c.damage > 0.2 ? Math.min(6.0, c.damage * 7.5) : 0);
+              c.pitTimer = RIVAL_STOP_SEC;
               c.pitWait = 0;
             }
             if (c.pitProg >= totalSegs) {
@@ -3143,21 +3172,30 @@ export class AIRaceManager {
             }
             // Smooth pull-in / pull-out into angled numbered pit stall pocket
             const alongNow = (wx - base[0]) * th0[0] + (wz - base[2]) * th0[2];
+            const parallelLane = Math.abs(stallZOff) >= 2.8;
+            const stopAlong = c.pitBoxAlong - PIT_MARK;
+            const pullIn = parallelLane ? 6.5 : 9.5;
+            const pullOut = parallelLane ? 6.5 : 8.5;
             let stallBlend = 0;
+            let dBlend_dAlong = 0;
             let stallAngle = 0;
             if (c.pitPhase === "pitting") {
               stallBlend = 1;
-              stallAngle = 0.05 * this.pitLane.sideOut;
-            } else if (c.pitPhase === "entering" && alongNow > c.pitBoxAlong - 9.5) {
-              const u = clamp((alongNow - (c.pitBoxAlong - 9.5)) / (9.5 - PIT_MARK), 0, 1);
+              dBlend_dAlong = 0;
+              stallAngle = parallelLane ? 0 : 0.05 * this.pitLane.sideOut;
+            } else if (c.pitPhase === "entering" && alongNow > stopAlong - pullIn) {
+              const u = clamp((alongNow - (stopAlong - pullIn)) / pullIn, 0, 1);
               stallBlend = u * u * (3 - 2 * u);
-              stallAngle = (0.05 * stallBlend - 0.14 * Math.sin(u * Math.PI)) * this.pitLane.sideOut;
-            } else if (c.pitPhase === "exiting" && alongNow < c.pitBoxAlong + 8.5) {
-              const u = clamp((alongNow - c.pitBoxAlong + PIT_MARK) / (8.5 + PIT_MARK), 0, 1);
+              dBlend_dAlong = (6 * u * (1 - u)) / pullIn;
+              if (!parallelLane) stallAngle = (0.05 * stallBlend - 0.14 * Math.sin(u * Math.PI)) * this.pitLane.sideOut;
+            } else if (c.pitPhase === "exiting" && alongNow < stopAlong + pullOut) {
+              const u = clamp((alongNow - stopAlong) / pullOut, 0, 1);
               stallBlend = 1 - u * u * (3 - 2 * u);
-              stallAngle = (0.05 * stallBlend + 0.14 * Math.sin(u * Math.PI)) * this.pitLane.sideOut;
+              dBlend_dAlong = -(6 * u * (1 - u)) / pullOut;
+              if (!parallelLane) stallAngle = (0.05 * stallBlend + 0.14 * Math.sin(u * Math.PI)) * this.pitLane.sideOut;
             }
-            stallBlend *= clamp(1.2 - Math.abs(c.pitSide), 0, 1); // not into his box while he is still beside somebody
+            const blendScale = clamp(1.2 - Math.abs(c.pitSide), 0, 1); // not into his box while he is still beside somebody
+            stallBlend *= blendScale;
             if (stallBlend > 0.001) {
               wx += fwdOut[0] * stallZOff * stallBlend;
               wz += fwdOut[2] * stallZOff * stallBlend;
@@ -3168,8 +3206,16 @@ export class AIRaceManager {
             c.pos[0] = wx;
             c.pos[1] = Number.isFinite(gy) ? gy : a[1];
             c.pos[2] = wz;
-            c.yaw = Math.atan2(dirX, dirZ) + stallAngle;
-            c.steerRad = clamp(stallAngle * 1.8, -0.45, 0.45);
+            if (parallelLane) {
+              const latSlope = clamp(stallZOff * dBlend_dAlong * blendScale, -0.35, 0.35);
+              const hx = dirX + fwdOut[0] * latSlope;
+              const hz = dirZ + fwdOut[2] * latSlope;
+              c.yaw = Math.atan2(hx, hz);
+              c.steerRad = clamp(latSlope * 1.1, -0.45, 0.45);
+            } else {
+              c.yaw = Math.atan2(dirX, dirZ) + stallAngle;
+              c.steerRad = clamp(stallAngle * 1.8, -0.45, 0.45);
+            }
             c.vel[0] = dirX * c.v;
             c.vel[1] = 0;
             c.vel[2] = dirZ * c.v;
@@ -3340,7 +3386,7 @@ export class AIRaceManager {
       } else if (obs.evadeDs < Infinity) {
         desiredLat = obs.evadeLat;
         onLine = false;
-      } else if (c.pitComing && signedDeltaS(c.s, this._pitPath.sIn, totalLen) < 40 + 2.2 * c.v) {
+      } else if (c.pitComing && signedDeltaS(c.s, this._pitPath.sIn, totalLen) < 85 + 2.5 * c.v) {
         desiredLat = this.pitLane.sideOut * maxLat;
         onLine = false;
       } else if (c.rejoin > 0) { // out of the pits: the line belongs to those at full speed until he is up to it

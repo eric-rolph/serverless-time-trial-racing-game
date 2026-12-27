@@ -122,7 +122,11 @@ describe("rival pit calls", () => {
   it("lets an earlier box clear before a later one, and forgets cars already gone", () => {
     const { race: r, car, other } = race();
     car.tireWear = 0.95;
+    // Earlier box does NOT delay a car passing in the parallel FIA fast lane
     Object.assign(other, { pitComing: "strategy", pitBoxAlong: car.pitBoxAlong - 10, s: car.s + 8, v: 40 });
+    expect(r._pitDelay(car, 5)).toBe(0);
+    // Sharing the same box DOES defer the stop until it clears
+    other.pitBoxAlong = car.pitBoxAlong;
     expect(r._pitDelay(car, 5)).toBeGreaterThan(4);
     expect(r._pitReason(car, 200)).toBe("");
     car.pitChecked = 0;
@@ -167,7 +171,7 @@ describe("rival pit calls", () => {
       for (let k = 0; k < 290; k++) r.stepPhysics(1 / 400, null, state, false, 0);
     }
     r.cars.push(follower);
-    Object.assign(follower, { pitComing: "strategy", pitBox: boxes[2], pitBoxAlong: boxes[2].along,
+    Object.assign(follower, { pitComing: "strategy", pitBox: boxes[0], pitBoxAlong: boxes[0].along,
       pos: [...waypoints[0]], s: path.sIn - 0.2, v: 31, lap: 4, launchElapsed: 5 });
     let closest = Infinity, serviceSpeed = null, worstSpeed = 0, serviced = 0, drift = 0;
     const seen = new Map();
@@ -193,6 +197,36 @@ describe("rival pit calls", () => {
     expect(seen.size).toBe(2);
     expect(serviced).toBeGreaterThanOrEqual(2 * 400 * 3 - 2);
     expect(drift).toBeLessThan(1e-6);
+    for (const c of r.cars) {
+      expect(c.pitPhase).toBe("track");
+      expect(c.pitStops).toBe(1);
+    }
+  });
+
+  it("lets a rival headed to a later box pass a parked car via the parallel fast lane", () => {
+    const { race: r, car: leader, other: follower } = race();
+    r.cars = [leader, follower];
+    r._alone = true;
+    const { boxes, entryPts, mouthInAlong, waypoints } = pitLane;
+    const path = r._pitPath;
+    const mouth = entryPts.length - 1;
+    const along = boxes[0].along - 0.6;
+    const at = path.cum[mouth] + along - mouthInAlong;
+    const prog = mouth + (at - path.cum[mouth]) / (path.cum[mouth + 1] - path.cum[mouth]);
+    const state = { pos: [...track.center[0]], linVel: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0 };
+    Object.assign(leader, { pitBox: boxes[0], pitBoxAlong: boxes[0].along,
+      pitPhase: "pitting", pitTimer: 5, pitAt: at, pitProg: prog, pitPrevAlong: along, v: 0 });
+    Object.assign(follower, { pitComing: "strategy", pitBox: boxes[2], pitBoxAlong: boxes[2].along,
+      pos: [...waypoints[0]], s: path.sIn - 0.2, v: 31, lap: 4, launchElapsed: 5 });
+    let minDist = Infinity;
+    for (let k = 0; k < 400 * 20; k++) {
+      r.stepPhysics(1 / 400, null, state, false, 0);
+      if (leader.pitPhase === "pitting" && follower.pitPhase === "entering") {
+        minDist = Math.min(minDist, Math.hypot(follower.pos[0] - leader.pos[0], follower.pos[2] - leader.pos[2]));
+      }
+      if (leader.pitPhase === "track" && follower.pitPhase === "track") break;
+    }
+    expect(minDist).toBeGreaterThanOrEqual(3.5);
     for (const c of r.cars) {
       expect(c.pitPhase).toBe("track");
       expect(c.pitStops).toBe(1);

@@ -72,7 +72,7 @@ function check(race, track, name, seed, policy) {
     seen.add(key);
     issues.push({ reason, car, other, second: round(tick / hz) });
   }
-  const grid = seed === 3 && name === "gp" ? "alvarez brenner sato lindqvist fraser moreau bellandi" : grids[seed];
+  const grid = seed === 3 && name === "club" ? "alvarez brenner sato lindqvist fraser moreau bellandi" : grids[seed];
   if (cars.map(c => c.id).join(" ") !== grid) fail("grid changed");
   if (policy === "scheduled") {
     const booked = new Uint8Array(11);
