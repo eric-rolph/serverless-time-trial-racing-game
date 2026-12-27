@@ -64,6 +64,18 @@ try {
   page.setDefaultTimeout(45000);
   page.on("console", m => { if (m.type() === "warning" && /^Setup test/.test(m.text())) console.log(m.text().slice(0, 140)); });
   page.on("pageerror", error => errors.push(error.message));
+  if (process.env.APEX_SOFTWARE_GL === "1") {
+    // The graphics are software-rendered in the optional CI smoke test.
+    // Use the shipping low preset there, with the same car and circuit.
+    await page.addInitScript(() => {
+      localStorage.setItem("sttr-picture", "low");
+      localStorage.setItem("sttr-postfx", "false");
+      localStorage.setItem("sttr-resolution", "60");
+    });
+    page.on("pageerror", error => console.error(error.message));
+    page.on("console", m => { if (m.type() === "error") console.error(m.text().slice(0, 220)); });
+    page.on("response", r => { if (r.status() >= 400) console.log(r.status(), new URL(r.url()).pathname); });
+  }
   const posts = [];
   let visitor = false, sessions = 0;
   let mode = "bad", loads = 0, unblock;
@@ -93,7 +105,11 @@ try {
     return route.continue();
   });
   const onGrid = () => page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading")
-    && !window.__sttr.info().started && !document.querySelector("#drive").disabled);
+    && !window.__sttr.info().started && !document.querySelector("#drive").disabled, null, { timeout: 150000 }).catch(async err => {
+    console.error("Grid load", await page.evaluate(() => [!!window.__sttr,
+      document.body.className, document.body.innerText.slice(0, 240)]), errors);
+    throw err;
+  });
   const driving = () => page.waitForFunction(() => window.__sttr.info().started && !document.querySelector("#config").open);
   const open = async () => {
     await $("btnSetup").click();
