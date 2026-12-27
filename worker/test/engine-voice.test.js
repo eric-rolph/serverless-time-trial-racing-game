@@ -26,6 +26,40 @@ function near(x, hz, wide = 5) {
 describe("the engine as it is heard", () => {
   const driving = { gear: 4, speed: 50 };
 
+  it.each([900,3500,6500])("counts the six real firing intervals at %i rpm, including across blocks",rpm=>{
+    for (const sr of [16000,44100,48000,96000]) {
+      const engine=new EngineVoice(sr);
+      engine.even=true;engine.open=1;
+      run(1,()=>({rpm,load:1,gear:4,deploy:0,recover:0}),{engine,sr,block:127});
+      expect(engine.cycles+engine.crankDeg/720).toBeCloseTo(rpm/120,7);
+      expect(Math.abs(engine.strokes-rpm/20)).toBeLessThanOrEqual(1);
+      expect(engine.lit).toBe(engine.strokes);
+      expect(engine.motor).toBe(0);
+    }
+  });
+
+  it("lets the crank and valves keep moving through a long cut and lights once the next gear is in",()=>{
+    const engine=new EngineVoice(SR);
+    engine.even=true;engine.open=1;
+    run(.2,()=>({rpm:6500,gear:3,load:1,upshift:1}),{engine});
+    expect(engine.lit).toBe(0);
+    expect(Math.abs(engine.strokes-65)).toBeLessThanOrEqual(1);
+    const n=engine.strokes;
+    run(.4,()=>({rpm:5200,gear:4,load:1,upshift:0}),{engine});
+    expect(engine.lit).toBe(engine.strokes-n);
+    expect(Math.abs(engine.lit-104)).toBeLessThanOrEqual(1);
+  });
+
+  it("does not synthesize electric torque or harvesting over an explicit zero",()=>{
+    const engine=new EngineVoice(SR);
+    const test=(deploy,recover)=>run(.48,()=>({rpm:5900,load:1,brake:.9,speed:51,gear:5,deploy,recover}),{engine});
+    test(0,0);expect(engine.motor).toBe(0);expect(engine.regen).toBe(0);
+    test(.7,0);expect(engine.motor).toBeCloseTo(.7,1);expect(engine.regen).toBe(0);
+    test(0,.55);expect(engine.motor).toBeLessThan(.012);expect(engine.regen).toBeCloseTo(.55,1);
+    test(0,0);expect(engine.regen).toBeLessThan(.012);
+  });
+
+
   it("does not depend on the size of the blocks and is as loud at every rate of the sound card", () => {
     const at = () => ({ rpm: 6100, load: 0.9, ...driving }), a = run(0.4, at), b = run(0.4, at, { block: 32 });
     for (let c = 0; c < 3; c++) expect(a[c]).toEqual(b[c]);
@@ -99,5 +133,35 @@ describe("the engine as it is heard", () => {
     const wild = [[NaN, NaN], [Infinity, -4], [-900, 7], [11500, 1], [600, 0]];
     const o = run(1, (t) => { const [rpm, load] = wild[Math.floor(t * 40) % wild.length]; return { rpm, load, gear: NaN, speed: 1e9, shiftBlip: 5, brake: -3, pitchFactor: t > 0.5 ? 0 : 9, wheelSpin: 1, drivetrainLash: 1, engineBrake: 1, upshift: t * 10 % 1 }; });
     for (const x of o) { let mean = 0; for (const v of x) { if (!(Math.abs(v) < 1.6)) throw new Error(`out of bounds: ${v}`); mean += v; } expect(Math.abs(mean / x.length)).toBeLessThan(0.02); }
+  });
+});
+
+describe("Shift worklet continuity",()=>{
+  it.each([32000,44100,48000,96000])("relights immediately on a seek and bounds a stuck cut at %i Hz",sr=>{
+    const engine=new EngineVoice(sr);engine.even=true;engine.open=1;
+    const frame=(n,upshift)=>run(n/sr,()=>({rpm:6500,gear:4,upshift,load:1}),{engine,sr});
+    frame(128,1);expect(engine.shiftCut).toBeGreaterThan(0);
+    frame(128,0);expect(engine.shiftCut).toBe(0);expect(engine.cutAge).toBe(0);
+    frame(Math.round(.41*sr),1);
+    const k=engine.lit;
+    frame(Math.round(.10*sr),1);
+    expect(engine.lit-k).toBeGreaterThan(29);
+    frame(128,0);frame(128,1);expect(engine.shiftCut).toBeGreaterThan(0);
+  });
+});
+
+describe("Exhaust round trip",()=>{
+  it.each([32000,44100,48000,88200,96000,192000])("keeps every reflection in the ring at %i Hz",sr=>{
+    const engine=new EngineVoice(sr),lengths=[.385,.435,.395,.46,.37,.43,.45,.53,.76];
+    const lines=[...engine.headers,...engine.collectors,engine.tail];
+    for(const pitch of [.15,.18,.20,.25,.33,.50,.75,1,1.38,3.5])for(const heat of [0,.25,.4,.8,1]){
+      engine.dop=pitch;engine.heat=heat;engine._control(50,.82,6000);
+      const hold=engine.hold,delays=[...hold.header,...hold.collector,hold.tail];
+      for(let i=0;i<lines.length;i++){
+        const samples=sr*2*lengths[i]/(470+150*heat)/pitch;
+        expect(Math.abs(delays[i]-samples)).toBeLessThan(.001);
+        expect(delays[i]).toBeLessThan(lines[i].n-2);
+      }
+    }
   });
 });
