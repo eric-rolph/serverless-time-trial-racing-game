@@ -2652,7 +2652,7 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
       prevDeg = eng.crankDeg;
       prevSample = sP[0];
     }
-    expect(wraps).toBeGreaterThan(15);
+    expect(wraps).toBe(Math.floor(6800 * (n / SR) / 120));
     expect(maxWrapJump).toBeLessThan(0.65);
     expect(eng.maj3Ph).toBeGreaterThanOrEqual(0);
     expect(eng.maj3Ph).toBeLessThan(1);

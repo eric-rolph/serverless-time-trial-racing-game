@@ -1,3 +1,7 @@
+// Two crank revolutions per four-stroke cycle. Share this clock across the
+// local power unit, rival loops, backup worklet and simple oscillator fallback.
+export const cycleHz = rpm => rpm/120;
+
 // Arithmetic that the engine, the tyres and the brakes share. A file of its own, because each of the three goes to the
 // audio thread by itself: a synth inside another one's bundle would try to register twice. At the end what the way through
 // the open air does to a sound: the own car and the others need the same.
