@@ -43,6 +43,7 @@ export class WorldLog {
     this.hits = new Rows(HIT, MAX_HITS, saved?.hits);
     this.moves = new Rows(MOVE, MAX_MOVES, saved?.moves);
     this._parts = 0;
+    this._nextPartHit = this._viewParts = 0;
     this._last = new Map(); // collider -> tick and speed of the last blow kept
     this._awake = new Map(); // collider -> was it still moving when last kept
     this._objects = null;
@@ -90,6 +91,18 @@ export class WorldLog {
   }
 
   hitTick(i) { return i < this.hits.n ? this.hits.data[i * HIT] : Infinity; }
+
+  // Keep a separate cursor from the visual effects. Reset it on a backwards seek.
+  partFlagsAt(tick) {
+    if (this._nextPartHit && this.hitTick(this._nextPartHit - 1) > tick) {
+      this._nextPartHit = this._viewParts = 0;
+    }
+    while (this._nextPartHit < this.hits.n && this.hitTick(this._nextPartHit) <= tick) {
+      const at = this._nextPartHit++ * HIT;
+      if (this.hits.data[at + 1] === -1) this._viewParts = this.hits.data[at + 3];
+    }
+    return this._viewParts;
+  }
 
   /** Blow number `i`, in the form of Sim.impacts(). `colliderKind` -1: `flags` holds the car parts gone since. */
   hit(i, out) {
@@ -158,6 +171,8 @@ export class ReplayTape {
     this._frameScratch = new Uint8Array(SNAPSHOT);
     this._frameView = new DataView(this._frameScratch.buffer);
     this.info = new Float32Array(FIELDS);
+    this._currSample = 0;
+    this._wheelContacts = { tireLoads: new Float32Array(4), partFlags: 0 };
     this._wasmBuf = null;
     this._wasmBytes = null;
     this.prev = Sim._blankState();
@@ -253,6 +268,7 @@ export class ReplayTape {
     this.alpha = (this.time - a) / (b - a);
     this._readSnapshot(left, this.prev);
     this._readSnapshot(right, this.curr);
+    this._currSample = right;
     const at = this.alpha < .5 ? left : right;
     const infoOff = at * BYTES + SNAPSHOT;
     const dv = this._view;
@@ -263,6 +279,17 @@ export class ReplayTape {
     this.throttle = this.time ? this.ticks.getUint16(o+2, true) / 65535 : 0;
     this.brake = this.time ? this.ticks.getUint16(o+4, true) / 65535 : 0;
     this.offTrack = !!info[2];
+  }
+
+  // Unlike the nearest-sample dashboard, the camera measures compression
+  // from curr. Read the same sample's loads and torn-off parts, even on seek.
+  currentWheelContacts() {
+    const c = this._wheelContacts;
+    const tick = Math.min(this._currSample * STRIDE, this.lapTicks);
+    const base = this._currSample * BYTES + SNAPSHOT + 10 * 4;
+    for (let i = 0; i < 4; i++) c.tireLoads[i] = this._view.getFloat32(base + i * 4, true);
+    c.partFlags = this.world.partFlagsAt(tick);
+    return c;
   }
 
   rpm() { return this.info[0]; }

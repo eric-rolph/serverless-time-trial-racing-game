@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { CockpitFeel } from "../public/js/cockpit-feel.js";
+import { ReplayTape } from "../public/js/replay.js";
+
+function frame(hz = 60) {
+  return {
+    dtSec: 1 / hz, speed: 32, rpm: 5500, gear: 3, headMotion: .65, brake: .55,
+    wheels: Array.from({ length: 4 }, () => ({ compression: .045, slipAngle: 0, slipRatio: 0 })),
+    tireLoads: [1600, 1600, 1600, 1600],
+    subtickShock: { maxVel: 0, asymVel: 0, bumpstop: 0 },
+  };
+}
+
+describe("wheel contact in cockpit and chase views", () => {
+  it.each([30, 60, 120, 165, 240])("follows airborne travel silently, then reacts on landing at %i Hz", hz => {
+    for (let i = 0; i < 4; i++) {
+      const camera = new CockpitFeel(), steady = new CockpitFeel(), p = frame(hz), ref = frame(hz);
+      camera.step(p);
+      steady.step(ref);
+      p.tireLoads[i] = 0;
+      p.wheels[i].compression -= 1 / 60;
+      expect(camera.step(p)).toEqual(steady.step(ref));
+      expect(camera.kerbBuzzEnv).toBe(0);
+      p.tireLoads[i] = 1600;
+      p.wheels[i].compression = .045;
+      camera.step(p);
+      expect(camera.kerbBuzzEnv).toBeGreaterThan(.25);
+      expect(camera.kerbBuzzSide).toBe(i % 2 ? 1 : -1);
+    }
+  });
+
+  it.each(["load", "wheel", "contact", "detached"])("rejects false slip, lock and damage with %s evidence", mode => {
+    for (let i = 0; i < 4; i++) {
+      const camera = new CockpitFeel(), steady = new CockpitFeel(), p = frame(), ref = frame();
+      p.steer = ref.steer = -.5;
+      p.rackNm = ref.rackNm = 1;
+      camera.step(p);
+      steady.step(ref);
+      p.rackNm = ref.rackNm = 0;
+      const w = p.wheels[i];
+      if (mode === "load") p.tireLoads[i] = 0;
+      if (mode === "wheel") { p.tireLoads[i] = NaN; w.load = 0; }
+      if (mode === "contact") w.contact = false;
+      if (mode === "detached") p.partFlags = 1 << (10 + i);
+      w.slipAngle = .56;
+      w.slipRatio = -.99;
+      w.compression = .026;
+      p.wheelDamage = [0, 0, 0, 0];
+      p.flatSpotSev = [0, 0, 0, 0];
+      p.wheelDamage[i] = p.flatSpotSev[i] = .9;
+      for (let k = 0; k < 6; k++) expect(camera.step(p)).toEqual(steady.step(ref));
+    }
+  });
+
+  it("keeps each supported lock and the loaded rear's slip when its opposite wheel lifts", () => {
+    for (let i = 0; i < 4; i++) {
+      const camera = new CockpitFeel(), p = frame();
+      const mate = i ^ 1;
+      p.tireLoads[mate] = 0;
+      p.wheels[mate].slipAngle = -.4;
+      p.wheels[mate].slipRatio = -.9;
+      p.wheels[i].slipAngle = .4;
+      p.wheels[i].slipRatio = -.4;
+      const out = camera.step(p);
+      expect(out.rearSlipAvg).toBe(i >= 2 ? .2 : 0);
+      expect(out.lockBuzzEnv).toBe(0);
+      p.wet = true;
+      expect(camera.step(p).lockBuzzEnv).toBe(1);
+      p.wet = false;
+      p.wheels[i].slipRatio = -.55;
+      expect(camera.step(p).lockBuzzEnv).toBe(1);
+      p.brake = 0;
+      expect(camera.step(p).lockBuzzEnv).toBe(0);
+      p.brake = .55;
+      p.wheels[i].compression = .003;
+      expect(camera.step(p).lockBuzzEnv).toBe(1);
+      p.tireLoads = null; // legacy recording with only compression
+      p.wheels[mate].contact = false;
+      expect(camera.step(p).lockBuzzEnv).toBe(0);
+    }
+  });
+
+  it("keeps a supported 400 Hz strike before lift, shifts and body impacts", () => {
+    const camera = new CockpitFeel(), p = frame();
+    camera.step(p);
+    p.tireLoads.fill(0);
+    p.subtickShock = { maxVel: 1.6, asymVel: -.8, bumpstop: .1 };
+    camera.step(p);
+    expect(camera.kerbBuzzEnv).toBeGreaterThan(.5);
+    expect(camera.kerbBuzzSide).toBe(-1);
+    p.subtickShock = 0;
+    p.gear++;
+    expect(camera.step(p).shiftFovKick).toBeGreaterThan(0);
+    camera.reset();
+    camera.step(p);
+    camera.triggerImpact(-.2, .3, 1, .7);
+    expect(Math.abs(camera.step(p).rackKick)).toBeGreaterThan(.001);
+  });
+});
+
+it("matches recorded wheel loads and part flags to curr through seeks and a short last interval", () => {
+  const ticks = new DataView(new ArrayBuffer(11 * 8)), tape = new ReplayTape(11, ticks);
+  const state = new DataView(new ArrayBuffer(200)); // SimStateV1, capture three distinct wheel snapshots
+  const car = {
+    e: { memory: state, sim_state_ptr: () => 0 },
+    gear: () => 3, rpm: () => 5500, tireTemp: () => 90, damage: () => 0, ffbTorque: () => 0,
+    tireLoad: i => car.lift && i === 0 ? 0 : 1600,
+    partFlags: () => car.lift ? 1 << 13 : 0, // RL detached even if a stale positive load remains
+  };
+  for (const tick of [4, 8, 11]) {
+    car.lift = tick === 8;
+    state.setUint32(0, tick, true);
+    for (let i = 0; i < 4; i++) {
+      const off = 56 + 32 * i, lifted = car.lift && (i === 0 || i === 3);
+      state.setFloat32(off + 20, lifted ? .028 : .045, true);
+      state.setFloat32(off + 24, lifted ? -.9 : 0, true);
+      state.setFloat32(off + 28, lifted ? .6 : 0, true);
+    }
+    tape.capture(car, tick, 0);
+  }
+  const play = new ReplayTape(11, ticks, tape.data.slice(0), tape.world.saved);
+  const camera = new CockpitFeel();
+  function at(time) {
+    play.seek(time);
+    play.advance(0);
+    return camera.step({ ...frame(), wheels: play.curr.wheels, ...play.currentWheelContacts() });
+  }
+  at(3);
+  const lifted = at(4.1);
+  expect(play.tireLoad(0)).toBe(1600); // nearest gauge still reads tick 4
+  expect(play.currentWheelContacts().tireLoads[0]).toBe(0);
+  expect(lifted.lockBuzzEnv).toBe(0);
+  expect(lifted.rearSlipAvg).toBe(0);
+  expect(camera.kerbBuzzEnv).toBe(0);
+  at(8.1);
+  expect(play.tireLoad(0)).toBe(0);
+  expect(play.currentWheelContacts().partFlags).toBe(0);
+  expect(camera.kerbBuzzEnv).toBeGreaterThan(.7);
+  at(7);
+  expect(play.currentWheelContacts().partFlags).toBe(1 << 13);
+  expect(play.world.partFlagsAt(Infinity)).toBe(0);
+  expect(play.currentWheelContacts().partFlags).toBe(1 << 13);
+  at(3);
+  expect(play.currentWheelContacts().partFlags).toBe(0);
+  expect(new Uint8Array(play.data)).toEqual(new Uint8Array(tape.data));
+});

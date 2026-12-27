@@ -10331,6 +10331,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.dtSec = dtSec;
   _feelParams.quat = car.quaternion;
   _feelParams.wheels = curr.wheels;
+  const replayContacts = viewer ? sim.currentWheelContacts() : null;
+  _feelParams.tireLoads = replayContacts?.tireLoads ?? _subtickLoads;
+  _feelParams.partFlags = replayContacts?.partFlags ?? sim.partFlags?.() ?? 0;
+  _feelParams.brake = pedals.brake;
+  _feelParams.wet = !!(sim.wet ?? wet);
+  _feelParams.subtickShock = viewer ? 0 : _feelShock;
   _feelParams.speed = curr.speed;
   _feelParams.latG = liveLatG;
   _feelParams.lonG = liveLonG;
@@ -10469,9 +10475,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const vz = plv && clv ? lerp(plv[2], clv[2], alpha) : 0;
     const vHoriz = Math.hypot(vx, vz);
     const fwdDot = fLen > 1e-4 && vHoriz > 1e-4 ? (fx * vx + fz * vz) / (fLen * vHoriz) : 1;
-    const rearSlipAvg = curr.wheels?.length >= 4
-      ? 0.5 * ((curr.wheels[2]?.slipAngle ?? 0) + (curr.wheels[3]?.slipAngle ?? 0))
-      : 0;
+    const rearSlipAvg = feel.rearSlipAvg;
     const slipMag = Math.max(Math.abs(velSlipNow), Math.abs(rearSlipAvg));
     const slipRamp = Math.max(0, Math.min(1, (slipMag - 0.05) / 0.17));
     const velBlendTarget = 0.38 + 0.34 * slipRamp;
@@ -10537,7 +10541,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const wakeEnv = draftLevelNow * Math.min(1, curr.speed / 36);
     const bEnv = Math.min(1.25, Math.max(speedEnv, wakeEnv * 0.92));
     const hiAeroEnv = curr.speed > 66.67 ? Math.min(1, (curr.speed - 66.67) / 22.0) : 0; // > 240 km/h
-    const lockBuzzEnv = (!idle && telemetry.lockup) ? 1 : 0;
+    const lockBuzzEnv = feel.lockBuzzEnv;
     const kerbBuzzEnv = cockpitFeel.kerbBuzzEnv || 0;
     const microAmp = (!stable && !idle)
       ? Math.min(0.011, 0.0055 * hiAeroEnv + 0.0045 * lockBuzzEnv + 0.0045 * kerbBuzzEnv)
