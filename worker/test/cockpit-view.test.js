@@ -41,17 +41,19 @@ describe("physical cockpit view", () => {
 });
 
 // A straight road keeps the longitudinal coordinates of each bar directly measurable.
-function reference(shapes, finish = 1) {
+function reference(shapes, finish = 1, setPedals, bins = 80) {
   const S = 80, rows = fn => Array.from({ length: S }, (_, i) => fn(i));
   const track = {
     S, center: rows(i => [0, 0, 3 * i]), tangent: rows(() => [0, 0, 1]),
     up: rows(() => [0, 1, 0]), width: rows(() => 12),
   };
   const graph = {
-    tick: new Uint32Array(S + 1), x: new Float32Array(S + 1),
-    z: Float32Array.from({ length: S + 1 }, (_, i) => 3 * i),
-    brake: new Float32Array(S + 1).fill(.2, 4, 6).fill(.8, 6, 8),
+    tick: new Uint32Array(bins + 1), x: new Float32Array(bins + 1),
+    z: Float32Array.from({ length: bins + 1 }, (_, i) => 3 * i * S / bins),
+    throttle: new Float32Array(bins + 1).fill(1).fill(0, 4, 8),
+    brake: new Float32Array(bins + 1).fill(.25, 6, 8),
   };
+  setPedals?.(graph);
   return buildReferenceLine(track, graph, finish, shapes);
 }
 
@@ -85,5 +87,37 @@ describe("racing line cues", () => {
     expect(position.array.slice(36, 108)).toEqual(before.slice(36, 108));
     expect(new Set(position.array.slice(108)).size).toBe(3);
     expect(position.array.every(Number.isFinite)).toBe(true);
+  });
+
+  it("separates coasting from light or overlapping brakes and ignores a single shift cut", () => {
+    const { cues } = reference(false, 1, ({ throttle, brake }) => {
+      throttle[2] = 0; // single-bin interruption
+      throttle.fill(.03, 4, 8);
+      brake.fill(.01, 4, 6);
+      brake[8] = .10; // brake while still on the throttle
+      brake[10] = .8;
+    }).userData;
+    expect([...cues.slice(0, 6)]).toEqual([0, 1, 2, 2, 2, 0]);
+  });
+
+  it("samples the nearest action in a drill and leaves the unrecorded start bin out", () => {
+    const pedals = ({ throttle, brake }) => {
+      throttle.fill(1).fill(0, 0, 2); // the first real bin is an isolated cut
+      brake.fill(0).fill(.8, 3, 6); // the second mark is at bin 2.4, still driving
+      throttle.fill(0, 12, 14); // lift starts immediately before the drill ends
+      throttle[47] = 0; // isolated at the final mark
+    };
+    const full = reference(true, 1, pedals, 48).userData.cues;
+    const drill = reference(false, 21 / 80, pedals, 48).userData.cues;
+    expect(drill).toEqual(full.slice(0, 10));
+    expect([...drill.slice(0, 5)]).toEqual([0, 0, 2, 2, 0]);
+    expect([drill.at(-1), full.at(-1)]).toEqual([1, 0]);
+  });
+
+  it("never infers a lift from an unavailable throttle channel or loses an explicit brake", () => {
+    for (const channel of [undefined, new Float32Array(81), [0, 1, 1, 1, NaN, 0]]) {
+      const { cues } = reference(true, 1, graph => { graph.throttle = channel; }).userData;
+      expect([...cues.slice(0, 4)]).toEqual([0, 0, 2, 0]);
+    }
   });
 });

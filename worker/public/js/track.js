@@ -359,6 +359,24 @@ export const referenceLineMaterial = () => new THREE.MeshBasicMaterial({
   depthWrite:false, toneMapped:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-3,
 });
 
+// Use the same coasting thresholds as lap advice. A standing-start lap
+// needs throttle somewhere, so an empty channel cannot tell us to lift.
+function pedalCues({ brake, throttle }, n) {
+  const actions = new Uint8Array(n + 1);
+  const valid = value => Number.isFinite(value) && value >= 0 && value <= 1;
+  const hasGas = throttle?.some((t, i) => i > 0 && valid(t) && t > 0);
+  let coast = false;
+  for (let i = 1; i <= n; i++) {
+    const b = brake?.[i], t = throttle?.[i];
+    const lifted = hasGas && valid(t) && t < .08 && valid(b) && b < .05;
+    if (valid(b) && b >= .05) actions[i] = 2;
+    // Mark the entire lift, but ignore an isolated cut during a shift.
+    else if (lifted && coast) actions[i - 1] = actions[i] = 1;
+    coast = lifted;
+  }
+  return actions;
+}
+
 // One mesh for all the arrows. Each follows the recorded car's first
 // passage through a station, projected onto the asphalt crown.
 export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
@@ -366,6 +384,7 @@ export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
   const drive = new THREE.Color(0x4fffea), lift = new THREE.Color(0xffce48);
   const hard = new THREE.Color(0xff4036);
   const n = graph.tick.length - 1;
+  const actions = pedalCues(graph, n);
   const point = new THREE.Vector3(), up = new THREE.Vector3();
   const side = new THREE.Vector3(), tangent = new THREE.Vector3();
   // A chevron, one crossbar, or two wider crossbars. Keep the same four
@@ -382,7 +401,6 @@ export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
     const lo = Math.floor(station), hi = Math.min(n, lo + 1), a = station - lo;
     const px = THREE.MathUtils.lerp(graph.x[lo], graph.x[hi], a);
     const pz = THREE.MathUtils.lerp(graph.z[lo], graph.z[hi], a);
-    const brake = THREE.MathUtils.lerp(graph.brake[lo], graph.brake[hi], a);
     const c = track.center[i];
     tangent.fromArray(track.tangent[i]);
     up.fromArray(track.up[i]);
@@ -396,7 +414,8 @@ export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
     const forward = tangent.x * dx + tangent.z * dz;
     const slope = forward > .1 ? THREE.MathUtils.clamp((side.x * dx + side.z * dz) / forward, -.45, .45) : 0;
     const cos = 1 / Math.sqrt(1 + slope * slope), sin = cos * slope;
-    const cue = brake > .32 ? 2 : brake > .04 ? 1 : 0;
+    // Interpolate positions, but keep the nearest recorded pedal action.
+    const cue = actions[Math.round(station)];
     cues[i / 2 - 1] = cue;
     const color = cue === 2 ? hard : cue === 1 ? lift : drive;
     const shape = !shapes || !cue ? arrow : cue === 1 ? single : pair;
