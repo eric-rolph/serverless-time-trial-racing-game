@@ -245,15 +245,15 @@ static const VehicleTuning kTuning = {
 	.damper_rebound_front = 4420.0f,
 	.damper_bump_rear = 3770.0f,
 	.damper_rebound_rear = 4940.0f,
-	.heave_k_front = 115000.0f,
-	.heave_k_rear = 149000.0f,
-	.heave_gap = 0.012f,
-	.heave_c_front = 1250.0f,
-	.heave_c_rear = 2600.0f,
+	.heave_k_front = 145000.0f,
+	.heave_k_rear = 185000.0f,
+	.heave_gap = 0.010f,
+	.heave_c_front = 3000.0f,
+	.heave_c_rear = 3900.0f,
 	.rc_height_front = 0.065f,
 	.rc_height_rear = 0.105f,
-	.anti_dive_frac = 0.28f,
-	.anti_squat_frac = 0.24f,
+	.anti_dive_frac = 0.44f,
+	.anti_squat_frac = 0.28f,
 
 	.unsprung_mass = 22.0f,
 	.tire_k = 200000.0f, // docs/SUSPENSION.md §1
@@ -348,8 +348,8 @@ static const VehicleTuning kTuning = {
 	.shock_max = 400.0f,
 	.shift_push = 18.0f,
 
-	.arb_front = 23000.0f, // the front takes most of the roll: it lets go first
-	.arb_rear = 11000.0f,
+	.arb_front = 36000.0f, // the front takes most of the roll: it lets go first
+	.arb_rear = 18000.0f,
 
 	// Realistic racing-slick load sensitivity: 1.5 kN lateral transfer reduces
 	// warm axle grip by ~2.6% while keeping heavily loaded braking tires responsive.
@@ -2893,9 +2893,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	// --- Phase B: 1600 Hz sub-stepped pipeline ---
 	for ( int k = 0; k < SIM_TIRE_SUBSTEPS; ++k )
 	{
-		// Pure 1:1 linear load-cell hydraulic brake compliance (tau_rise = 15 ms
-		// crisp master-cylinder fill; tau_release = 10 ms knock-back; zero kinks).
-		float brk_target = brake;
+		// Progressive load-cell hydraulic brake curve: finer trail-braking
+		// modulation in the 0-50% zone (matching rF2 partial-pedal decel) while
+		// preserving 100% peak F1 downforce braking torque.
+		float brk_target = brake * ( 0.68f + 0.32f * brake );
 		float tau_b = ( brk_target >= v->brake_pressure ) ? 0.015f : 0.010f;
 		v->brake_pressure += ( sub_dt / ( tau_b + sub_dt ) ) * ( brk_target - v->brake_pressure );
 
@@ -2921,8 +2922,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		float f_heave_r = ( c_avg_r > t->settle_comp_rear + t->heave_gap )
 							  ? t->heave_k_rear * ( c_avg_r - ( t->settle_comp_rear + t->heave_gap ) )
 							  : 0.0f;
-		f_heave_f -= t->heave_c_front * 0.5f * ( v->wheels[0].travel_vel + v->wheels[1].travel_vel );
-		f_heave_r -= t->heave_c_rear * 0.5f * ( v->wheels[2].travel_vel + v->wheels[3].travel_vel );
+		float heave_v_f = -0.5f * ( v->wheels[0].travel_vel + v->wheels[1].travel_vel );
+		float heave_v_r = -0.5f * ( v->wheels[2].travel_vel + v->wheels[3].travel_vel );
+		f_heave_f += t->heave_c_front * heave_v_f;
+		f_heave_r += t->heave_c_rear * heave_v_r;
 
 		if ( v->part_flags & ( SIM_PART_WHEEL_FR | SIM_PART_WHEEL_FL ) )
 		{

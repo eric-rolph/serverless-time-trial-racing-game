@@ -176,9 +176,11 @@ static void sTurfUndulation( float x, float z, float* out_h, float* out_dx, floa
 static void sAsphaltMicro( float s, float total_len, float l, float half, float bz, float dbz_ds, float* out_h,
 						   float* out_dh_ds, float* out_dh_dl )
 {
-	static const float lambdas[3] = { 3.7f, 8.3f, 19.1f };
+	// Long wavelengths avoid pinning the 15.17 Hz unsprung wheel-hop resonance
+	// at 200 km/h while retaining FIA Grade 1 laser-scanned surface feel.
+	static const float lambdas[3] = { 5.9f, 12.3f, 23.7f };
 	static const float klats[3] = { 0.72f, 0.43f, 0.21f };
-	static const float amps[3] = { 0.0014f, 0.0020f, 0.0024f };
+	static const float amps[3] = { 0.0009f, 0.0013f, 0.0018f };
 	static const float phases[3] = { 0.51f, 2.17f, 4.03f };
 
 	float h = 0.0f;
@@ -232,8 +234,8 @@ static void sAsphaltMicro( float s, float total_len, float l, float half, float 
 			float s2p = s2 * 0.877583f + c2 * 0.479426f;
 			float c2p = c2 * 0.877583f - s2 * 0.479426f;
 
-			const float a1 = 0.0046f;
-			const float a2 = 0.0008f;
+			const float a1 = 0.0038f;
+			const float a2 = 0.0006f;
 			float wave = a1 * cs1.sine + a2 * s2p;
 			float dwave_dphi = a1 * cs1.cosine + 2.0f * a2 * c2p;
 
@@ -264,14 +266,14 @@ static void sAsphaltMicro( float s, float total_len, float l, float half, float 
 		float jit = ( sHashCell( (uint32_t)cell ) - 0.5f ) * 2.0f * max_jit;
 		float s_center = ( (float)cell + 0.5f ) * dj + jit;
 		float ds = s - s_center;
-		const float rj = 0.32f; // compact C2 half-width (FWHM ~0.34 m)
+		const float rj = 0.30f; // compact C2 half-width (FWHM ~0.32 m)
 		if ( b3AbsFloat( ds ) < rj )
 		{
 			float q = ds / rj;
 			float t = 1.0f - q * q;
 			float bell = t * t * t;
 			float dbell_dds = ( -6.0f * q * t * t ) / rj;
-			const float depth = -0.0045f;
+			const float depth = -0.0038f;
 			h += depth * bell;
 			dh_ds += depth * dbell_dds;
 		}

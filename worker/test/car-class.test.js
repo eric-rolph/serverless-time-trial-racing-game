@@ -145,11 +145,11 @@ describe("wing and battery", () => {
 // Recorded in Node outside the test runner. A change means that stored laps no
 // longer replay.
 const GOLDEN = {
-  "gp": { ticks: 35984, hash: "e163c1710bb90f3f" },
-  "club": { ticks: 25057, hash: "f6f2c7c30d144156" },
-  "week-902651": { ticks: 34270, hash: "de4a77ed95fd0517" },
-  "rot-916936": { ticks: 40076, hash: "64c203f023d25eaf" },
-  "circuit1": { ticks: 33861, hash: "d5cd8075f3ce3271" },
+  "gp": { ticks: 35957, hash: "b82b1439d618a384" },
+  "club": { ticks: 24864, hash: "4d1c40a5506e4c58" },
+  "week-902651": { ticks: 34056, hash: "79f08f8e644d6298" },
+  "rot-916936": { ticks: 39712, hash: "262a6022d312f82b" },
+  "circuit1": { ticks: 33655, hash: "e9314ffb7d8e8cd0" },
 };
 
 describe("guide lap", () => {

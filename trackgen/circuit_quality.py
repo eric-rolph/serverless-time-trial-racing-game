@@ -21,11 +21,11 @@ import numpy as np
 
 G = 9.81
 # The car on a flat road, every 5 m/s: full throttle, brakes, corner (worker/public/js/car-data.js, dry).
-ACCEL = (10.91, 10.91, 10.7, 8, 10.81, 9.29, 11.26, 9.57, 10.03, 7.35, 6.92, 5.13, 3.94, 3.32, 2.05, 1.1, 0.33, 0)
-BRAKE = (14.26, 14.26, 14.41, 14.53, 15.72, 17.75, 20.05, 22.88, 24.8, 27.76, 30.44, 32.53, 34.4, 35.79, 35.91, 35.91, 35.91, 35.91)
-LATERAL = (12.26, 12.26, 12.26, 13.91, 15.33, 16.84, 18.22, 20.21, 22.6, 25.28, 28.47, 31.93, 35.49, 38.39, 40.06, 40.47, 40.47, 40.47)
+ACCEL = (10.91, 10.91, 10.76, 10.3, 8.45, 9.2, 11.38, 9.55, 9.98, 7.36, 6.91, 5.13, 3.92, 3.25, 1.98, 1, 0.24, 0)
+BRAKE = (14.26, 14.26, 14.54, 15.57, 17.06, 18.56, 20.65, 23.24, 26.18, 29.23, 30.93, 32.54, 34.51, 35.8, 35.96, 35.96, 35.96, 35.96)
+LATERAL = (12.17, 12.17, 12.17, 13.83, 15.25, 16.6, 18.04, 19.99, 22.19, 24.87, 27.97, 31.49, 34.96, 38.29, 40.32, 40.94, 40.94, 40.94)
 DRIVER = .92                                   # a good lap uses this much of the grip
-VMAX = 82.1  # stock car without electric deployment or straight mode
+VMAX = 81.6  # stock car without electric deployment or straight mode
 _V = np.arange(0, 86, .5)
 _A, _B, _Y = (np.interp(_V, np.arange(len(t)) * 5., t) for t in (ACCEL, BRAKE, LATERAL))
 _AL, _BL, _YL = _A.tolist(), (_B * DRIVER).tolist(), (_Y * DRIVER).tolist()

@@ -264,7 +264,7 @@ describe("keyboard source selection", () => {
       driver.attachSim({ wet, rpm: () => null, gear: () => null });
       const best = brakePedalAt(35, wet);
       const bite = hold(["KeyS"], wet ? 35 : 50, state).brake;
-      expect(bite).toBeGreaterThan(.7 * best);
+      expect(bite).toBeGreaterThan(.65 * best);
       expect(bite).toBeLessThan(.93 * best);
       const full = hold(["KeyS"], 250, state).brake;
       expect(full).toBeGreaterThan(bite);
