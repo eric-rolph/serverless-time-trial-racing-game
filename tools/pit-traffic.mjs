@@ -1,7 +1,7 @@
 // Run with node tools/pit-traffic.mjs [--all] [--json]. --self-test loads
 // only the geometry checks. No browser, recording, account or network.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2), json = args.includes("--json");
 if (args.some(a => !["--all", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
@@ -171,7 +171,16 @@ if (args.includes("--self-test")) {
   assert.equal(CAR_HALF_L, halfL);
   assert.equal(CAR_HALF_W, halfW);
   const routes = new Map(), results = [];
-  const cases = args.includes("--all") ? [67, 3, 17].flatMap(seed => ["club", "gp", "rot-916937"].flatMap(name =>
+  // Keep all three original circuits and add the most recent committed
+  // rotation. The same revision must test the same track on a later date.
+  const circuits = ["club", "gp", "rot-916937"];
+  if (args.includes("--all")) {
+    const latest = readdirSync(new URL("../assets/tracks/", import.meta.url), { withFileTypes: true })
+      .filter(d => d.isDirectory() && /^rot-\d{6}$/.test(d.name)).map(d => d.name).sort().at(-1);
+    assert.ok(latest > circuits.at(-1), "Missing new circuit for the pit checks");
+    circuits.push(latest);
+  }
+  const cases = args.includes("--all") ? [67, 3, 17].flatMap(seed => circuits.flatMap(name =>
     ["scheduled", "auto"].map(policy => [name, seed, policy]))) : pinned;
   for (const [name, seed, policy] of cases) {
     if (!routes.has(name)) {
