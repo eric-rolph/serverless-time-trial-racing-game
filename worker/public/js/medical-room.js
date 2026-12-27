@@ -249,7 +249,9 @@ export class BodyRoom {
     H[2] = S[2] + az * reach;
   }
   _arm(p, i, cut, dt = 0) {
-    const steady = this.S.shot?.steadyHands;
+    // Hold the helmet steady while its bearers are reaching over the
+    // cockpit. The other arms need full freedom to clear the halo.
+    const steady = this.S.shot?.steadyHands && (p.role === "MEDIC" || !this.S.shot.front);
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
     const k = h.on ? ease(h.t) : 0; for (let a = 0; a < 3; a++) T[a] = H[a] + (h.at[a] - H[a]) * k;
