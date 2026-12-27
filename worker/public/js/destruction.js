@@ -590,7 +590,7 @@ function clothMaterial() {
 
 /** A cable or last fastener between a loose part (`own`, in its axes) and the car (`car`, in the car's axes). */
 function makeTether() {
-  return { car: new THREE.Vector3(), own: new THREE.Vector3(), last: new THREE.Vector3(), len: 0.5, hold: 18, left: 0, fresh: true, taut: false };
+  return { car: new THREE.Vector3(), own: new THREE.Vector3(), last: new THREE.Vector3(), len: 0.5, hold: 18, left: 0, grind: 0, fresh: true, taut: false };
 }
 
 function makeBodyState(hx, hy, hz, restitution, friction, airDrag, angDrag, material, isWheel = false, sparkOnBounce = false, dustOnBounce = false) {
@@ -978,7 +978,6 @@ export class DestructionManager {
         pivot: pivotVec,
         body,
         tether: makeTether(),
-        grind: 0,
       };
     });
 
@@ -1676,7 +1675,7 @@ export class DestructionManager {
         v.z = (v.z + nz * j) * (1 - 0.3 * Math.abs(1 - Math.abs(nz)));
       }
     }
-    if (hit > 1.6) this._onKnock(b, box.material, hit, nx, ny, nz);
+    if (hit > 1.6) this._onKnock(b, box.material, hit);
     if (ny < 0.6) return 1;
     // Nothing balances on top of a rail: it slips off to the side it leans to
     const thin = box.hx < 0.3 ? 0 : box.hz < 0.3 ? 6 : -1;
@@ -1711,13 +1710,13 @@ export class DestructionManager {
     return on;
   }
 
-  _onKnock(b, material, speed, nx, ny, nz) {
+  _onKnock(b, material, speed) {
     if (this._knocks >= 6) return;
     this._knocks++;
     this._knockAudio?.onBounce?.(Math.min(1, speed / 14), b.material, this._computePan(b.pos, null, this._camera));
-    if (speed > 5 && b.sparkOnBounce && material !== COLLIDER_MATERIAL.FOAM && material !== COLLIDER_MATERIAL.WOOD) {
-      this._vTang.set(nx, ny, nz);
-      this.effects?.emitImpactSparks?.(b.pos, this._vTang, Math.min(0.6, speed / 26));
+    const hard = material === COLLIDER_MATERIAL.STEEL || material === COLLIDER_MATERIAL.CONCRETE || material === COLLIDER_MATERIAL.ROCK;
+    if (speed > 6 && b.sparkOnBounce && hard) {
+      this.effects?.emitImpactSparks?.(b.pos, Math.min(0.6, speed / 26));
     }
   }
 
@@ -1754,13 +1753,13 @@ export class DestructionManager {
     const h = (b.pos.y - (b.gy + b.gsx * (b.pos.x - b.gx) + b.gsz * (b.pos.z - b.gz))) * l;
     if (h < b.reach + 0.02) {
       const count = this._contactPoints(b, nx, ny, nz), P = this._P;
-      let deep = 0, knock = 0;
+      let deep = 0, knock = 0, groundPoint = -1;
       for (let it = 0; it < 3; it++) {
         for (let k = 0; k < count; k++) {
           const o = k * 3;
           const d = h + P[o] * nx + P[o + 1] * ny + P[o + 2] * nz;
           if (d > 0.006) continue;
-          if (it === 0) { touching++; if (d < deep) deep = d; }
+          if (it === 0) { touching++; groundPoint = o; if (d < deep) deep = d; }
           knock = Math.max(knock, this._contact(b, P[o], P[o + 1], P[o + 2], nx, ny, nz, it === 0 ? b.restitution : 0, b.friction, 0, 0, 0));
         }
       }
@@ -1768,6 +1767,18 @@ export class DestructionManager {
         b.pos.x -= nx * deep; b.pos.y -= ny * deep; b.pos.z -= nz * deep;
       }
       if (knock > 1.8) this._onLand(b, knock, b.pos.y - h);
+      // A dangling wing can pass close to the road without a single point
+      // touching it. Accumulate only the time its fastener actually drags.
+      if (groundPoint >= 0 && b.tether && b.sparkOnBounce) {
+        const slide = Math.hypot(b.vel.x, b.vel.z);
+        if (slide > 9 && (b.tether.grind += dt) >= 0.12) {
+          b.tether.grind -= 0.12;
+          this._vPos.set(b.pos.x + P[groundPoint], b.pos.y + P[groundPoint + 1] + 0.02, b.pos.z + P[groundPoint + 2]);
+          if (!this._roadEdge || this._roadEdge(this._vPos.x, this._vPos.z) < 0.15) {
+            this.effects?.emitImpactSparks?.(this._vPos, Math.min(0.4, slide / 65));
+          }
+        }
+      }
     }
 
     // Would it stay like this? Not on an edge, not upright on a rim or a pole's end, unless something holds it
@@ -1851,7 +1862,7 @@ export class DestructionManager {
       this.effects?.emitTurfSpray?.(this._vPos, b.vel, Math.min(0.5, speed * 0.035));
       if (speed > 4) this.effects?.emitDustCloud?.(this._vPos, b.vel, Math.min(0.4, speed * 0.035));
     } else if (!soft && b.sparkOnBounce && speed > 3.2) {
-      this.effects?.emitImpactSparks?.(this._vPos, this._up, Math.min(0.45, speed / 26));
+      this.effects?.emitImpactSparks?.(this._vPos, Math.min(0.45, speed / 26));
     }
   }
 
@@ -3138,6 +3149,7 @@ export class DestructionManager {
         t.len = 0.03;
         t.hold = 30;
         t.left = 1.2 + this._rand() * 4.5;
+        t.grind = 0;
         t.fresh = true;
         body.tether = t;
       } else if (body.vel.y < 1.8) body.vel.y = 1.8 + this._rand() * 1.6;
@@ -3237,7 +3249,7 @@ export class DestructionManager {
       this._vNrm.set(outSign, 0.5, 0).applyQuaternion(this._qCar).normalize();
       const rawGroundY = this.ambience?.userData?.sampleGroundHeight?.(body.pos.x, body.pos.z);
       const wheelGroundY = Number.isFinite(rawGroundY) ? rawGroundY : null;
-      this.effects?.emitMaterialImpact?.(body.pos, this._vNrm, 1.15, COLLIDER_MATERIAL.STEEL, wheelGroundY);
+      // The rotor burst accounts for this fracture. A barrier impact is a separate event.
       this.effects?.emitPartDetachBurst?.(body.pos, this._vNrm, 1.35, true, wheelGroundY);
       this._spawnShardBurst(body.pos, this._vNrm, this._vVel, 22, this._steelShardPalette, 1.05, 0.24, 0.65);
       const pan = this._computePan(body.pos, localDef[0], camera);
@@ -3307,9 +3319,9 @@ export class DestructionManager {
           const bounceInt = Math.min(1.0, impactSpd / 14.0);
           const pan = this._computePan(body.pos, null, camera);
           if (this._knocks++ < 6) audioCb?.onBounce?.(bounceInt, body.material, pan);
-          if (body.sparkOnBounce && impactSpd > 3.2) {
+          if (body.sparkOnBounce && impactSpd > 6 && (!this._roadEdge || this._roadEdge(body.pos.x, body.pos.z) < 0.15)) {
             this._vPos.set(body.pos.x, groundY + 0.03, body.pos.z);
-            this.effects?.emitMaterialImpact?.(this._vPos, this._up, Math.min(0.75, impactSpd / 18.0), body.material, groundY);
+            this.effects?.emitImpactSparks?.(this._vPos, Math.min(0.6, impactSpd / 26));
           }
         }
         if (body.dustOnBounce && impactSpd > 1.35) {
@@ -3490,18 +3502,7 @@ export class DestructionManager {
       this._stir(slot.body, carSpeed);
       if (!slot.body.active || slot.body.sleeping) continue;
       const t = slot.body.tether;
-      if (t) {
-        if (carSpeed > 3 && (t.left -= dt) <= 0) slot.body.tether = null;
-        // Dragged along the road it throws sparks
-        slot.grind += dt;
-        if (slot.grind > 0.07 && carSpeed > 9 && slot.body.pos.y - slot.body.gy < slot.body.reach * 0.7) {
-          slot.grind = 0;
-          this._vPos.set(slot.body.pos.x, slot.body.gy + 0.03, slot.body.pos.z);
-          if (!this._roadEdge || this._roadEdge(this._vPos.x, this._vPos.z) < 0.15) {
-            this.effects?.emitImpactSparks?.(this._vPos, this._up, Math.min(0.3, carSpeed / 160));
-          }
-        }
-      }
+      if (t && carSpeed > 3 && (t.left -= dt) <= 0) slot.body.tether = null;
       for (let s = 0; s < steps; s++) {
         // The car end of a cable moves a little every sub-step too
         if (t && steps > 1) this._pushCarPos.copy(this._carLast).addScaledVector(this._carVel, -(steps - 1 - s) * subDt);

@@ -1926,10 +1926,23 @@ class Actor {
     this.look(o.x, m.y + 1.5, o.z);
     yield this.s(0.8);
     if (this.asked || other.asked || Math.hypot(o.x - m.x, o.z - m.z) > 30) { return; }
+    const dx = m.x - o.x, dz = m.z - o.z, d = Math.hypot(dx, dz) || 1;
+    let x = o.x + dx / d * 1.7, z = o.z + dz / d * 1.7;
+    if (o.seated) {
+      // A radial approach from behind can end at the rear tyre. Leave
+      // room for the last stride beside the cockpit, on the nearer free side.
+      const nx = Math.cos(other.carYaw), nz = -Math.sin(other.carYaw);
+      const side = dx * nx + dz * nz >= 0 ? 1 : -1, sp = this.o.space();
+      for (const s of [side, -side]) {
+        x = o.x + nx * s * 1.8;
+        z = o.z + nz * s * 1.8;
+        if (sp.clear(x, z, 0.5, BODY_ID + this.slot)) break;
+        if (s !== side) return;
+      }
+    }
     this.asked = true;
     this.mark("goes to ask");
-    const dx = m.x - o.x, dz = m.z - o.z, d = Math.hypot(dx, dz) || 1;
-    const way = this.walkTo(o.x + dx / d * 1.7, o.z + dz / d * 1.7, 1.6, 0.25);
+    const way = this.walkTo(x, z, 1.6, 0.25);
     let step = way.next();
     for (; !step.done; step = way.next()) {
       if (Math.hypot(o.x - m.x, o.z - m.z) < 1.6) break; // the other one is walking too: near enough
