@@ -10,10 +10,12 @@
  * airbox, everything small and electric). audio.js goes back to combustion.js if this file cannot be loaded. The two
  * must never meet in one bundle, so what both need lives in sound-math.js.
  */
-import { LowRate, sin, tanh } from "./sound-math.js";
+import { LowRate, sin, tanh, cycleHz } from "./sound-math.js";
+export { cycleHz };
 
 const TAU = Math.PI * 2;
 const PITCH_MIN = 0.15, PITCH_MAX = 3.5;
+const COLD_GAS_MPS = 470;
 // Where in the cycle of two turns each cylinder fires. Two cylinders share a crank pin: 90, 150, 90, 150 ... degrees
 const FIRE = Float64Array.from([0, 90, 240, 330, 480, 570], (d) => d / 720);
 const STRONG = [1.45, 0.62, 0.84, 0.70, 1.26, 1.13]; // no two cylinders breathe alike
@@ -33,8 +35,7 @@ const at = (a, i, d) => { const v = a ? (a.length === 1 ? a[0] : a[i]) : d; retu
 const smooth = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 const coef = (sec, rate) => 1 - Math.exp(-1 / Math.max(1, sec * rate));
 
-/** Full engine cycles a second at the speed the game shows: 900 to 7600 there are 4050 to 13700 here. */
-export const cycleHz = (rpm) => (4050 + 9650 * Math.pow(clamp((rpm - 900) / 6700, 0, 1.15), 0.96)) / 120;
+
 
 /** A band-pass that can be moved while it sounds; `lp` holds what lies below the band. */
 class Band {
@@ -59,10 +60,16 @@ export class EngineVoice {
   constructor(rate = 48000, seed = 0x51f7a3) {
     this.even = false; // true for loops that go round: less luck, no wandering speed
     this.rate = rate; this.seed = seed >>> 0;
-    this.crankDeg = 0; this.phase = 0; this.prev = new Float64Array(6).fill(1);
+    this.crankDeg=0; this.phase=0; this.cycles=0;
+    this.nextFire=FIRE.slice(); this.strokes=0; this.lit=0;
     this.jitter = new Float64Array(6); this.hit = new Float64Array(6); this.hitFast = new Float64Array(6); this.roar = 0; this.pop = 0;
     this.kd = new Float64Array(6).fill(0.9); this.ka = new Float64Array(6).fill(0.5);
-    this.headers = HEADER_M.map(() => new Tube(rate, 0.0024)); this.collectors = COLLECTOR_M.map(() => new Tube(rate, 0.004)); this.tail = new Tube(rate, 0.006);
+    // The return path dilates with the pitch of a slow replay. Reserve
+    // its full cold-gas round trip once, outside the audio callback.
+    const tube=metres=>new Tube(rate,2*metres/(COLD_GAS_MPS*PITCH_MIN));
+    this.headers=HEADER_M.map(tube);
+    this.collectors=COLLECTOR_M.map(tube);
+    this.tail=tube(TAILPIPE_M);
     this.body = BODY_MS.map((ms) => ({ x: new Float32Array(Math.max(2, Math.round((ms / 1000) * rate))), i: 0, low: 0 }));
     this.box = [1.9, 3.7].map((ms) => ({ x: new Float32Array(Math.max(2, Math.round((ms / 1000) * rate))), i: 0, low: 0 }));
     const B = (hz, q) => new Band(rate, hz, q);
@@ -70,7 +77,7 @@ export class EngineVoice {
     this.snorkel = B(190, 1.1); this.trumpet = B(560, 0.9); this.airRush = B(1700, 0.5); this.popBand = B(520, 0.8); this.popEdge = B(1700, 0.9);
     this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
-    this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.clunkEnv = 0; this.lastOpen = 0;
+    this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0; this.lastOpen = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.turboPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0, 0, 0]; this.gain = 0.2; this.dullness = 0; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.t2 = coef(0.0012, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
@@ -81,11 +88,11 @@ export class EngineVoice {
 
   /** What moves slowly: lengths in samples, resonances, the turbocharger. */
   _control(cyc, open, rpm) {
-    const c = 470 + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - 900) / 6700, 0, 1.1), d = this.dop;
+    const c = COLD_GAS_MPS + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - 900) / 6700, 0, 1.1), d = this.dop;
     // A Doppler shift moves the whole sound, its resonances included
     for (let k = 0; k < 6; k++) h.header[k] = ((2 * HEADER_M[k]) / c) * r / d;
     for (let k = 0; k < 2; k++) h.collector[k] = ((2 * COLLECTOR_M[k]) / c) * r / d;
-    h.tail = Math.min(this.tail.n - 4, ((2 * TAILPIPE_M) / c) * r / d);
+    h.tail = ((2 * TAILPIPE_M) / c) * r / d;
     this.chest.tune((150 + 1.55 * cyc / d) * d, 0.75);
     this.throat.tune((390 + 130 * rev) * d, 0.7);
     this.edge.tune((1750 + 700 * open) * d, 0.6); this.scream.tune((1250 + 500 * open + 300 * rev) * d, 0.7); this.mouth.tune((MOUTH + 900 * open + 500 * rev) * d, 0.75);
@@ -116,26 +123,40 @@ export class EngineVoice {
       const want = Math.max(load, 0.5 * this.blip), was = this.open;
       this.open += (want - this.open) * (want > this.open ? this.t15 : this.t30);
       const open = this.open, rev = clamp((rpm - 900) / 6700, 0, 1.15), idle = clamp(1 - (rpm - 900) / 900, 0, 1);
-      this.boost += (open * (0.25 + 0.75 * rev) - this.boost) * (open > 0.3 ? this.t400 : this.t400 * 0.6);
+      const manifold=at(x.manifold,i,-1),vent=at(x.vent,i,-1);
+      if(manifold>=0)this.boost+=(clamp(manifold,0,1)-this.boost)*this.t4;
+      else this.boost += (open * (0.25 + 0.75 * rev) - this.boost) * (open > 0.3 ? this.t400 : this.t400 * 0.6);
       this.heat += (0.25 + 0.75 * open - this.heat) * this.t400 * 0.4;
-      if (was > 0.5 && open <= 0.5 && this.boost > 0.4) this.surge = this.boost; // the valve shuts on a turbo that still pushes
+      if(vent>=0) {
+        if(vent>0 && !this.ventOpen){this.surge=clamp(vent,0,1);this.surgePh=0;}
+        this.ventOpen=vent>0;
+      } else if(was>.5 && open<=.5 && this.boost>.4 && pit<=.05 && upshift<.05)this.surge=this.boost;
 
       // Speed never stands quite still: road, combustion and the shafts pull at it
       if (--this.wanderIn <= 0) { this.wanderIn = Math.round(r * (0.03 + 0.05 * (0.5 + 0.5 * this.noise()))); this.wanderTo = this.even ? 0 : this.noise() * (0.0022 + 0.004 * Math.min(1, this.speed / 50) + 0.006 * idle + 0.006 * this.spin); }
       this.wander += (this.wanderTo - this.wander) * this.t30;
       // A race engine does not like to idle: it hunts up and down
-      if (--this.huntIn <= 0) { this.huntIn = Math.round(r * (0.25 + 0.35 * (0.5 + 0.5 * this.noise()))); this.huntTo = this.even ? 0 : this.noise() * 0.06; }
+      if (--this.huntIn <= 0) { this.huntIn = Math.round(r * (0.25 + 0.35 * (0.5 + 0.5 * this.noise()))); this.huntTo = this.even ? 0 : this.noise() * .013; }
       this.hunt += (this.huntTo - this.hunt) * this.t100;
       let twist = 0;
       if (this.lash > 0.01) { this.lashPh += (17 + 6 * rev) / r; twist = 0.012 * this.lash * sin(TAU * this.lashPh); }
-      const cyc = cycleHz(rpm) * (1 + this.wander + this.hunt * idle + twist + 0.035 * this.blip) * this.dop;
+      const cyc = cycleHz(rpm) * (1 + .67*this.wander + this.hunt * idle + twist + .012*this.blip) * this.dop;
       if (--this.ctl <= 0) { this.ctl = this.every; this._control(cyc, open, rpm); }
 
       // Who may not fire: at the limiter, in the pit lane and for a moment in every upshift
       if (rpm > 7420 && load > 0.25) { this.cutIn -= 1 / r; if (this.cutIn <= 0) { this.cutOn = !this.cutOn; this.cutIn = this.cutOn ? 0.030 + 0.012 * (0.5 + 0.5 * this.noise()) : 0.024 + 0.008 * (0.5 + 0.5 * this.noise()); } } else { this.cutOn = false; this.cutIn = 0; }
-      if (upshift - this.lastUp > 0.2) this.shiftCut = 0.034 - 0.012 * clamp((gear - 1) / 5, 0, 1);
-      this.lastUp = upshift; if (this.shiftCut > 0) this.shiftCut -= 1 / r;
-      if (upshift > 0.9 && this.shiftCut <= 0) this.shiftCut = 1 / r; // no spark before the next gear is in
+      // AudioParam events end at engagement. A seek or source reset can
+      // release the spark even in the middle of a render block. Bound a
+      // stale high command beyond the slowest supported 70 ms replay cut.
+      if(upshift<.001){this.shiftCut=0;this.cutAge=0;}
+      else {
+        this.cutAge+=1/r;
+        if(upshift-this.lastUp>.2)this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);
+        if(this.shiftCut>0)this.shiftCut-=1/r;
+        if(upshift>.9 && this.shiftCut<=0)this.shiftCut=1/r;
+        if(this.cutAge>.365)this.shiftCut=0;
+      }
+      this.lastUp=upshift;
       let pitCut = false;
       if (pit > 0.25 && (load > 0.02 || pit > 0.7)) { this.pitPh += 16 / r; if (this.pitPh >= 1) this.pitPh -= 1; pitCut = this.pitPh < 0.55 * pit; }
       const dead = this.cutOn || this.shiftCut > 0 || pitCut;
@@ -144,32 +165,41 @@ export class EngineVoice {
 
       // The crank
       const step = cyc / r;
-      this.phase += step; if (this.phase >= 1) this.phase -= 1;
+      this.phase+=step;
+      if (this.phase>=1) { this.phase-=1; this.cycles++; }
+      const position=this.cycles+this.phase;
       this.crankDeg = this.phase * 720;
       let sum0 = 0, sum1 = 0, gas = 0, suck = 0;
       for (let k = 0; k < 6; k++) {
-        let p = this.phase - FIRE[k] - this.jitter[k]; p -= Math.floor(p);
-        if (p < this.prev[k] - 0.5) { // fires now, `late` samples ago
-          const late = Math.min(1, p / step), luck = this.noise();
+        // Schedule the following stroke in its own cycle. Replacing a phase
+        // offset just after firing can otherwise fire the same plug twice.
+        const due=this.nextFire[k];
+        if (position >= due) {
+          const late = Math.min(1, (position-due)/step), luck = this.noise();
+          this.strokes++;
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(2, this.unburnt + 0.35 * load); }
           else if (open < 0.12 && idle < 0.4) { // off the throttle only some cylinders are lit, late and unevenly
             const lit = 0.5 + 0.5 * this.noise() < 0.42 + 0.2 * back; s = lit ? 0.40 + 0.24 * luck : 0.09 + 0.05 * luck;
+            if (lit) this.lit++;
             if (lit && this.heat > 0.3 && rev > 0.25 && 0.5 + 0.5 * this.noise() < 0.02 * (0.5 + back)) this.pop = Math.max(this.pop, 0.45 + 0.35 * (0.5 + 0.5 * this.noise()));
           } else {
+            this.lit++;
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
             if (this.unburnt > 0.3) { this.pop = Math.max(this.pop, Math.min(1.25, 0.5 + 0.5 * this.unburnt)); this.unburnt = 0; }
           }
           s *= STRONG[k]; this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka[k], late); this.roar += s * (1 - 0.2 * k * up6);
           this.jitter[k] = ((LATE + 1.4 * (1 - open) + 1.2 * idle) / 720) * this.noise() * (this.even ? 0.3 : 1);
+          this.nextFire[k]=Math.round(due-FIRE[k])+1+FIRE[k]+this.jitter[k];
         }
-        this.prev[k] = p;
         this.hit[k] *= this.kd[k]; this.hitFast[k] *= this.ka[k];
         const flow = this.hit[k] - this.hitFast[k]; gas += flow;
         const wave = this.headers[k].step(flow, h.header[k], -0.46, 0.62);
         if (k & 1) sum1 += wave; else sum0 += wave;
-        const q = p - 0.52; if (q > 0 && q < 0.3) suck += sin(q * 10.472) * (0.85 + 0.15 * STRONG[k]);
+        // Inlet cam lobes keep their mechanical phase even if the spark is cut.
+        const camPhase=this.phase-FIRE[k];
+        const q = (camPhase < 0 ? 1+camPhase : camPhase) - 0.52; if (q > 0 && q < 0.3) suck += sin(q * 10.472) * (0.85 + 0.15 * STRONG[k]);
       }
       const a = this.collectors[0].step(sum0, h.collector[0], 0.19, 0.5), b = this.collectors[1].step(sum1, h.collector[1], 0.19, 0.5);
       // Gas at the speed of sound steepens every pulse before it reaches the open air
@@ -212,7 +242,9 @@ export class EngineVoice {
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
       const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.20 * idle);
-      const deploy = open * smooth(8, 25, this.speed) * (1 - 0.8 * smooth(68, 82, this.speed)), harvest = Math.max(this.brake, 0.45 * back) * smooth(10, 26, this.speed);
+      const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
+      const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
+      const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);
       this.motor += (deploy - this.motor) * this.t100; this.regen += (harvest - this.regen) * this.t100;
       this.motorPh += (cyc * 15.6) / r; if (this.motorPh >= 1) this.motorPh -= Math.floor(this.motorPh);
       this.regenPh += ((this.speed * 20.5 + 90) * this.dop) / r; if (this.regenPh >= 1) this.regenPh -= Math.floor(this.regenPh);
@@ -230,6 +262,8 @@ if (typeof registerProcessor === "function") {
       const slow = (name, defaultValue, minValue, maxValue) => ({ name, defaultValue, minValue, maxValue, automationRate: "k-rate" });
       return [{ name: "rpm", defaultValue: 900, minValue: 600, maxValue: 11500 }, slow("load", 0, 0, 1), slow("wheelSpin", 0, 0, 1), slow("drivetrainLash", 0, 0, 1),
         slow("engineBrake", 0, 0, 1), slow("pitLimiter", 0, 0, 1), slow("shiftBlip", 0, 0, 1), slow("brake", 0, 0, 1), slow("speed", 0, 0, 130), slow("gear", 1, 0, 8),
+        slow("deploy",-1,-1,1), slow("recover",-1,-1,1),
+        slow("manifold",-1,-1,1), slow("vent",-1,-1,1),
         slow("upshift", 0, 0, 1), slow("pitchFactor", 1, PITCH_MIN, PITCH_MAX), slow("camMode", 0, 0, 4), slow("tvRecede", 0, 0, 1)];
     }
     low = new LowRate(sampleRate, 3);
