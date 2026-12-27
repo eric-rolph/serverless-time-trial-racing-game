@@ -62,6 +62,7 @@ export class OnlineRace {
     this.phase = "void";
     this.error = reason;
     this.frames.clear();
+    this.verifiedOther?.clear();
     this.change(this);
   }
   // A ready message commits to a freshly reset stock grid. Both sides finish
@@ -119,6 +120,9 @@ export class OnlineRace {
     this.otherEnd = this.end = null;
     this.frames.clear();
     this.checks.clear();
+    this.lastOther = { steer: 0, throttle: 0, brake: 0, flags: 0 };
+    this.lastConfirmedOther = this.lastOther;
+    this.verifiedOther = new Map();
     this.change(this);
   }
   receive(p) {
@@ -222,6 +226,14 @@ export class OnlineRace {
       if (this.frames.get(i) !== f) return;
       if (hash !== f.commit) return this.fail("An input changed after commitment. Race void.");
       f.other = command(p);
+      this.lastOther = f.other;
+      if (this.verifiedOther) {
+        this.verifiedOther.set(i, f.other);
+        const pruneBefore = Math.floor(this.world.tick / GROUP) - WINDOW;
+        for (const k of this.verifiedOther.keys()) {
+          if (k < pruneBefore) this.verifiedOther.delete(k);
+        }
+      }
       this.noteArrival(i, f.collectedAt);
     }).catch(() => this.fail());
   }
@@ -480,6 +492,7 @@ export class OnlineRace {
     }
     this.budget -= STEP;
     const pair = this.seat ? [f.other, f.own] : [f.own, f.other];
+    this.lastConfirmedOther = this.seat ? pair[0] : pair[1];
     if (world.tick % GROUP === 0) this.tape?.record(pair);
     if (pair.some(q => q.flags === RETIRE)) {
       const opponent = pair[0].flags === RETIRE ? 1 : 0;
@@ -520,6 +533,7 @@ export class OnlineRace {
     this.result = this.outcome;
     this.round++;
     this.frames.clear();
+    this.verifiedOther?.clear();
     this.change(this);
   }
 }
