@@ -497,6 +497,10 @@ export class RaceReplayRecorder {
     return Math.max(0, this.getEndTime() - this.getStartTime());
   }
 
+  spinAt(slot, index) {
+    return this._buf[slot * this._frameFloats + index * RACE_CAR_STRIDE + 13];
+  }
+
   /** Keep a short, independent section of a recording. Preserve the original
    * race clock and packed car data, including across the ring's wrap. */
   copyWindow(source, start, end) {
@@ -521,6 +525,7 @@ export class RaceReplayRecorder {
       this._times.set(source._times.subarray(first, last), offset);
       this._counts.set(source._counts.subarray(first, last), offset);
       this._buf.set(source._buf.subarray(first * stride, last * stride), offset * stride);
+      this.copyMotion?.(source, first, last, offset);
       offset += last - first;
       first = 0;
     }

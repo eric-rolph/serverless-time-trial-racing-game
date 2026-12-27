@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { softwareCheck } from "./practice-browser.mjs";
 
 const out = process.argv[2];
 if (out) await mkdir(out, { recursive: true });
@@ -20,12 +21,15 @@ try {
   assert.ok(url, "practice server did not start");
   const args = ["--mute-audio", "--enable-gpu", "--ignore-gpu-blocklist"];
   if (process.platform === "win32") args.push("--use-angle=d3d11");
+  const cpu = process.env.APEX_SOFTWARE_GL === "1";
+  if (cpu) args.push("--use-angle=swiftshader");
   browser = await chromium.launch({ channel: "chrome", args });
   const page = await browser.newPage({ isMobile: true, hasTouch: true, deviceScaleFactor: 1,
     viewport: { width: 844, height: 390 }, serviceWorkers: "block" });
   const errors = [], $ = id => page.locator("#" + id);
   const shot = async name => { if (out) await page.screenshot({ path: join(out, name + ".png") }); };
-  page.setDefaultTimeout(25000);
+  await softwareCheck(page);
+  page.setDefaultTimeout(cpu ? 60000 : 25000);
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 240)); });
   await page.route("**/*", route => {
@@ -56,6 +60,17 @@ try {
       const { pos, quat, camera } = game.info();
       const p = { pos: [...pos], quat: [...quat], speed: 35, steer: 0.4, gear: 3, rpm: 5600, flags: 34 };
       const base = p.pos[0];
+      const state = game.sim.state(), wheelX = state.wheels.map(w => w.pos[0]);
+      const input = { throttle: 0, brake: 26214 };
+      const rival = race.cars[0];
+      rival.gear = 4;
+      rival.rpm = 6100;
+      rival.throttle = .65;
+      rival.brake = .1;
+      rival.steerRad = -.21;
+      // A reverse selection in an archived clip. Pressure, wheel pose and
+      // ghost marks must not come from the idle car parked after the race.
+      rec.reset();
       race.playerLap = 1;
       for (let tick = 0; tick <= 30 * 270; tick++) {
         race.raceElapsedMs = tick * (1000 / 30);
@@ -64,7 +79,13 @@ try {
         if (tick === 30 * 58) race.onIncident({ type: "ai_retired", index: 0, cause: "engine",
           pos: race.cars[0].pos, normal: [0, 1, 0] });
         p.pos[0] = base + (tick > 30 * 120 ? 4 : Math.sin(tick / 30));
-        rec.recordFrame(tick / 30, p, race.cars);
+        p.gear = tick >= 480 && tick < 500 ? 0 : 3;
+        state.wheels.forEach((w, i) => {
+          w.pos[0] = wheelX[i] + p.pos[0] - base;
+          w.steer = [.11, .14, 0, 0][i];
+        });
+        rec.stepWheels(state);
+        rec.recordFrame(tick / 30, p, race.cars, state, game.sim, input, 1.62);
       }
       race.phase = "finished";
       race.onLapProgress({ type: "race_finished", lap: 3, lapMs: 0, red: false, standings: race.getStandings() });
@@ -87,6 +108,16 @@ try {
     assert.ok(await $("flagErs").isHidden());
     assert.ok(await $("reviewTelemetry").isHidden());
     assert.equal(await $("revs").textContent(), "5600 RPM");
+    const gear = async expected => page.waitForFunction(g => document.getElementById("gear").textContent === g, expected);
+    const pedal = async (id, expected) => assert.ok(await $(id).evaluate((el, wanted) =>
+      Math.abs(parseFloat(el.style.transform.slice(7)) - wanted) < .001, expected), id + " pressure");
+    await gear("R");
+    await pedal("braking", .4);
+    await pedal("gas", 0);
+    await $("stepBack").tap();
+    await gear("3");
+    await $("stepFwd").tap();
+    await gear("R");
     assert.equal(await $("playRecording").getAttribute("aria-label"), "Play replay");
     const x = await page.evaluate(() => window.__sttr.car.position.x);
     assert.ok(Math.abs(x - result.base - Math.sin(16)) < 0.02, "wrong archived car position");
@@ -107,6 +138,9 @@ try {
     await $("reviewFocus").tap();
     await page.waitForFunction(() => window.__sttr.info().camera === "tcam" && !window.__sttr.scene.userData.apexCockpit);
     assert.ok((await $("reviewFocus").innerText()).includes(result.code));
+    await gear("4");
+    await pedal("braking", .1);
+    await pedal("gas", .65);
     await $("reviewRate").selectOption(".25");
     await $("stepBack").tap();
     assert.equal(await $("replaySeek").inputValue(), "239");
@@ -161,7 +195,7 @@ try {
     assert.equal(await $("gridBest").textContent(), personal);
     assert.notEqual(personal, "1:01.234");
     assert.deepEqual(errors, []);
-    console.log("Passed early incident review, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
+    console.log("Passed early incident review, reverse shift, both pedal traces, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
   } catch (error) {
     await shot("race-review-failed");
     console.error(errors, await page.evaluate(() => ({ state: window.__sttr?.info(), message: document.getElementById("playhead").textContent })));

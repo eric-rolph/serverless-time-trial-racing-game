@@ -1127,7 +1127,8 @@ body[data-cam="chase"] #proxRadar {
 .reviewing:not(.show-telem) :is(#telemetryWrap,#tireTemps) { display:none!important }
 /* A local grid stores engine speed and brake/lock flags, without analog
    pedals, battery state, tyre temperatures or full traces. */
-.localReview :is(#reviewTelemetry,#telemetryWrap,#tireTemps,#hudSlots,#towBar,#hudArcTow,#hudArcDrs,#hud .pedal,#flagErs,#flagTc,#flagAbs,#flagStab,#flagFine,#flagClip) { display:none!important }
+.localReview :is(#reviewTelemetry,#telemetryWrap,#tireTemps,#hudSlots,#towBar,#hudArcTow,#hudArcDrs,#flagErs,#flagTc,#flagAbs,#flagStab,#flagFine,#flagClip) { display:none!important }
+.localReview:not(.localPedals) #hud .pedal, .localReview #hud .pedal :is(u,em) { display:none!important }
 .localReview #assistFlags #reviewBrake { color:#ffbab4; border-color:#f7645870; background:#681f1c80 }
 
 .reviewing #status { bottom:116px }
