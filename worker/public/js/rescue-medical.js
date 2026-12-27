@@ -266,12 +266,6 @@ export class MedicalStage {
     p.name0 = ""; p.clear();
   }
   prop(p, name) { p.load = !!name; p.holds = name || ""; if (p.actor) this.crowd._handProp(p.actor, name ? this.crowd.casualties.props[name] : null, false); return p; }
-  helmetCenter(h) {
-    if (!h.on || h.fn?.anchor !== AT.HEAD || h.shape !== "FLAT" ||
-        !this.m?.props.helmet.on || this.m.props.helmet.f !== AT.HEAD) return null;
-    this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
-    return this.local(_v, _helmet);
-  }
   _write(p) {
     const a = p.actor;
     if (!a || !a.active) return;
@@ -292,6 +286,12 @@ export class MedicalStage {
   }
 
   // ---------------------------------------------------------------- the driver, told for a car he leaves to the left
+  helmetCenter(h) {
+    if (!h.on || h.fn?.anchor !== AT.HEAD || h.shape !== "FLAT" ||
+        !this.m?.props.helmet.on || this.m.props.helmet.f !== AT.HEAD) return null;
+    this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
+    return this.local(_v, _helmet);
+  }
   _flip(p) { const s = this.at.side; return s > 0 ? p : [-p[0], p[1], p[2]]; }
   _mate(f) { if (this.at.side > 0) return f; return f === AT.HAND_L ? AT.HAND_R : f === AT.HAND_R ? AT.HAND_L : f === AT.HANG_L ? AT.HANG_R : f === AT.HANG_R ? AT.HANG_L : f === AT.KNEE_L ? AT.KNEE_R : f === AT.KNEE_R ? AT.KNEE_L : f; }
   _i(i) { return this.at.side > 0 ? i : 1 - i; }
