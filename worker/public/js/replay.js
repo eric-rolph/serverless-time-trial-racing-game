@@ -284,11 +284,17 @@ export class ReplayTape {
   // Unlike the nearest-sample dashboard, the camera measures compression
   // from curr. Read the same sample's loads and torn-off parts, even on seek.
   currentWheelContacts() {
-    const c = this._wheelContacts;
-    const tick = Math.min(this._currSample * STRIDE, this.lapTicks);
-    const base = this._currSample * BYTES + SNAPSHOT + 10 * 4;
+    return this.wheelContactsAt(this._currSample * STRIDE, this._wheelContacts);
+  }
+
+  // A telemetry seek may rebuild many earlier samples. Keep its scratch
+  // space separate from the camera and leave the playhead untouched.
+  wheelContactsAt(tick, c) {
+    const sample = tick >= this.lapTicks ? Math.ceil(this.lapTicks / STRIDE)
+      : Math.max(0, Math.floor(tick / STRIDE));
+    const base = sample * BYTES + SNAPSHOT + 10 * 4;
     for (let i = 0; i < 4; i++) c.tireLoads[i] = this._view.getFloat32(base + i * 4, true);
-    c.partFlags = this.world.partFlagsAt(tick);
+    c.partFlags = this.world.partFlagsAt(Math.min(sample * STRIDE, this.lapTicks));
     return c;
   }
 

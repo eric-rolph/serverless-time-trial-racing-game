@@ -6,6 +6,7 @@
 //   • Live 2D G-force friction circle with fading trail & peak G readout;
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
 import { RIM_LOCK_DEG } from "./input.js";
+import { roadContactMask } from "./haptics.js";
 import { rackWeight } from "./ffb.js";
 import { Sim, TICK_RATE } from "./sim.js";
 
@@ -20,6 +21,39 @@ const MAX_SUSP_TRAVEL_M = 0.145;
 const BUMP_STOP_M = 0.115;
 const DRAW_MIN_MS = 16; // 60 Hz cap for 2D Skia telemetry redraws
 const G_METER_MAX = 4; // the outer ring: fast turns reach 3.8
+// Presentation travel is bounded for comfort before filtering, separately
+// from the measured accelerations shown in the G meter and written to CSV.
+const VIEW_G_LIMIT = 3.5;
+
+function sampleAcceleration(out, previous, state, dt, alpha) {
+  const v = state.linVel;
+  const ax = (v[0] - previous[0]) / dt;
+  const ay = (v[1] - previous[1]) / dt;
+  const az = (v[2] - previous[2]) / dt;
+  // Rotate the velocity difference by the inverse chassis quaternion.
+  const q = state.quat;
+  const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
+  const tx = 2 * (iy * az - iz * ay);
+  const ty = 2 * (iz * ax - ix * az);
+  const tz = 2 * (ix * ay - iy * ax);
+  const lat = (ax + iw * tx + (iy * tz - iz * ty)) / GRAVITY;
+  const lon = (az + iw * tz + (ix * ty - iy * tx)) / GRAVITY;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    out.latG = out.lonG = out.viewLatG = out.viewLonG = 0;
+    return;
+  }
+  out.latG += (lat - out.latG) * alpha;
+  out.lonG += (lon - out.lonG) * alpha;
+  out.viewLatG += (Math.max(-VIEW_G_LIMIT, Math.min(VIEW_G_LIMIT, lat)) - out.viewLatG) * alpha;
+  out.viewLonG += (Math.max(-VIEW_G_LIMIT, Math.min(VIEW_G_LIMIT, lon)) - out.viewLonG) * alpha;
+  out.peakG = Math.max(out.peakG, Math.hypot(out.latG, out.lonG));
+}
+
+// Keep direction when a braking and cornering vector extends beyond the dial.
+function dialScale(radius, lat, lon) {
+  return radius / Math.max(G_METER_MAX, Math.hypot(lat, lon));
+}
+
 const ROW_STRIDE = 55;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
 // 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
@@ -269,7 +303,9 @@ export class TelemetryHUD {
     this.latG = 0;
     this.lonG = 0;
     this.peakG = 0;
+    this.viewLatG = this.viewLonG = 0;
     this.prevVel = new Float32Array(3);
+    this._contacts = { tireLoads: new Float32Array(4), partFlags: 0 };
     this.hasPrevVel = false;
 
     this.throttle = 0;
@@ -340,6 +376,7 @@ export class TelemetryHUD {
     this.latG = 0;
     this.lonG = 0;
     this.peakG = 0;
+    this.viewLatG = this.viewLonG = 0;
     if (state?.linVel) {
       this.prevVel[0] = state.linVel[0];
       this.prevVel[1] = state.linVel[1];
@@ -387,82 +424,56 @@ export class TelemetryHUD {
 
   // One filter for live readings and recorded laps. The replay accumulator
   // is independent of the live velocity history and the CSV recorder.
-  static _sampleForces(out, state, dt, brake, wet) {
-    let lockup = false;
-    let preLock = false;
-    const wheels = state.wheels;
-    if (brake > 0 && state.speed * 3.6 >= 10) {
-      const lockThresh = wet ? -0.35 : -0.45;
-      const preThresh = wet ? -0.11 : -0.16;
-      for (let i = 0; i < 4; i++) {
-        const w = wheels[i];
-        if (!(w.compression > 0.008)) continue;
-        if (w.slipRatio <= lockThresh) {
-          lockup = true;
-          preLock = true;
-          break;
-        }
-        if (w.slipRatio <= preThresh) preLock = true;
+  static _sampleGrip(out, state, dt, brake, wet, contact) {
+    const wheels = state?.wheels;
+    const loads = contact?.tireLoads;
+    const mask = roadContactMask(wheels, loads, contact?.partFlags);
+    const moving = state?.speed > 6;
+    const braking = brake > 0 && state?.speed * 3.6 >= 10;
+    let front = 0, rear = 0, nf = 0, nr = 0;
+    out.lockup = out.preLock = false;
+    for (let i = 0; i < 4; i++) {
+      const w = wheels?.[i];
+      if (!w || !(mask & (1 << i))) continue;
+      // Trust an explicit load, including zero. Only older samples
+      // without a load reading infer support from spring travel.
+      const known = Number.isFinite(loads?.[i]) || Number.isFinite(w.load);
+      if (braking && (known || w.compression > .008)) {
+        if (w.slipRatio <= (wet ? -.11 : -.16)) out.preLock = true;
+        if (w.slipRatio <= (wet ? -.35 : -.45)) out.lockup = true;
       }
+      if (!moving || (!known && !(w.compression > .005)) || !Number.isFinite(w.slipAngle)) continue;
+      if (i < 2) { front += Math.abs(w.slipAngle); nf++; }
+      else { rear += Math.abs(w.slipAngle); nr++; }
     }
-    out.lockup = lockup;
-    out.preLock = preLock;
-
-    // Front vs. Rear slip-angle balance (negative = Understeer, positive = Oversteer)
-    if (wheels?.length >= 4 && state.speed > 6) {
-      let fSum = 0, fCnt = 0, rSum = 0, rCnt = 0;
-      for (let i = 0; i < 2; i++) {
-        const w = wheels[i];
-        if (w && w.compression > 0.005 && Number.isFinite(w.slipAngle)) {
-          fSum += Math.abs(w.slipAngle);
-          fCnt++;
-        }
-      }
-      for (let i = 2; i < 4; i++) {
-        const w = wheels[i];
-        if (w && w.compression > 0.005 && Number.isFinite(w.slipAngle)) {
-          rSum += Math.abs(w.slipAngle);
-          rCnt++;
-        }
-      }
-      const slipFront = fCnt > 0 ? fSum / fCnt : 0;
-      const slipRear = rCnt > 0 ? rSum / rCnt : 0;
-      const rawDelta = slipFront - slipRear; // >0 understeer, <0 oversteer
-      out.slipDelta = rawDelta;
-      const totalSlip = slipFront + slipRear;
-      const gate = Math.max(0, Math.min(1, (totalSlip - 0.014) / 0.024)) * Math.min(1, (state.speed - 6) / 10);
-      const targetBal = Math.max(-1, Math.min(1, (-rawDelta / 0.095) * gate));
-      const balAlpha = dt > 0 ? (1 - Math.exp(-14 * Math.min(dt, 0.1))) : 0.25;
-      out.slipBalance += (targetBal - out.slipBalance) * balAlpha;
+    // Comparing against an airborne axle would turn lift into understeer.
+    let target = 0;
+    if (nf && nr) {
+      front /= nf;
+      rear /= nr;
+      out.slipDelta = front - rear;
+      const gate = Math.max(0, Math.min(1, (front + rear - .014) / .024)) * Math.min(1, (state.speed - 6) / 10);
+      target = Math.max(-1, Math.min(1, -out.slipDelta / .095 * gate));
     } else {
       out.slipDelta = 0;
-      const decayAlpha = dt > 0 ? (1 - Math.exp(-10 * Math.min(dt, 0.1))) : 0.2;
-      out.slipBalance *= (1 - decayAlpha);
-      if (Math.abs(out.slipBalance) < 1e-4) out.slipBalance = 0;
     }
+    // A pair-only viewer has no previous sample to smooth from.
+    const rate = nf && nr ? 14 : 10;
+    const alpha = dt > 0 ? 1 - Math.exp(-rate * Math.min(dt, .1)) : 1;
+    out.slipBalance += (target - out.slipBalance) * alpha;
+    if ((!nf || !nr) && Math.abs(out.slipBalance) < 1e-4) out.slipBalance = 0;
+  }
 
-    // World velocity delta rotated into car-local axes via inverse chassis quat
+  static _sampleForces(out, state, dt, brake, wet, contact) {
+    TelemetryHUD._sampleGrip(out, state, dt, brake, wet, contact);
     const v = state.linVel;
+    if (!Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+      out.hasPrevVel = false;
+      out.latG = out.lonG = out.viewLatG = out.viewLonG = 0;
+      return;
+    }
     if (out.hasPrevVel && dt > 0) {
-      const ax = (v[0] - out.prevVel[0]) / dt;
-      const ay = (v[1] - out.prevVel[1]) / dt;
-      const az = (v[2] - out.prevVel[2]) / dt;
-      // Rotate world accel by conjugate of quat (qx, qy, qz, qw)
-      const q = state.quat;
-      const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
-      // t = 2 * cross(q_xyz, a)
-      const tx = 2 * (iy * az - iz * ay);
-      const ty = 2 * (iz * ax - ix * az);
-      const tz = 2 * (ix * ay - iy * ax);
-      const lx = ax + iw * tx + (iy * tz - iz * ty);
-      const lz = az + iw * tz + (ix * ty - iy * tx);
-      const rawLat = Math.max(-3.5, Math.min(3.5, lx / GRAVITY));
-      const rawLon = Math.max(-3.5, Math.min(3.5, lz / GRAVITY));
-      const alpha = 1 - Math.exp(-12 * dt);
-      out.latG += (rawLat - out.latG) * alpha;
-      out.lonG += (rawLon - out.lonG) * alpha;
-      const totalG = Math.hypot(out.latG, out.lonG);
-      if (totalG > out.peakG) out.peakG = totalG;
+      sampleAcceleration(out, out.prevVel, state, dt, 1 - Math.exp(-12 * dt));
     }
     out.prevVel[0] = v[0];
     out.prevVel[1] = v[1];
@@ -480,7 +491,10 @@ export class TelemetryHUD {
     const throttle = this.throttle = q.throttle / 65535;
     const brake = this.brake = q.brake / 65535;
     const steer = this.steer = q.steer / 32767;
-    TelemetryHUD._sampleForces(this, state, dt, brake, sim?.wet);
+    const contact = this._contacts;
+    for (let i = 0; i < 4; i++) contact.tireLoads[i] = sim?.tireLoad?.(i) ?? NaN;
+    contact.partFlags = sim?.partFlags?.() ?? 0;
+    TelemetryHUD._sampleForces(this, state, dt, brake, sim?.wet, contact);
     const wheels = state.wheels;
 
     let rBrk = NaN;
@@ -541,7 +555,6 @@ export class TelemetryHUD {
     buf[base + 20] = ffbCommand === null ? NaN : ffbCommand;
     buf[base + 21] = ffbCommand === null ? NaN : Number(ffb.saturated);
     buf[base + 26] = sim.wet ? 1 : 0;
-    const fnLoad = sim.tireLoad;
     const fnFx = sim.tireFx;
     const fnFy = sim.tireFy;
     const fnCore = sim.tireCore;
@@ -553,7 +566,7 @@ export class TelemetryHUD {
       buf[base + 11 + k] = tire.slipAngle;
       buf[base + 15 + k] = Math.round(sim.tireTemp(idx) ?? 0);
       buf[base + 22 + k] = tire.slipRatio;
-      buf[base + 27 + k] = fnLoad ? (fnLoad.call(sim, idx) ?? NaN) : NaN;
+      buf[base + 27 + k] = contact.tireLoads[idx];
       buf[base + 31 + k] = fnFx ? (fnFx.call(sim, idx) ?? NaN) : NaN;
       buf[base + 35 + k] = fnFy ? (fnFy.call(sim, idx) ?? NaN) : NaN;
       buf[base + 39 + k] = fnCore ? (fnCore.call(sim, idx) ?? NaN) : NaN;
@@ -567,7 +580,7 @@ export class TelemetryHUD {
 
   // Extend the prefix once per sample, even when jumping straight to a lap's
   // finish. Rewinding restores the running peak and filters at the playhead.
-  // One cache per active tape, 41 bytes per sample (~1.2 MB for five minutes).
+  // One cache per active tape, 57 bytes per sample (~1.7 MB for five minutes).
   _syncForces(tape, tick, wet) {
     const end = tape.lapTicks;
     const frame = tick === end ? Math.ceil(end / TAPE_STRIDE) : Math.floor(tick / TAPE_STRIDE);
@@ -576,8 +589,9 @@ export class TelemetryHUD {
       const state = tape.stateAt(0, Sim._blankState());
       this._replayForces = {
         through: 0, state, prevVel: new Float32Array(state.linVel), hasPrevVel: true,
-        latG: 0, lonG: 0, peakG: 0, slipDelta: 0, slipBalance: 0,
+        latG: 0, lonG: 0, viewLatG: 0, viewLonG: 0, peakG: 0, slipDelta: 0, slipBalance: 0,
         lat: new Float64Array(count), lon: new Float64Array(count), peak: new Float64Array(count),
+        viewLat: new Float64Array(count), viewLon: new Float64Array(count),
         delta: new Float64Array(count), balance: new Float64Array(count), locks: new Uint8Array(count),
       };
     }
@@ -590,10 +604,13 @@ export class TelemetryHUD {
       const t = Math.min(end, f * TAPE_STRIDE);
       const dt = (t - (f - 1) * TAPE_STRIDE) / TICK_RATE;
       const brake = tape.ticks.getUint16((t - 1) * TAPE_RECORD_BYTES + 4, true) / 65535;
-      TelemetryHUD._sampleForces(c, c.state, dt, brake, wet);
+      const contact = tape.wheelContactsAt?.(t, this._contacts);
+      TelemetryHUD._sampleForces(c, c.state, dt, brake, wet, contact);
       c.lat[f] = c.latG;
       c.lon[f] = c.lonG;
       c.peak[f] = c.peakG;
+      c.viewLat[f] = c.viewLatG;
+      c.viewLon[f] = c.viewLonG;
       c.delta[f] = c.slipDelta;
       c.balance[f] = c.slipBalance;
       c.locks[f] = c.lockup ? 2 : c.preLock ? 1 : 0;
@@ -601,6 +618,8 @@ export class TelemetryHUD {
     this.latG = c.lat[frame];
     this.lonG = c.lon[frame];
     this.peakG = c.peak[frame];
+    this.viewLatG = c.viewLat[frame];
+    this.viewLonG = c.viewLon[frame];
     this.slipDelta = c.delta[frame];
     this.slipBalance = c.balance[frame];
     this.lockup = c.locks[frame] === 2;
@@ -616,9 +635,9 @@ export class TelemetryHUD {
 
   /** A replay can sit on top of a paused run. Share the canvas, while
    * keeping the recorder, velocity history and pedal traces independent. */
-  replayPanel(tape, wet) {
+  replayPanel(tape, wet, includeTraces = true) {
     const panel = this._replayPanel ??= new TelemetryHUD(this.canvas, true);
-    panel.syncFromTape(tape, wet);
+    panel.syncFromTape(tape, wet, includeTraces);
     return panel;
   }
 
@@ -628,7 +647,7 @@ export class TelemetryHUD {
   }
 
   /** Rebuild controls and forces without changing the playhead or live lap. */
-  syncFromTape(tape, wet = false) {
+  syncFromTape(tape, wet = false, includeTraces = true) {
     if (!tape || !tape.ticks) {
       this.head = this.count = 0;
       this.traceRefBrake.fill(NaN);
@@ -638,7 +657,7 @@ export class TelemetryHUD {
       this.slipDelta = 0;
       this.gTrailHead = this.gTrailCount = 0;
       this.throttle = this.brake = this.steer = 0;
-      this.latG = this.lonG = this.peakG = 0;
+      this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
       this.lockup = this.preLock = false;
       this.hasPrevVel = false;
       this._lastSyncTape = null;
@@ -654,7 +673,8 @@ export class TelemetryHUD {
     if (tape !== this._lastSyncTape || isWet !== this._lastSyncWet) {
       this._replayForces = null;
       this._lastSyncWet = isWet;
-    } else if (curTick === this._lastSyncTick) return false;
+    } else if (curTick === this._lastSyncTick && (!includeTraces || this._tracesSynced)) return false;
+    this._tracesSynced = includeTraces;
 
     this._lastSyncTape = tape;
     this._lastSyncTick = curTick;
@@ -668,9 +688,17 @@ export class TelemetryHUD {
       this.head = this.count = 0;
       this.gTrailHead = this.gTrailCount = 0;
       this.throttle = this.brake = this.steer = 0;
-      this.latG = this.lonG = this.peakG = 0;
+      this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
       this.lockup = this.preLock = false;
       this.slipBalance = this.slipDelta = 0;
+      return true;
+    }
+
+    // The camera uses the same filtered samples, even on a seek or a
+    // paused frame. Hidden panels can skip rebuilding four seconds of inputs.
+    const fullTape = typeof tape.stateAt === "function" && maxRec + 1 >= lapTicks;
+    if (!includeTraces && fullTape) {
+      this._syncForces(tape, curTick, isWet);
       return true;
     }
 
@@ -700,67 +728,25 @@ export class TelemetryHUD {
     this.brake = tBrk[samples - 1];
 
     // 2. Recorded laps own their snapshot layout. Never duplicate its byte size here.
-    if (typeof tape.stateAt === "function" && maxRec + 1 >= lapTicks) {
+    if (fullTape) {
       this._syncForces(tape, curTick, isWet);
       return true;
     }
 
     // Lightweight viewers with only a pair of states.
-    let lockup = false;
-    let preLock = false;
     const curr = tape.curr;
-    if (this.brake > 0 && curr?.wheels?.length >= 4 && curr.speed * 3.6 >= 10) {
-      const lockThresh = isWet ? -0.35 : -0.45;
-      const preThresh = isWet ? -0.11 : -0.16;
-      const wheels = curr.wheels;
-      for (let i = 0; i < 4; i++) {
-        const w = wheels[i];
-        if (!(w.compression > 0.008)) continue;
-        if (w.slipRatio <= lockThresh) {
-          lockup = true;
-          preLock = true;
-          break;
-        }
-        if (w.slipRatio <= preThresh) preLock = true;
-      }
-    }
-    this.lockup = lockup;
-    this.preLock = preLock;
-    if (curr?.wheels?.length >= 4 && curr.speed > 6) {
-      const w = curr.wheels;
-      const sf = 0.5 * (Math.abs(w[0].slipAngle || 0) + Math.abs(w[1].slipAngle || 0));
-      const sr = 0.5 * (Math.abs(w[2].slipAngle || 0) + Math.abs(w[3].slipAngle || 0));
-      this.slipDelta = sf - sr;
-      const gate = Math.max(0, Math.min(1, (sf + sr - 0.014) / 0.024));
-      this.slipBalance = Math.max(-1, Math.min(1, (-(sf - sr) / 0.095) * gate));
-    } else {
-      this.slipDelta = 0;
-      this.slipBalance = 0;
-    }
+    TelemetryHUD._sampleGrip(this, curr, 0, this.brake, isWet, tape.currentWheelContacts?.());
 
     if (tape.prev?.linVel && curr?.linVel && curr?.quat && curr.tick > tape.prev.tick) {
       const dt = (curr.tick - tape.prev.tick) / TICK_RATE;
-      const ax = (curr.linVel[0] - tape.prev.linVel[0]) / dt;
-      const ay = (curr.linVel[1] - tape.prev.linVel[1]) / dt;
-      const az = (curr.linVel[2] - tape.prev.linVel[2]) / dt;
-      const q = curr.quat;
-      const ix = -q[0], iy = -q[1], iz = -q[2], iw = q[3];
-      const tx = 2 * (iy * az - iz * ay);
-      const ty = 2 * (iz * ax - ix * az);
-      const tz = 2 * (ix * ay - iy * ax);
-      const lx = ax + iw * tx + (iy * tz - iz * ty);
-      const lz = az + iw * tz + (ix * ty - iy * tx);
-      const lat = Math.max(-3.5, Math.min(3.5, lx / GRAVITY));
-      const lon = Math.max(-3.5, Math.min(3.5, lz / GRAVITY));
-      this.latG = Number.isFinite(lat) ? lat : 0;
-      this.lonG = Number.isFinite(lon) ? lon : 0;
-      this.peakG = Math.hypot(this.latG, this.lonG);
+      this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
+      sampleAcceleration(this, tape.prev.linVel, curr, dt, 1);
       this.gTrailLat[0] = this.latG;
       this.gTrailLon[0] = this.lonG;
       this.gTrailCount = 1;
       this.gTrailHead = 1;
     } else {
-      this.latG = this.lonG = this.peakG = 0;
+      this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
       this.gTrailCount = this.gTrailHead = 0;
     }
 
@@ -1091,10 +1077,8 @@ export class TelemetryHUD {
     ctx.fillText("G", bx + 11, gy + gh + 15);
     ctx.fillText(ffb ? "F" : "", bx + 22, gy + gh + 15);
 
-    // ---- 3. 3.0 G Dynamic 2D Friction Circle (right 92 px) -----------------
+    // ---- 3. Combined acceleration (right 92 px) -----------------
     const cx = 258, cy = 53, rad = 38;
-    const gScale = rad / G_METER_MAX;
-    const gClamp = G_METER_MAX + 0.05;
 
     // Dark outer halo, one ring per g and crosshairs
     ctx.strokeStyle = "rgba(5,9,15,0.6)";
@@ -1121,7 +1105,7 @@ export class TelemetryHUD {
     ctx.font = '600 12px "Titillium Web", sans-serif';
     ctx.fillStyle = "rgba(219,228,240,0.72)";
     ctx.textAlign = "left";
-    ctx.fillText("4 g", cx + rad * 0.76, cy - rad * 0.76);
+    ctx.fillText(`${G_METER_MAX} g`, cx + rad * 0.76, cy - rad * 0.76);
 
     // Batched breadcrumb trail: 4 alpha buckets (4 strokes instead of 44, zero allocations)
     const count = this.gTrailCount;
@@ -1137,8 +1121,9 @@ export class TelemetryHUD {
         ctx.beginPath();
         for (let i = s0; i <= s1; i++) {
           const idx = (this.gTrailHead - count + i + TRAIL_LEN) % TRAIL_LEN;
-          const px = cx + Math.max(-gClamp, Math.min(gClamp, this.gTrailLat[idx])) * gScale;
-          const py = cy - Math.max(-gClamp, Math.min(gClamp, this.gTrailLon[idx])) * gScale;
+          const lat = this.gTrailLat[idx], lon = this.gTrailLon[idx];
+          const scale = dialScale(rad, lat, lon);
+          const px = cx + lat * scale, py = cy - lon * scale;
           if (i === s0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
@@ -1147,8 +1132,9 @@ export class TelemetryHUD {
     }
 
     // Live G dot (fast dual-layer glow, zero shadowBlur)
-    const gxDot = cx + Math.max(-gClamp, Math.min(gClamp, this.latG)) * gScale;
-    const gyDot = cy - Math.max(-gClamp, Math.min(gClamp, this.lonG)) * gScale;
+    const scale = dialScale(rad, this.latG, this.lonG);
+    const gxDot = cx + this.latG * scale;
+    const gyDot = cy - this.lonG * scale;
     ctx.fillStyle = "rgba(34,224,208,0.28)";
     ctx.beginPath(); ctx.arc(gxDot, gyDot, 5.8, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#ffffff";

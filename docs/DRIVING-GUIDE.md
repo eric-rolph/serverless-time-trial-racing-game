@@ -220,6 +220,10 @@ The white ticks on the pedal bars show reference inputs at the same distance. Hi
 
 `T` shows or hides the traces and remembers your choice. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. The overlay shows **LOCK** when braking above 10 km/h with any loaded wheel at a slip ratio of −0.45 or lower, or −0.35 in the wet.
 
+The G meter shows acceleration along and across the car. Each ring marks 1 g. Above 4 g the dot stays on the rim, pointing in the direction of the combined load. The peak and the CSV columns `lat_g` and `lon_g` keep the full filtered readings. The camera has a separate motion limit.
+
+A wheel in the air or torn off the car cannot trigger **LOCK**. The balance indicator compares front and rear slip only while both axles have road contact. A replay uses the recorded wheel loads, including when you drag the time cursor backwards.
+
 **Save lap as CSV** in the session menu exports metric data at 20 Hz of simulation time plus a final sample at the finish. Recording and export work with the plots hidden.
 
 The file has 55 columns, including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization and core temperature. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.

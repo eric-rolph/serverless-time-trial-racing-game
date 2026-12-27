@@ -4255,8 +4255,6 @@ let prevDeltaSec = 0;
 let deltaRate = 0;
 let hasPrevDelta = false;
 let deltaTrendState = 0; // -1 gaining, 0 neutral, +1 losing (Schmitt hysteresis)
-let replayLatG = 0;
-let replayLonG = 0;
 let sectorBannerTimer = 0;
 let sectorBannerHideTimer = 0;
 
@@ -4724,8 +4722,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   deltaRate = 0;
   hasPrevDelta = false;
   deltaTrendState = 0;
-  replayLatG = 0;
-  replayLonG = 0;
   syncStartGantry(0, false, false);
   hideSectorBanner();
   ambience.userData.setStartLights?.(0, false);
@@ -5997,8 +5993,6 @@ const controls = reviewControls(track, guide, {
     _visorSpray = _visorGrime = _tearOffProgress = 0;
     _tearOffActive = false;
     postFx.setVisorState?.(0, 0, 0);
-    replayLatG = 0;
-    replayLonG = 0;
     snapCamera = snapLens = true;
     resetBroadcastDirector();
     effects.reset();
@@ -6088,8 +6082,6 @@ function exitReplay(race) {
   postFx.setVisorState?.(0, 0, 0);
   lastCrackLevel = 0;
   cockpitFeel.reset();
-  replayLatG = 0;
-  replayLonG = 0;
   snapCamera = snapLens = true;
   resetBroadcastDirector();
   input.releaseControls();
@@ -6516,8 +6508,6 @@ async function watch(source, start = 0, { pick = false, pinned = -1, rival = nul
     cameraMode = "tv";
     resetBroadcastDirector();
     snapCamera = snapLens = true;
-    replayLatG = 0;
-    replayLonG = 0;
     $("preparing").close();
     if (fromMenu) menu.close();
     document.body.classList.add("reviewing", "racing");
@@ -10141,40 +10131,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   const dtSec = dtMs * 0.001;
-  // Compute live G-loads BEFORE poseWheels so wheel sidewall roll flex has zero 1-frame lag!
-  let liveLatG = telemetry.latG;
-  let liveLonG = telemetry.lonG;
-  if (viewer) {
-    const dTicks = (curr.tick ?? 0) - (prev.tick ?? 0);
-    const plv = prev.linVel, clv = curr.linVel, cq = curr.quat;
-    if (dTicks > 0 && plv && clv && cq) {
-      const invDt = 400 / dTicks;
-      const ax = (clv[0] - plv[0]) * invDt;
-      const ay = (clv[1] - plv[1]) * invDt;
-      const az = (clv[2] - plv[2]) * invDt;
-      if (Number.isFinite(ax) && Number.isFinite(ay) && Number.isFinite(az)) {
-        const ix = -cq[0], iy = -cq[1], iz = -cq[2], iw = cq[3];
-        const tx = 2 * (iy * az - iz * ay);
-        const ty = 2 * (iz * ax - ix * az);
-        const tz = 2 * (ix * ay - iy * ax);
-        const lx = ax + iw * tx + (iy * tz - iz * ty);
-        const lz = az + iw * tz + (ix * ty - iy * tx);
-        const rawLat = Math.max(-3.5, Math.min(3.5, lx / 9.81));
-        const rawLon = Math.max(-3.5, Math.min(3.5, lz / 9.81));
-        if (Number.isFinite(rawLat) && Number.isFinite(rawLon)) {
-          const gAlpha = snapCamera || dtSec <= 0 ? 1 : (1 - Math.exp(-12 * dtSec));
-          replayLatG += (rawLat - replayLatG) * gAlpha;
-          replayLonG += (rawLon - replayLonG) * gAlpha;
-        }
-      }
-    } else if (!sim.playing && dTicks <= 0) {
-      replayLatG = 0;
-      replayLonG = 0;
-    }
-    liveLatG = replayLatG;
-    liveLonG = replayLonG;
-  }
-
+  // Use the same 100 Hz history in both views. Camera motion keeps
+  // its comfort limit even when the measured acceleration goes higher.
+  const telemetryPanel = viewer ? telemetry.replayPanel(sim, !!(sim.wet ?? wet), telemetry.visible) : telemetry;
+  const liveLatG = telemetryPanel.viewLatG;
+  const liveLonG = telemetryPanel.viewLonG;
   poseWheels(prev, curr, alpha, sim, liveLatG);
   if (pitJackLift > 0.001) {
     for (let i = 0; i < 4; i++) {
@@ -12234,7 +12195,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       miniSectorEls[liveMiniCursor].style.setProperty("--miniPct", mPct + "%");
     }
   }
-  const telemetryPanel = viewer && telemetry.visible ? telemetry.replayPanel(sim, !!(sim.wet ?? wet)) : telemetry;
   if (telemetry.visible) telemetryPanel.draw(viewer ? null : ffb, now);
 
   // Slipstream TOW micro-bar (visible only when drafting an AI rival)
