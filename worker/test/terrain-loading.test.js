@@ -20,7 +20,7 @@ it("hands off each terrain map once while keeping the canvases and texture lifet
     expect(first.source).not.toBe(second.source);
     expect(first.image).not.toBe(second.image);
     expect(first.image.bytes.some(x => x)).toBe(true);
-    expect(Buffer.compare(first.image.bytes, second.image.bytes)).toBe(0);
+    expect(Buffer.compare(Buffer.from(first.image.bytes), Buffer.from(second.image.bytes))).toBe(0);
     first.image.bytes.fill(0);
     first.dispose();
     expect(second.image.bytes.some(x => x)).toBe(true);
