@@ -117,6 +117,25 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     copy(f, b + 36, b); rx(f, b + 36, -raise); rz(f, b + 36, g * out); ry(f, b + 36, -g * twist); // the forearm follows from here
     shoulder(f, b, at(2), b + 36, g);
     move(f, b + 36, 0, -UARM, 0); copy(f, b + 24, b + 36); rx(f, b + 24, -elbow * 0.5); rx(f, b + 36, -elbow);
+    // Preserve fabric on the outer elbow as the two sleeve sections
+    // fold together. Only the intermediate skin joint changes. The
+    // forearm, wrist and fingers keep their rigid transforms.
+    const e = Math.sin(elbow * 0.5) ** 2;
+    let dot = 0, skew = 0, scale = 0;
+    for (let j = 0; j < 3; ++j) {
+      const x = f[b + 12 + j];
+      dot += x * f[b + 24 + j];
+      skew += x * f[b + 30 + j];
+      scale += x * x;
+    }
+    const roll = 1 - clamp(dot / (scale || 1), -1, 1);
+    // Treat torsion and bend separately. A tightly wound sleeve
+    // gives more across the arm and less along the outer seam.
+    const relief = Math.max(0, 1 - (roll - 0.89) ** 2);
+    const cloth = e * (0.27 + 0.89 * relief) * (0.58 + 0.72 * e);
+    ry(f, b + 24, -0.16 * e * skew / (scale || 1));
+    move(f, b + 24, 0, 0, -0.013 * cloth);
+    widen(f, b + 24, 1 + 0.26 * e * roll * (1.2 - 0.32 * roll), 1, 1 + 0.28 * cloth);
     const w = b + 48;
     copy(f, w, b + 36); ry(f, b + 36, -g * h[0] * 0.45);
     move(f, w, 0, -WRIST, 0); ry(f, w, -g * h[0]); rz(f, w, g * h[1]);
@@ -130,6 +149,10 @@ export function bones(f, P, left, right, ground, up, face, legs = null, base = n
     ry(f, b, turned * 0.5); rz(f, b, g * (out - LEG_OUT) * 0.5); rx(f, b, -hip * 0.5);
     ry(f, b + 12, turned); rz(f, b + 12, g * out); rx(f, b + 12, -hip); copy(f, b + 24, b + 12); move(f, b + 24, 0, -THIGH, 0); copy(f, b + 36, b + 24);
     rx(f, b + 24, knee * 0.5); rx(f, b + 36, knee);
+    const fold = Math.sin(knee * 0.5) ** 2;
+    const pad = fold * (1.54 - 0.85 * fold);
+    move(f, b + 24, 0, 0, 0.009 * pad);
+    widen(f, b + 24, 1, 1 + 0.20 * fold * (1 - 0.81 * fold), 1 + 0.29 * pad);
     copy(f, b + 48, b + 36); move(f, b + 48, 0, -ANKLE, 0);
     if (legs && (legs[12] > 0 || legs[31 + side] > 0)) { const k = Math.max(legs[12], legs[31 + side]); rx(f, b + 48, legs[q + 4] * k + (up && k < 1 ? ankle(f, b + 48, ground, up) * (1 - k) : 0)); rz(f, b + 48, legs[q + 5]); settle(f, b + 48, legs, side); rz(f, b + 48, g * LEG_OUT * legs[31 + side]); }
     else if (up) rx(f, b + 48, ankle(f, b + 48, ground, up));
@@ -498,8 +521,14 @@ worldPosition = figHere;`);
   /** Which step of whom is drawn in this pass: by the size on the screen; a shadow is content with less. */
   _choose(renderer, camera, light) {
     const mesh = this.mesh, starts = mesh._multiDrawStarts, counts = mesh._multiDrawCounts, view = light || camera;
-    const end = mesh._multiDrawCount = this._shown ? CAP + this._shown : this.top;
-    if (!end) return;
+    const end = this._shown ? CAP + this._shown : this.top;
+    // A missing multi-draw extension turns every slot into a separate
+    // draw. Keep draw IDs stable for both shaders, but skip empty tails.
+    mesh._multiDrawCount = 0;
+    if (!end) {
+      if (!light) this.stats.triangles = this.stats.draws = 0;
+      return;
+    }
     this._planes.setFromProjectionMatrix(this._pv.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
     const e = camera.matrixWorld.elements, target = renderer.getRenderTarget(), high = target ? target.height : renderer.getDrawingBufferSize(this._size).y;
     const scale = high * 0.5 * camera.projectionMatrix.elements[5];
@@ -527,6 +556,7 @@ worldPosition = figHere;`);
       if (!light) r.step = step;
       const p = this.parts[held ? BODIES * STEPS + r.body * FINE + step : r.body * STEPS + step];
       starts[i] = p.start * 4; counts[i] = p.count; triangles += p.count / 3; draws++;
+      mesh._multiDrawCount = i + 1;
     }
     if (!light) { this.stats.triangles = triangles; this.stats.draws = draws; }
   }
