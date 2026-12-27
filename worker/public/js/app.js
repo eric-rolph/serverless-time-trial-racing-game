@@ -15,6 +15,7 @@ import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackMeshes, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { DriverFeedback } from "./pedal-guard.js";
 import { rimDeg } from "./onboard-motion.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -4049,6 +4050,7 @@ function resetChaseShake() {
 let ffb = null;
 let lastThrottle = 0;
 let lastBrake = 0;
+const _driverFeedback = new DriverFeedback();
 let lastSteer = 0;
 let lastRackNm = 0;
 let lastOffTrack = false;
@@ -10034,9 +10036,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ffbClipHoldSec = 0;
   }
   const timeSec = photo.active ? photo.sceneTime : now * 0.001;
-  // Unified keyboard + controller assist intervention getters (works on BOTH keyboard & gamepad!)
-  const tcActiveNow = !viewer && !idle && Boolean(input.tcIntervening);
-  const absActiveNow = !viewer && !idle && Boolean(input.absIntervening);
+  const matchForAudio=!viewer && online?.race?.phase==="live" ? online.race : null;
+  const pedals=_driverFeedback.read(matchForAudio?.world,matchForAudio?.seat,viewer ? null : input,
+    lastThrottle,lastBrake,idle,dtMs);
+  const tcActiveNow=pedals.tc;
+  const absActiveNow=pedals.active;
   const stabActiveNow = !viewer && !idle && (
     Math.abs(input.kCounterEnv) > 0.035 || Math.abs(input.padCounterEnv) > 0.035
   );
@@ -11608,9 +11612,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
     _audioExtras.brakeHeat = liveBrakeHeat;
-    const aidsNow = input.aidsFor(input.device);
-    _audioExtras.absEnabled = Boolean(aidsNow.enabled && aidsNow.abs);
-    _audioExtras.absActive = absActiveNow;
+    _audioExtras.absEnabled=pedals.enabled;
+    _audioExtras.absActive=pedals.active;
+    _audioExtras.absStroke=pedals.stroke;
+    _audioExtras.absRelief=pedals.relief;
+    _audioExtras.absAxle=pedals.axle;
     _audioExtras.handbrake = lastHandbrake;
     _audioExtras.draftLevel = draftLevelNow;
     _audioExtras.draftPan = isLiveAiRace() ? (aiRace.playerDraftPan ?? 0) : 0;
@@ -11634,7 +11640,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       idle || carDead ? 0 : scrapeInt, steam, burning ? engDmg : Math.min(engDmg, 0.7), idle ? 0 : curr.speed,
       isCockpitLike(cameraMode) ? 1 : cameraMode === "tcam" ? 0.35 : 0
     );
-    audio.update(curr, lastThrottle, sim, dtMs, idle, visualOffTrack, lastBrake,
+    audio.update(curr, pedals.gas, sim, dtMs, idle, visualOffTrack, pedals.brake,
       cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, liveBrakeHeat, _wallProx, undefined, _audioExtras);
     audio.updateRivals?.(netField && !idle ? netField.audio(camera.position, _camVel, audioCamRight) : aiFrame?.nearestAudio ?? null, cameraMode);
   }

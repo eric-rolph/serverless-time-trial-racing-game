@@ -58,10 +58,72 @@ export function rearHeat(sim) {
 
 /** Traction control and ABS for pedals that a foot, a trigger or a thumb moves:
  *  the pedal passes untouched until the tyres slip more than they should. */
-export class PedalGuard {
+// Feedback only. This does not participate in the controller or its state
+// stamp. Both axles share a single pedal. The one causing a release matters
+// to the driver but is not a command to an independent wheel cylinder.
+export class BrakeFeedback {
   constructor() { this.reset(); }
+  reset() {
+    this.stroke=0;
+    this.off();
+  }
+  off() {
+    this.enabled=this.active=this.releasing=false;
+    this.depth=this.kick=this.rate=this.axle=this.drop=this.peak=0;
+    this.elapsed=1;
+    this.applied=0;this.demand=0;
+  }
+  observe(previous, demand, applied, step, rear, dt, pedal = demand) {
+    if (!(dt>0) || !Number.isFinite(applied)) return;
+    previous=this.enabled?Math.min(previous,this.applied):previous;
+    this.enabled=true;
+    this.elapsed+=dt;
+    this.applied=applied;
+    this.demand=unit(pedal);
+    if (!(demand>.014)) {
+      this.depth=this.kick=this.peak=this.drop=this.axle=0;
+      this.active=this.releasing=false;
+      this.elapsed=1;
+      return;
+    }
+    // Count only a slip-driven pressure reduction below BOTH the previous
+    // pressure and the current driver/turn limit. Neither pedal travel,
+    // steering allowance nor an initial pressure ramp can trigger a valve.
+    const relieved=step<0 ? Math.max(0,Math.min(previous,demand)-applied) : 0;
+    this.drop=relieved;
+    const releasing=relieved>.12*dt;
+    if (releasing && !this.releasing && this.elapsed>=.026) {
+      if(this.elapsed<=.23)this.rate=1/this.elapsed;
+      else this.rate=0;
+      this.stroke=(this.stroke+1)&65535;
+      this.elapsed=0;
+      this.axle=rear?2:1;
+      this.peak=0;
+    }
+    this.releasing=releasing;
+    if (releasing) {
+      const strength=unit(relieved/(dt*13.8));
+      this.peak=Math.max(this.peak,strength);
+      this.depth=Math.max(strength,this.depth*(1-12*Math.min(.08,dt)));
+      this.axle=rear?2:1;
+    } else {
+      this.depth*=Math.max(0,1-51*dt);
+      if(this.depth<.01)this.depth=0;
+    }
+    this.kick=this.elapsed<.044 ? (.36+.64*this.peak)*(1-this.elapsed/.044) : 0;
+    this.active=releasing || this.kick>0 || this.depth>.052;
+    if(!this.active)this.axle=0;
+  }
+}
+
+export class PedalGuard {
+  constructor() {
+    this.feedback=new BrakeFeedback();
+    this.reset();
+  }
 
   reset() {
+    this.feedback.reset();
     this.gas = this.brake = this.rear = this.front = 0;
     this.gasShare = this.brakeShare = 1;
   }
@@ -94,8 +156,10 @@ export class PedalGuard {
       ? Math.min(14 * dt, (4 + room * 95) * dt - 5.5 * Math.max(0, rise))
       : Math.max(-14.5 * dt, room * 65 * dt - 2.8 * rise);
     const least = lock < 0.26 ? Math.min(want, wet ? 0.1 : 0.15) : 0;
+    const before=this.brake;
     this.brake = Math.max(least, Math.min(1, want + 0.12, this.brake + step));
     const out = Math.min(want, this.brake, pedalShare(use));
+    this.feedback.observe(before,Math.min(want,pedalShare(use)),out,step,lock>tel.frontLock,dt,want);
     this.brakeShare = want > 0.05 ? out / want : 1;
     return out;
   }
@@ -203,5 +267,38 @@ export class PedalGuard {
     out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20));
     out.yawRate = read(48);
     return out;
+  }
+}
+
+// Observe the pressure the seat actually received, including during a network stall.
+export class DriverFeedback {
+  constructor() {
+    this.world=null;
+    this.tick=-1;
+    this.age=0;
+  }
+  read(world,seat,input,gas,brake,idle,dtMs) {
+    const same=world && world===this.world && world.tick===this.tick;
+    this.age=same ? this.age+Math.max(0,dtMs) : 0;
+    this.world=world;
+    this.tick=world?.tick??-1;
+    const controls=world?.inputs?.[seat];
+    const guard=world?.pedals?.[seat]?.guard;
+    const feedback=world ? guard?.feedback : input?.brakeFeedback;
+    this.gas=world?(controls?.throttle??0)/65535:gas;
+    this.brake=world?(controls?.brake??0)/65535:brake;
+    // In online races use the accepted seat's pre-ABS sample. A local device
+    // may have advanced several packets while the world is still waiting.
+    const pedal=world?undefined:input?.brakePedal;
+    this.demand=unit(pedal ?? (feedback?.enabled ? feedback.demand : undefined) ?? this.brake);
+    this.enabled=!!feedback?.enabled;
+    this.active=!idle && this.enabled && !!feedback?.active && this.age<49;
+    this.stroke=feedback?.stroke??-1;
+    this.relief=this.active?Math.max(feedback.depth,.37*feedback.peak):0;
+    this.axle=this.active?feedback.axle:0;
+    this.kick=this.active?Math.max(0,feedback.kick-this.age/44):0;
+    this.rate=this.active?feedback.rate:0;
+    this.tc=!idle && !!(world ? guard && guard.gasShare<.94 : input?.tcIntervening);
+    return this;
   }
 }

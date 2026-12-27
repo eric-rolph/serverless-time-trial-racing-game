@@ -434,6 +434,14 @@ function target(param, value, now, time = 0.035, tol = 0.005) {
   param.setTargetAtTime(v, Math.max(0, finite(now, 0)), Math.max(0.001, finite(time, 0.035)));
 }
 
+function discrete(param,value,t) {
+  if (!param) return;
+  const state=about(param);
+  if (state.at===value) return;
+  setParamAt(param,value,t);
+  state.at=value;
+}
+
 function setParam(params, name, value, now, time = 0.02, tol = 0.005) {
   const map = params._byName || (params._byName = Object.create(null)), p = map[name] || (map[name] = params.get(name));
   if (p) target(p, value, now, time, tol);
@@ -5317,6 +5325,7 @@ export class EngineAudio {
     const threshHi = wet > 0.35 ? 0.16 : 0.21;
     const lockLo = wet > 0.35 ? 0.18 : 0.24;
     const heatSrc = brakeHeat ?? extras?.brakeHeat ?? null;
+    const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
     const extTireUtil = extras?.tireUtil ?? null;
     const extTireLoad = extras?.tireLoad ?? null;
     for (let c = 0; c < 4; c++) {
@@ -5339,9 +5348,17 @@ export class EngineAudio {
         cornerLoads[c] = clamp(finite(w.compression) / (front ? 0.046 : 0.057), 0, 1.35);
       }
       cornerRolls[c] = clamp(1 + sr, 0, 1);
-      const lk = fade(-sr, lockLo, 0.72);
+      // Use the individual contact patch. Coasting, free wheels and a stationary
+      // pedal test cannot produce a brake warning. Let rear handbrake slip speak.
+      const missing = w.detached || (detached & (1 << idx));
+      if (w.load === 0 || w.contact === false || missing) {
+        cornerLoads[c] = cornerSlips[c] = 0;
+      }
+      const rolling = !idle && !missing && cornerLoads[c] > .03 && speed > 10 / 3.6;
+      const resisting = brake > .005 || (!front && !!extras?.handbrake);
+      const lk = rolling ? fade(-sr, lockLo, 0.72) : 0;
       cornerLocks[c] = lk;
-      cornerPreLocks[c] = fade(-sr, threshLo, threshHi) * (1 - lk);
+      cornerPreLocks[c] = rolling && resisting ? fade(-sr, threshLo, threshHi) * (1 - lk) : 0;
       cornerTemps[c] = clamp(finite(sim?.tireTemp?.(idx), 80), 20, 140);
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
@@ -5366,9 +5383,10 @@ export class EngineAudio {
     const doppler = clamp(pitch * playbackRate, 0.6, 1.5);
     const cockpitBlend = cockpit ? 1 : tcam ? 0.35 : 0;
     const absEnVal = extras?.absEnabled === false ? 0 : 1;
-    const absActBoost = (absEnVal > 0 && extras?.absActive) ? 1 : 0;
-    const handbrakeAmt = clamp(finite(extras?.handbrake ? Number(extras.handbrake) : 0), 0, 1);
-    const rearLockVal = idle ? 0 : clamp(Math.max(cornerLocks[2], cornerLocks[3], handbrakeAmt * (brake > 0.05 || speed > 4 ? 0.9 : 0)), 0, 1);
+    const absActive = !idle && absEnVal>0 && !!extras?.absActive;
+    const pressure = absActive ? clamp(finite(extras?.absRelief,0)) : 0;
+    const stroke = clamp(Math.round(finite(extras?.absStroke,-1)),-1,65535);
+    const rearLockVal = idle ? 0 : Math.max(cornerLocks[2],cornerLocks[3]);
     if (this.brakeWorklet) {
       const bp = this.brakeWorklet.parameters;
       setParam(bp, "brake", brake, t, 0.008);
@@ -5379,13 +5397,16 @@ export class EngineAudio {
       setParam(bp, "loadR", cornerLoads[1], t, 0.016);
       setParam(bp, "heatL", this.brakeHeat[0], t, 0.04);
       setParam(bp, "heatR", this.brakeHeat[1], t, 0.04);
-      setParam(bp, "preLockL", clamp(Math.max(cornerPreLocks[0], absActBoost * 0.65 * cornerRolls[0]), 0, 1), t, 0.012);
-      setParam(bp, "preLockR", clamp(Math.max(cornerPreLocks[1], absActBoost * 0.65 * cornerRolls[1]), 0, 1), t, 0.012);
+      setParam(bp, "preLockL", cornerPreLocks[0], t, 0.006);
+      setParam(bp, "preLockR", cornerPreLocks[1], t, 0.006);
       setParam(bp, "wetness", wet, t, 0.06);
       setParam(bp, "surface", offTrack ? 0.25 : 1, t, 0.02);
       setParam(bp, "cockpit", cockpitBlend, t, 0.03);
       setParam(bp, "doppler", doppler, t, 0.02);
-      setParam(bp, "absEnabled", absEnVal, t, 0.010);
+      discrete(bp.get("absEnabled"),absEnVal,t);
+      discrete(bp.get("absStroke"),stroke,t);
+      discrete(bp.get("absRelief"),pressure,t);
+      discrete(bp.get("absAxle"),finite(extras?.absAxle,0),t);
       setParam(bp, "rearLock", rearLockVal, t, 0.012);
     } else if (this.brakes) {
       if (this.brakeLoop) {
@@ -5436,7 +5457,7 @@ export class EngineAudio {
       if (roadVoices) {
         const slipRatio = finite(wheel.slipRatio);
         const slip = cornerSlips[corner];
-        const lock = fade(-slipRatio, lockLo, 0.72);
+        const lock = cornerLocks[corner];
         const preLock = cornerPreLocks[corner];
         const temp = finite(sim?.tireTemp?.(index), 80);
         const grip = moving * load * (offTrack ? 0.28 : 1);
@@ -5625,8 +5646,14 @@ export class EngineAudio {
       setParam(tp, "lockFR", cornerLocks[1], t, 0.012);
       setParam(tp, "lockRL", cornerLocks[2], t, 0.012);
       setParam(tp, "lockRR", cornerLocks[3], t, 0.012);
-      setParam(tp, "preLockFL", cornerPreLocks[0], t, 0.012);
-      setParam(tp, "preLockFR", cornerPreLocks[1], t, 0.012);
+      setParam(tp, "preLockFL", cornerPreLocks[0], t, 0.006);
+      setParam(tp, "preLockFR", cornerPreLocks[1], t, 0.006);
+      setParam(tp, "preLockRL", cornerPreLocks[2], t, 0.006);
+      setParam(tp, "preLockRR", cornerPreLocks[3], t, 0.006);
+      setParam(tp, "tempFL", cornerTemps[0], t, 0.08);
+      setParam(tp, "tempFR", cornerTemps[1], t, 0.08);
+      setParam(tp, "tempRL", cornerTemps[2], t, 0.08);
+      setParam(tp, "tempRR", cornerTemps[3], t, 0.08);
       setParam(tp, "tempF", 0.5 * (cornerTemps[0] + cornerTemps[1]), t, 0.08);
       setParam(tp, "tempR", 0.5 * (cornerTemps[2] + cornerTemps[3]), t, 0.08);
       setParam(tp, "bumpL", bumpLVal, t, 0.016);
