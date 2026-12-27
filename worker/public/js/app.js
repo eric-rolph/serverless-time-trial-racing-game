@@ -48,7 +48,7 @@ import { driverPage } from "./driver-page.js";
 import { useNames } from "./first-steps.js";
 import { GapPill, OneMessage, besideOrBehind, flankWarning, rearWarning, raceSector, signedSplit as signed, splitClass } from "./race-display.js";
 import { get, holdExtras, LOW_PICTURES, onRetry, stageSceneryWith } from "./loader.js";
-import { startPrograms } from "./startup-shaders.js";
+import { startupQueue } from "./startup-shaders.js";
 import { nearStage } from "./people-near.js";
 import { guardFrames, letLostObjectsGo } from "./frame-guard.js";
 import { tracksidePictures } from "./trackside-tex.js";
@@ -63,7 +63,7 @@ import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
 import { STOCK, validSetup } from "./car-setup.js";
-import { inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
+import { buildWorldLayout, inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
@@ -265,6 +265,8 @@ const pictureStore = { get: storageGet, set: storageSet }, graphicsCard = cardOf
 if (handheld()) postFx.limitSamples(0); // its dots are too small to need it, and its memory too slow
 postFx.setWay(asked.get("way") ?? wayFor(pictureStore, graphicsCard));
 let postFxEnabled = storageGet("sttr-postfx") !== "false";
+const early = !handheld() && postFxEnabled && postFx.enabled
+  ? startupQueue(renderer, camera, scene, postFx, () => !lostEarly) : null;
 
 // Keep the boot barrier: hand control to the browser between CPU-heavy
 // stages, then finish every part before adding the finished scene.
@@ -283,6 +285,11 @@ async function buildDuringLoad(build) {
 await loading("track", "Laying the track surface…");
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
+early?.roots(trackGroup);
+// Plan the circuit while its pictures are arriving and before the car's
+// shader batch competes with this calculation. Reuse the same layout below.
+if (early) await loadingBreak(0.97);
+const plannedLayout = early ? buildWorldLayout(track, trackHash) : null;
 // Trackside dressing — trees, tire barriers, gantry, brake boards — all
 // seeded from the track hash so placement is deterministic per track.
 await loading("assets", "Fetching the car and the mountains…");
@@ -294,13 +301,11 @@ let carPaint = cleanPaint(null); // the player's own paint: "team" three times i
 try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
 let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
 const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
-if (!handheld() && postFxEnabled && postFx.enabled && !lostEarly) {
-  try {
-    startPrograms(renderer, camera, scene, postFx._sceneRT, trackGroup, car);
-  } catch (error) { console.warn("Early shader preparation deferred to the grid", error); }
-}
+early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
-const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain }));
+const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
+  { prepare: early?.scenery, plannedLayout }));
+if (early) performance.mark("startup:early-programs", { detail: renderer.info.programs.length });
 scene.add(ambience);
 track.resetTrackEvolution?.();
 const raceDayWorldGroup = ambience.children.find(
