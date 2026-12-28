@@ -97,7 +97,7 @@ def stitch(points, normals, sleeve, hand):
 
 def simplify(points, faces, locked, budget, normals):
     # Weld positions only for the topology test. A surviving corner keeps
-    # its own texture coordinate, normal and bone weights. End-point
+    # its original normal and bone weights. UVs are refitted later. End-point
     # collapses preserve the artist's grip and the clearance at the wrist.
     source = collections.defaultdict(set)
     for face in faces:
@@ -229,6 +229,67 @@ def lip(points, body, arrays, faces, target):
         return
     raise ValueError("No central lip triangle on " + body["name"])
 
+def hand_uv(arrays, reference, triangles):
+    """Transfer the original medium-detail skin, including both UV seams.
+
+    The low-poly forearm occupies two panels in the mask atlas. A seam
+    triangle joining its edge to a finger from the fine mesh would otherwise
+    interpolate over unrelated garments. Use one panel per face and split
+    shared corners only for UVs. All skinning and contact data stay intact.
+    """
+    pos, uv, nrm = arrays["pos"], arrays["uv"], arrays["nrm"]
+    panels = collections.defaultdict(list)
+    for i in reference:
+        # The sheet has two rows of people, each with two arm panels.
+        panels[pos[i][0] > 0, (uv[i][1] >> 14) & 1].append(i)
+
+    samples = {}
+    for v in sorted({i for t in triangles for i in t}):
+        for panel in (0, 1):
+            # Include a small normal penalty so the back and palm take
+            # different panels even at the thin end of a finger. In packed
+            # units a 90 degree difference counts like 19 mm of distance.
+            pool = panels[pos[v][0] > 0, panel]
+            dist = []
+            for j in pool:
+                d = sub(pos[v], pos[j])
+                dn = sub(nrm[v], nrm[j])
+                dist.append((dot(d, d) + 3 * dot(dn, dn), j))
+            dist.sort()
+            near = dist[:4]
+            weights = [1 / (d + 1) for d, _ in near]
+            xy = tuple(round(sum(w * uv[i][k] for w, (_, i) in zip(weights, near))
+                             / sum(weights)) for k in range(2))
+            samples[v, panel] = dist[0][0], xy
+
+    corners = {}
+
+    def corner(v, panel):
+        xy = samples[v, panel][1]
+        if uv[v][:2] == xy:
+            return v
+        if (v, panel) not in corners:
+            corners[v, panel] = len(pos)
+            for name, field in arrays.items():
+                field.append(xy + field[v][2:] if name == "uv" else field[v])
+        return corners[v, panel]
+
+    fitted = []
+    for tri in triangles:
+        panel = min((0, 1), key=lambda k: sum(samples[v, k][0] for v in tri))
+        mapped = tuple(corner(v, panel) for v in tri)
+        # A continuous strip on the 1920 x 768 masks runs around 100
+        # pixels per metre. Allow foreshortening and sub-texel edges,
+        # but reject any collapsed edge that jumps across the atlas.
+        for a, b in edges(mapped):
+            du = (uv[a][0] - uv[b][0]) * 1920 / 65535
+            dv = (uv[a][1] - uv[b][1]) * 768 / 65535
+            delta = sub(pos[a], pos[b])
+            if du*du + dv*dv > 1 + (512 * 2 / 32767)**2 * dot(delta, delta):
+                raise ValueError("Discontinuous hand UV")
+        fitted.append(mapped)
+    return fitted
+
 def rebuild(raw, body, budget, anchors, lip_yz):
     arrays = {name: [] for name in FIELDS if name != "idx"}
     layers = []
@@ -241,6 +302,8 @@ def rebuild(raw, body, budget, anchors, lip_yz):
         off, n = model["idx"]
         idx = raw[off:].cast("H")[:n]
         arm = [a[1] if a[0] == 0 else 0 for a in arrays["ex"]]
+        if level == 1:
+            reference = [i for i in range(base, len(arm)) if arm[i] >= 60]
         keep = []
         for i in range(0, n, 3):
             face = tuple(base + k for k in idx[i:i + 3])
@@ -271,6 +334,7 @@ def rebuild(raw, body, budget, anchors, lip_yz):
     if any(sum(dot(normal(*(points[v] for v in tri)), arrays["nrm"][j])
                for j in tri) <= 0 for tri in seam):
         raise ValueError("Inward seam on " + body["name"])
+    faces = body_faces + hand_uv(arrays, reference, seam + fingers)
     used = sorted({v for tri in faces for v in tri})
     mapping = {v: i for i, v in enumerate(used)}
     data = {k: [c for v in used for c in array[v]] for k, array in arrays.items()}
