@@ -160,6 +160,39 @@ describe("crowd-mesh", () => {
     }
   });
 
+  it("keeps every concession with its owner through a lens cut, evacuation and reset", () => {
+    const { crowd, see, step } = world();
+    const pairs = [[/near bodies/, /Crowd food and drink/], [/middle bodies/, /Crowd distant concessions/]];
+    const check = (pos) => {
+      step();
+      see(pos, [10, 4, 5]);
+      let servings = 0;
+      for (const [people, meals] of pairs) {
+        const body = findMesh(crowd.group, people).geometry;
+        const prop = findMesh(crowd.group, meals).geometry;
+        const a = body.attributes.iA.data.array, b = prop.attributes.iA.data.array;
+        let count = 0;
+        for (let i = 0; i < body.instanceCount * REC; i += REC) {
+          const flags = a[i+FLAGS];
+          if (!(flags & 256) || !(flags & 4)) continue;
+          expect(flags & (1024 | 2048 | 4096)).toBe(0);
+          const start = count++ * REC;
+          expect(b.subarray(start, start + REC)).toEqual(a.subarray(i, i + REC));
+        }
+        expect(prop.instanceCount).toBe(count);
+        servings += count;
+      }
+      expect(servings).toBeGreaterThan(0);
+    };
+    check([10,4,-11]);
+    check([10,4,-45]);
+    crowd.smashArea(10,3,-3,6);
+    step(1/60, 100);
+    check([10,4,-11]);
+    crowd.restore();
+    check([10,4,-11]);
+  });
+
   it("has watertight indexed bodies within their triangle budgets, facing outward", () => {
     const { crowd } = world(), seen = {};
     crowd.group.traverse((o) => {

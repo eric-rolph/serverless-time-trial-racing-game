@@ -18,6 +18,7 @@ import * as THREE from "../vendor/three.module.js";
 import { atmoCacheKey } from "./lighting.js";
 import { get, sceneryImage, stageScenery, FOR_EXTRAS } from "./loader.js";
 import { unpacked } from "./packed.js";
+import { GRASP_GLSL } from "./people-grasp.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 
 /** Soft dark ellipses, laid on the ground. */
@@ -61,7 +62,7 @@ export const nearStage = {
 };
 
 // Flag bits: those of crowd-mesh.js, and two of its own.
-const F = { LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, KID: 512, SMASHED: 32768, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288, APRON: 1048576, BACKWARDS: 2097152, OPEN_GROUND: 4194304 };
+const F = { LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, CUP: 256, KID: 512, SMASHED: 32768, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288, APRON: 1048576, BACKWARDS: 2097152, OPEN_GROUND: 4194304 };
 const HEAD = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
 export const BODIES = ["man", "woman", "child", "heavy", "elder", "jacket", "dress"];
 const BODY = Object.fromEntries(BODIES.map((name, i) => [name, i]));
@@ -104,7 +105,7 @@ const isGrey = (hair) => { const r = Math.floor(hair / 65536), b = hair % 256; r
 
 /**
  * Give everybody of a stand a face that nobody within a few seats has. It is kept in the free bits 10 to 14 of `kinds`
- * (face + 1), so it stays with the person wherever the record is copied to.
+ * (face + 1). Bits 15–17 carry the matching detailed body to the prop shader.
  */
 export function assignFaces(records, count, REC) {
   const grid = new Map(), near = new Uint8Array(FACES.length), CELL = 3.2;
@@ -122,7 +123,9 @@ export function assignFaces(records, count, REC) {
       }
     }
     const face = pickFace({ kid: fl & F.KID, slight: fl & F.SLIGHT, skin: records[o + 11], beard: (kinds >> 9) & 1, grey: isGrey(records[o + 12]), seed: records[o + 4] }, near);
-    records[o + 17] = kinds + (face + 1) * 1024;
+    const body = bodyOf({ kid: fl & F.KID, slight: fl & F.SLIGHT, flags: fl, design: kinds & 15,
+      grey: isGrey(records[o + 12]), girth: records[o + 18], gown: (fl & F.SHORTS) && records[o + 10] === records[o + 8] });
+    records[o + 17] = kinds | ((face + 1) << 10) | (body << 15);
     const k = key(x, y, z), list = grid.get(k);
     if (list) list.push(records[o], records[o + 1], records[o + 2], face); else grid.set(k, [records[o], records[o + 1], records[o + 2], face]);
   }
@@ -211,10 +214,18 @@ vec3 nUnpack(float f) {
 float nHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
 
 int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
+${GRASP_GLSL}
 float nCurl = 0.0;
+vec2 nLap = vec2(0.0);
 void nearBone(int k, int row, out vec3 o, out mat3 M) {
   vec3 y, z;
-  if (nFrom == 0) { vec4 origin = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0); o = origin.xyz; nCurl = origin.w; y = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0).xyz; }
+  if (nFrom == 0) {
+    vec4 origin = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0);
+    vec4 up = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0);
+    vec4 ahead = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0);
+    o = origin.xyz; y = up.xyz; z = ahead.xyz;
+    nCurl = origin.w; nLap = vec2(up.w, ahead.w);
+  }
   else if (nFrom == 2) { o = texelFetch(uPoseDay, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseDay, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseDay, ivec2(k * 3 + 2, row), 0).xyz; }
   else { o = texelFetch(uPoseLife, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0).xyz; }
   y -= o; z -= o;
@@ -277,11 +288,22 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     nearBone(k, row, o, M);
     vec4 b0 = texelFetch(uBodies, ivec2(k * 3, body), 0), b1 = texelFetch(uBodies, ivec2(k * 3 + 1, body), 0), b2 = texelFetch(uBodies, ivec2(k * 3 + 2, body), 0), q = vec4(p, 1.0);
     vec3 l = vec3(dot(b0, q), dot(b1, q), dot(b2, q));
+    vec3 standBind = l;
     if (k == 2) l *= vec3(1.0 + 0.09 * (fract(seed * 57.3) - 0.5), 1.0 + 0.05 * (fract(seed * 91.9) - 0.5), 1.0 + 0.05 * (fract(seed * 23.7) - 0.5));
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
-    if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
+    if (nFrom == 0 && k == 6 && (fl & ${F.CUP}) != 0 && arm > 1.91) {
+      // A seated patron keeps the serving in hand from rest to the lips.
+      // Here the alpha carries wrist pitch. The prop scales with its owner.
+      vec3 bindNormal = ln;
+      lifeGrasp(body, -1.0, 1.0, 1.0, standBind, bindNormal, l, ln);
+      float s = nCurl * smoothstep(1.91, 2.20, arm);
+      float c = sqrt(max(0.0, 1.0 - s*s));
+      mat2 bend = mat2(c, s, -s, c);
+      l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
+      ln.yz = bend * ln.yz;
+    } else if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
       // Bend the fingers towards the palm, leaving the wrist in the
       // forearm frame. The pose texture carries grip in its spare alpha.
       float side = k == 4 ? 1.0 : -1.0;
@@ -291,6 +313,15 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
+    }
+    if (nFrom == 0 && (k == 4 || k == 6) && arm > 1.91 && any(notEqual(nLap, vec2(0.0)))) {
+      // The hand changes direction at the cuff, not at the elbow.
+      vec2 a = nLap * smoothstep(1.91, 2.20, arm), c = cos(a), s = sin(a);
+      mat2 pitch = mat2(c.x, s.x, -s.x, c.x), turn = mat2(c.y, s.y, -s.y, c.y);
+      l.y += 0.241;
+      l.yz = turn * l.yz; l.xy = pitch * l.xy;
+      ln.yz = turn * ln.yz; ln.xy = pitch * ln.xy;
+      l.y -= 0.241;
     }
     pos += w[i] * (o - here + M * (show ? l : vec3(0.0)));
     sum += w[i];
@@ -1024,7 +1055,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   function fromCrowd(i) {
     const A = pool.array, o = i * REC, kinds = Math.round(A[o + 17]), head = (kinds >> 6) & 7, fl = A[o + 6], kid = fl & F.KID, slight = fl & F.SLIGHT, skin = A[o + 11], hair = A[o + 12], seed = A[o + 4];
     const mark = (kinds >> 10) & 31, grey = isGrey(hair), face = mark ? mark - 1 : pickFace({ kid, slight, skin, beard: (kinds >> 9) & 1, grey, seed }), design = kinds & 15, girth = A[o + 18];
-    const body = bodyOf({ kid, slight, girth, design, flags: fl, grey, gown: slight && fl & F.SHORTS && A[o + 10] === A[o + 8] });
+    const body = mark ? (kinds >> 15) & 7 : bodyOf({ kid, slight, girth, design, flags: fl, grey, gown: slight && fl & F.SHORTS && A[o + 10] === A[o + 8] });
     hairAndHat(head, { kid, slight, face, tone: toneOf(skin), seed, dark: luma(hair) < 0.05 }, pair);
     person[0] = seed; person[1] = (fl & 1048575) | (head === HEAD.BACKWARDS ? F.BACKWARDS : 0) | ((fl & 3) > 1 ? F.OPEN_GROUND : 0); person[2] = A[o + 7]; person[3] = A[o + 1];
     person[4] = A[o + 8]; person[5] = A[o + 9]; person[6] = A[o + 10]; person[7] = skin;

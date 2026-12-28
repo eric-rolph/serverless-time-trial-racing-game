@@ -25,15 +25,17 @@ describe("faces", () => {
     for (let i = 0; i < n; i++) a.set([(i % 40) * 0.55, Math.floor(i / 40) * 0.42, Math.floor(i / 40) * 0.8, 0, Math.abs(x(i)), 0, i % 2 ? 262144 : 0, 1, 0, 0, 0, i % 3 ? LIGHT : DARK, 0x305040, 0, 0, 0, 0, 5 + (i % 3) * 64, 0, 0], i * REC);
     const before = a.slice();
     assignFaces(a, n, REC);
+    const face = i => (a[i * REC + 17] >> 10) & 31;
     let same = 0;
     for (let i = 0; i < n; i++) {
       const kinds = a[i * REC + 17];
       expect(kinds & 1023).toBe(before[i * REC + 17]);
-      expect(kinds >> 10).toBeGreaterThan(0);
+      expect(face(i)).toBeGreaterThan(0);
+      expect(kinds >> 15).toBe(i % 2);
       for (let k = 0; k < REC; k++) if (k !== 17) expect(a[i * REC + k]).toBe(before[i * REC + k]);
-      if (i % 40 && a[(i - 1) * REC + 17] >> 10 === kinds >> 10) same++;
-      if (i % 40 > 1 && a[(i - 2) * REC + 17] >> 10 === kinds >> 10) same++;
-      if (i >= 40 && a[(i - 40) * REC + 17] >> 10 === kinds >> 10) same++;
+      if (i % 40 && face(i - 1) === face(i)) same++;
+      if (i % 40 > 1 && face(i - 2) === face(i)) same++;
+      if (i >= 40 && face(i - 40) === face(i)) same++;
     }
     expect(same).toBe(0);
   });
