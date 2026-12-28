@@ -45,6 +45,25 @@ class SilentContext {
   resume = vi.fn(async () => { this.state = "running"; });
 }
 
+it("cuts only score and menu ambience during a serious incident", () => {
+  sound.setScene("results");
+  expect(sound.musicOut.gain.value).toBeGreaterThan(0);
+  sound.setScene("results", "incident");
+  expect(sound.musicOut.gain.value).toBe(0);
+  expect(sound.menuAir.gain.value).toBe(0);
+  sound.setStill(false);
+  for (const view of ["drive", "replay"]) {
+    sound.setScene(view, "incident");
+    expect(sound.playback.gain.value).toBe(1);
+    expect(sound.crowdGate.gain.value).toBe(1);
+    expect(sound.musicOut.gain.value).toBe(0);
+  }
+  sound.setScene("grid", "drive");
+  expect(sound.musicOut.gain.value).toBe(0);
+  sound.setScene("menu");
+  expect(sound.musicOut.gain.value).toBeGreaterThan(0);
+});
+
 let sound, state, sim, gear;
 beforeEach(() => {
   vi.stubGlobal("AudioContext", SilentContext);

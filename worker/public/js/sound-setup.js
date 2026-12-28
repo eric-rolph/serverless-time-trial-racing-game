@@ -105,7 +105,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   // Music is a file of its own: nobody who has it off, or has not touched the page yet, loads it
   async function playMusic() {
     const wanted = prefs.music && !demo;
-    if (music) { music.setOn(wanted); sound.musicOn = wanted && music.setScene(sound.scene); return; }
+    if (music) { music.setOn(wanted); sound.musicOn = music.setScene(sound.score) && wanted; return; }
     if (!wanted || !touched || musicAsked || sound.muted) return;
     musicAsked = true;
     try {
@@ -114,7 +114,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
       if (!(await player.load())) return;
       music = player;
       music.setOn(prefs.music && !demo);
-      sound.onScene(scene => { sound.musicOn = music.setScene(scene) && music.on; });
+      sound.onScene((_, cue) => { sound.musicOn = music.setScene(cue) && music.on; });
     } catch { musicAsked = false; }
   }
   // Everything is built while the game loads. The first touch only has to let it run.

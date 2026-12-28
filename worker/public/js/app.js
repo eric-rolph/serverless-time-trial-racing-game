@@ -71,6 +71,7 @@ import { buildWorldLayout, inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
+import { SessionScore } from "./session-score.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { TAILPIPE } from "./car-size.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
@@ -2381,6 +2382,7 @@ engineer.setVoiceClips(voiceClips);
 // ---- What a hard blow does to people (aftermath.js): who is hurt, who steers no more, how far the camera stands off, when a
 // race stops. It reads the simulation and never writes to it; inputs that are let go are recorded as they were given.
 const after = new Aftermath(), narrowEar = new NarrowEar(audio);
+const score = new SessionScore();
 keepSolemn(after, { audio, engineer });
 const _heat = { flames: 0, smoke: 0 }, _seat = new THREE.Vector3(), _afterIn = { speed: 0, flames: 0, smoke: 0, out: false, care: 0 }, _earIn = { alive: true, awake: true };
 const _loose = Array.from({ length: 14 }, () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, r: 0.3, mass: 8, hard: 0.8 }));
@@ -2399,6 +2401,7 @@ if (crowdLife?.casualties) {
 }
 function resetAftermath(race) {
   after.start({ track: trackHashHex, race });
+  score.reset();
   _afterLine = ""; _afterLook = _afterWait = _afterWide = _saidUntil = 0; _afterRed = _afterMenu = _helped = false;
 }
 /** Wheels, wings and panels in the air: what they hit is up to casualties.js. */
@@ -2553,7 +2556,7 @@ const aiRace = new AIRaceManager(track, {
     if (d.who !== "player") return;
     if (d.seconds) showOverlay(`+${d.seconds} s`, { color: "var(--bad)", fontSize: "44px", hideAfterMs: 1800 });
     if (!_hurtShown) setStatus(d.text, d.seconds ? "bad" : "warn"); // it stands on the result page as well
-    engineer.emitExternal?.(d.text, "race-control");
+    engineer.notifySteward(d);
   },
   onRedFlag: () => showOverlay("Red flag", { color: "var(--bad)", hideAfterMs: 4000 }),
   onRadio: (msg, src, code) => {
@@ -3844,7 +3847,7 @@ function closeFinishFilm() {
   camera.up.set(0, 1, 0);
   camera.userData.tvDidCut = true;
   snapCamera = snapLens = true;
-  audio.setScene(soundScene());
+  syncSoundScene();
 }
 function playFinishFilm(result, label, openResults) {
   const pit = ambience.userData.pitLane;
@@ -3936,7 +3939,7 @@ function drawFinishFilm(now, dtMs) {
   ambience.userData.setCrowdCheer?.(film.result.joy * pulse);
   ambience.userData.setCrowdReaction?.({ waveActive: wave ? film.result.joy : 0,
     wavePhase: wave ? .27 + .205 * dtReveal : 0 });
-  audio.setScene("replay");
+  syncSoundScene("replay", true);
   audio.setStill(!t.rpm);
   if (!audio.muted && t.rpm) {
     _rrAudioRpm = t.rpm;
@@ -5158,6 +5161,9 @@ function syncFfbHighRatePump() {
   if (activeDrive) ffb.startHighRatePump?.(5);
   else ffb.stopHighRatePump?.();
 }
+function syncSoundScene(scene = soundScene(), isFinish = false) {
+  audio.setScene(scene, score.cue(scene, after, rescue?.medical, carGivenUp, countdownMs, isFinish));
+}
 function soundScene() {
   if (viewer || raceReplayViewer) return "replay";
   if (hold) return frozen && !carGivenUp ? "results" : "pause";
@@ -5176,7 +5182,7 @@ function holdSession() {
   haptics.stop();
   dualSense?.stop();
   engineer.setStill(true);
-  audio.setScene(soundScene());
+  syncSoundScene();
 }
 function releaseSession() {
   // A dialog's close event can arrive after the next dialog has opened.
@@ -5190,7 +5196,7 @@ function releaseSession() {
   // so a new press after dismissal can already be waiting for the next tick.
   input.resetSmoothing();
   audio.resume();
-  audio.setScene(soundScene());
+  syncSoundScene();
   syncFfbHighRatePump();
   padReady = false;
 }
@@ -10083,7 +10089,7 @@ function drawRaceReplayFrame(now, dtMs) {
     if (crowdLife.casualties) crowdLife.casualties.replaying = true;
     stepCrowdLife(Math.min(0.05, Math.max(0, crowdDt)), !rv.playing);
   }
-  audio.setScene("replay");
+  syncSoundScene("replay");
   if (rv.playing && !audio.muted) {
     audio.setStill(false);
     const focusInPit = (focusSlot.flags & 1) !== 0;
@@ -12074,7 +12080,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (clip.recording) clipFrame();
 
   // Audio follows the current frame with full physics-coupled tires, brakes, marbles, DRS, slipstream & pit-limiter.
-  audio.setScene(soundScene());
+  syncSoundScene();
   audio.setStill(!started || (!!viewer && !sim.playing));
   if (!audio.still) {
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
