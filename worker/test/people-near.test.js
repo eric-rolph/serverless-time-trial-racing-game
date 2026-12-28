@@ -220,6 +220,31 @@ describe("who is drawn", () => {
     expect(near.adopt(walkers(2))).toBe(null);
   });
 
+  it("keeps both shoes and all four wheels on their own concrete step in one contact pass", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 10);
+    const shade = near.root.getObjectByName("Shade below people");
+    // The remaining eight are on grass and get the existing ground shade.
+    pool.array[4 * REC + 6] = 4 | 8;
+    pool.array[5 * REC + 6] = 4 | 8192;
+    pool.array[5 * REC + 1] = 0.49;
+    near.choose(cam, 12, 1, 1);
+    expect(shade.visible).toBe(true);
+    expect(shade.count).toBe(6);
+    const values = Array.from(shade.geometry.getAttribute("aDark").array.slice(0, shade.count));
+    expect(values.map(v => -v - 1).sort((a,b) => a - b)).toEqual([32,33,42,43,44,45]);
+    values.forEach((v,i) => {
+      const row = (-v - 1) >> 3;
+      expect(shade.instanceMatrix.array[i*16 + 13]).toBeCloseTo(pool.array[row*REC + 1] + .006);
+    });
+    near.hide();
+    expect(shade.visible).toBe(false);
+    pool.count = 0;
+    near.choose(cam, 12, 1, 1);
+    expect(shade.count).toBe(0);
+  });
+
   it("draws everybody of the near pool once, eight of them finely, in one call", () => {
     const { pool, near, cam } = stage();
     near.use(file(), {});

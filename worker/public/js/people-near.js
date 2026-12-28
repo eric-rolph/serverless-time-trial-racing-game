@@ -22,14 +22,56 @@ import { GRASP_GLSL } from "./people-grasp.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 
 /** Soft dark ellipses, laid on the ground. */
-function shadeMaterial() {
+function shadeMaterial(poses) {
   const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.name = "Shade below people";
   mat.userData.atOnce = true;
-  mat.customProgramCacheKey = () => "PeopleShade_v2";
+  mat.customProgramCacheKey = () => "PeopleShade_v3";
   mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aDark;\nvarying vec3 vShade;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvShade = vec3(position.xz, aDark);");
-    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vShade;").replace("#include <color_fragment>", "float rest = max(1.0 - dot(vShade.xy, vShade.xy), 0.0);\ndiffuseColor.a = vShade.z * smoothstep(0.0, 0.85, rest);");
+    shader.uniforms.uPoseCrowd = poses;
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>
+attribute float aDark;
+attribute vec4 aDeck; // stand origin x/z, trackward unit vector
+uniform sampler2D uPoseCrowd;
+varying vec4 vShade;`).replace("#include <begin_vertex>", `#include <begin_vertex>
+vShade = vec4(position.xz, aDark, 2.0);
+if (aDark < 0.0) {
+  // Read the very same ankle or pelvis pose as the detailed mesh.
+  // An invisible body has a collapsed basis and no contact shadow.
+  int packedShadow = int(-aDark) - 1;
+  int id = packedShadow & 7, row = packedShadow >> 3;
+  bool wheel = id >= 2;
+  int joint = wheel ? 0 : (id == 0 ? 27 : 36);
+  vec3 anchor = texelFetch(uPoseCrowd, ivec2(joint, row), 0).xyz;
+  vec3 ahead = texelFetch(uPoseCrowd, ivec2(joint+2, row), 0).xyz - anchor;
+  float size = length(ahead);
+  vec2 forward = ahead.xz / max(0.001, length(ahead.xz));
+  vec2 across = vec2(forward.y, -forward.x);
+  vec2 centre = anchor.xz, scale;
+  float opacity;
+  if (wheel) {
+    float side = (id & 1) == 0 ? 1.0 : -1.0;
+    bool rear = id < 4;
+    centre += across * side * (rear ? 0.285 : 0.211) + forward * (rear ? -0.055 : 0.275);
+    scale = rear ? vec2(0.095, 0.196) : vec2(0.068, 0.102);
+    opacity = rear ? 0.49 : 0.41;
+  } else {
+    float height = anchor.y - instanceMatrix[3].y - 0.070 * size;
+    centre += forward * 0.095 * size;
+    scale = vec2(0.13, 0.214) * size;
+    opacity = 0.46 * (1.0 - smoothstep(0.01, 0.14, height));
+  }
+  transformed.xz = centre + across * scale.x * position.x + forward * scale.y * position.z;
+  float d = distance(cameraPosition, vec3(centre.x, instanceMatrix[3].y, centre.y));
+  vShade.z = opacity * smoothstep(0.18, 0.70, size) * (1.0 - smoothstep(13.0, 19.0, d));
+  // Clip to this tread so a moving heel cannot shade thin air.
+  vShade.w = dot(transformed.xz - aDeck.xy, aDeck.zw) - 0.0636;
+}`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec4 vShade;").replace("#include <color_fragment>", `
+float rest = max(1.0 - dot(vShade.xy, vShade.xy), 0.0);
+float falloff = vShade.w > 1.5 ? smoothstep(0.0, 0.85, rest)
+  : rest * rest * rest * (1.0 - smoothstep(0.50, 0.53, abs(vShade.w)));
+diffuseColor.a = vShade.z * falloff;`);
   };
   return mat;
 }
@@ -745,7 +787,12 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   cast.onAfterRender = () => { cast._multiDrawCount = casting; };
   root.add(cast);
   // Where a body is close to the ground the light does not get under it: without this, whoever lies or kneels seems to float.
-  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(), SHADE_MAX), dark = new THREE.InstancedBufferAttribute(new Float32Array(SHADE_MAX), 1);
+  const shadeCapacity = SHADE_MAX + 320;
+  let actorShades = 0;
+  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(own.uPoseCrowd), shadeCapacity);
+  const dark = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity), 1);
+  const deck = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity * 4), 4);
+  shade.geometry.setAttribute("aDeck", deck);
   shade.name = "Shade below people";
   shade.geometry.setAttribute("aDark", dark);
   shade.frustumCulled = shade.matrixAutoUpdate = shade.castShadow = shade.receiveShadow = shade.visible = false;
@@ -779,8 +826,24 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
       dark.array[n++] = 0.36 + 0.36 * low;
     }
-    shade.count = n; shade.visible = n > 0;
+    actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
+  }
+  // Stand contacts share the existing translucent pass. Rows with a
+  // negative darkness encode a pose index plus either a shoe or a tyre.
+  const stamp = new THREE.Matrix4();
+  function shadeStand(i, count) {
+    const a = pool.array, o = i * REC, flags = a[o + 6];
+    if (flags & 2 || count + 4 > shadeCapacity) return count;
+    const wheels = flags & 8192;
+    const fx = Math.sin(a[o+3]), fz = Math.cos(a[o+3]);
+    stamp.makeTranslation(0, a[o+1] + .006, 0);
+    for (let slot = wheels ? 2 : 0; slot < (wheels ? 6 : 2); slot++) {
+      shade.setMatrixAt(count, stamp);
+      deck.setXYZW(count, a[o], a[o+2], fx, fz);
+      dark.array[count++] = -(i * 8 + slot + 1);
+    }
+    return count;
   }
   function castShadows() {
     casting = 0;
@@ -1130,12 +1193,17 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     let border = far;
     for (let b = 0, sum = 0; b < bins.length; b++) if ((sum += bins[b]) > PLAIN_MAX) { border = (b / bins.length) * far; break; }
     plainR += (border - plainR) * (Math.abs(border - plainR) > 6 ? 1 : 0.06);
+    let shadows = actorShades;
     drawn = stats.fine = stats.plain = stats.coarse = stats.triangles = 0;
     for (let level = 0; level < LEVELS; level++) for (let k = 0; k < n && drawn < CAP_ALL; k++) {
       const i = who[k], of = fine[k] ? 0 : dist[k] < plainR * (0.92 + 0.16 * fract(seedOf(k) * 57.31)) ? 1 : 2;
       if (of !== level) continue;
+      if (i >= 0 && i < DAY && dist[k] < 19) shadows = shadeStand(i, shadows);
       if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else put(level, life.rec, (-i - 1) * INSTANCE);
     }
+    shade.count = shadows;
+    shade.visible = shadows > 0;
+    if (shadows > actorShades) shade.instanceMatrix.needsUpdate = dark.needsUpdate = deck.needsUpdate = true;
     mesh._multiDrawCount = drawn;
     mesh.visible = drawn > 0;
     stats.draws = drawn ? 1 : 0;
@@ -1200,7 +1268,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
 
   const near = {
     root, load, choose, adopt, stats, use, prewarm,
-    hide() { mesh.visible = cast.visible = false; for (const d of day) d.close.value = 0; },
+    hide() { mesh.visible = cast.visible = shade.visible = false; for (const d of day) d.close.value = 0; },
     get ready() { return ready; },
     get broken() { return broken; },
     mesh, pool,
