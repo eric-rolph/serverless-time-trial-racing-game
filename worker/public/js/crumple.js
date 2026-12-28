@@ -51,7 +51,7 @@ const MAX_SETTLE = 110;          // hard safety cap on settling frames
 // ---- Legacy broad-face impact compatibility & skinning --------------------
 const DENT_SCALE = 0.42;
 const LEGACY_MAX_CRUSH = 0.36;
-const BIND_K = 4;
+const BIND_K = 4; // skin() reads four node offsets together.
 
 // ---- Per-zone node-beam structural parameters --------------------------
 const ZONE_SPECS = Object.freeze({
@@ -240,6 +240,13 @@ function flakeAt(x, y, z) {
 
 function beamIdxKey(a, b) {
   return a < b ? a * NODE_COUNT + b : b * NODE_COUNT + a;
+}
+
+// Store four references per vertex. The 220-node lattice needs only one
+// byte per reference, with a wider fallback for denser lattices.
+export function skinNodeIndices(vertexCount, nodeCount) {
+  const Index = nodeCount <= 256 ? Uint8Array : Uint32Array;
+  return new Index(vertexCount * BIND_K);
 }
 
 export class Crumple {
@@ -475,7 +482,7 @@ export class Crumple {
 
     this.bind = this.orig.map((o, mi) => {
       const n = o.length / 3;
-      const nodeIdx = new Int32Array(n * BIND_K);
+      const nodeIdx = skinNodeIndices(n, NODE_COUNT);
       const weight = new Float32Array(n * BIND_K);
       const strainWeight = new Float32Array(n * BIND_K);
       const roof = new Float32Array(n);
@@ -1250,17 +1257,16 @@ export class Crumple {
       if (needPos) {
         for (let vi = 0; vi < n; vi++) {
           const base = vi * BIND_K;
-          let dx = 0, dy = 0, dz = 0, st = 0;
-          for (let k = 0; k < BIND_K; k++) {
-            const q = nodeIdx[base + k] * 4;
-            const w = weight[base + k];
-            if (w !== 0) {
-              dx += w * off[q];
-              dy += w * off[q + 1];
-              dz += w * off[q + 2];
-            }
-            if (needStrain) st += strainWeight[base + k] * off[q + 3];
-          }
+          // Fetch all four influences once. Start at +0 as the loop did,
+          // including on immobile vertices where every weight is zero.
+          const a = nodeIdx[base] * 4, b = nodeIdx[base + 1] * 4;
+          const c = nodeIdx[base + 2] * 4, d = nodeIdx[base + 3] * 4;
+          const wa = weight[base], wb = weight[base + 1], wc = weight[base + 2], wd = weight[base + 3];
+          let dx = 0 + wa * off[a] + wb * off[b] + wc * off[c] + wd * off[d];
+          let dy = 0 + wa * off[a + 1] + wb * off[b + 1] + wc * off[c + 1] + wd * off[d + 1];
+          let dz = 0 + wa * off[a + 2] + wb * off[b + 2] + wc * off[c + 2] + wd * off[d + 2];
+          const st = needStrain ? 0 + strainWeight[base] * off[a + 3] + strainWeight[base + 1] * off[b + 3]
+            + strainWeight[base + 2] * off[c + 3] + strainWeight[base + 3] * off[d + 3] : 0;
           const v3 = vi * 3;
           if (roofed && roof[vi] > 0) {
             dx = dy = dz = 0;
