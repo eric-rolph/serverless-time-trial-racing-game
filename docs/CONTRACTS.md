@@ -102,7 +102,14 @@ sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
 sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass
 sim_limits(which: u32) -> u32             // excursions this lap, longest one, the one
                                           // under way (both in ticks), all since reset
+sim_brake_temp(wheel: u32) -> f32         // rotor temperature (°C; 25 if unavailable)
+sim_brake_pressure() -> f32               // hydraulic brake line pressure, 0..1
+sim_wheel_omega(wheel: u32) -> f32        // wheel angular speed (rad/s)
+sim_wheel_contact(wheel: u32) -> u32      // 1 if wheel is in road contact, else 0
+sim_harvested() -> f32                    // cumulative energy harvested this lap (J)
 ```
+
+The five brake, wheel and harvesting reads are additive and read-only; they do not affect simulation state or hashes.
 
 `sim_set_compound` and `sim_set_wear` are session settings like the wetness. Set
 them after loading a track. Reset keeps them, loading a track restores medium
@@ -305,6 +312,18 @@ Server responses (JSON text frames):
   with `reason: "telemetry_tampered"`, `detail: "session_token_reused"`.
 - Logs exceeding `MAX_LOG_BYTES` (1 MiB) — whether declared in `header.logBytes`
   or observed on the binary frame — reject with `reason: "too_large"`.
+
+### 5.1 Online room WebSocket — `wss://…/api/room/<CODE>`
+
+Multi-driver rooms (2–8 humans) connect to the `RaceRoom` SQLite Durable Object (WebSocket Hibernation) using a 6-character code matching `/^[2-9A-HJ-NP-Z]{6}$/`. The shared state machine and binary codecs live in `worker/public/js/online-room-protocol.js` (also hosted locally by `tools/multi-hub.mjs`). Control messages are JSON text frames capped at `1024` bytes (`ROOM_MAX_TEXT_BYTES`). During racing, each client sends 12-byte little-endian binary input frames at 40 Hz (one per 25 ms / 10-tick group):
+
+| offset | type | field |
+| ---: | --- | --- |
+| 0 | u32 | input group index |
+| 4 | i16 | steering (−32767..32767) |
+| 6 | u16 | throttle (0..65535) |
+| 8 | u16 | brake (0..65535) |
+| 10 | u16 | flags (control and assist bits) |
 
 ## 6. Heuristic & behavioral gate (anti-TAS telemetry analysis — ADR-006 / ADR-009)
 

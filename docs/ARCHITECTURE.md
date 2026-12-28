@@ -45,7 +45,8 @@ a Cloudflare Worker at the edge is the referee that decides whether a lap is rea
 |-----|----------|------|
 | `physics/` | C17 (Box3D submodule) | deterministic 400 Hz kernel: rigid body, raycast suspension, Pacejka MF tires, track collision, state hash |
 | `client/` | Rust | wasmtime host, decoupled game loop, wgpu renderer, HID polling, signing, submission |
-| `worker/` | TypeScript | edge referee: verify → heuristics → replay → KV leaderboard |
+| `worker/` | TypeScript and JS | edge referee (`RefereeLedger` SQLite DO, KV leaderboard, Workers AI engineer TTS), 2–8 driver multiplayer rooms (`RaceRoom` SQLite DO with WebSocket Hibernation), and the browser game |
+| `tools/` | JavaScript | local practice server, `multi-hub.mjs` room hub, `reference/` physics comparison harness, benchmarks and browser checks |
 | `trackgen/` | Python | circuit designer + terrain → TRK1 binary |
 | `.github/workflows/` | YAML | CI + 3-day Game Master pipeline |
 
@@ -115,6 +116,14 @@ to BC7, a quarter of the size, with a shader while it is loaded. Nothing else in
   from 512 x 512 on is left out instead. No shader may count the points of such a picture (`texelFetch`, `textureSize`).
 
 A race of eight cars takes about 540 MB on the high step, 300 MB on the low one and 330 MB on a telephone; 150 MB of it are corners of meshes.
+
+## Online rooms and rollback
+
+Multi-driver rooms (2–8 humans) run on a second Cloudflare SQLite Durable Object (`RaceRoom`, alongside `RefereeLedger`) using WebSocket Hibernation so idle lobbies consume zero CPU. Both `RaceRoom` and the local Node hub (`tools/multi-hub.mjs`) share `worker/public/js/online-room-protocol.js`. Inputs arrive as 12-byte little-endian binary frames at 40 Hz (25 ms groups, 10 ticks at 400 Hz). An adaptive seal window (45–110 ms, capped at 150 ms) waits for differing latencies without stalling faster drivers. Missing inputs hold the last verified command (masking shift pulses and retirement) and ghost the car after 250 ms until 100 ms of fresh inputs return. Unexpected drops get a 15-second reconnect grace window backed by a 30-second seal ring buffer.
+
+Each browser runs two copies of the same 400 Hz WebAssembly physics: a confirmed world fed only verified inputs and a predicted display world for immediate steering, engine audio and force feedback. When a late verified input diverges from the prediction, selective rollback rewinds only affected state bit-exactly, replays forward and damps any visual offset.
+
+Production ranked submissions require `REQUIRE_SESSION_PROOF = "true"` in `worker/wrangler.toml`, and `VALIDATE_MODE` switches between `"edge"` replay and `"queue"` deferral. An optional practice-only physics build (`worker/public/setup-test/balance.wasm`, built with `bash physics/build_wasm.sh --practice-balance`) supports offline anti-roll bar and differential testing without changing the ranked kernel.
 
 ## Why this is cheat-resistant (and where it isn't)
 
