@@ -319,6 +319,17 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   }
   if (kind == 3 && (fl & ${F.BACKWARDS}) != 0) { p = vec3(-p.x, p.y - 0.062 - 0.10 * (p.z - uHead.y - 0.09), 2.0 * uHead.y - p.z - 0.004); n.xz = -n.xz; }
   vNB = vec4(p, n.z);
+  // A seated knee has to bend in the same place on both layers.
+  // The bare leg is rigid as far as the last ring above the kneecap.
+  // Give both hems and trouser legs the same support under the palm.
+  if (kind == 0 && ((fl & ${F.SHORTS}) != 0 || (nFrom == 0 && (fl & 3) == 0)) && body != ${BODY.dress} && leg > 0.34 && leg < 1.32 && arm < 0.01 && nBone.x >= 7.0) {
+    float thigh = p.x > 0.0 ? 7.0 : 10.0;
+    float across = smoothstep(0.34, 0.67, leg) * (1.0 - smoothstep(0.89, 1.28, leg));
+    float shin = 0.5 * smoothstep(0.85, 1.0, leg);
+    vec4 upper = 1.0 - step(0.5, abs(b - thigh));
+    vec4 lower = 1.0 - step(0.5, abs(b - thigh - 1.0));
+    w = mix(w, mix(upper, lower, shin), across);
+  }
   // The build of the person, on the body at rest
   float trunk = kind == 0 && arm < 0.01 ? smoothstep(uTrunk.x - 0.30, uTrunk.x - 0.02, p.y) * (1.0 - smoothstep(uTrunk.z, uTrunk.z + 9.0, p.y)) * step(p.y, uHead.w) : 0.0;
   if (trunk > 0.0) {
@@ -438,6 +449,35 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     nrm += w[i] * (M * ln);
   }
   pos = here + pos / max(sum, 0.01);
+  // The panels of a skirt bridge both seated thighs. With independent
+  // thigh weights the centre seam buckles as the two knees turn out.
+  if (nFrom == 0 && body == ${BODY.dress} && kind == 0 && (fl & 3) == 0 &&
+      arm < 0.01 && p.y < 1.02 && nEx.w > 125.0) {
+    vec3 hl, hr;
+    mat3 tl, tr;
+    nearBone(7, row, hl, tl);
+    nearBone(10, row, hr, tr);
+    vec3 axis = -0.5 * (tl[1] + tr[1]);
+    float scale = max(0.01, length(tl[1]));
+    float sitting = smoothstep(-0.86, -0.33, axis.y / scale);
+    if (sitting > 0.0) {
+      vec3 F = normalize(axis), U = normalize(cross(F, hl - hr)), R = cross(U, F);
+      float drop = max(0.0, 0.915 - p.y);
+      float around = clamp((vNB.z + 0.015) / 0.173, -1.0, 1.0);
+      float knee = smoothstep(0.305, 0.502, drop);
+      float spread = dot(R, tr[1] - tl[1]) / scale;
+      float span = vNB.x * (1.0 + spread * drop * 2.0);
+      float centre = smoothstep(0.0, 0.11, abs(span));
+      float height = 0.72 * vNB.z + 0.016 + 0.012 * centre;
+      height -= knee * (0.093 + 0.019 * around);
+      float forward = 0.818 * drop + around * mix(0.069, 0.114, knee);
+      vec3 drape = (hl + hr) * 0.5 + scale * (R * span + F * forward + U * height);
+      float hold = sitting * smoothstep(0.0, 0.18, drop) * smoothstep(126.0, 255.0, nEx.w);
+      pos = mix(pos, drape, hold);
+      vec3 normalFold = R * n.x + F * (-n.y + 1.18 * knee * n.z) + U * n.z;
+      nrm = mix(nrm, normalFold, hold);
+    }
+  }
   if (!show) { pos = here; nrm = vec3(0.0, 1.0, 0.0); }
   oPos = pos;
   oNrm = normalize(nrm + vec3(0.0, 1e-6, 0.0));
@@ -519,7 +559,7 @@ vec3 nearColour() {
     vec3 m = texture2D(uMask, vNA.xy).rgb;
     float sh = m.r * 2.0, s = max(smoothstep(0.38, 0.62, m.g), smoothstep(0.78, 0.92, vNSure)) * smoothstep(0.08, 0.22, vNSure), under = smoothstep(0.38, 0.62, m.b), low = 1.0 - smoothstep(uHead.w - 0.16, uHead.w - 0.13, vNB.y);
     float t = max(under * mix(1.0, smoothstep(0.08, 0.22, vNFace.x), low), low * smoothstep(0.78, 0.92, vNFace.x)) * (1.0 - s), leg = vNA.w, arm = vNA.z;
-    float hem = 0.90 + 0.10 * fract(seed * 17.3);
+    float hem = 0.815 + 0.05 * fract(seed * 17.3);
     if (vNF.x > 0.5 && t > 0.5 && leg > hem) discard;
     nFold = 1.0;
     float shoe = (1.0 - s - t) * step(vNB.y, uTrunk.w > ${BODY.dress - 0.5} ? 0.098 + 0.25 * max(vNB.z - 0.02, 0.0) : 0.135) * step(1.2, leg);
@@ -568,7 +608,7 @@ vec3 nearColour() {
   if (kind == 9) {
     float side = vNK.w;
     // The inside of the lower lip catches softer, redder light.
-    return vNSkin * mix(vec3(0.16, 0.051, 0.064), vec3(0.53, 0.20, 0.21), smoothstep(0.12, 0.96, side));
+    return vNSkin * mix(vec3(0.068, 0.013, 0.018), vec3(0.44, 0.14, 0.15), smoothstep(0.40, 0.96, side));
   }
   if (kind == 7 || kind == 8) {
     // Surface colour from the strip of skin just beside this eye.
@@ -592,7 +632,7 @@ vec3 nearColour() {
     // Bare legs, and socks for most
     float leg = vNA.w, sock = fract(seed * 5.31), top = sock < 0.35 ? 9.0 : sock < 0.8 ? 1.80 : 1.50;
     nRough = 0.60;
-    vec3 c = vNSkin * (0.94 + 0.10 * smoothstep(0.03, 0.0, abs(leg - 1.02)) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
+    vec3 c = vNSkin * (0.94 + 0.10 * (1.0 - smoothstep(0.0, 0.03, abs(leg - 1.02))) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
     if (leg > top) { nRough = 0.92; c = (fract(seed * 13.9) < 0.7 ? vec3(0.62) : vec3(0.03)) * (0.90 + 0.10 * sin(vNA.x * 1600.0)); }
     return c;
   }

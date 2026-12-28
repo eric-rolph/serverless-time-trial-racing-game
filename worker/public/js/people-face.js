@@ -265,7 +265,9 @@ void moveJaw(float amount, float face, vec2 portrait, inout vec3 p, inout vec3 n
   float lo = nEx.z > 253.0 ? step(254.5, nEx.z) : step(251.5, d);
   float jaw = mix(smoothstep(245.0, 272.0, d), mix(-0.08, 0.67, lo), crease);
   jaw *= smoothstep(0.006, 0.088, p.z) * (1.0 - smoothstep(318.0, 365.0, d));
-  float theta = 0.070 * amount * jaw;
+  // Keep a small chew quiet. Let a stressed syllable open the lip
+  // seam by about 6 mm, with less travel toward the corners.
+  float theta = mix(0.070, 0.129, smoothstep(0.20, 0.61, amount)) * amount * jaw;
   float sn = sin(theta), cs = cos(theta);
   mat2 turn = mat2(cs, sn, -sn, cs);
   vec2 hinge = vec2(0.143, 0.010);

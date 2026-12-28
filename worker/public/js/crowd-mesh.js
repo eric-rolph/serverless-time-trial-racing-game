@@ -1624,14 +1624,18 @@ mat3 cHandset(int body, out vec3 at, out float curl) {
   return mat3(edge, cross(lens, edge), lens);
 }
 
-// Measurements on the skinned trousers, skirt and hand. A forearm frame
-// points up to the elbow. Its inside face (-side * X) rests on the leg.
-float cLapHeight(int body, float side) {
-  if (body == 2) return 0.124 + side * 0.002;
-  if (body == 3) return 0.118;
-  if (body == 5) return 0.105;
-  if (body == 6) return 0.154 - side * 0.004;
-  return body == 1 ? 0.115 : 0.119;
+// Wrist position over the moving thigh, measured on the skinned hands
+// and clothes. Each row gives distance along the thigh, height above
+// the bone and the fall in the fabric towards the knee. The fingers
+// sit differently on the left and right hands of the same mesh.
+vec3 cLapProfile(int body, float side) {
+  if (body == 1) return vec3(.189, .1395 - side * .0025, .285 - side * .075);
+  if (body == 2) return vec3(.175, .1530 + side * .0030, .225);
+  if (body == 3) return vec3(.269, .1700 - side * .0010, .170 - side * .070);
+  if (body == 4) return vec3(.222, .1475 - side * .0005, .300 + side * .050);
+  if (body == 5) return vec3(.258, .1280 - side * .0015, -side * .050);
+  if (body == 6) return vec3(.237, .1545 + side * .0020, .120);
+  return vec3(.189, .1405 - side * .0035, .130 - side * .010);
 }
 
 void cRestArm(vec3 shoulder, vec3 target, vec3 pole, float forearm,
@@ -1973,9 +1977,10 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         // outward turn, so the wrist stays planted as the chest turns.
         int body = (kinds >> 15) & 7;
         vec3 ty = normalize(H - K), top = normalize(kd - ty * dot(kd, ty));
-        float reach = 0.189 + 0.042 * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
-        reach += body == 3 ? .080 : body == 4 ? .033 : body == 5 ? .021 : 0.0;
-        float height = cLapHeight(body, sg) + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
+        vec3 profile = cLapProfile(body, sg);
+        float shiftHand = (body == 2 ? 0.024 : 0.042) * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
+        float reach = profile.x + shiftHand;
+        float height = profile.y - profile.z * shiftHand + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
         vec3 target = H - ty * reach + top * height;
         vec3 pole = C * (body == 3 ? vec3(sg, -.21, .016)
                               : body == 4 || body == 5 ? vec3(sg * .85, -.36, -.37)
