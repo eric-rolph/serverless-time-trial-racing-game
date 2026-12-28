@@ -1425,7 +1425,7 @@ void crowdDrive(float seed, int fl, float scl) {
     vec4 high = vec4(1.65 + .20 * wv, .11 + .085 * wv, .44, .10);
     gArmR = mix(gArmR, mix(rest, high, smoothstep(.05, .44, excite) * flagAction), gHold);
   }
-  if (rainy > 0.0) gArmR = mix(gArmR, vec4(.75, .07, 1.49, .27), rainy);
+  if (rainy > 0.0) gArmR = mix(gArmR, vec4(.63, .09, 1.21 + gBend, .26), rainy);
   if (wheels && mobile) {
     // Lower the case to the thigh while still in the grasp, then
     // release it before the fingers open and reach past the armrest.
@@ -1505,6 +1505,14 @@ void crowdDrive(float seed, int fl, float scl) {
 mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
 mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
 mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
+// Keep the same handle angle while moving between the detailed hand
+// and its simpler stand-in. Tilt the canopy back over the carrier.
+mat3 cShaft(bool flag, float seed) {
+  float sway = flag ? -.22 * (1.0 - gPut) * sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - .5) : .14;
+  float tip = flag ? -.08 : -.20 + .04 * sin(uWindTime * 1.1 + seed * 30.0);
+  return cMz(sway) * cMx(tip);
+}
 
 // Swing a rigid limb to its solved endpoint, retaining its axial twist.
 // The down-and-out elbow pole excludes a 180-degree flip.
@@ -1694,17 +1702,20 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
         // A relaxed arm hangs below the shoulder. Splaying it to
         // clear the stomach can put it through the next seat's shirt.
-        if (((kinds >> 15) & 7) == 3 && (fl & ${F.CUP | F.FLAG | F.UMBRELLA | F.BANNER}) == 0) {
-          arm.y = min(arm.y, 0.218 + 0.23 * smoothstep(0.28, 0.67, arm.x));
+        // A standing fan next to a seated neighbour has the latter's
+        // shoulder beside the elbow. Give that arm a narrower arc.
+        int shape = (kinds >> 15) & 7;
+        float rowTuck = (fl & ${F.MODE}) == 1 ? .010 : 0.0;
+        if (shape == 3 && (fl & ${F.CUP | F.FLAG | F.UMBRELLA | F.BANNER}) == 0) {
+          arm.y = min(arm.y, 0.218 - rowTuck + 0.23 * smoothstep(0.28, 0.67, arm.x));
         }
         // Give the near forearm a clear arc around the lower ribs.
         // Fold across the chest after the elbow clears the widest part.
-        int shape = (kinds >> 15) & 7;
         if (shape == 3 || shape == 4 || shape == 5) {
           float low = 1.0 - smoothstep(.12, .85, arm.x);
           if (shape == 3) {
             arm.x += .135 * low;
-            arm.y = max(arm.y, mix(.214 + .022 * smoothstep(.4,.88,arm.z), .275, gFile) * low);
+            arm.y = max(arm.y, mix(.214 - rowTuck + .022 * smoothstep(.4,.88,arm.z), .275, gFile) * low);
           }
           if (shape == 5) arm.y = max(arm.y, .246 * low);
           if (shape == 4) arm.y = mix(arm.y, min(arm.y, .205), (1.0 - gFile) * low);
@@ -1806,12 +1817,15 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         bool flag = (fl & ${F.FLAG}) != 0;
         float open = smoothstep(0.25, 0.45, uCrowdWet);
         if ((flag ? gHold : open * gHold) > .02) {
-          float wave = sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - .5);
-          float sway = flag ? -.22 * wave * (1.0 - gPut) : .10;
-          float lean = flag ? .23 : .10 + .10 * sin(uWindTime * 1.1 + seed * 30.0);
-          upright = cMz(sway) * cMx(lean);
+          upright = cShaft(flag, seed);
           vec3 grasp = lifePoleCentre();
           vec3 direction = normalize(FA * grasp);
+          // Drive the pole from the elbow. Bring the forearm across
+          // the shaft first so the wrist only makes a small correction.
+          float slope = dot(direction, upright[1]);
+          vec3 planar = direction - upright[1] * slope;
+          float reach = clamp(slope, -.205, .205);
+          direction = normalize(planar) * sqrt(1.0 - reach * reach) + upright[1] * reach;
           float pitch = cWrist(grasp, direction, upright[1]);
           vec3 tip = vec3(0.0, -pitch, sqrt(1.0 - pitch * pitch));
           FA = cServeFrame(direction, upright[1]) * transpose(cServeFrame(normalize(grasp), tip));
@@ -1854,9 +1868,11 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           FA = upright * transpose(localFrame);
         }
         if (gTuck > 0.0) {
-          vec3 pocket = vec3(-0.109, 0.715, 0.226) / scl;
+          // Leave space for the ribs during a forward flinch. Keep
+          // the case outside the chest and over the near thigh.
+          vec3 pocket = vec3(-.135, .711, .254) / scl;
           mat3 rest = FA;
-          cRestArm(shoulder, pocket, vec3(-0.46, -0.79, -0.68), length(pinch), C[0], gTuck, UA, rest, elbow);
+          cRestArm(shoulder, pocket, vec3(-.62, -.79, -.59), length(pinch), C[0], gTuck, UA, rest, elbow);
           mat3 low = cServeFrame(normalize(pocket - elbow), vec3(0.0, -1.0, 0.0))
                    * transpose(cServeFrame(normalize(pinch), localFrame[2]));
           vec3 y = normalize(mix(FA[1], low[1], gTuck));
@@ -2056,15 +2072,14 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       } else if (chain == ${CH.FLAG}) {
         // The pole stands in the fist; the cloth streams and lags behind the hand.
         float furl = smoothstep(0.1, 0.7, gPut); if (slot == ${SL.CLOTH}) p.x *= 1.0 - 0.94 * furl;
-        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28, wv = sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - 0.5);
+        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
         if (slot == ${SL.CLOTH}) {
           p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
           p.y -= 0.16 * fly * fly;
           n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
           vCUv = flagUv;
         }
-        mat3 S = cMz(-0.42 * wv * (1.0 - furl)) * cMx(0.25);
-        if (gCurl > 1.0) S = upright;
+        mat3 S = gCurl > 1.0 ? upright : cShaft(true, seed);
         q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
       } else if (chain == ${CH.BANNER}) {
         // Mirror the very same hand transform at both seats. Only the
@@ -2080,10 +2095,9 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float k = float((kinds >> 4) & 3);
         vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
       } else if (chain == ${CH.CANOPY}) {
-        float open = smoothstep(0.25, 0.45, uCrowdWet), tip = 0.10 + 0.10 * sin(uWindTime * 1.1 + seed * 30.0);
+        float open = smoothstep(0.25, 0.45, uCrowdWet);
         p.xz *= slot != ${SL.DARK} || p.y > 0.0 ? open : 1.0;
-        mat3 S = cMz(0.10) * cMx(tip);
-        if (gCurl > 1.0) S = upright;
+        mat3 S = gCurl > 1.0 ? upright : cShaft(false, seed);
         q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open * gHold); m = S * n;
         sec = pri;
       } else if (chain == ${CH.CHAIR}) {

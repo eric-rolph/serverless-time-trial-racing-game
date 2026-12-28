@@ -268,6 +268,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     }
     if (nearest < .046) row.inside++;
   }
+  let closestArm;
   let feet = 0, self = 0, neighbour = 0, worst = 1, total = 0, behind = 0;
   let shoulder = 0, staggered = 0, minGrip = 1, maxGrip = 0, upperArmError = 0;
   const perBody = Array(7).fill(0), perStage = {}, nextByStage = {};
@@ -330,6 +331,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
         perStage[stage] = (perStage[stage] || 0) + 1;
         perBody[actors[i].body]++;
       }
+      if (min < worst) closestArm = { i, frame, stage, body: actors[i].body, flags: actors[i].flags };
       worst = Math.min(worst, min);
       if (rear < 0.88) behind++;
       if (other < 0.88) {
@@ -837,7 +839,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     lips = LIP_Y.map((y, i) => [y, LIP_Z[i]]);
   }
   rim.transfer = checkWheelTransfer(probe, source);
-  return { limbSpace, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+  return { closestArm, limbSpace, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
 }
 
 // Two GP front-row riders turning out of their bays, the second one

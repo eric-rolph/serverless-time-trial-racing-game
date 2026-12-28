@@ -222,7 +222,7 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       if (key.startsWith("stand-")) assert(!row.inside, "clear the knees and shins during " + key);
     }
     for (const {pressure, headRoom, wrist, straight} of [g.flags, g.umbrellas]) {
-      assert(straight < .0001 && wrist <= .791 && headRoom > .14, "keep handles straight, out of faces, with a reachable wrist");
+      assert(straight < .0001 && wrist <= .31 && headRoom > .14, "keep handles straight, out of faces, with a reachable wrist");
       assert(pressure.measured > 5000 && pressure.maxGapMm < 4 && pressure.maxPenetrationMm < 4,
         "keep a closed hand around the flag or umbrella shaft");
     }
