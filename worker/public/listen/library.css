@@ -1,0 +1,29 @@
+:root{color-scheme:dark;font:16px/1.45 system-ui,sans-serif;color:#f2f6fa;background:#10141b;--accent:#60ead6;--line:#313b49}
+*{box-sizing:border-box}
+body,h1,ul,p{margin:0}
+main{width:min(960px,92%);margin:auto;padding:24px 0 80px}
+header,.transport,.results,li,section{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header,.results,li{border-bottom:1px solid var(--line);padding:12px 0}
+a{color:var(--accent);font-size:.9rem;text-underline-offset:4px}
+.logo{font:bold italic 1.45rem system-ui;letter-spacing:-1px;text-decoration:none;color:white;border-left:6px solid #ff5348;padding-left:10px}
+h1{margin:32px 0 4px;font-size:clamp(2rem,5vw,3rem);letter-spacing:-.045em}
+p{max-width:720px;color:#bec8d5}
+section{margin:24px 0;align-items:end}
+label,.results,small{display:block;font-size:.86rem;color:#b5c2d2}
+section label:first-child,li div,output{flex:1;min-width:0;overflow-wrap:anywhere}
+input,button,select{display:block;color:inherit;background:#202833;border:1px solid #49566a;border-radius:7px;font:inherit;padding:10px 14px;min-height:44px}
+select,input{width:100%;color:#fff;margin-top:4px;font-size:1rem}
+button{cursor:pointer;font-weight:600}
+button:disabled{opacity:.55;cursor:default}
+button:hover:enabled,button[aria-pressed=true]{color:#10141b;background:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+[hidden]{display:none}
+.transport{position:sticky;top:0;background:#1b232e;padding:14px;border-top:2px solid var(--accent);box-shadow:0 6px 18px #0003}
+.transport label{display:flex;align-items:center;gap:8px}
+#volume{accent-color:var(--accent);width:120px;padding:0;margin:0}
+.results{display:flex;padding-top:22px}
+li span{color:var(--accent);font-size:.86rem;text-transform:capitalize}
+li time{font-variant-numeric:tabular-nums;font-size:.9rem;width:55px;text-align:right;color:#c4cedb}
+li button{min-width:76px}
+#more{margin:24px auto}
+@media(max-width:680px){section,.transport{flex-wrap:wrap;gap:8px}section label:first-child{flex-basis:100%}section label{flex:1;min-width:0}select{padding:8px}li{gap:9px}li time{display:none}li span{max-width:5em;text-align:right}.transport label{flex-basis:100%}#volume{flex:1;min-height:30px}#now{font-size:.88rem}header a{font-size:.82rem}}

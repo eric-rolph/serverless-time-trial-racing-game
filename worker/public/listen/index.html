@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sound library · Apex</title>
+<link rel="stylesheet" href="library.css">
+<script defer src="library.js"></script>
+</head>
+<body>
+<main>
+<header><a class="logo" href="/">APEX</a><a href="coverage.csv" download="Apex-audio-coverage.csv">Download coverage CSV ↓</a></header>
+<h1>Sound library</h1>
+<p>Hear the original takes before spatial effects and mixing. Audio loads when you press play. The race uses a selection of these recordings alongside synthesized sound.</p>
+<section aria-label="Filter sounds">
+<label>Search<input type="search" id="search" placeholder="Wheel gun, gravel, radio…" maxlength="120"></label>
+<label>Type<select id="kind"><option value="">All types</option><option>Dialogue</option><option>Loops</option><option>Shots</option><option>Sequences</option></select></label>
+<label>Race use<select id="use"><option value="">All recordings</option><option value="direct">Direct race cues</option><option value="preview">Other recordings</option></select></label>
+</section>
+<div class="transport">
+<button id="stop" disabled>Stop</button><output id="now" aria-live="polite">Choose a recording</output>
+<label>Volume<input id="volume" type="range" min="0" max="100" value="40"></label>
+</div>
+<div class="results"><output id="count" aria-live="polite">Loading the index…</output><span>48 kHz</span></div>
+<ul aria-label="Recordings"></ul>
+<button id="more" hidden>Show more</button>
+<noscript>Enable JavaScript for previews or download the CSV above.</noscript>
+</main>
+</body></html>
