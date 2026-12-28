@@ -836,6 +836,37 @@ describe("Grip at each contact patch", () => {
     expect(Array.from(sound._cornerPreLocks)).toEqual([0, 0, 0, 0]);
   });
 
+  it.each([44100, 48000])("conducts low spray through the cockpit without centering the tyres at %i Hz", rate => {
+    // Excite only the left floor filters. Subtract a matched pass with
+    // those filters silent to leave wind, rolling and droplets out.
+    function run(cockpit, left, grip = false) {
+      const synth = new TiresRoadSynth(rate);
+      for (const side of left ? ["R"] : ["L", "R"]) {
+        synth["sprayBody" + side].stepUnitBP = () => 0;
+        synth["floorWater" + side].stepUnitBP = () => 0;
+      }
+      const buf = () => new Float32Array(Math.round(rate * .32));
+      const tL = buf(), tR = buf(), l = buf(), r = buf();
+      synth.render(tL, tR, l, r, tiresRoadParams({
+        cockpit: [cockpit], speed: [45], wetness: [.8], biteRL: [grip ? 1 : 0], slipRL: [grip ? .78 : 0],
+      }));
+      return { tL, tR, l, r };
+    }
+    function floor(cockpit) {
+      const on = run(cockpit, true), off = run(cockpit, false);
+      const delta = key => on[key].map((x, i) => x - off[key][i]).subarray(Math.round(.15 * rate));
+      return stats(delta("l"), delta("r"));
+    }
+    const inside = floor(1), outside = floor(0);
+    expect(inside.rmsL).toBeGreaterThan(.001);
+    expect(inside.rmsR).toBeGreaterThan(.5 * inside.rmsL);
+    expect(inside.rmsR).toBeLessThan(inside.rmsL);
+    expect(outside.rmsR).toBeLessThan(.15 * outside.rmsL);
+    const { tL, tR } = run(1, true, true);
+    const tyre = stats(tL, tR);
+    expect(tyre.rmsL).toBeGreaterThan(3 * tyre.rmsR);
+  });
+
   it("keeps grip directional, mono-compatible and continuous at 32 to 96 kHz", () => {
     for (const rate of [32000, 44100, 48000, 96000]) {
       for (const wheel of ["FL", "FR", "RL", "RR"]) {
