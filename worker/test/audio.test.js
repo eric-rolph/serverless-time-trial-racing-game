@@ -777,6 +777,17 @@ describe("Grip at each contact patch", () => {
     expect(frame({ tireLoad: [0, 0, 0, 40] })).toEqual([0, 0, 0, 0]);
   });
 
+  it("ignores spring load in the air, without letting old rotor data mute the next frame", () => {
+    for (const wheel of state.wheels) wheel.slipRatio = -.101;
+    const rotors = { tick: state.tick + 7, loaded: [0,1,1,0], pressure: .8 };
+    const first = frame({ rotors, tireLoad: [1700,1700,1900,1900] });
+    expect(first[0]).toBeGreaterThan(.8);
+    expect(first[1]).toBe(0);
+    expect(first[2]).toBe(0);
+    expect(first[3]).toBeGreaterThan(.8);
+    expect(frame({ rotors }).every(v => v > .8)).toBe(true);
+  });
+
   it("loads an outside front in a turn and the driven rear on exit without faking a brake warning", () => {
     state.wheels[1].slipAngle = -.129;
     state.wheels[0].slipRatio = .13;
@@ -807,6 +818,31 @@ describe("Grip at each contact patch", () => {
       }
     }
   }, 30000);
+
+  it.each([44100,48000])("starts each patch before a whole tread cycle and clears it off the ground at %i Hz", rate => {
+    for (const wheel of ["FL", "FR", "RL", "RR"]) {
+      const s = new TiresRoadSynth(rate);
+      const key = wheel.toLowerCase();
+      const render = (bite, load = 1, ms = 16) => {
+        const buf = () => new Float32Array(Math.round(rate * ms / 1000));
+        s.render(buf(), buf(), buf(), buf(), tiresRoadParams({
+          ["load" + wheel]: [load], ["bite" + wheel]: [bite], ["slip" + wheel]: [.86]
+        }));
+      };
+      render(.82);
+      const corner = s[key];
+      expect(corner.patchLoaded).toBe(true);
+      expect(corner.releaseEnv).toBeGreaterThan(.08);
+      expect([s.fl,s.fr,s.rl,s.rr].filter(c => c.patchLoaded)).toHaveLength(1);
+      render(.1,1,36);
+      expect(corner.patchLoaded).toBe(true);
+      render(0,0,240);
+      expect(corner.patchLoaded).toBe(false);
+      expect(corner.releaseEnv).toBe(0);
+      render(0);
+      expect(corner.releaseEnv).toBe(0);
+    }
+  });
 
   it("cannot replay an unlock chirp when a free-spinning wheel touches down", () => {
     const synth = new TiresRoadSynth(48000), buf = () => new Float32Array(6000);
