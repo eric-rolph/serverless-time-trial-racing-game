@@ -319,6 +319,42 @@ def hand_uv(arrays, reference, triangles):
         fitted.append(mapped)
     return fitted
 
+
+# Elbow quads in the original 22b07a3 medium mesh. Each entry lists
+# the tip, the shared edge in winding order and the opposite tip. Apply
+# them in order because the next quad can share a triangle with the last.
+# The new diagonals follow a bent elbow without stretching across its
+# inside crease. Keep all four corners, their bindings and the UV islands.
+ELBOWS = {
+    "woman": [(563, 564, 548, 561)],
+    "child": [(588, 583, 596, 587), (588, 583, 587, 578)],
+    "heavy": [(486, 460, 489, 469), (991, 1003, 977, 980)],
+    "dress": [(577, 586, 575, 600), (577, 600, 575, 582)],
+}
+
+
+def fit_elbow(name, base, faces, uv):
+    def area(t):
+        x, y, z = (uv[j] for j in t)
+        return (y[0] - x[0]) * (z[1] - x[1]) - (y[1] - x[1]) * (z[0] - x[0])
+
+    for quad in ELBOWS.get(name, ()):
+        a, b, c, d = (base + i for i in quad)
+        pair = [(i, t) for i, t in enumerate(faces) if b in t and c in t]
+        if len(pair) != 2:
+            raise ValueError("Missing elbow edge on " + name)
+        for i, old in pair:
+            if a in old and (b, c) in edges(old):
+                new = (a, b, d)
+            elif d in old and (c, b) in edges(old):
+                new = (d, c, a)
+            else:
+                raise ValueError("Unexpected elbow topology on " + name)
+            if area(old) * area(new) <= 0:
+                raise ValueError("Inverted elbow UV on " + name)
+            faces[i] = new
+
+
 def rebuild(raw, body, budget, anchors, lip_yz):
     arrays = {name: [] for name in FIELDS if name != "idx"}
     layers = []
@@ -342,6 +378,7 @@ def rebuild(raw, body, budget, anchors, lip_yz):
         layers.append(keep)
 
     hands, body_faces = layers
+    fit_elbow(body["name"], body["lods"][0]["n"], body_faces, arrays["uv"])
     points = [p[:3] for p in arrays["pos"]]
     ends = rim(points, hands, arm)
     cuffs = rim(points, body_faces, arm)
