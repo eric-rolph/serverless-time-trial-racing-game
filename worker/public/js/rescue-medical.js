@@ -273,6 +273,7 @@ export class MedicalStage {
     a.x = _w[0]; a.y = _w[1]; a.z = _w[2]; a.yaw = a.faceYaw = this.worldYaw(p.yaw); a.lift = 0; a.spin = 0; a.moving = false; a.speed = 0; a.lookMode = 0; a.shown = p.shown;
     // Resolve a moving target once per step. The face will finish
     // tracking it after the body, feet and neck have all been posed.
+    a.balance = p.balance;
     a.fixation = p.looking ? this.world(p.sight[0], p.sight[1], p.sight[2],
       p.eyes ??= new Float64Array(3)) : null;
     if (a.tread) {
@@ -407,6 +408,9 @@ export class MedicalStage {
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
     this.d = r.d ?? shot.d ?? 8; this.shot = r; r.name = shot.name;
+    // A pair of hands on the helmet already carries its weight during
+    // the assessment. Keep that support through the cut into the lift.
+    this.room.steadyHands = !!r.steadyHands || this.people.some(p => p.used && p.onCar);
     for (let k = 0; k < this.each.length; k++) this.each[k](0, 1e-3);
     if (!this.hidden) this.warmDriver(3); // he sits or lies as this shot wants him before anybody reaches for him
     if (this.lain) this._bedFrame();
@@ -653,7 +657,7 @@ export class MedicalStage {
     const sc = this.sc, C = this._caps, S = this.rescue.space, W = S.wrecks[sc.index]; let c = 0;
     this.world(x, 0, z, _v); const near = W?.on && Math.hypot(_v[0] - W.x, _v[2] - W.z) < 3.2;
     if (!near && arm >= 0) return 0;
-    bodyCapsules(P, x, p.y, z, p.yaw, p.scale, C, p.looking);
+    bodyCapsules(P, x, p.y, z, p.yaw, p.scale, C, p.balance);
     if (near) for (let k = arm < 0 ? 0 : 4 + arm * 3, to = arm < 0 ? 16 : k + 2; k < to; k++) {
       if (arm < 0 && k > 3 && k < 10) continue;
       const o = k * 7, m = k > 9 ? 3 : arm >= 0 ? 4 : 2; let deep = 0;
@@ -672,7 +676,7 @@ export class MedicalStage {
   }
   _ball(C, B) { const mid = (k, i) => { const o = k * 7; for (let a = 0; a < 3; a++) B[i * 3 + a] = (C[o + a] + C[o + 3 + a]) / 2; }; mid(0, 0); mid(1, 1); mid(3, 2); for (let a = 0; a < 3; a++) B[9 + a] = (C[70 + 3 + a] + C[91 + 3 + a]) / 2; }
   /** He has found his place: the next ones keep off him. */
-  _placed(p) { const A = this._spots[this._set++]; bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this._caps, p.looking); this._ball(this._caps, A); A[15] = p.id; }
+  _placed(p) { const A = this._spots[this._set++]; bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this._caps, p.balance); this._ball(this._caps, A); A[15] = p.id; }
   /** Where they all are by now: whoever bends down keeps off where somebody is, not off where he was at the cut. */
   _where() {
     this._set = 0; this._himself(); const L = this.bodies.list;

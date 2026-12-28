@@ -683,13 +683,13 @@ worldPosition = figHere;
   }
 
   /** @param pelvis frame of the pelvis (12 numbers at o), @param P the 20 angles, @param root frame at the feet (12 numbers at q), @param legs and base: see bones() */
-  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false, target = null) {
+  pose(i, frames, o, q, P, handL, handR, gazeX, gazeY, dt, legs = null, base = -1, handsReady = false, target = null, balance = !!target) {
     const r = this.rows[i], f = this._f, d = this.data, B = this._rest, k = handsReady || r.fresh ? 1 : 1 - Math.exp(-9 * dt);
     for (let n = 0; n < 12; n++) f[n] = frames[o + n];
     const s = Math.hypot(frames[q + 3], frames[q + 4], frames[q + 5]) || 1;
     for (let n = 0; n < 3; n++) { this._up[n] = frames[q + 3 + n] / s; this._ground[n] = frames[q + 9 + n]; }
     for (let n = 0; n < 5; n++) { r.hl[n] += (handL[n] - r.hl[n]) * k; r.hr[n] += (handR[n] - r.hr[n]) * k; }
-    bones(f, P, r.hl, r.hr, this._ground, this._up, r.face, legs, base >= 0 ? frames : null, base, !!target);
+    bones(f, P, r.hl, r.hr, this._ground, this._up, r.face, legs, base >= 0 ? frames : null, base, balance);
     for (let b = 0; b < 36; b += 12) widen(f, b, r.wide, 1, r.wide * 2 - 1); // slim ones and stout ones
     let w = i * WIDE * 4;
     for (let b = 0; b < NB; b++) {

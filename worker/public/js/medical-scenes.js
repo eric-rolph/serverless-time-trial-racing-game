@@ -87,6 +87,20 @@ function approaches(S, high) {
     if (penalty < score) { best = next; score = penalty; }
     if (!score) break;
   }
+  // Between a wreck and a long barrier the shortest unobstructed
+  // run can be along the car instead. Approach from the nose and
+  // tail in pairs. The two carrying equipment stop one pace behind.
+  if (score) for (const lane of [1.9, 1.55, 1.3, 2.35]) {
+    const next = [
+      [[lane, 5.3], [1.68, 2.80], usual[0][2]],
+      [[lane, -5.9], [1.80, -3.10], usual[1][2]],
+      [[lane, -8.20], [1.90, -5.1], [2.06, -3.46]],
+      [[lane, 7.15], [1.63, 3.86], [1.86, high ? 2.40 : 1.92]],
+    ];
+    const penalty = cost(next);
+    if (penalty < score) { best = next; score = penalty; }
+    if (!score) break;
+  }
   return best;
 }
 
@@ -130,10 +144,10 @@ function arrive(S, k) {
     m2.pose("CALL", 0.75 + 0.09 * (m2.seed % 1)).look(S.put(aid[0][0], 1.55, aid[0][1]));
     S.do(S.t + 2.2, () => m2.pose("STAND", 0.78).look(watch(S)).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR));
   };
-  m3.at(...fire[0]).pose("CARRY", 0);
+  m3.at(...fire[0], Math.atan2(fire[1][0] - fire[0][0], fire[1][1] - fire[0][1])).pose("CARRY", 0);
   // Let the first marshal pass before following with the extinguisher.
   const delay = Math.hypot(fire[0][0] - aid[0][0], fire[0][1] - aid[0][1]) < 3.4 ? 1.04 : 0.6;
-  S.do(delay, () => m3.walk(2.6, fire.slice(1), -2.2).going()); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
+  S.do(delay, () => m3.walk(2.6, fire.slice(1), -2.2)); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
   m3.onEnd = () => m3.pose("EASY", 0.7);
   doc.at(...aid[0]).pose("STAND", 0).walk(2.7, aid.slice(1), -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   return { d: 7.6, front: true, see: [watch(S), [0.95, 1.1, 0.46]], cams: [

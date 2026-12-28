@@ -78,7 +78,7 @@ export class Person {
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.anew = true; this.dt = 0; this.hung = [0, 0]; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
     this.signal = 0; this._signalAt = 0; this.signalRoll = 0.82;
-    this.looking = false; this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
+    this.balance = this.looking = false; this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
     this.wayNew = false; this.jam = 0; this.left = 1e9; this.turnI = 0; this.close = true; this.foot = NaN;
     for (const h of this.hands) h.clear();
@@ -238,20 +238,14 @@ export class Person {
     const at = this.lookFn?.();
     this.looking = !!at;
     if (at) { this.sight[0] = at[0]; this.sight[1] = at[1]; this.sight[2] = at[2]; }
+    this.balance = this.looking && !room.steadyHands;
+    if (room.steadyHands) this._look(P, dt, snap, true);
     // hands
     for (const h of this.hands) { const g = h.fn?.(); h.on = !!g; if (g) { h.at[0] = g[0]; h.at[1] = g[1]; h.at[2] = g[2]; } }
     this._reach(dt, room, snap);
-    // A hand on the halo can add substantial forward bend. Solve the
-    // neck after that movement so the responder still sees the driver.
-    if (at) neckAim(P, this.x, this.y, this.z, this.yaw, this.scale, this.sight, this.bearing);
-    const q = snap ? 1 : 1 - Math.exp(-8 * dt);
-    let turn = at ? this.bearing[0] : 0;
-    // Only keep the current shoulder as a target crosses directly behind.
-    if (at && Math.abs(this.bearing[2]) > 2.65 && turn * this.ly < 0 && Math.abs(this.ly) > 0.6) turn = -turn;
-    this.ly += (turn - this.ly) * q;
-    this.lp += ((at ? this.bearing[1] : 0) - this.lp) * q;
-    this.lookW += ((at ? 1 : 0) - this.lookW) * q;
-    P[HY] = mix(P[HY], this.ly, this.lookW); P[HP] = mix(P[HP], this.lp, this.lookW);
+    // Free of the load, the head can compensate for the final bend
+    // over the halo. In either case the eyes finish on the moving target.
+    if (!room.steadyHands) this._look(P, dt, snap, false);
     const Q = this.ik; Q.set(P);
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i], A = ARMS[i];
@@ -262,6 +256,28 @@ export class Person {
       for (let c = 0; c < 4; c++) { const e = A[c]; const f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]); P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q; if (c === 0) P[e] = Math.max(P[e], -1.05); else if (c === 2) P[e] = Math.min(P[e], 2.55); if (!snap) { const most = (c === 2 ? 13 : 10) * dt, d = c === 1 || c === 2 ? P[e] - h.now[c] : wrap(P[e] - h.now[c]); if (Math.abs(d) > most) P[e] = h.now[c] + Math.sign(d) * most; } h.now[c] = P[e]; } // an elbow that has to change sides swings over
     }
     room.out(this);
+  }
+  _look(P, dt, snap, carrying) {
+    const at = this.sight;
+    let yaw = 0, pitch = 0;
+    if (this.looking && carrying) {
+      // Both hands transmit the driver's weight. Reserve room for the
+      // head before reaching and let the neck follow the shoulder roll.
+      const dx = at[0] - this.x, dz = at[2] - this.z;
+      const h = this.y + 1.5 * this.scale - (1 - Math.cos(P[SB])) * 0.45 - (P[KL] > 1.2 && P[KR] > 1.2 ? 0.42 : 0);
+      yaw = clamp(wrap(Math.atan2(dx, dz) - this.yaw - P[SY]), -1.2, 1.2);
+      pitch = clamp(Math.atan2(h - at[1], Math.hypot(dx, dz) + 0.05) - P[SB], -0.95, 0.95);
+    } else if (this.looking) {
+      neckAim(P, this.x, this.y, this.z, this.yaw, this.scale, at, this.bearing);
+      yaw = this.bearing[0]; pitch = this.bearing[1];
+      // Keep the same shoulder as a target crosses directly behind.
+      if (Math.abs(this.bearing[2]) > 2.65 && yaw * this.ly < 0 && Math.abs(this.ly) > 0.6) yaw = -yaw;
+    }
+    const q = snap ? 1 : 1 - Math.exp(-(carrying ? 6 : 8) * dt);
+    this.ly += (yaw - this.ly) * q;
+    this.lp += (pitch - this.lp) * q;
+    this.lookW += ((this.looking ? 1 : 0) - this.lookW) * q;
+    P[HY] = mix(P[HY], this.ly, this.lookW); P[HP] = mix(P[HP], this.lp, this.lookW);
   }
   /** The bend of an elbow that keeps the arm out of the bodywork. */
   _elbow(Q, i, room) {

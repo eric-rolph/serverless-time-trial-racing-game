@@ -336,6 +336,7 @@ class Actor {
     // Borrowed people (cast API)
     this.cast = false; this.gen = 1; this.group = 0;
     this.shown = true;        // castDraw
+    this.balance = false;      // stabilize head roll only when free of the load
     this.fixation = null;      // exact gaze specified by the medical rig
     this.sight = new Float64Array(3); this.tracking = false; // world point resolved with the animated head
     this.taken = 0;           // 1 hurt, 2 helping: casualties.js moves them, nobody else gives them orders
@@ -5679,7 +5680,7 @@ export class CrowdLife {
       a.simple = false; a.figT = this._time;
       this._simple(a, false);
     }
-    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true, a.fixation ?? (a.tracking ? a.sight : null));
+    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true, a.fixation ?? (a.tracking ? a.sight : null), a.tracking || !!(a.fixation && a.balance));
     if (a.speaking) F.talk(a.fig);
     a.figT = this._time;
   }
@@ -7040,7 +7041,7 @@ export class CrowdLife {
     fTrans(fr, F_HEAD, 0, NECK, 0);
     fRotY(fr, F_HEAD, P[HY]);
     fRotX(fr, F_HEAD, P[HP]);
-    if (a.fixation || a.tracking) fRotZ(fr, F_HEAD, headBalance(fr, F_HEAD));
+    if (a.tracking || (a.fixation && a.balance)) fRotZ(fr, F_HEAD, headBalance(fr, F_HEAD));
     fWrite(fr, F_HEAD, this._bodyArr[M_HEAD], i * 16);
     if (a.helmProp >= 0) zeroWrite(this._bodyArr[M_HAIR], i * 16);
     else if (a.capProp >= 0) {
