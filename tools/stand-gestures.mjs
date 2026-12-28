@@ -240,6 +240,34 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
       gap[side] = Math.min(gap[side], distance);
     }
   }
+  // Distance from the rendered forearms and fingers to each leg's
+  // centre line, in unscaled metres. The soft edge varies by clothing.
+  const limbSpace = {};
+  function legClearance(stage, frame, p, i, out) {
+    const actor = actors[i], start = i * 4 * samples, j0 = i * points * 4;
+    const group = (actor.flags & 8192 ? "wheel" : "stand") + "-" + stage;
+    const row = limbSpace[group] ??= { min: 9, thigh: 9, shin: 9, inside: 0, person: -1, at: 0, type: "" };
+    let nearest = 2;
+    for (const [bone, part] of [[7, "thigh"],[8, "shin"],[10, "thigh"],[11, "shin"]]) {
+      const k = j0 + bone*12;
+      const dx = p[k+12]-p[k], dy = p[k+13]-p[k+1], dz = p[k+14]-p[k+2];
+      const d2 = Math.max(.01, dx*dx+dy*dy+dz*dz);
+      for (let j = start; j < start + 4 * samples; j += 4) {
+        const x = out[j]-p[k], y = out[j+1]-p[k+1], z = out[j+2]-p[k+2];
+        const u = Math.max(0, Math.min(1, (x*dx+y*dy+z*dz)/d2));
+        const d = Math.sqrt((x-u*dx)**2 + (y-u*dy)**2 + (z-u*dz)**2)/actor.scale;
+        row[part] = Math.min(d, row[part]);
+        nearest = Math.min(nearest, d);
+        if (d < row.min) {
+          row.min = d;
+          row.person = i;
+          row.at = frame;
+          row.type = (j < start + 2*samples ? "left" : "right") + "-" + bone;
+        }
+      }
+    }
+    if (nearest < .046) row.inside++;
+  }
   let feet = 0, self = 0, neighbour = 0, worst = 1, total = 0, behind = 0;
   let shoulder = 0, staggered = 0, minGrip = 1, maxGrip = 0, upperArmError = 0;
   const perBody = Array(7).fill(0), perStage = {}, nextByStage = {};
@@ -287,6 +315,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     });
     for (let i = 0; i < n; i++) {
       const start = i * 4 * samples;
+      legClearance(stage, frame, p, i, out);
       if (frame === 19 && Math.abs(out[start+samples*2-3]-out[start+samples*4-3]) > 0.17) staggered++;
       let min = 2, other = 2, rear = 2;
       for (let j = start; j < start + 4 * samples; j += 4) {
@@ -628,7 +657,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     }
   }
   let maxReachError = 0, maxOrigin = 0, maxTip = 0, late = 0;
-  let drinks = 0, bites = 0, together = 0;
+  let drinks = 0, bites = 0, together = 0, shortest = 1, strawError = 0;
   const tasters = new Set(), worstMouth = Array(7).fill(0);
   let previous, previousPose, peakTime = 0, maxWristStepMm = 0;
   for (const { time, joints, prop, depth, palm, grasp } of mealFrames) {
@@ -644,6 +673,9 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
         maxOrigin = Math.max(maxOrigin, travelMm(previous,prop,c) / 1000);
         maxTip = Math.max(maxTip, travelMm(previous,prop,c+4) / 1000);
       }
+      const height = Math.hypot(prop[c+4]-prop[c], prop[c+5]-prop[c+1], prop[c+6]-prop[c+2]) / a.scale;
+      if (rolls[i]) shortest = Math.min(shortest, height);
+      else strawError = Math.max(strawError, Math.abs(height - .157));
       let mouth = 1;
       for (let j = i*4*samples; j < i*4*samples+64; j+=4) {
         mouth = Math.min(mouth, Math.hypot(out[j]-prop[c+4], out[j+1]-prop[c+5], out[j+2]-prop[c+6]));
@@ -717,11 +749,92 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     }
     oldMeal = prop; oldPose = joints;
   }
-  const dining = { grip, normal, interruption, dt: .105, maxWristStepMm, people: tasters.size, together, drinks, bites, late, worstMouth, worstHand, maxReachError, maxOrigin, maxTip };
+  const dining = { grip, normal, interruption, dt: .105, maxWristStepMm, people: tasters.size, together, drinks, bites, shortest, strawError, late, worstMouth, worstHand, maxReachError, maxOrigin, maxTip };
+  // The pole is a separate draw. Test the drawn endpoints against the
+  // skinned fingers, including the changing wrist angle in the wave.
+  function shafts(wet) {
+    const shaft = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gCurl);", n * 2);
+    const per = fn => actors.flatMap(a => [...fn(a), ...fn(a)]);
+    const bits = a => a.flags | (wet ? 4096 : 1024);
+    const jobs = [];
+    const pressure = distances();
+    const skinGap = types.map(() => distances());
+    let headRoom = 10, wrist = 0, straight = 0;
+    shaft.set("position", actors.flatMap(() => wet ? [0,-.62,0,1, 0,.24,0,1] : [0,-.16,0,1, 0,1.18,0,1]));
+    shaft.set("aPart", wet ? [11,0,10,10] : [13,1,18,10]);
+    shaft.set("iA", per(a => [a.x,0,a.z,0]));
+    shaft.set("iB", per(a => [a.seed,0,bits(a),a.scale]));
+    shaft.set("iD", [0,0,60,2048 * 4097]);
+    shaft.set("iE", per(a => [0,a.body<<15,a.girth,0]));
+    shaft.uniform("uCrowdClose", 1);
+    shaft.uniform("uCrowdKind", 3);
+    shaft.uniform("uCrowdLod", 200,300,400,0);
+    for (let i = 0; i < 4; i++) shaft.uniform("uCrowdCars[" + i + "]", 0,-9999,0,0);
+    pose.activate();
+    pose.set("iB", repeat(a => [a.seed,0,bits(a),a.scale]));
+    for (const draw of [shaft,pose]) {
+      draw.activate();
+      draw.uniform("uCrowdLook", 0,0,0,0);
+      draw.uniform("uCrowdBeat", 0,0,0,0);
+      draw.uniform("uCrowdWet", wet ? 1 : 0);
+    }
+    gl.activeTexture(gl.TEXTURE2);
+    for (let i = 0; i < n; ++i) people[16*i+1] = bits(actors[i]);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 4, n, gl.RGBA, gl.FLOAT, people);
+    gl.activeTexture(gl.TEXTURE0);
+    for (let k = 0; k <= 60; k++) {
+      const draw = d => {
+        d.activate(); d.uniform("uCrowdFlagPhase", k*.045);
+        d.uniform("uCrowdCheer", k < 12 ? 0 : Math.min(1.22, (k-12)/13));
+        return d.sample(k / 30 + 3);
+      };
+      const poles = draw(shaft), joints = draw(pose);
+      jobs.push({poles, joints, gap: new Float32Array(n).fill(1)});
+    }
+    skin.activate();
+    for (let page = 0; page < pages; page++) {
+      for (const t of types) {
+        t.vertices = Array.from({length: samples}, (_, i) => t.right[(page * samples + i) % t.right.length]);
+      }
+      setSkin();
+      for (const {poles, joints, gap} of jobs) {
+        const out = drawSkin(joints);
+        actors.forEach((a, i) => {
+          if (!diners[i]) return;
+          const b = 8*i, r = 4*points*i;
+          const x = poles[b], y = poles[b+1], z = poles[b+2];
+          const dx = poles[b+4]-x, dy = poles[b+5]-y, dz = poles[b+6]-z;
+          const len = Math.hypot(dx,dy,dz);
+          if (!(len > .1)) throw Error("Missing shaft " + [wet, i, x,y,z, dx,dy,dz]);
+          const u = dx / len, v = dy / len, w = dz / len;
+          const distance = (x,y,z) => {
+            const d = Math.min(len, Math.max(0, x*u+y*v+z*w));
+            return Math.hypot(x-u*d, y-v*d, z-w*d);
+          };
+          if (page === 0) {
+            const head = d => joints[r+24+d] + .14 * (joints[r+28+d]-joints[r+24+d]);
+            headRoom = Math.min(headRoom, distance(head(0)-x,head(1)-y,head(2)-z) / a.scale);
+            straight = Math.max(straight, Math.abs(len/a.scale - (wet ? .86 : 1.34)));
+            wrist = Math.max(wrist, Math.abs(joints[r+75]-2));
+          }
+          for (let j = i*4*samples; j < (i+1)*4*samples; j+=4) {
+            const d = distance(out[j]-x, out[j+1]-y, out[j+2]-z);
+            gap[i] = Math.min(gap[i], d / a.scale - (wet ? .009 : .011));
+          }
+        });
+      }
+    }
+    for (const {gap} of jobs) for (let i = 0; i < n; i++) if (diners[i]) {
+      addDistance(pressure, gap[i]);
+      addDistance(skinGap[actors[i].body], gap[i]);
+    }
+    return {pressure, skinGap, headRoom, wrist, straight};
+  }
+  const flags = shafts(false), umbrellas = shafts(true);
   let lips;
   if (fit) {
     const { LIP_Y, LIP_Z } = await import("/js/people-lips.js");
     lips = LIP_Y.map((y, i) => [y, LIP_Z[i]]);
   }
-  return { lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+  return { limbSpace, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
 }

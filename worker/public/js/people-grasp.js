@@ -50,6 +50,28 @@ void lifeReceive(int body, float side, float scale, float grip, float spread, ve
   n.xy = mix(n.xy, mat2(sc.x, -side * sc.y, side * sc.y, sc.x) * bindNormal.xy, amount);
 }
 
+vec3 lifePoleCentre() {
+  return vec3(.049, -.331, 0.0);
+}
+
+// Wrap the four fingers round a narrow handle and put the thumb across
+// them. Use the web of the thumb to oppose the first knuckle.
+void lifePole(int body, vec3 bind, vec3 normal, inout vec3 hand, inout vec3 n) {
+  vec3 p = lifePalm(body, -1.0, bind);
+  float web = lifeThumb(body, -1.0, bind) * smoothstep(.295, .348, -p.y);
+  float pad = .013 + (.042 - p.x) * .70;
+  float arc = clamp((-p.y - .305) * 28.0, -.63, 3.98);
+  vec2 opp = mat2(.38, .54, -.54, .38) * (p.xy - vec2(.02, -.295)) + vec2(-.038, .021);
+  float theta = mix(arc, atan(-opp.y, -opp.x), web);
+  float r = mix(pad, length(opp), web);
+  r += .77 * max(0.0, .010 - r);
+  float amount = smoothstep(.247, .306, -bind.y);
+  vec2 sc = vec2(cos(theta), sin(theta));
+  hand.xy = mix(hand.xy, lifePoleCentre().xy - sc * r, amount);
+  vec2 rot = mix(vec2(cos(arc), sin(arc)), vec2(.58, .815), web);
+  n.xy = mix(n.xy, mat2(rot.x, rot.y, -rot.y, rot.x) * normal.xy, amount);
+}
+
 void lifeGrasp(int body, float side, float scale, float grip, vec3 bind, vec3 bindNormal, inout vec3 hand, inout vec3 n) {
   lifeReceive(body, side, scale, grip, 0.0, bind, bindNormal, hand, n);
 }

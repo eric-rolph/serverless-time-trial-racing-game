@@ -209,6 +209,18 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       "grip the rim during a push or stop, then lift clear on the return stroke");
     assert(rim.soleErrorMm < 1, "rest both shoes on the footplate");
     const { phones } = report, { phoneGrip: phone, claps, dining } = g;
+    for (const check of [phones.idle, phones.cheering]) {
+      assert(check.holders > 100 && !check.missing && check.maxStepMm < 3500 * check.dt,
+        "keep the same handset from rest through a timing check or a cheer");
+    }
+    for (const [key, row] of Object.entries(g.limbSpace)) {
+      if (key.startsWith("stand-")) assert(!row.inside, "clear the knees and shins during " + key);
+    }
+    for (const {pressure, headRoom, wrist, straight} of [g.flags, g.umbrellas]) {
+      assert(straight < .0001 && wrist <= .791 && headRoom > .14, "keep handles straight, out of faces, with a reachable wrist");
+      assert(pressure.measured > 5000 && pressure.maxGapMm < 4 && pressure.maxPenetrationMm < 4,
+        "keep a closed hand around the flag or umbrella shaft");
+    }
     assert(phones.filming > phones.count * .04 && phones.filming < phones.count * .18, "a minority of spectators start recording");
     assert(phones.onset > 1 && phones.recovery > 3 && phones.far > 0 && phones.far < phones.filming / 3,
       "vary recording with attention, distance and event time");
@@ -230,6 +242,8 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       "bring the palms together without passing through each other");
     assert(dining.people > 75 && dining.drinks && dining.bites && dining.together < dining.people / 4 && !dining.late,
       "space meals apart and interrupt them for a serious incident");
+    assert(dining.shortest > .084 && dining.shortest < .097 && dining.strawError < .0001,
+      "take a bite from the exposed end and leave straws at full length");
     assert(dining.worstMouth.filter(x => x > 0).length === 6 && Math.max(...dining.worstMouth) < .012,
       "reach the lip line with the food or straw on all six adult meshes");
     assert(dining.worstHand < .006 && dining.grip.maxPenetrationMm < 5 && dining.maxReachError < .00001,

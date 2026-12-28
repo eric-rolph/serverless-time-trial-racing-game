@@ -340,12 +340,15 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
-    if (nFrom == 0 && k == 6 && (fl & ${F.CUP}) != 0 && arm > 1.91) {
+    if (nFrom == 0 && k == 6 && ((fl & ${F.CUP}) != 0 || nCurl > 1.0) && arm > 1.91) {
       // A seated patron keeps the serving in hand from rest to the lips.
       // Here the alpha carries wrist pitch. The prop scales with its owner.
       vec3 bindNormal = ln;
-      lifeGrasp(body, -1.0, 1.0, 1.0, standBind, bindNormal, l, ln);
-      float s = nCurl * smoothstep(1.91, 2.20, arm);
+      // A shaft has the same wrist pivot as a cup but a tighter grip.
+      bool pole = nCurl > 1.0;
+      if (pole) lifePole(body, standBind, bindNormal, l, ln);
+      else lifeGrasp(body, -1.0, 1.0, 1.0, standBind, bindNormal, l, ln);
+      float s = (pole ? nCurl - 2.0 : nCurl) * smoothstep(1.91, 2.20, arm);
       float c = sqrt(max(0.0, 1.0 - s*s));
       mat2 bend = mat2(c, s, -s, c);
       l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);

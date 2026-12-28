@@ -183,6 +183,31 @@ describe("crowd-mesh", () => {
     expect(flat.count).toBeGreaterThan(100);
   });
 
+  it("draws flags and umbrellas using their actual carrier's build", () => {
+    const { crowd, wet, stand, wing, bank, rail, step, see } = world();
+    const carriers = new Map();
+    for (const {group} of [stand, wing, bank, rail]) {
+      const a = recordsOf(group).array;
+      for (let i = 0; i < a.length; i += REC) {
+        if (a[i+FLAGS] & (1024 | 4096)) carriers.set(a[i+4], (a[i+17] >> 15) & 7);
+      }
+    }
+    wet.value = 1;
+    step(1 / 30, 3);
+    for (const [pattern, base] of [[/Crowd flags/, STAND.base], [/Crowd umbrellas/, WING.base]]) {
+      see([base[0], base[1] + 5, base[2] - 20], base);
+      const g = findMesh(crowd.group, pattern).geometry;
+      const props = g.attributes.iA.data.array;
+      const shown = new Set();
+      for (let i = 0; i < g.instanceCount * REC; i += REC) {
+        const code = carriers.get(props[i+4]);
+        expect((props[i+17] >> 15) & 7).toBe(code);
+        shown.add(code);
+      }
+      expect(shown.size).toBeGreaterThan(1);
+    }
+  });
+
   it("pins four banner hem vertices to the carriers across changes in hand span", () => {
     const { crowd, stand, see } = world();
     see([10, 5, -25], [10, 3, 0]);

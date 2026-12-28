@@ -61,7 +61,40 @@ export function checkPhones(probe, source) {
   p.uniform("uCrowdZone[0]", 0,0,0,28);
   p.uniform("uCrowdZoneK[0]", 1,1.7,0,0);
   const escaping = sample(4,-1.1,36);
-  return { count, filming: start.size, subjects, onset: span(start), recovery: span(stop), far,
+  // At a full stop, as the timing display comes up, and as a cheer
+  // fades, the same person should still have a complete phone. A
+  // collapsed case at chest height amounts to a dropped frame.
+  p.uniform("uCrowdZoneK[0]", 0,0,0,0);
+  p.uniform("uCrowdKind", -1);
+  p.uniform("uCrowdLook", 0,0,0,0);
+  p.uniform("uCrowdBeat", 0,0,0,0);
+  function inspect(cheer) {
+    let previous;
+    const stats = { holders: 0, missing: 0, maxStepMm: 0, dt: 1/60, worst: [] };
+    const visible = new Uint8Array(count);
+    for (let f = 0; f <= 214; f++) {
+      const t = f * stats.dt;
+      const amp = cheer ? 1.1 * Math.max(0,Math.min(1, t, 3.54-t)) : 0;
+      p.uniform("uCrowdCheer",amp);
+      const sample = p.sample(t + (cheer ? 2.5 : 8.8));
+      for (const i of seats) {
+        const j = 4 * i * pts.length;
+        const size = Math.hypot(sample[j+12]-sample[j],sample[j+13]-sample[j+1],sample[j+14]-sample[j+2]);
+        const shown = size > .07;
+        if (!previous) {
+          if (shown) { visible[i] = 1; stats.holders++; }
+        } else if (shown !== !!visible[i]) stats.missing++;
+        else if (shown) {
+          const move = 1000 * Math.hypot(sample[j]-previous[j],sample[j+1]-previous[j+1],sample[j+2]-previous[j+2]);
+          if (move > stats.maxStepMm) { stats.maxStepMm = move; stats.worst = [i, f]; }
+        }
+      }
+      previous = sample;
+    }
+    return stats;
+  }
+  const idle = inspect(false), cheering = inspect(true);
+  return { idle, cheering, count, filming: start.size, subjects, onset: span(start), recovery: span(stop), far,
     blocked: countBlocked + occupied, escaping, wristGap, maxSizeError, lensError };
 }
 
