@@ -643,7 +643,7 @@ export class EngineAudio {
     this._restAfter = 0;
     this._wet = 0;
     this._giveWay = 0;
-    this.scene = "drive";
+    this.scene = this.score = "drive";
     this._auto = true;       // until the game names its scenes, they follow from setStill()
     this._driven = false;
     this._open = 1;          // whether the game itself is let through
@@ -994,7 +994,7 @@ export class EngineAudio {
       this.nightIn.connect(nightShelf).connect(press).connect(this.nightOut);
     } else this.nightIn.connect(nightShelf).connect(this.nightOut);
     // Music comes in at -16.5 LUFS and leaves at -24 with its slider in the middle. Menu sounds have their level already.
-    this.musicOut = gain(ctx, 1.35);
+    this.musicOut = gain(ctx, 0);
     this.musicOut.connect(ch.music).connect(this.master);
     this.uiOut = gain(ctx, 1 / (MASTER * MIX.master));
     this.uiOut.connect(this.master);
@@ -2343,7 +2343,18 @@ export class EngineAudio {
   /** Lets the car, the crowd and the radio through, or not: they are silent in a still picture and behind the menus. */
   _applyScene(tau) {
     if (!this.playback) return;
-    const t = this.ctx.currentTime, [game, air] = SCENES[this.scene], open = this.still ? 0 : game;
+    const t = this.ctx.currentTime, game = SCENES[this.scene][0], air = this._menuLevel(), open = this.still ? 0 : game;
+    // Silence the bus too. An old cue or a delayed worklet message must
+    // never leak into an incident, the lights or a technical replay.
+    const gain = this.musicOut.gain;
+    const level = this.score === "drive" || this.score === "incident" ? 0 : 1.35;
+    if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(t);
+    else {
+      const value = gain.value;
+      gain.cancelScheduledValues(t);
+      gain.setValueAtTime(value, t);
+    }
+    gain.linearRampToValueAtTime(level, t + (level ? .12 : .018));
     this.ownBranch.wake(t, 0.5);
     cancel(this.playback.gain, t);
     target(this.playback.gain, open, t, tau);
@@ -2367,32 +2378,36 @@ export class EngineAudio {
    * "menu", "grid", "drive", "pause", "results" or "replay". Everything changes over within 150 ms; behind the menus the
    * circuit goes on in the distance. Returns to where it was with the next call.
    */
-  setScene(name) {
+  setScene(name, score = name) {
     this._auto = false;
-    this._enter(name);
+    this._enter(name, score);
   }
 
-  _enter(name) {
-    if (!SCENES[name] || name === this.scene) return;
+  // Don't add a fictional passing car and cheering behind a stopped race.
+  _menuLevel() { return this.score === "incident" ? 0 : SCENES[this.scene][1]; }
+
+  _enter(name, score = name) {
+    if (!SCENES[name] || (name === this.scene && score === this.score)) return;
     this.scene = name;
+    this.score = score;
     if (this._dozing) this._wake();
     this._quietSince = -1;
     if (this._built) this._applyScene(FADE);
-    for (const f of this._onScene) f(name);
+    for (const f of this._onScene) f(name, score);
   }
 
-  /** Calls `f(scene)` now and with every change. */
-  onScene(f) { this._onScene.push(f); f(this.scene); }
+  /** Calls `f(scene, score)` now and with every change. */
+  onScene(f) { this._onScene.push(f); f(this.scene, this.score); }
 
   /** Twenty times a second, also while no frame is drawn. */
   _tick() {
     if (!this._built || this.ctx.state !== "running") return;
     const t = this.ctx.currentTime;
-    if (SCENES[this.scene][1] > 0 && !this.muted) { this.menuBranch.wake(t); this._circuitBehindMenu(t); }
+    if (this._menuLevel() > 0 && !this.muted) { this.menuBranch.wake(t); this._circuitBehindMenu(t); }
     this._rest(t);
     this._watchLoad(t);
     // Silence costs nothing: ten seconds of it and the audio engine stops
-    const heard = !this.muted && this.mix.master > 0 && (this._open > 0 || (SCENES[this.scene][1] > 0 && this.mix.crowd > 0) || this.musicOn);
+    const heard = !this.muted && this.mix.master > 0 && (this._open > 0 || (this._menuLevel() > 0 && this.mix.crowd > 0) || this.musicOn);
     if (heard) this._quietSince = -1;
     else if (this._quietSince < 0) this._quietSince = t;
     else if (t - this._quietSince > DOZE_S) { this._dozing = true; this.ctx.suspend().catch(() => {}); }
@@ -2841,7 +2856,7 @@ export class EngineAudio {
    * {id, dist, rpm, gear, throttle, brake, speed, doppler, pan, lockup, pop, x, y, z}; null silences them.
    */
   updateRivals(nearest = null, camera = 0) {
-    if (!this._built || (!this._open && SCENES[this.scene][1])) return; // behind the menus one car laps on its own
+    if (!this._built || (!this._open && this._menuLevel())) return; // behind the menus one car laps on its own
     const t = this.ctx.currentTime, list = nearest && nearest.length ? nearest : null;
     this._nearRival = this._field.update(list, typeof camera === "string" ? camera : camera > 0.5 ? "cockpit" : "chase", this._pose, t, this._wet);
     const standIn = !this._field.ready && list; // once the loops are there the stand-ins fade out and sleep for good

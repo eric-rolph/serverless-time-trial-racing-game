@@ -2,6 +2,7 @@
 // No audio reaches a physical device. Use the same simulation clock for every take.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
+import { checkScore, validateScore } from "./score-check.mjs";
 
 const port = Number(process.argv[2] ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
@@ -231,6 +232,11 @@ try {
   for (const [d, ms] of Object.entries(take.echoMs)) within(ms / ((2000 * d) / 343), 0.9, 1.1, `echo of a wall ${d} m away`);
   check(take.pauseFadeMs >= 100 && take.pauseFadeMs <= 250 && take.pauseLeft < -12, "pause fades in " + take.pauseFadeMs);
   console.log(wrong.length ? "WRONG: " + wrong.join("; ") : "Mix, tyres, rivals, trackside, ground, echoes and pause passed");
+  for (const rate of [44100, 48000]) {
+    const rows = await page.evaluate(checkScore, rate);
+    validateScore(rows);
+    console.log(rate, "Hz score and incident silence checked across", rows.length, "transitions");
+  }
   // Adjust the real mixer and launch with Shift in a fresh session.
   const musicFiles = [];
   page.on("request", request => { if (request.url().includes("/js/music.js")) musicFiles.push(request.url()); });
