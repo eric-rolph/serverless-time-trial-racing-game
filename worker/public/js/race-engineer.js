@@ -1,11 +1,10 @@
 // The race engineer and the spotter on the radio.
 //
-//   - Off until the player turns the engineer on: no voice and no text.
+//   - Controlled by the saved radio mode, including separate text and spotter choices.
 //   - Five levels of importance: spotter, flags, pits and safety, race, pace.
 //   - Says a thing once. Advice about the driving comes back after 90 s at the earliest, and only when it has got worse.
 //     Every frequent topic has four wordings, and at most two calls in 45 s are not urgent.
-//   - Urgent lines have fixed ids (URGENT_LINES) and are played as sound clips when the game has them. Everything else is
-//     spoken by `/api/engineer/speak`, or by the browser when that is not available.
+//   - Event codes select local recordings. Exact dynamic answers can use browser speech.
 //   - No objects are made in update(), which runs every frame.
 
 import { STOP_LAPS } from "./rival-pace.js";
@@ -600,7 +599,7 @@ export class RaceEngineerDirector {
     this.onRadioDuck = onRadioDuck;
     this.onBoxToggle = onBoxToggle;
     this.audio = audio || null;
-    this.voiceClips = voiceClips || null; // { play(id, side) -> true when the clip is there }
+    this.voiceClips = voiceClips || null;
     this.enabled = Boolean(enabled);
     this.voiceEnabled = Boolean(voiceEnabled);
     this.ttsEndpoint = typeof ttsEndpoint === "string" ? ttsEndpoint : "/api/engineer/speak";
@@ -629,6 +628,7 @@ export class RaceEngineerDirector {
       role: "engineer",
       pan: 0,
       clipId: "",
+      line: "",
       timeSec: 0,
       boxConfirmed: false,
       preview: false,
@@ -874,8 +874,8 @@ export class RaceEngineerDirector {
   }
 
   setStill(still) {
+    if (still && !this.still) this.cancelSpeech();
     this.still = Boolean(still);
-    if (this.still) this.cancelSpeech();
   }
 
   /** Safely cancel any in-flight neural TTS fetch, Web Audio voice buffer, or speechSynthesis cue. */
@@ -910,7 +910,7 @@ export class RaceEngineerDirector {
     const t = this._resolveTimeSec(timeSec);
     return this.emit(
       "radio_check",
-      "Radio check, loud and clear. I'm here when you need me.",
+      "Radio check. How do you hear me?",
       ENGINEER_PRIORITY.STRATEGY,
       t,
       { bypassCooldown: true, source: "engineer", code: "radio_check", emotion: "reassuring", role: "engineer", preview: true },
@@ -936,7 +936,10 @@ export class RaceEngineerDirector {
     }
 
     const sinceLast = t - this._lastEmitTime;
-    if (this._lastEmitPriority >= ENGINEER_PRIORITY.SPOTTER && prio < ENGINEER_PRIORITY.SPOTTER && sinceLast < HIGH_PRIO_HOLD_SEC) {
+    const managed = category === "unsafe_hold" || category === "race_control" || category === "final_lap" ||
+      (opts?.source === "spotter" && prio >= ENGINEER_PRIORITY.FLAG);
+    if (!managed &&
+        this._lastEmitPriority >= ENGINEER_PRIORITY.SPOTTER && prio < ENGINEER_PRIORITY.SPOTTER && sinceLast < HIGH_PRIO_HOLD_SEC) {
       return null;
     }
     if (!bypassCooldown) {
@@ -980,7 +983,7 @@ export class RaceEngineerDirector {
           : (category === "damage_box" || category === "pit_confirm" || category === "query_box_on")
             ? "pit_confirm"
             : "";
-    if (chimeKind) this._playRfChime(chimeKind);
+    if (chimeKind && !this.voiceClips?.select) this._playRfChime(chimeKind);
 
     const ev = this._lastEvent;
     ev.category = category;
@@ -993,15 +996,16 @@ export class RaceEngineerDirector {
     ev.role = role;
     ev.pan = pan;
     ev.clipId = clipIdFor(message);
+    ev.line = opts?.line ?? "";
     ev.timeSec = t;
     ev.boxConfirmed = this._boxConfirmed;
     // Explicit player-triggered preview (e.g. toggling the engineer ON from a menu) may speak while paused.
     ev.preview = Boolean(opts?.preview);
 
     this._spokeInEmit = false;
-    this.onRadio?.(message, source, ev);
+    const handled = this.onRadio?.(message, source, ev) === true;
 
-    if (!this._spokeInEmit && this.voiceEnabled && !this.muted && (!this.still || ev.preview)) {
+    if (!handled && !this._spokeInEmit && this.voiceEnabled && !this.muted && (!this.still || ev.preview)) {
       this.speakCue(message, prio, ev);
     }
 
@@ -1109,13 +1113,40 @@ export class RaceEngineerDirector {
     return this.emit(`query_${norm}`, msg, prio, t, click);
   }
 
+  /** Only the race manager can confirm a change of flag. Accident messages,
+   * steward decisions and status captions sometimes share the same priority. */
+  raceControl(code, race, message, timeSec) {
+    if (!race?.active) return null;
+    const valid = code === "red_flag" ? race.phase === "red" : race.phase === "racing" && (
+      code === "green_flag" ? !race.vsc.active && !race.sc.on :
+      code === "safety_car" ? race.sc.on && race.vsc.active :
+      (code === "vsc" || code === "vsc_end") && !race.sc.on && race.vsc.active && !!race.vsc.ending === (code === "vsc_end")
+    );
+    if (!valid) return null;
+    return this.emit("race_control", message, ENGINEER_PRIORITY.FLAG, timeSec,
+      { source: "race-control", code, bypassCooldown: true, emotion: "urgent" });
+  }
+
+  // Do not let "clear" finish once another car has arrived. This gate runs
+  // before the short arrival debounce in pollSpotterEvent.
+  checkTraffic(spot) {
+    if (!this._speaking) return;
+    const code = this._speakingCode;
+    if ((spot.carLeft && (code === "clear_left" || code === "clear_both")) ||
+        (spot.carRight && (code === "clear_right" || code === "clear_both")) ||
+        (code === "blue_flag" && !spot.blueFlagAhead) ||
+        (code === "blue_flag_player" && !spot.blueFlagFor) ||
+        (code === "slipstream" && !spot.slipstreamTow)) this.cancelSpeech();
+  }
+
   submitSpotterEvent(spotEv, timeSec = null) {
     if (!this.enabled || !spotEv || !spotEv.code) return null;
     const t = Number.isFinite(timeSec) ? timeSec : (Number.isFinite(spotEv.timeSec) ? spotEv.timeSec : 0);
     const code = spotEv.code;
     let prio;
     if (code === "three_wide" || code === "car_left" || code === "car_right"
-        || code === "clear_left" || code === "clear_right") {
+        || code === "clear_left" || code === "clear_right" || code === "clear_both"
+        || code === "still_left" || code === "still_right") {
       prio = ENGINEER_PRIORITY.SPOTTER;
     } else if (code === "yellow_ahead" || code === "blue_flag" || code === "blue_flag_player" || code === "vsc"
         || code === "safety_car" || code === "red_flag") {
@@ -1129,10 +1160,11 @@ export class RaceEngineerDirector {
     const click = this._clickOpts;
     click.code = code;
     click.source = code === "final_lap" ? "engineer" : "spotter";
-    click.pan = (code === "car_left" || code === "clear_left") ? -0.82
-      : (code === "car_right" || code === "clear_right") ? 0.82 : 0;
+    click.pan = code.endsWith("_left") ? -0.82 : code.endsWith("_right") ? 0.82 : 0;
     click.topic = "";
-    click.bypassCooldown = false;
+    // The manager debounces real overlaps and waits for the current short
+    // warning before flags. A second cooldown here used to drop the flag.
+    click.bypassCooldown = prio >= ENGINEER_PRIORITY.FLAG || code === "final_lap";
     click.chime = prio === ENGINEER_PRIORITY.VSC_FLAG ? "vsc" : "";
     click.emotion = resolveCueEmotion(code, prio, click.source);
     click.role = resolveCueRole(click.source, prio);
@@ -1149,7 +1181,7 @@ export class RaceEngineerDirector {
       `Nobody has been quicker in sector ${n}.`,
       `Best sector ${n} of the race. More of that.`,
     ]);
-    return this.emit("purple_sector", msg, ENGINEER_PRIORITY.TACTICAL, timeSec, { emotion: "excited", role: "engineer" });
+    return this.emit("purple_sector", msg, ENGINEER_PRIORITY.TACTICAL, timeSec, { line: "purple_" + n, emotion: "excited", role: "engineer" });
   }
 
   notifyTrackRecord(timeSec = 0) {
@@ -1175,6 +1207,9 @@ export class RaceEngineerDirector {
   }
 
   notifyPitComplete(pitSnap, timeSec = 0) {
+    if (pitSnap?.unsafeReleaseHold) return null;
+    if (this._speaking && (this._speakingCode === "unsafe_hold" || this._speakingCode === "pit_in")) this.cancelSpeech();
+    this._unsafeHoldLatched = false;
     this._tiresWarmAnnounced = false;
     this._sawColdTires = true;
     this._damageBoxLatched = false;
@@ -1200,7 +1235,7 @@ export class RaceEngineerDirector {
       msg = `${dur} seconds, good stop. The new ${tyreLbl} are cold for the first corners.`;
       emotion = "reassuring";
     }
-    return this.emit("pit_complete", msg, ENGINEER_PRIORITY.TACTICAL, timeSec, { emotion, role: "engineer" });
+    return this.emit("pit_complete", msg, ENGINEER_PRIORITY.PIT, timeSec, { bypassCooldown: true, emotion, role: "engineer" });
   }
 
   /**
@@ -1264,16 +1299,18 @@ export class RaceEngineerDirector {
     if (tel.unsafeReleaseHold) {
       if (!this._unsafeHoldLatched) {
         this._unsafeHoldLatched = true;
-        return this.emit("unsafe_hold", "Hold, hold. Car coming.", ENGINEER_PRIORITY.CRITICAL, t, { emotion: "urgent" });
+        return this.emit("unsafe_hold", "Hold, hold. Car coming.", ENGINEER_PRIORITY.CRITICAL, t, { bypassCooldown: true, emotion: "urgent" });
       }
       return null;
     }
+    if (this._unsafeHoldLatched && this._speaking && this._speakingCode === "unsafe_hold") this.cancelSpeech();
     this._unsafeHoldLatched = false;
 
     const frontDmg = ct.frontWingDamage;
     const totalDmg = ct.damage;
     const partFlags = Number.isFinite(tel.partFlags) ? tel.partFlags : 0;
-    const heavyDamage = !inPit && (frontDmg >= 0.45 || totalDmg >= 0.42 || (partFlags & 0x07) !== 0);
+    const rearDamage = ct.rearWingDamage >= 0.45 || (partFlags & 8) !== 0;
+    const heavyDamage = !inPit && (rearDamage || frontDmg >= 0.45 || totalDmg >= 0.42 || (partFlags & 0x07) !== 0);
     // Asked for once the car is being driven again, not while it slides away from the wall or when no wheel is left to
     // drive on, and only where somebody could repair it
     const drivable = totalDmg < 0.7 && ((partFlags >>> 10) & 0xf) === 0;
@@ -1283,6 +1320,7 @@ export class RaceEngineerDirector {
         this._damageBoxLatched = true;
         const dmgMsg = (frontDmg >= 0.35 || (partFlags & 0x01) !== 0)
           ? "The front wing is badly damaged. Come in this lap for a new one."
+          : rearDamage ? "Heavy rear wing damage. Box this lap for repairs."
           : "The car is badly damaged. Come in this lap and we'll repair it.";
         return this.emit("damage_box", dmgMsg, ENGINEER_PRIORITY.CRITICAL, t, { emotion: "urgent" });
       }
@@ -1342,7 +1380,8 @@ export class RaceEngineerDirector {
 
     // --- PRIORITY 1: Stint & Thermal Coaching ---
     const warmTarget = tel.wet ? 68 : 78;
-    if (this._sawColdTires && !this._tiresWarmAnnounced && allAvg >= warmTarget && (tel.raceElapsedSec ?? 20) > 10) {
+    if (!tel.neutral && !heavyDamage && Math.max(tFL, tFR, tRL, tRR) < hotThresh &&
+        this._sawColdTires && !this._tiresWarmAnnounced && allAvg >= warmTarget && (tel.raceElapsedSec ?? 20) > 10) {
       this._tiresWarmAnnounced = true;
       const v = this._wording("tires_ready");
       const ev = this.emit("tires_ready", v === 0 ? "Tyres are warm. You can push now." : v === 1 ? "Good, the tyres are up to temperature."
@@ -1356,18 +1395,18 @@ export class RaceEngineerDirector {
       const v = this._wording("front_hot");
       return this.emit("tires_hot", v === 0 ? "The front tyres are getting hot. Less steering in the middle of the corner."
         : v === 1 ? "Front tyres are too hot now. Turn in a little slower."
-          : v === 2 ? "Fronts are hotter still. Give them a calm lap." : "You're cooking the front tyres. Ease off in the long corners.", ENGINEER_PRIORITY.COACHING, t, CALMING);
+          : v === 2 ? "Fronts are hotter still. Give them a calm lap." : "You're cooking the front tyres. Ease off in the long corners.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "front_hot" });
     }
     if (this._rearHotHold >= 1.8 && rearAvg > this._saidRearHot + HOTTER_BY && this._mayCall("tires_hot", 1, t)) {
       this._saidRearHot = rearAvg;
       const v = this._wording("rear_hot");
       return this.emit("tires_hot", v === 0 ? "The rear tyres are getting hot. Go easy on the throttle out of slow corners."
         : v === 1 ? "Rear tyres are too hot now. Less wheelspin, please."
-          : v === 2 ? "Rears are hotter still. Give them a calm lap." : "You're cooking the rear tyres. Wait longer with the throttle.", ENGINEER_PRIORITY.COACHING, t, CALMING);
+          : v === 2 ? "Rears are hotter still. Give them a calm lap." : "You're cooking the rear tyres. Wait longer with the throttle.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "rear_hot" });
     }
 
     const ersSoc = Number.isFinite(tel.ersSoc) ? tel.ersSoc : -1;
-    if (inRace && !inPit && ersSoc >= 0.96 && speed > 55 && (tel.raceElapsedSec ?? 0) > 25 && this._mayCall("ers_full", 1, t)) {
+    if (inRace && !inPit && !tel.neutral && !heavyDamage && ersSoc >= 0.96 && speed > 55 && (tel.raceElapsedSec ?? 0) > 25 && this._mayCall("ers_full", 1, t)) {
       const ev = this.emit("ers_full", "Battery is full. Use boost down the next straight.", ENGINEER_PRIORITY.STRATEGY, t, FOCUSED);
       if (ev) return ev;
     }
@@ -1379,7 +1418,7 @@ export class RaceEngineerDirector {
     }
 
     const gapBehindP1 = Number.isFinite(tel.gapBehindSec) ? tel.gapBehindSec : 0;
-    if (inRace && tel.playerPos === 1 && gapBehindP1 > 1.8 && (tel.raceElapsedSec ?? 0) > 22) {
+    if (inRace && !tel.neutral && tel.playerPos === 1 && gapBehindP1 > 1.8 && (tel.raceElapsedSec ?? 0) > 22) {
       this._cleanAirHold += dt;
       if (this._cleanAirHold >= 3.0 && this._mayCall("clean_air", 1, t)) {
         const v = this._wording("clean_air");
@@ -1452,7 +1491,8 @@ export class RaceEngineerDirector {
       const utter = new SpeechSynthesisUtterance(textStr);
       utter.rate = 1.06;
       utter.pitch = 0.95;
-      utter.volume = 0.92;
+      const mix = this.audio?.mix;
+      utter.volume = Math.min(1, 0.92 * (mix?.master ?? 0.8) / 0.8 * (mix?.engineer ?? 0.85) / 0.85);
       utter.lang = "en-GB";
       const voice = this._pickVoice(synth);
       if (voice) utter.voice = voice;
@@ -1487,22 +1527,31 @@ export class RaceEngineerDirector {
     // compound, even when both confirmations have the same priority.
     const order = opts?.category === "query_box" && opts.code !== "pit_unavailable";
     const replacesOrder = order && this._speakingOrder && prio === this._speakingPriority;
-    if (this._speaking && !replacesOrder && !(prio > this._speakingPriority || prio >= ENGINEER_PRIORITY.SPOTTER)) {
+    const mandatory = opts?.category === "unsafe_hold" || opts?.category === "race_control" ||
+      (opts?.source === "spotter" && prio === ENGINEER_PRIORITY.FLAG && this._speakingPriority === prio);
+    if (this._speaking && !replacesOrder && !mandatory && prio <= this._speakingPriority && prio < ENGINEER_PRIORITY.SPOTTER) {
       return false;
     }
 
-    // An urgent line is there as a sound clip: it plays at once and cuts off whatever is being said
+    // No pending promise may start an old spotter call when it becomes ready.
     const clip = clipIdFor(String(text).trim());
-    if (clip && prio >= this._speakingPriority && this.voiceClips?.play && this.voiceClips.has?.(clip) !== false) {
+    const take = this.voiceClips?.select?.(opts);
+    if (take === false) return false;
+    if (take?.tone) {
+      if (this._speaking) this.cancelSpeech();
+      this.voiceClips.play(take.tone, opts?.pan);
+      return true;
+    }
+    if (!this.voiceClips?.select && clip && prio >= this._speakingPriority && this.voiceClips?.play && this.voiceClips.has?.(clip) !== false) {
       if (this._speaking) this.cancelSpeech();
       if (this.voiceClips.play(clip, URGENT_LINES[clip][1])) return true;
     }
 
     // Check voice availability BEFORE preempting: if neither neural TTS nor speechSynthesis can
     // speak, leave the current transmission alone instead of killing it and stranding the duck.
-    const useNeural = this._canUseNeuralTts();
+    const useNeural = !take && this._canUseNeuralTts();
     const synth = getSpeechSynth();
-    if (!useNeural && !synth) return false;
+    if (!take && !useNeural && !synth) return false;
 
     // Invalidate old completion callbacks before cancel() can invoke them.
     const token = ++this._speechToken;
@@ -1524,6 +1573,7 @@ export class RaceEngineerDirector {
     }
 
     this._speakingOrder = order;
+    this._speakingCode = opts?.code;
     this._speaking = true;
     this._speakingPriority = prio;
 
@@ -1540,7 +1590,7 @@ export class RaceEngineerDirector {
     const clickSnap = { code: clickCode, source: clickSource, pan: clickPan };
 
     const finish = (fireClosingClick = true) => {
-      if (this._speechToken !== token) return;
+      if (this._speechToken !== token || !this._speaking) return;
       if (this._speakWatchdog !== null) {
         clearTimeout(this._speakWatchdog);
         this._speakWatchdog = null;
@@ -1564,12 +1614,31 @@ export class RaceEngineerDirector {
     const armWatchdog = (ms) => {
       if (this._speakWatchdog !== null) clearTimeout(this._speakWatchdog);
       this._speakWatchdog = setTimeout(() => {
+        if (this._speechToken !== token) return;
         this._speakWatchdog = null;
         this.audio?.stopRadioVoice?.();
         try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
-        finish(true);
+        finish(!take);
       }, ms);
     };
+
+    if (take) {
+      // A short recording needs no lead-in beep or closing squelch over
+      // the first and last consonants. Hold ducking for the slice only.
+      this._radioOpen = true;
+      this._fireRadioDuck(true);
+      armWatchdog(Math.ceil(take.duration * 1000) + 750);
+      const started = this.audio?.playRadioVoiceBuffer?.(take.buffer, {
+        offset: take.offset, duration: take.duration, pan: clickPan * 0.67, preview: isPreview,
+        urgent: prio >= ENGINEER_PRIORITY.FLAG || clickCode === "unsafe_hold",
+        onEnded: () => finish(false), onError: () => finish(false),
+      });
+      if (!started) {
+        finish(false);
+        if (prio >= ENGINEER_PRIORITY.PIT) this.voiceClips.play(clickCode, clickPan);
+      }
+      return Boolean(started);
+    }
 
     if (!useNeural) {
       armWatchdog(Math.max(5000, Math.min(11000, textStr.length * 105 + 2000)));

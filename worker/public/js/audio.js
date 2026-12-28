@@ -844,6 +844,7 @@ export class EngineAudio {
     this._radioDuckActive = false;
     if (this.ctx && this.radioDuck) {
       target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
+      if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
     }
     if (!keepIncident) this.setDamageState(0, 0, 0, 0, false);
     if (!keepRivals) this.updateRivals(null);
@@ -1054,7 +1055,10 @@ export class EngineAudio {
     impactClip.oversample = "2x";
     const impactOut = gain(ctx, 1.26);
     this.impactGate = gain(ctx, 1);
-    this.impactBus.connect(impactClip).connect(impactOut).connect(this.impactGate).connect(gain(ctx, LEVEL.impact)).connect(this.master);
+    this.impactRadio = gain(ctx, 1);
+    this.impactPresence = filter(ctx, "highshelf", 800, 0.7);
+    this.impactBus.connect(impactClip).connect(impactOut).connect(this.impactPresence).connect(this.impactRadio).connect(this.impactGate)
+      .connect(gain(ctx, LEVEL.impact)).connect(this.master);
 
     // Pre-allocated shared harsh asymmetric sheet-metal WaveShaper(s) (hot crumpled sheet-metal drive, zero per-impact allocs)
     const metalCurve = Float32Array.from({ length: 1025 }, (_, i) => {
@@ -1183,7 +1187,10 @@ export class EngineAudio {
     brakeTrim.connect(ch.tires);
     this.brakeBranch = this._branch(this.brakeBus, brakeTrim);
     this.tyreTrim = gain(ctx, 1.4); // the engine fills the middle of the spectrum: a tyre has to speak up to warn in time
-    this.tyreTrim.connect(ch.tires);
+    // The intercom ducks the car by 4 dB. Preserve the loaded contact
+    // sound while letting engine, wind, road and brake noise recede.
+    this.tyreRadio = gain(ctx, 1);
+    this.tyreTrim.connect(this.tyreRadio).connect(ch.tires);
     this.brakeFallbackGate = gain(ctx, 0);
     this.brakeFallbackGate.connect(ch.tires);
     this.crowdBus = gain(ctx, 1);
@@ -1215,7 +1222,7 @@ export class EngineAudio {
     const hasWorklet = !!(ctx.audioWorklet && typeof AudioWorkletNode !== "undefined");
     yield;
     this.tiresFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
-    this.tiresFallbackGate.connect(ch.tires);
+    this.tiresFallbackGate.connect(this.tyreRadio);
     this.roadFallbackGate = gain(ctx, hasWorklet ? 0 : 1);
     this.roadFallbackGate.connect(ch.road);
     this.ready = this.connectEngine(
@@ -2340,7 +2347,9 @@ export class EngineAudio {
     this.ownBranch.wake(t, 0.5);
     cancel(this.playback.gain, t);
     target(this.playback.gain, open, t, tau);
-    target(this.radioDuck.gain, 1, t, tau);
+    const speaking = open > 0 && this._radioDuckActive;
+    target(this.radioDuck.gain, speaking ? 0.63 : 1, t, tau);
+    if (this.tyreRadio) target(this.tyreRadio.gain, speaking ? 1.47 : 1, t, tau);
     target(this.impactGate.gain, open, t, tau);
     if (this._pitCrowdDipEnd > t) {
       cancel(this.crowdGate.gain, t);
@@ -3122,7 +3131,7 @@ export class EngineAudio {
   }
 
   /**
-   * Everything but the voices steps back by 4 dB while somebody talks on the radio.
+   * Duck the car while preserving tyre feedback and world-space hazards.
    */
   setRadioDuck(active = false) {
     const on = Boolean(active);
@@ -3130,6 +3139,7 @@ export class EngineAudio {
     if (!this.ctx || !this.radioDuck) return;
     const t = this.ctx.currentTime;
     target(this.radioDuck.gain, on ? 0.63 : 1.0, t, on ? 0.035 : 0.095);
+    if (this.tyreRadio) target(this.tyreRadio.gain, on ? 1.47 : 1, t, on ? 0.05 : 0.07);
   }
 
   /**
@@ -3390,10 +3400,18 @@ export class EngineAudio {
     }
   }
 
-  /** Stop any currently playing neural race-engineer voice buffer cleanly. */
+  _protectSpotter(active) {
+    if (!this.ctx || !this.impactRadio) return;
+    const t = this.ctx.currentTime, tau = active ? 0.007 : 0.38;
+    target(this.impactRadio.gain, active ? 0.50 : 1, t, tau);
+    target(this.impactPresence.gain, active ? -10 : 0, t, tau);
+  }
+
+  /** Stop the current intercom transmission, including a preview. */
   stopRadioVoice() {
     const src = this._activeRadioVoiceSrc;
     this._activeRadioVoiceSrc = null;
+    if (src) this._protectSpotter(false);
     // A preempted/stopped preview line never fires onended (it is nulled below), so close the
     // radio gate here or it would stay open while the session is still.
     if (this._radioPreviewOpen) {
@@ -3411,12 +3429,16 @@ export class EngineAudio {
   }
 
   /**
-   * Play a decoded neural race-engineer AudioBuffer through the broadcast intercom voice bus.
+   * Play one pre-cut recording or a whole dynamic answer through the intercom.
    * Automatically preempts any active voice buffer and respects mute/still/spatial pan.
    */
   playRadioVoiceBuffer(audioBuffer, opts = null) {
     if (!audioBuffer || !this.audible || !this.ctx || !this.radioVoiceBus) return false;
-    if (typeof this.ctx.createBufferSource !== "function") return false;
+    if (typeof this.ctx.createBufferSource !== "function" || (this.still && !opts?.preview)) return false;
+    const sliced = opts?.offset !== undefined || opts?.duration !== undefined;
+    const offset = opts?.offset ?? 0, duration = opts?.duration ?? audioBuffer.duration;
+    if (sliced && (!Number.isFinite(offset) || offset < 0 || !Number.isFinite(duration) || duration <= 0 ||
+        offset + duration > audioBuffer.duration + 0.005)) return false;
     this.stopRadioVoice();
     try {
       const t = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
@@ -3425,27 +3447,33 @@ export class EngineAudio {
       // A player-triggered preview (engineer toggled ON from a paused menu) briefly opens the
       // radio gate that setStill() closed, then closes it again once the line finishes.
       const previewOpen = Boolean(opts?.preview) && this.still && this.radioGate;
+      // A rapid succession of impacts can cover the only word naming a
+      // side. Make a brief space in the direct hits for urgent speech.
+      if (opts?.urgent) this._protectSpotter(true);
       if (previewOpen) target(this.radioGate.gain, 1, t, 0.015);
       this._radioPreviewOpen = Boolean(previewOpen);
-      this.radioBranch?.wake(t, finite(audioBuffer.duration, 20) + 1);
+      this.radioBranch?.wake(t, finite(duration, 20) + 1);
       const src = this.ctx.createBufferSource();
       src.buffer = audioBuffer;
       src.connect(this.radioVoiceBus);
       this._activeRadioVoiceSrc = src;
       src.onended = () => {
-        if (this._activeRadioVoiceSrc === src) this._activeRadioVoiceSrc = null;
+        if (this._activeRadioVoiceSrc !== src) return;
+        this._activeRadioVoiceSrc = null;
         try { src.disconnect(); } catch { /* ignore */ }
+        if (opts?.urgent) this._protectSpotter(false);
         if (previewOpen) this._radioPreviewOpen = false;
         if (previewOpen && this.still && this.radioGate && this.ctx) {
           target(this.radioGate.gain, 0, this.ctx.currentTime, 0.015);
         }
         opts?.onEnded?.();
       };
-      src.start(t);
+      if (sliced) src.start(t, offset, duration);
+      else src.start(t);
       return true;
     } catch (err) {
-      this._activeRadioVoiceSrc = null;
-      this._radioPreviewOpen = false;
+      this.stopRadioVoice();
+      this._protectSpotter(false);
       opts?.onError?.(err);
       return false;
     }

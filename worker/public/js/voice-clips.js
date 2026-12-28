@@ -1,8 +1,8 @@
-// The radio call that cannot wait. There are no recorded voices: an urgent line stands on the screen at once, a short tone
-// from the side it is about comes with it, and the spoken line follows only if it is ready in time.
+// An urgent warning falls back to one short panned tone when its recording is cold.
+import { RadioRecordings } from "./radio-recordings.js";
 import { shortLoudness } from "./ui-audio.js";
 
-/** How the radio is heard. "Spotter only" needs clips of a cleared voice and is not offered without them. */
+/** Offline clients without a voice library still have the cue synthesizer. */
 export const RADIO_MODES = Object.freeze([
   ["full", "Full voice"], ["spotter", "Spotter only"], ["text", "Text only"], ["off", "Off"],
 ]);
@@ -22,7 +22,7 @@ const CUES = Object.freeze({
   note: [[880, 70]],
 });
 const RULES = [
-  [/three|both|middle/, "both"], [/clear|gone|past/, "clear"], [/still|hold/, "still"],
+  [/clear|gone|past/, "clear"], [/three|both|middle/, "both"], [/still|hold/, "still"],
   [/crash|spin|stopp|debris|danger|avoid|brake/, "danger"], [/yellow|caution|safety|red_|incident|slow|limit|track/, "caution"],
   [/blue|green|last|final|flag|white/, "flag"], [/box|pit|lane/, "pit"], [/left|right|inside|outside|alongside|car|look/, "car"],
 ];
@@ -57,7 +57,7 @@ export function renderCue(name, rate) {
 }
 
 export class VoiceClips {
-  constructor() { this.audio = null; this.mode = "text"; this.clips = null; this.asked = new Map(); this._heard = []; }
+  constructor(clips = null) { this.audio = null; this.mode = "text"; this.clips = clips; this.asked = new Map(); this._heard = []; }
 
   connect(audio) { this.audio = audio; return this; }
   /** The modes a player can pick now. */
@@ -67,9 +67,26 @@ export class VoiceClips {
   get writes() { return this.mode !== "off"; }
   setMode(mode) {
     this.mode = this.choices.some(([m]) => m === mode) ? mode : "text";
+    this.sync();
     for (const f of this._heard) f(this.mode);
   }
   onMode(f) { this._heard.push(f); f(this.mode); }
+
+  unlock() {
+    if (this.clips) this.clips.unlocked = true;
+    this.sync();
+  }
+  session(race) {
+    this.asked.clear();
+    if (this.clips) this.clips.race = race;
+    this.sync();
+  }
+  sync() { this.clips?.sync?.(this.audio, this.mode); }
+  select(ev) {
+    const a = this.audio;
+    if (!a?.audible || a.mix?.master === 0 || a.mix?.engineer === 0 || a.scene === "replay") return false;
+    return this.clips?.select?.(ev, this.mode) ?? null;
+  }
 
   /** Makes the tones. Nothing is requested from anywhere. */
   load() {
@@ -91,12 +108,11 @@ export class VoiceClips {
     const t = now(), again = t - (this.asked.get(id) ?? -9) < 0.25;
     if (!again) this.asked.set(id, t);
     if (this.mode === "off") return true;
-    const clip = this.clips?.[id];
     if (!again && this.audio?.ctx) {
       this.load();
-      this.audio.playRadioCue?.(clip ?? this.buffers[cueFor(id)], 0.8 * sideOf(id, side));
+      this.audio.playRadioCue?.(this.buffers[cueFor(id)], 0.8 * sideOf(id, side));
     }
-    return !!clip || this.mode !== "full";
+    return this.mode !== "full";
   }
 
   /** Whether a spoken answer for this line may still be played. Lines that were never urgent always may. */
@@ -104,4 +120,4 @@ export class VoiceClips {
 }
 const now = () => (typeof performance === "object" ? performance.now() : Date.now()) / 1000;
 
-export const voiceClips = new VoiceClips();
+export const voiceClips = new VoiceClips(new RadioRecordings());
