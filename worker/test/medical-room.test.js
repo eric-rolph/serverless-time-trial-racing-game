@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
+import { wallReplay } from "../../tools/medic_wall.mjs";
 import { HURT } from "../../tools/medic_clip.mjs";
 import { HANDS } from "../public/js/crew-figures.js";
 import { armFrom, armTo, bodyCapsules, inCockpit, nearCar } from "../public/js/crew-space.js";
@@ -17,6 +18,40 @@ function onTarget(C, h, i) {
   for (let a = 0; a < 3; a++) error += (C[o + a] + (C[o + 3 + a] - C[o + a]) * 0.29 / 0.23 - h.at[a]) ** 2;
   return error <= 0.06 ** 2;
 }
+
+it("keeps the arriving team and their equipment on the cockpit side of the Turn 6 tyre wall", async () => {
+  const arrival = await wallReplay(root);
+  // A stalled extinguisher carrier between two stacks, then a medical
+  // bag pushed through the next stack. Approach from opposite headings.
+  const sides = new Set();
+  for (const pose of [[53, 0.45, -0.15, 4.32], [56, -0.55, -0.33, 4.7], [53, 1.82, -0.15, 3.91]]) {
+    const { faults, arrivals, missing, side } = arrival(...pose);
+    sides.add(side);
+    expect(faults).toEqual([]);
+    expect(missing).toEqual([]);
+    expect(arrivals.every(p => p.focus && p.depth > 1.4)).toBe(true);
+  }
+  expect(sides.size).toBe(2);
+}, 30000);
+
+it("keeps the bag clear of a fire pickup and leaves room to pass the steering wheel beside a rail", async () => {
+  const m = await loadModules(root);
+  for (const [id, n, pose, hurt] of [
+    ["gp", 191, "on wheels", "leg"], ["gp", 101, "on wheels", "leg"],
+    ["club", 195, "against a rail", "back"], ["club", 103, "on wheels", "leg"],
+  ]) {
+    const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks", id, "track.bin"))).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
+    rig.cl.figures.load = () => null;
+    const kind = { ...crashKind(n * 2), pose, level: 2, hurt: HURT[hurt], fire: false, worldFire: false, two: false, player: true };
+    let seen = 0;
+    const r = measure(rig, n, { kind, seconds: 15, every: 1 / 30, each() {
+      if (rig.rd.medical.live && rig.rd.medical.people.filter(p => p.used && p.shown).length >= 4) seen++;
+    } });
+    expect(seen, id + " " + n).toBeGreaterThan(60);
+    expect(r.faults.filter(f => f.group !== "driver alone"), id + " " + n).toEqual([]);
+  }
+}, 30000);
 
 describe("arms and the shape of the car", () => {
   it("armFrom undoes armTo, on both sides", () => {

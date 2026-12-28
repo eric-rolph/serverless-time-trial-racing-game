@@ -22,10 +22,18 @@ export class DrawnSolids {
       const l = Math.hypot(b.sh[0], b.sh[2]) || 1, fx = b.sh[0] * b.out / l, fz = b.sh[2] * b.out / l;
       this._add(b.base[0] - fx * 0.05, b.base[2] - fz * 0.05, fz, fx, b.L / 2, 0.12);
     }
-    const F = this.ud.drawnFronts ?? []; // x0 z0 x1 z1, one after the other
-    for (let k = 0; k + 3 < F.length; k += 4) {
-      const dx = F[k + 2] - F[k], dz = F[k + 3] - F[k + 1], l = Math.hypot(dx, dz); if (!(l > 1e-3)) continue;
-      this._add((F[k] + F[k + 2]) / 2, (F[k + 1] + F[k + 3]) / 2, dx / l, -dz / l, l / 2, 0.04);
+    // Fronts are narrow panels. A linked tyre belt has depth as well,
+    // so people can't use hollows between stacks as standing positions.
+    this._segments(this.ud.drawnFronts, 4);
+    this._segments(this.ud.tyreBelts, 5);
+  }
+  _segments(F, stride) {
+    if (!F) return;
+    for (let k = 0; k + stride <= F.length; k += stride) {
+      const dx = F[k + 2] - F[k], dz = F[k + 3] - F[k + 1], l = Math.hypot(dx, dz);
+      if (!(l > 1e-3)) continue;
+      const half = stride === 4 ? 0.04 : F[k + 4];
+      this._add((F[k] + F[k + 2]) / 2, (F[k + 1] + F[k + 3]) / 2, dx / l, -dz / l, l / 2, half);
     }
   }
   /** Box round (x, z), long along (c, -s). */

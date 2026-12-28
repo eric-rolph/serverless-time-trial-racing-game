@@ -92,6 +92,10 @@ export function glovePose(p, i, shape, center) {
     goal[3] += 0.14 * carry - 0.04 * flex;
     goal[4] += 0.06 * carry;
   }
+  if (p.signal && i === 1 && !h.on && shape === "LOOSE" && p.P[8] > 1.6) {
+    const open = clip((p.P[8] - 1.6) / 1.1, 0, 1);
+    for (let j = 0; j < 5; j++) goal[j] += (HANDS.OPEN[j] - goal[j]) * open;
+  }
   // Release a handle before moving the arm away. The fingers lead off
   // the old contact and wrap round the new one only as the reach finishes.
   const hold = h.on && (shape === "GRIP" || shape === "WORK");

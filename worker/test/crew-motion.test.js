@@ -3,7 +3,7 @@ import { SWAYS, down, knees, sway } from "../public/js/crew-motion.js";
 import { LOOPS } from "../public/js/crew-motion-data.js";
 import { POSES } from "../public/js/medical-people.js";
 import { DrawnSolids, thick } from "../public/js/drawn-solids.js";
-import { RescuePlanner } from "../public/js/rescue.js";
+import { RescueDirector, RescuePlanner } from "../public/js/rescue.js";
 
 const SB = 0, HL = 11, KL = 12, HR = 13, KR = 14;
 
@@ -51,6 +51,30 @@ describe("what is drawn beside the road without being solid for a car", () => {
     expect(d.hit(54, 50, 0.1)).toBe(1); expect(d.hit(56, 50, 0.1)).toBe(0); expect(d.hit(50, 51, 0.3)).toBe(0);
     expect(d.hit(300, 0, 0.1)).toBe(0); d.near(300, 0); expect(d.hit(300, 0, 0.1)).toBe(1);
     const n = d.count; d.near(0, 0); d.near(300, 0); expect(d.count).toBe(n); expect(thick({ H: 0.6, R: 1 })).toBe(0);
+  });
+  it("reserves the depth of a tyre belt while leaving gaps between runs open", () => {
+    const d = new DrawnSolids({ userData: {
+      drawnFronts: [0, 1.2, 3.7, 1.2, 8, 1.2, 11.7, 1.2],
+      tyreBelts: [0, 0, 3.7, 0, 1.1, 8, 0, 11.7, 0, 1.1, -2, -2, -5, -5, 0.9],
+    } });
+    expect(d.hit(1.85, 0, 0.35)).toBe(1);
+    expect(d.hit(1.85, -1.29, 0.35)).toBe(1);
+    expect(d.hit(1.85, -1.55, 0.35)).toBe(0);
+    expect(d.hit(-4, -3, 0.3)).toBe(1);
+    expect(d.hit(-4.5, -2.5, 0.3)).toBe(0);
+    for (let z = -2; z < 2; z += 0.1) expect(d.hit(5.85, z, 0.45)).toBe(0);
+  });
+  it("retries interrupted looks and lets go of the old target on departure", () => {
+    const director = Object.create(RescueDirector.prototype);
+    const c = { h: 9, lookK: -1, act: "IDLE", px: 2, pz: 3, yaw: 0 };
+    const modes = [];
+    director.cast = { castLook(h, mode) { modes.push(mode); return modes.length > 1; } };
+    director._look(c, 1, 2, 1.2, 4);
+    director._look(c, 1, 2, 1.2, 4);
+    director._look(c, 1, 2, 1.21, 4);
+    director._go(c, 2, 0, Math.PI, 1.6);
+    expect(modes).toEqual([1, 1, 0]);
+    expect(c.lookK).toBe(0);
   });
   it("turns people away, not the vehicles", () => {
     const S = 240, a = (k) => k / S * 2 * Math.PI, plan = new RescuePlanner({ S, center: Array.from({ length: S }, (_, k) => [100 * Math.cos(a(k)), 0, 100 * Math.sin(a(k))]), tangent: Array.from({ length: S }, (_, k) => [-Math.sin(a(k)), 0, Math.cos(a(k))]), up: Array(S).fill([0, 1, 0]), width: Array(S).fill(12), props: [] }, { worldColliders: [] }, () => 0).prepare();

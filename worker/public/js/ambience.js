@@ -3829,6 +3829,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     });
   };
   let tireFasciaMesh = null;
+  const tyreBelts = []; // stacks linked by one fascia, for pedestrian route planning
   const drawnFronts = []; // the same seen from above, for whoever walks there (drawn-solids.js)
   const tireWallRecords = [];
   const tiresByProp = new Map();
@@ -6010,6 +6011,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           });
           if (m < M - 1) {
             const rB = run[m + 1];
+            // The recess behind a continuous cover is not a marshal post.
+            // Do not link separate runs, which leave actual access gaps.
+            tyreBelts.push(rA.x, rA.z, rB.x, rB.z, Math.min(rA.r, rB.r));
             const offB = rB.r + frontPad;
             const subSteps = 3;
             for (let sub = 1; sub < subSteps; sub++) {
@@ -9085,6 +9089,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
 
   group.userData.worldColliders = worldColliders;
   group.userData.drawnFronts = drawnFronts;
+  group.userData.tyreBelts = tyreBelts;
   group.userData.layout = layout;
   group.userData.grandstands = grandstands;
   group.userData.pitLane = layout.pitLane || null;

@@ -581,17 +581,24 @@ export class MedicalStage {
   }
   _wayOf(p) {
     const n = p.wayN, S = this.rescue.space, out = this._path; let x = p.x, z = p.z, shut = false;
+    // A bag swings out beyond the hip. Keep its allowance when we
+    // shorten the walk around a parked service vehicle, too.
+    const vehicleRoom = p.holds === "BAG" ? 0.68 : 0.28;
     for (let k = p.wayI; k < n && !shut; k++) { const X = p.way[k * 2], Z = p.way[k * 2 + 1], m = Math.max(1, Math.ceil(Math.hypot(X - x, Z - z) / 0.25)); for (let i = 1; i <= m; i++) if (!this.stands(x + (X - x) * i / m, z + (Z - z) * i / m, k === n - 1 && i > m - 2 ? 0.2 : p.load ? 0.50 : 0.28)) { shut = true; break; } x = X; z = Z; }
     if (!shut) return;
     if (this.t < 0.02 && !p.back) { // at a cut he is already on this side of whatever stands there
-      const X = p.way[n * 2 - 2], Z = p.way[n * 2 - 1], d = Math.hypot(p.x - X, p.z - Z), a = Math.max(1, Math.ceil(d / 0.2)); let k = 0; while (k < a && this.stands(X + (p.x - X) * k / a, Z + (p.z - Z) * k / a, 0.28)) k++;
-      if ((k - 2) * 0.2 > 1.8) { p.x = X + (p.x - X) * (k - 2) / a; p.z = Z + (p.z - Z) * (k - 2) / a; p.way[0] = X; p.way[1] = Z; p.wayN = 1; p.wayI = 0; if (p.v > 0.3) p.yaw = p.want = Math.atan2(X - p.x, Z - p.z); return; }
+      const X = p.way[n * 2 - 2], Z = p.way[n * 2 - 1], d = Math.hypot(p.x - X, p.z - Z), a = Math.max(1, Math.ceil(d / 0.2)); let k = 0; while (k < a && this.stands(X + (p.x - X) * k / a, Z + (p.z - Z) * k / a, 0.28, vehicleRoom)) k++;
+      // Stand at the last clear sample if it already leaves a full bag's
+      // width in every direction. Otherwise allow one more step.
+      k = Math.max(0, k - 1);
+      if (k && (p.holds !== "BAG" || !this.stands(X + (p.x - X) * k / a, Z + (p.z - Z) * k / a, 0.58))) k--;
+      if (k * 0.2 > 1.8) { p.x = X + (p.x - X) * k / a; p.z = Z + (p.z - Z) * k / a; p.way[0] = X; p.way[1] = Z; p.wayN = 1; p.wayI = 0; if (p.v > 0.3) p.yaw = p.want = Math.atan2(X - p.x, Z - p.z); return; }
     }
     this.world(p.x, 0, p.z, _v); const x0 = _v[0], z0 = _v[2]; let ex = p.way[n * 2 - 2], ez = p.way[n * 2 - 1];
     for (let k = 0; k < 40 && !this.stands(ex, ez, 0.28); k++) { ex += (p.x - ex) * 0.04; ez += (p.z - ez) * 0.04; } // no farther than there is room
     this.world(ex, 0, ez, _v); let got = S.path(x0, z0, _v[0], _v[2], 0.3, -1, out);
     if (got === 1 && this.t < 0.02 && !p.back) { // no way from there: at a cut he is already on this side of it
-      const d = Math.hypot(p.x - ex, p.z - ez), a = Math.max(1, Math.ceil(d / 0.2)); let k = 0; while (k < a && this.stands(ex + (p.x - ex) * k / a, ez + (p.z - ez) * k / a, 0.28)) k++;
+      const d = Math.hypot(p.x - ex, p.z - ez), a = Math.max(1, Math.ceil(d / 0.2)); let k = 0; while (k < a && this.stands(ex + (p.x - ex) * k / a, ez + (p.z - ez) * k / a, 0.28, vehicleRoom)) k++;
       if (k < a) { k = Math.max(0, k - 2); p.x = ex + (p.x - ex) * k / a; p.z = ez + (p.z - ez) * k / a; got = 0; }
     }
     if (!got) { p.way[0] = ex; p.way[1] = ez; p.wayN = 1; p.wayI = 0; if (!this.stands((p.x + ex) / 2, (p.z + ez) / 2, 0.2)) { p.wayN = 0; p.v = 0; const f = p.onEnd; p.onEnd = null; if (Math.hypot(p.x - ex, p.z - ez) < 0.8) f?.(); else p.shut = true; } else this._around(p); return; }
@@ -636,9 +643,9 @@ export class MedicalStage {
     return X < 0.98 + r && Z > 1.67 - r && Z < 2.35 + r || X < 0.28 + r && Z > 0.6 && Z < 2.4 || X < 1.03 + r && Math.abs(Math.abs(Z) - 1.3) < 0.34 + r || X < 0.79 + r * 0.3 && Z > -0.8 - r && Z < 0.75 + r || X < 0.5 + r && Z > -1.9 && Z < -0.7 || X < 0.63 + r && Z > -2.2 - r && Z < -1.6;
   }
   /** Room for somebody on foot: nothing of the circuit, nothing the crash has left there and no vehicle. */
-  stands(x, z, r = 0.28) {
+  stands(x, z, r = 0.28, vehicleRoom = r) {
     if (!this.free(x, z, r) || this._toppled(_v[0], _v[2], r)) return false;
-    for (const v of this.rescue.vehicles) { if (v.state === V_IDLE || v === this.leaving) continue; const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); if (Math.abs(ex * c - ez * s) < v.spec.W / 2 + r && Math.abs(ex * s + ez * c) < v.spec.L / 2 + r) return false; }
+    for (const v of this.rescue.vehicles) { if (v.state === V_IDLE || v === this.leaving) continue; const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); if (Math.abs(ex * c - ez * s) < v.spec.W / 2 + vehicleRoom && Math.abs(ex * s + ez * c) < v.spec.L / 2 + vehicleRoom) return false; }
     return true;
   }
   /** How much of somebody in this pose would be in the car, in the driver or in somebody who is there already [m]. arm: only this one, its elbow is in question. */

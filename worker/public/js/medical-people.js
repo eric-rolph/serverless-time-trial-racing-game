@@ -9,7 +9,7 @@
  * Everything is told for a car whose driver leaves it to the left (+x). For the other side the whole scene is mirrored
  * when it is written out, so one choreography does for both. A foot stands where it was put until it is lifted again.
  */
-import { CH, BODY, armTo, shoulderAt } from "./crew-space.js";
+import { CH, BODY, armTo, neckAim, shoulderAt } from "./crew-space.js";
 import { down, knees, sway } from "./crew-motion.js";
 
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
@@ -37,7 +37,7 @@ export const POSES = {
   BEND: table({ SB: 0.86, HP: -0.05, LR: 0.9, LA: 0.05, LE: 0.15, RR: 0.9, RA: 0.05, RE: 0.15, HL: 0.55, KL: 0.72, HR: 0.40, KR: 0.66, HA: 0.09 }),
   CARRY: table({ SB: 0.05, SR: 0, HP: 0.05, LR: 0.02, LA: 0.14, LE: 0.10, RR: 0.02, RA: 0.14, RE: 0.10, HL: 0.05, KL: 0.08, HR: -0.02, KR: 0.04, HA: 0.05 }),
   BOWED: table({ SB: 0.07, HP: 0.62, LR: 0.34, LA: 0.02, LE: 0.70, LT: 0.80, RR: 0.36, RA: 0.02, RE: 0.68, RT: 0.82, HL: 0.02, KL: 0.03, HR: 0.02, KR: 0.03, HA: 0.05 }),
-  CALL: table({ SB: -0.03, HP: -0.12, LR: 0.05, LA: 0.12, LE: 0.3, RR: 2.75, RA: 0.22, RE: 0.32, HL: 0.10, KL: 0.12, HR: -0.05, KR: 0.03, HA: 0.09 }),
+  CALL: table({ SB: -0.03, SR: -0.037, SY: -0.05, HP: -0.12, LR: 0.05, LA: 0.12, LE: 0.3, RR: 2.72, RA: 0.22, RE: 0.32, HL: 0.10, KL: 0.12, HR: -0.05, KR: 0.03, HA: 0.09 }),
   // a screen by its upper edge, at arm's length; and the cutter in both hands
   SCREEN: table({ SB: 0.03, HP: 0.12, LR: 2.02, RR: 2.02, LA: 0.40, RA: 0.40, LE: 0.28, RE: 0.28, HL: 0.06, KL: 0.09, HR: -0.03, KR: 0.03, HA: 0.08 }),
   CUT: table({ SB: 0.36, HP: 0.28, LR: 0.98, LA: 0.04, LE: 0.66, LT: 0.45, RR: 0.72, RA: 0.12, RE: 1.05, RT: 0.40, HL: 0.40, KL: 0.45, HR: -0.12, KR: 0.25, HA: 0.09 }),
@@ -65,7 +65,7 @@ export class Person {
   constructor(id) {
     this.id = id;
     this.P = new Float32Array(N); this.a0 = new Float32Array(N); this.a1 = new Float32Array(N); this.out = new Float32Array(N); this.ik = new Float32Array(N);
-    this.sight = new Float64Array(3);
+    this.sight = new Float64Array(3); this.bearing = new Float64Array(3);
     this.v0 = new Float32Array(N); this.vel = new Float32Array(N); this.base = new Float32Array(N);
     this.hands = [new Hand(), new Hand()]; this.shapes = ["LOOSE", "LOOSE"]; this.way = new Float64Array(32);
     this.clear();
@@ -77,6 +77,7 @@ export class Person {
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
     this.anew = true; this.dt = 0; this.hung = [0, 0]; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
+    this.signal = 0; this._signalAt = 0;
     this.looking = false; this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
     this.wayNew = false; this.jam = 0; this.left = 1e9; this.turnI = 0; this.close = true; this.foot = NaN;
@@ -91,9 +92,11 @@ export class Person {
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
     if (more) for (const k in more) { this.a1[CH[k]] = more[k]; if (d <= 0) this.a0[CH[k]] = more[k]; }
     for (let k = 0; k < N; k++) this.v0[k] = d > 0 && this.poseT < this.poseD && k < HL ? clamp(this.vel[k], -2.5, 2.5) : 0;
+    this.signal = name === "CALL" ? 1 : d > 0 && this.name === "CALL" ? -1 : 0;
     this.poseT = 0; this.poseD = Math.max(d, 1e-3); this.name = name; this.kneel = d > 0.25 ? knees(this.a0, this.a1) : 0; this.life = name in LIFE ? LIFE[name] : "wait";
     if (d <= 0) this.P.set(this.a1);
     this.free = name === "STAND" || name === "EASY";
+    if (name === "CALL") this._signalAt = this.t;
     return this;
   }
   /** Along these places; yaw: how he stands there (NaN: as he came). back: he keeps his heading and steps backwards or to where he does not look. */
@@ -203,24 +206,40 @@ export class Person {
       if (dt > 1e-4) this.vel[k] = (P[k] - was) / dt; this.base[k] = P[k];
     }
     if (come < 1 && this.kneel) { if (this.kneel > 0) down(P, this.a0, this.a1, come); else down(P, this.a1, this.a0, 1 - come); } // down on his knees and up again as people do it: the back first
+    // Signal with a bent elbow leading the hand. The arm opens above
+    // the head, settles once, then folds on the way back down.
+    if (!this.hands[1].fn && (this.signal === 1 || this.signal === -1 && come < 1)) {
+      const bend = Math.sin(Math.PI * u);
+      P[RA] += 0.18 * bend;
+      P[RE] += 0.48 * bend;
+      P[RR] -= 0.23 * bend;
+      if (this.signal === 1) {
+        const at = Math.max(0, t - this._signalAt - this.poseD);
+        P[RA] += 0.058 * Math.sin(6.7 * at) * Math.exp(-2.4 * at);
+      }
+    }
     P[SB] += 0.010 * Math.sin(t * 1.55 + s); // breath
     if (this.life) sway(P, this.life, t, this.seed % 1, (this.hands[0].on || this.hands[1].on ? 0.4 : this.life === "wait" ? 0.8 : 0.6) * (1 - this.legs), this.free ? 0.6 : 0); // with a hand on somebody he stays with him
     if (!snap) this._planted(ease(this.legs)); else this.foot = NaN;
     this._step(dt, way, snap && this.free && this.legs > 0 ? this.v : undefined);
-    // eyes
-    let ly = 0, lp = 0, w = 0; const at = this.lookFn?.();
+    // Resolve moving targets before the hand solver reuses its scratch space.
+    const at = this.lookFn?.();
     this.looking = !!at;
-    if (at) {
-      this.sight[0] = at[0]; this.sight[1] = at[1]; this.sight[2] = at[2];
-      const dx = at[0] - this.x, dz = at[2] - this.z, hy = this.y + 1.5 * this.scale - (1 - Math.cos(P[SB])) * 0.45 - (P[KL] > 1.2 && P[KR] > 1.2 ? 0.42 : 0);
-      ly = clamp(wrap(Math.atan2(dx, dz) - this.yaw - P[SY]), -1.2, 1.2); lp = clamp(Math.atan2(hy - at[1], Math.hypot(dx, dz) + 0.05) - P[SB], -0.95, 0.95); w = 1;
-    }
-    const q = snap ? 1 : 1 - Math.exp(-6 * dt);
-    this.ly += (ly - this.ly) * q; this.lp += (lp - this.lp) * q; this.lookW += (w - this.lookW) * q;
-    P[HY] = mix(P[HY], this.ly, this.lookW); P[HP] = mix(P[HP], this.lp, this.lookW);
+    if (at) { this.sight[0] = at[0]; this.sight[1] = at[1]; this.sight[2] = at[2]; }
     // hands
     for (const h of this.hands) { const g = h.fn?.(); h.on = !!g; if (g) { h.at[0] = g[0]; h.at[1] = g[1]; h.at[2] = g[2]; } }
     this._reach(dt, room, snap);
+    // A hand on the halo can add substantial forward bend. Solve the
+    // neck after that movement so the responder still sees the driver.
+    if (at) neckAim(P, this.x, this.y, this.z, this.yaw, this.scale, this.sight, this.bearing);
+    const q = snap ? 1 : 1 - Math.exp(-8 * dt);
+    let turn = at ? this.bearing[0] : 0;
+    // Only keep the current shoulder as a target crosses directly behind.
+    if (at && Math.abs(this.bearing[2]) > 2.65 && turn * this.ly < 0 && Math.abs(this.ly) > 0.6) turn = -turn;
+    this.ly += (turn - this.ly) * q;
+    this.lp += ((at ? this.bearing[1] : 0) - this.lp) * q;
+    this.lookW += ((at ? 1 : 0) - this.lookW) * q;
+    P[HY] = mix(P[HY], this.ly, this.lookW); P[HP] = mix(P[HP], this.lp, this.lookW);
     const Q = this.ik; Q.set(P);
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i], A = ARMS[i];
