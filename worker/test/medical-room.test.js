@@ -53,6 +53,34 @@ it("keeps the bag clear of a fire pickup and leaves room to pass the steering wh
   }
 }, 30000);
 
+it("takes the short route along a nose-up car when a barrier divides the verge", async () => {
+  const m = await loadModules(root), n = 138;
+  const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks/club/track.bin"))).buffer);
+  const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 6 });
+  rig.cl.figures.load = () => null;
+  const kind = { ...crashKind(n * 2), pose: "nose up", level: 2, hurt: HURT.dead,
+    fire: false, worldFire: false, two: false, player: true };
+  let together = 0, yaw, fastest = 0;
+  const result = measure(rig, n, { kind, seconds: 13, every: 1 / 30, each(t, dt) {
+    const s = rig.rd.medical;
+    if (!s.live || s.k !== 0) return;
+    if (["m1", "m2", "m3", "doc"].every(id => {
+      const p = s.cast.get(id);
+      return p?.shown && p.arrived && p.actor?.active && Math.hypot(p.x, p.z) < 5;
+    })) together += dt;
+    const p = s.cast.get("m3");
+    if (!p?.shown || !dt) return;
+    if (yaw !== undefined) {
+      const d = p.yaw - yaw;
+      fastest = Math.max(fastest, Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) / dt);
+    }
+    yaw = p.yaw;
+  } });
+  expect(result.faults.filter(f => f.group !== "driver alone")).toEqual([]);
+  expect(together).toBeGreaterThan(1.5);
+  expect(fastest).toBeLessThan(9);
+}, 30000);
+
 describe("arms and the shape of the car", () => {
   it("armFrom undoes armTo, on both sides", () => {
     for (const side of [1, -1]) {
