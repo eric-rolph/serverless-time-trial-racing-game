@@ -421,7 +421,7 @@ const _tvSmoothedTarget = new THREE.Vector3();
 const _tvAim = new THREE.Vector3();
 const _tvLastCarPos = new THREE.Vector3();
 const _tvCamPos = new THREE.Vector3();
-const _tvRivalPos = new THREE.Vector3();
+const _tvRivalPos = new THREE.Vector3(), _tvRivalBase = new THREE.Vector3();
 const _tvHeliPos = new THREE.Vector3();
 const _tvHeliVel = new THREE.Vector3();
 const _tvHeliIdeal = new THREE.Vector3();
@@ -1017,7 +1017,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   _tvIdealTarget.y += archetype === "kerbside" ? 0.42 : 0.48;
 
   // Optional wheel-to-wheel rival midpoint framing when battling within 18 m (zero allocs!)
-  let battleExtraHeight = 0;
+  let battleExtraHeight = 0, beside = 0, rivalRotation = car.quaternion;
   if (camera.userData) { camera.userData.tvSubject = dynamic ? car : null; camera.userData.tvRivalNear = null; } // for the motion blur
   if (dynamic && rival) {
     let bestD2 = 18 * 18;
@@ -1034,6 +1034,9 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       if (d2 > 0.25 && d2 < bestD2) {
         bestD2 = d2;
         _tvRivalPos.set(rx, ry + 0.45, rz);
+        _tvRivalBase.set(rx, ry, rz);
+        const rotation = r.quaternion ?? r.mesh?.quaternion;
+        rivalRotation = rotation?.isQuaternion ? rotation : car.quaternion;
         found = true;
       }
     };
@@ -1046,7 +1049,10 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     if (found) {
       const rivalDist = Math.sqrt(bestD2);
       const battleW = (1.0 - THREE.MathUtils.smoothstep(rivalDist, 5.0, 18.0)) * 0.42;
-      _tvIdealTarget.lerp(_tvRivalPos, battleW);
+      // Ease into a two-car shot before they draw level. At racing
+      // distance keep the usual room in front of the lead driver.
+      beside = 1 - THREE.MathUtils.smoothstep(rivalDist, 4.6, 8);
+      _tvIdealTarget.lerp(_tvRivalPos, battleW + .07 * beside);
       battleExtraHeight = rivalDist * 0.34 * battleW;
       if (camera.userData) camera.userData.tvRivalNear = _tvRivalPos;
     }
@@ -1146,9 +1152,25 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   }
   // Upright screens need a far higher picture to hold the width of the car
   const idealFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance)), fovLo, aspect < 1 ? 125 : fovHi);
-  const minFov = dynamic ? frameCar(camera, car, aspect) : 0;
-  if (camera.userData) camera.userData.tvMinFov = minFov;
-  const outFov = Math.max(minFov, idealFov);
+  const minFov = dynamic ? frameCar(camera, car.position, car.quaternion, aspect) : 0;
+  let outFov = Math.max(minFov, idealFov);
+  let pairFov = 0;
+  if (beside > 0) {
+    // In portrait a midpoint alone can still lose an outside wing.
+    // Open the lens only as far as needed for the second car. Fade
+    // out this extra room as the trailing car drops back out of shot.
+    // Open a moment early on the approach to a short trackside shot.
+    // This gives the zoom time to keep up with both cars on a fly-by.
+    const closing = Math.min(.14, Math.max(0, cosine) * telSpeed * .045 / distance);
+    const wanted = Math.min(125, frameCar(camera, _tvRivalBase, rivalRotation, aspect, .89) * (1 + closing));
+    pairFov = THREE.MathUtils.lerp(minFov, Math.max(minFov, wanted), beside);
+    outFov = Math.max(outFov, pairFov);
+  }
+  if (camera.userData) {
+    camera.userData.tvMinFov = minFov;
+    camera.userData.tvPairFov = pairFov;
+    camera.userData.tvPairRate = 3.5 + 3 * (1 - THREE.MathUtils.smoothstep(distance, 8, 42));
+  }
   applyTvOpticalMeta(camera, archetype, outFov);
   return outFov;
 }
@@ -1157,21 +1179,25 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
 // body limits into the current lens and leave 8% at each edge. Zooming in
 // can still ease, but widening must keep up even on a narrow phone.
 const _eyeRotation = new THREE.Quaternion(), _bodyCorner = new THREE.Vector3();
-function frameCar(camera, car, aspect) {
+function frameCar(camera, centre, rotation, aspect, margin = .84) {
   _eyeRotation.copy(camera.quaternion).invert();
   let slope = 0;
   for (let i = 0; i < 8; i++) {
     const p = _bodyCorner.set(i & 1 ? 1.05 : -1.05, i & 2 ? 0.91 : -0.32, i & 4 ? 2.38 : -2.1)
-      .applyQuaternion(car.quaternion).add(car.position).sub(camera.position).applyQuaternion(_eyeRotation);
+      .applyQuaternion(rotation).add(centre).sub(camera.position).applyQuaternion(_eyeRotation);
     slope = Math.max(slope, Math.max(Math.abs(p.x) / aspect, Math.abs(p.y)) / Math.max(.1, -p.z));
   }
-  return Math.min(125, THREE.MathUtils.radToDeg(2 * Math.atan(slope / .84)));
+  return Math.min(125, THREE.MathUtils.radToDeg(2 * Math.atan(slope / margin)));
 }
 
 export function tvLens(camera, target, previous, dt, cut) {
   if (cut) return target;
-  const eased = previous + (target - previous) * (1 - Math.exp(-5.8 * dt));
-  return Math.max(camera.userData.tvMinFov || 0, eased);
+  // The focused car always fits. Limit the extra zoom-out on a
+  // sudden change of nearest rival, then ease back at the usual rate.
+  const pair = Math.min(camera.userData.tvPairFov || 0, previous * (1 + (camera.userData.tvPairRate || 0) * dt));
+  const aim = camera.userData.tvPairFov === target ? pair : target;
+  const eased = previous + (aim - previous) * (1 - Math.exp(-5.8 * dt));
+  return Math.max(camera.userData.tvMinFov || 0, pair, eased);
 }
 
 let _sharedContactTex = null;

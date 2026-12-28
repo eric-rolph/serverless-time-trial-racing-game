@@ -76,6 +76,62 @@ describe("TV director", () => {
   });
 });
 
+it.each([16/9, 390/844, 32/9])("frames both wings in a close pass from either side at aspect %f", aspect => {
+  const track = layout("club"), { shots, stations } = broadcastPlan(track);
+  const car = new THREE.Group(), rival = new THREE.Group(), v = new THREE.Vector3(), to = new THREE.Vector3();
+  const tel = { speed: 72, brake: 0 };
+  for (const side of [-1, 1]) {
+    resetBroadcastDirector();
+    const camera = new THREE.PerspectiveCamera(56, aspect, .1, 2400);
+    let alongside = 0, edge = 0, totalWidth = 0;
+    for (let i = 0; i < track.S; i++) {
+      car.position.fromArray(track.center[i]);
+      car.up.fromArray(track.up[i]);
+      car.lookAt(v.fromArray(track.tangent[i]).add(car.position));
+      car.translateX(1.46 * side); car.translateY(.3);
+      const gap = Math.sin(i * .05) * 10;
+      rival.position.set(-2.92 * side, 0, gap).applyQuaternion(car.quaternion).add(car.position);
+      rival.quaternion.copy(car.quaternion);
+      const dt = v.fromArray(track.center[i]).distanceTo(to.fromArray(track.center[(i+1) % track.S])) / tel.speed;
+      tel.brake = i % 50 < 12 ? .99 : 0;
+      const target = filmPass(camera, car, shots[stations[i]], dt, rival, tel);
+      camera.fov = tvLens(camera, target, camera.fov, dt, camera.userData.tvDidCut);
+      if (Math.abs(gap) >= 2) continue;
+      alongside++;
+      camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+      for (const body of [car, rival]) {
+        let lo = 1, hi = -1;
+        for (const x of [-1.04,1.04]) for (const z of [-2.04,2.35]) for (const y of [-.31,.9]) {
+          v.set(x, y, z).applyQuaternion(body.quaternion).add(body.position).project(camera);
+          edge = Math.max(edge, Math.abs(v.x), Math.abs(v.y), Math.abs(v.z));
+          lo = Math.min(lo, v.x); hi = Math.max(hi, v.x);
+        }
+        if (body === car) totalWidth += (hi - lo) / 2;
+      }
+    }
+    expect(alongside).toBeGreaterThan(75);
+    expect(edge).toBeLessThan(1);
+    expect(totalWidth / alongside).toBeGreaterThan(aspect > 2 ? .12 : .22);
+  }
+});
+
+it("eases a newly visible passing car into shot while always protecting the selected one", () => {
+  const camera = new THREE.PerspectiveCamera(20, 390/844);
+  const shot = { pos: new THREE.Vector3(0, 2, 40), archetype: "telephoto" };
+  const car = new THREE.Group(), rival = new THREE.Group(), dt = 1 / 60;
+  rival.position.set(3, 0, .15);
+  const before = filmPass(camera, car, shot, dt);
+  const lens = camera.position.clone();
+  const target = filmPass(camera, car, shot, dt, rival);
+  const next = tvLens(camera, target, before, dt, false);
+  expect(camera.position.distanceTo(lens)).toBeLessThan(.02);
+  expect(camera.userData.tvDidCut).toBe(false);
+  expect(next).toBeGreaterThan(before);
+  expect(next).toBeLessThan(before * 1.07);
+  expect(next).toBeGreaterThanOrEqual(camera.userData.tvMinFov);
+  expect(tvLens(camera, target, before, dt, true)).toBe(target);
+});
+
 it.each(["week-902651", "club", "gp"])("keeps the actual moving car in a panning shot on %s", (name) => {
   const track = layout(name), { shots, stations } = broadcastPlan(track);
   const car = new THREE.Group(), rival = new THREE.Group(), v = new THREE.Vector3(), to = new THREE.Vector3();
