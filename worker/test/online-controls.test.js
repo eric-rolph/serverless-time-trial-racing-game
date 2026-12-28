@@ -127,6 +127,19 @@ it("preserves a touch press and release inside a stall and drops old edges on re
   expect(sample(input, 1175, 1175)[0].brake).toBe(0);
 });
 
+it("places a quick reverse tap in one online command without moving it into earlier commands", () => {
+  const input = controls();
+  now = 1150;
+  input.touchButtons(false, true, false, false, 1060);
+  input.touchButtons(false, false, false, false, 1067);
+  expect(sample(input).map(g => g.flags & 4)).toEqual([0, 0, 4, 0, 0, 0]);
+  input.touchButtons(false, true, false, false, 1151);
+  input.releaseControls();
+  input.setOnlineDriving(false);
+  input.setOnlineDriving(true);
+  expect(sample(input, 1175, 1175)[0].flags & 4).toBe(0);
+});
+
 it("snapshots touch buttons and direct shifter bits without rewriting older groups", () => {
   const input = controls();
   now = 1150;

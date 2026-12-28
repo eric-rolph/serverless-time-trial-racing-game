@@ -18,11 +18,11 @@ import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { setupBrakePreview } from "./brake-preview.js";
-import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { Input, canSelectReverse, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { gearLabel, rimDeg } from "./onboard-motion.js";
+import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -4215,6 +4215,15 @@ let drivetrainHudOn = false;
 const shiftModeLabel = () =>
   (input.shiftMode ?? storageGet("sttr-shift-mode") ?? "auto") === "manual" ? "Manual" : "Auto";
 
+function directionHint(reverse) {
+  const device = input.device, action = reverse ? "shiftUp" : "shiftDown";
+  const target = reverse ? "1" : "R";
+  if (device === "touch") return "Tap " + target;
+  const button = device === "wheel" && input.cal?.[action] ? (reverse ? "+" : "−")
+    : input.bindings.label(action, { device }) || input.bindings.label(action);
+  return button ? button + " → " + target : reverse ? "Gear up" : "Gear down";
+}
+
 const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
 let curr = prev;
@@ -6049,8 +6058,10 @@ const _clipState = { lapMs: 0, speed: 0, unit: "km/h", gear: "", throttle: 0, br
 function clipFrame() {
   const s = _clipState, mph = speedUnit.textContent === "mph";
   s.lapMs = viewer ? Math.round(viewer.recording.tape.time * DT_MS) : null;
-  s.speed = curr.speed * (mph ? 2.236936 : 3.6); s.unit = mph ? "mph" : "km/h";
-  s.gear = gearEl.textContent; s.throttle = lastThrottle; s.brake = lastBrake;
+  const tape = viewer?.recording.tape, state = tape?.curr ?? curr, gear = (tape ?? sim).gear();
+  s.speed = signedSpeed(state.speed, gear, state.linVel, state.quat) * (mph ? 2.236936 : 3.6);
+  s.unit = mph ? "mph" : "km/h";
+  s.gear = gearLabel(gear); s.throttle = tape?.throttle ?? lastThrottle; s.brake = tape?.brake ?? lastBrake;
   clip.frame(s);
   if (viewer && !viewer.recording.tape.playing && clip.now() - clip.began > 1500) clip.stop(true); // paused, or the lap is over
 }
@@ -10006,9 +10017,11 @@ function drawRaceReplayFrame(now, dtMs) {
   const focusCode = (tvFocusIdx >= 0 && tvFocusIdx < nRivals)
     ? (rv.rivalMeta[tvFocusIdx]?.code || `AI${tvFocusIdx + 1}`)
     : (rv.review ? gridLabel(rv.review.log.seat, rv.review.practice) : _infoBoardCachedCode || "YOU");
-  const kmh = Math.round(focusSlot.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
+  const displayed = signedSpeed(focusSlot.speed, focusSlot.gear, focusMotion?.linVel, focusMotion?.quat);
+  const kmh = Math.round(displayed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
   if (kmh !== _lastSpeedInt) { _lastSpeedInt = kmh; setText(speedEl, String(kmh)); }
   if (gearEl && gearEl.textContent !== gearShown) gearEl.textContent = gearShown;
+  gearEl?.classList.toggle("reverse", focusSlot.gear === 0);
   if (rv.review) reviewGauges(focusMotion, focusCode);
   else {
     refreshRevLights(focusSlot.rpm, SHIFT_LIGHT_RPM, false, false, 0);
@@ -12283,7 +12296,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     setText(lapTimeEl, fmtMs(liveLapMs));
   }
   const unitText = speedUnit.textContent;
-  const speedInt = Math.round(curr.speed * (unitText === "mph" ? 2.236936 : 3.6));
+  const displaySpeed = signedSpeed(curr.speed, gearNow, curr.linVel, curr.quat);
+  const speedInt = Math.round(displaySpeed * (unitText === "mph" ? 2.236936 : 3.6));
   if (speedInt !== _lastSpeedInt) {
     _lastSpeedInt = speedInt;
     setText(speedEl, String(speedInt));
@@ -12459,8 +12473,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       shiftModeEl.style.display = "inline";
       rpmBarEl.style.display = "block";
     }
-    const g = sim.gear();
-    const gearTxt = gearLabel(g);
+    const reverse = gearNow === 0;
+    const ready = !viewer && !idle && canSelectReverse(gearNow, curr.speed, lastThrottle);
+    if (!viewer) input.touch.direction(reverse, ready);
+    gearEl.classList.toggle("reverse", reverse);
+    const gearTxt = gearLabel(gearNow);
     if (gearEl.textContent !== gearTxt) {
       const hadGear = gearEl.textContent !== "";
       gearEl.textContent = gearTxt;
@@ -12482,7 +12499,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         hudArcDrsEl.style.strokeDashoffset = String(100 - drsStep);
       }
     }
-    const mode = viewer ? "Replay" : shiftModeLabel();
+    const mode = viewer ? "Replay" : ready || reverse ? directionHint(reverse) : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
   }
 

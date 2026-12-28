@@ -869,6 +869,7 @@ body[data-cam="chase"] #proxRadar {
 #speedRow { display:flex; align-items:baseline; gap:8px; margin:3px 0 1px }
 #gear { display:inline-block; font-size:62px; line-height:.96; color:var(--accent); margin-right:auto;
         transform-origin:center bottom; transition:transform 110ms cubic-bezier(.2,.9,.3,1), color 110ms ease }
+#gear.reverse { color:#ffd086 }
 #gear.pop { transform:scale(1.12); color:#ffffff }
 #speed { font-size:38px; line-height:1.06 }
 .unit { color:#9fb0c5; font-size:12px; font-weight:600 }

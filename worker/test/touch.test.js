@@ -33,6 +33,29 @@ const drive = (input, n = 80, from = 1000, more) => {
 };
 
 describe("Thumbs on the screen", () => {
+  it.each([false, true])("keeps a short shift tap for one tick and disables automatic gas in reverse, buttons %s", buttons => {
+    const input = new Input();
+    const gear = vi.spyOn(input, "simGear").mockReturnValue(1);
+    const pedal = (gas, brake) => buttons ? input.touchKeys(null, gas, brake, true, nowMs)
+      : input.setTouch({ throttle: +gas, brake: +brake, autoGas: true });
+    pedal(false, true);
+    drive(input, 50, 0, { speed: 0 });
+    input.touchButtons(false, true, false, false);
+    input.touchButtons(false, false, false, false);
+    expect(drive(input, 1, 50, { speed: 0 }).shiftDown).toBe(true);
+    expect(drive(input, 1, 51, { speed: 0 }).shiftDown).toBe(false);
+    gear.mockReturnValue(0);
+    pedal(false, false);
+    expect(drive(input, 80, 52, { speed: 0 }).throttle).toBe(0);
+    pedal(true, false);
+    expect(drive(input, 100, 132, { speed: 0 }).throttle).toBeGreaterThan(.2);
+    pedal(false, true);
+    input.touchButtons(true, false, false, false);
+    expect(drive(input, 1, 232, { speed: 0 }).shiftUp).toBe(true);
+    input.releaseControls();
+    expect(drive(input, 1, 233, { speed: 0 }).shiftUp).toBe(false);
+  });
+
   it("sets the help of the touch controls on a phone before the first touch", () => {
     const input = new Input();
     expect(input.device).toBe("keyboard");
