@@ -258,10 +258,12 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     p.z = uTrunk.y + dz * (1.0 + trunk * (girth * 0.35 + (dz > 0.0 ? 1.9 * max(girth, 0.0) * waist : 0.0)));
   }
   float coat = nHas(fl, ${F.PONCHO}) * smoothstep(0.25, 0.5, uCrowdWet), sleeves = max(nHas(fl, ${F.LONG_SLEEVE}), step(0.5, coat));
-  // Long sleeves: the wide short one goes in at its hem, the arm below gets cloth round it, so that no step is left
+  // The short cuff folds back on itself. Give the bare forearm a sleeve
+  // below that fold. Moving its opposing faces along their normals tears it.
   if (kind == 0 && sleeves > 0.5) {
-    float ends = body == ${BODY.jacket} ? 1.90 : body == ${BODY.elder} ? 1.24 : 0.58, below = smoothstep(ends - 0.03, ends + 0.03, arm);
-    p += n * ((0.0125 - 0.006 * smoothstep(0.8, 1.7, arm) + 0.0025 * sin(arm * 23.0 + p.z * 40.0 + seed * 9.0)) * below * (1.0 - smoothstep(1.90, 1.95, arm)) - 0.010 * smoothstep(ends - 0.36, ends - 0.08, arm) * (1.0 - below) * step(ends, 0.6));
+    float start = body == ${BODY.jacket} ? 1.90 : body == ${BODY.elder} ? 1.30 : 0.68;
+    float below = smoothstep(start, start + 0.30, arm) * (1.0 - smoothstep(1.90, 1.95, arm));
+    p += n * (0.0125 - 0.006 * smoothstep(0.8, 1.7, arm) + 0.0025 * sin(arm * 23.0 + p.z * 40.0 + seed * 9.0)) * below;
   }
 
   // Everything is weighed relative to the head: far from the origin of the world the smallest rounding of a weight would show.
@@ -525,6 +527,79 @@ function nearMaterial(uniforms, atmosphere) {
 }
 
 // ---------------------------------------------------------------------------
+// The jacket, skin and shirt share a mesh. At the armpit two neighbours
+// sometimes follow almost entirely different bones. Spread the arm's share
+// along the cloth once at load time. Crossing the air gap to a nearby point
+// on the ribs would tug the shirt up when someone lifts their hand.
+function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
+  const count = s.lods[lod].n, base = from * 4, scale = 2 / 32767;
+  const weld = new Map(), id = new Int32Array(count).fill(-1);
+  const share = new Float32Array(count), sum = new Float32Array(count), total = new Float32Array(count);
+  for (let i = 0, v = base; i < count; i++, v += 4) {
+    if (ex[v] || ex[v + 2]) continue;
+    // UV seams have several vertices at precisely the same packed point.
+    const key = (pos[v] * 65536 + pos[v + 1]) * 65536 + pos[v + 2];
+    if (weld.has(key)) { id[i] = weld.get(key); continue; }
+    weld.set(key, i);
+    id[i] = i;
+    for (let k = v; k < v + 4; k++) if (bone[k] >= 3 && bone[k] <= 6) share[i] += wt[k];
+    // Anchor the fabric over the ribs, tapering up to the shoulder seam.
+    const chest = 1 - ramp(s.sh[0] - .07, s.sh[0] + .04, Math.abs(pos[v] * scale));
+    share[i] *= 1 - (lod ? .60 : .85) * chest * ramp(-.012, .11, s.sh[1] - pos[v + 1] * scale);
+  }
+  const weight = new Float32Array(tri.length);
+  for (let j = 0; j < tri.length; j++) {
+    const a = id[tri[j]], b = id[tri[j % 3 === 2 ? j - 2 : j + 1]];
+    if (a < 0 || b < 0 || a === b) continue;
+    const p = base + a * 4, q = base + b * 4;
+    // Weight shorter edges more heavily, with a floor of 8 mm.
+    const w = weight[j] = 1 / Math.max(0.008, scale * Math.hypot(pos[p] - pos[q], pos[p + 1] - pos[q + 1], pos[p + 2] - pos[q + 2]));
+    total[a] += w; total[b] += w;
+  }
+  // The plain mesh has longer edges, so it needs fewer passes.
+  for (let pass = 0; pass < (lod ? 4 : 16); pass++) {
+    sum.fill(0);
+    for (let j = 0; j < tri.length; j++) {
+      if (!weight[j]) continue;
+      const a = id[tri[j]], b = id[tri[j % 3 === 2 ? j - 2 : j + 1]];
+      sum[a] += weight[j] * share[b]; sum[b] += weight[j] * share[a];
+    }
+    for (let i = 0; i < count; i++) if (total[i]) share[i] = sum[i] / total[i];
+  }
+
+  const w = new Float32Array(7);
+  for (let i = 0, v = base; i < count; i++, v += 4) {
+    const arm = ex[v + 1] / 80;
+    if (id[i] < 0 || !total[id[i]] || arm >= 1.55) continue;
+    const x = pos[v] * scale, y = pos[v + 1] * scale, dy = y - s.sh[1];
+    const blend = ramp(.035, .10, Math.abs(x)) * (1 - ramp(.010, .068, dy)) * (1 - ramp(.29, .42, -dy));
+    if (!blend) continue;
+    // Some skirt vertices also follow a leg without a trouser tag.
+    if (Math.max(bone[v], bone[v + 1], bone[v + 2], bone[v + 3]) > 6) continue;
+    w.fill(0);
+    for (let k = v; k < v + 4; k++) w[bone[k]] += wt[k];
+    const upper = x > 0 ? 3 : 5, bind = s.bind[upper], original = w[3] + w[4] + w[5] + w[6];
+    const fade = ramp(.45, .86, arm) * (1 - ramp(1.22, 1.55, arm));
+    // Spread a deep bend across the elbow, leaving wrists and hands alone.
+    const along = -(bind[3] * x + bind[4] * y + bind[5] * pos[v + 2] * scale + bind[10]) / .28;
+    const lower = (w[4] + w[6]) / Math.max(1, original) * (1 - fade) + ramp(.15, 1.85, along) * fade;
+    const amount = original + (share[id[i]] - original) * blend;
+    w[0] *= 1 - blend; w[2] *= 1 - blend;
+    w[1] = 255 - amount - w[0] - w[2];
+    w.fill(0, 3);
+    w[upper] = amount * (1 - lower); w[upper + 1] = amount * lower;
+    // Keep the dominant influence first and byte weights summing to 255.
+    let left = 255;
+    for (let k = v; k < v + 4; k++) {
+      let best = 0;
+      for (let j = 1; j < 7; j++) if (w[j] > w[best]) best = j;
+      bone[k] = best;
+      wt[k] = k === v + 3 ? left : Math.min(left, Math.round(w[best]));
+      left -= wt[k]; w[best] = 0;
+    }
+  }
+}
+
 // The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
 // ---------------------------------------------------------------------------
 export function readPeople(buffer) {
@@ -548,6 +623,7 @@ export function readPeople(buffer) {
     s.lods.forEach((l, lod) => {
       const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
       pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
+      if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
       for (let part = 0; part < 2; part++, from += g) for (let i = 0; i <= cols; i++) for (let r = 0; r < rows.length; r++) {

@@ -74,6 +74,66 @@ describe("rain", () => {
 });
 
 describe("the files", () => {
+  it("keeps the shirt and elbow together when the hands rise to film", () => {
+    const f = file(), rest = [], posed = [], normals = [];
+    const delta = new THREE.Vector3(), face = new THREE.Vector3(), other = new THREE.Vector3();
+    let edges = 0, stretched = 0, folded = 0, samples = 0;
+    // A raised phone on each side. Skin the packed meshes in chest space
+    // using the same translations, joint order and weights as nearVertex.
+    for (let body = 0; body < f.bodies.length; body++) {
+      const { start, count } = f.ranges[body * 3], joints = [
+        new THREE.Matrix4().makeTranslation(0, -.11, 0), new THREE.Matrix4(), new THREE.Matrix4().makeTranslation(0, .48, 0),
+      ];
+      for (const side of [1, -1]) {
+        const upper = new THREE.Matrix4().makeRotationX(-1.14).multiply(new THREE.Matrix4().makeRotationZ(side * .08))
+          .multiply(new THREE.Matrix4().makeRotationY(-side * .405)).setPosition(side * .193, .42, 0);
+        joints.push(upper, upper.clone().multiply(new THREE.Matrix4().makeTranslation(0, -.28, 0)).multiply(new THREE.Matrix4().makeRotationX(-1.69)));
+      }
+      joints.forEach((joint, k) => {
+        const at = 4 * (body * 42 + k * 3);
+        joint.multiply(new THREE.Matrix4().set(...f.frames.subarray(at, at + 12), 0, 0, 0, 1));
+      });
+      for (let j = start; j < start + count; j++) {
+        const i = f.idx[j], v = i * 4;
+        if (rest[i] || f.ex[v] || f.ex[v + 2]) continue;
+        const p = new THREE.Vector3().fromArray(f.pos, v).multiplyScalar(2 / 32767);
+        const n = new THREE.Vector3().fromArray(f.nrm, v).normalize();
+        const a = new THREE.Vector3(), b = new THREE.Vector3();
+        let weight = 0;
+        for (let k = v; k < v + 4; k++) {
+          const bone = joints[f.bone[k]], w = f.wt[k];
+          if (!bone || w < 2) continue;
+          a.addScaledVector(delta.copy(p).applyMatrix4(bone), w);
+          b.addScaledVector(delta.copy(n).transformDirection(bone), w);
+          weight += w;
+        }
+        if (weight) { rest[i] = p; posed[i] = a.divideScalar(weight); normals[i] = b.normalize(); }
+      }
+      for (let j = start; j < start + count; j += 3) {
+        const a = f.idx[j], b = f.idx[j + 1], c = f.idx[j + 2];
+        if (!rest[a] || !rest[b] || !rest[c]) continue;
+        const arm = Math.max(f.ex[a * 4 + 1], f.ex[b * 4 + 1], f.ex[c * 4 + 1]);
+        if (!arm || arm > 120) continue;
+        for (let k = 0; k < 3; k++) {
+          const u = f.idx[j + k], v = f.idx[j + (k + 1) % 3], length = rest[u].distanceTo(rest[v]);
+          if (length < .009) continue;
+          edges++;
+          if (posed[u].distanceTo(posed[v]) - length > .05) stretched++;
+        }
+        face.crossVectors(delta.subVectors(posed[b], posed[a]), other.subVectors(posed[c], posed[a]));
+        if (face.lengthSq() < 1e-10) continue;
+        samples++;
+        if (face.dot(delta.addVectors(normals[a], normals[b]).add(normals[c])) < 0) folded++;
+      }
+    }
+    expect(edges).toBeGreaterThan(27000);
+    expect(stretched).toBe(0);
+    expect(samples).toBeGreaterThan(9000);
+    // A tight fold can reverse a small face. A whole patch of reversed
+    // faces made a deep, sharply shaded dent at the armpit.
+    expect(folded / samples).toBeLessThan(.015);
+  });
+
   it("stay below 2.5 MB on the wire", () => {
     expect(FILES.reduce((s, f) => s + statSync(path.join(PUBLIC, f)).size, 0)).toBeLessThan(2.5e6);
   });
