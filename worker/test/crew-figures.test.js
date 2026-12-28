@@ -3,6 +3,7 @@ import { gunzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
+import { CrewIdle, JOB } from "../public/js/crew-idle.js";
 import { CrewFigures, HANDS, THING, bones, crewLook, lookOf, standing, unfold } from "../public/js/crew-figures.js";
 
 const MODELS = new URL("../public/models/", import.meta.url), BODIES = 8, STEPS = 3, THINGS = 5, NB = 31, CAP = 72, WIDE = 128;
@@ -148,6 +149,55 @@ describe("the bones", () => {
     });
   });
 
+  it("preserves a loaded boot through the whole kneel, push-off, turn and walk", () => {
+    const { cl, step } = show();
+    // Sample the real, fully skinned boots at the highest detail level.
+    // An ankle trace alone misses the toe turning into the ground.
+    const boots = Array.from({ length: BODIES }, (_, b) => {
+      const { start, count } = kit.parts[b * STEPS];
+      return [...new Set(kit.index.slice(start, start + count))].map(i => i * 4).filter(v => kit.position[v + 1] < .09 * 4096);
+    });
+    const lowest = (row) => {
+      let bottom = Infinity;
+      for (const v of boots[cl.figures.rows[row].body]) {
+        const p = kit.position, d = cl.figures.data;
+        let y = 0;
+        for (let i = 0; i < 4; i++) if (kit.weight[v + i]) {
+          const k = row * WIDE * 4 + kit.skin[v + i] * 12 + 4;
+          y += (d[k] * p[v] + d[k + 1] * p[v + 1] + d[k + 2] * p[v + 2] + d[k + 3] * 4096) * kit.weight[v + i];
+        }
+        bottom = Math.min(bottom, y / (255 * 4096));
+      }
+      return bottom;
+    };
+    const P = new Float64Array(20);
+    P[0] = .3; P[11] = 1.5; P[12] = 1.55; P[13] = .1; P[14] = 1.67;
+    for (let i = 0; i < 6; i++) {
+      const h = cl.castClaim(i & 1 ? "FIRE" : "MARSHAL", 0, 0, 0, 0, { seed: 11 + i * 7, scale: 1 }), a = cl._castOf(h);
+      // Cover both an interrupted pose and the full track inspection.
+      const inspect = i > 0 && i < 4, turn = inspect ? 350 : 256;
+      const c = { id: 0, h, P: new Float64Array(20), px: 0, py: 0, pz: 0, yaw: 0 };
+      const idle = new CrewIdle({ crew: [c], cast: cl, _look: (_, mode, x, y, z) => cl.castLook(h, mode, x, y, z) });
+      idle.book[0].kind = JOB.GROUND;
+      let gap = 0, pushing = false;
+      for (let frame = 0; frame < turn + 259; frame++) {
+        if (inspect && frame < 345) { c.t = frame / 60; idle.perform(c, {}, 1 / 60); }
+        if (!inspect && frame === 30) cl.castPose(h, P, .50);
+        if (frame === (inspect ? 345 : 151)) cl.castAct(h, "IDLE");
+        const yaw = 2.35 * Math.min(1, Math.max(0, (frame - turn) / 55));
+        if (frame >= turn + 115) cl.castWalk(h, a.x + Math.sin(yaw), a.z + Math.cos(yaw), 1.45);
+        cl.castYaw(h, yaw); step(1);
+        gap = Math.max(gap, Math.abs(lowest(a.fig)));
+        if (frame > (inspect ? 276 : 151) && frame < turn && !pushing && a.tread.U[1] >= 0) {
+          expect(a.tread.U[0]).toBe(-1); // the front boot carries the rise
+          pushing = true;
+        }
+      }
+      expect(pushing).toBe(true);
+      expect(gap).toBeLessThan(.020);
+      cl.castRelease(h, true);
+    }
+  });
   it("keep both soles out of the ground while somebody kneels, walks and runs", () => {
     const { cl, step } = show();
     let low = 9;

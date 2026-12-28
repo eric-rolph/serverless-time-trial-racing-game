@@ -46,7 +46,10 @@ function rolled(a) {
   const e = a - SPRING, tc = Math.cos(SPRING), ts = Math.sin(SPRING), x = TOE - BALL;
   const px = BALL + x * tc + TIP * ts, py = -x * ts + TIP * tc; // where the toe cap has come down
   const ax = BALL - BALL * tc + ANKLE * ts - px, ay = BALL * ts + ANKLE * tc - py, ec = Math.cos(e), es = Math.sin(e);
-  at[0] = px + ax * ec + ay * es; at[1] = py - ax * es + ay * ec;
+  // The padded toes on the crew boots extend about 12 mm beyond the
+  // sole. They take the weight progressively as the heel comes up.
+  at[0] = px + ax * ec + ay * es;
+  at[1] = py - ax * es + ay * ec + .012 * es;
 }
 
 export class Gait {
@@ -55,7 +58,7 @@ export class Gait {
     this.P = pair(); this.TILT = pair(); this.SIDE = pair();                  // heel raised; slope of the ground along and across the foot
     this.U = new Float64Array([-1, -1]);                                      // how far a step has come, -1: the foot stands
     this.shuffle = [false, false];
-    this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair();
+    this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair(); this.LIE0 = pair();
     this.XT = pair(); this.YT = pair(); this.ZT = pair(); this.WT = pair();
     this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair(); this.NEW = pair();
     this.HX = pair(); this.HZ = pair(); this.HY = pair(); this.HF = new Float64Array([1, 1]);
@@ -196,7 +199,9 @@ export class Gait {
     let up = (b - h) / (0.18 * k), over = (l - r) / (0.10 * k);
     if (Math.abs(up) > 0.75) up = 0; if (Math.abs(over) > 0.5) over = 0; // more than that is an edge, not a slope
     this.GX[i] = up * s + over * c; this.GZ[i] = up * c - over * s; this._lies(i, w);
-    if (up) Y[i] = (Y[i] + h + (b - h) * 0.05 / 0.18) * 0.5;
+    // Boarding supplies the road contact in world space. The surrounding
+    // samples inherit the pelvis height over the step, so use their tilt only.
+    if (up && !this.held) Y[i] = (Y[i] + h + (b - h) * 0.05 / 0.18) * 0.5;
   }
   /** The tilt of that ground along and across a foot that points to `w`. */
   _lies(i, w) { const s = Math.sin(w), c = Math.cos(w); this.TT[i] = Math.atan(this.GX[i] * s + this.GZ[i] * c); this.ST[i] = Math.atan(this.GX[i] * c - this.GZ[i] * s); }
@@ -205,7 +210,7 @@ export class Gait {
     // A speed change can switch the next step between a walk and a
     // shuffle. Keep this boot on its chosen arc until it lands.
     this.shuffle[i] = (this.close || this.leans) && (!this.going || this.run < 0.5);
-    this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.SET[i] = 0; this.DUE[i] = 0;
+    this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.LIE0[i] = this.LIE[i]; this.SET[i] = 0; this.DUE[i] = 0;
     this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i]; this.NEW[i] = 1;
   }
 
@@ -332,11 +337,13 @@ export class Gait {
       return;
     }
     if (this.leans) this.brace = true;
+    if (this.going || !this.loose || this.brace || Math.abs(this.w) > .25) this.relax = 0;
     this._feet(y, ground, dt);
     // --- the hips
     this.base = Math.abs(y - this.base) > 0.5 || free ? y : this.base + (y - this.base) * (this.brace ? 1 : ease(this.v > 0.1 ? 16 : 10, dt)); // uneven ground is taken up by the knees
     const L = this.U[0] >= 0, R = this.U[1] >= 0, W = this.walk, run = this.run, keep = this.brace ? 0 : 1, h = Math.min(dt, 0.05);
-    const to = this.brace ? 0 : L !== R ? L ? -0.8 : 0.8 : this.lean, w = L !== R ? 11 : 4.5;
+    const to = this.brace ? 0 : L !== R ? L ? -0.8 : 0.8 : this.relax ? (this.lean > 0 ? .8 : -.8) : this.lean;
+    const w = L !== R ? 11 : this.relax ? 8 : 4.5;
     this.sideV += (w * w * (to - this.side) - 2 * w * this.sideV) * h; this.side = clamp(this.side + this.sideV * h, -1.5, 1.5); // a spring that never overshoots
     const p = this._phase(0), over = Math.sin(2 * Math.PI * (p - 0.06)) - (this.limp ? (this.bad ? 0.5 : -0.5) * this.limp : 0), sw = this.swing;
     this.dx = keep * mix(0.050 * this.side, sw * (mix(0.020, 0.008, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
@@ -445,11 +452,17 @@ export class Gait {
     for (let i = 0; i < 2; i++) {
       const g = i ? -1 : 1, ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s, oz = this.close || this.leans ? this._behind(i, y, this.Y[i]) * s : (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
       const ex = this.x + c * ox + n * oz - this.X[i], ez = this.z - n * ox + c * oz - this.Z[i], e = Math.hypot(ex, ez) / s, a = Math.abs(wrap(this.yaw + g * (this.loose ? this.OW[i] : 0.05) - this.W[i]));
+      // Push off the planted boot when getting up from one knee. If
+      // that boot steps first, only the folded instep carries the body.
+      if (!this.FLAT[i] && this.HF[i] && this.FLAT[1 - i]) { worst = i; break; }
       const tight = this.settle > 0 || this.relax > 0 || !this.loose;
       const off = this.leans && this.FLAT[i] ? Math.max(e / 0.035, a / 0.30) : this.HF[i] !== this.FLAT[i] ? 3 : !this.FLAT[i] ? e / 0.10 : Math.max(e / (tight ? 0.055 : 0.13), a / (tight ? 0.24 : 0.44)) * (this.relax > 0 && (this.lean > 0 ? 1 : 0) !== i ? 0.3 : 1);
       if (off > most) { most = off; worst = i; }
     }
     if (worst < 0) { this.relax = 0; return; }
+    // A voluntary change of stance starts at the hips. Wait for the
+    // other boot to take the weight before picking this one up.
+    if (this.relax && worst === (this.lean > 0 ? 1 : 0) && this.side * (worst ? 1 : -1) < .35) return;
     const i = worst; this.relax = 0;
     if (this.leans && this.FLAT[i]) { this._lift(i, 0.22); this._aim(i, y, ground); this.calm = 0; return; } // short quick steps: his knees must not get in front of him
     this._lift(i, this.FLAT[i] ? clamp(0.34 + 0.05 * this._rand() - 0.04 * Math.abs(this.w), 0.24, 0.40) : 0.58); this._aim(i, y, ground);
@@ -465,7 +478,18 @@ export class Gait {
       this.W[i] = this.W0[i] + wrap(this.WT[i] - this.W0[i]) * smooth(0.05, 0.9, u);
       this.P[i] = this._through(i, u);
       const k = ease(u < 0.7 ? 18 : 26, dt); this._lies(i, this.W[i]); this.TILT[i] += (this.TT[i] - this.TILT[i]) * k; this.SIDE[i] += (this.ST[i] - this.SIDE[i]) * k;
-      this.LIE[i] += ((this.going || this.HF[i] ? 0 : smooth(0.4, 1, u)) - this.LIE[i]) * ease(20, dt);
+      // The toe can cross a rising kerb while the ankle is still on
+      // the road. Lift the whole swing over it, tapering at either end.
+      if (this.v < 1.4) {
+        const toe = TOE * this.s, w = this.W[i];
+        const edge = ground.under(this.X[i] + toe * Math.sin(w), this.Z[i] + toe * Math.cos(w));
+        const gap = edge - this.Y[i] - toe * Math.sin(this.TILT[i]);
+        this.C[i] += clamp(gap, 0, .05) * (1 - smooth(.8, 1.4, this.v)) * smooth(0, .18, Math.min(u, 1 - u));
+      }
+      // Lift the instep clear before rolling it over. A late pose change
+      // during a step may redirect the landing, but cannot snap this boot.
+      const lie = mix(this.LIE0[i], this.going || this.HF[i] ? 0 : 1, smooth(.1, .9, u));
+      this.LIE[i] += clamp(lie - this.LIE[i], -5 * dt, 5 * dt);
       return;
     }
     let want = 0, rate = 9;
@@ -477,6 +501,11 @@ export class Gait {
       else if (t > from) want = off * Math.pow(Math.min(1, (t - from) / (1 - from)), mix(1.7, 1.3, r));
       if (t > 0.3 && this.back < 0.5) want = Math.max(want, this.P[i] * 0.6 + this.NEED[i]);
       rate = mix(8, 15, r);
+    } else if (this.P[i] > 0 && this.FLAT[i] && Math.abs(this.w) > .4) {
+      // Ease off the ball as the planted leg untwists. Slamming the heel
+      // down each frame would make the knee alternately lock and buckle.
+      want = Math.min(this.P[i], this.P[i] * .6 + this.NEED[i]);
+      rate = 3;
     }
     this.NEED[i] = 0;
     this.P[i] += clamp(want - this.P[i], -rate * dt, rate * dt);
@@ -518,25 +547,55 @@ export class Gait {
       if (b <= 0) { out[31 + i] = 0; out[q] = 0; out[q + 1] = pa; out[q + 2] = ph; out[q + 3] = pk; out[q + 4] = 0; out[q + 5] = 0; continue; }
       const jx = f[o + 9] + f[o] * g * HIP_X - f[o + 3] * HIP_H, jy = f[o + 10] + f[o + 1] * g * HIP_X - f[o + 4] * HIP_H, jz = f[o + 11] + f[o + 2] * g * HIP_X - f[o + 5] * HIP_H;
       const w = this.W[i], sw = Math.sin(w), cw = Math.cos(w), lie = this.LIE[i];
-      let lift = this.P[i], x = 0, y = 0, z = 0, D = 0;
+      let lift = this.P[i], x = 0, y = 0, z = 0, D = 0, raise = 0;
       const up = this.TILT[i], cu = Math.cos(up), su = Math.sin(up);
+      // The instep can still be turning after a late change of target.
+      // Finish the roll in the air before lowering the boot into stance.
+      const clear = Math.max(this.C[i], .032 * smooth(.001, .075, Math.min(lie, 1 - lie)));
+      // Choose the support point from the foot anchor. When boarding
+      // from an incline, push up over the toe of the last boot on the road.
+      let rollForward = this.held && Math.hypot(up, this.SIDE[i]) > .015 || sw * (this.X[i] - jx) + cw * (this.Z[i] - jz) < 0;
+      // A loaded boot can face farther around a turn than the hip allows.
+      // Fit ankle flex using the same thigh direction as the final solve.
+      const face = Math.atan2(f[o + 6], f[o + 8]);
+      let t = clamp(wrap(w - face), -0.95, 0.95), ct = Math.cos(t), st = Math.sin(t);
+      const fx = st * f[o] + ct * f[o + 6], fy = st * f[o + 1] + ct * f[o + 7], fz = st * f[o + 2] + ct * f[o + 8];
       for (let turn = 0; turn < 8; turn++) {
         rolled(lift); if (lie > 0.001) { at[0] *= 1 - lie; at[1] = mix(at[1], this.LOW[i] || this.HY[i], lie); }
-        const ax = (at[0] * cu - at[1] * su) * s, ay = (at[0] * su + at[1] * cu + this.C[i]) * s;
+        at[1] += raise;
+        const height = at[1];
+        const ax = (at[0] * cu - at[1] * su) * s, ay = (at[0] * su + at[1] * cu + clear) * s;
         x = this.X[i] + sw * ax - jx; y = this.Y[i] + ay - jy; z = this.Z[i] + cw * ax - jz;
         D = Math.sqrt(x * x + y * y + z * z) / s;
-        if (this.liftingBed && turn < 7 && D > 0 && D <= LONGEST && lift < 1.15) {
+        if ((this.liftingBed || !this.held) && turn < 7 && D > 0 && (D <= LONGEST || lie > .001)) {
           // In a squat facing uphill, the shin can reach the ankle long before
           // the boot can flex enough to lie flat. Roll over the ball or toe,
           // then solve again at the new ankle position, without moving the hips.
-          const angle = Math.asin(clamp((sw * x + cw * z) / (D * s), -1, 1));
-          const shin = angle - Math.acos(clamp((D * D + SHANK * SHANK - THIGH * THIGH) / (2 * D * SHANK), -1, 1));
+          const angle = Math.asin(clamp((fx * x + fy * y + fz * z) / (D * s * s), -1, 1));
+          const d = Math.min(D, LONGEST);
+          const shin = angle - Math.acos(clamp((d * d + SHANK * SHANK - THIGH * THIGH) / (2 * d * SHANK), -1, 1));
           const need = ANKLE_MIN - (lift - up + shin);
-          if (need > 0.0001) { lift = Math.min(1.15, lift + 0.8 * need); continue; }
+          let adjust = false;
+          // Going to or from one knee, the toe describes a much larger
+          // arc than either endpoint. Fit the ankle above the lowest part
+          // of the turning sole, keeping the original swing clearance.
+          if (lie > .001) {
+            const ankle = mix(clamp(lift - up + shin, ANKLE_MIN, 1), .95, lie);
+            rolled(ankle - shin + up);
+            const extra = Math.max(0, raise + at[1] - height);
+            if (Math.abs(extra - raise) > .0005) { raise = mix(raise, extra, .8); adjust = true; }
+          }
+          if (need > .0001 && lift < 1.15 && lie < .999) {
+            // Once flex requires the heel to rise, do not switch back
+            // to the heel pivot on the next reach iteration.
+            lift = Math.min(1.15, lift + 0.8 * need);
+            rollForward = true; adjust = true;
+          }
+          if (adjust) continue;
         }
-        if (D <= LONGEST + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
+        if (turn === 7 || D <= LONGEST + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
         // out of reach: the heel comes up before the foot leaves its place, or the toes where the foot is ahead
-        if (sw * x + cw * z < 0) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
+        if (rollForward) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
         else { if (lift <= -0.5) break; lift = Math.max(-0.5, Math.min(lift, 0) - (D - LONGEST) * 9 - 0.004); }
       }
       if (!this.held && this.leans && this.U[i] >= 0 && D < LONGEST - 0.003) { // through the air the leg swings back, straight: a knee that is raised would go into what he leans over
@@ -547,13 +606,13 @@ export class Gait {
       if (this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;
       // into the frame of the pelvis
       const dx = (f[o] * x + f[o + 1] * y + f[o + 2] * z), dy = (f[o + 3] * x + f[o + 4] * y + f[o + 5] * z), dz = (f[o + 6] * x + f[o + 7] * y + f[o + 8] * z), l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-      const face = Math.atan2(f[o + 6], f[o + 8]);
-      let t = clamp(wrap(w - face), -0.95, 0.95);
       if (this.sill !== null && !this.held && b > 0.95) {
         const gap = jx * this.sillX + jz * this.sillZ - this.sill;
-        if (gap < 0.5 * s) t = this._turnKnee(f, o, gap, t, dx / l, dy / l, dz / l, D, keep ? was[q] : t);
+        if (gap < 0.5 * s) {
+          t = this._turnKnee(f, o, gap, t, dx / l, dy / l, dz / l, D, keep ? was[q] : t);
+          ct = Math.cos(t); st = Math.sin(t);
+        }
       }
-      const ct = Math.cos(t), st = Math.sin(t);
       const x1 = (ct * dx - st * dz) / l, z1 = (st * dx + ct * dz) / l, y1 = dy / l;
       const k = Math.acos(clamp((D * D - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -0.92, 1));
       const be = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k)), a = Math.atan2(x1, Math.max(1e-4, -y1)), h = Math.asin(clamp(z1, -1, 1)) + be;
