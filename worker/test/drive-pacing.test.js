@@ -112,6 +112,7 @@ it("never promotes a legacy aggregate or a proxy to verified hardware", () => {
   expect(() => assessDrive(r, true, "private computer name")).toThrow();
   vm.profile.diagnostic = true;
   expect(assessDrive(vm, true)).toMatchObject({ status: "incomplete", missing: ["uninstrumented run"] });
+  expect(assessDrive({ ...r, profile: { valid: false } }).status).toBe("incomplete");
 });
 
 it("checks raw counts, timing, scale and asynchronous GPU holes against the summary", () => {

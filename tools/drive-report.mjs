@@ -127,6 +127,7 @@ export function assessDrive(r, native = false, label) {
   const pacing = r.version === 2 ? auditSeries(r) : null;
   const missing = [], misses = [];
   if (r.profile?.diagnostic) missing.push("uninstrumented run");
+  if (r.profile?.valid === false) missing.push("valid reference drive");
   if (r.width !== 1920 || r.height !== 1080) missing.push("1920 × 1080 drawing buffer");
   if (r.targetFps !== 60) missing.push("60 fps target");
   if (!modes.includes(r.mode)) missing.push("drive mode");
@@ -159,7 +160,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const r = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
       const result = assessDrive(r, values.native, values.environment);
       const stats = t => times(t) ? { p50: t.p50, p95: t.p95, p99: t.p99, max: t.max } : null;
-      const startup = r.profile && integer(r.profile.readyMs) && integer(r.profile.firstTickMs)
+      const startup = r.profile && r.profile.readyMs > 0 && Number.isFinite(r.profile.readyMs) &&
+        r.profile.firstTickMs >= r.profile.readyMs && Number.isFinite(r.profile.firstTickMs)
         ? { readyMs: r.profile.readyMs, firstTickMs: r.profile.firstTickMs } : null;
       console.log(JSON.stringify({ run: i + 1, ...result, mode: modes.includes(r.mode) ? r.mode : null,
         width: integer(r.width) ? r.width : null, height: integer(r.height) ? r.height : null,

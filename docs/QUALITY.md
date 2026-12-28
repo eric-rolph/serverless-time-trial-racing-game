@@ -30,6 +30,21 @@ node tools/drive-report.mjs --environment linux-vm --check --native run-01.json
 
 Record the revision, fixture and seed, CPU, GPU, driver, OS, browser, display and refresh settings, VM details where applicable, graphics preset, camera, full physics configuration, inputs and cache state beside each run. Preserve cold and warm captures. Report each representative full grid, crowded wet start, pit, incident and online run independently. The target remains open until repeated native runs on the designated physical hardware pass each demanding case. Keep diagnostic profiling and long-session stability checks separate from short, exclusive speed measurements. Historical results below used the earlier criteria.
 
+### E.1 / F.1 · Reproducible solo sample
+
+Use a clean checkout with the worker and tools dependencies installed, an installed Chrome browser and a matching local `worker/dist` build. Run the following capture under an exclusive reservation on a shared computer. Give each run a new output path. The second command only analyzes an existing file.
+
+```sh
+node tools/solo-profile.mjs --dir dist --quality auto --environment development --out runs/club-01.json
+node tools/drive-report.mjs --check --native runs/club-01.json
+```
+
+The stock AR-01 follows a deterministic Club input tape in a fresh headless browser. The runner compares simulation ticks, lap completion and final state hash with its reference. Keep the JSON and its `.evidence.json` companion. The companion records the source revision, reference hashes, CPU, OS, browser graphics renderer when available, viewport, internal sizes derived from observed scale steps and final resource counts. Review machine details before sharing. Record the specific graphics driver and machine configuration separately. A fresh profile does not flush driver caches.
+
+For loading, compare navigation to the observed ready screen, Drive click and first nonzero simulation tick. The click-to-tick interval includes the countdown. Completed same-origin resource entries provide browser-reported transfer, encoded and decoded body sizes at each milestone. Check unmatched requests, entries with zero transfer, synthetic leaderboard replies and timing-buffer overflow. These fresh loopback, no-store results do not cover deployed compression, worker-only downloads missing from the page timeline, warm caches, a constrained connection or physical input.
+
+For a **separate diagnostic** run, append `--budgets` and choose another output. It groups the synchronous costs of physics steps, audio updates, spectator and campsite updates and post-processing submission by the JavaScript callback that ran them. Inspect raw call counts, unavailable hooks, timer precision, dropped rows and tick coverage first. A zero under the timer's resolution is not proof of free work. Main-thread audio updates exclude audio-thread processing and output latency. Submission costs exclude asynchronous GPU work. The counters overlap the main-thread frame total. Diagnostic captures cannot satisfy the uninstrumented cadence gate.
+
 ## What ran on the available PC
 
 Ryzen 7 9800X3D, RTX 5090, Windows, headless Chrome with hardware acceleration requested. Fresh browser contexts on a shared PC. The job queue reserved these benchmark windows exclusively among queued jobs. Other processes could still compete for resources. The intended GTX 1080 and older Intel CPU remain untested.
