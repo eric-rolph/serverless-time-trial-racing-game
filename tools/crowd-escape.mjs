@@ -55,10 +55,20 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       gl.useProgram(p);
       const vao = gl.createVertexArray();
       gl.bindVertexArray(vao);
+      // WebGL keeps constants on the context, not in a vertex array.
+      // A link can assign the same location to iE in the stand and
+      // aFlee on the track. Restore each probe's constants on rebind.
+      const constants = new Map();
       const set = (name, arr) => {
         const i = attr(p, name);
         if (i < 0) return;
-        if (arr.length === 4) { gl.vertexAttrib4fv(i, arr); return; }
+        if (arr.length === 4) {
+          gl.disableVertexAttribArray(i);
+          constants.set(i, Float32Array.from(arr));
+          gl.vertexAttrib4fv(i, arr);
+          return;
+        }
+        constants.delete(i);
         gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
         gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(arr), gl.STATIC_DRAW);
         gl.enableVertexAttribArray(i);
@@ -84,6 +94,7 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       function activate() {
         gl.useProgram(p);
         gl.bindVertexArray(vao);
+        for (const [i, value] of constants) gl.vertexAttrib4fv(i, value);
         gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, output);
       }
       return { uniform, set, sample, activate, program: p };
@@ -202,6 +213,8 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       "keep lenses pointing at the scene and leave occupied hands free to work or escape");
     assert(phone.bodies === 6 && phone.signed.measured >= 24 && phone.signed.maxGapMm < 5 && phone.signed.maxPenetrationMm < 5,
       "measure the case against skin on every eligible adult body");
+    assert(phone.reading.samples > 350 && !phone.reading.self && !phone.reading.neighbour &&
+      phone.reading.maxGazeDegrees < 6 && phone.reading.maxTiltDegrees < 32 && phone.reading.worstGapMm < 13, "look down at the display with the screen facing the reader");
     const motion = phone.motion;
     assert(motion.people >= 4 && !motion.drops && motion.maxCaseStepMm < 3500 * motion.dt && motion.maxWristStepMm < 2800 * motion.dt,
       "keep the handset and arm together through a continuous lift and return");

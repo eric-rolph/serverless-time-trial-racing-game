@@ -790,7 +790,7 @@ float gCurl = 0.0;
 vec2 gReach, gShrug, gGrip;
 vec2 gLap = vec2(0.0);
 vec3 gHands;
-float gJoin = 0.0;
+float gJoin = 0.0, gBrowse = 0.0;
 bool gClose = false;
 #endif
 
@@ -1391,6 +1391,14 @@ void crowdDrive(float seed, int fl, float scl) {
 #endif
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
+#ifndef CROWD_FAR
+  gBrowse = min(gFilm, phoneLow) * (1.0 - clamp(max(max(stare, jenv), max(fetch, g1)), 0.0, 1.0));
+  // Angle from the eyes to the two reading positions. Let the
+  // spectator scan a few rows of the timing screen.
+  bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
+  gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, gBrowse);
+  gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), gBrowse);
+#endif
   gTurn += bodyYaw - yaw;
 }
 
@@ -1681,6 +1689,22 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         vec3 pinch;
         float curl;
         mat3 localFrame = cHandset((kinds >> 15) & 7, pinch, curl);
+        if (gBrowse > 0.0) {
+          // The reader can only see the display if its back points
+          // away from the eyes. Keep the same finger contacts as when
+          // filming. The shoulder and elbow adapt to the grip instead.
+          bool wide = ((kinds >> 15) & 7) == 3;
+          vec3 display = co + C * (wide ? vec3(-0.128, 0.447, 0.356) : vec3(-0.118, 0.421, 0.400));
+          vec3 eyes = neck + HM * vec3(0.0, 0.145, 0.089);
+          mat3 rest = FA;
+          cRestArm(shoulder, display, C * vec3(-0.233, -0.75, -0.4),
+                   length(pinch), C[0], gBrowse, UA, rest, elbow);
+          mat3 readPose = cServeFrame(normalize(display - elbow), normalize(display - eyes))
+                        * transpose(cServeFrame(normalize(pinch), localFrame[2]));
+          vec3 y = normalize(mix(FA[1], readPose[1], gBrowse));
+          vec3 z = normalize(cross(mix(FA[0], readPose[0], gBrowse), y));
+          FA = mat3(cross(y, z), y, z);
+        }
         upright = FA * localFrame;
         if (gRecord > 0.0) {
           // Frame the subject with the forearm and phone as a single
@@ -1714,6 +1738,15 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float height = cLapHeight(body, sg) + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
         vec3 target = H - ty * reach + top * height;
         vec3 pole = C * vec3(sg * 0.64, -0.55, -0.60);
+        if ((fl & ${F.WHEELS}) != 0) {
+          // Rest the heel of the palm on the pad and let the fingers
+          // hang over its front edge, clear of the wheel and lap.
+          float height = body == 6 ? 0.024 : body == 5 ? 0.032 : 0.039;
+          target = vec3(sg * 0.230, 0.705, 0.174) / scl + vec3(0.0, height, 0.0);
+          top = vec3(0.0, 1.0, 0.0);
+          pole = vec3(sg * 0.134, -1.0, -0.49);
+          ty = vec3(0.0, 0.0, -1.0);
+        }
         cRestArm(shoulder, target, pole, 0.241, sg * top, lap, UA, FA, elbow);
         vec3 along = normalize(ty + 0.13 * sg * cross(ty, top));
         cuff = lap * asin(clamp(vec2(sg * dot(FA[1], top), dot(FA[2], along)), vec2(-0.80, -0.408), vec2(0.89, 0.408)));
@@ -1844,7 +1877,10 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
             q = item + upright * vec3(position.x, position.y + ${(0.055 - HAND_Y).toFixed(3)}, position.z - 0.030);
             m = upright * n;
           }
-          glow = slot == ${SL.SCREEN} ? 0.55 : 0.0;
+          if (slot == ${SL.SCREEN}) {
+            vCUv = aUv - vec2(gBrowse > 0.1 ? 2.0 : 4.0, 0.0);
+            glow = 0.37;
+          }
         }
       } else if (chain == ${CH.FLAG}) {
         // The pole stands in the fist; the cloth streams and lags behind the hand.
@@ -1943,6 +1979,40 @@ function crowdMaterial(kind, uniforms, atmosphere) {
 vec3 crowdMask = texture2D(uCrowdAtlas, vCUv).rgb;
 if (vCUv.x > 0.75 && vCUv.y > 0.5 && vCUv.y < 0.75) crowdMask.g = clamp((crowdMask.g - 0.5) / clamp(fwidth(crowdMask.g), 0.02, 1.0) + 0.5, 0.0, 1.0); // flags
 vec3 crowdCol = mix(mix(vCPri.rgb, vCSec.rgb, crowdMask.g), vec3(0.80), crowdMask.b) * crowdMask.r;
+#ifndef CROWD_FAR
+if (vCUv.x < -0.5) {
+  // The glass is only centimetres across. Keep the controls legible
+  // up close and filter the entire display down to one tone at range.
+  bool recording = vCUv.x < -2.5;
+  vec2 st = vCUv + vec2(recording ? 4.0 : 2.0, 0.0);
+  vec3 glass = vec3(0.010, 0.017, 0.028);
+  vec3 pale = vec3(0.23, 0.32, 0.39);
+  vec3 panel = glass;
+  if (recording) {
+    // Recording light, finder and shutter.
+    if (st.y > 0.19 && st.y < 0.87) {
+      panel = mix(vec3(0.091, 0.097, 0.081), vec3(0.071, 0.151, 0.20), smoothstep(0.53, 0.67, st.y));
+      vec2 d = abs(st - vec2(0.5, 0.53));
+      if (abs(d.x - 0.16) < 0.011 && d.y < 0.08 && d.y > 0.045 ||
+          abs(d.y - 0.08) < 0.006 && d.x < 0.16 && d.x > 0.09) panel = pale;
+    }
+    float button = length(vec2(1.0, 2.0) * (st - vec2(0.5, 0.095)));
+    if (abs(button - 0.098) < 0.013) panel = pale;
+    if (button < 0.064 || length((st - vec2(0.20, 0.935)) * vec2(1.0, 2.0)) < 0.044) panel = vec3(0.65, 0.025, 0.015);
+  } else {
+    // Compact live timing. Use colour and short rows instead of
+    // unreadable lettering on a texture smaller than a fingernail.
+    if (st.y > 0.83 && st.y < 0.95) panel = vec3(0.025, 0.184, 0.225);
+    if (st.y > 0.14 && st.y < 0.78 && st.x > 0.08 && st.x < 0.92) {
+      float line = fract((st.y - 0.14) / 0.08);
+      if (line < 0.78) panel = vec3(0.03, 0.046, 0.071);
+      if (line < 0.61 && st.x < 0.16) panel = vec3(0.93, 0.26, 0.036);
+      if (abs(line - 0.37) < 0.10 && (st.x > 0.66 || (st.x > 0.22 && st.x < 0.48))) panel = pale;
+    }
+  }
+  crowdCol = mix(panel, vec3(0.067, 0.10, 0.12), smoothstep(0.03, 0.14, fwidth(vCUv.x)));
+}
+#endif
 diffuseColor.rgb = crowdCol * vCPri.a;`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
   };

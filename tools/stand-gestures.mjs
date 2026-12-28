@@ -375,7 +375,7 @@ export async function checkGestures(gl, probe, source) {
   setSkin();
   // Cross-check the prop draw against actual detailed skin, not a wrist
   // joint. These are separate draws even when both use the close pose.
-  const testGrip = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gRecord);", n * 4);
+  const testGrip = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,uCrowdLook.w > 0.0 ? gRecord : gBrowse);", n * 4);
   const perCase = fn => actors.flatMap(a => Array(4).fill(fn(a)).flat());
   testGrip.set("position", actors.flatMap(() => [0,-0.670,0.030,1, 0,-0.670,0.035,1, 0.038,-0.670,0.030,1, 0,-0.595,0.030,1]));
   testGrip.set("aPart", [3,1,12,7]);
@@ -390,6 +390,37 @@ export async function checkGestures(gl, probe, source) {
   pose.uniform("uCrowdZone[0]", 0,0,0,0);
   pose.uniform("uCrowdZoneK[0]", 0,0,0,0);
   pose.uniform("uCrowdKind", -1);
+  // A phone in use between incidents should face its owner. Compare
+  // the screen normal and head direction with the eye-to-screen line.
+  const reading = { ...contacts(), maxGazeDegrees: 0, maxTiltDegrees: 0, worstGapMm: 0 };
+  function degrees(a, b) {
+    const cosine = (a[0]*b[0] + a[1]*b[1] + a[2]*b[2]) / (Math.hypot(...a) * Math.hypot(...b));
+    return Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI;
+  }
+  for (let f = 0; f < 48; f++) {
+    const t = f * .63;
+    testGrip.activate();
+    const cases = testGrip.sample(t);
+    pose.activate();
+    const joints = pose.sample(t), out = drawSkin(joints);
+    setTorso(joints);
+    actors.forEach((_,i) => {
+      const c = 16*i, h = 4*(i * points + 6);
+      if (cases[c+3] < .999) return;
+      const look = [], toScreen = [], back = [];
+      for (let k = 0; k < 3; k++) {
+        const head = joints[h+k];
+        look.push(joints[h+k+8] - head);
+        const eye = head + .145 * (joints[h+4+k] - head) + .089 * look[k];
+        toScreen.push(cases[c+k] - eye);
+        back.push(cases[c+k+4] - cases[c+k]);
+      }
+      reading.maxGazeDegrees = Math.max(reading.maxGazeDegrees, degrees(look, toScreen));
+      reading.maxTiltDegrees = Math.max(reading.maxTiltDegrees, degrees(back, toScreen));
+      reading.worstGapMm = Math.max(reading.worstGapMm, 1000 * signedGap(cases, i, out, true));
+      arms(reading, i, out, t);
+    });
+  }
   // Sample each vertex of the gripping hand across the detailed adult
   // meshes. A slender wrist may be 40 mm away while the fingertips hold
   // the case. Reuse the skin draw in pages to avoid oversized GPU buffers.
@@ -475,7 +506,7 @@ export async function checkGestures(gl, probe, source) {
     bodies.add(a.body);
     addDistance(signed,gaps[i]);
   });
-  const phoneGrip = { signed, motion: phoneMotion, bodies: bodies.size };
+  const phoneGrip = { reading, signed, motion: phoneMotion, bodies: bodies.size };
   // Measure the end of the straw and the filling against the animated
   // skin around the lips. The face and the food use different materials.
   // Sample the normal clock, including motion up to and away from contact.

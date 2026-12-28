@@ -166,6 +166,7 @@ export function checkReactions(gl, probe, stand, people, idle) {
     result = vec4(p,1.0);
   `, n);
   ground.set("aSpec", ids.flatMap(i => [seed(i), 512, 1, 8]));
+  ground.set("aLane", [0,0,0,0]);
   ground.set("aPath", [0,0,0,0]); ground.set("aBone", [0,0,0,0]);
   ground.set("aJob", [idle.row, idle.n, 7, 0]);
   ground.set("aFlee", [65535,65535,0,0]);
