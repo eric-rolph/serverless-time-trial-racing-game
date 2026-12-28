@@ -366,6 +366,44 @@ describe("who is drawn", () => {
     }
   });
 
+  it("keeps each walking hand's own finger bend on the close model and clears it on reuse", () => {
+    const { near, cam } = stage();
+    near.use(file(), {});
+    near.choose(cam, 12, 1, 1);
+    const shader = { uniforms: {}, vertexShader: "#include <batching_pars_vertex>", fragmentShader: "" };
+    near.mesh.material.onBeforeCompile(shader);
+    const pose = shader.uniforms.uPoseLife.value.image.data;
+    const L = walkers(1), a = L._actors[0];
+    a.leftHand = [0, 0, 0.24];
+    a.rightHand = [0, 0, 1.05];
+    a.cupWrist = [0.11, 0.12, -0.38, 0.55];
+    nearStage.current.adopt(L);
+    expect(pose[4 * 12 + 3]).toBeCloseTo(Math.sin(0.24));
+    expect(pose[6 * 12 + 3]).toBeCloseTo(Math.sin(1.05));
+    expect(pose[4 * 12 + 7]).toBeCloseTo(0.11);
+    expect(pose[4 * 12 + 11]).toBeCloseTo(0.12);
+    expect(pose[6 * 12 + 7]).toBeCloseTo(-0.38);
+    expect(pose[6 * 12 + 11]).toBeCloseTo(0.55);
+    expect(pose[3 * 12 + 3]).toBe(0);
+    expect(shader.vertexShader).toContain("nFrom != 2 && (k == 4 || k == 6)");
+    expect(shader.vertexShader).toContain("lifeHeadScale(seed)");
+    expect(a.lipY).toBeGreaterThan(0.09);
+    expect(a.lipZ).toBeGreaterThan(0.09);
+    a.cupWrist.push(1);
+    // The close model hides the coarse matrices until the next animation tick.
+    L._bodyArr = walkers(1)._bodyArr;
+    nearStage.current.adopt(L);
+    expect(pose[4 * 12 + 11]).toBeCloseTo(4.12);
+    expect(pose[6 * 12 + 11]).toBeCloseTo(0.55);
+    const B = walkers(1);
+    B._actors[0].gen++;
+    nearStage.current.adopt(B);
+    expect(pose[4 * 12 + 3]).toBe(0);
+    expect(pose[6 * 12 + 3]).toBe(0);
+    expect(pose[6 * 12 + 7]).toBe(0);
+    expect(pose[6 * 12 + 11]).toBe(0);
+  });
+
   it("takes over walkers and gives them back unharmed", () => {
     const { near, cam } = stage();
     near.use(file(), {});

@@ -15,10 +15,12 @@
 // share one geometry, one atlas and ONE draw call (multi draw). Hair and hats are one grid of points whose shape comes from
 // a table, so everybody carries one hair and one hat at most and no style costs a draw.
 import * as THREE from "../vendor/three.module.js";
+import { LIP_GLSL, lifeLip } from "./people-lips.js";
+import { fitLids, LID_INDICES, LID_POINTS, fitMouth, MOUTH_POINTS, MOUTH_INDICES, blink, faceCue, FACE_VERTEX } from "./people-face.js";
+import { GRASP_GLSL } from "./people-grasp.js";
 import { atmoCacheKey } from "./lighting.js";
 import { get, sceneryImage, stageScenery, FOR_EXTRAS } from "./loader.js";
 import { unpacked } from "./packed.js";
-import { GRASP_GLSL } from "./people-grasp.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 
 /** Soft dark ellipses, laid on the ground. */
@@ -255,10 +257,13 @@ vec3 nUnpack(float f) {
 }
 float nHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
 
-int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
+${LIP_GLSL}
 ${GRASP_GLSL}
+${FACE_VERTEX}
+int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
 float nCurl = 0.0;
 vec2 nLap = vec2(0.0);
+vec2 nWrist = vec2(0.0);
 void nearBone(int k, int row, out vec3 o, out mat3 M) {
   vec3 y, z;
   if (nFrom == 0) {
@@ -269,7 +274,13 @@ void nearBone(int k, int row, out vec3 o, out mat3 M) {
     nCurl = origin.w; nLap = vec2(up.w, ahead.w);
   }
   else if (nFrom == 2) { o = texelFetch(uPoseDay, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseDay, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseDay, ivec2(k * 3 + 2, row), 0).xyz; }
-  else { o = texelFetch(uPoseLife, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0).xyz; }
+  else {
+    vec4 origin = texelFetch(uPoseLife, ivec2(k * 3, row), 0);
+    vec4 up = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0);
+    vec4 ahead = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0);
+    o = origin.xyz; y = up.xyz; z = ahead.xyz;
+    nCurl = origin.w; nWrist = vec2(up.w, ahead.w);
+  }
   y -= o; z -= o;
   float s = length(y);
   vec3 x = cross(y, z);
@@ -288,7 +299,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   float arm = nEx.y / 80.0, leg = nEx.z / 80.0, seed = iP.x, girth = iD.w, edge = 1.0;
   vec3 p = position * 2.0, n = normal;
   vec4 b = nBone, w = nWeight;
-  bool show = kind == 0 || (kind == 1 && (fl & ${F.SHORTS}) != 0 && body != ${BODY.dress}) || (kind == 2 && (fl & ${F.GLASSES}) != 0) || (kind == 3 && hat == ${S.cap}) || (kind == 6 && (fl & ${F.EARS}) != 0);
+  bool show = kind == 0 || kind == 9 || (kind == 1 && (fl & ${F.SHORTS}) != 0 && body != ${BODY.dress}) || (kind == 2 && (fl & ${F.GLASSES}) != 0) || (kind == 3 && hat == ${S.cap}) || (kind == 6 && (fl & ${F.EARS}) != 0);
   if (kind == 4 || kind == 5) {
     int style = kind == 4 ? hair : hat;
     show = style > 0;
@@ -308,6 +319,17 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   }
   if (kind == 3 && (fl & ${F.BACKWARDS}) != 0) { p = vec3(-p.x, p.y - 0.062 - 0.10 * (p.z - uHead.y - 0.09), 2.0 * uHead.y - p.z - 0.004); n.xz = -n.xz; }
   vNB = vec4(p, n.z);
+  // A seated knee has to bend in the same place on both layers.
+  // The bare leg is rigid as far as the last ring above the kneecap.
+  // Give both hems and trouser legs the same support under the palm.
+  if (kind == 0 && ((fl & ${F.SHORTS}) != 0 || (nFrom == 0 && (fl & 3) == 0)) && body != ${BODY.dress} && leg > 0.34 && leg < 1.32 && arm < 0.01 && nBone.x >= 7.0) {
+    float thigh = p.x > 0.0 ? 7.0 : 10.0;
+    float across = smoothstep(0.34, 0.67, leg) * (1.0 - smoothstep(0.89, 1.28, leg));
+    float shin = 0.5 * smoothstep(0.85, 1.0, leg);
+    vec4 upper = 1.0 - step(0.5, abs(b - thigh));
+    vec4 lower = 1.0 - step(0.5, abs(b - thigh - 1.0));
+    w = mix(w, mix(upper, lower, shin), across);
+  }
   // The build of the person, on the body at rest
   float trunk = kind == 0 && arm < 0.01 ? smoothstep(uTrunk.x - 0.30, uTrunk.x - 0.02, p.y) * (1.0 - smoothstep(uTrunk.z, uTrunk.z + 9.0, p.y)) * step(p.y, uHead.w) : 0.0;
   if (trunk > 0.0) {
@@ -329,31 +351,44 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   float sum = 0.0;
   mat3 M;
   nearBone(2, row, here, M);
+  if (nBone.x == 2.0 && nEx.z > 253.0) {
+    // On head vertices this byte labels the edges of the lips.
+    edge = nEx.z - 254.0;
+    leg = 0.0;
+  }
+  if (kind == 7 || kind == 8) {
+    float closed = max(fract(iN.y) * 4.0, nFrom == 1 ? nWrist.x : 0.0);
+    show = closed > 0.008;
+    edge = nEx.z;
+    arm = closed; leg = 0.0;
+    moveLid(closed, kind == 7, p, n);
+  }
   for (int i = 0; i < 4; i++) {
     if (w[i] < 0.004) continue;
     int k = int(b[i] + 0.5);
     nearBone(k, row, o, M);
     vec4 b0 = texelFetch(uBodies, ivec2(k * 3, body), 0), b1 = texelFetch(uBodies, ivec2(k * 3 + 1, body), 0), b2 = texelFetch(uBodies, ivec2(k * 3 + 2, body), 0), q = vec4(p, 1.0);
     vec3 l = vec3(dot(b0, q), dot(b1, q), dot(b2, q));
-    vec3 standBind = l;
-    if (k == 2) l *= vec3(1.0 + 0.09 * (fract(seed * 57.3) - 0.5), 1.0 + 0.05 * (fract(seed * 91.9) - 0.5), 1.0 + 0.05 * (fract(seed * 23.7) - 0.5));
+    vec3 bindHand = l;
+    if (k == 2) l *= lifeHeadScale(seed);
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
+    if (k == 2 && (kind == 0 || kind == 9) && nFrom != 2 && nCurl > 0.001) moveJaw(nCurl, iN.y, nUv.zw, l, ln);
+    vec3 bindNormal = ln;
     if (nFrom == 0 && k == 6 && ((fl & ${F.CUP}) != 0 || nCurl > 1.0) && arm > 1.91) {
       // A seated patron keeps the serving in hand from rest to the lips.
       // Here the alpha carries wrist pitch. The prop scales with its owner.
-      vec3 bindNormal = ln;
       // A shaft has the same wrist pivot as a cup but a tighter grip.
       bool pole = nCurl > 1.0;
-      if (pole) lifePole(body, standBind, bindNormal, l, ln);
-      else lifeGrasp(body, -1.0, 1.0, 1.0, standBind, bindNormal, l, ln);
+      if (pole) lifePole(body, bindHand, bindNormal, l, ln);
+      else lifeGrasp(body, -1.0, 1.0, 1.0, bindHand, bindNormal, l, ln);
       float s = (pole ? nCurl - 2.0 : nCurl) * smoothstep(1.91, 2.20, arm);
       float c = sqrt(max(0.0, 1.0 - s*s));
       mat2 bend = mat2(c, s, -s, c);
       l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
       ln.yz = bend * ln.yz;
-    } else if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
+    } else if (nFrom != 2 && (k == 4 || k == 6) && arm > 2.2) {
       // Bend the fingers towards the palm, leaving the wrist in the
       // forearm frame. The pose texture carries grip in its spare alpha.
       float side = k == 4 ? 1.0 : -1.0;
@@ -372,12 +407,77 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       l.yz = turn * l.yz; l.xy = pitch * l.xy;
       ln.yz = turn * ln.yz; ln.xy = pitch * ln.xy;
       l.y -= 0.241;
+    } else if (nFrom == 1 && (k == 4 || k == 6) && arm > 1.27 && any(notEqual(nWrist, vec2(0.0)))) {
+      // Pronation comes from the forearm. Spreading the roll back
+      // towards the elbow keeps the wrist from pinching on a steep sip.
+      float pronation = smoothstep(1.27, 2.13, arm);
+      float cuff = smoothstep(1.91, 2.20, arm);
+      // Bring each palm to the underside of the board. The larger
+      // model's thumb base sits 10 mm higher than the jacketed hand.
+      bool palmUp = nWrist.y > 2.5;
+      float fit = body == ${BODY.dress} ? 0.013 : body == ${BODY.man} ? -0.007 : -0.003;
+      if (palmUp) {
+        if (body == ${BODY.dress}) fit = 0.019;
+        else if (body == ${BODY.heavy} || body == ${BODY.man}) fit = -0.010;
+        else if (body == ${BODY.jacket}) fit = 0.001;
+        else fit = body == ${BODY.child} ? -0.008 : -0.004;
+      }
+      l.x += (k == 4 ? -1.0 : 1.0) * fit * cuff * smoothstep(0.0, 0.12, length(nWrist));
+      // A flat palm supports the tray from below. Its bend is across
+      // the wrist, about the same axis as the closing fingers.
+      vec2 angles = vec2(nWrist.x * pronation, (nWrist.y - (palmUp ? 4.0 : 0.0)) * cuff);
+      vec2 cs = cos(angles), sn = sin(angles);
+      mat2 bend = mat2(cs.y, sn.y, -sn.y, cs.y);
+      mat2 roll = mat2(cs.x, -sn.x, sn.x, cs.x);
+      if (palmUp) {
+        l.xy = bend * (l.xy + vec2(0.0, 0.241)) - vec2(0.0, 0.241);
+        ln.xy = bend * ln.xy;
+      } else if (cuff > 0.0) {
+        // Spread around the vessel as the hand moves in. Bringing the
+        // thumb straight across to the opposite side would pierce it.
+        float closeHand = smoothstep(0.15, 0.84, nCurl);
+        float ready = max(closeHand, smoothstep(0.0, 0.18, length(nWrist)));
+        lifeReceive(body, k == 4 ? 1.0 : -1.0, length(M[0]), ready, 1.0 - closeHand, true, bindHand, bindNormal, l, ln);
+        l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
+        ln.yz = bend * ln.yz;
+      }
+      l.xz = roll * l.xz;
+      ln.xz = roll * ln.xz;
     }
     pos += w[i] * (o - here + M * (show ? l : vec3(0.0)));
     sum += w[i];
     nrm += w[i] * (M * ln);
   }
   pos = here + pos / max(sum, 0.01);
+  // The panels of a skirt bridge both seated thighs. With independent
+  // thigh weights the centre seam buckles as the two knees turn out.
+  if (nFrom == 0 && body == ${BODY.dress} && kind == 0 && (fl & 3) == 0 &&
+      arm < 0.01 && p.y < 1.02 && nEx.w > 125.0) {
+    vec3 hl, hr;
+    mat3 tl, tr;
+    nearBone(7, row, hl, tl);
+    nearBone(10, row, hr, tr);
+    vec3 axis = -0.5 * (tl[1] + tr[1]);
+    float scale = max(0.01, length(tl[1]));
+    float sitting = smoothstep(-0.86, -0.33, axis.y / scale);
+    if (sitting > 0.0) {
+      vec3 F = normalize(axis), U = normalize(cross(F, hl - hr)), R = cross(U, F);
+      float drop = max(0.0, 0.915 - p.y);
+      float around = clamp((vNB.z + 0.015) / 0.173, -1.0, 1.0);
+      float knee = smoothstep(0.305, 0.502, drop);
+      float spread = dot(R, tr[1] - tl[1]) / scale;
+      float span = vNB.x * (1.0 + spread * drop * 2.0);
+      float centre = smoothstep(0.0, 0.11, abs(span));
+      float height = 0.72 * vNB.z + 0.016 + 0.012 * centre;
+      height -= knee * (0.093 + 0.019 * around);
+      float forward = 0.818 * drop + around * mix(0.069, 0.114, knee);
+      vec3 drape = (hl + hr) * 0.5 + scale * (R * span + F * forward + U * height);
+      float hold = sitting * smoothstep(0.0, 0.18, drop) * smoothstep(126.0, 255.0, nEx.w);
+      pos = mix(pos, drape, hold);
+      vec3 normalFold = R * n.x + F * (-n.y + 1.18 * knee * n.z) + U * n.z;
+      nrm = mix(nrm, normalFold, hold);
+    }
+  }
   if (!show) { pos = here; nrm = vec3(0.0, 1.0, 0.0); }
   oPos = pos;
   oNrm = normalize(nrm + vec3(0.0, 1e-6, 0.0));
@@ -459,7 +559,8 @@ vec3 nearColour() {
     vec3 m = texture2D(uMask, vNA.xy).rgb;
     float sh = m.r * 2.0, s = max(smoothstep(0.38, 0.62, m.g), smoothstep(0.78, 0.92, vNSure)) * smoothstep(0.08, 0.22, vNSure), under = smoothstep(0.38, 0.62, m.b), low = 1.0 - smoothstep(uHead.w - 0.16, uHead.w - 0.13, vNB.y);
     float t = max(under * mix(1.0, smoothstep(0.08, 0.22, vNFace.x), low), low * smoothstep(0.78, 0.92, vNFace.x)) * (1.0 - s), leg = vNA.w, arm = vNA.z;
-    float hem = 0.90 + 0.10 * fract(seed * 17.3);
+    // End the hem above the bent knee, before the thickest fold.
+    float hem = 0.815 + (abs(uTrunk.w - ${BODY.elder}.0) < 0.1 ? 0.03 : 0.05) * fract(seed * 17.3);
     if (vNF.x > 0.5 && t > 0.5 && leg > hem) discard;
     nFold = 1.0;
     float shoe = (1.0 - s - t) * step(vNB.y, uTrunk.w > ${BODY.dress - 0.5} ? 0.098 + 0.25 * max(vNB.z - 0.02, 0.0) : 0.135) * step(1.2, leg);
@@ -505,11 +606,34 @@ vec3 nearColour() {
     nRough = mix(nRough, 0.55, shoe);
     return c;
   }
+  if (kind == 9) {
+    float side = vNK.w;
+    // The inside of the lower lip catches softer, redder light.
+    return vNSkin * mix(vec3(0.068, 0.013, 0.018), vec3(0.44, 0.14, 0.15), smoothstep(0.40, 0.96, side));
+  }
+  if (kind == 7 || kind == 8) {
+    // Surface colour from the strip of skin just beside this eye.
+    // The moving eyelash line catches less light than the rest of the lid.
+    float id = floor(vNK.z + 0.5);
+    vec2 tile = vec2(mod(id, 6.0), floor(id / 6.0));
+    vec2 atlas = vec2(6.0, 4.0);
+    float closed = vNA.z, edge = vNK.w, span = vNSure;
+    vec3 lid = texture2D(uFaces, (tile + vNA.xy) / atlas).rgb * 4.0;
+    // At the start of a blink most of the lid is still tucked under
+    // the brow. Borrow that crease's shadow until the lid rolls down.
+    float y = kind == 7 ? 146.0 + 6.0 * (1.0 - span) : 169.0 - 3.0 * (1.0 - span);
+    vec3 root = texture2D(uFaces, (tile + vec2(vNA.x, y / 336.0)) / atlas).rgb * 4.0;
+    float reveal = smoothstep(0.18, 0.90, closed) * smoothstep(0.15, 0.80, span);
+    float fold = kind == 7 ? smoothstep(0.0, 0.46, edge) : edge;
+    float lash = smoothstep(kind == 7 ? 0.78 : 0.66, 1.0, edge) * smoothstep(0.0, 0.76, span);
+    vec3 skin = mix(root, lid * vec3(0.87, 0.77, 0.75), reveal * (0.16 + 0.66 * fold));
+    return vNSkin * skin * (1.0 - 0.78 * lash);
+  }
   if (kind == 1) {
     // Bare legs, and socks for most
     float leg = vNA.w, sock = fract(seed * 5.31), top = sock < 0.35 ? 9.0 : sock < 0.8 ? 1.80 : 1.50;
     nRough = 0.60;
-    vec3 c = vNSkin * (0.94 + 0.10 * smoothstep(0.03, 0.0, abs(leg - 1.02)) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
+    vec3 c = vNSkin * (0.94 + 0.10 * (1.0 - smoothstep(0.0, 0.03, abs(leg - 1.02))) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
     if (leg > top) { nRough = 0.92; c = (fract(seed * 13.9) < 0.7 ? vec3(0.62) : vec3(0.03)) * (0.90 + 0.10 * sin(vNA.x * 1600.0)); }
     return c;
   }
@@ -586,7 +710,7 @@ const OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: true, c
 function nearMaterial(uniforms, atmosphere) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
   mat.name = "People close by";
-  mat.customProgramCacheKey = () => `ApexNearPeople2027_v3|${atmoCacheKey(OPTS)}`;
+  mat.customProgramCacheKey = () => `ApexNearPeople2027_v7|${atmoCacheKey(OPTS)}`;
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, OPTS);
     Object.assign(shader.uniforms, uniforms, CAMP_LAMPS);
@@ -689,7 +813,7 @@ export function readPeople(buffer) {
   const { nt, nr } = head, count = STYLES.length, wide = (nt + 1) * nr * 2, shapes = new Float32Array(wide * count * head.sexes.length * 4), frames = new Float32Array(BODY_TEXELS * head.sexes.length * 4);
   // The grid of the hair and that of the hat follow every body; the simpler bodies take every second to fourth point.
   const gridOf = (lod) => { const rows = lod > 1 ? [0, 4, 8, 12] : lod ? [0, 3, 6, 9, 12] : Array.from({ length: nr }, (_, i) => i), cols = nt / [1, 2, 3][lod]; return { rows, cols, g: (cols + 1) * rows.length }; };
-  let n = 0, m = 0;
+  let n = (LID_POINTS + MOUTH_POINTS) * head.sexes.length, m = (LID_INDICES + MOUTH_INDICES) * head.sexes.length;
   for (const s of head.sexes) s.lods.forEach((l, lod) => { const { rows, cols, g } = gridOf(lod); n += l.n + g * 2; m += l.tris * 3 + 2 * cols * (2 * rows.length - 3) * 3; });
   const pos = new Int16Array(n * 4), nrm = new Int8Array(n * 4), uv = new Uint16Array(n * 4), bone = new Uint8Array(n * 4), wt = new Uint8Array(n * 4), ex = new Uint8Array(n * 4), idx = n > 65535 ? new Uint32Array(m) : new Uint16Array(m);
   const ranges = [];
@@ -716,6 +840,13 @@ export function readPeople(buffer) {
       if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
+      if (!lod) {
+        const surface = { pos, nrm, uv, bone, wt, ex, idx };
+        fitLids(surface, start, w, from);
+        const mouth = fitMouth(surface, start, w, from + LID_POINTS, w + LID_INDICES);
+        from = mouth.next;
+        w = mouth.w;
+      }
       for (let part = 0; part < 2; part++, from += g) for (let i = 0; i <= cols; i++) for (let r = 0; r < rows.length; r++) {
         const v = from + i * rows.length + r, q = v + rows.length;
         uv[v * 4] = Math.round((i / cols) * 65535); uv[v * 4 + 1] = Math.round((rows[r] / (nr - 1)) * 65535);
@@ -727,7 +858,9 @@ export function readPeople(buffer) {
       ranges.push({ start, count: w - start, triangles: (w - start) / 3 });
     });
   });
-  return { nt, nr, wide, bodies: head.sexes.map((s) => s.name), styles: head.sexes[0].styles, shapes, frames, pos, nrm, uv, bone, wt, ex, idx, vertices: n, ranges };
+  return { nt, nr, wide, bodies: head.sexes.map((s) => s.name), styles: head.sexes[0].styles, shapes, frames,
+    pos: pos.subarray(0, from * 4), nrm: nrm.subarray(0, from * 4), uv: uv.subarray(0, from * 4),
+    bone: bone.subarray(0, from * 4), wt: wt.subarray(0, from * 4), ex: ex.subarray(0, from * 4), idx: idx.subarray(0, w), vertices: from, ranges };
 }
 
 const CAP_FINE = 12, CAP_ALL = 520, LIFE_ROWS = 128, DAY_ROWS = 160, CAST_MAX = 48, SHADOW_R = 40, SHADE_MAX = 96, RIDING = 36;
@@ -1023,10 +1156,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   };
   const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
   /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
-  function writeBone(r, b, m, y) {
+  function writeBone(r, b, m, y, hand = null, wrist = null, side = 0) {
     const e = life.kept, i = (r * 12 + m) * 16, o = (r * POINTS + b * 3) * 4;
     const x0 = e[i + 12] + e[i + 4] * y, y0 = e[i + 13] + e[i + 5] * y, z0 = e[i + 14] + e[i + 6] * y;
     pose[o] = x0; pose[o + 1] = y0; pose[o + 2] = z0;
+    // The finger shader takes the sine of the bend at the knuckle.
+    // Clear it on reuse, including callers with a fixed open hand.
+    pose[o + 3] = hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
+    pose[o + 7] = wrist ? wrist[side * 2] : 0;
+    pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
     pose[o + 4] = x0 + e[i + 4]; pose[o + 5] = y0 + e[i + 5]; pose[o + 6] = z0 + e[i + 6];
     pose[o + 8] = x0 + e[i + 8]; pose[o + 9] = y0 + e[i + 9]; pose[o + 10] = z0 + e[i + 10];
   }
@@ -1047,7 +1185,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     const l = shirt[i * 3] * 0.3 + shirt[i * 3 + 1] * 0.59 + shirt[i * 3 + 2] * 0.11, plain = fract(seed * 31.1);
     const design = apron ? 0 : mech ? 1 : banded ? 1 : bare ? (plain < 0.35 ? 0 : plain < 0.5 ? 5 : plain < 0.75 ? 13 : 6) : plain < 0.6 ? 8 : 6;
     const skinP = p(skin, i * 3), hairP = p(hair, i * 3), tone = toneOf(skinP), grey = isGrey(hairP);
-    if (life.face[i] < 0) {
+    // Ordinary visitors reuse a slot without changing the cast handle.
+    // A new seed means a new model. Re-select its matching portrait.
+    if (life.face[i] < 0 || R[o] !== Math.fround(seed)) {
       used.fill(0);
       for (let k = 0; k < LIFE_ROWS; k++) if (k !== i && life.face[k] >= 0 && life.on[k] && Math.hypot(life.at[k * 3] - a.x, life.at[k * 3 + 2] - a.z) < 9) used[life.face[k]]++;
       life.face[i] = pickFace({ kid, slight, skin: skinP, beard: fract(seed * 3.3) < 0.4, grey, seed }, used);
@@ -1060,6 +1200,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     R[o + 8] = hairOf(hairP, tone, seed); R[o + 9] = R[o + 5]; 
     const girth = kid ? 0.03 : slight ? (fract(seed * 5.7) - 0.45) * 0.24 : Math.max(-0.08, (fract(seed * 5.7) * fract(seed * 8.9) - 0.12) * 0.5);
     const body = life.body[i] = mech ? BODY.man : bodyOf({ kid, slight, girth, design, flags, grey, gown: slight && flags & F.SHORTS && !apron && same(pants, i * 3, shirt, i * 3) });
+    lifeLip(body, seed, a);
     R[o + 10] = design + 16 * body; R[o + 11] = body === BODY.heavy ? Math.min(girth - 0.24, 0.02) : body === BODY.elder ? girth - 0.05 : girth;
     R[o + 12] = -(i + 1); R[o + 13] = life.face[i]; R[o + 14] = pair[0]; R[o + 15] = pair[1];
   }
@@ -1097,7 +1238,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
         moved = true;
         // kept: 0 pelvis, 1 torso, 2 head, 3-4 upper arms, 5-6 forearms, 7-8 thighs, 9-10 shins, 11 hair
         writeBone(i, 0, 0, -0.05); writeBone(i, 1, 1, 0); writeBone(i, 2, 2, 0);
-        writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0); writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0);
+        faceCue(a, L._props?.[a.propR], pose, (i * POINTS + 6) * 4);
+        writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0, a.leftHand, a.cupWrist);
+        writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0, a.rightHand, a.cupWrist, 1);
         writeBone(i, 7, 7, 0); writeBone(i, 8, 9, 0); if (a.fr) { writeFoot(i, 9, a.fr, 72); writeFoot(i, 12, a.fr, 84); } else { writeBone(i, 9, 9, -0.38); writeBone(i, 12, 10, -0.38); } writeBone(i, 10, 8, 0); writeBone(i, 11, 10, 0);
       } else if (!mine) continue;
       if (!mine) { life.key[i] = id; life.face[i] = -1; }
@@ -1128,6 +1271,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   function put(level, src, o) {
     const n = drawn * INSTANCE, r = ranges[Math.floor(src[o + 10] / 16) * LEVELS + level];
     for (let k = 0; k < INSTANCE; k++) rows[n + k] = src[o + k];
+    // Store paired closure in the fraction of the face number. The
+    // integer nearest to the value is always the original portrait.
+    if (!level) rows[n + 13] += blink(src[o], crowd.uWindTime?.value) * 0.25;
     mesh._multiDrawStarts[drawn] = r.start * step; mesh._multiDrawCounts[drawn++] = r.count;
     stats.triangles += r.triangles; stats[level > 1 ? "coarse" : level ? "plain" : "fine"]++;
   }

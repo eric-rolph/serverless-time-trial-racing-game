@@ -727,6 +727,19 @@ const F = {
 // Head styles: 0 short hair, 1 cap, 2 long hair, 3 bucket hat, 4 beanie, 5 shaved, 6 cap worn backwards, 7 long hair under a cap
 const HEADS = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
 
+const CHAT_PAIR = 1 << 18; // above the face and body in kinds
+// Bits 19–22 carry the angle to a neighbour's eyes. Stop at bit 22
+// because the shader adds 0.5 before converting this float to an int.
+const CHAT_PITCH = 19, CHAT_STEP = 0.11;
+const CHAT_MASK = CHAT_PAIR | (15 << CHAT_PITCH);
+function eyeLevel(r) {
+  const mode = r[6] & F.MODE, scale = r[7];
+  const neck = (HIP_H + WAIST + NECK + 0.12) * scale;
+  if (r[6] & F.WHEELS) return r[1] + 0.555 + neck;
+  if (mode === 0) return r[1] + 0.535 + neck;
+  if (mode === 2) return r[1] + 0.115 * scale + neck;
+  return r[1] + (0.845 - 0.030 * ((r[4] * 131.7) % 1)) * scale + neck;
+}
 const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags scale | iC shirt trim trousers skin | iD hair u halfLength slopes | iE seat kinds girth hat
 
 const CROWD_VERTEX = /* glsl */ `
@@ -779,6 +792,10 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 
 // The pose of this person now. Arms: raise, open, elbow, twist, as in crowd-life.js.
 vec4 gArmL, gArmR;
+mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
 float gFile = 0.0, gBite = 0.0;
@@ -793,7 +810,7 @@ float gCurl = 0.0;
 vec2 gReach, gShrug, gGrip;
 vec2 gLap = vec2(0.0);
 vec3 gHands;
-float gJoin = 0.0, gBrowse = 0.0;
+float gJoin = 0.0, gBrowse = 0.0, gJaw = 0.0;
 bool gClose = false;
 #endif
 
@@ -963,7 +980,10 @@ void crowdDrive(float seed, int fl, float scl) {
   float ep = t / (8.0 + 6.0 * h2) + h3 * 11.0, ef = fract(ep), eh = cHash(floor(ep), seed);
   float env = smoothstep(0.0, 0.09, ef) * (1.0 - smoothstep(0.91, 1.0, ef));
   float cEp = t / 11.0 + iB.y * 9.0, cf = fract(cEp);     // friends share iB.y, so they talk to each other
-  float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
+  // The conversation belongs to both people. The time to notice the
+  // speaker and the decision to turn back to the circuit are individual.
+  float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.024 * h4, 0.064 + 0.024 * h4, cf)
+    * (1.0 - smoothstep(0.927 - 0.023 * h8, 1.0 - 0.023 * h8, cf));
   // The case belongs to one person, including the quiet moments
   // between checking times and looking up to watch a passing car.
   bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
@@ -975,6 +995,7 @@ void crowdDrive(float seed, int fl, float scl) {
   float putAway = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0
     ? (1.0 - max(hush, timing.y)) * (1.0 - afraid) * (1.0 - wave) : quiet;
   busy *= (1.0 - up) * putAway;
+  if ((int(iE.y + 0.5) & ${CHAT_PAIR}) == 0) chatWindow = 0.0;
   chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
   if (holder) { busy = 0.0; chatWindow = 0.0; }
   // Most people are watching the track. Food stays in its owner's hand
@@ -1499,6 +1520,18 @@ void crowdDrive(float seed, int fl, float scl) {
 #endif
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
+  // Look across the gap from this neck, not straight out of a tilted
+  // chest. Leave a small part of the side glance to the eyes.
+  float listen = chatWindow * (1.0 - max(max(stare, run), max(crouch, busy)));
+  if (listen > 0.001) {
+    int level = (int(iE.y + 0.5) >> ${CHAT_PITCH}) & 15;
+    float pitch = float(level == 0 ? 0 : level - 8) * ${CHAT_STEP};
+    float nod = 0.045 * sin(3.2 * t + h1 * 7.0) * smoothstep(0.28, 0.92, sin(t * 1.7 + 10.0 * h6));
+    float across = partner * (1.39 + 0.047 * sin(1.48 * t + h3 * 13.0)) - (bodyYaw - yaw) - gTurn - gTwist;
+    vec3 target = transpose(cMx(gBend) * cMz(gRoll)) * (cMy(across) * cMx(pitch + nod))[2];
+    gHeadYaw = mix(gHeadYaw, clamp(atan(target.x, target.z), -1.15, 1.15), listen);
+    gHeadPitch = mix(gHeadPitch, clamp(-atan(target.y, length(target.xz)), -0.85, 0.85), listen);
+  }
 #ifndef CROWD_FAR
   gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
   float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
@@ -1507,13 +1540,45 @@ void crowdDrive(float seed, int fl, float scl) {
   bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
   gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
   gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
+  // Only the head origin in the three-point pose needs a jaw angle.
+  // The two basis points keep zero alpha. The far ribbons skip this.
+  if (uCrowdKind < -0.5 && aPart.x == ${CH.HEAD}.0 && position.y < 0.5 && position.z < 0.5) {
+    float ready = 1.0 - smoothstep(0.02, 0.42, max(max(afraid, shift), max(max(gBrowse, fetch), crouch)));
+    float sinceBite = pickUp - pause;
+    if (serving && pickUp >= 0.32 && pickUp < pause + 1.67) {
+      // Keep a seal on the straw. For a roll, part the lips on approach,
+      // close on the bite, then chew twice as the hand comes away.
+      if (fract(seed * 53.71) < 0.38) {
+        float bite = smoothstep(0.88, 1.10, pickUp) * (1.0 - smoothstep(1.18, 1.40, pickUp));
+        float chew = smoothstep(0.16, 0.39, sinceBite) * (1.0 - smoothstep(1.15, 1.56, sinceBite));
+        float cycles = clamp((sinceBite - 0.16) * (1.70 + h4 * 0.44), 0.0, 2.0);
+        float work = 0.5 - 0.5 * cos(cycles * 6.2831853);
+        gJaw = (0.58 * bite * gSip + 0.26 * chew * work) * (1.0 - still);
+      }
+    } else if (chatWindow > 0.01) {
+      // Share the turn-taking clock but vary each person's syllables.
+      float line = 4.0 * cf, phraseTime = fract(line);
+      bool left = mod(floor(line) + floor(cEp), 2.0) > 0.5;
+      if (left == (partner > 0.0)) {
+        float phrase = smoothstep(0.05, 0.15, phraseTime) * (1.0 - smoothstep(0.74, 0.94, phraseTime));
+        float syllable = t * (18.6 + 7.2 * h5) + sin(9.1 * t + 12.0 * h4);
+        float word = 0.46 + 0.36 * sin(syllable) + 0.17 * sin(0.57 * syllable + 5.0 * h3);
+        gJaw = 0.75 * phrase * max(0.0, word) * chatWindow * (1.0 - busy);
+        if (serving && pickUp > 0.32) gJaw *= smoothstep(1.67, 2.0, sinceBite);
+      }
+    }
+    // A short intake of breath from some witnesses only, after the gaze
+    // moves to a new incident. Sustained hush is not a trigger.
+    if (uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 && gesture < 0.43) {
+      float end = 0.49 + 0.28 * h2 + distance(wp, uCrowdLook.xyz) / 315.0;
+      float intake = response.x * (1.0 - smoothstep(end, end + 0.43, uCrowdBeat.x));
+      gJaw = max(gJaw, 0.72 * intake * (1.0 - smoothstep(0.0, 0.35, gSip)));
+    }
+    gJaw *= ready * (1.0 - max(hush, glad));
+  }
 #endif
   gTurn += bodyYaw - yaw;
 }
-
-mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
-mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
-mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
 
 // Keep the same handle angle while moving between the detailed hand
 // and its simpler stand-in. Tilt the canopy back over the carrier.
@@ -1559,14 +1624,18 @@ mat3 cHandset(int body, out vec3 at, out float curl) {
   return mat3(edge, cross(lens, edge), lens);
 }
 
-// Measurements on the skinned trousers, skirt and hand. A forearm frame
-// points up to the elbow. Its inside face (-side * X) rests on the leg.
-float cLapHeight(int body, float side) {
-  if (body == 2) return 0.124 + side * 0.002;
-  if (body == 3) return 0.118;
-  if (body == 5) return 0.105;
-  if (body == 6) return 0.154 - side * 0.004;
-  return body == 1 ? 0.115 : 0.119;
+// Wrist position over the moving thigh, measured on the skinned hands
+// and clothes. Each row gives distance along the thigh, height above
+// the bone and the fall in the fabric towards the knee. The fingers
+// sit differently on the left and right hands of the same mesh.
+vec3 cLapProfile(int body, float side) {
+  if (body == 1) return vec3(.189, .1395 - side * .0025, .285 - side * .075);
+  if (body == 2) return vec3(.175, .1530 + side * .0030, .225);
+  if (body == 3) return vec3(.269, .1700 - side * .0010, .170 - side * .070);
+  if (body == 4) return vec3(.222, .1475 - side * .0005, .300 + side * .050);
+  if (body == 5) return vec3(.258, .1280 - side * .0015, -side * .050);
+  if (body == 6) return vec3(.237, .1545 + side * .0020, .120);
+  return vec3(.189, .1405 - side * .0035, .130 - side * .010);
 }
 
 void cRestArm(vec3 shoulder, vec3 target, vec3 pole, float forearm,
@@ -1908,9 +1977,23 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         // outward turn, so the wrist stays planted as the chest turns.
         int body = (kinds >> 15) & 7;
         vec3 ty = normalize(H - K), top = normalize(kd - ty * dot(kd, ty));
-        float reach = 0.189 + 0.042 * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
-        reach += body == 3 ? .080 : body == 4 ? .033 : body == 5 ? .021 : 0.0;
-        float height = cLapHeight(body, sg) + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
+        vec3 profile = cLapProfile(body, sg);
+        // Short hems expose the tapered leg under a finger. Follow
+        // that profile separately on each side, in millimetres.
+        bool shorts = (fl & ${F.SHORTS}) != 0 && body < 5;
+        float slide = fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5;
+        if (shorts) slide *= 0.85;
+        float shiftHand = (body == 2 ? 0.024 : 0.042) * slide;
+        float reach = profile.x + shiftHand;
+        float height = profile.y - profile.z * shiftHand + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
+        if (shorts) {
+          float drop = 0.0;
+          if (body == 0) drop = sg > 0.0 ? 1.8 - 5.0 * slide : 5.3 + 6.5 * slide;
+          if (body == 1) drop = sg > 0.0 ? 5.9 - 16.0 * slide * slide : 13.0 - 49.0 * slide * slide - 8.0 * slide;
+          if (body == 2) drop = sg > 0.0 ? 8.4 - 10.0 * slide : 5.0;
+          if (body == 4) drop = max(0.0, 9.0 + sg * 1.6 - (17.0 - sg * 2.0) * slide);
+          height -= 0.001 * drop;
+        }
         vec3 target = H - ty * reach + top * height;
         vec3 pole = C * (body == 3 ? vec3(sg, -.21, .016)
                               : body == 4 || body == 5 ? vec3(sg * .85, -.36, -.37)
@@ -1981,7 +2064,8 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       }
       // Two extra alpha values in the existing three-point forearm
       // frame carry the wrist angles. Origin alpha retains finger curl.
-      if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
+      if (chain == ${CH.HEAD}) gCurl = gJaw;
+      else if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
         if (position.z > 0.5) gCurl = cuff.y;
         else if (position.y > 0.5) gCurl = cuff.x;
       }
@@ -2788,19 +2872,37 @@ export function createCrowdSystem({
     g.name = name;
     g.matrixAutoUpdate = false;
     group.add(g);
-    const body = v.items.filter((i) => i.kind === "body").sort((a, b) => a.block - b.block || a.cell - b.cell);
+    const body = v.items.filter((i) => i.kind === "body");
+    // Walk the original row before sorting into draw cells. A missed
+    // seat, banner or aisle can break an intended conversation pair.
+    let previous = null;
+    for (const person of body) {
+      const r = person.rec;
+      if (!(r[6] & F.PERSON) || r[6] & F.BANNER) { previous = null; continue; }
+      if (previous && previous.rec[5] === r[5] && !(previous.rec[6] & F.PARTNER_LEFT) && r[6] & F.PARTNER_LEFT &&
+          r[13] > previous.rec[13] && r[13] - previous.rec[13] < 1.05) {
+        const d = Math.hypot(r[0] - previous.rec[0], r[2] - previous.rec[2]);
+        const angle = Math.atan2(eyeLevel(previous.rec) - eyeLevel(r), d);
+        const pitch = Math.max(-7, Math.min(7, Math.round(angle / CHAT_STEP)));
+        previous.paired = CHAT_PAIR | ((8 + pitch) << CHAT_PITCH);
+        person.paired = CHAT_PAIR | ((8 - pitch) << CHAT_PITCH);
+      }
+      previous = person;
+    }
+    body.sort((a, b) => a.block - b.block || a.cell - b.cell);
     const array = new Float32Array(Math.max(1, body.length) * REC);
     body.forEach((it, i) => array.set(it.rec, i * REC));
     assignFaces(array, body.length, REC);
+    for (let i = 0; i < body.length; ++i) if (body[i].paired) array[i * REC + 17] |= body[i].paired;
     // Loose props have their own draw and colours. Copy the owner's
-    // body code after the nearby faces and builds have been assigned.
+    // body and conversation flags after nearby faces have been paired.
     const held = new Map();
     for (const p of v.items) if (p.kind === "flag" || p.kind === "umbrella") held.set(p.rec[4], p);
     for (let i = 0; i < body.length; i++) {
       const rec = body[i].rec;
       if (!(rec[6] & (F.FLAG | F.UMBRELLA))) continue;
       const prop = held.get(rec[4]);
-      if (prop) prop.rec[17] |= array[i * REC + 17] & (7 << 15);
+      if (prop) prop.rec[17] |= array[i * REC + 17] & ((7 << 15) | CHAT_MASK);
     }
     const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
     const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };

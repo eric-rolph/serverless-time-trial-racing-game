@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
+import { spilledItem } from "../public/js/concessions.js";
 import { CROWD_GLSL, createCrowdSystem, flagTexel, standAisles, standColumns, standWheelAdvance } from "../public/js/crowd-mesh.js";
 
 beforeAll(() => {
@@ -101,6 +102,57 @@ describe("crowd-mesh", () => {
       expect(a[o + FLAGS]).toBeLessThan(2 ** 24);
       for (let k = 0; k < REC; k++) if (!Number.isFinite(a[o + k])) throw new Error(`record ${o / REC} field ${k}`);
     }
+  });
+
+  it("only turns to talk to an occupied neighbour facing back across the same seat gap", () => {
+    const { stand, wing, bank, rail } = world();
+    for (const venue of [stand, wing, bank, rail]) {
+      const { array } = recordsOf(venue.group), paired = [];
+      for (let k = 0; k < array.length; k += REC) {
+        if (!(array[k + 17] & (1 << 18))) continue;
+        expect(array[k + FLAGS] & (4 | 2048)).toBe(4);
+        expect((array[k + 17] >> 10) & 31).toBeGreaterThan(0);
+        paired.push(k);
+      }
+      expect(paired.length).toBeGreaterThan(8);
+      for (const k of paired) {
+        const left = array[k + FLAGS] & 65536;
+        const partner = paired.filter(p => {
+          const gap = (array[p + 13] - array[k + 13]) * (left ? -1 : 1);
+          return array[p + 5] === array[k + 5] && (array[p + FLAGS] & 65536) !== left && gap > 0 && gap < 1.05;
+        });
+        expect(partner).toHaveLength(1);
+        const p = partner[0], aim = (array[k + 17] >> 19) & 15;
+        expect(aim).toBeGreaterThan(0);
+        expect(aim + ((array[p + 17] >> 19) & 15)).toBe(16);
+        // A standing adult looks down to speak to a seated neighbour.
+        if ((array[k + FLAGS] & 8195) === 1 && (array[p + FLAGS] & 3) === 0 &&
+            array[k + 7] >= array[p + 7] && array[k + 1] >= array[p + 1]) expect(aim).toBeGreaterThan(8);
+        expect(Math.trunc(Math.fround(array[k + 17] + .5))).toBe(array[k + 17]);
+      }
+    }
+  });
+
+  it("settles spilled drinks on the actual stair tops or the clear landing", () => {
+    const { stand } = world();
+    const mesh = new THREE.Mesh(findMesh(stand.group, /stair nosings/).geometry,
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    const ray = new THREE.Raycaster();
+    const layout = { ox: -21, oy: 3, oz: 18, fx: 0.8, fz: -0.6, tiers: STAND.tiers, stepH: .49, stepD: 1.06 };
+    const x = stand.aisleXs[0];
+    for (const row of [0, 1, 6, STAND.tiers - 1]) for (let i = 0; i <= 50; ++i) {
+      const z = row * layout.stepD + .041 + i * .020;
+      ray.set(new THREE.Vector3(x, 12, z), new THREE.Vector3(0, -1, 0));
+      const hit = ray.intersectObject(mesh, false)[0];
+      const top = hit ? hit.point.y : (row + 1) * layout.stepH;
+      const cup = {
+        x: layout.ox + z * layout.fx, y: layout.oy, z: layout.oz + z * layout.fz,
+        rx: 0, ry: 0, vx: 0, vy: 0, vz: 0, wx: 0, still: 0,
+      };
+      spilledItem(cup, 1 / 60, layout);
+      expect(Math.abs(cup.y - layout.oy - top)).toBeLessThan(.002);
+    }
+    mesh.material.dispose();
   });
 
   it("opens a level crossing at every row without narrowing the stairs", () => {

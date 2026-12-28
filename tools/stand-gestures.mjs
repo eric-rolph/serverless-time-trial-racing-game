@@ -2,19 +2,21 @@
 // Alternate the direction of escape by row. A contact means any sampled
 // forearm or finger vertex fell inside 88% of the shirt ellipse in that
 // frame. This is a deep-overlap proxy, not a full mesh collision test.
-export async function checkGestures(gl, probe, source, lod = 0, fit = false, guests = false) {
+export async function checkGestures(gl, probe, source, lod = 0, fit = false, guests = false, seated = false) {
   const { VERTEX, JOINTS, readPeople } = await import("/js/people-near.js");
   const model = readPeople(await (await fetch("/people.bin")).arrayBuffer());
-  const cols = 16, n = cols * 7, points = 3 * JOINTS.length, samples = 96;
+  const cols = seated ? 36 : 16, n = cols * 7, points = 3 * JOINTS.length;
+  let samples = 96;
   const actors = Array.from({ length: n }, (_, i) => {
     const body = i % 7, slight = [1,2,4,6].includes(body), child = body === 2;
     // The extra group uses fresh clocks and puts adults of each build
     // at the ends of rows, including people outside the fitting set.
     const wheels = guests ? !child && i % 13 === 0 : i % 41 === 0 || (fit && !child && i % 15 === 0);
-    const flags = 4 | (i % 3 === 0 ? 1 : 0) | (slight ? 262144 : 0) | (child ? 512 : 0)
-      | (body === 5 ? 16 : 0) | (wheels ? 8192 : 0);
+    const posture = seated ? (i % 2 || body === 6 ? 32 : 0) : (i % 3 === 0 ? 1 : 0);
+    const flags = 4 | posture | (slight ? 262144 : 0) | (child ? 512 : 0)
+      | (body === 5 ? 16 : 0) | (wheels && !seated ? 8192 : 0);
     const seed = (i * 0.618033989 + (guests ? 0.73519 : 0.1357)) % 1, girth = body === 3 ? 0.25 : body === 4 ? 0.09 : child ? 0.02 : 0;
-    return { seed, flags, scale: child ? 0.74 : 0.96 + 0.08 * seed, body, girth,
+    return { seed, flags, scale: child ? 0.74 : 0.96 + 0.08 * seed, body, girth: girth + (seated ? ((i * .4781) % 1 - .5) * .096 : 0),
       x: (Math.floor(i / cols) % 2 ? -0.65 : 0.65) * (0.5 + i % cols), z: -0.9 - 0.57 * Math.floor(i / cols) };
   });
   const pose = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gCurl);", n * points);
@@ -42,6 +44,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     if (fit) anchors[actors[i].body].add(model.pos.slice(v, v + 3).join("/"));
   }
   const types = model.bodies.map((name, body) => {
+    if (seated) return lapVertices(model, lod, body);
     const r = model.ranges[body * 3 + lod], indices = new Set(model.idx.slice(r.start, r.start + r.count));
     const bone = 4 * (body * 42 + 3);
     const local = (v, row) => {
@@ -73,6 +76,11 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     if (!face.length) throw Error("Missing mouth landmark on " + name);
     return { rx, front, back, vertices, armSamples: vertices, face, left: arms[0].filter(v => model.ex[v+1] >= 2.1*80), right: arms[1].filter(v => model.ex[v+1] >= 2.1*80) };
   });
+
+  if (seated) {
+    samples = Math.max(...types.map(b => b.vertices.length));
+    for (const b of types) while (b.vertices.length < samples) b.vertices.push(b.vertices[0]);
+  }
 
   // One draw of the production near-body shader. Select the draw ID by
   // vertex block so no multi-draw extension is needed in this test.
@@ -166,6 +174,30 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     skin.activate();
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, points, n, gl.RGBA, gl.FLOAT, joints);
     return skin.sample(0);
+  }
+  if (seated) {
+    const gaps = [], coverage = new Array(14).fill(0);
+    for (const time of [1.23, 4.71, 12.63, 19.30]) {
+      pose.activate();
+      pose.uniform("uCrowdKind", -1);
+      const joints = pose.sample(time), out = drawSkin(joints);
+      actors.forEach((a, i) => {
+        for (let side = 0; side < 2; side++) {
+          // The relaxed curl marks the end of the descent onto a lap.
+          // Skip clapping hands, transition frames and raised arms.
+          const k = i * points * 4 + (side ? 72 : 48);
+          if (Math.abs(joints[k+3] - .08) > .0001) continue;
+          const gap = lapGap(model, types[a.body], a, side, out, i * samples * 4);
+          if (!Number.isFinite(gap)) throw Error("Missing thigh contact for " + a.body + "/" + side);
+          gaps.push(gap);
+          coverage[2 * a.body + side]++;
+        }
+      });
+    }
+    const absolute = gaps.map(Math.abs).sort((a, b) => a-b);
+    return { measured: gaps.length, fewest: Math.min(...coverage), maxGapMm: Math.max(...gaps),
+      maxPenetrationMm: -Math.min(...gaps), medianMm: absolute[Math.floor(.5 * gaps.length)],
+      p95Mm: absolute[Math.floor(.95 * gaps.length)] };
   }
   // The forearm pose origin is the elbow and the next vector is one
   // local metre up. Follow the wrist itself instead of the prop.
@@ -841,6 +873,60 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
   }
   rim.transfer = checkWheelTransfer(probe, source);
   return { closestArm, limbSpace, banners, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+}
+// Compare the actual rendered hand with the fabric under it. Work in
+// draw-local indices so we can use the same skinning pass as the arms.
+function lapVertices(model, lod, body) {
+  const r = model.ranges[body * 3 + lod], vertices = [], faces = [], hands = [[], []];
+  const used = new Map();
+  function index(v) {
+    if (!used.has(v)) {
+      used.set(v, vertices.length);
+      vertices.push(v);
+    }
+    return used.get(v);
+  }
+  for (let j = r.start; j < r.start + r.count; j += 3) {
+    const f = [model.idx[j] * 4, model.idx[j+1] * 4, model.idx[j+2] * 4];
+    if (f.some(v => model.ex[v] > 1 || model.ex[v+1])) continue;
+    if (!f.some(v => model.pos[v+1] >= 6400 && model.pos[v+1] <= 14780)) continue;
+    faces.push(f.map(index));
+  }
+  for (const vi of new Set(model.idx.slice(r.start, r.start + r.count))) {
+    const v = vi * 4, bone = model.bone[v];
+    if (model.ex[v] || model.ex[v+1] < 2.09 * 80 || (bone !== 4 && bone !== 6)) continue;
+    hands[bone === 4 ? 0 : 1].push(index(v));
+  }
+  return { faces, vertices, hands };
+}
+
+// Vertical distance to the uppermost visible triangle under each palm
+// or finger. Exclude the part of the trousers cut away by the shorts
+// shader. At the hem the bare leg can be the actual point of contact.
+function lapGap(model, body, actor, hand, skin, start) {
+  const shorts = actor.flags & 32, hem = (0.815 + (actor.body === 4 ? 0.03 : 0.05) * ((actor.seed * 17.3) % 1)) * 80;
+  let gap = Infinity;
+  for (const v of body.hands[hand]) {
+    const k = start + v * 4, x = skin[k], z = skin[k+2];
+    for (const f of body.faces) {
+      const a = start + f[0] * 4, b = start + f[1] * 4, c = start + f[2] * 4;
+      if (x < Math.min(skin[a], skin[b], skin[c]) || x > Math.max(skin[a], skin[b], skin[c]) ||
+          z < Math.min(skin[a+2], skin[b+2], skin[c+2]) || z > Math.max(skin[a+2], skin[b+2], skin[c+2])) continue;
+      const ax = skin[b] - skin[a], az = skin[b+2] - skin[a+2];
+      const bx = skin[c] - skin[a], bz = skin[c+2] - skin[a+2];
+      const d = ax * bz - az * bx;
+      if (Math.abs(d) < 1e-10) continue;
+      const dx = x - skin[a], dz = z - skin[a+2];
+      const s = (dx * bz - dz * bx) / d, t = (ax * dz - az * dx) / d;
+      if (s < 0 || t < 0 || s+t > 1) continue;
+      const [i, j, l] = f.map(ix => body.vertices[ix]);
+      if (shorts && !model.ex[i] && actor.body !== 6 &&
+          model.ex[i+2] * (1-s-t) + s * model.ex[j+2] + t * model.ex[l+2] > hem) continue;
+      const top = skin[a+1] * (1-s-t) + s * skin[b+1] + t * skin[c+1];
+      gap = Math.min(gap, skin[k+1] - top);
+    }
+  }
+  return gap * 1000 / actor.scale;
 }
 
 // Four hands and a separate draw of the whole banner. Follow the cloth

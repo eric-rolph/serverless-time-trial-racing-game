@@ -17,6 +17,7 @@ try {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
     if (path === "/gestures.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-gestures.mjs", import.meta.url)) });
+    if (path === "/faces.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-faces.mjs", import.meta.url)) });
     if (path === "/visibility.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-visibility.mjs", import.meta.url)) });
     if (path === "/reactions.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-reactions.mjs", import.meta.url)) });
     if (path === "/people.bin") return route.fulfill({ body: gunzipSync(await readFile(new URL("../worker/public/models/people.bin", import.meta.url))) });
@@ -175,16 +176,22 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     const { checkReactions, checkPhones } = await import("/reactions.js");
     const phones = checkPhones(probe, CROWD_VERTEX);
     const reactions = checkReactions(gl, probe, CROWD_VERTEX, PEOPLE_GLSL(CROWD_GLSL.pars), CLIP_AT.idle);
+    const { checkFaces } = await import("/faces.js");
+    const faces = await checkFaces(probe, CROWD_VERTEX);
     const { checkGestures } = await import("/gestures.js");
     const gestures = await checkGestures(gl, probe, CROWD_VERTEX, lod, fit, guests);
+    gestures.laps = await checkGestures(gl, probe, CROWD_VERTEX, lod, false, guests, true);
     const { checkStandView } = await import("/visibility.js");
     const visibility = await checkStandView(probe, CROWD_VERTEX);
-    return { perScene: n, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
+    return { perScene: n, faces, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
   }, { lod: process.argv.includes("--middle") ? 1 : 0, fit: process.argv.includes("--landmarks"), guests: process.argv.includes("--guests") });
   console.log(JSON.stringify(report, null, 2));
   if (!process.argv.includes("--observe")) {
     const { stand, trackside, gestures: g } = report;
+    const { laps } = g;
+    assert(laps.measured > 1000 && laps.fewest > 55 && laps.medianMm < 4 && laps.p95Mm < 9 &&
+      Math.max(laps.maxPenetrationMm, laps.maxGapMm) < 16, "rest each hand on the posed leg or skirt");
     const r = report.reactions;
     assert(r.near > 0.9 && r.mid > 0.9 && r.trackside > 0.9, "look at the distant impact despite the passing car");
     assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
@@ -263,6 +270,14 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       "keep arms clear between bites and during a mid-bite interruption");
     assert(dining.maxWristStepMm < 2700 * dining.dt && Math.max(dining.maxOrigin,dining.maxTip) < 2.7 * dining.dt &&
       Math.max(pause.maxOriginStepMm,pause.maxTipStepMm,pause.maxWristStepMm) < 2300 * pause.dt, "lower the food smoothly");
+    const f = report.faces;
+    assert(f.repeatable && !f.basis && !f.silent && f.talks >= 6 && f.jump < .40,
+      "take turns talking and keep the head basis, empty seats and sipping lips still");
+    assert(f.facing > .22 && f.facing < 1.4 && f.alone < .75, "turn toward the speaker only with a partner present");
+    assert(f.up && f.down && f.inclination > .23 && f.up + f.down >= .87 * f.looks,
+      "look up or down at a conversation partner even when leaning forward");
+    assert(f.drinks >= 4 && f.rolls >= 4 && f.meals === f.rolls, "part the lips for a bite and chew twice as the food comes away");
+    assert(f.startled > 2 && f.startled < 30 && f.sustained < .02, "briefly part some lips only after a nearby incident");
     const v = report.visibility;
     assert(v.moved > 500 && v.restored, "exercise shifted positions and return to the stationary path");
     assert(v.chairError < 0.002 && v.sideError < 0.002 && v.groundError < 0.002 && v.seatError < 0.272, "track the GPU shift within the walking strip");

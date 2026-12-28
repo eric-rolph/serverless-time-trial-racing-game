@@ -319,6 +319,104 @@ def hand_uv(arrays, reference, triangles):
         fitted.append(mapped)
     return fitted
 
+
+# Elbow quads in the original 22b07a3 medium mesh. Each entry lists
+# the tip, the shared edge in winding order and the opposite tip. Apply
+# them in order because the next quad can share a triangle with the last.
+# The new diagonals follow a bent elbow without stretching across its
+# inside crease. Keep all four corners, their bindings and the UV islands.
+ELBOWS = {
+    "woman": [(563, 564, 548, 561)],
+    "child": [(588, 583, 596, 587), (588, 583, 587, 578)],
+    "heavy": [(486, 460, 489, 469), (991, 1003, 977, 980)],
+    "dress": [(577, 586, 575, 600), (577, 600, 575, 582)],
+}
+
+
+def fit_elbow(name, base, faces, uv):
+    def area(t):
+        x, y, z = (uv[j] for j in t)
+        return (y[0] - x[0]) * (z[1] - x[1]) - (y[1] - x[1]) * (z[0] - x[0])
+
+    for quad in ELBOWS.get(name, ()):
+        a, b, c, d = (base + i for i in quad)
+        pair = [(i, t) for i, t in enumerate(faces) if b in t and c in t]
+        if len(pair) != 2:
+            raise ValueError("Missing elbow edge on " + name)
+        for i, old in pair:
+            if a in old and (b, c) in edges(old):
+                new = (a, b, d)
+            elif d in old and (c, b) in edges(old):
+                new = (d, c, a)
+            else:
+                raise ValueError("Unexpected elbow topology on " + name)
+            if area(old) * area(new) <= 0:
+                raise ValueError("Inverted elbow UV on " + name)
+            faces[i] = new
+
+
+# Decimation loses the rounded upper surface of the thighs. Recover
+# its depth in millimetres at the original second-level vertices (incl.
+# duplicate corners at UV seams). Fitted to the signed palm clearance
+# over seated poses, using barycentric weights and smoothing between
+# adjacent vertices. Keep the silhouettes, skin weights and UVs.
+LAP_MM = {
+    "man": {
+        132: 6, 172: 7, 176: 13, 199: 13, 317: 4, 327: 7, 351: 8, 372: 10,
+        385: 9, 393: 7, 415: 11, 423: 4, 755: 13,
+    },
+    "woman": {
+        106: 4, 129: 5, 152: 4, 159: 4, 203: 8, 344: 5, 346: 3, 387: 2,
+        408: 6, 632: 4, 651: 5, 905: 2, 924: 6,
+    },
+    "child": {
+        97: 17, 139: 7, 140: 1, 149: 5, 173: 11, 180: 5, 188: 6, 203: 4,
+        210: 7, 211: 7, 238: 6, 333: 11, 362: 17, 380: 2, 403: 12, 423: 13,
+        439: 14, 447: 16,
+    },
+    "heavy": {
+        146: 4, 176: 4, 209: 13, 258: 22, 301: 13, 303: 6, 367: 12, 407: 8,
+    },
+    "elder": {
+        99: 6, 121: 9, 137: 10, 141: 4, 143: 10, 188: 5, 190: 13, 213: 11,
+        218: 11, 287: 22, 300: 2, 327: 13, 337: 6, 341: 8, 371: 4, 376: 10,
+        395: 9, 402: 5, 433: 6, 638: 6, 662: 9, 764: 11,
+    },
+    "jacket": {
+        104: 14, 129: 16, 135: 8, 143: 22, 145: 17, 163: 16, 175: 13, 192: 21,
+        235: 13, 340: 4, 345: 7, 371: 3, 396: 14,
+    },
+    "dress": {
+        126: 22, 132: 22, 141: 19, 145: 5, 163: 7, 169: 9, 196: 16, 200: 7,
+        201: 8, 241: 11, 383: 3, 393: 13, 424: 22, 679: 22, 741: 8, 927: 3,
+        941: 13, 971: 22,
+    },
+}
+
+
+def fit_lap(name, base, arrays, faces):
+    pos = arrays["pos"]
+    before = pos.copy()
+    changes = LAP_MM[name]
+    for i, dz in changes.items():
+        v = base + i
+        x, y, z, w = pos[v]
+        if any(arrays["ex"][v][:2]) or not 7100 < y < 14500 or z < -100:
+            raise ValueError(f"Expected front trouser or skirt panel on {name} at {i}")
+        pos[v] = x, y, z + round(dz * 16.384), w
+    # Never split the fabric along a texture seam or turn a face inward.
+    panel = {}
+    for v in range(base, len(pos)):
+        if panel.setdefault(before[v][:3], pos[v][:3]) != pos[v][:3]:
+            raise ValueError(f"Open cloth seam on {name} at {v-base}")
+    for tri in faces:
+        if not any(v-base in changes for v in tri):
+            continue
+        a, b = (normal(*(points[v] for v in tri)) for points in (before, pos))
+        if dot(a, b) <= 0:
+            raise ValueError(f"Folded lap on {name} at {[v-base for v in tri]}")
+
+
 def rebuild(raw, body, budget, anchors, lip_yz):
     arrays = {name: [] for name in FIELDS if name != "idx"}
     layers = []
@@ -342,6 +440,8 @@ def rebuild(raw, body, budget, anchors, lip_yz):
         layers.append(keep)
 
     hands, body_faces = layers
+    fit_elbow(body["name"], body["lods"][0]["n"], body_faces, arrays["uv"])
+    fit_lap(body["name"], body["lods"][0]["n"], arrays, body_faces)
     points = [p[:3] for p in arrays["pos"]]
     ends = rim(points, hands, arm)
     cuffs = rim(points, body_faces, arm)

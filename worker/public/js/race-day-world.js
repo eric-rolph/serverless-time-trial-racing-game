@@ -13,6 +13,7 @@ import { carSheet } from "./trackside-tex.js";
 import { COLLIDER_KIND } from "./world-colliders.js";
 import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
 import { nearStage } from "./people-near.js";
+import { approachWindow, pickupWindow, walkRows } from "./concession-windows.js";
 import { CAMP_FRAG, CAMP_MAPS, CAMP_NORMAL, CAMP_VERT, campColor, campVert, loadCampMaps } from "./camp-look.js";
 import { refineVenues } from "./camp-refine.js";
 import { CELLS, SHEET } from "./camp-atlas.js";
@@ -184,11 +185,20 @@ const CROSS = { LR: 0.42, LA: 0.04, LE: 1.69, LT: 1.28, RR: 0.34, RA: 0.04, RE: 
 const DRINK_DOWN = { RR: 0.25, RA: 0.12, RE: 1.35, RT: 0.25 };
 const DRINK_UP = { RR: 1.45, RA: 0.30, RE: 2.15, RT: 0.75, HP: -0.10 };
 
+const CHAT_KEYS = [
+  [0, { ...HANG, ...HIPS }],
+  [1.0, { ...HIPS, RR: 0.55, RE: 1.35, RT: 0.3, HP: 0.05, HY: 0.1 }],
+  [1.6, { ...HIPS, RR: 0.75, RE: 1.05, RA: 0.25, HP: -0.03 }],
+  [2.3, { ...HIPS, RR: 0.5, RE: 1.45, RT: 0.4, HP: 0.08 }],
+  [3.4, { ...HIPS, RR: 0.1, RE: 0.3 }],
+  [4.6, { ...HIPS, RR: 0.08, RE: 0.25, SR: 0.03, HY: -0.15 }],
+];
+
 /** Named clips: length in seconds, samples, and key poses. Everything not named stays at its rest value. */
 const CLIPS = [
   ["idle", 7.0, 14, [[0, { ...HANG, SR: 0.02, HA: 0.03 }], [2.6, { ...HANG, SR: -0.03, HA: 0.02, KL: 0.14, HL: 0.08, HY: 0.1 }], [5.0, { ...HANG, SR: 0.03, KR: 0.14, HR: 0.08, HY: -0.12 }]]],
   ["cross", 8.0, 12, [[0, { ...CROSS, SB: -0.03 }], [3, { ...CROSS, SB: -0.05, SR: 0.03, HY: 0.15 }], [6, { ...CROSS, SB: -0.02, SR: -0.02, HY: -0.1 }]]],
-  ["chat", 6.0, 24, [[0, { ...HANG, ...HIPS }], [1.0, { ...HIPS, RR: 0.55, RE: 1.35, RT: 0.3, HP: 0.05, HY: 0.1 }], [1.6, { ...HIPS, RR: 0.75, RE: 1.05, RA: 0.25, HP: -0.03 }], [2.3, { ...HIPS, RR: 0.5, RE: 1.45, RT: 0.4, HP: 0.08 }], [3.4, { ...HIPS, RR: 0.1, RE: 0.3 }], [4.6, { ...HIPS, RR: 0.08, RE: 0.25, SR: 0.03, HY: -0.15 }]]],
+  ["chat", 6.0, 24, CHAT_KEYS],
   ["cup", 9.0, 36, [[0, { LR: 0.05, LE: 0.25, ...DRINK_DOWN }], [3.6, { LR: 0.05, LE: 0.25, ...DRINK_DOWN, HY: 0.2 }], [4.4, { LR: 0.05, LE: 0.25, ...DRINK_UP }], [5.4, { LR: 0.05, LE: 0.25, ...DRINK_UP }], [6.2, { LR: 0.05, LE: 0.25, ...DRINK_DOWN }]]],
   ["walk", 1.0, 12, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((k) => {
     const a = (k / 12) * TAU, s = Math.sin(a), c = Math.cos(a);
@@ -223,6 +233,9 @@ const CLIPS = [
   ["rWave", 1.1, 9, [[0, { LR: 0.05, LA: 0.1, LE: 0.25, RR: 2.65, RA: 0.05, RE: 0.55, HP: -0.05 }], [0.55, { LR: 0.05, LA: 0.1, LE: 0.25, RR: 2.65, RA: 0.60, RE: 0.55, HP: -0.05 }]]],
   ["rHead", 3.0, 6, [[0, { LR: 2.05, LA: 0.55, LE: 2.25, LT: 0.6, RR: 2.05, RA: 0.55, RE: 2.25, RT: 0.6, SB: 0.05, HP: 0.05 }], [1.5, { LR: 2.0, LA: 0.55, LE: 2.25, LT: 0.6, RR: 2.0, RA: 0.55, RE: 2.25, RT: 0.6, SB: 0.08, HP: 0.12 }]]],
   ["rDuck", 1.0, 4, [[0, { SB: 0.75, HP: 0.45, HL: 1.45, HR: 1.30, KL: 2.05, KR: 1.90, LR: 2.20, LA: 0.35, LE: 2.30, LT: 0.7, RR: 2.20, RA: 0.35, RE: 2.30, RT: 0.7 }]]],
+  // On the narrow deck keep the off hand down. A hip pose would
+  // have to match the width of each apron to actually make contact.
+  ["galley", 8.0, 24, CHAT_KEYS.map(([t, key]) => [t, { ...key, LR: HANG.LR, LA: HANG.LA, LE: HANG.LE, LT: 0 }])],
 ];
 let _clipTex = null;
 const CLIP_AT = {};
@@ -549,7 +562,8 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
 #endif
       off = vec3(aPath.x * along, pedLaneY(along), aPath.y * along);
       if (mode > 1.5) { // stairs: climb tread by tread
-        float n = max(2.0, floor(abs(aLane.w) / 0.49 + 0.5)), raw = along * n;
+        // Short shared routes may span a single full tread.
+        float n = max(1.0, floor(abs(aLane.w) / 0.49 + 0.5)), raw = along * n;
         stepRise = (floor(raw) + smoothstep(0.25, 0.75, fract(raw)) - raw) * aLane.w / n;
         off.y += stepRise;
       }
@@ -6643,7 +6657,9 @@ function buildVenues(layout, windUniform, U0, track) {
     for (let k = 0; k < 60 && made < 5; k++) { const p = W((R() - 0.5) * 27, k % 3 === 0 ? -6 - R() * 5 : 3.6 + R() * 3.2); if (solids.free(p[0], p[2], 1.0) && layout.clearOfTrack(p[0], p[2], 9) && !C.batch.list.some((q) => Math.hypot(q.pos[0] - p[0], q.pos[2] - p[2]) < 1.9)) made += chatRing(C, p[0], p[2], 2 + Math.floor(R() * 2.4)) > 0 ? 1 : 0; }
   });
 
+  const concessions = [];
   (sites.fanZones || []).forEach((f, fi) => {
+    const windows = [];
     const V = venues.get("fan:" + fi);
     const C = newCrowd("fan:" + fi, "Fan zone " + fi, new THREE.Vector3(f.pos[0], f.pos[1], f.pos[2]), 14), R = makePrng((f.seed ^ 0x51ed270b) >>> 0), add = (o) => C.batch.add(o);
     for (const o of V?.objs || []) {
@@ -6651,8 +6667,20 @@ function buildVenues(layout, windUniform, U0, track) {
       const fwd = [_v0.set(0, 0, 1).applyQuaternion(_q0).x, _v0.z], yawF = Math.atan2(fwd[0], fwd[1]);
       if (o.tag === "booth" || o.tag === "food_truck") {
         const truck = o.tag === "food_truck", cx = truck ? (o.opt.flip ? 1 : -1) * 0.05 * o.w : 0, inY = truck ? 0.645 : 0;
-        const xs = truck ? [cx - 0.5, cx + 0.6] : [-o.w * 0.2, o.w * 0.22];
-        xs.forEach((x, i) => { const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.62); rideOn(o, add({ pos: p, yaw: yawF + (i ? 0.1 : -0.1), clip: i ? "serve" : "host", apron: 1, react: 0, look: 0.45, stays: true, hat: V_CAP })); });
+        const serve = pickupWindow(o, at, yawF, gy);
+        if (serve) windows.push(serve);
+        // The end of the galley stays clear for the moving cashier.
+        const m = o.opt.flip ? -1 : 1;
+        const xs = truck ? [-m * 0.50, m * 0.20] : [-o.w * 0.2, o.w * 0.22];
+        // The galley crew stand well behind the hatch. Only the cashier
+        // reaches out with food. Give the other two a short conversation,
+        // with independent phases and speeds from PeopleBatch.
+        xs.forEach((x, i) => {
+          const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.62);
+          const clip = truck ? (i ? "idle" : "galley") : (i ? "serve" : "host");
+          const yaw = yawF + (truck ? m * (i ? -0.26 : 0.31) : (i ? 0.1 : -0.1));
+          rideOn(o, add({ pos: p, yaw, clip, apron: 1, react: 0, look: 0.45, stays: true, hat: V_CAP }));
+        });
         // a queue that snakes sideways when there is no room straight out
         const n = 3 + Math.floor(R() * 4); let x = cx, z = o.d / 2 + (truck ? 0.78 : 0.62), side = R() < 0.5 ? -1 : 1;
         for (let i = 0; i < n; i++) {
@@ -6674,6 +6702,7 @@ function buildVenues(layout, windUniform, U0, track) {
     const want = f.kind === "primary" ? 14 : 9; let n = 0;
     for (let k = 0; k < 900 && n < want; k++) { const o = (R() - 0.5) * 25, z = -7 + R() * 14, th = R() * TAU, far = k < 200 ? 6 + R() * 10 : 3 + R() * 5, a = W(o, z), b = W(clampN(o + Math.sin(th) * far, -12.5, 12.5), clampN(z + Math.cos(th) * far, -7, 7)); if (!layout.clearOfTrack(a[0], a[2], 6.5) || !layout.clearOfTrack(b[0], b[2], 6.5) || !layout.clearOfTrack((a[0] + b[0]) / 2, (a[2] + b[2]) / 2, 6.5)) continue; if (walker(C, spot(a[0], a[2]), spot(b[0], b[2]), {}, k < 600)) n++; }
     for (let k = 0, c = 0; k < 90 && c < 6; k++) { const p = W((R() - 0.5) * 26, -7 + R() * 13); if (solids.free(p[0], p[2], 1.05) && layout.clearOfTrack(p[0], p[2], 7) && !C.batch.list.some((q) => Math.hypot(q.pos[0] - p[0], q.pos[2] - p[2]) < 1.8)) c += chatRing(C, p[0], p[2], 2 + Math.floor(R() * 3)) ? 1 : 0; }
+    for (const w of windows) if (approachWindow(w, gy, solids, laneFree)) concessions.push(w);
   });
 
   // grandstands: people on the stairs, and on the way in and out behind the stand
@@ -6685,8 +6714,9 @@ function buildVenues(layout, windUniform, U0, track) {
     for (let j = 5; j < cols - 1; j += 18) {
       const sx = (j + 1 - cols / 2) * 0.635;
       for (let w = 0; w < (isMain ? 3 : 2); w++) {
-        const x = sx + (w % 2 ? 0.26 : -0.26), r0 = Math.floor(R() * 2), r1 = Math.floor(R() * 3), mid = Math.floor(tiers / 2), alone = !isMain || w === 1, // two on one side of the stairs each keep to their own half
-          t0 = alone || w === 0 ? 1 + r0 : mid + 1, t1 = Math.min(tiers - 1, Math.max(t0 + 3, alone || w === 2 ? tiers - 1 - r1 : mid - 1)), up = t1 - t0, a = P(x, t0 * 0.49, (t0 - 0.5) * 1.06), b = P(x, t1 * 0.49, (t1 - 0.5) * 1.06);
+        const [t0, t1] = walkRows(tiers, (j - 5) / 18, isMain, w, 1 + Math.floor(R() * 2), Math.floor(R() * 3));
+        const x = sx + (w % 2 ? 0.26 : -0.26), up = t1 - t0;
+        const a = P(x, t0 * 0.49, (t0 - 0.5) * 1.06), b = P(x, t1 * 0.49, (t1 - 0.5) * 1.06);
         C.batch.add({ pos: a, yaw: Math.atan2(fo[0], fo[2]), clip: w === 1 ? "phone" : "idle", look: 0.85, turns: true, stays: true, path: { dx: b[0] - a[0], dz: b[2] - a[2], speed: 0.62 + R() * 0.2, mode: 2, h: [0.25, 0.5, 0.75, 1].map((t) => t * up * 0.49) } });
       }
     }
@@ -6961,7 +6991,7 @@ function buildVenues(layout, windUniform, U0, track) {
   let finer = null, asked = null;
   CAMP_MAPS.uCampDust.value.setHex(CAMP_DUST[layout.biome] ?? CAMP_DUST.other);
   const refine = () => (asked ??= startFirst().then(loadCampMaps).then(() => (finer = refineVenues(venues, _eye, FLEET_TAGS))));
-  return { root, pedestrians, rvCamps, fanZone, other, venues, crowds, movables, campPeople, update, refine, objOf, solids, wreck, smoke, looks, loose, restoreLoose };
+  return { root, pedestrians, rvCamps, fanZone, other, venues, crowds, movables, concessions, campPeople, update, refine, objOf, solids, wreck, smoke, looks, loose, restoreLoose };
 }
 
 // where the picture of the ground lies on the sheet of the camps, a little inside its edge
@@ -7737,6 +7767,7 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
     campPeople,
     wreck: world.wreck,
     venues: world.venues,
+    concessions: world.concessions,
     /** Fetch the detailed camp models and swap them in, place by place. Resolves with { left } or rejects and changes nothing. Starts by itself with the first picture. */
     refineCamps: world.refine,
     coachLooks: world.looks,

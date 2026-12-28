@@ -24,7 +24,7 @@ float lifeThumb(int body, float side, vec3 bind) {
   return smoothstep(0.007, 0.014, p.z) * smoothstep(0.042, 0.048, cut);
 }
 
-void lifeReceive(int body, float side, float scale, float grip, float spread, vec3 bind, vec3 bindNormal, inout vec3 hand, inout vec3 n) {
+void lifeReceive(int body, float side, float scale, float grip, float spread, bool serving, vec3 bind, vec3 bindNormal, inout vec3 hand, inout vec3 n) {
   vec3 p = lifePalm(body, side, bind);
   float thumb = lifeThumb(body, side, bind);
   // Keep rolling the tips around the cup with a gentler curve at the
@@ -41,7 +41,25 @@ void lifeReceive(int body, float side, float scale, float grip, float spread, ve
     theta = mix(turn, atan(-opposing.y, -opposing.x), web);
     r = mix(radius, length(opposing), web);
   }
+  if (serving) {
+    // Follow the outer curve from the base of the thumb. Long edges
+    // across this web would otherwise cut through a paper rim.
+    // Fit the heel of the longer palm earlier. The two shorter hands
+    // need more turn where the lower-detail mesh spans the thumb base.
+    float palm = body == 3 ? 0.277 : 0.290;
+    float curve = body == 1 ? 0.68 : body == 6 ? 0.64 : 0.57;
+    float root = smoothstep(0.004, 0.023, p.z) * smoothstep(palm, 0.325, -p.y)
+               * (1.0 - smoothstep(0.332, 0.375, -p.y));
+    theta -= root * (curve - 0.25 * web);
+    r += 0.008 * root;
+  }
   float pad = r + 0.66 * max(0.0, 0.039 - r);
+  if (serving) {
+    // The drinks and folded sleeves passed over the counter flare at
+    // the rim. Keep the thumb on the outer edge as the hand turns.
+    float rim = 0.042 + 0.004 * smoothstep(0.007, 0.031, p.z);
+    pad += 0.62 * max(0.0, rim - pad) * mix(0.70, 1.0, thumb) + 0.0016 * thumb;
+  }
   vec2 d = -vec2(cos(theta), sin(theta)) * (pad + 0.014 * spread) / scale;
   float amount = grip * smoothstep(0.247, 0.308, -bind.y);
   vec2 at = lifeGripCenter(side, scale).xy + vec2(-side * d.x, d.y);
@@ -73,7 +91,7 @@ void lifePole(int body, vec3 bind, vec3 normal, inout vec3 hand, inout vec3 n) {
 }
 
 void lifeGrasp(int body, float side, float scale, float grip, vec3 bind, vec3 bindNormal, inout vec3 hand, inout vec3 n) {
-  lifeReceive(body, side, scale, grip, 0.0, bind, bindNormal, hand, n);
+  lifeReceive(body, side, scale, grip, 0.0, false, bind, bindNormal, hand, n);
 }
 #endif
 `;
