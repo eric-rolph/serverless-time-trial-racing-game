@@ -4,6 +4,7 @@ import { TracksideRecordings } from "./trackside-recordings.js";
 import { ContactRecordings } from "./contact-recordings.js";
 import { PANEL_DAMAGE_SPEED, isPanelRub } from "./contact-motion.js";
 import { SurfaceRecordings } from "./surface-recordings.js";
+import { ServiceRecordings } from "./service-recordings.js";
 import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
@@ -692,6 +693,7 @@ export class EngineAudio {
     this.trackside = new TracksideRecordings(this);
     this.contacts = new ContactRecordings(this);
     this.surfaces = new SurfaceRecordings(this);
+    this.service = new ServiceRecordings(this);
     this._nearRival = Infinity;
     this.tires = [{ rumble: 0 }, { rumble: 0 }, { rumble: 0 }, { rumble: 0 }]; // voices are added without a worklet
     this.prevComp = new Float32Array(4);
@@ -809,6 +811,7 @@ export class EngineAudio {
     this.trackside?.sync();
     this.contacts?.sync();
     this.surfaces?.sync();
+    this.service?.sync();
   }
 
   /** Ratios by gear, reverse first, as the drivetrain has them: the gear whine follows. */
@@ -832,6 +835,7 @@ export class EngineAudio {
   /** `keepIncident`: a car that merely stands still must not cut off the wreck settling around it. */
   resetMotion(keepRivals = false, keepIncident = false) {
     this.surfaces.clear();
+    this.service.clear();
     if (!keepIncident) {
       this.incident?.clear();
       this.trackside.clear();
@@ -982,6 +986,7 @@ export class EngineAudio {
     this.trackside.clear();
     this.contacts.clear();
     this.surfaces.clear();
+    this.service.clear();
     clearInterval(this._timer); this._timer = 0;
     if (!this.ctx || this.ctx.state !== "running") return Promise.resolve();
     const g = this.toLimiter?.gain;
@@ -2420,6 +2425,7 @@ export class EngineAudio {
     this.trackside.sync();
     this.contacts.sync();
     this.surfaces.sync();
+    this.service.sync();
     if (air) this.menuBranch.wake(t);
     target(this.menuAir.gain, air, t, air ? Math.max(tau, 0.25) : FADE);
   }
@@ -2442,6 +2448,7 @@ export class EngineAudio {
       this.trackside.clear();
       this.contacts.clear();
       this.surfaces.clear();
+      this.service.clear();
     }
     this.scene = name;
     this.score = score;
@@ -2794,6 +2801,7 @@ export class EngineAudio {
       this.trackside.clear();
       this.contacts.clear();
       this.surfaces.clear();
+      this.service.clear();
     }
     this._lx = px; this._ly = py; this._lz = pz;
     this._lfx = fx; this._lfy = fy; this._lfz = fz;
@@ -3864,6 +3872,7 @@ export class EngineAudio {
     this.trackside.sync();
     this.contacts.sync();
     this.surfaces.sync();
+    this.service.sync();
     if (!this.muted && this._dozing) this._wake();
     this.resetMotion();
     if (this.ctx) {
@@ -5998,7 +6007,6 @@ export class EngineAudio {
     const scale = dur / 3.2;
     const isCockpit = Boolean(cockpit);
     const skipGuns = Boolean(skipWheelGuns);
-    const housingCutHz = clampHz(isCockpit ? 2350 : 4200, 900, 6000, nyq);
 
     // Gentle -4 dB (0.63) crowd sidechain dip during service so wheel guns pop crisply
     if (this.crowdGate && !this.still) {
@@ -6015,6 +6023,8 @@ export class EngineAudio {
     }
 
     // 1. Front & rear quick-jack lift clanks (t + 0.04 s front, t + 0.11 s rear)
+    this.service.hit("up", 0, isCockpit, t + .04, -.08);
+    this.service.hit("rear", 2, isCockpit, t + .11, .08);
     const frontJackBus = this._makeEventBus(-0.08, this.impactBus, null, -1, 0, 0.65);
     shapedNoise(ctx, this.pinkBuf, frontJackBus, 168, 1.85, t + 0.04, 0.42, 0.085, this._nextOffset(), 0.002);
     shapedNoise(ctx, this.crackleBuf, frontJackBus, 1560, 3.4, t + 0.045, 0.28, 0.042, this._nextOffset(), 0.001);
@@ -6025,93 +6035,12 @@ export class EngineAudio {
     shapedNoise(ctx, this.crackleBuf, rearJackBus, 1280, 3.1, t + 0.115, 0.26, 0.048, this._nextOffset(), 0.001);
     if (rearJackBus.count === 0) disconnectEventBus(rearJackBus);
 
-    // Helper: Band-filtered twin-hammer pneumatic wheel-gun burst with 55 Hz AM stutter,
-    // center-lock socket clink, resonant pneumatic housing LPF (4200/2350 Hz, Q=1.4), & 10-bar nitrogen dump
-    const scheduleWheelGun = (pan, startT, len, isNutOn, baseHz) => {
-      const wBus = this._makeEventBus(pan, this.impactBus, null, -1, 0, 0.85);
-      const amGain = gain(ctx, 0.72);
-      amGain.connect(wBus.dest);
-      const housingLp = filter(ctx, "lowpass", housingCutHz, 1.4);
-      housingLp.connect(amGain);
-
-      // Crisp 12 ms center-lock socket engagement clink right before gun fires
-      shapedNoise(ctx, this.crackleBuf, wBus, clampHz(isCockpit ? 2250 : 3350, 900, 5200, nyq), 3.6,
-        Math.max(t, startT - 0.012), isCockpit ? 0.18 : 0.24, 0.012, this._nextOffset(), 0.001);
-
-      const hammerOsc = ctx.createOscillator();
-      hammerOsc.type = "triangle";
-      setParamAt(hammerOsc.frequency, isNutOn ? 58 : 54, startT, 20, nyq);
-      const hammerDepth = gain(ctx, 0.28);
-      hammerOsc.connect(hammerDepth).connect(amGain.gain);
-      wBus.count++;
-      hammerOsc.start(startT);
-      hammerOsc.stop(startT + len + 0.008);
-      hammerOsc.onended = () => {
-        hammerDepth.disconnect();
-        housingLp.disconnect();
-        releaseEventVoice(wBus, hammerOsc, amGain);
-      };
-
-      // High-RPM pneumatic air turbine whine (band-filtered through pneumatic housingLp):
-      //   Nut-OFF: loaded breakaway -> rising free-spin whine
-      //   Nut-ON:  free-spin -> sudden 1200 Nm torque-lock pitch drop!
-      const turbOsc = ctx.createOscillator();
-      turbOsc.type = "sawtooth";
-      const subOsc = ctx.createOscillator();
-      subOsc.type = "triangle";
-      const f0 = clampHz(isNutOn ? baseHz * 1.22 : baseHz * 0.88, 400, 4800, nyq);
-      const fMid = clampHz(isNutOn ? baseHz * 1.25 : baseHz * 1.18, 400, 4800, nyq);
-      const fEnd = clampHz(isNutOn ? baseHz * 0.66 : baseHz * 1.26, 300, 4800, nyq);
-      setParamAt(turbOsc.frequency, f0, startT, 20, nyq);
-      setParamAt(subOsc.frequency, clampHz(f0 * 0.5, 120, 2400, nyq), startT, 20, nyq);
-      if (isNutOn) {
-        const lockT = startT + len * 0.60;
-        rampExp(turbOsc.frequency, fMid, lockT, 20, nyq);
-        rampExp(turbOsc.frequency, fEnd, startT + len, 20, nyq);
-        rampExp(subOsc.frequency, clampHz(fMid * 0.5, 120, 2400, nyq), lockT, 20, nyq);
-        rampExp(subOsc.frequency, clampHz(fEnd * 0.5, 120, 2400, nyq), startT + len, 20, nyq);
-        // Heavy 1200 Nm anvil torque-lock clack bursts on final lockup
-        shapedNoise(ctx, this.crackleBuf, wBus, clampHz(baseHz * 0.92, 600, 4200, nyq), 2.8, lockT,
-          0.32, Math.max(0.055, len * 0.38), this._nextOffset(), 0.002, amGain);
-      } else {
-        rampExp(turbOsc.frequency, fEnd, startT + len, 20, nyq);
-        rampExp(subOsc.frequency, clampHz(fEnd * 0.5, 120, 2400, nyq), startT + len, 20, nyq);
-      }
-      const turbEnv = gain(ctx);
-      setParamAt(turbEnv.gain, 0, startT, 0, 2);
-      rampLin(turbEnv.gain, 0.135, startT + 0.010, 0.0002, 2);
-      rampLin(turbEnv.gain, 0.125, startT + len * 0.88, 0.0002, 2);
-      rampExp(turbEnv.gain, 0.0001, startT + len, 0.0001, 2);
-      turbOsc.connect(turbEnv).connect(housingLp);
-      wBus.count++;
-      turbOsc.start(startT);
-      turbOsc.stop(startT + len + 0.004);
-      turbOsc.onended = () => releaseEventVoice(wBus, turbOsc, turbEnv);
-
-      const subEnv = gain(ctx);
-      setParamAt(subEnv.gain, 0, startT, 0, 2);
-      rampLin(subEnv.gain, 0.115, startT + 0.010, 0.0002, 2);
-      rampExp(subEnv.gain, 0.0001, startT + len, 0.0001, 2);
-      subOsc.connect(subEnv).connect(housingLp);
-      wBus.count++;
-      subOsc.start(startT);
-      subOsc.stop(startT + len + 0.004);
-      subOsc.onended = () => releaseEventVoice(wBus, subOsc, subEnv);
-
-      // Twin-hammer anvil metallic impact rattle
-      shapedNoise(ctx, this.crackleBuf, wBus, clampHz(baseHz * 1.42, 800, 5200, nyq), 2.2,
-        startT, 0.24, len, this._nextOffset(), 0.006, amGain);
-      // 10-bar compressed nitrogen dump hiss right as trigger releases
-      shapedNoise(ctx, this.noiseBuf, wBus, clampHz(isCockpit ? 2400 : 3900, 1400, 5200, nyq), 1.05,
-        startT + len * 0.82, 0.155, 0.095, this._nextOffset(), 0.003);
-    };
-
     // 2. 4 staggered stereo corners: FL, FR, RL, RR
     const corners = [
-      { pan: -0.82, offT: 0.22, pullT: 0.68, seatT: 1.12, onT: 1.58, hz: 1940 },
-      { pan:  0.82, offT: 0.29, pullT: 0.76, seatT: 1.21, onT: 1.67, hz: 2080 },
-      { pan: -0.68, offT: 0.36, pullT: 0.84, seatT: 1.30, onT: 1.75, hz: 1860 },
-      { pan:  0.68, offT: 0.43, pullT: 0.92, seatT: 1.38, onT: 1.84, hz: 2010 },
+      { pan: -0.82, offT: 0.22, pullT: 0.68, seatT: 1.12, onT: 1.58 },
+      { pan:  0.82, offT: 0.29, pullT: 0.76, seatT: 1.21, onT: 1.67 },
+      { pan: -0.68, offT: 0.36, pullT: 0.84, seatT: 1.30, onT: 1.75 },
+      { pan:  0.68, offT: 0.43, pullT: 0.92, seatT: 1.38, onT: 1.84 },
     ];
     const gunOffLen = clamp(0.24 * scale, 0.15, 0.34);
     const gunOnLen = clamp(0.28 * scale, 0.18, 0.38);
@@ -6121,27 +6050,58 @@ export class EngineAudio {
       const cn = corners[c];
       // Nut-OFF burst (skipped when frame-synced playCornerWheelGun owns wheel-gun bursts)
       if (!skipGuns) {
-        scheduleWheelGun(cn.pan, t + cn.offT * scale, gunOffLen, false, cn.hz);
+        this._pitGun(c, false, isCockpit, cn.pan, 1, t + cn.offT * scale, gunOffLen);
       }
 
-      // Tire pull-off & fresh-slick hub-spline seat thump
-      const hubBus = this._makeEventBus(cn.pan, this.impactBus, null, -1, 0, 0.85);
-      const pullAt = t + cn.pullT * scale;
-      const seatAt = t + cn.seatT * scale;
-      shapedNoise(ctx, this.pinkBuf, hubBus, 165 + c * 12, 1.5, pullAt, 0.24, 0.068, this._nextOffset(), 0.004);
-      shapedOsc(ctx, hubBus, "triangle", 142 + c * 6, 76, seatAt, 0.22, 0.075, 0.002);
-      shapedNoise(ctx, this.crackleBuf, hubBus, clampHz(1120 + c * 85, 600, 3200, nyq), 2.3,
-        seatAt, 0.24, 0.036, this._nextOffset(), 0.001);
-      if (hubBus.count === 0) disconnectEventBus(hubBus);
+      // The player stop follows the same per-wheel progress as the crew.
+      // Preserve the standalone demonstration without a service clock.
+      if (!(skipGuns && deferDrop)) {
+        this.playWheelHub(c, false, isCockpit, t + cn.pullT * scale);
+        this.playWheelHub(c, true, isCockpit, t + cn.seatT * scale);
+      }
 
       // Nut-ON burst (clamped cleanly before chassis drop!)
       if (!skipGuns) {
         const onStart = Math.min(t + cn.onT * scale, dropT - gunOnLen - 0.08);
-        scheduleWheelGun(cn.pan, Math.max(t + 0.55, onStart), gunOnLen, true, cn.hz + 110);
+        this._pitGun(c, true, isCockpit, cn.pan, 1, Math.max(t + .55, onStart), gunOnLen);
       }
     }
 
     if (!deferDrop) this.playPitDrop(isCockpit, dropT - 0.055);
+  }
+
+  _toolBus(pan, scale) {
+    if (scale >= .999) return this._makeEventBus(pan, this.impactBus);
+    const trim = gain(this.ctx, scale);
+    trim.connect(this.impactBus);
+    const bus = this._makeEventBus(pan, trim);
+    bus.extraMod = trim;
+    return bus;
+  }
+
+  // Pull the old wheel or seat a fresh one at the instant the crew
+  // reaches the hub, even on a long repair or a delayed release.
+  playWheelHub(c, fitted, cockpit = false, at = this.ctx?.currentTime, position = null) {
+    if (!this.audible || !this.impactBus || !Number.isInteger(c) || c < 0 || c > 3) return;
+    const ctx = this.ctx;
+    const pan = this.service.place(c, cockpit, position, c < 2 ? .82 : .68);
+    const scale = this.service.gain;
+    const warm = this.service.hit(fitted ? "fit" : "pull", c, cockpit, at, pan, scale);
+    const bus = this._toolBus(pan, scale * (warm ? .83 : 1));
+    if (fitted) {
+      shapedOsc(ctx, bus, "triangle", 142 + c * 6, 76, at, .22, .075, .002);
+      shapedNoise(ctx, this.crackleBuf, bus, clampHz(1120 + c * 85, 600, 3200, nyquistCap(ctx)), 2.3,
+        at, .24, .036, this._nextOffset(), .001);
+    } else shapedNoise(ctx, this.pinkBuf, bus, 165 + c * 12, 1.5, at, .24, .068, this._nextOffset(), .004);
+    if (bus.count === 0) disconnectEventBus(bus);
+  }
+
+  playRepair(name, cockpit, position, carrier = 0) {
+    if (!this.audible || !this.impactBus) return;
+    const step = name === "step";
+    const pan = this.service.place(carrier, cockpit, position, step ? .28 : 0);
+    this.service.hit(name, carrier, cockpit, this.ctx.currentTime, pan,
+      this.service.gain * (step && carrier > 1 ? .62 : 1));
   }
 
   // The hydraulic release leads axle touchdown. Keep that spacing even after a long hold.
@@ -6150,6 +6110,7 @@ export class EngineAudio {
     const ctx = this.ctx;
     const nyq = nyquistCap(ctx);
     const dropT = snapT + 0.055;
+    this.service.hit("down", 0, isCockpit, dropT, 0);
     const dropBus = this._makeEventBus(0, this.impactBus, null, -1, 0, 0.72);
     shapedNoise(ctx, this.crackleBuf, dropBus, clampHz(2250, 800, 4200, nyq), 2.8, snapT, 0.28, 0.032, this._nextOffset(), 0.001);
     shapedNoise(ctx, this.noiseBuf, dropBus, clampHz(3400, 1200, 4800, nyq), 1.3, snapT + 0.004, 0.14, 0.048, this._nextOffset(), 0.002);
@@ -6179,16 +6140,22 @@ export class EngineAudio {
     if (t < this._cornerGunAfter[idx]) return;
     this._cornerGunAfter[idx] = t + 0.08;
 
-    const nyq = nyquistCap(ctx);
     const isNutOn = opts && typeof opts === "object" && "isNutOn" in opts ? Boolean(opts.isNutOn) : true;
     const isCockpit = opts && typeof opts === "object" ? Boolean(opts.cockpit) : (this._lastCam === "cockpit" || this._lastCam === "helmet");
-    const len = clamp(finite(opts?.duration, isNutOn ? 0.26 : 0.22), 0.12, 0.48);
-    // Strict left/right stereo placement: FL(0) & RL(2) -> -0.65, FR(1) & RR(3) -> +0.65
-    const panVal = (idx & 1) === 0 ? -0.65 : 0.65;
-    const baseHz = [1940, 2080, 1840, 1990][idx] + (isNutOn ? 90 : 0);
+    const len = clamp(finite(opts?.duration, isNutOn ? 0.26 : 0.22), 0.055, 0.48);
+    const panVal = this.service.place(idx, isCockpit, opts?.position, .65);
+    this._pitGun(idx, isNutOn, isCockpit, panVal, this.service.gain, t, len);
+  }
+
+  _pitGun(idx, isNutOn, isCockpit, panVal, scale, t, len) {
+    const ctx = this.ctx, nyq = nyquistCap(ctx);
+    const warm = this.service.hit(isNutOn ? "lock" : "open", idx, isCockpit, t, panVal, scale, len);
+    // As the socket takes the torque, the air motor is loaded and
+    // the hammering dominates. Stagger each housing's pitch and stop.
+    const baseHz = [1420, 1580, 1320, 1510][idx] + (isNutOn ? 90 : 0);
     const housingCutHz = clampHz(isCockpit ? 2400 : 4400, 900, 6000, nyq);
 
-    const wBus = this._makeEventBus(panVal, this.impactBus, null, -1, 0, 0.85);
+    const wBus = this._toolBus(panVal, scale * (warm ? .65 : 1));
     const amGain = gain(ctx, 0.72);
     amGain.connect(wBus.dest);
     const housingLp = filter(ctx, "lowpass", housingCutHz, 1.4);
@@ -6201,8 +6168,10 @@ export class EngineAudio {
     // 2. Twin-hammer pneumatic 56 Hz AM rattle modulator
     const hammerOsc = ctx.createOscillator();
     hammerOsc.type = "triangle";
-    setParamAt(hammerOsc.frequency, isNutOn ? 58 : 54, t, 20, nyq);
-    const hammerDepth = gain(ctx, 0.28);
+    const hammer = (isNutOn ? 51 : 56) + idx * 1.8;
+    setParamAt(hammerOsc.frequency, hammer, t, 20, nyq);
+    rampLin(hammerOsc.frequency, hammer * (isNutOn ? .58 : 1.2), t + len, 20, nyq);
+    const hammerDepth = gain(ctx, .51);
     hammerOsc.connect(hammerDepth).connect(amGain.gain);
     wBus.count++;
     hammerOsc.start(t);
@@ -6220,10 +6189,10 @@ export class EngineAudio {
     subOsc.type = "triangle";
     const f0 = clampHz(isNutOn ? baseHz * 1.24 : baseHz * 0.88, 400, 4800, nyq);
     const fMid = clampHz(isNutOn ? baseHz * 1.28 : baseHz * 1.18, 400, 4800, nyq);
-    const fEnd = clampHz(isNutOn ? baseHz * 0.66 : baseHz * 1.28, 300, 4800, nyq);
+    const fEnd = clampHz(isNutOn ? baseHz * .68 : baseHz * 1.22, 300, 4800, nyq);
     setParamAt(turbOsc.frequency, f0, t, 20, nyq);
     setParamAt(subOsc.frequency, clampHz(f0 * 0.5, 120, 2400, nyq), t, 20, nyq);
-    const lockT = t + len * 0.60;
+    const lockT = t + len * (.50 + idx * .037);
     if (isNutOn) {
       rampExp(turbOsc.frequency, fMid, lockT, 20, nyq);
       rampExp(turbOsc.frequency, fEnd, t + len, 20, nyq);
@@ -6240,9 +6209,10 @@ export class EngineAudio {
     }
     const turbEnv = gain(ctx);
     setParamAt(turbEnv.gain, 0, t, 0, 2);
-    rampLin(turbEnv.gain, 0.14, t + 0.008, 0.0002, 2);
-    rampLin(turbEnv.gain, 0.13, t + len * 0.88, 0.0002, 2);
-    rampExp(turbEnv.gain, 0.0001, t + len, 0.0001, 2);
+    const motor = warm ? .009 : .016;
+    rampLin(turbEnv.gain, motor, t + .008, .0002, 2);
+    rampLin(turbEnv.gain, motor * .86, isNutOn ? lockT : t + len * .78, .0002, 2);
+    rampExp(turbEnv.gain, .0001, isNutOn ? lockT + .018 : t + len, .0001, 2);
     turbOsc.connect(turbEnv).connect(housingLp);
     wBus.count++;
     turbOsc.start(t);
@@ -6251,7 +6221,7 @@ export class EngineAudio {
 
     const subEnv = gain(ctx);
     setParamAt(subEnv.gain, 0, t, 0, 2);
-    rampLin(subEnv.gain, 0.115, t + 0.008, 0.0002, 2);
+    rampLin(subEnv.gain, warm ? .016 : .025, t + .008, .0002, 2);
     rampExp(subEnv.gain, 0.0001, t + len, 0.0001, 2);
     subOsc.connect(subEnv).connect(housingLp);
     wBus.count++;
@@ -6259,9 +6229,14 @@ export class EngineAudio {
     subOsc.stop(t + len + 0.004);
     subOsc.onended = () => releaseEventVoice(wBus, subOsc, subEnv);
 
+    // The impact housing also carries a broader, lower vibration.
+    shapedNoise(ctx, this.pinkBuf, wBus, 380 + idx * 38, 1.7,
+      t, warm ? .45 : .72, len * .96, this._nextOffset(), .004, amGain, .55, .79);
+    shapedNoise(ctx, this.noiseBuf, wBus, .84 * baseHz, 2.5,
+      t, warm ? .16 : .52, len, this._nextOffset(), .005, amGain, .54, .9);
     // 4. Pneumatic titanium rattle & 10-bar compressed nitrogen release hiss
     shapedNoise(ctx, this.crackleBuf, wBus, clampHz(baseHz * 1.42, 800, 5200, nyq), 2.2,
-      t, 0.25, len, this._nextOffset(), 0.005, amGain);
+      t, warm ? .16 : .34, len, this._nextOffset(), .005, amGain, .48, .75);
     shapedNoise(ctx, this.noiseBuf, wBus, clampHz(isCockpit ? 2400 : 3950, 1400, 5200, nyq), 1.05,
       t + len * 0.82, 0.16, 0.090, this._nextOffset(), 0.003);
   }

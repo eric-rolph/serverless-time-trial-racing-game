@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PitBoard } from "../public/js/pit-board.js";
 import { garageWalls } from "../public/js/pit-garage.js";
 import { PitCrew } from "../public/js/pit-crew.js";
+import { PitStops } from "../public/js/pit-stops.js";
+import { WheelWork } from "../public/js/pit-work-timing.js";
 import { Body, GRIP } from "../public/js/pit-body.js";
 import { PitStaff } from "../public/js/pit-staff.js";
 import { PitRoom, STACKS, STOOLS } from "../public/js/pit-room.js";
@@ -17,7 +19,7 @@ const ARM = [...new Set(kit.index.subarray(kit.parts[15].start, kit.parts[15].st
 const JACK = ARM.filter((p) => p[1] < 0.15);
 
 /** A whole stop: the car rolls in, stands `at` metres past the mark, is served and leaves. */
-function stop({ side = 1, at = 0.1, out = 0, yaw = 0, last = STOP, hurt = false, dec = 9, each }) {
+function stop({ side = 1, at = 0.1, out = 0, yaw = 0, last = STOP, hurt = false, missingNose = false, dec = 9, each }) {
   const crew = new PitCrew(1, side, hurt), c = Math.cos(yaw), s = Math.sin(yaw);
   const car = { near: false, x: out, z: hurt ? -75 : -50, y: 0.3, yaw, v: 20, lift: 0, hurt, coming: false, serving: false, released: false, unseen: false, prog: 0, corner: [0, 0, 0, 0], wheels: [0, 1, 2, 3].map(() => [0, 0, 0]) };
   let t = 0, served = -1, gone = -1;
@@ -30,6 +32,11 @@ function stop({ side = 1, at = 0.1, out = 0, yaw = 0, last = STOP, hurt = false,
       if (served >= last) { gone = 0; car.released = true; }
     } else { gone += DT; car.v += 9 * DT; car.z += car.v * DT; }
     car.near = Math.abs(car.z) < 16;
+    if (missingNose) {
+      car.missingNose = !car.released;
+      car.wingSwap = true;
+      car.serviceDuration = last;
+    }
     car.wheels.forEach((w, k) => { const g = k % 2 ? -1 : 1, e = k < 2 ? 1 : -1; w[0] = car.x + c * g * 0.84 + s * e * 1.3; w[1] = 0.335 + car.lift; w[2] = car.z - s * g * 0.84 + c * e * 1.3; });
     crew.update(DT, car); for (const b of crew.people) if (!b.f.every(Number.isFinite)) throw new Error("a body without a place");
     each(crew, car, t, served);
@@ -41,6 +48,47 @@ const held = (h) => [0, 1, 2].map((i) => h.now[i] - h.now[6 + i] * 0.078 - h.now
 const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 describe("pit crew movement", () => {
+  it("puts the air puff at the posed wheel nut even when the car stops past the box", () => {
+    const p = new THREE.Vector3(), dir = new THREE.Vector3();
+    const player = new THREE.Object3D();
+    player.rotation.y = -.8;
+    const origin = new THREE.Vector3(128, 9.32, -945);
+    const playerWheels = [0, 1, 2, 3].map(k => ({
+      position: new THREE.Vector3(k & 1 ? .84 : -.84, 0, k < 2 ? 1.3 : -1.3)
+        .applyQuaternion(player.quaternion).add(origin),
+    }));
+    const stop = { player, playerWheels, _order: [1, 0, 3, 2], box: { serving: true } };
+    for (let k = 0; k < 4; k++) {
+      expect(PitStops.prototype.nozzle.call(stop, k, p, dir)).toBe(true);
+      const u = p.clone().sub(origin).applyQuaternion(player.quaternion.clone().invert());
+      expect(u.x).toBeCloseTo((k & 1 ? -1 : 1) * .958, 5);
+      expect(u.z).toBeCloseTo(k < 2 ? 1.3 : -1.3, 5);
+      expect(dir.length()).toBeCloseTo(1, 6);
+      expect(dir.dot(p.clone().sub(playerWheels[k ^ 1].position))).toBeGreaterThan(.11);
+    }
+    stop.box.serving = false;
+    expect(PitStops.prototype.nozzle.call(stop, 0, p, dir)).toBe(false);
+  });
+
+  it("starts the gun sound with the socket on the nut, on each side of the car", () => {
+    for (const side of [-1, 1]) {
+      const work = new WheelWork(), hits = [];
+      stop({ side, at: .14, yaw: .04, each: (crew, car) => {
+        if (!car.serving) return;
+        for (let k = 0; k < 4; ++k) {
+          if (!work.step(k, car.corner[k], 1.75, {}, true)) continue;
+          const q = crew.corners[k];
+          hits.push([k, q.fire, Math.hypot(q.gun[9] - q.x - q.ox * .118, q.gun[10] - q.y, q.gun[11] - q.z - q.oz * .118)]);
+        }
+      }});
+      expect(hits).toHaveLength(8);
+      for (const [, firing, miss] of hits) {
+        expect(firing).toBe(1);
+        expect(miss).toBeLessThan(.015);
+      }
+    }
+  });
+
   const stance = { hip: 0.875, back: 0, lean: 0.03, left: [0.12, 0.13, 0.16, 0], right: [-0.12, 0.09, -0.16, 0] };
   it("spawns away from the origin with both resting hands on a valid rig", () => {
     const body = new Body();
@@ -218,6 +266,70 @@ describe("a pit stop", () => {
 });
 
 describe("a stop with a bent nose", () => {
+  it("counts a lifted sole against its floor and ignores absent carriers", () => {
+    const work = new WheelWork(), audio = { playRepair: vi.fn() };
+    const crew = new PitCrew(1, 1, true);
+    crew.wing.on = crew.wing.side = true;
+    const body = crew.people[15], shoe = body.feet[0], outgoing = crew.people[17].feet[0];
+    body.floor = .12;
+    const pose = (t, height) => {
+      shoe.y = body.floor + height;
+      shoe.t = outgoing.t = height > 0 ? .5 : 1;
+      outgoing.y = height * 4;
+      work.repair({ state: "servicing", serviceDuration: 5.05, serviceElapsed: t,
+        repairSec: 2.5, wingSwapActive: true }, audio, true, null, true, crew);
+    };
+    pose(1.5, .008); // a small shuffle on the raised lip
+    pose(1.7, 0);
+    expect(audio.playRepair).not.toHaveBeenCalled();
+    pose(2.1, .05);
+    pose(2.3, 0);
+    expect(audio.playRepair).toHaveBeenCalledExactlyOnceWith("step", true, { x: shoe.x, y: body.floor, z: shoe.z }, 0);
+  });
+
+  it.each([1, -1])("keeps the outgoing pair clear when the whole nose was lost on side %i", side => {
+    const work = new WheelWork(), actions = [];
+    const frame = { x: 318, y: 6.1, z: -14, c: Math.cos(-1.1), s: Math.sin(-1.1) };
+    const origin = new THREE.Vector3(frame.x, frame.y, frame.z);
+    let posed, steps = 0, carried = 0, miss = 0, closest = Infinity;
+    const audio = { playRepair(name, cockpit, position, index) {
+      if (name !== "step") { actions.push(name); return; }
+      expect(index).toBeLessThan(2);
+      const at = new THREE.Vector3().copy(position).sub(origin)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), 1.1);
+      const body = posed.people[15 + index];
+      const landing = body.feet.find(f => at.distanceTo(f) < .001);
+      expect(landing).toBeDefined();
+      expect(landing.y).toBeCloseTo(body.floor, 6);
+      ++steps;
+    } };
+    const last = 4.7;
+    stop({ side, hurt: true, missingNose: true, last, each(crew, car, t, elapsed) {
+      if (!(car.serving || car.released)) return;
+      posed = crew;
+      for (const i of [17, 18]) {
+        const b = crew.people[i];
+        for (const hand of b.hands) expect(hand.key).not.toBe("wing");
+        for (let j = 0; j < i; ++j) closest = Math.min(closest, far(b.hip, crew.people[j].hip));
+      }
+      if (!car.serving) return;
+      work.repair({ state: "servicing", repairSec: 2.5, serviceElapsed: elapsed,
+        serviceDuration: last, wingSwapActive: true }, audio, false, origin, true, crew, frame);
+      if (crew.wing.w > .42 && crew.wing.w < .88) {
+        for (const b of crew.people.slice(15, 17)) for (let k = 0; k < 2; ++k) {
+          expect(b.hands[k].key).toBe("wing");
+          miss = Math.max(miss, far(wrist(b, k), held(b.hands[k])));
+          ++carried;
+        }
+      }
+    } });
+    expect(actions).toEqual(["seat", "fasten"]);
+    expect(steps).toBeGreaterThan(0);
+    expect(carried).toBeGreaterThan(400);
+    expect(miss).toBeLessThan(.05);
+    expect(closest).toBeGreaterThan(.3);
+  });
+
   const ends = (U, half) => [1, -1].map((g) => [U.x + Math.cos(U.yaw) * g * half, U.y, U.z - Math.sin(U.yaw) * g * half]);
   for (const side of [1, -1]) it(`garages on the ${side > 0 ? "left" : "right"}: the old one goes, the new one comes, and both are in somebody's hands all the time`, () => {
     let miss = 0, close = 9, noses = 9, home = 9, road = 9, moved = 0;

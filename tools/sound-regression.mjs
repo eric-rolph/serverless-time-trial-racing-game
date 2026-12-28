@@ -3,6 +3,8 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { checkScore, validateScore } from "./score-check.mjs";
+import { checkService } from "./service-check.mjs";
+import { SERVICE } from "../worker/public/js/service-catalog.js";
 
 const port = Number(process.argv[2] ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
@@ -14,6 +16,24 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });
   await page.goto("http://127.0.0.1:" + port + "/js/audio.js");
+  // Exercise a cold tyre-only stop and a repair held by passing traffic
+  // with both the procedural fallback and the optional tool layer.
+  for (const hz of [44100, 48000]) {
+    const heard = new Set();
+    for (const [warm, repair, alternate] of [
+      [false, false], [false, true], [true, false], [true, true], [true, true, true],
+    ]) {
+      const r = await page.evaluate(checkService, {
+        hz, cabin: !repair || !!alternate, error: repair ? 2.06 : 0, damage: repair ? .99 : 0,
+        wait: repair && !alternate ? 1.15 : 0, warm, alternate,
+      });
+      assert.ok(r.mix.rms > .001 && Number.isFinite(r.mix.peak), "Missing tool bed");
+      assert.ok(r.bytes <= 2 * 1024 * 1024 && (r.bytes > 0) === warm, "Unexpected service bank");
+      for (const event of r.events) if (event.isolated > .0001) heard.add(event.id);
+      console.log(hz, warm ? "service recordings" : "service fallback", r.events.length, "events");
+    }
+    assert.deepEqual([...heard].sort(), Object.keys(SERVICE.service.clips).sort(), "Missing tool recordings");
+  }
   for (const [hz, fallback] of [[44100,false], [48000,false], [48000,true]]) {
     const result = await page.evaluate(async ({hz, fallback}) => {
       const {EngineAudio} = await import("/js/audio.js");

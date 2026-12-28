@@ -7618,6 +7618,7 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
 
   /** Zero-alloc helper resolving Box #27 wheel-gun world position & outward N2 exhaust direction for corners 0..3 (FL,FR,RL,RR). */
   const getPitCornerWorldPos = (cornerIdx, outPos = null, outDir = null) => {
+    if (pitStops?.nozzle(cornerIdx, outPos, outDir)) return true;
     const bpWorld = pitVisuals?.userData?.boxWorldPos;
     if (!bpWorld) return false;
     const yaw = pitVisuals.userData.boxYaw || 0;
@@ -7649,14 +7650,14 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
     return true;
   };
 
-  const setPitBoxState = (active, servicing = false, released = false, serviceProgress = undefined, cornerProg4 = null, compoundHex = null) => {
+  const setPitBoxState = (active, servicing = false, released = false, serviceProgress = undefined, cornerProg4 = null, compoundHex = null, job = null) => {
     const prog = (typeof serviceProgress === "number" && Number.isFinite(serviceProgress))
       ? THREE.MathUtils.clamp(serviceProgress, 0, 1)
       : (released ? 1.0 : (servicing ? 0.5 : 0.0));
     pitBoxUniform.value.set(active ? 1 : 0, servicing ? 1 : 0, released ? 1 : 0, prog);
     applyCornerProg(prog, cornerProg4);
     applyCompoundColor(compoundHex);
-    pitStops?.state(active, servicing, released, prog, cornerProg4, compoundHex);
+    pitStops?.state(active, servicing, released, prog, cornerProg4, compoundHex, job);
 
     // Smooth target pose for lollipop arm: down at 0.08 rad during service (0..0.86), raised -1.18 rad on 0.86..1.00 / release ("GO!")
     lollipopTargetRot = (released || (servicing && prog >= 0.86)) ? -1.18 : (servicing ? 0.08 : (active ? 0.0 : -0.45));

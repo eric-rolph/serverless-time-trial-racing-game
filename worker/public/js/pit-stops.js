@@ -9,7 +9,7 @@
 // that nothing is drawn twice. Timing and rules belong to pit-lane.js and ai-race.js. Without its files nothing appears
 // and `ready` stays false, so that whoever calls can keep what he showed before.
 import { PitFigures } from "./pit-figures.js";
-import { PitCrew, HUB_X, HUB_Z, SPARE_Y, STAND_YAW } from "./pit-crew.js";
+import { PitCrew, HUB_X, HUB_Z, NUT, SPARE_Y, STAND_YAW } from "./pit-crew.js";
 import { PitStaff } from "./pit-staff.js";
 import { THICK } from "./pit-room.js";
 import { warmTyre } from "./pit-garage.js";
@@ -164,8 +164,10 @@ export class PitStops {
   }
 
   // ---------------------------------------------------------------- what the game reports
-  state(active, serving, released, prog, corners, compound) {
+  state(active, serving, released, prog, corners, compound, job) {
     const b = this.box; b.active = !!active; b.serving = !!serving; b.released = !!released; b.prog = prog;
+    b.duration = serving ? job?.serviceDuration : undefined;
+    b.wingSwap = !released ? job?.wingSwapActive : undefined;
     for (let k = 0; k < 4; k++) b.corner[k] = corners?.[k] ?? prog;
     if (typeof compound === "string") b.compound = NAMES[compound.toUpperCase()] ?? compound.toLowerCase();
   }
@@ -344,10 +346,27 @@ export class PitStops {
     if (this.spare?.mesh && !b.serving && !b.released && (this.spare.next -= dt) <= 0) { this.spare.next = 0.4; car.hurt = car.z > -170 && car.z < 20 && Math.abs(car.x) < 9 && this._hurt(); } // they see it from far
     const order = this._order ?? [1, 0, 3, 2], W = this.playerWheels;
     if (b.serving && W) for (let k = 0; k < 4; k++) { const w = W[order[k]], B = this._base[k]; B.p.copy(w.position); B.q.copy(w.quaternion); this._into(w.position, car.wheels[k]); }
+    car.serviceDuration = b.duration;
+    car.wingSwap = b.wingSwap;
+    // Losing only a wing end still leaves a nose for the outgoing pair.
+    const nose = this.spare?.own?.[2];
+    car.missingNose = !!nose && (nose.parent !== this.player || !nose.visible);
     crew.update(dt, car); crew.draw(this.figures, 0, 0);
     for (let k = 0; k < 4; k++) { const r = this.reels[k]; this._hose(k, dt, crew.corners[k].gun, 0, 0, r[0], r[1], r[2], 0, crew.corners[k].e, false); }
     const dark = this.blob ??= this._scene().children.find((o) => o.name === "Contact shadow patch") ?? null; if (dark && b.serving) dark.material.opacity = Math.min(dark.material.opacity, 1 - 0.72 * clamp(car.lift / 0.08, 0, 1)); // the dark spots below the wheels belong to a car that stands on them
     this._playerWheels(crew, car, eye < PROPS); this._nose(crew, eye < 45); if (this.spare?.mesh) this.spare.mesh.castShadow = this.spare.wreck.castShadow = eye < 16;
+  }
+
+  // Called after the wheels have been posed and before the handoff.
+  // Use the moving hub even when the driver missed the painted marks.
+  nozzle(k, position, direction) {
+    const wheel = this.playerWheels?.[this._order?.[k]];
+    if (!this.box.serving || !wheel || !this.player || !position?.copy || !direction?.set) return false;
+    direction.set(k & 1 ? -1 : 1, 0, 0).applyQuaternion(this.player.quaternion);
+    position.copy(wheel.position).addScaledVector(direction, NUT);
+    direction.y += .28;
+    direction.normalize();
+    return true;
   }
 
   _base0() { // which of the four wheels stands where

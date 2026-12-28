@@ -334,6 +334,8 @@ export class PitLaneManager {
     return this.cornerProg;
   }
 
+  cornerSeconds(k) { return this._cornerDur[k]; }
+
   setBoxRequested(requested = true) {
     if (this.state === "servicing") return this.boxRequested;
     this.boxRequested = Boolean(requested);
