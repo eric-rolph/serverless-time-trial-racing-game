@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { RADIO } from "../worker/public/js/radio-catalog.js";
+import { EVENTS } from "../worker/public/js/event-catalog.js";
 import { FIELD } from "../worker/public/js/field-catalog.js";
 
 const [target = "8788", output, extra] = process.argv.slice(2);
@@ -13,10 +14,10 @@ assert.ok(target === "--live" || Number.isInteger(port) && port > 0 && port < 65
 const origin = target === "--live" ? "https://sttr-referee.ericrolph.workers.dev" : "http://127.0.0.1:" + port;
 const strategy = extra === "--advice";
 assert.ok(!extra || strategy);
-const catalog = strategy ? { ...FIELD, v_strategy: RADIO.v_strategy } : FIELD;
+const catalog = strategy ? { ...FIELD, ...EVENTS, v_strategy: RADIO.v_strategy } : FIELD;
 const hashes = {};
 for (const key of Object.keys(catalog)) {
-  const dir = key === "v_strategy" ? "radio" : "field";
+  const dir = key === "v_strategy" ? "radio" : Object.hasOwn(EVENTS, key) ? "events" : "field";
   const file = new URL("../worker/public/" + dir + "/" + key + ".mp3", import.meta.url);
   hashes[key] = createHash("sha256").update(await readFile(file)).digest("hex");
 }
@@ -37,7 +38,7 @@ function traceBanks(catalog) {
   const read = Response.prototype.arrayBuffer;
   Response.prototype.arrayBuffer = async function (...args) {
     const data = await read.apply(this, args);
-    const key = this.url.match(/\/(?:field|radio)\/([a-z0-9_-]+)\.mp3$/)?.[1];
+    const key = this.url.match(/\/(?:field|radio|events)\/([a-z0-9_-]+)\.mp3$/)?.[1];
     if (key && catalog[key]) {
       named.set(data, key);
       const digest = await crypto.subtle.digest("SHA-256", data);
@@ -97,7 +98,7 @@ async function visit(label) {
     const request = route.request(), url = new URL(request.url());
     if (request.method() !== "GET" || url.origin !== origin && !["data:", "blob:"].includes(url.protocol))
       return route.abort();
-    const key = url.pathname.match(/\/(?:field|radio)\/([a-z0-9_-]+)\.mp3$/)?.[1];
+    const key = url.pathname.match(/\/(?:field|radio|events)\/([a-z0-9_-]+)\.mp3$/)?.[1];
     if (key && Object.hasOwn(catalog, key)) {
       report.requests.push(key);
       if (failed) return route.abort("failed");
@@ -105,7 +106,7 @@ async function visit(label) {
     return route.continue();
   });
   page.on("response", response => {
-    if (/\/field\/[^/]+\.mp3$/.test(response.url()) || (strategy && /\/radio\/v_strategy\.mp3$/.test(response.url())))
+    if (/\/field\/[^/]+\.mp3$/.test(response.url()) || (strategy && /\/(?:radio\/v_strategy|events\/\w+)\.mp3$/.test(response.url())))
       report.responses.push([response.status(), new URL(response.url()).pathname]);
   });
   page.on("pageerror", error => report.errors.push(error.message.slice(0, 160)));
@@ -201,7 +202,7 @@ function check(report) {
   assert.ok(requests.length && requests.every(key => Object.hasOwn(hashes, key)));
   assert.ok(trace.calls > trace.plays.length, "missing non-field sounds");
   if (label === "unavailable") {
-    if (strategy) assert.ok(requests.includes("v_strategy"));
+    if (strategy) assert.ok(requests.includes("v_strategy") && requests.includes("drive"));
     assert.deepEqual(trace.decodes, []);
     assert.deepEqual(trace.plays, []);
     return;
@@ -212,6 +213,12 @@ function check(report) {
   for (const key of requests) assert.equal(trace.hashes[key], hashes[key], key);
   assert.ok(trace.plays.every(p => p.id && p.state === "running"));
   if (strategy) {
+    const events = trace.plays.filter(p => Object.hasOwn(EVENTS, p.key));
+    console.log(label, "gameplay events", events.map(p => p.id).join(" "));
+    assert.ok(events.some(p => p.key === "drive"), "Missing recorded drivetrain playback");
+    assert.ok(events.some(p => p.key === "signals"), "Missing race signals");
+    const memory = trace.decodes.filter(d => Object.hasOwn(EVENTS, d.key)).reduce((n, d) => n + d.bytes, 0);
+    assert.ok(memory <= 28 * 1048576, "Decoded event budget");
     const orders = trace.plays.filter(p => p.key === "v_strategy");
     assert.deepEqual(orders.map(p => p.id), [end.wet ? "v_strategy_box_wet" : "v_strategy_box_medium", "v_strategy_plan_off_b"]);
     assert.ok(orders[0].stopMs >= orders[0].ms && orders[0].stopMs <= orders[1].ms,

@@ -5,6 +5,7 @@ import { ContactRecordings } from "./contact-recordings.js";
 import { PANEL_DAMAGE_SPEED, isPanelRub } from "./contact-motion.js";
 import { SurfaceRecordings } from "./surface-recordings.js";
 import { ServiceRecordings } from "./service-recordings.js";
+import { EventRecordings } from "./event-recordings.js";
 import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
@@ -694,6 +695,7 @@ export class EngineAudio {
     this.contacts = new ContactRecordings(this);
     this.surfaces = new SurfaceRecordings(this);
     this.service = new ServiceRecordings(this);
+    this.events = new EventRecordings(this);
     this._nearRival = Infinity;
     this.tires = [{ rumble: 0 }, { rumble: 0 }, { rumble: 0 }, { rumble: 0 }]; // voices are added without a worklet
     this.prevComp = new Float32Array(4);
@@ -836,6 +838,7 @@ export class EngineAudio {
   resetMotion(keepRivals = false, keepIncident = false) {
     this.surfaces.clear();
     this.service.clear();
+    this.events.clear();
     if (!keepIncident) {
       this.incident?.clear();
       this.trackside.clear();
@@ -988,6 +991,7 @@ export class EngineAudio {
     this.contacts.clear();
     this.surfaces.clear();
     this.service.clear();
+    this.events.clear();
     clearInterval(this._timer); this._timer = 0;
     if (!this.ctx || this.ctx.state !== "running") return Promise.resolve();
     const g = this.toLimiter?.gain;
@@ -2429,6 +2433,7 @@ export class EngineAudio {
     this.contacts.sync();
     this.surfaces.sync();
     this.service.sync();
+    this.events.sync();
     if (air) this.menuBranch.wake(t);
     target(this.menuAir.gain, air, t, air ? Math.max(tau, 0.25) : FADE);
   }
@@ -2452,6 +2457,7 @@ export class EngineAudio {
       this.contacts.clear();
       this.surfaces.clear();
       this.service.clear();
+      this.events.clear();
     }
     this.scene = name;
     this.score = score;
@@ -2473,6 +2479,7 @@ export class EngineAudio {
     this._watchLoad(t);
     this.contacts.watch(t);
     this.surfaces.watch(t);
+    this.events.watch(t);
     // Silence costs nothing: ten seconds of it and the audio engine stops
     const heard = !this.muted && this.mix.master > 0 && (this._open > 0 || (this._menuLevel() > 0 && this.mix.crowd > 0) || this.musicOn);
     if (heard) this._quietSince = -1;
@@ -2805,6 +2812,7 @@ export class EngineAudio {
       this.contacts.clear();
       this.surfaces.clear();
       this.service.clear();
+      this.events.clear();
     }
     this._lx = px; this._ly = py; this._lz = pz;
     this._lfx = fx; this._lfy = fy; this._lfz = fz;
@@ -2896,6 +2904,7 @@ export class EngineAudio {
     if (!this.audible || this.still || !(sev > 0.02)) return;
     const p = this._readPos(pos);
     const struct = crashStruct(tag, 2);
+    if (kind !== "tail") this.events.object(struct, tag, sev, 0, p, kind === "collapse");
     const t = this.ctx.currentTime;
     if (this.incident) {
       if (!p) {
@@ -3263,6 +3272,7 @@ export class EngineAudio {
     if (t < this._radioClickAfter) return;
     this.radioBranch?.wake(t, 1);
     this._radioClickAfter = t + 0.035;
+    this.events.signal(opening ? "radioin" : "radioout");
     const nyq = nyquistCap(this.ctx);
     const nEnv = this.radioNoiseEnv;
     const tEnv = this.radioToneEnv;
@@ -3395,6 +3405,7 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     const nyq = nyquistCap(this.ctx);
     this.cueBranch?.wake(t, 1.5);
+    this.events.signal(isLightsOut ? "go" : "ready");
     const e1 = this.cueOsc1Env, f1 = this.cueOsc1Freq;
     const e2 = this.cueOsc2Env, f2 = this.cueOsc2Freq;
     cancel(e1, t);
@@ -3446,6 +3457,7 @@ export class EngineAudio {
     if (t < this._radioChimeAfter) return;
     this.radioBranch?.wake(t, 1);
     this._radioChimeAfter = t + 0.04;
+    if (kind === "pit_confirm") this.events.signal(kind);
     const nyq = nyquistCap(this.ctx);
     const e1 = this.rfChimeEnv1, f1 = this.rfChimeFreq1;
     const e2 = this.rfChimeEnv2, f2 = this.rfChimeFreq2;
@@ -3608,6 +3620,7 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     if (t < this._pitKlaxonAfter) return;
     this._pitKlaxonAfter = t + 1.2;
+    this.events.signal("klaxon");
     this.klaxonBranch?.wake(t, 1);
     this.trackBranch?.wake(t, 1.5);
     const nyq = nyquistCap(this.ctx);
@@ -3650,6 +3663,7 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     const nyq = nyquistCap(this.ctx);
     this.cueBranch?.wake(t, 1.5);
+    this.events.signal(kind);
     const e1 = this.cueOsc1Env, f1 = this.cueOsc1Freq;
     const e2 = this.cueOsc2Env, f2 = this.cueOsc2Freq;
     cancel(e1, t);
@@ -3877,6 +3891,7 @@ export class EngineAudio {
     this.contacts.sync();
     this.surfaces.sync();
     this.service.sync();
+    this.events.sync();
     if (!this.muted && this._dozing) this._wake();
     this.resetMotion();
     if (this.ctx) {
@@ -4052,6 +4067,7 @@ export class EngineAudio {
     const mat = rawMat >= 0 && rawMat <= 6 ? rawMat : 2;
     // Per-material 35 ms debounce + max 6 concurrent transient crash bursts
     if (t < this._impactMatAfter[mat]) return;
+    this.events.object(crashStruct(tag, mat), tag, sev, pan, null, false, dry);
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
@@ -4434,6 +4450,7 @@ export class EngineAudio {
     const t = ctx.currentTime;
     if (t < this._blowoutAfter) return;
     this._blowoutAfter = t + 0.12;
+    this.events.blowout(pan, amp);
 
     const nyq = nyquistCap(ctx);
     const bus = this._makeEventBus(pan, this.impactBus, null, -1, 0, 0.85);
@@ -4542,6 +4559,7 @@ export class EngineAudio {
     const slot = this._claimSlot(this._detachSlots, t, dur);
     if (slot < 0) return;
     this._detachAfter[cat] = t + 0.040;
+    this.events.detach(kind, pan);
 
     const bus = this._makeEventBus(pan, this.impactBus, this._detachSlots, slot, t + dur, 0.85);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
@@ -4588,12 +4606,13 @@ export class EngineAudio {
    * Lightweight, rate-limited (max 1 every 45 ms) high-presence (+5 dB) stereo clatter/skitter
    * when detached wings, wheels, bollards, or tires bounce across the asphalt.
    */
-  debrisBounce(intensity, material = 1, pan = 0) {
+  debrisBounce(intensity, material = 1, pan = 0, wing = false) {
     const amp = clamp(finite(intensity, 0), 0, 1);
     if (!this.audible || !(amp > 0.02)) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
     if (t < this._debrisAfter) return;
+    this.events.bounce(wing, amp, pan);
     const rawMat = Math.round(finite(material, 1));
     const mat = rawMat >= 0 && rawMat <= 6 ? rawMat : 1;
     const slotDur = mat === 0 ? 0.055 : 0.050;
@@ -4644,6 +4663,7 @@ export class EngineAudio {
     const rad = clamp(finite(radiator, 0), 0, 1);
     const eng = clamp(finite(engine, 0), 0, 1);
     const spd = clamp(finite(speed, 0), 0, 130);
+    this.events.damage(s, rad, eng, spd);
     this._damageScrape = s;
     this._damageRadiator = rad;
     this._damageEngine = eng;
@@ -5026,6 +5046,7 @@ export class EngineAudio {
     if (!allowRevOnGrid && gear != null && this.prevGear != null && gear !== this.prevGear && playbackRate <= 1.5) {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
+      if (!idle) this.events.shift(this.prevGear, gear, throttle, rpm);
       this.shiftCut(gear > 0 && gear < this.prevGear);
     }
     this.prevGear = allowRevOnGrid ? 0 : gear;
@@ -5042,6 +5063,7 @@ export class EngineAudio {
         if (rpm > 6000) this.burst(720, 0.42 * rev * liftTrim, 0.076, 0.74, 0.089, exhaustPopDest);
         this.lastPopIntensity = Math.max(this.lastPopIntensity, clamp(0.55 + 0.45 * rev, 0, 1.25));
         this.popAfter = t + 0.24;
+        if (!idle) this.events.lift(rpm, rev);
       }
       this.liftArmed = false;
     }
@@ -5556,6 +5578,7 @@ export class EngineAudio {
       const stretch = fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84));
       const brakeBite = stretch * (1 - .86 * pressure);
       const lateral = Math.abs(lat);
+      this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle);
       const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(lateral, 1, 1.45));
       const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .29));
@@ -5572,6 +5595,8 @@ export class EngineAudio {
       if (front) frontPeak = Math.max(frontPeak, cornerSlips[c]);
       else rearPeak = Math.max(rearPeak, cornerSlips[c]);
     }
+
+    this.events.motion(t, speed, gear, throttle, line, idle, broken);
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
     if (this.brakeBus) {

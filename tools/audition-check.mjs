@@ -27,7 +27,8 @@ try {
   for (const file of ["coverage.csv", "catalog.json"]) {
     const r = await fetch(new URL(file, page.url()));
     assert.ok(r.ok);
-    const hash = buf => createHash("sha256").update(buf).digest("hex");
+    const hash = buf => createHash("sha256").update(file.endsWith(".csv") ?
+      Buffer.from(buf).toString("utf8").replaceAll("\r\n", "\n") : buf).digest("hex");
     assert.equal(hash(new Uint8Array(await r.arrayBuffer())), hash(await readFile(new URL("../worker/public/listen/" + file, import.meta.url))), file);
   }
   const inventory = await page.evaluate(async all => {
@@ -65,10 +66,10 @@ try {
   assert.equal(inventory.count, 1257);
   assert.equal(inventory.unique, inventory.count);
   assert.equal(inventory.banks, 406);
-  assert.equal(inventory.direct, 141);
+  assert.equal(inventory.direct, 451);
   if (process.argv.includes("--all")) assert.equal(inventory.measured, inventory.count);
   await page.selectOption("#use", "direct");
-  assert.match(await page.textContent("#count"), /141 sounds/);
+  assert.match(await page.textContent("#count"), /451 sounds/);
   await page.selectOption("#use", "");
   for (const kind of ["Dialogue", "Shots", "Loops", "Sequences"]) {
     await page.selectOption("#kind", kind);

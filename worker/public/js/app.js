@@ -8679,7 +8679,7 @@ let lastPartFlags = 0;
 let lastCrackLevel = 0;
 
 const _impAudioCb = {
-  onBounce: (intensity, material, pan) => audio.debrisBounce?.(intensity, material, pan),
+  onBounce: (intensity, material, pan, wing) => audio.debrisBounce?.(intensity, material, pan, wing),
   onPartDetach: (partName, pan) => audio.partDetach?.(partName, pan),
 };
 

@@ -319,6 +319,7 @@ export class SurfaceRecordings {
           // The front tyre clears a channel for the rear. Let the rear
           // still throw spray, with one bow wave per side and puddle.
           if (this.shot(w, WATER, t, gain * .63 * spray * w.pool, hit, 4900)) {
+            a.events?.splash(side, spray * w.pool * priority);
             this.bow[side] = state.tick + 400 * (.10 + 2.6/speed);
           }
         } else if (edge !== w.edge && (w.loaded || shortHop)) {
