@@ -221,6 +221,11 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     for (const [key, row] of Object.entries(g.limbSpace)) {
       if (key.startsWith("stand-")) assert(!row.inside, "clear the knees and shins during " + key);
     }
+    const banner = g.banners;
+    assert(banner.measured > 20000 && banner.pin < .001 && banner.reach < .565,
+      "keep the four grips on the banner and its hem inside the carriers' row");
+    assert(banner.low < 1.4 && banner.peak > 1.80 && banner.jerk < .05,
+      "raise the banner above head level without snapping");
     for (const {pressure, headRoom, wrist, straight} of [g.flags, g.umbrellas]) {
       assert(straight < .0001 && wrist <= .31 && headRoom > .14, "keep handles straight, out of faces, with a reachable wrist");
       assert(pressure.measured > 5000 && pressure.maxGapMm < 4 && pressure.maxPenetrationMm < 4,

@@ -1129,10 +1129,16 @@ void crowdDrive(float seed, int fl, float scl) {
   gHold = (1.0 - smoothstep(0.1, 0.4, afraid)) * (1.0 - smoothstep(0.75, 1.0, gPut));        // flags and banners are dropped when there is danger
   if (holder) {
     float high = smoothstep(0.10, 0.45, excite + 0.18 * sin(t * 0.23 + h1 * 20.0)) * (1.0 - still), b1 = 0.05 * sin(t * 1.7 + h2 * 6.28);
-    // End the lift in front of the brim. An elbow straight above the head
-    // lets the dangling cloth fall back through the face and forearm.
-    vec4 grip = mix(vec4(0.99 + b1, 0.055, 1.07, 0.0), vec4(2.49 + b1, 0.055, 0.30, 0.0), high);
-    grip = mix(grip, vec4(0.94, 0.055, 0.42, 0.0), smoothstep(0.0, 0.5, gPut));
+    // Lift along the face, rather than sweeping an outstretched arm
+    // through the row in front. Solve shoulder and elbow for the hand
+    // on the hem. Leave room for cap brims as the bottom edge rises.
+    float height = mix(-.115, .458, high) + .34 * b1;
+    float forward = .337 + .021 * high - .28 * b1;
+    float arm = C_FARM + .045;
+    float reach2 = height * height + forward * forward;
+    float bend = acos(clamp((reach2 - C_UARM * C_UARM - arm * arm) / (2.0 * C_UARM * arm), -.995, .995));
+    float raise = atan(forward, -height) - atan(arm * sin(bend), C_UARM + arm * cos(bend));
+    vec4 grip = vec4(raise, .055, bend, 0.0);
     gFilm = 0.0;
     gArmL = mix(gArmL, grip, gHold); gArmR = mix(gArmR, grip, gHold);
     float free = 1.0 - gHold;
@@ -1378,6 +1384,9 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   if (!openGround && !wheels) {
     float seated = ${SEAT_SETBACK} * (1.0 - seatRise) / scl;
+    // With a shared banner the carriers stand close to their own seat.
+    // Join the escape lane as they put it away and take their first step.
+    if (holder) seated += .18 * seatRise * (1.0 - smoothstep(0.0, .34, shift)) / scl;
     gHip.z -= seated; gAnkL.z -= seated; gAnkR.z -= seated;
     // Tuck the elbows as people file across the seats. The step delays
     // differ, so their shoulders are closest while turning and stopping.
@@ -1687,7 +1696,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       vec3 co = gHip + vec3(0.0, C_HIP + C_WAIST, 0.0);
       vec3 sh = vec3(sg * C_SHX * (1.0 - 0.09 * slight + 0.12 * girth * (1.0 - slight)), C_SHY, 0.0);
 #ifndef CROWD_FAR
-      if (gClose && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY} || chain == ${CH.BANNER})) {
+      if (gClose && ((fl & ${F.BANNER}) == 0 || gHold < 1.0) && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY} || chain == ${CH.BANNER})) {
         // The forearm folds inwards only once the elbow is in front of
         // the ribs. A fuller waist needs a wider swing and earlier lift.
         float wide = mix(max(step(0.13001, girth) * (1.0 - slight), 0.33 * slight), 0.58, kid);
@@ -2088,10 +2097,10 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float fold = (1.0 - 0.93 * smoothstep(0.1, 0.7, gPut)) * gHold;
         float seat = p.x - w * ${PALM_SPAN}, sag = 1.0 - seat * seat / ${BANNER_HALF * BANNER_HALF};
         float ph = uCrowdFlagPhase * 1.9 + seed * 20.0 + aUv.x * 9.0;
-        float wave = (0.014 * sag - 0.063 * p.y) * fold;
+        float wave = (0.014 * sag - 0.040 * p.y) * fold;
         q = vec3(seat + w * hand.x, hand.y + (p.y - 0.045 * sag) * fold,
-                 hand.z + 0.015 - 0.13 * p.y * fold + sin(ph) * wave);
-        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.13 + 0.063 * sin(ph), 1.0));
+                 hand.z + 0.015 - 0.088 * p.y * fold + sin(ph) * wave);
+        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.088 + 0.040 * sin(ph), 1.0));
         float k = float((kinds >> 4) & 3);
         vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
       } else if (chain == ${CH.CANOPY}) {

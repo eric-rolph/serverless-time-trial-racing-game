@@ -833,13 +833,77 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     return {pressure, skinGap, headRoom, wrist, straight};
   }
   const flags = shafts(false), umbrellas = shafts(true);
+  const banners = checkBanners(probe, source);
   let lips;
   if (fit) {
     const { LIP_Y, LIP_Z } = await import("/js/people-lips.js");
     lips = LIP_Y.map((y, i) => [y, LIP_Z[i]]);
   }
   rim.transfer = checkWheelTransfer(probe, source);
-  return { closestArm, limbSpace, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+  return { closestArm, limbSpace, banners, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+}
+
+// Four hands and a separate draw of the whole banner. Follow the cloth
+// from chest height through the lift. Local +Z points toward the lower
+// row. The front of this tread is 0.56 * 1.06 m from the row origin.
+function checkBanners(probe, source) {
+  const count = 28, stride = 4 + 11 * 3, half = 1.5 * .635;
+  const draw = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gCurl);", count * stride);
+  const pos = [], part = [], roots = [], flags = [], kinds = [];
+  for (let i = 0; i < count; i++) {
+    const seed = (i + .367) / count;
+    function vertex(x, group, body) {
+      roots.push(x, 0, 0, 0);
+      flags.push(seed, group, 2048 | 4 | 8 | 1 | (body % 2 ? 262144 : 0), 1);
+      kinds.push(0, body << 15, 0, 0);
+    }
+    for (const s of [-1, 1]) for (const hand of [-1, 1]) {
+      vertex(s * half, (s + 1) / 2, (i + (s + 1)) % 7);
+      pos.push(0, -.615, 0, 1);
+      part.push(hand > 0 ? 2 : 3, 1, 3, 0);
+    }
+    for (let row = 0; row < 3; row++) for (let col = -5; col <= 5; col++) {
+      const span = Math.max(-1, Math.min(1, col / 3)), palm = col - 4 * span;
+      vertex(0, .5, 0);
+      pos.push(span * half + palm * .22, -.29 * row, 0, 1);
+      part.push(10, palm, 17, 10);
+    }
+  }
+  draw.set("position", pos);
+  draw.set("aPart", part);
+  draw.set("iA", roots);
+  draw.set("iB", flags);
+  draw.set("iD", [0, 0, 60, 2048 * 4097]);
+  draw.set("iE", kinds);
+  draw.uniform("uCrowdLod", 200, 300, 400, 0);
+  for (let i = 0; i < 4; i++) draw.uniform("uCrowdCars[" + i + "]", 0, -9999, 0, 0);
+  let measured = 0, reach = 0, low = 10, peak = 0, pin = 0, jerk = 0;
+  const columns = [0, 2, 8, 10];
+  for (const detail of [-1, 3]) {
+    draw.uniform("uCrowdKind", detail);
+    let previous;
+    for (let step = 0; step <= 96; ++step) {
+      draw.uniform("uCrowdCheer", step / 80);
+      draw.uniform("uCrowdFlagPhase", step / 24);
+      const out = draw.sample(7 + step / 30);
+      for (let i = 0; i < count; ++i) {
+        const start = i * stride * 4;
+        for (let j = start + 16; j < start + 4 * stride; j += 4) {
+          reach = Math.max(reach, out[j + 2]);
+          if (previous) jerk = Math.max(jerk, Math.hypot(out[j]-previous[j], out[j+1]-previous[j+1], out[j+2]-previous[j+2]));
+        }
+        for (let hand = 0; hand < 4; ++hand) {
+          const a = start + hand * 4, b = start + (4 + columns[hand]) * 4;
+          low = Math.min(low, out[b+1]);
+          peak = Math.max(peak, out[b+1]);
+          pin = Math.max(pin, Math.hypot(out[a]-out[b], out[a+1]-out[b+1], out[a+2]+.015-out[b+2]));
+          measured++;
+        }
+      }
+      previous = out;
+    }
+  }
+  return { measured, reach, low, peak, pin, jerk };
 }
 
 // Two GP front-row riders turning out of their bays, the second one
