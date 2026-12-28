@@ -1,7 +1,7 @@
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
-import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
+import { cornerPractice, prepareCorner, primeCornerRetry, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
 import { REJECTION_DETAIL_MAP, FLAG_LABELS, claimProblem, formatRejection } from "./rejection.js";
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
@@ -23,6 +23,7 @@ import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { gearLabel, rimDeg } from "./onboard-motion.js";
+import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { LocalRaceRecorder, incidentList, raceTime } from "./race-incidents.js";
@@ -81,7 +82,7 @@ import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
 import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
-import { playerPitRejoin } from "./pit-strategy.js";
+import { playerPitRejoin, playerStopWindow } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
 import { careerRaceResult } from "./career.js";
@@ -968,6 +969,7 @@ function blitVirtualMirror() {
 const TIRE_LABELS = ["FL", "FR", "RL", "RR"];
 const tireEls = ["fl", "fr", "rl", "rr"].map((p) => document.querySelector(`#tireTemps .wheel.${p}`));
 const tireNumEls = tireEls.map((el) => el?.querySelector(".tNum") ?? null);
+const discEls = tireEls.map(el => el?.querySelector(".disc"));
 const tireBrkGlowEls = tireEls.map((el) => el?.querySelector(".brkGlow") ?? null);
 const tireRingEls = tireEls.map((el) => el?.querySelector(".tRing") ?? null);
 const tireCoreEls = tireEls.map((el) => el?.querySelector(".tCore") ?? null);
@@ -1909,6 +1911,7 @@ const pmCompPillsEl = $("pmCompPills");
 const pmRepairEl = $("pmRepair");
 const plannedWork = { repairSec: 0, wingSwapActive: false };
 const pmLimPillsEl = $("pmLimPills"), pmPowerPillsEl = $("pmPowerPills");
+const pmWindowEl = $("pmWindow");
 const pmRejoinEl = $("pmRejoin");
 const pmRejoinLossEl = $("pmRejoinLoss");
 const pmRejoinPosEl = $("pmRejoinPos");
@@ -2127,7 +2130,7 @@ let _mfdPage = 0;
 let _mfdPageDirty = false;
 let _prevCarTelTimeSec = 0;
 let _ersSoc = 0.85;
-let _ersMode = "BAL", _ersHold = 0;
+let _ersMode = "BAL";
 let _warnLeft = 0;
 let _warnRight = 0;
 let _warnRear = 0;
@@ -2768,7 +2771,7 @@ function renderPitHud(snap) {
     limitTxt = `${snap.speedLimitKmh} km/h`;
     const dAlong = snap.boxDeltaAlong ?? 0;
     const dM = Math.round(dAlong);
-    const overshot = snap.serviceEnabled && !pitMgr.servicedThisVisit && dAlong < -2.2 && dAlong > -14;
+    const overshot = snap.serviceEnabled && !snap.servicedThisVisit && dAlong < -2.2 && dAlong > -14;
     if (overshot) {
       badge = "Your box";
       msg = "Too far, reverse";
@@ -2777,7 +2780,7 @@ function renderPitHud(snap) {
       msg = dM > 2 ? `Your box in ${dM} m` : (dM < -4 ? "Pit exit" : "Approaching box");
       if (snap.speedingWarn) cls = "warn";
     }
-    if (snap.serviceEnabled && !pitMgr.servicedThisVisit && dAlong <= 32 && dAlong >= -6) {
+    if (snap.serviceEnabled && !snap.servicedThisVisit && dAlong <= 32 && dAlong >= -6) {
       showAlign = true;
       const latLeft = (snap.boxDeltaZ || 0) * (snap.sideOut || 1);
       if (latLeft > 0.35) { steerTxt = "◄ Left"; steerOff = true; }
@@ -3231,10 +3234,14 @@ function togglePitMfd(force = undefined) {
   return pitMfdOpen;
 }
 
-function setPitRejoinDisplay(lossTxt, posTxt) {
-  const key = `${lossTxt}|${posTxt}`;
+function setPitRejoinDisplay(lossTxt, posTxt, windowTxt = "") {
+  const key = `${lossTxt}|${posTxt}|${windowTxt}`;
   if (key === _lastPitRejoinText) return;
   _lastPitRejoinText = key;
+  if (pmWindowEl) {
+    pmWindowEl.hidden = !windowTxt;
+    pmWindowEl.textContent = windowTxt;
+  }
   if (pmRejoinLossEl && pmRejoinPosEl) {
     pmRejoinLossEl.textContent = lossTxt;
     pmRejoinPosEl.textContent = posTxt;
@@ -3279,8 +3286,17 @@ function updatePitRejoinEstimate(nowMs, force = false) {
   const ahead = _lastRejoinAheadGapSec <= _lastRejoinBehindGapSec;
   const near = ahead ? rej.aheadRival : rej.behindRival;
   const side = ahead ? "behind" : "ahead of";
-  const gapTxt = near ? `, ${near.gapSec.toFixed(1)} s ${side} ${near.code}` : ", nobody near";
-  setPitRejoinDisplay(`A stop costs ${rej.pitLossSec.toFixed(1)} s`, `You come out P${rej.rejoinPos}${gapTxt}`);
+  const gapTxt = near ? ` · ${near.gapSec.toFixed(1)} s ${side} ${near.code}` : " · clear track";
+  const pos = aiRace.getStandings().find(r => r.isPlayer)?.pos ?? rej.rejoinPos;
+  const delta = pos - rej.rejoinPos;
+  const change = delta ? (delta > 0 ? "+" : "−") + Math.abs(delta) : "±0";
+  const wear = Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3));
+  const next = plannedPitCompound();
+  const plan = playerStopWindow(aiRace, wear, next === "W" ? "W" : _playerActiveCompound, next);
+  const advice = pitMgr.boxRequested ? "Stopping this lap"
+    : !plan ? "" : plan.closed ? "Last stop window passed" : plan.finish ? "Tyres to finish"
+    : `Pit L${plan.start}${plan.end > plan.start ? "–" + plan.end : ""}${plan.another ? " · 2+ stops likely" : " · tyre estimate"}`;
+  setPitRejoinDisplay(`Stop +${rej.pitLossSec.toFixed(1)} s`, `Rejoin P${rej.rejoinPos} (${change})${gapTxt}`, advice);
 }
 
 function toggleRelativeBox(force = undefined) {
@@ -4164,7 +4180,7 @@ const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), flagClipEl = $("fl
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
 const fixedCockpitFovEl = $("fixedCockpitFov");
-const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion");
+const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
 const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
@@ -5527,6 +5543,7 @@ online = onlineRoom({
   },
   enabled: () => !started && !wet && !graphicsLost && !document.body.classList.contains("loading"),
   async prepare(r) {
+    if (r.isMulti && finishFilm) closeFinishFilm();
     if (pastCircuit) throw Error("Replay only on past circuits.");
     audio.start();
     await warmUp();
@@ -5541,10 +5558,11 @@ online = onlineRoom({
     qualifyingForRace = freeRun = false;
     await resetRun({ countdownMs: 3200 });
     if (online.race !== r || r.phase === "void") throw Error("Race cancelled.");
-    const world = new OnlineWorld(confirmedSims ?? sims, track, r.revision);
+    const lane = r.isMulti ? ambience.userData.pitLane : null;
+    const world = new OnlineWorld(confirmedSims ?? sims, track, r.revision, lane);
     let fieldWorld = world;
     if (confirmedSims) {
-      const predictWorld = new OnlineWorld(sims, track, r.revision);
+      const predictWorld = new OnlineWorld(sims, track, r.revision, lane);
       const Rollback = r.isMulti ? OnlineMultiRollback : OnlineRollback;
       r.rollback = new Rollback(world, predictWorld, r.seat);
       fieldWorld = predictWorld;
@@ -5573,7 +5591,7 @@ online = onlineRoom({
     document.body.classList.add("onlineRace");
     document.body.classList.toggle("practiceGrid", !!r.practice);
     countdownMs = countdownTotalMs = Math.max(1, r.remaining);
-    $("lapLabel").textContent = r.practice ? "AI practice" : r.cars === 4 ? "Online race" : "Online duel";
+    $("lapLabel").textContent = r.practice ? "AI practice" : r.cars > 2 ? "Online race" : "Online duel";
     releaseSession();
   },
   finish(r, openResults) {
@@ -6701,6 +6719,7 @@ function restartSession() {
 function endCorner(result) {
   frozen = true;
   ffb?.neutral();
+  primeCornerRetry(drill);
   const clean = result === "Complete";
   const target = drill.finish - drill.start;
   const time = ticks.length;
@@ -7050,6 +7069,7 @@ function loadForceSettings() {
   $("ffbGain").value = String(gain);
   $("ffbScale").value = String(maxNm);
   $("ffbInvert").checked = invert;
+  $("ffbPure").checked = saved?.pureRack === true;
   if ($("ffbMinForce")) $("ffbMinForce").value = String(minForce);
   if ($("ffbDamping")) $("ffbDamping").value = String(damping);
   if ($("ffbGyro")) $("ffbGyro").value = String(gyro);
@@ -7061,6 +7081,8 @@ function syncForceSettings(persist = true) {
   const gain = Number.isFinite(rawGain) ? Math.max(0, Math.min(1.5, rawGain)) : 0.3;
   const maxNm = Number.isFinite(rawMax) ? Math.max(5, Math.min(50, Math.round(rawMax * 10) / 10)) : 18;
   const invert = $("ffbInvert").checked;
+  const pureRack = $("ffbPure").checked;
+  $("ffbGyro").disabled = pureRack;
   const minForce = $("ffbMinForce") ? Math.max(0, Math.min(20, Number($("ffbMinForce").value) || 0)) : 0;
   const damping = $("ffbDamping") ? Math.max(0, Math.min(200, Number($("ffbDamping").value) || 0)) : 100;
   const gyro = $("ffbGyro") ? Math.max(0, Math.min(200, Number($("ffbGyro").value) || 0)) : 100;
@@ -7069,11 +7091,11 @@ function syncForceSettings(persist = true) {
   $("scaleNm").value = `${Number.isInteger(maxNm) ? maxNm : maxNm.toFixed(1)} N·m`;
   if ($("ffbMinForceVal")) $("ffbMinForceVal").value = minForce + "%";
   if ($("ffbDampingVal")) $("ffbDampingVal").value = damping + "%";
-  if ($("ffbGyroVal")) $("ffbGyroVal").value = gyro + "%";
+  if ($("ffbGyroVal")) $("ffbGyroVal").value = pureRack ? "Off" : gyro + "%";
   if ($("hapticsGainVal")) $("hapticsGainVal").value = hapticsPct + "%";
   haptics.setIntensity?.(hapticsPct / 100);
   dualSense?.setIntensity?.(hapticsPct / 100);
-  if (persist) storageSet(FFB_KEY, JSON.stringify({ gain, maxNm, invert, minForce, damping, gyro, hapticsPct }));
+  if (persist) storageSet(FFB_KEY, JSON.stringify({ gain, maxNm, invert, minForce, damping, gyro, pureRack, hapticsPct }));
   if (!ffb) return;
   ffb.gain = gain;
   ffb.maxNm = maxNm;
@@ -7081,6 +7103,7 @@ function syncForceSettings(persist = true) {
   ffb.minForce = minForce / 100;
   ffb.dampingGain = damping / 100;
   ffb.gyroGain = gyro / 100;
+  ffb.pureRack = pureRack;
   ffb.release();
 }
 loadForceSettings();
@@ -7118,6 +7141,7 @@ $("ffbAutoBtn").addEventListener("click", () => {
 $("ffbGain").addEventListener("input", () => syncForceSettings());
 $("ffbScale").addEventListener("input", () => syncForceSettings());
 $("ffbInvert").addEventListener("change", () => syncForceSettings());
+$("ffbPure").addEventListener("change", () => syncForceSettings());
 $("ffbMinForce")?.addEventListener("input", () => syncForceSettings());
 $("ffbDamping")?.addEventListener("input", () => syncForceSettings());
 $("ffbGyro")?.addEventListener("input", () => syncForceSettings());
@@ -8009,7 +8033,8 @@ let _lastQualityTier = 0;
 let _lastQualityTierChangeAt = -Infinity;
 let _lastSubBumpstop = 0;
 let raceLapStartTicks = 0;
-let chaseRoll = 0, chasePitch = 0, chaseLonSpring = 0, chaseBuffetPhase = 0;
+const chase = chaseFrame();
+let chaseRoll = 0, chasePitch = 0, chaseBuffetPhase = 0;
 let chaseCanopyPull = 0, chaseCanopyLift = 0;
 const _wheelSteer = new Float32Array(4);
 const _wheelLocals = [
@@ -8066,7 +8091,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
 };
 const _audioExtras = {
@@ -8890,7 +8915,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       else audio.beep(880, 260, "sine", 0.16);
       if (!drill) crowdLife?.notify?.("lights_out");
       cockpitFeel.triggerLaunch?.(launchQuality);
-      chaseLonSpring -= 0.42;
       haptics.triggerPulse?.(0.55, 0.35, 95);
       ambience.userData.setStartLights?.(0, false);
       syncStartGantry(0, true, true);
@@ -9037,7 +9061,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
             ? Math.max(0, Math.min(1, (-Math.min(sr0, sr1) - 0.13) / 0.24)) : 0;
         }
         leaveTyreMarks(track, aiRace, false, pw, curr, sim, lastBrake,
-          pitMgr.onPitAsphalt || playerCarTaken(), lighting.wetness, netField?.trails);
+          (pw.pits?.[match.seat]?.onPitAsphalt ?? pitMgr.onPitAsphalt) || playerCarTaken(), lighting.wetness, netField?.trails);
         const rackNm = sim.ffbTorque();
         lastRackNm = rackNm;
         const lockDeg = input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG;
@@ -10267,7 +10291,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     referenceLine.visible = !viewer && !_hurtShown && !carGivenUp && drivingLineEl.checked;
     if (referenceLine.visible) referenceLine.userData.showAhead(curr.lapProgress);
   }
-  const pitSnap = pitMgr.snapshot();
+  const drivingPit = online?.race?.rollback?.world.pits?.[online.race.seat] ?? pitMgr;
+  const pitSnap = drivingPit.snapshot();
   poseGroup(car, prev, curr, alpha);
   if (online?.race?.rollback && online.race.phase === "live") {
     online.race.rollback.applyOffset(car, online.race.seat);
@@ -10382,8 +10407,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   updateShadow(wheelMeshes, curr.tick === 0 || heldPlayerCar() !== null, lighting.wetness);
 
-  // Pit-entry warning klaxon on rising edge of pitMgr.inPitZone + 10-person pit crew 4-corner sync, stereo air guns & N2 puffs!
-  const inPitZoneNow = started && !viewer && Boolean(pitMgr.inPitZone);
+  // Pit-entry warning klaxon on rising edge of drivingPit.inPitZone + 10-person pit crew 4-corner sync, stereo air guns & N2 puffs!
+  const inPitZoneNow = started && !viewer && Boolean(drivingPit.inPitZone);
   if (inPitZoneNow && !_prevInPitZone) {
     audio.playPitKlaxon?.();
   }
@@ -10394,8 +10419,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const isRel = pitSnap.state === "released";
     const isAct = isServ || isRel || pitSnap.state === "in_pit_lane" || pitSnap.state === "in_box";
     const servProg = isServ ? Math.max(0, Math.min(1, pitSnap.serviceProgress ?? 0)) : (isRel ? 1 : 0);
-    const cornerProg = pitMgr.getCornerProgress?.() ?? null;
-    const pitComp = plannedPitCompound();
+    const cornerProg = drivingPit.getCornerProgress();
+    const pitComp = drivingPit === pitMgr ? plannedPitCompound() : "M";
     syncPitBox3D(isAct, isServ, isRel, servProg, cornerProg, pitComp);
     if (isServ && cornerProg) {
       const inCockpitAudio = isCockpitLike(cameraMode);
@@ -10414,7 +10439,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     }
   }
-  const limActiveNow = started && !viewer && Boolean(pitMgr.limiterActive);
+  const limActiveNow = started && !viewer && Boolean(drivingPit.limiterActive);
   if (limActiveNow !== _prevPitLimiter) {
     _prevPitLimiter = limActiveNow;
     audio.playTelemetryChime?.("pit_limiter");
@@ -10481,6 +10506,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // (car group position/quaternion) + physics-derived simulator-grade head/neck
   // suspension motion & vestibulo-ocular horizon lock (zero physics coupling).
   const stable = cameraLockEl.checked;
+  const chaseAmount = stable ? 0 : chaseMotionEl.valueAsNumber / 100;
   const horizonLockVal = horizonLockEl ? Number(horizonLockEl.value) / 100 : 0.65;
   const headMotionVal = headMotionEl ? Number(headMotionEl.value) / 100 : 0.65;
   const viewerRack = viewer ? sim.ffbTorque?.() : 0;
@@ -10542,7 +10568,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.steer = lastSteer;
   _feelParams.gear = gearNow;
   _feelParams.rackNm = rackNow;
-  const visualOffTrack = lastOffTrack && !pitMgr.onPitAsphalt;
+  const visualOffTrack = lastOffTrack && !drivingPit.onPitAsphalt;
   _feelParams.offTrack = visualOffTrack;
   _feelParams.idle = (idle && !gridRevNow) || !started || photo.active;
   _feelParams.horizonLock = horizonLockVal;
@@ -10562,9 +10588,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelShock.bumpstop = 0;
   _feelShock.asymVel = 0;
 
-  // The kernel moves the wing: show what it does, in a time trial too.
-  // A recorded lap has no wing in its tape, so there it is worked out from the pedals.
-  const drsActive = viewer ? viewer.recording.tape.drsOpen?.() > .5 : !idle && sim.drsOpen() > .5;
+  // Both live and recorded laps carry the actuator position. The threshold
+  // drives the indicator only. Applying a second servo here would lag the car.
+  const wingPosition = viewer ? viewer.recording.tape.drsOpen?.() : started ? sim.drsOpen() : 0;
+  const drsActive = wingPosition > .5;
   if (isLiveAiRace() && !viewer) {
     aiRace.setPlayerDrs(drsActive);
     if (drsActive !== _prevDrsActive && started && !idle) {
@@ -10600,7 +10627,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.draftLevel = draftLevelNow;
   _hapticsParams.frontUndersteer = lastFrontUndersteer;
   _hapticsParams.tireUtil = _audioTireUtil;
-  _hapticsParams.pitLimiter = !!pitMgr.limiterActive;
+  _hapticsParams.pitLimiter = !!drivingPit.limiterActive;
   _hapticsParams.manualShift = manualShiftNow;
   _hapticsParams.shiftCueRpm = shiftCueRpm;
   _hapticsParams.scrapeIntensity = idle ? 0 : scrapeInt;
@@ -10624,7 +10651,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _dsParams.drs = drsActive;
     _dsParams.yellowFlag = aiYellowNow || flagMode === 2;
     _dsParams.flagMode = flagMode === 2 ? 1 : 0;
-    _dsParams.pitLimiter = !!pitMgr.limiterActive;
+    _dsParams.pitLimiter = !!drivingPit.limiterActive;
     _dsParams.launchMode = gridRevNow;
     _dsParams.launchOk = gridRevNow && gridLaunchRpm >= 4200 && gridLaunchRpm <= 5600;
     _dsParams.gridRpm = gridRevNow ? gridLaunchRpm : 0;
@@ -10666,8 +10693,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     // Slip-Adaptive Chase Camera:
     //  • Dynamically scales velocity-alignment blend 0.38 -> 0.72 across 0.05..0.22 rad slip
     //    and softens yaw tracking 9.5 -> 4.8/s (snapping 12/s when straightening) + ±0.40 m outside swing.
-    //  • Combines kerb/bumpstop/shift pitch kick, braking dive/squat, >240 km/h aero + lockup micro-buzz,
-    //    and subtle chase look-to-apex (zero when stableView).
+    //  • Follow yaw and slip separately from the filtered longitudinal load.
     _camFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
     const fx = _camFwd.x, fz = _camFwd.z;
     const fLen = Math.hypot(fx, fz);
@@ -10704,7 +10730,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const yawTrackRate = stable ? 9.5 : (straightening ? 12.0 : (9.5 - 4.7 * slipRamp));
     if (snapCamera) {
       _chaseDir.copy(_camC);
-      chaseLonSpring = 0;
       chaseRoll = 0;
       prevChaseSlipMag = 0;
       chaseSlipSwing = 0;
@@ -10733,9 +10758,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       : 0;
     chaseSlipSwing = snapCamera ? slipSwingTarget : chaseSlipSwing + (slipSwingTarget - chaseSlipSwing) * (1 - Math.exp(-9.0 * dtSec));
 
-    const lonTarget = stable ? 0 : Math.max(-0.58, Math.min(0.58, -liveLonG * 0.21 + cockpitFeel.shiftZ * 18.0 - (feel.shiftFovKick || 0) * 0.085));
-    chaseLonSpring = snapCamera ? lonTarget : chaseLonSpring + (lonTarget - chaseLonSpring) * (1 - Math.exp(-10 * dtSec));
-    const baseDist = 6.38 - chaseLonSpring;
+    stepChase(chase, dtSec, curr.speed, liveLonG, chaseAmount, snapCamera || snapLens);
+    const baseDist = chase.distance;
 
     let buffetX = 0, buffetY = 0, microPitch = 0, microRoll = 0;
     const speedEnv = curr.speed > 54 ? Math.min(1, (curr.speed - 54) / 26.0) : 0;
@@ -10745,11 +10769,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const lockBuzzEnv = feel.lockBuzzEnv;
     const kerbBuzzEnv = cockpitFeel.kerbBuzzEnv || 0;
     const microAmp = (!stable && !idle)
-      ? Math.min(0.011, 0.0055 * hiAeroEnv + 0.0045 * lockBuzzEnv + 0.0045 * kerbBuzzEnv)
+      ? chaseAmount * Math.min(.006, .0025 * hiAeroEnv + .003 * lockBuzzEnv + .003 * kerbBuzzEnv)
       : 0;
     if (!stable && !idle && (bEnv > 0.01 || microAmp > 0.0004)) {
       chaseBuffetPhase = (chaseBuffetPhase + dtSec * (34 + curr.speed * 0.28 + draftLevelNow * 14)) % (Math.PI * 200);
-      const bAmp = 0.012 * bEnv * bEnv;
+      const bAmp = chaseAmount * .009 * bEnv * bEnv;
       buffetX = (Math.sin(chaseBuffetPhase * 1.13) * 0.65 + Math.sin(chaseBuffetPhase * 2.41) * 0.35) * bAmp;
       buffetY = (Math.cos(chaseBuffetPhase * 1.71) * 0.70 + Math.sin(chaseBuffetPhase * 3.07) * 0.30) * bAmp * 0.85;
       if (microAmp > 0) {
@@ -10764,8 +10788,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     snapCamera = false;
 
     const latOff = gLatShift * 1.55 + chaseSlipSwing + buffetX;
-    const brakeLiftDip = stable ? 0 : Math.max(-0.14, Math.min(0.06, liveLonG * 0.055));
-    const baseLift = 2.18 + feel.headY * 1.15 + brakeLiftDip + buffetY;
+    const baseLift = chase.height + chaseAmount * feel.headY * .6 + buffetY;
     const minDist = 2.65;
     const solidMinDist = 1.55;
     // Pre-filtered tree-canopy & solid wall/pit-wall/grandstand OBB pullback: keeps chase camera
@@ -10898,11 +10921,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     camera.lookAt(_camB);
     const chaseYaw = (stable ? 0 : (feel.lookYaw || 0) * 0.25) + glanceYawSmooth;
     if (Math.abs(chaseYaw) > 1e-4) camera.rotateY(chaseYaw);
-    const chasePitchKick = stable ? 0 : (
-      (feel.pitchOffset || 0) * 0.42
-      + Math.max(-0.024, Math.min(0.018, liveLonG * 0.010))
-      + microPitch
-    );
+    const chasePitchKick = chase.pitch + chaseAmount * (feel.pitchOffset || 0) * .15 + microPitch;
     if (Math.abs(chasePitchKick) > 1e-5) camera.rotateX(chasePitchKick);
     const totalChaseRoll = chaseRoll + chaseShakeRoll + (stable ? 0 : -(feel.kerbRollShock || 0) * 0.22 + microRoll);
     if (Math.abs(totalChaseRoll) > 1e-4) camera.rotateZ(totalChaseRoll);
@@ -11098,9 +11117,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Smooth unobstructed Fast-Lane 3/4 Box #27 Hero Pit Cam when servicing (and hide any launch gantry / LIGHTS OUT!)
   const isPitServicingNow = started && !viewer && !photo.active && Boolean(
-    pitSnap?.state === "servicing" || pitMgr.state === "servicing",
+    pitSnap?.state === "servicing" || drivingPit.state === "servicing",
   );
-  const wantPitCam = isPitServicingNow && Boolean(pitMgr.pitLane && (cameraMode === "chase" || cameraMode === "tv"));
+  const wantPitCam = isPitServicingNow && Boolean(drivingPit.pitLane && (cameraMode === "chase" || cameraMode === "tv"));
   document.body.classList.toggle("pit-servicing", isPitServicingNow);
   if (isPitServicingNow) {
     if (startGantryWrapEl && !startGantryWrapEl.classList.contains("faded")) {
@@ -11121,8 +11140,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _pitCamBlend = Number(wantPitCam);
     sceneCut = snapLens = true;
   }
-  if (_pitCamBlend > 0.002 && pitMgr.pitLane && (cameraMode === "chase" || cameraMode === "tv")) {
-    const pl = pitMgr.pitLane;
+  if (_pitCamBlend > 0.002 && drivingPit.pitLane && (cameraMode === "chase" || cameraMode === "tv")) {
+    const pl = drivingPit.pitLane;
     const bp = pl.playerBox?.pos;
     const boxCenterX = bp ? bp[0] : car.position.x;
     const boxCenterY = bp ? bp[1] : (car.position.y - SHELL_Y);
@@ -11200,11 +11219,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Dual-Pole Dynamic FOV + Live Broadcast TV Optical Lens Servo:
   //   - TV mode: instant cut snap on tvDidCut, else smooth optical zoom servo (5.8 rad/s)
-  //   - Driving seats: fovBase (tau 0.22 s: 295 km/h non-linear ramp + DRS/tow + Hitchcock grid zoom)
-  //     + fovDyn (tau 0.065 s attack / 0.17 s release: braking contraction, accel push, shift FOV kick)
+  //   - Chase is already filtered. The garage camera uses its own framing.
+  //   - Other seats retain their speed, tow, braking and shift cues.
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = snapLens ? tvTargetFov : fov + (tvTargetFov - fov) * (1 - Math.exp(-5.8 * dtSec));
+    } else if (cameraMode === "chase") {
+      fovBase = fov = lerp(chase.fov, 45, _pitCamBlend);
+      fovDyn = 0;
     } else if (isCockpitLike(cameraMode) && (fixedCockpitFovEl.checked || stable)) {
       // A physical lens stays fixed through shifts, acceleration, braking and pit camera transitions.
       fov = fovBase = cockpitFovEl.valueAsNumber;
@@ -11224,11 +11246,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         ? Number(cockpitFovEl.value)
         : cameraMode === "tcam"
           ? 66
-          : cameraMode === "rearwing"
-            ? 58
-            : cameraMode === "bumper"
-              ? 58
-              : 56;
+          : 58;
       const speedSpan = cameraMode === "helmet"
         ? 5.0
         : cameraMode === "cockpit"
@@ -11237,9 +11255,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
             ? 7.5
             : cameraMode === "rearwing"
               ? 8.5
-              : cameraMode === "bumper"
-                ? 10.5
-                : 11.5;
+              : 10.5;
       const dynScale = cameraMode === "helmet"
         ? 0.65
         : cameraMode === "cockpit"
@@ -11248,13 +11264,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
             ? 0.85
             : cameraMode === "rearwing"
               ? 0.72
-              : cameraMode === "bumper"
-                ? 0.95
-                : 1.0;
+              : 0.95;
       const rawBase = seatBase + (stable ? 0 : (speedSpan * vCurve + aeroBoost + gridZoom));
-      const targetBase = (_pitCamBlend > 0.002 && cameraMode === "chase")
-        ? lerp(rawBase, 45, _pitCamBlend)
-        : rawBase - (_pitCamBlend * 8.0);
+      const targetBase = rawBase - (_pitCamBlend * 8.0);
       const targetDyn = stable ? 0 : (brakePull + accelPush + shiftKick) * dynScale;
       if (snapLens) {
         fovBase = targetBase;
@@ -11451,7 +11463,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const timing = runTiming();
   const lastLap = timing.last;
   if (pitExit) {
-    const traffic = started && !viewer && pitExit.live(curr, pitMgr.onPitAsphalt, aiFrame ? aiRace.cars : null, netField?.world);
+    const traffic = started && !viewer && pitExit.live(curr, drivingPit.onPitAsphalt, aiFrame ? aiRace.cars : null, netField?.world);
     ambience.userData.raceDayWorld?.setPitExitWarning(traffic, curr.tick / TICK_RATE);
   }
   // Live trackside audience information boards (Giant Broadcast Jumbotrons + 3-Sided Pit Timing Tower)
@@ -11525,7 +11537,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     _infoBoardState.playerRank = pRank;
     _infoBoardState.timeSec = timeSec;
-    _infoBoardState.boxCalled = Boolean(started && !viewer && pitMgr.boxRequested && (curr.lapProgress > 0.62 || pitMgr.onPitAsphalt)); // the crew comes out for the last third of the lap
+    _infoBoardState.boxCalled = Boolean(started && !viewer && drivingPit.boxRequested && (curr.lapProgress > 0.62 || drivingPit.onPitAsphalt)); // the crew comes out for the last third of the lap
     ambience.userData.updateInfoBoards(_infoBoardState, false);
   }
 
@@ -11617,7 +11629,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.throttle = lastThrottle;
   _effectsParams.gear = gearNow;
   _effectsParams.offTrack = visualOffTrack;
-  _effectsParams.onPit = pitMgr.onPitAsphalt;
+  _effectsParams.onPit = drivingPit.onPitAsphalt;
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
   _effectsParams.frozen = idle;
@@ -11712,13 +11724,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
   }
 
-  // MGU-K SOC & Mode integrator (Interactive OVERTAKE/HARVEST/BALANCED in AI Race; visual read-only in Time Trial — zero sim.wasm mutation!)
+  // Read only from the active driving tick. Replays have their own badge.
+  const rotors = !viewer && !raceReplayViewer && !idle && started && audioRotors.tick === curr.tick ? audioRotors : null;
+  const measured = rotors?.measured ? rotors : null;
+  const flow = rotors ? sim.boost() - rotors.recovery : 0;
   if (!idle && !viewer && started) {
-    const charge = sim.energy();
-    // A frame without a step of the simulation shows no gain: hold the word a moment, or it flickers
-    _ersHold = charge > _ersSoc ? 0.3 : _ersHold - dtSec;
-    _ersMode = sim.boost() > 0.05 ? "OTS" : _ersHold > 0 ? "HARV" : "BAL";
-    _ersSoc = charge;
+    _ersMode = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
       const offLineFrac = !visualOffTrack
@@ -11735,7 +11747,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Record 30 Hz multi-car replay frame during active AI Race (zero GC)
   // Live animated cockpit OLED wheel, 15 shift LEDs, driver helmet, brake/rain lights & exhaust flash
-  const liveBrakeHeat = effects.getBrakeHeat?.() ?? effects._brakeHeat ?? null;
+  const liveBrakeHeat = measured?.heat ?? effects.getBrakeHeat?.() ?? effects._brakeHeat ?? null;
   const backfireNow = Math.max(effects.backfireGlow ?? 0, Math.min(1, (audio.lastPopIntensity ?? 0) * 0.85));
 
   if (isLiveAiRace() && (aiRace.phase === "racing" || aiRace.phase === "cooldown") && !idle && !viewer && started) {
@@ -11755,7 +11767,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _raceReplayPlayerSnap.wSpin = _wheelSpinArr[0];
     _raceReplayPlayerSnap.compound = (wet || lighting.wetness > 0.35) ? "W" : _playerActiveCompound;
     let pFlags = 32;
-    if (pitMgr.onPitAsphalt) pFlags |= 1;
+    if (drivingPit.onPitAsphalt) pFlags |= 1;
     if (lastBrake > 0.2) pFlags |= 2;
     if (telemetry.lockup) pFlags |= 4;
     if (backfireNow > 0.2) pFlags |= 16;
@@ -11777,7 +11789,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _carTireCoreC[i] = sim.tireCore?.(i) ?? _carTireTemps[i];
       _carTireGrip[i] = sim.tireGrip?.(i) ?? 1;
       const kIdx = cornersTel[i];
-      _carBrakeTempC[i] = liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
+      _carBrakeTempC[i] = measured ? measured.celsius[kIdx] : liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
     }
     _carTelParams.sim = sim;
     _carTelParams.wheels = curr.wheels;
@@ -11811,6 +11823,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.tireGrip = _carTireGrip;
     _carTelParams.flatSpots = viewer ? null : _flatSpotSev;
     _carTelParams.drs = drsActive;
+    _carTelParams.wingPosition = wingPosition;
     _carTelParams.latG = liveLatG;
     _carTelParams.lonG = liveLonG;
     _carTelParams.offTrack = visualOffTrack;
@@ -11822,7 +11835,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.otsActive = _ersMode === "OTS" || draftLevelNow > 0.22;
     _carTelParams.brakeTempC = _carBrakeTempC;
     _carTelParams.shiftCueRpm = shiftCueRpm;
-    _carTelParams.pitLimiter = !!pitMgr.limiterActive;
+    _carTelParams.pitLimiter = !!drivingPit.limiterActive;
     _carTelParams.launchMode = gridRevNow;
     _carTelParams.launchOk = gridRevNow && gridLaunchRpm >= 4200 && gridLaunchRpm <= 5600;
     _carTelParams.racePos = racePosNow;
@@ -11849,7 +11862,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (!engStill) {
     const cwE = curr.wheels;
     _engTel.speed = curr.speed;
-    _engTel.inPit = pitMgr.onPitAsphalt;
+    _engTel.inPit = drivingPit.onPitAsphalt;
     _engTel.inRace = isLiveAiRace();
     _engTel.wet = !!(sim.wet ?? wet);
     _engTel.frontLeftLock = Boolean(cwE?.[1] && (cwE[1].compression ?? 0) > 0.008 && (cwE[1].slipRatio ?? 0) < -0.35 && lastBrake > 0.25);
@@ -12018,9 +12031,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.telephotoChroma = tvTeleChroma;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
+    const inChase = started && !photo.active && cameraMode === "chase";
+    _postFxParams.shutter = inChase ? chaseAmount : 1;
     _postFxParams.speedNorm = (!started || curr.speed < 1.0)
       ? 0
-      : Math.min(1.15, (curr.speed / 82) + (drsActive ? 0.08 : 0) + draftLevelNow * 0.10);
+      : Math.min(1.15, curr.speed / 82 + (inChase ? 0 : (drsActive ? 0.08 : 0) + draftLevelNow * 0.10));
     _postFxParams.wetness = lighting.wetness;
     _postFxParams.timeSec = timeSec;
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
@@ -12053,9 +12068,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
-    _audioExtras.pitAsphalt = !viewer && !online?.race && !drill && pitMgr.onPitAsphalt;
+    _audioExtras.pitAsphalt = !viewer && !drill && drivingPit.onPitAsphalt;
     _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
-    _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
+    _audioExtras.rotors = rotors;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
@@ -12065,7 +12080,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.handbrake = lastHandbrake;
     _audioExtras.draftLevel = draftLevelNow;
     _audioExtras.draftPan = isLiveAiRace() ? (aiRace.playerDraftPan ?? 0) : 0;
-    _audioExtras.pitLimiter = pitMgr.limiterActive
+    _audioExtras.pitLimiter = drivingPit.limiterActive
       ? (preLimThr > 0.10 && curr.speed > 17 ? 1.0 : preLimThr > 0.10 ? 0.55 : 0.0)
       : 0;
     _audioExtras.allowRevOnGrid = gridRevNow;
@@ -12154,7 +12169,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       liveExcite = bestProx * 0.34 * speedNormC;
       if ((netField || liveAi) && myPos > 0) {
         const heldPos = _crowdReact.position;
-        const pitCycle = Boolean(pitMgr.state && pitMgr.state !== "track");
+        const pitCycle = Boolean(drivingPit.state && drivingPit.state !== "track");
         if (!racingNow || !heldPos.value) heldPos.reset(myPos);
         // Side-by-side swaps only count once they hold; places traded around a pit stop pass without comment
         else if (heldPos.update(myPos, tReact, pitCycle) && !heldPos.quiet) {
@@ -12500,10 +12515,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
     let tip = "";
     const corners = driverWheelIndices(curr);
-    const brakingFast = !idle && lastBrake > 0 && curr.speed * 3.6 > 10;
     const isWet = !!(sim.wet ?? wet);
-    const lockThresh = isWet ? -0.35 : -0.45;
-    const preThresh = isWet ? -0.11 : -0.16;
     const visualWetComp = isWet || lighting.wetness > 0.35;
     const compTxt = visualWetComp ? "W" : _playerActiveCompound;
     if (tireCompoundEl && compTxt !== _lastTireComp) {
@@ -12531,6 +12543,15 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       const idx = corners[i];
       const el = tireEls[i];
       const detached = (pfHud & (1 << (10 + idx))) !== 0;
+      const warning = rotors?.warning[idx] ?? 0;
+      const celsius = detached ? null : measured?.celsius[idx];
+      const disc = discEls[i];
+      if (disc) {
+        const label = detached ? "" : warning === 2 ? "LOCK" : celsius == null ? "" : Math.round(celsius) + "°";
+        const band = celsius == null ? "" : celsius < 180 ? "cold" : celsius > 850 ? "fade" : celsius > 650 ? "hot" : "normal";
+        if (disc.textContent !== label) disc.textContent = label;
+        if (disc.dataset.band !== band) disc.dataset.band = band;
+      }
       if (detached) {
         if (el) {
           if (_lastTireBg[i] !== "") {
@@ -12555,10 +12576,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       } else {
         const t = sim.tireTemp(idx);
         const tCore = sim.tireCore?.(idx) ?? t;
-        const w = curr.wheels[idx];
-        const loaded = brakingFast && w.compression > 0.008;
-        const locked = loaded && w.slipRatio <= lockThresh;
-        const prelock = loaded && !locked && w.slipRatio <= preThresh;
+        const locked = warning === 2;
+        const prelock = warning === 1;
         const util = !idle && curr.speed > 5 ? _audioTireUtil[idx] : 0;
         const gripPeak = !locked && !prelock && util >= 0.88 && util <= 1.04;
         const slipWarn = !locked && util > 1.06;
@@ -12613,6 +12632,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           }
         }
         const worn = Math.round(sim.tireWear(idx) * 100);
+        if (celsius != null) tip += `${TIRE_LABELS[i]} brake ${Math.round(celsius)}°C · `;
         tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}  `;
       }
     }
@@ -12791,7 +12811,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (deltaPredEl && deltaPredEl.textContent) deltaPredEl.textContent = "";
   }
 
-  const lockNow = !viewer && !idle && telemetry.lockup;
+  const lockNow = !viewer && !idle && (rotors?.locked ?? telemetry.lockup);
   const drsHudOn = (viewer || !idle) && drsActive;
   const shiftHudOn = !idle && !gridRevNow && rpmNow !== null && rpmNow >= shiftCueRpm;
   hudEl?.classList.toggle("drs-on", drsHudOn);
@@ -12805,13 +12825,16 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (showErs) {
       const socPct = Math.round(_ersSoc * 100);
       const pushing = _ersMode === "OTS";
-      const word = _ersUserMode === "OVERTAKE" ? "Attack" : _ersUserMode === "HARVEST" ? "Save" : "Battery";
-      const cls = pushing ? "aflag on ers-ots" : _ersMode === "HARV" ? "aflag on ers-harv" : "aflag on ers-bal";
-      const eKey = `${word}|${socPct}|${cls}`;
+      const verb = pushing ? "Deploy" : _ersMode === "HARV" ? "Harvest" : "Battery";
+      const word = _ersUserMode === "OVERTAKE" ? "Attack" : _ersUserMode === "HARVEST" ? "Save" : verb;
+      const cls = "aflag on flow " + (pushing ? "ers-ots" : _ersMode === "HARV" ? "ers-harv" : "ers-bal");
+      const power = Math.round(Math.abs(flow) * 350);
+      const eKey = `${word}|${socPct}|${cls}|${power}`;
       if (eKey !== _lastErsBadgeKey) {
         _lastErsBadgeKey = eKey;
         flagErsEl.textContent = `${word} ${socPct}%`;
-        flagErsEl.title = "Charge of the battery. Purple: it is pushing the car. Green: it is being charged.";
+        flagErsEl.title = `Battery ${socPct}%. ${verb} ${power} kW. Green to the left recovers energy. Purple to the right drives the car.`;
+        flagErsEl.style.setProperty("--power", (power / 350 * 44).toFixed(1) + "%");
         flagErsEl.className = cls;
       }
     }
@@ -13896,7 +13919,7 @@ const sttrHandle = {
     if (CAMERA_SEATS.includes(mode)) {
       cameraMode = mode;
       document.body.dataset.cam = cameraMode;
-      snapCamera = true;
+      snapCamera = snapLens = true;
       syncOptions();
     }
   },

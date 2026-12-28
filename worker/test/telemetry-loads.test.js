@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ReplayTape } from "../public/js/replay.js";
 import { TelemetryHUD } from "../public/js/telemetry.js";
 
@@ -15,6 +15,43 @@ function slope(tick, lat, lon, turn = false) {
     quat: turn ? [0, q, 0, q] : [0, 0, 0, 1],
   };
 }
+
+it("exports all 69 fields in driver order across growth, exact finish and a lap reset", async () => {
+  const live = new TelemetryHUD();
+  const sim = { ...car, brakeTemp: k => 100 + k, brakePressure: () => .65, energy: () => .81,
+    drsOpen: () => .9, tireWear: k => .05 + .1*k };
+  const count = live._lapCap + 1;
+  live.resetLap(slope(0, 0, 0));
+  for (let i = 1; i <= count; i++) {
+    const tick = i * 20;
+    live.record({ ...slope(tick, 0, 0), pos: [i, 7, -5] }, tick, input, sim, null, false);
+  }
+  const t = count * 20 + 1;
+  live.record({ ...slope(t, 0, 0), pos:[1,2,3] }, t, input, sim, null, true);
+  live.finishLap();
+  live.resetLap(slope(0, 0, 0));
+  expect(live.lapRows).toHaveLength(0);
+  expect(live.lastCompletedRows.at(-2).slice(55).map(Number)).toEqual(
+    [101,100,103,102,.65,.81,.9,.15,.05,.35,.25,count,7,-5]);
+  let blob;
+  vi.useFakeTimers();
+  vi.stubGlobal("document", { body: { appendChild() {} }, createElement: () => ({ click() {}, remove() {} }) });
+  const spy = vi.spyOn(URL, "createObjectURL").mockImplementation(b => { blob = b; return "blob:test"; });
+  try {
+    expect(live.exportCSV()).toBe(true);
+    const lines = (await blob.text()).trimEnd().split("\n").map(row => row.split(","));
+    expect(lines).toHaveLength(count + 2);
+    expect(lines.every(row => row.length === 69)).toBe(true);
+    expect(lines[0][55]).toBe("brake_temp_fl_c");
+    expect(lines[0][68]).toBe("pos_z_m");
+    expect(lines.at(-1).slice(-3).map(Number)).toEqual([1,2,3]);
+    expect(+lines.at(-1)[0]).toBeCloseTo(t/400, 4);
+  } finally {
+    spy.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
 
 function ramp(lat, lon, turn = false) {
   const live = new TelemetryHUD();

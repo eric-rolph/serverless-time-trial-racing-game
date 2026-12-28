@@ -1690,7 +1690,7 @@ export class CrowdLife {
       let playerIdx = 0;
       for (let i = 0; i < pl.boxes.length; i++) if (pl.boxes[i].isPlayer) playerIdx = i;
       this._pit = {
-        bx: pl.base[0], by: pl.base[1], bz: pl.base[2], walkwayY: ud.pitWalkwayY,
+        bx: pl.base[0], by: pl.base[1], bz: pl.base[2], walkwayY: ud.pitWalkwayY, wallShift: pl.wallShift ?? 0,
         tx: pl.th0[0], tz: pl.th0[2], fx: pl.fwdOut[0], fz: pl.fwdOut[2],
         boxes: pl.boxes.map((b) => b.along),
         playerIdx,
@@ -1798,9 +1798,13 @@ export class CrowdLife {
 
   _pitPt(along, zOff, out) {
     const p = this._pit;
+    // Staff on the raised walkway follow the rail. The garage and the
+    // working lane stay put even on circuits with a wider fast lane.
+    const onWalkway = zOff < -4.60 && zOff > -5.92;
+    if (onWalkway) zOff += p.wallShift;
     out.x = p.bx + p.tx * along + p.fx * zOff;
     out.z = p.bz + p.tz * along + p.fz * zOff;
-    out.y = zOff < -4.60 && zOff > -5.92 && Number.isFinite(p.walkwayY)
+    out.y = onWalkway && Number.isFinite(p.walkwayY)
       ? p.walkwayY : this._ground(out.x, out.z, p.by);
     return out;
   }

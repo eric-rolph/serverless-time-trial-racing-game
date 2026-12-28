@@ -2890,13 +2890,18 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	const float balance = 0.0f;
 #endif
 
+	// Compliance at light pedal loads. The correction and its derivative
+	// vanish at half travel, retaining the high-pressure curve exactly.
+	float brk_target = brake * ( 0.68f + 0.32f * brake );
+	if ( brake < 0.5f )
+	{
+		float remaining = 1.0f - 2.0f * brake;
+		brk_target -= 0.086f * brake * remaining * remaining;
+	}
+
 	// --- Phase B: 1600 Hz sub-stepped pipeline ---
 	for ( int k = 0; k < SIM_TIRE_SUBSTEPS; ++k )
 	{
-		// Progressive load-cell hydraulic brake curve: finer trail-braking
-		// modulation in the 0-50% zone (matching rF2 partial-pedal decel) while
-		// preserving 100% peak F1 downforce braking torque.
-		float brk_target = brake * ( 0.68f + 0.32f * brake );
 		float tau_b = ( brk_target >= v->brake_pressure ) ? 0.015f : 0.010f;
 		v->brake_pressure += ( sub_dt / ( tau_b + sub_dt ) ) * ( brk_target - v->brake_pressure );
 

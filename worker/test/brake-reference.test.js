@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatOval } from "../../tools/car_table.mjs";
 import { launch } from "../../tools/handling-check.mjs";
-import { brakeReference, brakePedalForTorque, QueuedKeyBrake } from "../public/js/brake-reference.js";
+import { brakeTarget, brakeReference, brakePedalForTorque, QueuedKeyBrake } from "../public/js/brake-reference.js";
 import { brakePedalAt } from "../public/js/car-data.js";
 import { STOCK } from "../public/js/car-setup.js";
 import { Input, quantize, quantizeOnline } from "../public/js/input.js";
@@ -21,9 +21,27 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("straight-line brake reference", () => {
+  it("inverts the measured line pressure across both halves of pedal travel", async () => {
+    const sim = await Sim.instantiate(module);
+    sim.loadTrack(oval, false);
+    let last = -1;
+    for (let n = 0; n <= 256; n++) {
+      const b = n / 256, target = brakeTarget(b);
+      expect(target).toBeGreaterThan(last);
+      expect(brakePedalForTorque(target)).toBeCloseTo(b, 10);
+      if (b >= .5) expect(target).toBe(b * (.68 + .32 * b));
+      if (n % 16 === 0) {
+        const cmd = Math.round(b * 65535);
+        for (let step = 0; step < 100; step++) sim.step(0, 0, cmd, 0);
+        expect(sim.brakePressure()).toBeCloseTo(brakeTarget(cmd / 65535), 5);
+      }
+      last = target;
+    }
+    expect(brakeTarget(.25)).toBeCloseTo(.184625, 8);
+  });
+
   it("tracks axle load, wet speed loss and front torque without chasing the inside wheel", () => {
     const source = loads(3500, 3500), nominal = brakeReference(30, false, 0, source);
-    const hyd = b => b * (0.68 + 0.32 * b);
     expect(nominal).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 3500 / 2250), 8);
     expect(brakeReference(30, false, 0, loads(1500, 5500))).toBe(nominal);
     expect(brakeReference(30, false, 0, loads(2200, 2200))).toBeLessThan(nominal);
@@ -31,7 +49,7 @@ describe("straight-line brake reference", () => {
     expect(brakeReference(55, true, 0, source)).toBeLessThan(brakeReference(30, true, 0, source));
     expect(brakeReference(70, false, -4, loads(9000, 9000))).toBe(1);
     for (let bias = -4; bias <= 4; ++bias) {
-      expect(hyd(brakeReference(30, false, bias, source)) * (2250 + 38.8 * bias)).toBeCloseTo(hyd(nominal) * 2250, 8);
+      expect(brakeTarget(brakeReference(30, false, bias, source)) * (2250 + 38.8 * bias)).toBeCloseTo(brakeTarget(nominal) * 2250, 8);
     }
     for (const absent of [null, {}, loads(0, 0), loads(null, 80), loads(20, NaN), loads(-1, 50)]) {
       expect(brakeReference(30, true, 0, absent)).toBe(brakePedalAt(30, true));

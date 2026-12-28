@@ -1,6 +1,8 @@
-// Read-only brake audio telemetry. Work in simulation order, once per
+// Read-only brake telemetry for audio and instruments. Work in simulation order, once per
 // accepted 400 Hz input, so the audio frame rate cannot change pad work.
 // The public car exposes spin angle. Prefer direct measurements where present.
+import { brakeTarget } from "./brake-reference.js";
+
 const TAU = 2 * Math.PI;
 const clip = x => Math.min(1, Math.max(0, x));
 export const discHeat = c => clip((c-85)/860);
@@ -15,6 +17,9 @@ export class RotorTelemetry {
     this.angle = new Float64Array(4);
     this.omega = new Float64Array(4);
     this.loaded = new Uint8Array(4);
+    this.lockTime = new Float32Array(4);
+    this.warning = new Uint8Array(4); // 1 approaching lock, 2 locked
+
     this.reset();
   }
   reset(temp=150) {
@@ -22,6 +27,7 @@ export class RotorTelemetry {
     this.angle.fill(NaN);
     this.omega.fill(NaN);
     this.loaded.fill(0);
+    this.clearLocks();
     this.celsius.fill(temp);
     this.heat.fill(discHeat(temp));
     this.power.fill(0);
@@ -36,6 +42,12 @@ export class RotorTelemetry {
     this.heat.fill(discHeat(250));
     this.power.fill(0);
     this.recovery = 0;
+    this.clearLocks();
+  }
+  clearLocks() {
+    this.lockTime.fill(0);
+    this.warning.fill(0);
+    this.locked = false;
   }
   observe(state, sim, input, dt, wet = 0, bias = 0) {
     if (!state?.wheels || !(dt > 0) || !Number.isInteger(state.tick) || this.tick === state.tick) return;
@@ -56,16 +68,35 @@ export class RotorTelemetry {
       const attached = wheel && !wheel.detached && !(missing & (1 << i));
       this.omega[i] = !attached ? 0 : Number.isFinite(shaft) ? shaft
         : Number.isFinite(delta) ? (delta - TAU * Math.round(delta / TAU)) / dt : NaN;
+      const touching = sim?.e?.sim_wheel_contact?.(i);
       this.loaded[i] = attached && wheel.contact !== false && wheel.load !== 0 &&
-        (wheel.compression ?? .05) > .001 && sim?.e?.sim_wheel_contact?.(i) !== 0 ? 1 : 0;
+        (touching == null ? (wheel.compression ?? .05) > .001 : touching > 0) &&
+        sim?.tireLoad?.(i) !== 0 ? 1 : 0;
     }
     this.step(sim, this.omega, this.loaded, dt, input.brake / 65535, speed, along,
       wet, bias, input.throttle / 65535);
+    // Catch a brief lock between rendered frames. Never latch a wheel that
+    // has left the ground or stopped at the box. Shaft speed rejects stale
+    // slip after a release. Use local slip for the actual threshold in bends.
+    this.locked = false;
+    const braking = this.pressure > .025 && Math.abs(along) > 10 / 3.6;
+    for (let i = 0; i < 4; i++) {
+      if (!braking || !this.loaded[i]) {
+        this.lockTime[i] = this.warning[i] = 0;
+        continue;
+      }
+      const slip = state.wheels[i].slipRatio, tread = Math.abs(this.omega[i]) * .33;
+      const slow = !Number.isFinite(tread) || tread < .84 * Math.abs(along);
+      const lock = slow && slip <= (wet > .35 ? -.35 : -.45);
+      this.lockTime[i] = lock ? .11 : Math.max(0, this.lockTime[i] - dt);
+      this.warning[i] = this.lockTime[i] > 0 ? 2 : slip <= (wet > .35 ? -.11 : -.16) ? 1 : 0;
+      if (this.warning[i] === 2) this.locked = true;
+    }
   }
   step(sim, spin, contact, dt, demand, speed, along, wet, bias, gas) {
     const e=sim?.e, prev=this.pressure;
     const raw=clip(demand);
-    const pedal=raw*(0.68+0.32*raw);
+    const pedal=brakeTarget(raw);
     // Four equal implicit substeps per 400 Hz tick. Also compute mean clamp
     // pressure over the tick so the first frame doesn't get full pad work.
     const k=1/(1+.25*dt/(pedal>=prev?.015:.010)), k2=k*k;

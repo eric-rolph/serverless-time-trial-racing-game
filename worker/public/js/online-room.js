@@ -1,6 +1,6 @@
 import { OnlineLink } from "./online-link.js";
 import { OnlineRace, startInputClock } from "./online-race.js";
-import { OnlineMultiRace } from "./online-multi.js";
+import { OnlineMultiRace, roomClassification } from "./online-multi.js";
 import { ROOM_CODE_RE, randomRoomCode, sanitizeDriverLabel } from "./online-room-protocol.js";
 import { OnlineTape, saveReview, lastSavedReview, clearReview, readReviewFile, downloadReview,
   reviewTarget, stageReview, takeReview } from "./online-review.js";
@@ -18,6 +18,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   let stopClock, nextInterval = 0, finished = null, presenting = null;
   const interval = el("Interval"), practice = el("Practice");
   const canInvite = () => !!(globalThis.isSecureContext && globalThis.crypto?.subtle && globalThis.RTCPeerConnection);
+  const duelRules = el("Rules").textContent;
+  let pinned = false;
   const localHint = el("Local").textContent;
   const describeGrid = () => { practice.textContent = el("Bots").checked ? "Race 3 AI" : "Race AI"; };
   el("Bots").onchange = describeGrid;
@@ -136,6 +138,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     link?.close();
     if (race?.practice) log = null;
     finished = presenting = null;
+    pinned = false;
     link = race = null;
     busy = preparing = false;
     clearCodes();
@@ -170,31 +173,15 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     const container = el("Seats");
     const targetLaps = r.world?.laps ?? r.laps ?? 1;
     const winTick = Number.isFinite(r.result?.tick) ? r.result.tick : 0;
-    const rows = r.result
-      ? r.seats.map((s) => {
-          const seat = s.seat;
-          const won = r.result.winner === seat;
-          const out = !!r.world?.out?.[seat];
-          const doneLaps = r.world?.completedLaps?.[seat] ?? 0;
-          const lastLapTick = r.world?.lastLapTick?.[seat] ?? 0;
-          const finished = won || (!out && doneLaps >= targetLaps && lastLapTick > 0);
-          const progress = doneLaps + (r.world?.states?.[seat]?.lapProgress ?? 0);
-          return { ...s, won, out, finished, finishTick: finished ? (lastLapTick || winTick) : Infinity, progress };
-        }).sort((a, b) =>
-          (b.won - a.won)
-          || (a.out - b.out)
-          || (b.finished - a.finished)
-          || (a.finished && b.finished ? a.finishTick - b.finishTick : b.progress - a.progress)
-          || (a.seat - b.seat))
-      : r.seats;
-    const nodes = rows.map((s, idx) => {
+    const rows = r.result ? roomClassification(r) : r.seats;
+    const nodes = rows.map(s => {
       const row = document.createElement("div");
       row.className = "netSeatRow" + (s.seat === r.seat ? " is-you" : "") + (s.out ? " is-out" : "");
       row.style.setProperty("--seat-color", GRID_COLOURS[s.seat % GRID_COLOURS.length]);
       if (r.result) {
         const pos = document.createElement("span");
         pos.className = "netSeatPos";
-        pos.textContent = s.out ? "OUT" : s.won ? "P1" : "P" + (idx + 1);
+        pos.textContent = s.out ? "OUT" : "P" + s.place;
         row.append(pos);
       }
       const name = document.createElement("span");
@@ -218,9 +205,10 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       if (r.result) {
         if (s.won) { state.textContent = "Winner"; state.classList.add("win"); }
         else if (s.out) { state.textContent = "Out"; state.classList.add("out"); }
+        else if (s.finished && r.result.reason === "Dead heat") state.textContent = "Tie";
         else if (s.finished && winTick > 0 && s.finishTick >= winTick) { state.textContent = "+" + ((s.finishTick - winTick) / 400).toFixed(3) + " s"; }
         else if (Number.isFinite(s.progress) && s.progress > 0) { state.textContent = Math.min(99, Math.floor((s.progress / targetLaps) * 100)) + "%"; }
-        else { state.textContent = "Fin"; }
+        else { state.textContent = "0%"; }
       } else if (s.reconnecting) {
         state.textContent = "Reconnecting";
         state.classList.add("warn");
@@ -246,7 +234,15 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     if (r.phase === "paused") return pausePractice();
     if (r.phase === "void") return failed(r.error);
     if (r.isMulti) {
+      // A peer can request a new grid while we watch the finish. Keep the
+      // original classified rows (including our seat) until we leave them.
+      if (pinned && (r.phase === "lobby" || r.phase === "done")) {
+        const note = r.desyncTick == null ? "" : " · Desync at tick " + r.desyncTick;
+        status(finished.reason + note + (r.phase === "lobby" ? " · Rematch available" : ""));
+        return;
+      }
       if (r.phase === "lights") {
+        pinned = false;
         if (!r.world && !preparing) {
           preparing = true;
           status("Preparing the grid (" + r.cars + " drivers)…");
@@ -262,13 +258,14 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
               el("Retire").textContent = "Retire";
               el("Mark").disabled = true;
               start(r);
+              if (r.phase === "live") stopClock ??= startInputClock(r, observeHardware);
             }
           }).catch(e => { if (race === r) r.fail(e.message); })
             .finally(() => { preparing = false; });
         }
         return;
       }
-      if (r.phase === "live") { stopClock ??= startInputClock(r, observeHardware); return; }
+      if (r.phase === "live") { if (r.world) stopClock ??= startInputClock(r, observeHardware); return; }
       clearCodes();
       el("Pair").hidden = relay.hidden = true;
       el("Grid").hidden = ready.hidden = false;
@@ -285,6 +282,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       distance.textContent = r.laps === 3 ? "3 laps" : "1 lap";
       el("BotRow").hidden = true;
       el("Rules").hidden = !!r.result;
+      el("Rules").textContent = "Stay in this tab. Retiring puts you out. The race ends at the first finish or when one driver remains.";
       el("Quality").hidden = false;
       el("Quality").textContent = r.seats.length + "/8 drivers · " + r.rtt + " ms RTT · lead " + r.inputLeadMs + " ms · hub seal " + r.sealWaitMs + " ms";
       renderSeats(r);
@@ -295,10 +293,14 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
         el("Verdict").textContent = winner === -1 ? reason
           : winner === r.seat ? "You win" : r.driverName(winner) + " wins";
         el("Hud").hidden = true;
-        finish(r, () => {
-          if (r === race && !box.open && !reviewing) box.showModal();
-        });
-        if (!box.open && !reviewing) box.showModal();
+        if (finished !== r.result) {
+          const result = finished = r.result;
+          pinned = true;
+          const reveal = () => {
+            if (r === race && pinned && finished === result && !box.open && !reviewing) box.showModal();
+          };
+          if (!finish(r, reveal)) reveal();
+        }
         status(reason + (r.desyncTick != null ? " · Desync at tick " + r.desyncTick : ""));
       } else {
         status(r.localReady ? "Waiting for other drivers…" : "Share room code " + r.code + " or link and choose Ready.");
@@ -307,6 +309,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       return;
     }
     el("ClassicRows").hidden = false;
+    el("Rules").textContent = duelRules;
     el("RoomBar").hidden = el("HostBar").hidden = el("Seats").hidden = true;
     if (r.phase === "lights") {
       if (r.practice) log = null;
@@ -487,15 +490,19 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       }
       socket.onopen = () => {
         if (race !== r) return;
-        reconnecting = false;
-        reconnectAttempt = 0;
         if (isRejoin && (r.phase === "live" || r.phase === "lights") && r.rejoinToken) r.rejoin();
         else r.open();
       };
       socket.onmessage = ({ data }) => {
         if (race !== r) return;
         if (typeof data === "string") {
-          try { r.receiveText(JSON.parse(data)); } catch { /* ignore */ }
+          let msg;
+          try { msg = JSON.parse(data); } catch { return; }
+          if (msg.t === "welcome" || msg.t === "rejoined") {
+            reconnecting = false;
+            reconnectAttempt = 0;
+          }
+          r.receiveText(msg);
         } else if (data instanceof ArrayBuffer) {
           r.receiveBinary(new Uint8Array(data));
         }
@@ -585,7 +592,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   async function prepareGrid() {
     if (!race || preparing || reader || reviewing || race.localReady) return;
     if (race.isMulti) {
-      if (race.phase === "done") race.requestRematch();
+      if (pinned && race.phase === "lobby") { pinned = false; change(race); }
+      else if (race.phase === "done") { pinned = false; race.requestRematch(); }
       else race.ready(null);
       return;
     }
@@ -648,7 +656,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     },
     pump() {
       race?.pump();
-      if (race?.phase === "lobby" && race.round === 1 && race.testTimes.length >= 3) {
+      if (race?.phase === "lobby" && !race.isMulti && race.round === 1 && race.testTimes.length >= 3) {
         const peak = Math.ceil(Math.max(...race.testTimes));
         const quality = peak <= 50 ? "Good connection" : peak <= 80 ? "Some delay" : "Expect steering delay";
         const label = quality + " · " + peak + " ms peak";
@@ -659,7 +667,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       if (race.isMulti) {
         const m = race.metrics();
         const ghosts = m.ghostedCount;
-        const label = ghosts ? ghosts + " ghost" : m.rtt + " ms";
+        const label = ghosts ? ghosts + (ghosts === 1 ? " ghost" : " ghosts") : m.rtt + " ms";
         if (pingEl.textContent !== label) pingEl.textContent = label;
         pingEl.toggleAttribute("data-good", !ghosts && m.rtt < 50);
         pingEl.toggleAttribute("data-slow", ghosts > 0 || (m.rtt >= 50 && m.rtt <= 110));

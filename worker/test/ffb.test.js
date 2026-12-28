@@ -454,6 +454,20 @@ describe("WebHID force output", async () => {
     expect(most).toBe(0);
   });
 
+  it("keeps synthetic yaw and slip out of pure rack and distinguishes countersteer", () => {
+    const { ffb } = rig();
+    ffb.gyroGain = 1;
+    const force = (steer, pure, more = {}) => {
+      ffb.release();
+      ffb.pureRack = pure;
+      ffb.sample(6, .0025, { speedMps: 50, steer, rawSteer: steer, yawRate: .4, ...more });
+      return [ffb._tactileImpulse, ffb._usImpulse];
+    };
+    expect(force(-.22, true, { frontUndersteer: .95, frontLock: 1, kerbDelta: 1, shiftDir: 1 })).toEqual([0,0]);
+    expect(force(.22, false)[0]).toBeCloseTo(0, 8);
+    expect(force(-.22, false)[0]).toBeGreaterThan(0);
+  });
+
   it("integrates 400 Hz tactile gyro, steering-velocity damping, progressive soft-lock, minForce & slew cap", async () => {
     const { ffb, advance } = rig();
     ffb.gain = 0.8;

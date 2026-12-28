@@ -7,10 +7,26 @@ import { TICK_RATE } from "./sim.js";
 // vehicle_update in physics/src/vehicle.c moves one percent of the total
 // hydraulic torque per setup detent. Both values are per wheel, in N·m.
 const FRONT = 2250, REAR = 1630;
-// Inverse of vehicle.c's progressive load-cell brake curve: r = b * (0.68 + 0.32 * b).
+// vehicle.c uses a progressive hydraulic curve. Compliance below half
+// travel leaves the value and slope at the join unchanged.
+const COMPLIANCE = .086;
+export function brakeTarget(b) {
+  const light = Math.max(0, 1 - 2 * b);
+  return b * (.68 + .32 * b - COMPLIANCE * light * light);
+}
+
 export function brakePedalForTorque(ratio) {
   const r = Math.max(0, Math.min(1, ratio));
-  return r <= 0 ? 0 : (-0.68 + Math.sqrt(0.68 * 0.68 + 4 * 0.32 * r)) / (2 * 0.32);
+  if (r === 0 || r === 1) return r;
+  let b = (-.68 + Math.sqrt(.68 * .68 + 4 * .32 * r)) / (2 * .32);
+  if (b >= .5) return b;
+  // The original quadratic is a close lower bound. Three Newton steps
+  // invert the light-pedal cubic well below one quantised input step.
+  for (let k = 0; k < 3; k++) {
+    const slope = .68 + .64 * b - COMPLIANCE * (1 - 2 * b) * (1 - 6 * b);
+    b -= (brakeTarget(b) - r) / slope;
+  }
+  return b;
 }
 
 export function brakeReference(speed, wet, bias = 0, source = null) {
@@ -21,7 +37,7 @@ export function brakeReference(speed, wet, bias = 0, source = null) {
     // measurement. Keep the stock speed table exact for the stock setup.
     const stock = brakePedalAt(speed, wet);
     if (!bias) return stock;
-    const stockTorque = stock * (0.68 + 0.32 * stock);
+    const stockTorque = brakeTarget(stock);
     return brakePedalForTorque(stockTorque * FRONT / torque);
   }
 

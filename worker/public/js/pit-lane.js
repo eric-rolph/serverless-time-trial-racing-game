@@ -7,6 +7,7 @@
 //     are ONLY called when serviceEnabled is true, i.e., AI Race or Practice!).
 
 import { TEAM_LIVERIES, DEFAULT_TEAM_ID } from "./liveries.js";
+import { onPitApproach } from "./pit-route.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -80,6 +81,20 @@ function normalizeCompound(c) {
   return (s === "S" || s === "M" || s === "H") ? s : "M";
 }
 
+// Integrate the unregulated approach to a speed line. A short approach
+// may only accommodate the speed change, a longer one also has a cruise
+// section. Count braking or recovery outside the merge only once.
+function approachSaving(route, speed, straight, cap, accel) {
+  if (!route || !route.distance || straight <= speed || route.name === "bend") return 0;
+  const metres = route.distance;
+  const tip = Math.min(straight, cap, Math.sqrt(speed * speed + 2 * accel * metres));
+  if (tip <= speed) return 0;
+  const changing = (tip * tip - speed * speed) / (2 * accel);
+  const passage = (tip - speed) / accel + (metres - changing) / tip;
+  const outside = ((straight - speed) ** 2 - (straight - tip) ** 2) / (2 * accel * straight);
+  return metres / speed - passage + outside;
+}
+
 function evalPitLossAndRejoin(
   playerTotalDist,
   trackLen,
@@ -87,7 +102,7 @@ function evalPitLossAndRejoin(
   rivalSnapshots,
   estStopSec,
   pitLenM,
-  pitSpeedMps,
+  pitLane,
   out,
   aheadBuf,
   behindBuf,
@@ -97,6 +112,7 @@ function evalPitLossAndRejoin(
   const tLen = Number.isFinite(trackLen) && trackLen > 50 ? trackLen : 3000;
   const vTrack = clamp(Number.isFinite(avgSpeedMps) && avgSpeedMps > 5 ? avgSpeedMps : 48, 12, 95);
   const stopSec = Number.isFinite(estStopSec) ? Math.max(0, estStopSec) : 2.8;
+  const pitSpeedMps = pitLane?.speedLimitMps;
   const pSpeed = clamp(Number.isFinite(pitSpeedMps) && pitSpeedMps > 5 ? pitSpeedMps : (80 / 3.6), 10, 40);
   const pLen = Number.isFinite(pitLenM) && pitLenM > 20 ? pitLenM : 130;
 
@@ -107,7 +123,10 @@ function evalPitLossAndRejoin(
   const entryDecelLoss = (0.5 * dv * dv) / (12.0 * vStraight);
   const boxStopLaunchLoss = (0.5 * pSpeed / 10.0) + (0.5 * pSpeed / 8.5);
   const exitAccelLoss = (0.5 * dv * dv) / (7.5 * vStraight);
-  const pitLossSec = projectedLossSec ?? Math.max(stopSec, crawlLoss + entryDecelLoss + boxStopLaunchLoss + exitAccelLoss + stopSec);
+  const saving = approachSaving(pitLane?.entry, pSpeed, vStraight, 30, 12) +
+    approachSaving(pitLane?.exit, pSpeed, vStraight, 32, 7.5);
+  const pitLossSec = projectedLossSec ?? Math.max(stopSec,
+    crawlLoss + entryDecelLoss + boxStopLaunchLoss + exitAccelLoss + stopSec - saving);
 
   const rejoinTotalDist = pDist - pitLossSec * vTrack;
   const rejoinS = ((rejoinTotalDist % tLen) + tLen) % tLen;
@@ -177,7 +196,6 @@ export function computePitLossAndRejoin(
   pitLane = null,
 ) {
   const pitLenM = measurePitLaneLength(pitLane);
-  const pitSpeedMps = pitLane?.speedLimitMps ?? (80 / 3.6);
   return evalPitLossAndRejoin(
     playerTotalDist,
     trackLen,
@@ -185,12 +203,20 @@ export function computePitLossAndRejoin(
     rivalSnapshots,
     estStopSec,
     pitLenM,
-    pitSpeedMps,
+    pitLane,
     _modRejoin,
     _modAhead,
     _modBehind,
   );
 }
+
+const VISIT_STATE = [
+  "state", "manualLimiterOn", "autoLimiter", "wingSwapActive", "repairSec", "serviceCompound",
+  "onPitAsphalt", "inPitZone", "along", "zOff", "distToBox", "serviceDuration", "serviceRemaining",
+  "serviceProgress", "stopPrecisionGrade", "servicedThisVisit", "speedingWarn", "speedingPenaltyCount",
+  "unsafeReleaseHold", "unsafeHoldElapsed", "boxRequested", "pitVisits", "lastSurfaceSent",
+  "_aheadGapM", "_aheadSpeed", "_lastStateEmitted", "_prevInPitZone", "_prevAlong", "_speedingCheckedThisVisit",
+];
 
 export class PitLaneManager {
   constructor(pitLane, {
@@ -288,7 +314,6 @@ export class PitLaneManager {
 
   /** Zero-GC pit-loss & rejoin predictor bound to this circuit's pit-lane geometry. */
   computePitLossAndRejoin(playerTotalDist, trackLen, avgSpeedMps, rivalSnapshots, estStopSec = GOOD_STOP_SEC, projectedLossSec) {
-    const pitSpeedMps = this.pitLane?.speedLimitMps ?? (80 / 3.6);
     return evalPitLossAndRejoin(
       playerTotalDist,
       trackLen,
@@ -296,7 +321,7 @@ export class PitLaneManager {
       rivalSnapshots,
       estStopSec,
       this._pitLenM,
-      pitSpeedMps,
+      this.pitLane,
       this._rejoinOut,
       this._rejoinAhead,
       this._rejoinBehind,
@@ -352,6 +377,17 @@ export class PitLaneManager {
     this._speedingCheckedThisVisit = false;
   }
 
+  // Copy only visit state. Geometry, callbacks and all scratch storage
+  // belong to the receiving car. Used when reconciling a predicted race.
+  copyVisit(src) {
+    for (const key of VISIT_STATE) this[key] = src[key];
+    for (let i = 0; i < 4; ++i) {
+      this.cornerProg[i] = src.cornerProg[i];
+      this._cornerStart[i] = src._cornerStart[i];
+      this._cornerDur[i] = src._cornerDur[i];
+    }
+  }
+
   get limiterActive() {
     return this.manualLimiter ? this.manualLimiterOn : (this.manualLimiterOn || this.autoLimiter);
   }
@@ -380,32 +416,18 @@ export class PitLaneManager {
 
     const ws = pl.wallShift ?? 0;
     const inPitZone = (
-      along >= pl.limitInAlong - 1.5 &&
-      along <= pl.limitOutAlong + 1.5 &&
-      zOff >= -5.95 + ws &&
-      zOff <= 0.45
+      along >= pl.limitInAlong &&
+      along <= pl.limitOutAlong &&
+      zOff >= -5.78 + ws &&
+      zOff <= 0.55
     );
 
-    let onPitAsphalt = inPitZone;
-    if (!onPitAsphalt && zOff >= -11.2 + ws && zOff <= 0.65 && Math.abs(along) <= pl.pitL * 0.5 + 52.0) {
-      const wpRad = 3.35 + Math.abs(ws) * 0.35;
-      const wpRad2 = wpRad * wpRad;
-      const wps = pl.waypoints;
-      for (let i = 1; i < wps.length - 1; i++) {
-        const d2 = (pos[0] - wps[i][0]) ** 2 + (pos[2] - wps[i][2]) ** 2;
-        if (d2 <= wpRad2) {
-          onPitAsphalt = true;
-          break;
-        }
-      }
-    }
-
-    const approaching = (
-      !inPitZone &&
-      onPitAsphalt &&
-      along < pl.limitInAlong &&
-      along >= pl.limitInAlong - 42.0
+    const onPitAsphalt = inPitZone || (
+      along < (pl.mouthInAlong ?? pl.limitInAlong) ? onPitApproach(pl.entry, along, zOff) :
+      along > (pl.mouthOutAlong ?? pl.limitOutAlong) ? onPitApproach(pl.exit, along, zOff) :
+      zOff >= -5.78 + ws && zOff <= .55
     );
+    const approaching = !inPitZone && onPitAsphalt && along < pl.limitInAlong;
 
     out.along = along;
     out.zOff = zOff;
@@ -508,7 +530,7 @@ export class PitLaneManager {
       this.autoLimiter = false;
     } else if (this.serviceEnabled && proj.inPitZone) {
       this.autoLimiter = true;
-    } else if (!proj.inPitZone && (proj.along > pl.limitOutAlong + 1.0 || !proj.onPitAsphalt)) {
+    } else if (!proj.inPitZone && (proj.along > pl.limitOutAlong || !proj.onPitAsphalt)) {
       this.autoLimiter = false;
       if (this.manualLimiterOn && proj.along > pl.limitOutAlong + 6.0) {
         this.manualLimiterOn = false;
@@ -655,6 +677,7 @@ export class PitLaneManager {
     snap.unsafeHoldText = this.unsafeReleaseHold ? "HOLD — TRAFFIC" : "";
     snap.boxRequested = this.boxRequested;
     snap.serviceEnabled = this.serviceEnabled;
+    snap.servicedThisVisit = this.servicedThisVisit;
     snap.pitVisits = this.pitVisits;
     snap.sideOut = pl?.sideOut ?? 1;
     snap.nextCompound = this.serviceCompound ?? this.nextCompound;

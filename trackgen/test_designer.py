@@ -147,6 +147,62 @@ class DesignerCircuits(unittest.TestCase):
         cls.blobs = {s: r[1] for s, r in zip(SEEDS, results)}
         cls.again = results[-1]
 
+    def test_asymmetric_double_geometry(self):
+        for deg in (92, 120, 145, 160):
+            th = math.radians(deg)
+            for ramp in (.35, .5, .8):
+                late = D.template("late_double", th, ramp)
+                early = D.template("early_double", th, ramp)
+                self.assertEqual(early, [(b, a, length) for a, b, length in reversed(late)])
+                for profile in (early, late):
+                    self.assertTrue(all(length > 0 and 0 <= a <= 1 and 0 <= b <= 1 for a, b, length in profile))
+                    self.assertEqual([p[0] for p in profile] + [0], [0] + [p[1] for p in profile])
+                    self.assertAlmostEqual(sum((a + b) * length / 2 for a, b, length in profile), th, places=10)
+                self.assertLess(late[1][0], late[-2][0])
+                self.assertLess(late[3][0], late[1][0])
+                pair = [dict(s0=10, s1=50, kind="late_double", deg=deg, dir=1)]
+                self.assertEqual(D._flip(pair, 200)[0]["kind"], "early_double")
+                self.assertEqual(D._flip(D._flip(pair, 200), 200), pair)
+
+    def test_driving_features_match_the_built_surface(self):
+        kinds = set()
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                line = t["centerline"]
+                w = np.array(line["width"])
+                pos = np.array(line["pos"])
+                y = pos[:, 1]
+                up, tangents = np.array(line["up"]), np.array(line["tangent"])
+                side = np.cross([0, 1, 0], tangents)
+                side /= np.linalg.norm(side, axis=1, keepdims=True)
+                bank = np.degrees(np.arcsin(np.sum(side * up, axis=1)))
+                last = 0
+                plans = t["ext"]["features"]
+                self.assertTrue(1 <= len(plans) <= 3)
+                for f in plans:
+                    kind, i, peak, end = f["kind"], f["i0"], f["apex"], f["i1"]
+                    kinds.add(kind)
+                    self.assertTrue(last + 68 <= i <= peak <= end < len(w) - 74)
+                    last = end
+                    self.assertAlmostEqual(w[i-10], f["entryM"], delta=.0051)
+                    self.assertAlmostEqual(w[end+10], f["exitM"], delta=.0051)
+                    self.assertAlmostEqual(y[end]-y[i], f["riseM"], delta=.0051)
+                    self.assertIn(f["dir"], (-1, 1))
+                    self.assertTrue(any(abs(c["apex"] - peak) <= 14 and c["dir"] == f["dir"]
+                                        or c["i0"] <= peak <= c["i1"] and c["dir"] == f["dir"] for c in t["ext"]["corners"]))
+                    if kind.startswith("descending_"):
+                        self.assertLessEqual(f["gradeMinPct"], -4)
+                        self.assertLessEqual(f["riseM"], -2)
+                    if kind == "compression":
+                        self.assertGreaterEqual(f["recoveryPct"], 5)
+                    if kind == "uphill_fan":
+                        self.assertGreaterEqual(f["approachPct"], 3.5)
+                    if kind == "bowl":
+                        self.assertGreaterEqual((bank[i:end+1] * f["dir"]).max(), 2.49)
+                    if kind == "fallaway":
+                        self.assertLessEqual((bank[i:end+1] * f["dir"]).min(), -.49)
+        self.assertGreaterEqual(len(kinds), 8)
+
     def test_same_seed_same_bytes(self):
         self.assertEqual(self.blobs[SEEDS[0]], self.again[1])
 

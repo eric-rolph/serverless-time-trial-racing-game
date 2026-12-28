@@ -141,7 +141,7 @@ describe("anti-lock brakes in a corner", () => {
 
 it("knows how much pedal the tyres take", () => {
   // With downforce the whole pedal, slowly about two-thirds on the progressive
-  // load-cell curve (0.68b + 0.32b²), less in the rain
+  // load-cell curve with light-pedal compliance, less in the rain
   expect(brakePedalAt(70)).toBe(1);
   expect(brakePedalAt(12)).toBeLessThan(.72);
   for (const v of [10, 25, 40, 60]) expect(brakePedalAt(v, true)).toBeLessThan(brakePedalAt(v));

@@ -1,6 +1,7 @@
 // Each driver steps every car in seat order from the same controls. Never accept
 // a transform, winning time or collision from the wire.
-import { COMPOUND, STATUS, TICK_RATE } from "./sim.js";
+import { COMPOUND, FLAG, STATUS, TICK_RATE } from "./sim.js";
+import { PitLaneManager } from "./pit-lane.js";
 import { STOCK } from "./car-setup.js";
 import { gridState } from "./presentation.js";
 import { carContact } from "./rival-dynamics.js";
@@ -55,7 +56,7 @@ function wake(leader, dx, dz, fx, fz, aligned) {
 }
 
 export class OnlineWorld {
-  constructor(sims, track, revision = RACE_REVISION) {
+  constructor(sims, track, revision = RACE_REVISION, pitLane = null) {
     const n = sims.length;
     const multi = isMultiRevision(revision);
     if (new Set(sims).size !== n) throw new Error("Two to eight distinct cars required.");
@@ -75,6 +76,12 @@ export class OnlineWorld {
     this.ghosted = new Uint8Array(n);
     this.track = track;
     this.sims = sims;
+    // Hosted rooms use the same painted service box on every machine.
+    // The direct protocol, archived replays and local grid retain their rules.
+    this.pits = multi && pitLane?.playerBox ?
+      sims.map(() => new PitLaneManager(pitLane, { serviceEnabled: true })) : null;
+    this.pitInput = { throttle: 0, brake: 0 };
+    this.ahead = { gapM: Infinity, speed: 0 };
     this.states = sims.map((s, i) => place(s, track, i, n));
     const Driver = revision === 1 ? OnlineBot : ClubDriver;
     this.bots = !multi && n === 4 ? [new Driver(track, 2), new Driver(track, 3)] : [];
@@ -98,7 +105,7 @@ export class OnlineWorld {
     const r = this.result;
     if (isMultiRevision(this.revision)) {
       const n = this.sims.length;
-      const buf = new ArrayBuffer(n * 12 + this.damageAfter.length * 4);
+      const buf = new ArrayBuffer(n * (this.pits ? 44 : 12) + this.damageAfter.length * 4);
       const dv = new DataView(buf);
       let o = 0;
       for (let i = 0; i < n; ++i) {
@@ -106,6 +113,17 @@ export class OnlineWorld {
         dv.setUint32(o + 4, (this.completedLaps[i] * 2**18 + this.lastLapTick[i]) >>> 0, true);
         dv.setUint32(o + 8, this.out[i] ? 1 : 0, true);
         o += 12;
+        if (this.pits) {
+          const p = this.pits[i];
+          dv.setUint32(o, p.pitVisits, true);
+          dv.setUint32(o + 4, p.speedingPenaltyCount, true);
+          dv.setFloat64(o + 8, p.serviceRemaining, true);
+          dv.setFloat64(o + 16, p.serviceDuration, true);
+          dv.setUint32(o + 24, Number(p.servicedThisVisit) | (p.onPitAsphalt << 1) |
+            (p.limiterActive << 2) | (p.unsafeReleaseHold << 3) | ((p.state === "servicing") << 4), true);
+          dv.setFloat32(o + 28, p.unsafeHoldElapsed, true);
+          o += 32;
+        }
       }
       for (let i = 0; i < this.damageAfter.length; ++i) {
         dv.setUint32(o, this.damageAfter[i] >>> 0, true);
@@ -151,6 +169,8 @@ export class OnlineWorld {
     if (this.tick % 10 === 0) for (const bot of this.bots) {
       if (!this.out[bot.seat]) bot.decide(this);
     }
+    // All seats read the same previous tick before any car advances.
+    if (this.pits) this.updatePits();
     ++this.tick;
     let remaining = 0, last = -1, finishers = 0, first = -1, fault = false, disqualification;
     for (let i = 0; i < this.sims.length; ++i) {
@@ -168,11 +188,21 @@ export class OnlineWorld {
       applied.brake = q.brake;
       applied.flags = q.flags;
       if (i < this.humans && this.pedals) this.pedals[i].apply(sim, this.states[i], q, applied);
+      const pit = this.pits?.[i];
+      if (pit?.onPitAsphalt) {
+        const raw = this.pitInput;
+        raw.throttle = applied.throttle / 65535;
+        raw.brake = applied.brake / 65535;
+        pit.filterInputs(raw, this.states[i].speed);
+        applied.throttle = Math.round(raw.throttle * 65535);
+        applied.brake = Math.round(raw.brake * 65535);
+        applied.flags &= ~(FLAG.BOOST | FLAG.DRS);
+      }
       const previous = this.status[i];
       const status = this.status[i] = sim.step(applied.steer, applied.throttle, applied.brake, applied.flags);
       this.states[i] = sim.state();
       if ((status & STATUS.ERROR) || this.states[i].tick !== this.tick) fault = true;
-      if ((status & STATUS.OFF_TRACK) && !(previous & STATUS.OFF_TRACK) && this.tick >= this.offAfter[i]) {
+      if (!pit?.onPitAsphalt && (status & STATUS.OFF_TRACK) && !(previous & STATUS.OFF_TRACK) && this.tick >= this.offAfter[i]) {
         this.offAfter[i] = this.tick + TICK_RATE / 2;
         this.incidents.push({ tick: this.tick, kind: "Off track", seats: [i] });
       }
@@ -215,6 +245,35 @@ export class OnlineWorld {
     return this.result = { winner, reason, tick: this.tick };
   }
 
+  updatePits() {
+    const pits = this.pits, lane = pits[0].pitLane;
+    // Snapshot everyone first. Seats are never favoured by iteration order.
+    for (let i = 0; i < pits.length; ++i) pits[i].project(this.states[i].pos);
+    for (let i = 0; i < pits.length; ++i) {
+      if (this.out[i]) continue;
+      const pit = pits[i], here = pit._proj;
+      if (!here.onPitAsphalt && !pit.onPitAsphalt) continue;
+      let blocked = false;
+      const ahead = this.ahead;
+      ahead.gapM = Infinity;
+      ahead.speed = 0;
+      for (let j = 0; j < pits.length; ++j) {
+        if (j === i || this.out[j] || this.ghosted[j]) continue;
+        const other = pits[j]._proj;
+        if (!other.onPitAsphalt) continue;
+        const gap = other.along - here.along, speed = this.states[j].speed;
+        if (gap > 0 && gap < ahead.gapM && Math.abs(other.zOff - here.zOff) < 2.5) {
+          ahead.gapM = gap;
+          ahead.speed = speed;
+        }
+        if (gap >= -28 && gap <= 7.5 && speed >= 2.2 && Math.abs(other.zOff - lane.laneZ) < 1.6)
+          blocked = true;
+      }
+      pit.setCarAhead(ahead);
+      pit.step(1 / TICK_RATE, this.states[i], this.sims[i], blocked, "M");
+    }
+  }
+
   interact(onRepeatImpact, onContact) {
     this.tow.fill(0);
     // A fixed pair order for pileups. Charge damage independently per pair
@@ -242,6 +301,8 @@ export class OnlineWorld {
   // can immediately fall back to a full-field rollback.
   stepIsolatedCar(i, q) {
     if (this.out[i] || this.result || q.flags === 32) return false;
+    const pit = this.pits?.[i];
+    if (pit && (pit.onPitAsphalt || pit.project(this.states[i].pos).onPitAsphalt)) return false;
     const sim = this.sims[i];
     const applied = this.inputs[i];
     applied.steer = q.steer;

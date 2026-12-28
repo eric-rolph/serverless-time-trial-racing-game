@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
-import { pitLoss, replacementTyres, stopSavings } from "../public/js/pit-strategy.js";
+import { playerStopWindow, pitLoss, replacementTyres, stopSavings } from "../public/js/pit-strategy.js";
 import { CAR, tyreCondition } from "../public/js/rival-pace.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
@@ -23,6 +23,23 @@ function race() {
   race.tyreWearRate = 0.15 / race._pitPath.lapLoad;
   return { race, car, other };
 }
+
+describe("driver tyre window", () => {
+  const event = { playerLap: 1, totalLaps: 10, playerTotalDist: -12, tyreWearRate: 2,
+    _pitPath: { sIn: 950, lapLoad: .05 }, geom: { totalLen: 1000 } };
+  it("predicts degradation from the current set and accounts for the replacement", () => {
+    expect(playerStopWindow(event, 0, "M", "M")).toEqual({ start: 7, end: 9, another: false });
+    expect(playerStopWindow(event, .71, "M", "S")).toEqual({ start: 1, end: 1, another: true });
+    expect(playerStopWindow(event, 0, "W", "W")).toEqual({ finish: true });
+    expect(playerStopWindow({ ...event, _pitPath: null }, .91, "S", "M")).toBeNull();
+  });
+  it("counts a partial lap, skips missed entries and closes before the flag", () => {
+    const now = { ...event, playerLap: 4, playerTotalDist: 3900 };
+    expect(playerStopWindow(now, .86, "M", "H").start).toBe(4);
+    expect(playerStopWindow({ ...now, playerTotalDist: 3980 }, .86, "M", "H").start).toBe(5);
+    expect(playerStopWindow({ ...now, playerTotalDist: 8980, playerLap: 9 }, .86, "M", "H")).toEqual({ closed: true });
+  });
+});
 
 describe("rival pit calls", () => {
   it("prices all later windows against an independent sum of both stints", () => {
@@ -175,7 +192,10 @@ describe("rival pit calls", () => {
       pos: [...waypoints[0]], s: path.sIn - 0.2, v: 31, lap: 4, launchElapsed: 5 });
     let closest = Infinity, serviceSpeed = null, worstSpeed = 0, serviced = 0, drift = 0;
     const seen = new Map();
-    for (let k = 0; k < 400 * 20; k++) {
+    // Two services plus queue and launch time, and the measured route. The
+    // double stack now travels two long approaches instead of two 44 m ones.
+    const deadline = 13 + path.len / pitLane.speedLimitMps;
+    for (let k = 0; k < 400 * deadline; k++) {
       r.stepPhysics(1 / 400, null, state, false, 0);
       if (leader.pitPhase === "track" && follower.pitPhase === "track") break;
       if (leader.pitPhase === "pitting") serviceSpeed ??= leader.v;

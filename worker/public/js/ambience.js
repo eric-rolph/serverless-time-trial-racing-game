@@ -606,7 +606,7 @@ function pitDrainGrateTexture() {
 
 // Recessed team bays have a real floor, service partitions and equipment.
 // Only the rear cabinetry and the lintel numbers share printed atlases.
-function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = [], ahead = 1, wallShift = 0) {
+function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = null, playerBoxLocalX = null, pitWallTopY = 1.15, wallSideLift = 0, windUniform = null, stalls = [], ahead = 1, wallShift = 0, apronHeight) {
   const w = width / bays;
   const detail = buildingDetails(pg);
   const { block, beam, add } = detail;
@@ -1315,13 +1315,17 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
     block(ex, wallH * 0.5, -5.875 + wallShift, 0.028, wallH, 0.018, 0x4e5258);
   }
 
-  // Flush recessed cast-iron slotted pit-lane drainage trench grate along z = -4.42 + wallShift (Ref Photo 1!)
-  // Raised cleanly by wallSideLift so it stays 100% crisp & visible on sloped pit embankments!
-  const drainY = wallSideLift * 0.78 + 0.085;
+  // Follow the same terrain as the asphalt, including longitudinal grade.
+  const drainZ = -4.42 + wallShift;
   const drainTex = pitDrainGrateTexture();
   drainTex.repeat.set(Math.max(8, Math.round(width * 0.85)), 1);
-  const drainGeo = new THREE.PlaneGeometry(width + 1.2, 0.26);
+  const drainGeo = new THREE.PlaneGeometry(width + 1.2, 0.26, Math.ceil(width));
   drainGeo.rotateX(-Math.PI / 2);
+  const grate = drainGeo.attributes.position;
+  for (let i = 0; i < grate.count; ++i) {
+    grate.setY(i, apronHeight(grate.getX(i), grate.getZ(i) + drainZ) + .018);
+  }
+  drainGeo.computeVertexNormals();
   const drainMat = wirePaddockAtmo(new THREE.MeshStandardMaterial({
     map: drainTex,
     roughness: 0.58,
@@ -1332,7 +1336,7 @@ function paddock(pg, bays, width, height, venue, lampMaterial, glowMaterials = n
   }), "ApexPitDrainGrate2026_v1", 0.58);
   const drainMesh = new THREE.Mesh(drainGeo, drainMat);
   drainMesh.name = "Pit lane drainage grate";
-  drainMesh.position.set(0, drainY, -4.42 + wallShift);
+  drainMesh.position.z = drainZ;
   pg.add(drainMesh);
 
   // 6. Galvanized Steel Safety Debris Catch-Fence atop concrete pit wall (z = -6.12 + wallShift, Ref Photo 1!)
@@ -4360,7 +4364,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         : null;
       const pitBoxes = layout.pitLane?.boxes ?? [], boxOf = boxTeams(pitBoxes), stalls = pitBoxes.map((b, i) => ({ x: rightAlong.dot(th0) * b.along, team: boxOf[i], isPlayer: b.isPlayer }));
       const prePaddockLen = pg.children.length;
-      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls, rightAlong.dot(th0), wallShift);
+      paddock(pg, bayCount, pitL, garageH, venue, garageLedMat, glowMaterials, playerBoxLocalX, pitWallTopY, wallSideLift, windUniform, stalls, rightAlong.dot(th0), wallShift,
+        (x, z) => sampleApron(x * rightAlong.dot(th0) / pitL, z) - pitGroundY);
       // Recessed garage-bay interiors, equipment & floor decals are invisible inside 128px PaintProbe / 256px mirrors / 512px puddles;
       // outer facade, columns, mezzanine, hospitality glass, Race Control, canopy, sponsor barrier & Timing Tower stay on PROBE_LAYER!
       for (let pi = prePaddockLen; pi < pg.children.length; pi++) {
@@ -6895,9 +6900,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
 
   // ------------------------------------------- Flexible Orange/Yellow Apex Corner-Cut Bollards
   {
-    // The one at the end of the pit wall is the same kind, only taller
-    const bollardSites = layout.apexBollardSites.map((site) => ({ ...site, tag: "flex_bollard", h: 1 }))
-      .concat((layout.items || []).filter((it) => it.tag === "pit_bollard").map((it) => ({ p: it.pos, colliderId: it.colliderId, tag: "pit_bollard", h: 2.1 })));
+    const bollardSites = layout.apexBollardSites;
     if (bollardSites.length) {
       const postG = new THREE.CylinderGeometry(0.046, 0.062, 0.52, 10);
       postG.translate(0, 0.26, 0); // local y in [0, 0.52] -> world top = surfaceY + 0.48 m
@@ -6919,13 +6922,13 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const bm4 = new THREE.Matrix4(), bq = new THREE.Quaternion(), bs = new THREE.Vector3(1, 1, 1);
       bollardSites.forEach((site, i) => {
         const bp = v3(site.p);
-        bm4.compose(bp, bq, bs.set(site.h > 1 ? 1.35 : 1, site.h, site.h > 1 ? 1.35 : 1));
+        bm4.compose(bp, bq, bs);
         bollards.setMatrixAt(i, bm4);
         const blCid = site.colliderId;
         if (blCid > 0) {
-          addMovable(blCid, site.tag, {
+          addMovable(blCid, "flex_bollard", {
             parts: [[bollards, i]], foot: site.p,
-            info: { type: "flex_bollard", pos: [bp.x, bp.y + 0.26 * site.h, bp.z], yaw: 0, color: 0xff6210, size: [0.12, 0.52 * site.h, 0.12] },
+            info: { type: "flex_bollard", pos: [bp.x, bp.y + 0.26, bp.z], yaw: 0, color: 0xff6210, size: [0.12, 0.52, 0.12] },
           });
         }
       });
@@ -8981,7 +8984,12 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     }
     _dirtyTires.length = 0;
     _movingTyres.length = 0;
-    for (let i = 0; i < tyreChunks.length; i++) tyreChunks[i].pinned = false;
+    // Restart from the same LOD as a new scene. Otherwise the previous
+    // camera decides which mesh wins inside the 38–44 m hysteresis band.
+    for (const c of tyreChunks) {
+      c.pinned = false;
+      if (!c.near) setTyreChunk(c, true);
+    }
 
     // Posts, masts, panels, boards and everything race-day-world.js draws
     for (let i = 0; i < felled.length; i++) { felled[i].on = false; felled[i].h = null; }
@@ -9030,6 +9038,17 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     bindCrowd: crowdSystem.bind,
   });
   if (raceDayWorld?.group) group.add(raceDayWorld.group);
+  // Only one post at the pit entry. Register the high-visibility mesh itself
+  // so a knockdown (and a subsequent reset) moves the entire marker.
+  const entryBollard = raceDayWorld?.pitVisuals?.userData.bollard;
+  if (entryBollard) {
+    const { post, object } = entryBollard;
+    const [x, y, z] = post.pos;
+    addMovable(post.colliderId, post.tag, {
+      object, foot: post.pos,
+      info: { type: "flex_bollard", pos: [x, y + post.half[1], z], yaw: 0, color: 0xff5a18, size: post.half.map(h => 2 * h) },
+    });
+  }
   if (raceDayWorld?.jumbotronBeaconMat) {
     registerGlow(glowMaterials, raceDayWorld.jumbotronBeaconMat, 1.85, 0.20);
     timingPulseMats.push(raceDayWorld.jumbotronBeaconMat);

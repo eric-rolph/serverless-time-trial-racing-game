@@ -17,6 +17,34 @@ import {
   sanitizeDriverLabel,
 } from "./online-room-protocol.js";
 
+import { RaceDistance } from "./race-distance.js";
+
+// The race ends on the leader's finish tick. Use the same timing planes as
+// the tower, never the predicted car or an invented crossing time.
+export function roomClassification(race) {
+  const { world, result } = race;
+  const route = world?.track ? new RaceDistance(world.track) : null;
+  const laps = world?.laps ?? race.laps;
+  const rows = race.seats.map(s => {
+    const i = s.seat, state = world?.states[i];
+    const out = !!world?.out[i], done = world?.completedLaps[i] ?? 0;
+    const finished = !out && done >= laps;
+    const length = route?.length || 1;
+    const distance = finished ? laps * length : !state ? 0 :
+      route?.length ? route.at(state, done) : done + state.lapProgress;
+    return { ...s, won: result.winner === i, out, finished, distance, progress: distance / length,
+      finishTick: finished ? world.lastLapTick[i] : Infinity };
+  });
+  rows.sort((a, b) => b.won - a.won || a.out - b.out || b.finished - a.finished ||
+    a.finishTick - b.finishTick || b.distance - a.distance || a.seat - b.seat);
+  for (let i = 0; i < rows.length; ++i) {
+    const row = rows[i], prev = rows[i-1];
+    row.place = prev && row.out === prev.out && row.won === prev.won &&
+      row.finishTick === prev.finishTick && row.distance === prev.distance ? prev.place : i + 1;
+  }
+  return rows;
+}
+
 const STEP_MS = 2.5;
 const MAX_CATCHUP_GROUPS = 24;
 
@@ -43,6 +71,7 @@ export class OnlineMultiRace {
     this.result = null;
     this.localReady = false;
     this.retiring = false;
+    this.terminal = null;
     this.round = 1;
 
     // Clock sync (NTP min-RTT offset + jitter pad for real Wi-Fi variance).
@@ -78,6 +107,8 @@ export class OnlineMultiRace {
   get maxGroups() { return raceTicks(this.revision) / GROUP_TICKS; }
   get remaining() { return this.zero - this.now(); }
   get nextInputAt() {
+    if (!this.world || this.terminal) return Infinity;
+    if (this.next - Math.floor(this.world.tick / GROUP_TICKS) >= MAX_CATCHUP_GROUPS) return this.now() + GROUP_MS;
     return this.phase === "live" && this.next < this.maxGroups
       ? this.zero + this.next * GROUP_MS - this.inputLeadMs
       : Infinity;
@@ -215,9 +246,14 @@ export class OnlineMultiRace {
         if (Array.isArray(msg.names)) this.names = msg.names;
         this.sealWaitMs = msg.sealWaitMs ?? this.sealWaitMs;
         this.serverZeroMs = msg.zeroMs;
-        this.clockOffsetMs = msg.serverNow - this.now();
+        if (!this.pingSamples.length) this.clockOffsetMs = msg.serverNow - this.now();
         this.zero = msg.zeroMs - this.clockOffsetMs;
-        this.next = Math.max(this.next, msg.nextGroup ?? this.next);
+        // Inputs sampled while the socket was down never reached the hub.
+        // Refill from its cursor. Do not wait for speculative input to expire.
+        this.next = msg.nextGroup;
+        this.ownInputs.clear();
+        this.latest = null;
+        this.terminal = null;
         this.phase = this.now() >= this.zero ? "live" : "lights";
         this.change(this);
         break;
@@ -235,7 +271,9 @@ export class OnlineMultiRace {
         this.seats = Array.isArray(msg.seats) ? msg.seats : [];
         this.names = this.seats.map((s, i) => s.name || ("Driver " + (i + 1)));
         this.cars = Math.max(2, this.seats.length);
-        if (this.phase === "done") {
+        if (msg.phase === "lobby") this.localReady = !!this.seats[this.seat]?.ready;
+        if (this.phase === "done" && msg.phase === "lobby") {
+          this.world = this.rollback = this.terminal = null;
           this.phase = "lobby";
           this.result = null;
           this.localReady = false;
@@ -256,11 +294,12 @@ export class OnlineMultiRace {
         if (Array.isArray(msg.names)) this.names = msg.names;
         this.sealWaitMs = msg.sealWaitMs ?? 75;
         this.serverZeroMs = msg.zeroMs;
-        this.clockOffsetMs = msg.serverNow - this.now();
+        if (!this.pingSamples.length) this.clockOffsetMs = msg.serverNow - this.now();
         this.zero = msg.zeroMs - this.clockOffsetMs;
         this.delay = Math.round(this.inputLeadMs);
         this.localReady = false;
         this.retiring = false;
+        this.terminal = null;
         this.result = null;
         this.next = 0;
         this.sealed.clear();
@@ -278,13 +317,15 @@ export class OnlineMultiRace {
         break;
       case "end":
         if (this.phase === "live" || this.phase === "lights") {
-          this.result = this.world?.result ?? { winner: -1, reason: msg.reason ?? "Ended", tick: msg.tick ?? this.world?.tick ?? 0 };
-          this.phase = "done";
-          this.change(this);
+          // WebSocket ordering delivers the last group before "end", but
+          // that group can still be waiting for the next render.
+          this.terminal = { winner: -1, reason: msg.reason ?? "Ended", tick: msg.tick ?? 0 };
+          if ((this.world?.tick ?? 0) >= this.terminal.tick) this.finish(this.world?.result ?? this.terminal);
         }
         break;
       case "desync":
         this.desyncTick = msg.tick;
+        if (this.phase === "done") this.change(this);
         break;
       case "err":
         this.fail(msg.msg || "Room error.");
@@ -295,17 +336,19 @@ export class OnlineMultiRace {
   receiveBinary(bytes) {
     if (this.phase !== "live" && this.phase !== "lights") return;
     const frame = decodeSealedGroup(bytes);
-    if (!frame || frame.count !== this.cars) return;
+    if (!frame || frame.count !== this.cars || frame.group >= this.maxGroups ||
+        frame.group < Math.floor((this.world?.tick ?? 0) / GROUP_TICKS)) return;
     this.sealed.set(frame.group, frame);
     this.activeMask = frame.activeMask;
     this.staleMask = frame.staleMask;
   }
 
   collectDue(now = this.now()) {
-    if (this.phase !== "live" || !this.world) return 0;
+    if (this.phase !== "live" || !this.world || this.terminal) return 0;
     const elapsed = now - this.zero + this.inputLeadMs;
     const maxG = this.maxGroups;
     const confirmedGroup = Math.floor(this.world.tick / GROUP_TICKS);
+    this.next = Math.max(this.next, confirmedGroup);
     while (this.next < maxG && this.next * GROUP_MS <= elapsed && this.next - confirmedGroup < MAX_CATCHUP_GROUPS) {
       const g = this.next++;
       const latest = this.next === maxG || this.next * GROUP_MS > elapsed;
@@ -354,17 +397,21 @@ export class OnlineMultiRace {
       this.lastConfirmedInputs = frame.inputs.map(q => (q.flags === RETIRE ? NEUTRAL_INPUT : q));
       this.lastConfirmedStaleMask = frame.staleMask;
     }
-    if (this.world.result) {
-      this.result = this.world.result;
-      this.phase = "done";
-      this.sendText({ t: "chk", tick: this.world.tick, stamp: this.world.stamp() });
-      this.change(this);
+    if (this.world.result || this.terminal && this.world.tick >= this.terminal.tick) {
+      this.finish(this.world.result ?? this.terminal);
       return frame.inputs;
     }
     if (this.world.tick % 400 === 0) {
       this.sendText({ t: "chk", tick: this.world.tick, stamp: this.world.stamp() });
     }
     return frame.inputs;
+  }
+
+  finish(result) {
+    this.result = result;
+    this.phase = "done";
+    if (this.world?.result) this.sendText({ t: "chk", final: true, tick: this.world.tick, stamp: this.world.stamp() });
+    this.change(this);
   }
 
   viewAlpha(fraction) {

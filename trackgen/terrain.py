@@ -142,6 +142,17 @@ class Land:
         def face(i, up, width, share=1.):
             return int(i), up, 1.12 * share * climb * width, width, False
 
+        # Give the road treatment a matching hillside when there is room.
+        # All proposals use the same pit clearances, curvature and load limits.
+        for p in c["plans"]:
+            entry = p["start"] / ds
+            if p["shape"] == "fan":
+                add("uphill braking", [face(entry - 58 / ds, 1, 155.)])
+            elif p["shape"] in ("switchback", "rhythm"):
+                add("falling", [face(p["first_end"] / ds, -1, 146., 1.08)])
+            elif p["shape"] == "compression":
+                add("hollow", [face(entry - 72 / ds, -1, 125.), face(entry + 58 / ds, 1, 120.)])
+        priority = len(out)
         for a, m, v0, v1, run in c["zones"]:
             if v0 - v1 < 17:
                 continue
@@ -158,7 +169,7 @@ class Land:
                 add("hollow", [face(i0 - 82 / ds, -1, 115., .85), face(i0 + 62 / ds, 1, 125.)])
             if s["deg"] > 28 and near > 34 and s["tag"] != "flick":
                 w = float(np.clip(1.25 * near, 48, 74)); add("brow", [(int(i0 - 26 / ds), 1, .62 * climb * w, w, True)])
-        return out
+        return out, priority
 
     def _felt(self, sites, y, v, climb):
         """How much of each planned hill the finished road really has, 0 to 1."""
@@ -179,12 +190,15 @@ class Land:
         mask = 1 - smootherstep((np.abs(s) - START_HALF) / 75.)
         rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)])
         lon0, lat0 = self._start_frame(rows)
-        best = None; sites = self._hill_sites(c, C["climb"]) if C["climb"] else []
+        best = None; sites, priority = self._hill_sites(c, C["climb"]) if C["climb"] else ([], 0)
         for trial in range(30):
             if trial > 19 and best[6]:
                 break
             self.spurs, plan = [], []
-            for x in rng.permutation(len(sites)):
+            order = rng.permutation(len(sites))
+            if priority and trial % 3:
+                order = sorted(order, key=lambda x: x >= priority)
+            for x in order:
                 kind, i, spurs = sites[int(x)]
                 if len(plan) < C["hills"] and sum(p[0] == kind for p in plan) < 1 + (len({p[0] for p in plan}) > 2) and all(np.hypot(*(self.q[i] - self.q[p[1]])) > 250 for p in plan):
                     plan.append(sites[int(x)]); self.spurs += spurs

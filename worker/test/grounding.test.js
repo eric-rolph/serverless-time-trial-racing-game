@@ -1673,7 +1673,6 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
       (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
         && c.material === COLLIDER_MATERIAL.STEEL
         && Math.abs(c.half[0] - 2.40) < 1e-3
-        && Math.abs(c.half[1] - 1.28) < 1e-3
         && Math.abs(c.half[2] - 0.88) < 1e-3,
     );
     expect(engStands.length).toBe(2);
@@ -1681,10 +1680,26 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
     const pitWall = wkColliders.find(
       (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
         && c.material === COLLIDER_MATERIAL.CONCRETE
-        && Math.abs(c.half[1] - 0.65) < 1e-3
+        && Math.abs(c.half[0] - (wkAmb.userData.layout.pitPlacement.pitL + 1.6) / 2) < 1e-3
         && Math.abs(c.half[2] - 0.28) < 1e-3,
     );
     expect(pitWall).toBeTruthy();
+    // The roof line stays fixed while the footing reaches the lowest point
+    // below each structure. Verify both ends rather than assuming level ground.
+    const { base, rightAlong, fwdOut } = wkAmb.userData.layout.pitPlacement;
+    function footing(c, centreY, halfY) {
+      const [x, y, z] = c.pos, [hx, hy, hz] = c.half;
+      let floor = base[1] + centreY - halfY;
+      for (const u of [-hx, 0, hx]) for (const v of [-hz, 0, hz]) {
+        const h = wkAmb.userData.sampleGroundHeight(
+          x + u * rightAlong[0] + v * fwdOut[0], z + u * rightAlong[2] + v * fwdOut[2]);
+        floor = Math.min(floor, h - .08);
+      }
+      expect(y + hy).toBeCloseTo(base[1] + centreY + halfY, 4);
+      expect(y - hy).toBeCloseTo(floor, 4);
+    }
+    for (const stand of engStands) footing(stand, 1.25, 1.28);
+    footing(pitWall, .58, .65);
     const pitGarage = wkColliders.find(
       (c) => c.kind === COLLIDER_KIND.CONCRETE_WALL
         && c.material === COLLIDER_MATERIAL.CONCRETE

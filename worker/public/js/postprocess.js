@@ -3151,6 +3151,7 @@ export class PostProcessPipeline {
     bloomStrength = 0.42,
     bloomThreshold = 1.05,
     speedNorm = 0,
+    shutter = 1,
     wetness = 0,
     cockpit,
     timeSec = 0,
@@ -3611,7 +3612,7 @@ export class PostProcessPipeline {
       cU.uLens.value.set(focusDistance, aperture);
       if (!this._lensWarmed || aperture > 0.01) this._blurLens(aperture, activeQTier);
       this._followCars(resetMotion, cockpitFlag);
-      const open = resetMotion ? 0 : shutterScale * THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85);
+      const open = resetMotion ? 0 : shutter * shutterScale * THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85);
       cU.uMotionOn.value = open > 0.001 ? 1 : 0;
       if (!this._smearWarmed || open > 0.001) this._smearMotion(open, activeQTier);
       this._runFullscreenPass(composite, prevTarget);

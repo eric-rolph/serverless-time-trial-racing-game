@@ -10,7 +10,7 @@ describe("Pressure and rotor heat for brake audio", () => {
     const r=new RotorTelemetry();
     let actual=0;
     for(const demand of [1,1,1,.71,.8,.1,0,0,.8,1,.7,0,...new Array(53).fill(0)]){
-      const pedal=demand*(0.68+0.32*demand);
+      const pedal=demand*(.68+.32*demand-.086*Math.max(0,1-2*demand)**2);
       for(let sub=0;sub<4;sub++) {
         const tau=pedal>=actual?.015:.010;
         actual+=dt/4/(tau+dt/4)*(pedal-actual);
@@ -98,6 +98,50 @@ describe("Pressure and rotor heat for brake audio", () => {
     r.observe(frame(3, .55), { partFlags: () => 1 << 10 }, pedal, dt);
     expect(r.power[0]).toBe(0);
     expect(r.power[1]).toBeGreaterThan(0);
+  });
+
+  it("holds a short lock across render frames but only with brake pressure, road contact and slow rotation", () => {
+    const r = new RotorTelemetry();
+    let line = .7, contact = 1;
+    const sim = { tireLoad: i => i === 2 ? 0 : 1500, e: {
+      sim_brake_pressure: () => line, sim_brake_temp: () => 200,
+      sim_wheel_contact: i => i === 1 ? 0 : contact, sim_wheel_omega: i => i === 3 ? 94 : 0,
+    } };
+    const sample = (tick, slip = -.7) => {
+      const f = frame(tick);
+      for (const w of f.wheels) w.slipRatio = slip;
+      r.observe(f, sim, pedal, dt);
+    };
+    sample(1);
+    expect([...r.warning]).toEqual([2, 0, 0, 1]);
+    expect(r.locked).toBe(true);
+    sample(2, 0);
+    expect(r.locked).toBe(true);
+    contact = 0;
+    sample(3);
+    expect(r.locked).toBe(false);
+    contact = 1;
+    line = 0;
+    sample(4);
+    expect([...r.warning]).toEqual([0, 0, 0, 0]);
+    line = .7;
+    sample(5);
+    for (let i = 6; i < 53; ++i) sample(i, 0);
+    expect(r.locked).toBe(false);
+    sample(53);
+    r.service();
+    expect(r.locked).toBe(false);
+  });
+
+  it("does not invent harvest on the first frame, across lap resets or on a restart", () => {
+    const r = new RotorTelemetry();
+    let joules = 500;
+    const sim = { e: { sim_harvested: () => joules } };
+    for (const [index, j, fraction] of [[1,500,0], [2,937.5,.5], [3,0,0], [4,875,1], [6,1200,0]]) {
+      joules = j;
+      r.observe(frame(index), sim, pedal, dt);
+      expect(r.recovery).toBeCloseTo(fraction, 7);
+    }
   });
 
   it("reads the five kernel telemetry exports directly and clamps draft factors instead of resetting", async () => {

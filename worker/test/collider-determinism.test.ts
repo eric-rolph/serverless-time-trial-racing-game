@@ -594,12 +594,12 @@ describe("The world beside the road belongs to a leaderboard", () => {
   // in the old world would be judged in the new one: raise WORLD_LAYOUT_VERSION in world-colliders.js,
   // then record the new hashes (they are in the failure message).
   const RECORDED = {
-    version: 4,
+    version: 5,
     circuits: {
-      gp: "4e27d2e6fcdbc1ce",
-      "gp as a town": "0f0a964813565b70",
-      "week-902651": "f7dadfee2f538807",
-      "rot-916936": "d1e76c45642aaa8a",
+      gp: "05ae26c4817bb2fa",
+      "gp as a town": "2dd5964114968124",
+      "week-902651": "7cc31d239659a9d0",
+      "rot-916936": "0347b957e202ebbb",
     } as Record<string, string>,
   };
 

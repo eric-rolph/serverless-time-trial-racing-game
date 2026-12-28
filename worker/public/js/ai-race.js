@@ -810,7 +810,7 @@ export class AIRaceManager {
       rimAngle: 0,
       steer: 0,
       wetness: 0,
-      drsOpen: 0,
+      wingPosition: 0,
       drs: false,
       backfire: 0,
       latG: 0,
@@ -2557,10 +2557,26 @@ export class AIRaceManager {
     if (!wps || wps.length < 4) return null;
     const cum = new Float64Array(wps.length);
     for (let i = 1; i < wps.length; i++) cum[i] = cum[i - 1] + Math.max(0.5, Math.hypot(wps[i][0] - wps[i - 1][0], wps[i][2] - wps[i - 1][2]));
+    // Local tangents for yaw and a speed envelope for the actual bends on
+    // either side of the limiter. Brake before a tight bend, not at its apex.
+    const tx = new Float64Array(wps.length), tz = new Float64Array(wps.length);
+    const speeds = new Float64Array(wps.length).fill(34);
+    for (let i = wps.length - 1; i >= 0; --i) {
+      const a = wps[Math.max(0, i - 1)], b = wps[i], c = wps[Math.min(wps.length - 1, i + 1)];
+      const dx = c[0] - a[0], dz = c[2] - a[2], span = Math.hypot(dx, dz) || 1;
+      tx[i] = dx / span;
+      tz[i] = dz / span;
+      if (i && i + 1 < wps.length) {
+        const cross = (b[0] - a[0]) * (c[2] - b[2]) - (b[2] - a[2]) * (c[0] - b[0]);
+        const k = 2 * Math.abs(cross) / (span * (cum[i] - cum[i - 1]) * (cum[i + 1] - cum[i]));
+        speeds[i] = Math.min(speeds[i], Math.sqrt(16 / Math.max(.001, k)));
+      }
+      if (i + 1 < wps.length) speeds[i] = Math.min(speeds[i], Math.sqrt(speeds[i + 1] ** 2 + 20 * (cum[i + 1] - cum[i])));
+    }
     const { cumS, S, totalLen } = this.geom, sIn = cumS[this.pitLane.entryTrackIdx % S], sOut = cumS[this.pitLane.exitTrackIdx % S];
     let lapLoad = 0;
     for (let i = 0; i < S; i++) lapLoad += tyreLoad(this.geom.segLen[i], Math.abs(this.geom.kappa[i]));
-    return { cum, len: cum[wps.length - 1], sIn, sOut, along: wrapS(sOut - sIn, totalLen), lapLoad, playerAt: NaN, playerSide: 0, playerV: 0 };
+    return { cum, tx, tz, speeds, len: cum[wps.length - 1], sIn, sOut, along: wrapS(sOut - sIn, totalLen), lapLoad, playerAt: NaN, playerSide: 0, playerV: 0 };
   }
 
   /** Where the player's car is in the pit lane (m from its entry, NaN outside), and how far beside its middle. */
@@ -2568,8 +2584,11 @@ export class AIRaceManager {
     const P = this._pitPath, wps = this.pitLane.waypoints;
     P.playerAt = NaN;
     const dx0 = pos[0] - this.pitLane.base[0], dz0 = pos[2] - this.pitLane.base[2];
-    if (dx0 * dx0 + dz0 * dz0 > (P.len * 0.5 + 25) ** 2) return;
-    let best = 3.4 * 3.4;
+    if (dx0 * dx0 + dz0 * dz0 > (P.len * .5 + 40) ** 2) return;
+    // A car in a parallel box is clear of the fast lane even on the
+    // intermediate-width apron. A driver straddling the line still counts.
+    const sep = Math.abs(this.pitLane.laneZ - this.pitLane.boxZ);
+    let best = (sep >= 2.8 ? Math.min(3.4, sep - .45) : 3.4) ** 2;
     for (let i = 1; i < wps.length; i++) {
       const a = wps[i - 1], b = wps[i], len = P.cum[i] - P.cum[i - 1], ex = (b[0] - a[0]) / len, ez = (b[2] - a[2]) / len;
       const dx = pos[0] - a[0], dz = pos[2] - a[2], f = dx * ex + dz * ez;
@@ -3085,9 +3104,23 @@ export class AIRaceManager {
             // for the limiter can bring the car to its box still doing 16 m/s.
             const inLimit = c.pitPrevAlong > this.pitLane.limitInAlong - 2 && c.pitPrevAlong < this.pitLane.limitOutAlong;
             const toBox = c.pitPhase === "entering" ? c.pitBoxAlong - PIT_MARK - c.pitPrevAlong : Infinity;
-            const road = inLimit ? pitLimit * 0.97 : c.pitPhase === "entering" ? Math.sqrt(pitLimit * pitLimit + 24 * Math.max(0, this.pitLane.limitInAlong - 2 - c.pitPrevAlong)) * 0.97 : pitLimit;
+            const seg = Math.min(totalSegs - 1, Math.floor(c.pitProg));
+            const bend = P.speeds[seg] + (P.speeds[seg + 1] - P.speeds[seg]) * (c.pitProg - seg);
+            // Build speed on the exit road once clear of the limit line.
+            // The last stretch of a long return can take more than 80 km/h.
+            const road = inLimit ? pitLimit * .995 : c.pitPhase === "entering"
+              ? Math.sqrt(pitLimit * pitLimit + 24 * Math.max(0, this.pitLane.limitInAlong - 2 - c.pitPrevAlong)) * .98
+              : this.phase === "red" ? pitLimit : 32;
+            const parallel = Math.abs(stallZOff) >= 2.8;
+            const shift = c.pitPrevAlong - (c.pitBoxAlong - PIT_MARK);
+            const intoBox = c.pitPhase === "entering";
+            const u = clamp((intoBox ? shift + 6.5 : shift) / 6.5, 0, 1);
+            const slope = parallel ? stallZOff * 6 * u * (1 - u) / 6.5 : 0;
+            const turn = !parallel ? Infinity : intoBox
+              ? Math.sqrt(6 ** 2 + 18 * Math.max(0, toBox - 7))
+              : shift < 6.5 ? 6 : Infinity;
             const toStop = Math.max(0.35, pitApproach(toBox, 0)); // creep up to the mark
-            const targetPitV = this._pitQueue(c, Math.min(road, toStop), dt);
+            const targetPitV = this._pitQueue(c, Math.min(road, bend, turn, toStop), dt);
             // Finish the stop with the wheels still on the road. Starting
             // service as soon as the nose reaches its mark froze the car
             // in place while the tachometer and wheel spin kept moving.
@@ -3099,14 +3132,15 @@ export class AIRaceManager {
             if (inLimit && c.v > pitLimit) c.v = pitLimit;
             c.throttle = stopping || c.v > targetPitV ? 0 : c.v < targetPitV ? 0.45 : 0.15;
             c.brake = stopping ? 0.85 : c.v > targetPitV + 1.0 ? 0.55 : 0;
-            // Advance smoothly along pitLane.waypoints by meters traveled
-            const segIdx = Math.min(totalSegs - 1, Math.floor(c.pitProg));
-            const a = wps[segIdx], b = wps[segIdx + 1];
-            const segDist = Math.max(0.5, Math.hypot(b[0] - a[0], b[2] - a[2]));
-            const dsPit = (c.v - (stopping ? pitAx * dt * .5 : 0)) * dt;
-            c.pitProg += dsPit / segDist;
+            // pitAt is distance along the reference line. A driver crossing
+            // between lanes spends part of the speed budget moving sideways.
+            // Carry the exact remainder over a waypoint of a different length.
+            const dsPit = (c.v - (stopping ? pitAx * dt * .5 : 0)) * dt / Math.sqrt(1 + slope * slope);
             c.pitEntryDist += dsPit;
             c.pitAt += dsPit;
+            let segment = seg;
+            while (segment + 1 < totalSegs && c.pitAt >= P.cum[segment + 1]) ++segment;
+            c.pitProg = segment + (c.pitAt - P.cum[segment]) / (P.cum[segment + 1] - P.cum[segment]);
             // Beside the pit lane the track is a little longer or shorter: his place in the race goes by the track
             const dsRace = dsPit * P.along / P.len;
             c.totalDist += dsRace;
@@ -3158,9 +3192,9 @@ export class AIRaceManager {
             const a = wps[segIdx], b = wps[segIdx + 1];
             let wx = a[0] + (b[0] - a[0]) * fSeg;
             let wz = a[2] + (b[2] - a[2]) * fSeg;
-            const tx = b[0] - a[0], tz = b[2] - a[2];
-            const tLen = Math.hypot(tx, tz) || 1;
-            const dirX = tx / tLen, dirZ = tz / tLen;
+            const P = this._pitPath;
+            let dirX = P.tx[segIdx] + (P.tx[segIdx + 1] - P.tx[segIdx]) * fSeg;
+            let dirZ = P.tz[segIdx] + (P.tz[segIdx + 1] - P.tz[segIdx]) * fSeg;
             // Smooth Hermite lateral entry blend eliminates sideways teleport when leaving racing line
             if (c.pitPhase === "entering" && c.pitEntryDist < c.pitEntryBlendLen) {
               const u = clamp(c.pitEntryDist / c.pitEntryBlendLen, 0, 1);
@@ -3169,6 +3203,9 @@ export class AIRaceManager {
               const startOffZ = c.pitEntryStartPos[2] - wps[0][2];
               wx += startOffX * (1 - h);
               wz += startOffZ * (1 - h);
+              const dh = 6 * u * (1 - u) / c.pitEntryBlendLen;
+              dirX -= startOffX * dh;
+              dirZ -= startOffZ * dh;
             }
             // Smooth pull-in / pull-out into angled numbered pit stall pocket
             const alongNow = (wx - base[0]) * th0[0] + (wz - base[2]) * th0[2];
@@ -3207,18 +3244,21 @@ export class AIRaceManager {
             c.pos[1] = Number.isFinite(gy) ? gy : a[1];
             c.pos[2] = wz;
             if (parallelLane) {
-              const latSlope = clamp(stallZOff * dBlend_dAlong * blendScale, -0.35, 0.35);
-              const hx = dirX + fwdOut[0] * latSlope;
-              const hz = dirZ + fwdOut[2] * latSlope;
-              c.yaw = Math.atan2(hx, hz);
-              c.steerRad = clamp(latSlope * 1.1, -0.45, 0.45);
+              const latSlope = stallZOff * dBlend_dAlong * blendScale;
+              const yaw = Math.atan2(dirX + fwdOut[0] * latSlope, dirZ + fwdOut[2] * latSlope);
+              // A wheel steers into and then out of the S. It is the change
+              // of heading, not displacement from the lane, that steers it.
+              const turn = Math.atan2(Math.sin(yaw - c.yaw), Math.cos(yaw - c.yaw));
+              const steer = c.v > .5 ? clamp(Math.atan(3.45 * turn / (c.v * dt)), -.5, .5) : 0;
+              c.steerRad += (steer - c.steerRad) * Math.min(1, 18 * dt);
+              c.yaw = yaw;
             } else {
               c.yaw = Math.atan2(dirX, dirZ) + stallAngle;
               c.steerRad = clamp(stallAngle * 1.8, -0.45, 0.45);
             }
-            c.vel[0] = dirX * c.v;
+            c.vel[0] = Math.sin(c.yaw) * c.v;
             c.vel[1] = 0;
-            c.vel[2] = dirZ * c.v;
+            c.vel[2] = Math.cos(c.yaw) * c.v;
             rollWheels(c, dt);
             c.gear = Math.max(1, Math.min(2, Math.round(c.v / 14) + 1));
             c.rpm = clamp(1800 + c.v * 210, 1200, 6200);
@@ -3337,7 +3377,7 @@ export class AIRaceManager {
             && this._pitPath && !o.retired && !c.pitComing && c.rejoin <= 0) {
           const P = this._pitPath, entry = !!o.pitComing || o.pitPhase === "entering", gate = entry ? P.sIn : P.sOut;
           const left = o.pitPhase === "track" ? signedDeltaS(o.s, gate, totalLen) : entry ? -o.pitAt : P.len - o.pitAt;
-          pitCap = Math.min(pitCap, pitTrafficCap(c.v, signedDeltaS(c.s, gate, totalLen), o.v, left, entry, this.pitLane.speedLimitMps));
+          pitCap = Math.min(pitCap, pitTrafficCap(c.v, signedDeltaS(c.s, gate, totalLen), o.v, left, entry, Math.min(32, Math.sqrt(o.v ** 2 + 16 * Math.max(0, left)))));
         }
         if (o.pitPhase !== "track") continue;
         if (o.retired && (o.wreck === WRECK_REMOVED || Math.abs(o.lat) > halfW + 1.2)) continue; // off the road: the yellow covers it
@@ -3506,7 +3546,7 @@ export class AIRaceManager {
       if (obs.localYellow) targetV *= 0.82;
       if (c.pitComing) {
         const left = Math.max(0, signedDeltaS(c.s, this._pitPath.sIn, totalLen));
-        targetV = Math.min(targetV, Math.sqrt(30 * 30 + 2 * 10 * left));
+        targetV = Math.min(targetV, Math.sqrt(Math.min(30, this._pitPath.speeds[0]) ** 2 + 2 * 10 * left));
       }
       if (c.blueFlagTimer > 0) targetV *= 0.94;
       if (this.sc.on) targetV = Math.min(targetV, this.sc.paceFor(c, c.s, c.v, sample.idx));
@@ -4423,7 +4463,7 @@ export class AIRaceManager {
       tel.rimAngle = nearFull ? c.steerRad * 2.4 : 0;
       tel.steer = nearFull ? clamp(c.steerRad / 0.52, -1, 1) : 0;
       tel.wetness = wetness;
-      tel.drsOpen = c.wingOpen;
+      tel.wingPosition = c.wingOpen;
       tel.drs = drsFlag;
       tel.backfire = c.overrunPop;
       tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;

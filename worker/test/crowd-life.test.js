@@ -177,12 +177,13 @@ function footprint(cl) {
 }
 
 /** Stands with the camera on the track side, a settled crowd and a devastating hit on the barrier. */
-function crashAtStand(name, si, along, back = -0.4) {
+function crashAtStand(name, si, along, back = -0.4, staged = false) {
   const r = rig(name, { seed: 31 + si });
   const st = r.amb.userData.crowdStands[si];
   const pos = standPoint(st, along, back, 0.4);
   r.ctx.carPos.copy(standPoint(st, along, back - 2.2, 0.5));
   lookAt(r.ctx, standPoint(st, along + 6, -11, 2.4), pos);
+  if (staged) noDirector(r.cl);
   run(r.cl, r.ctx, 8);
   const watching = activeActors(r.cl);
   const crash = () => {
@@ -196,6 +197,21 @@ function crashAtStand(name, si, along, back = -0.4) {
   return { ...r, st, pos, crash, watching };
 }
 
+// Seat a controlled audience on the actual first step. Leave the AI free
+// to choose reactions, dress, animate, evacuate and drop props normally.
+function seatFans(cl, si, count) {
+  const fans = [];
+  for (let i = 0; i < count; i++) {
+    const p = cl._frontPt(si, (i - (count - 1) / 2) * .85, new THREE.Vector3());
+    const id = cl._spawn(0, p.x, p.y, p.z, cl._stands[si].trackYaw, null);
+    expect(id).toBeGreaterThanOrEqual(0);
+    const fan = cl._actors[id];
+    fan.stand = si;
+    fans.push(fan);
+  }
+  return fans;
+}
+
 function trackStands() {
   const out = [];
   for (const name of TRACKS) worlds[name].amb.userData.crowdStands.forEach((st, si) => out.push({ name, si, st }));
@@ -204,6 +220,17 @@ function trackStands() {
 
 // ---------------------------------------------------------------- tests
 describe("CrowdLife contract and budgets", () => {
+  it.each(TRACKS)("keeps pit staff behind the walkway rail at %s", name => {
+    const { cl, layout, amb } = rig(name);
+    const pl = layout.pitLane;
+    for (const z of [-5.12, -5.16, -2.15, -.45]) {
+      const p = cl._pitPt(pl.playerBox.along, z, {});
+      const off = (p.x - pl.base[0]) * pl.fwdOut[0] + (p.z - pl.base[2]) * pl.fwdOut[2];
+      expect(off).toBeCloseTo(z < -5 ? z + pl.wallShift : z, 4);
+      if (z < -5) expect(p.y).toBe(amb.userData.pitWalkwayY);
+    }
+    cl.dispose();
+  });
   it("exposes the root group, stats and limits, and costs nothing until somebody is on screen", () => {
     const { cl, ctx, scene } = rig();
     expect(cl.root.name).toBe("Crowd life");
@@ -640,11 +667,12 @@ describe("CrowdLife stand crash", () => {
     expect(kid.attachTo).toBe(-1);
     expect(kid.tread.on).toBe(true);
 
-    // This terrace stands almost five metres above world zero; whoever happens to be there gets a cup
-    const drop = crashAtStand("gp", 1, 0);
-    for (const n of ["phones", "celebrate"]) drop.cl.triggerVignette(n, drop.pos);
+    // Start with three spectators at known seats. Other scenes can use
+    // the free hands or fill this terrace before the cup test begins.
+    const drop = crashAtStand("gp", 1, 0, -.4, true);
+    const carriers = seatFans(drop.cl, 1, 3);
+    for (const a of carriers) expect(drop.cl._allocProp(CUP, a.i, 1)).toBeGreaterThanOrEqual(0);
     run(drop.cl, drop.ctx, 1);
-    for (const a of activeActors(drop.cl).filter((a) => a.propR < 0 && !a.busy && flat(a, drop.pos) < 12).slice(0, 3)) drop.cl._allocProp(CUP, a.i, 1);
     const carried = drop.cl._props
       .filter((p) => p.active && (p.kind === CUP || p.kind === TRAY) && p.owner >= 0 && flat(drop.cl._actors[p.owner], drop.pos) < 12)
       .map((p) => ({ p, step: drop.cl._actors[p.owner].y }));
@@ -936,8 +964,11 @@ describe("CrowdLife race events", () => {
     const { cl, ctx, amb } = rig("gp", { seed: 21 });
     const st = amb.userData.crowdStands[0];
     lookAt(ctx, standPoint(st, 0, -14, 3), standPoint(st, 0, 0, 2));
+    // A cheering vignette can already have hands in the air at baseline.
+    // Compare the same idle spectators before each race event.
+    noDirector(cl);
+    seatFans(cl, 0, 16);
     run(cl, ctx, 9);
-    cl._dirTimer = 1e9;
     if (kind) cl.notify(kind, data);
     run(cl, ctx, 1);
     const react = activeActors(cl).map((a) => a.react).filter((r) => r > 0);

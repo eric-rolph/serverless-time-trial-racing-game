@@ -13,6 +13,7 @@ import numpy as np
 
 import circuit_designer as D
 import circuit_quality as Q
+import corner_features as features
 from check_apron import Rays, check_grid
 from circuit_designer import DS, START_HALF, smooth
 from terrain import CELL, DROP, SHOULDER, SIDE_SLOPE, Bank, Land, Level, Mesh, vertical_limits
@@ -704,6 +705,7 @@ def lay(cand, seed, variant, name, biome, salt=0):
     if not land.ok:
         return None
     land.set_bank(c["bank"]); land.frames(); corners = D.corner_list(c, land.n)
+    c["features"] = features.measure(c["plans"], c["k"], c["width"], land)
     m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
     return c, land, corners, m, round(points, 3), parts
 
@@ -741,7 +743,7 @@ def export(b, seed, variant, name, biome, info, attempt):
     ext = dict(
         v=1, seed=int(seed), name=title, character=name, biome=biome,
         terrain=dict(verts=N, cell=CELL, r0=_round(land.maxR + 60, 2), r1=_round(land.r1, 2)),
-        corners=corners, zones=zones,
+        corners=corners, zones=zones, features=c["features"],
         banks=[dict(i=int(x.i), side=int(x.side), len=_round(x.len, 1), toe=_round(x.toe, 2), depth=_round(x.depth, 2), rise=_round(x.built, 2)) for x in pl.banks],
         pads=[dict(i=x["i"], side=x["side"], len=x["len"], front=x["front"], depth=x["depth"], y=_round(x["y"], 3)) for x in pl.pads])
     seg = np.linalg.norm(np.roll(pos, -1, 0) - pos, axis=1); w = c["width"]

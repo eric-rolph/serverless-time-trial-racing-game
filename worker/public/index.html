@@ -473,7 +473,7 @@
           <button type="button" data-lim="manual" aria-pressed="false">By hand</button>
         </div>
       </div>
-      <div id="pmRejoin" class="pmRejoin"><span id="pmRejoinLoss">Practice</span><span id="pmRejoinPos">Your box is open</span></div>
+      <div id="pmRejoin" class="pmRejoin"><span id="pmWindow" hidden></span><span id="pmRejoinLoss">Practice</span><span id="pmRejoinPos">Your box is open</span></div>
       <div class="pmRadioRow" id="pmRadioPills" role="group" aria-label="Ask the engineer">
         <button type="button" data-topic="gap" title="Ask for the gaps (F3)">Gaps</button>
         <button type="button" data-topic="pit" title="Ask when to stop">Pit stop</button>
@@ -521,10 +521,10 @@
             <i class="mDmg mEng" id="mDmgEng"></i>
             <i class="mDmg mRw" id="mDmgRw"></i>
           </span>
-          <span class="wheel fl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-          <span class="wheel fr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-          <span class="wheel rl"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
-          <span class="wheel rr"><i class="tRing"></i><i class="brkGlow"></i><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel fl"><i class="tRing"></i><i class="brkGlow"></i><small class="disc"></small><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel fr"><i class="tRing"></i><i class="brkGlow"></i><small class="disc"></small><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel rl"><i class="tRing"></i><i class="brkGlow"></i><small class="disc"></small><b class="tNum"></b><i class="tCore"></i></span>
+          <span class="wheel rr"><i class="tRing"></i><i class="brkGlow"></i><small class="disc"></small><b class="tNum"></b><i class="tCore"></i></span>
           <span class="tComp dry" id="tireCompound">S</span>
         </div>
         <svg id="hudArcSvg" viewBox="0 0 194 28" aria-hidden="true">
@@ -541,7 +541,7 @@
           <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
           <div id="assistFlags">
             <span class="aflag on" id="reviewBrake" hidden>Braking</span>
-            <span class="aflag" id="flagDrs" title="Both wings are in straight mode">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Wheel locked</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
+            <span class="aflag" id="flagDrs" title="Both wings are in straight mode">Wing</span><span class="aflag" id="flagErs" hidden>Battery</span><span class="aflag" id="flagTc" title="Traction control is working">TC</span><span class="aflag" id="flagAbs" title="Anti-lock brakes are working">ABS</span><span class="aflag" id="flagStab" title="Stability help is working">Stability</span><span class="aflag" id="flagLock" title="A wheel is locked">Lock</span><span class="aflag rare" id="flagFine" title="Fine steering">Fine</span><span class="aflag rare" id="flagClip" title="The wheel is at its strongest force">Full force</span>
             <span id="damage"></span>
           </div>
         </div>
@@ -896,13 +896,14 @@
           <select id="hudMode"><option value="full" selected>Full</option><option value="diegetic">Cockpit wheel only</option><option value="broadcast">Television</option></select></div>
         <div class="row"><label for="virtualMirrorToggle">Mirror at the top <kbd>V</kbd><small>See cars behind even when the side mirrors are out of view</small></label><input type="checkbox" id="virtualMirrorToggle"></div>
         <div class="row"><label for="showTelemetry">Pedal and tyre traces <kbd>T</kbd></label><input type="checkbox" id="showTelemetry"></div>
+        <div class="row"><label for="cameraLock">Calm camera<small>Fixed field of view, little movement</small></label><input type="checkbox" id="cameraLock"></div>
+        <div class="row"><label for="chaseMotion">Chase speed effects<small>Zoom, brake dive and motion blur</small></label><input type="range" id="chaseMotion" min="0" max="100" step="5" value="40"><output id="chaseMotionText" for="chaseMotion">40%</output></div>
         <h3>Cockpit</h3>
         <div class="row"><label for="haloMode">Halo in front of you <kbd>H</kbd></label>
           <select id="haloMode"><option value="hidden" selected>Hidden</option><option value="ghosted">See-through</option><option value="solid">Solid</option></select></div>
         <div class="row"><label for="virtualWheel">Steering wheel and hands<small>Hide them if a real wheel is in front of you</small></label><input type="checkbox" id="virtualWheel" checked></div>
         <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
         <div class="row"><label for="headMotion">Head movement</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
-        <div class="row"><label for="cameraLock">Calm camera<small>Fixed field of view, little movement</small></label><input type="checkbox" id="cameraLock"></div>
         <div class="row"><label for="seatY">Seat height <kbd>Alt+↑↓</kbd></label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
         <div class="row"><label for="seatZ">Seat forward or back <kbd>Alt+←→</kbd></label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
         <div class="row"><label for="seatPitch">Look up or down <kbd>Alt+[ ]</kbd></label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>
@@ -1047,6 +1048,7 @@
         <div class="row"><label for="ffbInvert">Pull the other way</label><input type="checkbox" id="ffbInvert"></div>
         <div class="row"><label for="ffbMinForce">Smallest force<small>For belt and gear wheels, 0% for direct drive</small></label><input type="range" id="ffbMinForce" min="0" max="20" step="1" value="0"><output id="ffbMinForceVal">0%</output></div>
         <div class="row"><label for="ffbDamping">Damping<small>Calms a wheel that shakes</small></label><input type="range" id="ffbDamping" min="0" max="200" step="5" value="100"><output id="ffbDampingVal">100%</output></div>
+        <div class="row"><label for="ffbPure">Pure rack<small>Keep damping and steering stops. Turn off added slide, kerb and vibration cues.</small></label><input type="checkbox" id="ffbPure"></div>
         <div class="row"><label for="ffbGyro">Countersteer help<small>The wheel turns into a slide</small></label><input type="range" id="ffbGyro" min="0" max="200" step="5" value="100"><output id="ffbGyroVal">100%</output></div>
         <div id="rackInfo"><h3>Steering force of the last seconds</h3><button id="saveRack" disabled>Save as CSV</button></div>
         <canvas id="rackTrace" width="1200" height="132" role="img" aria-label="Simulated steering force. Positive above zero, negative below."></canvas>

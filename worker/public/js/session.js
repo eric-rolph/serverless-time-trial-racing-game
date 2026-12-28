@@ -1,5 +1,6 @@
 import { circuitGuide } from "./track.js";
 import { fmtMs } from "./lap.js";
+import { turnNote } from "./corner-names.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
 import { DT_MS, Sim } from "./sim.js";
 import { resultView } from "./result-view.js";
@@ -454,12 +455,16 @@ function setupScreenFov() {
 export function sessionPreferences(input) {
   setupTabs(input);
   const saved = store.get;
-  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
+  const options = ["cameraLock","chaseMotion","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
     "fixedCockpitFov","fovAspect","fovDiagIn","fovDistCm","lineShapes","lineOpacity"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
     $("lineOpacityText").value = $("lineOpacity").value + "%";
     if ($("horizonText") && $("horizonLock")) $("horizonText").textContent = $("horizonLock").value + "%";
+    if ($("chaseMotionText") && $("chaseMotion")) {
+      $("chaseMotion").disabled = $("cameraLock").checked;
+      $("chaseMotionText").value = $("cameraLock").checked ? "Off" : $("chaseMotion").value + "%";
+    }
     if ($("headMotionText") && $("headMotion")) $("headMotionText").textContent = $("headMotion").value + "%";
     document.querySelector(".unit").textContent = $("units").value;
   };
@@ -630,6 +635,7 @@ export function turnSelector(track, guide, records, context, watch, drive) {
   function select(index) {
     selected = (index + count) % count;
     const turn = guide.turns[selected];
+    $("turnNotice").textContent = turnNote(turn);
     const unit = $("units").value;
     const e = exercise = cornerPractice(guide, recording, selected);
     e.best = records.best[selected];
@@ -686,7 +692,6 @@ export function turnSelector(track, guide, records, context, watch, drive) {
   $("dismissTurns").onclick = () => dialog.close();
   return (guideLap, index=selected) => {
     recording = guideLap;
-    $("turnNotice").textContent = "Orange shows braking.";
     select(index);
     dialog.showModal();
     $("driveTurn").focus({preventScroll:true});

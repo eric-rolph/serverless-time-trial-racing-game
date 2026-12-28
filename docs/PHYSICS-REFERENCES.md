@@ -10,12 +10,15 @@ The [library](../physics/references/) records small, repeatable manoeuvres. A hi
 |---|---:|---:|---:|---:|
 | Apex baseline (`5d7203d`) | 39.975 | 1.595 | 0.887 | 0.958 |
 | Apex accepted ([`0002.json`](../physics/references/rf2-v2/0002.json), `#166`) | 49.211 | 1.970 | 0.719 | 0.780 |
+| Apex accepted ([`0003.json`](../physics/references/rf2-v2/0003.json)) | 50.281 | 2.013 | 0.703 | 0.764 |
 | rFactor 2, Portland | 50.778 | 2.043 | 0.693 | 0.747 |
 | rFactor 2, Zandvoort | 50.886 | 2.047 | 0.692 | 0.752 |
 
 In the accepted calibration ([`rf2-v2/0002.json`](../physics/references/rf2-v2/0002.json), PR `#166`), Apex stopping distance moved from 39.975 m to 49.211 m (**+9.235 m closer** on both Portland and Zandvoort, leaving −1.57 m and −1.68 m respectively) and stopping time moved from 1.595 s to 1.970 s (**+0.374 s closer**).
 
-Each value is the median of three runs. The Apex command and state hashes repeated exactly. The FISI covered 50.758–50.814 m at Portland and 50.852–50.903 m on the full Zandvoort 2021 layout in package 2.62. On its own test road, Apex covered **10.80 m less than the Portland median and 10.91 m less than the Zandvoort median**. The distance uncertainty allowance is 1 m per site. Time and mean deceleration describe the same speed change.
+The next calibration reduces demand below half pedal. It preserves the original value and slope from half pedal upward. The 25% stop gets another 1.070 m and 0.043 s closer on both tracks. Residual distances are −0.497 m at Portland and −0.605 m on the held-out Zandvoort trials. Both are inside the 1 m allowance. The gains in mean and peak deceleration are smaller than their uncertainties. Wet grip, kerb response and high-speed balance need separate trials.
+
+Each value is the median of three runs. The Apex command and state hashes repeated exactly. The FISI covered 50.758–50.814 m at Portland and 50.852–50.903 m on the full Zandvoort 2021 layout in package 2.62. On its own test road, the original Apex baseline covered **10.80 m less than the Portland median and 10.91 m less than the Zandvoort median**. The distance uncertainty allowance is 1 m per site. Time and mean deceleration describe the same speed change.
 
 Each FISI run started from the garage with the default setup, 203 L of fuel and Super Soft tyres. Only the first prescribed application on each out lap counts. The three Portland runs followed a pilot. The Zandvoort group includes the first drive under the same protocol and two independent repeats. One interrupted Portland departure, the earlier second-gear trials with excess filtered throttle and all later applications within a run are excluded. Recorded temperatures at brake onset across all four corners of all six runs were 310.7–312.6 °C. Filtered throttle peaked near 2% with the accelerator released.
 
