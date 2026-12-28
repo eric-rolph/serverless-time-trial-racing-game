@@ -17,7 +17,7 @@ Everything here works in the browser unless it says otherwise.
 | Smooth road surface with crown, kerbs and camber | Done, see [ROAD-SURFACE](ROAD-SURFACE.md) |
 | Movable rear wing and battery inside the physics | Done |
 | Damage that changes how the car drives | Done, see [SOFTBODY](SOFTBODY.md) |
-| Own setup of the car (wing, gears, brake balance) | Open, needs a new lap file |
+| Car setup | Wing, final drive and brake balance take effect at the next start. Ghosts retain their settings. See the [driving guide](DRIVING-GUIDE.md). |
 
 ## Laps
 
@@ -41,7 +41,7 @@ Everything here works in the browser unless it says otherwise.
 | Pit stops, safety car with a queue and a restart (virtual in short races), stewards | Done |
 | Season of six circuits | Done, on the player's device |
 | Rescue crews, and drivers who can be hurt | Done |
-| Races between players | Open |
+| Races between players | [Hosted rooms for 2–8 drivers and direct duels](ONLINE.md) are unranked. Hosted rooms support codes and links. Direct invitations still need a reply. |
 
 ## Referee and site
 
@@ -51,4 +51,4 @@ Everything here works in the browser unless it says otherwise.
 | New circuit every three days | Done |
 | Laps that wait on the device when the connection breaks | Done |
 | Checks in a scheduled job for the free plan | Done |
-| Play without a connection | Open |
+| Play without a connection | [Local practice](../README.md) works from a checkout. Offline site startup and updates need separate verification. |
