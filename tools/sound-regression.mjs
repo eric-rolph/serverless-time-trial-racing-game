@@ -2,7 +2,7 @@
 // No audio reaches a physical device. Use the same simulation clock for every take.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { checkScore, validateScore } from "./score-check.mjs";
+import { checkScore, validateScore, checkCuts } from "./score-check.mjs";
 import { checkService } from "./service-check.mjs";
 import { SERVICE } from "../worker/public/js/service-catalog.js";
 
@@ -255,11 +255,17 @@ try {
   for (const rate of [44100, 48000]) {
     const rows = await page.evaluate(checkScore, rate);
     validateScore(rows);
+    const takes = await page.evaluate(checkCuts, rate);
+    assert.deepEqual(takes.map(t => t.cue), [
+      "menu", "setup", "briefing", "circuits", "drive", "drive", "victory",
+      "drive", "cinema", "drive", "retirement", "results", "credits",
+      "incident", "incident", "incident",
+    ]);
     console.log(rate, "Hz score and incident silence checked across", rows.length, "transitions");
   }
   // Adjust the real mixer and launch with Shift in a fresh session.
   const musicFiles = [];
-  page.on("request", request => { if (request.url().includes("/js/music.js")) musicFiles.push(request.url()); });
+  page.on("request", request => { if (request.url().includes("/js/music.js") || request.url().includes("/score/")) musicFiles.push(request.url()); });
   const showAll = () => page.evaluate(() => { for (const more of document.querySelectorAll("#setupBody details")) more.open = true; });
   await page.goto("http://127.0.0.1:" + port + "/");
   await page.waitForFunction(() => window.__sttr);
@@ -267,7 +273,10 @@ try {
   await page.click("#btnSetup");
   await page.click("#soundTab");
   await showAll();
+  assert.equal(await page.isChecked("#replayMusic"), false);
+  await page.check("#replayMusic");
   await page.uncheck("#musicOn");
+  assert.equal(await page.isDisabled("#replayMusic"), true);
   await page.selectOption("#listening", "night");
   await page.locator("#mixRivals").fill("55");
   await page.click("#testSound");
@@ -294,6 +303,9 @@ try {
   const asked = page.waitForRequest(request => request.url().includes("/js/music.js")); // the browser lists only the first 250 files itself
   await page.check("#musicOn");
   await asked;
+  assert.equal(await page.isChecked("#replayMusic"), true);
+  assert.equal(await page.isDisabled("#replayMusic"), false);
+  await page.uncheck("#replayMusic");
   await page.selectOption("#listening", "headphones");
   await page.click("#resetSound");
   assert.equal(await page.inputValue("#mixExhaust"), "90");

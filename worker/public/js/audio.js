@@ -890,6 +890,7 @@ export class EngineAudio {
     if (!this._activeRadioVoiceSrc && !keepIncident) this._radioDuckActive = false;
     if (!this._radioDuckActive && this.ctx && this.radioDuck) {
       target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
+      if (this.musicDuck) target(this.musicDuck.gain, 1, this.ctx.currentTime, .09);
       if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
     }
     if (!keepIncident) this.setDamageState(0, 0, 0, 0, false);
@@ -1045,7 +1046,8 @@ export class EngineAudio {
     } else this.nightIn.connect(nightShelf).connect(this.nightOut);
     // Music comes in at -16.5 LUFS and leaves at -24 with its slider in the middle. Menu sounds have their level already.
     this.musicOut = gain(ctx, 0);
-    this.musicOut.connect(ch.music).connect(this.master);
+    this.musicDuck = gain(ctx, 1);
+    this.musicOut.connect(this.musicDuck).connect(ch.music).connect(this.master);
     this.uiOut = gain(ctx, 1 / (MASTER * MIX.master));
     this.uiOut.connect(this.master);
     // Behind the menus: the crowd from far off, a breeze and a car somewhere on the circuit
@@ -2412,6 +2414,7 @@ export class EngineAudio {
     target(this.playback.gain, open, t, tau);
     const speaking = open > 0 && this._radioDuckActive;
     target(this.radioDuck.gain, speaking ? 0.63 : 1, t, tau);
+    target(this.musicDuck.gain, speaking ? .36 : 1, t, tau);
     if (this.tyreRadio) target(this.tyreRadio.gain, speaking ? 1.47 : 1, t, tau);
     target(this.impactGate.gain, open, t, tau);
     if (this._pitCrowdDipEnd > t) {
@@ -3239,6 +3242,7 @@ export class EngineAudio {
     if (!this.ctx || !this.radioDuck) return;
     const t = this.ctx.currentTime;
     target(this.radioDuck.gain, on ? 0.63 : 1.0, t, on ? 0.035 : 0.095);
+    if (this.musicDuck) target(this.musicDuck.gain, on ? .36 : 1, t, on ? .032 : .34);
     if (this.tyreRadio) target(this.tyreRadio.gain, on ? 1.47 : 1, t, on ? 0.05 : 0.07);
   }
 

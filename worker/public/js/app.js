@@ -4064,10 +4064,16 @@ function onAIRaceFinished(standings, red = false) {
   const myRow = rows.find((r) => r.isPlayer);
   const penSec = myRow?.penaltySec ?? 0;
   const myPos = myRow?.pos ?? 1, out = Boolean(myRow?.retired);
+  const solemn = score.observe(after, rescue?.medical);
+  if (!red && myRow && !solemn) score.finish(myRow.pos === 1, out);
   if (out) setStatus("");
-  _clCheck.win = myPos === 1 && !out;
-  _clCheck.pos = myPos;
-  if (!after.out.solemn) crowdLife?.notify?.("checkered", _clCheck);
+  if (!solemn && !red && !out && myRow) {
+    const cheer = myPos === 1 ? 1.3 : myPos <= 3 ? 1 : Math.max(.4, .75 - .03 * (myPos - 4));
+    audio.triggerCrowdCheer?.(myPos === 2 || myPos === 3 ? "beat_ghost" : "finish", cheer, 0, car.position);
+    _clCheck.win = myPos === 1;
+    _clCheck.pos = myPos;
+    crowdLife?.notify?.("checkered", _clCheck);
+  }
 
   const seasonResult = !ranked ? null
     : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
@@ -4083,7 +4089,6 @@ function onAIRaceFinished(standings, red = false) {
     }
   }
 
-  const solemn = after.out.solemn; // somebody is badly hurt: nobody is celebrated
   const bannerText = solemn ? "Race stopped" : out ? "Not finished" : myPos === 1 ? "You win" : `Finished P${myPos}`;
 
   const openClassification = () => {
@@ -5166,6 +5171,7 @@ function cycleLight() {
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
 const toggleSound = setupSound(audio, () => cameraMode, syncOptions, {
+  score,
   radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "full",
   silence: (silent) => engineer.setMuted(silent),
   radio(mode, speaks, writes) {
@@ -5209,7 +5215,17 @@ function syncFfbHighRatePump() {
   else ffb.stopHighRatePump?.();
 }
 function syncSoundScene(scene = soundScene(), isFinish = false) {
-  audio.setScene(scene, score.cue(scene, after, rescue?.medical, carGivenUp, countdownMs, isFinish));
+  const cinema = scene === "replay" && audio.replayMusic &&
+    score.cinematic(raceReplayViewer, cameraMode === "tv", tvDirectorMode && tvManualFocusIdx === null);
+  const countingDown = countdownMs > 0 || countInTimer !== 0;
+  let cue = score.cue(scene, after, rescue?.medical, carGivenUp, countingDown, isFinish, cinema);
+  if (!started && (cue === "menu" || cue === "pause")) {
+    if (turnsDialog.open) cue = "briefing";
+    else if ($("circuits").open) cue = "circuits";
+    else if (config.open) cue = "setup";
+    else cue = "menu";
+  }
+  audio.setScene(scene, cue);
 }
 function soundScene() {
   if (viewer || raceReplayViewer) return "replay";
@@ -5271,6 +5287,7 @@ function countIn(left = 3) {
   if (!left) return releaseSession();
   showOverlay(String(left));
   countInTimer = setTimeout(countIn, 500, left - 1);
+  if (left === 3) syncSoundScene(); // close the pause score before the next animation frame
 }
 function stopCountIn() {
   if (!countInTimer) return;
@@ -5667,9 +5684,10 @@ online = onlineRoom({
     gridPause.close();
     if (!started) return;
     frozen = true;
+    score.classify(r);
+    const won = score.outcome === "victory" && !score.observe(after, rescue?.medical);
     holdSession();
     $("countdown").style.display = "none";
-    const won = r?.result?.reason === "Finish" && r.result.winner === r.seat;
     if (won && !r.practice) return playFinishFilm(keepPortrait({ won }), "P1", openResults);
     return false;
   },
@@ -7833,15 +7851,17 @@ async function onLapComplete() {
   const finishCheerKind = lapReaction(clean, lapTicks, sessionGhost, sessionGhostRank, ghost, isPB);
   const beatOwnGhost = !sessionGhost && finishCheerKind === "beat_ghost";
   const beatRivalGhost = !!sessionGhost && (finishCheerKind === "beat_ghost" || finishCheerKind === "record");
-  if (finishCheerKind) audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15
+  const celebrate = clean && !score.observe(after, rescue?.medical) && !carGivenUp;
+  if (celebrate && finishCheerKind) audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15
     : finishCheerKind === "beat_ghost" ? 1.05 : finishCheerKind === "pb" ? .9 : .6, 0, car.position);
   const tier = earnedTier(lastMs);
-  const welcome = clean && !qualifyingForRace && !freeRun && !drill && !after.out.end && !after.out.solemn && !carGivenUp
+  const welcome = celebrate && !qualifyingForRace && !freeRun && !drill
     ? keepPortrait({ tier, ms: lastMs, gold: medalTargets?.gold, improved: isPB && priorBestMs !== null,
       rival: beatRivalGhost, record: beatRivalGhost && sessionGhostRank === 1 }) : null;
+  if (celebrate && !drill && !qualifyingForRace) score.finish(welcome?.level === 4);
   if (welcome) crowdLife?.finishPass(car.position, welcome.level);
-  else {
-    _clCheck.win = clean && finishCheerKind !== "finish";
+  else if (celebrate) {
+    _clCheck.win = finishCheerKind !== "finish";
     _clCheck.pos = 0;
     crowdLife?.notify?.("checkered", _clCheck);
   }

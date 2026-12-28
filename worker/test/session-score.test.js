@@ -32,6 +32,9 @@ describe("Music at the circuit", () => {
 
   it("separates a race, lights and technical analysis from a finish film", () => {
     const score = new SessionScore(), a = new Aftermath();
+    expect(score.cue("results",a)).toBe("drive"); // invalid, practice or timeout
+    expect(score.cue("replay",a,null,false,0,true)).toBe("drive");
+    score.finish(false);
     for (const v of ["menu","grid","results","pause"]) expect(score.cue(v,a)).toBe(v);
     expect(score.cue("grid",a,null,false,3500)).toBe("drive");
     expect(score.cue("pause",a,null,false,1)).toBe("drive");
