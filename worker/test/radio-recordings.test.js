@@ -3,18 +3,19 @@ import { readFileSync } from "node:fs";
 import { AIRaceManager } from "../public/js/ai-race.js";
 import { RaceEngineerDirector } from "../public/js/race-engineer.js";
 import { VoiceClips } from "../public/js/voice-clips.js";
-import { RadioRecordings } from "../public/js/radio-recordings.js";
+import { RadioRecordings, recordedCaption } from "../public/js/radio-recordings.js";
 import { RADIO } from "../public/js/radio-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const race = () => ({ active: true, phase: "racing", vsc: { active: false }, sc: { on: false } });
 
-function rig() {
+function rig(sampleRate = 48000) {
   const ctx = {
-    state: "running", currentTime: 1, sampleRate: 48000,
+    state: "running", currentTime: 1, sampleRate,
     createBuffer: (_n, length) => ({ length, getChannelData: () => new Float32Array(length) }),
-    decodeAudioData: async ({ key }) => ({ key, numberOfChannels: 2, duration: RADIO[key].frames / 48000, length: RADIO[key].frames }),
+    decodeAudioData: async ({ key }) => ({ key, numberOfChannels: 2, duration: RADIO[key].frames / 48000,
+      length: Math.round(RADIO[key].frames * sampleRate / 48000) }),
   };
   const takes = [], cues = [], clicks = [], ducks = [];
   const get = vi.fn(async url => {
@@ -36,10 +37,10 @@ function rig() {
   const library = new RadioRecordings({ get });
   const voiceClips = new VoiceClips(library).connect(audio);
   const e = new RaceEngineerDirector({ audio, voiceClips, enabled: true, voiceEnabled: true, ttsEndpoint: "" });
-  const warm = async () => {
+  const warm = async (inRace = true, mode = "full") => {
     audio.scene = "grid";
-    voiceClips.setMode("full");
-    voiceClips.session(true);
+    voiceClips.setMode(mode);
+    voiceClips.session(inRace);
     voiceClips.unlock();
     await Promise.all(Array.from(library.banks.jobs.values(), job => job.result));
   };
@@ -67,10 +68,233 @@ describe("recorded race radio", () => {
     const hit = new Set();
     for (const code of ("car_left car_right three_wide still_left still_right clear_left clear_right clear_both " +
         "yellow_ahead blue_flag blue_flag_player unsafe_hold vsc vsc_end safety_car green_flag red_flag radio_check " +
-        "pit_in final_lap slipstream purple_1 purple_2 purple_3 track_record player_lockup tires_ready front_hot rear_hot ers_full").split(" ")) {
+        "pit_in final_lap slipstream purple_1 purple_2 purple_3 track_record player_lockup tires_ready front_hot rear_hot ers_full clean_air").split(" ")) {
       for (let i = 0; i < 4; i++) hit.add(voiceClips.select({ category: "race_control", code }).id);
     }
+    for (const line of ["box_soft", "box_medium", "box_hard", "box_wet"]) {
+      hit.add(voiceClips.select({ category: "query_box", code: "pit_confirm", line }).id);
+    }
+    hit.add(voiceClips.select({ category: "query_box", code: "stay_out" }).id);
     expect(hit).toEqual(ids);
+  });
+
+  it("keeps the speaker and caption with the take that started, including the rotated leader line", async () => {
+    const { e, warm, takes } = rig();
+    const captions = [], heard = id => captions.push(recordedCaption(id));
+    await warm();
+    for (const line of ["box_soft", "box_medium", "box_hard", "box_wet", "stay_out"]) {
+      const ev = { code: line === "stay_out" ? line : "pit_confirm", category: "query_box", line };
+      expect(e.speakCue("Box", 3, ev, heard)).toBe(true);
+    }
+    for (let i = 0; i < 2; i++) {
+      takes.at(-1).onEnded();
+      expect(e.speakCue("Leader", 1, { code: "clean_air" }, heard)).toBe(true);
+    }
+    takes.at(-1).onEnded();
+    expect(captions.map(c => c.source)).toEqual([...Array(5).fill("pit-wall"), "engineer", "engineer"]);
+    expect(captions.map(c => c.text)).toEqual([
+      "Box this lap. We're fitting softs.",
+      "Box this lap. Mediums going on.",
+      "Box this lap. We're going to hards.",
+      "Box for full wets.",
+      "Understood. We're staying out.",
+      "You've got clean air. Look after the tyres.",
+      "We're clear out front. Keep it tidy.",
+    ]);
+    expect(recordedCaption("v_rapid_left")).toBeNull();
+    expect(recordedCaption("constructor")).toBeNull();
+  });
+
+  it("preserves the live caption for unavailable, failed, muted and text-only transmissions", async () => {
+    const { e, warm, voiceClips, audio } = rig();
+    const ev = { category: "query_box", code: "pit_confirm", line: "box_medium" };
+    const heard = vi.fn();
+    e.speakCue("Box", 3, ev, heard);
+    await warm();
+    e.cancelSpeech();
+    audio.playRadioVoiceBuffer = vi.fn(() => false);
+    expect(e.speakCue("Box", 3, ev, heard)).toBe(false);
+    expect(audio.playRadioVoiceBuffer).toHaveBeenCalledOnce();
+    audio.mix.engineer = 0;
+    e.speakCue("Box", 3, ev, heard);
+    audio.mix.engineer = 1;
+    for (const mode of ["text", "off"]) {
+      voiceClips.setMode(mode);
+      e.speakCue("Box", 3, ev, heard);
+    }
+    expect(audio.playRadioVoiceBuffer).toHaveBeenCalledOnce();
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it("uses the actual next tyres in practice and replaces changed orders without a second tone", async () => {
+    const { e, warm, spot, takes, clicks, cues, ducks } = rig();
+    await warm(false);
+    const tyres = ["S", "M", "H", "W"];
+    tyres.forEach((nextCompound, i) => {
+      const ev = e.query("box", { box: true, nextCompound, repairSec: 0 }, 10 + i / 10);
+      expect(ev.code).toBe("pit_confirm");
+      expect(ev.boxConfirmed).toBe(true);
+    });
+    e.query("box", { box: false }, 10.4);
+    expect(takes.map(t => t.id)).toEqual(["v_strategy_box_soft", "v_strategy_box_medium",
+      "v_strategy_box_hard", "v_strategy_box_wet", "v_strategy_plan_off_b"]);
+    takes[0].onEnded();
+    takes[3].onError();
+    expect(ducks).not.toContain(false);
+    expect(e.speaking).toBe(true);
+    spot("car_left", 10.5);
+    expect(takes.at(-1).id).toBe("v_rapid_left");
+    e.query("box", { box: true, nextCompound: "S", repairSec: 0 }, 10.6);
+    expect(takes).toHaveLength(6);
+    takes.at(-1).onEnded();
+    expect(ducks.at(-1)).toBe(false);
+    expect([...clicks, ...cues]).toEqual([]);
+  });
+
+  it("keeps exact repair speech and never guesses a planned tyre from an incomplete order", async () => {
+    const { e, warm, takes } = rig();
+    const words = [];
+    vi.stubGlobal("window", { speechSynthesis: { getVoices: () => [], speak: u => words.push(u), cancel() {} } });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(text) { this.text = text; } });
+    await warm();
+    const request = (overrides, t) => e.query("box", { box: true, nextCompound: "H", repairSec: 0, ...overrides }, t);
+    request({}, 1);
+    request({ repairSec: 2.75 }, 1.1);
+    expect(words[0].text).toMatch(/hards.*bodywork repair.*2\.75 seconds/i);
+    request({ nextCompound: "I" }, 1.2);
+    request({ nextCompound: undefined, compound: "M" }, 1.3);
+    request({ repairSec: undefined }, 1.4);
+    request({ wingSwapActive: true }, 1.5);
+    expect(words).toHaveLength(5);
+    expect(takes.map(t => t.id)).toEqual(["v_strategy_box_hard"]);
+    words.at(-1).onend();
+    expect(e.speaking).toBe(false);
+  });
+
+  it("stops an obsolete order even when a replacement cannot be spoken offline", async () => {
+    const { e, warm, takes, ducks } = rig();
+    await warm();
+    const order = { box: true, nextCompound: "H", repairSec: 0 };
+    e.query("box", order, 1);
+    e.query("box", { ...order, repairSec: 2.4 }, 1.1);
+    expect(e.speaking).toBe(false);
+    e.query("box", order, 2);
+    e.update(2.1, { inPit: true });
+    expect(e.speaking).toBe(false);
+    e.query("box", order, 3);
+    e.setBoxConfirmed(false);
+    expect(e.speaking).toBe(false);
+    expect(takes).toHaveLength(3);
+    expect(ducks.at(-1)).toBe(false);
+  });
+
+  it("requires three continuous seconds of clear running and cuts stale lead calls", async () => {
+    const { e, warm, takes } = rig();
+    await warm();
+    const ahead = { inRace: true, raceElapsedSec: 55, speed: 65, playerPos: 1, gapBehindSec: 2.2 };
+    const run = (start, count) => {
+      for (let i = 0; i < count; i++) e.update(start + i * .25, ahead);
+    };
+    e.checkTraffic({ blueFlagAhead: true });
+    run(0, 16);
+    e.checkTraffic({});
+    run(4, 10);
+    e.update(6.5, { ...ahead, inPit: true });
+    run(7, 11);
+    expect(takes).toHaveLength(0);
+    e.update(10, ahead);
+    expect(takes[0].id).toBe("v_stint_leader");
+    e.checkTraffic({ slipstreamTow: true });
+    expect(e.speaking).toBe(false);
+    for (const loss of [{ playerPos: 2 }, { gapBehindSec: 1.8 }, { neutral: true }, { inPit: true }]) {
+      e.reset();
+      run(0, 13);
+      expect(e.speaking).toBe(true);
+      e.update(3.1, { ...ahead, ...loss });
+      expect(e.speaking).toBe(false);
+    }
+    expect(takes[1].id).toBe("v_stint_leader_b");
+  });
+
+  it.each([44100, 48000, 88200, 96000])("protects critical banks without an offline decoder at %i Hz", async rate => {
+    vi.stubGlobal("OfflineAudioContext", undefined);
+    const { warm, voiceClips, library, get } = rig(rate);
+    await warm(true, "spotter");
+    const banks = library.banks;
+    expect(banks.cache.has("v_strategy")).toBe(false);
+    expect(voiceClips.select({ category: "query_box", code: "stay_out" })).toBe(false);
+    voiceClips.setMode("full");
+    await Promise.all([...banks.jobs.values()].map(j => j.result));
+    expect(banks.bytes).toBeLessThanOrEqual(32 * 1024 * 1024);
+    expect(banks.evictions).toBe(0);
+    expect(banks.failures).toBe(0);
+    const full = rate <= 48000;
+    if (full) expect(banks.cache.size).toBe(Object.keys(RADIO).length);
+    expect(banks.cache.has("v_strategy")).toBe(full);
+    expect(Boolean(voiceClips.select({ category: "query_box", code: "stay_out" }))).toBe(full);
+    expect(voiceClips.select({ category: "race_control", code: "stay_out" })).toBeNull();
+    voiceClips.sync();
+    expect(banks.jobs.size).toBe(0);
+    expect(get.mock.calls.length).toBe(banks.cache.size);
+    for (const key of ["v_rapid", "v_pitwall_1", "v_control_2", "v_incident_2", "v_incident_3"]) {
+      expect(banks.cache.has(key)).toBe(true);
+    }
+  });
+
+  it.each([44100, 48000, 88200, 96000])("keeps all radio cuts within budget on a %i Hz output", async rate => {
+    const decodes = vi.fn(), create = vi.fn();
+    vi.stubGlobal("OfflineAudioContext", class {
+      constructor(channels, length, hz) { this.sampleRate = hz; create(channels, length, hz); }
+      async decodeAudioData({ key }) {
+        decodes(key);
+        return { key, sampleRate: this.sampleRate, numberOfChannels: 2, length: RADIO[key].frames,
+          duration: RADIO[key].frames / this.sampleRate };
+      }
+    });
+    const { audio, e, voiceClips, library, warm, takes, get } = rig(rate);
+    voiceClips.setMode("full");
+    expect(create).not.toHaveBeenCalled();
+    await warm(true, "spotter");
+    expect(library.banks.cache.has("v_strategy")).toBe(false);
+    voiceClips.setMode("full");
+    const banks = library.banks;
+    await Promise.all([...banks.jobs.values()].map(j => j.result));
+    expect(banks.ctx).toBe(audio.ctx);
+    expect(banks.cache.size).toBe(Object.keys(RADIO).length);
+    expect(banks.bytes).toBeLessThanOrEqual(32 * 1024 * 1024);
+    expect(banks.failures + banks.evictions).toBe(0);
+    expect(create).toHaveBeenCalledTimes(rate > 48000 ? 1 : 0);
+    expect(decodes).toHaveBeenCalledTimes(rate > 48000 ? banks.cache.size : 0);
+    if (rate > 48000) expect(banks.bytes).toBe(Object.values(RADIO).reduce((n, bank) => n + bank.frames * 8, 0));
+    const [start, count] = RADIO.v_strategy.clips.v_strategy_box_hard;
+    e.query("box", { box: true, nextCompound: "H", canRepair: true, repairSec: 0 }, 30);
+    expect(takes).toHaveLength(1);
+    expect(takes[0]).toMatchObject({ id: "v_strategy_box_hard", offset: start / 48000, duration: count / 48000 });
+    e.cancelSpeech();
+    voiceClips.sync();
+    expect(get).toHaveBeenCalledTimes(banks.cache.size);
+    audio.ctx.state = "closed";
+    voiceClips.sync();
+    expect(banks.closed).toBe(true);
+    expect(banks.bytes).toBe(0);
+    audio.ctx = rig(44100).audio.ctx;
+    voiceClips.sync();
+    await Promise.all([...library.banks.jobs.values()].map(j => j.result));
+    expect(library.banks.ctx).toBe(audio.ctx);
+    expect(library.banks.cache.size).toBe(Object.keys(RADIO).length);
+    expect(create).toHaveBeenCalledTimes(rate > 48000 ? 1 : 0);
+  });
+
+  it("falls back to the live rate when offline contexts are refused", async () => {
+    vi.stubGlobal("OfflineAudioContext", class {
+      constructor() { throw Error("unavailable"); }
+    });
+    const { warm, voiceClips, library } = rig(96000);
+    await warm();
+    expect(library.banks.cache.has("v_rapid")).toBe(true);
+    expect(library.banks.cache.has("v_strategy")).toBe(false);
+    expect(voiceClips.select({ category: "query_box", code: "stay_out" })).toBeNull();
+    expect(library.banks.failures + library.banks.evictions).toBe(0);
   });
 
   it("waits for a real unlock, obeys mute, replay, text and zero level, and cancels on mode change", async () => {
@@ -256,6 +480,36 @@ describe("recorded race radio", () => {
     expect(poll(2.2, 0, 0.15)).toBe("car_right");
     expect(poll(5.6, 0, 3.55)).toBe("still_right");
     expect(poll(9.5, 0, 7.45)).toBeUndefined();
+  });
+
+  it("keeps the selected recording ID on the path to the mixer", async () => {
+    const { warm, e, takes, spot } = rig();
+    await warm();
+    e.query("box", { box: true, nextCompound: "S", canRepair: true, repairSec: 0 }, 30);
+    spot("car_left", 30.05);
+    expect(takes.map(c => c.recording)).toEqual(["v_strategy_box_soft", "v_rapid_left"]);
+    e.cancelSpeech();
+  });
+
+  it("keeps the radio presence adjustment on its five takes, even with back-to-back calls", () => {
+    const a = Object.create(EngineAudio.prototype);
+    a._built = true;
+    a.still = false;
+    a.radioVoiceBus = {};
+    a.radioPresence = { setValueAtTime: vi.fn() };
+    a.ctx = { state: "running", currentTime: 10, createBufferSource() {
+      return { start() {}, stop() {}, connect() {}, disconnect() {} };
+    } };
+    const selected = new Set(["v_strategy_box_soft", "v_strategy_box_medium", "v_stint_leader",
+      "v_stint_leader_b", "v_engineer_deploy_ready"]);
+    const other = Object.values(RADIO).flatMap(b => Object.keys(b.clips)).filter(id => !selected.has(id));
+    const calls = [...other, ...selected, "v_stint_first_quick", "v_stint_leader", "v_tyre_engineer_front_lock",
+      "v_strategy_box_medium", undefined]; // dynamic speech
+    for (const recording of calls) {
+      a.ctx.currentTime += .01;
+      expect(a.playRadioVoiceBuffer({ duration: 2 }, { recording })).toBe(true);
+      expect(a.radioPresence.setValueAtTime).toHaveBeenLastCalledWith(selected.has(recording) ? 4.3 : 1.8, a.ctx.currentTime);
+    }
   });
 
   it("plays only the selected slice, never re-closes the gate on another preview", () => {

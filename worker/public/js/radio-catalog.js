@@ -59,6 +59,16 @@ export const RADIO = {
   v_stint_6: { bytes: 59373, frames: 116221, clips: {
     v_stint_track_fast_b: [0, 116221],
   } },
+  // tools/pack_strategy.py
+  v_strategy: { bytes: 349056, frames: 695161, clips: {
+    v_strategy_box_soft: [0, 100523],
+    v_strategy_box_medium: [102059, 100260],
+    v_strategy_box_hard: [203855, 111098],
+    v_strategy_box_wet: [316489, 68608],
+    v_strategy_plan_off_b: [386633, 73946],
+    v_stint_leader: [462115, 121113],
+    v_stint_leader_b: [584764, 110397],
+  } },
   v_tyre_engineer_2: { bytes: 278829, frames: 554819, clips: {
     v_tyre_engineer_warm_b: [0, 99362],
     v_tyre_engineer_front_hot: [100898, 96916],

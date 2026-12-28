@@ -40,7 +40,55 @@ const ENGINEER = {
   front_hot: ["v_tyre_engineer_front_hot", "v_tyre_engineer_front_hot_b"],
   rear_hot: ["v_tyre_engineer_rear_hot", "v_tyre_engineer_rear_hot_b"],
   ers_full: ["v_engineer_deploy_ready"],
+  clean_air: ["v_stint_leader", "v_stint_leader_b"],
 };
+const ORDERS = {
+  box_soft: ["v_strategy_box_soft"],
+  box_medium: ["v_strategy_box_medium"],
+  box_hard: ["v_strategy_box_hard"],
+  box_wet: ["v_strategy_box_wet"],
+  stay_out: ["v_strategy_plan_off_b"],
+};
+
+// Only replace a whole caption when the take conveys the entire call.
+// Live gaps, repairs and the direction of a warning stay in the director's text.
+const CAPTIONS = {
+  v_strategy_box_soft: { source: "pit-wall", text: "Box this lap. We're fitting softs." },
+  v_strategy_box_medium: { source: "pit-wall", text: "Box this lap. Mediums going on." },
+  v_strategy_box_hard: { source: "pit-wall", text: "Box this lap. We're going to hards." },
+  v_strategy_box_wet: { source: "pit-wall", text: "Box for full wets." },
+  v_strategy_plan_off_b: { source: "pit-wall", text: "Understood. We're staying out." },
+  v_stint_leader: { source: "engineer", text: "You've got clean air. Look after the tyres." },
+  v_stint_leader_b: { source: "engineer", text: "We're clear out front. Keep it tidy." },
+};
+
+export function recordedCaption(id) {
+  return Object.hasOwn(CAPTIONS, id) ? CAPTIONS[id] : null;
+}
+
+// Reserve space in the same order we warm it. At high decode rates the
+// optional bank must not evict a flag, even on a direct request for a cut.
+const WARM = [
+  { priority: 10, spotter: true, menu: true, keys: ["v_rapid"] },
+  { priority: 8, spotter: true, race: true, keys: ["v_pitwall_1", "v_control_2", "v_incident_2", "v_incident_3"] },
+  { priority: 3, keys: ["v_tyre_engineer_3", "v_tyre_engineer_2", "v_stint_5", "v_immediate_1"] },
+  { priority: 1, keys: ["v_tyre_engineer_4", "v_stint_6", "v_engineer_1"] },
+  { priority: 1, race: true, keys: ["v_incident_1", "v_engineer_3", "v_stint_4"] },
+  { priority: 1, keys: ["v_strategy"] },
+];
+
+// decodeAudioData normally expands every bank to the device rate. On
+// high-rate devices keep radio at its recorded rate and let the playing
+// source resample the one active line. Offsets and durations are seconds.
+function radioDecoder(ctx) {
+  if (ctx.sampleRate > 48000 && typeof OfflineAudioContext === "function") {
+    try {
+      const decoder = new OfflineAudioContext(2, 1, 48000);
+      if (decoder.sampleRate === 48000 && typeof decoder.decodeAudioData === "function") return decoder;
+    } catch { /* Use the smaller selection that fits at the output rate. */ }
+  }
+  return ctx;
+}
 
 export class RadioRecordings {
   constructor(options) {
@@ -58,19 +106,24 @@ export class RadioRecordings {
     }
     if (!voice || !this.unlocked || audio.muted || audio.mix?.master === 0 || audio.mix?.engineer === 0 ||
         ctx?.state !== "running" || !ctx.decodeAudioData || audio.scene === "replay") return;
-    const banks = this.banks ??= new RecordingBanks(ctx, "/radio/", RADIO, {
-      limit: 32 * 1024 * 1024, pinned: ["v_rapid"], ...this.options,
-    });
-    banks.warm("v_rapid", 10);
-    if (audio.scene !== "grid" && audio.scene !== "drive") return;
-    // A practice lap has no other cars, flags, or rival calls.
-    if (this.race) {
-      for (const key of ["v_pitwall_1", "v_control_2", "v_incident_2", "v_incident_3"]) banks.warm(key, 8);
+    if (!this.banks) {
+      this.banks = new RecordingBanks(ctx, "/radio/", RADIO, {
+        limit: 32 * 1024 * 1024, pinned: ["v_rapid"], ...this.options, decoder: radioDecoder(ctx),
+      });
+      this.allowed = new Set();
+      let free = this.banks.limit;
+      for (const group of WARM) for (const key of group.keys) {
+        const size = Math.ceil((RADIO[key].frames / 48000 + .005) * this.banks.decoder.sampleRate) * 8;
+        if (size > free) continue;
+        this.allowed.add(key);
+        free -= size;
+      }
     }
-    if (mode !== "full") return;
-    for (const key of ["v_tyre_engineer_3", "v_tyre_engineer_2", "v_stint_5", "v_immediate_1"]) banks.warm(key, 3);
-    for (const key of ["v_tyre_engineer_4", "v_stint_6", "v_engineer_1"]) banks.warm(key, 1);
-    if (this.race) for (const key of ["v_incident_1", "v_engineer_3", "v_stint_4"]) banks.warm(key, 1);
+    const driving = audio.scene === "grid" || audio.scene === "drive";
+    for (const group of WARM) {
+      if ((!driving && !group.menu) || (!this.race && group.race) || (mode !== "full" && !group.spotter)) continue;
+      for (const key of group.keys) if (this.allowed.has(key)) this.banks.warm(key, group.priority);
+    }
   }
 
   // false = captions only, null = dynamic speech, tone = urgent cache miss.
@@ -80,7 +133,9 @@ export class RadioRecordings {
     const urgent = control || Object.hasOwn(SPOTTER, key);
     if (mode === "off" || (!urgent && mode !== "full")) return false;
     if (mode === "text") return { tone: key };
-    const pool = control ? CONTROL[key] : urgent ? SPOTTER[key] : Object.hasOwn(ENGINEER, key) ? ENGINEER[key] : null;
+    const order = ev?.category === "query_box" && Object.hasOwn(ORDERS, key);
+    const pool = control ? CONTROL[key] : urgent ? SPOTTER[key] : order ? ORDERS[key] :
+      Object.hasOwn(ENGINEER, key) ? ENGINEER[key] : null;
     if (!pool) return null;
     const i = this.next.get(key) ?? 0;
     for (let k = 0; k < pool.length; k++) {
@@ -90,7 +145,9 @@ export class RadioRecordings {
         this.next.set(key, (slot + 1) % pool.length);
         return hit;
       }
-      this.banks?.request(pool[slot], urgent ? 10 : 3);
+      if (this.banks && this.allowed.has(this.banks.cuts.get(pool[slot])?.key)) {
+        this.banks.request(pool[slot], urgent ? 10 : 3);
+      }
     }
     return urgent || key === "pit_in" ? { tone: key } : null;
   }

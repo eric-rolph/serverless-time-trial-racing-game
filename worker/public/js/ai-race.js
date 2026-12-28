@@ -437,11 +437,13 @@ function sampleTrackAtS(track, geom, sRaw, out) {
 
 function projectWorldToTrack(track, geom, wx, wz, hintIdx = 0, out = _projDefault) {
   const S = geom.S;
-  let bestI = ((hintIdx % S) + S) % S;
+  // Keep the window fixed. Moving it after each match skips samples even at rest.
+  const anchor = ((hintIdx % S) + S) % S;
+  let bestI = anchor;
   let bestD2 = Infinity;
   // Local ±24 window first; fall back to full scan if far
   for (let k = -24; k <= 24; k++) {
-    const i = (bestI + k + S) % S;
+    const i = (anchor + k + S) % S;
     const c = track.center[i];
     const dx = wx - c[0], dz = wz - c[2];
     const d2 = dx * dx + dz * dz;
@@ -615,7 +617,7 @@ const MAX_OBSTACLES = 8;
 
 export class AIRaceManager {
   constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onIncident = null, onLapProgress = null,
-    onPlayerFlag = null, onClassified = null, onRedFlag = null, onSteward = null } = {}) {
+    onPlayerFlag = null, onClassified = null, onRedFlag = null, onSteward = null, canCoachPass = null } = {}) {
     this.track = track;
     this.geom = buildTrackKinematics(track);
     this.drsZones = this.geom.drsZones;
@@ -626,6 +628,7 @@ export class AIRaceManager {
     this._pitPath = this._measurePitLane();
     this.onCarContact = onCarContact;
     this.onRadio = onRadio;
+    this.canCoachPass = canCoachPass;
     this.onLapProgress = onLapProgress;
     this.onPlayerFlag = onPlayerFlag;   // ({ place, timeMs, lapMs, lapsDown, standings }): the player took the flag
     this.onClassified = onClassified;   // (row): somebody took the flag, the player included
@@ -902,6 +905,7 @@ export class AIRaceManager {
     this.spotterState = {
       carLeft: false,
       carRight: false,
+      clearPending: false,
       threeWide: false,
       yellowAhead: false,
       blueFlagAhead: false,
@@ -924,6 +928,7 @@ export class AIRaceManager {
     const s = this.spotterState;
     s.carLeft = false;
     s.carRight = false;
+    s.clearPending = false;
     s.threeWide = false;
     s.yellowAhead = false;
     s.blueFlagAhead = false;
@@ -1181,6 +1186,7 @@ export class AIRaceManager {
         mistakes: 0,
         // Mistakes: at most one is laid out per lap, he makes it at the first corner after `slipAt`
         slipKind: 0,
+        slipQuiet: false,
         slipNext: 0,
         slipAt: 0,
         slipT: 0,
@@ -1954,6 +1960,43 @@ export class AIRaceManager {
       if (d > -10 && d < 90) return true;
     }
     return false;
+  }
+
+  /** Leave the channel to the spotter until both sides have stayed clear. */
+  _clearForPass(c) {
+    const spot = this.spotterState;
+    return this.playerPosInit && Number.isFinite(this.playerTotalDist) && Number.isFinite(this.playerPrevSpeed) && this.playerPrevSpeed >= 10 &&
+      !this._ghostPlayer && !this.playerInPits && !this.vsc.active && !this.sc.on && !spot.yellowAhead &&
+      !spot.carLeft && !spot.carRight && this._spotterLeftClearHold >= 0.45 && this._spotterRightClearHold >= 0.45 &&
+      c.pitPhase === "track" && !c.pitComing && c.rejoin <= 0 && !c.retired && !c.finished && c.spinTimer === 0 &&
+      Number.isFinite(c.totalDist) && Number.isFinite(c.s) && Number.isFinite(c.v) && c.v >= 11 && this.canCoachPass?.() !== false;
+  }
+
+  /** Code for the engineer's secondary lockup call, or silence after a race report. */
+  getRivalLockupAhead(player) {
+    if (!this.active || this.phase !== "racing" || !(this.raceElapsedMs - this._slipToldMs > 5000) ||
+        !Number.isFinite(player?.speed) || player.speed < 10 || !player.pos || !player.quat) return "";
+
+    const q = player.quat, p = player.pos, len = this.geom.totalLen;
+    let best = 44, code = "", here;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      // Spins share the smoke timer. Only a current braking mistake qualifies.
+      if (!(c?.lockupTimer > 0.08 && c.lockupTimer <= 0.45) || (c.slipKind !== SLIP_WIDE && c.slipKind !== SLIP_APEX) ||
+          c.slipQuiet || !c.pos || !c.code || !this._clearForPass(c)) continue;
+      // The spotter owns the first five metres. Across a hairpin, a short
+      // straight-line distance can hide a long way round by road.
+      here ??= wrapS(this.playerTotalDist, len);
+      const ds = signedDeltaS(here, c.s, len);
+      if (!(ds >= 5 && ds < 46)) continue;
+      const fx = 2 * (q[0] * q[2] + q[3] * q[1]), fz = 1 - 2 * (q[0] * q[0] + q[1] * q[1]);
+      const dx = c.pos[0] - p[0], dz = c.pos[2] - p[2], forward = dx * fx + dz * fz;
+      if (forward > 3 && forward < best && dx * dx + dz * dz < 46 * 46) {
+        best = forward;
+        code = c.code;
+      }
+    }
+    return code;
   }
 
   /** Speed everybody keeps to at a place while the virtual safety car is out. */
@@ -4028,7 +4071,11 @@ export class AIRaceManager {
     c.slipSide = env.slipSide = inside;
     c.mistakes++;
     const lead = c.totalDist - this.playerTotalDist, code = c.profile.code;
-    if (this.onRadio && !this._ghostPlayer && !this._alone && lead > 2 && lead < 1.8 * Math.max(20, this.playerPrevSpeed) && this.raceElapsedMs > this._slipToldMs + 25_000) {
+    // An opening missed in the pits or under yellow stays quiet for the
+    // rest of this lock. A spin is a hazard even when passing is unsafe.
+    c.slipQuiet = kind !== SLIP_SPIN && (obs.localYellow || !this._clearForPass(c));
+    if (this.onRadio && !this._ghostPlayer && !this._alone && !c.slipQuiet && (kind === SLIP_SPIN ? lead > 2 : lead >= 5) &&
+        lead < 1.8 * Math.max(20, this.playerPrevSpeed) && this.raceElapsedMs > this._slipToldMs + 25_000) {
       this._slipToldMs = this.raceElapsedMs;
       this.onRadio((kind === SLIP_SPIN ? [`${code} spins! Mind the car.`, `${code} has lost it. Go past.`, `${code} is sideways, find the gap.`, `${code} spins in front of you!`]
         : forced ? [`${code} cracks! Go now.`, `${code} ran wide, that was you. Go!`, `The pressure works, ${code} is wide.`, `${code} braked too late. There's the door.`]
@@ -4596,6 +4643,9 @@ export class AIRaceManager {
 
     if (!code) return null;
     this._spotterLastAnyTime = t;
+    // Keep the radio free through the gap between a lost side reading
+    // and the corresponding confirmed clear, even if a flag intervenes.
+    spot.clearPending = this._spotterHadLeft || this._spotterHadRight;
     spot.activeCode = code;
     spot.lastMessage = msg;
     spot.lastEventTime = t;

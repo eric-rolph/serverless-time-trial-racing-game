@@ -94,6 +94,9 @@ const OUTSIDE = Object.freeze({
 const OUTSIDE_OPEN = Object.freeze([20000, 1]);
 const PEAK_ANGLE = 0.136;
 const PEAK_RATIO = 0.12;
+// Keep the extra presence from the wet cockpit audition on these five takes only.
+const RADIO_PRESENCE = new Set(["v_strategy_box_soft", "v_strategy_box_medium",
+  "v_stint_leader", "v_stint_leader_b", "v_engineer_deploy_ready"]);
 // Where the gear case rings, by gear (reverse first)
 const GEAR_CASE_HZ = Object.freeze([760, 820, 980, 1140, 1320, 1520, 1740]);
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(v, hi));
@@ -1428,6 +1431,7 @@ export class EngineAudio {
       const voiceLp = filter(ctx, "lowpass", 6200, 0.72);
       const voicePresence = filter(ctx, "peaking", 2250, 1.05);
       voicePresence.gain.value = 1.8;
+      this.radioPresence = voicePresence.gain;
       const voiceClean = gain(ctx, 0.88);
       const voiceRfSend = gain(ctx, 0.14);
       radioVoiceBus.connect(voiceHp).connect(voiceLp).connect(voicePresence);
@@ -3498,6 +3502,8 @@ export class EngineAudio {
       this.radioBranch?.wake(t, finite(duration, 20) + 1);
       const src = this.ctx.createBufferSource();
       src.buffer = audioBuffer;
+      // Reset this shared filter even when a dynamic answer or warning interrupts a call.
+      if (this.radioPresence) setParamAt(this.radioPresence, RADIO_PRESENCE.has(opts?.recording) ? 4.3 : 1.8, t);
       src.connect(this.radioVoiceBus);
       this._activeRadioVoiceSrc = src;
       src.onended = () => {
