@@ -191,6 +191,201 @@ describe("a hurt driver", () => {
       expect(sprays, hurt).toBeGreaterThan(30); expect(far, hurt).toBeLessThan(15); expect(r.ended, hurt).toBeGreaterThan(out);
     }
   });
+  it("interrupts close work for a new fire, then returns the same hands and feet to the same shot", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    let lit = -1, out = -1, resumed = -1, fire, cast, shot, clock, last, closest = Infinity, speed = 0, turn = 0;
+    const r = play(R, 100, HURT.back, { each(M, t) {
+      if (!M.live || M.age < 9 || resumed >= 0) return false;
+      if (lit < 0) {
+        const p = M.cast.get("aid");
+        const pos = new THREE.Vector3(...M.world(p.x, p.y, p.z));
+        fire = { active: true, id: 7, pos, strength: 1, radius: 1.8 };
+        R.effects.fires.push(fire);
+        lit = t;
+        return false;
+      }
+      if (!fire.active && out < 0) out = t;
+      if (t - lit < 5) fire.strength = 1; // fuel is still reaching the fire
+      if (!cast) {
+        shot = M.shot; clock = M.t;
+        cast = M.people.filter(p => p.actor && p.used && p.shown).map(p => ({
+          p, actor: p.actor, x: p.x, y: p.y, z: p.z, yaw: p.yaw, hands: p.hands.map(h => h.fn),
+        }));
+        last = cast.map(({ p }) => [p.x, p.y, p.z, p.yaw]);
+      }
+      expect(M.shot === shot && M.t === clock).toBe(true);
+      for (let i = 0; i < cast.length; ++i) {
+        const { p, actor } = cast[i], [x, y, z, yaw] = last[i];
+        expect(p.actor === actor && actor.active && p.shown).toBe(true);
+        speed = Math.max(speed, Math.hypot(p.x - x, p.y - y, p.z - z) * 30);
+        turn = Math.max(turn, Math.abs(Math.atan2(Math.sin(p.yaw - yaw), Math.cos(p.yaw - yaw))) * 30);
+        last[i] = [p.x, p.y, p.z, p.yaw];
+        if (t - lit > 2 && fire.active) {
+          closest = Math.min(closest, Math.hypot(actor.x - fire.pos.x, actor.z - fire.pos.z));
+          expect(M.stands(p.x, p.z, .2)).toBe(true);
+        }
+      }
+      if (!M.withdrawal) {
+        resumed = t;
+        for (const { p, x, y, z, yaw, hands } of cast) {
+          expect(Math.hypot(p.x - x, p.y - y, p.z - z, p.yaw - yaw)).toBeLessThan(.001);
+          expect(p.hands.map(h => h.fn)).toEqual(hands);
+        }
+      }
+      return false;
+    } });
+    expect(closest).toBeGreaterThan(2.5);
+    expect(closest).toBeLessThan(4);
+    expect(speed).toBeLessThan(4);
+    expect(turn).toBeLessThan(4);
+    expect(out - lit).toBeGreaterThan(5);
+    expect(resumed).toBeGreaterThan(out + 1);
+    expect(r.ended).toBeGreaterThan(resumed);
+  });
+
+  it("keeps a loaded stretcher moving and its hands attached during a flare at a bearer", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    let lit = -1, elapsed = 0, fire, team, then;
+    play(R, 100, HURT.back, { each(M, t) {
+      if (!M.live || M.shot.name !== "carried" || M.t < 1.3) return false;
+      if (lit < 0) {
+        team = M.people.filter(p => p.actor && p.used && p.shown && p.beside && p.hands.some(h => h.fn && h.shape === "GRIP"));
+        const p = team[0], pos = new THREE.Vector3(...M.world(p.x, p.y, p.z));
+        fire = { active: true, id: 7, pos, strength: 1, radius: 2.4 };
+        R.effects.fires.push(fire);
+        lit = t; then = M.t;
+      }
+      expect(M.withdrawal).toBeNull();
+      expect(team.length).toBe(4);
+      for (const p of team) expect(p.shown && p.beside && p.hands.some(h => h.fn && h.shape === "GRIP")).toBeTruthy();
+      if (fire.active) return false;
+      elapsed = t - lit;
+      expect(M.t - then).toBeCloseTo(elapsed);
+      return true;
+    } });
+    expect(elapsed).toBeGreaterThan(.25);
+    expect(elapsed).toBeLessThan(1);
+  });
+
+  it("a distant marshal gets clear when fuel ignites at the flag post", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    R.cl.casualties.setShown(false);
+    let post, pos, lit = -1, clear = Infinity, step = 0, x, z;
+    play(R, 7, HURT.trapped, { pose: "against a rail", seconds: 24, each(M, t) {
+      if (t < 15) return false;
+      if (!post) {
+        post = R.rd.crew.find(c => c.act === "FLAG" && c.there);
+        if (!post) return false;
+        lit = t; x = post.px; z = post.pz;
+        pos = new THREE.Vector3(x, post.py, z);
+        expect(pos.distanceTo(post.scene.pos)).toBeGreaterThan(16);
+        R.effects.fires.push({ active: true, id: 19, pos, strength: 1, radius: 2.4 });
+      }
+      step = Math.max(step, Math.hypot(post.px - x, post.pz - z));
+      x = post.px; z = post.pz;
+      if (t - lit > 2) {
+        expect(R.rd.plan.hit(x, z, .16)).toBeFalsy();
+        clear = Math.min(clear, Math.hypot(pos.x - x, pos.z - z));
+      }
+      return t - lit > 5;
+    } });
+    expect(clear).toBeGreaterThan(2.75);
+    expect(clear).toBeLessThan(4);
+    expect(step).toBeLessThan(.12);
+  });
+
+  it("keeps the detached wheel with its marshal through a second ignition", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    const ignite = p => R.effects.fires.push({ id: R.effects.fires.length + 1, active: true, radius: 1.8,
+      strength: 1, pos: new THREE.Vector3(p.actor.x, p.actor.y, p.actor.z) });
+    let first = -1, second = -1, distance, gap = Infinity, holder, start, before, travel = 0;
+    play(R, 100, HURT.back, { seconds: 30, each(M, t) {
+      if (!M.live || M.age < 9) return false;
+      if (!holder) {
+        holder = M.shot.wheelHolder;
+        expect(holder.shown).toBe(true);
+        start = new THREE.Vector3(holder.actor.x, holder.actor.y, holder.actor.z);
+        before = M.sc.pos.clone();
+        ignite(holder); first = t;
+        return false;
+      }
+      const p = new THREE.Vector3(holder.actor.x, holder.actor.y, holder.actor.z);
+      const wheel = new THREE.Vector3(...M.m.props.wheel.wp);
+      const d = p.distanceTo(wheel);
+      distance ??= d;
+      expect(d).toBeCloseTo(distance, 4);
+      expect(M.sc.pos.distanceTo(before)).toBeLessThan(.001);
+      travel = Math.max(travel, start.distanceTo(p));
+      if (t - first > 1.4 && second < 0) { ignite(M.cast.get("aid")); second = t; }
+      if (second > 0 && t - second > 2) {
+        for (const f of R.effects.fires) if (f.active) {
+          for (const q of M.people) if (q.actor && q.used && q.shown) {
+            gap = Math.min(gap, Math.hypot(q.actor.x - f.pos.x, q.actor.z - f.pos.z));
+          }
+        }
+      }
+      return !M.withdrawal;
+    } });
+    expect(travel).toBeGreaterThan(2.4);
+    expect(gap).toBeGreaterThan(2.3);
+    expect(gap).toBeLessThan(4);
+    expect(R.effects.fires.filter(f => f.active)).toHaveLength(0);
+  });
+
+  it("steps away from the rail during a flare and can regain a tight working mark", () => {
+    const R = makeRig(m, { ...worlds.club, seed: 5 });
+    let lit = -1, resumed = -1, near = Infinity;
+    const r = play(R, 5, HURT.trapped, { pose: "against a rail", each(M, t) {
+      if (!M.live || M.age < 12) return false;
+      if (lit < 0) {
+        const a = M.cast.get("aid").actor;
+        R.effects.fires.push({ active: true, id: 1, radius: 1.8, strength: 1, pos: new THREE.Vector3(a.x, a.y, a.z) });
+        lit = t;
+      } else if (t - lit > 2 && R.effects.fires[0].active) {
+        const f = R.effects.fires[0].pos;
+        for (const p of M.people) if (p.used && p.shown && p.actor) {
+          near = Math.min(near, Math.hypot(p.actor.x - f.x, p.actor.z - f.z));
+          expect(M.free(p.x, p.z, .06)).toBe(true);
+        }
+      } else if (!M.withdrawal && resumed < 0) resumed = t;
+      return false;
+    } });
+    expect(near).toBeGreaterThan(2.4);
+    expect(near).toBeLessThan(4);
+    expect(resumed).toBeGreaterThan(lit + 3);
+    expect(r.ended).toBeGreaterThan(resumed);
+  });
+
+  it("an incoming ambulance waits for a marshal backing into its lane, then drives on", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    const ignite = (pos, radius) => R.effects.fires.push({ active: true, id: R.effects.fires.length + 1, pos, radius, strength: 1 });
+    let lit = -1, near = Infinity, halted = false, passed = false, resumed = false;
+    play(R, 68, HURT.back, { pose: "upside down", seconds: 35, each(M, t) {
+      if (!M.live || M.age < 9.15) return false;
+      const s = M.sc;
+      if (lit < 0) {
+        const pos = s.pos.clone();
+        pos.x -= Math.sin(s.yaw) * 1.1; pos.z -= Math.cos(s.yaw) * 1.1;
+        ignite(pos, 1.8); lit = t;
+        return false;
+      }
+      const p = M.cast.get("m2").actor;
+      if (t - lit > 1.4 && R.effects.fires.length === 1) ignite(new THREE.Vector3(p.x, p.y, p.z), 2.4);
+      const v = s.vehicles.find(v => v?.kind === "ambulance");
+      if (v && M.withdrawal) {
+        const dx = p.x - v.x, dz = p.z - v.z, c = Math.cos(v.yaw), sn = Math.sin(v.yaw);
+        const d = Math.max(Math.abs(dx * c - dz * sn) - v.spec.W / 2, Math.abs(dx * sn + dz * c) - v.spec.L / 2);
+        near = Math.min(near, d);
+        if (d < 2 && v.v < .1) halted = true;
+        if (halted && v.v > .5) passed = true;
+      }
+      if (!M.withdrawal) resumed = true;
+      return resumed;
+    } });
+    expect(near).toBeGreaterThan(.3);
+    expect({ halted, passed, resumed }).toEqual({ halted: true, passed: true, resumed: true });
+  });
+
   it("who is on his way when a picture begins is in the middle of a stride, not dragging both feet behind him", () => {
     const seen = {}, was = new Map(); let hops = 0, frames = 0; // hops: both feet well behind the body or both before it, which no runner ever has
     for (const hurt of ["back", "leg", "dizzy"]) {

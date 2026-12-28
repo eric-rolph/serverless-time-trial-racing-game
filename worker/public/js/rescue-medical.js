@@ -22,6 +22,7 @@ import { SCENES } from "./medical-scenes.js";
 import { BodyRoom } from "./medical-room.js";
 import { glovePose, seatHelmet } from "./medical-gloves.js";
 import { WreckView } from "./wreck-view.js";
+import { Withdrawal } from "./rescue-withdrawal.js";
 
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
 const RIDE = 0.30;                 // the origin of a racing car above the ground
@@ -90,6 +91,7 @@ export class MedicalStage {
   }
   _clear() {
     this.wheelAt = null;
+    this.withdrawal = null; this._spray = 0;
     this.live = false; this.sc = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
     this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.mask = false; this.seated = true;
     this.lies = null; this.line = ""; this.told = this.near = this.due = false; this.starts = null; this.hush = 0; this.leaving = null; this.staged = false; this.vans = null; this.waited = 0;
@@ -127,7 +129,15 @@ export class MedicalStage {
   /** Is this scene of rescue.js played here? Asked every frame before it does anything itself. */
   takes(sc, dt) {
     if (this.starts) { if (this.starts !== sc) return false; if (this.seen-- > 0) return true; this._cut(); return this.live; }
-    if (this.live) { if (this.sc !== sc) return false; if (sc.standDown) { this.reset(); return false; } if (this.over) { this._release(); return false; } if (sc.burning) this._flare(sc, dt); this._vehicles(dt); return true; }
+    if (this.live) {
+      if (this.sc !== sc) return false;
+      if (sc.standDown) { this.reset(); return false; }
+      if (this.over) { this._release(); return false; }
+      if (sc.burning) this._flare(sc, dt);
+      else this._spray = 0;
+      this._vehicles(dt);
+      return true;
+    }
     if (sc.medicalDone > 0 && sc.t < sc.medicalDone) sc.medicalDone = 0; // the same object, another accident
     if (sc.medicalDone || !sc.hasCar || sc.pack || sc.begun || sc.driverDone || !this.crowd?.casualties?.shown) return false;
     if (sc.byPlayer && !this.rescue.runOverNow || sc.t < 0.3) return false;
@@ -142,19 +152,54 @@ export class MedicalStage {
     if (sc.medicalDone || !(sc.burning || sc.damp > 0) || sc.t > FIRE_LIMIT || !c?.level || c.level === "unhurt" || c.level === "bruised") return false;
     return !!this.crowd?.casualties?.shown && (!sc.byPlayer || this.rescue.runOverNow);
   }
+  // A crew can already be beside the ambulance beyond the wreck's
+  // search radius. Keep both the active route and its return point safe.
+  byFire(f) {
+    const r = Math.max(4, (f.radius || 1.4) + 1.5);
+    for (const p of this.people) if (p.used && p.shown && p.actor && Math.hypot(p.actor.x - f.pos.x, p.actor.z - f.pos.z) < r) return true;
+    if (this.withdrawal) for (const q of this.withdrawal.team) {
+      this.world(q.x, q.y, q.z);
+      if (Math.hypot(_w[0] - f.pos.x, _w[2] - f.pos.z) < r) return true;
+    }
+    return false;
+  }
   /**
    * It burns (again) while people are with him: another car hit the wreck, or fuel reached something hot. The car's own
    * extinguisher goes off over the engine, whoever stands by with one in his hands uses it, and the flames are out in seconds.
    */
   _flare(sc, dt) {
-    const fx = this.rescue.effects, step = (this._spray = (this._spray || 0) + dt);
-    sc.sprayT += dt * 14 / FLARE; // rescue.js puts out a car without an engine bay of its own after 14
+    const fx = this.rescue.effects;
+    this._spray += dt;
+    // Never let go of a patient mid-transfer. Keep the team moving
+    // together and give a fire under a loaded team priority knockdown.
+    const f = sc.fireAt;
+    let carrying = this.shot?.steadyHands || this.shot?.pushers || this.actor?.st.out && !this.lain && !this.hidden;
+    let threatened = false, exposed = false;
+    for (const p of this.people) if (p.actor && p.used && p.shown) {
+      carrying ||= p.liftingBed || p.supportsShoulder || p.beside;
+      for (const h of sc.flames) {
+        const d = Math.hypot(p.actor.x - h.pos.x, p.actor.z - h.pos.z);
+        exposed ||= d < (h.radius || 1.4) + .65;
+        threatened ||= d < Math.max(4, (h.radius || 1.4) + 1.5);
+      }
+    }
+    if (this.withdrawal || !carrying && threatened) {
+      this.due = false;
+      (this.withdrawal ??= new Withdrawal(this)).alert(this, sc);
+    }
+    const duration = carrying && exposed ? .55 : FLARE;
+    if (!sc.fireId) sc.sprayT += dt * 14 / duration; // rescue.js puts out a car without an engine bay of its own after 14
+    const step = this._spray;
     if (step < 0.045) return; // effects.js has its own limit
     this._spray = 0;
-    if (sc.fireId) fx?.suppressWorldFire?.(sc.fireId, step / FLARE); else if (sc.byPlayer) fx?.suppressEngineFire?.(step / FLARE);
+    if (sc.fireId) fx?.suppressWorldFire?.(sc.fireId, step / duration); else if (sc.byPlayer) fx?.suppressEngineFire?.(step / duration);
+    if (carrying && exposed) for (const h of sc.flames) if (h.id !== sc.fireId && this.byFire(h)) {
+      if (h.id) fx?.suppressWorldFire?.(h.id, step / duration);
+      else if (sc.byPlayer) fx?.suppressEngineFire?.(step / duration);
+    }
     if (!fx?.emitExtinguisherSpray) return;
-    const f = sc.fireAt, s = Math.sin(sc.yaw), c = Math.cos(sc.yaw); let by = null, near = 7.5;
-    for (const p of this.people) if (p.actor && p.used && p.load && p.holds === "EXTINGUISHER") { this.world(p.x, p.y, p.z); const d = Math.hypot(_w[0] - f.x, _w[2] - f.z); if (d < near) { near = d; by = p; } }
+    const s = Math.sin(sc.yaw), c = Math.cos(sc.yaw); let by = null, near = 7.5;
+    for (const p of this.people) if (p.actor && p.used && p.shown && p.load && p.holds === "EXTINGUISHER") { this.world(p.x, p.y, p.z); const d = Math.hypot(_w[0] - f.x, _w[2] - f.z); if (d < near) { near = d; by = p; } }
     if (by && (this._turn = !this._turn)) {
       this.world(by.x, by.y + 1.02, by.z); const k = 0.45 / Math.max(near, 0.6); _w[0] += (f.x - _w[0]) * k; _w[2] += (f.z - _w[2]) * k; // the nozzle, an arm's length before him
       _from[0] = _w[0]; _from[1] = _w[1]; _from[2] = _w[2]; _jet[0] = f.x - _w[0]; _jet[1] = f.y - _w[1]; _jet[2] = f.z - _w[2];
@@ -677,7 +722,14 @@ export class MedicalStage {
   /** Room for somebody on foot: nothing of the circuit, nothing the crash has left there and no vehicle. */
   stands(x, z, r = 0.28, vehicleRoom = r) {
     if (!this.free(x, z, r) || this._toppled(_v[0], _v[2], r)) return false;
-    for (const v of this.rescue.vehicles) { if (v.state === V_IDLE || v === this.leaving) continue; const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); if (Math.abs(ex * c - ez * s) < v.spec.W / 2 + vehicleRoom && Math.abs(ex * s + ez * c) < v.spec.L / 2 + vehicleRoom) return false; }
+    for (const v of this.rescue.vehicles) {
+      if (v.state === V_IDLE || v === this.leaving && !this.withdrawal) continue;
+      const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw);
+      if (Math.abs(ex * c - ez * s) >= v.spec.W / 2 + vehicleRoom) continue;
+      const half = v.spec.L / 2 + vehicleRoom, along = ex * s + ez * c;
+      const approach = this.withdrawal ? Math.min(1.5, v.v * .3) : 0;
+      if (along > -half && along < half + approach) return false;
+    }
     return true;
   }
   /** How much of somebody in this pose would be in the car, in the driver or in somebody who is there already [m]. arm: only this one, its elbow is in question. */
@@ -728,7 +780,20 @@ export class MedicalStage {
   step(dt) {
     if (!this.live || !(dt > 0)) return;
     if (this.sc && !this.sc.on) { this.reset(); return; }
-    dt = Math.min(dt, 0.05); this.t += dt; this.age += dt;
+    dt = Math.min(dt, 0.05); this.age += dt;
+    if (this.withdrawal) {
+      // Interrupt here, before advancing the shot clock, contact events,
+      // driver animation or camera cuts. No re-spawning the original cast.
+      if (this.withdrawal.step(this, dt)) this.withdrawal = null;
+      if (this.keeper) {
+        this._kit();
+        const h = this.m.props.helmet;
+        this.m.show("helmet", h.f, h.p, h.q);
+      }
+      this.kit?.hide("SPARK");
+      return;
+    }
+    this.t += dt;
     if (this.t >= this.d && !this.over && !this.due && this._mayCut(dt)) { if (this.camOn && this.seen > 0) this.due = true; else this._next(); } else if (this.due && !(this.seen > 0)) this._cut(); // the camera has been placed for this frame already: people who move on now would be seen from the old side
     this.seen = Math.max(0, this.seen - 1);
     if (this.over) return;
@@ -741,7 +806,7 @@ export class MedicalStage {
     this._kit();
     this.eye.cut = false;
   }
-  _cut() { this.due = false; const s = this.starts; this.starts = null; if (s) { if (s.on && !this.live) this._begin(s); } else this._next(); }
+  _cut() { this.due = false; const s = this.starts; this.starts = null; if (s) { if (s.on && !this.live && !s.burning && !(s.damp > 0)) this._begin(s); } else this._next(); }
   /** A cut is free when the player looks through this camera. For anybody else it waits until nobody sees the place. */
   _mayCut(dt) {
     if (this.camOn || this.sc.byPlayer && this.rescue.runOverNow) return true;

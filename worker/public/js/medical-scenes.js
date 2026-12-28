@@ -250,7 +250,7 @@ function talk(S, k) {
     S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.116, 0.086, 0.146), 0.9, "WORK"); });
   }
   S.do(3.4, () => doc.hand(R, S.onCar(0.45, 0.40, 0.092), 0.9, "LAY")); // from his knees he gets no farther than the edge of the cockpit
-  return { d: 8.4, front: true, see: [watch(S), [0.9, 1.15, 0.34]], cams: [
+  return { d: 8.4, wheelHolder: m1, showWheel, front: true, see: [watch(S), [0.9, 1.15, 0.34]], cams: [
     { from: [-4.3, 1.95, 6.4], to: [-3.9, 1.9, 6.0], at: [0.22, 0.93, 0.02], fov: 20 },
     { from: [-6.6, 1.95, 2.4], to: [-6.2, 1.9, 2.2], at: [0.22, 0.93, 0.05], fov: 20 },
     { from: [1.4, 2.0, 8.4], to: [1.3, 1.95, 8.0], at: [0.2, 0.93, 0.0], fov: 20 } ] };
