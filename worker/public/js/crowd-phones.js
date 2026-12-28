@@ -1,12 +1,14 @@
 // crowd-phones.js: the phones of the crowd after dark. One in fifteen films the race: a small screen or torch that is held up for a while,
 // goes down and comes up again, and now and then a flash. One draw for the whole circuit and no light objects; by day it is not drawn.
 import * as THREE from "../vendor/three.module.js";
+import { HAZARD_PARS } from "./crowd-hazards.js";
 
 export const PHONES = 1100, SHARE = 1 / 15;
 const VERT = /* glsl */ `
 attribute float aSeed;
 uniform float uTime, uAmt, uPx;
 uniform vec4 uCrowdClear[2], uCrowdEvac[2];
+${HAZARD_PARS}
 varying vec3 vCol;
 float roll(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453); }
 void main() {
@@ -17,7 +19,7 @@ void main() {
   float up = step(0.55, roll(mod(floor(slot), 997.0), aSeed)) * smoothstep(0.0, 0.03, f) * (1.0 - smoothstep(0.95, 0.98, f));
   float beat = uTime * 1.2 + aSeed * 37.0, flash = step(0.994, roll(mod(floor(beat), 991.0), aSeed + 0.37)) * exp(-fract(beat) * 20.0);
   // Whoever runs from a car, or has left, films nothing
-  float here = 1.0;
+  float here = crowdStillHere(position);
   for (int i = 0; i < 2; i++) {
     here *= 1.0 - (1.0 - smoothstep(uCrowdClear[i].z, uCrowdClear[i].z * 1.6 + 0.1, distance(position.xz, uCrowdClear[i].xy))) * min(uCrowdClear[i].w * 3.0, 1.0);
     here *= 1.0 - (1.0 - smoothstep(uCrowdEvac[i].z, uCrowdEvac[i].z * 1.6 + 0.1, distance(position.xz, uCrowdEvac[i].xy))) * min(uCrowdEvac[i].w * 3.0, 1.0);
@@ -53,7 +55,8 @@ export class CrowdPhones {
     geo.setDrawRange(0, 0);
     const mat = new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false,
-      uniforms: { uTime: uniforms.uWindTime, uAmt: { value: 0 }, uPx: { value: 700 }, uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac },
+      uniforms: { uTime: uniforms.uWindTime, uAmt: { value: 0 }, uPx: { value: 700 }, uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac,
+        uCrowdHeat: uniforms.uCrowdHeat, uCrowdHeatInfo: uniforms.uCrowdHeatInfo, uCrowdHeatN: uniforms.uCrowdHeatN },
     });
     const points = this.points = new THREE.Points(geo, mat);
     points.name = "Crowd phones";

@@ -1,0 +1,193 @@
+// Run through crowd-escape.mjs. Transform feedback reads the production head
+// normals and the face colour on the two edges of a far spectator's head.
+export function checkReactions(gl, probe, stand, people, idle) {
+  const n = 120, ids = Array.from({length: n}, (_, i) => i);
+  const seed = i => (0.1357 + i * 0.618033989) % 1;
+  const share = f => ids.filter(f).length / n;
+  const spread = a => {
+    a.sort((x, y) => x - y);
+    return a[n * 0.9] - a[n * 0.1];
+  };
+  const common = p => {
+    p.uniform("uCrowdCars[0]", 15, 0, 4, 43);
+    for (let k = 1; k < 4; k++) p.uniform("uCrowdCars[" + k + "]", 0, -9999, 0, -1);
+    p.uniform("uCrowdLook", -152, 0.6, 44, 265);
+    p.uniform("uCrowdCheer", 0.7);
+  };
+  function at(p, t) {
+    p.uniform("uCrowdBeat", t, 10, -1.1, 0.618);
+    return p.sample(t);
+  }
+  const setSeats = (p, kind) => {
+    p.set("iA", [0, 0, 0, 0]);
+    p.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4 + (i % 13 === 0 ? 8192 : i % 2), 1]));
+    p.set("iC", [0, 0, 0, 16777215]);
+    p.set("iD", [0, 0, 60, 2048 * 4097]);
+    p.set("iE", [0, 0, 0, 0]);
+    p.uniform("uCrowdLod", 20, 85, 400, 0);
+    p.uniform("cameraPosition", 0, 1, [6, 55, 210][kind]);
+    p.uniform("uCrowdKind", kind);
+    p.set("aPart", [1, 1, 15, 0]);
+    p.set("normal", [0, 0, 1, 0]);
+    p.set("position", [0.09, kind === 2 ? 1 : 0.1, 0, 1]);
+    common(p);
+  };
+  const heads = probe(stand, `
+    vec3 p,n; crowdVertex(p,n);
+    result = vec4(n.x,n.z,gArmR.x,gHip.y);
+  `, n);
+  setSeats(heads, 0);
+  const aligned = f => share(i => {
+    const x = f[4*i], z = f[4*i+1];
+    return (44*z - 152*x) / (Math.hypot(x,z) * Math.hypot(152,44)) > 0.94;
+  });
+  const start = new Array(n).fill(0), end = new Array(n).fill(0);
+  for (let frame = 0; frame <= 120; frame++) {
+    const t = frame <= 40 ? frame * 0.04 : 1.6 + (frame - 40) * 0.14;
+    const pose = at(heads, t);
+    for (const i of ids) if (pose[4*i] < -0.5) {
+      if (!start[i]) start[i] = t;
+      end[i] = t;
+    }
+  }
+  const watching = at(heads, 2), near = aligned(watching);
+  const poses = new Set(ids.map(i => Math.round(watching[i*4 + 2] * 12))).size;
+  const chair = Math.max(...ids.filter(i => i % 13 === 0).map(i => watching[4*i+3]));
+  const after = at(heads, 13), released = share(i => after[4*i] > 0.45);
+  setSeats(heads, 1);
+  const mid = aligned(at(heads, 3.5));
+
+  // Under a sustained broadcast cheer tally actual raised arms at the
+  // start, crest and tail of a win. Leave the stadium wave switched off.
+  setSeats(heads, 0);
+  heads.uniform("uCrowdCars[0]", 0, -9999, 0, -1);
+  heads.uniform("uCrowdLook", 0, 0.6, 28, 230);
+  function lifted(t) {
+    heads.uniform("uCrowdBeat", t, 5, 1.1, 0.618);
+    const arms = heads.sample(t);
+    return share(i => arms[4*i + 2] > 0.95);
+  }
+  const cheer = [0.1, 0.8, 1.9, 5].map(lifted);
+
+  const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
+    vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
+  `, n);
+  setSeats(ribbon, 2);
+  const left = at(ribbon, 2.5);
+  ribbon.set("position", [-0.09, 1, 0, 1]);
+  const right = at(ribbon, 2.5);
+  const far = share(i => right[4*i] > left[4*i] + 0.18);
+
+  const ped = probe(people, `
+    vec3 p,n;
+    apexEvalPedestrian(vec3(0.0),vec3(0.,0.,1.),mat4(1.0),p,n);
+    result = vec4(n.x,n.z,p.x,p.z);
+  `, n);
+  ped.set("aSpec", ids.flatMap(i => [seed(i), 512, 1, 8]));
+  ped.set("aPath", [0,0,0,0]);
+  ped.set("aJob", [idle.row, idle.n, 7, 0]);
+  ped.set("aBone", [2,1,0,0]);
+  ped.set("aFlee", [65535,65535,0,0]);
+  ped.uniform("uPedPass", 1, -3, 30, 0.8);
+  common(ped);
+  const trackside = aligned(at(ped, 3));
+
+  // The fire starts at a stationary person's feet. Sample the origin as it
+  // moves so that moving arms or a duck cannot satisfy a clearance check.
+  const ground = probe(people, `
+    vec3 p,n;
+    apexEvalPedestrian(vec3(0.0),vec3(0.,0.,1.),mat4(1.0),p,n);
+    result = vec4(p,1.0);
+  `, n);
+  ground.set("aSpec", ids.flatMap(i => [seed(i), 512, 1, 8]));
+  ground.set("aPath", [0,0,0,0]); ground.set("aBone", [0,0,0,0]);
+  ground.set("aJob", [idle.row, idle.n, 7, 0]);
+  ground.set("aFlee", [65535,65535,0,0]);
+  const rows = probe(stand, `
+    crowdDrive(iB.x, int(iB.z), iB.w);
+    result = vec4(iA.xyz + gMove,1.0 - gGone);
+  `, n);
+  setSeats(rows, 0);
+  rows.set("iA", ids.flatMap(i => [(i%15 - 7)*0.62, i >= 105 ? 5 : 0, (i%7 - 3)*0.7, 0]));
+  let maxStep = 0, heldDrift = 0, upperDeck = 0, hidden = 0;
+  function escape(p) {
+    p.activate();
+    gl.uniform1i(gl.getUniformLocation(p.program, "uCrowdHeatN"), 1);
+    let prev = null, gap = Infinity;
+    for (let frame = 0; frame <= 210; frame++) {
+      const t = frame / 60;
+      p.uniform("uCrowdHeat[0]", 0, 0, 4.4, Math.min(1, t / 2.3));
+      p.uniform("uCrowdHeatInfo[0]", 0, t < 2.3 ? 1/2.3 : 0, t, 1);
+      const out = p.sample(t);
+      for (const i of ids) {
+        const j = 4*i, x = out[j], z = out[j+2];
+        if (out[j+1] < -0.5 || out[j+3] < 0.98) hidden++;
+        if (p === rows && i >= 105) {
+          upperDeck = Math.max(upperDeck, Math.hypot(x - (i%15 - 7)*0.62, z - (i%7 - 3)*0.7));
+          continue;
+        }
+        if (!prev) continue;
+        const d = Math.hypot(x - prev[j], z - prev[j+2]);
+        maxStep = Math.max(maxStep, d);
+        if (t > 2.4) {
+          gap = Math.min(gap, Math.hypot(x,z));
+          heldDrift = Math.max(heldDrift, d);
+        }
+      }
+      prev = out;
+    }
+    return gap;
+  }
+  const standGap = escape(rows), trackGap = escape(ground);
+  rows.activate();
+  rows.set("iA", ids.flatMap(i => [(i%15 - 7)*0.62, 0, (Math.floor(i/15) - 3)*1.04, 0]));
+  rows.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 6, 1]));
+  let spacing = Infinity, hillside = Infinity;
+  for (let f = 0; f <= 144; f++) {
+    const t = f / 60;
+    rows.uniform("uCrowdHeat[0]", 0, 0, 4.4, Math.min(1, t / 2.3));
+    rows.uniform("uCrowdHeatInfo[0]", 0, t < 2.3 ? 1/2.3 : 0, t, 1);
+    const feet = rows.sample(t);
+    for (const i of ids) {
+      const j = 4*i;
+      if (i % 15) spacing = Math.min(spacing, feet[j] - feet[j-4]);
+      if (f === 144) hillside = Math.min(hillside, Math.hypot(feet[j], feet[j+2]));
+    }
+  }
+
+  // A walker can be anywhere along the lane when the engine ignites.
+  // Walk through the all-clear too, including suppression during takeoff.
+  ground.activate();
+  ground.set("aPath", [12,0,1.25,1]);
+  ground.set("aLane", [0,0,0,0]);
+  ground.set("aJob", ids.flatMap(i => [idle.row, idle.n, 7, seed(i)]));
+  let jump = 0, laneGap = Infinity, resumed = 0, largest;
+  for (const stop of [0.63, 8.15]) {
+    let prev;
+    for (let f = 0; f <= Math.ceil((stop + 5.6) * 60); f++) {
+      const t = f / 60, peak = Math.min(1, stop / 2.3);
+      const amt = Math.max(0, Math.min(1, t / 2.3, peak - Math.max(t-stop,0) / 5.52));
+      ground.uniform("uCrowdHeat[0]", 6, 0, 4.4, amt);
+      ground.uniform("uCrowdHeatInfo[0]", 0, t > stop ? -1/5.52 : t < 2.3 ? 1/2.3 : 0, t, t > stop ? amt / peak : 1);
+      const out = ground.sample(t);
+      for (const i of ids) {
+        const j = i * 4;
+        if (t > 2.4 && t < stop) laneGap = Math.min(laneGap, Math.hypot(out[j] - 6, out[j+2]));
+        if (prev) {
+          const step = Math.hypot(out[j] - prev[j], out[j+2] - prev[j+2]);
+          if (step > jump) {
+            jump = step;
+            largest = { stop, t, i, from: [prev[j], prev[j+2]], to: [out[j], out[j+2]] };
+          }
+        }
+      }
+      prev = out;
+    }
+    gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 0);
+    const normal = ground.sample(Math.ceil((stop+5.6)*60)/60);
+    resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
+    gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
+  }
+  return { near, mid, far, trackside, released, poses, chair, cheer, onset: spread(start), recovery: spread(end),
+    standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
+}

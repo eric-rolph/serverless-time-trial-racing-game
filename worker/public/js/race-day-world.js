@@ -365,6 +365,8 @@ const clipVec = (c) => `vec2(${num(CLIP_AT[c].row)}, ${num(CLIP_AT[c].n)})`;
 const PATHS = 6; // stretches of ground that cars off the road have just taken or are about to take
 /** Stand-ins for the shared crowd rules when the caller does not pass them (old callers, tests). */
 const LOCAL_CROWD_PARS = /* glsl */ `
+const vec4 uCrowdLook = vec4(0.0);
+vec4 crowdResponse(vec3 at, float seed, float friends) { return vec4(0.0, 0.0, 1.0, 0.0); }
 vec4 crowdNearestCar(vec3 p, float seed) { return vec4(uCarPos, distance(uCarPos, p)); }
 vec3 crowdClearMove(vec3 p, float seed, out float gone) { gone = 0.0; return vec3(0.0); }
 `;
@@ -468,6 +470,42 @@ float pedStillIn(vec2 p) { // left inside a circle that a car is about to cross:
 }
 float pedPanic(vec3 w, vec4 at, float amt) { return amt * (1.0 - smoothstep(at.w * 0.65, max(at.w, 0.02), distance(w, at.xyz))); }
 
+#ifdef CROWD_PARS
+// A stationary hazard gives time to choose a clear ray, instead of blending
+// two exits on opposite sides of a table into a route through its middle.
+void pedRetreat(vec3 w, float seed, inout vec3 mv, inout float run, inout float home) {
+  for (int i = 0; i < uCrowdHeatN; i++) {
+    vec4 H = uCrowdHeat[i];
+    vec2 from = w.xz - H.xy;
+    float near = length(from);
+    if (near > H.z + 1.6 || abs(w.y - uCrowdHeatInfo[i].x) > 2.8) continue;
+    vec2 away = near > 0.05 ? from / near : vec2(sin(seed * 51.0), cos(seed * 51.0));
+    float safe = H.z + 1.6 + seed, best = -1.0;
+    vec2 escape = vec2(0.0);
+    for (int k = 0; k < 8; k++) {
+      float angle = float(k) * 0.7853982;
+      vec2 d = vec2(sin(angle), cos(angle));
+      float outwards = dot(d, away), along = dot(d, from);
+      if (along < -0.3) continue;
+      float need = sqrt(max(0.0, safe * safe - dot(from, from) + along * along)) - along;
+      float free = min(pedRun(d), need);
+      float score = length(from + d * free) + 0.9 * outwards;
+      if (score > best) { best = score; escape = d * free; }
+    }
+    float wait = 0.05 + 0.16 * fract(seed * 37.5);
+    float t = clamp((H.w - wait) / 0.74, 0.0, 1.0);
+    // Fade the last step at the edge, including people exactly on it.
+    escape *= 1.0 - smoothstep(H.z + 0.5, H.z + 1.6, near);
+    vec2 offset = escape * (t * t * (3.0 - 2.0 * t));
+    if (length(from + offset) <= length(from + mv.xz)) continue;
+    mv = vec3(offset.x, dot(offset, aFlee.zw), offset.y);
+    float speed = uCrowdHeatInfo[i].y * length(escape) * 6.0 * t * (1.0 - t) / 0.74;
+    run = smoothstep(0.04, 1.45, speed);
+    home = smoothstep(0.04, 0.85, -speed);
+  }
+}
+#endif
+
 void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 outPos, out vec3 outNrm) {
   float seed = aSpec.x, bits = floor(aSpec.y + 0.5), flags = floor(aSpec.w + 0.5);
   float hat = mod(bits, 8.0), prop = mod(floor(bits / 8.0), 8.0), apron = mod(floor(bits / 64.0), 2.0), bare = mod(floor(bits / 128.0), 4.0), react = mod(floor(bits / 512.0), 8.0);
@@ -476,6 +514,8 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
   vec3 ax = instMat[0].xyz / size, az = instMat[2].xyz / size;
   float yaw0 = atan(az.x, az.z), yaw = yaw0;
   vec3 at0 = (modelMatrix * vec4(instMat[3].xyz, 1.0)).xyz, off = vec3(0.0);
+  vec3 laneStop = vec3(0.0);
+  bool stopped = false;
   float mode = aPath.w, stepRise = 0.0, moving = 0.0;
   PedPose P = pedClip(aJob.xy, T / aJob.z + aJob.w);
 
@@ -487,6 +527,26 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
       float cyc = fract(T / (2.0 * half0) + aJob.w) * 2.0, back = step(1.0, cyc), h = fract(cyc) * half0;
       float u = clamp((h - 0.5 * rest) / leg, 0.0, 1.0), along = mix(u, 1.0 - u, back);
       moving = smoothstep(0.0, 0.35, h - 0.5 * rest) * (1.0 - smoothstep(-0.35, 0.0, h - 0.5 * rest - leg));
+#ifdef CROWD_PARS
+      // Stop a walker where they were when the fire started. Otherwise the
+      // walking cycle carries the origin of their escape back through it.
+      for (int i = 0; i < uCrowdHeatN; i++) {
+        vec4 H = uCrowdHeat[i];
+        float v = clamp(dot(H.xy - at0.xz, aPath.xy) / (len * len), 0.0, 1.0);
+        if (distance(H.xy, at0.xz + aPath.xy * v) > H.z + 1.6 || abs(at0.y + pedLaneY(v) - uCrowdHeatInfo[i].x) > 2.8) continue;
+        float was = fract((T - uCrowdHeatInfo[i].z) / (2.0 * half0) + aJob.w) * 2.0;
+        float then = clamp((fract(was) * half0 - 0.5 * rest) / leg, 0.0, 1.0);
+        // Keep choosing the same escape ray during recovery. Interpolate
+        // the lane position separately, even for a fire put out early.
+        float hold = smoothstep(0.0, 1.0, uCrowdHeatInfo[i].w);
+        float stop = mix(then, 1.0 - then, step(1.0, was));
+        along = mix(along, stop, hold);
+        laneStop = at0 + vec3(aPath.x * stop, pedLaneY(stop), aPath.y * stop);
+        stopped = true;
+        moving *= 1.0 - hold;
+        break;
+      }
+#endif
       off = vec3(aPath.x * along, pedLaneY(along), aPath.y * along);
       if (mode > 1.5) { // stairs: climb tread by tread
         float n = max(2.0, floor(abs(aLane.w) / 0.49 + 0.5)), raw = along * n;
@@ -537,7 +597,11 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
   else {
     float run = 0.0, home = 0.0, late = 0.0;
     gone = 0.0;
-    if (mvl > 0.02) { mv = pedWayOut(mv.xz); gone = pedStillIn(w.xz + mv.xz); run = uPedClearing.x; home = uPedClearing.y; } else mv = vec3(0.0);
+    if (mvl > 0.02) { mv = pedWayOut(mv.xz); run = uPedClearing.x; home = uPedClearing.y; } else mv = vec3(0.0);
+#ifdef CROWD_PARS
+    if (uCrowdHeatN > 0) pedRetreat(stopped ? laneStop : w, seed, mv, run, home);
+#endif
+    if (mvl > 0.02) gone = pedStillIn(w.xz + mv.xz);
     mv += pedOffPath(w.xz + mv.xz, run, home, late);
     mvl = length(mv.xz); gone = max(gone, late);
     if (mvl > 0.02) {
@@ -556,22 +620,31 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
 
   // watching the race: one roll of the dice per person per pass, so somebody always misses it
   vec4 car = crowdNearestCar(w + vec3(0.0, 1.4 * size, 0.0), seed);
+  vec4 response = crowdResponse(at0, seed, dot(floor(at0.xz * 0.33), vec2(0.73, 0.37)));
+  float stare = response.x * (1.0 - moving);
   float roll = pedHash(seed, uPedPass.x), lag = 0.6 * fract(seed * 13.7);
   float seen = smoothstep(0.0, 0.32, T - uPedPass.y - lag) * (1.0 - smoothstep(0.0, 0.5, T - uPedPass.z - lag * 0.6)) * step(roll, aSpec.z);
-  vec2 to = car.xz - w.xz;
-  float rel = pedWrap(atan(to.x, to.y) - yaw), hush = clamp(-uCrowdCheer, 0.0, 1.0);
-  float body = turns * seen * (1.0 - moving);
+  vec2 to = car.xz - w.xz - mv.xz;
+  float rel = pedWrap(atan(to.x, to.y + 1e-5) - yaw), hush = max(stare, clamp(-uCrowdCheer, 0.0, 1.0));
+  float pitch = -(car.y - w.y - mv.y - 1.45 * size) / max(3.0, length(to));
+  if (stare > 0.0) {
+    vec3 incident = uCrowdLook.xyz - w - mv;
+    rel = mix(rel, pedWrap(atan(incident.x, incident.z + 1e-5) - yaw), stare);
+    pitch = mix(pitch, (1.45 * size - incident.y) / max(1.5, length(incident.xz)), stare);
+  }
+  float body = max(turns * seen, (1.0 - stays) * (1.0 - seated) * stare) * (1.0 - moving);
   float bodyTurn = body * sign(rel) * max(0.0, abs(rel) - 0.55);
   yaw += bodyTurn; rel -= bodyTurn;
-  float reach = seen * (1.0 - moving) * (1.0 - smoothstep(2.0, 2.7, abs(rel)));
+  float reach = max(stare, seen * (1.0 - moving) * (1.0 - smoothstep(2.0, 2.7, abs(rel))));
   float twist = clamp(rel * 0.35, -0.6, 0.6) * reach;
   P.a.z = P.a.z * (1.0 - 0.7 * reach) + twist;
   P.b.x = mix(P.b.x, clamp(rel - twist, -1.15, 1.15), reach);
-  P.a.w = mix(P.a.w, clamp(-(car.y - w.y - 1.45 * size) / max(3.0, length(to)), -0.35, 0.5), reach);
+  P.a.w = mix(P.a.w, clamp(pitch, -0.35, 0.5), reach);
 
   // of those who look some clap, point, film or cheer; more of them when the whole circuit is loud
-  float mood = max(uPedPass.w * seen, clamp(uCrowdCheer - 0.12, 0.0, 1.4) * 0.72) * (1.0 - hush);
-  float act = react > 0.5 ? step(pedHash(seed, uPedPass.x + 3.7), mood) * max(seen, smoothstep(0.12, 0.35, uCrowdCheer)) * (1.0 - moving) * (1.0 - hush) : 0.0;
+  float cheer = max(uCrowdCheer * response.z, response.y);
+  float mood = max(uPedPass.w * seen, clamp(cheer - 0.12, 0.0, 1.4) * 0.72) * (1.0 - hush);
+  float act = react > 0.5 ? smoothstep(0.0, 0.18, mood - pedHash(seed, uPedPass.x + 3.7)) * max(seen, smoothstep(0.12, 0.35, cheer)) * (1.0 - moving) * (1.0 - hush) : 0.0;
   float kind = floor(pedHash(seed, 1.3 + floor(uPedPass.x / 2.0)) * 6.0), film = 0.0;
   if (act > 0.01) {
     vec2 clip = ${clipVec("rCheer")}; float dur = 0.9;
@@ -581,6 +654,12 @@ void apexEvalPedestrian(in vec3 inPos, in vec3 inNrm, in mat4 instMat, out vec3 
     PedPose R = pedClip(clip, T / (dur * (0.9 + 0.25 * fract(seed * 5.3))) + seed);
     P.a.x = mix(P.a.x, R.a.x + (seated > 0.5 ? 0.0 : P.a.x * 0.3), act); P.b.yzw = mix(P.b.yzw, R.b.yzw, act); P.c.xyz = mix(P.c.xyz, R.c.xyz, act); P.e.zw = mix(P.e.zw, R.e.zw, act);
     if (react < 1.5 && kind >= 5.0 && seated < 0.5) P.d.w += abs(sin(T * 3.49 + seed * 6.28)) * 0.10 * act; // a small jump
+  }
+  if (react > 0.5 && response.y < 0.0 && response.w < 0.58) {
+    float guard = smoothstep(0.12, 0.67, -response.y) * (1.0 - moving);
+    PedPose R = pedClip(${clipVec("rHead")}, T / 3.0 + seed);
+    if (react < 1.5 && response.w < 0.31) P.b.yzw = mix(P.b.yzw, R.b.yzw, guard);
+    P.c.xyz = mix(P.c.xyz, R.c.xyz, guard);
   }
   duck *= 1.0 - moving; // a full crouch must never replace the running legs
   if (duck > 0.01) {

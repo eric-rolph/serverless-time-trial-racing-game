@@ -7,11 +7,13 @@
  *   d.hit(x, z, m)      is something within m of the place? 0 or 1
  */
 const CELL = 4, TILE = 48, MOST = 0.7; // m; nobody asks for more room than the last one
+const WOOD = 8, MAX_BUSH = 1.4;
+const woods = new WeakMap(); // one index per planted forest, released with its circuit
 
 /** How thick a drawn plant is where people walk: its trunk, or the closed part of a bush. 0: low enough to walk through. */
 export function thick(t) {
   if (!(t.H > 0.9)) return 0;
-  return t.H > 3.2 ? Math.min(0.6, Math.max(0.14, 0.021 * t.H * (t.girth || 1))) : Math.min(1.4, 0.55 * t.R);
+  return t.H > 3.2 ? Math.min(0.6, Math.max(0.14, 0.021 * t.H * (t.girth || 1))) : Math.min(MAX_BUSH, 0.55 * t.R);
 }
 
 export class DrawnSolids {
@@ -44,8 +46,32 @@ export class DrawnSolids {
     }
     this.count++;
   }
+  /** Spectators may need all corners of the venue. Build the walking
+   * index once, without growing a cache on each new fire. Each tree goes
+   * in one bucket by its centre. Zero ends a chain of one-based indices. */
+  indexForest() {
+    const all = this.ud.forest?.planted;
+    if (this.wood || !all?.length) return;
+    let wood = woods.get(all);
+    if (!wood) {
+      const heads = new Map(), next = new Uint32Array(all.length), radius = new Float32Array(all.length);
+      for (let i = 0; i < all.length; i++) {
+        const t = all[i], r = thick(t);
+        if (!r) continue;
+        const key = Math.floor(t.x / WOOD) * 65536 + Math.floor(t.z / WOOD);
+        radius[i] = r;
+        next[i] = heads.get(key) || 0;
+        heads.set(key, i + 1);
+      }
+      wood = { all, heads, next, radius };
+      woods.set(all, wood);
+    }
+    this.wood = wood;
+  }
   near(x, z) {
+    if (this.wood) return;
     const all = this.ud.forest?.planted; if (!all?.length) return; // the wood grows a while after the start
+    if (woods.has(all)) { this.wood = woods.get(all); return; }
     const want = [], a = Math.floor(x / TILE), b = Math.floor(z / TILE);
     for (let i = -1; i <= 1; i++) for (let k = -1; k <= 1; k++) { const key = (a + i) * 65536 + b + k; if (!this.tiles.has(key)) { this.tiles.add(key); want.push(key); } }
     if (!want.length) return;
@@ -54,6 +80,17 @@ export class DrawnSolids {
   hit(x, z, m = 0) {
     const L = this.cells.get(Math.floor(x / CELL) * 65536 + Math.floor(z / CELL));
     if (L) for (let k = 0; k < L.length; k++) { const b = L[k], dx = x - b[0], dz = z - b[1]; if (Math.abs(dx * b[2] - dz * b[3]) <= b[4] + m && Math.abs(dx * b[3] + dz * b[2]) <= b[5] + m) return 1; }
+    if (this.wood) {
+      const { heads, all, next, radius } = this.wood, d = MAX_BUSH + m;
+      for (let i = Math.floor((x - d) / WOOD); i <= Math.floor((x + d) / WOOD); i++) {
+        for (let j = Math.floor((z - d) / WOOD); j <= Math.floor((z + d) / WOOD); j++) {
+          for (let k = heads.get(i * 65536 + j); k; k = next[k - 1]) {
+            const t = all[k - 1], r = radius[k - 1] + m;
+            if (Math.abs(x - t.x) <= r && Math.abs(z - t.z) <= r) return 1;
+          }
+        }
+      }
+    }
     return 0;
   }
 }

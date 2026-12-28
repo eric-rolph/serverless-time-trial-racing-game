@@ -31,6 +31,7 @@ import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { assignFaces, createNearPeople } from "./people-near.js";
 import { startFirst } from "./loader.js";
 import { CrowdPhones } from "./crowd-phones.js";
+import { HAZARD_PARS, MAX_HAZARDS } from "./crowd-hazards.js";
 
 // ---------------------------------------------------------------------------
 // Bodies. One mesh per detail level; the vertex shader poses it from a few numbers per person.
@@ -531,9 +532,40 @@ export const CROWD_GLSL = Object.freeze({
   pars: /* glsl */ `
 #ifndef CROWD_PARS
 #define CROWD_PARS
+${HAZARD_PARS}
 uniform vec4 uCrowdCars[4];
 uniform vec4 uCrowdCarVel[4];
 uniform vec4 uCrowdClear[2];
+uniform vec4 uCrowdLook;  // world point and sight range, independent of the local escape area
+uniform vec4 uCrowdBeat;  // age, duration, signed strength, event seed
+// A turn of the head precedes the hands. Friends notice one another, then react and
+// sit back down in their own time. x: gaze, y: gesture, z: room for cheers, w: gesture choice.
+vec4 crowdResponse(vec3 at, float seed, float friends) {
+  vec4 cue = uCrowdBeat;
+  vec4 rest = vec4(0.0, 0.0, 1.0, 0.0);
+  if (uCrowdLook.w <= 0.0) return rest;
+  float d = distance(at, uCrowdLook.xyz), far = d / uCrowdLook.w;
+  if (far >= 1.0) return rest;
+  float section = fract(dot(floor(at.xz / 9.0), vec2(0.3183, 0.6719)) + cue.w * 7.17);
+  float group = mix(section, fract(friends * 19.37 + cue.w * 3.97), 0.64);
+  vec4 own = fract(seed * vec4(47.71, 23.63, 39.23, 53.87) + cue.w * vec4(5.39, 7.81, 4.17, 3.43));
+  bool alarm = cue.z < 0.0;
+  float wait = 0.04 + d / 315.0 + (alarm ? 0.27 : 0.48) * group + (alarm ? 0.23 : 0.39) * own.x;
+  float age = cue.x - wait, hold = cue.y * (0.60 + 0.41 * own.y + 0.13 * group - 0.13 * far);
+  float near = 1.0 - smoothstep(0.72, 1.0, far);
+  float see = near * smoothstep(0.0, 0.23 + 0.16 * own.z, age) * (1.0 - smoothstep(hold, hold + 0.72, age));
+  float effort = 0.50 + 0.40 * (1.0 - group) + 0.42 * own.w - 0.41 * far;
+  float hands = near * smoothstep(0.10, 0.46 + 0.25 * own.w, age)
+    * (1.0 - smoothstep(hold * (alarm ? 0.34 : 0.76), hold + 0.27, age));
+  float pulse = hands * effort * (cue.z == 0.0 ? -0.49 : cue.z);
+  // The broadcast cheer can last longer than this person's burst. Some
+  // neighbours keep watching, while their friends are still on their feet.
+  float support = 0.19 + 0.81 * smoothstep(0.17, 0.60, 0.50 * (1.0 - group) + 0.64 * own.z - 0.20 * far);
+  if (cue.z > 0.0) pulse *= support;
+  float join = mix(0.13, support, hands);
+  join = mix(join, 1.0, smoothstep(hold + 0.7, hold + 2.2, age));
+  return vec4(alarm ? see : 0.0, pulse, cue.z > 0.0 ? mix(1.0, join, near) : 1.0 - see, own.z);
+}
 vec4 crowdNearestCar(vec3 p, float seed) {
   float delay = 0.08 + 0.34 * fract(seed * 57.31);
   vec4 best = vec4(0.0, -9999.0, 0.0, 1e5);
@@ -599,7 +631,6 @@ uniform float uCrowdShock;
 uniform float uCrowdNight;
 uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
-uniform vec4 uCrowdLook;
 uniform vec4 uCrowdMourn;
 uniform vec4 uCrowdGlad;   // x, z, how far, how much: the driver has climbed out unhurt
 uniform vec4 uCrowdZone[2];
@@ -654,7 +685,8 @@ void crowdDrive(float seed, int fl, float scl) {
   if (holder) wp += row * ((iB.y - 0.5) * ${2 * BANNER_HALF});
   float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
-  float cheer = max(uCrowdCheer, 0.0), hush = clamp(-uCrowdCheer, 0.0, 1.0);
+  vec4 response = crowdResponse(wp, seed, holder ? seed : iB.y);
+  float cheer = max(max(uCrowdCheer, 0.0) * response.z, response.y), hush = clamp(-uCrowdCheer, 0.0, 1.0);
   // Somebody has been badly hurt: silence spreads from there, and after a while people sit down.
   float mourn = clamp(uCrowdMourn.w, 0.0, 1.0) * (1.0 - smoothstep(uCrowdMourn.z - 16.0, uCrowdMourn.z, distance(wp.xz, uCrowdMourn.xy) + 12.0 * h5));
   hush = max(hush, mourn); cheer *= 1.0 - mourn;
@@ -714,16 +746,27 @@ void crowdDrive(float seed, int fl, float scl) {
     }
     afraid = max(afraid, alarm * smoothstep(0.0, 0.2, flinch));
   }
-  // An approaching car or damaged seating sets a hard deadline. Everyone
+  // An approaching car, damaged seating or fire sets a hard deadline. Everyone
   // clears the original radius, with a different push and recovery per row.
   float inside = 0.0;
-  for (int i = 0; i < 4; i++) {
-    vec4 C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+  for (int i = 0; i < 4 + uCrowdHeatN; i++) {
+    vec4 C;
+    if (i < 4) C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+    else {
+      if (abs(wp.y - uCrowdHeatInfo[i - 4].x) > 2.8) continue;
+      C = uCrowdHeat[i - 4];
+    }
     if (C.w < 0.004) continue;
     vec2 rel = wp.xz - C.xy;
     float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
     if (rr < 0.1) continue;
-    float S = 3.4 * rr + 0.5, l = abs(du);
+    // On grass the path also goes 0.3 m uphill per metre sideways. If the
+    // hazard is behind us that first step can otherwise run into the fire.
+    if (openGround && i >= 4 && perp > 0.0)
+      rr = (0.30 * perp + sqrt(rr * rr + 0.09 * C.z * C.z)) / 1.09;
+    // A stationary fire allows more of the row to make room for the
+    // evacuees. Keep shoulder spacing and don't send everyone at once.
+    float S = (i >= 4 ? 6.2 : 3.4) * rr + 0.5, l = abs(du);
     float full = (rr * 1.05 + 0.2) * max(1.0 - l / S, 0.0);
     float beat = abs(fract(perp * 0.381) * 2.0 - 1.0);
     float span = 0.66 + 0.085 * beat;
@@ -732,7 +775,8 @@ void crowdDrive(float seed, int fl, float scl) {
     if (s > shift) {
       side = du >= 0.0 ? 1.0 : -1.0;
       shift = s;
-      speed = uCrowdRates[i] * full * 6.0 * u * (1.0 - u) / span;
+      float rate = i < 4 ? uCrowdRates[i] : uCrowdHeatInfo[i - 4].y;
+      speed = rate * full * 6.0 * u * (1.0 - u) / span;
     }
     afraid = max(afraid, C.w * (1.0 - smoothstep(rr, rr * 2.4, l)) * 0.7);
     inside = max(inside, step(l, rr) * smoothstep(0.93, 1.0, C.w) * (1.0 - smoothstep(rr * 0.86, rr * 0.97, l + shift)));
@@ -752,9 +796,10 @@ void crowdDrive(float seed, int fl, float scl) {
   duck *= 1.0 - run;
 
   // ---- Shock and hush
-  float shock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8) * (1.0 - duck);
+  float shock = uCrowdLook.w > 0.0 ? clamp(-response.y, 0.0, 1.2) : clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8);
+  shock *= 1.0 - duck;
   shock = max(shock * (1.0 - glad), hush * 0.55 * step(h8, 0.55));
-  float still = max(hush, clamp(shock * 1.3, 0.0, 1.0));
+  float still = max(response.x, max(hush, clamp(shock * 1.3, 0.0, 1.0)));
 
   // ---- Stadium wave (main stand)
   vec2 wr = wp.xz - uCrowdWaveAxis.xy;
@@ -777,7 +822,7 @@ void crowdDrive(float seed, int fl, float scl) {
   if ((fl & ${F.CUP}) != 0) { eat = max(eat, busy); phoneLow = 0.0; }
 
   // ---- Excitement
-  float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
+  float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 * response.z : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
   yellow = max(yellow, glad);
   float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
   float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
@@ -801,15 +846,16 @@ void crowdDrive(float seed, int fl, float scl) {
   float carYaw = atan(dl.x, dl.z), carPitch = -atan(dl.y, length(dl.xz) + 1e-4);
   float behind = 1.0 - smoothstep(2.0, 2.7, abs(carYaw));
   float ly = mix(idleYaw, carYaw + (h7 - 0.5) * 0.10, onCar * behind), lp = mix(idlePitch, carPitch, onCar * behind);
-  // A crash holds everybody's eyes.
-  float stare = uCrowdLook.w * max(still, afraid) * (1.0 - run * 0.7) * step(0.08, h3);
-  if (stare > 0.003) {
-    vec3 cl = cRy(uCrowdLook.xyz - eye - gMove, -bodyYaw);
-    ly = mix(ly, atan(cl.x, cl.z), stare); lp = mix(lp, -atan(cl.y, length(cl.xz) + 0.5), stare);
-  }
   float partner = (fl & ${F.PARTNER_LEFT}) != 0 ? 1.0 : -1.0;
   ly = mix(ly, partner * 1.12, chatWindow); lp = mix(lp, 0.05 + 0.05 * sin(t * 2.3 + h1 * 9.0), chatWindow);
   ly = mix(ly, (h7 - 0.5) * 0.3, phoneLow); lp = mix(lp, 0.62, phoneLow);
+  // Even a spectator outside the danger zone sees the crash. Keep watching
+  // through the next passing car, then ease back to the race or conversation.
+  float stare = response.x * (1.0 - run * 0.7);
+  if (stare > 0.003) {
+    vec3 cl = cRy(uCrowdLook.xyz - eye - gMove, -bodyYaw);
+    ly = mix(ly, atan(cl.x, cl.z + 1e-5) + (h8 - 0.5) * 0.046, stare); lp = mix(lp, -atan(cl.y, length(cl.xz) + 0.5), stare);
+  }
   ly = clamp(ly, -1.9, 1.9);
 
   // ---- Trunk and legs. One set of numbers from sitting to standing, so that people get up.
@@ -915,9 +961,10 @@ void crowdDrive(float seed, int fl, float scl) {
                       : vec4(2.05 + 0.19 * h6, 0.47, 2.06 + 0.12 * h8, 0.60);
   }
 #endif
-  if (h7 < 0.17) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
-  else if (h7 < 0.37) { gArmR = mix(gArmR, mouth, g1); gArmL = mix(gArmL, h1 < 0.4 ? mouth + vec4(-0.04, 0.0, 0.02, 0.04) : vec4(0.50, 0.04, 1.70, 1.15), g1); }
-  else if (h7 < 0.43) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
+  float gesture = fract(h7 + response.w);
+  if (gesture < 0.17) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
+  else if (gesture < 0.37) { gArmR = mix(gArmR, mouth, g1); gArmL = mix(gArmL, h1 < 0.4 ? mouth + vec4(-0.04, 0.0, 0.02, 0.04) : vec4(0.50, 0.04, 1.70, 1.15), g1); }
+  else if (gesture < 0.43 && mourn < 0.01) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
   gBend -= 0.10 * g1 * step(0.3, uCrowdShock);
 
   // ---- Duck, then go.
@@ -943,7 +990,7 @@ void crowdDrive(float seed, int fl, float scl) {
     gTwist += lead * (0.10 + 0.08 * h4) * crouch;
     gRoll += lead * (0.06 + 0.06 * h6) * crouch;
     // A more distant observer tenses up but can remain in their seat.
-    if (h7 > 0.43 && h7 < 0.68) {
+    if (gesture > 0.43 && gesture < 0.68) {
       float watch = g1 * (1.0 - crouch);
       vec4 concern = h4 < 0.34 ? ear : mouth;
       gArmL = mix(gArmL, concern, left * watch);
@@ -1197,6 +1244,16 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       oPos = iA.xyz + gMove + (YW * j + wide * p.x * turned) * size;
       oNrm = normalize(view * 0.70 + vec3(0.0, 0.34, 0.0) + wide * sign(p.x) * 0.42 + YW[2] * 0.35);
       if (slot == ${SL.SHIRT}) pri = mix(pri, sec, 0.20);
+      // The far head is a camera-facing strip. Its face and nape still have
+      // to change sides when the spectator turns, even at the cheapest LOD.
+      if (chain == ${CH.HEAD}) {
+        vec3 facing = YW * HM[2];
+        oNrm = normalize(oNrm + 0.36 * facing);
+        if (slot == ${SL.SKIN} && head != ${HEADS.SHAVED}) {
+          float face = dot(facing, view) + sign(p.x) * dot(facing, wide) * 0.78;
+          pri = mix(cUnpack(iD.x), pri, smoothstep(-0.72, 0.18, face));
+        }
+      }
       if (slot == ${SL.HAT} && head == ${HEADS.SHAVED}) pri = cUnpack(iC.w);
       hgt = j.y;
 #else
@@ -1341,11 +1398,15 @@ function shadeMaterial(uniforms) {
   mat.userData.atOnce = true;
   mat.customProgramCacheKey = () => "ApexCrowdShade2027_v1";
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCrowdHeat = uniforms.uCrowdHeat;
+    shader.uniforms.uCrowdHeatInfo = uniforms.uCrowdHeatInfo;
+    shader.uniforms.uCrowdHeatN = uniforms.uCrowdHeatN;
     Object.assign(shader.uniforms, { uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac, uCrowdZone: uniforms.uCrowdZone, uCrowdZoneK: uniforms.uCrowdZoneK, uCrowdSun: WORLD_ATMO?.uSunDir || { value: new THREE.Vector3(0, 1, 0) }, uCrowdSunDisc: WORLD_ATMO?.uSunDisc || { value: 0 } });
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 attribute vec4 iA, iB, iD;
 uniform vec4 uCrowdClear[2], uCrowdEvac[2], uCrowdZone[2], uCrowdZoneK[2];
+${HAZARD_PARS}
 uniform vec3 uCrowdSun;
 uniform float uCrowdSunDisc;
 varying vec4 vShade;`)
@@ -1365,7 +1426,7 @@ for (int i = 0; i < 2; i++) {
   here *= 1.0 - (1.0 - smoothstep(uCrowdClear[i].z, uCrowdClear[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdClear[i].xy))) * min(uCrowdClear[i].w * 3.0, 1.0);
   here *= 1.0 - (1.0 - smoothstep(uCrowdEvac[i].z, uCrowdEvac[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdEvac[i].xy))) * min(uCrowdEvac[i].w * 3.0, 1.0);
 }
-here *= 1.0 - smoothstep(60.0, 88.0, distance(cameraPosition, iA.xyz));
+here *= crowdStillHere(iA.xyz) * (1.0 - smoothstep(60.0, 88.0, distance(cameraPosition, iA.xyz)));
 vShade = vec4(position.x, mix(-back, reach, position.y), reach, here * mix(0.30, 0.52, lit));
 vec3 transformed = iA.xyz + vec3(at.x, 0.02 + dot(at, rowd) * su - dot(at, front) * so, at.y) * step(0.01, here);`);
     shader.fragmentShader = shader.fragmentShader
@@ -1701,22 +1762,25 @@ function instancedGeometry(body, buffer, start, count) {
 // them can then lose the seat, even the whole block, behind a frustum plane.
 // This is a visibility estimate only. Never write back to the animation or
 // change who owns the near/middle boundary (measured at the original seat).
-function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
-  const regions = Array.from({ length: 6 }, () => ({})), point = new THREE.Vector3();
+function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCrowdHeat, uCrowdHeatInfo, uCrowdHeatN }) {
+  const regions = Array.from({ length: 6 + MAX_HAZARDS }, () => ({})), point = new THREE.Vector3();
   let count = 0, yaw = NaN, c = 0, s = 0;
   const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
   const beat = x => Math.abs((x - Math.floor(x)) * 2 - 1);
   function begin() {
     count = 0;
-    for (let i = 0; i < 6; i++) {
+    const total = 6 + (uCrowdHeatN?.value || 0);
+    for (let i = 0; i < total; i++) {
       const panic = i < 2;
-      const p = panic ? uCrowdZone.value[i] : i < 4 ? uCrowdClear.value[i-2] : uCrowdEvac.value[i-4];
+      const p = panic ? uCrowdZone.value[i] : i < 4 ? uCrowdClear.value[i-2] : i < 6 ? uCrowdEvac.value[i-4] : uCrowdHeat.value[i-6];
       const k = panic ? uCrowdZoneK.value[i] : p;
       if (panic ? k.x <= 0.065 || k.y < 0.5 || p.w < 0.1 : p.w < 0.004 || p.z < 0.1) continue;
       const q = regions[count++];
+      q.height = i >= 6 ? uCrowdHeatInfo.value[i-6].x : NaN;
       q.x = p.x; q.z = panic ? p.z : p.y; q.radius = panic ? p.w : p.z;
       q.panic = panic; q.amount = panic ? k.x : p.w; q.age = k.y;
-      q.range = panic ? p.w : 3.4 * p.z + 0.5;
+      q.span = i >= 6 ? 6.2 : 3.4;
+      q.range = panic ? p.w : q.span * p.z + 0.5;
       q.travel = panic ? Math.min(p.w * 0.25, 6.4) : 1.05 * p.z + 0.2;
     }
     return count ? moved : null;
@@ -1739,7 +1803,7 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
     let shift = 0, side = 1;
     for (let i = 0; i < count; i++) {
       const q = regions[i], dx = x - q.x, dz = z - q.z, d2 = dx * dx + dz * dz;
-      if (d2 >= q.range * q.range) continue;
+      if (d2 >= q.range * q.range || Math.abs(a[o+1] - q.height) > 2.8) continue;
       // People in the same venue share their row direction.
       if (yaw !== a[o+3]) { yaw = a[o+3]; c = Math.cos(yaw); s = Math.sin(yaw); }
       const along = dz * s - dx * c, across = dx * s + dz * c, l = Math.abs(along), w = Math.abs(across);
@@ -1754,9 +1818,11 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
         distance = reach * ease((q.amount - 0.065 - 0.12 * row) / 0.73) * ease(elapsed / (0.51 + reach / (3.95 - 1.72 * row)));
       } else {
         if (w >= q.radius) continue;
-        const r = Math.sqrt(q.radius * q.radius - w * w);
+        let r = Math.sqrt(q.radius * q.radius - w * w);
         if (r < 0.1) continue;
-        const full = (r * 1.05 + 0.2) * Math.max(0, 1 - l / (3.4 * r + 0.5));
+        if ((a[o+6] & 2) && Number.isFinite(q.height) && across > 0)
+          r = (0.30 * across + Math.sqrt(r * r + 0.09 * q.radius * q.radius)) / 1.09;
+        const full = (r * 1.05 + 0.2) * Math.max(0, 1 - l / (q.span * r + 0.5));
         const row = beat(across * 0.381), seed = Math.fround(a[o+4] * Math.fround(17.93));
         const start = 0.173 * row + (seed - Math.floor(seed) - 0.5) * 0.058 / Math.max(1, full);
         distance = full * ease((q.amount - start) / (0.66 + 0.085 * row));
@@ -1795,17 +1861,21 @@ export function createCrowdSystem({
   const cars = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -9999, 0, -1)) };
   const carVel = { value: [0, 1, 2, 3].map(V4) };
   const clear = { value: [V4(), V4()] };
+  const heat = { value: Array.from({ length: MAX_HAZARDS }, V4) };
+  const heatInfo = { value: Array.from({ length: MAX_HAZARDS }, V4) };
+  const heatN = { value: 0 };
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
   const mourn = { value: new THREE.Vector4(0, 0, 0, 0) }, glad = { value: new THREE.Vector4(0, 0, 100, 0) };
-  const look = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
+  const look = { value: new THREE.Vector4(0, 0, 0, 0) }, beat = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
   const uniforms = {
     uCrowdAtlas: { value: crowdAtlas() },
     uWindTime: windUniform, uCrowdFlagPhase: flagPhaseUniform || windUniform, uCrowdCheer: cheerUniform,
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
-    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
+    uCrowdHeat: heat, uCrowdHeatInfo: heatInfo, uCrowdHeatN: heatN,
+    uCrowdLook: look, uCrowdBeat: beat, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
   };
   // All double sided, so that near, middle and hand-held things share one compiled program.
   const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
@@ -2301,6 +2371,23 @@ export function createCrowdSystem({
   function setReaction(r) {
     if (!r) return;
     if (r.shock !== undefined) react.uCrowdShock.value = clampFinite(r.shock, 0, 1.2, react.uCrowdShock.value);
+    if (r.hazards) {
+      let n = 0;
+      for (let i = 0; i < r.hazards.length && n < MAX_HAZARDS; i++) {
+        const h = r.hazards[i];
+        if (!h || !(h.gap > 0.001 && h.clear > 0) || !Number.isFinite(h.x + h.z + h.y + h.clear + h.gap + h.rate)) continue;
+        heat.value[n].set(h.x, h.z, h.clear, h.gap);
+        heatInfo.value[n++].set(h.y, h.rate, Number.isFinite(h.age) ? h.age : 0, h.peak > h.gap ? h.gap / h.peak : 1);
+      }
+      heatN.value = n;
+    }
+    const e = r.cue;
+    if (e) {
+      if (e.radius > 0 && e.duration > 0 && Number.isFinite(e.x + e.y + e.z + e.radius + e.age + e.duration + e.strength + e.seed)) {
+        look.value.set(e.x, e.y, e.z, e.radius);
+        beat.value.set(e.age, e.duration, e.strength, e.seed);
+      } else { look.value.set(0, 0, 0, 0); beat.value.set(0, 0, 0, 0); }
+    }
     const two = r.slot === 1, p = (two ? react.uCrowdPanic2 : react.uCrowdPanic).value, amt = two ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt, pp = r.panicPos;
     if (pp) {
       const x = Array.isArray(pp) ? pp[0] : pp.x, y = Array.isArray(pp) ? pp[1] : pp.y, z = Array.isArray(pp) ? pp[2] : pp.z;
@@ -2332,8 +2419,6 @@ export function createCrowdSystem({
       _flat[3] = c.y < -900 ? -1 : Math.hypot(vel[0], vel[2]);
       carsFrom(_flat, 1);
     }
-    const lw = look.value;
-    let watch = 0;
     for (let i = 0; i < 2; i++) {
       const p = (i ? react.uCrowdPanic2 : react.uCrowdPanic).value, a = (i ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt).value;
       if (a > 0.03 && (zonePrev[i] <= 0.03 || zoneAge[i] >= 1e3)) zoneAge[i] = 0;
@@ -2343,11 +2428,7 @@ export function createCrowdSystem({
       zone.value[i].copy(p);
       k.set(a, zoneAge[i], k.z + (Math.min(0.55, fall) - k.z) * Math.min(1, dt * 5), 0);
       zonePrev[i] = a;
-      if (a > watch) { watch = a; lw.x = p.x; lw.y = p.y + 0.6; lw.z = p.z; }
     }
-    // People keep looking at the place for as long as the crowd is hushed or shocked.
-    const hold = Math.max(watch, react.uCrowdShock.value * 1.4, -cheerUniform.value * 1.4);
-    lw.w = lw.w + (Math.min(1, (watch > 0.05 || lw.w > 0.02 ? hold : 0)) - lw.w) * Math.min(1, dt * 2.5);
     // Wrecked seats stay empty until restore(); the live circle takes over while it covers the same place.
     for (let i = 0; i < 2; i++) {
       const s = smashAt[i], e = evac.value[i];
@@ -2413,13 +2494,18 @@ export function createCrowdSystem({
 
   return {
     group,
-    uniforms: { react, cars, carVel, clear },
+    uniforms: { react, cars, carVel, clear, look, beat, heat, heatInfo, heatN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
     bind(shader) {
+      shader.uniforms.uCrowdLook = look;
+      shader.uniforms.uCrowdBeat = beat;
       shader.uniforms.uCrowdCars = cars;
       shader.uniforms.uCrowdCarVel = carVel;
       shader.uniforms.uCrowdClear = clear;
+      shader.uniforms.uCrowdHeat = heat;
+      shader.uniforms.uCrowdHeatInfo = heatInfo;
+      shader.uniforms.uCrowdHeatN = heatN;
     },
     seatStand, fillBank, fillRail, update, setCars, setClear, setCheer, setReaction, setWaveAxis, smashArea, restore, chooseLevels, setDetail,
     dispose() {

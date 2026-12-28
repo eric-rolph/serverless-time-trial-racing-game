@@ -15,6 +15,7 @@ try {
     if (path === "/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
     if (path === "/gestures.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-gestures.mjs", import.meta.url)) });
     if (path === "/visibility.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-visibility.mjs", import.meta.url)) });
+    if (path === "/reactions.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-reactions.mjs", import.meta.url)) });
     if (path === "/people.bin") return route.fulfill({ body: gunzipSync(await readFile(new URL("../worker/public/models/people.bin", import.meta.url))) });
     if (!/^\/(js|vendor)\/[\w.-]+\.js$/.test(path)) return route.abort();
     let body = await readFile(new URL("../worker/public" + path, import.meta.url), "utf8");
@@ -157,16 +158,28 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       }
       prev = pos;
     }
+    const { checkReactions } = await import("/reactions.js");
+    const reactions = checkReactions(gl, probe, CROWD_VERTEX, PEOPLE_GLSL(CROWD_GLSL.pars), CLIP_AT.idle);
     const { checkGestures } = await import("/gestures.js");
     const gestures = await checkGestures(gl, probe, CROWD_VERTEX);
     const { checkStandView } = await import("/visibility.js");
     const visibility = await checkStandView(probe, CROWD_VERTEX);
-    return { perScene: n, gestures, visibility, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
+    return { perScene: n, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
   });
   console.log(JSON.stringify(report, null, 2));
   if (!process.argv.includes("--observe")) {
     const { stand, trackside, gestures: g } = report;
+    const r = report.reactions;
+    assert(r.near > 0.9 && r.mid > 0.9 && r.trackside > 0.9, "look at the distant impact despite the passing car");
+    assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
+    assert(r.onset > 0.22 && r.recovery > 2 && r.poses > 8, "vary onset, recovery and gesture across the same row");
+    assert(r.chair < 0.6, "spectators using wheelchairs stay seated");
+    assert(r.standGap >= 4.4 && r.trackGap >= 4.4 && r.heldDrift < 0.03 && r.upperDeck < 0.01, "clear the flames and stay clear on the same level");
+    assert(r.maxStep < 0.12 && r.hidden === 0, "get there on foot without disappearing or jumping to the destination");
+    assert(r.cheer[1] > r.cheer[0] && r.cheer[2] > r.cheer[1] && r.cheer[2] < 0.9 && r.cheer[3] < r.cheer[2], "let the cheer build and subside, with some people still watching");
+    assert(r.spacing > 0.39 && r.hillside >= 4.4, "make room between shoulders while clearing a fire on the slope");
+    assert(r.laneGap >= 4.4 && r.jump < 0.12 && r.resumed < 0.001, "keep walkers clear and rejoin the lane smoothly");
     assert(stand.spacing > 0.25 && stand.clearance >= 6, "keep seat order and clear the car");
     assert(stand.drift < 0.02, "the feet of a runner must not keep cycling without displacement");
     assert(trackside.peak[2] - trackside.peak[0] > 1.2 && trackside.start[2] - trackside.start[0] > 0.24, "vary starts and pace");
