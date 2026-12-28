@@ -853,6 +853,37 @@ describe("Grip at each contact patch", () => {
     }
   }, 30000);
 
+  it.each(["FR", "RL"])("keeps the %s warning but avoids a second knock over a loud slide", wheel => {
+    const rate = 32000, block = rate / 200; // 5 ms at the worklet's internal rate
+    const play = (slip, pre, bite = .65, wet = 0) => {
+      const synth = new TiresRoadSynth(rate), buf = () => new Float32Array(block * 20);
+      const l = buf(), r = buf();
+      const patch = { ["slip" + wheel]: [slip], ["preLock" + wheel]: [pre], wetness: [wet] };
+      synth.render(l, r, buf(), buf(), tiresRoadParams(patch));
+      synth.render(l, r, buf(), buf(), tiresRoadParams({ ...patch, ["bite" + wheel]: [bite] }));
+      return wheel[1] === "L" ? l : r;
+    };
+    // Below the shudder threshold, pre-lock isolates the braking warning.
+    // Early slip and a wet, quiet slide must retain exactly the same attack.
+    expect(play(.78, 0)).toEqual(play(.78, .06));
+    expect(play(1.12, 0, .65, 1)).toEqual(play(1.12, .06, .65, 1));
+    const slide = play(1.12, 0, 0);
+    const burst = samples => {
+      let peak = 0, power = 0;
+      for (let i = 0; i < samples.length; i++) {
+        power += (samples[i] - slide[i]) ** 2;
+        if ((i + 1) % block === 0) {
+          peak = Math.max(peak, power);
+          power = 0;
+        }
+      }
+      return Math.sqrt(peak / block);
+    };
+    const turn = burst(play(1.12, 0)), brake = burst(play(1.12, .06));
+    expect(turn).toBeGreaterThan(.005);
+    expect(turn).toBeLessThan(.6 * brake);
+  });
+
   it.each([44100,48000])("starts each patch before a whole tread cycle and clears it off the ground at %i Hz", rate => {
     for (const wheel of ["FL", "FR", "RL", "RR"]) {
       const s = new TiresRoadSynth(rate);

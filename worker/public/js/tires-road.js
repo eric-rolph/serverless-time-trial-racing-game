@@ -573,8 +573,13 @@ class CornerTire {
     const grab = fade(pre, .075, .64) * (1 - lk);
     const shudderMul = 1 + grab * (.37 * this.tearEnv + .23 * this.grainEnv + .11 * ouG - .13);
     const tension = grab * (.60 + .40 * spNorm) * (1 - .32 * wet);
+    // The sustained slide and the patch share the same grain impulses. Once
+    // the slide is loud, doubling those peaks sounds like a knock. Keep the
+    // onset and the braking warning, then let the slide carry the texture.
+    const overlap = fade(singEnv, .4, .8) * (1 - fade(pre, 0, .04));
+    const texture = .54 + .70 * this.tearEnv + .27 * this.grainEnv;
     const grains = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet)
-      * (.54 + .70 * this.tearEnv + .27 * this.grainEnv) * (1 - .65 * offTrack);
+      * (texture + (.25 - texture) * overlap) * (1 - .65 * offTrack);
     // Loaded rubber releases in short groups. Larger rear contact patches
     // let go more slowly, with a little variation in spacing and strength.
     if (this.biteS > .008) {
