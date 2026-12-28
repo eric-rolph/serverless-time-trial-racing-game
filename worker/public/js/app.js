@@ -848,6 +848,7 @@ audio.setSurroundings(track, ambience.userData.worldColliders, {
   gravelMask: ambience.userData.gravelMask,
   runoff: {
     biome: worldLayout?.biome, kappa: worldLayout?.kappa,
+    sCum: trackGroup.userData.microSync?.sCum,
     lineOff: trackGroup.userData.lineOff,
     gravel: ambience.userData.gravelBed, paveAt: ambience.userData.city?.paveAt,
   },

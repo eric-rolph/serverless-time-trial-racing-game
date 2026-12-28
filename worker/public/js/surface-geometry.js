@@ -7,6 +7,102 @@ const smooth = x => x*x*(3 - 2*x);
 const cell = p => Math.floor(p / 12);
 const key = (x, z) => x * 65536 + z;
 
+// Maximum of the TRK1 v2 profile .5 + .46 sin(p) - .10 sin(2p).
+const RIB_CREST = Math.acos((.46 - Math.sqrt(.46*.46 + .32)) / .8) / (2*Math.PI);
+
+function ribRate(track, state, wheel, x, y, z, best, map, i) {
+  const velocity = state.linVel, q = state.quat;
+  if (!velocity) return -1;
+  const jounce = wheel?.compression;
+  if (wheel?.pos && q && Number.isFinite(jounce)) {
+    const travel = .31 - jounce; // vehicle.c, spring rest length
+    x += 2 * travel * (q[0]*q[1] - q[2]*q[3]);
+    y += travel * (1 - 2*(q[0]*q[0] + q[2]*q[2]));
+    z += 2 * travel * (q[1]*q[2] + q[0]*q[3]);
+  }
+  let vx = velocity[0], vy = velocity[1], vz = velocity[2];
+  const spin = state.angVel;
+  if (spin) {
+    const rx = x - state.pos[0], ry = y - state.pos[1], rz = z - state.pos[2];
+    vx += spin[1]*rz - spin[2]*ry;
+    vy += spin[2]*rx - spin[0]*rz;
+    vz += spin[0]*ry - spin[1]*rx;
+  }
+
+  // Pick the closest 3D station, then choose its incoming or outgoing
+  // segment by its tangent. On the outside of a bend BOTH chords can
+  // project to one endpoint. Picking by chord distance skips half a rib.
+  const points = track.center, n = points.length;
+  let closest = Infinity, j = best;
+  for (let offset = -2; offset <= 2; ++offset) {
+    const m = (best+offset+n) % n, p = points[m];
+    const d = (x-p[0])**2 + (y-p[1])**2 + (z-p[2])**2;
+    if (d < closest) { closest = d; j = m; }
+  }
+  const p = points[j], t = track.tangent[j];
+  if ((x-p[0])*t[0] + (y-p[1])*t[1] + (z-p[2])*t[2] < 0) j = (j+n-1)%n;
+  const h = (j+n-1)%n, k = (j+1)%n, l = (k+1)%n;
+  const a = points[h], b = points[j], c = points[k], d = points[l];
+  const ta = track.tangent[h], tb = track.tangent[j], tc = track.tangent[k], td = track.tangent[l];
+  const dx = c[0]-b[0], dy = c[1]-b[1], dz = c[2]-b[2];
+  const length2 = dx*dx + dy*dy + dz*dz;
+  if (!(length2 > 1e-8)) return -1;
+  let u = clamp(((x-b[0])*dx + (y-b[1])*dy + (z-b[2])*dz) / length2);
+  // Each ring in makeKerbSampler lies in (C(u) - P)·T(u) = 0. T is
+  // interpolated separately from the centre C. Use two Newton steps and
+  // differentiate the same constraint for wheel velocity V:
+  // du/dt = V·T / (C'·T + (C - P)·T'). T need not be normalised.
+  let denominator = 0, ex = 0, ey = 0, ez = 0, tx = 0, ty = 0, tz = 0;
+  for (let step = 0; step <= 2; step++) {
+    const u2 = u*u;
+    const w0 = -.5*u*(1-u)*(1-u), w1 = 1 + u2*(1.5*u-2.5);
+    const w2 = .5*u + u2*(2-1.5*u), w3 = .5*u2*(u-1);
+    ex = w0*a[0]+w1*b[0]+w2*c[0]+w3*d[0]-x;
+    ey = w0*a[1]+w1*b[1]+w2*c[1]+w3*d[1]-y;
+    ez = w0*a[2]+w1*b[2]+w2*c[2]+w3*d[2]-z;
+    tx = w0*ta[0]+w1*tb[0]+w2*tc[0]+w3*td[0];
+    ty = w0*ta[1]+w1*tb[1]+w2*tc[1]+w3*td[1];
+    tz = w0*ta[2]+w1*tb[2]+w2*tc[2]+w3*td[2];
+    const f0 = -.5+2*u-1.5*u2, f1 = -5*u+4.5*u2, f2 = .5+4*u-4.5*u2, f3 = 1.5*u2-u;
+    denominator =
+      tx*(f0*a[0]+f1*b[0]+f2*c[0]+f3*d[0]) + ex*(f0*ta[0]+f1*tb[0]+f2*tc[0]+f3*td[0])
+      + ty*(f0*a[1]+f1*b[1]+f2*c[1]+f3*d[1]) + ey*(f0*ta[1]+f1*tb[1]+f2*tc[1]+f3*td[1])
+      + tz*(f0*a[2]+f1*b[2]+f2*c[2]+f3*d[2]) + ez*(f0*ta[2]+f1*tb[2]+f2*tc[2]+f3*td[2]);
+    if (!(denominator > 1e-8)) return -1;
+    if (step < 2) u = clamp(u - (ex*tx + ey*ty + ez*tz)/denominator);
+  }
+  const numerator = vx*tx + vy*ty + vz*tz;
+  // The surface ID includes the smooth margin beyond the last raised
+  // part of the profile. The initial hit is independent of the repeats.
+  const g = 1-u, up = track.up[j], next = track.up[k];
+  const ux = g*up[0]+u*next[0], uy = g*up[1]+u*next[1], uz = g*up[2]+u*next[2];
+  const lx = uy*tz-uz*ty, ly = uz*tx-ux*tz, lz = ux*ty-uy*tx;
+  const lateral = Math.abs(ex*lx + ey*ly + ez*lz) / Math.sqrt(lx*lx + ly*ly + lz*lz);
+  const over = lateral - .5*(g*track.width[j] + u*track.width[k]);
+  const { kappa, sCum } = map;
+  const curvature = kappa ? Math.abs(g*kappa[j]+u*kappa[k]) : .025;
+  if (over <= 0 || over >= 1.1 || curvature <= .022) return 0;
+  // Fraction of the saw height under this wheel. Legacy road.c has
+  // two full sinusoidal cycles per chord with no shoulder taper.
+  const legacy = track.bytes?.[4] === 1;
+  map.ribDepth[i] = legacy ? 1 : smooth(clamp((curvature-.022)/.003)) *
+    smooth(clamp(over/.16)) * smooth(clamp((1.1-over)/.24));
+  const length = sCum?.[n] ?? track.totalLength;
+  const density = length > 1 ? Math.round(length/.42)/length : 1/.42;
+  const teeth = legacy ? 2 : Math.sqrt(length2) * density;
+  const hz = teeth * Math.abs(numerator) / denominator;
+  // On entry, start at the actual distance past the previous crest.
+  // The loaded track has the renderer's table. A stripped replay can
+  // still give the right frequency without absolute phase.
+  if ((legacy || sCum?.length === n+1) && Number.isFinite(hz)) {
+    const phase = legacy ? 2*u - .25 : (sCum[j] + u*(sCum[j+1]-sCum[j])) * density - RIB_CREST;
+    map.ribSign[i] = numerator < 0 ? -1 : 1;
+    const offset = phase * map.ribSign[i];
+    map.ribPhase[i] = offset - Math.floor(offset);
+  }
+  return Number.isFinite(hz) ? hz : -1;
+}
+
 // The same two waves and track margin as road.c's sRoadPoolBasin and
 // track.js's roadWaterDepth. Wetness is applied in the mixer.
 export function basin(x, z, edge) {
@@ -16,17 +112,22 @@ export function basin(x, z, edge) {
 }
 
 export class Runoff {
-  constructor({ gravel, biome, paveAt, kappa, lineOff } = {}) {
+  constructor({ gravel, biome, paveAt, kappa, lineOff, sCum } = {}) {
     this.desert = biome === "moab";
     this.paveAt = paveAt;
     this.kappa = kappa;
     this.lineOff = lineOff;
+    this.sCum = sCum;
     this.rubber = new Float32Array(4);
     this.station = -1;
     this.off = new Float32Array(4);
     this.stones = new Float32Array(4);
     this.town = new Float32Array(4);
     this.pool = new Float32Array(4);
+    this.ribHz = new Float32Array(4).fill(-1);
+    this.ribSign = new Int8Array(4);
+    this.ribPhase = new Float32Array(4);
+    this.ribDepth = new Float32Array(4);
     if (!gravel) return;
     this.bed = gravel;
     const { xyz, index } = gravel, grid = this.grid = new Map();
@@ -122,6 +223,10 @@ export class Runoff {
         : this.bed ? this.gravelAt(x, y, z) : (gravelMask?.[side] ?? 0);
       this.pool[i] = wet && !airborne && off < 1 ? basin(x, z, Math.abs(lat) / half) * (1 - off) : 0;
       if (kerbs) kerbs[i] = (raised || flat) && !airborne ? (flat ? .45 : 1) * clamp((over+.15)/.3) * (1-off) : 0;
+      this.ribSign[i] = 0;
+      this.ribDepth[i] = 0;
+      this.ribHz[i] = !kerbs || airborne || over < -.3 || over > 1.65 ? -1
+        : flat ? 0 : ribRate(track, state, wheel, x, y, z, best, this, i);
       out[i] = off * (1 + stones);
     }
     return out;

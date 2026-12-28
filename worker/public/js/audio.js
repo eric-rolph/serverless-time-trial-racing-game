@@ -34,6 +34,8 @@ const WHEEL_M = 0.33; // radius of a tyre
 const TV_NEAR_M = 12;
 const SURF = ["surfFL", "surfFR", "surfRL", "surfRR"];
 const KERB = ["kerbFL", "kerbFR", "kerbRL", "kerbRR"];
+const RIB = ["ribHzFL", "ribHzFR", "ribHzRL", "ribHzRR"];
+const RIB_START = ["ribStartFL", "ribStartFR", "ribStartRL", "ribStartRR"];
 const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 7 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
 const SCENES = Object.freeze({
@@ -678,6 +680,8 @@ export class EngineAudio {
     this._gravel = null;
     this._under = new Float32Array(4); this._onKerb = new Float32Array(4);
     this._kerbHit = new Float32Array(4);
+    this._ribHz = new Float32Array(4).fill(-1);
+    this._ribSign = new Int8Array(4);
     this.echo = null;
     this._light = 0; // 0 everything, 1 fewer cars placed, 2 no rooms and echoes: see _watchLoad()
     this._teeth = gearTeeth();
@@ -821,6 +825,7 @@ export class EngineAudio {
     this.trackside.world(track ? colliders : null);
     this.contacts.world(track ? colliders : null, track?.props);
     this.surfaces.world(track, runoff ?? undefined, gravelMask);
+    this._ribSign.fill(2); // force a fresh start or a clear on the next update
     if (this.echo) this.echo.at = -1;
   }
 
@@ -855,6 +860,7 @@ export class EngineAudio {
     this._sparkTickAfter = 0;
     if (!keepIncident) this._steamSputterAfter = this._fireCrackleAfter = 0; // cleared every frame they would buzz
     this._cornerDComps.fill(0);
+    this._ribSign.fill(2);
     this._marbleLevel = 0;
     this._misfirePhase = 0;
     this._misfireMul = 1;
@@ -5794,16 +5800,24 @@ export class EngineAudio {
     const ground = this.surfaces;
     const terrain = mapped ? wheelSurfaces(this._track, state, this._gravel, this._under, kerb, ground.map, wet) : null;
     const under = extras?.wheelSurfaces ?? terrain;
-    const kerbGain = .9 * fade(speed, 4, 22);
+    // At 12 m/s the front tyre is already striking about 29 ribs per
+    // second. Keep those hits legible through a second-gear chicane.
+    const kerbGain = .9 * fade(speed, 2.5, 15);
     let loose = 0;
     for (let c = 0; c < 4; ++c) {
       const idx = order?.[c] ?? c;
       const surface = sim?.tireSurface?.(idx);
       const contact = !idle && !pit && cornerLoads[c] > .03;
+      // A loaded tyre can reach the strip at walking speed, before the
+      // gain of the rolling sound crosses its audible threshold.
+      ground.kerb[c] = contact && surface === 1 ? 1 : 0;
       if (!contact) hit[c] = 0;
       else if (Number.isFinite(surface)) hit[c] = surface === 1 ? kerbGain : 0;
       else if (mapped) hit[c] = kerbGain * kerb[idx];
       else hit[c] = this.tires[c].rumble > .08 ? clamp(this.tires[c].rumble * asymWeight * (offTrack ? .2 : 1)) : 0;
+      // The same driver-order rate feeds the recording and the worklet.
+      // -1 means no geometry. Zero is a real crossing without repetition.
+      this._ribHz[c] = hit[c] > 0 && mapped ? ground.map.ribHz[idx] : -1;
       const world = mapped && under === terrain;
       const value = clamp(finite(under?.[idx], surface === 2 || offTrack ? 1 : 0), 0, 2);
       const width = ground.off[c] = !contact || surface === 1 ? 0 : world ? ground.map.off[idx] : Math.min(1, value);
@@ -5821,13 +5835,24 @@ export class EngineAudio {
       target(this.gravel.level, .24 * moving * clamp(speed/25) * .25 * loose * .5 * (ground.soil[0]+ground.soil[1]), t);
     }
     if (roadVoices && this.kerbToothFreq && this.kerbFlutter) {
-      target(this.kerbToothFreq, clamp(speed / 0.42, 14, 250), t, 0.02);
+      // The fallback has one shared oscillator. Weight it by the wheels
+      // actually crossing ribs and keep a purely lateral crossing quiet.
+      let frequency = 0, weight = 0, left = 0, right = 0;
+      for (let c = 0; c < 4; c++) {
+        const hz = this._ribHz[c] >= 0 ? this._ribHz[c] : speed / .42;
+        const strength = hit[c] * fade(hz, 0, 8);
+        frequency += strength * hz;
+        weight += strength;
+        if (c % 2) right = Math.max(right, strength);
+        else left = Math.max(left, strength);
+      }
+      target(this.kerbToothFreq, clamp((weight ? frequency / weight : speed / .42) * pitchAll, 1, 250), t, 0.02);
       const kerbGate = moving * fade(speed, 7, 20) * (cockpit ? 0.14 : 0.09);
       const kerbHz = clamp(210 + speed * 5.2, 180, 720);
       target(this.kerbFlutter[0].frequency, kerbHz, t, 0.015);
       target(this.kerbFlutter[1].frequency, kerbHz * 1.04, t, 0.015);
-      target(this.kerbFlutter[0].level, kerbGate * kerbLVal, t, 0.012);
-      target(this.kerbFlutter[1].level, kerbGate * kerbRVal, t, 0.012);
+      target(this.kerbFlutter[0].level, kerbGate * left, t, 0.012);
+      target(this.kerbFlutter[1].level, kerbGate * right, t, 0.012);
     }
     // Use the rubber drawn on the asphalt if the circuit is available.
     // Older captures without positions retain the driver-offset estimate.
@@ -5902,7 +5927,23 @@ export class EngineAudio {
       setParam(tp, "kerbL", kerbLVal, t, .012);
       setParam(tp, "kerbR", kerbRVal, t, .012);
       for (let c = 0; c < 4; c++) {
-        discrete(tp.get(KERB[c]), hit[c], t);
+        const idx = order?.[c] ?? c;
+        // The rib tapers across the shoulder. Keep the .02 worklet gate
+        // and physical entry intact, reducing only the repeated impulse.
+        const strength = this._ribHz[c] > 0 && hit[c] > .03
+          ? .03 + (hit[c]-.03) * (.30 + .70 * Math.sqrt(ground.map.ribDepth[idx])) : hit[c];
+        discrete(tp.get(KERB[c]), strength, t);
+        discrete(tp.get(RIB[c]), this._ribHz[c] < 0 ? -1 : Math.min(1500, this._ribHz[c] * pitchAll), t);
+        // Seed once on entry or change of direction. Keep the worklet's
+        // phase continuous under Doppler, instead of resetting each frame.
+        const sign = this._ribHz[c] > 0 ? ground.map.ribSign[idx] : 0;
+        if (sign !== this._ribSign[c]) {
+          const start = tp.get(RIB_START[c]), phase = sign ? ground.map.ribPhase[idx] : -1;
+          // Replaying the same seek can give the exact same phase. Leave
+          // the lower cycle unchanged and signal a new edge with +2.
+          discrete(start, sign && start?._about?.at === phase ? 2 + phase : phase, t);
+          this._ribSign[c] = sign;
+        }
         setParam(tp, SURF[c], ground.off[c] * (1 + ground.grit[c]), t, .004);
       }
       setParam(tp, "wetness", wet, t, 0.06);

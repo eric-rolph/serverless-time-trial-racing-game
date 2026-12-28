@@ -1144,16 +1144,65 @@ describe("Wheelbase and kerb contact", () => {
     };
     const a = hit();
     expect(a[index ^ 1]).toBeCloseTo(.9);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(a.map(v => Number(v > 0)));
     expect(a.filter(x => x > 0)).toHaveLength(1);
     const flat = [0,0,0,0];
     expect(hit({ pitAsphalt: true })).toEqual(flat);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(flat);
     expect(hit({ partFlags: 1 << (10 + index) })).toEqual(flat);
     expect(hit({ tireLoad: [0,0,0,0] })).toEqual(flat);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(flat);
     sim.tireSurface = () => 0;
     state.wheels[index].compression = .1;
     expect(hit()).toEqual(flat); // even during an asymmetric pavement bump
     expect(params.get("kerbL").value).toBe(0);
     expect(params.get("kerbR").value).toBe(0);
+  });
+
+  it("lets a loaded wheel report each slow kerb approach before race speed", () => {
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const cross = speed => {
+      state.tick += 7;
+      state.speed = speed;
+      sound.ctx.currentTime += 1 / 60;
+      sound.update(state, .1, sim, 1000 / 60, false, false, 0, "cockpit");
+      const hit = keys.map(k => params.get("kerb" + k).value);
+      expect(hit.slice(1)).toEqual([0, 0, 0]);
+      return hit[0];
+    };
+    expect(cross(0)).toBe(0);
+    expect(Array.from(sound.surfaces.kerb)).toEqual([1,0,0,0]);
+    expect(cross(2)).toBe(0);
+    const roll = cross(6), bend = cross(12), straight = cross(40);
+    expect(roll).toBeGreaterThan(.05);
+    expect(roll).toBeLessThan(.3);
+    expect(bend).toBeGreaterThan(.7);
+    expect(bend).toBeLessThan(straight);
+    expect(straight).toBeCloseTo(.9);
+    expect(cross(0)).toBe(0);
+  });
+
+  it.each([44100, 48000])("keeps separate loaded tyre strikes in phase with 42 cm ribs at %i Hz", rate => {
+    const n = 32, outputs = Array.from({ length: 4 }, () => new Float32Array(n));
+    for (const speed of [12, 18, 47]) {
+      const synth = new TiresRoadSynth(rate);
+      synth.spS = speed;
+      const params = tiresRoadParams({ speed: [speed], kerbFR: [.8], kerbFL: [0], kerbRL: [0], kerbRR: [0] });
+      const hits = [];
+      let prev = 0;
+      for (let at = 0; at < .45 * rate; at += n) {
+        synth.render(...outputs, params);
+        if (synth.kerbSnapRF > prev + .1) hits.push(at);
+        prev = synth.kerbSnapRF;
+      }
+      expect(synth.kerbSnapLF + synth.kerbSnapLR + synth.kerbSnapRR).toBe(0);
+      expect(Math.abs(hits.length - speed * .45 / .42)).toBeLessThanOrEqual(1);
+      for (let i = 1; i < hits.length; ++i) {
+        expect(Math.abs((hits[i] - hits[i-1]) * speed / rate - .42)).toBeLessThanOrEqual((n+1)*speed/rate);
+      }
+    }
   });
 
   it("keeps unloaded and missing wheels quiet even with an old side signal", () => {
@@ -1169,6 +1218,77 @@ describe("Wheelbase and kerb contact", () => {
   it("uses the sawtooth wavelength in the fallback oscillator", () => {
     sound.update(state, .5, sim);
     expect(sound.kerbToothFreq.value).toBeCloseTo(30 / .42, 4);
+  });
+
+  it("sends ribbon motion to the loaded driver corner, and clears it on a cut", () => {
+    const n = 48, rows = fn => Array.from({ length: n }, (_, i) => fn(i));
+    const track = {
+      S: n, center: rows(i => [0, 0, 2.5*i]), up: rows(() => [0, 1, 0]),
+      tangent: rows(() => [0, 0, 1]), width: rows(() => 12),
+    };
+    sound.setSurroundings(track, [], { runoff: { kappa: rows(() => .03) } });
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    state.pos = [5.6, .4, 30];
+    for (const w of state.wheels) w.pos = [w.pos[0]+5.6, .3, 30];
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const cross = (along, rate = 1) => {
+      state.tick += 6;
+      sound.ctx.currentTime += 1 / 60;
+      state.linVel = [Math.sqrt(900-along*along), 0, along];
+      sound.update(state, .1, sim, 1000/60, false, false, 0, "cockpit", 0, null, rate);
+      return keys.map(k => params.get("ribHz" + k).value);
+    };
+    expect(cross(0)).toEqual([0,-1,-1,-1]);
+    expect(params.get("kerbFL").value).toBeGreaterThan(.8);
+    expect(cross(-12.6, .5)).toEqual([15,-1,-1,-1]);
+    expect(cross(12.6)).toEqual([30,-1,-1,-1]);
+    const tread = params.get("kerbFL").value;
+    state.wheels[1].pos[0] = 6.08;
+    expect(cross(12.6)).toEqual([30,-1,-1,-1]);
+    expect(params.get("kerbFL").value).toBeLessThan(tread);
+    expect(params.get("kerbFL").value).toBeGreaterThan(.02);
+    expect(sound._kerbHit[0]).toBe(tread);
+    sound.setSurroundings(null);
+    expect(cross(12.6)).toEqual([-1,-1,-1,-1]);
+  });
+
+  it("restarts at the same rib after a replay seek without resetting on ordinary frames", () => {
+    const n = 48, rows = fn => Array.from({ length: n }, (_, i) => fn(i));
+    const track = {
+      S: n, center: rows(i => [0, 0, 2.5*i]), up: rows(() => [0, 1, 0]),
+      tangent: rows(() => [0, 0, 1]), width: rows(() => 12),
+    };
+    const sCum = Float64Array.from({ length: n+1 }, (_, i) => 2.5*i);
+    sound.setSurroundings(track, [], { runoff: { kappa: rows(() => .03), sCum } });
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    state.pos = [5.6, .4, 30];
+    for (const w of state.wheels) w.pos = [w.pos[0]+5.6, .3, 30];
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const rate = 32000, synth = new TiresRoadSynth(rate), nFrames = 128;
+    synth.spS = state.speed;
+    const output = Array.from({ length: 4 }, () => new Float32Array(nFrames));
+    const run = (direction = 1) => {
+      state.tick += 6;
+      state.linVel = [0, 0, direction*state.speed];
+      sound.ctx.currentTime += 1/60;
+      sound.update(state, .1, sim, 1000/60, false, false, 0, "cockpit");
+      const p = Object.fromEntries([...params].map(([k, v]) => [k, Float32Array.of(v.value)]));
+      synth.render(...output, p);
+      return synth.kerbDistLF;
+    };
+    const first = run(), advance = nFrames/rate * state.speed * Math.round(sCum[n]/.42)/sCum[n];
+    expect(run()).toBeCloseTo((first+advance)%1, 5);
+    for (let i = 0; i < 3; i++) {
+      sound.resetMotion();
+      expect(run()).toBeCloseTo(first, 5);
+    }
+    expect(run(-1)).toBeCloseTo((1-first+2*advance)%1, 5);
+    expect(run()).toBeCloseTo(first, 5);
+    sound.setSurroundings(null);
+    run();
+    expect(params.get("ribStartFL").value).toBe(-1);
   });
 
   it.each([32000, 48000, 96000])("preserves the physical axle interval and individual strikes at %i Hz", rate => {

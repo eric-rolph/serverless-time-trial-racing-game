@@ -9,11 +9,11 @@ import { TYRE_R } from "./car-size.js";
 // Each loop lives in its own bank so that a dry day needs no water and
 // street circuits don't download loose stones. Levels are per wheel.
 const ROLL = {
-  grass:  { id: "l_grass_b",   level: 1.03, hz: 1730 },
+  grass:  { id: "l_grass_b",   level: 1.03, hz: 3300 },
   gravel: { id: "l_gravel_a",  level: .58, hz: 5600 },
-  sand:   { id: "l_sand_a",    level: 1.16, hz: 5250, highpass: 370 },
+  sand:   { id: "l_sand_a",    level: 1.12, hz: 3500, highpass: 165 },
   paving: { id: "l_roadrough_b", level: .62, hz: 2250 },
-  kerb:   { id: "l_kerb_b",    level: 1.12, hz: 1900 },
+  kerb:   { id: "l_kerb_b",    level: .78, hz: 2100, highpass: 87 },
   wet:    { id: "l_rain_a",    level: .40, hz: 6100 },
   mud:    { id: "l_mud_b",     level: .32, hz: 3200 },
 };
@@ -34,7 +34,7 @@ class Wheel {
     this.solid = this.water = null;
     this.last = this.edge = "";
     this.air = null;
-    this.pool = this.travel = this.count = 0;
+    this.pool = this.travel = this.count = this.kerbCount = 0;
     this.next = -Infinity;
     this.loaded = this.splashed = false;
   }
@@ -72,7 +72,10 @@ class Wheel {
       if (!cut) return false;
       // Decorrelate the axles without a pitch LFO or restarting every lap
       // at the same audible accent.
-      const offset = ((.31 * this.c + .618 * ++this.count) % 1) * cut.duration;
+      // A rib can leave the recording's useful pitch range several
+      // times per pass. Do not move the rain playhead or the next stone.
+      const take = key === "kerb" ? ++this.kerbCount : ++this.count;
+      const offset = ((.31 * this.c + .618 * take) % 1) * cut.duration;
       const a = owner.audio;
       this[layer] = voice = new FieldVoice(a.ctx, a.channels.road, cut,
         { loop: true, rate, offset, highpass: def.highpass ?? 45 });
@@ -88,6 +91,7 @@ export class SurfaceRecordings {
     this.options = options;
     this.wheels = [new Wheel(0), new Wheel(1), new Wheel(2), new Wheel(3)];
     this.off = new Float32Array(4);
+    this.kerb = new Uint8Array(4);
     this.grit = new Float32Array(4);
     this.pool = new Float32Array(4);
     this.paving = new Float32Array(4);
@@ -255,23 +259,29 @@ export class SurfaceRecordings {
       const level = pressure * priority * (.39 + .70*pace + .25*slip);
       const shake = clamp(Math.abs(a._cornerDComps[c])/1.8);
       const off = this.off[c], gravel = this.grit[c], kerb = a._kerbHit[c];
-      let material = "", cover = 0;
+      let material = "", cover = 0, solidRate = rate;
       if (kerb > .055) {
         material = "kerb";
-        // This recording has 17.1 impacts per second. Follow the 42 cm
-        // teeth at low speed. As they blur, yield to the physical worklet.
-        cover = kerb * Math.min(1, 20 / Math.max(1,speed));
+        // The recording has 17.1 impacts/s. Crossfade to just the worklet
+        // outside its useful pitch range. A lateral brush still gets its
+        // entry hit below, even with no longitudinal rib motion at all.
+        const mapped = a._ribHz[c] >= 0;
+        const hz = mapped ? a._ribHz[c] : speed / .42;
+        const ratio = hz * pitch / 17.1;
+        solidRate = clamp(ratio, .54, 2.8);
+        cover = kerb * Math.min(1, 20 / Math.max(1, .42*hz));
+        if (mapped) cover *= clamp((ratio-.54)/.14) * clamp((2.8-ratio)/.30);
       } else if (off > .03) {
         material = this.paving[c] > .5 ? "paving" : gravel > (w.last === "gravel" ? .33 : .55) ? "gravel"
           : this.map?.desert ? "sand" : "grass";
         cover = off;
       }
-      const solidRate = material === "kerb" ? clamp(speed * pitch / (.42*17.1),.54,2.8)
-        : material === "sand" ? rate*1.16 : rate;
-      // A sodden verge flexes with suspension travel. Fine sand stays
-      // bright and even as long as the tread is still ploughing through it.
+      if (material === "sand") solidRate *= .94;
+      // Keep the low scrape of dry grains distinct from spray. Opening
+      // the cut on grass follows each loaded wheel pushing through stalks.
       const ripple = material === "grass" ? .92 + .62*shake : .96 + .27*shake;
-      const rolling = w.roll("solid", material, this, t, level * cover * ripple, solidRate, tone);
+      const brush = material === "grass" ? .75 + .41*shake + .35*slip + .2*pace : 1;
+      const rolling = w.roll("solid", material, this, t, level * cover * ripple, solidRate, tone * brush);
       if (rolling && material !== "kerb") {
         // Only trim this wheel's share of the existing stereo bed. Its
         // neighbour may be on a material that has not loaded yet.
@@ -293,9 +303,17 @@ export class SurfaceRecordings {
       const gain = pressure * priority * (.35 + .68*pace);
       // A brush of the tyre shoulder makes a little rolling noise. Only
       // play the transition once there is a real bite into the material.
-      const edge = cover > .30 || material === "kerb" ? material : cover < .08 ? "" : w.edge;
+      // A measured edge is independent of the speed fade on the loop.
+      // Record it while stationary too, so accelerating along a strip
+      // cannot create another entry halfway through it.
+      const edge = this.kerb[c] ? "kerb" : cover > .30 || material === "kerb" ? material : cover < .08 ? "" : w.edge;
       if (continuous && moving > .3) {
-        if (w.air > .055 && (load > .85 || a._cornerDComps[c] > .6)) {
+        const impact = load > .85 || a._cornerDComps[c] > .6;
+        // A lightly unloaded wheel can meet the kerb before a full
+        // landing. This requires previously measured contact and a new
+        // surface, so bouncing over successive teeth cannot retrigger.
+        const shortHop = this.kerb[c] && impact && w.air > 0 && w.air <= .055;
+        if (w.air > .055 && impact) {
           this.shot(w, LAND, t, gain * (.16 + .16*shake), hit, 1250);
         } else if (wet > .2 && w.pool > .42 && w.pool > pool && !w.splashed && speed > 10 && state.tick >= this.bow[side]) {
           // The front tyre clears a channel for the rear. Let the rear
@@ -303,14 +321,14 @@ export class SurfaceRecordings {
           if (this.shot(w, WATER, t, gain * .63 * spray * w.pool, hit, 4900)) {
             this.bow[side] = state.tick + 400 * (.10 + 2.6/speed);
           }
-        } else if (edge !== w.edge && w.loaded) {
+        } else if (edge !== w.edge && (w.loaded || shortHop)) {
           // The tub rings at a similar pitch even at a slow approach.
           // Leave the speed-dependent repetition to the rolling layer.
-          if (edge === "kerb") this.shot(w, KERB, t, gain * (.34+.13*shake), clamp(.87*pitch, hit, 1.5), 2850);
+          if (edge === "kerb") this.shot(w, KERB, t, gain * (.53+.18*shake), clamp(.87*pitch, hit, 1.5), 3300);
           else if (edge === "gravel") this.shot(w, GRIT, t, gain * .27, hit, 5400);
-          else if (edge === "grass") this.shot(w, SOD, t, gain * .57 * Math.sqrt(cover), hit, 2300);
-          else if (edge === "sand") this.shot(w, DUST, t, gain * .17 * Math.sqrt(cover), hit, 1350);
-          else if (w.edge === "kerb" && shake > .2) this.shot(w, DROP, t, gain * .13, hit, 1000);
+          else if (edge === "grass") this.shot(w, SOD, t, gain * .63 * Math.sqrt(cover), hit, 3100);
+          else if (edge === "sand") this.shot(w, DUST, t, gain * .39 * Math.sqrt(cover), hit, 1650);
+          else if (w.edge === "kerb" && shake > .2) this.shot(w, DROP, t, gain * (.11 + .17*shake), hit, 1800);
         }
         if (material === "gravel") {
           w.travel += advance * (.75 + slip);

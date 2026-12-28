@@ -125,7 +125,7 @@ const node = () => ({ connect(n) { return n; }, disconnect() {}, stop: vi.fn(),
 
 function rig({ sampleRate = 48000, compact = false, runoff = {}, broken } = {}) {
   const a = new EngineAudio(), g = a.surfaces;
-  const starts = [], banks = [], state = { tick: 1000, wheels: wheels() };
+  const starts = [], playback = [], banks = [], state = { tick: 1000, wheels: wheels() };
   const ctx = {
     currentTime: 1, state: "running", sampleRate,
     createGain: node, createBiquadFilter: node, createStereoPanner: node,
@@ -137,6 +137,7 @@ function rig({ sampleRate = 48000, compact = false, runoff = {}, broken } = {}) 
         expect(this.loopEnd).toBeCloseTo((start+count)/48000);
       } else expect(offset+duration).toBeCloseTo((start+count)/48000);
       starts.push(id);
+      playback.push({ id, t, offset });
     } }),
     decodeAudioData: async ({ key }) => ({ key, numberOfChannels: 2,
       duration: SURFACES[key].frames/48000, length: Math.round(sampleRate*SURFACES[key].frames/48000) }),
@@ -161,7 +162,7 @@ function rig({ sampleRate = 48000, compact = false, runoff = {}, broken } = {}) 
       await Promise.all([...g.banks.jobs.values()].map(j => j.result));
     }
   };
-  return { a, g, state, ctx, starts, banks, frame, warm };
+  return { a, g, state, ctx, starts, playback, banks, frame, warm };
 }
 
 describe("recorded rolling and impacts", () => {
@@ -343,6 +344,33 @@ describe("recorded rolling and impacts", () => {
     expect(starts).toEqual(["l_kerb_b"]);
   });
 
+  it("keeps a lateral kerb hit separate from the rolling teeth, even in spray", async () => {
+    const { a, g, warm, frame, starts } = rig();
+    await warm(1);
+    const pass = () => frame({ speed: 20, wet: 1, pitch: .75 });
+    pass();
+    const spray = g.wheels[1].water;
+    a._kerbHit[1] = .9;
+    a._ribHz[1] = 0;
+    pass();
+    expect(g.wheels[1].solid).toBeNull();
+    expect(starts.filter(id => id.startsWith("s_kerbin_"))).toHaveLength(1);
+    a._ribHz[1] = 21;
+    pass();
+    const voice = g.wheels[1].solid;
+    expect(voice.source.playbackRate.value * 17.1).toBeCloseTo(.75 * 21);
+    a._ribHz[1] = 36;
+    pass();
+    expect(g.wheels[1].solid).toBe(voice);
+    expect(voice.source.playbackRate.value * 17.1).toBeCloseTo(.75 * 36);
+    a._ribHz[1] = 4;
+    pass();
+    expect(g.wheels[1].solid).toBeNull();
+    expect(g.wheels[1].water).toBe(spray);
+    expect(starts.filter(id => id.startsWith("s_kerbin_"))).toHaveLength(1);
+    expect(starts.filter(id => id === "l_kerb_b")).toHaveLength(1);
+  });
+
   it("keeps the same wet voice across tiny changes of tread contact at the verge", async () => {
     const {g,warm,frame} = rig();
     await warm(1);
@@ -366,6 +394,83 @@ describe("recorded rolling and impacts", () => {
     frame({wet:1});
     expect(mud.on).toBe(false);
     expect(w.water.id).toBe("l_rain_a");
+  });
+
+  it.each([44100, 48000])("keeps rain, soil and later stone strikes independent of kerb loop starts at %d Hz", async sampleRate => {
+    const run = async hz => {
+      const { a, g, warm, frame, playback } = rig({ sampleRate });
+      await warm(1);
+      frame();
+      for (let n = 0; n < 3; n++) {
+        a._kerbHit[1] = .88;
+        a._ribHz[1] = hz;
+        frame();
+        a._kerbHit[1] = 0;
+        for (let j = 0; j < 10; j++) frame();
+      }
+      frame({ wet: 1 });
+      g.off[1] = 1;
+      frame({ wet: 1 });
+      g.grit[1] = 1;
+      a._cornerDComps[1] = .8;
+      for (let j = 0; j < 240; j++) frame({ speed: 40 });
+      const rolls = playback.filter(v => v.id === "l_kerb_b");
+      expect(new Set(rolls.map(v => v.offset)).size).toBe(hz ? 3 : 0);
+      expect(playback.some(v => v.id === "l_rain_a")).toBe(true);
+      expect(playback.some(v => v.id === "l_grass_b")).toBe(true);
+      expect(playback.filter(v => v.id.startsWith("s_gravelhit_")).length).toBeGreaterThan(2);
+      return playback.filter(v => v.id !== "l_kerb_b");
+    };
+    expect(await run(24)).toEqual(await run(0));
+  });
+
+  it("plays a measured slow kerb entry at contact, without another thud as speed rises", async () => {
+    const { a, g, warm, frame, starts } = rig();
+    await warm(1);
+    frame({ speed: 4.1, wet: 1 });
+    a._kerbHit[3] = .044;
+    a._ribHz[3] = 6;
+    g.kerb[3] = 1;
+    a._cornerLoads[3] = 1.28;
+    frame({ speed: 4.15, wet: 1 });
+    const hits = () => starts.filter(id => id.startsWith("s_kerbin_"));
+    expect(hits()).toHaveLength(1);
+    a._kerbHit[3] = .065;
+    for (let j = 0; j < 15; ++j) frame({ speed: 4.5, wet: 1 });
+    expect(hits()).toHaveLength(1);
+    expect(g.wheels[3].solid).toBeNull();
+    expect(g.wheels[3].water.id).toBe("l_rain_a");
+    // Accelerating after a seek on the strip is not a fresh crossing.
+    a._kerbHit[3] = 0;
+    frame({ dt: -400, speed: 0 });
+    a._kerbHit[3] = .7;
+    frame({ speed: 12 });
+    expect(hits()).toHaveLength(1);
+  });
+
+  it("hears the loaded edge after one light frame, without inventing a landing or repeated knocks", async () => {
+    const { a, g, warm, frame, starts } = rig();
+    await warm();
+    frame({ speed: 9.5 });
+    const bounce = frames => {
+      a._cornerLoads[0] = 0;
+      a._kerbHit[0] = 0;
+      g.kerb[0] = 0;
+      for (let i = 0; i < frames; i++) frame({ speed: 9.8 });
+      a._cornerLoads[0] = 1.35;
+      a._kerbHit[0] = .575;
+      a._ribHz[0] = 10;
+      g.kerb[0] = 1;
+      frame({ speed: 9.9 });
+    };
+    for (let i = 0; i < 15; ++i) bounce(1);
+    const knocks = () => starts.filter(id => id.startsWith("s_"));
+    expect(knocks()).toEqual(["s_kerbin_1"]);
+    bounce(9);
+    expect(knocks()).toEqual(["s_kerbin_1","s_bump_1"]);
+    frame({ dt: -300 });
+    bounce(1);
+    expect(knocks()).toHaveLength(2);
   });
 
   it("keeps the playhead across a rib while muting airborne contact, and lands only after sustained lift", async () => {
