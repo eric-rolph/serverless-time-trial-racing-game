@@ -169,6 +169,18 @@ describe("the files", () => {
     }
   });
 
+  it("closes each hair and hat crown across the UV seam", () => {
+    const { shapes, wide, nr, nt } = file();
+    for (let j = 0; j < shapes.length; j += wide * 4) {
+      for (let i = 1; i <= nt; i++) {
+        const at = j + i * nr * 8;
+        for (let k = 0; k < 7; k++) {
+          if (shapes[at + k] !== shapes[j + k]) throw Error("Open crown at " + at + " channel " + k);
+        }
+      }
+    }
+  });
+
   it("hold seven whole bodies in three levels that share one geometry", () => {
     const f = file();
     expect(f.bodies).toEqual(BODIES);

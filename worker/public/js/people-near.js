@@ -297,8 +297,13 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       vec4 a = texelFetch(uShapes, ivec2(id * 2, style - 1 + body * ${STYLES.length}), 0), c = texelFetch(uShapes, ivec2(id * 2 + 1, style - 1 + body * ${STYLES.length}), 0);
       p = a.xyz + c.xyz * 0.0021 * nEx.y; n = c.xyz; edge = c.w;
       b = vec4(2.0, 1.0, 0.0, 0.0); w = vec4(1.0 - a.w, a.w, 0.0, 0.0);
-      // A hat presses the hair flat.
-      if (kind == 4 && hat > 0 && hair != ${S.buzz}) p -= n * 0.012 * smoothstep(uHead.x + 0.015, uHead.x + 0.055, p.y);
+      // Tuck hair beneath the crown towards the centre of the skull.
+      // Strand normals can point sideways or down at the parting.
+      if (kind == 4 && hat > 0 && hair != ${S.buzz}) {
+        vec3 root = vec3(0.0, uHead.x, uHead.y);
+        float fit = smoothstep(.002, .046, p.y - root.y);
+        p -= fit * (p - root) * vec3(.24, .19, .24);
+      }
     }
   }
   if (kind == 3 && (fl & ${F.BACKWARDS}) != 0) { p = vec3(-p.x, p.y - 0.062 - 0.10 * (p.z - uHead.y - 0.09), 2.0 * uHead.y - p.z - 0.004); n.xz = -n.xz; }
@@ -689,6 +694,15 @@ export function readPeople(buffer) {
   head.sexes.forEach((s, body) => {
     const table = at(Int16Array, s.grid);
     for (let i = 0; i < table.length; i++) shapes[body * wide * count * 4 + i] = (table[i] / 32767) * 2;
+    // The sector fans have separate UVs around the crown, but share
+    // one geometric pole. A different height at each tip leaves a
+    // star-shaped cut all the way through to the scalp.
+    for (let style = 0; style < count; style++) {
+      const start = (body * count + style) * wide * 4;
+      let height = 0;
+      for (let i = 0; i < nt; i++) height += shapes[start + i * nr * 8 + 1];
+      for (let i = 0; i <= nt; i++) shapes[start + i * nr * 8 + 1] = height / nt;
+    }
     let f = body * BODY_TEXELS * 4;
     for (const b of s.bind) for (let r = 0; r < 3; r++, f += 4) frames.set([b[r * 3], b[r * 3 + 1], b[r * 3 + 2], b[9 + r]], f);
     const dress = body === BODY.dress, hem = dress ? s.hip[1] : s.hem;
