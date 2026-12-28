@@ -1,6 +1,15 @@
 # Apex · Private racing
 
-**Two friends, with room for two AI drivers.** Race one dry lap in stock AR-01s, or choose three laps on a direct connection. All cars share the track and can collide. The result is private and unranked.
+**Online rooms (2–8 drivers) and direct duels (2 friends, with room for two AI drivers).** Race one or three dry laps in stock AR-01s through a room code or a direct connection. All cars share the track and can collide. Results are unranked.
+
+## Race in a room (up to 8 drivers)
+
+1. Open [Apex](https://sttr-referee.ericrolph.workers.dev/) and select **Online → Room (up to 8 drivers)**.
+2. Enter your display name (up to 16 characters). Select **Create room** to get a 6-character code and shareable link, or enter a friend's code and select **Join room**.
+3. The host can switch between **1 lap** and **3 laps** and press **Start now** once 2 to 8 drivers are ready.
+4. Room traffic goes through a Cloudflare SQLite Durable Object (`/api/room/<CODE>`, `RaceRoom`) with WebSocket Hibernation, so drivers do not exchange IP addresses with each other. The room keeps a 30-second catch-up buffer and expires automatically after 15 minutes (or clears from storage once empty in the lobby). Results stay unranked.
+5. Each browser runs local 400 Hz WASM rollback with selective car rollback and an adaptive input-seal wait (45–110 ms, 150 ms cap). A car without fresh input for 250 ms becomes a contact-immune translucent ghost until 100 ms of fresh inputs return. An unexpected drop holds the seat for 15 seconds so the driver can reconnect.
+6. For local testing, `tools/multi-hub.mjs` runs the same shared room state machine (`worker/public/js/online-room-protocol.js`).
 
 ## Race a friend
 

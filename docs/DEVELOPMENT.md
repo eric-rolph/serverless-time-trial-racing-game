@@ -58,6 +58,7 @@ A Rust client that hosts the physics in `wasmtime` and renders with `wgpu`. It h
 | `/api/replay?track&player` | A stored lap |
 | `/api/session` | Session token that a competitive lap needs |
 | `/api/submit` (WebSocket) | Checks a lap |
+| `/api/room/<CODE>` (WebSocket) | 2–8 driver `RaceRoom` Durable Object (WebSocket Hibernation); local mirror in `tools/multi-hub.mjs` |
 
 Edge replay validation takes seconds of CPU per submission and targets Cloudflare Workers Paid (30 s CPU budget). For the free tier, `VALIDATE_MODE=queue` parks laps for a scheduled sweeper.
 
@@ -71,7 +72,7 @@ The input heuristics look at steering slew, jerk and sensor noise, pedal stairca
 
 ## Change the solid world
 
-Laps are replayed among the same barriers, walls and posts the player met. After any change to `world-colliders.js` or to something it places, raise `WORLD_LAYOUT_VERSION` once. The version is part of the event key in the page, the Worker and `tools/validate_pending.mjs`, so the change starts new standings. `worker/test/collider-determinism.test.ts` fails until the recorded layout and the version fit together.
+Laps are replayed among the same barriers, walls and posts the player met. After any change to `world-colliders.js` or to something it places, raise `WORLD_LAYOUT_VERSION` once (currently `4` for the two-lane FIA pit complex). The version is part of the event key in the page, the Worker and `tools/validate_pending.mjs`, so the change starts new standings. `worker/test/collider-determinism.test.ts` fails until the recorded layout and the version fit together.
 
 `node tools/trackside_check.mjs <track.bin>...` slides a car straight off the road from every place, at the speed driven there, and counts what it finds: hard things without a barrier before them (`open`), hard things it can still reach (`bare`), ends of rails that point at traffic, and walls and rails met at a steep angle. `--list` names each one, `--town` builds a permanent circuit as a town.
 
@@ -115,7 +116,10 @@ You need `emsdk` on your PATH. Box3D is a Git submodule, so fetch it first.
 ```sh
 git submodule update --init --recursive
 bash physics/build_wasm.sh && node physics/tests/wasm_smoke.mjs
+bash physics/build_wasm.sh --practice-balance   # builds worker/public/setup-test/balance.wasm
 ```
+
+CI checks both outputs against the committed binaries (`assets/practice/ar01.wasm` and `worker/public/setup-test/balance.wasm`).
 
 ## Run the native client
 
@@ -156,12 +160,15 @@ Use `--input keyboard` to ignore a connected wheel, and `--shift-down-button` an
 
 ### Without a browser
 
-From `worker/`, run `npm ci`, `npm run check` and `npm test`. The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns. `race-length.test.js` drives a race beyond the time limit of a single lap.
+From `worker/`, run `npm ci`, `npm run check` and `npm test`. CI runs the Worker test suite in six shards (`npm test -- --shard=1/6` through `6/6`). The practice tests run the bundled WebAssembly on all three layouts, dry and wet, including a restored timed attempt at all 35 turns. `race-length.test.js` drives a race beyond the time limit of a single lap.
 
 | To check | Run |
 | --- | --- |
 | Paired dry and wet braking, steering, torque and guide measurements | `node tools/dynamics-benchmark.mjs --guide` |
 | Acceleration and six fixed braking pressures on the week-902651 grid straight | `node tools/vehicle_benchmark.mjs`, then again with `--wet` |
+| Reference-library unit tests and measured braking/platform comparison ([PHYSICS-REFERENCES](PHYSICS-REFERENCES.md)) | `node --test tools/reference/*.test.mjs` and `node tools/reference/verify.mjs --require-reference` |
+
+For running the sharded CPU checks in GitHub Actions, see [SIMULATION-CHECKS](SIMULATION-CHECKS.md).
 
 The vehicle benchmark uses the staged kernel when available and falls back to the bundled practice build. It checks tire clearance, rejects damage and verifies fresh-instance replay equality.
 

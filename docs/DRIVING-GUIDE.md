@@ -8,7 +8,7 @@ How to get more out of Apex once you can get round a lap. For the main controls 
 | Choose how much the game helps | [Easy, Normal and Pro](#easy-normal-and-pro) |
 | Know when a lap counts | [Medals and rules](#medals-and-rules) |
 | Race other cars | [Race](#race) |
-| Race a friend | [Online duel](ONLINE.md) |
+| Race online (2–8 drivers) | [Online racing](ONLINE.md) |
 | Drive better with a keyboard | [Drive with the keyboard](#drive-with-the-keyboard) |
 | Drive on a phone | [Drive with a phone or tablet](#drive-with-a-phone-or-tablet) |
 | Learn a circuit turn by turn | [Learn a turn](#learn-a-turn) |
@@ -141,7 +141,7 @@ Choose **Race** on the grid, set it up and press **Start race**.
 | Penalties, under **Race rules** | Auto warns against slow rivals and adds seconds against fast ones |
 
 - **Both wings** can open in a marked dry zone, even when you lead. They stay closed under a safety car or virtual safety car.
-- **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The limit in the pit lane is 80 km/h. Green at pit exit means the lane is open. Flashing blue warns of a car coming down the track. Check your mirrors before merging.
+- **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The pit complex uses a two-lane layout with a passing lane beside the pit boxes. The limit in the pit lane is 80 km/h. Green at pit exit means the lane is open. Flashing blue warns of traffic approaching the merge. Check your mirrors before merging.
 - **The screen** shows five things at rest: the clock, the order, the menu button, the map with the number of the next turn, and one panel with speed, pedals and tyres. One message stands at a time. A small radar comes up only while a car is beside or behind you, and the gap to a rival only when you are within 1.5 seconds or a place has changed. The button above the order (or `F2`) changes between the gap to the next car, the gap to the first and the cars near you.
 - **Stewards** look at jump starts, contact, speeding in the pit lane and short cuts. The page after the race lists every decision.
 - **Review an incident** from the results. Open **Stewards & incidents** or **Incidents** and choose **Replay** beside the time. Tap the yellow time or press `J` to pause at the event or ruling. Press `Tab` to follow another car. Cockpit and helmet views put you back in your car. Switching to a rival from either view selects its T-Cam.
@@ -194,7 +194,7 @@ Each layout has a separate personal best, splits and ghost. Practice laps may ta
 ## Learn a turn
 
 1. **Pick a turn.** Choose **Practice → Practise a turn**, or **Practise a turn** in the session menu. Pick a numbered bend on the map or use `←` `→`. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.
-2. **Drive it.** **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press `R` to restore the approach, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
+2. **Drive it.** **Drive T8**, for example, puts you in the car up to 2.5 seconds before turn eight. The clock stops about 60 metres past the bend or at the finish line. Check your three speeds against the reference at the same points on the road. Press `R` to restore the cached approach immediately, including gear, tire temperatures and suspension state, or choose the next turn after a clean run.
 3. **Watch a whole lap.** Choose **Practice → Watch the guide**. The AR-01 drives in a separate simulation. Use **Corner** to jump to an approach. Try ¼ speed to study brake release.
 4. **Chase it.** Choose **Race ghost** in a replay to run a full lap. `Shift+V` shows or hides the racing line while you drive. Yellow means lift off the throttle. Red means brake, even for a light press. **Setup → Driving → Racing line → Braking zones** shows both cues without the drive arrows.
 
@@ -212,9 +212,9 @@ Guide-based turn bests are stored in this browser by circuit, surface and physic
 
 ## Review a lap
 
-The white ticks on the pedal bars show reference inputs at the same distance. Hiding the ghost keeps the timing reference active. A clean finish shows sector times against earlier sector records. Drag the cursor across the speed and brake graph or use the arrow keys to compare a point on the circuit with your reference. The dotted lines show the previous personal best or the chosen leaderboard driver.
+The white ticks on the pedal bars show reference inputs at the same distance. Hiding the ghost keeps the timing reference active. A clean finish shows sector times against earlier sector records. Drag the cursor across the speed and brake graph or use the arrow keys to compare a point on the circuit with your reference. The dotted lines show the previous personal best or the chosen leaderboard driver. **Where the time went** highlights corner losses, including front-tyre lockups on entry and apex gear mistakes, with direct buttons to practise that turn.
 
-![Comparing speed and brake pressure against the guide lap](assets/apex-analysis.jpg)
+![Comparing speed, delta, gas and brake against a reference lap](assets/apex-analysis.jpg)
 
 ### Traces
 
@@ -226,13 +226,13 @@ A wheel in the air or torn off the car cannot trigger **LOCK**. The balance indi
 
 **Save lap as CSV** in the session menu exports metric data at 20 Hz of simulation time plus a final sample at the finish. Recording and export work with the plots hidden.
 
-The file has 55 columns, including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization and core temperature. Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
+The file has 69 columns, including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization, core temperature, brake rotor temperature (`brake_temp_*_c`), hydraulic brake pressure (`brake_pressure`), ERS state of charge (`ers_soc`), active wing state (`drs_open`), per-wheel tyre wear (`tire_wear_*`), and 3D world position (`pos_x_m`, `pos_y_m`, `pos_z_m`). Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
 
 ## Calibrate a wheel and pedals
 
 1. **Prepare.** Open **Setup** with `I` and select **Controls**. Move each control once, then center the wheel and release both pedals. Select the actual lock-to-lock rotation configured on the base. In **Display → More**, uncheck **Steering wheel and hands** to hide them in cockpit view.
 2. **Steering.** Choose **Detect**. Save each stop when prompted. The old binding stays until both stops are saved. Set **Wheel range** to the full travel of your physical wheel. With the quiet zone at zero, the cockpit wheel follows yours up to 342° each way. On a shorter base, your stop still gives full steering. **Auto** uses steering strength instead. If you already set a wide wheel range, **More → Car lock** keeps the old **Classic** setting. Choose **AR-01** there for the current car's 684° lock-to-lock travel.
-3. **Pedals.** Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake starts at** removes initial input and **Full brake at** sets the point that produces 100% braking. **Brake curve** at 1.0 is linear between them.
+3. **Pedals.** Detect each pedal separately. For a load cell, apply your usual maximum braking pressure when prompted. **Brake starts at** removes initial input and **Full brake at** sets the point that produces 100% braking. **Brake curve** at 1.0 is linear between them. The **Brake preview** slider and curve in **Setup → Controls** let you check pedal travel and brake response live.
 4. **Shifters.** Under **More**, set **Shift up** and **Shift down** to your paddles.
 
 ![Physical rig cockpit view at Copper Ridge with the virtual wheel hidden](assets/copper-ridge-cockpit.jpg)
@@ -246,7 +246,7 @@ Force feedback is experimental and off until you connect a wheel. It uses WebHID
 
 1. Open **Feedback** and choose **Connect wheel**. The code covers Fanatec, Logitech and wheels that follow the USB force feedback standard (PID). Firmware support varies.
 2. Raise **Strength** slowly.
-3. Watch **Output now** under **More**. If it often hits the end, increase **Strongest force** from 18 toward 50 N·m.
+3. Watch **Output now** under **More**. If it often hits the end, increase **Strongest force** from 18 toward 50 N·m. Under **More**, **Damping** softens wheel oscillation and **Countersteer help** scales the yaw-rate gyro (attenuated in steady corners so oversteer catches keep their lead while clean turns stay quiet). Supported browsers also offer **Connect DualSense** for adaptive triggers and the light bar.
 
 Changing circuits reloads the page and requires a fresh connection.
 

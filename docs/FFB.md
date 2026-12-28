@@ -133,6 +133,13 @@ physics ticks. If the steering device disappears or its last reading is
 at least 100 ms old, the next reading establishes a new starting position.
 Neither steering commands nor replay timing change.
 
+When steering input is known above 8 m/s, the 400 Hz Seat-of-Pants
+yaw-rate gyro subtracts 72% of the expected clean-corner yaw rate while
+turning in the same direction, keeping steady-state corners quiet while
+leaving oversteer catches at full lead. `FanatecFFB` also supports a
+`pureRack` flag that bypasses synthetic kerb, lockup, scrub, understeer
+and gyro cues when enabled.
+
 ### Startup, steering reversals and release
 
 The browser checks the age of the oldest buffered sample against the
