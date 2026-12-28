@@ -32,11 +32,12 @@ Record the revision, fixture and seed, CPU, GPU, driver, OS, browser, display an
 
 ### E.1 / F.1 · Reproducible solo sample
 
-Use a clean checkout with the worker and tools dependencies installed, an installed Chrome browser and a matching local `worker/dist` build. Run the following capture under an exclusive reservation on a shared computer. Give each run a new output path. The second command only analyzes an existing file.
+Use a clean checkout with the worker and tools dependencies installed, an installed Chrome browser and a matching local `worker/dist` build. Run the following capture under an exclusive reservation on a shared computer. Give each run a new output path. The last two commands analyze saved files.
 
 ```sh
 node tools/solo-profile.mjs --dir dist --quality auto --environment development --out runs/club-01.json
 node tools/drive-report.mjs --check --native runs/club-01.json
+node tools/club-load.mjs --check runs/club-01.json
 ```
 
 The stock AR-01 follows a deterministic Club input tape in a fresh headless browser. The runner compares simulation ticks, lap completion and final state hash with its reference. Keep the JSON and its `.evidence.json` companion. The companion records the source revision, reference hashes, CPU, OS, browser graphics renderer when available, viewport, internal sizes derived from observed scale steps and final resource counts. Review machine details before sharing. Record the specific graphics driver and machine configuration separately. A fresh profile does not flush driver caches.
@@ -46,6 +47,12 @@ For loading, compare navigation to the observed ready screen, Drive click and fi
 In Chrome 159 some worker responses had a reported end before their start. The loader summary lists those paths in `invertedClocks` and leaves `complete` false. Their browser-reported bytes count toward the total. At a milestone between conflicting timestamps, the summary puts the uncertain amount in `uncertainEncodedBytes` separately. The `bytesComplete` flag only checks that document responses reconcile with intercepted requests and no zero transfers or overflows occurred. Avoid inferring request duration from inverted clocks.
 
 For a **separate diagnostic** run, append `--budgets` and choose another output. It groups the synchronous costs of physics steps, audio updates, spectator and campsite updates and post-processing submission by the JavaScript callback that ran them. Inspect raw call counts, unavailable hooks, timer precision, dropped rows and tick coverage first. A zero under the timer's resolution is not proof of free work. Main-thread audio updates exclude audio-thread processing and output latency. Submission costs exclude asynchronous GPU work. The counters overlap the main-thread frame total. Diagnostic captures cannot satisfy the uninstrumented cadence gate.
+
+### F.1b · Club first-tick byte limits
+
+For fresh 1920 × 1080 Club solo captures using automatic graphics and the default chase camera, require **≤29,000,000 encoded body bytes in total** and **≤250,000 from `/field/`** by the first observed driving tick. These provisional limits apply to uncompressed local builds. Two control runs on 673b87b measured 28,903,823 bytes with zero from field banks. The total allows 96,177 additional bytes. The field check also catches multiple early banks if other assets shrink.
+
+The checker recomputes totals from the saved report and companion. It includes repeat responses and excludes synthetic `/house/` replies. A transfer counts only once its reported timestamps all fall on or before the tick. Inverted clocks spanning that tick prevent a pass. A pending request, unmatched response, failed resource, compressed data, invalid lap or incompatible profile also prevents a pass. With `--check`, exit status 1 indicates a miss or incomplete capture and 2 indicates unreadable or malformed input. Keep the full-run bytes and timestamps for deferred banks. This check leaves deployed transfer sizes, streaming stalls and time-to-drive limits open.
 
 ## What ran on the available PC
 
