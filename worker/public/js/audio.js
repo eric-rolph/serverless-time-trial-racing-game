@@ -5146,7 +5146,9 @@ export class EngineAudio {
       }
     }
     let closed = 0;
-    if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 1.7, t); // both ears into one costs a car at the side half its level
+    // The broadcast reflection folds a panned stereo car into one damped
+    // return. Match the receding tail, keeping direct level and delay intact.
+    if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 2.28, t);
     else if (this.echo && this._profile) {
       const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? 0.55 : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
@@ -5196,8 +5198,11 @@ export class EngineAudio {
       if (this._light < 2 && trackSend > 0) this.trackBranch.wake(t);
       target(this.spaces.cockGain, cockSend, t, 0.06);
       target(this.spaces.trackGain, trackSend, t, 0.06);
-      target(this.ownDirect.gain, cockpit ? 1.30 : tcam ? 1.30 : bumper ? 1.26 : tv ? 1 : 1.46, t, 0.06);
     }
+    // Match perceived level after the camera filters. Keep this on the dry
+    // vehicle and rival path, even when convolution isn't available. Leave
+    // impact headroom, intercom, menu and stand levels independent.
+    target(this.ownDirect.gain, cockpit ? 1.78 : tcam ? 1.82 : bumper ? 1.85 : tv ? 1 : 1.55, t, 0.06);
     if (this.circuitAir) {
       // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
       const calm = 1 - fade(speed, 6, 26);

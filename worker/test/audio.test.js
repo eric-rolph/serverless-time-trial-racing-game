@@ -2458,6 +2458,9 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     };
     const wallLeft = { left: 0.9, right: 0, overhead: 0 };
     live.update(highSpeed, 0, sim, 16, false, false, 0, "cockpit", 0, null, 1, null, wallLeft);
+    noConv.update(highSpeed, 0, sim, 16, false, false, 0, "cockpit");
+    expect(noConv.ownDirect.gain.value).toBeGreaterThan(1);
+    expect(noConv.ownDirect.gain.value).toBe(live.ownDirect.gain.value);
     const cockSendInCockpit = live.spaces.cockGain.value;
     const trackSendWall = live.spaces.trackGain.value;
     expect(cockSendInCockpit).toBeGreaterThan(0.10);
