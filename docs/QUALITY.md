@@ -479,6 +479,12 @@ The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs
 - Use `node tools/race-review-check.mjs` to inject synthetic race frames into the practice build. At 270 seconds, verify incidents at 16, 32 and 58 seconds after they have left the rolling buffer. Check keyboard, touch, result focus and player and rival camera placement. No network service or persistent storage is needed for local clips.
 - The combined regression run included 278 tests in 26 suites. All of the browser proofs use the local machine. They do not measure long-distance jitter or physical touch and wheel latency.
 
+### Checking crash cameras
+
+From `worker`, run `node node_modules/vitest/vitest.mjs run --maxWorkers=1 --no-file-parallelism test/rescue-medical.test.js -t "pinned broadcast|passing replay|blocked replay|departing ambulance"`. The GP case puts the car behind a sign at station 150. It checks the uncorrected sightline first. The other cases distinguish a passing car from a lasting obstruction, check the return to the usual chase height and follow a patient through loading and departure.
+
+In local practice, use `window.__sttr.setCamera("tv")` or `window.__sttr.setCamera("chase")`. Read the current mode with `window.__sttr.info().camera`. During recovery, inspect `window.__sttr.rescue.medical`. Its `eye` records the staged shot, `view2.eye` records the ordinary response, and `incident.alternate` holds the fallback broadcast tripod when one is in use. `view.clear` measures the environment and `view.cover` estimates crew obstruction at shot selection. Check the actual picture through the full walk and door closure. A privacy screen should still hide the patient.
+
 ### Braking references, queued braking and wheel output
 
 - The dry approach survey covered 14 Caldanche turns with a speed loss of at least 100 km/h and braking at least 70 m before entry. Twelve previously had the full 150, 100 and 50 m sequence. All 14 now do. The cockpit check saw all 47 boards by day and at night on both default and low detail (188 views). The six new boards add 36 triangles and share the existing batch. Short approaches retain only the signs that fit.
