@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Exercise the production vertex programs, including the poses used by
 // people-near, and read their world motion back via WebGL 2 transform feedback.
-// Run with node tools/crowd-escape.mjs in the GPU queue. No external requests.
+// Run with node tools/crowd-escape.mjs in the GPU queue. Add --middle to
+// inspect the smaller hands in the next rows. --landmarks records the
+// fine skin contacts for tools/stand-hands.py. --guests checks fresh
+// poses without re-fitting the skin. No external requests.
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { chromium } from "playwright";
@@ -25,7 +28,7 @@ try {
     await route.fulfill({ contentType: "application/javascript", body });
   });
   await page.goto("http://localhost/");
-  const report = await page.evaluate(async () => {
+  const report = await page.evaluate(async ({ lod, fit, guests }) => {
     const { CROWD_VERTEX, CROWD_GLSL } = await import("/js/crowd-mesh.js");
     const { PEOPLE_GLSL, poseTexture, CLIP_AT } = await import("/js/race-day-world.js");
     const gl = document.querySelector("canvas").getContext("webgl2");
@@ -173,12 +176,12 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     const phones = checkPhones(probe, CROWD_VERTEX);
     const reactions = checkReactions(gl, probe, CROWD_VERTEX, PEOPLE_GLSL(CROWD_GLSL.pars), CLIP_AT.idle);
     const { checkGestures } = await import("/gestures.js");
-    const gestures = await checkGestures(gl, probe, CROWD_VERTEX);
+    const gestures = await checkGestures(gl, probe, CROWD_VERTEX, lod, fit, guests);
     const { checkStandView } = await import("/visibility.js");
     const visibility = await checkStandView(probe, CROWD_VERTEX);
     return { perScene: n, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
-  });
+  }, { lod: process.argv.includes("--middle") ? 1 : 0, fit: process.argv.includes("--landmarks"), guests: process.argv.includes("--guests") });
   console.log(JSON.stringify(report, null, 2));
   if (!process.argv.includes("--observe")) {
     const { stand, trackside, gestures: g } = report;
@@ -214,15 +217,13 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(phone.bodies === 6 && phone.signed.measured >= 24 && phone.signed.maxGapMm < 5 && phone.signed.maxPenetrationMm < 5,
       "measure the case against skin on every eligible adult body");
     assert(phone.reading.samples > 350 && !phone.reading.self && !phone.reading.neighbour &&
-      phone.reading.maxGazeDegrees < 6 && phone.reading.maxTiltDegrees < 32 && phone.reading.worstGapMm < 13, "look down at the display with the screen facing the reader");
+      phone.reading.maxGazeDegrees < 6 && phone.reading.maxTiltDegrees < 32 && phone.reading.maxGapMm < 5 && phone.reading.maxPenetrationMm < 5, "look down at the display with the screen facing the reader");
     const motion = phone.motion;
     assert(motion.people >= 4 && !motion.drops && motion.maxCaseStepMm < 3500 * motion.dt && motion.maxWristStepMm < 2800 * motion.dt,
       "keep the handset and arm together through a continuous lift and return");
     const clear = s => s.samples > 0 && !s.self && !s.neighbour;
     for (const [label, phase] of Object.entries(motion.phases)) {
-      // Sparse motion samples use 48 points per arm. The settled hold
-      // above checks every finger against all six sides of the phone.
-      assert(clear(phase) && phase.maxGapMm < 13 && phase.maxPenetrationMm < 5, "follow the grip through " + label);
+      assert(clear(phase) && phase.measured === phase.samples && phase.maxGapMm < 5 && phase.maxPenetrationMm < 5, "follow the grip through " + label);
     }
     assert(clear(g.cheering) && claps.people > 20 && claps.opening > 15 && claps.distinct > 10, "separate applause beats across the row");
     assert(claps.contact === claps.people && claps.maxGapMm < 10 && claps.maxOverlapMm < 6,
