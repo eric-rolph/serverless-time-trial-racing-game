@@ -467,18 +467,25 @@ class Nav {
   }
 
   /** Shortest walk from a to b round everything solid. Fills out[] with x,z corners, returns their number (0 = no way). */
-  solve(open, ax, az, bx, bz) {
-    const s = this.snap(open, ax, az), t = this.snap(open, bx, bz);
+  solve(open, ax, az, bx, bz, away = 0) {
+    const s = this.snap(open, ax, az);
+    let t = away ? s : this.snap(open, bx, bz);
     if (s < 0 || t < 0) return 0;
     const g = this.g, from = this.from, mark = this.mark, gen = ++this.gen, crowd = this.crowd;
     const ti = t % GW, tj = (t / GW) | 0;
     this.hn = 0;
     g[s] = 0; from[s] = -1; mark[s] = gen;
     this._push(s, 0);
-    let found = false;
+    let found = false, far = away ? hyp(ax - bx, az - bz) : 0;
     while (this.hn > 0) {
       const c = this._pop();
-      if (c === t) { found = true; break; }
+      if (away) {
+        // When the target is a fire, any refuge outside its perimeter will
+        // do. Especially in a narrow kitchen the shortest way may turn twice.
+        const d = hyp(cellX(c) - bx, cellZ(c) - bz);
+        if (d > far) { far = d; found = true; t = c; }
+        if (d >= away) break;
+      } else if (c === t) { found = true; break; }
       if (mark[c] === -gen) continue;
       mark[c] = -gen; // settled
       const ci = c % GW, cj = (c / GW) | 0;
@@ -490,11 +497,12 @@ class Nav {
         const nc = nj * GW + ni;
         if (!open[nc] || mark[nc] === -gen) continue;
         if (k > 3 && (!open[cj * GW + ni] || !open[nj * GW + ci])) continue;
-        const ng = g[c] + (k > 3 ? 1.4142 : 1) + crowd[nc];
+        const left = away ? Math.max(0, away - hyp(cellX(nc) - bx, cellZ(nc) - bz)) / CELL : 0;
+        const ng = g[c] + (k > 3 ? 1.4142 : 1) + crowd[nc] + left * 0.08;
         if (mark[nc] === gen && ng >= g[nc]) continue;
         g[nc] = ng; from[nc] = c; mark[nc] = gen;
         const hx = Math.abs(ni - ti), hz = Math.abs(nj - tj);
-        this._push(nc, ng + Math.max(hx, hz) + 0.4142 * Math.min(hx, hz));
+        this._push(nc, ng + (away ? left : Math.max(hx, hz) + 0.4142 * Math.min(hx, hz)));
       }
     }
     if (!found) return 0;
@@ -987,6 +995,8 @@ export class CampLife {
     this._ballS = { th: -1, st: 0, from: -1, to: -1, t: 0, T: 1, miss: false };
     this._pass = { on: false, no: 0, t: 0, idle: 99, row: 0, x: 0, y: 0, z: 0, gap: 0 };
     this._alarm = { level: 0, x: 0, z: 0, y: 0, t: 0, until: 0, dist: 0, sober: 0, held: false };
+    this._heat = null;
+    this._joyAge = 0; this._joyNo = 0;
     this._hurt = 0; // 1 somebody nearby is badly hurt, 2 somebody has died: no music and no joy until it is over
     this._threat = { on: false, t: 9, x: 0, z: 0, dx: 0, dz: 1, v: 0, safe: 9 };
     this._cars = Array.from({ length: 6 }, () => ({ on: false, x: 0, z: 0, ox: NaN, oz: NaN, vx: 0, vz: 0, wx: 0, wz: 0, y: 0, speed: 0, ds: 0 }));
@@ -1058,11 +1068,11 @@ export class CampLife {
       case "crash": {
         if (!p) break;
         const sev = Number.isFinite(data.severity) ? data.severity : 0.5;
-        this._raise(p, data.devastating ? 3 : sev >= 0.72 ? 2 : sev >= 0.28 ? 1 : 0, 0);
+        this._raise(p, data.devastating || data.level === 3 ? 3 : data.level === 2 || sev >= 0.72 ? 2 : sev >= 0.28 ? 1 : 0, 0);
         break;
       }
       case "wreck": if (p) this._raise(p, (data.level | 0) >= 3 || data.fire || data.overturned ? 3 : (data.level | 0) >= 2 ? 2 : 1, 12); break;
-      case "fire": if (p) this._raise(p, 3, Math.min(30, data.durationSec || 20)); break;
+      case "fire": if (p) this._raise(p, 3, Math.min(30, data.durationSec || 20), true); break;
       case "vehicle_run_over": if (p) this._raise(p, 2, 6); break;
       case "somebody_hurt":
         if (p) this._raise(p, 3, 60);
@@ -1072,13 +1082,16 @@ export class CampLife {
         if (this._hurt === 1) { this._hurt = 0; this._alarm.held = false; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 12); }
         break;
       case "driver_ok":
-        if (this._hurt) break;
+        if (this._hurt || this._heat) break;
         // The driver is out and waving: relief, applause, and life comes back
-        if (S && this._alarm.level) { this._joy = 6; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 5); this._alarm.level = Math.min(this._alarm.level, 2); this._alarm.held = false; }
+        if (S && this._alarm.level) { this._joy = 6; this._joyAge = 0; this._joyNo++; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 5); this._alarm.level = Math.min(this._alarm.level, 2); this._alarm.held = false; }
         break;
       case "scene_clear": if (this._hurt) break; this._alarm.held = false; this._alarm.until = Math.min(this._alarm.until, this._alarm.t + 3); break;
-      case "checkered": if (!this._alarm.level && !this._hurt) this._joy = 9; break;
-      case "overtake": case "lead_change": if (!this._alarm.level && !this._caution && !this._hurt) this._joy = Math.max(this._joy, 2.6); break;
+      case "checkered": case "overtake": case "lead_change":
+        if (!this._alarm.level && !this._caution && !this._hurt && (kind === "checkered" || this._joy < 2)) {
+          this._joy = kind === "checkered" ? 9 : 2.6; this._joyAge = 0; this._joyNo++;
+        }
+        break;
       case "caution": this._caution = !!(data && data.on); break;
       case "object_moved": if (data) this.objectMoved(data.id, p); break;
       default: break;
@@ -1104,6 +1117,7 @@ export class CampLife {
     this._epoch++;
     this._alarm.level = 0; this._alarm.sober = 0; this._alarm.held = false; this._threat.on = false; this._pass.on = false; this._pass.row = 0; this._pass.idle = 99;
     this._joy = 0; this._hurt = 0; this._caution = false; this._latPrev = NaN; this._farT = 0;
+    this._heat = null; this._joyAge = this._joyNo = 0;
     this._stats.alarm = 0; this._stats.wrecked = 0;
   }
 
@@ -1211,6 +1225,7 @@ export class CampLife {
     this._place(S);
     for (let th_ = 0, th; (th = this._things[th_]); th_++) this._clearThing(th);
     this._pass.on = false; this._pass.idle = 99; this._threat.on = false; this._latPrev = NaN; this._joy = 0;
+    this._heat = null;
     this._alarm.level = 0; this._alarm.sober = 0; this._alarm.held = false;
     this._layKitchen(S);
     this._castPeople(S);
@@ -2043,6 +2058,21 @@ export class CampLife {
   /** After furniture was knocked over the ground is mapped again, once, when somebody next wants to walk. */
   _fresh(S) { if (S.stale) { S.stale = false; S._grid(); } }
 
+  /** CrowdLife drives the sprint, but the cookout knows where tables, seats
+   * and the rope are. Return up to eight world-space corners in its buffer. */
+  escapeRoute(group, x, z, fx, fz, safe, out) {
+    const S = this._live, N = this._nav;
+    if (!S || group !== CAMP_GROUP + S.index) return 0;
+    this._fresh(S);
+    const radius = Math.max(safe, hyp(x - fx, z - fz) + 2);
+    const n = N.solve(S.open, S.X(x, z), S.Z(x, z), S.X(fx, fz), S.Z(fx, fz), radius);
+    for (let i = 0; i < 2 * n; i += 2) {
+      out[i] = S.WX(N.out[i], N.out[i + 1]);
+      out[i + 1] = S.WZ(N.out[i], N.out[i + 1]);
+    }
+    return n;
+  }
+
   _unstamp(a, crowd) { for (let b_ = 0, b; (b = this._people[b_]); b_++) if (b.active && b !== a) this._stamp(crowd, b.x, b.z, true); }
   /** Somebody stands here: closed to the next route, and a little room round them if there is any. */
   _stamp(crowd, x, z, clear) {
@@ -2197,7 +2227,11 @@ export class CampLife {
     const W = this._pass, t = a.tgt;
     let x = 0, y = 0, z = 0, on = false;
     a.onCar = false;
-    if (a.over && a.over !== O_FLEE) { x = this._ax; y = this._ay; z = this._az; on = a.overAct !== 9; } else if (!a.over && W.on && a.passLook && W.t > a.passDelay && !a.nap) {
+    const A = this._alarm;
+    if (a.over && a.over !== O_FLEE) { x = this._ax; y = this._ay; z = this._az; on = a.overAct !== 9; }
+    else if (!a.over && A.level && !a.nap && A.t > A.dist / 315 + 0.08 + 0.43 * hash01(a.seed, 74)) {
+      x = A.x; y = A.y; z = A.z; on = true;
+    } else if (!a.over && W.on && a.passLook && W.t > a.passDelay && !a.nap) {
       a.onCar = true; on = true; x = W.x; y = W.y; z = W.z;
       // the cook never quite takes his mind off the food: a glance back every second or so
       if (a.role === R_COOK && a.gaze && this.K.nOn > 0 && (W.t - a.passDelay) % 1.75 > 1.32) { x = a.zx; y = a.zy; z = a.zz; }
@@ -2269,11 +2303,11 @@ export class CampLife {
   /** Arms for a passing car, an overtake or the flag, for whoever has their hands free. */
   _cheer(a) {
     a.cheering = false;
-    if (a.over || a.busy || a.useR || a.useL || a.handsFull || a.nav) return;
+    if (a.over || a.busy || a.useR || a.useL || a.handsFull || a.nav || this._hurt || this._alarm.level || this._caution) return;
     const W = this._pass;
     let kind = 0;
     if (W.on && a.passLook && a.passCheer && W.t > a.passDelay + 0.25 && Math.abs(W.gap) < 58) kind = a.passCheer;
-    else if (this._joy > 0 && a.free && hash01(a.seed, (this._time * 0.35) | 0) < 0.62) kind = 1 + (a.seed % 3);
+    else if (this._joy > 0 && a.free && this._joined(a)) kind = 1 + Math.floor(3 * hash01(a.seed + 39, this._joyNo));
     if (!kind) return;
     if (a.can >= 0 && !a.canDown) kind = 3;
     if (kind === 5 && a.role === R_KID) kind = 1;
@@ -3789,7 +3823,7 @@ export class CampLife {
 
   // ================================================================ when something goes wrong on the track
   /** level 1: heads turn · 2: cooking stops, people stand and look · 3: they back away or go to help. */
-  _raise(p, level, hold) {
+  _raise(p, level, hold, burning = false) {
     const S = this._live, A = this._alarm;
     if (!S || level < 1) return;
     const x = S.X(p.x, p.z), z = S.Z(p.x, p.z), d = hyp(x, z - 7);
@@ -3803,7 +3837,7 @@ export class CampLife {
     this._joy = 0;
     if (level < 2 || !fresh) return;
     // two grown-ups go to see whether they can help, the rest keep away or stand and look
-    let help = level === 3 && d > 14 ? 2 : 0;
+    let help = !burning && level === 3 && d > 14 ? 2 : 0;
     const back = level === 3 && d < 45;
     for (let a_ = 0, a; (a = this._people[a_]); a_++) {
       if (!a.active || a.over === O_FLEE || a.over === O_STANDBACK) continue;
@@ -3820,20 +3854,28 @@ export class CampLife {
 
   _isParent(a) { for (let k_ = 0, k; (k = this._people[k_]); k_++) if (k.active && k.role === R_KID && k.parent === a.i) return true; return false; }
 
+  _joined(a) {
+    const h = hash01(a.seed, this._joyNo);
+    return h < (this._joyAge + this._joy > 4 ? 0.89 : 0.62) && this._joyAge > 0.08 + 0.86 * h && this._joy > 1.2 * hash01(a.seed + 21, this._joyNo);
+  }
+
   _stepAlarm(dt) {
     const A = this._alarm;
-    if (this._joy > 0) this._joy -= dt;
+    if (this._joy > 0) { this._joy -= dt; this._joyAge += dt; }
     if (A.sober > 0 && !A.level) A.sober -= dt;
     if (!A.level) return;
     A.t += dt;
     this._ax = A.x; this._ay = A.y; this._az = A.z;
-    if (A.t < A.until || (A.held && A.t < 75)) return;
+    if (this._heat || A.t < A.until || (A.held && A.t < 75)) return;
     A.level = 0; A.held = false;
   }
 
   /** Is a car on its way into the camp? Better one false start than one late one. */
   _watchDanger(dt) {
     const S = this._live, T = this._threat, me = this._cars[0];
+    const fire = this._crowd.heatNear?.(S.WX(0, 7), S.WZ(0, 7), 23);
+    if (fire && this._heat !== fire) this._raise(fire, 3, 0, true);
+    this._heat = fire;
     let hit = null, dx = 0, dz = -1;
     if (S.latRope === undefined) {
       const C = this._track?.center;
@@ -3865,7 +3907,7 @@ export class CampLife {
         T.on = true;
         for (let a_ = 0, a; (a = this._people[a_]); a_++) if (a.active && a.over !== O_FLEE) this._flee(a, false);
       }
-    } else { T.on = false; T.safe += dt; }
+    } else { T.on = false; T.safe = fire ? 0 : T.safe + dt; }
     this._pollFurniture();
   }
 
@@ -4039,6 +4081,12 @@ export class CampLife {
     this._use(a, P_STAND);
     if (a.over === O_FLEE) {
       if (scared) { a.overStep = 1; return; }
+      if (this._heat && !T.on && !a.nav) {
+        // Already at a safe destination. Never route back across the fire
+        // just to reach a conventional place to watch from.
+        a.over = O_STANDBACK; a.overStep = 1; a.overT = 0; a.overAct = (a.seed >>> 2) % 6;
+        return;
+      }
       if (a.overStep === 1) { a.overStep = 2; a.overT = 0; if (S.wrecked) { a.over = O_STANDBACK; a.overStep = 0; return; } }
       this._use(a, a.nav ? P_STAND : a.seed & 1 ? P_HANDS_HEAD : P_COVER);
       this._ax = T.x; this._ay = 0.8; this._az = T.z;
@@ -4061,7 +4109,7 @@ export class CampLife {
     }
     if (a.over === O_STANDBACK) {
       const me = this._cars[0], car = me.on && Math.abs(me.x) < 15 && me.z < S.ropeZ + 4 && me.z > -8;
-      const wx = S.wrecked ? S.wx : car ? me.x : T.x, wz = S.wrecked ? S.wz : car ? me.z : T.z;
+      const wx = this._heat ? A.x : S.wrecked ? S.wx : car ? me.x : T.x, wz = this._heat ? A.z : S.wrecked ? S.wz : car ? me.z : T.z;
       if (a.overStep === 0) {
         a.overStep = 1;
         const d = hyp(a.x - wx, a.z - wz);
@@ -4073,7 +4121,7 @@ export class CampLife {
       this._gesture(a, a.overAct);
       this._ax = wx; this._ay = 0.6; this._az = wz;
       this._look(a, wx, 0.6, wz);
-      if (!S.wrecked && !car && T.safe > 6 + (a.seed % 7)) { this._leaveSpot(a); this._endOver(a); }
+      if (!this._heat && !S.wrecked && !car && T.safe > 6 + (a.seed % 7)) { this._leaveSpot(a); this._endOver(a); }
       return;
     }
     this._ax = A.x; this._ay = A.y; this._az = A.z;
@@ -4113,7 +4161,7 @@ export class CampLife {
     } else if (!a.sitting || a.overAct < 2 || a.overAct === 3) this._gesture(a, a.overAct);
     this._look(a, A.x, A.y, A.z);
     // The driver is out: applause. Then people drift back one by one, the cook last.
-    if (this._joy > 0 && !a.handsFull) { this._arms(a, P_CLAP); const c = 0.28 * (0.5 + 0.5 * Math.sin(a.time * 9.5)); a.tgt[LT] += c; a.tgt[RT] += c; }
+    if (this._joy > 0 && !a.handsFull && this._joined(a)) { this._arms(a, P_CLAP); const c = 0.28 * (0.5 + 0.5 * Math.sin(a.time * 9.5)); a.tgt[LT] += c; a.tgt[RT] += c; }
     if (A.level) { a.back = 1 + (A.level === 3 ? 13 : 6) * hash01(a.seed, 41) + (a.role === R_COOK ? 3 : 0); return; }
     a.back -= dt;
     if (a.back < 0) this._endOver(a);
@@ -4126,6 +4174,7 @@ export class CampLife {
       const s = k < S.back.length ? S.back[k] : S.rope[k - S.back.length];
       if (s.by >= 0 && s.by !== a.i) continue;
       const d = hyp(s.x - wx, s.z - wz);
+      if (this._heat && d < this._heat.clear + 1) continue;
       const score = (d < 5.5 ? -20 : 0) - (k < S.back.length ? 0 : 5) + Math.min(d, 13) - 0.55 * hyp(s.x - a.x, s.z - a.z);
       if (score > bs) { bs = score; best = s; }
     }

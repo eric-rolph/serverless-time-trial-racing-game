@@ -25,15 +25,17 @@ describe("faces", () => {
     for (let i = 0; i < n; i++) a.set([(i % 40) * 0.55, Math.floor(i / 40) * 0.42, Math.floor(i / 40) * 0.8, 0, Math.abs(x(i)), 0, i % 2 ? 262144 : 0, 1, 0, 0, 0, i % 3 ? LIGHT : DARK, 0x305040, 0, 0, 0, 0, 5 + (i % 3) * 64, 0, 0], i * REC);
     const before = a.slice();
     assignFaces(a, n, REC);
+    const face = i => (a[i * REC + 17] >> 10) & 31;
     let same = 0;
     for (let i = 0; i < n; i++) {
       const kinds = a[i * REC + 17];
       expect(kinds & 1023).toBe(before[i * REC + 17]);
-      expect(kinds >> 10).toBeGreaterThan(0);
+      expect(face(i)).toBeGreaterThan(0);
+      expect(kinds >> 15).toBe(i % 2);
       for (let k = 0; k < REC; k++) if (k !== 17) expect(a[i * REC + k]).toBe(before[i * REC + k]);
-      if (i % 40 && a[(i - 1) * REC + 17] >> 10 === kinds >> 10) same++;
-      if (i % 40 > 1 && a[(i - 2) * REC + 17] >> 10 === kinds >> 10) same++;
-      if (i >= 40 && a[(i - 40) * REC + 17] >> 10 === kinds >> 10) same++;
+      if (i % 40 && face(i - 1) === face(i)) same++;
+      if (i % 40 > 1 && face(i - 2) === face(i)) same++;
+      if (i >= 40 && face(i - 40) === face(i)) same++;
     }
     expect(same).toBe(0);
   });
@@ -74,8 +76,109 @@ describe("rain", () => {
 });
 
 describe("the files", () => {
+  it("keeps the shirt and elbow together when the hands rise to film", () => {
+    const f = file(), rest = [], posed = [], normals = [];
+    const delta = new THREE.Vector3(), face = new THREE.Vector3(), other = new THREE.Vector3();
+    let edges = 0, stretched = 0, folded = 0, samples = 0;
+    // A raised phone on each side. Skin the packed meshes in chest space
+    // using the same translations, joint order and weights as nearVertex.
+    for (let body = 0; body < f.bodies.length; body++) {
+      const { start, count } = f.ranges[body * 3], joints = [
+        new THREE.Matrix4().makeTranslation(0, -.11, 0), new THREE.Matrix4(), new THREE.Matrix4().makeTranslation(0, .48, 0),
+      ];
+      for (const side of [1, -1]) {
+        const upper = new THREE.Matrix4().makeRotationX(-1.14).multiply(new THREE.Matrix4().makeRotationZ(side * .08))
+          .multiply(new THREE.Matrix4().makeRotationY(-side * .405)).setPosition(side * .193, .42, 0);
+        joints.push(upper, upper.clone().multiply(new THREE.Matrix4().makeTranslation(0, -.28, 0)).multiply(new THREE.Matrix4().makeRotationX(-1.69)));
+      }
+      joints.forEach((joint, k) => {
+        const at = 4 * (body * 42 + k * 3);
+        joint.multiply(new THREE.Matrix4().set(...f.frames.subarray(at, at + 12), 0, 0, 0, 1));
+      });
+      for (let j = start; j < start + count; j++) {
+        const i = f.idx[j], v = i * 4;
+        if (rest[i] || f.ex[v] || f.ex[v + 2]) continue;
+        const p = new THREE.Vector3().fromArray(f.pos, v).multiplyScalar(2 / 32767);
+        const n = new THREE.Vector3().fromArray(f.nrm, v).normalize();
+        const a = new THREE.Vector3(), b = new THREE.Vector3();
+        let weight = 0;
+        for (let k = v; k < v + 4; k++) {
+          const bone = joints[f.bone[k]], w = f.wt[k];
+          if (!bone || w < 2) continue;
+          a.addScaledVector(delta.copy(p).applyMatrix4(bone), w);
+          b.addScaledVector(delta.copy(n).transformDirection(bone), w);
+          weight += w;
+        }
+        if (weight) { rest[i] = p; posed[i] = a.divideScalar(weight); normals[i] = b.normalize(); }
+      }
+      for (let j = start; j < start + count; j += 3) {
+        const a = f.idx[j], b = f.idx[j + 1], c = f.idx[j + 2];
+        if (!rest[a] || !rest[b] || !rest[c]) continue;
+        const arm = Math.max(f.ex[a * 4 + 1], f.ex[b * 4 + 1], f.ex[c * 4 + 1]);
+        if (!arm || arm > 120) continue;
+        for (let k = 0; k < 3; k++) {
+          const u = f.idx[j + k], v = f.idx[j + (k + 1) % 3], length = rest[u].distanceTo(rest[v]);
+          if (length < .009) continue;
+          edges++;
+          if (posed[u].distanceTo(posed[v]) - length > .05) stretched++;
+        }
+        face.crossVectors(delta.subVectors(posed[b], posed[a]), other.subVectors(posed[c], posed[a]));
+        if (face.lengthSq() < 1e-10) continue;
+        samples++;
+        if (face.dot(delta.addVectors(normals[a], normals[b]).add(normals[c])) < 0) folded++;
+      }
+    }
+    expect(edges).toBeGreaterThan(27000);
+    expect(stretched).toBe(0);
+    expect(samples).toBeGreaterThan(9000);
+    // A tight fold can reverse a small face. A whole patch of reversed
+    // faces made a deep, sharply shaded dent at the armpit.
+    expect(folded / samples).toBeLessThan(.015);
+  });
+
   it("stay below 2.5 MB on the wire", () => {
     expect(FILES.reduce((s, f) => s + statSync(path.join(PUBLIC, f)).size, 0)).toBeLessThan(2.5e6);
+  });
+
+  it("preserves both detailed grips with a closed seam on the middle models", () => {
+    const f = file();
+    const key = v => [f.pos[4*v], f.pos[4*v+1], f.pos[4*v+2]].join("/");
+    const along = v => f.ex[4*v] === 0 ? f.ex[4*v+1] : 0;
+    for (let body = 0; body < f.bodies.length; body++) {
+      const get = level => {
+        const r = f.ranges[body * 3 + level];
+        return f.idx.subarray(r.start, r.start + r.count);
+      };
+      const hand = new Set(Array.from(get(0)).filter(v => along(v) >= 176).map(key));
+      const middle = get(1), left = new Set(), right = new Set(), edges = new Map();
+      for (let i = 0; i < middle.length; i += 3) for (let j = 0; j < 3; j++) {
+        const u = middle[i+j], v = middle[i+(j+1)%3];
+        if (along(u) >= 176) (f.pos[4*u] > 0 ? left : right).add(key(u));
+        if (Math.min(along(u), along(v)) < 125) continue;
+        const a = key(u), b = key(v);
+        if (a === b || edges.has(a+" "+b)) throw Error("Degenerate finger edge on " + f.bodies[body]);
+        edges.set(a+" "+b, b+" "+a);
+      }
+      for (const reverse of edges.values()) {
+        if (!edges.has(reverse)) throw Error("Open wrist on " + f.bodies[body]);
+      }
+      for (const tips of [left, right]) {
+        expect(tips.size).toBeGreaterThan(55);
+        expect([...tips].every(p => hand.has(p))).toBe(true);
+      }
+    }
+  });
+
+  it("closes each hair and hat crown across the UV seam", () => {
+    const { shapes, wide, nr, nt } = file();
+    for (let j = 0; j < shapes.length; j += wide * 4) {
+      for (let i = 1; i <= nt; i++) {
+        const at = j + i * nr * 8;
+        for (let k = 0; k < 7; k++) {
+          if (shapes[at + k] !== shapes[j + k]) throw Error("Open crown at " + at + " channel " + k);
+        }
+      }
+    }
   });
 
   it("hold seven whole bodies in three levels that share one geometry", () => {
@@ -158,6 +261,31 @@ describe("who is drawn", () => {
     expect(near.adopt(walkers(2))).toBe(null);
   });
 
+  it("keeps both shoes and all four wheels on their own concrete step in one contact pass", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 10);
+    const shade = near.root.getObjectByName("Shade below people");
+    // The remaining eight are on grass and get the existing ground shade.
+    pool.array[4 * REC + 6] = 4 | 8;
+    pool.array[5 * REC + 6] = 4 | 8192;
+    pool.array[5 * REC + 1] = 0.49;
+    near.choose(cam, 12, 1, 1);
+    expect(shade.visible).toBe(true);
+    expect(shade.count).toBe(6);
+    const values = Array.from(shade.geometry.getAttribute("aDark").array.slice(0, shade.count));
+    expect(values.map(v => -v - 1).sort((a,b) => a - b)).toEqual([32,33,42,43,44,45]);
+    values.forEach((v,i) => {
+      const row = (-v - 1) >> 3;
+      expect(shade.instanceMatrix.array[i*16 + 13]).toBeCloseTo(pool.array[row*REC + 1] + .006);
+    });
+    near.hide();
+    expect(shade.visible).toBe(false);
+    pool.count = 0;
+    near.choose(cam, 12, 1, 1);
+    expect(shade.count).toBe(0);
+  });
+
   it("draws everybody of the near pool once, eight of them finely, in one call", () => {
     const { pool, near, cam } = stage();
     near.use(file(), {});
@@ -172,6 +300,36 @@ describe("who is drawn", () => {
     expect(Array.from(near.mesh._multiDrawStarts.slice(0, 8))).toEqual(first);
     near.hide();
     expect(near.mesh.visible).toBe(false);
+  });
+
+  it("keeps a visible gesture detailed when closer shoulders graze a narrow shot", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 9);
+    cam.fov = 32;
+    cam.position.y = 1.15;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    for (let i = 0; i < 9; i++) {
+      pool.array[i * REC] = i === 8 ? 0 : (i % 2 ? 1 : -1) * (1 + .035 * i);
+      pool.array[i * REC + 2] = i === 8 ? -3.75 : -2;
+    }
+    const shader = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+    near.mesh.material.onBeforeCompile(shader);
+    const rows = shader.uniforms.uPeople.value.image.data;
+    const picks = () => {
+      const s = near.choose(cam, 12, 1, 1);
+      expect(s.fine + s.plain + s.coarse).toBe(9);
+      return Array.from({ length: s.fine }, (_, i) => rows[i * 16 + 12]);
+    };
+    expect(picks()).toContain(9);
+    cam.position.x = -.05;
+    cam.updateMatrixWorld();
+    expect(picks()).toContain(9);
+    const moved = new THREE.Vector3(-2.15, .8, -3.75);
+    const s = near.choose(cam, 12, 1, 1, (_, off) => off === 8 * REC ? moved : null);
+    expect(s.fine).toBe(8);
+    expect(Array.from({ length: 8 }, (_, i) => rows[i * 16 + 12])).not.toContain(9);
   });
 
   it("keeps a runner in a tight tracking shot after the original seat leaves the lens", () => {

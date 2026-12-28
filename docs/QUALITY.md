@@ -166,6 +166,17 @@ These are actual WebRTC data channels between independent browser processes on o
 
 A separate 390 px Chrome check used the game dialog, a local copy of the circuit archive and the original Caldanche example. The tab reloaded the matching archive, reproduced all 40,601 ticks and discarded the transfer without replacing the last race.
 
+## Grandstand gestures and aisle clearance
+
+Run `node tools/crowd-escape.mjs` from the repo root with the tools dependencies installed. The default channel is Google Chrome. Set `CHROME_CHANNEL=chromium` to use Playwright’s bundled browser. Use the resource queue for these WebGL 2 checks. Compare the regular run to `--middle`. Repeat both with `--guests` for a different seated crowd, including more wheelchair users. Each run samples the actual vertex programs at the assigned level of detail.
+
+- Inspect the timing range as well as the number of spectators raising a phone. A spectator who is reading should look up at the incident before putting the phone away. A spectator in danger should stop filming and move.
+- Hand contact uses the nearest skinned points to each other or to the phone, cup and rim surfaces. Small negative distances represent pressure. The shirt and shoulder checks use interior volumes, so they can miss cloth touching cloth. Check front, side and over-the-shoulder shots before accepting a pose.
+- Watch a wheelchair user stowing the case, making two-handed contact with the rims, turning out of the bay, stopping and returning. Compare the maximum wrist step to the 30 Hz samples before looking for a missed frame. Recheck the wider adult builds when the elbow clearance changes.
+- Look up under a canopy and along the flag pole. Verify that fingers close on the actual handle, the wrist follows the forearm and the shaft stays clear of the face, including through the wave.
+- For the middle rows, `tools/stand-hands.py` describes the offline mesh build. Capture `--landmarks` on the detailed bodies. Keep the guest crowd out of that fit.
+- Compare the ground positions used to select visible people with those of the moving seats and pedestrians. The stair tests also check the loaded sole through changes in grade. Run `node tools/gait_check.mjs --runs 18 --tracks gp,club` for a longer look at the same walk cycle around stopped cars.
+
 ## Foot placement at vehicle doors
 
 A rescuer used to switch directly from the last walking pose to the vehicle's foot targets. The new handoff finishes a step in progress, then moves each boot in turn. The first 450 ms of the original entry timeline cover the approach. The climb uses the remaining time. Exits keep their previous timing.

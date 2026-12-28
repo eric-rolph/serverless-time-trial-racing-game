@@ -96,6 +96,24 @@ describe("how people walk", () => {
     expect(a.pathN).toBe(0);
   });
 
+  it.each([30, 60, 120])("shifts weight before changing stance at %i Hz", hz => {
+    const g = new Gait(.5), P = new Float64Array(20), flat = { under: () => 0 };
+    let steps = 0, peak = 0;
+    for (let frame = 0; frame < hz * 120; frame++) {
+      const standing = g.U[0] < 0 && g.U[1] < 0, before = g.dx;
+      g.clock(0, 0, 0, 1, 1 / hz);
+      g.home(P, 11, 12, 13, 14, 17, 15);
+      g.solve(0, .9, flat);
+      peak = Math.max(peak, Math.abs(g.dx - before) * hz);
+      if (standing && (g.U[0] >= 0 || g.U[1] >= 0)) {
+        expect((g.U[0] >= 0 ? -1 : 1) * before).toBeGreaterThan(.015);
+        steps++;
+      }
+    }
+    expect(steps).toBeGreaterThan(1);
+    expect(peak).toBeLessThan(.35); // lateral speed, m/s
+  });
+
   it("does not inherit a previous actor's knees or ankle corrections", () => {
     const gait = new Gait(0.3), P = new Float64Array(20), flat = { under: () => 0 };
     const pelvis = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.88, 0];
@@ -114,6 +132,22 @@ describe("how people walk", () => {
     expect(gait.NEED[0]).toBe(0);
     expect(gait.contacts[4]).toBe(0);
     expect(first(gait)).toEqual(first(new Gait(0.7)));
+  });
+
+  it.each([-1, 1])("keeps the road boot planted while a cab step lifts the body on slope %i", dir => {
+    const g = new Gait(.5), P = new Float64Array(20);
+    g.held = g.free = true;
+    g.contacts.set([.1, 3.1, 0, 0, 1, -.1, 3.4, 0, 0, 0]);
+    for (let i = 0; i < 90; i++) {
+      const lift = .12 * i / 90;
+      // The terrain samples under a raised actor include the root offset.
+      const ground = { under: (_, z) => 3.1 + lift + .15 * dir * z };
+      g.clock(0, 0, 0, 1, 1 / 60);
+      g.home(P, 11, 12, 13, 14, 17, 15);
+      g.solve(3.1 + lift, .9, ground);
+    }
+    expect(g.Y[0]).toBeCloseTo(3.1, 6);
+    expect(g.TILT[0]).toBeCloseTo(Math.atan(.15 * dir), 6);
   });
 
   it.each([-1, 1])("clears a sill on side %i without shifting the ankle", side => {

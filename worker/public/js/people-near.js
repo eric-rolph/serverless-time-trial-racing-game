@@ -18,17 +18,60 @@ import * as THREE from "../vendor/three.module.js";
 import { atmoCacheKey } from "./lighting.js";
 import { get, sceneryImage, stageScenery, FOR_EXTRAS } from "./loader.js";
 import { unpacked } from "./packed.js";
+import { GRASP_GLSL } from "./people-grasp.js";
 import { CAMP_LAMPS, LAMPS_GLSL } from "./camp-lamps.js";
 
 /** Soft dark ellipses, laid on the ground. */
-function shadeMaterial() {
+function shadeMaterial(poses) {
   const mat = new THREE.MeshBasicMaterial({ color: 0x05070a, transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
   mat.name = "Shade below people";
   mat.userData.atOnce = true;
-  mat.customProgramCacheKey = () => "PeopleShade_v2";
+  mat.customProgramCacheKey = () => "PeopleShade_v3";
   mat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute float aDark;\nvarying vec3 vShade;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvShade = vec3(position.xz, aDark);");
-    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 vShade;").replace("#include <color_fragment>", "float rest = max(1.0 - dot(vShade.xy, vShade.xy), 0.0);\ndiffuseColor.a = vShade.z * smoothstep(0.0, 0.85, rest);");
+    shader.uniforms.uPoseCrowd = poses;
+    shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>
+attribute float aDark;
+attribute vec4 aDeck; // stand origin x/z, trackward unit vector
+uniform sampler2D uPoseCrowd;
+varying vec4 vShade;`).replace("#include <begin_vertex>", `#include <begin_vertex>
+vShade = vec4(position.xz, aDark, 2.0);
+if (aDark < 0.0) {
+  // Read the very same ankle or pelvis pose as the detailed mesh.
+  // An invisible body has a collapsed basis and no contact shadow.
+  int packedShadow = int(-aDark) - 1;
+  int id = packedShadow & 7, row = packedShadow >> 3;
+  bool wheel = id >= 2;
+  int joint = wheel ? 0 : (id == 0 ? 27 : 36);
+  vec3 anchor = texelFetch(uPoseCrowd, ivec2(joint, row), 0).xyz;
+  vec3 ahead = texelFetch(uPoseCrowd, ivec2(joint+2, row), 0).xyz - anchor;
+  float size = length(ahead);
+  vec2 forward = ahead.xz / max(0.001, length(ahead.xz));
+  vec2 across = vec2(forward.y, -forward.x);
+  vec2 centre = anchor.xz, scale;
+  float opacity;
+  if (wheel) {
+    float side = (id & 1) == 0 ? 1.0 : -1.0;
+    bool rear = id < 4;
+    centre += across * side * (rear ? 0.285 : 0.211) + forward * (rear ? -0.055 : 0.275);
+    scale = rear ? vec2(0.095, 0.196) : vec2(0.068, 0.102);
+    opacity = rear ? 0.49 : 0.41;
+  } else {
+    float height = anchor.y - instanceMatrix[3].y - 0.070 * size;
+    centre += forward * 0.095 * size;
+    scale = vec2(0.13, 0.214) * size;
+    opacity = 0.46 * (1.0 - smoothstep(0.01, 0.14, height));
+  }
+  transformed.xz = centre + across * scale.x * position.x + forward * scale.y * position.z;
+  float d = distance(cameraPosition, vec3(centre.x, instanceMatrix[3].y, centre.y));
+  vShade.z = opacity * smoothstep(0.18, 0.70, size) * (1.0 - smoothstep(13.0, 19.0, d));
+  // Clip to this tread so a moving heel cannot shade thin air.
+  vShade.w = dot(transformed.xz - aDeck.xy, aDeck.zw) - 0.0636;
+}`);
+    shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec4 vShade;").replace("#include <color_fragment>", `
+float rest = max(1.0 - dot(vShade.xy, vShade.xy), 0.0);
+float falloff = vShade.w > 1.5 ? smoothstep(0.0, 0.85, rest)
+  : rest * rest * rest * (1.0 - smoothstep(0.50, 0.53, abs(vShade.w)));
+diffuseColor.a = vShade.z * falloff;`);
   };
   return mat;
 }
@@ -61,7 +104,7 @@ export const nearStage = {
 };
 
 // Flag bits: those of crowd-mesh.js, and two of its own.
-const F = { LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, KID: 512, SMASHED: 32768, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288, APRON: 1048576, BACKWARDS: 2097152, OPEN_GROUND: 4194304 };
+const F = { LONG_SLEEVE: 16, SHORTS: 32, GLASSES: 64, EARS: 128, CUP: 256, KID: 512, SMASHED: 32768, PONCHO: 131072, SLIGHT: 262144, RAGLAN: 524288, APRON: 1048576, BACKWARDS: 2097152, OPEN_GROUND: 4194304 };
 const HEAD = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
 export const BODIES = ["man", "woman", "child", "heavy", "elder", "jacket", "dress"];
 const BODY = Object.fromEntries(BODIES.map((name, i) => [name, i]));
@@ -104,7 +147,7 @@ const isGrey = (hair) => { const r = Math.floor(hair / 65536), b = hair % 256; r
 
 /**
  * Give everybody of a stand a face that nobody within a few seats has. It is kept in the free bits 10 to 14 of `kinds`
- * (face + 1), so it stays with the person wherever the record is copied to.
+ * (face + 1). Bits 15–17 carry the matching detailed body to the prop shader.
  */
 export function assignFaces(records, count, REC) {
   const grid = new Map(), near = new Uint8Array(FACES.length), CELL = 3.2;
@@ -122,7 +165,9 @@ export function assignFaces(records, count, REC) {
       }
     }
     const face = pickFace({ kid: fl & F.KID, slight: fl & F.SLIGHT, skin: records[o + 11], beard: (kinds >> 9) & 1, grey: isGrey(records[o + 12]), seed: records[o + 4] }, near);
-    records[o + 17] = kinds + (face + 1) * 1024;
+    const body = bodyOf({ kid: fl & F.KID, slight: fl & F.SLIGHT, flags: fl, design: kinds & 15,
+      grey: isGrey(records[o + 12]), girth: records[o + 18], gown: (fl & F.SHORTS) && records[o + 10] === records[o + 8] });
+    records[o + 17] = kinds | ((face + 1) << 10) | (body << 15);
     const k = key(x, y, z), list = grid.get(k);
     if (list) list.push(records[o], records[o + 1], records[o + 2], face); else grid.set(k, [records[o], records[o + 1], records[o + 2], face]);
   }
@@ -211,10 +256,18 @@ vec3 nUnpack(float f) {
 float nHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
 
 int nFrom = 0;   // who carries the pose: 0 a figure of the stands, 1 one of crowd-life.js, 2 one of race-day-world.js
+${GRASP_GLSL}
 float nCurl = 0.0;
+vec2 nLap = vec2(0.0);
 void nearBone(int k, int row, out vec3 o, out mat3 M) {
   vec3 y, z;
-  if (nFrom == 0) { vec4 origin = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0); o = origin.xyz; nCurl = origin.w; y = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0).xyz; }
+  if (nFrom == 0) {
+    vec4 origin = texelFetch(uPoseCrowd, ivec2(k * 3, row), 0);
+    vec4 up = texelFetch(uPoseCrowd, ivec2(k * 3 + 1, row), 0);
+    vec4 ahead = texelFetch(uPoseCrowd, ivec2(k * 3 + 2, row), 0);
+    o = origin.xyz; y = up.xyz; z = ahead.xyz;
+    nCurl = origin.w; nLap = vec2(up.w, ahead.w);
+  }
   else if (nFrom == 2) { o = texelFetch(uPoseDay, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseDay, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseDay, ivec2(k * 3 + 2, row), 0).xyz; }
   else { o = texelFetch(uPoseLife, ivec2(k * 3, row), 0).xyz; y = texelFetch(uPoseLife, ivec2(k * 3 + 1, row), 0).xyz; z = texelFetch(uPoseLife, ivec2(k * 3 + 2, row), 0).xyz; }
   y -= o; z -= o;
@@ -244,8 +297,13 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       vec4 a = texelFetch(uShapes, ivec2(id * 2, style - 1 + body * ${STYLES.length}), 0), c = texelFetch(uShapes, ivec2(id * 2 + 1, style - 1 + body * ${STYLES.length}), 0);
       p = a.xyz + c.xyz * 0.0021 * nEx.y; n = c.xyz; edge = c.w;
       b = vec4(2.0, 1.0, 0.0, 0.0); w = vec4(1.0 - a.w, a.w, 0.0, 0.0);
-      // A hat presses the hair flat.
-      if (kind == 4 && hat > 0 && hair != ${S.buzz}) p -= n * 0.012 * smoothstep(uHead.x + 0.015, uHead.x + 0.055, p.y);
+      // Tuck hair beneath the crown towards the centre of the skull.
+      // Strand normals can point sideways or down at the parting.
+      if (kind == 4 && hat > 0 && hair != ${S.buzz}) {
+        vec3 root = vec3(0.0, uHead.x, uHead.y);
+        float fit = smoothstep(.002, .046, p.y - root.y);
+        p -= fit * (p - root) * vec3(.24, .19, .24);
+      }
     }
   }
   if (kind == 3 && (fl & ${F.BACKWARDS}) != 0) { p = vec3(-p.x, p.y - 0.062 - 0.10 * (p.z - uHead.y - 0.09), 2.0 * uHead.y - p.z - 0.004); n.xz = -n.xz; }
@@ -258,10 +316,12 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     p.z = uTrunk.y + dz * (1.0 + trunk * (girth * 0.35 + (dz > 0.0 ? 1.9 * max(girth, 0.0) * waist : 0.0)));
   }
   float coat = nHas(fl, ${F.PONCHO}) * smoothstep(0.25, 0.5, uCrowdWet), sleeves = max(nHas(fl, ${F.LONG_SLEEVE}), step(0.5, coat));
-  // Long sleeves: the wide short one goes in at its hem, the arm below gets cloth round it, so that no step is left
+  // The short cuff folds back on itself. Give the bare forearm a sleeve
+  // below that fold. Moving its opposing faces along their normals tears it.
   if (kind == 0 && sleeves > 0.5) {
-    float ends = body == ${BODY.jacket} ? 1.90 : body == ${BODY.elder} ? 1.24 : 0.58, below = smoothstep(ends - 0.03, ends + 0.03, arm);
-    p += n * ((0.0125 - 0.006 * smoothstep(0.8, 1.7, arm) + 0.0025 * sin(arm * 23.0 + p.z * 40.0 + seed * 9.0)) * below * (1.0 - smoothstep(1.90, 1.95, arm)) - 0.010 * smoothstep(ends - 0.36, ends - 0.08, arm) * (1.0 - below) * step(ends, 0.6));
+    float start = body == ${BODY.jacket} ? 1.90 : body == ${BODY.elder} ? 1.30 : 0.68;
+    float below = smoothstep(start, start + 0.30, arm) * (1.0 - smoothstep(1.90, 1.95, arm));
+    p += n * (0.0125 - 0.006 * smoothstep(0.8, 1.7, arm) + 0.0025 * sin(arm * 23.0 + p.z * 40.0 + seed * 9.0)) * below;
   }
 
   // Everything is weighed relative to the head: far from the origin of the world the smallest rounding of a weight would show.
@@ -275,11 +335,25 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     nearBone(k, row, o, M);
     vec4 b0 = texelFetch(uBodies, ivec2(k * 3, body), 0), b1 = texelFetch(uBodies, ivec2(k * 3 + 1, body), 0), b2 = texelFetch(uBodies, ivec2(k * 3 + 2, body), 0), q = vec4(p, 1.0);
     vec3 l = vec3(dot(b0, q), dot(b1, q), dot(b2, q));
+    vec3 standBind = l;
     if (k == 2) l *= vec3(1.0 + 0.09 * (fract(seed * 57.3) - 0.5), 1.0 + 0.05 * (fract(seed * 91.9) - 0.5), 1.0 + 0.05 * (fract(seed * 23.7) - 0.5));
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
-    if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
+    if (nFrom == 0 && k == 6 && ((fl & ${F.CUP}) != 0 || nCurl > 1.0) && arm > 1.91) {
+      // A seated patron keeps the serving in hand from rest to the lips.
+      // Here the alpha carries wrist pitch. The prop scales with its owner.
+      vec3 bindNormal = ln;
+      // A shaft has the same wrist pivot as a cup but a tighter grip.
+      bool pole = nCurl > 1.0;
+      if (pole) lifePole(body, standBind, bindNormal, l, ln);
+      else lifeGrasp(body, -1.0, 1.0, 1.0, standBind, bindNormal, l, ln);
+      float s = (pole ? nCurl - 2.0 : nCurl) * smoothstep(1.91, 2.20, arm);
+      float c = sqrt(max(0.0, 1.0 - s*s));
+      mat2 bend = mat2(c, s, -s, c);
+      l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
+      ln.yz = bend * ln.yz;
+    } else if (nFrom == 0 && (k == 4 || k == 6) && arm > 2.2) {
       // Bend the fingers towards the palm, leaving the wrist in the
       // forearm frame. The pose texture carries grip in its spare alpha.
       float side = k == 4 ? 1.0 : -1.0;
@@ -289,6 +363,15 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
+    }
+    if (nFrom == 0 && (k == 4 || k == 6) && arm > 1.91 && any(notEqual(nLap, vec2(0.0)))) {
+      // The hand changes direction at the cuff, not at the elbow.
+      vec2 a = nLap * smoothstep(1.91, 2.20, arm), c = cos(a), s = sin(a);
+      mat2 pitch = mat2(c.x, s.x, -s.x, c.x), turn = mat2(c.y, s.y, -s.y, c.y);
+      l.y += 0.241;
+      l.yz = turn * l.yz; l.xy = pitch * l.xy;
+      ln.yz = turn * ln.yz; ln.xy = pitch * ln.xy;
+      l.y -= 0.241;
     }
     pos += w[i] * (o - here + M * (show ? l : vec3(0.0)));
     sum += w[i];
@@ -525,6 +608,79 @@ function nearMaterial(uniforms, atmosphere) {
 }
 
 // ---------------------------------------------------------------------------
+// The jacket, skin and shirt share a mesh. At the armpit two neighbours
+// sometimes follow almost entirely different bones. Spread the arm's share
+// along the cloth once at load time. Crossing the air gap to a nearby point
+// on the ribs would tug the shirt up when someone lifts their hand.
+function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
+  const count = s.lods[lod].n, base = from * 4, scale = 2 / 32767;
+  const weld = new Map(), id = new Int32Array(count).fill(-1);
+  const share = new Float32Array(count), sum = new Float32Array(count), total = new Float32Array(count);
+  for (let i = 0, v = base; i < count; i++, v += 4) {
+    if (ex[v] || ex[v + 2]) continue;
+    // UV seams have several vertices at precisely the same packed point.
+    const key = (pos[v] * 65536 + pos[v + 1]) * 65536 + pos[v + 2];
+    if (weld.has(key)) { id[i] = weld.get(key); continue; }
+    weld.set(key, i);
+    id[i] = i;
+    for (let k = v; k < v + 4; k++) if (bone[k] >= 3 && bone[k] <= 6) share[i] += wt[k];
+    // Anchor the fabric over the ribs, tapering up to the shoulder seam.
+    const chest = 1 - ramp(s.sh[0] - .07, s.sh[0] + .04, Math.abs(pos[v] * scale));
+    share[i] *= 1 - (lod ? .60 : .85) * chest * ramp(-.012, .11, s.sh[1] - pos[v + 1] * scale);
+  }
+  const weight = new Float32Array(tri.length);
+  for (let j = 0; j < tri.length; j++) {
+    const a = id[tri[j]], b = id[tri[j % 3 === 2 ? j - 2 : j + 1]];
+    if (a < 0 || b < 0 || a === b) continue;
+    const p = base + a * 4, q = base + b * 4;
+    // Weight shorter edges more heavily, with a floor of 8 mm.
+    const w = weight[j] = 1 / Math.max(0.008, scale * Math.hypot(pos[p] - pos[q], pos[p + 1] - pos[q + 1], pos[p + 2] - pos[q + 2]));
+    total[a] += w; total[b] += w;
+  }
+  // The plain mesh has longer edges, so it needs fewer passes.
+  for (let pass = 0; pass < (lod ? 4 : 16); pass++) {
+    sum.fill(0);
+    for (let j = 0; j < tri.length; j++) {
+      if (!weight[j]) continue;
+      const a = id[tri[j]], b = id[tri[j % 3 === 2 ? j - 2 : j + 1]];
+      sum[a] += weight[j] * share[b]; sum[b] += weight[j] * share[a];
+    }
+    for (let i = 0; i < count; i++) if (total[i]) share[i] = sum[i] / total[i];
+  }
+
+  const w = new Float32Array(7);
+  for (let i = 0, v = base; i < count; i++, v += 4) {
+    const arm = ex[v + 1] / 80;
+    if (id[i] < 0 || !total[id[i]] || arm >= 1.55) continue;
+    const x = pos[v] * scale, y = pos[v + 1] * scale, dy = y - s.sh[1];
+    const blend = ramp(.035, .10, Math.abs(x)) * (1 - ramp(.010, .068, dy)) * (1 - ramp(.29, .42, -dy));
+    if (!blend) continue;
+    // Some skirt vertices also follow a leg without a trouser tag.
+    if (Math.max(bone[v], bone[v + 1], bone[v + 2], bone[v + 3]) > 6) continue;
+    w.fill(0);
+    for (let k = v; k < v + 4; k++) w[bone[k]] += wt[k];
+    const upper = x > 0 ? 3 : 5, bind = s.bind[upper], original = w[3] + w[4] + w[5] + w[6];
+    const fade = ramp(.45, .86, arm) * (1 - ramp(1.22, 1.55, arm));
+    // Spread a deep bend across the elbow, leaving wrists and hands alone.
+    const along = -(bind[3] * x + bind[4] * y + bind[5] * pos[v + 2] * scale + bind[10]) / .28;
+    const lower = (w[4] + w[6]) / Math.max(1, original) * (1 - fade) + ramp(.15, 1.85, along) * fade;
+    const amount = original + (share[id[i]] - original) * blend;
+    w[0] *= 1 - blend; w[2] *= 1 - blend;
+    w[1] = 255 - amount - w[0] - w[2];
+    w.fill(0, 3);
+    w[upper] = amount * (1 - lower); w[upper + 1] = amount * lower;
+    // Keep the dominant influence first and byte weights summing to 255.
+    let left = 255;
+    for (let k = v; k < v + 4; k++) {
+      let best = 0;
+      for (let j = 1; j < 7; j++) if (w[j] > w[best]) best = j;
+      bone[k] = best;
+      wt[k] = k === v + 3 ? left : Math.min(left, Math.round(w[best]));
+      left -= wt[k]; w[best] = 0;
+    }
+  }
+}
+
 // The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
 // ---------------------------------------------------------------------------
 export function readPeople(buffer) {
@@ -541,6 +697,15 @@ export function readPeople(buffer) {
   head.sexes.forEach((s, body) => {
     const table = at(Int16Array, s.grid);
     for (let i = 0; i < table.length; i++) shapes[body * wide * count * 4 + i] = (table[i] / 32767) * 2;
+    // The sector fans have separate UVs around the crown, but share
+    // one geometric pole. A different height at each tip leaves a
+    // star-shaped cut all the way through to the scalp.
+    for (let style = 0; style < count; style++) {
+      const start = (body * count + style) * wide * 4;
+      let height = 0;
+      for (let i = 0; i < nt; i++) height += shapes[start + i * nr * 8 + 1];
+      for (let i = 0; i <= nt; i++) shapes[start + i * nr * 8 + 1] = height / nt;
+    }
     let f = body * BODY_TEXELS * 4;
     for (const b of s.bind) for (let r = 0; r < 3; r++, f += 4) frames.set([b[r * 3], b[r * 3 + 1], b[r * 3 + 2], b[9 + r]], f);
     const dress = body === BODY.dress, hem = dress ? s.hip[1] : s.hem;
@@ -548,6 +713,7 @@ export function readPeople(buffer) {
     s.lods.forEach((l, lod) => {
       const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
       pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
+      if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
       for (let part = 0; part < 2; part++, from += g) for (let i = 0; i <= cols; i++) for (let r = 0; r < rows.length; r++) {
@@ -638,7 +804,12 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   cast.onAfterRender = () => { cast._multiDrawCount = casting; };
   root.add(cast);
   // Where a body is close to the ground the light does not get under it: without this, whoever lies or kneels seems to float.
-  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(), SHADE_MAX), dark = new THREE.InstancedBufferAttribute(new Float32Array(SHADE_MAX), 1);
+  const shadeCapacity = SHADE_MAX + 320;
+  let actorShades = 0;
+  const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(own.uPoseCrowd), shadeCapacity);
+  const dark = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity), 1);
+  const deck = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity * 4), 4);
+  shade.geometry.setAttribute("aDeck", deck);
   shade.name = "Shade below people";
   shade.geometry.setAttribute("aDark", dark);
   shade.frustumCulled = shade.matrixAutoUpdate = shade.castShadow = shade.receiveShadow = shade.visible = false;
@@ -672,8 +843,24 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
       dark.array[n++] = 0.36 + 0.36 * low;
     }
-    shade.count = n; shade.visible = n > 0;
+    actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
+  }
+  // Stand contacts share the existing translucent pass. Rows with a
+  // negative darkness encode a pose index plus either a shoe or a tyre.
+  const stamp = new THREE.Matrix4();
+  function shadeStand(i, count) {
+    const a = pool.array, o = i * REC, flags = a[o + 6];
+    if (flags & 2 || count + 4 > shadeCapacity) return count;
+    const wheels = flags & 8192;
+    const fx = Math.sin(a[o+3]), fz = Math.cos(a[o+3]);
+    stamp.makeTranslation(0, a[o+1] + .006, 0);
+    for (let slot = wheels ? 2 : 0; slot < (wheels ? 6 : 2); slot++) {
+      shade.setMatrixAt(count, stamp);
+      deck.setXYZW(count, a[o], a[o+2], fx, fz);
+      dark.array[count++] = -(i * 8 + slot + 1);
+    }
+    return count;
   }
   function castShadows() {
     casting = 0;
@@ -933,7 +1120,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   }
 
   // ---- Who is drawn how
-  const MAX = 1600, dist = new Float32Array(MAX), who = new Int16Array(MAX), group = new Uint8Array(MAX), view = new THREE.Frustum(), ball = new THREE.Sphere(new THREE.Vector3(), 1.3), clip = new THREE.Matrix4(), fine = new Uint8Array(MAX), wasFine = new Float32Array(CAP_FINE * 2).fill(-1), isFine = new Float32Array(CAP_FINE * 2).fill(-1);
+  const MAX = 1600, rank = new Float32Array(MAX), dist = new Float32Array(MAX), who = new Int16Array(MAX), group = new Uint8Array(MAX), view = new THREE.Frustum(), ball = new THREE.Sphere(new THREE.Vector3(), 1.3), clip = new THREE.Matrix4(), fine = new Uint8Array(MAX), wasFine = new Float32Array(CAP_FINE * 2).fill(-1), isFine = new Float32Array(CAP_FINE * 2).fill(-1);
   let wide = 1;
   const stats = { fine: 0, plain: 0, coarse: 0, triangles: 0, draws: 0 }, bins = new Uint16Array(40);
   let plainR = PLAIN_R;
@@ -948,7 +1135,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   function fromCrowd(i) {
     const A = pool.array, o = i * REC, kinds = Math.round(A[o + 17]), head = (kinds >> 6) & 7, fl = A[o + 6], kid = fl & F.KID, slight = fl & F.SLIGHT, skin = A[o + 11], hair = A[o + 12], seed = A[o + 4];
     const mark = (kinds >> 10) & 31, grey = isGrey(hair), face = mark ? mark - 1 : pickFace({ kid, slight, skin, beard: (kinds >> 9) & 1, grey, seed }), design = kinds & 15, girth = A[o + 18];
-    const body = bodyOf({ kid, slight, girth, design, flags: fl, grey, gown: slight && fl & F.SHORTS && A[o + 10] === A[o + 8] });
+    const body = mark ? (kinds >> 15) & 7 : bodyOf({ kid, slight, girth, design, flags: fl, grey, gown: slight && fl & F.SHORTS && A[o + 10] === A[o + 8] });
     hairAndHat(head, { kid, slight, face, tone: toneOf(skin), seed, dark: luma(hair) < 0.05 }, pair);
     person[0] = seed; person[1] = (fl & 1048575) | (head === HEAD.BACKWARDS ? F.BACKWARDS : 0) | ((fl & 3) > 1 ? F.OPEN_GROUND : 0); person[2] = A[o + 7]; person[3] = A[o + 1];
     person[4] = A[o + 8]; person[5] = A[o + 9]; person[6] = A[o + 10]; person[7] = skin;
@@ -963,6 +1150,19 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     if (!ready) return stats;
     const A = pool.array, seen = (x, y, z) => { ball.center.set(x, y, z); return view.intersectsSphere(ball); };
     view.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    // A 1.3 m culling sphere can still overlap a tight shot while the
+    // entire face and both hands are off screen. Keep that person drawn,
+    // but spend the fine rows on visible gestures first. Project the upper
+    // torso once per candidate, using the displaced position in a rush.
+    const m = clip.elements;
+    function attention(i, x, y, z) {
+      const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (w <= .01) { rank[i] = 6; return; }
+      const u = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w;
+      const v = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+      const edge = Math.max(Math.abs(u), Math.abs(v));
+      rank[i] = 1 + .26 * Math.min(1, edge * edge) + Math.min(4, 4 * Math.max(0, edge - .91));
+    }
     dayRows = visit(camera);
     let n = 0;
     for (let i = 0; i < pool.count && n < MAX; i++) {
@@ -974,12 +1174,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       if (p ? !seen(p.x, p.y, p.z) : !seen(A[o], A[o + 1] + 0.8, A[o + 2])) continue;
       // Keep tier ownership at the original distance above, but assign
       // scarce fine bodies to the people now closest to the lens.
+      const chest = fl & 8192 ? .96 : (fl & 3) === 1 ? 1.32 : 1.17;
+      attention(n, ball.center.x, ball.center.y - .8 + chest * A[o + 7], ball.center.z);
       dist[n] = p ? eye.distanceTo(p) : d; who[n++] = i;
     }
     if (life.n) for (let i = 0; i < LIFE_ROWS && n < MAX; i++) {
       if (!life.on[i]) continue;
       const dx = life.at[i * 3] - eye.x, dy = life.at[i * 3 + 1] - eye.y, dz = life.at[i * 3 + 2] - eye.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (!seen(life.at[i * 3], life.at[i * 3 + 1], life.at[i * 3 + 2])) continue;
+      attention(n, ball.center.x, ball.center.y + .4, ball.center.z);
       dist[n] = d; who[n++] = -(i + 1);
     }
     for (let q = 0; q < day.length; q++) {
@@ -991,24 +1194,25 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
           const px = P[p], pz = P[p + 1], t = Math.max(0, Math.min(1, ((eye.x - x) * px + (eye.z - z) * pz) / (px * px + pz * pz || 1)));
           x += px * t; z += pz * t;
         } else if (!seen(x, y, z)) continue;
+        attention(n, x, y + .4, z);
         dist[n] = Math.hypot(x - eye.x, y - eye.y, z - eye.z); group[n] = q; who[n++] = DAY + k;
       }
     }
     const dayRow = (k) => day[group[k]].ref.deref().who[who[k] - DAY] * INSTANCE;
     const seedOf = (k) => (who[k] >= DAY ? day[group[k]].rec[dayRow(k)] + 4 : who[k] >= 0 ? A[who[k] * REC + 4] : life.rec[(-who[k] - 1) * INSTANCE] + 2);
-    // The nearest get the fine body. Whoever has it keeps it a little longer, so nobody flips to and fro.
+    // Stay within the same lens range and count. Retain a small lead for previous picks.
     fine.fill(0);
     isFine.fill(-1);
     const most = Math.round(FINE_MAX * Math.max(0.4, quality));
     for (let c = 0; c < most; c++) {
-      let best = -1, low = FINE_R * wide;
+      let best = -1, low = Infinity;
       for (let k = 0; k < n; k++) {
         if (fine[k]) continue;
         let d = dist[k];
-        if (d > low * 1.2) continue;
+        if (d > FINE_R * wide * 1.2 || d * rank[k] * .84 >= low) continue;
         const s = seedOf(k);
         for (let q = 0; q < wasFine.length; q++) if (wasFine[q] === Math.fround(s)) { d *= 0.84; break; }
-        if (d < low) { low = d; best = k; }
+        if (d < FINE_R * wide && d * rank[k] < low) { low = d * rank[k]; best = k; }
       }
       if (best < 0) break;
       fine[best] = 1;
@@ -1023,12 +1227,17 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     let border = far;
     for (let b = 0, sum = 0; b < bins.length; b++) if ((sum += bins[b]) > PLAIN_MAX) { border = (b / bins.length) * far; break; }
     plainR += (border - plainR) * (Math.abs(border - plainR) > 6 ? 1 : 0.06);
+    let shadows = actorShades;
     drawn = stats.fine = stats.plain = stats.coarse = stats.triangles = 0;
     for (let level = 0; level < LEVELS; level++) for (let k = 0; k < n && drawn < CAP_ALL; k++) {
       const i = who[k], of = fine[k] ? 0 : dist[k] < plainR * (0.92 + 0.16 * fract(seedOf(k) * 57.31)) ? 1 : 2;
       if (of !== level) continue;
+      if (i >= 0 && i < DAY && dist[k] < 19) shadows = shadeStand(i, shadows);
       if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else put(level, life.rec, (-i - 1) * INSTANCE);
     }
+    shade.count = shadows;
+    shade.visible = shadows > 0;
+    if (shadows > actorShades) shade.instanceMatrix.needsUpdate = dark.needsUpdate = deck.needsUpdate = true;
     mesh._multiDrawCount = drawn;
     mesh.visible = drawn > 0;
     stats.draws = drawn ? 1 : 0;
@@ -1093,7 +1302,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
 
   const near = {
     root, load, choose, adopt, stats, use, prewarm,
-    hide() { mesh.visible = cast.visible = false; for (const d of day) d.close.value = 0; },
+    hide() { mesh.visible = cast.visible = shade.visible = false; for (const d of day) d.close.value = 0; },
     get ready() { return ready; },
     get broken() { return broken; },
     mesh, pool,

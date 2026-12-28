@@ -743,4 +743,38 @@ describe.skipIf(!CrowdLife.prototype.castClaim)("camp life: with the people of C
       expect(faults(r)).toEqual([]);
     }
   });
+
+  it.each(DEEP)("keeps campers clear of a fire that outlasts their usual stand-back time on %s", (name) => {
+    const r = real(name, 0), { S, crowd, camp } = r;
+    crowd.externalRescue = true;
+    crowd.relay = camp;
+    run(r, 6);
+    const pos = new THREE.Vector3(S.WX(S.grill.x, S.grill.z), S.py, S.WZ(S.grill.x, S.grill.z));
+    const f = { id: 81, pos, active: true };
+    crowd._effects.getWorldFires = () => [f];
+    const dist = a => off(a, S.grill.x, S.grill.z);
+    const near = people(r).filter(a => dist(a) < 3.5);
+    expect(near.length).toBeGreaterThanOrEqual(3);
+    const last = new Map(near.map(a => [a, [a.x, a.z]]));
+    let closest = Infinity, step = 0, throughFurniture = 0;
+    crowd.notify("fire", { id: f.id, pos, radius: 2.5, durationSec: 85 });
+    run(r, 30, t => {
+      for (const a of near) {
+        const p = last.get(a);
+        step = Math.max(step, off(a, p[0], p[1]));
+        p[0] = a.x; p[1] = a.z;
+        if (t > 1 && t < 4 && S.hit(a.x, a.z, 0.01)) throughFurniture++;
+      }
+      if (t > 6) for (const a of people(r)) closest = Math.min(closest, dist(a));
+    });
+    expect(near.every(a => a.active && a.over && !a.cheering)).toBe(true);
+    expect(closest).toBeGreaterThan(4.4);
+    expect(step).toBeLessThan(5.2 * DT);
+    expect(throughFurniture).toBe(0);
+    expect(crowd.stats.marshalDispatches).toBe(0);
+    f.active = false;
+    run(r, 20);
+    expect(crowd.stats.fires).toBe(0);
+    expect(near.some(a => !a.over)).toBe(true);
+  });
 });

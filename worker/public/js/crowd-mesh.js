@@ -28,9 +28,12 @@
 // only; tests elsewhere should rely on the interface above.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { GRASP_GLSL } from "./people-grasp.js";
+import { LIP_GLSL } from "./people-lips.js";
 import { assignFaces, createNearPeople } from "./people-near.js";
 import { startFirst } from "./loader.js";
 import { CrowdPhones } from "./crowd-phones.js";
+import { HAZARD_PARS, MAX_HAZARDS } from "./crowd-hazards.js";
 
 // ---------------------------------------------------------------------------
 // Bodies. One mesh per detail level; the vertex shader poses it from a few numbers per person.
@@ -40,17 +43,29 @@ import { CrowdPhones } from "./crowd-phones.js";
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45;
 const WAIST = 0.06, NECK = 0.48, SH_X = 0.183, SH_Y = 0.42, UARM = 0.28, FARM = 0.29;
 const SEAT_PITCH = 0.635, BANNER_HALF = 1.5 * SEAT_PITCH, PALM_SPAN = 0.22;
+const STEP_H = 0.49, STEP_D = 1.06;
+// Keep the instance origin at 56% of the tread for seeding, reactions and LOD.
+// The front 72 cm stay clear, with the moving line halfway across that space.
+const ROW_ORIGIN = 0.56, SEAT_SETBACK = 0.265, PAN_LIP = 0.138;
+const ROW_FORWARD = +(ROW_ORIGIN * STEP_D - 0.36).toFixed(4);
+const TURN_LEAD = 0.04, TURN_MID = 0.13, TURN_END = 0.26;
+
+/** Advance towards the track as the chair pivots out of its double bay. */
+export function standWheelAdvance(shift) {
+  return TURN_LEAD * THREE.MathUtils.smoothstep(shift, 0.04, 0.115)
+    + (ROW_FORWARD - TURN_LEAD) * THREE.MathUtils.smoothstep(shift, TURN_MID, TURN_END);
+}
 
 // aPart = (chain, blend to the next joint, colour slot, visibility rule)
 const CH = { TORSO: 0, HEAD: 1, ARM_L: 2, ARM_R: 3, LEG_L: 4, LEG_R: 5, FOOT_L: 6, FOOT_R: 7, SEAT: 8, CHAIR: 9, BANNER: 10, CANOPY: 11, BLANKET: 12, FLAG: 13 };
-const SL = { SHIRT: 0, SLEEVE: 1, FOREARM: 2, HAND: 3, THIGH: 4, SHIN: 5, SHOE: 6, HAT: 7, HEAD: 8, SEAT: 9, DARK: 10, GLASS: 11, PHONE: 12, CUP: 13, TRIM: 14, SKIN: 15, CLOTH: 16, BANNER: 17, STEEL: 18, WHITE: 19, SCREEN: 20, HAIR: 21, GORE: 22 };
+const SL = { SHIRT: 0, SLEEVE: 1, FOREARM: 2, HAND: 3, THIGH: 4, SHIN: 5, SHOE: 6, HAT: 7, HEAD: 8, SEAT: 9, DARK: 10, GLASS: 11, PHONE: 12, CUP: 13, TRIM: 14, SKIN: 15, CLOTH: 16, BANNER: 17, STEEL: 18, WHITE: 19, SCREEN: 20, HAIR: 21, GORE: 22, PAPER: 23, LID: 24, STRAW: 25, BUN: 26, LINK: 27, MUSTARD: 28, WRAP: 29, SPOKE: 30, HANDRIM: 31 };
 const VIS = { PERSON: 0, SEAT: 1, VISOR: 2, BRIM: 3, LONG_HAIR: 4, GLASSES: 5, EARS: 6, PHONE: 7, CUP: 8, DOME: 9, PROP: 10, CROWN: 11 };
 
 class BodyBuilder {
   constructor() { this.pos = []; this.uv = []; this.part = []; this.idx = []; this.grp = []; this.g = 0; }
 
   vert(x, y, z, u, v, chain, w, slot, vis) {
-    this.pos.push(x, y, z);
+    this.pos.push(x, y, chain === CH.SEAT ? z - SEAT_SETBACK : z);
     this.uv.push(u, v);
     this.part.push(chain, w, slot, vis);
     this.grp.push(this.g);
@@ -162,7 +177,46 @@ class BodyBuilder {
 
 const HAND_Y = -(UARM + FARM + 0.045);
 
-/** Near body: about 950 triangles, hats, hair, glasses, ear defenders, phone, cup and seat included. */
+// Both snacks read as a small silhouette in the middle rows. Only the
+// close pool carries a separate folded paper sleeve, filling and straw.
+function distantCup() {
+  const b = new BodyBuilder(), S = SL;
+  b.tube([[-0.061, 0.028, 0.028, 0, 1, S.CUP], [0.084, 0.037, 0.037, 0, 1, S.CUP]], 4, { chain: CH.ARM_R, vis: VIS.CUP, capTop: true });
+  return b.build();
+}
+
+function concessions() {
+  const b = new BodyBuilder();
+  const prop = { chain: CH.ARM_R, vis: VIS.CUP };
+  const ring = (y, r, slot, z = 0, depth = r) => [y, r, depth, z, 1, slot];
+  b.tube([ring(-0.064, 0.033, SL.CUP), ring(0.038, 0.040, SL.CUP),
+    ring(0.038, 0.040, SL.PAPER), ring(0.046, 0.041, SL.PAPER)], 10,
+    { ...prop, capBottom: true });
+  b.tube([ring(0.046, 0.041, SL.LID), ring(0.071, 0.042, SL.LID),
+    ring(0.071, 0.044, SL.LID), ring(0.078, 0.044, SL.LID)], 10, { ...prop, capTop: true });
+  b.tube([ring(0.077, 0.0035, SL.STRAW), ring(0.157, 0.0035, SL.STRAW)], 5, prop);
+  // A flat seam at the base, a grip around the middle and two uneven
+  // corners turned back to expose the bun above the paper.
+  const fold = (p, a, y) => {
+    if (y < -0.06) p[2] *= 0.22;
+    if (y > 0.02) p[1] += 0.013 * Math.abs(Math.sin(a)) - 0.008 * Math.cos(a);
+  };
+  b.tube([ring(-0.075, 0.032, SL.WRAP), ring(-0.034, 0.036, SL.WRAP, 0, 0.033),
+    ring(0.025, 0.041, SL.WRAP, 0, 0.037), ring(0.028, 0.043, SL.WRAP, 0, 0.039),
+    ring(0.038, 0.044, SL.WRAP, 0, 0.040)], 8, { ...prop, shape: fold, capBottom: true });
+  for (const side of [-1, 1]) {
+    b.tube([ring(0.017, 0.013, SL.BUN, 0, 0.021), ring(0.090, 0.017, SL.BUN, 0, 0.030),
+      ring(0.106, 0.012, SL.BUN, 0, 0.021), ring(0.110, 0.005, SL.BUN, 0, 0.009)],
+      6, { ...prop, capTop: true, cx: side * 0.017 });
+  }
+  b.tube([ring(0.018, 0.016, SL.LINK, 0.016), ring(0.105, 0.015, SL.LINK, 0.013),
+    ring(0.114, 0.009, SL.LINK, 0.008)], 6, { ...prop, capTop: true });
+  b.patch(2, 4, (a, r) => [0.008 * Math.cos(10 * r) + (a - 0.5) * 0.004,
+    0.048 + r * 0.050, 0.032 - 0.003 * r], { ...prop, bw: 1, slot: SL.MUSTARD });
+  return b.build();
+}
+
+/** Near body includes hats, glasses, ear defenders, phones, concessions and a seat. */
 function buildNearBody() {
   const b = new BodyBuilder(), S = SL;
   b.tube([
@@ -220,8 +274,9 @@ function buildNearBody() {
     for (const [r, f] of [[rows[0], 1], [rows[3], 0]]) f ? b.idx.push(r[0], r[1], r[2], r[0], r[2], r[3]) : b.idx.push(r[0], r[2], r[1], r[0], r[3], r[2]);
   }
   b.box(0, HAND_Y - 0.055, 0.030, 0.076, 0.150, 0.010, { chain: CH.ARM_R, bw: 1, slot: S.PHONE, vis: VIS.PHONE, faces: "xXyYZ" });
+  b.box(0.022, HAND_Y + 0.004, 0.035, 0.020, 0.022, 0.003, { chain: CH.ARM_R, bw: 1, slot: S.DARK, vis: VIS.PHONE, faces: "Z" });
+  b.box(0.022, HAND_Y + 0.005, 0.0367, 0.012, 0.012, 0.001, { chain: CH.ARM_R, bw: 1, slot: S.STEEL, vis: VIS.PHONE, faces: "Z" });
   b.box(0, HAND_Y - 0.055, 0.0245, 0.070, 0.140, 0.001, { chain: CH.ARM_R, bw: 1, slot: S.SCREEN, vis: VIS.PHONE, faces: "z" });
-  b.patch(6, 1, (a, r) => { const t = -a * Math.PI * 2, q = 0.028 + 0.010 * r; return [Math.sin(t) * q, HAND_Y - 0.020 + Math.cos(t) * q, -0.035 + r * 0.115]; }, { chain: CH.ARM_R, bw: 1, slot: S.CUP, vis: VIS.CUP });
   seatShell(b, true);
   return b.build();
 }
@@ -231,14 +286,14 @@ function seatShell(b, near) {
   const o = { chain: CH.SEAT, vis: VIS.SEAT, slot: SL.SEAT };
   if (!near) {
     b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43 + r * 0.43, -0.17 - r * 0.07], o);
-    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43, 0.19 - r * 0.37], o);
+    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43, PAN_LIP - r * (PAN_LIP + 0.18)], o);
     b.patch(1, 1, (a, r) => [(a - 0.5) * 0.34, 0.06 + r * 0.36, 0.06], { ...o, slot: SL.DARK });
     return;
   }
   const back = (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225 * (1 - 0.16 * r * r), 0.43 + r * 0.44, -0.175 - r * 0.075 + x * x * 0.035]; };
   b.patch(3, 2, back, o);
-  b.patch(3, 1, (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225, 0.435 + x * x * 0.022 - (r < 0.5 ? 0.012 : 0), 0.20 - r * 0.38]; }, o);
-  b.box(0, 0.408, 0.012, 0.43, 0.030, 0.37, { ...o, faces: "xXyZ" });
+  b.patch(3, 1, (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225, 0.435 + x * x * 0.022 - (r < 0.5 ? 0.012 : 0), PAN_LIP - r * (PAN_LIP + 0.18)]; }, o);
+  b.box(0, 0.408, (PAN_LIP - 0.18) / 2, 0.43, 0.030, PAN_LIP + 0.174, { ...o, faces: "xXyZ" });
   for (const s of [-1, 1]) b.box(s * 0.16, 0.20, -0.06, 0.045, 0.40, 0.070, { ...o, slot: SL.DARK, faces: "xXZz" });
 }
 
@@ -268,6 +323,7 @@ function buildMidBody() {
     b.idx.push(v[2], v[4], v[3], v[1], v[4], v[2], v[3], v[4], v[0], v[0], v[4], v[1]);
   }
   b.box(0, HAND_Y - 0.055, 0.030, 0.076, 0.150, 0.012, { chain: CH.ARM_R, bw: 1, slot: S.PHONE, vis: VIS.PHONE, faces: "Z" });
+
   seatShell(b, false);
   return b.build();
 }
@@ -336,16 +392,61 @@ const PROP_GEOS = {
   wheelchair() {
     const b = new BodyBuilder(), o = { chain: CH.CHAIR, vis: VIS.PROP };
     for (const s of [-1, 1]) {
-      for (const f of [0, 1]) b.patch(14, 1, (a, r) => { const t = a * Math.PI * 2, q = 0.262 + r * 0.040; return [s * 0.285, 0.305 + Math.sin(t) * q, -0.10 + Math.cos(t) * q]; }, { ...o, slot: SL.DARK, flip: (s > 0) === !!f });
-      for (const k of [0, 1, 2]) { const t = k * Math.PI / 3 + 0.3; b.tube([[-0.262, 0.005, 0.005], [0.262, 0.005, 0.005]].map((r) => [...r, 0, 0, SL.STEEL]), 3, { ...o, shape: (p, _a, y) => { const q = p[2]; p[0] = s * 0.285; p[1] = 0.305 + Math.cos(t) * y + q; p[2] = -0.10 + Math.sin(t) * y; } }); }
-      b.tube([[0.0, 0.052, 0.052, 0, 0, SL.DARK], [0.012, 0.052, 0.052, 0, 0, SL.DARK]], 6, { ...o, capTop: true, shape: (p, _a, y) => { const x = p[0]; p[0] = s * (0.225 + y); p[1] = 0.056 + x; p[2] += 0.30; } });
-      b.box(s * 0.240, 0.69, 0.04, 0.045, 0.030, 0.30, { ...o, slot: SL.DARK });
-      b.box(s * 0.235, 0.56, -0.20, 0.022, 0.80, 0.022, { ...o, slot: SL.STEEL, faces: "xXzZ" });
-      b.box(s * 0.225, 0.28, 0.24, 0.020, 0.46, 0.020, { ...o, slot: SL.STEEL, faces: "xXzZ", tilt: -0.22 });
+      // Real tyre and handrim cross sections stay visible head-on.
+      const rim = (x, radius, width, slot) => b.patch(32, 6, (a, r) => {
+        const t = a * Math.PI * 2, u = r * Math.PI * 2, d = radius + width * Math.cos(u);
+        return [s * (x + width * Math.sin(u)), 0.305 + d * Math.cos(t), -0.10 + d * Math.sin(t)];
+      }, { ...o, slot, flip: s < 0 });
+      rim(0.285, 0.285, 0.020, SL.DARK);
+      rim(0.285, 0.266, 0.007, SL.STEEL);
+      rim(0.318, 0.242, 0.010, SL.HANDRIM);
+      b.tube([[0.0, 0.036, 0.036, 0, 0, SL.DARK], [0.046, 0.034, 0.034, 0, 0, SL.DARK]], 10, {
+        ...o, capTop: true, capBottom: true, shape: (p, _a, y) => {
+          const x = p[0]; p[0] = s * 0.285 + y - 0.023; p[1] = 0.305 - x; p[2] -= 0.10;
+        },
+      });
+      for (let k = 0; k < 6; k++) {
+        const t = k * Math.PI / 6 + 0.3, cs = Math.cos(t), sn = Math.sin(t);
+        b.tube([-0.267, 0.267].map(y => [y, 0.0025, 0.0025, 0, 0, SL.SPOKE]), 4, {
+          ...o, shape: (p, _a, y) => {
+            const q = p[2];
+            p[0] += s * 0.285;
+            p[1] = 0.305 + cs * y - sn * q;
+            p[2] = -0.10 + sn * y + cs * q;
+          },
+        });
+        if (k % 2) continue;
+        // A bent bracket joins each end of the spoke to the smaller push rim.
+        for (const f of [-1, 1]) b.tube([0, 1].map(y => [y, 0.006, 0.006, 0, 0, SL.SPOKE]), 4, {
+          ...o, shape: (p, _a, y) => {
+            const q = p[2], r = f * (0.275 - 0.033 * y) - p[0] * s;
+            p[0] = s * (0.285 + 0.033 * y);
+            p[1] = 0.305 + cs * r - sn * q;
+            p[2] = -0.10 + sn * r + cs * q;
+          },
+        });
+      }
+      // Front fork, footplate supports and axle tie the casters
+      // and drive wheels back to the frame under the cushion.
+      b.tube([[0.0, 0.053, 0.053, 0, 0, SL.DARK], [0.024, 0.053, 0.053, 0, 0, SL.DARK]], 10, {
+        ...o, capTop: true, capBottom: true, shape: (p, _a, y) => {
+          const x = p[0]; p[0] = s * 0.211 + y - 0.012; p[1] = 0.054 - x; p[2] += 0.23;
+        },
+      });
+      const frame = { ...o, slot: SL.STEEL };
+      b.box(s * 0.231, 0.111, 0.23, 0.018, 0.134, 0.026, frame);
+      b.box(s * 0.225, 0.412, 0.205, 0.022, 0.53, 0.022, { ...frame, tilt: -0.094 });
+      b.box(s * 0.225, 0.312, 0.015, 0.024, 0.025, 0.405, frame);
+      b.box(s * 0.20, 0.202, 0.245, 0.019, 0.25, 0.019, { ...frame, tilt: -0.42 });
+      b.box(s * 0.22, 0.442, 0.0, 0.026, 0.026, 0.43, frame);
+      b.box(s * 0.230, 0.69, 0.032, 0.048, 0.030, 0.36, { ...o, slot: SL.DARK });
+      b.box(s * 0.225, 0.62, -0.198, 0.022, 0.64, 0.024, frame);
+      b.box(s * 0.225, 0.936, -0.261, 0.030, 0.030, 0.136, { ...o, slot: SL.DARK });
     }
+    b.box(0, 0.305, -0.10, 0.59, 0.031, 0.03, { ...o, slot: SL.STEEL });
     b.box(0, 0.455, 0.0, 0.44, 0.045, 0.40, { ...o, slot: SL.CLOTH });
     b.box(0, 0.70, -0.20, 0.44, 0.42, 0.025, { ...o, slot: SL.CLOTH, tilt: -0.08 });
-    b.box(0, 0.085, 0.36, 0.36, 0.018, 0.14, { ...o, slot: SL.STEEL, faces: "YZz" });
+    b.box(0, 0.091, 0.385, 0.414, 0.018, 0.25, { ...o, slot: SL.STEEL, faces: "YZz" });
     return b.build();
   },
   blanket() {
@@ -531,9 +632,56 @@ export const CROWD_GLSL = Object.freeze({
   pars: /* glsl */ `
 #ifndef CROWD_PARS
 #define CROWD_PARS
+${HAZARD_PARS}
 uniform vec4 uCrowdCars[4];
 uniform vec4 uCrowdCarVel[4];
 uniform vec4 uCrowdClear[2];
+uniform vec4 uCrowdLook;  // world point and sight range, independent of the local escape area
+uniform vec4 uCrowdBeat;  // age, duration, signed strength, event seed
+// A turn of the head precedes the hands. Friends notice one another, then react and
+// sit back down in their own time. x: gaze, y: gesture, z: room for cheers, w: gesture choice.
+vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
+  action = vec3(0.0);
+  vec4 cue = uCrowdBeat;
+  vec4 rest = vec4(0.0, 0.0, 1.0, 0.0);
+  if (uCrowdLook.w <= 0.0) return rest;
+  float d = distance(at, uCrowdLook.xyz), far = d / uCrowdLook.w;
+  if (far >= 1.0) return rest;
+  float section = fract(dot(floor(at.xz / 9.0), vec2(0.3183, 0.6719)) + cue.w * 7.17);
+  float group = mix(section, fract(friends * 19.37 + cue.w * 3.97), 0.64);
+  vec4 own = fract(seed * vec4(47.71, 23.63, 39.23, 53.87) + cue.w * vec4(5.39, 7.81, 4.17, 3.43));
+  bool alarm = cue.z < 0.0;
+  float wait = 0.04 + d / 315.0 + (alarm ? 0.27 : 0.48) * group + (alarm ? 0.23 : 0.39) * own.x;
+  float age = cue.x - wait, hold = cue.y * (0.60 + 0.41 * own.y + 0.13 * group - 0.13 * far);
+  float near = 1.0 - smoothstep(0.72, 1.0, far);
+  float see = near * smoothstep(0.0, 0.23 + 0.16 * own.z, age) * (1.0 - smoothstep(hold, hold + 0.72, age));
+  float effort = 0.50 + 0.40 * (1.0 - group) + 0.42 * own.w - 0.41 * far;
+  float hands = near * smoothstep(0.10, 0.46 + 0.25 * own.w, age)
+    * (1.0 - smoothstep(hold * (alarm ? 0.34 : 0.76), hold + 0.27, age));
+  if (alarm) {
+    // Turn first, then lower what is in hand and get the feet under
+    // the body. A quick glance is not the clock for standing up.
+    float start = 0.15 + 0.24 * own.z;
+    float rise = smoothstep(start, start + 0.71 + 0.36 * own.w, age);
+    action.x = rise * (1.0 - smoothstep(hold * 0.62, hold + 0.35, age))
+             * smoothstep(0.18, 0.60, -cue.z * effort * near);
+    action.z = wait + hold + 0.32;
+    action.y = near * smoothstep(0.0, 0.51 + 0.23 * own.x, age)
+             * (1.0 - smoothstep(hold, hold + 0.87, age));
+  }
+  float pulse = hands * effort * (cue.z == 0.0 ? -0.49 : cue.z);
+  // The broadcast cheer can last longer than this person's burst. Some
+  // neighbours keep watching, while their friends are still on their feet.
+  float support = 0.19 + 0.81 * smoothstep(0.17, 0.60, 0.50 * (1.0 - group) + 0.64 * own.z - 0.20 * far);
+  if (cue.z > 0.0) pulse *= support;
+  float join = mix(0.13, support, hands);
+  join = mix(join, 1.0, smoothstep(hold + 0.7, hold + 2.2, age));
+  return vec4(alarm ? see : 0.0, pulse, cue.z > 0.0 ? mix(1.0, join, near) : 1.0 - see, own.z);
+}
+vec4 crowdResponse(vec3 at, float seed, float friends) {
+  vec3 timing;
+  return crowdResponse(at, seed, friends, timing);
+}
 vec4 crowdNearestCar(vec3 p, float seed) {
   float delay = 0.08 + 0.34 * fract(seed * 57.31);
   vec4 best = vec4(0.0, -9999.0, 0.0, 1e5);
@@ -583,6 +731,10 @@ const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags s
 
 const CROWD_VERTEX = /* glsl */ `
 ${CROWD_GLSL.pars}
+#ifndef CROWD_FAR
+${LIP_GLSL}
+${GRASP_GLSL}
+#endif
 attribute vec2 aUv;
 attribute vec4 aPart;
 attribute vec4 iA;
@@ -599,7 +751,6 @@ uniform float uCrowdShock;
 uniform float uCrowdNight;
 uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
-uniform vec4 uCrowdLook;
 uniform vec4 uCrowdMourn;
 uniform vec4 uCrowdGlad;   // x, z, how far, how much: the driver has climbed out unhurt
 uniform vec4 uCrowdZone[2];
@@ -630,12 +781,19 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 vec4 gArmL, gArmR;
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
-float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut;
+float gFile = 0.0, gBite = 0.0;
+float gTrackShot = 0.0, gViewYaw = 0.0;
+float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
+float gTuck = 0.0;
+float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut, gRecord, gSip;
 // The near pose and the objects carried by its hands share the same joints.
 // No additional pose buffers. The far ribbons keep their inexpensive motion.
 float gCurl = 0.0;
 #ifndef CROWD_FAR
 vec2 gReach, gShrug, gGrip;
+vec2 gLap = vec2(0.0);
+vec3 gHands;
+float gJoin = 0.0, gBrowse = 0.0;
 bool gClose = false;
 #endif
 
@@ -654,7 +812,9 @@ void crowdDrive(float seed, int fl, float scl) {
   if (holder) wp += row * ((iB.y - 0.5) * ${2 * BANNER_HALF});
   float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
-  float cheer = max(uCrowdCheer, 0.0), hush = clamp(-uCrowdCheer, 0.0, 1.0);
+  vec3 timing;
+  vec4 response = crowdResponse(wp, seed, holder ? seed : iB.y, timing);
+  float cheer = max(max(uCrowdCheer, 0.0) * response.z, response.y), hush = clamp(-uCrowdCheer, 0.0, 1.0);
   // Somebody has been badly hurt: silence spreads from there, and after a while people sit down.
   float mourn = clamp(uCrowdMourn.w, 0.0, 1.0) * (1.0 - smoothstep(uCrowdMourn.z - 16.0, uCrowdMourn.z, distance(wp.xz, uCrowdMourn.xy) + 12.0 * h5));
   hush = max(hush, mourn); cheer *= 1.0 - mourn;
@@ -683,23 +843,28 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   look /= wSum;
 
-  wp = iA.xyz; // danger and clearance always use the person's actual seat
+  wp = iA.xyz; // danger and clearance use this spectator's own row anchor
   // Each row shares some urgency. Keep the variation in translation between
   // adjacent seats small enough for people to keep their order. Flinches,
   // posture, arm drive and step length are independent for each spectator.
   float duck = 0.0, run = 0.0, afraid = 0.0, shift = 0.0, side = 1.0, away = 1.0, speed = 0.0;
+  float wheelReady = 0.0;
   for (int i = 0; i < 2; i++) {
     vec4 P = uCrowdZone[i], K = uCrowdZoneK[i];   // amount, age, rate of return
     if (K.x < 0.004 || P.w < 0.1) continue;
     vec3 rel = wp - P.xyz;
     float d = length(rel.xz), du = dot(rel, row), perp = abs(dot(rel, fwd));
     if (d >= P.w) continue;
-    float rowBeat = abs(fract(perp * 0.337 + abs(du) * 0.017) * 2.0 - 1.0);
-    float start = max(0.0, d - 6.0) / 15.0;
+    // A turning row cannot absorb the same delay per seat as people
+    // on the grass. Keep the independent flinch and step clocks.
+    float rowBeat = abs(fract(perp * 0.337 + abs(du) * (openGround ? .017 : .004)) * 2.0 - 1.0);
+    float start = max(0.0, d - 6.0) / (openGround ? 15.0 : 38.0);
     float age = K.y - start, flinch = age - 0.06 - 0.35 * h1;
     float alarm = (1.0 - smoothstep(P.w * 0.55, P.w, d)) * min(K.x, 1.0);
-    float reach = min(P.w * 0.25, 6.4) * (1.0 - d / P.w) * (1.0 - smoothstep(4.0, 11.0, perp));
-    float ready = 0.58 + 0.52 * rowBeat + (h2 - 0.5) * 0.15 / max(1.0, reach);
+    // In fixed seating a startled sidestep yields room to the next
+    // seat. The car and fire clearance pass below still takes priority.
+    float reach = min(P.w * (openGround ? 0.25 : 0.16), 6.4) * (1.0 - d / P.w) * (1.0 - smoothstep(4.0, 11.0, perp));
+    float ready = 0.58 + 0.52 * rowBeat + (h2 - 0.5) * (openGround ? 0.15 : 0.062) / max(1.0, reach);
     float duration = 0.51 + reach / mix(3.95, 2.23, rowBeat);
     float u = clamp((age - ready) / duration, 0.0, 1.0);
     float out1 = u * u * (3.0 - 2.0 * u);
@@ -707,6 +872,15 @@ void crowdDrive(float seed, int fl, float scl) {
     float homeAt = 0.065 + 0.12 * rowBeat;
     float h = clamp((K.x - homeAt) / 0.73, 0.0, 1.0);
     float hold = h * h * (3.0 - 2.0 * h), s = reach * hold * out1;
+    // Use the row's reaction delay to take the rims before the first
+    // turn. Arms follow the same clock home as the danger recedes.
+    if (wheels) {
+      float prepare = clamp((age - 0.018) / (ready - 0.030), 0.0, 1.0);
+      // The return displacement is already eased. Use the remaining
+      // alarm directly so the wrists can settle after the wheels stop.
+      float release = smoothstep(0.03, homeAt + 0.08, K.x);
+      wheelReady = max(wheelReady, min(prepare, release) * smoothstep(0.0, 0.08, reach));
+    }
     if (s > shift) {
       side = du >= 0.0 ? 1.0 : -1.0;
       shift = s;
@@ -714,25 +888,42 @@ void crowdDrive(float seed, int fl, float scl) {
     }
     afraid = max(afraid, alarm * smoothstep(0.0, 0.2, flinch));
   }
-  // An approaching car or damaged seating sets a hard deadline. Everyone
+  // An approaching car, damaged seating or fire sets a hard deadline. Everyone
   // clears the original radius, with a different push and recovery per row.
   float inside = 0.0;
-  for (int i = 0; i < 4; i++) {
-    vec4 C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+  for (int i = 0; i < 4 + uCrowdHeatN; i++) {
+    vec4 C;
+    if (i < 4) C = i < 2 ? uCrowdClear[i] : uCrowdEvac[i - 2];
+    else {
+      if (abs(wp.y - uCrowdHeatInfo[i - 4].x) > 2.8) continue;
+      C = uCrowdHeat[i - 4];
+    }
     if (C.w < 0.004) continue;
     vec2 rel = wp.xz - C.xy;
-    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
+    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz);
+    // Include both the seat and passing line, even halfway through the turn.
+    if (!openGround) perp -= clamp(perp, -${ROW_FORWARD}, ${SEAT_SETBACK});
+    float rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
     if (rr < 0.1) continue;
-    float S = 3.4 * rr + 0.5, l = abs(du);
+    // On grass the path also goes 0.3 m uphill per metre sideways. If the
+    // hazard is behind us that first step can otherwise run into the fire.
+    if (openGround && i >= 4 && perp > 0.0)
+      rr = (0.30 * perp + sqrt(rr * rr + 0.09 * C.z * C.z)) / 1.09;
+    // A stationary fire allows more of the row to make room for the
+    // evacuees. Keep shoulder spacing and don't send everyone at once.
+    float S = (i >= 4 ? 6.2 : 3.4) * rr + 0.5, l = abs(du);
     float full = (rr * 1.05 + 0.2) * max(1.0 - l / S, 0.0);
     float beat = abs(fract(perp * 0.381) * 2.0 - 1.0);
     float span = 0.66 + 0.085 * beat;
     float u = clamp((C.w - 0.173 * beat - (h1 - 0.5) * 0.058 / max(1.0, full)) / span, 0.0, 1.0);
     float s = full * u * u * (3.0 - 2.0 * u);
+    if (wheels) wheelReady = max(wheelReady, min(smoothstep(0.0, 0.08, full),
+                                                clamp(C.w / (0.135 + 0.17 * beat), 0.0, 1.0)));
     if (s > shift) {
       side = du >= 0.0 ? 1.0 : -1.0;
       shift = s;
-      speed = uCrowdRates[i] * full * 6.0 * u * (1.0 - u) / span;
+      float rate = i < 4 ? uCrowdRates[i] : uCrowdHeatInfo[i - 4].y;
+      speed = rate * full * 6.0 * u * (1.0 - u) / span;
     }
     afraid = max(afraid, C.w * (1.0 - smoothstep(rr, rr * 2.4, l)) * 0.7);
     inside = max(inside, step(l, rr) * smoothstep(0.93, 1.0, C.w) * (1.0 - smoothstep(rr * 0.86, rr * 0.97, l + shift)));
@@ -748,13 +939,18 @@ void crowdDrive(float seed, int fl, float scl) {
   // Past the end of the row they have left.
   gGone = max(gGone, smoothstep(0.0, 0.7, abs(iD.y + side * shift) - iD.z) * step(0.3, shift));
   run = smoothstep(0.04, 1.12, abs(speed));
+  // A fast start can reach full stride while still above the seat pan.
+  // Blend the rise and pivot over the first step, in either direction.
+  float stepOut = clamp(shift / 0.28, 0.0, 1.0);
+  if (!openGround && !wheels) run = min(run, stepOut);
   away = speed < 0.0 ? -1.0 : 1.0;
   duck *= 1.0 - run;
 
   // ---- Shock and hush
-  float shock = clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8) * (1.0 - duck);
+  float shock = uCrowdLook.w > 0.0 ? clamp(-response.y, 0.0, 1.2) : clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8);
+  shock *= 1.0 - duck;
   shock = max(shock * (1.0 - glad), hush * 0.55 * step(h8, 0.55));
-  float still = max(hush, clamp(shock * 1.3, 0.0, 1.0));
+  float still = max(response.x, max(hush, clamp(shock * 1.3, 0.0, 1.0)));
 
   // ---- Stadium wave (main stand)
   vec2 wr = wp.xz - uCrowdWaveAxis.xy;
@@ -768,26 +964,57 @@ void crowdDrive(float seed, int fl, float scl) {
   float env = smoothstep(0.0, 0.09, ef) * (1.0 - smoothstep(0.91, 1.0, ef));
   float cEp = t / 11.0 + iB.y * 9.0, cf = fract(cEp);     // friends share iB.y, so they talk to each other
   float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
-  float busy = step(eh, 0.20) * env;
+  // The case belongs to one person, including the quiet moments
+  // between checking times and looking up to watch a passing car.
+  bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
+             && fract(seed * 59.83) < .32;
+  float busy = mobile ? step(eh, .51) * env : 0.0;
   float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
-  busy *= (1.0 - up) * quiet;
+  // The eyes move first. Use the slower hand clock for lowering a
+  // timing screen even if this spectator starts filming later.
+  float putAway = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0
+    ? (1.0 - max(hush, timing.y)) * (1.0 - afraid) * (1.0 - wave) : quiet;
+  busy *= (1.0 - up) * putAway;
   chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
   if (holder) { busy = 0.0; chatWindow = 0.0; }
-  float phoneLow = busy * step(0.10, eh), eat = busy * step(eh, 0.10);
-  if ((fl & ${F.CUP}) != 0) { eat = max(eat, busy); phoneLow = 0.0; }
+  // Most people are watching the track. Food stays in its owner's hand
+  // between bites. Vary the wait, look down, lift, pause and recovery.
+  bool serving = (fl & ${F.CUP}) != 0;
+  float meal = t / (13.0 + 13.0 * h5) + 29.1 * h7;
+  float pickUp = fract(meal) * (13.0 + 13.0 * h5);
+  float pause = 1.54 + 0.90 * fract(seed * 197.2 + floor(meal) * 0.618);
+  float attention = 0.0;
+  gSip = 0.0;
+  if (serving) {
+    attention = smoothstep(0.0, 0.32, pickUp) * (1.0 - smoothstep(0.71, 1.28, pickUp));
+    gSip = smoothstep(0.21, 1.13, pickUp) * (1.0 - smoothstep(pause, pause + 0.87, pickUp));
+    float lower = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? max(timing.y, hush) : smoothstep(0.0, 0.62, still);
+    float free = (1.0 - lower) * (1.0 - smoothstep(0.0, 0.38, max(afraid, shift)));
+    gSip *= free;
+    attention *= free;
+    // The fingers stay on the sleeve as the bite comes away. A small
+    // push from the bottom exposes the next bite before the next lift.
+    float untilLift = 13.0 + 13.0 * h5 - pickUp;
+    gBite = smoothstep(pause + .025, pause + .31, pickUp) * smoothstep(.03, .67, untilLift);
+    busy = max(gSip, attention);
+    chatWindow *= 1.0 - busy;
+  }
+  float phoneLow = (fl & ${F.CUP | F.FLAG | F.UMBRELLA | F.BANNER}) != 0 ? 0.0 : busy;
 
   // ---- Excitement
-  float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
+  float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 * response.z : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
   yellow = max(yellow, glad);
   float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
   float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
   float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
-  seatRise = max(seatRise, smoothstep(0.12 + eager, 0.36 + eager, passing * 0.55 * yellow * (1.0 - still) + cheer * 0.85));
+  seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, passing * .55 * yellow * (1.0 - still) + cheer * .85));
   seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
-  seatRise = max(seatRise, smoothstep(0.18, 0.60, shock + 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
+  float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
+  seatRise = max(seatRise, max(alarmRise, 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
   float crouch = duck;
-  seatRise = max(seatRise, max(run, step(0.25, shift) * smoothstep(0.25, 0.7, shift)));
+  // Stay up while waiting in the row. Settle only back over one's own pan.
+  seatRise = max(seatRise, max(run, openGround ? smoothstep(0.25, 0.7, shift) : stepOut));
   if (wheels) { seatRise = 0.0; act *= 0.8; }
   float flagAction = (fl & ${F.FLAG}) != 0 ? (1.0 - still * 0.75) * (1.0 - afraid) * (1.0 - smoothstep(0.0, 0.6, gPut)) : 0.0;
   if (flagAction > 0.0) seatRise = max(seatRise, smoothstep(0.1, 0.3, excite));
@@ -801,20 +1028,29 @@ void crowdDrive(float seed, int fl, float scl) {
   float carYaw = atan(dl.x, dl.z), carPitch = -atan(dl.y, length(dl.xz) + 1e-4);
   float behind = 1.0 - smoothstep(2.0, 2.7, abs(carYaw));
   float ly = mix(idleYaw, carYaw + (h7 - 0.5) * 0.10, onCar * behind), lp = mix(idlePitch, carPitch, onCar * behind);
-  // A crash holds everybody's eyes.
-  float stare = uCrowdLook.w * max(still, afraid) * (1.0 - run * 0.7) * step(0.08, h3);
-  if (stare > 0.003) {
-    vec3 cl = cRy(uCrowdLook.xyz - eye - gMove, -bodyYaw);
-    ly = mix(ly, atan(cl.x, cl.z), stare); lp = mix(lp, -atan(cl.y, length(cl.xz) + 0.5), stare);
-  }
   float partner = (fl & ${F.PARTNER_LEFT}) != 0 ? 1.0 : -1.0;
   ly = mix(ly, partner * 1.12, chatWindow); lp = mix(lp, 0.05 + 0.05 * sin(t * 2.3 + h1 * 9.0), chatWindow);
   ly = mix(ly, (h7 - 0.5) * 0.3, phoneLow); lp = mix(lp, 0.62, phoneLow);
+  if (serving) {
+    float glance = attention * (0.28 + 0.72 * h2);
+    ly = mix(ly, -0.16 - 0.08 * h1, glance);
+    lp = mix(lp, 0.39 + 0.16 * h6, glance);
+    ly = mix(ly, -0.08 + 0.17 * (h6 - 0.5), gSip * 0.94);
+    float eat = fract(seed * 53.71) < 0.38 ? 0.13 : -0.04;
+    lp = mix(lp, eat + 0.12 * (h2 - 0.5), gSip);
+  }
+  // Even a spectator outside the danger zone sees the crash. Keep watching
+  // through the next passing car, then ease back to the race or conversation.
+  float stare = response.x * (1.0 - run * 0.7) * (1.0 - gSip * gSip);
+  if (stare > 0.003) {
+    vec3 cl = cRy(uCrowdLook.xyz - eye - gMove, -bodyYaw);
+    ly = mix(ly, atan(cl.x, cl.z + 1e-5) + (h8 - 0.5) * 0.046, stare); lp = mix(lp, -atan(cl.y, length(cl.xz) + 0.5), stare);
+  }
   ly = clamp(ly, -1.9, 1.9);
 
   // ---- Trunk and legs. One set of numbers from sitting to standing, so that people get up.
   float hipSit = mode == 2 || mode == 3 ? 0.115 : (wheels ? 0.555 : 0.535) / scl;
-  float zStand = openGround ? 0.0 : 0.27 / scl, ground = openGround ? 1.0 : 0.0;
+  float zStand = openGround ? 0.0 : ${ROW_FORWARD} / scl, ground = openGround ? 1.0 : 0.0;
   float rising = sin(seatRise * 3.14159);
   float sway = sin(t * (0.45 + 0.4 * h1) + h2 * 20.0) * (1.0 - 0.7 * still);
   float bounce = act * seatRise * (0.5 + 0.5 * sin(t * (7.0 + 2.0 * h1) + h2 * 6.28)) * smoothstep(0.5, 1.1, excite);
@@ -826,6 +1062,11 @@ void crowdDrive(float seed, int fl, float scl) {
   float zFoot = mix(openGround ? 0.50 : (wheels ? 0.40 : 0.335 + 0.05 * h4) / scl, zStand + 0.01, seatRise);
   gAnkL = vec3(apart, reach, zFoot);
   gAnkR = vec3(-apart, reach, zFoot + (h4 - 0.5) * mix(0.10, 0.07, seatRise));
+  if (wheels) {
+    float footY = 0.100 / scl + 0.070;
+    gAnkL = vec3(0.098, footY, 0.272 / scl);
+    gAnkR = vec3(-0.098, footY, 0.265 / scl);
+  }
   gToe = vec2(0.0);
   gKneeOut = mix(openGround ? 0.35 : 0.22 + 0.25 * h6, 0.12, seatRise);
   float lean = mix(openGround ? 0.10 + 0.25 * h7 : h7 < 0.35 ? 0.34 : h7 < 0.75 ? 0.06 : -0.10, 0.02 + 0.05 * h7, seatRise);
@@ -848,18 +1089,12 @@ void crowdDrive(float seed, int fl, float scl) {
   else if (h8 < 0.62) { stdL = vec4(-0.10, 0.72, 1.60, 1.05); stdR = vec4(0.03, 0.10, 0.20, 0.1); }  // one hand on the hip
   gArmL = mix(sitL, stdL, seatRise);
   gArmR = mix(sitR, stdR, seatRise);
-  gFilm = 0.0;
+  gFilm = 0.0; gRecord = 0.0;
 
   // ---- Small habits
   float talk = sin(t * 3.1 + h1 * 20.0) * 0.5 + 0.5;
   gArmR = mix(gArmR, vec4(0.75, 0.15, 1.35 - 0.5 * talk, 0.10), chatWindow * step(0.45, h2) * 0.9);
-  gArmL = mix(gArmL, vec4(0.55, 0.02, 1.52, 0.52), phoneLow);
-  gArmR = mix(gArmR, vec4(0.60, 0.02, 1.48, 0.46), phoneLow);
-  if ((fl & ${F.CUP}) != 0) gArmR = mix(gArmR, vec4(0.42, 0.10, 1.38, 0.35), 1.0 - max(act, still * 0.5));
-  float sip = smoothstep(0.35, 0.8, sin(t * 0.9 + h4 * 20.0));
-  gArmR = mix(gArmR, mix(vec4(0.55, 0.08, 1.45, 0.45), vec4(1.18, 0.04, 2.15, 0.52), sip), eat);
-  lp -= 0.10 * eat * sip;
-
+  gFilm = mobile ? 1.0 : 0.0;
   // ---- Joy: clap, both arms up, fist, filming, pointing. The choice lasts a few seconds.
   float jp = t / (4.5 + 3.0 * h6) + h1 * 7.0, jf = fract(jp), jh = cHash(floor(jp) + 31.0, seed);
   float jenv = act * smoothstep(0.0, 0.10, jf) * (1.0 - smoothstep(0.92, 1.0, jf));
@@ -867,9 +1102,16 @@ void crowdDrive(float seed, int fl, float scl) {
   float beat = sin(bp) * vigour, pump = sin(pp) * vigour, fore = sin(pp - 1.0) * vigour, off = sin(pp - 0.5 - h3) * vigour, half2 = sin(pp * 0.5 + h5 * 6.28);   // the forearms come after the shoulders, left and right not together
   gTwist += 0.08 * jenv * half2; gRoll += 0.030 * jenv * sin(pp * 0.5 + 0.8 + h5 * 6.28); gBend += jenv * (0.030 * sin(pp - 0.4) - 0.03); lp += 0.05 * jenv * sin(pp - 1.2);
   vec4 aL = vec4(1.02, 0.02, 1.55, 0.40 + 0.15 * beat), aR = aL;
-  if (jh > 0.74) {
-    if (jh < 0.90) { aL = vec4(1.22, 0.0, 1.45, 0.62); aR = vec4(1.42, 0.0, 1.12, 0.38); gFilm = jenv; }
-    else { aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.08, 0.0); }
+  if (mobile && jh < .51) {
+    // Some film the race. The other hand stays down instead of
+    // clapping through the case or floating beside its bottom edge.
+    float shot = smoothstep(.04, 1.1, cheer);
+    float window = smoothstep(0.0, .245, jf) * (1.0 - smoothstep(.735, 1.0, jf));
+    gTrackShot = window * shot * (1.0 - still) * (1.0 - afraid);
+    gViewYaw = clamp(ly, -.68, .68);
+    aL = vec4(0.09 + 0.13 * h3, 0.13, 0.34 + .42 * h5, .16);
+  } else if (jh > 0.74) {
+    aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0);
   } else if (jh > 0.36) {
     float hi = mix(0.62, 1.0, seatRise);
     if (jh < 0.58) { aL = vec4(2.68 * hi + 0.20 * pump, 0.135 + 0.061 * half2, 0.36 + 0.24 * fore, 0.0); aR = vec4(2.68 * hi + 0.18 * off, 0.135 - 0.061 * half2, 0.36 + 0.22 * sin(pp - 1.5 - h3) * vigour, 0.0); }
@@ -884,24 +1126,25 @@ void crowdDrive(float seed, int fl, float scl) {
   float rightUp = smoothstep(.06, .79, wave - .2 * h7) * (h2 > .88 ? .1 : 1.0);
   gArmL = mix(gArmL, vec4(2.44 + .28 * h5 + .14 * pump, .09 + .05 * half2, .30 + .11 * fore, .11), leftUp);
   gArmR = mix(gArmR, vec4(2.39 + .31 * h8 + .14 * off, .10 - .045 * half2, .34 + .10 * off, .09), rightUp);
-  if (flagAction > 0.0) {
-    float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
-    gArmR = mix(gArmR, mix(vec4(0.90, 0.15, 1.10, 0.20), vec4(2.35 + 0.22 * wv, 0.11 + 0.095 * wv, 0.42, 0.0), smoothstep(0.05, 0.4, excite)), flagAction);
-  }
   gHold = (1.0 - smoothstep(0.1, 0.4, afraid)) * (1.0 - smoothstep(0.75, 1.0, gPut));        // flags and banners are dropped when there is danger
   if (holder) {
     float high = smoothstep(0.10, 0.45, excite + 0.18 * sin(t * 0.23 + h1 * 20.0)) * (1.0 - still), b1 = 0.05 * sin(t * 1.7 + h2 * 6.28);
-    // End the lift in front of the brim. An elbow straight above the head
-    // lets the dangling cloth fall back through the face and forearm.
-    vec4 grip = mix(vec4(0.99 + b1, 0.055, 1.07, 0.0), vec4(2.49 + b1, 0.055, 0.30, 0.0), high);
-    grip = mix(grip, vec4(0.94, 0.055, 0.42, 0.0), smoothstep(0.0, 0.5, gPut));
+    // Lift along the face, rather than sweeping an outstretched arm
+    // through the row in front. Solve shoulder and elbow for the hand
+    // on the hem. Leave room for cap brims as the bottom edge rises.
+    float height = mix(-.115, .458, high) + .34 * b1;
+    float forward = .337 + .021 * high - .28 * b1;
+    float arm = C_FARM + .045;
+    float reach2 = height * height + forward * forward;
+    float bend = acos(clamp((reach2 - C_UARM * C_UARM - arm * arm) / (2.0 * C_UARM * arm), -.995, .995));
+    float raise = atan(forward, -height) - atan(arm * sin(bend), C_UARM + arm * cos(bend));
+    vec4 grip = vec4(raise, .055, bend, 0.0);
     gFilm = 0.0;
     gArmL = mix(gArmL, grip, gHold); gArmR = mix(gArmR, grip, gHold);
     float free = 1.0 - gHold;
     gTwist *= free; gTurn *= free; gRoll *= free; gBend = mix(gBend, 0.02, gHold); gHip.x *= free; bodyYaw = mix(bodyYaw, yaw, gHold);
   }
   float rainy = (fl & ${F.UMBRELLA}) != 0 ? smoothstep(0.25, 0.45, uCrowdWet) * (1.0 - afraid) : 0.0;
-  gArmR = mix(gArmR, vec4(0.78, 0.04, 1.72, 0.30), rainy);
 
   // ---- Horror: hands to the head or the mouth, a pointing arm, or just frozen.
   float g1 = smoothstep(0.16, 0.50, shock) * (holder ? 0.0 : 1.0) * (1.0 - rainy);
@@ -915,10 +1158,61 @@ void crowdDrive(float seed, int fl, float scl) {
                       : vec4(2.05 + 0.19 * h6, 0.47, 2.06 + 0.12 * h8, 0.60);
   }
 #endif
-  if (h7 < 0.17) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
-  else if (h7 < 0.37) { gArmR = mix(gArmR, mouth, g1); gArmL = mix(gArmL, h1 < 0.4 ? mouth + vec4(-0.04, 0.0, 0.02, 0.04) : vec4(0.50, 0.04, 1.70, 1.15), g1); }
-  else if (h7 < 0.43) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
+  float gesture = fract(h7 + response.w);
+  // A few raise their hands. Most follow the scene with their eyes
+  // and shoulders. Let a flinch subside well before the gaze does.
+  if (uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0) {
+    float hold = 1.13 + 1.98 * fract(seed * 37.31 + response.w);
+    float easeOff = smoothstep(hold, hold + .72 + .51 * h3, uCrowdBeat.x);
+    g1 *= mix(gesture < .43 ? 1.0 - easeOff : 0.0, 1.0, smoothstep(0.0, .11, afraid));
+  }
+  if (gesture < 0.078) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
+  else if (gesture < .235) {
+    if (h1 < .49 || mobile || serving) gArmL = mix(gArmL, mouth, g1);
+    else gArmR = mix(gArmR, mouth, g1);
+  }
+  else if (gesture < 0.29 && mourn < 0.01) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
   gBend -= 0.10 * g1 * step(0.3, uCrowdShock);
+
+  // Looking up happens first. One person may reach for a phone while
+  // friends put hands to faces. Decide once per seat and incident, never
+  // on an animation loop. A clear row and a forward view are prerequisites.
+  float fetch = 0.0, aim = 0.0;
+  if (uCrowdBeat.z < -0.65 && uCrowdLook.w > 0.0 && response.x > 0.01 &&
+      mobile) {
+    vec3 sight = cRy(uCrowdLook.xyz - eye, -bodyYaw);
+    float d = length(sight), reach = d / uCrowdLook.w;
+    float forward = sight.z / max(0.01, length(sight.xz));
+    vec4 own = fract(seed * vec4(67.17, 29.39, 93.67, 157.29) + uCrowdBeat.w * vec4(3.51, 4.13, 2.31, 7.17));
+    float chance = (uCrowdBeat.z < -0.9 ? 0.36 : 0.14) * (1.0 - smoothstep(0.12, 0.82, reach))
+                 * smoothstep(0.38, 0.78, forward) * smoothstep(5.0, 14.0, d);
+    if (own.x < chance) {
+      float start = 0.65 + 1.67 * own.y + d / 218.0;
+      float stop = min(start + 2.25 + 4.85 * own.w, uCrowdBeat.y * (0.69 + 0.30 * h4));
+      // Finish putting the case away within this spectator's own glance.
+      // Otherwise the fading gaze and the elbow animation both lower
+      // the arm at once and the wrist races back to the pocket.
+      float phase = min(uCrowdBeat.x - start, min(stop + 1.29, timing.z) - uCrowdBeat.x) / (1.83 + 0.38 * own.z);
+      float safe = 1.0 - smoothstep(0.01, 0.26, max(max(max(afraid, shift), max(duck, run)), max(mourn, glad)));
+      fetch = smoothstep(0.0, 0.32, phase) * safe;
+      aim = smoothstep(0.27, 1.0, phase) * safe;
+    }
+  }
+  if (mobile) {
+    // Hang at the hip when standing. Tuck the elbow and clear the
+    // knee when seated. Both the case and the fingers travel together.
+    vec4 pocket = mix(vec4(.36, .16, 1.32, .29), vec4(.035, .19, .39, .16), seatRise);
+    pocket = mix(pocket, vec4(.60, .02, 1.48, .46), phoneLow);
+    float correction = 0.018 * sin(2.3 * t + 41.0 * h2);
+    vec4 take = vec4(0.99 + 0.27 * h7 + correction, 0.04, 1.72 - 0.07 * h7 + 0.10 * h1, 0.29 + 0.17 * h5);
+    float lift = max(aim, gTrackShot);
+    gArmR = mix(pocket, take, lift);
+    vec4 rest = mix(sitL, vec4(0.08 + v * 0.4, 0.05, 0.34 + 0.24 * h6, 0.20), seatRise);
+    gArmL = mix(gArmL, rest, fetch);
+    ly = mix(ly, gTwist + gTurn - 0.12 + h5 * 0.09, aim * 0.88);
+    lp = mix(lp, 0.20 - 0.18 * h7, aim * 0.89);
+    gRecord = aim;
+  }
 
   // ---- Duck, then go.
   vec4 coverHead = vec4(2.07 + 0.23 * h4, 0.21 + 0.25 * h5, 1.88 + 0.21 * h6, 0.60);
@@ -932,7 +1226,9 @@ void crowdDrive(float seed, int fl, float scl) {
     vec4 crown = vec4(2.10 + 0.26 * h4, 0.39 + 0.17 * h5, 1.96 + 0.17 * h6, 0.55 + 0.11 * h8);
     vec4 ear = vec4(1.38 + 0.16 * h3, 0.26 + 0.20 * h7, 2.49 + 0.10 * h4, 0.18);
     vec4 guard = vec4(1.19 + 0.24 * h5, 0.22, 1.91 + 0.27 * h2, 0.39 + 0.15 * h6);
-    vec4 brace = vec4(0.47 + 0.40 * h7, 0.13 + 0.17 * h5, 0.41 + 0.45 * h6, 0.22);
+    vec4 brace = vec4(.47 + .40 * h7, .13 + .17 * h5, .41 + .45 * h6, .22);
+    // Keep the forearm over the lap while the spectator ducks.
+    if (!openGround && !wheels) brace = vec4(.63 + .23 * h7, .16 + .13 * h5, 1.68 + .31 * h6, .28);
     float reflex = fract(h1 + h6);
     vec4 a = reflex < 0.40 ? ear : reflex < 0.67 ? guard : crown;
     vec4 b = reflex < 0.22 ? ear : reflex < 0.73 ? brace : reflex < 0.87 ? ear : crown;
@@ -943,21 +1239,27 @@ void crowdDrive(float seed, int fl, float scl) {
     gTwist += lead * (0.10 + 0.08 * h4) * crouch;
     gRoll += lead * (0.06 + 0.06 * h6) * crouch;
     // A more distant observer tenses up but can remain in their seat.
-    if (h7 > 0.43 && h7 < 0.68) {
+    if (gesture >= .29 && gesture < .43) {
       float watch = g1 * (1.0 - crouch);
       vec4 concern = h4 < 0.34 ? ear : mouth;
-      gArmL = mix(gArmL, concern, left * watch);
-      gArmR = mix(gArmR, concern, (1.0 - left) * watch);
+      float freeHand = mobile || serving ? 1.0 : left;
+      gArmL = mix(gArmL, concern, freeHand * watch);
+      gArmR = mix(gArmR, concern, (1.0 - freeHand) * watch);
     }
     if (!openGround && !wheels) {
       // On stopping shoulder to shoulder keep the hands in front, until
       // there is room for the usual relaxed pose back at the seat.
-      float closeRow = smoothstep(0.08, 0.40, shift) * (1.0 - crouch);
-      vec4 tuck = vec4(0.42 + 0.22 * h5, 0.04, 0.57 + 0.81 * h3, 0.51);
-      vec4 watch = h8 < 0.29 ? ear : h8 < 0.60 ? vec4(0.60, 0.06, 1.66, 1.07)
-                           : vec4(0.76 + 0.24 * h6, 0.07, 1.48 + 0.75 * h7, 0.52);
-      gArmL = mix(gArmL, mix(tuck, watch, left), closeRow);
-      gArmR = mix(gArmR, mix(watch, tuck, left), closeRow);
+      float closeRow = smoothstep(0.0, 0.25, shift) * (1.0 - crouch);
+      // In a packed stand a relaxed arm can extend into the adjacent
+      // seat before its owner starts moving. Only gather low wrists.
+      float prepare = smoothstep(.01, .22, afraid) * g1 * (1.0 - crouch) * (1.0 - max(gFilm, fetch)) * (holder ? 0.0 : 1.0);
+      vec2 reach = 1.0 - smoothstep(vec2(0.25), vec2(0.70), vec2(gArmL.x, gArmR.x));
+      vec2 gather = max(vec2(closeRow), prepare * reach);
+      vec4 tuck = vec4(0.55 + 0.26 * h5, 0.06, 1.94 + 0.33 * h3, 0.46);
+      vec4 watch = h8 < 0.29 ? ear : h8 < 0.60 ? vec4(0.70, 0.06, 2.08, 0.75)
+                           : vec4(0.76 + 0.24 * h6, 0.07, 1.86 + 0.48 * h7, 0.52);
+      gArmL = mix(gArmL, mix(tuck, watch, left), gather.x);
+      gArmR = mix(gArmR, mix(watch, tuck, left), gather.y);
     }
     float tense = (0.008 + 0.013 * h3) * g1 * (1.0 - crouch);
     gShrug = (0.021 + 0.015 * first) * crouch + (0.63 + 0.37 * first) * tense;
@@ -973,6 +1275,9 @@ void crowdDrive(float seed, int fl, float scl) {
     if (jh > .58 && jh < .74) gGrip.y = mix(gGrip.y, .83, jenv * (1.0 - rightUp));
   }
 #endif
+  // A standing brace reaches through a seated person's knees. Fold
+  // towards the pads instead, keeping the right hand free to stow.
+  if (wheels) coverL = coverR = vec4(.24, .16, 1.18, .29);
   gArmL = mix(gArmL, coverL, crouch); gArmR = mix(gArmR, coverR, crouch);
   gBend = mix(gBend, mix(0.95, 0.75, seatRise) + 0.24 * (h3 - 0.5), crouch);
   gRoll += 0.21 * (h2 - 0.5) * crouch;
@@ -1009,9 +1314,13 @@ void crowdDrive(float seed, int fl, float scl) {
         vec2 liftArm = sidePhase * swing * (1.0 + bias * 0.21) + 0.09 * bias;
         vec2 flex = elbow + lag * (0.22 + 0.11 * h5) + bias * 0.22;
         if (!openGround) {
+          // A full running swing can put even the leading elbow in
+          // the back of the next person as the row compresses. Step
+          // sideways with a short, alternating arm carry.
+          liftArm = 0.42 * liftArm + 0.025;
           // Shorten the reach between seats by folding the elbow rather
           // than extending an open palm into the next person's back.
-          flex = 1.72 + 0.30 * drive + lag * (0.26 + 0.07 * h5) + bias * 0.17;
+          flex = 2.39 + 0.06 * drive + lag * (0.10 + 0.04 * h5) + bias * 0.11;
           driveL.yw = vec2(0.23 + 0.10 * h5, 0.08 + 0.045 * drive);
           driveR.yw = vec2(0.23 + 0.10 * h8, 0.08 + 0.045 * drive);
         }
@@ -1029,31 +1338,270 @@ void crowdDrive(float seed, int fl, float scl) {
       gArmL = mix(gArmL, push, run); gArmR = mix(gArmR, push, run);
     }
     float check = step(0.54, h7) * smoothstep(0.9, 2.0, shift) * (1.0 - smoothstep(2.0, 3.8, shift)) * step(0.0, speed);
-    gBend = mix(gBend, wheels ? 0.19 + 0.085 * s1 : 0.07 + drive * (0.12 + 0.13 * h8), run);
+    float leanRun = openGround ? 0.07 + drive * (0.12 + 0.13 * h8) : 0.05 + drive * (0.05 + 0.052 * h8);
+    gBend = mix(gBend, wheels ? 0.19 + 0.085 * s1 : leanRun, run);
     gTurn = mix(gTurn, direction * (1.57 + (openGround ? 0.29 * away : 0.0)) - (bodyYaw - yaw), run);
-    gTwist = mix(gTwist, (wheels ? 0.0 : 0.135 * s1) - direction * 0.24 * check, run);
+    float swingRun = openGround ? 0.135 : 0.055;
+    gTwist = mix(gTwist, (wheels ? 0.0 : swingRun * s1) - direction * (openGround ? 0.24 : 0.07) * check, run);
     gRoll = mix(gRoll, wheels ? 0.0 : -0.051 * c1, run);
 #ifndef CROWD_FAR
     if (gClose && !wheels) {
       gBend += run * (0.018 + 0.012 * h2) * s1 * c1;
       gRoll += run * 0.018 * s1;
+      if (!openGround) {
+        // Protect the near shoulder while turning across the row. Stay
+        // tucked until past the neighbour, then make room for arm drive.
+        float shield = run * (0.24 + 2.96 * (1.0 - run));
+        vec4 guard = vec4(.32 + .10 * h3, 0.11, 2.33 + .08 * h4, .08);
+        gArmL = mix(gArmL, guard, shield);
+        gArmR = mix(gArmR, guard, shield);
+      }
     }
 #endif
     ly = mix(ly, gTurn + (h4 - 0.5) * 0.25 - direction * 1.08 * check, run);
     lp = mix(lp, 0.03 + 0.14 * h5, run);
   }
+  if (wheels) {
+    // The chair turns out of its bay, holds its heading while stopped
+    // across the front row and rolls backwards on its return.
+    gTurn = -side * 1.570796 * smoothstep(0.0, ${TURN_END}, shift) - (bodyYaw - yaw);
+    // Clear the next riser with the rear tyre first. Wait for the footrest
+    // to swing past the front wall before completing standWheelAdvance.
+    gMove += fwd * (${TURN_LEAD} * smoothstep(0.04, 0.115, shift)
+                  + ${(ROW_FORWARD - TURN_LEAD).toFixed(4)} * smoothstep(${TURN_MID}, ${TURN_END}, shift));
+    gWheel = shift / 0.302;
+    // When the queue stops, catch the rims. Leaving the arms extended
+    // in a pointing or waving pose reaches into the next person's back.
+    gBrake = smoothstep(0.015, 0.22, shift) * (1.0 - smoothstep(0.06, 1.65, abs(speed)));
+    gDrive = smoothstep(0.49, 1.0, wheelReady);
+    float brace = smoothstep(0.0, 0.43, wheelReady) * (1.0 - run);
+    gBend = mix(gBend, 0.18 + 0.085 * crouch, brace);
+    gTwist *= 1.0 - 0.86 * brace;
+    gRoll *= 1.0 - 0.84 * brace;
+    gBend = mix(gBend, 0.13, gBrake);
+    gTwist *= 1.0 - gBrake * 0.82;
+    gRoll *= 1.0 - gBrake;
+  }
+  if (!openGround && !wheels) {
+    float seated = ${SEAT_SETBACK} * (1.0 - seatRise) / scl;
+    // With a shared banner the carriers stand close to their own seat.
+    // Join the escape lane as they put it away and take their first step.
+    if (holder) seated += .18 * seatRise * (1.0 - smoothstep(0.0, .34, shift)) / scl;
+    gHip.z -= seated; gAnkL.z -= seated; gAnkR.z -= seated;
+    // Tuck the elbows as people file across the seats. The step delays
+    // differ, so their shoulders are closest while turning and stopping.
+    float file = smoothstep(0.01, 0.31, shift);
+    gFile = file;
+    // Turn the hips partway down the aisle while waiting. Rotating
+    // square to the track as the stride stops sweeps the other elbow
+    // through somebody who has not quite stopped yet.
+    float queued = (1.0 - run) * file;
+    gTurn = mix(gTurn, -side * .76 - (bodyYaw - yaw), queued);
+    gMove += fwd * zStand * scl * queued;
+    gHip.z -= zStand * queued;
+    gAnkL.z -= zStand * queued;
+    gAnkR.z -= zStand * queued;
+    gArmL.y = mix(gArmL.y, min(0.09, gArmL.y), file);
+    gArmR.y = mix(gArmR.y, min(0.09, gArmR.y), file);
+  }
   if (mode >= 2) {                                  // feet follow the slope
     float down = -so * zFoot * (1.0 - seatRise);
     gAnkL.y += down + su * -gAnkL.x; gAnkR.y += down + su * -gAnkR.x;
   }
+  if (serving) {
+    // Protect the drink or roll at chest level when startled. The elbow
+    // folds under the grip and the free arm can still cheer or shield.
+    float shield = max(crouch, max(run, uCrowdLook.w > 0.0 ? timing.y : g1));
+    vec4 rest = vec4(0.26 + 0.18 * h7, 0.09, 1.60 + 0.18 * h4, 0.30 + 0.16 * h8);
+    rest = mix(rest, vec4(0.52, 0.08, 2.12, 0.51), shield);
+    gArmR = mix(rest, vec4(0.82, 0.12, 2.09, 0.51), gSip);
+    gArmR.y += 0.05 * (1.0 - gSip);
+    float loose = seatRise * (1.0 - max(max(jenv, leftUp), shield));
+    gArmL = mix(gArmL, vec4(0.075 + 0.07 * h8, 0.14, 0.19 + 0.13 * h5, 0.10), loose);
+    gFilm = 0.0;
+#ifndef CROWD_FAR
+    if (gClose) {
+      gShrug.y = 0.008 * gSip + 0.015 * shield;
+      gReach.y = 0.015 * gSip;
+    }
+#endif
+  }
+  if ((fl & ${F.FLAG}) != 0) {
+    float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
+    // A pole occupies the right hand even when the waving stops.
+    // Keep the staff in front of the shoulder as the elbow rises.
+    vec4 rest = vec4(.39 + .18 * h4, .12, 1.28, .23);
+    vec4 high = vec4(1.65 + .20 * wv, .11 + .085 * wv, .44, .10);
+    gArmR = mix(gArmR, mix(rest, high, smoothstep(.05, .44, excite) * flagAction), gHold);
+  }
+  if (rainy > 0.0) gArmR = mix(gArmR, vec4(.63, .09, 1.21 + gBend, .26), rainy);
+  if (wheels && mobile) {
+    // Lower the case to the thigh while still in the grasp, then
+    // release it before the fingers open and reach past the armrest.
+    gTuck = smoothstep(0.0, 0.35, wheelReady) * (1.0 - smoothstep(0.53, 0.65, wheelReady));
+    gFilm *= 1.0 - smoothstep(0.28, 0.42, wheelReady);
+    gTrackShot *= 1.0 - gTuck;
+    gRecord *= 1.0 - gTuck;
+  } else {
+    gFilm *= (1.0 - max(crouch, run)) * (1.0 - smoothstep(0.02, 0.25, shift));
+  }
+#ifndef CROWD_FAR
+  if (gClose) {
+    gGrip.y = mix(gGrip.y, 0.64, gFilm);
+    if (!openGround && !holder) {
+      // Let hands settle separately. A drink or a phone occupies the
+      // right hand only. Rising and bracing take priority over rest.
+      float settle = (1.0 - smoothstep(0.0, 0.61, seatRise)) * (1.0 - smoothstep(0.0, 0.12, afraid))
+                   * (1.0 - max(max(g1, crouch), max(run, smoothstep(0.0, 0.25, shift))));
+      // A palm already planted on the pad need not lift and return
+      // when the standing spectators start their flinch.
+      if (wheels) settle = 1.0 - g1;
+      gLap.x = settle * (1.0 - max(jenv, leftUp));
+      if ((fl & ${F.CUP | F.FLAG | F.UMBRELLA}) == 0) {
+        float speaking = chatWindow * step(0.45, h2);
+        float reaching = smoothstep(0.0, 0.47, max(phoneLow, max(gFilm, fetch)));
+        gLap.y = settle * (1.0 - max(max(jenv, rightUp), max(speaking, reaching)));
+      }
+    }
+    // Each spectator has a different tempo, amplitude and starting
+    // beat. Free both hands before reaching for a phone or giving way.
+    if (!holder && (fl & ${F.CUP | F.FLAG | F.UMBRELLA}) == 0) {
+      float handsFree = (1.0 - max(max(g1, crouch), max(leftUp, rightUp)))
+                      * (1.0 - smoothstep(0.0, 0.23, max(afraid, shift)))
+                      * (1.0 - smoothstep(0.0, 0.47, max(max(gFilm, fetch), phoneLow)));
+      float applause = jh < 0.36 ? jenv : 0.0;
+      float clasp = h7 < 0.35 && h4 < 0.62 ? min(gLap.x, gLap.y) : 0.0;
+      gJoin = handsFree * min(1.0, applause + clasp);
+      if (gJoin > 0.0) {
+        float open = smoothstep(0.13, 1.0, abs(sin(bp * 0.85 + 0.24 * sin(pp * 0.63))));
+        float up = applause / max(0.001, applause + clasp);
+        gHands = mix(vec3(0.0, 0.174, 0.287),
+          vec3(open * (0.095 + h6 * 0.051), 0.272 + 0.096 * h2 + 0.022 * pump,
+               0.343 + 0.031 * h8 - 0.042 * open), up);
+      }
+    }
+  }
+#endif
+#ifndef CROWD_FAR
+  if (gClose) {
+    if (wheels && wheelReady > 0.0) {
+      float free = smoothstep(0.0, 0.37, wheelReady);
+      gJoin *= 1.0 - free;
+      gLap.x = max(gLap.x, free);
+      gLap.y = mobile ? smoothstep(0.39, 0.59, wheelReady) : max(gLap.y, free);
+    }
+    // Keep a hand planted without twisting the ribs over the elbow.
+    // The head takes the rest of a glance toward a neighbour.
+    float resting = max(gLap.x,gLap.y) * (1.0 - gJoin) * (1.0 - gDrive);
+    gTwist *= 1.0 - 0.56 * resting;
+    gBend = mix(gBend, clamp(gBend, .037, .255), resting);
+  }
+#endif
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
+#ifndef CROWD_FAR
+  gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
+  float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
+  // Angle from the eyes to the two reading positions. Let the
+  // spectator scan a few rows of the timing screen.
+  bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
+  gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
+  gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
+#endif
   gTurn += bodyYaw - yaw;
 }
 
 mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
 mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
 mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
+// Keep the same handle angle while moving between the detailed hand
+// and its simpler stand-in. Tilt the canopy back over the carrier.
+mat3 cShaft(bool flag, float seed) {
+  float sway = flag ? -.22 * (1.0 - gPut) * sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - .5) : .14;
+  float tip = flag ? -.08 : -.20 + .04 * sin(uWindTime * 1.1 + seed * 30.0);
+  return cMz(sway) * cMx(tip);
+}
+
+// Swing a rigid limb to its solved endpoint, retaining its axial twist.
+// The down-and-out elbow pole excludes a 180-degree flip.
+mat3 cSwing(vec3 from, vec3 to) {
+  vec3 v = cross(from, to);
+  mat3 K = mat3(0.0,v.z,-v.y, -v.z,0.0,v.x, v.y,-v.x,0.0);
+  return mat3(1.0) + K + (K * K) * (1.0 / max(0.00001, 1.0 + dot(from, to)));
+}
+
+#ifndef CROWD_FAR
+// Width, thumb reach and the space between fingers vary across the
+// six adult meshes. Keep a fixed pinch in each forearm frame throughout
+// the draw. The back of the phone rests against two finger pads.
+mat3 cHandset(int body, out vec3 at, out float curl) {
+  vec3 lens, edge;
+  if (body == 1) {
+    at = vec3(0.0815, -0.3937, 0.0088); curl = 0.330;
+    lens = vec3(-0.7657, -0.4297, -0.4786); edge = vec3(0.6393, -0.4265, -0.6398);
+  } else if (body == 3) {
+    at = vec3(0.1089, -0.4244, -0.0021); curl = 0.880;
+    lens = vec3(-0.2558, 0.1932, -0.9472); edge = vec3(0.9632, -0.0334, -0.2669);
+  } else if (body == 4) {
+    at = vec3(0.0883, -0.4274, 0.0336); curl = 0.420;
+    lens = vec3(-0.8308, -0.1927, -0.5222); edge = vec3(0.5566, -0.2862, -0.7799);
+  } else if (body == 5) {
+    at = vec3(0.0562, -0.4095, 0.0072); curl = 0.210;
+    lens = vec3(-0.8452, -0.0808, -0.5283); edge = vec3(0.5289, -0.2678, -0.8053);
+  } else if (body == 6) {
+    at = vec3(0.0562, -0.4069, 0.0025); curl = 0.340;
+    lens = vec3(-0.7968, -0.3421, -0.4980); edge = vec3(0.5647, -0.1283, -0.8153);
+  } else {
+    at = vec3(0.0708, -0.3931, 0.0236); curl = 0.350;
+    lens = vec3(-0.7654, -0.4305, -0.4784); edge = vec3(0.6294, -0.3457, -0.6960);
+  }
+  return mat3(edge, cross(lens, edge), lens);
+}
+
+// Measurements on the skinned trousers, skirt and hand. A forearm frame
+// points up to the elbow. Its inside face (-side * X) rests on the leg.
+float cLapHeight(int body, float side) {
+  if (body == 2) return 0.124 + side * 0.002;
+  if (body == 3) return 0.118;
+  if (body == 5) return 0.105;
+  if (body == 6) return 0.154 - side * 0.004;
+  return body == 1 ? 0.115 : 0.119;
+}
+
+void cRestArm(vec3 shoulder, vec3 target, vec3 pole, float forearm,
+              vec3 across, float amount, inout mat3 upper, inout mat3 lower, inout vec3 elbow) {
+  vec3 axis = target - shoulder;
+  float d0 = length(axis), d = clamp(d0, 0.18, C_UARM + forearm - 0.003);
+  axis /= max(0.00001, d0);
+  float a = (d*d + C_UARM*C_UARM - forearm*forearm) / (2.0*d);
+  vec3 outwards = normalize(pole - axis * dot(pole, axis));
+  vec3 drop = axis * a + outwards * sqrt(max(0.0, C_UARM*C_UARM - a*a));
+  vec3 y = normalize(drop - d * axis);
+  vec3 x = normalize(across - y * dot(y, across));
+  upper = cSwing(-upper[1], normalize(mix(-upper[1], drop / C_UARM, amount))) * upper;
+  elbow = shoulder - upper[1] * C_UARM;
+  y = normalize(mix(lower[1], y, amount));
+  vec3 z = normalize(cross(mix(lower[0], x, amount), y));
+  lower = mat3(cross(y, z), y, z);
+}
+
+// The prop axis is perpendicular to the line from wrist to grip. Its
+// projection along the entire arm is solely the wrist pivot, 241 mm
+// from the elbow. The pose alpha stores the sine for the holding hand.
+float cWrist(inout vec3 grasp, vec3 direction, vec3 up) {
+  float s = clamp(dot(direction, up) * (length(grasp) / 0.241), -0.79, 0.79);
+  grasp.yz = vec2(-0.241 - 0.090 * sqrt(1.0 - s*s), -0.090 * s);
+  return s;
+}
+
+// Rotate the forearm round the line through the elbow and sleeve so the
+// thumb tracks the upright cup even when the elbow tucks under the chin.
+mat3 cServeFrame(vec3 direction, vec3 up) {
+  vec3 across = normalize(cross(direction, up));
+  return mat3(direction, across, cross(direction, across));
+}
+#endif
 
 vec3 slotColor(int slot, int fl, int kinds, out vec3 sec) {
   vec3 shirt = cUnpack(iC.x), trim = cUnpack(iC.y), hair = cUnpack(iD.x), skin = cUnpack(iC.w);
@@ -1073,12 +1621,23 @@ vec3 slotColor(int slot, int fl, int kinds, out vec3 sec) {
   if (slot == ${SL.SHOE}) return fract(iB.x * 61.7) < 0.45 ? vec3(0.55, 0.55, 0.53) : fract(iB.x * 61.7) < 0.7 ? vec3(0.16, 0.09, 0.05) : vec3(0.02, 0.02, 0.025);
   if (slot == ${SL.SEAT}) return cUnpack(iE.x);
   if (slot == ${SL.TRIM}) return mix(cUnpack(iE.w) * 0.8, coat, wetCoat);
+  if (slot == ${SL.PAPER} || slot == ${SL.LID}) return vec3(0.80, 0.77, 0.67);
+  if (slot == ${SL.STRAW}) return vec3(0.72, 0.13, 0.04);
+  if (slot == ${SL.WRAP}) return fract(iB.x * 33.41) < 0.55 ? vec3(0.79, 0.73, 0.64) : vec3(0.54, 0.31, 0.15);
+  if (slot == ${SL.BUN}) return vec3(0.82, 0.39, 0.11);
+  if (slot == ${SL.LINK}) return vec3(0.38, 0.052, 0.023);
+  if (slot == ${SL.MUSTARD}) return vec3(0.92, 0.57, 0.016);
   if (slot == ${SL.CUP}) return fract(iB.x * 77.1) < 0.5 ? vec3(0.62, 0.60, 0.55) : vec3(0.45, 0.05, 0.04);
   if (slot == ${SL.CLOTH} || slot == ${SL.BANNER}) { sec = trim; return shirt; }
   if (slot == ${SL.GORE}) return fract(iB.x * 7.7) < 0.5 ? trim : shirt;
-  if (slot == ${SL.STEEL}) return vec3(0.42, 0.44, 0.47);
+  if (slot == ${SL.STEEL} || slot == ${SL.SPOKE}) return vec3(0.42, 0.44, 0.47);
+  if (slot == ${SL.HANDRIM}) return vec3(0.25, 0.27, 0.30);
   if (slot == ${SL.SCREEN}) return vec3(0.35, 0.52, 0.80);
-  if (slot == ${SL.PHONE} || slot == ${SL.GLASS}) return vec3(0.012, 0.013, 0.016);
+  if (slot == ${SL.PHONE}) {
+    float tone = fract(iB.x * 47.3);
+    return tone < 0.60 ? vec3(0.045, 0.051, 0.069) : tone < 0.87 ? vec3(0.16, 0.20, 0.22) : vec3(0.36, 0.091, 0.057);
+  }
+  if (slot == ${SL.GLASS}) return vec3(0.012, 0.013, 0.016);
   return vec3(0.035, 0.037, 0.042);
 }
 
@@ -1091,6 +1650,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   int fl = int(iB.z + 0.5), kinds = int(iE.y + 0.5), head = (kinds >> 6) & 7;
   int chain = int(aPart.x + 0.5), slot = int(aPart.z + 0.5), vis = int(aPart.w + 0.5);
 
+  bool roll = fract(seed * 53.71) < 0.38;
   // ---- Detail level of this person. The change-over distance differs per person, so a stand never changes at once.
   vec3 toCam = cameraPosition - (iA.xyz + vec3(0.0, 0.8, 0.0));
   float dCam = length(toCam), nearR = uCrowdLod.x * (0.86 + 0.14 * fract(seed * 73.1)), midR = uCrowdLod.y * (0.84 + 0.16 * fract(seed * 37.7));
@@ -1101,8 +1661,9 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   bool longHair = head == ${HEADS.LONG} || head == ${HEADS.LONG_CAP};
   show = show && (vis == ${VIS.PROP} || (fl & (vis == ${VIS.SEAT} ? ${F.SEAT} : ${F.PERSON})) != 0);
   show = show && (vis != ${VIS.DOME} || head != ${HEADS.SHAVED}) && (vis != ${VIS.VISOR} || visor) && (vis != ${VIS.BRIM} || head == ${HEADS.HAT}) && (vis != ${VIS.LONG_HAIR} || longHair);
-  show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP | F.BANNER}) == 0);
+  show = show && (vis != ${VIS.GLASSES} || (fl & ${F.GLASSES}) != 0) && (vis != ${VIS.EARS} || (fl & ${F.EARS}) != 0) && (vis != ${VIS.CUP} || (fl & ${F.CUP}) != 0) && (vis != ${VIS.PHONE} || (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0);
 
+  if (vis == ${VIS.CUP} && uCrowdKind < 0.5) show = show && (roll == (slot >= ${SL.BUN}));
   show = show && (abs(uCrowdKind) > 0.5 || uCrowdClose < 0.5 || vis == ${VIS.SEAT} || vis == ${VIS.PHONE} || vis == ${VIS.CUP});
 
   if (show) {
@@ -1135,7 +1696,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       vec3 co = gHip + vec3(0.0, C_HIP + C_WAIST, 0.0);
       vec3 sh = vec3(sg * C_SHX * (1.0 - 0.09 * slight + 0.12 * girth * (1.0 - slight)), C_SHY, 0.0);
 #ifndef CROWD_FAR
-      if (gClose && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY} || chain == ${CH.BANNER})) {
+      if (gClose && ((fl & ${F.BANNER}) == 0 || gHold < 1.0) && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY} || chain == ${CH.BANNER})) {
         // The forearm folds inwards only once the elbow is in front of
         // the ribs. A fuller waist needs a wider swing and earlier lift.
         float wide = mix(max(step(0.13001, girth) * (1.0 - slight), 0.33 * slight), 0.58, kid);
@@ -1144,12 +1705,42 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float crossBody = smoothstep(0.68, 1.12, arm.w) * (1.0 - smoothstep(0.75, 1.30, arm.x));
         arm.x += crossBody * (0.07 + 0.21 * wide);
         arm.y = max(arm.y, (0.235 + 0.17 * wide) * away + 0.06 * wide);
+        if (sg > 0.0 && (fl & ${F.CUP}) != 0 && arm.x < 0.45) {
+          float loose = ((kinds >> 15) & 7) == 6 ? 0.32 : 0.20;
+          arm.y = mix(arm.y, loose, 1.0 - smoothstep(0.18, 0.45, arm.x));
+        }
+        // A relaxed arm hangs below the shoulder. Splaying it to
+        // clear the stomach can put it through the next seat's shirt.
+        // A standing fan next to a seated neighbour has the latter's
+        // shoulder beside the elbow. Give that arm a narrower arc.
+        int shape = (kinds >> 15) & 7;
+        float rowTuck = (fl & ${F.MODE}) == 1 ? .010 : 0.0;
+        if (shape == 3 && (fl & ${F.CUP | F.FLAG | F.UMBRELLA | F.BANNER}) == 0) {
+          arm.y = min(arm.y, 0.218 - rowTuck + 0.23 * smoothstep(0.28, 0.67, arm.x));
+        }
+        // Give the near forearm a clear arc around the lower ribs.
+        // Fold across the chest after the elbow clears the widest part.
+        if (shape == 3 || shape == 4 || shape == 5) {
+          float low = 1.0 - smoothstep(.12, .85, arm.x);
+          if (shape == 3) {
+            arm.x += .135 * low;
+            arm.y = max(arm.y, mix(.214 - rowTuck + .022 * smoothstep(.4,.88,arm.z), .275, gFile) * low);
+          }
+          if (shape == 5) arm.y = max(arm.y, .246 * low);
+          if (shape == 4) arm.y = mix(arm.y, min(arm.y, .205), (1.0 - gFile) * low);
+          if (shape == 3 && (fl & ${F.CUP}) != 0 && sg < 0.0) arm.y = max(arm.y,.34 * low);
+        }
+        if (sg < 0.0 && gFilm > 0.0) arm.y = mix(arm.y, min(0.23, arm.y), smoothstep(0.0, .5, gFilm));
         arm.w = min(arm.w, 0.04 + 1.20 * smoothstep(0.04, 0.64 + 0.20 * wide, arm.x));
+        float settled = (sg > 0.0 ? gLap.x : gLap.y) * (1.0 - gDrive);
+        bool coat = ((kinds >> 15) & 7) == 6;
+        sh += settled * vec3(sg * (coat ? 0.025 : 0.015), -0.018, 0.038);
+        if (shape == 3) sh.z += (1.0 - gJoin) * .021 * settled;
         sh.x += sg * (0.010 + 0.018 * wide);
         sh.y += sg > 0.0 ? gShrug.x : gShrug.y;
         sh.z += sg > 0.0 ? gReach.x : gReach.y;
         gCurl = sg > 0.0 ? gGrip.x : gGrip.y;
-        if (sg < 0.0 && (fl & (${F.CUP} | ${F.FLAG} | ${F.UMBRELLA})) != 0) gCurl = max(gCurl, gHold * 0.85);
+        if (sg < 0.0 && (fl & (${F.FLAG} | ${F.UMBRELLA})) != 0) gCurl = max(gCurl, gHold * 0.85);
       }
 #endif
       // A carrier and its prop may straddle a detail boundary. Use the
@@ -1164,12 +1755,237 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       vec3 shoulder = co + C * sh, elbow = shoulder - UA[1] * C_UARM, hand = elbow + FA[1] * ${(HAND_Y + UARM).toFixed(3)};
       mat3 HM = C * (cMy(gHeadYaw) * cMx(gHeadPitch));
       vec3 neck = co + C * vec3(0.0, C_NECK, 0.0);
+      // Solve the pose and the separate prop pass from the very same
+      // grip, so detailed skinned fingers follow through the entire lift.
+      vec3 item = hand;
+      mat3 upright = mat3(1.0);
+      if (chain == ${CH.ARM_R} && (fl & ${F.CUP}) != 0) {
+        vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), HM * (roll ? vec3(0.10, 0.51, -0.85) : vec3(0.07, 0.74, -0.67)), gSip));
+        vec3 side = normalize(cross(up, C[2]));
+        upright = mat3(side, up, cross(side, up));
+        vec3 grasp = vec3(0.062, -0.349, -0.016), lips = vec3(0.0, 0.068, 0.098);
+        vec3 direction = normalize(FA * grasp);
+#ifndef CROWD_FAR
+        // The detailed hand closes around the same axis as the prop.
+        // Between bites it stays upright while the wrist yields.
+        float bend = 0.0;
+        if (gClose) {
+          grasp = lifeGripCenter(-1.0, 1.0);
+          lips.yz = lifeLip((kinds >> 15) & 7, seed) - vec2(0.016, 0.0);
+          direction = normalize(FA * grasp);
+          bend = cWrist(grasp, direction, up);
+        }
+#endif
+        item = elbow + direction * length(grasp);
+        if (gSip > 0.0001) {
+          vec3 contact = neck + HM * lips - upright * (roll ? vec3(0.0, 0.114, 0.008) : vec3(0.0, 0.157, 0.0));
+          vec3 path = mix(item, contact, gSip) + C[2] * (0.14 * gSip * (1.0 - gSip));
+          vec3 axis = path - shoulder;
+          float d0 = length(axis);
+          axis /= max(0.0001, d0);
+          int diner = (kinds >> 15) & 7;
+          float width = diner == 3 ? .213 : diner == 4 ? .143 : .100;
+          vec3 pole = mix(elbow - shoulder, C * vec3(-width, -0.28, -0.015), gSip);
+          vec3 outwards = normalize(pole - axis * dot(pole, axis));
+          vec3 solved = elbow;
+          // The wrist bend shortens the elbow-to-grip distance. Settle
+          // that distance and the elbow together before moving the cup.
+          for (int j = 0; j < 3; ++j) {
+            float forearm = length(grasp);
+            float d = clamp(d0, 0.202, C_UARM + forearm - 0.003);
+            float along = (d*d + C_UARM*C_UARM - forearm*forearm) / (2.0*d);
+            solved = shoulder + axis * along + outwards * sqrt(max(0.0, C_UARM*C_UARM - along*along));
+            direction = normalize(shoulder + axis*d - solved);
+#ifndef CROWD_FAR
+            if (gClose) bend = cWrist(grasp, direction, up);
+            else break;
+#else
+            break;
+#endif
+          }
+          UA = cSwing(-UA[1], normalize(solved - shoulder)) * UA;
+          FA = cSwing(normalize(FA * grasp), direction) * FA;
+          elbow = solved;
+        }
+#ifndef CROWD_FAR
+        if (gClose) {
+          vec3 tip = vec3(0.0, -bend, sqrt(max(0.0, 1.0 - bend*bend)));
+          FA = cServeFrame(direction, up) * transpose(cServeFrame(normalize(grasp), tip));
+          up = FA * tip;
+          side = normalize(cross(up, C[2]));
+          upright = mat3(side, up, cross(side, up));
+          gCurl = bend;
+        }
+#endif
+        hand = elbow + FA[1] * ${(HAND_Y + UARM).toFixed(3)};
+        item = elbow + FA * grasp;
+      }
+#ifndef CROWD_FAR
+      if (gClose && (chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY}) &&
+          (fl & ${F.UMBRELLA | F.FLAG}) != 0) {
+        bool flag = (fl & ${F.FLAG}) != 0;
+        float open = smoothstep(0.25, 0.45, uCrowdWet);
+        if ((flag ? gHold : open * gHold) > .02) {
+          upright = cShaft(flag, seed);
+          vec3 grasp = lifePoleCentre();
+          vec3 direction = normalize(FA * grasp);
+          // Drive the pole from the elbow. Bring the forearm across
+          // the shaft first so the wrist only makes a small correction.
+          float slope = dot(direction, upright[1]);
+          vec3 planar = direction - upright[1] * slope;
+          float reach = clamp(slope, -.205, .205);
+          direction = normalize(planar) * sqrt(1.0 - reach * reach) + upright[1] * reach;
+          float pitch = cWrist(grasp, direction, upright[1]);
+          vec3 tip = vec3(0.0, -pitch, sqrt(1.0 - pitch * pitch));
+          FA = cServeFrame(direction, upright[1]) * transpose(cServeFrame(normalize(grasp), tip));
+          upright = cSwing(upright[1], normalize(FA * tip)) * upright;
+          hand = elbow + FA * grasp;
+          gCurl = 2.0 + pitch;
+        }
+      }
+      if (chain == ${CH.ARM_R} && max(gFilm,gTuck) > 0.0 && (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0) {
+        vec3 pinch;
+        float curl;
+        mat3 localFrame = cHandset((kinds >> 15) & 7, pinch, curl);
+        if (gBrowse > 0.0) {
+          // The reader can only see the display if its back points
+          // away from the eyes. Keep the same finger contacts as when
+          // filming. The shoulder and elbow adapt to the grip instead.
+          bool wide = ((kinds >> 15) & 7) == 3;
+          vec3 display = co + C * (wide ? vec3(-0.128, 0.447, 0.356) : vec3(-0.118, 0.421, 0.400));
+          vec3 eyes = neck + HM * vec3(0.0, 0.145, 0.089);
+          mat3 rest = FA;
+          cRestArm(shoulder, display, C * vec3(wide ? -.337 : -.233, -.75, -.4),
+                   length(pinch), C[0], gBrowse, UA, rest, elbow);
+          mat3 readPose = cServeFrame(normalize(display - elbow), normalize(display - eyes))
+                        * transpose(cServeFrame(normalize(pinch), localFrame[2]));
+          vec3 y = normalize(mix(FA[1], readPose[1], gBrowse));
+          vec3 z = normalize(cross(mix(FA[0], readPose[0], gBrowse), y));
+          FA = mat3(cross(y, z), y, z);
+        }
+        upright = FA * localFrame;
+        float frameShot = max(gRecord, gTrackShot);
+        if (frameShot > 0.0) {
+          // Frame the subject with the forearm and phone as a single
+          // unit. Turning only the case would slice through the fingers.
+          vec3 subject = transpose(cMy(iA.w + gTurn)) * (uCrowdLook.xyz - iA.xyz - gMove);
+          vec3 view = normalize(subject - (elbow + FA * pinch) * scl);
+          if (gTrackShot > gRecord) view = normalize(vec3(sin(gViewYaw), -.035, cos(gViewYaw)));
+          vec3 back = normalize(mix(upright[2], view, frameShot));
+          vec3 right = normalize(cross(mix(upright[1], vec3(0.0, 1.0, 0.0), frameShot), back));
+          upright = mat3(right, cross(back, right), back);
+          FA = upright * transpose(localFrame);
+        }
+        if (gTuck > 0.0) {
+          // Leave space for the ribs during a forward flinch. Keep
+          // the case outside the chest and over the near thigh.
+          vec3 pocket = vec3(-.135, .711, .254) / scl;
+          mat3 rest = FA;
+          cRestArm(shoulder, pocket, vec3(-.62, -.79, -.59), length(pinch), C[0], gTuck, UA, rest, elbow);
+          mat3 low = cServeFrame(normalize(pocket - elbow), vec3(0.0, -1.0, 0.0))
+                   * transpose(cServeFrame(normalize(pinch), localFrame[2]));
+          vec3 y = normalize(mix(FA[1], low[1], gTuck));
+          vec3 z = normalize(cross(mix(FA[0], low[0], gTuck), y));
+          FA = mat3(cross(y,z), y, z);
+          upright = FA * localFrame;
+        }
+        item = elbow + FA * pinch;
+        item.yz -= vec2(0.092, 0.103) * gTuck * (1.0 - gFilm);
+        gCurl = mix(gCurl, curl, smoothstep(0.0, 0.5, gFilm));
+      }
+#endif
       // Hip and ankle are given; the knee goes where two bones of fixed length put it.
       vec3 H = gHip + vec3(sg * ${HIP_X}, 0.0, 0.0), A = sg > 0.0 ? gAnkL : gAnkR, d = A - H, ax = normalize(d);
       float l2 = C_SHIN - 0.07, L = clamp(length(d), 0.14, (C_THIGH + l2) * 0.998);
       float ck = clamp((C_THIGH * C_THIGH + L * L - l2 * l2) / (2.0 * C_THIGH * L), -1.0, 1.0);
       vec3 want = vec3(sg * gKneeOut, 0.55, 1.0), kd = normalize(want - ax * dot(want, ax));
       vec3 K = H + ax * (C_THIGH * ck) + kd * (C_THIGH * sqrt(1.0 - ck * ck)), E = H + ax * L;
+#ifndef CROWD_FAR
+      vec2 cuff = vec2(0.0);
+      float lap = sg > 0.0 ? gLap.x : gLap.y;
+      if (lap > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
+        // Use the actual upper surface of this thigh. This includes its
+        // outward turn, so the wrist stays planted as the chest turns.
+        int body = (kinds >> 15) & 7;
+        vec3 ty = normalize(H - K), top = normalize(kd - ty * dot(kd, ty));
+        float reach = 0.189 + 0.042 * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
+        reach += body == 3 ? .080 : body == 4 ? .033 : body == 5 ? .021 : 0.0;
+        float height = cLapHeight(body, sg) + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
+        vec3 target = H - ty * reach + top * height;
+        vec3 pole = C * (body == 3 ? vec3(sg, -.21, .016)
+                              : body == 4 || body == 5 ? vec3(sg * .85, -.36, -.37)
+                              : vec3(sg * 0.64, -0.55, -0.60));
+        if ((fl & ${F.WHEELS}) != 0) {
+          // Rest the heel of the palm on the pad and let the fingers
+          // hang over its front edge, clear of the wheel and lap.
+          float height = body == 6 ? 0.024 : body == 5 ? 0.032 : 0.039;
+          target = vec3(sg * 0.230, 0.705, 0.174) / scl + vec3(0.0, height, 0.0);
+          top = vec3(0.0, 1.0, 0.0);
+          pole = vec3(sg * (body == 3 ? .32 : body == 4 ? .202 : .134), -1.0, -.49);
+          ty = vec3(0.0, 0.0, -1.0);
+        }
+        cRestArm(shoulder, target, pole, 0.241, sg * top, lap, UA, FA, elbow);
+        vec3 along = normalize(ty + 0.13 * sg * cross(ty, top));
+        cuff = lap * asin(clamp(vec2(sg * dot(FA[1], top), dot(FA[2], along)), vec2(-0.80, -0.408), vec2(0.89, 0.408)));
+        gCurl = mix(gCurl, 0.08, lap);
+      }
+      if (gJoin > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
+        // Bring the two palms to a single point in the chest frame.
+        // Match their inner surfaces after finger flex, not the wrists.
+        int body = (kinds >> 15) & 7;
+        float inset = body == 0 ? 0.049 : body == 1 ? 0.043 : body == 2 ? 0.047
+                    : body == 3 ? 0.045 : body == 4 ? 0.042 : body == 5 ? 0.039 : 0.025;
+        vec3 target = co + C * vec3(sg * (inset + gHands.x), gHands.yz);
+        // Rest the clasp farther along the lap on a fuller build.
+        // This keeps the palm upright within the wrist flexion limit.
+        if (body == 3) target += C * vec3(.0, .018, .101) * min(gLap.x, gLap.y);
+        // Slip the elbows past the ribs as the palms meet, then
+        // tuck them in as the arms open in the next seat's direction.
+        float spread = smoothstep(0.0, 0.13, gHands.x);
+        vec3 pole = mix(vec3(sg * 0.39, -0.63, -0.19), vec3(sg * 0.20, -0.68, -0.46), spread);
+        if (body == 6) pole.x += sg * 0.088;
+        if (body == 3) pole = mix(vec3(sg * .58, -.61, -.138), vec3(sg * .45, -.68, -.27), spread);
+        cRestArm(shoulder, target, C * pole,
+                 0.241, C[0], gJoin, UA, FA, elbow);
+        float hinge = asin(clamp(dot(FA[1], C[0]), -0.75, 0.75));
+        cuff = mix(cuff, vec2(hinge + sg * 0.16, -0.02), gJoin);
+        gCurl = mix(gCurl, 0.045, gJoin);
+      }
+      if (gDrive > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
+        // Roll one radian for every 302 mm. Follow the rim through
+        // contact, freewheel while reaching back and close on it again.
+        // The hands reverse the same path while backing into the bay.
+        float cycle = mod(gWheel + seed * 0.62, 5.2);
+        float lift = smoothstep(0.94, 1.95, cycle) * (1.0 - smoothstep(4.05, 5.2, cycle));
+        float u = clamp((cycle - 0.94) / 4.26, 0.0, 1.0);
+        float arc = -0.22 + min(0.94, cycle) - 0.94 * smoothstep(0.0, 1.0, u)
+                  + 0.11 * sin(6.283185 * u);
+        arc = mix(arc, 0.24, gBrake);
+        lift *= 1.0 - gBrake;
+        // The palm is recessed by a different amount on each skin.
+        int body = (kinds >> 15) & 7;
+        float inset = body == 0 ? 0.049 : body == 1 ? 0.041 : body == 3 ? 0.034
+                    : body == 4 ? 0.0435 : body == 5 ? 0.042 : 0.020;
+        if (body == 0) inset += .00065 - 0.0015 * (1.0 - smoothstep(0.10, 0.46, arc));
+        float radial = 0.242 / scl + 0.025 + 0.055 * lift;
+        vec3 target = vec3(sg * (0.318 / scl + inset + 0.052 * lift),
+                           0.305 / scl + radial * cos(arc), -0.10 / scl + radial * sin(arc));
+        // Clear the end of the pad on the transfer. Preserve the
+        // calibrated rim contact throughout each push and recovery.
+        float pad = 1.0 - gDrive;
+        target += vec3(sg * 0.14, 0.39 * pad, 0.14) * pad;
+        cRestArm(shoulder, target, vec3(sg * 0.24, -0.25, -0.8), 0.337,
+                 vec3(1.0, 0.0, 0.0), gDrive, UA, FA, elbow);
+        cuff = mix(cuff, vec2(sg * 0.183, 0.296 - 0.10 * lift), gDrive);
+        gCurl = mix(gCurl, 0.19 - 0.11 * lift, gDrive);
+      }
+      // Two extra alpha values in the existing three-point forearm
+      // frame carry the wrist angles. Origin alpha retains finger curl.
+      if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
+        if (position.z > 0.5) gCurl = cuff.y;
+        else if (position.y > 0.5) gCurl = cuff.x;
+      }
+#endif
       mat3 YW = cMy(iA.w + gTurn);
       float size = scl * (1.0 - gGone);
 #ifdef CROWD_FAR
@@ -1197,6 +2013,16 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       oPos = iA.xyz + gMove + (YW * j + wide * p.x * turned) * size;
       oNrm = normalize(view * 0.70 + vec3(0.0, 0.34, 0.0) + wide * sign(p.x) * 0.42 + YW[2] * 0.35);
       if (slot == ${SL.SHIRT}) pri = mix(pri, sec, 0.20);
+      // The far head is a camera-facing strip. Its face and nape still have
+      // to change sides when the spectator turns, even at the cheapest LOD.
+      if (chain == ${CH.HEAD}) {
+        vec3 facing = YW * HM[2];
+        oNrm = normalize(oNrm + 0.36 * facing);
+        if (slot == ${SL.SKIN} && head != ${HEADS.SHAVED}) {
+          float face = dot(facing, view) + sign(p.x) * dot(facing, wide) * 0.78;
+          pri = mix(cUnpack(iD.x), pri, smoothstep(-0.72, 0.18, face));
+        }
+      }
       if (slot == ${SL.HAT} && head == ${HEADS.SHAVED}) pri = cUnpack(iC.w);
       hgt = j.y;
 #else
@@ -1228,22 +2054,41 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         q = mix(shoulder + UA * p, elbow + FA * lower, w);
         m = mix(UA * n, FA * n, w);
         ao = 0.95;
+        if (vis == ${VIS.CUP}) {
+          vec3 food = position;
+          if (roll && gBite > 0.0 && position.y > .05) {
+            // Leave the outer crust a little taller than the filling.
+            // Only the exposed end changes. Never narrow the grip.
+            float across = position.x - .004;
+            float bite = max(0.0, 1.0 - 810.0 * across * across);
+            float tip = clamp((position.y - .05) / .064, 0.0, 1.0);
+            food.y -= gBite * tip * (.009 + .016 * bite);
+          }
+          q = item + upright * food;
+          m = upright * n;
+        }
         if (vis == ${VIS.PHONE}) {
-          float out1 = max(gFilm, step(1.2, arm.z) * step(arm.x, 0.62) * step(0.5, gHeadPitch + gBend * 0.85));
-          q = out1 < 0.3 ? hand : q;                       // in the pocket
-          glow = slot == ${SL.SCREEN} ? 0.55 : 0.0;
+          q = hand;
+          if (gFilm > 0.5 || (gTuck > 0.0 && gFilm > 0.0)) {
+            q = item + upright * vec3(position.x, position.y + ${(0.055 - HAND_Y).toFixed(3)}, position.z - 0.030);
+            m = upright * n;
+          }
+          if (slot == ${SL.SCREEN}) {
+            vCUv = aUv - vec2(gBrowse > 0.1 ? 2.0 : 4.0, 0.0);
+            glow = 0.37 * max(max(gBrowse, gTrackShot), gRecord);
+          }
         }
       } else if (chain == ${CH.FLAG}) {
         // The pole stands in the fist; the cloth streams and lags behind the hand.
         float furl = smoothstep(0.1, 0.7, gPut); if (slot == ${SL.CLOTH}) p.x *= 1.0 - 0.94 * furl;
-        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28, wv = sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - 0.5);
+        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
         if (slot == ${SL.CLOTH}) {
           p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
           p.y -= 0.16 * fly * fly;
           n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
           vCUv = flagUv;
         }
-        mat3 S = cMz(-0.42 * wv * (1.0 - furl)) * cMx(0.25);
+        mat3 S = gCurl > 1.0 ? upright : cShaft(true, seed);
         q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
       } else if (chain == ${CH.BANNER}) {
         // Mirror the very same hand transform at both seats. Only the
@@ -1252,19 +2097,24 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float fold = (1.0 - 0.93 * smoothstep(0.1, 0.7, gPut)) * gHold;
         float seat = p.x - w * ${PALM_SPAN}, sag = 1.0 - seat * seat / ${BANNER_HALF * BANNER_HALF};
         float ph = uCrowdFlagPhase * 1.9 + seed * 20.0 + aUv.x * 9.0;
-        float wave = (0.014 * sag - 0.063 * p.y) * fold;
+        float wave = (0.014 * sag - 0.040 * p.y) * fold;
         q = vec3(seat + w * hand.x, hand.y + (p.y - 0.045 * sag) * fold,
-                 hand.z + 0.015 - 0.13 * p.y * fold + sin(ph) * wave);
-        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.13 + 0.063 * sin(ph), 1.0));
+                 hand.z + 0.015 - 0.088 * p.y * fold + sin(ph) * wave);
+        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.088 + 0.040 * sin(ph), 1.0));
         float k = float((kinds >> 4) & 3);
         vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
       } else if (chain == ${CH.CANOPY}) {
-        float open = smoothstep(0.25, 0.45, uCrowdWet), tip = 0.10 + 0.10 * sin(uWindTime * 1.1 + seed * 30.0);
+        float open = smoothstep(0.25, 0.45, uCrowdWet);
         p.xz *= slot != ${SL.DARK} || p.y > 0.0 ? open : 1.0;
-        mat3 S = cMz(0.10) * cMx(tip);
-        q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open); m = S * n;
+        mat3 S = gCurl > 1.0 ? upright : cShaft(false, seed);
+        q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open * gHold); m = S * n;
         sec = pri;
       } else if (chain == ${CH.CHAIR}) {
+        if (slot == ${SL.SPOKE}) {
+          vec3 hub = vec3(0.0, 0.305, -0.10);
+          p = hub + cMx(gWheel) * (p - hub);
+          n = cMx(gWheel) * n;
+        }
         q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
       } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
         mat3 S = cMy(sg * 0.16) * cMx(sg > 0.0 ? gToe.x : gToe.y);
@@ -1286,7 +2136,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       glow += uCrowdNight * ((fl & 2) == 0 ? 0.075 : 0.018) * (0.65 + 0.35 * oNrm.y) * ao;
       // Camera flashes: a few of the people who film, at dusk and at night.
       if (vis == ${VIS.PHONE} || (uCrowdKind > 1.5 && chain == ${CH.ARM_R} && slot == ${SL.FOREARM}))
-        glow += uCrowdNight * gFilm * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
+        glow += uCrowdNight * gTrackShot * (uCrowdBeat.z < 0.0 && uCrowdLook.w > 0.0 ? 0.0 : 1.0) * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
     }
     vCPri = vec4(pri, ao);
     vCSec = vec4(sec, glow);
@@ -1325,6 +2175,40 @@ function crowdMaterial(kind, uniforms, atmosphere) {
 vec3 crowdMask = texture2D(uCrowdAtlas, vCUv).rgb;
 if (vCUv.x > 0.75 && vCUv.y > 0.5 && vCUv.y < 0.75) crowdMask.g = clamp((crowdMask.g - 0.5) / clamp(fwidth(crowdMask.g), 0.02, 1.0) + 0.5, 0.0, 1.0); // flags
 vec3 crowdCol = mix(mix(vCPri.rgb, vCSec.rgb, crowdMask.g), vec3(0.80), crowdMask.b) * crowdMask.r;
+#ifndef CROWD_FAR
+if (vCUv.x < -0.5) {
+  // The glass is only centimetres across. Keep the controls legible
+  // up close and filter the entire display down to one tone at range.
+  bool recording = vCUv.x < -2.5;
+  vec2 st = vCUv + vec2(recording ? 4.0 : 2.0, 0.0);
+  vec3 glass = vec3(0.010, 0.017, 0.028);
+  vec3 pale = vec3(0.23, 0.32, 0.39);
+  vec3 panel = glass;
+  if (recording) {
+    // Recording light, finder and shutter.
+    if (st.y > 0.19 && st.y < 0.87) {
+      panel = mix(vec3(0.091, 0.097, 0.081), vec3(0.071, 0.151, 0.20), smoothstep(0.53, 0.67, st.y));
+      vec2 d = abs(st - vec2(0.5, 0.53));
+      if (abs(d.x - 0.16) < 0.011 && d.y < 0.08 && d.y > 0.045 ||
+          abs(d.y - 0.08) < 0.006 && d.x < 0.16 && d.x > 0.09) panel = pale;
+    }
+    float button = length(vec2(1.0, 2.0) * (st - vec2(0.5, 0.095)));
+    if (abs(button - 0.098) < 0.013) panel = pale;
+    if (button < 0.064 || length((st - vec2(0.20, 0.935)) * vec2(1.0, 2.0)) < 0.044) panel = vec3(0.65, 0.025, 0.015);
+  } else {
+    // Compact live timing. Use colour and short rows instead of
+    // unreadable lettering on a texture smaller than a fingernail.
+    if (st.y > 0.83 && st.y < 0.95) panel = vec3(0.025, 0.184, 0.225);
+    if (st.y > 0.14 && st.y < 0.78 && st.x > 0.08 && st.x < 0.92) {
+      float line = fract((st.y - 0.14) / 0.08);
+      if (line < 0.78) panel = vec3(0.03, 0.046, 0.071);
+      if (line < 0.61 && st.x < 0.16) panel = vec3(0.93, 0.26, 0.036);
+      if (abs(line - 0.37) < 0.10 && (st.x > 0.66 || (st.x > 0.22 && st.x < 0.48))) panel = pale;
+    }
+  }
+  crowdCol = mix(panel, vec3(0.067, 0.10, 0.12), smoothstep(0.03, 0.14, fwidth(vCUv.x)));
+}
+#endif
 diffuseColor.rgb = crowdCol * vCPri.a;`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
   };
@@ -1341,11 +2225,15 @@ function shadeMaterial(uniforms) {
   mat.userData.atOnce = true;
   mat.customProgramCacheKey = () => "ApexCrowdShade2027_v1";
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCrowdHeat = uniforms.uCrowdHeat;
+    shader.uniforms.uCrowdHeatInfo = uniforms.uCrowdHeatInfo;
+    shader.uniforms.uCrowdHeatN = uniforms.uCrowdHeatN;
     Object.assign(shader.uniforms, { uCrowdClear: uniforms.uCrowdClear, uCrowdEvac: uniforms.uCrowdEvac, uCrowdZone: uniforms.uCrowdZone, uCrowdZoneK: uniforms.uCrowdZoneK, uCrowdSun: WORLD_ATMO?.uSunDir || { value: new THREE.Vector3(0, 1, 0) }, uCrowdSunDisc: WORLD_ATMO?.uSunDisc || { value: 0 } });
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>
 attribute vec4 iA, iB, iD;
 uniform vec4 uCrowdClear[2], uCrowdEvac[2], uCrowdZone[2], uCrowdZoneK[2];
+${HAZARD_PARS}
 uniform vec3 uCrowdSun;
 uniform float uCrowdSunDisc;
 varying vec4 vShade;`)
@@ -1365,7 +2253,7 @@ for (int i = 0; i < 2; i++) {
   here *= 1.0 - (1.0 - smoothstep(uCrowdClear[i].z, uCrowdClear[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdClear[i].xy))) * min(uCrowdClear[i].w * 3.0, 1.0);
   here *= 1.0 - (1.0 - smoothstep(uCrowdEvac[i].z, uCrowdEvac[i].z * 2.2 + 0.1, distance(iA.xz, uCrowdEvac[i].xy))) * min(uCrowdEvac[i].w * 3.0, 1.0);
 }
-here *= 1.0 - smoothstep(60.0, 88.0, distance(cameraPosition, iA.xyz));
+here *= crowdStillHere(iA.xyz) * (1.0 - smoothstep(60.0, 88.0, distance(cameraPosition, iA.xyz)));
 vShade = vec4(position.x, mix(-back, reach, position.y), reach, here * mix(0.30, 0.52, lit));
 vec3 transformed = iA.xyz + vec3(at.x, 0.02 + dot(at, rowd) * su - dot(at, front) * so, at.y) * step(0.01, here);`);
     shader.fragmentShader = shader.fragmentShader
@@ -1381,7 +2269,6 @@ diffuseColor.a = vShade.w * body * mix(1.0, 0.72, max(along, 0.0));`);
 // ---------------------------------------------------------------------------
 // Who sits where
 // ---------------------------------------------------------------------------
-const STEP_H = 0.49, STEP_D = 1.06;
 const BLOCK_COLS = 18;  // 11.4 m: one aisle per block, so blocks start and end at the same place in every bay
 const CELL_COLS = 9, CELL_ROWS = 4;
 
@@ -1535,7 +2422,7 @@ function peopleStand(v, def, seed, covered) {
   }
   for (let i = 0; i < tiers; i++) {
     const rowSeat = pack(i % 4 === 0 ? 0x962e29 : i % 4 === 2 ? 0x42505e : 0x2e3b48);
-    const y = v.base[1] + (i + 1) * STEP_H, z = (i + 0.56) * STEP_D;
+    const y = v.base[1] + (i + 1) * STEP_H, z = (i + ROW_ORIGIN) * STEP_D;
     let left = 0, group = 0, size = 0, family = false;
     for (let j = 0; j < cols; j++) {
       if (j % 18 === 5 || j % 18 === 6) { left = 0; continue; }
@@ -1550,7 +2437,7 @@ function peopleStand(v, def, seed, covered) {
         left = 0;
         continue;
       }
-      seats.push({ x, y: (i + 1) * STEP_H, z });
+      seats.push({ x, y: (i + 1) * STEP_H, z: z + SEAT_SETBACK });
       if (left <= 0) {
         size = left = 1 + Math.floor(rnd() * rnd() * 5);
         group = rnd();
@@ -1682,7 +2569,7 @@ const REF_TAN = Math.tan((25 * Math.PI) / 180);
 
 let _bodies = null;
 function crowdBodies() {
-  if (!_bodies) _bodies = { near: buildNearBody(), mid: buildMidBody(), far: buildFarBody(), shade: buildShade(), ...Object.fromEntries(PROP_KINDS.map((k) => [k, PROP_GEOS[k]()])) };
+  if (!_bodies) _bodies = { near: buildNearBody(), mid: buildMidBody(), far: buildFarBody(), shade: buildShade(), meal: concessions(), cup: distantCup(), ...Object.fromEntries(PROP_KINDS.map((k) => [k, PROP_GEOS[k]()])) };
   return _bodies;
 }
 
@@ -1701,23 +2588,27 @@ function instancedGeometry(body, buffer, start, count) {
 // them can then lose the seat, even the whole block, behind a frustum plane.
 // This is a visibility estimate only. Never write back to the animation or
 // change who owns the near/middle boundary (measured at the original seat).
-function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
-  const regions = Array.from({ length: 6 }, () => ({})), point = new THREE.Vector3();
+function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCrowdHeat, uCrowdHeatInfo, uCrowdHeatN }) {
+  const regions = Array.from({ length: 6 + MAX_HAZARDS }, () => ({})), point = new THREE.Vector3();
   let count = 0, yaw = NaN, c = 0, s = 0;
   const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
   const beat = x => Math.abs((x - Math.floor(x)) * 2 - 1);
   function begin() {
     count = 0;
-    for (let i = 0; i < 6; i++) {
+    const total = 6 + (uCrowdHeatN?.value || 0);
+    for (let i = 0; i < total; i++) {
       const panic = i < 2;
-      const p = panic ? uCrowdZone.value[i] : i < 4 ? uCrowdClear.value[i-2] : uCrowdEvac.value[i-4];
+      const p = panic ? uCrowdZone.value[i] : i < 4 ? uCrowdClear.value[i-2] : i < 6 ? uCrowdEvac.value[i-4] : uCrowdHeat.value[i-6];
       const k = panic ? uCrowdZoneK.value[i] : p;
       if (panic ? k.x <= 0.065 || k.y < 0.5 || p.w < 0.1 : p.w < 0.004 || p.z < 0.1) continue;
       const q = regions[count++];
+      q.height = i >= 6 ? uCrowdHeatInfo.value[i-6].x : NaN;
       q.x = p.x; q.z = panic ? p.z : p.y; q.radius = panic ? p.w : p.z;
       q.panic = panic; q.amount = panic ? k.x : p.w; q.age = k.y;
-      q.range = panic ? p.w : 3.4 * p.z + 0.5;
+      q.span = i >= 6 ? 6.2 : 3.4;
+      q.range = panic ? p.w : q.span * p.z + 0.5 + SEAT_SETBACK;
       q.travel = panic ? Math.min(p.w * 0.25, 6.4) : 1.05 * p.z + 0.2;
+      q.fixedTravel = panic ? Math.min(p.w * 0.16, 6.4) : q.travel;
     }
     return count ? moved : null;
   }
@@ -1739,24 +2630,29 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
     let shift = 0, side = 1;
     for (let i = 0; i < count; i++) {
       const q = regions[i], dx = x - q.x, dz = z - q.z, d2 = dx * dx + dz * dz;
-      if (d2 >= q.range * q.range) continue;
+      if (d2 >= q.range * q.range || Math.abs(a[o+1] - q.height) > 2.8) continue;
       // People in the same venue share their row direction.
       if (yaw !== a[o+3]) { yaw = a[o+3]; c = Math.cos(yaw); s = Math.sin(yaw); }
-      const along = dz * s - dx * c, across = dx * s + dz * c, l = Math.abs(along), w = Math.abs(across);
+      const along = dz * s - dx * c, open = (a[o+6] & 2) !== 0, l = Math.abs(along);
+      let across = dx * s + dz * c;
+      if (!open && !q.panic) across -= Math.max(-ROW_FORWARD, Math.min(SEAT_SETBACK, across));
+      const w = Math.abs(across);
       let distance;
       if (q.panic) {
         if (w >= 11) continue;
-        const d = Math.sqrt(d2), row = beat(w * 0.337 + l * 0.017);
-        const reach = q.travel * (1 - d / q.radius) * (1 - ease((w - 4) / 7));
+        const d = Math.sqrt(d2), row = beat(w * 0.337 + l * (open ? .017 : .004));
+        const reach = (open ? q.travel : q.fixedTravel) * (1 - d / q.radius) * (1 - ease((w - 4) / 7));
         const seed = Math.fround(a[o+4] * Math.fround(41.37));
-        const ready = 0.58 + 0.52 * row + (seed - Math.floor(seed) - 0.5) * 0.15 / Math.max(1, reach);
-        const elapsed = q.age - Math.max(0, d - 6) / 15 - ready;
+        const ready = 0.58 + 0.52 * row + (seed - Math.floor(seed) - 0.5) * (open ? 0.15 : 0.062) / Math.max(1, reach);
+        const elapsed = q.age - Math.max(0, d - 6) / (open ? 15 : 38) - ready;
         distance = reach * ease((q.amount - 0.065 - 0.12 * row) / 0.73) * ease(elapsed / (0.51 + reach / (3.95 - 1.72 * row)));
       } else {
         if (w >= q.radius) continue;
-        const r = Math.sqrt(q.radius * q.radius - w * w);
+        let r = Math.sqrt(q.radius * q.radius - w * w);
         if (r < 0.1) continue;
-        const full = (r * 1.05 + 0.2) * Math.max(0, 1 - l / (3.4 * r + 0.5));
+        if (open && Number.isFinite(q.height) && across > 0)
+          r = (0.30 * across + Math.sqrt(r * r + 0.09 * q.radius * q.radius)) / 1.09;
+        const full = (r * 1.05 + 0.2) * Math.max(0, 1 - l / (q.span * r + 0.5));
         const row = beat(across * 0.381), seed = Math.fround(a[o+4] * Math.fround(17.93));
         const start = 0.173 * row + (seed - Math.floor(seed) - 0.5) * 0.058 / Math.max(1, full);
         distance = full * ease((q.amount - start) / (0.66 + 0.085 * row));
@@ -1769,6 +2665,9 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac }) {
       const slope = a[o+15], u = Math.floor(slope / 4096);
       point.x -= s * shift * 0.30; point.z -= c * shift * 0.30;
       point.y += shift * (side * (u / 2047.5 - 1) + 0.30 * ((slope - u * 4096) / 2047.5 - 1));
+    } else if (a[o+6] & F.WHEELS) {
+      const advance = standWheelAdvance(shift);
+      point.x += s * advance; point.z += c * advance;
     }
     return point;
   }
@@ -1795,17 +2694,21 @@ export function createCrowdSystem({
   const cars = { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -9999, 0, -1)) };
   const carVel = { value: [0, 1, 2, 3].map(V4) };
   const clear = { value: [V4(), V4()] };
+  const heat = { value: Array.from({ length: MAX_HAZARDS }, V4) };
+  const heatInfo = { value: Array.from({ length: MAX_HAZARDS }, V4) };
+  const heatN = { value: 0 };
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
   const mourn = { value: new THREE.Vector4(0, 0, 0, 0) }, glad = { value: new THREE.Vector4(0, 0, 100, 0) };
-  const look = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
+  const look = { value: new THREE.Vector4(0, 0, 0, 0) }, beat = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
   const uniforms = {
     uCrowdAtlas: { value: crowdAtlas() },
     uWindTime: windUniform, uCrowdFlagPhase: flagPhaseUniform || windUniform, uCrowdCheer: cheerUniform,
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
-    uCrowdLook: look, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
+    uCrowdHeat: heat, uCrowdHeatInfo: heatInfo, uCrowdHeatN: heatN,
+    uCrowdLook: look, uCrowdBeat: beat, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
   };
   // All double sided, so that near, middle and hand-held things share one compiled program.
   const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
@@ -1853,6 +2756,8 @@ export function createCrowdSystem({
   };
   const nearPool = makePool("near", typeof window === "undefined" ? NEAR_MAX + 48 : FACES_CAP, mats[0], "Crowd torso pose, near bodies");
   const midPool = makePool("mid", MID_MAX + 420, mats[1], "Crowd middle bodies");
+  const mealPool = makePool("meal", nearPool.cap, mats[0], "Crowd food and drink");
+  const cupPool = makePool("cup", midPool.cap, mats[1], "Crowd distant concessions");
   const propPools = PROP_KINDS.map((k) => makePool(k, PROP_CAPS[k], mats[3], `Crowd ${k}s`));
   // Faces, hands and real clothes for whoever is close. The files come later; until then, or without them, the bodies above do.
   const nearPeople = typeof window === "undefined" ? null : createNearPeople({ atmosphere, crowdVertex: CROWD_VERTEX, uniforms, pool: nearPool, REC });
@@ -1887,6 +2792,16 @@ export function createCrowdSystem({
     const array = new Float32Array(Math.max(1, body.length) * REC);
     body.forEach((it, i) => array.set(it.rec, i * REC));
     assignFaces(array, body.length, REC);
+    // Loose props have their own draw and colours. Copy the owner's
+    // body code after the nearby faces and builds have been assigned.
+    const held = new Map();
+    for (const p of v.items) if (p.kind === "flag" || p.kind === "umbrella") held.set(p.rec[4], p);
+    for (let i = 0; i < body.length; i++) {
+      const rec = body[i].rec;
+      if (!(rec[6] & (F.FLAG | F.UMBRELLA))) continue;
+      const prop = held.get(rec[4]);
+      if (prop) prop.rec[17] |= array[i * REC + 17] & (7 << 15);
+    }
     const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
     const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };
     const sphere = (from, to) => {
@@ -2057,6 +2972,22 @@ export function createCrowdSystem({
     return nearR;
   }
 
+  // Draw the lids, straws and buns only for nearby customers. Derive
+  // these instances from the selected body records, including changes
+  // to damaged seats. No second cull and no scan on a stationary frame.
+  function gatherMeals(pool, meals) {
+    if (meals.key === pool.key) return;
+    meals.key = pool.key;
+    meals.count = 0;
+    for (let i = 0; i < pool.count * REC; i += REC) {
+      const flags = pool.array[i + 6];
+      if ((flags & (F.PERSON | F.CUP)) !== (F.PERSON | F.CUP)) continue;
+      const to = meals.count++ * REC;
+      for (let k = 0; k < REC; k++) meals.array[to + k] = pool.array[i + k];
+    }
+    upload(meals);
+  }
+
   /** What people hold and sit on is all that is left of the near bodies once they have faces. */
   function onlyProps(pool) {
     const { aPart } = pool.geo.attributes, index = pool.geo.index.array, keep = [];
@@ -2142,6 +3073,8 @@ export function createCrowdSystem({
 
     gather(nearPool, cellDist, nearR);
     gather(midPool, midDist, midR);
+    gatherMeals(nearPool, mealPool);
+    gatherMeals(midPool, cupPool);
     lod.value.set(nearR, midR, 150 * quality / zoom, 0);
     const faces = nearPeople?.choose(camera, nearR, zoom, quality, moved);
     if (nearPeople?.ready && !uniforms.uCrowdClose.value) { uniforms.uCrowdClose.value = 1; onlyProps(nearPool); }
@@ -2149,6 +3082,8 @@ export function createCrowdSystem({
     // The far bodies of a venue are one draw. People who are drawn better already fold away in the vertex shader.
     const mid = midPool.count;
     let far = 0, draws = (nearPool.count ? 1 : 0) + (mid ? 1 : 0), tris = nearPool.count * nearPool.tris + mid * midTris + base, propKey = version;
+    if (cupPool.count) { draws++; tris += cupPool.count * cupPool.tris; }
+    if (mealPool.count) { draws++; tris += mealPool.count * mealPool.tris; }
     for (let i = 0; i < blocks.n; i++) {
       const dx = blocks.x[i] - cx, dy = blocks.y[i] - cy, dz = blocks.z[i] - cz, r = blocks.r[i];
       if (Math.sqrt(dx * dx + dy * dy + dz * dz) - r > PROP_FAR * quality / zoom || !inView(blocks.x[i], blocks.y[i], blocks.z[i], r + 1.5)) continue;
@@ -2301,6 +3236,23 @@ export function createCrowdSystem({
   function setReaction(r) {
     if (!r) return;
     if (r.shock !== undefined) react.uCrowdShock.value = clampFinite(r.shock, 0, 1.2, react.uCrowdShock.value);
+    if (r.hazards) {
+      let n = 0;
+      for (let i = 0; i < r.hazards.length && n < MAX_HAZARDS; i++) {
+        const h = r.hazards[i];
+        if (!h || !(h.gap > 0.001 && h.clear > 0) || !Number.isFinite(h.x + h.z + h.y + h.clear + h.gap + h.rate)) continue;
+        heat.value[n].set(h.x, h.z, h.clear, h.gap);
+        heatInfo.value[n++].set(h.y, h.rate, Number.isFinite(h.age) ? h.age : 0, h.peak > h.gap ? h.gap / h.peak : 1);
+      }
+      heatN.value = n;
+    }
+    const e = r.cue;
+    if (e) {
+      if (e.radius > 0 && e.duration > 0 && Number.isFinite(e.x + e.y + e.z + e.radius + e.age + e.duration + e.strength + e.seed)) {
+        look.value.set(e.x, e.y, e.z, e.radius);
+        beat.value.set(e.age, e.duration, e.strength, e.seed);
+      } else { look.value.set(0, 0, 0, 0); beat.value.set(0, 0, 0, 0); }
+    }
     const two = r.slot === 1, p = (two ? react.uCrowdPanic2 : react.uCrowdPanic).value, amt = two ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt, pp = r.panicPos;
     if (pp) {
       const x = Array.isArray(pp) ? pp[0] : pp.x, y = Array.isArray(pp) ? pp[1] : pp.y, z = Array.isArray(pp) ? pp[2] : pp.z;
@@ -2332,8 +3284,6 @@ export function createCrowdSystem({
       _flat[3] = c.y < -900 ? -1 : Math.hypot(vel[0], vel[2]);
       carsFrom(_flat, 1);
     }
-    const lw = look.value;
-    let watch = 0;
     for (let i = 0; i < 2; i++) {
       const p = (i ? react.uCrowdPanic2 : react.uCrowdPanic).value, a = (i ? react.uCrowdPanicAmt2 : react.uCrowdPanicAmt).value;
       if (a > 0.03 && (zonePrev[i] <= 0.03 || zoneAge[i] >= 1e3)) zoneAge[i] = 0;
@@ -2343,11 +3293,7 @@ export function createCrowdSystem({
       zone.value[i].copy(p);
       k.set(a, zoneAge[i], k.z + (Math.min(0.55, fall) - k.z) * Math.min(1, dt * 5), 0);
       zonePrev[i] = a;
-      if (a > watch) { watch = a; lw.x = p.x; lw.y = p.y + 0.6; lw.z = p.z; }
     }
-    // People keep looking at the place for as long as the crowd is hushed or shocked.
-    const hold = Math.max(watch, react.uCrowdShock.value * 1.4, -cheerUniform.value * 1.4);
-    lw.w = lw.w + (Math.min(1, (watch > 0.05 || lw.w > 0.02 ? hold : 0)) - lw.w) * Math.min(1, dt * 2.5);
     // Wrecked seats stay empty until restore(); the live circle takes over while it covers the same place.
     for (let i = 0; i < 2; i++) {
       const s = smashAt[i], e = evac.value[i];
@@ -2413,13 +3359,18 @@ export function createCrowdSystem({
 
   return {
     group,
-    uniforms: { react, cars, carVel, clear },
+    uniforms: { react, cars, carVel, clear, look, beat, heat, heatInfo, heatN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
     bind(shader) {
+      shader.uniforms.uCrowdLook = look;
+      shader.uniforms.uCrowdBeat = beat;
       shader.uniforms.uCrowdCars = cars;
       shader.uniforms.uCrowdCarVel = carVel;
       shader.uniforms.uCrowdClear = clear;
+      shader.uniforms.uCrowdHeat = heat;
+      shader.uniforms.uCrowdHeatInfo = heatInfo;
+      shader.uniforms.uCrowdHeatN = heatN;
     },
     seatStand, fillBank, fillRail, update, setCars, setClear, setCheer, setReaction, setWaveAxis, smashArea, restore, chooseLevels, setDetail,
     dispose() {
@@ -2446,14 +3397,23 @@ function standStairs(parent, def, r, f) {
   for (const x of standAisles(def.L)) {
     for (let row = 0; row < tiers; row++) {
       const y = (row + 1) * STEP_H, z = row * STEP_D;
-      if (row > 0) {
-        detail.block(x, y - 0.34, z - 0.25, 1.19, 0.296, 0.52, 0x707778);
-        detail.block(x, y - 0.21, z - 0.49, 1.16, 0.039, 0.038, 0xcbb88b);
+      // Flush stripes across the through path. Leave a level landing in
+      // front of each row, including the full rolling width at row zero.
+      detail.block(x, y - 0.015, z + 0.03, 1.16, 0.032, 0.06, 0xdbc995);
+      if (row === 0) continue;
+      const depth = row === 1 ? 0.30 : 0.34;
+      detail.block(x, y - 0.34, z - depth / 2, 1.19, 0.296, depth, 0x707778);
+      detail.block(x, y - 0.21, z - depth + 0.02, 1.16, 0.039, 0.038, 0xcbb88b);
+      // Handholds above each rise follow the same rake as the stairway.
+      // An unbroken rail would fence off the landings from the seat rows.
+      const grip = row === 1 ? 0.19 : 0.26, post = grip - 0.02;
+      for (const side of [-1, 1]) {
+        const ax = x + 0.55 * side, top = y + 0.93, rise = STEP_H / STEP_D;
+        detail.beam(ax, y - 0.20, z - post, ax, top - post * rise, z - post, 0.026, steel, 5);
+        detail.beam(ax, y, z, ax, top, z, 0.026, steel, 5);
+        detail.beam(ax, top - grip * rise, z - grip, ax, top, z, 0.035, steel, 5);
       }
-      detail.block(x, y + 0.015, z + 0.018, 1.16, 0.035, 0.06, 0xdbc995);
-      for (const side of [-1, 1]) detail.beam(x + 0.55 * side, y, z, x + 0.55 * side, y + 0.93, z, 0.026, steel, 5);
     }
-    for (const side of [-1, 1]) detail.beam(x + 0.55 * side, STEP_H + 0.93, 0, x + 0.55 * side, tiers * STEP_H + 0.93, (tiers - 1) * STEP_D, 0.038, steel);
   }
   detail.build("Terrace stair nosings and balustrades");
   parent.add(local);

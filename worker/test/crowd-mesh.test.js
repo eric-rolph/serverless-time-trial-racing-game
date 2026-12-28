@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { CROWD_GLSL, createCrowdSystem, flagTexel, standAisles, standColumns } from "../public/js/crowd-mesh.js";
+import { CROWD_GLSL, createCrowdSystem, flagTexel, standAisles, standColumns, standWheelAdvance } from "../public/js/crowd-mesh.js";
 
 beforeAll(() => {
   // No 2D canvas here: the banners fall back to plain cloth.
@@ -103,6 +103,65 @@ describe("crowd-mesh", () => {
     }
   });
 
+  it("opens a level crossing at every row without narrowing the stairs", () => {
+    const { stand } = world();
+    const p = findMesh(stand.group, /stair nosings/).geometry.attributes.position;
+    let first = Infinity, rail = Infinity, width = Infinity, crossing = Infinity;
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const row = Math.round(z / 1.06), rise = (row + 1) * 0.49;
+      if (row === 0 && y <= 0.492) continue; // flush stripe
+      first = Math.min(first, z);
+      crossing = Math.min(crossing, Math.abs(z - Math.floor(z / 1.06) * 1.06 - 0.36));
+      if (y <= rise + 0.01) continue;
+      rail = Math.min(rail, z);
+      for (const ax of stand.aisleXs) width = Math.min(width, 2 * Math.abs(x - ax));
+    }
+    expect(first).toBeGreaterThan(0.75);
+    expect(rail).toBeGreaterThan(0.83);
+    expect(width).toBeGreaterThan(1.02);
+    expect(width).toBeLessThan(1.1);
+    expect(crossing).toBeGreaterThan(0.295);
+  });
+
+  it("sweeps the chair through both turns between real pans, stair ends and the next riser", () => {
+    const { crowd, stand } = world(), a = recordsOf(stand.group).array;
+    const bays = [];
+    for (let i = 0; i < a.length; i += REC) if (a[i + FLAGS] & 8192) bays.push(a[i] - STAND.base[0]);
+    expect([stand.count, stand.seats.length, stand.emptySeats.length, bays.length]).toEqual([1263, 1370, 104, 3]);
+    const base = 0.56 * 1.06;
+    const { position: seat, aPart } = findMesh(crowd.group, /near bodies/).geometry.attributes;
+    const wheel = findMesh(crowd.group, /wheelchairs/).geometry.attributes.position;
+    let lip = Infinity, half = 0, corner = Infinity;
+    for (let i = 0; i < seat.count; i++) if (aPart.getX(i) === 8) {
+      lip = Math.min(lip, base - seat.getZ(i));
+      half = Math.max(half, Math.abs(seat.getX(i)));
+    }
+    expect(lip).toBeGreaterThan(0.72);
+    for (const bay of bays) {
+      for (const s of stand.seats) if (s.y === 0.49) corner = Math.min(corner, Math.abs(bay - s.x) - half + lip);
+      for (const ax of stand.aisleXs) corner = Math.min(corner, Math.abs(bay - ax) - 0.595 + 0.75);
+    }
+    // Separating planes across the two bay corners also catch edges spanning
+    // the corner. Include the shoes above the front of the footplate.
+    let gap = Infinity, lane = Infinity;
+    for (const side of [-1, 1]) for (let mm = 0; mm <= 260; mm += 2) {
+      const shift = mm / 1000, depth = base - standWheelAdvance(shift);
+      const angle = Math.PI / 2 * THREE.MathUtils.smoothstep(shift, 0, 0.26);
+      const c = Math.cos(angle), s = side * Math.sin(angle);
+      for (let i = 0; i < wheel.count + 2; i++) {
+        const u = i < wheel.count ? wheel.getX(i) : i === wheel.count ? -0.175 : 0.175;
+        const v = i < wheel.count ? wheel.getZ(i) : 0.53;
+        const x = side * shift - c * u + s * v, z = depth - s * u - c * v;
+        gap = Math.min(gap, z, 1.06 - z, (corner - Math.abs(x) - z) / Math.SQRT2);
+        if (mm === 260) lane = Math.min(lane, z, lip - z);
+      }
+    }
+    expect(gap).toBeGreaterThan(0.008);
+    expect(lane).toBeGreaterThan(0.03);
+    expect(standWheelAdvance(5)).toBe(standWheelAdvance(0.26));
+  });
+
   it("is the same crowd for the same seed", () => {
     const a = world(), b = world();
     expect([...recordsOf(a.stand.group).array]).toEqual([...recordsOf(b.stand.group).array]);
@@ -122,6 +181,31 @@ describe("crowd-mesh", () => {
     // Without a ground function the plane of the bank is used
     const { crowd } = world(), flat = crowd.fillBank({ ...BANK, base: [400, 0, 0] }, {});
     expect(flat.count).toBeGreaterThan(100);
+  });
+
+  it("draws flags and umbrellas using their actual carrier's build", () => {
+    const { crowd, wet, stand, wing, bank, rail, step, see } = world();
+    const carriers = new Map();
+    for (const {group} of [stand, wing, bank, rail]) {
+      const a = recordsOf(group).array;
+      for (let i = 0; i < a.length; i += REC) {
+        if (a[i+FLAGS] & (1024 | 4096)) carriers.set(a[i+4], (a[i+17] >> 15) & 7);
+      }
+    }
+    wet.value = 1;
+    step(1 / 30, 3);
+    for (const [pattern, base] of [[/Crowd flags/, STAND.base], [/Crowd umbrellas/, WING.base]]) {
+      see([base[0], base[1] + 5, base[2] - 20], base);
+      const g = findMesh(crowd.group, pattern).geometry;
+      const props = g.attributes.iA.data.array;
+      const shown = new Set();
+      for (let i = 0; i < g.instanceCount * REC; i += REC) {
+        const code = carriers.get(props[i+4]);
+        expect((props[i+17] >> 15) & 7).toBe(code);
+        shown.add(code);
+      }
+      expect(shown.size).toBeGreaterThan(1);
+    }
   });
 
   it("pins four banner hem vertices to the carriers across changes in hand span", () => {
@@ -158,6 +242,39 @@ describe("crowd-mesh", () => {
         for (let i = 1; i < hem.length; i++) expect(hem[i]).toBeGreaterThan(hem[i - 1]);
       }
     }
+  });
+
+  it("keeps every concession with its owner through a lens cut, evacuation and reset", () => {
+    const { crowd, see, step } = world();
+    const pairs = [[/near bodies/, /Crowd food and drink/], [/middle bodies/, /Crowd distant concessions/]];
+    const check = (pos) => {
+      step();
+      see(pos, [10, 4, 5]);
+      let servings = 0;
+      for (const [people, meals] of pairs) {
+        const body = findMesh(crowd.group, people).geometry;
+        const prop = findMesh(crowd.group, meals).geometry;
+        const a = body.attributes.iA.data.array, b = prop.attributes.iA.data.array;
+        let count = 0;
+        for (let i = 0; i < body.instanceCount * REC; i += REC) {
+          const flags = a[i+FLAGS];
+          if (!(flags & 256) || !(flags & 4)) continue;
+          expect(flags & (1024 | 2048 | 4096)).toBe(0);
+          const start = count++ * REC;
+          expect(b.subarray(start, start + REC)).toEqual(a.subarray(i, i + REC));
+        }
+        expect(prop.instanceCount).toBe(count);
+        servings += count;
+      }
+      expect(servings).toBeGreaterThan(0);
+    };
+    check([10,4,-11]);
+    check([10,4,-45]);
+    crowd.smashArea(10,3,-3,6);
+    step(1/60, 100);
+    check([10,4,-11]);
+    crowd.restore();
+    check([10,4,-11]);
   });
 
   it("has watertight indexed bodies within their triangle budgets, facing outward", () => {

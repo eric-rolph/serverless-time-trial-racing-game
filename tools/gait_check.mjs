@@ -65,9 +65,9 @@ export function watch(R, n, sum, F, { player = null } = {}) {
       if (!c.phase || !(c.h > 255)) continue;
       const a = cl._actors[c.h & 255]; if (!a?.active || a.gen !== c.h >>> 8 || a.zeroed || !a.posed) { P.delete(c.h); continue; }
       let q = P.get(c.h);
-      if (!q) P.set(c.h, (q = { feet: new Feet(), fin: Float32Array.from(a.fin), still: 0, spot: 0, x: a.x, z: a.z, joint: new Map(), high: 0, yaw: a.yaw, same: new Map(), wrist: new Float32Array(20) }));
+      if (!q) P.set(c.h, (q = { feet: new Feet(), fin: Float32Array.from(a.fin), still: 0, seenStill: 0, roadHigh: 0, spot: 0, x: a.x, z: a.z, joint: new Map(), high: 0, yaw: a.yaw, same: new Map(), wrist: new Float32Array(20) }));
       const up = Math.abs(a.fin[RP]) < 0.3 && a.fr[13 + 9] - a.y > 0.62 && a.lift <= 0, inside = c.phase === 1 || !a.shown;
-      if (inside) { q.feet = new Feet(); q.still = q.spot = 0; continue; }
+      if (inside) { q.feet = new Feet(); q.still = q.seenStill = q.roadHigh = q.spot = 0; continue; }
       const v = Math.hypot(a.x - q.x0, a.z - q.z0) / dt || 0; q.x0 = a.x; q.z0 = a.z;
       q.feet.look(F, a, ground, dt, (e) => { if (e.time > 0.06 && up) { sum.steps.push(e.slide); if (e.slide > LIMITS.slide) sum.bad.push([n, +t.toFixed(1), c.job, +e.slide.toFixed(3), +e.time.toFixed(2), +e.dist.toFixed(2), a.own ? "pose " + c.act : a.act, a.panicStage || a.dodge, c.phase, c.task, a.tread ? +a.tread.blend.toFixed(1) : 0, +a.lift.toFixed(2), e.info]); } });
       if (up) {
@@ -75,12 +75,27 @@ export function watch(R, n, sum, F, { player = null } = {}) {
         const high = q.feet.high, flat = v < 2.2; sum.frames++;
         if (flat && (high > LIMITS.float || high < -LIMITS.float)) { sum.off++; q.high += dt; if (q.high > 0.4 && q.high - dt <= 0.4) sum.floats.push([n, +t.toFixed(1), c.job, +high.toFixed(3), a.own ? "pose " + c.act : a.act, c.phase, c.task, a.tread ? +a.tread.blend.toFixed(1) : 0]); } else q.high = 0;
         if (flat) sum.gap.push(high);
-      }
+        // Keep the raw gap series above for comparisons. During boarding
+        // the authored cab step can carry both boots clear of the road.
+        // boardAt fades the road weight below .95 at about 2 cm of lift.
+        const g = a.tread, road = !g?.held || Math.max(g.contacts[4], g.contacts[9]) >= .95;
+        if (flat && (high < -LIMITS.float || road && high > LIMITS.float)) {
+          q.roadHigh += dt;
+          if (q.roadHigh > .4 && q.roadHigh - dt <= .4) sum.roadFloats.push([n, +t.toFixed(1), c.job, +high.toFixed(3), g?.held ? "boarding" : "road", !!a.inView]);
+        } else q.roadHigh = 0;
+      } else q.roadHigh = 0;
       const b = beyond(a.fin); if (b) { const k = b[0], e = q.joint.get(k); if (!e) q.joint.set(k, { t: dt, d: b[1] }); else { e.t += dt; e.d = Math.max(e.d, b[1]); if (e.t > 0.2 && e.t - dt <= 0.2) sum.joints.push([n, +t.toFixed(1), c.job, k, +e.d.toFixed(2)]); } } else q.joint.clear();
       // stillness: no joint has moved more than 0.05 rad
       let moved = Math.hypot(a.x - q.x, a.z - q.z) > 0.4 || Math.abs(Math.atan2(Math.sin(a.yaw - q.yaw), Math.cos(a.yaw - q.yaw))) > 0.5; const far = moved && Math.hypot(a.x - q.x, a.z - q.z) > 0.4;
       let bend = false; for (let k = 0; k < 20 && !bend; k++) if (k !== 15 && Math.abs(a.fin[k] - q.fin[k]) > 0.05) bend = true;
       if (bend || moved) { q.fin.set(a.fin); if (q.still > LIMITS.still) sum.statues.push([n, +t.toFixed(1), c.job, +q.still.toFixed(1)]); q.still = 0; } else q.still += dt;
+      // Off-camera crews can keep the last visible pose for minutes.
+      // Measure uninterrupted stillness in view as well as the raw count.
+      if (bend || moved || !a.inView) q.seenStill = 0;
+      else {
+        q.seenStill += dt;
+        if (q.seenStill > LIMITS.still && q.seenStill - dt <= LIMITS.still) sum.visibleStatues.push([n, +t.toFixed(1), c.job, c.act]);
+      }
       const busy = c.there && !/^(IDLE|TALK|LOOK|WAIT|HIPS|WATCH)$/.test(c.act || "IDLE") && !(sum.idle(R, c));
       if (far || busy) { if (q.spot > LIMITS.spot) sum.spots.push([n, +t.toFixed(1), c.job, +q.spot.toFixed(0)]); q.spot = 0; q.x = a.x; q.z = a.z; q.yaw = a.yaw; } else q.spot += dt;
       sum.time += dt; if (sum.idle(R, c)) sum.wait += dt;
@@ -93,17 +108,18 @@ export function watch(R, n, sum, F, { player = null } = {}) {
   return r;
 }
 
-export const fresh = () => ({ crashes: 0, hung: 0, clear: [], steps: [], bad: [], foot: [], footWalk: [], footRun: [], frames: 0, off: 0, gap: [], floats: [], joints: [], statues: [], spots: [], pairs: 0, twins: 0, time: 0, wait: 0, idle: (R, c) => c.phase === AT_WORK && IDLE.includes(c.task) && !c.errand });
+export const fresh = () => ({ crashes: 0, hung: 0, clear: [], steps: [], bad: [], foot: [], footWalk: [], footRun: [], frames: 0, off: 0, gap: [], floats: [], roadFloats: [], joints: [], statues: [], visibleStatues: [], spots: [], pairs: 0, twins: 0, time: 0, wait: 0, idle: (R, c) => c.phase === AT_WORK && IDLE.includes(c.task) && !c.errand });
 
 export function report(s) {
-  const pc = (a, b) => `${(100 * a / Math.max(1, b)).toFixed(1)} %`, by = (l) => new Set(l.map((x) => x[0])).size;
+  const pc = (a, b) => a > 0 && a * 1000 < b ? "<0.1 %" : `${(100 * a / Math.max(1, b)).toFixed(1)} %`, by = (l) => new Set(l.map((x) => x[0])).size;
   return [
     `${s.crashes} crashes, ${(s.time / 3600).toFixed(1)} h of people, never ended ${s.hung}, mean time until clear ${(s.clear.reduce((a, b) => a + b, 0) / Math.max(1, s.crashes)).toFixed(0)} s`,
-    `slide of a standing foot per step: median ${(quantile(s.steps, 0.5) * 100).toFixed(1)} cm, 95 of 100 below ${(quantile(s.steps, 0.95) * 100).toFixed(1)} cm, worst ${(quantile(s.steps, 1) * 100).toFixed(1)} cm; ${s.steps.length} steps, over 3 cm ${pc(s.bad.length, s.steps.length)}`,
+    `slide of a standing foot per step: median ${(quantile(s.steps, 0.5) * 100).toFixed(1)} cm, 95 of 100 below ${(quantile(s.steps, 0.95) * 100).toFixed(1)} cm, worst ${(quantile(s.steps, 1) * 100).toFixed(1)} cm; ${s.steps.length} steps, over 3 cm ${s.bad.length} (${pc(s.bad.length, s.steps.length)})`,
     `speed of the foot on the ground: median ${quantile(s.foot, 0.5).toFixed(3)} m/s, walking ${quantile(s.footWalk, 0.5).toFixed(3)} (90 of 100 below ${quantile(s.footWalk, 0.9).toFixed(3)}), running ${quantile(s.footRun, 0.5).toFixed(3)} (${quantile(s.footRun, 0.9).toFixed(3)})`,
     `lowest sole over the ground: middle ${(quantile(s.gap, 0.5) * 100).toFixed(1)} cm, 1 of 100 below ${(quantile(s.gap, 0.01) * 100).toFixed(1)}, above ${(quantile(s.gap, 0.99) * 100).toFixed(1)}; off by more than 2 cm ${pc(s.off, s.frames)}, longer than 0.4 s ${s.floats.length} times in ${by(s.floats)} crashes`,
     `joints beyond their limits longer than 0.2 s: ${s.joints.length} in ${by(s.joints)} crashes`,
     `nothing moves for more than 12 s: ${s.statues.length} in ${by(s.statues)} crashes; on one spot without a task for more than 20 s: ${s.spots.length} in ${by(s.spots)}`,
+    `road support gaps longer than 0.4 s: ${s.roadFloats.length} in ${by(s.roadFloats)} crashes (${s.roadFloats.filter(e => e[5]).length} in view), motionless in view longer than 12 s: ${s.visibleStatues.length}`,
     `time without a task ${pc(s.wait, s.time)}; neighbours in the same pose ${pc(s.twins, s.pairs)} of ${s.pairs} looks`,
   ].join("\n");
 }
@@ -119,7 +135,7 @@ async function main() {
   }
   console.log(report(sum));
   if (process.argv.includes("--verbose")) { const by = new Map(); for (const b of sum.bad) { const k = [b[6], "phase", b[8], "task", b[9], "legs", b[10] >= 1 ? 1 : b[10] > 0 ? "between" : 0, b[7] ? "flees" : ""].join(" "), e = by.get(k) ?? [0, 0]; e[0]++; e[1] += b[3]; by.set(k, e); } console.log([...by].sort((a, b) => b[1][0] - a[1][0]).slice(0, 24).map(([k, e]) => `  ${e[0]} x ${k}: ${(e[1] / e[0] * 100).toFixed(1)} cm`).join("\n")); }
-  if (process.argv.includes("--verbose")) for (const k of ["bad", "floats", "joints", "statues", "spots"]) console.log(k, JSON.stringify([...sum[k]].sort((a, b) => k === "bad" ? b[3] - a[3] : 0).slice(0, 45)));
+  if (process.argv.includes("--verbose")) for (const k of ["bad", "floats", "roadFloats", "joints", "statues", "visibleStatues", "spots"]) console.log(k, JSON.stringify([...sum[k]].sort((a, b) => k === "bad" ? b[3] - a[3] : 0).slice(0, 45)));
   console.log(`measured in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   if (arg("json")) writeFileSync(arg("json"), JSON.stringify({ ...sum, idle: undefined, gap: undefined, foot: undefined, footWalk: undefined, footRun: undefined }));
 }

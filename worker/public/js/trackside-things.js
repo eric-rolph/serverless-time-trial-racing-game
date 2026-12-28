@@ -125,7 +125,8 @@ export function flagMarshal(part) {
   sleeve([-0.175, 1.405, 0], [-0.335, 1.585, -0.15], 0.074, 0.060, suit, 2);
   sleeve([-0.326, 1.572, -0.142], [-0.38, 1.80, -0.258], 0.060, 0.048, suit, 2);
   part(loft([[-0.38, 1.79, -0.262, 0.032, 0.034], [-0.38, 1.835, -0.270, 0.042, 0.046], [-0.38, 1.88, -0.270, 0.032, 0.034]], 7), glove, 2);
-  part(new THREE.CylinderGeometry(0.012, 0.015, 1.24, 7).translate(-0.38, 2.34, -0.27), 0xd8d2c0, 2);
+  // The grip ends inside the glove, clear of the forearm as it rises.
+  part(new THREE.CylinderGeometry(0.012, 0.015, 1.14, 7).translate(-0.38, 2.39, -0.27), 0xd8d2c0, 2);
 }
 
 /** Railing between corner points at deck height. */

@@ -188,7 +188,13 @@ export class CrewIdle {
       case JOB.GROUND: { // on one knee: is there oil?
         const k = smooth(0.1, 0.9, t) * (1 - smooth(4.6, 5.5, t)), low = smooth(0.8, 1.4, t) * (1 - smooth(2.2, 2.8, t)), rub = smooth(2.3, 2.9, t) * (1 - smooth(4.2, 4.7, t));
         R._look(c, 1, c.px + sx * 0.75, c.py + 0.75 * rub, c.pz + cz * 0.75);
-        P.fill(0); P[0] = 0.35 * k + 0.80 * low; P[11] = P[12] = 1.5 * k; P[12] += 0.05; P[13] = 0.1 * k; P[14] = 1.62 * k + 0.05;
+        // Step out first, then lower the other knee. On the way up,
+        // bring the shoulders over that planted boot before pushing off.
+        const front = smooth(.02, .78, t) * (1 - smooth(4.74, 5.58, t));
+        const rear = smooth(.19, .85, t) * (1 - smooth(4.60, 5.44, t));
+        const push = smooth(4.35, 4.7, t) * (1 - smooth(5, 5.6, t));
+        P.fill(0); P[0] = 0.35 * k + 0.80 * low + .35 * push;
+        P[11] = P[12] = 1.5 * front; P[12] += 0.05; P[13] = 0.1 * rear; P[14] = 1.62 * rear + 0.05;
         P[8] = 0.75 * k + 0.55 * low; P[10] = 1.25 * k - 1.1 * low + 0.2 * rub; P[9] = 0.1; P[19] = 0.35 * rub + 0.08 * rub * Math.sin(t * 9); P[5] = 0.95 * k; P[6] = 0.1; P[7] = 0.75 * k + 0.2;
         this._pose(c, "GROUND", 0.15);
         if (t > 5.9) this._next(c, b);

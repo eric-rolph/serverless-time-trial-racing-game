@@ -30,6 +30,7 @@ import {
   rockRing,
 } from "./world-colliders.js";
 import { createCrowdSystem } from "./crowd-mesh.js";
+import { walkingSpace } from "./crowd-hazards.js";
 import { createForest } from "./nature-trees.js";
 import { adoptTown, plantForest } from "./nature-forest.js";
 import { createGround, exclusions } from "./nature-ground.js";
@@ -5014,6 +5015,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             `#include <common>
             attribute vec4 aMarshalRole;
             attribute vec4 aAct; // turn of head and shoulders, duck, stride, forward lean
+            attribute vec2 aRhythm; // post seed and distance travelled in strides
             // Pose of the whole body: x turns, y crouches, z walks, w leans into a run. dir = 1 for normals.
             vec3 marshalPose(vec3 p, float y, float legs, float side, float phase, bool dir) {
               float k = dir ? 0.0 : 1.0;
@@ -5029,7 +5031,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
               float cb = cos(bend), sb = sin(bend);
               vec3 hip = vec3(0.0, 0.92 - 0.48 * aAct.y, 0.0) * k, r = p - hip;
               if (up > 0.0) p = hip + vec3(r.x, r.y * cb + r.z * sb, -r.y * sb + r.z * cb);
-              float tw = aAct.x * mix(0.18, 1.0, smoothstep(0.55, 1.25, y));
+              // The neck finishes the turn. The flag and its whole arm turn
+              // with the shoulder even above the level of the marshal's head.
+              float neck = aMarshalRole.x > 1.5 ? 0.0 : smoothstep(1.49, 1.55, y);
+              float tw = aAct.x * (0.42 * smoothstep(0.76, 1.18, y) + 0.58 * neck);
               float ct = cos(tw), st = sin(tw);
               p = vec3(p.x * ct + p.z * st, p.y, -p.x * st + p.z * ct);
               float cl = cos(aAct.w), sl = sin(aAct.w);
@@ -5046,14 +5051,12 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             "#include <beginnormal_vertex>",
             `#include <beginnormal_vertex>
             float mRole = aMarshalRole.x;
-            float mSeed = 0.0;
-            #ifdef USE_INSTANCING
-              mSeed = instanceMatrix[3][0] * 0.19 + instanceMatrix[3][2] * 0.23;
-            #endif
+            float mSeed = aRhythm.x;
             // Phase-continuous marshal wave driven by CPU-integrated uMarshalPhase (zero mode-switch jump!)
             // 0=green calm steady hold, 1=wet deliberate sway, 2=yellow double-wave, 3=checkered proud finish
             float mWaveAmp = uFlagMode > 3.5 ? 0.24 : uFlagMode > 2.5 ? 0.46 : (uFlagMode > 1.5 ? 0.40 : (uFlagMode > 0.5 ? 0.22 : 0.085));
             float mArmAng = sin(uMarshalPhase + mSeed) * mWaveAmp;
+            float yawW = sin(uMarshalPhase * 0.5 + mSeed * 1.7) * (mWaveAmp * 0.30);
             float mClothFold = 0.5;
             if (mRole > 2.5) {
               float fu = aMarshalRole.z;
@@ -5069,8 +5072,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             if (mRole > 1.5) {
               float ca = cos(mArmAng), sa = sin(mArmAng);
               objectNormal = vec3(objectNormal.x * ca - objectNormal.y * sa, objectNormal.x * sa + objectNormal.y * ca, objectNormal.z);
+              objectNormal.xz = mat2(cos(yawW), -sin(yawW), sin(yawW), cos(yawW)) * objectNormal.xz;
             }
-            float mStride = uWindTime * mix(8.0, 15.0, aAct.z) + mSeed;
+            float mStride = aRhythm.y + mSeed;
             objectNormal = normalize(marshalPose(objectNormal, aMarshalRole.y, 0.0, 0.0, 0.0, true));`,
           )
           .replace(
@@ -5091,17 +5095,15 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
               transformed.x += abs(disp) * 0.12 * fFlex;
             }
             if (mRole > 1.5) {
-              // Pivot waving right arm + staff + flag around right shoulder (-0.22, 1.42, 0.0)
-              vec3 piv = vec3(-0.22, 1.42, 0.0);
+              // Pivot at the exact sleeve root in flagMarshal().
+              vec3 piv = vec3(-0.175, 1.405, 0.0);
               vec3 rel = transformed - piv;
               float ca = cos(mArmAng), sa = sin(mArmAng);
-              float yawW = sin(uMarshalPhase * 0.5 + mSeed * 1.7) * (mWaveAmp * 0.30);
               float cy = cos(yawW), sy = sin(yawW);
               vec3 r1 = vec3(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca, rel.z);
               transformed = piv + vec3(r1.x * cy + r1.z * sy, r1.y, -r1.x * sy + r1.z * cy);
-            } else if (mRole > 0.5) {
-              transformed.y += sin(uWindTime * 1.4 + mSeed) * 0.010;
             }
+            if (mRole > 0.5) transformed.y += sin(uWindTime * 1.4 + mSeed) * 0.010;
             transformed = marshalPose(transformed, aMarshalRole.y, 1.0 - step(0.5, mRole), position.x, mStride, false);`,
           );
         shader.fragmentShader = shader.fragmentShader
@@ -5157,6 +5159,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const marshalAct = new THREE.InstancedBufferAttribute(new Float32Array(marshalSites.length * 4), 4);
       marshalAct.setUsage(THREE.DynamicDrawUsage);
       humanMarshalGeo.setAttribute("aAct", marshalAct);
+      const rhythm = new THREE.InstancedBufferAttribute(new Float32Array(marshalSites.length * 2), 2);
+      rhythm.setUsage(THREE.DynamicDrawUsage);
+      humanMarshalGeo.setAttribute("aRhythm", rhythm);
       const marshalList = [];
       const hmPos = new THREE.Vector3();
       const hmXf = new THREE.Matrix4();
@@ -5170,14 +5175,17 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         if (Number.isFinite(gy)) hmPos.y = gy - 0.02;
         hmXf.makeBasis(across, upY, ahead).setPosition(hmPos);
         humanMarshals.setMatrixAt(idx, hmXf);
+        const seed = hmPos.x * 0.19 + hmPos.z * 0.23;
+        rhythm.setXY(idx, seed, 0);
         marshalList.push({
+          seed: seed - Math.floor(seed), strides: 0, heat: false,
           x: hmPos.x, y: hmPos.y, z: hmPos.z, ax: across.x, az: across.z, hx: ahead.x, hz: ahead.z,
           postX: p.x, postZ: p.z, dist: distToTrackXZ(hmPos.x, hmPos.z), road: towardTrackXZ(hmPos.x, hmPos.z, new THREE.Vector3()).normalize(),
           ox: 0, oz: 0, tx: 0, tz: 0, cx: 0, cz: 0, drawnX: hmPos.x, drawnZ: hmPos.z,
           yaw: 0, twist: 0, duck: 0, stride: 0, lean: 0, speed: 0, wait: 0, state: 0,
         });
       });
-      flagMarshals = { mesh: humanMarshals, act: marshalAct, list: marshalList, rest: Float32Array.from(humanMarshals.instanceMatrix.array) };
+      flagMarshals = { mesh: humanMarshals, act: marshalAct, rhythm, list: marshalList, rest: Float32Array.from(humanMarshals.instanceMatrix.array) };
       humanMarshals.instanceMatrix.needsUpdate = true;
       humanMarshals.computeBoundingSphere();
       if (humanMarshals.boundingSphere) humanMarshals.boundingSphere.radius += 8.0;
@@ -8752,16 +8760,35 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   const smooth01 = (v) => { const t = v < 0 ? 0 : v > 1 ? 1 : v; return t * t * (3 - 2 * t); };
   const toward = (v, goal, step) => (v < goal ? Math.min(goal, v + step) : Math.max(goal, v - step));
   const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  let marshalSolids = null;
+  group.userData.bindMarshalSolids = (solids) => {
+    marshalSolids = solids;
+    return () => { if (marshalSolids === solids) marshalSolids = null; };
+  };
+  // Test the entire path, not just the destination. A narrow tyre front
+  // often has perfectly clear ground on both sides.
+  const marshalRoom = (m, x, z, dx, dz, distance) => {
+    let room = 0;
+    for (let i = 0.25; i < distance + 0.25; i += 0.25) {
+      const d = Math.min(i, distance), px = x + dx * d, pz = z + dz * d;
+      if ((px - m.postX) ** 2 + (pz - m.postZ) ** 2 < 0.65 ** 2 || marshalSolids?.hit(px, pz, 0.25)) break;
+      room = d;
+    }
+    return room;
+  };
   /** Send a marshal out of the path of something at (cx, cz) that moves along (ux, uz). */
   const runFrom = (m, cx, cz, ux, uz) => {
+    m.heat = false;
     let best = -Infinity;
     const px = m.x + m.ox, pz = m.z + m.oz;
+    walkingSpace(marshalSolids, group);
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2, dx = Math.cos(a), dz = Math.sin(a);
-      const ex = px + dx * 4.2, ez = pz + dz * 4.2;
+      const room = marshalRoom(m, px, pz, dx, dz, 4.2);
+      const ex = px + dx * room, ez = pz + dz * room;
       const side = Math.abs((ex - cx) * uz - (ez - cz) * ux);
       const back = distToTrackXZ(ex, ez) - m.dist;
-      const score = Math.min(side, 6) + (back < -0.3 ? back * 4 : Math.min(back, 4) * 0.4) - (Math.abs(ex - m.postX) + Math.abs(ez - m.postZ) < 1.4 ? 3 : 0);
+      const score = Math.min(side, 6) + (back < -0.3 ? back * 4 : Math.min(back, 4) * 0.4) + 0.2 * room;
       if (score > best) { best = score; m.tx = ex - m.x; m.tz = ez - m.z; }
     }
     m.state = 2;
@@ -8773,9 +8800,30 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     const dx = m.x - x, dz = m.z - z, l = Math.hypot(dx, dz) || 1;
     runFrom(m, x, z, dx / l, dz / l);
   };
+  /** Choose a refuge behind the barrier, clear of the fire and post. */
+  const leaveHazard = (m, h) => {
+    const x = m.x + m.ox, z = m.z + m.oz, dx = x - h.x, dz = z - h.y;
+    const safe = h.z + 1.1 + m.seed, back = Math.atan2(-m.road.x, -m.road.z);
+    walkingSpace(marshalSolids, group);
+    let best = -Infinity;
+    for (let k = -6; k <= 6; k++) {
+      const angle = back + k * Math.PI / 12;
+      const ux = Math.sin(angle), uz = Math.cos(angle), b = dx * ux + dz * uz;
+      if (b < -0.1) continue;
+      const d = Math.sqrt(Math.max(0, b * b - dx * dx - dz * dz + safe * safe)) - b;
+      const room = marshalRoom(m, x, z, ux, uz, d);
+      const ex = x + room * ux, ez = z + room * uz;
+      const blocked = distToTrackXZ(ex, ez) < m.dist - 0.3 ||
+        (!marshalSolids && (!layout.clearOfBuildings(ex, ez, 0.4) || !layout.clearOfProps(ex, ez, 0.4)));
+      const score = b + 0.2 * Math.cos(angle * 3 + m.seed * 9) - (blocked ? 20 : 0) - (d - room) * 3;
+      if (score > best) { best = score; m.tx = ex - m.x; m.tz = ez - m.z; }
+    }
+    if (best > -Infinity) { m.state = 2; m.wait = 0; m.heat = true; }
+  };
   const updateMarshals = (dt) => {
     if (!flagMarshals || !(dt > 0)) return;
-    const { list, mesh, act } = flagMarshals;
+    const { list, mesh, act, rhythm } = flagMarshals;
+    const U = crowdSystem.uniforms, target = U.look.value, beat = U.beat.value;
     const cars = crowdSystem.uniforms.cars.value, clear = crowdSystem.uniforms.clear.value, own = carPosUniform.value;
     for (let c = 0; c < 5; c++) {
       const s = c < 4 ? cars[c] : own, o = c * 4;
@@ -8802,6 +8850,24 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         if (ahead < -1 || side > 5.5 || ahead > v * 1.35 || distToTrackXZ(carNow[c], carNow[c + 2]) < 8.5) continue;
         danger = 1;
         if (side < 3 && ahead < v * 1.0) runFrom(m, carNow[c], carNow[c + 2], ux, uz);
+      }
+      // Flag duty continues, but they see what the crowd saw. A car on a
+      // collision course still takes priority over watching the incident.
+      if (!danger && beat.z < 0 && target.w > 0) {
+        const rx = px - target.x, rz = pz - target.z, d = Math.hypot(rx, rz);
+        const t = beat.x - 0.05 - 0.33 * m.seed - d / 315;
+        if (d < target.w && t >= 0 && t < beat.y * (0.6 + 0.4 * m.seed)) {
+          looking = true;
+          look = Math.atan2(rx * m.ax + rz * m.az, rx * m.hx + rz * m.hz);
+        }
+      }
+      for (let k = 0; k < U.heatN.value; k++) {
+        const h = U.heat.value[k], info = U.heatInfo.value[k];
+        if (info.y < 0 || Math.abs(m.y - info.x) > 2.8) continue;
+        if ((m.x - h.x) ** 2 + (m.z - h.y) ** 2 < (h.z + 1) ** 2) blocked = true;
+        if ((px - h.x) ** 2 + (pz - h.y) ** 2 > (h.z + 0.6) ** 2) continue;
+        danger = 1;
+        if (m.state !== 2 && (m.state !== 3 || m.wait > 0.7) && info.z > 0.12 + 0.27 * m.seed) leaveHazard(m, h);
       }
       // Circles that have to be empty (a wreck, a rescue crew at work)
       let cx = 0, cz = 0;
@@ -8831,7 +8897,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         if (m.wait > 1.6) m.state = 0;
       } else if (m.state === 2 || m.state === 4) {
         const home = m.state === 4, gx = (home ? 0 : m.tx) - m.ox, gz = (home ? 0 : m.tz) - m.oz, left = Math.hypot(gx, gz);
-        m.speed = toward(m.speed, home ? 1.35 : 6.2, dt * (home ? 2.5 : 17));
+        m.speed = toward(m.speed, home ? 1.35 : m.heat ? 3.8 + 1.2 * m.seed : 6.2, dt * (home ? 2.5 : m.heat ? 7 : 17));
         const step = Math.min(left, m.speed * dt);
         if (left > 1e-4) {
           m.ox += (gx / left) * step; m.oz += (gz / left) * step;
@@ -8859,7 +8925,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const twist = toward(m.twist, goYaw !== null ? 0 : THREE.MathUtils.clamp(off, -0.95, 0.95), 5 * dt);
       if (turn && goYaw === null && Math.abs(off) > 0.05) stride = Math.max(stride, 0.12);
       const nd = toward(m.duck, duck, dt * 4.2), ns = toward(m.stride, stride, dt * 5), nl = toward(m.lean, lean, dt * 2.2);
-      if (Math.abs(yaw - m.yaw) > 1e-4 || px !== m.drawnX || pz !== m.drawnZ || cx !== m.cx || cz !== m.cz) {
+      if (Math.abs(yaw - m.yaw) > 1e-4 || m.x + m.ox !== m.drawnX || m.z + m.oz !== m.drawnZ || cx !== m.cx || cz !== m.cz) {
+        m.strides += Math.hypot(m.x + m.ox + cx - m.drawnX - m.cx, m.z + m.oz + cz - m.drawnZ - m.cz) * (m.state === 4 ? 4.45 : 2.7);
         m.yaw = wrapAngle(yaw);
         m.cx = cx; m.cz = cz;
         const c = Math.cos(m.yaw), s = Math.sin(m.yaw), x = m.x + m.ox + cx, z = m.z + m.oz + cz;
@@ -8867,6 +8934,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         const away = m.ox || m.oz || cx || cz;
         const y = away ? groundAt(x, z, m.y) - 0.02 : m.y;
         const e = mesh.instanceMatrix.array, o = i * 16;
+        rhythm.setY(i, m.strides);
         e[o] = m.ax * c - m.hx * s; e[o + 2] = m.az * c - m.hz * s;
         e[o + 8] = m.ax * s + m.hx * c; e[o + 10] = m.az * s + m.hz * c;
         e[o + 12] = x; e[o + 13] = y; e[o + 14] = z;
@@ -8878,17 +8946,40 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         actDirty = true;
       }
     }
-    if (moved) mesh.instanceMatrix.needsUpdate = true;
+    if (moved) { mesh.instanceMatrix.needsUpdate = true; rhythm.needsUpdate = true; }
     if (actDirty) act.needsUpdate = true;
+  };
+  /** Position the call at the marshal's mouth, even during a run or a duck. */
+  group.userData.nearestFlagMarshal = (x, z, radius, out) => {
+    if (!flagMarshals?.mesh.visible || !(radius > 0) || !out) return false;
+    const { mesh, list, act } = flagMarshals, e = mesh.instanceMatrix.array;
+    let best = radius * radius, index = -1;
+    for (let i = 0; i < mesh.count; i++) {
+      const d = (e[i * 16 + 12] - x) ** 2 + (e[i * 16 + 14] - z) ** 2;
+      if (d < best) { best = d; index = i; }
+    }
+    if (index < 0) return false;
+    const m = list[index], o = index * 16, duck = act.getY(index), bend = 0.78 * duck;
+    const up = 0.92 - 0.48 * duck + 0.68 * Math.cos(bend) - 0.1 * Math.sin(bend);
+    const f = -0.68 * Math.sin(bend) - 0.1 * Math.cos(bend);
+    const side = f * Math.sin(m.twist), front = f * Math.cos(m.twist);
+    const reach = front * Math.cos(m.lean) - up * Math.sin(m.lean);
+    out.x = e[o + 12] + e[o] * side + e[o + 8] * reach;
+    out.y = e[o + 13] + up * Math.cos(m.lean) + front * Math.sin(m.lean);
+    out.z = e[o + 14] + e[o + 2] * side + e[o + 10] * reach;
+    return true;
   };
   const resetMarshals = () => {
     carWas.fill(0); carV.fill(0);
     if (!flagMarshals) return;
-    const { list, mesh, act, rest } = flagMarshals;
+    const { list, mesh, act, rest, rhythm } = flagMarshals;
     for (const m of list) {
       m.ox = m.oz = m.tx = m.tz = m.cx = m.cz = m.yaw = m.twist = m.duck = m.stride = m.lean = m.speed = m.wait = m.state = 0;
       m.drawnX = m.x; m.drawnZ = m.z;
+      m.heat = false; m.strides = 0;
     }
+    for (let i = 0; i < list.length; i++) rhythm.setY(i, 0);
+    rhythm.needsUpdate = true;
     mesh.instanceMatrix.array.set(rest);
     mesh.instanceMatrix.needsUpdate = true;
     act.array.fill(0);

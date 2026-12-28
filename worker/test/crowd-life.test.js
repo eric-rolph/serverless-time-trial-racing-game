@@ -1544,6 +1544,90 @@ describe("CrowdLife making way for a car", () => {
   });
 });
 
+describe("trackside flag marshals", () => {
+  it.each(TRACKS)("keeps every escape route clear of walls and props on %s", name => {
+    const { cl, amb } = rig(name), ud = amb.userData;
+    const men = amb.getObjectByName("Human flag marshals"), mat = new THREE.Matrix4();
+    const far = new THREE.Vector3(10000, 0, 10000), p = new THREE.Vector3();
+    let time = 1;
+    for (let k = 0; k < men.count; k++) {
+      ud.destructibleWorld.resetDestructibles();
+      ud.setCrowdCars([], 0);
+      men.getMatrixAt(k, mat);
+      const post = new THREE.Vector3().setFromMatrixPosition(mat);
+      const fire = { ...post, clear: 4.4, age: 0, gap: 0, rate: 0 };
+      let gap = Infinity, step = 0, hits = 0;
+      const previous = post.clone();
+      for (let i = 0; i < 180; i++) {
+        fire.age = i / 30;
+        fire.gap = Math.min(1, fire.age / 2.3);
+        fire.rate = fire.gap < 1 ? 1 / 2.3 : 0;
+        ud.setCrowdReaction({ hazards: [fire] });
+        ud.updateAmbience(time += 1 / 30, 0, far);
+        men.getMatrixAt(k, mat);
+        p.setFromMatrixPosition(mat);
+        if (cl.casualties.solids.hit(p.x, p.z, 0.2)) hits++;
+        if (i > 110) gap = Math.min(gap, flat(p, post));
+        step = Math.max(step, flat(previous, p));
+        previous.copy(p);
+      }
+      expect(hits, `post ${k}`).toBe(0);
+      expect(gap, `post ${k}`).toBeGreaterThan(fire.clear);
+      expect(step, `post ${k}`).toBeLessThan(0.18);
+    }
+    cl.reset();
+    ud.destructibleWorld.resetDestructibles();
+  });
+
+  it.each(TRACKS)("turns to a crash, then leaves a burning post and only returns after the fire on %s", name => {
+    const { cl, ctx, amb, track } = rig(name), ud = amb.userData;
+    const men = amb.getObjectByName("Human flag marshals"), M = new THREE.Matrix4();
+    const at = () => { men.getMatrixAt(0, M); return new THREE.Vector3().setFromMatrixPosition(M); };
+    ud.destructibleWorld.resetDestructibles();
+    ud.setCrowdCars([], 0);
+    const post = at(), across = new THREE.Vector3().setFromMatrixColumn(M, 0), out = new THREE.Vector3();
+    for (let i = 0; i < men.count; i++) {
+      const p = new THREE.Vector3().setFromMatrixPosition(M.fromArray(men.instanceMatrix.array, i * 16));
+      expect(cl.casualties.solids.hit(p.x, p.z, 0.25)).toBe(0);
+    }
+    ctx.carPos.copy(post).addScaledVector(across, -18);
+    cl.externalRescue = true;
+    noDirector(cl);
+    let time = 1;
+    const step = () => { cl.update(1/30, ctx); ud.updateAmbience(time += 1/30, 0, ctx.carPos); };
+    step();
+    expect(ud.nearestFlagMarshal(post.x, post.z, 1, out)).toBe(true);
+    expect(out.y - post.y).toBeCloseTo(1.6, 1);
+    cl.notify("crash", { level: 1, pos: post.clone().addScaledVector(across, 130) });
+    for (let i = 0; i < 68; i++) step();
+    expect(at().distanceTo(post)).toBeLessThan(0.02);
+    const twist = men.geometry.attributes.aAct.getX(0);
+    const facing = new THREE.Vector3(-Math.sin(twist), 0, -Math.cos(twist)).transformDirection(M);
+    expect(facing.dot(across)).toBeGreaterThan(0.94);
+    cl.notify("fire", { id: 47, pos: post, radius: 2.5, durationSec: 13 });
+    let prev = post, maxStep = 0, minGap = Infinity, left = Infinity;
+    for (let i = 0; i < 380; i++) {
+      step();
+      const p = at();
+      maxStep = Math.max(maxStep, flat(prev, p));
+      expect(cl.casualties.solids.hit(p.x, p.z, 0.2)).toBe(0);
+      if (i % 8 === 0) minGap = Math.min(minGap, trackGap(track, p));
+      if (i > 95) left = Math.min(left, flat(p, post));
+      prev = p;
+    }
+    expect(left).toBeGreaterThan(4.4);
+    expect(maxStep).toBeLessThan(0.18);
+    expect(minGap).toBeGreaterThan(1);
+    expect(ud.nearestFlagMarshal(post.x, post.z, 0.5, out)).toBe(false);
+    expect(ud.nearestFlagMarshal(prev.x, prev.z, 0.5, out)).toBe(true);
+    expect(flat(out, prev)).toBeLessThan(0.15);
+    for (let i = 0; i < 240; i++) step();
+    expect(flat(at(), post)).toBeLessThan(0.05);
+    cl.reset();
+    ud.destructibleWorld.resetDestructibles();
+  });
+});
+
 describe("CrowdLife hygiene", () => {
   const busyRig = () => {
     const r = crashAtStand("gp", 0, 0);

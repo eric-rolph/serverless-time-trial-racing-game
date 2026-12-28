@@ -226,6 +226,10 @@ function lift(S, k) {
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
   S.every((t) => {
     const u = t / q;
+    // Open the medic's bent knee as the shoulder bearer takes the load.
+    // Both gloves must stay on the helmet, so turn from the hip, then
+    // unwind as that leg straightens. Scale both phases with the lift.
+    head.openKnee = 0.50 * ease((u - 3.8) / 1.32) * (1 - ease((u - 5.9) / 1.2));
     if (u < 1.5) return;
     const lift = ease((u - 1.6) / 2.8), rise = ease((u - 4.4) / 2.6);
     const height = 0.25 + 0.37 * lift + 0.365 * rise;
