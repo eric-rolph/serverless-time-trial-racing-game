@@ -122,9 +122,10 @@ function run([i, n, name], fps) {
           const miss = h.on && h.t >= 1 ? dist(S.local(w), h.at) : null;
           const k = side > 0 ? j : 1 - j;
           const touch = lower < 0 ? null : legContact(glove, k, b.limbs[side > 0 ? lower : 1 - lower], j === lower);
-          // The two upper bearers hold the middle and top handles in medical-kit.js.
+          // Measure the palm centre against the middle and top bars, in the
+          // chest frame. The finger recesses moved both bars 10 mm in and up.
           const board = upper < 0 ? null : dist(bed(glovePoint(glove, k, 0, 0, .055)),
-            point(AT.CHEST, (upper ? -side : side) * .247, j === upper ? -.12 : .10, -.130));
+            point(AT.CHEST, (upper ? -side : side) * .237, j === upper ? -.12 : .10, -.120));
           return { w: bed(w), e: find(o / 7, 0), miss, touch, board, at: h.on ? bed(S.world(...h.at, [0, 0, 0])) : null };
         });
       }
