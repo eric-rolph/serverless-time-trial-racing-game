@@ -437,11 +437,13 @@ function sampleTrackAtS(track, geom, sRaw, out) {
 
 function projectWorldToTrack(track, geom, wx, wz, hintIdx = 0, out = _projDefault) {
   const S = geom.S;
-  let bestI = ((hintIdx % S) + S) % S;
+  // Keep the window fixed. Moving it after each match skips samples even at rest.
+  const anchor = ((hintIdx % S) + S) % S;
+  let bestI = anchor;
   let bestD2 = Infinity;
   // Local ±24 window first; fall back to full scan if far
   for (let k = -24; k <= 24; k++) {
-    const i = (bestI + k + S) % S;
+    const i = (anchor + k + S) % S;
     const c = track.center[i];
     const dx = wx - c[0], dz = wz - c[2];
     const d2 = dx * dx + dz * dz;
