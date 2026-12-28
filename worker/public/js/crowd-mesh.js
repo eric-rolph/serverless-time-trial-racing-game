@@ -784,6 +784,7 @@ vec2 gToe;
 float gFile = 0.0, gBite = 0.0;
 float gTrackShot = 0.0, gViewYaw = 0.0;
 float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
+float gTuck = 0.0;
 float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut, gRecord, gSip;
 // The near pose and the objects carried by its hands share the same joints.
 // No additional pose buffers. The far ribbons keep their inexpensive motion.
@@ -847,6 +848,7 @@ void crowdDrive(float seed, int fl, float scl) {
   // adjacent seats small enough for people to keep their order. Flinches,
   // posture, arm drive and step length are independent for each spectator.
   float duck = 0.0, run = 0.0, afraid = 0.0, shift = 0.0, side = 1.0, away = 1.0, speed = 0.0;
+  float wheelReady = 0.0;
   for (int i = 0; i < 2; i++) {
     vec4 P = uCrowdZone[i], K = uCrowdZoneK[i];   // amount, age, rate of return
     if (K.x < 0.004 || P.w < 0.1) continue;
@@ -870,6 +872,15 @@ void crowdDrive(float seed, int fl, float scl) {
     float homeAt = 0.065 + 0.12 * rowBeat;
     float h = clamp((K.x - homeAt) / 0.73, 0.0, 1.0);
     float hold = h * h * (3.0 - 2.0 * h), s = reach * hold * out1;
+    // Use the row's reaction delay to take the rims before the first
+    // turn. Arms follow the same clock home as the danger recedes.
+    if (wheels) {
+      float prepare = clamp((age - 0.018) / (ready - 0.030), 0.0, 1.0);
+      // The return displacement is already eased. Use the remaining
+      // alarm directly so the wrists can settle after the wheels stop.
+      float release = smoothstep(0.03, homeAt + 0.08, K.x);
+      wheelReady = max(wheelReady, min(prepare, release) * smoothstep(0.0, 0.08, reach));
+    }
     if (s > shift) {
       side = du >= 0.0 ? 1.0 : -1.0;
       shift = s;
@@ -906,6 +917,8 @@ void crowdDrive(float seed, int fl, float scl) {
     float span = 0.66 + 0.085 * beat;
     float u = clamp((C.w - 0.173 * beat - (h1 - 0.5) * 0.058 / max(1.0, full)) / span, 0.0, 1.0);
     float s = full * u * u * (3.0 - 2.0 * u);
+    if (wheels) wheelReady = max(wheelReady, min(smoothstep(0.0, 0.08, full),
+                                                clamp(C.w / (0.135 + 0.17 * beat), 0.0, 1.0)));
     if (s > shift) {
       side = du >= 0.0 ? 1.0 : -1.0;
       shift = s;
@@ -1256,6 +1269,9 @@ void crowdDrive(float seed, int fl, float scl) {
     if (jh > .58 && jh < .74) gGrip.y = mix(gGrip.y, .83, jenv * (1.0 - rightUp));
   }
 #endif
+  // A standing brace reaches through a seated person's knees. Fold
+  // towards the pads instead, keeping the right hand free to stow.
+  if (wheels) coverL = coverR = vec4(.24, .16, 1.18, .29);
   gArmL = mix(gArmL, coverL, crouch); gArmR = mix(gArmR, coverR, crouch);
   gBend = mix(gBend, mix(0.95, 0.75, seatRise) + 0.24 * (h3 - 0.5), crouch);
   gRoll += 0.21 * (h2 - 0.5) * crouch;
@@ -1313,8 +1329,7 @@ void crowdDrive(float seed, int fl, float scl) {
     } else {
       // Seated push and recovery, with both hands moving together.
       vec4 push = vec4(-0.35 + 0.46 * s1, 0.17, 0.61 - 0.32 * s1 + 0.17 * c1, 0.09);
-      gDrive = smoothstep(0.0, 0.53, run);
-      gArmL = mix(gArmL, push, gDrive); gArmR = mix(gArmR, push, gDrive);
+      gArmL = mix(gArmL, push, run); gArmR = mix(gArmR, push, run);
     }
     float check = step(0.54, h7) * smoothstep(0.9, 2.0, shift) * (1.0 - smoothstep(2.0, 3.8, shift)) * step(0.0, speed);
     float leanRun = openGround ? 0.07 + drive * (0.12 + 0.13 * h8) : 0.05 + drive * (0.05 + 0.052 * h8);
@@ -1352,7 +1367,11 @@ void crowdDrive(float seed, int fl, float scl) {
     // When the queue stops, catch the rims. Leaving the arms extended
     // in a pointing or waving pose reaches into the next person's back.
     gBrake = smoothstep(0.015, 0.22, shift) * (1.0 - smoothstep(0.06, 1.65, abs(speed)));
-    gDrive = max(gDrive, smoothstep(0.015, 0.22, shift));
+    gDrive = smoothstep(0.49, 1.0, wheelReady);
+    float brace = smoothstep(0.0, 0.43, wheelReady) * (1.0 - run);
+    gBend = mix(gBend, 0.18 + 0.085 * crouch, brace);
+    gTwist *= 1.0 - 0.86 * brace;
+    gRoll *= 1.0 - 0.84 * brace;
     gBend = mix(gBend, 0.13, gBrake);
     gTwist *= 1.0 - gBrake * 0.82;
     gRoll *= 1.0 - gBrake;
@@ -1407,7 +1426,16 @@ void crowdDrive(float seed, int fl, float scl) {
     gArmR = mix(gArmR, mix(rest, high, smoothstep(.05, .44, excite) * flagAction), gHold);
   }
   if (rainy > 0.0) gArmR = mix(gArmR, vec4(.75, .07, 1.49, .27), rainy);
-  gFilm *= (1.0 - max(crouch, run)) * (1.0 - smoothstep(0.02, 0.25, shift));
+  if (wheels && mobile) {
+    // Lower the case to the thigh while still in the grasp, then
+    // release it before the fingers open and reach past the armrest.
+    gTuck = smoothstep(0.0, 0.35, wheelReady) * (1.0 - smoothstep(0.53, 0.65, wheelReady));
+    gFilm *= 1.0 - smoothstep(0.28, 0.42, wheelReady);
+    gTrackShot *= 1.0 - gTuck;
+    gRecord *= 1.0 - gTuck;
+  } else {
+    gFilm *= (1.0 - max(crouch, run)) * (1.0 - smoothstep(0.02, 0.25, shift));
+  }
 #ifndef CROWD_FAR
   if (gClose) {
     gGrip.y = mix(gGrip.y, 0.64, gFilm);
@@ -1416,6 +1444,9 @@ void crowdDrive(float seed, int fl, float scl) {
       // right hand only. Rising and bracing take priority over rest.
       float settle = (1.0 - smoothstep(0.0, 0.61, seatRise)) * (1.0 - smoothstep(0.0, 0.12, afraid))
                    * (1.0 - max(max(g1, crouch), max(run, smoothstep(0.0, 0.25, shift))));
+      // A palm already planted on the pad need not lift and return
+      // when the standing spectators start their flinch.
+      if (wheels) settle = 1.0 - g1;
       gLap.x = settle * (1.0 - max(jenv, leftUp));
       if ((fl & ${F.CUP | F.FLAG | F.UMBRELLA}) == 0) {
         float speaking = chatWindow * step(0.45, h2);
@@ -1444,9 +1475,15 @@ void crowdDrive(float seed, int fl, float scl) {
 #endif
 #ifndef CROWD_FAR
   if (gClose) {
+    if (wheels && wheelReady > 0.0) {
+      float free = smoothstep(0.0, 0.37, wheelReady);
+      gJoin *= 1.0 - free;
+      gLap.x = max(gLap.x, free);
+      gLap.y = mobile ? smoothstep(0.39, 0.59, wheelReady) : max(gLap.y, free);
+    }
     // Keep a hand planted without twisting the ribs over the elbow.
     // The head takes the rest of a glance toward a neighbour.
-    float resting = max(gLap.x,gLap.y) * (1.0 - gJoin);
+    float resting = max(gLap.x,gLap.y) * (1.0 - gJoin) * (1.0 - gDrive);
     gTwist *= 1.0 - 0.56 * resting;
     gBend = mix(gBend, clamp(gBend, .037, .255), resting);
   }
@@ -1675,7 +1712,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
         if (sg < 0.0 && gFilm > 0.0) arm.y = mix(arm.y, min(0.23, arm.y), smoothstep(0.0, .5, gFilm));
         arm.w = min(arm.w, 0.04 + 1.20 * smoothstep(0.04, 0.64 + 0.20 * wide, arm.x));
-        float settled = sg > 0.0 ? gLap.x : gLap.y;
+        float settled = (sg > 0.0 ? gLap.x : gLap.y) * (1.0 - gDrive);
         bool coat = ((kinds >> 15) & 7) == 6;
         sh += settled * vec3(sg * (coat ? 0.025 : 0.015), -0.018, 0.038);
         if (shape == 3) sh.z += (1.0 - gJoin) * .021 * settled;
@@ -1783,7 +1820,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           gCurl = 2.0 + pitch;
         }
       }
-      if (chain == ${CH.ARM_R} && gFilm > 0.0 && (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0) {
+      if (chain == ${CH.ARM_R} && max(gFilm,gTuck) > 0.0 && (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0) {
         vec3 pinch;
         float curl;
         mat3 localFrame = cHandset((kinds >> 15) & 7, pinch, curl);
@@ -1816,7 +1853,19 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           upright = mat3(right, cross(back, right), back);
           FA = upright * transpose(localFrame);
         }
+        if (gTuck > 0.0) {
+          vec3 pocket = vec3(-0.109, 0.715, 0.226) / scl;
+          mat3 rest = FA;
+          cRestArm(shoulder, pocket, vec3(-0.46, -0.79, -0.68), length(pinch), C[0], gTuck, UA, rest, elbow);
+          mat3 low = cServeFrame(normalize(pocket - elbow), vec3(0.0, -1.0, 0.0))
+                   * transpose(cServeFrame(normalize(pinch), localFrame[2]));
+          vec3 y = normalize(mix(FA[1], low[1], gTuck));
+          vec3 z = normalize(cross(mix(FA[0], low[0], gTuck), y));
+          FA = mat3(cross(y,z), y, z);
+          upright = FA * localFrame;
+        }
         item = elbow + FA * pinch;
+        item.yz -= vec2(0.092, 0.103) * gTuck * (1.0 - gFilm);
         gCurl = mix(gCurl, curl, smoothstep(0.0, 0.5, gFilm));
       }
 #endif
@@ -1896,6 +1945,10 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float radial = 0.242 / scl + 0.025 + 0.055 * lift;
         vec3 target = vec3(sg * (0.318 / scl + inset + 0.052 * lift),
                            0.305 / scl + radial * cos(arc), -0.10 / scl + radial * sin(arc));
+        // Clear the end of the pad on the transfer. Preserve the
+        // calibrated rim contact throughout each push and recovery.
+        float pad = 1.0 - gDrive;
+        target += vec3(sg * 0.14, 0.39 * pad, 0.14) * pad;
         cRestArm(shoulder, target, vec3(sg * 0.24, -0.25, -0.8), 0.337,
                  vec3(1.0, 0.0, 0.0), gDrive, UA, FA, elbow);
         cuff = mix(cuff, vec2(sg * 0.183, 0.296 - 0.10 * lift), gDrive);
@@ -1991,7 +2044,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
         if (vis == ${VIS.PHONE}) {
           q = hand;
-          if (gFilm > 0.5) {
+          if (gFilm > 0.5 || (gTuck > 0.0 && gFilm > 0.0)) {
             q = item + upright * vec3(position.x, position.y + ${(0.055 - HAND_Y).toFixed(3)}, position.z - 0.030);
             m = upright * n;
           }

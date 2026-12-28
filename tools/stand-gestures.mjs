@@ -836,5 +836,67 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
     const { LIP_Y, LIP_Z } = await import("/js/people-lips.js");
     lips = LIP_Y.map((y, i) => [y, LIP_Z[i]]);
   }
+  rim.transfer = checkWheelTransfer(probe, source);
   return { limbSpace, flags, umbrellas, lips, anchors: anchors?.map(set => [...set].sort()), rim, cheering, claps, dining, phoneGrip, total, self, neighbour, behind, worst, feet, upperArmError, staggered, shoulder, minGrip, maxGrip, perStage, perBody, nextByStage };
+}
+
+// Two GP front-row riders turning out of their bays, the second one
+// reading a phone. Measure in the chair's frame so turning the chair
+// with a hand on the rim does not count as a sudden reach.
+function checkWheelTransfer(probe, source) {
+  // Seed, flags, scale, body, group, girth.
+  const riders = [
+    [.963022888, 286724, .9979014, 1, .17612278, .04933],
+    [.737303495, 24596, .9818001, 0, .15377401, .04852],
+  ];
+  const joints = [2,3].flatMap(c => [
+    [c, 2, -.280], [c, 2, -.521], [c, 2, -.617], // elbow, wrist, palm
+    [c+2, 5, -.400], [c+4, 6, 0],                 // knee and ankle
+  ]);
+  const pose = probe(source, `
+    vec3 p,n; crowdVertex(p,n);
+    vec3 local = transpose(cMy(iA.w + gTurn)) * (p - iA.xyz - gMove);
+    result = vec4(local, aPart.x < 4.0 ? gDrive : aPart.x < 6.0 ? gFilm : gWheel);
+  `, riders.length * joints.length);
+  const repeat = fn => riders.flatMap(a => joints.flatMap(j => fn(a,j)));
+  pose.set("aPart", repeat((a,[chain,slot]) => [chain, 1, slot, 0]));
+  pose.set("position", repeat((a,[,,y]) => [0, y, 0, 1]));
+  pose.set("iA", [0,0,0,0]);
+  pose.set("iB", repeat(([seed, flags, scale,,group]) => [seed, group, flags, scale]));
+  pose.set("iD", [0,0,60,2048 * 4097]);
+  pose.set("iE", repeat(([,,,body,,girth]) => [0, body << 15, girth, 0]));
+  pose.uniform("uCrowdKind", -1);
+  pose.uniform("uCrowdZone[0]", 1.9, 0, 2, 24);
+  for (let i = 0; i < 4; i++) pose.uniform("uCrowdCars[" + i + "]", 0,-9999,0,0);
+  const result = { owners: 0, catches: 0, occupied: 0, maxWristMm: 0, maxReturnMm: 0, minShinMm: 1000 };
+  let last;
+  for (let frame = 0; frame <= 52; frame++) {
+    // Replay the approach, then the last part of the return into the bay.
+    const home = frame > 30, t = home ? 4 + (frame-31)/30 : frame/30;
+    if (frame === 31) last = null;
+    pose.uniform("uCrowdZoneK[0]", home ? Math.max(0, .22 - .375*(t-4)) : 1, t, home ? .375 : 0, 0);
+    const p = pose.sample(11.1 + t);
+    for (let j = 0; j < p.length; j += 20) {
+      const grip = p[j+3], phone = p[j+15], wheel = p[j+19];
+      if (!frame && phone > .5 && j % 40 === 0) result.owners++;
+      if (grip > 0 && phone > .01) result.occupied++;
+      if (grip === 1 && last?.[j+3] < 1 && wheel < .001) result.catches++;
+      if (last) {
+        const w = j+4;
+        const d = Math.hypot(p[w]-last[w], p[w+1]-last[w+1], p[w+2]-last[w+2]);
+        if (home) result.maxReturnMm = Math.max(result.maxReturnMm, 1000*d);
+        else result.maxWristMm = Math.max(result.maxWristMm, 1000*d);
+      }
+      // Sweep the forearm axis against the segment from knee to ankle.
+      const a = j+12, u = p[a+4]-p[a], v = p[a+5]-p[a+1], w = p[a+6]-p[a+2];
+      for (let k = 0; k <= 8; k++) {
+        const delta = n => p[j+n] + (p[j+8+n]-p[j+n]) * k/8 - p[a+n];
+        const x = delta(0), y = delta(1), z = delta(2);
+        const s = Math.max(0, Math.min(1, (x*u+y*v+z*w)/(u*u+v*v+w*w)));
+        result.minShinMm = Math.min(result.minShinMm, 1000 * Math.hypot(x-s*u, y-s*v, z-s*w));
+      }
+    }
+    last = p;
+  }
+  return result;
 }

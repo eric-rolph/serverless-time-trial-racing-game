@@ -208,6 +208,11 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(rim.push.measured > 45 && rim.push.maxPenetrationMm < 5 && rim.push.maxGapMm < 5 && rim.raised > 10 && rim.minLiftMm > 30,
       "grip the rim during a push or stop, then lift clear on the return stroke");
     assert(rim.soleErrorMm < 1, "rest both shoes on the footplate");
+    const transfer = rim.transfer;
+    assert(transfer.owners === 1 && !transfer.occupied && transfer.catches === 4,
+      "stow the phone and catch both rims before turning out of each bay");
+    assert(transfer.minShinMm > 120 && transfer.maxWristMm < 95 && transfer.maxReturnMm < 130,
+      "reach around the knees without snapping either wrist on departure or return");
     const { phones } = report, { phoneGrip: phone, claps, dining } = g;
     for (const check of [phones.idle, phones.cheering]) {
       assert(check.holders > 100 && !check.missing && check.maxStepMm < 3500 * check.dt,
