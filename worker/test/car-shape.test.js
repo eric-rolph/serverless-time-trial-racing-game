@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { Vector3 } from "../public/vendor/three.module.js";
+import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
 import { buildCar } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
-import { LIVERY_ZONES, TEAM_LIVERIES } from "../public/js/liveries.js";
+import { LIVERY_ZONES, PLATE_LIFT, TEAM_LIVERIES } from "../public/js/liveries.js";
 
 // Every team has its own body, bent from the shared one. Metres in the axes of the car.
 
@@ -68,6 +68,61 @@ describe("the cars of the teams", () => {
     body = { ar01Body: await new Promise((done, fail) => new GLTFLoader().parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), "", done, fail)) };
   }, 60_000);
   afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the partner mark on both faces of each front endplate", () => {
+    const scene = body.ar01Body.scene, ray = new Raycaster(), point = new Vector3();
+    scene.updateMatrixWorld(true);
+    for (const level of ["near", "far"]) for (const id of teams) {
+      // Apply the team bend to the actual painted wall, flaps and carbon
+      // dive planes. A hit on an overlapping blade is not usable paint.
+      const bend = teamBend(id), parts = ["scarlet", "carbon"].map((material) => {
+        const node = scene.getObjectByName(level + "_" + material);
+        const src = node.geometry.attributes.position, positions = [];
+        for (let i = 0; i < src.count; i++) {
+          point.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+          bend(point.x, point.y, point.z, o);
+          positions.push(...o);
+        }
+        const indices = [], ix = node.geometry.index.array;
+        for (let i = 0; i < ix.length; i += 3) {
+          const a = ix[i], b = ix[i + 1], c = ix[i + 2];
+          if (Math.max(positions[3*a + 2], positions[3*b + 2], positions[3*c + 2]) > HUB_F + 0.5) indices.push(a, b, c);
+        }
+        const g = new BufferGeometry().setIndex(indices);
+        return new Mesh(g.setAttribute("position", new Float32BufferAttribute(positions, 3)));
+      });
+      const plate = teamZones(id, LIVERY_ZONES).side.frontPlate;
+      // The symbol is 1.35 times the cap height. Include 4 mm all round
+      // and the side strip's pixel aspect ratio, as in paintSide().
+      const angle = Math.atan(plate.tilt * 4.70 / (4 * 1.14)), c = Math.cos(angle), s = Math.sin(angle);
+      for (const side of [-1, 1]) for (const face of [-1, 1]) {
+        const x = side * (face > 0 ? 1 : 0.56), sign = side * face;
+        ray.ray.direction.set(-sign, 0, 0);
+        for (let i = -10; i <= 10; i++) for (const edge of [-1, 0, 1]) {
+          const u = i / 10 * (plate.len / 2 + .004), v = edge * (plate.cap * 1.35 / 2 + .004);
+          ray.ray.origin.set(x, plate.y - PLATE_LIFT + s * u + c * v, plate.z + c * u - s * v);
+          const hit = ray.intersectObjects(parts, false)[0];
+          const facing = hit?.object === parts[0] ? sign * hit.face.normal.x : 0;
+          expect(facing, [id, level, side, face, i, edge].join("/")).toBeGreaterThan(0.68);
+        }
+      }
+    }
+  }, 60_000);
+
+  it("keeps the carbon keel behind both painted cheeks ahead of the intakes", () => {
+    const scene = body.ar01Body.scene, ray = new Raycaster();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) for (const side of [-1, 1]) {
+      const shell = scene.getObjectByName(lod + "_scarlet"), keel = scene.getObjectByName(lod + "_carbon");
+      ray.ray.direction.set(-side, 0, 0);
+      // Across the bulge between the long tub and the short nose taper.
+      for (const y of [0.17, 0.194, 0.218]) for (const z of [0.626, 0.642, 0.658]) {
+        ray.ray.origin.set(side * 0.385, y, z);
+        const paint = ray.intersectObject(shell, false)[0], inner = ray.intersectObject(keel, false)[0];
+        expect(inner.distance - paint.distance, [lod, side, y, z].join("/")).toBeGreaterThan(0.002);
+      }
+    }
+  });
 
   it("change on the player's car, and the way back gives the same points", () => {
     const car = buildCar(teams[0], 1, false, true, body), first = corners(car), seen = [first];

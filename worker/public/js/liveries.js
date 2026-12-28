@@ -7,7 +7,7 @@
 // drawn from the stroke alphabet below, so it looks the same on every device.
 
 import * as THREE from "../vendor/three.module.js";
-import { HUB_R } from "./car-size.js";
+import { HUB_F, HUB_R } from "./car-size.js";
 import { teamZones } from "./car-shape.js";
 import { DRAWINGS } from "./paint-designs.js";
 import { LOW_PICTURES } from "./loader.js";
@@ -207,8 +207,8 @@ export const LIVERY_ZONES = Object.freeze({
     crest: { z: 0.910, y: 0.203, len: 0.13, cap: 0.130, tilt: 0 },
     nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
     fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
-    // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
-    frontPlate: { z: 2.005, y: 0.066 + PLATE_LIFT, len: 0.20, cap: 0.030, tilt: -0.24 },
+    // Ahead of the inboard flap tip and above the outboard dive plane.
+    frontPlate: { z: HUB_F + 0.765, y: 0.052 + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
     // On the upright part of the endplate: 0.17 to 0.74 behind the axle, above y 0.47.
     rearNumber: { z: HUB_R - 0.325, y: 0.605, len: 0.25, cap: 0.115, tilt: 0 },
     rearPlate: { z: HUB_R - 0.588, y: 0.627, len: 0.254, cap: 0.035, tilt: 0 },

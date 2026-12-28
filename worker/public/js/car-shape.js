@@ -182,6 +182,14 @@ export function teamZones(id, zones) {
   F.y += tall * 0.55;
   F.cap *= 1 + 3 * tall;
   F.len *= 1 + 3 * tall;
+  // The front endplate rises with both the wing and its own lip.
+  // Sample the two ends of the baseline on the curved wall (endplate_x
+  // in ar01_hero.py). Only the change in height belongs in the side map.
+  const plate = side.frontPlate;
+  f(0.650, 0.080, plate.z - 0.10, o); const rear = o[1] - 0.080;
+  f(0.620, 0.024, plate.z + 0.10, o); const front = o[1] - 0.024;
+  plate.y += (rear + front) / 2;
+  plate.tilt += (front - rear) / 0.20;
   if (SHAPES[id].rear[0] > 0.05) { side.rearNumber.z -= 0.045; side.rearNumber.y -= 0.012; side.rearNumber.cap *= 0.88; }
   const D = top.deck;
   f(D.x, read(BASE.top, D.z), D.z, o);

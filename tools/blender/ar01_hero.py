@@ -353,7 +353,19 @@ def build_nose():
         (0.985, -0.142, 0.070, 0.010, 0.012, 2.6, 2.6), (0.930, -0.136, 0.180, 0.026, 0.020, 3.0, 3.4), (0.870, -0.095, 0.272, 0.082, 0.061, 3.4, 4.6),
         (0.80, -0.008, 0.312, 0.165, 0.148, 3.6, 4.8), (0.15, -0.008, 0.348, 0.165, 0.152, 3.6, 5.0),
         (-0.48, 0.005, 0.342, 0.205, 0.158, 3.6, 4.8)])
-    loft("Survival_Keel", "carbon", [ring(z, segs=level.n(28, 16, True), **keel(z)) for z in [*np.linspace(0.985, 0.80, level.n(7, 5)), *np.linspace(0.80, -0.48, level.n(9, 6))[1:]]])
+    # The short nose taper makes the cubic overshoot on the long side
+    # of the tub. Keep its half-width inside the widest control section.
+    widths = keel.v[:, keel.columns.index("rx")]
+    shoulder = widths.argmax()
+
+    def keel_section(z):
+        shape = keel(z)
+        if z > keel.z[shoulder]:
+            shape["rx"] = min(shape["rx"], widths[shoulder])
+        return ring(z, segs=level.n(28, 16, True), **shape)
+
+    stations = [*np.linspace(0.985, 0.80, level.n(7, 5)), *np.linspace(0.80, -0.48, level.n(9, 6))[1:]]
+    loft("Survival_Keel", "carbon", [keel_section(z) for z in stations])
 
 
 # --- Cockpit rim, headrest, driver of the far car ----------------------------
