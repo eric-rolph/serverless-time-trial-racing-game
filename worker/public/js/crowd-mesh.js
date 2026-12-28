@@ -781,6 +781,7 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 vec4 gArmL, gArmR;
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
+float gFile = 0.0;
 float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
 float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut, gRecord, gSip;
 // The near pose and the objects carried by its hands share the same joints.
@@ -851,8 +852,10 @@ void crowdDrive(float seed, int fl, float scl) {
     vec3 rel = wp - P.xyz;
     float d = length(rel.xz), du = dot(rel, row), perp = abs(dot(rel, fwd));
     if (d >= P.w) continue;
-    float rowBeat = abs(fract(perp * 0.337 + abs(du) * 0.017) * 2.0 - 1.0);
-    float start = max(0.0, d - 6.0) / 15.0;
+    // A turning row cannot absorb the same delay per seat as people
+    // on the grass. Keep the independent flinch and step clocks.
+    float rowBeat = abs(fract(perp * 0.337 + abs(du) * (openGround ? .017 : .004)) * 2.0 - 1.0);
+    float start = max(0.0, d - 6.0) / (openGround ? 15.0 : 38.0);
     float age = K.y - start, flinch = age - 0.06 - 0.35 * h1;
     float alarm = (1.0 - smoothstep(P.w * 0.55, P.w, d)) * min(K.x, 1.0);
     // In fixed seating a startled sidestep yields room to the next
@@ -949,7 +952,11 @@ void crowdDrive(float seed, int fl, float scl) {
   float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
   float busy = step(eh, 0.20) * env;
   float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
-  busy *= (1.0 - up) * quiet;
+  // The eyes move first. Use the slower hand clock for lowering a
+  // timing screen even if this spectator starts filming later.
+  float putAway = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0
+    ? (1.0 - max(hush, timing.y)) * (1.0 - afraid) * (1.0 - wave) : quiet;
+  busy *= (1.0 - up) * putAway;
   chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
   if (holder) { busy = 0.0; chatWindow = 0.0; }
   // Most people are watching the track. Food stays in its owner's hand
@@ -1159,7 +1166,10 @@ void crowdDrive(float seed, int fl, float scl) {
     vec4 pocket = vec4(-0.03, 0.19, 0.42, 0.16);
     float correction = 0.018 * sin(2.3 * t + 41.0 * h2);
     vec4 take = vec4(0.99 + 0.27 * h7 + correction, 0.04, 1.72 - 0.07 * h7 + 0.10 * h1, 0.29 + 0.17 * h5);
-    gArmR = mix(gArmR, mix(pocket, take, aim), fetch);
+    // Settle the palm at the pocket before the case clears it. Keep
+    // wrist alignment fixed through both the lift and the return.
+    float reachHand = smoothstep(0.0, .97, fetch);
+    gArmR = mix(gArmR, mix(pocket, take, aim), reachHand);
     vec4 rest = mix(sitL, vec4(0.08 + v * 0.4, 0.05, 0.34 + 0.24 * h6, 0.20), seatRise);
     gArmL = mix(gArmL, rest, fetch);
     ly = mix(ly, gTwist + gTurn - 0.12 + h5 * 0.09, aim * 0.88);
@@ -1262,6 +1272,10 @@ void crowdDrive(float seed, int fl, float scl) {
         vec2 liftArm = sidePhase * swing * (1.0 + bias * 0.21) + 0.09 * bias;
         vec2 flex = elbow + lag * (0.22 + 0.11 * h5) + bias * 0.22;
         if (!openGround) {
+          // A full running swing can put even the leading elbow in
+          // the back of the next person as the row compresses. Step
+          // sideways with a short, alternating arm carry.
+          liftArm = 0.42 * liftArm + 0.025;
           // Shorten the reach between seats by folding the elbow rather
           // than extending an open palm into the next person's back.
           flex = 2.39 + 0.06 * drive + lag * (0.10 + 0.04 * h5) + bias * 0.11;
@@ -1297,7 +1311,7 @@ void crowdDrive(float seed, int fl, float scl) {
         // Protect the near shoulder while turning across the row. Stay
         // tucked until past the neighbour, then make room for arm drive.
         float shield = run * (0.24 + 2.96 * (1.0 - run));
-        vec4 guard = vec4(1.31 + 0.14 * h3, 0.19, 2.44 + 0.10 * h4, 0.15);
+        vec4 guard = vec4(.32 + .10 * h3, 0.11, 2.33 + .08 * h4, .08);
         gArmL = mix(gArmL, guard, shield);
         gArmR = mix(gArmR, guard, shield);
       }
@@ -1329,6 +1343,16 @@ void crowdDrive(float seed, int fl, float scl) {
     // Tuck the elbows as people file across the seats. The step delays
     // differ, so their shoulders are closest while turning and stopping.
     float file = smoothstep(0.01, 0.31, shift);
+    gFile = file;
+    // Turn the hips partway down the aisle while waiting. Rotating
+    // square to the track as the stride stops sweeps the other elbow
+    // through somebody who has not quite stopped yet.
+    float queued = (1.0 - run) * file;
+    gTurn = mix(gTurn, -side * .76 - (bodyYaw - yaw), queued);
+    gMove += fwd * zStand * scl * queued;
+    gHip.z -= zStand * queued;
+    gAnkL.z -= zStand * queued;
+    gAnkR.z -= zStand * queued;
     gArmL.y = mix(gArmL.y, min(0.09, gArmL.y), file);
     gArmR.y = mix(gArmR.y, min(0.09, gArmR.y), file);
   }
@@ -1389,15 +1413,25 @@ void crowdDrive(float seed, int fl, float scl) {
     }
   }
 #endif
+#ifndef CROWD_FAR
+  if (gClose) {
+    // Keep a hand planted without twisting the ribs over the elbow.
+    // The head takes the rest of a glance toward a neighbour.
+    float resting = max(gLap.x,gLap.y) * (1.0 - gJoin);
+    gTwist *= 1.0 - 0.56 * resting;
+    gBend = mix(gBend, clamp(gBend, .037, .255), resting);
+  }
+#endif
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
 #ifndef CROWD_FAR
-  gBrowse = min(gFilm, phoneLow) * (1.0 - clamp(max(max(stare, jenv), max(fetch, g1)), 0.0, 1.0));
+  gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
+  float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
   // Angle from the eyes to the two reading positions. Let the
   // spectator scan a few rows of the timing screen.
   bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
-  gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, gBrowse);
-  gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), gBrowse);
+  gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
+  gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
 #endif
   gTurn += bodyYaw - yaw;
 }
@@ -1597,11 +1631,25 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         if (((kinds >> 15) & 7) == 3 && (fl & ${F.CUP | F.FLAG | F.UMBRELLA | F.BANNER}) == 0) {
           arm.y = min(arm.y, 0.218 + 0.23 * smoothstep(0.28, 0.67, arm.x));
         }
-        if (sg < 0.0 && gFilm > 0.0) arm.y = mix(arm.y, min(0.23, arm.y), gFilm);
+        // Give the near forearm a clear arc around the lower ribs.
+        // Fold across the chest after the elbow clears the widest part.
+        int shape = (kinds >> 15) & 7;
+        if (shape == 3 || shape == 4 || shape == 5) {
+          float low = 1.0 - smoothstep(.12, .85, arm.x);
+          if (shape == 3) {
+            arm.x += .135 * low;
+            arm.y = max(arm.y, mix(.214 + .022 * smoothstep(.4,.88,arm.z), .275, gFile) * low);
+          }
+          if (shape == 5) arm.y = max(arm.y, .246 * low);
+          if (shape == 4) arm.y = mix(arm.y, min(arm.y, .205), (1.0 - gFile) * low);
+          if (shape == 3 && (fl & ${F.CUP}) != 0 && sg < 0.0) arm.y = max(arm.y,.34 * low);
+        }
+        if (sg < 0.0 && gFilm > 0.0) arm.y = mix(arm.y, min(0.23, arm.y), smoothstep(0.0, .5, gFilm));
         arm.w = min(arm.w, 0.04 + 1.20 * smoothstep(0.04, 0.64 + 0.20 * wide, arm.x));
         float settled = sg > 0.0 ? gLap.x : gLap.y;
         bool coat = ((kinds >> 15) & 7) == 6;
         sh += settled * vec3(sg * (coat ? 0.025 : 0.015), -0.018, 0.038);
+        if (shape == 3) sh.z += (1.0 - gJoin) * .021 * settled;
         sh.x += sg * (0.010 + 0.018 * wide);
         sh.y += sg > 0.0 ? gShrug.x : gShrug.y;
         sh.z += sg > 0.0 ? gReach.x : gReach.y;
@@ -1649,7 +1697,9 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           vec3 axis = path - shoulder;
           float d0 = length(axis);
           axis /= max(0.0001, d0);
-          vec3 pole = mix(elbow - shoulder, C * vec3(-0.100, -0.28, -0.015), gSip);
+          int diner = (kinds >> 15) & 7;
+          float width = diner == 3 ? .213 : diner == 4 ? .143 : .100;
+          vec3 pole = mix(elbow - shoulder, C * vec3(-width, -0.28, -0.015), gSip);
           vec3 outwards = normalize(pole - axis * dot(pole, axis));
           vec3 solved = elbow;
           // The wrist bend shortens the elbow-to-grip distance. Settle
@@ -1697,7 +1747,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           vec3 display = co + C * (wide ? vec3(-0.128, 0.447, 0.356) : vec3(-0.118, 0.421, 0.400));
           vec3 eyes = neck + HM * vec3(0.0, 0.145, 0.089);
           mat3 rest = FA;
-          cRestArm(shoulder, display, C * vec3(-0.233, -0.75, -0.4),
+          cRestArm(shoulder, display, C * vec3(wide ? -.337 : -.233, -.75, -.4),
                    length(pinch), C[0], gBrowse, UA, rest, elbow);
           mat3 readPose = cServeFrame(normalize(display - elbow), normalize(display - eyes))
                         * transpose(cServeFrame(normalize(pinch), localFrame[2]));
@@ -1735,16 +1785,19 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         int body = (kinds >> 15) & 7;
         vec3 ty = normalize(H - K), top = normalize(kd - ty * dot(kd, ty));
         float reach = 0.189 + 0.042 * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
+        reach += body == 3 ? .080 : body == 4 ? .033 : body == 5 ? .021 : 0.0;
         float height = cLapHeight(body, sg) + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
         vec3 target = H - ty * reach + top * height;
-        vec3 pole = C * vec3(sg * 0.64, -0.55, -0.60);
+        vec3 pole = C * (body == 3 ? vec3(sg, -.21, .016)
+                              : body == 4 || body == 5 ? vec3(sg * .85, -.36, -.37)
+                              : vec3(sg * 0.64, -0.55, -0.60));
         if ((fl & ${F.WHEELS}) != 0) {
           // Rest the heel of the palm on the pad and let the fingers
           // hang over its front edge, clear of the wheel and lap.
           float height = body == 6 ? 0.024 : body == 5 ? 0.032 : 0.039;
           target = vec3(sg * 0.230, 0.705, 0.174) / scl + vec3(0.0, height, 0.0);
           top = vec3(0.0, 1.0, 0.0);
-          pole = vec3(sg * 0.134, -1.0, -0.49);
+          pole = vec3(sg * (body == 3 ? .32 : body == 4 ? .202 : .134), -1.0, -.49);
           ty = vec3(0.0, 0.0, -1.0);
         }
         cRestArm(shoulder, target, pole, 0.241, sg * top, lap, UA, FA, elbow);
@@ -1759,11 +1812,15 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float inset = body == 0 ? 0.049 : body == 1 ? 0.043 : body == 2 ? 0.047
                     : body == 3 ? 0.045 : body == 4 ? 0.042 : body == 5 ? 0.039 : 0.025;
         vec3 target = co + C * vec3(sg * (inset + gHands.x), gHands.yz);
+        // Rest the clasp farther along the lap on a fuller build.
+        // This keeps the palm upright within the wrist flexion limit.
+        if (body == 3) target += C * vec3(.0, .018, .101) * min(gLap.x, gLap.y);
         // Slip the elbows past the ribs as the palms meet, then
         // tuck them in as the arms open in the next seat's direction.
         float spread = smoothstep(0.0, 0.13, gHands.x);
         vec3 pole = mix(vec3(sg * 0.39, -0.63, -0.19), vec3(sg * 0.20, -0.68, -0.46), spread);
         if (body == 6) pole.x += sg * 0.088;
+        if (body == 3) pole = mix(vec3(sg * .58, -.61, -.138), vec3(sg * .45, -.68, -.27), spread);
         cRestArm(shoulder, target, C * pole,
                  0.241, C[0], gJoin, UA, FA, elbow);
         float hinge = asin(clamp(dot(FA[1], C[0]), -0.75, 0.75));
@@ -1785,7 +1842,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         int body = (kinds >> 15) & 7;
         float inset = body == 0 ? 0.049 : body == 1 ? 0.041 : body == 3 ? 0.034
                     : body == 4 ? 0.0435 : body == 5 ? 0.042 : 0.020;
-        if (body == 0) inset -= 0.0015 * (1.0 - smoothstep(0.10, 0.46, arc));
+        if (body == 0) inset += .00065 - 0.0015 * (1.0 - smoothstep(0.10, 0.46, arc));
         float radial = 0.242 / scl + 0.025 + 0.055 * lift;
         vec3 target = vec3(sg * (0.318 / scl + inset + 0.052 * lift),
                            0.305 / scl + radial * cos(arc), -0.10 / scl + radial * sin(arc));
@@ -2444,11 +2501,11 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCr
       let distance;
       if (q.panic) {
         if (w >= 11) continue;
-        const d = Math.sqrt(d2), row = beat(w * 0.337 + l * 0.017);
+        const d = Math.sqrt(d2), row = beat(w * 0.337 + l * (open ? .017 : .004));
         const reach = (open ? q.travel : q.fixedTravel) * (1 - d / q.radius) * (1 - ease((w - 4) / 7));
         const seed = Math.fround(a[o+4] * Math.fround(41.37));
         const ready = 0.58 + 0.52 * row + (seed - Math.floor(seed) - 0.5) * (open ? 0.15 : 0.062) / Math.max(1, reach);
-        const elapsed = q.age - Math.max(0, d - 6) / 15 - ready;
+        const elapsed = q.age - Math.max(0, d - 6) / (open ? 15 : 38) - ready;
         distance = reach * ease((q.amount - 0.065 - 0.12 * row) / 0.73) * ease(elapsed / (0.51 + reach / (3.95 - 1.72 * row)));
       } else {
         if (w >= q.radius) continue;

@@ -140,6 +140,35 @@ describe("the files", () => {
     expect(FILES.reduce((s, f) => s + statSync(path.join(PUBLIC, f)).size, 0)).toBeLessThan(2.5e6);
   });
 
+  it("preserves both detailed grips with a closed seam on the middle models", () => {
+    const f = file();
+    const key = v => [f.pos[4*v], f.pos[4*v+1], f.pos[4*v+2]].join("/");
+    const along = v => f.ex[4*v] === 0 ? f.ex[4*v+1] : 0;
+    for (let body = 0; body < f.bodies.length; body++) {
+      const get = level => {
+        const r = f.ranges[body * 3 + level];
+        return f.idx.subarray(r.start, r.start + r.count);
+      };
+      const hand = new Set(Array.from(get(0)).filter(v => along(v) >= 176).map(key));
+      const middle = get(1), left = new Set(), right = new Set(), edges = new Map();
+      for (let i = 0; i < middle.length; i += 3) for (let j = 0; j < 3; j++) {
+        const u = middle[i+j], v = middle[i+(j+1)%3];
+        if (along(u) >= 176) (f.pos[4*u] > 0 ? left : right).add(key(u));
+        if (Math.min(along(u), along(v)) < 125) continue;
+        const a = key(u), b = key(v);
+        if (a === b || edges.has(a+" "+b)) throw Error("Degenerate finger edge on " + f.bodies[body]);
+        edges.set(a+" "+b, b+" "+a);
+      }
+      for (const reverse of edges.values()) {
+        if (!edges.has(reverse)) throw Error("Open wrist on " + f.bodies[body]);
+      }
+      for (const tips of [left, right]) {
+        expect(tips.size).toBeGreaterThan(55);
+        expect([...tips].every(p => hand.has(p))).toBe(true);
+      }
+    }
+  });
+
   it("hold seven whole bodies in three levels that share one geometry", () => {
     const f = file();
     expect(f.bodies).toEqual(BODIES);

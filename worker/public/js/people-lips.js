@@ -3,8 +3,8 @@ const fract = x => x - Math.floor(x);
 // Lip centres of the seven detailed heads in BODIES order, measured on
 // the fine mesh by tools/cup-contact.mjs. Apply the same head variation
 // as nearVertex. The result is the two local coordinates Y and Z.
-const LIP_Y = [0.1148, 0.1016, 0.1025, 0.1065, 0.1208, 0.1122, 0.1145];
-const LIP_Z = [0.1080, 0.1027, 0.1238, 0.0971, 0.1124, 0.1303, 0.1140];
+export const LIP_Y = [0.1148, 0.1016, 0.1025, 0.1065, 0.1208, 0.1122, 0.1145];
+export const LIP_Z = [0.1080, 0.1027, 0.1238, 0.0971, 0.1124, 0.1303, 0.1140];
 export function lifeLip(body, seed, out) {
   out.lipY = LIP_Y[body] * (1 + 0.05 * (fract(seed * 91.9) - 0.5));
   out.lipZ = LIP_Z[body] * (1 + 0.05 * (fract(seed * 23.7) - 0.5));
