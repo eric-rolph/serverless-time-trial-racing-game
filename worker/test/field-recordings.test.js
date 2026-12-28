@@ -112,6 +112,44 @@ describe("field bank coverage", () => {
     }
   });
 
+  it("holds optional solo ambience until after launch, then spaces the downloads and keeps the warm banks", async () => {
+    const { a, f, frame, fetched, warm } = stage({ race: false });
+    a.scene = "grid";
+    await warm();
+    frame(null, 4);
+    expect(fetched).toEqual([]);
+    a.scene = "drive";
+    await warm();
+    await warm();
+    expect(fetched).toEqual([]);
+    await warm();
+    expect(fetched).toContain("turnstiles");
+    expect(fetched).not.toContain("support");
+    for (let i = 0; i < 6; i++) await warm();
+    const before = fetched.slice();
+    expect(before).toEqual(expect.arrayContaining(["turnstiles", "react", "applause", "support"]));
+    expect(before).not.toContain("launch");
+    expect(f.banks.peek("support")).toBeTruthy();
+    a.scene = "grid";
+    await warm();
+    a.scene = "drive";
+    await warm();
+    expect(fetched).toEqual(before);
+    expect(f.banks.peek("support")).toBeTruthy();
+  });
+
+  it("lets nearby cars and race starts bypass the solo gate", async () => {
+    const { a, f, warm, fetched } = stage({ race: false });
+    a.scene = "grid";
+    await warm();
+    expect(fetched).toEqual([]);
+    await warm([rival(-30)]);
+    expect(fetched).toContain("power");
+    f.race = true;
+    await warm();
+    expect(fetched).toContain("launch");
+  });
+
   it("waits for interaction, a running scene and a relevant listener, and does not prefetch racing or speech for a text-only practice", async () => {
     const { a, f, ctx, listen, frame, warm, fetched } = stage({ full: false, race: false });
     frame(); expect(fetched).toEqual([]);

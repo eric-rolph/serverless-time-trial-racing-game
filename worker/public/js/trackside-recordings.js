@@ -179,6 +179,20 @@ export class TracksideRecordings {
   preload(list, wet) {
     const a = this.audio, ear = a._pose, crowd = a.mix.crowd > 0;
     const racing = this.race && a.scene !== "replay";
+    // The solo countdown has no field or PA start. Keep the cold download
+    // path clear until the player is driving, then bring the stands in by
+    // distance, in stages. A new countdown re-arms the gate. Opponents,
+    // race starts and replay cuts always follow their own preload policy.
+    if (!racing && !list?.length && a.scene === "grid") {
+      this.soloSince = null;
+      return;
+    }
+    let elapsed = Infinity;
+    if (!racing && !list?.length && a.scene === "drive" && this.soloSince !== undefined) {
+      this.soloSince ??= a.ctx.currentTime;
+      elapsed = a.ctx.currentTime - this.soloSince;
+      if (elapsed < .6) return;
+    } else this.soloSince = undefined;
     if (racing && a.scene === "grid" && crowd && this.spoken && this.hasPA) this.warm("launch", 9);
     if (a.mix.rivals && (list?.length || racing && a.scene === "grid")) {
       this.warm("power", 7);
@@ -187,12 +201,12 @@ export class TracksideRecordings {
     if (!crowd || a.scene === "replay") return;
     if (this.spoken && !this.banks.cache.has("post") && this.marshal(ear, this.near, 175)) this.warm("post", 4);
     if (!closestPlace(this.places, ear, ear, false, 180, this.near)) return;
-    this.warm("react", 4);
+    if (elapsed >= 1) this.warm("react", 4);
     if (a.quality < 2) this.warm("turnstiles", 3);
-    this.warm("applause", 2);
+    if (elapsed >= 1.4) this.warm("applause", 2);
     if (this.spoken) {
       if (racing && this.hasPA) this.warm("booth", 2);
-      this.warm("support", 1);
+      if (elapsed >= 1.8) this.warm("support", 1);
     }
   }
 
