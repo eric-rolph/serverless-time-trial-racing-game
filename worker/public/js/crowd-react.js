@@ -64,7 +64,8 @@ export function buildCrowdZones(track, crowdStands, fanZones, extra = null) {
   const spot = (o) => {
     const x = Array.isArray(o.pos) ? o.pos[0] : o.pos.x, z = Array.isArray(o.pos) ? o.pos[2] : o.pos.z;
     const i = nearestSample(center, x, z);
-    return { x, z, ox: i < 0 ? 0 : x - center[i][0], oz: i < 0 ? 0 : z - center[i][2] }; // o = away from the track
+    const y = (Array.isArray(o.pos) ? o.pos[1] : o.pos.y) ?? center[i]?.[1] ?? 0;
+    return { x, y, z, ox: i < 0 ? 0 : x - center[i][0], oz: i < 0 ? 0 : z - center[i][2] }; // o = away from the track
   };
   const fans = (fanZones || []).filter((f) => f?.pos).map(spot);
   const camps = (extra?.camps || []).filter((c) => c?.pos).map(spot);

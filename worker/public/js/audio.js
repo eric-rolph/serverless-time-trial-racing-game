@@ -1,5 +1,6 @@
 // The AR-01's sound is synthesized entirely from the live drivetrain and hubs.
-// Local synthesis only. The audio clock never drives the simulation.
+// Nearby traffic and spectators can also play recorded layers. The audio clock never drives the simulation.
+import { TracksideRecordings } from "./trackside-recordings.js";
 import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
@@ -665,6 +666,7 @@ export class EngineAudio {
     this._air = new Breeze(7);
     this._lastRpm = this._blip = this._gripAt = this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
+    this.trackside = new TracksideRecordings(this);
     this._nearRival = Infinity;
     this.tires = [{ rumble: 0 }, { rumble: 0 }, { rumble: 0 }, { rumble: 0 }]; // voices are added without a worklet
     this.prevComp = new Float32Array(4);
@@ -779,6 +781,7 @@ export class EngineAudio {
       this.mix[key] = clamp(changes[key]);
       if (this.channels?.[key]) target(this.channels[key].gain, this.mix[key], this.ctx.currentTime, 0.016);
     }
+    this.trackside?.sync();
   }
 
   /** Ratios by gear, reverse first, as the drivetrain has them: the gear whine follows. */
@@ -792,12 +795,16 @@ export class EngineAudio {
     this._track = track || null;
     this._gravel = gravelMask;
     this._profile = track ? buildAcoustics(track, colliders, roofs) : null;
+    this.trackside.world(track ? colliders : null);
     if (this.echo) this.echo.at = -1;
   }
 
   /** `keepIncident`: a car that merely stands still must not cut off the wreck settling around it. */
   resetMotion(keepRivals = false, keepIncident = false) {
-    if (!keepIncident) this.incident?.clear();
+    if (!keepIncident) {
+      this.incident?.clear();
+      this.trackside.clear();
+    }
     this.prevGear = null;
     this.liftArmed = false;
     this.popAfter = this.blipEnd = 0;
@@ -847,7 +854,7 @@ export class EngineAudio {
       if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
     }
     if (!keepIncident) this.setDamageState(0, 0, 0, 0, false);
-    if (!keepRivals) this.updateRivals(null);
+    if (!keepRivals) this.updateRivals(null, 0, true);
     if (this.ctx && this.wallAir) {
       const t = this.ctx.currentTime;
       target(this.wallAir[0].level, 0, t, 0.03);
@@ -937,6 +944,7 @@ export class EngineAudio {
 
   /** Fades out within 80 ms and stops the audio engine: for a hidden tab. resume() brings it back. */
   sleep() {
+    this.trackside.clear();
     clearInterval(this._timer); this._timer = 0;
     if (!this.ctx || this.ctx.state !== "running") return Promise.resolve();
     const g = this.toLimiter?.gain;
@@ -2370,6 +2378,7 @@ export class EngineAudio {
     if (this.radioGate) target(this.radioGate.gain, open, t, tau);
     if (open !== this._open && !open) this._field.update(null, "chase", this._pose, t, 0);
     this._open = open;
+    this.trackside.sync();
     if (air) this.menuBranch.wake(t);
     target(this.menuAir.gain, air, t, air ? Math.max(tau, 0.25) : FADE);
   }
@@ -2388,6 +2397,7 @@ export class EngineAudio {
 
   _enter(name, score = name) {
     if (!SCENES[name] || (name === this.scene && score === this.score)) return;
+    if (name === "replay" || this.scene === "replay") this.trackside.clear();
     this.scene = name;
     this.score = score;
     if (this._dozing) this._wake();
@@ -2495,6 +2505,7 @@ export class EngineAudio {
     const k = clamp(finite(intensity, 1.0), 0.1, 1.4);
     const p = clamp(finite(pan, 0), -0.9, 0.9);
     const near = this.audible && !this.still ? this.places : null;
+    if (pos) this.trackside.event(kind, pos, k);
     if (kind === "ooh") { near?.event("ooh", 0.8 * k, pos, 70); return; }
     if (kind === "scream") { near?.event("scream", k, pos, 80); return; }
     if (kind === "worry") { this._crowdMood.worry = Math.max(this._crowdMood.worry, Math.min(1, k)); return; }
@@ -2613,8 +2624,9 @@ export class EngineAudio {
    * Where people watch from: the zones of buildCrowdZones() (crowd-react.js), once per track; null for none.
    * Gives stands, banks, fan zones and camps their own voices from their own directions, and camps a radio.
    */
-  setCrowdZones(zones) {
+  setCrowdZones(zones, posts = null, actors = null, flagMarshal = null) {
     this._crowdZones = crowdPlaces(zones);
+    this.trackside.layout(this._crowdZones, posts, actors, flagMarshal);
     this.places?.setPlaces(this._crowdZones);
     this._campRadios.length = 0;
     const camps = this._crowdZones.filter((p) => p.camp);
@@ -2631,10 +2643,16 @@ export class EngineAudio {
     const g = Math.round(finite(grade, -1));
     if (g < 0) return;
     const m = this._crowdMood, t = this.ctx ? this.ctx.currentTime : 0;
-    if (g === 0) { this.places?.event("ooh", 0.32, pos, 45); return; }
+    if (g === 0) { this.triggerCrowdCheer("ooh", .4, pan, pos); return; }
     if (g === 1) { this.triggerCrowdCheer("gasp", 0.7, pan, pos); return; }
-    if (g === 2) this.triggerCrowdCheer("gasp", 1.05, pan, pos);
-    else this.triggerCrowdCheer("panic", 1.2, pan, pos);
+    if (g === 2) {
+      this.trackside.alarm();
+      this.triggerCrowdCheer("gasp", 1.05, pan, pos);
+    }
+    else {
+      this.triggerCrowdCheer("panic", 1.2, pan, pos);
+      this.trackside.event("evacuate", pos);
+    }
     this._crowdBurst = this._crowdBurstApplause = this._crowdChant = this._crowdChantHold = 0; // nobody goes on cheering
     m.worry = 1;
     m.hushFrom = t + (g === 2 ? 2 : 4.2);
@@ -2644,6 +2662,7 @@ export class EngineAudio {
   /** The driver is out and waves: breath comes back, then applause. No horns, nobody is celebrating. */
   crowdRelief(intensity = 1, pan = 0, pos = null, glad = 0) {
     this.triggerCrowdCheer("relief", intensity, pan, pos);
+    if (glad > 0) this.trackside.event("unharmed", pos);
     // Nothing is wrong with him: after the breath out comes the cheer, from those who can see him first
     if (glad > 0) { const m = this._crowdMood; m.gladIn = 0.7; m.glad = clamp(finite(glad, 1), 0, 1); m.gladPan = pan; m.gladLeft = 4; m.gladPos = pos; }
   }
@@ -2664,6 +2683,7 @@ export class EngineAudio {
 
   /** Smoothly clear active crowd celebration bursts (on restart, replay entry, or menu exit). */
   stopCrowdCheer() {
+    this.trackside.clearCrowd();
     const mood = this._crowdMood;
     mood.hush = mood.worry = mood.gladLeft = 0; mood.hushFrom = mood.hushTo = -1;
     this.places?.clear();
@@ -2723,6 +2743,7 @@ export class EngineAudio {
 
     const wasSet = this._listenerSet;
     const jumpDist = wasSet ? Math.hypot(px - this._lx, py - this._ly, pz - this._lz) : Infinity;
+    if (wasSet && jumpDist > 25) this.trackside.clear();
     this._lx = px; this._ly = py; this._lz = pz;
     this._lfx = fx; this._lfy = fy; this._lfz = fz;
     this._lux = ux; this._luy = uy; this._luz = uz;
@@ -2855,10 +2876,13 @@ export class EngineAudio {
    * The other cars, once a frame: every car within RIVAL_HEAR_M, nearest first or not. Pooled objects
    * {id, dist, rpm, gear, throttle, brake, speed, doppler, pan, lockup, pop, x, y, z}; null silences them.
    */
-  updateRivals(nearest = null, camera = 0) {
+  updateRivals(nearest = null, camera = 0, reset = false) {
     if (!this._built || (!this._open && this._menuLevel())) return; // behind the menus one car laps on its own
     const t = this.ctx.currentTime, list = nearest && nearest.length ? nearest : null;
-    this._nearRival = this._field.update(list, typeof camera === "string" ? camera : camera > 0.5 ? "cockpit" : "chase", this._pose, t, this._wet);
+    const view = typeof camera === "string" ? camera : camera > 0.5 ? "cockpit" : "chase";
+    if (!reset) this.trackside.update(list, view, t, this._wet);
+    else this.trackside.rivals.clear(t);
+    this._nearRival = this._field.update(list, view, this._pose, t, this._wet, this.trackside);
     const standIn = !this._field.ready && list; // once the loops are there the stand-ins fade out and sleep for good
     if (standIn) this.standInBranch.wake(t);
     if (standIn || this.standInBranch.on) this._updateRivalVoices(standIn ? nearest : null, camera);
@@ -2919,7 +2943,7 @@ export class EngineAudio {
       const prox = isTv
         ? clamp(1 / (1 + Math.max(0, r.dist - 5.5) / 16.0), 0, 1) * fade(118 - r.dist, 0, 18)
         : Math.pow(clamp(1 - r.dist / maxDist, 0, 1), 1.55);
-      const doppler = clamp(finite(r.doppler, 1), dopLo, dopHi);
+      const doppler = clamp(finite(r.doppler, 1), dopLo, dopHi) * clamp(finite(r.rate, 1), .2, 2.5);
       const rpm = clamp(finite(r.rpm, 3200), 900, 8200);
       const load = clamp(finite(r.throttle, 0.5), 0.08, 1);
       const rBrake = clamp(finite(r.brake, 0), 0, 1);
@@ -2954,7 +2978,8 @@ export class EngineAudio {
       const lpHz = isTv
         ? clampHz((15500 * Math.exp(-Math.max(0, r.dist - 6) / 38) + 900) * lpMul, 750, 7400, nyq)
         : clampHz((1650 + 4800 * prox) * lpMul, 650, 7200, nyq);
-      target(v.lp.frequency, lpHz, t, 0.045);
+      const blocked = this.trackside.barriers?.blocked(this._pose, r);
+      target(v.lp.frequency, blocked ? .24 * lpHz : lpHz, t, 0.045);
 
       // Extract optional world-space (x, y, z) coordinates for 3D HRTF PannerNode spatialization
       let hasWorldPos = false;
@@ -2970,9 +2995,9 @@ export class EngineAudio {
         }
       }
       const use3dWorldAtten = !!(v.panner3d && hasWorldPos && this._listenerSet);
-      const effProx = use3dWorldAtten
+      const effProx = (blocked ? .42 : 1) * (use3dWorldAtten
         ? fade(maxDist - r.dist, 0, isTv ? 20 : 12) * (0.85 + 0.15 * prox)
-        : prox;
+        : prox);
 
       // Load-dependent overrun exhaust crackle & lift-off burble when rival RPM drops rapidly
       const rId = r.id ?? i;
@@ -3059,7 +3084,7 @@ export class EngineAudio {
       v.prevRpm = rpm;
       v.prevThrottle = load;
       v.prevTime = t;
-      target(v.vol.gain, effProx * (0.115 + 0.145 * load) * volMul, t, 0.040);
+      target(v.vol.gain, effProx * (0.115 + 0.145 * load) * volMul * this.trackside.rivals.motorLevel(r.id), t, 0.040);
       // Zero-alloc spatialized rival exhaust pops (explicit r.pop OR rapid overrun RPM drop crackle)
       const rPop = finite(r.pop, 0);
       const overrunPop = (v.burbleEnv > 0.42 && rpmDropRate > 1550) ? clamp(v.burbleEnv * 0.68, 0, 0.85) : 0;
@@ -3151,6 +3176,7 @@ export class EngineAudio {
   setRadioDuck(active = false) {
     const on = Boolean(active);
     this._radioDuckActive = on;
+    this.trackside?.duck(on);
     if (!this.ctx || !this.radioDuck) return;
     const t = this.ctx.currentTime;
     target(this.radioDuck.gain, on ? 0.63 : 1.0, t, on ? 0.035 : 0.095);
@@ -3782,6 +3808,7 @@ export class EngineAudio {
 
   toggleMute() {
     this.muted = !this.muted;
+    this.trackside.sync();
     if (!this.muted && this._dozing) this._wake();
     this.resetMotion();
     if (this.ctx) {
