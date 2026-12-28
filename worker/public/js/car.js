@@ -3244,12 +3244,14 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   });
 
   // The contact patch is fixed to the road as the tread passes through it.
-  // Keep the pristine wheel shared and deform an instance per contact.
-  const tireMesh = new THREE.Mesh(geos.tire.clone(), [treadMat, sidewallMat]);
+  // Only the player deforms the contact patch. Opponents share the rigid
+  // shape on each axle while their materials and transforms stay separate.
+  const tireMesh = new THREE.Mesh(isRival ? geos.tire : geos.tire.clone(), [treadMat, sidewallMat]);
   tireMesh.name = "AR-01 / carcass";
+  if (isRival) tireMesh.userData.sharedCarcass = true;
   let base = geos.tire.attributes.position.array;
   let position = tireMesh.geometry.attributes.position;
-  position.setUsage(THREE.DynamicDrawUsage);
+  if (!isRival) position.setUsage(THREE.DynamicDrawUsage);
   const shutter = { value: 0 };
   const spinBlur = { value: 0 };
   const spinFast = { value: 0 };
@@ -3716,11 +3718,11 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     rearStance = wantRear;
     brakeShare.value = rearStance ? 0.4 : 1;
     geos = getWheelGeometries(rearStance, isRival);
-    tireMesh.geometry.dispose();
-    tireMesh.geometry = geos.tire.clone();
+    if (!isRival) tireMesh.geometry.dispose();
+    tireMesh.geometry = isRival ? geos.tire : geos.tire.clone();
     base = geos.tire.attributes.position.array;
     position = tireMesh.geometry.attributes.position;
-    position.setUsage(THREE.DynamicDrawUsage);
+    if (!isRival) position.setUsage(THREE.DynamicDrawUsage);
     alloyMesh.geometry = geos.alloy;
     spokesMesh.geometry = geos.spokes;
     spokeBlurMesh.geometry = geos.spokeBlur;
@@ -4550,7 +4552,7 @@ function shapeCar(group, id) {
   const toGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const seen = new Map(); // geometry -> the place it was bent at in this round
   group.traverse((m) => {
-    if (!m.isMesh || !m.geometry?.attributes?.position) return;
+    if (!m.isMesh || !m.geometry?.attributes?.position || m.userData.sharedCarcass) return;
     _toCar.multiplyMatrices(toGroup, m.matrixWorld);
     if (m.isInstancedMesh) return shapeInstances(m, bend);
     if (seen.get(m.geometry)?.equals(_toCar)) return; // two meshes in one place, such as the two layers of the ghost
