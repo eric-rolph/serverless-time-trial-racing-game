@@ -324,6 +324,80 @@ describe("CrowdLife determinism", () => {
 });
 
 describe("CrowdLife scenes", () => {
+  it.each(TRACKS)("leaves alternate aisles open and keeps stair alarms on their own treads on %s", (name) => {
+    const { amb, layout } = worlds[name];
+    const lods = amb.userData.raceDayWorld.pedestrians.children.filter(lod => lod.name.startsWith("Walking fans"));
+    expect(lods.length).toBe(layout.standDefs.length);
+    let pass = 0, serve = 0;
+    for (const [si, lod] of lods.entries()) {
+      const { base, tiers, isMain } = layout.standDefs[si];
+      const mesh = lod.children.find(m => m.name === "Trackside people distant");
+      const { aPath, aLane, aJob, aFlee, aSpec } = mesh.geometry.attributes;
+      const group = isMain ? 3 : 2;
+      const stops = [];
+      for (let i = 0; i < mesh.count && aPath.getW(i) === 2; i++) {
+        const aisle = Math.floor(i / group), slot = i % group;
+        const start = Math.round((lod.position.y + mesh.instanceMatrix.array[16 * i + 13] - base[1]) / 0.49);
+        const steps = Math.round(Math.hypot(aPath.getX(i), aPath.getY(i)) / 1.06);
+        const end = start + steps;
+        expect(start).toBeGreaterThan(0);
+        expect(steps).toBeGreaterThan(0);
+        expect(aLane.getW(i)).toBeCloseTo(0.49 * steps, 4);
+        if (aisle % 2) {
+          if (end === tiers - 1) pass++;
+        } else {
+          expect(end).toBeLessThanOrEqual(tiers - 2 - Math.max(1, Math.floor((tiers - 4) / 3)));
+          serve++;
+        }
+        if (slot) expect(aJob.getW(i)).not.toBe(aJob.getW(i - 1));
+        if (slot === 2) expect(start).toBeGreaterThan(stops[i - 2] + 1);
+        stops.push(end);
+        expect(aSpec.getW(i) & 10).toBe(10); // stays on the stairs, turns at the end
+        expect(aFlee.getX(i) + aFlee.getY(i)).toBe(0);
+      }
+    }
+    expect(Math.min(pass, serve)).toBeGreaterThan(0);
+  });
+
+  it.each(TRACKS)("serves only at clear, staffed pickup windows on %s", (name) => {
+    const world = worlds[name].amb.userData.raceDayWorld;
+    const counters = [...world.venues.values()].flatMap(v => v.objs);
+    expect(world.concessions.some(w => w.truck)).toBe(true);
+    if (name !== "week-902651") expect(world.concessions.some(w => !w.truck)).toBe(true);
+    for (const w of world.concessions) {
+      const o = counters.find(o => o.it.index === w.index);
+      expect(o.tag).toBe(w.truck ? "food_truck" : "booth");
+      if (!w.truck) expect(o.variant % 5).not.toBe(1);
+      const { cl, ctx, ground } = rig(name, { seed: w.index + 4 });
+      noDirector(cl);
+      const target = new THREE.Vector3(...w.customer);
+      lookAt(ctx, new THREE.Vector3(...w.approach).add(new THREE.Vector3(1.6, 1.4, 0)), target.clone().add(new THREE.Vector3(0, 1, 0)));
+      expect(cl.triggerVignette("vendor", target)).toBe(true);
+      const v = sceneOf(cl, "vendor"), s = v.sale;
+      expect(s.counter).toBe(w);
+      const { staff: a, buyer: b, item } = s;
+      let drift = 0, gap = 0, queue = Infinity, together = 0, handed = false, served = false;
+      run(cl, ctx, 25, () => {
+        if (!v.active) return false;
+        drift = Math.max(drift, Math.hypot(a.x - w.staff[0], a.y - w.staff[1], a.z - w.staff[2]), Math.abs(b.y - ground(b.x, b.z)));
+        for (const q of o.people) queue = Math.min(queue, Math.hypot(q.pos[0] - b.x, q.pos[2] - b.z));
+        if (v.phase === 1) {
+          gap = Math.max(gap, Math.hypot(b.x - target.x, b.y - target.y, b.z - target.z));
+          if (s.meet === 1 && !s.release) ++together;
+          if (s.close === 1 && item.owner === b.i) handed = true;
+        }
+        if (handed && v.phase === 3 && b.moving && b.propR === item.gi) served = true;
+      });
+      expect(drift).toBeLessThan(0.01);
+      expect(gap).toBeLessThan(0.02);
+      expect(queue).toBeGreaterThan(0.46);
+      expect(together).toBeGreaterThan(12);
+      expect(served).toBe(true);
+      expect(v.active).toBe(false);
+      cl.dispose();
+    }
+  });
+
   it("lets go of a balloon that climbs 60 m and vanishes while a parent comforts the child", () => {
     const { cl, ctx, amb } = rig();
     noDirector(cl);

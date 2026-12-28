@@ -727,6 +727,7 @@ const F = {
 // Head styles: 0 short hair, 1 cap, 2 long hair, 3 bucket hat, 4 beanie, 5 shaved, 6 cap worn backwards, 7 long hair under a cap
 const HEADS = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
 
+const CHAT_PAIR = 1 << 18; // above the face and body in kinds
 const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags scale | iC shirt trim trousers skin | iD hair u halfLength slopes | iE seat kinds girth hat
 
 const CROWD_VERTEX = /* glsl */ `
@@ -793,7 +794,7 @@ float gCurl = 0.0;
 vec2 gReach, gShrug, gGrip;
 vec2 gLap = vec2(0.0);
 vec3 gHands;
-float gJoin = 0.0, gBrowse = 0.0;
+float gJoin = 0.0, gBrowse = 0.0, gJaw = 0.0;
 bool gClose = false;
 #endif
 
@@ -975,6 +976,7 @@ void crowdDrive(float seed, int fl, float scl) {
   float putAway = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0
     ? (1.0 - max(hush, timing.y)) * (1.0 - afraid) * (1.0 - wave) : quiet;
   busy *= (1.0 - up) * putAway;
+  if ((int(iE.y + 0.5) & ${CHAT_PAIR}) == 0) chatWindow = 0.0;
   chatWindow *= (1.0 - passing * step(0.30, h5)) * quiet;
   if (holder) { busy = 0.0; chatWindow = 0.0; }
   // Most people are watching the track. Food stays in its owner's hand
@@ -1507,6 +1509,42 @@ void crowdDrive(float seed, int fl, float scl) {
   bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
   gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
   gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
+  // Only the head origin in the three-point pose needs a jaw angle.
+  // The two basis points keep zero alpha. The far ribbons skip this.
+  if (uCrowdKind < -0.5 && aPart.x == ${CH.HEAD}.0 && position.y < 0.5 && position.z < 0.5) {
+    float ready = 1.0 - smoothstep(0.02, 0.42, max(max(afraid, shift), max(max(gBrowse, fetch), crouch)));
+    float sinceBite = pickUp - pause;
+    if (serving && pickUp >= 0.32 && pickUp < pause + 1.67) {
+      // Keep a seal on the straw. For a roll, part the lips on approach,
+      // close on the bite, then chew twice as the hand comes away.
+      if (fract(seed * 53.71) < 0.38) {
+        float bite = smoothstep(0.88, 1.10, pickUp) * (1.0 - smoothstep(1.18, 1.40, pickUp));
+        float chew = smoothstep(0.16, 0.39, sinceBite) * (1.0 - smoothstep(1.15, 1.56, sinceBite));
+        float cycles = clamp((sinceBite - 0.16) * (1.70 + h4 * 0.44), 0.0, 2.0);
+        float work = 0.5 - 0.5 * cos(cycles * 6.2831853);
+        gJaw = (0.58 * bite * gSip + 0.26 * chew * work) * (1.0 - still);
+      }
+    } else if (chatWindow > 0.01) {
+      // Share the turn-taking clock but vary each person's syllables.
+      float line = 4.0 * cf, phraseTime = fract(line);
+      bool left = mod(floor(line) + floor(cEp), 2.0) > 0.5;
+      if (left == (partner > 0.0)) {
+        float phrase = smoothstep(0.05, 0.15, phraseTime) * (1.0 - smoothstep(0.74, 0.94, phraseTime));
+        float syllable = t * (18.6 + 7.2 * h5) + sin(9.1 * t + 12.0 * h4);
+        float word = 0.46 + 0.36 * sin(syllable) + 0.17 * sin(0.57 * syllable + 5.0 * h3);
+        gJaw = 0.75 * phrase * max(0.0, word) * chatWindow * (1.0 - busy);
+        if (serving && pickUp > 0.32) gJaw *= smoothstep(1.67, 2.0, sinceBite);
+      }
+    }
+    // A short intake of breath from some witnesses only, after the gaze
+    // moves to a new incident. Sustained hush is not a trigger.
+    if (uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 && gesture < 0.43) {
+      float end = 0.49 + 0.28 * h2 + distance(wp, uCrowdLook.xyz) / 315.0;
+      float intake = response.x * (1.0 - smoothstep(end, end + 0.43, uCrowdBeat.x));
+      gJaw = max(gJaw, 0.72 * intake * (1.0 - smoothstep(0.0, 0.35, gSip)));
+    }
+    gJaw *= ready * (1.0 - max(hush, glad));
+  }
 #endif
   gTurn += bodyYaw - yaw;
 }
@@ -1981,7 +2019,8 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       }
       // Two extra alpha values in the existing three-point forearm
       // frame carry the wrist angles. Origin alpha retains finger curl.
-      if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
+      if (chain == ${CH.HEAD}) gCurl = gJaw;
+      else if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
         if (position.z > 0.5) gCurl = cuff.y;
         else if (position.y > 0.5) gCurl = cuff.x;
       }
@@ -2788,19 +2827,33 @@ export function createCrowdSystem({
     g.name = name;
     g.matrixAutoUpdate = false;
     group.add(g);
-    const body = v.items.filter((i) => i.kind === "body").sort((a, b) => a.block - b.block || a.cell - b.cell);
+    const body = v.items.filter((i) => i.kind === "body");
+    // Walk the original row before sorting into draw cells. A missed
+    // seat, banner or aisle can break an intended conversation pair.
+    let previous = null;
+    for (const person of body) {
+      const r = person.rec;
+      if (!(r[6] & F.PERSON) || r[6] & F.BANNER) { previous = null; continue; }
+      if (previous && previous.rec[5] === r[5] && !(previous.rec[6] & F.PARTNER_LEFT) && r[6] & F.PARTNER_LEFT &&
+          r[13] > previous.rec[13] && r[13] - previous.rec[13] < 1.05) {
+        previous.paired = person.paired = true;
+      }
+      previous = person;
+    }
+    body.sort((a, b) => a.block - b.block || a.cell - b.cell);
     const array = new Float32Array(Math.max(1, body.length) * REC);
     body.forEach((it, i) => array.set(it.rec, i * REC));
     assignFaces(array, body.length, REC);
+    for (let i = 0; i < body.length; ++i) if (body[i].paired) array[i * REC + 17] |= CHAT_PAIR;
     // Loose props have their own draw and colours. Copy the owner's
-    // body code after the nearby faces and builds have been assigned.
+    // body and conversation flags after nearby faces have been paired.
     const held = new Map();
     for (const p of v.items) if (p.kind === "flag" || p.kind === "umbrella") held.set(p.rec[4], p);
     for (let i = 0; i < body.length; i++) {
       const rec = body[i].rec;
       if (!(rec[6] & (F.FLAG | F.UMBRELLA))) continue;
       const prop = held.get(rec[4]);
-      if (prop) prop.rec[17] |= array[i * REC + 17] & (7 << 15);
+      if (prop) prop.rec[17] |= array[i * REC + 17] & ((7 << 15) | CHAT_PAIR);
     }
     const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
     const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };
