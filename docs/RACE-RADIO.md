@@ -1,0 +1,39 @@
+# Radio during a race
+
+S4, S2, D08.3, D19.1, D18.1c, B.1, F.1 and K03. Integration and Steward, 28 December 2026.
+
+## What you can try
+
+Start a five-lap race from eighth. Press F3 to ask for the interval to the driver ahead. The answer uses the current standings and the gap at the time of the question. Missing timing used to make a midfield runner sound like the leader. The director now checks the actual position. A [separate projection error](RACE-PROJECTION.md) made the same stationary grid slot jump between seven track samples. This affected both timing and how rivals saw other traffic.
+
+Press P to choose a compound. Request a stop, change the order or cancel while the strategist is speaking. The radio cuts off a superseded order. If the stop includes repairs, the director keeps the actual job and duration in the answer. A warning from the spotter still takes priority. A damage call that had to wait gets rechecked against the car before it can play.
+
+Only a confirmed leader in green racing, clear of traffic and out of the pits, can get the clean-air advice. The driver must be moving at least 10 m/s, more than 22 seconds into the race and over 1.8 seconds clear. The conditions must hold for three consecutive seconds. Losing the lead, slowing down, a neutralization or a nearby rival can interrupt the call.
+
+## Seven more takes
+
+| Source and condition | IDs in the [new bank](../worker/public/js/radio-catalog.js) |
+|---|---|
+| Pit wall, explicit tyre-only order | `v_strategy_box_soft`, `v_strategy_box_medium`, `v_strategy_box_hard`, `v_strategy_box_wet` |
+| Pit wall, cancelled order | `v_strategy_plan_off_b` |
+| Engineer, sustained lead | `v_stint_leader`, `v_stint_leader_b` |
+
+The first audition exposed a caption problem. The strategist appeared as the engineer and the text could differ from the leader's advice. The [speaker and complete subtitle](../worker/public/js/radio-recordings.js) now follow the selected take only when playback starts. The original dynamic caption remains available if the file is missing, the player disables the voice or the browser cannot start it. Timed gaps, warnings and repair details keep their original text.
+
+[Repack](../tools/pack_strategy.py) with `python tools/pack_strategy.py PATH_TO_PREPARED_RUNTIME --check`. This compares the two lossless sources against their pinned hashes and verifies the MP3 bytes, frame offsets and catalog. The new bank has 695,161 stereo frames, 349,056 transfer bytes and 5,561,288 decoded bytes at 48 kHz. Its SHA-256 is `d4373a5dab3f3e01ebaddfacc737ec33f6cdafcfb4769366d5dc67681f23e926`.
+
+The 16 radio banks contain 49 takes, 2,101,347 encoded bytes and 33,254,504 bytes of stereo float samples at 48 kHz. The radio cache has a 32 MiB limit. On faster devices the decoder uses 48 kHz where available. Without that decoder the safety calls have first claim on memory. This accounting excludes decoder scratch space, channel nodes and other audio.
+
+Including [35 trackside recordings](TRACKSIDE-AUDIO.md) gives 84 packaged and mapped IDs from the 1,257-entry collection. The remaining 1,173 include staged work, alternatives and unsuitable takes. None are counted here. A sustained loss of the lead uses the existing public-address recording without a second local cheer.
+
+## How to repeat the checks
+
+1. In `worker`, run `npx vitest run radio-recordings gap-query damage-radio rival-lockup tyre-query ai-projection`. Check cold, muted, failed playback, high sample rates, priority, absent data, alternate lines and the replacement of an active box order.
+2. Against the bundled practice server, run `node tools/trackside-audio.mjs PORT fresh.json --advice` from the repository root. Use `--live` instead of the port for the weekly build. This starts real browser races, enters TV, returns to chase and verifies the F3 response against a snapshot from the input event. The order and its cancellation must update the pit plan, voice ID and caption together. The unavailable case denies the eight requested field banks and the new voice bank.
+3. Repeat the cockpit, camera, incident-silence and worklet tests with `node tools/sound-regression.mjs PORT` on the unbundled practice server. Check for a heavy start, a long voice over the spotter, repeated instructions and missed tyre onset with both audio paths.
+
+## Local evidence
+
+At `6887a2b` the complete suite passed 3,357 checks. At `07e1bed`, the caption build passed 188 focused checks. In each of two separate Chrome audits, one per revision, the isolated event taps produced a nonzero signal for all 49 radio takes and 35 trackside takes at both 44.1 and 48 kHz. The bundled dry and wet starts at `07e1bed` stopped the initial order after 320 and 670 ms respectively. Its source was stopped in the same audio clock interval as the cancellation started. Both played the announced compound. With nine downloads denied, the instructions remained on screen, no traced source started and 45 other buffer starts were recorded.
+
+These are automated checks and simulated listening. They do not establish a physical listener's ability to pick out a voice in a full race. The next listening test needs timed questions, interruptions and corner identification on the same playback gear. Recheck the lead-change PA call at a crossing and watch for two nearby battles producing stale passing advice.
