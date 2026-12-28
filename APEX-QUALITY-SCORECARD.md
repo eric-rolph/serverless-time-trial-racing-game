@@ -109,6 +109,13 @@ For E, retain raw foreground frame intervals. Compute the 1% low as 1000 divided
 | K05 · D03 | [Motion checks](docs/CHARACTER-MOTION.md) document slip and idle waits. [Contact checks](docs/QUALITY.md) include helmet penetration. | Reproduce on current build before closing. Compare front, side and rear footage and measured contact. |
 | K06 · A/J | The [checklist](docs/MUST-HAVES.md) previously listed racing as open. It now distinguishes hosted rooms and direct duels, matching the [room guide](docs/ONLINE.md). | Verify separate networks under I.1. The direct reply step remains open. |
 
+### Body and footing review on 28 December 2026
+
+| IDs | Owner and revision | Evidence | Remaining checks |
+|---|---|---|---|
+| D02.1, D06.1, E.1c, K01, A.1, J.1 | Raceview, Steward and integration · branch 827d834 from 3f4b79a | Corrected front endplate marks and recessed the carbon keel. [Packed reference checks](docs/CRUMPLE-INDICES.md) and wheel tests. The guarded hit leaves all 220 nodes and 312 fixture vertices finite. Rival tyre geometry count 28 to 2, 56 materials kept separate. | High confidence in scoped tests. Check visible lettering, actual GPU timing, and rival temperature and compound isolation. No target PC result. |
+| S1, D03.2, D17.1, K05, D29.1 | Raceview and integration · d646105 through 827d834 | One inclined stance made 18 redundant steps in four seconds before the ground reference fix and none after. Type check and bundle passed. 95 checks passed across ten suites including both levels of body detail. | Strong evidence for the stationary case. Bank lift, assisted-exit sleeve contacts and full camera review remain open. Check the combined release. |
+
 ## Append-only review log
 
 | Date | IDs | Owner / stage / revision | Scenario and evidence | Result and confidence | Open defect, next action and retest |
