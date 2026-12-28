@@ -14,6 +14,7 @@ const SOCKET_BURST = 64;
 interface SocketAttachment {
   peerId: string;
   code?: string;
+  acceptedAt?: number;
 }
 
 interface Bucket {
@@ -37,15 +38,46 @@ export class RaceRoom {
 
   constructor(private readonly state: DurableObjectState) {}
 
-  private activeSocketCount(): number {
+  private restoring: Promise<void> | null = null;
+  private admissions = new Map<string, ReturnType<typeof setTimeout>>();
+
+  private forget(peerId: string) {
+    this.sockets.delete(peerId);
+    this.buckets.delete(peerId);
+    this.clearAdmission(peerId);
+  }
+
+  private clearAdmission(id: string) {
+    const timer = this.admissions.get(id);
+    if (timer !== undefined) clearTimeout(timer);
+    this.admissions.delete(id);
+  }
+
+  // Make unclaimed sockets short lived. Their timer is gone as soon as
+  // they authenticate, so a quiet lobby can still hibernate.
+  private admitUntil(id: string, deadline: number) {
+    const timer = setTimeout(() => {
+      const ws = this.sockets.get(id);
+      if (ws && !this.core?.hasPeer(id)) {
+        this.forget(id);
+        try { ws.close(4008, "join_timeout"); } catch { /* already closed */ }
+      }
+    }, Math.max(1, deadline - Date.now()));
+    this.admissions.set(id, timer);
+  }
+
+  private prune(): boolean {
+    let changed = false;
     for (const [peerId, ws] of this.sockets) {
-      // Prune sockets that closed/errored without firing webSocketClose yet.
+      // CLOSING is still included in getWebSockets(). Do not just delete
+      // the transport and leave the core holding a connected seat forever.
       if (ws.readyState >= WebSocket.CLOSING) {
-        this.sockets.delete(peerId);
-        this.buckets.delete(peerId);
+        this.forget(peerId);
+        this.core?.handleLeave(peerId, false);
+        changed = true;
       }
     }
-    return this.sockets.size;
+    return changed;
   }
 
   private async persistRoom(): Promise<void> {
@@ -57,24 +89,37 @@ export class RaceRoom {
     await this.state.storage.put(ROOM_STORAGE_KEY, this.core.exportSnapshot());
   }
 
-  private async restoreIfNeeded(codeHint = ""): Promise<void> {
+  private async restoreIfNeeded(code: string, closing?: string): Promise<void> {
+    if (this.restoring) return this.restoring;
     if (this.core) return;
-    const liveSockets = this.state.getWebSockets();
-    const livePeerIds = new Set<string>();
-    let detectedCode = codeHint;
-    this.sockets.clear();
-    for (const ws of liveSockets) {
+    this.restoring = this.restore(code, closing);
+    try { await this.restoring; } finally { this.restoring = null; }
+  }
+
+  private async restore(code: string, closing?: string): Promise<void> {
+    const snap = await this.state.storage.get<{ code: string }>(ROOM_STORAGE_KEY);
+    const live = new Set<string>();
+    const attachments = new Map<string, SocketAttachment>();
+    for (const ws of this.state.getWebSockets()) {
       const att = ws.deserializeAttachment() as SocketAttachment | null;
-      if (!att?.peerId) continue;
-      if (!detectedCode && att.code) detectedCode = att.code;
+      if (!att?.peerId || ws.readyState >= WebSocket.CLOSING) continue;
       this.sockets.set(att.peerId, ws);
-      livePeerIds.add(att.peerId);
+      live.add(att.peerId);
+      attachments.set(att.peerId, att);
+      code ||= att.code ?? "";
     }
-    const snap = await this.state.storage.get(ROOM_STORAGE_KEY);
-    const code = detectedCode || ((snap as { code?: string } | undefined)?.code ?? "");
+    // Let the close handler apply its actual close code to this one seat.
+    if (closing) live.add(closing);
+    code ||= snap?.code ?? "";
     if (!code) return;
     const core = this.ensureCore(code);
-    if (snap) core.restoreSnapshot(snap, livePeerIds);
+    if (snap) {
+      if (!core.restoreSnapshot(snap, live)) throw new Error("Invalid room checkpoint");
+      await this.persistRoom();
+    }
+    for (const [peerId, att] of attachments) {
+      if (!core.hasPeer(peerId)) this.admitUntil(peerId, (att.acceptedAt ?? Date.now()) + 5000);
+    }
   }
 
   private ensureCore(code: string) {
@@ -84,17 +129,16 @@ export class RaceRoom {
       sendText: (peerId: string, obj: unknown) => {
         const ws = this.sockets.get(peerId);
         if (!ws) return;
-        try { ws.send(JSON.stringify(obj)); } catch { this.dropPeer(peerId); }
+        try { ws.send(JSON.stringify(obj)); } catch { this.failedSend(peerId); }
       },
       sendBinary: (peerId: string, bytes: Uint8Array) => {
         const ws = this.sockets.get(peerId);
         if (!ws) return;
-        try { ws.send(bytes); } catch { this.dropPeer(peerId); }
+        try { ws.send(bytes); } catch { this.failedSend(peerId); }
       },
       closePeer: (peerId: string, closeCode: number, reason: string) => {
         const ws = this.sockets.get(peerId);
-        this.sockets.delete(peerId);
-        this.buckets.delete(peerId);
+        this.forget(peerId);
         if (ws) {
           try { ws.close(closeCode, reason); } catch { /* ignore */ }
         }
@@ -103,7 +147,9 @@ export class RaceRoom {
       schedule: (ms: number, fn: () => void) => {
         const id = setTimeout(() => {
           this.timers.delete(id);
+          const previous = this.core?.phase, active = this.core?.activeMask;
           fn();
+          if (previous !== this.core?.phase || active !== this.core?.activeMask) this.state.waitUntil(this.persistRoom());
         }, ms);
         this.timers.add(id);
         return () => {
@@ -115,15 +161,16 @@ export class RaceRoom {
     return this.core;
   }
 
-  private dropPeer(peerId: string) {
+  private failedSend(peerId: string) {
+    // Avoid re-entering sealNextGroup() during its broadcast.
     const ws = this.sockets.get(peerId);
-    this.sockets.delete(peerId);
-    this.buckets.delete(peerId);
-    if (ws) {
-      try { ws.close(1011, "closed"); } catch { /* ignore */ }
-    }
-    this.core?.handleLeave(peerId, false);
-    void this.persistRoom();
+    if (!ws) return;
+    this.forget(peerId);
+    try { ws.close(1011, "closed"); } catch { /* already closed */ }
+    this.state.waitUntil(Promise.resolve().then(async () => {
+      this.core?.handleLeave(peerId, false);
+      await this.persistRoom();
+    }));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -132,80 +179,85 @@ export class RaceRoom {
     }
     const url = new URL(request.url);
     const code = url.pathname.split("/").pop()?.toUpperCase() ?? "";
-    if (!/^[2-9A-HJ-NP-Z]{6}$/.test(code)) {
-      return new Response("invalid room code", { status: 400 });
-    }
+    if (!/^[2-9A-HJ-NP-Z]{6}$/.test(code)) return new Response("invalid room code", { status: 400 });
     await this.restoreIfNeeded(code);
+    if (this.prune()) await this.persistRoom();
+    const core = this.ensureCore(code);
     const isRejoin = url.searchParams.get("rejoin") === "1";
-    const active = this.activeSocketCount();
-    const canRejoinSlot = isRejoin && !!this.core && (this.core.phase === "live" || this.core.phase === "lights" || this.core.phase === "lobby");
-    if (active >= 8 && !canRejoinSlot) {
-      return new Response("room full", { status: 409 });
+    if (this.sockets.size >= 8 ||
+        (isRejoin ? core.rejoinSlots <= this.admissions.size : core.phase !== "lobby")) {
+      return new Response("room unavailable", { status: 409 });
     }
-    this.ensureCore(code);
-    const pair = new WebSocketPair();
-    const [client, server] = [pair[0], pair[1]];
+    const [client, server] = Object.values(new WebSocketPair());
     const peerId = crypto.randomUUID();
-    server.serializeAttachment({ peerId, code } satisfies SocketAttachment);
-    this.state.acceptWebSocket(server);
+    const acceptedAt = Date.now();
+    this.state.acceptWebSocket(server, [peerId]);
+    server.serializeAttachment({ peerId, code, acceptedAt } satisfies SocketAttachment);
     this.sockets.set(peerId, server);
-    this.buckets.set(peerId, { tokens: SOCKET_BURST, at: Date.now() });
-    await this.state.storage.setAlarm(Date.now() + ROOM_MAX_LIFETIME_MS);
+    this.buckets.set(peerId, { tokens: SOCKET_BURST, at: acceptedAt });
+    this.admitUntil(peerId, acceptedAt + 5000);
+    if (this.sockets.size === 1 && core.phase === "lobby") {
+      await this.state.storage.setAlarm(acceptedAt + ROOM_MAX_LIFETIME_MS);
+    }
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (!att?.peerId) return;
+    if (!att?.peerId || ws.readyState >= WebSocket.CLOSING) return;
     await this.restoreIfNeeded(att.code ?? "");
-    if (!this.core) return;
-    if (!this.sockets.has(att.peerId)) this.sockets.set(att.peerId, ws);
+    const core = this.core;
+    if (!core || this.sockets.get(att.peerId) !== ws) return;
     let bucket = this.buckets.get(att.peerId);
     if (!bucket) {
       bucket = { tokens: SOCKET_BURST, at: Date.now() };
       this.buckets.set(att.peerId, bucket);
     }
     if (!admit(bucket, Date.now())) {
-      this.dropPeer(att.peerId);
+      this.failedSend(att.peerId);
       return;
     }
+    const before = core.phase;
     if (typeof message === "string") {
-      if (message.length > ROOM_MAX_TEXT_BYTES) return;
-      this.core.handleText(att.peerId, message);
-      // Persist room snapshot on control messages (join/ready/name/laps/start/rejoin/rematch), not binary ticks.
-      if (!message.includes('"t":"ping"') && !message.includes('"t":"chk"')) {
+      if (message.length > ROOM_MAX_TEXT_BYTES || new TextEncoder().encode(message).length > ROOM_MAX_TEXT_BYTES) return;
+      if (core.handleText(att.peerId, message)) {
+        if (core.hasPeer(att.peerId)) this.clearAdmission(att.peerId);
         await this.persistRoom();
+        if (before === "lobby" && core.phase === "lights") {
+          await this.state.storage.setAlarm(Date.now() + ROOM_MAX_LIFETIME_MS);
+        }
       }
-      return;
-    }
-    if (message.byteLength === CLIENT_INPUT_BYTES) {
-      this.core.handleBinary(att.peerId, new Uint8Array(message));
+    } else if (message.byteLength === CLIENT_INPUT_BYTES) {
+      const active = core.activeMask;
+      core.handleBinary(att.peerId, new Uint8Array(message));
+      if (before !== core.phase || active !== core.activeMask) await this.persistRoom();
     }
   }
 
   async webSocketClose(ws: WebSocket, closeCode?: number): Promise<void> {
     const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (!att?.peerId) return;
-    await this.restoreIfNeeded(att.code ?? "");
-    this.sockets.delete(att.peerId);
-    this.buckets.delete(att.peerId);
-    // Clean voluntary close (1000) retires immediately; unexpected drop (1006/etc.) triggers 15 s reconnect grace.
-    this.core?.handleLeave(att.peerId, closeCode === 1000);
+    const id = att?.peerId ?? this.state.getTags(ws)[0];
+    if (!id) return;
+    await this.restoreIfNeeded(att?.code ?? "", id);
+    this.forget(id);
+    if (!this.core?.hasPeer(id)) return;
+    this.core.handleLeave(id, closeCode === 1000);
     await this.persistRoom();
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    const att = ws.deserializeAttachment() as SocketAttachment | null;
-    if (!att?.peerId) return;
-    await this.restoreIfNeeded(att.code ?? "");
-    this.dropPeer(att.peerId);
+    await this.webSocketClose(ws, 1006);
+    try { ws.close(1011, "closed"); } catch { /* already closed */ }
   }
 
   async alarm(): Promise<void> {
     for (const id of this.timers) clearTimeout(id);
     this.timers.clear();
-    for (const ws of this.sockets.values()) {
-      try { ws.close(4000, "expired"); } catch { /* ignore */ }
+    for (const id of this.admissions.values()) clearTimeout(id);
+    this.admissions.clear();
+    // An alarm can be the first event after eviction.
+    for (const ws of this.state.getWebSockets()) {
+      try { ws.close(4000, "expired"); } catch { /* already closed */ }
     }
     this.sockets.clear();
     this.buckets.clear();

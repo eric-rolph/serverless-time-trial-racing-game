@@ -22,6 +22,43 @@ function straight() {
 
 describe("session tyre marks", () => {
 
+  it("emits all 32 independent wheel strips without connecting a ghost across a rejoin or drawing through the pits", () => {
+    const { track, ai, sim, state, calls } = straight();
+    track.up = track.center.map(() => [-.6,.8,0]);
+    const effects = { rivalSkid: vi.fn(), rivalSmoke: vi.fn() };
+    const trails = new RivalTyres(effects, { x:0, y:0, z:0 }, -1); // observer
+    const seats = Array.from({ length: 8 }, (_,i) => i);
+    const world = { tick: 0, sims: seats.map(() => sim), out: seats.map(() => false),
+      inputs: seats.map(() => ({ brake: 65535 })), states: seats.map(() => structuredClone(state)),
+      ghosted: new Uint8Array(8), pits: seats.map(() => ({ onPitAsphalt: false })) };
+    function frame() {
+      world.tick += 10;
+      for (const i of seats) {
+        const s = world.states[i];
+        s.tick = world.tick;
+        for (const w of s.wheels) {
+          w.pos[2] += .31 + i * .01;
+          w.slipRatio = -.7;
+        }
+      }
+      leaveTyreMarks(track, ai, false, world, state, sim, 0, false, 0, trails);
+    }
+    frame(); frame();
+    expect(calls).toHaveLength(64);
+    expect(effects.rivalSkid).toHaveBeenCalledTimes(32);
+    expect(new Set(trails.rows.map(r => r.at)).size).toBe(32);
+    expect(trails.rows[31].at.z).toBeCloseTo(-1.3 + .76);
+    world.ghosted[7] = 1;
+    world.pits[2].onPitAsphalt = true;
+    frame();
+    world.ghosted[7] = 0;
+    world.pits[2].onPitAsphalt = false;
+    frame();
+    expect(effects.rivalSkid).toHaveBeenCalledTimes(80);
+    frame();
+    expect(effects.rivalSkid).toHaveBeenCalledTimes(112);
+  });
+
   it("puts the close-up trail on a rival's loaded tyre and never bridges a gap", () => {
     const { track, ai, sim, state } = straight();
     track.up = track.center.map(() => [-.6, .8, 0]);

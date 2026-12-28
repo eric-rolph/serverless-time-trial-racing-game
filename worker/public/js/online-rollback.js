@@ -83,6 +83,7 @@ export function syncCarState(src, dst, i, tracker = new WeakMap()) {
   if (src.ghosted && dst.ghosted) dst.ghosted[i] = src.ghosted[i];
   const si = src.inputs[i], di = dst.inputs[i];
   di.steer = si.steer; di.throttle = si.throttle; di.brake = si.brake; di.flags = si.flags;
+  if (src.pits) dst.pits[i].copyVisit(src.pits[i]);
   dst.completedLaps[i] = src.completedLaps[i];
   dst.lastLapTick[i] = src.lastLapTick[i];
   dst.states[i] = dst.sims[i].state();
@@ -123,6 +124,7 @@ export function syncWorldState(src, dst, tracker = new WeakMap()) {
   if (src.ghosted && dst.ghosted) dst.ghosted.set(src.ghosted);
   dst.incidents.length = 0;
   for (let i = 0; i < n; ++i) {
+    if (src.pits) dst.pits[i].copyVisit(src.pits[i]);
     dst.status[i] = src.status[i];
     dst.out[i] = src.out[i];
     const si = src.inputs[i], di = dst.inputs[i];
@@ -612,6 +614,10 @@ export class OnlineMultiRollback extends OnlineRollback {
     if (!dirtyMask || dirtyMask === fullMask) return false;
     if (pw.tick !== targetTick || pw.result || confirmed.result) return false;
     if (confirmed.bots?.length) return false;
+    // Independent per-car replay cannot resolve contact between dirty
+    // cars, or service release decisions made against another seat.
+    if (dirtyMask & (dirtyMask - 1)) return false;
+    if (confirmed.pits?.some(p => p.onPitAsphalt) || pw.pits?.some(p => p.onPitAsphalt)) return false;
     const dtSec = Math.max(0, targetTick - confirmed.tick) * 0.0025;
     if (dtSec <= 0) return false;
     for (let i = 0; i < n; ++i) {

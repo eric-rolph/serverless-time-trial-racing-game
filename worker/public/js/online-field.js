@@ -75,6 +75,7 @@ export function fleet(ai, count, seat, practice = false, multi = false) {
     if (mesh.userData.tagSprite) mesh.userData.tagSprite.visible = false;
     return {
       id: "online" + i, i, mesh, code: gridLabel(i, practice, multi), hexCss: RIVAL_COLOURS[j % RIVAL_COLOURS.length],
+      ghostBlend: 0, ghostAt: null,
       motion: carMotion(), poseAt: -Infinity, lightsAt: -Infinity,
       voice: { id: "online" + i, draft: 0, pop: 0, lockup: 0 },
     };
@@ -192,12 +193,20 @@ export class OnlineField {
       mesh.visible = !this.world.out?.[i];
       if (!mesh.visible) {
         setMeshGhostOpacity(mesh, false, 1);
+        r.ghostAt = null;
+        r.ghostBlend = 0;
         continue;
       }
       // Ghosted (lagging/reconnecting) cars stay smoothly visible as translucent
       // holograms so drivers always see their line without harsh flickering.
       const isGhosted = !!this.world.ghosted?.[i];
-      setMeshGhostOpacity(mesh, isGhosted, 0.34 + 0.08 * Math.sin(now * 0.008));
+      // Collision and radar state change immediately. Ease the hologram
+      // through a short transition, bounded after stalls and rewinds.
+      const dt = r.ghostAt == null ? 16 : Math.max(0, Math.min(50, now - r.ghostAt));
+      r.ghostAt = now;
+      r.ghostBlend = Math.max(0, Math.min(1, r.ghostBlend + (isGhosted ? dt / 130 : -dt / 90)));
+      const fade = r.ghostBlend * r.ghostBlend * (3 - 2 * r.ghostBlend);
+      setMeshGhostOpacity(mesh, fade > 0, 1 - fade * (.66 - .04 * Math.sin(now * .006)));
       const sim = this.world.sims[i], input = this.world.inputs?.[i];
       const speed = state.speed;
       r.pos = state.pos;

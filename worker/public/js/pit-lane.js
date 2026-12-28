@@ -210,6 +210,14 @@ export function computePitLossAndRejoin(
   );
 }
 
+const VISIT_STATE = [
+  "state", "manualLimiterOn", "autoLimiter", "wingSwapActive", "repairSec", "serviceCompound",
+  "onPitAsphalt", "inPitZone", "along", "zOff", "distToBox", "serviceDuration", "serviceRemaining",
+  "serviceProgress", "stopPrecisionGrade", "servicedThisVisit", "speedingWarn", "speedingPenaltyCount",
+  "unsafeReleaseHold", "unsafeHoldElapsed", "boxRequested", "pitVisits", "lastSurfaceSent",
+  "_aheadGapM", "_aheadSpeed", "_lastStateEmitted", "_prevInPitZone", "_prevAlong", "_speedingCheckedThisVisit",
+];
+
 export class PitLaneManager {
   constructor(pitLane, {
     serviceEnabled = false,
@@ -367,6 +375,17 @@ export class PitLaneManager {
     this._prevInPitZone = false;
     this._prevAlong = -Infinity;
     this._speedingCheckedThisVisit = false;
+  }
+
+  // Copy only visit state. Geometry, callbacks and all scratch storage
+  // belong to the receiving car. Used when reconciling a predicted race.
+  copyVisit(src) {
+    for (const key of VISIT_STATE) this[key] = src[key];
+    for (let i = 0; i < 4; ++i) {
+      this.cornerProg[i] = src.cornerProg[i];
+      this._cornerStart[i] = src._cornerStart[i];
+      this._cornerDur[i] = src._cornerDur[i];
+    }
   }
 
   get limiterActive() {
@@ -658,6 +677,7 @@ export class PitLaneManager {
     snap.unsafeHoldText = this.unsafeReleaseHold ? "HOLD — TRAFFIC" : "";
     snap.boxRequested = this.boxRequested;
     snap.serviceEnabled = this.serviceEnabled;
+    snap.servicedThisVisit = this.servicedThisVisit;
     snap.pitVisits = this.pitVisits;
     snap.sideOut = pl?.sideOut ?? 1;
     snap.nextCompound = this.serviceCompound ?? this.nextCompound;

@@ -99,6 +99,34 @@ it("uses live human and AI poses for proximity without cars under a bridge or al
   expect(field.nearby).toHaveLength(0);
 });
 
+it("fades a ghost without changing shared materials and restores opacity when a seat reconnects", () => {
+  const { track, world } = grid();
+  world.sims = world.sims.map(() => ({ rpm: () => 5000, gear: () => 2, drsOpen: () => 0 }));
+  world.ghosted = [0,0,0,0];
+  for (const s of world.states) Object.assign(s, {
+    pos: [0,1,0], quat: [0,0,0,1], wheels: [{}], speed: 20,
+  });
+  const paint = { opacity: 1, clone() { return { opacity: this.opacity }; } };
+  const meshes = [1,2,3].map(() => ({ userData: {}, material: paint, traverse(visit) { visit(this); } }));
+  const ai = { ensureFleetPool() {}, _meshPool: new Map(meshes.entries()) };
+  const field = new OnlineField(ai, world, 0, track, false, true);
+  const draw = ms => { field.draw(ms, .5, () => {}); return meshes[0].material.opacity; };
+  draw(0);
+  world.ghosted[1] = 1;
+  const fade = [16,32,48,64,80,96,112,128,144].map(draw);
+  expect(fade[0]).toBeGreaterThan(.95);
+  expect(fade.at(-1)).toBeLessThan(.4);
+  for (let i = 1; i < fade.length; i++) expect(Math.abs(fade[i] - fade[i-1])).toBeLessThan(.15);
+  expect(field.nearby.map(r => r.i)).toEqual([2,3]);
+  expect(meshes[1].material).toBe(paint);
+  expect(paint.opacity).toBe(1);
+  world.ghosted[1] = 0;
+  expect(draw(160)).toBeLessThan(.6);
+  expect(field.nearby.map(r => r.i)).toEqual([1,2,3]);
+  draw(204); draw(254);
+  expect(meshes[0].material).toBe(paint);
+});
+
 it("keeps distant chassis, radar, brakes and wings current between suspension updates", () => {
   const { track, world } = grid();
   let wing = 0, poses = 0, wheels = 0, instruments = 0;

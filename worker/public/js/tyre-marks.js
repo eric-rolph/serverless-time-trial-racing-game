@@ -76,7 +76,7 @@ export function leaveTyreMarks(track, ai, racing, world, state, sim, brake, pit,
   if (world) {
     // Both seats iterate in grid order. Includes the local car exactly once.
     for (let i = 0; i < world.sims.length; ++i) {
-      if (!world.out[i]) physicalCar(track, ai.geom, world.states[i], world.sims[i], world.inputs[i].brake / 65535, wet, trails, i);
+      if (!world.out[i] && !world.ghosted?.[i] && !world.pits?.[i]?.onPitAsphalt) physicalCar(track, ai.geom, world.states[i], world.sims[i], world.inputs[i].brake / 65535, wet, trails, i);
     }
   } else {
     if (!pit) physicalCar(track, ai.geom, state, sim, brake, wet);
