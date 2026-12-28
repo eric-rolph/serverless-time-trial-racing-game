@@ -1,5 +1,71 @@
-// Run through crowd-escape.mjs. Transform feedback reads the production head
-// normals and the face colour on the two edges of a far spectator's head.
+// Run through crowd-escape.mjs.
+// Replay the actual wrist and handset vertices. The case must follow one
+// hand through the lift, face the incident during capture and remain absent
+// when the person is running, facing away or holding another object.
+export function checkPhones(probe, source) {
+  const count = 768, seats = Array.from({ length: count }, (_, i) => i);
+  const seed = i => (0.1357 + i * 0.618033989) % 1;
+  const pts = [
+    [0, -0.670, 0.030], [0, -0.670, 0.035], [0.038, -0.670, 0.030],
+    [0, -0.595, 0.030], [0, -0.615, 0],
+  ];
+  const p = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gRecord);", count * pts.length);
+  const repeat = fn => seats.flatMap(i => pts.flatMap((v, k) => fn(i, k, v)));
+  p.set("position", repeat((i,k,v) => [...v,1]));
+  p.set("aPart", repeat((i,k) => k < 4 ? [3,1,12,7] : [3,1,2,0]));
+  p.set("iA", repeat(i => [(i % 32 - 16) * 0.64, 0, -0.55 * (i >> 5), 0]));
+  p.set("iD", [0, 0, 60, 2048 * 4097]);
+  p.set("iE", repeat(i => [0,0,i % 5 === 0 ? 0.24 : 0,0]));
+  p.uniform("uCrowdLod", 200, 300, 400, 0);
+  p.uniform("uCrowdKind", -1);
+  for (let i = 0; i < 4; i++) p.uniform("uCrowdCars[" + i + "]", 0,-9999,0,0);
+  const flags = extra => p.set("iB", repeat(i => [seed(i), seed(i >> 2), 4 | (i & 1) | extra(i), 1]));
+  flags(() => 0);
+  const delta = (a,b) => [a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+  const norm = a => Math.hypot(...a);
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const start = new Map(), stop = new Map();
+  let subjects = 0, lensError = 0, wristGap = 0, maxSizeError = 0;
+  function sample(t, strength, z, trace = false) {
+    const target = [4,0.7,z];
+    p.uniform("uCrowdLook", ...target, 265);
+    p.uniform("uCrowdBeat", t, 10, strength, 0.618034);
+    const s = p.sample(23 + t);
+    let seen = 0;
+    for (const i of seats) {
+      const base = 4 * i * pts.length;
+      if (s[base+3] < 0.99) continue;
+      seen++;
+      if (!trace) continue;
+      if (!start.has(i)) start.set(i, t);
+      stop.set(i, t);
+      const at = k => s.subarray(base + k*4,base + k*4+3);
+      const axis = k => delta(at(k), at(0));
+      const lens = axis(1), dir = delta(target,at(0));
+      lensError = Math.max(lensError, 1 - dot(lens,dir) / (norm(lens)*norm(dir)));
+      const x = axis(2), y = axis(3), hand = axis(4);
+      maxSizeError = Math.max(maxSizeError, Math.abs(norm(x)-0.038), Math.abs(norm(y)-0.075));
+      const gap = [x,y,lens].map(v => Math.max(0, Math.abs(dot(v,hand)) / norm(v) - norm(v)));
+      wristGap = Math.max(wristGap, norm(gap));
+      subjects++;
+    }
+    return seen;
+  }
+  for (let t = 0; t <= 12; t += 0.125) sample(t, -1.1, 36, true);
+  const span = m => Math.max(...m.values()) - Math.min(...m.values());
+  const far = sample(4, -1.1, 157);
+  const countBlocked = sample(4, -1.1, -28) + sample(4,-0.25,36) + sample(4,0,36) + sample(4,1.1,36) + sample(12,-1.1,36);
+  flags(i => [256,512,1024,2048,4096][i % 5]);
+  const occupied = sample(4,-1.1,36);
+  flags(() => 0);
+  p.uniform("uCrowdZone[0]", 0,0,0,28);
+  p.uniform("uCrowdZoneK[0]", 1,1.7,0,0);
+  const escaping = sample(4,-1.1,36);
+  return { count, filming: start.size, subjects, onset: span(start), recovery: span(stop), far,
+    blocked: countBlocked + occupied, escaping, wristGap, maxSizeError, lensError };
+}
+
+// Read the production head normals and face colour at the edges of the far head.
 export function checkReactions(gl, probe, stand, people, idle) {
   const n = 120, ids = Array.from({length: n}, (_, i) => i);
   const seed = i => (0.1357 + i * 0.618033989) % 1;

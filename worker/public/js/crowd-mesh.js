@@ -781,7 +781,7 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 vec4 gArmL, gArmR;
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
-float gWheel = 0.0, gDrive = 0.0;
+float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
 float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut, gRecord, gSip;
 // The near pose and the objects carried by its hands share the same joints.
 // No additional pose buffers. The far ribbons keep their inexpensive motion.
@@ -1315,6 +1315,13 @@ void crowdDrive(float seed, int fl, float scl) {
     gMove += fwd * (${TURN_LEAD} * smoothstep(0.04, 0.115, shift)
                   + ${(ROW_FORWARD - TURN_LEAD).toFixed(4)} * smoothstep(${TURN_MID}, ${TURN_END}, shift));
     gWheel = shift / 0.302;
+    // When the queue stops, catch the rims. Leaving the arms extended
+    // in a pointing or waving pose reaches into the next person's back.
+    gBrake = smoothstep(0.015, 0.22, shift) * (1.0 - smoothstep(0.06, 1.65, abs(speed)));
+    gDrive = max(gDrive, smoothstep(0.015, 0.22, shift));
+    gBend = mix(gBend, 0.13, gBrake);
+    gTwist *= 1.0 - gBrake * 0.82;
+    gRoll *= 1.0 - gBrake;
   }
   if (!openGround && !wheels) {
     float seated = ${SEAT_SETBACK} * (1.0 - seatRise) / scl;
@@ -1739,11 +1746,13 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         float u = clamp((cycle - 0.94) / 4.26, 0.0, 1.0);
         float arc = -0.22 + min(0.94, cycle) - 0.94 * smoothstep(0.0, 1.0, u)
                   + 0.11 * sin(6.283185 * u);
+        arc = mix(arc, 0.24, gBrake);
+        lift *= 1.0 - gBrake;
         // The palm is recessed by a different amount on each skin.
         int body = (kinds >> 15) & 7;
-        float inset = body == 0 ? 0.048 : body == 1 ? 0.041 : body == 3 ? 0.034
-                    : body == 4 ? 0.0435 : body == 5 ? 0.039 : 0.020;
-        if (body == 0) inset -= 0.006 * (1.0 - smoothstep(0.10, 0.46, arc));
+        float inset = body == 0 ? 0.049 : body == 1 ? 0.041 : body == 3 ? 0.034
+                    : body == 4 ? 0.0435 : body == 5 ? 0.042 : 0.020;
+        if (body == 0) inset -= 0.0015 * (1.0 - smoothstep(0.10, 0.46, arc));
         float radial = 0.242 / scl + 0.025 + 0.055 * lift;
         vec3 target = vec3(sg * (0.318 / scl + inset + 0.052 * lift),
                            0.305 / scl + radial * cos(arc), -0.10 / scl + radial * sin(arc));

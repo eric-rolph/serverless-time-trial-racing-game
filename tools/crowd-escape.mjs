@@ -158,13 +158,14 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       }
       prev = pos;
     }
-    const { checkReactions } = await import("/reactions.js");
+    const { checkReactions, checkPhones } = await import("/reactions.js");
+    const phones = checkPhones(probe, CROWD_VERTEX);
     const reactions = checkReactions(gl, probe, CROWD_VERTEX, PEOPLE_GLSL(CROWD_GLSL.pars), CLIP_AT.idle);
     const { checkGestures } = await import("/gestures.js");
     const gestures = await checkGestures(gl, probe, CROWD_VERTEX);
     const { checkStandView } = await import("/visibility.js");
     const visibility = await checkStandView(probe, CROWD_VERTEX);
-    return { perScene: n, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
+    return { perScene: n, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
   });
   console.log(JSON.stringify(report, null, 2));
@@ -186,12 +187,47 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(trackside.peakJump < 5.1 && trackside.endpoint < 0.002 && report.reverse < 0.002, "no teleport, reversal or overshoot");
     assert(g.feet < 0.00001 && g.upperArmError < 0.00001, "keep the foot poses, hip motion and upper-arm lengths");
     assert(g.self === 0 && g.worst >= 0.9, "hands and forearms must clear the stomach");
-    assert((g.neighbour + g.behind) / g.total < 0.05, "limit deep contact with adjacent spectators in a compressed row");
+    assert(!g.neighbour && !g.behind, "keep arms outside both neighbours in the evacuation run");
     assert(g.staggered > 28 && g.shoulder > 0.04 && g.shoulder < 0.12, "stagger the hands and let the shoulders lead");
     assert(g.minGrip >= 0 && g.minGrip < 0.15 && g.maxGrip > 0.7 && g.maxGrip <= 1, "open the fingers on recoil, close them on the run");
+    const { rim } = g;
+    assert(rim.push.measured > 45 && rim.push.maxPenetrationMm < 5 && rim.push.maxGapMm < 5 && rim.raised > 10 && rim.minLiftMm > 30,
+      "grip the rim during a push or stop, then lift clear on the return stroke");
+    assert(rim.soleErrorMm < 1, "rest both shoes on the footplate");
+    const { phones } = report, { phoneGrip: phone, claps, dining } = g;
+    assert(phones.filming > phones.count * .04 && phones.filming < phones.count * .18, "a minority of spectators start recording");
+    assert(phones.onset > 1 && phones.recovery > 3 && phones.far > 0 && phones.far < phones.filming / 3,
+      "vary recording with attention, distance and event time");
+    assert(!phones.blocked && !phones.escaping && phones.subjects > 100 && phones.lensError < .001 && phones.maxSizeError < .001,
+      "keep lenses pointing at the scene and leave occupied hands free to work or escape");
+    assert(phone.bodies === 6 && phone.signed.measured >= 24 && phone.signed.maxGapMm < 5 && phone.signed.maxPenetrationMm < 5,
+      "measure the case against skin on every eligible adult body");
+    const motion = phone.motion;
+    assert(motion.people >= 4 && !motion.drops && motion.maxCaseStepMm < 3500 * motion.dt && motion.maxWristStepMm < 2800 * motion.dt,
+      "keep the handset and arm together through a continuous lift and return");
+    const clear = s => s.samples > 0 && !s.self && !s.neighbour;
+    for (const [label, phase] of Object.entries(motion.phases)) {
+      // Sparse motion samples use 48 points per arm. The settled hold
+      // above checks every finger against all six sides of the phone.
+      assert(clear(phase) && phase.maxGapMm < 13 && phase.maxPenetrationMm < 5, "follow the grip through " + label);
+    }
+    assert(clear(g.cheering) && claps.people > 20 && claps.opening > 15 && claps.distinct > 10, "separate applause beats across the row");
+    assert(claps.contact === claps.people && claps.maxGapMm < 10 && claps.maxOverlapMm < 6,
+      "bring the palms together without passing through each other");
+    assert(dining.people > 75 && dining.drinks && dining.bites && dining.together < dining.people / 4 && !dining.late,
+      "space meals apart and interrupt them for a serious incident");
+    assert(dining.worstMouth.filter(x => x > 0).length === 6 && Math.max(...dining.worstMouth) < .012,
+      "reach the lip line with the food or straw on all six adult meshes");
+    assert(dining.worstHand < .006 && dining.grip.maxPenetrationMm < 5 && dining.maxReachError < .00001,
+      "keep fingers around the grip and upper arms at their anatomical length");
+    const pause = dining.interruption;
+    assert(clear(dining.normal) && clear(pause.contacts) && pause.started >= 4 && !pause.stillEating,
+      "keep arms clear between bites and during a mid-bite interruption");
+    assert(dining.maxWristStepMm < 2700 * dining.dt && Math.max(dining.maxOrigin,dining.maxTip) < 2.7 * dining.dt &&
+      Math.max(pause.maxOriginStepMm,pause.maxTipStepMm,pause.maxWristStepMm) < 2300 * pause.dt, "lower the food smoothly");
     const v = report.visibility;
     assert(v.moved > 500 && v.restored, "exercise shifted positions and return to the stationary path");
-    assert(v.sideError < 0.002 && v.groundError < 0.002 && v.seatError < 0.272, "track the GPU shift within the walking strip");
+    assert(v.chairError < 0.002 && v.sideError < 0.002 && v.groundError < 0.002 && v.seatError < 0.272, "track the GPU shift within the walking strip");
     assert(v.outsideCell === 0, "keep every moving person inside the expanded cell");
     const { before, high, low, after } = v.shot;
     assert(before.front === 0 && high.front > 0 && low.front > 0 && after.front === 0, "follow people after their seats leave the shot");
