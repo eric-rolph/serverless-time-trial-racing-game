@@ -653,7 +653,7 @@ export class MedicalStage {
     const sc = this.sc, C = this._caps, S = this.rescue.space, W = S.wrecks[sc.index]; let c = 0;
     this.world(x, 0, z, _v); const near = W?.on && Math.hypot(_v[0] - W.x, _v[2] - W.z) < 3.2;
     if (!near && arm >= 0) return 0;
-    bodyCapsules(P, x, p.y, z, p.yaw, p.scale, C);
+    bodyCapsules(P, x, p.y, z, p.yaw, p.scale, C, p.looking);
     if (near) for (let k = arm < 0 ? 0 : 4 + arm * 3, to = arm < 0 ? 16 : k + 2; k < to; k++) {
       if (arm < 0 && k > 3 && k < 10) continue;
       const o = k * 7, m = k > 9 ? 3 : arm >= 0 ? 4 : 2; let deep = 0;
@@ -672,7 +672,7 @@ export class MedicalStage {
   }
   _ball(C, B) { const mid = (k, i) => { const o = k * 7; for (let a = 0; a < 3; a++) B[i * 3 + a] = (C[o + a] + C[o + 3 + a]) / 2; }; mid(0, 0); mid(1, 1); mid(3, 2); for (let a = 0; a < 3; a++) B[9 + a] = (C[70 + 3 + a] + C[91 + 3 + a]) / 2; }
   /** He has found his place: the next ones keep off him. */
-  _placed(p) { const A = this._spots[this._set++]; bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this._caps); this._ball(this._caps, A); A[15] = p.id; }
+  _placed(p) { const A = this._spots[this._set++]; bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this._caps, p.looking); this._ball(this._caps, A); A[15] = p.id; }
   /** Where they all are by now: whoever bends down keeps off where somebody is, not off where he was at the cut. */
   _where() {
     this._set = 0; this._himself(); const L = this.bodies.list;

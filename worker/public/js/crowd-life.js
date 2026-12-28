@@ -28,7 +28,8 @@
 import { sway } from "./crew-motion.js";
 import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
-import { CrewFigures, HANDS, THING, crewLook, headBalance } from "./crew-figures.js";
+import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
+import { headBalance } from "./crew-space.js";
 import { nearStage } from "./people-near.js";
 import { Gait, settle, within } from "./gait.js";
 import { carry, GAIT_N } from "./human-gait.js";

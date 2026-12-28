@@ -156,8 +156,8 @@ function talk(S, k) {
   const w = S.m.props.wheel; w.on = true;
   // With a rail directly behind the second marshal, make room for
   // both upper arms by taking the wheel from a little farther out.
-  const close = !S.stands(-0.92, -0.06, 0.40) && S.stands(-1.29, 0.60, 0.34);
-  m1.at(close ? -1.29 : -1.11, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
+  const receiveX = !S.stands(-0.92, -0.06, 0.40) && S.stands(-1.26, 0.62, 0.34) ? -1.26 : -1.11;
+  m1.at(receiveX, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
   S.wheelAt = [-0.36, 1.10, 0.56]; S.every((t) => { const p = line([[0, -0.36, 1.10, 0.56], [0.4, -0.36, 1.10, 0.56], [1.8, -0.92, 1.12, 0.68], [2.4, -0.92, 1.12, 0.68]], t); if (t < 1.9) S.wheelAt = p; else { const y = m1.yaw, s = Math.sin(y), c = Math.cos(y); S.wheelAt = [m1.x + s * 0.36, m1.y + 1.08, m1.z + c * 0.36]; } showWheel(S, t < 1.9 ? PI / 2 + 0.25 : m1.yaw); });
   if (!S.stands(-1.62, 0.62, 0.50)) { m1.shown = false; w.on = false; } // something stands there: he has carried it off already
   S.do(0.5, () => m1.walk(0.45, [[-1.48, 0.70]], PI / 2 + 0.25, true).pose("STAND", 1.2, { SB: 0.05 }));

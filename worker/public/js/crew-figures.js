@@ -14,6 +14,7 @@
 import { fetchPacked } from "./packed.js";
 import { get, sized, startFirst } from "./loader.js";
 import { settle } from "./gait.js";
+import { headBalance } from "./crew-space.js";
 import { BEATS, BEATS_GLSL } from "./rescue-lights.js";
 
 const CAP = 72, HELD = 20, ROWS = CAP + HELD;           // rows for people, then for what they hold
@@ -111,16 +112,6 @@ function shoulder(f, b, c, e, g) {
   // the turn about the arm: from the sleeve as it came along to the arm as it is
   let x = 0, z = 0; for (let r = 0; r < 3; r++) { x += f[b + 12 + r] * f[e + 6 + r]; z += f[b + 18 + r] * f[e + 6 + r]; }
   const a = Math.atan2(x, z), q = Math.abs(a); ry(f, b + 12, Math.sign(a) * (q < 2 ? q * 0.5 : (Math.PI - q) / (Math.PI - 2)));
-}
-
-// Turning about a bent spine also tips the ear toward the shoulder.
-// Counter part of that roll about the gaze axis. Fade the correction
-// near vertical sightlines, where a horizon no longer defines a roll.
-export function headBalance(f, o) {
-  const x = f[o + 1], y = f[o + 4];
-  if (y <= 0 || !x) return 0;
-  const scale = Math.hypot(f[o], x, f[o + 2]) || 1;
-  return -clamp(Math.atan2(x, y) * 0.73, -0.315, 0.315) * smooth(0.12, 0.58, y / scale);
 }
 
 /**
