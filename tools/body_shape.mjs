@@ -96,7 +96,7 @@ async function main() {
         angles(a, "crew", String(what), time, X);
         for (let i = 0; i < 12; i++) f[i] = a.fr[12 + i];
         const s = Math.hypot(a.fr[3], a.fr[4], a.fr[5]) || 1; for (let i = 0; i < 3; i++) { up[i] = a.fr[3 + i] / s; ground[i] = a.fr[9 + i]; }
-        F.bones(f, P, NONE, NONE, ground, up, null, L, a.fr, 96);
+        F.bones(f, P, NONE, NONE, ground, up, null, L, a.fr, 96, a.tracking || !!(a.fixation && a.balance));
         if (last.get(a)?.t === time) turning(a, "crew", String(what), time, f, arg("tell") ? `x ${a.x.toFixed(3)} z ${a.z.toFixed(3)} yaw ${a.yaw.toFixed(2)} v ${a.tread.v.toFixed(2)} walk ${a.tread.walk.toFixed(2)} U ${Array.from(a.tread.U, (v) => v.toFixed(2))} leg ${Array.from(L.slice(0, 12), (v) => v.toFixed(2)).join(" ")} high ${a.tread.high.toFixed(3)} P ${Array.from(P, (v) => v.toFixed(2)).join(" ")}` : "");
         if (!full) continue; looks++;
         for (let b = 0; b < NB; b++) { const o = b * 12; for (let c = 0; c < 4; c++) for (let r = 0; r < 3; r++) M[o + c * 3 + r] = f[o + r] * rest[o + c * 3] + f[o + 3 + r] * rest[o + c * 3 + 1] + f[o + 6 + r] * rest[o + c * 3 + 2] + (c === 3 ? f[o + 9 + r] : 0); }

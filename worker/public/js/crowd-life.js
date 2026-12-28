@@ -29,6 +29,7 @@ import { sway } from "./crew-motion.js";
 import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
+import { headBalance } from "./crew-space.js";
 import { nearStage } from "./people-near.js";
 import { Gait, settle, within } from "./gait.js";
 import { carry, GAIT_N } from "./human-gait.js";
@@ -335,7 +336,9 @@ class Actor {
     // Borrowed people (cast API)
     this.cast = false; this.gen = 1; this.group = 0;
     this.shown = true;        // castDraw
-    this.fixation = null;
+    this.balance = false;      // stabilize head roll only when free of the load
+    this.fixation = null;      // exact gaze specified by the medical rig
+    this.sight = new Float64Array(3); this.tracking = false; // world point resolved with the animated head
     this.taken = 0;           // 1 hurt, 2 helping: casualties.js moves them, nobody else gives them orders
     this.spin = 0;            // turned about their own length while lying: 0 on the back, pi on the face
     this.slow = false;        // rooted to the spot: notices a car too late
@@ -2386,8 +2389,28 @@ export class CrowdLife {
   /** 0 nothing, 1 the point (x, y, z), 2 the nearest car. */
   castLook(h, mode, x = 0, y = 0, z = 0) {
     const a = this._castOf(h);
-    if (!a || a.dodge || a.panicStage || a.taken) return;
+    if (!a || a.dodge || a.panicStage || a.taken) return false;
+    if (mode === 1 && !(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) return false;
     this._look(a, mode === 1 ? L_POINT : mode === 2 ? L_CAR : L_NONE, x, y, z);
+    return true;
+  }
+  /** A nearby voice can come from an actual marshal, including the
+   * medical scene cast. Poses behind the camera can be several steps old. */
+  nearestMarshal(x, z, radius, out) {
+    if (!(radius > 0) || !this._enabled) return false;
+    let best = radius * radius, found = null;
+    for (const a of this._actors) {
+      if (!a.active || a.role !== R_MARSHAL || !a.shown || a.ghost || a.taken === 1 || a.panicStage || a.dodge || a.set) continue;
+      const d = (a.x - x) ** 2 + (a.z - z) ** 2;
+      if (d <= best) { found = a; best = d; }
+    }
+    if (!found) return false;
+    const a = found;
+    const here = a.posed && !a.zeroed && (a.nx - a.x) ** 2 + (a.nz - a.z) ** 2 < 0.8;
+    out.x = here ? a.nx : a.x;
+    out.y = here ? a.ny + 0.12 * a.scale : a.y + 1.52 * a.scale;
+    out.z = here ? a.nz : a.z;
+    return true;
   }
   /** Let the watch-the-race rule turn this person's head: `share` of the passing cars, 0 to stop. */
   castWatch(h, share) {
@@ -5657,7 +5680,7 @@ export class CrowdLife {
       a.simple = false; a.figT = this._time;
       this._simple(a, false);
     }
-    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true, a.fixation);
+    F.pose(a.fig, a.fr, F_PELV, F_ROOT, a.fin, a.leftHand, a.rightHand, (a.tgt[HY] - a.fin[HY]) * 1.6, (a.fin[HP] - a.tgt[HP]) * 1.6, clamp(this._time - a.figT, 0, 0.5), a.tread.leg, F_BASE, true, a.fixation ?? (a.tracking ? a.sight : null), a.tracking || !!(a.fixation && a.balance));
     if (a.speaking) F.talk(a.fig);
     a.figT = this._time;
   }
@@ -6675,22 +6698,37 @@ export class CrowdLife {
 
     // Head / torso look-at
     const own = act === A_POSE;
-    const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge;
+    const crew = isCrew(a.role);
+    const assigned = crew && a.cast && a.lookMode === L_POINT && !a.dodge && !a.panicStage;
+    const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned;
     const hasLook = act !== A_TURN_AWAY && act !== A_HUDDLE && act !== A_LIE && act !== A_LEAP
       && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && act === A_IDLE && !a.cast && this._idleCarLook(a)));
+    // The angular lead below vanishes when the head settles. Give the eye
+    // shader the same world point, including the height of a crouching driver.
+    a.tracking = crew && hasLook && !a.taken && !a.exact && !a.panicStage && !a.dodge;
+    if (a.tracking) this._v3.toArray(a.sight);
     if (hasLook) {
       // from the eyes as they are now: somebody on his knees looks from down there
       const fr = a.fr, seen = a.posed && !a.zeroed, dx = this._v3.x - (seen ? fr[F_HEAD + 9] : a.x), dz = this._v3.z - (seen ? fr[F_HEAD + 11] : a.z);
-      const dy = this._v3.y - (seen ? fr[F_HEAD + 10] + 0.10 * a.scale : a.y + 1.55 * a.scale);
+      const dy = this._v3.y - (seen ? fr[F_HEAD + 10] + (crew ? 0.15 : 0.10) * a.scale : a.y + (crew ? 1.59 : 1.55) * a.scale);
       let rel = wrapPi(Math.atan2(dx, dz) - a.yaw);
       if (Math.abs(rel) > 2.2 && rel * a.pose[HY] < 0) rel = Math.sign(a.pose[HY]) * Math.abs(rel); // behind them: over the shoulder they look over already
       const sy = own ? 0 : clamp(rel * 0.35, -0.6, 0.6); // hands at work stay at work: only the head turns
       tg[SY] += sy;
-      tg[HY] = clamp(rel - sy, -1.15, 1.15) + tg[HY] * 0.2;
-      // the eyes do a part of it, and a back that is bent already another one
-      tg[HP] = clamp(-Math.atan2(dy, Math.sqrt(dx * dx + dz * dz) + 0.3) * 0.85 - (tg[SB] - 0.05) * 0.8 * Math.cos(tg[HY]), -0.72, 0.72) + tg[HP] * 0.2;
+      // A hand on the radio or an arm extended towards the car can
+      // already have rotated the chest. Do not turn twice at the neck.
+      tg[HY] = clamp(rel - (a.tracking ? tg[SY] : sy), -1.15, 1.15) + tg[HY] * (a.tracking ? 0.08 : 0.2);
+      // Account for the pitch of the back, leaving the last few degrees
+      // to the eyes. The director schedules a responder's glances already.
+      const range = Math.sqrt(dx * dx + dz * dz);
+      if (a.tracking) {
+        const pitch = -Math.atan2(dy, range + 0.08);
+        tg[HP] = clamp(0.90 * pitch - tg[SB] * Math.cos(tg[HY]) + 0.08 * tg[HP], -0.68, 0.70);
+      } else {
+        tg[HP] = clamp(-Math.atan2(dy, range + 0.3) * 0.85 - (tg[SB] - 0.05) * 0.8 * Math.cos(tg[HY]), -0.72, 0.72) + tg[HP] * 0.2;
+      }
       // Whoever waits lets his eyes wander: to a sound, to a mate, along the road, and back to where they were
-      if (a.cast && !a.exact && !a.brace && !a.taken && !(a.own && a.ownRate > 1e3) && a.lookMode !== L_CAR && G.walk < 0.5 && !gaze) {
+      if (a.cast && !crew && !a.exact && !a.brace && !a.taken && !(a.own && a.ownRate > 1e3) && a.lookMode !== L_CAR && G.walk < 0.5 && !gaze) {
         const span = 2.3 + 2.1 * (s * 3.7 % 1), q = Math.sin(Math.floor(t / span + s * 7) * 127.1 + s * 311.7) * 43758.5453, h = q - Math.floor(q);
         if (h > 0.45) { tg[HY] = clamp(tg[HY] + (h - 0.725) * 2.2, -1.15, 1.15); tg[HP] += ((h * 57 % 1) - 0.6) * 0.22; if (!own) tg[SY] += (h - 0.725) * 0.35; }
       }
@@ -6758,7 +6796,12 @@ export class CrowdLife {
     }
 
     // Who turns begins with the eyes, then come the shoulders, and the hips and feet follow: never all in one piece like a door
-    if (!a.exact && !a.brace && !a.taken && !a.set && act !== A_LIE && !(a.own && a.ownRate > 1e3)) { const lead = clamp(G.w, -3, 3); tg[SY] += 0.11 * lead; tg[HY] += (hasLook ? 0.05 : 0.17) * lead; }
+    if (!a.exact && !a.brace && !a.taken && !a.set && act !== A_LIE && !(a.own && a.ownRate > 1e3)) {
+      const lead = clamp(G.w, -3, 3);
+      tg[SY] += 0.11 * lead;
+      // Stabilise the head as the shoulders turn under it.
+      tg[HY] += (a.tracking ? -0.11 : hasLook ? 0.05 : 0.17) * lead;
+    }
 
     // Ease base pose toward targets, then add oscillators
     // (springs without overshoot: a movement begins as softly as it ends)
@@ -6998,6 +7041,7 @@ export class CrowdLife {
     fTrans(fr, F_HEAD, 0, NECK, 0);
     fRotY(fr, F_HEAD, P[HY]);
     fRotX(fr, F_HEAD, P[HP]);
+    if (a.tracking || (a.fixation && a.balance)) fRotZ(fr, F_HEAD, headBalance(fr, F_HEAD));
     fWrite(fr, F_HEAD, this._bodyArr[M_HEAD], i * 16);
     if (a.helmProp >= 0) zeroWrite(this._bodyArr[M_HAIR], i * 16);
     else if (a.capProp >= 0) {

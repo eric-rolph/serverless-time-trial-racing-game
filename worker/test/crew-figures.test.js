@@ -473,6 +473,59 @@ describe("movement through the arms and hands", () => {
     expect(cl.figures.rows[a.fig].talk).toBe(0);
   });
 
+  it("locates the nearest available marshal for a trackside voice, even after a camera cut", () => {
+    const { cl, step } = show();
+    const h = cl.castClaim("MARSHAL", 2, 0, 1);
+    cl.castClaim("MEDIC", 0, 0, 0); cl.castClaim("MARSHAL", 7, 0, 1);
+    const pos = {};
+    step(20);
+    expect(cl.nearestMarshal(0, 0, 1, pos)).toBe(false);
+    expect(cl.nearestMarshal(0, 0, 10, pos)).toBe(true);
+    expect(pos.x).toBeCloseTo(2, 0);
+    expect(pos.y).toBeGreaterThan(1.2);
+    const a = cl._castOf(h);
+    a.x = -4; // a cast member behind the camera retains the old pose
+    expect(cl.nearestMarshal(0, 0, 10, pos)).toBe(true);
+    expect(pos.x).toBe(-4);
+    cl.castDraw(h, false);
+    expect(cl.nearestMarshal(0, 0, 10, pos)).toBe(true);
+    expect(pos.x).toBeCloseTo(7, 0);
+    cl.castRelease(h, true);
+    expect(cl.nearestMarshal(0, 0, 6, pos)).toBe(false);
+  });
+
+  it("keeps the rendered eyes on the driver through pauses, radio calls and a distraction", () => {
+    const { cl, step } = show();
+    const target = new THREE.Vector3(1.7, 0.78, 2.1);
+    const h = cl.castClaim("MARSHAL", 0, 0, 0, 0, { seed: 7 }), a = cl._castOf(h);
+    expect(cl.castLook(h, 1, ...target.toArray())).toBe(true);
+    step(90);
+    let worst = 0, above = 0, seen = 0;
+    const at = a.fig, row = cl.figures.rows[at], eye = [0, cl.figures.uniforms.uFigEyes.value[row.body].y, 0.087];
+    // Infer the sightline from the final skin matrix and the iris offsets sent to the shader.
+    const point = p => new THREE.Vector3(...place(cl.figures, at, 4, p));
+    for (let frame = 0; frame < 360; frame++) {
+      if (frame === 60) cl.castAct(h, "RADIO");
+      if (frame === 160) { a.gazeT = 1; a.gazeWait = 0; a.gazeX = -9; a.gazeY = 1; a.gazeZ = 1; }
+      if (frame === 220) cl.castAct(h, "IDLE");
+      step(2);
+      if (row.blink < 0) continue;
+      const origin = point(eye);
+      const axis = i => point(eye.map((v, j) => v + (i === j ? 1 : 0))).sub(origin).normalize();
+      const x = row.gx * 0.005 / 0.012, y = row.gy * 0.0028 / 0.012;
+      const ray = axis(2).multiplyScalar(Math.sqrt(1 - x * x - y * y)).addScaledVector(axis(0), x).addScaledVector(axis(1), y);
+      const error = ray.angleTo(target.clone().sub(origin)) * 180 / Math.PI;
+      worst = Math.max(worst, error);
+      if (error > 4) above++;
+      seen++;
+    }
+    expect(seen).toBeGreaterThan(300);
+    expect(above / seen).toBeLessThan(0.05);
+    expect(worst).toBeLessThan(10);
+    cl.castLook(h, 0); step(2);
+    expect(a.tracking).toBe(false);
+  });
+
   it("looks into a bend before changing course and honours an explicit look target", () => {
     function approach(look) {
       const { cl, step } = show(), h = cl.castClaim("MEDIC", 0, 0, -2, 0, { seed: 4 }), a = cl._castOf(h);

@@ -552,3 +552,25 @@ The suit test sweeps 336 poses across eight body builds and two levels of detail
 To reproduce, run the two glove suites in [Simulation checks](SIMULATION-CHECKS.md). Each group also scores 24 transfer checks at each of three frame rates. The two sets use distinct sites and frame rates. Both sets informed the final tuning.
 
 A rescuer changing speed keeps the same foot arc until the boot lands. `worker/test/gait-crossing.test.js` varies the pace across the shuffle threshold on level ground and a slope, forward and backward at 30, 48, 60 and 120 Hz. It checks foot height, pitch and movement during ground contact.
+
+## Officials at the car and the Turn 6 signal
+
+For a wall-side check run `node tools/medic_wall.mjs` from the project root. It places a car at 45 positions and angles on the inside of the covered tyre stacks on rot-916938. It checks the fascia and individual stacks, sustained body contacts and whether everyone arrived with a gaze target. Use `--root` with another checkout to compare the same impacts. On 28c5e29, five cases had sustained intersections and six were missing crew. The revised approach cleared all 45. This is an arrival check at 30 Hz. It cannot rule out momentary contact later in a rescue.
+
+The space for a rescuer’s head changes when the arms take the driver’s weight. During helmet support, reserve it before reaching and carry the shoulder roll through the neck. On a free reach, compensate after bending. Both poses use the finished head for eye direction. Test both halves of `tools/medic_clip.mjs`, then run `tools/helmet-contact.mjs` and `tools/stretcher-check.mjs` with and without `--extra`. Give each run a fresh output file. In particular, watch the nose-up Club approach at incident 138 and the first two seconds of the rapid lift at 24 Hz. Support by at least one glove and the deepest point of either glove are separate checks.
+
+The fabric fix changes only joint indices and weights in the two packed sets of uniforms. It leaves positions, topology, textures, tools and skeleton size alone. A sleeve once controlled the centre of the jacket and even part of the opposite sleeve. We transfer that influence to the torso, give the collar and sleeve their own share of the shoulder rise, then minimize edge strain over many poses. No neural network or cloth solver runs in the browser.
+
+To repeat the fitting pass, use the **input** models from 28c5e29 in a separate directory, with the layout `before/models/crew.bin` and `before/models/pit.bin`. Fitting already fitted models would change them again. Use this revision of the rig for capture. The first command uses the ordinary and medical rescues from GP and Club. The second includes both arms signalling, cross-body reaches and a full pit service on each side. The third runs offline with NumPy and PyTorch (CUDA was used for the shipped pass). The last command checks two other circuits and a different sample of incidents.
+
+```sh
+node tools/body_shape.mjs --tracks gp,club --from 15 --runs 3 --hurt arm,leg,unconscious,trapped --every .26 --poses rescue.json --pose-seed 193
+node tools/jacket-poses.mjs actions.json
+python tools/fit-suits.py --jackets actions.json --assets before --steps 217 --device cuda rescue.json fitted
+# Review and copy the two fitted files to worker/public/models before validation.
+node tools/body_shape.mjs --tracks circuit1,rot-916937 --from 27 --runs 3 --hurt arm,leg,unconscious --every .26 --pose-seed 672
+```
+
+The new `coveralls.test.js` compares each body with itself as one arm goes up, keeping the same spine pose. It checks both arms on all 12 bodies at all three distances. Inside the central 280 mm of the jacket at 1.01–1.156 m above the sole, maximum movement fell from 264 mm to 2.8 mm or less. Every tested edge over 3 mm in the upper garment stays below three times its standing length. The pit figures use the same standardized arm sweep here. Separate pit tests exercise their own tool and wheel targets.
+
+Across 12 held-out rescues, the sparse shape check flagged none of the 48,122 crew samples for shoulders, upper arms, elbows, chest or neck. Some folds remain at the inside of a bent elbow. These shape scores do not assess joint angular speed, sole contact, individual fingers or the driver's own skeleton. Watch the actual signal and the supporting glove from the side, the helmet and the stands as well. The hand should settle around the front curve of the halo with an unobstructed view of the driver's face.

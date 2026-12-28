@@ -992,11 +992,43 @@ function hips(P, x, y, z, yaw, s) {
 }
 function chest(P) { copy(F1, F0); move(F1, 0, WAIST, 0); rotY(F1, P[2]); rotX(F1, P[0]); rotZ(F1, P[1]); }
 
-/** The whole body in a pose as capsules in the world; returns how many. */
-export function bodyCapsules(P, x, y, z, yaw, s, out) {
+/** Bearing of a point from the neck, in the frame of the posed shoulders. */
+export function neckAim(P, x, y, z, yaw, s, point, out) {
+  hips(P, x, y, z, yaw, s); chest(P); move(F1, 0, NECK, 0);
+  const dx = point[0] - F1[9], dy = point[1] - F1[10], dz = point[2] - F1[11];
+  const right = dx * F1[0] + dy * F1[1] + dz * F1[2];
+  const up = dx * F1[3] + dy * F1[4] + dz * F1[5];
+  const ahead = dx * F1[6] + dy * F1[7] + dz * F1[8];
+  const range = Math.hypot(right, ahead);
+  // The eye line is 15 cm above the pivot. Some of the turn belongs to
+  // the eyes themselves. Avoid a full neck twist to see straight down.
+  const eye = Math.asin(Math.min(0.6, 0.15 * s * s / Math.max(1e-6, Math.hypot(range, up))));
+  const yawToPoint = Math.atan2(right, ahead);
+  const turn = yawToPoint * Math.min(0.9, range / (0.24 * s * s));
+  const pitch = 0.9 * (Math.atan2(-up, range) + eye);
+  const limit = Math.max(1, Math.hypot(turn / 1.14, pitch / 0.76));
+  out[0] = turn / limit;
+  out[1] = pitch / limit;
+  out[2] = yawToPoint;
+}
+
+// Turning about a bent spine also tips the ear toward the shoulder.
+// Counter part of that roll about the gaze axis. Fade the correction
+// near vertical sightlines, where a horizon no longer defines a roll.
+export function headBalance(f, o) {
+  const x = f[o + 1], y = f[o + 4];
+  if (y <= 0 || !x) return 0;
+  const scale = Math.hypot(f[o], x, f[o + 2]) || 1;
+  const t = clamp((y / scale - 0.12) / (0.58 - 0.12), 0, 1);
+  return -clamp(Math.atan2(x, y) * 0.73, -0.315, 0.315) * (t * t * (3 - 2 * t));
+}
+
+/** The whole body as capsules in the world. Match the roll of a head with a gaze target. */
+export function bodyCapsules(P, x, y, z, yaw, s, out, balance = false) {
   _cap = 0;
   hips(P, x, y, z, yaw, s); chest(P);
   copy(F2, F1); move(F2, 0, NECK, 0); rotY(F2, P[4]); rotX(F2, P[3]);
+  if (balance) rotZ(F2, headBalance(F2, 0));
   cap(out, F2, 0, 0.17, 0, 0, 0.21, 0, 0.135 * s);
   cap(out, F1, -0.08, 0.35, 0, 0.08, 0.35, 0, 0.108 * s);
   cap(out, F1, -0.05, 0.13, 0, 0.05, 0.13, 0, 0.108 * s);

@@ -101,3 +101,41 @@ it("starts mid-stride at a cut with the arms and feet on the same phase", () => 
     }
   }
 });
+
+it("opens the signal hand toward the approaching crew and keeps its roll as the head turns back", () => {
+  const p = new Person(0);
+  p.dt = 1 / 60;
+  p.pose("CALL", 0);
+  p.looking = true;
+  p.sight.set([1.9, 1.6, 6]);
+  const h = p.hands[1];
+  h.posed = true;
+  for (let k = 0; k < 52; ++k) {
+    const last = h.glove[0];
+    const glove = glovePose(p, 1, "LOOSE");
+    expect(Math.abs(glove[0] - last)).toBeLessThan(5.51 * p.dt);
+  }
+  const roll = h.glove[0];
+  expect(roll).toBeGreaterThan(0.65);
+  expect(h.glove[2]).toBeLessThan(0);
+  p.pose("STAND", 0.7);
+  p.sight.set([-3, 0.8, -2]);
+  expect(glovePose(p, 1, "LOOSE")[0]).toBeCloseTo(roll, 4);
+  h.on = true;
+  h.posed = false;
+  expect(Array.from(glovePose(p, 1, "GRIP"))).toEqual(Array.from(Float32Array.from(HANDS.GRIP)));
+});
+
+it("braces over a rail from above and curls the fingers at the far edge", () => {
+  const p = new Person(0);
+  p.pose("LEAN_FAR", 0);
+  p.dt = 1 / 60;
+  const h = p.hands[0];
+  h.on = true;
+  h.at.set([0.24, 1.075, 0.42]);
+  const glove = glovePose(p, 0, "RAIL");
+  expect(glove[0]).toBeGreaterThan(0.3);
+  expect(glove[1]).toBeLessThan(-0.2);
+  expect(glove[2]).toBeGreaterThan(0.85);
+  expect(glove[3]).toBeGreaterThan(1);
+});

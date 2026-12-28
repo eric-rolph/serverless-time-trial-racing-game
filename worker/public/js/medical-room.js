@@ -60,7 +60,7 @@ export class BodyRoom {
     const L = this.list; L.length = 0; for (const p of people) if (!p.shown) p.tight = false;
     for (const p of people) if (p.actor && p.used && p.shown) { L.push(p); this._caps(p); this._reachOf(p); }
   }
-  _caps(p) { bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this.C[p.id]); }
+  _caps(p) { bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, this.C[p.id], p.balance); }
   _tight(p) { // is anything within reach that a foot or an arm could get into?
     if (this.nNear[p.id]) return true; if (this.nHim && Math.hypot(p.x - this.him[0], p.z - this.him[2]) < 1.5) return true;
     for (const b of this.list) if (b !== p && Math.hypot(b.x - p.x, b.z - p.z) < 1.0) return true;
@@ -322,7 +322,7 @@ export class BodyRoom {
         if (Math.abs(angle) > limit) {
           armTo(p.P, side, p.x, p.y, p.z, p.yaw, s, H[0], H[1], H[2], p.hung[i] + Math.sign(angle) * limit);
           const pose = this._reached ??= new Float64Array(CAPS * 7);
-          bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, s, pose);
+          bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, s, pose, p.balance);
           for (let j = 0; j < 3; j++) {
             E[j] = pose[o + 3 + j];
             H[j] = E[j] + (pose[o + 10 + j] - E[j]) * F / 0.23;

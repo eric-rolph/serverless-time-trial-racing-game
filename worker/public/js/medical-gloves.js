@@ -53,6 +53,18 @@ export function supportPalm(a, torso, i, point) {
   }
 }
 
+// Brace from above, curling the fingertips under the far edge of the halo.
+function rail(p, side, h, out) {
+  up.set(h.at);
+  up[1] -= p.scale;
+  const v = inForearm(p.P, side, p.x, p.y, p.z, p.yaw, p.scale, up, aim);
+  out[0] = clip(Math.atan2(-v[2], -side * v[0]), 0.32, 1.55);
+  out[1] = -0.27;
+  out[2] = 0.93;
+  out[3] = 1.07;
+  out[4] = 0.38;
+}
+
 function cup(p, side, center, out) {
   const v = inForearm(p.P, side, p.x, p.y, p.z, p.yaw, p.scale, center, aim);
   // The contact point is 55 mm along the palm from the model's wrist.
@@ -78,6 +90,7 @@ export function glovePose(p, i, shape, center) {
   const h = p.hands[i], out = h.glove, t = h.t;
   const side = i ? -1 : 1;
   if (center) cup(p, side, center, goal);
+  else if (shape === "RAIL") rail(p, side, h, goal);
   else if (shape === "CRADLE") cradle(p, side, h, goal);
   else if (shape === "SUPPORT") goal.set(SUPPORT);
   else goal.set(HANDS[shape] ?? HANDS.LOOSE);
@@ -92,9 +105,28 @@ export function glovePose(p, i, shape, center) {
     goal[3] += 0.14 * carry - 0.04 * flex;
     goal[4] += 0.06 * carry;
   }
+  if (p.signal && i === 0 && !h.on && shape === "LOOSE") {
+    const relax = smooth((p.P[8] - 0.6) / 1.72);
+    goal[2] += (0.07 - goal[2]) * relax;
+    goal[3] += (0.15 - goal[3]) * relax;
+  }
+  if (p.signal && i === 1 && !h.on && shape === "LOOSE" && p.P[8] > 0.38) {
+    // Start opening while the elbow is still bent. Roll the palm toward
+    // the arriving crew only once it clears the shoulder. Keep that roll
+    // on the way down even as the head turns back to the driver.
+    const open = smooth((p.P[8] - 0.38) / 2.12);
+    if (p.signal > 0 && p.looking && p.P[8] > 2.15) {
+      const v = inForearm(p.P, side, p.x, p.y, p.z, p.yaw, p.scale, p.sight, aim);
+      const target = clip(Math.atan2(-v[2], Math.max(0.15, v[0])), 0.46, 1.31);
+      p.signalRoll += (target - p.signalRoll) * (1 - Math.exp(-6 * p.dt));
+    }
+    goal[0] += (p.signalRoll - goal[0]) * open;
+    goal[1] += (0.055 - goal[1]) * open;
+    for (let j = 2; j < 5; j++) goal[j] += (HANDS.OPEN[j] - goal[j]) * open;
+  }
   // Release a handle before moving the arm away. The fingers lead off
   // the old contact and wrap round the new one only as the reach finishes.
-  const hold = h.on && (shape === "GRIP" || shape === "WORK");
+  const hold = h.on && (shape === "GRIP" || shape === "WORK" || shape === "RAIL");
   for (let j = 0; j < 5; ++j) {
     let next = goal[j];
     if (h.posed && t < 1) {

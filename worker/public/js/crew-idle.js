@@ -172,7 +172,11 @@ export class CrewIdle {
     switch (b.kind) {
       case JOB.PICK: { // down on the haunches, a hand to the ground, up again and on
         const last = b.got === b.want - 1, k = smooth(0.15, 0.85, t) * (1 - smooth(1.25, 1.95, t)), f = c.id & 1 ? 0 : 2;
-        R._look(c, 1, c.px + sx * 0.7, c.py, c.pz + cz * 0.7);
+        // Look down at the object while reaching, then along the ground
+        // again as the knees straighten. A fixed point at the toes would
+        // require an impossible neck angle once upright.
+        const reach = mix(1.95, 0.7, k);
+        R._look(c, 1, c.px + sx * reach, c.py + 0.08, c.pz + cz * reach);
         if (t < 0.16 && !R.space.free(c.id, c.px, c.pz, c.yaw, "reach", 0, true)) { R._act(c, "IDLE"); if ((b.held += dt) > 2.5) { b.held = 0; this._next(c, b); } else c.t = 0; return; } // somebody walks by where the head would go
         P.fill(0); P[0] = 1.18 * k + 0.05; P[3] = 0.12 * k; P[11 + f] = 1.32 * k; P[12 + f] = 1.98 * k + 0.06; P[13 - f] = 0.92 * k; P[14 - f] = 1.92 * k + 0.06;
         P[8] = 1.30 * k; P[9] = 0.10; P[10] = mix(0.9, 0.1, k); P[5] = 0.95 * k; P[6] = 0.20; P[7] = 0.25 + 0.55 * k;

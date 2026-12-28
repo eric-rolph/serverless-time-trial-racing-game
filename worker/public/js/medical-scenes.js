@@ -40,6 +40,70 @@ const FIRST = { bleeding: "Press here. Hard. We'll get you out.", cooling: "Wate
 /** What he says hurts: the part injury.js names, else what can be seen. */
 const pain = (k) => PAIN[k.dizzy ? "head" : k.part] ?? (k.leg ? PAIN.leg : k.arm ? PAIN.arm : "My ribs.");
 
+// The usual approach fans out towards the front of the car. Close to a
+// wall that can put somebody on the other side, even if the destination
+// itself is clear. Check the whole walk, including the delayed extinguisher.
+// Try a narrower approach along the wall before routing people individually.
+function approaches(S, high) {
+  const usual = [
+    [[6.2, 4.4], ...(high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 0.9], [1.36, 0.42]])],
+    [[7.4, -2.6], [2.9, -1.9], [2.0, -1.5]],
+    [[8.8, 6.4], [3.9, 3.7], [3.1, 3.2]],
+    [[10.5, 2.6], ...(high ? [[4.4, 1.1], [3.15, 0.70]] : [[3.6, 2.05], [2.40, 1.62]])],
+  ];
+  const cost = routes => {
+    let closed = 0;
+    for (let i = 0; i < routes.length; i++) {
+      const radius = i < 2 ? 0.34 : 0.58;
+      let x = 1.55, z = 0; // the working side of the cockpit
+      for (let j = routes[i].length - 1; j >= 0; j--) {
+        const [X, Z] = routes[i][j];
+        if (!S.stands(X, Z, radius) || S._open(x, z, X, Z, j === routes[i].length - 1 ? 0.28 : radius) >= 0) closed++;
+        x = X; z = Z;
+      }
+    }
+    return closed;
+  };
+  // The route planner can shorten a clear approach when only its
+  // distant start is blocked. Change formation for a blocked work area.
+  // The extinguisher carrier waits on camera before setting off, so
+  // their starting place must be accessible too.
+  const close = usual.map((route, i) => i === 2 ? route : route.slice(1));
+  if (cost(close) === 0) return usual;
+  let best = usual, score = cost(usual);
+  if (score === 0) return best;
+  for (const angle of [0, -0.24, 0.24, -0.5, 0.5, -0.76, 0.76, -1.0, 1.0]) {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    // Keep the four stopping places separate, even on a steeply
+    // angled approach. Bend the walk outside the working area.
+    const arc = (x, z) => [3.4 + c * (x - 3.4) - s * z, s * (x - 3.4) + c * z];
+    const next = [
+      [arc(6.9, 0.38), [2.85, 0.38], usual[0][2]],
+      [arc(7.9, -1.82), arc(3.45, -1.82), usual[1][2]],
+      [arc(8.8, -0.38), arc(5.1, -0.38), [high ? 3.92 : 3.35, -0.38]],
+      [arc(10.4, 1.05), arc(4.2, 1.05), high ? [3.1, 0.88] : [2.45, 0.95]],
+    ];
+    const penalty = cost(next);
+    if (penalty < score) { best = next; score = penalty; }
+    if (!score) break;
+  }
+  // Between a wreck and a long barrier the shortest unobstructed
+  // run can be along the car instead. Approach from the nose and
+  // tail in pairs. The two carrying equipment stop one pace behind.
+  if (score) for (const lane of [1.9, 1.55, 1.3, 2.35]) {
+    const next = [
+      [[lane, 5.3], [1.68, 2.80], usual[0][2]],
+      [[lane, -5.9], [1.80, -3.10], usual[1][2]],
+      [[lane, -8.20], [1.90, -5.1], [2.06, -3.46]],
+      [[lane, 7.15], [1.63, 3.86], [1.86, high ? 2.40 : 1.92]],
+    ];
+    const penalty = cost(next);
+    if (penalty < score) { best = next; score = penalty; }
+    if (!score) break;
+  }
+  return best;
+}
+
 // ================================================================ he is there, and somebody comes
 function arrive(S, k) {
   const awake = k.kind !== "unconscious" && k.kind !== "lost", carried = k.kind === "carried";
@@ -63,16 +127,29 @@ function arrive(S, k) {
     }
   }
   // they
-  const high = !!S._hangs(); m1.at(6.2, 4.4).pose("STAND", 0).walk(3.3, high ? [[2.6, 1.6], [1.95, 1.05]] : [[2.2, 0.9], [1.36, 0.42]], TO_CAR).going();
-  if (high) m1.onEnd = () => { m1.pose("CALL", 0.6).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
-  else m1.onEnd = () => { m1.hand(L, S.onCar(0.31, HALO, 0.30), 0.55).look(watch(S)); S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 })); S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY")); if (awake) S.say("marshal", "Stay still. The doctor is coming."); };
-  m2.at(7.4, -2.6).pose("STAND", 0).walk(3.0, [[2.9, -1.9], [2.0, -1.5]], 0.9).going();
-  m2.onEnd = () => { m2.pose("CALL", 0.5); S.do(S.t + 2.2, () => m2.pose("STAND", 0.6).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR)); };
-  m3.at(8.8, 6.4).pose("CARRY", 0);
+  const high = !!S._hangs(), [first, signal, fire, aid] = approaches(S, high);
+  m1.at(...first[0]).pose("STAND", 0).walk(3.3, first.slice(1), TO_CAR).going().look(watch(S));
+  if (high) m1.onEnd = () => { m1.pose("CALL", 0.78).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
+  else m1.onEnd = () => {
+    // Brace on the front quadrant of the halo. Keep a clear line of
+    // sight to the helmet while the other hand finds the cockpit rim.
+    m1.hand(L, S.onCar(0.251, 0.776, 0.428), 0.66, "RAIL", 0.21).look(watch(S));
+    S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 }));
+    S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY"));
+    if (awake) S.say("marshal", "Stay still. The doctor is coming.");
+  };
+  m2.at(...signal[0]).pose("STAND", 0).walk(3.0, signal.slice(1), 0.9).going().look(watch(S));
+  m2.onEnd = () => {
+    // Signal the people running up, then turn back to the driver's helmet.
+    m2.pose("CALL", 0.75 + 0.09 * (m2.seed % 1)).look(S.put(aid[0][0], 1.55, aid[0][1]));
+    S.do(S.t + 2.2, () => m2.pose("STAND", 0.78).look(watch(S)).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR));
+  };
+  m3.at(...fire[0], Math.atan2(fire[1][0] - fire[0][0], fire[1][1] - fire[0][1])).pose("CARRY", 0);
   // Let the first marshal pass before following with the extinguisher.
-  S.do(0.6, () => m3.walk(2.6, [[3.9, 3.7], [3.1, 3.2]], -2.2).going()); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
+  const delay = Math.hypot(fire[0][0] - aid[0][0], fire[0][1] - aid[0][1]) < 3.4 ? 1.04 : 0.6;
+  S.do(delay, () => m3.walk(2.6, fire.slice(1), -2.2)); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
   m3.onEnd = () => m3.pose("EASY", 0.7);
-  doc.at(10.5, 2.6).pose("STAND", 0).walk(2.7, high ? [[4.4, 1.1], [3.15, 0.70]] : [[3.6, 2.05], [2.40, 1.62]], -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
+  doc.at(...aid[0]).pose("STAND", 0).walk(2.7, aid.slice(1), -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   return { d: 7.6, front: true, see: [watch(S), [0.95, 1.1, 0.46]], cams: [
     { from: [-4.6, 2.3, 9.4], to: [-3.7, 2.05, 7.4], at: [0.25, 0.92, 0.15], fov: 33, fovTo: 19 },
     { from: [3.6, 2.3, 9.8], to: [2.9, 2.05, 7.8], at: [0.15, 0.92, 0.1], fov: 33, fovTo: 19 },
@@ -91,7 +168,10 @@ function talk(S, k) {
   else { aid.at(0.92, -0.185, TO_CAR - 0.085).pose("LEAN_FAR", 0).hand(R, S.on(AT.CHEST, 0.165, 0.105, 0.08), 0, "FLAT").hand(L, S.onCar(0.34, HALO, -0.02), 0).look(watch(S)); }
   // the wheel goes from hand to hand and out of the way
   const w = S.m.props.wheel; w.on = true;
-  m1.at(-1.11, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
+  // With a rail directly behind the second marshal, make room for
+  // both upper arms by taking the wheel from a little farther out.
+  const receiveX = !S.stands(-0.92, -0.06, 0.40) && S.stands(-1.26, 0.62, 0.34) ? -1.26 : -1.11;
+  m1.at(receiveX, 0.62, PI / 2 + 0.25).pose("LEAN", 0).hand(R, () => wheelRim(S, m1, 1), 0).hand(L, () => wheelRim(S, m1, -1), 0).look(S.put(-0.4, 1.0, 0.5));
   S.wheelAt = [-0.36, 1.10, 0.56]; S.every((t) => { const p = line([[0, -0.36, 1.10, 0.56], [0.4, -0.36, 1.10, 0.56], [1.8, -0.92, 1.12, 0.68], [2.4, -0.92, 1.12, 0.68]], t); if (t < 1.9) S.wheelAt = p; else { const y = m1.yaw, s = Math.sin(y), c = Math.cos(y); S.wheelAt = [m1.x + s * 0.36, m1.y + 1.08, m1.z + c * 0.36]; } showWheel(S, t < 1.9 ? PI / 2 + 0.25 : m1.yaw); });
   if (!S.stands(-1.62, 0.62, 0.50)) { m1.shown = false; w.on = false; } // something stands there: he has carried it off already
   S.do(0.5, () => m1.walk(0.45, [[-1.48, 0.70]], PI / 2 + 0.25, true).pose("STAND", 1.2, { SB: 0.05 }));

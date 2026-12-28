@@ -18,6 +18,16 @@ const worst = (P) => { const M = skin(pose(P)), p = [0, 0, 0], q = [0, 0, 0]; le
 const table = (o) => { const P = Float32Array.from(POSES.STAND); for (const k in o) P[CH[k]] = o[k]; return P; };
 
 describe("bodies keep the shape of a body", () => {
+  it("turns the head over a bent shoulder without tipping the gaze or rolling the ear onto the shoulder", () => {
+    for (const turn of [-0.65, 0.65]) {
+      const p = table({ SB: 1.05, HY: turn, HP: -0.43 });
+      const original = pose(p), f = original.slice(), h = 4 * 12;
+      bones(f, p, NONE, NONE, ZERO, UP, null, null, null, 0, true);
+      const roll = a => Math.abs(Math.atan2(a[h+1], a[h+4]));
+      expect(roll(f)).toBeLessThan(roll(original) * 0.6);
+      for (let i = h+6; i < h+12; i++) expect(f[i]).toBeCloseTo(original[i], 7);
+    }
+  });
   it("in every pose the medics know", () => { for (const k in POSES) expect(worst(POSES[k]), k).toBeLessThan(2.8); });
   it("with the arms overhead, far ahead, across and behind", () => {
     for (const o of [{ LR: 3.0, RR: 3.0, LA: 0.1, RA: 0.1 }, { SB: 1.05, LR: 3.0, RR: 2.9 }, { LA: 1.5, RA: 1.5 }, { LR: 1.3, LA: -0.5, LE: 1.2 }, { LR: -0.9, RR: -0.9, LE: 0.6, RE: 0.6 }, { SB: 0.45, LR: 2.49, RR: 2.2, HL: 0.85, KL: 0.73 }]) expect(worst(table(o)), JSON.stringify(o)).toBeLessThan(3.2);

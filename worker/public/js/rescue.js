@@ -2152,6 +2152,9 @@ void main() {
   // ---- getting about
   /** A new goal. near: right up to something, the last step taken facing it. */
   _go(c, x, z, yaw, speed, near = false) {
+    // An assignment ends here. Let the walker look into the path ahead,
+    // even when the last person they spoke to is behind them.
+    if (c.lookK !== 0) this._look(c, 0);
     c.x = x; c.z = z; c.goal = yaw; c.speed = speed; c.near = near; c.leg = 1; c.there = false;
     if (c.act === "HIPS" || c.act === "WORD") this._act(c, "IDLE"); // nobody walks off like that
     if (near) { // they come alongside and then turn to it, so that no foot swings into the car
@@ -2491,6 +2494,7 @@ void main() {
     const scared = !!K.castScared?.(c.h);
     if (c.phase !== C_SEAT) { S.body(c.id, c.px, c.pz, 0.3, this._outline(c), c.yaw); if (c.prop === "BAG" || c.prop === "EXTINGUISHER") { const f = c.front && c.act === "LOAD"; S.holding(c.id, f ? 0.52 : 0.3, f ? 0.3 : BAG_OUT); } }
     if (scared) { // crowd-life runs the show until they are safe
+      c.lookK = -1;
       if (c.phase === C_WORK) { c.task = T_NONE; S.release(c.id); }
       c.squeeze = 0; c.there = false; c.moving = true; c.wayN = 0; c.plan = 0; c.back = 0; c.halt = 0; c.think = 0.3; c.free = c.near = false; if (c.hold > 0) this._drop(c);
       return;
@@ -2693,7 +2697,6 @@ void main() {
   _home(c) {
     this._letGo(c);
     this._act(c, "IDLE");
-    this.cast.castLook?.(c.h, 0, 0, 0, 0);
     if ((c.job === J_M1 || c.job === J_M2) && this._mayTake(c, "EXTINGUISHER")) this._prop(c, "EXTINGUISHER");
     this.space.release(c.id);
     const v = c.veh, sp = c.scene.standDown ? 2.6 : 1.9;
@@ -3136,9 +3139,9 @@ void main() {
 
   /** Look at a point, or at the traffic, without giving the order again in every frame. */
   _look(c, mode, x = 0, y = 0, z = 0) {
-    if (c.lookK === mode && Math.abs(x - c.lx) + Math.abs(z - c.lz) + Math.abs(y - c.ly) < 0.15) return;
+    if (c.lookK === mode && Math.abs(x - c.lx) + Math.abs(z - c.lz) + Math.abs(y - c.ly) < 0.025) return;
+    if (this.cast.castLook?.(c.h, mode, x, y, z) === false) { c.lookK = -1; return; }
     c.lookK = mode; c.lx = x; c.ly = y; c.lz = z;
-    this.cast.castLook?.(c.h, mode, x, y, z);
   }
   /** How high the driver's face is, wherever he stands, sits or lies: asked for once a frame. */
   _faceOf(sc) {
@@ -3295,6 +3298,7 @@ void main() {
     else if (r < 0.80 && !host && c.task === T_WAIT) { this._act(c, "IDLE"); c.roam = true; }
     else if (r < 0.88) this.idle.begin(c);
     else this.idle.rest(c);
+    if (c.eyes === 1) this._look(c, 1, f.x, f.y, f.z);
     if (c.eyes === 1 && !mate && !host && c.kind !== "point") { const a = Math.atan2(f.x - c.px, f.z - c.pz) + (this._rand() - 0.5) * 0.7; if (!full || S.free(c.id, c.px, c.pz, a, "stand", out, true)) c.goal = a; }
   }
 

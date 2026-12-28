@@ -224,7 +224,7 @@ export function crash(R, n, kind = crashKind(n)) {
 }
 
 /** Everything solid near a place, from the world layout: [x, y, z, cos, sin, hx, hy, hz]. */
-function solidsNear(R, x, z, r = 34) {
+export function solidsNear(R, x, z, r = 34) {
   const out = [];
   const add = (c, tag) => { const h = c.half, d = Math.hypot(c.pos[0] - x, c.pos[2] - z); if (d < r + Math.hypot(h[0], h[2])) out.push({ x: c.pos[0], y: c.pos[1], z: c.pos[2], c: Math.cos(c.yaw || 0), s: Math.sin(c.yaw || 0), hx: h[0], hy: h[1], hz: h[2], tag }); };
   for (const c of R.layout.worldColliders ?? []) add(c, c.tag || "solid " + c.kind);
@@ -340,7 +340,7 @@ function screenDepth({ M, o }, B) {
 }
 
 /** Where the game draws a wreck, as the crews have been told and as they hold it. */
-class DrawnWreck {
+export class DrawnWreck {
   constructor(R, c) { this.R = R; this.c = c; this.on = true; this.x = this.y = this.z = 0; this.flags = c.data.partFlags || 0; this.p = new R.THREE.Vector3(); this.q = new R.THREE.Quaternion(); this.i = new R.THREE.Quaternion(); this.v = new R.THREE.Vector3(); this.o = [0, 0, 0]; this.obj = { position: this.p, quaternion: this.q }; }
   update() {
     const { rd } = this.R, d = this.c.data;
