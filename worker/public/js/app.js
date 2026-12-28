@@ -23,6 +23,7 @@ import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { gearLabel, rimDeg } from "./onboard-motion.js";
+import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { LocalRaceRecorder, incidentList, raceTime } from "./race-incidents.js";
@@ -4164,7 +4165,7 @@ const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), flagClipEl = $("fl
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
 const fixedCockpitFovEl = $("fixedCockpitFov");
-const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion");
+const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
 const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
@@ -8009,7 +8010,8 @@ let _lastQualityTier = 0;
 let _lastQualityTierChangeAt = -Infinity;
 let _lastSubBumpstop = 0;
 let raceLapStartTicks = 0;
-let chaseRoll = 0, chasePitch = 0, chaseLonSpring = 0, chaseBuffetPhase = 0;
+const chase = chaseFrame();
+let chaseRoll = 0, chasePitch = 0, chaseBuffetPhase = 0;
 let chaseCanopyPull = 0, chaseCanopyLift = 0;
 const _wheelSteer = new Float32Array(4);
 const _wheelLocals = [
@@ -8066,7 +8068,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
 };
 const _audioExtras = {
@@ -8890,7 +8892,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       else audio.beep(880, 260, "sine", 0.16);
       if (!drill) crowdLife?.notify?.("lights_out");
       cockpitFeel.triggerLaunch?.(launchQuality);
-      chaseLonSpring -= 0.42;
       haptics.triggerPulse?.(0.55, 0.35, 95);
       ambience.userData.setStartLights?.(0, false);
       syncStartGantry(0, true, true);
@@ -10481,6 +10482,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // (car group position/quaternion) + physics-derived simulator-grade head/neck
   // suspension motion & vestibulo-ocular horizon lock (zero physics coupling).
   const stable = cameraLockEl.checked;
+  const chaseAmount = stable ? 0 : chaseMotionEl.valueAsNumber / 100;
   const horizonLockVal = horizonLockEl ? Number(horizonLockEl.value) / 100 : 0.65;
   const headMotionVal = headMotionEl ? Number(headMotionEl.value) / 100 : 0.65;
   const viewerRack = viewer ? sim.ffbTorque?.() : 0;
@@ -10562,9 +10564,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelShock.bumpstop = 0;
   _feelShock.asymVel = 0;
 
-  // The kernel moves the wing: show what it does, in a time trial too.
-  // A recorded lap has no wing in its tape, so there it is worked out from the pedals.
-  const drsActive = viewer ? viewer.recording.tape.drsOpen?.() > .5 : !idle && sim.drsOpen() > .5;
+  // Both live and recorded laps carry the actuator position. The threshold
+  // drives the indicator only. Applying a second servo here would lag the car.
+  const wingPosition = viewer ? viewer.recording.tape.drsOpen?.() : started ? sim.drsOpen() : 0;
+  const drsActive = wingPosition > .5;
   if (isLiveAiRace() && !viewer) {
     aiRace.setPlayerDrs(drsActive);
     if (drsActive !== _prevDrsActive && started && !idle) {
@@ -10666,8 +10669,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     // Slip-Adaptive Chase Camera:
     //  • Dynamically scales velocity-alignment blend 0.38 -> 0.72 across 0.05..0.22 rad slip
     //    and softens yaw tracking 9.5 -> 4.8/s (snapping 12/s when straightening) + ±0.40 m outside swing.
-    //  • Combines kerb/bumpstop/shift pitch kick, braking dive/squat, >240 km/h aero + lockup micro-buzz,
-    //    and subtle chase look-to-apex (zero when stableView).
+    //  • Follow yaw and slip separately from the filtered longitudinal load.
     _camFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
     const fx = _camFwd.x, fz = _camFwd.z;
     const fLen = Math.hypot(fx, fz);
@@ -10704,7 +10706,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const yawTrackRate = stable ? 9.5 : (straightening ? 12.0 : (9.5 - 4.7 * slipRamp));
     if (snapCamera) {
       _chaseDir.copy(_camC);
-      chaseLonSpring = 0;
       chaseRoll = 0;
       prevChaseSlipMag = 0;
       chaseSlipSwing = 0;
@@ -10733,9 +10734,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       : 0;
     chaseSlipSwing = snapCamera ? slipSwingTarget : chaseSlipSwing + (slipSwingTarget - chaseSlipSwing) * (1 - Math.exp(-9.0 * dtSec));
 
-    const lonTarget = stable ? 0 : Math.max(-0.58, Math.min(0.58, -liveLonG * 0.21 + cockpitFeel.shiftZ * 18.0 - (feel.shiftFovKick || 0) * 0.085));
-    chaseLonSpring = snapCamera ? lonTarget : chaseLonSpring + (lonTarget - chaseLonSpring) * (1 - Math.exp(-10 * dtSec));
-    const baseDist = 6.38 - chaseLonSpring;
+    stepChase(chase, dtSec, curr.speed, liveLonG, chaseAmount, snapCamera || snapLens);
+    const baseDist = chase.distance;
 
     let buffetX = 0, buffetY = 0, microPitch = 0, microRoll = 0;
     const speedEnv = curr.speed > 54 ? Math.min(1, (curr.speed - 54) / 26.0) : 0;
@@ -10745,11 +10745,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const lockBuzzEnv = feel.lockBuzzEnv;
     const kerbBuzzEnv = cockpitFeel.kerbBuzzEnv || 0;
     const microAmp = (!stable && !idle)
-      ? Math.min(0.011, 0.0055 * hiAeroEnv + 0.0045 * lockBuzzEnv + 0.0045 * kerbBuzzEnv)
+      ? chaseAmount * Math.min(.006, .0025 * hiAeroEnv + .003 * lockBuzzEnv + .003 * kerbBuzzEnv)
       : 0;
     if (!stable && !idle && (bEnv > 0.01 || microAmp > 0.0004)) {
       chaseBuffetPhase = (chaseBuffetPhase + dtSec * (34 + curr.speed * 0.28 + draftLevelNow * 14)) % (Math.PI * 200);
-      const bAmp = 0.012 * bEnv * bEnv;
+      const bAmp = chaseAmount * .009 * bEnv * bEnv;
       buffetX = (Math.sin(chaseBuffetPhase * 1.13) * 0.65 + Math.sin(chaseBuffetPhase * 2.41) * 0.35) * bAmp;
       buffetY = (Math.cos(chaseBuffetPhase * 1.71) * 0.70 + Math.sin(chaseBuffetPhase * 3.07) * 0.30) * bAmp * 0.85;
       if (microAmp > 0) {
@@ -10764,8 +10764,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     snapCamera = false;
 
     const latOff = gLatShift * 1.55 + chaseSlipSwing + buffetX;
-    const brakeLiftDip = stable ? 0 : Math.max(-0.14, Math.min(0.06, liveLonG * 0.055));
-    const baseLift = 2.18 + feel.headY * 1.15 + brakeLiftDip + buffetY;
+    const baseLift = chase.height + chaseAmount * feel.headY * .6 + buffetY;
     const minDist = 2.65;
     const solidMinDist = 1.55;
     // Pre-filtered tree-canopy & solid wall/pit-wall/grandstand OBB pullback: keeps chase camera
@@ -10898,11 +10897,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     camera.lookAt(_camB);
     const chaseYaw = (stable ? 0 : (feel.lookYaw || 0) * 0.25) + glanceYawSmooth;
     if (Math.abs(chaseYaw) > 1e-4) camera.rotateY(chaseYaw);
-    const chasePitchKick = stable ? 0 : (
-      (feel.pitchOffset || 0) * 0.42
-      + Math.max(-0.024, Math.min(0.018, liveLonG * 0.010))
-      + microPitch
-    );
+    const chasePitchKick = chase.pitch + chaseAmount * (feel.pitchOffset || 0) * .15 + microPitch;
     if (Math.abs(chasePitchKick) > 1e-5) camera.rotateX(chasePitchKick);
     const totalChaseRoll = chaseRoll + chaseShakeRoll + (stable ? 0 : -(feel.kerbRollShock || 0) * 0.22 + microRoll);
     if (Math.abs(totalChaseRoll) > 1e-4) camera.rotateZ(totalChaseRoll);
@@ -11200,11 +11195,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Dual-Pole Dynamic FOV + Live Broadcast TV Optical Lens Servo:
   //   - TV mode: instant cut snap on tvDidCut, else smooth optical zoom servo (5.8 rad/s)
-  //   - Driving seats: fovBase (tau 0.22 s: 295 km/h non-linear ramp + DRS/tow + Hitchcock grid zoom)
-  //     + fovDyn (tau 0.065 s attack / 0.17 s release: braking contraction, accel push, shift FOV kick)
+  //   - Chase is already filtered. The garage camera uses its own framing.
+  //   - Other seats retain their speed, tow, braking and shift cues.
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = snapLens ? tvTargetFov : fov + (tvTargetFov - fov) * (1 - Math.exp(-5.8 * dtSec));
+    } else if (cameraMode === "chase") {
+      fovBase = fov = lerp(chase.fov, 45, _pitCamBlend);
+      fovDyn = 0;
     } else if (isCockpitLike(cameraMode) && (fixedCockpitFovEl.checked || stable)) {
       // A physical lens stays fixed through shifts, acceleration, braking and pit camera transitions.
       fov = fovBase = cockpitFovEl.valueAsNumber;
@@ -11224,11 +11222,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         ? Number(cockpitFovEl.value)
         : cameraMode === "tcam"
           ? 66
-          : cameraMode === "rearwing"
-            ? 58
-            : cameraMode === "bumper"
-              ? 58
-              : 56;
+          : 58;
       const speedSpan = cameraMode === "helmet"
         ? 5.0
         : cameraMode === "cockpit"
@@ -11237,9 +11231,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
             ? 7.5
             : cameraMode === "rearwing"
               ? 8.5
-              : cameraMode === "bumper"
-                ? 10.5
-                : 11.5;
+              : 10.5;
       const dynScale = cameraMode === "helmet"
         ? 0.65
         : cameraMode === "cockpit"
@@ -11248,13 +11240,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
             ? 0.85
             : cameraMode === "rearwing"
               ? 0.72
-              : cameraMode === "bumper"
-                ? 0.95
-                : 1.0;
+              : 0.95;
       const rawBase = seatBase + (stable ? 0 : (speedSpan * vCurve + aeroBoost + gridZoom));
-      const targetBase = (_pitCamBlend > 0.002 && cameraMode === "chase")
-        ? lerp(rawBase, 45, _pitCamBlend)
-        : rawBase - (_pitCamBlend * 8.0);
+      const targetBase = rawBase - (_pitCamBlend * 8.0);
       const targetDyn = stable ? 0 : (brakePull + accelPush + shiftKick) * dynScale;
       if (snapLens) {
         fovBase = targetBase;
@@ -11811,6 +11799,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.tireGrip = _carTireGrip;
     _carTelParams.flatSpots = viewer ? null : _flatSpotSev;
     _carTelParams.drs = drsActive;
+    _carTelParams.wingPosition = wingPosition;
     _carTelParams.latG = liveLatG;
     _carTelParams.lonG = liveLonG;
     _carTelParams.offTrack = visualOffTrack;
@@ -12018,9 +12007,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.telephotoChroma = tvTeleChroma;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
+    const inChase = started && !photo.active && cameraMode === "chase";
+    _postFxParams.shutter = inChase ? chaseAmount : 1;
     _postFxParams.speedNorm = (!started || curr.speed < 1.0)
       ? 0
-      : Math.min(1.15, (curr.speed / 82) + (drsActive ? 0.08 : 0) + draftLevelNow * 0.10);
+      : Math.min(1.15, curr.speed / 82 + (inChase ? 0 : (drsActive ? 0.08 : 0) + draftLevelNow * 0.10));
     _postFxParams.wetness = lighting.wetness;
     _postFxParams.timeSec = timeSec;
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
@@ -13896,7 +13887,7 @@ const sttrHandle = {
     if (CAMERA_SEATS.includes(mode)) {
       cameraMode = mode;
       document.body.dataset.cam = cameraMode;
-      snapCamera = true;
+      snapCamera = snapLens = true;
       syncOptions();
     }
   },

@@ -200,27 +200,27 @@ export const PLATE_LIFT = 0.45;
  */
 export const LIVERY_ZONES = Object.freeze({
   side: Object.freeze({
-    title: { z: -0.10, y: 0.186, len: 1.00, cap: 0.130, tilt: 0.140 },
+    title: { z: -0.075, y: 0.199, len: 1.00, cap: 0.124, tilt: 0.132 },
     number: { z: -0.62, y: 0.622, len: 0.36, cap: 0.150, tilt: 0 },
-    driver: { z: 0.30, y: 0.384, len: 0.24, cap: 0.022, tilt: -0.03 },
-    second: { z: -0.03, y: 0.404, len: 0.30, cap: 0.028, tilt: -0.03 },
-    crest: { z: 0.795, y: 0.215, len: 0.15, cap: 0.150, tilt: 0 },
+    driver: { z: 0.31, y: 0.388, len: 0.26, cap: 0.026, tilt: -0.03 },
+    second: { z: -0.03, y: 0.405, len: 0.325, cap: 0.032, tilt: -0.03 },
+    crest: { z: 0.910, y: 0.203, len: 0.13, cap: 0.130, tilt: 0 },
     nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
     fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Raised by PLATE_LIFT: the endplates have a field of their own above the low nose.
     frontPlate: { z: 2.005, y: 0.066 + PLATE_LIFT, len: 0.20, cap: 0.030, tilt: -0.24 },
     // On the upright part of the endplate: 0.17 to 0.74 behind the axle, above y 0.47.
     rearNumber: { z: HUB_R - 0.325, y: 0.605, len: 0.25, cap: 0.115, tilt: 0 },
-    rearPlate: { z: HUB_R - 0.580, y: 0.630, len: 0.25, cap: 0.028, tilt: 0 },
+    rearPlate: { z: HUB_R - 0.588, y: 0.627, len: 0.254, cap: 0.035, tilt: 0 },
     safety: { z: HUB_R - 0.580, y: 0.578, len: 0.17, cap: 0.016, tilt: 0 },
   }),
   top: Object.freeze({
     noseCrest: { x: 0, z: 1.92, len: 0.13, cap: 0.13 },
-    noseNumber: { x: 0, z: 1.50, len: 0.25, cap: 0.13 },
+    noseNumber: { x: 0, z: 1.615, len: 0.235, cap: 0.142 },
     noseText: { x: 0, z: 1.18, len: 0.30, cap: 0.034 },
     deck: { x: 0.52, z: 0.02, len: 0.62, cap: 0.075, both: true },
     frontWing: { x: 0.385, z: 2.112, len: 0.30, cap: 0.052, tilt: 0.260, both: true }, // on the lower flap alone
-    rearWing: { x: 0, z: -1.99, len: 0.86, cap: 0.090 },
+    rearWing: { x: 0, z: -1.99, len: 0.82, cap: 0.114 },
   }),
 });
 
@@ -1152,13 +1152,23 @@ function paintTop(ctx, sCtx, t) {
   // Nose marks are read from the front.
   const back = Math.PI;
   drawCrest(pen, t, Z.noseCrest.x, Z.noseCrest.z, Z.noseCrest.cap / 2, t.id === "nocturne" ? -back / 2 : back, say("body", Z.noseCrest, 0, Z.noseCrest.z), t.custom ? against(say("body", Z.noseCrest, 0, Z.noseCrest.z, [1, 0], false), c) : c[CREST_INK[t.id] ?? ink.number], say("body", Z.noseCrest, 0, Z.noseCrest.z, [1, 0], false));
-  pen.text(String(t.number), 0, Z.noseNumber.z, Z.noseNumber.len, Z.noseNumber.cap, back, say("number", Z.noseNumber, 0, Z.noseNumber.z), NUMERALS[t.id]);
+  const num = Z.noseNumber;
+  pen.text(String(t.number), 0, num.z, num.len, num.cap, back, say("number", num, 0, num.z), NUMERALS[t.id],
+    t.id === "nocturne" && !t.custom ? { colour: c.pri, w: 1.1 } : null);
   drawPartner(pen, t.partners[2], Z.noseText, 0, Z.noseText.z, back, say("body", Z.noseText, 0, Z.noseText.z));
   for (const s of [-1, 1]) {
     drawPartner(pen, t.partners[1], Z.deck, Z.deck.x * s, Z.deck.z, (s * Math.PI) / 2, say("body", Z.deck, Z.deck.x * s, Z.deck.z, [0, 1]));
     drawPartner(pen, t.partners[0], Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, back - Math.atan(Z.frontWing.tilt) * s, say("front", Z.frontWing, Z.frontWing.x * s, Z.frontWing.z, [1, 0], false));
   }
-  pen.text(t.titleSponsor, 0, Z.rearWing.z, Z.rearWing.len, Z.rearWing.cap, 0, say("wing", Z.rearWing, 0, Z.rearWing.z), LETTERING[t.id]);
+  const banner = Z.rearWing, lettering = say("wing", banner, 0, banner.z);
+  pen.text(t.titleSponsor, 0, banner.z, banner.len, banner.cap, 0, lettering, LETTERING[t.id]);
+  // Keep the signwriter's cuts between the word and the hinges on the 1.06 m flap.
+  for (const s of [-1, 1]) {
+    for (const [u, w] of [[.442, .014], [.472, .026]]) {
+      pen.fill([[u, -.047], [u + w, -.047], [u + w + .021, .047], [u + .021, .047]]
+        .map(([x, z]) => [x * s, banner.z + z]), lettering, pen.print);
+    }
+  }
   paintRescueSigns(pen);
 }
 
@@ -1211,8 +1221,21 @@ function paintSide(ctx, sCtx, t, dir) {
   drawPartner(pen, t.secondarySponsor, Z.second, Z.second.z, Z.second.y, tilt(Z.second), on("body", Z.second));
   drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, on("body", Z.crest), t.custom ? against(on("body", Z.crest), c) : c[CREST_INK[t.id] ?? ink.number], on("body", Z.crest));
   drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), on("body", Z.nose));
-  if (ink.fin) drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), on("fin", Z.fin));
-  const plateInk = (ground, wanted) => (Math.abs(luma(c[wanted]) - luma(c[ground])) > 60 ? c[wanted] : luma(c[ground]) > 120 ? c.sec : c.hi);
+  if (ink.fin) {
+    // Norvane's fin straddles the coral stripe. A petrol patch holds
+    // the small white mark clear of the white map on either flank.
+    if (!t.custom && t.id === "kronos") {
+      pen.local(Z.fin.z, Z.fin.y, tilt(Z.fin), g => {
+        g.fillRect(-Z.fin.len * .55, -Z.fin.cap * .86, Z.fin.len * 1.10, Z.fin.cap * 1.72);
+      }, c.sec, t.coat);
+    }
+    drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), on("fin", Z.fin));
+  }
+  const plateInk = (ground, wanted) => {
+    const base = luma(c[ground]);
+    const palette = [c[wanted], c.sec, c.hi, c.pri, "#ffffff", "#0b0d12"];
+    return palette.find(col => Math.abs(luma(col) - base) >= 106);
+  };
   drawPartner(pen, t.partners[0], Z.frontPlate, Z.frontPlate.z, Z.frontPlate.y, tilt(Z.frontPlate), plateInk(wing.frontPlate, ink.plate));
   pen.text(num, Z.rearNumber.z, Z.rearNumber.y, Z.rearNumber.len, Z.rearNumber.cap, 0, plateInk(wing.rearPlate, ink.rear), N);
   drawPartner(pen, t.wingSponsor, Z.rearPlate, Z.rearPlate.z, Z.rearPlate.y, 0, plateInk(wing.rearPlate, ink.plate));

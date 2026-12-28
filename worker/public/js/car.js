@@ -6,7 +6,7 @@ import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
 import { bendPoint, teamBend } from "./car-shape.js";
 import {
-  buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
+  buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig, thighSag } from "./driver-rig.js";
@@ -4791,33 +4791,33 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         if (uHasLivery > 0.5) {
           float apexRearWingMain = (1.0 - smoothstep(${axleZ(-0.40)}, ${axleZ(-0.36)}, apexLivP.z)) * smoothstep(0.545, 0.585, apexLivP.y) * (1.0 - smoothstep(0.45, 0.76, abs(apexObjN.x)));
           float apexSideW = smoothstep(0.34, 0.68, abs(apexObjN.x)) * (1.0 - apexRearWingMain);
-          // The name of the main sponsor stands on the upper flap, on both faces: 0.59 of its size in the map,
-          // mirrored on the face that looks ahead. The flap spans y 0.620 to 0.700 at 53 degrees.
+          // Map the full moving span, with signed derivatives on both faces.
           float apexRwFront = step(0.0, apexObjN.z);
-          float apexRwX = mix(apexLivP.x, clamp(mix(apexLivP.x, -apexLivP.x, apexRwFront) * 1.70, -0.60, 0.60), apexRearWingMain);
+          float apexRwX = apexLivP.x * mix(1.0, -1.0, apexRwFront * apexRearWingMain);
           // The front flaps run through below the nose: there they take the colour of the wing, not that of the nose.
           float apexUnderNose = step(1.90, apexLivP.z) * step(apexLivP.z, 2.24) * step(apexLivP.y, 0.004 - 0.115 * (apexLivP.z - 1.98));
           apexRwX = mix(apexRwX, (apexLivP.x < 0.0 ? -1.0 : 1.0) * max(abs(apexLivP.x), 0.175), apexUnderNose);
           // Surfaces that look up are seen edge-on: letters would smear there.
           float apexRwUp = smoothstep(0.84, 0.94, abs(apexObjN.y));
-          float apexRwZ = mix(-1.99 + clamp((apexLivP.y - 0.660) * 2.14, -0.13, 0.13), -1.86, apexRwUp);
+          float apexRwZ = mix(-1.99 + clamp((apexLivP.y - 0.660) * 1.96, -0.13, 0.13), -1.86, apexRwUp);
           float apexTopZ = mix(apexLivP.z, apexRwZ, apexRearWingMain);
           vec2 apexTopUv = vec2(clamp(0.5 - apexRwX * 0.5, 0.001, 0.999), clamp((apexTopZ + 2.25) / 4.70, 0.001, 0.999));
           // The front endplates have their own field in the map, above the low nose.
           float apexFrontPlate = step(0.585, abs(apexLivP.x)) * step(1.55, apexLivP.z);
           float apexSideY = clamp((apexLivP.y + 0.18 + 0.45 * apexFrontPlate) / 1.14, 0.003, 0.997);
-          // Choose side strip by outward surface normal sign (apexObjN.x >= 0) so BOTH outer & inner wing endplate faces read left-to-right!
+          // Choose a strip by outward surface normal so the lettering reads left to right.
           vec2 apexSideUv = apexObjN.x >= 0.0
             ? vec2(clamp((2.45 - apexLivP.z) / 4.70, 0.001, 0.999), 0.5 + 0.5 * apexSideY)
             : vec2(clamp((apexLivP.z + 2.25) / 4.70, 0.001, 0.999), 0.5 * apexSideY);
           // The projections jump (left/right strip, wing banner): a smooth footprint keeps the jump
           // from picking a tiny mip level, which would show as a line of dots.
           vec3 apexDpx = dFdx(apexLivP), apexDpy = dFdy(apexLivP);
-          vec2 apexTopK = mix(vec2(0.5, 1.0 / 4.70), vec2(0.85, 2.14 / 4.70), apexRearWingMain);
+          vec2 apexTopK = mix(vec2(-0.5, 1.0 / 4.70), vec2(apexRwFront - 0.5, 1.96 / 4.70), apexRearWingMain);
           vec2 apexTopDx = vec2(apexDpx.x, mix(apexDpx.z, apexDpx.y, apexRearWingMain)) * apexTopK;
           vec2 apexTopDy = vec2(apexDpy.x, mix(apexDpy.z, apexDpy.y, apexRearWingMain)) * apexTopK;
-          vec2 apexSideDx = apexDpx.zy * vec2(1.0 / 4.70, 0.5 / 1.14);
-          vec2 apexSideDy = apexDpy.zy * vec2(1.0 / 4.70, 0.5 / 1.14);
+          vec2 apexSideK = vec2((apexObjN.x >= 0.0 ? -1.0 : 1.0) / 4.70, 0.5 / 1.14);
+          vec2 apexSideDx = apexDpx.zy * apexSideK;
+          vec2 apexSideDy = apexDpy.zy * apexSideK;
           vec3 livTopCol = textureGrad(uLiveryTop, apexTopUv, apexTopDx, apexTopDy).rgb;
           vec3 livSideCol = textureGrad(uLiverySide, apexSideUv, apexSideDx, apexSideDy).rgb;
           vec3 livCol = mix(livTopCol, livSideCol, apexSideW);
@@ -4827,6 +4827,12 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             apexSideW
           );
           apexLivSpec.a = clamp((1.0 - apexLivSpec.a) * 1.25, 0.0, 1.0); // bare carbon is stored as missing alpha
+          // Carbon inside the endplate. Duplicating the outer number and
+          // sponsor here cut them into strips between the three foils.
+          float apexInside = step(apexLivP.z, -1.43) * step(0.345, abs(apexLivP.x))
+            * smoothstep(.15, .30, -apexLivP.x * apexObjN.x);
+          apexLivSpec = mix(apexLivSpec, vec4(.16, .44, .24, 1.0), apexInside);
+          livCol *= 1.0 - apexInside;
           if (apexLivSpec.a > 0.04) {
             vec3 cTri = texture2D(uCarbonMap, apexLivP.zy * 16.0).rgb * apexTriW.x
                       + texture2D(uCarbonMap, apexLivP.xz * 16.0).rgb * apexTriW.y
@@ -7559,13 +7565,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // Dynamic HDR emissive lighting materials (owned by this car instance!)
   const brakeLightMat = stdMat(0x5d0709, {
-    emissive: new THREE.Color(0xff1418),
+    emissive: new THREE.Color(0xf50506),
     emissiveIntensity: 0.9,
     roughness: 0.16,
     metalness: 0.1,
   });
   const rainStrobeMat = stdMat(0x5d0709, {
-    emissive: new THREE.Color(0xff1014),
+    emissive: new THREE.Color(0xfc0303),
     emissiveIntensity: 0.9,
     roughness: 0.16,
     metalness: 0.1,
@@ -7630,7 +7636,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     scarlet: paintSolid, carbon: carbonGloss, ceramic: accentMat,
     titanium: titaniumMat, brake: brakeLightMat, rain: rainStrobeMat,
   };
-  const drsFlapParts = [];
+  const drsFlapParts = [], frontFlaps = [];
   const mountRearAero = () => {
     for (const [key, packed] of Object.entries(rearAero)) {
       if (translucent && key === "titanium") continue;
@@ -7828,6 +7834,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Attach Blender-baked rolled-tip DRS rear wing (splits upper DRS flap cleanly for articulation)
     mountRearAero();
     mountTailpipeBore();
+    if (!skipInterior) {
+      const parts = serviceHardware(rearHinge);
+      add(buildMergedGeometry(parts.body), titaniumMat);
+      add(buildMergedGeometry(parts.surround), carbonSatin);
+      add(buildMergedGeometry(parts.wing), titaniumMat).name = "AR-01 / titanium";
+    }
     // Flush contoured autoclave-carbon nose damper-access vanity panel + 4 machined titanium Dzus fasteners
     // Calibrated to exact measured ar01_body.glb Nose_Monocoque stations (0.660..1.039) & tucked cleanly
     // UNDERNEATH the front Halo titanium V-clevis flange (zero wavy edge, zero pinched red gap!)
@@ -9084,7 +9096,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const entries = partBuckets[pname];
       if (entries.length > 0) {
         const merged = buildMergedMultiMaterialGeometry(entries);
+        const activeFront = useHeroBody && pname.startsWith("front_wing_") && Array.isArray(merged.material)
+          && frontFlap(merged.geometry, merged.material.indexOf(paintSolid));
         const partMesh = new THREE.Mesh(merged.geometry, merged.material);
+        if (activeFront) frontFlaps.push(partMesh);
         partMesh.name = "AR-01 / part " + pname;
         partMesh.userData.partName = pname;
         partMesh.matrixAutoUpdate = false;
@@ -13922,10 +13937,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       const fwL = detParts.front_wing_L;
       const fwR = detParts.front_wing_R;
-      // Straight mode flattens both front halves around the mounting line.
-      // Their groups share the chassis origin. Translate back to the hinge
-      // after pitching so the wing stays attached to the nose.
-      const fwPitch = -0.08 * drsOpen, fwY = 1.96 * Math.sin(fwPitch), fwZ = 1.96 * (1 - Math.cos(fwPitch));
+      // The detailed car has an independently moving upper element.
+      // Only the procedural fallback has to pitch the assembly as a unit.
+      for (const flap of frontFlaps) {
+        if (flap.parent?.parent === group) flap.morphTargetInfluences[0] = drsOpen;
+      }
+      const fwPitch = frontFlaps.length ? 0 : -0.08 * drsOpen;
+      const fwY = 1.96 * Math.sin(fwPitch), fwZ = 1.96 * (1 - Math.cos(fwPitch));
       const fwBaseAng = aeroQ > 1e-6 ? 0.015 * aeroQ : 0;
       if (fwL && fwL.parent === group) {
         const dL = partDmg("front_wing_L");

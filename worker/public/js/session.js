@@ -454,12 +454,16 @@ function setupScreenFov() {
 export function sessionPreferences(input) {
   setupTabs(input);
   const saved = store.get;
-  const options = ["cameraLock","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
+  const options = ["cameraLock","chaseMotion","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
     "fixedCockpitFov","fovAspect","fovDiagIn","fovDistCm","lineShapes","lineOpacity"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
     $("lineOpacityText").value = $("lineOpacity").value + "%";
     if ($("horizonText") && $("horizonLock")) $("horizonText").textContent = $("horizonLock").value + "%";
+    if ($("chaseMotionText") && $("chaseMotion")) {
+      $("chaseMotion").disabled = $("cameraLock").checked;
+      $("chaseMotionText").value = $("cameraLock").checked ? "Off" : $("chaseMotion").value + "%";
+    }
     if ($("headMotionText") && $("headMotion")) $("headMotionText").textContent = $("headMotion").value + "%";
     document.querySelector(".unit").textContent = $("units").value;
   };

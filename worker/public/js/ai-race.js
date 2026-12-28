@@ -810,7 +810,7 @@ export class AIRaceManager {
       rimAngle: 0,
       steer: 0,
       wetness: 0,
-      drsOpen: 0,
+      wingPosition: 0,
       drs: false,
       backfire: 0,
       latG: 0,
@@ -4463,7 +4463,7 @@ export class AIRaceManager {
       tel.rimAngle = nearFull ? c.steerRad * 2.4 : 0;
       tel.steer = nearFull ? clamp(c.steerRad / 0.52, -1, 1) : 0;
       tel.wetness = wetness;
-      tel.drsOpen = c.wingOpen;
+      tel.wingPosition = c.wingOpen;
       tel.drs = drsFlag;
       tel.backfire = c.overrunPop;
       tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;

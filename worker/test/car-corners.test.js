@@ -181,6 +181,47 @@ describe("drums and wheels that steer", () => {
   });
 });
 
+describe("active aero and service hardware", () => {
+  it("moves only the upper panels and follows a measured partial stroke in both directions", () => {
+    const parts = car.userData.detachableParts;
+    for (const side of ["L", "R"]) {
+      const mesh = parts["front_wing_" + side].userData.bodyMeshes[0];
+      const g = mesh.geometry, p = g.attributes.position, dp = g.morphAttributes.position?.[0];
+      expect(dp).toBeTruthy();
+      expect(g.morphTargetsRelative).toBe(true);
+      const drops = [];
+      for (let i = 0; i < p.count; i++) {
+        if (Math.abs(dp.getY(i)) < .00001) continue;
+        drops.push(dp.getY(i));
+        expect(Math.abs(p.getX(i))).toBeLessThan(.62);
+        expect(p.getZ(i)).toBeLessThan(2.10);
+      }
+      expect(drops.length).toBeGreaterThan(100);
+      expect(Math.min(...drops)).toBeLessThan(-.014);
+      expect(Math.min(...drops)).toBeGreaterThan(-.033);
+      for (const stroke of [0, .54, 1, .21, 0]) {
+        car.userData.updateTelemetry({ wingPosition: stroke, timeSec: .02 });
+        expect(mesh.morphTargetInfluences[0]).toBe(stroke);
+        expect(car.userData.drsFlap.rotation.x).toBeCloseTo(-.58 * stroke, 5);
+      }
+    }
+  });
+  it("keeps the hinge bearings with the detachable rear wing", () => {
+    const rear = car.userData.detachableParts.rear_wing;
+    const fasteners = rear.getObjectByName("AR-01 / titanium");
+    expect(fasteners.parent).toBe(rear);
+    const { y, z } = car.userData.drsFlap.position;
+    const p = fasteners.geometry.attributes.position;
+    for (const s of [-1, 1]) {
+      let nearest = Infinity;
+      for (let j = 0; j < p.count; j++) if (p.getX(j) * s > .565) {
+        nearest = Math.min(nearest, Math.hypot(p.getY(j) - y, p.getZ(j) - z));
+      }
+      expect(nearest).toBeLessThan(.001);
+    }
+  });
+});
+
 describe("the lettering on the front wing", () => {
   it("stands on one flap and does not run over the gap to the next", () => {
     car.updateMatrixWorld(true);

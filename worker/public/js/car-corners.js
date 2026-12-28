@@ -1,7 +1,103 @@
 // The corners of the car: links of the suspension, drums with their ducts and the face of the wheels.
 // Shapes only, in metres; car.js gives them their materials and moves them.
 import * as THREE from "../vendor/three.module.js";
-import { HUB_F } from "./car-size.js";
+import { HUB_F, HUB_R, TAILPIPE, TAIL_LAMP } from "./car-size.js";
+
+/** Service hardware on the near body. These pieces are batched with their
+ * host parts before deformation. The wing leaves with its pivots and the
+ * exhaust stays mounted to the tail. Dimensions follow ar01_hero.py. */
+export function serviceHardware(hinge) {
+  const body = [], wing = [], surround = [];
+  const [, y, z] = TAILPIPE;
+  // Rolled welds either side of the V-band. The bridge spans the clamping ears.
+  for (const d of [.036, .056, .146]) {
+    body.push(new THREE.TorusGeometry(.0557, d < .1 ? .0028 : .0016, 5, 32).translate(0, y, z + d));
+  }
+  body.push(new THREE.CylinderGeometry(.058, .058, .018, 32, 1, true)
+    .rotateX(Math.PI / 2).translate(0, y, z + .046));
+  for (const s of [-1, 1]) {
+    body.push(new THREE.BoxGeometry(.007, .014, .018).translate(s * .012, y + .061, z + .046));
+  }
+  body.push(new THREE.CylinderGeometry(.0035, .0035, .044, 6).rotateZ(Math.PI / 2)
+    .translate(0, y + .064, z + .046));
+  const [, ly, lz] = TAIL_LAMP;
+  // Recess the 3 x 5 rain light in a bolted carbon frame.
+  for (const s of [-1, 1]) {
+    surround.push(new THREE.BoxGeometry(.014, .114, .011).translate(s * .043, ly, lz + .003));
+    surround.push(new THREE.BoxGeometry(.098, .006, .011).translate(0, ly + s * .058, lz + .003));
+    for (const h of [-1, 1]) body.push(new THREE.CylinderGeometry(.004, .004, .004, 6)
+      .rotateX(Math.PI / 2).translate(.043 * s, ly + h * .042, lz - .002));
+    // The outer bearing sits on the extension of the wing's pivot axis.
+    const [hy, hz] = hinge;
+    wing.push(new THREE.TorusGeometry(.0102, .0023, 5, 16).rotateY(Math.PI / 2)
+      .translate(.573 * s, hy, hz));
+    wing.push(new THREE.CylinderGeometry(.007, .007, .021, 8).rotateZ(Math.PI / 2)
+      .translate(.568 * s, hy, hz));
+    for (const d of [.26, .40, .66]) wing.push(new THREE.CylinderGeometry(.0046, .0046, .015, 6)
+      .rotateZ(Math.PI / 2).translate(s * .569, .577, HUB_R - d));
+    // Front endplate bolts at the roots of the three wing elements.
+    for (const [d, h] of [[.635, -.038], [.724, .012], [.918, -.058]]) {
+      const back = (1.060 - d) / .530;
+      const x = .602 + .060 * back ** 1.6 + .9 * Math.max(0, h + .04) ** 2;
+      body.push(new THREE.CylinderGeometry(.0048, .0048, .017, 8)
+        .rotateZ(Math.PI / 2).translate(x * s, h, HUB_F + d));
+    }
+  }
+  return { body, wing, surround };
+}
+
+/**
+ * The painted geometry in a front corner contains two complete foils and
+ * the fixed endplate. Find the upper foil from its trailing edge. The
+ * export splits vertices at hard normals, so join equal positions first.
+ * One relative morph keeps the substrate, decals, shadow and dents together.
+ */
+export function frontFlap(geometry, paintIndex) {
+  const { position: p, normal: n } = geometry.attributes;
+  const ix = geometry.index.array;
+  const group = geometry.groups.find(g => g.materialIndex === paintIndex);
+  if (!group) return false;
+  const parent = new Int32Array(p.count).fill(-1), seen = new Map();
+  const root = i => {
+    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
+    return i;
+  };
+  const end = group.start + group.count;
+  let seed = -1;
+  for (let j = group.start; j < end; j++) {
+    const i = ix[j];
+    if (parent[i] < 0) {
+      const x = Math.abs(p.getX(i)), y = p.getY(i), z = p.getZ(i);
+      const key = ((Math.round(x * 1e5) * 1e5 + Math.round(y * 1e5)) * 1e6 + Math.round(z * 1e5));
+      parent[i] = seen.get(key) ?? i;
+      seen.set(key, i);
+      if (x < .555 && y > .05 && z < 1.96) seed = i;
+    }
+    if (j > group.start && (j - group.start) % 3) parent[root(i)] = root(ix[j - 1]);
+  }
+  if (seed < 0) return false;
+  const flap = root(seed), dp = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  const dn = new THREE.BufferAttribute(new Float32Array(p.count * 3), 3);
+  const smooth = THREE.MathUtils.smoothstep;
+  for (let i = 0; i < p.count; i++) {
+    if (parent[i] < 0 || root(i) !== flap) continue;
+    const x = Math.abs(p.getX(i));
+    // Leave the mounts at the tub and the two tips fixed. The swept
+    // leading edge follows front_wing_station in ar01_hero.py.
+    const angle = -.235 * smooth(x, .17, .255) * (1 - smooth(x, .555, .62));
+    if (!angle) continue;
+    const y = p.getY(i) - (-.053 + .069 * smooth(x, .12, .54));
+    const z = p.getZ(i) - (2.077 - .132 * (x / .56) ** 1.9);
+    const c = Math.cos(angle) - 1, s = Math.sin(angle);
+    dp.setXYZ(i, 0, y * c - z * s, z * c + y * s);
+    dn.setXYZ(i, 0, n.getY(i) * c - n.getZ(i) * s, n.getZ(i) * c + n.getY(i) * s);
+  }
+  dp.name = dn.name = "straight";
+  geometry.morphTargetsRelative = true;
+  geometry.morphAttributes.position = [dp];
+  geometry.morphAttributes.normal = [dn];
+  return true;
+}
 
 /** Where the links of a front wheel begin inside the nose, left side. FRONT_LINKS in tools/blender/ar01_hero.py has the same numbers. */
 export const FRONT_ROOTS = Object.freeze({
