@@ -118,7 +118,7 @@
   #flagErs.ers-bal { color: #8ad8ff; background: rgba(56, 180, 255, 0.14); border-color: rgba(56, 180, 255, 0.45); opacity: 0.92; }
 
   /* Clickable TV Focus target highlight on #raceTower */
-  #raceTower li { cursor: pointer; }
+  body[data-cam=tv] #raceTower li { cursor: pointer; }
   #raceTower li.tv-focus { outline: 1px solid #38e8ff; background: rgba(56, 232, 255, 0.14); border-radius: 3px; }
 
   /* Cars around you (F2, docked top-right below #quickBar) */
@@ -1147,6 +1147,9 @@ body[data-cam="chase"] #proxRadar {
              border-left:3px solid var(--red); box-shadow:0 8px 20px rgba(0,0,0,.44);
              font:700 12px/1 var(--mono); letter-spacing:.10em; text-transform:uppercase; color:#f2f6fc }
 #tvCamPill[hidden] { display:none!important }
+#tvCamPill:disabled { opacity:1 }
+#tvCamPill:enabled { pointer-events:auto; cursor:pointer }
+#tvCamPill:enabled::after { content:"›"; color:var(--accent); font-size:16px }
 #tvCamPill .tvLiveDot { width:6px; height:6px; border-radius:50%; background:var(--red); box-shadow:0 0 8px rgba(255,67,55,.85); animation:tvLivePulse 1.4s ease-in-out infinite }
 #tvCamPill.onboard { border-left-color:var(--accent) }
 #tvCamPill.onboard .tvLiveDot { background:var(--accent); box-shadow:0 0 8px rgba(89,225,214,.85) }

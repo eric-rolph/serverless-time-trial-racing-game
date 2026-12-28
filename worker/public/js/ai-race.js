@@ -1287,6 +1287,7 @@ export class AIRaceManager {
       this._planLap(carState);
       this.cars.push(carState);
       this._carById.set(prof.id, carState);
+      this._poseBody(carState);
       this._syncCarVisual(carState, 0.016, 0);
     }
 
@@ -4258,17 +4259,9 @@ export class AIRaceManager {
     this._playerSectorFrom = nowMs;
   }
 
-  /**
-   * Sync all AI car 3D transforms, wheel rotation, distance/frustum-LOD telemetry lights, and return audio/minimap snapshots.
-   * Zero per-frame heap allocations; supports optional active-camera position/right/velocity/forward for accurate
-   * chase/T-cam/TV-camera spatial audio panning, Doppler & frustum telemetry LOD!
-   */
-  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null, camForward = null) {
-    if (!this.active) return this._syncInactiveOut;
-
-    // Cached zero-GC standings refresh also updates c.racePos & c.gapSec directly on every AI car
-    this.getStandings();
-
+  /** The TV camera needs this frame's bodies before the lens can point at one.
+   * Lights, wheels and audio then use the resulting camera position. */
+  poseField(dtSec) {
     // A picture falls between two steps. The player's car is drawn there too: without this a rival beside him
     // jumps to and fro by the way of one step, 20 cm at full speed.
     const step = this._stepSec;
@@ -4276,7 +4269,28 @@ export class AIRaceManager {
     this._steppedSec = 0;
     const between = this._pictureSec / step;
     this._backSec = (1 - between) * step;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.wreck === WRECK_REMOVED) {
+        if (c.mesh) c.mesh.visible = false;
+        continue;
+      }
+      // Between his last two steps, unless he has been put somewhere else
+      const mx = c.pos[0] - c.was[0], my = c.pos[1] - c.was[1], mz = c.pos[2] - c.was[2];
+      const back = mx * mx + my * my + mz * mz < 1 ? 1 - between : 0;
+      c.shown[0] = c.pos[0] - mx * back; c.shown[1] = c.pos[1] - my * back; c.shown[2] = c.pos[2] - mz * back;
+      c.shownSpin = c.spinRad - (back * step * c.v) / WHEEL_RADIUS;
+      this._poseBody(c);
+    }
+  }
 
+  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null, camForward = null, posed = false) {
+    if (!this.active) return this._syncInactiveOut;
+
+    // Cached zero-GC standings refresh also updates c.racePos & c.gapSec directly on every AI car
+    this.getStandings();
+
+    if (!posed) this.poseField(dtSec);
     // Listener pose & velocity (camera-relative when provided, else player-car-relative)
     const useCam3D = Boolean(camPos);
     const lx = camPos ? (camPos.x !== undefined ? camPos.x : camPos[0]) : playerPos[0];
@@ -4325,11 +4339,6 @@ export class AIRaceManager {
       const dy = useCam3D ? (c.pos[1] - ly) : 0;
       const dz = c.pos[2] - lz;
       const dist = useCam3D ? Math.hypot(dx, dy, dz) : Math.hypot(dx, dz);
-      // Between his last two steps, unless he has been put somewhere else
-      const mx = c.pos[0] - c.was[0], my = c.pos[1] - c.was[1], mz = c.pos[2] - c.was[2];
-      const back = mx * mx + my * my + mz * mz < 1 ? 1 - between : 0;
-      c.shown[0] = c.pos[0] - mx * back; c.shown[1] = c.pos[1] - my * back; c.shown[2] = c.pos[2] - mz * back;
-      c.shownSpin = c.spinRad - (back * step * c.v) / WHEEL_RADIUS;
       const behindCam = hasCamFwd && dist > 16 && ((dx * fX + dy * fY + dz * fZ) / dist) < -0.25;
 
       this._syncCarVisual(c, dtSec, timeSec, headlightIntensity, dist, behindCam);
@@ -4392,7 +4401,7 @@ export class AIRaceManager {
     sample.tx -= dot * sample.ux; sample.ty -= dot * sample.uy; sample.tz -= dot * sample.uz;
   }
 
-  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false) {
+  _poseBody(c) {
     const mesh = c.mesh;
     if (!mesh || c.wreckPosed || c.wreck === WRECK_REMOVED) return;
     const sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
@@ -4418,6 +4427,12 @@ export class AIRaceManager {
     mesh.quaternion.copy(_qBase).multiply(_qTilt);
     mesh.position.set(c.shown[0], c.shown[1] + 0.30, c.shown[2]);
     mesh.userData.pitCar = c;
+    c.shownCurvature = sample.kappa;
+  }
+
+  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false) {
+    const mesh = c.mesh;
+    if (!mesh || c.wreckPosed || c.wreck === WRECK_REMOVED) return;
 
     const tNow = Number.isFinite(timeSec) ? timeSec : 0;
     const wetness = this.wet ? 1 : 0;
@@ -4464,7 +4479,7 @@ export class AIRaceManager {
       tel.wingPosition = c.wingOpen;
       tel.drs = drsFlag;
       tel.backfire = c.overrunPop;
-      tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * sample.kappa) / 9.81, -3.2, 3.2) : 0;
+      tel.latG = (nearFull && c.pitPhase === "track") ? clamp(-(c.v * c.v * c.shownCurvature) / 9.81, -3.2, 3.2) : 0;
       tel.lonG = nearFull ? clamp(c.ax / 9.81, -3.2, 3.2) : 0;
       tel.cameraMode = "chase";
       tel.timeSec = tNow + c.rainLightPhase;
