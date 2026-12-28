@@ -175,7 +175,10 @@ describe("rival pit calls", () => {
       pos: [...waypoints[0]], s: path.sIn - 0.2, v: 31, lap: 4, launchElapsed: 5 });
     let closest = Infinity, serviceSpeed = null, worstSpeed = 0, serviced = 0, drift = 0;
     const seen = new Map();
-    for (let k = 0; k < 400 * 20; k++) {
+    // Two services plus queue and launch time, and the measured route. The
+    // double stack now travels two long approaches instead of two 44 m ones.
+    const deadline = 13 + path.len / pitLane.speedLimitMps;
+    for (let k = 0; k < 400 * deadline; k++) {
       r.stepPhysics(1 / 400, null, state, false, 0);
       if (leader.pitPhase === "track" && follower.pitPhase === "track") break;
       if (leader.pitPhase === "pitting") serviceSpeed ??= leader.v;

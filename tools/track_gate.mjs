@@ -205,11 +205,21 @@ function pitLaneBlockers(pitLane, boxes) {
   const hit = [];
   for (const c of boxes) {
     const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
-    if (pitLane.waypoints.some(([x, , z]) => {
-      const dx = x - c.pos[0], dz = z - c.pos[2];
-      return Math.abs(dx * cy - dz * sy) < c.half[0] + PIT_LANE_CLEAR_M &&
-        Math.abs(dx * sy + dz * cy) < c.half[2] + PIT_LANE_CLEAR_M;
-    })) hit.push(kindName(c.kind));
+    // Test whole segments against the expanded rotated box. A thin rail
+    // can pass between two clear samples. The three axes are the box's
+    // two local axes and the normal to the segment.
+    const hx = c.half[0] + PIT_LANE_CLEAR_M, hz = c.half[2] + PIT_LANE_CLEAR_M;
+    if (pitLane.waypoints.some(([x, y, z], i, path) => {
+      if (!i) return false;
+      const a = path[i - 1];
+      if (c.pos[1] - c.half[1] > Math.max(y, a[1]) + OVERHEAD_M) return false;
+      const dx = (x + a[0]) / 2 - c.pos[0], dz = (z + a[2]) / 2 - c.pos[2];
+      const sx = (x - a[0]) / 2, sz = (z - a[2]) / 2;
+      const u = dx * cy - dz * sy, v = dx * sy + dz * cy;
+      const du = sx * cy - sz * sy, dv = sx * sy + sz * cy;
+      return Math.abs(u) < hx + Math.abs(du) && Math.abs(v) < hz + Math.abs(dv) &&
+        Math.abs(u * dv - v * du) < hx * Math.abs(dv) + hz * Math.abs(du);
+    })) hit.push(c.what ?? kindName(c.kind));
   }
   return hit;
 }
@@ -395,7 +405,24 @@ export async function gateTrack(trackBytes, wasmBytes) {
   world.buriedLandShare = round(land.buried / Math.max(1, land.points), 3);
   need(!land.buried, `the client's ${layout.biome} valley floor rises up to ${land.deepest} m above the circuit's own land ` +
     `(${Math.round(100 * world.buriedLandShare)}% of it): world-colliders.js has to keep it down inside ext.terrain.r1`);
-  const blockers = layout.pitLane?.waypoints ? pitLaneBlockers(layout.pitLane, colliders) : [];
+  if (layout.pitLane) for (const end of ["entry", "exit"]) {
+    const route = layout.pitLane[end];
+    let grade = 0, bend = 0;
+    for (let i = 1; i < route.points.length; ++i) {
+      const a = route.points[i - 1], b = route.points[i], c = route.points[i + 1];
+      const d = Math.hypot(b[2] - a[2], b[0] - a[0]);
+      grade = Math.max(grade, Math.abs(b[1] - a[1]) / d);
+      if (c) {
+        const next = Math.hypot(c[2] - b[2], c[0] - b[0]);
+        const t = Math.atan2(b[2] - a[2], b[0] - a[0]), s = Math.atan2(c[2] - b[2], c[0] - b[0]);
+        bend = Math.max(bend, 2 * Math.abs(Math.atan2(Math.sin(s - t), Math.cos(s - t))) / (d + next));
+      }
+    }
+    world[end] = { profile: route.name, metres: round(route.distance), maxGrade: round(grade, 3), maxCurvature: round(bend, 4) };
+    need(grade <= .14, `pit ${end} grade ${round(100 * grade)}% is too steep`);
+    need(bend <= .045, `pit ${end} has a tight kink (curvature ${round(bend, 4)})`);
+  }
+  const blockers = layout.pitLane?.waypoints ? pitLaneBlockers(layout.pitLane, [...colliders, ...props]) : [];
   need(!blockers.length, `${blockers.length} world objects block the pit lane: ${[...new Set(blockers)].join(", ")}`);
 
   // The lap that decides.

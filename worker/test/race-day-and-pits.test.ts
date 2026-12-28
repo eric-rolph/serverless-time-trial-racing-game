@@ -663,6 +663,26 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
         }
         expect(avgNy / pos.count).toBeGreaterThan(0.5);
       }
+      const post = amb.userData.layout.items.find((it: any) => it.tag === "pit_bollard");
+      const mark = amb.getObjectByName("Pit entry bollard");
+      const coll = amb.userData.layout.worldColliders.find((c: any) => c.id === post.colliderId);
+      expect(mark.position.toArray()).toEqual(post.pos);
+      expect(mark.position.x).toBeCloseTo(coll.pos[0], 4);
+      expect(mark.position.z).toBeCloseTo(coll.pos[2], 4);
+      expect(amb.userData.movables.has(post.colliderId)).toBe(true);
+      amb.updateMatrixWorld(true);
+      const drain = amb.getObjectByName("Pit lane drainage grate");
+      expect(drain.position.z).toBeCloseTo(-4.42 + amb.userData.pitLane.wallShift);
+      for (const m of [drain, ...["entry", "exit"].map(end =>
+        amb.getObjectByName("Pit " + end + " gantry").getObjectByName("Pit speed line"))]) {
+        const a = m.geometry.attributes.position;
+        for (let i = 0; i < a.count; i++) {
+          const p = new THREE.Vector3().fromBufferAttribute(a, i).applyMatrix4(m.matrixWorld);
+          const lift = p.y - amb.userData.layout.sampleGroundHeight(p.x, p.z);
+          expect(lift).toBeGreaterThan(.011);
+          expect(lift).toBeLessThan(.021);
+        }
+      }
       expect(amb.getObjectByName("Pit entry gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit exit gantry")).toBeTruthy();
       expect(amb.getObjectByName("Pit box 27 pad")).toBeTruthy();
@@ -926,12 +946,15 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
     sim.loadTrack(trackBytes, false);
     sim.registerColliders(layout.worldColliders);
 
-    // 1. Apply severe collision impulse so chassis & bodywork take measurable damage
-    sim.applyCarContact(12000, 0, -14000, 0.85, 0, 1.4, 24.0, 0.72);
-    sim.step(0, 0, 0, 0);
+    // Grid placement resets the vehicle, so apply damage *after* placing it.
+    const box = pitLane.playerBox;
+    sim.setGridPose(box.pos[0], box.pos[1] + 0.90, box.pos[2], pitLane.yaw);
+    sim.setPitSurface(1);
+    for (let k = 0; k < 120; ++k) sim.step(0, 0, 65535, 0);
+    sim.applyCarContact(box.pos[0], box.pos[1] + .8, box.pos[2], 0.85, 0, 1.4, 24.0, 0.72);
+    sim.step(0, 0, 65535, 0);
     expect(sim.damage(0)).toBeGreaterThan(0.15);
 
-    // 2. Place car cleanly inside Box #27 at rest & run PitLaneManager through 3.2s service
     let startedSvc = 0;
     let completedSvc = 0;
     const pitMgr = new PitLaneManager(pitLane, {
@@ -940,9 +963,6 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
       onServiceComplete: () => { completedSvc++; },
     });
 
-    const box = pitLane.playerBox;
-    sim.setGridPose(box.pos[0], box.pos[1] + 0.46, box.pos[2], pitLane.yaw);
-    sim.step(0, 0, 65535, 0);
     let st = sim.state();
 
     // First step inside Box #27 while stopped triggers servicing + smooth pit asphalt surface flag
@@ -957,10 +977,17 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
     expect(rawHeld.throttle).toBe(0);
     expect(rawHeld.brake).toBe(1);
 
-    // Step through full PIT_SERVICE_DURATION_SEC -> invokes sim.pitRepair()!
-    for (let k = 0; k < Math.ceil(PIT_SERVICE_DURATION_SEC / 0.1) + 2; k++) {
-      snap = pitMgr.step(0.1, st, sim);
+    // Advance the kernel as well as the service clock. Frozen poses hide a
+    // launch if the initial chassis position is below the suspension rest height.
+    let drift = 0;
+    for (let k = 0; k < Math.ceil(PIT_SERVICE_DURATION_SEC * 400) + 2 && !completedSvc; k++) {
+      sim.step(0, 0, 65535, 0);
+      st = sim.state();
+      drift = Math.max(drift, Math.hypot(st.pos[0] - box.pos[0], st.pos[2] - box.pos[2]));
+      snap = pitMgr.step(1 / 400, st, sim);
     }
+    expect(drift).toBeLessThan(.15);
+    expect(st.speed).toBeLessThan(.15);
     expect(completedSvc).toBe(1);
     expect(snap.state).toBe("released");
     expect(snap.pitVisits).toBe(1);
@@ -1015,7 +1042,7 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
     const fakePlayer = { pos: [0, 0, 0], quat: [0, 0, 0, 1], linVel: [0, 0, 0], speed: 0 };
     let sawEntering = false;
     let sawPitting = false;
-    let sawExiting = false;
+    let sawExiting = false, mergeSpeed = 0;
     let rejoinedTrack = false;
 
     for (let step = 0; step < 900; step++) {
@@ -1024,7 +1051,9 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
       if (rival.pitPhase === "pitting") sawPitting = true;
       if (rival.pitPhase === "exiting") {
         sawExiting = true;
-        expect(rival.v).toBeLessThanOrEqual(layout.pitLane.speedLimitMps + 0.5);
+        if (rival.pitPrevAlong <= layout.pitLane.limitOutAlong) {
+          expect(rival.v).toBeLessThanOrEqual(layout.pitLane.speedLimitMps + 1e-4);
+        } else mergeSpeed = Math.max(mergeSpeed, rival.v);
       }
       if (sawExiting && rival.pitPhase === "track") {
         rejoinedTrack = true;
@@ -1035,6 +1064,7 @@ describe("Race-day spectators, trackside venues & driveable pit lane", () => {
     expect(sawEntering).toBe(true);
     expect(sawPitting).toBe(true);
     expect(sawExiting).toBe(true);
+    expect(mergeSpeed).toBeGreaterThan(layout.pitLane.speedLimitMps + 2);
     expect(rejoinedTrack).toBe(true);
     expect(rival.damage).toBe(0);
   });

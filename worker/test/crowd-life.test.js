@@ -204,6 +204,17 @@ function trackStands() {
 
 // ---------------------------------------------------------------- tests
 describe("CrowdLife contract and budgets", () => {
+  it.each(TRACKS)("keeps pit staff behind the walkway rail at %s", name => {
+    const { cl, layout, amb } = rig(name);
+    const pl = layout.pitLane;
+    for (const z of [-5.12, -5.16, -2.15, -.45]) {
+      const p = cl._pitPt(pl.playerBox.along, z, {});
+      const off = (p.x - pl.base[0]) * pl.fwdOut[0] + (p.z - pl.base[2]) * pl.fwdOut[2];
+      expect(off).toBeCloseTo(z < -5 ? z + pl.wallShift : z, 4);
+      if (z < -5) expect(p.y).toBe(amb.userData.pitWalkwayY);
+    }
+    cl.dispose();
+  });
   it("exposes the root group, stats and limits, and costs nothing until somebody is on screen", () => {
     const { cl, ctx, scene } = rig();
     expect(cl.root.name).toBe("Crowd life");
