@@ -112,7 +112,7 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
-import { RaceEngineerDirector, ENGINEER_PRIORITY, clipIdFor, URGENT_LINES } from "./race-engineer.js";
+import { RaceEngineerDirector, ENGINEER_PRIORITY } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
 import { PadMenu } from "./pad-menu.js";
 import { loadMeter } from "./load-meter.js";
@@ -2294,14 +2294,15 @@ function showRaceRadio(text, source = "", opts = null) {
   const isSpotter = source === "spotter" || opts?.source === "spotter";
   const isUrgent = opts?.urgency === "urgent"
     || code === "three_wide" || code === "yellow_ahead" || code === "yellow_flag"
-    || code === "blue_flag" || code === "damage" || code === "damage_box"
+    || code === "blue_flag" || code === "blue_flag_player" || code === "red_flag"
+    || code === "damage" || code === "damage_box"
     || code === "pit_speeding" || code === "unsafe_hold" || code === "jump_start";
   const isPurple = opts?.urgency === "purple" || code === "fastest_lap" || code === "purple"
     || code === "purple_sector" || code === "track_record";
   const isGo = opts?.urgency === "go" || code === "pit_go" || code === "pit_complete" || code === "go";
   const priority = opts?.priority ?? (isUrgent ? 3 : isSpotter ? 2 : source === "pit-crew" ? 2 : 1);
   // Urgent spotter calls preempt routine engineer notes; routine chatter never cuts off an active spotter call.
-  if (priority < raceRadioPriority && now < raceRadioUntilMs) return;
+  if (priority < raceRadioPriority && now < raceRadioUntilMs && code !== "unsafe_hold" && code !== "red_flag") return;
   clearTimeout(raceRadioTimer);
   clearTimeout(raceRadioHideTimer);
   raceRadioPriority = priority;
@@ -2354,19 +2355,22 @@ const engineer = new RaceEngineerDirector({
   ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
-    const wantVoice = engineer.voiceEnabled && !audio.muted && !viewer;
-    const line = viewer ? "" : clipIdFor(msg); // an urgent call: its tone sounds at once, from the side it is about
-    if (line) voiceClips.play(line, URGENT_LINES[line][1]);
-    const didSpeak = wantVoice ? engineer.speakCue(msg, ev.priority, ev) : false;
-    // Deliberately silent (replay viewer, muted, voice off): tell emit() the cue was handled so it
-    // doesn't speak it anyway (and play a second opening click).
-    if (!wantVoice) engineer._spokeInEmit = true;
+    // The director owns one transmission (recording, tone or speech). The
+    // caption must never trigger a second click or queue another warning.
+    if (!audio.muted && !viewer && !raceReplayViewer && (!engineer.still || ev.preview)) {
+      if (engineer.voiceEnabled) engineer.speakCue(msg, ev.priority, ev);
+      else if (voiceClips.mode === "text") {
+        const cue = voiceClips.select(ev);
+        if (cue?.tone) voiceClips.play(cue.tone, ev.pan);
+      }
+    }
     showRaceRadio(msg, src, {
       code: ev.code,
       priority: ev.priority,
       pan: ev.pan,
-      suppressAudioClick: didSpeak || !!line,
+      suppressAudioClick: true,
     });
+    return true;
   },
   onRadioClick: (opening, opts) => audio.playRadioClick?.(opening, opts),
   onRadioDuck: (active) => audio.setRadioDuck?.(active),
@@ -2450,7 +2454,7 @@ function stepAftermath(dt) {
     if (o.fire >= 2) startCrowdFire(_clFirePos, o.fire === 3 ? 1.3 : 0.9, 45, null);
     else effects.emitGrillSmoke(_clFirePos, 1, 1);
   }
-  if (o.say) engineer.emitExternal?.(o.say, "race-control", ENGINEER_PRIORITY.CRITICAL, performance.now() * 0.001, { code: "red_flag" });
+  if (o.say) engineer.emitExternal?.(o.say, "race-control", ENGINEER_PRIORITY.CRITICAL, performance.now() * 0.001, { code: "crash" });
   if (o.red && !_afterRed) { _afterRed = true; if (race) aiRace.redFlag?.({ reason: o.red }); }
   // The camera leaves the cockpit and stands off; a run on one's own ends here
   wreckWatch.out = o.over && !o.end;
@@ -2552,7 +2556,11 @@ const aiRace = new AIRaceManager(track, {
     engineer.emitExternal?.(d.text, "race-control");
   },
   onRedFlag: () => showOverlay("Red flag", { color: "var(--bad)", hideAfterMs: 4000 }),
-  onRadio: (msg, src) => {
+  onRadio: (msg, src, code) => {
+    if (code && src === "race-control") {
+      engineer.raceControl(code, aiRace, msg, performance.now() * 0.001);
+      return;
+    }
     if (carGivenUp && src !== "race-control") return; // no blue flags for somebody who stands beside his car
     if (engineer.emitExternal) engineer.emitExternal(msg, src);
     else showRaceRadio(msg, src);
@@ -2693,7 +2701,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     if (isLiveAiRace()) aiRace.recordPlayerPitStop?.(nextComp);
     syncPitMfdUI();
     const engEv = engineer.notifyPitComplete(snap, performance.now() * 0.001);
-    if (!engEv) {
+    if (!engEv && !snap.unsafeReleaseHold && snap.state === "released") {
       const goSet = PIT_GO_LINES[nextComp] || PIT_GO_LINES.M;
       const goMsg = goSet[_pitGoLineIdx % goSet.length];
       _pitGoLineIdx = (_pitGoLineIdx + 1) % 2;
@@ -4582,6 +4590,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   prevChaseSlipMag = 0;
   chaseSlipSwing = 0;
   engineer.reset();
+  voiceClips.session(keepAiRace);
   dualSense?.stop();
   gearPopUntilMs = 0;
   _lastBattleKey = "";
@@ -5107,21 +5116,21 @@ function cycleLight() {
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
 const toggleSound = setupSound(audio, () => cameraMode, syncOptions, {
-  radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "text",
+  radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "full",
+  silence: (silent) => engineer.setMuted(silent),
   radio(mode, speaks, writes) {
     const spoke = engineer.voiceEnabled;
+    if (spoke) engineer.cancelSpeech();
     engineerOn = writes;
     engineer.setEnabled(writes);
     engineer.setVoiceEnabled(speaks);
     if (!writes) hideRaceRadio();
-    else if (speaks && !spoke && started) engineer.notifyEnabled?.(performance.now() * 0.001);
+    else if (mode === "full" && !spoke && started && !viewer && !raceReplayViewer) engineer.notifyEnabled?.(performance.now() * 0.001);
   },
 });
-engineer.setMuted(audio.muted);
 function mute() {
   audio.start();
   toggleSound();
-  engineer.setMuted(audio.muted);
   setStatus(audio.muted ? "Sound off" : "Sound on");
 }
 function toggleTelemetry() {
@@ -11586,7 +11595,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         aiContactPatches[i].setVisible(false);
       }
     }
-    if (!idle && !viewer && started && aiRace.phase === "racing") {
+    if (!idle && !viewer && !raceReplayViewer && !hold && !frozen && !photo.active &&
+        !pitSnap?.unsafeReleaseHold && started && aiRace.phase === "racing") {
+      engineer.checkTraffic(aiRace.spotterState);
       const spotEv = aiRace.pollSpotterEvent?.(timeSec);
       if (spotEv?.message) engineer.submitSpotterEvent(spotEv, timeSec);
     }
@@ -11857,7 +11868,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   car.userData.setRaceWear?.(_raceWear);
 
   // RaceEngineerDirector live tactical & thermal telemetry update (zero-GC)
-  const engStill = idle || !started || !!viewer || frozen || photo.active || hold || !!drill || carGivenUp;
+  const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
   engineer.setStill(engStill);
   if (!engStill) {
     const cwE = curr.wheels;
@@ -11873,6 +11884,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.tireTempRR = _carTireTemps[2];
     _engTel.unsafeReleaseHold = Boolean(pitSnap?.unsafeReleaseHold);
     _engTel.frontWingDamage = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R);
+    _engTel.rearWingDamage = _damageZones.rear_wing;
     _engTel.damage = overallDmgNow;
     _engTel.partFlags = pfTel;
     _engTel.canRepair = canPlanStop() && !pitCommitted();
@@ -11885,7 +11897,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.nextDrsM = isLiveAiRace() ? aiRace.playerNextDrsM : 0;
     _engTel.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
     _engTel.raceElapsedSec = isLiveAiRace() ? (aiRace.raceElapsedMs * 0.001) : (ticks.length * DT_MS * 0.001);
-    _engTel.neutral = isLiveAiRace() && aiRace.vsc.active;
+    _engTel.neutral = isLiveAiRace() && (aiRace.vsc.active || aiRace.spotterState.yellowAhead || aiRace.phase === "red");
     _engTel.vscActive = isLiveAiRace() && Boolean(aiRace.vsc?.active && !aiRace.vsc?.ending);
     _engTel.scActive = isLiveAiRace() && Boolean(aiRace.sc?.on && !aiRace.sc?.going);
     _engTel.ersSoc = sim.energy ? sim.energy() : -1;

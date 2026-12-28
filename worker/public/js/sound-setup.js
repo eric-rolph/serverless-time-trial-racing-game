@@ -32,7 +32,7 @@ function choiceRow(id, text, options) {
  * The sound page. `radio(mode, speaks, writes)`, when given, is told how the radio is to be heard, now and with every
  * change; the page then offers the choice in place of the on and off switch. `radioMode` is what an older save means.
  */
-export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text" } = {}) {
+export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text", silence = null } = {}) {
   let demo, frame, music = null, musicAsked = false, touched = false;
   const prefs = {music: true, ui: true, listening: "headphones", radio: radioMode};
   // The page may have room for the newer rows or not
@@ -94,6 +94,12 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   uiAudio.attach(document);
   voiceClips.connect(sound).setMode(prefs.radio);
   if (radio) voiceClips.onMode(mode => radio(mode, voiceClips.speaks, voiceClips.writes));
+  function updateVoice() {
+    silence?.(sound.muted || sound.mix?.engineer === 0 || sound.mix?.master === 0 || (touched && sound.ctx?.state !== "running"));
+    voiceClips.sync();
+  }
+  sound.onScene(() => voiceClips.sync());
+  updateVoice();
   reflect();
 
   // Music is a file of its own: nobody who has it off, or has not touched the page yet, loads it
@@ -123,11 +129,17 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     if (sound.ctx?.state === "running") awake();
     else sound.ctx?.addEventListener?.("statechange", () => sound.ctx.state === "running" && awake(), {once: true});
   }
-  const awake = () => { for (const g of GESTURES) removeEventListener(g, wake, true); }; // from now on the game decides
+  function awake() {
+    for (const g of GESTURES) removeEventListener(g, wake, true);
+    sound.ctx?.addEventListener?.("statechange", updateVoice);
+    voiceClips.unlock();
+    updateVoice();
+  }
   for (const g of GESTURES) addEventListener(g, wake, {capture: true, passive: true});
 
   function change(levels) {
     sound.setMix(levels);
+    if ("master" in levels || "engineer" in levels) updateVoice();
     demo?.setMix(levels);
     save();
   }
@@ -142,6 +154,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   if (radioChoice) radioChoice.onchange = () => { voiceClips.setMode(radioChoice.value); prefs.radio = voiceClips.mode; save(); };
   function toggle() {
     sound.toggleMute();
+    updateVoice();
     save();
     playMusic();
     syncOptions();

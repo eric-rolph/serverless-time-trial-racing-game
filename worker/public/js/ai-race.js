@@ -248,7 +248,7 @@ const LINE_SLIP = 15;
 const LINE_STUCK = 16;
 const LINE_COUNT = 17;
 
-const SPOT_AGAIN_SEC = 5;              // the same side is not called again sooner
+const SPOT_REMINDER_SEC = 3.25;        // once per continuous overlap, after the first warning
 const FOUR = Object.freeze([0, 1, 2, 3]);
 // The urgent ones are also there as sound clips, see URGENT_LINES in race-engineer.js
 export const FINAL_LAP_LINES = Object.freeze([
@@ -953,9 +953,7 @@ export class AIRaceManager {
     this._spotterFinalLapPending = false;
     this._spotterFinalLapSent = false;
     this._spotterLastAnyTime = -999;
-    this._spotterLastThreeWide = -999;
-    this._spotterLastLeft = -999;
-    this._spotterLastRight = -999;
+    this._spotterReminded = false;
     this._spotterLastYellow = -999;
     this._spotterLastBlueFlag = -999;
     this._spotterLastDraft = -999;
@@ -1893,7 +1891,7 @@ export class AIRaceManager {
     this._vscEndingAnnounced = false;
     // (VSC radio is announced exactly once here; the spotter poll no longer repeats it.)
     this.spotterState.vscActive = true;
-    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Safety car. Slow down and hold your place. A stop costs less now." : "Safety car. Slow down and hold your place.", "race-control");
+    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Virtual safety car. Slow down and hold your place. A stop costs less now." : "Virtual safety car. Slow down and hold your place.", "race-control", "vsc");
     return true;
   }
 
@@ -1906,7 +1904,7 @@ export class AIRaceManager {
     this._vscEndingAnnounced = this._rescueVsc = false;
     this._lapHadVsc = true;
     this.spotterState.vscActive = true;
-    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Safety car is out. Close up to the queue, no passing. A stop costs less now." : "Safety car is out. Close up to the queue, no passing.", "race-control");
+    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Safety car is out. Close up to the queue, no passing. A stop costs less now." : "Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
     return true;
   }
 
@@ -1915,7 +1913,7 @@ export class AIRaceManager {
     this.vsc.active = this.vsc.ending = false;
     this.vsc.targetSpeedMps = 0;
     this._vscCooldownSec = 45;
-    this.onRadio?.("Green flag. Go, go, go.", "race-control");
+    this.onRadio?.("Green flag. Go, go, go.", "race-control", "green_flag");
   }
 
   /** Is the player's car in the pit lane? */
@@ -2475,7 +2473,7 @@ export class AIRaceManager {
     this._holdSec = holdSec;
     this._resetVsc(true);
     this._resetSpotter();
-    this.onRadio?.("Red flag, the race is stopped. Slow down and bring the car back to the pits.", "race-control");
+    this.onRadio?.("Red flag, the race is stopped. Slow down and bring the car back to the pits.", "race-control", "red_flag");
     this.onRedFlag?.({ reason });
     return true;
   }
@@ -2870,7 +2868,7 @@ export class AIRaceManager {
         this.vsc.ending = this.vsc.remainingSec > 0 && this.vsc.remainingSec <= 3.5;
         if (this.vsc.ending && !this._vscEndingAnnounced) {
           this._vscEndingAnnounced = true;
-          this.onRadio?.("Safety car ends in a moment. Get ready.", "race-control");
+          this.onRadio?.("Virtual safety car ends in a moment. Get ready.", "race-control", "vsc_end");
         }
         if (this.vsc.remainingSec <= 0) {
           this.vsc.active = false;
@@ -2878,7 +2876,7 @@ export class AIRaceManager {
           this.vsc.targetSpeedMps = 0;
           this._vscCooldownSec = 35.0;
           this._rescueVsc = false;
-          this.onRadio?.("Green flag. Go, go, go.", "race-control");
+          this.onRadio?.("Green flag. Go, go, go.", "race-control", "green_flag");
         }
       }
     }
@@ -3672,7 +3670,7 @@ export class AIRaceManager {
       else this._spotterBlueFlagHold = 0;
       if (spot.slipstreamTow) this._spotterDraftHold += dt;
       else this._spotterDraftHold = 0;
-      if (!spot.threeWide) this._spotterAnnouncedThreeWide = false;
+      if (this._spotterLeftClearHold >= 0.45 || this._spotterRightClearHold >= 0.45) this._spotterAnnouncedThreeWide = false;
     }
 
     // Apply aerodynamic slipstream / symmetric dirty-air front downforce wake + official DRS drag reduction to player car (ABI 1.7!)
@@ -4490,26 +4488,34 @@ export class AIRaceManager {
     let msg = "";
     let priority = 0;
 
-    if (this._spotterFinalLapPending && !this._spotterFinalLapSent) {
+    // A side becomes occupied quickly. Clearing takes longer, so one missed
+    // sample (or a gap between cars) cannot send the driver into traffic.
+    const clearL = !spot.carLeft && this._spotterLeftClearHold >= 0.45;
+    const clearR = !spot.carRight && this._spotterRightClearHold >= 0.45;
+    if (spot.threeWide && this._spotterLeftHold >= 0.08 && this._spotterRightHold >= 0.08 &&
+        !this._spotterAnnouncedThreeWide) {
+      this._spotterAnnouncedThreeWide = this._spotterHadLeft = this._spotterHadRight = true;
+      this._spotterReminded = false;
+      code = "three_wide";
+      msg = this._line(LINE_THREE_WIDE, THREE_WIDE_LINES);
+      priority = 3;
+    } else if (spot.carLeft && !spot.carRight && !this._spotterHadLeft && this._spotterLeftHold >= 0.11) {
+      this._spotterHadLeft = true;
+      this._spotterReminded = false;
+      code = "car_left";
+      msg = this._line(LINE_CAR_LEFT, CAR_LEFT_LINES);
+      priority = 2;
+    } else if (spot.carRight && !spot.carLeft && !this._spotterHadRight && this._spotterRightHold >= 0.11) {
+      this._spotterHadRight = true;
+      this._spotterReminded = false;
+      code = "car_right";
+      msg = this._line(LINE_CAR_RIGHT, CAR_RIGHT_LINES);
+      priority = 2;
+    } else if (this._spotterFinalLapPending && !this._spotterFinalLapSent && !spot.yellowAhead && sinceAny >= 1.05) {
       this._spotterFinalLapPending = false;
       this._spotterFinalLapSent = true;
       code = "final_lap";
       msg = this._line(LINE_FINAL_LAP, FINAL_LAP_LINES);
-      priority = 3;
-    } else if (
-      spot.threeWide
-      && this._spotterLeftHold >= 0.08
-      && this._spotterRightHold >= 0.08
-      && !this._spotterAnnouncedThreeWide
-      && (t - this._spotterLastThreeWide) >= 3.5
-      && sinceAny >= 0.6
-    ) {
-      this._spotterAnnouncedThreeWide = true;
-      this._spotterHadLeft = true;
-      this._spotterHadRight = true;
-      this._spotterLastThreeWide = t;
-      code = "three_wide";
-      msg = this._line(LINE_THREE_WIDE, THREE_WIDE_LINES);
       priority = 3;
     } else if (
       spot.yellowAhead
@@ -4537,54 +4543,30 @@ export class AIRaceManager {
       msg = [`Blue flag. ${spot.blueFlagFor} is a lap ahead, make room.`, `Blue flags for you. Let ${spot.blueFlagFor} through.`,
         `${spot.blueFlagFor} is lapping you. Move over when it is safe.`, `Leader behind, it's ${spot.blueFlagFor}. Leave room.`][this._line(LINE_BLUE_PLAYER, FOUR)];
       priority = 2;
-    } else if (
-      this._spotterHadLeft
-      && !spot.carLeft
-      && this._spotterLeftClearHold >= 0.45
-      && sinceAny >= 0.7
-    ) {
+    } else if (this._spotterHadLeft && this._spotterHadRight && clearL && clearR && sinceAny >= 0.8) {
+      this._spotterHadLeft = this._spotterHadRight = false;
+      code = "clear_both";
+      msg = "Both sides clear.";
+      priority = 2;
+    } else if (this._spotterHadLeft && clearL && (!this._spotterHadRight || spot.carRight) && sinceAny >= 0.8) {
       this._spotterHadLeft = false;
       code = "clear_left";
       msg = this._line(LINE_CLEAR_LEFT, CLEAR_LEFT_LINES);
       priority = 2;
-    } else if (
-      this._spotterHadRight
-      && !spot.carRight
-      && this._spotterRightClearHold >= 0.45
-      && sinceAny >= 0.7
-    ) {
+    } else if (this._spotterHadRight && clearR && (!this._spotterHadLeft || spot.carLeft) && sinceAny >= 0.8) {
       this._spotterHadRight = false;
       code = "clear_right";
       msg = this._line(LINE_CLEAR_RIGHT, CLEAR_RIGHT_LINES);
       priority = 2;
-    } else if (
-      spot.carLeft
-      && !spot.carRight
-      && !this._spotterHadLeft
-      && this._spotterLeftHold >= 0.11
-      && (t - this._spotterLastLeft) >= SPOT_AGAIN_SEC
-      && sinceAny >= 1.1
-    ) {
-      this._spotterHadLeft = true;
-      this._spotterLastLeft = t;
-      code = "car_left";
-      msg = this._line(LINE_CAR_LEFT, CAR_LEFT_LINES);
+    } else if (!this._spotterReminded && sinceAny >= SPOT_REMINDER_SEC &&
+        (spot.carLeft && clearR && this._spotterLeftHold >= SPOT_REMINDER_SEC ||
+         spot.carRight && clearL && this._spotterRightHold >= SPOT_REMINDER_SEC)) {
+      this._spotterReminded = true;
+      code = spot.carLeft ? "still_left" : "still_right";
+      msg = spot.carLeft ? "Still left." : "Still right.";
       priority = 2;
     } else if (
-      spot.carRight
-      && !spot.carLeft
-      && !this._spotterHadRight
-      && this._spotterRightHold >= 0.11
-      && (t - this._spotterLastRight) >= SPOT_AGAIN_SEC
-      && sinceAny >= 1.1
-    ) {
-      this._spotterHadRight = true;
-      this._spotterLastRight = t;
-      code = "car_right";
-      msg = this._line(LINE_CAR_RIGHT, CAR_RIGHT_LINES);
-      priority = 2;
-    } else if (
-      spot.slipstreamTow
+      spot.slipstreamTow && !this.vsc.active && !spot.yellowAhead
       && !spot.carLeft
       && !spot.carRight
       && this._spotterDraftHold >= 0.45
