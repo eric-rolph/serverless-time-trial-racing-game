@@ -2,7 +2,7 @@
 // the rear aero and lamp clusters come from the editable Blender assembly.
 // All static meshes enter the same deformable body before the dynamic groups.
 import * as THREE from "../vendor/three.module.js";
-import { brakeContact, travelSlip } from "./wheel-contact.js";
+import { brakeContact, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
 import { bendPoint, teamBend } from "./car-shape.js";
@@ -14237,7 +14237,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       const w = wheels?.[i];
       const sr = travelSlip(wheelState, w);
-      const loaded = brakeContact(w, i, tireLoads?.[i], partFlags);
+      // Older dash feeds contain slip and temperature alone. Only
+      // infer an airborne tyre if the feed actually measured contact.
+      const contact = w?.compression === undefined ? roadContact : brakeContact;
+      const loaded = contact(w, i, tireLoads?.[i], partFlags);
       if (loaded && i >= 2) rearSlip = Math.max(rearSlip, sr);
       const brakingFast = loaded && brake > 0 && speed * 3.6 >= 10;
       const lock = brakingFast && sr <= lockThresh;
