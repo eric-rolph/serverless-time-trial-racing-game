@@ -50,6 +50,22 @@ const ORDERS = {
   stay_out: ["v_strategy_plan_off_b"],
 };
 
+// Only replace a whole caption when the take conveys the entire call.
+// Live gaps, repairs and the direction of a warning stay in the director's text.
+const CAPTIONS = {
+  v_strategy_box_soft: { source: "pit-wall", text: "Box this lap. We're fitting softs." },
+  v_strategy_box_medium: { source: "pit-wall", text: "Box this lap. Mediums going on." },
+  v_strategy_box_hard: { source: "pit-wall", text: "Box this lap. We're going to hards." },
+  v_strategy_box_wet: { source: "pit-wall", text: "Box for full wets." },
+  v_strategy_plan_off_b: { source: "pit-wall", text: "Understood. We're staying out." },
+  v_stint_leader: { source: "engineer", text: "You've got clean air. Look after the tyres." },
+  v_stint_leader_b: { source: "engineer", text: "We're clear out front. Keep it tidy." },
+};
+
+export function recordedCaption(id) {
+  return Object.hasOwn(CAPTIONS, id) ? CAPTIONS[id] : null;
+}
+
 // Reserve space in the same order we warm it. At high decode rates the
 // optional bank must not evict a flag, even on a direct request for a cut.
 const WARM = [

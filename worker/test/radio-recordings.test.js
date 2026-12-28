@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { AIRaceManager } from "../public/js/ai-race.js";
 import { RaceEngineerDirector } from "../public/js/race-engineer.js";
 import { VoiceClips } from "../public/js/voice-clips.js";
-import { RadioRecordings } from "../public/js/radio-recordings.js";
+import { RadioRecordings, recordedCaption } from "../public/js/radio-recordings.js";
 import { RADIO } from "../public/js/radio-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
 
@@ -76,6 +76,54 @@ describe("recorded race radio", () => {
     }
     hit.add(voiceClips.select({ category: "query_box", code: "stay_out" }).id);
     expect(hit).toEqual(ids);
+  });
+
+  it("keeps the speaker and caption with the take that started, including the rotated leader line", async () => {
+    const { e, warm, takes } = rig();
+    const captions = [], heard = id => captions.push(recordedCaption(id));
+    await warm();
+    for (const line of ["box_soft", "box_medium", "box_hard", "box_wet", "stay_out"]) {
+      const ev = { code: line === "stay_out" ? line : "pit_confirm", category: "query_box", line };
+      expect(e.speakCue("Box", 3, ev, heard)).toBe(true);
+    }
+    for (let i = 0; i < 2; i++) {
+      takes.at(-1).onEnded();
+      expect(e.speakCue("Leader", 1, { code: "clean_air" }, heard)).toBe(true);
+    }
+    takes.at(-1).onEnded();
+    expect(captions.map(c => c.source)).toEqual([...Array(5).fill("pit-wall"), "engineer", "engineer"]);
+    expect(captions.map(c => c.text)).toEqual([
+      "Box this lap. We're fitting softs.",
+      "Box this lap. Mediums going on.",
+      "Box this lap. We're going to hards.",
+      "Box for full wets.",
+      "Understood. We're staying out.",
+      "You've got clean air. Look after the tyres.",
+      "We're clear out front. Keep it tidy.",
+    ]);
+    expect(recordedCaption("v_rapid_left")).toBeNull();
+    expect(recordedCaption("constructor")).toBeNull();
+  });
+
+  it("preserves the live caption for unavailable, failed, muted and text-only transmissions", async () => {
+    const { e, warm, voiceClips, audio } = rig();
+    const ev = { category: "query_box", code: "pit_confirm", line: "box_medium" };
+    const heard = vi.fn();
+    e.speakCue("Box", 3, ev, heard);
+    await warm();
+    e.cancelSpeech();
+    audio.playRadioVoiceBuffer = vi.fn(() => false);
+    expect(e.speakCue("Box", 3, ev, heard)).toBe(false);
+    expect(audio.playRadioVoiceBuffer).toHaveBeenCalledOnce();
+    audio.mix.engineer = 0;
+    e.speakCue("Box", 3, ev, heard);
+    audio.mix.engineer = 1;
+    for (const mode of ["text", "off"]) {
+      voiceClips.setMode(mode);
+      e.speakCue("Box", 3, ev, heard);
+    }
+    expect(audio.playRadioVoiceBuffer).toHaveBeenCalledOnce();
+    expect(heard).not.toHaveBeenCalled();
   });
 
   it("uses the actual next tyres in practice and replaces changed orders without a second tone", async () => {

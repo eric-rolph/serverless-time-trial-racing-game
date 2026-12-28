@@ -113,6 +113,7 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
+import { recordedCaption } from "./radio-recordings.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
 import { PadMenu } from "./pad-menu.js";
@@ -2360,16 +2361,18 @@ const engineer = new RaceEngineerDirector({
   ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
+    let caption;
     // The director owns one transmission (recording, tone or speech). The
     // caption must never trigger a second click or queue another warning.
     if (!audio.muted && !viewer && !raceReplayViewer && (!engineer.still || ev.preview)) {
-      if (engineer.voiceEnabled) engineer.speakCue(msg, ev.priority, ev);
-      else if (voiceClips.mode === "text") {
+      if (engineer.voiceEnabled) {
+        engineer.speakCue(msg, ev.priority, ev, id => { caption = recordedCaption(id); });
+      } else if (voiceClips.mode === "text") {
         const cue = voiceClips.select(ev);
         if (cue?.tone) voiceClips.play(cue.tone, ev.pan);
       }
     }
-    showRaceRadio(msg, src, {
+    showRaceRadio(caption?.text ?? msg, caption?.source ?? src, {
       code: ev.code,
       priority: ev.priority,
       pan: ev.pan,

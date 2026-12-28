@@ -1606,7 +1606,7 @@ export class RaceEngineerDirector {
    * played through Web Audio `audio.playRadioVoiceBuffer()` with LRU caching, AbortController preemption,
    * PTT squelch clicks, and -3.5 dB sidechain ducking. Gracefully falls back to speechSynthesis offline.
    */
-  speakCue(text, priority = ENGINEER_PRIORITY.COACHING, opts = null) {
+  speakCue(text, priority = ENGINEER_PRIORITY.COACHING, opts = null, onRecording = null) {
     this._spokeInEmit = true;
     const isPreview = Boolean(opts?.preview);
     if (!this.enabled || !text || this.muted || (this.still && !isPreview) || !this.voiceEnabled) return false;
@@ -1735,6 +1735,9 @@ export class RaceEngineerDirector {
         finish(false);
         if (prio >= ENGINEER_PRIORITY.PIT) this.voiceClips.play(clickCode, clickPan);
       }
+      // Only a successful synchronous start can replace the current subtitle.
+      // Neither a pending fetch nor an older call may change the next message.
+      if (started) onRecording?.(take.id);
       return Boolean(started);
     }
 
