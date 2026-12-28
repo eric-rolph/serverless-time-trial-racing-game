@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Queue this GPU measurement alone on a shared PC. One real-time Club lap,
 // one fresh Chrome context. No live referee, network opponents or replay UI.
-// node tools/solo-profile.mjs --dir dist --out solo.json [--quality low] [--check] [--native] [--trace] [--draws] [--no-shader-cache] [--late-textures]
+// node tools/solo-profile.mjs --dir dist --out solo.json [--environment development] [--quality low] [--check] [--native] [--trace] [--draws] [--no-shader-cache] [--late-textures]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -13,16 +13,18 @@ import { chromium } from "playwright";
 import { club, create, pilot } from "../worker/test/online-club.js";
 import { STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { STOCK } from "../worker/public/js/car-setup.js";
-import { assessDrive } from "./drive-report.mjs";
+import { assessDrive, testEnvironment } from "./drive-report.mjs";
 
 const { values } = parseArgs({ options: {
   dir: { type: "string", default: "public" }, out: { type: "string" },
+  environment: { type: "string" },
   trace: { type: "boolean" }, draws: { type: "boolean" }, "no-shader-cache": { type: "boolean" }, "late-textures": { type: "boolean" },
   quality: { type: "string", default: "auto" }, check: { type: "boolean" }, native: { type: "boolean" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
 assert.ok(["auto", "low", "medium", "high"].includes(values.quality));
 assert.ok(values.out, "Choose a report path with --out solo.json");
+const environment = testEnvironment(values.environment);
 if (values.draws) values.trace = true;
 const GROUP = 10, MIN_SECONDS = 65;
 
@@ -221,13 +223,19 @@ try {
   assert.equal(result.lapTicks, ref.ticks);
   assert.equal(result.stamp, ref.stamp, "browser and reference physics diverged");
   const report = result.report;
+  // The profile harness records its own context. Manual exports stay anonymous.
+  report.profile = { environment, diagnostic: !!(values.trace || values["late-textures"]), quality: values.quality,
+    camera: result.camera, chrome: browser.version(), platform: process.platform, source: values.dir,
+    layout: "club", setup: "stock", ticks: ref.ticks, finalHash: ref.stamp,
+    readyMs: result.readyMs, firstTickMs: result.firstTickMs, shaderDiskCacheDisabled: !!values["no-shader-cache"] };
   await mkdir(dirname(values.out), { recursive: true });
   await writeFile(values.out, JSON.stringify(report, null, 2) + "\n");
   if (values.trace) await writeFile(values.out + ".trace.json", JSON.stringify(result.slowSubmissions, null, 2) + "\n");
   const verdict = assessDrive(report, values.native);
   console.log(JSON.stringify({ quality: values.quality, chrome: browser.version(), camera: result.camera, readyMs: result.readyMs, firstTickMs: result.firstTickMs, draws: !!values.draws,
     shaderDiskCacheDisabled: !!values["no-shader-cache"],
-    long: result.long, delayedTextures: held.size, personVertices: result.personVertices, uploads: result.uploads, lapSeconds: ref.ticks / TICK_RATE, peakKmh: Math.round(result.peak * 3.6), report, verdict }, null, 2));
+    long: result.long, delayedTextures: held.size, personVertices: result.personVertices, uploads: result.uploads, lapSeconds: ref.ticks / TICK_RATE, peakKmh: Math.round(result.peak * 3.6),
+    report: { ...report, series: undefined }, verdict }, null, 2));
   assert.deepEqual([report.width, report.height, report.targetFps, report.mode], [1920, 1080, 60, "solo"]);
   assert.ok(report.enoughData && report.seconds >= MIN_SECONDS, "less than 65 active seconds recorded");
   if ((values.check || values.native) && verdict.status !== "pass") process.exitCode = 1;

@@ -9,10 +9,26 @@ For parallel physics, AI and animation tests, see [Run the CPU checks on GitHub]
 ## Run a check
 
 1. In the extracted game, launch **Play-Club.cmd**. To inspect a full scripted race by yourself, leave the default dry layout selected, choose **Online → Open replay**, and pick **Apex-Club-Example.json**. Follow Host and Guest around the first contact.
-2. For a frame report, choose 1920 × 1080 with a 60 fps target and drive for at least 60 active seconds. In Graphics, use **Save report** before starting another drive. The rolling window holds 16,384 foreground intervals. It excludes menus and replay. A new drive, drawing buffer size, target or race mode starts a new window.
-3. In the extracted folder run `node tools/drive-report.mjs --check --native apex-drive.json` with the saved file path. Leave off `--native` to allow adaptive resolution. There is no hardware ID, network address, player name, control tape or upload in this report. Record PC, browser, camera and settings separately.
+2. For a frame report, choose 1920 × 1080 with a 60 fps target. Keep the driving window visible, focused and uninterrupted for at least 60 active seconds. In Graphics, use **Save report** before starting another drive and before the rolling window wraps at 16,384 intervals. A new drive, drawing buffer size, target or race mode starts a new window.
+3. In the extracted folder run `node tools/drive-report.mjs --check --native apex-drive.json`. Leave off `--native` to assess adaptive resolution separately. Save each run and its CLI result. The manual export omits hardware identifiers, network addresses, driver names and inputs. It stays on the PC.
 
-The proposed 1080p gate requires at least 300 frames over 60 seconds, mean ≥59 fps, 95th percentile ≤20 ms, 99th percentile ≤33.34 ms and zero intervals above 50 ms. Native means scale 1 throughout relative to the drawing buffer. A browser animation callback measures cadence. It cannot measure physical screen refresh, input-to-photon time or how often a network peer waits. GPU timer replies are sampled asynchronously, so a peak GPU measurement and peak CPU time can represent different frames.
+### E.1 and K01 · Version 2 frame reports
+
+The CLI checks at least 300 intervals over 60 active seconds, mean ≥60 fps and 1% low ≥50 fps. It also retains the existing pacing limits of p95 ≤20 ms, p99 ≤33.34 ms and zero intervals above 50 ms. A native run requires scale 1 throughout at 1920 × 1080. Any measured reduction marks the run adaptive. Keep those results separate. A pass applies only to the captured browser callback cadence. Physical screen refresh, input-to-display delay, audio output delay and force feedback require independent instrumentation.
+
+The raw `series` arrays preserve callback intervals, main-thread work from frame start to submission, GPU samples and scale in chronological order. All times are milliseconds. Element zero corresponds to `firstFrame` in the one-based drive log. Accumulate intervals for active time. An unavailable GPU query stays null. Delayed results attach to their originating interval. The main thread can wait for the GPU, so do not sum their budgets.
+
+Compute average fps from elapsed time. Sort intervals from slowest to fastest and take the first ⌈N/100⌉ for the 1% low or ⌈N/1000⌉ for the 0.1% low. Divide 1000 by their mean milliseconds. The CLI computes p95 and p99 separately by nearest rank. Decisions use unrounded values. Startup covers intervals beginning in the first five active seconds, including any stall crossing the boundary. All startup frames also count in the full run. The automated solo profile additionally saves navigation-to-ready and navigation-to-first-driving-tick times. Manual captures omit pre-drive loading and countdown.
+
+Menus, replay, background time and transitions between unconnected frames are excluded. On resume, `series.breaks` gives the first 64 interruptions, previous frame number, reason and skipped time if known. `breakCount` counts all. Foreground stalls stay in the series. Interrupted or wrapped captures and old version 1 aggregates are incomplete for this gate. Repeat the run in one continuous window. The CLI returns 1 for a failed or incomplete requested check and 2 for inconsistent input.
+
+Use `--environment development`, `--environment windows-vm` or `--environment linux-vm` to label proxies. Use `--environment target-candidate` only on an actual i7-4790K and GTX 1080. The tool never certifies hardware. This command labels a local capture from an existing Linux VM.
+
+```sh
+node tools/drive-report.mjs --environment linux-vm --check --native run-01.json
+```
+
+Record the revision, fixture and seed, CPU, GPU, driver, OS, browser, display and refresh settings, VM details where applicable, graphics preset, camera, full physics configuration, inputs and cache state beside each run. Preserve cold and warm captures. Report each representative full grid, crowded wet start, pit, incident and online run independently. The target remains open until repeated native runs on the designated physical hardware pass each demanding case. Keep diagnostic profiling and long-session stability checks separate from short, exclusive speed measurements. Historical results below used the earlier criteria.
 
 ## What ran on the available PC
 

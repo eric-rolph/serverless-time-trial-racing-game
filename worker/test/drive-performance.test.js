@@ -104,7 +104,7 @@ it("separates target pacing from native resolution, incomplete data and invalid 
   expect(assessDrive(perf.report(meta), true)).toMatchObject({ status: "miss" });
   expect(() => assessDrive({ ...perf.report(meta), seconds: 600 })).toThrow();
   perf.add(80, 72, null, 1);
-  expect(assessDrive(perf.report(meta))).toMatchObject({ status: "miss", misses: ["no frames over 50 ms"] });
+  expect(assessDrive(perf.report(meta))).toMatchObject({ status: "miss", misses: ["at least 60 fps average", "no frames over 50 ms"] });
 });
 
 it("reports each applied input once, including catch-up groups in the same submitted frame", () => {
