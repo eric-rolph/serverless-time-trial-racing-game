@@ -24,6 +24,37 @@ test("a panel keeps four bytes of node indices per vertex with the current latti
   expect(nodeIdx.byteLength).toBe(geo.attributes.position.count * 4);
 });
 
+test("a bad contact or legacy direction leaves the body intact and usable", () => {
+  const group = new Group(), geo = new BoxGeometry(1.6, 1.5, 4.2, 5, 5, 9);
+  group.add(new Mesh(geo));
+  const shell = new Crumple(group);
+  shell.applyPointImpact([0, 0.52, 0], [NaN, 0, 1], 36, 3);
+  shell.applyPointImpact([0, Infinity, 0], [0, 0, 1], 36, 1);
+  shell.applyImpact([0, NaN, 1], 0.8);
+  shell.applyImpact([0, 0, -1], NaN);
+  expect(shell.active).toBe(false);
+  expect(shell.nodes.every(n => n.pos.equals(n.rest))).toBe(true);
+  shell.applyPointImpact([0, 0, 2.1], [0, 0, -1], 36, 1);
+  shell.update(1 / 60);
+  expect(shell.active).toBe(true);
+  expect(geo.attributes.position.array.every(Number.isFinite)).toBe(true);
+});
+
+test("a zero-weight binding cannot propagate a corrupt node to a fixed vertex", () => {
+  const group = new Group(), geo = new BoxGeometry(1.6, 1.5, 4.2, 5, 5, 9);
+  group.add(new Mesh(geo));
+  const shell = new Crumple(group);
+  const { nodeIdx, weight } = shell.bind[0];
+  const at = weight.findIndex(w => w === 0);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const vertex = Math.floor(at / 4);
+  const original = geo.attributes.position.getX(vertex);
+  for (const n of shell.nodes) n.pos.y += 0.01;
+  shell.nodes[nodeIdx[at]].pos.x = NaN;
+  shell.skin();
+  expect(geo.attributes.position.getX(vertex)).toBe(original);
+});
+
 test("each panel follows all four nodes while a fixed cockpit can still show strain", () => {
   const group = new Group(), geo = new BoxGeometry(1.6, 1.5, 4.2, 5, 5, 9);
   group.add(new Mesh(geo));

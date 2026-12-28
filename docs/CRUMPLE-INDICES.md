@@ -46,3 +46,9 @@ A separate queue-exclusive trial on the same CPU compared four in-memory prototy
 The combined version saved a mean 4.17 ms **over the entire 36-update sequence**. Nine pairs were slower. The first four averaged nearly the same and their separate medians were 41.23 ms original and 46.08 ms combined. The four-read variant alone barely changed the mean tail strike, 34.33 to 34.24 ms. Another run of that variant lost 0.74 ms on the median tail strike. Recheck the two checkout versions on an unconstrained host before drawing conclusions about speed.
 
 This CPU check does not measure in-game frame timing, the first visible impact, streaming, graphics driver stalls or input latency. Keep the native 1080p traffic and incident runs on the i7-4790K and GTX 1080 open.
+
+## Follow-up on malformed impact inputs
+
+On 2026-12-28 a pointed hit with a nonfinite normal exposed a regression in `7fe4d73`. The original mesh lost 16 mobile vertices and the first change lost 8 fixed vertices too. A zero weight multiplied by a nonfinite displacement can still produce a nonfinite coordinate. Both impact entry points now reject malformed vectors. The skin skips displacement for each zero weight while retaining independent strain.
+
+Two new tests failed before correction and all five passed after it. Both models still matched all eight valid strike cases. The optional check now requires four distinct in-range indices and positive strain weights on every vertex. The 220, 260 and 300-node controls repeated without a change in output. The preliminary timing above predates the restored zero-weight branches. Remeasure before claiming any speedup.

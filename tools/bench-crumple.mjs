@@ -52,7 +52,13 @@ function make(i, packed) {
   const size = shell.bind.reduce((sum, b) => sum + b.nodeIdx.byteLength, 0);
   assert.equal(count, shell.orig.reduce((sum, o) => sum + o.length / 3, 0) * 4);
   const indices = createHash("sha256");
-  for (const b of shell.bind) indices.update(bytes(Uint32Array.from(b.nodeIdx)));
+  for (const { nodeIdx, strainWeight } of shell.bind) {
+    for (let j = 0; j < nodeIdx.length; j++) {
+      assert(nodeIdx[j] >= 0 && nodeIdx[j] < shell.nodes.length && strainWeight[j] > 0);
+      for (let k = j - j % 4; k < j; k++) assert.notEqual(nodeIdx[j], nodeIdx[k]);
+    }
+    indices.update(bytes(Uint32Array.from(nodeIdx)));
+  }
   const key = packed ? "packed" : "fallback";
   report[owners[i]][key] = { nodes: shell.nodes.length, refs: count, bytes: size, indices: indices.digest("hex") };
   shell.rehearse();

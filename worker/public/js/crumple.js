@@ -732,6 +732,7 @@ export class Crumple {
     const px = localPos.x ?? localPos[0] ?? 0;
     const py = localPos.y ?? localPos[1] ?? 0;
     const pz = localPos.z ?? localPos[2] ?? 0;
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return;
 
     let nx = localNormal ? (localNormal.x ?? localNormal[0] ?? 0) : 0;
     let ny = localNormal ? (localNormal.y ?? localNormal[1] ?? 0) : 0;
@@ -744,6 +745,7 @@ export class Crumple {
       nLen = Math.hypot(nx, ny, nz);
       if (nLen < 1e-6) return;
     }
+    if (!Number.isFinite(nLen)) return;
     nx /= nLen;
     ny /= nLen;
     nz /= nLen;
@@ -874,13 +876,14 @@ export class Crumple {
   /** Backward-compatible broad-face crash impact. localDir is the inward crush
    *  direction in car-local space (e.g. a nose hit -> (0,0,-1)); severity ~0..1.5. */
   applyImpact(localDir, severity) {
-    if (!localDir) return;
+    if (!localDir || !Number.isFinite(severity)) return;
     _d.set(
       localDir.x ?? localDir[0] ?? 0,
       localDir.y ?? localDir[1] ?? 0,
       localDir.z ?? localDir[2] ?? 0,
     );
-    if (_d.lengthSq() < 1e-9) return;
+    const lengthSq = _d.lengthSq();
+    if (!Number.isFinite(lengthSq) || lengthSq < 1e-9) return;
     _d.normalize();
     const sev = Math.max(0, Math.min(1.5, severity));
     if (sev <= 0) return;
@@ -1257,16 +1260,22 @@ export class Crumple {
       if (needPos) {
         for (let vi = 0; vi < n; vi++) {
           const base = vi * BIND_K;
-          // Fetch all four influences once. Start at +0 as the loop did,
-          // including on immobile vertices where every weight is zero.
+          // A fixed vertex may show strain, but never read position from a
+          // zero-weight influence. Even 0 * NaN would move it off the mesh.
           const a = nodeIdx[base] * 4, b = nodeIdx[base + 1] * 4;
           const c = nodeIdx[base + 2] * 4, d = nodeIdx[base + 3] * 4;
           const wa = weight[base], wb = weight[base + 1], wc = weight[base + 2], wd = weight[base + 3];
-          let dx = 0 + wa * off[a] + wb * off[b] + wc * off[c] + wd * off[d];
-          let dy = 0 + wa * off[a + 1] + wb * off[b + 1] + wc * off[c + 1] + wd * off[d + 1];
-          let dz = 0 + wa * off[a + 2] + wb * off[b + 2] + wc * off[c + 2] + wd * off[d + 2];
-          const st = needStrain ? 0 + strainWeight[base] * off[a + 3] + strainWeight[base + 1] * off[b + 3]
-            + strainWeight[base + 2] * off[c + 3] + strainWeight[base + 3] * off[d + 3] : 0;
+          let dx = 0, dy = 0, dz = 0, st = 0;
+          if (wa !== 0) { dx += wa * off[a]; dy += wa * off[a + 1]; dz += wa * off[a + 2]; }
+          if (wb !== 0) { dx += wb * off[b]; dy += wb * off[b + 1]; dz += wb * off[b + 2]; }
+          if (wc !== 0) { dx += wc * off[c]; dy += wc * off[c + 1]; dz += wc * off[c + 2]; }
+          if (wd !== 0) { dx += wd * off[d]; dy += wd * off[d + 1]; dz += wd * off[d + 2]; }
+          if (needStrain) {
+            st += strainWeight[base] * off[a + 3];
+            st += strainWeight[base + 1] * off[b + 3];
+            st += strainWeight[base + 2] * off[c + 3];
+            st += strainWeight[base + 3] * off[d + 3];
+          }
           const v3 = vi * 3;
           if (roofed && roof[vi] > 0) {
             dx = dy = dz = 0;
