@@ -270,6 +270,8 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(f.repeatable && !f.basis && !f.silent && f.talks >= 6 && f.jump < .40,
       "take turns talking and keep the head basis, empty seats and sipping lips still");
     assert(f.facing > .22 && f.facing < 1.4 && f.alone < .75, "turn toward the speaker only with a partner present");
+    assert(f.up && f.down && f.inclination > .23 && f.up + f.down >= .87 * f.looks,
+      "look up or down at a conversation partner even when leaning forward");
     assert(f.drinks >= 4 && f.rolls >= 4 && f.meals === f.rolls, "part the lips for a bite and chew twice as the food comes away");
     assert(f.startled > 2 && f.startled < 30 && f.sustained < .02, "briefly part some lips only after a nearby incident");
     const v = report.visibility;

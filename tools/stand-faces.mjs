@@ -16,7 +16,8 @@ export async function checkFaces(probe, source) {
   const p = probe(source, `
     vec3 p,n; crowdVertex(p,n);
     float direction = gTurn + gTwist + gHeadYaw;
-    result = vec4(gCurl, gSip, gBrowse, position.y > .5 ? direction : gRecord);
+    vec3 gaze = cMy(gTwist) * cMx(gBend) * cMz(gRoll) * (cMy(gHeadYaw) * cMx(gHeadPitch))[2];
+    result = vec4(gCurl, gSip, gBrowse, position.y > .5 ? direction : -gaze.y);
   `, people.length * 3);
   const repeat = fn => people.flatMap((a, i) => Array(3).fill(fn(a, i)).flat());
   p.set("aPart", [chain, w, slot, 0]);
@@ -24,14 +25,15 @@ export async function checkFaces(probe, source) {
   p.set("iA", repeat((a, i) => [(i % 16 - 8) * .65, 1, -(i >> 4) * .83, 0]));
   p.set("iB", repeat(a => [a.seed, 0, a.flags, 1]));
   p.set("iD", [0, 0, 60, 2048 * 4097]);
-  p.set("iE", repeat(a => [0, a.paired ? 1 << 18 : 0, 0, 0]));
+  // Alternating raised and lowered partners, with and without a tilt.
+  p.set("iE", repeat((a, i) => [0, a.paired ? (1 << 18) | ((i < 24 ? i & 1 ? 5 : 11 : 8) << 19) : 0, 0, 0]));
   p.uniform("uCrowdKind", -1);
   p.uniform("uCrowdLod", 200, 300, 400, 0);
   for (let i = 0; i < 4; ++i) p.uniform("uCrowdCars[" + i + "]", 0, -9999, 0, 0);
 
   const stats = people.map(() => ({ peak: 0, sip: 0, last: 0, bites: 0, chews: 0, breath: 0 }));
   let talks = 0, basis = 0, silent = 0, jump = 0, replay = null;
-  let facing = Infinity, alone = 0;
+  let facing = Infinity, alone = 0, tilt = 0, looks = 0, up = 0, down = 0;
   for (let f = 0; f < 330; f++) {
     const t = f / 30, data = p.sample(t);
     if (f === 30) replay = data;
@@ -41,6 +43,12 @@ export async function checkFaces(probe, source) {
       state.sip = Math.max(state.sip, sip);
       const yaw = data[j + 7];
       if (a.paired && lip > .44) facing = Math.min(facing, yaw * (i & 1 ? 1 : -1));
+      if (i < 24 && lip > .44 && t >= 1 && t < 10) {
+        const direction = i & 1 ? -1 : 1, pitch = direction * data[j + 11];
+        tilt += pitch;
+        looks++;
+        if (pitch > .18) { if (i & 1) up++; else down++; }
+      }
       if (i >= 40 && i < 44) alone = Math.max(alone, Math.abs(yaw));
       if (a.food) {
         if (lip > .10 && state.last <= .10) {
@@ -78,5 +86,5 @@ export async function checkFaces(probe, source) {
     }
   }
   const startled = stats.filter(s => s.breath > .1).length;
-  return { talks, facing, alone, drinks, meals, rolls: rolls.length, basis, silent, jump, sustained, startled, repeatable };
+  return { talks, facing, alone, inclination: tilt / looks, looks, up, down, drinks, meals, rolls: rolls.length, basis, silent, jump, sustained, startled, repeatable };
 }

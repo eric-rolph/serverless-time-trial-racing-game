@@ -728,6 +728,18 @@ const F = {
 const HEADS = { HAIR: 0, CAP: 1, LONG: 2, HAT: 3, BEANIE: 4, SHAVED: 5, BACKWARDS: 6, LONG_CAP: 7 };
 
 const CHAT_PAIR = 1 << 18; // above the face and body in kinds
+// Bits 19–22 carry the angle to a neighbour's eyes. Stop at bit 22
+// because the shader adds 0.5 before converting this float to an int.
+const CHAT_PITCH = 19, CHAT_STEP = 0.11;
+const CHAT_MASK = CHAT_PAIR | (15 << CHAT_PITCH);
+function eyeLevel(r) {
+  const mode = r[6] & F.MODE, scale = r[7];
+  const neck = (HIP_H + WAIST + NECK + 0.12) * scale;
+  if (r[6] & F.WHEELS) return r[1] + 0.555 + neck;
+  if (mode === 0) return r[1] + 0.535 + neck;
+  if (mode === 2) return r[1] + 0.115 * scale + neck;
+  return r[1] + (0.845 - 0.030 * ((r[4] * 131.7) % 1)) * scale + neck;
+}
 const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags scale | iC shirt trim trousers skin | iD hair u halfLength slopes | iE seat kinds girth hat
 
 const CROWD_VERTEX = /* glsl */ `
@@ -780,6 +792,10 @@ float cHash(float a, float b) { return fract(sin(a * 12.9898 + b * 78.233) * 437
 
 // The pose of this person now. Arms: raise, open, elbow, twist, as in crowd-life.js.
 vec4 gArmL, gArmR;
+mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
+mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
+mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
+
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
 float gFile = 0.0, gBite = 0.0;
@@ -964,7 +980,10 @@ void crowdDrive(float seed, int fl, float scl) {
   float ep = t / (8.0 + 6.0 * h2) + h3 * 11.0, ef = fract(ep), eh = cHash(floor(ep), seed);
   float env = smoothstep(0.0, 0.09, ef) * (1.0 - smoothstep(0.91, 1.0, ef));
   float cEp = t / 11.0 + iB.y * 9.0, cf = fract(cEp);     // friends share iB.y, so they talk to each other
-  float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
+  // The conversation belongs to both people. The time to notice the
+  // speaker and the decision to turn back to the circuit are individual.
+  float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.024 * h4, 0.064 + 0.024 * h4, cf)
+    * (1.0 - smoothstep(0.927 - 0.023 * h8, 1.0 - 0.023 * h8, cf));
   // The case belongs to one person, including the quiet moments
   // between checking times and looking up to watch a passing car.
   bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
@@ -1501,6 +1520,18 @@ void crowdDrive(float seed, int fl, float scl) {
 #endif
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
+  // Look across the gap from this neck, not straight out of a tilted
+  // chest. Leave a small part of the side glance to the eyes.
+  float listen = chatWindow * (1.0 - max(max(stare, run), max(crouch, busy)));
+  if (listen > 0.001) {
+    int level = (int(iE.y + 0.5) >> ${CHAT_PITCH}) & 15;
+    float pitch = float(level == 0 ? 0 : level - 8) * ${CHAT_STEP};
+    float nod = 0.045 * sin(3.2 * t + h1 * 7.0) * smoothstep(0.28, 0.92, sin(t * 1.7 + 10.0 * h6));
+    float across = partner * (1.39 + 0.047 * sin(1.48 * t + h3 * 13.0)) - (bodyYaw - yaw) - gTurn - gTwist;
+    vec3 target = transpose(cMx(gBend) * cMz(gRoll)) * (cMy(across) * cMx(pitch + nod))[2];
+    gHeadYaw = mix(gHeadYaw, clamp(atan(target.x, target.z), -1.15, 1.15), listen);
+    gHeadPitch = mix(gHeadPitch, clamp(-atan(target.y, length(target.xz)), -0.85, 0.85), listen);
+  }
 #ifndef CROWD_FAR
   gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
   float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
@@ -1548,10 +1579,6 @@ void crowdDrive(float seed, int fl, float scl) {
 #endif
   gTurn += bodyYaw - yaw;
 }
-
-mat3 cMx(float a) { float c = cos(a), s = sin(a); return mat3(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c); }
-mat3 cMy(float a) { float c = cos(a), s = sin(a); return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c); }
-mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0); }
 
 // Keep the same handle angle while moving between the detailed hand
 // and its simpler stand-in. Tilt the canopy back over the carrier.
@@ -2836,7 +2863,11 @@ export function createCrowdSystem({
       if (!(r[6] & F.PERSON) || r[6] & F.BANNER) { previous = null; continue; }
       if (previous && previous.rec[5] === r[5] && !(previous.rec[6] & F.PARTNER_LEFT) && r[6] & F.PARTNER_LEFT &&
           r[13] > previous.rec[13] && r[13] - previous.rec[13] < 1.05) {
-        previous.paired = person.paired = true;
+        const d = Math.hypot(r[0] - previous.rec[0], r[2] - previous.rec[2]);
+        const angle = Math.atan2(eyeLevel(previous.rec) - eyeLevel(r), d);
+        const pitch = Math.max(-7, Math.min(7, Math.round(angle / CHAT_STEP)));
+        previous.paired = CHAT_PAIR | ((8 + pitch) << CHAT_PITCH);
+        person.paired = CHAT_PAIR | ((8 - pitch) << CHAT_PITCH);
       }
       previous = person;
     }
@@ -2844,7 +2875,7 @@ export function createCrowdSystem({
     const array = new Float32Array(Math.max(1, body.length) * REC);
     body.forEach((it, i) => array.set(it.rec, i * REC));
     assignFaces(array, body.length, REC);
-    for (let i = 0; i < body.length; ++i) if (body[i].paired) array[i * REC + 17] |= CHAT_PAIR;
+    for (let i = 0; i < body.length; ++i) if (body[i].paired) array[i * REC + 17] |= body[i].paired;
     // Loose props have their own draw and colours. Copy the owner's
     // body and conversation flags after nearby faces have been paired.
     const held = new Map();
@@ -2853,7 +2884,7 @@ export function createCrowdSystem({
       const rec = body[i].rec;
       if (!(rec[6] & (F.FLAG | F.UMBRELLA))) continue;
       const prop = held.get(rec[4]);
-      if (prop) prop.rec[17] |= array[i * REC + 17] & ((7 << 15) | CHAT_PAIR);
+      if (prop) prop.rec[17] |= array[i * REC + 17] & ((7 << 15) | CHAT_MASK);
     }
     const buffer = new THREE.InstancedInterleavedBuffer(array, REC, 1);
     const venue = { v, g, array, buffer, count: body.length, unit: null, offset: 0, props: {}, x: 0, y: 0, z: 0, r: 0 };

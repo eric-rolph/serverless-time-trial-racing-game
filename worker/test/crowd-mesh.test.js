@@ -122,6 +122,13 @@ describe("crowd-mesh", () => {
           return array[p + 5] === array[k + 5] && (array[p + FLAGS] & 65536) !== left && gap > 0 && gap < 1.05;
         });
         expect(partner).toHaveLength(1);
+        const p = partner[0], aim = (array[k + 17] >> 19) & 15;
+        expect(aim).toBeGreaterThan(0);
+        expect(aim + ((array[p + 17] >> 19) & 15)).toBe(16);
+        // A standing adult looks down to speak to a seated neighbour.
+        if ((array[k + FLAGS] & 8195) === 1 && (array[p + FLAGS] & 3) === 0 &&
+            array[k + 7] >= array[p + 7] && array[k + 1] >= array[p + 1]) expect(aim).toBeGreaterThan(8);
+        expect(Math.trunc(Math.fround(array[k + 17] + .5))).toBe(array[k + 17]);
       }
     }
   });
