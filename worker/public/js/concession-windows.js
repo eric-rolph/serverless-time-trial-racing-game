@@ -32,7 +32,9 @@ export function pickupWindow(model, at, yaw, ground) {
   // A truck has a raised galley. The open booth has no floor, and the
   // terrain can be steeper than the limit used to lean the building.
   if (!truck) staff[1] = ground(staff[0], staff[2]);
-  const customer = at(x, 0, lip + (truck ? 0.55 : 0.465));
+  // Leave room for the trailing elbow as the buyer turns away
+  // from the metal ledge, which projects beyond the truck body.
+  const customer = at(x, 0, lip + (truck ? 0.605 : 0.465));
   customer[1] = ground(customer[0], customer[2]);
   const shelf = at(x - 0.15, truck ? 1.12 : 1.025, lip + (truck ? 0.13 : -0.16));
   // Reject a step that would put one palm above the other's reach.

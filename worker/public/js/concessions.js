@@ -39,21 +39,42 @@ function palm(a, torso, side, x, y, z, amount, spread = 0.24, px = 0, py = null,
   }
 }
 
+// A flat left hand on the counter and a right hand under the tray
+// need the same roll. The wrist pivots 49 mm up the forearm from our
+// joint. Solve back from that height as the elbow changes underneath.
+function brace(a, torso, side, x, pivot, z, spread, turn = 0, clear = pivot) {
+  let y = pivot;
+  for (let i = 0; i < 4; ++i) {
+    palm(a, torso, side, x, mix(y, clear, turn), z, 1, spread);
+    forearm(a, torso, side);
+    const target = pivot - 0.049 * a.scale * along[1];
+    if (Math.abs(target - y) < 0.0002) break;
+    y = target;
+  }
+  const hand = side > 0 ? 0 : 1;
+  const roll = normal[0] * along[2] - normal[2] * along[0];
+  a.cupWrist[hand * 2] = (1 - turn) * Math.atan2(roll, normal[1]);
+  a.cupWrist[hand * 2 + 1] = (1 - turn) * Math.asin(Math.max(-1, Math.min(1, along[1])));
+  a.cupWrist[4] |= 1 << hand;
+}
+
 // Reaching past the edge is different from holding the bottom of a cup.
 // Walkers use a real tray. A short return over the rim avoids a path
 // through the wood or the other drinks as the free hand goes for stock.
-function trayPose(a, torso, tray, take, away = 0, stand = null) {
+function trayPose(a, torso, tray, take, away = 0, stand = null, reach = 0) {
   const s = Math.sin(a.yaw), c = Math.cos(a.yaw), h = a.scale;
   const across = stand ? Math.abs(s * stand.rx + c * stand.rz) : 0;
   const turn = ease(across * 1.36);
   const level = TRAY_LIFT * ease((away - 0.80) / 0.20) + 0.16 * turn + mix(a.y + 1.075 * h, a.fr[torso + 10] + 0.115 * h, 0.18);
-  const dx = 0.084 + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.36 - TRAY_BACK * away - 0.035 * turn;
+  const support = 1 - ease(reach / 0.76);
+  const dx = 0.084 - 0.069 * support + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.36 - TRAY_BACK * away - 0.035 * turn;
   tray.x = a.x + c * dx + s * dz;
   tray.y = level;
   tray.z = a.z - s * dx + c * dz;
   tray.ry = a.yaw;
   tray.placed = true;
-  palm(a, torso, 1, tray.x + c * 0.022 - s * 0.056, level - 0.070 * h, tray.z - s * 0.022 - c * 0.056, 1, -0.16);
+  const under = 0.022 + 0.072 * support;
+  palm(a, torso, 1, tray.x + c * under - s * 0.056, level - 0.070 * h, tray.z - s * under - c * 0.056, 1, -0.16);
   forearm(a, torso, 1);
   const y = normal[2] * along[0] - normal[0] * along[2];
   a.cupWrist[0] = Math.atan2(y, -normal[1]);
@@ -61,9 +82,14 @@ function trayPose(a, torso, tray, take, away = 0, stand = null) {
   a.cupWrist[4] = 1;
   tray.y += 0.049 * h * along[1];
   if (take < 1) {
-    const dxR = -0.286 + 0.105 * take - dx - 0.12 * away;
-    const dzR = -0.05 + 0.075 * take + 0.072 * away;
-    palm(a, torso, -1, tray.x + c * dxR + s * dzR, level + 0.145 * take + 0.051 * Math.sin(Math.PI * take), tray.z - s * dxR + c * dzR, 1, -0.21);
+    // Slip out sideways before turning the palm toward the order.
+    const slide = ease(reach / 0.58), rotate = ease((reach - 0.34) / 0.66);
+    const dxR = mix(-0.120 + 0.014 * turn, -0.286 + 0.105 * take - dx - (0.085 + 0.035 * rotate) * away, slide);
+    const dzR = mix(-0.072, -0.05 + 0.075 * take + (0.032 + 0.040 * rotate) * away, slide);
+    const x = tray.x + c * dxR + s * dzR, z = tray.z - s * dxR + c * dzR;
+    const clear = level + 0.145 * take + 0.051 * Math.sin(Math.PI * take);
+    if (rotate === 1) palm(a, torso, -1, x, clear, z, 1, -0.21);
+    else brace(a, torso, -1, x, tray.y - 0.0715 * h, z, mix(-0.18, -0.21, slide), rotate, clear);
   }
 }
 
@@ -82,15 +108,16 @@ function home(a, head, p, side, sip, toss, hold) {
   const booth = a.anchor?.booth;
   // Carry high and to the outside until the customer turns clear
   // of the counter, then lower the arm into the walking pose.
+  const base = mix(a.y + 1.027 * h, f[head + 10] - 0.41 * h, 0.32);
   let near = 0, aboveShelf = 0;
-  if (booth && !booth.truck) {
+  if (booth) {
     const back = Math.hypot(a.x - booth.customer[0], a.z - booth.customer[2]);
     near = (1 - ease(back / 1.16)) * ease(0.5 - 0.52 * Math.cos(a.yaw - booth.yaw));
-    aboveShelf = near * Math.min(0.185 * h, Math.max(0, booth.shelf[1] + 0.148 - a.y - 1.027 * h));
+    aboveShelf = near * Math.max(0, booth.shelf[1] + 0.105 - base);
   }
-  const carryY = mix(a.y + 1.027 * h, f[head + 10] - 0.41 * h, 0.32) + aboveShelf + 0.13 * toss * h;
-  const dx = side * (0.166 + 0.055 * toss + 0.053 * near) * h;
-  const dz = (0.307 - 0.042 * near + 0.014 * Math.sin(a.gait) * a.tread.walk + 0.117 * Math.sin(sip * Math.PI) + 0.118 * toss) * h;
+  const carryY = base + aboveShelf + 0.13 * toss * h;
+  const dx = side * (0.166 + 0.055 * toss + (booth?.truck ? -0.015 : 0.053) * near) * h;
+  const dz = (0.307 + (booth?.truck ? 0.034 : -0.042) * near + 0.014 * Math.sin(a.gait) * a.tread.walk + 0.117 * Math.sin(sip * Math.PI) + 0.118 * toss) * h;
   const x = mix(a.x + dx * c + dz * s, f[head + 9] + f[head + 3] * up + f[head + 6] * out + s * reach, sip);
   const y = mix(carryY, f[head + 10] + f[head + 4] * up + f[head + 7] * out - lift, sip);
   const z = mix(a.z - dx * s + dz * c, f[head + 11] + f[head + 5] * up + f[head + 8] * out + c * reach, sip);
@@ -145,10 +172,16 @@ function holdItem(a, torso, p, side, amount, back = 0, grip = 0.073, tray = null
   if (amount <= 0) return;
   const s = Math.sin(a.yaw), c = Math.cos(a.yaw);
   const px = s * Math.sin(p.rx), py = Math.cos(p.rx), pz = c * Math.sin(p.rx);
-  const x = p.x + grip * px + (side * 0.08 * c - 0.075 * s) * back;
+  const truckBuyer = a.sale?.counter?.truck && a.sale.buyer === a;
+  // Coming up to a high hatch, the receiving fingers pass to the side
+  // of the item until there is room to turn in around it.
+  const open = truckBuyer ? 0.155 * Math.sin(Math.PI * amount) : 0;
+  const x = p.x + grip * px + (side * 0.08 * c - 0.075 * s) * back - open * c;
   const y = p.y + grip * py + (tray ? 0.065 * Math.sin(Math.PI * amount) : 0);
-  const z = p.z + grip * pz + (-side * 0.08 * s - 0.075 * c) * back;
-  const spread = 0.34 + Math.min(0.56, Math.abs(p.rx)) + (a.sale?.counter?.truck && a.sale.buyer === a ? 0.34 * (1 - a.sale.take) : 0);
+  const z = p.z + grip * pz + (-side * 0.08 * s - 0.075 * c) * back + open * s;
+  // Keep the cuff above the raised rim until the item is clear.
+  const overRim = tray ? 0.54 * (1 - a.sale.offer) : 0;
+  const spread = 0.34 + overRim + Math.min(0.56, Math.abs(p.rx)) + (truckBuyer ? 0.34 * (1 - a.sale.take) : 0);
   palm(a, torso, side, x, y, z, amount, spread, px, py, pz);
 }
 
@@ -169,14 +202,42 @@ export function carryItem(a, torso, head, p, side, sip, toss) {
   holdItem(a, torso, p, side, 1);
 }
 
-export function counterReady(a, torso, counter) {
-  const c = Math.cos(a.yaw), s = Math.sin(a.yaw);
-  const base = counter.shelf[1], t = a.time;
-  const dx = 0.235 + 0.016 * Math.sin(t * 3.6);
-  const dz = 0.31 + 0.02 * Math.sin(t * 2.7);
-  const y = base + 0.196 + 0.014 * Math.sin(t * 4.2);
-  palm(a, torso, 1, a.x + c * dx + s * 0.02, a.y + 0.76, a.z - s * dx + c * 0.02, 1);
-  palm(a, torso, -1, a.x - c * (dx + 0.1) + s * dz, y, a.z + s * (dx + 0.1) + c * dz, 1, -0.19);
+// The elbow draws back first. That keeps the fingertips off the edge
+// as the forearm lifts, then the hand comes forward over the counter.
+function clearShelf(a, torso, counter, up, near, seller) {
+  if (near <= 0) return;
+  const P = a.fin, s = Math.sin(a.yaw), c = Math.cos(a.yaw), h = a.scale;
+  const lift = ease(up / 0.60), bend = ease((up - 0.05) / 0.64);
+  const rest = -0.126 + 0.035 * Math.sin(a.time * 1.6 + a.seed);
+  const twist = counter.truck ? -0.48 : seller ? -0.14 : 0.04;
+  P[8] = mix(P[8], mix(rest, counter.truck ? -1.06 : -0.92, lift), near);
+  P[9] = mix(P[9], mix(0.15, seller ? 0.51 : 0.30, lift), near);
+  P[10] = mix(P[10], mix(0.31, 2.57, bend), near);
+  P[19] = mix(P[19], mix(0.18, twist, lift), near);
+  // Fold the fingers back while passing the lip. At the high window,
+  // keep the elbow folded longer and lift from the shoulder.
+  if (counter.truck) {
+    const reach = ease((up - 0.58) / 0.42);
+    P[8] = mix(P[8], 0.82, reach);
+    P[9] = mix(P[9], 0.36, reach);
+    P[10] = mix(P[10], 2.57, reach);
+    P[19] = mix(P[19], 0.03, reach);
+    a.cupWrist[3] = -0.58 * lift * (1 - ease((up - 0.69) / 0.19));
+    return;
+  }
+  a.cupWrist[3] = (seller ? -0.34 : -0.24) * lift * (1 - ease((up - 0.61) / 0.23));
+  const reach = ease((up - 0.54) / 0.46);
+  const dx = (seller ? 0.345 : 0.217) * h, dz = (seller ? 0.313 : 0.256) * h;
+  palm(a, torso, -1, a.x - c * dx + s * dz, counter.shelf[1] + 0.165, a.z + s * dx + c * dz, near * reach, seller ? -0.19 : 0.24);
+}
+
+export function counterReady(a, torso, counter, up = 0) {
+  // Brace the left hand in one place even as the torso leans in.
+  const c = Math.cos(counter.yaw), s = Math.sin(counter.yaw), h = a.scale;
+  const dx = (0.243 + 0.041 * a.seed) * h, dz = 0.243 + 0.016 * a.seed;
+  const x = counter.staff[0] + c * dx + s * dz, z = counter.staff[2] - s * dx + c * dz;
+  brace(a, torso, 1, x, counter.shelf[1] + 0.058 * h, z, -0.20);
+  clearShelf(a, torso, counter, up, 1, true);
 }
 
 export function counterBuyer(a, torso, counter) {
@@ -199,7 +260,7 @@ export class Sale {
     const closed = seller ? this.pick * (1 - this.release) : this.close;
     hand[0] = 0.11 * (1 - closed);
     hand[1] = 0.05;
-    hand[2] = 0.13 + closed * 0.89;
+    hand[2] = seller && this.tray ? 0.04 + closed * 0.98 : 0.13 + closed * 0.89;
     hand[3] = 0.17 + closed * 0.96;
     hand[4] = -0.16 + closed * 0.48;
     return hand;
@@ -214,6 +275,7 @@ export class Sale {
     this.pull = this.pick = this.lift = this.offer = this.release = this.take = this.meet = this.close = 0;
     this.pace = 0.87 + staff.seed * 0.24;
     this.wait = 0.69 + buyer.seed * 0.46;
+    this.staffUp = this.buyerUp = 0;
     this.ready = false;
     this.x = this.y = this.z = 0;
     staff.sale = buyer.sale = this;
@@ -222,6 +284,9 @@ export class Sale {
   // Each step has some overlap with the next. Leave a beat for both
   // grips to close before pulling away or turning back to the stairs.
   update(t) {
+    const lead = Math.min(0.68, this.wait * this.pace);
+    this.staffUp = Math.min((t + lead) / (0.12 + lead), (3.53 - t) / 0.80);
+    this.buyerUp = (t - 0.42) / 0.80;
     this.pull = ease(t / 0.63);
     this.pick = ease((t - 0.41) / 0.28);
     this.lift = ease((t - 0.74) / 0.60);
@@ -237,9 +302,11 @@ export class Sale {
     // Pass just to the open side. Reach down through the truck window
     // so that even the shortest customer's wrist can stay under the food.
     const side = truck ? 0.015 : this.tray ? 0.060 : 0;
-    this.x = mix(a.x, b.x, truck ? 0.49 : 0.5) - side * Math.cos(a.yaw);
+    // Keep a little elbow bend for the shorter worker on the deck.
+    const pass = truck ? 0.48 - 0.033 * ease((b.scale - a.scale + 0.018) / 0.125) : 0.5;
+    this.x = mix(a.x, b.x, pass) - side * Math.cos(a.yaw);
     this.y = truck ? a.y + 0.795 + Math.min(0, b.y + 0.645 - a.y) * 0.36 : mix(a.y, b.y, 0.5) + 1.22;
-    this.z = mix(a.z, b.z, truck ? 0.49 : 0.5) + side * Math.sin(a.yaw);
+    this.z = mix(a.z, b.z, pass) + side * Math.sin(a.yaw);
     this.ready = true;
   }
 
@@ -249,8 +316,8 @@ export class Sale {
     // Let the item clear the lip first, then move the tray aside until
     // the buyer has withdrawn their hand.
     const away = ease((this.lift - 0.24) / 0.76) * (1 - ease((this.take - 0.24) / 0.76));
-    if (tray) trayPose(a, torso, tray, take, away);
-    else counterReady(a, torso, this.counter);
+    if (tray) trayPose(a, torso, tray, take, away, null, this.ready ? this.staffUp * 1.18 : 0);
+    else counterReady(a, torso, this.counter, this.staffUp);
     if (p.owner !== a.i) {
       // Finish opening the server's hand while the customer supports the item.
       if (this.release < 1) holdItem(a, torso, p, -1, 1 - this.release, this.release, tray ? 0.098 : 0.073, tray);
@@ -273,12 +340,10 @@ export class Sale {
   }
 
   receive(a, torso, head) {
-    if (this.counter && !this.tray) {
-      const d = this.counter.customer, s = Math.sin(a.yaw), c = Math.cos(a.yaw);
+    if (this.counter) {
+      const d = this.counter.customer;
       const near = 1 - ease(Math.hypot(a.x - d[0], a.z - d[2]) / 0.84);
-      const y = this.counter.shelf[1] + 0.17;
-      const dx = 0.21, dz = 0.263;
-      palm(a, torso, -1, a.x - c * dx + s * dz, y, a.z + s * dx + c * dz, near);
+      clearShelf(a, torso, this.counter, this.buyerUp, near, false);
     }
     if (!this.ready || this.meet === 0) return;
     const p = this.item;

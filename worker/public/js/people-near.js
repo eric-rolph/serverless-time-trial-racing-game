@@ -1163,7 +1163,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     // Clear it on reuse, including callers with a fixed open hand.
     pose[o + 3] = hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
     pose[o + 7] = wrist ? wrist[side * 2] : 0;
-    pose[o + 11] = wrist ? wrist[side * 2 + 1] + (side === 0 && wrist[4] ? 4 : 0) : 0;
+    pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
     pose[o + 4] = x0 + e[i + 4]; pose[o + 5] = y0 + e[i + 5]; pose[o + 6] = z0 + e[i + 6];
     pose[o + 8] = x0 + e[i + 8]; pose[o + 9] = y0 + e[i + 9]; pose[o + 10] = z0 + e[i + 10];
   }

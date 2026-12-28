@@ -167,7 +167,7 @@ function fingersAt(a, p, hand, visit) {
     forearm: a.fr.subarray(hand.right ? 60 : 48), fromElbow: 0.29,
     elbow: a.fin[hand.right ? 10 : 7], base: xyz(p),
     curl: Math.sin((hand.right ? a.rightHand : a.leftHand)[2]),
-    roll: a.cupWrist[k], bend: a.cupWrist[k + 1], palmUp: !hand.right && a.cupWrist[4],
+    roll: a.cupWrist[k], bend: a.cupWrist[k + 1], palmUp: a.cupWrist[4] & (hand.right ? 2 : 1),
   }, visit);
 }
 
@@ -190,25 +190,40 @@ function passage(a, b, item) {
   assert.ok(min > 0.004 ** 2, `hands separated by ${Math.sqrt(min)} m`);
 }
 
-// Measure against both solids in the kiosk: worktop and front panel.
-function checkShelf(a, counter) {
+// Both the steel ledge of the raised galley and the wooden counter
+// are solids. The ledge starts 55 mm closer to the customer.
+function checkShelf(a, counter, brace = false) {
   const c = Math.cos(counter.yaw), s = Math.sin(counter.yaw);
   const [x, y, z] = counter.staff;
-  let min = Infinity;
-  for (const hand of trayHands) fingersAt(a, { x, y, z }, hand, (dx, dy, dz) => {
-    const h = dy + y - counter.shelf[1], depth = s * dx + c * dz;
-    min = Math.min(min, Math.max(h, -h - 0.05, Math.abs(depth - 0.495) - 0.26),
-      Math.max(h + 0.055, -h - 1.025, Math.abs(depth - 0.425) - 0.15));
-  });
-  assert.ok(min > -0.005, `counter penetration: ${-min} m`);
+  for (const hand of trayHands) {
+    let min = Infinity, touch = 0;
+    fingersAt(a, { x, y, z }, hand, (dx, dy, dz) => {
+      const h = dy + y - counter.shelf[1], depth = s * dx + c * dz;
+      if (counter.truck) {
+        min = Math.min(min, Math.max(h, -h - 0.04, Math.abs(depth - 0.40) - 0.19),
+          Math.max(h, -h - 0.72, Math.abs(depth - 0.22) - 0.015));
+      } else {
+        min = Math.min(min, Math.max(h, -h - 0.05, Math.abs(depth - 0.495) - 0.26),
+          Math.max(h + 0.055, -h - 1.025, Math.abs(depth - 0.425) - 0.15));
+        if (depth > 0.25 && depth < 0.74 && Math.abs(h) < 0.005) ++touch;
+      }
+    });
+    assert.ok(min > -0.005, `${hand.body} inside counter by ${-min} m`);
+    if (brace && !hand.right) assert.ok(touch, `${hand.body} hand off worktop by ${min} m`);
+  }
 }
 
-function checkTray(a, tray) {
+function checkTray(a, tray, both = false) {
   const s = Math.sin(tray.ry), c = Math.cos(tray.ry);
+  let left = Infinity, right = -Infinity;
   for (const hand of trayHands) {
     let stock = Infinity, board = Infinity;
-    fingersAt(a, tray, hand, (u, y, w) => {
+    fingersAt(a, tray, hand, (u, y, w, p) => {
       const x = u * c - w * s, z = u * s + w * c, X = Math.abs(x), Z = Math.abs(z);
+      if (both && p.cuff > 0.2) {
+        if (hand.right) right = Math.max(right, x);
+        else left = Math.min(left, x);
+      }
       const cups = Math.min(Math.hypot(x - 0.008, z - 0.026), Math.hypot(x - 0.108, z + 0.060), Math.hypot(x - 0.108, z - 0.061));
       const radius = y >= 0.128 ? 0.042 : 0.033 + 0.007 * Math.max(0, (y - 0.012) / 0.116);
       stock = Math.min(stock, Math.max(cups - radius, y - 0.138, 0.012 - y));
@@ -218,9 +233,10 @@ function checkTray(a, tray) {
         Math.max(Math.abs(X - 0.188) - 0.018, Math.abs(y - 0.025) - 0.026, Z - 0.125));
     });
     assert.ok(stock >= -0.003, `${hand.body} fingers inside spare drink by ${-stock} m`);
-    if (!hand.right) assert.ok(board < 0.004, `${hand.body} palm below tray by ${board} m`);
-    assert.ok(board > (hand.right ? -0.011 : -0.004), `${hand.body} fingers inside tray by ${-board} m`);
+    if (!hand.right || both) assert.ok(board < (hand.right ? 0.005 : 0.004), `${hand.body} palm below tray by ${board} m`);
+    assert.ok(board > (hand.right ? -0.005 : -0.004), `${hand.body} fingers inside tray by ${-board} m`);
   }
+  if (both) assert.ok(left - right > 0.008, `gap between supporting palms ${left - right} m`);
 }
 
 it("keeps the service steps off the paths of walkers, leaving every second aisle open", () => {
@@ -285,19 +301,22 @@ it.each([
     assert.ok(Math.abs(matrix[offset + 5] - Math.cos(p.rx)) < 0.0001);
     if (v.phase === 0) {
       if (tray) {
-        assert.ok(norm(a.fr.subarray(69), xyz(tray)) > 0.27);
+        assert.equal(a.cupWrist[4], 3);
+        assert.ok(norm(a.fr.subarray(69), xyz(tray)) < 0.20);
         assert.ok(Math.abs(p.y - tray.y - 0.012) < 0.001);
       } else assert.ok(norm(xyz(p), booth.shelf) < 0.001);
       seen += dt;
     }
     if (tray) {
-      assert.ok(palmGap(a, tray, 1, 0.022, -0.070 * a.scale - 0.049 * a.fr[52], -0.056) < 0.01);
-      assert.equal(a.cupWrist[4], 1);
+      const dx = (a.fr[57] - tray.x) * Math.cos(tray.ry) - (a.fr[59] - tray.z) * Math.sin(tray.ry);
+      assert.ok(dx > 0.012 && dx < 0.104);
+      assert.ok(palmGap(a, tray, 1, dx, -0.070 * a.scale - 0.049 * a.fr[52], -0.056) < 0.01);
+      assert.equal(a.cupWrist[4] & 1, 1);
       if (!booth) assert.ok(railClearance(tray, cl._stands[v.stand], v.lx) > 0.005);
-      if (v.phase === 1 ? n % 4 === 0 : n % 50 === 0) checkTray(a, tray);
+      if (v.phase === 1 ? n % 4 === 0 : n % 50 === 0) checkTray(a, tray, v.phase === 0 || v.phase === 1 && sale.staffUp <= 0);
     }
-    if (booth && !tray && n % 8 === 0) {
-      checkShelf(a, booth);
+    if (booth && n % 8 === 0) {
+      if (!tray) checkShelf(a, booth, true);
       checkShelf(b, booth);
     }
     if (p.owner !== owner) {
@@ -343,6 +362,67 @@ it.each([
   assert.ok(speed < 1.9 && rate < 12, `prop ${speed} m/s, shoulder ${rate} rad/s`);
   cl.dispose();
 });
+
+// The customer can stand still before either actor reaches. Sample arms
+// at normal cadence, including the frame in which the sale releases them
+// back to the walking or standing idle pose.
+it.each([["booth", 133], ["booth", 81], ["food_truck", 65], ["food_truck", 82], ["food_truck", 86], ["aisle", 79]])(
+  "rests before and after serving at the %s without a snap through the ledge (seed %i)", (kind, seed) => {
+    const { cl, tick, dt, booth } = fixture(kind, seed, seed * 1.237, Math.sin(seed * 0.743) * 0.127);
+    assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+    const v = cl._vigs.find(v => v.active), sale = v.sale;
+    const { staff: a, buyer: b, item, tray } = sale;
+    const pose = r => [r.fin[8], r.fin[9], r.fin[10], r.fin[19], r.cupWrist[2], r.cupWrist[3]];
+    const hanging = r => {
+      assert.ok(r.fr[70] < r.y + 0.91 * r.scale);
+      assert.ok(r.fin[10] < 0.46);
+    };
+    let before = 0, after = 0, held = 0, prior = null;
+    for (let n = 0; n < 1100 && v.active; n++) {
+      tick();
+      if (!v.phase) continue;
+      const t = v.phase === 1 ? (v.t - sale.wait) * sale.pace : 4;
+      const now = [...pose(a), ...(booth ? pose(b) : [])];
+      if (prior) for (let i = 0; i < now.length; i++) {
+        const rate = Math.abs(now[i] - prior[i]) / dt;
+        assert.ok(rate < 12, `arm or wrist ${i} moves at ${rate} rad/s`);
+      }
+      prior = now;
+      if (booth && t < 0.4) hanging(b);
+      if (t < -0.68 || t >= 3.54) {
+        if (t < 0) ++before;
+        else ++after;
+        if (tray) {
+          assert.equal(a.cupWrist[4], 3);
+          if (n % 6 === 0) checkTray(a, tray, true);
+        } else hanging(a);
+      }
+      // Check the approach as well as the completed grip. A fingertip
+      // can cross the cup and come back out as the hand closes.
+      const approaching = !tray && t > -0.30 && t < 0.50 ? a
+        : booth?.truck && t > 1.25 && t < 1.98 ? b : null;
+      if (approaching && n % 2 === 0) for (const hand of hands) {
+        const { gap } = cupContact(hand, {
+          forearm: approaching.fr.subarray(60), fromElbow: 0.29, elbow: approaching.fin[10],
+          base: xyz(item), axis: [0, 1, 0], wrap: item.sub === 1, curl: Math.sin(approaching.rightHand[2]),
+          roll: approaching.cupWrist[2], bend: approaching.cupWrist[3],
+        });
+        assert.ok(gap > -0.007, `${hand.body} through item by ${-gap} m at ${t} s`);
+      }
+      if (sale.meet === 1 && !sale.release) {
+        assert.ok(a.fin[10] > 0.25 && b.fin[10] > 0.40);
+        assert.ok(palmGap(a, item) < 0.005 && palmGap(b, item) < 0.005);
+        ++held;
+      }
+      if (booth && n % 3 === 0) {
+        checkShelf(b, booth);
+        if (!tray) checkShelf(a, booth, true);
+      }
+      if (v.phase === 2 && v.t > 1.05) break;
+    }
+    assert.ok(before && after > 40 && held > 10);
+    cl.dispose();
+  });
 
 it("keeps merchandise, blocked approaches and damaged counters out of food sales", () => {
   const { cl, booth, model } = fixture("food_truck", 7);

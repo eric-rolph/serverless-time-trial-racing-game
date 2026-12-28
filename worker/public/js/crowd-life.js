@@ -7263,6 +7263,8 @@ export class CrowdLife {
     if (a.propR >= 0) { r = HANDS.GRIP; if (this._props[a.propR].attach === AT_BOTH) l = r; }
     if (a.propL >= 0) l = this._props[a.propL].kind === P_TRAY ? HANDS.PALM : HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
+    else if (a.role === R_VENDOR && a.propL >= 0 && this._props[a.propL].kind === P_TRAY && !a.panicStage && !a.dodge) r = HANDS.PALM;
+    if (a.role === R_VENDOR && a.anchor?.booth && !a.anchor.booth.truck && !a.react && !a.panicStage && !a.dodge) l = HANDS.PALM;
     const reset = a.zeroed || dt > 0.25 || (!a.posed && !a.taken);
     const wrist = reset ? 1 : 1 - Math.exp(-15 * dt), fingers = reset ? 1 : 1 - Math.exp(-11 * dt);
     this._palmPose(a, act, 0, l, dt, wrist, fingers);
@@ -7442,7 +7444,7 @@ export class CrowdLife {
     // Injury and evasion always take priority over carrying or reaching.
     if (!a.taken && !a.dodge && !a.panicStage && !a.own && !a.cast) {
       const booth = a.anchor?.booth;
-      if (a.role === R_FAN && booth && !booth.truck && !a.react) counterBuyer(a, F_TORSO, booth);
+      if (a.role === R_FAN && booth && !a.react) counterBuyer(a, F_TORSO, booth);
       if (a.sale) {
         if (a === a.sale.staff) a.sale.serve(a, F_TORSO);
         else a.sale.receive(a, F_TORSO, F_HEAD);
@@ -7461,7 +7463,7 @@ export class CrowdLife {
         // A bend in the plane of a cup uses a different axis from a wave.
         const palm = (a.mi * 2 + side) * 4;
         this._palm.array[palm] = -sg * a.cupWrist[2 * side];
-        this._palm.array[palm + 1] = (side === 0 && a.cupWrist[4] ? 0 : 4) + a.cupWrist[2 * side + 1];
+        this._palm.array[palm + 1] = (a.cupWrist[4] & (1 << side) ? 0 : 4) + a.cupWrist[2 * side + 1];
       }
       const raise = side === 0 ? P[LR] : P[RR];
       const abd = side === 0 ? P[LA] : P[RA];
