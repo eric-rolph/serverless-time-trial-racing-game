@@ -359,6 +359,7 @@ class Actor {
       this.ownWheel = w && w.visible ? { w, p: w.position.clone(), q: w.quaternion.clone() } : null;
     }
     else if (this.ownWheel) {
+      this.ownWheel.w.visible = true;
       this.ownWheel.w.position.copy(this.ownWheel.p);
       this.ownWheel.w.quaternion.copy(this.ownWheel.q);
       this.ownWheel = null;
@@ -568,6 +569,9 @@ class Actor {
     if (held) this.fig.back.compose(held.P, held.Q, this.model.scale).invert(); // he was posed in the car as the crews hold it, and it is drawn there
     this.fig.mesh.visible = true;
     const W = this.ownWheel, w = this.m.props.wheel;
+    // This mesh replaces the figure's wheel. It also leaves the shot
+    // when a marshal walks it away from the car.
+    if (W) W.w.visible = w.on;
     if (W && w.on) {
       const F = this.m.frames[AT.CAR];
       F.into(_v, w.wp);
@@ -1152,12 +1156,20 @@ class Actor {
     yield* this.turnTo(_u[0], _u[2]);
     this.mark("holds on to the car");
     this.plant(0, 0, 0.3);
-    this.hips(0.16, 0, 0.90, 0.50, 0.8);
+    // Put weight on both hands. Allow for the ground beside the car
+    // being higher or lower than the ground beneath it, and for the
+    // half-step at which the driver came to rest.
+    const pod = this.at(s * 0.60, this.podY(0.60, z), z);
+    const reach = Math.hypot(pod[0] - m.x, pod[2] - m.z);
+    const height = clamp(pod[1] - m.y + 0.16, 0.69, 0.93);
+    this.hips(0.16, clamp(0.68 - reach, -0.16, 0), height, 0.63, 0.75);
     m.bend(0.42, 0, 0, 0.8);
     m.lookAt(AT.PELVIS, 0, -0.5, 0.8, 3);
     for (let i = 0; i < 2; i++) {
-      const e = (i ? -1 : 1) * -s; // his left hand is toward the nose on the car's left side
-      m.hand(i, AT.CAR, [s * 0.60, this.podY(0.60, 0.16 + e * 0.26) + 0.008, 0.16 + e * 0.26], [-s, 0, e * 0.10], [0, -1, 0], 0.65 + 0.08 * i, { grip: "flat", pole: [s * 0.3, 0.3, e], arc: [0, 0.10, 0] });
+      // The hand target is in car coordinates. The elbow pole follows
+      // the chest. Facing in from the car's left, the left hand is forward.
+      const side = i ? -1 : 1, end = side * s, at = z + end * 0.24;
+      m.hand(i, AT.CAR, [s * 0.60, this.podY(0.60, at) + 0.012, at], [-s, -0.018, end * 0.10], [0, -1, 0], 0.65 + 0.08 * i, { grip: "brace", pole: [side, -1, 0.45], arc: [0, 0.10, 0] });
     }
     m.air.to(1.25, 0.5);
     yield 0.9;
@@ -3534,6 +3546,7 @@ export class DriverScene {
     U?.setEmptySeatShowcase?.(false);
     for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = true;
     if (W) {
+      W.w.visible = true;
       W.w.position.copy(W.p);
       W.w.quaternion.copy(W.q);
     }

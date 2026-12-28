@@ -1052,13 +1052,32 @@ export function bodyCapsules(P, x, y, z, yaw, s, out, balance = false) {
   return CAPS;
 }
 
-/** Point in the frame of the forearm, measured from the elbow before wrist roll. */
-export function inForearm(P, side, x, y, z, yaw, s, point, out) {
+function forearm(P, side, x, y, z, yaw, s, out) {
   const o = side > 0 ? 5 : 8;
   shoulderAt(P, side, x, y, z, yaw, s, out);
   rotX(F1, -P[o]); rotZ(F1, side * P[o + 1]); rotY(F1, -side * P[side > 0 ? 18 : 19]);
   move(F1, 0, -UARM, 0);
   rotX(F1, -P[o + 2]);
+}
+
+// Contact points follow the joints of the detailed glove in crew-figures.
+function fingerPoint(out, at, x, y) {
+  for (let k = 0; k < 3; k++) out[at + k] = F1[9 + k] + x * F1[k] + y * F1[3 + k];
+}
+export function gloveContacts(p, P, side, grip, out) {
+  forearm(P, side, p.x, p.y, p.z, p.yaw, p.scale, out);
+  move(F1, 0, -0.235, 0);
+  rotY(F1, -side * grip[0]); rotZ(F1, side * grip[1]);
+  fingerPoint(out, 0, -side * 0.019, -0.055);
+  move(F1, 0, -0.088, 0); rotZ(F1, -side * grip[2]);
+  fingerPoint(out, 3, -side * 0.015, -0.017);
+  move(F1, 0, -0.038, 0); rotZ(F1, -side * grip[3]);
+  fingerPoint(out, 6, -side * 0.010, -0.025);
+}
+
+/** Point in the frame of the forearm, measured from the elbow before wrist roll. */
+export function inForearm(P, side, x, y, z, yaw, s, point, out) {
+  forearm(P, side, x, y, z, yaw, s, out);
   const dx = point[0] - F1[9], dy = point[1] - F1[10], dz = point[2] - F1[11], k = 1 / (s * s);
   for (let j = 0; j < 3; ++j) {
     const a = j * 3;

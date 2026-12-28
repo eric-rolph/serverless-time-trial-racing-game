@@ -159,6 +159,23 @@ describe("nobody passes through the car, the driver or anybody else", () => {
       expect(result.faults).toEqual([]);
     }, 60000);
   }
+  it.each([[105, 5, "on its side", "arm"], [124, 8, "on wheels", "arm2"]])("keeps the doctor's bag clear during the walk on rot-916938 #%i", async (n, seed, pose, injury) => {
+    const m = await loadModules(root);
+    const track = m.parseTrack(Uint8Array.from(readFileSync(path.join(root, "assets/tracks/rot-916938/track.bin"))).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed });
+    const kind = { ...crashKind(n === 105 ? 2 : 248), pose, level: 2, hurt: HURT[injury], fire: false, worldFire: false, two: false, player: true };
+    let walking = 0, together = 0;
+    const result = measure(rig, n, { kind, seconds: 54, every: 1 / 30, each(t, dt) {
+      const scene = rig.rd.medical;
+      if (scene?.shot?.name !== "away") return;
+      walking += dt;
+      const shown = name => scene.people.find(p => p.name0 === name && p.used && p.shown && p.actor?.posed);
+      if (shown("doc")?.holds === "BAG" && shown("m2") && shown("aid")) together += dt;
+    } });
+    expect(walking).toBeGreaterThan(6);
+    expect(together / walking).toBeGreaterThan(.98);
+    expect(result.faults).toEqual([]);
+  }, 60000);
   for (const [circuit, seed, n, pose] of [["club", 6, 124, "upside down"], ["gp", 5, 111, "against a rail"], ["club", 6, 116, "on wheels"]]) {
     it(`both helpers hold the driver during the walk on ${circuit} #${n}`, async () => {
       const m = await loadModules(root);

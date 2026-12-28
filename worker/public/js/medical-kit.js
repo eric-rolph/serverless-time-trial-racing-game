@@ -7,7 +7,7 @@
  *
  * The bed's own axes: the head at -z, the feet at +z, y = 0 at the top of the mattress.
  */
-export const PARTS = ["BED", "COVER", "COLLAR", "SHAWL", "BOARD", "BAG", "SHEET", "BLOCKS", "MASK", "PIECE", "SPARK", "DRIP"];
+export const PARTS = ["BED", "COVER", "COLLAR", "BOARD", "BAG", "SHEET", "BLOCKS", "MASK", "PIECE", "SPARK", "DRIP"];
 
 const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 const srgb = (h) => [16, 8, 0].map((s) => { const c = (h >> s & 255) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
@@ -80,10 +80,10 @@ class Shape {
 // Along the bed: height of the cloth over him, how far from the middle its ridge runs (the legs), half width, how deep it hangs between the ridges.
 // Measured on the figure of the driver as he lies there, plus the thickness of a blanket.
 const LIES = [
-  [-0.95, 0.03, 0, 0.09, 0], [-0.86, 0.16, 0, 0.105, 0], [-0.76, 0.212, 0, 0.118, 0], [-0.66, 0.238, 0, 0.125, 0], [-0.57, 0.222, 0, 0.150, 0], [-0.50, 0.225, 0.02, 0.205, 0], [-0.42, 0.265, 0.06, 0.250, 0], [-0.32, 0.288, 0.08, 0.290, 0],
-  [-0.20, 0.302, 0.10, 0.318, 0], [-0.10, 0.330, 0.10, 0.322, 0], [-0.02, 0.326, 0.09, 0.285, 0], [0.05, 0.262, 0.08, 0.226, 0.004], [0.13, 0.252, 0.085, 0.212, 0.010], [0.22, 0.260, 0.092, 0.206, 0.032], [0.32, 0.268, 0.097, 0.198, 0.050],
-  [0.42, 0.280, 0.100, 0.193, 0.060], [0.50, 0.299, 0.102, 0.200, 0.066], [0.58, 0.282, 0.102, 0.190, 0.064], [0.70, 0.243, 0.100, 0.174, 0.058], [0.82, 0.221, 0.098, 0.166, 0.052], [0.895, 0.214, 0.099, 0.160, 0.055], [0.935, 0.262, 0.102, 0.168, 0.070],
-  [0.970, 0.312, 0.106, 0.176, 0.090], [1.020, 0.316, 0.106, 0.176, 0.090], [1.055, 0.215, 0.105, 0.168, 0.050], [1.080, 0.020, 0.100, 0.160, 0]];
+  [-0.95, 0.045, 0, 0.100, 0], [-0.86, 0.178, 0, 0.136, 0], [-0.76, 0.263, 0, 0.150, 0], [-0.66, 0.279, 0.01, 0.170, 0], [-0.57, 0.272, 0.015, 0.197, 0], [-0.50, 0.255, 0.03, 0.225, 0], [-0.42, 0.282, 0.065, 0.278, 0],
+  [-0.32, 0.300, 0.08, 0.316, 0], [-0.20, 0.320, 0.11, 0.352, 0], [-0.13, 0.339, 0.13, 0.357, 0], [-0.08, 0.350, 0.13, 0.351, 0], [-0.02, 0.340, 0.10, 0.302, 0], [0.05, 0.262, 0.08, 0.230, 0.004], [0.13, 0.252, 0.085, 0.221, 0.010], [0.22, 0.260, 0.092, 0.222, 0.032], [0.32, 0.269, 0.097, 0.211, 0.050],
+  [0.42, 0.282, 0.100, 0.211, 0.060], [0.50, 0.301, 0.102, 0.219, 0.066], [0.58, 0.285, 0.102, 0.204, 0.064], [0.70, 0.246, 0.100, 0.182, 0.055], [0.82, 0.226, 0.098, 0.175, 0.046], [0.895, 0.219, 0.099, 0.170, 0.049], [0.935, 0.268, 0.102, 0.184, 0.066],
+  [0.970, 0.318, 0.106, 0.198, 0.086], [1.020, 0.320, 0.106, 0.199, 0.086], [1.055, 0.218, 0.105, 0.180, 0.050], [1.080, 0.020, 0.100, 0.160, 0]];
 function lies(z, k) { // a smooth line through the table
   const n = LIES.length; if (z <= LIES[0][0]) return LIES[0][k]; if (z >= LIES[n - 1][0]) return LIES[n - 1][k];
   let i = 0; while (LIES[i + 1][0] < z) i++;
@@ -94,9 +94,12 @@ function lies(z, k) { // a smooth line through the table
 /** The surface of a blanket over him at x across the bed. It lies on him, runs down his sides and is tucked in at the edge of the mattress. */
 function over(x, z, seed = 0) {
   const H = lies(z, 1), c = lies(z, 2), W = lies(z, 3), S = lies(z, 4), a = Math.abs(x);
-  let y = a < c ? H - S * (1 - (a / c) ** 2) ** 1.4 : a < W ? H * Math.sqrt(1 - ((a - c) / (W - c)) ** 2.6) : 0;
-  const flat = 0.014 - 0.055 * smooth(0.258, 0.290, a), foot = Math.exp(-(((a - W) / 0.032) ** 2)) * 0.022; // it does not turn a sharp corner where he touches the mattress
-  y = Math.max(y, flat + foot * Math.min(1, H / 0.2));
+  // The steep sides ease out into a fold where the blanket meets the mattress.
+  const r = (a - c) / (W - c), t = Math.min(1, (r - 0.88) / 0.31);
+  let y = a < c ? H - S * (1 - (a / c) ** 2) ** 1.4 : r < 0.88 ? H * Math.sqrt(1 - r ** 2.6) : H * 0.532 * (1 - t) ** 2 * (1 + 0.84 * t);
+  const flat = 0.014 + 0.021 * smooth(0.200, 0.226, a) - 0.076 * smooth(0.263, 0.291, a), foot = Math.exp(-(((a - W) / 0.032) ** 2)) * 0.022; // it does not turn a sharp corner where he touches the mattress
+  const edge = flat + foot * Math.min(1, H / 0.2);
+  y = Math.max(y, edge) + Math.max(0, 0.04 - Math.abs(y - edge)) ** 2 / 0.16;
   const f = Math.sin(z * 27 + x * 11 + seed) * Math.sin(z * 9 - x * 23 + seed * 2) + 0.5 * Math.sin(x * 61 + z * 17 + seed), pull = Math.sin(a * 46 + 9 * z) * Math.exp(-(((z - 0.50) / 0.22) ** 2)) * smooth(0.02, 0.10, a) * (1 - smooth(0.17, 0.24, a));
   return y + 0.0036 * f + 0.0045 * pull;
 }
@@ -118,14 +121,34 @@ function build() {
   S.paint(0xe9eaec, 0.85).box(0, 0.012, -0.80, 0.20, 0.032, 0.135, 0.03); // the pillow
   // ---- the blanket over him up to his waist, turned down there, and the belts: chest, hips, below the knees
   at("COVER").paint(0x55708f, 0.93);
-  const z0 = 0.030, z1 = 1.082, HALF = 0.292;
-  S.cloth(48, 66, (u, v) => { const x = (u - 0.5) * 2 * HALF, z = z0 + (z1 - z0) * v; return [x, over(x, z), z]; }, (u, v) => 0.95 + 0.05 * Math.sin(u * 150.8) * Math.sin(v * 207.3));
-  S.paint(0xc6ced8, 0.9).cloth(48, 6, (u, v) => { const x = (u - 0.5) * 2 * (HALF + 0.002), z = z0 - 0.014 + 0.115 * v; return [x, over(x, z) + 0.013 * Math.sin(Math.PI * Math.min(1, v * 1.5 + 0.10)) + 0.003, z]; });
+  // Share the hem and the grid under both straps. If their triangles cut
+  // across different folds, a belt can disappear into the fabric at the sides.
+  const z0 = 0.117, z1 = 1.082, HALF = 0.285, rows = 56, step = (z1 - z0) / rows;
+  S.cloth(48, rows, (u, v) => { const x = (u - 0.5) * 2 * HALF, z = z0 + (z1 - z0) * v; return [x, over(x, z), z]; }, (u, v) => 0.95 + 0.05 * Math.sin(u * 150.8) * Math.sin(v * 207.3));
+  S.paint(0xc6ced8, 0.9).cloth(48, 7, (u, v) => {
+    const x = (u - 0.5) * 2 * HALF, z = 0.016 + (z0 - 0.016) * v;
+    return [x, over(x, z) + 0.015 * Math.sin(Math.PI * v) ** 2, z];
+  });
   S.paint(0x14161a, 0.6);
-  const chest = (x) => { const a = Math.abs(x); return 0.284 - 0.064 * smooth(0.10, 0.19, a) - 0.275 * smooth(0.272, 0.302, a) ** 1.2; };
-  S.cloth(44, 2, (u, v) => { const x = (u - 0.5) * 0.615; return [x, chest(x), -0.385 + (v - 0.5) * 0.05]; }, null, 0.003);
-  for (const z of [0.16, 0.68]) S.cloth(44, 2, (u, v) => { const x = (u - 0.5) * 0.612, q = z + (v - 0.5) * 0.05; return [x, over(x, q) + 0.006 - 0.022 * smooth(0.286, 0.306, Math.abs(x)), q]; }, null, 0.003);
-  S.paint(0xd23a22, 0.45); S.box(0.045, chest(0.045) + 0.010, -0.385, 0.030, 0.009, 0.027, 0.006); for (const z of [0.16, 0.68]) S.box(0.095, over(0.095, z) + 0.016, z, 0.030, 0.009, 0.027, 0.006);
+  // Follow the slope of the sternum down to the shoulders, leaving space
+  // for the upper arm when the driver gives the crowd a thumbs-up.
+  const chest = (x, z) => {
+    const a = Math.abs(x), d = z + 0.385;
+    return 0.253 + 0.46 * d - (0.053 + 0.20 * d) * smooth(0.079, 0.214, a)
+      - 0.024 * smooth(0.210, 0.267, a) - 0.245 * smooth(0.276, 0.305, a) ** 1.3;
+  };
+  S.cloth(44, 2, (u, v) => { const x = (u - 0.5) * 0.615, z = -0.385 + (v - 0.5) * 0.05; return [x, chest(x, z), z]; }, null, 0.003);
+  const belts = [z0 + 2.5 * step, z0 + 32.5 * step];
+  for (const z of belts) S.cloth(50, 3, (u, v) => {
+    const x = (u - 0.5) * 2 * HALF * 50 / 48, q = z + (v - 0.5) * 3 * step;
+    return [x, over(x, q) + 0.005 - 0.022 * smooth(HALF, 0.297, Math.abs(x)), q];
+  }, null, 0.003);
+  for (const z of [-0.385, ...belts]) {
+    const x = z < 0 ? 0.045 : 0.095, y = z < 0 ? chest(x, z) : over(x, z) + 0.005;
+    const tilt = z < 0 ? -Math.atan(0.46) : 0;
+    S.paint(0x343b47, 0.26).box(x, y + 0.007, z, 0.034, 0.008, 0.029, 0.004, tilt);
+    S.paint(0xd23a22, 0.45).box(x, y + 0.017, z + 0.010 * Math.sin(tilt), 0.019, 0.004, 0.016, 0.003, tilt);
+  }
   // ---- white, over the whole of him
   at("SHEET").paint(0xe6e7e6, 0.95);
   S.cloth(46, 84, (u, v) => { const x = (u - 0.5) * 0.74, z = -0.985 + 2.09 * v; return [x, over(x, z, 3) + 0.012 - 0.12 * (smooth(0.97, 1, v) + 1 - smooth(0, 0.03, v)), z]; });
@@ -135,19 +158,40 @@ function build() {
   cuff(0.078, -0.038, 0.038, 1.25, 2 * Math.PI - 1.25, 0.010, 0.006); cuff(0.084, -0.040, 0.036, -1.62, 1.62, 0.009, 0.016);
   S.paint(0x1a1c20, 0.8); S.cloth(12, 6, (u, v) => { const a = (u - 0.5) * 0.50, q = (v - 0.5) * 2, w = Math.sqrt(1 - q * q * 0.96); return [Math.sin(a * w) * 0.0905, -0.004 + 0.021 * q, Math.cos(a * w) * 0.0905 * 1.07 + 0.0085]; }, null, 0.002);
   S.paint(0x2c5fa8, 0.7); for (const y of [0.012, -0.022]) for (const s of [-1, 1]) S.cloth(14, 2, (u, v) => { const a = s * (0.78 + 1.30 * u); return [Math.sin(a) * 0.0915, y + (v - 0.5) * 0.017, Math.cos(a) * 0.0915 * 1.07 + 0.008]; }, null, 0.003);
-  // ---- the blanket round somebody who sits or walks: open in front
-  at("SHAWL").paint(0xcfae45, 0.24);
-  const crease = (p) => { const q = p - Math.floor(p); return 1 - 4 * Math.abs(q - 0.5); }; // a sharp fold, not a wave
-  S.cloth(84, 34, (u, v) => {
-    const a = (u - 0.5) * 5.15, f = Math.cos(a), s = Math.sin(a), k = smooth(0, 0.20, v), g = 0.020 * crease(a * 1.75 + 0.18 * Math.sin(v * 5 + a)) * (0.15 + v) + 0.0065 * crease(a * 4.1 + v * 3.7) + 0.0055 * crease(v * 7.3 - a * 2.9 + 0.3 * Math.sin(a * 3)) + 0.003 * crease(a * 9.7 - v * 11.3);
-    const w = 0.105 + 0.180 * k + 0.055 * v + g, d = (f > 0 ? 0.100 + 0.105 * k + 0.05 * v : 0.110 + 0.082 * k + 0.085 * v) + g;
-    return [s * w, 0.232 - 0.052 * smooth(0, 0.22, v) - 0.66 * v + (0.022 * crease(a * 1.75) + 0.012 * crease(a * 4.6)) * v, f * d - 0.008];
-  }, null, 0.003);
   // ---- the short board behind his back: three pairs of handles, two belts over the chest, a band over the visor. Its axes are those of his chest
   at("BOARD").paint(0xd8b21c, 0.5);
-  { const n = 26, wide = (v) => 0.205 - 0.085 * smooth(0.60, 0.74, v) - 0.02 * smooth(0.94, 1, v) - 0.015 * (1 - smooth(0, 0.06, v)), deep = (x) => -0.158 + 0.035 * Math.abs(x / 0.2) ** 3;
-    for (const d of [0, -0.014]) S.cloth(10, n, (u, v) => { const x = (u - 0.5) * 2 * wide(v); return [x, -0.44 + 0.98 * v, deep(x) + d]; }, null, 0.003); }
-  S.paint(0x15171a, 0.75); for (const s of [-1, 1]) for (const y of [-0.34, -0.12, 0.10]) S.tube([[s * 0.196, y - 0.065, -0.145], [s * 0.240, y - 0.050, -0.135], [s * 0.247, y, -0.130], [s * 0.240, y + 0.050, -0.135], [s * 0.196, y + 0.065, -0.145]], 0.0125, 8);
+  // Leave room for gloved fingers between the board and its grips.
+  // A recessed panel keeps the grips within the cockpit width.
+  {
+    const centres = [-0.34, -0.12, 0.10];
+    const width = v => {
+      const y = -0.44 + 0.98 * v;
+      const edge = 0.205 - 0.085 * smooth(0.60, 0.74, v) - 0.02 * smooth(0.94, 1, v) - 0.015 * (1 - smooth(0, 0.06, v));
+      const offset = Math.min(Math.abs(y - centres[0]), Math.abs(y - centres[1]), Math.abs(y - centres[2]));
+      return edge - 0.053 * (1 - smooth(0.050, 0.080, offset));
+    };
+    const deep = x => -0.158 + 0.035 * Math.abs(x / 0.2) ** 3;
+    for (const d of [0, -0.014]) S.cloth(8, 49, (u, v) => {
+      const x = (u - 0.5) * 2 * width(v);
+      return [x, -0.44 + 0.98 * v, deep(x) + d];
+    }, null, 0.003);
+    for (const s of [-1, 1]) S.cloth(1, 49, (u, v) => {
+      const x = s * width(v);
+      return [x, -0.44 + 0.98 * v, deep(x) - u * 0.014];
+    }, null, 0.002);
+    S.paint(0x15171a, 0.75);
+    for (const s of [-1, 1]) for (const y of centres) S.tube([
+      [s * 0.179, y - 0.085, -0.140], [s * 0.217, y - 0.082, -0.127],
+      [s * 0.233, y - 0.075, -0.122], [s * 0.237, y - 0.062, -0.120],
+      [s * 0.237, y + 0.062, -0.120], [s * 0.233, y + 0.075, -0.122],
+      [s * 0.217, y + 0.082, -0.127], [s * 0.179, y + 0.085, -0.140],
+    ], 0.0125, 8);
+    // Feet sit flush against the curved panel, enclosing the ends.
+    S.paint(0x22252a, 0.68);
+    for (const s of [-1, 1]) for (const y of centres) for (const d of [-1, 1]) {
+      S.box(s * 0.184, y + d * 0.085, -0.138, 0.021, 0.015, 0.017, 0.004, 0, -s * 0.39);
+    }
+  }
   S.paint(0xc9281c, 0.8); for (const y of [0.075, -0.115]) S.cloth(30, 2, (u, v) => { const a = (u - 0.5) * 3.9, k = Math.cos(a); return [Math.sin(a) * 0.200, y + (v - 0.5) * 0.048, k > 0 ? 0.020 + k * (y > 0 ? 0.128 : 0.120) : 0.020 + k * 0.20]; }, null, 0.003);
   S.paint(0x17191c, 0.5); for (const y of [0.075, -0.115]) S.box(0.02, y, y > 0 ? 0.152 : 0.144, 0.032, 0.026, 0.007, 0.006);
   // ---- the bag, open
@@ -156,14 +200,17 @@ function build() {
   S.paint(0xd9dde0, 0.5).box(0, 0.12, 0.151, 0.20, 0.022, 0.004, 0.003); S.box(0, 0.12, -0.151, 0.20, 0.022, 0.004, 0.003);
   S.paint(0x1b1d20, 0.8).box(0, 0.236, 0, 0.235, 0.010, 0.115, 0.008);
   S.paint(0xf1f1ee, 0.8).box(-0.12, 0.252, 0.02, 0.05, 0.02, 0.05, 0.015); S.paint(0x3f7fb4, 0.6).box(0.03, 0.255, -0.03, 0.06, 0.022, 0.035, 0.015); S.paint(0x4a9a58, 0.6).box(0.15, 0.252, 0.03, 0.035, 0.03, 0.05, 0.02);
-  // ---- foam blocks beside the head, hollow at the ear, on their base plate; one band over the forehead, one at the chin
+  // ---- foam blocks beside the head, hollow at the ear, on their base plate
   at("BLOCKS");
   for (const s of [-1, 1]) {
     S.paint(0xd9551f, 0.78).cloth(16, 12, (u, v) => { const z = -0.885 + 0.215 * u, e = Math.sin(Math.PI * u) ** 0.35 * 0.98 + 0.02, a = v * Math.PI, y = 0.028 + 0.158 * e * Math.sin(a) ** 0.55, out = -Math.cos(a), wide = 0.043 + 0.018 * (1 - Math.sin(a)), ear = out < 0 ? 0.012 * Math.exp(-(((u - 0.52) / 0.2) ** 2 + ((v - 0.28) / 0.13) ** 2)) : 0; return [s * (0.147 + (s * 0 + 1) * (out * wide * (0.55 + 0.45 * e)) + ear), y, z]; }, null, 0.004);
     S.paint(0x2a1610, 0.9).cloth(12, 3, (u, v) => { const a = u * Math.PI * 2, r = 0.026 * v; return [s * 0.1115, 0.098 + Math.sin(a) * r * 1.25, -0.772 + Math.cos(a) * r]; }, null, 0.002);
   }
   S.paint(0x24272b, 0.6).box(0, 0.024, -0.79, 0.205, 0.008, 0.125, 0.006);
-  S.paint(0x16181b, 0.7); for (const [z, top, w] of [[-0.812, 0.222, 0.030], [-0.700, 0.168, 0.026]]) S.cloth(26, 2, (u, v) => { const q = (u - 0.5) * 2, a = Math.abs(q), x = q * 0.215; return [x, a < 0.42 ? top - 0.030 * (a / 0.42) ** 2.2 : top - 0.030 - 0.018 * Math.sin((a - 0.42) / 0.58 * Math.PI) * (z < -0.75 ? 0.4 : 0) - (a > 0.86 ? (a - 0.86) * 0.9 : 0), z + (v - 0.5) * w]; }, null, 0.003);
+  // The driver still turns their head to follow the crew. Secure the blocks
+  // at the base so no fixed band crosses the moving face.
+  S.paint(0x24272b, 0.6);
+  for (const s of [-1, 1]) for (const z of [-0.84, -0.725]) S.box(s * 0.201, 0.036, z, 0.009, 0.012, 0.023, 0.004);
   // ---- oxygen: a clear mask that is mostly its green rim, and the bag below it
   at("MASK").paint(0xdfeee6, 0.35);
   S.cloth(18, 8, (u, v) => { const a = u * Math.PI * 2, r = 0.045 * Math.sqrt(1 - v * v * 0.92); return [Math.sin(a) * r, Math.cos(a) * r * 1.25 - 0.006, 0.055 * v]; }, null, 0.002);

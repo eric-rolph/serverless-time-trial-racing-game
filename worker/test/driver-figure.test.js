@@ -50,6 +50,46 @@ describe("walking", () => {
 });
 
 it("needs nothing of three to think, and three has what the drawing needs", () => { expect(typeof kit.reach === "function" || typeof kit.mix === "function").toBe(true); expect(THREE.SkinnedMesh).toBeTruthy(); });
+it("keeps the sleeves together as the driver climbs over the halo and braces", () => {
+  // Read actual skinned vertices throughout the exit. Skip sub-centimetre
+  // details whose edge ratios are dominated by small folds in the suit.
+  const d = new DriverScene({ THREE, scene: new THREE.Scene(), seed: 5, doc: null }).prepare();
+  const mesh = d.figures[0].mesh, { position, skinWeight, skinIndex } = mesh.geometry.attributes;
+  const index = mesh.geometry.index.array;
+  const sleeve = (i) => {
+    for (let j = 0; j < 3; j++) {
+      const b = skinIndex.array[4 * i + j];
+      if ((b === BONES.upperL || b === BONES.upperR) && skinWeight.array[4 * i + j]) return true;
+    }
+    return false;
+  };
+  const edges = [], point = new Map();
+  for (let k = 0; k < index.length; k++) {
+    const i = index[k], j = index[k % 3 === 2 ? k - 2 : k + 1];
+    if (!sleeve(i) && !sleeve(j)) continue;
+    const a = new THREE.Vector3().fromBufferAttribute(position, i);
+    const b = new THREE.Vector3().fromBufferAttribute(position, j);
+    const len = a.distanceTo(b);
+    if (len < .01) continue;
+    edges.push([i, j, len]);
+    point.set(i, a);
+    point.set(j, b);
+  }
+  d.begin(0, { pos: { x: 0, y: .3, z: 0 }, quat: { x: 0, y: 0, z: 0, w: 1 }, severity: 1, seed: 1 });
+  const phases = new Set();
+  let peak = 0;
+  for (let k = 0; k < 35 * 30; k++) {
+    d.update(1 / 30, null, null);
+    if (k % 4 || !mesh.visible) continue;
+    phases.add(d.actors[0].st.phase);
+    for (const [i, p] of point) mesh.getVertexPosition(i, p);
+    for (const [i, j, len] of edges) peak = Math.max(peak, point.get(i).distanceTo(point.get(j)) / len);
+  }
+  d.dispose();
+  expect(phases.has("over the halo")).toBe(true);
+  expect(phases.has("holds on to the car")).toBe(true);
+  expect(peak).toBeLessThan(2.5);
+});
 it("puts two figures in the picture and takes everything out again", () => {
   const scene = new THREE.Scene(), D = new DriverScene({ THREE, scene, seed: 1, doc: null }).prepare(); expect(scene.children.length).toBe(2);
   D.setPrewarm(true); expect(D.figures.every((f) => f.mesh.visible)).toBe(true); D.setPrewarm(false); expect(D.figures.some((f) => f.mesh.visible)).toBe(false);
@@ -66,6 +106,36 @@ it("has no triangle that joins two kinds of cloth: the seam would show every kin
   const D = new DriverScene({ THREE, scene: new THREE.Scene(), seed: 1, doc: null }).prepare(), g = D.figures[0].mesh.geometry, L = g.attributes.aLook, I = g.index; let mixed = 0;
   for (let i = 0; i < I.count; i += 3) mixed += L.getX(I.getX(i)) !== L.getX(I.getX(i + 1)) || L.getX(I.getX(i)) !== L.getX(I.getX(i + 2)); expect(mixed).toBe(0); D.dispose();
 });
+it("takes the car's own wheel out of shot with the helper and restores it on either restart", () => {
+  const scene = new THREE.Scene(), D = new DriverScene({ THREE, scene, seed: 1, doc: null }).prepare();
+  const car = new THREE.Group(), wheel = new THREE.Group();
+  wheel.name = "AR-01 / virtual wheel";
+  wheel.position.set(0, 0.365, 0.46);
+  wheel.rotation.x = 0.32;
+  const p = wheel.position.clone(), q = wheel.quaternion.clone();
+  car.add(wheel);
+  scene.add(car);
+  scene.updateMatrixWorld();
+  for (const out of [true, false]) {
+    D.begin(0, { pos: car.position, quat: car.quaternion, model: car, severity: 0.2, seed: 1 });
+    const a = D.actors[0];
+    expect(a.ownWheel.w).toBe(wheel);
+    a.m.props.wheel.on = true;
+    a.draw();
+    expect(wheel.visible).toBe(true);
+    a.m.props.wheel.on = false;
+    a.st.out = out;
+    a.draw();
+    expect(wheel.visible).toBe(false);
+    if (out) a.end();
+    D.reset();
+    expect(wheel.visible).toBe(true);
+    expect(wheel.position.equals(p)).toBe(true);
+    expect(wheel.quaternion.equals(q)).toBe(true);
+  }
+  D.dispose();
+});
+
 it("draws whoever sits in a car where the car is drawn, also when it is moved after the pose was made", () => {
   const scene = new THREE.Scene(), D = new DriverScene({ THREE, scene, seed: 1, doc: null }).prepare(), car = new THREE.Group(); car.userData.setEmptySeatShowcase = () => {}; scene.add(car);
   const place = (x, yaw) => { car.position.set(x, 0.3, 0); car.rotation.set(0, yaw, 0); car.updateMatrixWorld(true); };

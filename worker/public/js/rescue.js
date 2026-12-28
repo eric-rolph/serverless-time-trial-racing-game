@@ -643,15 +643,19 @@ class Vehicle {
       A[0] = this.spin; A[1] = k < 2 ? this.steer : 0; A[2] = 0; A[3] = 0; A[4] = w[k]; A[5] = 0;
       this._joint(B[1 + k].matrixWorld, this.root, pv[1 + k]);
     }
-    A[0] = A[3] = A[4] = 0;
-    for (let k = 0; k < 4; k++) {
-      const d = this.doors[k];
-      A[1] = (k & 1 ? 1 : -1) * (k > 1 && this.tail ? TAIL_OPEN : S.crane ? DOOR_WIDE : DOOR_OPEN) * d * d * (3 - 2 * d);
-      this._joint(B[5 + k].matrixWorld, this.body, pv[5 + k]);
-    }
+    for (let k = 0; k < 4; k++) this.poseDoor(k);
     if (S.crane) this._skinCrane();
     const c = this.mesh.boundingSphere.center;
     c.x = this.x; c.y = this.y + S.H / 2; c.z = this.z;
+  }
+  /** The crowd can move a door before the vehicle update. Pose just
+   * that leaf so a glove uses the same hinge angle as the renderer. */
+  poseDoor(k) {
+    const d = this.doors[k];
+    const angle = k > 1 && this.tail ? TAIL_OPEN : this.spec.crane ? DOOR_WIDE : DOOR_OPEN;
+    A[0] = A[2] = A[3] = A[4] = A[5] = 0;
+    A[1] = (k & 1 ? 1 : -1) * angle * d * d * (3 - 2 * d);
+    this._joint(this.bones[5 + k].matrixWorld, this.body, this.pivots[5 + k]);
   }
   /** out = parent, turned about pivot p by the angles in A[0..2] and moved by A[3..5]. */
   _joint(out, parent, p) { out.multiplyMatrices(parent, turn(this.dir._m0, p)); }

@@ -34,7 +34,7 @@ const tests = [
 ];
 const precision = v => +v.toFixed(4);
 const vec = a => Array.from(a, precision);
-const heldShots = new Set(["under the arms", "out by himself", "over the side", "away", "the blanket"]);
+const heldShots = new Set(["under the arms", "out by himself", "over the side", "away", "to the medical car"]);
 const rigs = new Map();
 function prepare(circuit) {
   if (!rigs.has(circuit)) {
@@ -60,11 +60,12 @@ function sample([circuit, n, hurt, pose, fps]) {
   const id = [circuit, n, hurt, kind.fps].join("/");
   const holds = {}, detail = {};
   let walking = 0, contact = 0, seen = 0;
+  let resting = 0, supported = 0, base = null, drift = 0;
   const result = measure(rig, n, { kind, seconds: 62, every: 1 / kind.fps, each(t, dt) {
     const M = rig.rd.medical, shot = M?.shot?.name;
     if (!M?.live || !M?.m || !heldShots.has(shot)) return;
     seen++;
-    let paired = 0;
+    let paired = 0, helpers = 0;
     for (const p of M.bodies.list) {
       const C = M.bodies.C[p.id];
       let hands = 0;
@@ -85,7 +86,21 @@ function sample([circuit, n, hurt, pose, fps]) {
           goal: vec(h.at), tip: vec(tip), shoulder: vec(shoulder), root: vec([p.x, p.y, p.z, p.yaw]),
         });
       }
-      if (hands === 2 && ["m1", "m2"].includes(p.name0) && p.used && p.shown && p.actor?.posed) ++paired;
+      if (hands && ["m1", "m2"].includes(p.name0) && p.used && p.shown && p.actor?.posed) {
+        helpers++;
+        if (hands === 2) paired++;
+      }
+    }
+    if (shot === "away" || shot === "to the medical car") {
+      assert.ok(M.m.props.helmet.on && !M.actor.st.seated && !M.hidden, id + " unexpected change of posture or helmet");
+      if (M.t > M.d - 1.6) {
+        resting += dt;
+        const stop = [M.m.x, M.m.z];
+        if (!base) base = stop;
+        drift = Math.max(drift, Math.hypot(stop[0] - base[0], stop[1] - base[1]));
+        const both = hurt === "leg" || hurt === "leg1" || hurt === "dizzy";
+        if ((both ? paired === 2 : helpers > 0) && !M.go && M.m.speed < .02) supported += dt;
+      }
     }
     if (shot === "away" && ["leg", "leg1"].includes(hurt)) {
       walking += dt;
@@ -96,20 +111,20 @@ function sample([circuit, n, hurt, pose, fps]) {
     .map(f => ({ who: f.who, what: f.what, depth: precision(f.deep), from: precision(f.from), last: precision(f.last) }));
   const gaps = Object.fromEntries(Object.entries(holds).map(([k, v]) => [k, precision(v.lost / v.held)]));
   const connected = walking > 0 ? precision(contact / walking) : null;
-  const summary = { id, seen, seconds: precision(walking), connected, gaps, hits };
+  const summary = { id, seen, seconds: precision(walking), connected, resting: precision(resting), supported: precision(supported), drift: precision(drift), gaps, hits };
   console.log(JSON.stringify(summary));
   if (process.argv.includes("--details")) console.log(JSON.stringify({ id, detail }));
   return { ...summary, holds, walking, contact };
 }
 const runs = tests.map(sample);
 assert.equal(runs.length, 20);
-assert.equal(runs.filter(r => r.holds["the blanket"]?.held).length, 19, "Missing ground treatment");
+assert.equal(runs.filter(r => r.resting > 1.4).length, tests.length, "Missing pause after escort");
 assert.ok(runs.every(x => x.seen > 0), "Missing rescue action");
 for (const r of runs) {
   assert.deepEqual(r.hits, [], r.id + " crew clearance");
   const solo = r.id.includes("/bruised/");
   const steps = [[solo ? "out by himself" : "under the arms", solo ? .04 : .20], ["over the side", .16]];
-  if (r.holds["the blanket"]) steps.push(["the blanket", .05]);
+  assert.ok(r.supported > .99 * r.resting && r.drift < .02, r.id + " lost support or moved during pause");
   for (const [name, limit] of steps) {
     const c = r.holds[name];
     assert.ok(c?.held && c.lost <= c.held * limit, r.id + " " + name);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { AT, BONES, kit } from "../public/js/driver-figure.js";
+import { AT, BONES, kit, PALM_BACK, PALM_THICK } from "../public/js/driver-figure.js";
 import { DRIVER_SLOTS, DriverScene, RADIO, _test } from "../public/js/driver-scene.js";
-import { Matrix4 } from "../public/vendor/three.module.js";
+import { Matrix4, Quaternion, Vector3 } from "../public/vendor/three.module.js";
 import { boardWay } from "../public/js/rescue-boarding.js";
 import * as models from "../public/js/rescue-models.js";
 import { DOOR_OPEN, _test as rescue } from "../public/js/rescue.js";
@@ -36,6 +36,46 @@ const inOrder = (steps, want) => { let i = -1; for (const w of want) { const k =
 const clearOf = (a) => { const f = a.m.frames[AT.CAR], h = a.carYaw, x = a.st.x - f.p[0], z = a.st.z - f.p[2]; return Math.max(Math.abs(x * Math.cos(h) - z * Math.sin(h)) - 1.03, Math.abs(x * Math.sin(h) + z * Math.cos(h)) - 2.75); }; // metres to the outline of the car on the ground
 
 describe("the usual ending", () => {
+  it("braces both hands against the sidepod without crossing the elbows or lifting a boot", () => {
+    for (const [side, hz, rise, roll] of [[1, 30, 0, 0], [-1, 60, 0, 0], [1, 60, -0.08, 0], [-1, 30, 0, 0.12]]) {
+      const world = road();
+      for (const p of world.track.center) p[0] *= side;
+      const d = new DriverScene({ ...world, seed: 5 });
+      d.begin(0, { pos: { x: 0, y: 0.30 + rise, z: 0 }, quat: TURN(0, roll), severity: 1, seed: side > 0 ? 1 : 2, condition: "ok" });
+      const a = d.actors[0], m = a.m, limbs = m.body.limbs;
+      const down = new Vector3(Math.sin(roll), -Math.cos(roll), 0);
+      let held = 0, gap = Infinity, miss = 0, lift = 0, bend = 0, tilt = 0;
+      for (let k = 0; k < 45 * hz; k++) {
+        d.update(1 / hz, null, null);
+        if (a.st.phase !== "holds on to the car") {
+          if (held) break;
+          continue;
+        }
+        if (!m.hands.every((h) => h.f === AT.CAR && h.done)) continue;
+        held++;
+        gap = Math.min(gap, side * (limbs[0].elbow[2] - limbs[1].elbow[2]));
+        for (const l of limbs) {
+          // Measure the posed glove. A target alone can lie outside the arm's reach.
+          const q = new Quaternion(...m.body.rot[l.b.hand]);
+          const fingers = new Vector3(...l.arm0).applyQuaternion(q);
+          const normal = new Vector3(...l.palm0).applyQuaternion(q);
+          const palm = new Vector3(...l.wrist).addScaledVector(fingers, PALM_BACK).addScaledVector(normal, PALM_THICK);
+          tilt = Math.max(tilt, normal.angleTo(down));
+          const local = m.frames[AT.CAR].into(new Float64Array(3), palm.toArray());
+          const forward = side * l.s;
+          miss = Math.max(miss, Math.hypot(local[0] - side * .60, local[1] - (forward > 0 ? .36 : .334), local[2] - (.16 + forward * .24)));
+          bend = Math.max(bend, fingers.angleTo(new Vector3(...l.wrist).sub(new Vector3(...l.elbow))));
+          lift = Math.max(lift, Math.abs(l.sole[1]));
+        }
+      }
+      expect(held / hz).toBeGreaterThan(2.6);
+      expect(gap).toBeGreaterThan(.38);
+      expect(miss).toBeLessThan(.012);
+      expect(bend).toBeLessThan(1.45);
+      expect(tilt).toBeLessThan(.15);
+      expect(lift).toBeLessThan(.01);
+    }
+  });
   it("does everything a driver does, in that order, and puts the wheel back", () => {
     for (let seed = 1; seed <= 8; seed++) {
       const r = play({ seed }, { until: 60 });

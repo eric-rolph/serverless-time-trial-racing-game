@@ -43,6 +43,18 @@ export const HANDS = Object.freeze({
 });
 const HAND_LIST = Object.values(HANDS);
 
+// The three marshal gloves have different distances from the base of
+// the thumb to the knuckles. Wrap the fingers behind the narrow wheel
+// handles while the opposing thumb stays on the button side.
+export function wheelGrip(body, lift, out) {
+  const broad = body === OLDER, slim = body === WOMAN;
+  out[0] = -0.22 - (broad ? 0.18 : 0.42) * lift;
+  out[1] = (slim ? 0.14 : broad ? -0.02 : 0.06) - (broad ? 0.15 : 0.08) * lift;
+  out[2] = broad ? 0.58 - 0.14 * lift : 0.50 + 0.58 * lift;
+  out[3] = slim ? 0.74 - 0.24 * lift : broad ? 1 + 0.60 * lift : 1;
+  out[4] = broad ? 1.20 - 0.65 * lift : 1.40 - 0.30 * lift;
+}
+
 // middle of the eyes (x, y), half width and half height of the opening, in the standing body; how light and wide the face may vary
 const EYES = [[0.0317, 1.5950, 0.0140, 0.0058], [0.0295, 1.5985, 0.0145, 0.0068], [0.0328, 1.5867, 0.0145, 0.0062], [0.0303, 1.5922, 0.0140, 0.0062], [0.0320, 1.5813, 0.0140, 0.0058],
   [0.0320, 1.5887, 0.0140, 0.0058], [0.0310, 1.5877, 0.0145, 0.0060], [0.0315, 1.5873, 0.0140, 0.0060]];
@@ -257,6 +269,7 @@ export function unfold(buffer) {
     v0 += n; i0 += m;
   }
   shoes(position, skin, weight);
+  gloves(position, skin, weight, info);
   return { position, normal, uv, skin, weight, info, index, parts };
 }
 
@@ -270,6 +283,57 @@ function shoes(position, skin, weight) {
       if (a < 0) continue;
       if (b < 0) { if (share < 0.5) continue; skin[v + a] = foot; continue; }
       const n = Math.round(weight[v + a] * share); weight[v + a] -= n; weight[v + b] += n;
+    }
+  }
+}
+
+// A closed grip used to pull whole panels of the glove straight across
+// two bent joints. Blend along the back of each finger and feather the
+// web of the thumb. Keep the palm pads and the sleeve cuff independent.
+function gloves(position, skin, weight, info) {
+  const rest = standing(), w = new Float64Array(4);
+  const share = (lo, hi, d) => {
+    const t = clamp((d - lo) / (hi - lo), 0, 1);
+    return t * (0.35 + 0.65 * t * (3 - 2 * t));
+  };
+  for (let q = 0; q < skin.length; q += 4) {
+    // Ignore one-byte rounding remnants from unrelated joints on the
+    // back of the glove. Never remap a wrist that blends into a sleeve.
+    const total = info[q + 3];
+    if (total < 242) continue;
+    const left = skin[q] < B_ARM + SIDE;
+    const wrist = B_ARM + 4 + (left ? 0 : SIDE), b = 12 * wrist;
+    const u = position[q] / 4096, v = position[q + 1] / 4096, z = position[q + 2] / 4096;
+    const d = -(rest[b + 10] + rest[b + 1] * u + rest[b + 4] * v + rest[b + 7] * z);
+    if (d <= 0.027) continue;
+    const x = (left ? 1 : -1) * (rest[b + 9] + rest[b] * u + rest[b + 3] * v + rest[b + 6] * z);
+    const side = rest[b + 11] + rest[b + 2] * u + rest[b + 5] * v + rest[b + 8] * z;
+    w.fill(0);
+    for (let j = q; j < q + 4; j++) if (skin[j] >= wrist && skin[j] < wrist + 4) w[skin[j] - wrist] += weight[j];
+    const back = smooth(-0.014, 0.017, x) * smooth(0.027, 0.060, d);
+    // Ease off over the pad at the base of the thumb. It must stay
+    // planted as the thumb comes round the rim of a wheel.
+    const pad = (1 - smooth(0.080, 0.130, d)) * smooth(0.15, 0.55, w[0] / 255);
+    const web = 0.90 * Math.max(smooth(0.003, 0.050, side), 0.90 * w[3] / 255) *
+      smooth(0.045, 0.084, d) * (1 - 0.80 * pad);
+    if (!(back || web)) continue;
+    const old = total - w[3], blend = back + web - back * web;
+    const thumb = 255 * smooth(-0.024, 0.030, side) * (1 - smooth(0.065, 0.15, d)) * (1 - smooth(-0.046, 0.047, x));
+    w[3] += web * (thumb - w[3]);
+    const base = share(0.022, 0.188, d), end = share(0.068, 0.226, d);
+    const keep = old ? (1 - blend) * (255 - w[3]) / old : 0, add = (old ? blend : 1) * (255 - w[3]);
+    w[0] = w[0] * keep + add * (1 - base);
+    w[1] = w[1] * keep + add * (base - end);
+    w[2] = w[2] * keep + add * end;
+    // Preserve the packed format, with the dominant bone first.
+    info[q + 3] = 255;
+    let leftOver = 255;
+    for (let j = q; j < q + 4; j++) {
+      let i = 0;
+      for (let k = 1; k < 4; k++) if (w[k] > w[i]) i = k;
+      skin[j] = wrist + i;
+      weight[j] = j < q + 3 ? Math.min(leftOver, Math.round(w[i])) : leftOver;
+      leftOver -= weight[j]; w[i] = -1;
     }
   }
 }

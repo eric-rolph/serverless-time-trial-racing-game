@@ -564,6 +564,12 @@ To reproduce, run the two glove suites in [Simulation checks](SIMULATION-CHECKS.
 
 A rescuer changing speed keeps the same foot arc until the boot lands. `worker/test/gait-crossing.test.js` varies the pace across the shuffle threshold on level ground and a slope, forward and backward at 30, 48, 60 and 120 Hz. It checks foot height, pitch and movement during ground contact.
 
+## Hand contact during rescue
+
+Run `node tools/rescue-grips.mjs results.json --every-frame` through the shared queue. Use a fresh output path each time. The five rescues include a steering wheel handoff, a hydraulic cutter, a panel being lifted away, a transfer to the board and the ambulance doors. The report separates the nearest vertex of a posed glove from the wrist's animation target. A small distance alone cannot tell which side of the glove the bar is on. The board check also measures how far the bar sits inside the curl and how much clearance it has from the back of the glove.
+
+Replace `--every-frame` with `--assisted` to check a supported exit. Watch the elbow as the leading hand releases the rail, passes the driver's knee and takes the sleeve. Use `--banks` to check the load on the two sides of the cockpit at different frame rates. In particular, a high shoulder and low foot on opposite sides of the car can leave the near bearer's elbow in the head supporter's path. A successful run covers the named holds and sampled postures. The distances do not exclude short intersections elsewhere.
+
 ## Officials at the car and the Turn 6 signal
 
 For a wall-side check run `node tools/medic_wall.mjs` from the project root. It places a car at 45 positions and angles on the inside of the covered tyre stacks on rot-916938. It checks the fascia and individual stacks, sustained body contacts and whether everyone arrived with a gaze target. Use `--root` with another checkout to compare the same impacts. On 28c5e29, five cases had sustained intersections and six were missing crew. The revised approach cleared all 45. This is an arrival check at 30 Hz. It cannot rule out momentary contact later in a rescue.

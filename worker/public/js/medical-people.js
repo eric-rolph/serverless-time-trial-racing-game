@@ -55,7 +55,7 @@ const Q0 = [0, 0, 0], _s = new Float64Array(3), LONG = 0.545, MOST = [[-0.25, 1.
 
 /** One hand: where it goes, and from which angles of the arm it set out. */
 class Hand {
-  constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.glove = new Float32Array(5); this.opening = new Float32Array(5); this.clear(); }
+  constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.drawn = new Float32Array(4); this.glove = new Float32Array(5); this.opening = new Float32Array(5); this.clear(); }
   clear() { this.posed = this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
 }
 
@@ -73,11 +73,12 @@ export class Person {
   clear() {
     this.supportsShoulder = this.besideSill = false;
     this.openKnee = 0;
+    this.reachStep = 0.46;
     this.actor = null; this.used = false; this.shown = true; this.seed = 0; this.scale = 1;
     this.x = this.z = this.y = this.yaw = 0; this.sx = this.sz = 0; this.up = 0; this.t = 0; this.offX = this.offZ = 0; // off: how far others have pushed him from his place
     this.wayN = this.wayI = 0; this.v = 0; this.vmax = 1.3; this.want = 0; this.turned = true; this.back = false; this.onEnd = null;
     this.gait = 0; this.legs = 0; this.turn = 0;
-    this.anew = true; this.dt = 0; this.hung = [0, 0]; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
+    this.anew = true; this.dt = 0; this.poseT = this.poseD = 1; this.free = true; this.still = 0; this.kneel = 0; this.life = "wait";
     this.signal = 0; this._signalAt = 0; this.signalRoll = 0.82;
     this.balance = this.looking = false; this.lookFn = null; this.ly = this.lp = 0; this.lookW = 0;
     this.help = [0, 0, 0]; this.aid = [0, 0, 0]; // bend, turn and crouch that bring the hands to where they are wanted
@@ -87,7 +88,7 @@ export class Person {
   join(a, seed) { this.actor = a; this.seed = seed; this.scale = a ? a.scale : 1; this.t = seed * 7.3 % 11; return this; }
 
   // ---- orders. Seconds are how long the change takes; 0: at once
-  at(x, z, yaw = this.yaw) { this.x = x; this.z = z; this.offX = this.offZ = 0; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.shut = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
+  at(x, z, yaw = this.yaw) { this.reachStep = 0.46; this.x = x; this.z = z; this.offX = this.offZ = 0; this.yaw = this.want = yaw; this.wayN = 0; this.v = 0; this.legs = 0; this.up = 0; this.onCar = false; this.shut = false; this.back = false; this.onEnd = null; this.shown = true; return this; }
   pose(name, d = 0.6, more = null) {
     const T = typeof name === "string" ? POSES[name] : name;
     if (d <= 0) { this.a0.set(T); this.a1.set(T); } else { this.a0.set(this.P); this.a1.set(T); const u = this.help, A = this.a0; A[SB] -= u[0]; A[SY] -= u[1]; A[HL] -= u[2]; A[HR] -= u[2]; A[KL] -= u[2] * 2; A[KR] -= u[2] * 2; }
@@ -257,7 +258,21 @@ export class Person {
       h.miss = h.on ? armTo(Q, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, h.at[0], h.at[1], h.at[2], h.twist) : 0;
       if (h.t < 1) h.t = Math.min(1, h.t + dt / h.d);
       const k = ease(h.t), fold = h.t < 1 ? Math.sin(Math.PI * k) * clamp(Math.abs(before(Q[A[0]]) - before(h.from[0])) - 0.35, 0, 0.8) * clamp(1.6 - h.from[2] - Math.max(0, Q[A[2]]) * 0.5, 0, 1) : 0; // up along the body and then out, not in one stiff arc
-      for (let c = 0; c < 4; c++) { const e = A[c]; const f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]); P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q; if (c === 0) P[e] = Math.max(P[e], -1.05); else if (c === 2) P[e] = Math.min(P[e], 2.55); if (!snap) { const most = (c === 2 ? 13 : 10) * dt, d = c === 1 || c === 2 ? P[e] - h.now[c] : wrap(P[e] - h.now[c]); if (Math.abs(d) > most) P[e] = h.now[c] + Math.sign(d) * most; } h.now[c] = P[e]; } // an elbow that has to change sides swings over
+      // When the open hand clears the hoop, shoulder roll and swing
+      // turn together. Leave some speed in reserve for the moving torso.
+      const rate = h.fn?.turnRate ?? 10;
+      for (let c = 0; c < 4; c++) {
+        const e = A[c], f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]);
+        P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q;
+        if (c === 0) P[e] = Math.max(P[e], -1.05);
+        else if (c === 2) P[e] = Math.min(P[e], 2.55);
+        if (!snap) {
+          const most = (c === 2 ? 13 : rate) * dt, delta = P[e] - h.now[c];
+          const step = c === 1 || c === 2 ? delta : wrap(delta);
+          if (Math.abs(step) > most) P[e] = h.now[c] + Math.sign(step) * most;
+        }
+        h.now[c] = P[e];
+      }
     }
     room.out(this);
   }
@@ -300,7 +315,8 @@ export class Person {
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i]; if (!h.on) continue;
       shoulderAt(P, i ? -1 : 1, this.x + dx, this.y, this.z + dz, this.yaw, this.scale, _s);
-      const d = Math.hypot(h.at[0] - _s[0], h.at[1] - _s[1], h.at[2] - _s[2]) - LONG * this.scale; if (d > 0) c += 60 * d * d + 0.8 * d;
+      const d = Math.hypot(h.at[0] - _s[0], h.at[1] - _s[1], h.at[2] - _s[2]) - (h.fn?.handle?.reach ?? LONG) * this.scale;
+      if (d > 0) c += 60 * d * d + 0.8 * d;
     }
     if (room && c < top) { const d = room.inside(this, P, this.x + dx, this.z + dz); c += 5 * d + 45 * d * d; }
     P[SB] = b; P[SY] = y; P[HL] = l; P[KL] = k; P[HR] = r; P[KR] = n;
@@ -320,7 +336,7 @@ export class Person {
         if (snap && S && any) { // a rough look round first: nearer or farther, more or less bent
           const s = Math.sin(this.yaw), c = Math.cos(this.yaw), b0 = P[SB]; let pick = null;
           for (const f of this.up ? [0] : [0, 0.08, 0.16, 0.24, -0.10, -0.2]) for (const b of [0.2, 0.5, 0.8, 1.05, 1.25]) {
-            const dx = s * f, dz = c * f; if (f && (Math.hypot(this.sx + dx, this.sz + dz) > 0.46 || room.keeps && !room.keeps(this.x + dx, this.z + dz))) continue;
+            const dx = s * f, dz = c * f; if (f && (Math.hypot(this.sx + dx, this.sz + dz) > this.reachStep || room.keeps && !room.keeps(this.x + dx, this.z + dz))) continue;
             Q0[0] = b - b0; Q0[1] = q[1]; Q0[2] = 0; const v = this._cost(Q0, dx, dz, S, best); if (v < best - 1e-5) { best = v; pick = [Q0[0], dx, dz]; }
           }
           if (pick) { q[0] = pick[0]; q[2] = 0; this.x += pick[1]; this.z += pick[2]; this.sx += pick[1]; this.sz += pick[2]; }
@@ -331,7 +347,7 @@ export class Person {
             const c = this._cost(q, 0, 0, tight ? S : null, best); if (c < best - 1e-6) { best = c; break; } q[k] = was;
           } }
           if (snap && S) for (let a = 0; a < 6; a++) { // a better place to stand
-            const dx = Math.sin(a * 1.0472) * s * 0.5, dz = Math.cos(a * 1.0472) * s * 0.5, far = Math.hypot(this.sx + dx, this.sz + dz); if (far > (this.up ? 0.09 : 0.46) || room.keeps && !room.keeps(this.x + dx, this.z + dz)) continue;
+            const dx = Math.sin(a * 1.0472) * s * 0.5, dz = Math.cos(a * 1.0472) * s * 0.5, far = Math.hypot(this.sx + dx, this.sz + dz); if (far > (this.up ? 0.09 : this.reachStep) || room.keeps && !room.keeps(this.x + dx, this.z + dz)) continue;
             const c = this._cost(q, dx, dz, S, best); if (c < best - 1e-5) { best = c; this.x += dx; this.z += dz; this.sx += dx; this.sz += dz; }
           }
         }
@@ -357,12 +373,26 @@ export class Person {
   }
   shoulder(i, out) { shoulderAt(this.P, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, out); return out; }
 
+  /** How far the arm can turn about its own axis in this frame. */
+  twist(i, dt) {
+    const A = ARMS[i], P = this.P, was = this.hands[i].drawn;
+    const r = (P[A[0]] - was[0]) * 0.5, out = P[A[1]];
+    // As the arm reaches sideways, raising it and turning it can be
+    // the very same rotation. Take the twist of the relative frame
+    // about local Y, so a change of angles alone never spins the glove.
+    const spin = 2 * Math.atan2(Math.sin(r) * Math.sin((out + was[1]) * 0.5),
+      Math.cos(r) * Math.cos((out - was[1]) * 0.5));
+    const angle = wrap(P[A[3]] - was[3] - spin), limit = 10 * dt;
+    return Math.abs(angle) > limit ? wrap(P[A[3]] - angle + Math.sign(angle) * limit) : P[A[3]];
+  }
+
   /** For the actor of crowd-life.js: the angles, mirrored if the scene is. */
   write(O, mirrored) {
     const P = this.P;
     for (let i = 0; i < 2; i++) { // at the end of a straight arm a hand turns over, it does not flip
-      const e = ARMS[i][3], d = wrap(P[e] - this.hung[i]), most = 10 * this.dt; if (!this.anew && P[ARMS[i][2]] < 0.35 && Math.abs(d) > most) P[e] = this.hung[i] + Math.sign(d) * most;
-      this.hung[i] = P[e];
+      const A = ARMS[i], h = this.hands[i];
+      if (!this.anew && P[A[2]] < 0.35) P[A[3]] = this.twist(i, this.dt);
+      for (let k = 0; k < 4; k++) h.drawn[k] = P[A[k]];
     }
     this.anew = false;
     O.set(P);

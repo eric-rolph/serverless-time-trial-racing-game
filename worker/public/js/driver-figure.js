@@ -929,7 +929,7 @@ class Prop { constructor() {
   } }
 
 /** Hand shapes: other fingers, index finger, thumb (0 straight, 1 closed), shoulder raised. */
-export const GRIP = Object.freeze({ open: [0.06, 0.04, 0.05, 0], soft: [0.30, 0.22, 0.30, 0], hold: [0.62, 0.58, 0.55, 0], fist: [0.97, 0.97, 0.85, 0], flat: [0.0, 0.0, 0.15, 0], thumb: [1, 1, -0.55, 0], one: [0.95, 0.02, 0.8, 0], bar: [0.60, 0.60, 0.45, 0], tips: [0.42, 0.40, 0.5, 0] });
+export const GRIP = Object.freeze({ open: [0.06, 0.04, 0.05, 0], soft: [0.30, 0.22, 0.30, 0], hold: [0.62, 0.58, 0.55, 0], fist: [0.97, 0.97, 0.85, 0], flat: [0.0, 0.0, 0.15, 0], brace: [0, 0, -0.26, 0], thumb: [1, 1, -0.55, 0], one: [0.95, 0.02, 0.8, 0], bar: [0.60, 0.60, 0.45, 0], tips: [0.42, 0.40, 0.5, 0] });
 const STAND = 0.982, HIP_W = 0.098, TOE_OUT = 0.13;
 const HANG = [V(0.050, -0.592, 0.045), V(-0.050, -0.592, 0.045)];
 const PROPS = ["wheel", "headrest", "helmet", "cloth", "gloveL", "gloveR"], PROP_AT = [AT.WHEEL, AT.REST, AT.HELMET, AT.CLOTH, AT.GLOVE_L, AT.GLOVE_R], GLOVES = ["gloveL", "gloveR"];
