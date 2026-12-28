@@ -57,12 +57,49 @@ describe.each([30, 60, 144])("contact effects at %i Hz", (hz) => {
       return spawn.mock.calls.length;
     };
     const dry = count(0), wet = count(1);
-    expect(dry).toBeGreaterThanOrEqual(15);
-    expect(dry).toBeLessThanOrEqual(16);
-    expect(wet).toBeLessThan(dry);
-    expect(wet).toBeGreaterThan(0);
+    // A two-thirds contact produces 54 × (2/3)² chips per second.
+    // At exact whole numbers the accumulator can carry one to the next tick.
+    expect(dry).toBeGreaterThanOrEqual(23);
+    expect(dry).toBeLessThanOrEqual(24);
+    expect(wet).toBe(7);
     step(hz, { frozen: true });
     expect(fx.plankContact).toBe(0);
+  });
+
+  it("fans a brief strike across the line of travel without repeating on each suspension stroke", () => {
+    // Travel along X so a fan fixed to the world Z axis cannot pass both cases.
+    const velocity = [];
+    const emit = RaceEffects.prototype._spawnSpark;
+    spawn.mockImplementation(function (p, v, ...rest) {
+      velocity.push([v.x, v.y, v.z]);
+      return emit.call(this, p, v, ...rest);
+    });
+    const strike = () => {
+      for (const wheel of state.wheels) wheel.compression = .125;
+      car.position.y = .201;
+      velocity.length = 0;
+      step(hz);
+      return velocity.length;
+    };
+    const clear = () => {
+      car.position.y = .3;
+      for (const wheel of state.wheels) wheel.compression = .050;
+      step(hz);
+    };
+    state.linVel = [70, 0, 0];
+    clear();
+    const n = strike();
+    expect(n).toBe(11 + Math.floor(54 / hz));
+    expect(velocity.every(([x, y, z]) => x > 18 && x < 50 && y > 0 && y < 2.4 && Math.abs(z) < 7.2)).toBe(true);
+    expect(velocity.some(([, , z]) => z > 1.2)).toBe(true);
+    expect(velocity.some(([, , z]) => z < -1.2)).toBe(true);
+    clear();
+    expect(strike()).toBe(Math.floor(54 / hz));
+    for (let i = 0; i < Math.ceil(.23 * hz); i++) clear();
+    state.linVel = [0, 0, -70];
+    expect(strike()).toBe(n);
+    expect(velocity.every(([x, , z]) => Math.abs(x) < 7.2 && z < -18 && z > -50)).toBe(true);
+    expect(velocity.some(([x]) => Math.abs(x) > 2.5)).toBe(true);
   });
 
   it("rejects soft ground, wheel lift, vertical motion and a suspended floor", () => {
@@ -109,8 +146,7 @@ describe.each([30, 60, 144])("contact effects at %i Hz", (hz) => {
     }
     expect(spawn).not.toHaveBeenCalled();
     for (let i = 0; i < hz; i++) step(hz);
-    expect(spawn.mock.calls.length).toBeGreaterThanOrEqual(24);
-    expect(spawn.mock.calls.length).toBeLessThanOrEqual(26);
+    expect(spawn.mock.calls.length).toBe(37);
     expect(fx._sparkPool.filter(p => p.alive).every(p => p.pos.y < 0.25 && p.vel.z > 0)).toBe(true);
   });
 

@@ -5107,12 +5107,17 @@ export class RaceEffects {
 
   // A hot chip keeps a fraction of the car's world velocity. Throwing it
   // backwards in world space makes the chase camera see twice the speed.
-  _roadSparks(pos, groundY, vx, vz, intensity, count) {
+  _roadSparks(pos, groundY, vx, vz, intensity, count, skid = false) {
+    const invSpeed = skid ? 1 / Math.max(1, Math.hypot(vx, vz)) : 0;
     for (let k = 0; k < count; k++) {
-      const carry = 0.42 + Math.random() * 0.32;
+      // Across the contact patch, flakes thrown clear of the diffuser
+      // spread sideways. They still move forward relative to the road.
+      const carry = (skid ? 0.29 : 0.42) + Math.random() * (skid ? 0.39 : 0.32);
+      const across = skid ? (Math.random() - 0.5) * (4 + 8 * intensity) * invSpeed : 0;
       this._spawnPos.set(pos.x + (Math.random() - 0.5) * 0.12, groundY + 0.018, pos.z + (Math.random() - 0.5) * 0.12);
-      this._spawnVel.set(vx * carry + (Math.random() - 0.5) * 2.2, 0.35 + Math.random() * (0.6 + 1.35 * intensity),
-        vz * carry + (Math.random() - 0.5) * 2.2);
+      this._spawnVel.set(vx * carry + vz * across + (Math.random() - 0.5) * 2.2,
+        0.35 + Math.random() * (0.6 + 1.35 * intensity),
+        vz * carry - vx * across + (Math.random() - 0.5) * 2.2);
       this._spawnSpark(this._spawnPos, this._spawnVel, 0.07 + Math.random() * (0.06 + 0.08 * intensity), groundY,
         5.2, 3.1, 0.95, 2.6, 0.38, 0.04, 16, false, 1, false, 0.62 + Math.random() * 0.22, 0.12);
     }
@@ -5152,16 +5157,18 @@ export class RaceEffects {
     // count. Water quenches some of the visible chips, not the contact.
     this.plankContact = Math.min(1, (.020 - clearance) / .024) * Math.min(1, (speed - 25) / 35);
     const intensity = this.plankContact * (1 - .45 * wetness);
-    this._plankSparkAcc += dt * 36 * intensity * intensity;
+    this._plankSparkAcc += dt * 54 * intensity * intensity;
     let count = Math.floor(this._plankSparkAcc);
     this._plankSparkAcc -= count;
     if (rate > .035 && intensity > .2 && this._kerbSparkCd <= 0) {
-      count += Math.round(2 + 4 * intensity);
-      this._kerbSparkCd = .30;
+      // A fresh strike breaks off a small group together. Flat running
+      // follows the slower, continuous wear rate above.
+      count += Math.round(1 + 10 * intensity);
+      this._kerbSparkCd = .22;
     }
     if (count > 0) {
       this._plankSparkGlow = Math.max(this._plankSparkGlow, intensity * Math.min(.48, .12 + count * .06));
-      this._roadSparks(this._plankPos, ground, linVel?.[0] ?? this._fwd.x * speed, linVel?.[2] ?? this._fwd.z * speed, intensity, count);
+      this._roadSparks(this._plankPos, ground, linVel?.[0] ?? this._fwd.x * speed, linVel?.[2] ?? this._fwd.z * speed, intensity, count, true);
     }
   }
 
