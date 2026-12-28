@@ -19,9 +19,9 @@ const line = (T, t) => { let i = 0; while (i < T.length - 2 && T[i + 1][0] <= t)
 
 // ================================================================ parts that several scenes share
 /** On his knees on the side box behind the seat, both hands on the helmet. */
-function holdsHead(S, p, { z = -0.60, yaw = -0.24, SB = 0.50, againstRest = false } = {}) {
+function holdsHead(S, p, { z = -0.60, SB = 0.50, againstRest = false } = {}) {
   const o = S.onCar(0.64, POD, z)();
-  p.at(o[0], o[2], yaw);
+  p.at(o[0], o[2], -0.24);
   p.up = o[1] - S.ground(o[0], o[2]);
   p.onCar = true;
   // On the seated driver the near hand needs to clear the headrest.
@@ -226,6 +226,10 @@ function lift(S, k) {
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
   S.every((t) => {
     const u = t / q;
+    // Open the medic's bent knee as the shoulder bearer takes the load.
+    // Both gloves must stay on the helmet, so turn from the hip, then
+    // unwind as that leg straightens. Scale both phases with the lift.
+    head.openKnee = 0.50 * ease((u - 3.8) / 1.32) * (1 - ease((u - 5.9) / 1.2));
     if (u < 1.5) return;
     const lift = ease((u - 1.6) / 2.8), rise = ease((u - 4.4) / 2.6);
     const height = 0.25 + 0.37 * lift + 0.365 * rise;
@@ -250,9 +254,7 @@ function lift(S, k) {
   });
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
-  // Face the helmet from the back of the sidepod. The knee then
-  // comes up inside the arm of the rescuer at the shoulder strap.
-  holdsHead(S, head, { z: -0.80, yaw: -0.52, SB: 0.72, againstRest: true });
+  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
   head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
   // Allow extra room for the different head angle on a rapid lift.
   const crown = quick ? S.on(AT.HEAD, 0.024, 0.268, 0.052) : S.on(AT.HEAD, 0.024, 0.263, 0.044);

@@ -279,6 +279,7 @@ export class MedicalStage {
     if (a.tread) {
       a.tread.fixedLift = p.onCar || p.liftingBed;
       a.tread.liftingBed = !!p.liftingBed;
+      a.tread.openKnee = p.onCar ? (m ? p.openKnee : -p.openKnee) : 0;
     }
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     for (let i = 0; i < 2; ++i) {

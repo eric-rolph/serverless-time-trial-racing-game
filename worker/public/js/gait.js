@@ -84,6 +84,7 @@ export class Gait {
     this.cut = true;
     this.fixedLift = false;
     this.liftingBed = false;
+    this.openKnee = 0;
     this.sill = null;
     this.shuffle.fill(false);
     this.NEED.fill(0);
@@ -597,7 +598,10 @@ export class Gait {
       // A loaded boot can face farther around a turn than the hip allows.
       // Fit ankle flex using the same thigh direction as the final solve.
       const face = Math.atan2(f[o + 6], f[o + 8]);
-      let t = clamp(wrap(w - face), -0.95, 0.95), ct = Math.cos(t), st = Math.sin(t);
+      // A signed knee cue selects one leg. Swivel around its hip-to-ankle
+      // line before solving flexion, keeping the other boot as the support.
+      const pivot = this.openKnee * g > 0 ? this.openKnee : 0;
+      let t = clamp(wrap(w - face) + pivot, -0.95, 0.95), ct = Math.cos(t), st = Math.sin(t);
       const fx = st * f[o] + ct * f[o + 6], fy = st * f[o + 1] + ct * f[o + 7], fz = st * f[o + 2] + ct * f[o + 8];
       for (let turn = 0; turn < 8; turn++) {
         rolled(lift); if (lie > 0.001) { at[0] *= 1 - lie; at[1] = mix(at[1], this.LOW[i] || this.HY[i], lie); }
