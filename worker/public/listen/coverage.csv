@@ -1,4 +1,36 @@
 ﻿id,title,kind,group,family,cue,variant,text,route,raceBank,raceStart,raceFrames,bank,start,frames,bytes
+s_bitesqueal_1,Initial bite,Shots,Brakes,bitesqueal,brake,Feather,,event,rotors,165504,5760,s_bitesqueal,0,7536,92973
+s_bitesqueal_2,Initial bite,Shots,Brakes,bitesqueal,brake,Loaded,,event,rotors,172800,5760,s_bitesqueal,9072,45824,92973
+s_bitesqueal_3,Initial bite,Shots,Brakes,bitesqueal,brake,Snap,,event,rotors,180096,5760,s_bitesqueal,56432,21677,92973
+s_bitesqueal_4,Initial bite,Shots,Brakes,bitesqueal,brake,Sustained,,event,rotors,187392,5760,s_bitesqueal,79645,56363,92973
+s_brakegrit_1,Grit in caliper,Shots,Brakes,brakegrit,brake,Feather,,event,rotors,107136,5760,s_brakegrit,0,16332,69933
+s_brakegrit_2,Grit in caliper,Shots,Brakes,brakegrit,brake,Loaded,,event,rotors,114432,5760,s_brakegrit,17868,24941,69933
+s_brakegrit_3,Grit in caliper,Shots,Brakes,brakegrit,brake,Snap,,event,rotors,121728,5760,s_brakegrit,44345,20064,69933
+s_brakegrit_4,Grit in caliper,Shots,Brakes,brakegrit,brake,Sustained,,event,rotors,129024,5760,s_brakegrit,65945,35594,69933
+s_brakegroan_1,Final stop,Shots,Brakes,brakegroan,brake,Feather,,event,rotors,136320,5760,s_brakegroan,0,25713,117549
+s_brakegroan_2,Final stop,Shots,Brakes,brakegroan,brake,Loaded,,event,rotors,143616,5760,s_brakegroan,27249,40780,117549
+s_brakegroan_3,Final stop,Shots,Brakes,brakegroan,brake,Snap,,event,rotors,150912,5760,s_brakegroan,69565,26030,117549
+s_brakegroan_4,Final stop,Shots,Brakes,brakegroan,brake,Sustained,,event,rotors,158208,5760,s_brakegroan,97131,76031,117549
+s_hotclick_1,Thermal ping,Shots,Brakes,hotclick,brake,Feather,,event,rotors,64896,3744,s_hotclick,0,10910,43821
+s_hotclick_2,Thermal ping,Shots,Brakes,hotclick,brake,Loaded,,event,rotors,70176,3744,s_hotclick,12446,17449,43821
+s_hotclick_3,Thermal ping,Shots,Brakes,hotclick,brake,Snap,,event,rotors,75456,3744,s_hotclick,31431,10660,43821
+s_hotclick_4,Thermal ping,Shots,Brakes,hotclick,brake,Sustained,,event,rotors,80736,3744,s_hotclick,43627,19726,43821
+s_lockchirp_1,Lock chirp,Shots,Brakes,lockchirp,tires,Feather,,event,rotors,194688,5760,s_lockchirp,0,13153,60717
+s_lockchirp_2,Lock chirp,Shots,Brakes,lockchirp,tires,Loaded,,event,rotors,201984,5760,s_lockchirp,14689,21659,60717
+s_lockchirp_3,Lock chirp,Shots,Brakes,lockchirp,tires,Snap,,event,rotors,209280,5760,s_lockchirp,37884,10410,60717
+s_lockchirp_4,Lock chirp,Shots,Brakes,lockchirp,tires,Sustained,,event,rotors,216576,5760,s_lockchirp,49830,38802,60717
+s_pad_1,Pad knockback,Shots,Brakes,pad,brake,Feather,,event,rotors,43776,3744,s_pad,0,24418,70701
+s_pad_2,Pad knockback,Shots,Brakes,pad,brake,Loaded,,event,rotors,49056,3744,s_pad,25954,27733,70701
+s_pad_3,Pad knockback,Shots,Brakes,pad,brake,Snap,,event,rotors,54336,3744,s_pad,55223,12118,70701
+s_pad_4,Pad knockback,Shots,Brakes,pad,brake,Sustained,,event,rotors,59616,3744,s_pad,68877,33763,70701
+s_press_1,Pedal pressure,Shots,Brakes,press,brake,Feather,,event,rotors,1536,3744,s_press,0,26692,80685
+s_press_2,Pedal pressure,Shots,Brakes,press,brake,Loaded,,event,rotors,6816,3744,s_press,28228,24079,80685
+s_press_3,Pedal pressure,Shots,Brakes,press,brake,Snap,,event,rotors,12096,3744,s_press,53843,22103,80685
+s_press_4,Pedal pressure,Shots,Brakes,press,brake,Sustained,,event,rotors,17376,3744,s_press,77482,41142,80685
+s_release_1,Pedal release,Shots,Brakes,release,brake,Feather,,event,rotors,22656,3744,s_release,0,9853,74541
+s_release_2,Pedal release,Shots,Brakes,release,brake,Loaded,,event,rotors,27936,3744,s_release,11389,31795,74541
+s_release_3,Pedal release,Shots,Brakes,release,brake,Snap,,event,rotors,33216,3744,s_release,44720,19438,74541
+s_release_4,Pedal release,Shots,Brakes,release,brake,Sustained,,event,rotors,38496,3744,s_release,65694,43533,74541
 v_announcer_last,Circuit announcer,Dialogue,Circuit,announcer,last,Circuit PA,One lap to settle this.,field,booth,201640,117399,v_announcer_3,120782,117399,264429
 v_announcer_lights,Circuit announcer,Dialogue,Circuit,announcer,lights,Circuit PA,Lights out! Away they go!,field,launch,0,119725,v_announcer_1,246410,119725,259245
 v_fan_east_go,Fan at the hairpin,Dialogue,Circuit,fan_east,go,Grandstand,Come on! Come on!,field,support,0,97572,v_fan_east_1,80736,97572,256365
@@ -7,14 +39,70 @@ v_fan_west_contact,Fan at the straight,Dialogue,Circuit,fan_west,contact,Grandst
 v_fan_west_speed,Fan at the straight,Dialogue,Circuit,fan_west,speed,Grandstand,"Man, that thing is quick!",field,support,99108,117654,v_fan_west_1,93371,117654,261549
 v_marshal_back,Track marshal,Dialogue,Circuit,marshal,back,Marshalling post,Behind the barrier!,field,post,73165,71668,v_marshal_1,73165,71668,255213
 v_marshal_flag,Track marshal,Dialogue,Circuit,marshal,flag,Marshalling post,Wave the yellow!,field,post,0,71629,v_marshal_1,0,71629,255213
+s_frontaero_1,Front aero change,Shots,Cockpit,frontaero,drs,Dry,,event,drive,334272,6000,s_frontaero,0,7824,63789
+s_frontaero_2,Front aero change,Shots,Cockpit,frontaero,drs,Through the tub,,event,drive,341808,6000,s_frontaero,9360,24692,63789
+s_frontaero_3,Front aero change,Shots,Cockpit,frontaero,drs,Positive detent,,event,drive,349344,6000,s_frontaero,35588,16727,63789
+s_frontaero_4,Front aero change,Shots,Cockpit,frontaero,drs,Full mechanism,,event,drive,356880,6000,s_frontaero,53851,39371,63789
+s_paddle_1,Shift paddle,Shots,Cockpit,paddle,shiftCut,Dry,,event,drive,1536,3264,s_paddle,0,5809,55341
+s_paddle_2,Shift paddle,Shots,Cockpit,paddle,shiftCut,Through the tub,,event,drive,6336,3264,s_paddle,7345,22457,55341
+s_paddle_3,Shift paddle,Shots,Cockpit,paddle,shiftCut,Positive detent,,event,drive,11136,3264,s_paddle,31338,18890,55341
+s_paddle_4,Shift paddle,Shots,Cockpit,paddle,shiftCut,Full mechanism,,event,drive,15936,3264,s_paddle,51764,28401,55341
 l_rain_a,Rain on bodywork,Loops,Cockpit,rain,road,Direct,,surface,wet,2400,473280,l_rain,2400,473280,280269
+s_wingopen_1,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Dry,,event,drive,273984,6000,s_wingopen,0,13206,79149
+s_wingopen_2,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Through the tub,,event,drive,281520,6000,s_wingopen,14742,35002,79149
+s_wingopen_3,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Positive detent,,event,drive,289056,6000,s_wingopen,51280,18287,79149
+s_wingopen_4,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Full mechanism,,event,drive,296592,6000,s_wingopen,71103,44125,79149
+s_wingshut_1,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Dry,,event,drive,304128,6000,s_wingshut,0,7824,64557
+s_wingshut_2,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Through the tub,,event,drive,311664,6000,s_wingshut,9360,25184,64557
+s_wingshut_3,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Positive detent,,event,drive,319200,6000,s_wingshut,36080,16960,64557
+s_wingshut_4,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Full mechanism,,event,drive,326736,6000,s_wingshut,54576,39372,64557
 s_armco_1,Guardrail strike,Shots,Damage,armco,RAIL,Glance,,contact,strike,0,26354,s_armco,0,26354,221997
 s_armco_2,Guardrail strike,Shots,Damage,armco,RAIL,Body contact,,contact,strike,27890,59222,s_armco,27890,59222,221997
+s_blown_1,Engine failure,Shots,Damage,blown,engineDamage,Glance,,event,damage,462912,12960,s_blown,0,31620,191277
+s_blown_2,Engine failure,Shots,Damage,blown,engineDamage,Body contact,,event,damage,477408,12960,s_blown,33156,49536,191277
+s_blown_3,Engine failure,Shots,Damage,blown,engineDamage,Fracture,,event,damage,491904,12960,s_blown,84228,66864,191277
+s_blown_4,Engine failure,Shots,Damage,blown,engineDamage,Collapse,,event,damage,506400,12960,s_blown,152628,131307,191277
 s_bolts_1,Loose fittings,Shots,Damage,bolts,debrisBounce,Glance,,contact,pieces,130825,23412,s_bolts,0,23412,114477
 s_bolts_2,Loose fittings,Shots,Damage,bolts,debrisBounce,Body contact,,contact,pieces,155773,41160,s_bolts,24948,41160,114477
 s_concrete_1,Concrete barrier,Shots,Damage,concrete,CONCRETE,Glance,,contact,strike,88648,29098,s_concrete,0,29098,182061
 s_concrete_2,Concrete barrier,Shots,Damage,concrete,CONCRETE,Body contact,,contact,strike,119282,65260,s_concrete,30634,65260,182061
+s_endplate_1,Endplate break,Shots,Damage,endplate,partDetach,Glance,,event,damage,206592,11280,s_endplate,0,31766,157485
+s_endplate_2,Endplate break,Shots,Damage,endplate,partDetach,Body contact,,event,damage,219408,11280,s_endplate,33302,46715,157485
+s_endplate_3,Endplate break,Shots,Damage,endplate,partDetach,Fracture,,event,damage,232224,11280,s_endplate,81553,38734,157485
+s_endplate_4,Endplate break,Shots,Damage,endplate,partDetach,Collapse,,event,damage,245040,11280,s_endplate,121823,111151,157485
+s_fence_1,Catch fence,Shots,Damage,fence,FENCE,Glance,,event,objects,613543,11280,s_fence,0,46246,205869
+s_fence_2,Catch fence,Shots,Damage,fence,FENCE,Body contact,,event,objects,626359,11280,s_fence,47782,59198,205869
+s_fence_3,Catch fence,Shots,Damage,fence,FENCE,Fracture,,event,objects,639175,11280,s_fence,108516,30062,205869
+s_fence_4,Catch fence,Shots,Damage,fence,FENCE,Collapse,,event,objects,651991,11280,s_fence,140114,166060,205869
+s_floorbreak_1,Floor split,Shots,Damage,floorbreak,partDetach,Glance,,event,damage,309120,11280,s_floorbreak,0,25992,153645
+s_floorbreak_2,Floor split,Shots,Damage,floorbreak,partDetach,Body contact,,event,damage,321936,11280,s_floorbreak,27528,46712,153645
+s_floorbreak_3,Floor split,Shots,Damage,floorbreak,partDetach,Fracture,,event,damage,334752,11280,s_floorbreak,75776,38863,153645
+s_floorbreak_4,Floor split,Shots,Damage,floorbreak,partDetach,Collapse,,event,damage,347568,11280,s_floorbreak,116175,111139,153645
+s_foam_1,Foam block,Shots,Damage,foam,FOAM,Glance,,event,objects,103440,10648,s_foam,0,10984,127533
+s_foam_2,Foam block,Shots,Damage,foam,FOAM,Body contact,,event,objects,115624,11280,s_foam,12520,42420,127533
+s_foam_3,Foam block,Shots,Damage,foam,FOAM,Fracture,,event,objects,128440,11280,s_foam,56476,24970,127533
+s_foam_4,Foam block,Shots,Damage,foam,FOAM,Collapse,,event,objects,141256,11280,s_foam,82982,105457,127533
+s_hub_1,Hub failure,Shots,Damage,hub,partDetach,Glance,,event,damage,1536,11280,s_hub,0,34298,200493
+s_hub_2,Hub failure,Shots,Damage,hub,partDetach,Body contact,,event,damage,14352,11280,s_hub,35834,60596,200493
+s_hub_3,Hub failure,Shots,Damage,hub,partDetach,Fracture,,event,damage,27168,11280,s_hub,97966,30184,200493
+s_hub_4,Hub failure,Shots,Damage,hub,partDetach,Collapse,,event,damage,39984,11280,s_hub,129686,167962,200493
+s_mirror_1,Mirror break,Shots,Damage,mirror,partDetach,Glance,,event,damage,257856,11280,s_mirror,0,30294,122157
+s_mirror_2,Mirror break,Shots,Damage,mirror,partDetach,Body contact,,event,damage,270672,11280,s_mirror,31830,42780,122157
+s_mirror_3,Mirror break,Shots,Damage,mirror,partDetach,Fracture,,event,damage,283488,11280,s_mirror,76146,42590,122157
+s_mirror_4,Mirror break,Shots,Damage,mirror,partDetach,Collapse,,event,damage,296304,11280,s_mirror,120272,59709,122157
+s_nose_1,Nose crush,Shots,Damage,nose,CAR,Glance,,event,damage,104064,11280,s_nose,0,20054,149805
+s_nose_2,Nose crush,Shots,Damage,nose,CAR,Body contact,,event,damage,116880,11280,s_nose,21590,46711,149805
+s_nose_3,Nose crush,Shots,Damage,nose,CAR,Fracture,,event,damage,129696,11280,s_nose,69837,38863,149805
+s_nose_4,Nose crush,Shots,Damage,nose,CAR,Collapse,,event,damage,142512,11280,s_nose,110236,111137,149805
+s_pipe_1,Hose burst,Shots,Damage,pipe,radiatorDamage,Glance,,event,damage,578880,12960,s_pipe,0,25817,131373
+s_pipe_2,Hose burst,Shots,Damage,pipe,radiatorDamage,Body contact,,event,damage,593376,12960,s_pipe,27353,39766,131373
+s_pipe_3,Hose burst,Shots,Damage,pipe,radiatorDamage,Fracture,,event,damage,607872,12960,s_pipe,68655,53707,131373
+s_pipe_4,Hose burst,Shots,Damage,pipe,radiatorDamage,Collapse,,event,damage,622368,12960,s_pipe,123898,70205,131373
 s_punt_2,Rear contact,Shots,Damage,punt,playCarContact,Body contact,,contact,strike,314504,44553,s_punt,12576,44553,175917
+s_rearwing_1,Wing collapse,Shots,Damage,rearwing,partDetach,Glance,,event,damage,155328,11280,s_rearwing,0,17712,148269
+s_rearwing_2,Wing collapse,Shots,Damage,rearwing,partDetach,Body contact,,event,damage,168144,11280,s_rearwing,19248,46711,148269
+s_rearwing_3,Wing collapse,Shots,Damage,rearwing,partDetach,Fracture,,event,damage,180960,11280,s_rearwing,67495,38863,148269
+s_rearwing_4,Wing collapse,Shots,Damage,rearwing,partDetach,Collapse,,event,damage,193776,11280,s_rearwing,107894,111136,148269
 s_shard_1,Composite shard,Shots,Damage,shard,debrisBounce,Glance,,contact,pieces,56488,28486,s_shard,0,28486,120621
 s_shard_2,Composite shard,Shots,Damage,shard,debrisBounce,Body contact,,contact,pieces,86510,42779,s_shard,30022,42779,120621
 s_sidepod_1,Sidepod collapse,Shots,Damage,sidepod,CAR,Glance,,contact,strike,252715,19854,s_sidepod,0,19854,149805
@@ -26,26 +114,68 @@ s_tyrestack_1,Tyre wall,Shots,Damage,tyrestack,TYRES,Glance,,contact,strike,1860
 s_tyrestack_2,Tyre wall,Shots,Damage,tyrestack,TYRES,Body contact,,contact,strike,208761,42418,s_tyrestack,22683,42418,130605
 s_wheelbounce_1,Wheel bounce,Shots,Damage,wheelbounce,debrisBounce,Glance,,contact,pieces,0,10997,s_wheelbounce,0,10997,129837
 s_wheelbounce_2,Wheel bounce,Shots,Damage,wheelbounce,debrisBounce,Body contact,,contact,pieces,12533,42419,s_wheelbounce,12533,42419,129837
+s_wingbounce_1,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Glance,,event,damage,667584,6144,s_wingbounce,0,39988,159021
+s_wingbounce_2,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Body contact,,event,damage,675264,6144,s_wingbounce,41524,41045,159021
+s_wingbounce_3,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Fracture,,event,damage,682944,6144,s_wingbounce,84105,38863,159021
+s_wingbounce_4,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Collapse,,event,damage,690624,6144,s_wingbounce,124504,111138,159021
+s_wish_1,Wishbone snap,Shots,Damage,wish,partDetach,Glance,,event,damage,52800,11280,s_wish,0,12134,144429
+s_wish_2,Wishbone snap,Shots,Damage,wish,partDetach,Body contact,,event,damage,65616,11280,s_wish,13670,46712,144429
+s_wish_3,Wishbone snap,Shots,Damage,wish,partDetach,Fracture,,event,damage,78432,11280,s_wish,61918,38863,144429
+s_wish_4,Wishbone snap,Shots,Damage,wish,partDetach,Collapse,,event,damage,91248,11280,s_wish,102317,111190,144429
 v_booth_change,Circuit announcer,Dialogue,People,booth,pa_change,Grandstand PA,We've got a new leader!,field,booth,0,104655,v_booth_6,0,104655,281709
 v_booth_flag,Circuit announcer,Dialogue,People,booth,pa_flag,Grandstand PA,There's the chequered flag!,field,booth,106191,93913,v_booth_8,428666,93913,262701
 v_booth_off_b,Circuit announcer,Dialogue,People,booth,pa_off_b,Grandstand PA,And we're racing!,field,launch,121261,80905,v_booth_3,141460,80905,268461
 s_cheer_1,Local cheer,Shots,People,cheer,cheer,Front row,,field,applause,0,65032,s_cheer,0,65032,364077
+s_cheer_2,Local cheer,Shots,People,cheer,cheer,Terrace,,event,stands,1536,27120,s_cheer,66568,117613,364077
 s_cheer_3,Local cheer,Shots,People,cheer,cheer,Fence line,,field,applause,66568,85374,s_cheer,185717,85374,364077
+s_cheer_4,Local cheer,Shots,People,cheer,cheer,Whole stand,,event,stands,30192,27120,s_cheer,272627,270218,364077
+s_clap_1,Close claps,Shots,People,clap,applause_driver,Front row,,event,stands,739267,19105,s_clap,0,19441,106029
+s_clap_2,Close claps,Shots,People,clap,applause_driver,Terrace,,event,stands,759908,27120,s_clap,20977,36672,106029
+s_clap_3,Close claps,Shots,People,clap,applause_driver,Fence line,,event,stands,788564,27120,s_clap,59185,34636,106029
+s_clap_4,Close claps,Shots,People,clap,applause_driver,Whole stand,,event,stands,817220,27120,s_clap,95357,60672,106029
 l_fencecrowd_a,Fence line,Loops,People,fencecrowd,crowdIncident,Direct,,field,turnstiles,287546,218651,l_fencecrowd,2400,277805,166701
+s_gasp_1,Sudden gasp,Shots,People,gasp,gasp,Front row,,event,stands,288096,19795,s_gasp,0,20275,255021
 s_gasp_2,Sudden gasp,Shots,People,gasp,gasp,Terrace,,field,react,0,86405,s_gasp,21811,86405,255021
+s_gasp_3,Sudden gasp,Shots,People,gasp,gasp,Fence line,,event,stands,309427,27120,s_gasp,109752,43680,255021
+s_gasp_4,Sudden gasp,Shots,People,gasp,gasp,Whole stand,,event,stands,338083,27120,s_gasp,154968,224954,255021
 s_groan_1,Missed result,Shots,People,groan,dismay,Front row,,field,react,220132,31248,s_groan,0,31248,262701
+s_groan_2,Missed result,Shots,People,groan,dismay,Terrace,,event,stands,510019,27120,s_groan,32784,86405,262701
+s_groan_3,Missed result,Shots,People,groan,dismay,Fence line,,event,stands,538675,27120,s_groan,120725,43680,262701
+s_groan_4,Missed result,Shots,People,groan,dismay,Whole stand,,event,stands,567331,27120,s_groan,165941,224954,262701
 l_hillside_a,Spectator hill,Loops,People,hillside,cheer,Direct,,field,turnstiles,2400,278810,l_hillside,2400,656160,387117
 s_ooh_1,Near miss,Shots,People,ooh,ooh,Front row,,field,react,87941,31248,s_ooh,0,31248,262701
+s_ooh_2,Near miss,Shots,People,ooh,ooh,Terrace,,event,stands,366739,27120,s_ooh,32784,86405,262701
 s_ooh_3,Near miss,Shots,People,ooh,ooh,Fence line,,field,react,120725,43680,s_ooh,120725,43680,262701
+s_ooh_4,Near miss,Shots,People,ooh,ooh,Whole stand,,event,stands,395395,27120,s_ooh,165941,224954,262701
 s_ovation_1,Driver applause,Shots,People,ovation,applause_driver,Front row,,field,applause,153478,64049,s_ovation,0,64049,327213
 s_ovation_2,Driver applause,Shots,People,ovation,applause_driver,Terrace,,field,applause,219063,97508,s_ovation,65585,97508,327213
+s_ovation_3,Driver applause,Shots,People,ovation,applause_driver,Fence line,,event,stands,58848,27120,s_ovation,164629,104901,327213
+s_ovation_4,Driver applause,Shots,People,ovation,applause_driver,Whole stand,,event,stands,87504,27120,s_ovation,271066,217073,327213
+s_p1_1,Lead change,Shots,People,p1,overtake_p1,Front row,,event,stands,116160,27120,s_p1,0,121680,407085
 s_p1_2,Lead change,Shots,People,p1,overtake_p1,Terrace,,field,applause,318107,142743,s_p1,123216,142743,407085
+s_p1_3,Lead change,Shots,People,p1,overtake_p1,Fence line,,event,stands,144816,27120,s_p1,267495,103084,407085
+s_p1_4,Lead change,Shots,People,p1,overtake_p1,Whole stand,,event,stands,173472,27120,s_p1,372115,236098,407085
 s_panic_1,Scattering,Shots,People,panic,panic,Front row,,field,react,396232,30000,s_panic,0,53889,262701
 s_record_1,Lap record,Shots,People,record,record,Front row,,field,applause,462386,85437,s_record,0,85437,358701
+s_record_2,Lap record,Shots,People,record,record,Terrace,,event,stands,202128,27120,s_record,86973,106555,358701
+s_record_3,Lap record,Shots,People,record,record,Fence line,,event,stands,230784,27120,s_record,195064,104901,358701
+s_record_4,Lap record,Shots,People,record,record,Whole stand,,event,stands,259440,27120,s_record,301501,234146,358701
 s_relief_1,Collective relief,Shots,People,relief,relief,Front row,,field,react,363448,31248,s_relief,0,31248,251949
 s_relief_2,Collective relief,Shots,People,relief,relief,Terrace,,field,react,252916,108996,s_relief,32784,108996,251949
+s_relief_3,Collective relief,Shots,People,relief,relief,Fence line,,event,stands,681955,27120,s_relief,143316,43680,251949
+s_relief_4,Collective relief,Shots,People,relief,relief,Whole stand,,event,stands,710611,27120,s_relief,188532,186912,251949
 s_surprise_1,Startled shout,Shots,People,surprise,scream,Front row,,field,react,165941,19871,s_surprise,0,19871,255021
+s_surprise_2,Startled shout,Shots,People,surprise,scream,Terrace,,event,stands,424051,27120,s_surprise,21407,86405,255021
+s_surprise_3,Startled shout,Shots,People,surprise,scream,Fence line,,event,stands,452707,27120,s_surprise,109348,43680,255021
+s_surprise_4,Startled shout,Shots,People,surprise,scream,Whole stand,,event,stands,481363,27120,s_surprise,154564,224954,255021
+s_whistle_1,Fan whistle,Shots,People,whistle,cheer,Front row,,event,stands,845876,27120,s_whistle,0,30629,107565
+s_whistle_2,Fan whistle,Shots,People,whistle,cheer,Terrace,,event,stands,874532,27120,s_whistle,32165,36672,107565
+s_whistle_3,Fan whistle,Shots,People,whistle,cheer,Fence line,,event,stands,903188,24435,s_whistle,70373,25299,107565
+s_whistle_4,Fan whistle,Shots,People,whistle,cheer,Whole stand,,event,stands,929159,27120,s_whistle,97208,60672,107565
 s_worry_1,Crowd tension,Shots,People,worry,worry,Front row,,field,react,187348,31248,s_worry,0,31248,265005
+s_worry_2,Crowd tension,Shots,People,worry,worry,Terrace,,event,stands,595987,27120,s_worry,32784,90544,265005
+s_worry_3,Crowd tension,Shots,People,worry,worry,Fence line,,event,stands,624643,27120,s_worry,124864,43680,265005
+s_worry_4,Crowd tension,Shots,People,worry,worry,Whole stand,,event,stands,653299,27120,s_worry,170080,224954,265005
 s_gunoff_1,Wheel gun remove,Shots,Pit,gunoff,playCornerWheelGun,Front,,service,service,1536,9168,s_gunoff,0,34893,132909
 s_gunoff_2,Wheel gun remove,Shots,Pit,gunoff,playCornerWheelGun,Rear,,service,service,12240,8976,s_gunoff,36429,44306,132909
 s_gunoff_3,Wheel gun remove,Shots,Pit,gunoff,playCornerWheelGun,Fast crew,,service,service,22752,8640,s_gunoff,82271,28058,132909
@@ -54,6 +184,10 @@ s_gunon_3,Wheel gun tighten,Shots,Pit,gunon,playCornerWheelGun,Fast crew,,servic
 s_gunon_4,Wheel gun tighten,Shots,Pit,gunon,playCornerWheelGun,Service,,service,service,56016,10416,s_gunon,122354,75559,133677
 s_jackdrop_4,Jack drop,Shots,Pit,jackdrop,playPitService,Service,,service,service,117216,12720,s_jackdrop,74939,56208,89133
 s_jackup_1,Front jack up,Shots,Pit,jackup,playPitService,Front,,service,service,91392,10176,s_jackup,0,21837,88365
+s_klaxon_1,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Front,,event,signals,207552,8400,s_klaxon,0,19978,99885
+s_klaxon_2,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Rear,,event,signals,217488,8400,s_klaxon,21514,31202,99885
+s_klaxon_3,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Fast crew,,event,signals,227424,8400,s_klaxon,54252,36056,99885
+s_klaxon_4,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Service,,event,signals,237360,8400,s_klaxon,91844,55465,99885
 s_noseoff_1,Nose fasteners,Shots,Pit,noseoff,playPitService,Front,,service,service,162571,12096,s_noseoff,0,16340,77613
 s_noseoff_3,Nose fasteners,Shots,Pit,noseoff,playPitService,Fast crew,,service,service,176203,12336,s_noseoff,43599,20738,77613
 s_noseon_2,Nose replacement,Shots,Pit,noseon,playPitService,Rear,,service,service,190075,14592,s_noseon,22781,28576,82221
@@ -67,13 +201,57 @@ s_wheeloff_1,Wheel off,Shots,Pit,wheeloff,playPitService,Front,,service,service,
 s_wheeloff_3,Wheel off,Shots,Pit,wheeloff,playPitService,Fast crew,,service,service,139968,8016,s_wheeloff,56112,32976,109869
 s_wheelon_1,Wheel on,Shots,Pit,wheelon,playPitService,Front,,service,service,149520,3547,s_wheelon,0,7819,81453
 s_wheelon_3,Wheel on,Shots,Pit,wheelon,playPitService,Fast crew,,service,service,154603,6432,s_wheelon,47894,24602,81453
+s_bang_1,Header bang,Shots,Power,bang,triggerExhaustPop,Close mic,,event,drive,239808,7008,s_bang,0,17056,96813
+s_bang_2,Header bang,Shots,Power,bang,triggerExhaustPop,Under load,,event,drive,248352,7008,s_bang,18592,19608,96813
+s_bang_3,Header bang,Shots,Power,bang,triggerExhaustPop,Fast response,,event,drive,256896,7008,s_bang,39736,32206,96813
+s_bang_4,Header bang,Shots,Power,bang,triggerExhaustPop,Track wall,,event,drive,265440,7008,s_bang,73478,69192,96813
+s_blip_1,Throttle blip,Shots,Power,blip,engine,Close mic,,event,drive,171456,7008,s_blip,0,28889,123693
+s_blip_2,Throttle blip,Shots,Power,blip,engine,Under load,,event,drive,180000,7008,s_blip,30425,52259,123693
+s_blip_3,Throttle blip,Shots,Power,blip,engine,Fast response,,event,drive,188544,7008,s_blip,84220,26501,123693
+s_blip_4,Throttle blip,Shots,Power,blip,engine,Track wall,,event,drive,197088,7008,s_blip,112257,70896,123693
+s_clutch_1,Clutch bite,Shots,Power,clutch,gears,Close mic,,event,drive,118848,5040,s_clutch,0,7832,86061
+s_clutch_2,Clutch bite,Shots,Power,clutch,gears,Under load,,event,drive,125424,5040,s_clutch,9368,45135,86061
+s_clutch_3,Clutch bite,Shots,Power,clutch,gears,Fast response,,event,drive,132000,5040,s_clutch,56039,16956,86061
+s_clutch_4,Clutch bite,Shots,Power,clutch,gears,Track wall,,event,drive,138576,5040,s_clutch,74531,52030,86061
+s_cut_1,Ignition interruption,Shots,Power,cut,shiftCut,Close mic,,event,drive,20736,3264,s_cut,0,10010,60717
+s_cut_2,Ignition interruption,Shots,Power,cut,shiftCut,Under load,,event,drive,25536,3264,s_cut,11546,27032,60717
+s_cut_3,Ignition interruption,Shots,Power,cut,shiftCut,Fast response,,event,drive,30336,3264,s_cut,40114,14128,60717
+s_cut_4,Ignition interruption,Shots,Power,cut,shiftCut,Track wall,,event,drive,35136,3264,s_cut,55778,32577,60717
+s_diffhit_1,Driveline lash,Shots,Power,diffhit,gears,Close mic,,event,drive,145152,5040,s_diffhit,0,16684,85293
+s_diffhit_2,Driveline lash,Shots,Power,diffhit,gears,Under load,,event,drive,151728,5040,s_diffhit,18220,55921,85293
+s_diffhit_3,Driveline lash,Shots,Power,diffhit,gears,Fast response,,event,drive,158304,5040,s_diffhit,75677,14955,85293
+s_diffhit_4,Driveline lash,Shots,Power,diffhit,gears,Track wall,,event,drive,164880,5040,s_diffhit,92168,32580,85293
 l_drive_a,Midrange load,Loops,Power,drive,engine,Direct,,field,power,2400,93004,l_drive,2400,454560,269517
+s_first_1,Select first,Shots,Power,first,isNeutralToFirst,Close mic,,event,drive,39936,5040,s_first,0,23162,88365
+s_first_2,Select first,Shots,Power,first,isNeutralToFirst,Under load,,event,drive,46512,5040,s_first,24698,26709,88365
+s_first_3,Select first,Shots,Power,first,isNeutralToFirst,Fast response,,event,drive,53088,5040,s_first,52943,20846,88365
+s_first_4,Select first,Shots,Power,first,isNeutralToFirst,Track wall,,event,drive,59664,5040,s_first,75325,54842,88365
 s_flyby_1,Trackside pass,Shots,Power,flyby,engine,Close mic,,field,rush,0,47040,s_flyby,0,175073,618285
 s_flyby_2,Trackside pass,Shots,Power,flyby,engine,Under load,,field,rush,48576,47040,s_flyby,176609,267487,618285
 l_full_a,Full load,Loops,Power,full,exhaust,Direct,,field,power,101740,97947,l_full,2400,319200,190893
+s_launch_1,Race launch,Shots,Power,launch,engine,Close mic,,event,drive,205632,7008,s_launch,0,126109,418605
+s_launch_2,Race launch,Shots,Power,launch,engine,Under load,,event,drive,214176,7008,s_launch,127645,134277,418605
+s_launch_3,Race launch,Shots,Power,launch,engine,Fast response,,event,drive,222720,7008,s_launch,263458,113857,418605
+s_launch_4,Race launch,Shots,Power,launch,engine,Track wall,,event,drive,231264,7008,s_launch,378851,246685,418605
+s_misfire_1,Dropped cylinder,Shots,Power,misfire,engineDamage,Close mic,,event,damage,636864,6144,s_misfire,0,20815,96045
+s_misfire_2,Dropped cylinder,Shots,Power,misfire,engineDamage,Under load,,event,damage,644544,6144,s_misfire,22351,20488,96045
+s_misfire_3,Dropped cylinder,Shots,Power,misfire,engineDamage,Fast response,,event,damage,652224,6144,s_misfire,44375,26411,96045
+s_misfire_4,Dropped cylinder,Shots,Power,misfire,engineDamage,Track wall,,event,damage,659904,6144,s_misfire,72322,69192,96045
 l_over_a,Closed throttle,Loops,Power,over,exhaust,Direct,,field,power,206023,86541,l_over,2400,202810,123021
 s_passwet_1,Wet pass,Shots,Power,passwet,engine,Close mic,,field,spray,0,47040,s_passwet,0,167746,576045
 s_passwet_3,Wet pass,Shots,Power,passwet,engine,Fast response,,field,spray,48576,47040,s_passwet,443635,72078,576045
+s_shiftdown_1,Paddle downshift,Shots,Power,shiftdown,isDownshift,Close mic,,event,drive,92544,5040,s_shiftdown,0,12192,50733
+s_shiftdown_2,Paddle downshift,Shots,Power,shiftdown,isDownshift,Under load,,event,drive,99120,5040,s_shiftdown,13728,17967,50733
+s_shiftdown_3,Paddle downshift,Shots,Power,shiftdown,isDownshift,Fast response,,event,drive,105696,5040,s_shiftdown,33231,10561,50733
+s_shiftdown_4,Paddle downshift,Shots,Power,shiftdown,isDownshift,Track wall,,event,drive,112272,5040,s_shiftdown,45328,28290,50733
+s_shiftup_1,Paddle upshift,Shots,Power,shiftup,upshift,Close mic,,event,drive,66240,5040,s_shiftup,0,14450,64557
+s_shiftup_2,Paddle upshift,Shots,Power,shiftup,upshift,Under load,,event,drive,72816,5040,s_shiftup,15986,27050,64557
+s_shiftup_3,Paddle upshift,Shots,Power,shiftup,upshift,Fast response,,event,drive,79392,5040,s_shiftup,44572,14847,64557
+s_shiftup_4,Paddle upshift,Shots,Power,shiftup,upshift,Track wall,,event,drive,85968,5040,s_shiftup,60955,32548,64557
+s_spindown_1,Turbo coast down,Shots,Power,spindown,engineDamage,Close mic,,event,damage,520896,12960,s_spindown,0,32635,235821
+s_spindown_2,Turbo coast down,Shots,Power,spindown,engineDamage,Under load,,event,damage,535392,12960,s_spindown,34171,118356,235821
+s_spindown_3,Turbo coast down,Shots,Power,spindown,engineDamage,Fast response,,event,damage,549888,12960,s_spindown,154063,53536,235821
+s_spindown_4,Turbo coast down,Shots,Power,spindown,engineDamage,Track wall,,event,damage,564384,12960,s_spindown,209135,142058,235821
 v_control_blue,Race control,Dialogue,Radio,control,blue,Team radio,Blue flags. Let the leaders through.,radio,v_control_2,283469,116479,v_control_2,361817,116479,286893
 v_control_green,Race control,Dialogue,Radio,control,green,Team radio,Track clear. Green flags.,radio,v_control_2,186004,95929,v_control_2,264352,95929,286893
 v_control_red,Race control,Dialogue,Radio,control,red,Team radio,Session suspended. Red flags.,radio,v_control_2,401484,91455,v_control_2,479832,91455,286893
@@ -123,6 +301,10 @@ v_tyre_engineer_front_lock_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_fron
 v_tyre_engineer_rear_hot,Race engineer,Dialogue,Radio,tyre_engineer,eng_rear_hot,Measured tyre report,Rear temperatures are climbing. Feed the power in.,radio,v_tyre_engineer_2,320051,123367,v_tyre_engineer_2,320051,123367,278829
 v_tyre_engineer_rear_hot_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_rear_hot_b,Measured tyre report,Easy on the throttle. Save the rears.,radio,v_tyre_engineer_2,444954,109865,v_tyre_engineer_2,444954,109865,278829
 v_tyre_engineer_warm_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_warm_b,Measured tyre report,"Good, that's the temperature we wanted.",radio,v_tyre_engineer_2,0,99362,v_tyre_engineer_2,0,99362,278829
+s_bottom_1,Bottom out,Shots,Road,bottom,scrapeIntensity,Feather,,event,rotors,398592,7200,s_bottom,0,29787,97581
+s_bottom_2,Bottom out,Shots,Road,bottom,scrapeIntensity,Loaded,,event,rotors,407328,7200,s_bottom,31323,31859,97581
+s_bottom_3,Bottom out,Shots,Road,bottom,scrapeIntensity,Snap,,event,rotors,416064,7200,s_bottom,64718,18006,97581
+s_bottom_4,Bottom out,Shots,Road,bottom,scrapeIntensity,Sustained,,event,rotors,424800,7200,s_bottom,84260,58657,97581
 s_bump_1,Bump stop,Shots,Road,bump,rumble,Feather,,surface,edge,238945,9600,s_bump,0,9600,75309
 s_bump_2,Bump stop,Shots,Road,bump,rumble,Loaded,,surface,edge,250081,36532,s_bump,11136,36532,75309
 l_grass_b,Grass verge,Loops,Road,grass,road,Uneven ground,,surface,grass,2400,444000,l_grass_b,2400,444000,263469
@@ -139,50 +321,146 @@ l_roadrough_b,Coarse aggregate,Loops,Road,roadrough,road,Bumpy entry,,surface,pa
 l_sand_a,Dry dust,Loops,Road,sand,gravel,Direct,,surface,sand,2400,343200,l_sand,2400,426240,253389
 s_sod_1,Verge cut,Shots,Road,sod,road,Feather,,surface,edge,0,27904,s_sod,0,27904,92973
 s_sod_2,Verge cut,Shots,Road,sod,road,Loaded,,surface,edge,29440,34543,s_sod,29440,34543,92973
+s_sprayhit_1,Puddle strike,Shots,Road,sprayhit,road,Feather,,event,rotors,363648,7200,s_sprayhit,0,23973,155949
+s_sprayhit_2,Puddle strike,Shots,Road,sprayhit,road,Loaded,,event,rotors,372384,7200,s_sprayhit,25509,63312,155949
+s_sprayhit_3,Puddle strike,Shots,Road,sprayhit,road,Snap,,event,rotors,381120,7200,s_sprayhit,90357,23192,155949
+s_sprayhit_4,Puddle strike,Shots,Road,sprayhit,road,Sustained,,event,rotors,389856,7200,s_sprayhit,115085,115389,155949
+s_best_1,Best lap,Shots,Signals,best,best,Short,,event,signals,91392,4080,s_best,0,12979,56877
+s_best_2,Best lap,Shots,Signals,best,best,Soft,,event,signals,97008,4080,s_best,14515,16672,56877
+s_best_3,Best lap,Shots,Signals,best,best,Sharp,,event,signals,102624,4080,s_best,32723,15715,56877
+s_best_4,Best lap,Shots,Signals,best,best,Emphasis,,event,signals,108240,4080,s_best,49974,32148,56877
+s_better_1,Time gain,Shots,Signals,better,sectorBetter,Short,,event,signals,46464,4080,s_better,0,18163,57645
+s_better_2,Time gain,Shots,Signals,better,sectorBetter,Soft,,event,signals,52080,4080,s_better,19699,6579,57645
+s_better_3,Time gain,Shots,Signals,better,sectorBetter,Sharp,,event,signals,57696,4080,s_better,27814,16778,57645
+s_better_4,Time gain,Shots,Signals,better,sectorBetter,Emphasis,,event,signals,63312,4080,s_better,46128,36832,57645
+s_go_1,Lights out,Shots,Signals,go,playStartLight,Short,,event,signals,24000,4080,s_go,0,20293,72237
+s_go_2,Lights out,Shots,Signals,go,playStartLight,Soft,,event,signals,29616,4080,s_go,21829,21518,72237
+s_go_3,Lights out,Shots,Signals,go,playStartLight,Sharp,,event,signals,35232,4080,s_go,44883,18756,72237
+s_go_4,Lights out,Shots,Signals,go,playStartLight,Emphasis,,event,signals,40848,4080,s_go,65175,40205,72237
+s_pitconfirm_1,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Short,,event,signals,136320,4080,s_pitconfirm,0,15060,59949
+s_pitconfirm_2,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Soft,,event,signals,141936,4080,s_pitconfirm,16596,16982,59949
+s_pitconfirm_3,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Sharp,,event,signals,147552,4080,s_pitconfirm,35114,14265,59949
+s_pitconfirm_4,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Emphasis,,event,signals,153168,4080,s_pitconfirm,50915,36310,59949
+s_radioin_1,Transmit,Shots,Signals,radioin,playRadioClick,Short,,event,signals,158784,4560,s_radioin,0,5231,73773
+s_radioin_2,Transmit,Shots,Signals,radioin,playRadioClick,Soft,,event,signals,164880,4560,s_radioin,6767,32413,73773
+s_radioin_3,Transmit,Shots,Signals,radioin,playRadioClick,Sharp,,event,signals,170976,4560,s_radioin,40716,16548,73773
+s_radioin_4,Transmit,Shots,Signals,radioin,playRadioClick,Emphasis,,event,signals,177072,4560,s_radioin,58800,49005,73773
+s_radioout_1,Release,Shots,Signals,radioout,playRadioClick,Short,,event,signals,183168,4560,s_radioout,0,5226,70701
+s_radioout_2,Release,Shots,Signals,radioout,playRadioClick,Soft,,event,signals,189264,4560,s_radioout,6762,27740,70701
+s_radioout_3,Release,Shots,Signals,radioout,playRadioClick,Sharp,,event,signals,195360,4560,s_radioout,36038,16626,70701
+s_radioout_4,Release,Shots,Signals,radioout,playRadioClick,Emphasis,,event,signals,201456,4560,s_radioout,54200,48974,70701
+s_ready_1,Start lamp,Shots,Signals,ready,playStartLight,Short,,event,signals,1536,4080,s_ready,0,8227,62253
+s_ready_2,Start lamp,Shots,Signals,ready,playStartLight,Soft,,event,signals,7152,4080,s_ready,9763,21929,62253
+s_ready_3,Start lamp,Shots,Signals,ready,playStartLight,Sharp,,event,signals,12768,4080,s_ready,33228,21491,62253
+s_ready_4,Start lamp,Shots,Signals,ready,playStartLight,Emphasis,,event,signals,18384,4080,s_ready,56255,34627,62253
+s_slower_1,Time loss,Shots,Signals,slower,sectorWorse,Short,,event,signals,68928,4080,s_slower,0,20515,69933
+s_slower_2,Time loss,Shots,Signals,slower,sectorWorse,Soft,,event,signals,74544,4080,s_slower,22051,6678,69933
+s_slower_3,Time loss,Shots,Signals,slower,sectorWorse,Sharp,,event,signals,80160,4080,s_slower,30265,18395,69933
+s_slower_4,Time loss,Shots,Signals,slower,sectorWorse,Emphasis,,event,signals,85776,4080,s_slower,50196,52317,69933
+s_warn_1,Dash warning,Shots,Signals,warn,warning,Short,,event,signals,113856,4080,s_warn,0,5232,70701
+s_warn_2,Dash warning,Shots,Signals,warn,warning,Soft,,event,signals,119472,4080,s_warn,6768,27362,70701
+s_warn_3,Dash warning,Shots,Signals,warn,warning,Sharp,,event,signals,125088,4080,s_warn,35666,16506,70701
+s_warn_4,Dash warning,Shots,Signals,warn,warning,Emphasis,,event,signals,130704,4080,s_warn,53708,49687,70701
+s_booth_1,Vendor booth,Shots,Trackside,booth,BOOTH,Glance,,event,objects,511601,10694,s_booth,0,11030,130605
+s_booth_2,Vendor booth,Shots,Trackside,booth,BOOTH,Body contact,,event,objects,523831,11280,s_booth,12566,29862,130605
+s_booth_3,Vendor booth,Shots,Trackside,booth,BOOTH,Fracture,,event,objects,536647,11280,s_booth,43964,37776,130605
+s_booth_4,Vendor booth,Shots,Trackside,booth,BOOTH,Collapse,,event,objects,549463,11280,s_booth,83276,109121,130605
+s_grillhit_1,Grill lid,Shots,Trackside,grillhit,GRILL,Glance,,event,objects,460337,11280,s_grillhit,0,32728,197421
+s_grillhit_2,Grill lid,Shots,Trackside,grillhit,GRILL,Body contact,,event,objects,473153,11280,s_grillhit,34264,59198,197421
+s_grillhit_3,Grill lid,Shots,Trackside,grillhit,GRILL,Fracture,,event,objects,485969,11280,s_grillhit,94998,30062,197421
+s_grillhit_4,Grill lid,Shots,Trackside,grillhit,GRILL,Collapse,,event,objects,498785,11280,s_grillhit,126596,166060,197421
 s_ground_1,Earth impact,Shots,Trackside,ground,GROUND,Glance,,surface,edge,151031,21311,s_ground,0,21311,89133
-s_bitesqueal_1,Initial bite,Shots,Brakes,bitesqueal,brake,Feather,,,,,,s_bitesqueal,0,7536,92973
-s_bitesqueal_2,Initial bite,Shots,Brakes,bitesqueal,brake,Loaded,,,,,,s_bitesqueal,9072,45824,92973
-s_bitesqueal_3,Initial bite,Shots,Brakes,bitesqueal,brake,Snap,,,,,,s_bitesqueal,56432,21677,92973
-s_bitesqueal_4,Initial bite,Shots,Brakes,bitesqueal,brake,Sustained,,,,,,s_bitesqueal,79645,56363,92973
+s_plastic_1,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Glance,,event,objects,154072,10554,s_plastic,0,10986,123693
+s_plastic_2,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Body contact,,event,objects,166162,11280,s_plastic,12522,42235,123693
+s_plastic_3,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Fracture,,event,objects,178978,11280,s_plastic,56293,19351,123693
+s_plastic_4,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Collapse,,event,objects,191794,11280,s_plastic,77180,105285,123693
+s_restroom_1,Portable cabin,Shots,Trackside,restroom,RESTROOM,Glance,,event,objects,712086,11280,s_restroom,0,24479,133677
+s_restroom_2,Portable cabin,Shots,Trackside,restroom,RESTROOM,Body contact,,event,objects,724902,11280,s_restroom,26015,42421,133677
+s_restroom_3,Portable cabin,Shots,Trackside,restroom,RESTROOM,Fracture,,event,objects,737718,11280,s_restroom,69972,20621,133677
+s_restroom_4,Portable cabin,Shots,Trackside,restroom,RESTROOM,Collapse,,event,objects,750534,11280,s_restroom,92129,104946,133677
+s_rock_1,Rock strike,Shots,Trackside,rock,ROCK,Glance,,event,objects,52800,10656,s_rock,0,10992,155949
+s_rock_2,Rock strike,Shots,Trackside,rock,ROCK,Body contact,,event,objects,64992,11280,s_rock,12528,46627,155949
+s_rock_3,Rock strike,Shots,Trackside,rock,ROCK,Fracture,,event,objects,77808,11280,s_rock,60691,31181,155949
+s_rock_4,Rock strike,Shots,Trackside,rock,ROCK,Collapse,,event,objects,90624,11280,s_rock,93408,137885,155949
+s_rv_1,Camper shell,Shots,Trackside,rv,RV,Glance,,event,objects,204610,10687,s_rv,0,11023,175149
+s_rv_2,Camper shell,Shots,Trackside,rv,RV,Body contact,,event,objects,216833,11280,s_rv,12559,44385,175149
+s_rv_3,Camper shell,Shots,Trackside,rv,RV,Fracture,,event,objects,229649,11280,s_rv,58480,36996,175149
+s_rv_4,Camper shell,Shots,Trackside,rv,RV,Collapse,,event,objects,242465,11280,s_rv,97012,163043,175149
+s_screen_1,Display frame,Shots,Trackside,screen,structureCrash,Glance,,event,objects,814614,11280,s_screen,0,23541,138285
+s_screen_2,Display frame,Shots,Trackside,screen,structureCrash,Body contact,,event,objects,827430,11280,s_screen,25077,41339,138285
+s_screen_3,Display frame,Shots,Trackside,screen,structureCrash,Fracture,,event,objects,840246,11280,s_screen,67952,41534,138285
+s_screen_4,Display frame,Shots,Trackside,screen,structureCrash,Collapse,,event,objects,853062,11280,s_screen,111022,93951,138285
+s_sign_1,Brake marker,Shots,Trackside,sign,SIGN,Glance,,event,objects,664807,7295,s_sign,0,7631,64557
+s_sign_2,Brake marker,Shots,Trackside,sign,SIGN,Body contact,,event,objects,673638,11280,s_sign,9167,16203,64557
+s_sign_3,Brake marker,Shots,Trackside,sign,SIGN,Fracture,,event,objects,686454,11280,s_sign,26906,26880,64557
+s_sign_4,Brake marker,Shots,Trackside,sign,SIGN,Collapse,,event,objects,699270,11280,s_sign,55322,38106,64557
+s_stand_1,Bleacher frame,Shots,Trackside,stand,STAND,Glance,,event,objects,562279,11280,s_stand,0,42833,208173
+s_stand_2,Bleacher frame,Shots,Trackside,stand,STAND,Body contact,,event,objects,575095,11280,s_stand,44369,59198,208173
+s_stand_3,Bleacher frame,Shots,Trackside,stand,STAND,Fracture,,event,objects,587911,11280,s_stand,105103,36653,208173
+s_stand_4,Bleacher frame,Shots,Trackside,stand,STAND,Collapse,,event,objects,600727,11280,s_stand,143292,166060,208173
+s_table_1,Folding table,Shots,Trackside,table,TABLE,Glance,,event,objects,409073,11280,s_table,0,32828,197421
+s_table_2,Folding table,Shots,Trackside,table,TABLE,Body contact,,event,objects,421889,11280,s_table,34364,59223,197421
+s_table_3,Folding table,Shots,Trackside,table,TABLE,Fracture,,event,objects,434705,11280,s_table,95123,30028,197421
+s_table_4,Folding table,Shots,Trackside,table,TABLE,Collapse,,event,objects,447521,11280,s_table,126687,166060,197421
+s_tent_1,Canopy,Shots,Trackside,tent,TENT,Glance,,event,objects,357809,11280,s_tent,0,32264,99885
+s_tent_2,Canopy,Shots,Trackside,tent,TENT,Body contact,,event,objects,370625,11280,s_tent,33800,31858,99885
+s_tent_3,Canopy,Shots,Trackside,tent,TENT,Fracture,,event,objects,383441,11280,s_tent,67194,27520,99885
+s_tent_4,Canopy,Shots,Trackside,tent,TENT,Collapse,,event,objects,396257,11280,s_tent,96250,50182,99885
+s_tower_1,Scaffold,Shots,Trackside,tower,TOWER,Glance,,event,objects,763350,11280,s_tower,0,62459,235821
+s_tower_2,Scaffold,Shots,Trackside,tower,TOWER,Body contact,,event,objects,776166,11280,s_tower,63995,67690,235821
+s_tower_3,Scaffold,Shots,Trackside,tower,TOWER,Fracture,,event,objects,788982,11280,s_tower,133221,50244,235821
+s_tower_4,Scaffold,Shots,Trackside,tower,TOWER,Collapse,,event,objects,801798,11280,s_tower,185001,166024,235821
+s_tree_1,Tree strike,Shots,Trackside,tree,TREE,Glance,,event,objects,1536,11280,s_tree,0,21707,148269
+s_tree_2,Tree strike,Shots,Trackside,tree,TREE,Body contact,,event,objects,14352,11280,s_tree,23243,46373,148269
+s_tree_3,Tree strike,Shots,Trackside,tree,TREE,Fracture,,event,objects,27168,11280,s_tree,71152,37776,148269
+s_tree_4,Tree strike,Shots,Trackside,tree,TREE,Collapse,,event,objects,39984,11280,s_tree,110464,109037,148269
+s_truck_1,Truck body,Shots,Trackside,truck,TRUCK,Glance,,event,objects,255281,11280,s_truck,0,46415,207405
+s_truck_2,Truck body,Shots,Trackside,truck,TRUCK,Body contact,,event,objects,268097,11280,s_truck,47951,59196,207405
+s_truck_3,Truck body,Shots,Trackside,truck,TRUCK,Fracture,,event,objects,280913,11280,s_truck,108683,32046,207405
+s_truck_4,Truck body,Shots,Trackside,truck,TRUCK,Collapse,,event,objects,293729,11280,s_truck,142265,166060,207405
+s_vehicle_1,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Glance,,event,objects,306545,11280,s_vehicle,0,40856,165165
+s_vehicle_2,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Body contact,,event,objects,319361,11280,s_vehicle,42392,65241,165165
+s_vehicle_3,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Fracture,,event,objects,332177,11280,s_vehicle,109169,41331,165165
+s_vehicle_4,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Collapse,,event,objects,344993,11280,s_vehicle,152036,93085,165165
+s_blowout_1,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Feather,,event,damage,360384,11280,s_blowout,0,25515,179757
+s_blowout_2,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Loaded,,event,damage,373200,11280,s_blowout,27051,57405,179757
+s_blowout_3,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Snap,,event,damage,386016,11280,s_blowout,85992,33834,179757
+s_blowout_4,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Sustained,,event,damage,398832,11280,s_blowout,121362,144810,179757
+s_leak_1,Puncture hiss,Shots,Tyres,leak,tires,Feather,,event,damage,411648,11280,s_leak,0,14975,78381
+s_leak_2,Puncture hiss,Shots,Tyres,leak,tires,Loaded,,event,damage,424464,11280,s_leak,16511,21506,78381
+s_leak_3,Puncture hiss,Shots,Tyres,leak,tires,Snap,,event,damage,437280,11280,s_leak,39553,24945,78381
+s_leak_4,Puncture hiss,Shots,Tyres,leak,tires,Sustained,,event,damage,450096,11280,s_leak,66034,48909,78381
+s_marble_1,Marble strike,Shots,Tyres,marble,tires,Feather,,event,rotors,86016,3744,s_marble,0,10809,66861
+s_marble_2,Marble strike,Shots,Tyres,marble,tires,Loaded,,event,rotors,91296,3744,s_marble,12345,13405,66861
+s_marble_3,Marble strike,Shots,Tyres,marble,tires,Snap,,event,rotors,96576,3744,s_marble,27286,30616,66861
+s_marble_4,Marble strike,Shots,Tyres,marble,tires,Sustained,,event,rotors,101856,3744,s_marble,59438,38372,66861
+s_recover_1,Grip recovery,Shots,Tyres,recover,bite,Feather,,event,rotors,258816,7200,s_recover,0,35171,95277
+s_recover_2,Grip recovery,Shots,Tyres,recover,bite,Loaded,,event,rotors,267552,7200,s_recover,36707,20247,95277
+s_recover_3,Grip recovery,Shots,Tyres,recover,bite,Snap,,event,rotors,276288,7200,s_recover,58490,32093,95277
+s_recover_4,Grip recovery,Shots,Tyres,recover,bite,Sustained,,event,rotors,285024,7200,s_recover,92119,48349,95277
+s_slidesnap_1,Snap oversteer,Shots,Tyres,slidesnap,howl,Feather,,event,rotors,293760,7200,s_slidesnap,0,29580,191277
+s_slidesnap_2,Snap oversteer,Shots,Tyres,slidesnap,howl,Loaded,,event,rotors,302496,7200,s_slidesnap,31116,81157,191277
+s_slidesnap_3,Snap oversteer,Shots,Tyres,slidesnap,howl,Snap,,event,rotors,311232,7200,s_slidesnap,113809,34526,191277
+s_slidesnap_4,Snap oversteer,Shots,Tyres,slidesnap,howl,Sustained,,event,rotors,319968,7200,s_slidesnap,149871,134272,191277
+s_spinstart_1,Launch slip,Shots,Tyres,spinstart,tires,Feather,,event,rotors,223872,7200,s_spinstart,0,28600,142893
+s_spinstart_2,Launch slip,Shots,Tyres,spinstart,tires,Loaded,,event,rotors,232608,7200,s_spinstart,30136,68488,142893
+s_spinstart_3,Launch slip,Shots,Tyres,spinstart,tires,Snap,,event,rotors,241344,7200,s_spinstart,100160,24828,142893
+s_spinstart_4,Launch slip,Shots,Tyres,spinstart,tires,Sustained,,event,rotors,250080,7200,s_spinstart,126524,84946,142893
+s_turnchirp_1,Turn in,Shots,Tyres,turnchirp,scrub,Feather,,event,rotors,328704,7200,s_turnchirp,0,7536,79917
+s_turnchirp_2,Turn in,Shots,Tyres,turnchirp,scrub,Loaded,,event,rotors,337440,7200,s_turnchirp,9072,26341,79917
+s_turnchirp_3,Turn in,Shots,Tyres,turnchirp,scrub,Snap,,event,rotors,346176,7200,s_turnchirp,36949,21601,79917
+s_turnchirp_4,Turn in,Shots,Tyres,turnchirp,scrub,Sustained,,event,rotors,354912,7200,s_turnchirp,60086,56651,79917
 l_brakecold_a,Cold brake squeal,Loops,Brakes,brakecold,brake,Direct,,,,,,l_brakecold,2400,319334,190893
 l_brakecold_b,Cold brake squeal,Loops,Brakes,brakecold,brake,Cold bite,,,,,,l_brakecold_b,2400,394680,234573
 l_brakeduct_a,Cooling duct,Loops,Brakes,brakeduct,brake,Direct,,,,,,l_brakeduct,2400,417600,248013
 l_brakeduct_b,Cooling duct,Loops,Brakes,brakeduct,brake,At racing speed,,,,,,l_brakeduct_b,2400,516120,305805
-s_brakegrit_1,Grit in caliper,Shots,Brakes,brakegrit,brake,Feather,,,,,,s_brakegrit,0,16332,69933
-s_brakegrit_2,Grit in caliper,Shots,Brakes,brakegrit,brake,Loaded,,,,,,s_brakegrit,17868,24941,69933
-s_brakegrit_3,Grit in caliper,Shots,Brakes,brakegrit,brake,Snap,,,,,,s_brakegrit,44345,20064,69933
-s_brakegrit_4,Grit in caliper,Shots,Brakes,brakegrit,brake,Sustained,,,,,,s_brakegrit,65945,35594,69933
-s_brakegroan_1,Final stop,Shots,Brakes,brakegroan,brake,Feather,,,,,,s_brakegroan,0,25713,117549
-s_brakegroan_2,Final stop,Shots,Brakes,brakegroan,brake,Loaded,,,,,,s_brakegroan,27249,40780,117549
-s_brakegroan_3,Final stop,Shots,Brakes,brakegroan,brake,Snap,,,,,,s_brakegroan,69565,26030,117549
-s_brakegroan_4,Final stop,Shots,Brakes,brakegroan,brake,Sustained,,,,,,s_brakegroan,97131,76031,117549
 l_brakehot_a,Hot brake groan,Loops,Brakes,brakehot,brake,Direct,,,,,,l_brakehot,2400,347155,207021
 l_brakehot_b,Hot brake groan,Loops,Brakes,brakehot,brake,Full deceleration,,,,,,l_brakehot_b,2400,429120,254733
 l_carbon_a,Carbon friction,Loops,Brakes,carbon,brake,Direct,,,,,,l_carbon,2400,299578,179469
 l_carbon_b,Carbon friction,Loops,Brakes,carbon,brake,Ducted rotor,,,,,,l_carbon_b,2400,370320,220461
-s_hotclick_1,Thermal ping,Shots,Brakes,hotclick,brake,Feather,,,,,,s_hotclick,0,10910,43821
-s_hotclick_2,Thermal ping,Shots,Brakes,hotclick,brake,Loaded,,,,,,s_hotclick,12446,17449,43821
-s_hotclick_3,Thermal ping,Shots,Brakes,hotclick,brake,Snap,,,,,,s_hotclick,31431,10660,43821
-s_hotclick_4,Thermal ping,Shots,Brakes,hotclick,brake,Sustained,,,,,,s_hotclick,43627,19726,43821
 l_judder_a,Brake judder,Loops,Brakes,judder,brake,Direct,,,,,,l_judder,2400,468000,277581
 l_judder_b,Brake judder,Loops,Brakes,judder,brake,Locked and released,,,,,,l_judder_b,2400,578400,342093
-s_lockchirp_1,Lock chirp,Shots,Brakes,lockchirp,tires,Feather,,,,,,s_lockchirp,0,13153,60717
-s_lockchirp_2,Lock chirp,Shots,Brakes,lockchirp,tires,Loaded,,,,,,s_lockchirp,14689,21659,60717
-s_lockchirp_3,Lock chirp,Shots,Brakes,lockchirp,tires,Snap,,,,,,s_lockchirp,37884,10410,60717
-s_lockchirp_4,Lock chirp,Shots,Brakes,lockchirp,tires,Sustained,,,,,,s_lockchirp,49830,38802,60717
-s_pad_1,Pad knockback,Shots,Brakes,pad,brake,Feather,,,,,,s_pad,0,24418,70701
-s_pad_2,Pad knockback,Shots,Brakes,pad,brake,Loaded,,,,,,s_pad,25954,27733,70701
-s_pad_3,Pad knockback,Shots,Brakes,pad,brake,Snap,,,,,,s_pad,55223,12118,70701
-s_pad_4,Pad knockback,Shots,Brakes,pad,brake,Sustained,,,,,,s_pad,68877,33763,70701
-s_press_1,Pedal pressure,Shots,Brakes,press,brake,Feather,,,,,,s_press,0,26692,80685
-s_press_2,Pedal pressure,Shots,Brakes,press,brake,Loaded,,,,,,s_press,28228,24079,80685
-s_press_3,Pedal pressure,Shots,Brakes,press,brake,Snap,,,,,,s_press,53843,22103,80685
-s_press_4,Pedal pressure,Shots,Brakes,press,brake,Sustained,,,,,,s_press,77482,41142,80685
 x_pressure,Threshold to lockup,Sequences,Brakes,pressure,brake,Brake test,,,,,,x_pressure,0,91872,63021
-s_release_1,Pedal release,Shots,Brakes,release,brake,Feather,,,,,,s_release,0,9853,74541
-s_release_2,Pedal release,Shots,Brakes,release,brake,Loaded,,,,,,s_release,11389,31795,74541
-s_release_3,Pedal release,Shots,Brakes,release,brake,Snap,,,,,,s_release,44720,19438,74541
-s_release_4,Pedal release,Shots,Brakes,release,brake,Sustained,,,,,,s_release,65694,43533,74541
 v_announcer_grid,Circuit announcer,Dialogue,Circuit,announcer,grid,Circuit PA,The front row is set.,,,,,v_announcer_1,123635,121239,259245
 v_announcer_inside,Circuit announcer,Dialogue,Circuit,announcer,inside,Circuit PA,Down the inside!,,,,,v_announcer_2,0,90784,254637
 v_announcer_launch,Circuit announcer,Dialogue,Circuit,announcer,launch,Circuit PA,What a start from the second row!,,,,,v_announcer_1,367671,147355,259245
@@ -273,10 +551,6 @@ l_drag_a,Dragging bodywork,Loops,Cockpit,drag,scrapeIntensity,Direct,,,,,,l_drag
 l_drag_b,Dragging bodywork,Loops,Cockpit,drag,scrapeIntensity,Metal exposed,,,,,,l_drag_b,2400,449520,266829
 l_floor_a,Ground effect,Loops,Cockpit,floor,wind,Direct,,,,,,l_floor,2400,477600,282957
 l_floor_b,Ground effect,Loops,Cockpit,floor,wind,Straight line,,,,,,l_floor_b,2400,590280,348813
-s_frontaero_1,Front aero change,Shots,Cockpit,frontaero,drs,Dry,,,,,,s_frontaero,0,7824,63789
-s_frontaero_2,Front aero change,Shots,Cockpit,frontaero,drs,Through the tub,,,,,,s_frontaero,9360,24692,63789
-s_frontaero_3,Front aero change,Shots,Cockpit,frontaero,drs,Positive detent,,,,,,s_frontaero,35588,16727,63789
-s_frontaero_4,Front aero change,Shots,Cockpit,frontaero,drs,Full mechanism,,,,,,s_frontaero,53851,39371,63789
 s_glove_1,Grip reset,Shots,Cockpit,glove,idle,Dry,,,,,,s_glove,0,22727,83757
 s_glove_2,Grip reset,Shots,Cockpit,glove,idle,Through the tub,,,,,,s_glove,24263,22554,83757
 s_glove_3,Grip reset,Shots,Cockpit,glove,idle,Positive detent,,,,,,s_glove,48353,19789,83757
@@ -293,10 +567,6 @@ s_isolate_3,Isolation relay,Shots,Cockpit,isolate,engine,Positive detent,,,,,,s_
 s_isolate_4,Isolation relay,Shots,Cockpit,isolate,engine,Full mechanism,,,,,,s_isolate,51243,30787,56877
 l_miss_a,Misfire,Loops,Cockpit,miss,engineDamage,Direct,,,,,,l_miss,2400,477120,282957
 l_miss_b,Misfire,Loops,Cockpit,miss,engineDamage,Limping to pits,,,,,,l_miss_b,2400,589680,348813
-s_paddle_1,Shift paddle,Shots,Cockpit,paddle,shiftCut,Dry,,,,,,s_paddle,0,5809,55341
-s_paddle_2,Shift paddle,Shots,Cockpit,paddle,shiftCut,Through the tub,,,,,,s_paddle,7345,22457,55341
-s_paddle_3,Shift paddle,Shots,Cockpit,paddle,shiftCut,Positive detent,,,,,,s_paddle,31338,18890,55341
-s_paddle_4,Shift paddle,Shots,Cockpit,paddle,shiftCut,Full mechanism,,,,,,s_paddle,51764,28401,55341
 s_plug_1,Headset plug,Shots,Cockpit,plug,radio,Dry,,,,,,s_plug,0,22096,81453
 s_plug_2,Headset plug,Shots,Cockpit,plug,radio,Through the tub,,,,,,s_plug,23632,35133,81453
 s_plug_3,Headset plug,Shots,Cockpit,plug,radio,Positive detent,,,,,,s_plug,60301,25331,81453
@@ -336,60 +606,16 @@ s_wheelout_3,Wheel removed,Shots,Cockpit,wheelout,idle,Positive detent,,,,,,s_wh
 s_wheelout_4,Wheel removed,Shots,Cockpit,wheelout,idle,Full mechanism,,,,,,s_wheelout,53423,45200,67629
 l_wind_a,Helmet slipstream,Loops,Cockpit,wind,wind,Direct,,,,,,l_wind,2400,479520,284301
 l_wind_b,Helmet slipstream,Loops,Cockpit,wind,wind,High speed,,,,,,l_wind_b,2400,592680,350157
-s_wingopen_1,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Dry,,,,,,s_wingopen,0,13206,79149
-s_wingopen_2,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Through the tub,,,,,,s_wingopen,14742,35002,79149
-s_wingopen_3,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Positive detent,,,,,,s_wingopen,51280,18287,79149
-s_wingopen_4,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Full mechanism,,,,,,s_wingopen,71103,44125,79149
-s_wingshut_1,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Dry,,,,,,s_wingshut,0,7824,64557
-s_wingshut_2,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Through the tub,,,,,,s_wingshut,9360,25184,64557
-s_wingshut_3,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Positive detent,,,,,,s_wingshut,36080,16960,64557
-s_wingshut_4,Rear flap closes,Shots,Cockpit,wingshut,drs_close,Full mechanism,,,,,,s_wingshut,54576,39372,64557
 s_armco_3,Guardrail strike,Shots,Damage,armco,RAIL,Fracture,,,,,,s_armco,88648,73613,221997
 s_armco_4,Guardrail strike,Shots,Damage,armco,RAIL,Collapse,,,,,,s_armco,163797,165739,221997
-s_blown_1,Engine failure,Shots,Damage,blown,engineDamage,Glance,,,,,,s_blown,0,31620,191277
-s_blown_2,Engine failure,Shots,Damage,blown,engineDamage,Body contact,,,,,,s_blown,33156,49536,191277
-s_blown_3,Engine failure,Shots,Damage,blown,engineDamage,Fracture,,,,,,s_blown,84228,66864,191277
-s_blown_4,Engine failure,Shots,Damage,blown,engineDamage,Collapse,,,,,,s_blown,152628,131307,191277
 s_bolts_3,Loose fittings,Shots,Damage,bolts,debrisBounce,Fracture,,,,,,s_bolts,67644,41534,114477
 s_bolts_4,Loose fittings,Shots,Damage,bolts,debrisBounce,Collapse,,,,,,s_bolts,110714,57692,114477
 s_concrete_3,Concrete barrier,Shots,Damage,concrete,CONCRETE,Fracture,,,,,,s_concrete,97430,33300,182061
 s_concrete_4,Concrete barrier,Shots,Damage,concrete,CONCRETE,Collapse,,,,,,s_concrete,132266,137575,182061
-s_endplate_1,Endplate break,Shots,Damage,endplate,partDetach,Glance,,,,,,s_endplate,0,31766,157485
-s_endplate_2,Endplate break,Shots,Damage,endplate,partDetach,Body contact,,,,,,s_endplate,33302,46715,157485
-s_endplate_3,Endplate break,Shots,Damage,endplate,partDetach,Fracture,,,,,,s_endplate,81553,38734,157485
-s_endplate_4,Endplate break,Shots,Damage,endplate,partDetach,Collapse,,,,,,s_endplate,121823,111151,157485
-s_fence_1,Catch fence,Shots,Damage,fence,FENCE,Glance,,,,,,s_fence,0,46246,205869
-s_fence_2,Catch fence,Shots,Damage,fence,FENCE,Body contact,,,,,,s_fence,47782,59198,205869
-s_fence_3,Catch fence,Shots,Damage,fence,FENCE,Fracture,,,,,,s_fence,108516,30062,205869
-s_fence_4,Catch fence,Shots,Damage,fence,FENCE,Collapse,,,,,,s_fence,140114,166060,205869
-s_floorbreak_1,Floor split,Shots,Damage,floorbreak,partDetach,Glance,,,,,,s_floorbreak,0,25992,153645
-s_floorbreak_2,Floor split,Shots,Damage,floorbreak,partDetach,Body contact,,,,,,s_floorbreak,27528,46712,153645
-s_floorbreak_3,Floor split,Shots,Damage,floorbreak,partDetach,Fracture,,,,,,s_floorbreak,75776,38863,153645
-s_floorbreak_4,Floor split,Shots,Damage,floorbreak,partDetach,Collapse,,,,,,s_floorbreak,116175,111139,153645
 s_floorstrike_1,Landing,Shots,Damage,floorstrike,impact,Glance,,,,,,s_floorstrike,0,28104,190509
 s_floorstrike_2,Landing,Shots,Damage,floorstrike,impact,Body contact,,,,,,s_floorstrike,29640,56767,190509
 s_floorstrike_3,Landing,Shots,Damage,floorstrike,impact,Fracture,,,,,,s_floorstrike,87943,30029,190509
 s_floorstrike_4,Landing,Shots,Damage,floorstrike,impact,Collapse,,,,,,s_floorstrike,119508,163284,190509
-s_foam_1,Foam block,Shots,Damage,foam,FOAM,Glance,,,,,,s_foam,0,10984,127533
-s_foam_2,Foam block,Shots,Damage,foam,FOAM,Body contact,,,,,,s_foam,12520,42420,127533
-s_foam_3,Foam block,Shots,Damage,foam,FOAM,Fracture,,,,,,s_foam,56476,24970,127533
-s_foam_4,Foam block,Shots,Damage,foam,FOAM,Collapse,,,,,,s_foam,82982,105457,127533
-s_hub_1,Hub failure,Shots,Damage,hub,partDetach,Glance,,,,,,s_hub,0,34298,200493
-s_hub_2,Hub failure,Shots,Damage,hub,partDetach,Body contact,,,,,,s_hub,35834,60596,200493
-s_hub_3,Hub failure,Shots,Damage,hub,partDetach,Fracture,,,,,,s_hub,97966,30184,200493
-s_hub_4,Hub failure,Shots,Damage,hub,partDetach,Collapse,,,,,,s_hub,129686,167962,200493
-s_mirror_1,Mirror break,Shots,Damage,mirror,partDetach,Glance,,,,,,s_mirror,0,30294,122157
-s_mirror_2,Mirror break,Shots,Damage,mirror,partDetach,Body contact,,,,,,s_mirror,31830,42780,122157
-s_mirror_3,Mirror break,Shots,Damage,mirror,partDetach,Fracture,,,,,,s_mirror,76146,42590,122157
-s_mirror_4,Mirror break,Shots,Damage,mirror,partDetach,Collapse,,,,,,s_mirror,120272,59709,122157
-s_nose_1,Nose crush,Shots,Damage,nose,CAR,Glance,,,,,,s_nose,0,20054,149805
-s_nose_2,Nose crush,Shots,Damage,nose,CAR,Body contact,,,,,,s_nose,21590,46711,149805
-s_nose_3,Nose crush,Shots,Damage,nose,CAR,Fracture,,,,,,s_nose,69837,38863,149805
-s_nose_4,Nose crush,Shots,Damage,nose,CAR,Collapse,,,,,,s_nose,110236,111137,149805
-s_pipe_1,Hose burst,Shots,Damage,pipe,radiatorDamage,Glance,,,,,,s_pipe,0,25817,131373
-s_pipe_2,Hose burst,Shots,Damage,pipe,radiatorDamage,Body contact,,,,,,s_pipe,27353,39766,131373
-s_pipe_3,Hose burst,Shots,Damage,pipe,radiatorDamage,Fracture,,,,,,s_pipe,68655,53707,131373
-s_pipe_4,Hose burst,Shots,Damage,pipe,radiatorDamage,Collapse,,,,,,s_pipe,123898,70205,131373
 s_punt_1,Rear contact,Shots,Damage,punt,playCarContact,Glance,,,,,,s_punt,0,11040,175917
 s_punt_3,Rear contact,Shots,Damage,punt,playCarContact,Fracture,,,,,,s_punt,58665,37224,175917
 s_punt_4,Rear contact,Shots,Damage,punt,playCarContact,Collapse,,,,,,s_punt,97425,162971,175917
@@ -397,10 +623,6 @@ s_railscrape_1,Guardrail scrape,Shots,Damage,railscrape,RAIL,Glance,,,,,,s_rails
 s_railscrape_2,Guardrail scrape,Shots,Damage,railscrape,RAIL,Body contact,,,,,,s_railscrape,60439,65158,235053
 s_railscrape_3,Guardrail scrape,Shots,Damage,railscrape,RAIL,Fracture,,,,,,s_railscrape,127133,52796,235053
 s_railscrape_4,Guardrail scrape,Shots,Damage,railscrape,RAIL,Collapse,,,,,,s_railscrape,181465,168072,235053
-s_rearwing_1,Wing collapse,Shots,Damage,rearwing,partDetach,Glance,,,,,,s_rearwing,0,17712,148269
-s_rearwing_2,Wing collapse,Shots,Damage,rearwing,partDetach,Body contact,,,,,,s_rearwing,19248,46711,148269
-s_rearwing_3,Wing collapse,Shots,Damage,rearwing,partDetach,Fracture,,,,,,s_rearwing,67495,38863,148269
-s_rearwing_4,Wing collapse,Shots,Damage,rearwing,partDetach,Collapse,,,,,,s_rearwing,107894,111136,148269
 s_rim_1,Rim fracture,Shots,Damage,rim,partDetach,Glance,,,,,,s_rim,0,23628,191277
 s_rim_2,Rim fracture,Shots,Damage,rim,partDetach,Body contact,,,,,,s_rim,25164,59195,191277
 s_rim_3,Rim fracture,Shots,Damage,rim,partDetach,Fracture,,,,,,s_rim,85895,30062,191277
@@ -430,14 +652,6 @@ s_tyrestack_3,Tyre wall,Shots,Damage,tyrestack,TYRES,Fracture,,,,,,s_tyrestack,6
 s_tyrestack_4,Tyre wall,Shots,Damage,tyrestack,TYRES,Collapse,,,,,,s_tyrestack,87757,105447,130605
 s_wheelbounce_3,Wheel bounce,Shots,Damage,wheelbounce,debrisBounce,Fracture,,,,,,s_wheelbounce,56488,27841,129837
 s_wheelbounce_4,Wheel bounce,Shots,Damage,wheelbounce,debrisBounce,Collapse,,,,,,s_wheelbounce,85865,105416,129837
-s_wingbounce_1,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Glance,,,,,,s_wingbounce,0,39988,159021
-s_wingbounce_2,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Body contact,,,,,,s_wingbounce,41524,41045,159021
-s_wingbounce_3,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Fracture,,,,,,s_wingbounce,84105,38863,159021
-s_wingbounce_4,Panel tumble,Shots,Damage,wingbounce,debrisBounce,Collapse,,,,,,s_wingbounce,124504,111138,159021
-s_wish_1,Wishbone snap,Shots,Damage,wish,partDetach,Glance,,,,,,s_wish,0,12134,144429
-s_wish_2,Wishbone snap,Shots,Damage,wish,partDetach,Body contact,,,,,,s_wish,13670,46712,144429
-s_wish_3,Wishbone snap,Shots,Damage,wish,partDetach,Fracture,,,,,,s_wish,61918,38863,144429
-s_wish_4,Wishbone snap,Shots,Damage,wish,partDetach,Collapse,,,,,,s_wish,102317,111190,144429
 s_airhorn_1,Air horn,Shots,People,airhorn,cheer,Front row,,,,,,s_airhorn,0,18202,102957
 s_airhorn_2,Air horn,Shots,People,airhorn,cheer,Terrace,,,,,,s_airhorn,19738,42144,102957
 s_airhorn_3,Air horn,Shots,People,airhorn,cheer,Fence line,,,,,,s_airhorn,63418,25299,102957
@@ -476,12 +690,6 @@ s_camera_1,Press shutter,Shots,People,camera,record,Front row,,,,,,s_camera,0,79
 s_camera_2,Press shutter,Shots,People,camera,record,Terrace,,,,,,s_camera,9456,36672,104493
 s_camera_3,Press shutter,Shots,People,camera,record,Fence line,,,,,,s_camera,47664,42479,104493
 s_camera_4,Press shutter,Shots,People,camera,record,Whole stand,,,,,,s_camera,91679,62492,104493
-s_cheer_2,Local cheer,Shots,People,cheer,cheer,Terrace,,,,,,s_cheer,66568,117613,364077
-s_cheer_4,Local cheer,Shots,People,cheer,cheer,Whole stand,,,,,,s_cheer,272627,270218,364077
-s_clap_1,Close claps,Shots,People,clap,applause_driver,Front row,,,,,,s_clap,0,19441,106029
-s_clap_2,Close claps,Shots,People,clap,applause_driver,Terrace,,,,,,s_clap,20977,36672,106029
-s_clap_3,Close claps,Shots,People,clap,applause_driver,Fence line,,,,,,s_clap,59185,34636,106029
-s_clap_4,Close claps,Shots,People,clap,applause_driver,Whole stand,,,,,,s_clap,95357,60672,106029
 l_claps_a,Standing ovation,Loops,People,claps,applause_driver,Direct,,,,,,l_claps,2400,660480,389805
 l_claps_b,Standing ovation,Loops,People,claps,applause_driver,Winner returns,,,,,,l_claps_b,2400,816360,480525
 l_concern_a,Hushed stands,Loops,People,concern,worry,Direct,,,,,,l_concern,2400,601920,355533
@@ -489,20 +697,7 @@ l_concern_b,Hushed stands,Loops,People,concern,worry,Stalled session,,,,,,l_conc
 l_fencecrowd_b,Fence line,Loops,People,fencecrowd,crowdIncident,In the wind,,,,,,l_fencecrowd_b,2400,343320,205005
 l_flags_a,Flags and banners,Loops,People,flags,flag,Direct,,,,,,l_flags,2400,694560,409965
 l_flags_b,Flags and banners,Loops,People,flags,flag,Grandstand edge,,,,,,l_flags_b,2400,858480,505389
-s_gasp_1,Sudden gasp,Shots,People,gasp,gasp,Front row,,,,,,s_gasp,0,20275,255021
-s_gasp_3,Sudden gasp,Shots,People,gasp,gasp,Fence line,,,,,,s_gasp,109752,43680,255021
-s_gasp_4,Sudden gasp,Shots,People,gasp,gasp,Whole stand,,,,,,s_gasp,154968,224954,255021
-s_groan_2,Missed result,Shots,People,groan,dismay,Terrace,,,,,,s_groan,32784,86405,262701
-s_groan_3,Missed result,Shots,People,groan,dismay,Fence line,,,,,,s_groan,120725,43680,262701
-s_groan_4,Missed result,Shots,People,groan,dismay,Whole stand,,,,,,s_groan,165941,224954,262701
 l_hillside_b,Spectator hill,Loops,People,hillside,cheer,Tree line,,,,,,l_hillside_b,2400,810960,477837
-s_ooh_2,Near miss,Shots,People,ooh,ooh,Terrace,,,,,,s_ooh,32784,86405,262701
-s_ooh_4,Near miss,Shots,People,ooh,ooh,Whole stand,,,,,,s_ooh,165941,224954,262701
-s_ovation_3,Driver applause,Shots,People,ovation,applause_driver,Fence line,,,,,,s_ovation,164629,104901,327213
-s_ovation_4,Driver applause,Shots,People,ovation,applause_driver,Whole stand,,,,,,s_ovation,271066,217073,327213
-s_p1_1,Lead change,Shots,People,p1,overtake_p1,Front row,,,,,,s_p1,0,121680,407085
-s_p1_3,Lead change,Shots,People,p1,overtake_p1,Fence line,,,,,,s_p1,267495,103084,407085
-s_p1_4,Lead change,Shots,People,p1,overtake_p1,Whole stand,,,,,,s_p1,372115,236098,407085
 l_paddock_a,Pit wall voices,Loops,People,paddock,radio,Direct,,,,,,l_paddock,2400,624480,368973
 l_paddock_b,Pit wall voices,Loops,People,paddock,radio,Beside the garage,,,,,,l_paddock_b,2400,771840,454989
 s_panic_2,Scattering,Shots,People,panic,panic,Terrace,,,,,,s_panic,55425,94995,262701
@@ -512,27 +707,12 @@ s_railing_1,Railing hits,Shots,People,railing,chant,Front row,,,,,,s_railing,0,2
 s_railing_2,Railing hits,Shots,People,railing,chant,Terrace,,,,,,s_railing,29987,86405,228141
 s_railing_3,Railing hits,Shots,People,railing,chant,Fence line,,,,,,s_railing,117928,32782,228141
 s_railing_4,Railing hits,Shots,People,railing,chant,Whole stand,,,,,,s_railing,152246,186912,228141
-s_record_2,Lap record,Shots,People,record,record,Terrace,,,,,,s_record,86973,106555,358701
-s_record_3,Lap record,Shots,People,record,record,Fence line,,,,,,s_record,195064,104901,358701
-s_record_4,Lap record,Shots,People,record,record,Whole stand,,,,,,s_record,301501,234146,358701
-s_relief_3,Collective relief,Shots,People,relief,relief,Fence line,,,,,,s_relief,143316,43680,251949
-s_relief_4,Collective relief,Shots,People,relief,relief,Whole stand,,,,,,s_relief,188532,186912,251949
 l_roar_a,Full grandstand,Loops,People,roar,cheer,Direct,,,,,,l_roar,2400,726720,428109
 l_roar_b,Full grandstand,Loops,People,roar,cheer,Photo finish,,,,,,l_roar_b,2400,898200,528237
 l_stands_a,Main stand,Loops,People,stands,cheer,Direct,,,,,,l_stands,2400,584640,345453
 l_stands_b,Main stand,Loops,People,stands,cheer,Lower rows,,,,,,l_stands_b,2400,722640,426093
 l_stomp_a,Bleacher stomp,Loops,People,stomp,chant,Direct,,,,,,l_stomp,2400,685920,404589
 l_stomp_b,Bleacher stomp,Loops,People,stomp,chant,Hand claps above,,,,,,l_stomp_b,2400,847800,499341
-s_surprise_2,Startled shout,Shots,People,surprise,scream,Terrace,,,,,,s_surprise,21407,86405,255021
-s_surprise_3,Startled shout,Shots,People,surprise,scream,Fence line,,,,,,s_surprise,109348,43680,255021
-s_surprise_4,Startled shout,Shots,People,surprise,scream,Whole stand,,,,,,s_surprise,154564,224954,255021
-s_whistle_1,Fan whistle,Shots,People,whistle,cheer,Front row,,,,,,s_whistle,0,30629,107565
-s_whistle_2,Fan whistle,Shots,People,whistle,cheer,Terrace,,,,,,s_whistle,32165,36672,107565
-s_whistle_3,Fan whistle,Shots,People,whistle,cheer,Fence line,,,,,,s_whistle,70373,25299,107565
-s_whistle_4,Fan whistle,Shots,People,whistle,cheer,Whole stand,,,,,,s_whistle,97208,60672,107565
-s_worry_2,Crowd tension,Shots,People,worry,worry,Terrace,,,,,,s_worry,32784,90544,265005
-s_worry_3,Crowd tension,Shots,People,worry,worry,Fence line,,,,,,s_worry,124864,43680,265005
-s_worry_4,Crowd tension,Shots,People,worry,worry,Whole stand,,,,,,s_worry,170080,224954,265005
 s_airout_1,Pressure bleed,Shots,Pit,airout,playPitService,Front,,,,,,s_airout,0,27931,74541
 s_airout_2,Pressure bleed,Shots,Pit,airout,playPitService,Rear,,,,,,s_airout,29467,22114,74541
 s_airout_3,Pressure bleed,Shots,Pit,airout,playPitService,Fast crew,,,,,,s_airout,53117,18106,74541
@@ -557,10 +737,6 @@ s_jackdrop_3,Jack drop,Shots,Pit,jackdrop,playPitService,Fast crew,,,,,,s_jackdr
 s_jackup_2,Front jack up,Shots,Pit,jackup,playPitService,Rear,,,,,,s_jackup,23373,24366,88365
 s_jackup_3,Front jack up,Shots,Pit,jackup,playPitService,Fast crew,,,,,,s_jackup,49275,22663,88365
 s_jackup_4,Front jack up,Shots,Pit,jackup,playPitService,Service,,,,,,s_jackup,73474,55942,88365
-s_klaxon_1,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Front,,,,,,s_klaxon,0,19978,99885
-s_klaxon_2,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Rear,,,,,,s_klaxon,21514,31202,99885
-s_klaxon_3,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Fast crew,,,,,,s_klaxon,54252,36056,99885
-s_klaxon_4,Pit lane horn,Shots,Pit,klaxon,playPitKlaxon,Service,,,,,,s_klaxon,91844,55465,99885
 s_noseoff_2,Nose fasteners,Shots,Pit,noseoff,playPitService,Rear,,,,,,s_noseoff,17876,24187,77613
 s_noseoff_4,Nose fasteners,Shots,Pit,noseoff,playPitService,Service,,,,,,s_noseoff,65873,47345,77613
 s_noseon_1,Nose replacement,Shots,Pit,noseon,playPitService,Front,,,,,,s_noseon,0,21245,82221
@@ -614,14 +790,6 @@ l_underpass_a,Concrete tunnel,Loops,Places,underpass,engine,Direct,,,,,,l_underp
 l_underpass_b,Concrete tunnel,Loops,Places,underpass,engine,Reflected engine,,,,,,l_underpass_b,2400,885120,520845
 l_assist_a,Electric deployment,Loops,Power,assist,engine,Direct,,,,,,l_assist,2400,274982,164685
 l_assist_b,Electric deployment,Loops,Power,assist,engine,Deployment under load,,,,,,l_assist_b,2400,339840,202989
-s_bang_1,Header bang,Shots,Power,bang,triggerExhaustPop,Close mic,,,,,,s_bang,0,17056,96813
-s_bang_2,Header bang,Shots,Power,bang,triggerExhaustPop,Under load,,,,,,s_bang,18592,19608,96813
-s_bang_3,Header bang,Shots,Power,bang,triggerExhaustPop,Fast response,,,,,,s_bang,39736,32206,96813
-s_bang_4,Header bang,Shots,Power,bang,triggerExhaustPop,Track wall,,,,,,s_bang,73478,69192,96813
-s_blip_1,Throttle blip,Shots,Power,blip,engine,Close mic,,,,,,s_blip,0,28889,123693
-s_blip_2,Throttle blip,Shots,Power,blip,engine,Under load,,,,,,s_blip,30425,52259,123693
-s_blip_3,Throttle blip,Shots,Power,blip,engine,Fast response,,,,,,s_blip,84220,26501,123693
-s_blip_4,Throttle blip,Shots,Power,blip,engine,Track wall,,,,,,s_blip,112257,70896,123693
 l_boost_a,Boost pressure,Loops,Power,boost,engine,Direct,,,,,,l_boost,2400,290707,174093
 l_boost_b,Boost pressure,Loops,Power,boost,engine,Full pressure,,,,,,l_boost_b,2400,359280,214413
 s_burble_1,Overrun crackle,Shots,Power,burble,triggerExhaustPop,Close mic,,,,,,s_burble,0,24050,97581
@@ -630,10 +798,6 @@ s_burble_3,Overrun crackle,Shots,Power,burble,triggerExhaustPop,Fast response,,,
 s_burble_4,Overrun crackle,Shots,Power,burble,triggerExhaustPop,Track wall,,,,,,s_burble,74637,69191,97581
 l_cams_a,Valve train,Loops,Power,cams,engine,Direct,,,,,,l_cams,2400,462240,274221
 l_cams_b,Valve train,Loops,Power,cams,engine,Oil circulation,,,,,,l_cams_b,2400,571320,338061
-s_clutch_1,Clutch bite,Shots,Power,clutch,gears,Close mic,,,,,,s_clutch,0,7832,86061
-s_clutch_2,Clutch bite,Shots,Power,clutch,gears,Under load,,,,,,s_clutch,9368,45135,86061
-s_clutch_3,Clutch bite,Shots,Power,clutch,gears,Fast response,,,,,,s_clutch,56039,16956,86061
-s_clutch_4,Clutch bite,Shots,Power,clutch,gears,Track wall,,,,,,s_clutch,74531,52030,86061
 s_coldstart_1,Cold ignition,Shots,Power,coldstart,engine,Close mic,,,,,,s_coldstart,0,128736,505389
 s_coldstart_2,Cold ignition,Shots,Power,coldstart,engine,Under load,,,,,,s_coldstart,130272,226392,505389
 s_coldstart_3,Cold ignition,Shots,Power,coldstart,engine,Fast response,,,,,,s_coldstart,358200,116844,505389
@@ -642,25 +806,13 @@ l_compressor_a,Turbo spool,Loops,Power,compressor,engine,Direct,,,,,,l_compresso
 l_compressor_b,Turbo spool,Loops,Power,compressor,engine,Mild pressure,,,,,,l_compressor_b,2400,315960,188877
 l_creep_a,Pit lane crawl,Loops,Power,creep,engine,Direct,,,,,,l_creep,2400,201600,122349
 l_creep_b,Pit lane crawl,Loops,Power,creep,engine,Speed controlled,,,,,,l_creep_b,2400,249120,149901
-s_cut_1,Ignition interruption,Shots,Power,cut,shiftCut,Close mic,,,,,,s_cut,0,10010,60717
-s_cut_2,Ignition interruption,Shots,Power,cut,shiftCut,Under load,,,,,,s_cut,11546,27032,60717
-s_cut_3,Ignition interruption,Shots,Power,cut,shiftCut,Fast response,,,,,,s_cut,40114,14128,60717
-s_cut_4,Ignition interruption,Shots,Power,cut,shiftCut,Track wall,,,,,,s_cut,55778,32577,60717
 s_deploy_1,Motor pickup,Shots,Power,deploy,engine,Close mic,,,,,,s_deploy,0,24286,83757
 s_deploy_2,Motor pickup,Shots,Power,deploy,engine,Under load,,,,,,s_deploy,25822,27202,83757
 s_deploy_3,Motor pickup,Shots,Power,deploy,engine,Fast response,,,,,,s_deploy,54560,21160,83757
 s_deploy_4,Motor pickup,Shots,Power,deploy,engine,Track wall,,,,,,s_deploy,77256,45662,83757
-s_diffhit_1,Driveline lash,Shots,Power,diffhit,gears,Close mic,,,,,,s_diffhit,0,16684,85293
-s_diffhit_2,Driveline lash,Shots,Power,diffhit,gears,Under load,,,,,,s_diffhit,18220,55921,85293
-s_diffhit_3,Driveline lash,Shots,Power,diffhit,gears,Fast response,,,,,,s_diffhit,75677,14955,85293
-s_diffhit_4,Driveline lash,Shots,Power,diffhit,gears,Track wall,,,,,,s_diffhit,92168,32580,85293
 l_drive_b,Midrange load,Loops,Power,drive,engine,With boost,,,,,,l_drive_b,2400,561840,332013
 l_fan_a,Radiator fan,Loops,Power,fan,radiatorDamage,Direct,,,,,,l_fan,2400,215712,130413
 l_fan_b,Radiator fan,Loops,Power,fan,radiatorDamage,Heat soak,,,,,,l_fan_b,2400,266640,159981
-s_first_1,Select first,Shots,Power,first,isNeutralToFirst,Close mic,,,,,,s_first,0,23162,88365
-s_first_2,Select first,Shots,Power,first,isNeutralToFirst,Under load,,,,,,s_first,24698,26709,88365
-s_first_3,Select first,Shots,Power,first,isNeutralToFirst,Fast response,,,,,,s_first,52943,20846,88365
-s_first_4,Select first,Shots,Power,first,isNeutralToFirst,Track wall,,,,,,s_first,75325,54842,88365
 s_flutter_1,Compressor flutter,Shots,Power,flutter,intake,Close mic,,,,,,s_flutter,0,35661,110637
 s_flutter_2,Compressor flutter,Shots,Power,flutter,intake,Under load,,,,,,s_flutter,37197,39976,110637
 s_flutter_3,Compressor flutter,Shots,Power,flutter,intake,Fast response,,,,,,s_flutter,78709,34508,110637
@@ -694,20 +846,12 @@ s_kill_1,Ignition cut,Shots,Power,kill,engine,Close mic,,,,,,s_kill,0,58328,1121
 s_kill_2,Ignition cut,Shots,Power,kill,engine,Under load,,,,,,s_kill,59864,30247,112173
 s_kill_3,Ignition cut,Shots,Power,kill,engine,Fast response,,,,,,s_kill,91647,27050,112173
 s_kill_4,Ignition cut,Shots,Power,kill,engine,Track wall,,,,,,s_kill,120233,44911,112173
-s_launch_1,Race launch,Shots,Power,launch,engine,Close mic,,,,,,s_launch,0,126109,418605
-s_launch_2,Race launch,Shots,Power,launch,engine,Under load,,,,,,s_launch,127645,134277,418605
-s_launch_3,Race launch,Shots,Power,launch,engine,Fast response,,,,,,s_launch,263458,113857,418605
-s_launch_4,Race launch,Shots,Power,launch,engine,Track wall,,,,,,s_launch,378851,246685,418605
 s_limhit_1,Limiter catch,Shots,Power,limhit,pitLimiter,Close mic,,,,,,s_limhit,0,45822,178221
 s_limhit_2,Limiter catch,Shots,Power,limhit,pitLimiter,Under load,,,,,,s_limhit,47358,52576,178221
 s_limhit_3,Limiter catch,Shots,Power,limhit,pitLimiter,Fast response,,,,,,s_limhit,101470,43353,178221
 s_limhit_4,Limiter catch,Shots,Power,limhit,pitLimiter,Track wall,,,,,,s_limhit,146359,117536,178221
 l_limiter_a,Pit limiter,Loops,Power,limiter,pitLimiter,Direct,,,,,,l_limiter,2400,357235,213069
 l_limiter_b,Pit limiter,Loops,Power,limiter,pitLimiter,Limiter in first gear,,,,,,l_limiter_b,2400,441600,262125
-s_misfire_1,Dropped cylinder,Shots,Power,misfire,engineDamage,Close mic,,,,,,s_misfire,0,20815,96045
-s_misfire_2,Dropped cylinder,Shots,Power,misfire,engineDamage,Under load,,,,,,s_misfire,22351,20488,96045
-s_misfire_3,Dropped cylinder,Shots,Power,misfire,engineDamage,Fast response,,,,,,s_misfire,44375,26411,96045
-s_misfire_4,Dropped cylinder,Shots,Power,misfire,engineDamage,Track wall,,,,,,s_misfire,72322,69192,96045
 l_over_b,Closed throttle,Loops,Power,over,exhaust,Hybrid overrun,,,,,,l_over_b,2400,250680,150573
 s_passwet_2,Wet pass,Shots,Power,passwet,engine,Under load,,,,,,s_passwet,169282,272817,576045
 s_passwet_4,Wet pass,Shots,Power,passwet,engine,Track wall,,,,,,s_passwet,517249,343966,576045
@@ -719,18 +863,6 @@ l_pump_a,Oil scavenge pump,Loops,Power,pump,idle,Direct,,,,,,l_pump,2400,396480,
 l_pump_b,Oil scavenge pump,Loops,Power,pump,idle,Garage cooling,,,,,,l_pump_b,2400,490080,290349
 l_regen_a,Energy harvesting,Loops,Power,regen,regenEnv,Direct,,,,,,l_regen,2400,473760,280941
 l_regen_b,Energy harvesting,Loops,Power,regen,regenEnv,With coast gears,,,,,,l_regen_b,2400,585600,346125
-s_shiftdown_1,Paddle downshift,Shots,Power,shiftdown,isDownshift,Close mic,,,,,,s_shiftdown,0,12192,50733
-s_shiftdown_2,Paddle downshift,Shots,Power,shiftdown,isDownshift,Under load,,,,,,s_shiftdown,13728,17967,50733
-s_shiftdown_3,Paddle downshift,Shots,Power,shiftdown,isDownshift,Fast response,,,,,,s_shiftdown,33231,10561,50733
-s_shiftdown_4,Paddle downshift,Shots,Power,shiftdown,isDownshift,Track wall,,,,,,s_shiftdown,45328,28290,50733
-s_shiftup_1,Paddle upshift,Shots,Power,shiftup,upshift,Close mic,,,,,,s_shiftup,0,14450,64557
-s_shiftup_2,Paddle upshift,Shots,Power,shiftup,upshift,Under load,,,,,,s_shiftup,15986,27050,64557
-s_shiftup_3,Paddle upshift,Shots,Power,shiftup,upshift,Fast response,,,,,,s_shiftup,44572,14847,64557
-s_shiftup_4,Paddle upshift,Shots,Power,shiftup,upshift,Track wall,,,,,,s_shiftup,60955,32548,64557
-s_spindown_1,Turbo coast down,Shots,Power,spindown,engineDamage,Close mic,,,,,,s_spindown,0,32635,235821
-s_spindown_2,Turbo coast down,Shots,Power,spindown,engineDamage,Under load,,,,,,s_spindown,34171,118356,235821
-s_spindown_3,Turbo coast down,Shots,Power,spindown,engineDamage,Fast response,,,,,,s_spindown,154063,53536,235821
-s_spindown_4,Turbo coast down,Shots,Power,spindown,engineDamage,Track wall,,,,,,s_spindown,209135,142058,235821
 s_stall_1,Engine stall,Shots,Power,stall,idle,Close mic,,,,,,s_stall,0,53760,212013
 s_stall_2,Engine stall,Shots,Power,stall,idle,Under load,,,,,,s_stall,55296,75429,212013
 s_stall_3,Engine stall,Shots,Power,stall,idle,Fast response,,,,,,s_stall,132261,39871,212013
@@ -1042,10 +1174,6 @@ s_reversing_1,Reverse alarm,Shots,Response,reversing,beeper,Near,,,,,,s_reversin
 s_reversing_2,Reverse alarm,Shots,Response,reversing,beeper,Alongside,,,,,,s_reversing,36974,41805,132909
 s_reversing_3,Reverse alarm,Shots,Response,reversing,beeper,Brief,,,,,,s_reversing,80315,30810,132909
 s_reversing_4,Reverse alarm,Shots,Response,reversing,beeper,Follow-up,,,,,,s_reversing,112661,83190,132909
-s_bottom_1,Bottom out,Shots,Road,bottom,scrapeIntensity,Feather,,,,,,s_bottom,0,29787,97581
-s_bottom_2,Bottom out,Shots,Road,bottom,scrapeIntensity,Loaded,,,,,,s_bottom,31323,31859,97581
-s_bottom_3,Bottom out,Shots,Road,bottom,scrapeIntensity,Snap,,,,,,s_bottom,64718,18006,97581
-s_bottom_4,Bottom out,Shots,Road,bottom,scrapeIntensity,Sustained,,,,,,s_bottom,84260,58657,97581
 s_bump_3,Bump stop,Shots,Road,bump,rumble,Snap,,,,,,s_bump,49204,18059,75309
 s_bump_4,Bump stop,Shots,Road,bump,rumble,Sustained,,,,,,s_bump,68799,41509,75309
 l_grass_a,Grass verge,Loops,Road,grass,road,Direct,,,,,,l_grass,2400,359251,214413
@@ -1088,54 +1216,10 @@ s_sod_3,Verge cut,Shots,Road,sod,road,Snap,,,,,,s_sod,65519,23737,92973
 s_sod_4,Verge cut,Shots,Road,sod,road,Sustained,,,,,,s_sod,90792,45616,92973
 l_spray_a,Wake of spray,Loops,Road,spray,road,Direct,,,,,,l_spray,2400,381600,227181
 l_spray_b,Wake of spray,Loops,Road,spray,road,Driver in spray,,,,,,l_spray_b,2400,471600,279597
-s_sprayhit_1,Puddle strike,Shots,Road,sprayhit,road,Feather,,,,,,s_sprayhit,0,23973,155949
-s_sprayhit_2,Puddle strike,Shots,Road,sprayhit,road,Loaded,,,,,,s_sprayhit,25509,63312,155949
-s_sprayhit_3,Puddle strike,Shots,Road,sprayhit,road,Snap,,,,,,s_sprayhit,90357,23192,155949
-s_sprayhit_4,Puddle strike,Shots,Road,sprayhit,road,Sustained,,,,,,s_sprayhit,115085,115389,155949
-s_best_1,Best lap,Shots,Signals,best,best,Short,,,,,,s_best,0,12979,56877
-s_best_2,Best lap,Shots,Signals,best,best,Soft,,,,,,s_best,14515,16672,56877
-s_best_3,Best lap,Shots,Signals,best,best,Sharp,,,,,,s_best,32723,15715,56877
-s_best_4,Best lap,Shots,Signals,best,best,Emphasis,,,,,,s_best,49974,32148,56877
-s_better_1,Time gain,Shots,Signals,better,sectorBetter,Short,,,,,,s_better,0,18163,57645
-s_better_2,Time gain,Shots,Signals,better,sectorBetter,Soft,,,,,,s_better,19699,6579,57645
-s_better_3,Time gain,Shots,Signals,better,sectorBetter,Sharp,,,,,,s_better,27814,16778,57645
-s_better_4,Time gain,Shots,Signals,better,sectorBetter,Emphasis,,,,,,s_better,46128,36832,57645
 s_flag_1,Flag snap,Shots,Signals,flag,flag,Short,,,,,,s_flag,0,16720,89133
 s_flag_2,Flag snap,Shots,Signals,flag,flag,Soft,,,,,,s_flag,18256,30362,89133
 s_flag_3,Flag snap,Shots,Signals,flag,flag,Sharp,,,,,,s_flag,50154,28593,89133
 s_flag_4,Flag snap,Shots,Signals,flag,flag,Emphasis,,,,,,s_flag,80283,50505,89133
-s_go_1,Lights out,Shots,Signals,go,playStartLight,Short,,,,,,s_go,0,20293,72237
-s_go_2,Lights out,Shots,Signals,go,playStartLight,Soft,,,,,,s_go,21829,21518,72237
-s_go_3,Lights out,Shots,Signals,go,playStartLight,Sharp,,,,,,s_go,44883,18756,72237
-s_go_4,Lights out,Shots,Signals,go,playStartLight,Emphasis,,,,,,s_go,65175,40205,72237
-s_pitconfirm_1,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Short,,,,,,s_pitconfirm,0,15060,59949
-s_pitconfirm_2,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Soft,,,,,,s_pitconfirm,16596,16982,59949
-s_pitconfirm_3,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Sharp,,,,,,s_pitconfirm,35114,14265,59949
-s_pitconfirm_4,Pit confirmed,Shots,Signals,pitconfirm,pit_confirm,Emphasis,,,,,,s_pitconfirm,50915,36310,59949
-s_radioin_1,Transmit,Shots,Signals,radioin,playRadioClick,Short,,,,,,s_radioin,0,5231,73773
-s_radioin_2,Transmit,Shots,Signals,radioin,playRadioClick,Soft,,,,,,s_radioin,6767,32413,73773
-s_radioin_3,Transmit,Shots,Signals,radioin,playRadioClick,Sharp,,,,,,s_radioin,40716,16548,73773
-s_radioin_4,Transmit,Shots,Signals,radioin,playRadioClick,Emphasis,,,,,,s_radioin,58800,49005,73773
-s_radioout_1,Release,Shots,Signals,radioout,playRadioClick,Short,,,,,,s_radioout,0,5226,70701
-s_radioout_2,Release,Shots,Signals,radioout,playRadioClick,Soft,,,,,,s_radioout,6762,27740,70701
-s_radioout_3,Release,Shots,Signals,radioout,playRadioClick,Sharp,,,,,,s_radioout,36038,16626,70701
-s_radioout_4,Release,Shots,Signals,radioout,playRadioClick,Emphasis,,,,,,s_radioout,54200,48974,70701
-s_ready_1,Start lamp,Shots,Signals,ready,playStartLight,Short,,,,,,s_ready,0,8227,62253
-s_ready_2,Start lamp,Shots,Signals,ready,playStartLight,Soft,,,,,,s_ready,9763,21929,62253
-s_ready_3,Start lamp,Shots,Signals,ready,playStartLight,Sharp,,,,,,s_ready,33228,21491,62253
-s_ready_4,Start lamp,Shots,Signals,ready,playStartLight,Emphasis,,,,,,s_ready,56255,34627,62253
-s_slower_1,Time loss,Shots,Signals,slower,sectorWorse,Short,,,,,,s_slower,0,20515,69933
-s_slower_2,Time loss,Shots,Signals,slower,sectorWorse,Soft,,,,,,s_slower,22051,6678,69933
-s_slower_3,Time loss,Shots,Signals,slower,sectorWorse,Sharp,,,,,,s_slower,30265,18395,69933
-s_slower_4,Time loss,Shots,Signals,slower,sectorWorse,Emphasis,,,,,,s_slower,50196,52317,69933
-s_warn_1,Dash warning,Shots,Signals,warn,warning,Short,,,,,,s_warn,0,5232,70701
-s_warn_2,Dash warning,Shots,Signals,warn,warning,Soft,,,,,,s_warn,6768,27362,70701
-s_warn_3,Dash warning,Shots,Signals,warn,warning,Sharp,,,,,,s_warn,35666,16506,70701
-s_warn_4,Dash warning,Shots,Signals,warn,warning,Emphasis,,,,,,s_warn,53708,49687,70701
-s_booth_1,Vendor booth,Shots,Trackside,booth,BOOTH,Glance,,,,,,s_booth,0,11030,130605
-s_booth_2,Vendor booth,Shots,Trackside,booth,BOOTH,Body contact,,,,,,s_booth,12566,29862,130605
-s_booth_3,Vendor booth,Shots,Trackside,booth,BOOTH,Fracture,,,,,,s_booth,43964,37776,130605
-s_booth_4,Vendor booth,Shots,Trackside,booth,BOOTH,Collapse,,,,,,s_booth,83276,109121,130605
 s_cone_1,Traffic cone,Shots,Trackside,cone,PLASTIC,Glance,,,,,,s_cone,0,36718,145965
 s_cone_2,Traffic cone,Shots,Trackside,cone,PLASTIC,Body contact,,,,,,s_cone,38254,42412,145965
 s_cone_3,Traffic cone,Shots,Trackside,cone,PLASTIC,Fracture,,,,,,s_cone,82202,26682,145965
@@ -1144,115 +1228,31 @@ s_drum_1,Water barrier,Shots,Trackside,drum,PLASTIC,Glance,,,,,,s_drum,0,32049,1
 s_drum_2,Water barrier,Shots,Trackside,drum,PLASTIC,Body contact,,,,,,s_drum,33585,48810,181293
 s_drum_3,Water barrier,Shots,Trackside,drum,PLASTIC,Fracture,,,,,,s_drum,83931,24488,181293
 s_drum_4,Water barrier,Shots,Trackside,drum,PLASTIC,Collapse,,,,,,s_drum,109955,159361,181293
-s_grillhit_1,Grill lid,Shots,Trackside,grillhit,GRILL,Glance,,,,,,s_grillhit,0,32728,197421
-s_grillhit_2,Grill lid,Shots,Trackside,grillhit,GRILL,Body contact,,,,,,s_grillhit,34264,59198,197421
-s_grillhit_3,Grill lid,Shots,Trackside,grillhit,GRILL,Fracture,,,,,,s_grillhit,94998,30062,197421
-s_grillhit_4,Grill lid,Shots,Trackside,grillhit,GRILL,Collapse,,,,,,s_grillhit,126596,166060,197421
 s_ground_2,Earth impact,Shots,Trackside,ground,GROUND,Body contact,,,,,,s_ground,22847,25655,89133
 s_ground_3,Earth impact,Shots,Trackside,ground,GROUND,Fracture,,,,,,s_ground,50038,24140,89133
 s_ground_4,Earth impact,Shots,Trackside,ground,GROUND,Collapse,,,,,,s_ground,75714,55362,89133
-s_plastic_1,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Glance,,,,,,s_plastic,0,10986,123693
-s_plastic_2,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Body contact,,,,,,s_plastic,12522,42235,123693
-s_plastic_3,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Fracture,,,,,,s_plastic,56293,19351,123693
-s_plastic_4,Plastic barrier,Shots,Trackside,plastic,PLASTIC,Collapse,,,,,,s_plastic,77180,105285,123693
-s_restroom_1,Portable cabin,Shots,Trackside,restroom,RESTROOM,Glance,,,,,,s_restroom,0,24479,133677
-s_restroom_2,Portable cabin,Shots,Trackside,restroom,RESTROOM,Body contact,,,,,,s_restroom,26015,42421,133677
-s_restroom_3,Portable cabin,Shots,Trackside,restroom,RESTROOM,Fracture,,,,,,s_restroom,69972,20621,133677
-s_restroom_4,Portable cabin,Shots,Trackside,restroom,RESTROOM,Collapse,,,,,,s_restroom,92129,104946,133677
-s_rock_1,Rock strike,Shots,Trackside,rock,ROCK,Glance,,,,,,s_rock,0,10992,155949
-s_rock_2,Rock strike,Shots,Trackside,rock,ROCK,Body contact,,,,,,s_rock,12528,46627,155949
-s_rock_3,Rock strike,Shots,Trackside,rock,ROCK,Fracture,,,,,,s_rock,60691,31181,155949
-s_rock_4,Rock strike,Shots,Trackside,rock,ROCK,Collapse,,,,,,s_rock,93408,137885,155949
-s_rv_1,Camper shell,Shots,Trackside,rv,RV,Glance,,,,,,s_rv,0,11023,175149
-s_rv_2,Camper shell,Shots,Trackside,rv,RV,Body contact,,,,,,s_rv,12559,44385,175149
-s_rv_3,Camper shell,Shots,Trackside,rv,RV,Fracture,,,,,,s_rv,58480,36996,175149
-s_rv_4,Camper shell,Shots,Trackside,rv,RV,Collapse,,,,,,s_rv,97012,163043,175149
-s_screen_1,Display frame,Shots,Trackside,screen,structureCrash,Glance,,,,,,s_screen,0,23541,138285
-s_screen_2,Display frame,Shots,Trackside,screen,structureCrash,Body contact,,,,,,s_screen,25077,41339,138285
-s_screen_3,Display frame,Shots,Trackside,screen,structureCrash,Fracture,,,,,,s_screen,67952,41534,138285
-s_screen_4,Display frame,Shots,Trackside,screen,structureCrash,Collapse,,,,,,s_screen,111022,93951,138285
-s_sign_1,Brake marker,Shots,Trackside,sign,SIGN,Glance,,,,,,s_sign,0,7631,64557
-s_sign_2,Brake marker,Shots,Trackside,sign,SIGN,Body contact,,,,,,s_sign,9167,16203,64557
-s_sign_3,Brake marker,Shots,Trackside,sign,SIGN,Fracture,,,,,,s_sign,26906,26880,64557
-s_sign_4,Brake marker,Shots,Trackside,sign,SIGN,Collapse,,,,,,s_sign,55322,38106,64557
-s_stand_1,Bleacher frame,Shots,Trackside,stand,STAND,Glance,,,,,,s_stand,0,42833,208173
-s_stand_2,Bleacher frame,Shots,Trackside,stand,STAND,Body contact,,,,,,s_stand,44369,59198,208173
-s_stand_3,Bleacher frame,Shots,Trackside,stand,STAND,Fracture,,,,,,s_stand,105103,36653,208173
-s_stand_4,Bleacher frame,Shots,Trackside,stand,STAND,Collapse,,,,,,s_stand,143292,166060,208173
-s_table_1,Folding table,Shots,Trackside,table,TABLE,Glance,,,,,,s_table,0,32828,197421
-s_table_2,Folding table,Shots,Trackside,table,TABLE,Body contact,,,,,,s_table,34364,59223,197421
-s_table_3,Folding table,Shots,Trackside,table,TABLE,Fracture,,,,,,s_table,95123,30028,197421
-s_table_4,Folding table,Shots,Trackside,table,TABLE,Collapse,,,,,,s_table,126687,166060,197421
-s_tent_1,Canopy,Shots,Trackside,tent,TENT,Glance,,,,,,s_tent,0,32264,99885
-s_tent_2,Canopy,Shots,Trackside,tent,TENT,Body contact,,,,,,s_tent,33800,31858,99885
-s_tent_3,Canopy,Shots,Trackside,tent,TENT,Fracture,,,,,,s_tent,67194,27520,99885
-s_tent_4,Canopy,Shots,Trackside,tent,TENT,Collapse,,,,,,s_tent,96250,50182,99885
-s_tower_1,Scaffold,Shots,Trackside,tower,TOWER,Glance,,,,,,s_tower,0,62459,235821
-s_tower_2,Scaffold,Shots,Trackside,tower,TOWER,Body contact,,,,,,s_tower,63995,67690,235821
-s_tower_3,Scaffold,Shots,Trackside,tower,TOWER,Fracture,,,,,,s_tower,133221,50244,235821
-s_tower_4,Scaffold,Shots,Trackside,tower,TOWER,Collapse,,,,,,s_tower,185001,166024,235821
-s_tree_1,Tree strike,Shots,Trackside,tree,TREE,Glance,,,,,,s_tree,0,21707,148269
-s_tree_2,Tree strike,Shots,Trackside,tree,TREE,Body contact,,,,,,s_tree,23243,46373,148269
-s_tree_3,Tree strike,Shots,Trackside,tree,TREE,Fracture,,,,,,s_tree,71152,37776,148269
-s_tree_4,Tree strike,Shots,Trackside,tree,TREE,Collapse,,,,,,s_tree,110464,109037,148269
-s_truck_1,Truck body,Shots,Trackside,truck,TRUCK,Glance,,,,,,s_truck,0,46415,207405
-s_truck_2,Truck body,Shots,Trackside,truck,TRUCK,Body contact,,,,,,s_truck,47951,59196,207405
-s_truck_3,Truck body,Shots,Trackside,truck,TRUCK,Fracture,,,,,,s_truck,108683,32046,207405
-s_truck_4,Truck body,Shots,Trackside,truck,TRUCK,Collapse,,,,,,s_truck,142265,166060,207405
-s_vehicle_1,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Glance,,,,,,s_vehicle,0,40856,165165
-s_vehicle_2,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Body contact,,,,,,s_vehicle,42392,65241,165165
-s_vehicle_3,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Fracture,,,,,,s_vehicle,109169,41331,165165
-s_vehicle_4,Parked vehicle,Shots,Trackside,vehicle,VEHICLE,Collapse,,,,,,s_vehicle,152036,93085,165165
 x_aquaplane,Standing water and catch,Sequences,Tyres,aquaplane,tires,Wet recovery,,,,,,x_aquaplane,0,176736,119853
 l_bite_a,Peak grip,Loops,Tyres,bite,bite,Direct,,,,,,l_bite,2400,212083,128397
 l_bite_b,Peak grip,Loops,Tyres,bite,bite,Near the limit,,,,,,l_bite_b,2400,262080,157293
-s_blowout_1,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Feather,,,,,,s_blowout,0,25515,179757
-s_blowout_2,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Loaded,,,,,,s_blowout,27051,57405,179757
-s_blowout_3,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Snap,,,,,,s_blowout,85992,33834,179757
-s_blowout_4,Tyre failure,Shots,Tyres,blowout,playTireBlowout,Sustained,,,,,,s_blowout,121362,144810,179757
 l_flats_a,Flat spot,Loops,Tyres,flats,tires,Direct,,,,,,l_flats,2400,478080,283629
 l_flats_b,Flat spot,Loops,Tyres,flats,tires,Damaged front tyre,,,,,,l_flats_b,2400,590880,349485
 l_howl_a,Loaded corner,Loops,Tyres,howl,howl,Direct,,,,,,l_howl,2400,285466,170733
 l_howl_b,Loaded corner,Loops,Tyres,howl,howl,Sustained sweeper,,,,,,l_howl_b,2400,352800,210381
-s_leak_1,Puncture hiss,Shots,Tyres,leak,tires,Feather,,,,,,s_leak,0,14975,78381
-s_leak_2,Puncture hiss,Shots,Tyres,leak,tires,Loaded,,,,,,s_leak,16511,21506,78381
-s_leak_3,Puncture hiss,Shots,Tyres,leak,tires,Snap,,,,,,s_leak,39553,24945,78381
-s_leak_4,Puncture hiss,Shots,Tyres,leak,tires,Sustained,,,,,,s_leak,66034,48909,78381
 l_lock_a,Locked front,Loops,Tyres,lock,tires,Direct,,,,,,l_lock,2400,334253,199629
 l_lock_b,Locked front,Loops,Tyres,lock,tires,Brake lock,,,,,,l_lock_b,2400,413160,245325
-s_marble_1,Marble strike,Shots,Tyres,marble,tires,Feather,,,,,,s_marble,0,10809,66861
-s_marble_2,Marble strike,Shots,Tyres,marble,tires,Loaded,,,,,,s_marble,12345,13405,66861
-s_marble_3,Marble strike,Shots,Tyres,marble,tires,Snap,,,,,,s_marble,27286,30616,66861
-s_marble_4,Marble strike,Shots,Tyres,marble,tires,Sustained,,,,,,s_marble,59438,38372,66861
 l_pickup_a,Rubber pickup,Loops,Tyres,pickup,tires,Direct,,,,,,l_pickup,2400,226598,136461
 l_pickup_b,Rubber pickup,Loops,Tyres,pickup,tires,Dirty racing line,,,,,,l_pickup_b,2400,280080,168045
 l_puncture_a,Deflated carcass,Loops,Tyres,puncture,tires,Direct,,,,,,l_puncture,2400,466560,276909
 l_puncture_b,Deflated carcass,Loops,Tyres,puncture,tires,Running on the rim,,,,,,l_puncture_b,2400,576720,340749
-s_recover_1,Grip recovery,Shots,Tyres,recover,bite,Feather,,,,,,s_recover,0,35171,95277
-s_recover_2,Grip recovery,Shots,Tyres,recover,bite,Loaded,,,,,,s_recover,36707,20247,95277
-s_recover_3,Grip recovery,Shots,Tyres,recover,bite,Snap,,,,,,s_recover,58490,32093,95277
-s_recover_4,Grip recovery,Shots,Tyres,recover,bite,Sustained,,,,,,s_recover,92119,48349,95277
 l_rub_a,Slow tyre rub,Loops,Tyres,rub,rub,Direct,,,,,,l_rub,2400,241517,145197
 l_rub_b,Slow tyre rub,Loops,Tyres,rub,rub,Garage exit,,,,,,l_rub_b,2400,298560,178797
 l_scrub_a,Progressive scrub,Loops,Tyres,scrub,scrub,Direct,,,,,,l_scrub,2400,189504,114957
 l_scrub_b,Progressive scrub,Loops,Tyres,scrub,scrub,Medium corner,,,,,,l_scrub_b,2400,234240,141165
-s_slidesnap_1,Snap oversteer,Shots,Tyres,slidesnap,howl,Feather,,,,,,s_slidesnap,0,29580,191277
-s_slidesnap_2,Snap oversteer,Shots,Tyres,slidesnap,howl,Loaded,,,,,,s_slidesnap,31116,81157,191277
-s_slidesnap_3,Snap oversteer,Shots,Tyres,slidesnap,howl,Snap,,,,,,s_slidesnap,113809,34526,191277
-s_slidesnap_4,Snap oversteer,Shots,Tyres,slidesnap,howl,Sustained,,,,,,s_slidesnap,149871,134272,191277
 l_spin_a,Rear wheelspin,Loops,Tyres,spin,tires,Direct,,,,,,l_spin,2400,209261,126381
 l_spin_b,Rear wheelspin,Loops,Tyres,spin,tires,Axle tramp,,,,,,l_spin_b,2400,258600,155277
-s_spinstart_1,Launch slip,Shots,Tyres,spinstart,tires,Feather,,,,,,s_spinstart,0,28600,142893
-s_spinstart_2,Launch slip,Shots,Tyres,spinstart,tires,Loaded,,,,,,s_spinstart,30136,68488,142893
-s_spinstart_3,Launch slip,Shots,Tyres,spinstart,tires,Snap,,,,,,s_spinstart,100160,24828,142893
-s_spinstart_4,Launch slip,Shots,Tyres,spinstart,tires,Sustained,,,,,,s_spinstart,126524,84946,142893
 s_tread_1,Tread release,Shots,Tyres,tread,tires,Feather,,,,,,s_tread,0,17549,71469
 s_tread_2,Tread release,Shots,Tyres,tread,tires,Loaded,,,,,,s_tread,19085,17424,71469
 s_tread_3,Tread release,Shots,Tyres,tread,tires,Snap,,,,,,s_tread,38045,26771,71469
 s_tread_4,Tread release,Shots,Tyres,tread,tires,Sustained,,,,,,s_tread,66352,37877,71469
-s_turnchirp_1,Turn in,Shots,Tyres,turnchirp,scrub,Feather,,,,,,s_turnchirp,0,7536,79917
-s_turnchirp_2,Turn in,Shots,Tyres,turnchirp,scrub,Loaded,,,,,,s_turnchirp,9072,26341,79917
-s_turnchirp_3,Turn in,Shots,Tyres,turnchirp,scrub,Snap,,,,,,s_turnchirp,36949,21601,79917
-s_turnchirp_4,Turn in,Shots,Tyres,turnchirp,scrub,Sustained,,,,,,s_turnchirp,60086,56651,79917
 l_wetspin_a,Wet wheelspin,Loops,Tyres,wetspin,tires,Direct,,,,,,l_wetspin,2400,269741,161997
 l_wetspin_b,Wet wheelspin,Loops,Tyres,wetspin,tires,Standing water,,,,,,l_wetspin_b,2400,333360,198957

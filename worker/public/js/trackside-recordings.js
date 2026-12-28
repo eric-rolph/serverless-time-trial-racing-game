@@ -271,7 +271,7 @@ export class TracksideRecordings {
     if (RESPONSES[kind] && (danger ? t >= this.panicAfter : t >= this.reactAt)) {
       const stand = closestPlace(this.places, ear, pos, false, 110, p);
       if (stand) {
-        const clip = this.pick(RESPONSES[kind]);
+        const clip = a.events?.crowd(kind) ?? this.pick(RESPONSES[kind]);
         if (clip) {
           const strength = clamp(amount, .15, 1.2) * clamp(Math.sqrt(stand.size / 80), .31, 1);
           this.shot(clip, p, t, strength / (1 + (distance(p, pos) / 54) ** 2), false, false, danger);

@@ -11,7 +11,7 @@ PUBLIC = Path(__file__).resolve().parents[1] / "worker" / "public"
 
 def routes():
     result = {}
-    for group in ("radio", "field", "contact", "surface", "service"):
+    for group in ("radio", "field", "contact", "surface", "service", "event"):
         body = (PUBLIC / "js" / f"{group}-catalog.js").read_text(encoding="utf8")
         for name, entries in re.findall(r"(\w+): \{ bytes: \d+, frames: \d+, clips: \{(.*?)\n  \} \}", body, re.S):
             for key, start, length in re.findall(r"(\w+): \[(\d+), (\d+)\]", entries):
@@ -71,7 +71,7 @@ def pack(prepared, audit):
         shutil.copyfile(source, dest / "banks" / source.name)
     (dest / "catalog.json").write_text(json.dumps(catalog, separators=(",", ":"), ensure_ascii=False), encoding="utf8")
     with (dest / "coverage.csv").open("w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(catalog[0]))
+        writer = csv.DictWriter(f, fieldnames=list(catalog[0]), lineterminator="\n")
         writer.writeheader()
         for item in catalog:
             writer.writerow({k: "'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@")) else v

@@ -1713,7 +1713,7 @@ export class DestructionManager {
   _onKnock(b, material, speed) {
     if (this._knocks >= 6) return;
     this._knocks++;
-    this._knockAudio?.onBounce?.(Math.min(1, speed / 14), b.material, this._computePan(b.pos, null, this._camera));
+    this._knockAudio?.onBounce?.(Math.min(1, speed / 14), b.material, this._computePan(b.pos, null, this._camera), b.wing);
     const hard = material === COLLIDER_MATERIAL.STEEL || material === COLLIDER_MATERIAL.CONCRETE || material === COLLIDER_MATERIAL.ROCK;
     if (speed > 6 && b.sparkOnBounce && hard) {
       this.effects?.emitImpactSparks?.(b.pos, Math.min(0.6, speed / 26));
@@ -1855,7 +1855,7 @@ export class DestructionManager {
     this._vPos.set(b.pos.x, groundY + 0.03, b.pos.z);
     if (this._knocks < 6) {
       this._knocks++;
-      this._knockAudio?.onBounce?.(Math.min(1, speed / 14), b.material, this._computePan(b.pos, null, this._camera));
+      this._knockAudio?.onBounce?.(Math.min(1, speed / 14), b.material, this._computePan(b.pos, null, this._camera), b.wing);
     }
     const soft = this._roadEdge ? this._roadEdge(b.pos.x, b.pos.z) > 0.15 : false;
     if (soft && b.reach > 0.3 && speed > 2.5) {
@@ -3124,6 +3124,7 @@ export class DestructionManager {
       if ((newBits & (1 << b)) === 0) continue;
       const slot = this._carParts[b];
       const body = slot.body;
+      body.wing = slot.name.includes("wing");
 
       // Exact world-space COM pose matching attached pose (zero visual pop!)
       this._vR.copy(slot.pivot).applyQuaternion(this._qCar);
@@ -3318,7 +3319,7 @@ export class DestructionManager {
         if (impactSpd > 1.8) {
           const bounceInt = Math.min(1.0, impactSpd / 14.0);
           const pan = this._computePan(body.pos, null, camera);
-          if (this._knocks++ < 6) audioCb?.onBounce?.(bounceInt, body.material, pan);
+          if (this._knocks++ < 6) audioCb?.onBounce?.(bounceInt, body.material, pan, body.wing);
           if (body.sparkOnBounce && impactSpd > 6 && (!this._roadEdge || this._roadEdge(body.pos.x, body.pos.z) < 0.15)) {
             this._vPos.set(body.pos.x, groundY + 0.03, body.pos.z);
             this.effects?.emitImpactSparks?.(this._vPos, Math.min(0.6, impactSpd / 26));
