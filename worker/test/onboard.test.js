@@ -123,6 +123,20 @@ describe("AR-01 cockpit", () => {
     expect(color("FR")).toBe(0x1586ff);
     expect(color("RL")).toBe(0xffb722);
     expect(color("RR")).toBe(0xff2815);
+    // Missing measurements in a legacy frame differ from a measured
+    // zero on the same slot, including when travelling backwards.
+    const display = (wheel, load) => {
+      const data = wheels.slice();
+      data[2] = wheel;
+      car.userData.updateTelemetry({ sim, wheels:data, tireLoads:[900,900,load,900], brake:.93, speed:25 });
+      return color("RR");
+    };
+    expect(display({slipRatio:-1}, 0)).toBe(0x2be79a);
+    expect(display({slipRatio:-1, compression:0}, undefined)).toBe(0x2be79a);
+    expect(display({slipRatio:-1, contact:false}, undefined)).toBe(0x2be79a);
+    expect(display({slipRatio:1, backwards:true}, 900)).toBe(0xff2815);
+    expect(display({slipRatio:1, backwards:true}, 0)).toBe(0x2be79a);
+    expect(display({slipRatio:-1, backwards:true}, 900)).toBe(0x2be79a);
     car.userData.updateTelemetry({ sim, wheels, brake:0, speed:25 });
     expect(color("RR")).toBe(0x2be79a);
   });

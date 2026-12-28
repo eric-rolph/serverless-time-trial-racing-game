@@ -15,6 +15,7 @@
 //   • 3D atmospheric diagonal rain streaks (MAX_RAIN = 360) wrapping seamlessly
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
+import { roadContact, travelSlip } from "./wheel-contact.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { HUB_F, HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
@@ -93,8 +94,9 @@ const MAT_FOAM = 5;
 const MAT_PLASTIC = 6;
 
 const WHEEL_RADIUS = 0.33;
-// vehicle.c: 145 mm travel, with the bump rubber in the final 30 mm.
-const STOP_START = 0.115, STOP_TRAVEL = 0.030;
+// Skid point in the rendered shell. Tyre deflection lowers the shell as
+// well as suspension travel, so the bump stop alone can't tell us it hit.
+const SKID_Y = -0.205, SKID_TOLERANCE = 0.015;
 const SKID_HALF_W = 0.135;
 
 const RAIN_SPAN_X = 20;
@@ -881,14 +883,20 @@ void main() {
   vec2 ndcEdge = clipEdge.xy / max(abs(clipEdge.w), 1e-4);
   vec2 pxDir = (ndcTip - ndcCtr) / (2.0 * invVp);
   float pxLen = length(pxDir);
-  vec2 pxSide = pxLen > 1e-3 ? vec2(-pxDir.y, pxDir.x) / pxLen : vec2(1.0, 0.0);
-  float curHalfPx = length((ndcEdge - ndcCtr) / (2.0 * invVp));
+  vec2 pxAlong = pxLen > 1e-3 ? pxDir / pxLen : vec2(0.0, -1.0);
+  vec2 pxSide = vec2(-pxAlong.y, pxAlong.x);
+  vec2 pxEdge = (ndcEdge - ndcCtr) / (2.0 * invVp);
+  if (dot(pxSide, pxEdge) < 0.0) pxSide *= -1.0;
+  float curHalfPx = length(pxEdge);
   float minHalfPx = mix(1.0, 1.7, smoothstep(-1.0, 0.68, posAlong));
-  if (vTitanium > 0.5) minHalfPx *= 0.65;
+  if (vTitanium > 0.5) minHalfPx *= 0.8;
   float extraHalfPx = max(0.0, minHalfPx - curHalfPx);
   vPxAtten = mix(0.5, 1.0, clamp(curHalfPx / minHalfPx, 0.0, 1.0));
-  if (clipPos.w > 0.01 && extraHalfPx > 0.001) {
-    clipPos.xy += pxSide * (posSide * extraHalfPx * 2.0 * invVp * clipPos.w);
+  if (clipPos.w > 0.01) {
+    // From directly behind the chip, the streak collapses into a bead.
+    vec2 extra = pxSide * posSide * extraHalfPx;
+    if (vTitanium > 0.5) extra += pxAlong * posAlong * max(0.0, 1.1 - pxLen);
+    clipPos.xy += extra * 2.0 * invVp * clipPos.w;
   }
   gl_Position = clipPos;
 }`;
@@ -905,7 +913,8 @@ varying float vTitanium;
 void main() {
   // Razor-bright incandescent point head (>0.65) with long fiery orange-crimson shutter tail
   float headMask = smoothstep(0.36, 0.88, vAlong);
-  float headBead = exp(-pow((vAlong - 0.78) / 0.22, 2.0));
+  float beadOffset = (vAlong - 0.78) / 0.22;
+  float headBead = exp(-beadOffset * beadOffset);
   float tailAlong = pow(smoothstep(-1.0, 0.68, vAlong), 1.05) * (1.0 - smoothstep(0.86, 1.0, vAlong));
   float acrossExp = mix(5.8, 4.0, headMask);
   float across = exp(-vAcross * vAcross * acrossExp);
@@ -945,7 +954,10 @@ void main() {
     baseCol = mix(emberTail, emberHead, smoothstep(-0.40, 0.75, vAlong));
   }
 
-  vec3 col = baseCol * (0.46 + 0.88 * core) * sparkle * vColor.a * vPxAtten;
+  // The premultiplied coverage below already fades the chip with age
+  // and apparent size. Applying both twice erased thin metal in daylight.
+  vec3 col = baseCol * (0.46 + 0.88 * core) * sparkle;
+  if (vTitanium <= 0.5) col *= vColor.a * vPxAtten;
   float cover = clamp(vColor.a * core * vPxAtten, 0.0, 1.0);
   gl_FragColor = vec4(col * cover, 8.0 * smoothstep(0.0, 0.05, cover)); // so much alpha tells the motion blur to leave it alone
   #include <tonemapping_fragment>
@@ -2174,6 +2186,13 @@ export class RaceEffects {
     this._sparkMat = sparkMat;
     this._sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
     this._sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // The post-process target can be smaller than the window, and has
+    // its own resolution in mirrors and reflections.
+    const viewport = new THREE.Vector4();
+    this._sparkMesh.onBeforeRender = renderer => {
+      renderer.getCurrentViewport(viewport);
+      sparkMat.uniforms.uInvViewport.value.set(1 / Math.max(1, viewport.z), 1 / Math.max(1, viewport.w));
+    };
     this._sparkMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 60);
     this._sparkMesh.frustumCulled = false;
     this._sparkMesh.renderOrder = 8;
@@ -2224,6 +2243,7 @@ export class RaceEffects {
     this._sparkBounceMesh.visible = false;
     this._sparkBounceMesh.layers.enable(REFLECT_CAR_LAYER);
     scene.add(this._sparkBounceMesh);
+    this.plankContact = 0;
     this._plankSparkGlow = 0;
     this._plankSparkAcc = 0;
     this._plankPos = new THREE.Vector3();
@@ -2706,6 +2726,7 @@ export class RaceEffects {
     this._flameGroup.visible = false;
     this._flameLight.intensity = 0;
     this._flameLight.color.setHex(0xff8428);
+    this.plankContact = 0;
     this._plankSparkGlow = 0;
     this._plankSparkAcc = 0;
     this._prevAxle.fill(NaN);
@@ -5087,60 +5108,68 @@ export class RaceEffects {
 
   // A hot chip keeps a fraction of the car's world velocity. Throwing it
   // backwards in world space makes the chase camera see twice the speed.
-  _roadSparks(pos, groundY, vx, vz, intensity, count) {
+  _roadSparks(pos, groundY, vx, vz, intensity, count, skid = false) {
+    const invSpeed = skid ? 1 / Math.max(1, Math.hypot(vx, vz)) : 0;
     for (let k = 0; k < count; k++) {
-      const carry = 0.42 + Math.random() * 0.32;
+      // Across the contact patch, flakes thrown clear of the diffuser
+      // spread sideways. They still move forward relative to the road.
+      const carry = (skid ? 0.29 : 0.42) + Math.random() * (skid ? 0.39 : 0.32);
+      const across = skid ? (Math.random() - 0.5) * (4 + 8 * intensity) * invSpeed : 0;
       this._spawnPos.set(pos.x + (Math.random() - 0.5) * 0.12, groundY + 0.018, pos.z + (Math.random() - 0.5) * 0.12);
-      this._spawnVel.set(vx * carry + (Math.random() - 0.5) * 2.2, 0.35 + Math.random() * (0.6 + 1.35 * intensity),
-        vz * carry + (Math.random() - 0.5) * 2.2);
+      this._spawnVel.set(vx * carry + vz * across + (Math.random() - 0.5) * 2.2,
+        0.35 + Math.random() * (0.6 + 1.35 * intensity),
+        vz * carry - vx * across + (Math.random() - 0.5) * 2.2);
       this._spawnSpark(this._spawnPos, this._spawnVel, 0.07 + Math.random() * (0.06 + 0.08 * intensity), groundY,
         5.2, 3.1, 0.95, 2.6, 0.38, 0.04, 16, false, 1, false, 0.62 + Math.random() * 0.22, 0.12);
     }
   }
 
-  _updatePlank(dt, car, state, sim, offTrack) {
-    const { wheels, speed, linVel } = state;
+  _updatePlank(dt, car, state, sim, offTrack, wetness = 0) {
+    const { wheels, linVel } = state;
+    const speed = linVel ? Math.hypot(linVel[0], linVel[2]) : Math.abs(state.speed);
     this._kerbSparkCd = Math.max(0, this._kerbSparkCd - dt);
-    // Axle heave approximates centreline travel. One outside tyre loading
-    // in a corner or clipping a kerb does not mean the floor hit the road.
-    let axle = -1, compression = STOP_START, rate = 0;
+    this.plankContact = 0;
+    // A dragging hub or broken floor already has its own emitter.
+    const eligible = dt > 0 && speed > 25 && !offTrack && this._up.y >= .75 && !(sim?.scrapeIntensity?.() > .05);
+    let clearance = Infinity, ground = 0, rate = 0;
     for (let i = 0; i < 2; i++) {
-      const a = wheels[i * 2].compression, b = wheels[i * 2 + 1].compression;
-      const mean = (a + b) * 0.5;
+      const left = wheels[2 * i], right = wheels[2 * i + 1];
+      const mean = (left.compression + right.compression) / 2;
       const prev = this._prevAxle[i];
       this._prevAxle[i] = mean;
-      if (mean > compression && Math.min(a, b) > 0.005 && Number.isFinite(prev) && dt > 0) {
-        if ((sim?.tireLoad?.(i * 2) ?? 1) <= 0 || (sim?.tireLoad?.(i * 2 + 1) ?? 1) <= 0) continue;
-        axle = i;
-        compression = mean;
-        rate = (mean - prev) / dt;
-      }
+      // Both tyres must be supporting the car. A single wheel striking
+      // a kerb or a heavy cornering load on its own cannot light the floor.
+      if (!eligible || !(mean > .075) || !(Math.min(left.compression, right.compression) > .005)) continue;
+      if ((sim?.tireLoad?.(2 * i) ?? left.load ?? 1) <= 0 || (sim?.tireLoad?.(2 * i + 1) ?? right.load ?? 1) <= 0) continue;
+      const pos = this._spawnPos.set(0, SKID_Y, (i ? HUB_R : HUB_F) * .8).applyQuaternion(car.quaternion).add(car.position);
+      const y = this._ground ? this._ground(pos.x, pos.z) : (left.pos[1] + right.pos[1]) / 2 - WHEEL_RADIUS;
+      const gap = pos.y - y;
+      if (!Number.isFinite(gap) || gap > SKID_TOLERANCE || gap < -.08 || gap >= clearance || this._isSoft(pos.x, pos.z)) continue;
+      this._plankPos.copy(pos).setY(y + .008);
+      clearance = gap;
+      ground = y;
+      rate = Number.isFinite(prev) ? (mean - prev) / dt : 0;
     }
-    if (axle < 0 || speed < 25 || this._up.y < 0.75 || offTrack || sim?.scrapeIntensity?.() > 0.05) {
+    if (!Number.isFinite(clearance)) {
       this._plankSparkAcc = 0;
       return;
     }
-    // No clean-car plank sensor. Check the low point by the loaded axle
-    // against the local surface, allowing 15 mm for road sampling error.
-    const pos = this._spawnPos.set(0, -0.205, (axle ? HUB_R : HUB_F) * 0.8).applyQuaternion(car.quaternion).add(car.position);
-    const ground = this._ground ? this._ground(pos.x, pos.z)
-      : 0.5 * (wheels[axle * 2].pos[1] + wheels[axle * 2 + 1].pos[1]) - WHEEL_RADIUS;
-    if (!Number.isFinite(ground) || pos.y - ground > 0.015 || ground - pos.y > 0.08 || this._isSoft(pos.x, pos.z)) {
-      this._plankSparkAcc = 0;
-      return;
-    }
-    const intensity = Math.min(1, (compression - STOP_START) / STOP_TRAVEL) * Math.min(1, (speed - 25) / 35);
-    this._plankSparkAcc += dt * 36 * intensity * intensity;
+    // Continuous contact for road sound, independent of the particle
+    // count. Water quenches some of the visible chips, not the contact.
+    this.plankContact = Math.min(1, (.020 - clearance) / .024) * Math.min(1, (speed - 25) / 35);
+    const intensity = this.plankContact * (1 - .45 * wetness);
+    this._plankSparkAcc += dt * 54 * intensity * intensity;
     let count = Math.floor(this._plankSparkAcc);
     this._plankSparkAcc -= count;
-    if (rate > 0.35 && intensity > 0.15 && this._kerbSparkCd <= 0) {
-      count += Math.round((4 + 6 * Math.random()) * intensity);
-      this._kerbSparkCd = 0.22;
+    if (rate > .035 && intensity > .2 && this._kerbSparkCd <= 0) {
+      // A fresh strike breaks off a small group together. Flat running
+      // follows the slower, continuous wear rate above.
+      count += Math.round(1 + 10 * intensity);
+      this._kerbSparkCd = .22;
     }
     if (count > 0) {
-      this._plankSparkGlow = Math.max(this._plankSparkGlow, intensity * Math.min(0.48, 0.12 + count * 0.06));
-      this._plankPos.copy(pos).setY(ground + 0.008);
-      this._roadSparks(this._plankPos, ground, linVel?.[0] ?? this._fwd.x * speed, linVel?.[2] ?? this._fwd.z * speed, intensity, count);
+      this._plankSparkGlow = Math.max(this._plankSparkGlow, intensity * Math.min(.48, .12 + count * .06));
+      this._roadSparks(this._plankPos, ground, linVel?.[0] ?? this._fwd.x * speed, linVel?.[2] ?? this._fwd.z * speed, intensity, count, true);
     }
   }
 
@@ -5404,6 +5433,8 @@ export class RaceEffects {
     latOffset = 0,
     trackHalfWidth = 6.0,
     sim = null,
+    tireLoads = null,
+    partFlags = 0,
     frozen = false,
     worldDtSec = null,
     onPit = null,
@@ -5429,12 +5460,6 @@ export class RaceEffects {
     if (camera) {
       this._lastCamPos.copy(camera.position);
       this._hasLastPose = true;
-    }
-
-    // Keep spark ribbon inverse viewport updated cleanly (zero allocations)
-    if (this._sparkMat && typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this._sparkMat.uniforms.uInvViewport.value.set(1 / (window.innerWidth * dpr), 1 / (window.innerHeight * dpr));
     }
 
     // Sync rear crimson rain-light scatter point (tight localized central crash-structure glow only;
@@ -5646,7 +5671,8 @@ export class RaceEffects {
       wheelMeshes[i]?.userData?.setBrakeGlow?.(this._brakeGlow[i]);
       carGroup?.userData?.setCaliperGlow?.(i, this._brakeGlow[i]);
 
-      const loaded = w.compression > 0.005;
+      const load = tireLoads?.[i] ?? w.load;
+      const loaded = roadContact(w, i, load, partFlags) && (Number.isFinite(load) || w.compression > .005);
       // Per-wheel off-track ochre/grass tire grime accumulation & ~2.5s tarmac scrub-off
       if (!frozen && dt > 0) {
         if (offTrack && loaded && speed > 2) {
@@ -5669,7 +5695,8 @@ export class RaceEffects {
 
       const slipLat = Math.abs(w.slipAngle);
       if (slipLat > maxLatSlip) maxLatSlip = slipLat;
-      const slipLon = Math.abs(w.slipRatio);
+      const sr = travelSlip(state, w);
+      const slipLon = Math.abs(sr);
       const slipMag = Math.hypot(slipLat * 1.15, slipLon);
       const temp = sim?.tireTemp?.(i) ?? 78;
 
@@ -5723,7 +5750,7 @@ export class RaceEffects {
             } else {
               // Crisp deep-charcoal vulcanized rubber on dry asphalt with lockup stick-slip chatter striations
               const hotDark = Math.min(1, Math.max(0, (temp - 55) / 55));
-              const isBrakeLock = w.slipRatio < -0.14;
+              const isBrakeLock = sr < -0.14;
               const chatter = isBrakeLock ? (0.84 + 0.16 * Math.sin(v1 * 12.5 + i * 1.7)) : 1.0;
               const lockContrast = isBrakeLock ? 1.18 : 0.96;
               r = 0.006 * (1 - 0.22 * hotDark);
@@ -5841,7 +5868,7 @@ export class RaceEffects {
 
       // ---- Carbon-carbon dark graphite brake-dust bursts from brake-duct vents across all 4 wheels (2x front bias + stomp burst)
       // A locked disc does not turn and grinds nothing off its pads; the dust would only leave dark holes in the smoke
-      if (loaded && !soft && brake > 0.45 && speed > 6.5 && w.slipRatio > -0.3) {
+      if (loaded && !soft && brake > 0.45 && speed > 6.5 && sr > -0.3) {
         const isFrontDust = i < 2;
         this._brakeDustAcc[i] += dt;
         const dustIntv = isFrontDust
@@ -5882,8 +5909,8 @@ export class RaceEffects {
 
       // ---- Per-wheel volumetric particle emission (continuous lockup smoke ribbon, gravel roost, wet spray)
       this._emitAcc[i] += dt;
-      const frontBrakeLock = i < 2 && brake > 0.25 && speed > 5 && (w.slipRatio < -0.14 || slipMag > 0.22);
-      const heavyLock = w.slipRatio < -0.14 || slipMag > 0.36 || frontBrakeLock;
+      const frontBrakeLock = i < 2 && brake > 0.25 && speed > 5 && (sr < -0.14 || slipMag > 0.22);
+      const heavyLock = sr < -0.14 || slipMag > 0.36 || frontBrakeLock;
       const smoking = loaded && !soft && wetness < 0.42 && (slipMag > 0.20 || frontBrakeLock) && speed > 4.5;
       const spraying = !smoking && loaded && !soft && wetness > 0.32 && speed > 6.0;
       // Smoke and spray are laid down by the metre, not by the picture: the trail has no gaps at 30 pictures a second
@@ -6017,7 +6044,7 @@ export class RaceEffects {
     }
     this._prevBrake = brake;
 
-    this._updatePlank(dt, carGroup, state, sim, offTrack);
+    this._updatePlank(dt, carGroup, state, sim, offTrack, wetness);
 
     // Update pre-allocated underbody spark bounce decal + opportunistic warm-orange _flameLight (0 extra lights!)
     if (this._sparkBounceMesh) {

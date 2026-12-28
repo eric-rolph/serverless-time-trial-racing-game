@@ -56,6 +56,9 @@ const STYLE = `#race #touchPad{position:absolute;inset:0;display:none;pointer-ev
 #touchPad .tcKeys{position:absolute;right:var(--r);bottom:calc(var(--b) + 134px);display:flex;gap:8px;pointer-events:none}
 #touchPad .tcKeys button{pointer-events:auto;box-sizing:border-box;width:72px;height:48px;padding:0;border:1px solid #ffffff4d;border-radius:10px;background:#09101dc9;color:#fff;font:700 14px/1 inherit;font-family:inherit;touch-action:none}
 #touchPad .tcKeys button.held{background:#2b6f9c}#touchPad .tcKeys .tcGear{width:52px;font-size:22px}body.gear-auto #touchPad .tcGear{display:none}
+#touchPad .tcKeys .tcGear[aria-disabled="true"]{opacity:.55}
+#touchPad .tcKeys .tcGear.direction{color:#ffd086;border-color:#ffbe5b}
+body.gear-auto #touchPad .tcKeys .tcGear.direction{display:block;position:absolute;top:-52px;right:calc(var(--pad-map,0px) + 4px);width:52px;translate:none}
 #touchPad .tcArrows{position:absolute;left:var(--l);bottom:var(--b);display:none;gap:10px;pointer-events:auto;touch-action:none}
 #touchPad .tcArrows b{width:88px;height:88px;display:grid;place-items:center;border:1px solid #ffffff4d;border-radius:12px;background:#09101dc9;color:#fff;font-size:26px}#touchPad .tcArrows b.held{background:#2b6f9c}
 #touchPad.buttons .tcArrows{display:flex}#touchPad.buttons .tcSteer,#touchPad.tilt .tcSteer{display:none}
@@ -115,7 +118,7 @@ export class TouchControls {
     Object.assign(this.set, patch);
     this.store?.set(KEY, JSON.stringify(this.set));
     this.input.releaseTouch();
-    this.value.autoGas = this.set.autoGas;
+    this.value.autoGas = this.set.autoGas && !this.reversing;
     if (this.set.steer !== "tilt") this.stopTilt();
     this.dress();
   }
@@ -138,6 +141,7 @@ export class TouchControls {
     this.pedals = el("div", "tcPedals", this.brakeEl, this.gasEl);
     const key = (id, text, name, cls = "") => { const b = el("button", cls, text); b.type = "button"; b.dataset.hold = id; b.setAttribute("aria-label", name); return b; };
     this.keysEl = el("div", "tcKeys", key("shiftDown", "−", "Gear down", "tcGear"), key("shiftUp", "+", "Gear up", "tcGear"), key("drs", "Wing", "Open both wings"), key("boost", "Boost", "Battery boost"));
+    [this.downEl, this.upEl] = this.keysEl.children;
     this.note = el("div", "tcNote");
     this.note.hidden = true;
     root.replaceChildren(el("style", "", STYLE), this.zone, this.tiltBox, this.arrows, this.keysEl, this.pedals, this.note);
@@ -173,11 +177,38 @@ export class TouchControls {
   /** The device that drives has changed: a controller on a phone hides the pad. */
   follow(device) { this.root?.classList.toggle("away", device === "pad" || device === "wheel"); }
 
+  // Automatic gears still need an explicit direction button. Keep the
+  // normal Wing and Boost controls in place and use the manual shift row.
+  direction(reversing, ready) {
+    if (!this.root || (this.reversing === reversing && this.ready === ready)) return;
+    this.reversing = reversing;
+    this.ready = ready;
+    const back = !reversing && ready, first = reversing && ready;
+    this.downEl.textContent = back ? "R" : "−";
+    this.downEl.setAttribute("aria-label", back ? "Select reverse" : "Gear down");
+    this.downEl.classList.toggle("direction", back);
+    this.upEl.textContent = first ? "1" : "+";
+    this.upEl.setAttribute("aria-label", first ? "Select first gear" : reversing ? "Stop before selecting first" : "Gear up");
+    this.upEl.classList.toggle("direction", first);
+    this.upEl.setAttribute("aria-disabled", String(reversing && !first));
+    const auto = this.set.autoGas && !reversing;
+    if (auto === this.value.autoGas) return;
+    this.value.autoGas = auto;
+    this.root.classList.toggle("auto", auto);
+    // Gas reappears beside Brake in R. A finger already on the wider
+    // automatic brake stays on that pedal until lifted.
+    if (this.pedal === "brake") this.keepBrake = true;
+    if (this.input.touchLive) {
+      if (this.set.steer === "buttons") this.press();
+      else this.send();
+    }
+  }
+
   dress() {
     const { root, set } = this;
     if (!root) return;
     for (const mode of STEER) root.classList.toggle(mode, set.steer === mode);
-    root.classList.toggle("auto", set.autoGas);
+    root.classList.toggle("auto", this.value.autoGas);
     this.rest();
     this.fill(this.gasEl, 0);
     this.fill(this.brakeEl, 0);
@@ -248,6 +279,7 @@ export class TouchControls {
 
   // ---- pedals: sliding from one to the other changes the pedal ---------------------
   pedalDown(e) {
+    this.keepBrake = false;
     this.gasBox = this.gasEl.getBoundingClientRect();
     this.brakeBox = this.brakeEl.getBoundingClientRect();
     this.pedalMove(e);
@@ -256,7 +288,7 @@ export class TouchControls {
     const { gasBox, brakeBox, value } = this;
     // Keep holding the pedal across the gap until the finger reaches its neighbour.
     const boundary = this.pedal === "gas" ? brakeBox.right : this.pedal === "brake" ? gasBox.left : (brakeBox.right + gasBox.left) / 2;
-    const gas = !this.set.autoGas && e.clientX > boundary;
+    const gas = !value.autoGas && !this.keepBrake && e.clientX > boundary;
     const pedal = gas ? "gas" : "brake", box = gas ? gasBox : brakeBox;
     if (pedal !== this.pedal) {
       if (this.pedal) this.report(this.pedal, false, e);
@@ -445,7 +477,7 @@ export class TouchControls {
     h.textContent = "Touch screen";
     style.textContent = SETTINGS_STYLE;
     box.append(style, h, row("Steering", "Thumb: anywhere on the left half", choice), tiltRow,
-      row("Automatic gas", "You steer and brake", check("touchAutoGas", "autoGas")), row("Vibration", "Kerbs and locked wheels", check("touchBuzz", "buzz")), status);
+      row("Automatic gas", "Forward only. Tap R at rest, then press Gas. Brake to show 1.", check("touchAutoGas", "autoGas")), row("Vibration", "Kerbs and locked wheels", check("touchBuzz", "buzz")), status);
     root.append(box);
     return box;
   }

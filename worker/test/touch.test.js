@@ -33,6 +33,54 @@ const drive = (input, n = 80, from = 1000, more) => {
 };
 
 describe("Thumbs on the screen", () => {
+  it("marks the manual upshift unavailable until the car is ready for first", () => {
+    const input = new Input(), pad = input.touch;
+    const button = () => ({
+      classList: { toggle: vi.fn() },
+      setAttribute(name, value) { this[name] = value; },
+    });
+    pad.root = {};
+    pad.downEl = button(); pad.upEl = button();
+    pad.direction(true, false);
+    expect(pad.upEl.textContent).toBe("+");
+    expect(pad.upEl["aria-disabled"]).toBe("true");
+    pad.direction(true, true);
+    expect(pad.upEl.textContent).toBe("1");
+    expect(pad.upEl["aria-disabled"]).toBe("false");
+    expect(pad.downEl.textContent).toBe("−");
+    pad.direction(false, true);
+    expect(pad.downEl.textContent).toBe("R");
+    expect(pad.upEl.textContent).toBe("+");
+  });
+
+  it.each([false, true])("keeps a short shift tap for one tick and disables automatic gas in reverse, buttons %s", buttons => {
+    const input = new Input();
+    const gear = vi.spyOn(input, "simGear").mockReturnValue(1);
+    const pedal = (gas, brake) => buttons ? input.touchKeys(null, gas, brake, true, nowMs)
+      : input.setTouch({ throttle: +gas, brake: +brake, autoGas: true });
+    pedal(false, true);
+    drive(input, 50, 0, { speed: 0 });
+    input.touchButtons(false, true, false, false);
+    input.touchButtons(false, false, false, false);
+    expect(drive(input, 1, 50, { speed: 0 }).shiftDown).toBe(true);
+    expect(drive(input, 1, 51, { speed: 0 }).shiftDown).toBe(false);
+    gear.mockReturnValue(0);
+    pedal(false, false);
+    expect(drive(input, 80, 52, { speed: 0 }).throttle).toBe(0);
+    pedal(true, false);
+    expect(drive(input, 100, 132, { speed: 0 }).throttle).toBeGreaterThan(.2);
+    input.touchButtons(true, false, false, false);
+    expect(drive(input, 1, 232, { speed: 3 }).shiftUp).toBe(false);
+    pedal(false, true);
+    expect(drive(input, 100, 233, { speed: .15 }).shiftUp).toBe(false);
+    input.touchButtons(false, false, false, false);
+    drive(input, 1, 333, { speed: .15 });
+    input.touchButtons(true, false, false, false);
+    expect(drive(input, 1, 334, { speed: .15 }).shiftUp).toBe(true);
+    input.releaseControls();
+    expect(drive(input, 1, 335, { speed: 0 }).shiftUp).toBe(false);
+  });
+
   it("sets the help of the touch controls on a phone before the first touch", () => {
     const input = new Input();
     expect(input.device).toBe("keyboard");

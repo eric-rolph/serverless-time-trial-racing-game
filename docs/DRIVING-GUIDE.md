@@ -39,6 +39,10 @@ These are the keys the game starts with. Under **Setup → Controls** every driv
 
 Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation gamepad when you use one.
 
+**To back up**, stop in first and release the gas. Press gear down once (`Q`, `LB` or your mapped downshift paddle). Wait for **R**, then use the gas and steer. Stop again, release the gas and press gear up (`E`, `RB` or the upshift paddle) for first. This works with automatic or manual gears. The brake alone keeps you stopped. If you shift while moving, release the button and press it again at rest. The `R` key restarts the lap.
+
+On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automatic gas pauses in reverse. Tap **1** at rest to go forward.
+
 ### View and screen
 
 | Action | Key |
@@ -68,7 +72,9 @@ Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation
 | Pit limiter | `K` |
 | Whole field or the cars near you | `F2` |
 | Ask the race engineer | `F3` |
-| Next car, with the trackside camera | `Tab` |
+| Next or previous car on TV | `Tab` or `Shift+Tab` |
+
+In trackside view (`6`), the TV director follows the racing. Tap the camera label or use `Tab` to cycle through your car, the other drivers and automatic coverage. During an AI race, select a timing row to follow that driver. Select the same row again to give control back to the director.
 
 ### In a lap replay
 

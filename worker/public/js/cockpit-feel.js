@@ -2,7 +2,7 @@
 // 4-corner suspension shock impulses, sequential shift torque kick, and visual
 // steering-column micro-feedback. Read-only on simulation state; zero per-frame
 // allocations; zero effect on physics or replay determinism.
-import { contactPulse } from "./wheel-contact.js";
+import { contactPulse, travelSlip } from "./wheel-contact.js";
 import { roadContactMask } from "./haptics.js";
 import { heldRim, headLean, headLook, wheelForBend } from "./onboard-motion.js";
 import * as THREE from "../vendor/three.module.js";
@@ -192,6 +192,7 @@ export class CockpitFeel {
     dtSec = 1 / 60,
     quat,
     wheels = null,
+    wheelState = null,
     tireLoads = null,
     partFlags = 0,
     brake = 0,
@@ -286,8 +287,9 @@ export class CockpitFeel {
         // Old recordings without loads used spring compression as a lock guard.
         if (!Number.isFinite(tireLoads?.[i]) && !Number.isFinite(w?.load)
             && w?.compression !== undefined && comp <= 0.008) continue;
-        if (i < 2) minFront = Math.min(minFront, finite(w?.slipRatio));
-        else minRear = Math.min(minRear, finite(w?.slipRatio));
+        const slip = travelSlip(wheelState, w);
+        if (i < 2) minFront = Math.min(minFront, slip);
+        else minRear = Math.min(minRear, slip);
       }
       frontSlipAbs = Math.abs(frontSlip);
       if (brake > 0 && spd * 3.6 >= 10 && Math.min(minFront, minRear) <= (wet ? -0.35 : -0.45)) {

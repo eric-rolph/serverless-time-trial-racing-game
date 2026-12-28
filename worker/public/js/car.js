@@ -2,6 +2,7 @@
 // the rear aero and lamp clusters come from the editable Blender assembly.
 // All static meshes enter the same deformable body before the dynamic groups.
 import * as THREE from "../vendor/three.module.js";
+import { brakeContact, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
 import { bendPoint, teamBend } from "./car-shape.js";
@@ -3734,7 +3735,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     }
     priorSpin = undefined;
   };
-  holder.userData.flex = (spin, loadRatio, slipAngle, slipRatio, speed, slot, compression, wetness = 0) => {
+  holder.userData.flex = (spin, loadRatio, slipAngle, slipRatio, speed, slot, compression, wetness = 0, travelRatio = slipRatio) => {
     const front = slot < 2;
     if (slot >= 2 && !rearStance) applyStance(true);
     // Water fills the coarse texture and makes the shoulder reflective.
@@ -3813,7 +3814,8 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
     // Sidewall branding stays razor-sharp below 15 m/s (54 km/h); brushed-metal radial spoke blur ramps
     // smoothly across 54..115 km/h (15..32 m/s) with tangential rotational streak smoothing across 100..260 km/h
     // (26..68 m/s) and clean 3D-spoke hide once the radial blur disc reaches full coverage (zero alpha doubling!).
-    const wheelLinSpd = Math.abs(speed * (1 + slipRatio));
+    // The raw ratio still determines which way the rubber bends.
+    const wheelLinSpd = Math.abs(speed * (1 + travelRatio));
     shutter.value = THREE.MathUtils.smoothstep(wheelLinSpd, 15.0, 38.0) * 0.82;
     spinBlur.value = THREE.MathUtils.smoothstep(wheelLinSpd, 6.0, 36.0);
     spinFast.value = THREE.MathUtils.smoothstep(wheelLinSpd, 26.0, 68.0);
@@ -13731,7 +13733,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     timeSec = 0,
     unit = "km/h",
     cameraMode = "chase",
-    sim, wheels, renderer, scene, mirrorCamera = null,
+    sim, wheels, wheelState, tireLoads, partFlags, renderer, scene, mirrorCamera = null,
     backfire = 0,
     delta = null,
     lapTimeMs = null,
@@ -14225,6 +14227,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const preLockThresh = isWet ? -0.12 : -0.17;
     let locked = false;
     let anyPreLock = false;
+    let rearSlip = 0;
     for (let i = 0; i < tireLeds.length; ++i) {
       const t = (tireTemps && Number.isFinite(tireTemps[i])) ? tireTemps[i] : (sim?.tireTemp?.(i) ?? 20);
       _oledTireTemps[i] = t;
@@ -14233,8 +14236,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         _liveWheelBridge.active = true;
       }
       const w = wheels?.[i];
-      const sr = w?.slipRatio ?? 0;
-      const loaded = w?.compression === undefined || w.compression > 0.008;
+      const sr = travelSlip(wheelState, w);
+      // Older dash feeds contain slip and temperature alone. Only
+      // infer an airborne tyre if the feed actually measured contact.
+      const contact = w?.compression === undefined ? roadContact : brakeContact;
+      const loaded = contact(w, i, tireLoads?.[i], partFlags);
+      if (loaded && i >= 2) rearSlip = Math.max(rearSlip, sr);
       const brakingFast = loaded && brake > 0 && speed * 3.6 >= 10;
       const lock = brakingFast && sr <= lockThresh;
       const preLock = brakingFast && !lock && brake > 0.15 && sr <= preLockThresh;
@@ -14252,7 +14259,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _liveWheelBridge.latG = effLatG;
       _liveWheelBridge.active = true;
     }
-    const rearSlip = Math.max(wheels?.[2]?.slipRatio ?? 0, wheels?.[3]?.slipRatio ?? 0);
     const tcCue = Boolean(tcActive || (throttle > 0.55 && speed > 6 && rearSlip > (isWet ? 0.16 : 0.22)));
     const absCue = Boolean(absActive || (anyPreLock && !locked));
     const drsLit = Boolean(drsActive && brake < 0.05);
@@ -14731,7 +14737,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       w.rotation.set(spin, 0, 0);
       if (c || posedHubs) w.userData.setTireTemp?.(c?.temp ?? 80);
       w.userData.flex?.(spin, c?.load ?? effLoad, c?.slipAngle ?? 0, c?.slipRatio ?? 0, effSpd, i,
-        c?.compression ?? (i < 2 ? 0.04627 : 0.056898), effWet);
+        c?.compression ?? (i < 2 ? 0.04627 : 0.056898), effWet, travelSlip(null, c));
       const cornerGlow = i < 2 ? brakeGlow : brakeGlow * 0.84;
       w.userData.setBrakeGlow?.(cornerGlow);
       group.userData.setCaliperGlow?.(i, cornerGlow);

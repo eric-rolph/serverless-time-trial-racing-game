@@ -3,6 +3,7 @@
 import { CAR } from "./car-data.js";
 import { heldRim } from "./onboard-motion.js";
 import { TICK_RATE } from "./sim.js";
+import { brakeContact, roadContact, rollingBackwards, travelSlip } from "./wheel-contact.js";
 
 const TAU = Math.PI * 2, STATIC_LOAD = CAR.weightN / 4;
 const mix = (a, b, t) => a + (b - a) * t;
@@ -15,13 +16,18 @@ export function carMotion() {
   };
 }
 
-// Match the dry telemetry lamp. A slowly rolling or airborne wheel
+// Match the telemetry lamp. A slowly rolling or airborne wheel
 // must not trigger a lockup sound just because its slip ratio is large.
-export function brakingLock(state, brake) {
+export function brakingLock(state, brake, sim) {
   if (!(brake > 0 && state.speed * 3.6 >= 10)) return 0;
   let level = 0;
-  for (const w of state.wheels) {
-    if (w.compression > .008 && w.slipRatio <= -.45) level = Math.max(level, -w.slipRatio);
+  const limit = sim?.wet || state.wet || state.wetness > .35 ? -.35 : -.45;
+  const flags = sim?.partFlags?.() ?? 0;
+  for (let i = 0; i < state.wheels.length; ++i) {
+    const w = state.wheels[i];
+    if (!brakeContact(w, i, sim?.tireLoad?.(i), flags)) continue;
+    const sr = travelSlip(state, w);
+    if (sr <= limit) level = Math.max(level, -sr);
   }
   return Math.min(level, 1);
 }
@@ -42,13 +48,18 @@ export function driverPose(m, steer, throttle, brake, drs, speed, rpm, gear, sec
   m.timeSec = seconds;
 }
 
-function load(sim, tick, i) {
-  return tick ? (sim.tireLoad?.(i) ?? STATIC_LOAD) / STATIC_LOAD : 1;
+function load(sim, state, i, flags) {
+  const measured = state.tick ? sim.tireLoad?.(i) : undefined;
+  if (!roadContact(state.wheels[i], i, measured, flags)) return 0;
+  if (state.tick && !Number.isFinite(measured) && state.wheels[i].compression <= .008) return 0;
+  return (measured ?? STATIC_LOAD) / STATIC_LOAD;
 }
 
 // Neighbouring live poses are one 400 Hz step apart. Never infer the
 // rotation of a locked wheel from road speed or another wheel.
 export function liveMotion(m, prev, state, sim, input, t) {
+  const flags = sim.partFlags?.() ?? 0;
+  m.wet = !!sim.wet;
   for (let i = 0; i < 4; ++i) {
     const b = state.wheels[i], a = prev.wheels[i] ?? b, w = m.wheels[i];
     if (!b?.pos) continue;
@@ -58,7 +69,8 @@ export function liveMotion(m, prev, state, sim, input, t) {
     w.compression = mix(a.compression, b.compression, t);
     w.slipAngle = b.slipAngle;
     w.slipRatio = b.slipRatio;
-    w.load = load(sim, state.tick, i);
+    w.backwards = rollingBackwards(state, b);
+    w.load = load(sim, state, i, flags);
     w.temp = sim.tireTemp?.(i) ?? 80;
   }
   driverPose(m, input?.steer ?? 0, input?.throttle ?? 0, input?.brake ?? 0,
@@ -76,10 +88,14 @@ export function drawRival(mesh, m, details = true) {
 // One slot per body sample. The four independent revolution counts are updated
 // on physics ticks, including when no frame is drawn.
 const CORNER = 11, STRIDE = 2 + 4 * CORNER;
+// Preserve the raw wheel ratios. One byte per pose keeps the four travel
+// directions, body direction (if known) and wetness without storing velocities.
+const REVERSE = 16, FORWARD = 32, WET = 64;
 export class WheelFrames {
   constructor(cars, capacity) {
     this.cars = Array.from({ length: cars }, carMotion);
     this.frames = new Float32Array(cars * capacity * STRIDE);
+    this.travel = new Uint8Array(cars * capacity);
     this.last = new Float32Array(cars * 4);
     this.revs = new Int32Array(cars * 4);
   }
@@ -96,11 +112,15 @@ export class WheelFrames {
   }
   captureCar(slot, i, state, sim) {
     const data = this.frames;
-    let o = (slot * this.cars.length + i) * STRIDE;
+    const pose = slot * this.cars.length + i, flags = sim.partFlags?.() ?? 0;
+    let travel = sim.wet ? WET : 0;
+    if (state.quat && state.linVel) travel |= rollingBackwards(state) ? REVERSE : FORWARD;
+    let o = pose * STRIDE;
     data[o++] = sim.drsOpen();
     data[o++] = sim.energy?.() ?? 0;
     for (let j = 0; j < 4; ++j) {
       const w = state.wheels[j];
+      if (rollingBackwards(state, w)) travel |= 1 << j;
       data[o++] = w.pos[0];
       data[o++] = w.pos[1];
       data[o++] = w.pos[2];
@@ -110,13 +130,17 @@ export class WheelFrames {
       data[o++] = w.compression;
       data[o++] = w.slipAngle;
       data[o++] = w.slipRatio;
-      data[o++] = load(sim, state.tick, j);
+      data[o++] = load(sim, state, j, flags);
       data[o++] = sim.tireTemp?.(j) ?? 80;
     }
+    this.travel[pose] = travel;
   }
   sampleCar(i, from, to, t) {
     const data = this.frames, n = this.cars.length, m = this.cars[i];
     const a = (from * n + i) * STRIDE, b = (to * n + i) * STRIDE;
+    const travel = this.travel[(t < .5 ? from : to) * n + i];
+    m.wet = !!(travel & WET);
+    m.backwards = travel & (REVERSE | FORWARD) ? !!(travel & REVERSE) : undefined;
     for (let j = 0; j < 4; ++j) {
       const w = m.wheels[j], u = a + 2 + j * CORNER, v = b + 2 + j * CORNER;
       for (let k = 0; k < 3; ++k) w.pos[k] = mix(data[u+k], data[v+k], t);
@@ -126,6 +150,8 @@ export class WheelFrames {
       w.compression = mix(data[u+6], data[v+6], t);
       w.slipAngle = mix(data[u+7], data[v+7], t);
       w.slipRatio = mix(data[u+8], data[v+8], t);
+      w.backwards = !!(travel & (1 << j));
+      w.contact = data[(t < .5 ? u : v) + 9] > 0;
       w.load = mix(data[u+9], data[v+9], t);
       w.temp = mix(data[u+10], data[v+10], t);
     }
@@ -134,13 +160,14 @@ export class WheelFrames {
     return m;
   }
   copyFrames(source, first, end, offset) {
-    const width = this.cars.length * STRIDE;
+    const n = this.cars.length, width = n * STRIDE;
+    this.travel.set(source.travel.subarray(first * n, end * n), offset * n);
     this.frames.set(source.frames.subarray(first * width, end * width), offset * width);
   }
 }
 
 // Rebuilt from verified controls. The exported file stays unchanged.
-// Including controls, below 2.86 MiB for four cars.
+// Including controls, below 2.9 MiB for four cars.
 export class ReviewMotion extends WheelFrames {
   constructor(cars, capacity, ticks, group) {
     super(cars, capacity);

@@ -213,6 +213,17 @@ const DPAD = ["dpadUp", "dpadDown", "dpadLeft", "dpadRight"];
 const FLAG_HANDBRAKE = 1;
 const FLAG_SHIFT_UP = 2;
 const FLAG_SHIFT_DOWN = 4;
+
+// A downshift from first is a direction change. Keep the existing gearbox
+// bits and log format. Never request R from braking or the automatic shifter.
+// Allow the small roll on a grade in either direction.
+export const canChangeDirection = (gear, speed, throttle) =>
+  (gear === 0 || gear === 1) && Math.abs(speed) < 1 && throttle < .001;
+
+// In reverse driven wheels spin with negative slip, outside forward TC.
+// Feather a held button for low-speed manoeuvres. A pedal or analogue
+// trigger still has its full range, as do buttons with traction help off.
+const reverseButtonGas = (speed, wet) => (wet ? .35 : .44) * unit((5.5 - speed) / 2.5);
 // Requests: the kernel opens the wing only inside a zone and pushes only while
 // the battery has something left.
 const FLAG_DRS = 8;
@@ -397,6 +408,7 @@ export class Input {
     this.brakeHelp?.reset();
     this.drsOn = this.drsHeld = false;
     this.cornerUse = 0;
+    this.blockReverse = this.blockFirst = false;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
     this.autoUpHoldT = 0;
     this.autoDownHoldT = 0;
@@ -495,6 +507,10 @@ export class Input {
   /** Buttons that a thumb holds beside the pedals. */
   touchButtons(shiftUp, shiftDown, drs, boost, at) {
     const t = this._touch;
+    // A quick tap can begin and end between samples. Keep its edge on
+    // the touch reading so online controls still respect the event time.
+    const bits = (shiftUp && !t.shiftUp ? FLAG_SHIFT_UP : 0) | (shiftDown && !t.shiftDown ? FLAG_SHIFT_DOWN : 0);
+    if (bits) t.shiftTap = { bits, at: performance.now() };
     t.shiftUp = shiftUp;
     t.shiftDown = shiftDown;
     t.drs = drs;
@@ -510,6 +526,7 @@ export class Input {
     // thumb reading in a frame that also contains gamepad movement.
     const historical = this._liveTouch && this.onlineControls?.touch.queue.length;
     if (!historical) this.touch.drop();
+    t.shiftTap = null;
     t.left = t.right = t.gas = t.stop = false;
     t.live = t.buttons = t.handbrake = t.shiftUp = t.shiftDown = t.drs = t.boost = false;
     t.steer = t.throttle = t.brake = 0;
@@ -1191,7 +1208,8 @@ export class Input {
     const touch = this._touch;
     const leftHeld = b.pressed(keys, "steerLeft") || touch.left;
     const rightHeld = b.pressed(keys, "steerRight") || touch.right;
-    const thHeld = b.pressed(keys, "gas") || touch.gas || (touch.buttons && touch.autoGas && simState?.tick > 0);
+    const reversing = !!simState && this.simGear() === 0;
+    const thHeld = b.pressed(keys, "gas") || touch.gas || (touch.buttons && touch.autoGas && !reversing && simState?.tick > 0);
     const brPressed = b.pressed(keys, "brake") || touch.stop;
     const hbHeld = b.pressed(keys, "handbrake");
 
@@ -1236,7 +1254,9 @@ export class Input {
     const help = this._helpBrake(this._keyAids, simState, brPressed ? 1 : 0);
     const brHeld = brPressed || help.brake > 0;
     const gas = thHeld && !brHeld;
-    const gasTarget = gas ? Math.min(help.gas, fine ? this.getLaunchThrottleTarget(tel.speed) : 1) : 0;
+    const demand = reversing && enabled && traction ? reverseButtonGas(tel.speed, wet) * travel
+      : fine ? this.getLaunchThrottleTarget(tel.speed) : 1;
+    const gasTarget = gas ? Math.min(help.gas, demand) : 0;
     // A key has no in-between, so without ABS it stops where the tyres brake best on a
     // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
     // Online commits several 25 ms commands ahead. A load dip seen now can
@@ -1388,6 +1408,8 @@ export class Input {
     }
     // Low gears soften throttle only while driving.
     const driving = simState !== null && (simState !== undefined || this.sim() !== null);
+    if (driving && gasRate === BUTTON_GAS && helped && aids.traction && this.simGear() === 0)
+      gas = Math.min(gas, reverseButtonGas(speed, wet));
     if (driving && gasRate !== BUTTON_GAS && gas > 0 && gas < 1) {
       const gear = this.simGear() ?? (Number.isFinite(simState?.gear) ? simState.gear : null);
       if (gear !== null && gear >= 1 && gear <= 2) gas = 0.55 * gas + 0.45 * gas * gas;
@@ -1465,10 +1487,14 @@ export class Input {
   /** Latest sample as floats: steer -1..1 (+1 = LEFT, -1 = RIGHT), throttle/brake
    *  0..1, plus the momentary shift buttons (quantize() packs them into flags). */
   sample(dtSec = 1 / 60, simState = undefined, tickEndMs = Infinity, scheduledPads = null) {
+    let keyShifts = 0;
     while (this.pendingKeys?.length && this.pendingKeys[0].at <= tickEndMs) {
       const {code, down} = this.pendingKeys.shift();
-      if (down) this.keys.add(code);
-      else this.keys.delete(code);
+      if (down) {
+        this.keys.add(code);
+        if (this.bindings.keys.shiftDown.includes(code)) keyShifts |= FLAG_SHIFT_DOWN;
+        if (this.bindings.keys.shiftUp.includes(code)) keyShifts |= FLAG_SHIFT_UP;
+      } else this.keys.delete(code);
     }
     // One navigator.getGamepads() snapshot per render frame — threaded through helpers.
     // A single NaN dtSec would poison the slew accumulators permanently.
@@ -1589,8 +1615,9 @@ export class Input {
     if (!sampled && touch.live && !hasKbDrive) {
       this._dropKeyboard();
       const tel = simState === null ? null : (telRead = true, this.readLiveTelemetry(simState));
-      const gas = touch.autoGas ? this._gasForThumb(simState) : unit(touch.throttle);
-      this._shapeStick(finite(touch.steer), gas, unit(touch.brake), touch.handbrake, touch.autoGas ? BUTTON_GAS : THUMB_PEDAL, THUMB_PEDAL, this.touchAssist, dtSec, simState, tel);
+      const autoGas = touch.autoGas && this.simGear() !== 0;
+      const gas = autoGas ? this._gasForThumb(simState) : unit(touch.throttle);
+      this._shapeStick(finite(touch.steer), gas, unit(touch.brake), touch.handbrake, autoGas ? BUTTON_GAS : THUMB_PEDAL, THUMB_PEDAL, this.touchAssist, dtSec, simState, tel);
       this.padSteerActive = true;
       out.steer = out.rawSteer = this.stickSteer;
       out.throttle = this.stickGas;
@@ -1655,7 +1682,24 @@ export class Input {
       : (telRead ? this._liveOut : this.readLiveTelemetry(simState));
     const autoRearLon = autoTel ? autoTel.rearLon : 0;
     const autoSpeed = autoTel ? autoTel.speed : 0;
-    const shiftBits = this.readShiftBits(pads) | this.autoShiftBits(dtSec, out.brake, autoRearLon, autoSpeed);
+    let manual = this.readShiftBits(pads) | keyShifts;
+    const tap = touch.shiftTap;
+    if (tap && tap !== this.lastShiftTap) {
+      this.lastShiftTap = tap;
+      if (performance.now() - tap.at < 200) manual |= tap.bits;
+    }
+    let shiftBits = manual | this.autoShiftBits(dtSec, out.brake, autoRearLon, autoSpeed);
+    if (!(manual & FLAG_SHIFT_DOWN)) this.blockReverse = false;
+    if (!(manual & FLAG_SHIFT_UP)) this.blockFirst = false;
+    if (shiftBits && simState) {
+      // Don't carry a paddle across a direction change. A refused
+      // request must be released before it can be made again at rest.
+      const gear = this.simGear(), ready = canChangeDirection(gear, autoSpeed, out.throttle);
+      if ((manual & FLAG_SHIFT_DOWN) && (!ready || gear !== 1 || (manual & FLAG_SHIFT_UP))) this.blockReverse = true;
+      if ((manual & FLAG_SHIFT_UP) && (!ready || gear !== 0 || (manual & FLAG_SHIFT_DOWN))) this.blockFirst = true;
+      if (gear === 1 && (this.blockReverse || !(manual & FLAG_SHIFT_DOWN))) shiftBits &= ~FLAG_SHIFT_DOWN;
+      if (gear === 0 && (this.blockFirst || !(manual & FLAG_SHIFT_UP))) shiftBits &= ~FLAG_SHIFT_UP;
+    }
     out.shiftUp = (shiftBits & FLAG_SHIFT_UP) !== 0;
     out.shiftDown = (shiftBits & FLAG_SHIFT_DOWN) !== 0;
     this._wingAndBattery(out, pads, autoSpeed, autoRearLon);

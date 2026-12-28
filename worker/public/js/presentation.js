@@ -395,6 +395,7 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
       end,
       archetype,
       lane: shotLane,
+      anchor: at,
       side: [side.x * shotLane, side.y * shotLane, side.z * shotLane],
       tangent: [tArr[0] / tLen, tArr[1] / tLen, tArr[2] / tLen],
       bend,
@@ -417,17 +418,18 @@ export function broadcastPlan(track, guide = null, { heliHeight = 14.5, wallAt =
 const direction = new THREE.Vector3(), forward = new THREE.Vector3();
 const _tvIdealTarget = new THREE.Vector3();
 const _tvSmoothedTarget = new THREE.Vector3();
+const _tvAim = new THREE.Vector3();
 const _tvLastCarPos = new THREE.Vector3();
 const _tvCamPos = new THREE.Vector3();
-const _tvRivalPos = new THREE.Vector3();
+const _tvRivalPos = new THREE.Vector3(), _tvRivalBase = new THREE.Vector3();
 const _tvHeliPos = new THREE.Vector3();
 const _tvHeliVel = new THREE.Vector3();
 const _tvHeliIdeal = new THREE.Vector3();
 const _tvHeliSide = new THREE.Vector3();
 let _tvActiveShot = null;
 let _tvPendingShot = null;
-let _tvPendingFrames = 0;
-let _tvLastCutMs = -Infinity;
+let _tvPendingSec = 0;
+let _tvShotSec = 0;
 let _tvLastCallMs = -Infinity;
 let _tvHasTarget = false;
 let _tvHeliInit = false;
@@ -454,9 +456,11 @@ const _tvFocusPosX = new Float64Array(_TV_MAX_CARS);
 const _tvFocusPosZ = new Float64Array(_TV_MAX_CARS);
 const _tvFocusHasPos = new Uint8Array(_TV_MAX_CARS);
 const _tvFocusInPit = new Uint8Array(_TV_MAX_CARS);
+const _tvMoving = new Uint8Array(_TV_MAX_CARS);
 const _tvFocusScore = new Float64Array(_TV_MAX_CARS);
 const _tvFocusReason = new Array(_TV_MAX_CARS).fill("player");
 let _tvFocusLastStation = null;
+let _tvStoppedSec = 0;
 const _tvFocusOut = {
   focusIdx: -1,
   holdTimerSec: 0,
@@ -507,8 +511,8 @@ const LENS_SHARE = { helicopter: 0.85, crane: 0.92 };
 export function resetBroadcastDirector() {
   _tvActiveShot = null;
   _tvPendingShot = null;
-  _tvPendingFrames = 0;
-  _tvLastCutMs = -Infinity;
+  _tvPendingSec = 0;
+  _tvShotSec = 0;
   _tvLastCallMs = -Infinity;
   _tvHasTarget = false;
   _tvHeliInit = false;
@@ -525,6 +529,25 @@ export function resetBroadcastDirector() {
   _tvBrakeZoom = 0;
   _tvLastInsertMode = "trackside";
   _tvFocusLastStation = null;
+  _tvStoppedSec = 0;
+}
+
+// A fixed pair of microphones stays with the tripod until the picture
+// cuts, even after the car crosses the next station. Mobile cameras pan
+// with the view. The focused driver can be far from the player's station.
+export function tvMicDirection(out, cameraRight, feed, track) {
+  const shot = feed?.tvShot;
+  if (!shot?.pos || shot.archetype === "helicopter") return out.copy(cameraRight);
+  const centre = track.center[shot.anchor] ?? track.center[feed.tvStation];
+  if (!centre) return out.copy(cameraRight);
+  const x = centre[0] - shot.pos.x, z = centre[2] - shot.pos.z, distance = Math.hypot(x, z);
+  return distance > .1 ? out.set(-z / distance, 0, x / distance) : out.copy(cameraRight);
+}
+
+/** A driver may still be worth following after a spin. A car removed
+ * by recovery, a vacant online seat or an empty recording slot isn't. */
+export function tvVisible(snap) {
+  return !!snap && !snap.out && snap.wreck !== 3 && snap.mesh !== null && snap.mesh?.visible !== false;
 }
 
 /**
@@ -532,8 +555,8 @@ export function resetBroadcastDirector() {
  * Scores wheel-to-wheel battles (`|Δs| < 18 m`), active Box #27 pit service,
  * and high-G lockups / spins / off-track incidents across player (`focusIdx = -1`)
  * and rivals (`focusIdx = 0..rivalSnaps.length - 1`).
- * Switches focus ONLY on clean station boundaries with a 6.0 s minimum hold
- * hysteresis, while immediately honoring manual user selection (`opts.manualFocusIdx`).
+ * Give a normal shot six seconds and change on a station boundary. A stop
+ * gets a brief hold, a missing subject gets none. A manual pin takes priority.
  *
  * @returns {{ focusIdx: number, holdTimerSec: number, score: number, bestIdx: number, bestScore: number, reason: string, didSwitch: boolean }}
  */
@@ -549,13 +572,15 @@ export function selectBroadcastFocusCar(
   const dt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(0.25, dtSec) : 0;
   const prevHold = Number.isFinite(holdTimerSec) && holdTimerSec > 0 ? holdTimerSec : 0;
   const nextHold = prevHold + dt;
-  const curValid = currentFocusIdx === -1 || (Number.isInteger(currentFocusIdx) && currentFocusIdx >= 0 && currentFocusIdx < nRivals);
+  const curSnap = currentFocusIdx === -1 ? playerSnap : rivalSnaps?.[currentFocusIdx];
+  const curValid = currentFocusIdx < nRivals && tvVisible(curSnap);
   const curIdx = curValid ? currentFocusIdx : -1;
 
-  // Immediate manual user override (always honored with zero hysteresis delay!)
+  // A manual pin also allows watching a stopped car.
   const manualIdx = opts && Number.isInteger(opts.manualFocusIdx) ? opts.manualFocusIdx : null;
-  if (manualIdx !== null && (manualIdx === -1 || (manualIdx >= 0 && manualIdx < nRivals))) {
-    const didSwitch = manualIdx !== curIdx;
+  if (manualIdx !== null && manualIdx < nRivals && tvVisible(manualIdx === -1 ? playerSnap : rivalSnaps?.[manualIdx])) {
+    _tvStoppedSec = 0;
+    const didSwitch = manualIdx !== currentFocusIdx;
     _tvFocusOut.focusIdx = manualIdx;
     _tvFocusOut.holdTimerSec = didSwitch ? 0 : nextHold;
     _tvFocusOut.score = 100;
@@ -571,15 +596,18 @@ export function selectBroadcastFocusCar(
     ? opts.trackLength
     : (playerSnap && Number.isFinite(playerSnap.trackLength) && playerSnap.trackLength > 0 ? playerSnap.trackLength : 0);
 
+  let action = false;
   // Pass 1: Extract longitudinal distance `s`, world XZ fallback, pit state & solo incident/pit/lockup score
   for (let slot = 0; slot < totalCars; slot++) {
     const snap = slot === 0 ? playerSnap : rivalSnaps[slot - 1];
     _tvFocusS[slot] = NaN;
     _tvFocusHasPos[slot] = 0;
-    _tvFocusInPit[slot] = 0;
-    _tvFocusScore[slot] = 0;
+    _tvMoving[slot] = 0;
+    _tvFocusInPit[slot] = 1;
+    _tvFocusScore[slot] = -Infinity;
     _tvFocusReason[slot] = slot === 0 ? "player" : "battle";
-    if (!snap) continue;
+    if (!tvVisible(snap)) continue;
+    _tvFocusInPit[slot] = 0;
 
     if (Number.isFinite(snap.s)) {
       _tvFocusS[slot] = snap.s;
@@ -619,8 +647,12 @@ export function selectBroadcastFocusCar(
 
     // Spins / crashes / off-track incidents
     const spd = Number.isFinite(snap.speed) ? Math.abs(snap.speed) : (Number.isFinite(snap.v) ? Math.abs(snap.v) : 0);
-    const atRest = Boolean(snap.retired) && spd < 1; // a wreck that has stopped is old news to the director
-    if (atRest) _tvFocusInPit[slot] = 1; // and it fights nobody who drives past
+    const atRest = spd < 1 && (Number.isFinite(snap.speed) || Number.isFinite(snap.v) || snap.retired);
+    if (atRest || snap.finished) _tvFocusInPit[slot] = 1;
+    if ((!atRest || isServicing) && !snap.finished) {
+      _tvMoving[slot] = 1;
+      action = true;
+    }
     const spinning = !atRest && ((Number.isFinite(snap.spinTimer) && snap.spinTimer > 0.05)
       || (Number.isFinite(snap.spinVelYaw) && Math.abs(snap.spinVelYaw) > 0.85)
       || (Number.isFinite(snap.slipYaw) && Math.abs(snap.slipYaw) > 0.38)
@@ -698,10 +730,12 @@ export function selectBroadcastFocusCar(
     }
   }
 
-  // Pick highest-scoring car
+  // The grid can be completely still. Once it moves, ignore parked cars,
+  // even if a stuck input or stale lockup flag gives them the highest score.
   let bestSlot = 0;
-  let bestScore = _tvFocusScore[0];
-  for (let slot = 1; slot < totalCars; slot++) {
+  let bestScore = -Infinity;
+  for (let slot = 0; slot < totalCars; slot++) {
+    if (action && !_tvMoving[slot]) continue;
     if (_tvFocusScore[slot] > bestScore) {
       bestScore = _tvFocusScore[slot];
       bestSlot = slot;
@@ -714,7 +748,6 @@ export function selectBroadcastFocusCar(
   // Clean station-boundary gating & 6.0 s minimum hold hysteresis
   const minHold = (opts && Number.isFinite(opts.minHoldSec)) ? opts.minHoldSec : 6.0;
   const scoreMargin = (opts && Number.isFinite(opts.scoreMargin)) ? opts.scoreMargin : 14.0;
-  const curSnap = curIdx === -1 ? playerSnap : rivalSnaps[curIdx];
   const curStation = curSnap && Number.isFinite(curSnap.station) ? curSnap.station : null;
   let onBoundary = true;
   if (opts != null && typeof opts.atStationBoundary === "boolean") {
@@ -726,10 +759,12 @@ export function selectBroadcastFocusCar(
 
   let chosenIdx = curIdx;
   let didSwitch = false;
-  if (!curValid) {
+  const stopped = action && !_tvMoving[curSlot];
+  _tvStoppedSec = stopped ? _tvStoppedSec + dt : 0;
+  if (!curValid || (stopped && (_tvStoppedSec >= 1.25 || opts?.seek))) {
     chosenIdx = bestIdx;
-    didSwitch = true;
-  } else if (bestIdx !== curIdx && bestScore >= curScore + scoreMargin && nextHold >= minHold) {
+    didSwitch = chosenIdx !== currentFocusIdx;
+  } else if (action && !stopped && bestIdx !== curIdx && bestScore >= curScore + scoreMargin && nextHold >= minHold) {
     const urgentCut = bestScore >= 85.0 && nextHold >= minHold;
     if (onBoundary || urgentCut) {
       chosenIdx = bestIdx;
@@ -737,6 +772,7 @@ export function selectBroadcastFocusCar(
     }
   }
 
+  if (didSwitch) _tvStoppedSec = 0;
   const chosenSlot = chosenIdx + 1;
   _tvFocusOut.focusIdx = chosenIdx;
   _tvFocusOut.holdTimerSec = didSwitch ? 0 : nextHold;
@@ -826,6 +862,8 @@ export function applyBroadcastOnboardCamera(camera, car, mode = "tcam", telemetr
     const camTag = ARCHETYPE_CAM_TAGS[mode] || "On board";
     const cornerTag = opts?.cornerTag || opts?.shot?.cornerTag || "";
     camera.userData.tvDidCut = Boolean(opts?.didCut);
+    camera.userData.tvSubject = null;
+    camera.userData.tvMinFov = 0;
     camera.userData.tvOnboardMode = mode;
     camera.userData.tvCamTag = camTag;
     camera.userData.tvCornerTag = cornerTag;
@@ -855,33 +893,33 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
 
   // Detect instant camera switch / replay jump (>35 m jump or >450 ms gap since last TV frame),
   // or stateless 3-arg calls (dtSec === null, e.g. deterministic coverage checks).
-  const jumped = !dynamic || !_tvHasTarget || elapsedMs > 450 ||
+  const jumped = !dynamic || !_tvHasTarget || elapsedMs > 450 || camera.userData?.tvSubject !== car ||
     _tvLastCarPos.distanceToSquared(car.position) > 35 * 35;
+  _tvShotSec += dt;
 
   let didCut = false;
   if (jumped || !_tvActiveShot) {
     _tvActiveShot = shot;
     _tvPendingShot = null;
-    _tvPendingFrames = 0;
-    _tvLastCutMs = nowMs;
+    _tvPendingSec = 0;
+    _tvShotSec = 0;
     didCut = true;
   } else if (shot !== _tvActiveShot) {
-    // Cut hysteresis: prevent rapid station-boundary chatter when car hovers/oscillates near a cut line,
-    // while cutting immediately once the car exits the active tripod's sweet spot (>96 m) or stays across >= 3 frames & >= 550 ms.
+    // Hysteresis in seconds. At a low picture rate three frames can
+    // take the car well past a sightline that was clear at the cut.
     const curDistSq = _tvActiveShot.pos.distanceToSquared(car.position);
-    const holdElapsed = nowMs - _tvLastCutMs;
-    if (_tvPendingShot === shot) _tvPendingFrames++;
-    else { _tvPendingShot = shot; _tvPendingFrames = 1; }
-    if (curDistSq > 96 * 96 || (_tvPendingFrames >= 3 && holdElapsed >= 550)) {
+    if (_tvPendingShot !== shot) { _tvPendingShot = shot; _tvPendingSec = 0; }
+    _tvPendingSec += dt;
+    if (curDistSq > 96 * 96 || (_tvPendingSec >= 0.04 && (_tvShotSec >= 0.55 || _tvPendingSec >= 0.14))) {
       _tvActiveShot = shot;
       _tvPendingShot = null;
-      _tvPendingFrames = 0;
-      _tvLastCutMs = nowMs;
+      _tvPendingSec = 0;
+      _tvShotSec = 0;
       didCut = true;
     }
   } else {
     _tvPendingShot = null;
-    _tvPendingFrames = 0;
+    _tvPendingSec = 0;
   }
 
   if (didCut) {
@@ -919,6 +957,10 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       _tvHeliVel.set(0, 0, 0);
       _tvHeliInit = true;
     } else {
+      // Follow the driver's translation directly. Spring only the offset
+      // (heading and height), so high speeds don't drag the aircraft back
+      // behind the trees that the route planner kept out of the shot.
+      _tvHeliPos.add(direction.subVectors(car.position, _tvLastCarPos));
       const kSpring = 14.4;
       const kDamp = 7.0;
       _tvHeliVel.x += ((_tvHeliIdeal.x - _tvHeliPos.x) * kSpring - _tvHeliVel.x * kDamp) * dt;
@@ -931,6 +973,9 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     _tvCamPos.copy(_tvHeliPos);
   } else {
     _tvCamPos.copy(activeShot.pos);
+    // A narrow portrait frame needs a higher fixed lens to see both wings
+    // when the outside wheels pass right beside the kerb camera.
+    if (dynamic && camera.aspect < 1) _tvCamPos.y += 4.8 * (1 - THREE.MathUtils.smoothstep(camera.aspect, .4, 1));
     // Subtle FOM elevated tracking crane dolly drift along track tangent during dynamic playback
     if (dynamic && archetype === "crane" && activeShot.tangent) {
       const t = activeShot.tangent;
@@ -948,6 +993,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     const camTag = activeShot.camTag || ARCHETYPE_CAM_TAGS[archetype] || "Trackside";
     const cornerTag = activeShot.cornerTag || "";
     camera.userData.tvDidCut = didCut;
+    camera.userData.tvShot = activeShot;
     camera.userData.tvArchetype = archetype;
     camera.userData.tvCamTag = camTag;
     camera.userData.tvCornerTag = cornerTag;
@@ -971,7 +1017,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   _tvIdealTarget.y += archetype === "kerbside" ? 0.42 : 0.48;
 
   // Optional wheel-to-wheel rival midpoint framing when battling within 18 m (zero allocs!)
-  let battleExtraHeight = 0;
+  let battleExtraHeight = 0, beside = 0, rivalRotation = car.quaternion;
   if (camera.userData) { camera.userData.tvSubject = dynamic ? car : null; camera.userData.tvRivalNear = null; } // for the motion blur
   if (dynamic && rival) {
     let bestD2 = 18 * 18;
@@ -988,6 +1034,9 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
       if (d2 > 0.25 && d2 < bestD2) {
         bestD2 = d2;
         _tvRivalPos.set(rx, ry + 0.45, rz);
+        _tvRivalBase.set(rx, ry, rz);
+        const rotation = r.quaternion ?? r.mesh?.quaternion;
+        rivalRotation = rotation?.isQuaternion ? rotation : car.quaternion;
         found = true;
       }
     };
@@ -1000,7 +1049,10 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     if (found) {
       const rivalDist = Math.sqrt(bestD2);
       const battleW = (1.0 - THREE.MathUtils.smoothstep(rivalDist, 5.0, 18.0)) * 0.42;
-      _tvIdealTarget.lerp(_tvRivalPos, battleW);
+      // Ease into a two-car shot before they draw level. At racing
+      // distance keep the usual room in front of the lead driver.
+      beside = 1 - THREE.MathUtils.smoothstep(rivalDist, 4.6, 8);
+      _tvIdealTarget.lerp(_tvRivalPos, battleW + .07 * beside);
       battleExtraHeight = rivalDist * 0.34 * battleW;
       if (camera.userData) camera.userData.tvRivalNear = _tvRivalPos;
     }
@@ -1015,12 +1067,21 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     const panRate = (archetype === "kerbside" ? 11.2 : archetype === "helicopter" ? 6.8 : archetype === "crane" ? 7.6 : 9.0) + 11.5 * closeWhip;
     const blend = 1.0 - Math.exp(-panRate * dt);
     // The operator pans along with the car. With a long lens a target that only follows would leave the car outside the picture.
-    _tvSmoothedTarget.addScaledVector(direction.subVectors(car.position, _tvLastCarPos), 0.9);
+    _tvSmoothedTarget.add(direction.subVectors(car.position, _tvLastCarPos));
     _tvSmoothedTarget.lerp(_tvIdealTarget, blend);
+  }
+  // A second car may leave the frame on a close pass. The chosen one
+  // must not. Bring the aim back over its centre as it fills the picture.
+  _tvAim.copy(_tvSmoothedTarget);
+  if (dynamic) {
+    const room = THREE.MathUtils.smoothstep(distance, 4, camera.aspect < 1 ? 14 : 10);
+    _tvAim.x = THREE.MathUtils.lerp(car.position.x, _tvAim.x, room);
+    _tvAim.z = THREE.MathUtils.lerp(car.position.z, _tvAim.z, room);
+    _tvAim.y = THREE.MathUtils.lerp(car.position.y + .29, _tvAim.y, room);
   }
   _tvLastCarPos.copy(car.position);
   camera.up.set(0, 1, 0);
-  camera.lookAt(_tvSmoothedTarget);
+  camera.lookAt(_tvAim);
 
   const telSpeed = (telemetry && Number.isFinite(telemetry.speed)) ? Math.abs(telemetry.speed) : 0;
   const telBrake = (telemetry && Number.isFinite(telemetry.brake)) ? THREE.MathUtils.clamp(telemetry.brake, 0, 1) : 0;
@@ -1028,7 +1089,7 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
   if (dynamic) {
     // Aerial helicopter subtle Dutch roll driven by pan yaw rate (clamp +-0.048 rad)
     if (archetype === "helicopter") {
-      const panYaw = Math.atan2(_tvSmoothedTarget.x - _tvCamPos.x, _tvSmoothedTarget.z - _tvCamPos.z);
+      const panYaw = Math.atan2(_tvAim.x - _tvCamPos.x, _tvAim.z - _tvCamPos.z);
       if (_tvHasPanYaw && dt > 1e-4) {
         let dYaw = panYaw - _tvLastPanYaw;
         if (dYaw > Math.PI) dYaw -= Math.PI * 2;
@@ -1090,9 +1151,53 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     shotHeight = shotHeight * (1 - _tvBrakeZoom) + battleExtraHeight;
   }
   // Upright screens need a far higher picture to hold the width of the car
-  const outFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance)), fovLo, aspect < 1 ? 125 : fovHi);
+  const idealFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance)), fovLo, aspect < 1 ? 125 : fovHi);
+  const minFov = dynamic ? frameCar(camera, car.position, car.quaternion, aspect) : 0;
+  let outFov = Math.max(minFov, idealFov);
+  let pairFov = 0;
+  if (beside > 0) {
+    // In portrait a midpoint alone can still lose an outside wing.
+    // Open the lens only as far as needed for the second car. Fade
+    // out this extra room as the trailing car drops back out of shot.
+    // Open a moment early on the approach to a short trackside shot.
+    // This gives the zoom time to keep up with both cars on a fly-by.
+    const closing = Math.min(.14, Math.max(0, cosine) * telSpeed * .045 / distance);
+    const wanted = Math.min(125, frameCar(camera, _tvRivalBase, rivalRotation, aspect, .89) * (1 + closing));
+    pairFov = THREE.MathUtils.lerp(minFov, Math.max(minFov, wanted), beside);
+    outFov = Math.max(outFov, pairFov);
+  }
+  if (camera.userData) {
+    camera.userData.tvMinFov = minFov;
+    camera.userData.tvPairFov = pairFov;
+    camera.userData.tvPairRate = 3.5 + 3 * (1 - THREE.MathUtils.smoothstep(distance, 8, 42));
+  }
   applyTvOpticalMeta(camera, archetype, outFov);
   return outFov;
+}
+
+// A long lens can lag a close pass by several car lengths. Project the
+// body limits into the current lens and leave 8% at each edge. Zooming in
+// can still ease, but widening must keep up even on a narrow phone.
+const _eyeRotation = new THREE.Quaternion(), _bodyCorner = new THREE.Vector3();
+function frameCar(camera, centre, rotation, aspect, margin = .84) {
+  _eyeRotation.copy(camera.quaternion).invert();
+  let slope = 0;
+  for (let i = 0; i < 8; i++) {
+    const p = _bodyCorner.set(i & 1 ? 1.05 : -1.05, i & 2 ? 0.91 : -0.32, i & 4 ? 2.38 : -2.1)
+      .applyQuaternion(rotation).add(centre).sub(camera.position).applyQuaternion(_eyeRotation);
+    slope = Math.max(slope, Math.max(Math.abs(p.x) / aspect, Math.abs(p.y)) / Math.max(.1, -p.z));
+  }
+  return Math.min(125, THREE.MathUtils.radToDeg(2 * Math.atan(slope / margin)));
+}
+
+export function tvLens(camera, target, previous, dt, cut) {
+  if (cut) return target;
+  // The focused car always fits. Limit the extra zoom-out on a
+  // sudden change of nearest rival, then ease back at the usual rate.
+  const pair = Math.min(camera.userData.tvPairFov || 0, previous * (1 + (camera.userData.tvPairRate || 0) * dt));
+  const aim = camera.userData.tvPairFov === target ? pair : target;
+  const eased = previous + (aim - previous) * (1 - Math.exp(-5.8 * dt));
+  return Math.max(camera.userData.tvMinFov || 0, pair, eased);
 }
 
 let _sharedContactTex = null;

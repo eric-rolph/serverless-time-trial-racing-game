@@ -241,6 +241,21 @@ describe("AR-01 sound", () => {
     expect(sound.wind.level.value).toBe(0);
   });
 
+  it("hears a backward slide in first gear at the correct wheel, excluding a lifted tyre", () => {
+    gear = 1;
+    state.linVel = [0,0,-30];
+    state.wheels[1].slipRatio = 1;  // front left stopped
+    state.wheels[2].slipRatio = -.9; // rear right spinning faster
+    sound.update(state, 0, sim, 16, false, false, .9);
+    expect([...sound._cornerLocks]).toEqual([1,0,0,0]);
+    expect([...sound._cornerRolls]).toEqual([0,1,1,1]);
+    sim.tireLoad = i => i === 1 ? 0 : 1800;
+    sound.update(state, 0, sim, 16, false, false, .9);
+    expect([...sound._cornerLocks]).toEqual([0,0,0,0]);
+    expect(sound._cornerSlips[0]).toBe(0);
+    expect(sound._cornerSlips[3]).toBeGreaterThan(0);
+  });
+
   it("drives audio-rate front threshold shudder, drops disc squeal on lockup, and pans kerb knocks L/R independently", () => {
     // Threshold braking at -0.14 dry slip: front LFO shudder active, disc still rolling so brake squeal present
     state.wheels[1].slipRatio = -0.14; // driver FL (pos[0] > 0 -> index 1 when slots are right-first)

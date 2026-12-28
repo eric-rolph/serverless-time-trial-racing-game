@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatOval } from "../../tools/car_table.mjs";
 import { parseTrack } from "../public/js/track.js";
 import { brakePedalAt } from "../public/js/car-data.js";
+import { signedSpeed } from "../public/js/onboard-motion.js";
 import { Input, quantize } from "../public/js/input.js";
 import { registerHidDevice } from "../public/js/hid-input.js";
 import { Sim, STATUS, TICK_RATE } from "../public/js/sim.js";
@@ -279,6 +280,129 @@ describe("keyboard source selection", () => {
 // The Copper Ridge start straight has enough room to validate both surfaces
 // against the packaged car, including replaying every quantized keyboard tick.
 const asset = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url)));
+describe("Reverse at a stop", () => {
+  it.each([true, false])("backs up, steers, brakes and drives away with automatic gears %s", async auto => {
+    const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
+    sim.loadTrack(asset("tracks/week-902651/track.bin"));
+    driver.attachSim(sim);
+    driver.setGearMode(auto);
+    const commands = [];
+    let slip = 0;
+    function run(keys, seconds) {
+      driver.keys = new Set(keys);
+      for (let i = 0; i < seconds * TICK_RATE; i++) {
+        const q = quantize(driver.sample(dt, sim.state()));
+        const row = [q.steer, q.throttle, q.brake, q.flags];
+        commands.push(row);
+        sim.step(...row);
+        if (sim.gear() === 0 && q.throttle) slip = Math.max(slip, Math.abs(sim.state().wheels[2].slipRatio));
+      }
+      return sim.state();
+    }
+    const start = run(["KeyS"], 1).pos.slice();
+    expect(sim.gear()).toBe(1);
+    run(["KeyS", "KeyQ"], .05);
+    run(["KeyS"], .2);
+    expect(sim.gear()).toBe(0);
+    const moving = run(["KeyW", "KeyA"], 2);
+    expect(moving.pos[0]).toBeLessThan(start[0] - 3);
+    expect(Math.abs(moving.pos[2] - start[2])).toBeGreaterThan(.2);
+    expect(signedSpeed(moving.speed, sim.gear(), moving.linVel, moving.quat)).toBeLessThan(-3);
+    expect(moving.speed).toBeLessThan(6);
+    expect(slip).toBeLessThan(.16);
+    run(["KeyW", "KeyE"], .15);
+    expect(run(["KeyS", "KeyE"], 1.5).speed).toBeLessThan(.05);
+    expect(sim.gear()).toBe(0);
+    run(["KeyS"], .05);
+    run(["KeyS", "KeyE"], .05);
+    run(["KeyS"], .2);
+    expect(sim.gear()).toBe(1);
+    const leaving = run(["KeyW"], 1);
+    expect(signedSpeed(leaving.speed, sim.gear(), leaving.linVel, leaving.quat)).toBeGreaterThan(2);
+    const hash = sim.stateHash();
+    sim.reset();
+    for (const row of commands) sim.step(...row);
+    expect(sim.stateHash()).toBe(hash);
+  });
+
+  it("requires a fresh shift off the gas, even when a wheel paddle was held through a stop", () => {
+    const gear = vi.spyOn(driver, "simGear").mockReturnValue(2);
+    const paddle = vi.spyOn(driver, "hidShifts").mockReturnValue(4);
+    expect(hold([], 20, { speed: 4 }).shiftDown).toBe(true);
+    gear.mockReturnValue(1);
+    expect(hold([], 20, { speed: .1 }).shiftDown).toBe(false);
+    paddle.mockReturnValue(0);
+    hold([], 5, { speed: 0 });
+    paddle.mockReturnValue(4);
+    expect(hold([], 5, { speed: 1 }).shiftDown).toBe(false);
+    expect(hold([], 5, { speed: 0 }).shiftDown).toBe(false);
+    paddle.mockReturnValue(0);
+    hold([], 5, { speed: 0 });
+    expect(hold(["KeyW", "KeyQ"], 5, { speed: 0 }).shiftDown).toBe(false);
+    expect(hold(["KeyQ"], 500, { speed: 0 }).shiftDown).toBe(false);
+    hold([], 5, { speed: 0 });
+    paddle.mockReturnValue(4);
+    expect(hold([], 5, { speed: 0 }).shiftDown).toBe(true);
+    gear.mockReturnValue(0);
+    paddle.mockReturnValue(2);
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(true);
+  });
+
+  it.each([true, false])("requires a fresh upshift after stopping and lifting in reverse, automatic %s", auto => {
+    vi.spyOn(driver, "simGear").mockReturnValue(0);
+    driver.setGearMode(auto);
+    expect(hold(["KeyE"], 10, { speed: 1 }).shiftUp).toBe(false);
+    expect(hold(["KeyE"], 100, { speed: .1 }).shiftUp).toBe(false);
+    hold([], 5, { speed: 0 });
+    expect(hold(["KeyW", "KeyE"], 100, { speed: 0 }).shiftUp).toBe(false);
+    expect(hold(["KeyE"], 500, { speed: 0 }).shiftUp).toBe(false);
+    hold([], 5, { speed: .15 });
+    expect(hold(["KeyE"], 10, { speed: .15 }).shiftUp).toBe(true);
+    hold([], 5, { speed: 0 });
+    const paddle = vi.spyOn(driver, "hidShifts").mockReturnValue(2);
+    expect(hold([], 5, { speed: 2 }).shiftUp).toBe(false);
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    paddle.mockReturnValue(0);
+    hold([], 5, { speed: 0 });
+    paddle.mockReturnValue(2);
+    expect(hold([], 5, { speed: .35 }).shiftUp).toBe(true);
+  });
+
+  it("uses the pad shoulders and preserves the full trigger range", () => {
+    const gear = vi.spyOn(driver, "simGear").mockReturnValue(1);
+    const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+    pads.push({ id: "pad", connected: true, mapping: "standard", axes: [0, 0, 0, 0], buttons });
+    buttons[4] = { pressed: true, value: 1 };
+    expect(hold([], 5, { speed: 0 }).shiftDown).toBe(true);
+    gear.mockReturnValue(0);
+    buttons[4] = { pressed: false, value: 0 };
+    buttons[7] = { pressed: true, value: 1 };
+    expect(hold([], 500, { speed: 0 }).throttle).toBe(1);
+    buttons[5] = { pressed: true, value: 1 };
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    buttons[7] = { pressed: false, value: 0 };
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    buttons[5] = { pressed: false, value: 0 };
+    hold([], 5, { speed: .25 });
+    buttons[5] = { pressed: true, value: 1 };
+    expect(hold([], 5, { speed: .25 }).shiftUp).toBe(true);
+  });
+
+  it("keeps a remapped shift tap across a frame and drops the tap after sampling", () => {
+    vi.spyOn(driver, "simGear").mockReturnValue(1);
+    driver.bindings.set("keys", "shiftDown", 0, "KeyZ");
+    expect(hold(["KeyQ"], 10, { speed: 0 }).shiftDown).toBe(false);
+    driver.queueKey({code:"KeyZ"}, true);
+    driver.queueKey({code:"KeyZ"}, false);
+    expect(driver.sample(dt, { speed: 0 }).shiftDown).toBe(true);
+    expect(driver.sample(dt, { speed: 0 }).shiftDown).toBe(false);
+    expect(signedSpeed(.4, 0, [0, 0, .4], [0, 0, 0, 1])).toBe(.4);
+    expect(signedSpeed(0, 0)).toBe(0);
+    expect(signedSpeed(4, 0)).toBe(-4);
+  });
+});
+
+
 it("lets an Easy driver use eighth and both wings without braking on an empty straight", async () => {
   const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
   const track = parseTrack(flatOval().buffer);

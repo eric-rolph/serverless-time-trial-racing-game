@@ -8,6 +8,17 @@
 
 export const gearLabel = gear => gear === 0 ? "R" : String(gear ?? 1);
 
+// The kernel reports a speed magnitude. Sign the display only when the
+// velocity points behind the car in R. Older replays only saved the gear.
+export function signedSpeed(speed, gear, velocity, quat) {
+  if (gear !== 0 || !speed) return speed;
+  if (!velocity || !quat) return -speed;
+  const [x, y, z, w] = quat;
+  const forward = velocity[0] * 2 * (x * z + y * w) + velocity[1] * 2 * (y * z - x * w)
+    + velocity[2] * (1 - 2 * (x * x + y * y));
+  return forward < 0 ? -speed : speed;
+}
+
 const DIRECT = 225, FREE = 0.3, REST = 26; // deg per full steer, up to which steer it is direct, deg left beyond that
 /**
  * Angle of the drawn wheel, deg, for a steer of -1 to 1 when no real wheel is held: a hairpin takes about 75, as measured. It stops

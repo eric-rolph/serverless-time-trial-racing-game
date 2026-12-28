@@ -8,6 +8,50 @@ const HISTORY = 8;
 const FLATS = ["flatFL", "flatFR", "flatRL", "flatRR"];
 const STRIKES = ["strikeFL", "strikeFR", "strikeRL", "strikeRR"];
 
+// The kernel exports (tread speed - road speed) / |road speed|. For
+// feedback a negative value means braking even while rolling backwards.
+// Approximate the patch below each hub with the nominal .33 m radius.
+// Include angular velocity and steering: in a spin the two sides can
+// travel in opposite directions, regardless of the selected gear.
+export function rollingBackwards(state, wheel) {
+  const q = state?.quat, v = state?.linVel;
+  if (!q || !v) return false;
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  let vx = v[0], vy = v[1], vz = v[2];
+  const a = state.angVel, p = state.pos, hub = wheel?.pos;
+  if (a && p && hub) {
+    const rx = hub[0] - p[0] - .33 * 2 * (x*y - w*z);
+    const ry = hub[1] - p[1] - .33 * (1 - 2*(x*x + z*z));
+    const rz = hub[2] - p[2] - .33 * 2 * (y*z + w*x);
+    vx += a[1]*rz - a[2]*ry;
+    vy += a[2]*rx - a[0]*rz;
+    vz += a[0]*ry - a[1]*rx;
+  }
+  const along = vx * 2*(x*z + w*y) + vy * 2*(y*z - w*x) + vz * (1 - 2*(x*x + y*y));
+  const steer = wheel?.steer;
+  if (!steer) return along < 0;
+  const across = vx * (1 - 2*(y*y + z*z)) + vy * 2*(x*y + w*z) + vz * 2*(x*z - w*y);
+  return along * Math.cos(steer) + across * Math.sin(steer) < 0;
+}
+
+export function travelSlip(state, wheel) {
+  const raw = wheel?.slipRatio;
+  if (!Number.isFinite(raw) || !raw) return 0;
+  return (wheel.backwards ?? rollingBackwards(state, wheel)) ? -raw : raw;
+}
+
+// A measured zero beats residual spring compression. Older recordings
+// with no load measurement can still use the suspension for brake cues.
+export function roadContact(wheel, i, load, flags = 0) {
+  if ((flags & (1 << (10 + i))) || wheel?.detached || wheel?.contact === false) return false;
+  return Number.isFinite(load) ? load > 0 : wheel?.load !== 0;
+}
+
+export function brakeContact(wheel, i, load, flags) {
+  return roadContact(wheel, i, load, flags) &&
+    (Number.isFinite(load) || Number.isFinite(wheel?.load) || wheel?.compression > .008);
+}
+
 // Unit peak at contact, no DC steering bias over a complete revolution.
 // 5/32 is the full-revolution mean of max(0, cos(angle))^6.
 export function contactPulse(angle) {

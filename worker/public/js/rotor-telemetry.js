@@ -2,6 +2,7 @@
 // accepted 400 Hz input, so the audio frame rate cannot change pad work.
 // The public car exposes spin angle. Prefer direct measurements where present.
 import { brakeTarget } from "./brake-reference.js";
+import { travelSlip } from "./wheel-contact.js";
 
 const TAU = 2 * Math.PI;
 const clip = x => Math.min(1, Math.max(0, x));
@@ -85,7 +86,7 @@ export class RotorTelemetry {
         this.lockTime[i] = this.warning[i] = 0;
         continue;
       }
-      const slip = state.wheels[i].slipRatio, tread = Math.abs(this.omega[i]) * .33;
+      const slip = travelSlip(state, state.wheels[i]), tread = Math.abs(this.omega[i]) * .33;
       const slow = !Number.isFinite(tread) || tread < .84 * Math.abs(along);
       const lock = slow && slip <= (wet > .35 ? -.35 : -.45);
       this.lockTime[i] = lock ? .11 : Math.max(0, this.lockTime[i] - dt);

@@ -7,7 +7,7 @@ import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
-import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
+import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, tvLens, tvVisible, tvMicDirection, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, TICK_RATE, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
@@ -18,11 +18,11 @@ import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { setupBrakePreview } from "./brake-preview.js";
-import { Input, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
-import { WheelContact } from "./wheel-contact.js";
+import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { gearLabel, rimDeg } from "./onboard-motion.js";
+import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -62,7 +62,7 @@ import { GRID_COLOURS } from "./online-field.js";
 import { STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { RaceTiming, timingProgress } from "./race-timing.js";
 import { drawRival } from "./online-motion.js";
-import { fleet, hideFleet, OnlineField, gridLabel, visibleReviewFocus } from "./online-field.js";
+import { fleet, hideFleet, OnlineField, gridLabel } from "./online-field.js";
 import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
@@ -1302,7 +1302,8 @@ function giveUpCar(stop = true) { // stop = false: the race around it goes on
   if (aiRace) aiRace.playerCarLeft = true;
   if (stop) frozen = invalid = true;
   _seatBeforeWreck = cameraMode;
-  cameraMode = document.body.dataset.cam = "chase";
+  // A TV spectator can stay with the race while the crew handles their car.
+  if (stop || cameraMode !== "tv") cameraMode = document.body.dataset.cam = "chase";
   snapCamera = snapLens = true;
   syncVirtualMirrorVisibility();
   syncOptions();
@@ -1997,7 +1998,7 @@ const _pitGunDir = new THREE.Vector3();
 const _minimapYellowPool = Array.from({ length: 8 }, () => ({ startS: 0, endS: 0 }));
 const _minimapYellowZones = [];
 const _minimapExtras = { yellowZones: _minimapYellowZones, pitRejoinS: null, drsActive: false, progress: NaN };
-const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, lockupMask: 0 };
+const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
 
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
@@ -2018,7 +2019,7 @@ const _tvFocusPlayerSnap = {
   s: 0, lapProgress: 0, pos: [0, 0, 0], speed: 0, brake: 0, lonG: 0, latG: 0,
   offTrack: false, pitState: "track", lockup: 0, trackLength: 0,
 };
-const _tvFocusOpts = { manualFocusIdx: null, trackLength: 0, allowSwitch: false };
+const _tvFocusOpts = { manualFocusIdx: null, trackLength: 0, atStationBoundary: false, seek: false };
 
 // Multi-car AI Race Replay recorder + playback state
 const raceReplayRec = new LocalRaceRecorder();
@@ -3028,21 +3029,22 @@ function renderRaceTower(force = false) {
 // Click any #raceTower row to focus that car in TV Broadcast mode (clicking again returns to Auto-Director)
 rtListEl?.addEventListener("click", (e) => {
   const li = e.target.closest("li[data-key]");
-  if (!li || !isLiveAiRace()) return;
+  if (!li || !isLiveAiRace() || cameraMode !== "tv") return;
   const key = li.dataset.key;
   let targetIdx = -1;
   if (key !== "__player__") {
     targetIdx = aiRace.cars.findIndex((c) => c.profile?.id === key || `${c.profile?.code}_${c.hexCss}` === key);
-    if (targetIdx < 0) return;
+    if (targetIdx < 0 || !tvVisible(aiRace.cars[targetIdx])) return;
   }
   if (tvManualFocusIdx === targetIdx) {
     tvManualFocusIdx = null;
+    snapCamera = snapLens = true;
     setStatus("The TV director picks the cars");
   } else {
     tvManualFocusIdx = targetIdx;
     tvFocusIdx = targetIdx;
     tvFocusHoldSec = 0;
-    snapLens = true;
+    snapCamera = snapLens = true;
     const code = targetIdx === -1 ? "YOU" : (aiRace.cars[targetIdx]?.profile?.code || `CAR ${targetIdx + 1}`);
     setStatus(`TV camera on ${code}`);
   }
@@ -3519,15 +3521,16 @@ syncPitMfdUI();
 function cycleBroadcastFocus(dir = 1) {
   const nRivals = raceReplayViewer
     ? Math.max(0, (raceReplayViewer.carCount || 1) - 1)
-    : (isLiveAiRace() ? aiRace.cars.length : 0);
+    : liveTvRivals()?.length ?? 0;
   if (nRivals <= 0) return null;
   // Order: [null (Auto), -1 (Player), 0, 1, ..., nRivals-1]
   const totalStates = nRivals + 2;
   const curPos = tvManualFocusIdx === null ? 0 : (tvManualFocusIdx + 2);
   let nextPos = (curPos + dir + totalStates) % totalStates;
   // A car the truck has taken away is nothing to look at
-  const gone = (i) => raceReplayViewer ? ((_raceReplaySamplePool[i + 1]?.flags | 0) & 64) !== 0 : aiRace.cars[i]?.wreck === 3;
-  for (let n = 0; n < totalStates && nextPos >= (raceReplayViewer?.review ? 1 : 2) && gone(nextPos - 2); n++) {
+  const gone = (i) => raceReplayViewer ? ((_raceReplaySamplePool[i + 1]?.flags | 0) & 64) !== 0
+    : i === -1 ? netField?.board.player.out : !tvVisible(liveTvRivals()[i]);
+  for (let n = 0; n < totalStates && nextPos > 0 && gone(nextPos - 2); n++) {
     nextPos = (nextPos + dir + totalStates) % totalStates;
   }
   tvManualFocusIdx = nextPos === 0 ? null : (nextPos - 2);
@@ -3543,14 +3546,18 @@ function cycleBroadcastFocus(dir = 1) {
   if (tvManualFocusIdx === -1) label = raceReplayViewer?.review ? gridLabel(raceReplayViewer.review.log.seat, raceReplayViewer.review.practice) : "YOU";
   else if (tvManualFocusIdx !== null) {
     const rMeta = raceReplayViewer?.rivalMeta?.[tvManualFocusIdx];
-    const rc = aiRace.cars[tvManualFocusIdx];
-    label = rMeta?.code || rc?.profile?.code || `CAR ${tvManualFocusIdx + 1}`;
+    const rc = liveTvRivals()?.[tvManualFocusIdx];
+    label = rMeta?.code || rc?.code || rc?.profile?.code || `CAR ${tvManualFocusIdx + 1}`;
   }
   if (reviewFocusEl) reviewFocusEl.textContent = tvManualFocusIdx === null ? "Auto Cam" : `Cam: ${label}`;
   setStatus(`Camera on ${label}`);
-  if (isLiveAiRace()) renderRaceTower(true);
+  if (!raceReplayViewer && isLiveAiRace()) renderRaceTower(true);
   return tvManualFocusIdx;
 }
+tvCamPillEl?.addEventListener("click", () => {
+  cycleBroadcastFocus(1);
+  tvCamPillEl.blur();
+});
 reviewFocusEl?.addEventListener("click", () => {
   cycleBroadcastFocus(1);
   reviewFocusEl.blur();
@@ -4208,6 +4215,17 @@ let drivetrainHudOn = false;
 const shiftModeLabel = () =>
   (input.shiftMode ?? storageGet("sttr-shift-mode") ?? "auto") === "manual" ? "Manual" : "Auto";
 
+function directionHint(reverse) {
+  const device = input.device, action = reverse ? "shiftUp" : "shiftDown";
+  const target = reverse ? "1" : "R";
+  const held = reverse ? input.blockFirst : input.blockReverse;
+  if (device === "touch") return held ? "Lift finger" : "Tap " + target;
+  const button = device === "wheel" && input.cal?.[action] ? (reverse ? "+" : "−")
+    : input.bindings.label(action, { device }) || input.bindings.label(action);
+  if (held) return button ? "Release " + button : "Release";
+  return button ? button + " → " + target : reverse ? "Gear up" : "Gear down";
+}
+
 const fellOffY = Math.min(...track.center.map((c) => c[1])) - 25;
 let prev = gridState(sim);
 let curr = prev;
@@ -4738,7 +4756,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   lastHandbrake = false;
   prevSubGear = 1;
   lastKerbDelta = 0;
-  lastFrontUndersteer = 0;
   roadSample.reset();
   _feelShock.maxVel = _feelShock.bumpstop = _feelShock.asymVel = 0;
   _lastSubBumpstop = 0;
@@ -5088,7 +5105,9 @@ function selectCamera(seat) {
     tvFocusHoldSec = 0;
     if (reviewFocusEl) reviewFocusEl.textContent = "Cam: YOU";
   }
-  if (carGivenUp && !viewer && !raceReplayViewer) {
+  if (carGivenUp && !viewer && !raceReplayViewer && isLiveAiRace() && (seat === "tv" || seat === "chase")) {
+    _seatBeforeWreck = seat;
+  } else if (carGivenUp && !viewer && !raceReplayViewer) {
     // The crew has the car: only a view from outside shows what is really there. The choice counts from the restart.
     _seatBeforeWreck = seat;
     storageSet("sttr-seat", seat);
@@ -5839,7 +5858,7 @@ addEventListener("keydown", e => {
     else boardView(false);
     return;
   }
-  if (e.code === "Tab" && started && isLiveAiRace() && cameraMode === "tv") {
+  if (e.code === "Tab" && started && cameraMode === "tv" && liveTvRivals()?.length) {
     e.preventDefault();
     return cycleBroadcastFocus(e.shiftKey ? -1 : 1);
   }
@@ -6040,8 +6059,10 @@ const _clipState = { lapMs: 0, speed: 0, unit: "km/h", gear: "", throttle: 0, br
 function clipFrame() {
   const s = _clipState, mph = speedUnit.textContent === "mph";
   s.lapMs = viewer ? Math.round(viewer.recording.tape.time * DT_MS) : null;
-  s.speed = curr.speed * (mph ? 2.236936 : 3.6); s.unit = mph ? "mph" : "km/h";
-  s.gear = gearEl.textContent; s.throttle = lastThrottle; s.brake = lastBrake;
+  const tape = viewer?.recording.tape, state = tape?.curr ?? curr, gear = (tape ?? sim).gear();
+  s.speed = signedSpeed(state.speed, gear, state.linVel, state.quat) * (mph ? 2.236936 : 3.6);
+  s.unit = mph ? "mph" : "km/h";
+  s.gear = gearLabel(gear); s.throttle = tape?.throttle ?? lastThrottle; s.brake = tape?.brake ?? lastBrake;
   clip.frame(s);
   if (viewer && !viewer.recording.tape.playing && clip.now() - clip.began > 1500) clip.stop(true); // paused, or the lap is over
 }
@@ -6462,7 +6483,7 @@ function toggleRaceReplay(restartAtEnd = !raceReplayViewer.review) {
   if (restartAtEnd && raceReplayViewer.timeSec >= raceReplayViewer.endTime - 0.02) {
     raceReplayViewer.timeSec = raceReplayViewer.startTime;
     rewindRaceWorld();
-    if (!raceReplayViewer.review) snapCamera = snapLens = true;
+    snapCamera = snapLens = true;
   }
   raceReplayViewer.playing = !raceReplayViewer.playing;
   syncRaceReplayTransport();
@@ -7647,7 +7668,8 @@ screens.install({
   wet,
   start: () => { boardView(false); $("trialTab").click(); },
   state: () => ({
-    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer, waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
+    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer && !(cameraMode === "tv" && tvFocusIdx >= 0),
+    waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
     speed: curr.speed, throttle: lastThrottle, progress: curr.lapProgress, offTrack: lastOffTrack, sector: sectorTicks.length,
     spin: curr.speed > 3 && Math.abs(slipAngle()) > 1.4, line: Boolean(referenceLine?.visible),
     busy: Boolean(_noteShown) && _noteShown !== "none", toTurnM: cueAt?.(curr, drill)?.distance ?? null, ghostNear: Boolean(ghostCar.visible && sessionGhost),
@@ -8078,7 +8100,7 @@ const _hapticsParams = {
 };
 const _dsParams = {
   brake: 0, throttle: 0, speed: 0, rpm: 900, shiftCueRpm: SHIFT_LIGHT_RPM,
-  frontLock: 0, rearUtil: 0, rearSpin: 0, absActive: false, tcActive: false,
+  frontLock: 0, frontUtil: 0, rearUtil: 0, rearSpin: 0, absActive: false, tcActive: false,
   drs: false, yellowFlag: false, flagMode: 0, pitLimiter: false,
   launchMode: false, launchOk: false, gridRpm: 0, dtSec: 1 / 60,
   idle: true, disabled: true, nowMs: 0,
@@ -8201,7 +8223,6 @@ let lastHandbrake = false;
 let prevSubGear = 1;
 const roadSample = new RoadSample();
 let lastKerbDelta = 0;
-let lastFrontUndersteer = 0;
 const _prevPad = {
   south: false, east: false, west: false, north: false,
   lb: false, rb: false, view: false, menu: false,
@@ -8509,6 +8530,70 @@ const coverage = broadcastPlan(track, guide, {
   colliders: ambience.userData.worldColliders, // a camera stands where it can see the car
   trees: ambience.userData.forest?.planted,
 });
+
+function setTvMicRight(mode) {
+  const onAir = mode === "tv" && !photo.active && (raceReplayViewer || !_pitCamBlend);
+  return tvMicDirection(_tvMicRight, _camRightVec, onAir ? camera.userData : null, track);
+}
+
+function liveTvRivals() {
+  if (viewer || raceReplayViewer) return null;
+  return netField?.rows ?? (isLiveAiRace() ? aiRace.cars : null);
+}
+
+// Use the same driver selection, lens and framing for the live feed and
+// race review. The array keeps its seat order even if a driver disappears.
+function chooseTvDriver(rivals, dt) {
+  const player = _tvFocusPlayerSnap;
+  if (tvManualFocusIdx !== null && !tvVisible(tvManualFocusIdx === -1 ? player : rivals[tvManualFocusIdx])) {
+    tvManualFocusIdx = null;
+    if (reviewFocusEl) reviewFocusEl.textContent = "Auto Cam";
+  }
+  const current = rivals[tvFocusIdx];
+  const station = current ? current.station ?? aiRace.idxAt(current.s) : player.station;
+  const shot = coverage.stations[station];
+  _tvFocusOpts.atStationBoundary = snapCamera || shot !== tvPrevFocusStation;
+  _tvFocusOpts.manualFocusIdx = tvManualFocusIdx;
+  _tvFocusOpts.trackLength = player.trackLength;
+  _tvFocusOpts.seek = snapCamera;
+  tvPrevFocusStation = shot;
+  const next = selectBroadcastFocusCar(player, rivals, tvFocusIdx, tvFocusHoldSec, dt, _tvFocusOpts);
+  if (next.didSwitch) snapCamera = snapLens = true;
+  tvFocusIdx = next.focusIdx;
+  tvFocusHoldSec = next.holdTimerSec;
+  return rivals[tvFocusIdx];
+}
+
+function filmDriver(focus, code, station, dt, rivals, inserts) {
+  if (snapCamera || camera.userData.tvFocusObj !== focus) resetBroadcastDirector();
+  camera.userData.tvFocusObj = focus;
+  camera.userData.tvFocusCode = code;
+  camera.userData.tvStation = station;
+  const shot = coverage.shots[coverage.stations[station]];
+  _tvInsertOpts.allowOnboard = inserts && tvDirectorMode;
+  const insert = selectBroadcastInsert(shot, _tvTel, _tvInsertOpts);
+  if (insert.mode !== "trackside") {
+    _tvOnboardOpts.cornerTag = insert.cornerTag;
+    _tvOnboardOpts.didCut = snapCamera || insert.didSwitch;
+    _tvOnboardOpts.reverse = false;
+    camera.userData.tvShot = null;
+    if (_tvOnboardOpts.didCut) snapLens = true;
+    return applyBroadcastOnboardCamera(camera, focus, insert.mode, _tvTel, _tvOnboardOpts);
+  }
+  let near = null, bestSq = 18 * 18;
+  if (rivals) for (let i = -1; i < rivals.length; i++) {
+    if (i === tvFocusIdx) continue;
+    const other = i < 0 ? _tvFocusPlayerSnap : rivals[i];
+    if (!tvVisible(other) || Math.abs(other.speed ?? other.v) < 1) continue;
+    const body = i < 0 ? car : other.mesh;
+    if (!body || Math.abs(body.position.y - focus.position.y) > 3) continue;
+    const d2 = body.position.distanceToSquared(focus.position);
+    if (d2 < bestSq) { bestSq = d2; near = body; }
+  }
+  const target = filmPass(camera, focus, shot, dt, near, _tvTel);
+  if (camera.userData.tvDidCut || insert.didSwitch) snapLens = true;
+  return target;
+}
 
 // Crash-deformation trigger (render-only). Two sources, preferring the
 // authoritative one:
@@ -9043,15 +9128,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
             launchArmed = false;
           }
         }
-        let subFrontUtil = 0, subBumpstopNow = 0;
+        let subBumpstopNow = 0;
         {
-          const cw = curr.wheels;
           const gNow = sim.gear?.() ?? prevSubGear;
           const shiftPulse = gNow !== prevSubGear ? 1 : 0;
           if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
           prevSubGear = gNow;
           roadSample.sample(curr, sim, haptics, shiftPulse);
-          const contacts = roadSample.mask, rates = roadSample.rate;
+          const rates = roadSample.rate;
           const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
           const bumpstopNow = roadSample.stop;
           subBumpstopNow = bumpstopNow;
@@ -9063,15 +9147,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           if (Math.abs(asymNow) > Math.abs(_feelShock.asymVel)) _feelShock.asymVel = asymNow;
           const sr0 = roadSample.ratio[0], sr1 = roadSample.ratio[1];
           lastKerbDelta += (Math.max(-1, Math.min(1, (dFL - dFR) * 0.14)) - lastKerbDelta) * 0.25;
-          const fSlipLat = 0.5 * ((contacts & 1 ? Math.abs(cw[0]?.slipAngle ?? 0) : 0) + (contacts & 2 ? Math.abs(cw[1]?.slipAngle ?? 0) : 0));
-          const rSlipLat = 0.5 * ((contacts & 4 ? Math.abs(cw[2]?.slipAngle ?? 0) : 0) + (contacts & 8 ? Math.abs(cw[3]?.slipAngle ?? 0) : 0));
-          const fSlipLon = 0.5 * (Math.abs(sr0) + Math.abs(sr1));
-          const latGate = Math.min(1, Math.max(0, (fSlipLat - 0.025) / 0.075))
-            * (fSlipLat / Math.max(0.02, Math.hypot(fSlipLat, fSlipLon * 0.85)));
-          const fUtil = 0.5 * ((contacts & 1 ? sim.tireUtilization?.(0) ?? 0 : 0) + (contacts & 2 ? sim.tireUtilization?.(1) ?? 0 : 0));
-          subFrontUtil = fUtil;
-          const uRaw = Math.max((fSlipLat - rSlipLat - 0.035) * 6.5, (fUtil - 0.94) * 5.0);
-          lastFrontUndersteer += ((curr.speed > 8 ? Math.max(0, Math.min(1, uRaw * latGate)) : 0) - lastFrontUndersteer) * 0.12;
           _ffbHints.frontLock = (lastBrake > 0.20 && curr.speed > 6)
             ? Math.max(0, Math.min(1, (-Math.min(sr0, sr1) - 0.13) / 0.24)) : 0;
         }
@@ -9089,13 +9164,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         if (drivingWheel) {
           const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
           _ffbHints.kerbDelta = lastKerbDelta * fade;
-          _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
+          _ffbHints.frontUndersteer = roadSample.frontUndersteer * fade;
           _ffbHints.speedMps = curr.speed;
           _ffbHints.steer = lastSteer;
           _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
           _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive ? null : input.onlineRimSteer();
           _ffbHints.rimTimeMs = frameEndMs;
-          _ffbHints.frontUtil = subFrontUtil;
+          _ffbHints.frontUtil = roadSample.frontUtil;
           _ffbHints.shiftDir = _ffbShiftDir;
           _ffbHints.wheelDamage = _wheelDmgArr;
           _ffbHints.flatSpotSev = _flatSpotSev;
@@ -9108,19 +9183,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
           const ctrT = track.center[stIdxT];
           const latOffT = (curr.pos[0] - ctrT[0]) * wallProximity.sideX[stIdxT] + (curr.pos[2] - ctrT[2]) * wallProximity.sideZ[stIdxT];
-          let lockMaskT = 0;
-          if (lastBrake > 0.25 && curr.speed > 8 && curr.wheels?.length >= 4) {
-            for (let wi = 0; wi < 4; wi++) {
-              if ((curr.wheels[wi]?.compression ?? 0) > 0.008 && (curr.wheels[wi]?.slipRatio ?? 0) <= -0.45) lockMaskT |= (1 << wi);
-            }
-          }
           _traceExtra.steer = lastSteer;
           _traceExtra.gear = prevSubGear;
           _traceExtra.latG = telemetry.latG;
           _traceExtra.lonG = telemetry.lonG;
           _traceExtra.latOffset = latOffT;
           _traceExtra.wet = wet;
-          _traceExtra.lockupMask = lockMaskT;
+          _traceExtra.contacts = roadSample.mask;
         }
         lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
         if (!invalid) {
@@ -9266,16 +9335,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       }
     }
     // 400 Hz peak-captured kerb/slip/bumpstop subtick accumulation (kernel wheel order: 0=FR, 1=FL, 2=RR, 3=RL)
-    let subFrontUtil = 0;
     let subBumpstopNow = 0;
     {
-      const cw = curr.wheels;
       const gNow = sim.gear?.() ?? prevSubGear;
       const shiftPulse = gNow !== prevSubGear ? 1 : 0;
       if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
       prevSubGear = gNow;
       roadSample.sample(curr, sim, haptics, shiftPulse);
-      const contacts = roadSample.mask, rates = roadSample.rate;
+      const rates = roadSample.rate;
       const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
       const dCompL = 0.5 * (dFL + dRL);
       const dCompR = 0.5 * (dFR + dRR);
@@ -9292,19 +9359,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       // Front-axle bump-steer (FL - FR) so hitting a left kerb kicks the rack properly without rear contamination
       const kDiff = (dFL - dFR) * 0.14;
       lastKerbDelta += (Math.max(-1, Math.min(1, kDiff)) - lastKerbDelta) * 0.25;
-
-      // Lateral-gated front understeer washout: pure straight-line hard braking must NOT wash out steering feel
-      const fSlipLat = 0.5 * ((contacts & 1 ? Math.abs(cw[0]?.slipAngle ?? 0) : 0) + (contacts & 2 ? Math.abs(cw[1]?.slipAngle ?? 0) : 0));
-      const rSlipLat = 0.5 * ((contacts & 4 ? Math.abs(cw[2]?.slipAngle ?? 0) : 0) + (contacts & 8 ? Math.abs(cw[3]?.slipAngle ?? 0) : 0));
-      const fSlipLon = 0.5 * (Math.abs(sr0) + Math.abs(sr1));
-      const latGate = Math.min(1, Math.max(0, (fSlipLat - 0.025) / 0.075))
-        * (fSlipLat / Math.max(0.02, Math.hypot(fSlipLat, fSlipLon * 0.85)));
-      const fUtil = 0.5 * ((contacts & 1 ? sim.tireUtilization?.(0) ?? 0 : 0)
-                         + (contacts & 2 ? sim.tireUtilization?.(1) ?? 0 : 0));
-      subFrontUtil = fUtil;
-      const uRaw = Math.max((fSlipLat - rSlipLat - 0.035) * 6.5, (fUtil - 0.94) * 5.0);
-      const uTarget = curr.speed > 8 ? Math.max(0, Math.min(1, uRaw * latGate)) : 0;
-      lastFrontUndersteer += (uTarget - lastFrontUndersteer) * 0.12;
       const frontMinSr = Math.min(sr0, sr1);
       const frontLock = (lastBrake > 0.20 && curr.speed > 6)
         ? Math.max(0, Math.min(1, (-frontMinSr - 0.13) / 0.24))
@@ -9344,14 +9398,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
       const handover = drill ? Math.min(1, ticks.length / 400) : 1;
       _ffbHints.kerbDelta = lastKerbDelta * fade;
-      _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
+      _ffbHints.frontUndersteer = roadSample.frontUndersteer * fade;
       _ffbHints.speedMps = curr.speed;
       _ffbHints.steer = lastSteer;
       _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
       _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive
         ? null : match ? input.onlineRimSteer() : raw.rawSteer;
       _ffbHints.rimTimeMs = frameEndMs;
-      _ffbHints.frontUtil = subFrontUtil;
+      _ffbHints.frontUtil = roadSample.frontUtil;
       _ffbHints.shiftDir = _ffbShiftDir;
       _ffbHints.wheelDamage = _wheelDmgArr;
       _ffbHints.flatSpotSev = _flatSpotSev;
@@ -9368,20 +9422,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
       const ctrT = track.center[stIdxT];
       const latOffT = (curr.pos[0] - ctrT[0]) * wallProximity.sideX[stIdxT] + (curr.pos[2] - ctrT[2]) * wallProximity.sideZ[stIdxT];
-      let lockMaskT = 0;
-      if (lastBrake > 0.25 && curr.speed > 8 && curr.wheels?.length >= 4) {
-        const lTh = wet ? -0.35 : -0.45;
-        for (let wi = 0; wi < 4; wi++) {
-          if ((curr.wheels[wi]?.compression ?? 0) > 0.008 && (curr.wheels[wi]?.slipRatio ?? 0) <= lTh) lockMaskT |= (1 << wi);
-        }
-      }
       _traceExtra.steer = lastSteer;
       _traceExtra.gear = prevSubGear;
       _traceExtra.latG = telemetry.latG;
       _traceExtra.lonG = telemetry.lonG;
       _traceExtra.latOffset = latOffT;
       _traceExtra.wet = wet;
-      _traceExtra.lockupMask = lockMaskT;
+      _traceExtra.contacts = roadSample.mask;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
     if (!drill && !invalid) {
@@ -9623,7 +9670,8 @@ function poseWheels(prevS, currS, alpha, simRef = null, latGNow = 0) {
     // is against the road, half a turn from the seam.
     wheelMeshes[i].userData.setFlatSpot?.(Math.PI, wDet ? 0 : simRef?.tireFlat?.(i) ?? 0);
     const comp = lerp(wp.compression ?? 0, wc.compression ?? 0, alpha);
-    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle ?? 0, wc.slipRatio ?? 0, currS.speed ?? 0, i, comp, lighting.wetness);
+    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle ?? 0, wc.slipRatio ?? 0, currS.speed ?? 0,
+      i, comp, lighting.wetness, travelSlip(currS, wc));
     _wheelLocals[i].copy(wheelMeshes[i].position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -9775,14 +9823,22 @@ function drawRaceReplayFrame(now, dtMs) {
     if (corner) {
       wm.position.fromArray(corner.pos);
       wm.userData.setTireTemp?.(corner.temp);
-      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed, i, corner.compression, 0);
+      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
+        i, corner.compression, 0, travelSlip(motion, corner));
     } else {
       wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
     }
     wm.quaternion.copy(car.quaternion);
     if (corner || i < 2) wm.rotateY(corner?.steer ?? p.steer * 0.42);
     wm.rotateX(corner?.spin ?? p.wSpin);
-    wm.position.toArray(_rrFxState.wheels[i].pos);
+    const tyre = _rrFxState.wheels[i];
+    wm.position.toArray(tyre.pos);
+    tyre.compression = corner?.compression ?? 0;
+    tyre.load = corner?.load ?? 0;
+    tyre.slipAngle = corner?.slipAngle ?? 0;
+    tyre.slipRatio = corner?.slipRatio ?? 0;
+    tyre.backwards = corner?.backwards;
+    tyre.contact = corner?.contact;
     _wheelLocals[i].copy(wm.position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -9832,6 +9888,9 @@ function drawRaceReplayFrame(now, dtMs) {
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
+  _rrFx.gear = p.gear;
+  _rrFx.brake = motion?.brake ?? 0;
+  _rrFx.throttle = motion?.throttle ?? 0;
   _rrFx.sim = _rrAudioSim;
   effects.update(_rrFx);
 
@@ -9874,7 +9933,9 @@ function drawRaceReplayFrame(now, dtMs) {
     const fSnap = _rrRivalFocusSnaps[i];
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
     const station = _stationFromXZ(s.x, s.z);
-    fSnap.s = (station / track.S) * (aiRace.geom.totalLen || 1000);
+    fSnap.station = station;
+    fSnap.mesh = mesh;
+    fSnap.s = aiRace.geom.cumS[station];
     if (pitExit && !pitTraffic) pitTraffic = pitExit.replay(s, station);
     fSnap.speed = s.speed;
     fSnap.brake = pose?.brake ?? ((s.flags & 2) ? 0.85 : 0);
@@ -9883,7 +9944,6 @@ function drawRaceReplayFrame(now, dtMs) {
     fSnap.pitState = (s.flags & 1) ? "in_pit_lane" : "track";
     fSnap.retired = s.speed < 1;
     _rrRivalFocusView.push(gone ? null : fSnap);
-    if (gone && !rv.review && tvManualFocusIdx === i) tvManualFocusIdx = null;
 
     const dot = _rrMinimapDots[i];
     dot.pos[0] = s.x; dot.pos[1] = s.y; dot.pos[2] = s.z;
@@ -9898,7 +9958,12 @@ function drawRaceReplayFrame(now, dtMs) {
   const pSt = _stationFromXZ(p.x, p.z);
   if (pitExit) ambience.userData.raceDayWorld?.setPitExitWarning(pitTraffic || pitExit.replay(p, pSt), rv.timeSec);
   _tvFocusPlayerSnap.pos[0] = p.x; _tvFocusPlayerSnap.pos[1] = p.y; _tvFocusPlayerSnap.pos[2] = p.z;
-  _tvFocusPlayerSnap.s = (pSt / track.S) * totalLen;
+  _tvFocusPlayerSnap.station = pSt;
+  _tvFocusPlayerSnap.s = aiRace.geom.cumS[pSt];
+  _tvFocusPlayerSnap.out = playerGone;
+  _tvFocusPlayerSnap.finished = false;
+  _tvFocusPlayerSnap.offTrack = false;
+  _tvFocusPlayerSnap.lonG = _tvFocusPlayerSnap.latG = 0;
   _tvFocusPlayerSnap.lapProgress = pSt / track.S;
   _tvFocusPlayerSnap.speed = p.speed;
   _tvFocusPlayerSnap.brake = motion ? motion.brake : (p.flags & 2) ? 0.85 : 0;
@@ -9906,33 +9971,7 @@ function drawRaceReplayFrame(now, dtMs) {
   _tvFocusPlayerSnap.pitState = (p.flags & 1) ? "in_pit_lane" : "track";
   _tvFocusPlayerSnap.trackLength = totalLen;
 
-  const curFocusSt = tvFocusIdx >= 0 && tvFocusIdx < nRivals
-    ? _stationFromXZ(_raceReplaySamplePool[tvFocusIdx + 1].x, _raceReplaySamplePool[tvFocusIdx + 1].z)
-    : pSt;
-  const curShotIdx = coverage.stations[curFocusSt];
-  const atBoundary = curShotIdx !== tvPrevFocusStation;
-  tvPrevFocusStation = curShotIdx;
-  _tvFocusOpts.manualFocusIdx = tvManualFocusIdx;
-  _tvFocusOpts.trackLength = totalLen;
-  _tvFocusOpts.allowSwitch = atBoundary || snapCamera;
-
-  if (rv.review && tvManualFocusIdx !== null &&
-      visibleReviewFocus(tvManualFocusIdx, _raceReplaySamplePool, count) !== tvManualFocusIdx) {
-    tvManualFocusIdx = _tvFocusOpts.manualFocusIdx = null;
-    if (reviewFocusEl) reviewFocusEl.textContent = "Auto Cam";
-  }
-  const focusRes = selectBroadcastFocusCar(
-    playerGone ? null : _tvFocusPlayerSnap,
-    _rrRivalFocusView,
-    tvFocusIdx,
-    tvFocusHoldSec,
-    rv.playing ? dtSec : 0,
-    _tvFocusOpts,
-  );
-  const visible = rv.review ? visibleReviewFocus(focusRes.focusIdx, _raceReplaySamplePool, count) : focusRes.focusIdx;
-  if (visible !== tvFocusIdx) snapLens = true;
-  tvFocusIdx = visible;
-  tvFocusHoldSec = visible === focusRes.focusIdx ? focusRes.holdTimerSec : 0;
+  chooseTvDriver(_rrRivalFocusView, rv.playing ? dtSec * rv.rate : 0);
 
   rv.inspector?.update(tvFocusIdx);
   const focusSlot = (tvFocusIdx >= 0 && tvFocusIdx < nRivals) ? _raceReplaySamplePool[tvFocusIdx + 1] : p;
@@ -9944,9 +9983,12 @@ function drawRaceReplayFrame(now, dtMs) {
   const focusCode = (tvFocusIdx >= 0 && tvFocusIdx < nRivals)
     ? (rv.rivalMeta[tvFocusIdx]?.code || `AI${tvFocusIdx + 1}`)
     : (rv.review ? gridLabel(rv.review.log.seat, rv.review.practice) : _infoBoardCachedCode || "YOU");
-  const kmh = Math.round(focusSlot.speed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
+  const displayed = focusMotion?.backwards === false ? focusSlot.speed
+    : signedSpeed(focusSlot.speed, focusSlot.gear, focusMotion?.linVel, focusMotion?.quat);
+  const kmh = Math.round(displayed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
   if (kmh !== _lastSpeedInt) { _lastSpeedInt = kmh; setText(speedEl, String(kmh)); }
   if (gearEl && gearEl.textContent !== gearShown) gearEl.textContent = gearShown;
+  gearEl?.classList.toggle("reverse", focusSlot.gear === 0);
   if (rv.review) reviewGauges(focusMotion, focusCode);
   else {
     refreshRevLights(focusSlot.rpm, SHIFT_LIGHT_RPM, false, false, 0);
@@ -9962,36 +10004,13 @@ function drawRaceReplayFrame(now, dtMs) {
   let tvTargetFov = 56;
   const wasSnapFrame = snapCamera;
   if (cameraMode === "tv") {
-    const fSt = _stationFromXZ(focusSlot.x, focusSlot.z);
-    const tvShot = coverage.shots[coverage.stations[fSt]];
-    let nearRival = null;
-    let bestSq = 20 * 20;
-    for (let i = 0; i < count; i++) {
-      if ((tvFocusIdx === -1 && i === 0) || (tvFocusIdx >= 0 && i === tvFocusIdx + 1)) continue;
-      const other = _raceReplaySamplePool[i];
-      if (rv.review && (other.flags & 64)) continue;
-      const dx = other.x - focusSlot.x, dz = other.z - focusSlot.z;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < bestSq) { bestSq = dSq; nearRival = other; }
-    }
+    const station = (_rrRivalFocusView[tvFocusIdx] ?? _tvFocusPlayerSnap).station;
     _tvTel.speed = focusSlot.speed;
     _tvTel.brake = focusBrake;
     _tvTel.lonG = (focusSlot.flags & 2) ? -2.2 : 0.4;
     _tvTel.steer = focusMotion?.steer ?? focusSlot.steer;
-    _tvInsertOpts.allowOnboard = tvDirectorMode;
-    _tvInsertOpts.dynamicBrakingInsert = true;
-    const insert = selectBroadcastInsert(tvShot, _tvTel, _tvInsertOpts);
-    if (insert && insert.mode !== "trackside") {
-      _tvOnboardOpts.cornerTag = insert.cornerTag;
-      _tvOnboardOpts.didCut = insert.didSwitch;
-      _tvOnboardOpts.reverse = false;
-      tvTargetFov = applyBroadcastOnboardCamera(camera, focusObj, insert.mode, _tvTel, _tvOnboardOpts);
-      if (insert.didSwitch) snapLens = true;
-    } else {
-      tvTargetFov = filmPass(camera, focusObj, tvShot, dtSec, nearRival, _tvTel);
-      if (camera.userData.tvDidCut || insert?.didSwitch) snapLens = true;
-    }
-    fov = snapLens ? tvTargetFov : fov + (tvTargetFov - fov) * (1 - Math.exp(-5.8 * dtSec));
+    tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true);
+    fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
   } else if (localEye) {
     rv.localSeat.isHelmet = cameraMode === "helmet";
     fov = Number(cockpitFovEl.value);
@@ -10029,6 +10048,7 @@ function drawRaceReplayFrame(now, dtMs) {
   if (tvCamPillEl) {
     const showPill = Boolean(cameraMode === "tv" || tvManualFocusIdx !== null);
     tvCamPillEl.hidden = !showPill;
+    tvCamPillEl.disabled = true;
     if (showPill) {
       const baseLbl = cameraMode === "tv" ? (camera.userData.tvLabel || "Trackside") : (CAMERA_LABELS[cameraMode] || "On board");
       const lbl = `${baseLbl} · ${focusCode}`;
@@ -10571,6 +10591,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.dtSec = dtSec;
   _feelParams.quat = car.quaternion;
   _feelParams.wheels = curr.wheels;
+  _feelParams.wheelState = curr;
   const replayContacts = viewer ? sim.currentWheelContacts() : null;
   _feelParams.tireLoads = replayContacts?.tireLoads ?? _subtickLoads;
   _feelParams.partFlags = replayContacts?.partFlags ?? sim.partFlags?.() ?? 0;
@@ -10625,7 +10646,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       : (lighting.wetness > 0.35 || wet) ? 1 : 0;
 
   const hasHandheldPad = Boolean(input.activeHandheldPad());
-  _hapticsParams.partFlags = sim.partFlags?.() ?? 0;
+  _hapticsParams.partFlags = _feelParams.partFlags;
+  _hapticsParams.tireLoads = _feelParams.tireLoads;
   _hapticsParams.pads = input.gamepads();
   _hapticsParams.state = curr;
   _hapticsParams.gear = gearNow;
@@ -10640,7 +10662,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.nowMs = now;
   _hapticsParams.rpm = rpmNow ?? 900;
   _hapticsParams.draftLevel = draftLevelNow;
-  _hapticsParams.frontUndersteer = lastFrontUndersteer;
+  _hapticsParams.frontUndersteer = roadSample.frontUndersteer;
   _hapticsParams.tireUtil = _audioTireUtil;
   _hapticsParams.pitLimiter = !!drivingPit.limiterActive;
   _hapticsParams.manualShift = manualShiftNow;
@@ -10652,9 +10674,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   haptics.update(_hapticsParams);
 
   if (dualSense?.connected) {
-    const contacts = roadContactMask(curr.wheels, _subtickLoads, _hapticsParams.partFlags);
-    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed);
-    _dsParams.frontUtil = (contacts & 3) ? Math.max(_audioTireUtil[0] ?? 0, _audioTireUtil[1] ?? 0) : 0;
+    const contacts = roadContactMask(curr.wheels, _feelParams.tireLoads, _hapticsParams.partFlags);
+    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed, curr);
     _dsParams.wetness = lighting.wetness ?? 0;
     _dsParams.brake = lastBrake;
     _dsParams.throttle = lastThrottle;
@@ -10684,6 +10705,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         : glanceKeys.right ? -1.18
           : glancePadYaw);
   const wasSnapFrame = snapCamera;
+  // Only TV needs the other cars' current pose before it can place the lens.
+  const fieldPosed = cameraMode === "tv" && isLiveAiRace() && !viewer;
+  if (fieldPosed) aiRace.poseField(dtSec);
   let sceneCut = false; // the film of the rescue has gone to its next picture
   const glanceSnapped = Math.abs(glanceTarget - glanceYawSmooth) > 2.4;
   if (snapCamera || glanceSnapped) {
@@ -11030,101 +11054,43 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     snapCamera = false;
   } else {
-    // Event-Scored Broadcast Director Focus Target + Manual Tab/Tower Focus during live AI Race TV mode!
-    let tvFocusObj = car;
-    let tvFocusStation = Math.max(0, Math.min(track.S - 1, Math.floor(curr.lapProgress * track.S)));
-    let tvFocusCode = "";
-    let tvFocusSpd = curr.speed;
-    let tvFocusBrk = lastBrake;
-    let tvFocusLonG = liveLonG;
-    let tvFocusSteer = lastSteer;
-    if (isLiveAiRace() && aiRace.cars.length) {
-      const totalLen = aiRace.geom.totalLen || 1000;
-      _tvFocusPlayerSnap.pos[0] = car.position.x;
-      _tvFocusPlayerSnap.pos[1] = car.position.y;
-      _tvFocusPlayerSnap.pos[2] = car.position.z;
-      _tvFocusPlayerSnap.s = (curr.lapProgress || 0) * totalLen;
-      _tvFocusPlayerSnap.lapProgress = curr.lapProgress || 0;
-      _tvFocusPlayerSnap.speed = curr.speed;
-      _tvFocusPlayerSnap.brake = lastBrake;
-      _tvFocusPlayerSnap.lonG = liveLonG;
-      _tvFocusPlayerSnap.latG = liveLatG;
-      _tvFocusPlayerSnap.offTrack = visualOffTrack;
-      _tvFocusPlayerSnap.pitState = pitSnap?.state || "track";
-      _tvFocusPlayerSnap.lockup = telemetry.lockup ? 0.85 : 0;
-      _tvFocusPlayerSnap.trackLength = totalLen;
-
-      const curRc = (tvFocusIdx >= 0 && tvFocusIdx < aiRace.cars.length) ? aiRace.cars[tvFocusIdx] : null;
-      const curSt = curRc
-        ? Math.max(0, Math.min(track.S - 1, Math.floor(((curRc.s % totalLen) / totalLen) * track.S)))
-        : tvFocusStation;
-      const curShotIdx = coverage.stations[curSt];
-      const atShotBoundary = curShotIdx !== tvPrevFocusStation;
-      tvPrevFocusStation = curShotIdx;
-      _tvFocusOpts.manualFocusIdx = tvManualFocusIdx;
-      _tvFocusOpts.trackLength = totalLen;
-      _tvFocusOpts.allowSwitch = atShotBoundary || snapCamera;
-
-      const focusRes = selectBroadcastFocusCar(
-        _tvFocusPlayerSnap, aiRace.cars, tvFocusIdx, tvFocusHoldSec, idle ? 0 : dtSec, _tvFocusOpts,
-      );
-      if (focusRes.didSwitch) snapLens = true;
-      tvFocusIdx = focusRes.focusIdx;
-      tvFocusHoldSec = focusRes.holdTimerSec;
-
-      if (tvFocusIdx >= 0 && tvFocusIdx < aiRace.cars.length && aiRace.cars[tvFocusIdx]?.mesh) {
-        const fc = aiRace.cars[tvFocusIdx];
-        tvFocusObj = fc.mesh;
-        const frac = ((fc.s % totalLen) + totalLen) % totalLen / totalLen;
-        tvFocusStation = Math.max(0, Math.min(track.S - 1, Math.floor(frac * track.S)));
-        tvFocusCode = fc.profile?.code || `AI${tvFocusIdx + 1}`;
-        tvFocusSpd = fc.v || 0;
-        tvFocusBrk = fc.brake || 0;
-        tvFocusLonG = fc.brake > 0.2 ? -2.0 * fc.brake : 0.4;
-        tvFocusSteer = fc.steerRad || 0;
-      } else {
-        tvFocusCode = _infoBoardCachedCode || "YOU";
+    const rivals = liveTvRivals();
+    const player = _tvFocusPlayerSnap;
+    const station = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
+    let driver = null;
+    if (rivals?.length) {
+      player.station = station;
+      player.s = aiRace.geom.cumS[station];
+      car.position.toArray(player.pos);
+      player.speed = curr.speed;
+      player.brake = lastBrake;
+      player.lonG = liveLonG;
+      player.latG = liveLatG;
+      player.offTrack = visualOffTrack;
+      player.pitState = pitSnap?.state || "track";
+      player.lockup = telemetry.lockup ? 0.85 : 0;
+      player.trackLength = aiRace.geom.totalLen;
+      player.out = netField?.board.player.out ?? !car.visible;
+      player.finished = netField?.board.player.finished ?? false;
+      if (netField) for (const row of rivals) {
+        row.station = Math.max(0, Math.min(track.S - 1, Math.floor((row.state.lapProgress || 0) * track.S)));
+        row.s = aiRace.geom.cumS[row.station];
+        row.speed = row.state.speed;
+        row.brake = (netField.world.inputs?.[row.i]?.brake ?? 0) / 65535;
+        row.steerRad = row.state.wheels?.[0]?.steer ?? 0;
       }
+      driver = chooseTvDriver(rivals, idle ? 0 : dtSec);
     }
-    const tvIdx = coverage.stations[tvFocusStation];
-    const tvShot = coverage.shots[tvIdx];
-    let nearestTvRival = null;
-    if (isLiveAiRace() && aiRace.cars.length) {
-      let bestSq = 20 * 20;
-      const fxPos = tvFocusObj.position;
-      for (let i = 0; i < aiRace.cars.length; i++) {
-        if (i === tvFocusIdx) continue;
-        const rc = aiRace.cars[i];
-        if (rc.wreck === 3) continue; // taken away
-        const dx = rc.pos[0] - fxPos.x, dz = rc.pos[2] - fxPos.z;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < bestSq) { bestSq = dSq; nearestTvRival = rc; }
-      }
-      if (tvFocusIdx >= 0) {
-        const dx = car.position.x - fxPos.x, dz = car.position.z - fxPos.z;
-        if (dx * dx + dz * dz < bestSq) nearestTvRival = curr;
-      }
-    }
-    _tvTel.speed = tvFocusSpd;
-    _tvTel.brake = tvFocusBrk;
-    _tvTel.lonG = tvFocusLonG;
-    _tvTel.steer = tvFocusSteer;
-    _tvInsertOpts.allowOnboard = tvDirectorMode;
-    _tvInsertOpts.dynamicBrakingInsert = true;
-    const allowDirectorInsert = viewer || (isLiveAiRace() && tvDirectorMode && hudMode === "broadcast");
-    const insert = allowDirectorInsert ? selectBroadcastInsert(tvShot, _tvTel, _tvInsertOpts) : null;
-    if (insert && insert.mode !== "trackside") {
-      _tvOnboardOpts.cornerTag = insert.cornerTag;
-      _tvOnboardOpts.didCut = insert.didSwitch;
-      _tvOnboardOpts.reverse = false;
-      tvTargetFov = applyBroadcastOnboardCamera(camera, tvFocusObj, insert.mode, _tvTel, _tvOnboardOpts);
-      if (insert.didSwitch) snapLens = true;
-    } else {
-      tvTargetFov = filmPass(camera, tvFocusObj, tvShot, dtSec, nearestTvRival, _tvTel);
-      if (camera.userData.tvDidCut || insert?.didSwitch) snapLens = true;
-    }
-    camera.userData.tvFocusObj = tvFocusObj;
-    camera.userData.tvFocusCode = tvFocusCode;
+    const body = driver?.mesh ?? car;
+    const code = driver ? driver.profile?.code || driver.code || `CAR ${tvFocusIdx + 1}`
+      : rivals?.length ? _infoBoardCachedCode || "YOU" : "";
+    _tvTel.speed = driver?.speed ?? driver?.v ?? curr.speed;
+    _tvTel.brake = driver?.brake ?? lastBrake;
+    _tvTel.lonG = driver ? -2 * _tvTel.brake : liveLonG;
+    _tvTel.steer = driver?.steerRad ?? lastSteer;
+    const focusStation = driver ? driver.station ?? aiRace.idxAt(driver.s) : station;
+    const inserts = !!viewer || (rivals?.length && hudMode === "broadcast");
+    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts);
     snapCamera = false;
   }
 
@@ -11132,7 +11098,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Smooth unobstructed Fast-Lane 3/4 Box #27 Hero Pit Cam when servicing (and hide any launch gantry / LIGHTS OUT!)
   const isPitServicingNow = started && !viewer && !photo.active && Boolean(
-    pitSnap?.state === "servicing" || drivingPit.state === "servicing",
+    (cameraMode !== "tv" || camera.userData.tvFocusObj === car) &&
+    (pitSnap?.state === "servicing" || drivingPit.state === "servicing"),
   );
   const wantPitCam = isPitServicingNow && Boolean(drivingPit.pitLane && (cameraMode === "chase" || cameraMode === "tv"));
   document.body.classList.toggle("pit-servicing", isPitServicingNow);
@@ -11185,7 +11152,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     camera.position.copy(_pitSavedPos);
     camera.up.copy(_worldUp);
     camera.lookAt(_pitSavedLook);
-    if (cameraMode === "tv") tvTargetFov = lerp(tvTargetFov, 45, s);
+    if (cameraMode === "tv") {
+      tvTargetFov = lerp(tvTargetFov, 45, s);
+      camera.userData.tvMinFov = 0;
+    }
   }
 
   const isPitCamLabelActive = wantPitCam || document.body.classList.contains("pit-servicing");
@@ -11203,6 +11173,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       ),
     );
     if (tvCamPillEl.hidden !== !showTvPill) tvCamPillEl.hidden = !showTvPill;
+    const canPick = showTvPill && cameraMode === "tv" && !!liveTvRivals()?.length;
+    if (tvCamPillEl.disabled === canPick) tvCamPillEl.disabled = !canPick;
     if (showTvPill || isPitCamLabelActive) {
       let lbl = "";
       let isOnb = false;
@@ -11216,7 +11188,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const rawLbl = camera.userData.tvLabel || (isOnb ? "On board" : "Trackside");
         const baseLbl = viewer ? rawLbl : `Live · ${rawLbl}`;
         const fCode = camera.userData.tvFocusCode;
-        lbl = fCode ? `${baseLbl} · ${fCode}` : baseLbl;
+        lbl = fCode ? `${fCode} · ${baseLbl}` : baseLbl;
       } else {
         isOnb = true;
         lbl = `Live · ${CAMERA_LABELS[cameraMode] || cameraMode}`;
@@ -11238,7 +11210,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   //   - Other seats retain their speed, tow, braking and shift cues.
   if (started && !photo.active) {
     if (cameraMode === "tv") {
-      fov = snapLens ? tvTargetFov : fov + (tvTargetFov - fov) * (1 - Math.exp(-5.8 * dtSec));
+      fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
     } else if (cameraMode === "chase") {
       fovBase = fov = lerp(chase.fov, 45, _pitCamBlend);
       fovDyn = 0;
@@ -11417,37 +11389,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   _camPrevPos.copy(camera.position);
   _hasCamPrev = true;
-  // In broadcast TV mode, anchor the stereo microphone right-axis to the fixed trackside tripod
-  // perpendicular to the track so passing cars sweep authentically Left -> Center -> Right even
-  // while the camera lens pans to track the player car (zero per-frame allocations).
-  if (cameraMode === "tv" && !photo.active && coverage.shots.length) {
-    const nShots = coverage.shots.length;
-    const stNow = Math.max(0, Math.min(track.S - 1, Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S)));
-    const baseIdx = coverage.stations[stNow];
-    let bestShot = coverage.shots[baseIdx];
-    let bestD2 = bestShot.pos.distanceToSquared(camera.position);
-    for (let k = -1; k <= 1; k += 2) {
-      const cand = coverage.shots[(baseIdx + k + nShots) % nShots];
-      const d2 = cand.pos.distanceToSquared(camera.position);
-      if (d2 < bestD2) { bestD2 = d2; bestShot = cand; }
-    }
-    const aFrac = bestShot.archetype === "telephoto" ? 0.86 : bestShot.archetype === "kerbside" ? 0.62 : 0.46;
-    const aIdx = Math.min(bestShot.end - 1, Math.floor(bestShot.first + (bestShot.end - bestShot.first) * aFrac)) % track.S;
-    const ctr = track.center[aIdx];
-    const lx = ctr[0] - bestShot.pos.x;
-    const lz = ctr[2] - bestShot.pos.z;
-    const lLen = Math.hypot(lx, lz);
-    if (lLen > 0.1) _tvMicRight.set(-lz / lLen, 0, lx / lLen);
-    else _tvMicRight.copy(_camRightVec);
-  } else {
-    _tvMicRight.copy(_camRightVec);
-  }
-  const audioCamRight = cameraMode === "tv" ? _tvMicRight : _camRightVec;
+  const audioCamRight = setTvMicRight(cameraMode);
 
   const aiFrame = isLiveAiRace()
     ? aiRace.syncVisuals(
       dtSec, curr.pos, curr.quat, curr.linVel, timeSec, 0, // no lights in the dry, not even at night: the circuit is floodlit
-      camera.position, audioCamRight, _camVel, _camForwardVec,
+      camera.position, audioCamRight, _camVel, _camForwardVec, fieldPosed,
     )
     : null;
   if (aiFrame && !idle && (_engineSmokeSec -= dtSec) <= 0) {
@@ -11649,6 +11596,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.onPit = drivingPit.onPitAsphalt;
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
+  _effectsParams.tireLoads = _feelParams.tireLoads;
+  _effectsParams.partFlags = _feelParams.partFlags;
   _effectsParams.frozen = idle;
   // After the finish the car is frozen but trackside fires, smoke and marshals' spray carry on with the crowd
   _effectsParams.worldDtSec = idle && !viewer && frozen && !crowdPaused ? dtSec : null;
@@ -11810,6 +11759,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     _carTelParams.sim = sim;
     _carTelParams.wheels = curr.wheels;
+    _carTelParams.wheelState = curr;
+    _carTelParams.tireLoads = _feelParams.tireLoads;
+    _carTelParams.partFlags = _feelParams.partFlags;
     _carTelParams.steerAngle = lerp(
       prev.wheels[0].steer + prev.wheels[1].steer,
       curr.wheels[0].steer + curr.wheels[1].steer,
@@ -11877,13 +11829,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
   engineer.setStill(engStill);
   if (!engStill) {
-    const cwE = curr.wheels;
+    const brakingNow = lastBrake > .25 && roadSample.tick === curr.tick;
     _engTel.speed = curr.speed;
     _engTel.inPit = drivingPit.onPitAsphalt;
     _engTel.inRace = isLiveAiRace();
     _engTel.wet = !!(sim.wet ?? wet);
-    _engTel.frontLeftLock = Boolean(cwE?.[1] && (cwE[1].compression ?? 0) > 0.008 && (cwE[1].slipRatio ?? 0) < -0.35 && lastBrake > 0.25);
-    _engTel.frontRightLock = Boolean(cwE?.[0] && (cwE[0].compression ?? 0) > 0.008 && (cwE[0].slipRatio ?? 0) < -0.35 && lastBrake > 0.25);
+    _engTel.frontLeftLock = brakingNow && roadSample.ratio[1] < -.35;
+    _engTel.frontRightLock = brakingNow && roadSample.ratio[0] < -.35;
     _engTel.tireTempFL = _carTireTemps[1];
     _engTel.tireTempFR = _carTireTemps[0];
     _engTel.tireTempRL = _carTireTemps[3];
@@ -12089,6 +12041,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.pitAsphalt = !viewer && !drill && drivingPit.onPitAsphalt;
     _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
     _audioExtras.rotors = rotors;
+    _audioExtras.tireLoad = replayContacts?.tireLoads ?? _audioTireLoad;
+    _audioExtras.partFlags = _feelParams.partFlags;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
@@ -12317,7 +12271,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     setText(lapTimeEl, fmtMs(liveLapMs));
   }
   const unitText = speedUnit.textContent;
-  const speedInt = Math.round(curr.speed * (unitText === "mph" ? 2.236936 : 3.6));
+  const displaySpeed = signedSpeed(curr.speed, gearNow, curr.linVel, curr.quat);
+  const speedInt = Math.round(displaySpeed * (unitText === "mph" ? 2.236936 : 3.6));
   if (speedInt !== _lastSpeedInt) {
     _lastSpeedInt = speedInt;
     setText(speedEl, String(speedInt));
@@ -12493,8 +12448,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       shiftModeEl.style.display = "inline";
       rpmBarEl.style.display = "block";
     }
-    const g = sim.gear();
-    const gearTxt = gearLabel(g);
+    const reverse = gearNow === 0;
+    const ready = !viewer && !idle && canChangeDirection(gearNow, curr.speed, lastThrottle);
+    if (!viewer) input.touch.direction(reverse, ready);
+    gearEl.classList.toggle("reverse", reverse);
+    const gearTxt = gearLabel(gearNow);
     if (gearEl.textContent !== gearTxt) {
       const hadGear = gearEl.textContent !== "";
       gearEl.textContent = gearTxt;
@@ -12516,7 +12474,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         hudArcDrsEl.style.strokeDashoffset = String(100 - drsStep);
       }
     }
-    const mode = viewer ? "Replay" : shiftModeLabel();
+    const mode = viewer ? "Replay" : ready ? directionHint(reverse)
+      : reverse ? (curr.speed >= 1 ? "Brake first" : "Lift gas") : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
   }
 
@@ -13281,6 +13240,9 @@ async function prewarmScene() {
       for (let i = 0; i < 4; i++) _carTireTemps[i] = sim.tireTemp?.(i) ?? 80;
       _carTelParams.sim = sim;
       _carTelParams.wheels = curr.wheels;
+      _carTelParams.wheelState = curr;
+      _carTelParams.tireLoads = null;
+      _carTelParams.partFlags = sim.partFlags?.() ?? 0;
       _carTelParams.steerAngle = 0;
       _carTelParams.virtualWheel = virtualWheelEl.checked;
       _carTelParams.rimAngle = 0;
