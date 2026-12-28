@@ -5363,7 +5363,10 @@ export class EngineAudio {
       // Use the individual contact patch. Coasting, free wheels and a stationary
       // pedal test cannot produce a brake warning. Let rear handbrake slip speak.
       const missing = w.detached || (detached & (1 << idx));
-      if (w.load === 0 || w.contact === false || missing) {
+      // A loaded spring can outlive road contact on a crest. Only use
+      // the four measured contact flags from this exact physics frame.
+      const airborne = rotors?.tick === state.tick && rotors?.loaded?.[idx] === 0;
+      if (w.load === 0 || w.contact === false || missing || airborne) {
         cornerLoads[c] = cornerSlips[c] = 0;
       }
       const rolling = !idle && !missing && cornerLoads[c] > .03 && speed > 10 / 3.6;
@@ -5500,7 +5503,7 @@ export class EngineAudio {
           : (1 + 0.34 * oversteerBias);
         target(voice.rub.level, grip * (0.046 * speedNorm + scrub * (0.33 + 0.30 * lock) * (1 + (cockpit ? 0.06 : 0.24) * wet) + (front ? 0.16 * preLock : 0)), t, 0.020);
         target(voice.rub.frequency, (front ? 810 : 615) + 210 * scrub - 340 * lock - (front ? 140 * preLock : 0) + speed * 3 + wet * (cockpit ? (140 + 240 * scrub) : (320 + 480 * scrub)), t);
-        target(voice.bite.level, grip * (Math.max(biteEnv, front ? 0.72 * preLock : 0) + edge * 1.25) * (front ? 0.155 : 0.135) * axleEmphasis * (1 - 0.42 * wet * (1 - 0.4 * preLock)), t, 0.016);
+        target(voice.bite.level, grip * (Math.max(biteEnv, front ? 0.72 * preLock : 0) + edge * 1.62) * (front ? 0.155 : 0.135) * axleEmphasis * (1 - 0.42 * wet * (1 - 0.4 * preLock)), t, 0.016);
         target(voice.bite.frequency, (front ? 1020 + 260 * scrub + 160 * understeerBias - 260 * preLock : 495 + 190 * scrub - 75 * oversteerBias) + speed * 2.5 + (front ? 420 : -100) * edge, t);
         const tirePitch = (front ? 1520 : 1060) * clamp(1 - (temp - 80) * 0.003, 0.85, 1.12);
         target(voice.howl.frequency, tirePitch * (1 + 0.18 * scrub - 0.34 * lock), t);

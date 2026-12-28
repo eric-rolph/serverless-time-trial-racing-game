@@ -203,7 +203,11 @@ class CornerTire {
     this.cLock = expCoeff(0.014, sampleRate);
     this.biteS = 0;
     this.releaseRng = new FastRng(seedBase ^ 0xa9);
-    this.releasePhase = this.releaseEnv = 0;
+    this.patchLoaded = false;
+    this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
+    // The patch deforms over a few milliseconds. A hard step here sounds
+    // like a crack on the intercom, especially with the front tyre.
+    this.releaseAttack = expCoeff(isFront ? .0032 : .0064, sampleRate);
     this.releaseDecay = Math.exp(-1 / ((isFront ? .010 : .020) * sampleRate));
     this.cSlow = expCoeff(0.055, sampleRate);
 
@@ -346,8 +350,18 @@ class CornerTire {
     // A wheel spinning in the air cannot make an unlock chirp on landing.
     if (load <= .001 || speed < .05) {
       this.prevLock = this.unlockChirpEnv = this.biteS = 0;
+      this.patchLoaded = false;
+      this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
+    } else {
+      this.biteS += (bite - this.biteS) * this.cLock;
     }
-    this.biteS += (bite - this.biteS) * this.cLock;
+    // Let go as soon as the patch strains, before the slower rear cadence
+    // has run a full cycle. Hysteresis keeps a steady slip from retriggering.
+    if (this.biteS < .035) this.patchLoaded = false;
+    if (!this.patchLoaded && this.biteS > .2) {
+      this.patchLoaded = true;
+      this.releasePhase = 1;
+    }
     const want = (speed > 0.25 && load > 0.005 && (slip > 0.04 || lock > 0.02 || preLock > 0.04 || bite > .01))
       || hasFlatSpot || this.flatThumpEnv > 1e-5 || this.unlockChirpEnv > 1e-5;
     if (!want && this.slipS < 1e-4 && this.lockS < 1e-4 && this.preS < 1e-4 &&
@@ -568,16 +582,17 @@ class CornerTire {
       this.releasePhase += rate * this.invSr;
       if (this.releasePhase >= 1) {
         this.releasePhase -= .72 + .56 * this.releaseRng.rand01();
-        this.releaseEnv = .68 + .32 * this.releaseRng.rand01();
+        this.releaseDrive = .78 + .37 * this.releaseRng.rand01();
       }
-      this.releaseEnv *= this.releaseDecay;
+      this.releaseDrive *= this.releaseDecay;
+      this.releaseEnv += this.releaseAttack * (this.releaseDrive - this.releaseEnv);
     } else {
-      this.releasePhase = this.releaseEnv = 0;
+      this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
     }
     const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex *
-      (.46 + 2.45 * this.releaseEnv));
+      (.12 + 3.84 * this.releaseEnv));
     const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
-      + grains * (patch * (this.isFront ? 12.5 : 21) + scrubHi * 2.6);
+      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6);
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
