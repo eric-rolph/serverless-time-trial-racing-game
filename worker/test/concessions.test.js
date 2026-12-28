@@ -213,13 +213,83 @@ function checkShelf(a, counter, brace = false) {
   }
 }
 
+function trayDistance(x, y, z) {
+  const X = Math.abs(x), Z = Math.abs(z);
+  return Math.min(
+    Math.max(X - 0.212, Math.abs(y) - 0.012, Z - 0.133),
+    Math.max(X - 0.212, Math.abs(y - 0.022) - 0.0205, Math.abs(Z - 0.127) - 0.0075),
+    Math.max(Math.abs(X - 0.188) - 0.018, Math.abs(y - 0.025) - 0.026, Z - 0.125));
+}
+
+// A hand can be exactly on the underside while the back corner of the
+// tray intersects the shirt. Extend the hand checks up the arms, using
+// the nominal shirt and sleeve vertices and all four shipped weights.
+function sleeves() {
+  const points = [];
+  for (const hand of hands) {
+    const base = people.bodies.indexOf(hand.body) * (people.frames.length / people.bodies.length);
+    const { start, count } = hand.range;
+    for (const v of new Set(people.idx.subarray(start, start + count))) {
+      const j = 4 * v, arm = people.ex[j + 1] / 80;
+      if (people.ex[j] || arm > 1.55) continue;
+      const p = [0, 1, 2].map(k => people.pos[j + k] * 2 / 32767);
+      if (p[1] < 0.85) continue;
+      const joints = [];
+      let sum = 0;
+      for (let k = j; k < j + 4; k++) {
+        const b = people.bone[k], w = people.wt[k];
+        if (w < 2 || b === 0 || b === 2 || b > 6) continue;
+        const m = people.frames, bind = base + 12 * b;
+        const local = [bind, bind + 4, bind + 8].map(i => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2] + m[i + 3]);
+        const t = b === 4 || b === 6 ? Math.max(0, (arm - 1.27) / 0.86) : 0;
+        joints.push({ b, w, local, roll: t * t * (3 - 2 * t) });
+        sum += w;
+      }
+      if (sum > 250) points.push({ body: hand.body, joints, sum });
+    }
+  }
+  return points;
+}
+
+function sleeveClearance(points, a, tray) {
+  const c = Math.cos(tray.ry), s = Math.sin(tray.ry), frames = [];
+  frames[1] = a.fr.subarray(24, 36);
+  // The rendered hand frame is at the wrist. Work back to the elbow,
+  // then undo the elbow bend to recover the upper arm and shoulder.
+  for (const b of [4, 6]) {
+    const i = b === 4 ? 48 : 60, bend = a.fin[b === 4 ? 7 : 10];
+    const fore = frames[b] = a.fr.slice(i, i + 12);
+    const upper = frames[b - 1] = fore.slice();
+    for (let k = 0; k < 3; k++) {
+      fore[k + 9] += 0.29 * fore[k + 3];
+      upper[k + 3] = Math.cos(bend) * fore[k + 3] + Math.sin(bend) * fore[k + 6];
+      upper[k + 6] = Math.cos(bend) * fore[k + 6] - Math.sin(bend) * fore[k + 3];
+      upper[k + 9] = fore[k + 9] + 0.28 * upper[k + 3];
+    }
+  }
+  let min = Infinity, body;
+  for (const pt of points) {
+    let u = -tray.x, y = -tray.y, v = -tray.z;
+    for (const { b, local: [x, h, z], w, roll } of pt.joints) {
+      const m = frames[b], r = roll * a.cupWrist[b === 4 ? 0 : 2];
+      const dx = x * Math.cos(r) + z * Math.sin(r), dz = z * Math.cos(r) - x * Math.sin(r);
+      u += w / pt.sum * (m[9] + m[0] * dx + m[3] * h + m[6] * dz);
+      y += w / pt.sum * (m[10] + m[1] * dx + m[4] * h + m[7] * dz);
+      v += w / pt.sum * (m[11] + m[2] * dx + m[5] * h + m[8] * dz);
+    }
+    const gap = trayDistance(u * c - v * s, y, u * s + v * c);
+    if (gap < min) { min = gap; body = pt.body; }
+  }
+  assert.ok(min > 0.003, `${body} sleeve clearance ${min} m`);
+}
+
 function checkTray(a, tray, both = false) {
   const s = Math.sin(tray.ry), c = Math.cos(tray.ry);
   let left = Infinity, right = -Infinity;
   for (const hand of trayHands) {
     let stock = Infinity, board = Infinity;
     fingersAt(a, tray, hand, (u, y, w, p) => {
-      const x = u * c - w * s, z = u * s + w * c, X = Math.abs(x), Z = Math.abs(z);
+      const x = u * c - w * s, z = u * s + w * c;
       if (both && p.cuff > 0.2) {
         if (hand.right) right = Math.max(right, x);
         else left = Math.min(left, x);
@@ -227,10 +297,7 @@ function checkTray(a, tray, both = false) {
       const cups = Math.min(Math.hypot(x - 0.008, z - 0.026), Math.hypot(x - 0.108, z + 0.060), Math.hypot(x - 0.108, z - 0.061));
       const radius = y >= 0.128 ? 0.042 : 0.033 + 0.007 * Math.max(0, (y - 0.012) / 0.116);
       stock = Math.min(stock, Math.max(cups - radius, y - 0.138, 0.012 - y));
-      board = Math.min(board,
-        Math.max(X - 0.212, Math.abs(y) - 0.012, Z - 0.133),
-        Math.max(X - 0.212, Math.abs(y - 0.022) - 0.0205, Math.abs(Z - 0.127) - 0.0075),
-        Math.max(Math.abs(X - 0.188) - 0.018, Math.abs(y - 0.025) - 0.026, Z - 0.125));
+      board = Math.min(board, trayDistance(x, y, z));
     });
     assert.ok(stock >= -0.003, `${hand.body} fingers inside spare drink by ${-stock} m`);
     if (!hand.right || both) assert.ok(board < (hand.right ? 0.005 : 0.004), `${hand.body} palm below tray by ${board} m`);
@@ -238,6 +305,40 @@ function checkTray(a, tray, both = false) {
   }
   if (both) assert.ok(left - right > 0.008, `gap between supporting palms ${left - right} m`);
 }
+
+it("keeps the tray clear of both shirts and the receiving hand as the server leans over", () => {
+  const points = sleeves();
+  assert.ok(points.length > 1000);
+  for (const [kind, seed] of [["food_truck", 146], ["aisle", 1]]) {
+    const { cl, tick } = fixture(kind, seed, 1.237 * seed, 0.127 * Math.sin(seed * 0.743), 2, 1 / 60);
+    assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+    const v = cl._vigs.find(v => v.active);
+    const { staff, buyer, tray } = v.sale;
+    let checked = 0;
+    for (let i = 0; i < 1200 && v.phase < 2; i++) {
+      tick();
+      if (v.phase !== 1) continue;
+      if (i % 12 === 0) {
+        sleeveClearance(points, staff, tray);
+        sleeveClearance(points, buyer, tray);
+      }
+      // A fingertip can catch the rim for just two frames on approach.
+      const t = (v.t - v.sale.wait) * v.sale.pace;
+      if (t < 0.9 || t > 1.95) continue;
+      const c = Math.cos(tray.ry), s = Math.sin(tray.ry);
+      for (const hand of hands) {
+        let gap = Infinity;
+        fingersAt(buyer, tray, hand, (u, y, w) => {
+          gap = Math.min(gap, trayDistance(u * c - w * s, y, u * s + w * c));
+        });
+        assert.ok(gap > 0.001, `${hand.body} receiver to tray clearance ${gap} m`);
+      }
+      checked++;
+    }
+    assert.ok(checked > 50);
+    cl.dispose();
+  }
+});
 
 it("keeps the service steps off the paths of walkers, leaving every second aisle open", () => {
   for (const tiers of [6, 8, 9, 10, 12, 14, 16]) for (const main of [false, true]) {
@@ -309,8 +410,8 @@ it.each([
     }
     if (tray) {
       const dx = (a.fr[57] - tray.x) * Math.cos(tray.ry) - (a.fr[59] - tray.z) * Math.sin(tray.ry);
-      assert.ok(dx > 0.012 && dx < 0.104);
-      assert.ok(palmGap(a, tray, 1, dx, -0.070 * a.scale - 0.049 * a.fr[52], -0.056) < 0.01);
+      assert.ok(dx > -0.070 && dx < 0.104);
+      assert.ok(palmGap(a, tray, 1, dx, -0.070 * a.scale - 0.049 * a.fr[52], -0.102) < 0.01);
       assert.equal(a.cupWrist[4] & 1, 1);
       if (!booth) assert.ok(railClearance(tray, cl._stands[v.stand], v.lx) > 0.005);
       if (v.phase === 1 ? n % 4 === 0 : n % 50 === 0) checkTray(a, tray, v.phase === 0 || v.phase === 1 && sale.staffUp <= 0);

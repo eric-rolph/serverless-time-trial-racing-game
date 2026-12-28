@@ -5,7 +5,7 @@ import { armTo, BODY, shoulderAt } from "./crew-space.js";
 const mix = (a, b, x) => a + (b - a) * x;
 function ease(x) { return x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x); }
 const aim = new Float64Array(3);
-const TRAY_SHIFT = 0.194, TRAY_LIFT = 0.068, TRAY_BACK = 0.064;
+const TRAY_SHIFT = 0.316, TRAY_LIFT = 0.068;
 
 // Solve from the final shoulder, including the shift over the planted foot.
 // A hand joining or leaving a task blends at the shoulder, not at the prop.
@@ -67,14 +67,17 @@ function trayPose(a, torso, tray, take, away = 0, stand = null, reach = 0) {
   const turn = ease(across * 1.36);
   const level = TRAY_LIFT * ease((away - 0.80) / 0.20) + 0.16 * turn + mix(a.y + 1.075 * h, a.fr[torso + 10] + 0.115 * h, 0.18);
   const support = 1 - ease(reach / 0.76);
-  const dx = 0.084 - 0.069 * support + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.36 - TRAY_BACK * away - 0.035 * turn;
+  // Slide to the side without drawing the rear lip into the server's
+  // chest. Keep both wrists near that rear edge to leave elbow room.
+  const dx = 0.084 - 0.069 * support + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.418 - 0.035 * turn;
   tray.x = a.x + c * dx + s * dz;
   tray.y = level;
   tray.z = a.z - s * dx + c * dz;
   tray.ry = a.yaw;
   tray.placed = true;
-  const under = 0.022 + 0.072 * support;
-  palm(a, torso, 1, tray.x + c * under - s * 0.056, level - 0.070 * h, tray.z - s * under - c * 0.056, 1, -0.16);
+  // Shift the remaining palm towards the middle as the other lets go.
+  const under = 0.022 + 0.079 * support - 0.087 * away * (1 - take);
+  palm(a, torso, 1, tray.x + c * under - s * 0.102, level - 0.070 * h, tray.z - s * under - c * 0.102, 1, -0.16);
   forearm(a, torso, 1);
   const y = normal[2] * along[0] - normal[0] * along[2];
   a.cupWrist[0] = Math.atan2(y, -normal[1]);
@@ -84,8 +87,8 @@ function trayPose(a, torso, tray, take, away = 0, stand = null, reach = 0) {
   if (take < 1) {
     // Slip out sideways before turning the palm toward the order.
     const slide = ease(reach / 0.58), rotate = ease((reach - 0.34) / 0.66);
-    const dxR = mix(-0.120 + 0.014 * turn, -0.286 + 0.105 * take - dx - (0.085 + 0.035 * rotate) * away, slide);
-    const dzR = mix(-0.072, -0.05 + 0.075 * take + (0.032 + 0.040 * rotate) * away, slide);
+    const dxR = mix(-0.128 + 0.014 * turn, -0.286 + 0.105 * take - dx - (0.030 + 0.025 * rotate) * away, slide);
+    const dzR = mix(-0.110, -0.133 + 0.158 * take + (0.032 + 0.040 * rotate) * away, slide);
     const x = tray.x + c * dxR + s * dzR, z = tray.z - s * dxR + c * dzR;
     const clear = level + 0.145 * take + 0.051 * Math.sin(Math.PI * take);
     if (rotate === 1) palm(a, torso, -1, x, clear, z, 1, -0.21);
@@ -175,7 +178,7 @@ function holdItem(a, torso, p, side, amount, back = 0, grip = 0.073, tray = null
   const truckBuyer = a.sale?.counter?.truck && a.sale.buyer === a;
   // Coming up to a high hatch, the receiving fingers pass to the side
   // of the item until there is room to turn in around it.
-  const open = truckBuyer ? 0.155 * Math.sin(Math.PI * amount) : 0;
+  const open = truckBuyer ? 0.118 * Math.sin(Math.PI * amount) : 0;
   const x = p.x + grip * px + (side * 0.08 * c - 0.075 * s) * back - open * c;
   const y = p.y + grip * py + (tray ? 0.065 * Math.sin(Math.PI * amount) : 0);
   const z = p.z + grip * pz + (-side * 0.08 * s - 0.075 * c) * back + open * s;
@@ -286,12 +289,15 @@ export class Sale {
   update(t) {
     const lead = Math.min(0.68, this.wait * this.pace);
     this.staffUp = Math.min((t + lead) / (0.12 + lead), (3.53 - t) / 0.80);
-    this.buyerUp = (t - 0.42) / 0.80;
+    // At the raised truck hatch wait for the front lip to slide clear.
+    this.buyerUp = (t - (this.counter?.truck ? 0.58 : 0.42)) / 0.80;
     this.pull = ease(t / 0.63);
     this.pick = ease((t - 0.41) / 0.28);
     this.lift = ease((t - 0.74) / 0.60);
     this.offer = ease((t - 1.06) / 0.78);
-    this.meet = ease((t - 1.13) / 0.85);
+    // Reach past the moving tray a beat later. Keep the same moment
+    // of full contact, leaving both hands together through the release.
+    this.meet = this.tray ? ease((t - 1.22) / 0.76) : ease((t - 1.13) / 0.85);
     this.close = ease((t - 1.84) / 0.24);
     this.release = ease((t - 2.29) / 0.52);
     this.take = ease((t - 2.68) / 0.85);
@@ -325,12 +331,12 @@ export class Sale {
     }
     const shelf = this.counter?.shelf;
     const slot = 0.111 + TRAY_SHIFT * away;
-    const x = tray ? tray.x - c * slot + s * (0.007 + TRAY_BACK * away) : shelf[0];
+    const x = tray ? tray.x - c * slot + s * 0.007 : shelf[0];
     const y = tray ? tray.y + 0.012 - TRAY_LIFT * ease((away - 0.80) / 0.20) : shelf[1];
-    const z = tray ? tray.z + s * slot + c * (0.007 + TRAY_BACK * away) : shelf[2];
+    const z = tray ? tray.z + s * slot + c * 0.007 : shelf[2];
     const offer = this.offer;
     p.x = mix(x, this.x, offer);
-    p.y = mix(y + (tray ? 0.070 : 0.135) * this.lift, this.y, offer) + 0.030 * Math.sin(offer * Math.PI);
+    p.y = mix(y + (tray ? 0.081 : 0.135) * this.lift, this.y, offer) + 0.030 * Math.sin(offer * Math.PI);
     p.z = mix(z, this.z, offer);
     p.ry = a.yaw;
     p.rx = 0;
@@ -352,7 +358,11 @@ export class Sale {
       home(a, head, p, -1, 0, 0, this.take);
       p.ry += Math.PI * (1 - this.take);
     }
+    // The customer may still be flexing over the ledge when the grip
+    // starts. Blend the remaining flex out as the wrist turns upright.
+    const bend = this.counter?.truck ? a.cupWrist[3] : 0;
     holdItem(a, torso, p, -1, this.meet, 1 - this.meet);
+    a.cupWrist[3] += bend * (1 - this.meet);
   }
 }
 
