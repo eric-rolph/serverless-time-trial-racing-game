@@ -379,11 +379,12 @@ function lift(S, k) {
   const reachAcross = lowHandle && handle[0] < 0.31;
   const man = (p, x, z, behind, before, byWall = false) => {
     const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2;
-    // On the high side, lead with the rear elbow through the narrow
-    // gap beside the hoop. The front hand follows in a wider arc.
+    // When the near boot stands a full step above the cockpit floor,
+    // lead with the rear elbow through the narrow gap beside the hoop.
+    // Lower down it has to clear before the head supporter's arm rises.
     const out = dz => {
       const target = S.onCar(s * 0.461, 0.925, z + dz);
-      if (s > 0 && farBank) target.turnRate = dz < 0 ? 8 : 9.5;
+      if (s > 0 && farBank && nearFloor > 0.14) target.turnRate = dz < 0 ? 8 : 9.5;
       return target;
     };
     // On a bank, stand nearer the hip end of the board. Turn towards
