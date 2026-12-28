@@ -507,7 +507,8 @@ class CornerTire {
     // --- STAGE 1: Tactile Pre-Limit & Loaded Warm Rubber Scrub (pink-dominant -> ZERO vacuum hiss!) ---
     const loadScrubRise = 1 + 0.16 * fade(sl, 0.72, 0.88) * (1 - fade(sl, 0.88, 0.96));
     // The warning before the limit: from 40 % of the peak on, and 5 dB up until the tyre lets go
-    const warn = 1 + 0.80 * fade(sl, 0.36, 0.60) * (1 - fade(sl, 0.92, 1.12));
+    const slide = fade(sl, 0.92, 1.12);
+    const warn = 1 + 0.80 * fade(sl, 0.36, 0.60) * (1 - slide);
     const scrubEnv = fade(sl, 0.14, 0.72) * warn * loadScrubRise * (1 - 0.50 * fade(sl, 0.80, 1.04)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
     const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
@@ -573,13 +574,14 @@ class CornerTire {
     const grab = fade(pre, .075, .64) * (1 - lk);
     const shudderMul = 1 + grab * (.37 * this.tearEnv + .23 * this.grainEnv + .11 * ouG - .13);
     const tension = grab * (.60 + .40 * spNorm) * (1 - .32 * wet);
-    // The sustained slide and the patch share the same grain impulses. Once
-    // the slide is loud, doubling those peaks sounds like a knock. Keep the
-    // onset and the braking warning, then let the slide carry the texture.
-    const overlap = fade(singEnv, .4, .8) * (1 - fade(pre, 0, .04));
+    // The slide and the patch share grain impulses. Crossfade by slip even
+    // in rain, where the sustained tone is quieter. A wheel already sliding
+    // sideways can still send a drive cue. Leave the brake warning intact.
+    const overlap = slide * (1 - fade(pre, 0, .04));
+    const residual = .25 * (1 - fade(sl, 1.5, 2.4));
     const texture = .54 + .70 * this.tearEnv + .27 * this.grainEnv;
     const grains = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet)
-      * (texture + (.25 - texture) * overlap) * (1 - .65 * offTrack);
+      * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack);
     // Loaded rubber releases in short groups. Larger rear contact patches
     // let go more slowly, with a little variation in spacing and strength.
     if (this.biteS > .008) {

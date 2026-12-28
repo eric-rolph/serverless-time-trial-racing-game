@@ -853,9 +853,9 @@ describe("Grip at each contact patch", () => {
     }
   }, 30000);
 
-  it.each(["FR", "RL"])("keeps the %s warning but avoids a second knock over a loud slide", wheel => {
+  it.each([["FR", 0], ["RL", 1]])("keeps the %s warning without a second knock at wetness %i", (wheel, wet) => {
     const rate = 32000, block = rate / 200; // 5 ms at the worklet's internal rate
-    const play = (slip, pre, bite = .65, wet = 0) => {
+    const play = (slip, pre, bite = .65) => {
       const synth = new TiresRoadSynth(rate), buf = () => new Float32Array(block * 20);
       const l = buf(), r = buf();
       const patch = { ["slip" + wheel]: [slip], ["preLock" + wheel]: [pre], wetness: [wet] };
@@ -864,9 +864,10 @@ describe("Grip at each contact patch", () => {
       return wheel[1] === "L" ? l : r;
     };
     // Below the shudder threshold, pre-lock isolates the braking warning.
-    // Early slip and a wet, quiet slide must retain exactly the same attack.
-    expect(play(.78, 0)).toEqual(play(.78, .06));
-    expect(play(1.12, 0, .65, 1)).toEqual(play(1.12, .06, .65, 1));
+    // Keep the early attack. Once the car is sideways, a second trigger
+    // from the driven wheel must not add a knock to the existing slide.
+    expect(play(.86, 0)).toEqual(play(.86, .06));
+    expect(play(2.6, 0)).toEqual(play(2.6, 0, 0));
     const slide = play(1.12, 0, 0);
     const burst = samples => {
       let peak = 0, power = 0;
