@@ -559,7 +559,8 @@ vec3 nearColour() {
     vec3 m = texture2D(uMask, vNA.xy).rgb;
     float sh = m.r * 2.0, s = max(smoothstep(0.38, 0.62, m.g), smoothstep(0.78, 0.92, vNSure)) * smoothstep(0.08, 0.22, vNSure), under = smoothstep(0.38, 0.62, m.b), low = 1.0 - smoothstep(uHead.w - 0.16, uHead.w - 0.13, vNB.y);
     float t = max(under * mix(1.0, smoothstep(0.08, 0.22, vNFace.x), low), low * smoothstep(0.78, 0.92, vNFace.x)) * (1.0 - s), leg = vNA.w, arm = vNA.z;
-    float hem = 0.815 + 0.05 * fract(seed * 17.3);
+    // End the hem above the bent knee, before the thickest fold.
+    float hem = 0.815 + (abs(uTrunk.w - ${BODY.elder}.0) < 0.1 ? 0.03 : 0.05) * fract(seed * 17.3);
     if (vNF.x > 0.5 && t > 0.5 && leg > hem) discard;
     nFold = 1.0;
     float shoe = (1.0 - s - t) * step(vNB.y, uTrunk.w > ${BODY.dress - 0.5} ? 0.098 + 0.25 * max(vNB.z - 0.02, 0.0) : 0.135) * step(1.2, leg);

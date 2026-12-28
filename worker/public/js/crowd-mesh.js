@@ -1978,9 +1978,22 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         int body = (kinds >> 15) & 7;
         vec3 ty = normalize(H - K), top = normalize(kd - ty * dot(kd, ty));
         vec3 profile = cLapProfile(body, sg);
-        float shiftHand = (body == 2 ? 0.024 : 0.042) * (fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5);
+        // Short hems expose the tapered leg under a finger. Follow
+        // that profile separately on each side, in millimetres.
+        bool shorts = (fl & ${F.SHORTS}) != 0 && body < 5;
+        float slide = fract(seed * (sg > 0.0 ? 171.3 : 133.7)) - 0.5;
+        if (shorts) slide *= 0.85;
+        float shiftHand = (body == 2 ? 0.024 : 0.042) * slide;
         float reach = profile.x + shiftHand;
         float height = profile.y - profile.z * shiftHand + 0.036 * (girth - (body == 3 ? 0.24 : body == 4 ? 0.05 : 0.0));
+        if (shorts) {
+          float drop = 0.0;
+          if (body == 0) drop = sg > 0.0 ? 1.8 - 5.0 * slide : 5.3 + 6.5 * slide;
+          if (body == 1) drop = sg > 0.0 ? 5.9 - 16.0 * slide * slide : 13.0 - 49.0 * slide * slide - 8.0 * slide;
+          if (body == 2) drop = sg > 0.0 ? 8.4 - 10.0 * slide : 5.0;
+          if (body == 4) drop = max(0.0, 9.0 + sg * 1.6 - (17.0 - sg * 2.0) * slide);
+          height -= 0.001 * drop;
+        }
         vec3 target = H - ty * reach + top * height;
         vec3 pole = C * (body == 3 ? vec3(sg, -.21, .016)
                               : body == 4 || body == 5 ? vec3(sg * .85, -.36, -.37)

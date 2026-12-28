@@ -180,6 +180,7 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     const faces = await checkFaces(probe, CROWD_VERTEX);
     const { checkGestures } = await import("/gestures.js");
     const gestures = await checkGestures(gl, probe, CROWD_VERTEX, lod, fit, guests);
+    gestures.laps = await checkGestures(gl, probe, CROWD_VERTEX, lod, false, guests, true);
     const { checkStandView } = await import("/visibility.js");
     const visibility = await checkStandView(probe, CROWD_VERTEX);
     return { perScene: n, faces, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
@@ -188,6 +189,9 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
   console.log(JSON.stringify(report, null, 2));
   if (!process.argv.includes("--observe")) {
     const { stand, trackside, gestures: g } = report;
+    const { laps } = g;
+    assert(laps.measured > 1000 && laps.fewest > 55 && laps.medianMm < 4 && laps.p95Mm < 9 &&
+      Math.max(laps.maxPenetrationMm, laps.maxGapMm) < 16, "rest each hand on the posed leg or skirt");
     const r = report.reactions;
     assert(r.near > 0.9 && r.mid > 0.9 && r.trackside > 0.9, "look at the distant impact despite the passing car");
     assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
