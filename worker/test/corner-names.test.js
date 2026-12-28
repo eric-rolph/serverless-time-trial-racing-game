@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { boardNames, nameTurns, turnTitle } from "../public/js/corner-names.js";
+import { boardNames, nameTurns, turnTitle, turnNote } from "../public/js/corner-names.js";
 import { circuitSigns } from "../public/js/trackside-signs.js";
 import { circuitGuide, fnv1a64, parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
@@ -58,6 +58,16 @@ describe("names of esses", () => {
 
 describe("the board of a named corner", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("gives a linked sequence one local note at the correct apex", () => {
+    const feature = { kind: "descending_rhythm", i0: 50, apex: 60, i1: 140, dir: -1 };
+    const features = [feature, { ...feature, kind: "constructor" }, { ...feature, apex: 201 }];
+    const turns = nameTurns({ S: 200, ext: { features } }, [
+      { peakIdx: 60, direction: -1 }, { peakIdx: 64, direction: 1 }, { peakIdx: 126, direction: 1 }
+    ]);
+    expect(turns.map(turnNote)).toEqual(["Orange shows braking.",
+      "Downhill esses. Keep the first exit tidy.", "Orange shows braking."]);
+  });
+
   it("shows the number and the name", () => {
     const written = [];
     vi.stubGlobal("document", { createElement: () => ({ width: 0, height: 0, getContext: () => new Proxy({ createLinearGradient: () => ({ addColorStop() {} }), fillText: (text) => written.push(text) }, { get: (t, p) => (p in t ? t[p] : () => {}), set: () => true }) }) });

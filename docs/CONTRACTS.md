@@ -447,6 +447,8 @@ json   u8[length]  UTF-8, finite numbers with at most 4 decimals
               "deg","r","vIn","vApex",
               "name":str (only the 3 to 7 corners worth one, at most 32 characters)}],
   "zones":[{"i0","i1"}],                         overtaking spots, best first
+  "features":[{"i0","apex","i1","dir","kind","entryM","exitM","approachPct",
+               "gradeMinPct","riseM","bankMinDeg","bankMaxDeg","recoveryPct"}],  optional
   "banks":[{"i","side","len","toe","depth","rise"}],
   "pads":[{"i","side","len","front","depth","y"}] }
 ```
@@ -456,6 +458,16 @@ Sample indices run from 0 to S−1, and `i0..i1` may wrap past the line. `side` 
 `toe` and `front` are metres outside the road edge. A bank is a grass slope for
 spectators, `rise` metres high over `depth` metres, with a 5 m crown behind it.
 A pad is a level terrace at height `y`.
+
+The optional `features` describe up to three non-overlapping sequences in lap order.
+They stay clear of the grid and never wrap. `apex` and `dir` belong to the first bend.
+The widths are measured 10 samples before and after the sequence. Grades use a centred
+16-sample window. `approachPct` averages the previous 32 grades. `gradeMinPct` and
+`riseM` cover the sequence. `recoveryPct` is the non-negative grade change from the
+minimum on the approach (43 samples) to the maximum at entry (23 samples).
+Bank angles cover the first bend, positive toward its inside. The guide matches the
+closest peak in the same direction and uses local copy for recognised `kind` values.
+A missing feature or unknown kind needs no special handling by existing readers.
 
 Vertex order on these tracks: ribbon `[0, 4S)`, aprons `[4S, 12S)`, kerbs, the
 terrain grid `[V−4−N, V−4)`, then the 4 ground-quad vertices. Grid cells are

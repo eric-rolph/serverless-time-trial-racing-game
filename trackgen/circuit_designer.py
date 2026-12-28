@@ -8,7 +8,7 @@ character decides what kind of lap is drawn:
   2. edit it like a designer: one long main straight, hairpin arms, esses, sweepers, chicanes,
      kinks, a bowl
   3. every polygon vertex becomes a corner with an exact curvature template (single, tightening,
-     opening, double or triple apex)
+     opening, equal or unequal double apex, or triple apex)
   4. the links between corners are bent into long arcs and lazy S-curves whose curvature is zero
      where they meet a corner; only the main straight and some street blocks stay straight
   5. many candidates are scored on a simulated speed profile and returned best first
@@ -27,6 +27,7 @@ import math
 import numpy as np
 
 import circuit_quality as Q
+import corner_features as features
 
 DEG = math.pi / 180
 DS = 2.5               # sample spacing, fixed by the kernel
@@ -588,6 +589,9 @@ def _bows(rng, shape, share):
 
 
 # ---------------------------------------------------------------- 4. curvature templates
+ASYMMETRIC = ("late_double", "early_double")
+
+
 def template(kind, th, a):
     """Unit-radius profile [(k0,k1,len)] turning exactly th radians. a = ramp length / radius."""
     a = min(a, .75 * th)
@@ -597,6 +601,15 @@ def template(kind, th, a):
         mid = (th - .5 * k1 * ra - .5 * rb) / (.5 * (k1 + 1))
         seg = [(0, k1, ra), (k1, 1, mid), (1, 0, rb)]
         return seg if kind == "tightening" else [(b, c, l) for c, b, l in seg[::-1]]
+    if kind in ASYMMETRIC:
+        # Two unequal loads. Unwind between them without a straight. The
+        # integral of curvature is th, so the usual tangent fit still applies.
+        first, dip = .68, .26
+        ramp, release, gap = min(a, .42, .2 * th), min(.38, .17 * th), .18 * th
+        left = th - (ramp * (1 + first) + release * (1 + 2 * dip + first)) / 2 - dip * gap
+        seg = [(0, first, ramp), (first, first, .42 * left / first), (first, dip, release),
+               (dip, dip, gap), (dip, 1, release), (1, 1, .58 * left), (1, 0, ramp)]
+        return seg if kind == "late_double" else [(b, c, l) for c, b, l in seg[::-1]]
     if kind in ("double", "triple"):
         k = 2 if kind == "double" else 3
         kr, m, r = .34, .50, min(a, .45)
@@ -695,6 +708,8 @@ def _corners(rng, shape, C, taste, smin=6.0):
                 kd = ["tightening", "opening", "double"][int(rng.integers(0, 3))]
                 if kd == "double":
                     kd = "opening" if t < 88 * DEG else "triple" if t > 135 * DEG and rng.uniform() < .5 else kd
+            if kd == "double" and t >= 92 * DEG:
+                kd = taste["double"]
             a = rng.uniform(.40, .80) if t < 125 * DEG else .35
             kinds.append(kd); ramps.append(a); T[i] = _shape(kd, float(t), a)[1]
             room = min((e[i - 1] - smin) / T[i, 0], (e[i] - smin) / T[i, 1])
@@ -943,7 +958,8 @@ def _heavy(c):
 
 
 def _flip(sec, L):
-    swap = {"tightening": "opening", "opening": "tightening"}
+    swap = {"tightening": "opening", "opening": "tightening",
+            "late_double": "early_double", "early_double": "late_double"}
     return [dict(s, s0=L - s["s1"], s1=L - s["s0"], dir=-s["dir"], deg=s["deg"] if s["dir"] else -s["deg"],
                  kind=swap.get(s["kind"], s["kind"])) for s in sec[::-1]]
 
@@ -1096,6 +1112,7 @@ def taste_for(seed: int, variant: int, name: str):
     order = sorted(like, key=lambda p: -(like[p] * r.uniform(.35, 1.)))
     taste["pieces"] = order[:C["pick"]] + (["arm"] if "arm" in order[:C["pick"]] and r.uniform() < .35 else [])
     taste["lobe"] = ("single", "opening", "tightening", "double")[int(r.integers(4))]
+    taste["double"] = ("double", *ASYMMETRIC)[int(r.integers(3))]
     return taste
 
 
@@ -1128,7 +1145,7 @@ def _kind(o):
         return "ess"
     if o["deg"] < 36 and o["r"] > 45:
         return "bend"
-    return "hairpin" if o["deg"] >= 128 and o["r"] < 36 and o["kind"] == "single" else "double" if o["kind"] == "triple" else o["kind"]
+    return "hairpin" if o["deg"] >= 128 and o["r"] < 36 and o["kind"] == "single" else "double" if o["kind"] in ("triple", *ASYMMETRIC) else o["kind"]
 
 
 # ---------------------------------------------------------------- 8. final plan
@@ -1177,6 +1194,7 @@ def finish(c, seed: int, variant: int, name: str):
             w[(int(s["s0"] / ds) - 6 + np.arange(int(((s["s1"] - s["s0"]) % L) / ds) + 12)) % n] -= .8
     for e in pz:                                             # room to go side by side into a corner
         w[(e[0] - 24 + np.arange(e[1] + 34)) % n] += 1.8
+    plans = features.design(name, sec, v, ds, w, bank, smooth(k, 15), stream(seed, variant, 6, c["try"]))
     w = smooth(w, 21)
     t1_end = int(((t1["s1"] - s0) % L) / ds)                 # grid width is held to turn 1
     i = np.arange(n)
@@ -1184,7 +1202,7 @@ def finish(c, seed: int, variant: int, name: str):
     w[i < t1_end] = np.maximum(w, 13.2)[i < t1_end]
     w = np.clip(rate_limit(np.clip(w, 11., 15.), .040 * ds), 11., 15.)
     c = dict(c, xz=q, sec=sec, L=L, ds=ds, k=k, v=v, brk=b, lap=lap, zones=z, passing=pz, bank=smooth(bank, 25),
-             width=w, main=run, first=first)
+             width=w, main=run, first=first, plans=plans)
     return c
 
 
@@ -1202,7 +1220,7 @@ def corner_list(c, n):
         apex = int(idx[int(mid[len(mid) // 2])])
         t = s["kind"]
         t = ("bend" if kink or (s["deg"] < 36 and s["r"] > 45) else "hairpin" if s["deg"] >= 128 and s["r"] < 36 and t == "single"
-             else "double" if t == "triple" else t)
+             else "double" if t in ("triple", *ASYMMETRIC) else t)
         back = v[(i0 - np.arange(0, int(160 / ds))) % n]
         out.append(dict(i0=i0, apex=apex, i1=int((i0 + m) % n), dir=int(-turn), type=t, deg=round(abs(float(s["deg"])), 1),
                         r=round(float(s["r"]), 1), vIn=round(float(back.max()), 1), vApex=round(float(v[idx].min()), 1),
