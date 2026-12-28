@@ -43,6 +43,18 @@ import { HAZARD_PARS, MAX_HAZARDS } from "./crowd-hazards.js";
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45;
 const WAIST = 0.06, NECK = 0.48, SH_X = 0.183, SH_Y = 0.42, UARM = 0.28, FARM = 0.29;
 const SEAT_PITCH = 0.635, BANNER_HALF = 1.5 * SEAT_PITCH, PALM_SPAN = 0.22;
+const STEP_H = 0.49, STEP_D = 1.06;
+// Keep the instance origin at 56% of the tread for seeding, reactions and LOD.
+// The front 72 cm stay clear, with the moving line halfway across that space.
+const ROW_ORIGIN = 0.56, SEAT_SETBACK = 0.265, PAN_LIP = 0.138;
+const ROW_FORWARD = +(ROW_ORIGIN * STEP_D - 0.36).toFixed(4);
+const TURN_LEAD = 0.04, TURN_MID = 0.13, TURN_END = 0.26;
+
+/** Advance towards the track as the chair pivots out of its double bay. */
+export function standWheelAdvance(shift) {
+  return TURN_LEAD * THREE.MathUtils.smoothstep(shift, 0.04, 0.115)
+    + (ROW_FORWARD - TURN_LEAD) * THREE.MathUtils.smoothstep(shift, TURN_MID, TURN_END);
+}
 
 // aPart = (chain, blend to the next joint, colour slot, visibility rule)
 const CH = { TORSO: 0, HEAD: 1, ARM_L: 2, ARM_R: 3, LEG_L: 4, LEG_R: 5, FOOT_L: 6, FOOT_R: 7, SEAT: 8, CHAIR: 9, BANNER: 10, CANOPY: 11, BLANKET: 12, FLAG: 13 };
@@ -53,7 +65,7 @@ class BodyBuilder {
   constructor() { this.pos = []; this.uv = []; this.part = []; this.idx = []; this.grp = []; this.g = 0; }
 
   vert(x, y, z, u, v, chain, w, slot, vis) {
-    this.pos.push(x, y, z);
+    this.pos.push(x, y, chain === CH.SEAT ? z - SEAT_SETBACK : z);
     this.uv.push(u, v);
     this.part.push(chain, w, slot, vis);
     this.grp.push(this.g);
@@ -274,14 +286,14 @@ function seatShell(b, near) {
   const o = { chain: CH.SEAT, vis: VIS.SEAT, slot: SL.SEAT };
   if (!near) {
     b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43 + r * 0.43, -0.17 - r * 0.07], o);
-    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43, 0.19 - r * 0.37], o);
+    b.patch(1, 1, (a, r) => [(a - 0.5) * 0.45, 0.43, PAN_LIP - r * (PAN_LIP + 0.18)], o);
     b.patch(1, 1, (a, r) => [(a - 0.5) * 0.34, 0.06 + r * 0.36, 0.06], { ...o, slot: SL.DARK });
     return;
   }
   const back = (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225 * (1 - 0.16 * r * r), 0.43 + r * 0.44, -0.175 - r * 0.075 + x * x * 0.035]; };
   b.patch(3, 2, back, o);
-  b.patch(3, 1, (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225, 0.435 + x * x * 0.022 - (r < 0.5 ? 0.012 : 0), 0.20 - r * 0.38]; }, o);
-  b.box(0, 0.408, 0.012, 0.43, 0.030, 0.37, { ...o, faces: "xXyZ" });
+  b.patch(3, 1, (a, r) => { const x = (a - 0.5) * 2; return [x * 0.225, 0.435 + x * x * 0.022 - (r < 0.5 ? 0.012 : 0), PAN_LIP - r * (PAN_LIP + 0.18)]; }, o);
+  b.box(0, 0.408, (PAN_LIP - 0.18) / 2, 0.43, 0.030, PAN_LIP + 0.174, { ...o, faces: "xXyZ" });
   for (const s of [-1, 1]) b.box(s * 0.16, 0.20, -0.06, 0.045, 0.40, 0.070, { ...o, slot: SL.DARK, faces: "xXZz" });
 }
 
@@ -828,7 +840,7 @@ void crowdDrive(float seed, int fl, float scl) {
   }
   look /= wSum;
 
-  wp = iA.xyz; // danger and clearance always use the person's actual seat
+  wp = iA.xyz; // danger and clearance use this spectator's own row anchor
   // Each row shares some urgency. Keep the variation in translation between
   // adjacent seats small enough for people to keep their order. Flinches,
   // posture, arm drive and step length are independent for each spectator.
@@ -873,7 +885,10 @@ void crowdDrive(float seed, int fl, float scl) {
     }
     if (C.w < 0.004) continue;
     vec2 rel = wp.xz - C.xy;
-    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz), rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
+    float du = dot(rel, row.xz), perp = dot(rel, fwd.xz);
+    // Include both the seat and passing line, even halfway through the turn.
+    if (!openGround) perp -= clamp(perp, -${ROW_FORWARD}, ${SEAT_SETBACK});
+    float rr = sqrt(max(C.z * C.z - perp * perp, 0.0));
     if (rr < 0.1) continue;
     // On grass the path also goes 0.3 m uphill per metre sideways. If the
     // hazard is behind us that first step can otherwise run into the fire.
@@ -907,6 +922,10 @@ void crowdDrive(float seed, int fl, float scl) {
   // Past the end of the row they have left.
   gGone = max(gGone, smoothstep(0.0, 0.7, abs(iD.y + side * shift) - iD.z) * step(0.3, shift));
   run = smoothstep(0.04, 1.12, abs(speed));
+  // A fast start can reach full stride while still above the seat pan.
+  // Blend the rise and pivot over the first step, in either direction.
+  float stepOut = clamp(shift / 0.28, 0.0, 1.0);
+  if (!openGround && !wheels) run = min(run, stepOut);
   away = speed < 0.0 ? -1.0 : 1.0;
   duck *= 1.0 - run;
 
@@ -965,7 +984,8 @@ void crowdDrive(float seed, int fl, float scl) {
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
   seatRise = max(seatRise, max(alarmRise, 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
   float crouch = duck;
-  seatRise = max(seatRise, max(run, step(0.25, shift) * smoothstep(0.25, 0.7, shift)));
+  // Stay up while waiting in the row. Settle only back over one's own pan.
+  seatRise = max(seatRise, max(run, openGround ? smoothstep(0.25, 0.7, shift) : stepOut));
   if (wheels) { seatRise = 0.0; act *= 0.8; }
   float flagAction = (fl & ${F.FLAG}) != 0 ? (1.0 - still * 0.75) * (1.0 - afraid) * (1.0 - smoothstep(0.0, 0.6, gPut)) : 0.0;
   if (flagAction > 0.0) seatRise = max(seatRise, smoothstep(0.1, 0.3, excite));
@@ -1001,7 +1021,7 @@ void crowdDrive(float seed, int fl, float scl) {
 
   // ---- Trunk and legs. One set of numbers from sitting to standing, so that people get up.
   float hipSit = mode == 2 || mode == 3 ? 0.115 : (wheels ? 0.555 : 0.535) / scl;
-  float zStand = openGround ? 0.0 : 0.27 / scl, ground = openGround ? 1.0 : 0.0;
+  float zStand = openGround ? 0.0 : ${ROW_FORWARD} / scl, ground = openGround ? 1.0 : 0.0;
   float rising = sin(seatRise * 3.14159);
   float sway = sin(t * (0.45 + 0.4 * h1) + h2 * 20.0) * (1.0 - 0.7 * still);
   float bounce = act * seatRise * (0.5 + 0.5 * sin(t * (7.0 + 2.0 * h1) + h2 * 6.28)) * smoothstep(0.5, 1.1, excite);
@@ -1289,10 +1309,16 @@ void crowdDrive(float seed, int fl, float scl) {
   if (wheels) {
     // The chair turns out of its bay, holds its heading while stopped
     // across the front row and rolls backwards on its return.
-    gTurn = -side * 1.570796 * smoothstep(0.0, 0.26, shift) - (bodyYaw - yaw);
+    gTurn = -side * 1.570796 * smoothstep(0.0, ${TURN_END}, shift) - (bodyYaw - yaw);
+    // Clear the next riser with the rear tyre first. Wait for the footrest
+    // to swing past the front wall before completing standWheelAdvance.
+    gMove += fwd * (${TURN_LEAD} * smoothstep(0.04, 0.115, shift)
+                  + ${(ROW_FORWARD - TURN_LEAD).toFixed(4)} * smoothstep(${TURN_MID}, ${TURN_END}, shift));
     gWheel = shift / 0.302;
   }
   if (!openGround && !wheels) {
+    float seated = ${SEAT_SETBACK} * (1.0 - seatRise) / scl;
+    gHip.z -= seated; gAnkL.z -= seated; gAnkR.z -= seated;
     // Tuck the elbows as people file across the seats. The step delays
     // differ, so their shoulders are closest while turning and stopping.
     float file = smoothstep(0.01, 0.31, shift);
@@ -1968,7 +1994,6 @@ diffuseColor.a = vShade.w * body * mix(1.0, 0.72, max(along, 0.0));`);
 // ---------------------------------------------------------------------------
 // Who sits where
 // ---------------------------------------------------------------------------
-const STEP_H = 0.49, STEP_D = 1.06;
 const BLOCK_COLS = 18;  // 11.4 m: one aisle per block, so blocks start and end at the same place in every bay
 const CELL_COLS = 9, CELL_ROWS = 4;
 
@@ -2122,7 +2147,7 @@ function peopleStand(v, def, seed, covered) {
   }
   for (let i = 0; i < tiers; i++) {
     const rowSeat = pack(i % 4 === 0 ? 0x962e29 : i % 4 === 2 ? 0x42505e : 0x2e3b48);
-    const y = v.base[1] + (i + 1) * STEP_H, z = (i + 0.56) * STEP_D;
+    const y = v.base[1] + (i + 1) * STEP_H, z = (i + ROW_ORIGIN) * STEP_D;
     let left = 0, group = 0, size = 0, family = false;
     for (let j = 0; j < cols; j++) {
       if (j % 18 === 5 || j % 18 === 6) { left = 0; continue; }
@@ -2137,7 +2162,7 @@ function peopleStand(v, def, seed, covered) {
         left = 0;
         continue;
       }
-      seats.push({ x, y: (i + 1) * STEP_H, z });
+      seats.push({ x, y: (i + 1) * STEP_H, z: z + SEAT_SETBACK });
       if (left <= 0) {
         size = left = 1 + Math.floor(rnd() * rnd() * 5);
         group = rnd();
@@ -2306,8 +2331,9 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCr
       q.x = p.x; q.z = panic ? p.z : p.y; q.radius = panic ? p.w : p.z;
       q.panic = panic; q.amount = panic ? k.x : p.w; q.age = k.y;
       q.span = i >= 6 ? 6.2 : 3.4;
-      q.range = panic ? p.w : q.span * p.z + 0.5;
+      q.range = panic ? p.w : q.span * p.z + 0.5 + SEAT_SETBACK;
       q.travel = panic ? Math.min(p.w * 0.25, 6.4) : 1.05 * p.z + 0.2;
+      q.fixedTravel = panic ? Math.min(p.w * 0.16, 6.4) : q.travel;
     }
     return count ? moved : null;
   }
@@ -2332,21 +2358,24 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCr
       if (d2 >= q.range * q.range || Math.abs(a[o+1] - q.height) > 2.8) continue;
       // People in the same venue share their row direction.
       if (yaw !== a[o+3]) { yaw = a[o+3]; c = Math.cos(yaw); s = Math.sin(yaw); }
-      const along = dz * s - dx * c, across = dx * s + dz * c, l = Math.abs(along), w = Math.abs(across);
+      const along = dz * s - dx * c, open = (a[o+6] & 2) !== 0, l = Math.abs(along);
+      let across = dx * s + dz * c;
+      if (!open && !q.panic) across -= Math.max(-ROW_FORWARD, Math.min(SEAT_SETBACK, across));
+      const w = Math.abs(across);
       let distance;
       if (q.panic) {
         if (w >= 11) continue;
         const d = Math.sqrt(d2), row = beat(w * 0.337 + l * 0.017);
-        const reach = q.travel * (1 - d / q.radius) * (1 - ease((w - 4) / 7));
+        const reach = (open ? q.travel : q.fixedTravel) * (1 - d / q.radius) * (1 - ease((w - 4) / 7));
         const seed = Math.fround(a[o+4] * Math.fround(41.37));
-        const ready = 0.58 + 0.52 * row + (seed - Math.floor(seed) - 0.5) * 0.15 / Math.max(1, reach);
+        const ready = 0.58 + 0.52 * row + (seed - Math.floor(seed) - 0.5) * (open ? 0.15 : 0.062) / Math.max(1, reach);
         const elapsed = q.age - Math.max(0, d - 6) / 15 - ready;
         distance = reach * ease((q.amount - 0.065 - 0.12 * row) / 0.73) * ease(elapsed / (0.51 + reach / (3.95 - 1.72 * row)));
       } else {
         if (w >= q.radius) continue;
         let r = Math.sqrt(q.radius * q.radius - w * w);
         if (r < 0.1) continue;
-        if ((a[o+6] & 2) && Number.isFinite(q.height) && across > 0)
+        if (open && Number.isFinite(q.height) && across > 0)
           r = (0.30 * across + Math.sqrt(r * r + 0.09 * q.radius * q.radius)) / 1.09;
         const full = (r * 1.05 + 0.2) * Math.max(0, 1 - l / (q.span * r + 0.5));
         const row = beat(across * 0.381), seed = Math.fround(a[o+4] * Math.fround(17.93));
@@ -2361,6 +2390,9 @@ function createStandView({ uCrowdZone, uCrowdZoneK, uCrowdClear, uCrowdEvac, uCr
       const slope = a[o+15], u = Math.floor(slope / 4096);
       point.x -= s * shift * 0.30; point.z -= c * shift * 0.30;
       point.y += shift * (side * (u / 2047.5 - 1) + 0.30 * ((slope - u * 4096) / 2047.5 - 1));
+    } else if (a[o+6] & F.WHEELS) {
+      const advance = standWheelAdvance(shift);
+      point.x += s * advance; point.z += c * advance;
     }
     return point;
   }
@@ -3080,14 +3112,23 @@ function standStairs(parent, def, r, f) {
   for (const x of standAisles(def.L)) {
     for (let row = 0; row < tiers; row++) {
       const y = (row + 1) * STEP_H, z = row * STEP_D;
-      if (row > 0) {
-        detail.block(x, y - 0.34, z - 0.25, 1.19, 0.296, 0.52, 0x707778);
-        detail.block(x, y - 0.21, z - 0.49, 1.16, 0.039, 0.038, 0xcbb88b);
+      // Flush stripes across the through path. Leave a level landing in
+      // front of each row, including the full rolling width at row zero.
+      detail.block(x, y - 0.015, z + 0.03, 1.16, 0.032, 0.06, 0xdbc995);
+      if (row === 0) continue;
+      const depth = row === 1 ? 0.30 : 0.34;
+      detail.block(x, y - 0.34, z - depth / 2, 1.19, 0.296, depth, 0x707778);
+      detail.block(x, y - 0.21, z - depth + 0.02, 1.16, 0.039, 0.038, 0xcbb88b);
+      // Handholds above each rise follow the same rake as the stairway.
+      // An unbroken rail would fence off the landings from the seat rows.
+      const grip = row === 1 ? 0.19 : 0.26, post = grip - 0.02;
+      for (const side of [-1, 1]) {
+        const ax = x + 0.55 * side, top = y + 0.93, rise = STEP_H / STEP_D;
+        detail.beam(ax, y - 0.20, z - post, ax, top - post * rise, z - post, 0.026, steel, 5);
+        detail.beam(ax, y, z, ax, top, z, 0.026, steel, 5);
+        detail.beam(ax, top - grip * rise, z - grip, ax, top, z, 0.035, steel, 5);
       }
-      detail.block(x, y + 0.015, z + 0.018, 1.16, 0.035, 0.06, 0xdbc995);
-      for (const side of [-1, 1]) detail.beam(x + 0.55 * side, y, z, x + 0.55 * side, y + 0.93, z, 0.026, steel, 5);
     }
-    for (const side of [-1, 1]) detail.beam(x + 0.55 * side, STEP_H + 0.93, 0, x + 0.55 * side, tiers * STEP_H + 0.93, (tiers - 1) * STEP_D, 0.038, steel);
   }
   detail.build("Terrace stair nosings and balustrades");
   parent.add(local);

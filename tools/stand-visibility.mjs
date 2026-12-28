@@ -10,7 +10,8 @@ export async function checkStandView(probe, source) {
   for (let i = 0; i < n; i++) {
     const o = i * rec, yaw = Math.floor(i / 24) * 0.81, s = Math.sin(yaw), c = Math.cos(yaw);
     const l = (i % 24 - 11.5) * 0.65, w = (i % 7 - 3.25) * 1.48;
-    a.set([w*s - l*c, (i % 5) * 0.49, w*c + l*s, yaw, (i * 0.618 + 0.723) % 1, 0, 4 + i % 4, 1], o);
+    const flags = (4 + i % 4) | (i % 24 === 8 ? 8192 : 0); // one turning wheelchair per orientation
+    a.set([w*s - l*c, (i % 5) * 0.49, w*c + l*s, yaw, (i * 0.618 + 0.723) % 1, 0, flags, 1], o);
     a[o+14] = 60;
     a[o+15] = (i % 2 ? 1150 : 2970) * 4096 + 2450; // slopes along and across the row
   }
@@ -19,7 +20,7 @@ export async function checkStandView(probe, source) {
     for (let i = 0; i < n; i++) values.set(a.subarray(i*rec + start, i*rec + start + 4), i*4);
     shift.set(name, values);
   }
-  let moved = 0, sideError = 0, seatError = 0, groundError = 0, outsideCell = 0;
+  let moved = 0, sideError = 0, seatError = 0, groundError = 0, chairError = 0, outsideCell = 0;
   const check = () => {
     for (const [name, { value }] of Object.entries(u)) value.forEach((v, k) => shift.uniform(name + "[" + k + "]", ...v.toArray()));
     const locate = view.begin(), gpu = shift.sample(31);
@@ -30,6 +31,7 @@ export async function checkStandView(probe, source) {
       const dz = (p ? p.z : a[o+2]) - gpu[j+2], error = Math.hypot(dx, dy, dz);
       sideError = Math.max(sideError, Math.abs(dz * Math.sin(a[o+3]) - dx * Math.cos(a[o+3])));
       if (a[o+6] & 2) groundError = Math.max(groundError, error);
+      else if (a[o+6] & 8192) chairError = Math.max(chairError, error);
       else seatError = Math.max(seatError, error);
       const travel = Math.hypot(gpu[j] - a[o], gpu[j+1] - a[o+1], gpu[j+2] - a[o+2]);
       if (travel > view.margin(a[o], a[o+2], 0) + 0.271) outsideCell++;
@@ -53,7 +55,7 @@ export async function checkStandView(probe, source) {
   for (const { value } of Object.values(u)) for (const v of value) v.set(0, 0, 0, 0);
   check();
   const shot = await trackingShot();
-  return { moved, sideError, seatError, groundError, outsideCell, restored: !view.begin(), shot };
+  return { moved, sideError, seatError, groundError, chairError, outsideCell, restored: !view.begin(), shot };
 }
 
 // Same front row and lens as the close tracking shot. Read the records
