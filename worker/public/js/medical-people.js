@@ -258,7 +258,21 @@ export class Person {
       h.miss = h.on ? armTo(Q, i ? -1 : 1, this.x, this.y, this.z, this.yaw, this.scale, h.at[0], h.at[1], h.at[2], h.twist) : 0;
       if (h.t < 1) h.t = Math.min(1, h.t + dt / h.d);
       const k = ease(h.t), fold = h.t < 1 ? Math.sin(Math.PI * k) * clamp(Math.abs(before(Q[A[0]]) - before(h.from[0])) - 0.35, 0, 0.8) * clamp(1.6 - h.from[2] - Math.max(0, Q[A[2]]) * 0.5, 0, 1) : 0; // up along the body and then out, not in one stiff arc
-      for (let c = 0; c < 4; c++) { const e = A[c]; const f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]); P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q; if (c === 0) P[e] = Math.max(P[e], -1.05); else if (c === 2) P[e] = Math.min(P[e], 2.55); if (!snap) { const most = (c === 2 ? 13 : 10) * dt, d = c === 1 || c === 2 ? P[e] - h.now[c] : wrap(P[e] - h.now[c]); if (Math.abs(d) > most) P[e] = h.now[c] + Math.sign(d) * most; } h.now[c] = P[e]; } // an elbow that has to change sides swings over
+      // When the open hand clears the hoop, shoulder roll and swing
+      // turn together. Leave some speed in reserve for the moving torso.
+      const rate = h.fn?.turnRate ?? 10;
+      for (let c = 0; c < 4; c++) {
+        const e = A[c], f = c ? h.from[c] : before(h.from[c]), q = c ? Q[e] : before(Q[e]);
+        P[e] = h.t < 1 ? f + (q - f) * k + (c === 2 ? fold : c === 0 ? -0.45 * fold : 0) : q;
+        if (c === 0) P[e] = Math.max(P[e], -1.05);
+        else if (c === 2) P[e] = Math.min(P[e], 2.55);
+        if (!snap) {
+          const most = (c === 2 ? 13 : rate) * dt, delta = P[e] - h.now[c];
+          const step = c === 1 || c === 2 ? delta : wrap(delta);
+          if (Math.abs(step) > most) P[e] = h.now[c] + Math.sign(step) * most;
+        }
+        h.now[c] = P[e];
+      }
     }
     room.out(this);
   }

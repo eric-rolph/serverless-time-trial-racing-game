@@ -9,6 +9,8 @@ const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const aim = new Float64Array(3);
 const goal = new Float64Array(5);
+// Settle against the round of a padded shoulder from below the hoop.
+const SHOULDER = [1.4, 0.95, -0.12, -0.2, -0.1];
 // Rest the fingers against the leg, leaving the thumb open beside it.
 const SUPPORT = [HANDS.FLAT[0], HANDS.FLAT[1], 0.03, -0.06, -0.47];
 
@@ -316,6 +318,7 @@ export function glovePose(p, i, shape, center, body, scene) {
       goal[4] = -0.32;
     }
   }
+  else if (shape === "SHOULDER") goal.set(SHOULDER);
   else if (shape === "SUPPORT") goal.set(SUPPORT);
   else goal.set(HANDS[shape] ?? HANDS.LOOSE);
 

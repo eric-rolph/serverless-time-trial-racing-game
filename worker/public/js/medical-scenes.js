@@ -378,7 +378,14 @@ function lift(S, k) {
   const lowHandle = bank && handle[1] - S.ground(0.96, 0.433) < 1.27 * a.scale;
   const reachAcross = lowHandle && handle[0] < 0.31;
   const man = (p, x, z, behind, before, byWall = false) => {
-    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2, out = dz => S.onCar(s * 0.461, 0.925, z + dz);
+    const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2;
+    // On the high side, lead with the rear elbow through the narrow
+    // gap beside the hoop. The front hand follows in a wider arc.
+    const out = dz => {
+      const target = S.onCar(s * 0.461, 0.925, z + dz);
+      if (s > 0 && farBank) target.turnRate = dz < 0 ? 8 : 9.5;
+      return target;
+    };
     // On a bank, stand nearer the hip end of the board. Turn towards
     // the handle and take the shin a little farther down with an open hand.
     const downhill = front && !byWall && (S.ground(x, z) < -0.07 || s > 0 && shallow);
@@ -759,7 +766,7 @@ function helpedOut(S, k) {
     p.besideSill = s < 0;
     const r = s > 0 ? R : L, f = 1 - r;
     p.at(s * 0.92, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: 0.90 }).look(watch(S));
-    p.hand(r, S.on(AT.CHEST, s > 0 ? 0.18 : -0.173, s > 0 ? 0.195 : 0.20, s > 0 ? 0.019 : 0.01), 0, "FLAT");
+    p.hand(r, S.on(AT.CHEST, s > 0 ? 0.18 : -0.173, s > 0 ? 0.195 : 0.20, s > 0 ? 0.019 : 0.01), 0, s > 0 ? "SHOULDER" : "FLAT");
     // Keep the near elbow tucked as the shoulder comes up. Flaring it
     // here drives the doctor back from both handholds.
     p.hand(f, s > 0 ? S.onCar(0.355, 0.764, -0.018) : S.onCar(-0.313, 0.801, 0.2), 0, "RAIL", s > 0 ? 0.02 : 0.35);
