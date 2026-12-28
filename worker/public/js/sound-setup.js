@@ -124,7 +124,10 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   let preview = false, unavailable = false;
   function creditState() {
     if (!play) return;
-    const menu = sound.scene === "menu" && (sound.score === "setup" || sound.score === "menu") && !score?.serious;
+    // Opening Setup holds the simulation before the dialog opens. Only a
+    // pre-session hold has the menu/setup cue. A paused race has neither.
+    const menu = (sound.scene === "menu" || sound.scene === "pause") &&
+      (sound.score === "setup" || sound.score === "menu") && !score?.serious;
     const here = menu && credits.open && $("config").open && (!$("soundPanel").hidden || $("config").classList.contains("searching")) &&
       credits.getClientRects().length > 0;
     play.disabled = !here || !wanted();

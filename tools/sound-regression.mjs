@@ -273,6 +273,17 @@ try {
   await page.click("#btnSetup");
   await page.click("#soundTab");
   await showAll();
+  // Setup holds the simulation even when entered directly from the menu.
+  // The credit preview must be reachable there and stop on tab change.
+  await page.waitForFunction(() => !document.querySelector("#playCredits").disabled);
+  const vocal = page.waitForResponse(r => r.url().endsWith("/score/credits.mp3"));
+  await page.click("#playCredits");
+  assert.ok((await vocal).ok());
+  assert.equal(await page.getAttribute("#playCredits", "aria-pressed"), "true");
+  await page.click("#assistsTab");
+  await page.waitForFunction(() => document.querySelector("#playCredits").getAttribute("aria-pressed") === "false");
+  await page.click("#soundTab");
+  await showAll();
   assert.equal(await page.isChecked("#replayMusic"), false);
   await page.check("#replayMusic");
   await page.uncheck("#musicOn");
