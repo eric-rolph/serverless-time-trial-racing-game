@@ -6,6 +6,7 @@ import { FIELD } from "../public/js/field-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
 import { CAR_FIELDS } from "../public/js/rival-loops.js";
 import { SoundBarriers } from "../public/js/field-sound.js";
+import { HeldValue, leadChange } from "../public/js/crowd-react.js";
 
 const centre = { x: 0, y: 0, z: 0 };
 const stand = x => ({ x, y: 1, z: 0, rx: 0, rz: 1, fx: Math.sign(x), fz: 0, halfL: 22, depth: 8 });
@@ -411,6 +412,67 @@ describe("trackside positions and priority", () => {
     a.setMix({ crowd: 0 });
     expect(f.shots.length).toBe(0);
   });
+});
+
+describe("public address at the front of the race", () => {
+  it("announces a sustained loss once, without a second crowd reaction or a second call on regaining first", async () => {
+    const { a, f, warm, words, played } = stage();
+    await warm();
+    a.setScene("drive");
+    const held = new HeldValue(.8);
+    const sample = (key, time) => {
+      const change = leadChange(held, key, time, false);
+      if (change) f.event("change", centre);
+      return change;
+    };
+    expect(sample("__player__", 0)).toBeNull();
+    sample("A", 1); sample("__player__", 1.4); // side-by-side flicker
+    sample("A", 2); sample("B", 2.7);
+    expect(sample("B", 3.4)).toBeNull();
+    expect(words()).toHaveLength(0);
+    const before = played.length;
+    expect(sample("B", 3.6)).toBe("loss");
+    expect(played.length).toBe(before + 1);
+    expect(words().map(v => v.id)).toEqual(["v_booth_change"]);
+    expect(sample("B", 4.6)).toBeNull();
+    sample("__player__", 5);
+    expect(sample("__player__", 6)).toBeNull();
+    expect(played.length).toBe(before + 1);
+  });
+
+  it("drops a pass interrupted by a quiet interval, and still reports a later rival swap", () => {
+    const held = new HeldValue(.8);
+    held.reset("__player__");
+    leadChange(held, "A", 1, false);
+    leadChange(held, "A", 1.4, true);
+    expect(leadChange(held, "A", 2.1, false)).toBeNull();
+    expect(leadChange(held, "A", 20, false)).toBeNull();
+    leadChange(held, "B", 21, false);
+    expect(leadChange(held, "B", 22, false)).toBe("rivals");
+    leadChange(held, "", 23, false);
+    expect(leadChange(held, "C", 24, false)).toBeNull();
+  });
+
+  it.each(["radio", "pause", "replay", "hush", "crowd off", "engineer off", "spotter only"])(
+    "does not queue an announcement through %s", async reason => {
+      const { a, f, frame, warm, words } = stage();
+      await warm();
+      a.setScene("drive");
+      if (reason === "radio") a.setRadioDuck(true);
+      if (reason === "pause" || reason === "replay") a.setScene(reason);
+      if (reason === "hush") a._crowdMood.hush = 1;
+      if (reason === "crowd off") a.setMix({ crowd: 0 });
+      if (reason === "engineer off") a.setMix({ engineer: 0 });
+      if (reason === "spotter only") f.full = false;
+      f.sync();
+      f.event("change", centre);
+      expect(words()).toHaveLength(0);
+      a.setRadioDuck(false);
+      a.setScene("drive"); a.setMix({ crowd: 1, engineer: 1 });
+      f.full = true; a._crowdMood.hush = 0;
+      frame(null, 30);
+      expect(words()).toHaveLength(0);
+    });
 });
 
 describe("nearby engines", () => {
