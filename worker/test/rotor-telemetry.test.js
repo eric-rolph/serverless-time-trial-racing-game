@@ -10,7 +10,7 @@ describe("Pressure and rotor heat for brake audio", () => {
     const r=new RotorTelemetry();
     let actual=0;
     for(const demand of [1,1,1,.71,.8,.1,0,0,.8,1,.7,0,...new Array(53).fill(0)]){
-      const pedal=demand*(0.68+0.32*demand);
+      const pedal=demand*(.68+.32*demand-.086*Math.max(0,1-2*demand)**2);
       for(let sub=0;sub<4;sub++) {
         const tau=pedal>=actual?.015:.010;
         actual+=dt/4/(tau+dt/4)*(pedal-actual);

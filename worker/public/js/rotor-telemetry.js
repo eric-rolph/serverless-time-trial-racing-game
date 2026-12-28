@@ -1,6 +1,8 @@
 // Read-only brake audio telemetry. Work in simulation order, once per
 // accepted 400 Hz input, so the audio frame rate cannot change pad work.
 // The public car exposes spin angle. Prefer direct measurements where present.
+import { brakeTarget } from "./brake-reference.js";
+
 const TAU = 2 * Math.PI;
 const clip = x => Math.min(1, Math.max(0, x));
 export const discHeat = c => clip((c-85)/860);
@@ -65,7 +67,7 @@ export class RotorTelemetry {
   step(sim, spin, contact, dt, demand, speed, along, wet, bias, gas) {
     const e=sim?.e, prev=this.pressure;
     const raw=clip(demand);
-    const pedal=raw*(0.68+0.32*raw);
+    const pedal=brakeTarget(raw);
     // Four equal implicit substeps per 400 Hz tick. Also compute mean clamp
     // pressure over the tick so the first frame doesn't get full pad work.
     const k=1/(1+.25*dt/(pedal>=prev?.015:.010)), k2=k*k;

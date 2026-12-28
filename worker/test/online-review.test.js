@@ -72,11 +72,11 @@ describe("private online review", () => {
     await expect(importReview(file({ ...old, v: 57 }), old.event)).rejects.toThrow(/revision/);
   }, 45000);
 
-  it("regenerates an unmodified revision 2 checkpoint on kernel 28610c69", async () => {
+  it("regenerates an unmodified revision 2 checkpoint on the current kernel", async () => {
     const race = start(await mixed(2)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
-    expect(log.stamp).toBe("2:801/8fa0fceaa5150c3a/4ce15ee2ea6c300f/5c6b18874e96aa4e/4292e6f17ac7f678/0/0/0/0/0/0/1/1/1/1/-5t.0.-266.18hy.0.o/3h.0.18.17un.j.0//");
+    expect(log.stamp).toBe("2:801/8fa0fceaa5150c3a/4ce15ee2ea6c300f/512c0c7d3adc33cc/834e92965299fcec/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//");
     expect(log.checksum).toBe("e242bb33dccd0305");
     const playback = await replayReview(await importReview(file(log), event), await mixed(2));
     expect(playback.inputsAt(801)).toEqual([go, park]);
@@ -85,21 +85,21 @@ describe("private online review", () => {
     await expect(importReview(file({ ...log, ...packed(original.slice(0, 6) + "\x40" + original.slice(7)) }), event)).rejects.toThrow();
   });
 
-  it("preserves the one-lap revision 3 checksum, stamp and file shape on kernel 28610c69", async () => {
+  it("preserves the one-lap revision 3 checksum, stamp and file shape on the current kernel", async () => {
     const race = start(await mixed(3)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
     expect(log.v).toBe(3);
     expect(log).not.toHaveProperty("laps");
     expect(log.checksum).toBe("e242bb33dccd0305");
-    expect(log.stamp).toBe("3:801/26mptam6pzyuy/16377xpc45uz3/1elfjojp78ifi/10g2nx60pap2w/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5t.0.-266.18hy.0.o/3h.0.18.17un.j.0//");
+    expect(log.stamp).toBe("3:801/26mptam6pzyuy/16377xpc45uz3/18fs81z2riyto/1zvvax0kwt7u4/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//");
     const playback = await replayReview(await importReview(file(log), event), await mixed(3));
     expect(playback.inputsAt(801)).toEqual([go, park]);
     await expect(importReview(file({ ...log, laps: 3 }), event)).rejects.toThrow();
     await expect(importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event)).rejects.toThrow(/192/);
   });
 
-  it("reads revision 4 three-lap pedal requests and stamps on kernel 28610c69", async () => {
+  it("reads revision 4 three-lap pedal requests and stamps on the current kernel", async () => {
     const race = start(await duel(4)), tape = new OnlineTape(race);
     const pair = [{ ...go, steer: 17, flags: 192 }, park];
     drive(tape, 801, pair);

@@ -5,7 +5,7 @@
 // warm new tyres. Read them through the functions at the end (no allocation).
 
 /** SHA-256 of the kernel these numbers were measured in. */
-export const KERNEL = "b9098b1277ffba6ff1310dcceece527ff82c1b1aa536375a1270523210db946a";
+export const KERNEL = "0decbe14c392bfec30d6064e2bad0f44ef9ecbacb3dab2ea19c75ab2272989f8";
 export const SPEED_STEP = 5;
 
 export const CAR = Object.freeze({
@@ -41,13 +41,13 @@ export const COAST = [1.26, 1.26, 1.26, 1.7, 2.07, 2.08, 2.06, 2.24, 2.5, 2.84, 
 /** Straight-line braking with a careful foot, wheels just short of locking. */
 export const BRAKING = {
   dry: [14.26, 14.26, 14.54, 15.57, 17.06, 18.56, 20.65, 23.24, 26.18, 29.23, 30.93, 32.54, 34.51, 35.8, 35.96, 35.96, 35.96, 35.96],
-  wet: [9.99, 9.99, 10.56, 11.56, 12.67, 13.7, 14.58, 15.5, 17.62, 18.71, 19.52, 22.64, 21.73, 24.12, 26.14, 26.14, 26.14, 26.14],
+  wet: [9.99, 9.99, 10.56, 11.56, 12.67, 13.71, 14.58, 15.5, 17.6, 18.7, 19.54, 22.63, 21.74, 24.12, 26.13, 26.13, 26.13, 26.13],
 };
 /** The brake pedal (0..1) of those stops: with more the front wheels lock. It falls
  *  with the speed, because the downforce goes. */
 export const BRAKE_PEDAL = {
   dry: [0.66, 0.66, 0.67, 0.69, 0.72, 0.74, 0.8, 0.85, 0.92, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-  wet: [0.47, 0.47, 0.49, 0.51, 0.54, 0.56, 0.57, 0.57, 0.64, 0.64, 0.63, 0.72, 0.64, 0.71, 0.74, 0.74, 0.74, 0.74],
+  wet: [0.48, 0.48, 0.49, 0.51, 0.54, 0.56, 0.57, 0.57, 0.64, 0.64, 0.63, 0.72, 0.64, 0.71, 0.74, 0.74, 0.74, 0.74],
 };
 /** Highest cornering acceleration at a held speed. */
 export const LATERAL = {
