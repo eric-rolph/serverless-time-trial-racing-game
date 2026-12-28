@@ -9856,7 +9856,12 @@ function drawRaceReplayFrame(now, dtMs) {
     wm.quaternion.copy(car.quaternion);
     if (corner || i < 2) wm.rotateY(corner?.steer ?? p.steer * 0.42);
     wm.rotateX(corner?.spin ?? p.wSpin);
-    wm.position.toArray(_rrFxState.wheels[i].pos);
+    const tyre = _rrFxState.wheels[i];
+    wm.position.toArray(tyre.pos);
+    tyre.compression = corner?.compression ?? 0;
+    tyre.load = corner?.load ?? 0;
+    tyre.slipAngle = corner?.slipAngle ?? 0;
+    tyre.slipRatio = corner?.slipRatio ?? 0;
     _wheelLocals[i].copy(wm.position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -9906,6 +9911,9 @@ function drawRaceReplayFrame(now, dtMs) {
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
+  _rrFx.gear = p.gear;
+  _rrFx.brake = motion?.brake ?? 0;
+  _rrFx.throttle = motion?.throttle ?? 0;
   _rrFx.sim = _rrAudioSim;
   effects.update(_rrFx);
 

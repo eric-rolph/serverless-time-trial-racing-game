@@ -30,6 +30,7 @@ beforeEach(() => {
   fx.setWorld({ ground });
   car.position.set(...pos);
   camera.position.set(0, 3, -6);
+  state.linVel = [0, 0, 70];
   for (const wheel of state.wheels) wheel.compression = 0.05;
   let seed = 3;
   vi.spyOn(Math, "random").mockImplementation(() => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296));
@@ -42,6 +43,47 @@ function step(hz, options) {
 }
 
 describe.each([30, 60, 144])("contact effects at %i Hz", (hz) => {
+  it("sees a loaded skid point below bump-stop travel and quenches visible chips in rain", () => {
+    // Practice lap at the end of a fast straight. Rear tyres also deflect,
+    // so the skid point can be at the road with 90 mm of suspension travel.
+    const count = wetness => {
+      fx.reset();
+      spawn.mockClear();
+      car.position.y = .209;
+      for (let i = 2; i < 4; i++) state.wheels[i].compression = .090;
+      for (let i = 0; i < hz; i++) step(hz, { wetness });
+      expect(fx.plankContact).toBeCloseTo(2 / 3);
+      expect(fx._plankPos.z).toBeLessThan(0);
+      return spawn.mock.calls.length;
+    };
+    const dry = count(0), wet = count(1);
+    expect(dry).toBeGreaterThanOrEqual(15);
+    expect(dry).toBeLessThanOrEqual(16);
+    expect(wet).toBeLessThan(dry);
+    expect(wet).toBeGreaterThan(0);
+    step(hz, { frozen: true });
+    expect(fx.plankContact).toBe(0);
+  });
+
+  it("rejects soft ground, wheel lift, vertical motion and a suspended floor", () => {
+    car.position.y = .205;
+    for (const wheel of state.wheels) wheel.compression = .095;
+    fx.setWorld({ ground, roadEdge: () => 1.4 });
+    for (let i = 0; i < hz; i++) step(hz);
+    fx.setWorld({ ground });
+    for (let i = 0; i < hz; i++) {
+      step(hz, { offTrack: true });
+      step(hz, { sim: { tireLoad: i => i % 2 ? 0 : 12000 } });
+    }
+    state.linVel = [0, 70, 0];
+    for (let i = 0; i < hz; i++) step(hz);
+    state.linVel = [0, 0, 70];
+    car.position.y = .23;
+    for (let i = 0; i < hz; i++) step(hz);
+    expect(fx.plankContact).toBe(0);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it("stays clear on a fast straight, with four rivals and a single loaded outside tyre", () => {
     const rivals = [1, 2, 3, 4].map(id => ({ id, pos: [0, 0.3, id * 10], v: 70, gear: 6 }));
     for (const wheel of state.wheels) wheel.compression = 0.08;
@@ -112,6 +154,11 @@ describe.each([30, 60, 144])("contact effects at %i Hz", (hz) => {
     }
     expect(spawn.mock.calls.length).toBeLessThanOrEqual(130);
   });
+});
+
+it("sizes a hot chip against the active render target", () => {
+  fx._sparkMesh.onBeforeRender({ getCurrentViewport: v => v.set(8, 16, 640, 360) });
+  expect(fx._sparkMat.uniforms.uInvViewport.value.toArray()).toEqual([1 / 640, 1 / 360]);
 });
 
 it("shortens a trackside view of the same chip and holds the exposure through a pause", () => {
