@@ -216,7 +216,9 @@ const FLAG_SHIFT_DOWN = 4;
 
 // A downshift from first is a direction change. Keep the existing gearbox
 // bits and log format. Never request R from braking or the automatic shifter.
-export const canSelectReverse = (gear, speed, throttle) => gear === 1 && Math.abs(speed) < 1 && throttle < .001;
+// Allow the small roll on a grade in either direction.
+export const canChangeDirection = (gear, speed, throttle) =>
+  (gear === 0 || gear === 1) && Math.abs(speed) < 1 && throttle < .001;
 
 // In reverse driven wheels spin with negative slip, outside forward TC.
 // Feather a held button for low-speed manoeuvres. A pedal or analogue
@@ -406,7 +408,7 @@ export class Input {
     this.brakeHelp?.reset();
     this.drsOn = this.drsHeld = false;
     this.cornerUse = 0;
-    this.blockReverse = false;
+    this.blockReverse = this.blockFirst = false;
     this.autoPulseBits = this.autoPulseT = this.autoCooldown = 0;
     this.autoUpHoldT = 0;
     this.autoDownHoldT = 0;
@@ -1688,12 +1690,15 @@ export class Input {
     }
     let shiftBits = manual | this.autoShiftBits(dtSec, out.brake, autoRearLon, autoSpeed);
     if (!(manual & FLAG_SHIFT_DOWN)) this.blockReverse = false;
-    if ((shiftBits & FLAG_SHIFT_DOWN) && simState) {
-      // A paddle held on the approach must be released before it can
-      // request reverse, even if it was first pressed in a higher gear.
-      const gear = this.simGear();
-      if (!canSelectReverse(gear, autoSpeed, out.throttle) || (manual & FLAG_SHIFT_UP)) this.blockReverse = true;
+    if (!(manual & FLAG_SHIFT_UP)) this.blockFirst = false;
+    if (shiftBits && simState) {
+      // Don't carry a paddle across a direction change. A refused
+      // request must be released before it can be made again at rest.
+      const gear = this.simGear(), ready = canChangeDirection(gear, autoSpeed, out.throttle);
+      if ((manual & FLAG_SHIFT_DOWN) && (!ready || gear !== 1 || (manual & FLAG_SHIFT_UP))) this.blockReverse = true;
+      if ((manual & FLAG_SHIFT_UP) && (!ready || gear !== 0 || (manual & FLAG_SHIFT_DOWN))) this.blockFirst = true;
       if (gear === 1 && (this.blockReverse || !(manual & FLAG_SHIFT_DOWN))) shiftBits &= ~FLAG_SHIFT_DOWN;
+      if (gear === 0 && (this.blockFirst || !(manual & FLAG_SHIFT_UP))) shiftBits &= ~FLAG_SHIFT_UP;
     }
     out.shiftUp = (shiftBits & FLAG_SHIFT_UP) !== 0;
     out.shiftDown = (shiftBits & FLAG_SHIFT_DOWN) !== 0;

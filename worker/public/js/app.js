@@ -18,7 +18,7 @@ import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
 import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
 import { setupBrakePreview } from "./brake-preview.js";
-import { Input, canSelectReverse, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
+import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
 import { WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
@@ -4218,9 +4218,11 @@ const shiftModeLabel = () =>
 function directionHint(reverse) {
   const device = input.device, action = reverse ? "shiftUp" : "shiftDown";
   const target = reverse ? "1" : "R";
-  if (device === "touch") return "Tap " + target;
+  const held = reverse ? input.blockFirst : input.blockReverse;
+  if (device === "touch") return held ? "Lift finger" : "Tap " + target;
   const button = device === "wheel" && input.cal?.[action] ? (reverse ? "+" : "−")
     : input.bindings.label(action, { device }) || input.bindings.label(action);
+  if (held) return button ? "Release " + button : "Release";
   return button ? button + " → " + target : reverse ? "Gear up" : "Gear down";
 }
 
@@ -12474,7 +12476,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       rpmBarEl.style.display = "block";
     }
     const reverse = gearNow === 0;
-    const ready = !viewer && !idle && canSelectReverse(gearNow, curr.speed, lastThrottle);
+    const ready = !viewer && !idle && canChangeDirection(gearNow, curr.speed, lastThrottle);
     if (!viewer) input.touch.direction(reverse, ready);
     gearEl.classList.toggle("reverse", reverse);
     const gearTxt = gearLabel(gearNow);
@@ -12499,7 +12501,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         hudArcDrsEl.style.strokeDashoffset = String(100 - drsStep);
       }
     }
-    const mode = viewer ? "Replay" : ready || reverse ? directionHint(reverse) : shiftModeLabel();
+    const mode = viewer ? "Replay" : ready ? directionHint(reverse)
+      : reverse ? (curr.speed >= 1 ? "Brake first" : "Lift gas") : shiftModeLabel();
     if (shiftModeEl.textContent !== mode) shiftModeEl.textContent = mode;
   }
 

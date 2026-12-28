@@ -56,6 +56,7 @@ const STYLE = `#race #touchPad{position:absolute;inset:0;display:none;pointer-ev
 #touchPad .tcKeys{position:absolute;right:var(--r);bottom:calc(var(--b) + 134px);display:flex;gap:8px;pointer-events:none}
 #touchPad .tcKeys button{pointer-events:auto;box-sizing:border-box;width:72px;height:48px;padding:0;border:1px solid #ffffff4d;border-radius:10px;background:#09101dc9;color:#fff;font:700 14px/1 inherit;font-family:inherit;touch-action:none}
 #touchPad .tcKeys button.held{background:#2b6f9c}#touchPad .tcKeys .tcGear{width:52px;font-size:22px}body.gear-auto #touchPad .tcGear{display:none}
+#touchPad .tcKeys .tcGear[aria-disabled="true"]{opacity:.55}
 #touchPad .tcKeys .tcGear.direction{color:#ffd086;border-color:#ffbe5b}
 body.gear-auto #touchPad .tcKeys .tcGear.direction{display:block;position:absolute;top:-52px;right:calc(var(--pad-map,0px) + 4px);width:52px;translate:none}
 #touchPad .tcArrows{position:absolute;left:var(--l);bottom:var(--b);display:none;gap:10px;pointer-events:auto;touch-action:none}
@@ -182,12 +183,14 @@ export class TouchControls {
     if (!this.root || (this.reversing === reversing && this.ready === ready)) return;
     this.reversing = reversing;
     this.ready = ready;
-    this.downEl.textContent = ready ? "R" : "−";
-    this.downEl.setAttribute("aria-label", ready ? "Select reverse" : "Gear down");
-    this.downEl.classList.toggle("direction", ready);
-    this.upEl.textContent = reversing ? "1" : "+";
-    this.upEl.setAttribute("aria-label", reversing ? "Select first gear" : "Gear up");
-    this.upEl.classList.toggle("direction", reversing);
+    const back = !reversing && ready, first = reversing && ready;
+    this.downEl.textContent = back ? "R" : "−";
+    this.downEl.setAttribute("aria-label", back ? "Select reverse" : "Gear down");
+    this.downEl.classList.toggle("direction", back);
+    this.upEl.textContent = first ? "1" : "+";
+    this.upEl.setAttribute("aria-label", first ? "Select first gear" : reversing ? "Stop before selecting first" : "Gear up");
+    this.upEl.classList.toggle("direction", first);
+    this.upEl.setAttribute("aria-disabled", String(reversing && !first));
     const auto = this.set.autoGas && !reversing;
     if (auto === this.value.autoGas) return;
     this.value.autoGas = auto;
@@ -474,7 +477,7 @@ export class TouchControls {
     h.textContent = "Touch screen";
     style.textContent = SETTINGS_STYLE;
     box.append(style, h, row("Steering", "Thumb: anywhere on the left half", choice), tiltRow,
-      row("Automatic gas", "Forward only. Tap R at rest, then press Gas.", check("touchAutoGas", "autoGas")), row("Vibration", "Kerbs and locked wheels", check("touchBuzz", "buzz")), status);
+      row("Automatic gas", "Forward only. Tap R at rest, then press Gas. Brake to show 1.", check("touchAutoGas", "autoGas")), row("Vibration", "Kerbs and locked wheels", check("touchBuzz", "buzz")), status);
     root.append(box);
     return box;
   }

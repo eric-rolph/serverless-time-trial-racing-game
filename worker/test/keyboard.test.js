@@ -310,7 +310,10 @@ describe("Reverse at a stop", () => {
     expect(signedSpeed(moving.speed, sim.gear(), moving.linVel, moving.quat)).toBeLessThan(-3);
     expect(moving.speed).toBeLessThan(6);
     expect(slip).toBeLessThan(.16);
-    expect(run(["KeyS"], 1.5).speed).toBeLessThan(.05);
+    run(["KeyW", "KeyE"], .15);
+    expect(run(["KeyS", "KeyE"], 1.5).speed).toBeLessThan(.05);
+    expect(sim.gear()).toBe(0);
+    run(["KeyS"], .05);
     run(["KeyS", "KeyE"], .05);
     run(["KeyS"], .2);
     expect(sim.gear()).toBe(1);
@@ -345,6 +348,26 @@ describe("Reverse at a stop", () => {
     expect(hold([], 5, { speed: 0 }).shiftUp).toBe(true);
   });
 
+  it.each([true, false])("requires a fresh upshift after stopping and lifting in reverse, automatic %s", auto => {
+    vi.spyOn(driver, "simGear").mockReturnValue(0);
+    driver.setGearMode(auto);
+    expect(hold(["KeyE"], 10, { speed: 1 }).shiftUp).toBe(false);
+    expect(hold(["KeyE"], 100, { speed: .1 }).shiftUp).toBe(false);
+    hold([], 5, { speed: 0 });
+    expect(hold(["KeyW", "KeyE"], 100, { speed: 0 }).shiftUp).toBe(false);
+    expect(hold(["KeyE"], 500, { speed: 0 }).shiftUp).toBe(false);
+    hold([], 5, { speed: .15 });
+    expect(hold(["KeyE"], 10, { speed: .15 }).shiftUp).toBe(true);
+    hold([], 5, { speed: 0 });
+    const paddle = vi.spyOn(driver, "hidShifts").mockReturnValue(2);
+    expect(hold([], 5, { speed: 2 }).shiftUp).toBe(false);
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    paddle.mockReturnValue(0);
+    hold([], 5, { speed: 0 });
+    paddle.mockReturnValue(2);
+    expect(hold([], 5, { speed: .35 }).shiftUp).toBe(true);
+  });
+
   it("uses the pad shoulders and preserves the full trigger range", () => {
     const gear = vi.spyOn(driver, "simGear").mockReturnValue(1);
     const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
@@ -355,9 +378,14 @@ describe("Reverse at a stop", () => {
     buttons[4] = { pressed: false, value: 0 };
     buttons[7] = { pressed: true, value: 1 };
     expect(hold([], 500, { speed: 0 }).throttle).toBe(1);
-    buttons[7] = { pressed: false, value: 0 };
     buttons[5] = { pressed: true, value: 1 };
-    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(true);
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    buttons[7] = { pressed: false, value: 0 };
+    expect(hold([], 5, { speed: 0 }).shiftUp).toBe(false);
+    buttons[5] = { pressed: false, value: 0 };
+    hold([], 5, { speed: .25 });
+    buttons[5] = { pressed: true, value: 1 };
+    expect(hold([], 5, { speed: .25 }).shiftUp).toBe(true);
   });
 
   it("keeps a remapped shift tap across a frame and drops the tap after sampling", () => {
