@@ -5,6 +5,7 @@ import { roadH } from "./track.js";
 import { CAR } from "./car-data.js";
 import { HUB_F, HUB_R, HUB_X } from "./car-size.js";
 import { DT_MS } from "./sim.js";
+import { travelSlip } from "./wheel-contact.js";
 
 const STRIDE = 10; // 40 Hz even when a peer stalls or a renderer skips frames.
 const SECONDS = STRIDE * DT_MS / 1000;
@@ -105,7 +106,7 @@ export class RivalTyres {
   }
 
   mark(track, g, i, f, lat, half, state, w, slot, wet) {
-    const wh = state.wheels[w], ratio = wh.slipRatio, angle = Math.abs(wh.slipAngle);
+    const wh = state.wheels[w], ratio = travelSlip(state, wh), angle = Math.abs(wh.slipAngle);
     const slip = Math.hypot(ratio, 1.15 * angle);
     if (!(slip > .145) || wet > .35) return;
     const p = wh.pos, eye = this.eye;

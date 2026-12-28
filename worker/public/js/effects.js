@@ -15,6 +15,7 @@
 //   • 3D atmospheric diagonal rain streaks (MAX_RAIN = 360) wrapping seamlessly
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
+import { roadContact, travelSlip } from "./wheel-contact.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { HUB_F, HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
@@ -5432,6 +5433,8 @@ export class RaceEffects {
     latOffset = 0,
     trackHalfWidth = 6.0,
     sim = null,
+    tireLoads = null,
+    partFlags = 0,
     frozen = false,
     worldDtSec = null,
     onPit = null,
@@ -5668,7 +5671,8 @@ export class RaceEffects {
       wheelMeshes[i]?.userData?.setBrakeGlow?.(this._brakeGlow[i]);
       carGroup?.userData?.setCaliperGlow?.(i, this._brakeGlow[i]);
 
-      const loaded = w.compression > 0.005;
+      const load = tireLoads?.[i] ?? w.load;
+      const loaded = roadContact(w, i, load, partFlags) && (Number.isFinite(load) || w.compression > .005);
       // Per-wheel off-track ochre/grass tire grime accumulation & ~2.5s tarmac scrub-off
       if (!frozen && dt > 0) {
         if (offTrack && loaded && speed > 2) {
@@ -5691,7 +5695,8 @@ export class RaceEffects {
 
       const slipLat = Math.abs(w.slipAngle);
       if (slipLat > maxLatSlip) maxLatSlip = slipLat;
-      const slipLon = Math.abs(w.slipRatio);
+      const sr = travelSlip(state, w);
+      const slipLon = Math.abs(sr);
       const slipMag = Math.hypot(slipLat * 1.15, slipLon);
       const temp = sim?.tireTemp?.(i) ?? 78;
 
@@ -5745,7 +5750,7 @@ export class RaceEffects {
             } else {
               // Crisp deep-charcoal vulcanized rubber on dry asphalt with lockup stick-slip chatter striations
               const hotDark = Math.min(1, Math.max(0, (temp - 55) / 55));
-              const isBrakeLock = w.slipRatio < -0.14;
+              const isBrakeLock = sr < -0.14;
               const chatter = isBrakeLock ? (0.84 + 0.16 * Math.sin(v1 * 12.5 + i * 1.7)) : 1.0;
               const lockContrast = isBrakeLock ? 1.18 : 0.96;
               r = 0.006 * (1 - 0.22 * hotDark);
@@ -5863,7 +5868,7 @@ export class RaceEffects {
 
       // ---- Carbon-carbon dark graphite brake-dust bursts from brake-duct vents across all 4 wheels (2x front bias + stomp burst)
       // A locked disc does not turn and grinds nothing off its pads; the dust would only leave dark holes in the smoke
-      if (loaded && !soft && brake > 0.45 && speed > 6.5 && w.slipRatio > -0.3) {
+      if (loaded && !soft && brake > 0.45 && speed > 6.5 && sr > -0.3) {
         const isFrontDust = i < 2;
         this._brakeDustAcc[i] += dt;
         const dustIntv = isFrontDust
@@ -5904,8 +5909,8 @@ export class RaceEffects {
 
       // ---- Per-wheel volumetric particle emission (continuous lockup smoke ribbon, gravel roost, wet spray)
       this._emitAcc[i] += dt;
-      const frontBrakeLock = i < 2 && brake > 0.25 && speed > 5 && (w.slipRatio < -0.14 || slipMag > 0.22);
-      const heavyLock = w.slipRatio < -0.14 || slipMag > 0.36 || frontBrakeLock;
+      const frontBrakeLock = i < 2 && brake > 0.25 && speed > 5 && (sr < -0.14 || slipMag > 0.22);
+      const heavyLock = sr < -0.14 || slipMag > 0.36 || frontBrakeLock;
       const smoking = loaded && !soft && wetness < 0.42 && (slipMag > 0.20 || frontBrakeLock) && speed > 4.5;
       const spraying = !smoking && loaded && !soft && wetness > 0.32 && speed > 6.0;
       // Smoke and spray are laid down by the metre, not by the picture: the trail has no gaps at 30 pictures a second

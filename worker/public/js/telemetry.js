@@ -7,6 +7,7 @@
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
 import { RIM_LOCK_DEG } from "./input.js";
 import { roadContactMask } from "./haptics.js";
+import { travelSlip } from "./wheel-contact.js";
 import { rackWeight } from "./ffb.js";
 import { Sim, TICK_RATE } from "./sim.js";
 
@@ -459,8 +460,9 @@ export class TelemetryHUD {
       // without a load reading infer support from spring travel.
       const known = Number.isFinite(loads?.[i]) || Number.isFinite(w.load);
       if (braking && (known || w.compression > .008)) {
-        if (w.slipRatio <= (wet ? -.11 : -.16)) out.preLock = true;
-        if (w.slipRatio <= (wet ? -.35 : -.45)) out.lockup = true;
+        const slip = travelSlip(state, w);
+        if (slip <= (wet ? -.11 : -.16)) out.preLock = true;
+        if (slip <= (wet ? -.35 : -.45)) out.lockup = true;
       }
       if (!moving || (!known && !(w.compression > .005)) || !Number.isFinite(w.slipAngle)) continue;
       if (i < 2) { front += Math.abs(w.slipAngle); nf++; }

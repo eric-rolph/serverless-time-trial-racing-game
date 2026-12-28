@@ -6,6 +6,8 @@
 // RGB lightbar telemetry into clean rate-limited actuator output. Read-only on
 // simulation state; silently falls back or no-ops when unsupported.
 
+import { roadContact, travelSlip } from "./wheel-contact.js";
+
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 const fade = (x, lo, hi) => {
@@ -70,7 +72,7 @@ export class CarSignals {
       const c = finite(w[i].compression);
       const rate = next ? Math.abs(c - this.comp[i]) * 400 : 0;
       this.comp[i] = c;
-      const ratio = i < 2 ? finite(w[i].slipRatio) : 0;
+      const ratio = i < 2 ? travelSlip(state, w[i]) : 0;
       if (rate <= KERB_SPEED && ratio > -.12) continue;
       flags ??= sim?.partFlags?.() ?? 0;
       if (!roadContact(w[i], i, sim?.tireLoad?.(i), flags)) continue;
@@ -113,13 +115,7 @@ const REST_COMP_R = 0.0445;
 const STOP_FROM = 0.115;
 const STOP_RANGE = 0.03;
 
-// Kernel slots are FR, FL, RR, RL. Missing load telemetry keeps the old
-// compression fallback. A measured zero must never act like a loaded wheel.
-function roadContact(wheel, i, load, flags) {
-  if ((flags & (1 << (10 + i))) || wheel?.detached || wheel?.contact === false) return false;
-  return Number.isFinite(load) ? load > 0 : wheel?.load !== 0;
-}
-
+// Kernel slots are FR, FL, RR, RL.
 export function roadContactMask(wheels, loads, partFlags = 0) {
   let mask = 0;
   for (let i = 0; i < 4; ++i) {
@@ -157,7 +153,7 @@ export class RoadSample {
       const onRoad = mask & (1 << i);
       this.rate[i] = onRoad && continuous ? (comp - this.prev[i]) * 400 : 0;
       this.prev[i] = comp; // keep following droop, so a true landing still registers
-      this.ratio[i] = onRoad ? finite(wheels[i]?.slipRatio) : 0;
+      this.ratio[i] = onRoad ? travelSlip(state, wheels[i]) : 0;
       if (!onRoad) continue;
       peak = Math.max(peak, Math.abs(this.ratio[i]));
       stop = Math.max(stop, comp);
@@ -199,13 +195,13 @@ export class RoadSample {
 }
 
 // Feed the adaptive triggers from the same corners as ordinary rumble.
-export function triggerGrip(out, wheels, mask, use, brake, speed) {
-  const front = Math.min(mask & 1 ? finite(wheels?.[0]?.slipRatio) : 0,
-                         mask & 2 ? finite(wheels?.[1]?.slipRatio) : 0);
+export function triggerGrip(out, wheels, mask, use, brake, speed, state) {
+  const front = Math.min(mask & 1 ? travelSlip(state, wheels?.[0]) : 0,
+                         mask & 2 ? travelSlip(state, wheels?.[1]) : 0);
   out.frontLock = brake > .15 && speed > 6 ? clamp((-front - .12) / .28) : 0;
   out.frontUtil = Math.max(mask & 1 ? finite(use?.[0]) : 0, mask & 2 ? finite(use?.[1]) : 0);
-  out.rearSpin = Math.max(0, mask & 4 ? finite(wheels?.[2]?.slipRatio) : 0,
-                             mask & 8 ? finite(wheels?.[3]?.slipRatio) : 0);
+  out.rearSpin = Math.max(0, mask & 4 ? travelSlip(state, wheels?.[2]) : 0,
+                             mask & 8 ? travelSlip(state, wheels?.[3]) : 0);
   out.rearUtil = Math.max(mask & 4 ? finite(use?.[2]) : 0, mask & 8 ? finite(use?.[3]) : 0);
 }
 
@@ -573,7 +569,7 @@ export class GamepadHaptics {
           : clamp(comp / (i < 2 ? REST_COMP_F : REST_COMP_R), 0, 1.2);
         if (load > 0.08) {
           const lat = Math.abs(finite(w.slipAngle)) / PEAK_ANGLE;
-          const sr = finite(w.slipRatio);
+          const sr = travelSlip(state, w);
           const slip = Math.hypot(lat, sr / PEAK_RATIO) * Math.min(1, load);
           if (slip > peakSlip) peakSlip = slip;
           if (i < 2) {

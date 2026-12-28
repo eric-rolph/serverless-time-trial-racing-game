@@ -252,7 +252,7 @@ export class OnlineField {
       voice.rpm = sim.rpm(); voice.gear = sim.gear(); voice.speed = state.speed;
       voice.throttle = (input?.throttle ?? 0) / 65535;
       voice.brake = (input?.brake ?? 0) / 65535;
-      voice.lockup = brakingLock(state, voice.brake);
+      voice.lockup = brakingLock(state, voice.brake, sim);
       this.voices.push(voice);
     }
     return this.voices;

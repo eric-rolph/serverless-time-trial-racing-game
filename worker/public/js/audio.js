@@ -7,7 +7,7 @@ import { CrowdCheerSynth, CrowdPlaces, crowdPlaces } from "./crowd-audio.js";
 import { crashStruct, IncidentAudio } from "./crash-audio.js";
 import { buildAcoustics, EchoField, wheelSurfaces } from "./acoustics.js";
 import { Breeze, roadBounce } from "./sound-math.js";
-import { ContactAudio } from "./wheel-contact.js";
+import { ContactAudio, travelSlip } from "./wheel-contact.js";
 import { driverWheelIndices } from "./telemetry.js";
 
 // A browser without sound (or with it switched off) still gets the race
@@ -5388,7 +5388,7 @@ export class EngineAudio {
       const w = state.wheels[idx];
       const front = c < 2;
       const lat = finite(w.slipAngle) / PEAK_ANGLE;
-      const sr = finite(w.slipRatio);
+      const sr = travelSlip(state, w);
       let sl = Math.hypot(lat, sr / PEAK_RATIO);
       const utilVal = extTireUtil ? extTireUtil[idx] : sim?.tireUtilization?.(idx);
       if (Number.isFinite(utilVal) && utilVal > 0.42) {
@@ -5409,7 +5409,7 @@ export class EngineAudio {
       // A loaded spring can outlive road contact on a crest. Only use
       // the four measured contact flags from this exact physics frame.
       const airborne = rotors?.tick === state.tick && rotors?.loaded?.[idx] === 0;
-      if (w.load === 0 || w.contact === false || missing || airborne) {
+      if (!cornerLoads[c] || w.load === 0 || w.contact === false || missing || airborne) {
         cornerLoads[c] = cornerSlips[c] = 0;
       }
       const rolling = !idle && !missing && cornerLoads[c] > .03 && speed > 10 / 3.6;
@@ -5526,7 +5526,6 @@ export class EngineAudio {
         ? Math.max(voice.rumble * Math.exp(-dt / 52), tooth) : 0;
 
       if (roadVoices) {
-        const slipRatio = finite(wheel.slipRatio);
         const slip = cornerSlips[corner];
         const lock = cornerLocks[corner];
         const preLock = cornerPreLocks[corner];
@@ -5629,7 +5628,8 @@ export class EngineAudio {
       const ep = this.engine.parameters;
       const idxRL = order?.[2] ?? 2;
       const idxRR = order?.[3] ?? 3;
-      const posSpin = Math.max(0, finite(state.wheels[idxRL]?.slipRatio), finite(state.wheels[idxRR]?.slipRatio));
+      const posSpin = Math.max(0, cornerLoads[2] > 0 ? travelSlip(state, state.wheels[idxRL]) : 0,
+        cornerLoads[3] > 0 ? travelSlip(state, state.wheels[idxRR]) : 0);
       const wheelSpin = idle ? 0 : clamp(fade(posSpin, 0.06, 0.36) * fade(opening, 0.15, 0.55), 0, 1);
       const rearBumpShock = this.wasDriving
         ? fade(Math.max(Math.abs(this._cornerDComps[2]), Math.abs(this._cornerDComps[3])), 0.75, 2.8) * fade(speed, 8, 25)

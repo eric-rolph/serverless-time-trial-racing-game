@@ -20,7 +20,7 @@ import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMateri
 import { setupBrakePreview } from "./brake-preview.js";
 import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
-import { WheelContact } from "./wheel-contact.js";
+import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
@@ -1998,7 +1998,7 @@ const _pitGunDir = new THREE.Vector3();
 const _minimapYellowPool = Array.from({ length: 8 }, () => ({ startS: 0, endS: 0 }));
 const _minimapYellowZones = [];
 const _minimapExtras = { yellowZones: _minimapYellowZones, pitRejoinS: null, drsActive: false, progress: NaN };
-const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, lockupMask: 0 };
+const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
 
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
@@ -9183,19 +9183,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
           const ctrT = track.center[stIdxT];
           const latOffT = (curr.pos[0] - ctrT[0]) * wallProximity.sideX[stIdxT] + (curr.pos[2] - ctrT[2]) * wallProximity.sideZ[stIdxT];
-          let lockMaskT = 0;
-          if (lastBrake > 0.25 && curr.speed > 8 && curr.wheels?.length >= 4) {
-            for (let wi = 0; wi < 4; wi++) {
-              if ((curr.wheels[wi]?.compression ?? 0) > 0.008 && (curr.wheels[wi]?.slipRatio ?? 0) <= -0.45) lockMaskT |= (1 << wi);
-            }
-          }
           _traceExtra.steer = lastSteer;
           _traceExtra.gear = prevSubGear;
           _traceExtra.latG = telemetry.latG;
           _traceExtra.lonG = telemetry.lonG;
           _traceExtra.latOffset = latOffT;
           _traceExtra.wet = wet;
-          _traceExtra.lockupMask = lockMaskT;
+          _traceExtra.contacts = roadSample.mask;
         }
         lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
         if (!invalid) {
@@ -9428,20 +9422,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
       const ctrT = track.center[stIdxT];
       const latOffT = (curr.pos[0] - ctrT[0]) * wallProximity.sideX[stIdxT] + (curr.pos[2] - ctrT[2]) * wallProximity.sideZ[stIdxT];
-      let lockMaskT = 0;
-      if (lastBrake > 0.25 && curr.speed > 8 && curr.wheels?.length >= 4) {
-        const lTh = wet ? -0.35 : -0.45;
-        for (let wi = 0; wi < 4; wi++) {
-          if ((curr.wheels[wi]?.compression ?? 0) > 0.008 && (curr.wheels[wi]?.slipRatio ?? 0) <= lTh) lockMaskT |= (1 << wi);
-        }
-      }
       _traceExtra.steer = lastSteer;
       _traceExtra.gear = prevSubGear;
       _traceExtra.latG = telemetry.latG;
       _traceExtra.lonG = telemetry.lonG;
       _traceExtra.latOffset = latOffT;
       _traceExtra.wet = wet;
-      _traceExtra.lockupMask = lockMaskT;
+      _traceExtra.contacts = roadSample.mask;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
     if (!drill && !invalid) {
@@ -9683,7 +9670,8 @@ function poseWheels(prevS, currS, alpha, simRef = null, latGNow = 0) {
     // is against the road, half a turn from the seam.
     wheelMeshes[i].userData.setFlatSpot?.(Math.PI, wDet ? 0 : simRef?.tireFlat?.(i) ?? 0);
     const comp = lerp(wp.compression ?? 0, wc.compression ?? 0, alpha);
-    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle ?? 0, wc.slipRatio ?? 0, currS.speed ?? 0, i, comp, lighting.wetness);
+    wheelMeshes[i].userData.flex?.(spin, loadRatio, wc.slipAngle ?? 0, wc.slipRatio ?? 0, currS.speed ?? 0,
+      i, comp, lighting.wetness, travelSlip(currS, wc));
     _wheelLocals[i].copy(wheelMeshes[i].position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -9835,7 +9823,8 @@ function drawRaceReplayFrame(now, dtMs) {
     if (corner) {
       wm.position.fromArray(corner.pos);
       wm.userData.setTireTemp?.(corner.temp);
-      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed, i, corner.compression, 0);
+      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
+        i, corner.compression, 0, travelSlip(motion, corner));
     } else {
       wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
     }
@@ -9848,6 +9837,8 @@ function drawRaceReplayFrame(now, dtMs) {
     tyre.load = corner?.load ?? 0;
     tyre.slipAngle = corner?.slipAngle ?? 0;
     tyre.slipRatio = corner?.slipRatio ?? 0;
+    tyre.backwards = corner?.backwards;
+    tyre.contact = corner?.contact;
     _wheelLocals[i].copy(wm.position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -9992,7 +9983,8 @@ function drawRaceReplayFrame(now, dtMs) {
   const focusCode = (tvFocusIdx >= 0 && tvFocusIdx < nRivals)
     ? (rv.rivalMeta[tvFocusIdx]?.code || `AI${tvFocusIdx + 1}`)
     : (rv.review ? gridLabel(rv.review.log.seat, rv.review.practice) : _infoBoardCachedCode || "YOU");
-  const displayed = signedSpeed(focusSlot.speed, focusSlot.gear, focusMotion?.linVel, focusMotion?.quat);
+  const displayed = focusMotion?.backwards === false ? focusSlot.speed
+    : signedSpeed(focusSlot.speed, focusSlot.gear, focusMotion?.linVel, focusMotion?.quat);
   const kmh = Math.round(displayed * (speedUnit.textContent === "mph" ? 2.236936 : 3.6)), gearShown = gearLabel(focusSlot.gear);
   if (kmh !== _lastSpeedInt) { _lastSpeedInt = kmh; setText(speedEl, String(kmh)); }
   if (gearEl && gearEl.textContent !== gearShown) gearEl.textContent = gearShown;
@@ -10599,6 +10591,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.dtSec = dtSec;
   _feelParams.quat = car.quaternion;
   _feelParams.wheels = curr.wheels;
+  _feelParams.wheelState = curr;
   const replayContacts = viewer ? sim.currentWheelContacts() : null;
   _feelParams.tireLoads = replayContacts?.tireLoads ?? _subtickLoads;
   _feelParams.partFlags = replayContacts?.partFlags ?? sim.partFlags?.() ?? 0;
@@ -10653,7 +10646,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       : (lighting.wetness > 0.35 || wet) ? 1 : 0;
 
   const hasHandheldPad = Boolean(input.activeHandheldPad());
-  _hapticsParams.partFlags = sim.partFlags?.() ?? 0;
+  _hapticsParams.partFlags = _feelParams.partFlags;
+  _hapticsParams.tireLoads = _feelParams.tireLoads;
   _hapticsParams.pads = input.gamepads();
   _hapticsParams.state = curr;
   _hapticsParams.gear = gearNow;
@@ -10680,8 +10674,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   haptics.update(_hapticsParams);
 
   if (dualSense?.connected) {
-    const contacts = roadContactMask(curr.wheels, _subtickLoads, _hapticsParams.partFlags);
-    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed);
+    const contacts = roadContactMask(curr.wheels, _feelParams.tireLoads, _hapticsParams.partFlags);
+    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed, curr);
     _dsParams.wetness = lighting.wetness ?? 0;
     _dsParams.brake = lastBrake;
     _dsParams.throttle = lastThrottle;
@@ -11602,6 +11596,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.onPit = drivingPit.onPitAsphalt;
   _effectsParams.wetness = lighting.wetness;
   _effectsParams.sim = sim;
+  _effectsParams.tireLoads = _feelParams.tireLoads;
+  _effectsParams.partFlags = _feelParams.partFlags;
   _effectsParams.frozen = idle;
   // After the finish the car is frozen but trackside fires, smoke and marshals' spray carry on with the crowd
   _effectsParams.worldDtSec = idle && !viewer && frozen && !crowdPaused ? dtSec : null;
@@ -11763,6 +11759,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     _carTelParams.sim = sim;
     _carTelParams.wheels = curr.wheels;
+    _carTelParams.wheelState = curr;
+    _carTelParams.tireLoads = _feelParams.tireLoads;
+    _carTelParams.partFlags = _feelParams.partFlags;
     _carTelParams.steerAngle = lerp(
       prev.wheels[0].steer + prev.wheels[1].steer,
       curr.wheels[0].steer + curr.wheels[1].steer,
@@ -11830,13 +11829,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
   engineer.setStill(engStill);
   if (!engStill) {
-    const cwE = curr.wheels;
+    const brakingNow = lastBrake > .25 && roadSample.tick === curr.tick;
     _engTel.speed = curr.speed;
     _engTel.inPit = drivingPit.onPitAsphalt;
     _engTel.inRace = isLiveAiRace();
     _engTel.wet = !!(sim.wet ?? wet);
-    _engTel.frontLeftLock = Boolean(cwE?.[1] && (cwE[1].compression ?? 0) > 0.008 && (cwE[1].slipRatio ?? 0) < -0.35 && lastBrake > 0.25);
-    _engTel.frontRightLock = Boolean(cwE?.[0] && (cwE[0].compression ?? 0) > 0.008 && (cwE[0].slipRatio ?? 0) < -0.35 && lastBrake > 0.25);
+    _engTel.frontLeftLock = brakingNow && roadSample.ratio[1] < -.35;
+    _engTel.frontRightLock = brakingNow && roadSample.ratio[0] < -.35;
     _engTel.tireTempFL = _carTireTemps[1];
     _engTel.tireTempFR = _carTireTemps[0];
     _engTel.tireTempRL = _carTireTemps[3];
@@ -12042,6 +12041,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.pitAsphalt = !viewer && !drill && drivingPit.onPitAsphalt;
     _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
     _audioExtras.rotors = rotors;
+    _audioExtras.tireLoad = replayContacts?.tireLoads ?? _audioTireLoad;
+    _audioExtras.partFlags = _feelParams.partFlags;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
@@ -13239,6 +13240,9 @@ async function prewarmScene() {
       for (let i = 0; i < 4; i++) _carTireTemps[i] = sim.tireTemp?.(i) ?? 80;
       _carTelParams.sim = sim;
       _carTelParams.wheels = curr.wheels;
+      _carTelParams.wheelState = curr;
+      _carTelParams.tireLoads = null;
+      _carTelParams.partFlags = sim.partFlags?.() ?? 0;
       _carTelParams.steerAngle = 0;
       _carTelParams.virtualWheel = virtualWheelEl.checked;
       _carTelParams.rimAngle = 0;
