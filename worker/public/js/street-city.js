@@ -2060,7 +2060,7 @@ export function buildCity(plan, shared) {
     uniforms.uTownSink.value.set(SINK[0] * k, SINK[1] * k);
     group.traverse((o) => { if (o.userData.sunk !== undefined) o.levels[1].distance = SINK[1] * k + o.userData.sunk; });
   };
-  return { group, movables: new Map(), update() {}, setDetail, balconies };
+  return { group, movables: new Map(), update() {}, setDetail, balconies, paveAt: map.paveAt };
 }
 
 /** Heavy things keep their drawing when the physics says they broke loose: it moves them, nothing replaces them. */

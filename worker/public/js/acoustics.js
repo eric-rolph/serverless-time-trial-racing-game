@@ -96,13 +96,18 @@ const spots = new WeakMap();
  * `gravelMask` holds two values per station (left, right), 1 for gravel; without it everything beside the road is grass.
  * `kerbs` gets how far each of the four wheels stands on a kerb (0-1; the flat painted ones of track.painted, left and right per station, count 0.45).
  */
-export function wheelSurfaces(track, state, gravelMask = null, out = new Float32Array(4), kerbs = null) {
+export function wheelSurfaces(track, state, gravelMask = null, out = new Float32Array(4), kerbs = null, runoff = null, wet = 0) {
   const S = track.center.length;
-  let at = spots.get(track) ?? -1;
-  const px = state.pos[0], pz = state.pos[2], d2 = (i) => (px - track.center[i][0]) ** 2 + (pz - track.center[i][2]) ** 2;
+  // A replay seek may land on a neighbouring straight or the other
+  // deck of a bridge, well inside the normal tracking radius.
+  const at = runoff ? runoff.near(state.tick) : spots.get(track) ?? -1;
+  const [px, py, pz] = state.pos;
+  const d2 = (i) => (px - track.center[i][0]) ** 2 + (pz - track.center[i][2]) ** 2
+    + (runoff ? (py - track.center[i][1]) ** 2 : 0);
   let bestD = Infinity, best = 0;
   if (at >= 0) for (let q = -8; q <= 8; q++) { const i = (at + q + S) % S, d = d2(i); if (d < bestD) { bestD = d; best = i; } }
   if (bestD > 40 * 40) for (let i = 0; i < S; i++) { const d = d2(i); if (d < bestD) { bestD = d; best = i; } }
+  if (runoff) return runoff.sample(track, state, best, gravelMask, out, kerbs, wet);
   spots.set(track, best);
   const c = track.center[best], u = track.up[best], t = track.tangent[best];
   let sx = u[1] * t[2] - u[2] * t[1], sz = u[0] * t[1] - u[1] * t[0];

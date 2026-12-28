@@ -2,6 +2,71 @@ import { describe, it, expect, vi } from "vitest";
 import { computePitLossAndRejoin, pitRepairs, PitLaneManager } from "../public/js/pit-lane.js";
 import { RaceEngineerDirector } from "../public/js/race-engineer.js";
 import { playerPitRejoin } from "../public/js/pit-strategy.js";
+import { WheelWork, wheelImpulse } from "../public/js/pit-work-timing.js";
+
+describe("the crew and the four service clocks", () => {
+  it.each([15, 24, 30, 48, 60, 90, 144])("reports each tool on the first matching %i Hz frame", rate => {
+    for (const damage of [0, .99]) for (const error of [0, 1.1, 2.06]) {
+      const { pit, step } = stop({ damage, error });
+      const work = new WheelWork();
+      pit.pitVisits = 2;
+      const s = step(0), calls = [[], [], [], []];
+      let tick = 0, now = 0;
+      function record(k, name, p) {
+        const expected = pit._cornerStart[k] + p * pit.cornerSeconds(k);
+        expect(now - expected).toBeGreaterThanOrEqual(-1e-6);
+        expect(now - expected).toBeLessThan(1 / rate + 1 / 400 + 1e-6);
+        calls[k].push(name);
+      }
+      const audio = {
+        playCornerWheelGun(k, { isNutOn, duration }) {
+          expect(duration).toBeGreaterThan(.05);
+          if (isNutOn) record(k, "lock", .745);
+          else record(k, "open", .17);
+        },
+        playWheelHub(k, fitted) {
+          if (fitted) record(k, "seat", .70);
+          else record(k, "pull", .30);
+        },
+      };
+      let pulses = 0;
+      for (let frame = 1; frame <= Math.ceil((s.serviceDuration + 1) * rate); frame++) {
+        now = frame / rate;
+        while (tick < Math.floor(now * 400)) {
+          step(1 / 400, now < s.serviceDuration + .6);
+          tick++;
+        }
+        for (let k = 0; k < 4; ++k)
+          if (work.step(k, s.cornerProg[k], pit.cornerSeconds(k), audio, true)) pulses++;
+      }
+      expect(pulses).toBe(8);
+      expect(s.state).toBe("released");
+      for (const corner of calls) expect(corner).toEqual(["open", "pull", "seat", "lock"]);
+    }
+  });
+
+  it("avoids late bursts on seeks or repeat triggers on rollback", () => {
+    const work = new WheelWork();
+    const audio = { playCornerWheelGun: vi.fn(), playWheelHub: vi.fn() };
+    for (const p of [.13, .6, .16, .24, .29, .301, .76, .52, .74, .76, .97])
+      work.step(0, p, 2, audio, false);
+    expect(audio.playWheelHub).not.toHaveBeenCalled();
+    expect(audio.playCornerWheelGun).toHaveBeenCalledExactlyOnceWith(0,
+      expect.objectContaining({ cockpit: false, isNutOn: true }));
+    work.reset();
+    expect(work.step(0, .2, 1.68, audio, true)).toBe(true);
+    expect(audio.playCornerWheelGun).toHaveBeenLastCalledWith(0, expect.objectContaining({ isNutOn: false, cockpit: true }));
+    expect(work.step(3, .88, 1.68, audio, true)).toBe(false);
+  });
+
+  it("rocks the car only while the socket is working on its side", () => {
+    for (const p of [0, .015, .158, .44, .701, .994, 1]) expect(wheelImpulse(p, 1.8, 0)).toBe(0);
+    for (const p of [.20, .77]) {
+      expect(wheelImpulse(p, 1.8, 0)).toBeLessThan(0);
+      expect(wheelImpulse(p, 1.8, 0)).toBe(-wheelImpulse(p, 1.8, 1));
+    }
+  });
+});
 
 function stop({ damage = 0, flags = 0, zones = [], error = 0, enabled = true, repairWing } = {}) {
   const sim = {

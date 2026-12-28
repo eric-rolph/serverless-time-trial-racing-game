@@ -136,6 +136,82 @@ describe("the engine as it is heard", () => {
   });
 });
 
+describe("Light throttle and overrun", () => {
+  // A kerb-like hit lasts a few firings. Measure fluctuations in 20 ms
+  // of actual exhaust rather than just testing the afterfire command.
+  function spread(pipe, sr) {
+    const w = Math.round(.02 * sr), levels = [];
+    for (let i = 0; i + w <= pipe.length; i += w) levels.push(db(power(pipe, i, i + w)));
+    levels.sort((a, b) => a - b);
+    return levels[Math.floor(.9 * levels.length)] - levels[Math.floor(.1 * levels.length)];
+  }
+
+  it.each([29400, 32000, 44100, 48000])("keeps firing when the driver holds speed at %i Hz", (sr) => {
+    // A steady 28.8 m/s in second gear uses only 11.5% pedal. There is
+    // still some engine braking requested even though the car isn't slowing.
+    const engine = new EngineVoice(sr);
+    const hold = { rpm: 5590, gear: 2, speed: 28.8, load: .115, engineBrake: .278 };
+    run(.65, () => ({ ...hold, rpm: 6300, load: 1, engineBrake: 0 }), { engine, sr });
+    run(1.6, () => hold, { engine, sr });
+    const { lit, strokes } = engine;
+    let peak = 0;
+    const [pipe] = run(1.8, (t) => {
+      peak = Math.max(peak, engine.pop);
+      return { ...hold, rpm: 5590 + 5 * Math.sin(16 * Math.PI * t) };
+    }, { engine, sr });
+    expect(engine.strokes - strokes).toBeGreaterThan(500);
+    expect(engine.lit - lit).toBe(engine.strokes - strokes);
+    expect(peak).toBe(0);
+    expect(spread(pipe, sr)).toBeLessThan(4);
+    expect(spread(pipe, sr)).toBeGreaterThan(1);
+  });
+
+  it.each([29400, 32000])("lets a lift fade even without the brake pedal at %i Hz", (sr) => {
+    const engine = new EngineVoice(sr);
+    run(.65, () => ({ rpm: 6300, load: 1, gear: 2, speed: 32 }), { engine, sr });
+    const coast = (seconds) => {
+      const { lit, strokes } = engine;
+      let peak = 0;
+      run(seconds, () => {
+        peak = Math.max(peak, engine.pop);
+        return { rpm: 5900, load: 0, gear: 2, speed: 30, engineBrake: .33, brake: 0 };
+      }, { engine, sr });
+      return { peak, fraction: (engine.lit - lit) / (engine.strokes - strokes) };
+    };
+    const lift = coast(.8);
+    coast(.8);
+    const settled = coast(1.2);
+    expect(lift.peak).toBeLessThan(.4);
+    expect(lift.fraction).toBeLessThan(settled.fraction - .1);
+    expect(settled.peak).toBe(0);
+  });
+
+  it.each([44100, 48000])("lets hot cylinders burble on the lift and settle on light throttle at %i Hz", (sr) => {
+    const engine = new EngineVoice(sr);
+    const drive = { rpm: 6300, gear: 2, speed: 32, load: 1 };
+    run(.65, () => drive, { engine, sr });
+    const { lit, strokes } = engine;
+    let peak = 0;
+    const [braking] = run(1.1, (t) => {
+      peak = Math.max(peak, engine.pop);
+      return { ...drive, rpm: 6200 - 1200 * t, load: 0, engineBrake: .94, brake: .9 };
+    }, { engine, sr });
+    expect(peak).toBeGreaterThan(.2);
+    const fraction = (engine.lit - lit) / (engine.strokes - strokes);
+    expect(fraction).toBeGreaterThan(.4);
+    expect(fraction).toBeLessThan(.85);
+    const pedal = { ...drive, rpm: 4900, load: .055, engineBrake: .25 };
+    run(.5, () => pedal, { engine, sr });
+    peak = 0;
+    const [holding] = run(1.8, () => {
+      peak = Math.max(peak, engine.pop);
+      return pedal;
+    }, { engine, sr });
+    expect(peak).toBe(0);
+    expect(spread(braking, sr)).toBeGreaterThan(spread(holding, sr) + 1.5);
+  });
+});
+
 describe("Shift worklet continuity",()=>{
   it.each([32000,44100,48000,96000])("relights immediately on a seek and bounds a stuck cut at %i Hz",sr=>{
     const engine=new EngineVoice(sr);engine.even=true;engine.open=1;

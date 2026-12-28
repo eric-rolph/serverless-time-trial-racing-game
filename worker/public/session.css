@@ -1366,6 +1366,19 @@ body[data-cam="chase"] #proxRadar {
 #setupBody .row label.chk { width:auto; flex:none; font-size:15px; color:var(--ink) }
 #fineHint { margin:12px 0 }
 #flagFine { color:var(--accent) }
+#soundPanel .slot > a { display:inline-flex; align-items:center; min-height:44px; color:var(--accent); font-weight:600; text-underline-offset:4px }
+#scoreCredits { padding-bottom:8px; border-bottom:var(--rule) }
+#scoreCredits summary { font-size:15px; font-weight:600 }
+#scoreCredits:not([open]) summary::after { transform:none }
+.searching #setupBody #scoreCredits.found summary { display:flex!important }
+#scoreCredits dl { margin:4px 0 10px; line-height:1.4 }
+#scoreCredits dl div, .creditControls { display:flex; align-items:baseline; justify-content:space-between; gap:3px 16px; flex-wrap:wrap; padding:4px 0 }
+#scoreCredits dt, #creditStatus { font-size:14px; color:var(--muted) }
+#scoreCredits dd { margin:0; font-size:15px; font-weight:600; color:var(--ink) }
+.creditControls { align-items:center; margin-bottom:6px }
+#playCredits { min-height:40px; padding:6px 14px; font-size:15px }
+#playCredits[aria-pressed=true] { color:var(--accent) }
+#playCredits:disabled { opacity:.6 }
 #soundStage { display:grid; grid-template-columns:1fr auto; gap:14px; align-items:center; margin:18px 0 8px; padding:14px 16px; background:linear-gradient(110deg,#17293a,#101a28); border:var(--rule); border-radius:7px }
 #soundStage h3, #setupBody .mixTitle h3 { margin:0 0 4px }
 #demoBar { grid-column:1/-1; height:4px; background:#304052; mask:repeating-linear-gradient(90deg,black 0 9px,transparent 9px 12px) }

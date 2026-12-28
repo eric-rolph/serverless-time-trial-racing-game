@@ -2354,6 +2354,7 @@ export function* buildTrackSections(track) {
 
   const guide = surfaceGuide(track, kappa);
   const { brake, lineOff, distance } = guide;
+  group.userData.lineOff = lineOff; // Same racing groove for rubber on the road and on the tyres.
   const microSync = computeRoadMicroSync(track, kappa);
   group.userData.microSync = microSync;
   if (!track.corners && guide.turns) track.corners = guide.turns;

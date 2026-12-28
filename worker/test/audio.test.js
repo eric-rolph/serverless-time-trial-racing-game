@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { flatOval } from "../../tools/car_table.mjs";
+import { RotorTelemetry } from "../public/js/rotor-telemetry.js";
+import { Sim, FLAG } from "../public/js/sim.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
@@ -85,6 +89,179 @@ afterEach(() => {
 });
 
 describe("AR-01 sound", () => {
+  it("keeps the gearbox resonances in range through reverse and eighth, with the stationary transmission quiet", () => {
+    const teeth = gearTeeth(GEAR_RATIOS);
+    const fullLoad = [880, 910, 1070, 1230, 1410, 1610, 1830, 1920, 2090];
+    expect(teeth).toHaveLength(fullLoad.length);
+    for (gear = 0; gear < teeth.length; ++gear) {
+      state.tick += 7;
+      sound.update(state, 1, sim, 16);
+      expect(Number.isFinite(sound.gearBodyFreq.value)).toBe(true);
+      expect(sound.gearBodyFreq.value).toBeCloseTo(fullLoad[gear]);
+      expect(sound.gearPitch.value).toBeCloseTo(sim.rpm() * teeth[gear] / 60);
+      expect(sound.gearLevel.value).toBeGreaterThan(0);
+    }
+    gear = 0;
+    state.speed = 0;
+    for (const idle of [false, true]) {
+      state.tick += 7;
+      sound.update(state, 0, sim, 16, idle);
+      expect(sound.gearLevel.value).toBe(0);
+      expect(sound.gearBodyFreq.value).toBeCloseTo(idle ? 1340 : 880);
+    }
+    gear = 1;
+    state.tick += 7;
+    sound.update(state, 1, sim, 16, true, false, 0, "cockpit", 0, null, 1, null, 0, null,
+      { allowRevOnGrid: true, gridRpm: 6500 });
+    expect(sound.revTarget).toBe(6500);
+    expect(sound.gearLevel.value).toBe(0);
+    expect(sound.gearBodyFreq.value).toBeCloseTo(fullLoad[gear]);
+  });
+
+  it.each([-3, 0, 3])("follows the driven shafts while the clutch slips, gearing %d", gearing => {
+    const teeth = gearTeeth(GEAR_RATIOS);
+    const ratio = [9, 8.6, 6.7, 5.4, 4.48, 3.92, 3.44, 3.06, 2.59];
+    for (gear = 0; gear <= 8; gear++) {
+      state.tick += 7;
+      sound.ctx.currentTime += 1 / 60;
+      const s = gear ? 1 : -1;
+      const rotors = { tick: state.tick, omega: [0,0,48*s,72*s], loaded: [1,1,1,0] };
+      sound.update(state, 1, sim, 16, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { rotors, gearing });
+      const hz = 60 / (2 * Math.PI), pair = hz * ratio[gear] * (1 + .02 * gearing);
+      expect(sound.gearPitch.value).toBeCloseTo(teeth[gear] * pair);
+      expect(sound.gearPinionPitch.value).toBeCloseTo(hz * 36);
+      expect(sound.gearShaftFreq.value).toBeCloseTo(pair);
+      expect(sound.revTarget).toBe(sim.rpm());
+      expect(sound.gearLevel.value).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([false, true])("uses observed AR-01 shafts during launch with reverse=%s", async reverse => {
+    const wasm = readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url));
+    const car = await Sim.instantiate(new WebAssembly.Module(wasm));
+    const wet = reverse, gearing = reverse ? 2 : -2;
+    car.loadTrack(flatOval(), wet);
+    car.setSetup({ wing: 0, bias: 0, gearing });
+    const rotors = new RotorTelemetry();
+    const launchGear = reverse ? 0 : 1;
+    const ratio = (reverse ? 9 : 8.6) * (1 + .02 * gearing);
+    let readings = 0, disagreement = 0;
+    // Wet reverse takes over two seconds under the keyboard pedal cap
+    // to reach 2 m/s. Include the fully rolling part of the manoeuvre.
+    const ticks = reverse ? 1600 : 1100;
+    for (let i = 0; i < ticks; ++i) {
+      const hold = i < 400;
+      const throttle = hold ? 0 : reverse ? 22000 : 65535;
+      const brake = hold ? 65535 : 0;
+      car.step(0, throttle, brake, reverse && i === 320 ? FLAG.SHIFT_DOWN : 0);
+      const frame = car.state();
+      rotors.observe(frame, car, { throttle, brake }, 1 / 400, +wet);
+      if (i % 8) continue;
+      sound.ctx.currentTime += .02;
+      sound.update(frame, throttle / 65535, car, 20, false, false, brake / 65535, "cockpit", +wet,
+        null, 1, null, 0, null, { rotors, gearing });
+      if (hold) continue;
+      expect(car.gear()).toBe(launchGear);
+      if (frame.speed < 2) continue;
+      const rear = Math.abs(car.wheelOmega(2) + car.wheelOmega(3)) / (4 * Math.PI);
+      // Web Audio suppresses consecutive targets within 0.1 percent.
+      const expected = Math.max(40, rear * ratio * 11);
+      expect(Math.abs(sound.gearPitch.value - expected) / expected).toBeLessThan(.00101);
+      expect(sound.gearLevel.value).toBeGreaterThan(0);
+      disagreement = Math.max(disagreement, Math.abs(car.rpm() - rear * ratio * 60));
+      ++readings;
+    }
+    expect(readings).toBeGreaterThan(8);
+    expect(disagreement).toBeGreaterThan(100);
+  });
+
+  it("averages signed rear shaft speeds, omits detached tyres and mutes stalled pairs", () => {
+    const turn = (rr, rl, partFlags = 0) => {
+      state.tick += 7;
+      sound.ctx.currentTime += 1 / 60;
+      const rotors = { tick: state.tick, omega: [70,50,rr,rl] };
+      sound.update(state, .35, sim, 16, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { rotors, partFlags });
+      return sound.gearPinionPitch.value;
+    };
+    expect(turn(-40,120)).toBeCloseTo(40*36/(2*Math.PI));
+    expect(turn(NaN,120,1<<12)).toBeCloseTo(120*36/(2*Math.PI));
+    expect(turn(-85,NaN,1<<13)).toBeCloseTo(85*36/(2*Math.PI));
+    expect(sound.gearLevel.value).toBeGreaterThan(0);
+    for (const v of [[0,0],[-120,120],[80,90,3<<12]]) {
+      turn(...v);
+      expect(sound.gearLevel.value).toBe(0);
+    }
+    state.speed = 0;
+    turn(80,90);
+    expect(sound.gearLevel.value).toBe(0);
+  });
+
+  it("keeps the grid quiet with live shaft telemetry and safely drops invalid setup offsets", () => {
+    gear = 1;
+    const step = (onGrid, gearing) => {
+      state.tick += 7;
+      sound.ctx.currentTime += 1 / 60;
+      const rotors = { tick: state.tick, omega: [0,0,60,60] };
+      sound.update(state, 1, sim, 16, onGrid, false, 0, "cockpit", 0, null, 1, null, 0, null,
+        { rotors, allowRevOnGrid: onGrid, gridRpm: 7300, gearing });
+    };
+    step(true, 3);
+    expect(sound.gearLevel.value).toBe(0);
+    expect(sound.revTarget).toBe(7300);
+    for (const invalid of [-4, 4, .5, NaN, "1"]) {
+      step(false, invalid);
+      expect(sound.gearPitch.value).toBeCloseTo(60 * 8.6 * gearTeeth()[1] / (2 * Math.PI));
+      expect(sound.gearLevel.value).toBeGreaterThan(0);
+    }
+  });
+
+  it("preserves old replay, stale, incomplete and customized reverse cues", () => {
+    gear = 0;
+    const ratios = [-10, ...GEAR_RATIOS.slice(1)];
+    sound.setGearRatios(ratios);
+    const turn = (omega, age = 0) => {
+      state.tick += 7;
+      sound.ctx.currentTime += 1 / 60;
+      const rotors = omega && { tick: state.tick - age, omega };
+      sound.update(state, .4, sim, 16, false, false, 0, "cockpit", 0, null, .75, null, 0, null, { rotors });
+      return [sound.gearPitch.value, sound.gearPinionPitch.value];
+    };
+    const old = turn(null);
+    expect(old[0]).toBeCloseTo(.75 * gearTeeth(ratios)[0] * sim.rpm() / 60);
+    expect(old[1]).toBeCloseTo(.75 * 36 * state.speed / (2 * Math.PI * .33));
+    expect(turn([0,0,60,60], 1)).toEqual(old);
+    expect(turn([0,0,60,Infinity])).toEqual(old);
+    expect(turn([0,0,null,0])).toEqual(old);
+    expect(turn([0,0,-60,-60])[0]).toBeCloseTo(.75 * gearTeeth(ratios)[0] * 600 / (2*Math.PI));
+  });
+
+  it("softens the upper-gear cockpit resonance most on lift without moving the mesh note", () => {
+    const teeth = gearTeeth(GEAR_RATIOS);
+    state.speed = 68;
+    function drive(camera, pedal) {
+      state.tick += 7;
+      sound.update(state, pedal, sim, 16, false, false, 0, camera);
+      expect(sound.gearPitch.value).toBeCloseTo(sim.rpm() * teeth[gear] / 60);
+      expect(sound.gearLevel.value).toBeGreaterThan(0);
+      return sound.gearCaseGain.value;
+    }
+    gear = 4;
+    const lower = drive("cockpit", 1);
+    gear = 5;
+    const middle = drive("cockpit", 1);
+    expect(middle).toBeLessThan(lower);
+    for (gear = 6; gear <= 8; ++gear) {
+      const loaded = drive("cockpit", 1);
+      const coast = drive("cockpit", 0);
+      expect(loaded).toBeLessThan(middle);
+      expect(lower - loaded).toBeGreaterThan(5);
+      expect(lower - coast).toBeGreaterThan(7);
+      expect(coast).toBeLessThan(loaded);
+      expect(drive("helmet", 0)).toBeCloseTo(coast);
+      expect(drive("chase", 0)).toBeCloseTo(lower);
+    }
+  });
+
   it("locks the intake to the same four-pulse cycle and changes the load and cockpit balance", () => {
     sound.update(state, 1, sim);
     expect(sound.playbackRates).toHaveLength(2);
@@ -967,16 +1144,65 @@ describe("Wheelbase and kerb contact", () => {
     };
     const a = hit();
     expect(a[index ^ 1]).toBeCloseTo(.9);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(a.map(v => Number(v > 0)));
     expect(a.filter(x => x > 0)).toHaveLength(1);
     const flat = [0,0,0,0];
     expect(hit({ pitAsphalt: true })).toEqual(flat);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(flat);
     expect(hit({ partFlags: 1 << (10 + index) })).toEqual(flat);
     expect(hit({ tireLoad: [0,0,0,0] })).toEqual(flat);
+    expect(Array.from(sound.surfaces.kerb)).toEqual(flat);
     sim.tireSurface = () => 0;
     state.wheels[index].compression = .1;
     expect(hit()).toEqual(flat); // even during an asymmetric pavement bump
     expect(params.get("kerbL").value).toBe(0);
     expect(params.get("kerbR").value).toBe(0);
+  });
+
+  it("lets a loaded wheel report each slow kerb approach before race speed", () => {
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const cross = speed => {
+      state.tick += 7;
+      state.speed = speed;
+      sound.ctx.currentTime += 1 / 60;
+      sound.update(state, .1, sim, 1000 / 60, false, false, 0, "cockpit");
+      const hit = keys.map(k => params.get("kerb" + k).value);
+      expect(hit.slice(1)).toEqual([0, 0, 0]);
+      return hit[0];
+    };
+    expect(cross(0)).toBe(0);
+    expect(Array.from(sound.surfaces.kerb)).toEqual([1,0,0,0]);
+    expect(cross(2)).toBe(0);
+    const roll = cross(6), bend = cross(12), straight = cross(40);
+    expect(roll).toBeGreaterThan(.05);
+    expect(roll).toBeLessThan(.3);
+    expect(bend).toBeGreaterThan(.7);
+    expect(bend).toBeLessThan(straight);
+    expect(straight).toBeCloseTo(.9);
+    expect(cross(0)).toBe(0);
+  });
+
+  it.each([44100, 48000])("keeps separate loaded tyre strikes in phase with 42 cm ribs at %i Hz", rate => {
+    const n = 32, outputs = Array.from({ length: 4 }, () => new Float32Array(n));
+    for (const speed of [12, 18, 47]) {
+      const synth = new TiresRoadSynth(rate);
+      synth.spS = speed;
+      const params = tiresRoadParams({ speed: [speed], kerbFR: [.8], kerbFL: [0], kerbRL: [0], kerbRR: [0] });
+      const hits = [];
+      let prev = 0;
+      for (let at = 0; at < .45 * rate; at += n) {
+        synth.render(...outputs, params);
+        if (synth.kerbSnapRF > prev + .1) hits.push(at);
+        prev = synth.kerbSnapRF;
+      }
+      expect(synth.kerbSnapLF + synth.kerbSnapLR + synth.kerbSnapRR).toBe(0);
+      expect(Math.abs(hits.length - speed * .45 / .42)).toBeLessThanOrEqual(1);
+      for (let i = 1; i < hits.length; ++i) {
+        expect(Math.abs((hits[i] - hits[i-1]) * speed / rate - .42)).toBeLessThanOrEqual((n+1)*speed/rate);
+      }
+    }
   });
 
   it("keeps unloaded and missing wheels quiet even with an old side signal", () => {
@@ -992,6 +1218,77 @@ describe("Wheelbase and kerb contact", () => {
   it("uses the sawtooth wavelength in the fallback oscillator", () => {
     sound.update(state, .5, sim);
     expect(sound.kerbToothFreq.value).toBeCloseTo(30 / .42, 4);
+  });
+
+  it("sends ribbon motion to the loaded driver corner, and clears it on a cut", () => {
+    const n = 48, rows = fn => Array.from({ length: n }, (_, i) => fn(i));
+    const track = {
+      S: n, center: rows(i => [0, 0, 2.5*i]), up: rows(() => [0, 1, 0]),
+      tangent: rows(() => [0, 0, 1]), width: rows(() => 12),
+    };
+    sound.setSurroundings(track, [], { runoff: { kappa: rows(() => .03) } });
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    state.pos = [5.6, .4, 30];
+    for (const w of state.wheels) w.pos = [w.pos[0]+5.6, .3, 30];
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const cross = (along, rate = 1) => {
+      state.tick += 6;
+      sound.ctx.currentTime += 1 / 60;
+      state.linVel = [Math.sqrt(900-along*along), 0, along];
+      sound.update(state, .1, sim, 1000/60, false, false, 0, "cockpit", 0, null, rate);
+      return keys.map(k => params.get("ribHz" + k).value);
+    };
+    expect(cross(0)).toEqual([0,-1,-1,-1]);
+    expect(params.get("kerbFL").value).toBeGreaterThan(.8);
+    expect(cross(-12.6, .5)).toEqual([15,-1,-1,-1]);
+    expect(cross(12.6)).toEqual([30,-1,-1,-1]);
+    const tread = params.get("kerbFL").value;
+    state.wheels[1].pos[0] = 6.08;
+    expect(cross(12.6)).toEqual([30,-1,-1,-1]);
+    expect(params.get("kerbFL").value).toBeLessThan(tread);
+    expect(params.get("kerbFL").value).toBeGreaterThan(.02);
+    expect(sound._kerbHit[0]).toBe(tread);
+    sound.setSurroundings(null);
+    expect(cross(12.6)).toEqual([-1,-1,-1,-1]);
+  });
+
+  it("restarts at the same rib after a replay seek without resetting on ordinary frames", () => {
+    const n = 48, rows = fn => Array.from({ length: n }, (_, i) => fn(i));
+    const track = {
+      S: n, center: rows(i => [0, 0, 2.5*i]), up: rows(() => [0, 1, 0]),
+      tangent: rows(() => [0, 0, 1]), width: rows(() => 12),
+    };
+    const sCum = Float64Array.from({ length: n+1 }, (_, i) => 2.5*i);
+    sound.setSurroundings(track, [], { runoff: { kappa: rows(() => .03), sCum } });
+    const params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    state.pos = [5.6, .4, 30];
+    for (const w of state.wheels) w.pos = [w.pos[0]+5.6, .3, 30];
+    sim.tireSurface = i => i === 1 ? 1 : 0;
+    const rate = 32000, synth = new TiresRoadSynth(rate), nFrames = 128;
+    synth.spS = state.speed;
+    const output = Array.from({ length: 4 }, () => new Float32Array(nFrames));
+    const run = (direction = 1) => {
+      state.tick += 6;
+      state.linVel = [0, 0, direction*state.speed];
+      sound.ctx.currentTime += 1/60;
+      sound.update(state, .1, sim, 1000/60, false, false, 0, "cockpit");
+      const p = Object.fromEntries([...params].map(([k, v]) => [k, Float32Array.of(v.value)]));
+      synth.render(...output, p);
+      return synth.kerbDistLF;
+    };
+    const first = run(), advance = nFrames/rate * state.speed * Math.round(sCum[n]/.42)/sCum[n];
+    expect(run()).toBeCloseTo((first+advance)%1, 5);
+    for (let i = 0; i < 3; i++) {
+      sound.resetMotion();
+      expect(run()).toBeCloseTo(first, 5);
+    }
+    expect(run(-1)).toBeCloseTo((1-first+2*advance)%1, 5);
+    expect(run()).toBeCloseTo(first, 5);
+    sound.setSurroundings(null);
+    run();
+    expect(params.get("ribStartFL").value).toBe(-1);
   });
 
   it.each([32000, 48000, 96000])("preserves the physical axle interval and individual strikes at %i Hz", rate => {
@@ -3308,6 +3605,37 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     for (const o of pitOscs) o.onended?.();
     for (const s of pitSrcs) s.onended?.();
     expect(pitPans.every(p => p.disconnected)).toBe(true);
+  });
+
+  it.each([2.2, 5.6])("waits for the jack to move after a traffic hold during a %s s stop", duration => {
+    const { StrictContext, log } = makeStrictContext();
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+    const start = audio.ctx.currentTime;
+    const firstOsc = log.oscs.length, firstSource = log.sources.length;
+    audio.playPitService(duration, true, true, true);
+    // Service can wait indefinitely at 300 ms remaining. No snap, axle or hose
+    // source should be queued near the nominal release time.
+    const early = [...log.oscs.slice(firstOsc), ...log.sources.slice(firstSource)];
+    expect(early.length).toBeGreaterThan(0);
+    expect(early.every(n => n.startedAt < start + duration - .30)).toBe(true);
+    const axles = log.oscs.length, release = log.sources.length;
+    audio.ctx.currentTime = start + duration - .25 + 1.20;
+    audio.playPitDrop(true);
+    expect(log.sources[release].startedAt).toBeCloseTo(audio.ctx.currentTime, 6);
+    expect(log.oscs.slice(axles)).toHaveLength(2);
+    expect(log.oscs[axles].startedAt).toBeCloseTo(audio.ctx.currentTime + .055, 6);
+    expect(log.oscs[axles + 1].startedAt).toBeCloseTo(audio.ctx.currentTime + .087, 6);
+  });
+
+  it("keeps the standalone drop at the end of a full 5.6 s repair even with manual wheel guns", () => {
+    const { StrictContext, log } = makeStrictContext();
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+    audio.playPitService(5.6, false, true);
+    expect(log.oscs.at(-2).startedAt).toBeCloseTo(audio.ctx.currentTime + 5.6 - .24, 6);
   });
 
   it("evolves engine & gearbox acoustics across Neutral -> 1st -> 6th with N->1st clunk and non-irritating brake/tire ceilings", () => {

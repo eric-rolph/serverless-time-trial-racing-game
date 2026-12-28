@@ -2,7 +2,9 @@
 // No audio reaches a physical device. Use the same simulation clock for every take.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
-import { checkScore, validateScore } from "./score-check.mjs";
+import { checkScore, validateScore, checkCuts } from "./score-check.mjs";
+import { checkService } from "./service-check.mjs";
+import { SERVICE } from "../worker/public/js/service-catalog.js";
 
 const port = Number(process.argv[2] ?? 8788);
 assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
@@ -14,6 +16,24 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 300)); });
   await page.goto("http://127.0.0.1:" + port + "/js/audio.js");
+  // Exercise a cold tyre-only stop and a repair held by passing traffic
+  // with both the procedural fallback and the optional tool layer.
+  for (const hz of [44100, 48000]) {
+    const heard = new Set();
+    for (const [warm, repair, alternate] of [
+      [false, false], [false, true], [true, false], [true, true], [true, true, true],
+    ]) {
+      const r = await page.evaluate(checkService, {
+        hz, cabin: !repair || !!alternate, error: repair ? 2.06 : 0, damage: repair ? .99 : 0,
+        wait: repair && !alternate ? 1.15 : 0, warm, alternate,
+      });
+      assert.ok(r.mix.rms > .001 && Number.isFinite(r.mix.peak), "Missing tool bed");
+      assert.ok(r.bytes <= 2 * 1024 * 1024 && (r.bytes > 0) === warm, "Unexpected service bank");
+      for (const event of r.events) if (event.isolated > .0001) heard.add(event.id);
+      console.log(hz, warm ? "service recordings" : "service fallback", r.events.length, "events");
+    }
+    assert.deepEqual([...heard].sort(), Object.keys(SERVICE.service.clips).sort(), "Missing tool recordings");
+  }
   for (const [hz, fallback] of [[44100,false], [48000,false], [48000,true]]) {
     const result = await page.evaluate(async ({hz, fallback}) => {
       const {EngineAudio} = await import("/js/audio.js");
@@ -235,11 +255,17 @@ try {
   for (const rate of [44100, 48000]) {
     const rows = await page.evaluate(checkScore, rate);
     validateScore(rows);
+    const takes = await page.evaluate(checkCuts, rate);
+    assert.deepEqual(takes.map(t => t.cue), [
+      "menu", "setup", "briefing", "circuits", "drive", "drive", "victory",
+      "drive", "cinema", "drive", "retirement", "results", "credits",
+      "incident", "incident", "incident",
+    ]);
     console.log(rate, "Hz score and incident silence checked across", rows.length, "transitions");
   }
   // Adjust the real mixer and launch with Shift in a fresh session.
   const musicFiles = [];
-  page.on("request", request => { if (request.url().includes("/js/music.js")) musicFiles.push(request.url()); });
+  page.on("request", request => { if (request.url().includes("/js/music.js") || request.url().includes("/score/")) musicFiles.push(request.url()); });
   const showAll = () => page.evaluate(() => { for (const more of document.querySelectorAll("#setupBody details")) more.open = true; });
   await page.goto("http://127.0.0.1:" + port + "/");
   await page.waitForFunction(() => window.__sttr);
@@ -247,7 +273,21 @@ try {
   await page.click("#btnSetup");
   await page.click("#soundTab");
   await showAll();
+  // Setup holds the simulation even when entered directly from the menu.
+  // The credit preview must be reachable there and stop on tab change.
+  await page.waitForFunction(() => !document.querySelector("#playCredits").disabled);
+  const vocal = page.waitForResponse(r => r.url().endsWith("/score/credits.mp3"));
+  await page.click("#playCredits");
+  assert.ok((await vocal).ok());
+  assert.equal(await page.getAttribute("#playCredits", "aria-pressed"), "true");
+  await page.click("#assistsTab");
+  await page.waitForFunction(() => document.querySelector("#playCredits").getAttribute("aria-pressed") === "false");
+  await page.click("#soundTab");
+  await showAll();
+  assert.equal(await page.isChecked("#replayMusic"), false);
+  await page.check("#replayMusic");
   await page.uncheck("#musicOn");
+  assert.equal(await page.isDisabled("#replayMusic"), true);
   await page.selectOption("#listening", "night");
   await page.locator("#mixRivals").fill("55");
   await page.click("#testSound");
@@ -274,6 +314,9 @@ try {
   const asked = page.waitForRequest(request => request.url().includes("/js/music.js")); // the browser lists only the first 250 files itself
   await page.check("#musicOn");
   await asked;
+  assert.equal(await page.isChecked("#replayMusic"), true);
+  assert.equal(await page.isDisabled("#replayMusic"), false);
+  await page.uncheck("#replayMusic");
   await page.selectOption("#listening", "headphones");
   await page.click("#resetSound");
   assert.equal(await page.inputValue("#mixExhaust"), "90");

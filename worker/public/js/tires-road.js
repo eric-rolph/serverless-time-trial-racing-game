@@ -36,6 +36,22 @@ function expCoeff(tauSec, sampleRate) {
   return 1 - Math.exp(-1 / Math.max(1, tauSec * sampleRate));
 }
 
+// On a steady run over the ribs the tyre flexes more than the suspension.
+// Keep the grain, but give the tub a hard pulse only as that corner compresses.
+function kerbDrive(compressionRate, pink, hz) {
+  const rising = clamp(compressionRate / .36, 0, 1);
+  if (hz < 0) return (.075 + .145 * rising) + (1.20 - .42 * rising) * pink;
+  return (.030 + .190 * rising) + (1.45 - .67 * rising) * pink;
+}
+
+// Sample the spring load and bump/rebound velocity at the instant a
+// tooth passes. A wheel on rebound follows the surface more lightly.
+// Keep old side-only recordings on their original impulse envelope.
+function ribForce(hz, load, rate, rng) {
+  const reaction = hz > 0 ? .59 + .31 * load + .32 * clamp(rate / .14, -1, 1) : 1;
+  return reaction * (.84 + .32 * rng.rand01());
+}
+
 function fade(x, a, b) {
   if (x <= a) return 0;
   if (x >= b) return 1;
@@ -689,6 +705,12 @@ export class TiresRoadSynth {
     this.rngL = new FastRng(0x811c9dc5);
     this.rngR = new FastRng(0x5a3c7e91);
     this.rngC = new FastRng(0xc2b2ae35);
+    // Changing one wheel's tooth count must not move later rain drops,
+    // road grains or the other axle's impulses.
+    this.ribFL = new FastRng(0x185ac90f);
+    this.ribFR = new FastRng(0x7e1cd281);
+    this.ribRL = new FastRng(0x1e4a7925);
+    this.ribRR = new FastRng(0x86e2d0ab);
 
     // Organic spatial & atmospheric drifts (puddle depth swells, wind turbulence, turf lumps)
     this.ouWindL = new OUDrift(0x1111a1, 0.24, sr);
@@ -779,6 +801,7 @@ export class TiresRoadSynth {
     this.kerbDistLR = -this.kerbWbTeeth;
     this.kerbDistRF = 0.18;
     this.kerbDistRR = 0.18 - this.kerbWbTeeth;
+    this.ribStartFL = this.ribStartFR = this.ribStartRL = this.ribStartRR = -1;
     this.kerbImpLF = 0;
     this.kerbImpLR = 0;
     this.kerbImpRF = 0;
@@ -817,7 +840,7 @@ export class TiresRoadSynth {
     this.marbleBurstLeftR = 0;
     this.marbleSubTimerL = 0;
     this.marbleSubTimerR = 0;
-    this.marbleDec = Math.exp(-1 / (0.0036 * sr));     // fuller 3.6 ms hollow carbon-panel marble ring
+    this.marbleDec = Math.exp(-1 / (0.0024 * sr));
     this.marbleHiL = new SVF(sr, 3250, 1.55);
     this.marbleHiR = new SVF(sr, 3550, 1.55);
     this.marbleMidL = new SVF(sr, 1180, 3.2);
@@ -1004,7 +1027,9 @@ export class TiresRoadSynth {
     let still = true;
     for (const k in p) if (p[k] && p[k].length > 1) { still = false; break; }
     let bFL, bFR, bRL, bRR;
+    let soilL, soilR, sprayL, sprayR, marblePan;
     let kFL, kFR, kRL, kRR, exactL, exactR;
+    let hzFL, hzFR, hzRL, hzRR;
     let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
@@ -1044,6 +1069,21 @@ export class TiresRoadSynth {
         kFR = get(p?.kerbFR, i, -1, -1, 1);
         kRL = get(p?.kerbRL, i, -1, -1, 1);
         kRR = get(p?.kerbRR, i, -1, -1, 1);
+        hzFL = get(p?.ribHzFL, i, -1, -1, 1500);
+        hzFR = get(p?.ribHzFR, i, -1, -1, 1500);
+        hzRL = get(p?.ribHzRL, i, -1, -1, 1500);
+        hzRR = get(p?.ribHzRR, i, -1, -1, 1500);
+        // A new contact can start between any two ribs. Preserve the old
+        // wheelbase phase when a replay has no absolute station table.
+        // 2..3 repeats the last 0..1 phase after a seek to the same point.
+        const fl = get(p?.ribStartFL, i, -1, -1, 3), fr = get(p?.ribStartFR, i, -1, -1, 3);
+        const rl = get(p?.ribStartRL, i, -1, -1, 3), rr = get(p?.ribStartRR, i, -1, -1, 3);
+        if (fl >= 0 && fl !== this.ribStartFL) this.kerbDistLF = fl % 2;
+        if (fr >= 0 && fr !== this.ribStartFR) this.kerbDistRF = fr % 2;
+        if (rl >= 0 && rl !== this.ribStartRL) this.kerbDistLR = rl % 2;
+        if (rr >= 0 && rr !== this.ribStartRR) this.kerbDistRR = rr % 2;
+        this.ribStartFL = fl; this.ribStartFR = fr;
+        this.ribStartRL = rl; this.ribStartRR = rr;
         exactL = kFL >= 0 || kRL >= 0;
         exactR = kFR >= 0 || kRR >= 0;
         if (exactL) {
@@ -1059,6 +1099,10 @@ export class TiresRoadSynth {
         bumpLIn = get(p?.bumpL, i, 0, 0, 1);
         bumpRIn = get(p?.bumpR, i, 0, 0, 1);
         offIn = get(p?.offTrack, i, 0, 0, 1);
+        soilL = get(p?.soilL, i, 1, 0, 1);
+        soilR = get(p?.soilR, i, 1, 0, 1);
+        sprayL = get(p?.sprayL, i, 1, 0, 1);
+        sprayR = get(p?.sprayR, i, 1, 0, 1);
         wetIn = get(p?.wetness, i, 0, 0, 1);
         cockIn = get(p?.cockpit, i, 0, 0, 1);
         camWIn = get(p?.camWind, i, 1, 0, 2);
@@ -1069,6 +1113,7 @@ export class TiresRoadSynth {
         dcRL = get(p?.dCompRL, i, 0, -6, 6);
         dcRR = get(p?.dCompRR, i, 0, -6, 6);
         mblIn = get(p?.marble, i, 0, 0, 1);
+        marblePan = get(p?.marblePan, i, 0, -1, 1);
         brkIn = get(p?.brake, i, 0, 0, 1);
         draftIn = get(p?.draft, i, 0, 0, 1);
         draftPanIn = get(p?.draftPan, i, 0, -1, 1);
@@ -1431,17 +1476,19 @@ export class TiresRoadSynth {
       // wheel. Keep only the fractional tooth phase in that case. Side-only
       // recordings need the full first delay. Vary strength, never the pitch.
       // ---------------------------------------------------------------------
+      // Mapped wheel rates already include replay and microphone pitch.
+      // Only fall back to chassis speed where projection is unavailable.
       const toothStep = (sp * dop / KERB_SPACING_M) * this.invRate;
       const frontL = exactL ? kFL : kerbL;
       const rearL = exactL ? kRL : kerbL;
       if (moving > .01 && (frontL > .02 || rearL > .02)) {
         if (exactL && this.kerbDistLR < 0) this.kerbDistLR -= Math.floor(this.kerbDistLR);
-        this.kerbDistLF += toothStep;
-        this.kerbDistLR += toothStep;
+        this.kerbDistLF += hzFL >= 0 ? hzFL * this.invRate : toothStep;
+        this.kerbDistLR += hzRL >= 0 ? hzRL * this.invRate : toothStep;
         if (this.kerbDistLF >= 1) {
           this.kerbDistLF -= 1;
           if (frontL > .02) {
-            const amp = frontL * (.72 + .34 * spNorm) * (.84 + .32 * this.rngL.rand01());
+            const amp = frontL * (.72 + .34 * spNorm) * ribForce(hzFL, lFL, dcFL, this.ribFL);
             this.kerbImpLF = Math.max(this.kerbImpLF, amp);
             this.kerbSnapLF = Math.max(this.kerbSnapLF, amp * 1.05);
           }
@@ -1449,7 +1496,7 @@ export class TiresRoadSynth {
         if (this.kerbDistLR >= 1) {
           this.kerbDistLR -= 1;
           if (rearL > .02) {
-            const amp = rearL * (.64 + .32 * spNorm) * (.84 + .32 * this.rngL.rand01());
+            const amp = rearL * (.64 + .32 * spNorm) * ribForce(hzRL, lRL, dcRL, this.ribRL);
             this.kerbImpLR = Math.max(this.kerbImpLR, amp);
             this.kerbSnapLR = Math.max(this.kerbSnapLR, amp * .92);
           }
@@ -1461,12 +1508,12 @@ export class TiresRoadSynth {
       const rearR = exactR ? kRR : kerbR;
       if (moving > .01 && (frontR > .02 || rearR > .02)) {
         if (exactR && this.kerbDistRR < 0) this.kerbDistRR -= Math.floor(this.kerbDistRR);
-        this.kerbDistRF += toothStep;
-        this.kerbDistRR += toothStep;
+        this.kerbDistRF += hzFR >= 0 ? hzFR * this.invRate : toothStep;
+        this.kerbDistRR += hzRR >= 0 ? hzRR * this.invRate : toothStep;
         if (this.kerbDistRF >= 1) {
           this.kerbDistRF -= 1;
           if (frontR > .02) {
-            const amp = frontR * (.72 + .34 * spNorm) * (.84 + .32 * this.rngR.rand01());
+            const amp = frontR * (.72 + .34 * spNorm) * ribForce(hzFR, lFR, dcFR, this.ribFR);
             this.kerbImpRF = Math.max(this.kerbImpRF, amp);
             this.kerbSnapRF = Math.max(this.kerbSnapRF, amp * 1.05);
           }
@@ -1474,7 +1521,7 @@ export class TiresRoadSynth {
         if (this.kerbDistRR >= 1) {
           this.kerbDistRR -= 1;
           if (rearR > .02) {
-            const amp = rearR * (.64 + .32 * spNorm) * (.84 + .32 * this.rngR.rand01());
+            const amp = rearR * (.64 + .32 * spNorm) * ribForce(hzRR, lRR, dcRR, this.ribRR);
             this.kerbImpRR = Math.max(this.kerbImpRR, amp);
             this.kerbSnapRR = Math.max(this.kerbSnapRR, amp * .92);
           }
@@ -1500,10 +1547,10 @@ export class TiresRoadSynth {
         const kLoadLR = 0.72 + 0.38 * Math.sqrt(clamp(lRL, 0.15, 1.5));
         const kLoadRF = 0.72 + 0.38 * Math.sqrt(clamp(lFR, 0.15, 1.5));
         const kLoadRR = 0.72 + 0.38 * Math.sqrt(clamp(lRR, 0.15, 1.5));
-        const kExcLF = (pulseLF * 0.74 + this.kerbSnapLF * 0.56) * (0.22 + 0.78 * pL);
-        const kExcLR = (pulseLR * 0.74 + this.kerbSnapLR * 0.52) * (0.22 + 0.78 * pL);
-        const kExcRF = (pulseRF * 0.74 + this.kerbSnapRF * 0.56) * (0.22 + 0.78 * pR);
-        const kExcRR = (pulseRR * 0.74 + this.kerbSnapRR * 0.52) * (0.22 + 0.78 * pR);
+        const kExcLF = (pulseLF * 0.74 + this.kerbSnapLF * 0.56) * kerbDrive(dcFL, pL, hzFL);
+        const kExcLR = (pulseLR * 0.74 + this.kerbSnapLR * 0.52) * kerbDrive(dcRL, pL, hzRL);
+        const kExcRF = (pulseRF * 0.74 + this.kerbSnapRF * 0.56) * kerbDrive(dcFR, pR, hzFR);
+        const kExcRR = (pulseRR * 0.74 + this.kerbSnapRR * 0.52) * kerbDrive(dcRR, pR, hzRR);
         const kSigLF = (this.kerbFrontDrumL.stepUnitBP(kExcLF) * 1.06
           + this.kerbFrontTubL.stepUnitBP(kExcLF) * (1.18 + 0.30 * cock)) * kLoadLF;
         const kSigLR = (this.kerbRearDrumL.stepUnitBP(kExcLR) * 1.18
@@ -1512,12 +1559,22 @@ export class TiresRoadSynth {
           + this.kerbFrontTubR.stepUnitBP(kExcRF) * (1.18 + 0.30 * cock)) * kLoadRF;
         const kSigRR = (this.kerbRearDrumR.stepUnitBP(kExcRR) * 1.18
           + this.kerbRearTubR.stepUnitBP(kExcRR) * (1.22 + 0.34 * cock)) * kLoadRR;
-        const kSnapMaxL = Math.max(this.kerbSnapLF, this.kerbSnapLR * 0.85);
-        const kSnapMaxR = Math.max(this.kerbSnapRF, this.kerbSnapRR * 0.85);
+        // A tyre skimming the crest makes a softer slap. Weight each
+        // axle before mixing so a loaded rear cannot harden the front.
+        const kSnapMaxL = Math.max(this.kerbSnapLF * (.52 + .42 * lFL), this.kerbSnapLR * (.52 + .42 * lRL) * .85);
+        const kSnapMaxR = Math.max(this.kerbSnapRF * (.52 + .42 * lFR), this.kerbSnapRR * (.52 + .42 * lRR) * .85);
+        // Keep the edge clear under tyre spray. Leave room for grit when
+        // crossing the verge, then taper the knock as the ribs run together.
+        const edge = 1.05 + .30 * wet * (1 - off);
+        const knock = (.62 - .38 * Math.min(1, spNorm * 1.85)) * (1 - .8 * off);
+        // Projected teeth already carry a distinct mechanical beat.
+        // Keep the broadband tread noise over the quieter repeated tap.
+        const knockL = hzFL >= 0 || hzRL >= 0 ? .46 * knock : knock;
+        const knockR = hzFR >= 0 || hzRR >= 0 ? .46 * knock : knock;
         const kRibL = this.kerbRibL.stepUnitBP((wL * 0.56 + pL * 0.44) * (0.44 * Math.max(this.kerbImpLF, this.kerbImpLR) + 0.92 * kSnapMaxL)) * 1.45
-          + this.kerbEdgeL.stepUnitBP(wL * kSnapMaxL) * 1.10;
+          + this.kerbEdgeL.stepUnitBP((wL + knockL) * kSnapMaxL) * edge;
         const kRibR = this.kerbRibR.stepUnitBP((wR * 0.56 + pR * 0.44) * (0.44 * Math.max(this.kerbImpRF, this.kerbImpRR) + 0.92 * kSnapMaxR)) * 1.45
-          + this.kerbEdgeR.stepUnitBP(wR * kSnapMaxR) * 1.10;
+          + this.kerbEdgeR.stepUnitBP((wR + knockR) * kSnapMaxR) * edge;
         const kBodyL = (kSigLF + kSigLR) * 1.3; // a kerb is felt in the whole car, and heard over full throttle
         const kBodyR = (kSigRF + kSigRR) * 1.3;
         const kSlapL = kRibL * 1.3;
@@ -1535,21 +1592,20 @@ export class TiresRoadSynth {
       }
 
       // ---------------------------------------------------------------------
-      // 4. OFF-LINE RUBBER MARBLES (BURST-CLUSTERED CARBON-FLOOR & SIDEPOD CLAG PINGS!)
+      // 4. Off-line rubber hitting the floor on the side that picked it up
       // ---------------------------------------------------------------------
       const marbleActive = mbl > 0.12 && sp > 18 && off < 0.35;
       if (marbleActive) {
-        // Burst-clustered rubber pickup: organic intermittent clumps of 2–4 tight impacts (9–24 ms spacing)
-        const mBurstRate = clamp((mbl - 0.10) * (4.8 + (sp - 16) * 0.34), 0, 14);
-        this.marblePhL += mBurstRate * this.invRate;
-        this.marblePhR += mBurstRate * this.invRate;
+        const mBurstRate = clamp((mbl - 0.10) * (2.8 + (sp - 16) * 0.16), 0, 8);
+        this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
+        this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
         if (this.marblePhL >= 1) {
           this.marblePhL -= 0.42 + 1.16 * this.rngL.rand01();
           const sz = this.rngL.rand01();
           this.marbleEnvL = Math.max(this.marbleEnvL, 0.46 + 0.54 * sz * sz);
           this.marbleHiL.tune(2450 + 3100 * this.rngL.rand01(), 1.45 + 0.95 * this.rngL.rand01());
-          this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 2.6 + 1.4 * this.rngL.rand01());
-          this.marbleBurstLeftL = 1 + ((this.rngL.rand01() * 3) | 0);
+          this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 1.2 + .7 * this.rngL.rand01());
+          this.marbleBurstLeftL = (this.rngL.rand01() * 3) | 0;
           this.marbleSubTimerL = 0.009 + 0.015 * this.rngL.rand01();
         }
         if (this.marbleBurstLeftL > 0) {
@@ -1559,7 +1615,7 @@ export class TiresRoadSynth {
             const sz = this.rngL.rand01();
             this.marbleEnvL = Math.max(this.marbleEnvL, 0.38 + 0.62 * sz * sz);
             this.marbleHiL.tune(2450 + 3100 * this.rngL.rand01(), 1.45 + 0.95 * this.rngL.rand01());
-            this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 2.6 + 1.4 * this.rngL.rand01());
+            this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 1.2 + .7 * this.rngL.rand01());
             this.marbleSubTimerL = this.marbleBurstLeftL > 0 ? (0.009 + 0.015 * this.rngL.rand01()) : 0;
           }
         }
@@ -1568,8 +1624,8 @@ export class TiresRoadSynth {
           const sz = this.rngR.rand01();
           this.marbleEnvR = Math.max(this.marbleEnvR, 0.46 + 0.54 * sz * sz);
           this.marbleHiR.tune(2450 + 3100 * this.rngR.rand01(), 1.45 + 0.95 * this.rngR.rand01());
-          this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 2.6 + 1.4 * this.rngR.rand01());
-          this.marbleBurstLeftR = 1 + ((this.rngR.rand01() * 3) | 0);
+          this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 1.2 + .7 * this.rngR.rand01());
+          this.marbleBurstLeftR = (this.rngR.rand01() * 3) | 0;
           this.marbleSubTimerR = 0.009 + 0.015 * this.rngR.rand01();
         }
         if (this.marbleBurstLeftR > 0) {
@@ -1579,7 +1635,7 @@ export class TiresRoadSynth {
             const sz = this.rngR.rand01();
             this.marbleEnvR = Math.max(this.marbleEnvR, 0.38 + 0.62 * sz * sz);
             this.marbleHiR.tune(2450 + 3100 * this.rngR.rand01(), 1.45 + 0.95 * this.rngR.rand01());
-            this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 2.6 + 1.4 * this.rngR.rand01());
+            this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 1.2 + .7 * this.rngR.rand01());
             this.marbleSubTimerR = this.marbleBurstLeftR > 0 ? (0.009 + 0.015 * this.rngR.rand01()) : 0;
           }
         }
@@ -1590,12 +1646,11 @@ export class TiresRoadSynth {
         this.marbleSubTimerR = 0;
       }
       if (this.marbleEnvL > 1e-5 || this.marbleEnvR > 1e-5) {
-        // Per-pellet randomized crisp hollow carbon-panel clag hits (ZERO water-drip bloops!)
-        const mGain = (1.45 + 0.65 * cock) * clamp(0.35 + mbl * 0.65, 0.35, 1.0);
+        const mGain = (.92 + .32 * cock) * (.18 + .82 * mbl);
         const mpL = (this.marbleHiL.stepUnitBP(wL * this.marbleEnvL) * 0.72
-          + this.marbleMidL.stepUnitBP((pL * 0.70 + wL * 0.30) * this.marbleEnvL) * 1.72) * mGain;
+          + this.marbleMidL.stepUnitBP((pL * 0.70 + wL * 0.30) * this.marbleEnvL) * 1.35) * mGain * (1 - Math.max(0, marblePan));
         const mpR = (this.marbleHiR.stepUnitBP(wR * this.marbleEnvR) * 0.72
-          + this.marbleMidR.stepUnitBP((pR * 0.70 + wR * 0.30) * this.marbleEnvR) * 1.72) * mGain;
+          + this.marbleMidR.stepUnitBP((pR * 0.70 + wR * 0.30) * this.marbleEnvR) * 1.35) * mGain * (1 + Math.min(0, marblePan));
         roadL += mpL * 0.89 + mpR * 0.11;
         roadR += mpR * 0.89 + mpL * 0.11;
         this.marbleEnvL *= this.marbleDec;
@@ -1648,8 +1703,10 @@ export class TiresRoadSynth {
           const crunch = this.gravelCrunchR.stepUnitBP((wR * 0.72 + pR * 0.28) * (0.16 + 0.84 * this.gravelGrainEnvR)) * 1.05 * stones;
           offOutR = (soil + crunch) * Math.pow(offR, 0.7) * pace;
         }
-        roadL += offOutL * 0.92 + offOutR * 0.08;
-        roadR += offOutR * 0.92 + offOutL * 0.08;
+        // A ready field recording replaces part of this layer only. The
+        // tyre signal above still uses the full off-road contact per wheel.
+        roadL += offOutL * soilL * 0.92 + offOutR * soilR * 0.08;
+        roadR += offOutR * soilR * 0.92 + offOutL * soilL * 0.08;
         this.turfEnvL *= this.turfDec; this.turfEnvR *= this.turfDec;
       }
       if (this.gravelGrainEnvL > 1e-5 || this.gravelGrainEnvR > 1e-5) {
@@ -1659,8 +1716,8 @@ export class TiresRoadSynth {
       if (this.stoneEnvL > 1e-5 || this.stoneEnvR > 1e-5) {
         // Stones against the floor and the wheel arches
         const stGain = 1.10 + 0.30 * cock;
-        const stL = this.stoneTickL.stepUnitBP(wL * this.stoneEnvL) * stGain;
-        const stR = this.stoneTickR.stepUnitBP(wR * this.stoneEnvR) * stGain;
+        const stL = this.stoneTickL.stepUnitBP(wL * this.stoneEnvL) * stGain * soilL;
+        const stR = this.stoneTickR.stepUnitBP(wR * this.stoneEnvR) * stGain * soilR;
         roadL += stL * 0.90 + stR * 0.10;
         roadR += stR * 0.90 + stL * 0.10;
         this.stoneEnvL *= this.stoneDec;
@@ -1702,8 +1759,8 @@ export class TiresRoadSynth {
           // Both sides of the floor conduct the low wash into the cockpit.
           // Keep the higher sheet, steering spray and individual slip separate.
           const across = .60 * cock, direct = 1 - .20 * cock;
-          roadL += ((direct * spBodyL + across * spBodyR) * draftSideL + spSheetL) * wetSp + hydroL;
-          roadR += ((direct * spBodyR + across * spBodyL) * draftSideR + spSheetR) * wetSp + hydroR;
+          roadL += ((direct * spBodyL + across * spBodyR) * draftSideL + spSheetL) * wetSp * sprayL + hydroL;
+          roadR += ((direct * spBodyR + across * spBodyL) * draftSideR + spSheetR) * wetSp * sprayR + hydroR;
         }
 
         // Drops on the helmet and the bodywork: soft knocks between 400 Hz and 3 kHz, denser with speed
@@ -1858,9 +1915,15 @@ if (typeof registerProcessor === "function") {
         { name: "kerbR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         ...["kerbFL", "kerbFR", "kerbRL", "kerbRR"].map(name =>
           ({ name, defaultValue: -1, minValue: -1, maxValue: 1, automationRate: "k-rate" })),
+        ...["ribHzFL", "ribHzFR", "ribHzRL", "ribHzRR"].map(name =>
+          ({ name, defaultValue: -1, minValue: -1, maxValue: 1500, automationRate: "k-rate" })),
+        ...["ribStartFL", "ribStartFR", "ribStartRL", "ribStartRR"].map(name =>
+          ({ name, defaultValue: -1, minValue: -1, maxValue: 3, automationRate: "k-rate" })),
         { name: "bumpL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "bumpR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "offTrack", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        ...["soilL", "soilR", "sprayL", "sprayR"].map(name =>
+          ({ name, defaultValue: 1, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
         { name: "wetness", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "brake", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "cockpit", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
@@ -1872,6 +1935,7 @@ if (typeof registerProcessor === "function") {
         { name: "dCompRL", defaultValue: 0, minValue: -6, maxValue: 6, automationRate: "k-rate" },
         { name: "dCompRR", defaultValue: 0, minValue: -6, maxValue: 6, automationRate: "k-rate" },
         { name: "marble", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "marblePan", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
         { name: "draft", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "draftPan", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
         { name: "drs", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
