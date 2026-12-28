@@ -19,9 +19,9 @@ const line = (T, t) => { let i = 0; while (i < T.length - 2 && T[i + 1][0] <= t)
 
 // ================================================================ parts that several scenes share
 /** On his knees on the side box behind the seat, both hands on the helmet. */
-function holdsHead(S, p, { z = -0.60, SB = 0.50, againstRest = false } = {}) {
+function holdsHead(S, p, { z = -0.60, yaw = -0.24, SB = 0.50, againstRest = false } = {}) {
   const o = S.onCar(0.64, POD, z)();
-  p.at(o[0], o[2], -0.24);
+  p.at(o[0], o[2], yaw);
   p.up = o[1] - S.ground(o[0], o[2]);
   p.onCar = true;
   // On the seated driver the near hand needs to clear the headrest.
@@ -250,7 +250,9 @@ function lift(S, k) {
   });
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
-  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
+  // Face the helmet from the back of the sidepod. The knee then
+  // comes up inside the arm of the rescuer at the shoulder strap.
+  holdsHead(S, head, { z: -0.80, yaw: -0.52, SB: 0.72, againstRest: true });
   head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
   // Allow extra room for the different head angle on a rapid lift.
   const crown = quick ? S.on(AT.HEAD, 0.024, 0.268, 0.052) : S.on(AT.HEAD, 0.024, 0.263, 0.044);
