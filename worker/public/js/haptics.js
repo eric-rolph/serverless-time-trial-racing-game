@@ -116,7 +116,7 @@ const STOP_RANGE = 0.03;
 // Kernel slots are FR, FL, RR, RL. Missing load telemetry keeps the old
 // compression fallback. A measured zero must never act like a loaded wheel.
 function roadContact(wheel, i, load, flags) {
-  if ((flags & (1 << (10 + i))) || wheel?.contact === false) return false;
+  if ((flags & (1 << (10 + i))) || wheel?.detached || wheel?.contact === false) return false;
   return Number.isFinite(load) ? load > 0 : wheel?.load !== 0;
 }
 
@@ -139,7 +139,10 @@ export class RoadSample {
     this.reset();
   }
 
-  reset() { this.tick = -1; }
+  reset() {
+    this.tick = -1;
+    this.frontUndersteer = this.frontUtil = 0;
+  }
 
   sample(state, sim, motors, shift) {
     const wheels = state.wheels;
@@ -148,6 +151,7 @@ export class RoadSample {
     for (let i = 0; i < 4; i++) this.loads[i] = sim.tireLoad?.(i) ?? NaN;
     const mask = this.mask = roadContactMask(wheels, this.loads, sim.partFlags?.());
     let peak = 0, stop = 0;
+    let front = 0, rear = 0, longitudinal = 0, nf = 0, nr = 0;
     for (let i = 0; i < 4; i++) {
       const comp = finite(wheels[i]?.compression);
       const onRoad = mask & (1 << i);
@@ -157,7 +161,34 @@ export class RoadSample {
       if (!onRoad) continue;
       peak = Math.max(peak, Math.abs(this.ratio[i]));
       stop = Math.max(stop, comp);
+      // Match the HUD's comparison of supported wheels. Older snapshots
+      // without loads rely on spring travel to confirm a usable angle.
+      const w = wheels[i];
+      if (!Number.isFinite(w?.slipAngle) ||
+          (!Number.isFinite(this.loads[i]) && !Number.isFinite(w.load) && comp <= .005)) continue;
+      if (i < 2) {
+        front += Math.abs(w.slipAngle);
+        longitudinal += Math.abs(this.ratio[i]);
+        nf++;
+      } else {
+        rear += Math.abs(w.slipAngle);
+        nr++;
+      }
     }
+    // Preserve front scrub even when there is no rear axle to compare.
+    this.frontUtil = .5 * ((mask & 1 ? finite(sim.tireUtilization?.(0)) : 0) +
+                           (mask & 2 ? finite(sim.tireUtilization?.(1)) : 0));
+    let target = 0;
+    if (state.speed > 8 && nf && nr) {
+      front /= nf;
+      rear /= nr;
+      longitudinal /= nf;
+      // Straight-line braking alone cannot cause lateral washout.
+      const gate = clamp((front - .025) / .075) * (front / Math.max(.02, Math.hypot(front, longitudinal * .85)));
+      target = clamp(Math.max((front - rear - .035) * 6.5, (this.frontUtil - .94) * 5) * gate);
+    }
+    if (!continuous) this.frontUndersteer = 0;
+    this.frontUndersteer += (target - this.frontUndersteer) * .12;
     this.stop = clamp((stop - STOP_FROM) / STOP_RANGE);
     const v = this.rate;
     // Signed motion is useful at the rack. Opposite spring movement on
@@ -172,6 +203,7 @@ export function triggerGrip(out, wheels, mask, use, brake, speed) {
   const front = Math.min(mask & 1 ? finite(wheels?.[0]?.slipRatio) : 0,
                          mask & 2 ? finite(wheels?.[1]?.slipRatio) : 0);
   out.frontLock = brake > .15 && speed > 6 ? clamp((-front - .12) / .28) : 0;
+  out.frontUtil = Math.max(mask & 1 ? finite(use?.[0]) : 0, mask & 2 ? finite(use?.[1]) : 0);
   out.rearSpin = Math.max(0, mask & 4 ? finite(wheels?.[2]?.slipRatio) : 0,
                              mask & 8 ? finite(wheels?.[3]?.slipRatio) : 0);
   out.rearUtil = Math.max(mask & 4 ? finite(use?.[2]) : 0, mask & 8 ? finite(use?.[3]) : 0);
@@ -511,7 +543,7 @@ export class GamepadHaptics {
     let peakLock = 0;
     let peakRearTraction = 0, launchSpin = 0;
     let frontLatPeak = 0;
-    let rearLatPeak = 0;
+    let rearLatPeak = 0, hasRearAngle = false;
     let compBumpstop = 0;
     const contacts = roadContactMask(wheels, tireLoads, partFlags);
     if (!(contacts & 3)) absActive = false;
@@ -546,7 +578,8 @@ export class GamepadHaptics {
           if (slip > peakSlip) peakSlip = slip;
           if (i < 2) {
             if (lat > frontLatPeak) frontLatPeak = lat;
-          } else {
+          } else if (Number.isFinite(w.slipAngle)) {
+            hasRearAngle = true;
             if (lat > rearLatPeak) rearLatPeak = lat;
           }
           // Front brake threshold-bite & lockup shudder (wet-aware):
@@ -759,7 +792,7 @@ export class GamepadHaptics {
     // Ensure ABS hydraulic kick activates cleanly whenever absActive is asserted (keyboard OR gamepad)
     // even when ABS has already prevented deep slip past lockKnee.
     const effLockAbs = absActive && brakeActive ? Math.max(effLock, 0.26) : effLock;
-    const derivedWashout = frontLatPeak > 1.25 && frontLatPeak > rearLatPeak + 0.25
+    const derivedWashout = hasRearAngle && frontLatPeak > 1.25 && frontLatPeak > rearLatPeak + 0.25
       ? fade(frontLatPeak, 1.25, 2.05)
       : 0;
     const understeerWashout = Math.max(clamp(finite(frontUndersteer)), derivedWashout);

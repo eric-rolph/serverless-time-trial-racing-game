@@ -4756,7 +4756,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   lastHandbrake = false;
   prevSubGear = 1;
   lastKerbDelta = 0;
-  lastFrontUndersteer = 0;
   roadSample.reset();
   _feelShock.maxVel = _feelShock.bumpstop = _feelShock.asymVel = 0;
   _lastSubBumpstop = 0;
@@ -8101,7 +8100,7 @@ const _hapticsParams = {
 };
 const _dsParams = {
   brake: 0, throttle: 0, speed: 0, rpm: 900, shiftCueRpm: SHIFT_LIGHT_RPM,
-  frontLock: 0, rearUtil: 0, rearSpin: 0, absActive: false, tcActive: false,
+  frontLock: 0, frontUtil: 0, rearUtil: 0, rearSpin: 0, absActive: false, tcActive: false,
   drs: false, yellowFlag: false, flagMode: 0, pitLimiter: false,
   launchMode: false, launchOk: false, gridRpm: 0, dtSec: 1 / 60,
   idle: true, disabled: true, nowMs: 0,
@@ -8224,7 +8223,6 @@ let lastHandbrake = false;
 let prevSubGear = 1;
 const roadSample = new RoadSample();
 let lastKerbDelta = 0;
-let lastFrontUndersteer = 0;
 const _prevPad = {
   south: false, east: false, west: false, north: false,
   lb: false, rb: false, view: false, menu: false,
@@ -9130,15 +9128,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
             launchArmed = false;
           }
         }
-        let subFrontUtil = 0, subBumpstopNow = 0;
+        let subBumpstopNow = 0;
         {
-          const cw = curr.wheels;
           const gNow = sim.gear?.() ?? prevSubGear;
           const shiftPulse = gNow !== prevSubGear ? 1 : 0;
           if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
           prevSubGear = gNow;
           roadSample.sample(curr, sim, haptics, shiftPulse);
-          const contacts = roadSample.mask, rates = roadSample.rate;
+          const rates = roadSample.rate;
           const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
           const bumpstopNow = roadSample.stop;
           subBumpstopNow = bumpstopNow;
@@ -9150,15 +9147,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           if (Math.abs(asymNow) > Math.abs(_feelShock.asymVel)) _feelShock.asymVel = asymNow;
           const sr0 = roadSample.ratio[0], sr1 = roadSample.ratio[1];
           lastKerbDelta += (Math.max(-1, Math.min(1, (dFL - dFR) * 0.14)) - lastKerbDelta) * 0.25;
-          const fSlipLat = 0.5 * ((contacts & 1 ? Math.abs(cw[0]?.slipAngle ?? 0) : 0) + (contacts & 2 ? Math.abs(cw[1]?.slipAngle ?? 0) : 0));
-          const rSlipLat = 0.5 * ((contacts & 4 ? Math.abs(cw[2]?.slipAngle ?? 0) : 0) + (contacts & 8 ? Math.abs(cw[3]?.slipAngle ?? 0) : 0));
-          const fSlipLon = 0.5 * (Math.abs(sr0) + Math.abs(sr1));
-          const latGate = Math.min(1, Math.max(0, (fSlipLat - 0.025) / 0.075))
-            * (fSlipLat / Math.max(0.02, Math.hypot(fSlipLat, fSlipLon * 0.85)));
-          const fUtil = 0.5 * ((contacts & 1 ? sim.tireUtilization?.(0) ?? 0 : 0) + (contacts & 2 ? sim.tireUtilization?.(1) ?? 0 : 0));
-          subFrontUtil = fUtil;
-          const uRaw = Math.max((fSlipLat - rSlipLat - 0.035) * 6.5, (fUtil - 0.94) * 5.0);
-          lastFrontUndersteer += ((curr.speed > 8 ? Math.max(0, Math.min(1, uRaw * latGate)) : 0) - lastFrontUndersteer) * 0.12;
           _ffbHints.frontLock = (lastBrake > 0.20 && curr.speed > 6)
             ? Math.max(0, Math.min(1, (-Math.min(sr0, sr1) - 0.13) / 0.24)) : 0;
         }
@@ -9176,13 +9164,13 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         if (drivingWheel) {
           const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
           _ffbHints.kerbDelta = lastKerbDelta * fade;
-          _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
+          _ffbHints.frontUndersteer = roadSample.frontUndersteer * fade;
           _ffbHints.speedMps = curr.speed;
           _ffbHints.steer = lastSteer;
           _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
           _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive ? null : input.onlineRimSteer();
           _ffbHints.rimTimeMs = frameEndMs;
-          _ffbHints.frontUtil = subFrontUtil;
+          _ffbHints.frontUtil = roadSample.frontUtil;
           _ffbHints.shiftDir = _ffbShiftDir;
           _ffbHints.wheelDamage = _wheelDmgArr;
           _ffbHints.flatSpotSev = _flatSpotSev;
@@ -9353,16 +9341,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       }
     }
     // 400 Hz peak-captured kerb/slip/bumpstop subtick accumulation (kernel wheel order: 0=FR, 1=FL, 2=RR, 3=RL)
-    let subFrontUtil = 0;
     let subBumpstopNow = 0;
     {
-      const cw = curr.wheels;
       const gNow = sim.gear?.() ?? prevSubGear;
       const shiftPulse = gNow !== prevSubGear ? 1 : 0;
       if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
       prevSubGear = gNow;
       roadSample.sample(curr, sim, haptics, shiftPulse);
-      const contacts = roadSample.mask, rates = roadSample.rate;
+      const rates = roadSample.rate;
       const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
       const dCompL = 0.5 * (dFL + dRL);
       const dCompR = 0.5 * (dFR + dRR);
@@ -9379,19 +9365,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       // Front-axle bump-steer (FL - FR) so hitting a left kerb kicks the rack properly without rear contamination
       const kDiff = (dFL - dFR) * 0.14;
       lastKerbDelta += (Math.max(-1, Math.min(1, kDiff)) - lastKerbDelta) * 0.25;
-
-      // Lateral-gated front understeer washout: pure straight-line hard braking must NOT wash out steering feel
-      const fSlipLat = 0.5 * ((contacts & 1 ? Math.abs(cw[0]?.slipAngle ?? 0) : 0) + (contacts & 2 ? Math.abs(cw[1]?.slipAngle ?? 0) : 0));
-      const rSlipLat = 0.5 * ((contacts & 4 ? Math.abs(cw[2]?.slipAngle ?? 0) : 0) + (contacts & 8 ? Math.abs(cw[3]?.slipAngle ?? 0) : 0));
-      const fSlipLon = 0.5 * (Math.abs(sr0) + Math.abs(sr1));
-      const latGate = Math.min(1, Math.max(0, (fSlipLat - 0.025) / 0.075))
-        * (fSlipLat / Math.max(0.02, Math.hypot(fSlipLat, fSlipLon * 0.85)));
-      const fUtil = 0.5 * ((contacts & 1 ? sim.tireUtilization?.(0) ?? 0 : 0)
-                         + (contacts & 2 ? sim.tireUtilization?.(1) ?? 0 : 0));
-      subFrontUtil = fUtil;
-      const uRaw = Math.max((fSlipLat - rSlipLat - 0.035) * 6.5, (fUtil - 0.94) * 5.0);
-      const uTarget = curr.speed > 8 ? Math.max(0, Math.min(1, uRaw * latGate)) : 0;
-      lastFrontUndersteer += (uTarget - lastFrontUndersteer) * 0.12;
       const frontMinSr = Math.min(sr0, sr1);
       const frontLock = (lastBrake > 0.20 && curr.speed > 6)
         ? Math.max(0, Math.min(1, (-frontMinSr - 0.13) / 0.24))
@@ -9431,14 +9404,14 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const fade = Math.min(1, Math.max(0, (curr.speed - 1.5) / 3));
       const handover = drill ? Math.min(1, ticks.length / 400) : 1;
       _ffbHints.kerbDelta = lastKerbDelta * fade;
-      _ffbHints.frontUndersteer = lastFrontUndersteer * fade;
+      _ffbHints.frontUndersteer = roadSample.frontUndersteer * fade;
       _ffbHints.speedMps = curr.speed;
       _ffbHints.steer = lastSteer;
       _ffbHints.yawRate = curr.angVel?.[1] ?? 0;
       _ffbHints.rawSteer = after.out.cut || carGivenUp || !input.rimActive
         ? null : match ? input.onlineRimSteer() : raw.rawSteer;
       _ffbHints.rimTimeMs = frameEndMs;
-      _ffbHints.frontUtil = subFrontUtil;
+      _ffbHints.frontUtil = roadSample.frontUtil;
       _ffbHints.shiftDir = _ffbShiftDir;
       _ffbHints.wheelDamage = _wheelDmgArr;
       _ffbHints.flatSpotSev = _flatSpotSev;
@@ -10695,7 +10668,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.nowMs = now;
   _hapticsParams.rpm = rpmNow ?? 900;
   _hapticsParams.draftLevel = draftLevelNow;
-  _hapticsParams.frontUndersteer = lastFrontUndersteer;
+  _hapticsParams.frontUndersteer = roadSample.frontUndersteer;
   _hapticsParams.tireUtil = _audioTireUtil;
   _hapticsParams.pitLimiter = !!drivingPit.limiterActive;
   _hapticsParams.manualShift = manualShiftNow;
@@ -10709,7 +10682,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (dualSense?.connected) {
     const contacts = roadContactMask(curr.wheels, _subtickLoads, _hapticsParams.partFlags);
     triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed);
-    _dsParams.frontUtil = (contacts & 3) ? Math.max(_audioTireUtil[0] ?? 0, _audioTireUtil[1] ?? 0) : 0;
     _dsParams.wetness = lighting.wetness ?? 0;
     _dsParams.brake = lastBrake;
     _dsParams.throttle = lastThrottle;
