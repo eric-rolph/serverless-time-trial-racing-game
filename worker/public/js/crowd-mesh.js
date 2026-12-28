@@ -782,6 +782,7 @@ vec4 gArmL, gArmR;
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
 float gFile = 0.0;
+float gTrackShot = 0.0, gViewYaw = 0.0;
 float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
 float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold, gFilm, gPut, gRecord, gSip;
 // The near pose and the objects carried by its hands share the same joints.
@@ -950,7 +951,11 @@ void crowdDrive(float seed, int fl, float scl) {
   float env = smoothstep(0.0, 0.09, ef) * (1.0 - smoothstep(0.91, 1.0, ef));
   float cEp = t / 11.0 + iB.y * 9.0, cf = fract(cEp);     // friends share iB.y, so they talk to each other
   float chatWindow = step(cHash(floor(cEp), iB.y), 0.24) * smoothstep(0.0, 0.07, cf) * (1.0 - smoothstep(0.93, 1.0, cf));
-  float busy = step(eh, 0.20) * env;
+  // The case belongs to one person, including the quiet moments
+  // between checking times and looking up to watch a passing car.
+  bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
+             && fract(seed * 59.83) < .32;
+  float busy = mobile ? step(eh, .51) * env : 0.0;
   float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
   // The eyes move first. Use the slower hand clock for lowering a
   // timing screen even if this spectator starts filming later.
@@ -1072,9 +1077,7 @@ void crowdDrive(float seed, int fl, float scl) {
   // ---- Small habits
   float talk = sin(t * 3.1 + h1 * 20.0) * 0.5 + 0.5;
   gArmR = mix(gArmR, vec4(0.75, 0.15, 1.35 - 0.5 * talk, 0.10), chatWindow * step(0.45, h2) * 0.9);
-  gFilm = phoneLow;
-  gArmL = mix(gArmL, vec4(0.55, 0.02, 1.52, 0.52), phoneLow);
-  gArmR = mix(gArmR, vec4(0.60, 0.02, 1.48, 0.46), phoneLow);
+  gFilm = mobile ? 1.0 : 0.0;
   // ---- Joy: clap, both arms up, fist, filming, pointing. The choice lasts a few seconds.
   float jp = t / (4.5 + 3.0 * h6) + h1 * 7.0, jf = fract(jp), jh = cHash(floor(jp) + 31.0, seed);
   float jenv = act * smoothstep(0.0, 0.10, jf) * (1.0 - smoothstep(0.92, 1.0, jf));
@@ -1082,9 +1085,14 @@ void crowdDrive(float seed, int fl, float scl) {
   float beat = sin(bp) * vigour, pump = sin(pp) * vigour, fore = sin(pp - 1.0) * vigour, off = sin(pp - 0.5 - h3) * vigour, half2 = sin(pp * 0.5 + h5 * 6.28);   // the forearms come after the shoulders, left and right not together
   gTwist += 0.08 * jenv * half2; gRoll += 0.030 * jenv * sin(pp * 0.5 + 0.8 + h5 * 6.28); gBend += jenv * (0.030 * sin(pp - 0.4) - 0.03); lp += 0.05 * jenv * sin(pp - 1.2);
   vec4 aL = vec4(1.02, 0.02, 1.55, 0.40 + 0.15 * beat), aR = aL;
-  if (jh > 0.74) {
-    if (jh < 0.90) { aL = vec4(1.22, 0.0, 1.45, 0.62); aR = vec4(1.42, 0.0, 1.12, 0.38); gFilm = jenv; }
-    else { aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.08, 0.0); }
+  if (mobile && jh < .51) {
+    // Some film the race. The other hand stays down instead of
+    // clapping through the case or floating beside its bottom edge.
+    gTrackShot = smoothstep(.03, .97, jenv) * (1.0 - still);
+    gViewYaw = clamp(ly, -.68, .68);
+    aL = vec4(0.09 + 0.13 * h3, 0.13, 0.34 + .42 * h5, .16);
+  } else if (jh > 0.74) {
+    aL = gArmL; aR = vec4(1.50, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0);
   } else if (jh > 0.36) {
     float hi = mix(0.62, 1.0, seatRise);
     if (jh < 0.58) { aL = vec4(2.68 * hi + 0.20 * pump, 0.135 + 0.061 * half2, 0.36 + 0.24 * fore, 0.0); aR = vec4(2.68 * hi + 0.18 * off, 0.135 - 0.061 * half2, 0.36 + 0.22 * sin(pp - 1.5 - h3) * vigour, 0.0); }
@@ -1131,9 +1139,19 @@ void crowdDrive(float seed, int fl, float scl) {
   }
 #endif
   float gesture = fract(h7 + response.w);
-  if (gesture < 0.17) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
-  else if (gesture < 0.37) { gArmR = mix(gArmR, mouth, g1); gArmL = mix(gArmL, h1 < 0.4 ? mouth + vec4(-0.04, 0.0, 0.02, 0.04) : vec4(0.50, 0.04, 1.70, 1.15), g1); }
-  else if (gesture < 0.43 && mourn < 0.01) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
+  // A few raise their hands. Most follow the scene with their eyes
+  // and shoulders. Let a flinch subside well before the gaze does.
+  if (uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 && afraid < .01) {
+    float hold = 1.13 + 1.98 * fract(seed * 37.31 + response.w);
+    float easeOff = smoothstep(hold, hold + .72 + .51 * h3, uCrowdBeat.x);
+    g1 *= (1.0 - easeOff) * (gesture < .43 ? 1.0 : 0.0);
+  }
+  if (gesture < 0.078) { gArmL = mix(gArmL, grasp, g1); gArmR = mix(gArmR, grasp + vec4(0.05, 0.0, -0.03, 0.0), g1); }
+  else if (gesture < .235) {
+    if (h1 < .49 || mobile || serving) gArmL = mix(gArmL, mouth, g1);
+    else gArmR = mix(gArmR, mouth, g1);
+  }
+  else if (gesture < 0.29 && mourn < 0.01) gArmR = mix(gArmR, vec4(1.45, clamp(gTwist + gTurn - ly, -0.5, 1.2), 0.10, 0.0), g1);
   gBend -= 0.10 * g1 * step(0.3, uCrowdShock);
 
   // Looking up happens first. One person may reach for a phone while
@@ -1141,12 +1159,12 @@ void crowdDrive(float seed, int fl, float scl) {
   // on an animation loop. A clear row and a forward view are prerequisites.
   float fetch = 0.0, aim = 0.0;
   if (uCrowdBeat.z < -0.65 && uCrowdLook.w > 0.0 && response.x > 0.01 &&
-      (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0) {
+      mobile) {
     vec3 sight = cRy(uCrowdLook.xyz - eye, -bodyYaw);
     float d = length(sight), reach = d / uCrowdLook.w;
     float forward = sight.z / max(0.01, length(sight.xz));
     vec4 own = fract(seed * vec4(67.17, 29.39, 93.67, 157.29) + uCrowdBeat.w * vec4(3.51, 4.13, 2.31, 7.17));
-    float chance = (uCrowdBeat.z < -0.9 ? 0.115 : 0.045) * (1.0 - smoothstep(0.12, 0.82, reach))
+    float chance = (uCrowdBeat.z < -0.9 ? 0.36 : 0.14) * (1.0 - smoothstep(0.12, 0.82, reach))
                  * smoothstep(0.38, 0.78, forward) * smoothstep(5.0, 14.0, d);
     if (own.x < chance) {
       float start = 0.65 + 1.67 * own.y + d / 218.0;
@@ -1160,21 +1178,19 @@ void crowdDrive(float seed, int fl, float scl) {
       aim = smoothstep(0.27, 1.0, phase) * safe;
     }
   }
-  if (fetch > 0.0) {
-    // Reach to the hip, raise fingers around the case and settle just
-    // below the eye. Allow a small correction as the viewfinder comes up.
-    vec4 pocket = vec4(-0.03, 0.19, 0.42, 0.16);
+  if (mobile) {
+    // Hang at the hip when standing. Tuck the elbow and clear the
+    // knee when seated. Both the case and the fingers travel together.
+    vec4 pocket = mix(vec4(.24, .16, 1.18, .29), vec4(.035, .19, .39, .16), seatRise);
+    pocket = mix(pocket, vec4(.60, .02, 1.48, .46), phoneLow);
     float correction = 0.018 * sin(2.3 * t + 41.0 * h2);
     vec4 take = vec4(0.99 + 0.27 * h7 + correction, 0.04, 1.72 - 0.07 * h7 + 0.10 * h1, 0.29 + 0.17 * h5);
-    // Settle the palm at the pocket before the case clears it. Keep
-    // wrist alignment fixed through both the lift and the return.
-    float reachHand = smoothstep(0.0, .97, fetch);
-    gArmR = mix(gArmR, mix(pocket, take, aim), reachHand);
+    float lift = max(aim, gTrackShot);
+    gArmR = mix(pocket, take, lift);
     vec4 rest = mix(sitL, vec4(0.08 + v * 0.4, 0.05, 0.34 + 0.24 * h6, 0.20), seatRise);
     gArmL = mix(gArmL, rest, fetch);
     ly = mix(ly, gTwist + gTurn - 0.12 + h5 * 0.09, aim * 0.88);
     lp = mix(lp, 0.20 - 0.18 * h7, aim * 0.89);
-    gFilm = mix(gFilm, 1.0, smoothstep(0.80, 1.0, fetch));
     gRecord = aim;
   }
 
@@ -1201,11 +1217,12 @@ void crowdDrive(float seed, int fl, float scl) {
     gTwist += lead * (0.10 + 0.08 * h4) * crouch;
     gRoll += lead * (0.06 + 0.06 * h6) * crouch;
     // A more distant observer tenses up but can remain in their seat.
-    if (gesture > 0.43 && gesture < 0.68) {
+    if (gesture >= .29 && gesture < .43) {
       float watch = g1 * (1.0 - crouch);
       vec4 concern = h4 < 0.34 ? ear : mouth;
-      gArmL = mix(gArmL, concern, left * watch);
-      gArmR = mix(gArmR, concern, (1.0 - left) * watch);
+      float freeHand = mobile || serving ? 1.0 : left;
+      gArmL = mix(gArmL, concern, freeHand * watch);
+      gArmR = mix(gArmR, concern, (1.0 - freeHand) * watch);
     }
     if (!openGround && !wheels) {
       // On stopping shoulder to shoulder keep the hands in front, until
@@ -1213,7 +1230,7 @@ void crowdDrive(float seed, int fl, float scl) {
       float closeRow = smoothstep(0.0, 0.25, shift) * (1.0 - crouch);
       // In a packed stand a relaxed arm can extend into the adjacent
       // seat before its owner starts moving. Only gather low wrists.
-      float prepare = g1 * (1.0 - crouch) * (1.0 - max(gFilm, fetch)) * (holder ? 0.0 : 1.0);
+      float prepare = smoothstep(.01, .22, afraid) * g1 * (1.0 - crouch) * (1.0 - max(gFilm, fetch)) * (holder ? 0.0 : 1.0);
       vec2 reach = 1.0 - smoothstep(vec2(0.25), vec2(0.70), vec2(gArmL.x, gArmR.x));
       vec2 gather = max(vec2(closeRow), prepare * reach);
       vec4 tuck = vec4(0.55 + 0.26 * h5, 0.06, 1.94 + 0.33 * h3, 0.46);
@@ -1756,13 +1773,15 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           FA = mat3(cross(y, z), y, z);
         }
         upright = FA * localFrame;
-        if (gRecord > 0.0) {
+        float frameShot = max(gRecord, gTrackShot);
+        if (frameShot > 0.0) {
           // Frame the subject with the forearm and phone as a single
           // unit. Turning only the case would slice through the fingers.
           vec3 subject = transpose(cMy(iA.w + gTurn)) * (uCrowdLook.xyz - iA.xyz - gMove);
           vec3 view = normalize(subject - (elbow + FA * pinch) * scl);
-          vec3 back = normalize(mix(upright[2], view, gRecord));
-          vec3 right = normalize(cross(mix(upright[1], vec3(0.0, 1.0, 0.0), gRecord), back));
+          if (gTrackShot > gRecord) view = normalize(vec3(sin(gViewYaw), -.035, cos(gViewYaw)));
+          vec3 back = normalize(mix(upright[2], view, frameShot));
+          vec3 right = normalize(cross(mix(upright[1], vec3(0.0, 1.0, 0.0), frameShot), back));
           upright = mat3(right, cross(back, right), back);
           FA = upright * transpose(localFrame);
         }
@@ -1936,7 +1955,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           }
           if (slot == ${SL.SCREEN}) {
             vCUv = aUv - vec2(gBrowse > 0.1 ? 2.0 : 4.0, 0.0);
-            glow = 0.37;
+            glow = 0.37 * max(max(gBrowse, gTrackShot), gRecord);
           }
         }
       } else if (chain == ${CH.FLAG}) {
@@ -1997,7 +2016,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       glow += uCrowdNight * ((fl & 2) == 0 ? 0.075 : 0.018) * (0.65 + 0.35 * oNrm.y) * ao;
       // Camera flashes: a few of the people who film, at dusk and at night.
       if (vis == ${VIS.PHONE} || (uCrowdKind > 1.5 && chain == ${CH.ARM_R} && slot == ${SL.FOREARM}))
-        glow += uCrowdNight * gFilm * (uCrowdBeat.z < 0.0 && uCrowdLook.w > 0.0 ? 0.0 : 1.0) * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
+        glow += uCrowdNight * gTrackShot * (uCrowdBeat.z < 0.0 && uCrowdLook.w > 0.0 ? 0.0 : 1.0) * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
     }
     vCPri = vec4(pri, ao);
     vCSec = vec4(sec, glow);
