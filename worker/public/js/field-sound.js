@@ -7,7 +7,7 @@ export function side(ear, x, y, z, distance) {
 }
 
 export class FieldVoice {
-  constructor(ctx, dest, clip, { loop = false, delay = 0, offset = 0, rate = 1, highpass = 0 } = {}) {
+  constructor(ctx, dest, clip, { loop = false, delay = 0, offset = 0, rate = 1, highpass = 0, presence = null } = {}) {
     const src = this.source = ctx.createBufferSource();
     const mono = this.level = ctx.createGain();
     mono.channelCount = 1;
@@ -22,13 +22,25 @@ export class FieldVoice {
     this.cut.type = "lowpass";
     this.cut.Q.value = .66;
     src.connect(mono);
+    let signal = mono;
     if (highpass) {
       const hp = ctx.createBiquadFilter();
       hp.type = "highpass";
       hp.frequency.value = highpass;
       hp.Q.value = .7;
-      mono.connect(hp).connect(this.cut);
-    } else mono.connect(this.cut);
+      signal.connect(hp);
+      signal = hp;
+    }
+    if (presence) {
+      const peak = ctx.createBiquadFilter();
+      peak.type = "peaking";
+      peak.frequency.value = presence.hz;
+      peak.Q.value = presence.q;
+      peak.gain.value = presence.db;
+      signal.connect(peak);
+      signal = peak;
+    }
+    signal.connect(this.cut);
     if (this.pan) this.cut.connect(this.pan).connect(dest);
     else this.cut.connect(dest);
     src.onended = () => {

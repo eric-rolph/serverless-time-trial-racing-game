@@ -77,6 +77,7 @@ export class EngineVoice {
     this.snorkel = B(190, 1.1); this.trumpet = B(560, 0.9); this.airRush = B(1700, 0.5); this.popBand = B(520, 0.8); this.popEdge = B(1700, 0.9);
     this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
+    this.recentLoad = 0;
     this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0; this.lastOpen = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.turboPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0, 0, 0]; this.gain = 0.2; this.dullness = 0; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.t2 = coef(0.0012, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -123,6 +124,7 @@ export class EngineVoice {
       const want = Math.max(load, 0.5 * this.blip), was = this.open;
       this.open += (want - this.open) * (want > this.open ? this.t15 : this.t30);
       const open = this.open, rev = clamp((rpm - 900) / 6700, 0, 1.15), idle = clamp(1 - (rpm - 900) / 900, 0, 1);
+      this.recentLoad += (open - this.recentLoad) * (open > this.recentLoad ? this.t100 : this.t400);
       const manifold=at(x.manifold,i,-1),vent=at(x.vent,i,-1);
       if(manifold>=0)this.boost+=(clamp(manifold,0,1)-this.boost)*this.t4;
       else this.boost += (open * (0.25 + 0.75 * rev) - this.boost) * (open > 0.3 ? this.t400 : this.t400 * 0.6);
@@ -179,14 +181,32 @@ export class EngineVoice {
           this.strokes++;
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(2, this.unburnt + 0.35 * load); }
-          else if (open < 0.12 && idle < 0.4) { // off the throttle only some cylinders are lit, late and unevenly
-            const lit = 0.5 + 0.5 * this.noise() < 0.42 + 0.2 * back; s = lit ? 0.40 + 0.24 * luck : 0.09 + 0.05 * luck;
-            if (lit) this.lit++;
-            if (lit && this.heat > 0.3 && rev > 0.25 && 0.5 + 0.5 * this.noise() < 0.02 * (0.5 + back)) this.pop = Math.max(this.pop, 0.45 + 0.35 * (0.5 + 0.5 * this.noise()));
-          } else {
-            this.lit++;
+          else {
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
-            if (this.unburnt > 0.3) { this.pop = Math.max(this.pop, Math.min(1.25, 0.5 + 0.5 * this.unburnt)); this.unburnt = 0; }
+            // With all cylinders firing at light load, each burns less charge.
+            const running = 1 - smooth(.25, .4, idle);
+            s *= 1 - .10 * running * smooth(0, .06, open) * (1 - smooth(.11, .25, open));
+            let lit = true;
+            if (open < .12 && idle < .4) {
+              // A feathered pedal sustains combustion. Uneven strokes return as
+              // the throttle shuts, strongest just after a lift or under braking.
+              const release = Math.max(smooth(.04, .32, this.recentLoad - open), smooth(.36, .8, back));
+              const closed = running * (1 - smooth(.005, .11, open));
+              const coast = closed * (.36 + .64 * release);
+              lit = .5 + .5 * this.noise() < 1 - coast * (.58 - .2 * back);
+              s += ((lit ? .40 + .24 * luck : .09 + .05 * luck) - s) * coast;
+              const fuel = closed * release;
+              if (lit && fuel > 0 && this.heat > .3 && rev > .25 && .5 + .5 * this.noise() < .02 * (.5 + back) * fuel) {
+                // A light trailing pedal gets a softer afterfire than hard
+                // engine braking. Fuel left by a spark cut relights separately.
+                const pressure = .45 + .55 * smooth(.55, .9, back);
+                this.pop = Math.max(this.pop, (.45 + .35 * (.5 + .5 * this.noise())) * fuel * pressure);
+              }
+            } else if (this.unburnt > .3) {
+              this.pop = Math.max(this.pop, Math.min(1.25, .5 + .5 * this.unburnt));
+              this.unburnt = 0;
+            }
+            if (lit) this.lit++;
           }
           s *= STRONG[k]; this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka[k], late); this.roar += s * (1 - 0.2 * k * up6);

@@ -106,6 +106,7 @@ import { Aftermath, SESSION_OVER, heatAt, keepAway } from "./aftermath.js";
 import { NarrowEar, keepSolemn } from "./aftermath-audio.js";
 import { injuriesShown, seedOf } from "./injury.js";
 import { VehicleContacts } from "./vehicle-contact.js";
+import { isPanelRub } from "./contact-motion.js";
 import { RescueDirector } from "./rescue.js";
 import { groundOutline } from "./crew-space.js";
 import { CampLife } from "./camp-life.js";
@@ -845,6 +846,11 @@ let telemetry = new TelemetryHUD($("telemetryCanvas"));
 const audio = new EngineAudio();
 audio.setSurroundings(track, ambience.userData.worldColliders, {
   gravelMask: ambience.userData.gravelMask,
+  runoff: {
+    biome: worldLayout?.biome, kappa: worldLayout?.kappa,
+    lineOff: trackGroup.userData.lineOff,
+    gravel: ambience.userData.gravelBed, paveAt: ambience.userData.city?.paveAt,
+  },
   roofs: [{ x: wallProximity.gantryX, z: wallProximity.gantryZ }],
 });
 const cockpitFeel = new CockpitFeel();
@@ -1631,6 +1637,7 @@ function forgetMovedObjects() {
   _displaced.clear();
   _nextReplayHit = _replayParts = 0;
   _replayCaughtUp = false;
+  audio.contacts.clear();
 }
 
 // A lap replay does to the world beside the road, and to the car, what the lap did: blow by blow, with the code of the
@@ -1645,7 +1652,7 @@ function showReplayWorld(tape, dtSec) {
   destruction.update(tape.playing ? dtSec * tape.rate : 0, _impAudioCb, camera, car.position, car.quaternion);
 }
 function showReplayHit(log, i, tape, quiet) {
-  const ev = log.hit(i, _replayHit), s = tape.stateAt(log.hitTick(i), _replayState);
+  const tick = log.hitTick(i), ev = log.hit(i, _replayHit), s = tape.stateAt(tick, _replayState);
   _impCarQuat.set(s.quat[0], s.quat[1], s.quat[2], s.quat[3]);
   _impCarPos.set(0, SHELL_Y, 0).applyQuaternion(_impCarQuat);
   _impCarPos.x += s.pos[0]; _impCarPos.y += s.pos[1]; _impCarPos.z += s.pos[2];
@@ -1664,16 +1671,23 @@ function showReplayHit(log, i, tape, quiet) {
   _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
   _impWorldNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]);
   if (remote) { _impCarPos.copy(_impWorldPos); _impLinVel.copy(_impWorldNormal).multiplyScalar(-ev.approachSpeed); }
-  if (quiet) destruction.settleImpact(ev, _impCarPos, _impLinVel);
-  else {
-    destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, remote ? null : _impAudioCb);
-    if (struck.tag) audio.structureCrash?.(struck.tag, Math.min(1.5, ev.approachSpeed / 22), _impWorldPos);
+  const rub = isPanelRub(ev);
+  if (!rub) {
+    if (quiet) destruction.settleImpact(ev, _impCarPos, _impLinVel);
+    else {
+      destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, remote ? null : _impAudioCb);
+      if (struck.tag) audio.structureCrash?.(struck.tag, Math.min(1.5, ev.approachSpeed / 22), _impWorldPos);
+    }
   }
   if (remote) return;
   const soft = ev.colliderKind === 5 || ev.colliderKind === 6;
   const give = ev.colliderKind === 10 && struck.mass > 0 ? Math.min(1, (2 * struck.mass) / (struck.mass + CAR_MASS)) : 1;
   const sev = Math.min(1.5, Math.max(0.16, (ev.approachSpeed / 22) * give));
-  if (!quiet) audio.impact(sev, ev.material, ev.approachSpeed, Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85)), struck.tag || null);
+  if (!quiet && tape.playing) {
+    const other = ev.colliderKind === 9 && tape === _raceTape ? _raceReplaySamplePool[ev.colliderId & 0x0fffffff] : null;
+    audio.vehicleImpact(ev, sev, s, other, struck.tag, tick / TICK_RATE);
+  }
+  if (rub) return;
   _impLocalNormal.copy(_impWorldNormal).applyQuaternion(_iq.copy(_impCarQuat).invert());
   if (_impLocalNormal.lengthSq() > 1e-6) _impLocalNormal.normalize();
   else _impLocalNormal.set(0, 0, -1);
@@ -2677,7 +2691,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
       tvCamPillEl.classList.toggle("onboard", false);
     }
     const dur = snap?.serviceDuration ?? PIT_SERVICE_DURATION_SEC;
-    audio.playPitService?.(dur, isCockpitLike(cameraMode), true);
+    audio.playPitService?.(dur, isCockpitLike(cameraMode), /* skipWheelGuns */ true, /* deferDrop */ true);
     const pitComp = snap.nextCompound;
     syncPitBox3D(true, true, false, 0, pitMgr.getCornerProgress?.(), pitComp);
     const pitInMsg = PIT_IN_LINES[_pitInLineIdx];
@@ -2686,6 +2700,8 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     crowdLife?.notify?.("pit_stop_start");
   },
   onServiceComplete: (snap) => {
+    // A long frame can skip the last quarter second of the animation.
+    if (!_pitDropFired) audio.playPitDrop?.(isCockpitLike(cameraMode));
     audioRotors.service();
     crumple.reset();
     destruction.repairCarParts?.();
@@ -3962,9 +3978,12 @@ function drawFinishFilm(now, dtMs) {
     _rrAudioRpm = t.rpm;
     _rrAudioGear = t.gear;
     _rrAudioExtras.pitLimiter = t.pitLimiter ? .8 : 0;
+    _rrAudioExtras.pitAsphalt = !!t.pitLimiter;
     _rrAudioExtras.drs = 0;
     _rrAudioExtras.camRight = _camRightVec;
     _rrAudioExtras.camVel = null;
+    _rrAudioExtras.contactTime = undefined;
+    _rrAudioExtras.contactState = null;
     audio.update(state, t.throttle, _rrAudioSim, dtMs, false, false, t.brake, "tv",
       lighting.wetness, camera.position, 1, null, 0, null, _rrAudioExtras);
   }
@@ -8710,7 +8729,6 @@ function detectImpact(prevS, currS) {
 
     for (let i = 0; i < impacts.length; i++) {
       const ev = impacts[i];
-      if (ev.colliderKind === 9 && ev.approachSpeed < 0.5) continue; // leaning on another car, not hitting it
       const isBreakable = ev.colliderKind === 5 || ev.colliderKind === 6 || ev.colliderKind === 7;
       const isFrangible = ev.colliderKind === 5 || ev.colliderKind === 6;
       const struck = describeStruck(ev);
@@ -8718,6 +8736,13 @@ function detectImpact(prevS, currS) {
       const give = ev.colliderKind === 10 && struck.mass > 0 ? Math.min(1, (2 * struck.mass) / (struck.mass + CAR_MASS)) : 1;
 
       const cid = ev.colliderId ?? -1;
+      const sev = Math.min(1.5, Math.max(0.16, (ev.approachSpeed / 22) * give));
+      // The other car's world velocity is needed to distinguish a rub
+      // from equal-speed running. Its sim contact ID uses one-based seats.
+      const seat = (cid & 0x0fffffff) - 1;
+      const other = ev.colliderKind === 9 ? (netField ? netField.world.states[seat] : aiRace.cars[seat]) : null;
+      audio.vehicleImpact(ev, sev, prevS, other, struck.tag);
+      if (ev.colliderKind === 9 && ev.approachSpeed < 0.5) continue;
       const afterMs = _impactVisAfter.get(cid) ?? 0;
       const prevSpd = _impactVisSpeed.get(cid) ?? 0;
       if (!isBreakable && nowMs < afterMs && ev.approachSpeed <= prevSpd * 1.35) {
@@ -8725,15 +8750,6 @@ function detectImpact(prevS, currS) {
       }
       _impactVisAfter.set(cid, nowMs + 28);
       _impactVisSpeed.set(cid, ev.approachSpeed);
-
-      const sev = Math.min(1.5, Math.max(0.16, (ev.approachSpeed / 22) * give));
-      const pan = Math.max(-0.85, Math.min(0.85, -ev.localPos[0] * 0.85));
-      // Rubbing and nudging another car has its own short sound; a real crash into one crumples like any other
-      if (ev.colliderKind === 9 && ev.approachSpeed < 10 && audio.playCarContact) {
-        audio.playCarContact(sev, ev.approachSpeed, pan, ev.approachSpeed < 4.6);
-      } else {
-        audio.impact(sev, ev.material, ev.approachSpeed, pan, ev.colliderKind === 9 ? "car" : struck.tag || null);
-      }
 
       _impWorldPos.set(ev.worldPos[0], ev.worldPos[1], ev.worldPos[2]);
       _impWorldNormal.set(ev.worldNormal[0], ev.worldNormal[1], ev.worldNormal[2]);
@@ -8751,11 +8767,12 @@ function detectImpact(prevS, currS) {
         _impactChroma = Math.min(1, Math.max(_impactChroma, feelSev * 0.72));
       }
 
-      if ((!isFrangible || ev.approachSpeed > 8.0) && !(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
+      const rub = isPanelRub(ev);
+      if ((!isFrangible || ev.approachSpeed > 8.0) && !rub) {
         crumple.applyPointImpact(ev.localPos, _impLocalNormal, ev.approachSpeed * (isFrangible ? 0.18 : give), ev.material);
       }
       if (ev.colliderKind !== 9) keepLiveBlow(ev);
-      if (!(ev.colliderKind === 9 && ev.approachSpeed < 4.6)) {
+      if (!rub) {
         destruction.handleImpact(ev, _impCarPos, _impCarQuat, _impLinVel, _impAngVel, _impAudioCb);
       }
       // Crowd: stand smashing / fire near grandstands + gasp/panic (car contact handled in onCarContact)
@@ -9710,7 +9727,7 @@ function _stationFromXZ(x, z) {
   return best;
 }
 
-const _rrFxState = { tick: 1, speed: 0, linVel: [0, 0, 0], wheels: Array.from({ length: 4 }, () => ({ pos: [0, 0, 0], compression: 0.05, slipAngle: 0, slipRatio: 0 })) }; // the player's car, whoever the camera follows
+const _rrFxState = { tick: 1, speed: 0, pos: [0, 0, 0], quat: [0, 0, 0, 1], linVel: [0, 0, 0], wheels: Array.from({ length: 4 }, () => ({ pos: [0, 0, 0], compression: 0.05, slipAngle: 0, slipRatio: 0 })) }; // the player's car, whoever the camera follows
 const _rrFwd = new THREE.Vector3();
 const _rrFx = { state: _rrFxState, carGroup: car, wheelMeshes, camera, dtSec: 0, worldDtSec: 0, frozen: true, wetness: 0, sim: null };
 // A replay follows the selected driver. Never leave the previous driver's
@@ -9886,6 +9903,8 @@ function drawRaceReplayFrame(now, dtMs) {
     showRaceDents(_raceTape.time);
   }
   _rrFxState.speed = playerGone ? 0 : p.speed;
+  car.position.toArray(_rrFxState.pos);
+  car.quaternion.toArray(_rrFxState.quat);
   if (motion?.linVel) _rrFwd.fromArray(motion.linVel);
   else _rrFwd.set(0, 0, p.speed).applyQuaternion(car.quaternion);
   _rrFwd.toArray(_rrFxState.linVel);
@@ -10146,6 +10165,7 @@ function drawRaceReplayFrame(now, dtMs) {
       }
     }
     _rrAudioExtras.pitLimiter = focusInPit ? 0.8 : 0;
+    _rrAudioExtras.pitAsphalt = focusInPit;
     _rrAudioExtras.drs = focusMotion?.wingPosition ?? ((focusSlot.drs > 0.5) ? 1 : 0);
     // Measure camera velocity in recording seconds. A cut or a seek
     // changes the listener, without a high-speed trip between the two.
@@ -10155,6 +10175,8 @@ function drawRaceReplayFrame(now, dtMs) {
     if (wasSnapFrame || camera.userData.tvDidCut || !continuous || _rrMicVel.lengthSq() > 150 * 150) {
       _rrMicVel.set(0, 0, 0);
       audio.trackside.clear();
+      audio.contacts.clear();
+      audio.surfaces.clear();
     }
     rv.micTime = rv.timeSec;
     _rrMicPrev.copy(camera.position);
@@ -10166,6 +10188,8 @@ function drawRaceReplayFrame(now, dtMs) {
     ) ? "tcam" : cameraMode;
     const right = typeof setTvMicRight === "function" ? setTvMicRight(audioCamMode) : _camRightVec;
     _rrAudioExtras.camRight = right;
+    _rrAudioExtras.contactState = playerGone ? null : _rrFxState;
+    _rrAudioExtras.contactTime = rv.review ? undefined : replayTick / TICK_RATE;
     audio.update(
       _rrAudioState, focusThr, focusMotion?.wheels ? _reviewAudioSim : _rrAudioSim, dtMs, false, false, focusBrake,
       audioCamMode, lighting.wetness, camera.position, rv.rate, null, 0, null, _rrAudioExtras,
@@ -10380,6 +10404,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
       if (!_pitDropFired) {
         _pitDropFired = true;
+        if (drivingPit === pitMgr) audio.playPitDrop?.(isCockpitLike(cameraMode));
         haptics.triggerPulse?.(0.72, 0.30, 85);
       }
     }
@@ -12054,6 +12079,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.rotors = rotors;
     _audioExtras.tireLoad = replayContacts?.tireLoads ?? _audioTireLoad;
     _audioExtras.partFlags = _feelParams.partFlags;
+    _audioExtras.gearing = rotors ? runCar?.gearing ?? 0 : 0;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
@@ -12073,6 +12099,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.manualShift = manualShiftNow;
     _audioExtras.camVel = _camVel;
     _audioExtras.camRight = audioCamRight;
+    _audioExtras.contactTime = tape ? tape.time / TICK_RATE : undefined;
     // Its driver has climbed out, or the truck has taken it away: no engine and no steam from an empty spot
     const carDead = !viewer && curr.speed < 1 && playerCarAbandoned();
     audio.carDead = carDead;

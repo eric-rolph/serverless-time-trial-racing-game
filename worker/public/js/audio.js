@@ -1,6 +1,9 @@
-// The AR-01's sound is synthesized entirely from the live drivetrain and hubs.
-// Nearby traffic and spectators can also play recorded layers. The audio clock never drives the simulation.
+// The AR-01 follows the live drivetrain and hubs. The wheels, nearby traffic,
+// spectators and body contact can also play recorded sounds.
 import { TracksideRecordings } from "./trackside-recordings.js";
+import { ContactRecordings } from "./contact-recordings.js";
+import { PANEL_DAMAGE_SPEED, isPanelRub } from "./contact-motion.js";
+import { SurfaceRecordings } from "./surface-recordings.js";
 import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
@@ -97,8 +100,21 @@ const PEAK_RATIO = 0.12;
 // Keep the extra presence from the wet cockpit audition on these five takes only.
 const RADIO_PRESENCE = new Set(["v_strategy_box_soft", "v_strategy_box_medium",
   "v_stint_leader", "v_stint_leader_b", "v_engineer_deploy_ready"]);
-// Where the gear case rings, by gear (reverse first)
-const GEAR_CASE_HZ = Object.freeze([760, 820, 980, 1140, 1320, 1520, 1740]);
+// Case resonance for reverse and eight forward gears. Above sixth follow the change
+// in mesh frequency from the 20-tooth driver to 21 and 23 teeth.
+const GEAR_CASE_HZ = Object.freeze([760, 820, 980, 1140, 1320, 1520, 1740, 1830, 2000]);
+
+// Match sRearMeanOmega in vehicle.c. The differential averages signed
+// shaft speeds, even during a spin or while the tyres leave the ground.
+// Old recordings lack the live wheel sample. Keep their previous cue.
+function rearShaft(state, rotors, detached) {
+  if (!Number.isInteger(state.tick) || state.tick < 0 || rotors?.tick !== state.tick) return NaN;
+  const rrOff = (detached & 4) || state.wheels[2]?.detached;
+  const rlOff = (detached & 8) || state.wheels[3]?.detached;
+  const rr = rrOff ? 0 : rotors.omega?.[2], rl = rlOff ? 0 : rotors.omega?.[3];
+  if (!Number.isFinite(rr) || !Number.isFinite(rl)) return NaN;
+  return Math.abs(rr + rl) * (rrOff || rlOff ? 1 : .5);
+}
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(v, hi));
 const finite = (v, fallback = 0) => Number.isFinite(v) ? v : fallback;
 const nyquistCap = (ctx) => clamp(finite(ctx?.sampleRate, 44100) * 0.45, 2000, 22000);
@@ -670,6 +686,8 @@ export class EngineAudio {
     this._lastRpm = this._blip = this._gripAt = this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
     this.trackside = new TracksideRecordings(this);
+    this.contacts = new ContactRecordings(this);
+    this.surfaces = new SurfaceRecordings(this);
     this._nearRival = Infinity;
     this.tires = [{ rumble: 0 }, { rumble: 0 }, { rumble: 0 }, { rumble: 0 }]; // voices are added without a worklet
     this.prevComp = new Float32Array(4);
@@ -785,6 +803,8 @@ export class EngineAudio {
       if (this.channels?.[key]) target(this.channels[key].gain, this.mix[key], this.ctx.currentTime, 0.016);
     }
     this.trackside?.sync();
+    this.contacts?.sync();
+    this.surfaces?.sync();
   }
 
   /** Ratios by gear, reverse first, as the drivetrain has them: the gear whine follows. */
@@ -794,19 +814,23 @@ export class EngineAudio {
    * The finished circuit: from here the echoes know the walls and the tyres the ground. `gravelMask` has two values per
    * station of the centre line (left, right), 1 for gravel; `roofs` are gantries and bridges that nothing can hit.
    */
-  setSurroundings(track, colliders = null, { gravelMask = null, roofs = null } = {}) {
+  setSurroundings(track, colliders = null, { gravelMask = null, roofs = null, runoff = null } = {}) {
     this._track = track || null;
     this._gravel = gravelMask;
     this._profile = track ? buildAcoustics(track, colliders, roofs) : null;
     this.trackside.world(track ? colliders : null);
+    this.contacts.world(track ? colliders : null, track?.props);
+    this.surfaces.world(track, runoff ?? undefined, gravelMask);
     if (this.echo) this.echo.at = -1;
   }
 
   /** `keepIncident`: a car that merely stands still must not cut off the wreck settling around it. */
   resetMotion(keepRivals = false, keepIncident = false) {
+    this.surfaces.clear();
     if (!keepIncident) {
       this.incident?.clear();
       this.trackside.clear();
+      this.contacts.clear();
     }
     this.prevGear = null;
     this.liftArmed = false;
@@ -950,6 +974,8 @@ export class EngineAudio {
   /** Fades out within 80 ms and stops the audio engine: for a hidden tab. resume() brings it back. */
   sleep() {
     this.trackside.clear();
+    this.contacts.clear();
+    this.surfaces.clear();
     clearInterval(this._timer); this._timer = 0;
     if (!this.ctx || this.ctx.state !== "running") return Promise.resolve();
     const g = this.toLimiter?.gain;
@@ -1292,6 +1318,7 @@ export class EngineAudio {
     const gearCasePeak = filter(ctx, "peaking", 2150, 1.5);
     gearCasePeak.gain.value = 1.2;
     this.gearCaseFreq = gearCasePeak.frequency;
+    this.gearCaseGain = gearCasePeak.gain;
     const gearWarmLp = filter(ctx, "lowpass", 5200, 0.72);
     const gearLevel = gain(ctx);
     gearAmMod.connect(gearShaper).connect(gearBody).connect(gearCasePeak).connect(gearWarmLp).connect(gearLevel).connect(ch.gears);
@@ -2385,6 +2412,8 @@ export class EngineAudio {
     if (open !== this._open && !open) this._field.update(null, "chase", this._pose, t, 0);
     this._open = open;
     this.trackside.sync();
+    this.contacts.sync();
+    this.surfaces.sync();
     if (air) this.menuBranch.wake(t);
     target(this.menuAir.gain, air, t, air ? Math.max(tau, 0.25) : FADE);
   }
@@ -2403,7 +2432,11 @@ export class EngineAudio {
 
   _enter(name, score = name) {
     if (!SCENES[name] || (name === this.scene && score === this.score)) return;
-    if (name === "replay" || this.scene === "replay") this.trackside.clear();
+    if (name === "replay" || this.scene === "replay") {
+      this.trackside.clear();
+      this.contacts.clear();
+      this.surfaces.clear();
+    }
     this.scene = name;
     this.score = score;
     if (this._dozing) this._wake();
@@ -2422,6 +2455,8 @@ export class EngineAudio {
     if (this._menuLevel() > 0 && !this.muted) { this.menuBranch.wake(t); this._circuitBehindMenu(t); }
     this._rest(t);
     this._watchLoad(t);
+    this.contacts.watch(t);
+    this.surfaces.watch(t);
     // Silence costs nothing: ten seconds of it and the audio engine stops
     const heard = !this.muted && this.mix.master > 0 && (this._open > 0 || (this._menuLevel() > 0 && this.mix.crowd > 0) || this.musicOn);
     if (heard) this._quietSince = -1;
@@ -2749,7 +2784,11 @@ export class EngineAudio {
 
     const wasSet = this._listenerSet;
     const jumpDist = wasSet ? Math.hypot(px - this._lx, py - this._ly, pz - this._lz) : Infinity;
-    if (wasSet && jumpDist > 25) this.trackside.clear();
+    if (wasSet && jumpDist > 25) {
+      this.trackside.clear();
+      this.contacts.clear();
+      this.surfaces.clear();
+    }
     this._lx = px; this._ly = py; this._lz = pz;
     this._lfx = fx; this._lfy = fy; this._lfz = fz;
     this._lux = ux; this._luy = uy; this._luz = uz;
@@ -3817,6 +3856,8 @@ export class EngineAudio {
   toggleMute() {
     this.muted = !this.muted;
     this.trackside.sync();
+    this.contacts.sync();
+    this.surfaces.sync();
     if (!this.muted && this._dozing) this._wake();
     this.resetMotion();
     if (this.ctx) {
@@ -3957,12 +3998,32 @@ export class EngineAudio {
     rampLin(duck, 1, t + seconds, 0, 1);
   }
 
+  // Both the live sim and the world log store the same normal impulse. Feed
+  // even a gentle rub through here, before the visual damage cooldown.
+  vehicleImpact(hit, severity, state, other, tag, contactTime) {
+    if (!this.audible || this.still || (hit.flags & 16)) return;
+    let pan = clamp(-finite(hit.localPos?.[0]) * .85, -.85, .85);
+    let mix = this.contacts.impact(hit, state, other, pan, contactTime);
+    const car = hit.colliderKind === 9, speed = hit.approachSpeed;
+    if (!mix || (car && speed < .5)) return;
+    if (this._lastCam === "tv" && this._pose?.set && hit.worldPos) {
+      // Keep the chassis and the recorded strike on the same side of
+      // the microphone, including when the requested recording is cold.
+      const p = hit.worldPos;
+      this.contacts.locate(pan, p[0], p[1], p[2]);
+      pan = this.contacts.pan;
+      mix *= this.contacts.power;
+    }
+    if (car && speed < 10) this.playCarContact(severity * mix, speed, pan, isPanelRub(hit));
+    else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix);
+  }
+
   /**
    * Material-aware multi-layer vehicle crash synthesis (100% backward compatible with `impact(severity)`).
    * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC. `tag` names the struck object
    * ("coach", "tent", "stand" ...) where the material alone would say too little.
    */
-  impact(severity, material = 2, speed = 15, pan = 0, tag = null) {
+  impact(severity, material = 2, speed = 15, pan = 0, tag = null, dry = 1) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0)) return;
     this.trackBranch?.wake(this.ctx.currentTime, 2);
@@ -3976,7 +4037,7 @@ export class EngineAudio {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
       const fast = clamp(finite(speed, 15), 0, 130);
-      this.incident.hit(crashStruct(tag, mat), sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
+      this.incident.hit(crashStruct(tag, mat), dry * sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
         this._lastCam === "cockpit" || this._lastCam === "helmet");
       if (mat <= 4 && sev > 0.48) this._duckEngine(1 - 0.42 * clamp((sev - 0.45) / 0.55, 0.25, 1), 0.16 + 0.22 * sev, t);
       return;
@@ -3990,7 +4051,7 @@ export class EngineAudio {
     const spdNorm = clamp(spd / 45, 0, 1);
     const speedScale = 0.74 + 0.40 * spdNorm;
     const energy = Math.pow(sev, 0.76);
-    const amp = energy * speedScale;
+    const amp = dry * energy * speedScale;
     const bus = this._makeEventBus(pan, this.impactBus, this._impactSlots, slot, t + prof.maxDur, 0.85);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
     const detune = 0.97 + ((salt * 19) % 7) * 0.01; // ±3% organic pitch variation
@@ -4277,7 +4338,7 @@ export class EngineAudio {
     const t = ctx.currentTime;
     if (t < this._carContactAfter) return;
     const spd = clamp(finite(approachSpeed, 3.0), 0, 80);
-    const isLightRub = Boolean(lightRub) || spd < 4.6;
+    const isLightRub = Boolean(lightRub) || spd < PANEL_DAMAGE_SPEED;
     const maxDur = isLightRub ? 0.12 : 0.42;
     const slot = this._claimSlot(this._impactSlots, t, maxDur);
     if (slot < 0) return;
@@ -4520,6 +4581,7 @@ export class EngineAudio {
     const slot = this._claimSlot(this._debrisSlots, t, slotDur);
     if (slot < 0) return;
     this._debrisAfter = t + 0.045;
+    if (this.contacts.debris(amp, mat, finite(pan))) return;
 
     const bus = this._makeEventBus(pan, this.impactBus, this._debrisSlots, slot, t + slotDur, 0.9);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
@@ -4889,6 +4951,8 @@ export class EngineAudio {
     const bumper = camera === "bumper";
     const tv = camera === "tv";
     const speed = idle ? 0 : clamp(finite(state.speed), 0, 130);
+    this.contacts.update(idle || extras?.contactState === null ? null : extras?.contactState ?? state,
+      t, playbackRate, extras?.contactTime);
     if (!idle && damageAudio && typeof damageAudio === "object") {
       this.setDamageState(
         damageAudio.scrapeIntensity,
@@ -5220,25 +5284,38 @@ export class EngineAudio {
       target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
     }
 
-    const shaftHz = speed / (2 * Math.PI * 0.33);
+    const rotors = extras?.rotors;
+    const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
     const nyqCap = Math.min(nyq, (this.ctx.sampleRate || 44100) * 0.42);
-    // Teeth follow the ratios of the gearbox, so each gear sings its own note and a shift moves the note the way it
-    // moves the engine. The final drive follows the wheels and does not care about the gear.
     const gIdx = (gear != null && gear >= 0 && gear < this._ratios.length) ? (gear | 0) : -1;
     const teeth = this._teeth[gIdx >= 0 ? gIdx : this._teeth.length - 1];
-    const meshHz = clamp((turning / 60) * teeth * pitchAll, 40, nyqCap * 0.48);
+    // The engine can run ahead of its clutch. Follow the selected pair
+    // until the new gear engages, leaving the crank and cut independent.
+    // AR-01 reverse is -9 in vehicle.c. The forward table starts in first.
+    const ratio = gIdx === 0 && this._ratios === GEAR_RATIOS ? 9 : Math.abs(this._ratios[gIdx]);
+    const gearScale = Number.isInteger(extras?.gearing) && Math.abs(extras.gearing) <= 3
+      ? 1 + .02 * extras.gearing : 1;
+    const rearOmega = rearShaft(state, rotors, detached);
+    const tracked = Number.isFinite(rearOmega) && Number.isFinite(ratio) && ratio > 0;
+    const shaftHz = tracked ? rearOmega / (2 * Math.PI) : speed / (2 * Math.PI * WHEEL_M);
+    const pairHz = tracked ? shaftHz * ratio * gearScale : turning / 60;
+    const meshHz = clamp(pairHz * teeth * pitchAll, 40, nyqCap * 0.48);
     const pinionHz = clamp(shaftHz * 36 * pitchAll, 30, nyqCap * 0.45);
     target(this.gearPitch, meshHz, t, 0.02, 0.001);
     if (this.gear2Pitch) target(this.gear2Pitch, clamp(meshHz * 2, 80, nyqCap), t, 0.02, 0.001);
     if (this.gear3Pitch) target(this.gear3Pitch, clamp(meshHz * 3, 120, nyqCap), t, 0.02, 0.001);
     if (this.gearPinionPitch) target(this.gearPinionPitch, pinionHz, t, 0.02, 0.001);
-    if (this.gearShaftFreq) target(this.gearShaftFreq, clampHz((rpm / 60) * pitchAll, 12, 220, nyq), t, 0.025);
+    if (this.gearShaftFreq) target(this.gearShaftFreq, clampHz((tracked ? pairHz : rpm / 60) * pitchAll, 12, 220, nyq), t, 0.025);
     if (this.gearBodyFreq) {
-      const caseBase = gIdx >= 0 ? GEAR_CASE_HZ[gIdx] : 1340;
+      const caseBase = GEAR_CASE_HZ[gIdx] ?? 1340;
       target(this.gearBodyFreq, clampHz(caseBase + 90 * load - 110 * overrun, 880, 2100, nyq), t, 0.035);
       target(this.gearBodyQ, 1.32, t, 0.04);
     }
     if (this.gearCaseFreq) {
+      // In the cockpit the upper gears sit directly under this resonance.
+      // Soften that band without attenuating a shift or changing pitch.
+      const closeMesh = cockpit ? fade(gIdx, 4, 6) : 0;
+      target(this.gearCaseGain, 1.2 - (5.4 + 2.2 * overrun) * closeMesh, t, .10);
       target(this.gearCaseFreq, clampHz(2150 + 120 * load - 160 * overrun, 900, 2900, nyq), t, 0.04);
     }
     const g2HiTaper = 1 - 0.45 * fade(meshHz * 2, 2200, 5200);
@@ -5248,7 +5325,8 @@ export class EngineAudio {
     const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
     const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
-    const meshLevel = moving * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;
+    const meshing = tracked ? Math.min(moving, fade(rearOmega * WHEEL_M, .8, 2.8)) : moving;
+    const meshLevel = meshing * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;
 
     // Unified shiftCueRpm (default 7180) & manual-shift over-rev 2950 Hz double-chirp warning
     const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180), 4000, 8200);
@@ -5349,9 +5427,7 @@ export class EngineAudio {
         target(this.rain[i].level, rainLevel, t, 0.12);
         target(this.rain[i].frequency, (cockpit ? 980 : 2100) + i * 210 + speedNorm * (cockpit ? 300 : 450), t, 0.12);
       }
-      target(this.spray.level, wet * moving * (0.04 + 0.22 * speedNorm) * (cockpit ? 0.24 : 0.78), t, 0.08);
       target(this.spray.frequency, (cockpit ? 980 + 820 * speedNorm : 1600 + 2100 * speedNorm), t, 0.08);
-      target(this.gravel.level, offTrack ? 0.24 * moving * clamp(speed / 25) : 0, t);
       target(this.gravel.frequency, 190 + speed * 6.5, t);
     }
     // Wet Helmet / Carbon Chassis Rain-Patter layer (1.8–4.8 kHz crisp filtered impulses + rooster-tail spray; 0 when dry!)
@@ -5416,11 +5492,9 @@ export class EngineAudio {
     const threshLo = wet > 0.35 ? 0.055 : 0.075;
     const threshHi = wet > 0.35 ? 0.16 : 0.21;
     const lockLo = wet > 0.35 ? 0.18 : 0.24;
-    const rotors = extras?.rotors;
     const hasLine = Number.isFinite(rotors?.pressure);
     const line = idle ? 0 : hasLine ? clamp(rotors.pressure) : brake;
     const heatSrc = rotors?.heat ?? brakeHeat ?? extras?.brakeHeat ?? null;
-    const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
     const extTireUtil = extras?.tireUtil ?? null;
     const extTireLoad = extras?.tireLoad ?? null;
     for (let c = 0; c < 4; c++) {
@@ -5717,18 +5791,35 @@ export class EngineAudio {
     const kerb = this._onKerb.fill(0), hit = this._kerbHit;
     const pit = extras?.pitAsphalt === true;
     const mapped = !idle && !pit && this._track && state.pos;
-    const terrain = mapped ? wheelSurfaces(this._track, state, this._gravel, this._under, kerb) : null;
+    const ground = this.surfaces;
+    const terrain = mapped ? wheelSurfaces(this._track, state, this._gravel, this._under, kerb, ground.map, wet) : null;
     const under = extras?.wheelSurfaces ?? terrain;
     const kerbGain = .9 * fade(speed, 4, 22);
+    let loose = 0;
     for (let c = 0; c < 4; ++c) {
       const idx = order?.[c] ?? c;
       const surface = sim?.tireSurface?.(idx);
-      if (idle || pit || cornerLoads[c] <= .03) hit[c] = 0;
+      const contact = !idle && !pit && cornerLoads[c] > .03;
+      if (!contact) hit[c] = 0;
       else if (Number.isFinite(surface)) hit[c] = surface === 1 ? kerbGain : 0;
       else if (mapped) hit[c] = kerbGain * kerb[idx];
       else hit[c] = this.tires[c].rumble > .08 ? clamp(this.tires[c].rumble * asymWeight * (offTrack ? .2 : 1)) : 0;
+      const world = mapped && under === terrain;
+      const value = clamp(finite(under?.[idx], surface === 2 || offTrack ? 1 : 0), 0, 2);
+      const width = ground.off[c] = !contact || surface === 1 ? 0 : world ? ground.map.off[idx] : Math.min(1, value);
+      ground.grit[c] = world ? ground.map.stones[idx] : Math.max(0, value - 1);
+      ground.paving[c] = world ? ground.map.town[idx] : 0;
+      ground.pool[c] = mapped && contact ? ground.map.pool[idx] : 0;
+      loose += width;
     }
     const kerbLVal = Math.max(hit[0], hit[2]), kerbRVal = Math.max(hit[1], hit[3]);
+    const rolling = !idle && !pit && (mapped || under || loose || wet || kerbLVal || kerbRVal);
+    ground.update(rolling ? state : null, order, rotors, speed, wet, pitchAll, t);
+    if (roadVoices) {
+      const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
+      target(this.spray.level, spray * .5 * (ground.spray[0]+ground.spray[1]), t, .08);
+      target(this.gravel.level, .24 * moving * clamp(speed/25) * .25 * loose * .5 * (ground.soil[0]+ground.soil[1]), t);
+    }
     if (roadVoices && this.kerbToothFreq && this.kerbFlutter) {
       target(this.kerbToothFreq, clamp(speed / 0.42, 14, 250), t, 0.02);
       const kerbGate = moving * fade(speed, 7, 20) * (cockpit ? 0.14 : 0.09);
@@ -5738,9 +5829,12 @@ export class EngineAudio {
       target(this.kerbFlutter[0].level, kerbGate * kerbLVal, t, 0.012);
       target(this.kerbFlutter[1].level, kerbGate * kerbRVal, t, 0.012);
     }
-    // Off-line rubber marble pickup & wheel-shedding envelope (from lateral offset, exit kerbs, off-track return, or high slip)
-    if (idle) {
+    // Use the rubber drawn on the asphalt if the circuit is available.
+    // Older captures without positions retain the driver-offset estimate.
+    if (idle || pit) {
       this._marbleLevel = 0;
+    } else if (mapped) {
+      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate);
     } else {
       let latOff = 0;
       if (Number.isFinite(extras?.latOffset)) {
@@ -5801,13 +5895,15 @@ export class EngineAudio {
       setParam(tp, "bumpR", bumpRVal, t, 0.016);
       setParam(tp, "offTrack", offTrack ? 1 : 0, t, 0.025);
       // What every wheel stands on: 0 road, 1 grass, 2 gravel. Without that, the whole car is on grass or not.
-      const whole = offTrack ? 1 : 0;
+      setParam(tp, "soilL", ground.soil[0], t, .018);
+      setParam(tp, "soilR", ground.soil[1], t, .018);
+      setParam(tp, "sprayL", ground.spray[0], t, .018);
+      setParam(tp, "sprayR", ground.spray[1], t, .018);
       setParam(tp, "kerbL", kerbLVal, t, .012);
       setParam(tp, "kerbR", kerbRVal, t, .012);
       for (let c = 0; c < 4; c++) {
         discrete(tp.get(KERB[c]), hit[c], t);
-        const off = under ? clamp(finite(under[order?.[c] ?? c], whole), 0, 2) : whole;
-        setParam(tp, SURF[c], pit ? 0 : off, t, .004);
+        setParam(tp, SURF[c], ground.off[c] * (1 + ground.grit[c]), t, .004);
       }
       setParam(tp, "wetness", wet, t, 0.06);
       setParam(tp, "brake", brake, t, 0.014);
@@ -5820,6 +5916,7 @@ export class EngineAudio {
       setParam(tp, "dCompRL", this._cornerDComps[2], t, 0.008);
       setParam(tp, "dCompRR", this._cornerDComps[3], t, 0.008);
       setParam(tp, "marble", this._marbleLevel, t, 0.04);
+      setParam(tp, "marblePan", mapped ? ground.balance : 0, t, .022);
       setParam(tp, "draft", draft, t, 0.05);
       setParam(tp, "draftPan", draftPan, t, 0.05);
       setParam(tp, "drs", drsVal, t, 0.04);
@@ -5848,16 +5945,15 @@ export class EngineAudio {
    *   3. 4 tire-pull & fresh-slick hub-spline seat thumps
    *   4. 4 staggered nut-ON bursts (high-RPM free-spin -> 1200 Nm torque-lock pitch drop!)
    *   5. Quick-jack hydraulic release snap & 4-corner chassis drop thump right before exit!
-   * Optional 3rd arg `skipWheelGuns = false`: when true, keeps jacks, hub pull/seat thumps,
-   * ambient crowd dip, and chassis drop while skipping pre-scheduled wheel guns so frame-synced
-   * `playCornerWheelGun(...)` is the sole 8-burst wheel-gun source.
+   * Live stops drive the guns and jack from service progress. Traffic can freeze the jack
+   * for an arbitrary time, so defer the entire release until playPitDrop().
    */
-  playPitService(durationSec = 3.2, cockpit = false, skipWheelGuns = false) {
+  playPitService(durationSec = 3.2, cockpit = false, skipWheelGuns = false, deferDrop = false) {
     if (!this.audible || !this.ctx || !this.impactBus) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
     const nyq = nyquistCap(ctx);
-    const dur = clamp(finite(durationSec, 3.2), 1.8, 5.0);
+    const dur = clamp(finite(durationSec, 3.2), 1.8, 5.6);
     const scale = dur / 3.2;
     const isCockpit = Boolean(cockpit);
     const skipGuns = Boolean(skipWheelGuns);
@@ -6004,9 +6100,16 @@ export class EngineAudio {
       }
     }
 
-    // 3. Final quick-jack hydraulic release snap, 4-corner chassis drop thump & overhead air-hose retract hiss
+    if (!deferDrop) this.playPitDrop(isCockpit, dropT - 0.055);
+  }
+
+  // The hydraulic release leads axle touchdown. Keep that spacing even after a long hold.
+  playPitDrop(isCockpit = false, snapT = this.ctx?.currentTime) {
+    if (!this.audible || !this.ctx || !this.impactBus) return;
+    const ctx = this.ctx;
+    const nyq = nyquistCap(ctx);
+    const dropT = snapT + 0.055;
     const dropBus = this._makeEventBus(0, this.impactBus, null, -1, 0, 0.72);
-    const snapT = Math.max(t + 0.5, dropT - 0.055);
     shapedNoise(ctx, this.crackleBuf, dropBus, clampHz(2250, 800, 4200, nyq), 2.8, snapT, 0.28, 0.032, this._nextOffset(), 0.001);
     shapedNoise(ctx, this.noiseBuf, dropBus, clampHz(3400, 1200, 4800, nyq), 1.3, snapT + 0.004, 0.14, 0.048, this._nextOffset(), 0.002);
     // Front axle touchdown

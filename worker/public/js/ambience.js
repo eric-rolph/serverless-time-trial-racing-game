@@ -6287,6 +6287,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvs), 2));
       g.setAttribute("aBed", new THREE.BufferAttribute(new Float32Array(bed), 2));
       g.setIndex(gidx);
+      // The audio lookup follows the same rounded edges as the visible traps.
+      group.userData.gravelBed = { xyz: g.attributes.position.array, depth: g.attributes.aBed.array, index: g.index.array };
       g.computeVertexNormals();
       const gravelMat = gravelMaterial(biome === "moab");
       const gravelMesh = new THREE.Mesh(g, gravelMat);
