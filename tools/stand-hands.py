@@ -70,6 +70,10 @@ def rim(points, faces, arm):
 def stitch(points, normals, sleeve, hand):
     # Unroll the two boundaries. Find the shortest path advancing once
     # along each edge. Penalize inward faces and long diagonals.
+    def facing(tri):
+        n = normal(*(points[v] for v in tri))
+        return sum(dot(n, normals[v]) for v in tri) / 381
+
     h = [(b, a) for a, b in reversed(hand)]
     width, height = len(sleeve), len(h)
     best = math.inf
@@ -83,15 +87,40 @@ def stitch(points, normals, sleeve, hand):
                 for i, j, tri in ((x + 1, y, (b, a, c)), (x, y + 1, (c, d, a))):
                     if i > width or j > height:
                         continue
-                    n = normal(*(points[v] for v in tri))
-                    facing = sum(dot(n, normals[v]) for v in tri) / 381
+                    alignment = facing(tri)
                     span = sub(points[a], points[c])
-                    cost = score + dot(span, span) + 23_000_000 * (1 - facing) ** 2 + 1e10 * max(0, .28 - facing)
+                    cost = score + dot(span, span) + 23_000_000 * (1 - alignment) ** 2 + 1e10 * max(0, .28 - alignment)
                     if (i, j) not in path or cost < path[i, j][0]:
                         path[i, j] = cost, chain + [tri]
         score, strip = path[width, height]
         if score < best:
             best, winner = score, strip
+
+    # Two edges on the hand rim can form a notch pointing away from
+    # the cuff. A sliver fanning out to the cuff then turns inside out
+    # under wrist flexion. Bridge that notch with a diagonal on the hand
+    # itself, keeping all skin bindings and the triangle count intact.
+    def quality(face):
+        # Altitude divided by the longest side, independent of scale.
+        a, b, c = (points[v] for v in face)
+        x, y = sub(b, a), sub(c, a)
+        area = math.sqrt(max(0, dot(x, x) * dot(y, y) - dot(x, y) ** 2))
+        z = sub(c, b)
+        return area / max(1, dot(x, x), dot(y, y), dot(z, z))
+
+    for i in range(len(winner)):
+        u, v, cuff = winner[i - 1]
+        w, y, end = winner[i]
+        if points[v] != points[w] or points[cuff] != points[end]:
+            continue
+        old = min(quality(winner[i - 1]), quality(winner[i]))
+        if old >= .08:
+            continue
+        trial = (u, v, y), (u, y, cuff)
+        if min(map(quality, trial)) < max(.18, 2 * old):
+            continue
+        if all(facing(t) > .45 for t in trial):
+            winner[i - 1], winner[i] = trial
     return winner
 
 
