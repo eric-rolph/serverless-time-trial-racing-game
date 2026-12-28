@@ -82,11 +82,17 @@ export function receive(S) {
     // Keep both soles under the load. The normal kneeling pose takes
     // one knee to the ground, moving a bearer away from the handhold.
     p.pose("SQUAT", duration, { SB: bend, HL: 1.14, HR: 1.14, KL: 2.035, KR: 2.035, HA: width });
+    // Lowering the board loads both boots just as lifting it does.
+    // Keep the ground anchors through the crouch, including on a bank.
+    p.liftingBed = true;
     p.kneel = 0;
   };
+  // Start with soft knees and the ankles slightly ahead of the hips,
+  // leaving enough range to lower the board without tipping onto the toes.
+  const stance = { HL: .17, KL: .14, HR: .16, KR: .14 };
   const head = S.on(AT.HEAD, 0, 0.045, 0.105);
   const aid = S.who("aid", "MEDIC", 0);
-  aid.at(b.x, b.z - 1.30, 0).pose("STAND", 0, { SB: 0.48, HA: 0.16 })
+  aid.at(b.x, b.z - 1.30, 0).pose("STAND", 0, { ...stance, SB: 0.48, HA: 0.16 })
     .both(S.on(AT.HEAD, 0.158, 0.067, 0.008), S.on(AT.HEAD, -0.158, 0.067, 0.008), 0, "FLAT")
     .look(head);
   S.do(0.65, () => squat(aid, 3.37, 0.84, 0.21));
@@ -100,10 +106,10 @@ export function receive(S) {
     const calf = legHold(S, low, s, forward, true);
     const stagger = s === 1 ? 0 : 0.09;
     high.at(b.x + s * 0.75, b.z - 0.29, -s * HALF_PI)
-      .pose("STAND", 0, { SB: 0.48, HA: 0.16 })
+      .pose("STAND", 0, { ...stance, SB: 0.48, HA: 0.16 })
       .hand(forward, grip(-0.12), 0, "GRIP").hand(rear, grip(0.10), 0, "GRIP").look(head);
     low.at(b.x + s * 0.78, b.z + 0.50, -s * HALF_PI)
-      .pose("STAND", 0, { SB: 0.43, HA: 0.14 })
+      .pose("STAND", 0, { ...stance, SB: 0.43, HA: 0.14 })
       .hand(forward, calf, 0, "SUPPORT").hand(rear, knee, 0, "SUPPORT").look(S.on(s === 1 ? AT.KNEE_L : AT.KNEE_R, 0, 0, 0));
     S.do(0.51 + stagger, () => high.look(grip(0.08)));
     S.do(0.69 + stagger, () => squat(high, LOWER + 0.12, 0.95, 0.22));
