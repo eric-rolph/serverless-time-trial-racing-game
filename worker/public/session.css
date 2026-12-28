@@ -1940,7 +1940,21 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 .racing:not(.driverOut):has(#howDrive:not([hidden])) #status:not(:has(.bad)) { visibility:hidden } /* the keys stand in the same place */
 @media (pointer:fine) { .racing:not(.driverOut):has(#howDrive:not([hidden],.big)) #status:has(.bad) { bottom:84px } }
 @media (pointer:fine) and (max-width:1100px) { .racing:not(.driverOut) #status { left:calc(50% - 44px) } } /* clear of the damage panel */
-body.racing:not(.reviewing) #tvCamPill { left:calc(var(--hud-gutter,0px)*var(--hud,1) + 258px*var(--hud,1)); top:calc(18px*var(--hud,1)) }
+/* The live label is a button. Keep the hit area below the camera,
+   restart and menu controls and out of the timing tower. */
+#tvCamText { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+body.racing:not(.reviewing) #tvCamPill { width:max-content; max-width:min(410px,45vw) }
+@media (pointer:coarse) {
+  body.racing:not(.reviewing):not([data-hud-mode="broadcast"]) #tvCamPill {
+    top:64px; left:50%; right:auto; transform:translateX(-50%); min-height:44px;
+    max-width:min(320px,100vw - 350px); padding-inline:9px;
+  }
+}
+@media (max-width:520px) {
+  body.racing:not(.reviewing):not([data-hud-mode="broadcast"]) #tvCamPill {
+    top:178px; right:12px; left:auto; transform:none; max-width:calc(100vw - 190px);
+  }
+}
 
 /* The keys of the device in use, before the start. */
 #howDrive { position:absolute; left:50%; bottom:22px; transform:translateX(-50%); padding:12px 20px; border-radius:7px; background:#07101cf0; border:1px solid #ffffff2b; z-index:8; width:max-content; max-width:calc(100% - 40px) }

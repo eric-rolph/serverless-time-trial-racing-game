@@ -532,6 +532,18 @@ export function resetBroadcastDirector() {
   _tvStoppedSec = 0;
 }
 
+// A fixed pair of microphones stays with the tripod until the picture
+// cuts, even after the car crosses the next station. Mobile cameras pan
+// with the view. The focused driver can be far from the player's station.
+export function tvMicDirection(out, cameraRight, feed, track) {
+  const shot = feed?.tvShot;
+  if (!shot?.pos || shot.archetype === "helicopter") return out.copy(cameraRight);
+  const centre = track.center[shot.anchor] ?? track.center[feed.tvStation];
+  if (!centre) return out.copy(cameraRight);
+  const x = centre[0] - shot.pos.x, z = centre[2] - shot.pos.z, distance = Math.hypot(x, z);
+  return distance > .1 ? out.set(-z / distance, 0, x / distance) : out.copy(cameraRight);
+}
+
 /** A driver may still be worth following after a spin. A car removed
  * by recovery, a vacant online seat or an empty recording slot isn't. */
 export function tvVisible(snap) {

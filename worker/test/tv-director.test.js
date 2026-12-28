@@ -3,13 +3,29 @@ import { beforeEach, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { parseTrack } from "../public/js/track.js";
-import { broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, tvLens } from "../public/js/presentation.js";
+import { broadcastPlan, filmPass, resetBroadcastDirector, selectBroadcastFocusCar, tvLens, tvMicDirection } from "../public/js/presentation.js";
 
 const layout = (id) => parseTrack(Uint8Array.from(readFileSync(new URL(
   `../../assets/tracks/${id}/track.bin`, import.meta.url))).buffer);
 beforeEach(resetBroadcastDirector);
 
 describe("TV director", () => {
+  it("keeps stereo with the active tripod across a station boundary and follows moving cameras", () => {
+    const track = { center: [[3, 0, 4], [-3, 0, -4]] };
+    const out = new THREE.Vector3(), right = new THREE.Vector3(1, 0, 0);
+    const feed = { tvShot: { anchor: 0, pos: new THREE.Vector3(0, 8, 0) }, tvStation: 1 };
+    const listen = () => tvMicDirection(out, right, feed, track).toArray();
+    expect(listen()).toEqual([-.8, 0, .6]);
+    feed.tvShot.anchor = 1;
+    expect(listen()).toEqual([.8, 0, -.6]);
+    delete feed.tvShot.anchor;
+    expect(listen()).toEqual([.8, 0, -.6]);
+    feed.tvShot.archetype = "helicopter";
+    expect(listen()).toEqual(right.toArray());
+    feed.tvShot = null;
+    expect(listen()).toEqual(right.toArray());
+  });
+
   it("holds the grid, leaves a stranded driver even without a cut line and respects a manual return", () => {
     const local = { speed: 0, lockup: 1, s: 0 }, field = [{ v: 0, s: 1 }, { v: 0, s: 12 }];
     const opts = { atStationBoundary: false };

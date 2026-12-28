@@ -7,7 +7,7 @@ import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
-import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, tvLens, tvVisible, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
+import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, tvLens, tvVisible, tvMicDirection, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, TICK_RATE, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
@@ -7656,7 +7656,8 @@ screens.install({
   wet,
   start: () => { boardView(false); $("trialTab").click(); },
   state: () => ({
-    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer, waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
+    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer && !(cameraMode === "tv" && tvFocusIdx >= 0),
+    waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
     speed: curr.speed, throttle: lastThrottle, progress: curr.lapProgress, offTrack: lastOffTrack, sector: sectorTicks.length,
     spin: curr.speed > 3 && Math.abs(slipAngle()) > 1.4, line: Boolean(referenceLine?.visible),
     busy: Boolean(_noteShown) && _noteShown !== "none", toTurnM: cueAt?.(curr, drill)?.distance ?? null, ghostNear: Boolean(ghostCar.visible && sessionGhost),
@@ -8520,20 +8521,8 @@ const coverage = broadcastPlan(track, guide, {
 });
 
 function setTvMicRight(mode) {
-  if (mode === "tv" && !photo.active && (raceReplayViewer || !_pitCamBlend) && camera.userData.tvShot && camera.userData.tvShot.archetype !== "helicopter") {
-    // Use the tripod on air, including the last frames before a cut. The
-    // player can be on the other side of the circuit from the driver in shot.
-    const bestShot = camera.userData.tvShot;
-    const ctr = track.center[bestShot.anchor];
-    const lx = ctr[0] - bestShot.pos.x;
-    const lz = ctr[2] - bestShot.pos.z;
-    const lLen = Math.hypot(lx, lz);
-    if (lLen > 0.1) _tvMicRight.set(-lz / lLen, 0, lx / lLen);
-    else _tvMicRight.copy(_camRightVec);
-  } else {
-    _tvMicRight.copy(_camRightVec);
-  }
-  return _tvMicRight;
+  const onAir = mode === "tv" && !photo.active && (raceReplayViewer || !_pitCamBlend);
+  return tvMicDirection(_tvMicRight, _camRightVec, onAir ? camera.userData : null, track);
 }
 
 function liveTvRivals() {
@@ -11210,7 +11199,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const rawLbl = camera.userData.tvLabel || (isOnb ? "On board" : "Trackside");
         const baseLbl = viewer ? rawLbl : `Live · ${rawLbl}`;
         const fCode = camera.userData.tvFocusCode;
-        lbl = fCode ? `${baseLbl} · ${fCode}` : baseLbl;
+        lbl = fCode ? `${fCode} · ${baseLbl}` : baseLbl;
       } else {
         isOnb = true;
         lbl = `Live · ${CAMERA_LABELS[cameraMode] || cameraMode}`;
