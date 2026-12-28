@@ -179,6 +179,18 @@ describe("camp life: running the kitchen", () => {
     expect(r.camp._things.filter((t) => t.on)).toHaveLength(0);
   });
 
+  it("releases the cast when the camera rises above the same camp", () => {
+    const r = rig("gp");
+    visit(r, 0);
+    run(r, .1);
+    expect(r.camp.liveCamp).toBe(0);
+    r.ctx.camPos.y += 1000;
+    run(r, .1);
+    expect(r.camp.liveCamp).toBe(-1);
+    expect(r.crowd.a.size).toBe(0);
+    expect(r.camp._mesh.visible).toBe(false);
+  });
+
   it("changes camps far ahead of a moving car, not beside it", () => {
     for (const name of DEEP) {
       const r = rig(name), C = r.track.center, near = [];

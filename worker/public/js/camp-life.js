@@ -1137,7 +1137,12 @@ export class CampLife {
     this._camX = cam.x; this._camZ = cam.z;
     let best = null, bd = 1e9, far = 0, L = this._live, ld = 0;
     for (let i = 0; i < this._sites.length; i++) {
-      const S = this._sites[i], x = S.px - cam.x, z = S.pz - cam.z, d = hyp(x, z), passed = d > 25 && x * this._camVx + z * this._camVz < -6 * d;
+      // A high aerial camera may sit directly above the camp. Only borrow
+      // people and turn on the lantern when the camera is close in 3D.
+      const S = this._sites[i], x = S.px - cam.x, z = S.pz - cam.z;
+      const y = Number.isFinite(cam.y) ? S.py - cam.y : 0;
+      const d = Math.sqrt(x * x + y * y + z * z);
+      const passed = d > 25 && x * this._camVx + z * this._camVz < -6 * d;
       const score = passed ? d + 80 : d;
       if (S === L) { ld = d; far = score; }
       if (score < bd) { bd = score; best = S; }

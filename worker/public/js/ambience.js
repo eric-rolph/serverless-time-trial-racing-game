@@ -8984,7 +8984,12 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     }
     _dirtyTires.length = 0;
     _movingTyres.length = 0;
-    for (let i = 0; i < tyreChunks.length; i++) tyreChunks[i].pinned = false;
+    // Restart from the same LOD as a new scene. Otherwise the previous
+    // camera decides which mesh wins inside the 38–44 m hysteresis band.
+    for (const c of tyreChunks) {
+      c.pinned = false;
+      if (!c.near) setTyreChunk(c, true);
+    }
 
     // Posts, masts, panels, boards and everything race-day-world.js draws
     for (let i = 0; i < felled.length; i++) { felled[i].on = false; felled[i].h = null; }
