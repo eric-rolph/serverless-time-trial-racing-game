@@ -173,6 +173,41 @@ it.each([true, false])("relieves sustained missed refreshes only on automatic de
   expect(picture.apply).not.toHaveBeenCalled();
 });
 
+it("retains a visible stall but never bridges blur, hidden or menu periods", () => {
+  const { controls, frame, handlers, ui } = display();
+  frame(10, 2); frame(28, 3); frame(428, 4);
+  handlers.blur();
+  frame(460, 11);
+  handlers.focus();
+  frame(2100, 5); frame(2115, 6);
+  // A focus round trip may happen entirely between callbacks.
+  handlers.blur(); handlers.focus();
+  frame(2930, 8); frame(2947, 7);
+  ui.hidden = true;
+  handlers.visibilitychange();
+  frame(6000, 29);
+  ui.hidden = false;
+  handlers.visibilitychange();
+  frame(7000, 13); frame(7016, 10);
+  frame(7050, 5, 0, null);
+  frame(8000, 7); frame(8012, 9);
+  frame(8050, 4, 0, null);
+  const r = controls.driveReport();
+  expect(r.series.frameMs).toEqual([18, 400, 15, 17, 16, 12]);
+  expect(r.series.busyMs).toEqual([2, 3, 5, 8, 13, 7]);
+  expect(r.series.breakCount).toBe(4);
+  expect(r.series.breaks).toEqual([
+    { afterFrame: 2, reason: "unfocused", skippedMs: 1672 },
+    { afterFrame: 3, reason: "unfocused", skippedMs: 815 },
+    { afterFrame: 4, reason: "hidden", skippedMs: 4053 },
+    { afterFrame: 5, reason: "inactive", skippedMs: 984 },
+  ]);
+  expect(r.over50).toBe(1);
+  controls.resetDrive();
+  frame(8500, 2); frame(8516, 4);
+  expect(controls.driveReport().series).toMatchObject({ firstFrame: 1, breakCount: 0, breaks: [], frameMs: [16] });
+});
+
 it("can lower automatic detail without a GPU timer at the CPU resolution floor", () => {
   const picture = { automatic: () => true, people: vi.fn(), apply: vi.fn() };
   const { frame, pipeline, controls } = display({ ...adapter(), getExtension: () => null }, picture);

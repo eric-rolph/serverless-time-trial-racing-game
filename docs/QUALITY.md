@@ -9,10 +9,50 @@ For parallel physics, AI and animation tests, see [Run the CPU checks on GitHub]
 ## Run a check
 
 1. In the extracted game, launch **Play-Club.cmd**. To inspect a full scripted race by yourself, leave the default dry layout selected, choose **Online → Open replay**, and pick **Apex-Club-Example.json**. Follow Host and Guest around the first contact.
-2. For a frame report, choose 1920 × 1080 with a 60 fps target and drive for at least 60 active seconds. In Graphics, use **Save report** before starting another drive. The rolling window holds 16,384 foreground intervals. It excludes menus and replay. A new drive, drawing buffer size, target or race mode starts a new window.
-3. In the extracted folder run `node tools/drive-report.mjs --check --native apex-drive.json` with the saved file path. Leave off `--native` to allow adaptive resolution. There is no hardware ID, network address, player name, control tape or upload in this report. Record PC, browser, camera and settings separately.
+2. For a frame report, choose 1920 × 1080 with a 60 fps target. Keep the driving window visible, focused and uninterrupted for at least 60 active seconds. In Graphics, use **Save report** before starting another drive and before the rolling window wraps at 16,384 intervals. A new drive, drawing buffer size, target or race mode starts a new window.
+3. In the extracted folder run `node tools/drive-report.mjs --check --native apex-drive.json`. Leave off `--native` to assess adaptive resolution separately. Save each run and its CLI result. The manual export omits hardware identifiers, network addresses, driver names and inputs. It stays on the PC.
 
-The proposed 1080p gate requires at least 300 frames over 60 seconds, mean ≥59 fps, 95th percentile ≤20 ms, 99th percentile ≤33.34 ms and zero intervals above 50 ms. Native means scale 1 throughout relative to the drawing buffer. A browser animation callback measures cadence. It cannot measure physical screen refresh, input-to-photon time or how often a network peer waits. GPU timer replies are sampled asynchronously, so a peak GPU measurement and peak CPU time can represent different frames.
+### E.1 and K01 · Version 2 frame reports
+
+The CLI checks at least 300 intervals over 60 active seconds, mean ≥60 fps and 1% low ≥50 fps. It also retains the existing pacing limits of p95 ≤20 ms, p99 ≤33.34 ms and zero intervals above 50 ms. A native run requires scale 1 throughout at 1920 × 1080. Any measured reduction marks the run adaptive. Keep those results separate. A pass applies only to the captured browser callback cadence. Physical screen refresh, input-to-display delay, audio output delay and force feedback require independent instrumentation.
+
+The raw `series` arrays preserve callback intervals, main-thread work from frame start to submission, GPU samples and scale in chronological order. All times are milliseconds. Element zero corresponds to `firstFrame` in the one-based drive log. Accumulate intervals for active time. An unavailable GPU query stays null. Delayed results attach to their originating interval. The main thread can wait for the GPU, so do not sum their budgets.
+
+Compute average fps from elapsed time. Sort intervals from slowest to fastest and take the first ⌈N/100⌉ for the 1% low or ⌈N/1000⌉ for the 0.1% low. Divide 1000 by their mean milliseconds. The CLI computes p95 and p99 separately by nearest rank. Decisions use unrounded values. Startup covers intervals beginning in the first five active seconds, including any stall crossing the boundary. All startup frames also count in the full run. The automated solo profile additionally saves navigation-to-ready and navigation-to-first-driving-tick times. Manual captures omit pre-drive loading and countdown.
+
+Menus, replay, background time and transitions between unconnected frames are excluded. On resume, `series.breaks` gives the first 64 interruptions, previous frame number, reason and skipped time if known. `breakCount` counts all. Foreground stalls stay in the series. Interrupted or wrapped captures and old version 1 aggregates are incomplete for this gate. Repeat the run in one continuous window. The CLI returns 1 for a failed or incomplete requested check and 2 for inconsistent input.
+
+Use `--environment development`, `--environment windows-vm` or `--environment linux-vm` to label proxies. Use `--environment target-candidate` only on an actual i7-4790K and GTX 1080. The tool never certifies hardware. This command labels a local capture from an existing Linux VM.
+
+```sh
+node tools/drive-report.mjs --environment linux-vm --check --native run-01.json
+```
+
+Record the revision, fixture and seed, CPU, GPU, driver, OS, browser, display and refresh settings, VM details where applicable, graphics preset, camera, full physics configuration, inputs and cache state beside each run. Preserve cold and warm captures. Report each representative full grid, crowded wet start, pit, incident and online run independently. The target remains open until repeated native runs on the designated physical hardware pass each demanding case. Keep diagnostic profiling and long-session stability checks separate from short, exclusive speed measurements. Historical results below used the earlier criteria.
+
+### E.1 / F.1 · Reproducible solo sample
+
+Use a clean checkout with the worker and tools dependencies installed, an installed Chrome browser and a matching local `worker/dist` build. Run the following capture under an exclusive reservation on a shared computer. Give each run a new output path. The last two commands analyze saved files.
+
+```sh
+node tools/solo-profile.mjs --dir dist --quality auto --environment development --out runs/club-01.json
+node tools/drive-report.mjs --check --native runs/club-01.json
+node tools/club-load.mjs --check runs/club-01.json
+```
+
+The stock AR-01 follows a deterministic Club input tape in a fresh headless browser. The runner compares simulation ticks, lap completion and final state hash with its reference. Keep the JSON and its `.evidence.json` companion. The companion records the source revision, reference hashes, CPU, OS, browser graphics renderer when available, viewport, internal sizes derived from observed scale steps and final resource counts. Review machine details before sharing. Record the specific graphics driver and machine configuration separately. A fresh profile does not flush driver caches.
+
+For loading, compare navigation to the observed ready screen, Drive click and first nonzero simulation tick. The click-to-tick interval includes the countdown. Completed same-origin resource entries provide browser-reported transfer, encoded and decoded body sizes at each milestone. Check unmatched requests, entries with zero transfer, synthetic leaderboard replies and timing-buffer overflow. These fresh loopback, no-store results do not cover deployed compression, worker-only downloads missing from the page timeline, warm caches, a constrained connection or physical input.
+
+In Chrome 159 some worker responses had a reported end before their start. The loader summary lists those paths in `invertedClocks` and leaves `complete` false. Their browser-reported bytes count toward the total. At a milestone between conflicting timestamps, the summary puts the uncertain amount in `uncertainEncodedBytes` separately. The `bytesComplete` flag only checks that document responses reconcile with intercepted requests and no zero transfers or overflows occurred. Avoid inferring request duration from inverted clocks.
+
+For a **separate diagnostic** run, append `--budgets` and choose another output. It groups the synchronous costs of physics steps, audio updates, spectator and campsite updates and post-processing submission by the JavaScript callback that ran them. Inspect raw call counts, unavailable hooks, timer precision, dropped rows and tick coverage first. A zero under the timer's resolution is not proof of free work. Main-thread audio updates exclude audio-thread processing and output latency. Submission costs exclude asynchronous GPU work. The counters overlap the main-thread frame total. Diagnostic captures cannot satisfy the uninstrumented cadence gate.
+
+### F.1b · Club first-tick byte limits
+
+For fresh 1920 × 1080 Club solo captures using automatic graphics and the default chase camera, require **≤29,000,000 encoded body bytes in total** and **≤250,000 from `/field/`** by the first observed driving tick. These provisional limits apply to uncompressed local builds. Two control runs on 673b87b measured 28,903,823 bytes with zero from field banks. The total allows 96,177 additional bytes. The field check also catches multiple early banks if other assets shrink.
+
+The checker recomputes totals from the saved report and companion. It includes repeat responses and excludes synthetic `/house/` replies. A transfer counts only once its reported timestamps all fall on or before the tick. Inverted clocks spanning that tick prevent a pass. A pending request, unmatched response, failed resource, compressed data, invalid lap or incompatible profile also prevents a pass. With `--check`, exit status 1 indicates a miss or incomplete capture and 2 indicates unreadable or malformed input. Keep the full-run bytes and timestamps for deferred banks. This check leaves deployed transfer sizes, streaming stalls and time-to-drive limits open.
 
 ## What ran on the available PC
 

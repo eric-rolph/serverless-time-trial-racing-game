@@ -1,0 +1,71 @@
+# Stock AR-01 reference laps
+
+C.1a and H.1a, 28 December 2026. [Manifest](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+
+These are local CPU references from game revision `673b87b`. They check reproducibility of the practice kernel and a representative set of inputs. No browser, race start, rendered frames, human driving, physical reference or target performance is measured here. **C8 remains open** until actual grid measurements establish which scene produces the highest load.
+
+## Repeat a check
+
+Use the repository root, Node 26.15.0 and the pinned files in this checkout. On a shared machine reserve the full run through the queue. The first two commands require only Node. Choose new output directories with existing parents.
+
+```sh
+node --test tools/stock-ar01.test.mjs
+node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7 --out first-run
+node tools/stock-ar01.mjs C5 C6 --from first-run --out independent-replay
+```
+
+C4 and C8 also require a generated street venue. Use Python 3.13.17 and NumPy 2.2.6 with the generator from `673b87b`. Use an empty scratch path outside the tracked venues. Keep both the track and reports. Never replace an existing fixture.
+
+```sh
+python trackgen/generate_track.py --circuit designer --seed 916942 --variant 2 --out-dir street-v2
+python trackgen/pack_track.py street-v2/track.json
+node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v1
+node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v1
+```
+
+Omitting case IDs selects all eight. Each unique solo control runs once. With no `--from`, a separate simulator rebuilds the input log for each control. The reader checks every header, command digest, setup and expected finish before replay. With `--from` it reads the saved logs unchanged. The same checks apply. Always record the checkout revision beside a result. The manifest identifies the reference revision. Use fresh evidence paths when comparing revisions.
+
+The optional output contains one STLG v2 command log and CSV per unique lap. A completed suite writes `report.json` last. Failure leaves any preceding evidence in place and returns a nonzero exit code. Raw files stay outside git. The 400 Hz little-endian command stream contains signed 16-bit steering, unsigned 16-bit throttle, brake and flags. Each CSV captures state after the first tick, every twentieth tick and the last tick. C6 also records every tick between 6.2% and 17.6% progress. CSV labels use the verified right-first hub order FR, FL, RR, RL and preserve raw signed slip. Capture cameras are planned separately.
+
+## Fixed conditions and cases
+
+All solo inputs start from rest with the stock wing, bias and gearing detents at zero. Medium tyre code 1, wear disabled, 400 Hz physics and world layout version 5. Rain changes the physical surface and also changes the guide's line, braking and pace. Compare these wet runs as closed-loop scenarios. They cannot isolate a friction coefficient. Each exact lap includes its own immutable command, state and telemetry expectations. No automatic rebaseline is provided.
+
+| ID | Primary route and weather | Reference ticks | Final state | Future camera | Recorded event |
+|---|---|---:|---|---|---|
+| C1 | GP dry | 35,954 | `fe3bcf660d4dcc13` | Cockpit | Six stretches ≥200 km/h for at least a second each, 26.5525 s combined |
+| C2 | rot-916937 dry | 33,690 | `bcbe39bc226c50c7` | Cockpit | Seven stretches ≤90 km/h for ≥200 ms after the first 10 s |
+| C3 | rot-916938 dry | 32,560 | `b1b2807adf80ea57` | Chase | 30.69 m relief, 11.13% maximum absolute grade |
+| C4 | street-916942-v2 dry | 35,515 | `cf9848bf9892e4ff` | Cockpit | Cutler Landing Grand Prix, city layout with 1,018 city colliders |
+| C5 | week-902651 dry | 34,048 | `1d6dc40202f81f8e` | Cockpit | Ticks 24,578–26,224, speed fell by 213.18 km/h under braking |
+| C6 | Club left verge | 47,561 | `621df920dc8fe7fc` | Chase | Both left tyres on grass for 101 ticks and later on kerb for 42 continuous ticks |
+| C7 | rot-916936 wet | 52,044 | `63048e562b85d15f` | Cockpit | 130.11 s wet and 99.25 s dry |
+| C8 | street-916942-v2 wet | 46,957 | `b73f5f6de49da9fc` | Chase | Solo control for a prospective rendering test |
+
+C6 intentionally crosses the left edge using a deterministic steering and speed script. Chassis center beyond asphalt for 394 ticks, zero track-limit events, impacts or invalid ticks. Inside wheels can unload. Surface windows require contact and at least 60 N per wheel. No right-side grass or kerb contact and all four return to the road. This case is unsuitable as a clean pace lap. The dry and wet Club controls use the ordinary guide. The separate Club performance tool uses a different pilot and command log.
+
+### C8 · Future rendering test
+
+Compare the street scene with the stadium at rot-916936, vegetation at Club and terrain at rot-916938. Start a local eight-car AI race in P8 with fixed Club skill, realistic aggression, pace order, three laps, no qualifying and fresh settings. Test rain on wet practice and night on dry separately. Select High at 1920 × 1080, target 60 Hz. Record actual internal resolution and adaptive changes. Keep native and adaptive results separate. Use both chase and cockpit and retain the highest measured load per subsystem.
+
+A real grid sets a different spawn, tyre and wear policy. Record the exact grid, AI settings and random seed, lights hold, track and world identities, actual wear and compound, inputs and replay before making comparisons. A solo STLG starts in a different place and cannot substitute. Repeat representative scenarios under E.1 on the physical target with raw frame intervals, full physics and startup separated.
+
+## Reproducibility and rejected references
+
+The inventory contained 34 packaged track directories and 16 distinct binary layouts. The manifest pins exact track and collider digests alongside the layout ID. Six packaged routes were reproduced byte-for-byte from their original generator snapshots using Python 3.13.17 and NumPy 2.2.6. The additional street route reproduced at `673b87b`. Raw track files in `assets/tracks` remain the authoritative inputs.
+
+| Venue | Original generator revision | Variant | Reference hash | Same recipe on 673b87b |
+|---|---|---:|---|---|
+| GP | 129b678 | fixed | `a536a86bb2ea2e20` | `3fe099e3126ff41b` |
+| Club | 129b678 | fixed | `1af3d34e95b4c727` | `dc6618541e03fc0c` |
+| week-902651 | c8ae688 | seeded | `5cfd08055b56a1e8` | `9d402ad741d90879` |
+| rot-916936 | 45e5436 | 1 | `a344126f3554b2a8` | `f9ffc8f320f1a432` |
+| rot-916937 | 0759c6b | 0 | `76254e5178f0a52f` | `068cf172db86f820` |
+| rot-916938 | 98199e8 | 1 | `82b76602d8a3ce3b` | `9d2092e4e583d265` |
+| street-916942-v2 | 673b87b | 2 | `6d39e16a8d8ced2d` | `6d39e16a8d8ced2d` |
+
+GP, Club and week-902651 retained their station positions. Widths changed by up to 4.6 m after the grid widening in `19953f3`. Station counts for 916936, 916937 and 916938 changed from 1,349, 1,264 and 1,465 to 1,323, 1,521 and 1,797. The first trial of 916936 used variant 0 because its historical metadata omitted the variant. It produced `6595be52b083d629` on the original generator. Variant 1 exactly restored the packaged bytes. Always match the full digest before deciding two runs are comparable.
+
+Street seed 916942 variants 0 and 1 passed the dry guide, quick lap and referee checks but failed the venue layout tests. Variant 0 (`7d901086b8dacc97`) had three overlapping floodlight and perimeter terminal boxes. Mast 171 and terminal 1005 overlapped by up to 155.0 mm in the horizontal separating-axis test. Variant 1 (`d5ec4d8f2d01cda0`) had four overlapping pairs. Mast 173 and terminal 1072 overlapped by up to 279.1 mm. These are collider box measurements. Visible mesh penetration and racing line obstruction are unverified. Variant 2 passed all eight selected venue rules. Keep the failures for a separately versioned collider review.
+
+For a generator or kernel change, preserve v1 and the matching logs. Record the old and new versions, changed geometry and behavior, affected historical inputs and rationale. Recheck dry and wet controls, collider overlap, reference replay and the original adverse cases before introducing a new manifest. Review the scorecard's C, H and J requirements with the integration owner.

@@ -1,4 +1,4 @@
-// 336 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
+// 400 KiB per page before online racing. Keep the last 16,384 live frame intervals, enough for
 // three minutes at 90 Hz or a little over a minute at 240 Hz. No per-frame
 // allocation or sorting. Only copying a report touches the full window.
 export const groupedDrive = mode => mode === "online" || mode === "mixed" || mode === "practice2" || mode === "practice4";
@@ -75,7 +75,8 @@ class ControlTimes {
 
 export class DrivePerformance {
   constructor() {
-    this.frame = new Float32Array(CAPACITY);
+    // Preserve the precision of the callback clock at the 60 Hz boundary.
+    this.frame = new Float64Array(CAPACITY);
     this.busy = new Float32Array(CAPACITY);
     this.gpu = new Float32Array(CAPACITY);
     this.scale = new Float32Array(CAPACITY);
@@ -84,7 +85,21 @@ export class DrivePerformance {
     this.reset();
   }
 
-  reset() { this.total = 0; this.controls = null; }
+  reset() {
+    this.total = 0;
+    this.controls = null;
+    this.pending = null;
+    this.lastEnd = NaN;
+    this.breakCount = 0;
+    this.breaks = [];
+  }
+
+  // Record a break only on resume. Opening the menu to save a finished
+  // drive does not interrupt it. Keep diagnostics bounded under focus churn.
+  interrupt(reason) {
+    if (!this.total || (this.pending && reason !== "hidden")) return;
+    this.pending = ["hidden", "unfocused", "settings", "clock"].includes(reason) ? reason : "inactive";
+  }
 
   control(due, sample, step) {
     (this.controls ??= new ControlTimes()).add(due, sample, step);
@@ -94,8 +109,18 @@ export class DrivePerformance {
 
   // Call only for consecutive active frames. Do not drop foreground freezes.
   // Supply each resolved GPU timer query once, never the running average.
-  add(frameMs, busyMs, gpuMs, scale, programs = 0, probe = 0) {
-    if (!(frameMs > 0) || !Number.isFinite(frameMs)) return;
+  add(frameMs, busyMs, gpuMs, scale, programs = 0, probe = 0, end = NaN) {
+    if (!(frameMs > 0) || !Number.isFinite(frameMs)) {
+      this.interrupt("clock");
+      return;
+    }
+    if (this.pending) {
+      const gap = end - frameMs - this.lastEnd;
+      if (this.breakCount++ < 64) this.breaks.push({ afterFrame: this.total, reason: this.pending,
+        skippedMs: Number.isFinite(gap) && gap >= 0 ? rounded(gap) : null });
+      this.pending = null;
+    }
+    this.lastEnd = end;
     const i = this.total++ % CAPACITY;
     this.frame[i] = frameMs;
     this.probe[i] = probe === 1 || probe === 2 ? probe : 0;
@@ -138,9 +163,12 @@ export class DrivePerformance {
     const frames = Math.min(this.total, CAPACITY);
     const frame = this.frame.slice(0, frames).sort(), busy = this.busy.slice(0, frames).sort();
     const gpu = this.gpu.slice(0, frames).sort(), scales = this.scale.slice(0, frames).sort();
-    let ms = 0, over33 = 0, over50 = 0, busySamples = 0, gpuSamples = 0, scaleSamples = 0, belowNative = 0;
+    let ms = 0, remainder = 0, over33 = 0, over50 = 0, busySamples = 0, gpuSamples = 0, scaleSamples = 0, belowNative = 0;
     for (let i = 0; i < frames; ++i) {
-      ms += frame[i];
+      // Compensated sum for the active duration at the 60-second boundary.
+      const t = frame[i] - remainder, next = ms + t;
+      remainder = (next - ms) - t;
+      ms = next;
       if (frame[i] > 1000 / 30 + 0.01) ++over33;
       if (frame[i] > 50) ++over50;
       if (Number.isFinite(busy[i])) ++busySamples;
@@ -151,9 +179,18 @@ export class DrivePerformance {
     // Find the worst active intervals in the retained window. Program counts
     // bracket the CPU submission, not the completion of an asynchronous query.
     const hitches = [];
+    // Ordered parallel columns, firstFrame is one-based like the hitch log.
+    // No absolute timestamps, hardware identifiers or control inputs.
+    const series = { firstFrame: this.total - frames + 1,
+      frameMs: [], busyMs: [], gpuMs: [], scale: [],
+      breakCount: this.breakCount, breaks: this.breaks.map(b => ({ ...b })) };
     let elapsed = 0, before = null;
     for (let j = this.total - frames; j < this.total; j++) {
       const i = j % CAPACITY;
+      series.frameMs.push(this.frame[i]);
+      series.busyMs.push(Number.isFinite(this.busy[i]) ? this.busy[i] : null);
+      series.gpuMs.push(Number.isFinite(this.gpu[i]) ? this.gpu[i] : null);
+      series.scale.push(Number.isFinite(this.scale[i]) ? this.scale[i] : null);
       if (this.frame[i] > 50 && (hitches.length < 12 || this.frame[i] > hitches[11].frameMs)) {
         hitches.push({ frame: j + 1, atSec: rounded(elapsed / 1000), frameMs: rounded(this.frame[i]),
           busyMs: Number.isFinite(this.busy[i]) ? rounded(this.busy[i]) : null,
@@ -169,11 +206,11 @@ export class DrivePerformance {
     const context = measurements(metadata);
     const grouped = groupedDrive(context.mode);
     return {
-      version: 1, ...context,
+      version: 2, ...context, series,
       ...(paintProbe ? { paintProbe } : {}),
       ...(grouped && this.controls?.total ? { controls: this.controls.report() } : {}),
       frames, totalFrames: this.total, truncated: frames !== this.total, seconds, fps: ms ? rounded(frames * 1000 / ms) : 0,
-      enoughData: seconds >= MIN_SECONDS && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,
+      enoughData: ms >= MIN_SECONDS * 1000 && frames >= MIN_FRAMES, minimumSeconds: MIN_SECONDS, minimumFrames: MIN_FRAMES,
       frameMs: stats(frame, frames), over33, over50, hitches,
       busySamples, busyMs: stats(busy, busySamples), gpuSamples, gpuMs: stats(gpu, gpuSamples),
       // Relative to the requested buffer. A separate manual resolution

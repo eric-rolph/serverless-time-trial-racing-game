@@ -28,6 +28,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
 
   const drive = new DrivePerformance();
   let previousDrive = null, lastBusy = 0, lastScale = 1, meta = null;
+  let focused = document.hasFocus?.() !== false;
   const save = $("saveDriveStats");
   function resetDrive() {
     previousDrive = meta = submittedQuery = null;
@@ -38,8 +39,17 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     save.disabled = true;
     save.onclick = () => drive.download(meta);
   }
-  document.addEventListener("visibilitychange", () => {
+  function interruptDrive(reason) {
     previousDrive = submittedQuery = null;
+    drive.interrupt(reason);
+  }
+  // A visible window may lose focus without a visibilitychange event.
+  // Only the measurement stops. Never change physics or the quality budget.
+  window.addEventListener("blur", () => { focused = false; interruptDrive("unfocused"); });
+  window.addEventListener("focus", () => { focused = true; });
+  document.addEventListener("visibilitychange", () => {
+    focused = document.hasFocus?.() !== false;
+    interruptDrive("hidden");
     lastFrame = rafLast = freshGpu = 0;
     cadence.reset();
     timer.clear();
@@ -55,7 +65,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     picture?.finer?.(level === "auto" ? learned.fine : 1);
   }
   function reset() {
-    previousDrive = submittedQuery = null;
+    interruptDrive("settings");
     timer.clear();
     cadence.reset();
     const here = place();
@@ -102,6 +112,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   function begin(now, active, mode = null) {
     began = performance.now();
     if (active !== live) {
+      if (!active) interruptDrive("inactive");
       if (live && budget.target && pipeline.enabled && picture?.automatic()) learned.learnScale(budget.scale);
       reset();
       live = active;
@@ -129,7 +140,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
     }
     // Keep the previous frame's actual submission time separate from the
     // smoothed budget estimate. Never count an idle, menu or replay interval.
-    if (mode && !document.hidden) {
+    if (mode && !document.hidden && focused) {
       const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
       if (!meta || mode !== meta.mode || width !== meta.width || height !== meta.height ||
           meta.targetFps !== budget.target) {
@@ -137,7 +148,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
         meta = { width, height, mode, targetFps: budget.target };
       }
       if (previousDrive !== null) {
-        const frame = drive.add(now - previousDrive, lastBusy, null, lastScale, renderer.info.programs?.length, lastProbe);
+        const frame = drive.add(now - previousDrive, lastBusy, null, lastScale, renderer.info.programs?.length, lastProbe, now);
         if (submittedQuery && frame != null) {
           submittedQuery.drive = meta;
           submittedQuery.frame = frame;
@@ -145,7 +156,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
         if (save?.disabled) save.disabled = false;
       }
       previousDrive = now;
-    } else previousDrive = null;
+    } else if (previousDrive !== null) interruptDrive(document.hidden ? "hidden" : focused ? "inactive" : "unfocused");
     submittedQuery = null;
     const adaptive = live && !target.disabled && budget.target && pipeline.enabled && !document.hidden;
     if (timer.ext && (adaptive || visible) && !document.hidden) {

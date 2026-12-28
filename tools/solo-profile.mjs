@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Queue this GPU measurement alone on a shared PC. One real-time Club lap,
 // one fresh Chrome context. No live referee, network opponents or replay UI.
-// node tools/solo-profile.mjs --dir dist --out solo.json [--quality low] [--check] [--native] [--trace] [--draws] [--no-shader-cache] [--late-textures]
+// node tools/solo-profile.mjs --dir dist --out solo.json [--environment development] [--quality low] [--check] [--native] [--trace] [--draws] [--budgets] [--no-shader-cache] [--late-textures]
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cpus, release, totalmem } from "node:os";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -13,18 +15,30 @@ import { chromium } from "playwright";
 import { club, create, pilot } from "../worker/test/online-club.js";
 import { STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { STOCK } from "../worker/public/js/car-setup.js";
-import { assessDrive } from "./drive-report.mjs";
+import { assessDrive, testEnvironment } from "./drive-report.mjs";
+import { installDriveBudgets, readClientEvidence, summarizeBudgets, summarizeLoading, viewportSteps } from "./drive-evidence.mjs";
 
 const { values } = parseArgs({ options: {
   dir: { type: "string", default: "public" }, out: { type: "string" },
+  environment: { type: "string" },
+  budgets: { type: "boolean" },
   trace: { type: "boolean" }, draws: { type: "boolean" }, "no-shader-cache": { type: "boolean" }, "late-textures": { type: "boolean" },
   quality: { type: "string", default: "auto" }, check: { type: "boolean" }, native: { type: "boolean" },
 } });
 assert.ok(["public", "dist"].includes(values.dir));
 assert.ok(["auto", "low", "medium", "high"].includes(values.quality));
 assert.ok(values.out, "Choose a report path with --out solo.json");
+const environment = testEnvironment(values.environment);
 if (values.draws) values.trace = true;
 const GROUP = 10, MIN_SECONDS = 65;
+
+function git(...args) {
+  try {
+    return execFileSync("git", args, { cwd: fileURLToPath(new URL("../", import.meta.url)),
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+  } catch { return null; }
+}
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 
 // Prepare a legal, reproducible drive before Chrome starts. The shared Club
 // fixture sets up a side-by-side grid. Reset to the solo spawn before driving.
@@ -52,6 +66,14 @@ async function reference() {
 }
 
 const ref = await reference(), errors = [];
+const identity = {
+  revision: git("rev-parse", "HEAD"), cleanTrackedFiles: git("status", "--porcelain", "--untracked-files=no") === "",
+  cpu: cpus()[0]?.model?.trim() ?? null, os: process.platform, release: release(), logicalCpus: cpus().length,
+  installedBytes: totalmem(), node: process.version, tickHz: TICK_RATE, inputGroupTicks: GROUP,
+  inputSha256: sha(JSON.stringify(ref.tape)), setupSha256: sha(JSON.stringify(STOCK)),
+  trackSha256: sha(await readFile(new URL("../assets/tracks/club/track.bin", import.meta.url))),
+  kernelSha256: sha(await readFile(new URL("../assets/practice/ar01.wasm", import.meta.url))),
+};
 const practice = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)),
   "--port", "0", "--dir", values.dir], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
 let browser, allow;
@@ -59,20 +81,24 @@ try {
   const lines = createInterface({ input: practice.stdout });
   const [url] = (await lines[Symbol.asyncIterator]().next()).value?.match(/http:\/\/127\.0\.0\.1:\d+\//) ?? [];
   assert.ok(url, "practice server did not start");
-  const args = ["--enable-gpu", "--ignore-gpu-blocklist", "--mute-audio", "--disable-background-timer-throttling",
+  const args = ["--enable-gpu", "--ignore-gpu-blocklist", "--mute-audio", "--disable-background-networking", "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding"];
   if (process.platform === "win32") args.push("--use-angle=d3d11");
   if (values["no-shader-cache"]) args.push("--disable-gpu-shader-disk-cache");
-  browser = await chromium.launch({ channel: "chrome", args });
+  browser = await chromium.launch({ channel: "chrome", headless: true, args });
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1,
     serviceWorkers: "block" });
+  await context.addInitScript(() => {
+    performance.setResourceTimingBufferSize(4096);
+    performance.addEventListener("resourcetimingbufferfull", () => { window.apexResourceOverflow = true; });
+  });
   // Auto leaves the profile completely fresh. A fixed picture level still
   // uses Apex's normal 60 fps adaptive resolution. Report actual scale.
   if (values.quality !== "auto") await context.addInitScript(level => {
     localStorage.setItem("sttr-picture", level);
   }, values.quality);
   await context.routeWebSocket(/.*/, ws => { errors.push("Unexpected WebSocket"); void ws.close(); });
-  const held = new Set();
+  const held = new Set(), requested = [];
   let released = false;
   const extras = new Promise(resolve => { allow = resolve; });
   await context.route("**/*", async route => {
@@ -81,6 +107,7 @@ try {
       errors.push("Unexpected network request");
       return route.abort();
     }
+    requested.push(new URL(req.url()).pathname);
     if (req.url().startsWith(url + "house/")) return route.fulfill({ json: null });
     if (values["late-textures"] && !released && /\/textures\/(?:camps(?:_n)?|fleet_d|people_\w+)\.webp$/.test(req.url())) {
       held.add(req.url());
@@ -89,15 +116,18 @@ try {
     return route.continue();
   });
   const page = await context.newPage();
+  await page.bringToFront();
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", m => { if (m.type() === "error") errors.push(m.text().slice(0, 200)); });
   await page.goto(url + "?layout=club", { waitUntil: "commit" });
   await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 120000 });
   await page.evaluate(({ tape, group, trace, draws }) => {
     const app = window.__sttr;
-    if (document.hidden || app.fault) throw Error("Client hidden or graphics failed");
+    if (document.hidden || !document.hasFocus() || app.fault) throw Error("Client outside foreground or graphics failed");
     document.getElementById("trialTab").click();
-    const run = window.soloProfile = { readyMs: Math.round(performance.now()), peak: 0, progress: 0, moving: 0, hidden: false, restarted: false };
+    const run = window.soloProfile = { readyMs: performance.now(), peak: 0, progress: 0, moving: 0, hidden: false, restarted: false };
+    document.getElementById("drive").addEventListener("click", () => { run.driveClickMs = performance.now(); },
+      { once: true, capture: true });
     document.addEventListener("visibilitychange", () => { if (document.hidden) run.hidden = true; });
     const commands = tape.map(q => ({
       steer: q.steer / 32767, throttle: q.throttle / 65535, brake: q.brake / 65535,
@@ -181,7 +211,8 @@ try {
       };
     }
     app.setInputOverride(state => {
-      if (!run.firstTickMs && state.tick > 0) run.firstTickMs = Math.round(performance.now());
+      if (!run.firstTickMs && state.tick > 0) run.firstTickMs = performance.now();
+      window.apexDriveBudgets?.input(state.tick);
       if (trace && !firstInput) firstInput = performance.now();
       if (state.tick < last) run.restarted = true;
       if (state.tick > last && state.speed > 5) ++run.moving;
@@ -191,6 +222,7 @@ try {
       return commands[Math.min(commands.length - 1, Math.floor(state.tick / group))];
     });
   }, { tape: ref.tape, group: GROUP, trace: values.trace, draws: values.draws });
+  if (values.budgets) await page.evaluate(installDriveBudgets, { ticks: ref.ticks });
   await page.locator("#drive").click({ timeout: 60000 });
   if (values["late-textures"]) {
     await page.waitForFunction(() => window.__sttr.info().ticks > 1800, null, { timeout: 60000 });
@@ -213,21 +245,38 @@ try {
       clean: info.frozen && !info.invalid && !info.ranked && !info.wet && !app.online() && !app.replayTape,
       drawn: !app.fault && renderer.info.render.calls > 0 && !renderer.getContext().isContextLost() };
   });
-  assert.deepEqual(errors, []);
-  if (values["late-textures"]) assert.ok(result.personVertices > 3, "the close-up mesh never replaced the loading triangle");
-  assert.ok(result.clean && result.drawn && !result.hidden && !result.restarted, "interrupted or invalid solo run");
-  assert.ok(result.progress > .95 && result.peak > 20 && result.moving >= MIN_SECONDS * TICK_RATE, "insufficient driving");
-  assert.equal(result.ticks, ref.ticks);
-  assert.equal(result.lapTicks, ref.ticks);
-  assert.equal(result.stamp, ref.stamp, "browser and reference physics diverged");
+  const costs = values.budgets ? await page.evaluate(() => window.apexDriveBudgets.finish()) : null;
+  const client = await page.evaluate(readClientEvidence);
+  const loading = summarizeLoading(client.loading, requested, result);
+  const budgets = costs ? summarizeBudgets(costs) : null;
   const report = result.report;
+  const checks = {
+    client: !errors.length, textures: !values["late-textures"] || result.personVertices > 3,
+    race: result.clean && result.drawn && !result.hidden && !result.restarted,
+    driving: result.progress > .95 && result.peak > 20 && result.moving >= MIN_SECONDS * TICK_RATE,
+    ticks: result.ticks === ref.ticks && result.lapTicks === ref.ticks, physics: result.stamp === ref.stamp,
+  };
+  const viewport = viewportSteps(report);
   await mkdir(dirname(values.out), { recursive: true });
+  await writeFile(values.out + ".evidence.json", JSON.stringify({ identity, environment, ...client, viewport, checks,
+    expected: { ticks: ref.ticks, state: ref.stamp }, actual: { ticks: result.ticks, lapTicks: result.lapTicks, state: result.stamp },
+    cache: "fresh loopback context, no-store, service workers blocked", requested, loadingSummary: loading,
+    timings: { readyMs: result.readyMs, driveClickMs: result.driveClickMs, firstTickMs: result.firstTickMs },
+    budgets, costs }, null, 2) + "\n");
+  // The profile harness records its own context. Manual exports stay anonymous.
+  report.profile = { environment, diagnostic: !!(values.trace || values.budgets || values["late-textures"]), quality: values.quality,
+    camera: result.camera, chrome: browser.version(), platform: process.platform, source: values.dir,
+    layout: "club", setup: "stock", ticks: result.ticks, finalHash: result.stamp, valid: Object.values(checks).every(Boolean),
+    readyMs: result.readyMs, firstTickMs: result.firstTickMs, shaderDiskCacheDisabled: !!values["no-shader-cache"] };
   await writeFile(values.out, JSON.stringify(report, null, 2) + "\n");
   if (values.trace) await writeFile(values.out + ".trace.json", JSON.stringify(result.slowSubmissions, null, 2) + "\n");
+  assert.deepEqual(errors, []);
+  for (const [name, passed] of Object.entries(checks)) assert.ok(passed, "Invalid solo profile: " + name);
   const verdict = assessDrive(report, values.native);
   console.log(JSON.stringify({ quality: values.quality, chrome: browser.version(), camera: result.camera, readyMs: result.readyMs, firstTickMs: result.firstTickMs, draws: !!values.draws,
     shaderDiskCacheDisabled: !!values["no-shader-cache"],
-    long: result.long, delayedTextures: held.size, personVertices: result.personVertices, uploads: result.uploads, lapSeconds: ref.ticks / TICK_RATE, peakKmh: Math.round(result.peak * 3.6), report, verdict }, null, 2));
+    long: result.long, delayedTextures: held.size, personVertices: result.personVertices, uploads: result.uploads, lapSeconds: ref.ticks / TICK_RATE, peakKmh: Math.round(result.peak * 3.6),
+    loading, budgets, viewport, report: { ...report, series: undefined }, verdict }, null, 2));
   assert.deepEqual([report.width, report.height, report.targetFps, report.mode], [1920, 1080, 60, "solo"]);
   assert.ok(report.enoughData && report.seconds >= MIN_SECONDS, "less than 65 active seconds recorded");
   if ((values.check || values.native) && verdict.status !== "pass") process.exitCode = 1;

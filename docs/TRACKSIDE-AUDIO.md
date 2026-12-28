@@ -56,3 +56,15 @@ The 41649d8 comparison exposed two false left rear indications during ordinary w
 Build the worker and serve its bundled practice course. With Chrome and the tools dependencies installed, run `node tools/trackside-audio.mjs 8788` from the repository root, using the practice port. Use `--live` in place of the port to check the published course. An optional second argument names a new JSON file. The check opens a fresh browser context per race, mutes speaker output and allows only same-origin GET requests and local object or data URLs. It blocks service workers.
 
 The test follows each download through SHA-256, browser decode and the exact buffer used to start a sound. Two fly-by banks have identical lengths. Timing and file size alone cannot identify the weather. The first two races run dry and wet from eighth on the grid, switching to TV and back to chase. The third race blocks every field bank. The candidate had no field transfer before interaction. It started 24 recorded layers in dry conditions, 21 in rain, and zero after eight simulated download failures while 42 other buffer sources still started. Each successful race decoded 22,678,088 bytes at the browser's sample rate. Counts can vary with the encounter. A start proves scheduling only. Audibility depends on the mix and listener.
+
+## Production on December 28
+
+[Release 178](https://github.com/eric-rolph/serverless-time-trial-racing-game/pull/178) deployed at 20:19 UTC as [0bc9cee](https://github.com/eric-rolph/serverless-time-trial-racing-game/commit/0bc9cee). On rotation 916938 the production check matched 248 source modules after normalizing build paths. It verified all 66 radio, field and model files against the checkout. In the live grid test there were no field downloads before interaction. Dry and wet each decoded eight banks, 22,678,088 bytes in 48 kHz float samples. Camera changes from chase to TV and back completed in all three starts.
+
+| Conditions | Recorded starts | Other buffer starts | Last tick |
+| --- | ---: | ---: | ---: |
+| Dry | 25 | 43 | 2,601 |
+| Wet | 14 | 26 | 2,598 |
+| All eight field requests blocked | 0 | 42 | 2,596 |
+
+Nine distinct field IDs started in this sample. The dry race played two fly-by takes. The wet race loaded the appropriate spray bank but never started a close pass from it. A separate bundled wet start did play both wet pass variants. All 35 field IDs and the 42 original radio IDs produced measurable signal under directed conditions at both rates. The inventory has 77 of 1,257 distinct prepared IDs in this release. Keep isolated meters, live starts and actual listener recognition separate.
