@@ -185,11 +185,20 @@ const CROSS = { LR: 0.42, LA: 0.04, LE: 1.69, LT: 1.28, RR: 0.34, RA: 0.04, RE: 
 const DRINK_DOWN = { RR: 0.25, RA: 0.12, RE: 1.35, RT: 0.25 };
 const DRINK_UP = { RR: 1.45, RA: 0.30, RE: 2.15, RT: 0.75, HP: -0.10 };
 
+const CHAT_KEYS = [
+  [0, { ...HANG, ...HIPS }],
+  [1.0, { ...HIPS, RR: 0.55, RE: 1.35, RT: 0.3, HP: 0.05, HY: 0.1 }],
+  [1.6, { ...HIPS, RR: 0.75, RE: 1.05, RA: 0.25, HP: -0.03 }],
+  [2.3, { ...HIPS, RR: 0.5, RE: 1.45, RT: 0.4, HP: 0.08 }],
+  [3.4, { ...HIPS, RR: 0.1, RE: 0.3 }],
+  [4.6, { ...HIPS, RR: 0.08, RE: 0.25, SR: 0.03, HY: -0.15 }],
+];
+
 /** Named clips: length in seconds, samples, and key poses. Everything not named stays at its rest value. */
 const CLIPS = [
   ["idle", 7.0, 14, [[0, { ...HANG, SR: 0.02, HA: 0.03 }], [2.6, { ...HANG, SR: -0.03, HA: 0.02, KL: 0.14, HL: 0.08, HY: 0.1 }], [5.0, { ...HANG, SR: 0.03, KR: 0.14, HR: 0.08, HY: -0.12 }]]],
   ["cross", 8.0, 12, [[0, { ...CROSS, SB: -0.03 }], [3, { ...CROSS, SB: -0.05, SR: 0.03, HY: 0.15 }], [6, { ...CROSS, SB: -0.02, SR: -0.02, HY: -0.1 }]]],
-  ["chat", 6.0, 24, [[0, { ...HANG, ...HIPS }], [1.0, { ...HIPS, RR: 0.55, RE: 1.35, RT: 0.3, HP: 0.05, HY: 0.1 }], [1.6, { ...HIPS, RR: 0.75, RE: 1.05, RA: 0.25, HP: -0.03 }], [2.3, { ...HIPS, RR: 0.5, RE: 1.45, RT: 0.4, HP: 0.08 }], [3.4, { ...HIPS, RR: 0.1, RE: 0.3 }], [4.6, { ...HIPS, RR: 0.08, RE: 0.25, SR: 0.03, HY: -0.15 }]]],
+  ["chat", 6.0, 24, CHAT_KEYS],
   ["cup", 9.0, 36, [[0, { LR: 0.05, LE: 0.25, ...DRINK_DOWN }], [3.6, { LR: 0.05, LE: 0.25, ...DRINK_DOWN, HY: 0.2 }], [4.4, { LR: 0.05, LE: 0.25, ...DRINK_UP }], [5.4, { LR: 0.05, LE: 0.25, ...DRINK_UP }], [6.2, { LR: 0.05, LE: 0.25, ...DRINK_DOWN }]]],
   ["walk", 1.0, 12, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((k) => {
     const a = (k / 12) * TAU, s = Math.sin(a), c = Math.cos(a);
@@ -224,6 +233,9 @@ const CLIPS = [
   ["rWave", 1.1, 9, [[0, { LR: 0.05, LA: 0.1, LE: 0.25, RR: 2.65, RA: 0.05, RE: 0.55, HP: -0.05 }], [0.55, { LR: 0.05, LA: 0.1, LE: 0.25, RR: 2.65, RA: 0.60, RE: 0.55, HP: -0.05 }]]],
   ["rHead", 3.0, 6, [[0, { LR: 2.05, LA: 0.55, LE: 2.25, LT: 0.6, RR: 2.05, RA: 0.55, RE: 2.25, RT: 0.6, SB: 0.05, HP: 0.05 }], [1.5, { LR: 2.0, LA: 0.55, LE: 2.25, LT: 0.6, RR: 2.0, RA: 0.55, RE: 2.25, RT: 0.6, SB: 0.08, HP: 0.12 }]]],
   ["rDuck", 1.0, 4, [[0, { SB: 0.75, HP: 0.45, HL: 1.45, HR: 1.30, KL: 2.05, KR: 1.90, LR: 2.20, LA: 0.35, LE: 2.30, LT: 0.7, RR: 2.20, RA: 0.35, RE: 2.30, RT: 0.7 }]]],
+  // On the narrow deck keep the off hand down. A hip pose would
+  // have to match the width of each apron to actually make contact.
+  ["galley", 8.0, 24, CHAT_KEYS.map(([t, key]) => [t, { ...key, LR: HANG.LR, LA: HANG.LA, LE: HANG.LE, LT: 0 }])],
 ];
 let _clipTex = null;
 const CLIP_AT = {};
@@ -6660,7 +6672,15 @@ function buildVenues(layout, windUniform, U0, track) {
         // The end of the galley stays clear for the moving cashier.
         const m = o.opt.flip ? -1 : 1;
         const xs = truck ? [-m * 0.50, m * 0.20] : [-o.w * 0.2, o.w * 0.22];
-        xs.forEach((x, i) => { const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.62); rideOn(o, add({ pos: p, yaw: yawF + (i ? 0.1 : -0.1), clip: i ? "serve" : "host", apron: 1, react: 0, look: 0.45, stays: true, hat: V_CAP })); });
+        // The galley crew stand well behind the hatch. Only the cashier
+        // reaches out with food. Give the other two a short conversation,
+        // with independent phases and speeds from PeopleBatch.
+        xs.forEach((x, i) => {
+          const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.62);
+          const clip = truck ? (i ? "idle" : "galley") : (i ? "serve" : "host");
+          const yaw = yawF + (truck ? m * (i ? -0.26 : 0.31) : (i ? 0.1 : -0.1));
+          rideOn(o, add({ pos: p, yaw, clip, apron: 1, react: 0, look: 0.45, stays: true, hat: V_CAP }));
+        });
         // a queue that snakes sideways when there is no room straight out
         const n = 3 + Math.floor(R() * 4); let x = cx, z = o.d / 2 + (truck ? 0.78 : 0.62), side = R() < 0.5 ? -1 : 1;
         for (let i = 0; i < n; i++) {
