@@ -1012,6 +1012,13 @@ export class RaceEngineerDirector {
     return ev;
   }
 
+  notifySteward(decision, timeSec = null) {
+    // The launch and pit callbacks make their own radio calls. The penalty
+    // still appears on screen and in the result and replay.
+    if (decision?.who !== "player" || decision.reason === "jump_start" || decision.reason === "pit_speed") return null;
+    return this.emitExternal(decision.text, "race-control", null, timeSec);
+  }
+
   emitExternal(text, source = "engineer", priority = null, timeSec = null, opts = null) {
     if (!this.enabled || !text) return null;
     const msg = String(text).trim();
@@ -1030,9 +1037,11 @@ export class RaceEngineerDirector {
             : prio === 2 ? "ext_strategy" : "ext_pace");
 
     const click = this._clickOpts;
+    // A steward decision or a retirement can have flag priority. Only an
+    // explicit event can say that there is a yellow ahead of this driver.
     click.code = (opts && typeof opts.code === "string" && opts.code)
       ? opts.code
-      : (prio === 4 ? "yellow_ahead" : prio === 3 ? "pit-control" : resolvedSrc);
+      : (prio === 3 ? "pit-control" : resolvedSrc);
     click.source = resolvedSrc;
     click.pan = (opts && Number.isFinite(opts.pan)) ? clamp(opts.pan, -0.9, 0.9) : 0;
     click.topic = "";

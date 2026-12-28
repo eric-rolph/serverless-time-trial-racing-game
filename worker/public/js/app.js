@@ -2553,7 +2553,7 @@ const aiRace = new AIRaceManager(track, {
     if (d.who !== "player") return;
     if (d.seconds) showOverlay(`+${d.seconds} s`, { color: "var(--bad)", fontSize: "44px", hideAfterMs: 1800 });
     if (!_hurtShown) setStatus(d.text, d.seconds ? "bad" : "warn"); // it stands on the result page as well
-    engineer.emitExternal?.(d.text, "race-control");
+    engineer.notifySteward(d);
   },
   onRedFlag: () => showOverlay("Red flag", { color: "var(--bad)", hideAfterMs: 4000 }),
   onRadio: (msg, src, code) => {
