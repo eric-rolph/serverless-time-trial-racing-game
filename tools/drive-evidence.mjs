@@ -45,7 +45,13 @@ export function viewportSteps(report) {
 // No asset or clock is inferred for a request not in the document timeline.
 export function summarizeLoading({ rows, overflow }, requested, times) {
   const synthetic = path => path.startsWith("/house/");
-  const completed = rows.filter(r => !synthetic(r.path) && r.endMs > 0 && r.endMs >= r.startMs);
+  // In Chrome 159 a finished worker fetch can have responseEnd before
+  // startTime. Keep its body, flag the clock and don't assign a milestone
+  // until every reported timestamp for that response is on the same side.
+  const completed = rows.filter(r => !synthetic(r.path) && Number.isFinite(r.endMs) && r.endMs > 0 &&
+    Number.isFinite(r.startMs) && Number.isFinite(r.responseMs ?? 0));
+  const latest = r => Math.max(r.startMs, r.responseMs ?? 0, r.endMs);
+  const invertedClocks = completed.filter(r => latest(r) > r.endMs).map(r => r.path);
   const pending = requested.filter(path => !synthetic(path));
   const extra = [];
   for (const row of completed) {
@@ -54,8 +60,12 @@ export function summarizeLoading({ rows, overflow }, requested, times) {
     else pending.splice(i, 1);
   }
   function by(ms) {
-    const out = { responses: 0, encodedBytes: 0, decodedBytes: 0, transferBytes: 0, zeroTransfer: 0 };
+    const out = { responses: 0, encodedBytes: 0, decodedBytes: 0, transferBytes: 0, zeroTransfer: 0, uncertainEncodedBytes: 0 };
     for (const r of completed) if (r.endMs <= ms) {
+      if (latest(r) > ms) {
+        out.uncertainEncodedBytes += r.encodedBytes;
+        continue;
+      }
       out.responses++;
       out.encodedBytes += r.encodedBytes;
       out.decodedBytes += r.decodedBytes;
@@ -67,8 +77,9 @@ export function summarizeLoading({ rows, overflow }, requested, times) {
   const all = by(Infinity), { readyMs, driveClickMs, firstTickMs } = times;
   const valid = [readyMs, driveClickMs, firstTickMs].every(t => Number.isFinite(t) && t > 0) &&
     firstTickMs >= driveClickMs && driveClickMs >= readyMs;
+  const bytesComplete = !overflow && all.responses > 0 && !pending.length && !extra.length && !all.zeroTransfer;
   return {
-    complete: valid && !overflow && all.responses > 0 && !pending.length && !extra.length && !all.zeroTransfer,
+    complete: valid && bytesComplete && !invertedClocks.length, bytesComplete, invertedClocks,
     ready: readyMs > 0 ? by(readyMs) : null, firstTick: valid ? by(firstTickMs) : null,
     clickToFirstTickMs: valid ? firstTickMs - driveClickMs : null,
     all, overflow, unmatched: pending, extra, syntheticReplies: rows.filter(r => synthetic(r.path)).length,

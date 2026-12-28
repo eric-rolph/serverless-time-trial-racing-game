@@ -99,4 +99,35 @@ describe("cold navigation evidence", () => {
     expect(log.ready.encodedBytes).toBe(60);
     expect(log.firstTick.encodedBytes).toBe(130);
   });
+  it("retains completed worker bodies when Chrome reports an end before its start", () => {
+    // Club, Chrome 159. The replay worker was fetched before and after the lap.
+    const rows = [
+      { ...entry("/replay.js", 7366.3, 559477), startMs: 7371.5, responseMs: 7371.5 },
+      { ...entry("/replay.js", 91925.3, 559477), startMs: 91941.8, responseMs: 91941.8 },
+    ];
+    const log = summarizeLoading({ rows, overflow: false }, ["/replay.js", "/replay.js"],
+      { readyMs: 11047.3, driveClickMs: 11274.7, firstTickMs: 17734.9 });
+    expect(log.ready.encodedBytes).toBe(559477);
+    expect(log.firstTick.encodedBytes).toBe(559477);
+    expect(log.all).toMatchObject({ responses: 2, encodedBytes: 1118954, transferBytes: 1119554 });
+    expect(log.unmatched).toEqual([]);
+    expect(log.invertedClocks).toEqual(["/replay.js", "/replay.js"]);
+    expect(log.bytesComplete).toBe(true);
+    expect(log.complete).toBe(false);
+  });
+  it("separates uncertain bytes when inconsistent clocks straddle a milestone", () => {
+    const rows = [
+      { ...entry("/audio.js", 95, 12), startMs: 105 },
+      { ...entry("/camp.js", 190, 13), responseMs: 210 },
+      entry("/pending", 0, 99),
+    ];
+    const log = summarizeLoading({ rows, overflow: false }, ["/audio.js", "/camp.js", "/pending"],
+      { readyMs: 100, driveClickMs: 130, firstTickMs: 200 });
+    expect(log.ready).toMatchObject({ responses: 0, encodedBytes: 0, uncertainEncodedBytes: 12 });
+    expect(log.firstTick).toMatchObject({ responses: 1, encodedBytes: 12, uncertainEncodedBytes: 13 });
+    expect(log.all).toMatchObject({ responses: 2, encodedBytes: 25, uncertainEncodedBytes: 0 });
+    expect(log.unmatched).toEqual(["/pending"]);
+    expect(log.bytesComplete).toBe(false);
+    expect(log.complete).toBe(false);
+  });
 });
