@@ -116,7 +116,14 @@ function arrive(S, k) {
   const high = !!S._hangs(), [first, signal, fire, aid] = approaches(S, high);
   m1.at(...first[0]).pose("STAND", 0).walk(3.3, first.slice(1), TO_CAR).going().look(watch(S));
   if (high) m1.onEnd = () => { m1.pose("CALL", 0.78).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
-  else m1.onEnd = () => { m1.hand(L, S.onCar(0.31, HALO, 0.30), 0.55).look(watch(S)); S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 })); S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY")); if (awake) S.say("marshal", "Stay still. The doctor is coming."); };
+  else m1.onEnd = () => {
+    // Brace on the front quadrant of the halo. Keep a clear line of
+    // sight to the helmet while the other hand finds the cockpit rim.
+    m1.hand(L, S.onCar(0.251, 0.776, 0.428), 0.66, "RAIL", 0.21).look(watch(S));
+    S.do(S.t + 0.10, () => m1.pose("LEAN_FAR", 0.9, { SB: 0.55 }));
+    S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY"));
+    if (awake) S.say("marshal", "Stay still. The doctor is coming.");
+  };
   m2.at(...signal[0]).pose("STAND", 0).walk(3.0, signal.slice(1), 0.9).going().look(watch(S));
   m2.onEnd = () => {
     // Signal the people running up, then turn back to the driver's helmet.

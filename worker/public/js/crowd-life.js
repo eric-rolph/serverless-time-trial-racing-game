@@ -28,7 +28,7 @@
 import { sway } from "./crew-motion.js";
 import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
-import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
+import { CrewFigures, HANDS, THING, crewLook, headBalance } from "./crew-figures.js";
 import { nearStage } from "./people-near.js";
 import { Gait, settle, within } from "./gait.js";
 import { carry, GAIT_N } from "./human-gait.js";
@@ -7039,6 +7039,7 @@ export class CrowdLife {
     fTrans(fr, F_HEAD, 0, NECK, 0);
     fRotY(fr, F_HEAD, P[HY]);
     fRotX(fr, F_HEAD, P[HP]);
+    if (a.fixation || a.tracking) fRotZ(fr, F_HEAD, headBalance(fr, F_HEAD));
     fWrite(fr, F_HEAD, this._bodyArr[M_HEAD], i * 16);
     if (a.helmProp >= 0) zeroWrite(this._bodyArr[M_HAIR], i * 16);
     else if (a.capProp >= 0) {

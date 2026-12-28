@@ -81,8 +81,8 @@ function arc(out, ax, ay, az, bx, by, bz) {
 /** A frame that hangs on the chest at `c` with the turn L (three columns); the place stays. */
 function hang(f, o, c, L) { for (let j = 0; j < 3; j++) for (let r = 0; r < 3; r++) f[o + j * 3 + r] = f[c + r] * L[j * 3] + f[c + 3 + r] * L[j * 3 + 1] + f[c + 6 + r] * L[j * 3 + 2]; }
 /**
- * The shoulder (at b) and the upper arm (at b + 12) between the chest at `c` and the arm at `e`, which is where it has to be. The shoulder goes
- * half of the way, by the front and the side when the arm points straight up; the sleeve takes half of the turn of the arm about itself. Both only
+ * The shoulder (at b) and the upper arm (at b + 12) between the chest at `c` and the arm at `e`, which is where it has to be. The shoulder follows
+ * the front and side as the arm lifts, the sleeve takes half of the turn of the arm about itself. Both only
  * depend on where the arm is, not on the angles that led there: those go round in circles, and half of a full circle is the wrong side out.
  */
 function shoulder(f, b, c, e, g) {
@@ -92,10 +92,35 @@ function shoulder(f, b, c, e, g) {
   _m[0] = sx + dx + g * 0.6 * k; _m[1] = sy + dy; _m[2] = dz + 0.8 * k; const n = Math.hypot(_m[0], _m[1], _m[2]) || 1, mx = _m[0] / n, my = _m[1] / n, mz = _m[2] / n;
   arc(_A, sx, sy, 0, mx, my, mz); arc(_B, mx, my, mz, dx, dy, dz);
   for (let j = 0; j < 3; j++) for (let r = 0; r < 3; r++) _S[j * 3 + r] = _B[r] * _A[j * 3] + _B[3 + r] * _A[j * 3 + 1] + _B[6 + r] * _A[j * 3 + 2];
+  // The sleeve follows the upper arm. The collar lifts and turns less,
+  // with most of its rise at the shoulder and little at the armpit.
+  // This skin joint never moves the elbow, wrist or grip targets.
+  const lift = smooth(-0.5, 0.9, dy);
+  if (lift) {
+    const w = 0.62 * lift;
+    const ax = w * sx + (1 - w) * mx, ay = w * sy + (1 - w) * my, az = (1 - w) * mz;
+    const inv = 1 / (Math.hypot(ax, ay, az) || 1);
+    arc(_A, sx, sy, 0, ax * inv, ay * inv, az * inv);
+  }
   hang(f, b, c, _A); hang(f, b + 12, c, _S); rz(f, b + 12, g * ARM_OUT);
+  if (lift) for (let r = 0; r < 3; r++) {
+    f[b + 9 + r] += (f[c + 3 + r] * 0.097 - f[c + r] * g * 0.019) * lift;
+    f[b + 3 + r] += 0.335 * lift * f[c + 3 + r];
+    f[b + 21 + r] += (0.024 * f[c + 3 + r] - 0.021 * g * f[c + r]) * lift;
+  }
   // the turn about the arm: from the sleeve as it came along to the arm as it is
   let x = 0, z = 0; for (let r = 0; r < 3; r++) { x += f[b + 12 + r] * f[e + 6 + r]; z += f[b + 18 + r] * f[e + 6 + r]; }
   const a = Math.atan2(x, z), q = Math.abs(a); ry(f, b + 12, Math.sign(a) * (q < 2 ? q * 0.5 : (Math.PI - q) / (Math.PI - 2)));
+}
+
+// Turning about a bent spine also tips the ear toward the shoulder.
+// Counter part of that roll about the gaze axis. Fade the correction
+// near vertical sightlines, where a horizon no longer defines a roll.
+export function headBalance(f, o) {
+  const x = f[o + 1], y = f[o + 4];
+  if (y <= 0 || !x) return 0;
+  const scale = Math.hypot(f[o], x, f[o + 2]) || 1;
+  return -clamp(Math.atan2(x, y) * 0.73, -0.315, 0.315) * smooth(0.12, 0.58, y / scale);
 }
 
 /**
@@ -103,13 +128,18 @@ function shoulder(f, b, c, e, g) {
  * lengths and turns. Between two parts lies a joint that turns half as far, so that a bent knee stays a knee.
  * `legs`: the legs from gait.js in place of the ones in P; `base`: what the back stands on, when the pelvis tilts by itself (12 numbers at `from`).
  */
-export function bones(f, P, left, right, ground, up, face, legs = null, base = null, from = 0) {
+export function bones(f, P, left, right, ground, up, face, legs = null, base = null, from = 0, balance = false) {
   const at = (b) => b * 12;
   if (base) for (let k = 0; k < 12; k++) f[12 + k] = base[from + k]; else copy(f, at(1), 0); move(f, at(1), 0, WAIST, 0); copy(f, at(2), at(1));
   ry(f, at(1), P[SY] * 0.5); rx(f, at(1), P[SB] * 0.5); rz(f, at(1), P[SR] * 0.5);
   ry(f, at(2), P[SY]); rx(f, at(2), P[SB]); rz(f, at(2), P[SR]);
   copy(f, at(3), at(2)); move(f, at(3), 0, NECK, 0); copy(f, at(4), at(3));
   ry(f, at(3), P[HY] * 0.5); rx(f, at(3), P[HP] * 0.5); ry(f, at(4), P[HY]); rx(f, at(4), P[HP]);
+  if (balance) {
+    const roll = headBalance(f, at(4));
+    rz(f, at(3), roll * 0.5);
+    rz(f, at(4), roll);
+  }
   if (face) widen(f, at(4), face[0], face[1], face[2]);
   for (let side = 0; side < 2; side++) {
     const g = side ? -1 : 1, b = at(B_ARM + side * SIDE), raise = P[side ? RR : LR], out = P[side ? RA : LA], elbow = P[side ? RE : LE], twist = P[side ? RT : LT], h = side ? right : left;
@@ -472,10 +502,14 @@ vec3 objectNormal = normalize(mat3(figM) * normal);`)
 vFigP = ${AT}; vFigUv = vec3(uv, aInfo.z > 0.9 ? clamp((normal.z - 0.05) * 2.2, 0.0, 1.0) : 0.0); vFigI = vec4(aInfo.x, aInfo.y * 10.2, aInfo.z, aInfo.w);
 vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigFace = texelFetch(uFigBones, ivec2(${LOOK + 1}, figRow), 0); vFigHat = texelFetch(uFigBones, ivec2(${LOOK + 2}, figRow), 0);
 vFigEye = texelFetch(uFigBones, ivec2(${LOOK + 3}, figRow), 0); vFigKind = texelFetch(uFigBones, ivec2(${LOOK + 4}, figRow), 0);`)
-        .replace("#include <shadowmap_vertex>", `vec4 figHere = worldPosition; // a little off the skin, or fine folds shade themselves
+        .replace("#include <shadowmap_vertex>", `#ifdef USE_SHADOWMAP
+vec4 figHere = worldPosition; // a little off the skin, or fine folds shade themselves
 worldPosition.xyz += inverseTransformDirection(transformedNormal, viewMatrix) * 0.007;
+#endif
 #include <shadowmap_vertex>
-worldPosition = figHere;`);
+#ifdef USE_SHADOWMAP
+worldPosition = figHere;
+#endif`);
       let f = s.fragmentShader;
       const has = (u) => f.includes(`uniform ${u};`);
       let pars = FRAGMENT_PARS;
@@ -487,7 +521,7 @@ worldPosition = figHere;`);
       if (atmosphere) f = f.replace("#include <emissivemap_fragment>", FRAGMENT_GLOW);
       s.fragmentShader = f;
     };
-    m.customProgramCacheKey = () => "crew-figure-5";
+    m.customProgramCacheKey = () => "crew-figure-6";
     return m;
   }
 
@@ -664,7 +698,7 @@ worldPosition = figHere;`);
     const s = Math.hypot(frames[q + 3], frames[q + 4], frames[q + 5]) || 1;
     for (let n = 0; n < 3; n++) { this._up[n] = frames[q + 3 + n] / s; this._ground[n] = frames[q + 9 + n]; }
     for (let n = 0; n < 5; n++) { r.hl[n] += (handL[n] - r.hl[n]) * k; r.hr[n] += (handR[n] - r.hr[n]) * k; }
-    bones(f, P, r.hl, r.hr, this._ground, this._up, r.face, legs, base >= 0 ? frames : null, base);
+    bones(f, P, r.hl, r.hr, this._ground, this._up, r.face, legs, base >= 0 ? frames : null, base, !!target);
     for (let b = 0; b < 36; b += 12) widen(f, b, r.wide, 1, r.wide * 2 - 1); // slim ones and stout ones
     let w = i * WIDE * 4;
     for (let b = 0; b < NB; b++) {

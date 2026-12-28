@@ -30,7 +30,7 @@ def palette(frames, device, crew):
     return torch.as_tensor(p.transpose(1, 0, 2, 3).copy(), device=device, dtype=torch.float32)
 
 
-def fit(points, faces, bones, original, free, frames, steps, influence):
+def fit(points, faces, bones, original, free, frames, steps, influence, jacket=False):
     import torch
     # Tie duplicate UV corners. The same weld must survive the fit and the
     # final byte rounding. Leave rigid parts and single-weight vertices alone.
@@ -52,6 +52,10 @@ def fit(points, faces, bones, original, free, frames, steps, influence):
     source = torch.as_tensor(old / 255, device=device, dtype=torch.float32)
     active = torch.as_tensor(movable, device=device)[:, None] & (source > 0)
     P = torch.as_tensor(np.column_stack((pts, np.ones(len(pts)))), device=device, dtype=torch.float32)
+    if jacket:
+        # Firm cloth across the ribs and zipper, slack in the armpit.
+        x, y = P[:, 0].abs(), P[:, 1]
+        anchor = 1 + 620 * ((.251 - x) / .078).clamp(0, 1) * ((1.30 - y) / .155).clamp(0, 1)
     actions = []
     for j in range(ids.shape[1]):
         A = frames[torch.as_tensor(ids[:, j], device=device, dtype=torch.long)]
@@ -79,7 +83,11 @@ def fit(points, faces, bones, original, free, frames, steps, influence):
         strain = ((ratio - 1).square() + 12 * (ratio - 1.45).relu().square()
                   + 35 * (.62 - ratio).relu().square() + 8 * (.39 - facing).relu().square()
                   + .15 * change.square().sum(-1))
-        loss = strain.mean() + 19 * drift.square().sum(-1).mean() + .12 * (weights - source).square().sum(-1).mean()
+        movement = drift.square().sum(-1)
+        if jacket:
+            movement = movement * anchor[:, None]
+            strain = strain + 120 * (ratio - 1.91).relu().square()
+        loss = strain.mean() + 19 * movement.mean() + .12 * (weights - source).square().sum(-1).mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         with torch.no_grad():
@@ -92,8 +100,9 @@ def fit(points, faces, bones, original, free, frames, steps, influence):
             w = torch.where(active, weights.clamp_min(0), source)
             w = w / w.sum(1, keepdim=True).clamp_min(.1)
             delta = w - source
-            limit = delta.abs().amax(dim=1, keepdim=True).clamp_min(.14)
-            weights.copy_(source + delta * (.14 / limit))
+            radius = .22 if jacket else .14
+            limit = delta.abs().amax(dim=1, keepdim=True).clamp_min(radius)
+            weights.copy_(source + delta * (radius / limit))
 
     # Largest remainder keeps byte weights summing to exactly 255.
     raw = weights.detach().cpu().numpy().astype(np.float64)
@@ -200,18 +209,28 @@ def driver(root, out, frames, steps):
     (out / name).write_text(head + 'export const FIGURE_DATA = "' + base64.b64encode(raw).decode() + '";\n',
                             encoding='utf-8', newline='\n')
 
-def crew(root, out, frames, steps):
-    raw = bytearray(gzip.decompress((root / 'models' / 'crew.bin').read_bytes()))
-    if raw[:8] != b'CREW\x01\x00\x00\x00':
-        raise ValueError('Unknown crew format')
-    # Eight body styles at three distances. Leave all ten equipment meshes
-    # after these untouched. Positions use zig-zag coded deltas in mm/4.096.
-    at = 16 + 34 * 16
-    for part in range(24):
+# Inside edge and height of the seam on each neutral body, in metres.
+SEAMS = {
+    'crew': [(.198, 1.21), (.187, 1.20), (.202, 1.18), (.228, 1.14),
+             (.238, 1.16), (.229, 1.15), (.196, 1.20), (.205, 1.16)],
+    'pit': [(.190, 1.20), (.214, 1.14), (.198, 1.20), (.207, 1.24)]
+}
+
+
+def uniform_meshes(raw, name):
+    """Yield the body parts at each distance and leave trailing props untouched.
+    The two packed formats both use zig-zag position deltas in units of 1/4096 m.
+    """
+    def words(offset, size):
+        a = np.frombuffer(raw, 'u1', 2 * size, offset).astype(np.int32)
+        return a[:size] + (a[size:] << 8)
+
+    magic, parts = (b'CREW', 34) if name == 'crew' else (b'PIT1', 18)
+    if raw[:4] != magic or struct.unpack_from('<I', raw, 4)[0] != 1:
+        raise ValueError('Unknown suit format')
+    at = 16 + parts * 16
+    for part in range(3 * len(SEAMS[name])):
         n, count = struct.unpack_from('<II', raw, 16 + part * 16)
-        def words(offset, size):
-            a = np.frombuffer(raw, 'u1', 2 * size, offset).astype(np.int32)
-            return a[:size] + (a[size:] << 8)
         bits = np.stack([words(at + k * 2 * n, n) for k in range(3)], axis=1)
         points = np.cumsum((bits >> 1) ^ -(bits & 1), axis=0) / 4096
         bones = np.frombuffer(raw, 'u1', 4 * n, at + n * 12).reshape(4, n).T
@@ -222,7 +241,13 @@ def crew(root, out, frames, steps):
         faces = (np.cumsum(code == 0) - (code == 0) - code).reshape(-1, 3)
         at += count * 2
         if faces.min() < 0 or faces.max() >= n:
-            raise ValueError('Invalid crew topology')
+            raise ValueError('Invalid topology')
+        yield part, points, faces, bones, w, old
+
+
+def crew(root, out, frames, steps):
+    raw = bytearray(gzip.decompress((root / 'models' / 'crew.bin').read_bytes()))
+    for part, points, faces, bones, w, old in uniform_meshes(raw, 'crew'):
         # Skip any vertex controlled by head, hands or boots. Keep the
         # fitted palm and sole contacts and the head/face join identical.
         anchor = [3, 4, 9, 10, 11, 12, 17, 22, 23, 24, 25, 30]
@@ -239,16 +264,121 @@ def crew(root, out, frames, steps):
     (out / 'crew.bin').write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
 
 
+def sleeves(points, bones, old, seam):
+    """Keep sleeve weight on its own side of the torso, including the back."""
+    x, y, z = points.T
+    edge, height = seam
+
+    def smooth(a, b, z):
+        t = np.clip((z - a) / (b - a), 0, 1)
+        return t * t * (3 - 2 * t)
+
+    high = smooth(height - .025, 1.38, y)
+    cut = edge + .07 * np.maximum(0, height - y) + (.125 - edge) * high
+    # Reflective tape lies around the ribs on the front and back panels.
+    # At the inside of the sleeve (z near zero) the fabric can lift more.
+    cut += .024 * smooth(.015, .092, np.abs(z)) * (1 - high)
+    share = smooth(cut - .083 - .061 * high, cut + .075, np.abs(x))
+    # Isolate the elbow gusset. It sits directly above the hand in
+    # the bind mesh and can pick up knuckle or even leg influences.
+    elbow = (np.abs(x) > edge + .015) & (y > 1.005) & (y < 1.34)
+    gusset = (np.abs(x) > max(.16, edge - .065)) & (y > 1.095) & (y < 1.28)
+    elbow |= gusset & (np.abs(z) < .079)
+    elbow &= np.abs(x) < .435
+    # Keep the hands, face and their seams out of the solve.
+    rigid = np.isin(bones, [9, 10, 11, 12, 17, 22, 23, 24, 25, 30])
+    rigid[elbow] = False
+    neck = (y > 1.38) & (np.abs(x) < .13) & np.any(np.isin(bones, [3, 4]) & (old > 0), axis=1)
+    free = ~np.any(rigid & (old > 0), axis=1) & (y > .86) & (y < 1.51) & (np.abs(x) < .48)
+    arm = ((bones >= 5) & (bones <= 8)) | ((bones >= 18) & (bones <= 21))
+    keep = np.where((bones < 18) == (x[:, None] > 0), share[:, None], 0)
+    w = np.where(arm & free[:, None], np.floor(old * keep + .5), old).astype(np.int32)
+    # A few stray head influences remain in the side seam.
+    leak = (np.isin(bones, [3, 4])
+            & (y[:, None] < 1.36) & free[:, None])
+    w[leak] = 0
+    # Give each stray influence a useful neighbour for the shape solve.
+    # A joint from the other side of the body cannot bend this sleeve.
+    for i in np.flatnonzero(elbow):
+        base = 5 if x[i] > 0 else 18
+        joints, row = bones[i], w[i]
+        inside = abs(x[i]) <= edge + .012
+        valid = [base, base + 1, base + 2, base + 3, 2]
+        for j in range(4):
+            if joints[j] in valid or not row[j] or (inside and row[j] > 14):
+                continue
+            # Move any distal weight above the wrist to the elbow.
+            order = ([base + 1, base, base + 2, base + 3, 2] if inside
+                     else [base + 2, base + 1, base, base + 3, 2])
+            k = next(k for k in order if k not in joints)
+            joints[j] = k
+            main = row.argmax()
+            if j != main:
+                take = max(0, row[j] - (1 if inside else 10))
+                row[main] += take
+                row[j] -= take
+        # At an old rigid shoulder seam the mesh can lack a joint in
+        # the direction of the elbow. Seed the missing influence.
+        if abs(x[i]) > edge + .065 and row.max() < 252:
+            k = next((k for k in [base + 1, base, base + 2, base + 3] if k not in joints[row > 0]), None)
+            if k is not None and row.min() == 0:
+                idx = int(row.argmin())
+                joints[idx] = k
+                row[row.argmax()] -= 4
+                row[idx] = 4
+    cut_weight = 255 - w.sum(axis=1)
+    for i in np.flatnonzero(cut_weight):
+        joints, row = bones[i], w[i]
+        if 2 in joints:
+            target = int(np.argmax(joints == 2))
+        else:
+            # Still four influences per vertex. If necessary fold the
+            # smallest remaining component into its adjacent joint.
+            target = int(row.argmin())
+            if row[target]:
+                d = np.abs(joints.astype(int) - joints[target])
+                d[target] = 100
+                row[d.argmin()] += row[target]
+                row[target] = 0
+            joints[target] = 2
+        row[target] += cut_weight[i]
+    return w, free & ~neck
+
+
+def jackets(root, out, name, frames, steps):
+    """Only the bone indices and weights of coveralls may change."""
+    raw = bytearray(gzip.decompress((root / 'models' / (name + '.bin')).read_bytes()))
+    for part, points, faces, bones, w, old in uniform_meshes(raw, name):
+        initial, free = sleeves(points, bones, old, SEAMS[name][part // 3])
+        x, y, _ = points.T
+        influence = np.clip((np.abs(x) - .120 + np.maximum(y - 1.21, 0) * .32) / .078, 0, 1)
+        free &= influence > 0
+        # Restrict the working set to faces touching a movable vertex.
+        ids, sub = np.unique(faces[free[faces].any(axis=1)], return_inverse=True)
+        tuned = initial.copy()
+        if steps:
+            tuned[ids] = fit(points[ids], sub.reshape(-1, 3), bones[ids], initial[ids],
+                             free[ids], frames, steps, influence[ids], jacket=True)
+        if np.any(tuned < 0) or np.any(tuned.sum(1) != 255):
+            raise ValueError('Invalid skin weights')
+        w[:] = tuned[:, :3]
+        print(name, part, (tuned != old).any(axis=1).sum(), 'corners revised', flush=True)
+    (out / (name + '.bin')).write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('poses', nargs='?', type=Path, help='JSON from body_shape.mjs --poses')
     ap.add_argument('out', type=Path, help='new directory for generated files')
     ap.add_argument('--collar-only', action='store_true', help='round the driver collar without fitting weights')
+    ap.add_argument('--jackets', type=Path, help='fit only coveralls, using extra examples from jacket-poses.mjs')
     ap.add_argument('--assets', type=Path, default=Path('worker/public'))
     ap.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
     ap.add_argument('--steps', type=int, default=145)
     args = ap.parse_args()
     if args.collar_only:
+        if args.jackets:
+            ap.error("use --collar-only and --jackets separately")
         if args.poses is not None:
             ap.error('omit the pose file with --collar-only')
         args.out.mkdir(parents=True, exist_ok=False)
@@ -262,6 +392,14 @@ def main():
     torch.manual_seed(725)
     args.out.mkdir(parents=True, exist_ok=False)
     data = json.loads(args.poses.read_text(encoding='utf-8'))
+    if args.jackets:
+        # Oversample the uncommon gestures and pit stop so a bad seam
+        # cannot hide among the many frames with both arms down.
+        extra = json.loads(args.jackets.read_text(encoding='utf-8'))
+        for name in ['crew', 'pit']:
+            poses = extra[name] * 3 + (data['crew'] if name == 'crew' else extra['crew'])
+            jackets(args.assets, args.out, name, palette(poses, args.device, True), args.steps)
+        return
     driver(args.assets, args.out, palette(data['driver'], args.device, False), args.steps)
     crew(args.assets, args.out, palette(data['crew'], args.device, True), args.steps)
 
