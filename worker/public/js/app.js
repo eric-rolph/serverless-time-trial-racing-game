@@ -99,7 +99,7 @@ import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
 import {
   buildCrowdZones, makeStandHit, makeCrashGrade, probeCrowd, gradeCrash, fireChance, GRADE,
-  EscalatingCooldown, HeldValue, NearMissWatch, finishReaction, lapReaction,
+  EscalatingCooldown, HeldValue, NearMissWatch, finishReaction, lapReaction, leadChange,
 } from "./crowd-react.js";
 import { WreckWatch, HELP, giveUpAfter, rolloverWait } from "./incidents.js";
 import { Aftermath, SESSION_OVER, heatAt, keepAway } from "./aftermath.js";
@@ -113,7 +113,8 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
-import { RaceEngineerDirector, ENGINEER_PRIORITY } from "./race-engineer.js";
+import { recordedCaption } from "./radio-recordings.js";
+import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
 import { PadMenu } from "./pad-menu.js";
 import { loadMeter } from "./load-meter.js";
@@ -2005,8 +2006,9 @@ const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: fa
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
 const _radioQueryCtx = {
-  playerPos: 1, aheadCode: "", behindCode: "", gapAheadSec: Infinity, gapBehindSec: Infinity,
+  playerPos: 0, aheadCode: "", behindCode: "", gapAheadSec: Infinity, gapBehindSec: Infinity,
   drsEligible: false, drsActive: false, frontTireTemp: 80, rearTireTemp: 80,
+  flatSpots: null, partFlags: 0,
   compound: "S", nextCompound: "M", wet: false, pitLossSec: 0, rejoinPos: 1,
   rejoinAheadCode: "", rejoinAheadGapSec: Infinity, rejoinBehindCode: "", rejoinBehindGapSec: Infinity,
   repairSec: 0, wingSwapActive: false, canRepair: false, inPit: false, neutral: false, lapsRemaining: 1, box: undefined,
@@ -2170,7 +2172,7 @@ const _engTel = {
   tireTempFL: 80, tireTempFR: 80, tireTempRL: 80, tireTempRR: 80,
   unsafeReleaseHold: false, frontWingDamage: 0, damage: 0, partFlags: 0,
   gapAheadSec: Infinity, gapBehindSec: Infinity, aheadCode: "", behindCode: "",
-  playerPos: 1, drsEligible: false, raceElapsedSec: 0,
+  playerPos: 0, drsEligible: false, raceElapsedSec: 0,
   neutral: false, rivalLockupAhead: false, rivalLockupCode: "",
 };
 const _tvOnboardOpts = { cornerTag: "", didCut: false, reverse: false };
@@ -2359,16 +2361,18 @@ const engineer = new RaceEngineerDirector({
   ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
+    let caption;
     // The director owns one transmission (recording, tone or speech). The
     // caption must never trigger a second click or queue another warning.
     if (!audio.muted && !viewer && !raceReplayViewer && (!engineer.still || ev.preview)) {
-      if (engineer.voiceEnabled) engineer.speakCue(msg, ev.priority, ev);
-      else if (voiceClips.mode === "text") {
+      if (engineer.voiceEnabled) {
+        engineer.speakCue(msg, ev.priority, ev, id => { caption = recordedCaption(id); });
+      } else if (voiceClips.mode === "text") {
         const cue = voiceClips.select(ev);
         if (cue?.tone) voiceClips.play(cue.tone, ev.pan);
       }
     }
-    showRaceRadio(msg, src, {
+    showRaceRadio(caption?.text ?? msg, caption?.source ?? src, {
       code: ev.code,
       priority: ev.priority,
       pan: ev.pan,
@@ -2535,6 +2539,8 @@ const aiRace = new AIRaceManager(track, {
   heroAssets,
   sampleGroundHeight: ambience.userData.sampleGroundHeight,
   pitLane: ambience.userData.pitLane,
+  canCoachPass: () => pitMgr.state === "track" && !pitMgr.onPitAsphalt && !lastOffTrack && !carGivenUp &&
+    !after.out.cut && !after.out.red && !after.out.solemn && !after.out.over && !(rescue?.caution?.level > 0),
   onCarContact: (ev) => {
     if (!ev?.worldPos) return;
     if (!ev.lightRub) {
@@ -2592,15 +2598,10 @@ const aiRace = new AIRaceManager(track, {
       });
       // Final-lap radio is emitted once authoritatively via aiRace.pollSpotterEvent() -> engineer.submitSpotterEvent()!
       const sRowsLap = aiRace.getStandings(sanitizeClientDriverName($("name").value) || "YOU");
-      let myIdxLap = -1;
-      for (let i = 0; i < sRowsLap.length; i++) {
-        if (sRowsLap[i].isPlayer) { myIdxLap = i; break; }
-      }
-      const myPos = myIdxLap >= 0 ? sRowsLap[myIdxLap].pos : 4;
-      const aheadGapLap = myIdxLap > 0 ? Math.max(0, sRowsLap[myIdxLap].gapSec - sRowsLap[myIdxLap - 1].gapSec) : NaN;
-      const behindGapLap = (myIdxLap >= 0 && myIdxLap + 1 < sRowsLap.length && !sRowsLap[myIdxLap + 1].retired) ? Math.max(0, sRowsLap[myIdxLap + 1].gapSec - sRowsLap[myIdxLap].gapSec) : NaN;
-      engineer.recordLapGap?.(ev.lap ?? Math.max(1, (ev.nextLap ?? 2) - 1), aheadGapLap, behindGapLap);
-      if (myPos <= 3) audio.triggerCrowdCheer?.("sector", myPos === 1 ? 0.95 : 0.72, 0);
+      const gaps = readRaceGaps(sRowsLap);
+      engineer.recordLapGap?.(ev.lap ?? Math.max(1, (ev.nextLap ?? 2) - 1),
+        gaps.gapAheadSec, gaps.gapBehindSec, gaps.aheadId, gaps.behindId);
+      if (gaps.playerPos > 0 && gaps.playerPos <= 3) audio.triggerCrowdCheer?.("sector", gaps.playerPos === 1 ? 0.95 : 0.72, 0);
     } else if (ev.type === "last_call" && !carGivenUp) {
       if (!_hurtShown) setStatus(`${ev.home ? "The winner is home" : "The others are out"}. Your race ends in ${ev.seconds} s unless you drive on`, "warn");
     } else if (ev.type === "race_finished") {
@@ -3445,20 +3446,26 @@ function renderRelativeBox(nowMs, currState, force = false) {
 function queryEngineer(topic = "gap", boxOverride = undefined) {
   if (!engineer.query) return null;
   const normTopic = String(topic || "gap").trim().toLowerCase();
-  if (normTopic !== "gap" && normTopic !== "gaps") {
-    updatePitRejoinEstimate(performance.now(), true);
+  if (normTopic === "gap" || normTopic === "gaps") {
+    // Only this standings feed supplies live race intervals. F3 also works in practice.
+    if (!started || viewer || raceReplayViewer || frozen || carGivenUp || hold || photo.active || drill) return null;
+    const live = !online?.race && isLiveAiRace() && aiRace.phase === "racing";
+    const gaps = readRaceGaps(live ? aiRace.getStandings() : null, _radioQueryCtx);
+    const green = live && !aiRace.vsc?.active && !aiRace.sc?.on && !aiRace.spotterState?.yellowAhead;
+    gaps.drsEligible = Boolean(green && aiRace.playerDrsEligible);
+    gaps.drsActive = Boolean(green && _prevDrsActive);
+    return engineer.query(topic, gaps, performance.now() * 0.001);
   }
+  updatePitRejoinEstimate(performance.now(), true);
   const fAvg = 0.5 * ((_carTireTemps[0] || 80) + (_carTireTemps[1] || 80));
   const rAvg = 0.5 * ((_carTireTemps[2] || 80) + (_carTireTemps[3] || 80));
-  _radioQueryCtx.playerPos = _engTel.playerPos || 1;
-  _radioQueryCtx.aheadCode = _engTel.aheadCode || "";
-  _radioQueryCtx.behindCode = _engTel.behindCode || "";
-  _radioQueryCtx.gapAheadSec = _engTel.gapAheadSec;
-  _radioQueryCtx.gapBehindSec = _engTel.gapBehindSec;
-  _radioQueryCtx.drsEligible = Boolean(isLiveAiRace() && aiRace.playerDrsEligible);
-  _radioQueryCtx.drsActive = Boolean(_prevDrsActive);
+  _radioQueryCtx.playerPos = _engTel.playerPos;
   _radioQueryCtx.frontTireTemp = fAvg;
   _radioQueryCtx.rearTireTemp = rAvg;
+  // Fitted tyre wear persists when the car stops and its vibration falls silent.
+  _radioQueryCtx.flatSpots = started && !viewer && !raceReplayViewer && wheelContact.tick === curr.tick
+    ? wheelContact.flat : null;
+  _radioQueryCtx.partFlags = _radioQueryCtx.flatSpots ? sim.partFlags?.() ?? 0 : 0;
   _radioQueryCtx.compound = (wet || lighting.wetness > 0.35) ? "W" : _playerActiveCompound;
   _radioQueryCtx.nextCompound = plannedPitCompound();
   _radioQueryCtx.canRepair = canPlanStop();
@@ -11870,7 +11877,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.gapBehindSec = raceGapBehindNow ?? Infinity;
     _engTel.aheadCode = aheadCodeNow;
     _engTel.behindCode = behindCodeNow;
-    _engTel.playerPos = racePosNow ?? 1;
+    _engTel.playerPos = racePosNow ?? 0;
     _engTel.drsEligible = Boolean(isLiveAiRace() && aiRace.playerDrsEligible);
     _engTel.nextDrsM = isLiveAiRace() ? aiRace.playerNextDrsM : 0;
     _engTel.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
@@ -11881,25 +11888,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.ersSoc = sim.energy ? sim.energy() : -1;
     _engTel.tireWear = sim.tireWear ? Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3)) : 0;
     _engTel.lapsRemaining = isLiveAiRace() ? Math.max(0, aiRace.totalLaps - (aiRace.playerLap ?? 1) + 1) : 0;
-    _engTel.rivalLockupAhead = false;
-    _engTel.rivalLockupCode = "";
-    if (isLiveAiRace() && aiRace.cars.length) {
-      const cqE = curr.quat, cpE = curr.pos;
-      const fxE = 2 * (cqE[0] * cqE[2] + cqE[3] * cqE[1]);
-      const fzE = 1 - 2 * (cqE[0] * cqE[0] + cqE[1] * cqE[1]);
-      let bestLockD = 44;
-      for (let i = 0; i < aiRace.cars.length; i++) {
-        const rc = aiRace.cars[i];
-        if (!(rc.lockupTimer > 0.08)) continue;
-        const dx = rc.pos[0] - cpE[0], dz = rc.pos[2] - cpE[2];
-        const fwdD = dx * fxE + dz * fzE;
-        if (fwdD > 3 && fwdD < bestLockD && Math.hypot(dx, dz) < 46) {
-          bestLockD = fwdD;
-          _engTel.rivalLockupAhead = aiRace.raceElapsedMs - aiRace._slipToldMs > 5000; // the race has just said it
-          _engTel.rivalLockupCode = rc.code || rc.name || "Rival";
-        }
-      }
-    }
+    _engTel.rivalLockupCode = _engTel.inRace && !_engTel.inPit && drivingPit.state === "track" && !aiYellowNow && !after.out.red
+      ? aiRace.getRivalLockupAhead(curr) : "";
+    _engTel.rivalLockupAhead = !!_engTel.rivalLockupCode;
     engineer.update(timeSec, _engTel);
   }
 
@@ -12147,7 +12138,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         if (sRows[si].isPlayer) { myPos = netField && sRows[si].out ? 0 : sRows[si].pos; break; }
       }
       const r0 = sRows[0];
-      if (r0) leaderKey = r0.isPlayer ? "__player__" : (r0.id ?? r0.code ?? "");
+      if (r0 && !r0.finished && !r0.retired && !r0.inPit) leaderKey = r0.isPlayer ? "__player__" : (r0.id ?? r0.code ?? "");
       // The PA follows the leader across the line, even when the listener
       // is a lap down. The driver's own last-lap notice stays on the radio.
       if (r0 && !r0.retired && liveAi && !viewer && started && aiRace.phase === "racing") {
@@ -12163,6 +12154,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _crowdReact.standPos = myPos;
     _crowdReact.standTotal = totalCars;
     const racingNow = (netField ? online?.race?.phase === "live" : liveAi && aiRace.phase === "racing") && started && !viewer;
+    const pitCycle = Boolean(drivingPit.state && drivingPit.state !== "track");
     const posFactor = totalCars > 1 && myPos > 0 ? 1 - (myPos - 1) / (totalCars - 1) : 0.5;
     const standingLightsNow = !viewer && started && countdownMs > 0 && !frozen && running()
       && !drill && (isLiveAiRace() || countdownTotalMs >= 2000);
@@ -12175,7 +12167,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       liveExcite = bestProx * 0.34 * speedNormC;
       if ((netField || liveAi) && myPos > 0) {
         const heldPos = _crowdReact.position;
-        const pitCycle = Boolean(drivingPit.state && drivingPit.state !== "track");
         if (!racingNow || !heldPos.value) heldPos.reset(myPos);
         // Side-by-side swaps only count once they hold; places traded around a pit stop pass without comment
         else if (heldPos.update(myPos, tReact, pitCycle) && !heldPos.quiet) {
@@ -12220,15 +12211,18 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         if (!liveAi && aheadNorm > 0.6 && finalSprint > 0.4) crowdChant = Math.max(crowdChant, 0.3 * aheadNorm * (0.5 + 0.5 * mainProx));
       }
     }
-    // Lead changes between other cars get a smaller "ooh-yeah"; the player's own are covered above
-    const heldLeader = _crowdReact.leader;
-    if (!racingNow || !leaderKey || !heldLeader.value) heldLeader.reset(leaderKey);
-    else if (heldLeader.update(leaderKey, tReact) && leaderKey !== "__player__" && heldLeader.prev !== "__player__"
-      && tReact >= _crowdReact.leadCheerAfter) {
+    // A caution or pit stop during the pass suppresses the entire call.
+    const quietLead = Boolean(!activeLap || !myPos || idle || hold || photo.active || raceReplayViewer || carGivenUp ||
+      pitCycle || drivingPit.onPitAsphalt || aiYellowNow || (liveAi && (aiRace.sc?.on || aiRace.playerInPits)) ||
+      after.out.solemn || after.out.cut || after.out.over || after.out.red || _crowdReact.flag);
+    const change = leadChange(_crowdReact.leader, racingNow ? leaderKey : "", tReact, quietLead);
+    if (change && tReact >= _crowdReact.leadCheerAfter) {
       _crowdReact.leadCheerAfter = tReact + 4;
-      _clLead.playerLeads = _clLead.playerLost = false;
-      crowdLife?.notify?.("lead_change", _clLead);
-      audio.triggerCrowdCheer?.("overtake", 0.55, 0);
+      if (change === "rivals") {
+        _clLead.playerLeads = _clLead.playerLost = false;
+        crowdLife?.notify?.("lead_change", _clLead);
+        audio.triggerCrowdCheer?.("overtake", 0.55, 0);
+      }
       audio.trackside.event("change", car.position);
     }
     // Caution / VSC edges: the crowd gasps, murmurs while it's neutralised, then applauds the green

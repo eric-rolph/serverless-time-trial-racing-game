@@ -8,6 +8,8 @@ export class RecordingBanks {
   constructor(ctx, root, manifest, options = {}) {
     if (!/^\/(?:f\/[a-f0-9]{10}\/)?[a-z][a-z0-9-]*\/$/.test(root)) throw Error("Invalid recording path");
     this.ctx = ctx;
+    // Retry deadlines and shutdown still follow the playback context.
+    this.decoder = options.decoder ?? ctx;
     this.root = root;
     this.get = options.get ?? ((url, init) => fetch(url, init));
     this.limit = options.limit ?? 24 * MiB;
@@ -38,6 +40,7 @@ export class RecordingBanks {
 
   close() {
     this.closed = true;
+    this.decoder = null;
     for (const key of this.jobs.keys()) this.cancel(key);
     this.retry.clear();
     this.cache.clear();
@@ -140,8 +143,9 @@ export class RecordingBanks {
       if (data.byteLength !== bytes) throw Error("Truncated recording");
     } finally { clearTimeout(timer); }
     if (this.closed || controller.signal.aborted) return null;
-    const buffer = await this.ctx.decodeAudioData(data);
+    const buffer = await this.decoder.decodeAudioData(data);
     if (this.closed || controller.signal.aborted || this.ctx.state === "closed") return null;
+    if (this.decoder !== this.ctx && buffer.sampleRate !== this.decoder.sampleRate) throw Error("Unexpected recording rate");
     if (buffer.numberOfChannels !== 2 || !Number.isFinite(buffer.duration) ||
         Math.abs(buffer.duration - frames / 48000) > .005) throw Error("Unexpected recording duration");
     const size = buffer.numberOfChannels * buffer.length * 4;

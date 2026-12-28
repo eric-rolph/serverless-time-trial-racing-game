@@ -241,6 +241,15 @@ export class HeldValue {
   }
 }
 
+/** The player's move into first already has its own roar and PA call.
+ * Losing first gets the same announcement as a change between rivals,
+ * but the local stand has already reacted to the place lost. */
+export function leadChange(held, leader, now, quiet) {
+  if (!leader || !held.value) { held.reset(leader); return null; }
+  if (!held.update(leader, now, quiet) || held.quiet || leader === "__player__") return null;
+  return held.prev === "__player__" ? "loss" : "rivals";
+}
+
 /** A big slide or a brushed wall in front of spectators that does not end in a crash. */
 export class NearMissWatch {
   constructor() { this.reset(); }

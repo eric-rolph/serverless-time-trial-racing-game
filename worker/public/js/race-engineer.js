@@ -127,6 +127,34 @@ function stopBudget(ctx, cached) {
   return { laps, required, sprint };
 }
 
+const BOX_LINES = new Map([
+  ["Softs", "box_soft"], ["Mediums", "box_medium"], ["Hards", "box_hard"], ["Full Wets", "box_wet"],
+]);
+
+// WheelContact stores these readings in kernel order as float32. Compare
+// at the same precision so a reading on the threshold stays quiet.
+const FLAT_LIMIT = Math.fround(0.15);
+const CORNERS = ["right front", "left front", "right rear", "left rear"];
+function flatSpotNote(ctx, cached) {
+  if (ctx?.flatSpots === null) return ""; // no current reading, e.g. watching a replay
+  if (!ctx?.flatSpots?.length) {
+    const flat = Number.isFinite(ctx?.flatSpot) ? ctx.flatSpot : cached?.flatSpot;
+    return flat > FLAT_LIMIT ? " One has a flat spot, expect some shaking." : "";
+  }
+  let count = 0, front = 0, corner = 0;
+  for (let i = 0; i < 4; i++) {
+    const flat = ctx.flatSpots[i];
+    if ((ctx.partFlags & (1 << (10 + i))) || !Number.isFinite(flat) || flat <= FLAT_LIMIT) continue;
+    count++;
+    if (i < 2) front++;
+    corner = i;
+  }
+  if (!count) return "";
+  if (count === 1) return ` The ${CORNERS[corner]} has a flat spot. Expect some shaking.`;
+  const tyres = count === 2 && front !== 1 ? (front ? "Both front" : "Both rear") : count;
+  return ` ${tyres} tyres have flat spots. Expect some shaking.`;
+}
+
 function normalizeCompoundLabel(raw, wet = false) {
   if (typeof raw === "string" && raw.trim()) {
     const k = raw.trim().toLowerCase();
@@ -205,6 +233,26 @@ export function resolveCueRole(source = "", priority = 1) {
   return "engineer";
 }
 
+// Copy the numbers and identities together. The standings pool is reused in place.
+export function readRaceGaps(rows, out = {}) {
+  const i = rows?.findIndex(row => row.isPlayer) ?? -1;
+  const me = rows?.[i];
+  const live = me && !me.retired && !me.finished && Number.isSafeInteger(me.pos) && me.pos > 0;
+  const measured = live && Number.isFinite(me.gapSec) && me.gapSec >= 0;
+  const a = measured && me.pos > 1 && rows[i - 1];
+  const b = measured && rows[i + 1];
+  const ahead = a && !a.retired && Number.isFinite(a.gapSec) && a.gapSec >= 0 && me.gapSec >= a.gapSec;
+  const behind = b && !b.retired && Number.isFinite(b.gapSec) && b.gapSec >= me.gapSec;
+  out.playerPos = live ? me.pos : 0;
+  out.gapAheadSec = ahead ? me.gapSec - a.gapSec : NaN;
+  out.gapBehindSec = behind ? b.gapSec - me.gapSec : NaN;
+  out.aheadCode = ahead ? a.code || "" : "";
+  out.behindCode = behind ? b.code || "" : "";
+  out.aheadId = ahead ? a.id ?? null : null;
+  out.behindId = behind ? b.id ?? null : null;
+  return out;
+}
+
 /**
  * Zero-GC 3-Lap Rolling Pace & Gap Trend Tracker + Conversational Strategy Advisor.
  */
@@ -261,12 +309,19 @@ export class StrategyAdvisor {
     tr.latestAheadSec = NaN;
     tr.latestBehindSec = NaN;
     tr.latestLap = -1;
+    tr.aheadId = tr.behindId = null;
   }
 
-  recordLapGap(lapNum, aheadGapSec, behindGapSec) {
+  recordLapGap(lapNum, aheadGapSec, behindGapSec, aheadId = null, behindId = null) {
     const lap = Number.isFinite(lapNum) ? (lapNum | 0) : (this._lastLap + 1);
     const aGap = (Number.isFinite(aheadGapSec) && aheadGapSec >= 0) ? aheadGapSec : NaN;
     const bGap = (Number.isFinite(behindGapSec) && behindGapSec >= 0) ? behindGapSec : NaN;
+    // One rival can change while the other remains in place.
+    const tr = this._trend;
+    if (tr.aheadId !== aheadId) this._ahead.fill(NaN);
+    if (tr.behindId !== behindId) this._behind.fill(NaN);
+    tr.aheadId = aheadId;
+    tr.behindId = behindId;
 
     let slot;
     if (this._count > 0 && lap === this._lastLap) {
@@ -307,7 +362,6 @@ export class StrategyAdvisor {
     const dAhead = nA >= 2 ? (lastAVal - firstAVal) / Math.max(1, lastALap - firstALap) : 0;
     const dBehind = nB >= 2 ? (lastBVal - firstBVal) / Math.max(1, lastBLap - firstBLap) : 0;
 
-    const tr = this._trend;
     tr.aheadDeltaPerLap = dAhead;
     tr.behindDeltaPerLap = dBehind;
     tr.dGapAheadPerLap = dAhead;
@@ -416,49 +470,43 @@ export class StrategyAdvisor {
 
   formatGapQuery(ctx = null, cached = null) {
     const tr = this._trend;
-    const pos = Number.isFinite(ctx?.playerPos) ? (ctx.playerPos | 0) : (cached?.playerPos || 0);
-    const gapAhead = Number.isFinite(ctx?.gapAheadSec)
-      ? ctx.gapAheadSec
-      : (Number.isFinite(cached?.gapAheadSec) ? cached.gapAheadSec : tr.latestAheadSec);
-    const gapBehind = Number.isFinite(ctx?.gapBehindSec)
-      ? ctx.gapBehindSec
-      : (Number.isFinite(cached?.gapBehindSec) ? cached.gapBehindSec : tr.latestBehindSec);
-    const aheadCode = (typeof ctx?.aheadCode === "string" && ctx.aheadCode)
-      ? ctx.aheadCode
-      : (cached?.aheadCode || (pos > 1 ? `P${pos - 1}` : "the car ahead"));
-    const behindCode = (typeof ctx?.behindCode === "string" && ctx.behindCode)
-      ? ctx.behindCode
-      : (cached?.behindCode || (pos > 0 ? `P${pos + 1}` : "the car behind"));
-    const drsActive = Boolean(ctx?.drsActive ?? cached?.drsActive);
-    const drsEligible = Boolean(ctx?.drsEligible ?? cached?.drsEligible);
+    // A missing side on this snapshot cannot be filled from another car or lap.
+    const timing = ctx?.inRace === false ? null : ctx ?? cached;
+    const pos = Number.isSafeInteger(timing?.playerPos) && timing.playerPos > 0 ? timing.playerPos : 0;
+    const gapAhead = timing?.gapAheadSec >= 0 ? timing.gapAheadSec : NaN;
+    const gapBehind = timing?.gapBehindSec >= 0 ? timing.gapBehindSec : NaN;
+    const aheadCode = timing?.aheadCode || (pos > 1 ? `P${pos - 1}` : "The car ahead");
+    const behindCode = timing?.behindCode || (pos > 0 ? `P${pos + 1}` : "The car behind");
+    const aheadTrend = tr.samplesAhead >= 2 && tr.aheadId != null && tr.aheadId === timing?.aheadId;
+    const behindTrend = tr.samplesBehind >= 2 && tr.behindId != null && tr.behindId === timing?.behindId;
 
-    if (pos === 1 || (!Number.isFinite(gapAhead) && Number.isFinite(gapBehind))) {
+    if (pos === 1) {
       if (Number.isFinite(gapBehind)) {
-        if (tr.samplesBehind >= 2 && tr.behindDeltaPerLap <= -0.05) {
+        if (behindTrend && tr.behindDeltaPerLap <= -0.05) {
           return `You lead by ${gapBehind.toFixed(1)}, but ${behindCode} is ${Math.abs(tr.behindDeltaPerLap).toFixed(1)} a lap quicker.`;
         }
-        if (tr.samplesBehind >= 2 && tr.behindDeltaPerLap >= 0.05) {
+        if (behindTrend && tr.behindDeltaPerLap >= 0.05) {
           return `You lead ${behindCode} by ${gapBehind.toFixed(1)} and gain ${tr.behindDeltaPerLap.toFixed(1)} every lap.`;
         }
         return `You're first, ${gapBehind.toFixed(1)} ahead of ${behindCode}.`;
       }
-      return "You're first and there is nobody near.";
+      return "You're first. No live gap available.";
     }
 
     if (Number.isFinite(gapAhead)) {
-      let line = `${aheadCode} is ${gapAhead.toFixed(1)} ahead`;
-      if (tr.samplesAhead >= 2 && tr.aheadDeltaPerLap <= -0.05) {
+      let line = !pos && !timing.aheadCode ? `Car ahead, ${gapAhead.toFixed(1)} seconds` : `${aheadCode} is ${gapAhead.toFixed(1)} ahead`;
+      if (aheadTrend && tr.aheadDeltaPerLap <= -0.05) {
         line += `, you gain ${Math.abs(tr.aheadDeltaPerLap).toFixed(1)} a lap`;
-      } else if (tr.samplesAhead >= 2 && tr.aheadDeltaPerLap >= 0.05) {
+      } else if (aheadTrend && tr.aheadDeltaPerLap >= 0.05) {
         line += `, and pulls away by ${tr.aheadDeltaPerLap.toFixed(1)} a lap`;
       }
-      if (drsActive) line += ". Straight mode active, go.";
-      else if (drsEligible) line += ". Straight mode is available.";
+      if (timing.drsActive) line += ". Straight mode active, go.";
+      else if (timing.drsEligible) line += ". Straight mode is available.";
       else line += ".";
 
-      if (Number.isFinite(gapBehind) && (gapBehind <= 2.2 || (tr.samplesBehind >= 2 && tr.behindDeltaPerLap <= -0.08))) {
+      if (Number.isFinite(gapBehind) && (gapBehind <= 2.2 || (behindTrend && tr.behindDeltaPerLap <= -0.08))) {
         line += ` ${behindCode} is ${gapBehind.toFixed(1)} behind`;
-        if (tr.samplesBehind >= 2 && tr.behindDeltaPerLap <= -0.05) {
+        if (behindTrend && tr.behindDeltaPerLap <= -0.05) {
           line += ` and ${Math.abs(tr.behindDeltaPerLap).toFixed(1)} a lap quicker`;
         }
         line += ".";
@@ -466,13 +514,17 @@ export class StrategyAdvisor {
       return line;
     }
 
+    if (Number.isFinite(gapBehind)) {
+      if (!pos && !timing.behindCode) return `Car behind, ${gapBehind.toFixed(1)} seconds.`;
+      return `${behindCode} is ${gapBehind.toFixed(1)} behind.`;
+    }
     if (Number.isFinite(ctx?.deltaSec)) {
       const absD = Math.abs(ctx.deltaSec).toFixed(2);
       if (ctx.deltaSec < -0.02) return `You're ${absD} faster than your best lap right now.`;
       if (ctx.deltaSec > 0.02) return `You're ${absD} slower than your best lap right now.`;
       return "Right on your best lap.";
     }
-    return "Nobody ahead and nobody behind.";
+    return "No live gap available.";
   }
 
   formatPitQuery(ctx = null, cached = null) {
@@ -536,13 +588,7 @@ export class StrategyAdvisor {
       }
     }
 
-    let flatSpot = Number.isFinite(ctx?.flatSpot) ? ctx.flatSpot : (cached?.flatSpot ?? 0);
-    if (ctx?.flatSpots && ctx.flatSpots.length) {
-      for (let i = 0; i < ctx.flatSpots.length; i++) {
-        if (Number.isFinite(ctx.flatSpots[i]) && ctx.flatSpots[i] > flatSpot) flatSpot = ctx.flatSpots[i];
-      }
-    }
-    const flatNote = flatSpot > 0.15 ? " One has a flat spot, expect some shaking." : "";
+    const flatNote = flatSpotNote(ctx, cached);
 
     const fwDmg = Number.isFinite(ctx?.frontWingDamage) ? clamp(ctx.frontWingDamage, 0, 1) : (cached?.frontWingDamage ?? 0);
     const rwDmg = Number.isFinite(ctx?.rearWingDamage) ? clamp(ctx.rearWingDamage, 0, 1) : (cached?.rearWingDamage ?? 0);
@@ -700,17 +746,21 @@ export class RaceEngineerDirector {
 
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
-    if (!this.enabled) this.cancelSpeech();
+    if (!this.enabled) {
+      this._damageHold = 0;
+      this.cancelSpeech();
+    }
     return this.enabled;
   }
 
   setBoxConfirmed(confirmed) {
+    if (this._speaking && this._speakingOrder && this._boxConfirmed !== Boolean(confirmed)) this.cancelSpeech();
     this._boxConfirmed = Boolean(confirmed);
     return this._boxConfirmed;
   }
 
-  recordLapGap(lapNum, aheadGapSec, behindGapSec) {
-    return this.strategy.recordLapGap(lapNum, aheadGapSec, behindGapSec);
+  recordLapGap(lapNum, aheadGapSec, behindGapSec, aheadId, behindId) {
+    return this.strategy.recordLapGap(lapNum, aheadGapSec, behindGapSec, aheadId, behindId);
   }
 
   getGapTrend() {
@@ -779,9 +829,12 @@ export class RaceEngineerDirector {
     this._frontHotHold = 0;
     this._rearHotHold = 0;
     this._cleanAirHold = 0;
+    this._inTraffic = false;
+    this._alongside = false;
     this._sawColdTires = false;
     this._tiresWarmAnnounced = false;
     this._damageBoxLatched = false;
+    this._damageHold = 0;
     this._unsafeHoldLatched = false;
     this._prevRivalLockCode = "";
 
@@ -874,7 +927,10 @@ export class RaceEngineerDirector {
   }
 
   setStill(still) {
-    if (still && !this.still) this.cancelSpeech();
+    if (still && !this.still) {
+      this._damageHold = 0;
+      this.cancelSpeech();
+    }
     this.still = Boolean(still);
   }
 
@@ -1078,11 +1134,14 @@ export class RaceEngineerDirector {
     let prio = ENGINEER_PRIORITY.STRATEGY;
     let chime = "query";
     let code = `query_${norm}`;
+    let line = "";
     let emotion = "calm";
 
     if (norm === "gap") {
       msg = this.strategy.formatGapQuery(ctx, this._cachedTel);
-      const drsNow = Boolean((ctx?.drsActive ?? this._cachedTel.drsActive) || (ctx?.drsEligible ?? this._cachedTel.drsEligible));
+      const timing = ctx ?? this._cachedTel;
+      const drsNow = timing.inRace !== false && Number.isFinite(timing.gapAheadSec) && timing.gapAheadSec >= 0 &&
+        timing.playerPos !== 1 && (timing.drsActive || timing.drsEligible);
       chime = drsNow ? "drs" : "query";
       emotion = drsNow ? "focused" : "calm";
     } else if (norm === "pit") {
@@ -1095,6 +1154,7 @@ export class RaceEngineerDirector {
       chime = "query";
       emotion = "calm";
     } else if (ctx?.inPit || ctx?.canRepair === false) {
+      if (this._speaking && this._speakingOrder) this.cancelSpeech();
       msg = ctx?.inPit ? "You're already in the pit lane." : "No pit service in this session.";
       code = "pit_unavailable";
     } else {
@@ -1106,20 +1166,19 @@ export class RaceEngineerDirector {
       code = this._boxConfirmed ? "pit_confirm" : "stay_out";
       emotion = this._boxConfirmed ? "focused" : "reassuring";
       const wet = Boolean(ctx?.wet ?? this._cachedTel.wet);
-      this.onBoxToggle?.(this._boxConfirmed, normalizeCompoundLabel(ctx?.nextCompound || ctx?.compound || this._cachedTel.compound, wet));
+      const compound = normalizeCompoundLabel(ctx?.nextCompound || ctx?.compound || this._cachedTel.compound, wet);
+      // Only confirm a specific, explicitly planned tyre-only stop. A
+      // repair, even with the same compound, needs its job and exact time.
+      if (nextBox && ctx?.repairSec === 0 && !ctx.wingSwapActive &&
+          typeof ctx.nextCompound === "string" && ctx.nextCompound.trim()) {
+        line = BOX_LINES.get(compound) ?? "";
+      }
+      this.onBoxToggle?.(this._boxConfirmed, compound);
     }
 
-    const click = this._clickOpts;
-    click.code = code;
-    click.source = "engineer";
-    click.pan = 0;
-    click.topic = norm;
-    click.bypassCooldown = true;
-    click.chime = chime;
-    click.emotion = emotion;
-    click.role = "engineer";
-
-    return this.emit(`query_${norm}`, msg, prio, t, click);
+    return this.emit(`query_${norm}`, msg, prio, t, {
+      code, line, source: "engineer", pan: 0, topic: norm, bypassCooldown: true, chime, emotion, role: "engineer",
+    });
   }
 
   /** Only the race manager can confirm a change of flag. Accident messages,
@@ -1139,12 +1198,16 @@ export class RaceEngineerDirector {
   // Do not let "clear" finish once another car has arrived. This gate runs
   // before the short arrival debounce in pollSpotterEvent.
   checkTraffic(spot) {
+    // A leader can catch backmarkers despite a large gap to second.
+    this._alongside = Boolean(spot.carLeft || spot.carRight || spot.clearPending);
+    this._inTraffic = this._alongside || Boolean(spot.blueFlagAhead || spot.blueFlagFor || spot.slipstreamTow);
     if (!this._speaking) return;
     const code = this._speakingCode;
     if ((spot.carLeft && (code === "clear_left" || code === "clear_both")) ||
         (spot.carRight && (code === "clear_right" || code === "clear_both")) ||
         (code === "blue_flag" && !spot.blueFlagAhead) ||
         (code === "blue_flag_player" && !spot.blueFlagFor) ||
+        (code === "clean_air" && this._inTraffic) ||
         (code === "slipstream" && !spot.slipstreamTow)) this.cancelSpeech();
   }
 
@@ -1217,11 +1280,13 @@ export class RaceEngineerDirector {
 
   notifyPitComplete(pitSnap, timeSec = 0) {
     if (pitSnap?.unsafeReleaseHold) return null;
-    if (this._speaking && (this._speakingCode === "unsafe_hold" || this._speakingCode === "pit_in")) this.cancelSpeech();
+    if (this._speaking && (this._speakingOrder || this._speakingCode === "unsafe_hold" ||
+        this._speakingCode === "damage_box" || this._speakingCode === "pit_in")) this.cancelSpeech();
     this._unsafeHoldLatched = false;
     this._tiresWarmAnnounced = false;
     this._sawColdTires = true;
     this._damageBoxLatched = false;
+    this._damageHold = 0;
     this._boxConfirmed = false;
     if (!this.enabled) return null;
     const seconds = pitSnap?.stoppedSeconds ?? pitSnap?.serviceDuration;
@@ -1277,11 +1342,11 @@ export class RaceEngineerDirector {
     const allAvg = 0.5 * (frontAvg + rearAvg);
 
     const ct = this._cachedTel;
-    ct.playerPos = Number.isFinite(tel.playerPos) ? (tel.playerPos | 0) : ct.playerPos;
+    ct.playerPos = tel.inRace !== false && Number.isSafeInteger(tel.playerPos) && tel.playerPos > 0 ? tel.playerPos : 0;
     ct.aheadCode = typeof tel.aheadCode === "string" ? tel.aheadCode : "";
     ct.behindCode = typeof tel.behindCode === "string" ? tel.behindCode : "";
-    ct.gapAheadSec = Number.isFinite(tel.gapAheadSec) ? tel.gapAheadSec : NaN;
-    ct.gapBehindSec = Number.isFinite(tel.gapBehindSec) ? tel.gapBehindSec : NaN;
+    ct.gapAheadSec = tel.inRace !== false && Number.isFinite(tel.gapAheadSec) ? tel.gapAheadSec : NaN;
+    ct.gapBehindSec = tel.inRace !== false && Number.isFinite(tel.gapBehindSec) ? tel.gapBehindSec : NaN;
     ct.drsEligible = Boolean(tel.drsEligible);
     ct.drsActive = Boolean(tel.drsActive);
     ct.frontTireTemp = frontAvg;
@@ -1305,7 +1370,15 @@ export class RaceEngineerDirector {
     if (!this.enabled) return null;
 
     // --- PRIORITY 3: Safety & Pit-Hold Calls ---
+    if (this._speaking && this._speakingOrder && (inPit || tel.canRepair === false)) this.cancelSpeech();
+    const cleanAir = inRace && !inPit && speed >= 10 && !tel.neutral && !tel.scActive && !tel.vscActive &&
+      !this._inTraffic && tel.playerPos === 1 && ct.gapBehindSec > 1.8 && (tel.raceElapsedSec ?? 0) > 22;
+    if (!cleanAir) {
+      this._cleanAirHold = 0;
+      if (this._speaking && this._speakingCode === "clean_air") this.cancelSpeech();
+    }
     if (tel.unsafeReleaseHold) {
+      this._damageHold = 0;
       if (!this._unsafeHoldLatched) {
         this._unsafeHoldLatched = true;
         return this.emit("unsafe_hold", "Hold, hold. Car coming.", ENGINEER_PRIORITY.CRITICAL, t, { bypassCooldown: true, emotion: "urgent" });
@@ -1323,21 +1396,31 @@ export class RaceEngineerDirector {
     // Asked for once the car is being driven again, not while it slides away from the wall or when no wheel is left to
     // drive on, and only where somebody could repair it
     const drivable = totalDmg < 0.7 && ((partFlags >>> 10) & 0xf) === 0;
-    this._damageHold = heavyDamage && drivable && speed > 10 && tel.canRepair !== false ? (this._damageHold || 0) + dt : 0;
+    const needsStop = heavyDamage && drivable && !this.still && tel.canRepair !== false;
+    if (!needsStop && this._speaking && this._speakingCode === "damage_box") this.cancelSpeech();
+    this._damageHold = needsStop && speed > 10 ? this._damageHold + dt : 0;
     if (heavyDamage) {
-      if (!this._damageBoxLatched && this._damageHold > 2.5) {
-        this._damageBoxLatched = true;
+      // Keep the overlap and its clear call audible. A flag, the crash
+      // assessment or a previous repair request can still veto emit().
+      // Recheck the car each frame instead of queueing an obsolete order.
+      this._cleanAirHold = 0;
+      if (this._speaking && this._speakingCode === "clean_air") this.cancelSpeech();
+      if (!this._damageBoxLatched && this._damageHold > 2.5 && !this._alongside &&
+          !(this._speaking && this._speakingPriority >= ENGINEER_PRIORITY.CRITICAL)) {
         const dmgMsg = (frontDmg >= 0.35 || (partFlags & 0x01) !== 0)
           ? "The front wing is badly damaged. Come in this lap for a new one."
           : rearDamage ? "Heavy rear wing damage. Box this lap for repairs."
           : "The car is badly damaged. Come in this lap and we'll repair it.";
-        return this.emit("damage_box", dmgMsg, ENGINEER_PRIORITY.CRITICAL, t, { emotion: "urgent" });
+        const ev = this.emit("damage_box", dmgMsg, ENGINEER_PRIORITY.CRITICAL, t);
+        if (ev) this._damageBoxLatched = true;
+        return ev;
       }
+      return null; // Do not tell a badly damaged car to attack or defend.
     } else if (totalDmg < 0.12 && partFlags === 0) {
       this._damageBoxLatched = false;
     }
 
-    if (inPit || speed < 10) return null;
+    if (inPit || speed < 10 || !drivable) return null;
 
     // --- PRIORITY 2: Tactical Racecraft & Helpful Braking Coaching ---
     if (inRace && !tel.neutral) { // nobody attacks or defends behind a safety car
@@ -1426,8 +1509,7 @@ export class RaceEngineerDirector {
       if (ev) return ev;
     }
 
-    const gapBehindP1 = Number.isFinite(tel.gapBehindSec) ? tel.gapBehindSec : 0;
-    if (inRace && !tel.neutral && tel.playerPos === 1 && gapBehindP1 > 1.8 && (tel.raceElapsedSec ?? 0) > 22) {
+    if (cleanAir) {
       this._cleanAirHold += dt;
       if (this._cleanAirHold >= 3.0 && this._mayCall("clean_air", 1, t)) {
         const v = this._wording("clean_air");
@@ -1439,8 +1521,6 @@ export class RaceEngineerDirector {
           return ev;
         }
       }
-    } else {
-      this._cleanAirHold = 0;
     }
 
     return null;
@@ -1526,7 +1606,7 @@ export class RaceEngineerDirector {
    * played through Web Audio `audio.playRadioVoiceBuffer()` with LRU caching, AbortController preemption,
    * PTT squelch clicks, and -3.5 dB sidechain ducking. Gracefully falls back to speechSynthesis offline.
    */
-  speakCue(text, priority = ENGINEER_PRIORITY.COACHING, opts = null) {
+  speakCue(text, priority = ENGINEER_PRIORITY.COACHING, opts = null, onRecording = null) {
     this._spokeInEmit = true;
     const isPreview = Boolean(opts?.preview);
     if (!this.enabled || !text || this.muted || (this.still && !isPreview) || !this.voiceEnabled) return false;
@@ -1545,7 +1625,10 @@ export class RaceEngineerDirector {
     // No pending promise may start an old spotter call when it becomes ready.
     const clip = clipIdFor(String(text).trim());
     const take = this.voiceClips?.select?.(opts);
-    if (take === false) return false;
+    if (take === false) {
+      if (replacesOrder) this.cancelSpeech();
+      return false;
+    }
     if (take?.tone) {
       if (this._speaking) this.cancelSpeech();
       this.voiceClips.play(take.tone, opts?.pan);
@@ -1560,7 +1643,12 @@ export class RaceEngineerDirector {
     // speak, leave the current transmission alone instead of killing it and stranding the duck.
     const useNeural = !take && this._canUseNeuralTts();
     const synth = getSpeechSynth();
-    if (!take && !useNeural && !synth) return false;
+    if (!take && !useNeural && !synth) {
+      // A replacement repair order can require live speech while offline.
+      // The obsolete recorded confirmation must stop either way.
+      if (replacesOrder) this.cancelSpeech();
+      return false;
+    }
 
     // Invalidate old completion callbacks before cancel() can invoke them.
     const token = ++this._speechToken;
@@ -1638,6 +1726,7 @@ export class RaceEngineerDirector {
       this._fireRadioDuck(true);
       armWatchdog(Math.ceil(take.duration * 1000) + 750);
       const started = this.audio?.playRadioVoiceBuffer?.(take.buffer, {
+        recording: take.id,
         offset: take.offset, duration: take.duration, pan: clickPan * 0.67, preview: isPreview,
         urgent: prio >= ENGINEER_PRIORITY.FLAG || clickCode === "unsafe_hold",
         onEnded: () => finish(false), onError: () => finish(false),
@@ -1646,6 +1735,9 @@ export class RaceEngineerDirector {
         finish(false);
         if (prio >= ENGINEER_PRIORITY.PIT) this.voiceClips.play(clickCode, clickPan);
       }
+      // Only a successful synchronous start can replace the current subtitle.
+      // Neither a pending fetch nor an older call may change the next message.
+      if (started) onRecording?.(take.id);
       return Boolean(started);
     }
 

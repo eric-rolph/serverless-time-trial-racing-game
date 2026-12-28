@@ -114,13 +114,33 @@ describe("Bounded on-demand recording cache", () => {
       expect(b.active).toBe(0);
     } finally { vi.useRealTimers(); }
   });
-  it("closing a radio while decoding cannot revive the old sound or its waiters", async () => {
-    const c = ctx();
+  it("uses playback time for retry after a failed or wrong-rate offline decode", async () => {
+    const live = ctx(96000), decoder = ctx();
+    decoder.currentTime = 0;
+    const good = { ...await decoder.decodeAudioData(), sampleRate: 48000 };
+    decoder.decodeAudioData = vi.fn().mockRejectedValueOnce(Error("decode"))
+      .mockResolvedValueOnce({ ...good, sampleRate: 96000 }).mockResolvedValue(good);
+    const b = create({ decoder }, live);
+    for (let n = 1; n <= 2; n++) {
+      expect(await b.request("call0")).toBeNull();
+      expect(b.bytes).toBe(0);
+      live.currentTime += 29;
+      expect(await b.request("call0")).toBeNull();
+      expect(decoder.decodeAudioData).toHaveBeenCalledTimes(n);
+      live.currentTime++;
+    }
+    expect(await b.request("call0")).toBe(good);
+    expect(b.bytes).toBe(48000 * 8);
+    expect(b.failures).toBe(2);
+  });
+
+  it.each([false, true])("closing while decoding cannot revive a radio, separate decoder %s", async separate => {
+    const c = ctx(), live = separate ? ctx(96000) : c;
     let release, started;
     const ready = new Promise(done => { started = done; });
     const decode = c.decodeAudioData;
     c.decodeAudioData = () => new Promise(done => { release = done; started(); });
-    const b = create({ parallel: 1 }, c);
+    const b = create({ parallel: 1, decoder: separate ? c : undefined }, live);
     const pending = [b.request("call0"), b.request("call1")];
     await ready;
     b.close();
