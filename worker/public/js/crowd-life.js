@@ -916,9 +916,16 @@ function buildHandToolGeo(THREE) {
     // Hydraulic cutter: body between the hands, two blades ahead
     part(tiltX(cyl(THREE, 0.062, 0.062, 0.3, 10, 0, 0, 0), Math.PI * 0.5), 0.74, 0.08, 0.05, T_CUTTER),
     part(box(THREE, 0.09, 0.12, 0.12, 0, 0, 0.2), 0.62, 0.64, 0.66, T_CUTTER),
-    (() => { const g = new THREE.BoxGeometry(0.035, 0.03, 0.22); g.rotateY(0.3); g.translate(0.045, 0, 0.35); return part(g, 0.5, 0.52, 0.55, T_CUTTER); })(),
-    (() => { const g = new THREE.BoxGeometry(0.035, 0.03, 0.22); g.rotateY(-0.3); g.translate(-0.045, 0, 0.35); return part(g, 0.5, 0.52, 0.55, T_CUTTER); })(),
-    (() => { const g = new THREE.TorusGeometry(0.1, 0.014, 5, 10, Math.PI); g.translate(0, 0.05, 0.05); return part(g, 0.08, 0.08, 0.09, T_CUTTER); })(),
+    // Same bite, hoop and raised control handle as the detailed cutter.
+    ...[-1, 1].map(s => {
+      const g = new THREE.BoxGeometry(0.043, 0.041, 0.207);
+      g.rotateX(-s * 0.25); g.translate(0, s * 0.048 - 0.012, 0.344);
+      return part(g, 0.5, 0.52, 0.55, T_CUTTER);
+    }),
+    (() => { const g = new THREE.TorusGeometry(0.134, 0.016, 5, 14); g.translate(0, -0.006, 0.155); return part(g, 0.08, 0.08, 0.09, T_CUTTER); })(),
+    part(box(THREE, 0.047, 0.042, 0.20, 0, 0.137, -0.088), 0.08, 0.08, 0.09, T_CUTTER),
+    part(box(THREE, 0.047, 0.102, 0.036, 0, 0.090, -0.006), 0.08, 0.08, 0.09, T_CUTTER),
+    part(box(THREE, 0.050, 0.160, 0.040, 0, 0.064, -0.168), 0.08, 0.08, 0.09, T_CUTTER),
     part(tiltX(cyl(THREE, 0.013, 0.013, 0.4, 6, 0, -0.33, 0.0), Math.PI * 0.42), 0.05, 0.05, 0.06, T_CUTTER), // hose
     // Folded map, opened between two hands
     (() => { const g = new THREE.BoxGeometry(0.21, 0.3, 0.004); g.rotateY(0.16); g.translate(0.103, 0, 0); return part(g, 0.92, 0.9, 0.8, T_MAP); })(),
@@ -7775,7 +7782,9 @@ export class CrowdLife {
       for (let k = 0; k < 9; k++) tmp[12 + k] = fr[src + k] * inv;
       tmp[21] = (lx + rx) * 0.5; tmp[22] = (ly + ry) * 0.5; tmp[23] = (lz + rz) * 0.5;
       if (p.sub === T_MAP) { fTrans(tmp, 12, 0, 0.06, 0.03); fRotX(tmp, 12, -0.75); }
-      else if (p.sub === T_CUTTER) fTrans(tmp, 12, 0, 0, 0.08);
+      else if (p.sub === T_CUTTER) {
+        if (!(a.taken === 2 && this.medical?.shot?.cutter?.(a, tmp, 12))) fTrans(tmp, 12, 0, 0, 0.08);
+      }
       else fTrans(tmp, 12, 0, 0, 0.1);
     }
     p.x = tmp[21]; p.y = tmp[22]; p.z = tmp[23];

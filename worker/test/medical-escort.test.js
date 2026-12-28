@@ -31,12 +31,14 @@ function drawn(data, row, v) {
 }
 
 function surface(body, side, joint) {
-  const suffix = side ? "R" : "L", center = joint === "glove" ? null : REST[BONES[joint + suffix]];
-  const first = BONES[(center ? "upper" : "hand") + suffix];
+  const suffix = side ? "R" : "L", boot = joint === "boot";
+  const center = boot || joint === "glove" ? null : REST[BONES[joint + suffix]];
+  const first = BONES[(boot ? "foot" : center ? "upper" : "hand") + suffix];
+  const last = BONES[(boot ? "toe" : "thumb2") + suffix];
   const points = [], delta = kit.V();
   for (let v = 0; v < driver.position.length / 3; ++v) {
     const main = driver.skinIndex[4 * v], bind = driver.position.subarray(v * 3, v * 3 + 3);
-    if (main < first || main > BONES["thumb2" + suffix] || (center && distance(bind, center) > 0.115)) continue;
+    if (main < first || main > last || (center && distance(bind, center) > 0.115)) continue;
     const p = [0, 0, 0];
     for (let j = v * 4; j < v * 4 + 3; ++j) {
       const b = driver.skinIndex[j], w = driver.skinWeight[j];
@@ -75,11 +77,11 @@ function checkSteadyingArm(M, arm, a, i) {
   expect(Math.hypot(e[0] - w[0], e[1] - w[1])).toBeGreaterThan(0.08);
 }
 
-function checkArm(figures, a, i, target, surface) {
+function checkArm(figures, a, i, target, surface, cupped) {
   const row = a.fig, part = crew.parts[figures.rows[row].body * 3], upper = 5 + 13 * i;
   const indices = crew.index.subarray(part.start, part.start + part.count);
   const arm = new Map();
-  let gap = Infinity, closest = Infinity, edges = 0, distorted = 0;
+  let gap = Infinity, fingertip = Infinity, closest = Infinity, edges = 0, distorted = 0;
   for (const v of new Set(indices)) {
     const b = crew.skin[v * 4] - upper;
     if (b < 0 || b > 7) continue;
@@ -87,12 +89,19 @@ function checkArm(figures, a, i, target, surface) {
     if (b <= 3) arm.set(v, p);
     else {
       closest = Math.min(closest, distance(p, target));
-      for (const q of surface) gap = Math.min(gap, distance(p, q));
+      for (const q of surface) {
+        const d = distance(p, q);
+        gap = Math.min(gap, d);
+        if (b === 6) fingertip = Math.min(fingertip, d);
+      }
     }
   }
   // Reject a floating hand and fingers buried in the centre of the arm.
   expect(gap).toBeLessThan(0.015);
   expect(closest).toBeGreaterThan(0.012);
+  // A flat palm can pass the contact check with the fingers splayed
+  // away from the bent elbow. The outer fingers must hook back to it.
+  if (cupped) expect(fingertip).toBeLessThan(0.015);
   for (let n = 0; n < indices.length; n += 3) for (let k = 0; k < 3; ++k) {
     const u = indices[n + k], v = indices[n + (k + 1) % 3];
     if (u >= v || !arm.has(u) || !arm.has(v)) continue;
@@ -112,7 +121,9 @@ beforeAll(async () => { modules = await loadModules(root); }, 30000);
 it.each([
   ["gp", 100, "bruised", 1], ["club", 117, "bruised", 1],
   ["club", 117, "arm2", 1], ["club", 116, "leg", 4],
-])("keeps gloves under the driver's sleeve through the stride on %s #%i (%s)", (course, n, condition, holds) => {
+  ["gp", 115, "arm", 1], ["rot-916938", 105, "arm", 1],
+  ["gp", 100, "leg", 4], ["rot-916938", 107, "leg1", 4],
+])("keeps gloves under the driver's sleeve through the walk and pause on %s #%i (%s)", (course, n, condition, holds) => {
   const track = modules.parseTrack(Uint8Array.from(readFileSync(root + "assets/tracks/" + course + "/track.bin")).buffer);
   const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed: course === "gp" ? 5 : 6 });
   const { cl, rd, cc, ctx } = rig, M = rd.medical, F = cl.figures;
@@ -132,19 +143,37 @@ it.each([
   M._next();
   F.ready = true;
   F.parts = crew.parts;
-  for (let t = 1; t <= 50; t++) {
+  const frameCount = Math.floor((M.d - .15) * 30);
+  let stopped = 0, moving = 0;
+  for (let t = 1; t <= frameCount; t++) {
     tick();
-    if (t % 12 !== 2) continue;
+    // Check real palms at speed, as they slow and during the final pause.
+    if (t <= 50 ? t % 12 !== 2 : t < frameCount - 120 || (frameCount - t) % 15) continue;
+    expect(M.k).toBe(walk);
+    expect(M.m.props.helmet.on && M.m.props.helmet.f === AT.HEAD).toBe(true);
+    if (HURT[condition].leg) {
+      // At GP #100 the route rises by 25 cm. A stale footprint used to
+      // pull the bent knee and boot through the road as the group climbed.
+      const m = M.m, side = HURT[condition].leg - 1;
+      const raised = surface(m.body, side, "boot");
+      expect(raised.length).toBeGreaterThan(30);
+      expect(Math.min(...raised.map(([x, y, z]) => y - m.ground(x, z)))).toBeGreaterThan(.035);
+      expect(m.body.pelvis[1] - m.ground(m.x, m.z)).toBeGreaterThan(.89);
+    }
+    if (M.m.speed > .45) moving++;
+    if (M.m.speed < .01 && !M.go) stopped++;
     let checked = 0;
     for (const p of M.bodies.list) for (let i = 0; i < 2; i++) {
       if (!p.hands[i].on) continue;
       const side = p.name0 === "m1" ? 0 : 1, wrist = i === side;
       const arm = M._i(side), body = M.m.body;
       expect(arm + 1).not.toBe(HURT[condition].arm);
-      checkArm(F, p.actor, M._i(i), body.limbs[arm][wrist ? "wrist" : "elbow"], surface(body, arm, wrist ? "hand" : "fore"));
+      checkArm(F, p.actor, M._i(i), body.limbs[arm][wrist ? "wrist" : "elbow"], surface(body, arm, wrist ? "hand" : "fore"), HURT[condition].arm);
       if (condition === "bruised") checkSteadyingArm(M, arm, p.actor, M._i(i));
       checked++;
     }
     expect(checked).toBe(holds);
   }
-}, 15000);
+  expect(moving).toBeGreaterThanOrEqual(4);
+  expect(stopped).toBeGreaterThanOrEqual(4);
+}, 30000);

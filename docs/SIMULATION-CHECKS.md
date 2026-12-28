@@ -6,8 +6,8 @@ Use **Actions → Simulation checks → Run workflow** in the public repository.
 | --- | --- |
 | `regression` | Run the next three jobs in parallel. |
 | `people` | Both exit sides at 30, 48 and 60 Hz, fire, missing panels and 24 assisted reach cases. |
-| `assist` | Twenty exits on both sides of the car. Check the helpers’ reach as the driver rises, crosses the sill and walks off. Log the largest gap per wrist, with a time and location. |
-| `gloves`, `gloves-extra` | Measure hands on the helmet, both boots during the loaded squat and the four grips while walking. Check the transfer to the board in a separate set of 18 rescues per job. The first group runs at 30, 48 and 60 Hz. The second changes crash sites and uses 24, 45 and 72 Hz. |
+| `assist` | Twenty exits on both sides of the car. Check the helpers’ reach as the driver rises, crosses the sill and walks off. Log the largest gap per wrist, with a time and location. Also replay 54 assisted transfers at 30, 48 and 60 Hz, measuring glove contact and arm motion. |
+| `gloves`, `gloves-extra` | Measure hands on the helmet, both boots during the loaded squat and the four grips while walking. Check the transfer to the board in a separate set of 18 rescues per job. The first group runs at 30, 48 and 60 Hz. The second changes crash sites and uses 24, 45 and 72 Hz. The first job also checks every frame of five rescues. The second adds 57 board lifts on uneven ground from 24 to 120 Hz. |
 | `vehicle` | Live and replay force traces, wheel loads and bump stops. Three repeated launch, speed, cornering and brake trials. A bounded Club setup search rechecks the winning dry and wet laps against fresh physics and a ghost. |
 | `grid` | Two software inputs and two AI cars over three laps. Save and read the local review in memory, rewind it into a fresh world and check its events, lap poses and final state. |
 | `medical`, `crew` | 100 medical cases across two jobs, or arm checks and 32 mixed rescue scenes. Driver-only observations are counted separately. Check the patient against the drawn walls and doors in 30 ambulance scenes. |

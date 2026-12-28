@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { HANDS } from "../public/js/crew-figures.js";
-import { bodyCapsules, inForearm } from "../public/js/crew-space.js";
+import { bones, HANDS } from "../public/js/crew-figures.js";
+import { bodyCapsules, gloveContacts, inForearm } from "../public/js/crew-space.js";
 import { glovePose } from "../public/js/medical-gloves.js";
 import { Person } from "../public/js/medical-people.js";
 
@@ -21,6 +21,32 @@ it("finds the glove contact frame on either arm, including twist, body lean and 
       expect(out[0]).toBeCloseTo(0, 5);
       expect(out[1]).toBeCloseTo(-0.355, 5);
       expect(out[2]).toBeCloseTo(0.018, 5);
+    }
+  }
+});
+
+it("locates the palm and both finger joints on the rendered glove at either side of the helmet", () => {
+  const p = new Person(0), F = new Float64Array(36 * 12), out = new Float64Array(9);
+  Object.assign(p, { x: -1.31, y: 0.25, z: 2.6, yaw: 2.18 });
+  p.P.fill(0);
+  p.P.set([0.34, -0.14, 0.61, 0, 0, 1.16, 0.36, 1.94, 0.97, 0.19, 1.53]);
+  p.P[18] = 0.38;
+  p.P[19] = -0.43;
+  const grips = [[0.84, 0.38, 0.13, 0.18, 0.42], [-0.68, 0.96, -0.07, -0.11, 0.19]];
+  for (const scale of [0.88, 1.15]) {
+    p.scale = scale;
+    const c = Math.cos(p.yaw) * scale, s = Math.sin(p.yaw) * scale;
+    F.set([c, 0, -s, 0, scale, 0, s, 0, c, p.x, p.y + 0.90 * scale, p.z]);
+    bones(F, p.P, grips[0], grips[1]);
+    for (const i of [0, 1]) {
+      const side = 1 - i * 2;
+      gloveContacts(p, p.P, side, grips[i], out);
+      for (const [j, x, y] of [[0, 0.019, 0.055], [1, 0.015, 0.017], [2, 0.010, 0.025]]) {
+        const b = (9 + 13 * i + j) * 12;
+        for (let a = 0; a < 3; a++) {
+          expect(out[3 * j + a]).toBeCloseTo(F[b + 9 + a] - x * side * F[b + a] - y * F[b + 3 + a], 6);
+        }
+      }
     }
   }
 });

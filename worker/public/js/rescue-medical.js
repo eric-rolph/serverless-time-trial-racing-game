@@ -89,8 +89,9 @@ export class MedicalStage {
     this.bodies = new BodyRoom(this); this.camOn = false; this.view2 = new WreckView(this); this._clear();
   }
   _clear() {
+    this.wheelAt = null;
     this.live = false; this.sc = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
-    this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.shawl = false; this.mask = false; this.seated = true;
+    this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.mask = false; this.seated = true;
     this.lies = null; this.line = ""; this.told = this.near = this.due = false; this.starts = null; this.hush = 0; this.leaving = null; this.staged = false; this.vans = null; this.waited = 0;
     this.events.length = this.each.length = 0; this._eventAt = 0;
     this.eye.on = false; this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = false;
@@ -261,7 +262,10 @@ export class MedicalStage {
     return p;
   }
   _drop(p) {
-    if (p.actor?.active && p.actor.taken) this.crowd._giveBack(p.actor, true);
+    if (p.actor?.active && p.actor.taken) {
+      p.actor.brace = false;
+      this.crowd._giveBack(p.actor, true);
+    }
     if (p.name0) this.cast.delete(p.name0);
     p.name0 = ""; p.clear();
   }
@@ -282,10 +286,14 @@ export class MedicalStage {
       a.tread.openKnee = p.onCar ? (m ? p.openKnee : -p.openKnee) : 0;
     }
     p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
+    // The pushers already lean in with their steps. Another swing of the
+    // shoulders after solving the grips would pull each palm off its bar.
+    if (this.shot?.pushers?.includes(p)) a.brace = p.hands[0].on || p.hands[1].on;
     for (let i = 0; i < 2; ++i) {
       const h = p.hands[i];
       const center = this.helmetCenter(h);
-      p.shapes[m ? 1 - i : i] = glovePose(p, i, this._shape(p, i), center);
+      const body = h.shape === "RIM" ? this.crowd.figures?.rows[a.fig]?.body : undefined;
+      p.shapes[m ? 1 - i : i] = glovePose(p, i, this._shape(p, i), center, body, this);
     }
     a.hands = p.shapes;
   }
@@ -344,8 +352,16 @@ export class MedicalStage {
     m.lookFree(3); m.alert.to(0, 0); m.eyes.to(awake ? 1 : 0, 0); m.air.to(awake ? 0.55 : 0.15, 0); m.tilt.to(0, 0);
     if (d <= 0) this.warmDriver(30);
   }
-  /** The steering wheel lies on the edge of the cockpit, where the last one put it down; it goes along with the car. */
-  _wheelDown() { const w = this.m.props.wheel, s = -this.side; w.on = true; w.f = AT.CAR; w.p[0] = s * 0.228; w.p[1] = 0.455; w.p[2] = 0.630; K3.euler(w.q, s * 0.35, 1.15, 0); }
+  // Only leave the wheel on the cockpit when it was set down there.
+  // After the handoff it left with the marshal, even across camera cuts.
+  _wheelDown() {
+    const w = this.m.props.wheel, s = -this.side;
+    w.on = !this.wheelAt;
+    if (!w.on) return;
+    w.f = AT.CAR;
+    w.p[0] = s * 0.228; w.p[1] = 0.455; w.p[2] = 0.630;
+    K3.euler(w.q, s * 0.35, 1.15, 0);
+  }
   bare(on) { const m = this.m; if (on) { m.props.helmet.on = false; m.props.helmet.f = AT.WORLD; m.hood.to(0, 0); } else { m.props.helmet.on = true; m.props.helmet.f = AT.HEAD; m.hood.to(1, 0); } }
   /** On his feet at a place of the scene. */
   dStand(x, z, yaw, face = false) {
@@ -393,19 +409,20 @@ export class MedicalStage {
   say(who, text) { if (who !== "driver") this.near = true; const e = { who, text, byPlayer: this.sc?.byPlayer === true }; this.onSay?.(e); if (!this.onSay && e.byPlayer) this.rescue.drivers?.onRadio?.({ byPlayer: true, who: who === "driver" ? "driver" : "pit", text }); this.lastSaid = e; }
   /** The bent bar that lies over the cockpit: height, place and heading in the scene, kept from shot to shot. */
   wreckage() { this.piece = [0, 1.075, 0.10, 0]; this.pieceOn = true; return [...this.piece]; }
-  onPiece(x, z) { const o = [0, 0, 0]; return () => { const p = this.piece; o[0] = p[0] + x; o[1] = p[1] + 0.02; o[2] = p[2] + z; return o; }; }
+  onPiece(x, z, y = 0.02) { const o = [0, 0, 0]; return () => { const p = this.piece; o[0] = p[0] + x; o[1] = p[1] + y; o[2] = p[2] + z; return o; }; }
   /** His helmet between the hands of somebody who stands there. */
   helmetIn(p) { this.keeper = p; }
   kitSet(name, x, y, z, yaw = 0, size = 1) { this.world(x, y, z); this.kit?.set(name, _w[0], _w[1], _w[2], this.worldYaw(yaw), size); }
 
   _next() {
+    if (this.shot?.pushers) for (const p of this.shot.pushers) if (p.actor) p.actor.brace = false;
     this.k++;
     if (this.k >= this.shots.length) { this.over = true; return; }
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
     for (const p of this.people) { p.liftingBed = p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
-    this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.shawl = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
+    this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
     this.d = r.d ?? shot.d ?? 8; this.shot = r; r.name = shot.name;
@@ -753,7 +770,6 @@ export class MedicalStage {
     if (this.sparks) { const p = this.sparkAt; this.world(p[0], p[1], p[2]); K.set("SPARK", _w[0], _w[1], _w[2], this.t * 37 % 6.28, 0.7 + 0.5 * Math.abs(Math.sin(this.t * 53))); } else K.hide("SPARK");
     if (this.drip) { const p = this.drip; this.world(p[0], p[1], p[2]); K.set("DRIP", _w[0], _w[1], _w[2], this.worldYaw(1.2)); }
     if (this.keeper) { const p = this.keeper, H = this.m.props.helmet, s = Math.sin(p.yaw), c = Math.cos(p.yaw); this.world(p.x + s * 0.36, p.y + 0.90, p.z + c * 0.36); H.on = true; H.f = AT.WORLD; H.p[0] = _w[0]; H.p[1] = _w[1]; H.p[2] = _w[2]; const h = this.worldYaw(p.yaw) * 0.5; H.q[0] = H.q[2] = 0; H.q[1] = Math.sin(h); H.q[3] = Math.cos(h); }
-    if (this.shawl) K.set("SHAWL", B.pos[BONES.chest][0], B.pos[BONES.chest][1], B.pos[BONES.chest][2], B.chestQ);
   }
 
   // ---------------------------------------------------------------- vehicles

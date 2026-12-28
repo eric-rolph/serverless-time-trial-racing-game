@@ -29,7 +29,9 @@ function van(M, S, { F, zN, zEnd, doors, arches, stations, W, levels, glass, scr
     tail: { c: T, z: zEnd, flat: 0.935, bow: 0, k: 0.9, prof: () => 0, ts: [0.34, 0.67, 1, 2], rows: [0.40, 0.58, 0.84, 1.06, 1.215, 1.243, 1.40].map((y) => [y, y, y]) },
     paint: (i, j, q) => (open && q.u < T - 1 ? null : !M.far && ((j === 3 && q.u > F + lampT[0]) || (j === 0 && q.u > F + lampT[1])) ? null : q.arch ? W : j === 0 || (j === 1 && q.u > F - 0.1) ? C.plastic : W),
   });
-  const bonnet = spline([[foot - 0.2, 1.425 + hood], [foot, 1.402 + hood], [F, 1.300 + hood], [mix(F, zN, 0.5), 1.195 + hood], [zN, 1.052 + hood]]); lid(M, sh, foot - 0.03, bonnet, W, { crest: 0.012 }); apron(M, sh, zEnd - 2, foot + 0.02, W, doors);
+  const bonnet = spline([[foot - 0.2, 1.425 + hood], [foot, 1.402 + hood], [F, 1.300 + hood], [mix(F, zN, 0.5), 1.195 + hood], [zN, 1.052 + hood]]); lid(M, sh, foot - 0.03, bonnet, W, { crest: 0.012 });
+  // Stop the seam at the same station as the sides when the tail is open.
+  apron(M, sh, open ? T - 1 : zEnd - 2, foot + 0.02, W, doors);
   const g = { levels, glass, screenTop, roof, front: { x: 0.105, z: 0.16 }, rear: { x: 0.06, z: 0.06 }, bow: 0.065, bowR: 0, posts, post: 0.08, panes, doors, back: false, frameW: 0.060, framePaint: W, frame: W, innerTo: 7, paint: (i, j, q) => (q.tail && open ? null : W) };
   const up = upper(M, g); for (let k = 0; k < arches.length; k++) arch(M, sh, k, { w: 0.050, out: 0.022, pt: C.plastic });
   M.shell(0); return { sh, up, g, bonnet, hw, W, F, zN, doors, foot, lamp: [sh.i(F + lampT[1]), sh.i(F + lampT[0]), 3, 4], mouth: [sh.i(F + 2), sh.i(F + lampT[1]), 3, 4], low: [sh.i(F + 2), sh.i(F + lampT[1]), 0, 1], fire, dash };

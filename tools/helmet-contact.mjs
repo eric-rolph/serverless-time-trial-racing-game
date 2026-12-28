@@ -264,7 +264,7 @@ for (const r of rows) {
     requireContact(hands.length === 2, where, "missing hand during " + shot);
     for (const [id, hand] of hands) {
       requireContact(hand.n >= (shot === "the lift" ? 5 : 4) * r.fps, where, id + " shortened hold");
-      requireContact(hand.worst >= -.060, where, id + " passed through the shell");
+      requireContact(hand.worst >= -.035, where, id + " passed through the shell");
     }
   }
   for (const [shot, group] of [["lift", r.rails], ["carry", r.walking]]) {

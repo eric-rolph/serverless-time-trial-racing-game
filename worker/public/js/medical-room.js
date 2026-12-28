@@ -201,7 +201,22 @@ export class BodyRoom {
       if (b === p) continue; const O = C[b.id]; if (Math.abs(b.x - p.x) + Math.abs(b.z - p.z) > 2.2) continue;
       for (let j = 0; j < CAPS; j++) { segments(A[0], A[1], A[2], tx, ty, tz, O, j * 7); const d = r + O[j * 7 + 6] - _g[2]; if (d > 0) { deep = Math.max(deep, d); const l = _g[2] || 1; this._push(A, B, _g[0] * long, d, _q[0] / l, _q[1] / l, _q[2] / l, wa, wb); } }
     }
-    const O = C[p.id]; // his own chest and belly
+    // A reach over the cockpit can put the elbow through the wearer's
+    // own helmet. Check both segments, including the inside of the bend.
+    const O = C[p.id];
+    if (!this.grip) {
+      segments(A[0], A[1], A[2], B[0], B[1], B[2], O, 0);
+      const helmet = r + O[6] - _g[2];
+      if (helmet > 0) {
+        const l = _g[2] || 1;
+        // Once a hand has a hold, swing the forearm round it. Sliding
+        // both ends would pull the glove off the bar beside the head.
+        const h = p.hands[i];
+        const moveHand = k && h.on && h.t >= 1 && h.shape === "GRIP" ? 0 : wb;
+        this._push(A, B, _g[0], helmet, _q[0] / l, _q[1] / l, _q[2] / l, wa, moveHand);
+      }
+    }
+    // His own chest and belly.
     for (let j = 1; j < 3; j++) { segments(k ? A[0] : B[0], k ? A[1] : B[1], k ? A[2] : B[2], B[0], B[1], B[2], O, j * 7); const d = r + 0.07 * p.scale - _g[2]; if (d > 0) { const l = _g[2] || 1; this._push(A, B, k ? _g[0] : 1, d, _q[0] / l, _q[1] / l, _q[2] / l, wa, wb); } }
     return deep;
   }
@@ -220,6 +235,10 @@ export class BodyRoom {
       const last = n >= rounds - 2, k = last ? 0 : 0.45 * pull, q = last ? 0 : 0.12 * pull;
       for (let a = 0; a < 3; a++) { H[a] += (T[a] - H[a]) * k; E[a] += (e0[a] - E[a]) * q; }
       this._length(S, E, U * s, 0, 1); this._length(E, H, F * s, 0.5, 0.5); this._length(S, E, U * s, 0, 1);
+      // A hand cannot fold all the way back onto its own shoulder.
+      // Keep the same minimum reach as armTo while finding a way round.
+      if (!this.grip && (H[0] - S[0]) ** 2 + (H[1] - S[1]) ** 2 + (H[2] - S[2]) ** 2 < (0.16 * s) ** 2)
+        this._length(S, H, 0.16 * s, 0, 1);
       const d0 = this._way(p, i, 0, S, E, R_UP * s, 0, 1), d1 = this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1); deep = Math.max(d0, d1);
       this._length(S, E, U * s, 0, 1); this._length(E, H, F * s, 0.25, 0.75);
     }
@@ -267,6 +286,11 @@ export class BodyRoom {
     const steady = carrying && (p.role === "MEDIC" || !this.S.shot.front);
     this.shell = steady ? this.S.helmetCenter(p.hands[i]) : null;
     const C = this.C[p.id], o = (4 + i * 3) * 7, A = this.arms[p.id][i], h = p.hands[i], S = this.S3, E = this.E, H = this.H, T = this.T, s = p.scale, e0 = this._e0 ??= new Float64Array(3);
+    // These wrists already have a guided path. Preserve the hold as the
+    // bearers get up from the squat and the medic supports the helmet.
+    this.grip = !!this.shell || p.liftingBed;
+    const was = h.drawn;
+    const high = cut || this.grip ? 0 : clamp((-Math.cos(was[0]) * Math.cos(was[1]) - 0.25) / 0.45, 0, 1);
     for (let a = 0; a < 3; a++) { S[a] = C[o + a]; e0[a] = C[o + 3 + a]; H[a] = e0[a] + (C[o + 10 + a] - C[o + 7 + a]) * F / 0.23; } // where the pose has them
     const k = h.on ? ease(h.t) : 0; for (let a = 0; a < 3; a++) T[a] = H[a] + (h.at[a] - H[a]) * k;
     if (cut) {
@@ -288,7 +312,7 @@ export class BodyRoom {
     } else {
       // Keep the previous chain while a bearer changes holds. Switching
       // back to the free pose mid-reach can skip the last part of the arc.
-      if (!carrying && !p.bracing && !A.bent && !p.pushed) { // free as it is?
+      if (!carrying && !p.bracing && !A.bent && !p.pushed && !(h.on && high)) { // free as it is?
         for (let a = 0; a < 3; a++) E[a] = e0[a];
         const x = this._pre ??= new Float64Array(6); for (let a = 0; a < 3; a++) { x[a] = E[a]; x[3 + a] = H[a]; }
         const d = Math.max(this._way(p, i, 0, S, E, R_UP * s, 0, 1), this._way(p, i, 1, E, H, R_FORE * s, 0.6, 1)), moved = Math.abs(E[0] - x[0]) + Math.abs(E[1] - x[1]) + Math.abs(E[2] - x[2]) + Math.abs(H[0] - x[3]) + Math.abs(H[1] - x[4]) + Math.abs(H[2] - x[5]);
@@ -313,14 +337,35 @@ export class BodyRoom {
     if (steady || p.bracing || A.bent || p.pushed || h.on) {
       const side = i ? -1 : 1, a = i ? 8 : 5;
       armFrom(p.P, side, p.x, p.y, p.z, p.yaw, s, E[0], E[1], E[2], H[0], H[1], H[2]);
-      const changing = carrying && h.on && h.t < 1;
-      if ((steady || changing || p.bracing) && !cut && p.P[a + 2] < 0.65) {
-        // Near extension the elbow can change sides while the wrist hardly
-        // moves. Limit twist as Person.write does, then aim at the same wrist.
-        const delta = p.P[18 + i] - p.hung[i], angle = Math.atan2(Math.sin(delta), Math.cos(delta));
-        const limit = 10 * dt;
-        if (Math.abs(angle) > limit) {
-          armTo(p.P, side, p.x, p.y, p.z, p.yaw, s, H[0], H[1], H[2], p.hung[i] + Math.sign(angle) * limit);
+      if (!cut && !p.anew) {
+        // Reaching over the cockpit can take an arm straight overhead.
+        // Slow the last part of that swing near extension. While bent,
+        // the arm still needs to follow the clear arc over the halo.
+        let slow = false;
+        if (high > 0) {
+          const pitch = p.P[a] - was[0], rise = Math.atan2(Math.sin(pitch), Math.cos(pitch));
+          const straight = clamp((0.75 - was[2]) / 0.40, 0, 1);
+          const step = (10 - (3 + 4 * straight) * high) * dt;
+          const sideward = p.P[a + 1] - was[1];
+          const swing = Math.hypot(rise * Math.cos(was[1]), sideward);
+          if (swing > step) {
+            slow = true;
+            p.P[a] = was[0] + rise * step / swing;
+            p.P[a + 1] = was[1] + sideward * step / swing;
+          }
+        }
+        // The wrist hardly moves as a straight elbow changes sides.
+        // Track the actual turn even as the elbow bends again, and let
+        // the next solve start from the arm the viewer has just seen.
+        let turn = p.P[18 + i];
+        if (this.grip) {
+          // Keep the palm planted and move the elbow round the grip.
+          const d = turn - was[3], angle = Math.atan2(Math.sin(d), Math.cos(d));
+          if (p.P[a + 2] < 0.65 && Math.abs(angle) > 10 * dt) turn = was[3] + Math.sign(angle) * 10 * dt;
+        } else turn = p.twist(i, dt);
+        if (slow || turn !== p.P[18 + i]) {
+          if (this.grip) armTo(p.P, side, p.x, p.y, p.z, p.yaw, s, H[0], H[1], H[2], turn);
+          else p.P[18 + i] = turn;
           const pose = this._reached ??= new Float64Array(CAPS * 7);
           bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, s, pose, p.balance);
           for (let j = 0; j < 3; j++) {

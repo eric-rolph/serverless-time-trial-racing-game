@@ -111,6 +111,20 @@ function expectQuiet(r) {
 /** Most triangles of a whole vehicle: 1.6 times what the plain ones of the first release had. */
 const TRIANGLES = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15068, telehandler: 8755, courseCar: 10921 };
 describe("vehicles", () => {
+  it("leaves the ambulance doorway clear when the rear doors swing open", () => {
+    const g = vehicleGeometry("ambulance", { skinned: true });
+    const { position, skinIndex } = g.attributes;
+    // In the middle of the opening all triangles must go with the doors.
+    // Include the thin horizontal return just behind the bodywork.
+    const bones = new Set();
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+      if (Math.abs(x) < .75 && y > .7 && y < 2.2 && z < -2.8) bones.add(skinIndex.getX(i));
+    }
+    expect([...bones].sort()).toEqual([7, 8]);
+    g.dispose();
+  });
+
   it.each(VEHICLE_KINDS)("%s stands on its wheels, the size it says it is", (kind) => {
     const S = vehicleSpec(kind), g = vehicleGeometry(kind), p = g.attributes.position.array;
     let bad = 0; const lo = [9, 9, 9], hi = [-9, -9, -9];

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { bones, standing, unfold } from "../public/js/crew-figures.js";
+import { bones, HANDS, standing, unfold } from "../public/js/crew-figures.js";
 import { POSES } from "../public/js/medical-people.js";
 import { CH } from "../public/js/crew-space.js";
 import { Gait } from "../public/js/gait.js";
@@ -18,6 +18,32 @@ const worst = (P) => { const M = skin(pose(P)), p = [0, 0, 0], q = [0, 0, 0]; le
 const table = (o) => { const P = Float32Array.from(POSES.STAND); for (const k in o) P[CH[k]] = o[k]; return P; };
 
 describe("bodies keep the shape of a body", () => {
+  it("bends a glove without stretching the back across two knuckles", () => {
+    const pose = table({}), p = [0, 0, 0], q = [0, 0, 0];
+    for (const grip of [HANDS.GRIP, HANDS.FIST, [1.55, -0.27, 0.93, 1.07, 0.38]]) {
+      const f = new Float64Array(NB * 12);
+      f[0] = f[4] = f[8] = 1; f[10] = 0.9;
+      bones(f, pose, grip, grip, ZERO, UP, null);
+      const M = skin(f);
+      for (let body = 0; body < 8; body++) {
+        const { start, count } = kit.parts[3 * body];
+        let longest = 0, n = 0;
+        for (let i = start; i < start + count; i += 3) {
+          for (let j = 0; j < 3; j++) {
+            const a = kit.index[i + j], b = kit.index[i + (j + 1) % 3];
+            if (a === b || kit.info[4 * a + 3] < 242 || kit.info[4 * b + 3] < 242) continue;
+            const length = Math.hypot(...[0, 1, 2].map(c => kit.position[a * 4 + c] - kit.position[b * 4 + c])) / 4096;
+            at(M, a, p); at(M, b, q);
+            longest = Math.max(longest, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) - length);
+            n++;
+          }
+        }
+        expect(n).toBeGreaterThan(400);
+        expect(longest, `body ${body}, grip ${grip}`).toBeLessThan(0.030);
+      }
+    }
+  });
+
   it("turns the head over a bent shoulder without tipping the gaze or rolling the ear onto the shoulder", () => {
     for (const turn of [-0.65, 0.65]) {
       const p = table({ SB: 1.05, HY: turn, HP: -0.43 });

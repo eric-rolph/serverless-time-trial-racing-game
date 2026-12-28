@@ -2,6 +2,7 @@
 // on until the driver's weight has settled on the waiting mattress.
 import { armTo, inForearm } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
+import { settleGrip } from "./medical-gloves.js";
 import { ease, mix } from "./medical-people.js";
 
 const L = 0, R = 1, HALF_PI = Math.PI / 2;
@@ -97,11 +98,14 @@ export function receive(S) {
     .look(head);
   S.do(0.65, () => squat(aid, 3.37, 0.84, 0.21));
 
+  const bearers = [];
   for (const s of [1, -1]) {
     const forward = s === 1 ? L : R, rear = 1 - forward;
     const high = s === 1 ? S.who("f1", "FIRE") : S.who("m4");
     const low = S.who(s === 1 ? "m1" : "m2");
     const grip = y => S.on(AT.CHEST, s * 0.253, y, -0.125);
+    bearers.push({ high, forward, rear, near: S.on(AT.CHEST, s * 0.237, -0.12, -0.12),
+      far: S.on(AT.CHEST, s * 0.237, 0.10, -0.12) });
     const knee = legHold(S, low, s, rear, false);
     const calf = legHold(S, low, s, forward, true);
     const stagger = s === 1 ? 0 : 0.09;
@@ -124,8 +128,21 @@ export function receive(S) {
   S.do(1.6, () => doc.look(S.on(AT.PELVIS, 0, 0, 0.12)));
   S.do(3.24, () => doc.hand(R, null, 1.34).look(head));
 
+  // Keep the bars on the curled side of the gloves through the squat.
+  // Ease off as the rear fingers open and the weight reaches the bed.
+  const lowerGrip = { roll: 1.38, turn: 0.22 }, upperGrip = { roll: 1.55, turn: 0.37 };
+  const support = (actor, torso) => {
+    for (const b of bearers) {
+      if (actor !== b.high.actor) continue;
+      const back = b.high.hands[b.rear];
+      const hold = back.shape === "GRIP" ? 1 : 1 - ease(back.t * 1.6);
+      settleGrip(actor, torso, S._i(b.forward), S.world(...b.near()), 1, lowerGrip);
+      if (hold > 0) settleGrip(actor, torso, S._i(b.rear), S.world(...b.far()), hold, upperGrip);
+      return;
+    }
+  };
   return {
-    d: 5.14, board: true, steadyHands: true, swing: 0.25,
+    support, d: 5.14, board: true, steadyHands: true, swing: 0.25,
     see: [head, S.on(AT.CHEST, 0, 0, 0.16)],
     cams: [
       { from: [b.x + 0.64, 4.09, b.z + 6.1], to: [b.x + 0.24, 3.68, b.z + 5.8], at: [b.x, 0.80, b.z], fov: 22 },

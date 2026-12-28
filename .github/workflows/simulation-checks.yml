@@ -11,6 +11,7 @@ on:
       - worker/public/js/crowd-life.js
       - worker/public/js/gait.js
       - tools/medic_clip.mjs
+      - tools/rescue-grips.mjs
       - tools/assisted-exit.mjs
       - tools/helmet-contact.mjs
       - tools/stretcher-check.mjs
@@ -149,7 +150,7 @@ jobs:
                   cases+=(crew feet-0 feet-1 gloves gloves-extra) ;;
                 tools/helmet-contact.mjs|tools/stretcher-check.mjs|worker/public/models/f1_helmet.glb)
                   cases+=(gloves gloves-extra) ;;
-                tools/medic_clip.mjs|tools/assisted-exit.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
+                tools/rescue-grips.mjs|tools/medic_clip.mjs|tools/assisted-exit.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
                   cases+=(people assist gloves gloves-extra medical-0 medical-1) ;;
                 worker/public/js/crew-figures.js|worker/public/models/crew.bin)
                   cases+=(crew people assist gloves gloves-extra medical-0 medical-1 feet-0 feet-1) ;;
@@ -292,9 +293,15 @@ jobs:
               jq -c '.runs[]' "$RUNNER_TEMP/stretcher.json" | sed 's/^/BED /'
               jq -e 'length == 18 and all(.[]; .poses > 0 and (.events | length == 0))' "$out"
               jq -e '(.runs | length) == 18 and (.trials | length) == 3 and all(.trials[]; (.tasks | length == 24 and all(.[]; .)))' "$RUNNER_TEMP/stretcher.json"
+              if [[ "$TEST" == gloves-extra ]]; then
+                node tools/rescue-grips.mjs "$RUNNER_TEMP/board-grips.json" --banks
+              else
+                node tools/rescue-grips.mjs "$RUNNER_TEMP/gloves.json" --every-frame
+              fi
               ;;
             assist)
               node tools/assisted-exit.mjs --details
+              node tools/rescue-grips.mjs "$RUNNER_TEMP/assisted-grips.json" --assisted
               ;;
             people|vehicle|grid)
               node tools/cpu-regression.mjs "$TEST"
