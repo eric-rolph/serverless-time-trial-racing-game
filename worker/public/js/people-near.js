@@ -1103,7 +1103,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   }
 
   // ---- Who is drawn how
-  const MAX = 1600, dist = new Float32Array(MAX), who = new Int16Array(MAX), group = new Uint8Array(MAX), view = new THREE.Frustum(), ball = new THREE.Sphere(new THREE.Vector3(), 1.3), clip = new THREE.Matrix4(), fine = new Uint8Array(MAX), wasFine = new Float32Array(CAP_FINE * 2).fill(-1), isFine = new Float32Array(CAP_FINE * 2).fill(-1);
+  const MAX = 1600, rank = new Float32Array(MAX), dist = new Float32Array(MAX), who = new Int16Array(MAX), group = new Uint8Array(MAX), view = new THREE.Frustum(), ball = new THREE.Sphere(new THREE.Vector3(), 1.3), clip = new THREE.Matrix4(), fine = new Uint8Array(MAX), wasFine = new Float32Array(CAP_FINE * 2).fill(-1), isFine = new Float32Array(CAP_FINE * 2).fill(-1);
   let wide = 1;
   const stats = { fine: 0, plain: 0, coarse: 0, triangles: 0, draws: 0 }, bins = new Uint16Array(40);
   let plainR = PLAIN_R;
@@ -1133,6 +1133,19 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     if (!ready) return stats;
     const A = pool.array, seen = (x, y, z) => { ball.center.set(x, y, z); return view.intersectsSphere(ball); };
     view.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    // A 1.3 m culling sphere can still overlap a tight shot while the
+    // entire face and both hands are off screen. Keep that person drawn,
+    // but spend the fine rows on visible gestures first. Project the upper
+    // torso once per candidate, using the displaced position in a rush.
+    const m = clip.elements;
+    function attention(i, x, y, z) {
+      const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (w <= .01) { rank[i] = 6; return; }
+      const u = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w;
+      const v = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+      const edge = Math.max(Math.abs(u), Math.abs(v));
+      rank[i] = 1 + .26 * Math.min(1, edge * edge) + Math.min(4, 4 * Math.max(0, edge - .91));
+    }
     dayRows = visit(camera);
     let n = 0;
     for (let i = 0; i < pool.count && n < MAX; i++) {
@@ -1144,12 +1157,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       if (p ? !seen(p.x, p.y, p.z) : !seen(A[o], A[o + 1] + 0.8, A[o + 2])) continue;
       // Keep tier ownership at the original distance above, but assign
       // scarce fine bodies to the people now closest to the lens.
+      const chest = fl & 8192 ? .96 : (fl & 3) === 1 ? 1.32 : 1.17;
+      attention(n, ball.center.x, ball.center.y - .8 + chest * A[o + 7], ball.center.z);
       dist[n] = p ? eye.distanceTo(p) : d; who[n++] = i;
     }
     if (life.n) for (let i = 0; i < LIFE_ROWS && n < MAX; i++) {
       if (!life.on[i]) continue;
       const dx = life.at[i * 3] - eye.x, dy = life.at[i * 3 + 1] - eye.y, dz = life.at[i * 3 + 2] - eye.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (!seen(life.at[i * 3], life.at[i * 3 + 1], life.at[i * 3 + 2])) continue;
+      attention(n, ball.center.x, ball.center.y + .4, ball.center.z);
       dist[n] = d; who[n++] = -(i + 1);
     }
     for (let q = 0; q < day.length; q++) {
@@ -1161,24 +1177,25 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
           const px = P[p], pz = P[p + 1], t = Math.max(0, Math.min(1, ((eye.x - x) * px + (eye.z - z) * pz) / (px * px + pz * pz || 1)));
           x += px * t; z += pz * t;
         } else if (!seen(x, y, z)) continue;
+        attention(n, x, y + .4, z);
         dist[n] = Math.hypot(x - eye.x, y - eye.y, z - eye.z); group[n] = q; who[n++] = DAY + k;
       }
     }
     const dayRow = (k) => day[group[k]].ref.deref().who[who[k] - DAY] * INSTANCE;
     const seedOf = (k) => (who[k] >= DAY ? day[group[k]].rec[dayRow(k)] + 4 : who[k] >= 0 ? A[who[k] * REC + 4] : life.rec[(-who[k] - 1) * INSTANCE] + 2);
-    // The nearest get the fine body. Whoever has it keeps it a little longer, so nobody flips to and fro.
+    // Stay within the same lens range and count. Retain a small lead for previous picks.
     fine.fill(0);
     isFine.fill(-1);
     const most = Math.round(FINE_MAX * Math.max(0.4, quality));
     for (let c = 0; c < most; c++) {
-      let best = -1, low = FINE_R * wide;
+      let best = -1, low = Infinity;
       for (let k = 0; k < n; k++) {
         if (fine[k]) continue;
         let d = dist[k];
-        if (d > low * 1.2) continue;
+        if (d > FINE_R * wide * 1.2 || d * rank[k] * .84 >= low) continue;
         const s = seedOf(k);
         for (let q = 0; q < wasFine.length; q++) if (wasFine[q] === Math.fround(s)) { d *= 0.84; break; }
-        if (d < low) { low = d; best = k; }
+        if (d < FINE_R * wide && d * rank[k] < low) { low = d * rank[k]; best = k; }
       }
       if (best < 0) break;
       fine[best] = 1;

@@ -261,6 +261,36 @@ describe("who is drawn", () => {
     expect(near.mesh.visible).toBe(false);
   });
 
+  it("keeps a visible gesture detailed when closer shoulders graze a narrow shot", () => {
+    const { pool, near, cam } = stage();
+    near.use(file(), {});
+    people(pool, 9);
+    cam.fov = 32;
+    cam.position.y = 1.15;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    for (let i = 0; i < 9; i++) {
+      pool.array[i * REC] = i === 8 ? 0 : (i % 2 ? 1 : -1) * (1 + .035 * i);
+      pool.array[i * REC + 2] = i === 8 ? -3.75 : -2;
+    }
+    const shader = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+    near.mesh.material.onBeforeCompile(shader);
+    const rows = shader.uniforms.uPeople.value.image.data;
+    const picks = () => {
+      const s = near.choose(cam, 12, 1, 1);
+      expect(s.fine + s.plain + s.coarse).toBe(9);
+      return Array.from({ length: s.fine }, (_, i) => rows[i * 16 + 12]);
+    };
+    expect(picks()).toContain(9);
+    cam.position.x = -.05;
+    cam.updateMatrixWorld();
+    expect(picks()).toContain(9);
+    const moved = new THREE.Vector3(-2.15, .8, -3.75);
+    const s = near.choose(cam, 12, 1, 1, (_, off) => off === 8 * REC ? moved : null);
+    expect(s.fine).toBe(8);
+    expect(Array.from({ length: 8 }, (_, i) => rows[i * 16 + 12])).not.toContain(9);
+  });
+
   it("keeps a runner in a tight tracking shot after the original seat leaves the lens", () => {
     const { pool, near, cam } = stage();
     near.use(file(), {});
