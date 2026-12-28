@@ -23,7 +23,7 @@ function take(S, p) {
   while (room > .01 && !S.free(p.x, p.z, room)) room -= .04;
   return { p, room, wheel, jet, target, protect, guard: 0, x: p.x, y: p.y, z: p.z, yaw: p.yaw,
     up: p.up, onCar: p.onCar, v: p.v, P: p.P.slice(), looking: p.looking,
-    sight: [...p.sight], hung: [...p.hung], turn: p.P[CH.HY], pitch: p.P[CH.HP],
+    sight: [...p.sight], turn: p.P[CH.HY], pitch: p.P[CH.HP],
     path: [], weight: 0, speed: 0, delay: .06 + p.seed * .13, retry: 0 };
 }
 
@@ -121,7 +121,6 @@ function pose(S, q, f, dt, home) {
     p.P[CH.HP] = mix(q.P[CH.HP], q.pitch, k);
   } else {
     p.sight[0] = q.sight[0]; p.sight[1] = q.sight[1]; p.sight[2] = q.sight[2];
-    p.hung[0] = q.hung[0]; p.hung[1] = q.hung[1];
   }
   S._write(p);
   if (u > .5 && q.protect) p.actor.hands = null;
