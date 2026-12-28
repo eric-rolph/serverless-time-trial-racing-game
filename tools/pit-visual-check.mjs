@@ -186,6 +186,16 @@ await checkWebGL(layouts.length ? layouts : ["gp", "club", "week-902651"], async
   const info = await page.evaluate(prepare);
   console.log(name, info);
   await freeze(page);
+  await page.keyboard.press("p");
+  const plan = await page.evaluate(() => {
+    __sttr.renderOnce(20);
+    const { hidden, innerText } = document.getElementById("pitMfd");
+    return { hidden, innerText, forecast: document.getElementById("pmWindow").textContent };
+  });
+  console.log(name, plan);
+  assert.ok(!plan.hidden && plan.forecast && plan.innerText.includes("Rejoin P"));
+  await page.screenshot({ path: join(out, name + "-strategy.jpg"), quality: 94 });
+  await page.keyboard.press("p");
   const rows = {};
   for (const view of ["entry", "row", "exit", "nose", "entry-cockpit", "row-cockpit", "exit-cockpit",
     "service", "hold", "hold-cockpit", "release", "release-cockpit", "stack", "peel", "second", "clear"]) {
@@ -195,7 +205,7 @@ await checkWebGL(layouts.length ? layouts : ["gp", "club", "week-902651"], async
     await writeFile(join(out, name + "-" + view + ".jpg"), Buffer.from(data.split(",")[1], "base64"));
     if (view.endsWith("-cockpit")) await page.screenshot({ path: join(out, name + "-" + view + "-hud.jpg"), quality: 94 });
   }
-  await writeFile(join(out, name + ".json"), JSON.stringify({ info, rows, errors }, null, 2));
+  await writeFile(join(out, name + ".json"), JSON.stringify({ info, plan, rows, errors }, null, 2));
   assert.ok(info.offset < 1e-4 && info.movable && info.active && info.cars === 7);
   assert.ok(rows.hold.held && rows["hold-cockpit"].held && rows.hold.visits === 0);
   assert.ok(Math.abs(rows.hold.remaining - .30) < 1e-6);
@@ -212,5 +222,5 @@ await checkWebGL(layouts.length ? layouts : ["gp", "club", "week-902651"], async
   assert.ok(rows.clear.closest > 6 && rows.clear.closest < 9);
   assert.ok(rows.clear.pair.every(c => c.stops === 1 && c.phase === "track"));
 }, page => page.addInitScript(() => {
-  localStorage.setItem("sttr-race-settings", JSON.stringify({ sessionMode: "ai_race", gridSize: 8, laps: 3 }));
+  localStorage.setItem("sttr-race-settings", JSON.stringify({ sessionMode: "ai_race", gridSize: 8, laps: 10 }));
 }));

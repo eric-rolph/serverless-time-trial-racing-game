@@ -213,6 +213,8 @@
     background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.10);
     font: 600 12px/1.2 "JetBrains Mono", monospace; color: #d8e4f5;
   }
+  #pitMfd #pmWindow { width:100%; color:#8ad8ff; font-weight:700 }
+  #pitMfd #pmRejoinPos { font-family:"Titillium Web",sans-serif; font-size:14px; line-height:1.12 }
   #pitMfd .pmRadioRow {
     display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding-top: 5px;
     border-top: 1px solid rgba(255, 255, 255, 0.10);
@@ -1865,6 +1867,15 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 #hud > #tireTemps { display:block; position:absolute; left:10px; top:calc(50% + 8px); width:86px; height:100px; transform:translateY(-50%); background:none; border:0; box-shadow:none }
 #tireTemps .chassis { left:33px }
 #tireTemps .wheel { width:23px }
+#tireTemps .disc {
+  position:absolute; left:50%; transform:translateX(-50%); color:#d8e4f5;
+  font:700 11px/1 var(--mono); letter-spacing:-.035em; white-space:nowrap;
+}
+#tireTemps :is(.fl,.fr) .disc { bottom:calc(100% + 5px) }
+#tireTemps :is(.rl,.rr) .disc { top:calc(100% + 5px) }
+#tireTemps .disc[data-band="cold"] { color:#8ad8ff }
+#tireTemps .disc[data-band="hot"], #tireTemps .wheel.prelock .disc { color:#ffd038 }
+#tireTemps .disc[data-band="fade"], #tireTemps .wheel.locked .disc { color:#ff8178 }
 #tireTemps .wheel .tNum { letter-spacing:-.06em }
 #tireTemps .fl { left:5px } #tireTemps .rl { left:5px }
 #tireTemps .tComp { width:18px; height:16px }
@@ -1896,7 +1907,21 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 #assistFlags .aflag.on { color:var(--delta-off); background:#ffd03826; border-color:#ffd03880 }
 #assistFlags #flagDrs.on { color:#04190d; background:var(--delta-pb); border-color:transparent }
 #assistFlags :is(#flagLock,#flagClip).on { color:#fff; background:#c92c20; border-color:transparent }
-#assistFlags #flagErs { color:#8ad8ff; white-space:nowrap }
+#assistFlags #flagErs {
+  position:relative; color:#8ad8ff; white-space:nowrap; padding:1px 4px 5px;
+  background:#122739; border-color:#8ad8ff44; text-align:center; font-variant-numeric:tabular-nums;
+}
+#assistFlags #flagErs.flow::before, #assistFlags #flagErs.flow::after {
+  content:""; position:absolute; left:50%; bottom:1px; height:3px; background:currentColor;
+}
+#assistFlags #flagErs.flow::before { left:4px; right:4px; background:linear-gradient(to right,#ffffff24 49%,#e1edff 49% 51%,#ffffff24 51%) }
+#assistFlags #flagErs.flow::after { width:var(--power,0%) }
+#assistFlags #flagErs.ers-harv::after { left:auto; right:50% }
+#assistFlags { align-items:center }
+#assistFlags:has(.on:not(#flagErs)) #flagDrs:not(.on) { display:none }
+#assistFlags:has(#flagLock.on) :is(#flagFine,#flagClip,#flagStab),
+#gearLine:has(#flagLock.on,#flagStab.on,#flagClip.on,#damage:not(:empty)) #revRow { display:none }
+#gearLine:has(#flagLock.on,#flagStab.on,#flagClip.on,#damage:not(:empty)) { justify-content:flex-end }
 #assistFlags #flagErs.ers-ots { color:#e9b3ff } #assistFlags #flagErs.ers-harv { color:#5dffb2 }
 #damage:not(:empty) { padding:3px 4px; font:700 12px/1 "Titillium Web",sans-serif; color:#ff9384; background:none; border:0 }
 #hudSlots { display:flex; justify-content:space-between; font-size:13px; font-weight:600; color:#d5e0ee }

@@ -30,33 +30,94 @@ export function cornerPractice(guide, recording, index) {
   return { start, finish, target, recording, gates, number:index+1, best:null, attempts:0 };
 }
 
-const _cornerCache = new WeakMap();
-const CORNER_CACHE_MAX = 24;
+// The recording, track bytes and collider list are immutable session assets.
+// A replacement asset of the same length is still a different race.
+const cornerCaches = new WeakMap();
+const MAX_RETRIES = 24;
+const CACHE_BYTES = 48 * 1024 * 1024;
+const BLOCK = 16384;
 
-function getCornerCache(recording) {
-  let map = _cornerCache.get(recording);
-  if (!map) {
-    map = new Map();
-    _cornerCache.set(recording, map);
+function cacheFor(recording, bytes, colliders) {
+  const { wet, setup, ticks } = recording;
+  const key = [Sim.module, bytes, colliders, wet, ticks, setup?.wing, setup?.bias, setup?.gearing];
+  let cache = cornerCaches.get(recording);
+  if (!cache || key.some((v, i) => v !== cache.key[i])) {
+    cache = { key, bytes: 0, entries: new Map(), initialized: null };
+    cornerCaches.set(recording, cache);
   }
-  return map;
+  return cache;
 }
 
-// Fast-forward a *fresh* instance through verified controls, caching the WASM
-// linear-memory snapshot so retries restore bit-identically in <5 ms.
+// A fresh instance already has zero-filled space, apart from initialized
+// data. Copy blocks containing either initial OR final data. This includes
+// a block initialized by WASM and later cleared in its entirety.
+function usedBlocks(buffer) {
+  const words = new Uint32Array(buffer);
+  const used = new Uint8Array(buffer.byteLength / BLOCK);
+  for (let i = 0; i < used.length; ++i) {
+    const end = (i + 1) * (BLOCK / 4);
+    for (let j = i * (BLOCK / 4); j < end; ++j) {
+      if (words[j]) { used[i] = 1; break; }
+    }
+  }
+  return used;
+}
+
+function remember(cache, start, sim) {
+  const buffer = sim.e.memory.buffer;
+  const used = usedBlocks(buffer);
+  const blocks = [];
+  for (let i = 0; i < used.length; i++) {
+    if (used[i] || cache.initialized[i]) {
+      const at = i * BLOCK;
+      blocks.push({ at, data: new Uint8Array(buffer, at, BLOCK).slice() });
+    }
+  }
+  const size = blocks.length * BLOCK;
+  if (size > CACHE_BYTES || cache.entries.has(start)) return;
+  while (cache.entries.size >= MAX_RETRIES || cache.bytes + size > CACHE_BYTES) {
+    const oldest = cache.entries.keys().next().value;
+    cache.bytes -= cache.entries.get(oldest).size;
+    cache.entries.delete(oldest);
+  }
+  cache.bytes += size;
+  cache.entries.set(start, {
+    blocks, size, length: buffer.byteLength,
+    trackPtr: sim._trackPtr, trackCap: sim._trackCap,
+    colliderPtr: sim._colliderPtr, colliderCap: sim._colliderCap,
+  });
+}
+
+// Prepare at most one blank instance while the results menu is open.
+// No recording, track or mutable state is loaded until the user retries.
+// A failed speculative allocation leaves the regular path available.
+const spares = new WeakMap();
+export function primeCornerRetry(exercise) {
+  if (!spares.has(exercise)) {
+    spares.set(exercise, { module: Sim.module, pending: Sim.instantiate().catch(() => null) });
+  }
+  return spares.get(exercise).pending.then(() => {});
+}
+
+// Warm retries always get a fresh instance. Never reuse a driver's mutable
+// memory or step the source replay tape.
 export async function prepareCorner(track, exercise, signal, progress, worldColliders = null) {
   const { recording, start } = exercise;
   for (const gate of exercise.gates) gate.actual = null;
-  const cache = recording ? getCornerCache(recording) : null;
-  const cacheKey = `${start}:${track.bytes.byteLength}:${worldColliders?.length ?? -1}`;
-  const cached = cache?.get(cacheKey);
+  signal.throwIfAborted();
+  const cache = cacheFor(recording, track.bytes, worldColliders);
+  const cached = cache.entries.get(start);
+  const spare = spares.get(exercise);
+  spares.delete(exercise);
+  const blank = spare && spare.module === Sim.module ? await spare.pending : null;
+  const sim = blank ?? await Sim.instantiate();
+  signal.throwIfAborted();
   if (cached) {
-    signal.throwIfAborted();
-    const sim = await Sim.instantiate();
     sim.wet = !!recording.wet;
-    const needed = cached.bytes.byteLength - sim.e.memory.buffer.byteLength;
+    const needed = cached.length - sim.e.memory.buffer.byteLength;
     if (needed > 0) sim.e.memory.grow(Math.ceil(needed / 65536));
-    new Uint8Array(sim.e.memory.buffer, 0, cached.bytes.byteLength).set(cached.bytes);
+    const dst = new Uint8Array(sim.e.memory.buffer);
+    for (const { at, data } of cached.blocks) dst.set(data, at);
     sim._trackPtr = cached.trackPtr;
     sim._trackCap = cached.trackCap;
     sim._colliderPtr = cached.colliderPtr;
@@ -65,7 +126,7 @@ export async function prepareCorner(track, exercise, signal, progress, worldColl
     progress(1);
     return sim;
   }
-  const sim = await Sim.instantiate();
+  if (start > 0) cache.initialized ??= usedBlocks(sim.e.memory.buffer);
   sim.loadTrack(track.bytes, recording.wet);
   const colliders = Array.isArray(worldColliders) ? worldColliders : buildWorldColliders(track);
   if (colliders.length) sim.registerColliders?.(colliders);
@@ -85,16 +146,7 @@ export async function prepareCorner(track, exercise, signal, progress, worldColl
     }
   }
   signal.throwIfAborted();
-  if (cache && start > 0) {
-    if (cache.size >= CORNER_CACHE_MAX) cache.delete(cache.keys().next().value);
-    cache.set(cacheKey, {
-      bytes: new Uint8Array(sim.e.memory.buffer).slice(),
-      trackPtr: sim._trackPtr,
-      trackCap: sim._trackCap,
-      colliderPtr: sim._colliderPtr,
-      colliderCap: sim._colliderCap,
-    });
-  }
+  if (start > 0) remember(cache, start, sim);
   return sim;
 }
 

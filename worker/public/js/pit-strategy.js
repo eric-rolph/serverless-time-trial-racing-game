@@ -20,6 +20,32 @@ export function pitLoss(lane, length, lapSec, laneMetres, paceShare, slowSec, st
     speed: speed * (1 - (1 - paceShare) * covered) };
 }
 
+/** Forecast the lap when the worst tyre reaches the grip cliff and the
+ * latest lap before it is nearly spent. Project to pit entry, including a
+ * partial out-lap. A forecast is not a mandatory stop or a weather model. */
+export function playerStopWindow(race, wear, compound, next) {
+  const path = race._pitPath, length = race.geom.totalLen;
+  const { totalLaps, playerLap, playerTotalDist } = race;
+  const rate = path?.lapLoad * race.tyreWearRate;
+  const loss = rate * CAR.compounds[compound]?.wear;
+  if (!(length > 0 && loss > 0 && Number.isFinite(wear) && Number.isFinite(path.sIn))) return null;
+  // Grid slots may start behind s=0. At the line the next entry is almost
+  // a lap away. Once past entry, do not advertise a stop on this lap.
+  const entry = ((path.sIn % length) + length) % length;
+  const progress = playerTotalDist - (playerLap - 1) * length;
+  const first = playerLap + (progress > entry ? 1 : 0);
+  const last = totalLaps - 1;
+  if (first > last) return { closed: true };
+  if (wear + loss * (totalLaps - playerTotalDist / length) <= .75) return { finish: true };
+  const atEntry = wear + loss * ((entry - progress) / length + first - playerLap);
+  const latest = limit => Math.min(last, first + Math.max(0, Math.floor((limit - atEntry) / loss)));
+  const end = latest(.90);
+  // Avoid suggesting an early stop that will immediately require another.
+  const fresh = rate * CAR.compounds[next]?.wear;
+  const toFinish = fresh > 0 ? Math.ceil(totalLaps + 1 - entry / length - .90 / fresh) : first;
+  return { start: Math.min(end, Math.max(toFinish, latest(.75))), end, another: toFinish > end };
+}
+
 // Forecast a stop before entry. Once committed, show the stop itself instead
 // of subtracting the full length of the lane a second time.
 export function playerPitRejoin(pit, race, speed, repairSec, approachSpeed) {

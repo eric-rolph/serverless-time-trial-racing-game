@@ -7,7 +7,7 @@ import { contactChannels, contactHeader, driverWheelIndices } from "../public/js
 import { PaceBook } from "../public/js/pace.js";
 import { cornerSplits } from "../public/js/replay.js";
 import { turnLabels } from "../public/js/session.js";
-import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "../public/js/corner-practice.js";
+import { cornerPractice, prepareCorner, primeCornerRetry, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "../public/js/corner-practice.js";
 
 const asset = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url))).buffer;
 
@@ -113,6 +113,36 @@ describe("offline driving school", () => {
       .rejects.toMatchObject({ name:"AbortError" });
     expect(book.best).toBeNull();
   }, 300_000);
+
+  it("copies warm memory without sharing it and invalidates same-size replacement world assets", async () => {
+    const track = parseTrack(asset("tracks/club/track.bin"));
+    const ticks = new DataView(new ArrayBuffer(8*200));
+    const exercise = { recording: { ticks, wet: false }, start: 200, gates: [] };
+    const controller = new AbortController();
+    const wall = { kind: 2, pos: [20, 1, 50], half: [2, 1, 1], yaw: 0 };
+    const first = [wall], other = [{ ...wall, pos: [-28, 2, 46] }];
+    const load = list => prepareCorner(track, exercise, controller.signal, () => {}, list);
+    const a = await load(first);
+    await primeCornerRetry(exercise);
+    const b = await load(first);
+    expect(a.e.memory.buffer).not.toBe(b.e.memory.buffer);
+    const bytes = sim => Buffer.from(sim.e.memory.buffer);
+    expect(bytes(a).equals(bytes(b))).toBe(true);
+    for (let j = 0; j < 100; j++) {
+      a.step(0, 53000, 0, 0);
+      b.step(0, 53000, 0, 0);
+    }
+    expect(a.stateHash()).toBe(b.stateHash());
+    const fresh = await load(other);
+    const dv = new DataView(fresh.e.memory.buffer);
+    expect(dv.getFloat32(fresh._colliderPtr + 8, true)).toBe(-28);
+    exercise.recording.wet = true;
+    const rain = await load(other);
+    expect(rain.wet).toBe(true);
+    expect(bytes(fresh).equals(bytes(rain))).toBe(false);
+    controller.abort();
+    await expect(load(other)).rejects.toMatchObject({ name: "AbortError" });
+  });
 
   it("warns earlier on wet approaches and clears the prompt past the apex", () => {
     const track = parseTrack(asset("tracks/club/track.bin"));

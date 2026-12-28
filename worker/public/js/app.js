@@ -1,7 +1,7 @@
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
-import { cornerPractice, prepareCorner, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
+import { cornerPractice, prepareCorner, primeCornerRetry, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
 import { REJECTION_DETAIL_MAP, FLAG_LABELS, claimProblem, formatRejection } from "./rejection.js";
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
@@ -82,7 +82,7 @@ import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
 import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
-import { playerPitRejoin } from "./pit-strategy.js";
+import { playerPitRejoin, playerStopWindow } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
 import { careerRaceResult } from "./career.js";
@@ -969,6 +969,7 @@ function blitVirtualMirror() {
 const TIRE_LABELS = ["FL", "FR", "RL", "RR"];
 const tireEls = ["fl", "fr", "rl", "rr"].map((p) => document.querySelector(`#tireTemps .wheel.${p}`));
 const tireNumEls = tireEls.map((el) => el?.querySelector(".tNum") ?? null);
+const discEls = tireEls.map(el => el?.querySelector(".disc"));
 const tireBrkGlowEls = tireEls.map((el) => el?.querySelector(".brkGlow") ?? null);
 const tireRingEls = tireEls.map((el) => el?.querySelector(".tRing") ?? null);
 const tireCoreEls = tireEls.map((el) => el?.querySelector(".tCore") ?? null);
@@ -1910,6 +1911,7 @@ const pmCompPillsEl = $("pmCompPills");
 const pmRepairEl = $("pmRepair");
 const plannedWork = { repairSec: 0, wingSwapActive: false };
 const pmLimPillsEl = $("pmLimPills"), pmPowerPillsEl = $("pmPowerPills");
+const pmWindowEl = $("pmWindow");
 const pmRejoinEl = $("pmRejoin");
 const pmRejoinLossEl = $("pmRejoinLoss");
 const pmRejoinPosEl = $("pmRejoinPos");
@@ -2128,7 +2130,7 @@ let _mfdPage = 0;
 let _mfdPageDirty = false;
 let _prevCarTelTimeSec = 0;
 let _ersSoc = 0.85;
-let _ersMode = "BAL", _ersHold = 0;
+let _ersMode = "BAL";
 let _warnLeft = 0;
 let _warnRight = 0;
 let _warnRear = 0;
@@ -3232,10 +3234,14 @@ function togglePitMfd(force = undefined) {
   return pitMfdOpen;
 }
 
-function setPitRejoinDisplay(lossTxt, posTxt) {
-  const key = `${lossTxt}|${posTxt}`;
+function setPitRejoinDisplay(lossTxt, posTxt, windowTxt = "") {
+  const key = `${lossTxt}|${posTxt}|${windowTxt}`;
   if (key === _lastPitRejoinText) return;
   _lastPitRejoinText = key;
+  if (pmWindowEl) {
+    pmWindowEl.hidden = !windowTxt;
+    pmWindowEl.textContent = windowTxt;
+  }
   if (pmRejoinLossEl && pmRejoinPosEl) {
     pmRejoinLossEl.textContent = lossTxt;
     pmRejoinPosEl.textContent = posTxt;
@@ -3280,8 +3286,17 @@ function updatePitRejoinEstimate(nowMs, force = false) {
   const ahead = _lastRejoinAheadGapSec <= _lastRejoinBehindGapSec;
   const near = ahead ? rej.aheadRival : rej.behindRival;
   const side = ahead ? "behind" : "ahead of";
-  const gapTxt = near ? `, ${near.gapSec.toFixed(1)} s ${side} ${near.code}` : ", nobody near";
-  setPitRejoinDisplay(`A stop costs ${rej.pitLossSec.toFixed(1)} s`, `You come out P${rej.rejoinPos}${gapTxt}`);
+  const gapTxt = near ? ` · ${near.gapSec.toFixed(1)} s ${side} ${near.code}` : " · clear track";
+  const pos = aiRace.getStandings().find(r => r.isPlayer)?.pos ?? rej.rejoinPos;
+  const delta = pos - rej.rejoinPos;
+  const change = delta ? (delta > 0 ? "+" : "−") + Math.abs(delta) : "±0";
+  const wear = Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3));
+  const next = plannedPitCompound();
+  const plan = playerStopWindow(aiRace, wear, next === "W" ? "W" : _playerActiveCompound, next);
+  const advice = pitMgr.boxRequested ? "Stopping this lap"
+    : !plan ? "" : plan.closed ? "Last stop window passed" : plan.finish ? "Tyres to finish"
+    : `Pit L${plan.start}${plan.end > plan.start ? "–" + plan.end : ""}${plan.another ? " · 2+ stops likely" : " · tyre estimate"}`;
+  setPitRejoinDisplay(`Stop +${rej.pitLossSec.toFixed(1)} s`, `Rejoin P${rej.rejoinPos} (${change})${gapTxt}`, advice);
 }
 
 function toggleRelativeBox(force = undefined) {
@@ -6702,6 +6717,7 @@ function restartSession() {
 function endCorner(result) {
   frozen = true;
   ffb?.neutral();
+  primeCornerRetry(drill);
   const clean = result === "Complete";
   const target = drill.finish - drill.start;
   const time = ticks.length;
@@ -7051,6 +7067,7 @@ function loadForceSettings() {
   $("ffbGain").value = String(gain);
   $("ffbScale").value = String(maxNm);
   $("ffbInvert").checked = invert;
+  $("ffbPure").checked = saved?.pureRack === true;
   if ($("ffbMinForce")) $("ffbMinForce").value = String(minForce);
   if ($("ffbDamping")) $("ffbDamping").value = String(damping);
   if ($("ffbGyro")) $("ffbGyro").value = String(gyro);
@@ -7062,6 +7079,8 @@ function syncForceSettings(persist = true) {
   const gain = Number.isFinite(rawGain) ? Math.max(0, Math.min(1.5, rawGain)) : 0.3;
   const maxNm = Number.isFinite(rawMax) ? Math.max(5, Math.min(50, Math.round(rawMax * 10) / 10)) : 18;
   const invert = $("ffbInvert").checked;
+  const pureRack = $("ffbPure").checked;
+  $("ffbGyro").disabled = pureRack;
   const minForce = $("ffbMinForce") ? Math.max(0, Math.min(20, Number($("ffbMinForce").value) || 0)) : 0;
   const damping = $("ffbDamping") ? Math.max(0, Math.min(200, Number($("ffbDamping").value) || 0)) : 100;
   const gyro = $("ffbGyro") ? Math.max(0, Math.min(200, Number($("ffbGyro").value) || 0)) : 100;
@@ -7070,11 +7089,11 @@ function syncForceSettings(persist = true) {
   $("scaleNm").value = `${Number.isInteger(maxNm) ? maxNm : maxNm.toFixed(1)} N·m`;
   if ($("ffbMinForceVal")) $("ffbMinForceVal").value = minForce + "%";
   if ($("ffbDampingVal")) $("ffbDampingVal").value = damping + "%";
-  if ($("ffbGyroVal")) $("ffbGyroVal").value = gyro + "%";
+  if ($("ffbGyroVal")) $("ffbGyroVal").value = pureRack ? "Off" : gyro + "%";
   if ($("hapticsGainVal")) $("hapticsGainVal").value = hapticsPct + "%";
   haptics.setIntensity?.(hapticsPct / 100);
   dualSense?.setIntensity?.(hapticsPct / 100);
-  if (persist) storageSet(FFB_KEY, JSON.stringify({ gain, maxNm, invert, minForce, damping, gyro, hapticsPct }));
+  if (persist) storageSet(FFB_KEY, JSON.stringify({ gain, maxNm, invert, minForce, damping, gyro, pureRack, hapticsPct }));
   if (!ffb) return;
   ffb.gain = gain;
   ffb.maxNm = maxNm;
@@ -7082,6 +7101,7 @@ function syncForceSettings(persist = true) {
   ffb.minForce = minForce / 100;
   ffb.dampingGain = damping / 100;
   ffb.gyroGain = gyro / 100;
+  ffb.pureRack = pureRack;
   ffb.release();
 }
 loadForceSettings();
@@ -7119,6 +7139,7 @@ $("ffbAutoBtn").addEventListener("click", () => {
 $("ffbGain").addEventListener("input", () => syncForceSettings());
 $("ffbScale").addEventListener("input", () => syncForceSettings());
 $("ffbInvert").addEventListener("change", () => syncForceSettings());
+$("ffbPure").addEventListener("change", () => syncForceSettings());
 $("ffbMinForce")?.addEventListener("input", () => syncForceSettings());
 $("ffbDamping")?.addEventListener("input", () => syncForceSettings());
 $("ffbGyro")?.addEventListener("input", () => syncForceSettings());
@@ -11700,13 +11721,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
   }
 
-  // MGU-K SOC & Mode integrator (Interactive OVERTAKE/HARVEST/BALANCED in AI Race; visual read-only in Time Trial — zero sim.wasm mutation!)
+  // Read only from the active driving tick. Replays have their own badge.
+  const rotors = !viewer && !raceReplayViewer && !idle && started && audioRotors.tick === curr.tick ? audioRotors : null;
+  const measured = rotors?.measured ? rotors : null;
+  const flow = rotors ? sim.boost() - rotors.recovery : 0;
   if (!idle && !viewer && started) {
-    const charge = sim.energy();
-    // A frame without a step of the simulation shows no gain: hold the word a moment, or it flickers
-    _ersHold = charge > _ersSoc ? 0.3 : _ersHold - dtSec;
-    _ersMode = sim.boost() > 0.05 ? "OTS" : _ersHold > 0 ? "HARV" : "BAL";
-    _ersSoc = charge;
+    _ersMode = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
       const offLineFrac = !visualOffTrack
@@ -11723,7 +11744,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Record 30 Hz multi-car replay frame during active AI Race (zero GC)
   // Live animated cockpit OLED wheel, 15 shift LEDs, driver helmet, brake/rain lights & exhaust flash
-  const liveBrakeHeat = effects.getBrakeHeat?.() ?? effects._brakeHeat ?? null;
+  const liveBrakeHeat = measured?.heat ?? effects.getBrakeHeat?.() ?? effects._brakeHeat ?? null;
   const backfireNow = Math.max(effects.backfireGlow ?? 0, Math.min(1, (audio.lastPopIntensity ?? 0) * 0.85));
 
   if (isLiveAiRace() && (aiRace.phase === "racing" || aiRace.phase === "cooldown") && !idle && !viewer && started) {
@@ -11765,7 +11786,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _carTireCoreC[i] = sim.tireCore?.(i) ?? _carTireTemps[i];
       _carTireGrip[i] = sim.tireGrip?.(i) ?? 1;
       const kIdx = cornersTel[i];
-      _carBrakeTempC[i] = liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
+      _carBrakeTempC[i] = measured ? measured.celsius[kIdx] : liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
     }
     _carTelParams.sim = sim;
     _carTelParams.wheels = curr.wheels;
@@ -12046,7 +12067,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.trackHalfWidth = trackHalfWNow;
     _audioExtras.pitAsphalt = !viewer && !online?.race && !drill && pitMgr.onPitAsphalt;
     _audioExtras.wheelContact = !viewer && !idle && wheelContact.tick === curr.tick ? wheelContact : null;
-    _audioExtras.rotors = !viewer && !idle && audioRotors.tick === curr.tick ? audioRotors : null;
+    _audioExtras.rotors = rotors;
     _audioExtras.brakeHeat = _audioExtras.rotors?.heat ?? liveBrakeHeat;
     _audioExtras.absEnabled=pedals.enabled;
     _audioExtras.absActive=pedals.active;
@@ -12491,10 +12512,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
     let tip = "";
     const corners = driverWheelIndices(curr);
-    const brakingFast = !idle && lastBrake > 0 && curr.speed * 3.6 > 10;
     const isWet = !!(sim.wet ?? wet);
-    const lockThresh = isWet ? -0.35 : -0.45;
-    const preThresh = isWet ? -0.11 : -0.16;
     const visualWetComp = isWet || lighting.wetness > 0.35;
     const compTxt = visualWetComp ? "W" : _playerActiveCompound;
     if (tireCompoundEl && compTxt !== _lastTireComp) {
@@ -12522,6 +12540,15 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       const idx = corners[i];
       const el = tireEls[i];
       const detached = (pfHud & (1 << (10 + idx))) !== 0;
+      const warning = rotors?.warning[idx] ?? 0;
+      const celsius = detached ? null : measured?.celsius[idx];
+      const disc = discEls[i];
+      if (disc) {
+        const label = detached ? "" : warning === 2 ? "LOCK" : celsius == null ? "" : Math.round(celsius) + "°";
+        const band = celsius == null ? "" : celsius < 180 ? "cold" : celsius > 850 ? "fade" : celsius > 650 ? "hot" : "normal";
+        if (disc.textContent !== label) disc.textContent = label;
+        if (disc.dataset.band !== band) disc.dataset.band = band;
+      }
       if (detached) {
         if (el) {
           if (_lastTireBg[i] !== "") {
@@ -12546,10 +12573,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       } else {
         const t = sim.tireTemp(idx);
         const tCore = sim.tireCore?.(idx) ?? t;
-        const w = curr.wheels[idx];
-        const loaded = brakingFast && w.compression > 0.008;
-        const locked = loaded && w.slipRatio <= lockThresh;
-        const prelock = loaded && !locked && w.slipRatio <= preThresh;
+        const locked = warning === 2;
+        const prelock = warning === 1;
         const util = !idle && curr.speed > 5 ? _audioTireUtil[idx] : 0;
         const gripPeak = !locked && !prelock && util >= 0.88 && util <= 1.04;
         const slipWarn = !locked && util > 1.06;
@@ -12604,6 +12629,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           }
         }
         const worn = Math.round(sim.tireWear(idx) * 100);
+        if (celsius != null) tip += `${TIRE_LABELS[i]} brake ${Math.round(celsius)}°C · `;
         tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}  `;
       }
     }
@@ -12782,7 +12808,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (deltaPredEl && deltaPredEl.textContent) deltaPredEl.textContent = "";
   }
 
-  const lockNow = !viewer && !idle && telemetry.lockup;
+  const lockNow = !viewer && !idle && (rotors?.locked ?? telemetry.lockup);
   const drsHudOn = (viewer || !idle) && drsActive;
   const shiftHudOn = !idle && !gridRevNow && rpmNow !== null && rpmNow >= shiftCueRpm;
   hudEl?.classList.toggle("drs-on", drsHudOn);
@@ -12796,13 +12822,16 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (showErs) {
       const socPct = Math.round(_ersSoc * 100);
       const pushing = _ersMode === "OTS";
-      const word = _ersUserMode === "OVERTAKE" ? "Attack" : _ersUserMode === "HARVEST" ? "Save" : "Battery";
-      const cls = pushing ? "aflag on ers-ots" : _ersMode === "HARV" ? "aflag on ers-harv" : "aflag on ers-bal";
-      const eKey = `${word}|${socPct}|${cls}`;
+      const verb = pushing ? "Deploy" : _ersMode === "HARV" ? "Harvest" : "Battery";
+      const word = _ersUserMode === "OVERTAKE" ? "Attack" : _ersUserMode === "HARVEST" ? "Save" : verb;
+      const cls = "aflag on flow " + (pushing ? "ers-ots" : _ersMode === "HARV" ? "ers-harv" : "ers-bal");
+      const power = Math.round(Math.abs(flow) * 350);
+      const eKey = `${word}|${socPct}|${cls}|${power}`;
       if (eKey !== _lastErsBadgeKey) {
         _lastErsBadgeKey = eKey;
         flagErsEl.textContent = `${word} ${socPct}%`;
-        flagErsEl.title = "Charge of the battery. Purple: it is pushing the car. Green: it is being charged.";
+        flagErsEl.title = `Battery ${socPct}%. ${verb} ${power} kW. Green to the left recovers energy. Purple to the right drives the car.`;
+        flagErsEl.style.setProperty("--power", (power / 350 * 44).toFixed(1) + "%");
         flagErsEl.className = cls;
       }
     }
