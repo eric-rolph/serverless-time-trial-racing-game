@@ -72,6 +72,8 @@ export function keepSolemn(after, { audio = null, engineer = null } = {}) {
     undo.push(() => { if (own) o[name] = was; else delete o[name]; });
   };
   wrap(audio, "triggerCrowdCheer", (kind = "beat_ghost") => !CHEERFUL.has(kind));
+  // Direct PA and spectator calls can bypass the cheer bus entirely.
+  wrap(audio?.trackside, "event", kind => kind === "panic" || kind === "evacuate" || kind === "yellow");
   wrap(audio, "crowdRelief", () => false);
   // Parts break in the first tick of a blow, long before anybody knows how he is: the call about the car waits until it has been quiet for a moment
   let from = 0;

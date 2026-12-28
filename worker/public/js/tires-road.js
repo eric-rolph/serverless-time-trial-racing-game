@@ -507,7 +507,8 @@ class CornerTire {
     // --- STAGE 1: Tactile Pre-Limit & Loaded Warm Rubber Scrub (pink-dominant -> ZERO vacuum hiss!) ---
     const loadScrubRise = 1 + 0.16 * fade(sl, 0.72, 0.88) * (1 - fade(sl, 0.88, 0.96));
     // The warning before the limit: from 40 % of the peak on, and 5 dB up until the tyre lets go
-    const warn = 1 + 0.80 * fade(sl, 0.36, 0.60) * (1 - fade(sl, 0.92, 1.12));
+    const slide = fade(sl, 0.92, 1.12);
+    const warn = 1 + 0.80 * fade(sl, 0.36, 0.60) * (1 - slide);
     const scrubEnv = fade(sl, 0.14, 0.72) * warn * loadScrubRise * (1 - 0.50 * fade(sl, 0.80, 1.04)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
     const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
@@ -573,8 +574,14 @@ class CornerTire {
     const grab = fade(pre, .075, .64) * (1 - lk);
     const shudderMul = 1 + grab * (.37 * this.tearEnv + .23 * this.grainEnv + .11 * ouG - .13);
     const tension = grab * (.60 + .40 * spNorm) * (1 - .32 * wet);
+    // The slide and the patch share grain impulses. Crossfade by slip even
+    // in rain, where the sustained tone is quieter. A wheel already sliding
+    // sideways can still send a drive cue. Leave the brake warning intact.
+    const overlap = slide * (1 - fade(pre, 0, .04));
+    const residual = .25 * (1 - fade(sl, 1.5, 2.4));
+    const texture = .54 + .70 * this.tearEnv + .27 * this.grainEnv;
     const grains = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet)
-      * (.54 + .70 * this.tearEnv + .27 * this.grainEnv) * (1 - .65 * offTrack);
+      * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack);
     // Loaded rubber releases in short groups. Larger rear contact patches
     // let go more slowly, with a little variation in spacing and strength.
     if (this.biteS > .008) {
@@ -1673,8 +1680,8 @@ export class TiresRoadSynth {
           const pudR = 0.78 + 0.16 * sin(this.asphDistM * 0.52 + 1.45) + 0.10 * sin(this.asphDistM * 1.27 + 2.3) + 0.14 * tanh(ouPR);
           // Water thrown against the floor, heard most from inside the car. What one knows of a wet race is the hiss of the sheet above it
           const under = 0.38 + 0.26 * cock;
-          const spBodyL = (this.sprayBodyL.stepUnitBP((pL * 0.75 + wL * 0.25) * pudL) + this.floorWaterL.stepUnitBP(pL * pudL * pudL)) * under * draftSprayBoost * draftSideL;
-          const spBodyR = (this.sprayBodyR.stepUnitBP((pR * 0.75 + wR * 0.25) * pudR) + this.floorWaterR.stepUnitBP(pR * pudR * pudR)) * under * draftSprayBoost * draftSideR;
+          const spBodyL = (this.sprayBodyL.stepUnitBP((pL * 0.75 + wL * 0.25) * pudL) + this.floorWaterL.stepUnitBP(pL * pudL * pudL)) * under * draftSprayBoost;
+          const spBodyR = (this.sprayBodyR.stepUnitBP((pR * 0.75 + wR * 0.25) * pudR) + this.floorWaterR.stepUnitBP(pR * pudR * pudR)) * under * draftSprayBoost;
           const spSheetL = this.spraySheetL.stepLP((wL * 0.8 + pL * 0.2) * pudL) * (0.30 - 0.13 * cock) * draftSprayBoost * draftSideL;
           const spSheetR = this.spraySheetR.stepLP((wR * 0.8 + pR * 0.2) * pudR) * (0.30 - 0.13 * cock) * draftSprayBoost * draftSideR;
           // Hydroplane bow-wave (340–880 Hz) + spray (2.2–4.2 kHz) coupled to wet * (sl*0.75 + lk*0.95) * pudSide
@@ -1692,8 +1699,11 @@ export class TiresRoadSynth {
             hydroR = (this.hydroBowR.stepUnitBP((pR * 0.70 + wR * 0.30) * hExcR) * 0.50
               + this.hydroSprayR.stepUnitBP((wR * 0.74 + pR * 0.26) * hExcR) * (0.42 - 0.09 * cock)) * hSp;
           }
-          roadL += (spBodyL + spSheetL) * wetSp + hydroL;
-          roadR += (spBodyR + spSheetR) * wetSp + hydroR;
+          // Both sides of the floor conduct the low wash into the cockpit.
+          // Keep the higher sheet, steering spray and individual slip separate.
+          const across = .60 * cock, direct = 1 - .20 * cock;
+          roadL += ((direct * spBodyL + across * spBodyR) * draftSideL + spSheetL) * wetSp + hydroL;
+          roadR += ((direct * spBodyR + across * spBodyL) * draftSideR + spSheetR) * wetSp + hydroR;
         }
 
         // Drops on the helmet and the bodywork: soft knocks between 400 Hz and 3 kHz, denser with speed

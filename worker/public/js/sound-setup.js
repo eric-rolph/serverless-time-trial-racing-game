@@ -93,6 +93,11 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   uiAudio.connect(sound).setOn(prefs.ui);
   uiAudio.attach(document);
   voiceClips.connect(sound).setMode(prefs.radio);
+  voiceClips.onMode(mode => {
+    if (!sound.trackside) return;
+    sound.trackside.full = mode === "full";
+    sound.trackside.sync();
+  });
   if (radio) voiceClips.onMode(mode => radio(mode, voiceClips.speaks, voiceClips.writes));
   function updateVoice() {
     silence?.(sound.muted || sound.mix?.engineer === 0 || sound.mix?.master === 0 || (touched && sound.ctx?.state !== "running"));
@@ -133,6 +138,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     for (const g of GESTURES) removeEventListener(g, wake, true);
     sound.ctx?.addEventListener?.("statechange", updateVoice);
     voiceClips.unlock();
+    if (sound.trackside) sound.trackside.unlocked = true;
     updateVoice();
   }
   for (const g of GESTURES) addEventListener(g, wake, {capture: true, passive: true});

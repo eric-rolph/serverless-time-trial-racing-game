@@ -1470,7 +1470,7 @@ export function crowdPlaces(zones) {
   for (const s of zones?.stands || []) {
     const area = 2 * s.halfL * Math.max(2, s.depth || 6);
     list.push({ x: s.x, y: (s.y || 0) + (s.soft ? 1.6 : 3.2), z: s.z, rx: s.rx, rz: s.rz, fx: s.fx || 0, fz: s.fz || 0, half: Math.max(0, s.halfL * 0.85), back: Math.min(6, (s.depth || 6) * 0.4),
-      size: clamp(area * (s.soft ? 0.3 : 0.8), 8, 320), camp: false });
+      size: clamp(area * (s.soft ? 0.3 : 0.8), 8, 320), camp: false, pa: !s.soft });
   }
   for (const f of zones?.fans || []) list.push({ x: f.x, y: (f.y || 0) + 1.6, z: f.z, rx: 1, rz: 0, fx: 0, fz: 0, half: 2, back: 0, size: 24, camp: false });
   for (const c of zones?.camps || []) list.push({ x: c.x, y: (c.y || 0) + 1.4, z: c.z, rx: 1, rz: 0, fx: 0, fz: 0, half: 1.5, back: 0, size: 9, camp: true });

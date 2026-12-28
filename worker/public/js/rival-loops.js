@@ -467,7 +467,7 @@ export class RivalField {
    * `list`: pooled cars {id, dist, rpm, throttle, brake, speed, gear, doppler, pan, lockup, pop, draft, x, y, z}.
    * `ear`: the listener {x, y, z, fx, fy, fz, rx, ry, rz}. `wet` 0..1. Returns the distance of the nearest car.
    */
-  update(list, camera, ear, t, wet = 0) {
+  update(list, camera, ear, t, wet = 0, field = null) {
     const d = this.data, count = list ? list.length : 0;
     let nearest = Infinity, any = false;
     if (count) {
@@ -498,7 +498,8 @@ export class RivalField {
         const nose = tv ? (speed > 8 ? clamp(((1 - 1 / doppler) * 343) / speed, -1, 1) : 0) : seen ? clamp(-((x - ear.x) * ear.fx + (z - ear.z) * ear.fz) / Math.max(3, dist), -1, 1) : 0;
         s.wind.step(clamp(t - s.at, 0, 0.1));
         const sway = (tv ? 0.15 : 0) + 3.2 * clamp((dist - (tv ? 0 : 25)) / 170);
-        const presence=clamp(finite(r.level,1));
+        const blocked = field?.barriers?.blocked(ear, r);
+        const presence = clamp(finite(r.level, 1)) * (blocked ? .42 : 1);
         const gain = rivalGain(dist) * level * presence * Math.pow(doppler, 0.65) * Math.pow(10, (sway * s.wind.a - 1.8 * Math.max(0, nose)) / 20);
         // Rushing air of a car going past, and tyres of one that locks up beside you
         const close = clamp(1 - (dist - 3) / 30);
@@ -506,15 +507,15 @@ export class RivalField {
         const lock = Math.max(clamp(finite(r.lockup)), brake > 0.62 && speed > 18 ? 0.3 * fade(brake, 0.62, 0.96) : 0);
         d[o + F.on] = s.serial;
         d[o + F.rpm] = rpm;
-        d[o + F.pitch] = doppler;
+        d[o + F.pitch] = doppler * clamp(finite(r.rate, 1), .2, 2.5);
         d[o + F.load] = load;
-        d[o + F.gain] = gain;
-        d[o + F.cut] = airCutoff(dist) * tone * (r.safety ? .62 : 1);
+        d[o + F.gain] = gain * (field ? field.rivals.motorLevel(r.id) : 1);
+        d[o + F.cut] = airCutoff(dist) * tone * (r.safety ? .62 : 1) * (blocked ? .22 : 1);
         d[o + F.near] = s.near;
         d[o + F.air] = presence * close * close * fade(speed, 12, 58) * (0.4 + 0.6 * s.rush) * 0.15 * level;
-        d[o + F.airHz] = (320 + speed * 9.5) * doppler;
+        d[o + F.airHz] = (320 + speed * 9.5) * d[o + F.pitch];
         d[o + F.screech] = lock * gain;
-        d[o + F.screechHz] = (1500 + 700 * clamp(speed / 65)) * doppler;
+        d[o + F.screechHz] = (1500 + 700 * clamp(speed / 65)) * d[o + F.pitch];
         d[o + F.spray] = wet > 0.05 ? presence * wet * fade(speed, 10, 55) * Math.pow(clamp(1 - (dist - 6) / 36), 0.6) * 0.70 * level * (tv ? 0.6 : 1) : 0;
         d[o + F.tilt] = s.voice.tilt - 1.9 * Math.max(0, nose) + 0.5 * Math.max(0, -nose) + 0.5 * sway * s.wind.b;
         d[o + F.bounce] = tv ? roadBounce(dist, (seen && Number.isFinite(r.y) ? ear.y - r.y : 2.5) + 0.35) : 0; d[o + F.detune] = s.voice.detune;
@@ -526,7 +527,8 @@ export class RivalField {
         } else { // only a side is known: assume the car is ahead
           side = clamp(finite(r.pan), -0.98, 0.98); ahead = Math.sqrt(1 - side * side);
         }
-        d[o + F.az] = Math.atan2(side, ahead);
+        // A TV shot follows the car with the lens. The stereo pair stays on the tripod.
+        d[o + F.az] = tv && Number.isFinite(r.pan) ? Math.asin(clamp(r.pan, -.98, .98)) : Math.atan2(side, ahead);
       }
     }
     for (let k = 0; k < MAX_CARS; k++) { const s = this.slots[k]; if (s.id !== null && s.seen !== t) { d[k * NF + 2 + F.on] = 0; if (t - s.seen > 1) s.id = null; } }
