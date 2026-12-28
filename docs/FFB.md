@@ -138,7 +138,9 @@ yaw-rate gyro subtracts 72% of the expected clean-corner yaw rate while
 turning in the same direction, keeping steady-state corners quiet while
 leaving oversteer catches at full lead. `FanatecFFB` also supports a
 `pureRack` flag that bypasses synthetic kerb, lockup, scrub, understeer
-and gyro cues when enabled.
+and gyro cues when enabled. In the wheel settings, choose **Pure rack** to
+use this path. Steering stops, damping and the hardware limits remain active.
+The gyro setting is disabled until you switch the extra cues back on.
 
 ### Startup, steering reversals and release
 

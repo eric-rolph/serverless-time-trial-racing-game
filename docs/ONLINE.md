@@ -6,10 +6,28 @@
 
 1. Open [Apex](https://sttr-referee.ericrolph.workers.dev/) and select **Online → Room (up to 8 drivers)**.
 2. Enter your display name (up to 16 characters). Select **Create room** to get a 6-character code and shareable link, or enter a friend's code and select **Join room**.
-3. The host can switch between **1 lap** and **3 laps** and press **Start now** once 2 to 8 drivers are ready.
+3. The host can switch between **1 lap** and **3 laps** and press **Start now** with at least two connected drivers. This starts everyone, even drivers who have yet to press **Ready**. If everyone marks themselves ready, the race starts automatically.
 4. Room traffic goes through a Cloudflare SQLite Durable Object (`/api/room/<CODE>`, `RaceRoom`) with WebSocket Hibernation, so drivers do not exchange IP addresses with each other. The room keeps a 30-second catch-up buffer and expires automatically after 15 minutes (or clears from storage once empty in the lobby). Results stay unranked.
 5. Each browser runs local 400 Hz WASM rollback with selective car rollback and an adaptive input-seal wait (45–110 ms, 150 ms cap). A car without fresh input for 250 ms becomes a contact-immune translucent ghost until 100 ms of fresh inputs return. An unexpected drop holds the seat for 15 seconds so the driver can reconnect.
-6. For local testing, `tools/multi-hub.mjs` runs the same shared room state machine (`worker/public/js/online-room-protocol.js`).
+6. The fast lane passes the shared working box. Stop at **27** and obey the release light. The room applies the limiter and fits medium tyres. The confirmed race and the local prediction both simulate the stop and approaching traffic.
+7. The first driver across the finish line ends the race. Other active drivers are classified by distance on that tick, ahead of retirements. There are no extrapolated finish times. One remaining driver wins by elimination. A rematch request from another driver leaves your results on screen until you return to the grid or a new race starts.
+8. For local testing, `tools/multi-hub.mjs` runs the same shared room state machine (`worker/public/js/online-room-protocol.js`).
+
+### Reproduce the room checks
+
+From the repository root with tools and Worker dependencies installed, run these separately.
+
+```sh
+node tools/room-live-check.mjs gp.json gp --idle
+node tools/room-live-check.mjs club.json club
+node tools/room-live-check.mjs weekly.json week-902651
+node tools/room-distance-check.mjs finish.json
+node tools/room-browser-check.mjs screenshots
+```
+
+The first three use local workerd, SQLite and eight real WebSocket clients. They delay packets, interrupt one driver and replay every seat's sealed inputs through the kernel, including a staged pit visit. The full-distance check uses a virtual clock to compare eight independently simulated Club results with the timing tower. The browser check puts one Chrome instance into the eighth seat, with seven scripted peers. None submits a lap. Use separate folders for captures you want to keep.
+
+The hub commits ordered inputs. It does not certify human driving or rank room results. A 30-second ring holds recent controls for catch-up. Room snapshots cover joins, disconnects and phase changes. While racing, the deadline timer keeps the actor active. A forced restart between snapshots can still interrupt a live race.
 
 ## Race a friend
 
