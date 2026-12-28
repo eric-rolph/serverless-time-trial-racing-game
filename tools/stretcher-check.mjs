@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { crashKind, loadModules, makeRig, measure, Person, readPerson } from "./crew_clip.mjs";
 import { HURT } from "./medic_clip.mjs";
+import { soles } from "./gait_check.mjs";
 import { AT } from "../worker/public/js/driver-figure.js";
 import { bones } from "../worker/public/js/crew-figures.js";
 const here = path => new URL(path, import.meta.url);
@@ -49,6 +50,27 @@ function run([i, n, name], fps) {
   const rig = makeRig(m, { ...tracks[i], seed: 5 + i });
   const kind = { ...crashKind(n * 2), pose: "on wheels", level: 2, hurt: HURT[name], fire: false, worldFire: false, two: false, player: true, fps };
   const frames = [], cast = new Person(), show = "onto the stretcher", glove = new Float64Array(31 * 12);
+  // A rolling heel moves the ankle up and forwards. Track the same
+  // material point on the boot while it stays in contact with the road.
+  const planted = new Map(), boots = new Float64Array(24);
+  let slip = 0, soleGap = 0;
+  function checkBoots(p) {
+    const pair = planted.get(p) ?? [null, null];
+    planted.set(p, pair);
+    soles({ bones }, p.actor, boots);
+    const height = k => boots[k + 1] - rig.rd.ground(boots[k], boots[k + 2]);
+    for (const i of [0, 1]) {
+      let at = i * 12;
+      for (let k = at + 3; k < (i + 1) * 12; k += 3) if (height(k) < height(at)) at = k;
+      soleGap = Math.max(soleGap, Math.abs(height(at)));
+      const was = pair[i];
+      if (!was || Math.abs(height(was.k)) > .012) {
+        pair[i] = Math.abs(height(at)) <= .012 ? { k: at, x: boots[at], z: boots[at + 2] } : null;
+      } else {
+        slip = Math.max(slip, Math.hypot(boots[was.k] - was.x, boots[was.k + 2] - was.z));
+      }
+    }
+  }
   const result = measure(rig, n, { kind, seconds: 54, every: 1 / fps, each(t, dt) {
       const S = rig.rd.medical;
       if (!S.live || !S.m || S.shot?.name !== show)
@@ -73,6 +95,7 @@ function run([i, n, name], fps) {
       for (const p of S.people) {
         if (!p.used || !p.shown || !p.actor?.posed || p.actor.zeroed)
           continue;
+        if (roles.includes(p.name0)) checkBoots(p);
         const { C } = readPerson(rig.cl, p.actor, cast);
         const find = (k, t = .5) => bed(range(3, i => C[k * 7 + i] * (1 - t) + C[k * 7 + 3 + i] * t));
         mass[p.name0] = [find(0), find(1), find(3), find(11, 1), find(14, 1)];
@@ -127,7 +150,7 @@ function run([i, n, name], fps) {
     events: result.faults.filter(e => e.group !== 'driver alone' && frames.length && e.from <= frames.at(-1).clock && e.last >= frames[0].clock) };
   if (!frames.length)
     throw new Error("No receive " + JSON.stringify(row));
-  return { ...row, ...summarize(frames, fps) };
+  return { ...row, ...summarize(frames, fps), slip, soleGap };
 }
 const min = (F, f) => Math.min(...F.map(f)), max = (F, f) => Math.max(...F.map(f));
 function summarize(F, hz) {
@@ -179,7 +202,7 @@ for (const fps of extra ? [24, 45, 72] : [30, 48, 60]) {
     head: M.head < .050, shoulders: M.shoulder < .076 && M.board < .045,
     knees: M.calf < .074 && M.palm < .05 && M.deepest > -.04 && M.contact > .9,
     hold: M.hands >= 9, support: M.held === 5,
-    post: M.legs > .285, plant: M.feet < .15, steady: M.headSpeed < .50, knee: M.knee < 1.4, wrist: M.wrist < 1.65, elbow: M.elbow < 1.95,
+    post: M.legs > .285, plant: M.feet < .15 && M.slip < .03 && M.soleGap < .02, steady: M.headSpeed < .50, knee: M.knee < 1.4, wrist: M.wrist < 1.65, elbow: M.elbow < 1.95,
     close: out.every(o => o.events.length === 0)
   };
   console.log(fps, Object.keys(tasks).filter(k => !tasks[k]).join(' '));
