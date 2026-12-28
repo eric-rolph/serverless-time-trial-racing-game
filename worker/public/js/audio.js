@@ -848,8 +848,10 @@ export class EngineAudio {
     this._radioChimeAfter = 0;
     this._rainDropAfter.fill(0);
     this._rainPatterActive = false;
-    this._radioDuckActive = false;
-    if (this.ctx && this.radioDuck) {
+    // A motion reset (idle, camera cut or rewind) can land mid-call.
+    // Keep the intercom's priority until the owner releases it.
+    if (!this._activeRadioVoiceSrc && !keepIncident) this._radioDuckActive = false;
+    if (!this._radioDuckActive && this.ctx && this.radioDuck) {
       target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
       if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
     }

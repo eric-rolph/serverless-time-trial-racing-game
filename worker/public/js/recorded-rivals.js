@@ -96,6 +96,11 @@ export class RecordedRivals {
   constructor() { this.cars = [new NearbyCar(), new NearbyCar()]; }
   clear(t) { for (const c of this.cars) c.clear(t); }
 
+  // A cut changes the microphone, not the speed of the cars. Sample
+  // from the new view before estimating motion. Keep the same motors
+  // and the cooldown of any pass already heard.
+  resetApproach() { for (const c of this.cars) c.last = -Infinity; }
+
   // Keep the generated ignition, shifts, tyre and air layers. Make room
   // in the engine band only once a decoded motor is actually playing.
   motorLevel(id) {
@@ -105,6 +110,10 @@ export class RecordedRivals {
   }
 
   update(field, cars, camera, t, wet) {
+    if (camera !== this.camera) {
+      this.resetApproach();
+      this.camera = camera;
+    }
     const [a, b] = this.cars;
     let first, second, d1 = Infinity, d2 = Infinity;
     for (let i = 0; cars && i < cars.length; i++) {

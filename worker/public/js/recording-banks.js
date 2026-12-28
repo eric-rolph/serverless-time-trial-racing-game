@@ -38,11 +38,20 @@ export class RecordingBanks {
 
   close() {
     this.closed = true;
-    for (const job of this.jobs.values()) { job.controller?.abort(); job.done(null); }
-    this.jobs.clear();
+    for (const key of this.jobs.keys()) this.cancel(key);
     this.retry.clear();
     this.cache.clear();
     this.bytes = 0;
+  }
+
+  // Settle callers now, but keep the slot until the fetch or decode
+  // settles. A new request for this key can queue in the meantime.
+  cancel(key) {
+    const job = this.jobs.get(key);
+    if (!job) return;
+    this.jobs.delete(key);
+    job.controller?.abort();
+    job.done(null);
   }
 
   peek(key) {
@@ -80,8 +89,7 @@ export class RecordingBanks {
         if (!job.controller && (!last || job.priority < last.priority)) last = job;
       }
       if (!last || last.priority >= priority) return none;
-      this.jobs.delete(last.key);
-      last.done(null);
+      this.cancel(last.key);
     }
     const job = { key, priority, controller: null };
     job.result = new Promise(resolve => { job.done = resolve; });
@@ -100,15 +108,19 @@ export class RecordingBanks {
       best.controller = new AbortController();
       this.active++;
       this.decode(best).catch(() => {
-        if (!this.closed) {
+        if (this.jobs.get(best.key) === best) {
           this.failures++;
           this.retry.set(best.key, this.ctx.currentTime + 30);
         }
         return null;
       }).then(buffer => {
         this.active--;
-        this.jobs.delete(best.key);
-        best.done(buffer);
+        // A cancellation may already have settled this job and queued
+        // its replacement. Only the current owner can retire the entry.
+        if (this.jobs.get(best.key) === best) {
+          this.jobs.delete(best.key);
+          best.done(buffer);
+        }
         this.pump();
       });
     }
@@ -129,7 +141,7 @@ export class RecordingBanks {
     } finally { clearTimeout(timer); }
     if (this.closed || controller.signal.aborted) return null;
     const buffer = await this.ctx.decodeAudioData(data);
-    if (this.closed || this.ctx.state === "closed") return null;
+    if (this.closed || controller.signal.aborted || this.ctx.state === "closed") return null;
     if (buffer.numberOfChannels !== 2 || !Number.isFinite(buffer.duration) ||
         Math.abs(buffer.duration - frames / 48000) > .005) throw Error("Unexpected recording duration");
     const size = buffer.numberOfChannels * buffer.length * 4;

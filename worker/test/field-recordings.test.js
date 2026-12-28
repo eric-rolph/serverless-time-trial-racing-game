@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
+import { finishReaction, lapReaction } from "../public/js/crowd-react.js";
+import { keepSolemn } from "../public/js/aftermath-audio.js";
 import { FIELD } from "../public/js/field-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
 import { CAR_FIELDS } from "../public/js/rival-loops.js";
@@ -160,10 +162,67 @@ describe("field bank coverage", () => {
     stop.f.full = false; stop.f.sync();
     expect(await pending).toBeNull();
     expect(stop.played).toHaveLength(0);
+    stop.f.banks.close();
   });
 });
 
 describe("trackside positions and priority", () => {
+  it("ties each finish to a real crossing and remains quiet on deleted laps", async () => {
+    const rival = { lapTicks: 200 };
+    for (const invalid of [[rival, 1, null], [null, null, rival], [null, null, null]])
+      expect(lapReaction(false, 199, ...invalid, true)).toBeNull();
+    expect(lapReaction(true, 199, rival, 1, null, true)).toBe("record");
+    expect(lapReaction(true, 199, rival, 2, null, false)).toBe("beat_ghost");
+    expect(lapReaction(true, 199, null, null, rival, false)).toBe("beat_ghost");
+    expect(lapReaction(true, 200, rival, 1, null, true)).toBe("pb");
+    expect(lapReaction(true, 201, rival, 1, null, false)).toBe("finish");
+    for (const place of [1, 2, 5]) {
+      const { a, played, warm } = stage();
+      await warm();
+      finishReaction(a, centre, 0);
+      expect(played).toHaveLength(0);
+      finishReaction(a, centre, place);
+      expect(played[0].id).toMatch(place === 2 ? /^s_cheer/ : /^s_ovation/);
+      expect(played[0].x).toBeGreaterThan(10);
+    }
+  });
+
+  it("keeps fan remarks local to a microphone that can hear the sentence", async () => {
+    const { f, warm, frame, words } = stage();
+    await warm();
+    for (const speed of [62, 72]) {
+      f.listenerVelocity = { x: 0, y: 0, z: speed };
+      f.event("quick", centre);
+      expect(words()).toHaveLength(0);
+    }
+    f.listenerVelocity = { ...centre };
+    frame(null, .02, "tv");
+    f.event("quick", centre);
+    expect(words()[0].id).toBe("v_fan_west_speed");
+    for (let i = 0; i < 140; i++) frame(null, .02, "tv");
+    expect(words()[0].on).toBe(true);
+  });
+
+  it("keeps the intercom clear through idle and suppresses announcements about a stopped race", async () => {
+    const { a, f, warm, words } = stage();
+    await warm();
+    a.setRadioDuck(true);
+    a._activeRadioVoiceSrc = node();
+    a.resetMotion(false, true);
+    expect(a._radioDuckActive).toBe(true);
+    f.event("evacuate", centre);
+    expect(words()).toHaveLength(0);
+    a.stopRadioVoice();
+    a.setRadioDuck(false);
+    const after = { out: { solemn: true } };
+    keepSolemn(after, { audio: a });
+    for (const kind of ["start", "flag", "quick", "change", "last", "unharmed"])
+      f.event(kind, centre);
+    expect(words()).toHaveLength(0);
+    f.event("evacuate", centre);
+    expect(words()[0].id).toBe("v_marshal_back");
+  });
+
   it("uses the correct stand, the nearest marshal and the event position, including a section on the other side", async () => {
     const { a, f, frame, played, warm, words } = stage();
     await warm();

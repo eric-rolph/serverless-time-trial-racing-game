@@ -13,6 +13,22 @@ const isBreakableKind = (k) => k === 5 || k === 6 || k === 7;
 /** A bigger hit may cut a cooldown short when it is this much harder than the one being reacted to. */
 export const ESCALATE = 1.35;
 
+// Signal the crossing itself. Classification can arrive much later, after
+// the car has driven out of earshot or retired without reaching the line.
+export function finishReaction(audio, pos, place) {
+  if (!Number.isInteger(place) || place < 1) return;
+  const podium = place === 2 || place === 3;
+  const level = place === 1 ? 1.3 : podium ? 1 : Math.max(.4, .75 - .03 * (place - 4));
+  audio.triggerCrowdCheer(podium ? "beat_ghost" : "finish", level, 0, pos);
+}
+
+export function lapReaction(clean, ticks, rival, rank, own, pb) {
+  if (!clean) return null;
+  if (rival && ticks < rival.lapTicks) return rank === 1 ? "record" : "beat_ghost";
+  if (!rival && own && ticks < own.lapTicks) return "beat_ghost";
+  return pb ? "pb" : "finish";
+}
+
 const FAN_ZONE_R = 22;
 const CAMP_R = 19;
 

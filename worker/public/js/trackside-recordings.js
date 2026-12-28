@@ -117,13 +117,7 @@ export class TracksideRecordings {
   sync() {
     const a = this.audio, t = a.ctx?.currentTime ?? 0;
     if (!this.banks) return;
-    // A settings change may invalidate part of the pending queue. Cancel
-    // it immediately instead of silently downloading disabled material.
-    let invalid = false;
-    for (const key of this.banks.jobs.keys()) {
-      if (CARS.has(key) ? !a.mix.rivals : !a.mix.crowd || WORDS.has(key) && !this.spoken) invalid = true;
-    }
-    if (invalid || a.muted || !a.mix.master || !a.mix.crowd && !a.mix.rivals ||
+    if (a.muted || !a.mix.master || !a.mix.crowd && !a.mix.rivals ||
         a.ctx !== this.banks.ctx || a.ctx.state === "closed") {
       this.clear();
       this.banks.close();
@@ -131,6 +125,12 @@ export class TracksideRecordings {
       this.crowdOut.disconnect();
       this.carOut.disconnect();
       return;
+    }
+    // A mixer change can disable just one family. Keep unrelated
+    // downloads, decoded banks and playing sources intact.
+    for (const key of this.banks.jobs.keys()) {
+      const disabled = CARS.has(key) ? !a.mix.rivals : !a.mix.crowd || WORDS.has(key) && !this.spoken;
+      if (disabled) this.banks.cancel(key);
     }
     // Results keep the gameplay bus open for the flag and applause.
     // Keep their tails, but never start new calls or keep loops running there.
@@ -276,7 +276,7 @@ export class TracksideRecordings {
         }
       }
     }
-    if (!this.spoken || a._radioDuckActive) return;
+    if (!this.spoken || a._radioDuckActive || a._activeRadioVoiceSrc) return;
     if (!danger && t < this.speakAt && (kind !== "flag" || this.shots.some(v => v.on && v.words))) return;
     const pa = BOOTH[kind], post = POST[kind], ids = pa || post || FAN[kind];
     if (!ids || pa && !this.race) return;
@@ -285,6 +285,15 @@ export class TracksideRecordings {
     } else if (!closestPlace(this.places, ear, pos, !!pa, pa ? 125 : 49, p)) return;
     const clip = this.pick(ids);
     if (!clip || t - (this.last.get(clip.id) ?? -60) < (post ? 8 : 25)) return;
+    // A parked microphone can hear a complete fan remark. Don't start
+    // one if a moving listener will already be outside the stand by the
+    // final word. The nearby unvoiced reaction still belongs to this pass.
+    const velocity = this.listenerVelocity;
+    if (!pa && !post && valid(velocity)) {
+      const end = clip.duration + .27 + distance(ear, p) / 343;
+      if (Math.hypot(ear.x + end * velocity.x - p.x, ear.y + end * velocity.y - p.y,
+        ear.z + end * velocity.z - p.z) > 50) return;
+    }
     this.stopSpeech();
     this.shot(clip, p, t, 1, true, !!pa, danger);
     this.speakAt = t + clip.duration + (pa ? 3 : 5);
@@ -362,6 +371,6 @@ export class TracksideRecordings {
       this.rivals.update(this, list, camera, t, wet);
     }
     if (this.audio.mix.crowd) this.crowd(t);
-    this.duck(this.audio._radioDuckActive);
+    this.duck(this.audio._radioDuckActive || !!this.audio._activeRadioVoiceSrc);
   }
 }

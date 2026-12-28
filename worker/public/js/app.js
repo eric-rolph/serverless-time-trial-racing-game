@@ -99,7 +99,7 @@ import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
 import {
   buildCrowdZones, makeStandHit, makeCrashGrade, probeCrowd, gradeCrash, fireChance, GRADE,
-  EscalatingCooldown, HeldValue, NearMissWatch,
+  EscalatingCooldown, HeldValue, NearMissWatch, finishReaction, lapReaction,
 } from "./crowd-react.js";
 import { WreckWatch, HELP, giveUpAfter, rolloverWait } from "./incidents.js";
 import { Aftermath, SESSION_OVER, heatAt, keepAway } from "./aftermath.js";
@@ -4007,6 +4007,7 @@ function recordLastRaceSector(lapMs) {
 }
 function onRaceFlag({ place, lapsDown, lapMs }) {
   if (!_crowdReact.flag) audio.trackside.event("flag", car.position);
+  finishReaction(audio, car.position, place);
   _crowdReact.flag = true;
   raceTiming.lap(lapMs);
   if (lapMs > 0) recordLastRaceSector(lapMs);
@@ -4038,11 +4039,6 @@ function onAIRaceFinished(standings, red = false) {
   const penSec = myRow?.penaltySec ?? 0;
   const myPos = myRow?.pos ?? 1, out = Boolean(myRow?.retired);
   if (out) setStatus("");
-  // Result-scaled finish reaction: a win erupts (horn + chant), a podium cheers, the rest applaud
-  if (out) audio.triggerCrowdCheer?.("finish", 0.4, 0);
-  else if (myPos === 1) audio.triggerCrowdCheer?.("finish", 1.3, 0);
-  else if (myPos <= 3) audio.triggerCrowdCheer?.("beat_ghost", 1.0, 0);
-  else audio.triggerCrowdCheer?.("finish", Math.max(0.4, 0.75 - 0.03 * (myPos - 4)), 0);
   _clCheck.win = myPos === 1 && !out;
   _clCheck.pos = myPos;
   if (!after.out.solemn) crowdLife?.notify?.("checkered", _clCheck);
@@ -7808,17 +7804,11 @@ async function onLapComplete() {
     aiRace.stepQualifyingTower?.(0, 1.0, lastMs);
     renderRaceTower(true);
   }
-  const beatRivalGhost = Boolean(!rescueTouched && sessionGhost && sessionGhost.lapTicks > 0 && lapTicks < sessionGhost.lapTicks);
-  const beatOwnGhost = Boolean(!rescueTouched && !sessionGhost && ghost && ghost.lapTicks > 0 && lapTicks < ghost.lapTicks);
-  let finishCheerKind = "finish";
-  if (beatRivalGhost) {
-    finishCheerKind = sessionGhostRank === 1 ? "record" : "beat_ghost";
-  } else if (beatOwnGhost) {
-    finishCheerKind = "beat_ghost";
-  } else if (isPB) {
-    finishCheerKind = "pb";
-  }
-  audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15 : finishCheerKind === "beat_ghost" ? 1.05 : finishCheerKind === "pb" ? 0.9 : 0.6, 0, car.position);
+  const finishCheerKind = lapReaction(clean, lapTicks, sessionGhost, sessionGhostRank, ghost, isPB);
+  const beatOwnGhost = !sessionGhost && finishCheerKind === "beat_ghost";
+  const beatRivalGhost = !!sessionGhost && (finishCheerKind === "beat_ghost" || finishCheerKind === "record");
+  if (finishCheerKind) audio.triggerCrowdCheer?.(finishCheerKind, finishCheerKind === "record" ? 1.15
+    : finishCheerKind === "beat_ghost" ? 1.05 : finishCheerKind === "pb" ? .9 : .6, 0, car.position);
   const tier = earnedTier(lastMs);
   const welcome = clean && !qualifyingForRace && !freeRun && !drill && !after.out.end && !after.out.solemn && !carGivenUp
     ? keepPortrait({ tier, ms: lastMs, gold: medalTargets?.gold, improved: isPB && priorBestMs !== null,
@@ -10155,7 +10145,7 @@ function drawRaceReplayFrame(now, dtMs) {
     const heardDt = rv.timeSec - rv.micTime;
     const continuous = heardDt > .0005 && heardDt < .25 && Math.abs(heardDt - dtSec * rv.rate) < .01;
     if (continuous) _rrMicVel.subVectors(camera.position, _rrMicPrev).multiplyScalar(1 / heardDt);
-    if (!continuous || _rrMicVel.lengthSq() > 150 * 150) {
+    if (wasSnapFrame || camera.userData.tvDidCut || !continuous || _rrMicVel.lengthSq() > 150 * 150) {
       _rrMicVel.set(0, 0, 0);
       audio.trackside.clear();
     }
@@ -11404,7 +11394,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     stepParkedCarFire(dtSec, curr.speed || 0);
     stepWreckWatch(dtSec);
   }
-  if (_hasCamPrev && dtSec > 0.0005 && dtSec < 0.25) {
+  const micCut = wasSnapFrame || camera.userData.tvDidCut || glanceSnapped || sceneCut;
+  if (!micCut && _hasCamPrev && dtSec > 0.0005 && dtSec < 0.25) {
     const invDt = 1 / dtSec;
     const vx = (camera.position.x - _camPrevPos.x) * invDt;
     const vy = (camera.position.y - _camPrevPos.y) * invDt;
@@ -11414,6 +11405,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else {
     _camVel.set(0, 0, 0);
   }
+  if (micCut) audio.trackside.rivals.resetApproach();
+  audio.trackside.listenerVelocity = _camVel;
   _camPrevPos.copy(camera.position);
   _hasCamPrev = true;
   const audioCamRight = setTvMicRight(cameraMode);
