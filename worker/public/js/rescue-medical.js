@@ -408,9 +408,7 @@ export class MedicalStage {
     Object.assign(this.at, this.home); this._set = 0;
     const shot = this.shots[this.k], r = shot.play(this) || {};
     this.d = r.d ?? shot.d ?? 8; this.shot = r; r.name = shot.name;
-    // A pair of hands on the helmet already carries its weight during
-    // the assessment. Keep that support through the cut into the lift.
-    this.room.steadyHands = !!r.steadyHands || this.people.some(p => p.used && p.onCar);
+    this.room.steadyHands = !!r.steadyHands;
     for (let k = 0; k < this.each.length; k++) this.each[k](0, 1e-3);
     if (!this.hidden) this.warmDriver(3); // he sits or lies as this shot wants him before anybody reaches for him
     if (this.lain) this._bedFrame();

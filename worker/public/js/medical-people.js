@@ -238,14 +238,17 @@ export class Person {
     const at = this.lookFn?.();
     this.looking = !!at;
     if (at) { this.sight[0] = at[0]; this.sight[1] = at[1]; this.sight[2] = at[2]; }
-    this.balance = this.looking && !room.steadyHands;
-    if (room.steadyHands) this._look(P, dt, snap, true);
+    // The rescuer kneeling on the sidepod already has the helmet
+    // in both hands. Others can still bend freely to remove the wheel.
+    const carrying = room.steadyHands || this.onCar;
+    this.balance = this.looking && !carrying;
+    if (carrying) this._look(P, dt, snap, true);
     // hands
     for (const h of this.hands) { const g = h.fn?.(); h.on = !!g; if (g) { h.at[0] = g[0]; h.at[1] = g[1]; h.at[2] = g[2]; } }
     this._reach(dt, room, snap);
     // Free of the load, the head can compensate for the final bend
     // over the halo. In either case the eyes finish on the moving target.
-    if (!room.steadyHands) this._look(P, dt, snap, false);
+    if (!carrying) this._look(P, dt, snap, false);
     const Q = this.ik; Q.set(P);
     for (let i = 0; i < 2; i++) {
       const h = this.hands[i], A = ARMS[i];
