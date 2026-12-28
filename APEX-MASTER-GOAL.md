@@ -1750,6 +1750,52 @@ Do not conceal limitations to create an impression of progress.
 
 Continue improving the project while meaningful authorized work remains available.
 
+## AUDIT REQUIREMENTS AND RELEASE EVIDENCE
+
+Use the [Apex quality scorecard](APEX-QUALITY-SCORECARD.md) as the shared index for the backlog, benchmarks, verification matrix and known issues. These requirements extend all 30 disciplines and five signature capabilities. Preserve existing commitments, including the audio handoff and the order of the invitation work.
+
+### A. Keep one record of progress
+
+Give each requirement and defect a stable ID. Link its owner, status, acceptance criteria, evidence, remaining work and next test. Distinguish work in a branch, merged changes, deployed builds and verified behavior. Reconcile stale checklists against current evidence after each release. Preserve previous measurements and reopen regressions. Record unsupported claims as unverified.
+
+### B. Verify what people actually perceive
+
+Recruit experienced racers, real drivers where available, wheel and controller users, beginners, headphone listeners and owners of older PCs with their consent. Keep anonymized human results separate from simulated reviews and automated detectors. Record equipment, conditions, sample sizes, misses and disagreements. Use randomized, level-matched trials for grip localization with and without competing radio, engine and traffic sounds. Apply the listening thresholds in the scorecard. Track prepared, packaged, event-mapped and audibly confirmed recording IDs separately. Explain exclusions.
+
+### C. Maintain a permanent reference suite
+
+Freeze a stock AR-01 configuration and reproducible layouts for high speed, low-speed technical corners, elevation, street-style racing, heavy braking, mixed surfaces, wet running and maximum rendering load. Record seeds, generator and physics versions, layout hashes, conditions, inputs, cameras and reference laps. Run the relevant cases after significant changes. Retain old fixtures and justify any rebaseline.
+
+### D. Test endurance and recovery
+
+Measure at 30, 60 and 120 minutes across continuous driving, repeated races, multiplayer rematches, crashes, rescues and long replays. Track frame spikes, garbage collection, retained memory, audio voices, GPU resources, disconnects and state divergence. Verify recovery after teardown and restart. Investigate sustained growth or degradation and keep reproducible failures.
+
+### E. Validate physical controls and target performance
+
+Test entry-level, belt-driven and direct-drive wheels, varied pedals, controllers and keyboards. Measure steering response, dead zones, clipping, oscillation, onset and recovery of grip feedback and physical input-to-display delay. Record device, driver, calibration, settings and driver impressions.
+
+Establish per-system budgets for the main thread, physics, rendering, audio, characters and memory. Profile shader preparation, cold starts and long frames. Automate regression checks. Report native and adaptive results separately. Require repeatable native 1080p runs on the specified i7-4790K and GTX 1080 with full physics, at least 60 sustained FPS and 1% lows of at least 50 FPS. Report the slowest 1% separately from frame-time percentiles. Older checks alone cannot certify this target.
+
+### F. Budget downloads and loading
+
+Set and enforce measured budgets for first-load bytes, time to driving, decoded audio memory, GPU memory and streaming stalls. Compare cold and warm caches, constrained connections, interrupted downloads, offline starts and updates. Stage optional banks and verify fallbacks. Record cache invalidation and recovery behavior.
+
+### G. Test long-term enjoyment
+
+Evaluate persistent driver records, personal best histories, championship rivalries, driver and team identities, custom seasons, weekly challenges, historic results, community competitions, shareable seeds and personalized training. Track voluntary return, mastery and repeated-session feedback in consenting playtests. Verify save compatibility, recovery and fairness across updates.
+
+### H. Screen generated tracks at scale
+
+Evaluate thousands of reproducible seeds across generator versions. Measure corner and speed distributions, overtaking opportunities, braking diversity, alternate lines, pit safety, AI completion, first-lap incidents, elevation continuity, visual identity and similarity to earlier layouts. Define acceptance limits before promotion. Keep rejected seeds and reasons. Have drivers review representative examples and outliers for enjoyment.
+
+### I. Measure real multiplayer conditions
+
+Separate local response, remote car latency, prediction error, visible corrections and contact agreement. Compare controlled network simulations with separate machines on LAN and real long-distance routes. Exercise jitter, loss, reconnects, starts, crowded collisions, pit stops and rematches. Verify finish order and replay agreement. Test hosted links and direct invitations independently, including consent, expiry, local QR generation, manual fallback and offline LAN.
+
+### J. Reconcile parallel work safely
+
+Periodically inventory worktrees and branches read-only. Record ownership, base revision, unique changes, duplicate or superseded experiments, integration dependencies, conflicts and disk use. Review combined changes against the same reference cases. Coordinate with active owners. Obtain authorization before cleanup and preserve unmerged work.
+
 ## ULTIMATE STANDARD OF SUCCESS
 
 The ultimate objective is an exceptionally polished, believable, technically sophisticated, immersive and enjoyable racing simulator that experienced simulation racers, professional developers, motorsport specialists and demanding independent critics would consider genuinely competitive with the best racing simulations available.
