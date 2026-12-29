@@ -114,7 +114,7 @@ class LoadMeter {
   /** Nothing tells a page that a script hangs. */
   _wait() {
     clearTimeout(this.waiting);
-    if (STEPS[this.estimate.step]?.[0] === "code") this.waiting = setTimeout(() => {
+    if (!this.halted && STEPS[this.estimate.step]?.[0] === "code") this.waiting = setTimeout(() => {
       this._say("Your connection is slow. Still waiting for the game.", "info");
       this._offer();
     }, NO_NEWS);
@@ -225,6 +225,7 @@ class LoadMeter {
   /** Loading has failed: the bar stays where it is, unless another step begins after all. */
   stop() {
     if (this.over || this.halted) return;
+    clearTimeout(this.waiting);
     const now = performance.now(), c = this.curve;
     c.from = c.aim = c.slow = c.value(now); c.at = now;
     this.halted = true;
