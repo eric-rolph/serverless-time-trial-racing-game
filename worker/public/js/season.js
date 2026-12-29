@@ -153,14 +153,15 @@ export class Season {
     for (const id in hurt) if (--hurt[id] <= 0) delete hurt[id];
   }
 
-  /** Three things to aim for in the next race. `gridPlace` as far as it is known. */
-  goals(gridPlace = null) {
-    const table = this._table(), me = table.findIndex((r) => r.id === ME);
-    const near = (table[me - 1] ?? table[me + 1])?.id;
-    const target = near && near !== ME ? near : this.field()[Math.min(3, this.field().length - 1)];
+  /** Pick a nearby championship rival who will start this race, including reserves. */
+  goals(gridPlace = null, rivals = pickCast(7, this.playerTeamId, this.absent()).map(p => p.id)) {
+    const table = this._table().filter(r => r.isPlayer || rivals.includes(r.id));
+    const me = table.findIndex(r => r.isPlayer);
+    const target = this.goal?.type === "beat" && rivals.includes(this.goal.rival) ? this.goal.rival
+      : (table[me - 1] ?? table[me + 1])?.id ?? rivals[0];
     const place = Math.max(1, (gridPlace ?? 5) - 1);
     return [
-      { type: "beat", rival: target, text: `Finish ahead of ${this._who(target).name}` },
+      ...(target ? [{ type: "beat", rival: target, text: `Finish ahead of ${this._who(target).name}` }] : []),
       { type: "clean", text: "Finish without touching another car" },
       { type: "gain", place, text: gridPlace === 1 ? "Win from first place" : `Finish higher than you start${gridPlace ? `, P${place} or better` : ""}` },
     ];
@@ -169,6 +170,14 @@ export class Season {
   setGoal(goal) {
     this.goal = goal && ["beat", "clean", "gain"].includes(goal.type) ? { ...goal } : null;
     return this.goal;
+  }
+
+  /** A withdrawn opponent cancels the goal. Only the player can choose another. */
+  checkGoal(rivals) {
+    if (this.goal?.type !== "beat" || rivals.includes(this.goal.rival)) return "";
+    const name = driverId(this.goal.rival) ? this._who(this.goal.rival).name : "Your rival";
+    this.goal = null;
+    return `Goal cleared. ${name} is not on this grid.`;
   }
 
   /** May a race on this circuit still count? */
@@ -212,6 +221,7 @@ export class Season {
     for (const id in d.heat) d.heat[id] = Math.round(d.heat[id] * 60) / 100;
     for (const id in fights ?? {}) if (this._who(id)) d.heat[id] = Math.min(99, Math.round(((d.heat[id] ?? 0) + fights[id].sec / 20 + fights[id].swaps * 1.5) * 100) / 100);
 
+    const goalNotice = this.checkGoal(order.filter(r => !r.isPlayer).map(r => r.id));
     const g = this.goal;
     let goal = null;
     if (g && mine) {
@@ -238,7 +248,7 @@ export class Season {
     this._advanceAbsences();
     for (const r of order) if (!r.isPlayer && r.hurt >= 3) d.hurt[r.id] = Math.max(d.hurt[r.id] ?? 0, r.hurt === 3 ? 3 : 999);
     this._save();
-    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, beaten, lostTo, rival: this.rival(), view: this.view() };
+    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, goalNotice, beaten, lostTo, rival: this.rival(), view: this.view() };
   }
 
   /** The driver the player has fought most lately: { id, code, name, ahead, behind }, or null when nobody stands out yet. */

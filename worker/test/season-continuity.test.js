@@ -22,6 +22,72 @@ function startWithInjury(s, injured, hurt) {
   })) });
 }
 
+describe("goals for the next race", () => {
+  const grid = (s, size) => pickCast(size - 1, s.playerTeamId, s.absent()).map(p => p.id);
+  const rows = ids => ids.map((id, i) => ({ id, pos: i + 1, isPlayer: id === "player", gridSlot: i }));
+  const second = s => s.record({ period: 60, rows: rows(["alvarez", "player", ...s.field().filter(id => id !== "alvarez")]) });
+
+  it.each([[4, "brenner"], [6, "brenner"], [8, "alvarez"]])("offers an entrant on a %i-car grid after reload", (size, rival) => {
+    const disk = storage();
+    second(new Season({ storage: disk }));
+    const s = new Season({ storage: disk }), entrants = grid(s, size);
+    const goal = s.setGoal(s.goals(null, entrants)[0]);
+    expect(goal.rival).toBe(rival);
+    expect(entrants).toContain(rival);
+    expect(s.record({ period: 61, rows: rows(["player", ...entrants]) }).goal.done).toBe(true);
+    expect(new Season({ storage: disk }).view().goalsDone).toBe(1);
+  });
+
+  it("keeps a selected rival through qualifying until the rival leaves the grid", () => {
+    const s = new Season({ storage: storage() });
+    second(s);
+    const selected = s.setGoal(s.goals(null, grid(s, 4))[0]);
+    expect(s.checkGoal(grid(s, 8))).toBe("");
+    expect(s.goals(2, grid(s, 8))[0]).toEqual(selected);
+    s.playerTeamId = "kronos";
+    expect(s.checkGoal(grid(s, 8))).toContain("Brenner");
+    expect(s.goal).toBeNull();
+    expect(s.goals()[0].rival).not.toBe(selected.rival);
+    expect(s.goals(null, []).map(g => g.type)).toEqual(["clean", "gain"]);
+  });
+
+  it("distinguishes an absent regular from a rival who actually beat the player", () => {
+    const s = new Season({ storage: storage() });
+    second(s);
+    const goal = s.setGoal(s.goals()[0]);
+    const win = s.record({ period: 61, rows: rows(["player", ...grid(s, 4)]) });
+    expect(s.data.rounds[1].out).toContain("alvarez");
+    expect(win.goal).toBeNull();
+    expect(win.goalNotice).toContain("Alvarez");
+    s.setGoal(goal);
+    expect(s.record({ period: 62, rows: rows(["alvarez", "player"]) }).goal.done).toBe(false);
+  });
+
+  it("uses actual starters for goals, excluding injury absences and unfilled seats", () => {
+    const s = new Season({ storage: storage() });
+    startWithInjury(s, "brenner", 3);
+    expect(s.goals()[0].rival).not.toBe("brenner");
+    const selected = s.setGoal(s.goals(null, ["wilczur"])[0]);
+    s.open({ period: 62 });
+    expect(s.data.rounds[1].ids).toContain("wilczur");
+    expect(s.goal).toEqual(selected);
+    const result = s.record({ period: 62, rows: rows(["player", "alvarez", "fraser", "sato"]) });
+    expect(result.goal).toBeNull();
+    expect(result.goalNotice).toContain("Wilczur");
+    expect(result.view.goalsDone).toBe(0);
+    expect(s.goal).toBeNull();
+  });
+
+  it.each(["clean", "gain"])("keeps the %s goal through a grid change", type => {
+    const s = new Season({ storage: storage() });
+    s.setGoal(s.goals(4).find(g => g.type === type));
+    expect(s.checkGoal(grid(s, 4))).toBe("");
+    const order = rows(["player", ...grid(s, 4)]);
+    [order[0].gridSlot, order[3].gridSlot] = [3, 0];
+    expect(s.record({ period: 61, rows: order }).goal).toMatchObject({ type, done: true });
+  });
+});
+
 describe("a season across sessions", () => {
   it("uses the team on the starting grid when the paint selected in the menus differs", () => {
     const disk = storage(), s = new Season({ storage: disk, playerTeamId: "valenza" });
