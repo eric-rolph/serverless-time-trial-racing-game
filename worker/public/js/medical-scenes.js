@@ -1466,7 +1466,13 @@ function noAnswer(S, k) {
   const awake = k.kind === "carried"; S.dSeat({ bare: true, awake }); const m = S.m;
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), f1 = S.who("f1", "FIRE");
   if (!awake && (k.trapped || highSide(S))) supportCut(S, aid);
-  else holdsHead(S, aid);
+  else if (!awake) {
+    // With the head down the near sleeve has to pass above the rim.
+    // Take the shell higher at the ear and crown, then follow it into
+    // the usual hold as the head comes upright.
+    holdsHead(S, aid).both(S.on(AT.HEAD, 0.169, 0.140, -0.005), S.on(AT.HEAD, 0.046, 0.254, 0.071), 0, "FLAT");
+    S.do(0.35, () => aid.both(S.on(AT.HEAD, 0.170, 0.080, 0), S.on(AT.HEAD, 0.050, 0.230, 0.059), 0.85, "FLAT"));
+  } else holdsHead(S, aid);
   if (awake) { S.actor.lap(0); m.lookFree(8); } else m.tilt.to(S.side * -0.16, 0);
   S.do(0.3, () => { m.tilt.to(0, 1.6); S.dLook(AT.CAR, 0, 0.50, 3, 2.2); }); // the head is brought into line
   doc.at(0.92, 0.24, TO_CAR).pose("LEAN_FAR", 0, { SB: 0.86 })
