@@ -12,6 +12,8 @@ The 120 optional recordings use six banks totalling 2,005,632 bytes. With full r
 
 ## Two cars within earshot
 
+When the driver requests gaps, the caption includes both available intervals. Previously the recording could say “6.5 behind” while the text left that car out. Automatic warnings still require a threat.
+
 A timing report gets 6.8 seconds. For example, a 5.6 second gap ahead and 6.5 behind needed 6.848 seconds of recorded speech. That left the driver with the fallback voice. The same readings now take 6.418 seconds. The 1.4 and 2.3 second pair went from 6.233 to 5.803 seconds. The much longer 24.5 and 23.7 second pair still falls back as a whole.
 
 A click in the original “Gap ahead” take sounded like a second radio opening. The [packer](../tools/pack_advice.py) moves the start past that click without changing any bank bytes or adjacent cuts. Only a report containing both intervals skips the added 26 ms between parts of a number. The [player](../worker/public/js/advice-recordings.js) removes at most 16 ms of quiet tail at these joins after checking both channels. The pauses before the next heading and after complete readings remain. Pit loss, tyre temperatures and single intervals keep their pacing.
