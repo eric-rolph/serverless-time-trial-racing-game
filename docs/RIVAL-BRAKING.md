@@ -109,3 +109,47 @@ shader effects and rendered camera checks.
 Keep the 7.5 cm adjustment scoped to wet inside following. Test separating
 a rear lane reservation from genuine overlap before changing late braking.
 Retest these two grids, player protection, emergency limits and passing.
+
+### Rechecking the rear lane reservation
+
+Run `node tools/rival-yields.mjs NEW.json rear` from the checkout root
+through the shared queue. This optional group repeats 902633 Pro 1589 and
+Club 7462 on both surfaces. The original groups remain unchanged. To
+compare with `3a63629`, run the same updated tool by absolute path with
+that checkout as the working directory and use a second output file.
+
+The leader still reserves the lane until the rival falls 6.7 m behind.
+In rain, the defensive late-braking allowance tapers over the final 0.2 m.
+At the existing 2 m/s limit, a driver covers that much extra distance in
+one 100 ms control interval. A second rival alongside still demands the
+full allowance. Direct player, stopped obstacle and dry rules stay intact.
+
+| Wet grid | Contested reversals | All reversals | Repeated braking | Clear swaps |
+|---|---:|---:|---:|---:|
+| 902633 Pro 1589 | 86 → 81 | 104 → 84 | 13 → 6 | 1 → 2 |
+| 902633 Club 7462 | 118 → 33 | 257 → 112 | 39 → 22 | 2 → 2 |
+| 64 earlier starts | 892 → 339 | 2,071 → 984 | 651 → 513 | 172 → 165 |
+| Eight fresh starts | 124 → 129 | 434 → 424 | 127 → 130 | 23 → 26 |
+
+Club 7462 is included in the 64. All 448 rivals finished in both runs.
+Six contacts on each side involved the same pairs. One rose from 4.7064
+to 4.7229 m/s. Recorded passes fell from 201 to 190. Of the 64 grids, 16
+improved on contested reversals, 43 tied and five worsened. Across the
+eight 902633 starts that count fell from 251 to 109. Ten dry results and
+20 short stock player input replays matched exactly.
+
+The fresh starts visit 902633, GP, 902648, 916937, Club, 902649, 916938
+and 902650 in order. Start at seed 24071 and add 37 per track, cycling
+Club, Rookie, Alien and Pro. All 56 finished, passes rose from 32 to 37
+and contacts fell from one to zero. On Pro 24330 the contested count rose
+from 97 to 104. Fifteen reversals coincided with the lane limit switching
+as `onLine` changed. The lane stayed blocked throughout those transitions.
+The late-braking target changed by less than 0.007 m/s per transition,
+but the final target jumped by 0.60–0.83 m/s. Retest that limit separately.
+
+In the 64 earlier starts, same-lane samples below 4.9 m rose from 3,643
+to 3,792. Below 4 m both recorded 396. Ten paired wet races covering
+every increase below 4.9 m produced 161 → 139 swept collision-box
+intervals. Both builds still show a wheel intersection in the CPU mesh
+check at GP 7484, tick 12655. Check moving views and human traffic before
+drawing conclusions about visible clearance or passing quality.

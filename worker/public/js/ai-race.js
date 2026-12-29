@@ -69,6 +69,7 @@ export const RIVAL_HEAR_M = 350;
 const PLAYER = -1, NOBODY = -2;       // stand in for the index of a rival
 const TOW_FAR = 75;                   // m behind another car where its tow begins
 const CONTROL_SEC = 0.1;              // a driver works towards the speed he wants this far ahead
+const LATE_GAIN = 2;                  // m/s extra before braking for the same apex
 const PIT_GAP = 7.6;                   // m from the middle of one car to the middle of the next in the pit lane (the boxes are hardly further apart)
 const PIT_PATIENCE = 6;                // s behind somebody who does not move before a rival drives round him
 const PIT_BRAKE = 9.5, PIT_RESPONSE = 4.5; // m/s² when approaching a stop, speed controller gain in 1/s
@@ -840,6 +841,7 @@ export class AIRaceManager {
       dirtyAir: 0,
       sideBlockedL: false,
       sideBlockedR: false,
+      lateBrakeShare: 0,
       squeezeLat: 0,
       hasSqueeze: false,
       evadeLat: 0,
@@ -3485,6 +3487,7 @@ export class AIRaceManager {
       obs.dirtyAir = 0;
       obs.sideBlockedL = false;
       obs.sideBlockedR = false;
+      obs.lateBrakeShare = 0;
       obs.squeezeLat = desiredLat;
       obs.hasSqueeze = false;
       obs.evadeLat = desiredLat;
@@ -3715,7 +3718,7 @@ export class AIRaceManager {
       // Brakes later than on his own, down to the same speed at the slowest point
       if (c.late > 0) {
         const left = wrapS(this.geom.cumS[c.apex[sample.idx]] - c.s, totalLen);
-        if (left < 150) targetV = Math.min(targetV + 2, Math.sqrt(targetV * targetV + 2 * c.late * brakeAccel(c.v, this.wet) * left));
+        if (left < 150) targetV = Math.min(targetV + LATE_GAIN, Math.sqrt(targetV * targetV + 2 * c.late * brakeAccel(c.v, this.wet) * left));
       }
       if (!onLine || lineDev > 0.9) {
         const lane = this.wet ? this.geom.laneWet : this.geom.laneDry;
@@ -3995,6 +3998,7 @@ export class AIRaceManager {
     const near = isPlayer ? 6.4 : 4.9;
     if (ds < near && ds > -near && (absDLat > 1.5 || Math.abs(ds) < 4.2)) {
       const side = dLat >= 0 ? -1 : 1; // the side of him that we are on
+      obs.lateBrakeShare = 1;
       if (dLat >= 0) obs.sideBlockedL = true; else obs.sideBlockedR = true;
       if (isPlayer && !stuck) {
         // The player owes us nothing. Leave him a car's width, look where he is going, and lift rather than touch.
@@ -4030,7 +4034,13 @@ export class AIRaceManager {
       return;
     }
     // Past him, but not clear of his nose yet: hold the lane
-    if (ds <= -near && ds > -(near + 1.8) && absDLat < env.gapLat + 0.9) {
+    const buffer = 1.8;
+    if (ds <= -near && ds > -(near + buffer) && absDLat < env.gapLat + 0.9) {
+      // Keep the lane reserved. In rain, ease off defensive late braking
+      // over the distance its speed bonus adds in one control interval.
+      const share = this.wet && !isPlayer && !stuck
+        ? Math.min(1, (near + buffer + ds) / (LATE_GAIN * CONTROL_SEC)) : 1;
+      obs.lateBrakeShare = Math.max(obs.lateBrakeShare, share);
       if (dLat > 0) obs.sideBlockedL = true; else obs.sideBlockedR = true;
     }
   }
@@ -4128,7 +4138,7 @@ export class AIRaceManager {
       if (neutral || c.damage > 0.35 || c.shy > 0 || c.slipKind !== 0) return NaN;
       // Under attack himself: battery on the straight, and the last one to brake
       const beside = obs.sideBlockedL || obs.sideBlockedR;
-      if (!env.lap1 && beside) c.late = c.spare * (0.25 + 0.55 * c.nerve) * (this.wet ? 0.6 : 1) * (this._ghostPlayer || obs.hunterIdx !== PLAYER ? 1 : 0.6);
+      if (!env.lap1 && beside) c.late = c.spare * (0.25 + 0.55 * c.nerve) * (this.wet ? 0.6 * obs.lateBrakeShare : 1) * (this._ghostPlayer || obs.hunterIdx !== PLAYER ? 1 : 0.6);
       if ((beside || (obs.hunterDs < c.v * 0.5 && obs.hunterV > c.v - 0.5)) && c.profile.defensiveBias > 0.55 && env.toCorner > 60 && Math.abs(env.kappa) < 0.006 && c.energy > 0.2) c.boostOn = true;
       if (c.atkCool > 0 || oi === NOBODY || (oi === PLAYER && this._peaceSec > 0)) return NaN;
       if (env.toCorner < 60 || Math.abs(env.kappa) > 0.006 || obs.aheadDs > 48 || (env.lap1 && c.totalDist < 350)) return NaN;

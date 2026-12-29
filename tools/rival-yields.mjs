@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 400 Hz closed races. Run in the shared queue from a checkout root.
-// node tools/rival-yields.mjs <new.json> [study|hold|confirm]
+// node tools/rival-yields.mjs <new.json> [study|hold|confirm|rear]
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ const groups = new Map([
   ["confirm", [["gp", "club", "rot-916938"], 361, ["pro", "club"]]],
 ]);
 const [dest, which] = process.argv.slice(2);
-assert.ok(dest && (!which || groups.has(which)), "Supply a new result file and optionally a group");
+assert.ok(dest && (!which || groups.has(which) || which === "rear"), "Supply a new result file and optionally a group");
 
 function measure(name, seed, wet, level) {
   Math.random = seeded(seed * 104729 + 11);
@@ -99,10 +99,18 @@ function measure(name, seed, wet, level) {
 }
 
 const rows = [];
+function pair(group, name, seed, level) {
+  for (const wet of [false, true]) rows.push({ group, ...measure(name, seed, wet, level) });
+}
+// Opt in to both rear-clearance cases without changing the original suite.
+if (which === "rear") {
+  pair(which, "week-902633", 1589, "pro");
+  pair(which, "week-902633", 7462, "club");
+}
 for (const [group, [names, seed, levels]] of groups) {
   if (which && group !== which) continue;
   for (const [i, name] of names.entries()) for (const [j, level] of levels.entries()) {
-    for (const wet of [false, true]) rows.push({ group, ...measure(name, seed + 10 * i + j, wet, level) });
+    pair(group, name, seed + 10 * i + j, level);
   }
 }
 writeFileSync(dest, JSON.stringify(rows, null, 2) + "\n", { flag: "wx" });

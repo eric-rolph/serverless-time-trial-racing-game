@@ -99,6 +99,35 @@ describe("racing room on corner entry", () => {
     expect(cap(middle, 2, 18, false, -1.9)).toBe(18);
   });
 
+  it("keeps the rear lane clear without switching wet braking on and off at its edge", () => {
+    const { race, car } = start(true);
+    Object.assign(car, { s: 400, totalDist: 400, lat: 0, v: 30, vLat: 0, spare: 0.25, nerve: 0.6 });
+    const env = { idx: 0, maxLat: 5.5, turn: 1, kappa: 0.02, cornerNear: true, gapLat: 2.6, caution: 0.6, lap1: false };
+    const initial = { ...race._obsScratch };
+    function defend(gap, id = 1, side = 1, alongside = false) {
+      const obs = Object.assign(race._obsScratch, initial);
+      if (alongside) race._see(car, env, 2, 400, -3 * side, 30, 0, 0, false, 400);
+      race._see(car, env, id, 400 - gap, 2 * side, 30, 0, 0, false, 400 - gap);
+      race._attack(car, env, false, DT);
+      return { late: car.late, blocked: side > 0 ? obs.sideBlockedL : obs.sideBlockedR };
+    }
+    const full = defend(4).late;
+    expect(full).toBeGreaterThan(0);
+    expect(defend(6.7003)).toEqual({ late: 0, blocked: false });
+    for (const side of [-1, 1]) {
+      const edge = defend(6.6998, 1, side);
+      expect(edge.blocked).toBe(true);
+      expect(edge.late).toBeCloseTo(full * 0.001, 7);
+      expect(defend(6.6, 1, side).late).toBeCloseTo(full / 2, 7);
+      expect(defend(6.49, 1, side).late).toBe(full);
+      expect(defend(6.6998, 1, side, true).late).toBe(full);
+    }
+    expect(defend(6.6998, -1)).toEqual(defend(6.4, -1));
+    expect(defend(6.6998, -1).late).toBeGreaterThan(0);
+    race.setWet(false);
+    expect(defend(6.6998)).toEqual(defend(4));
+  });
+
   it.each([false, true])("brakes alongside a rival without repeatedly stabbing the brake (wet %s)", (wet) => {
     const { race, car, step } = start(wet);
     let alongside = 0, braking = 0, reversals = 0, lastTick = -100, lastChange = 0;
