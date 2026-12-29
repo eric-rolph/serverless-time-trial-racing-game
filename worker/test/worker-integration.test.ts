@@ -991,6 +991,28 @@ describe("worker referee end-to-end integration", () => {
     }
   }, 60_000);
 
+  it("refuses a sweep before KV when matching deployment headers describe another layout or stale bytes", async () => {
+    const old = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`;
+    for (const event of [old, "", eventHashHex]) {
+      const track = trackBytes.slice();
+      if (event === eventHashHex) track[track.length - 1] ^= 1;
+      const fetchFn = vi.fn(async (url: string) => {
+        const headers = new Headers();
+        if (event) headers.set("x-event-hash", event);
+        if (url.endsWith("/api/sim/current")) {
+          headers.set("x-sim-hash", simHashHex);
+          return new Response(simBytes.slice().buffer, { headers });
+        }
+        if (!url.endsWith("/api/track/current")) throw new Error("touched storage");
+        headers.set("x-track-hash", trackHashHex);
+        return new Response(track.buffer, { headers });
+      });
+      await expect(sweepPending({ token: "test", workerUrl: "https://referee.test", fetchFn, log: () => {} }))
+        .rejects.toThrow(/before reading the queue/);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("promotes valid queued laps in sweepPending(), rejects invalid/clone entries, and preserves state on KV 500/429", async () => {
     const kvStore = new Map<string, { value: string | Uint8Array; metadata?: unknown; expirationTtl?: number }>();
     let failPutOnPattern: RegExp | null = null;
@@ -1094,6 +1116,18 @@ describe("worker referee end-to-end integration", () => {
         submittedAt: "2026-07-05T00:00:00Z",
       }),
     });
+
+    // A sweeper may overlap a deploy. Other events and unversioned legacy
+    // rows must survive for their own referee, without promoting them here.
+    const pending = JSON.parse(kvStore.get("pending:001")!.value as string);
+    for (const event of [`${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`, undefined]) {
+      const value = JSON.stringify({ ...pending, event });
+      kvStore.set("pending:001", { value });
+      const held = await sweepPending({ token: "test", accountId: "acct", namespaceId: "ns", workerUrl, fetchFn: mockFetch, log: () => {} });
+      expect(held).toMatchObject({ accepted: 0, rejected: 0, deferred: 1 });
+      expect([...kvStore]).toEqual([["pending:001", { value }]]);
+    }
+    kvStore.set("pending:001", { value: JSON.stringify(pending) });
 
     // Same-batch clone under p2Clone
     const sig2 = await signTagged(p2Clone.priv, SIGNING_DOMAIN_TAG, cleanLapRaw);
