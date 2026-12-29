@@ -234,6 +234,19 @@ static void test_barriers( void )
 	CHECK( parked, "and the wreck does not stay buried in it" );
 	CHECK( level, "a head-on hit does not launch the car" );
 
+	// Perimeter Armco with a catch mesh in front of the seats.
+	// The posts can fold, but the cabin must stay on the approach side of an intact fence.
+	SimWorldCollider fence = wall( SIM_COLLIDER_ARMCO_RAIL );
+	fence.half[1] = 1.66f;
+	fence.pos[1] = fence.half[1];
+	fence.deform_max = 0.80f;
+	Crash fast = crash( 90.0f, &fence, 1u, 800 );
+	printf( "catch mesh %.1f m/s: %.1f g over 10 ms, nose %.2f m, rebound %.2f\n",
+			(double)fast.v_in, (double)fast.g10, (double)fast.max_x, (double)fast.rebound );
+	CHECK( fast.v_in > 85.0f && fast.max_x < 2.2f + fence.half[0], "the cabin cannot cross the rail during crush" );
+	CHECK( fast.rebound < 4.0f && fast.end_x < 0.9f, "the cabin is not thrown back or left in the mesh" );
+	CHECK( fast.hash == crash( 90.0f, &fence, 1u, 800 ).hash, "high-energy containment replays exactly" );
+
 	// The same speed at 15 degrees.
 	SimWorldCollider w = wall( SIM_COLLIDER_CONCRETE_WALL );
 	const float a = 75.0f * 0.0174532925f; // the wall's normal, turned from the car's path

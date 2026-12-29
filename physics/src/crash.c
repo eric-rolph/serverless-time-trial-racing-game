@@ -1261,8 +1261,44 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 	return j;
 }
 
+// A folding rail can run out of stroke with the car still closing. At a joint that
+// would put the cabin on the back of the next panel and reverse the contact normal.
+// Spend the remaining normal kinetic energy over the distance to the rail face.
+// Count the work the crush solver already did, including adjacent panels. A central
+// impulse cannot spin the car, add bounce or take away speed along the fence.
+static void sRailSupport( CarNow* car, const CarHit* h, b3Vec3 incoming )
+{
+	const SimColliderRuntime* e = h->e;
+	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable || b3AbsFloat( h->n.y ) > 0.5f )
+	{
+		return;
+	}
+	int axis = e->half.x < e->half.z ? 0 : 2;
+	b3Vec3 n = e->axis[axis];
+	float face = b3Dot( n, h->n );
+	if ( b3AbsFloat( face ) < 0.5f )
+	{
+		return; // an exposed end, not the side of the barrier
+	}
+	n = face < 0.0f ? b3MulSV( -1.0f, n ) : n;
+	float before = -b3Dot( incoming, n );
+	float closing = -b3Dot( car->v, n );
+	if ( before <= 0.0f || closing <= 0.0f )
+	{
+		return;
+	}
+	float half = axis == 0 ? e->half.x : e->half.z;
+	float left = b3Dot( b3Sub( car->com, e->pos ), n ) - half;
+	float limit = left > 0.0f ? b3MaxFloat( 0.0f, before - before * before * SIM_DT / ( 2.0f * left ) ) : 0.0f;
+	if ( closing > limit )
+	{
+		sPushCarAt( car, b3MulSV( car->mass * ( closing - limit ), n ), car->com );
+	}
+}
+
 static void sSolveHits( CrashWorld* c, CarNow* car, const CarHit* hits, int count, SimImpactSink* sink )
 {
+	b3Vec3 incoming = car->v;
 	float done[SIM_MAX_CRUSH];
 	for ( int i = 0; i < count; ++i )
 	{
@@ -1281,6 +1317,10 @@ static void sSolveHits( CrashWorld* c, CarNow* car, const CarHit* hits, int coun
 			}
 		}
 		done[i] = sSolveHit( c, car, &hits[i], hits[i].width / ( hits[i].width + ahead ), used, sink );
+	}
+	for ( int i = 0; i < count; ++i )
+	{
+		sRailSupport( car, &hits[i], incoming );
 	}
 }
 
