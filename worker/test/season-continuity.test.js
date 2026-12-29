@@ -89,6 +89,81 @@ describe("goals for the next race", () => {
 });
 
 describe("a season across sessions", () => {
+  it("scores the grid in progress before closing it and leaves the next circuit all three tries", () => {
+    const disk = storage(), s = new Season({ storage: disk });
+    const rows = ["player", ...s.field()].map((id, i) => ({ id, pos: i + 1, isPlayer: !i }));
+    s.open({ period: 60, circuit: "Club" });
+    s.checkRotation(60);
+    const result = s.record({ rows, livePeriod: 61 });
+    expect(result).toMatchObject({ counted: true, triesLeft: 0, points: 25, round: 1 });
+    expect(result.view.notice).toContain("round has closed");
+    const saved = disk.getItem(SEASON_KEY);
+    expect(s.record({ rows })).toBeNull();
+    const parked = new Season({ storage: disk });
+    parked.open({ period: 60, circuit: "Club" });
+    parked.checkRotation(61);
+    expect(parked.record({ rows, livePeriod: 61 })).toBeNull();
+    expect(disk.getItem(SEASON_KEY)).toBe(saved);
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe(saved);
+    const next = new Season({ storage: disk }).open({ period: 61, circuit: "Grand Prix" });
+    expect(next).toMatchObject({ notice: "", round: 2, triesLeft: 3 });
+    expect(next.rounds[0]).toMatchObject({ circuit: "Club", tries: 1, points: 25 });
+    expect(next.rounds[1]).toMatchObject({ circuit: "Grand Prix", state: "open" });
+  });
+
+  it("warns before reload when a crossing finish could only be kept in memory", () => {
+    const disk = storage(), s = new Season({ storage: disk });
+    finish(s, 60, 3);
+    const before = disk.getItem(SEASON_KEY);
+    disk.setItem = () => { throw Error("quota"); };
+    const rows = ["player", ...s.field()].map((id, i) => ({ id, pos: i + 1, isPlayer: !i }));
+    const race = s.record({ rows, livePeriod: 61 });
+    expect(race.view.notice).toMatch(/Reloading will lose unsaved results.*only in this tab/);
+    expect(race.points).toBe(25);
+    expect(s.record({ rows })).toBeNull();
+    expect(disk.getItem(SEASON_KEY)).toBe(before);
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe(before);
+    expect(new Season({ storage: disk }).view().rounds[0].points).toBe(15);
+  });
+
+  it.each([59, 60, 61])("keeps a later classification and injury intact on a stale return to period %i", period => {
+    const disk = storage(), active = new Season({ storage: disk });
+    finish(active, 60, 3);
+    active.record({ period: 62, circuit: "Grand Prix", rows: ["player", ...active.field()].map((id, i) => ({
+      id, pos: i + 1, isPlayer: !i, retired: id === "brenner", hurt: id === "brenner" ? 3 : 0,
+    })) });
+    const saved = disk.getItem(SEASON_KEY), s = new Season({ storage: disk });
+    const view = s.open({ period, circuit: "Stale" });
+    expect(view).toMatchObject({ snapshot: true, round: 3, triesLeft: 0 });
+    expect(view.notice).toContain("round has closed");
+    expect(view.table).toEqual(active.view().table);
+    s.setGoal({ type: "clean" });
+    expect(finish(s, period, 1, true)).toBeNull();
+    expect(s.data).toEqual(active.data);
+    expect(s.data.hurt.brenner).toBe(3);
+    expect(disk.getItem(SEASON_KEY)).toBe(saved);
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe(saved);
+    expect(s.open({ period: 62, circuit: "Grand Prix" })).toMatchObject({ notice: "", snapshot: false, triesLeft: 2 });
+    expect(finish(s, 62)).toMatchObject({ counted: true, triesLeft: 1 });
+  });
+
+  it("cannot replay the last simulated absence after recovery from a damaged save", () => {
+    const disk = storage(), s = new Season({ storage: disk });
+    startWithInjury(s, "brenner", 3);
+    s.open({ period: 62 });
+    const backup = disk.getItem(SEASON_COPY_KEY);
+    disk.setItem(SEASON_KEY, "damaged");
+    const restored = new Season({ storage: disk });
+    const stale = restored.open({ period: 61, circuit: "Earlier circuit" });
+    expect(stale.notice).toMatch(/round has closed.*backup/);
+    expect(stale.rounds[1]).toMatchObject({ circuit: "", state: "missed" });
+    expect(finish(restored, 61)).toBeNull();
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe(backup);
+    expect(disk.getItem(SEASON_KEY)).toBe("damaged");
+    expect(restored.open({ period: 62 }).notice).toMatch(/^Recovered/);
+    expect(finish(restored, 62)).toMatchObject({ counted: true, round: 3, triesLeft: 2 });
+  });
+
   it("uses the team on the starting grid when the paint selected in the menus differs", () => {
     const disk = storage(), s = new Season({ storage: disk, playerTeamId: "valenza" });
     const grid = pickCast(7, "kronos").map(p => p.id);

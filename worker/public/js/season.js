@@ -145,6 +145,22 @@ export class Season {
 
   _over() { return this.data.start !== null && this.now !== null && this.now.period >= this.data.start + SEASON_ROUNDS; }
 
+  // Call when the grid is formed and after scoring. If the event changes
+  // mid-race, let the existing grid finish, then close it to new starts.
+  checkRotation(livePeriod) {
+    if (this.now && this.now.period !== livePeriod) this.now.closed = true;
+  }
+
+  // A clock correction or a stale page must not reopen a past result.
+  // Even the latest round is closed if a later visit marked it missed.
+  stale(period = this.now?.period) {
+    if (this.now?.closed && period === this.now.period) return true;
+    const last = this.data.rounds.at(-1);
+    if (!last || !Number.isInteger(period)) return false;
+    const n = period - this.data.start;
+    return n < last.n || (n === last.n && Boolean(last.missed));
+  }
+
   /** The next grid is chosen before record() closes the previous season. */
   absent() { return this._over() ? [] : Object.keys(this.data.hurt); }
 
@@ -183,6 +199,7 @@ export class Season {
   /** May a race on this circuit still count? */
   triesLeft(period = this.now?.period) {
     const d = this.data;
+    if (this.stale(period)) return 0;
     if (d.start === null || period >= d.start + SEASON_ROUNDS) return SEASON_TRIES;
     const r = d.rounds.find((q) => q.n === period - d.start);
     return r?.missed ? 0 : SEASON_TRIES - (r?.tries ?? 0);
@@ -193,9 +210,10 @@ export class Season {
    * hurt 3 misses three races, more than that the rest of the season.
    * Returns what it means for the season; `counted` is false when the three tries were used up.
    */
-  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", playerTeamId = this.playerTeamId, rows, contacts = 0, fights = null }) {
+  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", playerTeamId = this.playerTeamId,
+    rows, contacts = 0, fights = null, livePeriod = period }) {
     const d = this.data;
-    if (!Number.isInteger(period) || !Array.isArray(rows) || rows.length < 2) return null;
+    if (!Number.isInteger(period) || this.stale(period) || !Array.isArray(rows) || rows.length < 2) return null;
     if (d.start !== null && period >= d.start + SEASON_ROUNDS) this._close();
     if (d.start === null) { d.start = period; d.field = pickCast(7, playerTeamId).map((p) => p.id); }
     this.open({ period, circuit });
@@ -248,6 +266,7 @@ export class Season {
     this._advanceAbsences();
     for (const r of order) if (!r.isPlayer && r.hurt >= 3) d.hurt[r.id] = Math.max(d.hurt[r.id] ?? 0, r.hurt === 3 ? 3 : 999);
     this._save();
+    this.checkRotation(livePeriod);
     return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, goalNotice, beaten, lostTo, rival: this.rival(), view: this.view() };
   }
 
@@ -270,26 +289,32 @@ export class Season {
 
   /** Everything a page needs to show the season. */
   view() {
-    const d = this.data, over = this._over();
-    // A practice page has no active ranked period. Report the last saved
-    // round in that case without advancing the season or awarding absences.
-    const current = d.start === null ? 0 : !this.now ? d.rounds.at(-1)?.n ?? 0 :
+    const d = this.data, over = this._over(), stale = this.stale();
+    // Practice and older pages show the latest saved classification.
+    const snapshot = !this.now || stale;
+    const current = d.start === null ? 0 : snapshot ? d.rounds.at(-1)?.n ?? 0 :
       Math.max(0, this.now.period - d.start);
     const rounds = Array.from({ length: SEASON_ROUNDS }, (_, n) => {
       const r = d.rounds.find((q) => q.n === n);
       return {
         n: n + 1,
         state: r ? (r.missed ? "missed" : "done") : n === current ? "open" : "ahead",
-        circuit: r?.circuit || (n === current ? this.now?.circuit ?? "" : ""),
+        circuit: r?.circuit || (!snapshot && n === current ? this.now.circuit : ""),
         place: r && !r.missed ? r.ids.indexOf(ME) + 1 : 0, points: r ? this._scoreOf(r, ME) : 0,
         winner: r ? this._who(r.ids[0]).name : "", tries: r?.tries ?? 0,
       };
     });
     const table = this._table();
+    let notice = this.notice;
+    if (stale) {
+      const next = notice === temporary ? "Reloading will lose unsaved results."
+        : this.now.closed ? "Reload to race the current circuit." : "Check your clock and reload.";
+      notice = `This round has closed. ${next} ${notice}`.trim();
+    }
     return {
       season: d.n, round: Math.min(SEASON_ROUNDS, current + 1), rounds, table, over,
-      place: table.findIndex((r) => r.isPlayer) + 1, triesLeft: over ? 0 : this.triesLeft(d.start + current), goal: this.goal, goalsDone: d.goals,
-      champion: over ? table[0] : null, old: d.old, notice: this.notice, snapshot: !this.now,
+      place: table.findIndex((r) => r.isPlayer) + 1, triesLeft: over || stale ? 0 : this.triesLeft(d.start + current), goal: this.goal, goalsDone: d.goals,
+      champion: over ? table[0] : null, old: d.old, snapshot, notice,
     };
   }
 
