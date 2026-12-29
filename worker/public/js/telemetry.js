@@ -55,7 +55,7 @@ function dialScale(radius, lat, lon) {
   return radius / Math.max(G_METER_MAX, Math.hypot(lat, lon));
 }
 
-const ROW_STRIDE = 69;
+const ROW_STRIDE = 77;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
 // 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
 const G_TRAIL_BUCKETS = Object.freeze([
@@ -86,6 +86,8 @@ const CSV_HEADER = [
   "brake_pressure", "ers_soc", "drs_open",
   "tire_wear_fl", "tire_wear_fr", "tire_wear_rl", "tire_wear_rr",
   "pos_x_m", "pos_y_m", "pos_z_m",
+  ...WHEEL_NAMES.map(name => "wheel_omega_" + name + "_rad_s"),
+  ...WHEEL_NAMES.map(name => "tire_flat_" + name),
 ].join(",");
 
 function formatRow(buf, base) {
@@ -142,6 +144,9 @@ function formatRow(buf, base) {
   for (let k = 0; k < 4; k++) {
     const tw = buf[base + 62 + k];
     row[62 + k] = Number.isFinite(tw) ? tw.toFixed(4) : "";
+    const omega = buf[base + 69 + k], flat = buf[base + 73 + k];
+    row[69 + k] = Number.isFinite(omega) ? omega.toFixed(3) : "";
+    row[73 + k] = Number.isFinite(flat) ? flat.toFixed(4) : "";
   }
   for (let k = 0; k < 3; k++) {
     const px = buf[base + 66 + k];
@@ -343,6 +348,8 @@ export class TelemetryHUD {
     this._doneBuf = null;
     this._doneCount = 0;
     this._doneRowsCache = null;
+    this._race = this._raceStarted = false;
+    this._raceLapStartMs = 0;
     this.lastTick = 0;
     this.contactSource = null;
     this.contactFrame = -1;
@@ -355,7 +362,7 @@ export class TelemetryHUD {
   }
 
   get lapRowCount() { return this._lapCount; }
-  get completedRowCount() { return this._doneCount; }
+  get completedRowCount() { return this._raceStarted ? 0 : this._doneCount; }
 
   get lapRows() {
     if (!this._lapRowsCache) this._lapRowsCache = formatTable(this._lapBuf, this._lapCount);
@@ -363,6 +370,7 @@ export class TelemetryHUD {
   }
 
   get lastCompletedRows() {
+    if (this._raceStarted) return [];
     if (!this._doneRowsCache) {
       this._doneRowsCache = this._doneCount && this._doneBuf
         ? formatTable(this._doneBuf, this._doneCount)
@@ -378,11 +386,16 @@ export class TelemetryHUD {
     return this.visible;
   }
 
-  resetLap(state, discardFinished = false) {
+  resetLap(state, discardFinished = false, race = false) {
     if (discardFinished) {
       this._doneCount = 0;
       this._doneRowsCache = null;
     }
+    // Keep the last solo lap available through grid cancellation and
+    // after returning to practice. A live race has its own continuous trace.
+    this._race = race;
+    this._raceLapStartMs = 0;
+    this._raceStarted = false;
     this.head = 0;
     this.count = 0;
     this.traceRefBrake.fill(NaN);
@@ -507,7 +520,15 @@ export class TelemetryHUD {
   // Sample in the physics loop. The HUD gets a four-second history regardless
   // of screen refresh. Export every twentieth tick plus the exact finish.
   // Optional 7th/8th args accept `(refBrake, refThrottle)` (0..1 or null) OR a `{ brake, throttle }` ref object.
-  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined, lockDeg = RIM_LOCK_DEG) {
+  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined, lockDeg = RIM_LOCK_DEG, race = null) {
+    // A solo lap ends at the nearest station wrap. The local race uses
+    // the projected line, potentially several ticks later. Sample that
+    // tick once, even off cadence. A lap of honour never starts a new lap.
+    if (race) {
+      finished = race.playerLapStartMs > this._raceLapStartMs;
+      this._raceLapStartMs = race.playerLapStartMs;
+    }
+    if (this._race && tick > 0) this._raceStarted = true;
     if (tick % (TICK_RATE / TRACE_HZ) && !finished) return;
     const dt = (tick - this.lastTick) / TICK_RATE;
     this.lastTick = tick;
@@ -564,7 +585,9 @@ export class TelemetryHUD {
     const corners = driverWheelIndices(state);
     const ffbCommand = ffb?.command ?? null;
     buf[base] = tick;
-    buf[base + 1] = finished ? 1 : state.lapProgress;
+    // At five decimals only a timed crossing should print 1.00000.
+    const progress = race ? Math.min(.99999, race.playerProgress) : state.lapProgress;
+    buf[base + 1] = finished ? 1 : progress;
     buf[base + 2] = state.speed * 3.6;
     buf[base + 3] = Math.round(sim.rpm() ?? 0);
     buf[base + 4] = sim.gear() ?? 1;
@@ -598,6 +621,13 @@ export class TelemetryHUD {
       buf[base + 51 + k] = tire.compression * 1000;
       buf[base + 55 + k] = sim.brakeTemp ? sim.brakeTemp(idx) : NaN;
       buf[base + 62 + k] = sim.tireWear ? sim.tireWear(idx) : NaN;
+      // The convenience getters return zero for an older kernel with no
+      // reading. Reserve zero for measured standstill or undamaged tread.
+      const attached = !tire.detached && !(contact.partFlags & (1 << (10 + idx)));
+      const omega = sim.e ? sim.e.sim_wheel_omega?.(idx) : sim.wheelOmega?.(idx);
+      const flat = sim.e ? sim.e.sim_tire_flat?.(idx) : sim.tireFlat?.(idx);
+      buf[base + 69 + k] = attached && Number.isFinite(omega) ? omega : NaN;
+      buf[base + 73 + k] = attached && Number.isFinite(flat) && flat >= 0 && flat <= 1 ? flat : NaN;
     }
     buf[base + 59] = sim.brakePressure ? sim.brakePressure() : NaN;
     buf[base + 60] = sim.energy ? sim.energy() : NaN;
@@ -788,7 +818,7 @@ export class TelemetryHUD {
 
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */
   exportCSV(trackHashHex = "track", suffix = "") {
-    const useDone = this._doneCount > 0 && this._doneBuf;
+    const useDone = this.completedRowCount > 0 && this._doneBuf;
     const buf = useDone ? this._doneBuf : this._lapBuf;
     const count = useDone ? this._doneCount : this._lapCount;
     if (!count) return false;

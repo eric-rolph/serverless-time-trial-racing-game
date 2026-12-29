@@ -73,6 +73,10 @@ export class RaceReport {
       classification: rows.map(r => ({
         driver: r.isPlayer ? "player" : r.id, position: r.pos, grid: Number.isInteger(r.gridSlot) ? r.gridSlot + 1 : null,
         completedLaps: r.lapsDone, bestLapMs: duration(r.bestLapMs), finishTimeMs: duration(r.finishTimeMs),
+        // The crossing time is also the replay reference. Keep it intact
+        // when a steward changes the classified result.
+        classifiedTimeMs: !red && !r.retired && r.finishTimeMs > 0
+          ? duration(r.finishTimeMs + 1000 * (r.penaltySec ?? 0)) : null,
         retired: Boolean(r.retired), stops: r.pitStops, penaltySec: r.penaltySec ?? 0, compound: tyre(r.compound),
       })),
       decisions: this.frozenDecisions ?? decisions(race),
