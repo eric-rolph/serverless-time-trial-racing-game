@@ -68,7 +68,7 @@ import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
 import { STOCK, validSetup } from "./car-setup.js";
-import { brakedLater } from "./lap-advice.js";
+import { brakedLater, matchedGearReference } from "./lap-advice.js";
 import { buildWorldLayout, inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
@@ -2076,7 +2076,7 @@ const _pitGunDir = new THREE.Vector3();
 const _minimapYellowPool = Array.from({ length: 8 }, () => ({ startS: 0, endS: 0 }));
 const _minimapYellowZones = [];
 const _minimapExtras = { yellowZones: _minimapYellowZones, pitRejoinS: null, drsActive: false, progress: NaN };
-const _traceExtra = { lockupMask: 0, steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
+const _traceExtra = { lockupMask: 0, frontLockTick: -1, steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
 
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
@@ -4385,6 +4385,7 @@ const ticks = new LapInputs(PRACTICE_TICKS);
 let rackTrace = new RackTrace(PRACTICE_TICKS);
 const command = {};
 let lapTrace = new DistanceTrace();
+let manualLap = false;
 let frozen = false;
 let invalid = false;
 let acc = 0;
@@ -4953,6 +4954,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     && !online?.race && !keepAiRace && !qualifyingForRace && !isLiveAiRace() && !runTainted;
   behavior.reset();
   lapTrace = new DistanceTrace();
+  manualLap = !input.gearAuto;
   frozen = false;
   invalid = false;
   // Re-arm after an automatic lap restart, once the old freeze has cleared.
@@ -6108,8 +6110,10 @@ addEventListener("keydown", e => {
   if (page === "KeyT") return toggleTelemetry();
   if (started && page === "KeyN") return cycleMfdPage();
   if (started && page === "KeyO" && isCockpitLike(cameraMode)) {
+    if (e.repeat || _tearOffActive || frozen || carGivenUp || countdownMs > 0 || !running()) return;
     _tearOffActive = true;
     _tearOffProgress = 0;
+    audio.playVisorTear();
     setStatus("Visor clean");
     return;
   }
@@ -8228,6 +8232,7 @@ async function onLapComplete() {
           unit: speedUnit.textContent === "mph" ? "mph" : "km/h",
           practice: aids ? (idx) => practiceCornerByIndex(idx) : null,
           wet, track, offTrack: offTrackAt, reference: (houseGhost ?? guideRecording)?.graph ?? null,
+          compareGears: matchedGearReference(clean && manualLap, runCar, wet, ghost?.graph ? ghost : houseGhost ?? guideRecording),
         },
       );
     }
@@ -9477,6 +9482,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           _traceExtra.wet = wet;
           _traceExtra.contacts = roadSample.mask;
           _traceExtra.lockupMask = audioRotors.fullLockMask;
+          _traceExtra.frontLockTick = audioRotors.frontLockTick;
         }
         lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
         if (!invalid) {
@@ -9659,8 +9665,10 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _traceExtra.wet = wet;
       _traceExtra.contacts = roadSample.mask;
       _traceExtra.lockupMask = audioRotors.fullLockMask;
+      _traceExtra.frontLockTick = audioRotors.frontLockTick;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
+    manualLap &&= !input.gearAuto;
     if (!drill && !invalid) {
       const lapElapsedTicks = isLiveAiRace() || match?.laps > 1 ? Math.max(1, ticks.length - raceLapStartTicks) : ticks.length;
       const effLapProg = timingProgress(curr.lapProgress, liveMiniCursor, isLiveAiRace() && aiRace.playerTotalDist < 0);
@@ -12135,6 +12143,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Dynamic Cockpit & Helmet Visor Spray, Grime & Interactive 220 ms Tear-Off Wipe (forced 0 when still or non-cockpit)
   const visorActive = started && !photo.active && isCockpitLike(cameraMode);
+  // Finish an accepted pull even if the driver changes seats midway.
+  if (_tearOffActive) {
+    _tearOffProgress += dtSec / 0.22;
+    _visorGrime = Math.max(0, _visorGrime * (1 - Math.min(1, _tearOffProgress * 1.15)));
+    _visorSpray = Math.max(0, _visorSpray * Math.max(0.15, 1 - _tearOffProgress * 0.85));
+    if (_tearOffProgress >= 1) {
+      _tearOffActive = false;
+      _tearOffProgress = 0;
+      _visorGrime = 0;
+    }
+  }
   if (!visorActive) {
     postFx.setVisorState?.(0, 0, 0);
   } else {
@@ -12154,16 +12173,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     } else {
       _visorSpray *= Math.exp(-2.5 * dtSec);
-    }
-    if (_tearOffActive) {
-      _tearOffProgress += dtSec / 0.22;
-      _visorGrime = Math.max(0, _visorGrime * (1 - Math.min(1, _tearOffProgress * 1.15)));
-      _visorSpray = Math.max(0, _visorSpray * Math.max(0.15, 1 - _tearOffProgress * 0.85));
-      if (_tearOffProgress >= 1) {
-        _tearOffActive = false;
-        _tearOffProgress = 0;
-        _visorGrime = 0;
-      }
     }
     postFx.setVisorState?.(_visorSpray, _visorGrime, _tearOffActive ? _tearOffProgress : 0);
   }

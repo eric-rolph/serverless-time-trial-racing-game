@@ -111,7 +111,7 @@ export class EventRecordings {
       const key = order[i];
       if (key === "stands" && (!a.mix.crowd || !a.trackside.places?.length)) continue;
       if (key === "rotors" && !a.mix.tires && !a.mix.road) continue;
-      if (key === "drive" && !a.mix.gears && !a.mix.exhaust) continue;
+      if (key === "drive" && !a.mix.gears && !a.mix.exhaust && !(a.mix.road && inside(a._lastCam))) continue;
       if (this.banks.cache.has(key) || t < this.retry.get(key)) continue;
       this.retry.set(key, t + 18);
       this.banks.warm(key);
@@ -159,11 +159,27 @@ export class EventRecordings {
         if (a._cornerBite[i] > .15 || a._cornerLocks[i] > .1) { trim *= .46; break; }
       }
     }
-    const voice = new FieldVoice(a.ctx, bus, clip, { delay, highpass: 65 });
+    const peel = name === "tearoff";
+    const voice = new FieldVoice(a.ctx, bus, clip, { delay, highpass: peel ? 260 : 65 });
     voice.place(t, level * trim, clamp(Number.isFinite(p) ? p : 0, -.95, .95),
-      name === "release" ? 2400 : driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
+      peel ? 10500 : name === "release" ? 2400 : driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
+    if (peel && voice.pan) {
+      // Match the left-to-right ridge on the visor without drawing
+      // attention away from a wheel at either side of the car.
+      voice.pan.pan.setTargetAtTime(.36, t + .019, .068);
+    }
     list.push(voice);
     this.after.set(name, t + gap);
+  }
+
+  tearOff() {
+    const a = this.audio;
+    if (a.scene !== "drive" || !inside(a._lastCam) || !a.mix.road) return;
+    // A dry film peel, heard inside the helmet. The same 220 ms
+    // window as the wipe. Never queue a missed cue for later.
+    // The fine snap can disappear under spray. Use the raspier
+    // pull there, without consuming the next dry variation.
+    this.hit("tearoff", a.channels?.road, .94, -.32, .22, a._wet > .35 ? 0 : undefined);
   }
 
   signal(kind) {

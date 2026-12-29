@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { flatOval } from "../../tools/car_table.mjs";
+import { straightOval } from "../../tools/straight-oval.mjs";
 import { RotorTelemetry } from "../public/js/rotor-telemetry.js";
 import { Sim, FLAG } from "../public/js/sim.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -4089,6 +4090,77 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
 });
 
 describe("gear changes as they are heard", () => {
+  async function straightDrive(wet, gearing) {
+    const wasm = readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url));
+    const car = await Sim.instantiate(new WebAssembly.Module(wasm));
+    car.loadTrack(straightOval(), wet);
+    car.setSetup({ wing: 0, bias: 0, gearing });
+    return car;
+  }
+
+  it.each([
+    [false, 0, 1002], [false, -3, 1118], [false, 3, 921], [true, 0, 1962],
+  ])("keeps traction recovery distinct from the first manual upshift (wet=%s, gearing=%i)", async (wet, gearing, request) => {
+    const car = await straightDrive(wet, gearing);
+    const rotors = new RotorTelemetry(), up = new Param(), rpm = new Param();
+    sound.engine = { parameters: new Map([["rpm", rpm], ["upshift", up]]) };
+    const shift = vi.spyOn(sound, "shiftCut");
+    let cutBeforeEngagement = false, peakSlip = 0;
+    for (let tick = 1; tick <= request + 120; tick++) {
+      // Down from first while moving must be refused. Only the later
+      // upshift should cut the engine, despite the launch wheelspin.
+      const flags = tick === request ? FLAG.SHIFT_UP : tick === 704 ? FLAG.SHIFT_DOWN : 0;
+      car.step(0, 65535, 0, flags);
+      const s = car.state();
+      rotors.observe(s, car, { throttle: 65535, brake: 0, flags }, 1 / 400, +wet);
+      if (tick % 8) continue;
+      sound.ctx.currentTime += .02;
+      sound.update(s, 1, car, 20, false, false, 0, "cockpit", +wet,
+        null, 1, null, 0, null, { rotors, gearing, manualShift: true });
+      if (tick >= request && car.gear() === 1) cutBeforeEngagement ||= up.value > .9;
+      else {
+        if (tick < request) peakSlip = Math.max(peakSlip, s.wheels[3].slipRatio);
+        expect(up.value).toBe(0);
+        // Consecutive RPM targets within 0.1 percent are coalesced.
+        expect(Math.abs(rpm.value - car.rpm())).toBeLessThan(car.rpm() * .00101);
+      }
+    }
+    expect(car.gear()).toBe(2);
+    expect(peakSlip).toBeGreaterThan(.08);
+    expect(cutBeforeEngagement).toBe(true);
+    expect(shift).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("keeps handbrake release in third distinct from a real downshift blip", async () => {
+    const car = await straightDrive(false, 0);
+    const rotors = new RotorTelemetry();
+    const shift = vi.spyOn(sound, "shiftCut");
+    let minRpm = Infinity, rise = 0, earlyBlip = false;
+    for (let tick = 1; tick <= 1816; tick++) {
+      const handbrake = tick >= 1432 && tick <= 1610;
+      const flags = handbrake ? FLAG.HANDBRAKE : tick === 1002 || tick === 1312 ? FLAG.SHIFT_UP :
+        tick === 1720 ? FLAG.SHIFT_DOWN : 0;
+      const throttle = tick < 1371 ? 65535 : 0;
+      car.step(0, throttle, 0, flags);
+      const s = car.state();
+      rotors.observe(s, car, { throttle, brake: 0, flags }, 1 / 400);
+      if (tick < 1371 || tick % 8) continue;
+      sound.ctx.currentTime += .02;
+      sound.update(s, 0, car, 20, false, false, 0, "chase", 0,
+        null, 1, null, 0, null, { rotors, handbrake });
+      if (tick < 1720) {
+        expect(car.gear()).toBe(3);
+        expect(sound.loadTarget).toBe(0);
+        minRpm = Math.min(minRpm, car.rpm());
+        rise = Math.max(rise, car.rpm() - minRpm);
+      } else if (car.gear() === 3) earlyBlip ||= sound.loadTarget > .6;
+    }
+    expect(rise).toBeGreaterThan(500);
+    expect(earlyBlip).toBe(true);
+    expect(car.gear()).toBe(2);
+    expect(shift).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   // What the kernel tells frame by frame: 70 ms without drive before it names the new gear, then a slipping clutch
   function play(frames, throttle) {
     const names = ["rpm", "load", "upshift"], params = new Map(names.map((n) => [n, new Param()])), heard = [];

@@ -286,6 +286,7 @@ class CornerTire {
     this.flatSpotF = new SVF(sampleRate, (isFront ? 94 : 80) * det, 2.0);
     this.unlockChirpF = new SVF(sampleRate, (isFront ? 1180 : 840) * det, 4.2);
     this.hopEnv = 0;
+    this.lockSec = 0;
     this.hopDec = Math.exp(-1 / (0.012 * sampleRate));
 
     // Wet hydro-slip filter
@@ -357,7 +358,13 @@ class CornerTire {
     this.strike = strike;
   }
 
-  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0, braking = 0) {
+  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0, braking = 0, rearPair = false) {
+    // The hop envelope only advances during lock. Clear it at release
+    // so an old pulse can't carry into the next contact or block idle.
+    if ((this.hopEnv || this.lockSec || this.carcassHopF.ic1eq) && (this.lockS <= .02 || load <= .001 || speed < .05)) {
+      this.hopEnv = this.lockSec = 0;
+      this.carcassHopF.ic1eq = this.carcassHopF.ic2eq = 0;
+    }
     // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
     if (speed < 0.05) {
       this.flatSpot = 0;
@@ -634,6 +641,14 @@ class CornerTire {
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
     if (lk > 0.02) {
+      // Two sustained rear locks stack their low hops and pitched buzz.
+      // Keep each attack, then let those two components settle into the
+      // broadband shear. A lone lock and the front warnings stay distinct.
+      let settled = 0;
+      if (rearPair || this.lockSec) {
+        this.lockSec = clamp(this.lockSec + (rearPair && lk > .8 ? 1 : -3) * this.invSr, 0, .235);
+        settled = fade(this.lockSec, .075, .235);
+      }
       const lkEnv = fade(lk, 0.04, 0.40) * (0.68 + 0.32 * spNorm);
       const hopRate = clamp(14 + sp * 0.48, 12, 32);
       this.hopPh += hopRate * this.invSr;
@@ -659,7 +674,7 @@ class CornerTire {
       const lkBite = (lTearA * 0.34 + lTearB * 0.20) * (0.42 + 0.58 * this.tearEnv) * (0.46 + 0.54 * this.grainEnv);
 
       // Linear pre-filter excitation guarantees SR-invariant locked-wheel tear across 32–96 kHz
-      const shearExc = (pn * 0.76 + wn * 0.24) * lockChop * 1.85 + lkBite;
+      const shearExc = (pn * 0.76 + wn * 0.24) * lockChop * 1.85 + lkBite * (1 - .74 * settled);
       const scA = this.lockScreechA.stepUnitBP(shearExc) * 1.30;
       const scB = this.lockScreechB.stepUnitBP(shearExc) * 0.72;
       const rasp = this.lockRaspF.stepUnitBP((pn * 0.64 + wn * 0.36) * lockChop * 0.92) * 0.46;
@@ -668,7 +683,7 @@ class CornerTire {
       const dryTear = tanh((lockRaw + 0.12 * lockRaw * lockRaw) * 0.88) * (0.44 + 0.56 * dryMul);
       // The hop filter already adds body gain. Leave this pulse below the
       // continuous tear so two braking wheels do not resemble two impacts.
-      outLock = (dryTear * 1.85 + carcassHop) * lkEnv;
+      outLock = (dryTear * 1.85 + carcassHop * (1 - .57 * settled)) * lkEnv;
     }
 
     // --- Per-Revolution Persistent Flat-Spot Thump & Sharp Lockup-Unlock Re-Spin Chirp ---
@@ -1048,7 +1063,7 @@ export class TiresRoadSynth {
     // The values hold still for a whole block in the game, so they are read once
     let still = true;
     for (const k in p) if (p[k] && p[k].length > 1) { still = false; break; }
-    let bFL, bFR, bRL, bRR;
+    let bFL, bFR, bRL, bRR, rearPair;
     let soilL, soilR, sprayL, sprayR, marblePan;
     let kFL, kFR, kRL, kRR, exactL, exactR;
     let hzFL, hzFR, hzRL, hzRR;
@@ -1069,6 +1084,7 @@ export class TiresRoadSynth {
         lkFR = get(p?.lockFR, i, 0, 0, 1);
         lkRL = get(p?.lockRL, i, 0, 0, 1);
         lkRR = get(p?.lockRR, i, 0, 0, 1);
+        rearPair = lkRL > .8 && lkRR > .8 && lRL > .03 && lRR > .03;
         pFL = get(p?.preLockFL, i, 0, 0, 1);
         pFR = get(p?.preLockFR, i, 0, 0, 1);
         tempF = get(p?.tempF, i, 80, 20, 140);
@@ -1224,8 +1240,8 @@ export class TiresRoadSynth {
       // =====================================================================
       const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL, braking);
       const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR, braking);
-      const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL);
-      const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR);
+      const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL, 0, rearPair);
+      const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR, 0, rearPair);
       this.fl.hit = this.fr.hit = this.rl.hit = this.rr.hit = false;
 
       let tL = 0, tR = 0;
