@@ -10040,20 +10040,21 @@ function drawRaceReplayFrame(now, dtMs) {
   car.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   car.translateY(SHELL_Y);
   car.updateMatrixWorld(true);
+  const tyreWetness = Number(motion?.wet ?? lighting.wetness);
   for (let i = 0; i < 4; i++) {
     const wm = wheelMeshes[i];
     const corner = motion?.wheels[i];
-    if (corner) {
-      wm.position.fromArray(corner.pos);
-      wm.userData.setTireTemp?.(corner.temp);
-      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
-        i, corner.compression, 0, travelSlip(motion, corner));
-    } else {
-      wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
-    }
+    if (corner) wm.position.fromArray(corner.pos);
+    else wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
     wm.quaternion.copy(car.quaternion);
     if (corner || i < 2) wm.rotateY(corner?.steer ?? p.steer * 0.42);
     wm.rotateX(corner?.spin ?? p.wSpin);
+    if (corner) {
+      // Like the live wheels, flex applies camber to the steered, spinning hub.
+      wm.userData.setTireTemp?.(corner.temp);
+      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
+        i, corner.compression, tyreWetness, travelSlip(motion, corner));
+    }
     const tyre = _rrFxState.wheels[i];
     wm.position.toArray(tyre.pos);
     tyre.compression = corner?.compression ?? 0;
