@@ -1023,7 +1023,7 @@ export function addPitEntryPaint(paint, track, { pitLane, guide, kappa }) {
   }
 }
 
-function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms, track) {
+export function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms, track) {
   const pitLane = layout.pitLane;
   const pitPlacement = layout.pitPlacement;
   if (!pitLane || !pitPlacement) return null;
@@ -1362,12 +1362,13 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms
     CROSS_FRACS.push((z + ws - Z_PIT_IN) / (Z_PIT_OUT - Z_PIT_IN));
   }
   CROSS_FRACS.sort((a, b) => a - b);
+  const ribbonCols = CROSS_FRACS.length + 2; // a lip on each side of the deck
 
   // Sample the pavement across its full width, including the two feathered edges.
   // (relying on polygonOffset instead of multi-probe ceiling hover so tires never sink into pit asphalt!)
   const buildSubdividedRibbon = (stations, mat, name, solidOuter = false) => {
     const nSt = stations.length;
-    const cols = CROSS_FRACS.length + 2;
+    const cols = ribbonCols;
     const positions = [];
     const uvs = [];
     const edgeAttrs = []; // vec2(trackAlpha, grassLipFade)
@@ -1651,12 +1652,43 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms
   // becomes a continuous channel before the barrier nose. At the fan-out,
   // hatching separates the working apron from the through lane.
   const paint = [];
-  const stripe = (x0, z0, x1, z1, width) => {
-    const a = x1 - x0, b = z1 - z0, len = Math.hypot(a, b) || 1, scale = .5 * width / len;
-    const point = (x, z, side) => {
-      const p = pitWorld(x - side * b * scale, z + side * a * scale);
-      paint.push(p[0], p[1] + .014, p[2]);
+  // A station chord can bridge a dip in the ground. Follow the two actual
+  // triangles of its ribbon cell wherever the old ground clearance runs out.
+  // This runs once at construction, in the pit's local along/outward frame.
+  const makeStripePoint = (stations, deck) => {
+    let row = 1;
+    return (along, z) => {
+      const p = pitWorld(along, z);
+      let y = p[1] + .014;
+      // Guides follow the rows in order, except at chevrons and stripe ends.
+      while (row + 1 < stations.length && along > stations[row].along) row++;
+      while (row > 1 && along < stations[row - 1].along) row--;
+      const a = stations[row - 1], b = stations[row];
+      const t = (along - a.along) / (b.along - a.along);
+      const wa = a.outer - a.inner, wb = b.outer - b.inner;
+      const span = (1 - t) * wa + t * wb;
+      const offset = z - ((1 - t) * a.inner + t * b.inner);
+      if (t >= 0 && t <= 1 && wa > 0 && wb > 0 && offset >= 0 && offset <= span) {
+        let col = 0;
+        while (offset > CROSS_FRACS[col + 1] * span) col++;
+        const u = offset - CROSS_FRACS[col] * span;
+        const width = CROSS_FRACS[col + 1] - CROSS_FRACS[col];
+        const i = (row - 1) * ribbonCols + col + 1, j = i + ribbonCols; // skip the lip
+        // The diagonal joins i to j+1. Walk the far row first, then the near row.
+        const far = Math.min(t, u / (width * wb));
+        const near = Math.max(0, (u - t * width * wb) / (width * wa));
+        const top = deck.getY(i) * (1 - t - near) + deck.getY(i + 1) * near
+          + deck.getY(j) * (t - far) + deck.getY(j + 1) * far;
+        // The .32 m paint segments straddle creases. Allow 12 mm at
+        // vertices for the rise between them, retaining the usual 14 mm on flat ground.
+        y = Math.max(y, top + .012);
+      }
+      paint.push(p[0], y, p[2]);
     };
+  };
+  const stripe = (put, x0, z0, x1, z1, width) => {
+    const a = x1 - x0, b = z1 - z0, len = Math.hypot(a, b) || 1, scale = .5 * width / len;
+    const point = (x, z, side) => put(x - side * b * scale, z + side * a * scale);
     const n = Math.ceil(len / .32);
     for (let i = 0; i < n; i++) {
       const x = x0 + a * i / n, z = z0 + b * i / n, u = x + a / n, v = z + b / n;
@@ -1676,21 +1708,23 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms
       const a = pitWorld(row.along, row.inner), b = pitWorld(row.along, row.outer);
       return { ...row, inX: a[0], inZ: a[2], outX: b[0], outZ: b[2] };
     });
-    group.add(buildSubdividedRibbon(stations, throatMat, "Pit " + name + " throat"));
+    const throat = buildSubdividedRibbon(stations, throatMat, "Pit " + name + " throat");
+    group.add(throat);
+    const put = makeStripePoint(stations, throat.geometry.getAttribute("position"));
     for (let i = 1; i < stations.length; i++) {
       const a = stations[i - 1], b = stations[i];
       if (Math.min(a.outer - a.inner, b.outer - b.inner) < 1.0) continue;
-      stripe(a.along, guide(a, 1), b.along, guide(b, 1), .14);
-      if (a.flushTrack < .5 || i % 2) stripe(a.along, guide(a, -1), b.along, guide(b, -1), .14);
+      stripe(put, a.along, guide(a, 1), b.along, guide(b, 1), .14);
+      if (a.flushTrack < .5 || i % 2) stripe(put, a.along, guide(a, -1), b.along, guide(b, -1), .14);
       if (Math.min(a.outer - a.center, b.outer - b.center) > 3.7) {
-        stripe(a.along, guide(a, 1) + .28, b.along, b.outer - .72, .17);
+        stripe(put, a.along, guide(a, 1) + .28, b.along, b.outer - .72, .17);
       }
       // A pair of chevrons follows the local tangent. Both point in race
       // direction even when the pits move to the other side of the circuit.
       if (i === Math.round(stations.length * .52) && b.center > b.inner + 1.5) {
         const slope = (b.center - a.center) / (b.along - a.along);
         for (const d of [-1.2, .25]) for (const side of [-1, 1]) {
-          stripe(b.along + d - 1, b.center + slope * (d - 1) + side * .72,
+          stripe(put, b.along + d - 1, b.center + slope * (d - 1) + side * .72,
             b.along + d, b.center + slope * d, .20);
         }
       }
