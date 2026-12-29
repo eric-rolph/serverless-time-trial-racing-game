@@ -834,13 +834,18 @@ static FaceTry sTryFace( const CarNow* car, const SimColliderRuntime* e, int i, 
 // panel touches the car. At that join, keep the side the car entered from.
 // Restrict this to a shared end and a side strike. A separate parallel rail,
 // a landing on top or a free end must still pick its own face.
-static int sJoinedRailFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, CrushContact* k )
+static void sJoinedRailFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, CrushContact* k )
 {
 	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable )
 	{
-		return 0;
+		return;
 	}
 	int side = e->half.x < e->half.z ? 0 : 2;
+	b3Vec3 normal = sContactNormal( car, e, k );
+	if ( b3AbsFloat( normal.y ) > 0.5f || b3AbsFloat( b3Dot( normal, e->axis[side] ) ) < 0.5f )
+	{
+		return;
+	}
 	b3Vec3 along = e->axis[2 - side];
 	float len = side == 0 ? e->half.z : e->half.x;
 	float at = b3Dot( b3Sub( car->pos, e->pos ), along );
@@ -865,22 +870,18 @@ static int sJoinedRailFace( CrashWorld* c, const CarNow* car, const SimColliderR
 		if ( b3AbsFloat( align ) > 0.92f && b3AbsFloat( end - h ) < 0.45f &&
 			 b3AbsFloat( b3Dot( d, other->axis[os] ) ) < 0.40f && b3AbsFloat( d.y ) < other->half.y + e->half.y )
 		{
+			k->on_car = 0u;
 			k->axis = (uint8_t)side;
 			k->sign = align < 0.0f ? -o->sign : o->sign;
-			return 1;
+			return;
 		}
 	}
-	return 0;
 }
 
 // Pick the face the car came in through: the one it crossed last. Overlap alone
 // would choose the side of a rail the nose has already pushed half a metre in.
 static void sPickFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, b3Vec3 v_obj, CrushContact* k )
 {
-	if ( sJoinedRailFace( c, car, e, k ) )
-	{
-		return;
-	}
 	b3Vec3 closed[2];
 	int closed_count = sClosedEnds( c, car, e, closed );
 	float best = 1.0e30f, fallback = 1.0e30f;
@@ -914,6 +915,7 @@ static void sPickFace( CrashWorld* c, const CarNow* car, const SimColliderRuntim
 		}
 	}
 	*k = best < 1.0e30f ? pick : spare;
+	sJoinedRailFace( c, car, e, k );
 }
 
 void crash_push_car( CrashWorld* c, b3Vec3 impulse, b3Vec3 local, float peak_g )
@@ -1316,18 +1318,18 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 static void sRailSupport( CarNow* car, const CarHit* h, b3Vec3 incoming )
 {
 	const SimColliderRuntime* e = h->e;
-	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable || b3AbsFloat( h->n.y ) > 0.5f )
+	// A free end can present a corner or a face of the car. Only a supported
+	// side of the rail can absorb work over the panel's folding distance.
+	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable || h->k->on_car )
 	{
 		return;
 	}
 	int axis = e->half.x < e->half.z ? 0 : 2;
-	b3Vec3 n = e->axis[axis];
-	float face = b3Dot( n, h->n );
-	if ( b3AbsFloat( face ) < 0.5f )
+	if ( h->k->axis != axis )
 	{
-		return; // an exposed end, not the side of the barrier
+		return;
 	}
-	n = face < 0.0f ? b3MulSV( -1.0f, n ) : n;
+	b3Vec3 n = h->n;
 	float before = -b3Dot( incoming, n );
 	float closing = -b3Dot( car->v, n );
 	if ( before <= 0.0f || closing <= 0.0f )
