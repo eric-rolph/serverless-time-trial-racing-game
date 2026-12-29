@@ -9,9 +9,18 @@ const { build } = requireWorker("esbuild");
 export async function localRooms() {
   const out = await build({
     stdin: { contents: `
+      import { routeDuel } from "./src/duel-channel.ts";
       export { RaceRoom } from "./src/race-room.ts";
       export default { fetch(req, env) {
-        const code = new URL(req.url).pathname.split("/").pop();
+        const path = new URL(req.url).pathname;
+        if (path.startsWith("/api/duel")) {
+          // The browser test maps production HTTPS onto this loopback Worker.
+          // Rate limits and origin rejection have separate Worker tests.
+          const uri = new URL("https://apex.invalid" + path);
+          const wss = new Request(uri, { headers: { Upgrade: "websocket", Origin: uri.origin } });
+          return routeDuel(wss, uri, env.RACE_ROOM, async () => null);
+        }
+        const code = path.split("/").pop();
         return env.RACE_ROOM.get(env.RACE_ROOM.idFromName(code)).fetch(req);
       }};`,
       resolveDir: fileURLToPath(new URL("../worker/", import.meta.url)) },
