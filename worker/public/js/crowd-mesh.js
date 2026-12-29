@@ -640,7 +640,7 @@ uniform vec4 uCrowdLook;  // world point and sight range, independent of the loc
 uniform vec4 uCrowdBeat;  // age, duration, signed strength, event seed
 // A turn of the head precedes the hands. Friends notice one another, then react and
 // sit back down in their own time. x: gaze, y: gesture, z: room for cheers, w: gesture choice.
-vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
+vec4 crowdResponse(vec3 at, float seed, float friends, bool inStand, out vec3 action) {
   action = vec3(0.0);
   vec4 cue = uCrowdBeat;
   vec4 rest = vec4(0.0, 0.0, 1.0, 0.0);
@@ -655,6 +655,10 @@ vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
   // Some look to their friends before joining in. Leave danger cues alone.
   if (cue.z > 0.0) wait += 0.86 * own.x * own.x;
   float age = cue.x - wait, hold = cue.y * (0.60 + 0.41 * own.y + 0.13 * group - 0.13 * far);
+  // CrowdLife keeps the cue two seconds beyond its duration. Leave
+  // the latest witnesses room to lower their hands (.87 s), settle
+  // back and turn away. Stagger the last few releases too.
+  if (inStand && alarm) hold = min(hold, cue.y + 2.0 - wait - .87 - .21 * own.z);
   float near = 1.0 - smoothstep(0.72, 1.0, far);
   float see = near * smoothstep(0.0, 0.23 + 0.16 * own.z, age) * (1.0 - smoothstep(hold, hold + 0.72, age));
   float effort = 0.50 + 0.40 * (1.0 - group) + 0.42 * own.w - 0.41 * far;
@@ -682,7 +686,7 @@ vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
 }
 vec4 crowdResponse(vec3 at, float seed, float friends) {
   vec3 timing;
-  return crowdResponse(at, seed, friends, timing);
+  return crowdResponse(at, seed, friends, false, timing);
 }
 vec4 crowdNearestCar(vec3 p, float seed) {
   float delay = 0.08 + 0.34 * fract(seed * 57.31);
@@ -833,7 +837,7 @@ void crowdDrive(float seed, int fl, float scl) {
   float h1 = fract(seed * 17.93), h2 = fract(seed * 41.37), h3 = fract(seed * 73.19), h4 = fract(seed * 97.51);
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
   vec3 timing;
-  vec4 response = crowdResponse(wp, seed, holder ? seed : iB.y, timing);
+  vec4 response = crowdResponse(wp, seed, holder ? seed : iB.y, true, timing);
   // The broadcast reaches the whole circuit, including seats outside a
   // local cue. Give each person a resting interval and an appetite for
   // joining in. The two banner carriers still share the same beat.
@@ -1027,14 +1031,16 @@ void crowdDrive(float seed, int fl, float scl) {
   if (serving) {
     attention = smoothstep(0.0, 0.32, pickUp) * (1.0 - smoothstep(0.71, 1.28, pickUp));
     gSip = smoothstep(0.21, 1.13, pickUp) * (1.0 - smoothstep(pause, pause + 0.87, pickUp));
-    float lower = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? max(timing.y, hush) : smoothstep(0.0, 0.62, still);
+    // A hush can outlast a local alarm. Lower the hand on the same
+    // curve across that handoff even after the local cue has cleared.
+    float lower = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0
+      ? max(timing.y, smoothstep(0.0, 0.62, hush)) : smoothstep(0.0, 0.62, still);
     float free = (1.0 - lower) * (1.0 - smoothstep(0.0, 0.38, max(afraid, shift)));
     gSip *= free;
     attention *= free;
-    // The fingers stay on the sleeve as the bite comes away. A small
-    // push from the bottom exposes the next bite before the next lift.
-    float untilLift = 13.0 + 13.0 * h5 - pickUp;
-    gBite = smoothstep(pause + .025, pause + .31, pickUp) * smoothstep(.03, .67, untilLift);
+    // Expose the next bite from the sleeve while lowering the hand.
+    // The meal clock alone used to take bites even with the arm down.
+    gBite = smoothstep(pause + .025, pause + .31, pickUp) * smoothstep(.02, .67, gSip) * smoothstep(.85, 1.0, free);
     busy = max(gSip, attention);
     chatWindow *= 1.0 - busy;
   }
