@@ -153,3 +153,30 @@ every increase below 4.9 m produced 161 → 139 swept collision-box
 intervals. Both builds still show a wheel intersection in the CPU mesh
 check at GP 7484, tick 12655. Check moving views and human traffic before
 drawing conclusions about visible clearance or passing quality.
+
+### A wet defence at a blocked lane
+
+On week-902650 Pro 24330 the car in defence was already obeying a
+lower limit for a blocked lane. A change of the preferred line on the
+next road sample would release the brake for a few ticks and then put
+it straight back on. Keep that existing limit through the small change
+in line if the natural plan fits and only the defensive late-braking
+bonus would exceed it. The driver still responds immediately to an actual
+obstruction. The [seeded test](../worker/test/rival-room.test.js) requires
+both drivers to reach this part of the race with an active battle.
+
+In the 1,275–1,300 m section the number of changes of at least 6 m/s²
+fell from 18 to one. Total variation of acceleration fell from 159.56
+to 26.52 m/s². Over the race, contested reversals fell from 104 to 89.
+There were four passes and no contact both times. The conservative
+5.6 × 2.0 m screen counted three extra adjacent tick intervals in
+this race. None of the five rechecked grid cases had overlap in the
+smaller 4.4 × 1.9 m screen. These five exclude the GP7484 incident.
+
+On the prior 64 wet races the extra change took the contested count from
+339 to 327, with the same 448 finishes, six contacts, 190 passes and
+165 swaps. One control set of eight new wet races finished with 56 of 56
+drivers, zero contacts, 28 passes and eight contested reversals on both
+builds. Seven matched exactly. One extra tick on seed 29860 contributed
+to 75 more pair samples under 0.20 s. Run these alongside the eight
+dry controls and the player replays when changing the brake limit.
