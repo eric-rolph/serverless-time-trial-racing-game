@@ -14,6 +14,7 @@
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
@@ -1873,17 +1874,19 @@ function balloonEnvelopeTexture(palette) {
     const gores = 12;
     const gw = w / gores;
     for (let i = 0; i < gores; i++) {
-      g.fillStyle = palette[i % palette.length];
+      g.fillStyle = palette[i % (palette.length - 1)];
       g.fillRect(i * gw, 0, gw + 1, h);
       g.fillStyle = "rgba(0,0,0,0.16)";
       g.fillRect(i * gw, 0, 1.5, h);
     }
     // Crisp equatorial contrast band
     g.fillStyle = palette[palette.length - 1];
-    g.fillRect(0, Math.round(h * 0.42), w, Math.round(h * 0.14));
+    g.fillRect(0, Math.round(h * 0.36), w, Math.round(h * 0.14));
     g.fillStyle = "rgba(255,255,255,0.88)";
-    g.fillRect(0, Math.round(h * 0.40), w, 5);
-    g.fillRect(0, Math.round(h * 0.56), w, 5);
+    g.fillRect(0, Math.round(h * 0.34), w, 5);
+    g.fillRect(0, Math.round(h * 0.50), w, 5);
+    g.fillStyle = "#352e32"; // reinforced throat above the burner
+    g.fillRect(0, h - 8, w, 8);
   });
 }
 
@@ -7045,17 +7048,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   // 2 Distant Drifting Hot-Air Balloons high over valley/summit
   const balloonSpecs = [];
   {
-    // Sculpted teardrop envelope lathe profile (~15 m tall, 11 m diameter)
-    const lathePts = [];
-    for (let k = 0; k <= 14; k++) {
-      const t = k / 14;
-      const y = t * 15.0;
-      const r = t < 0.14
-        ? 1.15 + (t / 0.14) * 1.35
-        : Math.sin(Math.pow((t - 0.08) / 0.92, 0.72) * Math.PI) * 5.6;
-      lathePts.push(new THREE.Vector2(Math.max(0.05, r), y));
-    }
-    const envGeo = new THREE.LatheGeometry(lathePts, 18);
+    const envGeo = balloonEnvelope();
     const basketMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x7c5634, roughness: 0.92, metalness: 0.0 }), "ApexSkyLandmarkAtmo2026_v1");
     const ropeMat = wireSkyLandmarkAtmo(new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.75 }), "ApexSkyLandmarkAtmo2026_v1");
     const palettes = [
@@ -7076,17 +7069,21 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const basket = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.35, 1.75), basketMat);
       basket.position.y = 0.68;
       bg.add(env, basket);
-      for (const sx of [-0.72, 0.72]) {
-        for (const sz of [-0.72, 0.72]) {
-          const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.2, 4), ropeMat);
+      const corner = 1.15 / Math.SQRT2; // meet the open rim at y = 3.2
+      for (const sx of [-corner, corner]) {
+        for (const sz of [-corner, corner]) {
+          const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.9, 4), ropeMat);
           rope.position.set(sx, 2.25, sz);
           bg.add(rope);
         }
       }
-      const burnerMat = new THREE.MeshBasicMaterial({ color: 0xffa838, toneMapped: false });
-      const burner = new THREE.Mesh(new THREE.SphereGeometry(0.62, 8, 6), burnerMat);
-      burner.position.set(0, 3.65, 0);
-      bg.add(burner);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.08, 1.66), ropeMat);
+      frame.position.y = 2.73;
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.79, 8), new THREE.MeshBasicMaterial({
+        color: 0xffa838, toneMapped: false, polygonOffset: true, polygonOffsetUnits: 2,
+      }));
+      flame.position.y = 3.16;
+      bg.add(frame, flame);
       batchArchitecture(bg);
 
       const angle = bi === 0 ? 0.85 : 3.65;
@@ -7105,9 +7102,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         }
       });
       group.add(bg);
-      balloonSpecs.push({ group: bg, burnerMat, baseX, baseY, baseZ, phase: bi * 2.9 + 0.7 });
+      balloonSpecs.push({ group: bg, flame, baseX, baseY, baseZ, phase: bi * 2.9 + 0.7 });
     }
   }
+  const balloons = balloonFlight(balloonSpecs, WORLD_ATMO);
 
   // Expose live Digi-Flag mode hook (0=green, 1=wet amber, 2=flashing yellow, 3=checkered; null=auto)
   group.userData.setFlagMode = (mode) => {
@@ -7214,20 +7212,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       heliWhiteStrobeMat.color.setRGB(whtPulse, whtPulse * 0.98, whtPulse);
     }
 
-    // Gentle distant drifting hot-air balloons + intermittent propane burner glow
-    for (let bi = 0; bi < balloonSpecs.length; bi++) {
-      const b = balloonSpecs[bi];
-      const ph = b.phase;
-      b.group.position.set(
-        b.baseX + Math.sin(t * 0.045 + ph) * 24.0,
-        b.baseY + Math.sin(t * 0.18 + ph * 1.4) * 4.5,
-        b.baseZ + Math.cos(t * 0.038 + ph * 0.8) * 18.0,
-      );
-      b.group.rotation.y = Math.sin(t * 0.07 + ph) * 0.65;
-      const burnCycle = (t + ph * 3.1) % 9.5;
-      const burn = burnCycle < 1.1 ? Math.sin((burnCycle / 1.1) * Math.PI) : 0.0;
-      b.burnerMat.color.setRGB(0.28 + burn * 3.6, 0.12 + burn * 2.0, 0.04 + burn * 0.45);
-    }
+    balloons.update(t, w);
 
     // Subtle timing tower accent pulse
     for (let i = 0; i < timingPulseMats.length; i++) {
@@ -9274,8 +9259,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     if (!DETAIL[level]) return;
     step = DETAIL[level];
     group.userData.detail = level;
+    balloons.setDetail(level);
     group.traverse((o) => {
-      if (o.name.startsWith("Hot-air balloon")) o.visible = level !== "low";
       if (o.userData.reach) o.userData.reach = step.rails;
     });
     crowdSystem.setDetail(level);
