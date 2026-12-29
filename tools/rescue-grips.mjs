@@ -553,6 +553,42 @@ function suitContact(row, t) {
   row.insideAt = round(t);
 }
 
+// A hand hanging over the cockpit can look as though it is braced.
+// Check the actual finger vertices against the rounded lip, and keep
+// sampling for the first half-second of the release over the hoop.
+function cockpitLip(s, row, body, side) {
+  let contact = Infinity;
+  // Track the fingertip in the car frame. The glove should advance
+  // along the lip as the bearer shifts forward.
+  const car = s.m.frames[D.AT.CAR], holding = s.t < 4.48;
+  const j = 12 * (11 + side * 13);
+  for (let k = 0; k < 3; k++) point[k] = frame[j+9+k] - .038 * frame[j+3+k];
+  car.into(local, point);
+  if (s.t >= 2.05 && s.t <= 3.58) {
+    row.start ??= local[2];
+    row.slide = local[2] - row.start;
+  }
+  if (row.tip && s.t > row.time)
+    row.speed = Math.max(row.speed, Math.hypot(...local.map((x, k) => x - row.tip[k])) / (s.t - row.time));
+  row.time = s.t;
+  row.tip = Array.from(local);
+  for (const { q, joint } of glove(body, side)) {
+    vertex(q, point);
+    car.into(local, point);
+    const gap = Math.sqrt(exterior.search(scratch.fromArray(local), Infinity));
+    const face = exterior.closest;
+    if (holding && (joint === 1 || joint === 2) && face.part === "chassis") contact = Math.min(contact, gap);
+    // A nearest triangle is only a local sign test at the lip.
+    if (gap > .05) continue;
+    const inside = face.closestPointToPoint(scratch, nearest).sub(scratch).dot(face.getNormal(suitNormal));
+    row.depth = Math.max(row.depth, inside);
+  }
+  if (holding) {
+    row.n++;
+    row.peak = Math.max(row.peak, contact);
+  }
+}
+
 // The loose sleeve can pass through the hollow cockpit edge even when
 // the forearm capsule clears it. Follow its skinned vertices too.
 function checkSleeve(s, row, side) {
@@ -767,6 +803,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
   rig.cl.figures.load = () => false; // The mesh is read directly above.
   const kind = { ...crashKind(n*2), pose: orientation, level: 2, hurt: HURT[hurt],
     fire: false, worldFire: false, two: false, player: true, fps };
+  const lip = banks && closeUp(name, n, fps) ? {} : undefined;
   const rows = {}, pass = stage === "under the arms" ? {} : null;
   const tips = checkHelmet ? [{}, {}] : null;
   const motion = assisted ? armMotion(fps) : null;
@@ -814,6 +851,11 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
             const hold = rows["the lift/" + p.name0 + "/" + i + "/suit"];
             if (hold) checkRelease(s, hold, k, rear, far);
           }
+        }
+        if (lip && sample && s.t <= 4.98 && (p.name0 === "m1" && i === 1 || p.name0 === "m2" && i === 0)) {
+          if (!ready) { skin(a); ready = true; }
+          const row = lip[p.name0] ??= { n: 0, peak: 0, depth: 0, speed: 0 };
+          cockpitLip(s, row, F.crewLook(p.role, a.seed, a.look).body, k);
         }
         if (headwear && sample && p.name0 === "aid" && s.helmetCenter(h)) {
           if (!ready) { skin(a); ready = true; }
@@ -903,7 +945,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     delete r.sleeve;
   }
   return { name, n, hurt, fps, stride, stage, trackId: rig.cl.casualties.trackId, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
-    motion: motion?.peak, rows, faults: report.faults };
+    motion: motion?.peak, lip, rows, faults: report.faults };
 }
 
 // The downhill pair share very little room between their boots. A
@@ -972,7 +1014,7 @@ const trials = (pulse ? [
 writeFileSync(out, JSON.stringify(trials, null, 2) + "\n", { flag: "wx" });
 
 const errors = [];
-for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, unsupported, motion } of trials) {
+for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, unsupported, motion, lip } of trials) {
   const entries = Object.entries(rows);
   const label = name + " " + n + "@" + fps + (assisted ? " " + hurt : "");
   const check = (where, ok) => { if (!ok) errors.push(label + " " + where); };
@@ -1044,6 +1086,13 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
       check("missing close-up frames", counts.length === 24 && counts.every(([step], i) => step === i + 116));
       check("narrow support during lift", counts.filter(([, digits]) => digits >= 2).length >= 18);
       check("lost second finger during handover", counts.filter(([step]) => step >= 128 && step <= 134).every(([, digits]) => digits >= 2));
+      for (const who of ["m1", "m2"]) {
+        const hand = lip?.[who];
+        check(who + " lost the cockpit lip", hand?.n >= 210 && hand.peak <= .005);
+        check(who + " through cockpit edge", hand?.depth <= .012);
+        check(who + " frozen on cockpit edge", hand?.slide >= .025);
+        check(who + " jumped off cockpit edge", hand?.speed <= 7.5);
+      }
       check("sleeve on the cockpit edge", rows["the lift/m4/1/suit"]?.clearance >= .001);
       // A heel-of-palm contact can leave the fingers high above the
       // helmet as the other responders release the shoulders.

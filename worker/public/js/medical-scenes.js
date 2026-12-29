@@ -10,7 +10,7 @@ import { SCREEN } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
 import { cutter } from "./medical-cutter.js";
 import { pressDoor } from "./medical-door.js";
-import { easeCarry, guideHoop, seatShoulder, settleGrip, shoulderHold, supportPalm } from "./medical-gloves.js";
+import { easeCarry, guideHoop, seatShoulder, braceLip, settleGrip, shoulderHold, supportPalm } from "./medical-gloves.js";
 import { receive } from "./medical-transfer.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
@@ -324,6 +324,7 @@ function handSupport(S, people, tool) {
           } else if (h.shape === "TREAD") {
             settleGrip(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t);
           }
+          if (h.fn?.ledge) braceLip(a, torso, S._i(i), h.fn.ledge, S.t, h.shape === "OPEN" ? h.t : 0);
           if (load) seatShoulder(a, torso, S._i(i), load, S.t, h.t, handle);
           if (handle?.underElbow && h.t < 1) {
             const w = ease((h.t - .16) / .30) * (1 - ease((h.t - .52) / .25));
@@ -563,6 +564,16 @@ function lift(S, k) {
         byWall && !quick ? S.onCar(-0.52, 0.87, 0.127) :
         s > 0 && lowHandle ? S.onCar(0.48, 0.895, 0.045) :
         S.onCar(s * 0.524, 0.777 + 0.025 * room, 0.127 + 0.035 * room);
+      if (crossDrop && !byWall) {
+        // Steady the free hand on the rounded edge of the cockpit
+        // until it is time to take the driver's knees.
+        const sign = s * S.at.side;
+        lip.ledge = over.ledge = {
+          frame: S.m.frames[AT.CAR], far: s < 0, sign, passAhead: S.at,
+          point: [0, 0, 0], normal: [0, 0, 0],
+          guide: [sign * .63, .56, .485], last: new Float64Array(9),
+        };
+      }
       S.do(4.48 * q, () => p.hand(r, over, 0.97 * q, "OPEN", wait && under ? -0.65 : tuck ? -0.60 : 0.35));
       S.do((5.45 + wait) * q, () => p.hand(r, behind(s), (1.42 - wait) * q, "GRIP", lead ? -1.05 : 0.35));
       const open = downhill || (s < 0 && bothLow && !byWall);

@@ -295,6 +295,40 @@ function pressShoulder(a, torso, i, hold, hand) {
   }
 }
 
+// Keep the fingers on the cockpit lip as the driver rises. Lift them
+// off the lip before releasing the wrist for the reach over the hoop.
+export function braceLip(a, torso, i, hold, time, travel) {
+  const P = a.fin, j = 5 + 3*i, hand = i ? a.rightHand : a.leftHand, saved = hold.last;
+  const reach = hold.far ? 0 : smooth((a.scale - .95) / .06);
+  const end = hold.far ? .395 : .65 + .10 * reach;
+  if (travel >= end) return;
+  const slide = .056 * ease((time - 2.20) / 1.80);
+  const off = ease(travel / (hold.far ? .205 : .28));
+  const sign = hold.sign;
+  // A longer forearm comes down past the lip. Raise the palm and
+  // curve the fingers to meet its rounded edge.
+  const extra = hold.far ? smooth((a.scale - 1.01) / .025) : 0;
+  hold.point[0] = sign * (.321 + (hold.far ? 0 : .14) * off);
+  hold.normal[0] = hold.point[0] + sign * (hold.far ? .68 + .32 * extra : 1.05);
+  hold.normal[2] = hold.point[2] = .286 + slide;
+  hold.point[1] = .468 + .017 * extra - .115 * slide + (hold.far ? .055 : .20) * off;
+  hold.normal[1] = hold.point[1] - 1;
+  saved[0] = P[j]; saved[1] = P[j+1]; saved[2] = P[j+2]; saved[3] = P[18+i];
+  saved.set(hand, 4);
+  pressShoulder(a, torso, i, hold, hand);
+  hand[2] = .10 + .18 * extra; hand[3] = .7 * hand[2]; hand[4] = .14;
+  if (travel > 0) {
+    const u = ease(travel / end);
+    blendArm(P, i, saved[0], saved[1], saved[2], saved[3], 1 - u);
+    for (let h = 0; h < 5; h++) hand[h] += (saved[4+h] - hand[h]) * u;
+    if (!hold.far) {
+      // Move forward as well as out to leave the adjacent bearer's elbow clear.
+      const lift = reach * ease((travel - .24) / .22) * (1 - ease((travel - .52) / .23));
+      if (lift) guideHoop(a, torso, i, hold, 0.05 * lift, .015 * lift, null, 0, 0.2 * lift);
+    }
+  }
+}
+
 // Move each hand independently from the driver's shoulder, through the
 // narrow space below the hoop, onto the tub and up to the board. These
 // are the centres of the palm pad and guides for the folded elbow,
