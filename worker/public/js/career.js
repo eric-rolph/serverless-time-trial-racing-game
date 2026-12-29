@@ -10,6 +10,7 @@ const localDay = (at) => Math.floor((at - new Date(at).getTimezoneOffset() * 60_
 
 const int = (v, max = 2 ** 40) => (Number.isFinite(v) && v > 0 ? Math.min(max, Math.round(v)) : 0);
 const blank = () => ({ v: 1, c: [], t: [0, 0, 0, 0, 0], g: 0, a: {}, s: [] });
+const unsaved = "New progress is only in this tab. Keep it open and reopen Driver to retry saving.";
 // Keep old, unversioned keys readable. A different car starts a separate row
 // even if the same track stays live across a physics update.
 const recordKey = (track, sim) => track && sim ? `${track}-${sim}` : track;
@@ -67,33 +68,75 @@ export const LICENCES = Object.freeze([
 export class Career {
   sim = ""; // set once the page knows which kernel it loaded
   /** @param {{getItem:Function,setItem:Function}|null} storage usually localStorage */
-  constructor(storage = globalThis.localStorage ?? null, now = Date.now) {
+  constructor(storage, now = Date.now) {
     this.storage = storage;
     this.now = now;
-    this.fresh = [];
-    this.data = this.read();
+    this.data = blank();
+    this.pending = [];
+    this.refresh();
   }
 
-  read() {
-    try {
-      const raw = JSON.parse(this.storage?.getItem(CAREER_KEY) ?? "null");
-      if (raw?.v !== 1 || !Array.isArray(raw.c)) return blank();
-      const b = blank();
-      b.c = raw.c.filter((c) => Array.isArray(c) && typeof c[0] === "string").slice(-CAREER_MAX);
-      b.t = b.t.map((_, i) => int(raw.t?.[i]));
-      b.g = int(raw.g);
-      if (raw.a && typeof raw.a === "object") for (const id of Object.keys(ACHIEVEMENTS)) if (raw.a[id]) b.a[id] = int(raw.a[id]);
-      if (Array.isArray(raw.s)) b.s = raw.s.slice(-40);
-      return b;
-    } catch { return blank(); }
+  read(text) {
+    if (text === null) return blank();
+    const raw = JSON.parse(text);
+    if (raw?.v !== 1 || !Array.isArray(raw.c)) return null;
+    const b = blank();
+    b.c = raw.c.filter((c) => Array.isArray(c) && typeof c[0] === "string").slice(-CAREER_MAX);
+    b.t = b.t.map((_, i) => int(raw.t?.[i]));
+    b.g = int(raw.g);
+    if (raw.a && typeof raw.a === "object") for (const id of Object.keys(ACHIEVEMENTS)) if (raw.a[id]) b.a[id] = int(raw.a[id]);
+    if (Array.isArray(raw.s)) b.s = raw.s.slice(-40);
+    return b;
   }
-  save() {
-    try { this.storage?.setItem(CAREER_KEY, JSON.stringify(this.data)); return true; } catch { return false; }
+  // Another tab can finish an entire championship between two local updates.
+  // Reapply only changes that failed to save, retaining their own dates and car.
+  sync() {
+    this.notice = "Career save unavailable. New progress stays in this tab. Reopen Driver to retry.";
+    let text, latest;
+    try {
+      if (this.storage === undefined) this.storage = globalThis.localStorage;
+      if (!this.storage) return false;
+      text = this.storage.getItem(CAREER_KEY) ?? null;
+      if (text !== this.saved) latest = this.read(text);
+    } catch { return false; }
+    if (latest === null) return false; // leave unknown versions untouched
+    if (latest) {
+      // Both tabs may have earned the same badge on different days.
+      if (this.pending.length) for (const id of Object.keys(latest.a)) {
+        if (this.data.a[id]) latest.a[id] = Math.min(latest.a[id], this.data.a[id]);
+      }
+      this.saved = text;
+      this.data = latest;
+      for (const apply of this.pending) apply();
+    }
+    this.notice = "";
+    return true;
+  }
+  refresh() {
+    if (!this.sync()) return false;
+    if (!this.pending.length) return true;
+    try {
+      const text = JSON.stringify(this.data);
+      this.storage.setItem(CAREER_KEY, text);
+      this.saved = text;
+      this.pending.length = 0;
+      return true;
+    } catch { this.notice = unsaved; return false; }
+  }
+  change(circuit, update) {
+    const ready = this.sync();
+    const id = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
+    const event = { id, at: this.now(), circuit: { ...circuit } };
+    const apply = () => update(event);
+    const result = apply();
+    // An explicit null is memory only. A denied localStorage getter may recover.
+    if (this.storage !== null && result !== false) this.pending.push(apply);
+    if (ready) this.refresh();
+    return result;
   }
 
   // [0 id, 1 name, 2 last day driven, 3 best ms, 4 medal, 5 rank, 6 laps, 7 improved turns, 8 author ms, 9 outline, 10 metres, 11 period]
-  row(circuit) {
-    const id = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
+  row({ circuit, id, at }) {
     if (!id) return null;
     let row = this.data.c.find((c) => c[0] === id);
     if (!row) {
@@ -105,49 +148,59 @@ export class Career {
     if (circuit.authorMs) row[8] = int(circuit.authorMs);
     if (circuit.outline) row[9] = String(circuit.outline).slice(0, 2 * OUTLINE);
     if (circuit.lengthM) row[10] = int(circuit.lengthM, 1e6);
-    const at = this.now();
-    row[2] = localDay(at);
-    row[11] ||= Math.floor(at / PERIOD); // the days this circuit was live, not a later visit from the archive
+    row[2] = Math.max(int(row[2]), localDay(at));
+    row[11] = Math.min(row[11] || Infinity, Math.floor(at / PERIOD)); // first rotation, even after a delayed write
     return row;
   }
 
   /** A finished clean lap. Returns the achievements it brought. */
-  lap({ circuit, ms, medal = null, rank = null, wet = false, km = null } = {}) {
-    const row = this.row(circuit);
+  lap({ circuit, ms, medal = null, rank, wet, km } = {}) {
+    return this.change(circuit, event => this.creditLap(event, ms, medal, rank, wet, km));
+  }
+  creditLap(event, ms, medal, rank = null, wet = false, km = null) {
+    const row = this.row(event);
     if (!row || !int(ms)) return [];
     row[6] = int(row[6]) + 1;
     if (!row[3] || ms < row[3]) row[3] = int(ms);
     row[4] = Math.max(row[4] | 0, Math.max(0, MEDALS.indexOf(medal)));
-    if (int(rank)) row[5] = int(rank);
+    if (int(rank) && row[3] === int(ms)) row[5] = int(rank);
     this.data.t[1]++;
     this.data.t[0] += int(km !== null ? km * 1000 : row[10]);
-    return this.settle({ wet });
+    return this.settle(event.at, { wet });
   }
   /** The place the referee gave, which arrives after the lap. */
   rank(circuit, rank) {
-    const row = this.row(circuit);
-    if (row && int(rank)) row[5] = int(rank);
-    return this.settle();
+    const id = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
+    const best = this.data.c.find(r => r[0] === id)?.[3];
+    return this.change(circuit, event => {
+      const row = this.row(event);
+      if (row && int(rank) && row[3] === (best ?? 0)) row[5] = int(rank);
+      return this.settle(event.at);
+    });
   }
   /** A finished race. */
   race({ circuit, position, grid = null, laps = 0, finished = true } = {}) {
-    const row = this.row(circuit);
-    if (!row) return [];
-    const t = this.data.t;
-    t[2]++;
-    t[0] += Math.round((row[10] || 0) * Math.max(0, laps));
-    if (finished && position === 1) t[3]++;
-    if (finished && position >= 1 && position <= 3) t[4]++;
-    return this.settle({ finished, gained: finished && Number.isFinite(grid) ? grid - position : 0 });
+    return this.change(circuit, event => {
+      const row = this.row(event);
+      if (!row) return [];
+      const t = this.data.t;
+      t[2]++;
+      t[0] += Math.round((row[10] || 0) * Math.max(0, laps));
+      if (finished && position === 1) t[3]++;
+      if (finished && position >= 1 && position <= 3) t[4]++;
+      return this.settle(event.at, { finished, gained: finished && Number.isFinite(grid) ? grid - position : 0 });
+    });
   }
   /** One more turn driven faster than ever before in practice. */
   turn(circuit) {
-    const row = this.row(circuit);
-    if (row) row[7] = int(row[7]) + 1;
-    return this.settle();
+    return this.change(circuit, event => {
+      const row = this.row(event);
+      if (row) row[7] = int(row[7]) + 1;
+      return this.settle(event.at);
+    });
   }
   /** Metres driven outside counted laps. */
-  drive(metres) { this.data.t[0] += int(metres, 1e6); this.save(); }
+  drive(metres) { this.change(null, () => { this.data.t[0] += int(metres, 1e6); }); }
 
   // Lifetime progress counts a circuit once. Compare each PB only to the
   // house time in its own row, never to the time of another car.
@@ -164,7 +217,7 @@ export class Career {
     }
     return [...tracks.values()];
   }
-  settle({ wet = false, finished = false, gained = 0 } = {}) {
+  settle(at, { wet = false, finished = false, gained = 0 } = {}) {
     const c = this.data.c, tracks = this.progress(), t = this.data.t, got = [];
     const golds = tracks.filter((r) => r.medal === 3).length;
     const has = {
@@ -172,21 +225,20 @@ export class Career {
       apex: tracks.some((r) => r.apex), golds: golds >= 5, ten: tracks.some((r) => r.laps >= 10), hundred: t[1] >= 100,
       km100: t[0] >= 1e5, km1000: t[0] >= 1e6, turn: tracks.some((r) => r.turns >= 1), turns: tracks.some((r) => r.turns >= 10),
       race: finished || Boolean(this.data.a.race), win: t[3] > 0, podiums: t[4] >= 10, charge: gained >= 4,
-      top10: c.some((r) => r[5] >= 1 && r[5] <= 10), leader: c.some((r) => r[5] === 1), rain: wet, streak: this.streak() >= 5,
+      top10: c.some((r) => r[5] >= 1 && r[5] <= 10), leader: c.some((r) => r[5] === 1), rain: wet, streak: this.streak(at) >= 5,
     };
     for (const id of Object.keys(ACHIEVEMENTS)) {
       if (!has[id] || this.data.a[id]) continue;
-      this.data.a[id] = Math.max(1, localDay(this.now()));
+      this.data.a[id] = Math.max(1, localDay(at));
       got.push(id);
     }
-    this.save();
     return got;
   }
 
   /** Circuits driven in a row, one period of three days after the other, up to today. */
-  streak() {
+  streak(now = this.now()) {
     const days = new Set(this.data.c.map((r) => r[11]).filter(Boolean));
-    let at = Math.floor(this.now() / PERIOD);
+    let at = Math.floor(now / PERIOD);
     if (!days.has(at)) at--;
     let n = 0;
     while (days.has(at)) { n++; at--; }
@@ -234,17 +286,17 @@ export class Career {
    * An old lap says how fast it was, but not where or when.
    */
   adopt(circuit, bestMs, medal = null) {
-    if (this.data.g) return false;
-    this.data.g = 1;
-    const now = recordKey(String(circuit?.id ?? "").slice(0, 16), this.sim);
-    for (const [id, ms] of this.storedLaps()) {
-      if (id === now || this.data.c.some((c) => c[0] === id)) continue;
-      this.data.c.unshift([id, "Earlier circuit", 0, ms, 0, 0, 1, 0, 0, "", 0, 0]);
-      this.data.t[1]++;
-    }
-    if (int(bestMs) && !this.data.c.some((c) => c[0] === now && c[3])) this.lap({ circuit, ms: bestMs, medal });
-    this.save();
-    return true;
+    return this.change(circuit, event => {
+      if (this.data.g) return false;
+      this.data.g = 1;
+      for (const [id, ms] of this.storedLaps()) {
+        if (id === event.id || this.data.c.some((c) => c[0] === id)) continue;
+        this.data.c.unshift([id, "Earlier circuit", 0, ms, 0, 0, 1, 0, 0, "", 0, 0]);
+        this.data.t[1]++;
+      }
+      if (int(bestMs) && !this.data.c.some(c => c[0] === event.id && c[3])) this.creditLap(event, bestMs, medal);
+      return true;
+    });
   }
   storedLaps() {
     const found = new Map();
