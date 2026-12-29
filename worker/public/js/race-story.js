@@ -146,15 +146,27 @@ export class RaceStory {
     const say = (id) => (id === PLAYER_ID ? "You" : N(id));
     const idOf = (r) => (r.isPlayer ? PLAYER_ID : r.id), win = rows[0] ? idOf(rows[0]) : "", me = rows.find((r) => r.isPlayer);
     const passes = ev.filter((e) => e.type === "pass"), leads = ev.filter((e) => e.type === "lead");
-    // How it was won
-    const last = leads.at(-1);
-    if (win && last && last.who === win) {
+    // A sampled position chart can trail the flag. Describe a penalty
+    // reversal only if the unadjusted times on the winning lap prove it.
+    const last = leads.at(-1), winner = rows[0];
+    const timed = r => r?.finished && !r.retired && r.lapsDone > 0 &&
+      Number.isFinite(r.finishTimeMs) && r.finishTimeMs > 0;
+    let first = winner;
+    if (timed(winner)) {
+      for (const r of rows) {
+        if (timed(r) && r.lapsDone === winner.lapsDone && r.finishTimeMs < first.finishTimeMs) first = r;
+      }
+    }
+    const adjusted = r => r.finishTimeMs + 1000 * (r.penaltySec ?? 0);
+    if (first !== winner && adjusted(first) > adjusted(winner)) {
+      out.push(`${say(idOf(first))} crossed the line first, but with penalties the win goes to ${N(win)}.`);
+    } else if (win && last && last.who === win) {
       const left = laps - last.lap, forced = passes.some((e) => e.who === last.who && e.other === last.other && e.lap === last.lap && e.forced);
       const byStop = !passes.some((e) => e.who === last.who && e.other === last.other && e.lap === last.lap);
       out.push(`${say(win)} took the lead ${left <= 0 ? "on the last lap" : `on lap ${last.lap}`}${byStop ? "" : forced ? `, after a mistake by ${N(last.other)},` : ` from ${N(last.other)}`} and kept it.`);
     } else if (win) {
-      const first = this.chart.at(-1)?.ids[0] ?? win, alone = !leads.length && [...this._lead.keys()].every((id) => id === win);
-      out.push(alone ? `${say(win)} led from start to finish.` : first !== win ? `${say(first)} crossed the line first, but with penalties the win goes to ${N(win)}.` : `${say(win)} won.`);
+      const alone = !leads.length && this._lead.size === 1 && this._lead.has(win);
+      out.push(alone ? `${say(win)} led from start to finish.` : `${say(win)} won.`);
     }
     if (leads.length > 1) {
       let most = "", share = 0;
