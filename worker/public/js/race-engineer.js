@@ -1307,11 +1307,19 @@ export class RaceEngineerDirector {
     });
   }
 
-  notifySector(sectorIdx, state, timeSec = 0) {
-    if (!this.enabled || this._afterFlag || state !== 3) return null;
+  _mayEncourage(t) {
+    // A sector compliment and clean-air reassurance share one slot.
+    // Two in quick succession can silence car advice for most of a lap.
+    if (t - (this._catLastTime.purple_sector ?? -999) < QUIET_SPAN_SEC ||
+        t - (this._catLastTime.clean_air ?? -999) < QUIET_SPAN_SEC) return false;
     // Halfway to a heat warning, "keep going" can contradict the car
     // and block tyre advice for another eight seconds. Ignore brief spikes.
-    if (this._heat.some(wheel => wheel.hold >= HEAT_HOLD_SEC / 2)) return null;
+    for (let i = 0; i < 4; i++) if (this._heat[i].hold >= HEAT_HOLD_SEC / 2) return false;
+    return true;
+  }
+
+  notifySector(sectorIdx, state, timeSec = 0) {
+    if (!this.enabled || this._afterFlag || state !== 3 || !this._mayEncourage(timeSec)) return null;
     const n = (sectorIdx | 0) + 1;
     if (n < 1 || n > 3) return null;
     const msg = this._pickPhrase([
@@ -1662,7 +1670,7 @@ export class RaceEngineerDirector {
 
     if (cleanAir) {
       this._cleanAirHold += dt;
-      if (this._cleanAirHold >= 3.0 && this._mayCall("clean_air", 1, t)) {
+      if (this._cleanAirHold >= 3.0 && this._mayCall("clean_air", 1, t) && this._mayEncourage(t)) {
         const v = this._wording("clean_air");
         const ev = this.emit("clean_air", v === 0 ? "You're on your own in front. Look after the tyres."
           : v === 1 ? "Clear road ahead. Just drive your laps." : v === 2 ? "Nobody near you. Keep this rhythm." : "First place and room behind. Stay calm.",

@@ -17,6 +17,22 @@ function feed(d, frame, { start = 0, hz = 50, seconds = 3 } = {}) {
 }
 
 describe("live tyre coaching", () => {
+  it("shares one routine slot between the fastest sector and reassurance in clean air", () => {
+    const clear = { playerPos: 1, gapBehindSec: 4 };
+    const d = engineer();
+    expect(d.notifySector(0, 3, 22.6)?.category).toBe("purple_sector");
+    expect(feed(d, clear, { start: 23, seconds: 36 })).toEqual([]);
+    const calls = feed(d, { ...clear, tireTempRR: 110 }, { start: 59 });
+    expect(calls.map(ev => ev.category)).toEqual(["tires_hot"]);
+    expect(calls[0].words).toEqual(["v_tyre_engineer_rr_hot"]);
+
+    const fresh = engineer();
+    const call = feed(fresh, clear, { start: 23, seconds: 5 });
+    expect(call.map(ev => ev.category)).toEqual(["clean_air"]);
+    expect(fresh.notifySector(1, 3, 40)).toBeNull();
+    expect(fresh.notifySector(2, 3, 73)?.category).toBe("purple_sector");
+  });
+
   it("keeps a fast sector from blocking the next heat warning", () => {
     const d = engineer();
     const hot = { tireTempRL: 116 };
