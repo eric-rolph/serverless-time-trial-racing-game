@@ -571,6 +571,28 @@ describe("AR-01 rendering batches", () => {
       expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 894] })).toEqual([]);
       expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 895] })).toContain("BRAKES");
 
+      // A rear strike can remove the wing and cover while the engine still runs.
+      // Keep the indicated engine health independent of the two body parts.
+      const damage = (engine, engine_cover = 1, rear_wing = 1) =>
+        read({ mfdPage: 2, damageZones: { engine, engine_cover, rear_wing } });
+      const value = (labels, name) => labels[labels.indexOf(name) + 1];
+      const rear = damage(.24520563);
+      expect.soft(value(rear, "R-WING")).toBe("0%");
+      expect.soft(value(rear, "BODY")).toBe("75%");
+      expect.soft(value(rear, "ENGINE")).toBe("75%");
+      expect.soft(value(damage(.258), "ENGINE")).toBe("74%");
+      expect.soft(damage(.258)).toEqual([]);
+      expect.soft(value(damage(.12747614, .3718054), "ENGINE")).toBe("87%");
+      const engineOnly = damage(1, 0, 0);
+      expect.soft(value(engineOnly, "ENGINE")).toBe("0%");
+      expect.soft(value(engineOnly, "BODY")).toBe("100%");
+      expect.soft(engineOnly).toContain("BOX · DAMAGE");
+      expect.soft(damage(.48, 0, 0)).toContain("BOX · DAMAGE");
+      expect.soft(damage(.479, 0, 0)).toContain("CAUTION");
+      expect.soft(value(damage(0, 0, 0), "ENGINE")).toBe("100%");
+      expect.soft(value(damage(undefined), "ENGINE")).toBe("—");
+      for (const invalid of [null, -1, NaN, Infinity, 1.1]) expect.soft(damage(invalid)).toEqual([]);
+
       // Verify procedural cockpit console, plaque, suede, braided line & upright harness pad textures build cleanly
       for (const name of ["left console", "right console", "chassis plaque", "cockpit alcantara", "cockpit braided lines", "left harness pad", "right harness pad"]) {
         const mesh = named(car, name);

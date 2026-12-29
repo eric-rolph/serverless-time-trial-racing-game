@@ -80,6 +80,24 @@ wheel must return, a second loss must still work, and track damage must
 remain. Seeking must be quiet. A stop that changes no part bits cannot
 be identified from these events alone.
 
+## Engine health after a rear strike
+
+In the cockpit, press N until the wheel shows P3 · DAMAGE. Compare ENGINE
+with `Math.round(100 * (1 - sim.engineDamage()))` on the current kernel.
+This is mechanical condition. Available power also depends on engine speed,
+throttle, energy deployment and the engine's response to damage. The cover
+on the body diagram can be missing while the engine still works.
+
+For a repeatable check use the same rear contact as the wing test at 45 m/s.
+At 13 m/s closing speed on kernel `7729201e`, the rear wing was gone
+and the engine retained 87% health. At 22 m/s the cover also came off
+and engine health was 75%. Check the small engine strip separately from
+the rear-wing warning. Both should clear on service.
+
+From `worker/`, run `npm test -- --maxWorkers=1 test/car-rendering.test.js -t "steering-wheel OLED"`.
+The test checks the displayed text at the recorded values and at synthetic
+limits. Missing or invalid engine readings supplied to the wheel show a dash.
+
 ## Damage after six seconds
 
 Stage one dry impact, then repeat with immediate service. Hold the same controls

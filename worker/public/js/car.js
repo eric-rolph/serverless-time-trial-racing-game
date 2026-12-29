@@ -4117,8 +4117,10 @@ function createOledDisplay() {
     const gapKey = hasRaceGaps
       ? `${racePos ?? ""}|${typeof gapAhead === "number" ? Math.round(gapAhead * 100) : (gapAhead ?? "")}|${typeof gapBehind === "number" ? Math.round(gapBehind * 100) : (gapBehind ?? "")}`
       : "";
-    let dmgKey = "";
+    let dmgKey = "", engineDamage = null;
     if (mfdPage === 2 && dmgZones) {
+      const engine = dmgZones.engine;
+      if (Number.isFinite(engine) && engine >= 0 && engine <= 1) engineDamage = engine;
       const dFwL = Math.round(dmgZoneVal(dmgZones, "front_wing_L", 0) * 10);
       const dFwR = Math.round(dmgZoneVal(dmgZones, "front_wing_R", 1) * 10);
       const dNose = Math.round(dmgZoneVal(dmgZones, "nose_cone", 2) * 10);
@@ -4128,7 +4130,7 @@ function createOledDisplay() {
       const dEng = Math.round(dmgZoneVal(dmgZones, "engine_cover", 6) * 10);
       const dDiff = Math.round(dmgZoneVal(dmgZones, "diffuser", 7) * 10);
       const dW = `${Math.round(dmgZoneVal(dmgZones, "wheel_FL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_FR") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RR") * 10)}`;
-      dmgKey = `${dFwL},${dFwR},${dNose},${dSpL},${dSpR},${dRw},${dEng},${dDiff}|${dW}`;
+      dmgKey = `${dFwL},${dFwR},${dNose},${dSpL},${dSpR},${dRw},${dEng},${dDiff}|${dW}|${engineDamage}`;
     }
 
     const deltaQ = delta === null ? "N" : Math.round(delta * 100);
@@ -4391,7 +4393,8 @@ function createOledDisplay() {
       const dWRL = dmgZoneVal(dmgZones, "wheel_RL");
       const dWRR = dmgZoneVal(dmgZones, "wheel_RR");
 
-      const maxDmg = Math.max(dFwL, dFwR, dNose, dSpL, dSpR, dRw, dEng, dDiff, dFl, dWFL, dWFR, dWRL, dWRR);
+      const maxDmg = Math.max(dFwL, dFwR, dNose, dSpL, dSpR, dRw, dEng, dDiff, dFl, dWFL, dWFR, dWRL, dWRR,
+        engineDamage ?? 0);
       ctx.textAlign = "right";
       ctx.fillStyle = maxDmg >= 0.48 ? "#ff3828" : maxDmg >= 0.14 ? "#ffb624" : "#1ee886";
       ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
@@ -4447,7 +4450,7 @@ function createOledDisplay() {
       const drawStatCard = (x, y, label, pct) => {
         ctx.fillStyle = "#060d15";
         ctx.fillRect(x, y, 134, 56);
-        ctx.strokeStyle = pct < 55 ? "#ff3828" : pct < 85 ? "#ffb624" : "#163042";
+        ctx.strokeStyle = pct == null ? "#163042" : pct < 55 ? "#ff3828" : pct < 85 ? "#ffb624" : "#163042";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(x + 0.75, y + 0.75, 132.5, 54.5);
         ctx.textAlign = "left";
@@ -4455,16 +4458,16 @@ function createOledDisplay() {
         ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
         ctx.fillText(label, x + 10, y + 16);
         ctx.textAlign = "right";
-        ctx.fillStyle = pct < 55 ? "#ff4838" : pct < 85 ? "#ffc440" : "#1ee886";
+        ctx.fillStyle = pct == null ? "#7ba2bf" : pct < 55 ? "#ff4838" : pct < 85 ? "#ffc440" : "#1ee886";
         ctx.font = "900 24px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(`${pct}%`, x + 124, y + 36);
+        ctx.fillText(pct == null ? "—" : `${pct}%`, x + 124, y + 36);
       };
       drawStatCard(10, 62, "AERO", aeroHealth);
       drawStatCard(10, 126, "BODY", bodyHealth);
       drawStatCard(10, 190, "SUSP", suspHealth);
       drawStatCard(368, 62, "F-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(Math.max(dFwL, dFwR), 0, 1))));
       drawStatCard(368, 126, "R-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(dRw, 0, 1))));
-      drawStatCard(368, 190, "ENGINE", Math.round(100 * (1 - THREE.MathUtils.clamp(dEng, 0, 1))));
+      drawStatCard(368, 190, "ENGINE", engineDamage == null ? null : Math.round(100 * (1 - engineDamage)));
 
       tex.needsUpdate = true;
       return;

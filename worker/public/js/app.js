@@ -2244,7 +2244,7 @@ const _raceWear = new Float32Array(4);
 const _damageZones = {
   front_wing_L: 0, front_wing_R: 0, nose_cone: 0,
   sidepod_L: 0, sidepod_R: 0, rear_wing: 0,
-  engine_cover: 0, diffuser: 0, floor: 0,
+  engine_cover: 0, engine: null, diffuser: 0, floor: 0,
   wheel_FL: 0, wheel_FR: 0, wheel_RL: 0, wheel_RR: 0,
   mirror_L: 0, mirror_R: 0,
 };
@@ -10842,7 +10842,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const radDmgL = sim.zoneDamage?.(3) ?? 0;
   const radDmgR = sim.zoneDamage?.(4) ?? 0;
   const radDmg = Math.max(radDmgL, radDmgR);
-  const engDmg = sim.engineDamage?.() ?? 0;
+  const engineDamage = sim.engineDamage?.();
+  const engDmg = engineDamage ?? 0;
   const overallDmgNow = sim.damage?.(0) ?? 0;
   const scrapeInt = sim.scrapeIntensity?.() ?? 0;
   for (let i = 0; i < 4; i++) {
@@ -11954,6 +11955,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _damageZones.mirror_R = ((pfTel & 128) || (pfTel & 32)) ? 1 : (_damageZones.sidepod_R * 0.85);
   _damageZones.rear_wing = (pfTel & 8) ? 1 : (sim.zoneDamage?.(7) ?? 0);
   _damageZones.engine_cover = (pfTel & 256) ? 1 : Math.max(sim.zoneDamage?.(7) ?? 0, engDmg);
+  // Losing the cover is a bodywork fault. The engine may still be running.
+  _damageZones.engine = engineDamage;
   _damageZones.diffuser = (pfTel & 512) ? 1 : (sim.zoneDamage?.(8) ?? 0);
   _damageZones.floor = Math.min(1, Math.max(_damageZones.diffuser * 0.7, (sim.zoneDamage?.(9) ?? 0) * 0.5, scrapeInt));
   _damageZones.wheel_FR = (pfTel & 1024) ? 1 : _wheelDmgArr[0];
@@ -12828,7 +12831,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       const fwD = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R, _damageZones.nose_cone);
       const fwOff = ((pfHud & 4) !== 0) || ((pfHud & 3) === 3);
       const fwC = dmgCode(fwD, fwOff);
-      const engC = dmgCode(_damageZones.engine_cover, (pfHud & 256) !== 0);
+      const engC = dmgCode(_damageZones.engine, false);
       const rwC = dmgCode(_damageZones.rear_wing, (pfHud & 8) !== 0);
       const mHash = fwC | (engC << 2) | (rwC << 4);
       if (mHash !== _lastMiniDmgHash) {
