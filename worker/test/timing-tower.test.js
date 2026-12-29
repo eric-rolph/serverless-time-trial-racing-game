@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { orders, towerScript } from "../../tools/timing-tower-fixture.mjs";
 
-function tower() {
+function tower(cam = "tv") {
   // Deliberately omit layout measurement. Updating the order must not need
   // the old screen coordinates, even if some rows were hidden on mobile.
   const element = () => {
@@ -15,13 +15,13 @@ function tower() {
     };
   };
   const nodes = {};
-  const document = { body: { dataset: { cam: "tv" } }, createElement: element, createDocumentFragment: element,
+  const document = { body: { dataset: { cam } }, createElement: element, createDocumentFragment: element,
     getElementById: id => nodes[id] ??= element() };
   return { render: new Function("document", towerScript())(document), nodes };
 }
 
-it("keeps positions, gaps, TV focus and driver identities together through rapid swaps", () => {
-  const { render, nodes } = tower();
+it.each(["tv", "drone"])("keeps positions, gaps, %s focus and driver identities together through rapid swaps", (cam) => {
+  const { render, nodes } = tower(cam);
   const identity = new Map();
   for (const [i, order] of orders.entries()) {
     render(order, 1000 + 140 * i);
@@ -45,6 +45,12 @@ it("keeps positions, gaps, TV focus and driver identities together through rapid
   render(orders.at(-1), 1840, "ldr");
   expect(gains()).toEqual([]);
   expect(identity.get("YOU").children.find(el => el.className === "rtGap").textContent).toBe("+0.8s");
+});
+
+it("leaves the focus highlight off in the driving view", () => {
+  const { render, nodes } = tower("chase");
+  render(orders[0], 1000);
+  expect(nodes.rtList.children.some(li => li.classes.has("tv-focus"))).toBe(false);
 });
 
 it("does not count a restart as an overtake or carry a gain onto the new grid", () => {

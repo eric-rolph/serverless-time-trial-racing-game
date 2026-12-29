@@ -23,6 +23,7 @@ try {
   const failures = [];
   for (const [width, height, cam, reducedMotion] of [
     [1280, 720, "chase", "no-preference"], [1280, 720, "tv", "reduce"], [568, 320, "chase", "no-preference"],
+    [1280, 720, "drone", "reduce"], [568, 320, "drone", "no-preference"],
   ]) {
     const page = await browser.newPage({ viewport: { width, height }, hasTouch: height === 320, reducedMotion });
     await page.route("**/*", r => r.abort());

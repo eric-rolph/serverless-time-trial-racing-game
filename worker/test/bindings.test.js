@@ -84,6 +84,7 @@ describe("Keys and buttons", () => {
     for (const code of ["Escape", "Enter", "Tab", "F11", "", "Key A"]) expect(b.set("keys", "gas", 0, code)).toBe(false);
     expect(b.keys.gas[0]).toBe("KeyW");
     expect(b.replaces("KeyM")).toBe("Sound");
+    expect(b.replaces("Digit8")).toBe("Drone");
     expect(b.replaces("KeyW")).toBeNull();
   });
 

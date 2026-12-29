@@ -12,6 +12,17 @@ const tracks = {
   cinema: { path: "/score/noon.mp3", loop: true, level: .53 },
   credits: { path: "/score/credits.mp3", level: .82 },
 };
+// The surface is fixed when the circuit loads. In the wet, go straight
+// into the loop so even a short visit to the setup page has its own cue.
+const rain = { path: "/score/rain.mp3", loop: true };
+const wetTracks = {
+  ...tracks,
+  menu: { ...rain, level: .68, cutoff: 8000 },
+  setup: { ...rain, level: .43, cutoff: 1950 },
+  circuits: { ...rain, level: .59, cutoff: 6950 },
+  briefing: { ...rain, level: .28, cutoff: 840 },
+  cinema: { ...rain, level: .46 },
+};
 const synthScene = {
   opening: "menu", menu: "menu", setup: "pause", circuits: "menu", briefing: "pause",
   grid: "grid", pause: "pause", results: "results", victory: "results", retirement: "pause", cinema: "replay", credits: "drive",
@@ -28,7 +39,7 @@ function fade(param, t, level, seconds) {
 }
 
 export class RecordedScore {
-  constructor(ctx, out, synth, { read = (path, init) => fetch(path, init), ended = null } = {}) {
+  constructor(ctx, out, synth, { read = (path, init) => fetch(path, init), ended = null, wet = false } = {}) {
     this.ctx = ctx;
     this.out = out;
     this.synth = synth;
@@ -36,7 +47,8 @@ export class RecordedScore {
     this.ended = ended;
     this.serial = Promise.resolve();
     this.revision = 0;
-    this.opened = false;
+    this.tracks = wet ? wetTracks : tracks;
+    this.opened = wet;
   }
 
   // Preserve the take and its position while moving through the menus.
@@ -77,7 +89,7 @@ export class RecordedScore {
 
   select(choice, overlap = false) {
     clearTimeout(this.upcoming);
-    const take = tracks[choice];
+    const take = this.tracks[choice];
     // The menu, circuit list and setup share one loop. Don't restart a
     // download or decode when a driver moves between these views.
     if (take?.loop && this.pending?.path === take.path) {
@@ -90,7 +102,7 @@ export class RecordedScore {
     this.request?.abort();
     this.request = null;
     this.pending = null;
-    if (take && this.voice?.path === take.path && take.loop) {
+    if (take?.loop && this.voice?.path === take.path && this.voice.film === (take === this.tracks.cinema)) {
       this.shape(this.voice, take, t, .44);
       return;
     }
@@ -98,7 +110,7 @@ export class RecordedScore {
     this.retire(this.tail, seconds);
     this.tail = null;
     // Keep the opening theme audible while the menu loop is decoded.
-    if (this.voice?.end && take?.path === tracks.menu.path) this.tail = this.voice;
+    if (this.voice?.end && take?.path === this.tracks.menu.path) this.tail = this.voice;
     else this.retire(this.voice, seconds);
     this.voice = null;
     // Grid and pause keep the original arrangements. Never fetch a track
@@ -108,7 +120,7 @@ export class RecordedScore {
       if (!this.synth) this.playing = false;
       return;
     }
-    if (take === tracks.cinema && this.film) {
+    if (take === this.tracks.cinema && this.film) {
       this.start(take, this.film.buffer, id, t);
       return;
     }
@@ -164,7 +176,7 @@ export class RecordedScore {
   start(take, buffer, id, when) {
     const ctx = this.ctx, source = ctx.createBufferSource();
     const gain = ctx.createGain(), tone = ctx.createBiquadFilter();
-    const film = take === tracks.cinema, offset = film ? this.film?.offset ?? 0 : take.offset ?? 0;
+    const film = take === this.tracks.cinema, offset = film ? this.film?.offset ?? 0 : take.offset ?? 0;
     const at = when + (take.wait ?? 0);
     const voice = { path: take.path, source, gain, tone, film, offset, at,
       outcome: take.wait ? this.scene : null };

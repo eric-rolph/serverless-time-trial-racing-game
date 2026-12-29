@@ -13,6 +13,7 @@ export const orders = [
 // Both the unit test and Chrome exercise the same refresh, labels and highlights.
 export function towerScript(app = readFileSync(new URL("../worker/public/js/app.js", import.meta.url), "utf8")) {
   const body = name => new RegExp("function " + name + "\\([^]*?\\n\\}").exec(app)[0];
+  const tower = body("renderRaceTower");
   return `
   const $ = id => document.getElementById(id);
   const raceTowerEl = $("raceTower"), rtListEl = $("rtList"), rtPosBigEl = $("rtPosBig"),
@@ -26,7 +27,8 @@ export function towerScript(app = readFileSync(new URL("../worker/public/js/app.
   let lastTowerUpdateMs = 0, prevFlHolderKey = null, now = 0, rtGapMode = "int";
   const performance = { now: () => now };
   ${body("setText")}
-  ${body("renderRaceTower")}
+  ${tower.includes("followsField(") ? body("followsField") : ""}
+  ${tower}
   return (order, ms, mode = "int", phase = "racing") => {
     now = ms;
     rtGapMode = mode;
