@@ -13348,6 +13348,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // --- F2. Zero-light-cost additive asymmetric rear crimson tarmac-bounce wash under diffuser
   // Peaks beneath diffuser/endplate brake strips with inverse-square rearward decay (zero detached spotlight disc!).
+  const glowZ = HUB_R - .98;
   let rearGlowWash = null;
   if (!translucent) {
     const washMat = new THREE.MeshBasicMaterial({
@@ -13364,7 +13365,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     washGeo.rotateZ(Math.PI);
     rearGlowWash = new THREE.Mesh(washGeo, washMat);
     rearGlowWash.rotation.x = -Math.PI * 0.5;
-    rearGlowWash.position.set(0, -0.30, HUB_R - 0.98);
+    rearGlowWash.position.set(0, -.30, glowZ);
     rearGlowWash.renderOrder = 5;
     rearGlowWash.name = "AR-01 / rear tarmac glow";
     if (isRival) rearGlowWash.visible = false;
@@ -14777,6 +14778,17 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       twist = road.twist * roadNormal.y;
       roadNormal.applyQuaternion(inverseBody.copy(group.quaternion).conjugate());
       sprung = roadNormal.y > .65;
+    }
+    // The rain lamp rides on the body. Its spill belongs on the road,
+    // otherwise acceleration buries the entire patch beneath the asphalt.
+    if (sprung && rearGlowWash) {
+      rearGlowWash.position.set(0, .012, glowZ).applyQuaternion(road.quat)
+        .add(road.pos).sub(group.position).applyQuaternion(inverseBody);
+      rearGlowWash.quaternion.multiplyQuaternions(inverseBody, road.quat);
+      rearGlowWash.rotateX(-Math.PI * .5);
+    } else if (roadHubs && rearGlowWash) {
+      rearGlowWash.position.set(0, -.30, glowZ);
+      rearGlowWash.rotation.set(-Math.PI * .5, 0, 0);
     }
     for (let i = 0; i < attachedWheelPivots.length; i++) {
       const c = corners?.[i], steer = c?.steer ?? (i < 2 ? steerRad : 0), spin = c?.spin ?? spinRad;

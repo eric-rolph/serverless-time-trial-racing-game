@@ -173,6 +173,32 @@ describe("drums and wheels that steer", () => {
     }
   });
 
+  it("keeps the rain light spill on a bank through acceleration and braking, then restores the pooled mount", () => {
+    const rival = buildCar("valenza", 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
+    const spill = named(rival, "rear tarmac glow");
+    const rest = spill.position.clone(), mount = spill.quaternion.clone();
+    const road = { pos: new Vector3(44, 3, 7), quat: new Quaternion().setFromEuler(new Euler(.06, .92, -.12)), twist: 0 };
+    const normal = new Vector3(0, 1, 0).applyQuaternion(road.quat);
+    rival.position.copy(road.pos).addScaledVector(normal, .30);
+    const vertices = spill.geometry.attributes.position, p = new Vector3();
+    for (const tilt of [-.026, 0, .026]) {
+      rival.quaternion.copy(road.quat).multiply(new Quaternion().setFromEuler(new Euler(tilt, 0, -.5 * tilt)));
+      const light = spill.material;
+      const previousOpacity = light.opacity;
+      rival.userData.setWheelPose(.13, .82, .4, 1, 35, 1, null, road);
+      rival.updateMatrixWorld(true);
+      expect(spill.material).toBe(light);
+      expect(light.opacity).toBe(previousOpacity);
+      for (let i = 0; i < vertices.count; i++) {
+        p.fromBufferAttribute(vertices, i).applyMatrix4(spill.matrixWorld).sub(road.pos);
+        expect(p.dot(normal)).toBeCloseTo(.012, 5);
+      }
+    }
+    rival.userData.setWheelPose();
+    expect(spill.position).toEqual(rest);
+    expect(spill.quaternion.toArray()).toEqual(mount.toArray());
+  });
+
   it("respects spring travel, detached corners and an immediate replay seek back onto all four tyres", () => {
     const rival = buildCar("valenza", 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
     const { attachedWheels, setWheelPose, setWheelDetached } = rival.userData;
