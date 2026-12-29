@@ -69,6 +69,7 @@ import {
   type VerdictLedger,
 } from "./ledger";
 import { RaceRoom } from "./race-room";
+import { routeDuel } from "./duel-channel";
 import {
   b64decode,
   b64encode,
@@ -1249,6 +1250,20 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   return {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const url = new URL(request.url);
+
+      if (url.pathname === "/api/duel" || url.pathname.startsWith("/api/duel/")) {
+        return routeDuel(request, url, env.RACE_ROOM, async () => {
+          const ip = clientIp(request);
+          if (!ip) return new Response(null, { status: 403 });
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+          const hash = await computeIpSubnetHash(secret, ip);
+          const rl = await checkRateLimit(ledger, `rl:duel:ip:${hash}`, SESSION_RATE_LIMIT, SESSION_WINDOW_MS);
+          return rl.allowed ? null : new Response(null, {
+            status: 429, headers: { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) },
+          });
+        });
+      }
 
       if (request.method === "OPTIONS" && url.pathname === "/api/engineer/speak") {
         const origin = allowedApiOrigin(request, url);
