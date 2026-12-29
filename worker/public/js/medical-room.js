@@ -361,7 +361,9 @@ export class BodyRoom {
         if (this.grip) {
           // Keep the palm planted and move the elbow round the grip.
           const d = turn - was[3], angle = Math.atan2(Math.sin(d), Math.cos(d));
-          if (p.P[a + 2] < 0.65 && Math.abs(angle) > 10 * dt) turn = was[3] + Math.sign(angle) * 10 * dt;
+          // Keep the same limit as the elbow bends over the helmet.
+          // Releasing it mid-turn can whip the fingers over the visor.
+          if ((this.shell || p.P[a + 2] < 0.65) && Math.abs(angle) > 10 * dt) turn = was[3] + Math.sign(angle) * 10 * dt;
         } else turn = p.twist(i, dt);
         if (slow || turn !== p.P[18 + i]) {
           if (this.grip) armTo(p.P, side, p.x, p.y, p.z, p.yaw, s, H[0], H[1], H[2], turn);
@@ -376,6 +378,9 @@ export class BodyRoom {
       }
       for (let c = 0; c < 3; c++) h.now[c] = p.P[a + c];
       h.now[3] = p.P[18 + i];
+      // Hold the elbow turn that cleared the hoop and neighbouring
+      // bearer at the cut. The torso can still follow the rising shoulder.
+      if (cut && h.on && h.fn?.underHoop) h.twist = h.now[3];
     }
     for (let a = 0; a < 3; a++) { A.e[a] = E[a] - S[a]; A.h[a] = H[a] - S[a]; }
     if (steady) (A.grasp ??= new Float64Array(3)).set(H);

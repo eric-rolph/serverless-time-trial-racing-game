@@ -610,6 +610,18 @@ Run `node tools/rescue-grips.mjs results.json --every-frame` through the shared 
 
 Replace `--every-frame` with `--assisted` to check a supported exit. Watch the elbow as the leading hand releases the rail, passes the driver's knee and takes the sleeve. Use `--banks` to check the load on the two sides of the cockpit at different frame rates. In particular, a high shoulder and low foot on opposite sides of the car can leave the near bearer's elbow in the head supporter's path. A successful run covers the named holds and sampled postures. The distances do not exclude short intersections elsewhere.
 
+Repeat `--banks` with `--app-track` to use the circuit hash that selects the cast in the browser. Keep both results. A change in a bearer's height can put a sleeve through the intake or a hand behind the bar. The two runs each sample 58 lifts on GP and Club, including Club 136 at 24, 25 and 30 Hz. Check the elbow at the middle handle as the medic rises beside it. In GP 123, watch both sides of the helmet and the far sleeve at the intake. Follow the shoulder, elbow and wrist continuously through each change of grip.
+
+The lift check needs at least nine seconds of support **per glove**. It skins the glove and measures the distance to the closest triangle of the shipped helmet, with limits of 12 mm peak gap and 5 mm mean gap. Its 22 mm depth check estimates the inside from the shell centre. The sign can be unreliable at the liner or spoiler. Keep the independent outer-surface ray test below. Review the raw `faults` array for incidents before and after the lift, which this gate does not cover.
+
+The same bank runs measure each supporting fingertip in world space on consecutive frames. Keep the 7.5 m/s continuity limit from the helmet check. In the GP 126 circuit cast at 48 Hz, inspect the far wrist from both sides as the helmet clears the intake, especially 2.4–2.95 seconds into the lift. A hand can touch the helmet in both frames and still jump from one side to the other.
+
+For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices.
+
+Contact with the back of a glove can pass the distance check. For each supporting hand the bank tests also measure the direction from the palm to its pad, 55 mm along the hand and 19 mm towards the gripping side. A negative `facing` value means the hand turned away from the helmet centre. Inspect both gloves together on film as the upper hand passes the lower one, including the approach over the engine cover.
+
+For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.
+
 ## Officials at the car and the Turn 6 signal
 
 For a wall-side check run `node tools/medic_wall.mjs` from the project root. It places a car at 45 positions and angles on the inside of the covered tyre stacks on rot-916938. It checks the fascia and individual stacks, sustained body contacts and whether everyone arrived with a gaze target. Use `--root` with another checkout to compare the same impacts. On 28c5e29, five cases had sustained intersections and six were missing crew. The revised approach cleared all 45. This is an arrival check at 30 Hz. It cannot rule out momentary contact later in a rescue.

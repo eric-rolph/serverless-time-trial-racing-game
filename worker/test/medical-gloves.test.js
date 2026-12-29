@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { bones, HANDS } from "../public/js/crew-figures.js";
-import { bodyCapsules, gloveContacts, inForearm } from "../public/js/crew-space.js";
+import { bodyCapsules, gloveContacts, inForearm, wristFrame } from "../public/js/crew-space.js";
 import { glovePose } from "../public/js/medical-gloves.js";
 import { Person } from "../public/js/medical-people.js";
 
@@ -27,6 +27,7 @@ it("finds the glove contact frame on either arm, including twist, body lean and 
 
 it("locates the palm and both finger joints on the rendered glove at either side of the helmet", () => {
   const p = new Person(0), F = new Float64Array(36 * 12), out = new Float64Array(9);
+  const wrist = new Float64Array(12);
   Object.assign(p, { x: -1.31, y: 0.25, z: 2.6, yaw: 2.18 });
   p.P.fill(0);
   p.P.set([0.34, -0.14, 0.61, 0, 0, 1.16, 0.36, 1.94, 0.97, 0.19, 1.53]);
@@ -40,6 +41,8 @@ it("locates the palm and both finger joints on the rendered glove at either side
     bones(F, p.P, grips[0], grips[1]);
     for (const i of [0, 1]) {
       const side = 1 - i * 2;
+      wristFrame(p, p.P, side, grips[i], wrist);
+      for (let j = 0; j < 12; ++j) expect(wrist[j]).toBeCloseTo(F[(9 + 13 * i) * 12 + j], 6);
       gloveContacts(p, p.P, side, grips[i], out);
       for (const [j, x, y] of [[0, 0.019, 0.055], [1, 0.015, 0.017], [2, 0.010, 0.025]]) {
         const b = (9 + 13 * i + j) * 12;

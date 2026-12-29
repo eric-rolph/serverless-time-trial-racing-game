@@ -29,7 +29,7 @@ import { sway } from "./crew-motion.js";
 import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
-import { headBalance } from "./crew-space.js";
+import { armTo, headBalance, SCREEN } from "./crew-space.js";
 import { filledWrap } from "./concession-food.js";
 import { offPickupPath, pickupRow } from "./concession-windows.js";
 import { Sale, carryItem, counterBuyer, counterReady, sipMotion, spilledItem, trayPose } from "./concessions.js";
@@ -977,6 +977,15 @@ function screenGeos(THREE, part) {
     }
     out.push(c);
     const r = new THREE.CylinderGeometry(0.013, 0.013, L, 6); r.rotateZ(Math.PI / 2); r.rotateY(Math.atan2(-(z1 - z0), x1 - x0)); r.translate((x0 + x1) / 2, TOP + 0.012, (z0 + z1) / 2); out.push(part(r, 0.72, 0.74, 0.76, T_SCREEN));
+  }
+  // A separate grip on the bearer side keeps the knuckles out of the cloth.
+  const { span, low, high, inset, radius } = SCREEN;
+  for (const sign of [-1, 1]) {
+    const x = sign * span;
+    out.push(part(cyl(THREE, radius, radius, high - low, 8, x, (low + high) / 2, -inset), 0.09, 0.11, 0.12, T_SCREEN));
+    for (const y of [low, high]) {
+      out.push(part(box(THREE, 0.044, 0.024, inset + 0.018, x, y, -inset / 2), 0.43, 0.47, 0.5, T_SCREEN));
+    }
   }
   for (const [x, z] of P) {
     out.push(part(cyl(THREE, 0.015, 0.015, 1.80, 7, x, 0.90, z), 0.72, 0.74, 0.76, T_SCREEN), part(box(THREE, 0.034, 0.024, 0.40, x, 0.013, z), 0.30, 0.31, 0.33, T_SCREEN));
@@ -6923,7 +6932,6 @@ export class CrowdLife {
         break;
       }
       case A_SCREEN:
-        tg[LR] = 2.02; tg[RR] = 2.02; tg[LA] = 0.4; tg[RA] = 0.4; tg[LE] = 0.28; tg[RE] = 0.28; // by its upper edge
         osc[SR] = 0.02 * Math.sin(t * 0.7 + s * 6); osc[HY] = 0.25 * Math.sin(t * 0.35 + s * 5);
         break;
       case A_CUTTER:
@@ -7303,6 +7311,17 @@ export class CrowdLife {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
       if (back < 0.5) this._foldIn(a, fin, (back + 0.1) / a.scale, -Math.sin(a.yaw) * st.fx - Math.cos(a.yaw) * st.fz);
     }
+    // A roadside bearer holds the same grips as the scripted rescue crew.
+    // Solve in the actor frame after the torso settles, before limiting joint speed.
+    if (act === A_SCREEN && !a.exact && !a.set) {
+      const levels = SCREEN.levels[Math.floor(a.seed * SCREEN.levels.length) % SCREEN.levels.length];
+      const x = SCREEN.span + SCREEN.wristOut, z = SCREEN.stride * a.scale - SCREEN.inset - SCREEN.wristBack;
+      // Feet set apart on uneven ground can shift the pelvis along the
+      // rail. Follow the settled stance. Height can slide along the grip.
+      const gait = a.tread, over = gait.dx * smooth01(gait.blend) * a.scale;
+      armTo(fin, 1, over, 0, 0, 0, a.scale, x, levels[0] * a.scale, z, SCREEN.twist);
+      armTo(fin, -1, over, 0, 0, 0, a.scale, -x, levels[1] * a.scale, z, SCREEN.twist);
+    }
     // No limb is somewhere else from one picture to the next, whoever changed his mind about the pose
     const was = a.was;
     if (a.posed && !a.zeroed && !a.taken && dt > 0 && dt < 0.25 && (isCrew(a.role) || !(a.own && a.ownRate > 1e3))) for (let c = 0; c < NPOSE; c++) {
@@ -7321,7 +7340,8 @@ export class CrowdLife {
       case A_PUSH: case A_STEADY: case A_LEAN_WALL: l = r = HANDS.FLAT; break;
       case A_KNEEL_WORK: case A_COMFORT: l = r = HANDS.WORK; break;
       case A_CARRY: if (a.propR < 0 && a.propL < 0) l = r = HANDS.GRIP; break;
-      case A_CUTTER: case A_SPREAD: case A_SCREEN: case A_SWEEP: l = r = HANDS.GRIP; break;
+      case A_SCREEN: l = r = HANDS.UPRIGHT; break;
+      case A_CUTTER: case A_SPREAD: case A_SWEEP: l = r = HANDS.GRIP; break;
       case A_ARMS_CROSSED: l = r = HANDS.TUCK; break;
       case A_WAVE: if (a.seed > 0.5) l = HANDS.OPEN; r = HANDS.OPEN; break;
       case A_WAVE_BACK: case A_CATCH: l = r = HANDS.PALM; break;
@@ -7340,7 +7360,13 @@ export class CrowdLife {
       l = left instanceof Float32Array ? left : HANDS[left] || l;
       r = right instanceof Float32Array ? right : HANDS[right] || r;
     }
-    if (a.propR >= 0) { r = HANDS.GRIP; if (this._props[a.propR].attach === AT_BOTH) l = r; }
+    if (a.propR >= 0) {
+      const handle = this._props[a.propR];
+      // A screen uses the right slot for ownership. Its frame stands on
+      // the ground and both gloves already have their own solved poses.
+      if (handle.kind !== P_KIT || handle.sub !== T_SCREEN) r = HANDS.GRIP;
+      if (handle.attach === AT_BOTH) l = r;
+    }
     if (a.propL >= 0) l = this._props[a.propL].kind === P_TRAY ? HANDS.PALM : HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
     else if (a.role === R_VENDOR && a.propL >= 0 && this._props[a.propL].kind === P_TRAY && !a.panicStage && !a.dodge) r = HANDS.PALM;
@@ -7384,7 +7410,7 @@ export class CrowdLife {
       bend += 0.54 + 0.19 * Math.sin(a.time * 3.6 + a.seed * 4 - 0.4);
     }
     // Curl from the knuckles out. Do not let a grip trail the tool on contact.
-    const lock = shape === HANDS.GRIP || shape === HANDS.RADIO || fixed && shape || side && a.sale;
+    const lock = shape === HANDS.GRIP || shape === HANDS.UPRIGHT || shape === HANDS.RADIO || fixed && shape || side && a.sale;
     const w = lock ? 1 : wrist, k = lock ? 1 : fingers;
     h[0] += (turn - h[0]) * w; h[1] += (bend - h[1]) * w;
     h[2] += (curl - h[2]) * k; h[3] += (tip - h[3]) * k * (0.75 + 0.25 * k); h[4] += (thumb - h[4]) * w;
@@ -7518,7 +7544,10 @@ export class CrowdLife {
     } else fWrite(fr, F_HEAD, this._bodyArr[M_HAIR], i * 16);
     // The planted foot can shift the spine after the medical pose was solved.
     // A walking escort keeps both the simple rig and the detailed glove on the sleeve.
-    if (a.taken === 2) this.medical?.shot?.support?.(a, F_TORSO);
+    if (a.taken === 2) {
+      this.medical?.shot?.support?.(a, F_TORSO);
+      this.medical?.supportHelmet?.(a, F_TORSO);
+    }
     a.cupWrist.fill(0);
     // The cup and palms follow the last frame of the torso and head.
     // Injury and evasion always take priority over carrying or reaching.
@@ -7763,7 +7792,7 @@ export class CrowdLife {
       case P_FLAG: oy = -0.03; this._setKit(p, a.time * 5.5, a.act === A_FLAG ? 1 : 0.12, 0); break;
       case P_KIT:
         if (p.attach === AT_BOTH) { this._writeBoth(p, a, arr, o); return; }
-        if (p.sub === T_SCREEN) oz = 0.56;
+        if (p.sub === T_SCREEN) oz = SCREEN.stride;
         else if (p.sub === T_CLOTH) { oy = 1.60; oz = 0.40; }
         else if (p.sub === T_BAG) { upright = true; oy = -0.03; }
         else if (p.sub === T_BOOK) {
