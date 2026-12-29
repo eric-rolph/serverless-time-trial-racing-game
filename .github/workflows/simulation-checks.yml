@@ -295,14 +295,14 @@ jobs:
               jq -e 'length == 18 and all(.[]; .poses > 0 and (.events | length == 0))' "$out"
               jq -e '(.runs | length) == 18 and (.trials | length) == 3 and all(.trials[]; (.tasks | length == 24 and all(.[]; .)))' "$RUNNER_TEMP/stretcher.json"
               if [[ "$TEST" == gloves-extra ]]; then
-                node tools/rescue-grips.mjs "$RUNNER_TEMP/board-grips.json" --banks
+                node tools/rescue-grips.mjs "$RUNNER_TEMP/board-grips.json" --banks --workers 3
               else
-                node tools/rescue-grips.mjs "$RUNNER_TEMP/gloves.json" --every-frame
+                node tools/rescue-grips.mjs "$RUNNER_TEMP/gloves.json" --every-frame --workers 3
               fi
               ;;
             assist)
               node tools/assisted-exit.mjs --details
-              node tools/rescue-grips.mjs "$RUNNER_TEMP/assisted-grips.json" --assisted
+              node tools/rescue-grips.mjs "$RUNNER_TEMP/assisted-grips.json" --assisted --workers 3
               ;;
             people|vehicle|grid)
               node tools/cpu-regression.mjs "$TEST"

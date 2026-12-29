@@ -6,12 +6,15 @@
 // --assisted checks the transfer around the halo and the wrist coming
 // over the side of the car, including arm motion at 30, 48 and 60 Hz.
 // Run through the shared queue. Replays representative rescues without a display.
+// Optional --workers N splits complete rescues over N threads, including
+// this one. Reserve the same CPU/worker count and enough RAM in the queue.
 // A wrist target alone cannot prove contact. Measure the posed glove vertices
 // against the surface the hand is working on, in metres. The nearest vertex is
 // an upper bound on a mesh gap. Contact samples do not rule out penetration.
 import { readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
+import { Worker, parentPort, workerData } from "node:worker_threads";
 import assert from "node:assert/strict";
 import { GLTFLoader } from "../worker/public/vendor/GLTFLoader.js";
 import { buildCar } from "../worker/public/js/car.js";
@@ -28,6 +31,9 @@ import * as F from "../worker/public/js/crew-figures.js";
 const root = fileURLToPath(new URL("../", import.meta.url)), file = path => readFileSync(new URL(path, import.meta.url));
 const out = process.argv[2];
 assert(out && !out.startsWith("-"), "Supply a new path for the report");
+const option = process.argv.indexOf("--workers");
+const workers = option < 0 ? 1 : Number(process.argv[option + 1]);
+assert(Number.isInteger(workers) && workers >= 1 && workers <= 8, "--workers must be 1 to 8");
 const banks = process.argv.includes("--banks");
 const pulse = process.argv.includes("--pulse");
 const checkHelmet = banks || pulse;
@@ -54,19 +60,26 @@ function armJoint(v, side) {
   for (let i = 1; i < 4; ++i) if (kit.weight[q + i] > kit.weight[q + nearest]) nearest = i;
   return kit.skin[q + nearest] - (9 + 13 * side);
 }
-function glove(body, side) {
+function glove(body, side, topology = false) {
   const key = 2 * body + side;
   if (!map.has(key)) {
-    const vertices = [];
+    const vertices = [], unique = new Map();
     for (const v of only(kit, 3 * body)) {
       const q = v * 4, joint = armJoint(v, side);
       if (joint < 0 || joint > 3) continue;
-      vertices.push({ q, joint });
+      const point = { q, joint };
+      vertices.push(point);
+      // Keep every UV seam for finger connectivity, but measure an
+      // identical skinned point once. Require all four influences in
+      // the same order so every multiply and add sees the same inputs.
+      const id = [kit.position.subarray(q, q + 3), kit.skin.subarray(q, q + 4), kit.weight.subarray(q, q + 4)].join("/");
+      if (!unique.has(id)) unique.set(id, point);
     }
     assert(vertices.length > 10);
-    map.set(key, vertices);
+    map.set(key, { vertices, contacts: Array.from(unique.values()) });
   }
-  return map.get(key);
+  const { vertices, contacts } = map.get(key);
+  return topology ? vertices : contacts;
 }
 // The four fingers share joints. Separate the actual mesh beyond the
 // webbing, welding split UV seams in bind space before following edges.
@@ -77,7 +90,7 @@ function fingerIds(body, side) {
     links.get(a).add(b);
     links.get(b).add(a);
   }
-  for (const { q, joint } of glove(body, side)) {
+  for (const { q, joint } of glove(body, side, true)) {
     if (joint === 3) continue; // thumb
     const [x, y, z] = kit.position.subarray(q, q + 3);
     const along = (rest[wrist + 1] * x + rest[wrist + 4] * y + rest[wrist + 7] * z) / 4096;
@@ -119,13 +132,16 @@ function skin(a) {
 }
 function vertex(q, out) {
   const x = kit.position[q] / 4096, y = kit.position[q + 1] / 4096, z = kit.position[q + 2] / 4096;
-  out.fill(0);
+  let u = 0, v = 0, t = 0;
   for (let i = 0; i < 4; ++i) {
     const w = kit.weight[q + i] / 255;
     if (!w) continue;
     const k = 12 * kit.skin[q + i];
-    for (let j = k; j < k + 3; ++j) out[j - k] += w * (pose[j] * x + pose[j + 3] * y + pose[j + 6] * z + pose[j + 9]);
+    u += w * (pose[k] * x + pose[k + 3] * y + pose[k + 6] * z + pose[k + 9]);
+    v += w * (pose[k + 1] * x + pose[k + 4] * y + pose[k + 7] * z + pose[k + 10]);
+    t += w * (pose[k + 2] * x + pose[k + 5] * y + pose[k + 8] * z + pose[k + 11]);
   }
+  out[0] = u; out[1] = v; out[2] = t;
   return out;
 }
 
@@ -158,6 +174,12 @@ function surface(points, faces) {
   function search(p, best, node = tree) {
     if (node.list) {
       for (const tri of node.list) {
+        if (tri.x0 !== undefined) {
+          const x = p.x < tri.x0 ? tri.x0 - p.x : p.x > tri.x1 ? p.x - tri.x1 : 0;
+          const y = p.y < tri.y0 ? tri.y0 - p.y : p.y > tri.y1 ? p.y - tri.y1 : 0;
+          const z = p.z < tri.z0 ? tri.z0 - p.z : p.z > tri.z1 ? p.z - tri.z1 : 0;
+          if (x*x + y*y + z*z > best) continue;
+        }
         const d = tri.closestPointToPoint(p, nearest).distanceToSquared(p);
         if (d < best) { best = d; closest = tri; }
       }
@@ -196,6 +218,16 @@ function triangles(positions, index, stride, scale, first, last, y = -Infinity) 
     faces.push(new THREE.Triangle(point(a), point(b), point(c)));
   }
   return surface(points, faces);
+}
+// The helmet and equipment move as rigid objects. In their own frame,
+// individual triangle boxes are fixed. Pad them outwards for roundoff,
+// preserve original face order on ties and leave deforming meshes alone.
+function rigid(mesh) {
+  for (const t of mesh.faces) for (const axis of ["x", "y", "z"]) {
+    t[axis + "0"] = Math.min(t.a[axis], t.b[axis], t.c[axis]) - 1e-10;
+    t[axis + "1"] = Math.max(t.a[axis], t.b[axis], t.c[axis]) + 1e-10;
+  }
+  return mesh;
 }
 // Headrest, wheel and loose cloth share the suit draw call. They must
 // never count as a shoulder touch. The rim moves in its own frame.
@@ -281,7 +313,7 @@ async function carSurface() {
   return Object.assign(surface(null, faces), { rest });
 }
 const FRONT = .016075;
-const exterior = pulse || (banks && !circuitCast) ? null : await carSurface();
+let exterior;
 const faceNormal = new THREE.Vector3(), delta = new THREE.Vector3();
 function tyreDepth(row) {
   const tri = exterior.closest;
@@ -386,7 +418,7 @@ function kitSurface(geometry, part, keep) {
     if (matches(a) && matches(b) && matches(c)) faces.push(a, b, c);
   }
   assert(faces.length, "No surface found for " + part);
-  return triangles(position.array, faces, 3, 1, 0, faces.length);
+  return rigid(triangles(position.array, faces, 3, 1, 0, faces.length));
 }
 const equipment = new MedicalKit({ THREE });
 // Skin every glove vertex in the moving helmet frame, including the thumb.
@@ -394,7 +426,7 @@ const equipment = new MedicalKit({ THREE });
 // estimate, treat the side facing the centre as inside. At the liner and
 // spoiler this sign is approximate. Keep the independent outer-ray test.
 const helmet = checkHelmet ? helmetMesh() : null;
-const headwear = helmet && triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length);
+const headwear = helmet && rigid(triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length));
 function onShell(scene, row, side) {
   const hat = scene.m.frames[D.AT.HELMET], center = helmet.center;
   // A curled hand can skim the shell with the back of every finger.
@@ -793,9 +825,16 @@ function armMotion(fps) {
   return { sample, peak };
 }
 
+// Cache only the read-only circuit geometry, as in crew_clip. Each pose
+// still starts with a new crowd, director, cars and seed.
+const circuits = new Map();
 function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
-  const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);
-  const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed });
+  if (!circuits.has(name)) {
+    const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);
+    circuits.set(name, { track, layout: modules.buildWorldLayout(track) });
+  }
+  const { track, layout } = circuits.get(name);
+  const rig = makeRig(modules, { track, layout, seed });
   // The interactive build derives cast proportions from the active circuit.
   // Retain the earlier unseeded cast as an independent control.
   if (circuitCast)
@@ -958,7 +997,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
 // rail first. Replay each approach before measuring the settled hold.
 // Match the accident numbers, cast, tilt and cadence of medic_clip.
 // GP 128 mirrors the supporting hand. Club 137 starts on its side.
-const trials = (pulse ? [
+const fixtures = (pulse ? [
   ["gp", 124, "unconscious", "on wheels", 5, 30],
   ["gp", 128, "unconscious", "nose up", 5, 30],
   ["gp", 131, "dead", "nose up", 5, 60],
@@ -1015,8 +1054,57 @@ const trials = (pulse ? [
   ["club", 115, "trapped", "against a rail", 5],
   ["gp", 111, "leg", "against a rail", 5],
   ["club", 124, "leg", "upside down", 6],
-]).map(run);
-writeFileSync(out, JSON.stringify(trials, null, 2) + "\n", { flag: "wx" });
+]);
+
+// A pose is a fresh rig. Never split its timeline, including the approach,
+// and never share its actor, skinning, or fault state with another thread.
+// Start long cases first, restoring fixture order before checking the report.
+const order = fixtures.map((_, i) => i);
+if (workers > 1) order.sort((a, b) => (fixtures[b][5] ?? 60) - (fixtures[a][5] ?? 60));
+const child = workerData?.gripIndex;
+const index = child ?? new Int32Array(new SharedArrayBuffer(4));
+async function batch() {
+  const rows = [];
+  for (;;) {
+    const id = order[Atomics.add(index, 0, 1)];
+    if (id === undefined) return rows;
+    const args = fixtures[id];
+    // The bank sweep needs the car triangles only in the close-up.
+    if (!exterior && !pulse && (!banks || closeUp(args[0], args[1], args[5]))) exterior = await carSurface();
+    rows.push([id, run(args)]);
+  }
+}
+async function collect() {
+  if (child) {
+    parentPort.postMessage(await batch());
+    return [];
+  }
+  const pool = [];
+  try {
+    const pending = [];
+    for (let i = 1; i < Math.min(workers, fixtures.length); i++) {
+      const worker = new Worker(new URL(import.meta.url), { workerData: { gripIndex: index }, argv: process.argv.slice(2) });
+      pool.push(worker);
+      pending.push(new Promise((resolve, reject) => {
+        let result;
+        worker.once("message", rows => { result = rows; });
+        worker.once("error", reject);
+        worker.once("exit", code => {
+          if (code || !result) reject(new Error("Grip worker exited without a report, code " + code));
+          else resolve(result);
+        });
+      }));
+    }
+    const rows = (await Promise.all([...pending, batch()])).flat().sort(([a], [b]) => a - b);
+    assert.deepEqual(rows.map(([id]) => id), fixtures.map((_, i) => i), "Missing or duplicate grip trials");
+    return rows.map(([, trial]) => trial);
+  } catch (error) {
+    await Promise.all(pool.map(worker => worker.terminate()));
+    throw error;
+  }
+}
+const trials = await collect();
+if (!child) writeFileSync(out, JSON.stringify(trials, null, 2) + "\n", { flag: "wx" });
 
 const errors = [];
 for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, unsupported, motion, lip } of trials) {
