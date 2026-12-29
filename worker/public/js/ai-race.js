@@ -852,6 +852,7 @@ export class AIRaceManager {
       aheadIdx: NOBODY,
       aheadDs: Infinity,
       blueFlagTrigger: false,
+      blueFlagBlocked: false,
       blueFlagYieldSign: 0,
       blueFlagPlayer: false,
       minGapAheadSec: Infinity,
@@ -1255,6 +1256,7 @@ export class AIRaceManager {
         hurt: 0,
         offRoad: false,
         yieldTo: 0,    // s in which he has to give back a place he won under yellow
+        giveBackTimer: 0,
         blueFlagTimer: 0,
         blueFlagYieldSide: 1,
         pressure: 0,
@@ -1659,7 +1661,7 @@ export class AIRaceManager {
       c.sectorStartMs = 0;
       c.sectorBestsMs.fill(Infinity);
       c.sectorStates.fill(0);
-      c.blueFlagTimer = 0;
+      c.giveBackTimer = c.blueFlagTimer = 0;
       c.pressure = 0;
       c.lockupTimer = 0;
       c.lockupSide = 0;
@@ -1827,7 +1829,7 @@ export class AIRaceManager {
     c.spinTimer = 0;
     c.drs = false;
     c.wingOpen = 0;
-    c.defendTimer = c.blueFlagTimer = c.lockupTimer = c.slipKind = c.slipNext = c.rejoin = 0;
+    c.defendTimer = c.giveBackTimer = c.blueFlagTimer = c.lockupTimer = c.slipKind = c.slipNext = c.rejoin = 0;
     c.atkOn = c.boostOn = false;
     this.retiredCount++;
     // Where it will come to rest: the side it is already heading for, unless a barrier or a drop is in the way there.
@@ -1972,6 +1974,15 @@ export class AIRaceManager {
     for (const c of this.cars) if (c.plan) this._usePlan(c);
   }
 
+  // Race control can call a safety car between a physics step and the
+  // spotter poll. Withdraw the old instruction before the announcement.
+  _neutralSpotter() {
+    this.spotterState.vscActive = true;
+    this.spotterState.blueFlagAhead = false;
+    this.spotterState.blueFlagFor = "";
+    this._spotterBlueFlagHold = 0;
+  }
+
   /** Trigger a Virtual Safety Car (VSC) period (15–18 s default) capping AI pace to ~62% and opening a cheap pit window. */
   triggerVsc(durationSec = 16.5) {
     if (!this.active || this.phase !== "racing") return false;
@@ -1985,7 +1996,7 @@ export class AIRaceManager {
     this.vsc.ending = dur <= 3.5;
     this._vscEndingAnnounced = false;
     // (VSC radio is announced exactly once here; the spotter poll no longer repeats it.)
-    this.spotterState.vscActive = true;
+    this._neutralSpotter();
     this.onRadio?.("Virtual safety car. Slow down and hold your place.", "race-control", "vsc");
     return true;
   }
@@ -1998,7 +2009,7 @@ export class AIRaceManager {
     this.vsc.remainingSec = 0;
     this._vscEndingAnnounced = this._rescueVsc = false;
     this._lapHadVsc = true;
-    this.spotterState.vscActive = true;
+    this._neutralSpotter();
     this.onRadio?.("Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
     return true;
   }
@@ -3116,6 +3127,7 @@ export class AIRaceManager {
       if (c.overrunPop > 0) c.overrunPop = Math.max(0, c.overrunPop - dt * 5.8);
       if (c.shy > 0) c.shy -= dt;
       if (c.blueFlagTimer > 0) c.blueFlagTimer = Math.max(0, c.blueFlagTimer - dt);
+      if (c.giveBackTimer > 0) c.giveBackTimer = Math.max(0, c.giveBackTimer - dt);
       if (c.lockupTimer > 0) c.lockupTimer = Math.max(0, c.lockupTimer - dt);
 
       let sample = sampleTrackAtS(this.track, this.geom, c.s, this._sampleBuf);
@@ -3483,6 +3495,7 @@ export class AIRaceManager {
       obs.hunterV = 0;
       obs.hunterIdx = NOBODY;
       obs.blueFlagTrigger = false;
+      obs.blueFlagBlocked = false;
       obs.blueFlagYieldSign = 0;
       obs.blueFlagPlayer = false;
       obs.aheadIdx = NOBODY;
@@ -3523,9 +3536,6 @@ export class AIRaceManager {
           if (absDLatP < nearRightDist) nearRightDist = absDLatP;
         }
       }
-      if (dsPlayerToCar < -4 && -dsPlayerToCar < 1.2 * Math.max(15, c.v) && !c.finished && c.totalDist - this.playerTotalDist > totalLen * 0.65) {
-        blueForPlayer = i;
-      }
       if (dsPlayerToCar > 8 && dsPlayerToCar < 75 && c.v < 11 && this.raceElapsedMs > 4000 && !c.finished && !this.sc.on
         && c.v < 0.6 * (this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds)[sample.idx]) spotYellow = true; // slower than this bend asks for
 
@@ -3562,28 +3572,36 @@ export class AIRaceManager {
       }
       if (obs.closeCall) c.incidentCaution = Math.max(c.incidentCaution, 0.10);
 
-      // Blue flag: a car a lap down lets the leaders by
-      if (obs.blueFlagTrigger) {
+      // Both cars must clear the yellow. Cancel an earlier move as well,
+      // or it can steer into a rescue vehicle instead of avoiding it.
+      const holdBlue = this.vsc.active || obs.localYellow || obs.blueFlagBlocked || obs.evadeDs < Infinity || this.phase === "red";
+      if (holdBlue) c.blueFlagTimer = 0;
+      else if (obs.blueFlagTrigger) {
         c.blueFlagTimer = 2.4;
         c.blueFlagYieldSide = obs.blueFlagYieldSign || 1;
         c.defendTimer = 0;
         c.atkOn = false;
         if (obs.blueFlagPlayer) spotBlueFlag = true;
       }
+      if (!holdBlue && dsPlayerToCar < -4 && -dsPlayerToCar < 1.2 * Math.max(15, c.v)
+          && !c.finished && c.totalDist - this.playerTotalDist > totalLen * 0.65) blueForPlayer = i;
+      if (!holdBlue && c.blueFlagTimer > 0 && dsPlayerToCar > 2 && dsPlayerToCar < 48
+          && this.playerTotalDist - c.totalDist > totalLen * 0.65) spotBlueFlag = true;
+      // A steward's order still applies under caution. Keep its own
+      // half-second margin after returning the place.
       if (c.yieldTo > 0) {
-        // Stay on our own side as the player takes the place back.
         c.blueFlagYieldSide = c.lat >= pProj.lat ? 1 : -1;
-        c.blueFlagTimer = Math.max(c.blueFlagTimer, 0.5);
+        c.giveBackTimer = 0.5;
       }
-      if (c.blueFlagTimer > 0 && dsPlayerToCar > 2 && dsPlayerToCar < 48 && (this.playerTotalDist - c.totalDist) > totalLen * 0.65) spotBlueFlag = true;
+      const yielding = c.blueFlagTimer > 0 || c.giveBackTimer > 0;
 
       // Being hunted wears on a driver
-      c.pressure = clamp(c.pressure + (obs.hunterDs < 5 + c.v * 0.65 && c.blueFlagTimer <= 0 ? 0.22 : -0.16) * dt, 0, 1);
+      c.pressure = clamp(c.pressure + (obs.hunterDs < 5 + c.v * 0.65 && !yielding ? 0.22 : -0.16) * dt, 0, 1);
 
       // 3b. Attack and defence
-      const neutral = this.vsc.active || obs.localYellow || c.blueFlagTimer > 0 || this.phase === "red" || c.finished || c.pitComing !== "";
+      const neutral = this.vsc.active || obs.localYellow || yielding || this.phase === "red" || c.finished || c.pitComing !== "";
       const attackLat = this._attack(c, env, neutral, dt);
-      if (c.blueFlagTimer > 0) {
+      if (yielding) {
         desiredLat = clamp(c.blueFlagYieldSide * Math.max(1.8, maxLat - 0.55), -maxLat, maxLat);
         onLine = false;
       } else if (obs.evadeDs < Infinity) {
@@ -3626,7 +3644,7 @@ export class AIRaceManager {
       }
 
       // No moving about under braking, unless somebody needs the room or he is the one who attacks
-      if (braking && absKNow <= 0.012 && c.v > 22 && !onLine && slip === 0 && !(c.atkOn && c.atkPhase === ATK_OUT) && obs.evadeDs === Infinity && c.blueFlagTimer <= 0) {
+      if (braking && absKNow <= 0.012 && c.v > 22 && !onLine && slip === 0 && !(c.atkOn && c.atkPhase === ATK_OUT) && obs.evadeDs === Infinity && !yielding) {
         if (!c.brakeZoneLocked) {
           c.brakeZoneLocked = true;
           c.brakeZoneLockLat = clamp(c.targetLat, -maxLat, maxLat);
@@ -3711,7 +3729,7 @@ export class AIRaceManager {
         const left = Math.max(0, signedDeltaS(c.s, this._pitPath.sIn, totalLen));
         targetV = Math.min(targetV, Math.sqrt(Math.min(30, this._pitPath.speeds[0]) ** 2 + 2 * 10 * left));
       }
-      if (c.blueFlagTimer > 0) targetV *= 0.94;
+      if (yielding) targetV *= 0.94;
       if (this.sc.on) targetV = Math.min(targetV, this.sc.paceFor(c, c.s, c.v, sample.idx));
       else if (this.vsc.active) targetV = Math.min(targetV * 0.95, this._vscSpeedAt(sample.idx));
       // Lift below the caution pace so a player obeying the limit can pass.
@@ -3825,8 +3843,10 @@ export class AIRaceManager {
     spot.carRight = this.phase === "racing" && spotRight;
     spot.threeWide = spot.carLeft && spot.carRight;
     spot.yellowAhead = this.phase === "racing" && spotYellow;
-    spot.blueFlagAhead = this.phase === "racing" && spotBlueFlag;
-    spot.blueFlagFor = this.phase === "racing" && blueForPlayer !== NOBODY ? this.cars[blueForPlayer].code : "";
+    const blue = (spotBlueFlag || blueForPlayer !== NOBODY) && this.phase === "racing"
+      && !this._ghostPlayer && !this.playerInPits && !this.isYellowAt(pProj.s);
+    spot.blueFlagAhead = blue && spotBlueFlag;
+    spot.blueFlagFor = blue && blueForPlayer !== NOBODY ? this.cars[blueForPlayer].code : "";
     spot.slipstreamTow = this.phase === "racing" && playerDraftBest > 0.35 && pSpeed > 32 && !this.vsc.active;
     spot.vscActive = this.phase === "racing" && this.vsc.active;
     spot.nearestLeftDist = spot.carLeft ? nearLeftDist : Infinity;
@@ -3925,6 +3945,7 @@ export class AIRaceManager {
 
     // At least most of a lap down with a faster car right behind
     if (!this.sc.on && oDist - c.totalDist > this.geom.totalLen * 0.65 && ds < -2.0 && ds > -(10 + c.v) && !stuck) {
+      if (this.isYellowAt(oS) || (isPlayer && this.playerInPits)) obs.blueFlagBlocked = true;
       obs.blueFlagTrigger = true;
       obs.blueFlagYieldSign = env.turn ? env.turn : (c.lat >= 0 ? 1 : -1); // to the outside of the next corner
       if (isPlayer) obs.blueFlagPlayer = true;
