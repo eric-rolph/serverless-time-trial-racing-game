@@ -44,6 +44,52 @@ try {
       assert.ok(crossedAt < 4100, "A standing start did not reach 100 km/h");
     } finally { await page.keyboard.up("w"); }
   }
+  if (process.argv.includes("--lift")) {
+    assert.ok(drive, "use --lift with --drive so there is stint history to preserve");
+    if (output) await page.screenshot({ path: join(output, "before-lift.png") });
+    await page.evaluate(() => {
+      const { aiRace: race, sim } = __sttr;
+      const step = race.stepPhysics, lift = sim.rejoin;
+      const history = () => ({
+        lap: race.playerLap, time: race.raceElapsedMs, contacts: race.totalContacts,
+        energy: sim.energy(), harvest: sim.harvested(),
+        wheels: Array.from({ length: 4 }, (_, i) => [sim.tireWear(i), sim.tireFlat(i), sim.brakeTemp(i), sim.tireTemp(i), sim.tireCore(i)]),
+      });
+      // Trigger only the fall signal on a single app frame. Use the actual
+      // WASM, edge selection, live rivals and marshals for everything else.
+      race.stepPhysics = function(dt, playerSim, state, ...rest) {
+        const result = step.call(this, dt, playerSim, state, ...rest);
+        race.stepPhysics = step;
+        state.pos[1] = -1e4;
+        window.liftCheck = { tick: state.tick, checkpoints: state.checkpoints, before: history() };
+        return result;
+      };
+      sim.rejoin = function(other) {
+        const pose = [...sim.rejoinPose(other)];
+        const restored = lift.call(this, other);
+        sim.rejoin = lift;
+        const view = new DataView(sim.e.memory.buffer, sim.e.sim_state_ptr(), 200);
+        Object.assign(window.liftCheck, {
+          restored, pose: pose.slice(0, 3), after: history(), afterTick: view.getUint32(0, true),
+          afterCp: view.getUint32(192, true), landed: [4, 8, 12].map(i => view.getFloat32(i, true)),
+        });
+        return restored;
+      };
+    });
+    await page.waitForFunction(() => window.liftCheck?.after || __sttr.info().ticks > 4700);
+    const lift = await page.evaluate(() => window.liftCheck);
+    assert.ok(lift?.restored, "could not lift the car behind the race field");
+    assert.deepEqual(lift.after, lift.before);
+    assert.equal(lift.tick, lift.afterTick);
+    assert.equal(lift.afterCp, lift.checkpoints);
+    assert.deepEqual(lift.landed, lift.pose);
+    await page.waitForFunction(tick => __sttr.info().ticks > tick + 240, lift.tick);
+    if (output) await page.screenshot({ path: join(output, "after-lift.png") });
+    const next = await page.evaluate(() => [__sttr.aiRace.playerLap, __sttr.aiRace.totalContacts, __sttr.info().speed]);
+    assert.deepEqual(next.slice(0, 2), [lift.before.lap, lift.before.contacts]);
+    assert.ok(next[2] < 2, "car did not settle after the lift");
+    console.log("Recovered at tick", lift.tick, "lap", lift.before.lap, "brake temperatures", lift.after.wheels.map(w => w[2]), "contacts", next[1]);
+  }
   await page.evaluate(stop => {
     const {aiRace: race, pitMgr: pits} = __sttr;
     if (race.totalLaps !== 3 || race.cars.length !== 7) throw Error("need three laps and seven rivals");

@@ -74,6 +74,33 @@ A bracket requires a rise and fall each exceeding 0.08 g without crossing a reje
 
 At 80 km/h dry, 8° generated 1.601 g, but the inside front registered 10 ms at zero and 327.5 ms at or below 250 N. Keep the rejection. The 400 Hz trace samples the final substep. It cannot establish continuous contact during each of the four 1,600 Hz substeps. Investigate vertical loads, droop, steering demand, load transfer and the lateral falloff before calibrating to a limit.
 
+## After the heat exchange correction
+
+Revision `40fdea4`, kernel `7729201e`, 29 December 2026. Keep the tables above as the original baseline. [Heat transfer](TIRE-MODEL.md) between discs, cores and tread now charges the source and destination the same number of joules. The car also has a new local recovery operation. None of the three driving tests uses recovery. The dry manoeuvre comparison against the existing independent observations found no confirmed gain.
+
+| New measurement | Dry | Wet |
+|---|---:|---:|
+| 0–100 km/h | 2.6175 s | 4.9325 s |
+| 0–200 km/h | 6.1850 s | 11.3075 s |
+| Mean in eighth, seconds 45–50 | 293.8700 km/h | 294.2312 km/h |
+| Speed at brake application | 219.0863 km/h | 218.9835 km/h |
+| Time to 95% line pressure | 47.5 ms | 47.5 ms |
+| First front near lock | 795 ms | 165 ms |
+| Stopping distance | 87.0543 m | 144.4047 m |
+| Stopping time | 3.5900 s | 5.7525 s |
+
+Both fronts reached near lock together. Neither rear reached it. Each of the six command, telemetry and state traces matched its repeat. After 20 seconds in eighth, the dry-to-wet run averaged 294.0997 km/h over seconds 45–50. Wet-to-dry averaged 293.9946 km/h. The wet advantage survives both controls. The sign is unresolved.
+
+The third-gear test first registered a sustained front near lock at the tested 75% pedal command on the unconditioned set. The sustained-turn suite repeated 1,824 turns. It accepted 373 of 456 mirrored pairs and found six bracketed groups. All 12 groups retained their acceptance counts. Their best samples changed by at most 0.00136 g. At 250 km/h wet, the highest sample moved from 2.8° to 3° without boost and from 3° to 2.9° with boost. Both changes stayed inside the overlapping bands.
+
+### Why the last few tenths need more testing
+
+A diagnostic build of `e41ea07` reproduced the original four acceleration traces before probing individual forces. Switching weather at an identical dry state added 0.22835 km/h. Starting the two runs with different weather had already separated them by 368 m at the switch. Comparing only end speeds mixes tyre history with the position on the road.
+
+Replaying dry core temperature into vertical stiffness alone removed 0.11472 km/h of the matched difference. Removing the wet lateral compliance term alone removed 0.14783 km/h. The effects interact, so adding the two figures would exaggerate the correction. In the dry control, body-normal downforce added about 35 kW along the path, while drag removed about 352 kW. Total aerodynamic work was still negative. See NASA's [force direction definitions](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/drag/).
+
+Projecting downforce perpendicular to local airflow in a separate diagnostic from second 20 reduced the dry-start difference to 0.093 km/h but lost more than 10 km/h in both cases. Neither experiment changed the shipped force law. Compare opposite pitch at matched speed and ride height, then check independent dry speeds, wet starts and standing water. Keep load, pitch moment, tyre dissipation and aerodynamic work in the comparison. No new wet telemetry from another simulator was collected.
+
 ## Repeat the measurements
 
 Run these commands separately through the shared queue. Use new output names. Each tool writes measurements, rejects and the input kernel identity. To compare an experimental AR-01 module, give its path after the first report name and before `--cross`. Keep the produced JSON with its commit. For a new physics revision, repeat all three, the [stock suite](STOCK-AR01.md) and the [independent light stop](PHYSICS-REFERENCES.md) before interpreting changes.

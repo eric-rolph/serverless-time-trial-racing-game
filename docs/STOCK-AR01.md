@@ -6,7 +6,7 @@ These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 
 
 ## Heat exchange and rejoining in v3
 
-Kernel `689a9846` at `da72f04` transfers heat between brake, core and tread in equal and opposite amounts. The brake now cools as the core warms. The [thermal model](TIRE-MODEL.md) explains the remaining limits of the power estimates. Rejoining in a local AI race preserves that history. The solo guide never calls the rejoin path. V2 remains reproducible at `e41ea07`. The published event key includes the physics hash, so compare ranked laps within their original event.
+Kernel `7729201e` at `40fdea4` transfers heat between brake, core and tread in equal and opposite amounts. The brake now cools as the core warms. The [thermal model](TIRE-MODEL.md) explains the remaining limits of the power estimates. Rejoining in a local AI race preserves that history. The solo guide never calls the rejoin path. V2 remains reproducible at `e41ea07`. The published event key includes the physics hash, so compare ranked laps within their original event.
 
 The layout bytes, collision geometry, setup, tyre, wear rate, weather, guide and mixed-surface instructions are unchanged. The guide issued different commands on all 12 laps. The two independent runs, one reading the saved inputs and one generating them again, produced identical STLG and sampled CSV bytes for each v3 entry. Browser-kernel command logs agreed with the Worker referee on GP, Club, week-902651, rot-916936, circuit1 and rot-916938. The additional circuit1 lap took 33,649 ticks and finished at `5252ae8921b5012d`.
 
