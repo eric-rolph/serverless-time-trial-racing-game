@@ -89,9 +89,12 @@ export class VoiceClips {
   select(ev) {
     const a = this.audio;
     if (!a?.audible || a.mix?.master === 0 || a.mix?.engineer === 0 || a.scene === "replay") return false;
-    const original = this.clips?.select?.(ev, this.mode) ?? null;
-    if (original === false || this.mode !== "full" || a.muted || a.score === "incident") return original;
-    return this.advice?.select(ev, original) ?? original;
+    const advice = this.mode === "full" && !a.muted && a.score !== "incident" ? this.advice : null;
+    const original = this.clips?.select?.(ev, this.mode, !!advice) ?? null;
+    if (original === false || !advice) return original;
+    const selected = advice.select(ev, original) ?? original;
+    if (selected === original) original?.advance?.();
+    return selected;
   }
 
   /** Makes the tones. Nothing is requested from anywhere. */

@@ -132,7 +132,7 @@ export class RadioRecordings {
   }
 
   // false = captions only, null = dynamic speech, tone = urgent cache miss.
-  select(ev, mode) {
+  select(ev, mode, defer = false) {
     const key = ev?.line || ev?.code;
     const control = ev?.category === "race_control" && Object.hasOwn(CONTROL, key);
     const urgent = control || Object.hasOwn(SPOTTER, key);
@@ -147,7 +147,11 @@ export class RadioRecordings {
       const slot = (i + k) % pool.length;
       const hit = this.banks?.clip(pool[slot]);
       if (hit) {
-        this.next.set(key, (slot + 1) % pool.length);
+        // A warm optional bank may replace this offer. Counting both pools
+        // on every call would skip every other take in a two-line rotation.
+        const next = (slot + 1) % pool.length;
+        if (defer && pool.length > 1) hit.advance = () => this.next.set(key, next);
+        else this.next.set(key, next);
         return hit;
       }
       if (this.banks && this.allowed.has(this.banks.cuts.get(pool[slot])?.key)) {
