@@ -11,14 +11,14 @@ function drive({ line, first, up, down, gears, pedals }) {
   const game = window.__sttr, race = game.aiRace, sim = game.sim;
   if (location.hostname !== "127.0.0.1" || game.info().ranked || game.info().wet ||
       game.track.center.length !== line.length || Math.abs(game.track.center[0][0] - first) > .1)
-    throw Error("Use unranked dry Club practice only");
+    throw Error("Use unranked dry practice with the matching track");
 
   const clamp = (v, max) => Math.max(0, Math.min(max, v));
   let steer = 0, brake = 0, throttle = 0, wait = 0;
   game.setInputOverride(state => {
     if (race.phase === "grid_lights")
       return { steer: 0, brake: 0, throttle: 0, handbrake: true, source: "keyboard" };
-    // Look about half a second ahead on Club's 2.5 m stations.
+    // Look about half a second ahead on the track's 2.5 m stations.
     const v = state.speed, n = line.length, i = Math.round(state.lapProgress * n);
     const target = line[(i + Math.max(4, Math.round((5 + .45 * v) / 2.5))) % n];
     const dx = target[0] - state.pos[0], dz = target[1] - state.pos[2], [x, y, z, w] = state.quat;
@@ -44,8 +44,9 @@ function drive({ line, first, up, down, gears, pedals }) {
   });
 }
 
-export async function checkClubFinish(page, output) {
-  const data = await readFile(new URL("../assets/tracks/club/track.bin", import.meta.url));
+export async function drivePractice(page, layout) {
+  assert.match(layout, /^(club|rot-91693[78])$/);
+  const data = await readFile(new URL(`../assets/tracks/${layout}/track.bin`, import.meta.url));
   const track = parseTrack(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   const plan = speedPlan(track, 8.2, 8.6, false), { lineOff } = circuitGuide(track);
   const line = track.center.map(([x, , z], i) => {
@@ -54,6 +55,10 @@ export async function checkClubFinish(page, output) {
   });
   await page.evaluate(drive, { line, first: track.center[0][0], up: CAR.shiftUpRpm, down: CAR.shiftDownRpm,
     gears: CAR.gears.length, pedals: Array.from({ length: 101 }, (_, i) => brakePedalAt(i, false)) });
+}
+
+export async function checkClubFinish(page, output) {
+  await drivePractice(page, "club");
   await page.waitForFunction(() => __sttr.aiRace.victoryLap || __sttr.info().frozen ||
     __sttr.aiRace.phase === "finished" || __sttr.info().ticks > 92000, null, { timeout: 420000 });
   assert.ok(await page.evaluate(() => __sttr.aiRace.victoryLap), "Expected an outright win");

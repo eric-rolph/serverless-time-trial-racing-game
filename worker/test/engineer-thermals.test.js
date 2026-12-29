@@ -17,6 +17,24 @@ function feed(d, frame, { start = 0, hz = 50, seconds = 3 } = {}) {
 }
 
 describe("live tyre coaching", () => {
+  it("keeps one heat warning audible after praise and a tactical call", () => {
+    for (const reverse of [false, true]) {
+      const d = engineer();
+      const pace = time => d.notifySector(0, 3, time);
+      const traffic = time => d.emit("defend_behind", "Car closing", 2, time);
+      const [first, second] = reverse ? [traffic, pace] : [pace, traffic];
+      expect(first(22.62)).toBeTruthy();
+      expect(second(43.36)).toBeTruthy();
+      expect(d.emit("tires_hot", "Too soon", 1, 48)).toBeNull();
+      expect(d.emit("ers_full", "Battery", 1, 55)).toBeNull();
+      const calls = feed(d, { tireTempRR: 110 }, { start: 59 });
+      expect(calls.map(ev => ev.category)).toEqual(["tires_hot"]);
+      expect(d.emit("tires_hot", "Repeat", 1, 72)).toBeNull();
+      expect(d.emit("ers_full", "Battery", 1, 73)).toBeNull();
+      expect(d.emit("car_left", "Car left", 5, 74)).toBeTruthy();
+    }
+  });
+
   it("shares one routine slot between the fastest sector and reassurance in clean air", () => {
     const clear = { playerPos: 1, gapBehindSec: 4 };
     const d = engineer();

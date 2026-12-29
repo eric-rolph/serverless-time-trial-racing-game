@@ -804,11 +804,20 @@ export class RaceEngineerDirector {
     return n & 3;
   }
 
+  _hasRoutineSlot(category, t) {
+    if (t - this._quietB >= QUIET_SPAN_SEC) return true;
+    // Allow a heat warning when encouragement used one of the last two
+    // slots. Keep the 8 s spacing and 90 s heat cooldown. Two tactical
+    // calls still take precedence, and the warning itself occupies a slot.
+    return category === "tires_hot" && (this._catLastTime.purple_sector >= this._quietB ||
+      this._catLastTime.clean_air >= this._quietB);
+  }
+
   /** May a call be made now? Asked before its text is put together. */
   _mayCall(category, priority, t) {
     return t - (this._catLastTime[category] ?? -999) >= (CATEGORY_COOLDOWNS[category] ?? DEFAULT_COOLDOWN_SEC)
       && t - this._lastEmitTime >= this.globalCooldownSec
-      && (priority >= ENGINEER_PRIORITY.PIT || t - this._quietB >= QUIET_SPAN_SEC);
+      && (priority >= ENGINEER_PRIORITY.PIT || this._hasRoutineSlot(category, t));
   }
 
   reset() {
@@ -1021,7 +1030,7 @@ export class RaceEngineerDirector {
       return null;
     }
     if (!bypassCooldown) {
-      if (prio < 3 && (sinceLast < this.globalCooldownSec || t - this._quietB < QUIET_SPAN_SEC)) {
+      if (prio < 3 && (sinceLast < this.globalCooldownSec || !this._hasRoutineSlot(category, t))) {
         return null;
       }
       if (prio >= 3 && prio < this._lastEmitPriority && sinceLast < HIGH_PRIO_HOLD_SEC) {
