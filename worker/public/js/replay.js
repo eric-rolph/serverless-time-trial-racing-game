@@ -534,6 +534,10 @@ export class RaceReplayRecorder {
     return this._buf[slot * this._frameFloats + index * RACE_CAR_STRIDE + 13];
   }
 
+  compoundAt(slot, index) {
+    return this._buf[slot * this._frameFloats + index * RACE_CAR_STRIDE + 14];
+  }
+
   /** Keep a short, independent section of a recording. Preserve the original
    * race clock and packed car data, including across the ring's wrap. */
   copyWindow(source, start, end) {

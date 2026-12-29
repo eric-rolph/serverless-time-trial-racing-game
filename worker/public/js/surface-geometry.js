@@ -1,6 +1,7 @@
 // Read-only sampling of the rendered track. Each tyre can be on a different
 // side of the narrow shoulder between a raised kerb and a gravel trap.
 import { HUB_F, HUB_R, HUB_X } from "./car-size.js";
+import { wheelSurfaces } from "./acoustics.js";
 
 const clamp = n => Math.max(0, Math.min(1, n));
 const smooth = x => x*x*(3 - 2*x);
@@ -172,10 +173,13 @@ export class Runoff {
 
   // Older race recordings have the car pose but no individual hub positions.
   // Their audio state is in FL, FR, RL, RR order.
-  sample(track, state, best, gravelMask, out, kerbs, wet) {
+  sample(track, state, best, gravelMask, out, kerbs, wet = 0) {
     this.station = best;
     this.tick = state.tick;
     const n = track.center.length, q = state.quat;
+    // The geometry-only caller may omit speed. Both live consumers use
+    // the same racing-speed threshold, including the standing start.
+    const collect = wet < .35 && (state.speed == null || state.speed > 26.5);
     for (let i = 0; i < 4; ++i) {
       const wheel = state.wheels[i], pos = wheel?.pos ?? state.pos;
       let x = pos[0], y = pos[1], z = pos[2];
@@ -211,14 +215,19 @@ export class Runoff {
       // track.js, aRoadData.z. The groove is signed, so even near
       // the edge the normal racing line can be clean.
       const groove = this.lineOff ? g*this.lineOff[j] + f*this.lineOff[k] : 0;
-      this.rubber[i] = airborne || over > 0 ? 0 : clamp((Math.abs(lat)/half-.50)/.40) *
-        clamp((Math.abs(lat-groove)-1.35)/1.75);
+      const strip = (raised || flat) && over > -.15;
+      this.rubber[i] = collect && wheel && (wheel.pos || q) && !airborne && !wheel.detached &&
+        over <= 0 && !strip && half > 0 && Number.isFinite(groove)
+        ? clamp((Math.abs(lat)/half-.50)/.40) * clamp((Math.abs(lat-groove)-1.35)/1.75) : 0;
       // The white line is followed by a paved margin. Match the rendered
       // soil fade in trackside-edge.js, or the 40 cm lip before cobbles.
       // Loaded tyres may touch it before the 1.35 m grip change in physics.
       const shoulder = this.paveAt ? clamp((over-.25)/.3) : smooth(clamp((over-.30)/.32));
       const off = this.off[i] = airborne ? 0 : raised || flat ? clamp((over-1.1)/.3) : shoulder;
       const town = this.town[i] = off && this.paveAt ? clamp(.5 - this.paveAt(x, z)/.6) : 0;
+      // Tread and dirt use the same road margin as audio, even at low
+      // speeds or on wet ground. Skip gravel, water and rib sampling.
+      if (!out) continue;
       const stones = this.stones[i] = !off || this.paveAt ? 0
         : this.bed ? this.gravelAt(x, y, z) : (gravelMask?.[side] ?? 0);
       this.pool[i] = wet && !airborne && off < 1 ? basin(x, z, Math.abs(lat) / half) * (1 - off) : 0;
@@ -229,6 +238,76 @@ export class Runoff {
         : flat ? 0 : ribRate(track, state, wheel, x, y, z, best, this, i);
       out[i] = off * (1 + stones);
     }
-    return out;
+    return out ?? this.rubber;
+  }
+}
+
+// Keep tread history in hub order. Only the sound mixer remaps to driver order.
+export class TirePickup {
+  constructor(track, road) {
+    this.track = track;
+    this.map = new Runoff(road);
+    this.tread = new Float32Array(4);
+    this.dirt = new Float32Array(4);
+    this.soil = new Float32Array(4);
+    this.reset();
+  }
+
+  reset() {
+    this.tread.fill(0);
+    this.dirt.fill(0);
+    this.soil.fill(0);
+    this.map.station = -1;
+    this.coverage = null;
+    this.recorded = false;
+    this.body = 0;
+  }
+
+  begin(state, dt, wet = 0, onPit = false, recorded = null) {
+    // Restore visible material even while paused or seeking. Evaluate
+    // current contacts for particles without accumulating wear twice.
+    this.recorded = !!recorded;
+    if (recorded) {
+      this.dirt.set(recorded.dirt);
+      this.tread.set(recorded.tread);
+    }
+    this.dt = dt;
+    this.wet = wet;
+    this.pit = onPit;
+    this.speed = state.speed;
+    this.body = 0;
+    this.coverage = this.track && state.pos && dt > 0 && state.speed > 2 && !onPit
+      ? wheelSurfaces(this.track, state, null, null, null, this.map, wet) : null;
+  }
+
+  // Report fresh pickup for particle emission separately from the rubber
+  // still on the tyre. Airborne and detached wheels do neither work nor scrubbing.
+  contact(i, loaded, slip, surface, offTrack = false) {
+    this.soil[i] = 0;
+    if (!loaded || !(this.dt > 0)) return 0;
+    // A wheel on the paved margin or kerb stays clean even when the car
+    // centre is over the line. Only old captures need the chassis flag.
+    const off = this.coverage ? this.map.off[i] * (1 - this.map.town[i]) : null;
+    const soil = this.soil[i] = this.pit || surface === 1 ? 0 : Number.isFinite(off) ? off
+      : surface == null ? Number(offTrack) : Number(surface === 2);
+    const amount = surface == null || surface === 0 ? this.coverage?.[i] ?? 0 : 0;
+    if (this.recorded) return amount;
+    const scrub = slip || 0;
+    if (soil > 0 && this.speed > 2) {
+      const rate = 1.35 + .95 * Math.min(1, this.speed / 18);
+      this.dirt[i] = Math.min(1, this.dirt[i] + soil * rate * this.dt);
+    } else if (this.speed > 4 && this.dirt[i] > 0) {
+      const pace = .55 + .45 * Math.min(1, (this.speed - 4) / 26);
+      const rate = (.4 * pace + Math.min(.25, scrub * .45)) * (1 + this.wet * .35);
+      this.dirt[i] = Math.max(0, this.dirt[i] - rate * this.dt);
+    }
+    if (amount > 0) {
+      this.tread[i] = Math.min(1, this.tread[i] + .98 * amount * this.dt);
+      this.body += amount * .25;
+    } else if (this.speed > 4) {
+      const cleanRate = (.26 + Math.min(.32, scrub * .55)) * (1 + this.wet * .5);
+      this.tread[i] = Math.max(0, this.tread[i] - cleanRate * this.dt);
+    }
+    return amount;
   }
 }

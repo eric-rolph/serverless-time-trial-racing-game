@@ -488,7 +488,11 @@ for (let i = 0; i < 4; i++) {
   wheelMeshes.push(holder);
 }
 await loadingBreak(0.98);
-const effects = new RaceEffects(scene);
+const wheelRoad = {
+  kappa: ambience.userData.layout?.kappa, lineOff: trackGroup.userData.lineOff,
+  paveAt: ambience.userData.city?.paveAt,
+};
+const effects = new RaceEffects(scene, track, wheelRoad);
 // 6-DOF tumbling detached car parts, rolling wheels, and destructible environment debris
 // (preallocated at boot and prewarmed below — zero mid-drive WebGL compiles or allocs).
 const destruction = new DestructionManager(scene, car, wheelMeshes, ambience, track, effects, buildWheel);
@@ -853,10 +857,9 @@ const audio = new EngineAudio();
 audio.setSurroundings(track, ambience.userData.worldColliders, {
   gravelMask: ambience.userData.gravelMask,
   runoff: {
-    biome: worldLayout?.biome, kappa: worldLayout?.kappa,
+    ...wheelRoad, biome: worldLayout?.biome,
     sCum: trackGroup.userData.microSync?.sCum,
-    lineOff: trackGroup.userData.lineOff,
-    gravel: ambience.userData.gravelBed, paveAt: ambience.userData.city?.paveAt,
+    gravel: ambience.userData.gravelBed,
   },
   roofs: [{ x: wallProximity.gantryX, z: wallProximity.gantryZ }],
 });
@@ -2053,7 +2056,7 @@ const raceReport = new RaceReport();
 const _raceReplaySamplePool = RaceReplayRecorder.createSamplePool(9);
 const _raceReplayPlayerSnap = {
   pos: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0, steer: 0, rpm: 900, gear: 1,
-  drs: 0, damage: 0, wSpin: 0, compound: "S", flags: 0,
+  drs: 0, damage: 0, wSpin: 0, compound: "S", flags: 0, pickup: effects.pickup,
 };
 // Rest positions for body-only recordings without a wheel channel.
 const _raceReplayWheelOffs = [
@@ -2736,6 +2739,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     destruction.repairCarParts?.();
     car.userData.setWindscreenCrack?.(0);
     wheelContact.reset();
+    effects.resetTires();
     for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setFlatSpot?.(0, 0);
     _raceWear.fill(0);
     car.userData.setRaceWear?.(0, 0, 0, 0);
@@ -6437,6 +6441,11 @@ function syncRaceReplayTransport() {
   if (seatLbl && seatLbl.textContent !== $("camTag").textContent) seatLbl.textContent = $("camTag").textContent;
 }
 
+function playerTireName() {
+  return (sim.wet ?? wet) || lighting.wetness > 0.35 ? "wet"
+    : _playerActiveCompound === "H" ? "hard" : _playerActiveCompound === "M" ? "medium" : "soft";
+}
+
 function openRaceReplay(review = null, incident = null) {
   if (viewer || raceReplayViewer || preparing || config.open) return;
   const recording = review ?? incident?.clip.recording ?? raceReplayRec;
@@ -6463,6 +6472,11 @@ function openRaceReplay(review = null, incident = null) {
   $("saveClip").hidden = true; // the clip follows the lap replay; a race has no such recording
   raceReplayViewer = {
     recording, review, incident,
+    liveTyres: {
+      tread: effects.pickup.tread.slice(), dirt: effects.pickup.dirt.slice(),
+      compound: playerTireName(),
+    },
+    replayCompound: null,
     localTelemetry: review ? null : { virtualWheel: virtualWheelEl.checked, unit: speedUnit.textContent },
     localSeat: review ? null : { ...seatErgo, calibrated: Boolean($("fixedCockpitFov")?.checked) },
     playing: true,
@@ -6559,7 +6573,7 @@ function openRaceReplay(review = null, incident = null) {
 
 function exitRaceReplay() {
   if (!raceReplayViewer) return;
-  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta } = raceReplayViewer;
+  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta, liveTyres } = raceReplayViewer;
   if (panel) {
     trackGroup.userData.setOnlineGrid(netField?.world.sims.length ?? 0);
     document.body.classList.remove("netReview");
@@ -6604,6 +6618,14 @@ function exitRaceReplay() {
   showLiveBreakage();
   _raceDentNext = 0;
   if (!panel) showRaceDents(Infinity);
+  effects.pickup.tread.set(liveTyres.tread);
+  effects.pickup.dirt.set(liveTyres.dirt);
+  for (let i = 0; i < wheelMeshes.length; ++i) {
+    const ud = wheelMeshes[i].userData;
+    ud.setCompound?.(liveTyres.compound);
+    ud.setTireDirt?.(liveTyres.dirt[i]);
+    ud.setTireMarbles?.(liveTyres.tread[i]);
+  }
   syncVirtualMirrorVisibility();
   syncOptions();
   if (panel) {
@@ -8352,7 +8374,7 @@ const _dsParams = {
 const _effectsParams = {
   state: null, carGroup: car, wheelMeshes, camera, dtSec: 0,
   brake: 0, throttle: 0, gear: 1, offTrack: false, wetness: 0, sim: null, frozen: true,
-  latOffset: 0, trackHalfWidth: 6.0, rpm: 900, flatSpots: _flatSpotSev,
+  rpm: 900, flatSpots: _flatSpotSev,
 };
 const _carTelParams = {
   renderer, scene, mirrorCamera: camera, sim: null, wheels: null, wheelSteer: _wheelSteer,
@@ -8421,6 +8443,7 @@ const _reviewAudioSim = {
   ..._rrAudioSim,
   tireLoad: i => _rrAudioState.wheels[i].load * (CAR.weightN / 4),
   tireTemp: i => _rrAudioState.wheels[i].temp,
+  tireSurface: i => _rrAudioState.wheels[i].surface ?? null,
 };
 const _rrAudioExtras = {
   latOffset: 0,
@@ -9968,6 +9991,10 @@ function drawRaceReplayFrame(now, dtMs) {
   const poses = rv.recording.motion;
   const motion = poses?.[rv.review?.log.seat ?? 0];
   const localEye = !rv.review && isCockpitLike(cameraMode);
+  if (!rv.review && motion?.compound && rv.replayCompound !== motion.compound) {
+    rv.replayCompound = motion.compound;
+    for (const wheel of wheelMeshes) wheel.userData.setCompound?.(motion.compound);
+  }
   const playerGone = !!rv.review && !!(p.flags & 64);
   if (rv.review) showCar(!playerGone, true);
   car.position.set(p.x, p.y, p.z);
@@ -9996,6 +10023,7 @@ function drawRaceReplayFrame(now, dtMs) {
     tyre.slipRatio = corner?.slipRatio ?? 0;
     tyre.backwards = corner?.backwards;
     tyre.contact = corner?.contact;
+    tyre.surface = corner?.surface ?? null;
     _wheelLocals[i].copy(wm.position);
     car.worldToLocal(_wheelLocals[i]);
   }
@@ -10037,6 +10065,7 @@ function drawRaceReplayFrame(now, dtMs) {
     showReplayWorld(_raceTape, dtSec);
     showRaceDents(_raceTape.time);
   }
+  _rrFxState.tick = replayTick;
   _rrFxState.speed = playerGone ? 0 : p.speed;
   car.position.toArray(_rrFxState.pos);
   car.quaternion.toArray(_rrFxState.quat);
@@ -10047,10 +10076,13 @@ function drawRaceReplayFrame(now, dtMs) {
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
+  _rrFx.onPit = (p.flags & 1) !== 0;
+  _rrFx.partFlags = motion?.partFlags ?? 0;
   _rrFx.gear = p.gear;
   _rrFx.brake = motion?.brake ?? 0;
   _rrFx.throttle = motion?.throttle ?? 0;
   _rrFx.sim = _rrAudioSim;
+  _rrFx.recordedPickup = motion?.pickup ?? null;
   effects.update(_rrFx);
 
   const nRivals = Math.min(count - 1, rv.rivalMeta.length, _rrRivalFocusSnaps.length);
@@ -11745,8 +11777,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else {
     for (let i = 0; i < aiContactPatches.length; i++) aiContactPatches[i].setVisible(false);
   }
-  // O(1) track lateral groove offset, half-width & trackside wall / gantry acoustic proximity (zero alloc,
-  // hoisted before effects.update & raceWear so off-line marble/clag kick-up & audio share live zero-lag state)
+  // Car centre for wall and gantry proximity and the unmapped audio fallback.
   let trackLatOffNow = 0;
   let trackHalfWNow = 6.0;
   {
@@ -11789,8 +11820,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.frozen = idle;
   // After the finish the car is frozen but trackside fires, smoke and marshals' spray carry on with the crowd
   _effectsParams.worldDtSec = idle && !viewer && frozen && !crowdPaused ? dtSec : null;
-  _effectsParams.latOffset = trackLatOffNow;
-  _effectsParams.trackHalfWidth = trackHalfWNow;
   _effectsParams.rpm = rpmNow ?? 900;
   _effectsParams.flatSpots = viewer ? null : _flatSpotSev;
   effects.update(_effectsParams);
@@ -11887,10 +11916,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
-      const offLineFrac = !visualOffTrack
-        ? Math.max(0, Math.min(1, (Math.abs(trackLatOffNow) / trackHalfWNow - 0.52) / 0.38))
-        : 0;
-      _raceWear[0] = Math.min(0.85, _raceWear[0] + (0.00018 + (visualOffTrack ? 0.008 : offLineFrac * 0.0032)) * curr.speed * dtSec * 0.03);
+      _raceWear[0] = Math.min(0.85, _raceWear[0] + effects.pickup.body * 0.0032 * curr.speed * dtSec * 0.03);
       _raceWear[1] = Math.min(0.90, _raceWear[1] + lastBrake * Math.min(1, curr.speed / 45) * 0.018 * dtSec);
       const mudRate = visualOffTrack ? 0.14 : (lighting.wetness > 0.25 ? lighting.wetness * (0.012 + 0.035 * draftLevelNow) : 0);
       _raceWear[2] = Math.min(0.90, _raceWear[2] + mudRate * dtSec);
@@ -11930,9 +11956,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     raceReplayRec.recordFrame(aiRace.raceElapsedMs * 0.001, _raceReplayPlayerSnap, aiRace.cars, curr, sim, command, rim);
   }
 
-  const visualWetNow = !!(sim.wet ?? wet) || lighting.wetness > 0.35;
-  const activeCompWord = visualWetNow ? "wet"
-    : _playerActiveCompound === "H" ? "hard" : _playerActiveCompound === "M" ? "medium" : "soft";
+  const activeCompWord = playerTireName();
   const showMirror = wantsVirtualMirror();
   if (virtualMirrorEl && virtualMirrorEl.hidden === showMirror) syncVirtualMirrorVisibility();
   const wantVirtualMirrorNow = showMirror && _vmRect.valid;
