@@ -876,7 +876,7 @@ describe("CrowdLife and how bad it looks", () => {
   });
 
   it("cheers when the driver climbs out unhurt: not all at once, not all the same way, and only then", () => {
-    const CHEER = 3, JUMPS = 9, glad = (a) => a.glad === 1 && a.react;
+    const { CHEER, JUMP } = CROWD_LIFE_LIMITS.acts, glad = (a) => a.glad === 1 && a.react;
     for (const seed of [5, 6, 7]) {
       const { cl, ctx, crash, free, amb } = audience(seed);
       crash();
@@ -891,7 +891,7 @@ describe("CrowdLife and how bad it looks", () => {
       expect(far).toBeGreaterThan(0.95); // the thousands in the stands hear of it too
       expect(starts.size / free().length).toBeGreaterThan(0.6);
       expect(kinds.size).toBeGreaterThanOrEqual(3);
-      expect(kinds.has(CHEER) || kinds.has(JUMPS)).toBe(true);
+      expect(kinds.has(CHEER) || kinds.has(JUMP)).toBe(true);
       const T = [...starts.values()].sort((a, b) => a - b);
       expect(T.at(-1) - T[0]).toBeGreaterThan(0.6); // it spreads
       run(cl, ctx, 25);
