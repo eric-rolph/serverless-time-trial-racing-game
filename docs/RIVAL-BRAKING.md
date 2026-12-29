@@ -180,3 +180,46 @@ drivers, zero contacts, 28 passes and eight contested reversals on both
 builds. Seven matched exactly. One extra tick on seed 29860 contributed
 to 75 more pair samples under 0.20 s. Run these alongside the eight
 dry controls and the player replays when changing the brake limit.
+
+### Returning from a blocked pass
+
+In the wet GP Alien race, seed 7484, LIN abandoned the tow behind FRA
+at tick 12343. BEL occupied the line 6.607 m ahead. Dropping the braking
+lane lock moved the target by 2.54 m towards BEL. By the time ordinary
+side-by-side protection applied, LIN was crossing at about 3.3 m/s.
+The driver now holds the existing lane when a nearer car blocks that
+return and there is room to stay put. The collision shapes, steering
+limits, wheel positions and player controls keep their previous behaviour.
+
+Repeat the [GP 7484 test](../worker/test/rival-room.test.js) with the
+same 400 Hz inputs. Include both laps, seven opponents and the
+player held away from traffic. For a close-up, use the actual LIN and
+BEL team meshes. A slot number alone can select a different car in a
+fresh session. Compare the wing and tread at tick 12630 and the two
+tyres at 12655, 12670 and 12700. Count impulses at the original call,
+before the contact solver changes either velocity.
+
+| Check | Earlier | Held braking lane |
+| --- | ---: | ---: |
+| Closest lateral separation, ticks 12135–13185 | 1.7915 m | 3.2520 m |
+| Ticks with tyre crossing body triangles | 52 | 0 |
+| Ticks with tyre crossing tyre triangles | 55 | 0 |
+| Selected Chrome frames with either crossing | 16/27 | 0/27 |
+| Contact impulses | 33 | 0 |
+| Scored contacts | 1 | 0 |
+| Passes / order swaps / finishers | 1 / 2 / 7 | 1 / 2 / 7 |
+
+A full-race sweep of the 4.4 × 1.9 m rectangles found 99 overlapping
+tick intervals before and none after. The larger 5.6 × 2.0 m warning
+screen still counted 687 intervals. At tick 12700 on the original tape,
+the physics boxes were separated by 18.51 mm while the wheel surfaces
+still crossed. Keep checking the meshes as well as the contact log. This
+specific decision fix leaves the general collision envelope open.
+
+In the combined build only GP 7484 changed among the 64 prior wet grids.
+Contested reversals fell from 327 to 324, all reversals from 973 to 956,
+brake switches from 513 to 502 and contacts from six to five. There were
+still 448 finishers, 190 passes and 165 order swaps. The eight fresh wet
+grids, eight dry grids and 20 player comparisons matched the previous
+revision. Other contacts include Club 7472 and GP 7482. Check those
+encounters independently before extending the rule.
