@@ -63,3 +63,49 @@ Sweeping those two grids plus 916937 seed 162, 916938 seed 381 and 902633 seed 1
 Twenty stock AR-01 starts used 152,000 matched input steps per build. Contested reversals fell from 525 to 124. Four player contact reports, all dry, repeated exactly. Wet 902642 seed 1608 regressed from 90 to 91 reversals over 20 s. Four wet player hashes differed. Reapplying the original slipstream factors restored all four. All twelve [solo replays](STOCK-AR01.md) matched log and telemetry bytes. The seven pinned [pit traffic tests](../tools/pit-traffic.mjs) in dry and wet conditions produced 98 finishers, 86 stops and no swept pit overlaps.
 
 Brake oscillation persists on the outside line and in slow traffic. Of 54 remaining contested reversals on wet GP 362, 34 followed the outside arc within 1 cm of 5.2 m. On wet 916938 seed 382, 49 of 54 occurred that close to the boundary behind a car travelling at or below 12 m/s. Check these alongside emergency stops and human traffic before widening the rule.
+
+### Independent grids and a remaining rear-gap discontinuity
+
+Keep `4f3e390` unchanged against `afca89d`. The six earlier fresh weekly names
+cover only **two geometries**. Weeks 902630–902647 share Circuit 1 track bytes.
+Use eight distinct hashes in order, weeks 902648, 902649, 902650, 902633,
+Club, GP and rotations 916937, 916938. Add ten per course and one per skill
+(Rookie, Club, Pro, Alien) starting at 7431 and again at 14923.
+
+| Wet two-lap starts | Contested | All reversals | Brake returns | Contacts | Passes | Clear swaps |
+|---|---:|---:|---:|---:|---:|---:|
+| First 32 | 984 → 542 | 3,547 → 1,225 | 854 → 376 | 5 → 4 | 98 → 96 | 84 → 82 |
+| Second 32 | 1,250 → 350 | 2,506 → 846 | 676 → 275 | 2 → 2 | 103 → 105 | 88 → 90 |
+| Combined | 2,234 → 892 | 6,053 → 2,071 | 1,530 → 651 | 7 → 6 | 201 → 201 | 172 → 172 |
+
+All 448 rivals finished per build without recorded departures or barrier
+hits. The six remaining contacts matched by tick, pair and severity.
+Two remained above 4.6 m/s. Eight dry controls (first seeds, skill index
+equal to zero-based course index modulo four) matched exactly.
+
+GP 7483 alone accounted for 456 fewer contested reversals in the first set.
+Removing GP from both sets leaves 909 → 751. Across 64 races, 19 improved,
+36 tied and nine worsened on this measure. Pro passes fell from 44 to 39.
+On 902633 the eight new grids worsened from 169 to 251 contested reversals.
+
+On wet 902633 Pro 1589 the first 76 contested reversals at the outside
+5.2 m boundary persisted. Nine extra reversals by rival index 3 at 975–990 m
+involved a different boundary. At zero-based tick 13326, index 4 dropped
+from 6.6998 to 6.7003 m behind. The right-side block cleared. In
+[`_attack`](../worker/public/js/ai-race.js) this cancelled late braking,
+cutting target speed from 31.71 to 29.72 m/s. The forward speed cap never
+bound during those nine reversals. Club 7462 avoided a 6.75 m/s impact
+but went from 33 to 118 contested reversals, 83 at this same rear boundary.
+
+CPU geometry check, Pro 1589. At each 400 Hz step take the seven active
+rival poses through `_poseBody`, including track tilt, body roll and pitch.
+Use the packed rival bodies and wheels at their actual steer and spin.
+Screen pairs within 6.6 m by oriented bounds, then measure closest triangle
+distances. The minimum sampled gap rose from 0.579 m to 0.610 m. Separately
+check the rear pair at all nine extra reversals, extending the range.
+Those gaps were 2.100–2.104 m. This excludes interpolation between steps,
+shader effects and rendered camera checks.
+
+Keep the 7.5 cm adjustment scoped to wet inside following. Test separating
+a rear lane reservation from genuine overlap before changing late braking.
+Retest these two grids, player protection, emergency limits and passing.
