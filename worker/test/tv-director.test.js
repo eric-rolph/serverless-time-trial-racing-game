@@ -132,6 +132,50 @@ it("eases a newly visible passing car into shot while always protecting the sele
   expect(tvLens(camera, target, before, dt, true)).toBe(target);
 });
 
+it.each([25, 30, 60, 120])("opens the lens before a fast two-car pass at %i Hz", hz => {
+  const camera = new THREE.PerspectiveCamera(56, 16/9), car = new THREE.Group(), rival = new THREE.Group();
+  // Opposite sides of the Copper Ridge straight, the other car a length and a half ahead.
+  for (const x of [-5.25, 8.75]) {
+    resetBroadcastDirector();
+    const shot = { pos: new THREE.Vector3(x, 1.5, 0), archetype: "telephoto" };
+    const dt = 1 / hz, speed = 72;
+    let peak = 0;
+    for (let i = -hz; i < hz / 4; ++i) {
+      car.position.z = (i + .5) * dt * speed;
+      rival.position.set(3.4, 0, car.position.z + 6.4);
+      const target = filmPass(camera, car, shot, dt, rival, { speed });
+      const before = camera.fov;
+      camera.fov = tvLens(camera, target, before, dt, camera.userData.tvDidCut);
+      expect(camera.userData.tvDidCut).toBe(i === -hz);
+      expect(camera.fov).toBeGreaterThanOrEqual(camera.userData.tvMinFov);
+      if (i === -hz) continue;
+      // Compare optical magnification at different frame rates. A one-third
+      // change in the tangent of the half angle over 40 ms is already abrupt.
+      const ratio = Math.tan(camera.fov * Math.PI / 360) / Math.tan(before * Math.PI / 360);
+      peak = Math.max(peak, Math.abs(Math.log(ratio)) / dt);
+    }
+    expect(peak).toBeLessThan(7.25);
+  }
+});
+
+it("only leads an approaching car on an established telephoto shot", () => {
+  const car = new THREE.Group();
+  const lens = (archetype, z, speed) => {
+    resetBroadcastDirector();
+    const camera = new THREE.PerspectiveCamera(56, 16/9);
+    const shot = { pos: new THREE.Vector3(6, 2, z), archetype };
+    const frame = () => filmPass(camera, car, shot, 1/60, null, { speed });
+    return [frame(), frame()]; // first picture after a cut, then the continuing shot
+  };
+  const [cut, following] = lens("telephoto", 24, 65);
+  expect(following).toBeGreaterThan(cut);
+  expect(lens("telephoto", 24, 0)).toEqual([cut, cut]);
+  expect(lens("telephoto", -24, 65)).toEqual(lens("telephoto", -24, 0));
+  for (const mount of ["pitwall", "crane", "helicopter", "kerbside"]) {
+    expect(lens(mount, 24, 65)).toEqual(lens(mount, 24, 0));
+  }
+});
+
 it.each(["week-902651", "club", "gp"])("keeps the actual moving car in a panning shot on %s", (name) => {
   const track = layout(name), { shots, stations } = broadcastPlan(track);
   const car = new THREE.Group(), rival = new THREE.Group(), v = new THREE.Vector3(), to = new THREE.Vector3();
