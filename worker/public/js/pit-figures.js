@@ -311,7 +311,7 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
     add("position", kit.position, 4, true); add("normal", kit.normal, 4, true); add("uv", kit.uv, 2, true); add("aSkin", kit.skin, 4, false); add("aWeight", kit.weight, 4, true); add("aInfo", kit.info, 4, true);
     g.setIndex(new T.BufferAttribute(kit.index, 1)); g.boundingSphere = new T.Sphere(new T.Vector3(), 2);
     this._kit = { g, parts: kit.parts };
-    this._layers = { pictures, at: 0, labels: await sized(paintSuits(), false, 640), color: this._array(pictures[0].width, LAYERS + 1, true), shape: this._array(pictures[1].width, LAYERS, false) };
+    this._layers = { pictures, at: 0, labels: paintSuits(pictures[0].width), color: this._array(pictures[0].width, LAYERS + 1, true), shape: this._array(pictures[1].width, LAYERS, false) };
     this.mesh.visible = true; // the pictures go up from its draw, one a frame
     return true;
   }

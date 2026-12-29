@@ -16,8 +16,14 @@ export const teamCell = (livery) => Math.max(0, TEAM_LIVERIES.findIndex((t) => t
 
 export function paintSuits(size = 1024) {
   if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas"); canvas.width = canvas.height = size; const c = canvas.getContext("2d"); if (!c) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  // This one-use mask is copied to the suit array. Rasterise the vector
+  // paths once at the layer resolution, without reading back a large canvas.
+  const c = canvas.getContext("2d", { willReadFrequently: true });
+  if (!c) return null;
   c.fillStyle = "#000"; c.fillRect(0, 0, size, size); c.strokeStyle = "#fff";
+  c.scale(size / (2 * CELL.W), size / (4 * CELL.H));
   TEAM_LIVERIES.forEach((t, i) => {
     const x = (i % 2) * CELL.W, y = (i >> 1) * CELL.H;
     letter(c, t.titleSponsor, LETTERING[t.id] ?? SMALL, x + CELL.W / 2, y + CELL.NAME / 2, CELL.W - 28, CELL.NAME - 30);

@@ -1,10 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { bones, HANDS, standing, unfold as crew } from "../public/js/crew-figures.js";
 import { unfold as pit } from "../public/js/pit-figures.js";
 import { POSES } from "../public/js/medical-people.js";
 import { CH } from "../public/js/crew-space.js";
+import { paintSuits } from "../public/js/pit-suits.js";
+import { TEAM_LIVERIES } from "../public/js/liveries.js";
 
 const bind = standing();
 function frame(pose) {
@@ -93,3 +95,32 @@ for (const [name, decode, bodies] of [["crew", crew, 8], ["pit", pit, 4]]) {
     }
   });
 }
+
+// The shader addresses the same team and digit cells on both picture presets.
+it("preserves every suit inscription at the small texture size", () => {
+  function anchors(size) {
+    let sx = 1, sy = 1, frozen;
+    const rows = [];
+    const noop = () => {};
+    const ctx = {
+      scale(x, y) { sx *= x; sy *= y; },
+      save() { frozen = [sx, sy]; },
+      restore() { [sx, sy] = frozen; },
+      translate(x, y) { rows.push([x * sx / size, y * sy / size]); },
+      beginPath: noop, stroke: noop, moveTo: noop, lineTo: noop, arcTo: noop, fillRect: noop,
+    };
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => ctx }) });
+    const mask = paintSuits(size);
+    expect([mask.width, mask.height]).toEqual([size, size]);
+    return rows;
+  }
+  try {
+    const full = anchors(1024), small = anchors(512);
+    expect(small).toEqual(full);
+    expect(small).toHaveLength(12 * TEAM_LIVERIES.length);
+    for (const [i, [u, v]] of small.entries()) {
+      const team = Math.floor(i / 12);
+      expect([Math.floor(u * 2), Math.floor(v * 4)]).toEqual([team % 2, team >> 1]);
+    }
+  } finally { vi.unstubAllGlobals(); }
+});
