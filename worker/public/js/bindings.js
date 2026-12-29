@@ -37,6 +37,8 @@ export const ACTION = Object.freeze(Object.fromEntries(ACTIONS.map((a) => [a.id,
 const RESERVED = new Set(["Escape", "Tab", "Enter", "F5", "F11", "F12", "MetaLeft", "MetaRight", "ContextMenu", ""]);
 /** What else a key does. Bound to driving, it stops doing that. */
 const TAKEN = Object.freeze({
+  Digit1: "Chase", Digit2: "Cockpit", Digit3: "Helmet", Digit4: "T-Cam", Digit5: "Bumper",
+  Digit6: "Trackside", Digit7: "Rear Wing", Digit8: "Drone",
   KeyI: "Setup", KeyH: "Halo", KeyU: "Display layout", KeyT: "Pedal traces", KeyL: "Light", KeyM: "Sound",
   KeyV: "Mirror", KeyN: "Wheel display", KeyO: "Clear the visor", KeyP: "Pit strategy", BracketLeft: "Look left",
   BracketRight: "Look right", Numpad4: "Look left", Numpad6: "Look right", F1: "Keys and rules", F2: "Cars near me", F3: "Ask the engineer",

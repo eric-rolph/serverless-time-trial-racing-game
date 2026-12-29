@@ -57,7 +57,7 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 | Open both wings | `F` | Press the right stick |
 | Battery boost | `X` | `A` or `✕` |
 | Automatic or manual gears | `G` | |
-| Change camera | `C`, or `1` to `7` | `Y` or `△` |
+| Change camera | `C`, or `1` to `8` (Drone) | `Y` or `△` |
 | Look left, right or back | `[` `]` `B` | Right stick |
 | Restart | `R` | View button |
 | Session menu | `Esc` | Menu button |

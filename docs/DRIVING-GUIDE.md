@@ -48,7 +48,7 @@ On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automat
 | Action | Key |
 | --- | --- |
 | Next camera | `C` |
-| Pick a camera: chase, cockpit, helmet, T-Cam, bumper, trackside, rear wing | `1` to `7` |
+| Choose chase, cockpit, helmet, T-Cam, bumper, trackside, rear wing or drone | `1` to `8` |
 | Look left, right, back | `[` `]` `B` |
 | Mirror at the top | `V` |
 | Racing line | `Shift+V` |
@@ -338,6 +338,8 @@ The camera changes the perspective, from the exhaust in chase view to the intake
 **Race engineer** in the same tab chooses between voice, text only and off. The voice is off by default.
 
 ## Photograph a lap
+
+Press `8` or cycle the camera to **Drone** for a low aerial view in a live session or replay. Use `Tab` and `Shift+Tab` to follow different drivers in a field. Camera lock keeps the horizon level.
 
 In a replay, cycle `C` to **Trackside** for automatically changing viewpoints. Press `H` for an unobstructed view. Press it again or tap the scene to bring the controls back.
 

@@ -118,7 +118,7 @@
   #flagErs.ers-bal { color: #8ad8ff; background: rgba(56, 180, 255, 0.14); border-color: rgba(56, 180, 255, 0.45); opacity: 0.92; }
 
   /* Clickable TV Focus target highlight on #raceTower */
-  body[data-cam=tv] #raceTower li { cursor: pointer; }
+  body:is([data-cam=tv],[data-cam=drone]) #raceTower li { cursor: pointer; }
   #raceTower li.tv-focus { outline: 1px solid #38e8ff; background: rgba(56, 232, 255, 0.14); border-radius: 3px; }
 
   /* Cars around you (F2, docked top-right below #quickBar) */
@@ -1785,7 +1785,7 @@ body:not(.ai-race-active) :is(#orderSwitch,#quickGaps,label[for=quickGaps]) { di
 
 /* Only TV uses the rows as camera targets. Let a thumb steer through the clocks
    and both lists. The header button remains a separate target above the pad. */
-body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #raceTower { pointer-events:none }
+body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv],[data-cam=drone]) #raceTower { pointer-events:none }
 @media (pointer:coarse) {
   .rtHead { gap:3px }
   #orderSwitch { min-width:calc(44px/var(--hud,1)); min-height:calc(44px/var(--hud,1)); margin-block:calc(11px - 22px/var(--hud,1)) }
@@ -1794,7 +1794,7 @@ body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #rac
   #relList li { grid-template-columns:18px 3px 30px 1fr 15px }
 }
 @media (pointer:coarse) and (max-height:740px), (pointer:coarse) and (max-width:599px), (max-height:500px) {
-  body.ai-race-active:not([data-cam=tv]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
+  body.ai-race-active:not([data-cam=tv],[data-cam=drone]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
 }
 
 #comparison { text-align:center }
@@ -2126,7 +2126,7 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   .rtHead { border:0; padding:0 }
   .ai-race-active .rtHead::after { content:attr(data-gaps); font-size:12px; font-weight:700; color:#b4c2d4 }
   body:not(.ai-race-active) #rtList, #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) :is(#rtList,#relList) { display:none }
-  body.ai-race-active:not([data-cam=tv]) #rtList li:has(+ .you:not(:last-child)), #relList li.you { display:none }
+  body.ai-race-active:not([data-cam=tv],[data-cam=drone]) #rtList li:has(+ .you:not(:last-child)), #relList li.you { display:none }
   #launchPill { font-size:12px; padding-inline:12px } #launchPill.penalty #lpSplit { display:none }
   #map, .ai-race-active #map { width:92px; height:92px }
   #cornerCue, body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { min-width:230px } #cornerCue { padding-block:4px }
