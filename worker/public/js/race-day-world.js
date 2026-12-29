@@ -11,6 +11,7 @@ import { createJumbotronKit } from "./info-boards.js";
 import { CAR_SHEET, CARS, carShell, onSheet } from "./trackside-cars.js";
 import { carSheet } from "./trackside-tex.js";
 import { COLLIDER_KIND } from "./world-colliders.js";
+import { roadH } from "./kerb-profile.js";
 import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
 import { nearStage } from "./people-near.js";
 import { approachWindow, pickupWindow, walkRows } from "./concession-windows.js";
@@ -972,7 +973,57 @@ class PeopleBatch {
   }
 }
 
-function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms = null) {
+// Readable from a low cockpit. Each rectangle is [left, right, bottom, top]
+// in metres as seen by the approaching driver. Stretch along the road.
+const PIT_STENCIL = [
+  [0, .22, 0, 8], [.22, .79, 6.5, 8], [.57, .79, 4.6, 6.5], [.22, .79, 3.3, 4.6],
+  [.99, 1.22, 0, 8],
+  [1.4, 2.22, 6.5, 8], [1.69, 1.93, 0, 6.5],
+];
+
+/** Two advance PIT marks on the main road, in the existing pit paint batch. */
+export function addPitEntryPaint(paint, track, { pitLane, guide, kappa }) {
+  if (!track || !pitLane || pitLane.entry.name === "bend") return;
+  const { entryTrackIdx: tip, sideOut } = pitLane;
+  const { distance, lineOff } = guide;
+  const up = new THREE.Vector3(), side = new THREE.Vector3();
+  // Follow the bank and crown at each actual road station. A straight plane
+  // anchored to the pit garage would cut into the uphill approach at Club.
+  const edgePoint = (i, x) => {
+    const half = track.width[i] / 2;
+    const lat = sideOut * (half - 1.55) + 1.11 - x;
+    up.fromArray(track.up[i]);
+    side.fromArray(track.tangent[i]).cross(up).normalize();
+    return new THREE.Vector3().fromArray(track.center[i])
+      .addScaledVector(side, -lat).addScaledVector(up, roadH(lat / half) + .014);
+  };
+  for (const lead of [7.5, 45]) {
+    const start = distance[tip] - lead - 4;
+    let first = tip;
+    while (first > 0 && distance[first] > start) --first;
+    if (first === 0) break;
+    // Don't advertise a turn across a bend or cover the racing groove on
+    // a narrow approach. Leave the existing throat and gantry untouched.
+    for (let i = first; i <= tip; ++i) {
+      if (Math.abs(kappa[i]) >= .006 || track.width[i] / 2 - sideOut * lineOff[i] < 3.6) return;
+    }
+    for (const [left, right, bottom, top] of PIT_STENCIL) {
+      for (let i = first; distance[i] < start + top; ++i) {
+        const len = distance[i + 1] - distance[i];
+        if (len <= 0 || distance[i + 1] <= start + bottom) continue;
+        const t0 = Math.max(0, (start + bottom - distance[i]) / len);
+        const t1 = Math.min(1, (start + top - distance[i]) / len);
+        const l = edgePoint(i, left), r = edgePoint(i, right);
+        const ll = edgePoint(i + 1, left), rr = edgePoint(i + 1, right);
+        const a = l.clone().lerp(ll, t0), b = r.clone().lerp(rr, t0);
+        const c = l.lerp(ll, t1), d = r.lerp(rr, t1);
+        for (const p of [a, b, d, a, d, c]) paint.push(p.x, p.y, p.z);
+      }
+    }
+  }
+}
+
+function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms, track) {
   const pitLane = layout.pitLane;
   const pitPlacement = layout.pitPlacement;
   if (!pitLane || !pitPlacement) return null;
@@ -1650,6 +1701,7 @@ function buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms
     }
   }
 
+  addPitEntryPaint(paint, track, layout);
   const paintGeo = new THREE.BufferGeometry();
   paintGeo.setAttribute("position", new THREE.Float32BufferAttribute(paint, 3));
   const guides = new THREE.Mesh(paintGeo, new THREE.MeshBasicMaterial({
@@ -7294,7 +7346,7 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
   root.add(pedestrians, world.root);
 
   yield 0.79;
-  const pitVisuals = buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms);
+  const pitVisuals = buildPitLaneVisuals(layout, windUniform, pitBoxUniform, pitCrewUniforms, track);
   if (pitVisuals) root.add(pitVisuals);
 
   yield 0.81;
