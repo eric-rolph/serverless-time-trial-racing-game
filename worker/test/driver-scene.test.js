@@ -36,6 +36,45 @@ const inOrder = (steps, want) => { let i = -1; for (const w of want) { const k =
 const clearOf = (a) => { const f = a.m.frames[AT.CAR], h = a.carYaw, x = a.st.x - f.p[0], z = a.st.z - f.p[2]; return Math.max(Math.abs(x * Math.cos(h) - z * Math.sin(h)) - 1.03, Math.abs(x * Math.sin(h) + z * Math.cos(h)) - 2.75); }; // metres to the outline of the car on the ground
 
 describe("the usual ending", () => {
+  it("braces on the hoop above planted boots before leaving a steep sidepod or the exposed bar", () => {
+    for (const [side, hz, pitch, bare] of [[-1, 36, 0.454, true], [1, 24, 0.45, false], [-1, 60, -0.45, false], [1, 48, -0.45, true]]) {
+      const world = road();
+      for (const p of world.track.center) p[0] *= side;
+      const d = new DriverScene({ ...world, seed: 5 });
+      const quat = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitch);
+      d.begin(0, { pos: { x: 0, y: 2.59, z: 0 }, quat, severity: 1, condition: "ok", seed: 5, partFlags: bare ? 48 : 0 });
+      const a = d.actors[0], m = a.m, b = m.body;
+      let hold = 0, gap = 0, offset = 0, lean = 0, lift = 0, released = false;
+      for (let i = 0; i < hz * 35; i++) {
+        d.update(1 / hz, null, null);
+        if (a.st.out) break;
+        if (a.st.phase === "jump") released = m.hands.every(h => h.f !== AT.CAR);
+        if (a.st.phase !== "ready to jump") continue;
+        const k = m.hands.findIndex(h => h.done && h.f === AT.CAR);
+        if (k < 0) continue;
+        hold++;
+        const l = b.limbs[k], q = new Quaternion(...b.rot[l.b.hand]);
+        const palm = new Vector3(...l.wrist)
+          .addScaledVector(new Vector3(...l.arm0).applyQuaternion(q), PALM_BACK)
+          .addScaledVector(new Vector3(...l.palm0).applyQuaternion(q), PALM_THICK);
+        const [x, y, z] = m.frames[AT.CAR].into(kit.V(), palm.toArray());
+        const [hx, hy] = _test.haloAt(z);
+        gap = Math.max(gap, Math.abs(Math.hypot(x - side * hx, y - hy) - 0.019));
+        const [L, R] = b.limbs, [px, py, pz] = b.pelvis, head = b.pos[BONES.head];
+        offset = Math.max(offset, Math.hypot(px - (L.sole[0] + R.sole[0]) / 2, pz - (L.sole[2] + R.sole[2]) / 2));
+        lean = Math.max(lean, Math.atan2(Math.hypot(head[0] - px, head[2] - pz), head[1] - py));
+        lift = Math.max(lift, L.legShort, R.legShort);
+        expect(m.feet.every(f => f.done && f.f === AT.CAR)).toBe(true);
+      }
+      expect(a.side).toBe(side);
+      expect(hold / hz).toBeGreaterThan(0.2);
+      expect(gap).toBeLessThan(0.012);
+      expect(offset).toBeLessThan(0.1);
+      expect(lean).toBeLessThan(0.25);
+      expect(lift).toBeLessThan(0.01);
+      expect(released && a.st.out).toBe(true);
+    }
+  });
   it("braces both hands against the sidepod without crossing the elbows or lifting a boot", () => {
     for (const [side, hz, rise, roll] of [[1, 30, 0, 0], [-1, 60, 0, 0], [1, 60, -0.08, 0], [-1, 30, 0, 0.12]]) {
       const world = road();
