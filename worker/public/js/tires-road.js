@@ -661,7 +661,9 @@ class CornerTire {
       const lkBody = this.lockBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
       const lockRaw = scA + scB + rasp + lkBody;
       const dryTear = tanh((lockRaw + 0.12 * lockRaw * lockRaw) * 0.88) * (0.44 + 0.56 * dryMul);
-      outLock = (dryTear * 1.85 + carcassHop * 1.85) * lkEnv;
+      // The hop filter already adds body gain. Leave this pulse below the
+      // continuous tear so two braking wheels do not resemble two impacts.
+      outLock = (dryTear * 1.85 + carcassHop) * lkEnv;
     }
 
     // --- Per-Revolution Persistent Flat-Spot Thump & Sharp Lockup-Unlock Re-Spin Chirp ---
