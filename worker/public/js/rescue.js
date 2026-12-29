@@ -3044,6 +3044,9 @@ void main() {
       if (this._near && this._ct > 0.3) this._ct = 0.3; // whoever walks up to a place needs room for the last stride
       const x = this._cx, z = this._cz, yaw = this._cw, kind = this._ck, m = ROOM[kind] || 0.3, right = !this._near && (c.carry === "BAG" || c.carry === "EXTINGUISHER") ? BAG_OUT : 0;
       if (sc.flames.length && this._hotAt(sc, x, z, .5)) continue;
+      // Don't reserve a waiting spot inside the crane's exclusion area.
+      // A marshal carrying a bottle needs room for a final stride as well.
+      if (c.task === T_WAIT && sc.lift >= L_LEGS && sc.lift <= L_UP && S.beyond(sc.index, x, z) < 1.10) continue;
       if (!this._keep && S.kept(x, z, 0.3)) continue;
       if (!S.clear(x, z, m, c.id, this._ct) || !S.free(c.id, x, z, yaw, kind === "cut" ? "hips" : kind, right)) continue;
       // A free spot in a stand aisle can still be cut off by the car or
@@ -3203,7 +3206,10 @@ void main() {
         if (!move && task === T_HOST && (c.there || c.t > 0.8)) { const d = Math.hypot(sc.drv.x - c.x, sc.drv.z - c.z); if (d < 0.72 || d > (sc.driver < 2 ? 2.9 : 2.1)) move = true; }
         if (!move && task === T_SWEEP && c.there && c.t > c.until) { this._dust(c); move = true; }
         if (!move && !c.scanning && task !== T_CONTROL && (task !== T_HOST || sc.driver > 2) && task !== T_CUT && (S.kept(c.x, c.z, 0.2) || !c.near && S.thing(c.x, c.z, 0.3) < 0.2)) move = true;
-        if (!move && task === T_WAIT && c.there && c.roam) { c.roam = false; move = true; }
+        if (!move && task === T_WAIT && c.there && (c.roam ||
+          sc.lift >= L_LEGS && sc.lift <= L_UP && S.beyond(sc.index, c.px, c.pz) < 0.75)) {
+          c.roam = false; move = true;
+        }
         if (move) { this._letGo(c); c.task = task; c.arg = arg; c.scan = 0; c.scanning = true; c.kind = "stand"; S.release(c.id); if (c.there) { this._act(c, "IDLE"); c.there = false; c.x = c.px; c.z = c.pz; c.goal = c.yaw; } }
         if (c.kind === "kneel" && c.there) this._p = ""; // both hands for whoever sits there
         c.sp = this._sp; c.carry = this._p;
