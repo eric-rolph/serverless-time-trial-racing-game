@@ -190,7 +190,9 @@ export function buildWorldLayout(
   yards: [number, number, number][];
   [key: string]: any;
 } | null;
+type PitProfile = "sweep" | "taper" | "parallel" | "dogleg";
 /** Offline site comparison only. A preview has no race or replay identity. */
-export function previewPitSide(trackOrBytes: unknown, sideOut: -1 | 1): ReturnType<typeof buildWorldLayout>;
+export function previewPitSide(trackOrBytes: unknown, sideOut: -1 | 1,
+  profiles?: { entry: PitProfile; exit: PitProfile }): ReturnType<typeof buildWorldLayout>;
 export function buildWorldColliders(trackOrBytes: unknown, hash?: bigint | null): WorldCollider[];
 export function packWorldColliders(list: readonly WorldCollider[]): Uint8Array;
