@@ -1150,8 +1150,12 @@ export function filmPass(camera, car, shot, dtSec = null, rival = null, telemetr
     _tvBrakeZoom += (crash - _tvBrakeZoom) * (1.0 - Math.exp(-(crash > _tvBrakeZoom ? 9.5 : 4.2) * dt));
     shotHeight = shotHeight * (1 - _tvBrakeZoom) + battleExtraHeight;
   }
-  // Upright screens need a far higher picture to hold the width of the car
-  const idealFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / distance)), fovLo, aspect < 1 ? 125 : fovHi);
+  // A long lens can lag a fast approach until the car almost fills the
+  // frame. Start widening 100 ms early, capped at 30% of the range.
+  // Keep the original framing on a cut and on other camera mounts.
+  const approach = dynamic && !didCut && archetype === "telephoto" ? Math.max(0, cosine) * telSpeed : 0;
+  const lensDistance = Math.max(distance * .7, distance - approach * .1);
+  const idealFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(2 * Math.atan(0.5 * shotHeight / lensDistance)), fovLo, aspect < 1 ? 125 : fovHi);
   const minFov = dynamic ? frameCar(camera, car.position, car.quaternion, aspect) : 0;
   let outFov = Math.max(minFov, idealFov);
   let pairFov = 0;
