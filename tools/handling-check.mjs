@@ -107,8 +107,11 @@ function corner(sim, oval, wet, kmh, deg) {
   };
 }
 
-function brakeTest(sim, oval, wet, pedal, bias) {
+function brakeTest(sim, oval, wet, pedal, bias, brakeWet = wet, coast = 0) {
   let { s, step } = launch(sim, oval, wet, 100, bias);
+  for (let i = 0; i < coast; i++) s = step(0, 0, 0);
+  const startHash = sim.stateHash();
+  if (brakeWet !== wet) sim.e.sim_set_wetness(Number(brakeWet));
   const onset = [s.tick, ...s.pos, ...s.linVel, ...s.wheels.map(w => w.slipRatio), sim.gear()];
   let front = 0, rear = 0, distance = 0, firstFrontLockMs = null, firstRearLockMs = null;
   while (s.speed * 3.6 > 10) {
@@ -129,7 +132,7 @@ function brakeTest(sim, oval, wet, pedal, bias) {
       }
     }
   }
-  return { onset, row: {
+  return { onset, startHash, row: {
     pedal, biasSteps: bias, startKmh: round(Math.hypot(...onset.slice(4, 7)) * 3.6),
     distanceTo10KmhM: round(distance), frontBrakingImpulsePct: round(brakingShare(front, rear)),
     firstFrontLockMs, firstRearLockMs, hash: sim.stateHash().toString(16),
@@ -163,6 +166,24 @@ function trailTest(sim, oval, wet, pedal, bias, direction) {
   }
   return { pedal, biasSteps: bias, steerDeg: 2 * direction, entryKmh, exitKmh: round(s.speed * 3.6),
     turnDeg: round(yaw), peakYawDegPerS: round(maxYaw), firstFrontLockMs, firstRearLockMs, hash: sim.stateHash().toString(16) };
+}
+
+// A wet launch also changes power delivery. Split the surface only at brake
+// onset so the two stops have identical approach, wheel spin and temperatures.
+// A second pair waits for the inlet pressure to decay after lifting.
+async function pairedStops(module, oval) {
+  const sim = await Sim.instantiate(module), pairs = [];
+  for (const launchWet of [false, true]) for (const coast of [0, HZ / 5]) {
+    for (const pedal of [.25, .3, .4, .45, .5, .55, 1]) {
+      const dry = brakeTest(sim, oval, launchWet, pedal, 0, false, coast);
+      const wet = brakeTest(sim, oval, launchWet, pedal, 0, true, coast);
+      assert.deepEqual(dry.onset, wet.onset);
+      assert.equal(dry.startHash, wet.startHash);
+      pairs.push({ launchWet, coastMs: coast * 1000 / HZ, pedal,
+        startHash: wet.startHash.toString(16), dry: dry.row, wet: wet.row });
+    }
+  }
+  return pairs;
 }
 
 async function measure(module, oval, wet) {
@@ -199,6 +220,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       "Brake to 10 km/h from the first tick at or above 100. Front percentage is integrated retarding tyre force share, not hydraulic bias. Lock is first axle wheel at slip <= -0.99. Null means none.",
     ],
     dry: await measure(module, oval, false), wet: await measure(module, oval, true),
+    pairedStops: await pairedStops(module, oval),
   };
   const json = JSON.stringify(report, null, 2) + "\n";
   if (process.argv[3]) writeFileSync(process.argv[3], json, { flag: "wx" });

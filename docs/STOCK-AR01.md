@@ -1,8 +1,31 @@
 # Stock AR-01 reference laps
 
-C.1a and H.1a, 28 December 2026. [Manifest](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+C.1a and H.1a, 29 December 2026. [Current v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
 
-These are local CPU references from game revision `673b87b`. They check reproducibility of the practice kernel and a representative set of inputs. No browser, race start, rendered frames, human driving, physical reference or target performance is measured here. **C8 remains open** until actual grid measurements establish which scene produces the highest load.
+These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 remains open** until rendered grid measurements establish which scene produces the highest load. These laps provide no evidence of physical accuracy, human driving or target hardware performance.
+
+## Recovery change and event boundary
+
+Revision `3143795` limits motor recovery and changes the heat left in the discs. This changes stored energy, later deployment and the guide's inputs. The v2 kernel starts with `9fce52b4`. Use v2 with this checkout. For v1, use the unmodified verifier, commands and kernel `0decbe14` from revision `141cad6`. Keep submitted laps attached to the event that includes their original physics hash. A time that stayed the same can still have a different final state.
+
+The layouts, colliders, setup, mixed script, tyre, weather and 400 Hz rate stayed fixed. The guide generated different commands in 11 of 12 runs. The Club verge control retained identical commands, telemetry and state. We independently drove and refereed GP, Club, week-902651, rot-916936, circuit1 and rot-916938 in both modules. The separate circuit1 guide test changed from 33,648 ticks and `e4ad4252ef27a3a3` to 33,651 and `094e3aed392d7242`. The full v2 suite replayed saved logs and separately regenerated all twelve. Each log and sampled CSV matched byte for byte.
+
+| Solo control | v1 ticks | v2 ticks | Change in ms | v2 final state |
+| --- | ---: | ---: | ---: | --- |
+| gp-dry | 35,954 | 36,019 | 162.5 | `7105cddfdabba335` |
+| rot-916937-dry | 33,690 | 33,694 | 10.0 | `398f99827d42c791` |
+| rot-916938-dry | 32,560 | 32,636 | 190.0 | `3a52ead03d51114a` |
+| street-916942-v2-dry | 35,515 | 35,523 | 20.0 | `0ad55cd2de917fa4` |
+| week-902651-dry | 34,048 | 34,052 | 10.0 | `056acc6a26945414` |
+| week-902651-wet | 44,630 | 44,630 | 0.0 | `f3ec39bb064fb820` |
+| club-dry | 24,859 | 24,862 | 7.5 | `70d716f8f5565e8f` |
+| club-wet | 31,965 | 31,965 | 0.0 | `ffc34484ef1d1686` |
+| rot-916936-dry | 39,700 | 39,712 | 30.0 | `b203d950ec2f6f18` |
+| rot-916936-wet | 52,044 | 52,044 | 0.0 | `cc70005fd32a31b1` |
+| street-916942-v2-wet | 46,957 | 46,957 | 0.0 | `7ea2aead4e8a2b39` |
+| club-mixed | 47,561 | 47,561 | 0.0 | `621df920dc8fe7fc` |
+
+On C5 the guide brakes continuously from ticks 24,582 to 26,226, dropping 213.02 km/h. The old interval started four ticks early. The same 5% minimum brake and 80 km/h minimum speed reduction still apply. C6 recorded 394 ticks off the asphalt with no track-limit events, 101 ticks on the left grass and 42 on the left kerb. Street variant 2 again passed the eight venue rules. Both saved adverse variants still failed the floodlight clearance check described below.
 
 ## Repeat a check
 
@@ -19,15 +42,17 @@ C4 and C8 also require a generated street venue. Use Python 3.13.17 and NumPy 2.
 ```sh
 python trackgen/generate_track.py --circuit designer --seed 916942 --variant 2 --out-dir street-v2
 python trackgen/pack_track.py street-v2/track.json
-node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v1
-node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v1
+node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v2
+node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v2
 ```
 
 Omitting case IDs selects all eight. Each unique solo control runs once. With no `--from`, a separate simulator rebuilds the input log for each control. The reader checks every header, command digest, setup and expected finish before replay. With `--from` it reads the saved logs unchanged. The same checks apply. Always record the checkout revision beside a result. The manifest identifies the reference revision. Use fresh evidence paths when comparing revisions.
 
 The optional output contains one STLG v2 command log and CSV per unique lap. A completed suite writes `report.json` last. Failure leaves any preceding evidence in place and returns a nonzero exit code. Raw files stay outside git. The 400 Hz little-endian command stream contains signed 16-bit steering, unsigned 16-bit throttle, brake and flags. Each CSV captures state after the first tick, every twentieth tick and the last tick. C6 also records every tick between 6.2% and 17.6% progress. CSV labels use the verified right-first hub order FR, FL, RR, RL and preserve raw signed slip. Capture cameras are planned separately.
 
-## Fixed conditions and cases
+## Original v1 conditions and cases
+
+This table preserves the original observations. Use the v2 table above for the current kernel.
 
 All solo inputs start from rest with the stock wing, bias and gearing detents at zero. Medium tyre code 1, wear disabled, 400 Hz physics and world layout version 5. Rain changes the physical surface and also changes the guide's line, braking and pace. Compare these wet runs as closed-loop scenarios. They cannot isolate a friction coefficient. Each exact lap includes its own immutable command, state and telemetry expectations. No automatic rebaseline is provided.
 

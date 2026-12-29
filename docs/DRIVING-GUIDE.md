@@ -103,6 +103,8 @@ The **braking help** steps on the brake when you are about to be too fast for th
 
 The yellow mark estimates how much brake the front tires can take in a straight line. It follows front tire load, front brake balance and wet conditions. As you slow down and lose downforce, ease off. Release a little more as you turn in because the inside tire can still lock. Online driving uses a speed-based mark because the commands travel ahead of the car.
 
+On the steering wheel, **SLIP** warns that a tyre is beginning to slide under braking. When **EASE** appears, release some pressure. **LOCKED** means a wheel has nearly stopped turning while the car is still moving. Ease off until it rolls again. **ABS** appears only when the brake aid intervenes.
+
 Every new device starts on **Normal**. Your saved choices stay in place. In solo driving, after two spins in one lap on Normal, the game offers **Easy** once. Choose **Use Easy** for help slowing down for turns. Choose **Keep Normal** or keep driving to leave things as they are. You can change your mind anytime in **Setup → Driving**.
 
 All three modes are eligible for ranked time trials. The help changes your inputs before they are recorded, so the referee replays what the car was given.

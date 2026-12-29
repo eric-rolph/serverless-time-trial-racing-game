@@ -97,6 +97,8 @@ jobs:
           cmp physics/out/practice-balance.wasm worker/public/setup-test/balance.wasm
       - name: Wasm smoke test (node, same host class as Workers)
         run: node physics/tests/wasm_smoke.mjs
+      - name: Verify regenerative braking torque, power and deployment
+        run: node tools/hybrid-recovery.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sim-wasm

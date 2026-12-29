@@ -2123,6 +2123,40 @@ static void sSplitRearAxleTorque( const Vehicle* v, float t_axle, float w_mean, 
 }
 
 // ---------------------------------------------------------------------------
+// Regenerative braking replaces part of the hydraulic demand at both hubs.
+// The crank sees the average rear wheel speed through the selected ratio.
+// A slipping clutch cannot supply extra power from the faster side. Count
+// mechanical joules here, as in sim_harvested(), before the storage loss.
+float vehicle_recover_rear_brake( Vehicle* v, int handbrake, const float demand[2], float dt )
+{
+	const VehicleTuning* t = &kTuning;
+	// The raw pedal releases before hydraulic pressure has decayed. A
+	// deployment request takes precedence and the discs absorb that tail.
+	if ( v->boost > 0.0f || handbrake || v->gear <= 0 || v->shift_ticks > 0 ||
+		 ( v->part_flags & ( SIM_PART_WHEEL_RR | SIM_PART_WHEEL_RL ) ) != 0u ||
+		 v->wheels[2].omega < 0.0f || v->wheels[3].omega < 0.0f )
+	{
+		return 0.0f;
+	}
+
+	float axle_speed = sRearMeanOmega( v );
+	float coupled = axle_speed * sRatio( v, v->gear );
+	float power = 2.0f * axle_speed * b3MinFloat( demand[0], demand[1] );
+	if ( power <= 1.0f || coupled <= t->idle_omega )
+	{
+		return 0.0f;
+	}
+
+	float clutch = sSmoothstep( t->idle_omega, 1.35f * t->clutch_omega, coupled );
+	float shaft_power = clutch * t->ers_torque_max * b3MinFloat( coupled, v->engine_omega );
+	power = b3MinFloat( power, b3MinFloat( shaft_power, t->ers_power ) );
+	float room = b3MinFloat( ( t->ers_capacity - v->energy ) / 0.94f, 8.5e6f - v->recovered );
+	float harvested = b3ClampFloat( power * dt, 0.0f, b3MaxFloat( 0.0f, room ) );
+	v->energy = b3MinFloat( t->ers_capacity, v->energy + 0.94f * harvested );
+	v->recovered += harvested;
+	return harvested / ( 2.0f * axle_speed * dt );
+}
+
 // Drivetrain + coupled 2x2 rear wheel spin sub-step:
 //   - Smooth dynamic slipping clutch integrating v->engine_omega continuously
 //     (eliminates the discontinuous w_c >= clutch_omega torque & 7x inertia jump)
@@ -3157,21 +3191,14 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		float hold = ( t->brake_rear_hold + t->brake_rear_aero * v_fwd * v_fwd ) * ( 1.0f - t->brake_rear_wet * v->wetness );
 		// The motor takes part of the rear brake work into the store. The torque at
 		// the wheels stays the same, so charging never upsets the balance.
-		float p_axle = 0.0f;
 		float brk_rear[2];
 		for ( int r_i = 0; r_i < 2; ++r_i )
 		{
 			const WheelRuntime* wr = &v->wheels[2 + r_i];
 			brk_rear[r_i] =
 				b3MinFloat( v->brake_pressure * rear_brake, hold ) * vehicle_brake_pad_bite( wr->t_brake );
-			p_axle += brk_rear[r_i] * b3AbsFloat( wr->omega );
 		}
-		float room = b3MaxFloat( 0.0f, b3MinFloat( t->ers_capacity - v->energy, 8.5e6f - v->recovered ) );
-		// Ignore the tail of the pressure filter below the regeneration threshold.
-		float harvested = p_axle > 1.0f ? b3MinFloat( room, b3MinFloat( p_axle, t->ers_power ) * sub_dt ) : 0.0f;
-		float regen = p_axle > 1.0f ? harvested / ( p_axle * sub_dt ) : 0.0f;
-		v->energy += 0.94f * harvested;
-		v->recovered += harvested;
+		float motor_brake = vehicle_recover_rear_brake( v, handbrake, brk_rear, sub_dt );
 		for ( int r_i = 0; r_i < 2; ++r_i )
 		{
 			int widx = 2 + r_i;
@@ -3179,7 +3206,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float brk_hyd = brk_rear[r_i];
 			if ( !( static_hold && wt[widx].contact && wt[widx].fz > 0.0f ) )
 			{
-				sBrakeThermalStep( wr, brk_hyd * ( 1.0f - regen ), wr->omega, chassis_speed, sub_dt );
+				sBrakeThermalStep( wr, b3MaxFloat( 0.0f, brk_hyd - motor_brake ), wr->omega, chassis_speed, sub_dt );
 			}
 			float bt = brk_hyd + ( handbrake ? t->handbrake_torque : 0.0f ) + rr_trq_k[widx];
 			if ( v->wheel_damage[widx] > 0.0f )

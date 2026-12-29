@@ -1,0 +1,256 @@
+{
+  "id": "stock-ar01-v2",
+  "date": "2026-12-29",
+  "runtime": "314379562cd81eef48f7831bf406ae0173d88bba",
+  "tickHz": 400,
+  "worldVersion": 5,
+  "kernelSha256": "9fce52b4f7c74a3d83c42ab61133e65b698283434021d5bbb351aaf01275665e",
+  "setup": {
+    "wing": 0,
+    "bias": 0,
+    "gearing": 0
+  },
+  "compound": 1,
+  "wear": 0,
+  "mixedPlan": {
+    "from": 80,
+    "to": 80.2,
+    "approach": 10,
+    "edge": 1.75,
+    "speedMps": 14
+  },
+  "cases": {
+    "C1": {
+      "purpose": "high speed",
+      "camera": "cockpit",
+      "primary": "gp-dry",
+      "controls": []
+    },
+    "C2": {
+      "purpose": "low speed technical corners",
+      "camera": "cockpit",
+      "primary": "rot-916937-dry",
+      "controls": []
+    },
+    "C3": {
+      "purpose": "elevation",
+      "camera": "chase",
+      "primary": "rot-916938-dry",
+      "controls": []
+    },
+    "C4": {
+      "purpose": "street",
+      "camera": "cockpit",
+      "primary": "street-916942-v2-dry",
+      "controls": []
+    },
+    "C5": {
+      "purpose": "heavy braking",
+      "camera": "cockpit",
+      "primary": "week-902651-dry",
+      "controls": [
+        "week-902651-wet"
+      ],
+      "brakeTicks": [
+        24582,
+        26226
+      ]
+    },
+    "C6": {
+      "purpose": "mixed verge and recovery",
+      "camera": "chase",
+      "primary": "club-mixed",
+      "controls": [
+        "club-dry",
+        "club-wet"
+      ]
+    },
+    "C7": {
+      "purpose": "wet running",
+      "camera": "cockpit",
+      "primary": "rot-916936-wet",
+      "controls": [
+        "rot-916936-dry"
+      ]
+    },
+    "C8": {
+      "purpose": "maximum rendering load candidates",
+      "camera": "chase",
+      "primary": "street-916942-v2-wet",
+      "controls": [
+        "rot-916936-wet",
+        "club-wet",
+        "rot-916938-dry"
+      ],
+      "stage": "solo controls only"
+    }
+  },
+  "layouts": {
+    "gp": {
+      "seed": 1196437553,
+      "generator": "generate_practice.generate",
+      "generatorRevision": "129b6789d2369c606b39407d1721cbefdf0fc519",
+      "generatorTree": "5467dcd5e98ecfecf92a1a38c49cbe9febd634e8",
+      "layoutHash": "a536a86bb2ea2e20",
+      "trackSha256": "864773071e9d9803aa26d5e4c3080dda480397364583e0c8d61e39dad1b9e544",
+      "colliderSha256": "c54cc5f11f2c38026462f4d0326294b9150b4f27f06fc71d4d8f4285bed97758"
+    },
+    "rot-916937": {
+      "seed": 916937,
+      "generator": "circuit_build.generate_designer",
+      "generatorRevision": "0759c6b653529a318f26fdd0665288af81431683",
+      "generatorTree": "24a05bca9a037abb04237966b0e712c783063e7a",
+      "variant": 0,
+      "layoutHash": "76254e5178f0a52f",
+      "trackSha256": "5b101015afeac3a6fa3f02137b6f40d5ff7d43caec070964342a2aae385b9027",
+      "colliderSha256": "e9ba297682c09758301f039bdd5c9ad41bc402099e0e65a7552552f3f5f68e86"
+    },
+    "rot-916938": {
+      "seed": 916938,
+      "generator": "circuit_build.generate_designer",
+      "generatorRevision": "98199e83dc04bd4140ea65bff921fad7598fbe56",
+      "generatorTree": "bc13cf2783b64daae6193f4864ad697914108e08",
+      "variant": 1,
+      "layoutHash": "82b76602d8a3ce3b",
+      "trackSha256": "e5de11b52732f9dafa0b800e4de60d8cae95e9ad6aa36906155255fd4b63270d",
+      "colliderSha256": "62dc502ec1c63d59976e89150416f0fc427aa584b214e2cd400db1a6d36bc7e5"
+    },
+    "street-916942-v2": {
+      "seed": 916942,
+      "generator": "circuit_build.generate_designer",
+      "generatorRevision": "673b87bd4a6ddb0568f65d8fd33a5f81c8b9dd85",
+      "generatorTree": "f39bea8489f20bd4b8e72d4e0b5ba6ca98d5ef79",
+      "variant": 2,
+      "external": true,
+      "layoutHash": "6d39e16a8d8ced2d",
+      "trackSha256": "66a3ed4a43b943002e404348237444a87f67bf5229bacc28ff3f273db2ac5ab0",
+      "colliderSha256": "873987539d35afc0c225471094abbb88165d315a7c00133a666cdfe9c45db389"
+    },
+    "week-902651": {
+      "seed": 902651,
+      "generator": "generate_track.generate_seeded_circuit",
+      "generatorRevision": "c8ae6884601878cc6dc92436ca38e77b4b1c9203",
+      "generatorTree": "4ab964e51e2510dc9e1f081768cfa7058160e971",
+      "layoutHash": "5cfd08055b56a1e8",
+      "trackSha256": "726053e59a4a96cf956967461a37cc58e88674374317d7be2a5919fbaf7a0d8c",
+      "colliderSha256": "206f181fac246ee25f5c8d76bd1ff4c6c9aefa8b612e3df2d2afa129a1794ffb"
+    },
+    "club": {
+      "seed": 1129076034,
+      "generator": "generate_practice.generate",
+      "generatorRevision": "129b6789d2369c606b39407d1721cbefdf0fc519",
+      "generatorTree": "5467dcd5e98ecfecf92a1a38c49cbe9febd634e8",
+      "layoutHash": "1af3d34e95b4c727",
+      "trackSha256": "3bd6133ae282c3a69ba7bd77582605588c9bf7cfc6ad7726e64f6b55c7a0be81",
+      "colliderSha256": "1bea77d9f7ab7bdb343fcf6941799fe466832be895f74b5a564bd891cc930be2"
+    },
+    "rot-916936": {
+      "seed": 916936,
+      "generator": "circuit_build.generate_designer",
+      "generatorRevision": "45e5436eb6d744fd99b33b77cc93eac3e388ddd5",
+      "generatorTree": "24a05bca9a037abb04237966b0e712c783063e7a",
+      "variant": 1,
+      "layoutHash": "a344126f3554b2a8",
+      "trackSha256": "62fa06a56ae7cd0b7b513f4277ba6c6f5abbc1726eb07687de9a5a4ec9b5a490",
+      "colliderSha256": "180f0b46ffd554e10061703b6cd121d5e20cc89aeaca9fa06054a12db5d2df67"
+    }
+  },
+  "laps": {
+    "gp-dry": {
+      "layout": "gp",
+      "wet": false,
+      "ticks": 36019,
+      "finalHash": "7105cddfdabba335",
+      "commandsSha256": "d5f3036a151c32e6a8b38b5879a724af0ff36cf346d58622d9d6bd7d8a814a0b",
+      "traceSha256": "652bd2c746c221bed28f99fd303460dd424d4404353827c2dc92a86de8782f89"
+    },
+    "rot-916937-dry": {
+      "layout": "rot-916937",
+      "wet": false,
+      "ticks": 33694,
+      "finalHash": "398f99827d42c791",
+      "commandsSha256": "c63e4d993cd568b80d7e9cf0a12fbc714d0677d15f68d2881c69e4c59a0491ae",
+      "traceSha256": "d440bc6849cf8242253a15bdccb6742c22845ca014436e00d4347f834b64c09a"
+    },
+    "rot-916938-dry": {
+      "layout": "rot-916938",
+      "wet": false,
+      "ticks": 32636,
+      "finalHash": "3a52ead03d51114a",
+      "commandsSha256": "741f8b7bacb452554b6d033621ce67e702743566d23ac007c249ae2c5f71c832",
+      "traceSha256": "812145707cccc0d3bda3ea8dccad4fec2868d23dd1367e82f0277d633e25c0dc"
+    },
+    "street-916942-v2-dry": {
+      "layout": "street-916942-v2",
+      "wet": false,
+      "ticks": 35523,
+      "finalHash": "0ad55cd2de917fa4",
+      "commandsSha256": "56f269fcd601e6b2551ce9bfde5373bfb74d22ecde4623cd618e6f7fd0de442b",
+      "traceSha256": "81476e4d10cf6dad07c414d4d88854433c0e7fdfc0fd309630294da3c2c066b0"
+    },
+    "week-902651-dry": {
+      "layout": "week-902651",
+      "wet": false,
+      "ticks": 34052,
+      "finalHash": "056acc6a26945414",
+      "commandsSha256": "a768402432faaec58ee7408baf1733a475ab638b83e0388a4064867d9c2fe4e4",
+      "traceSha256": "15ba084ce63247101a2e38c67f0883a97ba38cb5c9b2f6a647b89efd6f50b31c"
+    },
+    "week-902651-wet": {
+      "layout": "week-902651",
+      "wet": true,
+      "ticks": 44630,
+      "finalHash": "f3ec39bb064fb820",
+      "commandsSha256": "6a38555ce0960894bd90f54d37e73c62aec5aa5daffa0b6fe95fe1aa6aca791e",
+      "traceSha256": "7d58905266fefa2b366d3516ec256ebc61c60f69aa446300d0d3c4b84c42ef93"
+    },
+    "club-dry": {
+      "layout": "club",
+      "wet": false,
+      "ticks": 24862,
+      "finalHash": "70d716f8f5565e8f",
+      "commandsSha256": "45b33918606c69bc39804138f7f9de2d6cd4c516489ed6b5ed6d7f463cccb3e9",
+      "traceSha256": "424a635e7428eaaddd36d6b905304fd738130b2c65cc026c968d1fdb2521b84a"
+    },
+    "club-wet": {
+      "layout": "club",
+      "wet": true,
+      "ticks": 31965,
+      "finalHash": "ffc34484ef1d1686",
+      "commandsSha256": "e3ec79b8dfec9dee8f96f56ce676786da97249e0d20916ff1a3dbe7f59812fec",
+      "traceSha256": "cc06f1b71230de5ba775323d5b9f63944e3f9d3e7bf066914bd7e71d0e236932"
+    },
+    "rot-916936-dry": {
+      "layout": "rot-916936",
+      "wet": false,
+      "ticks": 39712,
+      "finalHash": "b203d950ec2f6f18",
+      "commandsSha256": "832e04b14643003c8e34a3fa854812d01354312a211f9d70afd6bc33a94ba845",
+      "traceSha256": "9b4cb84441146e2e04704c871f81822515c17df99a8585f1380ccf861f208afb"
+    },
+    "rot-916936-wet": {
+      "layout": "rot-916936",
+      "wet": true,
+      "ticks": 52044,
+      "finalHash": "cc70005fd32a31b1",
+      "commandsSha256": "b216b46f8e1f9190e369cf761bc407a2b8b9c660e841b596aa605f4306fd68e1",
+      "traceSha256": "313b0cfaa784e59479d0f9041ab35bacca57f30c6d729417fc43f21c82adb792"
+    },
+    "street-916942-v2-wet": {
+      "layout": "street-916942-v2",
+      "wet": true,
+      "ticks": 46957,
+      "finalHash": "7ea2aead4e8a2b39",
+      "commandsSha256": "d24c8d1dbd648cd5edb53422d32f61cc5ce61be1cedc0dd507e1e1855214e3c5",
+      "traceSha256": "6e5e490eb99613ae4c827bf30228c2610c866ecead551c895085bf16b1b5ba2a"
+    },
+    "club-mixed": {
+      "layout": "club",
+      "wet": false,
+      "ticks": 47561,
+      "finalHash": "621df920dc8fe7fc",
+      "commandsSha256": "cb3d88bc272f59ba53f6d0e8272072043d4da843f079dd32665023abe83d7975",
+      "traceSha256": "b9eacaf3d247c53f5cb10322effe14ec425a5e25e7e332b16db5597507b4b8c1"
+    }
+  }
+}
