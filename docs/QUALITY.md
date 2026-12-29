@@ -622,6 +622,16 @@ Contact with the back of a glove can pass the distance check. For each supportin
 
 For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.
 
+### Steadying a lowered helmet
+
+Run `node tools/rescue-grips.mjs fixed.json --pulse` and repeat with a fresh path and `--pulse --app-track` for the browser cast. The five cases use the cadence, slope and orientation from the medical sweep. They cover GP 124, 128 and 131 and Club 134 and 137. Use the shared queue for both runs.
+
+Watch the first 1.2 seconds in particular. The helper takes the ear and crown high enough to clear the rim, then follows the head as it comes upright. Check from the front over the halo and from the opposite side. Look for the hand jumping through the shell or dropping behind the headrest. Review the actual game camera as well. A marshal can block a clear grip.
+
+Each hand has to stay within 6 mm for seven seconds, with no more than 12 mm penetration in these fixtures. The test compares the closest skinned glove vertex to the helmet mesh and checks the orientation of the palm and the fingertip speed. A finger alone can pass the distance check. Look for broad support and check the other medic's hands separately.
+
+On both casts combined, 5,900 glove samples at 30 or 60 Hz had a maximum gap of 2.83 mm, a maximum penetration of 8.53 mm and peak fingertip speed of 3.77 m/s. The earlier poses failed in all five cases against the cockpit. Rerun both halves of `tools/medic_clip.mjs` after any adjustment. Include GP 121 and 123, where a reach up the bank or a step back from the panel can put a boot inside the floor or a barrier.
+
 ## Officials at the car and the Turn 6 signal
 
 For a wall-side check run `node tools/medic_wall.mjs` from the project root. It places a car at 45 positions and angles on the inside of the covered tyre stacks on rot-916938. It checks the fascia and individual stacks, sustained body contacts and whether everyone arrived with a gaze target. Use `--root` with another checkout to compare the same impacts. On 28c5e29, five cases had sustained intersections and six were missing crew. The revised approach cleared all 45. This is an arrival check at 30 Hz. It cannot rule out momentary contact later in a rescue.
