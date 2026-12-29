@@ -12766,7 +12766,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Unified Tire + Grip-Ring + Core-Temp + Brake-Heat + Aero-Damage Micro-Widget:
   // Cleanly hidden whenever TIRE FORCES telemetry panel is open (ZERO HUD overlap!).
-  const pfHud = sim.partFlags?.() ?? 0;
+  const pfHud = pfTel;
   raceEl.classList.toggle("cockpit", isCockpitLike(cameraMode));
   contactForcesEl.classList.toggle("onboard", isCockpitLike(cameraMode));
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;

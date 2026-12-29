@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { flatOval, TestDriver } from "../../tools/car_table.mjs";
-import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
+import { AIRaceManager, buildLocalFallbackGrid, hasDrsWings } from "../public/js/ai-race.js";
 import { RaceEngineerDirector, StrategyAdvisor } from "../public/js/race-engineer.js";
 import { COLLIDER_KIND, COLLIDER_MAT, FLAG, PART_FLAG, TICK_RATE } from "../public/js/sim.js";
 import { parseTrack } from "../public/js/track.js";
+import { ReplayTape } from "../public/js/replay.js";
 
 const kernel = new WebAssembly.Module(readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url)));
 const track = parseTrack(flatOval().buffer);
@@ -160,4 +161,28 @@ describe("high-speed turn-in", () => {
     expect(tow.entry).toBeLessThan(clear.entry);
     expect(wake.yaw).toBeLessThan(tow.yaw);
   });
+});
+
+it("uses the displayed car's damage when seeking across a wing loss and repair", () => {
+  const ticks = new DataView(new ArrayBuffer(11 * 8));
+  const capture = new ReplayTape(11, ticks);
+  const state = new DataView(new ArrayBuffer(200));
+  const car = {
+    e: { memory: state, sim_state_ptr: () => 0 },
+    gear: () => 6, rpm: () => 9200, tireTemp: () => 90, damage: () => 0, ffbTorque: () => 0,
+    tireLoad: () => 1550, drsOpen: () => .85, // the actuator has not finished closing
+    partFlags: () => state.getUint32(0, true) === 8 ? PART_FLAG.REAR_WING : 0,
+  };
+  for (const t of [4, 8, 11]) {
+    state.setUint32(0, t, true);
+    capture.capture(car, t, 0);
+  }
+  const tape = new ReplayTape(11, ticks, capture.data.slice(0), capture.world.saved);
+  for (const [time, available] of [[3, true], [7, false], [11, true], [7, false], [3, true]]) {
+    tape.seek(time);
+    tape.advance(0);
+    expect(tape.drsOpen()).toBeGreaterThan(.5);
+    expect(hasDrsWings(tape.partFlags())).toBe(available);
+    expect(tape.partFlags()).toBe(tape.currentWheelContacts().partFlags);
+  }
 });

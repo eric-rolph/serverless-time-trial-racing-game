@@ -10,6 +10,8 @@ The tests apply a car contact while the actuator is open. The zone ID survives, 
 
 For an in-car check, follow a rival within one second in a dry race. Confirm that a missing wing clears the HUD arc and that the gap reply no longer offers straight mode. Listen for an interrupted instruction as the damage occurs. After service, check availability on the next eligible straight and closure under braking.
 
+When reviewing a recorded lap, seek across a wing loss, repair and back again. The HUD and cockpit should use the part state at the displayed wheel sample, even if the actuator reading is still above half travel. A tape ending between regular samples must include its last recorded repair.
+
 ## Handling
 
 The same impact and impulse precede each damaged and serviced pair. At 65 m/s apply 4% left steer and half throttle for 0.4 s. A nose hit should reduce yaw rate. Losing the rear wing should increase it. Service also resets tyre and brake condition, so these comparisons measure the driving outcome of the whole collision and repair. The wake check separates the straight-line benefit of lower drag from the loss of steering response when the front axle loses downforce.
