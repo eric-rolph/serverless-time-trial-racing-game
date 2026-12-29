@@ -339,7 +339,7 @@ The camera changes the perspective, from the exhaust in chase view to the intake
 
 ## Photograph a lap
 
-Press `8` or cycle the camera to **Drone** for a low aerial view in a live session or replay. Use `Tab` and `Shift+Tab` to follow different drivers in a field. Camera lock keeps the horizon level.
+Press `8` or cycle the camera to **Drone** for a low aerial view in a live session or replay. Use `Tab` and `Shift+Tab` to follow different drivers in a field. Camera lock keeps the horizon level. In live races the dash stays with your car and shows **YOU** when the camera follows a rival. Replay telemetry follows the selected car.
 
 In a replay, cycle `C` to **Trackside** for automatically changing viewpoints. Press `H` for an unobstructed view. Press it again or tap the scene to bring the controls back.
 

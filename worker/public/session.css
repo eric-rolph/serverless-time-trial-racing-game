@@ -1954,6 +1954,8 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 #gear { font-size:54px; line-height:.95 }
 #speed { font-size:46px; line-height:1 }
 .unit { font-size:13px }
+.speedUnitStack { position:relative }
+#myDash { position:absolute; bottom:100%; right:0; font:700 11px/1 var(--mono); text-transform:uppercase; color:var(--accent) }
 #gearLine { display:flex; align-items:center; justify-content:space-between; gap:8px; height:20px; margin-bottom:2px }
 #revRow { margin:0; letter-spacing:.03em; text-transform:none; font-weight:600 }
 #revs { display:none }

@@ -3163,7 +3163,7 @@ rtListEl?.addEventListener("click", (e) => {
     tvFocusHoldSec = 0;
     snapCamera = snapLens = true;
     const code = targetIdx === -1 ? "YOU" : (aiRace.cars[targetIdx]?.profile?.code || `CAR ${targetIdx + 1}`);
-    setStatus(`${cameraMode === "drone" ? "Drone" : "TV"} camera on ${code}`);
+    if (tvCamPillEl?.hidden) setStatus(`${cameraMode === "drone" ? "Drone" : "TV"} camera on ${code}`);
   }
   renderRaceTower(true);
 });
@@ -3679,7 +3679,7 @@ function cycleBroadcastFocus(dir = 1) {
     label = rMeta?.code || rc?.code || rc?.profile?.code || `CAR ${tvManualFocusIdx + 1}`;
   }
   if (reviewFocusEl) reviewFocusEl.textContent = tvManualFocusIdx === null ? "Auto Cam" : `Cam: ${label}`;
-  setStatus(`Camera on ${label}`);
+  if (tvManualFocusIdx === null || tvCamPillEl?.hidden) setStatus(`Camera on ${label}`);
   if (!raceReplayViewer && isLiveAiRace()) renderRaceTower(true);
   return tvManualFocusIdx;
 }
@@ -5108,7 +5108,7 @@ let loadingGhost = false;
 let hold = false;
 let graphicsLost = false;
 const running = () => !hold && !loadingGhost;
-const speedUnit = document.querySelector(".unit");
+const speedUnit = document.querySelector(".unit"), myDashEl = $("myDash");
 let syncArmedBoardRow = null;
 function syncOptions() {
   $("envTag").textContent = lighting.override === "today" ? lighting.mood.name : lightNames[lighting.override ?? "auto"];
@@ -10351,6 +10351,7 @@ function drawRaceReplayFrame(now, dtMs) {
   }
 
   if (tvCamPillEl) {
+    if (!myDashEl.hidden) myDashEl.hidden = true; // Replay telemetry follows the selected car.
     const showPill = followsField(cameraMode) || tvManualFocusIdx !== null;
     tvCamPillEl.hidden = !showPill;
     tvCamPillEl.disabled = true;
@@ -11503,6 +11504,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     );
     if (tvCamPillEl.hidden !== !showTvPill) tvCamPillEl.hidden = !showTvPill;
     const canPick = showTvPill && followsField(cameraMode) && !!liveTvRivals()?.length;
+    // Drivers still control their own car while watching a rival.
+    const watchingRival = canPick && tvFocusIdx >= 0;
+    if (myDashEl.hidden === watchingRival) myDashEl.hidden = !watchingRival;
     if (tvCamPillEl.disabled === canPick) tvCamPillEl.disabled = !canPick;
     if (showTvPill || isPitCamLabelActive) {
       let lbl = "";
