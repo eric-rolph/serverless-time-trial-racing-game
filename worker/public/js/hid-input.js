@@ -264,9 +264,9 @@ function captureTick(device, reportId, bytes) {
   }
 }
 
-/** Current state of a bound shifter button: true while held. Bindings feed
- *  the same input flags path as keyboard/gamepad shift bits. */
-export function readReportBit(binding) {
+/** True while held. The direction guard passes null for a missing
+ *  report so it can distinguish a disconnect from a button release. */
+export function readReportBit(binding, unavailable = false) {
   if (!binding) return false;
   for (const [device, src] of sources) {
     if (!device.opened) continue;
@@ -276,9 +276,9 @@ export function readReportBit(binding) {
     }
     if (src.padId !== binding.id) continue;
     const bytes = src.reports.get(binding.reportId);
-    return bytes && binding.byte < bytes.length ? ((bytes[binding.byte] >> binding.bit) & 1) === 1 : false;
+    return bytes && binding.byte < bytes.length ? ((bytes[binding.byte] >> binding.bit) & 1) === 1 : unavailable;
   }
-  return false;
+  return unavailable;
 }
 
 /** Show the browser device picker (must be called from a user gesture). */

@@ -41,6 +41,8 @@ All 35 corners on each surface finished on the expected simulation tick from a f
 
 ## Finding pit entry from the cockpit
 
+For alternate entry and exit sites, [compare both sides offline](PIT-APPROACHES.md). The site check keeps the circuit guide and the dry and wet rival targets separate.
+
 Survey on 29 December 2026, base `971c761`. The 34 packaged folders contain 16 different layouts. Ten have straight pit approaches, three have short legacy bends and three have no lane. All 13 entries are on the right. The ten straight entries use taper, parallel and dogleg profiles. Their first white stripe is only 69.6–94.5 m before the 80 km/h line. From the GP and Club cockpits the fork was visible but the gantry text was hard to read before it.
 
 The approach now carries **PIT** on the side of the branch. The two words are centred 45 m and 7.5 m before the split. Follow the edge until the lane opens. The bollard, existing channel and speed lines retain their roles. Real circuits distinguish the approach marking from the entry bollard and can place entry on either side. See the [Abu Dhabi notes, §12](https://www.fia.com/sites/default/files/decision-document/2024%20Abu%20Dhabi%20Grand%20Prix%20-%20Race%20Director%27s%20Event%20Notes%20.pdf#page=5) and [São Paulo notes, §7](https://www.fia.com/system/files/decision-document/2026_sao_paulo_grand_prix_-_race_directors_competition_notes.pdf#page=5). The lettering and distances are Apex design choices. The marks carry no new penalty or braking instruction.

@@ -137,6 +137,63 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     expect(input.describeDevice()).toContain("PlayStation");
   });
 
+  it.each([
+    ["DirectInput", 6, 14, 3, 4, "KeyW"],
+    ["evdev", 8, 13, 2, 5, "ArrowUp"],
+  ])("relearns %s trigger rest only after an actual disconnect", (_, axes, buttons, left, right, gas) => {
+    const pad = { id: "054c-0ce6-DualSense", index: 0, connected: true, mapping: "",
+      axes: Array(axes).fill(0), buttons: btns(buttons) };
+    pads.push(pad);
+    const input = new Input(), state = { speed: 0 };
+    input.attachSim({ gear: () => 1 });
+    input.setLevel("pro", { device: "keyboard" });
+    input.setKbAssist({ proPedals: true });
+    pad.axes[left] = pad.axes[right] = -1;
+    input.sample(1/400, state);
+    // A pause, focus loss or new snapshot object for the same connected
+    // pad must preserve a genuine half press, even with no button edge.
+    input.releaseControls();
+    pad.axes[left] = pad.axes[right] = 0;
+    pads[0] = { ...pad };
+    expect(input.readPadRaw()).toMatchObject({ throttle: .5, brake: .5 });
+    // The slot disappears during pause, then returns with untouched zeros.
+    input.releaseControls();
+    pads[0] = null;
+    input.beginFrame();
+    input.endFrame();
+    pads[0] = pad;
+    input.keys.add(gas);
+    expect(input.sample(1/400, state)).toMatchObject({ source: "keyboard", brake: 0 });
+    expect(input.readPadRaw()).toMatchObject({ throttle: 0, brake: 0 });
+    input.releaseControls();
+    input.keys.add(input.bindings.keys.shiftDown[0]);
+    expect(input.sample(1/400, state)).toMatchObject({ throttle: 0, brake: 0, shiftDown: true });
+    pad.axes[right] = -1;
+    input.readHandheldUI();
+    pad.axes[right] = 0;
+    expect(input.readPadRaw()).toMatchObject({ throttle: .5, brake: 0 });
+  });
+
+  it("keeps the other slot's real pressure, but never carries a held pedal into its replacement", () => {
+    const pad = { id: "Generic USB Gamepad", index: 0, connected: true, mapping: "",
+      axes: [0, 0, -1, 0, 0, -1], buttons: btns(12) };
+    pads.push(pad, { ...pad, index: 1 });
+    const input = new Input(), state = { speed: 30 };
+    input.setLevel("pro", { device: "pad" }); // isolate pedal travel from TC
+    input.sample(1/400, state);
+    pad.axes[5] = 0;
+    pads.pop();
+    expect(input.readPadRaw().throttle).toBe(.5);
+    expect(input.sample(1/400, state).throttle).toBe(.5);
+    pad.axes[5] = 1;
+    expect(input.sample(1/400, state).throttle).toBe(1);
+    pads.length = 0;
+    input.beginFrame();
+    input.endFrame();
+    pads.push({ ...pad, axes: [0, 0, 0, 0, 0, 0] });
+    expect(input.sample(1/400, state)).toMatchObject({ source: "gamepad", throttle: 0, brake: 0 });
+  });
+
   it("normalizes raw Linux evdev DualSense, legacy 5-axis Xbox DInput, and Logitech F310 D-mode pads", () => {
     // 1. Linux evdev DualSense (8 axes: 2=L2, 5=R2, 6/7=D-Pad; 13 buttons)
     const linuxPs5 = {

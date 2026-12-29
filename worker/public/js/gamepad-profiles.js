@@ -220,9 +220,10 @@ export function createNormalizedPadState() {
 // raw DirectInput / Linux evdev triggers that report 0.0 before first touch
 // never inject 50% phantom throttle/brake, and real analog triggers stay raw.
 const trackerByKey = new Map();
+export const padKey = pad => `${pad.index}:${pad.id ?? ""}`;
 
 function getTracker(pad) {
-  const key = `${pad.index}:${pad.id ?? ""}`;
+  const key = padKey(pad);
   let t = trackerByKey.get(key);
   if (!t) {
     t = {
@@ -236,9 +237,10 @@ function getTracker(pad) {
   return t;
 }
 
-/** Clear cached per-device trigger heuristics (for unit tests). */
-export function resetPadTrackers() {
-  trackerByKey.clear();
+/** A reconnected raw pad can reuse the slot with untouched triggers at zero. */
+export function resetPadTrackers(pad) {
+  if (pad) trackerByKey.delete(padKey(pad));
+  else trackerByKey.clear();
 }
 
 const btnPressed = (buttons, idx) => !!(buttons?.[idx]?.pressed);

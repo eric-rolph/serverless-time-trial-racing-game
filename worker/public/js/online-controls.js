@@ -1,6 +1,7 @@
 // Multiplayer accepts one command every 25 ms. A late render can collect
 // several commands. Keep only local hardware readings, never network data.
 const MAX_READINGS = 128;
+const deviceKey = pad => (pad.index ?? "") + "/" + pad.id;
 
 class History {
   constructor(current = null) {
@@ -60,7 +61,7 @@ function copyPad(g, old) {
 export class OnlineControls {
   constructor(touch) {
     this.touch = new History({ ...touch });
-    this.shift = new History(0);
+    this.shift = new History(); // no reading yet is distinct from a released paddle
     this.devices = new Map();
     this.pads = [];
   }
@@ -69,11 +70,15 @@ export class OnlineControls {
     this.touch.add({ ...touch }, now, at);
   }
 
+  disconnectPad(pad) {
+    this.devices.delete(deviceKey(pad));
+  }
+
   observePads(pads, shift, now = performance.now()) {
     for (const channel of this.devices.values()) channel.seen = false;
     for (const pad of pads) {
       if (!pad.connected) continue;
-      const key = (pad.index ?? "") + "/" + pad.id;
+      const key = deviceKey(pad);
       let channel = this.devices.get(key);
       if (!channel) this.devices.set(key, channel = new History());
       channel.seen = true;
