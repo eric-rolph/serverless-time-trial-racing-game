@@ -43,7 +43,7 @@ describe("a car that went over the wall into a camp", () => {
     const data = { pos, quat, level: 2, severity: 1, byPlayer: true, carIndex: -1, partFlags: ctx.partFlags, fire: false, overturned: false };
     const wreck = new DrawnWreck(R, { data }), solids = solidsNear(R, end.x, end.z);
     const dt = 1 / hz, prev = new Map(), reached = new Set();
-    let reversals = 0, through = 0, peak = 0, turnRate = 0, worst = "";
+    let reversals = 0, through = 0, under = 0, peak = 0, turnRate = 0, worst = "";
     for (let i = 0; i < hz * 24; i++) {
       const t = i * dt, q = Math.min(1, t / 3.2);
       pos.lerpVectors(from, end, q); quat.slerpQuaternions(turn, rest, q);
@@ -64,6 +64,9 @@ describe("a car that went over the wall into a camp", () => {
         }
         peak = Math.max(peak, Math.hypot(vx, vz));
         prev.set(c.h, { x: c.px, z: c.pz, yaw: c.yaw, vx, vz });
+        // A through path under the bottom step would appear to meet the
+        // fence test, but put a responder's head through the seating deck.
+        if (Math.abs(c.px) < 32.15 && c.pz < -16.5) under++;
         if (c.pz >= -13.85 || c.task >= 0 && !c.scanning && c.z >= -13.85) through++;
         if (c.there && c.task >= 0 && Math.hypot(c.px - pos.x, c.pz - pos.z) < 5) reached.add(c.job);
       }
@@ -74,6 +77,7 @@ describe("a car that went over the wall into a camp", () => {
     }
     expect(rd.scenes[0].beyond).toBe(true);
     expect(through).toBe(0);
+    expect(under).toBe(0);
     expect(reached).toEqual(new Set([0, 4]));
     expect(reversals).toBe(0);
     expect(peak).toBeLessThan(5);

@@ -2001,7 +2001,20 @@ void main() {
     if (sc.t < sc.seekT) return false;
     sc.seekT = sc.t + 0.5; sc.seekN++;
     const S = this.space, P = this.plan; let tx = NaN, tz = 0, tries = 0;
-    for (let q = 0; q < 12; q++) { const a = sc.yaw + (q + 3) * Math.PI / 6, x = sc.pos.x + Math.sin(a) * 2.7, z = sc.pos.z + Math.cos(a) * 2.7; if (S.clear(x, z, 0.35)) { tx = x; tz = z; break; } }
+    // A clear patch on the racing side can be closer than the service
+    // aisle, especially once the first marshal occupies that aisle.
+    // Search for a reachable work position on the wreck's side first.
+    const room = P.room[sc.side > 0 ? 1 : 0];
+    for (let radius = 2.7; radius <= 4.7 && tx !== tx; radius += 1) {
+      for (let q = 0; q < 12; q++) {
+        const a = sc.yaw + (q + 3) * Math.PI / 6;
+        const x = sc.pos.x + Math.sin(a) * radius, z = sc.pos.z + Math.cos(a) * radius;
+        if (!S.clear(x, z, 0.35)) continue;
+        P.locate(x, z);
+        if (sc.side * P.lat <= P.read(room, P.s) + 1) continue;
+        tx = x; tz = z; break;
+      }
+    }
     if (tx !== tx) return false;
     for (let r = 10; r < 25; r += 3) for (let q = 0; q < 14; q++) {
       const a = q * Math.PI / 7 + sc.seekN * 0.17 + r, x = sc.pos.x + Math.sin(a) * r, z = sc.pos.z + Math.cos(a) * r;
