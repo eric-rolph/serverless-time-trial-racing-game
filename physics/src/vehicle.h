@@ -340,6 +340,10 @@ float vehicle_tire_condition( uint32_t compound, float wear, float flat );
 // --- Drivetrain internals exposed for tests/test_drivetrain.c --------------
 // (like vehicle_brush_patch: internal linkage, NOT wasm exports)
 
+// Share rear braking between both friction brakes and the crank motor.
+// Updates the store and mechanical recovery counter. Returns Nm per hub.
+float vehicle_recover_rear_brake( Vehicle* v, int handbrake, const float demand[2], float dt );
+
 // Overall gear ratio (incl. final drive), engine:wheel. gear 0 = reverse
 // (negative), 1..8 forward. Out of range returns 0.
 float vehicle_gear_ratio( int gear );

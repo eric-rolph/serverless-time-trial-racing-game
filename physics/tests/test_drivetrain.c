@@ -382,6 +382,64 @@ static void test_lsd_and_eb_units( void )
 	CHECK( eb_off == 0.0f, "engine braking gone by 10%% throttle" );
 }
 
+// Reproduce a single 1600 Hz substep without depending on the warm-up lap.
+static void test_regenerative_braking( void )
+{
+	const float dt = 1.0f / 1600.0f;
+	const float demand[2] = { 978.0f, 978.0f };
+	Vehicle car = { 0 };
+	car.gear = 8;
+	car.energy = 2.0e6f;
+	car.engine_omega = 388.5f;
+	car.wheels[2].omega = 150.0f;
+	car.wheels[3].omega = 150.0f;
+	Vehicle v = car;
+	float torque = vehicle_recover_rear_brake( &v, 0, demand, dt );
+	CHECK( fabsf( torque - 647.5f ) < 0.01f, "500 Nm referenced at the crank, split across both hubs" );
+	CHECK( fabsf( v.recovered - 194250.0f * dt ) < 0.001f, "count mechanical work once" );
+	CHECK( fabsf( v.energy - car.energy - 0.94f * v.recovered ) < 0.07f, "only converted work reaches the store" );
+
+	v = car;
+	v.engine_omega = 290.0f;
+	CHECK( vehicle_recover_rear_brake( &v, 0, demand, dt ) < 484.0f, "slower crank limits recovery during slip" );
+	v = car;
+	v.gearing = -3;
+	CHECK( fabsf( vehicle_recover_rear_brake( &v, 0, demand, dt ) - 608.65f ) < 0.02f, "honour final drive" );
+	v = car;
+	v.wheels[2].omega = 140.0f;
+	v.wheels[3].omega = 160.0f;
+	const float uneven[2] = { 290.0f, 850.0f };
+	CHECK( fabsf( vehicle_recover_rear_brake( &v, 0, uneven, dt ) - 290.0f ) < 0.001f,
+		   "motor takes no more torque than the weaker brake requests" );
+
+	v = car;
+	v.energy = 4.0e6f - 47.0f;
+	torque = vehicle_recover_rear_brake( &v, 0, demand, dt );
+	CHECK( torque > 0.0f && v.energy == 4.0e6f && fabsf( v.recovered - 50.0f ) < 0.001f, "last battery headroom" );
+	CHECK( vehicle_recover_rear_brake( &v, 0, demand, dt ) == 0.0f, "full battery uses the discs" );
+	v = car;
+	v.recovered = 8.5e6f - 35.0f;
+	torque = vehicle_recover_rear_brake( &v, 0, demand, dt );
+	CHECK( torque > 0.0f && v.recovered == 8.5e6f, "last lap recovery allowance" );
+	CHECK( vehicle_recover_rear_brake( &v, 0, demand, dt ) == 0.0f, "spent allowance uses the discs" );
+
+	for ( int i = 0; i < 8; ++i )
+	{
+		v = car;
+		if ( i == 0 ) v.shift_ticks = 1;
+		if ( i == 1 ) v.part_flags = SIM_PART_WHEEL_RR;
+		if ( i == 2 ) v.part_flags = SIM_PART_WHEEL_RL;
+		if ( i == 3 ) v.gear = 0;
+		if ( i == 4 ) v.boost = 1.0f;
+		if ( i == 5 ) v.wheels[2].omega = -1.0f;
+		if ( i == 6 ) v.wheels[2].omega = v.wheels[3].omega = 1.0f;
+		torque = vehicle_recover_rear_brake( &v, i == 7, demand, dt );
+		CHECK( torque == 0.0f && v.energy == car.energy && v.recovered == 0.0f,
+			   "no recovery through an unavailable motor or disconnected rear axle" );
+	}
+}
+
+
 // --- 7. reverse rule ---------------------------------------------------------
 
 static void test_reverse_rule( void )
@@ -755,6 +813,7 @@ int main( void )
 	test_limiter();
 	test_engine_braking();
 	test_lsd_and_eb_units();
+	test_regenerative_braking();
 	test_reverse_rule();
 	test_overrev_protection();
 	test_crown_gate();

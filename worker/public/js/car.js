@@ -4021,7 +4021,9 @@ function createOledDisplay() {
       | (((extra?.mfdPage ?? 0) & 7) << 6)
       | ((extra?.pitLimiter ? 1 : 0) << 9)
       | ((extra?.drs ? 1 : 0) << 10)
-      | ((extra?.yellow ? 1 : 0) << 11);
+      | ((extra?.yellow ? 1 : 0) << 11)
+      | ((extra?.absActive ? 1 : 0) << 12)
+      | ((extra?.fullLock ? 1 : 0) << 13);
     const urgentChange = urgentKey !== lastUrgentKey;
     if (advancing && !urgentChange && timeSec - lastDrawTime < minInterval) return;
     lastUrgentKey = urgentKey;
@@ -4088,7 +4090,7 @@ function createOledDisplay() {
 
     const drsOn = Boolean(extra?.drs);
     const tcOn = Boolean(extra?.tcActive);
-    const absOn = Boolean(extra?.absActive || (preLock && !lock));
+    const absOn = Boolean(extra?.absActive);
     const rawBias = extra && Number.isFinite(extra.brakeBias) ? extra.brakeBias : 57.5;
     const bbalPct = rawBias <= 1.5 ? rawBias * 100 : rawBias;
     const bbalQ = Math.round(THREE.MathUtils.clamp(bbalPct, 40, 75) * 2) * 0.5;
@@ -4137,7 +4139,7 @@ function createOledDisplay() {
 
     const deltaQ = delta === null ? "N" : Math.round(delta * 100);
     const lapQ = lapTimeMs === null ? -1 : Math.floor(lapTimeMs / 50);
-    const key = `${mfdPage}|${extra?.yellow ? 1 : 0}|${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}|${ersSocQ}|${ersMode}|${gapKey}|${compKey}|${flatKey}|${dmgKey}`;
+    const key = `${mfdPage}|${extra?.yellow ? 1 : 0}|${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${!!extra?.fullLock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}|${ersSocQ}|${ersMode}|${gapKey}|${compKey}|${flatKey}|${dmgKey}`;
     lastDrawTime = timeSec;
     if (key === lastKey) return;
     lastKey = key;
@@ -4215,11 +4217,13 @@ function createOledDisplay() {
       if (pitLim) { say = "PIT LIMIT"; back = pitWave ? "#ffb624" : "#8a5c00"; ink = "#000000"; }
       else if (lchMode) { say = lchOk ? "REVS OK" : "LAUNCH"; back = lchOk ? "#1cf07c" : "#ffb624"; ink = "#000000"; }
       else if (extra?.yellow) { say = "YELLOW"; back = "#ffe100"; ink = "#000000"; }
-      else if (lock) { say = "LOCKED"; back = OLED_HOT; ink = "#ffffff"; }
+      else if (extra?.fullLock) { say = "LOCKED"; back = OLED_HOT; ink = "#ffffff"; }
+      else if (absOn) { say = "ABS"; back = "#ffb624"; ink = "#000000"; }
+      else if (lock) { say = "EASE"; back = OLED_HOT; ink = "#ffffff"; }
+      else if (preLock) { say = "SLIP"; back = "#ffb624"; ink = "#000000"; }
       else if (drsOn) { say = "DRS"; back = "#1cf07c"; ink = "#000000"; }
       else if (extra?.otsActive) { say = "OVERTAKE"; back = "#a442ff"; ink = "#ffffff"; }
       else if (tcOn) { say = "SPIN"; back = "#ffb624"; ink = "#000000"; }
-      else if (absOn) { say = "ABS"; back = "#ffb624"; ink = "#000000"; }
       else if (otsOn) { say = "TOW"; back = "#18d4ff"; ink = "#000000"; }
       else if (brkTempC >= 900) { say = "BRAKES"; back = OLED_HOT; ink = "#ffffff"; }
       else if (isWet) { say = "WET"; back = "#1560c4"; ink = "#ffffff"; }
@@ -13699,6 +13703,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     drs: false,
     tcActive: false,
     absActive: false,
+    fullLock: false,
     brakeBias: 57.5,
     draftLevel: 0,
     otsActive: false,
@@ -14228,7 +14233,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const lockThresh = isWet ? -0.35 : -0.45;
     const preLockThresh = isWet ? -0.12 : -0.17;
     let locked = false;
-    let anyPreLock = false;
+    let anyPreLock = false, fullLock = false;
     let rearSlip = 0;
     for (let i = 0; i < tireLeds.length; ++i) {
       const t = (tireTemps && Number.isFinite(tireTemps[i])) ? tireTemps[i] : (sim?.tireTemp?.(i) ?? 20);
@@ -14254,6 +14259,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       led.emissiveIntensity = lock ? (Math.sin(timeSec * 48) > 0 ? 6 : .5) :
         preLock ? (Math.sin(timeSec * 28) > 0 ? 3.6 : .8) : .87;
       if (lock) locked = true;
+      if (lock && sr <= -.99) fullLock = true;
       if (preLock) anyPreLock = true;
     }
 
@@ -14262,14 +14268,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _liveWheelBridge.active = true;
     }
     const tcCue = Boolean(tcActive || (throttle > 0.55 && speed > 6 && rearSlip > (isWet ? 0.16 : 0.22)));
-    const absCue = Boolean(absActive || (anyPreLock && !locked));
+    // A slipping tyre merits a warning even with the brake aid switched off.
+    // Only actual intervention may light the ABS indicator.
+    const brakeWarning = Boolean(absActive || (anyPreLock && !locked));
     const drsLit = Boolean(drsActive && brake < 0.05);
 
     // Recessed dash-brow Driver Warning / Marshal LED Light Strip (zero allocs, dirty-key gated)
     if (marshalBar) {
       const mRed = locked || rpm >= cueRpm - 150;
       const mRedBlink = mRed && (!locked || Math.sin(timeSec * 36) > 0);
-      const mYellow = Boolean(offTrack || yellowFlag || tcCue || absCue);
+      const mYellow = Boolean(offTrack || yellowFlag || tcCue || brakeWarning);
       const mGreen = drsLit;
       const mBlue = isWet && !mRed && !mYellow;
       const mCue = rpm >= cueRpm;
@@ -14314,7 +14322,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _oledExtra.drs = drsLit;
       _oledExtra.yellow = Boolean(yellowFlag);
       _oledExtra.tcActive = tcCue;
-      _oledExtra.absActive = absCue;
+      _oledExtra.absActive = Boolean(absActive);
+      _oledExtra.fullLock = fullLock;
       _oledExtra.brakeBias = Number.isFinite(brakeBias) ? brakeBias : 57.5;
       _oledExtra.draftLevel = Number.isFinite(draftLevel) ? draftLevel : 0;
       _oledExtra.otsActive = Boolean(otsActive);

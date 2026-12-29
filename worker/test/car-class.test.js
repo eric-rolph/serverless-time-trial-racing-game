@@ -142,14 +142,14 @@ describe("wing and battery", () => {
   });
 });
 
-// Recorded in Node outside the test runner. A change means that stored laps no
-// longer replay.
+// Recorded in Node outside the test runner. See docs/STOCK-AR01.md for the
+// preceding kernel, event boundary and independent replay checks.
 const GOLDEN = {
-  "gp": { ticks: 35954, hash: "fe3bcf660d4dcc13" },
-  "club": { ticks: 24859, hash: "2843b9428ac25131" },
-  "week-902651": { ticks: 34048, hash: "1d6dc40202f81f8e" },
-  "rot-916936": { ticks: 39700, hash: "8282c02fecea446c" },
-  "circuit1": { ticks: 33648, hash: "e4ad4252ef27a3a3" },
+  "gp": { ticks: 36019, hash: "7105cddfdabba335" },
+  "club": { ticks: 24862, hash: "70d716f8f5565e8f" },
+  "week-902651": { ticks: 34052, hash: "056acc6a26945414" },
+  "rot-916936": { ticks: 39712, hash: "b203d950ec2f6f18" },
+  "circuit1": { ticks: 33651, hash: "094e3aed392d7242" },
 };
 
 describe("guide lap", () => {
@@ -161,7 +161,8 @@ describe("guide lap", () => {
     expect(sim.limits().count).toBe(0);
     const verdict = replayLap(module, track.bytes, lap, log);
     expect(verdict).toMatchObject({ ok: true, lapTicks: golden.ticks });
-    expect(verdict.stateHash.toString(16)).toBe(golden.hash);
+    expect(verdict.stateHash).toBe(sim.stateHash());
+    expect(verdict.stateHash.toString(16).padStart(16, "0")).toBe(golden.hash);
   });
 });
 
