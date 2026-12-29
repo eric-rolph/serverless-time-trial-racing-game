@@ -635,6 +635,15 @@ const RESCUE_VSC_MAX_SEC = 25; // one retirement must not slow the field for hal
 const WRECK_NONE = 0, WRECK_COASTING = 1, WRECK_STOPPED = 2, WRECK_REMOVED = 3;
 const MAX_OBSTACLES = 8;
 
+// Drivers and stewards use the same flag zone, even when the car has
+// rolled far enough off the road that nobody needs to steer round it.
+function incidentYellowAt(s, car, length) {
+  const incident = car.retired ? car.wreck !== WRECK_REMOVED : car.spinTimer > 0.4;
+  if (!incident) return false;
+  const d = signedDeltaS(s, car.s, length);
+  return d > -10 && d < 90;
+}
+
 // The car is stationary on landing. Sweep the other vehicle over the
 // next reaction interval against both axes of the landing footprint.
 // Keep a margin for steering and the first suspension stroke.
@@ -2031,10 +2040,7 @@ export class AIRaceManager {
       if (d > -14 && d < 150) return true;
     }
     for (let i = 0; i < this.cars.length; i++) {
-      const c = this.cars[i];
-      if (!(c.retired ? c.wreck !== WRECK_REMOVED : c.spinTimer > 0.4)) continue;
-      const d = signedDeltaS(s, c.s, L);
-      if (d > -10 && d < 90) return true;
+      if (incidentYellowAt(s, this.cars[i], L)) return true;
     }
     return false;
   }
@@ -3528,6 +3534,7 @@ export class AIRaceManager {
           const left = o.pitPhase === "track" ? signedDeltaS(o.s, gate, totalLen) : entry ? -o.pitAt : P.len - o.pitAt;
           pitCap = Math.min(pitCap, pitTrafficCap(c.v, signedDeltaS(c.s, gate, totalLen), o.v, left, entry, Math.min(32, Math.sqrt(o.v ** 2 + 16 * Math.max(0, left)))));
         }
+        if (!this.vsc.active && incidentYellowAt(c.s, o, totalLen)) obs.localYellow = true;
         if (o.pitPhase !== "track") continue;
         if (o.retired && (o.wreck === WRECK_REMOVED || Math.abs(o.lat) > halfW + 1.2)) continue; // off the road: the yellow covers it
         this._see(c, env, j, o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0 || o.retired, o.retired ? c.totalDist : o.totalDist);
@@ -3593,7 +3600,7 @@ export class AIRaceManager {
       }
       if (c.defendTimer > 0) {
         c.defendTimer = obs.sideBlockedL || obs.sideBlockedR || neutral ? 0 : Math.max(0, c.defendTimer - dt);
-        if (attackLat !== attackLat && obs.evadeDs === Infinity) { desiredLat = c.defendLat; onLine = false; }
+        if (!obs.localYellow && attackLat !== attackLat && obs.evadeDs === Infinity) { desiredLat = c.defendLat; onLine = false; }
       }
 
       // Behind the safety car: weaving on the straights keeps the tyres warm
