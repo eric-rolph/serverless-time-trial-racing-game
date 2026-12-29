@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchLeaderboard, fmtMs, LapInputs, SessionManager } from "../public/js/lap.js";
+import { fetchLeaderboard, fetchReplay, fmtMs, LapInputs, SessionManager } from "../public/js/lap.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -309,6 +309,28 @@ describe("SessionManager lifecycle & generation races", () => {
     expect(mgr.state).toBe("offline");
     expect(mgr.current).toBeNull();
     expect(mgr.snapshotForLap()).toBeNull();
+  });
+});
+
+describe("leaderboard ghost identity", () => {
+  it("keeps equal times on different layouts distinct and refuses a mixed deployment", async () => {
+    const track = "a".repeat(16), player = "b".repeat(16), sim = "c".repeat(16);
+    const bytes = Uint8Array.of(83, 84, 76, 71);
+    const fetch = vi.fn(async url => {
+      const requested = new URL(url, "https://test.invalid").searchParams.get("event");
+      return new Response(bytes, { headers: requested ? { "x-event-hash": requested } : {} });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const previous = `${track}-${sim}-w5`, next = `${track}-${sim}-w6`;
+    for (const event of [previous, next]) {
+      expect(new Uint8Array(await fetchReplay(player, track, 81000, event))).toEqual(bytes);
+      expect(fetch.mock.lastCall[0]).toContain("event=" + event);
+    }
+    fetch.mockResolvedValueOnce(new Response(bytes, { headers: { "x-event-hash": previous } }));
+    await expect(fetchReplay(player, track, 81000, next)).rejects.toThrow(/event/);
+    fetch.mockResolvedValueOnce(new Response(bytes));
+    await expect(fetchReplay(player, track, 81000, next)).rejects.toThrow(/event/);
+    expect(new Uint8Array(await fetchReplay(player, track, 81000))).toEqual(bytes);
   });
 });
 

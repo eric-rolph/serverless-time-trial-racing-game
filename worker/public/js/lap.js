@@ -501,10 +501,18 @@ export async function fetchLeaderboard(options = {}) {
   return (await fetchLeaderboardPayload(options)).entries;
 }
 
-/** Download a leaderboard lap's validated input log (LAPLOG bytes). With its time `ms` from the board it is asked for only once. */
-export async function fetchReplay(player16, track = "", ms = 0) {
-  const r = await fetch(`/api/replay?player=${player16}${track ? `&track=${track}` : ""}${ms ? `&ms=${ms}` : ""}&pack=1`, { signal: AbortSignal.timeout(6000) });
+/** The same driver and time may occur on several layouts of one circuit. */
+export async function fetchReplay(player16, track = "", ms = 0, event = "") {
+  const query = new URLSearchParams({ player: player16 });
+  if (track) query.set("track", track);
+  if (ms) query.set("ms", ms);
+  if (event) query.set("event", event);
+  query.set("pack", "1");
+  const r = await fetch(`/api/replay?${query}`, { signal: AbortSignal.timeout(6000) });
   if (r.status === 404) throw new Error("no replay stored for this lap");
+  if (r.status === 409 || (r.ok && event && r.headers.get("x-event-hash") !== event)) {
+    throw new Error("This replay does not match the event. Reload the page.");
+  }
   if (!r.ok) throw new Error(`replay: ${r.status}`);
   const bytes = new Uint8Array(await r.arrayBuffer());
   return (bytes[0] < 2 ? await unpackLog(bytes) : bytes).buffer; // a plain lap begins with its name, "STLG"

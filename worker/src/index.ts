@@ -1394,14 +1394,20 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           if (!/^[0-9a-f]{16}$/.test(t) || !/^[0-9a-f]{16}$/.test(player)) {
             return json({ error: "bad track/player id" }, 400);
           }
-          const bytes = await env.LEADERBOARD.get(`log:${eventKey(t)}:${player}`, "arrayBuffer");
+          const event = eventKey(t), requested = url.searchParams.get("event");
+          if (requested !== null && requested !== event) {
+            return json({ error: "event_mismatch" }, 409, { "cache-control": "no-store" });
+          }
+          const bytes = await env.LEADERBOARD.get(`log:${event}:${player}`, "arrayBuffer");
           if (!bytes) return json({ error: "no replay stored" }, 404);
-          // Asked for by the time on the board, the answer can never change. Storage may still hold an older lap for a minute.
+          // Only a URL pinned to both event and settled time can be immutable.
+          // Older links still work and are revalidated after a layout change.
           const ticks = new DataView(bytes).getUint32(bytes.byteLength - 4, true), settled = url.searchParams.get("ms") === String(ticksToMs(ticks));
           return new Response(url.searchParams.get("pack") === "1" ? await packLog(new Uint8Array(bytes)) : bytes, {
             headers: {
               "content-type": "application/octet-stream",
-              "cache-control": settled ? "public, max-age=604800, immutable" : "no-cache",
+              "x-event-hash": event,
+              "cache-control": requested && settled ? "public, max-age=604800, immutable" : "no-cache",
               "access-control-allow-origin": "*",
               ...SECURITY_HEADERS,
             },

@@ -712,13 +712,21 @@ describe("worker referee end-to-end integration", () => {
     expect(new Uint8Array(await replayResp.arrayBuffer())).toEqual(cleanLapRaw);
     expect(replayResp.headers.get("cache-control")).toBe("no-cache");
 
-    // The game asks for it packed, and with the time from the board it need not ask twice
-    const packed = async (ms: number) => (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1`, env)).resp;
+    // Only the event and time together identify an immutable download.
+    const packed = async (ms: number, event = eventHashHex) =>
+      (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1${event ? "&event=" + event : ""}`, env)).resp;
     const small = await packed(cleanLapMs), stale = await packed(cleanLapMs - 100), body = new Uint8Array(await small.arrayBuffer());
     expect(small.headers.get("cache-control")).toContain("immutable");
+    expect(small.headers.get("x-event-hash")).toBe(eventHashHex);
     expect(stale.headers.get("cache-control")).toBe("no-cache");
     expect(body.length).toBeLessThan(cleanLapRaw.length / 3);
     expect(await unpackLog(body)).toEqual(cleanLapRaw);
+    const old = await packed(cleanLapMs, `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`);
+    expect(old.status).toBe(409);
+    expect(old.headers.get("cache-control")).toBe("no-store");
+    const shared = await packed(cleanLapMs, "");
+    expect(shared.headers.get("cache-control")).toBe("no-cache");
+    expect(await unpackLog(new Uint8Array(await shared.arrayBuffer()))).toEqual(cleanLapRaw);
 
     const lbResp = (await req("/api/leaderboard", env)).resp;
     const lbData = (await lbResp.json()) as { entries: LeaderboardEntry[] };
