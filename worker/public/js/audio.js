@@ -2427,18 +2427,20 @@ export class EngineAudio {
       if (sources) {
         tires.connect(tiresDest);
         road.connect(roadDest);
-        const t = ctx.currentTime, end = t + .07;
-        for (const out of [tires, road]) {
-          out.gain.setValueAtTime(0, t);
-          out.gain.linearRampToValueAtTime(1, end);
-        }
-        for (const out of [this.tiresFallbackGate, this.roadFallbackGate]) {
-          // The initial 20 ms fade-in settled at least a second ago. Anchor
-          // the ramp explicitly. Holding the prior target can cut it short.
-          out.gain.setValueAtTime(1, t);
-          out.gain.linearRampToValueAtTime(0, end);
-        }
-        for (const source of sources) source.stop(end);
+        // Bring back grip detail promptly. The wet road adds much more
+        // spray energy, so let it settle separately from the tyre cue.
+        const t = ctx.currentTime, tireEnd = t + .07;
+        const roadEnd = tireEnd + .35 * this._wet;
+        const ramp = (gate, value, end) => {
+          // Holding an earlier fade-in target can cut the signal short.
+          gate.gain.setValueAtTime(1 - value, t);
+          gate.gain.linearRampToValueAtTime(value, end);
+        };
+        ramp(tires, 1, tireEnd);
+        ramp(this.tiresFallbackGate, 0, tireEnd);
+        ramp(road, 1, roadEnd);
+        ramp(this.roadFallbackGate, 0, roadEnd);
+        for (const source of sources) source.stop(roadEnd);
         // Release the old filters. The live kerb calculation still needs
         // the last four independent rumble amounts on the worklet path.
         this.tires = this.tires.map(({ rumble }) => ({ rumble }));

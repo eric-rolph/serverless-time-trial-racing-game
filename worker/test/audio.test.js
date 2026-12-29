@@ -1495,13 +1495,13 @@ describe("tyre worklet recovery after a failed startup request", () => {
     audio.start();
     await audio.ready;
     const ctx = audio.ctx;
-    const tick = async seconds => {
+    const tick = async (seconds, wet = 0) => {
       ctx.currentTime += seconds;
       audio._tick();
       await Promise.resolve();
       await Promise.resolve();
       state.tick += 8;
-      audio.update(state, .2, sim, 20);
+      audio.update(state, .2, sim, 20, false, false, 0, "cockpit", wet);
     };
     return { audio, ctx, tick, modules, roads, nodes, sources };
   }
@@ -1557,6 +1557,18 @@ describe("tyre worklet recovery after a failed startup request", () => {
     expect(nodes.filter(n => n === "ar01-tires-road")).toHaveLength(1);
     expect(modules).toEqual([...initial, roads[0].url.pathname]);
     for (const s of sources) expect(s.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("brings back the locking tyre quickly while easing in the louder wet road", async () => {
+    const { audio, ctx, tick, sources } = await start({});
+    const road = vi.spyOn(audio.roadFallbackGate.gain, "linearRampToValueAtTime");
+    const tyre = vi.spyOn(audio.tiresFallbackGate.gain, "linearRampToValueAtTime");
+    await tick(2, 1);
+    const tyreTime = tyre.mock.calls.at(-1)[1] - ctx.currentTime;
+    const roadTime = road.mock.calls.at(-1)[1] - ctx.currentTime;
+    expect(tyreTime).toBeCloseTo(.07, 4);
+    expect(roadTime).toBeCloseTo(.42, 4);
+    for (const source of sources) expect(source.stop.mock.calls[0][0]).toBeCloseTo(ctx.currentTime + roadTime, 4);
   });
 
   it("waits for the actual noise buffer on a very fast 404 during sliced preparation", async () => {
