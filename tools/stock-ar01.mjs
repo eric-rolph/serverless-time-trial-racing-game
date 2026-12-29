@@ -20,7 +20,7 @@ const file = name => new URL(name, import.meta.url);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const hex = value => value.toString(16).padStart(16, "0");
 const INVALID = STATUS.LAP_INVALID | STATUS.LIMITS | STATUS.ERROR;
-export const corpus = JSON.parse(readFileSync(file("./fixtures/stock-ar01-v3.json"), "utf8"));
+export const corpus = JSON.parse(readFileSync(file("./fixtures/stock-ar01-v4.json"), "utf8"));
 
 export function selectLaps(ids = Object.keys(corpus.cases)) {
   assert(ids.length, "At least one case required");

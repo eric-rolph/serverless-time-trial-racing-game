@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Sim } from "../public/js/sim.js";
 import {
-  buildWorldLayout, COLLIDER_KIND, MAX_WORLD_COLLIDERS, MESH_BASE_Y,
+  buildWorldLayout, COLLIDER_KIND, COLLIDER_MAT, MAX_WORLD_COLLIDERS, MESH_BASE_Y,
   perimeterMeshHeight, perimeterSubdivisions,
 } from "../public/js/world-colliders.js";
 
@@ -45,6 +45,14 @@ describe("catch fencing facing the grandstands", () => {
   });
 });
 
+function launchImpulse(sim, vx, vz, speed) {
+  const p = sim.state().pos;
+  const momentum = 712 * speed, bursts = Math.ceil(momentum / 13000);
+  for (let i = 0; i < bursts; i++) {
+    sim.applyCarContact(p[0], p[1] - .327, p[2], vx, 0, vz, 1, momentum / bursts, 9);
+  }
+}
+
 // Use the shipping car, contacts and scenery. The controlled impulse launches it from
 // the track side without relying on a particular kerb or a second car to lift its nose.
 async function launch(name, bay, stand, { speed = 36, skew = 0, height = 2.45, from = 7, wet = false } = {}) {
@@ -64,11 +72,7 @@ async function launch(name, bay, stand, { speed = 36, skew = 0, height = 2.45, f
   const vz = nz * Math.cos(skew) + nx * Math.sin(skew);
   const distance = from / Math.cos(skew);
   sim.setGridPose(x - vx * distance, y + height, z - vz * distance, Math.atan2(nx, nz) - skew);
-  const p = sim.state().pos;
-  const momentum = 712 * speed, bursts = Math.ceil(momentum / 13000);
-  for (let i = 0; i < bursts; i++) {
-    sim.applyCarContact(p[0], p[1] - .327, p[2], vx, 0, vz, 1, momentum / bursts, 9);
-  }
+  launchImpulse(sim, vx, vz, speed);
   let furthest = -Infinity, first, end, seatHit = false;
   // A glancing hit can slide across two panels, then roll through a joint after the first second.
   for (let i = 0; i < 2400; i++) {
@@ -109,5 +113,50 @@ describe("airborne contact at 400 Hz", () => {
     expect(result.first).toBe(COLLIDER_KIND.CONCRETE_WALL);
     expect(result.furthest).toBeGreaterThan(2);
     expect(result.seatHit).toBe(true);
+  });
+});
+
+// Place isolated panels high above the GP ground to isolate top and free-end responses.
+function panel(id, x0, x1, height) {
+  return {
+    id, kind: COLLIDER_KIND.ARMCO_RAIL, material: COLLIDER_MAT.STEEL, deformMax: .8,
+    pos: [(x0 + x1) / 2, 100 + height / 2, 0], yaw: 0, half: [(x1 - x0) / 2, height / 2, .20],
+  };
+}
+
+async function strike(panels, x, y, z, yaw, vx, vz) {
+  const sim = await Sim.instantiate(wasm);
+  sim.loadTrack(track("gp"));
+  expect(sim.registerColliders(panels)).toBe(panels.length);
+  sim.setGridPose(x, y + 100, z, yaw);
+  const speed = Math.hypot(vx, vz);
+  launchImpulse(sim, vx / speed, vz / speed, speed);
+  const normals = [];
+  for (let i = 0; i < 90; i++) {
+    sim.step(0, 0, 0, 0);
+    for (const hit of sim.impacts()) {
+      if (hit.colliderKind === COLLIDER_KIND.ARMCO_RAIL) normals.push([...hit.worldNormal]);
+    }
+  }
+  return { normals, position: [...sim.state().pos] };
+}
+
+describe("limits of a joint", () => {
+  it("allows the floor to land on the next, lower panel after a side strike", async () => {
+    const panels = [panel(1, -12, .08, 3.32), panel(2, -.08, 12, 3)];
+    const { normals } = await strike(panels, -6.2, 3.715, -3.406, Math.PI / 2, 48, 24);
+    expect(normals[0][2]).toBeLessThan(-.99);
+    expect(normals[1][1]).toBeGreaterThan(.99);
+  });
+
+  it("does not turn a free corner into a side wall when the nose angle changes by .01 degrees", async () => {
+    const run = angle => {
+      const yaw = angle * Math.PI / 180, u = Math.sin(yaw), v = Math.cos(yaw);
+      return strike([panel(1, 0, 12, 3.32)], -5 * u - .5 * v, 2, -5 * v + .5 * u, yaw, 64 * u, 64 * v);
+    };
+    const a = await run(59.96), b = await run(59.97);
+    expect(a.normals.length).toBeGreaterThan(0);
+    expect(b.normals.length).toBeGreaterThan(0);
+    expect(Math.hypot(a.position[0] - b.position[0], a.position[2] - b.position[2])).toBeLessThan(.01);
   });
 });
