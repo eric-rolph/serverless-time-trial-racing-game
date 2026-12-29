@@ -309,6 +309,39 @@ export function checkReactions(gl, probe, stand, people, idle) {
   }
   const terraces = [terrace(true, 1.15), terrace(false, 1.15), terrace(true, 0), terrace(false, 1.45)];
 
+  // At the tail of a big crash, compare a seat and the bank with the same
+  // quiet row looking both ways. The right axis of the posed head measures
+  // the apparent sideways tilt as somebody turns to follow the rescuers.
+  const balance = probe(stand, `
+    crowdDrive(iB.x, int(iB.z), iB.w);
+    mat3 head = cMx(gBend) * cMz(gRoll) * cMy(gHeadYaw) * cMx(gHeadPitch);
+    result = vec4(gHip.y, head[0].y, gBend, (cMy(gTurn + gTwist) * head)[2].x);
+  `, n);
+  setSeats(balance, 0);
+  balance.uniform("uCrowdCars[0]", 0, -9999, 0, 0);
+  balance.uniform("uCrowdLook", 0, 0, 0, 0);
+  const settled = [];
+  for (const mode of [0, 2]) {
+    balance.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4 + mode, 1]));
+    for (const side of [-1, 1]) for (const hush of [0.35, 0.69, 0.9]) {
+      balance.uniform("uCrowdWatch", side * 18, .6, 8, 1);
+      balance.uniform("uCrowdCheer", -hush);
+      balance.uniform("uCrowdShock", .32 * hush / .9);
+      const frame = balance.sample(27.45), later = balance.sample(27.94);
+      const floor = mode === 2 ? 0.115 : 0.535;
+      let hovering = 0, tilted = 0, bent = 0, watching = 0;
+      for (const i of ids) {
+        const j = 4*i;
+        const high = f => f[j] > floor + 0.02 && f[j] < .74;
+        if (high(frame) && high(later) && Math.abs(frame[j] - later[j]) < .01) hovering++;
+        if (Math.abs(frame[j+1]) > .30) tilted++;
+        if (frame[j+2] > .40) bent++;
+        if (frame[j+3] * side > .6) watching++;
+      }
+      settled.push({ mode, side, hush, seats: n, hovering, tilted, bent, watching });
+    }
+  }
+
   const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
     vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
   `, n);
@@ -429,6 +462,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, settled, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }

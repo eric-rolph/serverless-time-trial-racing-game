@@ -1059,7 +1059,9 @@ void crowdDrive(float seed, int fl, float scl) {
   seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, max(follow * .55 * yellow * (1.0 - still), cheer * .85)));
   seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
-  seatRise = max(seatRise, max(alarmRise, 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
+  // The short alarm gets people up. Silence can last minutes, so let
+  // seated witnesses settle on the tread while still looking sideways.
+  seatRise = max(seatRise, alarmRise * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
   float crouch = duck;
   // Stay up while waiting in the row. Settle only back over one's own pan.
   seatRise = max(seatRise, max(run, openGround ? smoothstep(0.25, 0.7, shift) : stepOut));
