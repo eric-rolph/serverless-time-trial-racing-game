@@ -422,6 +422,20 @@ function lift(S, k) {
   const nearFloor = S.ground(0.90, 0.53), farFloor = S.ground(-0.90, 0.53);
   const drop = !quick && nearFloor < -0.13;
   const crossDrop = drop && nearFloor < -0.16 && farFloor > 0.07;
+  if (crossDrop) {
+    // As the helmet clears the headrest, curl the fingers round its
+    // sides. Keep the same grip as the hand changes anchors below.
+    const grips = [{ crown: false }, { crown: true }];
+    S.every(t => {
+      if (t <= 2.90) return;
+      for (let i = 0; i < 2; ++i) {
+        const at = head.hands[i].fn;
+        if (at?.anchor !== AT.HEAD) continue;
+        grips[i].time = t;
+        at.cup = grips[i];
+      }
+    });
+  }
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
   if (supported && k.trapped) {

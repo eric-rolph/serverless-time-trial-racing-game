@@ -624,6 +624,8 @@ The same bank runs measure each supporting fingertip in world space on consecuti
 
 For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices.
 
+While the driver rises, inspect both gloves at frames 144–171. Each needs two fingers within 5 mm and the palm within 12 mm in at least 21 of those 28 frames. Use only the inner palm, 12–88 mm from the wrist and at least 3 mm toward the gripping side in the rest mesh. During the upper hand’s turn from the crown to the ear at frames 188–249, require the same palm distance with one finger in every frame and two fingers in at least 28 frames. Check the thumb and the outer fingers from above at frames 195 and 226. The fingers share joints, so some can remain raised even when these checks pass.
+
 Contact with the back of a glove can pass the distance check. For each supporting hand the bank tests also measure the direction from the palm to its pad, 55 mm along the hand and 19 mm towards the gripping side. A negative `facing` value means the hand turned away from the helmet centre. Inspect both gloves together on film as the upper hand passes the lower one, including the approach over the engine cover.
 
 For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.

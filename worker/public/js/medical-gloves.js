@@ -606,10 +606,65 @@ function gloveOutline(side, hand) {
     for (let j = 0; j < shellPads.length; j += 3) shellPads[j] *= -1;
 }
 function distanceToShell(H, k) {
-  const x = shellPads[k], y = shellPads[k + 1], z = shellPads[k + 2];
+  return padToShell(H, shellPads[k], shellPads[k + 1], shellPads[k + 2]);
+}
+function padToShell(H, x, y, z) {
   for (let d = 0; d < 3; d++) point[d] = glove[9 + d] + (glove[d] * x + glove[d + 3] * y + glove[d + 6] * z) * .001;
   H.into(aim, point);
   return skinGap(aim[0], aim[1], aim[2]);
+}
+
+// After the helmet rises the forearm can hold the heel of the palm
+// against it while the fingers point into space. Curl only to close the
+// measured gap. The lower hand also draws its thumb around the shell.
+function cupFingers(H, P, side, hand, grip, dt) {
+  // Near full extension the elbow can turn inside-out over the
+  // head. Keep the elbow on the outside as the hand comes down and
+  // let the wrist take up the change in turn gradually.
+  if (grip.crown) {
+    const i = side > 0 ? 0 : 1;
+    const reach = smooth((grip.time - 4.30) / .21) * smooth((.55 - P[7 + 3 * i]) / .25);
+    const turn = reach * Math.max(0, .25 - P[18 + i]);
+    P[18 + i] += turn;
+    hand[0] -= .28 * turn;
+    // While rolling from crown to ear, line up the two sides of the
+    // hand with the helmet at the middle joints of the fingers.
+    const moving = smooth((grip.time - 3.69) / .27) * (1 - smooth((grip.time - 5.05) / .27));
+    if (moving) {
+      wristFrame(gripRoot, P, side, hand, glove);
+      const tilt = padToShell(H, -16 * side, -135, 38) - padToShell(H, -16 * side, -135, -38);
+      hand[0] = clip(hand[0] + moving * clip(tilt / .076, -.45, .45), -1.48, 1.48);
+    }
+    const prior = grip.roll ?? hand[0];
+    hand[0] = grip.roll = clip(hand[0], prior - SHELL_RATE * dt, prior + SHELL_RATE * dt);
+  }
+  gloveOutline(side, hand);
+  wristFrame(gripRoot, P, side, hand, glove);
+  let tipsGap = Infinity, support = Infinity;
+  for (let k = 0; k < shellPads.length; k += 3) {
+    const d = distanceToShell(H, k);
+    if (k >= palm.length && k < palm.length + tips.length) tipsGap = Math.min(tipsGap, d);
+    else support = Math.min(support, d);
+  }
+  const target = clip((tipsGap - support - .004) / (grip.crown ? .047 : .037), 0, grip.crown ? 2.28 : 1.75);
+  const last = grip.bend ?? target;
+  grip.bend = last + clip(target - last, -5 * dt, 5 * dt);
+  const bend = smooth((grip.time - 2.90) / .15) * grip.bend;
+  // As the wrist reaches its limit the knuckles take over.
+  const wrist = hand[1] - (grip.crown ? .26 : .17) * bend;
+  const excess = Math.max(0, -.50 - wrist);
+  hand[1] = Math.max(-.50, wrist);
+  hand[2] = Math.min(1.15, hand[2] + (grip.crown ? .255 : .20) * bend + .86 * excess);
+  hand[3] = Math.min(1.08, hand[3] + (grip.crown ? .055 : .16) * bend + .28 * excess);
+  hand[4] += (grip.crown ? .05 : -.24) * bend;
+  if (!grip.crown) {
+    // Keep the lower fingers curved while extending the wrist to
+    // preserve their reach as the driver comes level with the elbow.
+    const curve = smooth((grip.time - 3.15) / .36) * Math.max(0, .215 - hand[2]);
+    hand[1] += 1.65 * curve;
+    hand[2] += curve;
+    hand[3] += .75 * curve;
+  }
 }
 
 const gradient = new Float64Array(4), base = new Float64Array(4);
@@ -713,6 +768,7 @@ export function seatHelmet(a, torso, i, H, state, dt) {
     state.fn.crownRoll = hand[0] = last + clip(roll - last, -SHELL_RATE * dt, SHELL_RATE * dt);
     hand[1] -= Math.min(Math.max(0, hand[1] - .12), .25 * lead * (1 - smooth((height - .01) / .08)));
   }
+  if (state.fn?.cup) cupFingers(H, P, side, hand, state.fn.cup, dt);
   gloveOutline(side, hand);
   base[0] = P[j];
   base[1] = P[j + 1];

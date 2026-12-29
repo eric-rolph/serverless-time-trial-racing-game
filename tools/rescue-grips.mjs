@@ -410,20 +410,24 @@ function onShell(scene, row, side) {
   const inward = (dx * nx + dy * ny + dz * nz) / (Math.hypot(nx, ny, nz) * Math.hypot(dx, dy, dz));
   row.facing = Math.min(row.facing ?? 1, inward);
   const step = Math.round(scene.t * 48);
-  const touching = row.fingerIds && step >= 116 && step <= 139 ? new Set() : null;
-  let gap = Infinity;
-  for (const { q } of glove(row.body, side)) {
+  const first = row.support && step >= 116 && step <= 139;
+  const holding = row.cupped && (step >= 144 && step <= 171 || row.support && step >= 188 && step <= 249);
+  const touching = first || holding ? new Set() : null;
+  let gap = Infinity, palm = Infinity;
+  for (const { q, joint } of glove(row.body, side)) {
     vertex(q, point);
     hat.into(local, point);
     const distance = Math.sqrt(headwear.search(scratch.fromArray(local), Infinity));
     if (touching && distance <= .005 && row.fingerIds.has(q)) touching.add(row.fingerIds.get(q));
+    if (holding && !joint && palmPad(q, side)) palm = Math.min(palm, distance);
     gap = Math.min(gap, distance);
     headwear.closest.closestPointToPoint(scratch, nearest);
     const outward = (scratch.x - nearest.x) * (scratch.x - center[0]) +
       (scratch.y - nearest.y) * (scratch.y - center[1]) + (scratch.z - nearest.z) * (scratch.z - center[2]);
     if (outward < 0) row.depth = Math.max(row.depth, distance);
   }
-  if (touching) row.support.push([step, touching.size]);
+  if (first) row.support.push([step, touching.size]);
+  if (holding) row.cupped.push([step, touching.size, round(palm)]);
   row.n++;
   row.minimum = Math.min(row.minimum, gap);
   row.peak = Math.max(row.peak, gap);
@@ -468,13 +472,17 @@ function gripSide(s, row, k) {
   row.inward = Math.min(row.inward ?? Infinity, round(inward));
 }
 
-// Vertices between cuff and knuckles on the back of the hand.
-function dorsal(q, k) {
+// In the rest mesh, the palm lies on the negative side of the wrist.
+// Exclude both the back of the hand and the cuff from the support pad.
+function gloveSide(q, k, pad) {
   const j = (9 + 13 * k) * 12, x = kit.position[q] / 4096, y = kit.position[q + 1] / 4096, z = kit.position[q + 2] / 4096;
   const across = (k ? -1 : 1) * (rest[j + 9] + rest[j] * x + rest[j + 3] * y + rest[j + 6] * z);
   const along = -(rest[j + 10] + rest[j + 1] * x + rest[j + 4] * y + rest[j + 7] * z);
-  return across > .010 && along > .005 && along < .080;
+  return pad ? across <= -.003 && along >= .012 && along <= .088 :
+               across > .010 && along > .005 && along < .080;
 }
+function dorsal(q, k) { return gloveSide(q, k, false); }
+function palmPad(q, k) { return gloveSide(q, k, true); }
 
 function target(s, p, h, i) {
   const shot = s.shot.name, anchor = h.fn?.anchor;
@@ -831,9 +839,10 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           last.tick = tick;
           last.t = s.t;
           last.x = x; last.y = y; last.z = z;
-          if (i === 1 && closeUp(name, n, fps) && !row.fingerIds) {
+          if (closeUp(name, n, fps) && !row.fingerIds) {
             row.fingerIds = fingerIds(row.body, k);
-            row.support = [];
+            if (i === 1) row.support = [];
+            row.cupped = [];
           }
           onShell(s, row, k);
           continue;
@@ -1036,6 +1045,21 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
       check("narrow support during lift", counts.filter(([, digits]) => digits >= 2).length >= 18);
       check("lost second finger during handover", counts.filter(([step]) => step >= 128 && step <= 134).every(([, digits]) => digits >= 2));
       check("sleeve on the cockpit edge", rows["the lift/m4/1/suit"]?.clearance >= .001);
+      // A heel-of-palm contact can leave the fingers high above the
+      // helmet as the other responders release the shoulders.
+      const paired = ([, digits, palm]) => digits >= 2 && palm <= .012;
+      for (const hand of [0, 1]) {
+        const grip = rows["the lift/aid/" + hand + "/shell"]?.cupped ?? [];
+        const taking = grip.slice(0, 28);
+        check("missing support frames " + hand, taking.length === 28 && taking.every(([step], i) => step === i + 144));
+        check("fingers raised off helmet " + hand, taking.filter(paired).length >= 21);
+        if (hand === 1) {
+          const turning = grip.slice(28);
+          check("missing turn frames", turning.length === 62 && turning.every(([step], i) => step === i + 188));
+          check("lost fingers during turn", turning.every(([, digits, palm]) => digits >= 1 && palm <= .012));
+          check("insufficient two-finger support during turn", turning.filter(paired).length >= 28);
+        }
+      }
       for (const who of ["m4", "f1"]) for (const hand of [0, 1]) {
         const key = "the lift/" + who + "/" + hand + "/suit";
         check(key + " glove through suit", rows[key]?.inside <= .020);
