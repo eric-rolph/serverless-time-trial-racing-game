@@ -46,6 +46,41 @@ export function playerStopWindow(race, wear, compound, next) {
   return { start: Math.min(end, Math.max(toFinish, latest(.75))), end, another: toFinish > end };
 }
 
+// The radio and rejoin display read the same approach. Consume this
+// scratch result synchronously so a radio check need not allocate or
+// recompute the traffic forecast between display updates.
+const approach = { arrival: 0, remaining: 0, pace: 1 };
+function cautionAtEntry(lane, race, approachSpeed) {
+  const path = race._pitPath;
+  if (!path || !race.vsc?.active || race.vsc.ending || race.sc?.going) return null;
+  const entry = lane.entryTrackIdx % race.geom.S;
+  const cap = race._vscSpeedAt(entry);
+  const ref = (race.wet ? race.geom.baseWetSpeeds : race.geom.baseDrySpeeds)[entry];
+  if (!(cap > 0 && cap < ref)) return null;
+  const length = race.geom.totalLen;
+  const metres = ((path.sIn - race.playerTotalDist) % length + length) % length;
+  approach.arrival = metres / Math.max(10, Math.min(approachSpeed, cap));
+  approach.remaining = race.sc?.on ? Infinity : race.vsc.remainingSec - approach.arrival;
+  approach.pace = cap / ref;
+  return approach.remaining > 0 ? approach : null;
+}
+
+// Seconds to this lap's entry. A brief overlap can change the displayed
+// cost, but only call a window with at least a tyre stop's worth of cover.
+export function playerPitWindowSec(pit, race, speed) {
+  if (race.phase !== "racing" || race._leaderHome || race.playerLap >= race.totalLaps ||
+      !pit.pitLane || pit.boxRequested || pit.onPitAsphalt || pit.state === "servicing" || race.playerInPits ||
+      !Number.isFinite(speed) || speed < 10) return 0;
+  const slow = cautionAtEntry(pit.pitLane, race, speed);
+  if (!slow || (!race.sc?.on && !Number.isFinite(slow.remaining))) return 0;
+  const length = race.geom.totalLen;
+  const progress = race.playerTotalDist - (race.playerLap - 1) * length;
+  const entry = ((race._pitPath.sIn % length) + length) % length;
+  // Compare radio thresholds at telemetry precision. Subtracting several
+  // laps from a distance otherwise moves identical times across a boundary.
+  return progress < entry && Math.fround(slow.remaining) >= GOOD_STOP_SEC ? Math.fround(slow.arrival) : 0;
+}
+
 // Forecast a stop before entry. Once committed, show the stop itself instead
 // of subtracting the full length of the lane a second time.
 export function playerPitRejoin(pit, race, speed, repairSec, approachSpeed) {
@@ -53,17 +88,10 @@ export function playerPitRejoin(pit, race, speed, repairSec, approachSpeed) {
   if (!lane || pit.onPitAsphalt || race.playerInPits || pit.state === "servicing") return null;
   const length = race.geom.totalLen, dist = race.playerTotalDist;
   const stop = GOOD_STOP_SEC + repairSec;
-  if (path && race.vsc?.active && !race.vsc.ending && !race.sc?.going) {
-    const entry = lane.entryTrackIdx % race.geom.S;
-    const cap = race._vscSpeedAt(entry);
-    const ref = (race.wet ? race.geom.baseWetSpeeds : race.geom.baseDrySpeeds)[entry];
-    const metres = ((path.sIn - dist) % length + length) % length;
-    const arrival = metres / Math.max(10, Math.min(approachSpeed, cap));
-    const remaining = race.sc?.on ? Infinity : race.vsc.remainingSec - arrival;
-    if (remaining > 0 && cap > 0 && cap < ref) {
-      const loss = pitLoss(lane, length, length / speed, path.len, cap / ref, remaining, stop);
-      return pit.computePitLossAndRejoin(dist, length, loss.speed, race.cars, stop, loss.now);
-    }
+  const slow = cautionAtEntry(lane, race, approachSpeed);
+  if (slow) {
+    const loss = pitLoss(lane, length, length / speed, path.len, slow.pace, slow.remaining, stop);
+    return pit.computePitLossAndRejoin(dist, length, loss.speed, race.cars, stop, loss.now);
   }
   return pit.computePitLossAndRejoin(dist, length, speed, race.cars, stop);
 }

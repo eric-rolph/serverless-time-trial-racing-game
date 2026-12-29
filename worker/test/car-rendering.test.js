@@ -470,7 +470,7 @@ describe("AR-01 rendering batches", () => {
     }
   });
 
-  it("updates the steering-wheel OLED in tcam, cockpit, grid, and closeup modes and skips in chase", () => {
+  it("updates the steering-wheel OLED and its thermal readings in visible modes and skips in chase", () => {
     const makeMockCtx = (cv) => ({
       fillStyle: "",
       strokeStyle: "",
@@ -492,10 +492,22 @@ describe("AR-01 rendering batches", () => {
       moveTo: () => {},
       lineTo: () => {},
       arc: () => {},
+      // Also paint the livery when this test runs first with an empty cache.
+      getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      drawImage: () => {},
+      transform: () => {},
+      strokeText: () => {},
+      arcTo: () => {},
+      ellipse: () => {},
+      rect: () => {},
+      clip: () => {},
+      rotate: () => {},
+      quadraticCurveTo: () => {},
+      bezierCurveTo: () => {},
       closePath: () => {},
       fill: () => {},
       stroke: () => {},
-      fillText: () => {},
+      fillText: text => cv.labels?.push(text),
       save: () => {},
       restore: () => {},
       translate: () => {},
@@ -531,6 +543,33 @@ describe("AR-01 rendering batches", () => {
       const beforeChase = oledTex.version;
       car.userData.updateTelemetry({ cameraMode: "chase", speed, rpm: 6800, gear: 4, timeSec: t });
       expect(oledTex.version).toBe(beforeChase);
+
+      // Capture actual OLED text. Tyres arrive FR first, discs FL first.
+      const telemetry = { cameraMode: "cockpit", mfdPage: 1, gear: 3, rpm: 5800, speed: 36,
+        tireTemps: [139, 139, 106, 106], tireCoreC: [72, 71, 135, 135], flatSpots: [1, 1, 0, 0],
+        tireGrip: [.91, .969, .8, 1], brakeTempC: [34.66, 25, 677.8, 1100] };
+      const read = changes => {
+        const labels = oledTex.image.labels = [];
+        t += .1;
+        car.userData.updateTelemetry({ ...telemetry, ...changes, timeSec: t });
+        return labels;
+      };
+      const locked = read({});
+      expect.soft(locked.filter(s => s === "THERMAL GRIP")).toHaveLength(4);
+      expect.soft(locked.filter(s => /^\d+%$/.test(s))).toEqual(["95%", "90%", "100%", "80%"]);
+      expect.soft(locked.filter(s => /^\d+°$/.test(s))).toEqual(["139°", "35°", "139°", "25°", "106°", "678°", "106°", "1100°"]);
+      expect.soft(read({ tireCoreC: [72, 73, 135, 135] })).toContain("CORE 73°C");
+      expect.soft(read({ brakeTempC: 150 }).filter(s => s === "150°")).toHaveLength(4);
+      const invalid = { tireGrip: [null, -1, NaN, Infinity], brakeTempC: [null, -1, NaN, Infinity] };
+      expect.soft(read(invalid).filter(s => s === "—")).toHaveLength(8);
+      expect.soft(read(invalid)).toEqual([]);
+      expect.soft(read({ tireGrip: null, brakeTempC: null })).toEqual([]);
+      expect.soft(read({ brakeTempC: [35, 36, 700, 900] })).toContain("36°");
+      expect.soft(read({ brakeTempC: [35, 37, 700, 900] })).toContain("37°");
+      // Hidden tyre detail must not redraw the race page or mask an alert.
+      expect.soft(read({ mfdPage: 0, brakeTempC: [35, 36, 700, 894] })).not.toContain("BRAKES");
+      expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 894] })).toEqual([]);
+      expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 895] })).toContain("BRAKES");
 
       // Verify procedural cockpit console, plaque, suede, braided line & upright harness pad textures build cleanly
       for (const name of ["left console", "right console", "chassis plaque", "cockpit alcantara", "cockpit braided lines", "left harness pad", "right harness pad"]) {

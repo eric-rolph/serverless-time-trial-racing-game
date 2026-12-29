@@ -1167,6 +1167,7 @@ export class CrowdLife {
     this._reaction = { shock: 0, panicPos: new T.Vector3(0, -9999, 0), panicRadius: 0.01, panicIntensity: 0, wavePhase: 0, waveActive: 0, mournPos: null, mournRadius: 0, mourn: 0 };
     // The place everyone watches can be across the track, far outside the patch that has to clear.
     this._cue = this._reaction.cue = { x: 0, y: 0, z: 0, radius: 0, age: 0, duration: 0, strength: 0, seed: 0, racing: false };
+    this._reaction.watch = { x: 0, y: 0, z: 0, w: 0 };
     this._shock = 0;
     this._panic = 0; this._panicHold = 0; this._panicR = 0.01; this._panicPos = new T.Vector3(0, -9999, 0);
     this._alarmed = false;
@@ -1533,6 +1534,7 @@ export class CrowdLife {
     this._vCooldown.fill(0);
     this._vCount.fill(0);
     this._cue.radius = this._cue.seed = this._cue.age = 0;
+    this._reaction.watch.w = 0;
     this._shock = 0; this._panic = 0; this._panicHold = 0; this._fightPanic = 0;
     this._wavePhase = 0; this._waveActive = 0;
     this._panicPos.set(0, -9999, 0); this._panicR = 0.01; this._alarmed = false;
@@ -3686,6 +3688,13 @@ export class CrowdLife {
         if (glad > 0) { this._rejoice(inc.x, inc.z, glad, 5.5 + this._rand() * 2); this._shock *= 0.3; }
       } else if (inc.t > 1.8 || inc.hurt) want = inc.hurt ? clamp(inc.hurtT / 8 - 0.4, 0.2, 1) : !inc.ok ? (inc.t > 25 ? 0.75 : 1) : 0.4;
     }
+    // Keep the scene distinct from a new impact or a passing car. Its
+    // location survives the brief alarm, until there is news of the driver.
+    const watch = this._reaction.watch;
+    if (inc.on && !inc.ok && inc.t > 4) {
+      watch.x = inc.x; watch.y = inc.y + .6; watch.z = inc.z;
+      watch.w = Math.min(1, (inc.t - 4) * .5);
+    } else watch.w = Math.max(0, watch.w - dt * .65);
     this._stepJoy(dt);
     this.hush += clamp(want - this.hush, (this.joy > 0 ? -2 : -0.9) * dt, 0.8 * dt);
     // Silence runs through the stands from the place itself; after half a minute people begin to sit down

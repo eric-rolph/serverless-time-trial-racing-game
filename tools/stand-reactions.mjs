@@ -156,6 +156,63 @@ export function checkReactions(gl, probe, stand, people, idle) {
   setSeats(heads, 1);
   const mid = aligned(at(heads, 3.5));
 
+  // After the acute cue expires, the director still reports the unresolved
+  // wreck. Hold time fixed across that handoff to isolate any pose jump.
+  const witness = [];
+  for (const level of [-1, 0, 1]) {
+    setSeats(heads, Math.max(0, level));
+    heads.uniform("uCrowdKind", level);
+    heads.uniform("uCrowdCheer", -.9);
+    heads.uniform("uCrowdShock", .32);
+    heads.uniform("uCrowdWatch", -152, .6, 44, 1);
+    const before = at(heads, 12);
+    heads.uniform("uCrowdLook", 0, 0, 0, 0);
+    heads.uniform("uCrowdBeat", 0, 0, 0, 0);
+    const after = heads.sample(12);
+    let arm = 0, hip = 0, head = 0, jumps = 0, min = 1, max = 0;
+    const visitors = new Set(), returns = new Set();
+    for (const i of ids) {
+      const j = i * 4;
+      const lift = Math.abs(after[j+2] - before[j+2]), rise = Math.abs(after[j+3] - before[j+3]);
+      head = Math.max(head, Math.hypot(after[j] - before[j], after[j+1] - before[j+1]));
+      arm = Math.max(arm, lift);
+      hip = Math.max(hip, rise);
+      if (lift > .1 || rise > .02) jumps++;
+    }
+    for (let f = 0; f < 72; f++) {
+      const frame = heads.sample(12 + f * .25), share = aligned(frame);
+      min = Math.min(min, share);
+      max = Math.max(max, share);
+      for (const i of ids) {
+        if (frame[i*4] < -.8) visitors.add(i);
+        else if (frame[i*4] > .45 && visitors.has(i)) returns.add(i);
+      }
+    }
+    heads.uniform("uCrowdWatch", 0, 0, 0, 0);
+    heads.uniform("uCrowdShock", 0);
+    const clear = aligned(heads.sample(32));
+    // A new bank with the passing car on the opposite side. Compare
+    // against the same hush with the wreck beyond sight, then repeat
+    // against ordinary traffic with neither an incident nor a hush.
+    heads.uniform("uCrowdCars[0]", -15, 0, 4, 43);
+    heads.set("iB", ids.flatMap(i => [seed(i+241), seed(i>>2), 6 + i%2, 1]));
+    const different = reference => heads.sample(19).filter((v, i) => v !== reference[i]).length;
+    heads.uniform("uCrowdWatch", 302, 0, 86, 1);
+    const distant = heads.sample(19);
+    heads.uniform("uCrowdWatch", 20, 0, -124, 1);
+    const behind = different(distant);
+    heads.uniform("uCrowdWatch", 112, -8, 90, 1);
+    const mirrored = heads.sample(19);
+    const right = share(i => distant[4*i] < -.45 && mirrored[4*i] > .55);
+    heads.uniform("uCrowdCheer", 0);
+    heads.uniform("uCrowdWatch", 0, 0, 0, 0);
+    const traffic = heads.sample(19);
+    heads.uniform("uCrowdWatch", 20, 0, -124, 1);
+    const unseen = different(traffic);
+    heads.uniform("uCrowdWatch", 0, 0, 0, 0);
+    witness.push({ level, arm, hip, head, jumps, min, max, visitors: visitors.size, returns: returns.size, clear, behind, right, unseen });
+  }
+
   // Under a sustained broadcast cheer tally actual raised arms at the
   // start, crest and tail of a win. Leave the stadium wave switched off.
   setSeats(heads, 0);
@@ -315,6 +372,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }

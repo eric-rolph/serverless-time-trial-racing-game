@@ -1444,13 +1444,16 @@ export class RaceEngineerDirector {
     // --- PRIORITY 3: Safety & Pit-Hold Calls ---
     // Wing loss clears both the current zone offer and the next approach.
     const drsM = Number.isFinite(tel.nextDrsM) ? tel.nextDrsM : 0;
+    const pitWindow = inRace && !inPit && tel.canRepair && (tel.vscActive || tel.scActive) &&
+      tel.totalLaps >= STOP_LAPS && tel.lapsRemaining >= 2 && tel.tireWear > .45 && tel.tireWear <= 1 &&
+      Number.isFinite(tel.pitWindowSec) && tel.pitWindowSec > 0;
     if (this._speaking && this._speakingOrder && (inPit || tel.canRepair === false)) this.cancelSpeech();
     if (this._speaking && ((this._speakingCode === "query_pit" && inPit) ||
         (this._speakingCode === "drs_range" &&
         (!inRace || inPit || tel.neutral || tel.drsActive || !(ct.gapAheadSec < 1) ||
           (!ct.drsEligible && drsM <= 0))) ||
         (this._speakingCode === "defend_behind" && (tel.neutral || inPit || !(ct.gapBehindSec <= .8))) ||
-        (this._speakingCode === "pit_window" && (inPit || !tel.vscActive && !tel.scActive))))
+        (this._speakingCode === "pit_window" && !pitWindow)))
       this.cancelSpeech();
     const cleanAir = inRace && !inPit && speed >= 10 && !tel.neutral && !tel.scActive && !tel.vscActive &&
       !this._inTraffic && tel.playerPos === 1 && ct.gapBehindSec > 1.8 && (tel.raceElapsedSec ?? 0) > 22;
@@ -1590,9 +1593,10 @@ export class RaceEngineerDirector {
       if (ev) return ev;
     }
 
-    const vscCheapStop = inRace && !inPit && (tel.vscActive || tel.scActive) && (tel.tireWear ?? 0) > 0.45 && (tel.lapsRemaining ?? 0) >= 2;
-    if (vscCheapStop && this._mayCall("pit_window", 2, t)) {
-      const ev = this.emit("pit_window", "Caution is out — cheap pit stop window if you want fresh tyres.", ENGINEER_PRIORITY.STRATEGY, t, FOCUSED);
+    // Leave time for the 1.44 s recording and a decision before the fork.
+    // Keep the open-ended safety car forecast within the 25 s VSC horizon.
+    if (pitWindow && tel.pitWindowSec >= 4 && tel.pitWindowSec <= 25 && this._mayCall("pit_window", 2, t)) {
+      const ev = this.emit("pit_window", "A stop could cost less under caution.", ENGINEER_PRIORITY.STRATEGY, t, FOCUSED);
       if (ev) return ev;
     }
 
