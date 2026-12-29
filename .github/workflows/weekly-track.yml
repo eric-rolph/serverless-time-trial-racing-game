@@ -163,6 +163,19 @@ jobs:
         timeout-minutes: 5
         run: node tools/archive_circuit.mjs --next worker/assets/track.bin
 
+      # An older dispatch can acquire a runner after a newer release. The
+      # concurrency group serializes runners but does not guarantee FIFO.
+      # Check as late as possible, before publishing or committing the archive.
+      - name: Check the release still matches main
+        if: steps.seed.outputs.due == 'true' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          tip=$(git ls-remote --exit-code --refs origin refs/heads/main | cut -f1)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "::error::This run was built from an older commit. Deploy the current main branch."
+            exit 1
+          fi
+
       # wrangler runs worker/build.mjs first. KEEP_BUILD_OF: pages that are open
       # now can go on loading parts of the build they came from.
       - name: Deploy referee Worker globally
