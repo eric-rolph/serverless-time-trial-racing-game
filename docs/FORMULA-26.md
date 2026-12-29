@@ -123,7 +123,7 @@ On circuit `76254e5178f0a52f` the dry guide tried 17 setups. Wing 0, 58% front b
 
 ## Event rollover
 
-Use one set of kernel bytes for practice, the browser, the referee and generated laps. Rebuild the response table with `node tools/car_table.mjs` when replacing the kernel. Stage the circuit and matching WASM before bundling.
+Use one set of kernel bytes for practice, the browser, the referee and generated laps. Rebuild both the response table and the dry circuit scoring data in `trackgen/ar01-dry.json` with `node tools/car_table.mjs` when replacing the kernel. Stage the circuit and matching WASM before bundling.
 
 ```sh
 node tools/house_laps.mjs worker/assets/track.bin --wasm worker/assets/sim.wasm

@@ -1,0 +1,26 @@
+{
+  "2": {
+    "checksum": "e242bb33dccd0305",
+    "checks": [
+      "2:400/c2583697f51a591c/3ea6297bf7898068/2469362aab2c51a2/bc52c5cf70c67d33/0/0/0/0/0/0/1/1/1/1/-32.0.4e.j7r.0.0/33.0.-8b.18hd.2.0//",
+      "2:800/3c22e1c58a21ec03/48daef101d0f673f/4c59c90e16715857/16f8c5bffbb06964/0/0/0/0/0/0/1/1/1/1/-5k.0.-1xr.18hy.0.o/3h.0.10.17hr.y.0//"
+    ],
+    "stamp": "2:801/8fa0fceaa5150c3a/4ce15ee2ea6c300f/512c0c7d3adc33cc/834e92965299fcec/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//"
+  },
+  "3": {
+    "checksum": "e242bb33dccd0305",
+    "checks": [
+      "3:400/2ye90s3txxgyk/yaq0fi5mrii0/jxlvpiosz25e/2v3kw8mnqe33n/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-32.0.4e.j7r.0.0/33.0.-8b.18hd.2.0//",
+      "3:800/wx75fzrdlseb/13vvckckzm8fz/15srfz4mlqr13/ckqnfq0p4nl0/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5k.0.-1xr.18hy.0.o/3h.0.10.17hr.y.0//"
+    ],
+    "stamp": "3:801/26mptam6pzyuy/16377xpc45uz3/18fs81z2riyto/1zvvax0kwt7u4/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//"
+  },
+  "4": {
+    "checksum": "26c7d90b1140bb3c",
+    "checks": [
+      "4:400/1n32ezwzsx0hn/1i9f1qwb4dcjp/1t8bachl22uib/0/1.0/1.0//",
+      "4:800/16mk5thjitggl/1s92f4cr99o7r/22rx9w6povgt2/0/1.0/1.0//"
+    ],
+    "stamp": "4:801/297652aku4a2k/1dbog0zliqrzx/b7k7cfrovg95/0/1.0/1.0//"
+  }
+}
