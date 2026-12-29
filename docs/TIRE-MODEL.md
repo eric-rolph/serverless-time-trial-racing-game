@@ -105,13 +105,18 @@ On a clean lap at a good club pace the fronts run at 75 to 95 °C and the rears 
 ## 2b. Compounds, wear and flat spots
 
 `sim_set_compound` picks soft (grip 1.014, life 0.70), medium (1, 1) or hard
-(0.991, 1.55). `sim_set_wear` sets the wear rate, 0 in every ranked lap. A tire
-is worn out (1.0) after 17 MJ of sliding work on medium, sooner when the
-surface is hotter than 110 °C. The loss of grip is
-`0.093 w + 1.6 max(0, w − 0.75)²`: steady at first, steep at the end. A wheel
-that turns slower than a tenth of road speed above 8 m/s grinds a flat spot, full
-after 90 m at the reference load, which costs 3%. `sim_pit_repair` fits a new
-set of the chosen compound at 85 °C.
+(0.984, 1.55). At 1× a medium tire wears out after 17 MJ of sliding work,
+sooner if the surface exceeds 110 °C. Above 8 m/s, a wheel rolling below
+one tenth of its longitudinal road speed accumulates a flat spot. At 1×
+and the 3,500 N reference load it reaches full severity after 90 m of sliding.
+The grip loss for wear `w` and flat severity `f` is
+`0.093 w + 1.6 max(0, w − 0.75)² + 0.03 f`. The flat also reduces the
+radius at the road contact by up to 1.6 mm once per revolution.
+
+`sim_set_wear` scales both forms of damage. Zero stops accumulation and
+ranked runs start with both at zero. See [the lock and recovery checks](TYRE-HISTORY.md)
+for the different race-length settings. `sim_pit_repair` clears both values
+and sets the tread to 85 °C, core to 82 °C and brakes to 250 °C.
 
 ## 3. Steering feedback
 
