@@ -43,6 +43,8 @@ The 310 short event IDs are alternate takes across 81 families. A driver will he
 
 The six MP3s total 1,823,184 bytes. Banks warm serially after interaction. Compact devices start with signals, drive and rotors only. The decoded event cache is capped at 8 MiB on that path and 28 MiB otherwise. Data saver skips this layer. A missing slice leaves existing synthesis in place. A download completing after the event never triggers playback.
 
+When several tyres trigger the same recorded sound in one update, a single attack follows the balance of slip between the two sides. Equal left and right onsets centre the sound, including diagonals. A rear handbrake lock can trigger a chirp without pedal pressure. Recovery counts each recovering tyre equally. These short accents keep their existing cooldowns. The continuous tyre signals still follow each wheel separately.
+
 806 IDs have no direct gameplay route. These include 341 dialogue recordings, 317 effects, 146 loops and two sequences. Time fragments and incident calls need verified context. Sustained loops need a blend and masking check against physical audio.
 
 The 406 optional preview banks total 86,950,878 bytes. Opening the library fetches the index. No preview MP3 is required to start the game. The largest preview request is below 620 KB. Unconfirmed radio situations, repeated alternatives, full sequences and competing layers stay out of automatic playback. The live mixer keeps its procedural paths and loads selected banks independently.

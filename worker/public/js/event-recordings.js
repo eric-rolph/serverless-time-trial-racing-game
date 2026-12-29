@@ -35,6 +35,8 @@ for (const bank of Object.values(EVENTS)) {
 const order = ["signals", "drive", "rotors", "damage", "objects", "stands"];
 const wait = [0, .25, .55, 1.4, 2.3, 3.2];
 const pan = [-.68, .68, -.51, .51];
+// If the voice budget is tight, give a new lock priority over a recovery.
+const wheelSounds = ["lockchirp", "spinstart", "turnchirp", "slidesnap", "recover"];
 
 export class EventRecordings {
   constructor(audio, options = {}) {
@@ -42,6 +44,8 @@ export class EventRecordings {
     this.options = options;
     this.voices = [];
     this.sliding = new Uint8Array(4);
+    this.wheelShots = new Array(4);
+    this.wheelStrength = new Float64Array(4);
     this.next = new Map();
     this.after = new Map();
     this.retry = new Map();
@@ -60,6 +64,7 @@ export class EventRecordings {
     this.voices.length = 0;
     this.after.clear();
     this.sliding.fill(0);
+    this.wheelShots.fill("");
     this.primed = this.braking = this.heavy = this.marble = this.failed = false;
     this.coast = this.cool = 0;
     if (!cancelLoads) return;
@@ -184,22 +189,49 @@ export class EventRecordings {
 
   // Use the same loaded FL/FR/RL/RR samples as the continuous tyre worklet.
   // Ignore initial state, free wheels, ordinary onset and changes within a skid.
-  wheel(i, loaded, lock, lateral, ratio, speed, brake, throttle) {
+  wheel(i, loaded, lock, lateral, ratio, speed, brake, throttle, handbrake = false) {
     if (!this.primed || !loaded || speed < 3) { this.sliding[i] = 0; return; }
-    const ch = this.audio.channels;
     if (this.sliding[i]) {
       if (lock < .08 && lateral < .72 && Math.abs(ratio) < .085) {
         this.sliding[i] = 0;
-        if (speed > 6) this.hit("recover", ch.tires, .12, pan[i], .38);
+        if (speed > 6) {
+          this.wheelShots[i] = "recover";
+          this.wheelStrength[i] = 1;
+        }
       }
       return;
     }
-    const name = brake > .07 && lock > .40 ? "lockchirp" :
+    const name = (brake > .07 || i > 1 && handbrake) && lock > .40 ? "lockchirp" :
       i > 1 && throttle > .30 && ratio > .23 ? "spinstart" :
       lateral > 1.45 ? (i > 1 ? "slidesnap" : "turnchirp") : "";
     if (name) {
       this.sliding[i] = 1;
-      this.hit(name, ch.tires, .15, pan[i], .30);
+      this.wheelShots[i] = name;
+      this.wheelStrength[i] = name === "lockchirp" ? lock : name === "spinstart" ? ratio : lateral;
+    }
+  }
+
+  // Resolve each shared recording before its cooldown starts. Balance the
+  // sides independently of axle width so equally strong diagonals centre.
+  playWheelAttacks() {
+    const shots = this.wheelShots;
+    if (!shots[0] && !shots[1] && !shots[2] && !shots[3]) return;
+    for (let k = 0; k < wheelSounds.length; k++) {
+      const name = wheelSounds[k];
+      let left = 0, right = 0, width = 0;
+      for (let i = 0; i < 4; i++) {
+        if (shots[i] !== name) continue;
+        shots[i] = "";
+        const weight = this.wheelStrength[i];
+        if (i & 1) right += weight;
+        else left += weight;
+        width += weight * Math.abs(pan[i]);
+      }
+      const total = left + right;
+      if (!total) continue;
+      const position = (right - left) / total * (width / total);
+      const recovery = name === "recover";
+      this.hit(name, this.audio.channels.tires, recovery ? .12 : .15, position, recovery ? .38 : .30);
     }
   }
 

@@ -107,8 +107,10 @@ it("reaches every edit from distinct driving, damage, signal and spectator event
     for (let i = 0; i < 4; i++) {
       advance();
       e.wheel(i, true, i === 0 ? .7 : 0, i === 1 || i === 3 ? 1.6 : 0, i === 2 ? .51 : 0, 35, .7, .6);
+      e.playWheelAttacks();
       advance();
       e.wheel(i, true, 0, .45, .04, 33, 0, 0);
+      e.playWheelAttacks();
     }
   }
   for (const name of ["start", "lead", "sector", "pb", "finish", "record", "gasp", "ooh", "dismay", "relief"]) {
@@ -156,14 +158,114 @@ it("uses wheel side and hysteresis, leaves airborne and early grip hints alone",
     advance();
     e.wheel(i, false, 1, 3, 1, 40, 1, 0);
     e.wheel(i, true, .05, .66, .02, 40, .12, 0);
+    e.playWheelAttacks();
     expect(seen.size).toBe(i);
     e.wheel(i, true, .67, .5, -.74, 40, .8, 0);
+    e.playWheelAttacks();
     expect(Math.sign(e.voices.at(-1).pan.pan.value)).toBe(i % 2 ? 1 : -1);
     advance();
     e.wheel(i, true, .67, .5, -.74, 40, .8, 0);
     e.wheel(i, false, 0, 0, 0, 40, 0, 0);
+    e.playWheelAttacks();
     expect(seen.size).toBe(i + 1);
   }
+});
+
+it("balances simultaneous locks by strength before consuming the one-shot cooldown", async () => {
+  const { e, ctx, warm, advance } = fixture();
+  await warm();
+  e.motion(ctx.currentTime, 38, 3, 0, .7, false, false);
+  const lock = (weights, order) => {
+    advance();
+    for (const i of order) {
+      e.wheel(i, true, weights[i], 0, -weights[i], 38, .7, 0);
+    }
+    e.playWheelAttacks();
+    expect(e.voices).toHaveLength(1);
+    const shot = e.voices[0];
+    expect(shot.id).toMatch(/^s_lockchirp_/);
+    expect(shot.first).toBe(ctx.currentTime);
+    expect(shot.level.gain.value).toBe(.15);
+    for (let i = 0; i < 4; ++i) e.wheel(i, false, 0, 0, 0, 38, 0, 0);
+    return shot.pan.pan.value;
+  };
+  for (const order of [[0, 1, 2, 3], [3, 2, 1, 0]]) {
+    for (const pair of [[1, 1, 0, 0], [0, 0, 1, 1], [1, 0, 0, 1], [0, 1, 1, 0], [1, 1, 1, 1]]) {
+      expect(lock(pair, order)).toBe(0);
+    }
+    expect(lock([1, 0, 1, 0], order)).toBeCloseTo(-.595);
+    expect(lock([0, 1, 0, 1], order)).toBeCloseTo(.595);
+    expect(lock([.41, 1, 0, 0], order)).toBeCloseTo(.68 * .59 / 1.41);
+    expect(lock([1, .41, 0, 0], order)).toBeCloseTo(-.68 * .59 / 1.41);
+  }
+});
+
+it("keeps lateral, spin and recovery cues separate and gives locks the last free voice", async () => {
+  const { e, ctx, warm, advance } = fixture(true);
+  await warm();
+  e.motion(ctx.currentTime, 35, 3, 0, .5, false, false);
+  for (let i = 0; i < 4; i++) e.wheel(i, true, 0, i === 3 ? 3.2 : 1.6, 0, 35, 0, 0);
+  e.playWheelAttacks();
+  expect(e.voices.map(v => v.id)).toEqual(["s_turnchirp_1", "s_slidesnap_1"]);
+  expect(e.voices[0].pan.pan.value).toBe(0);
+  expect(e.voices[1].pan.pan.value).toBeCloseTo(.17);
+  advance();
+  for (let i = 0; i < 4; i++) e.wheel(i, true, 0, 0, .03, 35, 0, 0);
+  e.playWheelAttacks();
+  expect(e.voices.map(v => v.id)).toEqual(["s_recover_1"]);
+  expect(e.voices[0].pan.pan.value).toBe(0);
+  advance();
+  for (let i = 2; i < 4; i++) e.wheel(i, true, 0, 0, i === 2 ? .6 : .3, 35, 0, .9);
+  e.playWheelAttacks();
+  expect(e.voices[0].id).toBe("s_spinstart_1");
+  expect(e.voices[0].pan.pan.value).toBeCloseTo(-.17);
+  e.signal("ready");
+  expect(e.voices).toHaveLength(2);
+  e.wheel(2, true, 0, 0, 0, 35, 0, 0);
+  e.wheel(1, true, .8, 0, -.8, 35, 1, 0);
+  e.playWheelAttacks();
+  expect(e.voices.at(-1).id).toBe("s_lockchirp_1");
+});
+
+it("keeps staggered onsets on their own side, never replaying a suppressed or reset shot", async () => {
+  const { e, ctx, warm, advance, seen } = fixture();
+  await warm();
+  e.motion(ctx.currentTime, 35, 3, 0, .5, false, false);
+  const lock = (i, speed = 35) => e.wheel(i, true, .9, 0, -.9, speed, .8, 0);
+  lock(1, 2.9);
+  e.playWheelAttacks();
+  expect(seen.size).toBe(0);
+  lock(1);
+  e.playWheelAttacks();
+  expect(e.voices.at(-1).pan.pan.value).toBeCloseTo(.68);
+  advance(.12);
+  lock(0);
+  e.playWheelAttacks();
+  advance(.25);
+  lock(0);
+  e.playWheelAttacks();
+  expect(seen.size).toBe(1);
+  lock(2);
+  e.playWheelAttacks();
+  expect(e.voices.at(-1).pan.pan.value).toBeCloseTo(-.51);
+  advance();
+  lock(3);
+  e.clear(false);
+  e.playWheelAttacks();
+  expect(seen.size).toBe(2);
+});
+
+it("plays one radio-ducked cue without a stereo panner", async () => {
+  const { a, e, ctx, warm } = fixture();
+  await warm();
+  ctx.createStereoPanner = undefined;
+  a._radioDuckActive = true;
+  e.motion(ctx.currentTime, 35, 3, 0, .5, false, false);
+  for (let i = 0; i < 4; ++i) e.wheel(i, true, 1, 0, -1, 35, .8, 0);
+  e.playWheelAttacks();
+  expect(e.voices).toHaveLength(1);
+  expect(e.voices[0].pan).toBeUndefined();
+  expect(e.voices[0].level.gain.value).toBeCloseTo(.15 * .34);
 });
 
 it("keeps ordinary wall hits procedural and drops duplicate or distant object transients", async () => {
