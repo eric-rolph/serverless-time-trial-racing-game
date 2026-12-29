@@ -197,6 +197,14 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
     assert(r.onset > 0.22 && r.recovery > 2 && r.poses > 8, "vary onset, recovery and gesture across the same row");
     assert(r.chair < 0.6, "spectators using wheelchairs stay seated");
+    for (const w of r.witness) {
+      assert(!w.jumps && w.head < .1 && Number.isFinite(w.arm + w.hip),
+        "the end of the first alarm must not jerk heads, arms or seats");
+      assert(!w.behind && !w.unseen && w.right > .1 && w.right < .75,
+        "check a visible incident from the bank without turning to watch one behind the row");
+      assert(w.min > .12 && w.max < .8 && w.returns > 50 && w.clear < .1,
+        "turn back to the scene at different times, and release it on the all-clear");
+    }
     assert(r.standGap >= 4.4 && r.trackGap >= 4.4 && r.heldDrift < 0.03 && r.upperDeck < 0.01, "clear the flames and stay clear on the same level");
     assert(r.maxStep < 0.12 && r.hidden === 0, "get there on foot without disappearing or jumping to the destination");
     assert(r.cheer[1] > r.cheer[0] && r.cheer[2] > r.cheer[1] && r.cheer[2] < 0.9 && r.cheer[3] < r.cheer[2], "let the cheer build and subside, with some people still watching");

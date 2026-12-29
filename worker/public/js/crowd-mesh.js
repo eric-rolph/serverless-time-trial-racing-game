@@ -767,6 +767,7 @@ uniform float uCrowdNight;
 uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
 uniform vec4 uCrowdMourn;
+uniform vec4 uCrowdWatch;  // unresolved incident, independent of the initial flinch
 uniform vec4 uCrowdGlad;   // x, z, how far, how much: the driver has climbed out unhurt
 uniform vec4 uCrowdZone[2];
 uniform vec4 uCrowdZoneK[2];
@@ -982,6 +983,10 @@ void crowdDrive(float seed, int fl, float scl) {
   float shock = uCrowdLook.w > 0.0 ? clamp(-response.y, 0.0, 1.2) : clamp(uCrowdShock, 0.0, 1.2) * (0.75 + 0.5 * h8);
   shock *= 1.0 - duck;
   shock = max(shock * (1.0 - glad), hush * 0.55 * step(h8, 0.55));
+  // When the short cue expires, lingering silence must not trigger a
+  // second flinch across the entire stand. A fresh alarm still takes over.
+  if (uCrowdLook.w <= 0.0 || uCrowdBeat.z >= 0.0)
+    shock *= 1.0 - smoothstep(0.0, .35, uCrowdWatch.w) * (1.0 - smoothstep(0.0, .11, afraid));
   float still = max(response.x, max(hush, clamp(shock * 1.3, 0.0, 1.0)));
 
   // ---- Stadium wave (main stand)
@@ -1075,6 +1080,20 @@ void crowdDrive(float seed, int fl, float scl) {
     ly = mix(ly, -0.08 + 0.17 * (h6 - 0.5), gSip * 0.94);
     float eat = fract(seed * 53.71) < 0.38 ? 0.13 : -0.04;
     lp = mix(lp, eat + 0.12 * (h2 - 0.5), gSip);
+  }
+  // Glance back at the scene between cars. Use the usual chest/neck
+  // split, without turning away from a meal, a neighbour or an escape.
+  if (uCrowdWatch.w > 0.0 && !holder) {
+    vec3 scene = cRy(uCrowdWatch.xyz - eye - gMove, -bodyYaw);
+    float view = smoothstep(-.15, .23, scene.z / max(1.0, length(scene.xz)))
+               * (1.0 - smoothstep(165.0, 265.0, length(scene)));
+    float cycle = t / (5.4 + 6.4 * h3) + h4 * 6.0;
+    float dwell = .41 + .38 * fract(h2 + floor(cycle) * .618);
+    float glance = smoothstep(0.0, .16, fract(cycle)) * (1.0 - smoothstep(dwell, dwell + .16, fract(cycle)));
+    glance *= uCrowdWatch.w * view * smoothstep(.08, .30, h6) * (1.0 - max(busy, chatWindow))
+            * (1.0 - smoothstep(0.0, .15, max(afraid, shift))) * (1.0 - glad);
+    ly = mix(ly, atan(scene.x, scene.z + .00001) + (h8 - .5) * .09, glance);
+    lp = mix(lp, -atan(scene.y, length(scene.xz) + .5), glance);
   }
   // Even a spectator outside the danger zone sees the crash. Keep watching
   // through the next passing car, then ease back to the race or conversation.
@@ -2800,12 +2819,14 @@ export function createCrowdSystem({
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
   const mourn = { value: new THREE.Vector4(0, 0, 0, 0) }, glad = { value: new THREE.Vector4(0, 0, 100, 0) };
+  const watch = { value: new THREE.Vector4(0, 0, 0, 0) };
   const look = { value: new THREE.Vector4(0, 0, 0, 0) }, beat = { value: V4() }, rates = { value: V4() }, lod = { value: new THREE.Vector4(NEAR_R, MID_R, 150, 0) };
   const uniforms = {
     uCrowdAtlas: { value: crowdAtlas() },
     uWindTime: windUniform, uCrowdFlagPhase: flagPhaseUniform || windUniform, uCrowdCheer: cheerUniform,
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
+    uCrowdWatch: watch,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
     uCrowdHeat: heat, uCrowdHeatInfo: heatInfo, uCrowdHeatN: heatN,
     uCrowdLook: look, uCrowdBeat: beat, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
@@ -3354,6 +3375,11 @@ export function createCrowdSystem({
   function setReaction(r) {
     if (!r) return;
     if (r.shock !== undefined) react.uCrowdShock.value = clampFinite(r.shock, 0, 1.2, react.uCrowdShock.value);
+    if (r.watch) {
+      const { x, y, z, w } = r.watch;
+      if (w > 0 && Number.isFinite(x + y + z + w)) watch.value.set(x, y, z, Math.min(1, w));
+      else watch.value.set(0, 0, 0, 0);
+    }
     if (r.hazards) {
       let n = 0;
       for (let i = 0; i < r.hazards.length && n < MAX_HAZARDS; i++) {
@@ -3477,7 +3503,7 @@ export function createCrowdSystem({
 
   return {
     group,
-    uniforms: { react, cars, carVel, clear, look, beat, heat, heatInfo, heatN },
+    uniforms: { react, cars, carVel, clear, look, beat, watch, heat, heatInfo, heatN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
     bind(shader) {
