@@ -79,7 +79,15 @@ def pack():
                 audio *= min(.083 / mono_rms(audio), .72 / np.max(abs(audio)), 2)
                 audio[:96] *= np.linspace(0, 1, 96)[:, None]
                 audio[-144:] *= np.linspace(1, 0, 144)[:, None]
-                cuts[key] = (offset, len(audio))
+                # This take has an isolated click before "Gap ahead". Keep
+                # the encoded bank and the starts of neighbouring words
+                # fixed. Start playback 220 ms in, still before the breath.
+                skip = 0
+                if key == "v_timing_gap_front":
+                    skip = round(.220 * RATE)
+                    if len(audio) != 61468 or np.max(abs(audio[1440:skip+720])) > .003:
+                        raise ValueError("Recheck the gap call onset before updating this bank")
+                cuts[key] = (offset + skip, len(audio) - skip)
                 chunks.extend([audio, pad])
                 offset += len(audio) + GAP
         buf = encode(np.concatenate(chunks), cuts, bitrate="96k")

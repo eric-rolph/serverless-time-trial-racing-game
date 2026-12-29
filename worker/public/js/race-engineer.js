@@ -505,7 +505,9 @@ export class StrategyAdvisor {
       else if (timing.drsEligible) line += ". Straight mode is available.";
       else line += ".";
 
-      if (Number.isFinite(gapBehind) && (gapBehind <= 2.2 || (behindTrend && tr.behindDeltaPerLap <= -0.08))) {
+      // The driver asked for intervals. Include both readings in the text
+      // even when the rear car is outside the automatic warning range.
+      if (Number.isFinite(gapBehind)) {
         line += ` ${behindCode} is ${gapBehind.toFixed(1)} behind`;
         if (behindTrend && tr.behindDeltaPerLap <= -0.05) {
           line += ` and ${Math.abs(tr.behindDeltaPerLap).toFixed(1)} a lap quicker`;

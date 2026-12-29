@@ -10,6 +10,18 @@ Four individual temperatures take priority over the axle averages when one corne
 
 The 120 optional recordings use six banks totalling 2,005,632 bytes. With full radio enabled after interaction, the 16 kHz decoder retained 21,346,416 bytes in Chrome. The compact path retained 10,692,328 bytes across three banks with 76 cuts. Reduced data and disabled speech skip these recordings. Muting clears the cache. The pinned spotter and strategy orders have their own budget.
 
+## Two cars within earshot
+
+When the driver requests gaps, the caption includes both available intervals. Previously the recording could say “6.5 behind” while the text left that car out. Automatic warnings still require a threat.
+
+A timing report gets 6.8 seconds. For example, a 5.6 second gap ahead and 6.5 behind needed 6.848 seconds of recorded speech. That left the driver with the fallback voice. The same readings now take 6.418 seconds. The 1.4 and 2.3 second pair went from 6.233 to 5.803 seconds. The much longer 24.5 and 23.7 second pair still falls back as a whole.
+
+A click in the original “Gap ahead” take sounded like a second radio opening. The [packer](../tools/pack_advice.py) moves the start past that click without changing any bank bytes or adjacent cuts. Only a report containing both intervals skips the added 26 ms between parts of a number. The [player](../worker/public/js/advice-recordings.js) removes at most 16 ms of quiet tail at these joins after checking both channels. The pauses before the next heading and after complete readings remain. Pit loss, tyre temperatures and single intervals keep their pacing.
+
+The simulated blind review preferred the shorter paired intervals in two rounds. It also preferred the original pit timing. The shorter report is still audibly assembled from separate words. In a follow-up cockpit mix without extra radio tones, the pit and temperature speech buffers matched the old build sample for sample. A physical listener has yet to evaluate these calls.
+
+Run `node tools/advice-check.mjs` to check the shipped speech at both memory budgets. The [cadence tests](../worker/test/advice-recordings-cadence.test.js) exercise both channels and the start and end of each word at 16, 44.1 and 48 kHz.
+
 ## Earlier radio coverage
 
 ## What you can try
