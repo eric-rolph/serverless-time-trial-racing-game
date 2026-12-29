@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { CrowdLife } from "../public/js/crowd-life.js";
+import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
 import { createCrowdSystem } from "../public/js/crowd-mesh.js";
 import { DrawnSolids } from "../public/js/drawn-solids.js";
 
 const dt = 1 / 30;
+const A = CROWD_LIFE_LIMITS.acts;
 function audience({ seed = 137, effects = {}, worldColliders = [], mesh = null } = {}) {
   const ground = () => 0, scene = new THREE.Scene();
   const layout = { sampleGroundHeight: ground, worldColliders };
@@ -31,6 +32,115 @@ function facing(a, at) {
 }
 
 describe("seeing an event together", () => {
+  it("lets pit wall celebrations spread, taper and stop for danger", () => {
+    for (const win of [true, false]) {
+      const { cl, run } = audience();
+      cl._pit = { boxes: [0], playerIdx: 0, bx: 0, bz: 0, by: 0, tx: 1, tz: 0, fx: 0, fz: 1, wallShift: 0, walkwayY: 0, trackYaw: 0 };
+      const wall = () => {
+        const v = cl._vigs[cl._startPitCheer(win)];
+        return Array.from(v.a.subarray(0, v.n), id => cl._actors[id]);
+      };
+      const crew = wall(), starts = new Map(), kinds = new Set();
+      expect(crew.length).toBe(win ? 6 : 3);
+      run(10, t => {
+        for (const a of crew) if (a.act) {
+          if (!starts.has(a)) starts.set(a, t);
+          kinds.add(a.act);
+        }
+      });
+      expect(starts.size).toBe(crew.length);
+      expect(Math.max(...starts.values()) - Math.min(...starts.values())).toBeGreaterThan(.25);
+      if (win) expect(kinds.size).toBeGreaterThanOrEqual(3);
+      else expect([...kinds]).toEqual([A.CLAP]);
+      expect(crew.every(a => a.posed && !a.act)).toBe(true);
+      run(13);
+      const interrupted = wall();
+      run(1.5);
+      expect(interrupted.some(a => a.act)).toBe(true);
+      if (win) cl.notify("crash", { level: 1, pos: { x: 0, y: 0, z: 50 } });
+      else cl.notify("caution", { on: true });
+      run(.1);
+      expect(interrupted.every(a => a.active && !a.act)).toBe(true);
+      if (!win) cl.notify("caution", { on: false });
+      run(2);
+      expect(interrupted.every(a => !a.act)).toBe(true);
+    }
+  });
+
+  it("lets a pass for the lead continue while a crash takes priority", () => {
+    const { cl, fans, run } = audience(), row = fans();
+    run(.2);
+    cl.notify("overtake", { toP1: true });
+    run(.7);
+    const { age, seed, duration } = cl._cue;
+    const active = row.filter(a => a.reactT > .5).map(a => [a, a.react, a.reactT]);
+    expect(active.length).toBeGreaterThan(3);
+    cl.notify("lead_change", { playerLeads: true });
+    expect(cl._cue).toMatchObject({ age, seed });
+    expect(cl._cue.duration).toBeGreaterThan(duration);
+    for (const [a, act, remaining] of active) expect(a).toMatchObject({ react: act, reactT: remaining, reply: 0 });
+    cl.notify("crash", { level: 1, pos: { x: 0, y: 0, z: 60 } });
+    expect(cl._cue.strength).toBeLessThan(0);
+    expect(cl._cue.seed).not.toBe(seed);
+    expect(row.every(a => a.gazeT > 0)).toBe(true);
+  });
+
+  it("keeps a phone in its owner's hand and leaves occupied spectators alone", () => {
+    const { cl, fans, run } = audience(), row = fans();
+    run(.2);
+    const [speaker, seated, walker, other, carrier, photographer, phone, occupied] = row;
+    const carryKid = 35, photog = 6, cupProp = 3, phoneProp = 2, right = 1;
+    speaker.act = A.TALK; seated.act = A.SIT; walker.moving = true; carrier.act = carryKid; photographer.role = photog;
+    cl._allocProp(cupProp, other.i, right);
+    cl._allocProp(phoneProp, phone.i, right);
+    const kinds = new Set();
+    let recorded = false, seatedCheer = false;
+    for (let i = 0; i < 10; i++) {
+      cl._cue.radius = 0;
+      for (const a of row) a.reply = a.react = a.reactT = 0;
+      cl.notify("lights_out");
+      for (const a of [speaker, walker, other, carrier, photographer]) expect(a.reply || a.react).toBe(0);
+      expect([0, A.SIT_CHEER]).toContain(seated.reply || seated.react);
+      expect([0, A.PHONE]).toContain(phone.reply || phone.react);
+      recorded ||= (phone.reply || phone.react) === A.PHONE;
+      seatedCheer ||= (seated.reply || seated.react) === A.SIT_CHEER;
+      for (const a of row.slice(7)) if (a.reply || a.react) kinds.add(a.reply || a.react);
+    }
+    expect(kinds.size).toBeGreaterThanOrEqual(4);
+    expect(kinds.has(A.PHONE)).toBe(false);
+    expect(recorded && seatedCheer).toBe(true);
+    occupied.react = 0;
+    cl._respond(occupied, A.CHEER, .2, 1, 0, true);
+    occupied.act = A.TALK; // starts talking during the wait
+    cl._join(occupied);
+    expect(occupied.react).toBe(0);
+  });
+
+  it("starts and finishes individual shots instead of lifting the whole group at once", () => {
+    const { cl, run, add } = audience();
+    run(.2);
+    const v = cl._vigs[0];
+    v.n = 4; v.f[0] = 25; v.f[1] = -1;
+    const group = Array.from({ length: 4 }, (_, i) => {
+      const a = add(i, 0);
+      v.a[i] = a.i; a.vig = v.i;
+      cl._allocProp(2, a.i, 1);
+      return a;
+    });
+    cl._carSpeed = 25;
+    const shot = group.map(() => []);
+    for (let i = 0; i < 240; i++) {
+      v.total += dt;
+      cl._tPhones(v, dt);
+      group.forEach((a, k) => { if (a.act === A.PHONE) shot[k].push(i); });
+    }
+    const filming = shot.filter(x => x.length);
+    expect(filming.length).toBeGreaterThan(1);
+    expect(new Set(filming.map(x => x[0])).size).toBeGreaterThan(1);
+    expect(new Set(filming.map(x => x.at(-1))).size).toBeGreaterThan(1);
+    expect(group.every(a => a.act === A.PHONE_LOW)).toBe(true);
+  });
+
   it("staggers actual first gestures, intensity, pose choices and recovery, repeatably", () => {
     function sample() {
       const r = audience(), fans = r.fans();

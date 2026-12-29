@@ -168,6 +168,33 @@ export function checkReactions(gl, probe, stand, people, idle) {
   }
   const cheer = [0.1, 0.8, 1.9, 5].map(lifted);
 
+  // Everyone starts on a seat. Follow the same hips as the field gets
+  // going, including a broadcast outside the local reaction radius.
+  heads.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4, 1]));
+  function terrace(local, level) {
+    heads.uniform("uCrowdLook", 0, 0.6, 28, local ? 230 : 0);
+    const moved = new Set(), watching = new Set(ids), arms = new Set();
+    let together = 0, crest = 0;
+    for (let frame = 0; frame <= 42; frame++) {
+      const t = frame / 10;
+      heads.uniform("uCrowdBeat", t, 5, 1.1, 0.618);
+      heads.uniform("uCrowdCars[0]", 0, 0, 13, Math.min(33, t * 15));
+      heads.uniform("uCrowdCheer", Math.min(level, t * 2));
+      const pose = heads.sample(t), previous = moved.size;
+      let standing = 0;
+      for (const i of ids) {
+        const hip = pose[4*i+3];
+        if (hip > 0.56) watching.delete(i);
+        if (hip > 0.70) { moved.add(i); standing++; }
+        if (pose[4*i+2] > 1.4) arms.add(i);
+      }
+      together = Math.max(together, moved.size - previous);
+      crest = Math.max(crest, standing);
+    }
+    return { local, level, seats: n, together, crest, watching: watching.size, arms: arms.size };
+  }
+  const terraces = [terrace(true, 1.15), terrace(false, 1.15), terrace(true, 0), terrace(false, 1.45)];
+
   const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
     vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
   `, n);
@@ -288,6 +315,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }

@@ -1,5 +1,8 @@
 // Each cut is [start, length] in stereo frames at 48 kHz, including only the playable part of loops.
 export const FIELD = {
+  ovation: { bytes: 96813, frames: 288000, clips: {
+    s_ovation_win: [0, 288000],
+  } },
   turnstiles: { bytes: 255789, frames: 508597, clips: {
     l_hillside_a: [2400, 278810],
     l_fencecrowd_a: [287546, 218651],

@@ -652,6 +652,8 @@ vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
   vec4 own = fract(seed * vec4(47.71, 23.63, 39.23, 53.87) + cue.w * vec4(5.39, 7.81, 4.17, 3.43));
   bool alarm = cue.z < 0.0;
   float wait = 0.04 + d / 315.0 + (alarm ? 0.27 : 0.48) * group + (alarm ? 0.23 : 0.39) * own.x;
+  // Some look to their friends before joining in. Leave danger cues alone.
+  if (cue.z > 0.0) wait += 0.86 * own.x * own.x;
   float age = cue.x - wait, hold = cue.y * (0.60 + 0.41 * own.y + 0.13 * group - 0.13 * far);
   float near = 1.0 - smoothstep(0.72, 1.0, far);
   float see = near * smoothstep(0.0, 0.23 + 0.16 * own.z, age) * (1.0 - smoothstep(hold, hold + 0.72, age));
@@ -672,7 +674,7 @@ vec4 crowdResponse(vec3 at, float seed, float friends, out vec3 action) {
   float pulse = hands * effort * (cue.z == 0.0 ? -0.49 : cue.z);
   // The broadcast cheer can last longer than this person's burst. Some
   // neighbours keep watching, while their friends are still on their feet.
-  float support = 0.19 + 0.81 * smoothstep(0.17, 0.60, 0.50 * (1.0 - group) + 0.64 * own.z - 0.20 * far);
+  float support = smoothstep(0.23, 0.66, 0.50 * (1.0 - group) + 0.64 * own.z - 0.20 * far);
   if (cue.z > 0.0) pulse *= support;
   float join = mix(0.13, support, hands);
   join = mix(join, 1.0, smoothstep(hold + 0.7, hold + 2.2, age));
@@ -831,7 +833,20 @@ void crowdDrive(float seed, int fl, float scl) {
   float h5 = fract(seed * 131.7), h6 = fract(seed * 171.3), h7 = fract(seed * 211.9), h8 = fract(seed * 257.3);
   vec3 timing;
   vec4 response = crowdResponse(wp, seed, holder ? seed : iB.y, timing);
-  float cheer = max(max(uCrowdCheer, 0.0) * response.z, response.y), hush = clamp(-uCrowdCheer, 0.0, 1.0);
+  // The broadcast reaches the whole circuit, including seats outside a
+  // local cue. Give each person a resting interval and an appetite for
+  // joining in. The two banner carriers still share the same beat.
+  float interest = holder ? 1.0 : smoothstep(0.10, 0.52, fract(seed * 311.7));
+  bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
+             && fract(seed * 59.83) < .32;
+  float interval = fract(t / (4.0 + 4.0 * h3) + h7 * 5.0);
+  float burst = smoothstep(0.0, .20, interval) * (1.0 - smoothstep(.58 + .18 * h8, 1.0, interval));
+  // A phone operator already has a framing window below. A second
+  // rising envelope here would accelerate the handset through the lift.
+  float broadcast = max(uCrowdCheer, 0.0) * response.z;
+  if (mobile) broadcast *= .82;
+  else if (!holder) broadcast *= .20 + .80 * burst;
+  float cheer = max(broadcast, response.y) * interest, hush = clamp(-uCrowdCheer, 0.0, 1.0);
   // Somebody has been badly hurt: silence spreads from there, and after a while people sit down.
   float mourn = clamp(uCrowdMourn.w, 0.0, 1.0) * (1.0 - smoothstep(uCrowdMourn.z - 16.0, uCrowdMourn.z, distance(wp.xz, uCrowdMourn.xy) + 12.0 * h5));
   hush = max(hush, mourn); cheer *= 1.0 - mourn;
@@ -986,8 +1001,6 @@ void crowdDrive(float seed, int fl, float scl) {
     * (1.0 - smoothstep(0.927 - 0.023 * h8, 1.0 - 0.023 * h8, cf));
   // The case belongs to one person, including the quiet moments
   // between checking times and looking up to watch a passing car.
-  bool mobile = (fl & ${F.CUP | F.KID | F.FLAG | F.BANNER | F.UMBRELLA | F.SMASHED}) == 0
-             && fract(seed * 59.83) < .32;
   float busy = mobile ? step(eh, .51) * env : 0.0;
   float up = passing * step(0.36, fract(eh * 91.3)), quiet = (1.0 - clamp(cheer * 1.3, 0.0, 1.0)) * (1.0 - still) * (1.0 - afraid) * (1.0 - wave);
   // The eyes move first. Use the slower hand clock for lowering a
@@ -1025,11 +1038,14 @@ void crowdDrive(float seed, int fl, float scl) {
   // ---- Excitement
   float party = uFlagMode > 2.5 && uFlagMode < 3.5 ? 0.35 * response.z : 0.0, yellow = uFlagMode > 3.5 ? 0.25 : uFlagMode > 1.5 && uFlagMode < 2.5 ? 0.5 : 1.0;
   yellow = max(yellow, glad);
-  float excite = (passing * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)) * (1.0 - 0.6 * max(busy, chatWindow)) + cheer * 0.95 + party) * (1.0 - still) * (1.0 - afraid) * yellow;
+  // Seeing a car, hearing the crowd and seeing the flag can describe
+  // the same pass. Adding them used to get entire rows out of their seats.
+  float follow = passing * interest * (1.0 - 0.6 * max(busy, chatWindow));
+  float excite = max(follow * (0.52 + 0.10 * sin(t * 0.21 + h5 * 6.3)), max(cheer * 0.95, party * interest * burst)) * (1.0 - still) * (1.0 - afraid) * yellow;
   float act = smoothstep(0.26 + 0.56 * h5, 0.46 + 0.56 * h5, excite);
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
   float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
-  seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, passing * .55 * yellow * (1.0 - still) + cheer * .85));
+  seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, max(follow * .55 * yellow * (1.0 - still), cheer * .85)));
   seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
   seatRise = max(seatRise, max(alarmRise, 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));

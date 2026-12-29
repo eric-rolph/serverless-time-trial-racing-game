@@ -804,6 +804,8 @@ export class RaceEngineerDirector {
     this._lastExternalText = "";
     this._lastExternalTime = -999;
     this._lastUpdateTime = -1;
+    this._afterFlag = false;
+    this._flagPlace = this._flagTime = 0;
     this._boxConfirmed = false;
     this._lockupCount = 0;
     this.strategy.reset();
@@ -925,11 +927,12 @@ export class RaceEngineerDirector {
 
   setMuted(muted) {
     this.muted = Boolean(muted);
-    if (this.muted) this.cancelSpeech();
+    if (this.muted) { this._flagPlace = 0; this.cancelSpeech(); }
   }
 
   setStill(still) {
     if (still && !this.still) {
+      this._flagPlace = 0;
       this._damageHold = 0;
       this.cancelSpeech();
     }
@@ -1251,8 +1254,39 @@ export class RaceEngineerDirector {
     return this.emit(code, msg, prio, t, click);
   }
 
+  // The race can continue for other drivers. Stop giving the finisher
+  // race-pace instructions, but keep traffic and safety warnings available.
+  takeFlag(place, timeSec) {
+    if (this._afterFlag && place > 0) return;
+    this._afterFlag = true;
+    this._flagTime = timeSec;
+    this._flagPlace = Number.isInteger(place) && place > 0 && !this.still && !this.muted && this.enabled ? place : 0;
+    if (this._speaking && this._speakingPriority < ENGINEER_PRIORITY.PIT) this.cancelSpeech();
+  }
+
+  _finishCall(t, tel) {
+    // Leave the first swell to the stand. A late transmission is worse
+    // than none, particularly when a flag or safety call took its place.
+    const age = t - this._flagTime;
+    if (tel.finishUnsafe || tel.neutral || tel.scActive || tel.vscActive || tel.inPit || tel.unsafeReleaseHold) {
+      this._flagPlace = 0;
+      if (this._speaking && (this._speakingCode === "win" || this._speakingCode === "podium" || this._speakingCode === "finish"))
+        this.cancelSpeech();
+    }
+    const place = this._flagPlace;
+    if (!place || age < 3.2) return null;
+    this._flagPlace = 0;
+    if (age > 5 || this._speaking || this.still || this.muted || !tel.inRace) return null;
+    const category = place === 1 ? "win" : place <= 3 ? "podium" : "finish";
+    const msg = place === 1 ? "We've won it! You absolute star!" :
+      place <= 3 ? "We're on the podium! Brilliant drive." : "That's the flag. Well done.";
+    return this.emit(category, msg, ENGINEER_PRIORITY.PACE, t, {
+      bypassCooldown: true, emotion: place <= 3 ? "excited" : "calm", role: "engineer",
+    });
+  }
+
   notifySector(sectorIdx, state, timeSec = 0) {
-    if (!this.enabled || state !== 3) return null;
+    if (!this.enabled || this._afterFlag || state !== 3) return null;
     const n = (sectorIdx | 0) + 1;
     if (n < 1 || n > 3) return null;
     const msg = this._pickPhrase([
@@ -1422,6 +1456,7 @@ export class RaceEngineerDirector {
       if (this._speaking && this._speakingCode === "clean_air") this.cancelSpeech();
     }
     if (tel.unsafeReleaseHold) {
+      this._flagPlace = 0;
       this._damageHold = 0;
       if (!this._unsafeHoldLatched) {
         this._unsafeHoldLatched = true;
@@ -1432,6 +1467,7 @@ export class RaceEngineerDirector {
     if (this._unsafeHoldLatched && this._speaking && this._speakingCode === "unsafe_hold") this.cancelSpeech();
     this._unsafeHoldLatched = false;
 
+    if (this._afterFlag) return this._finishCall(t, tel);
     const frontDmg = ct.frontWingDamage;
     const totalDmg = ct.damage;
     const partFlags = Number.isFinite(tel.partFlags) ? tel.partFlags : 0;

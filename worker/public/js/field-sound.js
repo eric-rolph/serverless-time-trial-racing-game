@@ -1,5 +1,4 @@
-// The same world coordinates are used for live racing and replays. One mono
-// emitter per recording avoids panning an already-wide stereo image twice.
+// Live racing and replay use the same world coordinates.
 export const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
 export const inside = camera => camera === "cockpit" || camera === "helmet";
 export function side(ear, x, y, z, distance) {
@@ -7,12 +6,14 @@ export function side(ear, x, y, z, distance) {
 }
 
 export class FieldVoice {
-  constructor(ctx, dest, clip, { loop = false, delay = 0, offset = 0, rate = 1, highpass = 0, presence = null } = {}) {
+  constructor(ctx, dest, clip, { loop = false, delay = 0, offset = 0, rate = 1, highpass = 0, presence = null, stereo = false } = {}) {
     const src = this.source = ctx.createBufferSource();
-    const mono = this.level = ctx.createGain();
-    mono.channelCount = 1;
-    mono.channelCountMode = "explicit";
-    mono.gain.value = 0;
+    const input = this.level = ctx.createGain();
+    // A stand can span much of the view. A single tyre, driver or spectator
+    // is still a point source, even when the recording happens to be stereo.
+    input.channelCount = stereo ? 2 : 1;
+    input.channelCountMode = "explicit";
+    input.gain.value = 0;
     src.buffer = clip.buffer;
     src.playbackRate.value = rate;
     this.id = clip.id;
@@ -21,8 +22,8 @@ export class FieldVoice {
     this.cut = ctx.createBiquadFilter();
     this.cut.type = "lowpass";
     this.cut.Q.value = .66;
-    src.connect(mono);
-    let signal = mono;
+    src.connect(input);
+    let signal = input;
     if (highpass) {
       const hp = ctx.createBiquadFilter();
       hp.type = "highpass";
@@ -46,7 +47,7 @@ export class FieldVoice {
     src.onended = () => {
       this.on = false;
       src.disconnect();
-      mono.disconnect();
+      input.disconnect();
       this.cut.disconnect();
       this.pan?.disconnect();
     };

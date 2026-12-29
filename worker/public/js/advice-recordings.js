@@ -13,6 +13,9 @@ const calls = {
   drs_range: ["v_stint_gap_wing", "v_stint_gap_wing_b"],
   purple_sector: ["v_engineer_sector_best", "v_stint_sector_b"],
   clean_air: ["v_stint_leader_c"],
+  win: ["v_stint_win_b", "v_stint_win_c"],
+  podium: ["v_stint_top_three"],
+  finish: ["v_stint_finish"],
   tires_ready: ["v_tyre_engineer_warm_a"],
 };
 const control = {
@@ -76,9 +79,9 @@ export class AdviceRecordings {
       });
       this.compact = compact;
     }
-    for (const key of ["values", "readouts", "lane", "rubber", "alerts", "pace"]) {
+    for (const key of ["values", "readouts", "lane", "rubber", "alerts", "pace", "finish"]) {
       if (this.compact && (key === "rubber" || key === "alerts" || key === "pace")) break;
-      if (key === "pace" && !library.race) continue;
+      if ((key === "pace" || key === "finish") && !library.race) continue;
       this.banks.warm(key);
     }
   }

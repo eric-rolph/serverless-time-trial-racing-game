@@ -79,7 +79,7 @@ try {
     }, { compact, audition: !!process.argv[2] && !compact });
     const { clips, ...metrics } = report;
     console.log(JSON.stringify(metrics));
-    assert.equal(metrics.count, compact ? 76 : 120);
+    assert.equal(metrics.count, compact ? 76 : 124);
     assert.ok(metrics.resident > 0 && metrics.resident <= (compact ? 11 : 22) * 1048576);
     assert.equal(metrics.released, 0);
     for (const [i, encoded] of clips.entries())

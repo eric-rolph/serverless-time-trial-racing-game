@@ -54,6 +54,10 @@ const ORDERS = {
 // Only replace a whole caption when the take conveys the entire call.
 // Live gaps, repairs and the direction of a warning stay in the director's text.
 const CAPTIONS = {
+  v_stint_win_b: { source: "engineer", text: "We've won it! You absolute star!" },
+  v_stint_win_c: { source: "engineer", text: "Yes! That's ours! What a drive!" },
+  v_stint_top_three: { source: "engineer", text: "We're on the podium! Brilliant drive." },
+  v_stint_finish: { source: "engineer", text: "That's the flag. Well done." },
   v_strategy_box_soft: { source: "pit-wall", text: "Box this lap. We're fitting softs." },
   v_strategy_box_medium: { source: "pit-wall", text: "Box this lap. Mediums going on." },
   v_strategy_box_hard: { source: "pit-wall", text: "Box this lap. We're going to hards." },

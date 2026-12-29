@@ -690,6 +690,8 @@ export class AIRaceManager {
     this.playerLapStartMs = 0;
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.victoryLap = false;
+    this._victoryStart = 0;
     this._lapHadVsc = false;
     this._lastLapMs = 0;
     this.lastPlayerLapClean = false;
@@ -1345,6 +1347,8 @@ export class AIRaceManager {
     this.playerLapStartMs = 0;
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.victoryLap = false;
+    this._victoryStart = 0;
     this.playerOut = this.playerCarLeft = false;
     this._playerIdle = 0;
     this._peaceSec = 0;     // s in which nobody starts an attack on the player
@@ -2220,6 +2224,8 @@ export class AIRaceManager {
     this.playerSectorStates.fill(0);
     this.playerBestLapMs = null;
     this.playerFinishTimeMs = null;
+    this.victoryLap = false;
+    this._victoryStart = 0;
     this.playerOut = this.playerCarLeft = false;
     this._playerIdle = 0;
     this.playerLap = 1;
@@ -2509,12 +2515,28 @@ export class AIRaceManager {
     this.onPlayerFlag({ place: row.pos, timeMs: this.playerFinishTimeMs, lapMs, lapsDown: row.lapsDown, lap, standings });
   }
 
+  /** Extend the ordinary run-off only for a confirmed local winner.
+   * A time penalty can still move an unfinished rival ahead at the line. */
+  startVictoryLap() {
+    if (this.phase !== "cooldown" || this.victoryLap || this._alone || this.playerCarTaken ||
+        this.vsc.active || this.sc.on || this.playerInPits) return false;
+    const winner = this.getStandings()[0];
+    if (!winner?.isPlayer || !winner.finished || winner.retired || winner.penaltySec > 0 ||
+        winner.lapsDone !== this.totalLaps) return false;
+    this.victoryLap = true;
+    this._victoryStart = this.playerTotalDist;
+    // Leave room for a gentle lap, with a limit for a car going in circles.
+    this._holdSec = Math.max(150, Math.min(480, this._lastLapMs * .003));
+    return true;
+  }
+
   /** Ends the time after the flag at once, for a player who wants his result. */
   endCooldown() {
     if (this.phase === "cooldown" || this.phase === "red") this._endRace();
   }
 
   _endRace(lapMs = this._lastLapMs ?? 0) {
+    this.victoryLap = false;
     if (!this._redRows) this._driveHome();
     const red = Boolean(this._redRows);
     this.phase = "finished";
@@ -2581,6 +2603,7 @@ export class AIRaceManager {
     if (!this.active || (this.phase !== "racing" && this.phase !== "cooldown")) return false;
     this._redRows = this.getStandings().map((r) => ({ ...r, finished: !r.retired, sectorStates: r.sectorStates.slice() }));
     this.phase = "red";
+    this.victoryLap = false;
     this._holdSec = holdSec;
     this._resetVsc(true);
     this._resetSpotter();
@@ -2935,7 +2958,13 @@ export class AIRaceManager {
       if (this.playerOutLapTimer > 0) this.playerOutLapTimer = Math.max(0, this.playerOutLapTimer - dt);
       this.playerTotalDist += dsPlayer;
       const frac = wrapS(pProj.s, this.geom.totalLen) / this.geom.totalLen;
-      if (dsPlayer > 0 && dsPlayer < 60) {
+      if (this.victoryLap && !this._alone && dsPlayer > 0 && dsPlayer < 60 &&
+          this.playerPrevProgress > .8 && frac < .2 &&
+          this.playerTotalDist - this._victoryStart > .9 * this.geom.totalLen) {
+        this._endRace();
+        return;
+      }
+      if (this.phase === "racing" && dsPlayer > 0 && dsPlayer < 60) {
         if (prevS < this._sectorS0 && pProj.s >= this._sectorS0) this._playerSector(0, this.raceElapsedMs);
         else if (prevS < this._sectorS1 && pProj.s >= this._sectorS1) this._playerSector(1, this.raceElapsedMs);
       }
