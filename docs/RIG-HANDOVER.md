@@ -44,3 +44,18 @@ These tests exercise the command path with injected readings. They cannot
 measure physical input lag, actual force feedback, driving feel or how often
 players encounter this handover. Repeat on real hardware and check the
 display and force release through disconnect and reconnect.
+
+## Repeat on a built race
+
+Run `node tools/rig-handover-check.mjs PORT app-HASH.js` through the GPU
+queue against a built local practice server. Supply the exact bundle name.
+[The check](../tools/rig-handover-check.mjs) starts eighth, holds the gamepad
+accelerator, coasts on the idle wheel for a second, then steers right.
+It disconnects the virtual wheel while braking and reconnects it for
+another second of coasting. A left turn and a return to the right test both
+directions. No physical controller is polled.
+
+On loopback the observer reads every quantized input to the car. The
+`--live` option in place of the port uses a private, read-only browser and
+examines the local race replay. This lower sampling rate can miss brief
+pedal pulses. The values represent commands before the hydraulic response.
