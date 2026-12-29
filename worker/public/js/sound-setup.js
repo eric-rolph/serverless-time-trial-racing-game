@@ -33,7 +33,7 @@ function choiceRow(id, text, options) {
  * The sound page. `radio(mode, speaks, writes)`, when given, is told how the radio is to be heard, now and with every
  * change; the page then offers the choice in place of the on and off switch. `radioMode` is what an older save means.
  */
-export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text", silence = null, score = null } = {}) {
+export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text", silence = null, score = null, wet = false } = {}) {
   let demo, frame, music = null, musicAsked = false, touched = false;
   const prefs = {music: true, replayMusic: false, ui: true, listening: "headphones", radio: radioMode};
   // The page may have room for the newer rows or not
@@ -116,8 +116,10 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   reflect();
 
   sound.replayMusic = prefs.replayMusic;
-  const wanted = () => prefs.music && !demo && touched && !sound.muted &&
+  const musicHint = $("musicHint");
+  const audible = () => prefs.music && !demo && !sound.muted &&
     sound.mix.master > 0 && sound.mix.music > 0;
+  const wanted = () => touched && audible();
   // A vocal only plays while the driver keeps this panel open at the
   // main menu. Closing it or starting a session cancels a pending fetch.
   const credits = $("scoreCredits"), play = $("playCredits"), status = $("creditStatus");
@@ -163,6 +165,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     sound.musicOn = music.setScene(preview ? "credits" : sound.score, active, score?.run, sound.scene === "replay" && prefs.replayMusic);
   }
   async function playMusic() {
+    if (musicHint) musicHint.hidden = touched || sound.score !== "menu" || !audible() || typeof AudioContext === "undefined";
     if (music) return selectMusic();
     creditState();
     if (!wanted() || musicAsked || sound.score === "drive" || sound.score === "incident") return;
@@ -176,7 +179,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
         const worklet = new Music(sound.ctx, sound.musicOut);
         if (await worklet.load()) synth = worklet;
       } catch { /* Decoded recordings can play without an AudioWorklet. */ }
-      music = new RecordedScore(sound.ctx, sound.musicOut, synth, { ended: finished });
+      music = new RecordedScore(sound.ctx, sound.musicOut, synth, { ended: finished, wet });
       selectMusic();
     } catch { /* A failed audio context leaves the rest of the game usable. */ }
     finally {

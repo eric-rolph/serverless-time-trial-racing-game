@@ -5,7 +5,7 @@ import { Aftermath } from "../public/js/aftermath.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function rig({ sampleRate = 48000, read, decode } = {}) {
+function rig({ sampleRate = 48000, read, decode, wet = false } = {}) {
   const source = [];
   const param = () => ({ value: 0, cancelAndHoldAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() });
   const node = () => ({ connect(next) { return next; }, disconnect: vi.fn() });
@@ -22,7 +22,7 @@ function rig({ sampleRate = 48000, read, decode } = {}) {
   };
   const synth = { setScene: vi.fn() }, ended = vi.fn();
   const load = vi.fn(read ?? (async path => ({ ok: true, arrayBuffer: async () => path })));
-  const player = new RecordedScore(ctx, {}, synth, { read: load, ended });
+  const player = new RecordedScore(ctx, {}, synth, { read: load, ended, wet });
   const cue = async (scene, enabled) => {
     player.setScene(scene, enabled);
     await player.serial;
@@ -31,6 +31,85 @@ function rig({ sampleRate = 48000, read, decode } = {}) {
 }
 
 describe("the original score", () => {
+  it("starts one restrained wet loop on the first menu and keeps it through setup", async () => {
+    const { cue, load, player, source } = rig({ wet: true });
+    await cue("menu", false);
+    expect(load).not.toHaveBeenCalled();
+    await cue("menu");
+    const voice = player.voice;
+    expect(voice.path).toBe("/score/rain.mp3");
+    expect(voice.source.loop).toBe(true);
+    expect(voice.gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(.68, 2.34);
+    for (const scene of ["setup", "circuits", "briefing", "menu"]) {
+      await cue(scene);
+      expect(player.voice).toBe(voice);
+    }
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(source).toHaveLength(1);
+    await cue("credits");
+    expect(player.voice.path).toBe("/score/credits.mp3");
+    await cue("drive");
+    expect(player.voice).toBeNull();
+    for (const scene of ["victory", "results", "retirement"]) {
+      await cue(scene);
+      expect(player.voice.path).toBe(scene === "results" ? "/score/classified.mp3" : "/score/win.mp3");
+    }
+  });
+
+  it("keeps a wet menu distinct from a finished film and resumes only a healthy film", async () => {
+    const { player, ctx, load } = rig({ wet: true });
+    const score = new SessionScore(), after = new Aftermath();
+    const enter = async (scene, replay = false) => {
+      player.setScene(scene, true, score.run, replay);
+      await player.serial;
+    };
+    await enter("setup");
+    expect(player.voice.path).toBe("/score/rain.mp3");
+    ctx.currentTime += 5;
+    for (const scene of [score.cue("grid", after, null, false, 1), "drive", "replay"]) {
+      await enter(scene);
+      expect(player.voice).toBeNull();
+      expect(player.film).toBeNull();
+    }
+    expect(load).toHaveBeenCalledTimes(1);
+    score.finish(false);
+    const film = (rate, tv = true) => score.cue("replay", after, null, false, 0, false,
+      score.cinematic({ playing: true, rate }, tv, true));
+    await enter(film(1), true);
+    expect(player.voice.path).toBe("/score/rain.mp3");
+    expect(player.voice.source.start).toHaveBeenCalledWith(7, 0);
+    ctx.currentTime += 4;
+    await enter(film(.5), true);
+    expect(player.voice).toBeNull();
+    await enter(film(1, false), true);
+    ctx.currentTime += 8;
+    await enter(film(1), true);
+    expect(player.voice.source.start).toHaveBeenCalledWith(19, 4);
+    expect(load).toHaveBeenCalledTimes(2);
+    after.out.red = true;
+    await enter(film(1), true);
+    expect(player.voice).toBeNull();
+    expect(player.film).toBeNull();
+  });
+
+  it("cannot revive a pending wet loop after mute or an incident", async () => {
+    for (const incident of [false, true]) {
+      let release;
+      const { player, load, source } = rig({ wet: true, read: () => new Promise(r => { release = r; }) });
+      player.setScene("menu");
+      await Promise.resolve();
+      player.setScene("setup");
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load.mock.calls[0][0]).toBe("/score/rain.mp3");
+      player.setScene(incident ? "incident" : "menu", incident);
+      expect(load.mock.calls[0][1].signal.aborted).toBe(true);
+      release({ ok: true, arrayBuffer: async () => "late" });
+      await player.serial;
+      expect(source).toHaveLength(0);
+      expect(player.playing).toBe(false);
+    }
+  });
+
   it("starts once and lets one loop change colour between menu, setup and briefing", async () => {
     const { player, cue, source, load, ended } = rig();
     await cue("menu", false);

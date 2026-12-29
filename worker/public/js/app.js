@@ -5337,7 +5337,7 @@ function cycleLight() {
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
 const toggleSound = setupSound(audio, () => cameraMode, syncOptions, {
-  score,
+  score, wet,
   radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "full",
   silence: (silent) => engineer.setMuted(silent),
   radio(mode, speaks, writes) {

@@ -2472,6 +2472,7 @@ nav button { white-space:nowrap }
 h1 { font-size:min(5.7vw,11vh) }
 .tools { gap:clamp(4px,.6vw,12px) }
 .tools button { min-width:42px; height:42px }
+#musicHint { position:absolute; top:100%; right:var(--edge); padding:0 4px; border-radius:0 0 3px 3px; background:#0c1524e8; color:var(--accent); white-space:nowrap; font-size:12px; line-height:15px; font-weight:600; pointer-events:none }
 #nameWrap { margin-right:6px; height:42px; padding:0 12px; border:var(--rule); border-radius:4px; background:#0c1524a8 }
 #nameWrap:focus-within { border-color:var(--accent) }
 #name { width:128px }

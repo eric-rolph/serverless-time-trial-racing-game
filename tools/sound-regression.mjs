@@ -270,8 +270,12 @@ try {
   await page.goto("http://127.0.0.1:" + port + "/");
   await page.waitForFunction(() => window.__sttr);
   assert.equal(musicFiles.length, 0); // nothing before the first click
+  await page.waitForSelector("#musicHint", { state: "visible" });
+  for (const id of ["musicOn", "replayMusic", "radioMode"]) assert.equal(await page.locator("#" + id).count(), 1);
+  assert.equal(await page.locator("#engineerVoice").count(), 0);
   await page.click("#btnSetup");
   await page.click("#soundTab");
+  assert.ok(await page.isHidden("#musicHint"));
   await showAll();
   // Setup holds the simulation even when entered directly from the menu.
   // The credit preview must be reachable there and stop on tab change.
@@ -303,6 +307,7 @@ try {
   musicFiles.length = 0;
   await page.reload();
   await page.waitForFunction(() => window.__sttr);
+  assert.ok(await page.isHidden("#musicHint")); // the saved music switch is off
   await page.click("#btnSetup");
   await page.click("#soundTab");
   await showAll();
