@@ -41,7 +41,9 @@ const _TIRE_COMPOUND_COLORS = Object.freeze({
 
 // tools/blender/ar01.py batches by material. Give each car its own writable
 // vertices and normals, since Crumple deforms the player independently.
-function unpackAero([count, base64]) {
+function unpackAero(packed) {
+  const [count, base64] = packed;
+  const rearCarbon = packed === rearAero.carbon;
   const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
   const view = new DataView(bytes.buffer);
   const xyz = new Float32Array(count * 3);
@@ -53,6 +55,12 @@ function unpackAero([count, base64]) {
     for (let k = 0; k < 3; ++k) {
       xyz[3*i+k] = view.getInt16(offset + 2*k, true) / 10000;
       normals[3*i+k] = view.getInt8(offset + 6 + k) / 127;
+    }
+    // At its leading edge the mainplane meets the tapered endplate wall
+    // at 569.0–569.6 mm. Seat the 570 mm end section inside that wall.
+    // The wider carbon lamp rails aft of the plane keep their full span.
+    if (rearCarbon && xyz[3*i+2] > HUB_R - .50) {
+      xyz[3*i] = Math.max(-.5693, Math.min(.5693, xyz[3*i]));
     }
     // Oblique projection keeps carbon weave visible on fins and planes.
     uv[2*i] = xyz[3*i] + xyz[3*i+2] * .46;

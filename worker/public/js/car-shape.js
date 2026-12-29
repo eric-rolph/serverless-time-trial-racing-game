@@ -190,7 +190,6 @@ export function teamZones(id, zones) {
   f(0.620, 0.024, plate.z + 0.10, o); const front = o[1] - 0.024;
   plate.y += (rear + front) / 2;
   plate.tilt += (front - rear) / 0.20;
-  if (SHAPES[id].rear[0] > 0.05) { side.rearNumber.z -= 0.045; side.rearNumber.y -= 0.012; side.rearNumber.cap *= 0.88; }
   const D = top.deck;
   f(D.x, read(BASE.top, D.z), D.z, o);
   D.x = o[0];
