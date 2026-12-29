@@ -135,7 +135,7 @@ it("selects all 124 additional recordings through the director, keeping the prev
     drive({ aheadCode: "ZED", gapAheadSec: .63, nextDrsM: 130 });
   }
   drive({ aheadCode: "ZED", gapAheadSec: .63, drsEligible: true });
-  drive({ vscActive: true, neutral: true, lapsRemaining: 5, tireWear: .55 });
+  drive({ vscActive: true, neutral: true, totalLaps: 10, lapsRemaining: 5, tireWear: .55, canRepair: true, pitWindowSec: 5 });
   drive({ playerPos: 1, gapBehindSec: 2.4 });
   drive({ rearTireTemp: 118 });
   drive({}, true);
