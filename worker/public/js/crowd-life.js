@@ -328,7 +328,7 @@ class Actor {
     this.onScreen = false;
     this.inPit = false;
     // Per-scene scratch flags
-    this.f_delay = 0; this.f_fall = 0; this.f_ground = 0; this.f_hf = 0; this.f_evacAisle = NaN;
+    this.f_delay = 0; this.f_fall = 0; this.f_ground = 0; this.f_hf = 0; this.f_evacStop = NaN;
     this.seed = 0; this.time = 0;
     this.propR = -1; this.propL = -1; this.capProp = -1;
     this.dropSpeed = 0;
@@ -1826,12 +1826,13 @@ export class CrowdLife {
     return Number.isFinite(best) ? best : lx;
   }
   /** Does somebody already stand there, or is on the way to it? */
-  _taken(a, x, y, z) {
+  _taken(a, x, y, z, includePassing = false) {
     for (let i = 0; i < MAX_ACTORS; i++) {
       const b = this._actors[i];
       if (!b.active || b === a || b.attachTo >= 0) continue;
       let bx = b.x, by = b.y, bz = b.z;
       if (b.moving) {
+        if (includePassing && Math.abs(by - y) < .4 && (bx - x) ** 2 + (bz - z) ** 2 < .2) return true;
         bx = b.tx; by = b.ty; bz = b.tz;
         if (b.pathN > b.pathI) { const o = (b.pathN - 1) * 3; bx = b.path[o]; by = b.path[o + 1]; bz = b.path[o + 2]; }
       }
@@ -3035,7 +3036,7 @@ export class CrowdLife {
     a.attachTo = -1;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
     a.inPit = !!v && (v.type === V_PIT || v.type === V_PIT_CHEER || v.type === V_PIT_HIGHFIVE);
-    a.f_delay = 0; a.f_fall = 0; a.f_ground = 0; a.f_hf = 0; a.f_evacAisle = NaN;
+    a.f_delay = 0; a.f_fall = 0; a.f_ground = 0; a.f_hf = 0; a.f_evacStop = NaN;
     a.anchor = null; a.lift = 0; a.onScreen = false;
     a.seed = this._rand();
     a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.gait = 0;
@@ -4767,7 +4768,7 @@ export class CrowdLife {
 
   _startEvac(px, py, pz, devastating) {
     const si = this._nearestStand(px, pz, 45);
-    if (si < 0) return -1;
+    if (si < 0 || !this._stands[si].aisleXs.length) return -1;
     for (let i = 0; i < MAX_VIG; i++) {
       const o = this._vigs[i];
       if (o.active && o.type === V_EVAC && o.stand === si) { o.f[0] = Math.max(o.f[0], o.total + 6); return o.i; }
@@ -4780,19 +4781,41 @@ export class CrowdLife {
     const along = clamp((px - st.ox) * st.rx + (pz - st.oz) * st.rz, -st.L * 0.5, st.L * 0.5);
     const n = devastating ? 6 : 3;
     const p = this._v1;
+    // Two files, one per staircase where possible. Near the end of the
+    // building both sides of the incident can pick the very same stairs.
+    let left = this._aisleNear(si, along - 7), right = this._aisleNear(si, along + 7);
+    if (left === right && st.aisleXs.length > 1) {
+      let second = Infinity;
+      for (const x of st.aisleXs) if (x !== left && Math.abs(x - along) < Math.abs(second - along)) second = x;
+      left = Math.min(left, second); right = Math.max(right, second);
+    }
     for (let k = 0; k < n; k++) {
-      // Stairs on either side of the impact section
-      const ax = this._aisleNear(si, along + (k % 2 ? 7 : -7), NaN);
-      const useFront = st.aisleXs.length === 0 || k >= 4;
-      let ai;
-      if (useFront) {
-        this._frontPt(si, along + (k - n * 0.5) * 1.4, p);
-        ai = this._spawn(R_FAN, p.x, p.y, p.z, st.trackYaw, v);
-      } else {
-        const row = Math.floor(this._rand() * st.tiers);
-        this._aislePt(si, ax, row, (k % 2 ? 0.25 : -0.25), p);
-        ai = this._spawn(this._rand() < 0.15 ? R_KID : R_FAN, p.x, p.y, p.z, st.trackYaw, v);
+      const ax = k % 2 ? right : left, lane = k % 2 ? .26 : -.26, rank = k >> 1;
+      // The first person up walks farthest along the landing. Reserve the
+      // space before anybody starts or a faster follower walks through them.
+      let dir = Math.sign(lane), room = st.L * .5 - .8 - dir * ax;
+      if (room < 3.1 && left !== right) {
+        dir = -dir;
+        room = Math.min((right - left) * .5 - .4, st.L * .5 - .8 - dir * ax);
       }
+      const stop = ax + dir * (Math.min(6.8, room) - .78 * rank);
+      if ((stop - ax) * dir < .85) continue;
+      this._rowPt(si, stop, st.tiers - 1, p);
+      if (this._taken(null, p.x, p.y, p.z)) continue;
+      // Reserve the steps from the high end down. Do not add anyone on
+      // top of a bystander or in the footprint of the crash itself.
+      const band = Math.ceil(n / 2), rows = st.tiers - 1;
+      const low = rows - Math.floor((rank + 1) * rows / band), high = rows - Math.floor(rank * rows / band);
+      if (high <= low) continue;
+      const first = Math.floor(this._rand() * (high - low));
+      let found = false;
+      for (let i = 0; i < high - low; i++) {
+        this._aislePt(si, ax, low + (first + i) % (high - low), lane, p);
+        if ((p.x - px) ** 2 + (p.z - pz) ** 2 < 1.65 ** 2 || this._taken(null, p.x, p.y, p.z, true)) continue;
+        found = true; break;
+      }
+      if (!found) continue;
+      const ai = this._spawn(this._rand() < .15 ? R_KID : R_FAN, p.x, p.y, p.z, st.trackYaw, v);
       if (ai < 0) break;
       const a = this._actors[ai];
       a.panicStage = 1;
@@ -4802,7 +4825,7 @@ export class CrowdLife {
       if (a.aside) a.yaw = a.asideYaw; // they appear already down
       a.busy = true;
       a.f_fall = 0;
-      a.f_evacAisle = ax;
+      a.f_evacStop = stop;
       this._look(a, L_POINT, px, py, pz);
     }
     if (v.n === 0) return this._abortVig(v);
@@ -6323,6 +6346,7 @@ export class CrowdLife {
       case 4:
         if (!a.moving) {
           a.panicStage = 0;
+          a.f_evacStop = NaN;
           a.hazard = null;
           a.pair = -1;
           if (a.cast) { a.faceMode = FM_YAW; a.faceYaw = a.yaw; break; } // the caller takes over again
@@ -6377,8 +6401,16 @@ export class CrowdLife {
     if (a.stand >= 0) {
       const crash = this._standAlong(a.stand, a.panicX, a.panicZ);
       const lx = this._standAlong(a.stand, a.x, a.z);
-      const ax = (a.f_evacAisle - crash) * (lx - crash) >= 0 && !a.hazard ? a.f_evacAisle : this._aisleNear(a.stand, lx, crash);
-      this._climbOut(a, ax, ax > crash ? 1 : -1, (a.role === R_KID ? 2.35 : 2.65) + 1.57 * pace);
+      const speed = (a.role === R_KID ? 2.35 : 2.65) + 1.57 * pace;
+      if (Number.isFinite(a.f_evacStop) && !a.hazard) {
+        const row = this._stands[a.stand].tiers - 1;
+        this._rowPt(a.stand, lx, row, p); this._queue(a, p.x, p.y, p.z);
+        this._rowPt(a.stand, a.f_evacStop, row, p); this._queue(a, p.x, p.y, p.z);
+        a.speed = speed;
+      } else {
+        const ax = this._aisleNear(a.stand, lx, crash);
+        this._climbOut(a, ax, ax > crash ? 1 : -1, speed);
+      }
       return;
     }
     if (a.inPit && this._pit) {
@@ -6501,14 +6533,17 @@ export class CrowdLife {
     // In single file, take shorter steps behind a slower neighbour. A person
     // crossing the lane or walking the other way must not lock up both paths.
     if (a.stand >= 0 || a.inPit) for (const o of this._actors) {
-      if (!o.active || o === a || o.panicStage !== 4 || !o.moving || o.stand !== a.stand || o.inPit !== a.inPit || Math.abs(o.y - a.y) > 0.75) continue;
+      if (!o.active || o === a || o.stand !== a.stand || o.inPit !== a.inPit || Math.abs(o.y - a.y) > 0.75) continue;
+      const file = Number.isFinite(a.f_evacStop) && Number.isFinite(o.f_evacStop) && !a.hazard && !o.hazard;
+      const waiting = file && stairs && (o.panicStage === 1 || o.panicStage === 5);
+      if (!waiting && (o.panicStage !== 4 || !o.moving)) continue;
       const x = o.x - a.x, z = o.z - a.z, ahead = x * dx + z * dz;
-      if (ahead <= 0 || ahead > 3 || Math.abs(x * dz - z * dx) >= 0.39) continue;
-      const alignment = ((o.tx - o.sx) * dx + (o.tz - o.sz) * dz) / o.moveLen;
-      if (alignment < 0.85) continue;
-      const gap = Math.max(0, ahead - 0.49);
+      if (ahead <= 0 || ahead > 3 || Math.abs(x * dz - z * dx) >= (file && stairs ? .48 : .39)) continue;
+      const alignment = waiting ? 0 : ((o.tx - o.sx) * dx + (o.tz - o.sz) * dz) / o.moveLen;
+      if (alignment < .85 && !(file && stairs)) continue;
+      const gap = Math.max(0, ahead - (file ? .55 : .49));
       room = Math.min(room, gap);
-      pace = Math.min(pace, o.fleeSpeed * alignment + (gap - 0.25) * 2);
+      pace = Math.min(pace, (waiting ? 0 : o.fleeSpeed * alignment) + (gap - 0.25) * 2);
     }
     a.fleeSpeed = Math.max(0, v + clamp(pace - v, -brake * dt, a.fleePush * dt));
     const step = (v + a.fleeSpeed) * 0.5 * dt;

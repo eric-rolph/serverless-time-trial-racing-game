@@ -33,6 +33,44 @@ function facing(a, at) {
 }
 
 describe("protection at the front of the stand", () => {
+  it("uses free steps away from an intrusion and does not invent an aisle", () => {
+    const { cl, add } = audience();
+    const st = { ox: 0, oy: 0, oz: 0, rx: 1, rz: 0, fx: 0, fz: 1, trackYaw: Math.PI,
+      L: 22, tiers: 4, stepD: 1.06, stepH: .49, depth: 4.24, aisleXs: [] };
+    cl._stands = [st];
+    expect(cl._startEvac(0, 0, 0, true)).toBe(-1);
+    st.aisleXs = [0];
+    const walker = add(.26, 2.74);
+    walker.y = 1.47;
+    cl._moveTo(walker, .26, .49, .62, 1.4);
+    const v = cl._vigs[cl._startEvac(0, 0, -.4, true)];
+    const group = [...v.a.slice(0, v.n)].map(i => cl._actors[i]);
+    expect(group.length).toBeGreaterThanOrEqual(2);
+    for (const a of group) {
+      expect(Math.hypot(a.x - walker.x, a.z - walker.z)).toBeGreaterThan(.44);
+      expect(Math.hypot(a.x, a.z + .4)).toBeGreaterThan(1.65);
+    }
+  });
+  it("keeps stair users apart at the first alarm, the turn and the stopping place", () => {
+    const { cl, run } = audience();
+    cl._stands = [{ ox: 0, oy: 0, oz: 0, rx: 1, rz: 0, fx: 0, fz: 1, trackYaw: Math.PI,
+      L: 22, tiers: 4, stepD: 1.06, stepH: .49, depth: 4.24, aisleXs: [-7.1, 4.3] }];
+    for (const x of [10.7, -10.7, 0]) {
+      const v = cl._vigs[cl._startEvac(x, 0, -.4, true)];
+      const group = [...v.a.slice(0, v.n)].map(i => cl._actors[i]);
+      expect(group.length).toBe(6);
+      let min = Infinity;
+      const check = () => {
+        for (const a of group) for (const b of group) if (a !== b && Math.abs(a.y - b.y) < .43)
+          min = Math.min(min, Math.hypot(a.x - b.x, a.z - b.z));
+      };
+      check();
+      run(10, check);
+      expect(min).toBeGreaterThan(.44);
+      expect(group.every(a => a.active && !a.moving && !a.panicStage && a.y > 1.9)).toBe(true);
+      cl.reset();
+    }
+  });
   const wall = { pos: [0, 0.65, 0], half: [6, 0.65, 0.08] };
   function approaching(y, z = -2, material = [wall]) {
     const { cl, add } = audience({ worldColliders: material });
