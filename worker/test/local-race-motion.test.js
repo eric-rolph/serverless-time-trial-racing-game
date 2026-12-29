@@ -142,17 +142,17 @@ it("reconstructs each captured practice kernel state without writing to the car"
   expect(captured).toBe(23);
 });
 
-it("restores each tyre after a seek, wheel change, rewind, and ring overwrite", () => {
+it.each([false, true])("restores each tyre after a seek, same-compound stop, rewind and ring overwrite (wet=%s)", rain => {
   const tape = new LocalRaceFrames(4), clip = new LocalRaceFrames(4);
   const pool = RaceReplayRecorder.createSamplePool(), visual = new TirePickup();
   const pickup = { tread: [0, 0, 0, 0], dirt: [0, 0, 0, 0] };
-  const car = { ...driver, pickup };
+  const car = { ...driver, pickup, compound: rain ? "W" : "S" }, session = { ...sim, wet: rain };
   function capture(n, withPickup = true) {
     const tick = n * 16;
     const s = { tick, linVel: [0, 0, 35], wheels: rates.map(() => ({
       pos: [1, 2, 3], steer: 0, spin: 0, compression: .02, slipRatio: 0, slipAngle: 0,
     })) };
-    expect(tape.recordFrame(n / 25, withPickup ? car : driver, [], s, sim, { throttle: 0, brake: 0 }, 0)).toBe(true);
+    expect(tape.recordFrame(n / 25, withPickup ? car : driver, [], s, session, { throttle: 0, brake: 0 }, 0)).toBe(true);
   }
   for (let n = 0; n <= 3; ++n) {
     pickup.tread[1] = n * .1;
@@ -166,17 +166,21 @@ it("restores each tyre after a seek, wheel change, rewind, and ring overwrite", 
   capture(4);  // new tyres, same compound
   capture(5);
   clip.copyWindow(tape, 2 / 25, 5 / 25);
+  session.wet = !rain;
   for (let n = 6; n <= 10; ++n) capture(n, false);
   tape.sampleAt(.4, pool);
+  expect(tape.motion[0].wet).toBe(!rain);
   expect(tape.motion[0].pickup).toBeNull();
 
   for (const dt of [0, 1/60, .05]) {
     visual.reset();
     for (const n of [4, 2, 3, 3.99, 5, 3, 2.5]) {
       clip.sampleAt(n / 25, pool);
-      const snapshot = clip.motion[0].pickup;
+      const { pickup: snapshot, wet, compound } = clip.motion[0];
+      expect(wet).toBe(rain);
+      expect(compound).toBe(rain ? "wet" : "soft");
       expect(snapshot).toBeTruthy();
-      visual.begin(driver, dt, 0, false, snapshot);
+      visual.begin(driver, dt, Number(wet), false, snapshot);
       for (let i = 0; i < 4; ++i) visual.contact(i, true, .25, i % 2 ? 0 : 2);
       const expected = n < 4 ? Math.floor(n) : 0;
       const check = (got, values) => values.forEach((v, i) => expect(Math.abs(got[i] - v)).toBeLessThan(.002));
