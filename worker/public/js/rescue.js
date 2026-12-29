@@ -945,7 +945,7 @@ export class RescueDirector {
     this.blocks = [...this.scenes.map((s) => s.block), ...this.vehicles.map((v) => v.block), this.carBlock, ...this.standing];
 
     this._caution = { level: 0, s: 0, lat: 0 };
-    this._obstacles = Array.from({ length: 8 }, () => ({ active: false, x: 0, z: 0, yaw: 0, halfL: 0, halfW: 0, mass: 0, moving: false }));
+    this._obstacles = Array.from({ length: 8 }, () => ({ active: false, x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, halfL: 0, halfW: 0, mass: 0, moving: false }));
     const em = (kind) => ({ active: false, kind, x: 0, y: 0, z: 0, level: 0, rate: 1 });
     this._emitters = [];
     this._vehEm = this.vehicles.map(() => { const a = [em("siren"), em("diesel")]; this._emitters.push(...a); return a; });
@@ -3936,7 +3936,12 @@ void main() {
       const o = ob[k], v = this.vehicles[k];
       o.active = !!v && v.state !== V_IDLE && v.fade < 0.5;
       if (!o.active) continue;
-      o.x = v.x; o.z = v.z; o.yaw = v.yaw; o.halfL = v.spec.L / 2; o.halfW = v.spec.W / 2; o.mass = v.spec.mass; o.moving = v.state !== V_PARKED;
+      o.x = v.x; o.y = v.y; o.z = v.z; o.yaw = v.yaw;
+      o.halfL = v.spec.L / 2; o.halfW = v.spec.W / 2; o.mass = v.spec.mass; o.moving = v.state !== V_PARKED;
+      // Director vehicles drive forward only. Supply world velocity for
+      // contact impulses and for the marshals checking a landing site.
+      o.vx = o.moving ? Math.sin(v.yaw) * v.v : 0;
+      o.vz = o.moving ? Math.cos(v.yaw) * v.v : 0;
     }
 
     // sounds

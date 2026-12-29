@@ -1711,7 +1711,9 @@ export class AIRaceManager {
     }
     if (this.sc.on && this.sc.phase !== "gone") {
       const ds = signedDeltaS(this.sc.s, site.s, this.geom.totalLen);
-      if (ds >= -6 && ds <= 6 + LIFT_CLEAR_SEC * this.sc.v && Math.abs(site.lat - this.sc.lat) < 3) return false;
+      // The safety car can cross to the pit side as it accelerates
+      // (up to 4 m/s²). Hold both edges until it has passed.
+      if (ds >= -6 && ds <= 6 + LIFT_CLEAR_SEC * this.sc.v + 2 * LIFT_CLEAR_SEC ** 2) return false;
     }
     if (vehicles) for (const o of vehicles) {
       if (o?.active && approachesLift(pose, o.x, o.y, o.z, o.yaw || 0, o.vx || 0, o.vz || 0, o.halfL || 2, o.halfW || 1)) return false;

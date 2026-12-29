@@ -133,8 +133,16 @@ describe("AI race recovery", () => {
     c.pos[0] = 18; c.pos[2] = near[2] - 40;
     c.s = L - 40;
     expect(race.rejoinClear(near)).toBe(false);
-    Object.assign(race.sc, { on: true, phase: "pacing", v: 18, s: L - 12, lat: far[0] });
-    expect(race.rejoinClear(far)).toBe(false);
+    // On its last lap the safety car can move several metres laterally
+    // towards the pit entrance while accelerating through the approach.
+    for (const side of [1, -1]) {
+      Object.assign(race.sc, { on: true, phase: "last", shown: 1, v: 18, s: L - 24, lat: side * .9 });
+      expect(race.rejoinClear(far)).toBe(false);
+      race.sc.s = L - 35;
+      expect(race.rejoinClear(far)).toBe(false);
+      race.sc.phase = "gone";
+      expect(race.rejoinClear(far)).toBe(true);
+    }
     race.sc.on = false;
     // Far side now clear. The same crew returns the car without waiting
     // for the near lane to clear. The next tick must neither hit nor finish.
@@ -151,6 +159,40 @@ describe("AI race recovery", () => {
     expect(race.playerPrevProgress).toBeGreaterThan(.99);
     expect(race.totalContacts).toBe(0);
     expect(race.raceElapsedMs).toBe(45002.5);
+  });
+
+  it.each([-.05, .05])("respects the signed station of a real fall at %s grade", async grade => {
+    const bytes = flatOval(500, 80, 12);
+    const dv = new DataView(bytes.buffer);
+    const n = dv.getUint32(16, true);
+    // Rotate the local centreline, up and tangent about X at the line.
+    const cos = 1 / Math.hypot(1, grade), sin = grade * cos;
+    for (let i = 0; i < n; i++) {
+      const at = 28 + 40 * i, z = dv.getFloat32(at + 8, true) + 250;
+      if (Math.abs(z) > 40) continue;
+      const tz = dv.getFloat32(at + 32, true);
+      dv.setFloat32(at + 4, sin * z, true);
+      dv.setFloat32(at + 8, cos * z - 250, true);
+      dv.setFloat32(at + 16, cos, true);
+      dv.setFloat32(at + 20, -sin, true);
+      dv.setFloat32(at + 28, sin * tz, true);
+      dv.setFloat32(at + 32, cos * tz, true);
+    }
+    const sim = await Sim.instantiate(kernel);
+    sim.loadTrack(bytes);
+    for (const distance of [-.1, .1]) {
+      sim.setGridPose(1, -30, -250 + distance, 0);
+      sim.step(0, 0, 65535, 0);
+      const start = structuredClone(sim.state());
+      expect(start.pos[1]).toBeLessThan(-25);
+      for (const edge of [false, true]) expect(sim.rejoinPose(edge)[2]).toBeCloseTo(-250 + distance, 3);
+      expect(sim.rejoin(false)).toBe(true);
+      sim.step(0, 0, 65535, 0);
+      const landed = sim.state();
+      expect(landed.pos[2]).toBeCloseTo(-250 + distance, 3);
+      expect(landed.tick).toBe(start.tick + 1);
+      expect(landed.checkpoints).toBe(start.checkpoints);
+    }
   });
 
   it("uses the old grid operation only for a historical module lacking rejoin", () => {

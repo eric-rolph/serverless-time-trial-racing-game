@@ -227,6 +227,7 @@ describe("VehicleContacts with the real physics", () => {
     expect(vc.step(0.0025, [{ ...box, active: false }], state, sim)).toBe(false);
     expect(vc.step(0.0025, [{ ...box, z: 8 }], state, sim)).toBe(false);
     expect(vc.step(0.0025, [{ ...box, y: 1 }], state, sim)).toBe(false);
+    expect(vc.step(0.0025, [{ ...box, y: 11, vz: -8 }], state, sim)).toBe(false);
     expect(vc.step(0.0025, null, state, sim)).toBe(false);
     expect(calls).toEqual([]);
     expect(vc.step(0.0025, [{ ...box, y: 4.5 }], state, sim)).toBe(true);

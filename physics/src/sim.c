@@ -584,19 +584,23 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 // Lap logic — incremental nearest-centerline tracking, deterministic.
 // ---------------------------------------------------------------------------
 
-static float sDistSqToSample( b3Vec3 p, const CenterlineSample* s )
+static float sDistSqToSample( b3Vec3 p, const CenterlineSample* s, int planar )
 {
 	b3Vec3 d = b3Sub( p, s->pos );
+	if ( planar )
+	{
+		d.y = 0.0f;
+	}
 	return b3Dot( d, d );
 }
 
 // Search a fixed window around the previous nearest index; fixed iteration
 // order and strict '<' make the result deterministic.
-static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last )
+static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last, int planar )
 {
 	uint32_t n = t->sample_count;
 	uint32_t best = last;
-	float best_d = sDistSqToSample( p, &t->samples[last] );
+	float best_d = sDistSqToSample( p, &t->samples[last], planar );
 	for ( int k = -SIM_SEARCH_WINDOW; k <= SIM_SEARCH_WINDOW; ++k )
 	{
 		if ( k == 0 )
@@ -604,7 +608,7 @@ static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last )
 			continue;
 		}
 		uint32_t idx = (uint32_t)( ( (int)last + k + (int)n ) % (int)n );
-		float d = sDistSqToSample( p, &t->samples[idx] );
+		float d = sDistSqToSample( p, &t->samples[idx], planar );
 		if ( d < best_d )
 		{
 			best_d = d;
@@ -675,8 +679,17 @@ static void sUpdateLap( uint32_t* status )
 	b3Vec3 p = { body_pos.x, body_pos.y, body_pos.z };
 
 	uint32_t prev_idx = sim->nearest_idx;
-	uint32_t idx = sFindNearest( t, p, prev_idx );
+	// Deep below the roadway, height biases the nearest sample downhill.
+	// Track the local horizontal station for recovery, but do not score
+	// sectors, cross the line or reset the harvest account from below.
+	int below = p.y < t->samples[prev_idx].pos.y - 4.0f;
+	uint32_t idx = sFindNearest( t, p, prev_idx, below );
 	sim->nearest_idx = idx;
+	if ( below )
+	{
+		*status |= SIM_STATUS_OFF_TRACK;
+		return;
+	}
 
 	const CenterlineSample* s = &t->samples[idx];
 
