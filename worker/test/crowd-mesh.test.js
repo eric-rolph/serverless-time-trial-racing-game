@@ -104,6 +104,44 @@ describe("crowd-mesh", () => {
     }
   });
 
+  it("keeps the standing bays empty in the same seats at every viewing distance", () => {
+    const { crowd, stand, see } = world();
+    const bays = stand.emptySeats.filter(s => Number.isFinite(s.frontX));
+    expect(bays.length).toBeGreaterThan(0);
+    const records = stand.group.userData.records;
+    const key = (x, row) => `${Math.round(x / .635 + stand.columns / 2 - .5)}|${row}`;
+    const vacancies = new Set(stand.emptySeats.map(s => key(s.x, s.row)));
+    expect(vacancies.size).toBe(stand.emptySeats.length);
+    let people = 0;
+    const gaps = new Set(), reserved = new Set();
+    for (let i = 0; i < records.length; i += REC) {
+      const flags = records[i + FLAGS];
+      const x = records[i + 13], row = Math.round((records[i + 1] - STAND.base[1]) / .49) - 1;
+      if (flags & 4) people++;
+      else if (flags & 8) gaps.add(key(x, row));
+      // The two chairs under a banner are intentionally off limits.
+      if ((flags & 2048) && records[i + 5] === 1) {
+        reserved.add(key(x + .635, row));
+        reserved.add(key(x + 1.27, row));
+      }
+    }
+    expect(people).toBe(stand.count);
+    expect(gaps).toEqual(new Set([...vacancies, ...reserved]));
+    for (const slot of reserved) expect(vacancies.has(slot)).toBe(false);
+    for (const bay of bays) {
+      expect(bay.row).toBe(0);
+      for (const offset of [-1, -1 / 3, 1 / 3, 1]) {
+        const x = bay.frontX + offset * bay.frontHalf;
+        expect(gaps.has(key(x, 0))).toBe(true);
+        for (const aisle of stand.aisleXs) expect(Math.abs(x - aisle)).toBeGreaterThan(1.4);
+      }
+    }
+    see([10, 10, -320], [10, 4, 5]);
+    const far = findMesh(crowd.group, /^Stand crowd far$/);
+    expect(far.visible).toBe(true);
+    expect(far.geometry.attributes.iA.data.array).toBe(records);
+  });
+
   it("only turns to talk to an occupied neighbour facing back across the same seat gap", () => {
     const { stand, wing, bank, rail } = world();
     for (const venue of [stand, wing, bank, rail]) {

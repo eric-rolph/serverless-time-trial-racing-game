@@ -6,6 +6,7 @@ import { cupContact, handPoints, lipPoint, skinHand } from "../../tools/cup-cont
 import { readPeople } from "../public/js/people-near.js";
 import { lifeLip } from "../public/js/people-lips.js";
 import * as THREE from "../public/vendor/three.module.js";
+import { snackLow } from "../public/js/aisle-snacks.js";
 import { filledWrap } from "../public/js/concession-food.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
 import { approachWindow, pickupRow, pickupWindow, walkRows } from "../public/js/concession-windows.js";
@@ -628,5 +629,140 @@ it("spills toward the other fan's shirt and leaves the cup on its rim on the tre
   assert.ok(splash < 0.05 && airborne > 30);
   assert.equal(cup.sim, 3);
   assert.ok(Math.abs(cup.y - cup.floorY - 0.044) < 0.002);
+  cl.dispose();
+});
+
+it("takes one snack order down the stairs, then loses only the loose parts", () => {
+  for (const [name, pieces] of [["hotdog", 1], ["popcorn", 4], ["soda", 5]]) {
+    for (const hz of [24, 36, 60, 120]) {
+      const { cl, tick } = fixture("aisle", 17 + hz, hz === 24 ? -2.9 : .88, 0, 2, 1 / hz);
+      cl._stands[0].emptySeats = [{ x: 1.1, row: 3 }];
+      assert.ok(cl.triggerVignette(name, new THREE.Vector3()));
+      const v = cl._vigs.find(v => v.active), a = cl._actors[v.a[0]];
+      const held = cl._props[v.p[0]], loose = Array.from(v.p.slice(1, v.np), gi => cl._props[gi]);
+      assert.equal(loose.length, pieces);
+      const start = xyz(a), at = new Set();
+      let separated = false, checked = false, grip = 0, landed = 0;
+      for (let i = 0; i < hz * 10; ++i) {
+        tick();
+        if (held.owner !== a.i || !a.active) break;
+        if (!held.placed) continue;
+        grip = Math.max(grip, palmGap(a, held));
+        if (!checked && v.phase === 1 && held.rx > .45 && hz === 60) {
+          checkFingers(a, held);
+          checked = true;
+        }
+        for (const p of loose) {
+          if (!p.active) continue;
+          if (p.owner === a.i) {
+            assert.ok(!separated);
+            assert.equal(p.link, held.gi);
+            assert.ok(norm(xyz(p), xyz(held)) < .235);
+            continue;
+          }
+          if (!separated) {
+            assert.ok(a.moving);
+            assert.ok(norm(xyz(a), start) > .8);
+            assert.ok(norm(xyz(p), xyz(held)) < .32);
+            separated = true;
+          }
+          if (p.sim === 3 || p.still > 0) {
+            assert.ok(p.y + snackLow(p.sub, p.rx) >= p.floorY - .0001);
+            if (p.sim === 3) {
+              at.add(p.gi);
+              landed = Math.max(landed, Math.abs(p.y + snackLow(p.sub, p.rx) - p.floorY));
+            }
+          }
+        }
+      }
+      assert.ok(separated, name);
+      if (hz === 60) assert.ok(checked);
+      assert.ok(grip < .005, `${name} at ${hz} Hz palm missed by ${grip} m`);
+      assert.equal(at.size, name === "soda" ? 3 : pieces);
+      assert.ok(landed < .0001);
+      assert.equal(held.owner, a.i);
+      assert.ok(cl._vCooldown[v.type] > 150);
+      const st = cl._stands[0];
+      assert.ok(Math.abs(a.x * st.rx + a.z * st.rz - 1.1) < .01);
+      cl.reset();
+      assert.ok(cl._props.every(p => !p.active));
+      cl.dispose();
+    }
+  }
+});
+
+// Sample the soles actually drawn by the instanced shoe, including
+// its rotation about the ankle. A ramp would hide missed half treads.
+it.each([24, 60, 120])("lands on full and half treads in either direction at %i Hz", hz => {
+  for (const up of [false, true]) {
+    const { cl, tick } = fixture("aisle", 77, .345, 0, 2, 1 / hz);
+    const st = cl._stands[0], height = row => (row + 1) * .49;
+    const from = up ? 0 : 5, to = up ? 5 : 0;
+    const start = from * 1.06 + .34, end = to * 1.06 + .34;
+    const id = cl.castClaim("GUEST", st.fx * start, height(from), st.fz * start,
+      .345 + (up ? 0 : Math.PI), { seed: 77, scale: 1 });
+    const a = cl._castOf(id);
+    a.stand = 0;
+    a.deck = NaN;
+    cl.castWalk(id, st.fx * end, st.fz * end, .9);
+    a.ty = height(to);
+    const mesh = cl._body[7], { position, aAux } = mesh.geometry.attributes;
+    const sole = [];
+    for (let j = 0; j < position.count; j++) {
+      if (aAux.getX(j) < .5) continue;
+      const p = new THREE.Vector3().fromBufferAttribute(position, j);
+      p.y += .36;
+      if (!sole.some(v => v.equals(p))) sole.push(p);
+    }
+    assert.ok(sole.length > 3);
+    const shin = new THREE.Matrix4(), ankle = new THREE.Quaternion(), pt = new THREE.Vector3();
+    let sink = 0, lift = 0, frames = 0;
+    const touched = new Set();
+    while (a.moving && frames < 12 * hz) {
+      tick();
+      frames++;
+      let lowest = Infinity;
+      for (let side = 0; side < 2; side++) {
+        const index = a.mi * 2 + side;
+        mesh.getMatrixAt(index, shin);
+        ankle.fromArray(cl._ankle.array, index * 4);
+        for (const v of sole) {
+          pt.copy(v).applyQuaternion(ankle);
+          pt.y -= .36;
+          pt.applyMatrix4(shin);
+          const z = pt.x * st.fx + pt.z * st.fz;
+          const row = Math.max(0, Math.min(5, Math.floor(z / 1.06)));
+          const half = row < 5 && z >= (row + 1) * 1.06 - (row ? .34 : .30);
+          const gap = pt.y - height(row) - (half ? .298 : 0);
+          lowest = Math.min(lowest, gap);
+          if (Math.abs(gap) < .005) touched.add(2 * row + Number(half));
+        }
+      }
+      sink = Math.max(sink, -lowest);
+      lift = Math.max(lift, lowest);
+    }
+    assert.ok(!a.moving && frames > 5 * hz);
+    assert.equal(touched.size, 11);
+    assert.ok(sink < .001 && lift < .020, `uphill=${up} sink=${sink} lift=${lift}`);
+    assert.equal(a.tread.miss, 0);
+  }
+});
+
+it("keeps snack mishaps out of alarms, catches and emergency scenes", () => {
+  const { cl, tick } = fixture("aisle");
+  for (const name of ["hotdog", "popcorn", "soda", "spill"]) {
+    cl._quiet.on = true;
+    assert.ok(!cl.triggerVignette(name));
+    cl._quiet.on = false; cl._inc.on = true;
+    assert.ok(!cl.triggerVignette(name));
+    cl._inc.on = false;
+  }
+  assert.ok(cl.triggerVignette("popcorn"));
+  for (let i = 0; i < 35; i++) tick();
+  const v = cl._vigs.find(v => v.active);
+  cl._cautionCtx = true;
+  cl._applySubdued();
+  assert.ok(!v.active && !cl.triggerVignette("hotdog"));
+  assert.ok(cl._props.every(p => !p.active || p.owner >= 0));
   cl.dispose();
 });

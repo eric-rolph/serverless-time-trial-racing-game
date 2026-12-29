@@ -2542,6 +2542,7 @@ class Venue {
       rec: [w[0], w[1], w[2], this.yaw, p.seed, p.group, p.flags, p.scale, p.shirt, p.trim, p.pants, p.skin, p.hair, x, this.halfL, slopes, seatColor, p.kinds, p.girth, p.hat],
     });
     if (kind === "body" && p.flags & F.PERSON) this.people++;
+    return this.items[this.items.length - 1].rec;
   }
 }
 const NOBODY = { seed: 0.5, group: 0, flags: 0, scale: 1, shirt: 0, trim: 0, pants: 0, skin: 0, hair: 0, kinds: 0, girth: 0, hat: 0 };
@@ -2549,10 +2550,44 @@ const NOBODY = { seed: 0.5, group: 0, flags: 0, scale: 1, shirt: 0, trim: 0, pan
 /** Friends talk in pairs. Columns grow toward a person's right, so the odd ones have their friend on the left. */
 const partnerLeft = (k, size) => (k % 2 === 1 || (size > 1 && k === size - 1) ? F.PARTNER_LEFT : 0);
 
+// A standing group needs the footwell of four genuinely empty chairs. Before
+// batching, trade the tickets of adults in that bay for unused seats away from
+// the stairs. Move only personal fields, leaving position, cell and seat intact.
+function frontPlaces(front, donors, families) {
+  const personal = [4, 5, 6, 7, 8, 9, 10, 11, 12, 17, 18, 19];
+  for (let first = 1; first + 4 < front.length; first++) {
+    let need = 0;
+    for (let k = first; k < first + 4; k++) {
+      const seat = front[k];
+      if (!seat || families.has(seat.rec[5])) { need = Infinity; break; }
+      if (!seat.free) need++;
+    }
+    if (need > donors.length) continue;
+    for (let k = first; k < first + 4; k++) {
+      const seat = front[k];
+      if (!seat.free) {
+        const other = donors.pop();
+        for (const field of personal) {
+          const value = seat.rec[field];
+          seat.rec[field] = other.rec[field];
+          other.rec[field] = value;
+        }
+        seat.free = other.free;
+        seat.free.row = 0;
+        seat.free.x = seat.rec[13];
+      }
+    }
+    front[first].free.frontX = front[first].free.x + 1.5 * SEAT_PITCH;
+    front[first].free.frontHalf = 1.5 * SEAT_PITCH;
+    first += 23; // leave at least twenty columns between standing groups
+  }
+}
+
 /** Friends sit together: 1-4 neighbours share a group number, and some of them a colour. */
 function peopleStand(v, def, seed, covered) {
   const rnd = rng(seed), cols = standColumns(def.L), tiers = def.tiers;
-  const seats = [], emptySeats = [];
+  const seats = [], emptySeats = [], aisleXs = standAisles(def.L);
+  const front = new Array(Math.max(0, cols)), donors = [], families = new Set();
   const zone0 = Math.floor(rnd() * TEAMS.length);
   const zoneOf = (col, row) => (zone0 + Math.floor((col + (row % 3) * 2) / 13) * 3 + (row > tiers * 0.6 ? 1 : 0)) % TEAMS.length;
   const chairs = new Set(), taken = new Map();
@@ -2591,8 +2626,13 @@ function peopleStand(v, def, seed, covered) {
       }
       const banner = bannerAt.get(i * 1000 + j);
       if (!banner && (banner === null || rnd() < 0.08)) {
-        if (banner !== null) emptySeats.push({ x, row: i });
-        v.add("body", block, cell, x, z, y, { ...NOBODY, flags: F.SEAT }, FLAT, rowSeat);
+        const rec = v.add("body", block, cell, x, z, y, { ...NOBODY, flags: F.SEAT }, FLAT, rowSeat);
+        if (banner !== null) {
+          const free = { x, row: i };
+          emptySeats.push(free);
+          if (!i && j % 18 !== 4 && j % 18 !== 7) front[j] = { rec, free };
+          else if (i && aisleXs.every(ax => Math.abs(x - ax) >= 2.6)) donors.push({ rec, free });
+        }
         left = 0;
         continue;
       }
@@ -2615,11 +2655,16 @@ function peopleStand(v, def, seed, covered) {
         const t = rnd.pick(TEAMS);
         v.add("umbrella", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]) });
       }
-      v.add("body", block, cell, x, z, y, p, FLAT, rowSeat);
+      const rec = v.add("body", block, cell, x, z, y, p, FLAT, rowSeat);
+      if (!i) {
+        if (p.kid) families.add(p.group);
+        if (j % 18 !== 4 && j % 18 !== 7 && !(p.flags & (F.KID | F.UMBRELLA | F.FLAG | F.BANNER))) front[j] = { rec };
+      }
       left--;
     }
   }
-  return { seats, emptySeats, columns: cols };
+  frontPlaces(front, donors, families);
+  return { seats, emptySeats, columns: cols, aisleXs };
 }
 
 /** Families on a grass bank: groups on blankets, some on their feet behind, a path left free every few metres. */
@@ -3337,7 +3382,7 @@ export function createCrowdSystem({
     if (unit) unit.stairs = stairs;
     if (def.isMain && waveHalfL === 0) setWaveAxis({ base: def.base, right: r, L: def.L });
     stats.seats += res.seats.length;
-    return { group: g, count: people, seats: res.seats, emptySeats: res.emptySeats, columns: res.columns, aisleXs: standAisles(def.L) };
+    return { group: g, count: people, seats: res.seats, emptySeats: res.emptySeats, columns: res.columns, aisleXs: res.aisleXs };
   }
   const openAir = (fill, name) => (def, opts = {}) => {
     const { f, r, yaw } = frame(def), v = new Venue(name, def.base, r, f, def.L * 0.5 + 1.5, yaw);

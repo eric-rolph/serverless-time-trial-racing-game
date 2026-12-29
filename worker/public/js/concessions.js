@@ -5,7 +5,9 @@ import { armTo, BODY, shoulderAt } from "./crew-space.js";
 const mix = (a, b, x) => a + (b - a) * x;
 function ease(x) { return x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x); }
 const aim = new Float64Array(3);
-const TRAY_SHIFT = 0.316, TRAY_LIFT = 0.068;
+// Leave the buyer's extended fingertips clear of the side lip while
+// their wrist turns. Subtract this same travel from the lifted order.
+const TRAY_SHIFT = 0.338, TRAY_LIFT = 0.068;
 
 // Solve from the final shoulder, including the shift over the planted foot.
 // A hand joining or leaving a task blends at the shoulder, not at the prop.
@@ -205,6 +207,15 @@ export function carryItem(a, torso, head, p, side, sip, toss) {
   holdItem(a, torso, p, side, 1);
 }
 
+// A full tub or a paper boat rests upright in the same curled grip.
+// Under a misstep the wrist rolls forward instead of lifting to the lips.
+export function carrySnack(a, torso, head, p) {
+  home(a, head, p, -1, 0, a.toss * .62, 1);
+  // Carry the paper sleeve at a slight angle. A full cup stays upright.
+  p.rx = .035 * Math.sin(a.gait) * a.tread.walk + .69 * a.toss + (p.sub === 1 ? .245 : 0);
+  holdItem(a, torso, p, -1, 1);
+}
+
 // The elbow draws back first. That keeps the fingertips off the edge
 // as the forearm lifts, then the hand comes forward over the counter.
 function clearShelf(a, torso, counter, up, near, seller) {
@@ -366,6 +377,15 @@ export class Sale {
   }
 }
 
+// standStairs places a half tread in front of every riser. The bottom
+// landing is wider to leave room for wheelchairs.
+export function aisleFloor(stand, x, z) {
+  const depth = (x - stand.ox) * stand.fx + (z - stand.oz) * stand.fz;
+  const row = Math.max(0, Math.min(stand.tiers - 1, Math.floor(depth / stand.stepD)));
+  const half = row + 1 < stand.tiers && depth >= (row + 1) * stand.stepD - (row === 0 ? 0.30 : 0.34);
+  return stand.oy + (row + 1) * stand.stepH + (half ? stand.stepH - 0.192 : 0);
+}
+
 // Integrate the centre of the dropped drink. Its graphics origin is at
 // the base, so a spin about the origin alone would fling the lid round it.
 export function spilledItem(p, dt, stand = null) {
@@ -380,15 +400,7 @@ export function spilledItem(p, dt, stand = null) {
   p.x += p.vx * dt + h * s * (tilt - t);
   p.y += p.vy * dt + h * (up - u);
   p.z += p.vz * dt + h * c * (tilt - t);
-  if (stand) {
-    // standStairs places a half tread in front of every riser.
-    const z = (p.x + h * s * t - stand.ox) * stand.fx + (p.z + h * c * t - stand.oz) * stand.fz;
-    const row = Math.max(0, Math.min(stand.tiers - 1, Math.floor(z / stand.stepD)));
-    // The bottom landing is wider to leave room for wheelchairs.
-    const depth = row === 0 ? 0.30 : 0.34;
-    const half = row + 1 < stand.tiers && z >= (row + 1) * stand.stepD - depth;
-    p.floorY = stand.oy + (row + 1) * stand.stepH + (half ? stand.stepH - 0.192 : 0);
-  }
+  if (stand) p.floorY = aisleFloor(stand, p.x + h * s * t, p.z + h * c * t);
   const side = Math.abs(t);
   const low = Math.min(-0.033 * side, 0.136 * u - 0.044 * side, 0.205 * u - 0.004 * side);
   if (p.y + low < p.floorY) {
