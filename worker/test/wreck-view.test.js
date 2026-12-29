@@ -15,6 +15,17 @@ const climb = [
   [11.50, -26.33, .08, -16.02],
 ];
 
+// A second trace clears the top wire, then drops nearly three metres from the sidepod.
+const landing = [
+  [0, -29.98, 1.87, -15.61], [1, -29.98, 1.87, -15.61],
+  [2, -29.99, 2.21, -16.18], [3, -29.94, 2.55, -16.32],
+  [4, -29.72, 2.65, -16.30], [5, -29.67, 2.77, -16.37],
+  [6, -29.36, 2.89, -16.32], [6.5, -29.40, 2.92, -16.35],
+  [7, -28.83, 2.78, -16.18], [7.25, -28.60, 2.43, -15.98],
+  [7.44, -28.44, 1.72, -15.78], [7.55, -28.35, 1.18, -15.70],
+  [7.65, -28.26, .53, -15.64], [7.72, -28.19, .08, -15.61],
+];
+
 function scene() {
   const head = climb[0].slice(1);
   const actor = { m: { body: { pos: { [BONES.head]: head } } } };
@@ -41,22 +52,36 @@ function scene() {
 }
 
 describe("driver leaving a tilted car", () => {
-  it.each([36, 120])("keeps the helmet in the picture throughout the climb at %i Hz", hz => {
-    const { head, cam, view } = scene();
+  it.each([
+    ["climb", 36, climb], ["climb", 120, climb], ["jump", 36, landing], ["jump", 120, landing],
+  ])("keeps the helmet in the picture throughout the %s at %i Hz", (phase, hz, trace) => {
+    const { head, cam, view, sc, stage } = scene();
+    if (phase === "jump") {
+      Object.assign(sc.pos, { x: -29.99, y: 1.38, z: -15.54 });
+      sc.yaw = Math.PI / 2;
+      stage.rescue.wreckPose[0].quat = { x: -.0041, y: -.9744, z: .225, w: .001 };
+      cam.position.set(-23.39, 3.03, -15.59);
+    }
     const projected = new Vector3();
     let extent = 0;
-    for (let tick = 0, j = 1; tick / hz <= climb.at(-1)[0]; tick++) {
+    for (let tick = 0, j = 1; tick / hz <= trace.at(-1)[0]; tick++) {
       const t = tick / hz;
-      while (t > climb[j][0]) j++;
-      const a = climb[j - 1], b = climb[j], u = (t - a[0]) / (b[0] - a[0]);
+      while (t > trace[j][0]) j++;
+      const a = trace[j - 1], b = trace[j], u = (t - a[0]) / (b[0] - a[0]);
       for (let i = 0; i < 3; i++) head[i] = a[i + 1] + u * (b[i + 1] - a[i + 1]);
+      if (phase === "jump" && t > 6.5) sc.drv.phase = "jump";
       view.camera(cam, 1 / hz);
+      // Fix the starting shot to the side view beside the steps. Later framing is live.
+      if (phase === "jump" && tick === 0) {
+        Object.assign(view.eye, { x: -23.39, y: 3.03, z: -15.59 });
+        view.t = 4;
+      }
       cam.updateMatrixWorld();
       projected.fromArray(head).project(cam);
       extent = Math.max(extent, Math.abs(projected.x), Math.abs(projected.y));
     }
     expect(view.kind).toBe("cockpit");
-    expect(extent).toBeLessThan(.90);
+    expect(extent).toBeLessThan(.84);
   });
 
   it("rejects a sightline blocked at the helmet and clears that check on restart", () => {

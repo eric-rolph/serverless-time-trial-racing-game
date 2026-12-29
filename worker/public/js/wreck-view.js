@@ -263,7 +263,14 @@ export class WreckView {
       } else if (!this.on) return false;
       this.on = true; this.kind = kind; this.had = who; this.t = 0; this.shut = 0; this.wait = LOOK_AGAIN;
     }
-    const k = 1 - Math.exp(-(kind === "gone" ? 0.45 : 2.6) * dt); for (let i = 0; i < 3; i++) c[i] += (w[i] - c[i]) * k;
+    const k = 1 - Math.exp(-(kind === "gone" ? 0.45 : 2.6) * dt);
+    // Pan calmly, but follow the drop from an elevated cockpit before the
+    // driver lands. Do not speed up lateral tracking or chase small head bob.
+    const drop = this.helmet ? clamp((c[1] - w[1] - .10) * 2, 0, 1) : 0;
+    const tilt = drop > 0 ? 1 - Math.exp(-(2.6 + 2.4 * drop) * dt) : k;
+    c[0] += (w[0] - c[0]) * k;
+    c[1] += (w[1] - c[1]) * tilt;
+    c[2] += (w[2] - c[2]) * k;
     const d = Math.max(3, Math.hypot(E.x - c[0], E.y - c[1], E.z - c[2])), shown = SHOTS[this.kind].tall, u = ease(clamp(this.t / 9, 0, 1)), f = 2 * Math.atan(shown * (1.12 - 0.12 * u) / 2 / d) * 180 / Math.PI;
     this.fov = this.fov ? this.fov + (clamp(f, 14, 52) - this.fov) * (1 - Math.exp(-1.6 * dt)) : clamp(f, 14, 52); E.fov = this.fov;
     const t = this.age, q = 0.0007 * d; cam.position.set(E.x, E.y, E.z); cam.up.set(0, 1, 0);
