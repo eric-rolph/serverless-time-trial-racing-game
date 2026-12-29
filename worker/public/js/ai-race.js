@@ -7,7 +7,7 @@ import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { buildCar } from "./car.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
-import { boxTeams } from "./pit-lane.js";
+import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import {
@@ -702,7 +702,7 @@ export class AIRaceManager {
     this._qualiField = null;
     this._rand = Math.random;
     this._pitSaidMs = -1e9;
-    this._gapNote = { ahead: "", gap: 0, behind: "", back: 0 };
+    this._gapNote = { ahead: "", gap: 0, behind: "", back: 0, green: false };
     this._playerSectors = new Float64Array(3);
     this._playerSectorFrom = 0;
     this._pitAhead = { gapM: Infinity, speed: 0 };
@@ -4240,7 +4240,6 @@ export class AIRaceManager {
     this.lastPlayerLapClean = clean;
     this.lapOffTracks = 0;
     this.lapContacts = 0;
-    this._lapHadVsc = this.vsc.active;
     const late = this.totalLaps > 1 && lap >= this.totalLaps - 1;
     for (const c of this.cars) {
       const gap = this._timeGapSec(c.totalDist, this.playerTotalDist), style = c.profile.style;
@@ -4250,6 +4249,7 @@ export class AIRaceManager {
             : late ? "push" : "hold";
     }
     const said = this._lapRadio(lap, playerSim);
+    this._lapHadVsc = this.vsc.active;
     if (said) this.onRadio?.(said, "engineer");
   }
 
@@ -4263,14 +4263,21 @@ export class AIRaceManager {
     const gap = ahead ? rows[i].gapSec - ahead.gapSec : Infinity, back = behind ? behind.gapSec - rows[i].gapSec : Infinity;
     const T = this._gapNote, same = ahead && T.ahead === ahead.id, sameBack = behind && T.behind === behind.id;
     const won = same ? T.gap - gap : 0, lost = sameBack ? T.back - back : 0;
-    const stuck = same && gap < 1.6 && T.gap < 1.6 && !this._lapHadVsc;
+    // Following the queue under caution isn't evidence of two laps stuck in traffic.
+    const green = !this._lapHadVsc && !this.vsc.active && !this.sc.on;
+    const stuck = same && gap < 1.6 && T.gap < 1.6 && green && T.green;
+    T.green = green;
     T.ahead = ahead?.id ?? ""; T.gap = gap;
     T.behind = behind?.id ?? ""; T.back = back;
     // Behind the same car for two laps: tyres are the way past
     const his = stuck && this.totalLaps >= STOP_LAPS && left > 2 && this.raceElapsedMs > this._stuckToldMs + 150_000 ? this._carById.get(ahead.id) : null;
     const wear = his && this.tyreWearRate > 0 ? mostWornTyre(playerSim) : 0;
-    if (his && wear > 0) {
-      const text = !this.playerPitStops && this.pitLane && !his.pitStops && wear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
+    // The standings still include cars committed to a stop. Check the road
+    // and leave the channel to the spotter or the repair call when needed.
+    if (wear > 0 && this.phase === "racing" && this._clearForPass(his) && his.totalDist - this.playerTotalDist >= 5 &&
+        !this.isYellowAt(wrapS(this.playerTotalDist, this.geom.totalLen)) && !this.isYellowAt(his.s) &&
+        Number.isFinite(his.tireWear) && his.tireWear >= 0 && his.tireWear <= 1 && !pitRepairs({}, playerSim).repairSec) {
+      const text = !this.playerPitStops && this.pitLane && this._pitPath && !his.pitStops && wear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
         : wear <= 0.35 && his.tireWear > wear + 0.15 ? [`${ahead.code} has older tyres than you. Brake late and try it.`, `Your tyres are fresher than those of ${ahead.code}. Now is the time.`] : null;
       if (text) { this._stuckToldMs = this.raceElapsedMs; return text[this._line(LINE_STUCK, FOUR) & 1]; }
     }
