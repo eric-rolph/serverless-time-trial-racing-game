@@ -262,15 +262,17 @@ The white ticks on the pedal bars show reference inputs at the same distance. Hi
 
 ### Traces
 
-`T` shows or hides the traces and remembers your choice. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. Watch slip separately for a locked wheel. The overlay shows **LOCK** when braking above 10 km/h with any loaded wheel at a slip ratio of −0.45 or lower, or −0.35 in the wet.
+`T` shows or hides the traces and remembers your choice. On larger screens the four plots show tire force direction, surface temperature and vertical load. A dot near the rim means high use of estimated peak grip. While braking at 10 km/h or more, **Ease** warns when slip in the direction of travel reaches −0.45 in the dry or −0.35 in the wet. **Lock** means slip has reached −0.99 with more than 250 N on that wheel. Older recordings without loads use a contact estimate.
 
 The G meter shows acceleration along and across the car. Each ring marks 1 g. Above 4 g the dot stays on the rim, pointing in the direction of the combined load. The peak and the CSV columns `lat_g` and `lon_g` keep the full filtered readings. The camera has a separate motion limit.
 
 A wheel in the air or torn off the car cannot trigger **LOCK**. The balance indicator compares front and rear slip only while both axles have road contact. A replay uses the recorded wheel loads, including when you drag the time cursor backwards.
 
-**Save lap as CSV** in the session menu exports metric data at 20 Hz of simulation time plus a final sample at the finish. Recording and export work with the plots hidden.
+**Save lap as CSV** exports metric data at 20 Hz of simulation time plus a sample at the lap finish. You can also press `X` while paused in solo or a race against the computer. The plots can stay hidden. Solo keeps the last completed lap if available. A race against the computer exports your current race trace once driving starts.
 
-The file has 69 columns, including the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization, core temperature, brake rotor temperature (`brake_temp_*_c`), hydraulic brake pressure (`brake_pressure`), ERS state of charge (`ers_soc`), active wing state (`drs_open`), per-wheel tyre wear (`tire_wear_*`), and 3D world position (`pos_x_m`, `pos_y_m`, `pos_z_m`). Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
+The first 69 columns include the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization, core temperature, brake rotor temperature (`brake_temp_*_c`), hydraulic brake pressure (`brake_pressure`), ERS state of charge (`ers_soc`), active wing state (`drs_open`), per-wheel tyre wear (`tire_wear_*`), and 3D world position (`pos_x_m`, `pos_y_m`, `pos_z_m`). Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
+
+The last eight columns give signed wheel speed (`wheel_omega_*_rad_s`, radians per second) and flat-spot severity (`tire_flat_*`, 0 to 1) in front-left, front-right, rear-left, rear-right order. Positive rotation rolls forward. A stationary wheel reads zero. A missing wheel or unavailable reading leaves a blank. A flat spot can be severe even when overall wear is low. With wear disabled, flat spots stay at zero even during a lock. A brief event between samples can be missed. See the [eighth-gear stop comparison](EIGHTH-STOP.md).
 
 ## Calibrate a wheel and pedals
 
