@@ -13,6 +13,10 @@ import { clamp, ease, mix } from "./medical-people.js";
 
 const PARKED = 2, OUT = 3, LIFT_FIRST = 1, LIFT_LAST = 8, FLATBED = 4;
 const LOOK_AGAIN = 0.25, PATIENCE = 0.48, SHORTEST = 4, RINGS = [1, 0.8, 1.25, 0.65, 1.5], HIGH = [0, 0.8, 2.2, 4.0];
+// Replay boom offsets in metres (rise, sideways). Look around narrow
+// obstacles before resorting to a steep overhead view.
+const CHASE = [[0, 0], [.95, 0], [2.1, 0], [2.1, 3.25], [2.1, -3.25], [3.7, 0], [5.8, 0]];
+const boomPull = (up, side) => Math.min(.8, up * .138 + Math.abs(side) * .1);
 // what is shown: metres of height in the picture, distance, height of the lens, how long at most from one side
 const SHOTS = {
   arrive: { tall: 4.6, d: 11, up: 2.1, long: 22 }, cockpit: { tall: 2.7, d: 6.6, up: 1.9, long: 15 }, with: { tall: 3.3, d: 8.5, up: 1.8, long: 16 },
@@ -140,30 +144,43 @@ export class WreckView {
    * up and in when blocked, then let it settle back more slowly. */
   chase(eye, aim, car, dt, rivals, player, snap, incident) {
     if (!incident && !this.boom) return;
-    const state = this.boom ??= { last: car.position.clone(), car: null, wait: 0, up: 0, target: 0 };
+    const state = this.boom ??= { last: car.position.clone(), car: null, wait: 0, up: 0, target: 0, side: 0, offset: 0 };
     const pos = car.position, moved = state.last.distanceToSquared(pos);
     const jump = snap || state.car !== car || moved > 35 * 35;
+    const dx = eye.z - pos.z, dz = pos.x - eye.x, span = Math.max(1, Math.hypot(dx, dz));
     if (!incident) {
-      state.target = 0; state.wait = 0;
-      if (state.up < .001 || jump) { this.boom = null; return; }
+      state.target = state.offset = 0; state.wait = 0;
+      if (jump || Math.max(state.up, Math.abs(state.side)) < .001) { this.boom = null; return; }
     } else if (jump || (state.wait -= dt) <= 0 || moved > 3 * 3) {
       state.wait = .15; state.car = car; state.last.copy(pos);
       this._sampleCar(car, rivals, player);
+      const preferred = !jump && state.side < 0 ? -1 : 1;
       let best = -1;
-      for (const up of [0, .95, 2.1, 3.7, 5.8]) {
-        const pull = up * .138;
-        const x = mix(eye.x, pos.x, pull), y = eye.y + up, z = mix(eye.z, pos.z, pull);
-        const clear = y > pos.y + .8 ? this._free(x, y, z, SHOTS.car) : 0;
-        if (clear > best) { state.target = up; best = clear; }
+      for (const [up, side] of CHASE) {
+        const pull = boomPull(up, side), shift = preferred * side / span;
+        const x = mix(eye.x, pos.x, pull) + shift * dx, y = eye.y + up, z = mix(eye.z, pos.z, pull) + shift * dz;
+        let clear = y > pos.y + .8 ? this._free(x, y, z, SHOTS.car) : 0;
+        // A free ray above the Armco can still pass through catch fencing.
+        if (clear && this.stage._crosses(x, z, pos.x, pos.z)) clear *= .5;
+        if (clear > best) { state.target = up; state.offset = preferred * side; best = clear; }
         if (clear >= .7) break;
       }
     }
-    if (jump) state.up = state.target;
-    else state.up += (state.target - state.up) * (1 - Math.exp(-(state.target > state.up ? 19 : 4) * dt));
-    if (state.up < .001) return;
-    const pull = state.up * .138;
-    eye.x = mix(eye.x, pos.x, pull); eye.z = mix(eye.z, pos.z, pull); eye.y += state.up;
-    aim.x = mix(aim.x, pos.x, pull); aim.z = mix(aim.z, pos.z, pull); aim.y = mix(aim.y, pos.y + .35, pull);
+    let step = jump ? 1 : 1 - Math.exp(-(state.target > state.up ? 19 : 4) * dt);
+    // Share the return rate between the sideways pan and the drop.
+    // Dropping the arm moves the aim point as well as the eye.
+    if (!jump && !state.offset && state.side && state.up >= state.target) {
+      const travel = Math.hypot(state.side, 1.5 * (state.up - state.target));
+      step = Math.min(step, 4.5 * dt / travel);
+    }
+    state.up += (state.target - state.up) * step;
+    state.side += (state.offset - state.side) * step;
+    if (Math.max(state.up, Math.abs(state.side)) < .001) return;
+    const pull = boomPull(state.up, state.side), shift = state.side / span;
+    eye.x = mix(eye.x, pos.x, pull) + shift * dx; eye.z = mix(eye.z, pos.z, pull) + shift * dz; eye.y += state.up;
+    // Keep the rear wing in frame as the elevated lens gets closer.
+    const centre = Math.min(1, state.up * .45);
+    aim.x = mix(aim.x, pos.x, centre); aim.z = mix(aim.z, pos.z, centre); aim.y = mix(aim.y, pos.y + .35, centre);
   }
 
   /** Reuse the wreck sightlines for a pinned broadcast camera. A car

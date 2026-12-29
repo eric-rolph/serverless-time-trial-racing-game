@@ -492,6 +492,66 @@ describe("a hurt driver", () => {
     expect(W.trackside(lens, car, .22, true, [], car, true)).toBe(lens);
   });
 
+  it("keeps the replay chase behind a car on the sloping GP runoff when a lamp blocks the boom", () => {
+    const { track } = worlds.gp, { rd } = makeRig(m, worlds.gp), M = rd.medical;
+    const car = new THREE.Object3D(), p = car.position.fromArray(track.center[150]);
+    p.z += track.width[150] * .5 + 6.17;
+    const yaw = 175 * Math.PI / 180;
+    const height = (d) => rd.ground(p.x + d * Math.sin(yaw), p.z + d * Math.cos(yaw));
+    const front = height(1.8), rear = height(-1.8);
+    p.y = (front + rear) * .5 + .305;
+    car.rotation.set(-Math.atan2(front - rear, 3.6), yaw, 0, "YXZ");
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
+    const eye = new THREE.Vector3(), aim = new THREE.Vector3();
+    const clear = () => M.sight(eye.x, eye.y, eye.z, p.x, p.y + .52, p.z, false);
+    const follow = (cut, incident) => {
+      eye.copy(p).addScaledVector(fwd, -6.2); eye.y += 2.15;
+      aim.copy(p).addScaledVector(fwd, 1.5); aim.y += .95;
+      M.incident.chase(eye, aim, car, 1 / 30, [], car, cut, incident);
+    };
+    follow(true, false);
+    const original = eye.clone();
+    expect(clear()).toBe(0);
+    follow(true, true);
+    expect(clear()).toBe(1);
+    expect(M._crosses(eye.x, eye.z, p.x, p.z)).toBe(false);
+    // Keep more distance behind than above. The driver and rear wing
+    // should both fit the player's normal 56 degree vertical field.
+    expect(Math.hypot(eye.x - p.x, eye.z - p.z)).toBeGreaterThan(eye.y - p.y);
+    const cam = new THREE.PerspectiveCamera(56, 16 / 9, .05, 500);
+    cam.position.copy(eye); cam.lookAt(aim); cam.updateMatrixWorld();
+    for (const z of [-.14, -2.59]) {
+      const point = new THREE.Vector3(0, .53, z).applyQuaternion(car.quaternion).add(p).project(cam);
+      expect(Math.max(Math.abs(point.x), Math.abs(point.y))).toBeLessThan(.96);
+    }
+    const chosen = eye.clone();
+    for (let i = 0; i < 30; i++) { follow(false, true); expect(eye.distanceTo(chosen)).toBeLessThan(.001); }
+    follow(true, false);
+    expect(eye.toArray()).toEqual(original.toArray());
+    follow(true, true);
+    const previous = cam.quaternion.clone();
+    let turn = 0;
+    for (let i = 0; i < 110; i++) {
+      if (i < 60) {
+        p.x += .1 * Math.sin(yaw); p.z += .1 * Math.cos(yaw);
+        const front = height(1.8), rear = height(-1.8);
+        p.y = (front + rear) * .5 + .305;
+        car.rotation.x = -Math.atan2(front - rear, 3.6);
+        fwd.set(0, 0, 1).applyQuaternion(car.quaternion);
+      }
+      follow(false, true);
+      expect(M._crosses(eye.x, eye.z, p.x, p.z)).toBe(false);
+      expect(clear()).toBe(1);
+      cam.position.copy(eye); cam.lookAt(aim);
+      turn = Math.max(turn, previous.angleTo(cam.quaternion));
+      previous.copy(cam.quaternion);
+    }
+    expect(turn * 180 / Math.PI).toBeLessThan(3.2); // degrees per frame at 30 Hz
+    const settled = eye.clone();
+    follow(true, false);
+    expect(eye.distanceTo(settled)).toBeLessThan(.001);
+  });
+
   it("lifts a blocked replay chase and settles smoothly back to the chosen lens", () => {
     const { track } = worlds.gp, { rd } = makeRig(m, worlds.gp), M = rd.medical;
     const car = new THREE.Object3D(), p = car.position.fromArray(track.center[150]);
