@@ -20,6 +20,7 @@ import {
   findHandheldPad,
   padGlyphs,
   readNormalizedPad,
+  resetPadTrackers,
 } from "./gamepad-profiles.js";
 import { DEFAULT_LEVEL, DEVICES, LEVEL_AIDS, LevelButtons, LEVELS, LevelStore, nearestLevel, offerHelp, SpinWatch } from "./assist-levels.js";
 import { Bindings, BindingsPanel } from "./bindings.js";
@@ -117,6 +118,14 @@ function steeringOptions() {
   return settings;
 }
 const EMPTY_PADS = Object.freeze([]);
+const samePad = (a, b) => a?.index === b.index && a?.id === b.id;
+function stillConnected(pads, previous) {
+  if (!pads) return false;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i]?.connected && samePad(pads[i], previous)) return true;
+  }
+  return false;
+}
 const KB_ASSIST_KEY = "sttr-kb-assist";
 const PAD_ASSIST_KEY = "sttr-pad-assist";
 export const LAUNCH_FINE_THROTTLE = 0.58; // lands cleanly inside the 4,200–5,600 RPM standing-start launch zone
@@ -350,6 +359,8 @@ export class Input {
       this.queueKey(e, true);
     });
     addEventListener("keyup", (e) => this.queueKey(e, false));
+    // A device can leave and return to the same slot between two polls.
+    addEventListener("gamepaddisconnected", e => this._disconnectPad(e.gamepad));
     this.bindings.onChange = () => {
       this.releaseControls();
       this.bindings.fillHints();
@@ -886,17 +897,29 @@ export class Input {
     this.virtualPadsFn = fn;
   }
 
+  _disconnectPad(pad) {
+    if (!pad) return;
+    resetPadTrackers(pad);
+    this.onlineControls?.disconnectPad(pad);
+    if (this._sampleOut.source === "gamepad" && samePad(this._lastPad, pad)) this._dropStick();
+  }
+
   _refreshPads() {
     const out = this._pads;
-    out.length = 0;
     const native = navigator.getGamepads?.();
+    const virt = this.virtualPadsFn?.();
+    // Also catch a missing slot without an event. Snapshot objects can
+    // change every frame, even while a real half-press reads exactly zero.
+    for (let i = 0; i < out.length; i++) {
+      if (!stillConnected(native, out[i]) && !stillConnected(virt, out[i])) this._disconnectPad(out[i]);
+    }
+    out.length = 0;
     if (native) {
       for (let i = 0; i < native.length; i++) {
         const g = native[i];
         if (g && g.connected) out.push(g);
       }
     }
-    const virt = this.virtualPadsFn?.();
     if (virt) {
       for (let i = 0; i < virt.length; i++) {
         const v = virt[i];
@@ -1695,6 +1718,7 @@ export class Input {
           out.source = "gamepad";
           out.padTs = finite(std.timestamp);
           out.device = "gamepad";
+          this._lastPad = std;
           sampled = true;
         }
       }

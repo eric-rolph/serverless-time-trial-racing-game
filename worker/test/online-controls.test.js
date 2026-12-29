@@ -82,6 +82,20 @@ it("observes a released trigger and a disconnect between two draws", () => {
   expect(poll).toHaveBeenCalledTimes(4);
 });
 
+it("forgets the old press when a pad reconnects in the same slot between polls", () => {
+  const pad = { ...device("054c-0ce6-DualSense"), mapping: "", axes: [0,0,0,-1,-1,0] };
+  pads.push(pad);
+  const input = controls();
+  pad.axes[4] = 1;
+  pad.timestamp = 1020;
+  expect(sample(input, 1025, 1025)[0].throttle).toBe(65535);
+  const disconnect = addEventListener.mock.calls.find(([event]) => event === "gamepaddisconnected");
+  disconnect?.[1]({ gamepad: pad });
+  pads[0] = { ...pad, timestamp: 1070, axes: [0,0,0,0,0,0] };
+  const groups = sample(input, 1050, 1075);
+  expect(groups.map(q => [q.throttle, q.brake])).toEqual([[0,0], [0,0]]);
+});
+
 it("keeps steering and pedal deadlines separate across two bound USB devices", () => {
   const wheel = device("WebHID Wheel");
   const pedals = device("WebHID Pedals", 1);
