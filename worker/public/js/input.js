@@ -146,6 +146,9 @@ function keyboardOptions(saved, base = DEFAULT_KB_ASSIST) {
     if (typeof saved?.[key] === "boolean") options[key] = saved[key];
   }
   options.response = finiteRange(saved?.response, 0.6, 1.5, 1);
+  options.proPedals = saved?.proPedals === true;
+  options.fineGas = finiteRange(saved?.fineGas, .1, .95, .75);
+  options.fineBrake = finiteRange(saved?.fineBrake, .1, .95, .5);
   return withBrakes(options, saved);
 }
 
@@ -445,6 +448,11 @@ export class Input {
   /** "easy", "normal" or "pro" of a device; for switches set by hand the closest. */
   levelOf(device) { return this.levels.get(device) ?? nearestLevel(this.aidsFor(device)); }
   get level() { return this.levelOf(this.device); }
+
+  get canUseProPedals() {
+    const a = this.kbAssist;
+    return this.levelOf("keyboard") === "pro" && (!a.enabled || !(a.traction || a.abs || a.stability || a.deploy || a.brakes));
+  }
 
   /** Choose a step of help. Only the named device changes; the gearbox is shared. */
   setLevel(level, { device = this.device } = {}) {
@@ -1231,7 +1239,7 @@ export class Input {
   /** Shape digital keyboard steering/throttle/brake BEFORE quantize() so
    *  replays stay 100% canonical while preventing abrupt tire snap-slip.
    *  Kernel convention (+Y yaw): +1 = full LEFT, -1 = full RIGHT. */
-  sampleKeyboard(dtSec, simState = null) {
+  sampleKeyboard(dtSec, simState = null, sharedRig = false) {
     const b = this.bindings, keys = this.keys;
     const touch = this._touch;
     const leftHeld = b.pressed(keys, "steerLeft") || touch.left;
@@ -1282,17 +1290,22 @@ export class Input {
     const help = this._helpBrake(this._keyAids, simState, brPressed ? 1 : 0);
     const brHeld = brPressed || help.brake > 0;
     const gas = thHeld && !brHeld;
-    const demand = reversing && enabled && traction ? reverseButtonGas(tel.speed, wet) * travel
+    // Local keyboard only. Both pedal stops come from the driver, independent
+    // of current load, speed, slip and cornering. Keep the same steering curve.
+    const direct = this.kbAssist.proPedals && !touch.buttons && !sharedRig && !this.onlineControls && this.canUseProPedals;
+    const demand = direct ? (fine ? this.kbAssist.fineGas : 1)
+      : reversing && enabled && traction ? reverseButtonGas(tel.speed, wet) * travel
       : fine ? this.getLaunchThrottleTarget(tel.speed) : 1;
     const gasTarget = gas ? Math.min(help.gas, demand) : 0;
     // A key has no in-between, so without ABS it stops where the tyres brake best on a
     // straight, less as the downforce goes. In a corner that locks a wheel: tap it.
     // Online commits several 25 ms commands ahead. A load dip seen now can
     // be over by the time that brake is applied, so start from its speed table.
-    const best = brHeld && !(enabled && abs)
+    const best = !direct && brHeld && !(enabled && abs)
       ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
       : 1;
-    const press = brPressed ? travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1) : 0;
+    const press = !brPressed ? 0 : direct ? (fine ? this.kbAssist.fineBrake : 1)
+      : travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1);
     this.brakePedal = press; // Driver movement before instructor pressure, cornering allowance and ABS.
     const brakeTarget = Math.max(press, help.brake) * (enabled && abs && !this._deferPedals ? pedalShare(use) : 1);
     // Below 4% slip, let the pedals take up normally. Throttle watches the
@@ -1302,7 +1315,7 @@ export class Input {
     const rear = Math.max(0, tel.rearLon);
     const dRear = Math.max(0, rear - this.kPriorRear);
     // On a straight the gas comes at once; in a corner a key takes the time a foot would.
-    const gasRise = 3.6 - 1.8 * unit((use - 0.35) / 0.3);
+    const gasRise = direct ? BUTTON_GAS : 3.6 - 1.8 * unit((use - 0.35) / 0.3);
     let gasStep = gasRise * dtSec;
     let tcRelease = 12;
     if (enabled && traction && gas && !hbHeld) {
@@ -1318,7 +1331,7 @@ export class Input {
     this.kThrottle = limitPedal(this.kThrottle, nextGas, gasStep, tcRelease, dtSec);
     this.kTcEnv = gas && this.kThrottleDemand ? this.kThrottle / this.kThrottleDemand : 1;
 
-    const brakeRise = 11.5;
+    const brakeRise = direct ? BUTTON_BRAKE : 11.5;
     const baseTarget = (wet ? 0.070 : 0.087) * (0.65 + 0.35 * frontGrip);
     const latFrac = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
     const targetLock = baseTarget * Math.sqrt(Math.max(0.32, 1 - 0.52 * latFrac * latFrac));
@@ -1344,7 +1357,7 @@ export class Input {
         brakeStep = Math.max(-14.5 * dtSec, err * 65 * dtSec - 2.8 * dFront);
         absRelease = 16;
       }
-    } else if (brHeld && tel.speed > 2.5) {
+    } else if (!direct && brHeld && tel.speed > 2.5) {
       // Two-stage progressive pedal for ABS OFF: crisp initial bite up to the
       // knee, then slower modulation so keyboard drivers can tap 60-85% threshold.
       const knee = 0.85 * best;
@@ -1363,7 +1376,7 @@ export class Input {
     // Soften keyboard brake release rate (14/s -> 7.5/s) while actively turning
     // (|kSteer| > 0.25) so lifting off the brake into an apex produces smooth trail-braking.
     const absKSteer = Math.abs(this.kSteer);
-    const brakeRelease = absKSteer > 0.25
+    const brakeRelease = !direct && absKSteer > 0.25
       ? (14 - 6.5 * Math.min(1, (absKSteer - 0.25) / 0.08))
       : 14;
     this.kBrakeDemand = pedalStep(this.kBrakeDemand, brakeTarget, brakeRiseRate, brakeRelease, dtSec);
@@ -1590,7 +1603,7 @@ export class Input {
               if (rawBrake !== null) this.kBrake = this.kBrakeDemand = 0;
             }
             const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
-              ? (telRead = true, this.sampleKeyboard(dtSec, simState))
+              ? (telRead = true, this.sampleKeyboard(dtSec, simState, true))
               : null;
             let rigTs = 0;
             for (let i = 0; i < boundIds.length; i++) {

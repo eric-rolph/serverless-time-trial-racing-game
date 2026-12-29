@@ -287,7 +287,8 @@
   #tireTemps .mDmg.off  { background: transparent; border: 1px dashed #ff3b2e; box-shadow: none; }
   #tireTemps .wheel { position: absolute; width: 18px; height: 24px; border-radius: 3px;
                       background: #566; box-shadow: 0 1px 4px rgba(0,0,0,.72);
-                      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+                      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+  #tireTemps .wheel:not(.detached) { padding-top: 2px; }
   #tireTemps .wheel .tRing { position: absolute; inset: -2.5px; border-radius: 5px; pointer-events: none;
                              background: conic-gradient(var(--utilCol, rgba(56,232,255,.0)) var(--utilDeg, 0deg), rgba(255,255,255,.08) 0deg);
                              -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -296,10 +297,11 @@
                              mask-composite: exclude; padding: 1.8px; }
   #tireTemps .wheel.detached .tRing { opacity: 0; }
   #tireTemps .wheel .tNum { font: 700 12px/1 var(--mono); color: #050a12; text-shadow: none; letter-spacing: -.04em; pointer-events: none; }
-  #tireTemps .wheel .tCore { width: 4px; height: 4px; border-radius: 50%; background: #566;
-                             border: 0.75px solid rgba(5,10,18,.78); pointer-events: none; }
+  /* A fixed-width core swatch, distinct from a degree sign or a wear gauge. */
+  #tireTemps .wheel .tCore { width: 12px; height: 4px; border-radius: 1px; background: #566;
+                             border: 1px solid rgba(5,10,18,.78); pointer-events: none; }
   #tireTemps .wheel.detached .tNum { color: #ff6e66; }
-  #tireTemps .wheel.detached .tCore { opacity: 0; }
+  #tireTemps .wheel.detached .tCore { display: none; }
   #tireTemps .wheel .brkGlow { position: absolute; top: 3px; bottom: 3px; width: 3px; border-radius: 2px;
                                background: #ff6a18; opacity: 0; box-shadow: 0 0 6px #ff5a14; transition: opacity 90ms linear; }
   #tireTemps .fl .brkGlow, #tireTemps .rl .brkGlow { right: -4.5px; }
@@ -685,7 +687,7 @@ body.ai-race-mode h1 { font-size: min(5.8vw, 8.0vh); margin: .6vh 0 1.0vh -.02em
 #rtList li {
   display: flex; align-items: center; gap: 4px; padding: 2.5px 4px; border-radius: 3px;
   font: 600 12px/1.15 var(--mono); color: #dce4f0;
-  will-change: transform; transition: transform 240ms cubic-bezier(.2,.8,.2,1), background-color 180ms ease;
+  transition: background-color 180ms ease;
 }
 #rtList li.you { background: rgba(240,56,46,.24); color: #fff; box-shadow: inset 2px 0 0 #ff4638; }
 #rtList li.ov-flash { background: rgba(52,224,130,.26); }
@@ -1777,8 +1779,6 @@ body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #rac
 }
 @media (pointer:coarse) and (max-height:740px), (pointer:coarse) and (max-width:599px), (max-height:500px) {
   body.ai-race-active:not([data-cam=tv]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
-  /* Rows that just entered this shortened list have no previous screen position. */
-  body.ai-race-active:not([data-cam=tv]) #rtList li { transition-property:background-color }
 }
 
 #comparison { text-align:center }
@@ -1918,7 +1918,13 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 #tireTemps .disc[data-band="cold"] { color:#8ad8ff }
 #tireTemps .disc[data-band="hot"], #tireTemps .wheel.prelock .disc { color:#ffd038 }
 #tireTemps .disc[data-band="fade"], #tireTemps .wheel.locked .disc { color:#ff8178 }
-#tireTemps .wheel .tNum { letter-spacing:-.06em }
+#tireTemps .wheel .tNum { letter-spacing:-.06em; white-space:nowrap }
+@media (forced-colors:active) {
+  /* Preserve the temperature colours and wear gradient inside the diagram.
+     The separate brake labels still follow the driver's system colours. */
+  #tireTemps .wheel:not(.detached) { forced-color-adjust:none }
+  #tireTemps .disc { forced-color-adjust:auto }
+}
 #tireTemps .fl { left:5px } #tireTemps .rl { left:5px }
 #tireTemps .tComp { width:18px; height:16px }
 #damageDiagram { width:76px; padding:5px }
