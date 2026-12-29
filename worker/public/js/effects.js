@@ -965,12 +965,50 @@ void main() {
   #include <colorspace_fragment>
 }`;
 
-// GPU-wrapped tarmac rain-splash micro-crowns (160 instances, crisp 120 ms cycle, zero CPU loop!)
+// A world-aligned tile under the camera's 24 m spray box. Ten cells on
+// either side leave room for the 13 cm corners of a fully expanded splash,
+// including when the camera is almost a whole cell from the tile centre.
+const SPLASH_STEP = 1.25, SPLASH_N = 22;
+export class SplashGround {
+  constructor() {
+    this.origin = new THREE.Vector2();
+    this.heights = new Float32Array(SPLASH_N * SPLASH_N);
+    this.sampler = null;
+  }
+
+  update(center, sample, fallback) {
+    const x = (Math.floor(center.x / SPLASH_STEP) - 10) * SPLASH_STEP;
+    const z = (Math.floor(center.z / SPLASH_STEP) - 10) * SPLASH_STEP;
+    const dx = (x - this.origin.x) / SPLASH_STEP, dz = (z - this.origin.y) / SPLASH_STEP;
+    const n = SPLASH_N, h = this.heights;
+    const reuse = sample && sample === this.sampler && Math.abs(dx) < n && Math.abs(dz) < n;
+    if (reuse && !dx && !dz) return;
+    this.sampler = sample;
+    this.origin.set(x, z);
+    if (!sample) {
+      h.fill(fallback);
+      return;
+    }
+    // Keep samples that still cover the view. One cell of forward
+    // travel only needs one new row, and a camera cut can refill it all.
+    if (reuse) {
+      const shift = dz * n + dx;
+      h.copyWithin(Math.max(0, -shift), Math.max(0, shift));
+    }
+    for (let j = 0; j < n; ++j) for (let i = 0; i < n; ++i) {
+      if (reuse && i + dx >= 0 && i + dx < n && j + dz >= 0 && j + dz < n) continue;
+      const y = sample(x + i * SPLASH_STEP, z + j * SPLASH_STEP);
+      h[j * n + i] = Number.isFinite(y) ? y : fallback;
+    }
+  }
+}
+
 const SPLASH_VERT = /* glsl */ `
 attribute vec4 aSplashSeed; // x=offX, y=offZ, z=phase, w=scale
 uniform float uSplashWrapMode;
 uniform vec3 uSplashCenter;
-uniform float uSplashGroundY;
+uniform vec2 uSplashOrigin;
+uniform vec4 uSplashGrid[${SPLASH_N * SPLASH_N / 4}];
 uniform float uSplashTime;
 varying vec2 vUv;
 varying float vAge;
@@ -978,6 +1016,17 @@ varying float vCamDist;
 varying vec3 vWorldPos;
 float splashHash(float n) {
   return fract(sin(n * 127.1 + 311.7) * 43758.5453123);
+}
+float splashHeight(int i) {
+  return uSplashGrid[i / 4][i % 4];
+}
+float splashGround(vec2 xz) {
+  vec2 p = (xz - uSplashOrigin) / ${SPLASH_STEP};
+  int i = int(p.y) * ${SPLASH_N} + int(p.x);
+  int j = i + ${SPLASH_N};
+  vec2 f = fract(p);
+  return mix(mix(splashHeight(i), splashHeight(i+1), f.x),
+             mix(splashHeight(j), splashHeight(j+1), f.x), f.y);
 }
 void main() {
   vUv = uv * 2.0 - 1.0;
@@ -999,8 +1048,8 @@ void main() {
     vec2 origin = uSplashCenter.xz - span * 0.5;
     vec2 cellXZ = mod(vec2(aSplashSeed.x + jx, aSplashSeed.y + jz) - origin, span) + origin;
     float sz = aSplashSeed.w * (0.28 + 0.62 * sqrt(vAge));
-    vec3 worldV = vec3(cellXZ.x + position.x * sz, uSplashGroundY + 0.018 + position.y * sz, cellXZ.y + position.z * sz);
-    wp = vec4(worldV, 1.0);
+    vec2 xz = cellXZ + position.xz * sz;
+    wp = vec4(xz.x, splashGround(xz) + 0.018 + position.y * sz, xz.y, 1.0);
   }
   vWorldPos = wp.xyz;
   vec4 mv = viewMatrix * wp;
@@ -2490,7 +2539,7 @@ export class RaceEffects {
     this._rainMesh.renderOrder = 9;
     scene.add(this._rainMesh);
 
-    // --------------------------------------------------------- 5b. GPU-Wrapped Tarmac Rain-Splash Micro-Crowns (160 instances, 120 ms cycle)
+    // --------------------------------------------------------- 5b. Tarmac rain splashes (120 ms cycle)
     const splashGeo = new THREE.PlaneGeometry(0.22, 0.22);
     splashGeo.rotateX(-Math.PI / 2);
     const splashRng = makeRng(0x501a5426);
@@ -2505,12 +2554,14 @@ export class RaceEffects {
     splashGeo.setAttribute("aSplashSeed", new THREE.InstancedBufferAttribute(splashSeedArr, 4));
     splashGeo.computeBoundingSphere();
 
+    this._splashGround = new SplashGround();
     this._rainSplashMat = new THREE.ShaderMaterial({
       uniforms: {
         uOpacity: { value: 0.0 },
         uSplashWrapMode: { value: 0.0 },
         uSplashCenter: { value: new THREE.Vector3() },
-        uSplashGroundY: { value: 0.0 },
+        uSplashOrigin: { value: this._splashGround.origin },
+        uSplashGrid: { value: this._splashGround.heights },
         uSplashTime: { value: 0.0 },
         uSunDir: WORLD_ATMO.uSunDir,
         uSunDisc: WORLD_ATMO.uSunDisc,
@@ -6822,9 +6873,10 @@ export class RaceEffects {
       rU.uRainStretch.value = 0.024; // seconds the shutter is open
       this._rainMesh.count = MAX_RAIN;
 
-      // GPU-wrapped tarmac rain-splash micro-crowns (160 instances, crisp 120 ms cycle, zero CPU loop!)
+      // Camera-local splashes follow the road even on hills and in a
+      // trackside view. Only scenes without terrain need the wheel plane.
       let splashGroundY = carGroup.position.y - 0.32;
-      if (state.wheels && state.wheels.length >= 4) {
+      if (!this._ground && state.wheels && state.wheels.length >= 4) {
         let sumY = 0;
         let cntY = 0;
         for (let wi = 0; wi < 4; wi++) {
@@ -6837,7 +6889,7 @@ export class RaceEffects {
       spU.uOpacity.value = rainVis * 0.36;
       spU.uSplashWrapMode.value = 1.0;
       spU.uSplashCenter.value.copy(this._rainBoxCenter);
-      spU.uSplashGroundY.value = splashGroundY;
+      this._splashGround.update(this._rainBoxCenter, this._ground, splashGroundY);
       spU.uSplashTime.value = this._rainTime;
       this._rainSplashMesh.count = MAX_RAIN_SPLASH;
       this._rainSplashMesh.visible = true;
