@@ -137,23 +137,31 @@ export class Season {
     return this.view();
   }
 
-  /** The seven who drive every round. They are fixed when the season starts. */
+  /** The original seven used to score unattended rounds. Actual races use the chosen team and grid size. */
   field() {
     if (this.data.field.length) return this.data.field;
     return pickCast(7, this.playerTeamId).map((p) => p.id);
   }
 
-  /** Rivals who are too badly hurt to start in the next race. */
-  absent() { return Object.keys(this.data.hurt); }
+  _over() { return this.data.start !== null && this.now !== null && this.now.period >= this.data.start + SEASON_ROUNDS; }
 
-  /** Three things to aim for in the next race. `gridPlace` as far as it is known. */
-  goals(gridPlace = null) {
-    const table = this._table(), me = table.findIndex((r) => r.id === ME);
-    const near = (table[me - 1] ?? table[me + 1])?.id;
-    const target = near && near !== ME ? near : this.field()[Math.min(3, this.field().length - 1)];
+  /** The next grid is chosen before record() closes the previous season. */
+  absent() { return this._over() ? [] : Object.keys(this.data.hurt); }
+
+  _advanceAbsences() {
+    const { hurt } = this.data;
+    for (const id in hurt) if (--hurt[id] <= 0) delete hurt[id];
+  }
+
+  /** Pick a nearby championship rival who will start this race, including reserves. */
+  goals(gridPlace = null, rivals = pickCast(7, this.playerTeamId, this.absent()).map(p => p.id)) {
+    const table = this._table().filter(r => r.isPlayer || rivals.includes(r.id));
+    const me = table.findIndex(r => r.isPlayer);
+    const target = this.goal?.type === "beat" && rivals.includes(this.goal.rival) ? this.goal.rival
+      : (table[me - 1] ?? table[me + 1])?.id ?? rivals[0];
     const place = Math.max(1, (gridPlace ?? 5) - 1);
     return [
-      { type: "beat", rival: target, text: `Finish ahead of ${this._who(target).name}` },
+      ...(target ? [{ type: "beat", rival: target, text: `Finish ahead of ${this._who(target).name}` }] : []),
       { type: "clean", text: "Finish without touching another car" },
       { type: "gain", place, text: gridPlace === 1 ? "Win from first place" : `Finish higher than you start${gridPlace ? `, P${place} or better` : ""}` },
     ];
@@ -162,6 +170,14 @@ export class Season {
   setGoal(goal) {
     this.goal = goal && ["beat", "clean", "gain"].includes(goal.type) ? { ...goal } : null;
     return this.goal;
+  }
+
+  /** A withdrawn opponent cancels the goal. Only the player can choose another. */
+  checkGoal(rivals) {
+    if (this.goal?.type !== "beat" || rivals.includes(this.goal.rival)) return "";
+    const name = driverId(this.goal.rival) ? this._who(this.goal.rival).name : "Your rival";
+    this.goal = null;
+    return `Goal cleared. ${name} is not on this grid.`;
   }
 
   /** May a race on this circuit still count? */
@@ -177,11 +193,11 @@ export class Season {
    * hurt 3 misses three races, more than that the rest of the season.
    * Returns what it means for the season; `counted` is false when the three tries were used up.
    */
-  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", rows, contacts = 0, fights = null }) {
+  record({ period = this.now?.period, circuit = this.now?.circuit ?? "", playerTeamId = this.playerTeamId, rows, contacts = 0, fights = null }) {
     const d = this.data;
     if (!Number.isInteger(period) || !Array.isArray(rows) || rows.length < 2) return null;
     if (d.start !== null && period >= d.start + SEASON_ROUNDS) this._close();
-    if (d.start === null) { d.start = period; d.field = pickCast(7, this.playerTeamId).map((p) => p.id); }
+    if (d.start === null) { d.start = period; d.field = pickCast(7, playerTeamId).map((p) => p.id); }
     this.open({ period, circuit });
     const n = period - d.start;
     if (n < 0) return null;
@@ -205,6 +221,7 @@ export class Season {
     for (const id in d.heat) d.heat[id] = Math.round(d.heat[id] * 60) / 100;
     for (const id in fights ?? {}) if (this._who(id)) d.heat[id] = Math.min(99, Math.round(((d.heat[id] ?? 0) + fights[id].sec / 20 + fights[id].swaps * 1.5) * 100) / 100);
 
+    const goalNotice = this.checkGoal(order.filter(r => !r.isPlayer).map(r => r.id));
     const g = this.goal;
     let goal = null;
     if (g && mine) {
@@ -228,10 +245,10 @@ export class Season {
       } else round.tries++;
       d.rounds.sort((a, b) => a.n - b.n);
     }
-    for (const id in d.hurt) if (--d.hurt[id] <= 0) delete d.hurt[id];
+    this._advanceAbsences();
     for (const r of order) if (!r.isPlayer && r.hurt >= 3) d.hurt[r.id] = Math.max(d.hurt[r.id] ?? 0, r.hurt === 3 ? 3 : 999);
     this._save();
-    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, beaten, lostTo, rival: this.rival(), view: this.view() };
+    return { round: n + 1, place, points: this._scoreOf(round, ME), counted, improved, triesLeft: this.triesLeft(period), goal, goalNotice, beaten, lostTo, rival: this.rival(), view: this.view() };
   }
 
   /** The driver the player has fought most lately: { id, code, name, ahead, behind }, or null when nobody stands out yet. */
@@ -253,7 +270,7 @@ export class Season {
 
   /** Everything a page needs to show the season. */
   view() {
-    const d = this.data, over = d.start !== null && this.now !== null && this.now.period >= d.start + SEASON_ROUNDS;
+    const d = this.data, over = this._over();
     // A practice page has no active ranked period. Report the last saved
     // round in that case without advancing the season or awarding absences.
     const current = d.start === null ? 0 : !this.now ? d.rounds.at(-1)?.n ?? 0 :
@@ -284,7 +301,7 @@ export class Season {
 
   _who(id) {
     if (id === ME) return { name: "You", code: "YOU", teamId: this.playerTeamId };
-    return CAST.find((p) => p.id === id) ?? { name: id, code: id.slice(0, 3).toUpperCase(), teamId: "" };
+    return CAST.find((p) => p.id === id) ?? { id, name: id, code: id.slice(0, 3).toUpperCase(), teamId: "" };
   }
 
   _table() {
@@ -314,13 +331,23 @@ export class Season {
   /** A round without the player: the rivals in an order that fits how fast they are, always the same for the same round. */
   _missed(n) {
     const d = this.data, rand = seeded((d.start + n) * 7919 + 17);
+    const away = d.field.filter(id => Object.hasOwn(d.hurt, id));
+    // Only a complete roster identifies the original player team after a livery change.
+    const regulars = CAST.filter(p => !p.reserve);
+    const omitted = regulars.filter(p => !d.field.includes(p.id));
+    const grid = away.length && regulars.length === d.field.length + 1 && omitted.length === 1
+      ? pickCast(d.field.length, omitted[0].teamId, Object.keys(d.hurt)) : [];
+    // Keep each team's seeded draws in its original slot, even if no reserve can start.
     const runs = d.field.map((id) => {
-      const p = this._who(id), t = (p.pace ?? 0) + 0.9 * spread(rand), out = rand() < 0.03;
-      return { id, t: t + (out ? 100 : 0), out, lap: (p.pace ?? 0) + 0.6 * spread(rand) };
-    });
+      const regular = this._who(id);
+      const p = away.includes(id) ? grid.find(r => r.reserve && r.teamId === regular.teamId) : regular;
+      const pace = p?.pace ?? 0, t = pace + 0.9 * spread(rand), out = rand() < 0.03;
+      return { id: p?.id, t: t + (out ? 100 : 0), out, lap: pace + 0.6 * spread(rand) };
+    }).filter(r => r.id);
     runs.sort((a, b) => a.t - b.t);
     const fast = runs.filter((r) => !r.out).sort((a, b) => a.lap - b.lap)[0];
-    return { n, circuit: "", ids: [...runs.map((r) => r.id), ME], out: [...runs.filter((r) => r.out).map((r) => r.id), ME], fast: fast?.id ?? "", tries: 0, missed: true };
+    this._advanceAbsences();
+    return { n, circuit: "", ids: [...runs.map((r) => r.id), ME, ...away], out: [...runs.filter((r) => r.out).map((r) => r.id), ME, ...away], fast: fast?.id ?? "", tries: 0, missed: true };
   }
 
   /** The season is over: remember how it ended and start the next one. */

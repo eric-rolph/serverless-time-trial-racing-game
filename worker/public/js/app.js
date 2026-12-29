@@ -4115,7 +4115,7 @@ function onAIRaceFinished(standings, red = false) {
   }
 
   const seasonResult = !ranked ? null
-    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
+    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), playerTeamId: aiRace.playerTeam?.id, circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
 
   // Identify fastest-lap holder across final classification
   let flId = null;
@@ -4257,6 +4257,7 @@ function onAIRaceFinished(standings, red = false) {
       line.className = "seasonLine";
       line.textContent = !r.counted ? `Season: your ${SEASON_TRIES} tries on this circuit are used up.`
         : `Season round ${r.round} of ${SEASON_ROUNDS}: ${r.points} points${r.improved ? "" : " from your best try"}, P${r.view.place} overall. ${r.triesLeft ? `${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left here.` : "No tries left here."}${r.goal ? ` Goal ${r.goal.done ? "reached" : "missed"}: ${r.goal.text.toLowerCase()}.` : ""}${r.rival ? ` Your rival ${r.rival.name}: ${r.rival.ahead} to ${r.rival.behind}.` : ""}`;
+      if (r.goalNotice) line.append(" " + r.goalNotice);
       if (r.view.notice) line.append(" " + r.view.notice);
       syncGoals();
       $("result").append(line);
@@ -5093,11 +5094,11 @@ function syncRaceConfigUI() {
   const slotRow = $("rcPlacementRow");
   const isStraight = raceSettings.raceFormat !== "qualify_race";
   if (slotRow) slotRow.hidden = !isStraight;
-  if (goalsReady) syncGoals();
   const slotPickRow = $("rcSlotRow");
   const slotPills = $("rcSlotPills");
   const maxS = Number(raceSettings.gridSize) || 6;
   if (raceSettings.chosenSlot > maxS) raceSettings.chosenSlot = maxS;
+  if (goalsReady) syncGoals();
   if (slotPickRow) slotPickRow.hidden = !isStraight || raceSettings.placementMode !== "choose";
   if (slotPills) {
     for (const btn of slotPills.querySelectorAll("button[data-val]")) {
@@ -5120,6 +5121,14 @@ function syncRaceConfigUI() {
 }
 /** The settings of the next race, without the rivals who are still hurt. Qualifying and race need the same field. */
 const raceSetup = () => ({ ...raceSettings, out: season.absent() });
+function startAIQualifying() {
+  if (!qualifyingForRace) return;
+  aiRace.startQualifying?.(null, raceSetup(), { wet, playerTeamId: activeTeamLivery.id });
+  const notice = syncGoals(aiRace.cars);
+  if (notice) setStatus(notice, "bad");
+  towerRowsByKey.clear();
+  renderRaceTower(true);
+}
 async function startAIRace({ qualifyingLapMs = null } = {}) {
   if (graphicsLost || config.open || stagingGrid || balanceTest) return;
   if (menu.open) menu.close();
@@ -5172,6 +5181,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   _touchedAt.fill(-1e9);
   _touchedBy = -1;
   const setup = aiRace.setupRace(gridResp, raceSetup(), { wet, qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null });
+  const goalNotice = syncGoals(aiRace.cars, setup.playerGridPos);
   sim.setCompound?.(wet ? 1 : 0); // soft, as the wheels show
   sim.setWear?.(aiRace.tyreWearRate);
   // Place player cleanly in their staggered starting grid slot (ABI 1.7!)
@@ -5198,7 +5208,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   const gridCallout = aiRace.getGridRadioCallout?.(setup.playerGridPos)
     || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
   engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(), "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { emotion: "focused" });
-  setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
+  if (goalNotice) setStatus(goalNotice, "bad");
+  else setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
 }
 function selectCamera(seat) {
   if (!CAMERA_SEATS.includes(seat)) return;
@@ -5426,12 +5437,7 @@ function startFirstRun() {
     if (raceSettings.raceFormat === "qualify_race") {
       qualifyingForRace = true;
       lastQualifyingLapMs = null;
-      safeReset({ countdownMs: 3000 }).then(() => {
-        if (!qualifyingForRace) return;
-        aiRace.startQualifying?.(null, raceSetup(), { wet, playerTeamId: activeTeamLivery.id });
-        towerRowsByKey.clear();
-        renderRaceTower(true);
-      });
+      safeReset({ countdownMs: 3000 }).then(startAIQualifying);
       setStatus("Qualifying: this lap decides your place on the grid.", "ok");
       return;
     }
@@ -5533,12 +5539,25 @@ if (launchRaceBtnEl) {
 }
 syncRaceConfigUI();
 
-/** Three goals of the season to pick from. The one that is lit counts in the next race. */
-function syncGoals() {
-  if (!ranked) return;
-  const place = raceSettings.raceFormat !== "qualify_race" && raceSettings.placementMode === "choose" ? Number(raceSettings.chosenSlot) : null;
+const rcGoalNotice = document.createElement("small");
+rcGoalNotice.id = "rcGoalNotice";
+rcGoalNotice.className = "rcShiftHint";
+rcGoalNotice.setAttribute("role", "status");
+rcGoalNotice.hidden = true;
+$("rcGoalRow")?.after(rcGoalNotice);
+
+/** Preview the configured field, then check the actual qualifying and race entries. */
+function syncGoals(cars = null, gridPlace = null) {
+  if (!goalsReady) return "";
+  const rivals = (cars ?? buildLocalFallbackGrid({ ...raceSetup(), playerTeamId: activeTeamLivery.id }).rivals).map(r => r.id);
+  const notice = season.checkGoal(rivals);
+  rcGoalNotice.hidden = !notice;
+  rcGoalNotice.textContent = notice;
+  const place = gridPlace ?? (raceSettings.raceFormat !== "qualify_race" && raceSettings.placementMode === "choose" ? Number(raceSettings.chosenSlot) : null);
+  const goals = season.goals(place, rivals);
+  if (season.goal?.type === "gain") season.setGoal(goals.find(g => g.type === "gain"));
   $("rcGoalRow").hidden = false;
-  $("rcGoal").replaceChildren(...season.goals(place).map((goal) => {
+  $("rcGoal").replaceChildren(...goals.map((goal) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = goal.type === "beat" ? goal.text.replace("Finish ahead of", "Beat") : goal.type === "clean" ? "No contact" : goal.text === "Win from first place" ? "Win" : "Gain a place";
@@ -5547,6 +5566,7 @@ function syncGoals() {
     b.onclick = () => { season.setGoal(season.goal?.type === goal.type ? null : goal); syncGoals(); };
     return b;
   }));
+  return notice;
 }
 
 function syncLiveryPickerUI() {
@@ -5587,6 +5607,8 @@ if ($("paintRow")) {
 
 function selectTeamLivery(teamId) {
   activeTeamLivery = paintTeam(resolveTeamLivery(teamId), carPaint);
+  season.playerTeamId = activeTeamLivery.id;
+  syncGoals();
   storageSet("sttr-team-livery", activeTeamLivery.id);
   car.userData.setLivery?.(activeTeamLivery);
   if (car.userData.shape && car.userData.shape !== activeTeamLivery.id) { // each team has its own body: bend the undamaged one, then dents start from there
@@ -6959,12 +6981,7 @@ function restartSession() {
   else if (freeRun) safeReset({ countdownMs: 900, trial: balanceTest });
   else if (isLiveAiRace()) startAIRace({ qualifyingLapMs: lastQualifyingLapMs }).catch(() => safeReset());
   else if (isQualifyingTower()) {
-    safeReset().then(() => {
-      if (!qualifyingForRace) return;
-      aiRace.startQualifying?.(null, raceSetup(), { wet, playerTeamId: activeTeamLivery.id });
-      towerRowsByKey.clear();
-      renderRaceTower(true);
-    });
+    safeReset().then(startAIQualifying);
   } else safeReset();
 }
 
