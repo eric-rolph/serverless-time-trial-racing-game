@@ -4,18 +4,35 @@ import { RecordingBanks } from "./recording-banks.js";
 import { FieldVoice, clamp, side } from "./field-sound.js";
 import { SERVICE } from "./service-catalog.js";
 
+const takes = (family, ...variants) => variants.map(n => `s_${family}_${n}`);
+// One recording per action. A socket may accent the start of a gun burst
+// while the motor continues underneath. Split sockets across the two phases.
 const tools = {
-  open: ["s_gunoff_1", "s_gunoff_2", "s_gunoff_3"],
-  lock: ["s_gunon_3", "s_gunon_1", "s_gunon_4"],
-  pull: ["s_wheeloff_1", "s_wheeloff_3"],
-  fit: ["s_wheelon_1", "s_wheelon_3"],
-  detach: ["s_noseoff_1", "s_noseoff_3"], seat: ["s_noseon_4", "s_noseon_2"],
-  fasten: ["s_torque_2", "s_torque_1"], step: ["s_pitstep_1", "s_pitstep_3"],
-  up: ["s_jackup_1"], rear: ["s_rearjack_2"], down: ["s_jackdrop_4"],
+  open: [...takes("gunoff", 1, 2, 3, 4), ...takes("socket", 1, 2)],
+  lock: [...takes("gunon", 3, 1, 4, 2), ...takes("socket", 3, 4)],
+  pull: takes("wheeloff", 1, 3, 2, 4), fit: takes("wheelon", 1, 3, 2, 4),
+  detach: takes("noseoff", 1, 3, 2, 4), seat: takes("noseon", 4, 2, 1, 3),
+  fasten: [...takes("torque", 2, 1, 3, 4), ...takes("ratchet", 2, 1, 4, 3)],
+  step: takes("pitstep", 1, 3, 2, 4),
+  up: takes("jackup", 1, 2, 3, 4), rear: takes("rearjack", 2, 1, 3, 4),
+  down: [...takes("jackdrop", 4, 1, 2, 3), ...takes("airout", 1, 2, 3, 4)],
 };
 const level = { open: .37, lock: .33, pull: .21, fit: .26, up: .36, rear: .32, down: .53,
   detach: .49, seat: .51, step: .074, fasten: .41 };
 const pitch = [.996, 1.031, .953, 1.015];
+const DECODE_LIMIT = 4 * 1024 * 1024;
+
+// Keep playback, retry and shutdown on the real clock. Decode only at
+// the source rate when the output device would inflate a short bank.
+function serviceDecoder(ctx) {
+  if (!(ctx.sampleRate > 48000)) return ctx;
+  try {
+    const decoder = new OfflineAudioContext(2, 1, 48000);
+    if (decoder.sampleRate === 48000 && typeof decoder.decodeAudioData === "function") return decoder;
+  } catch { /* The native decoder may still fit. */ }
+  const frames = Math.ceil((SERVICE.service.frames / 48000 + .005) * ctx.sampleRate);
+  return frames * 8 <= DECODE_LIMIT ? ctx : null;
+}
 
 export class ServiceRecordings {
   constructor(audio, options) {
@@ -47,8 +64,12 @@ export class ServiceRecordings {
   prepare() {
     const a = this.audio;
     if (!this.audible || !a.ctx?.decodeAudioData || globalThis.navigator?.connection?.saveData) return;
-    this.banks ??= new RecordingBanks(a.ctx, "/pit/", SERVICE,
-      { ...this.options, parallel: 1, limit: 4 * 1024 * 1024 });
+    if (!this.banks) {
+      const decoder = serviceDecoder(a.ctx);
+      if (!decoder) return;
+      this.banks = new RecordingBanks(a.ctx, "/pit/", SERVICE,
+        { ...this.options, decoder, parallel: 1, limit: DECODE_LIMIT });
+    }
     return this.banks.warm("service");
   }
 
@@ -96,10 +117,15 @@ export class ServiceRecordings {
       if (!this.voices[j].on || this.voices[j].end <= t) this.voices.splice(j, 1);
     if (this.voices.length >= 10) return false;
     const tool = name === "open" || name === "lock";
+    // playPitDrop vents the line 25 ms after front axle touchdown.
+    // Rotate that quieter accent in place of the recorded jack thud.
+    const vent = clip.id.startsWith("s_airout_");
+    const accent = vent ? .18 : level[name];
+    if (vent) at += .025;
     const rate = (name === "step" ? .91 + k * .059 : pitch[k]) * (tool ? clamp(clip.duration / length, .92, 1.15) : 1);
     const voice = new FieldVoice(a.ctx, a.impactBus, clip,
       { highpass: tool ? 260 : 58, rate, delay: Math.max(0, at - t) });
-    voice.place(at, level[name] * scale * (cockpit ? .76 : 1), pan,
+    voice.place(at, accent * scale * (cockpit ? .76 : 1), pan,
       cockpit ? 2920 : 7300, rate, .0015);
     // If a short stop caught the gun midway through its burst, fade the
     // sample as the mechanic pulls the socket back off the wheel.

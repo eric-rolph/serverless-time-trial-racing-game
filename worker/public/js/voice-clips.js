@@ -1,5 +1,6 @@
 // An urgent warning falls back to one short panned tone when its recording is cold.
 import { RadioRecordings } from "./radio-recordings.js";
+import { AdviceRecordings } from "./advice-recordings.js";
 import { shortLoudness } from "./ui-audio.js";
 
 /** Offline clients without a voice library still have the cue synthesizer. */
@@ -57,7 +58,7 @@ export function renderCue(name, rate) {
 }
 
 export class VoiceClips {
-  constructor(clips = null) { this.audio = null; this.mode = "text"; this.clips = clips; this.asked = new Map(); this._heard = []; }
+  constructor(clips = null, advice = null) { this.advice = advice; this.audio = null; this.mode = "text"; this.clips = clips; this.asked = new Map(); this._heard = []; }
 
   connect(audio) { this.audio = audio; return this; }
   /** The modes a player can pick now. */
@@ -81,11 +82,16 @@ export class VoiceClips {
     if (this.clips) this.clips.race = race;
     this.sync();
   }
-  sync() { this.clips?.sync?.(this.audio, this.mode); }
+  sync() {
+    this.clips?.sync?.(this.audio, this.mode);
+    this.advice?.sync(this.audio, this.mode, this.clips);
+  }
   select(ev) {
     const a = this.audio;
     if (!a?.audible || a.mix?.master === 0 || a.mix?.engineer === 0 || a.scene === "replay") return false;
-    return this.clips?.select?.(ev, this.mode) ?? null;
+    const original = this.clips?.select?.(ev, this.mode) ?? null;
+    if (original === false || this.mode !== "full" || a.muted || a.score === "incident") return original;
+    return this.advice?.select(ev, original) ?? original;
   }
 
   /** Makes the tones. Nothing is requested from anywhere. */
@@ -120,4 +126,4 @@ export class VoiceClips {
 }
 const now = () => (typeof performance === "object" ? performance.now() : Date.now()) / 1000;
 
-export const voiceClips = new VoiceClips(new RadioRecordings());
+export const voiceClips = new VoiceClips(new RadioRecordings(), new AdviceRecordings());

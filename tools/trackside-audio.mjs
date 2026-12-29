@@ -6,6 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { RADIO } from "../worker/public/js/radio-catalog.js";
 import { EVENTS } from "../worker/public/js/event-catalog.js";
+import { ADVICE } from "../worker/public/js/advice-catalog.js";
 import { FIELD } from "../worker/public/js/field-catalog.js";
 
 const [target = "8788", output, extra] = process.argv.slice(2);
@@ -14,10 +15,10 @@ assert.ok(target === "--live" || Number.isInteger(port) && port > 0 && port < 65
 const origin = target === "--live" ? "https://sttr-referee.ericrolph.workers.dev" : "http://127.0.0.1:" + port;
 const strategy = extra === "--advice";
 assert.ok(!extra || strategy);
-const catalog = strategy ? { ...FIELD, ...EVENTS, v_strategy: RADIO.v_strategy } : FIELD;
+const catalog = strategy ? { ...FIELD, ...EVENTS, ...ADVICE, v_strategy: RADIO.v_strategy } : FIELD;
 const hashes = {};
 for (const key of Object.keys(catalog)) {
-  const dir = key === "v_strategy" ? "radio" : Object.hasOwn(EVENTS, key) ? "events" : "field";
+  const dir = key === "v_strategy" ? "radio" : Object.hasOwn(EVENTS, key) ? "events" : Object.hasOwn(ADVICE, key) ? "advice" : "field";
   const file = new URL("../worker/public/" + dir + "/" + key + ".mp3", import.meta.url);
   hashes[key] = createHash("sha256").update(await readFile(file)).digest("hex");
 }
@@ -27,7 +28,8 @@ for (const key of Object.keys(catalog)) {
 // from the request through decode and verify the bytes independently.
 function traceBanks(catalog) {
   const named = new WeakMap(), decoded = new WeakMap();
-  const trace = window.fieldTrace = { hashes: {}, decodes: [], plays: [], failures: [], calls: 0 };
+  const phrases = new Map();
+  const trace = window.fieldTrace = { reports: [], hashes: {}, decodes: [], plays: [], failures: [], calls: 0 };
   localStorage.setItem("sttr-race-settings", JSON.stringify({
     gridSize: 8, laps: catalog.v_strategy ? 5 : 3, chosenSlot: 8, placementMode: "choose", skillMode: "club",
   }));
@@ -38,7 +40,7 @@ function traceBanks(catalog) {
   const read = Response.prototype.arrayBuffer;
   Response.prototype.arrayBuffer = async function (...args) {
     const data = await read.apply(this, args);
-    const key = this.url.match(/\/(?:field|radio|events)\/([a-z0-9_-]+)\.mp3$/)?.[1];
+    const key = this.url.match(/\/(?:field|radio|events|advice)\/([a-z0-9_-]+)\.mp3$/)?.[1];
     if (key && catalog[key]) {
       named.set(data, key);
       const digest = await crypto.subtle.digest("SHA-256", data);
@@ -52,6 +54,7 @@ function traceBanks(catalog) {
     const result = decode.apply(this, args);
     if (key) result.then(buffer => {
       decoded.set(buffer, key);
+      if (key === "values" || key === "readouts") phrases.set(key, buffer);
       trace.decodes.push({ key, hz: buffer.sampleRate, bytes: buffer.length * buffer.numberOfChannels * 4 });
     }, () => trace.failures.push(key));
     return result;
@@ -68,6 +71,37 @@ function traceBanks(catalog) {
   AudioBufferSourceNode.prototype.start = function (...args) {
     const result = start.apply(this, args);
     trace.calls++;
+    // Identify the actual assembled number by matching each word against the decoded
+    // L/R average. Do not infer success from the caption or from a download.
+    if (this.buffer?.sampleRate === 16000 && this.buffer.numberOfChannels === 1 && phrases.size === 2) {
+      const out = this.buffer.getChannelData(0), words = [];
+      let at = 0;
+      while (at < out.length) {
+        let found;
+        for (const [key, buf] of phrases) {
+          const l = buf.getChannelData(0), r = buf.getChannelData(1);
+          for (const [name, [start, count]] of Object.entries(catalog[key].clips)) {
+            const offset = Math.round(start / 3), n = Math.round(count / 3);
+            if (at + n > out.length) continue;
+            let diff = 0;
+            for (let j = 40; j < n - 40 && diff < .00001; j += 17)
+              diff += Math.abs(out[at+j] - (l[offset+j] + r[offset+j]) / 2);
+            if (diff < .00001) { found = { name, n }; break; }
+          }
+          if (found) break;
+        }
+        if (!found) break;
+        words.push(found.name.slice(9));
+        at += found.n + 416;
+      }
+      if (words.length) {
+        trace.reports.push({ words, ms: Math.round(this.context.currentTime * 1000), complete: at - 416 === out.length });
+        const line = trace.reports.at(-1);
+        line.duration = Math.round(this.buffer.duration * 1000);
+        this.addEventListener("ended", () => { line.endMs = Math.round(this.context.currentTime * 1000); });
+        active.set(this, line);
+      }
+    }
     const key = decoded.get(this.buffer);
     if (key) {
       const frame = (args[1] || 0) * 48000;
@@ -98,7 +132,7 @@ async function visit(label) {
     const request = route.request(), url = new URL(request.url());
     if (request.method() !== "GET" || url.origin !== origin && !["data:", "blob:"].includes(url.protocol))
       return route.abort();
-    const key = url.pathname.match(/\/(?:field|radio|events)\/([a-z0-9_-]+)\.mp3$/)?.[1];
+    const key = url.pathname.match(/\/(?:field|radio|events|advice)\/([a-z0-9_-]+)\.mp3$/)?.[1];
     if (key && Object.hasOwn(catalog, key)) {
       report.requests.push(key);
       if (failed) return route.abort("failed");
@@ -106,7 +140,7 @@ async function visit(label) {
     return route.continue();
   });
   page.on("response", response => {
-    if (/\/field\/[^/]+\.mp3$/.test(response.url()) || (strategy && /\/(?:radio\/v_strategy|events\/\w+)\.mp3$/.test(response.url())))
+    if (/\/field\/[^/]+\.mp3$/.test(response.url()) || (strategy && /\/(?:radio\/v_strategy|events\/\w+|advice\/\w+)\.mp3$/.test(response.url())))
       report.responses.push([response.status(), new URL(response.url()).pathname]);
   });
   page.on("pageerror", error => report.errors.push(error.message.slice(0, 160)));
@@ -167,6 +201,11 @@ async function checkAdvice(page, report, failed) {
   assert.ok(report.gap.answer.includes(report.gap.code + " is " + report.gap.gap + " ahead"), JSON.stringify(report.gap));
 
   if (!failed) await page.waitForFunction(() => fieldTrace.decodes.some(b => b.key === "v_strategy"), null, { timeout: 9000 });
+  // Dry races can include the urgent straight-mode instruction. In the wet there
+  // is no wing override, so let the spoken report finish before placing orders.
+  if (!failed && report.end.wet)
+    await page.waitForFunction(() => fieldTrace.reports.some(p => p.words[0] === "gap_front" && p.endMs),
+      null, { timeout: 9000 });
   await page.keyboard.press("p");
   const order = page.locator("#pmBoxBtn");
   await order.waitFor({ timeout: 3000 });
@@ -214,6 +253,26 @@ function check(report) {
   assert.ok(trace.plays.every(p => p.id && p.state === "running"));
   if (strategy) {
     const events = trace.plays.filter(p => Object.hasOwn(EVENTS, p.key));
+    const readings = trace.reports.filter(p => p.words[0] === "gap_front");
+    console.log(label, "spoken interval", JSON.stringify(readings));
+    const [whole, tenth] = report.gap.gap.split(".").map(Number);
+    const digits = whole > 20 && whole % 10 ? ["n" + (whole - whole % 10), "n" + whole % 10] : ["n" + whole];
+    if (report.gap.answer.includes(". Straight mode ")) {
+      assert.equal(end.wet, false);
+      assert.deepEqual(readings, [], "Do not truncate a wing instruction to just the interval");
+    } else {
+      assert.equal(readings.length, 1);
+      assert.ok(readings[0].complete);
+      assert.deepEqual(readings[0].words, ["gap_front", ...(whole === 1 && !tenth ? ["unit_a"] :
+        [...digits, ...tenth ? ["unit_pt", "n" + tenth] : [], "unit_s"])]);
+      if (end.wet) {
+        assert.ok(readings[0].endMs - readings[0].ms >= readings[0].duration - 60);
+        assert.equal(readings[0].stopMs, undefined);
+      }
+    }
+    const speech = trace.decodes.filter(d => Object.hasOwn(ADVICE, d.key));
+    assert.ok(speech.length >= 3 && speech.every(d => d.hz === 16000));
+    assert.ok(speech.reduce((n, d) => n + d.bytes, 0) <= 22 * 1048576);
     console.log(label, "gameplay events", events.map(p => p.id).join(" "));
     assert.ok(events.some(p => p.key === "drive"), "Missing recorded drivetrain playback");
     assert.ok(events.some(p => p.key === "signals"), "Missing race signals");

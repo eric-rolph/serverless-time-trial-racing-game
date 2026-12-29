@@ -55,13 +55,14 @@ export class EventRecordings {
       !globalThis.navigator?.connection?.saveData;
   }
 
-  clear() {
+  clear(cancelLoads = true) {
     for (const v of this.voices) v.stop(this.banks?.ctx.currentTime ?? 0);
     this.voices.length = 0;
     this.after.clear();
     this.sliding.fill(0);
     this.primed = this.braking = this.heavy = this.marble = this.failed = false;
     this.coast = this.cool = 0;
+    if (!cancelLoads) return;
     this.since = null;
     if (this.banks) for (const key of this.banks.jobs.keys()) {
       this.banks.cancel(key);

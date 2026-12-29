@@ -2,6 +2,16 @@
 
 S4, S2, D08.3, D19.1, D18.1c, B.1, F.1 and K03. Integration and Steward, 28 December 2026.
 
+## Spoken measurements and service calls
+
+The first F3 query reads intervals from the same standings update as the text. In a five-lap race, the gap uses tenths of a second. The timing words can also report tyre temperatures, wear, pit loss and forecast position. The text keeps the opponent's name and supporting detail. A straight-mode instruction, missing recording or report over 6.8 seconds keeps the normal fallback. A late download cannot replay an old reading. An urgent warning can interrupt a report.
+
+Four individual temperatures take priority over the axle averages when one corner is overheating. A wheel detachment can interrupt a forecast. Service calls use the real nose change, signed position at the box and release after the traffic hold. A driver who stops short or sideways should never hear an overshoot call.
+
+The 120 optional recordings use six banks totalling 2,005,632 bytes. With full radio enabled after interaction, the 16 kHz decoder retained 21,346,416 bytes in Chrome. The compact path retained 10,692,328 bytes across three banks with 76 cuts. Reduced data and disabled speech skip these recordings. Muting clears the cache. The pinned spotter and strategy orders have their own budget.
+
+## Earlier radio coverage
+
 ## What you can try
 
 Start a five-lap race from eighth. Press F3 to ask for the interval to the driver ahead. The answer uses the current standings and the gap at the time of the question. Missing timing used to make a midfield runner sound like the leader. The director now checks the actual position. A [separate projection error](RACE-PROJECTION.md) made the same stationary grid slot jump between seven track samples. This affected both timing and how rivals saw other traffic.
@@ -24,7 +34,7 @@ The first audition exposed a caption problem. The strategist appeared as the eng
 
 The 16 radio banks contain 49 takes, 2,101,347 encoded bytes and 33,254,504 bytes of stereo float samples at 48 kHz. The radio cache has a 32 MiB limit. On faster devices the decoder uses 48 kHz where available. Without that decoder the safety calls have first claim on memory. This accounting excludes decoder scratch space, channel nodes and other audio.
 
-Including [35 trackside recordings](TRACKSIDE-AUDIO.md) gives 84 packaged and mapped IDs from the 1,257-entry collection. The remaining 1,173 include staged work, alternatives and unsuitable takes. None are counted here. A sustained loss of the lead uses the existing public-address recording without a second local cheer.
+The [coverage audit](AUDIO-COVERAGE.md) includes the 35 trackside recordings and subsequent additions. A sustained loss of the lead uses the existing public-address recording without a second local cheer.
 
 ## How to repeat the checks
 

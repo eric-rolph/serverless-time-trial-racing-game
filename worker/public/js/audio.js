@@ -2812,7 +2812,8 @@ export class EngineAudio {
       this.contacts.clear();
       this.surfaces.clear();
       this.service.clear();
-      this.events.clear();
+      // A camera cut resets spatial voices. Keep the race's in-flight bank downloads.
+      this.events.clear(false);
     }
     this._lx = px; this._ly = py; this._lz = pz;
     this._lfx = fx; this._lfy = fy; this._lfz = fz;
