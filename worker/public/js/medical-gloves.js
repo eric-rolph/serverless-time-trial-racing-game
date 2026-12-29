@@ -497,6 +497,9 @@ export function seatHelmet(a, torso, i, H, state, dt) {
     // Check whether the palm turns inward just before the reach. It
     // can briefly roll out as the elbow shifts. A palm already facing
     // out throughout this approach needs no second turn.
+    // An upper arm turned back cannot open the elbow here without
+    // reversing the palm. Check its twist before starting the reach.
+    if (height < -.105) state.fn.edgeOn = smooth(-hand[0] / .35) * smooth(1 + 2 * Math.cos(P[18 + i]));
     if (height < -.07) {
       const turn = smooth(-hand[0] / .35);
       state.fn.crossing = height < -.09 ? turn : Math.max(state.fn.crossing ?? 0, turn);
@@ -506,7 +509,14 @@ export function seatHelmet(a, torso, i, H, state, dt) {
     const crossing = state.fn.crossing ?? 0;
     clearing = crossing * smooth((height + .07) / .07) * (1 - smooth((height - .09) / .10));
     const lead = crossing * smooth((height + .07) / .13) * (1 - smooth((height - .08) / .084));
-    const roll = hand[0] + lead * Math.max(0, 1.28 - hand[0]);
+    const turning = hand[0] + lead * Math.max(0, 1.28 - hand[0]);
+    // Extend the elbow and present the finger pads as the wrist reaches
+    // the edge. This keeps the far hand off the near glove until it can
+    // move over the crown. Release as the shoulder takes the load.
+    const reach = (state.fn.edgeOn ?? 0) * smooth((height + .105) / .059) * (1 - smooth((height - .09) / .105));
+    const roll = turning + reach * (.55 - turning);
+    hand[1] += reach * (.32 - hand[1]);
+    P[j + 2] = Math.max(.055, P[j + 2] - .12 * reach);
     const last = state.fn.crownRoll ?? hand[0];
     state.fn.crownRoll = hand[0] = last + clip(roll - last, -SHELL_RATE * dt, SHELL_RATE * dt);
     hand[1] -= Math.min(Math.max(0, hand[1] - .12), .25 * lead * (1 - smooth((height - .01) / .08)));

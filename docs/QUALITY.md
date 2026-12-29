@@ -616,6 +616,8 @@ The lift check needs at least nine seconds of support **per glove**. It skins th
 
 The same bank runs measure each supporting fingertip in world space on consecutive frames. Keep the 7.5 m/s continuity limit from the helmet check. In the GP 126 circuit cast at 48 Hz, inspect the far wrist from both sides as the helmet clears the intake, especially 2.4–2.95 seconds into the lift. A hand can touch the helmet in both frames and still jump from one side to the other.
 
+For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices. It measures contact coverage. Inspect both gloves together on film for overlaps.
+
 ## Officials at the car and the Turn 6 signal
 
 For a wall-side check run `node tools/medic_wall.mjs` from the project root. It places a car at 45 positions and angles on the inside of the covered tyre stacks on rot-916938. It checks the fascia and individual stacks, sustained body contacts and whether everyone arrived with a gaze target. Use `--root` with another checkout to compare the same impacts. On 28c5e29, five cases had sustained intersections and six were missing crew. The revised approach cleared all 45. This is an arrival check at 30 Hz. It cannot rule out momentary contact later in a rescue.
