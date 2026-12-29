@@ -2403,6 +2403,36 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(audio.tires[0].lockTear.cutoff.value).toBeLessThanOrEqual(nyq);
   });
 
+  it("puts the change in road sound on the tyre crossing loose rubber within seven metres", () => {
+    // With the opposite side in loud grass, opening both output filters
+    // used to make the largest change on the wrong side. Compare two
+    // otherwise identical streams, including their suspension and wind.
+    for (const sr of [32000, 44100, 48000, 96000]) for (const pan of [-1, 1]) {
+      const synth = new TiresRoadSynth(sr), reference = new TiresRoadSynth(sr);
+      const near = pan < 0 ? 0 : 1;
+      const make = () => Array.from({ length: 4 }, () => new Float32Array(128));
+      const a = make(), b = make(), energy = [0,0];
+      const tune = vi.spyOn(near ? synth.marbleHiR : synth.marbleHiL, "tune");
+      const side = near ? [1,0,1,0] : [0,1,0,1];
+      const params = { speed: [35], cockpit: [1], marble: [0], marblePan: [pan] };
+      [params.surfFL,params.surfFR,params.surfRL,params.surfRR] = side.map(v => [v]);
+      let amount = 0;
+      const follow = 1 - Math.exp(-128 / (sr * .04));
+      const crossing = Math.floor(sr * .2 / 128);
+      for (let block = -Math.ceil(sr * .3 / 128); block < crossing; ++block) {
+        if (block >= 0) amount += (.47 - amount) * follow;
+        params.marble[0] = amount;
+        synth.render(...a, params);
+        params.marble[0] = 0;
+        reference.render(...b, params);
+        for (let c = 0; c < 2; ++c) for (let j = 0; j < 128; ++j)
+          energy[c] += (a[2+c][j] - b[2+c][j]) ** 2;
+      }
+      expect(tune).toHaveBeenCalled();
+      expect(energy[near]).toBeGreaterThan(16 * energy[1-near]);
+    }
+  });
+
   it("keeps rubber strikes on the loaded asphalt side of a split surface", () => {
     const strikes = (surfaces, pan, speed = 35, wet = 0, off = 1) => {
       const synth = new TiresRoadSynth(48000);
