@@ -933,8 +933,19 @@ export const screens = {
       if (on) for (const id of others) $(id)?.setAttribute("aria-pressed", "false");
     };
     tab.hidden = false;
-    tab.onclick = () => { app.start?.(); show(true); };
-    for (const id of others) $(id)?.addEventListener("click", () => show(false));
+    // A later refresh of a weather link must follow the latest tab too.
+    const remember = (next) => {
+      if (!app.returnPage) return;
+      const url = new URL(location.href);
+      if (url.searchParams.get("page") === next) return;
+      url.searchParams.set("page", next);
+      try { history.replaceState(history.state, "", url); } catch { /* navigation may be restricted */ }
+    };
+    tab.onclick = () => { app.start?.(); show(true); remember("practice"); };
+    for (const id of others) $(id)?.addEventListener("click", () => {
+      show(false);
+      if (id !== "boardTab") remember(id === "raceTab" ? "race" : "trial");
+    });
     new MutationObserver(({ [0]: m }) => { const c = m.target.classList; if (c.contains("racing") && !c.contains("loading") && !page.hidden) show(false); }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
     $("pcGuide").onclick = () => app.guide?.();
     $("pcTurn").onclick = () => app.turns?.();
@@ -967,6 +978,6 @@ export const screens = {
     $("pcPast").disabled = !app.circuits;
     if (!app.circuits) $("pcPastNote").textContent = "None yet. The first one arrives with the next circuit.";
     $("pcPast").onclick = () => app.circuits();
-    if (app.wet || new URLSearchParams(location.search).get("page") === "practice") show(true);
+    if (app.returnPage === "practice") show(true);
   },
 };

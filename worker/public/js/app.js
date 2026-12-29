@@ -74,6 +74,7 @@ import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
 import { SessionScore } from "./session-score.js";
+import { weatherChoice, weatherLink, weatherPage } from "./session-weather.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { TAILPIPE } from "./car-size.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
@@ -2269,6 +2270,9 @@ let raceSettings = (() => {
   } catch {}
   return { ...DEFAULT_RACE_SETTINGS };
 })();
+// A weather link returns to the selected grid even if browser storage is unavailable.
+const returnPage = weatherPage(asked);
+if (returnPage) raceSettings.sessionMode = returnPage === "race" ? "ai_race" : "trial";
 const saveRaceSettings = () => storageSet("sttr-race-settings", JSON.stringify(raceSettings));
 
 // The pause selector also works with the controller's normal menu navigation.
@@ -5113,6 +5117,11 @@ function syncOptions() {
   const isAiTab = raceSettings.sessionMode === "ai_race" && $("board").hidden;
   document.body.classList.toggle("ai-race-mode", isAiTab && $("board").hidden);
   if ($("raceConfig")) $("raceConfig").hidden = !isAiTab;
+  const choice = weatherChoice({ wet, race: isAiTab, rankSelected, board: !$("board").hidden });
+  $("surfaceTag").textContent = choice.label;
+  $("btnSurface").title = choice.title;
+  $("btnSurface").setAttribute("aria-description", choice.title);
+  $("btnSurface").setAttribute("aria-disabled", String(!!choice.reason));
   if ($("drive")) {
     $("btnRanked").hidden = !ranked || rotation.changed || isAiTab;
     $("drive").childNodes[0].nodeValue = !isAiTab
@@ -6171,19 +6180,24 @@ document.body.dataset.cam = cameraMode;
 const light = storageGet("sttr-condition");
 if (wet) lighting.override = "wet";
 else if (light !== "wet" && Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
-if (practice && sim.e.sim_set_wetness) {
-  $("btnSurface").hidden = false;
-  $("btnSurface").setAttribute("aria-pressed", String(wet));
-  $("surfaceTag").textContent = wet ? "Wet" : "Dry";
-  $("btnSurface").title = wet ? "Switch to dry practice" : "Switch to wet practice with reduced grip";
-  $("btnSurface").onclick = () => {
-    const url = new URL(location.href);
-    if (wet) url.searchParams.delete("surface");
-    else url.searchParams.set("surface", "wet");
-    location.assign(url);
+function changeWeather(rain, page) {
+  location.assign(weatherLink(location.href, page, rain));
+}
+if (sim.e.sim_set_wetness) {
+  const surface = $("btnSurface");
+  // The grid also samples the pedals. Let Space activate a focused weather
+  // or Ranked button before the window treats it as a handbrake press.
+  for (const button of [surface, $("btnRanked")]) {
+    button.addEventListener("keydown", e => { if (!started && e.code === "Space") e.stopPropagation(); });
+  }
+  surface.hidden = false;
+  surface.setAttribute("aria-pressed", String(wet));
+  surface.onclick = () => {
+    if (surface.getAttribute("aria-disabled") === "true") return setStatus(surface.title);
+    changeWeather(!wet, raceSettings.sessionMode === "ai_race" ? "race" : "trial");
   };
   $("btnLight").disabled = wet;
-  $("btnLight").title = wet ? "Rain stays on throughout wet practice" : "Cycle lighting (L)";
+  $("btnLight").title = wet ? "Choose dry weather to change the light" : "Cycle lighting (L)";
   $("conditionNote").textContent = wet ? "Wet surface" : "";
 }
 const guide = describeTrack(track, trackHash, practice);
@@ -6191,6 +6205,8 @@ const sessionContext = [...$("trackName").children].map(node => node.textContent
   "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
 const aids = guide.turns.length > 0;
 if (pastCircuit) $("series").textContent = "Past circuit, not ranked";
+else if (wet) $("series").textContent = "Rain · unranked · no season points";
+if (wet) $("practiceTag").textContent = "Rain · unranked";
 const cueAt = aids ? cornerPlan(track, guide, wet) : null;
 function updateCue(element, label) {
   if (element.textContent !== label) element.textContent = label;
@@ -8011,7 +8027,7 @@ $("boardClaimName")?.addEventListener("keydown", (e) => {
 
 const pastCircuits = await Promise.race([pastCircuitsReady, new Promise((r) => setTimeout(r, 1500, []))]);
 screens.install({
-  wet,
+  wet, returnPage,
   start: () => { boardView(false); $("trialTab").click(); },
   state: () => ({
     driving: !online?.race && started && !hold && !viewer && !raceReplayViewer && !(cameraMode === "tv" && tvFocusIdx >= 0),
@@ -8038,12 +8054,7 @@ screens.install({
   turnBest: (index) => turnRecords?.best[index] ?? null,
   leftMs: () => (ranked && !pastCircuit ? nextRotationMs() - Date.now() : 0),
   free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
-  surface: (rain) => {
-    const url = new URL(location.href);
-    if (rain) url.searchParams.set("surface", "wet"); else url.searchParams.delete("surface");
-    url.searchParams.set("page", "practice");
-    location.assign(url);
-  },
+  surface: (rain) => changeWeather(rain, "practice"),
   ...(pastCircuits.length ? { circuits: showPastCircuits } : null),
   archive: { has: (hash) => pastCircuits.some((c) => c.id === hash), open: openPastCircuit },
 });
