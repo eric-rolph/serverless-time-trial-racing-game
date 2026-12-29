@@ -33,6 +33,31 @@ function facing(a, at) {
 }
 
 describe("protection at the front of the stand", () => {
+  it("turns both ways along the front pane with room for a hand when getting up", () => {
+    const {cl, add, run} = audience();
+    cl._stands = [{ ox: 0, oy: 0, oz: 0, rx: 1, rz: 0, fx: 0, fz: 1, trackYaw: Math.PI,
+      L: 22, tiers: 4, stepD: 1.06, stepH: .49, depth: 4.24, aisleXs: [] }];
+    const fans = [-2, 2].map(x => {
+      const a = add(x, .16);
+      a.yaw = a.faceYaw = Math.PI;
+      a.stand = 0; a.y = .49; a.seed = .21;
+      return a;
+    });
+    run(.4);
+    cl.notify("crash", { pos: {x: 0, y: .4, z: -.4}, severity: 1.3, level: 3, devastating: true });
+    const samples = [0, 0], reach = [Infinity, Infinity];
+    run(5, () => fans.forEach((a, i) => {
+      if (a.panicStage !== 3) return;
+      for (const o of [48, 60]) {
+        const h = a.fr[o + 10] - a.y;
+        if (h <= .35 || h >= 1.05) continue;
+        samples[i]++;
+        reach[i] = Math.min(reach[i], a.fr[o + 11]);
+      }
+    }));
+    expect(Math.min(...samples)).toBeGreaterThan(10);
+    expect(Math.min(...reach)).toBeGreaterThan(-.14);
+  });
   it("staggers actual head lowering with attention and facing at the same alarm distance", () => {
     function onset(phone, facing) {
       const { cl, run, add } = audience();

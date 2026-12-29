@@ -375,7 +375,7 @@ class Actor {
     // Watching the race: a pass is one car, or several close together
     this.trackS = NaN; this.trackX = 0; this.trackZ = 0;
     this.passOn = false; this.passN = 0; this.passT = 0; this.passGap = 0; this.passLook = false; this.passCheer = false; this.passRow = 0;
-    this.aside = false; this.asideYaw = 0; // which way they turn before they duck, whatever their scene wants
+    this.aside = 0; this.asideYaw = 0; // direction along the pane before ducking, or zero away from it
     this.leadR = false;       // the child they lead away walks on their right
     this.grief = 0;
     this.solemn = 0; this.homeX = NaN; this.homeZ = 0; this.pair = -1; this.returned = false;
@@ -2113,7 +2113,7 @@ export class CrowdLife {
     a.fixation = null;
     a.taken = how; a.busy = true; a.shown = true; a.own = false; a.slow = false;
     a.dodge = 0; a.panicStage = 0; a.reply = 0; a.react = 0; a.reactT = 0; a.solemn = 0; a.lift = 0;
-    a.f_fall = a.f_ground = a.f_delay = 0; a.gazeT = 0; a.passOn = false; a.aside = false;
+    a.f_fall = a.f_ground = a.f_delay = 0; a.gazeT = 0; a.passOn = false; a.aside = 0;
     a.leaving = a.exiting = a.moving = false; a.pathN = a.pathI = 0; a.waveLift = 0;
     a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw;
   }
@@ -3662,12 +3662,13 @@ export class CrowdLife {
 
   /** At the front rail there is glass where they would double up: they turn along it first, away from the danger. */
   _turnAside(a, px, pz) {
-    a.aside = false;
+    a.aside = 0;
     if (a.stand < 0) return;
     const st = this._stands[a.stand];
     if ((a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz >= 0.6) return;
     const e = this._standAlong(a.stand, a.x, a.z) >= this._standAlong(a.stand, px, pz) ? 1 : -1;
-    a.aside = true; a.asideYaw = Math.atan2(st.rx * e + st.fx * 0.35, st.rz * e + st.fz * 0.35);
+    // Leave a shoulder's width for the outside hand when pushing back up.
+    a.aside = e; a.asideYaw = Math.atan2(st.rx * e + st.fx * 0.75, st.rz * e + st.fz * 0.75);
   }
 
   /** Children cling to the nearest grown-up, who shields them and walks them away. */
@@ -6923,6 +6924,12 @@ export class CrowdLife {
       case A_FALL:
         tg[HL] = 1.52; tg[HR] = 2.3; tg[KL] = 0.1; tg[KR] = 1.9; legsSet = true;
         tg[SB] = -0.5; tg[LR] = -0.75; tg[RR] = -0.75; tg[LE] = 0.2; tg[RE] = 0.25; tg[LA] = 0.3; tg[RA] = 0.3; tg[HP] = 0.25;
+        if (a.aside) {
+          // Catch the fall with the free arm. Keep the pane-side elbow close
+          // so the hand can come forward without sweeping through the glass.
+          const arm = a.aside > 0 ? LR : RR;
+          tg[arm] = -.06; tg[arm + 1] = .035; tg[arm + 2] = .55;
+        }
         rate = 12;
         break;
       case A_GETUP:
