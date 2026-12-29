@@ -341,13 +341,14 @@ function shellRadius(x, y, z) {
 }
 
 const contact = new Float64Array(9), point = new Float64Array(3);
+const SHELL_RATE = 7.2;
 // The clearance solver may swing an elbow partway round the wrist.
 // Measure the glove on that final arm and keep the normal wrist rate
 // limit on the correction, including while the head crosses the halo.
 function followShell(scene, p, side, out) {
   // The forearm can turn faster than the wrist. Probe the roll that
   // the glove can actually reach this frame rather than its future roll.
-  const h = p.hands[side > 0 ? 0 : 1], roll = out[0], rate = 7.2 * p.dt;
+  const h = p.hands[side > 0 ? 0 : 1], roll = out[0], rate = SHELL_RATE * p.dt;
   if (h.posed) out[0] = h.glove[0] + clip(roll - h.glove[0], -rate, rate);
   gloveContacts(p, p.P, side, out, contact);
   out[0] = roll;
@@ -485,6 +486,31 @@ export function seatHelmet(a, torso, i, H, state, dt) {
   gripRoot.z = aim[2];
   gripRoot.scale = a.scale;
   gripRoot.yaw = a.yaw;
+
+  // With a board under the shoulders, the far palm rolls over the
+  // crown while the wrist clears the intake. Begin to extend the wrist
+  // a palm length below the edge. A late turn can leave the fingers on
+  // the far side of the dome and pull the thumb through it in one frame.
+  const height = check && state.fn.wasBraced ? state.at[1] - state.fn.intakeLip()[1] : -1;
+  let clearing = 0;
+  if (check && env.collar) {
+    // Check whether the palm turns inward just before the reach. It
+    // can briefly roll out as the elbow shifts. A palm already facing
+    // out throughout this approach needs no second turn.
+    if (height < -.07) {
+      const turn = smooth(-hand[0] / .35);
+      state.fn.crossing = height < -.09 ? turn : Math.max(state.fn.crossing ?? 0, turn);
+    }
+    // Start one palm ahead. Let the correction fade a little more
+    // slowly than the roll so the fingertips keep their purchase.
+    const crossing = state.fn.crossing ?? 0;
+    clearing = crossing * smooth((height + .07) / .07) * (1 - smooth((height - .09) / .10));
+    const lead = crossing * smooth((height + .07) / .13) * (1 - smooth((height - .08) / .084));
+    const roll = hand[0] + lead * Math.max(0, 1.28 - hand[0]);
+    const last = state.fn.crownRoll ?? hand[0];
+    state.fn.crownRoll = hand[0] = last + clip(roll - last, -SHELL_RATE * dt, SHELL_RATE * dt);
+    hand[1] -= Math.min(Math.max(0, hand[1] - .12), .25 * lead * (1 - smooth((height - .01) / .08)));
+  }
   gloveOutline(side, hand);
   base[0] = P[j];
   base[1] = P[j + 1];
@@ -493,9 +519,9 @@ export function seatHelmet(a, torso, i, H, state, dt) {
   // Retain the last correction as the wrist moves. Starting afresh
   // lets a tangent hand jump to the other side of the shell.
   const previous = state.shell ??= new Float64Array(4);
-  const carry = Math.exp(-46 * dt);
+  const carry = Math.exp(-(46 - 40 * clearing) * dt);
   // Once a sleeve clears the lip, let the elbow open to follow the helmet.
-  const room = check && state.fn.wasBraced ? smooth((state.at[1] - state.fn.intakeLip()[1] - 0.032) / 0.026) : 0;
+  const room = smooth((height - .032) / .026);
   for (let n = 0; n < 3; n++) P[j + n] += carry * previous[n];
   hand[1] = clip(hand[1] + carry * previous[3], -.5, 1.38);
   for (let pass = 0; pass < 6; pass++) {
@@ -641,7 +667,7 @@ export function glovePose(p, i, shape, center, body, scene) {
         next = open + (next - open) * smooth((t - (j === 3 ? 0.61 : 0.52)) / (j === 3 ? 0.39 : 0.48));
       } else next = start + (next - start) * smooth(t / (h.on ? 0.82 : 0.46));
     }
-    const limit = (j < 2 ? (center ? 7.2 : 5.5) : 9.5) * p.dt;
+    const limit = (j < 2 ? (center ? SHELL_RATE : 5.5) : 9.5) * p.dt;
     out[j] = h.posed ? out[j] + clip(next - out[j], -limit, limit) : next;
   }
   h.posed = true;
