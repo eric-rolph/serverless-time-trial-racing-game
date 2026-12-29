@@ -102,6 +102,14 @@ the crush contact. Light things are also lifted and pushed aside a little, as a
 low nose does. Static bodies for the surrounding objects are created only while
 something is loose near them; a clean lap creates none.
 
+On the tick an object breaks away the solver recomputes contact mass
+with both bodies and their rotational inertia. A gentle push uses no
+rebound or penetration bias on that release. The old stationary-wall
+impulse launched a 5 kg chair at 83.12 m/s from a 0.77 m/s approach.
+The same test now gives about 0.72 m/s. The [crash tests](../physics/tests/test_crash.c)
+check the normal impulse against mass times approach speed, both edges
+of a table, the distance driven afterwards and the heavy van control.
+
 A loose object breaks boards and posts and dislodges other movables. Those
 events carry flag `REMOTE` and are kept apart in `sim.js` (`secondaryImpacts()`).
 Damping grows after 1.5 s. Below 0.2 m/s for 0.12 s the object is static again.
