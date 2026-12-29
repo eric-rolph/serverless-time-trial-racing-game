@@ -23,6 +23,9 @@ try {
   });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "getGamepads", { value: () => [] });
+    localStorage.setItem("sttr-race-settings", JSON.stringify({
+      gridSize: 8, laps: 3, chosenSlot: 8, placementMode: "choose", skillMode: "club",
+    }));
     localStorage.setItem("sttr-sound-v1", JSON.stringify({ muted: true, radio: "off", music: false }));
   });
   const click = selector => page.locator(selector).click({ timeout: 7000 });
@@ -37,8 +40,11 @@ try {
   };
   const expectPedals = async (level, enabled, throttle = .75, brake = .5) => {
     const state = await page.evaluate(() => {
-      const d = __sttr.input, a = d.kbAssist, body = document.querySelector("#setupBody");
-      return [d.level, a.proPedals, a.fineGas, a.fineBrake,
+      const body = document.querySelector("#setupBody");
+      return [document.querySelector('[data-level][aria-pressed="true"]').dataset.level,
+        document.querySelector("#proPedals").checked,
+        document.querySelector("#fineGas").valueAsNumber / 100,
+        document.querySelector("#fineBrake").valueAsNumber / 100,
         !!document.querySelector("#proPedalRow").offsetHeight, !!document.querySelector("#fineGas").offsetHeight,
         !!document.querySelector("#fineBrake").offsetHeight, body.scrollWidth - body.clientWidth];
     });
@@ -64,15 +70,17 @@ try {
   await click("#closeConfig");
   await open();
   await expectPedals("pro", true, .70, .55);
-  assert.equal(await page.evaluate(() => __sttr.input.gearAuto), false);
+  assert.equal(await page.locator("#autoGear").isChecked(), false);
   await capture("direct");
   await page.setViewportSize({ width: 390, height: 790 });
   await expectPedals("pro", true, .70, .55);
   await capture("narrow");
   await page.setViewportSize({ width: 1366, height: 820 });
   await click("#closeConfig");
-  await page.evaluate(async () => {
-    await __sttr.reset({ countdownMs: 600 });
+  // Take the public path. Input and reset debug hooks are local-only.
+  await page.evaluate(() => __sttr.startAIRace());
+  await page.waitForFunction(() => __sttr.info().started && __sttr.info().ticks > 40 && __sttr.info().countdownMs <= 0);
+  await page.evaluate(() => {
     const sim = __sttr.sim, step = sim.step;
     window.observed = [];
     sim.step = function (...args) {
@@ -81,7 +89,6 @@ try {
       return step.apply(this, args);
     };
   });
-  await page.waitForFunction(() => __sttr.info().ticks > 0);
   // Require an actual plateau in the commands handed to WASM. Frame timing
   // and transient values on the way to a pedal stop vary between machines.
   async function expectCommand(gas, brake, hand, gear) {
