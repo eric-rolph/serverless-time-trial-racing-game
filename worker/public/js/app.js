@@ -9544,7 +9544,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     lastPreLimThrottle = raw.throttle;
     if (!match && !drill && pitMgr.pitLane) {
       pitMgr.setServiceEnabled(pitServiceAllowed());
-      pitMgr.setCarAhead?.(isLiveAiRace() ? aiRace.pitCarAhead?.() : null);
+      pitMgr.setLocalCarAhead(isLiveAiRace() ? aiRace.pitCarAhead() : null, sim.wet);
       pitMgr.filterInputs(raw, curr.speed);
     }
     if (!match && (after.out.cut || carGivenUp)) letGo(raw); // recorded like any other input, so the referee sees the same lap
