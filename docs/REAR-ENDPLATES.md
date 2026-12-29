@@ -51,3 +51,35 @@ the inner skin was 0.213 mm. The triangle disappeared in the same
 close views of Rossavel's left plate and Amahoshi's right. These
 measurements are for the intact car. Check the joint after changes to the
 [wing loft](../tools/blender/ar01_hero.py) or team bends.
+
+## Rear wing lettering on 29 December 2026
+
+The title occupied the upper flap, with a second compressed copy along
+the lower flap. On `086d5bb`, interpolating the texture coordinate
+toward blank paint as the surface turned upward took it back through
+the lettering. Use height in the closed wing's local frame throughout
+the turn. The title field covers 631–689 mm and the lower flap reaches
+613 mm. Both move with the same hinge.
+
+Run `node tools/vehicle-visual-check.mjs <output-folder> --banner-only`
+through the GPU queue. The tool samples both faces at 0, 50 and 100%
+opening. It switches only the title field between black and white on an
+isolated copy of the moving mesh with its real paint shader. It counts
+changed pixels in a 640 mm strip at 1 mm per pixel. Both faces must
+respond on the upper flap and neither may respond below the slot.
+
+| Held local race | Lower, rear | Lower, front | Upper, either face |
+|---|---:|---:|---:|
+| Dry GP High, Amahoshi 63 | 3,796 → 0 | 1,272 → 0 | 37,120 unchanged |
+| Wet Club Low, Rossavel 27 | 3,798 → 0 | 1,270 → 0 | 37,120 unchanged |
+
+Muted Chrome, RTX 5090, 1600 × 900. The counts held at each opening.
+In the eight-car starts we also compared the normal paint at identical
+poses by swapping the flap projection. All 38 pairs kept the same draw
+calls, triangles, texture counts and simulation state hash. The second
+copy was clear on the close rear view, including rival Solmira 4.
+Use eye `[0, .79, -3.93]`, target `[0, .63, -1.83]` and 19.7° vertical
+field of view. The effect was much smaller in normal chase and TV.
+Full opening still foreshortens the title, and Low looks soft up close.
+These checks cover intact panels and scripted wing travel. Night,
+physical display readability and target frame pacing remain open.
