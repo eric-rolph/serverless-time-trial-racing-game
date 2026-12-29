@@ -3957,7 +3957,16 @@ export class AIRaceManager {
         // Closer than that already: hold the gap, behind the player open it again
         const vSafe = ds > room ? Math.sqrt(oV * oV + 2 * dec * (ds - room)) : isPlayer ? Math.max(0, oV - (room - ds) * 1.4) : oV;
         obs.speedCap = Math.min(obs.speedCap, inLane ? vSafe : vSafe + 1.4);
-        if (ds < 5.2 && absDLat < 2.05) obs.speedCap = Math.min(obs.speedCap, Math.max(0, oV - 1.5));
+        if (absDLat < 2.05) {
+          const close = 5.2, lift = 1.5;
+          if (ds < close) obs.speedCap = Math.min(obs.speedCap, Math.max(0, oV - lift));
+          else if (this.wet && ds < close + 0.5 * lift * CONTROL_SEC && oi >= 0 && !stuck &&
+              oV > 12 && closing <= 12 && env.cornerNear && env.kappa * dLat > 0 && !this.sc.on && !this.vsc.active) {
+            // On the shorter inside arc we can catch a faster car. Ease out of
+            // the lift over the gap a linear release gains in one control interval.
+            obs.speedCap = Math.min(obs.speedCap, oV - lift + 2 * (ds - close) / CONTROL_SEC);
+          }
+        }
       }
     }
 
