@@ -43,6 +43,20 @@ describe("the build", () => {
     }
   });
 
+  it("bundles a static driver roster and changes the app address when the roster changes", async () => {
+    const app = 'import r from "../data/rivals.json" with {type:"json"}; console.log(r.drivers);';
+    const roster = async name => {
+      write(from, { "js/app.js": app, "data/rivals.json": JSON.stringify({ drivers:[name] }) });
+      const made = await make();
+      const entry = made.first.find(f => f.url.startsWith("/b/app-")).url;
+      expect(text(entry)).toContain(name);
+      expect(text(entry)).not.toContain("rivals.json");
+      return entry;
+    };
+    const initial = await roster("First starter");
+    expect(await roster("Reserve driver")).not.toEqual(initial);
+  });
+
   it("leads every address to a file that exists, and names the circuit by its hash", async () => {
     const made = await make(), page = text("index.html"), hash = (t) => fnv1a64(new TextEncoder().encode(t)).toString(16).padStart(16, "0");
     expect(made.circuit).toEqual({ track: hash("the track"), sim: hash("the kernel") });

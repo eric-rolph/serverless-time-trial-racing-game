@@ -6,6 +6,8 @@ A driver should be able to set up a car, practise a difficult turn, race through
 
 See [driver controls and race procedures](DRIVER-CONTROLS-AUDIT.md) for the comparison by task, the 240 first-gear trials and the dry and wet practice checks.
 
+See [AR-01 driving limits](LIMITS-TESTS.md) for the 29 December dry and wet eight-gear runs, pedal ladder, steering sweeps and the limits of one additional dry comparison. The independent light-braking protocol stays unchanged.
+
 ## Scope and evidence
 
 We inspected local, readable settings, control descriptions, installed feature names, published documentation and previously captured solo telemetry. Preset names establish that a control exists. They cannot establish which device is connected, whether the control is assigned or how well it works. No installed simulator was started, modified or automated during this review. No proprietary code, game assets, names of players or original traces are included.

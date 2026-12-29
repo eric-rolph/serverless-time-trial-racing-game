@@ -264,9 +264,10 @@ describe("the way to the audio thread", () => {
     try {
       const files = new Set(["audio.js", "sound-setup.js"]);
       for (const f of files) for (const [, name] of readFileSync(join(js, f), "utf8").matchAll(/["']\.\/([\w-]+\.js)["']/g)) files.add(name);
-      for (const d of ["in/js", "in/media", "in/vendor"]) mkdirSync(join(dir, d), { recursive: true });
+      for (const d of ["in/js", "in/media", "in/vendor", "in/data"]) mkdirSync(join(dir, d), { recursive: true });
       writeFileSync(join(dir, "in/media/a.txt"), "the build wants a picture folder");
       for (const f of files) cpSync(join(js, f), join(dir, "in/js", f));
+      cpSync(join(js, "../data/rivals.json"), join(dir, "in/data/rivals.json"));
       cpSync(join(js, "../vendor"), join(dir, "in/vendor"), { recursive: true }); // the telemetry panel knows the pedals, and they know the track
       writeFileSync(join(dir, "in/js/app.js"), 'import "./audio.js"; import { setupSound } from "./sound-setup.js"; console.log(setupSound);');
       writeFileSync(join(dir, "in/index.html"), '<head></head><script type="module" src="js/app.js"></script>');
