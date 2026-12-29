@@ -390,6 +390,12 @@ Check the separate contact shadow under each car in a dry GP race. From a low tr
 
 In `worker`, run `npm test -- test/rival-shadow.test.js` for the texture orientation, lap seam, slope, lift and reuse checks. Each visible rival still uses one two-triangle sheet in the main view. To check it in a frame, compare the render with the same camera and the rival sheets hidden. Keep the shadows from the sun enabled for both images.
 
+### Opponent wheel travel
+
+Run `npm test -- test/car-corners.test.js test/ai-projection.test.js test/rival-wheel-shell.test.js` in `worker`. Local opponents use the four shadow heights to move each hub within the AR-01 suspension stroke. The body still dives and leans. On a sharp crest a tyre can lift after reaching full extension. Pit crews retain their own poses. Local replay can rebuild the bank from a recorded heading, but that heading alone cannot recover the exact pitch and roll. Online cars and reviews use the recorded wheel centres.
+
+For a visual comparison use an eight-car GP grid with seed 275. Follow the first car at the start, under braking and through turn one, then seek through those moments in the replay. Check the gap between tread and road, the direction of the front ducts and the alignment of the rear shafts. Compare the same cars and main camera when counting draw calls. Near the edge of the frame a whole assembly can enter or leave view. On the full grid the seven opponents took 300 draws before and 294 after, with 427,679 triangles either way.
+
 ### Two online drivers at 1080p
 
 On release 104, two local Chrome clients ran the same dry race with two AI. Both rendered 1920 × 1080 on the 9800X3D and RTX 5090. Added transport delay was 35 ms in each direction and measured round trip was 72 ms. Both clients finished on tick 27,699 and replayed the same result. This was a local network test with scripted inputs.

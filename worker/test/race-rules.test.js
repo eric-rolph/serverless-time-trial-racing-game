@@ -442,6 +442,73 @@ describe("the end of a race", () => {
   });
 });
 
+describe("lapping traffic", () => {
+  function pair(leader) {
+    const r = race({ laps: 10, seed: 67, failures: false });
+    const { M, p, geom } = r;
+    M.cars.length = 1;
+    const c = M.cars[0], ahead = leader === "player";
+    M.raceElapsedMs = 50_000;
+    M.playerLap = ahead ? 3 : 2;
+    p.s = geom.totalLen * .18;
+    p.lat = -2;
+    M.playerHintIdx = M.idxAt(p.s);
+    M.playerTotalDist = (M.playerLap - 1) * geom.totalLen + p.s;
+    M.playerPrevProgress = .18;
+    c.lap = ahead ? 2 : 3;
+    c.s = p.s + (ahead ? 12 : -12);
+    c.totalDist = (c.lap - 1) * geom.totalLen + c.s;
+    c.lat = c.targetLat = 2;
+    p.v = c.v = M._vscSpeedAt(M.playerHintIdx) * .96;
+    c.launchElapsed = 6;
+    return { ...r, c };
+  }
+
+  it.each(["player", "rival"])("holds the order when the %s is catching a backmarker under caution", leader => {
+    for (const flag of ["VSC", "SC", "local"]) {
+      const { M, p, run, c } = pair(leader);
+      if (flag === "SC") expect(M.callSafetyCar()).toBe(true);
+      else if (flag === "VSC") expect(M.triggerVsc(12)).toBe(true);
+      else M.setRescueCaution({ level: 1, s: p.s + 40 });
+      run(.16);
+      expect(M.isYellowAt(c.s), flag).toBe(true);
+      expect(M.pollSpotterEvent()?.code ?? "", flag).not.toMatch(/^blue_flag/);
+      expect(M.spotterState, flag).toMatchObject({ blueFlagFor: "", blueFlagAhead: false });
+      expect(c.blueFlagTimer, flag).toBe(0);
+    }
+  });
+
+  it.each(["player", "rival"])("withdraws an existing blue for the %s and calls it on green", leader => {
+    const { M, c, tick, run } = pair(leader);
+    run(.13);
+    const active = () => M.spotterState.blueFlagAhead || Boolean(M.spotterState.blueFlagFor);
+    expect(active()).toBe(true);
+    M.triggerVsc(12);
+    expect(active()).toBe(false); // before the next physics sample
+    tick();
+    expect(active()).toBe(false);
+    expect(c.blueFlagTimer).toBe(0);
+    M.vsc.remainingSec = DT;
+    run(.16);
+    expect(M.vsc.active).toBe(false);
+    expect(M.pollSpotterEvent()?.code).toBe(leader === "player" ? "blue_flag" : "blue_flag_player");
+  });
+
+  it.each(["player", "rival"])("waits for the %s to leave the yellow zone before yielding", leader => {
+    const { M, p, c, tick } = pair(leader);
+    // The front car has cleared the scene. Only the car behind is still under yellow.
+    M.setRescueCaution({ level: 1, s: p.s - (leader === "player" ? 11 : 20) });
+    tick();
+    expect(M.isYellowAt(c.s)).toBe(leader === "rival");
+    expect(M.isYellowAt(p.s)).toBe(leader === "player");
+    expect(c.blueFlagTimer).toBe(0);
+    expect(M.spotterState).toMatchObject({ blueFlagFor: "", blueFlagAhead: false });
+    M.setRescueCaution({ level: 1, s: p.s + 240 });
+    tick();
+    expect(M.spotterState.blueFlagAhead || Boolean(M.spotterState.blueFlagFor)).toBe(true);
+  });
+});
+
 describe("stewards", () => {
   const judged = (opts = {}) => {
     const list = [];
@@ -562,6 +629,8 @@ describe("stewards", () => {
       const where = `point ${n}/24, lane ${lat}, pace ${share}`;
       expect(M.playerTotalDist - c.totalDist, where).toBeGreaterThan(3);
       expect(c.yieldTo, where).toBe(0);
+      expect(c.giveBackTimer, where).toBe(.5);
+      expect(c.blueFlagTimer, where).toBe(0);
       expect(M.totalContacts, where).toBe(0);
       expect(list, where).toEqual([]);
     }

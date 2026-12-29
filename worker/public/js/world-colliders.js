@@ -3,7 +3,7 @@
 // Web Workers (replay-worker.js), Cloudflare Workers (replay.ts), and Node (validate_pending.mjs).
 
 import { planCity } from "./city-layout.js";
-import { planPitApproach } from "./pit-route.js";
+import { PIT_APPROACHES, planPitApproach } from "./pit-route.js";
 
 export const COLLIDER_KIND = Object.freeze({
   TIRE_STACK: 0,
@@ -1091,15 +1091,22 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
 /**
  * Offline design survey only. Site the main stand opposite the requested
  * pits (+1 left, -1 right), then run all the usual placement and fallback
- * checks. Inspect the actual pitLane.sideOut before counting a candidate.
+ * checks. Optional entry and exit names replace only the profile bits.
+ * Check the fitted side and profiles before counting a candidate.
  * Never use a preview for a lap, replay or room with this track's identity.
  */
-export function previewPitSide(trackOrBytes, sideOut) {
+export function previewPitSide(trackOrBytes, sideOut, profiles) {
   if (sideOut !== 1 && sideOut !== -1) throw new RangeError("Expected pit side +1 or -1");
-  return planWorld(trackOrBytes, null, -sideOut);
+  if (profiles === undefined) return planWorld(trackOrBytes, null, -sideOut);
+  const entry = PIT_APPROACHES.findIndex(p => p.name === profiles?.entry);
+  const exit = PIT_APPROACHES.findIndex(p => p.name === profiles?.exit);
+  if (entry < 0 || exit < 0) throw new RangeError("Expected named pit entry and exit profiles");
+  const world = planWorld(trackOrBytes, null, -sideOut, entry | (exit << 2));
+  if (world) world.pitPreview = { entry: PIT_APPROACHES[entry].name, exit: PIT_APPROACHES[exit].name };
+  return world;
 }
 
-function planWorld(trackOrBytes, hash, standFirst) {
+function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
   const track = (
     trackOrBytes instanceof ArrayBuffer || ArrayBuffer.isView(trackOrBytes)
   ) ? parseTrackBytes(trackOrBytes) : trackOrBytes;
@@ -1851,7 +1858,7 @@ function planWorld(trackOrBytes, hash, standFirst) {
   // and claim the entry and exit throats so nothing is ever built across them.
   let pitLane = null;
   // Separate bits leave each direction free to shorten its route independently.
-  const variants = Number((circuit >> 8n) & 15n);
+  const variants = previewVariants ?? Number((circuit >> 8n) & 15n);
   const approach = (dir, choice) => pitPlacement &&
     planPitApproach(track, frame, kappa, pitPlacement, sampleGroundHeight, dir, choice);
   const entry = approach(-1, variants & 3), exit = approach(1, variants >> 2);

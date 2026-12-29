@@ -2,7 +2,7 @@
 // and the others get past; rescue cautions and parked rescue vehicles slow and steer the field.
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
+import { AIRaceManager, buildLocalFallbackGrid, CAR_HALF_L, CAR_HALF_W } from "../public/js/ai-race.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 
@@ -162,6 +162,57 @@ describe("rivals that retire", () => {
 });
 
 describe("rescue scenes and the field", () => {
+  it("withdraws the move between two rivals when the safety car comes out", () => {
+    const m = startRace("gp", { cars: 8, laps: 10 }), p = player(m);
+    m._alone = true;
+    m.raceElapsedMs = 50_000;
+    const L = m.geom.totalLen;
+    for (const [i, c] of m.cars.entries()) {
+      const s = L * .36 + (i === 0 ? -12 : i === 1 ? 0 : i * 95);
+      const lap = i === 0 ? 3 : 2;
+      Object.assign(c, { s, lap, totalDist: (lap - 1) * L + s, v: 22, launchElapsed: 6 });
+    }
+    run(m, p, .12);
+    expect(m.cars[1].blueFlagTimer).toBeGreaterThan(0);
+    expect(m.callSafetyCar()).toBe(true);
+    run(m, p, .32);
+    expect(m.sc.on).toBe(true);
+    expect(m.cars[1].blueFlagTimer).toBe(0);
+    expect(m.rivalContacts).toBe(0);
+  });
+
+  it.each([["club", .5, -1], ["gp", .2, 1]])("clears a rescue vehicle before yielding to a leader on wet %s", (name, fraction, side) => {
+    const m = startRace(name), { track, geom: g } = m;
+    m.cars.length = 1;
+    m.raceElapsedMs = 50_000;
+    m.setWet(true);
+    const i = Math.round(g.S * fraction), s = g.cumS[i], lat = side * (track.width[i] / 2 - 1.8);
+    const [x, , z] = track.center[i], t = track.tangent[i], yaw = Math.atan2(t[0], t[2]);
+    const truck = { active: true, x: x + g.sideX[i] * lat, z: z + g.sideZ[i] * lat, yaw, halfW: 1.1, halfL: 2.4 };
+    m.setObstacles([truck]);
+    m.setRescueCaution({ level: 1, s });
+    const c = m.cars[0], p = player(m, { s: s - 57, v: 18, lat: -side * 2.4 });
+    Object.assign(c, { compound: "W", s: s - 40, totalDist: g.totalLen + s - 40, lap: 2,
+      lat: 0, targetLat: 0, v: 24, launchElapsed: 6, launchBite: 1, blueFlagTimer: 2.4 });
+    m.playerLap = 3;
+    m.playerTotalDist = 2 * g.totalLen + p.s;
+    m.playerHintIdx = m.idxAt(p.s);
+    m.playerPrevProgress = p.s / g.totalLen;
+    let min = Infinity;
+    run(m, p, 4, () => {
+      if (Math.abs(c.s - s) < CAR_HALF_L + truck.halfL + .5) {
+        // Project the whole car onto the truck's lateral axis.
+        const width = Math.abs(Math.cos(c.yaw - yaw)) * CAR_HALF_W + Math.abs(Math.sin(c.yaw - yaw)) * CAR_HALF_L;
+        const across = (truck.x - c.pos[0]) * g.sideX[i] + (truck.z - c.pos[2]) * g.sideZ[i];
+        min = Math.min(min, side * across - truck.halfW - width);
+      }
+      return c.s < s + 10;
+    });
+    expect(c.s).toBeGreaterThan(s + CAR_HALF_L + truck.halfL);
+    expect(Number.isFinite(min)).toBe(true);
+    expect(min).toBeGreaterThan(0);
+  });
+
   it.each([
     ["wreck", 89, true, true],   // across the timing line, outside the avoidance horizon
     ["wreck", 90, false, true],  // only the defending car has reached the yellow

@@ -57,6 +57,32 @@ The paired wet runs used the same 24 cases per side. Each side had 72 scheduled 
 
 Keep large-seed coverage, moving wet player traffic, simultaneous releases, full venue clearance, physical driving and human recognition open. No scoring, public layout or runtime setting changed.
 
+## Comparing independent profiles on each side
+
+29 December 2026 · Local preview on `3ce609b`, world 5.
+
+Run `node tools/pit-approaches.mjs --profiles > profiles.jsonl` under the shared queue. Optional TRK1 paths follow the flag. Each row records all 32 requests, including rejected sites. Rebuild the entire candidate with `previewPitSide(bytes, request.sideOut, request)`. Never transplant a path into an existing world.
+
+Each fit uses the screens above. Reject a shortened profile, missing approach paint, a waypoint or box centre more than 1 mm off sampled ground, or less than 0.20 m separating the stationary car from an obstacle in any stall. The sweep includes physical walls and signboards. Rank clear fits by the least of six distances to the pit-side edge, rounded to millimetres. Prefer fewer changes on ties. The shortlist keeps one entry per viable side and exit.
+
+- `retain` keeps the original if its route and packed colliders match a clear fit.
+- `preview` suggests a new arrangement for inspection.
+- `hold` leaves the original in place, including a missing lane, and clears nothing.
+
+Of 320 requests on ten ordinary packaged tracks, 113 cleared both screens. Three circuits cleared on the original, four with side choice alone and six with independent profiles. Club and weeks 902648, 902650 and 902651 still raised line reviews. All 192 requests on the six legacy or missing sites failed.
+
+On six further generated controls, five retained the original and 931246 v0 improved from 2.629 to 6.650 m in preview. These are pit screens only. The separate 931246 v1 venue rejection stands. Default and both existing side-only results matched the baseline across all 22 tracks.
+
+| Layout and entry | Original minimum (m) | Sweep exit (m) | Taper exit (m) |
+|---|---:|---:|---:|
+| Circuit 1, dogleg | Right 2.138 | Left 4.978 | Left 4.345 |
+| 916937, taper | Right 2.790 | Left 4.382 | Left 3.851 |
+| 902649, parallel | Right 3.080 | Right 4.964 | Right 4.260 |
+
+Sweeps left more edge room here. The longer tapers reduced estimated lateral demand at 80 km/h from 12.45–12.47 to 5.82–5.83 m/s². These are geometry estimates. On the six previews, 658 wheel-path rays beyond the feathered tips hit the deck. All 12,288 sampled stripe triangle centres and 42 sampled pads cleared the pavement. All 168 sign placements matched physical boards.
+
+The local AI check repeated seed 67 on these three layouts with original, sweep and taper exits in dry and wet conditions. Across 18 ten-lap runs with colliders, seven Club rivals completed 126 finishes and 108 stationary services. No barrier hits or swept overlaps in the checked pit zones were recorded. Whole-race contacts in original, sweep and taper order were 4, 6 and 9 dry and 2, 2 and 2 wet. Keep the dry contact increases open for review.
+
 ## Interrupted paint at the pit openings
 
 On Club the white boundary broke into a thin spike 100.4 m before the pit origin, 7.88 m in from the garage baseline. The renderer sampled terrain every 0.32 m or less along each stripe. The asphalt spanned longer chords across the same dip. The paint now checks the height of the actual pavement triangle at each stripe vertex as the mesh is built. It keeps at least 12 mm there to clear creases between vertices. The stencil on the main straight, strip width, dashes, depth bias and material are unchanged.

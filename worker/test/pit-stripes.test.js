@@ -10,12 +10,18 @@ afterEach(() => vi.unstubAllGlobals());
 // The PIT stencils on the main straight are outside these station ranges.
 it.each([
   ["club", -1], ["rot-916938", -1], ["rot-916938", 1],
-])("keeps both %s pit stripes above the pavement on side %s", (name, side) => {
+  ...["sweep", "taper"].flatMap(exit => [
+    ["circuit1", 1, { entry: "dogleg", exit }],
+    ["rot-916937", 1, { entry: "taper", exit }],
+    ["week-902649", -1, { entry: "parallel", exit }],
+  ]),
+])("keeps both %s pit stripes above the pavement on side %s (case %#)", (name, side, profiles) => {
   vi.stubGlobal("document", { createElement: () => ({ getContext: () => null }) });
   const bytes = readFileSync(new URL("../../assets/tracks/" + name + "/track.bin", import.meta.url));
-  const layout = side === 1 ? previewPitSide(bytes, side) : buildWorldLayout(bytes);
+  const layout = (profiles || side === 1) ? previewPitSide(bytes, side, profiles) : buildWorldLayout(bytes);
   const lane = layout.pitLane;
   expect(lane.sideOut).toBe(side);
+  if (profiles) expect([lane.entry.name, lane.exit.name]).toEqual([profiles.entry, profiles.exit]);
   const root = buildPitLaneVisuals(layout, null, null, null, parseTrackBytes(bytes));
   root.updateMatrixWorld(true);
   const marks = root.getObjectByName("Pit entry and exit markings");

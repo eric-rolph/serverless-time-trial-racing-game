@@ -582,6 +582,7 @@ const aiContactPatches = Array.from({ length: 8 }, () => {
   patch.setVisible(false);
   return patch;
 });
+const rivalFootprint = (i, mesh, station) => aiContactPatches[i]?.followRival(mesh, lighting.wetness, station);
 // Pre-filtered chase-camera obstruction lists (trees + tall walls/grandstands/boulders + concrete pit walls).
 const chaseTreeColliders = [];
 const chaseSolidColliders = [];
@@ -10209,6 +10210,7 @@ function drawRaceReplayFrame(now, dtMs) {
     const mesh = meta?.mesh;
     const pose = poses?.[meta.i];
     const gone = ((s.flags | 0) & 64) !== 0; // the crew has it, or has taken it away
+    const station = _stationFromXZ(s.x, s.z);
     if (mesh) {
       mesh.visible = !gone;
       // Local AI records the road height. Online slots record the WASM
@@ -10216,19 +10218,22 @@ function drawRaceReplayFrame(now, dtMs) {
       mesh.position.set(s.x, rv.review ? s.y : s.y + 0.30, s.z);
       mesh.quaternion.set(s.qx, s.qy, s.qz, s.qw);
       if (rv.review) mesh.translateY(SHELL_Y);
+      const road = rivalFootprint(i, mesh, station);
       if (rv.review) drawRival(mesh, pose);
       else {
-        mesh.userData.setWheelPose?.(s.steer, pose?.spin ?? s.wSpin, (s.flags & 2) ? 0.7 : 0, lighting.wetness, s.speed);
+        // Local AI records heading only. Preserve any complete recorded pose.
+        const support = (s.flags & 1) ? null : road;
+        if (support && s.qx === 0 && s.qz === 0) mesh.quaternion.copy(support.quat);
+        mesh.userData.setWheelPose?.(s.steer, pose?.spin ?? s.wSpin, (s.flags & 2) ? 0.7 : 0,
+          lighting.wetness, s.speed, 1, null, support);
         if (pose && !gone && i === tvFocusIdx) {
           pose.wetness = lighting.wetness;
           mesh.userData.updateTelemetry?.(pose);
         }
       }
-    }
+    } else aiContactPatches[i]?.setVisible(false);
     const fSnap = _rrRivalFocusSnaps[i];
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
-    const station = _stationFromXZ(s.x, s.z);
-    aiContactPatches[i]?.followRival(mesh, lighting.wetness, station);
     fSnap.station = station;
     fSnap.mesh = mesh;
     fSnap.s = aiRace.geom.cumS[station];
@@ -11750,7 +11755,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const aiFrame = isLiveAiRace()
     ? aiRace.syncVisuals(
       dtSec, curr.pos, curr.quat, curr.linVel, timeSec, 0, // no lights in the dry, not even at night: the circuit is floodlit
-      camera.position, audioCamRight, _camVel, _camForwardVec, fieldPosed,
+      camera.position, audioCamRight, _camVel, _camForwardVec, fieldPosed, rivalFootprint,
     )
     : null;
   if (aiFrame && !idle && (_engineSmokeSec -= dtSec) <= 0) {
@@ -11890,9 +11895,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
       endCrowdRivals();
     }
-    for (let i = 0; i < aiContactPatches.length; i++) {
-      aiContactPatches[i].followRival(aiRace.cars[i]?.mesh, lighting.wetness);
-    }
+    for (let i = aiRace.cars.length; i < aiContactPatches.length; i++) aiContactPatches[i].setVisible(false);
     if (!idle && !viewer && !raceReplayViewer && !hold && !frozen && !photo.active &&
         !pitSnap?.unsafeReleaseHold && started && aiRace.phase === "racing") {
       engineer.checkTraffic(aiRace.spotterState);

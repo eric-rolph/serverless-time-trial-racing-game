@@ -4,7 +4,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
-import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
+import { HUB_F, HUB_R, TAILPIPE, TYRE_R, HUB_X } from "./car-size.js";
 import { bendPoint, teamBend } from "./car-shape.js";
 import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
@@ -12972,6 +12972,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // --- D. Articulated Double-Wishbone (True V-Triangles!) + Pushrod + Tie-Rod Carbon Suspension
   // Plus the closed drums with their ducts, which steer with the wheel but do not spin
   const suspRigs = [];
+  const movingHubs = isRival && withWheels && opts?.movingHubs;
   const caliperHeats = [{ value: 0 }, { value: 0 }, { value: 0 }, { value: 0 }];
   let wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks;
   {
@@ -12981,7 +12982,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const linkSegs = isRival || translucent ? 10 : 16;
     const wishboneGeo = buildLinkGeometry(0.076, 0.023, linkSegs);
     const pushrodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
-    const tieRodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
 
     // One material on both plain and instanced meshes makes the renderer look its program up
     // again at every change, so the links wear their own copy. Rivals bake their links instead.
@@ -13005,22 +13005,44 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       return batch;
     }
     wishbones = links("wishbones", wishboneGeo, carbonSatin, 16);
-    pushrods = links("pushrods", pushrodGeo, carbonGloss, 4);
-    tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
-
-    toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
+    pushrods = links("pushrods", pushrodGeo, carbonGloss, movingHubs ? 8 : 4);
+    if (movingHubs) {
+      // Identical profiles and carbon finish. Keep all eight moving rods
+      // in one draw, each pair still controlled by its own linkage.
+      const pair = start => ({
+        setMatrixAt: (i, m) => pushrods.setMatrixAt(start + i, m),
+        instanceMatrix: pushrods.instanceMatrix,
+      });
+      tieRods = pair(4);
+      toeLinks = pair(6);
+    } else {
+      const tieRodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+      tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
+      toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
+    }
     // Drive shafts of the rear wheels: round at the joints, a flat fairing between them, a rubber boot at both ends.
     {
       const at = (z, rx, ry) => ({ z, cx: 0, cy: 0, rx, ryTop: ry, ryBot: ry, nTop: 2, nBot: 2 });
-      halfShafts = links("rear half shafts", buildLoftedSurface([
+      const shaft = buildLoftedSurface([
         at(-0.5, 0.016, 0.016), at(-0.29, 0.016, 0.016), at(-0.21, 0.036, 0.015), at(0.21, 0.036, 0.015), at(0.29, 0.016, 0.016), at(0.5, 0.016, 0.016),
-      ], 12, true), carbonSatin, 2);
-      const cvBootMat = isRival || translucent ? carbonSatin : stdMat(0x18191b, { roughness: 0.90, metalness: 0.04, envMapIntensity: 0.22 });
-      cvBoots = links("rear cv boots", new THREE.LatheGeometry([
+      ], 12, true);
+      const boot = new THREE.LatheGeometry([
         [0.012, -0.046], [0.031, -0.046], [0.035, -0.033], [0.029, -0.026], [0.032, -0.016], [0.026, -0.009], [0.028, 0.001], [0.022, 0.008], [0.024, 0.017], [0.017, 0.026], [0.012, 0.030],
-      ].map(([r, y]) => new THREE.Vector2(r, y)), isRival || translucent ? 9 : 14).rotateX(Math.PI / 2), cvBootMat, 4);
-      cvBoots.castShadow = false;
-      cvBoots.userData.skipShadowCast = true;
+      ].map(([r, y]) => new THREE.Vector2(r, y)), isRival || translucent ? 9 : 14).rotateX(Math.PI / 2);
+      if (movingHubs) {
+        // Both boots share the shaft's finish on a rival. Put them at
+        // 14% and 88% of its travel, with their wide ends at the joints.
+        const length = Math.hypot(HUB_X - .148 - .105, .03690 - .068);
+        boot.scale(1, 1, 1 / length);
+        const outer = boot.clone().rotateY(Math.PI).translate(0, 0, .38);
+        halfShafts = links("rear half shafts", buildMergedGeometry([shaft, boot.translate(0, 0, -.36), outer]), carbonSatin, 2);
+      } else {
+        halfShafts = links("rear half shafts", shaft, carbonSatin, 2);
+        const cvBootMat = isRival || translucent ? carbonSatin : stdMat(0x18191b, { roughness: 0.90, metalness: 0.04, envMapIntensity: 0.22 });
+        cvBoots = links("rear cv boots", boot, cvBootMat, 4);
+        cvBoots.castShadow = false;
+        cvBoots.userData.skipShadowCast = true;
+      }
     }
 
     // What the rear duct is made of; the front one stands on its drum (car-corners.js).
@@ -13086,11 +13108,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // Drum with axle and duct around the middle of the wheel: it steers, but does not spin
       const hubNode = new THREE.Group();
       hubNode.rotation.order = "YXZ";
-      const duct = new THREE.Mesh(hp.front ? frontDuctGeo(hp.side) : buildRearDuct(hp.side), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
+      let ductGeo = hp.front ? frontDuctGeo(hp.side) : buildRearDuct(hp.side);
+      if (!hp.front && movingHubs) {
+        ductGeo.translate(-hp.side * .168, .010, .012);
+        ductGeo = buildMergedGeometry([ductGeo, drumGeo(hp.side, false)]);
+      }
+      const duct = new THREE.Mesh(ductGeo, makeBrakeWellMat(caliperHeats[hi], hp.side, true));
       duct.name = "AR-01 / brake duct " + slotNames[hi];
-      if (!hp.front) duct.position.set(-hp.side * (isRival || translucent ? 0.168 : 0.155), 0.010, 0.012); // the far car has fuller tyres
       hubNode.add(duct);
-      if (!hp.front) {
+      if (!hp.front && !movingHubs) {
+        duct.position.set(-hp.side * (isRival || translucent ? .168 : .155), .010, .012);
         const drum = new THREE.Mesh(drumGeo(hp.side, false), makeBrakeWellMat(caliperHeats[hi], hp.side, true));
         drum.name = "AR-01 / brake duct drum " + slotNames[hi];
         hubNode.add(drum);
@@ -13258,6 +13285,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     wheelDetached[slot] = isDet;
     const rig = suspRigs[slot];
     if (rig) {
+      // An immediate replay seek can restore the same pose before a
+      // suspension tick, after the detach below has hidden the links.
+      if (movingHubs) rig.lastPosInit = false;
       rig.hubNode.visible = !isDet;
       if (!isDet && rig.brokenStub) rig.brokenStub.visible = false;
     }
@@ -13318,6 +13348,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
   // --- F2. Zero-light-cost additive asymmetric rear crimson tarmac-bounce wash under diffuser
   // Peaks beneath diffuser/endplate brake strips with inverse-square rearward decay (zero detached spotlight disc!).
+  const glowZ = HUB_R - .98;
   let rearGlowWash = null;
   if (!translucent) {
     const washMat = new THREE.MeshBasicMaterial({
@@ -13334,7 +13365,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     washGeo.rotateZ(Math.PI);
     rearGlowWash = new THREE.Mesh(washGeo, washMat);
     rearGlowWash.rotation.x = -Math.PI * 0.5;
-    rearGlowWash.position.set(0, -0.30, HUB_R - 0.98);
+    rearGlowWash.position.set(0, -.30, glowZ);
     rearGlowWash.renderOrder = 5;
     rearGlowWash.name = "AR-01 / rear tarmac glow";
     if (isRival) rearGlowWash.visible = false;
@@ -13543,7 +13574,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           writeAeroRod(toeLinks, hi, r.side * 0.088, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
           const dx = hubX - gbX, dy = hubY - gbY, dz = hubZ - gbZ;
           const len = Math.hypot(dx, dy, dz);
-          if (len > 1e-4) { // the wide end of each boot lies at its joint
+          if (cvBoots && len > 1e-4) { // the wide end of each boot lies at its joint
             _rodDir.set(dx / len, dy / len, dz / len);
             rod.quaternion.setFromUnitVectors(_Z_AXIS, _rodDir);
             rod.scale.set(1, 1, 1);
@@ -14516,8 +14547,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       flameGroup,
       rearGlowWash,
     ]);
-    // The front ducts steer on every car. Online cars also move both rear hubs.
-    const movingHubs = opts?.movingHubs && withWheels;
+    // The front ducts steer on every car. The fleet also moves both rear hubs.
     for (const r of suspRigs) if (r.front || movingHubs) dynamicSubtrees.add(r.hubNode);
     // Keep calipers out of static batch (caliper-local vCalPos.x thermal glow shader); keep emissive,
     // team-color T-cam & mirror glass out of vertex-color pooling (still allowing exact-material merge!).
@@ -14630,7 +14660,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const steerRods = [];
     const instM = new THREE.Matrix4();
     const instWorld = new THREE.Matrix4();
-    const rigidLinks = movingHubs ? [tieRods] : [wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks];
+    const rigidLinks = movingHubs ? [] : [wishbones, pushrods, tieRods, halfShafts, cvBoots, toeLinks];
     for (const inst of rigidLinks) {
       if (!inst || !inst.isInstancedMesh || !inst.material || !inst.geometry?.attributes?.position) continue;
       const m = inst.material;
@@ -14658,9 +14688,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       }
       inst.parent?.remove(inst);
     }
-    if (!movingHubs) wishbones = pushrods = halfShafts = cvBoots = toeLinks = null;
-    group.add(...steerRods);
-    tieRods = { setMatrixAt: (i, m) => steerRods[i].matrix.copy(m), instanceMatrix: {} };
+    if (!movingHubs) {
+      wishbones = pushrods = halfShafts = cvBoots = toeLinks = null;
+      group.add(...steerRods);
+      tieRods = { setMatrixAt: (i, m) => steerRods[i].matrix.copy(m), instanceMatrix: {} };
+    }
     for (const b of rBuckets.values()) {
       if (b.items.length < 2) continue;
       const geos = [];
@@ -14723,10 +14755,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const hubs = attachedWheelPivots.map(p => p.position);
   const restHubs = hubs.map(p => p.clone());
   const intoCar = hubs.length ? new THREE.Matrix4() : null;
-  let posedHubs = false;
+  const roadNormal = movingHubs ? new THREE.Vector3() : null;
+  const inverseBody = movingHubs ? new THREE.Quaternion() : null;
+  let posedHubs = false, roadHubs = false;
   // Online cars supply four simulated wheel centres in world space. The
   // fleet also serves local AI, so restore its rest pose when handed back.
-  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed, loadRatio = 1.0, corners = null) => {
+  group.userData.setWheelPose = (steerRad = 0, spinRad = 0, brakeGlow = 0, wetness, speed, loadRatio = 1.0, corners = null, road = null) => {
     const effWet = wetness !== undefined ? wetness : Math.max(0, lastWetness);
     const effSpd = speed !== undefined ? speed : lastTelSpeed;
     const effLoad = Number.isFinite(loadRatio) ? Math.max(0, loadRatio) : 1.0;
@@ -14734,10 +14768,41 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       group.updateWorldMatrix(true, false);
       intoCar.copy(group.matrixWorld).invert();
     }
+    // Local AI has no individual suspension stream. Use the same four
+    // road samples as its shadow, expressed in the tilted chassis frame.
+    let sprung = false, height = 0, twist = 0;
+    if (movingHubs && road && !corners) {
+      roadNormal.set(0, 1, 0).applyQuaternion(road.quat);
+      const p = group.position, q = road.pos;
+      height = (p.x - q.x) * roadNormal.x + (p.y - q.y) * roadNormal.y + (p.z - q.z) * roadNormal.z;
+      twist = road.twist * roadNormal.y;
+      roadNormal.applyQuaternion(inverseBody.copy(group.quaternion).conjugate());
+      sprung = roadNormal.y > .65;
+    }
+    // The rain lamp rides on the body. Its spill belongs on the road,
+    // otherwise acceleration buries the entire patch beneath the asphalt.
+    if (sprung && rearGlowWash) {
+      rearGlowWash.position.set(0, .012, glowZ).applyQuaternion(road.quat)
+        .add(road.pos).sub(group.position).applyQuaternion(inverseBody);
+      rearGlowWash.quaternion.multiplyQuaternions(inverseBody, road.quat);
+      rearGlowWash.rotateX(-Math.PI * .5);
+    } else if (roadHubs && rearGlowWash) {
+      rearGlowWash.position.set(0, -.30, glowZ);
+      rearGlowWash.rotation.set(-Math.PI * .5, 0, 0);
+    }
     for (let i = 0; i < attachedWheelPivots.length; i++) {
       const c = corners?.[i], steer = c?.steer ?? (i < 2 ? steerRad : 0), spin = c?.spin ?? spinRad;
       if (c && wishbones) hubs[i].fromArray(c.pos).applyMatrix4(intoCar);
-      else if (posedHubs) hubs[i].copy(restHubs[i]);
+      else if (sprung) {
+        const h = hubs[i].copy(restHubs[i]);
+        if (!wheelDetached[i] && attachedWheelPivots[i].visible) {
+          const diagonal = i === 0 || i === 3 ? twist : -twist;
+          const atRoad = (TYRE_R - height + diagonal - h.x * roadNormal.x - h.z * roadNormal.z) / roadNormal.y;
+          // vehicle.c hardpoint −.25, spring .31, travel .145, shell −.54.
+          // Keep daylight under the tyre once the corner runs out of droop.
+          h.y = THREE.MathUtils.clamp(atRoad, -.020, .125);
+        }
+      } else if (posedHubs || roadHubs) hubs[i].copy(restHubs[i]);
       attachedWheelPivots[i].rotation.y = steer;
       if (suspRigs[i] && (i < 2 || c || posedHubs)) steerCorner(i, steer);
       const w = attachedWheelSpinners[i];
@@ -14749,8 +14814,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       w.userData.setBrakeGlow?.(cornerGlow);
       group.userData.setCaliperGlow?.(i, cornerGlow);
     }
-    if (wishbones && (corners || posedHubs)) group.userData.updateSuspension(hubs);
+    if (wishbones && (corners || posedHubs || sprung || roadHubs)) group.userData.updateSuspension(hubs);
     posedHubs = !!corners;
+    roadHubs = sprung;
   };
   if (withWheels && !translucent) {
     group.userData.setWheelPose(0, 0, 0, 0, 0);

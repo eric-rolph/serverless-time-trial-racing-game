@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AIRaceManager } from "../public/js/ai-race.js";
 import { parseTrack } from "../public/js/track.js";
+import { Group } from "../public/vendor/three.module.js";
 
 function grid(wet = false) {
   const b = readFileSync(new URL("../../assets/tracks/rot-916938/track.bin", import.meta.url));
@@ -17,6 +18,47 @@ function grid(wet = false) {
 }
 
 describe("race track projection", () => {
+  it("uses one road sample set for the visible suspension and shadow, keeping pit and wreck poses independent", () => {
+    const { race, player } = grid(), c = race.cars.at(-1);
+    const mesh = c.mesh = new Group(), road = {};
+    let samples = 0, contact, wheelPose;
+    mesh.userData.setWheelPose = (...args) => { wheelPose = args; };
+    const draw = () => {
+      samples = 0;
+      wheelPose = null;
+      race.syncVisuals(1/60, player.pos, player.quat, player.linVel, 0, 0, c.pos, null, null, null, false, (i, body) => {
+        if (race.cars[i] !== c) return;
+        samples++;
+        contact = body;
+        return road;
+      });
+      expect(samples).toBe(1);
+    };
+    draw();
+    const resting = mesh.quaternion.clone(), before = Array.from(c.pos);
+    c.pitch = .042;
+    c.roll = .055;
+    draw();
+    expect(contact).toBe(mesh);
+    expect(wheelPose[7]).toBe(road);
+    const lean = resting.angleTo(mesh.quaternion);
+    expect(lean).toBeGreaterThan(.01);
+    expect(lean).toBeLessThan(.04);
+    expect([c.pitch, c.roll, ...c.pos]).toEqual([.042, .055, ...before]);
+    c.pitPhase = "pitting";
+    draw();
+    expect(wheelPose[7]).toBeNull();
+    c.pitPhase = "track";
+    c.retired = true;
+    draw();
+    expect(wheelPose[7]).toBeNull();
+    c.wreck = 3;
+    draw();
+    expect(contact).toBeNull();
+    expect(wheelPose).toBeNull();
+    expect(mesh.visible).toBe(false);
+  });
+
   it.each([false, true])("keeps P8 on its own grid mark through the lights and the first live ticks (wet %s)", wet => {
     const { race, player, track, sampleIdx } = grid(wet);
     const c = track.center[sampleIdx], t = track.tangent[sampleIdx];

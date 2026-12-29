@@ -1413,7 +1413,7 @@ float lampShade(vec4 s) {
 
   // Use the displayed chassis for placement, and the road under its axles
   // for inclination. Chassis pitch and roll include braking and acceleration.
-  const rival = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), lift: 0 };
+  const rival = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), lift: 0, twist: 0 };
   if (ground) update.followRival = (car, wetness, station = car?.userData.rivalStation) => {
     if (!car?.visible) { mesh.visible = false; return; }
     const { x: px, y: py, z: pz } = car.position;
@@ -1437,7 +1437,11 @@ float lampShade(vec4 s) {
     rival.quat.setFromRotationMatrix(basis.makeBasis(x, y, z));
     rival.pos.set(px, floor, pz);
     rival.lift = Math.max(0, py + ROAD_Y - floor);
+    // The wheels also need the height left over on each diagonal
+    // after fitting the plane, for instance where a bank flattens out.
+    rival.twist = (fr + rl - fl - rr) * .25;
     update(rival, false, wetness);
+    return rival;
   };
 
   update.mesh = mesh;

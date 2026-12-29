@@ -27,6 +27,14 @@ The layout bytes, collision geometry, setup, tyre, wear rate, weather, guide and
 
 The C5 stop spans 24,578–26,226 ticks, four ticks earlier at the start of the same uninterrupted braking zone. Speed fell by 213.07 km/h. The 5% minimum pressure and 80 km/h minimum drop remain in force. C6 still has 394 ticks outside, 101 on left grass and 42 on left kerb, followed by 41,524 consecutive ticks on the road. The dry and wet Club starts reached 100 km/h at 2,567.5 and 4,957.5 ms respectively. These are assisted guide starts. The [full-pedal experiments](LIMITS-TESTS.md) use different inputs.
 
+## Unassisted braking from 200 to 80 km/h
+
+Run `npm test -- test/wet-stops.test.js` from `worker`. The [400 Hz check](../worker/test/wet-stops.test.js) starts each approach in dry or fully wet conditions on the test oval, with stock setup, medium tyres and wear disabled. It checks road contact, fifth gear and zero initial pressure, then ramps the pedal over 120 ms without ABS. It checks settled pressure and integrates speed between the two crossings. Tyre temperatures reflect each approach.
+
+On kernel `7729201e`, dry and wet distances were 88.71 and 91.29 m at 50% pedal, 75.25 and 89.83 m at 60%, and 59.64 and 99.72 m at 100%. At 60% both fronts locked for 960 ms each in rain and kept rolling in the dry. Lock requires 20 consecutive milliseconds with load above 250 N, slip at or below −0.9 and rim speed at most 10% of car speed.
+
+At the 2014 Australian GP, Lewis Hamilton estimated that rain could lengthen braking distances by roughly a third or even nearly double them. [FIA qualifying press conference](https://www.fia.com/news/australian-grand-prix-qualifying-press-conference-0). His car and conditions differed. The test checks relative distances and wheel lock without imposing a real-world ratio.
+
 ## Recovery change and event boundary in v2
 
 Revision `3143795` limits motor recovery and changes the heat left in the discs. This changes stored energy, later deployment and the guide's inputs. The v2 kernel starts with `9fce52b4`. Use v2 with revision `e41ea07`. For v1, use the unmodified verifier, commands and kernel `0decbe14` from revision `141cad6`. Keep submitted laps attached to the event that includes their original physics hash. A time that stayed the same can still have a different final state.

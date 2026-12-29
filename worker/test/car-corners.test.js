@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
-import { Matrix4, Raycaster, Vector3 } from "../public/vendor/three.module.js";
+import { Euler, Matrix4, Quaternion, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel } from "../public/js/car.js";
 import { buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, FRONT_JOINT, FRONT_ROOTS } from "../public/js/car-corners.js";
@@ -128,6 +128,113 @@ describe("joints of the front corners", () => {
 });
 
 describe("drums and wheels that steer", () => {
+  it("plants the actual rival tyres on both banks while the body rolls, without moving the car", () => {
+    const rival = buildCar("valenza", 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
+    const pivots = rival.userData.attachedWheels;
+    const rest = pivots.map(w => w.position.clone());
+    const treads = pivots.map(w => named(w, "carcass"));
+    const geometry = treads.map(t => t.geometry);
+    const rods = named(rival, "pushrods");
+    expect(rods.count).toBe(8);
+    for (const side of [-1, 1]) {
+      const road = {
+        pos: new Vector3(21, 9, -57),
+        quat: new Quaternion().setFromEuler(new Euler(.091, -1.23, .13 * side, "YXZ")),
+        twist: .003 * side,
+      };
+      const normal = new Vector3(0, 1, 0).applyQuaternion(road.quat);
+      rival.position.copy(road.pos).addScaledVector(normal, .30);
+      rival.quaternion.copy(road.quat).multiply(new Quaternion().setFromEuler(new Euler(.016, 0, .021 * side)));
+      const pos = rival.position.clone(), orientation = rival.quaternion.clone();
+      const pose = steer => rival.userData.setWheelPose(steer, 1.2, .3, .4, 42, 1, null, road);
+      pose(0);
+      const straight = [4, 5].map(i => ends(rods, i)[1]);
+      pose(.32 * side);
+      rival.updateMatrixWorld(true);
+      expect(rival.position).toEqual(pos);
+      expect(rival.quaternion.toArray()).toEqual(orientation.toArray());
+      for (const [i, slot] of ["FR", "FL", "RR", "RL"].entries()) {
+        const pivot = pivots[i], drum = named(rival, "brake duct " + slot).parent;
+        expect(drum.position.distanceTo(pivot.position)).toBeLessThan(1e-6);
+        expect(drum.rotation.y).toBeCloseTo(i < 2 ? .32 * side : 0);
+        if (i < 2) expect(ends(rods, i + 4)[1].distanceTo(straight[i])).toBeGreaterThan(.02);
+        const wheel = treads[i], p = new Vector3(), data = geometry[i].attributes.position;
+        expect(wheel.geometry).toBe(geometry[i]);
+        let low = Infinity;
+        for (let j = 0; j < data.count; j++) {
+          p.fromBufferAttribute(data, j).applyMatrix4(wheel.matrixWorld).sub(road.pos);
+          low = Math.min(low, p.dot(normal));
+        }
+        const diagonal = i === 0 || i === 3 ? 1 : -1;
+        expect(Math.abs(low - diagonal * road.twist * normal.y), slot).toBeLessThan(.010);
+      }
+      rival.userData.setWheelPose();
+      pivots.forEach((w, i) => expect(w.position).toEqual(rest[i]));
+    }
+  });
+
+  it("keeps the rain light spill on a bank through acceleration and braking, then restores the pooled mount", () => {
+    const rival = buildCar("valenza", 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
+    const spill = named(rival, "rear tarmac glow");
+    const rest = spill.position.clone(), mount = spill.quaternion.clone();
+    const road = { pos: new Vector3(44, 3, 7), quat: new Quaternion().setFromEuler(new Euler(.06, .92, -.12)), twist: 0 };
+    const normal = new Vector3(0, 1, 0).applyQuaternion(road.quat);
+    rival.position.copy(road.pos).addScaledVector(normal, .30);
+    const vertices = spill.geometry.attributes.position, p = new Vector3();
+    for (const tilt of [-.026, 0, .026]) {
+      rival.quaternion.copy(road.quat).multiply(new Quaternion().setFromEuler(new Euler(tilt, 0, -.5 * tilt)));
+      const light = spill.material;
+      const previousOpacity = light.opacity;
+      rival.userData.setWheelPose(.13, .82, .4, 1, 35, 1, null, road);
+      rival.updateMatrixWorld(true);
+      expect(spill.material).toBe(light);
+      expect(light.opacity).toBe(previousOpacity);
+      for (let i = 0; i < vertices.count; i++) {
+        p.fromBufferAttribute(vertices, i).applyMatrix4(spill.matrixWorld).sub(road.pos);
+        expect(p.dot(normal)).toBeCloseTo(.012, 5);
+      }
+    }
+    rival.userData.setWheelPose();
+    expect(spill.position).toEqual(rest);
+    expect(spill.quaternion.toArray()).toEqual(mount.toArray());
+  });
+
+  it("respects spring travel, detached corners and an immediate replay seek back onto all four tyres", () => {
+    const rival = buildCar("valenza", 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
+    const { attachedWheels, setWheelPose, setWheelDetached } = rival.userData;
+    const road = { pos: new Vector3(), quat: new Quaternion(), twist: 0 };
+    const pose = () => setWheelPose(0, 0, 0, 0, 20, 1, null, road);
+    rival.position.y = .72;
+    pose();
+    for (const wheel of attachedWheels) expect(wheel.position.y).toBeCloseTo(-.020, 6);
+    rival.position.y = .30;
+    rival.rotation.z = .085;
+    pose();
+    expect(attachedWheels[1].getWorldPosition(new Vector3()).y).toBeGreaterThan(.35);
+    expect(attachedWheels[0].getWorldPosition(new Vector3()).y).toBeCloseTo(.33, 5);
+    const shafts = named(rival, "rear half shafts"), rods = named(rival, "pushrods");
+    const span = (batch, i) => { const [a, b] = ends(batch, i); return a.distanceTo(b); };
+    const remove = flag => {
+      setWheelDetached(2, flag);
+      attachedWheels[2].visible = !flag;
+    };
+    remove(true);
+    pose();
+    expect(named(rival, "brake duct RR").parent.visible).toBe(false);
+    expect(span(shafts, 0)).toBe(0);
+    expect(span(rods, 6)).toBe(0);
+    expect(span(rods, 7)).toBeGreaterThan(.5);
+    remove(false);
+    pose();
+    expect(named(rival, "brake duct RR").parent.visible).toBe(true);
+    // A seek can restore the wheel before an intervening visual tick.
+    remove(true);
+    remove(false);
+    pose();
+    expect(span(shafts, 0)).toBeGreaterThan(.5);
+    expect(span(rods, 6)).toBeGreaterThan(.5);
+  });
+
   it("follows four simulated hubs in a banked turn and resets the pooled mesh", () => {
     const rival = buildCar(0x2a62c8, 1, true, false, { ar01Body }, { rival: true, movingHubs: true });
     rival.position.set(83, 1, -507);
@@ -140,7 +247,8 @@ describe("drums and wheels that steer", () => {
       spin: i * .82, steer: [.11, .15, .004, -.006][i], load: .8, temp: 85,
       slipRatio: i ? .1 : -1, slipAngle: .05, compression: .047,
     }));
-    rival.userData.setWheelPose(0, 0, 0, 0, 32, 1, pose);
+    // Hosted corner poses always outrank the local road approximation.
+    rival.userData.setWheelPose(0, 0, 0, 0, 32, 1, pose, { pos: new Vector3(), quat: new Quaternion(), twist: 0 });
     wheels.forEach((pivot, i) => {
       const w = pose[i];
       expect(pivot.getWorldPosition(new Vector3()).distanceTo(new Vector3(...w.pos))).toBeLessThan(1e-6);
