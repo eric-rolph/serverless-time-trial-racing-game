@@ -80,6 +80,7 @@ const PIT_MARK = 0.6;                 // m before the stall centre where the las
 const pitApproach = (metres, speed) => Math.max(speed,
   Math.sqrt(speed * speed + 2 * PIT_BRAKE * Math.max(0, metres)) - PIT_BRAKE / PIT_RESPONSE);
 const ATK_TOW = 1, ATK_OUT = 2;       // an attack: first in the tow, then alongside
+const RIVAL_NEAR = 4.9, PASS_BUFFER = 1.8; // lane reservation in metres
 const SLIP_WIDE = 1, SLIP_APEX = 2, SLIP_SPIN = 3;
 const MISTAKES_PER_LAP = 1 / 11;
 const COOLDOWN_SEC = 20;              // the others drive on this long after the player's flag
@@ -3650,7 +3651,18 @@ export class AIRaceManager {
       }
 
       // No moving about under braking, unless somebody needs the room or he is the one who attacks
-      if (braking && absKNow <= 0.012 && c.v > 22 && !onLine && slip === 0 && !(c.atkOn && c.atkPhase === ATK_OUT) && obs.evadeDs === Infinity && !yielding) {
+      const holdLane = braking && absKNow <= 0.012 && c.v > 22 && slip === 0 &&
+        !(c.atkOn && c.atkPhase === ATK_OUT) && obs.evadeDs === Infinity && !yielding;
+      // In rain a driver abandoning a tow can still be closing on a third car.
+      // Keep the braking lane while that car occupies the return to the line.
+      if (holdLane && onLine && c.brakeZoneLocked && this.wet && !neutral && !playerAlongside &&
+          c.atkPhase === ATK_TOW && c.atkCool > 0 && c.atkIdx >= 0 &&
+          obs.aheadIdx >= 0 && obs.aheadIdx !== c.atkIdx && obs.aheadDs < RIVAL_NEAR + PASS_BUFFER) {
+        const next = this.cars[obs.aheadIdx];
+        if (c.v > next.v && Math.abs(desiredLat - next.lat) < env.gapLat &&
+            Math.abs(c.brakeZoneLockLat - next.lat) >= env.gapLat) onLine = false;
+      }
+      if (holdLane && !onLine) {
         if (!c.brakeZoneLocked) {
           c.brakeZoneLocked = true;
           c.brakeZoneLockLat = clamp(c.targetLat, -maxLat, maxLat);
@@ -4015,7 +4027,7 @@ export class AIRaceManager {
     }
 
     // Beside us; nose to tail in the same lane is something else
-    const near = isPlayer ? 6.4 : 4.9;
+    const near = isPlayer ? 6.4 : RIVAL_NEAR;
     if (ds < near && ds > -near && (absDLat > 1.5 || Math.abs(ds) < 4.2)) {
       const side = dLat >= 0 ? -1 : 1; // the side of him that we are on
       obs.lateBrakeShare = 1;
@@ -4054,12 +4066,11 @@ export class AIRaceManager {
       return;
     }
     // Past him, but not clear of his nose yet: hold the lane
-    const buffer = 1.8;
-    if (ds <= -near && ds > -(near + buffer) && absDLat < env.gapLat + 0.9) {
+    if (ds <= -near && ds > -(near + PASS_BUFFER) && absDLat < env.gapLat + 0.9) {
       // Keep the lane reserved. In rain, ease off defensive late braking
       // over the distance its speed bonus adds in one control interval.
       const share = this.wet && !isPlayer && !stuck
-        ? Math.min(1, (near + buffer + ds) / (LATE_GAIN * CONTROL_SEC)) : 1;
+        ? Math.min(1, (near + PASS_BUFFER + ds) / (LATE_GAIN * CONTROL_SEC)) : 1;
       obs.lateBrakeShare = Math.max(obs.lateBrakeShare, share);
       if (dLat > 0) obs.sideBlockedL = true; else obs.sideBlockedR = true;
     }

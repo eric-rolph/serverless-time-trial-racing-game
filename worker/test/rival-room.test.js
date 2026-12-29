@@ -26,6 +26,34 @@ function start(wet = false, course = track, seed = 21, skillMode = "club") {
 }
 
 describe("racing room on corner entry", () => {
+  it("holds a wet braking lane when a third car blocks the return from an abandoned pass", () => {
+    const seed = 7484;
+    const random = vi.spyOn(Math, "random").mockImplementation(seeded(seed * 104729 + 11));
+    try {
+      const { race, step } = start(true, track, seed, "alien");
+      const driver = code => race.cars.find(c => c.profile.code === code);
+      const car = driver("LIN"), ahead = driver("FRA"), beside = driver("BEL");
+      let abandoned = false, alongside = 0, space = Infinity, following = Infinity;
+      for (let tick = 0; tick < 34 * 400; tick++) {
+        const attacking = car.atkOn && car.atkIdx === ahead.idx && car.brakeZoneLocked;
+        step();
+        const gap = beside.totalDist - car.totalDist;
+        if (attacking && !car.atkOn && gap > 0 && gap < ahead.totalDist - car.totalDist) abandoned = true;
+        if (!abandoned || Math.abs(gap) >= 4.9) continue;
+        alongside++;
+        space = Math.min(space, car.lat - beside.lat);
+        following = Math.min(following, ahead.totalDist - car.totalDist);
+      }
+      expect(alongside).toBeGreaterThan(300);
+      expect(space).toBeGreaterThan(2.1);
+      expect(following).toBeGreaterThan(4.9);
+      expect(race.rivalContacts).toBe(0);
+      expect(race.rivalBarrierHits).toBe(0);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   it("keeps a wet defender from repeatedly releasing the brake as the line steps past a reserved lane", () => {
     const seed = 24330;
     const random = vi.spyOn(Math, "random").mockImplementation(seeded(seed * 104729 + 11));
