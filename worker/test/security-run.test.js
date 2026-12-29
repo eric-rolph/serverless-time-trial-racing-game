@@ -211,6 +211,38 @@ describe("spectator-side security", () => {
     expect(guard.vig).toBe(-1);
   });
 
+  it("arcs the palm outside the sleeve during both approach and normal release", () => {
+    const { life, ctx, start } = fixture("gp", 7);
+    const { v, cast: [fan, guide] } = start();
+    const saved = nearStage.current;
+    try {
+      nearStage.current = { adopt: () => null, closeBody: i => i === fan.mi ? "man" : "woman" };
+      const m = life._bodyArr[5], u = life._bodyArr[4], o = guide.mi * 32 + 16, h = fan.mi * 32;
+      const frames = [0, 0];
+      let last, turn = 0, clearance = Infinity;
+      for (let i = 0; i < 660 && v.active; i++) {
+        life.update(1 / 60, ctx);
+        if (v.f[0] === 0 || v.f[0] === 1) { last = undefined; continue; }
+        frames[v.phase === 2 ? 1 : 0]++;
+        const roll = guide.cupWrist[2], bend = -guide.cupWrist[3];
+        if (last != null) turn = Math.max(turn, Math.abs(roll - last));
+        last = roll;
+        // A point 40 mm into the palm measured against the upper arm axis.
+        const across = -0.04 * Math.sin(bend), up = -0.236 - 0.04 * Math.cos(bend);
+        const delta = [0, 1, 2].map(j => m[o + 12 + j] + up * m[o + 4 + j] - u[h + 12 + j] +
+          across * (m[o + j] * Math.cos(roll) - m[o + 8 + j] * Math.sin(roll)));
+        const [x, y, z] = [0, 4, 8].map(r =>
+          delta.reduce((sum, d, j) => sum + d * u[h + r + j], 0) / (fan.scale * fan.scale));
+        clearance = Math.min(clearance, Math.hypot(x, z, Math.max(y, -0.28 - y, 0)));
+      }
+      expect(Math.min(...frames)).toBeGreaterThan(24);
+      expect(turn).toBeLessThan(0.22);
+      expect(clearance).toBeGreaterThan(0.09);
+    } finally {
+      nearStage.current = saved;
+    }
+  });
+
   it.each([["crash", 0.9], ["crash", 3.4], ["fire", 6.2], ["caution", 7.1]])(
     "pauses and gives way to %s at %f seconds", (kind, t) => {
       const { life, ctx, anchor, start } = fixture();

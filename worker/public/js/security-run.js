@@ -178,10 +178,36 @@ export function holdSleeve(a, torso, sleeve, offset, blend, palm, shirt, hand) {
     shoulder[j] = f[torso + 9 + j] - BODY.SH_X * f[torso + j] + BODY.SH_Y * f[torso + 3 + j];
     origin[j] = shoulder[j] - origin[j];
   }
-  const x = sleeve[offset + 12] + alongHand * sleeve[offset] - 0.090 * sleeve[offset + 4] - radius * sleeve[offset + 8];
-  const y = sleeve[offset + 13] + alongHand * sleeve[offset + 1] - 0.090 * sleeve[offset + 5] - radius * sleeve[offset + 9];
-  const z = sleeve[offset + 14] + alongHand * sleeve[offset + 2] - 0.090 * sleeve[offset + 6] - radius * sleeve[offset + 10];
-  const lift = p[CH.RR], out = p[CH.RA], elbow = p[CH.RE], twist = p[CH.RT];
+  let x = sleeve[offset + 12] + alongHand * sleeve[offset] - 0.090 * sleeve[offset + 4] - radius * sleeve[offset + 8];
+  let y = sleeve[offset + 13] + alongHand * sleeve[offset + 1] - 0.090 * sleeve[offset + 5] - radius * sleeve[offset + 9];
+  let z = sleeve[offset + 14] + alongHand * sleeve[offset + 2] - 0.090 * sleeve[offset + 6] - radius * sleeve[offset + 10];
+  const k = ease(blend), pole = shirt ? 0.22 : 0.70;
+  let bx = sleeve[offset] - pole * sleeve[offset + 4];
+  let by = sleeve[offset + 1] - pole * sleeve[offset + 5];
+  let bz = sleeve[offset + 2] - pole * sleeve[offset + 6];
+  if (k < 1) {
+    // A straight blend of joint angles cuts through the arm on release.
+    // Arc the wrist around the back of the sleeve in world space. The
+    // elbow follows its free swing until the hand comes into contact.
+    wristFrame(a, p, -1, flat, wrist);
+    // wristFrame uses a 235 mm cuff. The crowd rig uses 236 mm.
+    const hx = wrist[9] + origin[0] - a.x - 0.001 * wrist[3];
+    const hy = wrist[10] + origin[1] - a.y - 0.001 * wrist[4];
+    const hz = wrist[11] + origin[2] - a.z - 0.001 * wrist[5];
+    const ox = hx - shoulder[0], oy = hy - shoulder[1], oz = hz - shoulder[2];
+    const q = (wrist[3] * ox + wrist[4] * oy + wrist[5] * oz) / (ox * ox + oy * oy + oz * oz);
+    const px = wrist[3] - ox * q, py = wrist[4] - oy * q, pz = wrist[5] - oz * q;
+    const arc = k * (1 - k), swing = (1 - k) / Math.max(0.052, Math.hypot(px, py, pz));
+    bx = k * bx + swing * px;
+    by = k * by + swing * py - arc;
+    bz = k * bz + swing * pz;
+    const co = Math.cos(a.yaw), si = Math.sin(a.yaw);
+    // Offset the midpoint of the straight reach 14 cm back, 3.5 cm
+    // sideways and 6.5 cm down to clear the guide's own waist.
+    x += (1 - k) * (hx - x) + arc * (0.14 * co - 0.56 * si);
+    y += (1 - k) * (hy - y) - arc * 0.26;
+    z += (1 - k) * (hz - z) - arc * (0.14 * si + 0.56 * co);
+  }
   // Put the cuff on the outside of the sleeve, with the elbow trailing.
   // Project an elbow pole into the plane normal to the reach so the elbow
   // stays on the same side as either shoulder rises or falls.
@@ -192,10 +218,6 @@ export function holdSleeve(a, torso, sleeve, offset, blend, palm, shirt, hand) {
   const upper = BODY.UARM * a.scale, fore = 0.236 * a.scale;
   const d = Math.max(0.14, Math.min(dist, upper + fore - 0.002));
   const along = (d * d + upper * upper - fore * fore) / (2 * d);
-  const pole = shirt ? 0.22 : 0.70;
-  let bx = sleeve[offset] - pole * sleeve[offset + 4];
-  let by = sleeve[offset + 1] - pole * sleeve[offset + 5];
-  let bz = sleeve[offset + 2] - pole * sleeve[offset + 6];
   const dot = bx * dx + by * dy + bz * dz;
   bx -= dot * dx; by -= dot * dy; bz -= dot * dz;
   const r = Math.sqrt(Math.max(0, upper * upper - along * along)) / (Math.hypot(bx, by, bz) || 1);
@@ -209,11 +231,13 @@ export function holdSleeve(a, torso, sleeve, offset, blend, palm, shirt, hand) {
   const ax = nx * wrist[0] + ny * wrist[1] + nz * wrist[2];
   const ay = nx * wrist[3] + ny * wrist[4] + nz * wrist[5];
   const az = nx * wrist[6] + ny * wrist[7] + nz * wrist[8];
-  const k = ease(blend), h = a.mi * 8 + 4;
-  const turn = Math.atan2(az, -ax);
+  // Align to the surface only on the final approach. Following the
+  // moving sleeve sooner makes the hand flip over during a running stride.
+  const fit = ease((blend - 0.71) / 0.29), h = a.mi * 8 + 4;
+  const turn = 1.15 + fit * (Math.atan2(az, -ax) - 1.15);
   palm[h] += k * (turn - palm[h]);
   const limit = shirt ? 0.93 : 0.75;
-  const bend = Math.asin(Math.max(-limit, Math.min(limit, ay / a.scale)));
+  const bend = 0.65 + fit * (Math.asin(Math.max(-limit, Math.min(limit, ay / a.scale))) - 0.65);
   palm[h + 1] += k * (bend - palm[h + 1]);
   palm[h + 2] += k * (0.48 - palm[h + 2]);
   palm[h + 3] += k * (-0.77 - palm[h + 3]);
@@ -221,10 +245,6 @@ export function holdSleeve(a, torso, sleeve, offset, blend, palm, shirt, hand) {
   // Its pitch is signed in the forearm frame, without a handedness flag.
   a.cupWrist[2] = k * turn; a.cupWrist[3] = -k * bend; a.cupWrist[4] |= 2;
   a.rightHand[2] += k * (0.16 - a.rightHand[2]);
-  p[CH.RR] = lift + k * (p[CH.RR] - lift);
-  p[CH.RA] = out + k * (p[CH.RA] - out);
-  p[CH.RE] = elbow + k * (p[CH.RE] - elbow);
-  p[CH.RT] = twist + k * (p[CH.RT] - twist);
 }
 
 // A caution or a sidestep can take the guard away mid-grip. Start the
