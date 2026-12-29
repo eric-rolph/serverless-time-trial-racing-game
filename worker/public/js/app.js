@@ -1719,6 +1719,16 @@ function showReplayHit(log, i, tape, quiet) {
   _impLinVel.set(s.linVel[0], s.linVel[1], s.linVel[2]);
   _impAngVel.set(s.angVel?.[0] ?? 0, s.angVel?.[1] ?? 0, s.angVel?.[2] ?? 0);
   if (ev.colliderKind < 0) {
+    // WorldLog records the complete mask. A cleared bit means the crew
+    // restored bodywork. Refit this car without resetting track damage.
+    if (_replayParts & ~ev.flags) {
+      crumple.reset();
+      destruction.repairCarParts();
+      // Keep any continuing losses silent when the next sample also
+      // contains a fresh impact. The seek path settles the whole mask.
+      const stillOff = _replayParts & ev.flags;
+      if (!quiet && stillOff) destruction.settleCarParts(stillOff, crumple);
+    }
     if (quiet) destruction.settleCarParts(ev.flags, crumple);
     else {
       notifyDetachedWheels(_replayParts, ev.flags, s);

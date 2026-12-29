@@ -63,6 +63,23 @@ with tow and straight mode together. The same 100 m hill in clear air showed
 none above 20 m/s. These are stress findings. The public report cannot diagnose
 the sign of work from speed or chassis pitch alone.
 
+## Refit the car in replay
+
+From `worker/`, run `npm test -- --maxWorkers=1 test/replay-breakage.test.js`.
+The test gets a nose loss, a wet rear-wing loss and a right-front wheel
+and wing loss from AR-01 contacts. It applies service immediately and
+passes the saved world events through the replay handler with test meshes.
+It also repeats the original damage and stages a mixed repair and loss.
+The contacts and service are imposed. Pit entry and the duration of the
+stop are separate checks.
+
+In a local race replay, watch the car continuously across a repair, then
+seek before and after it. The full part mask can lose bits when the crew
+refits a part. Check the mesh as well as the recorded mask. The wing or
+wheel must return, a second loss must still work, and track damage must
+remain. Seeking must be quiet. A stop that changes no part bits cannot
+be identified from these events alone.
+
 ## Damage after six seconds
 
 Stage one dry impact, then repeat with immediate service. Hold the same controls
