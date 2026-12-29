@@ -27,6 +27,8 @@ const root = fileURLToPath(new URL("../", import.meta.url)), file = path => read
 const out = process.argv[2];
 assert(out && !out.startsWith("-"), "Supply a new path for the report");
 const banks = process.argv.includes("--banks");
+const circuitCast = process.argv.includes("--app-track");
+const closeUp = (name, n, fps) => circuitCast && name === "gp" && n === 126 && fps === 48;
 const assisted = process.argv.includes("--assisted");
 assert(!(banks && assisted), "Select one replay set");
 const stride = banks || assisted || process.argv.includes("--every-frame") ? 1 : 8;
@@ -58,6 +60,48 @@ function glove(body, side) {
     map.set(key, vertices);
   }
   return map.get(key);
+}
+// The four fingers share joints. Separate the actual mesh beyond the
+// webbing, welding split UV seams in bind space before following edges.
+function fingerIds(body, side) {
+  const links = new Map(), seams = new Map(), wrist = (9 + 13 * side) * 12;
+  function link(a, b) {
+    if (!links.has(a) || !links.has(b)) return;
+    links.get(a).add(b);
+    links.get(b).add(a);
+  }
+  for (const { q, joint } of glove(body, side)) {
+    if (joint === 3) continue; // thumb
+    const [x, y, z] = kit.position.subarray(q, q + 3);
+    const along = (rest[wrist + 1] * x + rest[wrist + 4] * y + rest[wrist + 7] * z) / 4096;
+    if (along + rest[wrist + 10] >= -.105) continue;
+    links.set(q, new Set());
+    const id = [x, y, z].join();
+    if (seams.has(id)) link(q, seams.get(id));
+    else seams.set(id, q);
+  }
+  const { start, count } = kit.parts[3 * body];
+  for (let j = start; j < start + count; j += 3) {
+    const [a, b, c] = kit.index.subarray(j, j + 3);
+    link(4 * a, 4 * b);
+    link(4 * b, 4 * c);
+    link(4 * c, 4 * a);
+  }
+  const ids = new Map();
+  let n = 0;
+  for (const q of links.keys()) {
+    if (ids.has(q)) continue;
+    ++n;
+    const pending = [q];
+    while (pending.length) {
+      const p = pending.pop();
+      if (ids.has(p)) continue;
+      ids.set(p, n);
+      pending.push(...links.get(p));
+    }
+  }
+  assert.equal(n, 4, "Expected four separate fingers beyond the webbing");
+  return ids;
 }
 function skin(a) {
   frame.set(a.fr.subarray(12, 24));
@@ -338,17 +382,21 @@ const helmet = banks ? helmetMesh() : null;
 const headwear = helmet && triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length);
 function onShell(scene, row, side) {
   const hat = scene.m.frames[D.AT.HELMET], center = helmet.center;
+  const step = Math.round(scene.t * 48);
+  const touching = row.fingerIds && step >= 116 && step <= 139 ? new Set() : null;
   let gap = Infinity;
   for (const { q } of glove(row.body, side)) {
     vertex(q, point);
     hat.into(local, point);
     const distance = Math.sqrt(headwear.search(scratch.fromArray(local), Infinity));
+    if (touching && distance <= .005 && row.fingerIds.has(q)) touching.add(row.fingerIds.get(q));
     gap = Math.min(gap, distance);
     headwear.closest.closestPointToPoint(scratch, nearest);
     const outward = (scratch.x - nearest.x) * (scratch.x - center[0]) +
       (scratch.y - nearest.y) * (scratch.y - center[1]) + (scratch.z - nearest.z) * (scratch.z - center[2]);
     if (outward < 0) row.depth = Math.max(row.depth, distance);
   }
+  if (touching) row.support.push([step, touching.size]);
   row.n++;
   row.minimum = Math.min(row.minimum, gap);
   row.peak = Math.max(row.peak, gap);
@@ -602,7 +650,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
   const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed });
   // The interactive build derives cast proportions from the active circuit.
   // Retain the earlier unseeded cast as an independent control.
-  if (process.argv.includes("--app-track"))
+  if (circuitCast)
     rig.cl.casualties.trackId = seedOf(fnv1a64(track.bytes).toString(16).padStart(16, "0"));
   rig.cl.figures.load = () => false; // The mesh is read directly above.
   const kind = { ...crashKind(n*2), pose: orientation, level: 2, hurt: HURT[hurt],
@@ -670,6 +718,10 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           last.tick = tick;
           last.t = s.t;
           last.x = x; last.y = y; last.z = z;
+          if (i === 1 && closeUp(name, n, fps) && !row.fingerIds) {
+            row.fingerIds = fingerIds(row.body, k);
+            row.support = [];
+          }
           onShell(s, row, k);
           continue;
         }
@@ -716,6 +768,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     r.minimum = round(r.minimum);
     if (r.depth !== undefined) r.depth = round(r.depth);
     delete r.sum;
+    delete r.fingerIds;
   }
   return { name, n, hurt, fps, stride, stage, trackId: rig.cl.casualties.trackId, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
     motion: motion?.peak, rows, faults: report.faults };
@@ -825,6 +878,12 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
       const id = "the lift/aid/" + i + "/shell";
       hold(id, 9, .012);
       check(id + " fingertip discontinuity", rows[id]?.speed <= 7.5);
+    }
+    if (closeUp(name, n, fps)) {
+      const counts = rows["the lift/aid/1/shell"]?.support ?? [];
+      check("missing close-up frames", counts.length === 24 && counts.every(([step], i) => step === i + 116));
+      check("narrow support during lift", counts.filter(([, digits]) => digits >= 2).length >= 18);
+      check("lost second finger during handover", counts.filter(([step]) => step >= 128 && step <= 134).every(([, digits]) => digits >= 2));
     }
     for (const [who, hand] of [["m1", 1], ["m2", 0]]) {
       hold("the lift/" + who + "/" + hand + "/board", 2, .012);
