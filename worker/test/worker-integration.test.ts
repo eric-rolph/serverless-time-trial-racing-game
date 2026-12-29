@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
 import process from "node:process";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -788,6 +789,24 @@ describe("worker referee end-to-end integration", () => {
       sessionToken: early.token, behavior: buildCleanBehavior(cleanLapRaw, early.sid),
     });
     expect(late.find((m) => m.type === "result")).toMatchObject({ status: "accepted" });
+  });
+
+  it.each([WORLD_LAYOUT_VERSION - 1, undefined])("rejects a signed session from layout %s on the same track and kernel", async layout => {
+    const mock = createMockKV(), env = makeEnv(mock.kv, { REQUIRE_SESSION_PROOF: "true" });
+    const kp = await makeDriverKeypair();
+    // Mint the old referee's genuine token format, including releases with no layout field.
+    const sid = "old-layout-token";
+    const body = Buffer.from(JSON.stringify({ v: 1, sid, track: trackHashHex, sim: simHashHex, layout, iat: clockMs })).toString("base64url");
+    const mac = createHmac("sha256", SESSION_SECRET).update("sttr-session-v1." + body).digest("base64url");
+    clockMs += cleanLapMs + 2_000;
+    const messages = await submitSignedLap(env, kp, cleanLapRaw, {
+      sessionToken: body + "." + mac, behavior: buildCleanBehavior(cleanLapRaw, sid),
+    });
+    const late = messages.find(m => m.type === "result")!;
+    expect(late).toMatchObject({ status: "rejected", reason: "track_mismatch", detail: "session_event_mismatch" });
+    expect(formatRejection(late.reason, late.detail)).toMatch(/Reload the page/);
+    expect(messages.some(m => m.stage === "replayed")).toBe(false);
+    expect([...mock.store.keys()].filter(k => /^(sid|lb|best|log|pending):/.test(k))).toEqual([]);
   });
 
   it("tells a driver whose lap is from before an update to reload, and accuses nobody", async () => {

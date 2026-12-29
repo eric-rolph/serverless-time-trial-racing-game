@@ -4,8 +4,8 @@
 const DAY = 86_400_000, STEPS = [["lastDay", DAY], ["closing", DAY / 8], ["tooLate", 240_000]];
 
 export class RotationWatch {
-  constructor({ track, sim, now = () => Date.now() }) {
-    Object.assign(this, { track, sim, _now: now, endsAt: null, changed: false });
+  constructor({ track, sim, event, now = () => Date.now() }) {
+    Object.assign(this, { track, sim, event, _now: now, endsAt: null, changed: false });
     this._seenAt = -Infinity;
     this._ahead = 0; // the referee's clock minus this computer's
     this._heard = new Map();
@@ -34,7 +34,9 @@ export class RotationWatch {
     if (live) this._seenAt = this._now();
     if (Number.isFinite(answer?.issuedAtMs)) this._ahead = answer.issuedAtMs - this._now();
     if (Number.isFinite(answer?.rotation?.nextRotationMs) && !this.changed) this.endsAt = answer.rotation.nextRotationMs;
-    if (/^[0-9a-f]{16}$/.test(live?.track) && (live.track !== this.track || (live.sim && this.sim && live.sim !== this.sim))) {
+    // The board and session both identify the layout at the top level.
+    const changedEvent = this.event && /^[0-9a-f]{16}-[0-9a-f]{16}-w\d+$/.test(answer?.event) && answer.event !== this.event;
+    if (/^[0-9a-f]{16}$/.test(live?.track) && (changedEvent || live.track !== this.track || (live.sim && this.sim && live.sim !== this.sim))) {
       this.over();
     }
     this.look();

@@ -606,7 +606,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         return done({
           type: "result",
           status: "rejected",
-          reason: "telemetry_tampered",
+          reason: sv.reason === "session_event_mismatch" ? "track_mismatch" : "telemetry_tampered",
           detail: sv.reason,
         });
       }

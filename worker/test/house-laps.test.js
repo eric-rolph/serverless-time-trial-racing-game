@@ -134,6 +134,21 @@ describe("the end of a circuit", () => {
       expect(w.changed).toBe(true);
     }
   });
+  it("retires a ranked tab once on a layout-only update, from either session or board", () => {
+    const event = `${TRACK}-${SIM}-w5`, next = `${TRACK}-${SIM}-w6`;
+    for (const source of [board(H), { token: "t", track: TRACK, sim: SIM }]) {
+      const w = new RotationWatch({ track: TRACK, sim: SIM, event, now: () => now });
+      const changed = vi.fn();
+      w.on("changed", changed);
+      w.see(source);
+      w.see({ ...source, event });
+      expect(w.changed).toBe(false);
+      w.see({ ...source, event: next });
+      w.see({ ...source, event: next });
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(w.changed).toBe(true);
+    }
+  });
   it("also learns it from a lap that comes back, and says it once", () => {
     const { w, heard } = watch();
     w.over(); w.over(); w.see(board(70 * H, { track: "b".repeat(16), sim: SIM }));

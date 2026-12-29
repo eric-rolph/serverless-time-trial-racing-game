@@ -832,8 +832,8 @@ input.onLevel = (level) => { behavior.setAssist(level); syncOptions(); };
 input.canOfferHelp = () => started && !hold && !frozen && !viewer && !raceReplayViewer
   && !online?.race && !isLiveAiRace() && !photo.active && !carGivenUp;
 useNames(input.bindings);
-const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build });
 const ranked = !practice && !pastCircuit; // eligibility, independent of a driver's opt-in
+const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build, event: ranked ? eventKey : null });
 let rankSelected = false, rankThisRun = false, resumedOutbox = false;
 function selectRanked(on) {
   rankSelected = on && ranked && !rotation.changed;
