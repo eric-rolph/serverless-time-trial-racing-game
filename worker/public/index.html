@@ -278,7 +278,7 @@
     <div id="practiceCards">
       <button type="button" id="pcGuide"><svg class="icon"><use href="#eye-open"/></svg><b>Watch the guide</b><small>See the line and the braking points</small></button>
       <button type="button" id="pcTurn"><svg class="icon"><use href="#again-icon"/></svg><b>Practise a turn</b><small id="pcTurnNote">One turn, again and again</small></button>
-      <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Drive as long as you like</small></button>
+      <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Save a point and retry your approach</small></button>
       <div id="pcSurface" role="group" aria-label="Surface"><span><b>Surface</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
       <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>Past circuits</b><small id="pcPastNote">Drive circuits that are over</small></button>
       <button type="button" id="pcSetup" aria-haspopup="dialog" aria-controls="config"><svg class="icon"><use href="#tune"/></svg><b>Setup test</b><small>Try roll bars and differential</small></button>
@@ -806,6 +806,14 @@
     <div id="medalBar" hidden></div>
     <ol id="around" aria-label="The standings around you" hidden></ol>
     <div id="news" hidden></div>
+    <section id="pointPanel" hidden aria-label="Practice point">
+      <div id="pointNote" role="status"></div>
+      <div>
+        <button type="button" id="markPoint">Save point</button>
+        <button type="button" id="runPoint">Return to point</button>
+        <button type="button" id="exitPoint">Free running</button>
+      </div>
+    </section>
     <div id="pauseQuick">
       <label for="quickVolume">Volume</label><input type="range" id="quickVolume" min="0" max="100" step="5"><output id="quickVolumeVal"></output>
       <label for="quickHud">Display size</label><input type="range" id="quickHud" min="80" max="200" step="5"><output id="quickHudVal"></output>
@@ -1080,7 +1088,9 @@
   <div id="keys">
     <section><h3>Drive</h3>
       <p><span><kbd data-action="gas" data-slot="0"></kbd> <kbd data-action="gas" data-slot="1"></kbd></span>Accelerate</p><p><span><kbd data-action="brake" data-slot="0"></kbd> <kbd data-action="brake" data-slot="1"></kbd></span>Brake</p><p><span><kbd data-action="steerLeft" data-slot="0"></kbd> <kbd data-action="steerRight" data-slot="0"></kbd> <kbd data-action="steerLeft" data-slot="1"></kbd> <kbd data-action="steerRight" data-slot="1"></kbd></span>Steer</p>
-      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="shiftDown"></kbd></span>Reverse from first at rest</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open both wings</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p><p><span><kbd>Esc</kbd></span>Menu</p></section>
+      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="shiftDown"></kbd></span>Reverse from first at rest</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open both wings</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p>
+      <p><span><kbd data-action="markPoint"></kbd> <kbd data-action="runPoint"></kbd></span>Free running · save, return</p>
+      <p><span><kbd>Esc</kbd></span>Menu</p></section>
     <section><h3>Race</h3>
       <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="pitRequest"></kbd></span>Request pit stop</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd>N</kbd></span>Page on the wheel display</p></section>
     <section><h3>Camera</h3>

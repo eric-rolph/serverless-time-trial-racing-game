@@ -27,6 +27,8 @@ export const ACTIONS = Object.freeze([
   action("limiter", "Pit limiter", ["KeyK", null], ["dpadDown", null], false),
   action("pitRequest", "Request pit stop", ["KeyY", null], ["ry-", null], false),
   action("reset", "Restart the lap", ["KeyR", null], ["view", null], false),
+  action("markPoint", "Save practice point", ["KeyJ", null], [null, null], false),
+  action("runPoint", "Return to practice point", ["KeyZ", null], [null, null], false),
   action("gears", "Automatic gears", ["KeyG", null], [null, null], false),
 ]);
 export const ACTION = Object.freeze(Object.fromEntries(ACTIONS.map((a) => [a.id, a])));

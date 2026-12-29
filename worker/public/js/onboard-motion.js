@@ -8,14 +8,18 @@
 
 export const gearLabel = gear => gear === 0 ? "R" : String(gear ?? 1);
 
+export function forwardVelocity(velocity, quat) {
+  const [x, y, z, w] = quat;
+  return velocity[0] * 2 * (x * z + y * w) + velocity[1] * 2 * (y * z - x * w)
+    + velocity[2] * (1 - 2 * (x * x + y * y));
+}
+
 // The kernel reports a speed magnitude. Sign the display only when the
 // velocity points behind the car in R. Older replays only saved the gear.
 export function signedSpeed(speed, gear, velocity, quat) {
   if (gear !== 0 || !speed) return speed;
   if (!velocity || !quat) return -speed;
-  const [x, y, z, w] = quat;
-  const forward = velocity[0] * 2 * (x * z + y * w) + velocity[1] * 2 * (y * z - x * w)
-    + velocity[2] * (1 - 2 * (x * x + y * y));
+  const forward = forwardVelocity(velocity, quat);
   return forward < 0 ? -speed : speed;
 }
 

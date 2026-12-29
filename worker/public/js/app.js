@@ -1,3 +1,4 @@
+import { canPractiseHere, markApproach, verifyApproach, easeSteering } from "./practice-point.js";
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
@@ -4345,6 +4346,7 @@ let countdownMs = 0; // > 0 → standing start in progress
 let countdownTotalMs = 0; // initial countdown duration for synchronized 5-pod lights
 let referenceLine = null;
 let drill = null;
+let practicePoint = null, pointBlocked = false;
 let started = false; // live grid until Drive / Enter / throttle
 let countdownHideTimer = 0; // pending auto-hide for the #countdown overlay
 let countdownLitN = 0; // last start-gantry pod count beeped (0 = none yet this run)
@@ -4741,6 +4743,9 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     rackTrace.clear();
   }
   drill = exercise;
+  pointBlocked = false;
+  if (grid || keepAiRace || !freeRun || balanceTest || online?.race || qualifyingForRace ||
+      (exercise && !exercise.mark) || practicePoint?.recording.wet !== !!sim.wet) practicePoint = null;
   document.body.classList.toggle("drilling", !!drill);
   $("again").textContent = drill ? "Retry turn" : "Restart lap";
   const currentRun = ++runId;
@@ -4763,8 +4768,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   $("countdown").style.display = "none";
   setStatus("");
   $("lapLabel").textContent = drill ? `Turn ${drill.number}` : "Lap time";
-  sim.setCompound?.(1); // ranked laps: medium tyres that do not wear
-  sim.setWear?.(0);
+  if (!drill?.mark) {
+    sim.setCompound?.(1); // ranked laps: medium tyres that do not wear
+    sim.setWear?.(0);
+  }
   if (!drill) {
     sim.reset();
     if (online?.race) {
@@ -4780,7 +4787,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   pitMgr.setNextCompound("M");
   pitMgr.setServiceEnabled(pitServiceAllowed());
   syncPitMfdUI();
-  sim.setPitSurface?.(0);
+  if (!drill?.mark) sim.setPitSurface?.(0);
   syncPitBox3D(false, false, false, 0);
   renderPitHud(null);
   syncVirtualMirrorVisibility();
@@ -4911,7 +4918,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   audio.stopCrowdCheer?.();
   ambience.userData.setCrowdCheer?.(0);
   // Live Bug #1 fix: NEVER spawn a translucent Time Trial ghost car during AI Races!
-  ghost = (balanceTest || online?.race || grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
+  ghost = (drill?.mark || balanceTest || online?.race || grid || keepAiRace || isLiveAiRace()) ? null : drill?.recording ?? sessionGhost ?? pace.best ?? houseGhost;
   rivalSectorTicks = ghost && ghost === sessionGhost ? ghostSectorDurations(ghost) : null;
   rivalMiniSectorTicks = ghost && ghost === sessionGhost ? ghostMiniSectorDurations(ghost) : null;
   ghostSectorTicks = ghost ? ghostSectorDurations(ghost) : null;
@@ -4922,7 +4929,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   ghostIdx = 0;
   if (drill) {
     ghostIdx = drill.start;
-    $("deltaLabel").textContent = "vs reference";
+    $("deltaLabel").textContent = drill.mark ? "Practice" : "vs reference";
     syncTimingBottom?.();
     return;
   }
@@ -4975,7 +4982,7 @@ function drawLine() {
   }
   // Leave a requested guide visible. Test laps use only a stock reference line.
   const from = balanceTest ? houseGhost ?? guideRecording :
-    drill?.recording ?? (isLiveAiRace() ? null : ghost) ?? houseGhost ?? pace.best ?? guideRecording;
+    (drill?.mark ? null : drill?.recording) ?? (isLiveAiRace() ? null : ghost) ?? houseGhost ?? pace.best ?? guideRecording;
   if (!from) {
     if (balanceTest && drivingLineEl.checked) ensureGuide();
     return;
@@ -5377,6 +5384,7 @@ function showMenu(reason = "Paused", message = "") {
   if (watchRaceReplayEl) watchRaceReplayEl.hidden = true;
   $("advanceTurn").hidden = true;
   $("openTurns").hidden = !!balanceTest || !aids || (!drill && !frozen && !invalid);
+  syncPointPanel();
   const hasTrace = telemetry.completedRowCount || telemetry.lapRowCount;
   $("export").hidden = !!drill || !hasTrace || !!balanceTest;
   $("exportTest").hidden = !balanceTest || !hasTrace;
@@ -5980,6 +5988,11 @@ addEventListener("keydown", e => {
     return cycleBroadcastFocus(e.shiftKey ? -1 : 1);
   }
   const page = act && act !== "gears" ? null : e.code; // a key given to the car has no other job
+  if (act === "markPoint" || act === "runPoint") {
+    e.preventDefault();
+    if (!e.repeat) pointAction(act);
+    return;
+  }
   if (act === "limiter" || act === "pitRequest") {
     e.preventDefault();
     return handlePitAction(act);
@@ -6746,6 +6759,7 @@ turnsDialog.addEventListener("close", () => {
   if (!preparing && !viewer) releaseSession();
 });
 $("advanceTurn").onclick = () => {
+  if (drill?.mark) return resumeFreeRun();
   if (drill && !preparing) startCorner(cornerPractice(guide, drill.recording, drill.number % guide.turns.length));
 };
 $("watchGuide").hidden = $("pickTurn").hidden = !localServer; // the Practice page has both for everybody
@@ -6799,12 +6813,85 @@ async function practiceCornerByIndex(turnIdx) {
   }
 }
 
+// Save only a clean input prefix. No online, race or timed session enters here.
+function pointsAvailable() {
+  return aids && canPractiseHere({
+    started, free: freeRun, ranked: rankThisRun, online: !!online?.race,
+    race: isLiveAiRace(), qualifying: qualifyingForRace, setupTest: !!balanceTest,
+    replay: !!viewer || !!raceReplayViewer, otherDrill: !!drill && !drill.mark,
+  });
+}
+
+function pointKey(action) {
+  const device = input.device === "pad" ? "pad" : "keyboard";
+  return input.device === "touch" ? "" : input.bindings.label(action, { device }) || "";
+}
+
+function syncPointPanel(error = "") {
+  const panel = $("pointPanel");
+  panel.hidden = !pointsAvailable();
+  if (panel.hidden) return;
+  $("markPoint").hidden = !!drill;
+  $("runPoint").hidden = !practicePoint || !!drill;
+  $("exitPoint").hidden = !drill;
+  for (const [id, label] of [["markPoint", practicePoint ? "Replace point" : "Save point"], ["runPoint", "Return to point"]]) {
+    const key = pointKey(id);
+    $(id).textContent = label + (key ? " · " + key : "");
+  }
+  if (!practicePoint) {
+    $("pointNote").textContent = error || "Save your speed and car state on the approach to a turn.";
+    return;
+  }
+  const mph = speedUnit.textContent === "mph";
+  const speed = Math.round(practicePoint.mark.speed * (mph ? 2.236936 : 3.6));
+  $("pointNote").textContent = error || "Turn " + practicePoint.number + " · " + speed + (mph ? " mph" : " km/h") +
+    " · " + fmtMs(practicePoint.start * DT_MS) + " into the lap";
+}
+
+function pointAction(id) {
+  if (preparing || !pointsAvailable() || config.open || photo.active || graphicsLost || document.hidden) return;
+  if (id === "runPoint" && practicePoint) {
+    if (input.calibrating || pitMfdOpen) return;
+    return startCorner(practicePoint);
+  }
+  let text;
+  if (id === "runPoint") text = "Save a practice point before returning.";
+  else if (drill) text = "Return to free running to save a different point.";
+  else if (frozen || invalid || carGivenUp || lapLimits || rescueTouched || pointBlocked || lastOffTrack ||
+      after.out.cut || after.out.end || sim.partFlags?.() || sim.damage(0) > 0) {
+    text = "Restart the lap to save a clean approach." + (practicePoint ? " Your previous point is still available." : "");
+  } else if (countdownMs > 0 || pitMgr.onPitAsphalt || pitMgr.state !== "track" || input.calibrating) {
+    text = "Save while driving outside the pits.";
+  } else {
+    try {
+      practicePoint = markApproach(guide, track, sim, ticks, runCar, curr);
+      if (menu.open) return syncPointPanel();
+      const key = pointKey("runPoint");
+      setStatus("Turn " + practicePoint.number + " saved · " + (key ? key + " to return" : "Return from pause"), "ok");
+      return;
+    } catch (error) { text = error.message; }
+  }
+  if (menu.open) syncPointPanel(text);
+  else setStatus(text, "warn");
+}
+
+function resumeFreeRun() {
+  if (!drill?.mark || !pointsAvailable() || preparing) return;
+  safeReset({ countdownMs: 3000 });
+}
+
+$("markPoint").onclick = () => pointAction("markPoint");
+$("runPoint").onclick = () => pointAction("runPoint");
+$("exitPoint").onclick = resumeFreeRun;
+
 async function startCorner(exercise) {
   if (!aids || preparing) return;
+  if (exercise.mark && (!pointsAvailable() || practicePoint !== exercise)) return;
   const task = preparing = new AbortController();
   if (viewer) viewer.recording.tape.playing = false;
   const paused = menu.open;
   holdSession();
+  let installing = false;
   $("preparingTitle").textContent = "Setting up turn " + exercise.number;
   $("replayProgress").value = 0;
   $("preparing").showModal();
@@ -6817,6 +6904,10 @@ async function startCorner(exercise) {
       ambience.userData.worldColliders,
     );
     task.signal.throwIfAborted();
+    if (exercise.mark) {
+      if (!pointsAvailable() || practicePoint !== exercise) throw new Error("Practice session changed.");
+      verifyApproach(exercise, warmed, track);
+    }
     if (viewer) {
       cameraMode = viewer.seat;
       viewer = null;
@@ -6828,15 +6919,27 @@ async function startCorner(exercise) {
     if (turnsDialog.open) turnsDialog.close();
     if (exercise.recording === guideRecording) exercise.best = turnRecords.best[exercise.number-1];
     leaveBalanceTest();
+    installing = !!exercise.mark;
     sim = warmed;
     input.attachSim(sim);
     boardView(false);
     await resetRun({ countdownMs: 3000, exercise });
+    verifyApproach(exercise, sim, track, curr);
+    installing = false;
     $("preparing").close();
     releaseSession();
     syncOptions();
     if (document.hidden || !document.hasFocus()) showMenu();
   } catch (error) {
+    if (installing) {
+      // A post-reset mismatch cannot be resumed, even from a paused retry.
+      practicePoint = null;
+      holdSession();
+      await resetRun({ countdownMs: 3000 });
+      $("preparing").close();
+      showMenu("Practice point unavailable", "A fresh practice lap is ready. Save a new point.");
+      return;
+    }
     if (!task.signal.aborted) {
       if (turnsDialog.open) $("turnNotice").textContent = error.message;
       else if (paused) $("response").textContent = error.message;
@@ -6869,7 +6972,7 @@ function endCorner(result) {
   ffb?.neutral();
   primeCornerRetry(drill);
   const clean = result === "Complete";
-  const target = drill.finish - drill.start;
+  const target = drill.mark ? drill.best : drill.finish - drill.start;
   const time = ticks.length;
   drill.attempts++;
   const improvement = clean && (drill.best === null || time < drill.best);
@@ -6878,30 +6981,44 @@ function endCorner(result) {
     if (drill.recording === guideRecording) turnRecords.record(drill.number-1, time);
   }
   const clock = t => fmtMs(Math.round(t * DT_MS));
-  const delta = (time - target) * DT_MS / 1000;
   showMenu("Turn " + drill.number + (clean ? " complete" : " · Retry"),
     clean ? `Practice only. ${pressReset()} to repeat the same approach.` : result + ". Keep all attempts on track.");
-  const summary = document.createElement("strong");
-  summary.textContent = clean ? clock(time) : "No time";
-  const compare = document.createElement("div");
-  compare.className = "split";
-  const label = document.createElement("span");
-  label.textContent = "Reference";
-  const ref = document.createElement("span");
-  ref.textContent = clock(target);
-  const diff = document.createElement("b");
-  diff.className = delta <= 0 ? "faster" : "";
-  diff.textContent = clean ? (delta > 0 ? "+" : "") + delta.toFixed(3) : "—";
-  compare.append(label, ref, diff);
-  const best = document.createElement("p");
-  best.textContent = "Attempt " + drill.attempts + "   ·   Best " + (drill.best ? clock(drill.best) : "—");
-  $("result").append(summary, compare);
+  const times = document.createElement("div");
+  times.className = "turnTimes";
+  function addTime(label, value, tone = "") {
+    const group = document.createElement("div");
+    const caption = document.createElement("span"), amount = document.createElement("strong");
+    caption.textContent = label;
+    amount.textContent = value;
+    if (tone) amount.className = tone;
+    group.append(caption, amount);
+    times.append(group);
+  }
+  addTime("Attempt " + drill.attempts, clean ? clock(time) : "No time");
+  if (target != null) {
+    addTime(drill.mark ? "Previous best" : "Reference", clock(target));
+    if (clean) {
+      // Use the displayed milliseconds. A tick can land exactly on half a ms.
+    const delta = (Math.round(time * DT_MS) - Math.round(target * DT_MS)) / 1000;
+      addTime("Difference", delta === 0 ? "Even" : (delta > 0 ? "+" : "−") + Math.abs(delta).toFixed(3) + " s",
+        delta === 0 ? "" : delta < 0 ? "faster" : "slower");
+    }
+  }
+  $("result").append(times);
   cornerDebrief(drill, speedUnit.textContent);
-  if (improvement) best.textContent += " · New best";
-  if (improvement) screens.turn();
-  $("result").append(best);
-  $("advanceTurn").hidden = !clean || guide.turns.length < 2;
-  $("advanceTurn").textContent = "Practise T" + (drill.number % guide.turns.length + 1);
+  const note = document.createElement("p");
+  if (drill.mark) {
+    note.textContent = clean && target == null ? "First clean run. Retry to compare your speed at each gate."
+      : improvement ? "New best from this point." : clean ? "Same starting point and car state."
+      : "Only clean runs count toward your best from this point.";
+    if (improvement) for (const gate of drill.gates) gate.speed = gate.actual;
+  } else {
+    note.textContent = "Best " + (drill.best ? clock(drill.best) : "—") + (improvement ? " · New best" : "");
+    if (improvement) screens.turn();
+  }
+  $("result").append(note);
+  $("advanceTurn").hidden = !drill.mark && (!clean || guide.turns.length < 2);
+  $("advanceTurn").textContent = drill.mark ? "Free running" : "Practise T" + (drill.number % guide.turns.length + 1);
   $("export").hidden = true;
 }
 
@@ -8609,6 +8726,8 @@ function pollGamepadUI(dtMs = 16.67) {
     cycleCamera();
   } else if (np.pitAction) {
     handlePitAction(np.pitAction);
+  } else if (np.practiceAction) {
+    pointAction(np.practiceAction);
   } else if (eastEdge) {
     input.setGearMode(!input.gearAuto);
   } else if (leftEdge) {
@@ -9306,6 +9425,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     } else {
       raw = input.sample(DT_MS / 1000, curr, frameEndMs - acc);
     }
+    if (drill?.mark) easeSteering(drill.mark, raw, ticks.length);
     lastPreLimThrottle = raw.throttle;
     if (!match && !drill && pitMgr.pitLane) {
       pitMgr.setServiceEnabled(pitServiceAllowed());
@@ -9391,6 +9511,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     const lockDeg = input.rimActive ? wheelLockDeg(input.steerSettings) : RIM_LOCK_DEG;
     const excludeFromAuto = lastOffTrack || pitMgr.onPitAsphalt || after.out.cut || carGivenUp ||
       sim.impacts?.().length > 0 || sim.damage(0) > DAMAGE_DELTA_MIN || Math.abs(curr.speed - prev.speed) > IMPACT_DV;
+    if (freeRun && !drill && excludeFromAuto) pointBlocked = true;
     rackTrace.record(rackNm, curr.speed, q.steer, excludeFromAuto, lockDeg);
     const drivingWheel = !betweenFrames && ffb && !input.kbAssist.keyboardOnly;
     if (drivingWheel) {
@@ -10320,7 +10441,7 @@ function renderFrame(now) {
     online?.pump();
     advance(dtMs, last);
 
-    if (drill) {
+    if (drill && !drill.mark) {
       const tape = drill.recording.tape;
       ghostIdx = drill.start + ticks.length;
       tape.playing = false;
@@ -10417,7 +10538,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (replayGhostEligible) {
       poseGroup(ghostCar, replayGhostPrev ?? replayGhostCurr, replayGhostCurr, alpha);
     } else {
-      poseGroup(ghostCar, ghostPrev ?? ghostCurr, ghostCurr, drill ? drill.recording.tape.alpha : alpha);
+      poseGroup(ghostCar, ghostPrev ?? ghostCurr, ghostCurr, drill?.recording.tape?.alpha ?? alpha);
     }
     const onboard = isCockpitLike(cameraMode) || cameraMode === "tcam" || cameraMode === "bumper" || cameraMode === "rearwing";
     const nearD = onboard ? 4.5 : 3.2;
