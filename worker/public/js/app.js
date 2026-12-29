@@ -12004,7 +12004,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     for (let i = 0; i < 4; i++) {
       _carTireTemps[i] = sim.tireTemp?.(i) ?? 80;
       _carTireCoreC[i] = sim.tireCore?.(i) ?? _carTireTemps[i];
-      _carTireGrip[i] = sim.tireGrip?.(i) ?? 1;
+      _carTireGrip[i] = sim.tireGrip?.(i) ?? NaN;
       const kIdx = cornersTel[i];
       _carBrakeTempC[i] = measured ? measured.celsius[kIdx] : liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
     }

@@ -4066,15 +4066,11 @@ function createOledDisplay() {
       tileCore[3] = Math.round(Number.isFinite(coreArr[2]) ? coreArr[2] : tRR);
     }
     const gripArr = extra?.tireGrip;
-    const hasGrip = Boolean(gripArr && gripArr.length >= 4);
-    if (hasGrip) {
-      // Quantize grip 0..100 in 5% steps for crisp micro-bar & clean dirty-key gating
-      tileGrip[0] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[1]) ? gripArr[1] : 1, 0, 1) * 20) * 5;
-      tileGrip[1] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[0]) ? gripArr[0] : 1, 0, 1) * 20) * 5;
-      tileGrip[2] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[3]) ? gripArr[3] : 1, 0, 1) * 20) * 5;
-      tileGrip[3] = Math.round(THREE.MathUtils.clamp(Number.isFinite(gripArr[2]) ? gripArr[2] : 1, 0, 1) * 20) * 5;
-    } else {
-      tileGrip[0] = tileGrip[1] = tileGrip[2] = tileGrip[3] = 100;
+    // sim_tire_grip is the temperature multiplier alone. Retain five-point
+    // steps and reserve -1 for unavailable readings in the display key.
+    for (let i = 0; i < 4; i++) {
+      const value = gripArr?.[i ^ 1];
+      tileGrip[i] = Number.isFinite(value) && value >= 0 && value <= 1 ? Math.round(value * 20) * 5 : -1;
     }
     const flatArr = extra?.flatSpots;
     if (flatArr && flatArr.length >= 4) {
@@ -4107,26 +4103,16 @@ function createOledDisplay() {
 
     // Support both real per-corner brakeTempC array [FL, FR, RL, RR] and legacy scalar brakeTempC
     const rawBrkCorners = extra?.brakeTempCorners ?? (extra?.brakeTempC && typeof extra.brakeTempC.length === "number" && extra.brakeTempC.length >= 4 ? extra.brakeTempC : null);
-    const hasBrkCorners = Boolean(rawBrkCorners);
-    let brkTempC;
-    if (hasBrkCorners) {
-      let peakB = 80;
-      for (let i = 0; i < 4; i++) {
-        const v = Number.isFinite(rawBrkCorners[i]) ? THREE.MathUtils.clamp(rawBrkCorners[i], 80, 1150) : 140;
-        const q = Math.round(v / 10) * 10;
-        brkCorners[i] = q;
-        if (q > peakB) peakB = q;
-      }
-      brkTempC = peakB;
-    } else {
-      brkTempC = extra && Number.isFinite(extra.brakeTempC)
-        ? Math.round(THREE.MathUtils.clamp(extra.brakeTempC, 80, 1150))
-        : Math.round(140 + THREE.MathUtils.clamp(brake, 0, 1) * 420);
-      brkCorners[0] = brkCorners[1] = brkCorners[2] = brkCorners[3] = Math.round(brkTempC / 10) * 10;
+    let brkTempC = 0;
+    for (let i = 0; i < 4; i++) {
+      const v = rawBrkCorners ? rawBrkCorners[i] : extra?.brakeTempC;
+      // The bar starts at 80 °C. A cold or locked rotor can be cooler.
+      brkCorners[i] = Number.isFinite(v) && v >= 0 && v <= 1150 ? Math.round(v) : -1;
+      // Keep the race page's original alert quantisation.
+      if (brkCorners[i] >= 0) brkTempC = Math.max(brkTempC, rawBrkCorners ? Math.round(v / 10) * 10 : brkCorners[i]);
     }
-    const brkTempQ = Math.round(brkTempC / 10) * 10;
-    const brkKey = hasBrkCorners ? `${brkCorners[0]},${brkCorners[1]},${brkCorners[2]},${brkCorners[3]}` : String(brkTempQ);
-    const gripKey = hasGrip ? `${tileGrip[0]},${tileGrip[1]},${tileGrip[2]},${tileGrip[3]}` : hasCore ? `${tileCore[0]},${tileCore[1]},${tileCore[2]},${tileCore[3]}` : "";
+    const brkKey = mfdPage === 1 ? brkCorners.join(",") : brkTempC >= 900;
+    const gripKey = mfdPage === 1 ? tileGrip.join(",") + "|" + (hasCore ? tileCore.join(",") : "") : "";
     const flatKey = mfdPage === 1 ? `${tileFlat[0]},${tileFlat[1]},${tileFlat[2]},${tileFlat[3]}` : "";
     const gapKey = hasRaceGaps
       ? `${racePos ?? ""}|${typeof gapAhead === "number" ? Math.round(gapAhead * 100) : (gapAhead ?? "")}|${typeof gapBehind === "number" ? Math.round(gapBehind * 100) : (gapBehind ?? "")}`
@@ -4342,17 +4328,17 @@ function createOledDisplay() {
         ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
         ctx.fillText(`FLAT ${fsPct}%`, cx + 112, cy + 32, 122);
 
-        // Grip % bar
+        // Thermal multiplier. Wear, flat spots, surface and load act separately.
         ctx.fillStyle = "#7ba2bf";
         ctx.font = "800 11px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText("GRIP", cx + 8, cy + 51);
+        ctx.fillText("THERMAL GRIP", cx + 8, cy + 51, 86);
         ctx.fillStyle = "#0b1622";
-        ctx.fillRect(cx + 44, cy + 46, 146, 10);
+        ctx.fillRect(cx + 100, cy + 46, 90, 10);
         ctx.fillStyle = gripPct < 45 ? "#ff3828" : gripPct < 72 ? "#ffb824" : "#22e88c";
-        ctx.fillRect(cx + 44, cy + 46, Math.round(146 * (gripPct * 0.01)), 10);
+        if (gripPct >= 0) ctx.fillRect(cx + 100, cy + 46, Math.round(90 * (gripPct * 0.01)), 10);
         ctx.textAlign = "right";
         ctx.fillStyle = "#e6f2fb";
-        ctx.fillText(`${gripPct}%`, cx + cw - 8, cy + 51);
+        ctx.fillText(gripPct >= 0 ? `${gripPct}%` : "—", cx + cw - 8, cy + 51);
 
         // Rotor °C bar
         ctx.textAlign = "left";
@@ -4362,10 +4348,10 @@ function createOledDisplay() {
         ctx.fillStyle = "#190c10";
         ctx.fillRect(cx + 44, cy + 67, 146, 10);
         ctx.fillStyle = brakeDotColor(rotC);
-        ctx.fillRect(cx + 44, cy + 67, Math.round(146 * rFrac), 10);
+        if (rotC >= 0) ctx.fillRect(cx + 44, cy + 67, Math.round(146 * rFrac), 10);
         ctx.textAlign = "right";
         ctx.fillStyle = rotC >= 700 ? "#ff6838" : "#d8e6f4";
-        ctx.fillText(`${rotC}°`, cx + cw - 8, cy + 72);
+        ctx.fillText(rotC >= 0 ? `${rotC}°` : "—", cx + cw - 8, cy + 72);
       }
 
       tex.needsUpdate = true;
@@ -14360,7 +14346,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         _oledExtra.tireCoreC = null;
       }
       if (tireGrip && typeof tireGrip.length === "number" && tireGrip.length >= 4) {
-        for (let i = 0; i < 4; i++) _oledTireGrip[i] = Number.isFinite(tireGrip[i]) ? tireGrip[i] : 1;
+        for (let i = 0; i < 4; i++) _oledTireGrip[i] = Number.isFinite(tireGrip[i]) ? tireGrip[i] : -1;
         _oledExtra.tireGrip = _oledTireGrip;
       } else if (Number.isFinite(tireGrip)) {
         _oledTireGrip.fill(tireGrip);
@@ -14372,15 +14358,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (brakeTempC && typeof brakeTempC.length === "number" && brakeTempC.length >= 4) {
         let peakB = 80;
         for (let i = 0; i < 4; i++) {
-          const bv = Number.isFinite(brakeTempC[i]) ? brakeTempC[i] : 140;
+          const bv = Number.isFinite(brakeTempC[i]) ? brakeTempC[i] : -1;
           _oledBrakeCorners[i] = bv;
           if (bv > peakB) peakB = bv;
         }
         _oledExtra.brakeTempCorners = _oledBrakeCorners;
         _oledExtra.brakeTempC = Math.round(peakB);
-      } else if (Number.isFinite(brakeTempC)) {
+      } else if (Number.isFinite(brakeTempC) || pageIdx === 1) {
         _oledExtra.brakeTempCorners = null;
-        _oledExtra.brakeTempC = brakeTempC;
+        _oledExtra.brakeTempC = Number.isFinite(brakeTempC) ? brakeTempC : null;
       } else {
         // Fallback per-corner temperatures mapped cleanly to [FL, FR, RL, RR] from live caliper thermal slots
         _oledBrakeCorners[0] = Math.round(140 + (caliperHeats[1]?.value ?? 0) * 840);
