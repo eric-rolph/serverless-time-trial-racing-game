@@ -2160,6 +2160,35 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
 // Track Mesh Builder
 // ---------------------------------------------------------------------------
 
+// The physics mesh omits the fine cross section of the painted asphalt.
+// Query only the ribbon spans near this car. Use the same triangles the
+// renderer sees, including the duplicate cross section at the lap seam.
+export function ribbonHeight(geometry, spans, rows) {
+  const index = geometry.index.array, pos = geometry.attributes.position.array;
+  const step = 6 * (rows - 1);
+  return (x, z, station) => {
+    if (!Number.isInteger(station)) return;
+    for (let n = 0; n < 5; n++) {
+      // Current segment, then one and two segments either way.
+      const offset = n & 1 ? -(n + 1) / 2 : n / 2;
+      const first = ((station + offset + spans) % spans) * step;
+      for (let j = first; j < first + step; j += 3) {
+        const a = 3 * index[j], b = 3 * index[j+1], c = 3 * index[j+2];
+        const ax = pos[a], az = pos[a+2];
+        const bx = pos[b] - ax, bz = pos[b+2] - az;
+        const cx = pos[c] - ax, cz = pos[c+2] - az;
+        const det = bx * cz - bz * cx;
+        if (Math.abs(det) < 1e-9) continue;
+        const u = ((x - ax) * cz - (z - az) * cx) / det;
+        if (u < -1e-6 || u > 1 + 1e-6) continue;
+        const v = ((z - az) * bx - (x - ax) * bz) / det;
+        if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+        return pos[a+1] * (1 - u - v) + pos[b+1] * u + pos[c+1] * v;
+      }
+    }
+  };
+}
+
 // Non-browser consumers and geometry tests can still build the whole
 // circuit synchronously. Both entry points execute the same sequence.
 export function buildTrackMeshes(track) {
@@ -2794,6 +2823,7 @@ export function* buildTrackSections(track) {
   };
   group.add(ribbonMesh);
   group.userData.asphaltMat = asphaltMat;
+  group.userData.ribbonHeight = ribbonHeight(ribbonGeo, n, R);
   group.userData.reflectSurface = roadReflection(track, group, ribbonMesh, mirror, mirrorVP, strength, mirrorPlane);
 
   // Helper: unify standing rain puddles & planar wet reflections across all painted road markings

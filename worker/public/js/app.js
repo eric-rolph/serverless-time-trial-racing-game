@@ -570,13 +570,14 @@ const lighting = new Lighting(
   },
 );
 const updateShadow = contactPatch(scene);
+const rivalGround = (x, z, station) => trackGroup.userData.ribbonHeight(x, z, station)
+  ?? ambience.userData.sampleGroundHeight(x, z);
 // Pre-allocated AI rival contact shadows (zero runtime geometry/material allocs; layer 0 only).
 const aiContactPatches = Array.from({ length: 8 }, () => {
-  const patch = createContactPatch(scene);
+  const patch = createContactPatch(scene, rivalGround);
   patch.setVisible(false);
   return patch;
 });
-const _aiPatchPose = { pos: [0, 0, 0], yaw: 0, lift: 0, visible: true };
 // Pre-filtered chase-camera obstruction lists (trees + tall walls/grandstands/boulders + concrete pit walls).
 const chaseTreeColliders = [];
 const chaseSolidColliders = [];
@@ -1719,6 +1720,16 @@ function showReplayHit(log, i, tape, quiet) {
   _impLinVel.set(s.linVel[0], s.linVel[1], s.linVel[2]);
   _impAngVel.set(s.angVel?.[0] ?? 0, s.angVel?.[1] ?? 0, s.angVel?.[2] ?? 0);
   if (ev.colliderKind < 0) {
+    // WorldLog records the complete mask. A cleared bit means the crew
+    // restored bodywork. Refit this car without resetting track damage.
+    if (_replayParts & ~ev.flags) {
+      crumple.reset();
+      destruction.repairCarParts();
+      // Keep any continuing losses silent when the next sample also
+      // contains a fresh impact. The seek path settles the whole mask.
+      const stillOff = _replayParts & ev.flags;
+      if (!quiet && stillOff) destruction.settleCarParts(stillOff, crumple);
+    }
     if (quiet) destruction.settleCarParts(ev.flags, crumple);
     else {
       notifyDetachedWheels(_replayParts, ev.flags, s);
@@ -2234,7 +2245,7 @@ const _raceWear = new Float32Array(4);
 const _damageZones = {
   front_wing_L: 0, front_wing_R: 0, nose_cone: 0,
   sidepod_L: 0, sidepod_R: 0, rear_wing: 0,
-  engine_cover: 0, diffuser: 0, floor: 0,
+  engine_cover: 0, engine: null, diffuser: 0, floor: 0,
   wheel_FL: 0, wheel_FR: 0, wheel_RL: 0, wheel_RR: 0,
   mirror_L: 0, mirror_R: 0,
 };
@@ -8891,7 +8902,20 @@ function chooseTvDriver(rivals, dt) {
   return rivals[tvFocusIdx];
 }
 
-function filmDriver(focus, code, station, dt, rivals, inserts) {
+// The live AI reports a spin timer. The recording keeps its spin bit.
+// A slow launch or a normal stop in pit lane needs no rescue camera.
+function incidentView(focus, speed, station, driver, seconds) {
+  if (driver.spinning || driver.spinTimer > 0 || driver.wreck) return true;
+  const pit = driver.pitPhase ?? driver.pitState ?? netField?.world.pits?.[driver.i]?.state;
+  if (driver.inPit || (pit && pit !== "track" && pit !== "approaching")) return false;
+  if (Math.abs(speed) < 4 && seconds > 1) return true;
+  // Measure across the road. The station can lag a moving car along it.
+  const c = track.center[station], t = track.tangent[station], p = focus.position;
+  const across = (p.x - c[0]) * t[2] - (p.z - c[2]) * t[0];
+  return Math.abs(across) > (track.width[station] * .5 + 1) * Math.hypot(t[0], t[2]);
+}
+
+function filmDriver(focus, code, station, dt, rivals, inserts, seconds) {
   if (snapCamera || camera.userData.tvFocusObj !== focus) resetBroadcastDirector();
   camera.userData.tvFocusObj = focus;
   camera.userData.tvFocusCode = code;
@@ -8917,7 +8941,14 @@ function filmDriver(focus, code, station, dt, rivals, inserts) {
     const d2 = body.position.distanceToSquared(focus.position);
     if (d2 < bestSq) { bestSq = d2; near = body; }
   }
-  const target = filmPass(camera, focus, shot, dt, near, _tvTel);
+  // Only replace a blocked tripod. Keep seat selection, onboard inserts,
+  // shot hysteresis and two-car framing with the broadcast director.
+  const view = rescue?.medical?.incident;
+  const incident = view && incidentView(focus, _tvTel.speed, station, rivals?.[tvFocusIdx] ?? _tvFocusPlayerSnap, seconds);
+  const tripod = view && (incident || view.had)
+    ? view.trackside(shot, focus, dt, incident, rivals, car, snapCamera || insert.didSwitch, station)
+    : shot;
+  const target = filmPass(camera, focus, tripod, dt, near, _tvTel);
   if (camera.userData.tvDidCut || insert.didSwitch) snapLens = true;
   return target;
 }
@@ -10159,19 +10190,10 @@ function drawRaceReplayFrame(now, dtMs) {
         }
       }
     }
-    if (i < aiContactPatches.length) {
-      _aiPatchPose.pos[0] = s.x;
-      _aiPatchPose.pos[1] = rv.review ? mesh.position.y - .30 : s.y;
-      _aiPatchPose.pos[2] = s.z;
-      const fxR = 2 * (s.qx * s.qz + s.qw * s.qy);
-      const fzR = 1 - 2 * (s.qx * s.qx + s.qy * s.qy);
-      _aiPatchPose.yaw = Math.atan2(fxR, fzR);
-      _aiPatchPose.visible = Boolean(mesh) && !gone;
-      aiContactPatches[i](_aiPatchPose, false, lighting.wetness);
-    }
     const fSnap = _rrRivalFocusSnaps[i];
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
     const station = _stationFromXZ(s.x, s.z);
+    aiContactPatches[i]?.followRival(mesh, lighting.wetness, station);
     fSnap.station = station;
     fSnap.mesh = mesh;
     fSnap.s = aiRace.geom.cumS[station];
@@ -10248,7 +10270,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _tvTel.brake = focusBrake;
     _tvTel.lonG = (focusSlot.flags & 2) ? -2.2 : 0.4;
     _tvTel.steer = focusMotion?.steer ?? focusSlot.steer;
-    tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true);
+    tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true, rv.timeSec);
     fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
   } else if (localEye) {
     rv.localSeat.isHelmet = cameraMode === "helmet";
@@ -10273,6 +10295,12 @@ function drawRaceReplayFrame(now, dtMs) {
     camera.position.copy(focusObj.position).addScaledVector(_camFwd, -distBack).addScaledVector(_worldUp, liftY);
     _camB.copy(focusObj.position).addScaledVector(_camFwd, cameraMode === "bumper" ? 24 : 1.5);
     _camB.y += cameraMode === "bumper" ? 0.42 : 0.95;
+    const view = rescue?.medical?.incident;
+    if (cameraMode === "chase" && view) {
+      const driver = _rrRivalFocusView[tvFocusIdx] ?? _tvFocusPlayerSnap;
+      const incident = incidentView(focusObj, focusSlot.speed, driver.station, driver, rv.timeSec);
+      view.chase(camera.position, _camB, focusObj, dtSec, _rrRivalFocusView, car, snapCamera, incident);
+    }
     camera.up.copy(_worldUp);
     camera.lookAt(_camB);
     fov = cameraMode === "bumper" ? 58 : 56;
@@ -10814,7 +10842,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const radDmgL = sim.zoneDamage?.(3) ?? 0;
   const radDmgR = sim.zoneDamage?.(4) ?? 0;
   const radDmg = Math.max(radDmgL, radDmgR);
-  const engDmg = sim.engineDamage?.() ?? 0;
+  const engineDamage = sim.engineDamage?.();
+  const engDmg = engineDamage ?? 0;
   const overallDmgNow = sim.damage?.(0) ?? 0;
   const scrapeInt = sim.scrapeIntensity?.() ?? 0;
   for (let i = 0; i < 4; i++) {
@@ -11312,6 +11341,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else {
     const rivals = liveTvRivals();
     const player = _tvFocusPlayerSnap;
+    player.pitState = viewer ? "track" : pitSnap?.state || "track";
     const station = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
     let driver = null;
     if (rivals?.length) {
@@ -11323,7 +11353,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       player.lonG = liveLonG;
       player.latG = liveLatG;
       player.offTrack = visualOffTrack;
-      player.pitState = pitSnap?.state || "track";
       player.lockup = telemetry.fullLock ? 0.85 : 0;
       player.trackLength = aiRace.geom.totalLen;
       player.out = netField?.board.player.out ?? !car.visible;
@@ -11346,7 +11375,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _tvTel.steer = driver?.steerRad ?? lastSteer;
     const focusStation = driver ? driver.station ?? aiRace.idxAt(driver.s) : station;
     const inserts = !!viewer || (rivals?.length && hudMode === "broadcast");
-    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts);
+    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts, curr.tick / TICK_RATE);
     snapCamera = false;
   }
 
@@ -11807,18 +11836,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       endCrowdRivals();
     }
     for (let i = 0; i < aiContactPatches.length; i++) {
-      if (i < aiRace.cars.length) {
-        const rc = aiRace.cars[i];
-        const at = rc.shown ?? rc.pos;
-        _aiPatchPose.pos[0] = at[0];
-        _aiPatchPose.pos[1] = at[1];
-        _aiPatchPose.pos[2] = at[2];
-        _aiPatchPose.yaw = rc.yaw;
-        _aiPatchPose.visible = Boolean(rc.mesh?.visible);
-        aiContactPatches[i](_aiPatchPose, false, lighting.wetness);
-      } else {
-        aiContactPatches[i].setVisible(false);
-      }
+      aiContactPatches[i].followRival(aiRace.cars[i]?.mesh, lighting.wetness);
     }
     if (!idle && !viewer && !raceReplayViewer && !hold && !frozen && !photo.active &&
         !pitSnap?.unsafeReleaseHold && started && aiRace.phase === "racing") {
@@ -11926,6 +11944,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _damageZones.mirror_R = ((pfTel & 128) || (pfTel & 32)) ? 1 : (_damageZones.sidepod_R * 0.85);
   _damageZones.rear_wing = (pfTel & 8) ? 1 : (sim.zoneDamage?.(7) ?? 0);
   _damageZones.engine_cover = (pfTel & 256) ? 1 : Math.max(sim.zoneDamage?.(7) ?? 0, engDmg);
+  // Losing the cover is a bodywork fault. The engine may still be running.
+  _damageZones.engine = engineDamage;
   _damageZones.diffuser = (pfTel & 512) ? 1 : (sim.zoneDamage?.(8) ?? 0);
   _damageZones.floor = Math.min(1, Math.max(_damageZones.diffuser * 0.7, (sim.zoneDamage?.(9) ?? 0) * 0.5, scrapeInt));
   _damageZones.wheel_FR = (pfTel & 1024) ? 1 : _wheelDmgArr[0];
@@ -12801,7 +12821,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       const fwD = Math.max(_damageZones.front_wing_L, _damageZones.front_wing_R, _damageZones.nose_cone);
       const fwOff = ((pfHud & 4) !== 0) || ((pfHud & 3) === 3);
       const fwC = dmgCode(fwD, fwOff);
-      const engC = dmgCode(_damageZones.engine_cover, (pfHud & 256) !== 0);
+      const engC = dmgCode(_damageZones.engine, false);
       const rwC = dmgCode(_damageZones.rear_wing, (pfHud & 8) !== 0);
       const mHash = fwC | (engC << 2) | (rwC << 4);
       if (mHash !== _lastMiniDmgHash) {

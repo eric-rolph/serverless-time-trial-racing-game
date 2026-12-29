@@ -3,6 +3,7 @@
 // and the simple crowd shader read the same pose, even after a cut.
 import { AT } from "./driver-figure.js";
 import { HANDS, wheelGrip } from "./crew-figures.js";
+import { ease } from "./medical-people.js";
 import { armFrom, armTo, wristFrame, bodyCapsules, gloveContacts, inForearm, shoulderAt, BODY, CLOSE_PIECES } from "./crew-space.js";
 
 const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
@@ -227,6 +228,203 @@ function foldArm(P, side, tx, ty, tz) {
   return true;
 }
 
+// On a steep crossfall one hand holds the shoulder pad while the other
+// supports the front of the vest or the driver's folded arms. The room
+// solves the reach first. Finish the hold in the moving chest frame.
+export function shoulderHold(scene, rear, far) {
+  const side = far ? -scene.at.side : scene.at.side;
+  const x = side * (rear ? .194 : far ? .153 : .164);
+  const y = rear ? .270 : far ? .150 : .139;
+  const z = rear ? .046 : far ? .142 : .148;
+  const normal = rear ? [x - side * .10, y - 1, z] : far ? [x + side * .085, y, z - 1] : null;
+  const guide = rear ? [side * .36, .34, .16] : far ? [side * .345, .025, .316] : [side * .331, .066, .278];
+  return {
+    frame: scene.m.frames[AT.CHEST], car: scene.m.frames[AT.CAR], passAhead: scene.at,
+    rear, far, side, point: [x, y, z], normal, guide, last: new Float64Array(9), pressed: false,
+  };
+}
+
+const strap = new Float64Array(3), inward = new Float64Array(3), elbow = new Float64Array(3);
+const unrolled = new Float64Array(5);
+
+function pressShoulder(a, torso, i, hold, hand) {
+  const { frame, point, normal, guide, rear } = hold;
+  const side = i ? -1 : 1, P = a.fin, o = (5 + 3*i) * 7;
+  frame.out(strap, point);
+  if (normal) frame.out(inward, normal);
+  shoulderRoot(a, torso, side);
+  gripRoot.x = aim[0]; gripRoot.y = aim[1]; gripRoot.z = aim[2];
+  gripRoot.yaw = a.yaw; gripRoot.scale = a.scale;
+  bodyCapsules(P, aim[0], aim[1], aim[2], a.yaw, a.scale, caps);
+  // Keep the near elbow under the bar in the cleared plane. The other
+  // elbows follow the rising shoulders instead of dropping into the rim.
+  for (let j = 0; j < 3; j++) pole[j + 3] = caps[o - 7 + j];
+  frame.out(elbow, guide);
+  const ax = elbow[0] - pole[3], ay = elbow[1] - pole[4], az = elbow[2] - pole[5];
+  const bx = strap[0] - pole[3], by = strap[1] - pole[4], bz = strap[2] - pole[5];
+  pole[0] = ay*bz - az*by; pole[1] = az*bx - ax*bz; pole[2] = ax*by - ay*bx;
+  let tx = strap[0], ty = strap[1], tz = strap[2];
+  hand[2] = rear ? .02 : normal ? -.11 : -.115;
+  hand[3] = rear ? .07 : normal ? -.10 : -.11;
+  hand[4] = .08;
+  if (hold.high) {
+    hand[2] += .20 * hold.high;
+    hand[3] += .25 * hold.high;
+    hand[4] -= .02 * hold.high;
+  }
+  // The point on the palm moves as the wrist turns. Correct the error
+  // against that point, not the centre of a closed fist inside the suit.
+  for (let pass = 0; pass < 4; ++pass) {
+    if (!foldArm(P, side, tx, ty, tz))
+      armTo(P, side, gripRoot.x, gripRoot.y, gripRoot.z, a.yaw, a.scale, tx, ty, tz, P[18+i]);
+    if (normal) {
+      wristFrame(gripRoot, P, side, unrolled, glove);
+      const x = inward[0] - strap[0], y = inward[1] - strap[1], z = inward[2] - strap[2];
+      const u = x*glove[0] + y*glove[1] + z*glove[2];
+      const v = x*glove[3] + y*glove[4] + z*glove[5];
+      const w = x*glove[6] + y*glove[7] + z*glove[8];
+      hand[0] = clip(Math.atan2(-w, -side*u), -1.52, 1.52);
+      hand[1] = clip(Math.atan2(-v, Math.hypot(u,w)) - .57 * (hold.high ?? 0), -.53, 1.22);
+    } else {
+      hand[0] = -.8; hand[1] = 1.1;
+    }
+    if (pass < 3) {
+      gloveContacts(gripRoot, P, side, hand, contact);
+      tx += strap[0] - contact[0]; ty += strap[1] - contact[1]; tz += strap[2] - contact[2];
+    }
+  }
+}
+
+// Keep the fingers on the cockpit lip as the driver rises. Lift them
+// off the lip before releasing the wrist for the reach over the hoop.
+export function braceLip(a, torso, i, hold, time, travel) {
+  const P = a.fin, j = 5 + 3*i, hand = i ? a.rightHand : a.leftHand, saved = hold.last;
+  const reach = hold.far ? 0 : smooth((a.scale - .95) / .06);
+  const end = hold.far ? .395 : .65 + .10 * reach;
+  if (travel >= end) return;
+  const slide = .056 * ease((time - 2.20) / 1.80);
+  const off = ease(travel / (hold.far ? .205 : .28));
+  const sign = hold.sign;
+  // A longer forearm comes down past the lip. Raise the palm and
+  // curve the fingers to meet its rounded edge.
+  const extra = hold.far ? smooth((a.scale - 1.01) / .025) : 0;
+  hold.point[0] = sign * (.321 + (hold.far ? 0 : .14) * off);
+  hold.normal[0] = hold.point[0] + sign * (hold.far ? .68 + .32 * extra : 1.05);
+  hold.normal[2] = hold.point[2] = .286 + slide;
+  hold.point[1] = .468 + .017 * extra - .115 * slide + (hold.far ? .055 : .20) * off;
+  hold.normal[1] = hold.point[1] - 1;
+  saved[0] = P[j]; saved[1] = P[j+1]; saved[2] = P[j+2]; saved[3] = P[18+i];
+  saved.set(hand, 4);
+  pressShoulder(a, torso, i, hold, hand);
+  hand[2] = .10 + .18 * extra; hand[3] = .7 * hand[2]; hand[4] = .14;
+  if (travel > 0) {
+    const u = ease(travel / end);
+    blendArm(P, i, saved[0], saved[1], saved[2], saved[3], 1 - u);
+    for (let h = 0; h < 5; h++) hand[h] += (saved[4+h] - hand[h]) * u;
+    if (!hold.far) {
+      // Move forward as well as out to leave the adjacent bearer's elbow clear.
+      const lift = reach * ease((travel - .24) / .22) * (1 - ease((travel - .52) / .23));
+      if (lift) guideHoop(a, torso, i, hold, 0.05 * lift, .015 * lift, null, 0, 0.2 * lift);
+    }
+  }
+}
+
+// Move each hand independently from the driver's shoulder, through the
+// narrow space below the hoop, onto the tub and up to the board. These
+// are the centres of the palm pad and guides for the folded elbow,
+// in the unmirrored car frame. Both grips point down on the tub.
+const rearHand = {
+  // The firefighter slides farther back along the rising cockpit
+  // edge so the fingertips stay down as his elbow tucks in.
+  rest: [.432, .504, -.140], farRest: [.405, .511, -.063], restPole: [.644, .503, -.106],
+  approach: [.431, .553, -.313], raisedPole: [.648, .435, -.259],
+  clear: [0, .059, .006], duration: .40, up: .71, rise: .56,
+  take: 1.326, turn: .32, begin: 1.23, peak: 1.462, end: 1.774, over: [.045, .077, -.044],
+};
+const forwardHand = {
+  rest: [.416, .480, .107], restPole: [.651, .494, .062],
+  approach: [.487, .617, .050], raisedPole: [.653, .520, -.119],
+  clear: [.031, -.032, .039], duration: .55, up: 2.046, rise: .51,
+  take: 2.315, turn: .52, begin: 2.07, peak: 2.53, end: 2.95, over: [.066, .123, -.058],
+};
+const shoulderPoint = new Float64Array(3), anchor = new Float64Array(3);
+const handoff = {
+  point: new Float64Array(3), normal: new Float64Array(3), guide: new Float64Array(3),
+  frame: null, rear: false,
+};
+
+function place(out, hold, local, first, next, s, rise, dip, clear, down) {
+  hold.frame.out(shoulderPoint, local);
+  handoff.frame.into(anchor, shoulderPoint);
+  for (let k = 0; k < 3; k++) {
+    const v = s * (first[k] - (k === 1 ? down : 0)) + rise * (next[k] - first[k]) + dip * clear[k];
+    out[k] = (1 - s) * anchor[k] + (k ? v : hold.side * v);
+  }
+}
+
+function moveToRim(a, torso, i, hold, age, path, hand) {
+  const P = a.fin, j = 5 + 3*i, saved = hold.last;
+  const t = smooth((age - path.take) / path.turn);
+  if (t >= 1) return;
+  if (t > 0) {
+    saved[0] = P[j]; saved[1] = P[j+1]; saved[2] = P[j+2]; saved[3] = P[18+i];
+    saved.set(hand, 4);
+  }
+  const s = smooth((age - .03) / path.duration), dip = Math.sin(Math.PI * s);
+  const rise = smooth((age - path.up) / path.rise);
+  handoff.frame = hold.car;
+  handoff.rear = hold.rear;
+  const rest = hold.rear && hold.far ? path.farRest : path.rest;
+  place(handoff.point, hold, hold.point, rest, path.approach, s, rise, dip, path.clear, 0);
+  place(handoff.normal, hold, hold.normal, rest, path.approach, s, rise, dip, path.clear, 1);
+  place(handoff.guide, hold, hold.guide, path.restPole, path.raisedPole, s, rise, 0, path.clear, 0);
+  pressShoulder(a, torso, i, handoff, hand);
+  if (t > 0) {
+    blendArm(P, i, saved[0], saved[1], saved[2], saved[3], 1 - t);
+    for (let k = 0; k < 5; k++) hand[k] += t * (saved[4 + k] - hand[k]);
+  }
+}
+
+// Settle the palm against the driver. The rear hands and the
+// far helper's other hand pass over the lip. The near helper's other
+// glove goes to the handle underneath the adjacent forearm.
+export function seatShoulder(a, torso, i, hold, time, t, handle) {
+  const P = a.fin, j = 5 + 3*i, hand = i ? a.rightHand : a.leftHand, saved = hold.last;
+  if (hold.start === undefined) {
+    // Bring the uphill forearm over the lip before loading the shoulder.
+    // Slide down the pad as the chest rises, tucking the elbow under the hoop.
+    if (hold.far && !hold.rear) {
+      const high = 1 - smooth((time - 2.15) / .49);
+      hold.high = high;
+      hold.point[0] = hold.side * (.153 - .008 * high);
+      hold.point[2] = .142 + .002 * high;
+      hold.normal[0] = hold.point[0] + hold.side * .085;
+      hold.normal[2] = hold.point[2] - 1;
+      hold.point[1] = hold.normal[1] = .150 + .085 * high;
+      hold.guide[0] = hold.side * (.345 - .185 * high);
+      hold.guide[1] = .025 + .070 * high;
+    }
+    pressShoulder(a, torso, i, hold, hand);
+    saved[0] = P[j]; saved[1] = P[j+1]; saved[2] = P[j+2]; saved[3] = P[18+i];
+    saved.set(hand, 4);
+    hold.pressed = true;
+  } else if (hold.rear || hold.far) {
+    const path = hold.rear ? rearHand : forwardHand, age = time - hold.start;
+    if (age < 0 || age >= path.end) return;
+    moveToRim(a, torso, i, hold, age, path, hand);
+    if (handle && age > path.begin) {
+      const w = ease((age - path.begin) / (path.peak - path.begin)) *
+        (1 - ease((age - path.peak) / (path.end - path.peak)));
+      const d = path.over;
+      guideHoop(a, torso, i, hold, (hold.far ? -1 : 1) * d[0] * w, d[1] * w, null, 0, d[2] * w);
+    }
+  } else if (hold.pressed && t < .33) {
+    const u = ease(t / .33);
+    blendArm(P, i, saved[0], saved[1], saved[2], saved[3], u);
+    for (let h = 0; h < 5; h++) hand[h] = saved[4+h] + u * (hand[h] - saved[4+h]);
+  }
+}
+
 function solvePalm(P, side, twist, bend, o, point, sleeve) {
   const { x, y, z, yaw, scale: s } = gripRoot;
   let tx = point[0], ty = point[1], tz = point[2];
@@ -442,10 +640,65 @@ function gloveOutline(side, hand) {
     for (let j = 0; j < shellPads.length; j += 3) shellPads[j] *= -1;
 }
 function distanceToShell(H, k) {
-  const x = shellPads[k], y = shellPads[k + 1], z = shellPads[k + 2];
+  return padToShell(H, shellPads[k], shellPads[k + 1], shellPads[k + 2]);
+}
+function padToShell(H, x, y, z) {
   for (let d = 0; d < 3; d++) point[d] = glove[9 + d] + (glove[d] * x + glove[d + 3] * y + glove[d + 6] * z) * .001;
   H.into(aim, point);
   return skinGap(aim[0], aim[1], aim[2]);
+}
+
+// After the helmet rises the forearm can hold the heel of the palm
+// against it while the fingers point into space. Curl only to close the
+// measured gap. The lower hand also draws its thumb around the shell.
+function cupFingers(H, P, side, hand, grip, dt) {
+  // Near full extension the elbow can turn inside-out over the
+  // head. Keep the elbow on the outside as the hand comes down and
+  // let the wrist take up the change in turn gradually.
+  if (grip.crown) {
+    const i = side > 0 ? 0 : 1;
+    const reach = smooth((grip.time - 4.30) / .21) * smooth((.55 - P[7 + 3 * i]) / .25);
+    const turn = reach * Math.max(0, .25 - P[18 + i]);
+    P[18 + i] += turn;
+    hand[0] -= .28 * turn;
+    // While rolling from crown to ear, line up the two sides of the
+    // hand with the helmet at the middle joints of the fingers.
+    const moving = smooth((grip.time - 3.69) / .27) * (1 - smooth((grip.time - 5.05) / .27));
+    if (moving) {
+      wristFrame(gripRoot, P, side, hand, glove);
+      const tilt = padToShell(H, -16 * side, -135, 38) - padToShell(H, -16 * side, -135, -38);
+      hand[0] = clip(hand[0] + moving * clip(tilt / .076, -.45, .45), -1.48, 1.48);
+    }
+    const prior = grip.roll ?? hand[0];
+    hand[0] = grip.roll = clip(hand[0], prior - SHELL_RATE * dt, prior + SHELL_RATE * dt);
+  }
+  gloveOutline(side, hand);
+  wristFrame(gripRoot, P, side, hand, glove);
+  let tipsGap = Infinity, support = Infinity;
+  for (let k = 0; k < shellPads.length; k += 3) {
+    const d = distanceToShell(H, k);
+    if (k >= palm.length && k < palm.length + tips.length) tipsGap = Math.min(tipsGap, d);
+    else support = Math.min(support, d);
+  }
+  const target = clip((tipsGap - support - .004) / (grip.crown ? .047 : .037), 0, grip.crown ? 2.28 : 1.75);
+  const last = grip.bend ?? target;
+  grip.bend = last + clip(target - last, -5 * dt, 5 * dt);
+  const bend = smooth((grip.time - 2.90) / .15) * grip.bend;
+  // As the wrist reaches its limit the knuckles take over.
+  const wrist = hand[1] - (grip.crown ? .26 : .17) * bend;
+  const excess = Math.max(0, -.50 - wrist);
+  hand[1] = Math.max(-.50, wrist);
+  hand[2] = Math.min(1.15, hand[2] + (grip.crown ? .255 : .20) * bend + .86 * excess);
+  hand[3] = Math.min(1.08, hand[3] + (grip.crown ? .055 : .16) * bend + .28 * excess);
+  hand[4] += (grip.crown ? .05 : -.24) * bend;
+  if (!grip.crown) {
+    // Keep the lower fingers curved while extending the wrist to
+    // preserve their reach as the driver comes level with the elbow.
+    const curve = smooth((grip.time - 3.15) / .36) * Math.max(0, .215 - hand[2]);
+    hand[1] += 1.65 * curve;
+    hand[2] += curve;
+    hand[3] += .75 * curve;
+  }
 }
 
 const gradient = new Float64Array(4), base = new Float64Array(4);
@@ -549,6 +802,7 @@ export function seatHelmet(a, torso, i, H, state, dt) {
     state.fn.crownRoll = hand[0] = last + clip(roll - last, -SHELL_RATE * dt, SHELL_RATE * dt);
     hand[1] -= Math.min(Math.max(0, hand[1] - .12), .25 * lead * (1 - smooth((height - .01) / .08)));
   }
+  if (state.fn?.cup) cupFingers(H, P, side, hand, state.fn.cup, dt);
   gloveOutline(side, hand);
   base[0] = P[j];
   base[1] = P[j + 1];

@@ -4,6 +4,9 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
 import { DestructionManager } from "../public/js/destruction.js";
+import { WorldLog } from "../public/js/replay.js";
+import { PART_FLAG } from "../public/js/sim.js";
+import { TestDriver } from "../../tools/car_table.mjs";
 
 // A replay that jumps, and the run one comes back to, show what is broken without breaking it once more.
 
@@ -17,6 +20,86 @@ const ctx = new Proxy({
 }, { get: (t, k) => (k in t ? t[k] : () => {}) });
 beforeEach(() => vi.stubGlobal("document", { createElement: () => ({ width: 256, height: 256, getContext: () => ctx }) }));
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+// Exercise the app's real part-event handler with a saved world log. Keep
+// the contact's separate sound and debris events out of the seat fixture.
+function replayParts(dm, wheels, crumple, state) {
+  const app = readFileSync(new URL("../public/js/app.js", import.meta.url), "utf8");
+  const dispatch = app.match(/function showReplayHit\([^]*?\n\}/)[0];
+  const bindings = {
+    destruction: dm, wheelMeshes: wheels, crumple, SHELL_Y: 0,
+    _replayHit: WorldLog.blankHit(), _replayState: {}, _impCarQuat: new THREE.Quaternion(),
+    _impCarPos: new THREE.Vector3(), _impLinVel: new THREE.Vector3(), _impAngVel: new THREE.Vector3(),
+    _impAudioCb: null, camera: null, notifyDetachedWheels: vi.fn(), tape: { stateAt: () => state },
+  };
+  return new Function(...Object.keys(bindings),
+    "let _replayParts = 0;\n" + dispatch + "\nreturn (log, i, quiet) => showReplayHit(log, i, tape, quiet);")(...Object.values(bindings));
+}
+
+describe("a pit repair in replay", () => {
+  const kernel = new WebAssembly.Module(readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url)));
+  const cases = [
+    ["nose", false, 0, 2, 16.5, PART_FLAG.NOSE_CONE],
+    ["rear wing", true, 0, -2, 13, PART_FLAG.REAR_WING],
+    ["right wing and wheel", false, -.74, 1.8, 24, PART_FLAG.WHEEL_FR],
+  ];
+  const runs = cases.flatMap(row => [false, true].map(quiet => [quiet ? "seeking" : "playing", ...row, quiet]));
+  it.each(runs)("%s restores the %s after service", async (_mode, _part, wet, x, z, speed, bit, quiet) => {
+    const driver = await TestDriver.create(kernel, { wet }), { sim } = driver;
+    expect(driver.reach(45)).toBe(true);
+    const state = sim.state(), [px, py, pz] = state.pos;
+    sim.applyCarContact(px + x, py, pz + z, 0, 0, -Math.sign(z), speed, speed * 400, 1);
+    const mask = sim.partFlags();
+    expect(mask & bit).toBe(bit);
+    const log = new WorldLog(), parts = { partFlags: () => sim.partFlags() };
+    log.capture(parts, 4, true);
+    sim.pitRepair();
+    log.capture(parts, 8, true);
+    log.capture({ partFlags: () => mask }, 12, true);
+    // A synthetic mixed snapshot. Keep the wheel off and shed the rear
+    // wing in the same sample that restores the front assembly.
+    if (mask & PART_FLAG.WHEEL_FR) log.capture({ partFlags: () => PART_FLAG.WHEEL_FR | PART_FLAG.REAR_WING }, 16, true);
+    const saved = new WorldLog(log.saved);
+    expect([4, 8, 12, 8].map(t => saved.partFlagsAt(t))).toEqual([mask, 0, mask, 0]);
+
+    const car = new THREE.Group(), scene = new THREE.Scene(), wheels = Array.from({ length: 4 }, () => new THREE.Mesh());
+    const attached = {};
+    for (const part of ["nose_cone", "front_wing_L", "front_wing_R", "rear_wing"]) {
+      const group = new THREE.Group();
+      car.add(group);
+      attached[part] = { group, pivot: new THREE.Vector3() };
+    }
+    car.userData = { detachableParts: attached, setMirrorBroken: vi.fn(), setWheelDetached: vi.fn() };
+    scene.add(car);
+    const effects = { emitPartDetachBurst: vi.fn() }, crumple = { reset: vi.fn(), detachPart: vi.fn() };
+    const dm = new DestructionManager(scene, car, wheels, { userData: { sampleGroundHeight: () => 0, worldColliders: [] } }, null, effects);
+    const visible = () => Object.values(attached).every(({ group }) => group.visible && group.parent === car);
+    const resetWorld = vi.spyOn(dm, "reset");
+    const show = replayParts(dm, wheels, crumple, state);
+    show(saved, 0, quiet);
+    expect(visible()).toBe(false);
+    expect(wheels[0].visible).toBe(!(mask & PART_FLAG.WHEEL_FR));
+    const bursts = effects.emitPartDetachBurst.mock.calls.length;
+    expect(bursts > 0).toBe(!quiet);
+    show(saved, 1, quiet);
+    expect(visible()).toBe(true);
+    expect(wheels.every(w => w.visible)).toBe(true);
+    expect(crumple.reset).toHaveBeenCalledOnce();
+    expect(resetWorld).not.toHaveBeenCalled();
+    expect(effects.emitPartDetachBurst).toHaveBeenCalledTimes(bursts);
+    show(saved, 2, quiet);
+    expect(visible()).toBe(false);
+    expect(effects.emitPartDetachBurst).toHaveBeenCalledTimes(2 * bursts);
+    if (mask & PART_FLAG.WHEEL_FR) {
+      show(saved, 3, quiet);
+      expect(wheels[0].visible).toBe(false);
+      expect(attached.front_wing_R.group.parent).toBe(car);
+      expect(attached.front_wing_R.group.visible).toBe(true);
+      expect(dm._detachedMask).toBe(PART_FLAG.WHEEL_FR | PART_FLAG.REAR_WING);
+      expect(effects.emitPartDetachBurst).toHaveBeenCalledTimes(quiet ? 0 : 2 * bursts + 1);
+    }
+  });
+});
 
 describe("things that broke earlier", () => {
   it("lie there at once, in silence, and are whole again after a restart", () => {

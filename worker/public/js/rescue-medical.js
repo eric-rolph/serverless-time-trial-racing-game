@@ -22,6 +22,8 @@ import { SCENES } from "./medical-scenes.js";
 import { BodyRoom } from "./medical-room.js";
 import { glovePose, seatHelmet } from "./medical-gloves.js";
 import { WreckView } from "./wreck-view.js";
+import { IncidentSight } from "./rescue-sight.js";
+import { Withdrawal } from "./rescue-withdrawal.js";
 
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
 const RIDE = 0.30;                 // the origin of a racing car above the ground
@@ -86,14 +88,17 @@ export class MedicalStage {
     this._caps = new Float64Array(16 * 7); this._path = new Float64Array(24); this._spots = Array.from({ length: 13 }, () => new Float64Array(16)); this._set = 0;
     /** The app is told what is said: { who: "doctor" | "marshal" | "driver" | "pit", text }. */
     this.onSay = null;
-    this.bodies = new BodyRoom(this); this.camOn = false; this.view2 = new WreckView(this); this._clear();
+    this.bodies = new BodyRoom(this); this.camOn = false; this.view2 = new WreckView(this);
+    this.incident = new WreckView(this); this.foreground = new IncidentSight(); this._clear();
   }
   _clear() {
     this.wheelAt = null;
-    this.live = false; this.sc = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
+    this.withdrawal = null; this._spray = 0;
+    this.live = false; this.sc = null; this.van = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
     this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.mask = false; this.seated = true;
     this.lies = null; this.line = ""; this.told = this.near = this.due = false; this.starts = null; this.hush = 0; this.leaving = null; this.staged = false; this.vans = null; this.waited = 0;
     this.events.length = this.each.length = 0; this._eventAt = 0;
+    this._still = -1; this._look = this._shut = 0;
     this.eye.on = false; this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = false;
   }
   get active() { return this.live; }
@@ -127,7 +132,15 @@ export class MedicalStage {
   /** Is this scene of rescue.js played here? Asked every frame before it does anything itself. */
   takes(sc, dt) {
     if (this.starts) { if (this.starts !== sc) return false; if (this.seen-- > 0) return true; this._cut(); return this.live; }
-    if (this.live) { if (this.sc !== sc) return false; if (sc.standDown) { this.reset(); return false; } if (this.over) { this._release(); return false; } if (sc.burning) this._flare(sc, dt); this._vehicles(dt); return true; }
+    if (this.live) {
+      if (this.sc !== sc) return false;
+      if (sc.standDown) { this.reset(); return false; }
+      if (this.over) { this._release(); return false; }
+      if (sc.burning) this._flare(sc, dt);
+      else this._spray = 0;
+      this._vehicles(dt);
+      return true;
+    }
     if (sc.medicalDone > 0 && sc.t < sc.medicalDone) sc.medicalDone = 0; // the same object, another accident
     if (sc.medicalDone || !sc.hasCar || sc.pack || sc.begun || sc.driverDone || !this.crowd?.casualties?.shown) return false;
     if (sc.byPlayer && !this.rescue.runOverNow || sc.t < 0.3) return false;
@@ -142,19 +155,54 @@ export class MedicalStage {
     if (sc.medicalDone || !(sc.burning || sc.damp > 0) || sc.t > FIRE_LIMIT || !c?.level || c.level === "unhurt" || c.level === "bruised") return false;
     return !!this.crowd?.casualties?.shown && (!sc.byPlayer || this.rescue.runOverNow);
   }
+  // A crew can already be beside the ambulance beyond the wreck's
+  // search radius. Keep both the active route and its return point safe.
+  byFire(f) {
+    const r = Math.max(4, (f.radius || 1.4) + 1.5);
+    for (const p of this.people) if (p.used && p.shown && p.actor && Math.hypot(p.actor.x - f.pos.x, p.actor.z - f.pos.z) < r) return true;
+    if (this.withdrawal) for (const q of this.withdrawal.team) {
+      this.world(q.x, q.y, q.z);
+      if (Math.hypot(_w[0] - f.pos.x, _w[2] - f.pos.z) < r) return true;
+    }
+    return false;
+  }
   /**
    * It burns (again) while people are with him: another car hit the wreck, or fuel reached something hot. The car's own
    * extinguisher goes off over the engine, whoever stands by with one in his hands uses it, and the flames are out in seconds.
    */
   _flare(sc, dt) {
-    const fx = this.rescue.effects, step = (this._spray = (this._spray || 0) + dt);
-    sc.sprayT += dt * 14 / FLARE; // rescue.js puts out a car without an engine bay of its own after 14
+    const fx = this.rescue.effects;
+    this._spray += dt;
+    // Never let go of a patient mid-transfer. Keep the team moving
+    // together and give a fire under a loaded team priority knockdown.
+    const f = sc.fireAt;
+    let carrying = this.shot?.steadyHands || this.shot?.pushers || this.actor?.st.out && !this.lain && !this.hidden;
+    let threatened = false, exposed = false;
+    for (const p of this.people) if (p.actor && p.used && p.shown) {
+      carrying ||= p.liftingBed || p.supportsShoulder || p.beside;
+      for (const h of sc.flames) {
+        const d = Math.hypot(p.actor.x - h.pos.x, p.actor.z - h.pos.z);
+        exposed ||= d < (h.radius || 1.4) + .65;
+        threatened ||= d < Math.max(4, (h.radius || 1.4) + 1.5);
+      }
+    }
+    if (this.withdrawal || !carrying && threatened) {
+      this.due = false;
+      (this.withdrawal ??= new Withdrawal(this)).alert(this, sc);
+    }
+    const duration = carrying && exposed ? .55 : FLARE;
+    if (!sc.fireId) sc.sprayT += dt * 14 / duration; // rescue.js puts out a car without an engine bay of its own after 14
+    const step = this._spray;
     if (step < 0.045) return; // effects.js has its own limit
     this._spray = 0;
-    if (sc.fireId) fx?.suppressWorldFire?.(sc.fireId, step / FLARE); else if (sc.byPlayer) fx?.suppressEngineFire?.(step / FLARE);
+    if (sc.fireId) fx?.suppressWorldFire?.(sc.fireId, step / duration); else if (sc.byPlayer) fx?.suppressEngineFire?.(step / duration);
+    if (carrying && exposed) for (const h of sc.flames) if (h.id !== sc.fireId && this.byFire(h)) {
+      if (h.id) fx?.suppressWorldFire?.(h.id, step / duration);
+      else if (sc.byPlayer) fx?.suppressEngineFire?.(step / duration);
+    }
     if (!fx?.emitExtinguisherSpray) return;
-    const f = sc.fireAt, s = Math.sin(sc.yaw), c = Math.cos(sc.yaw); let by = null, near = 7.5;
-    for (const p of this.people) if (p.actor && p.used && p.load && p.holds === "EXTINGUISHER") { this.world(p.x, p.y, p.z); const d = Math.hypot(_w[0] - f.x, _w[2] - f.z); if (d < near) { near = d; by = p; } }
+    const s = Math.sin(sc.yaw), c = Math.cos(sc.yaw); let by = null, near = 7.5;
+    for (const p of this.people) if (p.actor && p.used && p.shown && p.load && p.holds === "EXTINGUISHER") { this.world(p.x, p.y, p.z); const d = Math.hypot(_w[0] - f.x, _w[2] - f.z); if (d < near) { near = d; by = p; } }
     if (by && (this._turn = !this._turn)) {
       this.world(by.x, by.y + 1.02, by.z); const k = 0.45 / Math.max(near, 0.6); _w[0] += (f.x - _w[0]) * k; _w[2] += (f.z - _w[2]) * k; // the nozzle, an arm's length before him
       _from[0] = _w[0]; _from[1] = _w[1]; _from[2] = _w[2]; _jet[0] = f.x - _w[0]; _jet[1] = f.y - _w[1]; _jet[2] = f.z - _w[2];
@@ -224,7 +272,7 @@ export class MedicalStage {
     for (const p of this.people) this._drop(p);
     this.kit?.hideAll(); this._handBack();
     for (const v of this.rescue.vehicles) v.staged = false;
-    this._clear(); this.camOn = false; this.view2.reset();
+    this._clear(); this.camOn = false; this.view2.reset(); this.incident.reset();
   }
 
   // ---------------------------------------------------------------- places
@@ -677,7 +725,14 @@ export class MedicalStage {
   /** Room for somebody on foot: nothing of the circuit, nothing the crash has left there and no vehicle. */
   stands(x, z, r = 0.28, vehicleRoom = r) {
     if (!this.free(x, z, r) || this._toppled(_v[0], _v[2], r)) return false;
-    for (const v of this.rescue.vehicles) { if (v.state === V_IDLE || v === this.leaving) continue; const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw); if (Math.abs(ex * c - ez * s) < v.spec.W / 2 + vehicleRoom && Math.abs(ex * s + ez * c) < v.spec.L / 2 + vehicleRoom) return false; }
+    for (const v of this.rescue.vehicles) {
+      if (v.state === V_IDLE || v === this.leaving && !this.withdrawal) continue;
+      const ex = _v[0] - v.x, ez = _v[2] - v.z, c = Math.cos(v.yaw), s = Math.sin(v.yaw);
+      if (Math.abs(ex * c - ez * s) >= v.spec.W / 2 + vehicleRoom) continue;
+      const half = v.spec.L / 2 + vehicleRoom, along = ex * s + ez * c;
+      const approach = this.withdrawal ? Math.min(1.5, v.v * .3) : 0;
+      if (along > -half && along < half + approach) return false;
+    }
     return true;
   }
   /** How much of somebody in this pose would be in the car, in the driver or in somebody who is there already [m]. arm: only this one, its elbow is in question. */
@@ -728,7 +783,20 @@ export class MedicalStage {
   step(dt) {
     if (!this.live || !(dt > 0)) return;
     if (this.sc && !this.sc.on) { this.reset(); return; }
-    dt = Math.min(dt, 0.05); this.t += dt; this.age += dt;
+    dt = Math.min(dt, 0.05); this.age += dt;
+    if (this.withdrawal) {
+      // Interrupt here, before advancing the shot clock, contact events,
+      // driver animation or camera cuts. No re-spawning the original cast.
+      if (this.withdrawal.step(this, dt)) this.withdrawal = null;
+      if (this.keeper) {
+        this._kit();
+        const h = this.m.props.helmet;
+        this.m.show("helmet", h.f, h.p, h.q);
+      }
+      this.kit?.hide("SPARK");
+      return;
+    }
+    this.t += dt;
     if (this.t >= this.d && !this.over && !this.due && this._mayCut(dt)) { if (this.camOn && this.seen > 0) this.due = true; else this._next(); } else if (this.due && !(this.seen > 0)) this._cut(); // the camera has been placed for this frame already: people who move on now would be seen from the old side
     this.seen = Math.max(0, this.seen - 1);
     if (this.over) return;
@@ -741,7 +809,7 @@ export class MedicalStage {
     this._kit();
     this.eye.cut = false;
   }
-  _cut() { this.due = false; const s = this.starts; this.starts = null; if (s) { if (s.on && !this.live) this._begin(s); } else this._next(); }
+  _cut() { this.due = false; const s = this.starts; this.starts = null; if (s) { if (s.on && !this.live && !s.burning && !(s.damp > 0)) this._begin(s); } else this._next(); }
   /** A cut is free when the player looks through this camera. For anybody else it waits until nobody sees the place. */
   _mayCut(dt) {
     if (this.camOn || this.sc.byPlayer && this.rescue.runOverNow) return true;
@@ -835,11 +903,9 @@ export class MedicalStage {
       }
     }
     if (this._leafy(ax, ay, az, bx, by, bz)) free = 0.15;
-    if (people) for (const p of this.people) if (p.actor && p.used && p.shown) {
-      this.world(p.x, p.y, p.z, _v); const ex = _v[0] - ax, ez = _v[2] - az, l = dx * dx + dz * dz, u = clamp((ex * dx + ez * dz) / l, 0, 1);
-      if (u < 0.03 || u > 0.94) continue;
-      const m = Math.hypot(ex - dx * u, ez - dz * u), y = ay + dy * u - _v[1];
-      if (m < 0.34 && y < 1.85) free = Math.min(free, 0.35);
+    if (people) {
+      this.foreground.sample(this, bx, bz);
+      free = Math.min(free, 1 - this.foreground.cover(ax, ay, az, bx, by, bz));
     }
     return free;
   }
@@ -858,11 +924,21 @@ export class MedicalStage {
   /** What part of the picture a board, a wall or a post close to the lens takes away, though he himself can be seen: 0 to 1. */
   _covered(x, y, z, lx, ly, lz, fov) {
     const gx = lx - x, gz = lz - z, g = Math.hypot(gx, gz) || 1, w = g * Math.tan(fov * Math.PI / 360) * 1.7, S = this.crowd.casualties?.solids; let shut = 0; if (!S) return 0;
-    for (const q of [-0.88, -0.6, -0.32, 0.32, 0.6, 0.88]) {
-      const dx = gx * 0.8 + gz / g * w * q * 0.8, dz = gz * 0.8 - gx / g * w * q * 0.8, n = Math.ceil(g / 0.3);
-      for (let k = 0; k < n; k++) { const u = k / n; if (S.between(x + dx * u, z + dz * u, x + dx * (u + 1 / n), z + dz * (u + 1 / n), y + (ly - y) * u * 0.8)) { shut += 1; break; } }
+    // Sample the centre band and lower third. A waist-high wall may
+    // hide a whole stretcher even when the centre ray clears it.
+    const n = Math.ceil(g / .3);
+    for (const q of [-.88, -.6, -.32, 0, .32, .6, .88]) {
+      const dx = (gx + gz / g * w * q) * .8, dz = (gz - gx / g * w * q) * .8;
+      let low = false;
+      for (let k = 0; k < n; k++) {
+        const u = k / n, ax = x + dx * u, az = z + dz * u, bx = ax + dx / n, bz = az + dz / n;
+        const level = y + (ly - y) * u * .8;
+        if (S.between(ax, az, bx, bz, level)) { shut++; low = false; break; }
+        if (!low && S.between(ax, az, bx, bz, level - w * .24 * u)) low = true;
+      }
+      if (low) shut += .42;
     }
-    return shut / 6;
+    return shut / 7;
   }
   /** Somebody cut in half by the edge of the picture, large and close. */
   _edges(c, L, f) {
@@ -886,11 +962,11 @@ export class MedicalStage {
     return W.list;
   }
   /** Among the leaves of a drawn tree or bush? */
-  _leaves(x, z) { for (const t of this._wood(this.sc?.pos.x ?? this.view2.want[0], this.sc?.pos.z ?? this.view2.want[2])) if (Math.hypot(t.x - x, t.z - z) < t.R * 0.95 + 0.5) return true; return false; }
+  _leaves(x, z, tx = this.at.ox, tz = this.at.oz) { for (const t of this._wood(tx, tz)) if (Math.hypot(t.x - x, t.z - z) < t.R * 0.95 + 0.5) return true; return false; }
   /** Does a crown hang between two places? One that covers the far place itself does not count: from no side would it be better. */
   _leafy(ax, ay, az, bx, by, bz) {
     const dx = bx - ax, dz = bz - az, l = dx * dx + dz * dz || 1;
-    for (const t of this._wood(this.sc?.pos.x ?? this.view2.want[0], this.sc?.pos.z ?? this.view2.want[2])) {
+    for (const t of this._wood(bx, bz)) {
       const ex = t.x - ax, ez = t.z - az, u = (ex * dx + ez * dz) / l; if (u < -0.05 || u > 0.97) continue;
       const m = Math.hypot(ex - dx * u, ez - dz * u); if (m > t.R * 0.7) continue;
       const h = (ay + (by - ay) * u - t.y) / t.H; if (h < 0.1 || h > 0.97 || m > t.R * (h < 0.6 ? 0.7 : 0.45)) continue;
@@ -921,9 +997,18 @@ export class MedicalStage {
     return false;
   }
   /** The first of the places a shot asks for from where everything in it can be seen; if there is none, the best of many round it. */
-  _aim(r) {
+  _aim(r, recut = false) {
     const E = this.eye, list = r.cams ?? [], see = r.see ?? [[0, 0.9, 0]], pts = see.map((p) => { const q = typeof p === "function" ? p() : p; return [...this.world(q[0], q[1], q[2])]; });
-    const end = r.end; let best = -9, pick = null;
+    const end = r.end, mask = this.foreground, seeAt = this.local(pts[0]);
+    const carrying = this.bed.on && !!end, loading = this.bed.on && !!this.van?.tail;
+    const rise = carrying ? this.ground(end[0], end[2]) - this.ground(this.bed.x, this.bed.z) : 0;
+    const [px, py, pz] = pts[0];
+    mask.sample(this, px, pz);
+    if (r.front && !r.then) mask.approaches(this);
+    let best = -9, pick = null;
+    if (!recut) {
+      this._look = .28; this._shut = 0; this._reframed = this.age;
+    }
     const test = (c, turn, near, up, cost) => {
       const L = typeof c.at === "function" ? c.at() : c.at, dx = c.from[0] - L[0], dz = c.from[2] - L[2], cs = Math.cos(turn), sn = Math.sin(turn);
       const f = [L[0] + (dx * cs + dz * sn) * near, c.from[1] + up, L[2] + (-dx * sn + dz * cs) * near], g = this.ground(f[0], f[2]);
@@ -935,20 +1020,87 @@ export class MedicalStage {
       if (this._leaves(x, z)) cost += 1.2; // only if there is no other place
       if (this._crosses(x, z, pts[0][0], pts[0][2])) cost += 0.45;
       if (r.front) cost += 0.5 * clamp((-1.0 - f[2]) / 3, 0, 1);
+      if (1 - cost <= best) return;
       if (end) { // where they walk to
         const e = this.world(end[0], end[1], end[2], _v), ex = e[0], ey = e[1], ez = e[2]; cost += 0.5 * (1 - this.sight(x, y, z, ex, ey, ez, false)); if (this._vanBefore(x, z, ex, ez, c.fov)) cost += 0.35;
       }
-      let s = 0; for (const p of pts) s += this.sight(x, y, z, p[0], p[1], p[2]); s /= pts.length;
-      if (c.to) { const q = this.world(L[0] + ((c.to[0] - L[0]) * cs + (c.to[2] - L[2]) * sn) * near, 0, L[2] + (-(c.to[0] - L[0]) * sn + (c.to[2] - L[2]) * cs) * near, _v); if (this._crosses(x, z, q[0], q[2])) cost += 0.6; const t = [L[0] + ((c.to[0] - L[0]) * cs + (c.to[2] - L[2]) * sn) * near, c.to[1] + up, L[2] + (-(c.to[0] - L[0]) * sn + (c.to[2] - L[2]) * cs) * near]; this.world(t[0], t[1], t[2]); if (this.crowd.casualties?.solids?.hit(_w[0], _w[2], 0.35)) s *= 0.5; for (const u of [0.25, 0.5, 0.75, 1]) if (this._leaves(x + (_w[0] - x) * u, z + (_w[2] - z) * u)) { cost += 1.2; break; } for (const p of pts) s = Math.min(s, 0.2 + this.sight(_w[0], Math.max(_w[1], this.rescue.ground(_w[0], _w[2]) + 1.25), _w[2], p[0], p[1], p[2])); }
+      let s = 0;
+      for (const p of pts) s += this.sight(x, y, z, p[0], p[1], p[2], false);
+      s /= pts.length;
+      if (s - cost <= best) return;
+      let cover = mask.cover(x, y, z, px, py, pz);
+      // On a walk or carry, the same shot needs a sightline at the far
+      // end and in the middle. The bearers move with the focus of the shot.
+      if (end) {
+        this.world(end[0] - L[0] + seeAt[0], seeAt[1], end[2] - L[2] + seeAt[2], _v);
+        const dx = _v[0] - px, dz = _v[2] - pz;
+        let body = 0;
+        for (const u of [0, .25, .5, .75, 1]) {
+          // Keep the lens at its actual height above a sloping path.
+          const X = px + dx * u, Y = y - rise * u, Z = pz + dz * u;
+          cover = Math.max(cover, mask.cover(x, Y, z, X, py, Z, .15, u));
+          if (carrying) {
+            // The face can be clear between two bearers even when a
+            // white helmet hides the rest of the stretcher.
+            for (const along of [.38, .75, 1.15, 1.5]) {
+              body += mask.cover(x, Y, z, X + this.at.s * along, py - .06, Z + this.at.c * along, .17, u);
+            }
+          }
+        }
+        if (carrying) {
+          cost += .85 * body / 20;
+          const far = Math.max(Math.hypot(px - x, pz - z), Math.hypot(px + dx - x, pz + dz - z));
+          cost += .55 * Math.max(0, .32 - (y - py - Math.max(0, rise)) / far);
+        }
+      }
+      if (loading) {
+        // Look between the two pushers and through the rear opening.
+        // Too far to the side, a door masks the bed as it goes in.
+        const d = Math.max(1, L[2] - f[2]);
+        cost += .6 * Math.abs((f[0] - L[0]) / d) + .75 * Math.abs((f[1] - L[1]) / d - .31);
+      }
+      if (this.hidden) {
+        // The ambulance is about to pull away. Keep its rear doors
+        // visible above the line of people who stay by the roadside.
+        cost += .04 * Math.abs(f[0]);
+        for (const advance of [0, 4, 10]) {
+          const p = this.world(0, 1.12, advance);
+          cover = Math.max(cover, mask.cover(x, y, z, p[0], p[1], p[2], .45));
+        }
+      }
+      if (c.to) {
+        const tx = c.to[0] - L[0], tz = c.to[2] - L[2];
+        const [X, Y, Z] = this.world(L[0] + (tx * cs + tz * sn) * near, c.to[1] + up, L[2] + (-tx * sn + tz * cs) * near);
+        const h = Math.max(Y, this.rescue.ground(X, Z) + 1.25);
+        if (this._crosses(x, z, X, Z)) cost += .6;
+        if (this.crowd.casualties?.solids?.hit(X, Z, .35)) s *= .5;
+        for (const u of [.25, .5, .75, 1]) if (this._leaves(mix(x, X, u), mix(z, Z, u))) { cost += 1.2; break; }
+        for (const p of pts) s = Math.min(s, .2 + this.sight(X, h, Z, p[0], p[1], p[2], false));
+        cover = Math.max(cover, mask.cover(X, h, Z, px, py, pz));
+      }
+      cost += cover * .88;
       let v = s - cost;
       if (v > best) { this.world(L[0], L[1], L[2]); v -= this._covered(x, y, z, _w[0], _w[1], _w[2], c.fov * (c.fovTo ? 0.5 * (1 + c.fovTo / c.fov) : 1)) + this._edges(c, L, f); }
-      if (v > best) { best = v; pick = { c, turn, near, up, clear: s }; }
+      if (v > best) { best = v; pick = { c, turn, near, up, clear: s, cover }; }
     };
     list.forEach((c, i) => test(c, 0, 1, 0, 0.04 * i));
-    if (best < 0.93) list.forEach((c, i) => { for (const q of [0.25, -0.25, 0.5, -0.5, 0.8, -0.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3.1]) if (Math.abs(q) <= (r.swing ?? 9)) for (const n of [1, 0.75, 0.55]) for (const up of [0, 0.9]) test(c, q, n, up, 0.08 + 0.04 * i + 0.05 * Math.abs(q) + 0.10 * (1 - n) + 0.03 * up); });
+    // Leave the original height range on privacy-screen shots.
+    const levels = carrying ? [0, .9, 2.1, 3.6] : r.then && !loading ? [0, .9] : [0, .9, 2.1];
+    if (best < .93) list.forEach((c, i) => {
+      for (const q of [.25, -.25, .5, -.5, .8, -.8, 1.2, -1.2, 1.7, -1.7, 2.3, -2.3, 3.1]) {
+        if (Math.abs(q) > (r.swing ?? 9)) continue;
+        for (const n of [1, .75, .55]) for (const up of levels) {
+          const penalty = .08 + .04 * i + .05 * Math.abs(q) + .1 * (1 - n) + .03 * up;
+          if (1 - penalty > best) test(c, q, n, up, penalty);
+        }
+      }
+    });
+    if (recut && (!pick || pick.cover > .45 || pick.clear < .7)) return;
     this.view = pick ?? { c: list[0], turn: 0, near: 1, up: 0, clear: 0 };
     { const c = this.view.c, L = typeof c.at === "function" ? c.at() : c.at, cs = Math.cos(this.view.turn), sn = Math.sin(this.view.turn), dx = c.from[0] - L[0], dz = c.from[2] - L[2]; this.world(L[0] + (dx * cs + dz * sn) * this.view.near, c.from[1], L[2] + (-dx * sn + dz * cs) * this.view.near); E.x = _w[0]; E.y = _w[1]; E.z = _w[2]; }
-    E.on = true; E.cut = true; E.name = r.name; if (this.sc.byPlayer) this._lit = 1;
+    E.y = Math.max(E.y + this.view.up, this.rescue.ground(E.x, E.z) + 1.25);
+    this._still = -1; this._reframed = this.age;
+    E.on = true; E.cut = true; E.name = r.name; if (this.sc.byPlayer || this.camOn) this._lit = 1;
     { const c = this.view.c, l = typeof c.at === "function" ? c.at() : c.at, m = this.lamp; this.world(l[0], l[1], l[2]); m.lx = _w[0]; m.ly = _w[1] - 0.3; m.lz = _w[2]; const a = Math.atan2(E.x - m.lx, E.z - m.lz) + 0.62; m.x = m.lx + Math.sin(a) * 11; m.y = m.ly + 6.8; m.z = m.lz + Math.cos(a) * 11; }
   }
   /** What depends on where the camera stands: who leaves its line, and where the screens go. */
@@ -976,31 +1128,67 @@ export class MedicalStage {
     }
     if (up > 0) { up = Math.min(up, 3.2); this.view.up += up; E.y += up; }
   }
-  /** Twice a second: has something come between? Then the picture is cut to a free side. */
+  /** A passing elbow is transient. A vehicle, or somebody who stops
+   * in the sightline, may need a new angle without replaying the scene. */
   _watch(dt) {
-    const r = this.shot; this._look = (this._look ?? 0) - dt; if (this._look > 0 || !r?.see || !this.view) return; this._look = 0.5;
-    if (this.t < 0.7 || this.d - this.t < 1.6) { this._shut = 0; return; }
-    const E = this.eye; let s = 0, n = 0; for (const p of r.see) { const q = typeof p === "function" ? p() : p, w = this.world(q[0], q[1], q[2]); s += this.sight(E.x, E.y, E.z, w[0], w[1], w[2], false); n++; }
-    this._shut = s < n * 0.55 && this.view.clear > 0.8 ? (this._shut ?? 0) + 0.5 : 0;
-    if (this._shut >= 1) { this._shut = 0; this._aim(r); this._since(r); this._still = -1; }
+    const r = this.shot;
+    this._look -= dt;
+    if (this._look > 0 || !r?.see?.length || !this.view || this.hidden || r.then) return;
+    this._look = .25;
+    if (this.age - this._reframed < 1.4 || this.d - this.t < .85) { this._shut = 0; return; }
+    const E = this.eye, first = r.see[0], q = typeof first === "function" ? first() : first;
+    const [x, y, z] = this.world(q[0], q[1], q[2]);
+    this.foreground.sample(this, x, z);
+    const cover = this.foreground.cover(E.x, E.y, E.z, x, y, z);
+    const closed = this.sight(E.x, E.y, E.z, x, y, z, false) < .5;
+    this._shut = closed || cover > .51 ? this._shut + .25 : 0;
+    if (this._shut >= .5) {
+      this._shut = 0;
+      this._aim(r, true);
+    }
   }
   lampMoved() { const l = this._lit; this._lit = 0; return l; }
   /** The app's camera, if the player watches. Slow, a little alive, and never in a cut's way. */
   camera(cam, dt, place = null) {
-    this.seen = 2; if (this.due && !place) this._cut();
-    const V = this.view, E = this.eye, W = this.view2;
-    if (!this.live || this.over || !V || !this.sc?.byPlayer || place) { this.camOn = W.camera(cam, dt, place); if (this.camOn && !this.live) E.fov = W.eye.fov; return this.camOn; }
+    this.seen = 2;
+    if (this.due) this._cut();
+    const E = this.eye, W = this.view2;
+    const watching = place ? this.sc?.pos === place : this.sc?.byPlayer;
+    if (!this.live || this.over || !this.view || !watching) {
+      this.camOn = W.camera(cam, dt, place);
+      if (this.camOn) E.fov = W.eye.fov;
+      return this.camOn;
+    }
     this.camOn = true; W.on = false; this._watch(dt);
+    const V = this.view;
     const c = V.c, u = ease(clamp(this.t / Math.max(1, this.d), 0, 1)), L0 = typeof c.at === "function" ? c.at() : c.at, cs = Math.cos(V.turn), sn = Math.sin(V.turn);
     const A = this._still === this.k ? this._anchor : (this._still = this.k, this._anchor = [...L0], this._soft = [...L0], this._anchor); // the place it turns about stays, the look may follow
     const from = c.to ? [mix(c.from[0], c.to[0], u), mix(c.from[1], c.to[1], u), mix(c.from[2], c.to[2], u)] : c.from, dx = from[0] - A[0], dz = from[2] - A[2];
     const f = [A[0] + (dx * cs + dz * sn) * V.near, from[1] + V.up, A[2] + (-dx * sn + dz * cs) * V.near];
     f[1] = Math.max(f[1], this.ground(f[0], f[2]) + 1.25);
-    const S = this._soft, k = 1 - Math.exp(-(this.shot.follow ?? 3.2) * (dt || 0)); for (let i = 0; i < 3; i++) S[i] += (L0[i] - S[i]) * k;
+    // Start on the team. Ease the pan onto the departing vehicle as it
+    // gathers speed so even a side angle keeps the ambulance in frame.
+    const v = this.leaving;
+    let aim = L0;
+    if (v?.state && this.hidden) {
+      const to = this.local([v.x, v.y + 1.1, v.z], _v);
+      const follow = ease(clamp(Math.hypot(to[0], to[2]) / 5, 0, 1));
+      for (let i = 0; i < 3; i++) to[i] = mix(L0[i], to[i], follow);
+      aim = to;
+    }
+    const S = this._soft, k = 1 - Math.exp(-(this.shot.follow ?? 3.2) * (dt || 0));
+    for (let i = 0; i < 3; i++) S[i] += (aim[i] - S[i]) * k;
     const t = this.age, w = 0.006 * Math.hypot(f[0] - S[0], f[2] - S[2]) / 8; // a hand on the tripod
     this.world(f[0], f[1], f[2]); cam.position.set(_w[0], _w[1], _w[2]); E.x = _w[0]; E.y = _w[1]; E.z = _w[2];
     this.world(S[0] + w * (Math.sin(t * 0.83) + 0.5 * Math.sin(t * 2.1)), S[1] + w * (Math.sin(t * 0.71 + 2) + 0.4 * Math.sin(t * 1.9)), S[2] + w * Math.sin(t * 0.63 + 4));
     E.lx = _w[0]; E.ly = _w[1]; E.lz = _w[2]; E.fov = Math.atan(Math.tan(c.fov * (c.fovTo ? mix(1, c.fovTo / c.fov, u) : 1) * Math.PI / 360) / V.near) * 360 / Math.PI; // nearer, and the picture as wide
+    if (this.shot.end && this.bed.on) {
+      // Follow the size of the group with a gentle optical zoom. Keep
+      // the long end of the walk from receding into the background.
+      const distance = Math.hypot(E.x - E.lx, E.y - E.ly, E.z - E.lz);
+      const group = 2 * Math.atan(2.28 / Math.max(1, distance)) * 180 / Math.PI;
+      E.fov = Math.min(E.fov, Math.max(14, group));
+    }
     cam.up.set(0, 1, 0); cam.lookAt(_w[0], _w[1], _w[2]);
     if (cam.isPerspectiveCamera && Math.abs(cam.fov - E.fov) > 0.01) { cam.fov = E.fov; cam.updateProjectionMatrix(); }
     return true;

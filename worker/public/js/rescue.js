@@ -801,7 +801,7 @@ class Crew {
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
-    this.x = this.z = this.goal = 0; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0;
+    this.x = this.z = this.goal = 0; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
     this.waited = 0; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
     this.wayN = this.wayI = 0; this.plan = 0; this.stall = 0; this.mx = this.mz = this.my = 0; this.tries = 0; this.halt = 0; this.ofx = this.ofz = this.ofy = this.ofT = 0; this.squeeze = 0; this.sqx = this.sqz = 0; this.jamT = 0; this.jx = this.jz = 0;
     // what they are doing
@@ -825,6 +825,7 @@ class Scene {
   constructor(T, index) {
     this.index = index;
     this.block = { on: false, owner: this, x: 0, z: 0, yaw: 0, x0: 0, z0: 0, halfL: 2.35, halfW: 1.0, s: 0, lat: 0, hs: 0, hl: 0, margin: 1.9 };
+    this.flames = []; this.engine = { id: 0, pos: new T.Vector3(), radius: 1.1 };
     this.fireAt = new T.Vector3(); this.P0 = new T.Vector3(); this.Q0 = new T.Quaternion(); this.Q1 = new T.Quaternion();
     this.P = new T.Vector3(); this.Q = new T.Quaternion(); this.PH = new T.Vector3(); this.QH = new T.Quaternion(); this.QE = new T.Quaternion();
     this.pos = new T.Vector3();
@@ -842,7 +843,7 @@ class Scene {
     this.drv = null; this.begun = false; this.freed = false; this.okSent = false; this.clearT = 0; this.wx = this.wz = 0; this.held = 0; this.dvX = this.dvZ = this.dvYaw = 0; this.dvT = NaN;
     this.ctlOk = false; this.ctlX = this.ctlZ = this.ctlYaw = 0; this.sweepX = this.sweepZ = 0; this.phi = 0; this.push = 1; this.away = 0;
     this.faceAt = -1; this.face = 0; this.crept = false; this.upside = false; this.righting = 0; this.righted = false; this.settled = 0;
-    this.carFire = false; this.burning = false; this.fireId = 0; this.fireT = 0; this.sprayT = 0; this.litT = 0; this.damp = 0;
+    this.flames.length = 0; this.carFire = false; this.burning = false; this.fireId = 0; this.fireRadius = 1.1; this.fireT = 0; this.sprayT = 0; this.litT = 0; this.damp = 0;
     this.medT = 0; this.medDone = false; this.cutT = 0; this.okT = 0;
     this.driver = 0; this.driverT = 0; this.driverOut = false; this.driverDone = false; this.noWay = 0;
     for (const b of this.bars) b.reset();
@@ -1532,6 +1533,20 @@ void main() {
       }
       room = Math.min(room, r);
     }
+    // The medical cast has its own walking controller. While it steps
+    // back from a flare the approaching vehicles have to see it too.
+    if (this.medical?.withdrawal) for (const q of this.medical.withdrawal.team) {
+      const { x, z } = q.p.actor;
+      let touch = Math.min(inFront(v, sy, cy, x, z, hw + .45, hl + .9), v.reaches(x, z, .45));
+      // Brake for the intended step as well. By the time a person has
+      // reached the lane an approaching ambulance may need metres to stop.
+      for (const to of q.path) {
+        const [tx, , tz] = this.medical.world(to.x, 0, to.z);
+        touch = Math.min(touch, inFront(v, sy, cy, tx, tz, hw + .5, hl + 1), v.reaches(tx, tz, .5));
+      }
+      people = Math.min(people, touch);
+      room = Math.min(room, touch);
+    }
     for (const sc of this.scenes) if (sc.on && sc.drv && sc.drv.out && !sc.drv.done && sc.drv.phase !== "in the car") { // the driver has right of way, for as long as he is about
       const D = sc.drv; this.plan.locate(D.x, D.z);
       const lat = v.side * this.plan.lat, ahead = this.plan.gap(v.s, this.plan.s), touch = Math.min(inFront(v, sy, cy, D.x, D.z, hw + 0.45, hl + 1.0), v.reaches(D.x, D.z, 0.5));
@@ -1905,28 +1920,33 @@ void main() {
   // ---------------------------------------------------------------- fire
   _fireState(sc, dt) {
     let best = null, bd = 16 * 16;
+    sc.flames.length = 0;
     if (this._fires) for (let k = 0; k < this._fires.length; k++) {
       const f = this._fires[k];
       if (!f || !f.active || f.smoldering) continue;
       const dx = f.pos.x - sc.pos.x, dz = f.pos.z - sc.pos.z, d = dx * dx + dz * dz;
-      if (d < bd) { bd = d; best = f; }
+      sc.flames.push(f);
+      if (d < bd || !best && sc.staged && this.medical?.byFire(f)) { bd = Math.min(d, bd); best = f; }
     }
     const was = sc.burning, lit = sc.byPlayer ? this.effects?.isEngineFireActive?.() : undefined; // the flames themselves, where they can be seen
     sc.litT = lit ? sc.litT + dt : 0;
-    if (sc.litT > 0.3 && !sc.carFire) { sc.carFire = true; sc.fireT = 0; sc.sprayT = Math.min(sc.sprayT, 9); } // it caught fire later, or burns again
+    if ((sc.litT > 0.3 || sc.staged && lit) && !sc.carFire) { sc.carFire = true; sc.fireT = 0; sc.sprayT = Math.min(sc.sprayT, 9); } // it caught fire later, or burns again
+    if (sc.carFire && (!sc.byPlayer || !this.effects?.getEngineFirePos?.(sc.engine.pos))) {
+      sc.engine.pos.set(sc.pos.x - Math.sin(sc.yaw) * 1.1, sc.gy + 0.5, sc.pos.z - Math.cos(sc.yaw) * 1.1);
+    }
     if (best) {
       const far = Math.abs(best.pos.x - sc.fireAt.x) + Math.abs(best.pos.z - sc.fireAt.z) > 0.8;
-      sc.burning = true; sc.fireId = best.id; sc.fireAt.copy(best.pos);
+      sc.burning = true; sc.fireId = best.id; sc.fireRadius = best.radius || 1.4; sc.fireAt.copy(best.pos);
       if (was && far) for (const c of this.crew) if (c.scene === sc && c.task === T_FIRE) { c.skip = T_NONE; c.task = T_NONE; c.think = 0; } // it has jumped
     } else if (sc.carFire) {
-      sc.burning = true; sc.fireId = 0;
-      sc.fireAt.set(sc.pos.x - Math.sin(sc.yaw) * 1.1, sc.gy + 0.5, sc.pos.z - Math.cos(sc.yaw) * 1.1);
+      sc.burning = true; sc.fireId = 0; sc.fireRadius = sc.engine.radius; sc.fireAt.copy(sc.engine.pos);
       const gone = lit === false && sc.t > 2; // burnt out by itself
       if (gone || sc.sprayT > 14 || sc.fireT > 60) {
         if (sc.byPlayer) this.effects?.suppressEngineFire?.(1);
         sc.carFire = false; sc.burning = false; this.onCarFireOut?.(sc.byPlayer ? -1 : sc.carIndex);
       }
     } else sc.burning = false;
+    if (sc.carFire) sc.flames.push(sc.engine);
     if (sc.burning) { sc.fireT += dt; sc.damp = DAMP; } else if (was || sc.damp > 0) sc.damp = this._fighting(sc) ? Math.max(0, sc.damp - dt) : 0;
     if (sc.burning && !was) for (const c of this.crew) if (c.scene === sc && c.phase === C_WORK) { c.think = 0; if (c.task === T_WAIT) c.roam = true; } // everybody back, at once
   }
@@ -2483,6 +2503,49 @@ void main() {
     return c.there ? c.kind : "stand";
   }
 
+  // A patch of burning fuel can reach a flag post well beyond the
+  // wreck. Check active fires near the person, not just the incident.
+  _hotAt(sc, x, z, margin = 0) {
+    let hot = null, best = 1;
+    for (const f of sc.flames) {
+      const r = Math.max(1.85, (f.radius || 1.4) + .35) + margin;
+      const d = ((x - f.pos.x) ** 2 + (z - f.pos.z) ** 2) / (r * r);
+      if (d < best) { best = d; hot = f.pos; }
+    }
+    return hot;
+  }
+
+  /** Get clear now. The normal task search can take several frames, and
+   * finding a safe destination does not guarantee a safe first step. */
+  _withdraw(c, sc, dt) {
+    const f = this._hotAt(sc, c.px, c.pz, c.heat ? .38 : 0);
+    if (!f) { c.heat = false; return false; }
+    const S = this.space;
+    if (!c.heat) {
+      this._letGo(c); S.release(c.id);
+      c.heat = true; c.there = c.scanning = c.free = false;
+      if (c.phase === C_WORK) c.task = T_NONE;
+      c.think = c.wait = c.squeeze = c.plan = c.wayN = 0;
+      c.leg = 1; c.kind = "stand";
+    }
+    if (c.back > 0) { this._drive(c, dt); return true; }
+    if (c.act !== "IDLE" && c.act !== "LOAD") this._act(c, "IDLE");
+    this._look(c, 1, f.x, f.y + .35, f.z);
+    const dx = c.px - f.x, dz = c.pz - f.z;
+    const away = dx * dx + dz * dz > .01 ? Math.atan2(dx, dz) : Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z);
+    let vx = 0, vz = 0;
+    for (let k = 0; k < 17; k++) {
+      const a = away + Math.ceil(k / 2) * (k % 2 ? .24 : -.24);
+      const x = 2.25 * Math.sin(a), z = 2.25 * Math.cos(a);
+      if (!S.safe(c.id, x, z, .12) || !this._besides(c, x * dt * 2, z * dt * 2)) continue;
+      vx = x; vz = z;
+      break;
+    }
+    this._step(c, vx, vz, away + Math.PI, dt, true);
+    this._burden(c, dt);
+    return true;
+  }
+
   _stepCrew(c, dt) {
     const K = this.cast, sc = c.scene, p = this._v0, S = this.space;
     if (!K.castPos(c.h, p)) { this._lost(c); return; } // taken back by crowd-life
@@ -2503,6 +2566,7 @@ void main() {
       c.squeeze = 0; c.there = false; c.moving = true; c.wayN = 0; c.plan = 0; c.back = 0; c.halt = 0; c.think = 0.3; c.free = c.near = false; if (c.hold > 0) this._drop(c);
       return;
     }
+    if ((c.phase === C_WORK || c.phase === C_BACK) && (c.heat || sc.flames.length) && this._withdraw(c, sc, dt)) return;
     if (c.wait > 0) { c.wait -= dt; if (c.phase === C_SEAT) { this._sit(c); if (c.wait <= 0 && this._traffic(c)) c.wait = 0.4; } else this._step(c, 0, 0, c.yaw, dt, false); return; }
     if ((c.phase === C_WORK || c.phase === C_BACK) && this.things.step(c, dt)) return;
     switch (c.phase) {
@@ -2897,7 +2961,7 @@ void main() {
       case T_FIRE: { // round the flames, the road side first, never with a wall between
         const f = sc.fireAt, k = Math.floor(j / 10), i = (j + arg * 2) % 10; if (k > 3) return 0;
         P.at(sc.s, 0);
-        const a = Math.atan2(-P.sx * sc.side, -P.sz * sc.side) + FIRE_FAN[i], r = 2.7 + k * 0.6, x = f.x + Math.sin(a) * r, z = f.z + Math.cos(a) * r;
+        const a = Math.atan2(-P.sx * sc.side, -P.sz * sc.side) + FIRE_FAN[i], r = Math.max(2.7, sc.fireRadius + .85) + k * .6, x = f.x + Math.sin(a) * r, z = f.z + Math.cos(a) * r;
         this._cx = x; this._cz = z; this._cw = Math.atan2(f.x - x, f.z - z); this._ck = "reach"; this._ct = 0.68;
         return P.walkable(x + (f.x - x) * 0.45, z + (f.z - z) * 0.45, x, z) ? 1 : 2;
       }
@@ -2966,6 +3030,7 @@ void main() {
       this._looks--;
       if (this._near && this._ct > 0.3) this._ct = 0.3; // whoever walks up to a place needs room for the last stride
       const x = this._cx, z = this._cz, yaw = this._cw, kind = this._ck, m = ROOM[kind] || 0.3, right = !this._near && (c.carry === "BAG" || c.carry === "EXTINGUISHER") ? BAG_OUT : 0;
+      if (sc.flames.length && this._hotAt(sc, x, z, .5)) continue;
       if (!this._keep && S.kept(x, z, 0.3)) continue;
       if (!S.clear(x, z, m, c.id, this._ct) || !S.free(c.id, x, z, yaw, kind === "cut" ? "hips" : kind, right)) continue;
       if (this._cg >= 0) { this._looks -= 4; if (!this._grip(c, sc, x, z, yaw, this._cg)) continue; }

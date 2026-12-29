@@ -8,7 +8,9 @@ import * as models from "../public/js/rescue-models.js";
 import * as space from "../public/js/crew-space.js";
 import * as rescue from "../public/js/rescue.js";
 import { KIND, chooseScene, dice } from "../public/js/rescue-medical.js";
-import { crash, crashKind, makeRig } from "../../tools/crew_clip.mjs";
+import { broadcastPlan, filmPass, resetBroadcastDirector } from "../public/js/presentation.js";
+import { BONES } from "../public/js/driver-figure.js";
+import { crash, crashKind, makeRig, Person, readPerson } from "../../tools/crew_clip.mjs";
 
 // What happens to a hurt driver: which scene, that it is always the same one, that nobody is left behind, and that
 // it can be left at any moment.
@@ -191,6 +193,201 @@ describe("a hurt driver", () => {
       expect(sprays, hurt).toBeGreaterThan(30); expect(far, hurt).toBeLessThan(15); expect(r.ended, hurt).toBeGreaterThan(out);
     }
   });
+  it("interrupts close work for a new fire, then returns the same hands and feet to the same shot", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    let lit = -1, out = -1, resumed = -1, fire, cast, shot, clock, last, closest = Infinity, speed = 0, turn = 0;
+    const r = play(R, 100, HURT.back, { each(M, t) {
+      if (!M.live || M.age < 9 || resumed >= 0) return false;
+      if (lit < 0) {
+        const p = M.cast.get("aid");
+        const pos = new THREE.Vector3(...M.world(p.x, p.y, p.z));
+        fire = { active: true, id: 7, pos, strength: 1, radius: 1.8 };
+        R.effects.fires.push(fire);
+        lit = t;
+        return false;
+      }
+      if (!fire.active && out < 0) out = t;
+      if (t - lit < 5) fire.strength = 1; // fuel is still reaching the fire
+      if (!cast) {
+        shot = M.shot; clock = M.t;
+        cast = M.people.filter(p => p.actor && p.used && p.shown).map(p => ({
+          p, actor: p.actor, x: p.x, y: p.y, z: p.z, yaw: p.yaw, hands: p.hands.map(h => h.fn),
+        }));
+        last = cast.map(({ p }) => [p.x, p.y, p.z, p.yaw]);
+      }
+      expect(M.shot === shot && M.t === clock).toBe(true);
+      for (let i = 0; i < cast.length; ++i) {
+        const { p, actor } = cast[i], [x, y, z, yaw] = last[i];
+        expect(p.actor === actor && actor.active && p.shown).toBe(true);
+        speed = Math.max(speed, Math.hypot(p.x - x, p.y - y, p.z - z) * 30);
+        turn = Math.max(turn, Math.abs(Math.atan2(Math.sin(p.yaw - yaw), Math.cos(p.yaw - yaw))) * 30);
+        last[i] = [p.x, p.y, p.z, p.yaw];
+        if (t - lit > 2 && fire.active) {
+          closest = Math.min(closest, Math.hypot(actor.x - fire.pos.x, actor.z - fire.pos.z));
+          expect(M.stands(p.x, p.z, .2)).toBe(true);
+        }
+      }
+      if (!M.withdrawal) {
+        resumed = t;
+        for (const { p, x, y, z, yaw, hands } of cast) {
+          expect(Math.hypot(p.x - x, p.y - y, p.z - z, p.yaw - yaw)).toBeLessThan(.001);
+          expect(p.hands.map(h => h.fn)).toEqual(hands);
+        }
+      }
+      return false;
+    } });
+    expect(closest).toBeGreaterThan(2.5);
+    expect(closest).toBeLessThan(4);
+    expect(speed).toBeLessThan(4);
+    expect(turn).toBeLessThan(4);
+    expect(out - lit).toBeGreaterThan(5);
+    expect(resumed).toBeGreaterThan(out + 1);
+    expect(r.ended).toBeGreaterThan(resumed);
+  });
+
+  it("keeps a loaded stretcher moving and its hands attached during a flare at a bearer", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    let lit = -1, elapsed = 0, fire, team, then;
+    play(R, 100, HURT.back, { each(M, t) {
+      if (!M.live || M.shot.name !== "carried" || M.t < 1.3) return false;
+      if (lit < 0) {
+        team = M.people.filter(p => p.actor && p.used && p.shown && p.beside && p.hands.some(h => h.fn && h.shape === "GRIP"));
+        const p = team[0], pos = new THREE.Vector3(...M.world(p.x, p.y, p.z));
+        fire = { active: true, id: 7, pos, strength: 1, radius: 2.4 };
+        R.effects.fires.push(fire);
+        lit = t; then = M.t;
+      }
+      expect(M.withdrawal).toBeNull();
+      expect(team.length).toBe(4);
+      for (const p of team) expect(p.shown && p.beside && p.hands.some(h => h.fn && h.shape === "GRIP")).toBeTruthy();
+      if (fire.active) return false;
+      elapsed = t - lit;
+      expect(M.t - then).toBeCloseTo(elapsed);
+      return true;
+    } });
+    expect(elapsed).toBeGreaterThan(.25);
+    expect(elapsed).toBeLessThan(1);
+  });
+
+  it("a distant marshal gets clear when fuel ignites at the flag post", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    R.cl.casualties.setShown(false);
+    let post, pos, lit = -1, clear = Infinity, step = 0, x, z;
+    play(R, 7, HURT.trapped, { pose: "against a rail", seconds: 24, each(M, t) {
+      if (t < 15) return false;
+      if (!post) {
+        post = R.rd.crew.find(c => c.act === "FLAG" && c.there);
+        if (!post) return false;
+        lit = t; x = post.px; z = post.pz;
+        pos = new THREE.Vector3(x, post.py, z);
+        expect(pos.distanceTo(post.scene.pos)).toBeGreaterThan(16);
+        R.effects.fires.push({ active: true, id: 19, pos, strength: 1, radius: 2.4 });
+      }
+      step = Math.max(step, Math.hypot(post.px - x, post.pz - z));
+      x = post.px; z = post.pz;
+      if (t - lit > 2) {
+        expect(R.rd.plan.hit(x, z, .16)).toBeFalsy();
+        clear = Math.min(clear, Math.hypot(pos.x - x, pos.z - z));
+      }
+      return t - lit > 5;
+    } });
+    expect(clear).toBeGreaterThan(2.75);
+    expect(clear).toBeLessThan(4);
+    expect(step).toBeLessThan(.12);
+  });
+
+  it("keeps the detached wheel with its marshal through a second ignition", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    const ignite = p => R.effects.fires.push({ id: R.effects.fires.length + 1, active: true, radius: 1.8,
+      strength: 1, pos: new THREE.Vector3(p.actor.x, p.actor.y, p.actor.z) });
+    let first = -1, second = -1, distance, gap = Infinity, holder, start, before, travel = 0;
+    play(R, 100, HURT.back, { seconds: 30, each(M, t) {
+      if (!M.live || M.age < 9) return false;
+      if (!holder) {
+        holder = M.shot.wheelHolder;
+        expect(holder.shown).toBe(true);
+        start = new THREE.Vector3(holder.actor.x, holder.actor.y, holder.actor.z);
+        before = M.sc.pos.clone();
+        ignite(holder); first = t;
+        return false;
+      }
+      const p = new THREE.Vector3(holder.actor.x, holder.actor.y, holder.actor.z);
+      const wheel = new THREE.Vector3(...M.m.props.wheel.wp);
+      const d = p.distanceTo(wheel);
+      distance ??= d;
+      expect(d).toBeCloseTo(distance, 4);
+      expect(M.sc.pos.distanceTo(before)).toBeLessThan(.001);
+      travel = Math.max(travel, start.distanceTo(p));
+      if (t - first > 1.4 && second < 0) { ignite(M.cast.get("aid")); second = t; }
+      if (second > 0 && t - second > 2) {
+        for (const f of R.effects.fires) if (f.active) {
+          for (const q of M.people) if (q.actor && q.used && q.shown) {
+            gap = Math.min(gap, Math.hypot(q.actor.x - f.pos.x, q.actor.z - f.pos.z));
+          }
+        }
+      }
+      return !M.withdrawal;
+    } });
+    expect(travel).toBeGreaterThan(2.4);
+    expect(gap).toBeGreaterThan(2.3);
+    expect(gap).toBeLessThan(4);
+    expect(R.effects.fires.filter(f => f.active)).toHaveLength(0);
+  });
+
+  it("steps away from the rail during a flare and can regain a tight working mark", () => {
+    const R = makeRig(m, { ...worlds.club, seed: 5 });
+    let lit = -1, resumed = -1, near = Infinity;
+    const r = play(R, 5, HURT.trapped, { pose: "against a rail", each(M, t) {
+      if (!M.live || M.age < 12) return false;
+      if (lit < 0) {
+        const a = M.cast.get("aid").actor;
+        R.effects.fires.push({ active: true, id: 1, radius: 1.8, strength: 1, pos: new THREE.Vector3(a.x, a.y, a.z) });
+        lit = t;
+      } else if (t - lit > 2 && R.effects.fires[0].active) {
+        const f = R.effects.fires[0].pos;
+        for (const p of M.people) if (p.used && p.shown && p.actor) {
+          near = Math.min(near, Math.hypot(p.actor.x - f.x, p.actor.z - f.z));
+          expect(M.free(p.x, p.z, .06)).toBe(true);
+        }
+      } else if (!M.withdrawal && resumed < 0) resumed = t;
+      return false;
+    } });
+    expect(near).toBeGreaterThan(2.4);
+    expect(near).toBeLessThan(4);
+    expect(resumed).toBeGreaterThan(lit + 3);
+    expect(r.ended).toBeGreaterThan(resumed);
+  });
+
+  it("an incoming ambulance waits for a marshal backing into its lane, then drives on", () => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 });
+    const ignite = (pos, radius) => R.effects.fires.push({ active: true, id: R.effects.fires.length + 1, pos, radius, strength: 1 });
+    let lit = -1, near = Infinity, halted = false, passed = false, resumed = false;
+    play(R, 68, HURT.back, { pose: "upside down", seconds: 35, each(M, t) {
+      if (!M.live || M.age < 9.15) return false;
+      const s = M.sc;
+      if (lit < 0) {
+        const pos = s.pos.clone();
+        pos.x -= Math.sin(s.yaw) * 1.1; pos.z -= Math.cos(s.yaw) * 1.1;
+        ignite(pos, 1.8); lit = t;
+        return false;
+      }
+      const p = M.cast.get("m2").actor;
+      if (t - lit > 1.4 && R.effects.fires.length === 1) ignite(new THREE.Vector3(p.x, p.y, p.z), 2.4);
+      const v = s.vehicles.find(v => v?.kind === "ambulance");
+      if (v && M.withdrawal) {
+        const dx = p.x - v.x, dz = p.z - v.z, c = Math.cos(v.yaw), sn = Math.sin(v.yaw);
+        const d = Math.max(Math.abs(dx * c - dz * sn) - v.spec.W / 2, Math.abs(dx * sn + dz * c) - v.spec.L / 2);
+        near = Math.min(near, d);
+        if (d < 2 && v.v < .1) halted = true;
+        if (halted && v.v > .5) passed = true;
+      }
+      if (!M.withdrawal) resumed = true;
+      return resumed;
+    } });
+    expect(near).toBeGreaterThan(.3);
+    expect({ halted, passed, resumed }).toEqual({ halted: true, passed: true, resumed: true });
+  });
+
   it("who is on his way when a picture begins is in the middle of a stride, not dragging both feet behind him", () => {
     const seen = {}, was = new Map(); let hops = 0, frames = 0; // hops: both feet well behind the body or both before it, which no runner ever has
     for (const hurt of ["back", "leg", "dizzy"]) {
@@ -247,6 +444,235 @@ describe("a hurt driver", () => {
     } });
     clean(R);
     expect(looks).toBeGreaterThan(200); expect(inside / looks).toBeLessThan(0.03); expect(behind / looks).toBeLessThan(0.15);
+  });
+  it("moves a pinned broadcast tripod for a crash behind a rail and holds it until the car recovers", () => {
+    const { track, layout } = worlds.gp, { rd } = makeRig(m, worlds.gp), M = rd.medical;
+    const { shots, stations } = broadcastPlan(track, undefined, { colliders: layout.worldColliders });
+    const n = 150, normal = shots[stations[n]], W = M.incident;
+    const cam = new THREE.PerspectiveCamera(36, 16 / 9, .05, 500);
+    const car = new THREE.Object3D(), p = car.position.fromArray(track.center[n]);
+    p.z += track.width[n] * .5 + 6.77; p.y = rd.ground(p.x, p.z) + .31;
+    car.rotation.y = Math.PI / 2 + .476;
+    const visible = (e) => M.sight(e.x, e.y, e.z, p.x, p.y + .27, p.z, false);
+    expect(visible(normal.pos)).toBe(0);
+    expect(W.trackside(normal, car, 1 / 30, false)).toBe(normal);
+    resetBroadcastDirector();
+    const tripod = W.trackside(normal, car, 1 / 30, true);
+    for (let i = 0; i < 60; i++) {
+      const choice = W.trackside(normal, car, 1 / 30, true);
+      expect(choice).toBe(tripod);
+      cam.fov = filmPass(cam, car, choice, 1 / 30);
+      cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+      expect(cam.userData.tvShot).toBe(tripod);
+      expect(cam.userData.tvDidCut).toBe(i === 0);
+      expect(visible(cam.position)).toBe(1);
+      const projected = p.clone().project(cam);
+      expect(Math.max(Math.abs(projected.x), Math.abs(projected.y))).toBeLessThan(.8);
+    }
+    expect(normal).not.toBe(tripod);
+    expect(W.trackside(normal, car, 1 / 30, false)).toBe(normal);
+    resetBroadcastDirector();
+  });
+
+  it("allows a passing replay car but cuts away from a stationary obstruction", () => {
+    const { track } = worlds.gp, { rd } = makeRig(m, worlds.gp), W = rd.medical.incident;
+    const car = new THREE.Object3D(), other = new THREE.Object3D(), p = car.position.fromArray(track.center[150]);
+    p.y += .31;
+    const lens = { pos: new THREE.Vector3(p.x + 11, p.y + 1.4, p.z), archetype: "telephoto" };
+    other.position.set(p.x + 4, p.y, p.z);
+    const clear = () => W.trackside(lens, car, .22, true, [], car);
+    const blocked = () => W.trackside(lens, car, .22, true, [{ mesh: other }], car);
+    expect(clear()).toBe(lens);
+    expect(blocked()).toBe(lens);
+    expect(clear()).toBe(lens);
+    expect(blocked()).toBe(lens);
+    const alternate = blocked();
+    expect(alternate).not.toBe(lens);
+    expect(clear()).toBe(alternate);
+    expect(W.trackside(lens, car, .22, true, [], car, true)).toBe(lens);
+  });
+
+  it("keeps the replay chase behind a car on the sloping GP runoff when a lamp blocks the boom", () => {
+    const { track } = worlds.gp, { rd } = makeRig(m, worlds.gp), M = rd.medical;
+    const car = new THREE.Object3D(), p = car.position.fromArray(track.center[150]);
+    p.z += track.width[150] * .5 + 6.17;
+    const yaw = 175 * Math.PI / 180;
+    const height = (d) => rd.ground(p.x + d * Math.sin(yaw), p.z + d * Math.cos(yaw));
+    const front = height(1.8), rear = height(-1.8);
+    p.y = (front + rear) * .5 + .305;
+    car.rotation.set(-Math.atan2(front - rear, 3.6), yaw, 0, "YXZ");
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(car.quaternion);
+    const eye = new THREE.Vector3(), aim = new THREE.Vector3();
+    const clear = () => M.sight(eye.x, eye.y, eye.z, p.x, p.y + .52, p.z, false);
+    const follow = (cut, incident) => {
+      eye.copy(p).addScaledVector(fwd, -6.2); eye.y += 2.15;
+      aim.copy(p).addScaledVector(fwd, 1.5); aim.y += .95;
+      M.incident.chase(eye, aim, car, 1 / 30, [], car, cut, incident);
+    };
+    follow(true, false);
+    const original = eye.clone();
+    expect(clear()).toBe(0);
+    follow(true, true);
+    expect(clear()).toBe(1);
+    expect(M._crosses(eye.x, eye.z, p.x, p.z)).toBe(false);
+    // Keep more distance behind than above. The driver and rear wing
+    // should both fit the player's normal 56 degree vertical field.
+    expect(Math.hypot(eye.x - p.x, eye.z - p.z)).toBeGreaterThan(eye.y - p.y);
+    const cam = new THREE.PerspectiveCamera(56, 16 / 9, .05, 500);
+    cam.position.copy(eye); cam.lookAt(aim); cam.updateMatrixWorld();
+    for (const z of [-.14, -2.59]) {
+      const point = new THREE.Vector3(0, .53, z).applyQuaternion(car.quaternion).add(p).project(cam);
+      expect(Math.max(Math.abs(point.x), Math.abs(point.y))).toBeLessThan(.96);
+    }
+    const chosen = eye.clone();
+    for (let i = 0; i < 30; i++) { follow(false, true); expect(eye.distanceTo(chosen)).toBeLessThan(.001); }
+    follow(true, false);
+    expect(eye.toArray()).toEqual(original.toArray());
+    follow(true, true);
+    const previous = cam.quaternion.clone();
+    let turn = 0;
+    for (let i = 0; i < 110; i++) {
+      if (i < 60) {
+        p.x += .1 * Math.sin(yaw); p.z += .1 * Math.cos(yaw);
+        const front = height(1.8), rear = height(-1.8);
+        p.y = (front + rear) * .5 + .305;
+        car.rotation.x = -Math.atan2(front - rear, 3.6);
+        fwd.set(0, 0, 1).applyQuaternion(car.quaternion);
+      }
+      follow(false, true);
+      expect(M._crosses(eye.x, eye.z, p.x, p.z)).toBe(false);
+      expect(clear()).toBe(1);
+      cam.position.copy(eye); cam.lookAt(aim);
+      turn = Math.max(turn, previous.angleTo(cam.quaternion));
+      previous.copy(cam.quaternion);
+    }
+    expect(turn * 180 / Math.PI).toBeLessThan(3.2); // degrees per frame at 30 Hz
+    const settled = eye.clone();
+    follow(true, false);
+    expect(eye.distanceTo(settled)).toBeLessThan(.001);
+  });
+
+  it("lifts a blocked replay chase and settles smoothly back to the chosen lens", () => {
+    const { track } = worlds.gp, { rd } = makeRig(m, worlds.gp), M = rd.medical;
+    const car = new THREE.Object3D(), p = car.position.fromArray(track.center[150]);
+    p.y += .31; car.rotation.y = Math.PI / 2;
+    const origin = new THREE.Vector3(p.x - 6.2, p.y + 2.15, p.z);
+    const eye = origin.clone(), aim = p.clone();
+    const chase = (snap, incident) => M.incident.chase(eye.copy(origin), aim.copy(p), car, 1 / 30, [], car, snap, incident);
+    chase(true, false);
+    expect(eye.toArray()).toEqual(origin.toArray());
+    const forest = { planted: [{ x: p.x - 4, z: p.z, y: p.y - .31, H: 6, R: 1.9 }] };
+    rd.ambience = { userData: { forest } };
+    chase(true, true);
+    const height = eye.y;
+    expect(height).toBeGreaterThan(origin.y);
+    expect(M._leafy(eye.x, eye.y, eye.z, p.x, p.y + .42, p.z)).toBe(false);
+    chase(false, false);
+    expect(eye.y).toBeLessThan(height);
+    expect(eye.y).toBeGreaterThan(origin.y);
+    for (let i = 0; i < 90; i++) chase(false, false);
+    expect(eye.toArray()).toEqual(origin.toArray());
+  });
+
+  it.each([["gp", 124], ["club", 246]])("can see the driver as the second marshal walks around the car on %s", (name, n) => {
+    const R = makeRig(m, { ...worlds[name], seed: 5 }), { rd, ctx, cl, cc } = R, M = rd.medical;
+    const cam = new THREE.PerspectiveCamera(36, 16 / 9, .05, 500), dt = 1 / 48;
+    const hurt = { ...HURT.unconscious, exit: "at once", part: "head", collar: false, carry: false };
+    crash(R, n, { pose: "on wheels", level: 2, hurt, player: true, fire: false, worldFire: false, two: false, lost: 0 });
+    const v = () => new THREE.Vector3(), head = v(), a = v(), b = v(), closest = v();
+    const ray = new THREE.Ray(), body = new Person();
+    let frames = 0, blocked = 0, drawn = 0;
+    for (let frame = 0; frame < 48 * 55; ++frame) {
+      ctx.runOver = frame >= 241;
+      ctx.timeSec += dt; cc.timeSec = ctx.timeSec;
+      if (M.camera(cam, dt)) {
+        ctx.camPos.copy(cam.position); cc.camPos.copy(cam.position);
+        ctx.camFwd.copy(cam.getWorldDirection(cc.camFwd)); ctx.camFovDeg = cam.fov;
+      }
+      cl.update(dt, cc); rd.update(dt, ctx);
+      if (!M.live || M.shot.name !== "the pulse") {
+        if (frames) break;
+        continue;
+      }
+      if (frame % 3) continue;
+      frames++;
+      head.fromArray(M.m.body.pos[BONES.head]);
+      ray.origin.copy(cam.position);
+      ray.direction.subVectors(head, cam.position).normalize();
+      const d = head.distanceTo(cam.position);
+      let shut = false;
+      for (const p of M.people) if (p.used && p.shown && p.actor?.posed && !p.actor.zeroed) {
+        // Check the posed meshes, independent of the predicted route.
+        const { C, n } = readPerson(cl, p.actor, body);
+        drawn++;
+        for (let k = 0; k < n * 7; k += 7) {
+          const gap = ray.distanceSqToSegment(a.fromArray(C, k), b.fromArray(C, k + 3), closest);
+          if (gap < C[k + 6] ** 2 && closest.distanceTo(cam.position) < d - .13) shut = true;
+        }
+      }
+      if (shut) blocked++;
+      cam.updateMatrixWorld();
+      head.project(cam);
+      expect(Math.max(Math.abs(head.x), Math.abs(head.y), Math.abs(head.z))).toBeLessThan(1);
+    }
+    expect(frames).toBeGreaterThan(108);
+    expect(drawn).toBeGreaterThan(frames * 4);
+    expect(blocked).toBe(0);
+  });
+
+  it.each([["gp", 100, true], ["club", 11, false]])("keeps the stretcher and departing ambulance in shot on %s", (name, n, player) => {
+    const R = makeRig(m, { ...worlds[name], seed: 5 }), { rd, ctx, cl, cc } = R, M = rd.medical;
+    const cam = new THREE.PerspectiveCamera(36, 16 / 9, .05, 500), dt = 1 / 24;
+    const V = () => new THREE.Vector3(), a = V(), b = V(), target = V(), projected = V(), hit = V();
+    const ray = new THREE.Ray(), body = new Person();
+    crash(R, n, { ...crashKind(n), pose: player ? "on wheels" : "upside down", level: 3, hurt: HURT.back, player, fire: false, worldFire: false, two: false });
+    let frames = 0, blocked = 0, leaving = 0, outside = 0, drawn = 0, started = false;
+    for (let frame = 0; frame < 24 * 115; frame++) {
+      ctx.runOver = frame > 24;
+      ctx.timeSec += dt; cc.timeSec = ctx.timeSec;
+      // In game the cut precedes crowd and crew posing. The focus may be
+      // somebody else's accident, selected while waiting for help.
+      const filming = M.camera(cam, dt, player ? null : rd.scenes[0].pos);
+      if (filming) {
+        ctx.camPos.copy(cam.position); cc.camPos.copy(cam.position);
+        ctx.camFwd.copy(cam.getWorldDirection(cc.camFwd)); ctx.camFovDeg = cam.fov;
+      }
+      cl.update(dt, cc); rd.update(dt, ctx);
+      if (started && !M.live) break;
+      if (!M.live || !filming || frame % 4) continue;
+      started = true;
+      cam.updateMatrixWorld();
+      if (M.shot.name === "carried") {
+        // Measure against the posed, drawn meshes independently of the
+        // director's prediction. A bearer may cross the lens briefly.
+        frames++;
+        target.fromArray(M.m.body.pos[BONES.head]);
+        ray.origin.copy(cam.position); ray.direction.subVectors(target, cam.position).normalize();
+        const d = target.distanceTo(cam.position);
+        let shut = false;
+        for (const p of M.people) if (p.used && p.shown && p.actor?.posed && !p.actor.zeroed) {
+          const { C, n } = readPerson(cl, p.actor, body);
+          drawn++;
+          for (let i = 0; i < n * 7; i += 7) {
+            const gap = ray.distanceSqToSegment(a.fromArray(C, i), b.fromArray(C, i + 3), hit);
+            if (gap < C[i + 6] ** 2 && hit.distanceTo(cam.position) < d - .09) shut = true;
+          }
+        }
+        if (shut) blocked++;
+      } else if (M.leaving?.state) {
+        const v = M.leaving;
+        target.set(v.x, v.y + 1.1, v.z);
+        leaving++;
+      } else continue;
+      projected.copy(target).project(cam);
+      if (Math.max(Math.abs(projected.x), Math.abs(projected.y), Math.abs(projected.z)) > 1) outside++;
+    }
+    expect(M.live).toBe(false);
+    expect(frames).toBeGreaterThan(15);
+    expect(drawn).toBeGreaterThan(frames * 3);
+    expect(blocked / frames).toBeLessThan(.1);
+    expect(leaving).toBeGreaterThan(15);
+    expect(outside).toBe(0);
   });
   it("the same crash plays the same way twice", () => {
     const run = () => { const R = makeRig(m, { ...worlds.club, seed: 5 }), log = []; play(R, 3, HURT.arm, { each: (M, t, cam) => { if (M.live && Math.floor(t) !== Math.floor(t - 1 / 30)) log.push(M.shot.name, ...[cam.position.x, cam.position.z].map((v) => +v.toFixed(3))); return false; } }); return log; };

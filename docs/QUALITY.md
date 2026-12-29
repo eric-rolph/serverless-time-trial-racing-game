@@ -373,6 +373,10 @@ Run `node tools/panel-shadow-check.mjs` with Chrome and the tools dependencies i
 
 These counts cover the car model in one shadow pass. Total frame time also depends on the rest of the scene, reflections, shading and browser load.
 
+Check the separate contact shadow under each car in a dry GP race. From a low trackside camera, follow the leaders through the first corner and replay the same passage. The front wing leaves a wide, shallow shadow ahead of the front tyres. The rear diffuser leaves a narrower one behind the rear tyres. Check that the shadow follows the banking while a car leans under braking. Try sunset and a wet road too.
+
+In `worker`, run `npm test -- test/rival-shadow.test.js` for the texture orientation, lap seam, slope, lift and reuse checks. Each visible rival still uses one two-triangle sheet in the main view. To check it in a frame, compare the render with the same camera and the rival sheets hidden. Keep the shadows from the sun enabled for both images.
+
 ### Two online drivers at 1080p
 
 On release 104, two local Chrome clients ran the same dry race with two AI. Both rendered 1920 × 1080 on the 9800X3D and RTX 5090. Added transport delay was 35 ms in each direction and measured round trip was 72 ms. Both clients finished on tick 27,699 and replayed the same result. This was a local network test with scripted inputs.
@@ -478,6 +482,12 @@ The offline fitter uses NumPy and PyTorch. CPU is the default. Check the outputs
 - Use `node tools/online-smoke.mjs --grid --lap --three` to compare two local Chrome WebRTC clients with a four-car offline simulation. The reference race finished at tick 80,349. Check eight lap markers and seek to both players' third laps. `--grid --lap --rematch` covers two one-lap races on a single connection. Both reproduced tick 27,699. Two earlier runs voided on a timing fault. The cause remains unconfirmed. Never relax the input deadlines for a browser test.
 - Use `node tools/race-review-check.mjs` to inject synthetic race frames into the practice build. At 270 seconds, verify incidents at 16, 32 and 58 seconds after they have left the rolling buffer. Check keyboard, touch, result focus and player and rival camera placement. No network service or persistent storage is needed for local clips.
 - The combined regression run included 278 tests in 26 suites. All of the browser proofs use the local machine. They do not measure long-distance jitter or physical touch and wheel latency.
+
+### Checking crash cameras
+
+From `worker`, run `node node_modules/vitest/vitest.mjs run --maxWorkers=1 --no-file-parallelism test/rescue-medical.test.js -t "pinned broadcast|passing replay|blocked replay|departing ambulance"`. The GP case puts the car behind a sign at station 150. It checks the uncorrected sightline first. The other cases distinguish a passing car from a lasting obstruction, check the return to the usual chase height and follow a patient through loading and departure.
+
+In local practice, use `window.__sttr.setCamera("tv")` or `window.__sttr.setCamera("chase")`. Read the current mode with `window.__sttr.info().camera`. During recovery, inspect `window.__sttr.rescue.medical`. Its `eye` records the staged shot, `view2.eye` records the ordinary response, and `incident.alternate` holds the fallback broadcast tripod when one is in use. `view.clear` measures the environment and `view.cover` estimates crew obstruction at shot selection. Check the actual picture through the full walk and door closure. A privacy screen should still hide the patient.
 
 ### Braking references, queued braking and wheel output
 
@@ -618,9 +628,17 @@ The same bank runs measure each supporting fingertip in world space on consecuti
 
 For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices.
 
+While the driver rises, inspect both gloves at frames 144–171. Each needs two fingers within 5 mm and the palm within 12 mm in at least 21 of those 28 frames. Use only the inner palm, 12–88 mm from the wrist and at least 3 mm toward the gripping side in the rest mesh. During the upper hand’s turn from the crown to the ear at frames 188–249, require the same palm distance with one finger in every frame and two fingers in at least 28 frames. Check the thumb and the outer fingers from above at frames 195 and 226. The fingers share joints, so some can remain raised even when these checks pass.
+
 Contact with the back of a glove can pass the distance check. For each supporting hand the bank tests also measure the direction from the palm to its pad, 55 mm along the hand and 19 mm towards the gripping side. A negative `facing` value means the hand turned away from the helmet centre. Inspect both gloves together on film as the upper hand passes the lower one, including the approach over the engine cover.
 
+Also watch the two front bearers’ lower hands on the cockpit lip. Both should slide forward with the lift and rise before turning towards the hoop. The close-up checks 210 or more poses per glove, a finger within 5 mm of the chassis, at least 25 mm of forward movement from 2.05 to 3.58 seconds and a peak tip speed of 7.5 m/s or less through the release. On surfaces within 50 mm, the estimated depth along the nearest face normal must stay within 12 mm. Inspect the other hand on the hoop separately.
+
 For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.
+
+In that circuit close-up, also inspect the four shoulder holds before the bearers reach for the board. One glove vertex can touch the suit while the rest of the hand passes through it. The test checks every sampled glove vertex against the posed driver. For a point to count as inside, its nearest triangle must face away from the point and three rays must each cross the surface an odd number of times. The maximum confirmed depth along the face normal must stay within 20 mm. Seams and overlapping layers can hide contact. As the driver rises, the far bearer’s forward sleeve must keep at least 1 mm between its sampled vertices and the car. Watch the open hand clear the helper’s own helmet and the cockpit rim as well.
+
+Follow both rear hands from 1.8 to 3.8 seconds into the lift. Keep estimated helmet and suit penetration within 20 mm throughout the release. During the rest at the cockpit edge, require a glove vertex within 5 mm of the drawn chassis on each frame. Check the rear hands from 2.31 to 2.50 and 2.48 to 2.67 seconds, then the far forward hand from 3.41 to 4.68 seconds. View both sides during the reach to the handles. A finger near the cockpit edge alone cannot prove the wrist went around the hoop.
 
 ### Steadying a lowered helmet
 

@@ -1,6 +1,6 @@
 import * as THREE from "../vendor/three.module.js";
 import { WORLD_ATMO, lampsNear } from "./lighting.js";
-import { HUB_R } from "./car-size.js";
+import { HUB_F, HUB_R, HUB_X, ROAD_Y } from "./car-size.js";
 import { turnTitle } from "./corner-names.js";
 
 // The vehicle origin in the simulation is a chassis datum. The shell is built
@@ -1213,7 +1213,9 @@ function getContactPatchAssets() {
     const ctx = c.getContext("2d");
     function shadow(x, z, w, h, a, mid = 0.54) {
       ctx.save();
-      ctx.translate(128 + x * 80, 256 - z * 96);
+      // The sheet rotates -90° about X. Its +Z (nose) maps to the
+      // bottom of the canvas after CanvasTexture flips the V coordinate.
+      ctx.translate(128 + x * 80, 256 + z * 96);
       ctx.scale(w * 80, h * 96);
       const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
       grad.addColorStop(0, `rgba(0,0,0,${a})`);
@@ -1232,8 +1234,8 @@ function getContactPatchAssets() {
     // Rear diffuser exit occlusion
     shadow(0, HUB_R - 0.22, 0.78, 0.48, 0.62, 0.50);
     // Tight dark 4-tire ground contact footprints
-    for (const x of [-0.84, 0.84]) {
-      for (const z of [-1.30, 1.30]) {
+    for (const x of [-HUB_X, HUB_X]) {
+      for (const z of [HUB_R, HUB_F]) {
         shadow(x, z, 0.27, 0.36, 0.92, 0.52);
         shadow(x, z, 0.17, 0.21, 0.98, 0.64);
       }
@@ -1254,7 +1256,7 @@ function getContactPatchAssets() {
  * wet puddle mirror brightness (`1.0 - wetness * 0.55`) and airborne lift.
  * At night the same sheet grows and also takes the soft shadows that the car throws away from the nearest floodlights.
  */
-export function createContactPatch(scene) {
+export function createContactPatch(scene, ground = null) {
   const { tex, geo } = getContactPatchAssets();
   const patchWetUniform = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) };
   const mat = new THREE.MeshBasicMaterial({
@@ -1386,7 +1388,7 @@ float lampShade(vec4 s) {
       const px = typeof p.x === "number" ? p.x : p[0];
       const py = typeof p.y === "number" ? p.y : p[1];
       const pz = typeof p.z === "number" ? p.z : p[2];
-      mesh.position.set(px + sunOx, py + 0.022, pz + sunOz);
+      mesh.position.set(px, py + .012, pz);
       if (wheelsOrPose.quat) {
         const q = wheelsOrPose.quat;
         if (q.isQuaternion) mesh.quaternion.copy(q);
@@ -1395,11 +1397,47 @@ float lampShade(vec4 s) {
         euler.set(0, wheelsOrPose.yaw || 0, 0);
         mesh.quaternion.setFromEuler(euler);
       }
+      if (sunOx || sunOz) {
+        // A horizontal displacement alone cuts into an uphill surface.
+        y.set(0, 1, 0).applyQuaternion(mesh.quaternion);
+        mesh.position.x += sunOx;
+        mesh.position.z += sunOz;
+        if (y.y > .5) mesh.position.y -= (sunOx * y.x + sunOz * y.z) / y.y;
+      }
       mat.opacity = opacity;
       lampsOn();
     } else {
       mesh.visible = false;
     }
+  };
+
+  // Use the displayed chassis for placement, and the road under its axles
+  // for inclination. Chassis pitch and roll include braking and acceleration.
+  const rival = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), lift: 0 };
+  if (ground) update.followRival = (car, wetness, station = car?.userData.rivalStation) => {
+    if (!car?.visible) { mesh.visible = false; return; }
+    const { x: px, y: py, z: pz } = car.position;
+    z.set(0, 0, 1).applyQuaternion(car.quaternion);
+    z.y = 0;
+    if (z.lengthSq() < 1e-6) z.set(0, 0, 1);
+    z.normalize();
+    x.set(z.z, 0, -z.x);
+    const dx = x.x * HUB_X, dz = x.z * HUB_X;
+    const fx = px + z.x * HUB_F, fz = pz + z.z * HUB_F;
+    const rx = px + z.x * HUB_R, rz = pz + z.z * HUB_R;
+    const fr = ground(fx - dx, fz - dz, station), fl = ground(fx + dx, fz + dz, station);
+    const rr = ground(rx - dx, rz - dz, station), rl = ground(rx + dx, rz + dz, station);
+    const floor = .25 * (fr + fl + rr + rl);
+    if (!Number.isFinite(floor)) { mesh.visible = false; return; }
+    x.y = (fl + rl - fr - rr) / (4 * HUB_X);
+    z.y = (fr + fl - rr - rl) / (2 * (HUB_F - HUB_R));
+    y.crossVectors(z, x).normalize();
+    z.normalize();
+    x.crossVectors(y, z).normalize();
+    rival.quat.setFromRotationMatrix(basis.makeBasis(x, y, z));
+    rival.pos.set(px, floor, pz);
+    rival.lift = Math.max(0, py + ROAD_Y - floor);
+    update(rival, false, wetness);
   };
 
   update.mesh = mesh;
