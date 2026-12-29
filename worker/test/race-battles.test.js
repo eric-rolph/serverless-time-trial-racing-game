@@ -185,6 +185,28 @@ describe("trouble during a race", () => {
 
 describe("the story of a race", () => {
   const car = (id, d) => ({ profile: { id, code: id.toUpperCase().slice(0, 3), name: `A ${id}` }, totalDist: d, v: 50, finished: false, retired: false, pitPhase: "track", slipKind: 0, spinTimer: 0 });
+  it("keeps the classified driver on the chart through the pits and a skipped cooldown", () => {
+    const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 35000, playerTotalDist: 265,
+      playerPrevSpeed: 20, playerInPits: true, _ghostPlayer: true, cars: [car("berg", 300), car("costa", 230)] };
+    const story = new RaceStory(race);
+    story.step(.3);
+    expect(story.chart[0].ids).toEqual(["berg", PLAYER_ID, "costa"]);
+    race.playerInPits = false;
+    race._alone = true;
+    race.playerFinishTimeMs = 120000;
+    race.cars[0].totalDist = 2900;
+    story.step(.3);
+    expect(story.chart[1].ids).toEqual([PLAYER_ID, "berg", "costa"]);
+    const svg = story.svg([{ isPlayer: true }, { id: "berg" }, { id: "costa" }], () => "#fff");
+    expect(svg).toContain('class="line you"');
+    expect(svg).toContain(">You</text>");
+    expect(story.playerFights()).toEqual({});
+    story.reset();
+    race.playerOut = true;
+    story.step(.3);
+    expect(story.chart[0].ids).toEqual(["berg", "costa"]);
+  });
+
   it("counts a place only when it is held, and says how the race was won", () => {
     const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 0, playerTotalDist: 0, playerPrevSpeed: 50, playerInPits: false, playerFinishTimeMs: null, cars: [car("berg", 20), car("costa", -60)] };
     const story = new RaceStory(race);

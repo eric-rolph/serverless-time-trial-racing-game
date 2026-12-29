@@ -1,6 +1,6 @@
 # What Apex can learn from the installed sims
 
-29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 through 3143795 · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
+29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 through the season and race report review · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
 
 A driver should be able to set up a car, practise a difficult turn, race through a pit cycle and explain the result afterwards. This pass separated the pit controls, corrected excess hybrid recovery and distinguished tyre slip from automatic brake intervention. The best existing evidence covers a single light-braking manoeuvre. Heavy braking, wet adhesion and trail braking still need independent measurements.
 
@@ -78,11 +78,12 @@ The new [AI report](../worker/public/js/race-report.js) records data Apex actual
 | `laps` | Driver laps through the personal flag. Each row stores elapsed race time, lap duration, compound, battery percentage and remaining tyre life. FL, FR, RL, RR are left and right from the driver’s seat. Disabled wear yields null. |
 | `services` | Completed player stops with before and after readings. The service clock and additional release hold are separate. A pit drive-through without service creates no entry. |
 | `interruptedService` | Start of unfinished work if the race ends in the box. |
+| `stoppedAtMs` | Race clock when the red flag froze the order. Null on ordinary finishes. |
 | `classification` | Final order with grid position, laps completed, raw finish time, penalties, best lap, retirement, final compound and number of stops. Time fields ending in Ms use milliseconds. Penalties use seconds. |
 | `decisions` | Race clock, lap, driver identifier, reason and penalty seconds. Warnings can carry zero seconds. |
 | `season` | Season and round, whether this attempt counted, best round points, tries and position. Null for a race outside the season. |
 
-A stale chart sample could make the race story credit a penalty for a win against a lapped driver. The recap now compares actual non-retired finishers on the same lap and checks that penalties reverse their time order. The [browser check](../tools/race-report-check.mjs) sends scripted lap and service events to an eight-car grid and parses the actual downloaded file. This verifies UI and data flow. A natural multi-stop race, a hold in traffic and a full-distance comparison against independent logs still need observation.
+A stale chart sample could make the race story credit a penalty for a win against a lapped driver. The recap now compares actual non-retired finishers on the same lap and checks that penalties reverse their time order. A pit lane or a skipped cooldown could hide the driver’s line on the position chart. The timing chart now keeps classified drivers even while the rivals ignore them for collisions. The [browser check](../tools/race-report-check.mjs) sends scripted lap and service events to an eight-car grid and parses the actual downloaded file. This verifies UI and data flow. A natural multi-stop race, a hold in traffic and a full-distance comparison against independent logs still need observation.
 
 ## Next comparisons by driver task
 

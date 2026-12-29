@@ -30,6 +30,7 @@ export class RaceReport {
     this.pending = null;
     this.closed = false;
     this.frozenDecisions = null;
+    this.stoppedAtMs = null;
   }
 
   lap(race, sim, state, number, time, flag = false) {
@@ -57,12 +58,14 @@ export class RaceReport {
     // The order freezes now, even if a service ends while cars slow down.
     this.closed = true;
     this.frozenDecisions ??= decisions(race);
+    this.stoppedAtMs ??= ms(race.raceElapsedMs);
   }
 
   finish(race, rows, event, red, season) {
     this.closed = true;
     return {
       format: "apex-ai-race-v1", event, wet: race.wet, redFlag: Boolean(red), scheduledLaps: race.totalLaps,
+      stoppedAtMs: this.stoppedAtMs ?? null,
       laps: this.laps ?? [], services: this.services ?? [], interruptedService: this.pending ?? null,
       classification: rows.map(r => ({
         driver: r.isPlayer ? "player" : r.id, position: r.pos, grid: Number.isInteger(r.gridSlot) ? r.gridSlot + 1 : null,

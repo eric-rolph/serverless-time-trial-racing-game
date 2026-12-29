@@ -2666,7 +2666,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     audio.playTelemetryChime?.("pit_speeding");
     const pitLimitKmh = (ambience.userData.pitLane?.speedLimitMps ?? 22.2222) * 3.6;
     engineer.notifyPitSpeeding(speedKmh, performance.now() * 0.001, pitLimitKmh);
-    if (isLiveAiRace()) {
+    if (isLiveAiRace() && aiRace.phase === "racing") {
       aiPitSpeedingCount++;
       aiRace.stewards.add(aiRace, { reason: "pit_speed", text: "Too fast in the pit lane: 5 seconds added.", seconds: 5 });
       showLaunchPill("Too fast in the pit lane", `${Math.round(speedKmh)} km/h, 5 seconds added`, true, true);
@@ -4131,7 +4131,7 @@ function onAIRaceFinished(standings, red = false) {
     $("again").textContent = "Race again";
 
     const startSlot = (aiRace.playerGridSlot ?? 0) + 1;
-    screens.race(careerRaceResult(myRow, startSlot, carGivenUp));
+    screens.race(careerRaceResult(myRow, startSlot, carGivenUp), { quiet: solemn });
     // Top-3 Broadcast Podium Cards (team stripe + grid delta + FL pip)
     const podiumWrap = document.createElement("div");
     podiumWrap.className = "podiumCards";
@@ -4147,7 +4147,7 @@ function onAIRaceFinished(standings, red = false) {
       const dTxt = gDelta > 0 ? `▲${gDelta}` : gDelta < 0 ? `▼${-gDelta}` : "—";
       const isFl = flId && (r.isPlayer ? flId === "__player__" : r.id === flId);
       const gTxt = i === 0
-        ? (r.finishTimeMs ? fmtMs(r.finishTimeMs) : fmtMs(Math.round(aiRace.raceElapsedMs)))
+        ? (fmtMs(r.finishTimeMs ?? report.stoppedAtMs ?? Math.round(aiRace.raceElapsedMs)))
         : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       card.innerHTML = `<div class="pcTop"><span class="pcPos">P${r.pos}</span><span class="pcDelta ${dCls}">${dTxt}</span>${isFl ? '<span class="pcFl">Fastest lap</span>' : ""}</div><span class="pcName">${sanitizeName(r.name)}</span><span class="pcGap">${gTxt}</span>`;
       podiumWrap.appendChild(card);
@@ -4170,7 +4170,7 @@ function onAIRaceFinished(standings, red = false) {
       const bestTxt = r.bestLapMs ? fmtMs(r.bestLapMs) : "—";
       const penTag = r.penaltySec > 0 ? `<span class="penTag">+${r.penaltySec} s</span>` : "";
       const gapTxt = i === 0
-        ? (r.finishTimeMs ? fmtMs(r.finishTimeMs) : fmtMs(Math.round(aiRace.raceElapsedMs)))
+        ? (fmtMs(r.finishTimeMs ?? report.stoppedAtMs ?? Math.round(aiRace.raceElapsedMs)))
         : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}${isFl ? '<span class="flTag">Fastest lap</span>' : ""}${penTag}</td><td>P${gPos}${dHtml}</td><td${isFl ? ' class="flCell"' : ""}>${bestTxt}</td><td style="text-align:right">${gapTxt}</td></tr>`;
     }

@@ -47,6 +47,7 @@ it("preserves driver-side tyre order, two changes, time held in the box and the 
   expect(result.services.map(r => [r.before.compound, r.after.compound])).toEqual([["S","M"],["M","H"]]);
   expect(result.services[0]).toMatchObject({ lap: 2, workMs: 2420, holdMs: 450, before: { batteryPct: 64.72 } });
   expect(result.interruptedService).toBeNull();
+  expect(result.stoppedAtMs).toBeNull();
   expect(result.classification[0]).toMatchObject({ driver: "player", position: 2, grid: 5, stops: 2, penaltySec: 5 });
   expect(result.decisions[0]).toEqual({ driver: "player", seconds: 5, lap: 2, reason: "pit_speed", atMs: 78500 });
   expect(result.season).toMatchObject({ number: 4, round: 2, counted: false, bestRoundPoints: 25, position: 3, triesLeft: 0 });
@@ -62,6 +63,7 @@ it("keeps a red flag during a wet stop separate from completed services", () => 
   log.lap(race, sim, state, 1, 0);
   log.redFlag(race);
   decisions.push({ who: "player", seconds: 5, reason: "pit_speed" });
+  race.raceElapsedMs += 3000;
   log.redFlag(race);
   log.release(race, sim, state, { stoppedSeconds: 4, serviceDuration: 3 });
   log.lap(race, sim, state, 1, 64200);
@@ -70,6 +72,7 @@ it("keeps a red flag during a wet stop separate from completed services", () => 
   expect(r.services).toHaveLength(0);
   expect(r.interruptedService.before).toMatchObject({ compound: "W", tyreLifePct: { FL: null, FR: null, RL: null, RR: null } });
   expect(r.redFlag).toBe(true);
+  expect(r.stoppedAtMs).toBe(64350);
   expect(r.decisions).toHaveLength(1);
   log.reset();
   expect(log.finish(race, rows, "reset", false).decisions).toHaveLength(2);

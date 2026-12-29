@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 
 const target = process.argv[2], output = process.argv[3];
+const stopped = process.argv.includes("--red");
 assert.ok(/^\d+$/.test(target) || target === "--live");
 const base = target === "--live" ? "https://sttr-referee.ericrolph.workers.dev" : "http://127.0.0.1:" + target;
 const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio", "--renderer-process-limit=2",
@@ -31,7 +32,7 @@ try {
   await page.keyboard.press("q");
   await page.evaluate(() => __sttr.startAIRace());
   await page.waitForFunction(() => __sttr.info().started && __sttr.info().ticks > 40 && __sttr.info().countdownMs <= 0);
-  await page.evaluate(() => {
+  await page.evaluate(stop => {
     const {aiRace: race, pitMgr: pits} = __sttr;
     if (race.totalLaps !== 3 || race.cars.length !== 7) throw Error("need three laps and seven rivals");
     document.getElementById("name").value = "UNLISTED";
@@ -44,6 +45,13 @@ try {
       race.raceElapsedMs = time;
       const snap = { ...pits.snapshot(), nextCompound: code, serviceDuration: 2.6, stoppedSeconds: 2.9 };
       pits.onServiceStart(snap);
+      if (stop && lap === 3) {
+        if (!race.redFlag({ reason: "crash" })) throw Error("Red flag failed");
+        race.raceElapsedMs += 2900;
+        pits.onServiceComplete(snap);
+        race.endCooldown();
+        return;
+      }
       race.raceElapsedMs += 2900;
       pits.onServiceComplete(snap);
       if (lap === 2) {
@@ -58,7 +66,7 @@ try {
     race._playerLapsDone = 3;
     race._playerFlag(3, 71200);
     race.endCooldown();
-  });
+  }, stopped);
   const button = page.getByRole("button", { name: "Save race report" });
   await button.waitFor();
   await button.scrollIntoViewIfNeeded();
@@ -71,17 +79,36 @@ try {
   const report = JSON.parse(text);
   assert.equal(report.classification.length, 8);
   const driver = report.classification.find(x => x.driver === "player");
-  assert.equal(driver.stops, 2);
-  assert.equal(driver.penaltySec, 5);
-  assert.equal(driver.finishTimeMs, 211200);
-  assert.equal(driver.completedLaps, 3);
-  assert.doesNotMatch(await page.locator("#result").innerText(), /with penalties the win goes/);
-  assert.ok(report.decisions.some(d => d.driver === "player" && d.seconds === 5));
-  assert.deepEqual(report.laps.map(l => l.lapMs), [64500,75500,71200]);
-  assert.deepEqual(report.laps.map(l => l.compound), ["S","M","H"]);
-  assert.deepEqual(report.services.map(s => [s.lap, s.before.compound, s.after.compound, s.workMs, s.holdMs]),
-    [[2, "S", "M", 2600, 300], [3, "M", "H", 2600, 300]]);
-  assert.equal(report.interruptedService, null);
+  assert.equal(report.redFlag, stopped);
+  if (stopped) {
+    assert.equal(driver.stops, 1);
+    assert.equal(report.laps.length, 2);
+    assert.equal(report.services.length, 1);
+    assert.equal(report.interruptedService.lap, 3);
+    assert.equal(report.interruptedService.before.compound, "M");
+    assert.deepEqual(report.decisions.map(d => d.reason), ["pit_speed"]);
+    assert.equal(await page.locator("#result .podiumCards, #result .raceStory, #result .levelAdvice").count(), 0);
+    assert.doesNotMatch(await page.locator("#menu").innerText(), /Achievement:|you win|on the podium/i);
+    assert.equal(report.stoppedAtMs, 165000);
+    assert.match(await page.locator("#result").innerText(), /2:45\.000/);
+  } else {
+    const chart = page.locator("#result .raceStory svg");
+    assert.equal(await chart.locator("text.who.you").textContent(), "You");
+    assert.equal(await chart.locator("path.line.you").count(), 1);
+    assert.equal(await chart.locator("text.who").count(), report.classification.filter(c => !c.retired).length);
+    assert.equal(driver.stops, 2);
+    assert.equal(report.stoppedAtMs, null);
+    assert.equal(driver.penaltySec, 5);
+    assert.equal(driver.finishTimeMs, 211200);
+    assert.equal(driver.completedLaps, 3);
+    assert.doesNotMatch(await page.locator("#result").innerText(), /with penalties the win goes/);
+    assert.ok(report.decisions.some(d => d.driver === "player" && d.seconds === 5));
+    assert.deepEqual(report.laps.map(l => l.lapMs), [64500,75500,71200]);
+    assert.deepEqual(report.laps.map(l => l.compound), ["S","M","H"]);
+    assert.deepEqual(report.services.map(s => [s.lap, s.before.compound, s.after.compound, s.workMs, s.holdMs]),
+      [[2, "S", "M", 2600, 300], [3, "M", "H", 2600, 300]]);
+    assert.equal(report.interruptedService, null);
+  }
   assert.deepEqual(errors, []);
-  console.log("Downloaded", report.event, text.length, "characters, eight cars, three laps, two services, one penalty");
+  console.log("Downloaded", report.event, text.length, "characters, eight cars", stopped ? "stopped mid-service" : "three laps, two services, one penalty");
 } finally { await browser.close(); }

@@ -855,7 +855,7 @@ body[data-cam="chase"] #proxRadar {
 .raceStory .sc { fill: rgba(255,208,56,.16); }
 .raceStory text { fill: #a9b6c7; font: 600 11px/1 var(--mono); }
 .raceStory text.you { fill: #fff; }
-#result .levelAdvice { margin-top: 10px; }
+#result .levelAdvice { margin: 10px 10px 0 0; }
 #result .raceDownload { margin:10px 10px 0 0; min-height:42px }
 #result .stewardList { margin-top: 8px; font-size: 14px; }
 #result .stewardList summary { padding-block: 9px; cursor: pointer; font-weight: 700; }

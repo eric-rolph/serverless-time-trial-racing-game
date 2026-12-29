@@ -11,6 +11,7 @@ const MAX_EVENTS = 160;
 const nth = (n) => ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"][n] ?? `${n}th`;
 const times = (n, one, many = `${one}s`) => `${["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][n] ?? n} ${n === 1 ? one : many}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const playerDistance = r => r.playerFinishTimeMs != null ? 1e9 - r.playerFinishTimeMs : r.playerTotalDist;
 
 export class RaceStory {
   constructor(race) {
@@ -35,7 +36,7 @@ export class RaceStory {
 
   _entries() {
     const r = this.race, out = [];
-    if (!r._ghostPlayer) out.push({ id: PLAYER_ID, code: "You", d: r.playerFinishTimeMs != null ? 1e9 - r.playerFinishTimeMs : r.playerTotalDist, v: r.playerPrevSpeed, pit: r.playerInPits, gone: r.playerFinishTimeMs != null });
+    if (!r._ghostPlayer) out.push({ id: PLAYER_ID, code: "You", d: playerDistance(r), v: r.playerPrevSpeed, pit: r.playerInPits, gone: r.playerFinishTimeMs != null });
     for (const c of r.cars) if (!c.retired) out.push({ id: c.profile.id, code: c.profile.code, d: c.finished ? 1e9 - c.finishTimeMs : c.totalDist, v: c.v, pit: c.pitPhase !== "track", gone: c.finished });
     return out.sort((a, b) => b.d - a.d);
   }
@@ -57,7 +58,15 @@ export class RaceStory {
     const at = front.d / L, lap = Math.max(1, Math.floor(at) + 1), sc = r.sc?.on === true;
     if (now[0] === front && at < r.totalLaps) this._lead.set(front.id, (this._lead.get(front.id) ?? 0) + passed * front.v / L);
     if (at >= this._next) {
-      this.chart.push({ at: Math.min(at, r.totalLaps), ids: now.map((e) => e.id) });
+      const order = now.map(e => e.id);
+      // Cars ignore the player in the pit lane or while simulating the
+      // remaining finishers. The timing chart must still show their place.
+      if (r._ghostPlayer && !r.playerOut && !r.playerCarTaken && (!r._alone || r.playerFinishTimeMs != null)) {
+        const distance = playerDistance(r);
+        const behind = now.findIndex(e => e.d <= distance);
+        order.splice(behind < 0 ? order.length : behind, 0, PLAYER_ID);
+      }
+      this.chart.push({ at: Math.min(at, r.totalLaps), ids: order });
       this._next = (Math.floor(at * POINTS_PER_LAP) + 1) / POINTS_PER_LAP;
     }
     if (sc !== this._sc) {
