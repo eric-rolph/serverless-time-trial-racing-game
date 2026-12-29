@@ -107,7 +107,7 @@ const CATEGORY_COOLDOWNS = Object.freeze({
 const FOCUSED = Object.freeze({ emotion: "focused" }), CALMING = Object.freeze({ emotion: "reassuring" });
 const DEFAULT_COOLDOWN_SEC = 14.0;
 const GLOBAL_COOLDOWN_SEC = 8;
-const QUIET_SPAN_SEC = 45;      // within this time at most two calls that are not urgent
+const QUIET_SPAN_SEC = 45;      // at most two routine calls while driving
 const HOTTER_BY = 4;            // degrees by which tyres have to be hotter than at the last call before it is made again
 const HIGH_PRIO_HOLD_SEC = 2.4;
 const QUERY_DEBOUNCE_SEC = 0.30;
@@ -1031,7 +1031,12 @@ export class RaceEngineerDirector {
     this._catLastTime[category] = t;
     this._lastEmitTime = t;
     this._lastEmitPriority = prio;
-    if (prio < 3 && !bypassCooldown) { this._quietB = this._quietA; this._quietA = t; }
+    // The grid briefing still enforces spacing. Leave both in-race
+    // slots free for traffic and car advice after the lights go out.
+    if (prio < 3 && !bypassCooldown && category !== "grid_briefing") {
+      this._quietB = this._quietA;
+      this._quietA = t;
+    }
 
     const pan = (opts && Number.isFinite(opts.pan))
       ? clamp(opts.pan, -0.9, 0.9)

@@ -17,6 +17,26 @@ function feed(d, frame, { start = 0, hz = 50, seconds = 3 } = {}) {
 }
 
 describe("live tyre coaching", () => {
+  it("keeps the start briefing separate from the two moving calls and retains radio spacing", () => {
+    const d = engineer();
+    expect(d.emitExternal("You start first.", "engineer", 2, 0, { category: "grid_briefing" })).toBeTruthy();
+    expect(d.emit("clean_air", "Too soon", 1, 3)).toBeNull();
+    expect(d.emit("defend_behind", "Car closing", 2, 16)).toBeTruthy();
+    const calls = feed(d, { tireTempRL: 119, tireTempRR: 101 }, { start: 24, hz: 50 });
+    expect(calls.map(ev => ev.category)).toEqual(["tires_hot"]);
+    expect(calls[0].message).toMatch(/left rear/i);
+    expect(d.emit("clean_air", "Still busy", 1, 44)).toBeNull();
+    expect(d.emit("clean_air", "Room again", 1, 61)).toBeTruthy();
+  });
+
+  it("keeps in-race strategy messages in the ordinary 45 second budget", () => {
+    const d = engineer();
+    expect(d.emitExternal("Watch the gap.", "engineer", 2, 0)).toBeTruthy();
+    expect(d.emit("defend_behind", "Car closing", 2, 16)).toBeTruthy();
+    expect(feed(d, { tireTempRL: 119 }, { start: 24 })).toEqual([]);
+    expect(d.emit("car_right", "Car right", 5, 27)).toBeTruthy();
+  });
+
   it("names only the sustained hot tyre, even when the axle average looks normal", () => {
     for (const [field, name, id] of [
       ["tireTempFL", "left front", "fl"], ["tireTempFR", "right front", "fr"],
