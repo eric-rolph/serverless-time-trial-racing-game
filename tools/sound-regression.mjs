@@ -20,12 +20,12 @@ try {
   // with both the procedural fallback and the optional tool layer.
   for (const hz of [44100, 48000]) {
     const heard = new Set();
-    for (const [warm, repair, alternate] of [
-      [false, false], [false, true], [true, false], [true, true], [true, true, true],
+    for (const [warm, repair, alternate, variant] of [
+      [false, false], [false, true], [true, false], ...Array.from({ length: 8 }, (_, i) => [true, true, !!(i % 2), i]),
     ]) {
       const r = await page.evaluate(checkService, {
         hz, cabin: !repair || !!alternate, error: repair ? 2.06 : 0, damage: repair ? .99 : 0,
-        wait: repair && !alternate ? 1.15 : 0, warm, alternate,
+        wait: repair && !alternate ? 1.15 : 0, warm, alternate, variant,
       });
       assert.ok(r.mix.rms > .001 && Number.isFinite(r.mix.peak), "Missing tool bed");
       assert.ok(r.bytes <= 2 * 1024 * 1024 && (r.bytes > 0) === warm, "Unexpected service bank");

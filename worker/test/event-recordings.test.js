@@ -59,7 +59,7 @@ it("reconciles every race slice by ID, bank and sample interval", () => {
     ids.add(row.id);
   }
   expect(ids.size).toBe(310);
-  expect(rows.filter(r => r.route)).toHaveLength(451);
+  expect(rows.filter(r => r.route)).toHaveLength(606);
   expect(ids).toEqual(new Set(Object.values(EVENTS).flatMap(bank => Object.keys(bank.clips))));
 });
 
@@ -175,4 +175,21 @@ it("keeps ordinary wall hits procedural and drops duplicate or distant object tr
   e.object(crashStruct("sign"), "sign", .94, .8, null, true);
   e.bounce(false, .8, .1);
   expect([...seen]).toEqual(["s_sign_1"]);
+});
+
+it("keeps a pending bank across a camera cut while a full reset still cancels it", async () => {
+  const { e, ctx, files } = fixture();
+  e.watch(ctx.currentTime);
+  const request = e.banks.jobs.get("signals");
+  expect(request).toBeTruthy();
+  e.clear(false);
+  e.watch(ctx.currentTime + .5);
+  expect(e.banks.jobs.get("signals")).toBe(request);
+  expect(await request.result).toBeTruthy();
+  expect(files).toEqual(["/events/signals.mp3"]);
+  e.watch(ctx.currentTime + .8);
+  const drive = e.banks.jobs.get("drive");
+  e.clear();
+  expect(await drive.result).toBeNull();
+  expect(e.banks.jobs.size).toBe(0);
 });

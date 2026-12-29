@@ -6,26 +6,31 @@ Open **Setup → Sound → More → Sound library**. A separate page lets you se
 
 | Type | Available to preview | Direct race IDs |
 | --- | ---: | ---: |
-| Dialogue | 401 | 60 |
-| Single effects | 696 | 379 |
+| Dialogue | 401 | 180 |
+| Single effects | 696 | 414 |
 | Loops | 158 | 12 |
 | Sequences | 2 | 0 |
-| Total | 1,257 | 451 |
+| Total | 1,257 | 606 |
 
-The [CSV](../worker/public/listen/coverage.csv) covers every prepared ID. The last three fields before the preview bank describe the race edit. All offsets and lengths count frames at 48 kHz. A blank route means no direct mapping in the six gameplay catalogs. Some recordings contribute to edited cuts under other names. A mapping describes an eligible cue. The car state, listening position, event, preferences, network and voice priority determine what actually plays.
+The [CSV](../worker/public/listen/coverage.csv) covers every prepared ID. The last three fields before the preview bank describe the race edit. All offsets and lengths count frames at 48 kHz. A blank route means no direct mapping in the seven gameplay catalogs. Some recordings contribute to edited cuts under other names. A mapping describes an eligible cue. The car state, listening position, event, preferences, network and voice priority determine what actually plays.
 
 | System | Direct IDs | Additional edits | Trigger checks |
 | --- | ---: | ---: | --- |
 | [Radio](RACE-RADIO.md) | 49 | 0 | Race control, spotter, tyre advice, repair and strategy |
+| [Engineer reports and pit wall](RACE-RADIO.md) | 120 | 0 | Measured intervals, temperature, strategy, service and safety calls |
 | [Trackside](TRACKSIDE-AUDIO.md) | 35 | 0 | Crowds, booth, posts and passing cars |
 | [Surface](SURFACE-AUDIO.md) | 18 | 4 | Loaded wheels, kerbs, verges, runoff and water |
 | [Contact](CONTACT-AUDIO.md) | 18 | 32 | Material, location, force and sustained rubbing |
-| [Pit service](PIT-AUDIO.md) | 21 | 0 | Corner timing, drop, gun, wheel, nose and footsteps |
+| [Pit service](PIT-AUDIO.md) | 56 | 0 | Corner timing, drop, gun, wheel, nose and footsteps |
 | [Short event recordings](../worker/public/js/event-recordings.js) | 310 | 0 | Shift and brake edges, damage, struck objects, race signals and occupied stands |
+
+## Contextual additions
+
+Of the 806 previously unmapped entries, 120 now have radio uses and 35 add variations to existing service actions. The 651 remaining IDs consist of 221 dialogue clips, 282 individual effects, 146 loops and two sequences. Keep them available for audition. A warning without the matching rule, tool noise without a movement or a second motor loop at the wrong load gives the driver misleading feedback.
 
 ## Race events
 
-The 310 new IDs are alternate takes across 81 families. A driver will hear a subset in each race. Only the brief attack or reaction plays. The continuous engine, tyre and contact models keep following the simulation. The field mixer alternates its established responses with the new crowd edits at the selected stand.
+The 310 short event IDs are alternate takes across 81 families. A driver will hear a subset in each race. Only the brief attack or reaction plays. The continuous engine, tyre and contact models keep following the simulation. The field mixer alternates its established responses with the new crowd edits at the selected stand.
 
 | Bank | IDs | Example | Load condition |
 | --- | ---: | --- | --- |
@@ -46,6 +51,7 @@ Six original Signal Arcade music edits sit outside the 1,257. The opening, menu 
 
 ## Recheck
 
+- Run `node tools/advice-check.mjs` to check all 120 full and 76 compact recordings at 16 kHz and assemble three sample answers. `python tools/pack_advice.py` and `python tools/pack_service.py` regenerate these game edits from the local preview banks.
 - Run `node tools/event-check.mjs` to decode and render the new slices at 44.1, 48 and 96 kHz. The event fixture in `worker/test/event-recordings.test.js` exercises selection, per-wheel panning, budgets and late loads. The bundled race test traces real buffer starts separately.
 - Run `python tools/pack_events.py` to regenerate the six short banks from the preview library before rebuilding the coverage audit.
 - Run `node tools/audition-check.mjs PORT --all` against the practice build. It checks the shipped CSV and index, measures every decoded slice, and exercises the player on a narrow viewport. Use `--live` in place of the port for the published site. Omit `--all` for a small playback sample.

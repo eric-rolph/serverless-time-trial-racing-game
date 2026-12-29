@@ -2319,7 +2319,7 @@ function showRaceRadio(text, source = "", opts = null) {
   const isUrgent = opts?.urgency === "urgent"
     || code === "three_wide" || code === "yellow_ahead" || code === "yellow_flag"
     || code === "blue_flag" || code === "blue_flag_player" || code === "red_flag"
-    || code === "damage" || code === "damage_box"
+    || code === "damage" || code === "damage_box" || code === "wheel_lost"
     || code === "pit_speeding" || code === "unsafe_hold" || code === "jump_start";
   const isPurple = opts?.urgency === "purple" || code === "fastest_lap" || code === "purple"
     || code === "purple_sector" || code === "track_record";
@@ -2332,7 +2332,7 @@ function showRaceRadio(text, source = "", opts = null) {
   raceRadioPriority = priority;
   _radioRank = code === "red_flag" || code === "crash" ? 6.2 : isUrgent ? 5.5 : isSpotter ? 4.5 : 3;
   oneMessage.fresh("radio");
-  const holdMs = isSpotter ? 2600 : 4200;
+  const holdMs = isSpotter ? 2600 : Math.max(4200, Math.min(7600, (opts?.spokenSec || 0) * 1000 + 600));
   raceRadioUntilMs = now + (isSpotter ? 1800 : 1200);
   rrTextEl.textContent = text;
   const tagEl = raceRadioEl.querySelector(".rrTag");
@@ -2379,19 +2379,19 @@ const engineer = new RaceEngineerDirector({
   ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
-    let caption;
+    let caption, spokenSec;
     // The director owns one transmission (recording, tone or speech). The
     // caption must never trigger a second click or queue another warning.
     if (!audio.muted && !viewer && !raceReplayViewer && (!engineer.still || ev.preview)) {
       if (engineer.voiceEnabled) {
-        engineer.speakCue(msg, ev.priority, ev, id => { caption = recordedCaption(id); });
+        engineer.speakCue(msg, ev.priority, ev, (id, seconds) => { caption = recordedCaption(id); spokenSec = seconds; });
       } else if (voiceClips.mode === "text") {
         const cue = voiceClips.select(ev);
         if (cue?.tone) voiceClips.play(cue.tone, ev.pan);
       }
     }
     showRaceRadio(caption?.text ?? msg, caption?.source ?? src, {
-      code: ev.code,
+      code: ev.code, spokenSec,
       priority: ev.priority,
       pan: ev.pan,
       suppressAudioClick: true,
@@ -2696,7 +2696,9 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     syncPitBox3D(true, true, false, 0, pitMgr.getCornerProgress?.(), pitComp, snap);
     const pitInMsg = PIT_IN_LINES[_pitInLineIdx];
     _pitInLineIdx = (_pitInLineIdx + 1) % PIT_IN_LINES.length;
-    engineer.emitExternal?.(pitInMsg, "pit-crew", ENGINEER_PRIORITY.PIT, performance.now() * 0.001, { code: "pit_in", bypassCooldown: true });
+    engineer.emitExternal?.(pitInMsg, "pit-crew", ENGINEER_PRIORITY.PIT, performance.now() * 0.001, {
+      code: "pit_in", bypassCooldown: true, words: snap.wingSwapActive ? ["v_chief_nose"] : null,
+    });
     crowdLife?.notify?.("pit_stop_start");
   },
   onServiceComplete: (snap) => {
@@ -2724,7 +2726,8 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
     for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setCompound?.(nextCompFull);
     if (isLiveAiRace()) aiRace.recordPlayerPitStop?.(nextComp);
     syncPitMfdUI();
-    const engEv = engineer.notifyPitComplete(snap, performance.now() * 0.001);
+    const busyExit = !!(pitExit && isLiveAiRace() && pitExit.live(curr, true, aiRace.cars));
+    const engEv = engineer.notifyPitComplete(snap, performance.now() * 0.001, busyExit);
     if (!engEv && !snap.unsafeReleaseHold && snap.state === "released") {
       const goSet = PIT_GO_LINES[nextComp] || PIT_GO_LINES.M;
       const goMsg = goSet[_pitGoLineIdx % goSet.length];
@@ -3473,11 +3476,16 @@ function queryEngineer(topic = "gap", boxOverride = undefined) {
     return engineer.query(topic, gaps, performance.now() * 0.001);
   }
   updatePitRejoinEstimate(performance.now(), true);
-  const fAvg = 0.5 * ((_carTireTemps[0] || 80) + (_carTireTemps[1] || 80));
-  const rAvg = 0.5 * ((_carTireTemps[2] || 80) + (_carTireTemps[3] || 80));
+  const fAvg = 0.5 * (_carTireTemps[0] + _carTireTemps[1]);
+  const rAvg = 0.5 * (_carTireTemps[2] + _carTireTemps[3]);
   _radioQueryCtx.playerPos = _engTel.playerPos;
   _radioQueryCtx.frontTireTemp = fAvg;
   _radioQueryCtx.rearTireTemp = rAvg;
+  // Simulation order is FR, FL, RR, RL.
+  _radioQueryCtx.tireTempFL = _carTireTemps[1];
+  _radioQueryCtx.tireTempFR = _carTireTemps[0];
+  _radioQueryCtx.tireTempRL = _carTireTemps[3];
+  _radioQueryCtx.tireTempRR = _carTireTemps[2];
   // Fitted tyre wear persists when the car stops and its vibration falls silent.
   _radioQueryCtx.flatSpots = started && !viewer && !raceReplayViewer && wheelContact.tick === curr.tick
     ? wheelContact.flat : null;
@@ -8699,6 +8707,8 @@ function localCrushDir(prevS, currS) {
 function notifyDetachedWheels(prevMask, nextMask, currS) {
   const newWheelBits = ((nextMask & ~prevMask) >>> 0) & (0xf << 10);
   if (newWheelBits === 0) return;
+  if (started && !viewer && !raceReplayViewer && !carGivenUp && !after.out.red && currS.speed > 3)
+    engineer.notifyWheelLoss(newWheelBits, performance.now() * .001);
   for (let w = 0; w < 4; w++) {
     if ((newWheelBits & (1 << (10 + w))) === 0) continue;
     const wm = wheelMeshes[w];
@@ -11925,6 +11935,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.behindCode = behindCodeNow;
     _engTel.playerPos = racePosNow ?? 0;
     _engTel.drsEligible = Boolean(isLiveAiRace() && aiRace.playerDrsEligible);
+    _engTel.drsActive = drsActive;
     _engTel.nextDrsM = isLiveAiRace() ? aiRace.playerNextDrsM : 0;
     _engTel.totalLaps = isLiveAiRace() ? aiRace.totalLaps : 0;
     _engTel.raceElapsedSec = isLiveAiRace() ? (aiRace.raceElapsedMs * 0.001) : (ticks.length * DT_MS * 0.001);

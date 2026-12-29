@@ -1,6 +1,6 @@
 // Measure the actual pit-stop events without driving a car or playing
 // anything through the host machine's output.
-export async function checkService({ hz, cabin, error, damage, wait, warm, alternate = false }) {
+export async function checkService({ hz, cabin, error, damage, wait, warm, alternate = false, variant = 0 }) {
   const { EngineAudio } = await import("/js/audio.js");
   const { PitLaneManager } = await import("/js/pit-lane.js");
   const { PitCrew } = await import("/js/pit-crew.js");
@@ -44,7 +44,10 @@ export async function checkService({ hz, cabin, error, damage, wait, warm, alter
       tools.audio.trackside.unlocked = true;
       if (!await tools.approach(true)) throw Error("Service bank missing");
     }
-    if (alternate) Object.assign(tools.next, { detach: 1, seat: 1, fasten: 1 });
+    // Simulate the rotation at a later visit without changing the timing.
+    const n = variant % 4;
+    Object.assign(tools.next, { up: n, rear: n, down: variant % 8, detach: n, seat: n,
+      fasten: variant % 8, open: 4 * variant % 6, lock: 4 * variant % 6 });
     const hit = tools.hit.bind(tools);
     tools.hit = function (type, k, cockpit, at, ...args) {
       const ok = hit(type, k, cockpit, at, ...args);

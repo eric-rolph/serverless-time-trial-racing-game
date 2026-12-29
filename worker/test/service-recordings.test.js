@@ -26,12 +26,18 @@ function fixture() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("service recordings", () => {
-  it("keeps the 21 tool cuts within the transfer, decode and guard budgets", () => {
+  it("keeps the 56 tool cuts within the transfer, decode and guard budgets", () => {
     const { frames, bytes, clips } = SERVICE.service;
     expect(readFileSync(new URL("../public/pit/service.mp3", import.meta.url))).toHaveLength(bytes);
     expect(bytes).toBeLessThanOrEqual(144 * 1024);
     expect(frames * 8).toBeLessThanOrEqual(2 * 1024 * 1024);
-    expect(Object.keys(clips)).toHaveLength(21);
+    expect(Object.keys(clips)).toHaveLength(56);
+    expect(frames * 2 * 8).toBeLessThanOrEqual(4 * 1024 * 1024);
+    const library = JSON.parse(readFileSync(new URL("../public/listen/catalog.json", import.meta.url), "utf8"));
+    const sources = new Map(library.filter(x => x.kind === "Shots" && x.group === "Pit").map(x => [x.id, x]));
+    for (const [id, [, count]] of Object.entries(clips)) {
+      expect(sources.get(id)?.frames).toBeGreaterThanOrEqual(count);
+    }
     let cursor = 0;
     for (const [first, length] of Object.values(clips)) {
       expect(first - cursor).toBeGreaterThanOrEqual(1536);
@@ -39,6 +45,63 @@ describe("service recordings", () => {
       cursor = first + length;
     }
     expect(frames - cursor).toBeGreaterThanOrEqual(1536);
+  });
+
+  it.each([96000, 176400, 192000])("decodes once at 48 kHz on a %i Hz device and keeps the live clock", async rate => {
+    const { service, audio, ctx, get } = fixture();
+    ctx.sampleRate = rate;
+    const { frames } = SERVICE.service;
+    const decode = vi.fn(async () => ({
+      numberOfChannels: 2, sampleRate: 48000, length: frames, duration: frames / 48000,
+    }));
+    const make = vi.fn();
+    vi.stubGlobal("OfflineAudioContext", class {
+      constructor(channels, size, hz) {
+        make(channels, size, hz);
+        this.sampleRate = hz;
+        this.decodeAudioData = decode;
+      }
+    });
+    await service.approach(true);
+    await service.prepare();
+    expect(make).toHaveBeenCalledExactlyOnceWith(2, 1, 48000);
+    expect(decode).toHaveBeenCalledOnce();
+    expect(ctx.decodeAudioData).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledOnce();
+    expect(service.banks.bytes).toBe(frames * 8);
+    expect(service.banks.ctx).toBe(ctx);
+    ctx.currentTime = 17;
+    expect(service.hit("up", 0, true, 17.04, 0)).toBe(true);
+    expect(service.voices[0].source.start.mock.calls[0][0]).toBeCloseTo(17.04, 6);
+    audio.muted = true;
+    service.sync();
+    expect(service.banks).toBeNull();
+    expect(service.voices).toHaveLength(0);
+  });
+
+  it.each([176400, 192000])("falls back without downloading if %i Hz will exceed the cache", async rate => {
+    const { service, ctx, get } = fixture();
+    ctx.sampleRate = rate;
+    for (const impl of [undefined, class { constructor() { throw Error("Unavailable"); } },
+      class { sampleRate = rate; decodeAudioData = vi.fn(); }]) {
+      vi.stubGlobal("OfflineAudioContext", impl);
+      service.approach(false);
+      await service.approach(true);
+      expect(get).not.toHaveBeenCalled();
+      expect(ctx.decodeAudioData).not.toHaveBeenCalled();
+      expect(service.hit("open", 0, false, 1, 0)).toBe(false);
+    }
+  });
+
+  it("retains a bounded native fallback at 96 kHz", async () => {
+    const { service, ctx } = fixture();
+    ctx.sampleRate = 96000;
+    vi.stubGlobal("OfflineAudioContext", undefined);
+    const { frames } = SERVICE.service;
+    ctx.decodeAudioData.mockResolvedValue({ numberOfChannels: 2, length: 2 * frames, duration: frames / 48000 });
+    await service.approach(true);
+    expect(service.banks.bytes).toBe(frames * 16);
+    expect(service.hit("down", 0, true, 1, 0)).toBe(true);
   });
 
   it("leaves optional banks cold away from service, before consent, in menus and on metered data", async () => {
@@ -105,12 +168,55 @@ describe("service recordings", () => {
     expect(service.banks.bytes).toBeGreaterThan(0);
   });
 
+  it("uses a single distinct recording per wheel even where all four start together", async () => {
+    const { service, ctx } = fixture();
+    await service.approach(true);
+    for (let stop = 0; stop < 3; ++stop) {
+      for (const [name, family] of [["open", /^s_(gunoff_[1-4]|socket_[12])$/],
+        ["pull", /^s_wheeloff_/], ["fit", /^s_wheelon_/], ["lock", /^s_(gunon_[1-4]|socket_[34])$/]]) {
+        const t = ctx.currentTime + .08;
+        for (let k = 0; k < 4; ++k) {
+          expect(service.hit(name, k, true, t, 0, 1, .22)).toBe(true);
+          const voice = service.voices.at(-1);
+          expect(voice.id).toMatch(family);
+          expect(voice.source.start).toHaveBeenCalledOnce();
+          expect(voice.source.start.mock.calls[0][0]).toBeCloseTo(t);
+        }
+        expect(service.voices).toHaveLength(4);
+        expect(new Set(service.voices.map(v => v.id)).size).toBe(4);
+        ctx.currentTime += .4;
+      }
+    }
+  });
+
+  it("alternates jack contact with the timed nitrogen vent without adding another release", async () => {
+    const { service, ctx } = fixture();
+    await service.approach(true);
+    const seen = new Set();
+    for (let i = 0; i < 8; ++i) {
+      const drop = ctx.currentTime + .055;
+      expect(service.hit("down", 0, false, drop, 0)).toBe(true);
+      expect(service.voices).toHaveLength(1);
+      const voice = service.voices[0];
+      expect(voice.id).toMatch(/^s_(jackdrop|airout)_[1-4]$/);
+      const vent = voice.id.startsWith("s_airout_");
+      const start = drop + (vent ? .025 : 0);
+      expect(voice.source.start.mock.calls[0][0]).toBeCloseTo(start, 6);
+      expect(voice.first).toBeCloseTo(start, 6);
+      expect(voice.end).toBeCloseTo(start + SERVICE.service.clips[voice.id][1] / (48000 * .996), 6);
+      seen.add(voice.id);
+      ctx.currentTime += 1;
+    }
+    expect(seen.size).toBe(8);
+  });
+
   it("plays every take with bounded overlap and clears the scheduled gun on pause", async () => {
     const { service, ctx, audio } = fixture();
     await service.approach(true);
     const seen = new Set();
     for (const name of ["up", "rear", "down", "open", "pull", "fit", "lock", "detach", "step", "seat", "fasten"]) {
-      for (let n = 0; n < 4; ++n) {
+      for (let i = 0; i < 8; ++i) {
+        const n = i % 4;
         const pan = service.place(n, true, null, .7);
         expect(pan).toBe(n % 2 ? .7 : -.7);
         expect(service.hit(name, n, true, ctx.currentTime, pan, 1, .18)).toBe(true);
