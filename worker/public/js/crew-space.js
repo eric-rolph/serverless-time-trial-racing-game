@@ -1060,6 +1060,14 @@ function forearm(P, side, x, y, z, yaw, s, out) {
   rotX(F1, -P[o + 2]);
 }
 
+// Apply wrist roll and flex after the elbow, in the same order as the skin.
+export function wristFrame(p, P, side, grip, out) {
+  forearm(P, side, p.x, p.y, p.z, p.yaw, p.scale, out);
+  move(F1, 0, -0.235, 0);
+  rotY(F1, -side * grip[0]); rotZ(F1, side * grip[1]);
+  copy(out, F1);
+}
+
 // Contact points follow the joints of the detailed glove in crew-figures.
 function fingerPoint(out, at, x, y) {
   for (let k = 0; k < 3; k++) out[at + k] = F1[9 + k] + x * F1[k] + y * F1[3 + k];

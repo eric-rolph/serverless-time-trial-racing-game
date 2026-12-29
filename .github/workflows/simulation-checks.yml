@@ -14,6 +14,7 @@ on:
       - tools/rescue-grips.mjs
       - tools/assisted-exit.mjs
       - tools/helmet-contact.mjs
+      - tools/helmet-mesh.mjs
       - tools/stretcher-check.mjs
       - worker/public/models/f1_helmet.glb
       - tools/setup-sensitivity.mjs
@@ -148,7 +149,7 @@ jobs:
                   cases+=(browsers grid) ;;
                 tools/crew_clip.mjs|worker/public/js/rescue.js|worker/public/js/crew-space.js|worker/public/js/crowd-life.js|worker/public/js/gait.js)
                   cases+=(crew feet-0 feet-1 gloves gloves-extra) ;;
-                tools/helmet-contact.mjs|tools/stretcher-check.mjs|worker/public/models/f1_helmet.glb)
+                tools/helmet-contact.mjs|tools/helmet-mesh.mjs|tools/stretcher-check.mjs|worker/public/models/f1_helmet.glb)
                   cases+=(gloves gloves-extra) ;;
                 tools/rescue-grips.mjs|tools/medic_clip.mjs|tools/assisted-exit.mjs|tools/driver-exit.mjs|tools/ambulance-check.mjs|worker/public/js/driver-scene.js|worker/public/js/rescue-medical.js|worker/public/js/medical-*.js)
                   cases+=(people assist gloves gloves-extra medical-0 medical-1) ;;
