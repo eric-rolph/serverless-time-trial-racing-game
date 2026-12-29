@@ -2932,7 +2932,9 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom .netStarts { display:flex; flex-wrap:wrap; gap:8px; margin:3px 0 16px }
 #onlineRoom .netStarts button { flex:1 0 auto; margin:0; min-height:44px; padding-inline:14px; white-space:nowrap }
 #onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
-#onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
+#onlineRoom .netCode button { align-self:stretch; min-width:78px; font-size:16px }
+#onlineRoom .netCode button:not(.primary) { color:var(--accent) }
+#onlineRoom .netCode button.primary { color:white; background:#c9281d }
 #onlineRoom #onlineRelay { margin-top:10px }
 #onlineRoom #onlineRelay summary { padding:10px 0; cursor:pointer; font-weight:600 }
 #onlineRoom #onlineTicket { flex:1; min-width:0; height:44px; padding:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px }
@@ -2978,6 +2980,7 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 #onlineRoom[data-preview] #onlineRelay { display:none }
 #onlineRoom[data-preview] #onlineRoomJoin { flex:auto }
 #onlineRoom[data-preview] .netRoomActions { margin:4px 0 0 }
+#onlineRoom[data-preview] .netTrack { gap:4px; font-size:14px }
 #onlineRoomBar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; margin:6px 0 10px; border-radius:6px; background:rgba(89,225,214,.09); border:1px solid rgba(89,225,214,.32) }
 #onlineRoomBar[hidden] { display:none }
 .netCodeBadge { font:600 13px var(--mono); color:var(--muted); letter-spacing:.08em }

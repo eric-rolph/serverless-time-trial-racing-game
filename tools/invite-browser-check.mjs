@@ -87,6 +87,8 @@ try {
     await host.screenshot({ path:join(out,"failed.png") });
     throw error;
   }
+  // The encoder must stay off the initial loading path.
+  assert.equal(await host.evaluate(() => performance.getEntriesByType("resource").some(r => r.name.includes("invite-qr-"))), false);
   const code = await h("CodeOut").textContent();
   assert.match(code, /^[2-9A-HJ-NP-Z]{6}$/);
   const url = INVITE_ORIGIN + "/?room=" + code;
@@ -111,6 +113,15 @@ try {
   assert.equal(await g("Title").textContent(), "Room invitation");
   assert.equal(await guest.evaluate(() => window.inviteTest.opens), 0);
   assert.equal(await h("Seats").locator(".netSeatRow").count(), 1);
+  const contrast = await g("RoomJoin").evaluate(button => {
+    const light = rgb => rgb.match(/\d+/g).slice(0, 3).map(n => Number(n) / 255)
+      .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+    const style = getComputedStyle(button);
+    return (light(style.color) + 0.05) / (light(style.backgroundColor) + 0.05);
+  });
+  console.log("Join contrast", contrast.toFixed(2));
+  assert.ok(contrast >= 4.5);
   await guest.screenshot({path:join(out,"preview.png")});
   await g("DriverName").fill("Guest");
   await g("RoomJoin").click();
