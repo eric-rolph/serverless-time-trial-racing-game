@@ -65,7 +65,9 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   const clearCodes = () => { out.value = input.value = ticket.value = ""; };
   let log = null, reviewing = false, reader = null, markTimer;
   function files() {
-    el("Files").hidden = busy || preparing || !!link && !link.closed && race?.phase !== "done";
+    // Saved reviews belong to direct duels. A room host can start a
+    // rematch while the result is pinned, even if we never chose Ready.
+    el("Files").hidden = !!race?.isMulti || busy || preparing || !!link && !link.closed && race?.phase !== "done";
     const local = !!race?.practice;
     el("Download").hidden = el("Forget").hidden = local || !log;
     el("Import").hidden = local;
@@ -91,7 +93,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     files();
   }
   async function review(file, transferred) {
-    if (reader || reviewing || !box.open || el("Files").hidden) return;
+    if (race?.isMulti || reader || reviewing || !box.open || el("Files").hidden) return;
     const job = reader = new AbortController();
     controls();
     status("Checking replay…");
@@ -210,10 +212,13 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   }
   function failed(reason) {
     clearDuel();
-    if (race?.phase === "done") {
-      // An already agreed finish survives the other driver leaving.
+    const result = race?.phase === "done" ? race.result : pinned && race?.phase === "lobby" ? finished : null;
+    if (result) {
+      // An already agreed finish survives the other driver leaving,
+      // even after a peer has opened the next lobby in the background.
       ready.hidden = true;
-      status(race.result.reason + " · " + (race.result.tick / 400).toFixed(3) + " s · Rival left");
+      const note = race.isMulti ? "Room disconnected" : "Rival left";
+      status(result.reason + " · " + (result.tick / 400).toFixed(3) + " s · " + note);
       return;
     }
     if (race && race.phase !== "void") return race.fail(reason);
@@ -262,7 +267,6 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       state.className = "netSeatTag";
       if (r.result) {
         if (s.won) { state.textContent = "Winner"; state.classList.add("win"); }
-        else if (s.out) { state.textContent = "Out"; state.classList.add("out"); }
         else if (s.finished && r.result.reason === "Dead heat") state.textContent = "Tie";
         else if (s.finished && winTick > 0 && s.finishTick >= winTick) { state.textContent = "+" + ((s.finishTick - winTick) / 400).toFixed(3) + " s"; }
         else if (Number.isFinite(s.progress) && s.progress > 0) { state.textContent = Math.min(99, Math.floor((s.progress / targetLaps) * 100)) + "%"; }
@@ -363,7 +367,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
           };
           if (!finish(r, reveal)) reveal();
         }
-        status(reason + (r.desyncTick != null ? " · Desync at tick " + r.desyncTick : ""));
+        if (link?.closed) failed("Room disconnected.");
+        else status(reason + (r.desyncTick != null ? " · Desync at tick " + r.desyncTick : ""));
       } else {
         status(r.localReady ? "Waiting for other drivers…" : isHost
           ? "Share the room and let in drivers you recognize." : "Choose Ready when you’re set to race.");
@@ -587,8 +592,18 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       change,
       sample,
     });
+    // The last ordered group can be waiting for a paint when a socket
+    // closes. It is already here. A rejoin is unavailable after "end".
+    function keepFinish() {
+      const onResults = r.phase === "done" || (pinned && r.phase === "lobby");
+      if (!onResults && !r.terminal) return false;
+      r.nextGrid = null;
+      link.close();
+      if (onResults) failed("Room disconnected.");
+      return true;
+    }
     function dial(isRejoin) {
-      if (closedByUser || race !== r) return;
+      if (closedByUser || race !== r || keepFinish()) return;
       try {
         socket = new WebSocket(wsBase + "/api/room/" + clean + (isRejoin ? "?rejoin=1" : ""));
         socket.binaryType = "arraybuffer";
@@ -597,7 +612,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
         return failed("Could not open room connection.");
       }
       socket.onopen = () => {
-        if (race !== r) return;
+        if (closedByUser || race !== r || keepFinish()) return;
         if (isRejoin && (r.phase === "live" || r.phase === "lights") && r.rejoinToken) r.rejoin();
         else {
           r.open(create);
@@ -625,7 +640,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       };
       socket.onerror = () => { /* onclose handles reconnect/fail */ };
       socket.onclose = () => {
-        if (closedByUser || race !== r || r.phase === "done" || r.phase === "void") return;
+        if (closedByUser || race !== r || r.phase === "void" || keepFinish()) return;
         const recoverable = (r.phase === "lobby") || (r.rejoinToken && (r.phase === "lights" || r.phase === "live"));
         if (recoverable && reconnectAttempt < RECONNECT_DELAYS_MS.length) {
           const delay = RECONNECT_DELAYS_MS[reconnectAttempt++];
