@@ -114,6 +114,7 @@ import { groundOutline } from "./crew-space.js";
 import { CampLife } from "./camp-life.js";
 import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { RaceReport } from "./race-report.js";
+import { launchTrigger, reacted, reactionRating, standingStartSummary } from "./standing-start.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
@@ -2134,14 +2135,10 @@ let launchPillTimer = 0;
 let launchPillHideTimer = 0;
 let checkeredCooldownTimer = 0;
 let checkeredPendingOpen = null;
-let lightsOutPerfMs = 0;
 let lightsOutTick = 0;
 let launchArmed = false;
 let launchReactionMs = null;
-let launchZeroTo100Ms = null;
-let launchWasOptimalRpm = false;
-let launchHadBrakeAtGo = false;
-let launchHadGasAtGo = false;
+let gridTrigger = null;
 let gridHeldBrakeDuringBuild = false;
 let gridNoBrakeGasMs = 0;
 let gridEarlyClutchRelease = false;
@@ -2271,6 +2268,27 @@ function hideLaunchPill() {
   launchPillEl.hidden = true;
   if (lpRtEl) lpRtEl.textContent = "";
   if (lpSplitEl) lpSplitEl.textContent = "";
+}
+
+// Use the first matching input tick after green. Wall-clock stalls, pause
+// time and frame batching should not change the rating of a recorded input.
+function observeLaunch(raw, speed) {
+  const elapsed = (ticks.length - lightsOutTick) * DT_MS;
+  if (elapsed > 10000) { launchArmed = false; return; }
+  const first = launchReactionMs == null && !aiJumpStartFlagged && reacted(gridTrigger, raw);
+  if (first) launchReactionMs = elapsed;
+  const reached = speed * 3.6 >= 100;
+  if (!first && !reached) return;
+  const split = reached ? 'Green to 100 km/h ' + (elapsed / 1000).toFixed(2) + ' s' : '';
+  if (aiJumpStartFlagged) {
+    showLaunchPill("Jump start, 2 seconds added", split, true, true);
+  } else if (launchReactionMs != null) {
+    const time = (launchReactionMs / 1000).toFixed(3);
+    showLaunchPill("Reaction " + time + " s, " + reactionRating(launchReactionMs), split, launchReactionMs >= 420);
+  } else {
+    showLaunchPill("Start", split);
+  }
+  if (reached) launchArmed = false;
 }
 
 function showLaunchPill(rtText, splitText = "", isSlow = false, isPenalty = false) {
@@ -4199,6 +4217,18 @@ function onAIRaceFinished(standings, red = false) {
     if (told.length) story.append(Object.assign(document.createElement("h3"), { textContent: "The race" }), ...told.map((s) => Object.assign(document.createElement("p"), { textContent: s })));
     if (told.length && aiRace.story.chart.length > 4) story.insertAdjacentHTML("beforeend", aiRace.story.svg(rows, (r) => r.hexCss || "#59e1d6"));
     $("result").append(tbl, strip);
+    const start = solemn ? null : standingStartSummary(report.start);
+    if (start) {
+      const detail = document.createElement("details");
+      detail.className = "standingStart";
+      const title = document.createElement("summary"), times = document.createElement("p");
+      title.textContent = start.heading;
+      times.textContent = start.detail;
+      const criteria = document.createElement("small");
+      criteria.textContent = start.criteria;
+      detail.append(title, times, criteria);
+      $("result").append(detail);
+    }
     const incidents = raceReplayRec.results(aiRace.stewards.list(), aiRace.cars);
     if (incidents.length) $("result").append(incidentList(incidents, (row) => openRaceReplay(null, row)));
     if (told.length) $("result").append(story);
@@ -4640,14 +4670,10 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   prevFlHolderKey = null;
   raceLapStartTicks = 0;
   currentCountdownLit = 0;
-  lightsOutPerfMs = 0;
   lightsOutTick = 0;
   launchArmed = false;
   launchReactionMs = null;
-  launchZeroTo100Ms = null;
-  launchWasOptimalRpm = false;
-  launchHadBrakeAtGo = false;
-  launchHadGasAtGo = false;
+  gridTrigger = null;
   gridHeldBrakeDuringBuild = false;
   gridNoBrakeGasMs = 0;
   gridEarlyClutchRelease = false;
@@ -9066,20 +9092,16 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         : launchInWindow ? 1.25
           : (gridLaunchRpm >= 3200 && gridLaunchRpm <= 6500 ? 0.92 : 0.65);
       if (!drill) {
-        lightsOutPerfMs = performance.now();
         lightsOutTick = ticks.length;
         launchArmed = true;
         launchReactionMs = null;
-        launchZeroTo100Ms = null;
-        launchWasOptimalRpm = launchInWindow;
-        launchHadBrakeAtGo = lastBrake > 0.15 || lastHandbrake;
-        launchHadGasAtGo = lastThrottle > 0.35;
+        gridTrigger = launchTrigger(lastThrottle, lastBrake, lastHandbrake);
       }
       if (isLiveAiRace()) {
         aiRace.goGreen();
+        if (gridTrigger === "early") aiJumpStartFlagged = true;
         if (aiJumpStartFlagged) {
           aiRace.stewards.add(aiRace, { reason: "jump_start", text: "Jump start: 2 seconds added.", seconds: 2 });
-          launchReactionMs = -1;
           audio.playTelemetryChime?.("pit_speeding");
           showLaunchPill("Jump start", "2 seconds added", true, true);
           engineer.emit("jump_start", nextJumpStartLine(), ENGINEER_PRIORITY.CRITICAL, performance.now() * 0.001);
@@ -9169,40 +9191,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         ticks.push(own);
         audioRotors.observe(curr, sim, own, DT_MS * .001, (sim.wet ?? wet) ? 1 : 0, runCar?.bias ?? 0);
         if (curr.speed > lapTopSpeedMps) lapTopSpeedMps = curr.speed;
-        if (launchArmed) {
-          const nowPerf = performance.now();
-          const sinceGoSimMs = Math.max(0, (ticks.length - lightsOutTick) * DT_MS);
-          const sinceGoWall = Math.max(0, nowPerf - lightsOutPerfMs);
-          const sinceGoRt = (sinceGoSimMs > 0 && sinceGoWall < sinceGoSimMs * 0.5)
-            ? sinceGoSimMs
-            : Math.min(sinceGoWall, sinceGoSimMs + 50);
-          if (launchReactionMs === null) {
-            if (launchHadBrakeAtGo) {
-              if (raw.brake < 0.15 && !raw.handbrake && raw.throttle > 0.25) {
-                launchReactionMs = Math.max(40, Math.round(sinceGoRt));
-                const rating = launchReactionMs < 240 ? "very quick" : launchWasOptimalRpm ? "perfect revs" : launchReactionMs < 420 ? "good" : "slow";
-                showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
-              }
-            } else if (!launchHadGasAtGo && raw.throttle > 0.30) {
-              launchReactionMs = Math.max(40, Math.round(sinceGoRt));
-              const rating = launchReactionMs < 240 ? "very quick" : launchReactionMs < 420 ? "good" : "slow";
-              showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
-            } else if (launchHadGasAtGo && !launchHadBrakeAtGo) {
-              launchReactionMs = -2;
-            }
-          } else if (launchZeroTo100Ms === null && curr.speed >= 27.7778) {
-            launchZeroTo100Ms = Math.round(sinceGoSimMs);
-            if (launchReactionMs > 0) {
-              const rating = launchReactionMs < 240 ? "very quick" : launchWasOptimalRpm ? "perfect revs" : launchReactionMs < 420 ? "good" : "slow";
-              showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, launchReactionMs >= 420);
-            } else {
-              showLaunchPill("Start", `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, false);
-            }
-            launchArmed = false;
-          } else if (sinceGoSimMs > 10000) {
-            launchArmed = false;
-          }
-        }
+        if (launchArmed) observeLaunch(raw, curr.speed);
         let subBumpstopNow = 0;
         {
           const gNow = sim.gear?.() ?? prevSubGear;
@@ -9345,69 +9334,8 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     if (told) tellLap(told);
     if (curr.speed > lapTopSpeedMps) lapTopSpeedMps = curr.speed;
     if (launchArmed && !drill) {
-      const nowPerf = performance.now();
-      const sinceGoSimMs = Math.max(0, (ticks.length - lightsOutTick) * DT_MS);
-      const sinceGoWall = Math.max(0, nowPerf - lightsOutPerfMs);
-      // Deterministic sim-time guard: when advance() steps faster than wall clock (or stalls), keep RT physical
-      const sinceGoRt = (sinceGoSimMs > 0 && sinceGoWall < sinceGoSimMs * 0.5)
-        ? sinceGoSimMs
-        : Math.min(sinceGoWall, sinceGoSimMs + 50);
-      if (launchReactionMs === null) {
-        if (launchHadBrakeAtGo) {
-          // Genuine brake/clutch release AFTER Lights Out
-          if (raw.brake < 0.15 && !raw.handbrake && raw.throttle > 0.25) {
-            launchReactionMs = Math.max(40, Math.round(sinceGoRt));
-            const rating = launchReactionMs < 240
-              ? "very quick"
-              : launchWasOptimalRpm
-                ? "perfect revs"
-                : launchReactionMs < 420 ? "good" : "slow";
-            showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
-          }
-        } else if (!launchHadGasAtGo) {
-          // Genuine throttle press AFTER Lights Out
-          if (raw.throttle > 0.30) {
-            launchReactionMs = Math.max(40, Math.round(sinceGoRt));
-            const rating = launchReactionMs < 240
-              ? "very quick"
-              : launchReactionMs < 420 ? "good" : "slow";
-            showLaunchPill(`Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`, "", launchReactionMs >= 420);
-          }
-        } else {
-          // Holding gas with NO brake at Lights Out: NEVER award a fake 0.120s rollout RT!
-          if (isLiveAiRace() && !aiJumpStartFlagged) {
-            aiJumpStartFlagged = true;
-            aiRace.stewards.add(aiRace, { reason: "jump_start", text: "Jump start: 2 seconds added.", seconds: 2 });
-            launchReactionMs = -1;
-            audio.playTelemetryChime?.("pit_speeding");
-            showLaunchPill("Jump start", "2 seconds added", true, true);
-            engineer.emit("jump_start", nextJumpStartLine(), ENGINEER_PRIORITY.CRITICAL, nowPerf * 0.001);
-          } else {
-            launchReactionMs = -2; // Time Trial early gas: wait for 0-100 split only (canonical LAPLOG untouched)
-          }
-        }
-      } else if (launchZeroTo100Ms === null && curr.speed >= 27.7778) {
-        launchZeroTo100Ms = Math.round(sinceGoSimMs);
-        if (launchReactionMs > 0) {
-          const rating = launchReactionMs < 240
-            ? "very quick"
-            : launchWasOptimalRpm
-              ? "perfect revs"
-              : launchReactionMs < 420 ? "good" : "slow";
-          showLaunchPill(
-            `Reaction ${(launchReactionMs / 1000).toFixed(3)} s, ${rating}`,
-            `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`,
-            launchReactionMs >= 420,
-          );
-        } else if (launchReactionMs === -1) {
-          showLaunchPill("Jump start, 2 seconds added", `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, true, true);
-        } else {
-          showLaunchPill("Start", `0 to 100 km/h: ${(launchZeroTo100Ms / 1000).toFixed(2)} s`, false);
-        }
-        launchArmed = false;
-      } else if (sinceGoSimMs > 10000) {
-        launchArmed = false;
-      }
+      if (isLiveAiRace() && aiRace.phase === "racing") raceReport.start.step(sim, curr, q);
+      observeLaunch(raw, curr.speed);
     }
     // 400 Hz peak-captured kerb/slip/bumpstop subtick accumulation (kernel wheel order: 0=FR, 1=FL, 2=RR, 3=RL)
     let subBumpstopNow = 0;

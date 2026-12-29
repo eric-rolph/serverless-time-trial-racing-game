@@ -2,6 +2,7 @@
 // events on the race clock. Keep neither the live standings pool nor any
 // driver name, user key, network address or radio transcript.
 import { driverWheelIndices } from "./telemetry.js";
+import { StandingStart } from "./standing-start.js";
 
 const ms = value => Number.isFinite(value) ? Math.round(value) : null;
 const duration = value => value > 0 ? ms(value) : null;
@@ -26,6 +27,7 @@ const decisions = race => race.stewards.list().map(({ who, reason, seconds, time
 export class RaceReport {
   reset() {
     this.laps = [];
+    this.start = new StandingStart();
     this.services = [];
     this.pending = null;
     this.closed = false;
@@ -66,6 +68,7 @@ export class RaceReport {
     return {
       format: "apex-ai-race-v1", event, wet: race.wet, redFlag: Boolean(red), scheduledLaps: race.totalLaps,
       stoppedAtMs: this.stoppedAtMs ?? null,
+      start: this.start?.report() ?? null,
       laps: this.laps ?? [], services: this.services ?? [], interruptedService: this.pending ?? null,
       classification: rows.map(r => ({
         driver: r.isPlayer ? "player" : r.id, position: r.pos, grid: Number.isInteger(r.gridSlot) ? r.gridSlot + 1 : null,

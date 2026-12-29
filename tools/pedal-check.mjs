@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 import { launch, trailCommand } from "./handling-check.mjs";
 import { Sim, STATUS, TICK_RATE as HZ } from "../worker/public/js/sim.js";
 import { parseTrack } from "../worker/public/js/track.js";
@@ -19,7 +19,7 @@ const round = n => {
   assert.ok(Number.isFinite(n));
   return +n.toFixed(5);
 };
-const oval = flatOval(), track = parseTrack(oval.buffer);
+const oval = straightOval(), track = parseTrack(oval.buffer);
 const bytes = read("../assets/practice/ar01.wasm");
 const sim = await Sim.instantiate(new WebAssembly.Module(bytes));
 const pads = [];
