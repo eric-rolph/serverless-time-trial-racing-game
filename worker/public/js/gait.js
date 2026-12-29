@@ -83,6 +83,7 @@ export class Gait {
   reset() {
     this.cut = true;
     this.fixedLift = false;
+    this.leaningIn = false;
     this.liftingBed = false;
     this.openKnee = 0;
     this.sill = null;
@@ -118,7 +119,9 @@ export class Gait {
     // A medic on a sidepod and the four people lifting the stretcher
     // shift their hips over planted boots. A false stride here would
     // drop the shoulders as the solver tries to reach a trailing foot.
-    this.going = this.fixedLift || this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
+    // The hips can start moving into a lean before home() sees both
+    // feet behind them. Finish the last step without starting a stride.
+    this.going = this.fixedLift || (this.leaningIn || this.leans) && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
     const away = this.v > 0.05 && f < -0.35 * this.v ? 1 : 0;
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);

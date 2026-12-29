@@ -1501,6 +1501,7 @@ function noAnswer(S, k) {
     // hoop. Otherwise the foot can settle under the car and leave the
     // front bearer reaching across his neighbour when the lift starts.
     const high = S.ground(-1.20, -0.24) > 0.10 && S.ground(0.90, 0.53) < -0.07;
+    if (m2.actor?.tread) m2.actor.tread.leaningIn = high;
     const hoop = high ? S.onCar(-0.297, 0.742, -0.04) : S.onCar(-0.335, HALO, 0.02);
     const panel = high ? S.onCar(-0.50, 0.32, -0.085) : S.onCar(-0.58, 0.355, -0.32);
     m2.pose("LEAN_FAR", high ? 1.15 : 0.8, { SB: 0.70 }).hand(R, hoop, high ? 0.94 : 0.7).look(watch(S));
@@ -1538,9 +1539,10 @@ function cutFree(S, k) {
   S.every((t) => { const q = line([[3.5, 0, 0, 0], [4.7, -0.05, 0.30, 0], [6.1, -0.95, 0.12, 0.2], [30, -0.95, 0.12, 0.2]], Math.max(t, 3.5)); S.piece[0] = p0[0] + q[0]; S.piece[1] = p0[1] + q[1]; S.piece[2] = p0[2]; S.piece[3] = q[2] * 0.0; });
   S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); });
   S.do(4.7, () => {
-    // The back step lands beyond the hips. Shorten the stride by the rail.
-    const pace = S.stands(-1.86, 0.62, 0.35) ? 0.62 : 0.44;
-    m1.walk(pace, [[-1.86, 0.62]], PI / 2, true);
+    // Even at the slower pace the last backward step lands about
+    // 20 cm behind the hips. Reserve that space beside a barrier.
+    const end = -1.86, clear = S.stands(end, 0.62, 0.35);
+    m1.walk(clear ? 0.62 : 0.44, [[clear ? end : end + 0.20, 0.62]], PI / 2, true);
     m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true);
   });
   S.do(3.5, () => { f1.pose("STAND", 1.0, { SB: 0.08 }).walk(0.6, [[1.65, 0.95]], TO_CAR - 0.2, true); });
