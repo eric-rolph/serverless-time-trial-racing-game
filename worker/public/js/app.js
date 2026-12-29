@@ -2997,7 +2997,6 @@ function renderRaceTower(force = false) {
     }
   }
 
-  const wasFull = !force && rtListEl.children.length === rows.length;
   const activeFocusId = (cameraMode === "tv" && showRace && tvFocusIdx >= 0 && aiRace.cars[tvFocusIdx])
     ? aiRace.cars[tvFocusIdx].profile?.id
     : (cameraMode === "tv" && showRace && tvFocusIdx === -1 && tvManualFocusIdx === -1 ? "__player__" : null);
@@ -3027,9 +3026,9 @@ function renderRaceTower(force = false) {
       towerRowsByKey.set(key, entry);
       orderChanged = true;
     }
-    if (!force && entry.prevPos > 0 && r.pos < entry.prevPos) {
-      entry.flashUntil = now + 350;
-    }
+    // A restart can draw the new grid while the previous race's rows still exist.
+    if (aiRace.phase === "grid_lights") entry.flashUntil = 0;
+    else if (r.pos !== entry.prevPos) entry.flashUntil = !force && r.pos < entry.prevPos ? now + 350 : 0;
     entry.prevPos = r.pos;
     entry.li.classList.toggle("you", !!r.isPlayer);
     entry.li.classList.toggle("ov-flash", now < entry.flashUntil);
@@ -3106,9 +3105,8 @@ function renderRaceTower(force = false) {
   }
 
   if (orderChanged) {
-    // Where each row stood, so that an overtake glides. Measured only now: a measurement makes the browser lay the page out
-    const prevTops = new Map();
-    if (wasFull) for (const li of rtListEl.children) prevTops.set(li.dataset.key, li.getBoundingClientRect().top);
+    // Swap ranks together. Sliding through another row obscures both drivers'
+    // intervals and TV targets. The gain highlight fades in place.
     const frag = document.createDocumentFragment();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
@@ -3116,19 +3114,6 @@ function renderRaceTower(force = false) {
       frag.appendChild(towerRowsByKey.get(key).li);
     }
     rtListEl.replaceChildren(frag);
-    if (prevTops.size) {
-      const glide = [];
-      for (const li of rtListEl.children) {
-        const dy = ((prevTops.get(li.dataset.key) ?? NaN) - li.getBoundingClientRect().top) / hud.scale;
-        if (Math.abs(dy) > 1) glide.push([li, dy]);
-      }
-      for (const [li, dy] of glide) {
-        li.style.transition = "none";
-        li.style.transform = `translateY(${dy.toFixed(1)}px)`;
-      }
-      if (glide.length) rtListEl.getBoundingClientRect(); // one layout for all of them
-      for (const [li] of glide) li.style.transition = li.style.transform = "";
-    }
   }
 }
 
@@ -12736,7 +12721,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const showUnifiedTires = sim.tireTemp(0) !== null && !telemetry.visible && !viewer;
   if (showUnifiedTires) {
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
-    let tip = "";
+    let tip = "Tyre numbers show tread temperature. The bars below show core temperature. Grey shows wear.\n";
     const corners = driverWheelIndices(curr);
     const isWet = !!(sim.wet ?? wet);
     const visualWetComp = isWet || lighting.wetness > 0.35;
@@ -12795,7 +12780,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           _lastTireBrkOp[i] = 0;
           tireBrkGlowEls[i].style.opacity = "0";
         }
-        tip += `${TIRE_LABELS[i]} OFF  `;
+        tip += `${TIRE_LABELS[i]} OFF\n`;
       } else {
         const t = sim.tireTemp(idx);
         const tCore = sim.tireCore?.(idx) ?? t;
@@ -12856,7 +12841,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         }
         const worn = Math.round(sim.tireWear(idx) * 100);
         if (celsius != null) tip += `${TIRE_LABELS[i]} brake ${Math.round(celsius)}°C · `;
-        tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}  `;
+        tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}\n`;
       }
     }
     const nextTip = tip.trimEnd();
