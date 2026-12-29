@@ -1470,7 +1470,7 @@ function noAnswer(S, k) {
     // With the head down the near sleeve has to pass above the rim.
     // Take the shell higher at the ear and crown, then follow it into
     // the usual hold as the head comes upright.
-    holdsHead(S, aid).both(S.on(AT.HEAD, 0.169, 0.140, -0.005), S.on(AT.HEAD, 0.046, 0.254, 0.071), 0, "FLAT");
+    holdsHead(S, aid).both(S.on(AT.HEAD, 0.170, 0.140, 0), S.on(AT.HEAD, 0.046, 0.254, 0.071), 0, "FLAT");
     S.do(0.35, () => aid.both(S.on(AT.HEAD, 0.170, 0.080, 0), S.on(AT.HEAD, 0.050, 0.230, 0.059), 0.85, "FLAT"));
   } else holdsHead(S, aid);
   if (awake) { S.actor.lap(0); m.lookFree(8); } else m.tilt.to(S.side * -0.16, 0);
