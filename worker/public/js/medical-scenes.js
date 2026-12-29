@@ -245,7 +245,8 @@ function talk(S, k) {
     S.do(2.6, () => { if (k.dizzy) S.m.shake(1.5, 0.16, 1.5); else S.m.nod(2, 0.12, 1.1); });
     S.do(3.4, () => S.say("driver", pain(k)));
     S.do(5.6, () => S.say("doctor", FIRST[k.first] ?? "We'll get you out. Slowly."));
-    S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.128, 0.086, 0.152), 0.9, "WORK"); });
+    // Keep the belt hand over the hard shoulder restraint as the helper leans in.
+    S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.116, 0.086, 0.146), 0.9, "WORK"); });
   }
   S.do(3.4, () => doc.hand(R, S.onCar(0.45, 0.40, 0.092), 0.9, "LAY")); // from his knees he gets no farther than the edge of the cockpit
   return { d: 8.4, front: true, see: [watch(S), [0.9, 1.15, 0.34]], cams: [
@@ -309,6 +310,15 @@ function handSupport(S, people, tool) {
               palm[0] += 0.20 * load; palm[2] += 0.36 * load; palm[3] += 0.31 * load;
             }
             supportPalm(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t, h.fn.sleeve);
+          } else if (h.fn?.steadyRail && a.tread?.more > .012) {
+            // Planting both feet on a bank can raise the hips after IK.
+            // Keep the elbow in its plane and let the fingers take the
+            // first few millimetres. Unload the forward rail as the far
+            // bearer brings the other hand down to the sloping tube.
+            const bar = h.fn.steadyRail, other = p.hands[1 - i];
+            const rise = bar.limit * ease((a.tread.more - .012) / (.5 * bar.limit));
+            const load = i === R && other.shape === "PRESS" ? 1 - ease((other.t - .25) / .5) : 1;
+            if (rise && load) guideHoop(a, torso, S._i(i), bar, 0, -rise * a.scale * load);
           } else if (h.shape === "TREAD") {
             settleGrip(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t);
           }
@@ -938,7 +948,10 @@ function helpedOut(S, k) {
     p.hand(r, S.on(AT.CHEST, s > 0 ? 0.18 : -0.173, s > 0 ? 0.195 : 0.20, s > 0 ? 0.019 : 0.01), 0, s > 0 ? "SHOULDER" : "FLAT");
     // Keep the near elbow tucked as the shoulder comes up. Flaring it
     // here drives the doctor back from both handholds.
-    p.hand(f, s > 0 ? S.onCar(0.355, 0.764, -0.018) : S.onCar(-0.313, 0.801, 0.2), 0, "RAIL", s > 0 ? 0.02 : 0.35);
+    // The forward hold allows less wrist travel than the descending tube.
+    const rail = s > 0 ? S.onCar(0.355, 0.764, -0.018) : S.onCar(-0.313, 0.801, 0.2);
+    rail.steadyRail = { passAhead: S.at, limit: s > 0 ? .014 : .005 };
+    p.hand(f, rail, 0, "RAIL", s > 0 ? 0.02 : 0.35);
     S.do(1.0, () => p.pose("LEAN_FAR", 2.6, { SB: 0.50 }));
     S.do(3.1, () => p.hand(f, S.on(AT.CHEST, s * 0.172, -0.007, 0.052), 0.9, s > 0 ? "FLAT" : "PRESS"));
   };
@@ -979,7 +992,7 @@ function helpedOut(S, k) {
   S.do(4.73, () => doc.hand(L, forearmSupport(S, 1, 0.79, bad, false), 1.0, "CRADLE", 0.43));
   aid.at(2.3, -0.9, -1.2).pose("STAND", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
-  return { d: 7.6, front: true, ...handSupport(S, [a, doc]), see: [watch(S), [0.1, 1.45, 0]], cams: [
+  return { d: 7.6, front: true, ...handSupport(S, [a, b, doc]), see: [watch(S), [0.1, 1.45, 0]], cams: [
     { from: [2.4, 2.0, 8.4], to: [2.2, 1.95, 7.8], at: [0.12, 1.08, 0.05], fov: 22 },
     { from: [-2.6, 2.0, 8.4], to: [-2.4, 1.95, 7.8], at: [0.12, 1.08, 0.05], fov: 22 },
     { from: [6.6, 2.0, 4.6], to: [6.2, 1.95, 4.3], at: [0.15, 1.05, 0.05], fov: 23 } ] };

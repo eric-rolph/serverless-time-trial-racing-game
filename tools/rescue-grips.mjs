@@ -781,6 +781,9 @@ const trials = (assisted ? [
   ["gp", 107, "arm", "nose up", 5, "under the arms"],
   ["gp", 108, "arm2", "against a rail", 5, "under the arms"],
   ["gp", 110, "arm2", "nose up", 5, "under the arms"],
+  // A boot planted higher on the bank raises the shoulders after
+  // the initial reach. Both rail hands must remain on the hoop.
+  ["gp", 111, "leg", "against a rail", 5, "under the arms"],
   ["gp", 114, "arm2", "upside down", 5, "under the arms"],
   ["gp", 115, "leg", "on its side", 5, "under the arms"],
   ["gp", 116, "leg1", "nose up", 5, "under the arms"],
@@ -940,6 +943,7 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     if (shot === "the doctor") {
       hold("the doctor/aid/0/car", 4.8, .020);
       hold("the doctor/aid/0/suit", 2.2, .020);
+      check("the doctor/aid/0/suit sustained gap", rows["the doctor/aid/0/suit"]?.mean <= .005);
       hold("the doctor/aid/1/suit", 8, .020);
     }
     check("sustained overlap during assessment", !faults.some(e =>
