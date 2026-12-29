@@ -200,6 +200,10 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(r.standGap >= 4.4 && r.trackGap >= 4.4 && r.heldDrift < 0.03 && r.upperDeck < 0.01, "clear the flames and stay clear on the same level");
     assert(r.maxStep < 0.12 && r.hidden === 0, "get there on foot without disappearing or jumping to the destination");
     assert(r.cheer[1] > r.cheer[0] && r.cheer[2] > r.cheer[1] && r.cheer[2] < 0.9 && r.cheer[3] < r.cheer[2], "let the cheer build and subside, with some people still watching");
+    for (const { seats, together, crest, watching, arms } of r.terraces) {
+      assert(crest > seats / 6 && arms > seats / 10, "the passing field still gets a visible response");
+      assert(watching >= seats / 10 && together < seats / 5, "leave some people seated and spread the rest over time");
+    }
     assert(r.spacing > 0.39 && r.hillside >= 4.4, "make room between shoulders while clearing a fire on the slope");
     assert(r.laneGap >= 4.4 && r.jump < 0.12 && r.resumed < 0.001, "keep walkers clear and rejoin the lane smoothly");
     assert(stand.spacing > 0.25 && stand.clearance >= 6, "keep seat order and clear the car");

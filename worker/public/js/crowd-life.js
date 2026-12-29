@@ -311,7 +311,7 @@ class Actor {
     this.lookMode = L_NONE; this.lookX = 0; this.lookY = 0; this.lookZ = 0; this.lookRef = -1;
     this.act = A_IDLE; this.actT = 0; this.fast = false;
     this.react = 0; this.reactT = 0; this.passCd = 0; this.feelAct = 0; this.feelT = 0; this.rise = 0;
-    this.reply = 0; this.replyWait = 0; this.replyDur = 0; this.replyLook = L_NONE;
+    this.reply = 0; this.replyWait = 0; this.replyDur = 0; this.replyLook = L_NONE; this.raceReply = false;
     this.busy = false;
     this.panicStage = 0; this.panicT = 0; this.panicX = 0; this.panicZ = 0;
     this.fleeAge = 0; this.fleeSpeed = 0; this.fleePush = 0; this.fleeCheck = 0; this.fleeLook = 0;
@@ -1166,7 +1166,7 @@ export class CrowdLife {
     this._cw = new Float64Array(6); this._ce = new Float64Array(6); this._cc = new Float64Array(6); this._cs = new Float64Array(6); // the chain of joints, worked out for one person after the other
     this._reaction = { shock: 0, panicPos: new T.Vector3(0, -9999, 0), panicRadius: 0.01, panicIntensity: 0, wavePhase: 0, waveActive: 0, mournPos: null, mournRadius: 0, mourn: 0 };
     // The place everyone watches can be across the track, far outside the patch that has to clear.
-    this._cue = this._reaction.cue = { x: 0, y: 0, z: 0, radius: 0, age: 0, duration: 0, strength: 0, seed: 0 };
+    this._cue = this._reaction.cue = { x: 0, y: 0, z: 0, radius: 0, age: 0, duration: 0, strength: 0, seed: 0, racing: false };
     this._shock = 0;
     this._panic = 0; this._panicHold = 0; this._panicR = 0.01; this._panicPos = new T.Vector3(0, -9999, 0);
     this._alarmed = false;
@@ -2167,7 +2167,7 @@ export class CrowdLife {
       const a = this._actors[i];
       if (!a.active || a.taken || a.cast) continue;
       if (quiet || a.replyLook !== L_POINT) a.reply = 0;
-      if (a.react === A_PHONE || quiet && a.react === A_POINT || a.react === A_CLAP || a.react === A_CHEER || a.react === A_THUMBS_UP || a.react === A_JOY || a.react === A_JUMP || a.react === A_FIST || a.react === A_DANCE || a.react === A_WAVE || a.react === A_RELIEF) {
+      if (a.react === A_PHONE || quiet && a.react === A_POINT || a.react === A_CLAP || a.react === A_CHEER || a.react === A_SIT_CHEER || a.react === A_THUMBS_UP || a.react === A_JOY || a.react === A_JUMP || a.react === A_FIST || a.react === A_DANCE || a.react === A_WAVE || a.react === A_RELIEF) {
         a.react = 0; a.reactT = 0; a.solemn = 0; this._handProp(a, null, true);
       }
     }
@@ -3325,7 +3325,7 @@ export class CrowdLife {
   // One shared cue for the people in the stands and the foreground. Positive is good
   // news, zero is a lost position, negative means look at the incident. The seed
   // advances per event, independently of the director and the number of camera cuts.
-  _signal(x, y, z, radius, duration, strength) {
+  _signal(x, y, z, radius, duration, strength, racing = false) {
     const e = this._cue;
     if (!Number.isFinite(x + z)) return false;
     if (e.radius && e.strength < 0) {
@@ -3335,28 +3335,51 @@ export class CrowdLife {
       if (strength === e.strength && e.age < 1.4 && (x - e.x) ** 2 + (z - e.z) ** 2 < 144) return false;
     }
     if (strength >= 0 && (this._inc.hurt || this._quiet.on || this.heatNear(x, z, 70) || this._inc.on && !this._inc.ok)) return false;
+    // A pass for the lead can reach the same stand twice. Extend the
+    // cheer instead of making everyone sit down and start again.
+    if (racing && e.racing && strength > 0 && e.strength > 0 && e.radius >= radius &&
+        e.age < Math.min(3, e.duration * .5) && (x - e.x) ** 2 + (z - e.z) ** 2 < 60 * 60) {
+      e.duration = Math.max(e.duration, e.age + duration);
+      e.strength = Math.max(e.strength, strength);
+      return true;
+    }
     e.x = x; e.y = (Number.isFinite(y) ? y : this._ground(x, z, 0)) + 0.6; e.z = z;
-    e.radius = radius; e.duration = duration; e.age = 0; e.strength = strength;
+    e.radius = radius; e.duration = duration; e.age = 0; e.strength = strength; e.racing = racing;
     e.seed = (e.seed + 0.618034) % 1;
     if (strength < 0) this._turnHeads(x, e.y - 0.5, z, radius, duration);
     return true;
   }
 
-  _respond(a, act, wait, dur, look = L_NONE) {
-    a.reply = act; a.replyWait = wait; a.replyDur = dur; a.replyLook = look;
+  _respond(a, act, wait, dur, look = L_NONE, racing = false) {
+    a.reply = act; a.replyWait = wait; a.replyDur = dur; a.replyLook = look; a.raceReply = racing;
+  }
+
+  // Check again when the delayed gesture starts. Hands, a seat or a
+  // conversation may have become occupied in the meantime.
+  _raceGesture(a, act) {
+    if (a.moving || a.attachTo >= 0 || a.act === A_TALK || a.act === A_CARRY_KID || a.act === A_SELFIE) return 0;
+    if (a.role === R_PHOTOG || isRescueRole(a.role) || (a.inPit && a.act !== A_LEAN_WALL)) return 0;
+    const disappointed = act === A_HANDS_HEAD || act === A_LETDOWN;
+    if (a.act === A_SIT) return a.propR < 0 && a.propL < 0 && !disappointed && act !== A_PHONE ? A_SIT_CHEER : 0;
+    if (a.propR >= 0) return this._props[a.propR].kind === P_PHONE ? A_PHONE : 0;
+    if (act === A_PHONE || act === A_SIT_CHEER) return 0;
+    if (a.propL >= 0) return disappointed ? 0 : A_FIST;
+    return act;
   }
 
   _join(a) {
     if (!a.panicStage && !a.dodge && !a.taken && this._canReact(a) && !a.exiting &&
         (a.replyLook === L_POINT || !this._solemnAt(a.x, a.z))) {
-      a.react = a.reply; a.reactT = a.replyDur + Math.min(0, a.replyWait);
+      const gesture = a.raceReply ? this._raceGesture(a, a.reply) : a.reply;
+      if (!gesture) { a.reply = 0; return; }
+      a.react = gesture; a.reactT = a.replyDur + Math.min(0, a.replyWait);
       if (a.replyLook === L_CAR) a.lookMode = L_CAR;
     }
     a.reply = 0;
   }
 
   // A passing car brings the nearest rows to life in turn. A few
-  // enthusiasts always clap. Wins get the whole stand on its feet.
+  // enthusiasts always clap. Wins draw more people to their feet.
   finishPass(p, level) {
     if (!this._enabled || this._inc.hurt || this._quiet.on) return;
     const act = level > 2 ? A_JUMP : level > 0 ? A_CHEER : A_CLAP;
@@ -3370,7 +3393,7 @@ export class CrowdLife {
       const p = this._hasCar ? this._carPos : this._camPos;
       if (!maxDist) { px = p.x; pz = p.z; }
       const strength = act === A_HANDS_HEAD ? 0 : act === A_CLAP ? 0.56 : act === A_JUMP ? 1.1 : 0.84;
-      if (!this._signal(px, p.y, pz, maxDist || 230, dur, strength)) return;
+      if (!this._signal(px, p.y, pz, maxDist || 230, dur, strength, true)) return;
     }
     let first = null;
     for (let i = 0; i < MAX_CROWD; i++) {
@@ -3402,17 +3425,21 @@ export class CrowdLife {
           else if (finish >= 3 && pick < .47) ra = A_DANCE;
         }
       }
-      if (act === A_PHONE && a.propR < 0) ra = s < 0.5 ? A_CHEER : A_CLAP;
+      if (act === A_PHONE && a.propR < 0) ra = s < .29 ? A_CHEER : s < .62 ? A_CLAP : s < .82 ? A_WAVE : A_FIST;
       if (alarm) {
         if (s > 0.76) ra = A_HANDS_HEAD;
         else if (s < 0.25 && d < 120 && dur > 2 && !this._inc.hurt) ra = A_POINT;
         else if (s > 0.68 && dur > 2 && this._handsFree(a)) ra = A_AWE;
       }
       if (act === A_HANDS_HEAD && s < 0.42 && this._handsFree(a)) ra = A_LETDOWN;
-      if (a.role === R_PHOTOG && (act === A_CHEER || act === A_JUMP || act === A_PHONE)) continue;
-      const wait = alarm ? a.gazeWait + (d < 1 ? 0 : 0.12 * own) : 0.07 + 0.42 * group + 0.36 * own + 0.30 * away;
+      if (!alarm) {
+        if ((a.reply || a.reactT > .4) && e.age > 0 && e.strength > 0) continue;
+        ra = this._raceGesture(a, ra);
+        if (!ra) continue;
+      }
+      const wait = alarm ? a.gazeWait + (d < 1 ? 0 : 0.12 * own) : 0.07 + 0.42 * group + 0.36 * own + 0.30 * away + .65 * own * own;
       const hold = dur * (0.53 + 0.54 * hash2(a.seed, 40 + e.seed) + 0.17 * group - 0.14 * away);
-      this._respond(a, ra, wait, ra === A_LETDOWN ? feelTime("letdown") : hold + (ra === A_AWE ? 1.4 : 0), lookMode);
+      this._respond(a, ra, wait, ra === A_LETDOWN ? feelTime("letdown") : hold + (ra === A_AWE ? 1.4 : 0), lookMode, !alarm);
       if (!first || wait < first.replyWait) first = a;
     }
     // A pass is already confirmed by the time it reaches us. Let the first fan
@@ -4181,7 +4208,7 @@ export class CrowdLife {
       if (ai < 0) return k > 0;
       const ph = this._allocProp(P_PHONE, ai, AT_HAND_R);
       if (ph >= 0) this._vigProp(v, ph);
-      this._setAct(this._actors[ai], A_PHONE_LOW);
+      this._setAct(this._actors[ai], ph >= 0 ? A_PHONE_LOW : A_IDLE);
     }
     v.f[0] = 22 + this._rand() * 8;
     v.f[1] = this._rand() < 0.55 ? n - 1 : -1; // selfie taker
@@ -4574,7 +4601,13 @@ export class CrowdLife {
       const ai = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
       if (ai < 0) break;
       const a = this._actors[ai];
-      this._setAct(a, win ? (k % 3 === 1 ? A_JUMP : k % 3 === 2 ? A_FIST : A_CHEER) : A_CLAP);
+      // One notices the flag first. The others finish watching the line
+      // before joining in, and the quickest celebrations give way to claps.
+      const pick = hash2(a.seed, 53);
+      v.f[1 + k] = k === 0 ? .06 + .13 * a.seed : .25 + 1.18 * a.seed;
+      const gesture = pick < .22 ? A_JUMP : pick < .57 ? A_FIST : pick < .82 ? A_CLAP : A_CHEER;
+      v.f[7 + k] = !win || k === 1 ? A_CLAP : k === 0 ? A_CHEER : gesture;
+      v.f[13 + k] = 2.2 + 2.3 * hash2(a.seed, 54);
       a.busy = true;
       a.lookMode = L_CAR;
     }
@@ -4582,9 +4615,24 @@ export class CrowdLife {
     this._pitPt(along, -5.16, p);
     v.x = p.x; v.y = p.y; v.z = p.z;
     v.f[0] = win ? 22 : 10;
-    v.k = win ? 1 : 0;
     this._beginVig(v);
     return v.i;
+  }
+
+  _tPitCheer(v) {
+    if (v.total > v.f[0]) return true;
+    // A safety interruption stops the celebration, not the crew's
+    // shift. Keep the same people at the wall through the incident.
+    if (this._subdued || this._alarmed || this._solemnAt(v.x, v.z) ||
+        (this._cue.radius && this._cue.strength < 0)) v.phase = 1;
+    for (let k = 0; k < v.n; k++) {
+      const a = this._A(v, k);
+      if (!a || a.panicStage || a.dodge || a.taken) continue;
+      const age = v.total - v.f[1 + k], hold = v.f[13 + k];
+      const act = v.phase || age < 0 ? A_IDLE : age < hold ? v.f[7 + k] : age < hold + 4 * a.seed ? A_CLAP : A_IDLE;
+      if (a.act !== act) this._setAct(a, act);
+    }
+    return false;
   }
 
   _nearestStand(x, z, maxD) {
@@ -5090,7 +5138,7 @@ export class CrowdLife {
         case V_PIT: done = this._tPit(v, dt); break;
         case V_EVAC: done = v.total > v.f[0]; break;
         case V_MARSHAL: done = this._tMarshal(v, dt); break;
-        case V_PIT_CHEER: done = v.total > v.f[0]; break;
+        case V_PIT_CHEER: done = this._tPitCheer(v); break;
         case V_PIT_HIGHFIVE: done = this._tPitHighFive(v, dt); break;
         default: done = true;
       }
@@ -5315,17 +5363,31 @@ export class CrowdLife {
   _tPhones(v, dt) {
     let alive = 0;
     const near = this._hasCar && this._carDist2(v.x, v.z) < 75 * 75 && this._ncSpeed > 3;
+    // This group came to film. One leads, others may keep their phones
+    // down. Give each shot a start and a stop, even during a long train.
+    const arriving = near && !v.phase, leaving = !near && v.phase;
+    if (arriving) v.k++;
+    v.phase = near ? 1 : 0;
     for (let k = 0; k < v.n; k++) {
       const a = this._A(v, k);
       if (!a) continue;
       alive++;
-      if (a.react) continue;
-      if (k === v.f[1] && near && !this._subdued && !this._alarmed) {
+      const start = 2 + k, stop = 10 + k;
+      if (arriving) {
+        const first = k === (v.i + v.k - 1) % v.n, roll = hash2(a.seed, v.k);
+        v.f[start] = v.total + (first ? .08 + .18 * roll : .35 + .72 * roll);
+        v.f[stop] = !first && roll > .79 ? 0 : v.f[start] + 2.1 + 3.9 * hash2(a.seed, v.k + .4);
+      } else if (leaving) {
+        v.f[stop] = v.total < v.f[start] ? 0 : Math.min(v.f[stop], v.total + .15 + .72 * a.seed);
+      }
+      if (a.react || a.panicStage || a.dodge || a.taken) continue;
+      const filming = v.total >= v.f[start] && v.total < v.f[stop] && !this._solemnAt(a.x, a.z);
+      if (k === v.f[1] && filming && a.propR >= 0 && !this._subdued && !this._alarmed) {
         this._setAct(a, A_SELFIE);
         a.faceMode = FM_YAW;
         a.faceYaw = v.yaw + Math.PI;
         a.lookMode = L_NONE;
-      } else if (near) {
+      } else if (filming) {
         this._setAct(a, a.propR >= 0 ? A_PHONE : A_POINT);
         a.lookMode = L_CAR;
         a.faceMode = FM_LOOK;
@@ -6442,6 +6504,8 @@ export class CrowdLife {
     if (a.propR >= 0 && this._props[a.propR].kind === P_PHONE) a.react = A_PHONE;
     else if (a.role === R_KID) a.react = s < 0.5 ? A_POINT : A_JUMP;
     else a.react = s < 0.28 ? A_CLAP : s < 0.55 ? A_CHEER : s < 0.72 ? A_POINT : s < 0.86 || !this._handsFree(a) ? A_FIST : A_NERVES;
+    a.react = this._raceGesture(a, a.react);
+    if (!a.react) return;
     a.reactT = (a.react === A_NERVES ? 3.6 : 1.7) + a.seed;
     a.lookMode = L_CAR;
   }
