@@ -87,7 +87,7 @@ import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
 import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
-import { playerPitRejoin, playerStopWindow } from "./pit-strategy.js";
+import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
 import { careerRaceResult } from "./career.js";
@@ -12111,6 +12111,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.ersSoc = sim.energy ? sim.energy() : -1;
     _engTel.tireWear = sim.tireWear ? Math.max(sim.tireWear(0), sim.tireWear(1), sim.tireWear(2), sim.tireWear(3)) : 0;
     _engTel.lapsRemaining = isLiveAiRace() ? Math.max(0, aiRace.totalLaps - (aiRace.playerLap ?? 1) + 1) : 0;
+    _engTel.pitWindowSec = _engTel.canRepair && (_engTel.vscActive || _engTel.scActive)
+      ? playerPitWindowSec(pitMgr, aiRace, curr.speed) : 0;
     _engTel.rivalLockupCode = _engTel.inRace && !_engTel.inPit && drivingPit.state === "track" && !aiYellowNow && !after.out.red
       ? aiRace.getRivalLockupAhead(curr) : "";
     _engTel.rivalLockupAhead = !!_engTel.rivalLockupCode;

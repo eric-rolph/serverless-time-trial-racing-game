@@ -1984,7 +1984,7 @@ export class AIRaceManager {
     this._vscEndingAnnounced = false;
     // (VSC radio is announced exactly once here; the spotter poll no longer repeats it.)
     this.spotterState.vscActive = true;
-    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Virtual safety car. Slow down and hold your place. A stop costs less now." : "Virtual safety car. Slow down and hold your place.", "race-control", "vsc");
+    this.onRadio?.("Virtual safety car. Slow down and hold your place.", "race-control", "vsc");
     return true;
   }
 
@@ -1997,7 +1997,7 @@ export class AIRaceManager {
     this._vscEndingAnnounced = this._rescueVsc = false;
     this._lapHadVsc = true;
     this.spotterState.vscActive = true;
-    this.onRadio?.(this.totalLaps >= STOP_LAPS ? "Safety car is out. Close up to the queue, no passing. A stop costs less now." : "Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
+    this.onRadio?.("Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
     return true;
   }
 
