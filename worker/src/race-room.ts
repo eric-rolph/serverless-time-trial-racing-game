@@ -5,6 +5,7 @@
 
 // @ts-expect-error -- shared JS room core
 import { CLIENT_INPUT_BYTES, ROOM_MAX_TEXT_BYTES, ROOM_MAX_LIFETIME_MS, createRoomCore } from "../public/js/online-room-protocol.js";
+import { DuelChannel } from "./duel-channel";
 
 const ROOM_STORAGE_KEY = "room";
 const SOCKET_RATE_PER_SEC = 120;
@@ -30,6 +31,7 @@ function admit(bucket: Bucket, now: number): boolean {
 }
 
 export class RaceRoom {
+  private duel?: DuelChannel;
   private core: ReturnType<typeof createRoomCore> | null = null;
   private sockets = new Map<string, WebSocket>();
   private buckets = new Map<string, Bucket>();
@@ -177,6 +179,7 @@ export class RaceRoom {
       return new Response("expected websocket", { status: 426 });
     }
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/_duel/")) return (this.duel ??= new DuelChannel()).connect(url.pathname);
     const code = url.pathname.split("/").pop()?.toUpperCase() ?? "";
     if (!/^[2-9A-HJ-NP-Z]{6}$/.test(code)) return new Response("invalid room code", { status: 400 });
     await this.restoreIfNeeded(code);
