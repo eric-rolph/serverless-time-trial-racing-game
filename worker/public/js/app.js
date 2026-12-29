@@ -2109,7 +2109,9 @@ let tvManualFocusIdx = null; // null = Auto-Director, -1 = Player, 0..N-1 = AI r
 // Default to the driver in the live aerial view. An explicit tower pick or
 // Tab press persists between cameras, whereas this default belongs to Drone.
 let dronePlayerDefault = false;
-function followsField(mode) { return mode === "tv" || mode === "drone"; }
+function followsField(mode) {
+  return mode === "tv" || mode === "drone";
+}
 let tvFocusIdx = -1;
 let tvFocusHoldSec = 0;
 let tvPrevFocusStation = -1;
