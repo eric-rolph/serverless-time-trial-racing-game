@@ -59,6 +59,7 @@ export class RotorTelemetry {
   }
   clearLocks() {
     this.fullLockMask = this.easeMask = 0;
+    this.frontLockTick = -1;
     this.reportTick = -Infinity;
     this.frontRun.fill(0);
     this.lockTime.fill(0);
@@ -122,11 +123,12 @@ export class RotorTelemetry {
       if (along <= 16 || !(this.fullLockMask & (1 << i))) this.frontRun[i] = 0;
       else if (this.frontRun[i] < REPORT_TICKS) this.frontRun[i]++;
     }
-    // A slow render can cover the entire onset. Keep an unread event
-    // fresh while the lock continues. Two fronts make a single call.
-    if ((!active || this.reportTick !== -Infinity) &&
-        (this.frontRun[0] === REPORT_TICKS || this.frontRun[1] === REPORT_TICKS))
-      this.reportTick = state.tick;
+    if (this.frontRun[0] === REPORT_TICKS || this.frontRun[1] === REPORT_TICKS) {
+      // Mark the first qualifying tick once, independently of when
+      // the renderer consumes the radio event. Two fronts count once.
+      if (!active) this.frontLockTick = state.tick;
+      if (!active || this.reportTick !== -Infinity) this.reportTick = state.tick;
+    }
   }
   step(sim, spin, contact, dt, demand, speed, along, wet, bias, gas) {
     const e=sim?.e, prev=this.pressure;

@@ -2076,7 +2076,7 @@ const _pitGunDir = new THREE.Vector3();
 const _minimapYellowPool = Array.from({ length: 8 }, () => ({ startS: 0, endS: 0 }));
 const _minimapYellowZones = [];
 const _minimapExtras = { yellowZones: _minimapYellowZones, pitRejoinS: null, drsActive: false, progress: NaN };
-const _traceExtra = { lockupMask: 0, steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
+const _traceExtra = { lockupMask: 0, frontLockTick: -1, steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
 
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
@@ -9488,6 +9488,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           _traceExtra.wet = wet;
           _traceExtra.contacts = roadSample.mask;
           _traceExtra.lockupMask = audioRotors.fullLockMask;
+          _traceExtra.frontLockTick = audioRotors.frontLockTick;
         }
         lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
         if (!invalid) {
@@ -9670,6 +9671,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _traceExtra.wet = wet;
       _traceExtra.contacts = roadSample.mask;
       _traceExtra.lockupMask = audioRotors.fullLockMask;
+      _traceExtra.frontLockTick = audioRotors.frontLockTick;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
     if (!drill && !invalid) {

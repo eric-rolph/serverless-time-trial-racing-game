@@ -10,6 +10,11 @@ export const TRACE_G_SCALE = 25;
 export const TRACE_LAT_OFF_SCALE = 10;
 
 export class DistanceTrace {
+  // Live debrief only. Cached graphs and replay references have no
+  // 400 Hz confirmation channel and keep their sampled lock markers.
+  #frontLocks;
+  get frontLocks() { return this.#frontLocks; }
+
   constructor() {
     this.speed = new Float32Array(BINS + 1);
     this.brake = new Float32Array(BINS + 1);
@@ -28,6 +33,13 @@ export class DistanceTrace {
 
   record(state, brake, finished, throttle = 0, extra = null) {
     const index = finished ? BINS : Math.floor(state.lapProgress * BINS);
+    // A loaded front wheel can lock and start rolling again before
+    // the next station. Preserve the event without moving a chart dot.
+    if (Number.isInteger(extra?.frontLockTick) && index >= this.cursor && index < BINS) {
+      this.#frontLocks ??= new Uint8Array(BINS);
+      if (extra.frontLockTick === state.tick && state.tick > 0 && brake > 0 && (extra.lockupMask & 3))
+        this.#frontLocks[index] = 1;
+    }
     if (this.cursor >= index || this.cursor >= BINS) return;
     const thrVal = Number.isFinite(throttle) ? throttle : 0;
     let steerQ = 0;
