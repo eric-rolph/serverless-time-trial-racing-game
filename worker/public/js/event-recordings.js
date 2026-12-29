@@ -146,7 +146,10 @@ export class EventRecordings {
     const list = this.voices;
     for (let i = list.length - 1; i >= 0; i--) if (!list[i].on) list.splice(i, 1);
     if (list.length >= (a.quality || this.compact ? 3 : 5)) return;
-    const clip = this.pick(name, tier);
+    // Water changes the rubber contact, not the cooldown or stereo position.
+    // Keep a single lock slot across the wet/dry crossover.
+    const family = name === "lockchirp" && a._wet > .35 ? "wetlock" : name;
+    const clip = this.pick(family, tier);
     if (!clip) return;
     const driver = inside(a._lastCam);
     // Keep the first grip warning clear of coincident gear changes or shift cuts.
@@ -158,7 +161,7 @@ export class EventRecordings {
     }
     const voice = new FieldVoice(a.ctx, bus, clip, { delay, highpass: 65 });
     voice.place(t, level * trim, clamp(Number.isFinite(p) ? p : 0, -.95, .95),
-      driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
+      name === "release" ? 2400 : driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
     list.push(voice);
     this.after.set(name, t + gap);
   }
@@ -252,9 +255,9 @@ export class EventRecordings {
         this.hit("press", ch.tires, .12, 0, .38);
         if (speed > 9) this.hit("pad", ch.tires, .10, 0, .4, undefined, .025);
       }
-      if (this.braking && line < .025) this.hit("release", ch.tires, .10, 0, .36);
+      if (this.braking && line < .025) this.hit("release", ch.tires, .064, 0, .36);
       if (!this.heavy && line > .62 && speed > 10)
-        this.hit(heat > .64 ? "bitesqueal" : "brakegrit", ch.tires, .13, 0, 1);
+        this.hit(heat > .64 ? "bitesqueal" : "brakegrit", ch.tires, .105, 0, 1);
       if (line > .12 && this.speed > 2.5 && speed <= 2.5)
         this.hit("brakegroan", ch.tires, .17, 0, 1.5);
       if (speed < 1 && heat > .52 && heat < this.heat && t >= this.cool) {

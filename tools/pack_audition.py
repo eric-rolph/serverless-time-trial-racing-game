@@ -13,7 +13,7 @@ def routes():
     result = {}
     for group in ("radio", "field", "contact", "surface", "service", "event", "advice"):
         body = (PUBLIC / "js" / f"{group}-catalog.js").read_text(encoding="utf8")
-        for name, entries in re.findall(r"(\w+): \{ bytes: \d+, frames: \d+, clips: \{(.*?)\n  \} \}", body, re.S):
+        for name, entries in re.findall(r"(\w+): \{ bytes: \d+, frames: \d+, (?:channels: 1, )?clips: \{(.*?)\n  \} \}", body, re.S):
             for key, start, length in re.findall(r"(\w+): \[(\d+), (\d+)\]", entries):
                 if key in result:
                     raise ValueError(f"Duplicate ID {key}")

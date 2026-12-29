@@ -22,8 +22,8 @@ function fixture(compact = false) {
     createGain: node, createStereoPanner: node, createBiquadFilter: node,
     async decodeAudioData(data) {
       const key = Object.keys(EVENTS).find(k => EVENTS[k].bytes === data.byteLength);
-      const length = EVENTS[key].frames;
-      return { key, length, numberOfChannels: 2, duration: length / 48000 };
+      const { frames: length, channels = 2 } = EVENTS[key];
+      return { key, length, numberOfChannels: channels, duration: length / 48000 };
     },
   };
   const a = {
@@ -60,6 +60,8 @@ it("reconciles every race slice by ID, bank and sample interval", () => {
   }
   expect(ids.size).toBe(310);
   expect(rows.filter(r => r.route)).toHaveLength(610);
+  // Four new wet contacts postdate the original 1,257-item library.
+  for (let i = 1; i <= 4; i++) ids.add("x_wetlock_" + i);
   expect(ids).toEqual(new Set(Object.values(EVENTS).flatMap(bank => Object.keys(bank.clips))));
 });
 
@@ -119,9 +121,15 @@ it("reaches every edit from distinct driving, damage, signal and spectator event
       if (clip) seen.add(clip.id);
     }
   }
+  a._wet = .65;
+  for (let i = 0; i < 4; i++) {
+    advance();
+    e.wheel(i, true, .75, 0, -.67, 32, .85, 0);
+    e.playWheelAttacks();
+  }
   const missing = [...e.banks.cuts.keys()].filter(id => !seen.has(id));
   expect(missing).toEqual([]);
-  expect(seen.size).toBe(310);
+  expect(seen.size).toBe(314);
 });
 
 it("holds playback until consent, respects memory and never replays a cold event", async () => {
@@ -294,4 +302,42 @@ it("keeps a pending bank across a camera cut while a full reset still cancels it
   e.clear();
   expect(await drive.result).toBeNull();
   expect(e.banks.jobs.size).toBe(0);
+});
+
+it("changes the lock sound in the wet without defeating cooldown or pan", async () => {
+  const { a, e, ctx, warm, advance } = fixture(true);
+  await warm();
+  e.motion(ctx.currentTime, 30, 3, 0, .8, false, false);
+  const attack = (i, wet) => {
+    a._wet = wet;
+    e.wheel(i, true, .87, 0, -.8, 30, .8, 0);
+    e.playWheelAttacks();
+  };
+  attack(1, .6);
+  expect(e.voices).toHaveLength(1);
+  expect(e.voices[0].id).toBe("x_wetlock_1");
+  expect(e.voices[0].pan.pan.value).toBeCloseTo(.68);
+  advance(.08);
+  attack(0, .35);
+  // Ended voices stay in the pool until the next eligible attack.
+  expect(e.voices.some(v => v.on)).toBe(false);
+  advance(.25);
+  attack(2, .35);
+  expect(e.voices[0].id).toBe("s_lockchirp_1");
+  expect(e.voices[0].pan.pan.value).toBeCloseTo(-.51);
+});
+
+it("reserves the lock accent for slip even during a hot, hard wet stop", async () => {
+  const { a, e, ctx, warm, seen, advance } = fixture();
+  await warm();
+  a._wet = .8;
+  a.brakeHeat.fill(.85);
+  e.motion(ctx.currentTime, 40, 3, 0, 0, false, false);
+  for (let n = 0; n < 4; n++) {
+    advance(.06);
+    for (let i = 0; i < 4; i++) e.wheel(i, true, .08, 0, -.06, 35, .95, 0);
+    e.playWheelAttacks();
+    e.motion(ctx.currentTime, 35, 3, 0, .95, false, false);
+  }
+  expect([...seen]).toEqual(["s_press_1", "s_pad_1", "s_bitesqueal_1"]);
 });

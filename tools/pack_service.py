@@ -105,7 +105,7 @@ def source_cuts(prepared, library):
 def encode(bank, offsets, *, bitrate="192k"):
     with tempfile.TemporaryDirectory() as folder:
         target = Path(folder) / "service.mp3"
-        subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", "-",
+        subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(RATE), "-ac", str(bank.shape[1]), "-i", "-",
                         "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", bitrate,
                         "-id3v2_version", "0", "-write_xing", "1", "-threads", "1", str(target)],
                        input=bank.astype("<f4").tobytes(), check=True)
