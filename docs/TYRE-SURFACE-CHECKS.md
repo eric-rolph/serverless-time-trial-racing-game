@@ -103,5 +103,43 @@ ID 0 would hide a visible soil crossing.
 
 At station 232, both fronts in separate launches crossed the woven green
 kerb apron. At +1.378 / +1.414 m (left / right), both reported ID 2,
-1,855 / 1,752 N and 0.398 / 0.445 dirt. This flags a visual material
-boundary for follow-up. Keep the reference tyre IDs and physics intact.
+1,855 / 1,752 N and 0.398 / 0.445 dirt on baseline `cb1cede`.
+
+## Visual apron correction
+
+The visual observer now samples [the rendered strip](../worker/public/js/track.js)
+at each wheel using its actual triangles, interpolated lift above ground and
+feathering. Where the exposed mat covers at least half the sample, loose
+soil pickup and its particle and furrow triggers stop. Existing dirt still
+scrubs off with motion. The test omits individual tuft noise. It preserves
+recorded deposits, exported surface IDs, audio maps and vehicle inputs.
+
+To repeat the local check, run [the apron tests](../worker/test/tyre-apron.test.js)
+and the stock check above. In Club practice compare both edges at stations
+232 and 505. Start the car parallel to the tangent, with the outboard front
+tyre aimed 1.40 m beyond the road edge. Roll forward across the station in
+dry and wet conditions. Watch each axle separately. A wheel outside the mat
+can still throw stones. Compare plain 187, flat paint at 217 left, the
+verge beyond paint at 320 right and the ground 2 m out at 505 left.
+
+Local Chrome effects comparison on 2026-12-29, 22 paired launches, 50 Hz
+observations above 2 m/s, vehicle hidden to inspect particle origins.
+
+* At 232 the outboard front showed zero fresh dirt on the mat on both
+  sides. The rear still emitted on exposed ground during entry.
+* At held-out 505 both sides together went from 48 to zero pebble emissions
+  dry and 42 to zero wet on the mat. At 2 m left the counts stayed at
+  25 dry and 25 wet. Plain and flat paint controls were unchanged.
+* Of 2,072 wheel observations, 388 changed fresh soil, all on the mat.
+  All 518 four-wheel audio map samples and 22 terminal simulation hashes
+  matched. The stock check repeated all 24 rows exactly. Only the two
+  edited source hashes changed in the report.
+* A second check fed the two visual observers the same moving wheel traces
+  near 232 and 505, both sides, three offsets and both conditions. Of
+  6,109 wheel samples above 250 N and 8 m/s, the 377 dry and 456 wet
+  changes were all on the mat with ID 2. Changed samples spanned
+  17.79–17.93 m/s dry and 13.84–13.92 m/s wet.
+
+These checks isolate local presentation. They do not verify full race
+rendering, listener perception, every layout or performance on target
+hardware. Rerun after integration and review the tapered ends on track.

@@ -112,8 +112,55 @@ export function basin(x, z, edge) {
   return smooth(clamp((edge-.52)/.36)) * smooth(clamp((water-.55)/.37));
 }
 
+// Share one spatial index implementation for the rendered gravel and
+// synthetic kerb apron. Only tyre pickup requests the apron.
+class GroundMesh {
+  constructor(mesh) {
+    this.mesh = mesh;
+    const { xyz, index } = mesh, grid = this.grid = new Map();
+    for (let i = 0; i < index.length; i += 3) {
+      const a = 3*index[i], b = 3*index[i+1], c = 3*index[i+2];
+      const x0 = cell(Math.min(xyz[a], xyz[b], xyz[c])), x1 = cell(Math.max(xyz[a], xyz[b], xyz[c]));
+      const z0 = cell(Math.min(xyz[a+2], xyz[b+2], xyz[c+2])), z1 = cell(Math.max(xyz[a+2], xyz[b+2], xyz[c+2]));
+      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
+        const k = key(x, z);
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(i);
+      }
+    }
+  }
+
+  at(x, y, z) {
+    const list = this.grid.get(key(cell(x), cell(z)));
+    if (!list) return 0;
+    const { index, xyz, depth, fade, lift } = this.mesh;
+    let cover = 0;
+    for (const i of list) {
+      const a = 3*index[i], b = 3*index[i+1], c = 3*index[i+2];
+      const dx = x-xyz[a], dz = z-xyz[a+2];
+      const ux = xyz[b]-xyz[a], uz = xyz[b+2]-xyz[a+2];
+      const vx = xyz[c]-xyz[a], vz = xyz[c+2]-xyz[a+2];
+      const det = ux*vz - uz*vx;
+      if (Math.abs(det) < 1e-7) continue;
+      const u = (dx*vz - dz*vx) / det, v = (dz*ux - dx*uz) / det, w = 1-u-v;
+      if (Math.min(w,u,v) < -1e-6 || Math.abs(y - (w*xyz[a+1] + u*xyz[b+1] + v*xyz[c+1])) > 1.8) continue;
+      if (fade) {
+        const j = index[i], k = index[i+1], l = index[i+2];
+        if (w*lift[j] + u*lift[k] + v*lift[l] <= 0) continue;
+        // Same smoothstep as the material, ignoring individual tufts.
+        const alpha = w*fade[j] + u*fade[k] + v*fade[l];
+        cover = Math.max(cover, smooth(clamp((alpha-.05)/.67)));
+      } else {
+        const d = w*depth[2*index[i]] + u*depth[2*index[i+1]] + v*depth[2*index[i+2]];
+        cover = Math.max(cover, smooth(clamp((d+.42)/.56)));
+      }
+    }
+    return cover;
+  }
+}
+
 export class Runoff {
-  constructor({ gravel, biome, paveAt, kappa, lineOff, sCum } = {}) {
+  constructor({ gravel, biome, paveAt, kappa, lineOff, sCum } = {}, apron) {
     this.desert = biome === "moab";
     this.paveAt = paveAt;
     this.kappa = kappa;
@@ -129,18 +176,13 @@ export class Runoff {
     this.ribSign = new Int8Array(4);
     this.ribPhase = new Float32Array(4);
     this.ribDepth = new Float32Array(4);
-    if (!gravel) return;
-    this.bed = gravel;
-    const { xyz, index } = gravel, grid = this.grid = new Map();
-    for (let i = 0; i < index.length; i += 3) {
-      const a = 3*index[i], b = 3*index[i+1], c = 3*index[i+2];
-      const x0 = cell(Math.min(xyz[a], xyz[b], xyz[c])), x1 = cell(Math.max(xyz[a], xyz[b], xyz[c]));
-      const z0 = cell(Math.min(xyz[a+2], xyz[b+2], xyz[c+2])), z1 = cell(Math.max(xyz[a+2], xyz[b+2], xyz[c+2]));
-      for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) {
-        const k = key(x, z);
-        if (!grid.has(k)) grid.set(k, []);
-        grid.get(k).push(i);
-      }
+    if (apron) {
+      this.apron = new GroundMesh(apron);
+      this.onMat = new Uint8Array(4);
+    }
+    if (gravel) {
+      this.bed = gravel;
+      this.gravel = new GroundMesh(gravel);
     }
   }
 
@@ -149,26 +191,8 @@ export class Runoff {
     return elapsed < 0 || elapsed > 100 ? -1 : this.station;
   }
 
-  // Interpolate the same signed depth as the gravel shader. Ignore the
-  // individual stone noise, and other layers of track at a crossing.
   gravelAt(x, y, z) {
-    const list = this.grid.get(key(cell(x), cell(z)));
-    if (!list) return 0;
-    const { index, xyz, depth } = this.bed;
-    let cover = 0;
-    for (const i of list) {
-      const a = 3*index[i], b = 3*index[i+1], c = 3*index[i+2];
-      const dx = x-xyz[a], dz = z-xyz[a+2];
-      const ux = xyz[b]-xyz[a], uz = xyz[b+2]-xyz[a+2];
-      const vx = xyz[c]-xyz[a], vz = xyz[c+2]-xyz[a+2];
-      const det = ux*vz - uz*vx;
-      if (Math.abs(det) < 1e-7) continue;
-      const u = (dx*vz - dz*vx) / det, v = (dz*ux - dx*uz) / det, w = 1-u-v;
-      if (Math.min(w,u,v) < -1e-6 || Math.abs(y - (w*xyz[a+1] + u*xyz[b+1] + v*xyz[c+1])) > 1.8) continue;
-      const d = w*depth[2*index[i]] + u*depth[2*index[i+1]] + v*depth[2*index[i+2]];
-      cover = Math.max(cover, smooth(clamp((d+.42)/.56)));
-    }
-    return cover;
+    return this.gravel.at(x, y, z);
   }
 
   // Older race recordings have the car pose but no individual hub positions.
@@ -227,7 +251,12 @@ export class Runoff {
       const town = this.town[i] = off && this.paveAt ? clamp(.5 - this.paveAt(x, z)/.6) : 0;
       // Tread and dirt use the same road margin as audio, even at low
       // speeds or on wet ground. Skip gravel, water and rib sampling.
-      if (!out) continue;
+      if (!out) {
+        // Loose soil and furrows start when the ground shows through
+        // more than the synthetic mat. Keep the contact surface ID.
+        if (this.apron) this.onMat[i] = off && this.apron.at(x, y, z) >= .5;
+        continue;
+      }
       const stones = this.stones[i] = !off || this.paveAt ? 0
         : this.bed ? this.gravelAt(x, y, z) : (gravelMask?.[side] ?? 0);
       this.pool[i] = wet && !airborne && off < 1 ? basin(x, z, Math.abs(lat) / half) * (1 - off) : 0;
@@ -246,7 +275,7 @@ export class Runoff {
 export class TirePickup {
   constructor(track, road) {
     this.track = track;
-    this.map = new Runoff(road);
+    this.map = new Runoff(road, track?.astroTurf);
     this.tread = new Float32Array(4);
     this.dirt = new Float32Array(4);
     this.soil = new Float32Array(4);
@@ -288,7 +317,8 @@ export class TirePickup {
     // A wheel on the paved margin or kerb stays clean even when the car
     // centre is over the line. Only old captures need the chassis flag.
     const off = this.coverage ? this.map.off[i] * (1 - this.map.town[i]) : null;
-    const soil = this.soil[i] = this.pit || surface === 1 ? 0 : Number.isFinite(off) ? off
+    const hard = this.pit || surface === 1 || (this.coverage && this.map.onMat?.[i]);
+    const soil = this.soil[i] = hard ? 0 : Number.isFinite(off) ? off
       : surface == null ? Number(offTrack) : Number(surface === 2);
     const amount = surface == null || surface === 0 ? this.coverage?.[i] ?? 0 : 0;
     if (this.recorded) return amount;
