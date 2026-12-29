@@ -17,6 +17,25 @@ function feed(d, frame, { start = 0, hz = 50, seconds = 3 } = {}) {
 }
 
 describe("live tyre coaching", () => {
+  it("keeps a fast sector from blocking the next heat warning", () => {
+    const d = engineer();
+    const hot = { tireTempRL: 116 };
+    expect(feed(d, hot, { start: 20, seconds: 1.5 })).toEqual([]);
+    expect(d.notifySector(0, 3, 21.5)).toBeNull();
+    const calls = feed(d, hot, { start: 21.5, seconds: 1 });
+    expect(calls.map(ev => ev.category)).toEqual(["tires_hot"]);
+    expect(calls[0].words).toEqual(["v_tyre_engineer_rl_hot"]);
+    expect(calls[0].timeSec).toBeLessThan(22);
+    feed(d, {}, { start: 22.5, seconds: 8 });
+    expect(d.notifySector(1, 3, 30.5)?.category).toBe("purple_sector");
+  });
+
+  it("still celebrates a fast sector after a brief temperature spike", () => {
+    const d = engineer();
+    feed(d, { tireTempFL: 118 }, { start: 20, seconds: .24 });
+    expect(d.notifySector(0, 3, 20.24)?.category).toBe("purple_sector");
+  });
+
   it("keeps the start briefing separate from the two moving calls and retains radio spacing", () => {
     const d = engineer();
     expect(d.emitExternal("You start first.", "engineer", 2, 0, { category: "grid_briefing" })).toBeTruthy();

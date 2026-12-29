@@ -108,6 +108,7 @@ const FOCUSED = Object.freeze({ emotion: "focused" }), CALMING = Object.freeze({
 const DEFAULT_COOLDOWN_SEC = 14.0;
 const GLOBAL_COOLDOWN_SEC = 8;
 const QUIET_SPAN_SEC = 45;      // at most two routine calls while driving
+const HEAT_HOLD_SEC = 1.8;
 const HOTTER_BY = 4;            // degrees by which tyres have to be hotter than at the last call before it is made again
 const HIGH_PRIO_HOLD_SEC = 2.4;
 const QUERY_DEBOUNCE_SEC = 0.30;
@@ -128,7 +129,7 @@ function hotCorner(wheel, temp, top, dt) {
   wheel.recent = wheel.hold ? wheel.recent + (temp - wheel.recent) * dt / (.25 + dt) : temp;
   wheel.temp = temp;
   wheel.hold = dt > 0 && temp > top ? wheel.hold + dt : 0;
-  return wheel.hold >= 1.8 && (rising || temp > top + HOTTER_BY) && temp > wheel.said + HOTTER_BY;
+  return wheel.hold >= HEAT_HOLD_SEC && (rising || temp > top + HOTTER_BY) && temp > wheel.said + HOTTER_BY;
 }
 
 function clamp(v, lo, hi) {
@@ -1308,6 +1309,9 @@ export class RaceEngineerDirector {
 
   notifySector(sectorIdx, state, timeSec = 0) {
     if (!this.enabled || this._afterFlag || state !== 3) return null;
+    // Halfway to a heat warning, "keep going" can contradict the car
+    // and block tyre advice for another eight seconds. Ignore brief spikes.
+    if (this._heat.some(wheel => wheel.hold >= HEAT_HOLD_SEC / 2)) return null;
     const n = (sectorIdx | 0) + 1;
     if (n < 1 || n > 3) return null;
     const msg = this._pickPhrase([
