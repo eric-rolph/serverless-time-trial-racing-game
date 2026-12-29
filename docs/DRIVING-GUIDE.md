@@ -28,7 +28,7 @@ These are the keys the game starts with. Under **Setup → Controls** every driv
 | --- | --- | --- |
 | Throttle, brake | `W` `S` or `↑` `↓` | `RT` `LT` |
 | Steer | `A` `D` or `←` `→` | Left stick |
-| Fine steering, half pedals | Hold `Shift` | |
+| Fine steering, partial pedals | Hold `Shift` | |
 | Shift down, up | `Q` `E` | `LB` `RB`, or `X` `B` |
 | Open both wings | `F` | Press the right stick |
 | Battery boost | `X` | `A` |
@@ -176,9 +176,21 @@ Qualifying sets your grid position. Both qualifying and race laps stay local.
 
 ## Drive with the keyboard
 
-**Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. **Hold either Shift** for finer steering and a 50% limit on the gas and brake pedals. On the grid, Shift holds slightly more throttle for a clean launch. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
+**Tap A/D** for a correction or hold to build up steering angle. The same applies to the arrow keys. With the standard keyboard pedals, **hold either Shift** for finer steering and a 50% pedal limit while driving. At rest this gives 58% throttle. In an AI race, hold the handbrake before revving and release it when the lights go out. Revving without holding the car can earn a jump-start penalty. Pressing brake takes priority over throttle. A held key builds pedal pressure progressively. With assists on, tire slip determines when to back off.
 
-On **Pro**, holding the brake key or touch brake button builds toward 98% of the yellow mark above 9 km/h. In solo driving the mark follows front axle load. It cannot detect a sliding wheel. Ease off before turning or crossing a wet curb. Analog pedals, triggers and touch sliders still follow your own pressure.
+By default on **Pro**, holding the brake key or touch brake button builds toward 98% of the yellow mark above 9 km/h. In solo driving the mark follows front axle load. It cannot detect a sliding wheel. Ease off before turning or crossing a wet curb. Analog pedals, triggers and touch sliders still follow your own pressure.
+
+For full pedal travel in solo driving and AI races, choose **Setup → Driving → Pro** with the keyboard, then turn on **Direct keyboard pedals**. Pro starts in manual. Shift up with `E`, down with `Q`, or use `G` to change gearbox mode. Turning the pedal option on or off keeps your gearbox choice.
+
+- Tap `W` or `↑` to feed in power. Holding it reaches full throttle in about 0.24 s. Try holding `Shift` as you accelerate out of a turn, then release `Shift` as you straighten. If the tail steps out under power, ease off and steer into the slide.
+- Use `S` or `↓` for regular braking. Holding it reaches full travel in about 0.14 s and can lock the wheels. Ease off or hold `Shift` to reduce pressure. `Space` operates the handbrake.
+- The two sliders set the targets while you hold `Shift`. Direct starts at 75% throttle and 50% brake. Adjust each from 10% to 95%. The values stay fixed in the wet, so try a lower setting if you lose grip. `Shift` still softens steering. Change bindings under **Setup → Controls**.
+
+For a standing start with Direct, try 60% partial throttle. Hold `Space` first and then `Shift` + `W` while the red lights build. The rev display should settle near 5,000 rpm. Release `Space` at lights out, then ease into full power by releasing `Shift`. A higher partial throttle setting can help you accelerate out of corners but may overshoot the green band on the grid. Holding `S` cuts the throttle.
+
+Try one corner at a time. Brake at the same marker on consecutive laps. If the front tyres lock, hold `Shift` sooner on the second run. Compare corner entry speed and the next split. Use manual gears to hold a higher gear through a slippery exit. Staying on partial power for the whole straight costs time.
+
+Switching away from Pro keeps your saved values for next time. Online races, touch controls and a keyboard sharing pedals with an active wheel use the usual response.
 
 In an **online race** the mark shows the current speed reference. If you start braking at 180 km/h or more with at least 200 ms of commands queued, a sustained Pro keyboard press in manual gears can stay below that mark. Pressure tapers as the car loses downforce while the command waits. Short taps and Shift keep their usual response. You still choose when to brake and release. A short burst of braking can leave you carrying more speed into a turn.
 
