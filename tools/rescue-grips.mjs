@@ -382,6 +382,18 @@ const helmet = banks ? helmetMesh() : null;
 const headwear = helmet && triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length);
 function onShell(scene, row, side) {
   const hat = scene.m.frames[D.AT.HELMET], center = helmet.center;
+  // A curled hand can skim the shell with the back of every finger.
+  // Follow the palm normal used in helmet-contact on the circuit cast too.
+  const b = 12 * (9 + 13 * side);
+  for (let j = 0; j < 3; j++) point[j] = frame[b + 9 + j] - .055 * frame[b + 3 + j];
+  hat.into(local, point);
+  const x = local[0], y = local[1], z = local[2];
+  for (let j = 0; j < 3; j++) point[j] += (side ? .019 : -.019) * frame[b + j];
+  hat.into(local, point);
+  const dx = center[0] - x, dy = center[1] - y, dz = center[2] - z;
+  const nx = local[0] - x, ny = local[1] - y, nz = local[2] - z;
+  const inward = (dx * nx + dy * ny + dz * nz) / (Math.hypot(nx, ny, nz) * Math.hypot(dx, dy, dz));
+  row.facing = Math.min(row.facing ?? 1, inward);
   const step = Math.round(scene.t * 48);
   const touching = row.fingerIds && step >= 116 && step <= 139 ? new Set() : null;
   let gap = Infinity;
@@ -881,6 +893,7 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
       const id = "the lift/aid/" + i + "/shell";
       hold(id, 9, .012);
       check(id + " fingertip discontinuity", rows[id]?.speed <= 7.5);
+      check(id + " reversed palm", rows[id]?.facing >= 0);
     }
     if (closeUp(name, n, fps)) {
       const counts = rows["the lift/aid/1/shell"]?.support ?? [];

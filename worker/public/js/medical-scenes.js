@@ -411,6 +411,9 @@ function lift(S, k) {
       });
     }
   });
+  const nearFloor = S.ground(0.90, 0.53), farFloor = S.ground(-0.90, 0.53);
+  const drop = !quick && nearFloor < -0.13;
+  const crossDrop = drop && nearFloor < -0.16 && farFloor > 0.07;
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
   if (supported && k.trapped) {
@@ -435,6 +438,7 @@ function lift(S, k) {
     // On the high side rotate the forearm clear of the intake while
     // the nearer palm keeps its position and the helper rises.
     crown.intakeLip = S.onCar(0, .805, -.365);
+    crown.highReach = crossDrop;
     crown.advance = () => ease((S.t / q - .20) / .85);
     head.hand(R, crown, 0, "FLAT", supported ? 0.35 : quick ? 0.88 : 0.72);
   }
@@ -452,7 +456,6 @@ function lift(S, k) {
   // At the first hand-off the lower handle is 0.80 m above the car origin.
   // Clear the hoop from above when it sits below the bent shoulder.
   // If the car leans out, the handle comes to him without the turn.
-  const nearFloor = S.ground(0.90, 0.53), farFloor = S.ground(-0.90, 0.53);
   // When both feet are below the cockpit, turn around the knee
   // instead of reaching straight down the side of the car.
   const shallow = !quick && nearFloor < -0.05 && nearFloor >= -0.07 && farFloor < 0;
@@ -464,8 +467,6 @@ function lift(S, k) {
   const steep = acrossSlope && nearFloor > 0.14 && farFloor < -0.15;
   // When the front bearer stands well below the car he must wait for
   // the next elbow to rise. On a full crossfall swing in underneath it.
-  const drop = !quick && nearFloor < -0.13;
-  const crossDrop = drop && nearFloor < -0.16 && farFloor > 0.07;
   // Duck only when the bearer at the shoulder can lift his arm
   // above the front bearer's. Otherwise keep the open approach.
   const under = crossDrop && a.scale < c.scale;
