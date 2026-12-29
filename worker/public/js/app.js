@@ -8897,7 +8897,20 @@ function chooseTvDriver(rivals, dt) {
   return rivals[tvFocusIdx];
 }
 
-function filmDriver(focus, code, station, dt, rivals, inserts) {
+// The live AI reports a spin timer. The recording keeps its spin bit.
+// A slow launch or a normal stop in pit lane needs no rescue camera.
+function incidentView(focus, speed, station, driver, seconds) {
+  if (driver.spinning || driver.spinTimer > 0 || driver.wreck) return true;
+  const pit = driver.pitPhase ?? driver.pitState ?? netField?.world.pits?.[driver.i]?.state;
+  if (driver.inPit || (pit && pit !== "track" && pit !== "approaching")) return false;
+  if (Math.abs(speed) < 4 && seconds > 1) return true;
+  // Measure across the road. The station can lag a moving car along it.
+  const c = track.center[station], t = track.tangent[station], p = focus.position;
+  const across = (p.x - c[0]) * t[2] - (p.z - c[2]) * t[0];
+  return Math.abs(across) > (track.width[station] * .5 + 1) * Math.hypot(t[0], t[2]);
+}
+
+function filmDriver(focus, code, station, dt, rivals, inserts, seconds) {
   if (snapCamera || camera.userData.tvFocusObj !== focus) resetBroadcastDirector();
   camera.userData.tvFocusObj = focus;
   camera.userData.tvFocusCode = code;
@@ -8923,7 +8936,14 @@ function filmDriver(focus, code, station, dt, rivals, inserts) {
     const d2 = body.position.distanceToSquared(focus.position);
     if (d2 < bestSq) { bestSq = d2; near = body; }
   }
-  const target = filmPass(camera, focus, shot, dt, near, _tvTel);
+  // Only replace a blocked tripod. Keep seat selection, onboard inserts,
+  // shot hysteresis and two-car framing with the broadcast director.
+  const view = rescue?.medical?.incident;
+  const incident = view && incidentView(focus, _tvTel.speed, station, rivals?.[tvFocusIdx] ?? _tvFocusPlayerSnap, seconds);
+  const tripod = view && (incident || view.had)
+    ? view.trackside(shot, focus, dt, incident, rivals, car, snapCamera || insert.didSwitch, station)
+    : shot;
+  const target = filmPass(camera, focus, tripod, dt, near, _tvTel);
   if (camera.userData.tvDidCut || insert.didSwitch) snapLens = true;
   return target;
 }
@@ -10251,7 +10271,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _tvTel.brake = focusBrake;
     _tvTel.lonG = (focusSlot.flags & 2) ? -2.2 : 0.4;
     _tvTel.steer = focusMotion?.steer ?? focusSlot.steer;
-    tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true);
+    tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true, rv.timeSec);
     fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
   } else if (localEye) {
     rv.localSeat.isHelmet = cameraMode === "helmet";
@@ -10276,6 +10296,12 @@ function drawRaceReplayFrame(now, dtMs) {
     camera.position.copy(focusObj.position).addScaledVector(_camFwd, -distBack).addScaledVector(_worldUp, liftY);
     _camB.copy(focusObj.position).addScaledVector(_camFwd, cameraMode === "bumper" ? 24 : 1.5);
     _camB.y += cameraMode === "bumper" ? 0.42 : 0.95;
+    const view = rescue?.medical?.incident;
+    if (cameraMode === "chase" && view) {
+      const driver = _rrRivalFocusView[tvFocusIdx] ?? _tvFocusPlayerSnap;
+      const incident = incidentView(focusObj, focusSlot.speed, driver.station, driver, rv.timeSec);
+      view.chase(camera.position, _camB, focusObj, dtSec, _rrRivalFocusView, car, snapCamera, incident);
+    }
     camera.up.copy(_worldUp);
     camera.lookAt(_camB);
     fov = cameraMode === "bumper" ? 58 : 56;
@@ -11312,6 +11338,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   } else {
     const rivals = liveTvRivals();
     const player = _tvFocusPlayerSnap;
+    player.pitState = viewer ? "track" : pitSnap?.state || "track";
     const station = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
     let driver = null;
     if (rivals?.length) {
@@ -11323,7 +11350,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       player.lonG = liveLonG;
       player.latG = liveLatG;
       player.offTrack = visualOffTrack;
-      player.pitState = pitSnap?.state || "track";
       player.lockup = telemetry.fullLock ? 0.85 : 0;
       player.trackLength = aiRace.geom.totalLen;
       player.out = netField?.board.player.out ?? !car.visible;
@@ -11346,7 +11372,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _tvTel.steer = driver?.steerRad ?? lastSteer;
     const focusStation = driver ? driver.station ?? aiRace.idxAt(driver.s) : station;
     const inserts = !!viewer || (rivals?.length && hudMode === "broadcast");
-    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts);
+    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts, curr.tick / TICK_RATE);
     snapCamera = false;
   }
 
