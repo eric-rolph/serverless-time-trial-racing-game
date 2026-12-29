@@ -39,3 +39,11 @@ On the neutral 9 km [test straight](../tools/straight-oval.mjs), accelerate for 
 At 50% drag both fronts locked. At 120 s the loaded left front had zero shaft speed, 139.2 °C tread, 70.9 °C core, a cooling 34.7 °C disc, 87.0% wear and a full flat spot. Its exported thermal factor was still 0.969. The [tyre model](TIRE-MODEL.md) applies compound, wear and flat spots separately. The rotating rear discs reached 677.8 °C and qualified on the fresh application after a half-second lift. A single tyre temperature or grip percentage cannot describe the condition of that car.
 
 These are simulated loads. Matching real brake hardware, continuous pedal traces, wet high-temperature calibration, steering feedback and masked cockpit listening with consenting drivers remain open. Retain the earlier rejected off-track Club and week-902651 exploratory runs as exclusions from the comparison.
+
+## Reading the wheel
+
+Press `N` to cycle to the **Tyres** page. **THERMAL GRIP** shows how tread and core temperatures affect the tyre's potential grip, rounded to five percentage points. At 100%, the tyre is in or close to its preferred temperature range. It can still be worn, flat-spotted, sliding or on a wet patch. The telemetry CSV calls this factor `thermal_grip`. The overlay's **Tyre grip in use** shows force utilisation, a different measurement.
+
+**BRK** shows disc temperature in whole degrees Celsius. Its bar keeps the same scale starting at 80 °C. Cold readings can fall below that. A dash replaces an unavailable grip or disc sample on the tyre page.
+
+The locked-front sample above previously showed 80° for both fronts. A browser check feeding the measured wheel channels to the display showed 35° fronts and 678° rears after the correction. A separate core-only change from 71 to 77 °C refreshed the front-left card. Repeating invalid readings did not repaint it. The 512 × 256 texture was legible close up. Small type remains difficult to read at the default 1600 × 900 cockpit distance.
