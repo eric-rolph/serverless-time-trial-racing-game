@@ -11,7 +11,7 @@ import { boxTeams } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import {
-  ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, castReady, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
+  ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
   STOP_LAPS, nearestLevel, paceOf, pickCast, raceWearRate, racingLine, seeded, solvePace, speedFactor, speedsFor, spread, standingLossMs, straightsAhead, styleOf,
   tyreCondition, tyreLoad,
 } from "./rival-pace.js";
@@ -479,7 +479,7 @@ const cautionScale = (preset, raw) =>
       : preset === "balanced" ? clamp(raw + 0.01, 0.74, 0.95)
         : clamp(raw, 0.76, 0.96);
 
-/** The people of data/rivals.json; if that file did not arrive, the names on the cars. */
+/** Choose the available drivers, falling back to team names if nobody can start. */
 function castFor(count, playerTeamId, out) {
   const field = pickCast(count, playerTeamId, out);
   if (field.length) return field;
@@ -525,7 +525,6 @@ export function buildLocalFallbackGrid(req = {}) {
 
 /** Fetch AI rival grid from Cloudflare Workers AI (/api/ai/grid) with fast timeout & offline fallback. */
 export async function fetchAIGrid(req, timeoutMs = 4500) {
-  await castReady;
   if (typeof fetch !== "function") return buildLocalFallbackGrid(req);
   const ctrl = typeof AbortController === "function" ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;

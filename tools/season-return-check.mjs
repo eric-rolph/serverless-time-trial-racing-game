@@ -12,11 +12,14 @@ const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio"
 try {
   for (const gap of [2, 4]) {
     const errors = [], submissions = [];
+    let rosterRequests = 0;
     const page = await browser.newPage({ serviceWorkers: "block", viewport: {width: 1366, height: 820} });
     page.setDefaultTimeout(60000);
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", route => {
       const req = route.request(), url = new URL(req.url());
+      // A cold cache or missing optional request cannot change historic points.
+      if (url.pathname.endsWith("/data/rivals.json")) { rosterRequests++; return route.abort(); }
       if (!["GET","HEAD"].includes(req.method())) {
         if (/claim|session|score|submit/.test(url.pathname)) submissions.push(url.pathname);
         return route.abort();
@@ -59,6 +62,7 @@ try {
     assert.equal(grid.includes("wilczur"), gap === 2);
     assert.deepEqual(errors, []);
     assert.deepEqual(submissions, []);
+    assert.equal(rosterRequests, 0, "The bundled roster must be available at season open");
     console.log("Round", gap + 1, "valid saves, missed rounds", gap - 1, "regular", grid.includes("brenner"), "stand-in", grid.includes("wilczur"));
     await page.close();
   }
