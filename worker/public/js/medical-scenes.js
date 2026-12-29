@@ -10,7 +10,7 @@ import { SCREEN } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
 import { cutter } from "./medical-cutter.js";
 import { pressDoor } from "./medical-door.js";
-import { easeCarry, guideHoop, settleGrip, supportPalm } from "./medical-gloves.js";
+import { easeCarry, guideHoop, seatShoulder, settleGrip, shoulderHold, supportPalm } from "./medical-gloves.js";
 import { receive } from "./medical-transfer.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
@@ -292,10 +292,11 @@ function handSupport(S, people, tool) {
           const h = p.hands[i];
           if (!h.on) continue;
           const handle = h.fn?.handle;
-          // Finish the swing over the rim before rotating onto the
-          // handle. Earlier in the reach the two elbow planes can face
-          // opposite ways and the shorter rotation can reverse mid-grip.
-          const start = handle?.arcBack ? 0.47 : 0.68;
+          // For a hand resting on the lip, start rotating early. The
+          // clearance path below brings the fingers over the hoop.
+          // Free arms finish their swing before turning onto the bar.
+          const load = h.fn?.brace;
+          const start = load?.rear ? .06 : handle?.arcBack ? 0.47 : 0.68;
           if (handle && h.t > start) {
             const q = handle.at();
             settleGrip(a, torso, S._i(i), S.world(q[0], q[1], q[2]), ease((h.t - start) / (1 - start)), handle, S.t);
@@ -323,6 +324,7 @@ function handSupport(S, people, tool) {
           } else if (h.shape === "TREAD") {
             settleGrip(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t);
           }
+          if (load) seatShoulder(a, torso, S._i(i), load, S.t, h.t, handle);
           if (handle?.underElbow && h.t < 1) {
             const w = ease((h.t - .16) / .30) * (1 - ease((h.t - .52) / .25));
             if (w) guideHoop(a, torso, S._i(i), handle.underElbow, -0.023 * w, -0.052 * w);
@@ -494,6 +496,13 @@ function lift(S, k) {
       if (s > 0 && dz < 0 && bothLow) return S.onCar(0.575, 0.88, z + 0.02);
       // Draw the uphill glove outboard of the hoop before coming up.
       const arc = s > 0 && acrossSlope && !steep && dz < 0;
+      // Across a steep drop the uphill helper braces against the tub
+      // until the lower bearer can reach the handle. Give the next
+      // elbow room by shifting the upper body towards the rear.
+      if (s < 0 && crossDrop && !front) {
+        if (dz < 0) return S.onCar(-.505, .742, z + dz - .124);
+        return S.onCar(-.40, .50, .08);
+      }
       const target = S.onCar(arc ? 0.39 : s * 0.461, arc ? 0.895 : 0.925, z + (arc ? -0.1 : dz));
       if (arc) {
         target.turnRate = 6;
@@ -565,6 +574,10 @@ function lift(S, k) {
           nearBrace.arcHold = true;
           nearBrace.frame = S.m.frames[AT.CAR];
         }
+        if (crossDrop) {
+          nearBrace.brace = shoulderHold(S, true, s < 0);
+          brace.brace = shoulderHold(S, false, s < 0);
+        }
         p.hand(r, nearBrace, 0, low ? "WORK" : "GRIP").hand(f, brace, 0);
       }
       // Take the load in shifts. Draw the rear hand back outside the
@@ -573,10 +586,25 @@ function lift(S, k) {
       // A taller bearer needs a shallower arc to leave room at the helmet.
       const clearance = p.scale >= 1 ? -0.075 : -0.126;
       const back = besideHead ? -0.08 : s > 0 && reachAcross ? clearance : -0.16;
-      S.do(start * q, () => p.hand(r, out(back), 0.89 * q, "OPEN"));
-      S.do((start + 0.89) * q, () => p.hand(r, behind(s), 0.89 * q));
-      S.do((start + 1.07) * q, () => p.hand(f, out(besideHead ? 0.02 : 0.12), 0.97 * q, "OPEN"));
-      S.do((start + 2.80) * q, () => p.hand(f, before(s), 1.36 * q));
+      const transfer = (i, leave, dz, take, duration, grip) => {
+        const brace = p.hands[i].fn?.brace;
+        S.do(leave * q, () => {
+          const at = out(dz);
+          if (brace) {
+            brace.start = leave * q;
+            at.brace = brace;
+          }
+          p.hand(i, at, (i === r ? .89 : .97) * q, "OPEN");
+        });
+        S.do(take * q, () => {
+          const at = grip(s);
+          if (brace && (brace.rear || brace.far)) at.brace = brace;
+          p.hand(i, at, duration * q);
+        });
+      };
+      transfer(r, start, back, start + .89, .89, behind);
+      // Pass the load to the near hand before the far elbow reaches the hoop.
+      transfer(f, start + (s < 0 && crossDrop ? .74 : 1.07), besideHead ? .02 : .12, start + 2.80, 1.36, before);
     }
     if (downhill) {
       S.do(2.2 * q, () => p.pose("LEAN_FAR", 2.4 * q, { SB: 0.78, SY: s * 0.04 }));

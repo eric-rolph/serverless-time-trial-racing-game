@@ -48,15 +48,18 @@ const only = (p, index) => {
 // The game picks an outfit by role, seed and variant. Use the finest
 // model for that choice before the camera varies the mix of faces.
 const map = new Map();
+function armJoint(v, side) {
+  const q = v * 4;
+  let nearest = 0;
+  for (let i = 1; i < 4; ++i) if (kit.weight[q + i] > kit.weight[q + nearest]) nearest = i;
+  return kit.skin[q + nearest] - (9 + 13 * side);
+}
 function glove(body, side) {
   const key = 2 * body + side;
   if (!map.has(key)) {
     const vertices = [];
     for (const v of only(kit, 3 * body)) {
-      const q = v * 4, s = 9 + 13 * side;
-      let nearest = 0;
-      for (let i = 1; i < 4; ++i) if (kit.weight[q + i] > kit.weight[q + nearest]) nearest = i;
-      const joint = kit.skin[q + nearest] - s;
+      const q = v * 4, joint = armJoint(v, side);
       if (joint < 0 || joint > 3) continue;
       vertices.push({ q, joint });
     }
@@ -170,8 +173,16 @@ function surface(points, faces) {
     }
     return best;
   }
+  function crossings(ray, node = tree) {
+    if (!ray.intersectsBox(node.box)) return 0;
+    if (!node.list) return crossings(ray, node.a) + crossings(ray, node.b);
+    let count = 0;
+    for (const tri of node.list)
+      if (ray.intersectTriangle(tri.a, tri.b, tri.c, false, nearest)) ++count;
+    return count;
+  }
   update();
-  return { points, faces, update, search, get closest() { return closest; } };
+  return { points, faces, update, search, crossings, get closest() { return closest; } };
 }
 function triangles(positions, index, stride, scale, first, last, y = -Infinity) {
   const points = new Map(), faces = [];
@@ -270,7 +281,7 @@ async function carSurface() {
   return Object.assign(surface(null, faces), { rest });
 }
 const FRONT = .016075;
-const exterior = checkHelmet ? null : await carSurface();
+const exterior = pulse || (banks && !circuitCast) ? null : await carSurface();
 const faceNormal = new THREE.Vector3(), delta = new THREE.Vector3();
 function tyreDepth(row) {
   const tri = exterior.closest;
@@ -513,6 +524,73 @@ function distance(s, type, best, propMesh) {
 }
 
 const round = n => +n.toFixed(5);
+// Finding one vertex on the strap is insufficient when the rest of the
+// glove is inside the chest. For the two shoulder bearers in the close-up,
+// test the posed glove against the skinned suit, including the harness.
+// At mesh seams require both the face normal and three independent rays
+// to agree before calling an interior point.
+const suitRay = new THREE.Ray(), suitNormal = new THREE.Vector3();
+const through = [[1, .05, -.13], [-.02, 1, .08], [.033, -.15, 1]].map(v => new THREE.Vector3(...v).normalize());
+function suitContact(row, t) {
+  const f = occupant.closest;
+  f.closestPointToPoint(scratch, nearest);
+  const depth = nearest.sub(scratch).dot(f.getNormal(suitNormal));
+  if (depth <= row.inside) return;
+  suitRay.origin.copy(scratch);
+  for (const dir of through) {
+    suitRay.direction.copy(dir);
+    if (occupant.crossings(suitRay) % 2 === 0) return;
+  }
+  row.inside = depth;
+  row.insideAt = round(t);
+}
+
+// The loose sleeve can pass through the hollow cockpit edge even when
+// the forearm capsule clears it. Follow its skinned vertices too.
+function checkSleeve(s, row, side) {
+  const vertices = row.sleeve ??= only(kit, 3 * row.body).filter(v => {
+    const joint = armJoint(v, side);
+    return joint >= -3 && joint <= -1;
+  });
+  assert(vertices.length, "Missing sleeve geometry");
+  let clearance = row.clearance ?? Infinity;
+  for (const v of vertices) {
+    vertex(4 * v, point);
+    clearance = Math.min(clearance, distance(s, "car", clearance));
+  }
+  assert(Number.isFinite(clearance), "Missing sleeve distance");
+  row.clearance = clearance;
+}
+
+// Include the open-hand transfer. A measured shoulder grip and a
+// measured board grip can still have a path through the visor or arm.
+function checkRelease(s, row, side, rear, far) {
+  const r = row.release ??= {
+    body: row.body, depth: 0, n: 0, minimum: Infinity, peak: 0, sum: 0,
+    lip: 0, rests: 0, inside: 0,
+  };
+  if (rear) onShell(s, r, side);
+  const start = rear ? (far ? 2.48 : 2.31) : 3.41;
+  const resting = s.t >= start && s.t <= (rear ? start + .19 : 4.68);
+  if (!rear && !resting) return;
+  let gap = Infinity;
+  for (const { q } of glove(row.body, side)) {
+    vertex(q, point);
+    if (rear && distance(s, "suit", Infinity) > r.inside) suitContact(r, s.t);
+    if (!resting) continue;
+    const d = distance(s, "car", gap);
+    if (d >= gap || exterior.closest.part !== "chassis") continue;
+    exterior.closest.closestPointToPoint(scratch, nearest);
+    // Exclude the hoop, intake and body below the cockpit edge.
+    if (Math.abs(nearest.x) > .25 && nearest.y > .4 && nearest.y < .55 && Math.abs(nearest.z) < .22)
+      gap = d;
+  }
+  if (resting) {
+    r.lip = Math.max(r.lip, gap);
+    r.rests++;
+  }
+}
+
 function record(row, s, type, k, propMesh) {
   let palm = Infinity, fingers = Infinity, tips = Infinity, surface;
   if (type === "board") gripSide(s, row, k);
@@ -528,7 +606,8 @@ function record(row, s, type, k, propMesh) {
       d = Math.hypot(x - SCREEN.span, scratch.z + SCREEN.inset,
         Math.max(0, SCREEN.low - scratch.y, scratch.y - SCREEN.high)) - SCREEN.radius;
       row.clearance = Math.min(row.clearance ?? Infinity, round(-scratch.z));
-    } else d = distance(s, type, row.tread || back ? Infinity : joint ? fingers : palm, propMesh);
+    } else d = distance(s, type, row.tread || back || row.inside !== undefined ? Infinity : joint ? fingers : palm, propMesh);
+    if (row.inside !== undefined && d > row.inside) suitContact(row, s.t);
     if (back) row.dorsal = Math.min(row.dorsal ?? Infinity, round(d));
     if (row.tread) {
       // A planted palm should work at both simulated and static hub
@@ -719,6 +798,15 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
       for (let i = 0; i < 2; i++) {
         const k = s.at.side < 0 ? 1-i : i, h = p.hands[i];
         if (pass && p.name0 === "m1" && i === 1 && h.shape === "OPEN") crossing(s, k, pass);
+        if (sample && banks && closeUp(name, n, fps) && s.t >= 1.8 && (p.name0 === "m4" || p.name0 === "f1")) {
+          const far = p.name0 === "m4", rear = i === (far ? 0 : 1);
+          if (rear ? s.t <= 3.8 : far && s.t <= 4.68) {
+            if (!ready) { skin(a); ready = true; }
+            if (!updated) { updateDriver(s.m.body); updated = true; }
+            const hold = rows["the lift/" + p.name0 + "/" + i + "/suit"];
+            if (hold) checkRelease(s, hold, k, rear, far);
+          }
+        }
         if (headwear && sample && p.name0 === "aid" && s.helmetCenter(h)) {
           if (!ready) { skin(a); ready = true; }
           const id = [s.shot.name, p.name0, i, "shell"].join("/");
@@ -782,6 +870,10 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           propInverse.copy(s.van.bones[7 + door].matrixWorld).invert();
         }
         if (type === "CUTTER" && !i && s.shot.name === "cut free" && s.t >= .5 && s.t <= 3.3) jawCheck(s, row);
+        if (type === "suit" && banks && closeUp(name, n, fps) && (p.name0 === "m4" || p.name0 === "f1")) {
+          row.inside ??= 0;
+          if (p.name0 === "m4" && i === 1) checkSleeve(s, row, k);
+        }
         record(row, s, type, k, propMesh);
         if (type === "suit" && p.name0 === "m1") supporting = true;
       }
@@ -789,12 +881,17 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     if (stage === "over the side" && !supporting) unsupported ??= round(s.t);
   } });
   for (const r of Object.values(rows)) {
+    if (r.release) {
+      const { depth, n, lip, rests, inside, insideAt } = r.release;
+      r.release = { depth, n, lip, rests, inside, insideAt };
+    }
     r.mean = round(r.sum / r.n);
     r.peak = round(r.peak);
     r.minimum = round(r.minimum);
     if (r.depth !== undefined) r.depth = round(r.depth);
     delete r.sum;
     delete r.fingerIds;
+    delete r.sleeve;
   }
   return { name, n, hurt, fps, stride, stage, trackId: rig.cl.casualties.trackId, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
     motion: motion?.peak, rows, faults: report.faults };
@@ -938,6 +1035,18 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
       check("missing close-up frames", counts.length === 24 && counts.every(([step], i) => step === i + 116));
       check("narrow support during lift", counts.filter(([, digits]) => digits >= 2).length >= 18);
       check("lost second finger during handover", counts.filter(([step]) => step >= 128 && step <= 134).every(([, digits]) => digits >= 2));
+      check("sleeve on the cockpit edge", rows["the lift/m4/1/suit"]?.clearance >= .001);
+      for (const who of ["m4", "f1"]) for (const hand of [0, 1]) {
+        const key = "the lift/" + who + "/" + hand + "/suit";
+        check(key + " glove through suit", rows[key]?.inside <= .020);
+        const release = rows[key]?.release, rear = hand === (who === "m4" ? 0 : 1);
+        if (rear || who === "m4")
+          check(key + " missed the cockpit edge", release?.rests >= (rear ? 9 : 60) && release.lip <= .005);
+        if (rear) {
+          check(key + " through helmet on release", release?.n >= 95 && release.depth <= .020);
+          check(key + " through suit on release", release?.inside <= .020);
+        }
+      }
     }
     for (const [who, hand] of [["m1", 1], ["m2", 0]]) {
       hold("the lift/" + who + "/" + hand + "/board", 2, .012);

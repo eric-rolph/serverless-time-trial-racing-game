@@ -628,6 +628,10 @@ Contact with the back of a glove can pass the distance check. For each supportin
 
 For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.
 
+In that circuit close-up, also inspect the four shoulder holds before the bearers reach for the board. One glove vertex can touch the suit while the rest of the hand passes through it. The test checks every sampled glove vertex against the posed driver. For a point to count as inside, its nearest triangle must face away from the point and three rays must each cross the surface an odd number of times. The maximum confirmed depth along the face normal must stay within 20 mm. Seams and overlapping layers can hide contact. As the driver rises, the far bearer’s forward sleeve must keep at least 1 mm between its sampled vertices and the car. Watch the open hand clear the helper’s own helmet and the cockpit rim as well.
+
+Follow both rear hands from 1.8 to 3.8 seconds into the lift. Keep estimated helmet and suit penetration within 20 mm throughout the release. During the rest at the cockpit edge, require a glove vertex within 5 mm of the drawn chassis on each frame. Check the rear hands from 2.31 to 2.50 and 2.48 to 2.67 seconds, then the far forward hand from 3.41 to 4.68 seconds. View both sides during the reach to the handles. A finger near the cockpit edge alone cannot prove the wrist went around the hoop.
+
 ### Steadying a lowered helmet
 
 Run `node tools/rescue-grips.mjs fixed.json --pulse` and repeat with a fresh path and `--pulse --app-track` for the browser cast. The five cases use the cadence, slope and orientation from the medical sweep. They cover GP 124, 128 and 131 and Club 134 and 137. Use the shared queue for both runs.
