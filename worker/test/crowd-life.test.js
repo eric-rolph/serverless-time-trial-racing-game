@@ -1636,6 +1636,46 @@ describe("CrowdLife making way for a car", () => {
     }
   });
 
+  it("keeps the dog and the full length of the lead off the infield, open runoff and fence gaps", () => {
+    const { cl } = bankWorld();
+    const center = [];
+    for (let x = -45; x <= 45; x += 3) center.push([x, 0, 0]);
+    for (let x = 45; x >= -45; x -= 3) center.push([x, 0, 70]);
+    cl._track = { center };
+    cl._buildTrackLine();
+    const open = vi.spyOn(cl, "_openSpot").mockReturnValue(true);
+    const cover = vi.spyOn(cl.casualties.solids, "blocksFlight").mockReturnValue(true);
+    // Same position on either side of the straight, only the outside is public.
+    expect(cl._dogPath(-4, 26, 4, 26, 0)).toBe(false);
+    expect(cl._dogPath(-4, -10, 4, -10, 2)).toBe(false);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(true);
+    cover.mockReturnValue(false);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(false);
+    cover.mockImplementation((x, y, z, endX) => Math.abs(endX) > 0.25);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(false);
+    expect(cl._dogPath(1, -26, 1, -26, 5)).toBe(false); // the lead reaches the gap
+    cover.mockRestore();
+    open.mockRestore();
+    cl.dispose();
+  });
+
+  it("leaves protected turf for occasional dogs on real circuits", () => {
+    let checked = 0, eligible = 0;
+    for (const name of TRACKS) {
+      const { cl } = rig(name);
+      for (const a of cl._anchors) if (a.kind & (256 | 64 | 512)) {
+        checked++;
+        if (!cl._dogPath(a.x, a.z, a.x, a.z, a.y)) continue;
+        expect(cl._verge(a.x, a.z)).toBeGreaterThanOrEqual(12);
+        expect(cl._inPitLane(a.x, a.z)).toBe(false);
+        eligible++;
+      }
+      cl.dispose();
+    }
+    expect(eligible).toBeGreaterThan(0);
+    expect(eligible).toBeLessThan(checked);
+  });
+
   it("wakes the sleeper and sends the dog home with its owner when it gets serious", () => {
     const { cl, ctx } = bankWorld();
     noDirector(cl);

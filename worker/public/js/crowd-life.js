@@ -130,10 +130,10 @@ const V_NAMES = ["balloon", "scuffle", "photographer", "phones", "vendor", "spil
   "picnic", "frisbee", "radio", "dog", "sleeper", "map", "autograph", "pit_life", "evacuate", "fire_marshals",
   "pit_cheer", "pit_highfive"];
 const V_WEIGHT = [1.0, 0.35, 0.9, 1.1, 0.9, 0.6, 0.55, 0.45, 0.9, 0.5, 0.7, 0.55, 0.7, 0.4,
-  1.5, 0.8, 0.9, 0.9, 0.8, 0.6, 0.7];
+  1.5, 0.8, 0.9, 0.03, 0.8, 0.6, 0.7];
 const V_COOLDOWN = [40, 90, 25, 14, 28, 45, 60, 110, 18, 50, 30, 35, 35, 60,
-  14, 45, 30, 25, 40, 60, 45];
-const V_MAXCONC = [1, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 3, 1, 1, 2, 1, 1, 1];
+  14, 45, 30, 420, 40, 60, 45];
+const V_MAXCONC = [1, 1, 2, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1];
 const V_MASK = [
   K_AISLE | K_FAN | K_TOP | K_RAIL,  // balloon
   K_AISLE | K_FAN,                   // scuffle
@@ -152,7 +152,7 @@ const V_MASK = [
   K_BANK | K_RV,                     // picnic
   K_BANK,                            // frisbee
   K_BANK | K_RAIL | K_RV,            // radio
-  K_BANK | K_RAIL | K_FAN | K_RV,    // dog and owner
+  K_BANK | K_RV | K_RAIL,            // only on the protected outside of spectator lawns
   K_BANK | K_RV,                     // asleep under a hat
   K_FAN | K_RAIL | K_BANK,           // which way? a couple and a map
   K_FAN | K_RAIL,                    // autograph hunter
@@ -4929,7 +4929,14 @@ export class CrowdLife {
     this._tintProp(gi, this._palPicnic, Math.floor(this._rand() * PICNIC.length));
     v.f[1] = gi; v.k = 0;
     v.f[2] = -1;
-    if (this._rand() < 0.6) { const d = this._putDown(v, G_DOG, 0.3, 0.9, 1, 0); if (d) { v.f[2] = d.gi; this._coat(d); } }
+    if (this._rand() < 0.04 && !this._vCount[V_DOG] && this._vCooldown[V_DOG] <= 0 &&
+      this._dogPath(anc.x - gap * anc.rx, anc.z - gap * anc.rz, anc.x + gap * anc.rx, anc.z + gap * anc.rz, anc.y)) {
+      const dog = this._putDown(v, G_DOG, 0.3, 0.9, 1, 0);
+      if (dog) {
+        v.f[2] = dog.gi; this._coat(dog);
+        this._vCooldown[V_DOG] = V_COOLDOWN[V_DOG];
+      }
+    }
     v.f[0] = 40 + this._rand() * 25;
     return true;
   }
@@ -5004,8 +5011,36 @@ export class CrowdLife {
     return this._watched(v);
   }
 
+  // Only the outside of a protected spectator lawn is a dog walking route.
+  // Check the length of the walk and the space either side of the lead.
+  // An open patch of runoff, even a broad one, is not a public footpath.
+  _dogPath(x0, z0, x1, z1, y) {
+    const steps = Math.ceil(Math.hypot(x1 - x0, z1 - z0));
+    for (let q = 0; q <= steps; q++) {
+      const t = steps ? q / steps : 0, x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
+      if (!this._openSpot(x, z, 1.16) || Math.abs(this._ground(x, z, y) - y) > 1.5) return false;
+      if (!this._tn) continue; // isolated spectator banks have no racing surface
+      const k = this._trackIdx(x, z);
+      if (this._trackD < this._th[k] + 12) return false;
+      let inside = false;
+      for (let j = 0, i = this._tn - 1; j < this._tn; i = j++) {
+        if ((this._tz[i] > z) !== (this._tz[j] > z) &&
+          x < this._tx[i] + (this._tx[j] - this._tx[i]) * (z - this._tz[i]) / (this._tz[j] - this._tz[i])) inside = !inside;
+      }
+      if (inside) return false;
+      const nx = (z - this._tz[k]) / this._trackD, nz = (this._tx[k] - x) / this._trackD;
+      const h = this._track.center[k][1] + 0.55;
+      for (let side = -1; side <= 1; side++) {
+        if (!this.casualties.solids.blocksFlight(this._tx[k] + side * nx, h, this._tz[k] + side * nz,
+          x + side * nx, h, z + side * nz)) return false;
+      }
+    }
+    return true;
+  }
+
   /** Out with the dog. */
   _sDog(v) {
+    if (!this._dogPath(v.x, v.z, v.x, v.z, v.y)) return false;
     const a = this._sitDown(v, this._rand() < 0.3 ? R_PARENT : R_FAN, 0, 0, (this._rand() - 0.5) * 0.6, A_IDLE);
     if (!a) return false;
     const gi = this._allocProp(P_GROUND, a.i, AT_HEEL, G_DOG_SIT);
@@ -5027,12 +5062,7 @@ export class CrowdLife {
     if (v.t > v.f[1] && !a.moving && !a.panicStage && !a.dodge && !a.react && a.gazeT <= 0) {
       // A few steps along and back, never through anybody
       const anc = v.anchor, e = (this._rand() < 0.5 ? -1 : 1) * (2 + this._rand() * 5);
-      let ok = true;
-      for (let q = 1; q <= 4 && ok; q++) {
-        const x = a.x + (anc.x + anc.rx * e - a.x) * q * 0.25, z = a.z + (anc.z + anc.rz * e - a.z) * q * 0.25;
-        ok = this._openSpot(x, z, 0.55) && Math.abs(this._ground(x, z, anc.y) - anc.y) < 1.5;
-      }
-      if (ok) {
+      if (this._dogPath(a.x, a.z, anc.x + anc.rx * e, anc.z + anc.rz * e, anc.y)) {
         this._groundSpot(anc, e, 0, this._v2);
         this._moveTo(a, this._v2.x, this._v2.y, this._v2.z, 1.05);
         a.faceMode = FM_MOVE;
