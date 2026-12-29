@@ -173,6 +173,38 @@ it("refuses an early shift to first on the online path without replaying it at r
   expect(first(.25)).toBe(2);
 });
 
+it.each([0, 1])("retains a refused paddle through empty groups and replug in gear %i", gear => {
+  const pad = device();
+  pads.push(pad);
+  const input = controls();
+  input.attachSim({ gear: () => gear });
+  const paddle = pad.buttons[gear ? 4 : 5];
+  function next(held, speed = 0) {
+    now += 25;
+    pad.timestamp = now - 1;
+    paddle.pressed = held;
+    input.beginFrame();
+    const flags = quantize(input.sampleOnline(.025, { speed }, now, true)).flags & 6;
+    input.endFrame();
+    return flags;
+  }
+  expect(next(true, 2)).toBe(0);
+  input.releaseControls();
+  pad.connected = false;
+  pads.push(device(pad.id, 1)); // an idle second pad cannot release the first
+  expect(next(true)).toBe(0);
+  pads.pop();
+  pad.connected = true;
+  expect(next(true)).toBe(0);
+  pad.connected = false;
+  expect(next(true)).toBe(0);
+  pad.connected = true;
+  pad.index = 3; // a new browser slot, same held button
+  expect(next(true)).toBe(0);
+  expect(next(false)).toBe(0);
+  expect(next(true)).toBe(gear ? 4 : 2);
+});
+
 it("snapshots touch buttons and direct shifter bits without rewriting older groups", () => {
   const input = controls();
   now = 1150;

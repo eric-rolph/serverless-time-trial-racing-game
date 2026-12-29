@@ -61,7 +61,7 @@ function copyPad(g, old) {
 export class OnlineControls {
   constructor(touch) {
     this.touch = new History({ ...touch });
-    this.shift = new History(0);
+    this.shift = new History(); // no reading yet is distinct from a released paddle
     this.devices = new Map();
     this.pads = [];
   }

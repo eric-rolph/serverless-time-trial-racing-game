@@ -19,6 +19,7 @@ import {
   createNormalizedPadState,
   findHandheldPad,
   padGlyphs,
+  padKey,
   readNormalizedPad,
   resetPadTrackers,
 } from "./gamepad-profiles.js";
@@ -226,6 +227,9 @@ const DPAD = ["dpadUp", "dpadDown", "dpadLeft", "dpadRight"];
 const FLAG_HANDBRAKE = 1;
 const FLAG_SHIFT_UP = 2;
 const FLAG_SHIFT_DOWN = 4;
+const SHIFT_MASK = FLAG_SHIFT_UP | FLAG_SHIFT_DOWN;
+// Only in the local HID history, the high byte marks missing reports.
+const MISSING_REPORT_OFFSET = 8;
 
 // A downshift from first is a direction change. Keep the existing gearbox
 // bits and log format. Never request R from braking or the automatic shifter.
@@ -269,6 +273,10 @@ export class Input {
     this.keys = new Set();
     this.pendingKeys = [];
     this.kbOwned = false;
+    // Keep hardware refusals across a pause. Resetting the key queue or
+    // unplugging a controller is no evidence that a paddle was released.
+    this._padRefusals = new Map();
+    this._wheelRefusal = 0;
     this.bindings = new Bindings({ get: storageGet, set: storageSet });
     this.levels = new LevelStore({ get: storageGet, set: storageSet });
     this.kbStability = new Stability();
@@ -745,22 +753,47 @@ export class Input {
    *  edge detection is the kernel's job (DRIVETRAIN §1). */
   readShiftBits(pads) {
     const b = this.bindings;
-    let up = b.pressed(this.keys, "shiftUp") || this._touch.shiftUp;
-    let down = b.pressed(this.keys, "shiftDown") || this._touch.shiftDown;
-    if (this.kbAssist?.keyboardOnly) return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
+    const up = b.pressed(this.keys, "shiftUp") || this._touch.shiftUp;
+    const down = b.pressed(this.keys, "shiftDown") || this._touch.shiftDown;
+    const keys = (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
+    this._padBits = this._wheelBits = this._stillHeld = 0;
+    if (this.kbAssist?.keyboardOnly) return keys;
     const std = this._findStandardPad(pads);
     if (std) {
       const np = readNormalizedPad(std, this._normPad);
-      down ||= b.padPressed(np, "shiftDown");
-      up ||= b.padPressed(np, "shiftUp");
+      this._padBits = (b.padPressed(np, "shiftDown") ? FLAG_SHIFT_DOWN : 0)
+        | (b.padPressed(np, "shiftUp") ? FLAG_SHIFT_UP : 0);
+      if (!this._shiftPad || !samePad(this._shiftPad, std)) {
+        // The same controller may return in a different slot. Carry a
+        // held refusal forward, but only a slot's own release clears it.
+        const slot = { id: std.id, index: std.index, key: padKey(std), refused: 0 };
+        for (const old of this._padRefusals.values()) if (old.id === slot.id) slot.refused |= old.refused;
+        this._shiftPad = slot;
+      }
+      const slot = this._shiftPad;
+      if (slot.refused) {
+        slot.refused &= this._padBits;
+        this._stillHeld = slot.refused;
+        if (!slot.refused) this._padRefusals.delete(slot.key);
+        else this._padRefusals.set(slot.key, slot);
+      }
     }
-    const hid = this._liveTouch ? this.onlineControls.shift.current : this.hidShifts();
-    return (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0) | hid;
+    const hid = this._liveTouch ? this.onlineControls.shift.current : this.hidShifts(true);
+    if (hid != null) {
+      this._wheelBits = hid & SHIFT_MASK;
+      this._wheelRefusal &= this._wheelBits | (hid >> MISSING_REPORT_OFFSET);
+      this._stillHeld |= this._wheelRefusal & this._wheelBits;
+    }
+    return keys | this._padBits | this._wheelBits;
   }
 
-  hidShifts() {
-    return (this.cal?.shiftUp && readReportBit(this.cal.shiftUp) ? FLAG_SHIFT_UP : 0)
-      | (this.cal?.shiftDown && readReportBit(this.cal.shiftDown) ? FLAG_SHIFT_DOWN : 0);
+  hidShifts(includeMissing = false) {
+    if (!this.cal) return 0;
+    const up = readReportBit(this.cal?.shiftUp, null), down = readReportBit(this.cal?.shiftDown, null);
+    const held = (up ? FLAG_SHIFT_UP : 0) | (down ? FLAG_SHIFT_DOWN : 0);
+    if (!includeMissing) return held;
+    const missing = (up === null ? FLAG_SHIFT_UP : 0) | (down === null ? FLAG_SHIFT_DOWN : 0);
+    return held | (missing << MISSING_REPORT_OFFSET);
   }
 
   /** Auto-gearbox: pulse a shift bit when sim_rpm crosses the thresholds.
@@ -934,7 +967,10 @@ export class Input {
   beginFrame() {
     this._framePadsReady = true;
     const pads = this._refreshPads();
-    this.onlineControls?.observePads(pads, this.hidShifts());
+    if (this.onlineControls) this.onlineControls.observePads(pads, this.hidShifts(true));
+    // Paused offline sessions have no driving ticks. A neutral report
+    // on the pause page still releases a previously refused paddle.
+    else if (this.drivenAt === -Infinity && (this._padRefusals.size || this._wheelRefusal)) this.readShiftBits(pads);
     return pads;
   }
 
@@ -942,7 +978,7 @@ export class Input {
   // one current snapshot for that wake, including released or unplugged
   // devices. The next paint still owns its usual begin/endFrame window.
   observeOnlineHardware() {
-    this.onlineControls?.observePads(this._refreshPads(), this.hidShifts());
+    this.onlineControls?.observePads(this._refreshPads(), this.hidShifts(true));
   }
 
   // The confirmed online command is limited to full lock and can be old.
@@ -1760,8 +1796,15 @@ export class Input {
       // Don't carry a paddle across a direction change. A refused
       // request must be released before it can be made again at rest.
       const gear = this.simGear(), ready = canChangeDirection(gear, autoSpeed, out.throttle);
-      if ((manual & FLAG_SHIFT_DOWN) && (!ready || gear !== 1 || (manual & FLAG_SHIFT_UP))) this.blockReverse = true;
-      if ((manual & FLAG_SHIFT_UP) && (!ready || gear !== 0 || (manual & FLAG_SHIFT_DOWN))) this.blockFirst = true;
+      const unsafe = !ready || (manual & SHIFT_MASK) === SHIFT_MASK;
+      if ((manual & FLAG_SHIFT_DOWN) && (unsafe || gear !== 1 || (this._stillHeld & FLAG_SHIFT_DOWN))) this.blockReverse = true;
+      if ((manual & FLAG_SHIFT_UP) && (unsafe || gear !== 0 || (this._stillHeld & FLAG_SHIFT_UP))) this.blockFirst = true;
+      const blocked = (this.blockReverse ? FLAG_SHIFT_DOWN : 0) | (this.blockFirst ? FLAG_SHIFT_UP : 0);
+      if (this._padBits & blocked) {
+        this._shiftPad.refused = this._padBits & blocked;
+        this._padRefusals.set(this._shiftPad.key, this._shiftPad);
+      }
+      this._wheelRefusal |= this._wheelBits & blocked;
       if (gear === 1 && (this.blockReverse || !(manual & FLAG_SHIFT_DOWN))) shiftBits &= ~FLAG_SHIFT_DOWN;
       if (gear === 0 && (this.blockFirst || !(manual & FLAG_SHIFT_UP))) shiftBits &= ~FLAG_SHIFT_UP;
     }

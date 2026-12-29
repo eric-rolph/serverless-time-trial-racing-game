@@ -445,6 +445,83 @@ describe("Reverse at a stop", () => {
     expect(sim.stateHash()).toBe(hash);
   });
 
+  it.each(["stock", "remapped", "wheel"])("never engages a refused %s paddle on resume", async mode => {
+    const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
+    sim.loadTrack(asset("tracks/week-902651/track.bin"));
+    driver.attachSim(sim);
+    const buttons = Array.from({ length: 17 }, () => ({ value: 0, pressed: false }));
+    const pad = { id: "Pad", index: 0, connected: true, mapping: "standard", axes: [0,0,0,0], buttons };
+    let emit;
+    const hid = { opened: true, productName: "pause-test", collections: [], addEventListener: (_, cb) => { emit = cb; } };
+    if (mode === "wheel") {
+      await registerHidDevice(hid, { allowMock: true });
+      const binding = bit => ({ id: "WebHID pause-test", reportId: 5, byte: 0, bit });
+      driver.cal = { shiftDown: binding(0), shiftUp: binding(1) };
+    } else {
+      pads.push(pad);
+      if (mode === "remapped") {
+        driver.bindings.set("pad", "shiftDown", 0, "north");
+        driver.bindings.set("pad", "shiftUp", 0, "south");
+      }
+    }
+    const commands = [];
+    function drive(ticks) {
+      for (let i = 0; i < ticks; i++) {
+        const q = quantize(driver.sample(dt, sim.state()));
+        const row = [q.steer, q.throttle, q.brake, q.flags];
+        commands.push(row);
+        sim.step(...row);
+      }
+      return sim.gear();
+    }
+    drive(100);
+    for (const [gear, stock, remapped, mask] of [[1, 4, 3, 1], [0, 5, 0, 2]]) {
+      const press = down => {
+        if (emit) emit({ reportId: 5, data: new DataView(Uint8Array.of(down ? mask : 0).buffer) });
+        else buttons[mode === "remapped" ? remapped : stock] = { pressed: down, value: +down };
+      };
+      driver.keys.add("KeyW");
+      drive(5);
+      press(true);
+      drive(1);
+      expect(commands.at(-1)[1]).toBeGreaterThan(66);
+      expect(commands.at(-1)[3] & 6).toBe(0);
+      driver.releaseControls(); // blur, then pause and resume
+      driver.releaseControls();
+      driver.resetSmoothing();
+      expect(drive(80)).toBe(gear);
+      // Disappearance, an empty report table and a report for another
+      // control are all different from releasing the actual paddle.
+      pad.connected = hid.opened = false;
+      drive(1);
+      pad.connected = hid.opened = true;
+      if (emit) {
+        await registerHidDevice(hid, { allowMock: true });
+        emit({ reportId: 6, data: new DataView(Uint8Array.of(0).buffer) });
+        drive(1);
+        press(true);
+      }
+      expect(drive(80)).toBe(gear);
+      press(false);
+      if (gear === 1) drive(1);
+      else {
+        driver.releaseControls();
+        driver.beginFrame(); // just one neutral reading on the pause page
+        driver.endFrame();
+        driver.resetSmoothing();
+      }
+      press(true);
+      expect(drive(80)).toBe(1 - gear);
+      press(false);
+      drive(80);
+    }
+    hid.opened = false;
+    const hash = sim.stateHash();
+    sim.reset();
+    for (const row of commands) sim.step(...row);
+    expect(sim.stateHash()).toBe(hash);
+  });
+
   it("requires a fresh shift off the gas, even when a wheel paddle was held through a stop", () => {
     const gear = vi.spyOn(driver, "simGear").mockReturnValue(2);
     const paddle = vi.spyOn(driver, "hidShifts").mockReturnValue(4);
