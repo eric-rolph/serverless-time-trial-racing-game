@@ -830,10 +830,57 @@ static FaceTry sTryFace( const CarNow* car, const SimColliderRuntime* e, int i, 
 	return t;
 }
 
+// A bent panel can carry the nose past the undented line before the next
+// panel touches the car. At that join, keep the side the car entered from.
+// Restrict this to a shared end and a side strike. A separate parallel rail,
+// a landing on top or a free end must still pick its own face.
+static int sJoinedRailFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, CrushContact* k )
+{
+	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable )
+	{
+		return 0;
+	}
+	int side = e->half.x < e->half.z ? 0 : 2;
+	b3Vec3 along = e->axis[2 - side];
+	float len = side == 0 ? e->half.z : e->half.x;
+	float at = b3Dot( b3Sub( car->pos, e->pos ), along );
+	b3Vec3 joint = b3MulAdd( e->pos, at < 0.0f ? -len : len, along );
+	for ( uint32_t j = 0; j < SIM_MAX_CRUSH; ++j )
+	{
+		const CrushContact* o = &c->contacts[j];
+		const SimColliderRuntime* other = o->col;
+		if ( !other || other->kind != e->kind || other->movable || o->on_car || o->axis == 1 )
+		{
+			continue;
+		}
+		int os = other->half.x < other->half.z ? 0 : 2;
+		if ( o->axis != os )
+		{
+			continue;
+		}
+		float align = b3Dot( other->axis[os], e->axis[side] );
+		b3Vec3 d = b3Sub( joint, other->pos );
+		float end = b3AbsFloat( b3Dot( d, other->axis[2 - os] ) );
+		float h = os == 0 ? other->half.z : other->half.x;
+		if ( b3AbsFloat( align ) > 0.92f && b3AbsFloat( end - h ) < 0.45f &&
+			 b3AbsFloat( b3Dot( d, other->axis[os] ) ) < 0.40f && b3AbsFloat( d.y ) < other->half.y + e->half.y )
+		{
+			k->axis = (uint8_t)side;
+			k->sign = align < 0.0f ? -o->sign : o->sign;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 // Pick the face the car came in through: the one it crossed last. Overlap alone
 // would choose the side of a rail the nose has already pushed half a metre in.
 static void sPickFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, b3Vec3 v_obj, CrushContact* k )
 {
+	if ( sJoinedRailFace( c, car, e, k ) )
+	{
+		return;
+	}
 	b3Vec3 closed[2];
 	int closed_count = sClosedEnds( c, car, e, closed );
 	float best = 1.0e30f, fallback = 1.0e30f;
