@@ -1112,7 +1112,9 @@ export class TiresRoadSynth {
         dcFR = get(p?.dCompFR, i, 0, -6, 6);
         dcRL = get(p?.dCompRL, i, 0, -6, 6);
         dcRR = get(p?.dCompRR, i, 0, -6, 6);
-        mblIn = get(p?.marble, i, 0, 0, 1);
+        // Match Runoff's pickup gate, including older clips with only
+        // a chassis-level estimate. Existing impacts ring down below.
+        mblIn = speed > 26.5 && wetIn < .35 ? get(p?.marble, i, 0, 0, 1) : 0;
         marblePan = get(p?.marblePan, i, 0, -1, 1);
         brkIn = get(p?.brake, i, 0, 0, 1);
         draftIn = get(p?.draft, i, 0, 0, 1);
@@ -1594,11 +1596,17 @@ export class TiresRoadSynth {
       // ---------------------------------------------------------------------
       // 4. Off-line rubber hitting the floor on the side that picked it up
       // ---------------------------------------------------------------------
-      const marbleActive = mbl > 0.12 && sp > 18 && off < 0.35;
+      const marbleActive = mbl > 0.12 && mblIn > 0 && sp > 18;
       if (marbleActive) {
+        // The mixer's pan identifies which side picked up rubber. Only
+        // silence a side when both patches are off, even on a diagonal.
+        const left = marblePan < 1 && (known ? sfFL < .35 || sfRL < .35 : offIn < .35);
+        const right = marblePan > -1 && (known ? sfFR < .35 || sfRR < .35 : offIn < .35);
         const mBurstRate = clamp((mbl - 0.10) * (2.8 + (sp - 16) * 0.16), 0, 8);
-        this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
-        this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
+        if (left) this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
+        else this.marbleBurstLeftL = this.marbleSubTimerL = 0;
+        if (right) this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
+        else this.marbleBurstLeftR = this.marbleSubTimerR = 0;
         if (this.marblePhL >= 1) {
           this.marblePhL -= 0.42 + 1.16 * this.rngL.rand01();
           const sz = this.rngL.rand01();

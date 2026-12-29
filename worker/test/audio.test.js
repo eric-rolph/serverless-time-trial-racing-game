@@ -2403,6 +2403,31 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(audio.tires[0].lockTear.cutoff.value).toBeLessThanOrEqual(nyq);
   });
 
+  it("keeps rubber strikes on the loaded asphalt side of a split surface", () => {
+    const strikes = (surfaces, pan, speed = 35, wet = 0, off = 1) => {
+      const synth = new TiresRoadSynth(48000);
+      // Count the actual resonator attacks. The opposite side also
+      // has audible gravel and a little stereo bleed from the floor.
+      const left = vi.spyOn(synth.marbleHiL, "tune");
+      const right = vi.spyOn(synth.marbleHiR, "tune");
+      const p = { speed: [speed], offTrack: [off], wetness: [wet], marble: [.47], marblePan: [pan] };
+      if (surfaces) [p.surfFL,p.surfFR,p.surfRL,p.surfRR] = surfaces.map(v => [v]);
+      const buf = () => new Float32Array(34560);
+      synth.render(buf(),buf(),buf(),buf(),p);
+      return [left.mock.calls.length > 0, right.mock.calls.length > 0];
+    };
+    expect(strikes([1,0,1,0],1)).toEqual([false,true]);
+    expect(strikes([0,2,0,2],-1)).toEqual([true,false]);
+    expect(strikes([0,1,1,2],0)).toEqual([true,false]);
+    expect(strikes([1,0,0,2],0)).toEqual([true,true]);
+    expect(strikes([1,1,1,1],0)).toEqual([false,false]);
+    expect(strikes(null,0)).toEqual([false,false]);
+    expect(strikes(null,0,35,0,0)).toEqual([true,true]);
+    expect(strikes([0,0,0,0],0,22)).toEqual([false,false]);
+    expect(strikes([0,0,0,0],0,26.5)).toEqual([false,false]);
+    expect(strikes([0,0,0,0],0,35,.35)).toEqual([false,false]);
+  });
+
   it("synthesizes phase-coherent stick-slip tires (low hiss, axle split, breakaway pitch sag, lockup carcass hop), marbles, and dComp suspension conduction across 32–96 kHz", () => {
     const SR = 48000;
     const spectralMetrics = (buf, sr = SR) => {
@@ -2476,7 +2501,7 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(lockM.lowRatio).toBeGreaterThan(0.03);
     expect(stats(lock.tL, lock.tR).peak).toBeLessThan(0.95);
 
-    // 4. Off-line rubber marble pings add crisp >1.8 kHz carbon-floor clicks when marble > 0.15 & speed > 18
+    // 4. Off-line rubber pings add crisp >1.8 kHz carbon-floor clicks at racing speed
     const clean38 = run({ speed: [38], cockpit: [1], marble: [0] }, 0.85);
     const marble38 = run({ speed: [38], cockpit: [1], marble: [0.9] }, 0.85);
     const marbleSlow = run({ speed: [12], cockpit: [1], marble: [0.9] }, 0.5);
