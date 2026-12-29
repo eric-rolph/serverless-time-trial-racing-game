@@ -873,7 +873,11 @@ export const screens = {
   /** The referee's place, which the driver page keeps. */
   ranked(rank) { if (place.id && rank > 0) resultView.news([...(resultView.newsLines ?? []), ...achieved(career.rank(circuitEntry(), rank))]); },
   /** A finished race: { position, grid, laps, finished }. */
-  race(result) { if (place.id) resultView.news(achieved(career.race({ circuit: circuitEntry(), ...result }))); },
+  race(result, { quiet = false } = {}) {
+    if (!place.id) return;
+    const earned = career.race({ circuit: circuitEntry(), ...result });
+    resultView.news(quiet ? [] : achieved(earned));
+  },
   /** A turn driven faster than ever before. */
   turn() { if (place.id) resultView.news([...firstSteps.turnDone(), ...achieved(career.turn(circuitEntry()))]); },
   /** Small fixed places under the pedals: tyre wear in per cent, track limits as text. */

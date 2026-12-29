@@ -24,6 +24,48 @@ export const periodOf = ({ nextRotationMs = null, nowMs = Date.now() } = {}) =>
 const store = () => { try { return globalThis.localStorage ?? null; } catch { return null; } };
 const whole = (v, or = 0) => (Number.isInteger(v) ? v : or);
 
+// Save one copy of the last successful result. A damaged primary stays in
+// place, with the copy taking over until the primary is repaired or cleared.
+export const SEASON_COPY_KEY = SEASON_KEY + "-copy";
+const temporary = "Season progress is available only in this tab. Browser storage is unavailable.";
+const emptySeason = () => ({ v: 1, n: 1, start: null, field: [], rounds: [], duels: {}, heat: {}, goals: 0, old: [], hurt: {} });
+const driverId = (s) => typeof s === "string" && s.length > 0 && !Object.hasOwn(Object.prototype, s);
+const drivers = (ids) => Array.isArray(ids) && ids.every(driverId) && new Set(ids).size === ids.length;
+const count = (n) => Number.isSafeInteger(n) && n >= 0;
+function records(value, valid) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([id, v]) => driverId(id) && valid(v)));
+}
+
+// Never guess points or disqualifications from a partial classification.
+// Older v1 saves can lack optional rivalry, injury and history fields.
+function readSeason(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { return null; }
+  if (d?.v !== 1 || !count(d.n) || !d.n || !drivers(d.field) || d.field.includes(ME) ||
+      !Array.isArray(d.rounds) || d.rounds.length > SEASON_ROUNDS ||
+      (d.start === null ? d.rounds.length : !count(d.start) || !d.field.length || !d.rounds.length)) return null;
+  // A hole in a stored schedule is a broken save. Only open() can
+  // simulate a missed round, and only after the last saved classification.
+  if (!d.rounds.every(r => count(r?.n))) return null;
+  d.rounds.sort((a, b) => a.n - b.n);
+  for (const [i, r] of d.rounds.entries()) {
+    if (r.n !== i ||
+        !drivers(r.ids) || !r.ids.includes(ME) || d.field.some(id => !r.ids.includes(id)) ||
+        !drivers(r.out) || r.out.some(id => !r.ids.includes(id)) || (r.missed && !r.out.includes(ME)) ||
+        typeof r.fast !== "string" || (r.fast && (!r.ids.includes(r.fast) || r.out.includes(r.fast))) ||
+        typeof r.circuit !== "string" ||
+        !count(r.tries) || r.tries > SEASON_TRIES || (r.missed ? r.tries !== 0 : r.tries === 0)) return null;
+  }
+  d.duels = records(d.duels, v => Array.isArray(v) && v.length === 2 && v.every(count));
+  d.heat = records(d.heat, Number.isFinite);
+  d.hurt = records(d.hurt, count);
+  d.goals = count(d.goals) ? d.goals : 0;
+  d.old = Array.isArray(d.old) ? d.old.filter(r => count(r?.n) && count(r.place) && count(r.points) &&
+    typeof r.champion === "string").slice(-HISTORY) : [];
+  return d;
+}
+
 export class Season {
   constructor({ storage = store(), playerTeamId = "valenza" } = {}) {
     this.storage = storage;
@@ -34,21 +76,50 @@ export class Season {
   }
 
   _load() {
+    this.notice = "";
+    this.slot = SEASON_KEY;
     try {
-      const d = JSON.parse(this.storage?.getItem(SEASON_KEY) ?? "null");
-      if (d && d.v === 1 && Array.isArray(d.rounds)) {
-        d.duels = d.duels && typeof d.duels === "object" ? d.duels : {};
-        d.heat = d.heat && typeof d.heat === "object" ? d.heat : {};
-        d.old = Array.isArray(d.old) ? d.old : [];
-        d.hurt = d.hurt && typeof d.hurt === "object" ? d.hurt : {};
-        return d;
+      if (!this.storage) throw new Error("No season storage");
+      this.saved = this.storage.getItem(SEASON_KEY);
+      if (this.saved === null) return emptySeason();
+      const current = readSeason(this.saved);
+      if (current) return current;
+      this.slot = SEASON_COPY_KEY;
+      this.damaged = this.saved;
+      this.saved = this.storage.getItem(this.slot);
+      const copy = readSeason(this.saved);
+      if (copy || this.saved === null) {
+        this.notice = copy ? "Recovered your season from the local backup. The original save is unchanged."
+          : "Your season could not be read. Apex will keep new results separately on this device.";
+        return copy ?? emptySeason();
       }
-    } catch { /* unreadable: start afresh */ }
-    return { v: 1, n: 1, start: null, field: [], rounds: [], duels: {}, heat: {}, goals: 0, old: [], hurt: {} };
+      this.notice = "Neither season save could be read. Both are unchanged. New results stay in this tab.";
+    } catch { this.notice = temporary; }
+    this.slot = null;
+    return emptySeason();
   }
 
   _save() {
-    try { this.storage?.setItem(SEASON_KEY, JSON.stringify(this.data)); } catch { /* full or forbidden: the season lasts until the page is closed */ }
+    if (!this.slot) return;
+    try {
+      // A stopped tab can wake up after another race has been saved.
+      if (this.storage.getItem(this.slot) !== this.saved ||
+          (this.slot === SEASON_COPY_KEY && this.storage.getItem(SEASON_KEY) !== this.damaged)) {
+        this.notice = "Season progress changed in another tab. This tab’s new results are unsaved. Reload to see the saved standings.";
+        this.slot = null;
+        return;
+      }
+      const text = JSON.stringify(this.data);
+      this.storage.setItem(this.slot, text);
+      this.saved = text;
+      if (this.slot === SEASON_COPY_KEY) {
+        this.notice = "Season saved to the local backup. The original save is unchanged.";
+      } else {
+        this.notice = "";
+        try { this.storage.setItem(SEASON_COPY_KEY, text); }
+        catch { this.notice = "Season saved. Browser storage could not hold a backup."; }
+      }
+    } catch { this.notice = temporary; }
   }
 
   /** Tell the season which circuit is on. Rounds that have gone by without the player are worked out here. */
@@ -183,7 +254,10 @@ export class Season {
   /** Everything a page needs to show the season. */
   view() {
     const d = this.data, over = d.start !== null && this.now !== null && this.now.period >= d.start + SEASON_ROUNDS;
-    const current = d.start === null ? 0 : (this.now?.period ?? d.start) - d.start;
+    // A practice page has no active ranked period. Report the last saved
+    // round in that case without advancing the season or awarding absences.
+    const current = d.start === null ? 0 : !this.now ? d.rounds.at(-1)?.n ?? 0 :
+      Math.max(0, this.now.period - d.start);
     const rounds = Array.from({ length: SEASON_ROUNDS }, (_, n) => {
       const r = d.rounds.find((q) => q.n === n);
       return {
@@ -197,8 +271,8 @@ export class Season {
     const table = this._table();
     return {
       season: d.n, round: Math.min(SEASON_ROUNDS, current + 1), rounds, table, over,
-      place: table.findIndex((r) => r.isPlayer) + 1, triesLeft: over ? 0 : this.triesLeft(), goal: this.goal, goalsDone: d.goals,
-      champion: over ? table[0] : null, old: d.old,
+      place: table.findIndex((r) => r.isPlayer) + 1, triesLeft: over ? 0 : this.triesLeft(d.start + current), goal: this.goal, goalsDone: d.goals,
+      champion: over ? table[0] : null, old: d.old, notice: this.notice, snapshot: !this.now,
     };
   }
 

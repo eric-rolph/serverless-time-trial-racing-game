@@ -76,17 +76,33 @@ export function seasonWords(view) {
   const left = view.triesLeft, open = view.rounds.some((r) => r.state === "open"), place = `P${view.place} of ${view.table.length}`;
   return {
     text: view.over ? `Season ${view.season} is over. Champion: ${view.champion?.name ?? "nobody"}. You finished ${place}.`
+      : view.snapshot ? `Saved through round ${view.round} of ${view.rounds.length} in season ${view.season}. You are ${place}.`
       : `Season ${view.season}, round ${view.round} of ${view.rounds.length}. You are ${place}. ${open ? "You have not raced here yet."
         : left ? `${left} more ${left === 1 ? "race" : "races"} can improve this round.` : "No tries left on this circuit."}`,
     rounds: view.rounds.map((r) => ({ state: r.state, title: r.circuit || `Round ${r.n}`,
       text: r.place ? `P${r.place}, ${r.points} points` : { missed: "Missed", open: "Now", ahead: "To come" }[r.state] ?? "" })),
   };
 }
+export function seasonGap(view) {
+  const me = view.table.find(r => r.isPlayer);
+  if (view.over || !me || view.table.length < 2) return "";
+  const leading = me === view.table[0], other = view.table[leading ? 1 : 0];
+  const gap = Math.abs(me.points - other.points);
+  if (!gap) return `Level on points with ${other.name}. Wins and then finishing places break a tie.`;
+  return `You are ${gap} ${gap === 1 ? "point" : "points"} ${leading ? "ahead of" : "behind"} ${other.name}.`;
+}
+
 function seasonPart(view) {
   const words = seasonWords(view);
-  if (!words) return null;
+  if (!words && !view?.notice) return null;
   const part = el("div"), rounds = el("ol", "rounds");
-  part.append(el("p", "", words.text));
+  if (view.notice) {
+    const note = el("p", "seasonNotice", view.notice);
+    note.setAttribute("role", "status");
+    part.append(note);
+  }
+  if (!words) return part;
+  part.append(el("p", "", [words.text, seasonGap(view)].filter(Boolean).join(" ")));
   for (const r of words.rounds) {
     const li = el("li", r.state);
     li.append(el("b", "", r.title), el("small", "", r.text));
@@ -101,6 +117,16 @@ function seasonPart(view) {
     table.append(tr);
   });
   part.append(rounds, table);
+  if (view.old?.length) {
+    const history = el("details", "pastSeasons");
+    history.append(el("summary", "", "Past seasons"));
+    const list = el("ol");
+    for (const s of view.old.slice().reverse()) {
+      list.append(el("li", "", `Season ${s.n} · P${s.place} · ${s.points} ${s.points === 1 ? "point" : "points"} · ${s.champion} won`));
+    }
+    history.append(list);
+    part.append(history);
+  }
   return part;
 }
 function keyBox(key) {

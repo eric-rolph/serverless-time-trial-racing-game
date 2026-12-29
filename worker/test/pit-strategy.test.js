@@ -223,6 +223,40 @@ describe("rival pit calls", () => {
     }
   });
 
+  it("keeps the same pit service in the result when a rival finishes during a skipped cooldown", () => {
+    function finish(skip) {
+      const { race: r, car } = race();
+      r.cars = [car];
+      const { boxes, entryPts, mouthInAlong } = pitLane, path = r._pitPath;
+      const box = boxes.find(b => b.along < -5 && b.along > -60);
+      expect(box).toBeDefined();
+      const mouth = entryPts.length - 1;
+      const along = box.along - .6, at = path.cum[mouth] + along - mouthInAlong;
+      const seg = path.cum.findIndex(d => d >= at) - 1;
+      const prog = seg + (at - path.cum[seg]) / (path.cum[seg + 1] - path.cum[seg]);
+      Object.assign(car, { pitBox: box, pitBoxAlong: box.along, passedHalf: true,
+        pitPhase: "pitting", pitTimer: 1, pitAt: at, pitProg: prog, pitPrevAlong: along, v: 0 });
+      r.raceElapsedMs = 370000;
+      r.playerFinishTimeMs = r.raceElapsedMs;
+      r._leaderHome = true;
+      r.phase = "cooldown";
+      r._holdSec = 25;
+      if (!skip) {
+        const state = { pos: [...track.center[0]], linVel: [0, 0, 0], quat: [0, 0, 0, 1], speed: 0 };
+        for (let i = 0; i < 400 * 19 && !car.finished; i++) r.stepPhysics(1 / 400, null, state, false, 0);
+        expect(car.finished).toBe(true);
+      }
+      r.endCooldown();
+      const row = r.getStandings().find(x => !x.isPlayer);
+      expect(row.finished).toBe(true);
+      if (skip) expect(car.pitPhase).toBe("pitting");
+      return [row.pitStops, row.compound, row.lapsDone];
+    }
+    const realTime = finish(false);
+    expect(realTime).toEqual([1, "M", 4]);
+    expect(finish(true)).toEqual(realTime);
+  });
+
   it("lets a rival headed to a later box pass a parked car via the parallel fast lane", () => {
     const { race: r, car: leader, other: follower } = race();
     r.cars = [leader, follower];

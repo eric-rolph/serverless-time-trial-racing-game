@@ -11,6 +11,7 @@ const MAX_EVENTS = 160;
 const nth = (n) => ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"][n] ?? `${n}th`;
 const times = (n, one, many = `${one}s`) => `${["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][n] ?? n} ${n === 1 ? one : many}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const playerDistance = r => r.playerFinishTimeMs != null ? 1e9 - r.playerFinishTimeMs : r.playerTotalDist;
 
 export class RaceStory {
   constructor(race) {
@@ -35,7 +36,7 @@ export class RaceStory {
 
   _entries() {
     const r = this.race, out = [];
-    if (!r._ghostPlayer) out.push({ id: PLAYER_ID, code: "You", d: r.playerFinishTimeMs != null ? 1e9 - r.playerFinishTimeMs : r.playerTotalDist, v: r.playerPrevSpeed, pit: r.playerInPits, gone: r.playerFinishTimeMs != null });
+    if (!r._ghostPlayer) out.push({ id: PLAYER_ID, code: "You", d: playerDistance(r), v: r.playerPrevSpeed, pit: r.playerInPits, gone: r.playerFinishTimeMs != null });
     for (const c of r.cars) if (!c.retired) out.push({ id: c.profile.id, code: c.profile.code, d: c.finished ? 1e9 - c.finishTimeMs : c.totalDist, v: c.v, pit: c.pitPhase !== "track", gone: c.finished });
     return out.sort((a, b) => b.d - a.d);
   }
@@ -57,7 +58,15 @@ export class RaceStory {
     const at = front.d / L, lap = Math.max(1, Math.floor(at) + 1), sc = r.sc?.on === true;
     if (now[0] === front && at < r.totalLaps) this._lead.set(front.id, (this._lead.get(front.id) ?? 0) + passed * front.v / L);
     if (at >= this._next) {
-      this.chart.push({ at: Math.min(at, r.totalLaps), ids: now.map((e) => e.id) });
+      const order = now.map(e => e.id);
+      // Cars ignore the player in the pit lane or while simulating the
+      // remaining finishers. The timing chart must still show their place.
+      if (r._ghostPlayer && !r.playerOut && !r.playerCarTaken && (!r._alone || r.playerFinishTimeMs != null)) {
+        const distance = playerDistance(r);
+        const behind = now.findIndex(e => e.d <= distance);
+        order.splice(behind < 0 ? order.length : behind, 0, PLAYER_ID);
+      }
+      this.chart.push({ at: Math.min(at, r.totalLaps), ids: order });
       this._next = (Math.floor(at * POINTS_PER_LAP) + 1) / POINTS_PER_LAP;
     }
     if (sc !== this._sc) {
@@ -146,15 +155,27 @@ export class RaceStory {
     const say = (id) => (id === PLAYER_ID ? "You" : N(id));
     const idOf = (r) => (r.isPlayer ? PLAYER_ID : r.id), win = rows[0] ? idOf(rows[0]) : "", me = rows.find((r) => r.isPlayer);
     const passes = ev.filter((e) => e.type === "pass"), leads = ev.filter((e) => e.type === "lead");
-    // How it was won
-    const last = leads.at(-1);
-    if (win && last && last.who === win) {
+    // A sampled position chart can trail the flag. Describe a penalty
+    // reversal only if the unadjusted times on the winning lap prove it.
+    const last = leads.at(-1), winner = rows[0];
+    const timed = r => r?.finished && !r.retired && r.lapsDone > 0 &&
+      Number.isFinite(r.finishTimeMs) && r.finishTimeMs > 0;
+    let first = winner;
+    if (timed(winner)) {
+      for (const r of rows) {
+        if (timed(r) && r.lapsDone === winner.lapsDone && r.finishTimeMs < first.finishTimeMs) first = r;
+      }
+    }
+    const adjusted = r => r.finishTimeMs + 1000 * (r.penaltySec ?? 0);
+    if (first !== winner && adjusted(first) > adjusted(winner)) {
+      out.push(`${say(idOf(first))} crossed the line first, but with penalties the win goes to ${N(win)}.`);
+    } else if (win && last && last.who === win) {
       const left = laps - last.lap, forced = passes.some((e) => e.who === last.who && e.other === last.other && e.lap === last.lap && e.forced);
       const byStop = !passes.some((e) => e.who === last.who && e.other === last.other && e.lap === last.lap);
       out.push(`${say(win)} took the lead ${left <= 0 ? "on the last lap" : `on lap ${last.lap}`}${byStop ? "" : forced ? `, after a mistake by ${N(last.other)},` : ` from ${N(last.other)}`} and kept it.`);
     } else if (win) {
-      const first = this.chart.at(-1)?.ids[0] ?? win, alone = !leads.length && [...this._lead.keys()].every((id) => id === win);
-      out.push(alone ? `${say(win)} led from start to finish.` : first !== win ? `${say(first)} crossed the line first, but with penalties the win goes to ${N(win)}.` : `${say(win)} won.`);
+      const alone = !leads.length && this._lead.size === 1 && this._lead.has(win);
+      out.push(alone ? `${say(win)} led from start to finish.` : `${say(win)} won.`);
     }
     if (leads.length > 1) {
       let most = "", share = 0;

@@ -185,6 +185,28 @@ describe("trouble during a race", () => {
 
 describe("the story of a race", () => {
   const car = (id, d) => ({ profile: { id, code: id.toUpperCase().slice(0, 3), name: `A ${id}` }, totalDist: d, v: 50, finished: false, retired: false, pitPhase: "track", slipKind: 0, spinTimer: 0 });
+  it("keeps the classified driver on the chart through the pits and a skipped cooldown", () => {
+    const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 35000, playerTotalDist: 265,
+      playerPrevSpeed: 20, playerInPits: true, _ghostPlayer: true, cars: [car("berg", 300), car("costa", 230)] };
+    const story = new RaceStory(race);
+    story.step(.3);
+    expect(story.chart[0].ids).toEqual(["berg", PLAYER_ID, "costa"]);
+    race.playerInPits = false;
+    race._alone = true;
+    race.playerFinishTimeMs = 120000;
+    race.cars[0].totalDist = 2900;
+    story.step(.3);
+    expect(story.chart[1].ids).toEqual([PLAYER_ID, "berg", "costa"]);
+    const svg = story.svg([{ isPlayer: true }, { id: "berg" }, { id: "costa" }], () => "#fff");
+    expect(svg).toContain('class="line you"');
+    expect(svg).toContain(">You</text>");
+    expect(story.playerFights()).toEqual({});
+    story.reset();
+    race.playerOut = true;
+    story.step(.3);
+    expect(story.chart[0].ids).toEqual(["berg", "costa"]);
+  });
+
   it("counts a place only when it is held, and says how the race was won", () => {
     const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 0, playerTotalDist: 0, playerPrevSpeed: 50, playerInPits: false, playerFinishTimeMs: null, cars: [car("berg", 20), car("costa", -60)] };
     const story = new RaceStory(race);
@@ -202,8 +224,17 @@ describe("the story of a race", () => {
     expect(told).toMatch(/You took the lead on the last lap from berg and kept it\./);
     expect(told).toMatch(/You passed one car on the track and were passed by nobody\./);
     expect(told).toMatch(/Best fight: you and berg/);
-    // A penalty turned the order round after the flag
-    expect(story.report([rows[1], rows[0], rows[2]])[0]).toBe("You crossed the line first, but with penalties the win goes to berg.");
+    // A chart sample can still have the eventual runner-up ahead. It says
+    // nothing about how the order changed after that sample.
+    expect(story.report([rows[1], rows[0], rows[2]])[0]).toBe("Berg won.");
+    const leader = { ...rows[1], finished: true, lapsDone: 3, finishTimeMs: 60500, penaltySec: 0 };
+    const rawFirst = { ...rows[0], finished: true, lapsDone: 3, finishTimeMs: 60000, penaltySec: 2 };
+    expect(story.report([leader, rawFirst, rows[2]])[0]).toBe("You crossed the line first, but with penalties the win goes to berg.");
+    for (const change of [{ lapsDone: 2 }, { finished: false }, { retired: true }, { penaltySec: 0 }, { finishTimeMs: 61000 }]) {
+      expect(story.report([leader, { ...rawFirst, ...change }])[0]).toBe("Berg won.");
+    }
+    expect(story.report([{ ...rawFirst, finishTimeMs: 61000, penaltySec: 0 }, { ...leader, penaltySec: 3 }])[0])
+      .toBe("Berg crossed the line first, but with penalties the win goes to you.");
     const svg = story.svg(rows, () => "#fff");
     expect(svg.match(/class="line/g)).toHaveLength(3);
     expect(svg).not.toMatch(/NaN|undefined/);

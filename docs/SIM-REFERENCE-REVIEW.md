@@ -1,6 +1,6 @@
 # What Apex can learn from the installed sims
 
-29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 through 3143795 · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
+29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 through the season and race report review · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
 
 A driver should be able to set up a car, practise a difficult turn, race through a pit cycle and explain the result afterwards. This pass separated the pit controls, corrected excess hybrid recovery and distinguished tyre slip from automatic brake intervention. The best existing evidence covers a single light-braking manoeuvre. Heavy braking, wet adhesion and trail braking still need independent measurements.
 
@@ -57,6 +57,34 @@ The per-tick bound uses the faster crank endpoint and 100 W allowance for cumula
 
 **Cockpit.** Run `node tools/lock-warning-check.mjs` with Chrome and the tools dependencies installed. The wet 55% trace produced SLIP at 222.5 ms, EASE at 272.5 ms and LOCKED at 377.5 ms on the actual wheel texture. The previous display could show ABS with the aid inactive. The retest separates intervention, warning and wheel lock, with checks for missing wheels, loss of contact and pit priority. Readability, reaction time and physical wheel performance still require driver tests.
 
+## A championship that survives a break
+
+The local iRacing installation includes 22 AI season definitions. Its [official AI guide](https://support.iracing.com/support/solutions/articles/31000153530-how-to-use-iracing-ai) also documents an editable schedule, per-event weather, track conditions and custom points. Apex already has a [six-round local championship](../worker/public/js/season.js). Each three-day rotation supplies one event, with seven regular rivals, replacements for absent drivers, three tries, best-result scoring and a fastest-lap point. Missed events use the same seeded simulation on reload. Wins and then finishing positions break points ties.
+
+That distinction changes the priority. A driver returning from a break needs to recover the correct standings before choosing a custom calendar. At `05cf41b`, a missing field, null round or missing classification array caused exceptions on the driver page. A save with a gap could convert a completed event into a simulated absence. Practice could also advertise three more attempts after one was used.
+
+The [continuity suite](../worker/test/season-continuity.test.js) checks the full six-round sequence with retries and a missed round. A separate 121-finish sequence reopens the save after each event and checks that the latest 12 completed seasons survive. [The browser check](../tools/season-check.mjs) opens a damaged primary with a complete backup, checks points and history, and verifies that the original is unchanged. The season is local to this browser. A stale writer checks for changes before saving. Concurrent writes are still possible if two tabs write at the same instant.
+
+The next comparison should run a separate, player-defined offline schedule without changing the live rotation. Vary race length, tyre rules, weather and starts while keeping driver identities stable. Preserve the field, race order, seed, point system and event settings across reloads. Long-term human engagement requires consenting players.
+
+## Reviewing an AI race
+
+Seven local rFactor 2 result files contained seven one-driver practice sessions. Five files held 15 lap records in total. All 15 had front and rear compound fields, four corner condition fields and a fuel field. All lap times were placeholders. All seven pit counts were zero. This identifies useful fields to record. These files provide no validated pace, degradation curve or stop-time reference.
+
+The new [AI report](../worker/public/js/race-report.js) records data Apex actually measures. **Save race report** on the result screen downloads local JSON without names, keys or network identifiers. The event field identifies the circuit, simulation and world version used by that client. No fuel value is invented.
+
+| Field | Meaning |
+| --- | --- |
+| `laps` | Driver laps through the personal flag. Each row stores elapsed race time, lap duration, compound, battery percentage and remaining tyre life. FL, FR, RL, RR are left and right from the driver’s seat. Disabled wear yields null. |
+| `services` | Completed player stops with before and after readings. The service clock and additional release hold are separate. A pit drive-through without service creates no entry. |
+| `interruptedService` | Start of unfinished work if the race ends in the box. |
+| `stoppedAtMs` | Race clock when the red flag froze the order. Null on ordinary finishes. |
+| `classification` | Final order with grid position, laps completed, raw finish time, penalties, best lap, retirement, final compound and number of stops. Time fields ending in Ms use milliseconds. Penalties use seconds. |
+| `decisions` | Race clock, lap, driver identifier, reason and penalty seconds. Warnings can carry zero seconds. |
+| `season` | Season and round, whether this attempt counted, best round points, tries and position. Null for a race outside the season. |
+
+A stale chart sample could make the race story credit a penalty for a win against a lapped driver. The recap now compares actual non-retired finishers on the same lap and checks that penalties reverse their time order. A pit lane or a skipped cooldown could hide the driver’s line on the position chart. The timing chart now keeps classified drivers even while the rivals ignore them for collisions. The [browser check](../tools/race-report-check.mjs) sends scripted lap and service events to an eight-car grid and parses the actual downloaded file. This verifies UI and data flow. A natural multi-stop race, a hold in traffic and a full-distance comparison against independent logs still need observation.
+
 ## Next comparisons by driver task
 
 | ID and priority | Apex evidence or gap | Acceptance test |
@@ -66,8 +94,8 @@ The per-tick bound uses the faster crank endpoint and 100 W allowance for cumula
 | D01.1 · C · P1 | The archive has no qualifying sustained trail-braking, hard-braking or wet intervals. [Tyre model](TIRE-MODEL.md) and [road](ROAD-SURFACE.md) checks cover different questions. | Sweep steering with 0, 10, 25 and 50% brake under controlled load, camber, rubber and wetness. Measure each contact, lateral capacity, yaw, lock and recovery. Repeat in both directions. Keep a second course held out. |
 | D11.1 · D22.1 · E | The standing launch uses brake or handbrake to hold revs. It lacks an independent calibrated clutch pedal. | Preserve assisted starts. Test clutch-only holds, bite, early release and exact green release with pedals and buttons. Check false starts and shared replay inputs. |
 | D10.1 · D17.1 · D21.1 | Brake balance is a setup choice. Standing starts do not provide full formation and rolling procedures. | Record bounded bias changes in deterministic commands. Check live, replay and referee balance. Run a formation lap with a stalled car and a skipped formation with identical initial order. |
-| D19.1 · D20.1 · D25.1 | Apex has guide-based corner drills, ghost fading and [lap CSV export](../worker/public/js/telemetry.js). A player-selected mid-lap reset with complete vehicle state and a multi-stop stint report remain separate needs. | Restore the same approach, temperatures, damage and battery in practice only. Prevent ranked submissions from restored states. Reconcile two services, a drive-through and classification against replay. |
-| S3 · D05.1 · D18.1 · G/H | Track rotation and AI races do not demonstrate linked seasons, points or field continuity. | Save a seeded three-round championship and restore it after an interruption. Test ties, tyre requirements, race restarts and AI continuity. Retain pit-entry and merge failures by seed. |
+| D19.1 · D20.1 · D25.1 | Apex has guide-based corner drills, ghost fading and [lap CSV export](../worker/public/js/telemetry.js). AI results include a lap and service export. A player-selected mid-lap reset with complete vehicle state remains open. | Restore the same approach, temperatures, damage and battery in practice only. Prevent ranked submissions from restored states. Reconcile two services, a drive-through and final classification against an independently captured race. |
+| S3 · D05.1 · D18.1 · G/H | The fixed six-round season carries points and rivals forward. Custom calendars and per-event rules remain open. | Restore a player-defined schedule after an interruption. Test ties, tyre requirements, race restarts and AI continuity. Retain pit-entry and merge failures by seed. |
 | S1 · S2 · D03–08 · D13 · D15 | Off-track feedback, visible wheel action, camera and spectators share a moving scene. | Drive a split-surface event beside a full stand and through the pit approach. Synchronize individual contact, audio onset, spray, steering and replay. Review sightlines, delayed reactions and safe routes. |
 | S5 · D09.1 · D21.1 · I | Existing hosted and direct races need independent network checks. | Reconcile lag, contacts, rematches and timing on real routes. Follow the audio stage with expiring short invitations and local QR generation. Preserve manual and offline LAN entry. |
 

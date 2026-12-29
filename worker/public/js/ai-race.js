@@ -2498,9 +2498,15 @@ export class AIRaceManager {
     this.sessionSectorBestsMs.set(bests);
     const rows = [];
     for (let i = 0; i < this.cars.length; i++) {
-      const c = this.cars[i], { finished, finishTimeMs, lapsDone, bestLapMs, lastLapMs } = c;
+      const c = this.cars[i], { finished, finishTimeMs, lapsDone, bestLapMs, lastLapMs, pitStops, compound } = c;
       Object.assign(c, before[i], { mesh: c.mesh, finishTimeMs, lapsDone, bestLapMs, lastLapMs });
-      if (finished && !before[i].finished) { c.finished = true; rows.push(c.profile.id); }
+      if (finished && !before[i].finished) {
+        c.finished = true;
+        // The parked model still wears its old tyres. Its classification
+        // includes work completed on the way to the timing line.
+        c.finishService = { pitStops, compound };
+        rows.push(c.profile.id);
+      }
     }
     this._standingsDirty = true;
     if (this.onClassified) for (const r of this.getStandings().filter((x) => rows.includes(x.id))) this.onClassified(r);
@@ -4786,8 +4792,8 @@ export class AIRaceManager {
       row.gridSlot = c.gridSlot;
       row.inPit = c.pitPhase !== "track";
       row.outLap = c.tireTempC < (this.wet ? 70 : 78) && c.pitStops > 0;
-      row.pitStops = c.pitStops;
-      row.compound = c.compound;
+      row.pitStops = c.finishService?.pitStops ?? c.pitStops;
+      row.compound = c.finishService?.compound ?? c.compound;
       row.bestLapMs = Number.isFinite(c.bestLapMs) ? c.bestLapMs : null;
       row.drs = c.drs;
       row.sectorStates[0] = c.sectorStates[0];

@@ -6,6 +6,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { PitLaneManager } from "../public/js/pit-lane.js";
+import { RaceReport } from "../public/js/race-report.js";
 import { RaceEngineerDirector, URGENT_LINES, clipIdFor } from "../public/js/race-engineer.js";
 import * as spoken from "../public/js/ai-race.js";
 import { ADAPT_STEP, LEVELS, adaptPace, authorMs, boostAccel, engineAccel, levelAfterRace, levelFactor, levelFromSettings, seeded } from "../public/js/rival-pace.js";
@@ -321,6 +322,26 @@ describe("the end of a race", () => {
     const { M, run } = race({ laps: 1, on: { onLapProgress: (e) => done.push(e.type) } });
     run(120, steady(1), () => M.phase === "finished");
     expect(done).toContain("race_finished");
+  });
+
+  it("freezes service and steward history with the classification at a red flag", () => {
+    const log = new RaceReport();
+    log.reset();
+    const { M, run } = race({ laps: 5, pits: true, on: { onRedFlag: () => log.redFlag(M) } });
+    const state = { quat: [0, 0, 0, 1], wheels: [-1, 1, -1, 1].map(x => ({ pos: [x, 0, 0] })) };
+    const sim = { tireWear: () => .3, energy: () => .6 };
+    run(2, steady(.95));
+    M.stewards.add(M, { reason: "pit_speed", seconds: 5 });
+    log.box(M, sim, state);
+    expect(M.redFlag({ holdSec: 20 })).toBe(true);
+    M.stewards.add(M, { reason: "late", seconds: 2 });
+    log.release(M, sim, state, { stoppedSeconds: 5, serviceDuration: 2 });
+    M.endCooldown();
+    const report = log.finish(M, M.getStandings(), "stopped", true);
+    expect(report.classification.find(r => r.driver === "player")).toMatchObject({ stops: 0, penaltySec: 5 });
+    expect(report.decisions.map(d => d.reason)).toEqual(["pit_speed"]);
+    expect(report.services).toHaveLength(0);
+    expect(report.interruptedService.before.batteryPct).toBe(60);
   });
 
   it("stops a race with a red flag: everybody slows down and the order stands", () => {
