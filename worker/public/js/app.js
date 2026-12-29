@@ -103,7 +103,7 @@ import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
 import {
   buildCrowdZones, makeStandHit, makeCrashGrade, probeCrowd, gradeCrash, fireChance, GRADE,
-  EscalatingCooldown, HeldValue, NearMissWatch, finishReaction, lapReaction, leadChange,
+  EscalatingCooldown, HeldValue, NearMissWatch, LeaderStands, finishReaction, lapReaction, leadChange,
 } from "./crowd-react.js";
 import { WreckWatch, HELP, giveUpAfter, rolloverWait } from "./incidents.js";
 import { Aftermath, SESSION_OVER, heatAt, keepAway } from "./aftermath.js";
@@ -1105,7 +1105,7 @@ const SMASH_FANZONE_OPTS = Object.freeze({ seats: false, board: true, rail: true
 const _crowdReact = {
   gaspAfter: 0, lastGaspSev: 0, fireAfter: 0, engineFireParkedSec: 0, engineFireLit: false,
   smashCd: new EscalatingCooldown(0.6), crashCd: new EscalatingCooldown(0.35),
-  position: new HeldValue(0.5), leader: new HeldValue(0.8), nearMiss: new NearMissWatch(),
+  stands: new LeaderStands(), position: new HeldValue(0.5), leader: new HeldValue(0.8), nearMiss: new NearMissWatch(),
   leadCheerAfter: 0, dismayAfter: 0, prevCaution: false, cautionEdgeAt: -99,
   fastPass: false, finalLap: false, flag: false, realYellow: false, prevOffTrack: false, offTrackGaspAfter: 0, standPos: 0, standTotal: 0, lastVisual: 0, thanks: 0, glad: 0,
 };
@@ -1117,6 +1117,7 @@ function resetCrowdReactions() {
   r.smashCd.reset();
   r.crashCd.reset();
   r.position.reset(0);
+  r.stands.reset();
   r.leader.reset("");
   r.nearMiss.reset();
   r.leadCheerAfter = r.dismayAfter = 0;
@@ -2662,6 +2663,8 @@ const aiRace = new AIRaceManager(track, {
   },
   onRedFlag: () => {
     raceReport.redFlag(aiRace);
+    engineer.takeFlag(0, performance.now() * .001);
+    audio.stopCelebration();
     showOverlay("Red flag", { color: "var(--bad)", hideAfterMs: 4000 });
   },
   onRadio: (msg, src, code) => {
@@ -4111,7 +4114,6 @@ function skipCheckeredBanner() {
 }
 
 let flagShown = false, _stoodTicks = 0;
-/** The player's own flag: he and the others drive on for 20 s. Any key, or stopping, goes straight to the result. */
 /** The last sector of a race lap: his own split, and the one that is measured for everybody. */
 function recordLastRaceSector(lapMs) {
   const lapTicks = Math.round(lapMs / DT_MS);
@@ -4122,17 +4124,42 @@ function recordLastRaceSector(lapMs) {
   raceTiming.split(i, own);
   aiRace.recordPlayerSector?.(shared, lapMs - Math.round((sectorTicks[shared - 1] ?? 0) * DT_MS), faster);
 }
-function onRaceFlag({ place, lapsDown, lapMs, lap }) {
-  raceReport.lap(aiRace, sim, curr, lap, lapMs, true);
-  if (!_crowdReact.flag) audio.trackside.event("flag", car.position);
+// Cheer at the flag. Classification can be minutes later and several
+// kilometres away. A time penalty can also change the order in between.
+function greetFinisher(place) {
   finishReaction(audio, car.position, place);
+  _clCheck.win = place === 1;
+  _clCheck.pos = place;
+  crowdLife?.notify?.("checkered", _clCheck);
+}
+
+function onRaceFlag({ place, lapsDown, lapMs, lap, standings }) {
+  raceReport.lap(aiRace, sim, curr, lap, lapMs, true);
+  const quiet = score.observe(after, rescue?.medical) || carGivenUp;
+  const row = standings.find(r => r.isPlayer);
+  const pending = place === 1 && row?.penaltySec > 0;
+  engineer.takeFlag(quiet || !row || row.retired || row.penaltySec > 0 ? 0 : place, performance.now() * .001);
+  if (!quiet) {
+    if (!_crowdReact.flag) audio.trackside.event("flag", car.position);
+    if (pending) audio.triggerCrowdCheer?.("finish", .72, 0, car.position);
+    else greetFinisher(place);
+  }
   _crowdReact.flag = true;
+  _crowdReact.stands.flag(aiRace.raceElapsedMs * .001);
+  const victory = !quiet && !pending && place === 1 && aiRace.startVictoryLap();
   raceTiming.lap(lapMs);
   if (lapMs > 0) recordLastRaceSector(lapMs);
   flagShown = true;
   _stoodTicks = 0;
-  showOverlay(place === 1 ? "You win" : `Finished P${place}`, { color: place === 1 ? "#ffd038" : "#ffffff", hideAfterMs: 3500 });
-  setStatus("Race over. Press Enter for the result", "ok");
+  const banner = pending ? "First across the line" : place === 1 && !quiet ? "You win" : `Finished P${place}`;
+  showOverlay(banner, { color: victory ? "#ffd038" : "#ffffff", hideAfterMs: victory ? 5400 : 3500,
+    fontSize: victory ? "clamp(34px, min(8vh, 9vw), 78px)" : pending ? "clamp(22px, min(6vh, 6vw), 64px)" : "" });
+  if (victory) {
+    const hint = document.createElement("span");
+    hint.className = "victoryHint";
+    hint.textContent = matchMedia("(pointer: coarse)").matches ? "Victory lap · Tap for results" : "Victory lap · Enter for results";
+    $("countdown").append(hint);
+  } else setStatus(pending ? "Time penalty pending · Enter for results" : "Race over. Press Enter for the result", "ok");
   lastFlagMode = 3;
   ambience.userData.setFlagMode?.(3);
   checkeredPendingOpen = () => aiRace.endCooldown();
@@ -4159,13 +4186,7 @@ function onAIRaceFinished(standings, red = false) {
   const solemn = score.observe(after, rescue?.medical) || red;
   if (myRow && !solemn) score.finish(myRow.pos === 1, out);
   if (out) setStatus("");
-  if (!solemn && !out && myRow) {
-    const cheer = myPos === 1 ? 1.3 : myPos <= 3 ? 1 : Math.max(.4, .75 - .03 * (myPos - 4));
-    audio.triggerCrowdCheer?.(myPos === 2 || myPos === 3 ? "beat_ghost" : "finish", cheer, 0, car.position);
-    _clCheck.win = myPos === 1;
-    _clCheck.pos = myPos;
-    crowdLife?.notify?.("checkered", _clCheck);
-  }
+  if (!solemn && !out && myRow && (!flagShown || (penSec > 0 && myPos === 1))) greetFinisher(myPos);
 
   const seasonResult = !ranked ? null
     : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), playerTeamId: aiRace.playerTeam?.id, circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
@@ -9689,8 +9710,8 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
 
     if (isLiveAiRace()) {
       captureRaceWorld();
-      // Keep sector splits, #sectorBanner, void-fall & rollover recovery alive during AI Races!
-      if (curr.checkpoints & ~prevCpMask) {
+      // The cooldown is untimed. Keep recovery live without awarding new sectors.
+      if (aiRace.phase === "racing" && (curr.checkpoints & ~prevCpMask)) {
         const relTick = Math.max(1, ticks.length - raceLapStartTicks);
         sectorTicks.push(relTick);
         prevCpMask = curr.checkpoints;
@@ -12072,6 +12093,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _engTel.speed = curr.speed;
     _engTel.inPit = drivingPit.onPitAsphalt;
     _engTel.inRace = isLiveAiRace();
+    _engTel.finishUnsafe = score.serious || after.out.solemn || after.out.cut || after.out.red ||
+      after.out.over || aiRace.phase === "red" || (pfTel & 0x3c00) !== 0;
     _engTel.wet = !!(sim.wet ?? wet);
     _engTel.frontLockEvent = frontLock && audioRotors.tick === curr.tick;
     _engTel.brakedLater = _engTel.frontLockEvent && !!(audioRotors.fullLockMask & 3) &&
@@ -12307,7 +12330,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Live grandstand stadium crowd cheer: signed flyby Doppler, overtake/P1 cheers, and finish triumphs.
   {
     const stands = ambience.userData.grandstands;
-    let bestProx = 0;
+    let bestProx = 0, bestStand = -1;
     let bestPan = 0;
     let bestApproachV = 0;
     let mainProx = 0;
@@ -12324,6 +12347,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         if (st.isMain && p > mainProx) mainProx = p;
         if (p > bestProx) {
           bestProx = p;
+          bestStand = i;
           bestPan = dist > 0.5 ? Math.max(-1, Math.min(1, (dx * rx + dz * rz) / dist)) : 0;
           bestApproachV = dist > 0.5 && curr.linVel ? (curr.linVel[0] * dx + curr.linVel[2] * dz) / dist : 0;
         }
@@ -12444,6 +12468,21 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
     // Caution / VSC edges: the crowd gasps, murmurs while it's neutralised, then applauds the green
     const raceCaution = Boolean(liveAi && (aiRace.vsc?.active || aiRace.spotterState?.yellowAhead));
+    // A leader can hold P1 all race without ever causing a lead-change event.
+    // Use the nearest grandstand, the race clock and a distinct victory lap.
+    const honours = liveAi && aiRace.victoryLap && aiRace.phase === "cooldown";
+    if (liveAi && (racingNow || honours) && myPos === 1 && activeLap && !idle && !hold && !carGivenUp &&
+        !photo.active && !raceReplayViewer && !score.serious && !after.out.solemn && !after.out.cut && !after.out.over &&
+        !after.out.red && !raceCaution && !aiRace.sc?.on && !visualOffTrack && !pitCycle &&
+        !drivingPit.onPitAsphalt && !aiRace.playerInPits && aiRace.raceElapsedMs > 8500) {
+      const last = aiRace.playerLap >= aiRace.totalLaps;
+      if (honours) {
+        liveExcite += .4 * bestProx;
+        liveApplause += .64 * bestProx;
+      }
+      if (_crowdReact.stands.visit(bestStand, bestProx, aiRace.raceElapsedMs * .001, aiRace.playerLap, honours))
+        audio.triggerCrowdCheer?.("salute", honours ? 1.1 : last ? .95 : .73, bestPan, car.position);
+    }
     if (raceCaution !== _crowdReact.prevCaution && (tReact - _crowdReact.cautionEdgeAt) > 2.0) {
       _crowdReact.prevCaution = raceCaution;
       _crowdReact.cautionEdgeAt = tReact;

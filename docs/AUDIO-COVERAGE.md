@@ -6,19 +6,19 @@ Open **Setup → Sound → More → Sound library**. A separate page lets you se
 
 | Type | Available to preview | Direct race IDs |
 | --- | ---: | ---: |
-| Dialogue | 401 | 180 |
+| Dialogue | 401 | 184 |
 | Single effects | 696 | 414 |
 | Loops | 158 | 12 |
 | Sequences | 2 | 0 |
-| Total | 1,257 | 606 |
+| Total | 1,257 | 610 |
 
 The [CSV](../worker/public/listen/coverage.csv) covers every prepared ID. The last three fields before the preview bank describe the race edit. All offsets and lengths count frames at 48 kHz. A blank route means no direct mapping in the seven gameplay catalogs. Some recordings contribute to edited cuts under other names. A mapping describes an eligible cue. The car state, listening position, event, preferences, network and voice priority determine what actually plays.
 
 | System | Direct IDs | Additional edits | Trigger checks |
 | --- | ---: | ---: | --- |
 | [Radio](RACE-RADIO.md) | 49 | 0 | Race control, spotter, tyre advice, repair and strategy |
-| [Engineer reports and pit wall](RACE-RADIO.md) | 120 | 0 | Measured intervals, temperature, strategy, service and safety calls |
-| [Trackside](TRACKSIDE-AUDIO.md) | 35 | 0 | Crowds, booth, posts and passing cars |
+| [Engineer reports and pit wall](RACE-RADIO.md) | 124 | 0 | Measured intervals, temperature, strategy, service, safety and the chequered flag |
+| [Trackside](TRACKSIDE-AUDIO.md) | 35 | 1 | Crowds, booth, posts and passing cars |
 | [Surface](SURFACE-AUDIO.md) | 18 | 4 | Loaded wheels, kerbs, verges, runoff and water |
 | [Contact](CONTACT-AUDIO.md) | 18 | 32 | Material, location, force and sustained rubbing |
 | [Pit service](PIT-AUDIO.md) | 56 | 0 | Corner timing, drop, gun, wheel, nose and footsteps |
@@ -26,7 +26,7 @@ The [CSV](../worker/public/listen/coverage.csv) covers every prepared ID. The la
 
 ## Contextual additions
 
-Of the 806 previously unmapped entries, 120 now have radio uses and 35 add variations to existing service actions. The 651 remaining IDs consist of 221 dialogue clips, 282 individual effects, 146 loops and two sequences. Keep them available for audition. A warning without the matching rule, tool noise without a movement or a second motor loop at the wrong load gives the driver misleading feedback.
+Of the 806 previously unmapped entries, 124 now have radio uses and 35 add variations to existing service actions. The 647 remaining IDs consist of 217 dialogue clips, 282 individual effects, 146 loops and two sequences. Keep them available for audition. A warning without the matching rule, tool noise without a movement or a second motor loop at the wrong load gives the driver misleading feedback.
 
 ## Race events
 
@@ -43,7 +43,7 @@ The 310 short event IDs are alternate takes across 81 families. A driver will he
 
 The six MP3s total 1,823,184 bytes. Banks warm serially after interaction. Compact devices start with signals, drive and rotors only. The decoded event cache is capped at 8 MiB on that path and 28 MiB otherwise. Data saver skips this layer. A missing slice leaves existing synthesis in place. A download completing after the event never triggers playback.
 
-806 IDs have no direct gameplay route. These include 341 dialogue recordings, 317 effects, 146 loops and two sequences. Time fragments and incident calls need verified context. Sustained loops need a blend and masking check against physical audio.
+The six-second [winner response](TRACKSIDE-AUDIO.md#leading-and-winning) is an original OpenAI Sound effect added after the 1,257-entry catalog. Its bank stays separate from the preview library. Time fragments and incident calls still need verified context. Sustained loops need a blend and masking check against physical audio.
 
 The 406 optional preview banks total 86,950,878 bytes. Opening the library fetches the index. No preview MP3 is required to start the game. The largest preview request is below 620 KB. Unconfirmed radio situations, repeated alternatives, full sequences and competing layers stay out of automatic playback. The live mixer keeps its procedural paths and loads selected banks independently.
 
@@ -51,7 +51,7 @@ Six original Signal Arcade music edits sit outside the 1,257. The opening, menu 
 
 ## Recheck
 
-- Run `node tools/advice-check.mjs` to check all 120 full and 76 compact recordings at 16 kHz and assemble three sample answers. `python tools/pack_advice.py` and `python tools/pack_service.py` regenerate these game edits from the local preview banks.
+- Run `node tools/advice-check.mjs` to check all 124 full and 76 compact recordings at 16 kHz and assemble three sample answers. `python tools/pack_advice.py` and `python tools/pack_service.py` regenerate these game edits from the local preview banks.
 - Run `node tools/event-check.mjs` to decode and render the new slices at 44.1, 48 and 96 kHz. The event fixture in `worker/test/event-recordings.test.js` exercises selection, per-wheel panning, budgets and late loads. The bundled race test traces real buffer starts separately.
 - Run `python tools/pack_events.py` to regenerate the six short banks from the preview library before rebuilding the coverage audit.
 - Run `node tools/audition-check.mjs PORT --all` against the practice build. It checks the shipped CSV and index, measures every decoded slice, and exercises the player on a narrow viewport. Use `--live` in place of the port for the published site. Omit `--all` for a small playback sample.

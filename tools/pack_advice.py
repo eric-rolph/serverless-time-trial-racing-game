@@ -9,6 +9,7 @@ from pack_service import RATE, GAP, encode, mono_rms
 
 PUBLIC = Path(__file__).resolve().parents[1] / "worker/public"
 GROUPS = {
+    "finish": {"stint": "win_b win_c top_three finish"},
     "values": {
         "timing": " ".join(f"n{i}" for i in [*range(21), *range(30, 100, 10)]) +
                   " unit_a unit_s unit_pt unit_hr unit_deg unit_pct",
@@ -76,6 +77,12 @@ def pack():
                 if family == "timing":
                     active = np.flatnonzero(np.max(abs(audio), axis=1) > .003)
                     audio = audio[max(0, active[0]-720):active[-1]+1200]
+                # A click follows the second win call after over half a
+                # second of silence. Keep the complete word and its decay.
+                if key == "v_stint_win_c":
+                    if len(audio) != 141897 or np.max(abs(audio[112000:135000])) > .001:
+                        raise ValueError(key)
+                    audio = audio[:115200]
                 audio *= min(.083 / mono_rms(audio), .72 / np.max(abs(audio)), 2)
                 audio[:96] *= np.linspace(0, 1, 96)[:, None]
                 audio[-144:] *= np.linspace(1, 0, 144)[:, None]

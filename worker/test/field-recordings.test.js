@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { finishReaction, lapReaction } from "../public/js/crowd-react.js";
+import { finishReaction, lapReaction, LeaderStands } from "../public/js/crowd-react.js";
 import { keepSolemn } from "../public/js/aftermath-audio.js";
 import { FIELD } from "../public/js/field-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
@@ -40,7 +40,16 @@ function stage({ rate = 48000, compact = false, mono = false, race = true, full 
   a.setCrowdZones(zones, posts);
   const f = a.trackside;
   f.full = full; f.race = race;
-  f.options = { compact, get: get ?? (async url => {
+  // The simulated decoder reports the actual resampled allocation.
+  const sampleRate = Math.min(rate, compact ? 32000 : 44100);
+  const decoder = {
+    sampleRate,
+    decodeAudioData: async ({ key }) => ({
+      key, sampleRate, numberOfChannels: 2, duration: FIELD[key].frames / 48000,
+      length: Math.round(FIELD[key].frames * sampleRate / 48000),
+    }),
+  };
+  f.options = { compact, decoder, get: get ?? (async url => {
     const key = url.match(/^\/field\/(\w+)\.mp3$/)[1];
     fetched.push(key);
     return { ok: true, arrayBuffer: async () => ({ key, byteLength: FIELD[key].bytes }) };
@@ -69,6 +78,122 @@ function stage({ rate = 48000, compact = false, mono = false, race = true, full 
 }
 
 describe("field bank coverage", () => {
+  it("greets the leader once per section and allows distinct sections on the victory lap", () => {
+    const stands = new LeaderStands();
+    expect(stands.visit(-1, 1, 10, 2, false)).toBe(false);
+    expect(stands.visit(8, .64, 10, 2, false)).toBe(false);
+    expect(stands.visit(8, .68, 10, 2, false)).toBe(true);
+    expect(stands.visit(9, .9, 12, 2, false)).toBe(false);
+    expect(stands.visit(8, .9, 21, 2, false)).toBe(false);
+    expect(stands.visit(9, .9, 22, 2, false)).toBe(false);
+    expect(stands.visit(12, .8, 23, 2, false)).toBe(true);
+    expect(stands.visit(8, .9, 90, 3, false)).toBe(true);
+    stands.flag(175);
+    expect(stands.visit(8, .9, 176, 3, true)).toBe(false);
+    expect(stands.visit(9, .9, 181.1, 3, true)).toBe(true);
+    expect(stands.visit(10, .9, 184, 3, true)).toBe(false);
+    expect(stands.visit(11, .9, 185.7, 3, true)).toBe(true);
+    stands.reset();
+    expect(stands.visit(8, .9, 10, 1, false)).toBe(true);
+  });
+
+  it("stops a celebration at a serious incident without erasing panic or hush", async () => {
+    const { a, f, warm, played } = stage();
+    a.scene = "drive";
+    await warm();
+    finishReaction(a, centre, 1);
+    const win = played.find(v => v.id === "s_ovation_win");
+    expect(win?.on).toBe(true);
+    expect(a._crowdHornTimer).toBeGreaterThan(0);
+    a.crowdIncident(3, centre);
+    expect(win.on).toBe(false);
+    a.stopCelebration();
+    expect(a._crowdPanic).toBeGreaterThan(0);
+    expect(a._crowdMood.hushTo).toBeGreaterThan(0);
+    expect(a._crowdChant + a._crowdHornLevel + a._crowdVisual + a._crowdBurstApplause + a._crowdBurst).toBe(0);
+    f.event("victory", centre);
+    expect(played.filter(v => v.id === "s_ovation_win")).toHaveLength(1);
+  });
+
+  it.each([44100, 48000, 88200, 96000])("reserves the win after a fast last sector at %i Hz", async rate => {
+    for (const compact of [true, false]) {
+      const { f, a, warm, frame, played, fetched } = stage({ compact, rate });
+      await warm([rival(3)]);
+      a.scene = "drive";
+      await warm();
+      f.event("sector", centre, .9);
+      expect(played.some(v => v.id.startsWith("s_ovation_"))).toBe(true);
+      frame(null, .4);
+      finishReaction(a, centre, 1);
+      const wins = () => played.filter(v => v.id === "s_ovation_win");
+      expect(wins()).toHaveLength(1);
+      expect(wins()[0].source.start.mock.calls[0][2]).toBeGreaterThan(5.9);
+      expect(fetched.filter(k => k === "ovation")).toHaveLength(1);
+      expect(f.banks.bytes).toBeLessThan((compact ? 15 : 24) * 1048576);
+      expect(f.banks.evictions + f.banks.failures).toBe(0);
+      finishReaction(a, centre, 1);
+      expect(wins()).toHaveLength(1);
+      a.scene = "results";
+      f.sync();
+      expect(wins()[0].on).toBe(true);
+      finishReaction(a, centre, 1);
+      expect(wins()).toHaveLength(1);
+      a.muted = true;
+      f.sync();
+      expect(wins()[0].on).toBe(false);
+    }
+  });
+
+  it("keeps a cheering section wide, leaves individual speech local, and disconnects both", async () => {
+    const { f, a, warm, played, frame } = stage();
+    a.scene = "drive";
+    await warm();
+    f.event("flag", centre);
+    finishReaction(a, centre, 1);
+    const win = played.find(v => v.id === "s_ovation_win");
+    const pa = played.find(v => v.words);
+    expect(win.level.channelCount).toBe(2);
+    expect(pa.level.channelCount).toBe(1);
+    for (const shot of [win, pa]) {
+      shot.source.onended();
+      expect(shot.on).toBe(false);
+    }
+    frame(null, 6.1);
+    f.event("salute", centre);
+    const salute = played.at(-1);
+    expect(salute.id).toMatch(/^s_cheer/);
+    expect(salute.level.channelCount).toBe(2);
+    salute.source.onended();
+  });
+
+  it("limits the winner to the race, the spectators and the instant of the flag", async () => {
+    const { a, f, warm, listen, frame, played } = stage();
+    await warm();
+    a.scene = "drive";
+    await warm();
+    finishReaction(a, centre, 3);
+    listen(600);
+    finishReaction(a, centre, 1);
+    listen();
+    a._crowdMood.hush = .85;
+    finishReaction(a, centre, 1);
+    a._crowdMood.hush = 0;
+    a.scene = "replay";
+    finishReaction(a, centre, 1);
+    a.scene = "drive";
+    expect(played.some(v => v.id === "s_ovation_win")).toBe(false);
+    frame(null, 1);
+    finishReaction(a, centre, 1);
+    const win = played.find(v => v.id === "s_ovation_win");
+    expect(win?.on).toBe(true);
+    f.event("panic", centre);
+    expect(win.on).toBe(false);
+    frame(null, 10);
+    f.race = false;
+    finishReaction(a, centre, 1);
+    expect(played.filter(v => v.id === "s_ovation_win")).toHaveLength(1);
+  });
+
   it("plays every packaged ID through a live event or a sampled motion path, within the decode budget", async () => {
     const { a, f, frame, fly, listen, played, warm, fetched } = stage();
     await warm();
@@ -93,7 +218,7 @@ describe("field bank coverage", () => {
     }
     expect(f.banks.bytes).toBeLessThan(24 * 1024 * 1024);
     expect(f.banks.evictions).toBe(0);
-    for (const kind of "start start lead last flag quick contact overtake dismay dismay gasp gasp gasp ooh ooh panic evacuate relief relief unharmed yellow pb pb record".split(" ")) {
+    for (const kind of "start start lead last flag quick contact overtake dismay dismay gasp gasp gasp ooh ooh panic evacuate relief relief unharmed yellow pb pb record victory".split(" ")) {
       frame(null, 36);
       f.event(kind, centre, .7);
     }

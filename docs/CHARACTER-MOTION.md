@@ -10,6 +10,12 @@ In the pits, the shoulder and free arm respond to footfalls. The wrist turns on 
 
 Check the boot of a medic getting out of the response car. The leg solver keeps its contact in world space while the hips turn. The other boot follows the path over the sill. The inside hand now clears the knee.
 
+## Reactions to the leader and the flag
+
+Watch a busy section as a car passes, then add a cheer before the first reaction finishes. The first spectators to stand should keep moving through the second cue. Other groups should clap, wave, keep talking or stay seated. A person holding a phone can start filming later or miss that pass. Check the pit wall from above the team sign so the wall does not hide the arms. In a danger scene, follow the people already raising their hands to see whether the celebration stops.
+
+The controlled 120-seat shader test reduced the largest rise in 100 ms from 30 people to five on a local pass, and from 43 to 19 with the broadcast cue alone. Peak standing counts changed from 115 to 36 and 120 to 56 respectively. The stimulus, seating and seed matter. These counts are regression checks, not target percentages for a real audience. Six people at the wall started their gestures over 1.09 seconds in the eight-car browser fixture. The pit wall can still obscure those hands from a low camera. Check other circuits, detail levels, replay speeds and real gameplay before generalising.
+
 ## What the measurements mean
 
 | Check | Earlier build | Updated build |

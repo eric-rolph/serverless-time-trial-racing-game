@@ -349,6 +349,7 @@ v_stint_car_lock_b,Race engineer,Dialogue,Radio,stint,eng_car_lock_b,Race pace,L
 v_stint_cover,Race engineer,Dialogue,Radio,stint,eng_cover,Race pace,They're close behind. Cover the inside.,advice,pace,203983,100560,v_stint_1,427491,100560,265581
 v_stint_cover_b,Race engineer,Dialogue,Radio,stint,eng_cover_b,Race pace,Pressure from behind. Make them go round you.,advice,pace,306079,125322,v_stint_2,0,125322,239661
 v_stint_cover_c,Race engineer,Dialogue,Radio,stint,eng_cover_c,Race pace,Car behind's right there. Watch the dive.,advice,pace,432937,115392,v_stint_2,126858,115392,239661
+v_stint_finish,Race engineer,Dialogue,Radio,stint,eng_finish,Race pace,That's the flag. Well done.,advice,finish,329224,88952,v_stint_6,426931,88952,259245
 v_stint_first_quick,Race engineer,Dialogue,Radio,stint,eng_first_quick,Race pace,Purple in sector one.,radio,v_stint_5,0,67569,v_stint_5,0,67569,237357
 v_stint_gap_wing,Race engineer,Dialogue,Radio,stint,eng_gap_wing,Race pace,You're in range for D R S.,advice,pace,549865,108281,v_stint_1,202447,108281,265581
 v_stint_gap_wing_b,Race engineer,Dialogue,Radio,stint,eng_gap_wing_b,Race pace,Close enough now. Watch for the wing.,advice,pace,659682,113691,v_stint_1,312264,113691,265581
@@ -359,8 +360,11 @@ v_stint_leader_c,Race engineer,Dialogue,Radio,stint,eng_leader_c,Race pace,Lovel
 v_stint_second_quick,Race engineer,Dialogue,Radio,stint,eng_second_quick,Race pace,Purple in sector two.,radio,v_stint_5,69105,70347,v_stint_5,69105,70347,237357
 v_stint_sector_b,Race engineer,Dialogue,Radio,stint,eng_sector_b,Race pace,Fastest through there. Lovely.,advice,pace,984430,76423,v_stint_5,213514,76423,237357
 v_stint_third_quick,Race engineer,Dialogue,Radio,stint,eng_third_quick,Race pace,Purple in sector three.,radio,v_stint_5,140988,70990,v_stint_5,140988,70990,237357
+v_stint_top_three,Race engineer,Dialogue,Radio,stint,eng_top_three,Race pace,We're on the podium! Brilliant drive.,advice,finish,223050,104638,v_stint_7,0,104638,178029
 v_stint_track_fast,Race engineer,Dialogue,Radio,stint,eng_track_fast,Race pace,That's a new track record!,radio,v_stint_5,213514,83367,v_stint_5,388700,83367,237357
 v_stint_track_fast_b,Race engineer,Dialogue,Radio,stint,eng_track_fast_b,Race pace,New record! Where did you find that?,radio,v_stint_6,0,116221,v_stint_6,0,116221,259245
+v_stint_win_b,Race engineer,Dialogue,Radio,stint,eng_win_b,Race pace,We've won it! You absolute star!,advice,finish,1536,103242,v_stint_7,106174,103242,178029
+v_stint_win_c,Race engineer,Dialogue,Radio,stint,eng_win_c,Race pace,Yes! That's ours! What a drive!,advice,finish,106314,115200,v_stint_7,210952,141897,178029
 v_stint_wire,Race engineer,Dialogue,Radio,stint,eng_wire,Race pace,You're in the tow. Stay with them.,radio,v_stint_4,0,113677,v_stint_4,212227,113677,267885
 v_strategy_box_hard,Pit strategist,Dialogue,Radio,strategy,eng_box_hard,Pit strategy,Box this lap. We're going to hards.,radio,v_strategy,203855,111098,v_strategy_1,366622,111098,269037
 v_strategy_box_medium,Pit strategist,Dialogue,Radio,strategy,eng_box_medium,Pit strategy,Box this lap. Mediums going on.,radio,v_strategy,102059,100260,v_strategy_1,264826,100260,269037
@@ -1082,7 +1086,6 @@ v_spotter_yellow_2,Spotter,Dialogue,Radio,spotter,yellow_2,Race alerts,"Yellow f
 v_stint_bad_lap,Race engineer,Dialogue,Radio,stint,eng_bad_lap,Race pace,That lap's gone. Let's set up the next one.,,,,,v_stint_3,106278,138305,252909
 v_stint_bad_lap_b,Race engineer,Dialogue,Radio,stint,eng_bad_lap_b,Race pace,Track limits. We'll have another go.,,,,,v_stint_3,246119,103633,252909
 v_stint_best_b,Race engineer,Dialogue,Radio,stint,eng_best_b,Race pace,That's your fastest lap so far!,,,,,v_stint_5,291473,95691,237357
-v_stint_finish,Race engineer,Dialogue,Radio,stint,eng_finish,Race pace,That's the flag. Well done.,,,,,v_stint_6,426931,88952,259245
 v_stint_first_place,Race engineer,Dialogue,Radio,stint,eng_first_place,Race pace,That's the lead. Nice work.,,,,,v_stint_6,117757,89569,259245
 v_stint_last_charge,Race engineer,Dialogue,Radio,stint,eng_last_charge,Race pace,One lap left. Give it everything.,,,,,v_stint_4,430683,101791,267885
 v_stint_off_best,Race engineer,Dialogue,Radio,stint,eng_off_best,Race pace,We're off your best pace.,,,,,v_stint_3,420407,82440,252909
@@ -1090,10 +1093,7 @@ v_stint_on_best,Race engineer,Dialogue,Radio,stint,eng_on_best,Race pace,You're 
 v_stint_pace_up,Race engineer,Dialogue,Radio,stint,eng_pace_up,Race pace,That's the pace. Keep it there.,,,,,v_stint_6,324333,101062,259245
 v_stint_pass_clean,Race engineer,Dialogue,Radio,stint,eng_pass_clean,Race pace,Great move! Now get your head down.,,,,,v_stint_6,208862,113935,259245
 v_stint_save_rear,Race engineer,Dialogue,Radio,stint,eng_save_rear,Race pace,Easy with the right foot out of there.,,,,,v_stint_4,87076,123615,267885
-v_stint_top_three,Race engineer,Dialogue,Radio,stint,eng_top_three,Race pace,We're on the podium! Brilliant drive.,,,,,v_stint_7,0,104638,178029
 v_stint_up_best,Race engineer,Dialogue,Radio,stint,eng_up_best,Race pace,You're up on your best.,,,,,v_stint_4,0,85540,267885
-v_stint_win_b,Race engineer,Dialogue,Radio,stint,eng_win_b,Race pace,We've won it! You absolute star!,,,,,v_stint_7,106174,103242,178029
-v_stint_win_c,Race engineer,Dialogue,Radio,stint,eng_win_c,Race pace,Yes! That's ours! What a drive!,,,,,v_stint_7,210952,141897,178029
 v_strategy_box_accept,Pit strategist,Dialogue,Radio,strategy,eng_box_accept,Pit strategy,Understood. Bringing you in.,,,,,v_strategy_1,89534,71697,269037
 v_strategy_box_confirm,Pit strategist,Dialogue,Radio,strategy,eng_box_confirm,Pit strategy,Copy. Box this lap.,,,,,v_strategy_1,0,87998,269037
 v_strategy_box_inter,Pit strategist,Dialogue,Radio,strategy,eng_box_inter,Pit strategy,Box for intermediates.,,,,,v_strategy_1,479256,56206,269037

@@ -8,7 +8,13 @@ The first F3 query reads intervals from the same standings update as the text. I
 
 Four individual temperatures take priority over the axle averages when one corner is overheating. A wheel detachment can interrupt a forecast. Service calls use the real nose change, signed position at the box and release after the traffic hold. A driver who stops short or sideways should never hear an overshoot call.
 
-The 120 optional recordings use six banks totalling 2,005,632 bytes. With full radio enabled after interaction, the 16 kHz decoder retained 21,346,416 bytes in Chrome. The compact path retained 10,692,328 bytes across three banks with 76 cuts. Reduced data and disabled speech skip these recordings. Muting clears the cache. The pinned spotter and strategy orders have their own budget.
+The 124 optional recordings use seven banks totalling 2,111,328 bytes. With full radio enabled after interaction, the 16 kHz decoder retained 22,465,648 bytes in Chrome. The compact path retained 10,692,328 bytes across three banks with 76 cuts. Reduced data and disabled speech skip these recordings. Muting clears the cache. The pinned spotter and strategy orders have their own budget.
+
+## At the flag
+
+A driver who stays out after the flag hears the grandstand before the engineer. Two win recordings alternate on successive wins. Second and third share a podium call. Other finishers hear the flag acknowledged. The full mix uses four takes from the existing catalog in the 105,696-byte `finish` bank. A quiet tail with an isolated click was trimmed from the second win call. The compact mix keeps the usual caption and speech fallback.
+
+A penalty, unsafe scene, caution, immediate skip or busy radio can suppress the congratulations. There is no delayed queue. Automatic instructions about tyres, pursuing a rival or spending battery stop at the flag. Spotter and safety calls remain available. In a controlled eight-car test a stale clean-air call after the line exposed the issue. Check a flying finish, a prompt skip, a penalty, a neutralised finish and a red flag after any changes to this path.
 
 ## Two cars within earshot
 

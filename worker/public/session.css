@@ -986,6 +986,9 @@ body[data-cam="chase"] #proxRadar {
 #btnLight:disabled .arrow { visibility:hidden }
 
 #countdown { line-height:1; font-size:min(13vh,110px); text-shadow:0 4px 12px #0009 }
+#countdown .victoryHint { display:block; width:max-content; margin:5px auto 0; padding:5px 12px;
+  font:700 clamp(12px,min(2.2vh,3.75vw),19px)/1.2 Barlow,sans-serif; font-style:normal;
+  text-transform:none; letter-spacing:.02em; color:white; text-shadow:none; background:#070c16e6; border-radius:4px }
 
 @media (max-height:610px) {
   

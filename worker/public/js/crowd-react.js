@@ -19,7 +19,40 @@ export function finishReaction(audio, pos, place) {
   if (!Number.isInteger(place) || place < 1) return;
   const podium = place === 2 || place === 3;
   const level = place === 1 ? 1.3 : podium ? 1 : Math.max(.4, .75 - .03 * (place - 4));
-  audio.triggerCrowdCheer(podium ? "beat_ghost" : "finish", level, 0, pos);
+  audio.triggerCrowdCheer(place === 1 ? "victory" : podium ? "beat_ghost" : "finish", level, 0, pos);
+}
+
+// Each section greets a leader once per lap. A pass between adjacent
+// stands, or a driver reversing past the same stand, is still one visit.
+export class LeaderStands {
+  constructor() {
+    this.seen = new Set();
+    this.reset();
+  }
+  reset() {
+    this.seen.clear();
+    this.next = 0;
+    this.lap = 0;
+  }
+  flag(now) {
+    this.seen.clear();
+    this.lap = -1;
+    this.next = now + 6;
+  }
+  visit(stand, proximity, now, lap, victory) {
+    if (stand < 0 || proximity < .65 || !Number.isFinite(now)) return false;
+    const phase = victory ? -1 : lap;
+    if (this.lap !== phase) {
+      this.seen.clear();
+      this.lap = phase;
+    }
+    if (this.seen.has(stand)) return false;
+    // A nearby section that saw the same pass does not wait in a queue.
+    this.seen.add(stand);
+    if (now < this.next) return false;
+    this.next = now + (victory ? 4.5 : 9);
+    return true;
+  }
 }
 
 export function lapReaction(clean, ticks, rival, rank, own, pb) {
