@@ -220,6 +220,59 @@ describe("seeing an event together", () => {
     expect(row.every(a => a.gazeCar || a.gazeT <= 0)).toBe(true);
   });
 
+  it("keeps the wreck in view after the first alarm without replaying the startle", () => {
+    const mesh = createCrowdSystem();
+    const { cl, run, ctx } = audience({ mesh });
+    const pos = new THREE.Vector3(-135, 1, 95);
+    cl.notify("wreck", { pos, level: 2 });
+    run(13);
+    const { look, watch } = mesh.uniforms;
+    expect(look.value.w).toBe(0);
+    expect(watch.value.toArray()).toEqual([-135, 1.6, 95, 1]);
+    cl.notify("crash", { pos: new THREE.Vector3(24, 0, 10), level: 1 });
+    run(.5);
+    expect(look.value.x).toBe(24);
+    expect(watch.value.x).toBe(-135);
+    cl.notify("driver_ok", { pos });
+    run(.8);
+    const fading = watch.value.w;
+    expect(fading).toBeGreaterThan(0);
+    expect(fading).toBeLessThan(1);
+    ctx.paused = true;
+    run(2);
+    expect(watch.value.w).toBe(fading);
+    ctx.paused = false;
+    run(2);
+    expect(watch.value.w).toBe(0);
+    cl.notify("wreck", { pos, level: 2 });
+    run(8);
+    expect(watch.value.w).toBe(1);
+    cl.reset();
+    expect(watch.value.w).toBe(0);
+    mesh.dispose();
+  });
+
+  it.each([24, 60, 144])("only revisits an unresolved incident at %i Hz", hz => {
+    const mesh = createCrowdSystem(), { cl, ctx } = audience({ mesh });
+    const pos = new THREE.Vector3(-135, 1, 95);
+    const advance = sec => {
+      for (let i = 0; i < sec * hz; i++) cl.update(1 / hz, ctx);
+      return mesh.uniforms.watch.value.w;
+    };
+    cl.notify("crash", { pos, level: 1 });
+    expect(advance(8)).toBe(0);
+    cl.notify("wreck", { pos, level: 2 });
+    expect(advance(3)).toBe(0);
+    cl.notify("scene_clear", { pos });
+    expect(advance(9)).toBe(0);
+    cl.notify("wreck", { pos, level: 2 });
+    expect(advance(5)).toBeCloseTo(.5, 5);
+    expect(advance(8)).toBe(1);
+    cl.notify("scene_clear", { pos });
+    expect(advance(2)).toBe(0);
+    mesh.dispose();
+  });
+
   it("does not let paused, cancelled or solemn scenes leak queued celebrations", () => {
     const { cl, ctx, fans, run } = audience(), row = fans();
     run(0.2);
