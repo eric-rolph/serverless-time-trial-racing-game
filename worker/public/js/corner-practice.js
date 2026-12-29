@@ -109,6 +109,7 @@ export function primeCornerRetry(exercise) {
 export async function prepareCorner(track, exercise, signal, progress, worldColliders = null) {
   const { recording, start } = exercise;
   for (const gate of exercise.gates) gate.actual = null;
+  exercise.brakes = new TurnBrakes();
   signal.throwIfAborted();
   const cache = cacheFor(recording, track.bytes, worldColliders);
   const cached = cache.entries.get(start);
@@ -153,6 +154,24 @@ export async function prepareCorner(track, exercise, signal, progress, worldColl
   signal.throwIfAborted();
   if (start > 0) remember(cache, start, sim);
   return sim;
+}
+
+// This is the delivered command (after assists), not a pedal sensor.
+// The first command covers [0, 2.5 ms). Count shared lock time once and
+// keep the wheel totals separately, in the kernel order FR, FL, RR, RL.
+export class TurnBrakes {
+  first = null;
+  peak = 0;
+  locked = 0;
+  wheels = [0, 0, 0, 0];
+
+  sample(tick, brake, mask) {
+    if (brake > this.peak) this.peak = brake;
+    if (this.first == null && brake >= .1 * 65535) this.first = tick - 1;
+    if (!mask) return;
+    this.locked++;
+    for (let i = 0; i < 4; i++) if (mask & (1 << i)) this.wheels[i]++;
+  }
 }
 
 export function checkAttempt(exercise, state, tick, status) {

@@ -826,8 +826,6 @@ export class RaceEngineerDirector {
     ct.wet = false;
     ct.inRace = false;
 
-    this._lockLeftHold = 0;
-    this._lockRightHold = 0;
     this._frontHotHold = 0;
     this._rearHotHold = 0;
     this._cleanAirHold = 0;
@@ -1371,11 +1369,6 @@ export class RaceEngineerDirector {
     const inPit = Boolean(tel.inPit);
     const inRace = Boolean(tel.inRace);
 
-    const flLock = Boolean(tel.frontLeftLock);
-    const frLock = Boolean(tel.frontRightLock);
-    this._lockLeftHold = (flLock && speed > 16) ? this._lockLeftHold + dt : 0;
-    this._lockRightHold = (frLock && speed > 16) ? this._lockRightHold + dt : 0;
-
     const tFL = Number.isFinite(tel.tireTempFL) ? tel.tireTempFL : (Number.isFinite(tel.frontTireTemp) ? tel.frontTireTemp : 82);
     const tFR = Number.isFinite(tel.tireTempFR) ? tel.tireTempFR : tFL;
     const tRL = Number.isFinite(tel.tireTempRL) ? tel.tireTempRL : (Number.isFinite(tel.rearTireTemp) ? tel.rearTireTemp : 82);
@@ -1510,13 +1503,15 @@ export class RaceEngineerDirector {
       }
     }
 
-    if (this._lockLeftHold >= 0.18 || this._lockRightHold >= 0.18) {
-      this._lockLeftHold = this._lockRightHold = 0;
+    if (tel.frontLockEvent && !inPit && !tel.neutral && !tel.vscActive && !tel.scActive) {
       if (this._mayCall("player_lockup", 2, t)) {
+        if (tel.brakedLater) return this.emit("player_lockup",
+          "Front lock. You braked earlier on your best lap.", ENGINEER_PRIORITY.TACTICAL, t,
+          { ...FOCUSED, line: "front_lock_late" });
         const v = this._wording("player_lockup");
-        return this.emit("player_lockup", v === 0 ? "You locked a front wheel. Brake a little earlier."
-          : v === 1 ? "Front wheel locked. Ease off the brake as you turn in."
-            : v === 2 ? "Locked up again there. A bit less brake at the end." : "Too much brake into that corner.", ENGINEER_PRIORITY.TACTICAL, t, FOCUSED);
+        return this.emit("player_lockup", v === 0 ? "Front lock. Try easing the pedal as you slow."
+          : v === 1 ? "Front wheel locked. Ease the brake to get it rolling."
+            : v === 2 ? "Front lock. Try a little less pressure." : "You locked a front wheel.", ENGINEER_PRIORITY.TACTICAL, t, FOCUSED);
       }
     }
 

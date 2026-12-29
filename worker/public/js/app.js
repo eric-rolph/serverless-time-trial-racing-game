@@ -68,6 +68,7 @@ import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
 import { STOCK, validSetup } from "./car-setup.js";
+import { brakedLater } from "./lap-advice.js";
 import { buildWorldLayout, inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
@@ -2022,7 +2023,7 @@ const _pitGunDir = new THREE.Vector3();
 const _minimapYellowPool = Array.from({ length: 8 }, () => ({ startS: 0, endS: 0 }));
 const _minimapYellowZones = [];
 const _minimapExtras = { yellowZones: _minimapYellowZones, pitRejoinS: null, drsActive: false, progress: NaN };
-const _traceExtra = { steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
+const _traceExtra = { lockupMask: 0, steer: 0, gear: 1, latG: 0, lonG: 0, latOffset: 0, wet: false, contacts: 0 };
 
 const RADIO_TOPICS = ["gap", "pit", "tires", "box"];
 let _radioCycleIdx = 0;
@@ -2186,7 +2187,7 @@ const _damageZones = {
 };
 const _engTel = {
   speed: 0, inPit: false, inRace: false, wet: false,
-  frontLeftLock: false, frontRightLock: false,
+  frontLockEvent: false, brakedLater: false,
   tireTempFL: 80, tireTempFR: 80, tireTempRL: 80, tireTempRR: 80,
   unsafeReleaseHold: false, frontWingDamage: 0, damage: 0, partFlags: 0,
   gapAheadSec: Infinity, gapBehindSec: Infinity, aheadCode: "", behindCode: "",
@@ -6982,7 +6983,7 @@ function endCorner(result) {
   }
   const clock = t => fmtMs(Math.round(t * DT_MS));
   showMenu("Turn " + drill.number + (clean ? " complete" : " · Retry"),
-    clean ? `Practice only. ${pressReset()} to repeat the same approach.` : result + ". Keep all attempts on track.");
+    clean ? `Practice only. ${pressReset()} to repeat the same approach.` : result + ". " + pressReset() + " to retry.");
   const times = document.createElement("div");
   times.className = "turnTimes";
   function addTime(label, value, tone = "") {
@@ -7006,6 +7007,7 @@ function endCorner(result) {
   }
   $("result").append(times);
   cornerDebrief(drill, speedUnit.textContent);
+  if (improvement) drill.bestBrakes = drill.brakes;
   const note = document.createElement("p");
   if (drill.mark) {
     note.textContent = clean && target == null ? "First clean run. Retry to compare your speed at each gate."
@@ -9373,6 +9375,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           _traceExtra.latOffset = latOffT;
           _traceExtra.wet = wet;
           _traceExtra.contacts = roadSample.mask;
+          _traceExtra.lockupMask = audioRotors.fullLockMask;
         }
         lapTrace.record(curr, own.brake / 65535, false, own.throttle / 65535, _traceExtra);
         if (!invalid) {
@@ -9553,6 +9556,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _traceExtra.latOffset = latOffT;
       _traceExtra.wet = wet;
       _traceExtra.contacts = roadSample.mask;
+      _traceExtra.lockupMask = audioRotors.fullLockMask;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
     if (!drill && !invalid) {
@@ -9656,6 +9660,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     if (drill) {
       // Consume every drill tick here, including finish crossings. Neither
       // lap validation nor the competitive record path may see a partial lap.
+      drill.brakes.sample(ticks.length, q.brake, audioRotors.fullLockMask);
       const outcome = checkAttempt(drill, curr, ticks.length, status);
       if (outcome) { endCorner(outcome); break; }
       continue;
@@ -9887,6 +9892,17 @@ function refreshRevLights(rpmNow, shiftCueRpm, manualShiftNow, gridRevNow, gridL
   }
 }
 
+// A coarse replay flag can only establish slip. It may come from a
+// version that recorded the earlier pressure warning as a lock.
+function brakeBadge(on, label = "Slip") {
+  if (!flagLockEl) return;
+  flagLockEl.classList.toggle("on", !!on);
+  if (!on || flagLockEl.textContent === label) return;
+  flagLockEl.textContent = label;
+  flagLockEl.title = label === "Lock" ? "A wheel is locked"
+    : label === "Ease" ? "Ease the brake pressure" : "Brake slip in replay";
+}
+
 function reviewGauges(m, name) {
   refreshPedals(m.rpm, m.brake, m.throttle, m.speed, false);
   refreshRevLights(m.rpm, SHIFT_LIGHT_RPM, false, false, 0);
@@ -9895,7 +9911,7 @@ function reviewGauges(m, name) {
   const lock = m.lockup > 0;
   hudEl?.classList.toggle("lock-warn", lock);
   brakingEl.classList.toggle("lock-fill", lock);
-  flagLockEl?.classList.toggle("on", lock);
+  brakeBadge(lock);
   flagDrsEl?.classList.toggle("on", m.drs);
   for (const flag of [flagTcEl, flagAbsEl, flagStabEl, flagClipEl, flagFineEl]) flag?.classList.remove("on");
   const soc = Math.round(m.ersSoc * 100);
@@ -10123,7 +10139,7 @@ function drawRaceReplayFrame(now, dtMs) {
     setText(shiftModeEl, focusCode);
     const brake = $("reviewBrake"), released = focusBrake <= .2;
     if (brake.hidden !== released) brake.hidden = released;
-    flagLockEl?.classList.toggle("on", focusMotion ? focusMotion.lockup > 0 : Boolean(focusSlot.flags & 4));
+    brakeBadge(focusMotion ? focusMotion.lockup > 0 : Boolean(focusSlot.flags & 4));
     flagDrsEl?.classList.toggle("on", Boolean(focusSlot.drs));
   }
 
@@ -11207,7 +11223,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       player.latG = liveLatG;
       player.offTrack = visualOffTrack;
       player.pitState = pitSnap?.state || "track";
-      player.lockup = telemetry.lockup ? 0.85 : 0;
+      player.lockup = telemetry.fullLock ? 0.85 : 0;
       player.trackLength = aiRace.geom.totalLen;
       player.out = netField?.board.player.out ?? !car.visible;
       player.finished = netField?.board.player.finished ?? false;
@@ -11890,7 +11906,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     let pFlags = 32;
     if (drivingPit.onPitAsphalt) pFlags |= 1;
     if (lastBrake > 0.2) pFlags |= 2;
-    if (telemetry.lockup) pFlags |= 4;
+    if (rotors ? rotors.fullLockMask : telemetry.fullLock) pFlags |= 4;
     if (backfireNow > 0.2) pFlags |= 16;
     _raceReplayPlayerSnap.flags = pFlags;
     const rim = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
@@ -11983,14 +11999,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // RaceEngineerDirector live tactical & thermal telemetry update (zero-GC)
   const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
   engineer.setStill(engStill);
+  // Drain on pause as well, so resuming cannot trigger an old message.
+  const frontLock = audioRotors.takeFrontLock();
   if (!engStill) {
-    const brakingNow = lastBrake > .25 && roadSample.tick === curr.tick;
     _engTel.speed = curr.speed;
     _engTel.inPit = drivingPit.onPitAsphalt;
     _engTel.inRace = isLiveAiRace();
     _engTel.wet = !!(sim.wet ?? wet);
-    _engTel.frontLeftLock = brakingNow && roadSample.ratio[1] < -.35;
-    _engTel.frontRightLock = brakingNow && roadSample.ratio[0] < -.35;
+    _engTel.frontLockEvent = frontLock && audioRotors.tick === curr.tick;
+    _engTel.brakedLater = _engTel.frontLockEvent && !!(audioRotors.fullLockMask & 3) &&
+      !online?.race && !_engTel.inRace && !balanceTest && !invalid && !lastOffTrack && !lapLimits && !input.brakeHelping &&
+      brakedLater(lapTrace, pace.best, curr.tick, runCar, _engTel.wet);
     _engTel.tireTempFL = _carTireTemps[1];
     _engTel.tireTempFR = _carTireTemps[0];
     _engTel.tireTempRL = _carTireTemps[3];
@@ -12948,13 +12967,14 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (deltaPredEl && deltaPredEl.textContent) deltaPredEl.textContent = "";
   }
 
-  const lockNow = !viewer && !idle && (rotors?.locked ?? telemetry.lockup);
+  const lockNow = !viewer && !idle && !!(rotors ? rotors.fullLockMask : telemetry.fullLock);
+  const easeNow = !viewer && !idle && !!(rotors ? rotors.easeMask : telemetry.lockup);
   const drsHudOn = (viewer || !idle) && drsActive;
   const shiftHudOn = !idle && !gridRevNow && rpmNow !== null && rpmNow >= shiftCueRpm;
   hudEl?.classList.toggle("drs-on", drsHudOn);
   hudEl?.classList.toggle("shift-now", shiftHudOn);
-  hudEl?.classList.toggle("lock-warn", lockNow);
-  brakingEl?.classList.toggle("lock-fill", lockNow);
+  hudEl?.classList.toggle("lock-warn", easeNow);
+  brakingEl?.classList.toggle("lock-fill", easeNow);
   flagDrsEl?.classList.toggle("on", drsHudOn);
   if (flagErsEl) {
     const showErs = !viewer && started;
@@ -12977,7 +12997,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
   }
   flagFineEl.classList.toggle("on", !viewer && !idle && input.kFine);
-  flagLockEl?.classList.toggle("on", lockNow);
+  brakeBadge(easeNow, lockNow ? "Lock" : "Ease");
   flagClipEl?.classList.toggle("on", !viewer && !idle && ffbClipHoldSec > 0.12);
   // Live keyboard + controller assist intervention badges (TC / ABS / STAB)
   flagTcEl?.classList.toggle("on", tcActiveNow);
