@@ -384,7 +384,7 @@ v_strategy_release_a,Pit strategist,Dialogue,Radio,strategy,eng_release_a,Pit st
 v_strategy_release_b,Pit strategist,Dialogue,Radio,strategy,eng_release_b,Pit strategy,You're clear. Go!,advice,lane,1179624,60574,v_strategy_3,147728,60574,258669
 v_timing_gap_chase,Pit strategist,Dialogue,Radio,timing,eng_gap_chase,Live timing,You're catching them.,advice,readouts,1536,44233,v_timing_1,306724,44549,263277
 v_timing_gap_empty,Pit strategist,Dialogue,Radio,timing,eng_gap_empty,Live timing,No gap available yet.,advice,readouts,47305,58190,v_timing_2,121898,58327,274797
-v_timing_gap_front,Pit strategist,Dialogue,Radio,timing,eng_gap_front,Live timing,Gap ahead.,advice,readouts,107031,61468,v_timing_1,0,61800,263277
+v_timing_gap_front,Pit strategist,Dialogue,Radio,timing,eng_gap_front,Live timing,Gap ahead.,advice,readouts,117591,50908,v_timing_1,0,61800,263277
 v_timing_gap_gaining,Pit strategist,Dialogue,Radio,timing,eng_gap_gaining,Live timing,They're closing us down.,advice,readouts,170035,58640,v_timing_1,352809,58850,263277
 v_timing_gap_hold,Pit strategist,Dialogue,Radio,timing,eng_gap_hold,Live timing,That gap's holding steady.,advice,readouts,230211,61042,v_timing_1,462575,61333,263277
 v_timing_gap_lead,Pit strategist,Dialogue,Radio,timing,eng_gap_lead,Live timing,Your lead.,advice,readouts,292789,39701,v_timing_1,112291,40037,263277

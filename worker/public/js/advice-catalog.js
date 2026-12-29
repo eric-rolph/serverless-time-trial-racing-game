@@ -39,7 +39,7 @@ export const ADVICE = {
   readouts: { bytes: 223488, frames: 890753, clips: {
     v_timing_gap_chase: [1536, 44233],
     v_timing_gap_empty: [47305, 58190],
-    v_timing_gap_front: [107031, 61468],
+    v_timing_gap_front: [117591, 50908],
     v_timing_gap_gaining: [170035, 58640],
     v_timing_gap_hold: [230211, 61042],
     v_timing_gap_lead: [292789, 39701],
