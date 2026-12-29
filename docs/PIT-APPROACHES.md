@@ -15,11 +15,19 @@ node tools/pit-approaches.mjs > sites.jsonl
 node tools/pit-approaches.mjs assets/tracks/gp/track.bin assets/tracks/club/track.bin
 node tools/pit-traffic.mjs --all --json > official.json
 node tools/pit-traffic.mjs --all --preview-left --json > left.json
+node tools/pit-traffic.mjs --all --wet --json > official-wet.json
+node tools/pit-traffic.mjs --all --wet --preview-left --json > left-wet.json
 cd worker
 npm test -- --maxWorkers=1 test/pit-approaches.test.js test/pit-entry-paint.test.js test/pit-route.test.js
 ```
 
 The first command emits a row per distinct packaged TRK1. Explicit paths replace that set. Keep the input hash, world version, both packed collider digests and reasons for holding any site. These advisory reports never enter weekly scoring. The traffic test fails if it cannot obtain the requested side. A preview changes collision geometry and has no playable identity. Introducing it in a game requires versioning and validation across server, room, replay and archived records, including local practice.
+
+### Compare wet traffic
+
+Keep dry qualifying, seeds and grid positions identical across sides. In the scheduled test, start the rivals on wets with the wet pace plan and force the same staggered stops as in the dry. This synthetic case checks routine wet service. In automatic mode switch the track to wet halfway through the first reference lap by time, leaving seven rivals on slicks. The live AI chooses the stops. Require seven weather calls, active wet plans on approach, wet tyres at each release and all seven finishing on wets. The JSON reports the switch tick at 400 Hz, weather calls and wet stops separately.
+
+Both modes retain the existing swept vehicle, speed limit, service and lap checks. They exercise the AI planner and pit paths without a player, spray, a changing water film or four-wheel vehicle dynamics.
 
 ## What to hold
 
@@ -45,4 +53,6 @@ Keep `dev3`, `dev4` and `dev5` as rejected legacy controls. Their measured right
 
 The two dry CPU traffic runs used Club, GP, 916937 and 916938, seeds 67, 3 and 17, scheduled and automatic strategies. Each side produced 144 stops and 168 rival finishes over 24 ten-lap cases, with zero swept overlaps in the checked zones. Longest visits were 20.255 s right and 20.213 s left. The player was excluded and driver mistakes disabled. All 19 official collider and pit-route digests matched the prechange capture. Twelve [stock v3 replays](STOCK-AR01.md) matched over 459,568 ticks.
 
-Keep large-seed coverage, wet races, simultaneous releases, full venue clearance, physical driving and human recognition open. A separate mesh check found some throat stripes below the deck, up to 10.5 mm. Check the paint against rendered triangles before changing it. No scoring, public layout or runtime setting changed.
+The paired wet runs used the same 24 cases per side. Each side had 72 scheduled wet services and 84 weather calls resulting in 84 changes to wets. All 168 rivals finished on wets on each side. No swept overlap was detected in the checked zones. Longest automatic visits were 25.453 s right and 25.450 s left. The scheduled maxima were 18.685 s and 19.663 s respectively.
+
+Keep large-seed coverage, moving wet player traffic, simultaneous releases, full venue clearance, physical driving and human recognition open. A separate mesh check found some throat stripes below the deck, up to 10.5 mm. Check the paint against rendered triangles before changing it. No scoring, public layout or runtime setting changed.
