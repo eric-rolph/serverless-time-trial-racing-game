@@ -50,6 +50,20 @@ function fixture(compact = false) {
   return { a, ctx, e, files, seen, warm, advance };
 }
 
+it("uses only the inside paddle for selecting reverse and keeps the return-to-first recording", async () => {
+  const { a, e, seen, warm, advance } = fixture();
+  await warm();
+  e.shift(1, 0, 0, 900);
+  expect([...seen]).toEqual(["s_paddle_1"]);
+  advance();
+  e.shift(0, 1, 0, 900);
+  expect([...seen]).toEqual(["s_paddle_1", "s_first_1", "s_paddle_2"]);
+  advance();
+  a._lastCam = "chase";
+  e.shift(1, 0, 0, 900);
+  expect([...seen]).toHaveLength(3);
+});
+
 it("reconciles every race slice by ID, bank and sample interval", () => {
   const rows = JSON.parse(readFileSync(new URL("../public/listen/catalog.json", import.meta.url)));
   const ids = new Set();

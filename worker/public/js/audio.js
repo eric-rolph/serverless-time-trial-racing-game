@@ -5164,7 +5164,17 @@ export class EngineAudio {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
       if (!idle) this.events.shift(this.prevGear, gear, throttle, rpm);
-      this.shiftCut(gear > 0 && gear < this.prevGear);
+      // Zero is reverse while driving. The countdown also reports zero, but
+      // its release and a loaded change back to first still need the launch cue.
+      const selectReverse = this.prevGear === 1 && gear === 0;
+      const selectFirst = this.wasDriving && this.prevGear === 0 && gear === 1 &&
+        speed < 1 && rpm <= 1100 && throttle <= .1;
+      if (selectReverse || selectFirst) {
+        // The engine worklet already sounds the case. Keep the selector on
+        // the gear channel without adding a racing ignition cut and relight.
+        this.burst(1180, .12, .016, 1.75, .001, this.channels.gears);
+        if (!this.engine) this.knock(178, .12, .024, this.channels.gears);
+      } else this.shiftCut(gear > 0 && gear < this.prevGear);
     }
     this.prevGear = allowRevOnGrid ? 0 : gear;
 

@@ -4098,6 +4098,49 @@ describe("gear changes as they are heard", () => {
     return car;
   }
 
+  it.each([false, true])("keeps the selector audible at idle without a racing cut or a grid launch (worklet=%s)", async worklet => {
+    const car = await straightDrive(false, 0);
+    const shift = vi.spyOn(sound, "shiftCut"), events = vi.spyOn(sound.events, "shift");
+    const up = new Param(), ignition = vi.spyOn(up, "setValueAtTime");
+    if (worklet) sound.engine = { parameters: new Map([["upshift", up]]) };
+    const burst = vi.spyOn(sound, "burst"), knock = vi.spyOn(sound, "knock");
+    const changes = [];
+    let last = car.gear();
+    for (let tick = 1; tick <= 400; tick++) {
+      car.step(0, 0, 65535, tick === 160 ? FLAG.SHIFT_DOWN : tick === 320 ? FLAG.SHIFT_UP : 0);
+      if (last !== car.gear()) {
+        changes.push([tick, last, car.gear()]);
+        last = car.gear();
+      }
+      if (tick % 8) continue;
+      sound.ctx.currentTime += .02;
+      sound.update(car.state(), 0, car, 20, false, false, 1, "cockpit");
+    }
+    expect(changes).toEqual([[208, 1, 0], [348, 0, 1]]);
+    expect(events.mock.calls.map(([a, b]) => [a, b])).toEqual([[1, 0], [0, 1]]);
+    expect(shift).not.toHaveBeenCalled();
+    expect(ignition.mock.calls.some(([v]) => v > 0)).toBe(false);
+    expect(burst.mock.calls.filter(c => c[5] === sound.channels.gears)).toHaveLength(2);
+    expect(knock.mock.calls.filter(c => c[3] === sound.channels.gears)).toHaveLength(worklet ? 0 : 2);
+  });
+
+  it.each([["grid", 0, 900, 0], ["moving", 4.41, 4584, 0], ["loaded", .1, 900, 1]])(
+    "retains the first-gear engagement when %s", (mode, speed, rpm, throttle) => {
+      const shift = vi.spyOn(sound, "shiftCut"), events = vi.spyOn(sound.events, "shift");
+      const grid = mode === "grid";
+      state.speed = speed;
+      gear = grid ? 1 : 0;
+      sim.rpm = () => rpm;
+      sound.update(state, throttle, sim, 20, grid, false, 0, "cockpit", 0,
+        null, 1, null, 0, null, { allowRevOnGrid: grid });
+      gear = 1;
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, throttle, sim, 20, false, false, 0, "cockpit");
+      expect(shift).toHaveBeenCalledExactlyOnceWith(false);
+      expect(events).toHaveBeenCalledExactlyOnceWith(0, 1, throttle, rpm);
+    });
+
   it.each([
     [false, 0, 1002], [false, -3, 1118], [false, 3, 921], [true, 0, 1962],
   ])("keeps traction recovery distinct from the first manual upshift (wet=%s, gearing=%i)", async (wet, gearing, request) => {
