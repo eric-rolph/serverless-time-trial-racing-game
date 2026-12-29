@@ -3744,7 +3744,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     pos: { value: new THREE.Vector3(0, -9999, 0) },
     state: { value: new THREE.Vector4(0, 0, 16, 0) },
   };
-  // Holes torn into the catch fence: at = centre and size, dir = (along the fence x, z, pattern, -)
+  // Stretched wire and torn fabric: at = centre and size, dir = (along the fence x, z, pattern, -)
   const fenceTear = {
     at: { value: [0, 1, 2].map(() => new THREE.Vector4(0, -9999, 0, 0)) },
     dir: { value: [0, 1, 2].map(() => new THREE.Vector4(1, 0, 0, 0)) },
@@ -7951,8 +7951,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     const pushY = -0.07;
     const pushZ = -nz;
     const sev = THREE.MathUtils.clamp(Number(severity) || 0.5, 0.1, 2.0);
-    // Above the rail the car itself goes into the mesh when it hits hard enough
-    if (nearSeg?.kind === 1 && sev > 0.85) tearFence(_nearCx, _nearCy + 1.62, _nearCz, nearSeg.tx, nearSeg.tz, 0.45 + 0.58 * sev);
+    // A low strike dents steel without tearing the advertising cloth metres above it.
+    if (nearSeg?.kind === 1 && sev > 0.85 && wy >= _nearCy + MESH_BASE_Y) {
+      tearFence(_nearCx, wy, _nearCz, nearSeg.tx, nearSeg.tz, 0.45 + 0.58 * sev);
+    }
     const radius = 2.3 + 0.8 * sev;
     const maxDent = 0.10 + sev * 0.30;
 
@@ -8079,7 +8081,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     return anyChanged;
   };
 
-  // -- Catch fence: opens up where a car goes into it (three tears at a time; the shader cuts the hole) --
+  // Three recent pulls on the wire, shared with the advertising fabric it carries.
   const tearing = Array.from({ length: fenceTear.at.value.length }, () => ({ on: false, t: 0, from: 0, to: 0 }));
   let nextTear = 0;
   const tearFence = (x, y, z, tx, tz, size) => {

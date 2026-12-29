@@ -140,7 +140,7 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
     alphaTest: 0.004, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
   mat.userData.allowTransparentAtmo = true;
-  mat.customProgramCacheKey = () => (bend ? "TracksideFence_3b" : "TracksideFence_3");
+  mat.customProgramCacheKey = () => (bend ? "TracksideFence_4b" : "TracksideFence_4");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFenceHeight = { value: panelHeight };
     shader.uniforms.uFenceBars = { value: new THREE.Vector2(bars?.[0] ?? 0, bars?.[1] ?? 0) };
@@ -174,35 +174,36 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
           return clamp( ( s.y - s.x ) / f, 0.0, 1.0 );
         }`)
       .replace("#include <map_fragment>", `
-        vec2 wp = vec2( vWire.x + vWire.y, vWire.x - vWire.y ) * 14.142; // squares of 50 mm on their corners
+        // The fabric can tear away. The steel strands stay linked, stretching
+        // through the impact and bunching toward the edge of the dent.
+        vec2 mesh = vWire;
+        for ( int i = 0; i < 3; i ++ ) {
+          vec4 hit = uFenceTearAt[ i ];
+          if ( hit.w < 0.03 ) continue;
+          vec3 delta = vFenceAt - hit.xyz;
+          float radius = 1.4 * hit.w;
+          if ( dot( delta, delta ) >= radius * radius ) continue;
+          float along = dot( delta.xz, uFenceTearDir[ i ].xy );
+          vec2 offset = vec2( along, delta.y );
+          float load = 1.0 - smoothstep( 0.0, radius, length( delta ) );
+          mesh -= offset * ( 0.21 * load );
+          mesh.y += hit.w * load * ( 0.095 + 0.013 * sin( along * 17.0 + uFenceTearDir[ i ].z ) );
+        }
+        vec2 wp = vec2( mesh.x + mesh.y, mesh.x - mesh.y ) * 14.142; // squares of 50 mm on their corners
         vec2 wf = max( abs( dFdx( wp ) ) + abs( dFdy( wp ) ), vec2( 1e-4 ) );
         vec3 wn = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
         float wc = max( abs( dot( wn, normalize( vViewPosition ) ) ), 0.09 );
         float ww = min( 0.052 * sqrt( 0.5 + 0.5 / ( wc * wc ) ), 0.13 ); // a round wire keeps its width while the gaps close; far less than all of it reads as a veil
         float wa = wireShare( wp.x, wf.x, ww ), wb = wireShare( wp.y, wf.y, ww );
         float wire = 1.0 - ( 1.0 - wa ) * ( 1.0 - wb );
-        float cf = max( fwidth( vWire.y ) * 2.0, 1e-4 );
-        float cable = wireShare( vWire.y * 2.0 + 0.4, cf, 0.022 ) * step( 0.03, vWire.y );
+        float cf = max( fwidth( mesh.y ) * 2.0, 1e-4 );
+        float cable = wireShare( mesh.y * 2.0 + 0.4, cf, 0.022 ) * step( 0.03, mesh.y );
         if ( uFenceBars.x > 0.0 ) {
-          wire = wireShare( vWire.x / uFenceBars.x + 0.5, max( fwidth( vWire.x ) / uFenceBars.x, 1e-4 ), min( uFenceBars.y * sqrt( 0.5 + 0.5 / ( wc * wc ) ) / uFenceBars.x, 0.7 ) );
+          wire = wireShare( mesh.x / uFenceBars.x + 0.5, max( fwidth( mesh.x ) / uFenceBars.x, 1e-4 ), min( uFenceBars.y * sqrt( 0.5 + 0.5 / ( wc * wc ) ) / uFenceBars.x, 0.7 ) );
           cable = 0.0;
         }
         diffuseColor.a = max( wire, cable );
-        diffuseColor.rgb *= mix( 1.0, 0.42, cable / max( wire + cable, 0.01 ) );
-        // Torn open: a ragged hole with the wire bunched up along its edge
-        for ( int i = 0; i < 3; i ++ ) {
-          vec4 tear = uFenceTearAt[ i ];
-          vec3 td = vFenceAt - tear.xyz;
-          if ( tear.w < 0.03 || abs( td.x ) + abs( td.z ) > 4.5 ) continue;
-          vec2 tp = vec2( dot( td.xz, uFenceTearDir[ i ].xy ), td.y * 1.25 );
-          float ang = atan( tp.y, tp.x ), ph = uFenceTearDir[ i ].z;
-          float rim = tear.w * ( 0.76 + 0.15 * sin( ang * 5.0 + ph ) + 0.10 * sin( ang * 11.0 + ph * 2.3 ) + 0.05 * sin( ang * 23.0 ) );
-          float beyond = length( tp ) - rim;
-          if ( beyond < 0.0 ) discard;
-          float bunched = 1.0 - smoothstep( 0.03, 0.17, beyond + 0.05 * sin( ang * 37.0 + ph ) );
-          diffuseColor.a = max( diffuseColor.a, 0.92 * bunched );
-          diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.30, 0.33, 0.36 ), bunched * 0.8 );
-        }`)
+        diffuseColor.rgb *= mix( 1.0, 0.42, cable / max( wire + cable, 0.01 ) );`)
       // Wire is round: it is lit from above and from the viewer's side wherever the fence faces
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         normal = normalize( normalize( vViewPosition ) * 0.6 + ( viewMatrix * vec4( 0.0, 0.62, 0.0, 0.0 ) ).xyz );`);
