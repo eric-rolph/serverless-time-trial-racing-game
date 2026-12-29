@@ -608,6 +608,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
   const kind = { ...crashKind(n*2), pose: orientation, level: 2, hurt: HURT[hurt],
     fire: false, worldFire: false, two: false, player: true, fps };
   const rows = {}, pass = stage === "under the arms" ? {} : null;
+  const tips = banks ? [{}, {}] : null;
   const motion = assisted ? armMotion(fps) : null;
   let tick = 0, folded, unsupported;
   const report = measure(rig, n, { kind, seconds: banks || assisted ? 45 : 69, every: 1 / fps, each() {
@@ -650,6 +651,25 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           const id = [s.shot.name, p.name0, i, "shell"].join("/");
           const row = rows[id] ??= { stride, body: F.crewLook(p.role, a.seed, a.look).body,
             n: 0, sum: 0, minimum: Infinity, peak: 0, depth: 0 };
+          // Use the same fingertip as helmet-contact, on consecutive
+          // frames of this hold. A fast hand can cross the helmet and
+          // finish each frame close to its surface.
+          const c = (11 + 13 * k) * 12;
+          const x = frame[c + 9] - .038 * frame[c + 3];
+          const y = frame[c + 10] - .038 * frame[c + 4];
+          const z = frame[c + 11] - .038 * frame[c + 5];
+          const last = tips[i];
+          if (last.tick + 1 === tick && last.t < s.t) {
+            const speed = fps * Math.hypot(x - last.x, y - last.y, z - last.z);
+            assert(Number.isFinite(speed), "Invalid fingertip");
+            if (speed > (row.speed ?? 0)) {
+              row.speed = speed;
+              row.fastest = round(s.t);
+            }
+          }
+          last.tick = tick;
+          last.t = s.t;
+          last.x = x; last.y = y; last.z = z;
           onShell(s, row, k);
           continue;
         }
@@ -801,7 +821,11 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
   if (banks) {
     // The bearers can push the medic beyond arm's reach while the
     // board and suit still pass. Check both gloves all the way up.
-    for (const i of [0, 1]) hold("the lift/aid/" + i + "/shell", 9, .012);
+    for (const i of [0, 1]) {
+      const id = "the lift/aid/" + i + "/shell";
+      hold(id, 9, .012);
+      check(id + " fingertip discontinuity", rows[id]?.speed <= 7.5);
+    }
     for (const [who, hand] of [["m1", 1], ["m2", 0]]) {
       hold("the lift/" + who + "/" + hand + "/board", 2, .012);
       hold("the lift/" + who + "/" + (1 - hand) + "/suit", 2, .020);
