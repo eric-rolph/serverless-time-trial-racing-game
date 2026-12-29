@@ -30,3 +30,23 @@ it.each([32000, 44100, 48000, 96000])("keeps one clock per tyre resonance at %i 
     expect(lock * 10).toBeLessThan(1.12 * lockHz);
   }
 });
+
+// Subtract a matched pass with only the hop filter silenced. Keep the body
+// pulse audible without letting it carry as much energy as all the shear and
+// rasp combined. These are mix limits in a fixed fixture, not a vehicle model.
+it.each([32000, 44100, 48000, 96000])("keeps the hop underneath a loaded lock at %i Hz", rate => {
+  for (const key of ["fl", "rr"]) for (const wet of [0, 1]) {
+    const full = new TiresRoadSynth(rate)[key], rest = new TiresRoadSynth(rate)[key];
+    rest.carcassHopF.stepUnitBP = () => 0;
+    let pulse = 0, texture = 0;
+    for (let i = 0; i < rate * .28; i++) {
+      const a = full.step(38, 3, 1, 1, 0, 85, wet, 0, 1);
+      const b = rest.step(38, 3, 1, 1, 0, 85, wet, 0, 1);
+      if (i <= rate * .08) continue;
+      pulse += (a - b) ** 2;
+      texture += b * b;
+    }
+    expect(pulse / texture).toBeGreaterThan(.1);
+    expect(pulse / texture).toBeLessThan(.55);
+  }
+});
