@@ -1,12 +1,35 @@
 # Stock AR-01 reference laps
 
-C.1a and H.1a, 29 December 2026. [Current v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+C.1a and H.1a, 29 December 2026. [Current v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
 
 These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 remains open** until rendered grid measurements establish which scene produces the highest load. These laps provide no evidence of physical accuracy, human driving or target hardware performance.
 
-## Recovery change and event boundary
+## Heat exchange and rejoining in v3
 
-Revision `3143795` limits motor recovery and changes the heat left in the discs. This changes stored energy, later deployment and the guide's inputs. The v2 kernel starts with `9fce52b4`. Use v2 with this checkout. For v1, use the unmodified verifier, commands and kernel `0decbe14` from revision `141cad6`. Keep submitted laps attached to the event that includes their original physics hash. A time that stayed the same can still have a different final state.
+Kernel `7729201e` at `40fdea4` transfers heat between brake, core and tread in equal and opposite amounts. The brake now cools as the core warms. The [thermal model](TIRE-MODEL.md) explains the remaining limits of the power estimates. Rejoining in a local AI race preserves that history. The solo guide never calls the rejoin path. V2 remains reproducible at `e41ea07`. The published event key includes the physics hash, so compare ranked laps within their original event.
+
+The layout bytes, collision geometry, setup, tyre, wear rate, weather, guide and mixed-surface instructions are unchanged. The guide issued different commands on all 12 laps. The two independent runs, one reading the saved inputs and one generating them again, produced identical STLG and sampled CSV bytes for each v3 entry. Browser-kernel command logs agreed with the Worker referee on GP, Club, week-902651, rot-916936, circuit1 and rot-916938. The additional circuit1 lap took 33,649 ticks and finished at `5252ae8921b5012d`.
+
+| Solo control | v2 ticks | v3 ticks | Change in ms | v3 final state |
+| --- | ---: | ---: | ---: | --- |
+| gp-dry | 36,019 | 36,018 | -2.5 | `73ef56f9109c385a` |
+| rot-916937-dry | 33,694 | 33,688 | -15.0 | `c0d3ed2d019140a5` |
+| rot-916938-dry | 32,636 | 32,635 | -2.5 | `89088fd177ac6e7a` |
+| street-916942-v2-dry | 35,523 | 35,521 | -5.0 | `cda7086d161ba645` |
+| week-902651-dry | 34,052 | 34,051 | -2.5 | `86436ee7afe41b53` |
+| week-902651-wet | 44,630 | 44,612 | -45.0 | `f272aef1145e2d1f` |
+| club-dry | 24,862 | 24,858 | -10.0 | `e22e357c66115710` |
+| club-wet | 31,965 | 31,952 | -32.5 | `871f2641328b2aa9` |
+| rot-916936-dry | 39,712 | 39,706 | -15.0 | `8642782d7d77a263` |
+| rot-916936-wet | 52,044 | 52,023 | -52.5 | `de004fece9dda574` |
+| street-916942-v2-wet | 46,957 | 46,943 | -35.0 | `25421088b318d17d` |
+| club-mixed | 47,561 | 47,561 | 0.0 | `706d03688bef0f23` |
+
+The C5 stop spans 24,578–26,226 ticks, four ticks earlier at the start of the same uninterrupted braking zone. Speed fell by 213.07 km/h. The 5% minimum pressure and 80 km/h minimum drop remain in force. C6 still has 394 ticks outside, 101 on left grass and 42 on left kerb, followed by 41,524 consecutive ticks on the road. The dry and wet Club starts reached 100 km/h at 2,567.5 and 4,957.5 ms respectively. These are assisted guide starts. The [full-pedal experiments](LIMITS-TESTS.md) use different inputs.
+
+## Recovery change and event boundary in v2
+
+Revision `3143795` limits motor recovery and changes the heat left in the discs. This changes stored energy, later deployment and the guide's inputs. The v2 kernel starts with `9fce52b4`. Use v2 with revision `e41ea07`. For v1, use the unmodified verifier, commands and kernel `0decbe14` from revision `141cad6`. Keep submitted laps attached to the event that includes their original physics hash. A time that stayed the same can still have a different final state.
 
 The layouts, colliders, setup, mixed script, tyre, weather and 400 Hz rate stayed fixed. The guide generated different commands in 11 of 12 runs. The Club verge control retained identical commands, telemetry and state. We independently drove and refereed GP, Club, week-902651, rot-916936, circuit1 and rot-916938 in both modules. The separate circuit1 guide test changed from 33,648 ticks and `e4ad4252ef27a3a3` to 33,651 and `094e3aed392d7242`. The full v2 suite replayed saved logs and separately regenerated all twelve. Each log and sampled CSV matched byte for byte.
 
@@ -42,8 +65,8 @@ C4 and C8 also require a generated street venue. Use Python 3.13.17 and NumPy 2.
 ```sh
 python trackgen/generate_track.py --circuit designer --seed 916942 --variant 2 --out-dir street-v2
 python trackgen/pack_track.py street-v2/track.json
-node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v2
-node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v2
+node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v3
+node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v3
 ```
 
 Omitting case IDs selects all eight. Each unique solo control runs once. With no `--from`, a separate simulator rebuilds the input log for each control. The reader checks every header, command digest, setup and expected finish before replay. With `--from` it reads the saved logs unchanged. The same checks apply. Always record the checkout revision beside a result. The manifest identifies the reference revision. Use fresh evidence paths when comparing revisions.
@@ -52,7 +75,7 @@ The optional output contains one STLG v2 command log and CSV per unique lap. A c
 
 ## Original v1 conditions and cases
 
-This table preserves the original observations. Use the v2 table above for the current kernel.
+This table preserves the original observations. Use the v3 table above for the current kernel.
 
 All solo inputs start from rest with the stock wing, bias and gearing detents at zero. Medium tyre code 1, wear disabled, 400 Hz physics and world layout version 5. Rain changes the physical surface and also changes the guide's line, braking and pace. Compare these wet runs as closed-loop scenarios. They cannot isolate a friction coefficient. Each exact lap includes its own immutable command, state and telemetry expectations. No automatic rebaseline is provided.
 

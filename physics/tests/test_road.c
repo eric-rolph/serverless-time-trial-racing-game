@@ -249,6 +249,50 @@ int main( void )
 		CHECK( !q.on_road, "query beyond width/2 + 8 reports off the analytic domain" );
 	}
 
+	// Disc and core exchange heat even when no wheel turns. The 400 C
+	// parked case used to create about 3.1 kW per corner without any input.
+	{
+		const float dt = SIM_DT / 4.0f;
+		WheelRuntime hot = { 0 };
+		hot.t_surf = hot.t_core = 35.0f;
+		hot.t_brake = 400.0f;
+		const float before = hot.t_core;
+		vehicle_tire_thermal( &hot, 0.0f, 0.0f, 1, dt );
+		vehicle_brake_thermal( &hot, 0.0f, 0.0f, 0.0f, dt );
+		const float delta = 2400.0f * ( hot.t_surf - 35.0f ) + 12500.0f * ( hot.t_core - before ) +
+							2400.0f * ( hot.t_brake - 400.0f );
+		// Ambient and pavement losses sum to 10,552 W. Account for float rounding.
+		printf( "Parked corner: %.2f J in %.3f ms\n", (double)delta, (double)dt * 1000.0 );
+		CHECK( hot.t_core > before, "brake heat reaches the tyre" );
+		WheelRuntime free_wheel = { 0 };
+		free_wheel.t_surf = free_wheel.t_core = 35.0f;
+		free_wheel.t_brake = 400.0f;
+		vehicle_tire_thermal( &free_wheel, 0.0f, 0.0f, 0, dt );
+		vehicle_brake_thermal( &free_wheel, 0.0f, 0.0f, 0.0f, dt );
+		CHECK( free_wheel.t_surf > hot.t_surf && free_wheel.t_core > before && free_wheel.t_brake < 400.0f,
+			   "unloaded attached wheel misses pavement cooling but retains hub exchange" );
+		CHECK( fabsf( delta + 10552.0f * dt ) < 0.13f, "internal heat cancels in parked corner balance" );
+
+		// Brake at 80 rad/s, then coast to rest and allow the disc to heat
+		// the core. External cooling must account for every net loss.
+		WheelRuntime w = { 0 };
+		w.t_surf = w.t_core = w.t_brake = 50.0f;
+		int passive = 1;
+		float peak = 0.0f;
+		for ( int i = 0; i < 6 * SIM_TICK_RATE * 4; ++i )
+		{
+			const float braking = i < SIM_TICK_RATE * 4 ? 1200.0f : 0.0f;
+			const float speed = braking ? 25.0f : 0.0f;
+			const float disc = w.t_brake, core = w.t_core, surface = w.t_surf;
+			vehicle_tire_thermal( &w, 0.0f, speed, 1, dt );
+			vehicle_brake_thermal( &w, braking, braking ? 80.0f : 0.0f, speed, dt );
+			const float change = 2400.0f * ( w.t_brake - disc + w.t_surf - surface ) + 12500.0f * ( w.t_core - core );
+			if ( change > braking * 80.0f * dt ) passive = 0;
+			if ( w.t_brake > peak ) peak = w.t_brake;
+		}
+		CHECK( peak > 85.0f && w.t_brake < peak && passive, "braking pulse and heat soak bounded by brake work" );
+	}
+
 	// --- 4. lockup flash-heat (ROAD-SURFACE §2) ---
 	// Locked wheel (omega = 0) at 30 m/s under Fz0: slip_ratio = -1, full
 	// slide, all friction power into the surface node. Mirrors the vehicle

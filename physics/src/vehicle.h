@@ -206,6 +206,9 @@ void vehicle_destroy( Vehicle* v );
 // Teleport back to spawn pose and zero all dynamic state.
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
 
+// Place the hubs for the first snapshot after a recovery, before any solver tick.
+void vehicle_seed_wheel_centers( Vehicle* v );
+
 // ABI 1.7 (AI Race pit stop): clear mechanical/aero/wheel damage & fit new, warm slicks.
 void vehicle_pit_service( Vehicle* v );
 
@@ -309,6 +312,7 @@ float vehicle_tire_grip_eff( float t_surf, float t_core );
 float vehicle_tire_grip( float t_surf );
 float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_lat );
 void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_contact, float dt );
+void vehicle_brake_thermal( WheelRuntime* w, float brake_trq, float omega, float speed, float dt );
 float vehicle_brake_pad_bite( float t_brake );
 
 // One 1600 Hz sub-step of the per-corner quarter-car (docs/SUSPENSION.md §1):

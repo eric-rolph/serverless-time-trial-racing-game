@@ -432,10 +432,93 @@ static void test_grid_pose_restores( void )
 	SimWorldCollider t = movable( 1u, SIM_MAT_WOOD, 0.8f, 0.4f, 0.9f, 45.0f, 1.5f, 0.1f );
 	crash( 20.0f, &t, 1u, 200 );
 	CHECK( sim_moved_count() == 1u, "the table has moved" );
+	uint64_t moved = moved_hash();
+	CHECK( sim_rejoin( 0 ) && sim_moved_count() == 1u && moved_hash() == moved, "recovery leaves the table where it fell" );
 	sim_set_grid_pose( 0.0f, 0.85f, 400.0f, 1.5707963f );
 	CHECK( sim_moved_count() == 0u && sim_collider_broken( 1u ) == 0u, "sim_set_grid_pose puts it back" );
 	crash( 20.0f, &t, 1u, 200 );
 	CHECK( sim_moved_count() == 1u, "and it can be hit again there" );
+}
+
+static void test_rejoin_stint( void )
+{
+	sim_register_colliders( 0, 0u );
+	sim_reset();
+	sim_set_wear( 2.0f );
+	sim_set_compound( SIM_COMPOUND_SOFT );
+	CHECK( sim_set_setup( 2, 3, -1 ), "custom grid setup" );
+	launch( 25.0f );
+	for ( int t = 0; t < 320; ++t )
+	{
+		sim_step( 0, 50000u, 0u, SIM_FLAG_BOOST );
+	}
+	for ( int t = 0; t < 220; ++t )
+	{
+		sim_step( 4200, 0u, 65535u, 0u );
+	}
+	// Heavy braking can top the store up again. Deploy after harvesting
+	// so a reset of either account is observable independently.
+	for ( int t = 0; t < 200; ++t )
+	{
+		sim_step( 0, 50000u, 0u, SIM_FLAG_BOOST );
+	}
+	const SimStateV1* s = sim_state();
+	const SimStateV1 before = *s;
+	float charge = sim_energy(), harvest = sim_harvested();
+	float wear[4], flat[4], tread[4], core[4], rotor[4];
+	for ( uint32_t i = 0; i < 4u; ++i )
+	{
+		wear[i] = sim_tire_wear( i );
+		flat[i] = sim_tire_flat( i );
+		tread[i] = sim_tire_temp( i );
+		core[i] = sim_tire_core( i );
+		rotor[i] = sim_brake_temp( i );
+	}
+	CHECK( charge < 1.0f, "fixture spent energy" );
+	CHECK( harvest > 0.0f, "fixture recovered energy" );
+	CHECK( wear[0] > 0.0f && wear[0] != wear[1] && wear[2] != wear[3] &&
+		   flat[0] + flat[1] + flat[2] + flat[3] > 0.0f, "asymmetric wear and a locked wheel" );
+	// A collision can leave several ticks of impulses queued at the old pose.
+	sim_apply_car_contact( s->pos[0] + 2.0f, s->pos[1], s->pos[2], -1, 0, 0, 20.0f, 12000.0f, 9u );
+	CHECK( sim_impact_count() > 0 && sim_damage( 0 ) > 0, "fixture includes a real damage event" );
+	CHECK( !sim_rejoin_pose( -1 ) && !sim_rejoin( 2 ) && sim_damage( 0 ) > 0, "invalid lift cannot repair the car" );
+	const float* p = (const float*)sim_rejoin_pose( 1 );
+	CHECK( p != NULL, "preview far edge" );
+	const float far_x = p[0], far_z = p[2];
+	p = (const float*)sim_rejoin_pose( 0 );
+	CHECK( p != NULL && hypotf( p[0] - far_x, p[2] - far_z ) > 5.0f, "distinct traffic checks at both edges" );
+	CHECK( s->pos[0] == before.pos[0] && s->pos[2] == before.pos[2] && sim_damage( 0 ) > 0,
+		   "preview does not move or repair the car" );
+	CHECK( sim_rejoin( 0 ) == 1 && sim_damage( 0 ) == 0 && sim_impact_count() == 0, "marshals repair crash damage" );
+	CHECK( s->pos[0] == p[0] && s->pos[1] == p[1] && s->pos[2] == p[2] && s->lap_progress == before.lap_progress,
+		   "checked position exactly, no timing jump" );
+	CHECK( s->tick == before.tick && s->checkpoint_mask == before.checkpoint_mask && s->lap_progress > 0 &&
+		   fabsf( s->lap_progress - before.lap_progress ) < 0.001f && !sim_set_setup( 0, 0, 0 ),
+		   "rejoin stays at the same station and time, after setup closed" );
+	CHECK( sim_energy() == charge && sim_harvested() == harvest && sim_boost() == 0 && sim_brake_pressure() == 0 &&
+		   s->speed == 0 && sim_gear() == 1, "energy history persists but commands and velocity do not" );
+	for ( uint32_t i = 0; i < 4u; ++i )
+	{
+		const SimWheelStateV1* w = &s->wheels[i];
+		CHECK( wear[i] == sim_tire_wear( i ) && flat[i] == sim_tire_flat( i ) && tread[i] == sim_tire_temp( i ) &&
+			   core[i] == sim_tire_core( i ) && rotor[i] == sim_brake_temp( i ), "same tyre and thermal history" );
+		CHECK( sim_wheel_omega( i ) == 0 && !sim_wheel_contact( i ) && sim_tire_load( i ) == 0 &&
+			   sim_tire_fx( i ) == 0 && sim_tire_fy( i ) == 0 && w->slip_ratio == 0 && w->slip_angle == 0 &&
+			   fabsf( w->pos[2] - s->pos[2] ) < 2.0f && w->pos[1] < s->pos[1], "unloaded hub at the recovered car" );
+	}
+	sim_step( 0, 0u, 0u, 0u );
+	CHECK( s->tick == before.tick + 1 && planar( s ) < 0.01f, "no old impact pulse after rejoin" );
+	sim_pit_repair();
+	for ( uint32_t i = 0; i < 4u; ++i )
+	{
+		CHECK( sim_tire_wear( i ) == 0 && sim_tire_flat( i ) == 0 && sim_tire_temp( i ) == 85.0f &&
+			   sim_tire_core( i ) == 82.0f && sim_brake_temp( i ) == 250.0f, "service replaces tyres" );
+	}
+	sim_set_grid_pose( 0.0f, 0.85f, 400.0f, 1.5707963f );
+	CHECK( s->tick == 0 && sim_energy() == 1.0f && sim_harvested() == 0 && sim_tire_temp( 0 ) == 70.0f &&
+		   sim_brake_temp( 0 ) == 150.0f, "new grid still starts fresh" );
+	sim_set_wear( 0.0f );
+	sim_set_compound( SIM_COMPOUND_MEDIUM );
 }
 
 // Throw the rolling car up at `up` m/s and set it turning, nose up > 0. Pairs of
@@ -562,7 +645,19 @@ static float drive_off( const SimWorldCollider* thing )
 		const SimImpactEvent* ev = (const SimImpactEvent*)(uintptr_t)sim_impact_ptr();
 		for ( uint32_t k = 0; k < sim_impact_count(); ++k )
 		{
-			g_knocked += ( ev[k].flags & SIM_IMPACT_BROKEN ) != 0u;
+			if ( ( ev[k].flags & SIM_IMPACT_BROKEN ) != 0u )
+			{
+				++g_knocked;
+				const float* vel = moved()[0].vel;
+				float speed = sqrtf( vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] );
+				printf( "    nudge %.0f kg at %.3f m/s: %.3f N s, object %.3f m/s\n", (double)thing->mass,
+						(double)ev[k].approach_speed, (double)ev[k].impulse, (double)speed );
+				// No rebound on a gentle push. The vertical wedge and ground
+				// can affect the resultant speed but not the logged normal impulse.
+				float limit = thing->mass * ev[k].approach_speed;
+				CHECK( ev[k].impulse <= limit + 0.001f, "nudge uses released object mass" );
+				CHECK( speed <= 1.1f * ev[k].approach_speed + 0.03f, "nudge does not launch a loose object" );
+			}
 		}
 	}
 	return s->pos[0] - from;
@@ -577,6 +672,19 @@ static void test_leaning_on_things( void )
 	CHECK( g_knocked == 1u, "the chair reports BROKEN once" );
 	float past_table = drive_off( &table );
 	CHECK( g_knocked == 1u, "so does the table" );
+	// Neighbouring contact ticks and both sides of the nose exercise the
+	// off-centre inertia term. drive_off checks each release impulse.
+	for ( int side = -1; side <= 1; side += 2 )
+	{
+		for ( int gap = 2; gap <= 3; ++gap )
+		{
+			SimWorldCollider edge = table;
+			edge.pos[0] += 0.01f * (float)gap;
+			edge.pos[2] += 0.32f * (float)side;
+			drive_off( &edge );
+			CHECK( g_knocked == 1u, "one release per off-centre nudge" );
+		}
+	}
 	float at_van = drive_off( &van );
 	printf( "driving off: open %.1f m, chair %.1f m, table %.1f m, van %.1f m\n", (double)open, (double)past_chair,
 			(double)past_table, (double)at_van );
@@ -600,6 +708,7 @@ int main( void )
 	test_no_tunnelling();
 	test_pile_limits_and_determinism();
 	test_grid_pose_restores();
+	test_rejoin_stint();
 	test_airborne_hits();
 	free( blob );
 	if ( g_failures != 0 )

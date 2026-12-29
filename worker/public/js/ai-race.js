@@ -7,7 +7,7 @@ import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { buildCar } from "./car.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
-import { boxTeams } from "./pit-lane.js";
+import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import {
@@ -33,6 +33,19 @@ const signedDeltaS = (fromS, toS, total) => {
 export { CAR_HALF_L, CAR_HALF_W };
 export const CAR_MASS = CAR.mass;
 const WHEEL_RADIUS = SPEC.wheelRadius;
+
+// One worn front can decide a braking contest. Incomplete telemetry cannot
+// support a claim that the whole set is fresher than the rival's.
+function mostWornTyre(sim) {
+  if (!sim?.tireWear) return 0;
+  let worst = 0;
+  for (let i = 0; i < 4; i++) {
+    const wear = sim.tireWear(i);
+    if (!Number.isFinite(wear) || wear < 0 || wear > 1) return 0;
+    worst = Math.max(worst, wear);
+  }
+  return worst;
+}
 
 // Keep the live phase bounded as before. A replay needs the complete turns
 // too, or an accelerating car can appear to roll backwards between samples.
@@ -614,6 +627,32 @@ const RESCUE_VSC_MAX_SEC = 25; // one retirement must not slow the field for hal
 const WRECK_NONE = 0, WRECK_COASTING = 1, WRECK_STOPPED = 2, WRECK_REMOVED = 3;
 const MAX_OBSTACLES = 8;
 
+// The car is stationary on landing. Sweep the other vehicle over the
+// next reaction interval against both axes of the landing footprint.
+// Keep a margin for steering and the first suspension stroke.
+const LIFT_CLEAR_SEC = 1.5;
+function approachesLift(pose, x, y, z, yaw, vx, vz, halfL, halfW) {
+  if (Number.isFinite(y) && Math.abs(y - pose[1]) > 3) return false;
+  const dx = x - pose[0], dz = z - pose[2];
+  const fx = Math.sin(pose[3]), fz = Math.cos(pose[3]);
+  const c = Math.abs(Math.cos(yaw - pose[3])), s = Math.abs(Math.sin(yaw - pose[3]));
+  let enter = 0, leave = LIFT_CLEAR_SEC;
+  for (let a = 0; a < 2; a++) {
+    const d = a ? dx * fz - dz * fx : dx * fx + dz * fz;
+    const v = a ? vx * fz - vz * fx : vx * fx + vz * fz;
+    const limit = 0.6 + (a ? CAR_HALF_W + c * halfW + s * halfL : CAR_HALF_L + c * halfL + s * halfW);
+    if (Math.abs(v) < 1e-5) {
+      if (Math.abs(d) > limit) return false;
+    } else {
+      const t0 = (-limit - d) / v, t1 = (limit - d) / v;
+      enter = Math.max(enter, Math.min(t0, t1));
+      leave = Math.min(leave, Math.max(t0, t1));
+      if (enter > leave) return false;
+    }
+  }
+  return true;
+}
+
 export class AIRaceManager {
   constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onIncident = null, onLapProgress = null,
     onPlayerFlag = null, onClassified = null, onRedFlag = null, onSteward = null, canCoachPass = null } = {}) {
@@ -689,7 +728,7 @@ export class AIRaceManager {
     this._qualiField = null;
     this._rand = Math.random;
     this._pitSaidMs = -1e9;
-    this._gapNote = { ahead: "", gap: 0, behind: "", back: 0 };
+    this._gapNote = { ahead: "", gap: 0, behind: "", back: 0, green: false };
     this._playerSectors = new Float64Array(3);
     this._playerSectorFrom = 0;
     this._pitAhead = { gapM: Infinity, speed: 0 };
@@ -723,7 +762,6 @@ export class AIRaceManager {
     this.sc = new SafetyCar(this); // the real one, for longer races
     this.story = new RaceStory(this);
     this._slipToldMs = this._stuckToldMs = -1e9; // when the engineer last said it
-    this._playerWear = 0;
     this._scAt = { x: 0, z: 0, tx: 0, tz: 1, sx: 1, sz: 0 };
     this._scHitSec = 0;
     this._scDot = { pos: [0, 0, 0], hexCss: "#ffffff", code: "SC" };
@@ -1616,7 +1654,6 @@ export class AIRaceManager {
     this._vscCooldownSec = 0;
     this._vscEndingAnnounced = false;
     this._slipToldMs = this._stuckToldMs = -1e9;
-    this._playerWear = 0;
     this.sc.reset();
     this.story.reset();
     this._incidentTimes.fill(-999);
@@ -1657,6 +1694,31 @@ export class AIRaceManager {
       this.vsc.remainingSec = Math.min(this.vsc.remainingSec, 3.5);
       this._rescueVsc = false;
     }
+  }
+
+  /** Called only while the player awaits a marshal lift. */
+  rejoinClear(pose, vehicles) {
+    const site = projectWorldToTrack(this.track, this.geom, pose[0], pose[2], this.playerHintIdx, this._obsProj);
+    for (const c of this.cars) {
+      if (c.wreck === WRECK_REMOVED) continue;
+      if (approachesLift(pose, c.pos[0], c.pos[1], c.pos[2], c.yaw, c.vel[0], c.vel[2], CAR_HALF_L, CAR_HALF_W)) return false;
+      // A straight-line sweep misses an approach around a bend or over
+      // a crest. Check the rival's road station as well, across lap zero.
+      if (c.pitPhase !== "track" || c.retired) continue;
+      const ds = signedDeltaS(c.s, site.s, this.geom.totalLen);
+      if (ds > 0 && ds < 2 * CAR_HALF_L + LIFT_CLEAR_SEC * c.v &&
+          Math.abs(c.lat - site.lat) < 2 * CAR_HALF_W + 0.6 + Math.abs(c.vLat) * LIFT_CLEAR_SEC) return false;
+    }
+    if (this.sc.on && this.sc.phase !== "gone") {
+      const ds = signedDeltaS(this.sc.s, site.s, this.geom.totalLen);
+      // The safety car can cross to the pit side as it accelerates
+      // (up to 4 m/s²). Hold both edges until it has passed.
+      if (ds >= -6 && ds <= 6 + LIFT_CLEAR_SEC * this.sc.v + 2 * LIFT_CLEAR_SEC ** 2) return false;
+    }
+    if (vehicles) for (const o of vehicles) {
+      if (o?.active && approachesLift(pose, o.x, o.y, o.z, o.yaw || 0, o.vx || 0, o.vz || 0, o.halfL || 2, o.halfW || 1)) return false;
+    }
+    return true;
   }
 
   /** Rescue vehicles (pooled list of { active, x, z, halfL, halfW, yaw }) for the rivals to steer round. */
@@ -2832,8 +2894,7 @@ export class AIRaceManager {
     const pProj = projectWorldToTrack(this.track, this.geom, playerState.pos[0], playerState.pos[2], this.playerHintIdx, this._projBuf);
     this.playerHintIdx = pProj.idx;
     // Tyres that wear in this race wear for everybody: the rivals wait until the player's car shows it too
-    if (this.tyreWearRate > 1) this._playerWear = playerSim?.tireWear?.(2) ?? 0;
-    if (!this._playerWears && this._playerWear > 0) this._playerWears = true;
+    if (!this._playerWears && this.tyreWearRate > 1 && mostWornTyre(playerSim) > 0) this._playerWears = true;
     const wearRate = this._playerWears ? this.tyreWearRate : 1;
     const pTan = this.track.tangent[pProj.idx];
     const pSx = this.geom.sideX[pProj.idx];
@@ -2896,7 +2957,7 @@ export class AIRaceManager {
               this._spotterFinalLapPending = true;
             }
             this._playerSector(2, this.raceElapsedMs);
-            this._afterPlayerLap(completedLap, lapMs);
+            this._afterPlayerLap(completedLap, lapMs, playerSim);
             this.onLapProgress?.({ type: "lap_complete", lap: completedLap, nextLap: this.playerLap, lapMs });
           }
         }
@@ -4216,7 +4277,7 @@ export class AIRaceManager {
   }
 
   /** A lap of the player is done: an adaptive field takes note of his pace, and the rivals make up their minds. */
-  _afterPlayerLap(lap, lapMs) {
+  _afterPlayerLap(lap, lapMs, playerSim) {
     if (lap <= this.lastAdaptLap) return;
     this.lastAdaptLap = lap;
     // Only a clean lap says how fast somebody is
@@ -4230,7 +4291,6 @@ export class AIRaceManager {
     this.lastPlayerLapClean = clean;
     this.lapOffTracks = 0;
     this.lapContacts = 0;
-    this._lapHadVsc = this.vsc.active;
     const late = this.totalLaps > 1 && lap >= this.totalLaps - 1;
     for (const c of this.cars) {
       const gap = this._timeGapSec(c.totalDist, this.playerTotalDist), style = c.profile.style;
@@ -4239,12 +4299,13 @@ export class AIRaceManager {
           : gap < 0 && gap > -1.4 ? (style === "late_braker" || style === "charger" ? "push" : "draft")
             : late ? "push" : "hold";
     }
-    const said = this._lapRadio(lap);
+    const said = this._lapRadio(lap, playerSim);
+    this._lapHadVsc = this.vsc.active;
     if (said) this.onRadio?.(said, "engineer");
   }
 
   /** One line after a lap: a warning after contact, or how the race stands. The last lap has its own call. */
-  _lapRadio(lap) {
+  _lapRadio(lap, playerSim) {
     const left = this.totalLaps - lap;
     if (left < 1 || (left === 1 && (this._spotterFinalLapSent || this._spotterFinalLapPending))) return "";
     const rows = this.getStandings(), i = rows.findIndex((r) => r.isPlayer);
@@ -4253,14 +4314,22 @@ export class AIRaceManager {
     const gap = ahead ? rows[i].gapSec - ahead.gapSec : Infinity, back = behind ? behind.gapSec - rows[i].gapSec : Infinity;
     const T = this._gapNote, same = ahead && T.ahead === ahead.id, sameBack = behind && T.behind === behind.id;
     const won = same ? T.gap - gap : 0, lost = sameBack ? T.back - back : 0;
-    const stuck = same && gap < 1.6 && T.gap < 1.6 && !this._lapHadVsc;
+    // Following the queue under caution isn't evidence of two laps stuck in traffic.
+    const green = !this._lapHadVsc && !this.vsc.active && !this.sc.on;
+    const stuck = same && gap < 1.6 && T.gap < 1.6 && green && T.green;
+    T.green = green;
     T.ahead = ahead?.id ?? ""; T.gap = gap;
     T.behind = behind?.id ?? ""; T.back = back;
     // Behind the same car for two laps: tyres are the way past
     const his = stuck && this.totalLaps >= STOP_LAPS && left > 2 && this.raceElapsedMs > this._stuckToldMs + 150_000 ? this._carById.get(ahead.id) : null;
-    if (his && this._playerWear > 0) {
-      const text = !this.playerPitStops && this.pitLane && !his.pitStops && this._playerWear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
-        : his.tireWear > this._playerWear + 0.15 ? [`${ahead.code} has older tyres than you. Brake late and try it.`, `Your tyres are fresher than those of ${ahead.code}. Now is the time.`] : null;
+    const wear = his && this.tyreWearRate > 0 ? mostWornTyre(playerSim) : 0;
+    // The standings still include cars committed to a stop. Check the road
+    // and leave the channel to the spotter or the repair call when needed.
+    if (wear > 0 && this.phase === "racing" && this._clearForPass(his) && his.totalDist - this.playerTotalDist >= 5 &&
+        !this.isYellowAt(wrapS(this.playerTotalDist, this.geom.totalLen)) && !this.isYellowAt(his.s) &&
+        Number.isFinite(his.tireWear) && his.tireWear >= 0 && his.tireWear <= 1 && !pitRepairs({}, playerSim).repairSec) {
+      const text = !this.playerPitStops && this.pitLane && this._pitPath && !his.pitStops && wear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
+        : wear <= 0.35 && his.tireWear > wear + 0.15 ? [`${ahead.code} has older tyres than you. Brake late and try it.`, `Your tyres are fresher than those of ${ahead.code}. Now is the time.`] : null;
       if (text) { this._stuckToldMs = this.raceElapsedMs; return text[this._line(LINE_STUCK, FOUR) & 1]; }
     }
     const v = this._line(LINE_LAP, FOUR);

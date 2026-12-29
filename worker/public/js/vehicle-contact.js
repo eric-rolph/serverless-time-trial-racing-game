@@ -11,7 +11,7 @@ const PUSH_RATE = 7;          // 1/s at which deeper overlap is pushed apart
 const PUSH_MAX = 2.2;         // m/s
 const REARM = 0.3;            // s apart before the next touch counts as a new hit
 const RUB_V = 4.5;            // m/s: the simulation does no damage below 4.6
-const MAX_HEIGHT = 2.6;       // m: a car this far above the vehicle's ground flies over it
+const MAX_HEIGHT = 2.6;       // m between decks, in either direction
 const NEAR2 = 9 * 9;
 
 const _iv = [0, 0];
@@ -45,7 +45,7 @@ export class VehicleContacts {
       if (!o?.active) continue;
       const dx = px - o.x, dz = pz - o.z;
       if (dx * dx + dz * dz > NEAR2) continue;
-      if (Number.isFinite(o.y) && state.pos[1] - o.y > MAX_HEIGHT) continue;
+      if (Number.isFinite(o.y) && Math.abs(state.pos[1] - o.y) > MAX_HEIGHT) continue;
 
       const q = state.quat;
       let fx = 2 * (q[0] * q[2] + q[3] * q[1]), fz = 1 - 2 * (q[0] * q[0] + q[1] * q[1]);

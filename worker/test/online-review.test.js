@@ -14,6 +14,19 @@ const packed = bytes => ({ inputs: btoa(bytes), checksum: fnv1a64(Uint8Array.fro
 const start = world => ({ world, seat: 1, event, delay: 75, rtt: 18.4, stalls: 2, worstWait: 51.7 });
 const duel = async revision => new OnlineWorld((await create()).sims, club, revision);
 const mixed = async revision => new OnlineWorld([...(await create()).sims, ...(await create()).sims], club, revision);
+// Same requests and formats at 801 ticks on 909118c, before the thermal
+// change. Even if the caller supplies the same test event string, a replay
+// must reject checkpoints or a final state from a different simulation.
+const prior = JSON.parse(readFileSync(new URL("./fixtures/club-checkpoints-9fce52b4.json", import.meta.url)));
+async function rejectOtherKernel(log, makeWorld) {
+  const old = prior[log.v];
+  expect(log.checksum).toBe(old.checksum);
+  for (const data of [{ checks: old.checks, stamp: old.stamp }, { stamp: old.stamp }]) {
+    const other = await importReview(file({ ...log, ...data }), event);
+    await expect(replayReview(other, await makeWorld(log.v))).rejects.toThrow(/does not match/);
+  }
+}
+
 function drive(tape, count, pair) {
   const w = tape.world;
   for (let i = 0; i < count && !w.result; ++i) {
@@ -76,9 +89,10 @@ describe("private online review", () => {
     const race = start(await mixed(2)), tape = new OnlineTape(race);
     drive(tape, 801, [go, park]);
     const log = tape.finish({ ...race, phase: "void" });
-    expect(log.stamp).toBe("2:801/8fa0fceaa5150c3a/4ce15ee2ea6c300f/512c0c7d3adc33cc/834e92965299fcec/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//");
+    expect(log.stamp).toBe("2:801/219c35aca4898cab/ca9070c6d154a5e3/2b85fd89c3705dea/fb360e87861ccfaf/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.r.17u0.j.0//");
     expect(log.checksum).toBe("e242bb33dccd0305");
     const playback = await replayReview(await importReview(file(log), event), await mixed(2));
+    await rejectOtherKernel(log, mixed);
     expect(playback.inputsAt(801)).toEqual([go, park]);
     expect(playback.pedalsAt(801)).toBeNull();
     const original = atob(log.inputs);
@@ -92,8 +106,9 @@ describe("private online review", () => {
     expect(log.v).toBe(3);
     expect(log).not.toHaveProperty("laps");
     expect(log.checksum).toBe("e242bb33dccd0305");
-    expect(log.stamp).toBe("3:801/26mptam6pzyuy/16377xpc45uz3/18fs81z2riyto/1zvvax0kwt7u4/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.v.17u2.j.0//");
+    expect(log.stamp).toBe("3:801/ieep5vo8p7zf/32w8x445sg9ur/nts73hv1fjl6/3tj0b3arp0l2n/1c7piqgu1zhet/0/0/0/0/0/0/1/1/1/1/-5u.0.-25n.18hy.0.o/3h.0.r.17u0.j.0//");
     const playback = await replayReview(await importReview(file(log), event), await mixed(3));
+    await rejectOtherKernel(log, mixed);
     expect(playback.inputsAt(801)).toEqual([go, park]);
     await expect(importReview(file({ ...log, laps: 3 }), event)).rejects.toThrow();
     await expect(importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event)).rejects.toThrow(/192/);
@@ -106,12 +121,13 @@ describe("private online review", () => {
     const log = tape.finish(race);
     expect(log).toMatchObject({
       v: 4, laps: 3, checksum: "26c7d90b1140bb3c",
-      stamp: "4:801/297652aku4a2k/1dbog0zliqrzx/b7k7cfrovg95/0/1.0/1.0//",
+      stamp: "4:801/2p14dpn5oztsq/3eppometkwxck/104btadnylkj5/0/1.0/1.0//",
     });
     expect(atob(log.inputs)).toBe("\x11\x00\xff\xff\x00\x00\xc0\x00\x00\x00\x00\xff\xff\x00".repeat(81));
     // Exercise the larger-file header guard without simulating another nine minutes.
     const legacy = await importReview(new Blob([file(log), " ".repeat(192 * 1024)]), event);
     const playback = await replayReview(legacy, await duel(4));
+    await rejectOtherKernel(log, duel);
     expect(playback.inputsAt(801)).toEqual(pair);
     expect(playback.drivingAt(801)).toEqual({ requested: pair, applied: playback.pedalsAt(801) });
     await expect(importReview(file({ ...log, laps: undefined }), event)).rejects.toThrow();

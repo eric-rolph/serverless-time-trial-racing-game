@@ -556,10 +556,12 @@ static void test_grass_drive( void )
 
 // Reference captures for TRK1 v2 with C1 laser-scanned asphalt micro-topography,
 // Asymmetric sawtooth kerbs, and bumpy off-track grass undulations.
-// straight full-throttle drive from spawn — 800 ticks on-corridor, and 2400
-// ticks with a lift to 40% throttle once pos.x > 50 for the excursion.
-#define CAPTURE_ONCORRIDOR_800 0xd568eb1926c4c282ull
-#define CAPTURE_EXCURSION_MISS_2400 0x5f5a67ff60fe73b3ull
+// Drive straight at 85% from spawn for 800 ticks on-corridor or 2400
+// with a lift to 40% once pos.x > 40 for the excursion. Balanced thermal
+// exchange, captured with the grass-mesh hit path disabled. The historical
+// d568eb1926c4c282 and 5f5a67ff60fe73b3 used the one-sided brake heat source.
+#define CAPTURE_ONCORRIDOR_800 0xcfcd296c312652d5ull
+#define CAPTURE_EXCURSION_MISS_2400 0x0184ccee2b48d3d2ull
 
 static uint64_t v2_state_hash( void )
 {
@@ -573,7 +575,7 @@ static float slope_y_at( float x )
 	return TT_SLOPE_BASE_Y + TT_SLOPE_K * ( x - TT_SLOPE_X0 );
 }
 
-// Straight full-throttle drive from spawn; lift to 40% once pos.x > 50 (same
+// Straight drive from spawn at 85%; lift to 40% once pos.x > 40 (same
 // excursion script as test_grass_drive). Records quantized inputs into log
 // (8-byte packed records) when log != NULL. Returns ticks run.
 static int drive_straight( int ticks, unsigned char* log )

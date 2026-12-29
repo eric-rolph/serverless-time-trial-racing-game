@@ -102,6 +102,14 @@ the crush contact. Light things are also lifted and pushed aside a little, as a
 low nose does. Static bodies for the surrounding objects are created only while
 something is loose near them; a clean lap creates none.
 
+On the tick an object breaks away the solver recomputes contact mass
+with both bodies and their rotational inertia. A gentle push uses no
+rebound or penetration bias on that release. The old stationary-wall
+impulse launched a 5 kg chair at 83.12 m/s from a 0.77 m/s approach.
+The same test now gives about 0.72 m/s. The [crash tests](../physics/tests/test_crash.c)
+check the normal impulse against mass times approach speed, both edges
+of a table, the distance driven afterwards and the heavy van control.
+
 A loose object breaks boards and posts and dislodges other movables. Those
 events carry flag `REMOTE` and are kept apart in `sim.js` (`secondaryImpacts()`).
 Damping grows after 1.5 s. Below 0.2 m/s for 0.12 s the object is static again.
@@ -109,3 +117,15 @@ It is frozen after 12 s in any case, or when it is the oldest of more than 32.
 
 **Reset.** Box3D's pools remember what they held, so a world that has seen a
 loose object is rebuilt on reset. The result is the same as a fresh load.
+
+## Lifting a car during a local race
+
+The [rejoin test](../worker/test/tyre-rejoin.test.js) puts an overturned car 10 cm before an armed timing line. A rival approaches one edge from four metres back at 40 m/s and a truck occupies the other. The car stays where it is. When the truck leaves, the crew uses the clear edge. The next tick must preserve lap, checkpoint mask and prior contacts. A separate test puts the physical chassis 30 m below a 5% grade in each direction and checks both sides of the timing line.
+
+The kernel previews the nearer and opposite positions against the same station. The chassis centre lands 1.6 m inside the edge, with a maximum lateral shift from the centreline of 10 m on wide test layouts. Vertical distance biases a nearest-point search down a slope. Below the local road by more than 4 m, the search follows horizontal position without awarding a checkpoint, crossing the line or resetting energy recovery. The search window stays local.
+
+The race checks the next 1.5 s against moving and parked cars and emergency vehicles. A second check along the racing surface catches approaching rivals on bends. The safety car can cross to the pits, so it reserves both edges when close. The [rescue tests](../worker/test/rescue.test.js) check that the vehicle director supplies direction and speed. A fall cannot return a driver who has left the car.
+
+The lift repairs impact damage and clears old contact impulses. It preserves setup, tyre wear, flat spots, temperatures, stored energy, recovery allowance, track objects, race timing and previous infringements. Only a stop can put on a fresh set. The previous grid reset remains available for historical modules that lack a rejoin operation. Time trials and duels never call it for a lift.
+
+Run `node tools/race-report-check.mjs PORT OUTPUT --drive --lift` against a local bundled practice host through the shared queue. Supply a writable output directory. The test drives from eighth on the grid to 100 km/h with the keyboard, injects the fall signal for one browser tick and checks the actual simulation, traffic and returned car. The later finish, service and penalty events are scripted. It does not assess rescue animation quality or prove a safe gap for every trajectory.

@@ -64,9 +64,32 @@ air at `0.0075 (1 + 0.03 v)` per second and with the core at 0.052 per second.
 Contact adds exchange with 30 °C pavement at 0.022 per second and, in the wet,
 with ambient water at `wetness (0.025 + 0.002 min(v,55))` per second. Above
 95 °C the surface sheds `0.007 (T − 95)²` °C/s, so a hard-worked rear tire
-levels off near 115 °C instead of running away. The core takes 0.65 H over
-12,500 J/K, 0.01 per second of the difference to the surface, and heat from hot
-brake discs. Speed is in m/s.
+levels off near 115 °C. The core takes 0.65 H over 12,500 J/K.
+Speed is in m/s.
+
+One heat flow of `124.8 (Tsurf − Tcore)` watts connects the two masses.
+The sign reverses when the core is hotter. A hot brake also transfers
+`37.5 max(0, Tbrake − Tcore)` watts into the core. This effective path is
+one-way. Each transfer debits its source by the same joules that reach
+the destination. Disc heat capacity is 2,400 J/K. Convection, radiation,
+water, contact and temperature bounds still exchange energy with the
+environment. The brake path also operates on attached airborne tyres.
+A missing wheel receives no heat.
+
+A parked 400 °C brake with both tyre layers at 35 °C previously gained
+1.93 J across the combined system in 0.625 ms despite zero driver work.
+After the correction that interval loses 6.56 J, close to the 6.60 J
+external cooling estimate. See the parked and six-second checks in
+[test_road.c](../physics/tests/test_road.c) and the sheared-wheel
+control in [test_damage.c](../physics/tests/test_damage.c).
+
+This checks the exchange terms. Hysteresis remains an empirical heat
+source. At 3,000 N, 40 m/s and zero tangential force the 1.35 multiplier
+alone estimates more heat than the basic rolling work. A separate
+power balance must account for deflection and dissipation before using
+thermal traces for setup advice. Pressure uses a core-temperature
+proxy. Neither a three-dimensional carcass nor a distributed thermal
+field, graining or blistering is resolved.
 
 Grip follows `T = 0.65 Tsurf + 0.35 Tcore`:
 

@@ -20,14 +20,13 @@ import sys
 import numpy as np
 
 G = 9.81
-# The car on a flat road, every 5 m/s: full throttle, brakes, corner (worker/public/js/car-data.js, dry).
-ACCEL = (10.91, 10.91, 10.76, 10.3, 8.45, 9.2, 11.38, 9.55, 9.98, 7.36, 6.91, 5.13, 3.92, 3.25, 1.98, 1, 0.24, 0)
-BRAKE = (14.26, 14.26, 14.54, 15.57, 17.06, 18.56, 20.65, 23.24, 26.18, 29.23, 30.93, 32.54, 34.51, 35.8, 35.96, 35.96, 35.96, 35.96)
-LATERAL = (12.17, 12.17, 12.17, 13.83, 15.25, 16.6, 18.04, 19.99, 22.19, 24.87, 27.97, 31.49, 34.96, 38.29, 40.32, 40.94, 40.94, 40.94)
+# Generated with the game tables by tools/car_table.mjs. No boost or DRS.
+_car = json.loads(pathlib.Path(__file__).with_name("ar01-dry.json").read_text(encoding="utf-8"))
+KERNEL, STEP, VMAX = _car["kernel"], _car["step"], _car["vmax"]
+ACCEL, BRAKE, LATERAL = (tuple(_car[key]) for key in ("accel", "brake", "lateral"))
 DRIVER = .92                                   # a good lap uses this much of the grip
-VMAX = 81.6  # stock car without electric deployment or straight mode
 _V = np.arange(0, 86, .5)
-_A, _B, _Y = (np.interp(_V, np.arange(len(t)) * 5., t) for t in (ACCEL, BRAKE, LATERAL))
+_A, _B, _Y = (np.interp(_V, np.arange(len(t)) * STEP, t) for t in (ACCEL, BRAKE, LATERAL))
 _AL, _BL, _YL = _A.tolist(), (_B * DRIVER).tolist(), (_Y * DRIVER).tolist()
 
 

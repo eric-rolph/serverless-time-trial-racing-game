@@ -1,10 +1,12 @@
-// Run with node tools/pit-traffic.mjs [--all] [--json]. --self-test loads
+// Run with node tools/pit-traffic.mjs [--all | --prior-grid] [--json]. --self-test loads
 // only the geometry checks. No browser, recording, account or network.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2), json = args.includes("--json");
-if (args.some(a => !["--all", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
+const priorGrid = args.includes("--prior-grid");
+if (priorGrid && args.includes("--all")) throw Error("Choose the current or previous grid");
+if (args.some(a => !["--all", "--prior-grid", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
 const hz = 400, halfL = 2.20, halfW = 0.95, radius = Math.hypot(halfL, halfW);
 const round = v => Math.round(v * 1000) / 1000;
 const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -72,8 +74,12 @@ function check(race, track, name, seed, policy) {
     seen.add(key);
     issues.push({ reason, car, other, second: round(tick / hz) });
   }
-  const grid = seed === 3 && name === "club" ? "alvarez brenner sato lindqvist fraser moreau bellandi" : grids[seed];
-  if (cars.map(c => c.id).join(" ") !== grid) fail("grid changed");
+  // Seed 3 is separated by a millisecond. The tie moved from Club to GP
+  // with the new dry car table. All other grid checks remain identical.
+  const tie = seed === 3 && name === (priorGrid ? "club" : "gp");
+  const grid = tie ? "alvarez brenner sato lindqvist fraser moreau bellandi" : grids[seed];
+  const order = cars.map(c => c.id).join(" ");
+  if (order !== grid) fail("grid changed", order, grid);
   if (policy === "scheduled") {
     const booked = new Uint8Array(11);
     race._pitReason = c => {
@@ -180,7 +186,8 @@ if (args.includes("--self-test")) {
     assert.ok(latest > circuits.at(-1), "Missing new circuit for the pit checks");
     circuits.push(latest);
   }
-  const cases = args.includes("--all") ? [67, 3, 17].flatMap(seed => circuits.flatMap(name =>
+  const cases = priorGrid ? ["club", "gp"].flatMap(name =>
+    ["scheduled", "auto"].map(policy => [name, 3, policy])) : args.includes("--all") ? [67, 3, 17].flatMap(seed => circuits.flatMap(name =>
     ["scheduled", "auto"].map(policy => [name, seed, policy]))) : pinned;
   for (const [name, seed, policy] of cases) {
     if (!routes.has(name)) {
@@ -193,6 +200,17 @@ if (args.includes("--self-test")) {
     const race = new AIRaceManager(track, { pitLane });
     const opts = { seed, laps: 10, gridSize: 8, level: 45, skillMode: "club", placementMode: "choose",
       chosenSlot: 8, failures: false, stewards: "off" };
+    if (priorGrid) {
+      // Replay the two previous qualifying decisions from 909118c.
+      // Preserve every race setting, car model and random draw.
+      const field = race._field.bind(race);
+      race._field = (...args) => {
+        const rivals = field(...args);
+        const times = name === "club" ? { sato: 59633, lindqvist: 59633 } : { sato: 88146, lindqvist: 88145 };
+        for (const c of rivals) if (Object.hasOwn(times, c.id)) c.qualiMs = times[c.id];
+        return rivals;
+      };
+    }
     race.setupRace(buildLocalFallbackGrid(opts), opts);
     const r = check(race, track, name, seed, policy);
     results.push(r);
@@ -200,6 +218,6 @@ if (args.includes("--self-test")) {
       r.visits + " stops", r.overlaps + " contact samples", r.longestSec + "s max", r.issues.length ? JSON.stringify(r.issues) : "");
   }
   const ok = results.every(r => !r.issues.length);
-  if (json) console.log(JSON.stringify({ ok, hz, results }));
+  if (json) console.log(JSON.stringify({ ok, hz, priorGrid, results }));
   if (!ok) process.exitCode = 1;
 }
