@@ -606,7 +606,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         return done({
           type: "result",
           status: "rejected",
-          reason: "telemetry_tampered",
+          reason: sv.reason === "session_event_mismatch" ? "track_mismatch" : "telemetry_tampered",
           detail: sv.reason,
         });
       }
@@ -1394,14 +1394,24 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           if (!/^[0-9a-f]{16}$/.test(t) || !/^[0-9a-f]{16}$/.test(player)) {
             return json({ error: "bad track/player id" }, 400);
           }
-          const bytes = await env.LEADERBOARD.get(`log:${eventKey(t)}:${player}`, "arrayBuffer");
+          const event = eventKey(t), requested = url.searchParams.get("event");
+          if (requested !== null && requested !== event) {
+            return json({ error: "event_mismatch" }, 409, { "cache-control": "no-store" });
+          }
+          const bytes = await env.LEADERBOARD.get(`log:${event}:${player}`, "arrayBuffer");
           if (!bytes) return json({ error: "no replay stored" }, 404);
-          // Asked for by the time on the board, the answer can never change. Storage may still hold an older lap for a minute.
-          const ticks = new DataView(bytes).getUint32(bytes.byteLength - 4, true), settled = url.searchParams.get("ms") === String(ticksToMs(ticks));
+          // A personal best replaces the driver's log separately from the board.
+          // Compare the verified finish tick before packing or caching a specific lap.
+          const ms = url.searchParams.get("ms");
+          const finishTicks = new DataView(bytes).getUint32(bytes.byteLength - 4, true);
+          if (ms !== null && ms !== String(ticksToMs(finishTicks))) {
+            return json({ error: "replay_time_mismatch" }, 409, { "cache-control": "no-store" });
+          }
           return new Response(url.searchParams.get("pack") === "1" ? await packLog(new Uint8Array(bytes)) : bytes, {
             headers: {
               "content-type": "application/octet-stream",
-              "cache-control": settled ? "public, max-age=604800, immutable" : "no-cache",
+              "x-event-hash": event,
+              "cache-control": requested && ms !== null ? "public, max-age=604800, immutable" : "no-cache",
               "access-control-allow-origin": "*",
               ...SECURITY_HEADERS,
             },

@@ -43,7 +43,12 @@ describe("recovery sling handling", () => {
     const result = measure(r, 14, { seconds: 90, each: () => {
       const sc = r.rd.scenes[0], b = sc.bars[1];
       if (b.t >= 0.78 && b.t < 2.38 && b.contact < 0.035) held++;
-      if (sc.loaded === 1) lifted = true;
+      if (sc.loaded === 1 && !lifted) {
+        for (const c of r.rd.crew) if (c.phase >= 2) {
+          expect(r.rd.space.beyond(sc.index, c.px, c.pz)).toBeGreaterThanOrEqual(0.75);
+        }
+        lifted = true;
+      }
     } });
     expect(held).toBeGreaterThan(80);
     expect(lifted).toBe(true);

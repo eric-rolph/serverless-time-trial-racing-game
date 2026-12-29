@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
 import process from "node:process";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -672,6 +673,49 @@ describe("worker referee end-to-end integration", () => {
     expect((await req("/api/does-not-exist", env)).resp.status).toBe(404);
   });
 
+  it("rejects a stale replay time on either side of a personal best update", async () => {
+    const mockKv = createMockKV();
+    const env = makeEnv(mockKv.kv);
+    const kp = await makeDriverKeypair();
+    const player = kp.pubHex.slice(0, 16);
+    const earlier = await synthesizeCleanRealLap(simModule, trackBytes, 5, 5.5, 4.5);
+    const earlierMs = ticksToMs(parseLapLog(earlier).claimedLapTicks);
+    expect(earlierMs).toBeGreaterThan(cleanLapMs);
+    const submit = async (lap: Uint8Array, ms: number) => {
+      const session = await issueSession(env);
+      clockMs += ms + 2_000;
+      const msgs = await submitSignedLap(env, kp, lap, {
+        name: "ApexPilot", sessionToken: session.token, behavior: buildCleanBehavior(lap, session.sid),
+      });
+      expect(msgs.find((m) => m.type === "result")).toMatchObject({ status: "accepted", lapTimeMs: ms });
+    };
+    const download = async (ms: number) =>
+      (await req(`/api/replay?player=${player}&event=${eventHashHex}&ms=${ms}&pack=1`, env)).resp;
+    const boardTime = async () => {
+      const board = await (await req("/api/leaderboard", env)).resp.json() as { entries: LeaderboardEntry[] };
+      return board.entries[0].ms;
+    };
+    await submit(earlier, earlierMs);
+    const oldTime = await boardTime();
+    expect(oldTime).toBe(earlierMs);
+    // The new leaderboard entry is published before the replay KV write.
+    const conflicts: Response[] = [];
+    mockKv.beforePut = async (key) => {
+      if (key === `log:${eventHashHex}:${player}`) conflicts.push(await download(await boardTime()));
+    };
+    await submit(cleanLapRaw, cleanLapMs);
+    // A tab with the old standings can now fetch the faster replay.
+    conflicts.push(await download(oldTime));
+    expect(conflicts.map((r) => r.status)).toEqual([409, 409]);
+    for (const r of conflicts) {
+      expect(r.headers.get("cache-control")).toBe("no-store");
+      expect(await r.json()).toEqual({ error: "replay_time_mismatch" });
+    }
+    const fresh = await download(cleanLapMs);
+    expect(fresh.headers.get("cache-control")).toContain("immutable");
+    expect((await unpackLog(new Uint8Array(await fresh.arrayBuffer()))).buffer).toEqual(cleanLapRaw.buffer);
+  });
+
   it("completes full verified WS submission, burns single-use session token, and serves /api/replay", async () => {
     const mockKv = createMockKV();
     const env = makeEnv(mockKv.kv);
@@ -711,13 +755,24 @@ describe("worker referee end-to-end integration", () => {
     expect(new Uint8Array(await replayResp.arrayBuffer())).toEqual(cleanLapRaw);
     expect(replayResp.headers.get("cache-control")).toBe("no-cache");
 
-    // The game asks for it packed, and with the time from the board it need not ask twice
-    const packed = async (ms: number) => (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1`, env)).resp;
-    const small = await packed(cleanLapMs), stale = await packed(cleanLapMs - 100), body = new Uint8Array(await small.arrayBuffer());
+    // Only the event and time together identify an immutable download.
+    const packed = async (ms: number, event = eventHashHex) =>
+      (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1${event ? "&event=" + event : ""}`, env)).resp;
+    const small = await packed(cleanLapMs), body = new Uint8Array(await small.arrayBuffer());
     expect(small.headers.get("cache-control")).toContain("immutable");
-    expect(stale.headers.get("cache-control")).toBe("no-cache");
+    expect(small.headers.get("x-event-hash")).toBe(eventHashHex);
     expect(body.length).toBeLessThan(cleanLapRaw.length / 3);
     expect(await unpackLog(body)).toEqual(cleanLapRaw);
+    const old = await packed(cleanLapMs, `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`);
+    expect(old.status).toBe(409);
+    expect(old.headers.get("cache-control")).toBe("no-store");
+    const shared = await packed(cleanLapMs, "");
+    expect(shared.headers.get("cache-control")).toBe("no-cache");
+    expect(await unpackLog(new Uint8Array(await shared.arrayBuffer()))).toEqual(cleanLapRaw);
+    expect((await packed(cleanLapMs - 100, "")).status).toBe(409);
+    const latest = (await req(`/api/replay?player=${player16}&event=${eventHashHex}`, env)).resp;
+    expect(latest.headers.get("cache-control")).toBe("no-cache");
+    expect(await latest.arrayBuffer()).toEqual(cleanLapRaw.buffer);
 
     const lbResp = (await req("/api/leaderboard", env)).resp;
     const lbData = (await lbResp.json()) as { entries: LeaderboardEntry[] };
@@ -788,6 +843,24 @@ describe("worker referee end-to-end integration", () => {
       sessionToken: early.token, behavior: buildCleanBehavior(cleanLapRaw, early.sid),
     });
     expect(late.find((m) => m.type === "result")).toMatchObject({ status: "accepted" });
+  });
+
+  it.each([WORLD_LAYOUT_VERSION - 1, undefined])("rejects a signed session from layout %s on the same track and kernel", async layout => {
+    const mock = createMockKV(), env = makeEnv(mock.kv, { REQUIRE_SESSION_PROOF: "true" });
+    const kp = await makeDriverKeypair();
+    // Mint the old referee's genuine token format, including releases with no layout field.
+    const sid = "old-layout-token";
+    const body = Buffer.from(JSON.stringify({ v: 1, sid, track: trackHashHex, sim: simHashHex, layout, iat: clockMs })).toString("base64url");
+    const mac = createHmac("sha256", SESSION_SECRET).update("sttr-session-v1." + body).digest("base64url");
+    clockMs += cleanLapMs + 2_000;
+    const messages = await submitSignedLap(env, kp, cleanLapRaw, {
+      sessionToken: body + "." + mac, behavior: buildCleanBehavior(cleanLapRaw, sid),
+    });
+    const late = messages.find(m => m.type === "result")!;
+    expect(late).toMatchObject({ status: "rejected", reason: "track_mismatch", detail: "session_event_mismatch" });
+    expect(formatRejection(late.reason, late.detail)).toMatch(/Reload the page/);
+    expect(messages.some(m => m.stage === "replayed")).toBe(false);
+    expect([...mock.store.keys()].filter(k => /^(sid|lb|best|log|pending):/.test(k))).toEqual([]);
   });
 
   it("tells a driver whose lap is from before an update to reload, and accuses nobody", async () => {
@@ -972,6 +1045,28 @@ describe("worker referee end-to-end integration", () => {
     }
   }, 60_000);
 
+  it("refuses a sweep before KV when matching deployment headers describe another layout or stale bytes", async () => {
+    const old = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`;
+    for (const event of [old, "", eventHashHex]) {
+      const track = trackBytes.slice();
+      if (event === eventHashHex) track[track.length - 1] ^= 1;
+      const fetchFn = vi.fn(async (url: string) => {
+        const headers = new Headers();
+        if (event) headers.set("x-event-hash", event);
+        if (url.endsWith("/api/sim/current")) {
+          headers.set("x-sim-hash", simHashHex);
+          return new Response(simBytes.slice().buffer, { headers });
+        }
+        if (!url.endsWith("/api/track/current")) throw new Error("touched storage");
+        headers.set("x-track-hash", trackHashHex);
+        return new Response(track.buffer, { headers });
+      });
+      await expect(sweepPending({ token: "test", workerUrl: "https://referee.test", fetchFn, log: () => {} }))
+        .rejects.toThrow(/before reading the queue/);
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+    }
+  });
+
   it("promotes valid queued laps in sweepPending(), rejects invalid/clone entries, and preserves state on KV 500/429", async () => {
     const kvStore = new Map<string, { value: string | Uint8Array; metadata?: unknown; expirationTtl?: number }>();
     let failPutOnPattern: RegExp | null = null;
@@ -1075,6 +1170,18 @@ describe("worker referee end-to-end integration", () => {
         submittedAt: "2026-07-05T00:00:00Z",
       }),
     });
+
+    // A sweeper may overlap a deploy. Other events and unversioned legacy
+    // rows must survive for their own referee, without promoting them here.
+    const pending = JSON.parse(kvStore.get("pending:001")!.value as string);
+    for (const event of [`${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`, undefined]) {
+      const value = JSON.stringify({ ...pending, event });
+      kvStore.set("pending:001", { value });
+      const held = await sweepPending({ token: "test", accountId: "acct", namespaceId: "ns", workerUrl, fetchFn: mockFetch, log: () => {} });
+      expect(held).toMatchObject({ accepted: 0, rejected: 0, deferred: 1 });
+      expect([...kvStore]).toEqual([["pending:001", { value }]]);
+    }
+    kvStore.set("pending:001", { value: JSON.stringify(pending) });
 
     // Same-batch clone under p2Clone
     const sig2 = await signTagged(p2Clone.priv, SIGNING_DOMAIN_TAG, cleanLapRaw);

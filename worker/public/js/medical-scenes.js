@@ -65,6 +65,32 @@ const FIRST = { bleeding: "Press here. Hard. We'll get you out.", cooling: "Wate
 /** What he says hurts: the part injury.js names, else what can be seen. */
 const pain = (k) => PAIN[k.dizzy ? "head" : k.part] ?? (k.leg ? PAIN.leg : k.arm ? PAIN.arm : "My ribs.");
 
+// A suspended car can lie across a narrow space between the grandstand and
+// the rail. Nobody is to reach the cockpit yet. Come up the clear strip from
+// both ends, stopping short of the vehicle, with the heavy kit one pace back.
+function alongBarrier(S) {
+  for (let i = 0; i < 64; i++) {
+    const angle = (i + 1 >> 1) * PI / 64 * (i & 1 ? -1 : 1);
+    const c = Math.cos(angle), s = Math.sin(angle);
+    for (const offset of [0, 0.40, -0.40, 0.80, -0.80]) {
+      const x = -s * offset, z = c * offset;
+      if (!S.stands(x, z, 0.60) || !S.stands(x + 8 * c, z + 8 * s, 0.60) || !S.stands(x - 8 * c, z - 8 * s, 0.60)) continue;
+      if (S._open(0, 0, x, z, 0.12) >= 0 || S._open(x + 8 * c, z + 8 * s, x - 8 * c, z - 8 * s, 0.60) >= 0) continue;
+      const at = d => [x + d * c, z + d * s];
+      // Give the front wing or either tyre room, even at an oblique angle.
+      const stop = S._inWreck(...at(2.15), 0.58) || S._inWreck(...at(-2.15), 0.58) ? 3.05 : 2.15;
+      return [
+        [at(6), at(stop + 0.8), at(stop)],
+        [at(-6.3), at(-stop - 1.1), at(-stop - 0.45)],
+        [at(-8), at(-stop - 2.5), at(-stop - 1.85)],
+        [at(8), at(stop + 2.2), at(stop + 1.45)],
+        at(-stop),
+      ];
+    }
+  }
+  return null;
+}
+
 // The usual approach fans out towards the front of the car. Close to a
 // wall that can put somebody on the other side, even if the destination
 // itself is clear. Check the whole walk, including the delayed extinguisher.
@@ -126,6 +152,7 @@ function approaches(S, high) {
     if (penalty < score) { best = next; score = penalty; }
     if (!score) break;
   }
+  if (high && score && S.sc?.beyond) return alongBarrier(S) ?? best;
   return best;
 }
 
@@ -152,8 +179,9 @@ function arrive(S, k) {
     }
   }
   // they
-  const high = !!S._hangs(), [first, signal, fire, aid] = approaches(S, high);
-  m1.at(...first[0]).pose("STAND", 0).walk(3.3, first.slice(1), TO_CAR).going().look(watch(S));
+  const high = !!S._hangs(), [first, signal, fire, aid, closer] = approaches(S, high);
+  const face = (route, angle) => closer ? Math.atan2(-route[2][0], -route[2][1]) : angle;
+  m1.at(...first[0]).pose("STAND", 0).walk(3.3, first.slice(1), face(first, TO_CAR)).going().look(watch(S));
   if (high) m1.onEnd = () => { m1.pose("CALL", 0.78).look(watch(S)); S.say("marshal", "Nobody under it. We pull it back first."); };
   else m1.onEnd = () => {
     // Brace on the front quadrant of the halo. Keep a clear line of
@@ -163,18 +191,18 @@ function arrive(S, k) {
     S.do(S.t + 0.45, () => m1.hand(R, S.onCar(0.42, 0.46, 0.0), 0.8, "LAY"));
     if (awake) S.say("marshal", "Stay still. The doctor is coming.");
   };
-  m2.at(...signal[0]).pose("STAND", 0).walk(3.0, signal.slice(1), 0.9).going().look(watch(S));
+  m2.at(...signal[0]).pose("STAND", 0).walk(3.0, signal.slice(1), face(signal, 0.9)).going().look(watch(S));
   m2.onEnd = () => {
     // Signal the people running up, then turn back to the driver's helmet.
     m2.pose("CALL", 0.75 + 0.09 * (m2.seed % 1)).look(S.put(aid[0][0], 1.55, aid[0][1]));
-    S.do(S.t + 2.2, () => m2.pose("STAND", 0.78).look(watch(S)).walk(1.5, [high ? [2.3, -1.9] : [1.16, -0.42]], TO_CAR));
+    S.do(S.t + 2.2, () => m2.pose("STAND", 0.78).look(watch(S)).walk(1.5, [closer ?? (high ? [2.3, -1.9] : [1.16, -0.42])], face(signal, TO_CAR)));
   };
   m3.at(...fire[0], Math.atan2(fire[1][0] - fire[0][0], fire[1][1] - fire[0][1])).pose("CARRY", 0);
   // Let the first marshal pass before following with the extinguisher.
   const delay = Math.hypot(fire[0][0] - aid[0][0], fire[0][1] - aid[0][1]) < 3.4 ? 1.04 : 0.6;
-  S.do(delay, () => m3.walk(2.6, fire.slice(1), -2.2)); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
+  S.do(delay, () => m3.walk(2.6, fire.slice(1), face(fire, -2.2))); S.prop(m3, "EXTINGUISHER"); m3.look(S.put(0, 0.7, -1.2));
   m3.onEnd = () => m3.pose("EASY", 0.7);
-  doc.at(...aid[0]).pose("STAND", 0).walk(2.7, aid.slice(1), -2.2).going(); S.prop(doc, "BAG"); doc.look(watch(S));
+  doc.at(...aid[0]).pose("STAND", 0).walk(2.7, aid.slice(1), face(aid, -2.2)).going(); S.prop(doc, "BAG"); doc.look(watch(S));
   return { d: 7.6, front: true, see: [watch(S), [0.95, 1.1, 0.46]], cams: [
     { from: [-4.6, 2.3, 9.4], to: [-3.7, 2.05, 7.4], at: [0.25, 0.92, 0.15], fov: 33, fovTo: 19 },
     { from: [3.6, 2.3, 9.8], to: [2.9, 2.05, 7.8], at: [0.15, 0.92, 0.1], fov: 33, fovTo: 19 },
@@ -226,7 +254,23 @@ function talk(S, k) {
   // follow his way out instead of staring back at the empty cockpit.
   S.do(1.72, () => m1.look(S.put(-2.30, 1.16, -1.50)));
   S.do(3.50, () => m1.look(null));
-  S.do(2.0, () => m1.walk(1.0, [[-1.95, 0.1], [-2.3, -1.5], [-2.2, -2.6]], 0.6));
+  S.do(2.0, () => {
+    const way = [[-1.95, 0.1], [-2.3, -1.5], [-2.2, -2.6]];
+    if (S.sc.beyond && S.sc.righted) {
+      // The rim projects ahead of his hands. A path wide enough for his
+      // feet can still drive it into the rail behind the recovered car.
+      let x = m1.x, z = m1.z;
+      for (let i = 0; i < way.length; i++) {
+        const [X, Z] = way[i];
+        if (!S.stands(X, Z, 0.69) || S._open(x, z, X, Z, 0.65) >= 0) {
+          way.length = i;
+          break;
+        }
+        x = X; z = Z;
+      }
+    }
+    if (way.length) m1.walk(1.0, way, 0.6);
+  });
   // the others
   m2.at(-0.92, -0.06, PI / 2).pose("LEAN_FAR", 0, { SB: 0.90 })
     .hand(R, S.onCar(-0.339, 0.761, 0.211), 0, "RAIL")

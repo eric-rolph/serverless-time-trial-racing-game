@@ -13,9 +13,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { medalFor } from "../worker/public/js/house-laps.js";
+import { replayMatchesTime } from "../worker/public/js/lap.js";
 import { packLog } from "../worker/public/js/lap-store.js";
 import { circuitGuide, fnv1a64, inferCircuitBiome, parseTrack } from "../worker/public/js/track.js";
-import { WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
 
 export const KEEP_DRIVABLE = 40;
 const REPLAYS = 3, OUTLINE_POINTS = 72, TRIES = 3, TIMEOUT_MS = 20_000;
@@ -57,35 +57,67 @@ export async function archiveCircuit({ site, out, next = null, now = Date.now(),
   const track = parseTrack(bytes.buffer), board = await (await get(`${site}/api/leaderboard?track=${id}`)).json();
   if (board.track !== id || !Array.isArray(board.entries) || !/^[0-9a-f]{16}$/.test(board.sim)) throw new Error("The standings are not those of this circuit");
   const sim = board.sim, seed = track.ext?.seed, rotates = Number.isInteger(seed) && seed >= SEED_OFFSET;
+  // This checkout can already describe the next layout. Only the departing
+  // referee can identify the solids used by the standings and their ghosts.
+  const event = response.headers.get("x-event-hash");
+  const layout = Number(/-w([1-9]\d*)$/.exec(event)?.[1]);
+  if (!Number.isSafeInteger(layout) || event !== `${id}-${sim}-w${layout}` || board.event !== event) {
+    throw new Error("The track and standings do not identify the same event.");
+  }
+  const folder = join(out, id), part = `${folder}.part`, saved = join(folder, "meta.json");
+  if (existsSync(saved)) {
+    const old = JSON.parse(readFileSync(saved, "utf8"));
+    if (old.sim !== sim || old.layout !== layout) throw new Error("This circuit already holds a different event in the archive.");
+  }
   const houseText = await get(`${site}/house/${id}-${sim}.json`, { missing: true }).then((r) => r?.text());
   let house = null;
   try { house = houseText ? JSON.parse(houseText) : null; } catch { say("The house laps cannot be read and are left out."); }
+  if (house && (house.track !== id || house.sim !== sim || (house.layout != null && house.layout !== layout))) {
+    say("The house laps belong to another event and are left out.");
+    house = null;
+  }
 
-  const folder = join(out, id), part = `${folder}.part`;
-  rmSync(part, { recursive: true, force: true });
-  mkdirSync(part, { recursive: true });
-  writeFileSync(join(part, "track.bin"), bytes);
+  // Do not leave a publishable partial folder if a deployment changes mid-read.
+  const files = [["track.bin", bytes]];
   if (house) {
-    writeFileSync(join(part, `${id}-${sim}.json`), houseText);
+    files.push([`${id}-${sim}.json`, houseText]);
     for (const lap of house.laps) {
       const name = `${id}-${sim}-${lap.medal}.lap`;
-      writeFileSync(join(part, name), new Uint8Array(await (await get(`${site}/house/${name}`)).arrayBuffer()));
+      files.push([name, new Uint8Array(await (await get(`${site}/house/${name}`)).arrayBuffer())]);
     }
   }
   const times = house && { author: house.referenceMs, gold: house.gold, silver: house.silver, bronze: house.bronze };
   const ranked = [...board.entries].filter((e) => Number.isInteger(e.ms) && e.ms > 0).sort((a, b) => a.ms - b.ms);
   const standings = ranked.map((e, i) => ({ rank: i + 1, ms: e.ms, medal: medalFor(e.ms, times) }));
   const replays = [];
+  let legacyReplay = false;
   for (const [i, e] of ranked.slice(0, REPLAYS).entries()) {
     try {
-      const r = await get(`${site}/api/replay?track=${id}&player=${String(e.pubkey).slice(0, 16)}`, { missing: true });
+      const r = await get(`${site}/api/replay?track=${id}&player=${String(e.pubkey).slice(0, 16)}&event=${event}`, { missing: true });
       if (!r) continue;
+      const source = r.headers.get("x-event-hash");
+      if (source === null) legacyReplay = true;
+      else if (source !== event) {
+        await r.body?.cancel();
+        throw new Error("Replay belongs to another event.");
+      }
+      const log = new Uint8Array(await r.arrayBuffer());
+      if (!replayMatchesTime(log, e.ms)) throw new Error("Replay time differs from the standings.");
       const file = `p${i + 1}.lap`;
-      writeFileSync(join(part, file), await packLog(new Uint8Array(await r.arrayBuffer())));
+      files.push([file, await packLog(log)]);
       replays.push({ rank: i + 1, ms: e.ms, file });
     } catch (error) { say(`Replay ${i + 1} is left out: ${error.message}`); }
   }
-  writeFileSync(join(part, "meta.json"), JSON.stringify({ v: 1, id, sim, layout: house?.layout ?? WORLD_LAYOUT_VERSION, times, standings, replays }) + "\n");
+  if (legacyReplay) {
+    // Older Workers do not tag replay responses. Check the deployment again.
+    const check = await get(`${site}/api/track/current`);
+    await check.body?.cancel();
+    if (check.headers.get("x-event-hash") !== event) throw new Error("The live event changed during the archive.");
+  }
+  rmSync(part, { recursive: true, force: true });
+  mkdirSync(part, { recursive: true });
+  for (const [name, data] of files) writeFileSync(join(part, name), data);
+  writeFileSync(join(part, "meta.json"), JSON.stringify({ v: 1, id, sim, layout, times, standings, replays }) + "\n");
 
   const startsAt = rotates ? (seed - SEED_OFFSET) * PERIOD_MS : null;
   const line = {

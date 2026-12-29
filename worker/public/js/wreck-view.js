@@ -29,10 +29,11 @@ export class WreckView {
     this.eye = { x: 0, y: 0, z: 0, fov: 35 }; this.c = [0, 0, 0]; this.want = [0, 0, 0]; this.face = 0; this.best = {};
     this.reset();
   }
-  reset() { this.alternate = this.boom = null; this.kind = ""; this.t = this.since = this.shut = this.wait = 0; this.on = false; this.had = null; this.fov = 0; this.age = 0; this.cuts = 0; this.home = this.homeOf = this.through = null; this.seated = false; this.away = 0; this._dx = this._dz = undefined; }
+  reset() { this.helmet = this.alternate = this.boom = null; this.kind = ""; this.t = this.since = this.shut = this.wait = 0; this.on = false; this.had = null; this.fov = 0; this.age = 0; this.cuts = 0; this.home = this.homeOf = this.through = null; this.seated = false; this.away = 0; this._dx = this._dz = undefined; }
 
   /** What there is to see now: the kind of picture, its middle in this.want, and the side it is best seen from in this.face. */
   _subject(sc, place) {
+    this.helmet = null;
     const w = this.want, R = this.R;
     if (!sc) { if (!place) return ""; w[0] = place.x; w[1] = place.y + 0.9; w[2] = place.z; this.face = NaN; return "arrive"; }
     const D = sc.begun ? sc.drv : null, held = R.wreckPose[sc.index], car = held?.active ? sc.P : sc.pos, van = sc.vehicles[FLATBED], y = sc.gy;
@@ -43,6 +44,15 @@ export class WreckView {
       if (!D.out) {
         w[0] = car.x; w[1] = y + 0.95; w[2] = car.z; this.face = onSide ? open : sc.yaw;
         this.seated ||= sc.t > 5 && (D.seated === false || /belt|wheel|stand|out|help|cut|crawl|jump/.test(D.phase)); // from now on it is about him
+        // The cockpit can be well above the ground on an inclined wreck. Follow the
+        // helmet over the halo and along the nose, keeping the car in the lower frame.
+        const head = R.drivers?.actors[sc.index]?.m?.body?.pos[BONES.head];
+        if (this.seated && head && Math.hypot(head[0] - car.x, head[2] - car.z) < 4) {
+          this.helmet = head;
+          w[0] = mix(car.x, head[0], .68);
+          w[1] = Math.max(w[1], head[1] - .64);
+          w[2] = mix(car.z, head[2], .68);
+        }
         return this.seated ? "cockpit" : "arrive";
       }
       const vx = D.x - (this._dx ?? D.x), vz = D.z - (this._dz ?? D.z); if (vx * vx + vz * vz > 0.04) { this.face = Math.atan2(vx, vz); this._dx = D.x; this._dz = D.z; } else if (this._dx === undefined) { this._dx = D.x; this._dz = D.z; }
@@ -84,6 +94,11 @@ export class WreckView {
     const cover = this.stage.foreground.cover(x, y, z, w[0], w[1], w[2], Math.min(.65, S.tall * .085));
     const high = this.stage.sight(x, y, z, w[0], w[1] + S.tall * .16, w[2], false, G);
     let clear = .8 * Math.min(a, 1 - cover) + .2 * high;
+    if (this.helmet) {
+      const [hx, hy, hz] = this.helmet;
+      const sight = this.stage.sight(x, y, z, hx, hy, hz, false, G);
+      clear = Math.min(clear, sight, 1 - this.stage.foreground.cover(x, y, z, hx, hy, hz, .2));
+    }
     if (this.wings) {
       // A low rail can leave the roll hoop visible while hiding both
       // wings. Inspect the full projected width and length of the car.
@@ -248,7 +263,14 @@ export class WreckView {
       } else if (!this.on) return false;
       this.on = true; this.kind = kind; this.had = who; this.t = 0; this.shut = 0; this.wait = LOOK_AGAIN;
     }
-    const k = 1 - Math.exp(-(kind === "gone" ? 0.45 : 2.6) * dt); for (let i = 0; i < 3; i++) c[i] += (w[i] - c[i]) * k;
+    const k = 1 - Math.exp(-(kind === "gone" ? 0.45 : 2.6) * dt);
+    // Pan calmly, but follow the drop from an elevated cockpit before the
+    // driver lands. Do not speed up lateral tracking or chase small head bob.
+    const drop = this.helmet ? clamp((c[1] - w[1] - .10) * 2, 0, 1) : 0;
+    const tilt = drop > 0 ? 1 - Math.exp(-(2.6 + 2.4 * drop) * dt) : k;
+    c[0] += (w[0] - c[0]) * k;
+    c[1] += (w[1] - c[1]) * tilt;
+    c[2] += (w[2] - c[2]) * k;
     const d = Math.max(3, Math.hypot(E.x - c[0], E.y - c[1], E.z - c[2])), shown = SHOTS[this.kind].tall, u = ease(clamp(this.t / 9, 0, 1)), f = 2 * Math.atan(shown * (1.12 - 0.12 * u) / 2 / d) * 180 / Math.PI;
     this.fov = this.fov ? this.fov + (clamp(f, 14, 52) - this.fov) * (1 - Math.exp(-1.6 * dt)) : clamp(f, 14, 52); E.fov = this.fov;
     const t = this.age, q = 0.0007 * d; cam.position.set(E.x, E.y, E.z); cam.up.set(0, 1, 0);

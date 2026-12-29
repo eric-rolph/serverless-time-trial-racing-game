@@ -1,8 +1,14 @@
 # Stock AR-01 reference laps
 
-C.1a and H.1a, 29 December 2026. [Current v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+C.1a and H.1a, 29 December 2026. [Current v4](../tools/fixtures/stock-ar01-v4.json) · [Archived v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
 
 These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 remains open** until rendered grid measurements establish which scene produces the highest load. These laps provide no evidence of physical accuracy, human driving or target hardware performance.
+
+## Containment and scoring in v4
+
+[World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
+
+All seven layouts retain the v3 track bytes. On 29 December the verifier replayed all 12 saved inputs against this world and then drove them again from scratch. The 12 command files and 12 traces matched byte for byte. All tick counts and final state hashes below are unchanged. The solo guide does not test contact at speed. Use `worker/test/catch-fence.test.js` and the native crash tests for that.
 
 ## Heat exchange and rejoining in v3
 
@@ -73,8 +79,8 @@ C4 and C8 also require a generated street venue. Use Python 3.13.17 and NumPy 2.
 ```sh
 python trackgen/generate_track.py --circuit designer --seed 916942 --variant 2 --out-dir street-v2
 python trackgen/pack_track.py street-v2/track.json
-node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v3
-node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v3
+node tools/stock-ar01.mjs --street street-v2/track.bin --out suite-v4
+node tools/stock-ar01.mjs --street street-v2/track.bin --from suite-v4
 ```
 
 Omitting case IDs selects all eight. Each unique solo control runs once. With no `--from`, a separate simulator rebuilds the input log for each control. The reader checks every header, command digest, setup and expected finish before replay. With `--from` it reads the saved logs unchanged. The same checks apply. Always record the checkout revision beside a result. The manifest identifies the reference revision. Use fresh evidence paths when comparing revisions.
@@ -83,7 +89,7 @@ The optional output contains one STLG v2 command log and CSV per unique lap. A c
 
 ## Original v1 conditions and cases
 
-This table preserves the original observations. Use the v3 table above for the current kernel.
+This table preserves the original observations. The v3 table above also gives the v4 solo results.
 
 All solo inputs start from rest with the stock wing, bias and gearing detents at zero. Medium tyre code 1, wear disabled, 400 Hz physics and world layout version 5. Rain changes the physical surface and also changes the guide's line, braking and pace. Compare these wet runs as closed-loop scenarios. They cannot isolate a friction coefficient. Each exact lap includes its own immutable command, state and telemetry expectations. No automatic rebaseline is provided.
 

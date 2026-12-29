@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchLeaderboard, fmtMs, LapInputs, SessionManager } from "../public/js/lap.js";
+import { buildLapLog, fetchLeaderboard, fetchReplay, fmtMs, LapInputs, SessionManager } from "../public/js/lap.js";
+import { packLog } from "../public/js/lap-store.js";
+import { fnv1a64 } from "../public/js/track.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -309,6 +311,49 @@ describe("SessionManager lifecycle & generation races", () => {
     expect(mgr.state).toBe("offline");
     expect(mgr.current).toBeNull();
     expect(mgr.snapshotForLap()).toBeNull();
+  });
+});
+
+describe("leaderboard ghost identity", () => {
+  const circuit = Uint8Array.of(1), track = fnv1a64(circuit).toString(16).padStart(16, "0");
+  const player = "b".repeat(16), sim = "c".repeat(16);
+  const lap = (n, setup) => buildLapLog(circuit, Array(n).fill({ steer: 0, throttle: 0, brake: 0, flags: 0 }), 0n, n, setup);
+
+  it("keeps equal times on different layouts distinct and refuses a mixed deployment", async () => {
+    const bytes = lap(32400);
+    const fetch = vi.fn(async url => {
+      const requested = new URL(url, "https://test.invalid").searchParams.get("event");
+      return new Response(bytes, { headers: requested ? { "x-event-hash": requested } : {} });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const previous = `${track}-${sim}-w5`, next = `${track}-${sim}-w6`;
+    for (const event of [previous, next]) {
+      expect(await fetchReplay(player, track, 81000, event)).toEqual(bytes.buffer);
+      expect(fetch.mock.lastCall[0]).toContain("event=" + event);
+    }
+    fetch.mockResolvedValueOnce(new Response(bytes, { headers: { "x-event-hash": previous } }));
+    await expect(fetchReplay(player, track, 81000, next)).rejects.toThrow(/event/);
+    fetch.mockResolvedValueOnce(new Response(bytes));
+    await expect(fetchReplay(player, track, 81000, next)).rejects.toThrow(/event/);
+    expect(await fetchReplay(player, track, 81000)).toEqual(bytes.buffer);
+  });
+
+  it("checks the selected time even when an older Worker returns a different lap with HTTP 200", async () => {
+    const event = `${track}-${sim}-w6`;
+    const headers = { "x-event-hash": event };
+    const faster = lap(32400), slower = lap(32401, { wing: 1, bias: -1, gearing: 0 });
+    const packed = await packLog(slower);
+    const fetch = vi.fn(async () => new Response(packed, { headers }));
+    vi.stubGlobal("fetch", fetch);
+    // 32,401 ticks at 400 Hz is 81,002.5 ms, rounded up by the referee.
+    expect(await fetchReplay(player, track, 81003, event)).toEqual(slower.buffer);
+    expect(await fetchReplay(player, track)).toEqual(slower.buffer);
+    const downloadSize = async (ms) => (await fetchReplay(player, track, ms, event)).byteLength;
+    await expect(downloadSize(81000)).rejects.toThrow(/time/);
+    fetch.mockResolvedValueOnce(new Response(faster, { headers }));
+    await expect(downloadSize(81003)).rejects.toThrow(/time/);
+    fetch.mockResolvedValueOnce(new Response('{"error":"replay_time_mismatch"}', { status: 409 }));
+    await expect(downloadSize(81003)).rejects.toThrow(/time/);
   });
 });
 

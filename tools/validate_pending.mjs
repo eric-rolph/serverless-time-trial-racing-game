@@ -9,7 +9,7 @@
 import { readSetup } from "../worker/public/js/car-setup.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildWorldColliders, packWorldColliders } from "../worker/public/js/world-colliders.js";
+import { buildWorldColliders, fnv1a64, packWorldColliders, WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
 
 const LAPLOG_MAGIC = 0x474c5453; // "STLG" LE
 const TICK_RATE = 400;
@@ -398,17 +398,26 @@ export async function sweepPending(opts = {}) {
   const simResp = await fetchFn(`${workerUrl}/api/sim/current`);
   const trackResp = await fetchFn(`${workerUrl}/api/track/current`);
   const trackHashHex = trackResp.headers.get("x-track-hash");
-  const eventKey = trackResp.headers.get("x-event-hash") ?? trackHashHex;
+  const simHashHex = simResp.headers.get("x-sim-hash");
+  // The binaries are remote, but this checkout supplies the solid objects.
+  // Refuse a rolling deployment before even listing submissions.
+  const eventKey = `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION}`;
   if (
     !trackResp.ok ||
     !simResp.ok ||
     !trackHashHex ||
-    simResp.headers.get("x-event-hash") !== trackResp.headers.get("x-event-hash")
+    !simHashHex ||
+    trackResp.headers.get("x-event-hash") !== eventKey ||
+    simResp.headers.get("x-event-hash") !== eventKey
   ) {
     throw new Error("Referee assets unavailable or changed during download. Retry before reading the queue.");
   }
   const simBytes = new Uint8Array(await simResp.arrayBuffer());
   const trackBytes = new Uint8Array(await trackResp.arrayBuffer());
+  const hash = bytes => fnv1a64(bytes).toString(16).padStart(16, "0");
+  if (hash(simBytes) !== simHashHex || hash(trackBytes) !== trackHashHex) {
+    throw new Error("Referee assets do not match their hashes. Retry before reading the queue.");
+  }
   const module = new WebAssembly.Module(simBytes);
   const worldColliders = buildWorldColliders(trackBytes);
   const packedColliders = packWorldColliders(worldColliders);
@@ -462,15 +471,12 @@ export async function sweepPending(opts = {}) {
 
   // The laps the game brings along for this circuit. Without the file laps are judged as before.
   const house = [];
-  const [trackPart, simPart] = eventKey.split("-");
-  if (simPart) {
-    try {
-      const resp = await fetchFn(`${workerUrl}/house/${trackPart}-${simPart}.json`);
-      const list = resp.ok ? (await resp.json())?.guard : null;
-      for (const lap of Array.isArray(list) ? list : []) if (typeof lap?.fp === "string") house.push(lap.fp);
-    } catch {
-      logOut("house laps could not be read");
-    }
+  try {
+    const resp = await fetchFn(`${workerUrl}/house/${trackHashHex}-${simHashHex}.json`);
+    const list = resp.ok ? (await resp.json())?.guard : null;
+    for (const lap of Array.isArray(list) ? list : []) if (typeof lap?.fp === "string") house.push(lap.fp);
+  } catch {
+    logOut("house laps could not be read");
   }
 
   const pending = await kvList("pending:");
@@ -494,8 +500,10 @@ export async function sweepPending(opts = {}) {
       if (!entry || typeof entry !== "object") {
         throw new ValidationError("invalid pending entry");
       }
-      if (entry.event && entry.event !== eventKey) {
-        throw new ValidationError("track or simulation changed");
+      if (entry.event !== eventKey) {
+        // A ValidationError deletes the row. A different referee may still
+        // be draining its queue, and legacy rows have no proven layout.
+        throw new Error("submission belongs to another or unknown event");
       }
       if (!entry.sig) throw new ValidationError("missing signature");
       if (!entry.pubkey) throw new ValidationError("missing pubkey");

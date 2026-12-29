@@ -4,6 +4,7 @@ import * as ed from "../vendor/ed25519.js";
 import { fnv1a64 } from "./track.js";
 import { writeSetup } from "./car-setup.js";
 import { unpackLog } from "./lap-store.js";
+import { TICK_RATE } from "./sim.js";
 
 const KEY_STORAGE = "sttr-ed25519-seed";
 const HEX64_RE = /^[0-9a-f]{64}$/i;
@@ -145,7 +146,7 @@ export function buildLapLog(trackBytes, ticks, finalHash, lapTicks, setup = null
   const dv = new DataView(buf);
   [0x53, 0x54, 0x4c, 0x47].forEach((b, i) => dv.setUint8(i, b)); // "STLG"
   dv.setUint16(4, setup === null ? 1 : 2, true);
-  dv.setUint16(6, 400, true);
+  dv.setUint16(6, TICK_RATE, true);
   dv.setBigUint64(8, fnv1a64(trackBytes), true);
   dv.setUint32(16, n, true);
   if (ticks instanceof LapInputs) new Uint8Array(buf,20,n*8).set(ticks.bytes);
@@ -501,13 +502,32 @@ export async function fetchLeaderboard(options = {}) {
   return (await fetchLeaderboardPayload(options)).entries;
 }
 
-/** Download a leaderboard lap's validated input log (LAPLOG bytes). With its time `ms` from the board it is asked for only once. */
-export async function fetchReplay(player16, track = "", ms = 0) {
-  const r = await fetch(`/api/replay?player=${player16}${track ? `&track=${track}` : ""}${ms ? `&ms=${ms}` : ""}&pack=1`, { signal: AbortSignal.timeout(6000) });
+/** The finish tick is the last field in both LAPLOG versions. Match the referee's rounding. */
+export function replayMatchesTime(log, ms) {
+  if (log.byteLength < 32) return false;
+  const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
+  const ticks = view.getUint32(view.byteLength - 4, true);
+  return view.getUint16(6, true) === TICK_RATE && view.getUint32(16, true) === ticks &&
+    Math.round(ticks * 1000 / TICK_RATE) === ms;
+}
+
+/** The same driver and time may occur on several layouts of one circuit. */
+export async function fetchReplay(player16, track = "", ms = 0, event = "") {
+  const query = new URLSearchParams({ player: player16 });
+  if (track) query.set("track", track);
+  if (ms) query.set("ms", ms);
+  if (event) query.set("event", event);
+  query.set("pack", "1");
+  const r = await fetch(`/api/replay?${query}`, { signal: AbortSignal.timeout(6000) });
   if (r.status === 404) throw new Error("no replay stored for this lap");
+  if (r.status === 409 || (r.ok && event && r.headers.get("x-event-hash") !== event)) {
+    throw new Error("This replay does not match the event or lap time. Reload the page.");
+  }
   if (!r.ok) throw new Error(`replay: ${r.status}`);
   const bytes = new Uint8Array(await r.arrayBuffer());
-  return (bytes[0] < 2 ? await unpackLog(bytes) : bytes).buffer; // a plain lap begins with its name, "STLG"
+  const log = bytes[0] < 2 ? await unpackLog(bytes) : bytes; // a plain lap begins with its name, "STLG"
+  if (ms && !replayMatchesTime(log, ms)) throw new Error("The replay time has changed. Refresh the standings.");
+  return log.buffer;
 }
 
 export const fmtMs = (ms) => {

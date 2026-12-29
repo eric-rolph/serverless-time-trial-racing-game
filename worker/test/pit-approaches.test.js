@@ -13,9 +13,9 @@ describe("offline pit siting", () => {
   // Capture the packed world BEFORE comparing sites. An unranked preview
   // must never change a guide, replay or referee using the same TRK1 bytes.
   it.each([
-    ["gp", "c54cc5f11f2c38026462f4d0326294b9150b4f27f06fc71d4d8f4285bed97758"],
-    ["club", "1bea77d9f7ab7bdb343fcf6941799fe466832be895f74b5a564bd891cc930be2"],
-    ["rot-916938", "62dc502ec1c63d59976e89150416f0fc427aa584b214e2cd400db1a6d36bc7e5"],
+    ["gp", "125614cc011c7000420b4a29fa78a896555f80800126e31abe3d5fc5267633ef"],
+    ["club", "86f55c9323cf2ab24353ac0c94a0a29af7420b6d5ed235833ac3a0f15ab07052"],
+    ["rot-916938", "b85dd937788cb89fec535e2aff50737785eb4547bf0cddfec384e4b77cae39de"],
   ])("compares both sides on %s and preserves the official layout", (name, sha) => {
     const track = load(name), official = buildWorldLayout(track);
     expect(official.pitLane.sideOut).toBe(-1);

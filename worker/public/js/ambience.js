@@ -28,6 +28,7 @@ import {
   buildWorldLayout,
   computeGuardrailLayout,
   computePerimeterFencingLayout,
+  perimeterMeshHeight, perimeterSubdivisions, MESH_BASE_Y, MESH_FULL_H,
   rockRing,
 } from "./world-colliders.js";
 import { createCrowdSystem } from "./crowd-mesh.js";
@@ -2405,17 +2406,6 @@ function addSpatialInstances(group, source, size) {
   return { chunks, map };
 }
 
-/** A fence is set out along a string, not over every hump: heights are evened over some posts, a hand's breadth at most, and nobody digs one in. */
-function levelRail(pts, at) {
-  const y = pts.map((p) => p.y), reach = 11;
-  for (let i = 0; i < pts.length; i++) {
-    let sum = 0, all = 0;
-    for (let d = -1; d <= 1; d += 2) for (let j = d < 0 ? i : i + 1; j >= 0 && j < pts.length && Math.abs(at[j] - at[i]) < reach; j += d) { const f = Math.abs(at[j] - at[i]) / reach, w = (1 - f * f) ** 2; sum += y[j] * w; all += w; }
-    const end = Math.min(1, Math.min(at[i], at[pts.length - 1] - at[i]) / 8); // both ends stay where their last plates dive into the ground
-    pts[i].y = y[i] + Math.max(-0.05, Math.min(0.17, sum / all - y[i])) * end;
-  }
-}
-
 /** How far a plate of the rail has been pushed back, in metres. t = 0..1 along the plate; most plates are straight. */
 function railKnock(run, course, plate, t) {
   const h = (k) => { const x = Math.sin(run * 91.7 + plate * 12.9898 + k * 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -2425,8 +2415,7 @@ function railKnock(run, course, plate, t) {
   return (0.010 + 0.028 * h(4)) * (0.35 + 0.65 * h(5 + course)) * (1 - d * d * (3 - 2 * d));
 }
 
-// Perimeter fencing is scenery beyond the shoulder. Keep the actual on-course
-// collision props separate. Every span rests on two measured terrain elevations,
+// Perimeter steel and mesh share their post heights with the solid world. Every span rests on two measured terrain elevations,
 // with continuous vertex-indexed W-beam rails, catch-fence mesh & top rails
 // (smooth shared subdivided vertices driven by deterministic world-colliders layout
 // so crash dents bend cleanly with ZERO rectangular stair-step shearing gaps or detached posts).
@@ -2434,15 +2423,6 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
   const pf = precomputedLayout ?? computePerimeterFencingLayout(spans, groundHit);
   if (!pf || !pf.railSpans.length) return null;
   const posts = [], uprightMeta = [], railSpans = [];
-  const postHeightFromMeters = (dEndMeters) => {
-    if (dEndMeters <= 0.05) return 0.0;
-    if (dEndMeters >= 9.6) return MESH_FULL_H;
-    const t = dEndMeters / 9.6;
-    return MESH_FULL_H * (t * t * (3 - 2 * t));
-  };
-  const MESH_BASE_Y = 1.08;
-  const MESH_FULL_H = 2.24;
-
   const upAxis = new THREE.Vector3(0, 1, 0), postScale = new THREE.Vector3(), postAt = new THREE.Vector3();
   const pushPost = (pt, extraH, dir, side) => {
     const topY = MESH_BASE_Y + extraH + 0.06;
@@ -2494,14 +2474,14 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
       rawPts.push(b);
       cumLen[k + 1] = cumLen[k] + a.distanceTo(b);
     }
-    levelRail(rawPts, cumLen);
+    for (let k = 0; k <= m; k++) rawPts[k].y = pf.railLevels[ri][k];
     const totalLen = cumLen[m];
     // Metres from each post to the nearest place without mesh: an end of the run, or a camp that looks over it
     const room = pf.meshRoom?.[ri] ?? cumLen.map((d) => Math.min(d, totalLen - d));
     const side = roadSide(rawPts[m >> 1], rawPts[(m >> 1) + 1]);
     for (let k = 0; k <= m; k++) {
       const p = rawPts[Math.max(0, k - 1)], q = rawPts[Math.min(m, k + 1)], len = Math.hypot(q.x - p.x, q.z - p.z) || 1;
-      pushPost(rawPts[k], postHeightFromMeters(room[k]), { x: (q.x - p.x) / len, z: (q.z - p.z) / len }, side);
+      pushPost(rawPts[k], perimeterMeshHeight(room[k]), { x: (q.x - p.x) / len, z: (q.z - p.z) / len }, side);
     }
 
     // Subdivide bays to <= 1.5 m spacing so 3.0 m dent radius yields silky smooth curves
@@ -2510,7 +2490,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     for (let k = 0; k < m; k++) {
       const a = rawPts[k], b = rawPts[k + 1];
       const segLen = cumLen[k + 1] - cumLen[k];
-      const subCount = Math.max(1, Math.ceil(segLen / 1.5)), quarters = Math.max(1, Math.round(segLen / 2.2));
+      const subCount = perimeterSubdivisions(...rawRun[k]), quarters = Math.max(1, Math.round(segLen / 2.2));
       for (let s = 0; s < subCount; s++) {
         const frac = s / subCount;
         const pt = new THREE.Vector3().lerpVectors(a, b, frac);
@@ -2519,7 +2499,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
           pt,
           dist: d,
           u: (sheets + quarters * frac) * 0.25,
-          extraH: postHeightFromMeters(room[k] + (room[k + 1] - room[k]) * frac),
+          extraH: perimeterMeshHeight(room[k] + (room[k + 1] - room[k]) * frac),
         });
       }
       sheets += quarters;
@@ -2528,7 +2508,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
       pt: rawPts[m].clone(),
       dist: totalLen,
       u: sheets * 0.25,
-      extraH: postHeightFromMeters(0),
+      extraH: perimeterMeshHeight(0),
     });
 
     const sCount = stations.length;
@@ -3764,7 +3744,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     pos: { value: new THREE.Vector3(0, -9999, 0) },
     state: { value: new THREE.Vector4(0, 0, 16, 0) },
   };
-  // Holes torn into the catch fence: at = centre and size, dir = (along the fence x, z, pattern, -)
+  // Stretched wire and torn fabric: at = centre and size, dir = (along the fence x, z, pattern, -)
   const fenceTear = {
     at: { value: [0, 1, 2].map(() => new THREE.Vector4(0, -9999, 0, 0)) },
     dir: { value: [0, 1, 2].map(() => new THREE.Vector4(1, 0, 0, 0)) },
@@ -7971,8 +7951,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     const pushY = -0.07;
     const pushZ = -nz;
     const sev = THREE.MathUtils.clamp(Number(severity) || 0.5, 0.1, 2.0);
-    // Above the rail the car itself goes into the mesh when it hits hard enough
-    if (nearSeg?.kind === 1 && sev > 0.85) tearFence(_nearCx, _nearCy + 1.62, _nearCz, nearSeg.tx, nearSeg.tz, 0.45 + 0.58 * sev);
+    // A low strike dents steel without tearing the advertising cloth metres above it.
+    if (nearSeg?.kind === 1 && sev > 0.85 && wy >= _nearCy + MESH_BASE_Y) {
+      tearFence(_nearCx, wy, _nearCz, nearSeg.tx, nearSeg.tz, 0.45 + 0.58 * sev);
+    }
     const radius = 2.3 + 0.8 * sev;
     const maxDent = 0.10 + sev * 0.30;
 
@@ -8099,7 +8081,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     return anyChanged;
   };
 
-  // -- Catch fence: opens up where a car goes into it (three tears at a time; the shader cuts the hole) --
+  // Three recent pulls on the wire, shared with the advertising fabric it carries.
   const tearing = Array.from({ length: fenceTear.at.value.length }, () => ({ on: false, t: 0, from: 0, to: 0 }));
   let nextTear = 0;
   const tearFence = (x, y, z, tx, tz, size) => {

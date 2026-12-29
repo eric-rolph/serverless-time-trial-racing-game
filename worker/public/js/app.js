@@ -787,7 +787,7 @@ async function armGhost(entry, rank = null, level = null) {
   if (!entry && !level) return takeRival(null, null);
   try {
     const rival = level ? await houseRival(level)
-      : await pace.ghostOf(await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms), trackHash);
+      : await pace.ghostOf(await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms, eventKey), trackHash);
     if (!rival || request !== replayId || (started && !frozen)) return;
     takeRival(rival, level ? `${MEDAL_NAMES[level]} house lap` : entry.name, level ? null : rank, level ? "house " + level : entry.pubkey);
   } catch { /* The own ghost stays. */ }
@@ -812,7 +812,7 @@ async function raceReplay(entry, rank = null) {
   const request = ++replayId;
   try {
     setStatus(`Loading the lap of ${entry.name}…`);
-    const buf = await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms);
+    const buf = await fetchReplay(entry.pubkey.slice(0, 16), trackHashHex, entry.ms, eventKey);
     const rival = await pace.ghostOf(buf, trackHash);
     if (request !== replayId || (started && !frozen)) return;
     if (!(await readyToStart()) || request !== replayId || (started && !frozen)) return;
@@ -832,8 +832,8 @@ input.onLevel = (level) => { behavior.setAssist(level); syncOptions(); };
 input.canOfferHelp = () => started && !hold && !frozen && !viewer && !raceReplayViewer
   && !online?.race && !isLiveAiRace() && !photo.active && !carGivenUp;
 useNames(input.bindings);
-const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build });
 const ranked = !practice && !pastCircuit; // eligibility, independent of a driver's opt-in
+const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build, event: ranked ? eventKey : null });
 let rankSelected = false, rankThisRun = false, resumedOutbox = false;
 function selectRanked(on) {
   rankSelected = on && ranked && !rotation.changed;
@@ -6846,7 +6846,7 @@ async function watch(source, start = 0, { pick = false, pinned = -1, rival = nul
   $("preparing").showModal();
   try {
     if (source === "rival") {
-      log = await fetchReplay(rival.entry.pubkey.slice(0, 16), trackHashHex, rival.entry.ms);
+      log = await fetchReplay(rival.entry.pubkey.slice(0, 16), trackHashHex, rival.entry.ms, eventKey);
       signal.throwIfAborted();
       $("preparingTitle").textContent = "Preparing replay";
     }

@@ -2273,7 +2273,7 @@ void main() {
     }
     c.plan -= dt;
     if (c.halt <= 0 && (c.plan <= 0 || c.wayN && c.wayI >= c.wayN) && this._ways > 0) { this._ways--; this._route(c, tx, tz); c.plan = c.wayN ? 2.2 + (c.id % 5) * 0.21 : 1.1; c.lost = c.wayN ? 0 : c.lost + 1; }
-    if (!c.wayN && c.halt <= 0 && c.tries < 4) { // no way there: not head first into the wall, but somewhere else
+    if (!c.wayN && c.halt <= 0 && (c.tries < 4 || c.phase === C_WORK && c.scene.beyond && c.task === T_WAIT)) { // no way there: not head first into the wall, but somewhere else
       if (c.lost > 1 && c.phase === C_WORK) { c.lost = 0; this._stuck(c); return; }
       this._step(c, 0, 0, c.yaw, dt, false);
       this._stalled(c, dt);
@@ -2365,6 +2365,7 @@ void main() {
       const ux = c.mvx + ax / far * can, uz = c.mvz + az / far * can, u = Math.sqrt(ux * ux + uz * uz), until = u / (2 * HARD) + 0.08; // all of the way he needs to stop has to be free
       if (u < 0.2) { if (v > 0) { vx *= 0.2 / v; vz *= 0.2 / v; v = 0.2; } } // the first step
       else if (!this._toLoad(c, ux, uz) && S.safe(c.id, ux, uz, dt) && S.safe(c.id, ux, uz, until * 0.45) && S.safe(c.id, ux, uz, until) && this._besides(c, ux * until, uz * until)) { vx = ux; vz = uz; v = u; }
+      else if (vx * c.mvx + vz * c.mvz < 0) vx = vz = v = 0; // no space to brake with the bag: plant before reversing
     }
     c.mvx = vx; c.mvz = vz;
     K.castStop?.(c.h);
@@ -2907,7 +2908,14 @@ void main() {
     this._ck = "stand"; this._ct = 0.42; this._cg = -1; this._keep = false; this._near = false;
     switch (c.task) {
       case T_ERRAND: return this.idle.place(c, sc, j);
-      case T_LOOK: return j < 6 ? this._beside(sc, 0, 0.9, (this._exit(sc) || w) * LOOK_AT[j], sc.upside ? 0.85 : 0.62, "stand") : 0;
+      case T_LOOK: {
+        if (j < 6) return this._beside(sc, 0, 0.9, (this._exit(sc) || w) * LOOK_AT[j], sc.upside ? 0.85 : 0.62, "stand");
+        // If the nose is up against the stand, signal from the open end
+        // of the aisle, facing the cockpit.
+        if (!sc.beyond || j >= 17) return 0;
+        const a = Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z) - sc.yaw + (j & 1 ? 1 : -1) * ((j - 5) >> 1) * 0.38;
+        return this._beside(sc, 0, 0, a, 0.9, "stand");
+      }
       case T_GUARD: return j < 8 ? this._beside(sc, 0, -0.9, (arg & 1 ? -w : w) * GUARD_AT[j], 0.75 + (j >> 2) * 0.4, "stand") : 0;
       case T_TEND: { // the doctor on the side the driver does not need, the other one across from him
         const e = arg ? -1 : 1, k = j >> 2, out = -this._exit(sc) || w;
@@ -3004,6 +3012,11 @@ void main() {
         const out = v.side > 0 ? 1 : -1, cy = Math.cos(v.yaw), sy = Math.sin(v.yaw), z = ((c.job * 5) % 4 - 1.7) * 1.0, x = out * (v.spec.W / 2 + 1.0);
         c.wx = v.x + cy * x + sy * z; c.wz = v.z - sy * x + cy * z;
         if (P.hit(c.wx, c.wz, 0.4)) { c.wx = v.x - cy * x + sy * z; c.wz = v.z + sy * x + cy * z; }
+      } else if (sc.beyond) {
+        // The verge can be on the other side of an unbroken rail. Start the
+        // search on the approach side of the wreck, outside the working area.
+        const dx = c.px - sc.pos.x, dz = c.pz - sc.pos.z, k = (sc.burning ? 6 : 2.85) / (Math.hypot(dx, dz) || 1);
+        c.wx = sc.pos.x + k * dx; c.wz = sc.pos.z + k * dz;
       } else {
         const s = sc.s + W[0], hw = P.read(P.half, s), room = P.read(P.room[g], s) - 0.6;
         P.at(s, sc.side * clamp(Math.max(hw + 0.9, sc.side * sc.lat + W[1]), 0, Math.max(room, hw - 0.5)));
@@ -3031,8 +3044,23 @@ void main() {
       if (this._near && this._ct > 0.3) this._ct = 0.3; // whoever walks up to a place needs room for the last stride
       const x = this._cx, z = this._cz, yaw = this._cw, kind = this._ck, m = ROOM[kind] || 0.3, right = !this._near && (c.carry === "BAG" || c.carry === "EXTINGUISHER") ? BAG_OUT : 0;
       if (sc.flames.length && this._hotAt(sc, x, z, .5)) continue;
+      // Don't reserve a waiting spot inside the crane's exclusion area.
+      // A marshal carrying a bottle needs room for a final stride as well.
+      if (c.task === T_WAIT && sc.lift >= L_LEGS && sc.lift <= L_UP && S.beyond(sc.index, x, z) < 1.10) continue;
       if (!this._keep && S.kept(x, z, 0.3)) continue;
       if (!S.clear(x, z, m, c.id, this._ct) || !S.free(c.id, x, z, yaw, kind === "cut" ? "hips" : kind, right)) continue;
+      // A free spot in a stand aisle can still be cut off by the car or
+      // the rail. Spend the ordinary route budget before claiming it.
+      if (sc.beyond && (c.task === T_WAIT || c.task === T_LOOK || c.task === T_GUARD || c.task === T_TEND || c.task === T_HOST)) {
+        // Leave space to point or signal without putting a hand through
+        // the backboard. A medic working at the car uses the grip test.
+        if (!this._near && this.plan.hit(x, z, 0.68)) continue;
+        if (S.mapped(c.px, c.pz) && S.mapped(x, z) && !S.straight(c.px, c.pz, x, z, 0.33)) {
+          if (this._ways <= 0) { c.scan--; return 0; }
+          this._ways--;
+          if (!S.path(c.px, c.pz, x, z, 0.29, c.id, this._try)) continue;
+        }
+      }
       if (this._cg >= 0) { this._looks -= 4; if (!this._grip(c, sc, x, z, yaw, this._cg)) continue; }
       S.reserve(c.id, x, z, m, this._ct, kind, yaw, right);
       c.kind = kind; c.grip = this._cg;
@@ -3178,7 +3206,10 @@ void main() {
         if (!move && task === T_HOST && (c.there || c.t > 0.8)) { const d = Math.hypot(sc.drv.x - c.x, sc.drv.z - c.z); if (d < 0.72 || d > (sc.driver < 2 ? 2.9 : 2.1)) move = true; }
         if (!move && task === T_SWEEP && c.there && c.t > c.until) { this._dust(c); move = true; }
         if (!move && !c.scanning && task !== T_CONTROL && (task !== T_HOST || sc.driver > 2) && task !== T_CUT && (S.kept(c.x, c.z, 0.2) || !c.near && S.thing(c.x, c.z, 0.3) < 0.2)) move = true;
-        if (!move && task === T_WAIT && c.there && c.roam) { c.roam = false; move = true; }
+        if (!move && task === T_WAIT && c.there && (c.roam ||
+          sc.lift >= L_LEGS && sc.lift <= L_UP && S.beyond(sc.index, c.px, c.pz) < 0.75)) {
+          c.roam = false; move = true;
+        }
         if (move) { this._letGo(c); c.task = task; c.arg = arg; c.scan = 0; c.scanning = true; c.kind = "stand"; S.release(c.id); if (c.there) { this._act(c, "IDLE"); c.there = false; c.x = c.px; c.z = c.pz; c.goal = c.yaw; } }
         if (c.kind === "kneel" && c.there) this._p = ""; // both hands for whoever sits there
         c.sp = this._sp; c.carry = this._p;

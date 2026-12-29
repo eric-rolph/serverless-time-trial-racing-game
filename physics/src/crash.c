@@ -830,6 +830,54 @@ static FaceTry sTryFace( const CarNow* car, const SimColliderRuntime* e, int i, 
 	return t;
 }
 
+// A bent panel can carry the nose past the undented line before the next
+// panel touches the car. At that join, keep the side the car entered from.
+// Restrict this to a shared end and a side strike. A separate parallel rail,
+// a landing on top or a free end must still pick its own face.
+static void sJoinedRailFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, CrushContact* k )
+{
+	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable )
+	{
+		return;
+	}
+	int side = e->half.x < e->half.z ? 0 : 2;
+	b3Vec3 normal = sContactNormal( car, e, k );
+	if ( b3AbsFloat( normal.y ) > 0.5f || b3AbsFloat( b3Dot( normal, e->axis[side] ) ) < 0.5f )
+	{
+		return;
+	}
+	b3Vec3 along = e->axis[2 - side];
+	float len = side == 0 ? e->half.z : e->half.x;
+	float at = b3Dot( b3Sub( car->pos, e->pos ), along );
+	b3Vec3 joint = b3MulAdd( e->pos, at < 0.0f ? -len : len, along );
+	for ( uint32_t j = 0; j < SIM_MAX_CRUSH; ++j )
+	{
+		const CrushContact* o = &c->contacts[j];
+		const SimColliderRuntime* other = o->col;
+		if ( !other || other->kind != e->kind || other->movable || o->on_car || o->axis == 1 )
+		{
+			continue;
+		}
+		int os = other->half.x < other->half.z ? 0 : 2;
+		if ( o->axis != os )
+		{
+			continue;
+		}
+		float align = b3Dot( other->axis[os], e->axis[side] );
+		b3Vec3 d = b3Sub( joint, other->pos );
+		float end = b3AbsFloat( b3Dot( d, other->axis[2 - os] ) );
+		float h = os == 0 ? other->half.z : other->half.x;
+		if ( b3AbsFloat( align ) > 0.92f && b3AbsFloat( end - h ) < 0.45f &&
+			 b3AbsFloat( b3Dot( d, other->axis[os] ) ) < 0.40f && b3AbsFloat( d.y ) < other->half.y + e->half.y )
+		{
+			k->on_car = 0u;
+			k->axis = (uint8_t)side;
+			k->sign = align < 0.0f ? -o->sign : o->sign;
+			return;
+		}
+	}
+}
+
 // Pick the face the car came in through: the one it crossed last. Overlap alone
 // would choose the side of a rail the nose has already pushed half a metre in.
 static void sPickFace( CrashWorld* c, const CarNow* car, const SimColliderRuntime* e, b3Vec3 v_obj, CrushContact* k )
@@ -867,6 +915,7 @@ static void sPickFace( CrashWorld* c, const CarNow* car, const SimColliderRuntim
 		}
 	}
 	*k = best < 1.0e30f ? pick : spare;
+	sJoinedRailFace( c, car, e, k );
 }
 
 void crash_push_car( CrashWorld* c, b3Vec3 impulse, b3Vec3 local, float peak_g )
@@ -1261,8 +1310,44 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 	return j;
 }
 
+// A folding rail can run out of stroke with the car still closing. At a joint that
+// would put the cabin on the back of the next panel and reverse the contact normal.
+// Spend the remaining normal kinetic energy over the distance to the rail face.
+// Count the work the crush solver already did, including adjacent panels. A central
+// impulse cannot spin the car, add bounce or take away speed along the fence.
+static void sRailSupport( CarNow* car, const CarHit* h, b3Vec3 incoming )
+{
+	const SimColliderRuntime* e = h->e;
+	// A free end can present a corner or a face of the car. Only a supported
+	// side of the rail can absorb work over the panel's folding distance.
+	if ( e->kind != SIM_COLLIDER_ARMCO_RAIL || e->movable || h->k->on_car )
+	{
+		return;
+	}
+	int axis = e->half.x < e->half.z ? 0 : 2;
+	if ( h->k->axis != axis )
+	{
+		return;
+	}
+	b3Vec3 n = h->n;
+	float before = -b3Dot( incoming, n );
+	float closing = -b3Dot( car->v, n );
+	if ( before <= 0.0f || closing <= 0.0f )
+	{
+		return;
+	}
+	float half = axis == 0 ? e->half.x : e->half.z;
+	float left = b3Dot( b3Sub( car->com, e->pos ), n ) - half;
+	float limit = left > 0.0f ? b3MaxFloat( 0.0f, before - before * before * SIM_DT / ( 2.0f * left ) ) : 0.0f;
+	if ( closing > limit )
+	{
+		sPushCarAt( car, b3MulSV( car->mass * ( closing - limit ), n ), car->com );
+	}
+}
+
 static void sSolveHits( CrashWorld* c, CarNow* car, const CarHit* hits, int count, SimImpactSink* sink )
 {
+	b3Vec3 incoming = car->v;
 	float done[SIM_MAX_CRUSH];
 	for ( int i = 0; i < count; ++i )
 	{
@@ -1281,6 +1366,10 @@ static void sSolveHits( CrashWorld* c, CarNow* car, const CarHit* hits, int coun
 			}
 		}
 		done[i] = sSolveHit( c, car, &hits[i], hits[i].width / ( hits[i].width + ahead ), used, sink );
+	}
+	for ( int i = 0; i < count; ++i )
+	{
+		sRailSupport( car, &hits[i], incoming );
 	}
 }
 

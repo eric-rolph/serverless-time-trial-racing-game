@@ -1,5 +1,9 @@
 /** Part of the event key: raised with every change of the layout. */
 export const WORLD_LAYOUT_VERSION: number;
+export const MESH_BASE_Y: number;
+export const MESH_FULL_H: number;
+export function perimeterSubdivisions(a: number[], b: number[]): number;
+export function perimeterMeshHeight(room: number): number;
 
 export interface WorldCollider {
   id: number;
@@ -166,7 +170,7 @@ export function buildWorldLayout(
   banks: CrowdBank[];
   railCrowds: RailCrowd[];
   /** meshRoom: per run, per post, metres to the nearest place without catch fence. */
-  perimeterLayout?: { runs: any[]; railSpans: any[]; meshRoom: Float32Array[]; [key: string]: any } | null;
+  perimeterLayout?: { runs: any[]; railSpans: any[]; railLevels: number[][]; meshRoom: Float32Array[]; [key: string]: any } | null;
   pitLane?: any;
   raceDaySites?: any;
   sampleGroundHeight?: (x: number, z: number) => number;

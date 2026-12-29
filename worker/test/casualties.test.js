@@ -287,6 +287,65 @@ describe("who comes and what they do", () => {
       expect(h.on).toBe(true); expect(there).toBeGreaterThan(0); expect(there).toBeLessThan(12);
     }
   });
+  it.each([
+    ["gp", 0, 30.0037, 0.95, Math.PI / 2, 4, 36],
+    ["gp", 10, 0, 0.95, 1.26, -4, 24],
+    ["club", 2, -1, 1.1, Math.PI / 2, 0, 60],
+    ["club", 2, 30.0037, 0.95, Math.PI / 2, 0, 30],
+  ])("routes the medical team between the front row and rail at %s stand %i", (name, id, along, gap, angle, car, hz) => {
+    // GP stand 0 faces bay 2240. One unobstructed aisle is only 2.27 m deep.
+    const R = rig(name), { C, cl, ctx } = R, { standDefs, worldColliders } = worlds[name].layout;
+    const panel = worldColliders.find((p) => p.owner === "stand:" + id && p.half[2] < 0.3);
+    const s = Math.sin(panel.yaw), c = Math.cos(panel.yaw), [bx, , bz] = standDefs[id].base;
+    const x = bx + c * along - s * (gap + 0.38), z = bz - s * along - c * (gap + 0.38), y = R.ground(x, z);
+    ctx.camPos.set(x - 8 * s + 6 * c, y + 4, z - 8 * c - 6 * s);
+    ctx.camFwd.set(x - ctx.camPos.x, -2.75, z - ctx.camPos.z).normalize();
+    if (car) ctx.carPos.set(x + c * car, y + 1, z - s * car);
+    const h = C.place(STATE.STILL, x, z, { seed: 5, yaw: panel.yaw + angle, vx: 0, vz: 0, rest: true });
+    const last = new Map(), arrived = new Set();
+    let speed = 0, turn = 0, clips = 0, reversals = 0, swings = 0, carry = 0, carried = 0;
+    for (let i = 1; i <= 88 * hz && h.on; i++) {
+      ctx.tick = Math.round(i * 400 / hz);
+      cl.update(1 / hz, ctx);
+      if (h.phase === K.CARRY) carried = Math.max(carried, Math.hypot(h.px - x, h.pz - z));
+      for (const w of C.help) if (w.on && w.service) {
+        const { x, z, yaw } = w.a, p = last.get(w.a);
+        if (C.solids.hit(x, z, 0.18)) clips++;
+        let vx = 0, vz = 0, omega = 0;
+        if (p && i === p.i + 1) {
+          vx = (x - p.x) * hz; vz = (z - p.z) * hz;
+          speed = Math.max(speed, Math.hypot(vx, vz));
+          omega = Math.atan2(Math.sin(yaw - p.yaw), Math.cos(yaw - p.yaw)) * hz;
+          turn = Math.max(turn, Math.abs(omega));
+          if (omega * p.omega < -0.3) swings++;
+          if (vx * p.vx + vz * p.vz < -0.08) reversals++;
+          if (h.phase === K.CARRY && (w.job === K.BEARER || w.job === K.MEDIC2)) carry = Math.max(carry, Math.hypot(vx, vz));
+        }
+        last.set(w.a, { x, z, yaw, i, vx, vz, omega });
+        if (i <= 45 * hz && w.phase === K.DO && w.k > 0.8) arrived.add(w.job);
+      }
+    }
+    expect(speed).toBeLessThanOrEqual(3.31);
+    expect(turn).toBeLessThanOrEqual(5.51);
+    expect({ clips, reversals, swings }).toEqual({ clips: 0, reversals: 0, swings: 0 });
+    expect(carry).toBeLessThan(1.8);
+    expect(carried).toBeGreaterThan(3);
+    expect(arrived).toEqual(new Set([K.MEDIC, K.MEDIC2, K.BEARER]));
+  });
+  it("a blocked medic never jumps to the patient when the camera turns away", () => {
+    const R = rig(), { C, cl, ctx } = R, x = -30, z = -15.17, y = R.ground(x, z);
+    const h = C.place(STATE.STILL, x, z, { seed: 5, yaw: -Math.PI / 2, vx: 0, vz: 0, rest: true });
+    h.team = 1;
+    const a = cl._care("MEDIC", x, R.ground(x, z + 6), z + 6, Math.PI, 900);
+    const w = C._record(h, K.MEDIC, a, true);
+    expect(C._fenced(a.x, a.y, a.z, h)).toBe(true);
+    ctx.camPos.set(x, y + 3, z - 2); ctx.camFwd.set(0, 0, -1);
+    cl._camPos.copy(ctx.camPos); cl._camFwd.copy(ctx.camFwd);
+    w.lost = true; C._paths = 1; // this tick another team has already used the route search
+    C._stepHelper(w, 1 / 36);
+    expect(Math.hypot(a.x - x, a.z - z - 6)).toBeLessThan(0.1);
+    expect(C._fenced(a.x, a.y, a.z, h)).toBe(true);
+  });
   it("whoever can walk is led somewhere he can get to, not to the wall", () => {
     for (const [track, x, z, state, seed, region] of [["club", 190.2, -11.9, STATE.WALKING, 18, 1], ["rot-916936", -39.5, -253.1, STATE.WALKING, 32, 3], ["rot-916936", -41.7, -250.9, STATE.SHAKEN, 53, 1], ["rot-916936", -39.5, -250.9, STATE.WALKING, 60, 2]]) {
       const R = rig(track, 977), p = { x, y: R.ground(x, z), z }; camera(R, p); R.cl._dirTimer = 0; run(R, 1);

@@ -1085,16 +1085,30 @@ class Actor {
     yield U(O.wait[1]);
     hips(O.c, q, U(0.78), -tilt * 0.07);
     yield U(0.60);
-    m.pelvis(AT.CAR, [s * 0.505, this.podY(0.5, 0.2) + 0.945, G ? 0.03 : 0.165], q, 0.04, 0, U(0.5));
-    m.bend(0.06, 0, 0, U(0.5));
+    const slope = !celebrate && !this.level();
+    if (slope) {
+      // Keep the shoes planted on the sidepod or exposed crash bar. Shift
+      // uphill and use the reachable side of the hoop to brace the crouch.
+      const up = turn(_v, qinv(_q, m.frames[AT.CAR].q), set(_v, 0, 1, 0));
+      const dz = clamp(up[2], -0.52, 0.52), dx = clamp(s * up[0], -0.4, 0.4);
+      const hand = dz < 0 ? lead : tail;
+      const z = (zL + zT) * 0.5 + 0.60 * dz;
+      const reach = U(0.50);
+      m.pelvis(AT.CAR, [s * clamp(0.51 + 0.24 * dx, 0.47, 0.58), G ? 0.814 : 0.822, z], q, 0.015 + dx * 0.5, -s * dz * 0.55, reach);
+      m.bend(0.005 + dx * 0.44, -s * dz * 0.49, fast ? 0 : sg(hand) * 0.36, U(0.5));
+      if (!fast) this.halo(hand, s, clamp(z - dz * 0.18 + (hand === lead ? 0.15 : -0.15), -0.12, 0.30), reach * 1.1,
+        { from: "out", pole: [sg(hand) * 0.85, -0.50, 0.38], arc: [0, 0.12, 0] });
+    } else {
+      m.pelvis(AT.CAR, [s * 0.505, this.podY(0.5, 0.2) + 0.945, G ? 0.03 : 0.165], q, 0.04, 0, U(0.5));
+      m.bend(0.06, 0, 0, U(0.5));
+    }
     this.mark("on the side of the car");
     this.st.seated = false;
-    yield T(0.40);
+    yield T(slope && !fast ? 0.82 : 0.40);
     if (!fast) {
-      m.rest(0, 0.6);
-      m.rest(1, 0.65);
+      if (!slope) { m.rest(0, 0.6); m.rest(1, 0.65); }
       const look = this.r();
-      if (look < 0.6) {
+      if (look < 0.6 && !slope) {
         m.lookAt(AT.CAR, -s * this.pick(0.6, 1.4), 0.0, this.pick(2.1, 1.5, -2.4), 3);
         yield T(0.9);
         if (look < 0.25) {
@@ -1277,6 +1291,12 @@ class Actor {
       }
     }
     if (this.shut) {
+      // Step past the hoop with both arms free. The normal jump releases
+      // its supporting hand later, at the start of the push-off.
+      if (!this.level()) {
+        for (let i = 0; i < 2; i++) if (m.hands[i].f === AT.CAR) this.balance(i, 0.39);
+        m.bend(0.12, 0, 0, 0.46);
+      }
       yield* this.overNose();
       x = 0;
       z = 3.05;
@@ -2813,6 +2833,16 @@ class Actor {
         best = f;
         bx = x;
         bz = z;
+      }
+    }
+    // The last running stride can overshoot the chosen spot. Leave room
+    // for that stride and for both elbows when turning back to signal.
+    if (this.o._solid(bx, bz, 1.05)) {
+      const dx = m.x - bx, dz = m.z - bz, d = Math.hypot(dx, dz);
+      for (let step = 0.25; step <= 1 && step < d; step += 0.25) {
+        const x = bx + dx * step / d, z = bz + dz * step / d;
+        if (this.fromCar(x, z) < HEAT + 1 || this.o._solid(x, z, 1.05) || !sp.clear(x, z, 0.4, BODY_ID + this.slot)) continue;
+        bx = x; bz = z; break;
       }
     }
     yield* this.walkTo(bx, bz, this.badLeg ? 2.4 : 3.3, 0.6);
