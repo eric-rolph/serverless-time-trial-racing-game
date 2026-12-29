@@ -1448,6 +1448,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
 
   const near = {
     root, load, choose, adopt, stats, use, prewarm,
+    closeBody(i) { return ready && life.on[i] ? BODIES[life.body[i]] : null; },
     hide() { mesh.visible = cast.visible = shade.visible = false; for (const d of day) d.close.value = 0; },
     get ready() { return ready; },
     get broken() { return broken; },

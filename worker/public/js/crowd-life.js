@@ -29,6 +29,7 @@ import { sway } from "./crew-motion.js";
 import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
+import { securityWindow, freeConcourse, obstructed, followRun, arrestStep, holdSleeve, releaseSleeve } from "./security-run.js";
 import { armTo, headBalance, SCREEN } from "./crew-space.js";
 import { filledWrap } from "./concession-food.js";
 import { offPickupPath, pickupRow } from "./concession-windows.js";
@@ -122,13 +123,13 @@ const K_AISLE = 1, K_FRONT = 2, K_TOP = 4, K_PHOTO = 8, K_FAN = 16, K_BOOTH = 32
 const V_BALLOON = 0, V_SCUFFLE = 1, V_PHOTOG = 2, V_PHONES = 3, V_VENDOR = 4, V_SPILL = 5, V_BEACHBALL = 6,
   V_WAVE = 7, V_CELEBRATE = 8, V_HAT = 9, V_LATE = 10, V_HELI = 11, V_SHOULDERS = 12, V_NAPPER = 13,
   V_PICNIC = 14, V_FRISBEE = 15, V_RADIO = 16, V_DOG = 17, V_SLEEPER = 18, V_MAP = 19, V_AUTOGRAPH = 20,
-  V_PIT = 21, V_EVAC = 22, V_MARSHAL = 23, V_PIT_CHEER = 24, V_PIT_HIGHFIVE = 25;
-const NV = 26;
+  V_PIT = 21, V_EVAC = 22, V_MARSHAL = 23, V_PIT_CHEER = 24, V_PIT_HIGHFIVE = 25, V_SECURITY_RUN = 26;
+const NV = 27;
 const N_AMBIENT = 21;
 const V_NAMES = ["balloon", "scuffle", "photographer", "phones", "vendor", "spill", "beachball", "wave",
   "celebrate", "hat", "late", "heli", "shoulders", "napper",
   "picnic", "frisbee", "radio", "dog", "sleeper", "map", "autograph", "pit_life", "evacuate", "fire_marshals",
-  "pit_cheer", "pit_highfive"];
+  "pit_cheer", "pit_highfive", "security_run"];
 const V_WEIGHT = [1.0, 0.35, 0.9, 1.1, 0.9, 0.6, 0.55, 0.45, 0.9, 0.5, 0.7, 0.55, 0.7, 0.4,
   1.5, 0.8, 0.9, 0.03, 0.8, 0.6, 0.7];
 const V_COOLDOWN = [40, 90, 25, 14, 28, 45, 60, 110, 18, 50, 30, 35, 35, 60,
@@ -1142,6 +1143,7 @@ export class CrowdLife {
     this._effects = effects;
     this._seed0 = (seed >>> 0) || 0x5EEDC0DE;
     this._rs = this._seed0;
+    this._runAt = securityWindow(this._rs);
     this._epoch = 0;
     this._enabled = !!THREE;
     this._time = 0;
@@ -1364,6 +1366,7 @@ export class CrowdLife {
     }
     let ok = false;
     if (type === V_PIT) ok = this._startPit() >= 0;
+    else if (type === V_SECURITY_RUN) ok = this._startSecurity(true) >= 0;
     else if (type === V_PIT_CHEER) ok = this._startPitCheer(true) >= 0;
     else if (type === V_PIT_HIGHFIVE) ok = this._startPitHighFive(1) >= 0;
     else if (type === V_EVAC) ok = nearPos ? this._startEvac(nearPos.x, nearPos.y, nearPos.z, true) >= 0 : false;
@@ -1559,6 +1562,7 @@ export class CrowdLife {
     // A different show after every restart (still deterministic for a given seed and call sequence)
     this._epoch++;
     this._rs = (this._seed0 + Math.imul(this._epoch, 0x9E3779B9)) >>> 0;
+    this._runAt = securityWindow(this._rs);
     this._dirTimer = 0.4; this._initialBurst = 8; this._pitCd = 0;
     this._time = 0;
     this._castSeed = 0;
@@ -1933,7 +1937,7 @@ export class CrowdLife {
     // People settle: end celebratory vignettes and calm reactions
     for (let i = 0; i < MAX_VIG; i++) {
       const v = this._vigs[i];
-      if (v.active && v.type < N_AMBIENT && V_DROPS_ON_CAUTION[v.type]) this._calmDown(v);
+      if (v.active && (v.type === V_SECURITY_RUN || v.type < N_AMBIENT && V_DROPS_ON_CAUTION[v.type])) this._calmDown(v);
     }
     this._settleCheers(false);
   }
@@ -2762,6 +2766,16 @@ export class CrowdLife {
     let freeActors = 0;
     for (let i = 0; i < MAX_CROWD; i++) if (!this._actors[i].active) freeActors++;
     if (freeActors < 4) { this._dirTimer = 1.5; return; }
+    if (this._time >= this._runAt) {
+      if (this._securityQuiet() || this._celebrateT > 0 || this._time > 105) this._runAt = Infinity;
+      else {
+        this._runAt = this._time + 5;
+        if (this._hasCar && this._carSpeed > 5 && this._startSecurity(false) >= 0) {
+          this._dirTimer = 1.25;
+          return;
+        }
+      }
+    }
     // Weighted pick among eligible ambient types
     let total = 0;
     const sc = this._scoreTmp;
@@ -2778,7 +2792,7 @@ export class CrowdLife {
           if (this._celebrateT > 0) w *= 2.5;
         }
       }
-      if (t === V_SCUFFLE && this._celebrateT > 0) w = 0;
+      if (t === V_SCUFFLE && (this._celebrateT > 0 || this._vCount[V_SECURITY_RUN])) w = 0;
       sc[t] = w;
       total += w;
     }
@@ -2800,12 +2814,14 @@ export class CrowdLife {
     let best = null;
     let bestScore = -1e9;
     const n = this._anchors.length;
+    const escort = this._vCount[V_SECURITY_RUN] && this._vigs.find(v => v.active && v.type === V_SECURITY_RUN);
     // At speed, stage scenes where the car will be in ~3 s, so they are under way before it arrives
     const moving = !this._bias && this._hasCar && this._carSpeed > 12;
     const ax = this._carPos.x + this._carVel.x * 3.2, az = this._carPos.z + this._carVel.z * 3.2;
     for (let k = 0; k < n; k++) {
       const a = this._anchors[k];
       if (!(a.kind & mask) || a.busy > 0 || a.occupied > 0) continue;
+      if (escort && Math.abs(a.x - escort.x) < 11 && Math.abs(a.z - escort.z) < 11) continue;
       if (a.booth && !a.booth.available()) continue;
       if (service && a.kind === K_AISLE && a.pickup < 0) continue;
       if (this._stats.fires && this.heatNear(a.x, a.z, 8)) continue;
@@ -2961,6 +2977,11 @@ export class CrowdLife {
       if (ai < 0) continue;
       const a = this._actors[ai];
       if (a.active && a.vig === v.i) {
+        // Stop the chase, never an emergency route or a rescuer's new task.
+        if (!completed && v.type === V_SECURITY_RUN && !a.taken && !a.dodge && !a.panicStage) {
+          if (k === 1) releaseSleeve(a);
+          a.moving = false;
+        }
         this._dismiss(a);
         // Wait out of view at the top of the service run. A sideways
         // exit along the last row would carry the tray through the seats.
@@ -3107,6 +3128,13 @@ export class CrowdLife {
       else if (s < 0.72) { shinPal = this._palSkin; shinIdx = skinIdx; }    // shorts
       if (this._rand() < 0.22) { bandPal = misc; bandIdx = 6; }             // team shirt with a white band
       if (a.role !== R_KID && this._rand() < 0.3) shades = 1;
+    }
+    if (a.role === R_FAN && a.vig >= 0 && this._vigs[a.vig].type === V_SECURITY_RUN) {
+      // A conspicuous adult in striped race colours and running shorts.
+      shirtPal = misc; shirtIdx = 8; bandPal = this._palTeam; bandIdx = 7;
+      pantsPal = this._palBalloon; pantsIdx = 4;
+      shinPal = sleevePal = this._palSkin; shinIdx = sleeveIdx = skinIdx;
+      shoeIdx = 1; shades = 1;
     }
     if (!bandPal) { bandPal = shirtPal; bandIdx = shirtIdx; }
     if (!shinPal) { shinPal = pantsPal; shinIdx = pantsIdx; }
@@ -3950,7 +3978,7 @@ export class CrowdLife {
   _stopFun(x, z, r) {
     for (let i = 0; i < MAX_VIG; i++) {
       const v = this._vigs[i];
-      if (!v.active || v.type >= N_AMBIENT || !V_DROPS_ON_CAUTION[v.type] ) continue;
+      if (!v.active || (v.type !== V_SECURITY_RUN && !V_DROPS_ON_CAUTION[v.type])) continue;
       const dx = v.x - x, dz = v.z - z;
       if (dx * dx + dz * dz < r * r) this._calmDown(v);
     }
@@ -3982,6 +4010,7 @@ export class CrowdLife {
   }
 
   _detachFromVig(a, v) {
+    if (v.type === V_SECURITY_RUN && v.a[1] === a.i) releaseSleeve(a);
     if (v.type === V_VENDOR) {
       this._cancelSale(v);
       this._offCounter(a);
@@ -4206,6 +4235,7 @@ export class CrowdLife {
   // ================================================================ vignette starts
   _startAmbient(type, forced) {
     if (type === V_WAVE) return this._startWave();
+    if (type === V_SCUFFLE && this._vCount[V_SECURITY_RUN]) return -1;
     const mask = V_MASK[type];
     const anc = this._pickAnchor(mask, type === V_BEACHBALL || type === V_HAT || type === V_LATE, forced ? 1e9 : 95, type === V_VENDOR || type === V_SPILL);
     if (!anc) return -1;
@@ -4285,6 +4315,112 @@ export class CrowdLife {
   _faceEachOther(a, b) {
     a.yaw = a.faceYaw = Math.atan2(b.x - a.x, b.z - a.z);
     b.yaw = b.faceYaw = Math.atan2(a.x - b.x, a.z - b.z);
+  }
+
+  _securityQuiet() {
+    return this._subdued || this._alarmed || this._inc.on || this._inc.hurt ||
+      this._quiet.on || this._wreck.active || this._stats.fires || this._fires.some(f => f.active) ||
+      this.hush > 0.1 || this._mourn > 0.02;
+  }
+
+  _startSecurity(forced) {
+    if (this._securityQuiet() || this._vCount[V_SECURITY_RUN] || this._vCount[V_SCUFFLE]) return -1;
+    let slots = 0;
+    for (let i = 0; i < MAX_CROWD && slots < 3; i++) if (!this._actors[i].active) slots++;
+    if (slots < 3) return -1;
+    const anc = this._pickAnchor(K_FAN | K_BANK | K_RAIL, false, forced ? 1e9 : 85);
+    if (!anc || (this._bias && Math.hypot(anc.x - this._biasX, anc.z - this._biasZ) > 20)) return -1;
+    const v = this._allocVig(V_SECURITY_RUN, true);
+    if (!v) return -1;
+    if (!freeConcourse(this, anc, v) || (!forced && this._inView(v.x, v.y + 1, v.z, 50))) return this._abortVig(v);
+    v.anchor = anc;
+    v.yaw = anc.yaw + (this._rand() < 0.5 ? -1 : 1) * Math.PI * 0.5;
+    v.k = this._rand() < 0.28 ? 1 : 0;
+    // Solve the runner first. The grip uses the current shoulder position.
+    const dx = Math.sin(v.yaw), dz = Math.cos(v.yaw);
+    for (let i = 0; i < 3; i++) {
+      const start = i === 0 ? -4.7 : i === 1 ? -6.6 : -7.25;
+      const side = i === 0 ? 0 : i === 1 ? 0.69 : -0.82;
+      const x = v.x + dx * start + dz * side, z = v.z + dz * start - dx * side;
+      const id = this._spawn(i ? R_SECURITY : R_FAN, x, this._ground(x, z, v.y), z, v.yaw, v);
+      if (id < 0) return this._abortVig(v);
+      const a = this._actors[id];
+      a.busy = true;
+      this._setAct(a, A_RUN, true);
+      if (i) { a.lookMode = L_ACTOR; a.lookRef = v.a[0]; }
+      this._securityLeg(v, a, i, false);
+    }
+    this._beginVig(v);
+    this._stats.securityDispatches++;
+    this._runAt = Infinity;
+    return v.i;
+  }
+
+  _securityLeg(v, a, i, walk) {
+    const dx = Math.sin(v.yaw), dz = Math.cos(v.yaw);
+    const side = i === 0 ? 0 : i === 1 ? 0.69 : -0.82;
+    const along = (walk ? 6.9 : 1.15) - (i === 0 ? 0 : i === 1 ? 0.22 : 0.89);
+    const x = v.x + dx * along + dz * side, z = v.z + dz * along - dx * side;
+    this._moveTo(a, x, this._ground(x, z, a.y), z, 0);
+  }
+
+  _tSecurity(v, dt) {
+    const runner = this._A(v, 0), guard = this._A(v, 1), second = this._A(v, 2);
+    let stop = this._securityQuiet();
+    for (let i = 0; i < 3; i++) {
+      const a = this._A(v, i);
+      if (!a || a.taken || a.dodge || a.panicStage) stop = true;
+    }
+    if (v.total >= v.f[1]) {
+      v.f[1] = v.total + 0.14;
+      if (obstructed(this, v)) stop = true;
+    }
+    if (stop) {
+      this._endVignette(v, false);
+      return false;
+    }
+    if (v.phase === 0) {
+      runner.lookRef = guard.i;
+      runner.lookMode = v.t > 0.51 && v.t < 1.17 ? L_ACTOR : L_NONE;
+      followRun(this, v, dt);
+      v.f[0] = clamp((v.t - 1.66) / 0.57, 0, 1);
+      if (v.t > 2.32) {
+        v.phase = 1;
+        arrestStep(runner, false, v.k);
+        arrestStep(guard, true, v.k);
+        this._setAct(runner, A_POSE);
+        this._setAct(guard, A_POSE);
+      }
+    } else if (v.phase === 1) {
+      followRun(this, v, dt);
+      if (v.t > 3.05) {
+        this._setAct(second, A_WALK);
+        second.faceMode = FM_YAW; second.faceYaw = v.yaw + 0.56;
+      }
+      if (v.k) {
+        // A shorter guide starts up sooner. A taller guide stays low long
+        // enough for the runner to get a foot under their weight.
+        const rise = 3.84 + clamp(1.5 * (guard.scale - runner.scale) + guard.y - runner.y, -0.16, 0.15);
+        if (v.t > rise) this._setAct(guard, A_WALK);
+        if (v.t > 3.64) this._setAct(runner, A_WALK);
+      }
+      if (v.t > (v.k ? 4.56 : 3.69)) {
+        v.phase = 2; v.t = 0;
+        for (let i = 0; i < 3; i++) {
+          const a = this._A(v, i);
+          this._setAct(a, A_WALK);
+          a.faceYaw = v.yaw;
+          this._securityLeg(v, a, i, true);
+        }
+      }
+    } else {
+      followRun(this, v, dt);
+      v.f[0] = clamp((6.10 - v.t) / 0.47, 0, 1);
+      guard.lookMode = v.t < 0.64 || v.t > 4.2 && v.t < 5.76 ? L_ACTOR : L_NONE;
+      second.lookMode = v.t < 1.56 || v.t > 3.23 && v.t < 4.34 ? L_ACTOR : L_NONE;
+      if (v.t > 6.15) return true;
+    }
+    return false;
   }
 
   _sScuffle(v) {
@@ -5309,6 +5445,7 @@ export class CrowdLife {
       switch (v.type) {
         case V_BALLOON: done = this._tBalloon(v, dt); break;
         case V_SCUFFLE: done = this._tScuffle(v, dt); break;
+        case V_SECURITY_RUN: done = this._tSecurity(v, dt); break;
         case V_PHOTOG: done = this._tPhotog(v, dt); break;
         case V_PHONES: done = this._tPhones(v, dt); break;
         case V_VENDOR: done = this._tVendor(v); break;
@@ -6242,7 +6379,8 @@ export class CrowdLife {
             if (ox * ox + oz * oz > 81) this._leaveAnchor(a);
           }
         }
-        if (((this._frame + i) & 3) === 0 && !a.taken) this._watchRace(a, dt * 4);
+        const security = this._vCount[V_SECURITY_RUN] && a.vig >= 0 && this._vigs[a.vig].type === V_SECURITY_RUN;
+        if (!security && ((this._frame + i) & 3) === 0 && !a.taken) this._watchRace(a, dt * 4);
         // Nobody is ever drawn where a car is passing at that moment
         a.ghost = attached ? this._actors[a.attachTo].ghost : !a.taken && this._underCar(a.x, a.y, a.z) !== null;
         if (a.dist > 185 || !a.shown || a.ghost) {
@@ -6251,8 +6389,8 @@ export class CrowdLife {
           continue;
         }
         a.lodAcc += dt;
-        if (!a.inView && a.posed && !attached && a.dist > 12) continue;
-        if (a.dist > 70 && a.posed && ((i & 1) !== lodFrame)) continue;
+        if (!a.inView && a.posed && !attached && !security && a.dist > 12) continue;
+        if (a.dist > 70 && a.posed && !security && ((i & 1) !== lodFrame)) continue;
         this._evalPose(a, a.lodAcc);
         a.lodAcc = 0;
         this._rig(a);
@@ -6739,7 +6877,9 @@ export class CrowdLife {
         if (a.lookRef < 0) return false;
         const o = this._actors[a.lookRef];
         if (!o.active) return false;
-        out.set(o.x, o.y + 1.45 * o.scale, o.z);
+        if (a.role === R_SECURITY && o.posed && a.vig >= 0 && this._vigs[a.vig].type === V_SECURITY_RUN) {
+          out.set(o.fr[F_HEAD + 9], o.fr[F_HEAD + 10], o.fr[F_HEAD + 11]);
+        } else out.set(o.x, o.y + 1.45 * o.scale, o.z);
         return true;
       }
       case L_CAM: out.copy(this._camPos); return true;
@@ -7332,6 +7472,16 @@ export class CrowdLife {
         osc[HP] += w * O[3] - G.walk * mix(0.010, 0.09, r); osc[HY] += w * O[4];
       }
     }
+    if (freeArms && a.role === R_FAN && a.vig >= 0 && !a.dodge && !a.panicStage) {
+      const v = this._vigs[a.vig];
+      if (v.type === V_SECURITY_RUN) {
+        // The held arm stops pumping. The free arm still follows the gait.
+        const w = smooth01(v.f[0]);
+        tg[LR] += w * (0.19 - tg[LR]); tg[LA] += w * (0.08 - tg[LA]);
+        tg[LE] += w * (0.45 - tg[LE]); tg[LT] += w * (0.21 - tg[LT]);
+        osc[LR] *= 1 - w; osc[LA] *= 1 - w; osc[LE] *= 1 - w; osc[LT] *= 1 - w;
+      }
+    }
     G.close = a.exact && a.own && !(G.v > 0.4); // small steps only for whoever shifts about, not for whoever walks
     if (a.taken && G.walk > 0) { // who walks in a scene brings legs that already step: the hips go by a standing man, not by a bent knee in the air
       const w = G.walk, l = tg[HL], kl = tg[KL], r = tg[HR], kr = tg[KR]; tg[HL] = mix(l, 0.03, w); tg[KL] = mix(kl, 0.06, w); tg[HR] = mix(r, 0.03, w); tg[KR] = mix(kr, 0.06, w); G.home(tg, HL, KL, HR, KR, HA, BOB); tg[HL] = l; tg[KL] = kl; tg[HR] = r; tg[KR] = kr;
@@ -7801,6 +7951,16 @@ export class CrowdLife {
         const palm = (a.mi * 2 + side) * 4;
         this._palm.array[palm] = -sg * a.cupWrist[2 * side];
         this._palm.array[palm + 1] = (a.cupWrist[4] & (1 << side) ? 0 : 4) + a.cupWrist[2 * side + 1];
+      }
+      if (side && a.role === R_SECURITY && a.vig >= 0 && !a.taken && !a.dodge && !a.panicStage) {
+        const v = this._vigs[a.vig];
+        if (v.type === V_SECURITY_RUN && v.a[1] === a.i) {
+          const fan = this._A(v, 0);
+          if (fan && !fan.zeroed && !fan.dodge && !fan.panicStage && !fan.taken) {
+            holdSleeve(a, F_TORSO, this._bodyArr[M_UARM], fan.mi * 32, v.f[0], this._palm.array,
+                nearStage.current?.closeBody?.(fan.mi), nearStage.current?.closeBody?.(a.mi));
+          }
+        }
       }
       const raise = side === 0 ? P[LR] : P[RR];
       const abd = side === 0 ? P[LA] : P[RA];
