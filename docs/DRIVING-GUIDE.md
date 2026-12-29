@@ -48,7 +48,7 @@ On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automat
 | Action | Key |
 | --- | --- |
 | Next camera | `C` |
-| Pick a camera: chase, cockpit, helmet, T-Cam, bumper, trackside, rear wing | `1` to `7` |
+| Choose chase, cockpit, helmet, T-Cam, bumper, trackside, rear wing or drone | `1` to `8` |
 | Look left, right, back | `[` `]` `B` |
 | Mirror at the top | `V` |
 | Racing line | `Shift+V` |
@@ -205,7 +205,11 @@ Turn your phone sideways for a wider view or keep it upright. Your left thumb st
 
 ## Drive in the wet
 
-Choose **Practice → Surface → Wet**. This loads the page again and disarms force feedback. Wet laps have separate records, sectors and ghosts. The referee's circuit is always dry.
+In **Race** or **Time trial**, choose **Weather** at the bottom of the grid to switch between **Dry** and **Wet**. For a race in rain, wait for the grid to reload, then choose **Start race** or **Start qualifying**. In **Practice**, choose **Weather → Wet**.
+
+Changing weather reloads the circuit and disarms force feedback. Restarting or refreshing keeps your weather. A fresh visit to the home page starts dry. **Light** changes the time of day on a dry track.
+
+Wet laps have separate records, sectors and ghosts. Wet races earn no season points. For season points, **Online** or **Ranked**, choose **Dry**. Turn **Ranked** off before choosing rain in Time trial.
 
 Brake earlier in rain. The polished line, white edge paint, kerbs and standing water reduce grip by different amounts at each contact patch. The rain guide uses an earlier braking point. The water pattern is fixed during a session. See [surface equations and limits](ROAD-SURFACE.md#7-wet-practice) and [tire dynamics](TIRE-MODEL.md).
 
@@ -335,6 +339,8 @@ The camera changes the perspective, from the exhaust in chase view to the intake
 
 ## Photograph a lap
 
+Press `8` or cycle the camera to **Drone** for a low aerial view in a live session or replay. Use `Tab` and `Shift+Tab` to follow different drivers in a field. Camera lock keeps the horizon level. In live races the dash stays with your car and shows **YOU** when the camera follows a rival. Replay telemetry follows the selected car.
+
 In a replay, cycle `C` to **Trackside** for automatically changing viewpoints. Press `H` for an unobstructed view. Press it again or tap the scene to bring the controls back.
 
 Choose **Photo** or press `P` to pause on a frame.
@@ -357,7 +363,7 @@ With picture effects, exports up to nine megapixels average eight subpixel views
 
 The cockpit shares a rear camera across the wing mirrors and the virtual mirror, including on narrow screens. Press V to toggle the virtual mirror. The camera updates less often under load and stops when all three mirrors are out of view. The front halo post is hidden by default for a clear single-screen view. Tire bulge and shear are visual estimates driven by the simulated load and slip.
 
-Generated circuits carry their own fictional name. Older track files get a stable one from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Weather and the added perimeter fencing are visual effects, except that wet practice also reduces grip.
+Generated circuits carry their own fictional name. Older track files get a stable one from the circuit hash. The map, length and sector boundaries come from the track file. Turn counts, braking boards and visible rubber buildup use curvature estimates. Light and the added perimeter fencing are visual effects. Choosing wet weather also reduces grip.
 
 | Driver's view in the rain | Floodlit straight at night |
 | --- | --- |

@@ -118,7 +118,7 @@
   #flagErs.ers-bal { color: #8ad8ff; background: rgba(56, 180, 255, 0.14); border-color: rgba(56, 180, 255, 0.45); opacity: 0.92; }
 
   /* Clickable TV Focus target highlight on #raceTower */
-  body[data-cam=tv] #raceTower li { cursor: pointer; }
+  body:is([data-cam=tv],[data-cam=drone]) #raceTower li { cursor: pointer; }
   #raceTower li.tv-focus { outline: 1px solid #38e8ff; background: rgba(56, 232, 255, 0.14); border-radius: 3px; }
 
   /* Cars around you (F2, docked top-right below #quickBar) */
@@ -983,7 +983,12 @@ body[data-cam="chase"] #proxRadar {
 #options:has(#btnSurface:not([hidden])) { width:min(70%,1120px) }
 #options:has(#btnSurface:not([hidden])) button { gap:clamp(8px,1vw,17px); padding-right:0 }
 #options:has(#btnSurface:not([hidden])) button+button { padding-left:1.5vw }
-#options #btnSurface[hidden], #contactForces[hidden] { display:none }
+#options #btnSurface[hidden], body.practice-page #options #btnSurface, #contactForces[hidden] { display:none }
+#btnSurface[aria-disabled="true"] .arrow { visibility:hidden }
+#options:has(#btnSurface:not([hidden])) :is(#envTag,#camTag) { white-space:normal; line-height:1.1 }
+@media (max-width:1400px) {
+  #options:has(#btnRanked:not([hidden])) .arrow { display:none }
+}
 #options #btnLight:disabled { opacity:.9 }
 #btnLight:disabled .arrow { visibility:hidden }
 
@@ -1780,7 +1785,7 @@ body:not(.ai-race-active) :is(#orderSwitch,#quickGaps,label[for=quickGaps]) { di
 
 /* Only TV uses the rows as camera targets. Let a thumb steer through the clocks
    and both lists. The header button remains a separate target above the pad. */
-body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #raceTower { pointer-events:none }
+body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv],[data-cam=drone]) #raceTower { pointer-events:none }
 @media (pointer:coarse) {
   .rtHead { gap:3px }
   #orderSwitch { min-width:calc(44px/var(--hud,1)); min-height:calc(44px/var(--hud,1)); margin-block:calc(11px - 22px/var(--hud,1)) }
@@ -1789,7 +1794,7 @@ body.touch-pad :is(#timing,#relativeBox), body.touch-pad:not([data-cam=tv]) #rac
   #relList li { grid-template-columns:18px 3px 30px 1fr 15px }
 }
 @media (pointer:coarse) and (max-height:740px), (pointer:coarse) and (max-width:599px), (max-height:500px) {
-  body.ai-race-active:not([data-cam=tv]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
+  body.ai-race-active:not([data-cam=tv],[data-cam=drone]) :is(#rtList,#relList) li:not(.you,:has(+ .you),.you + li) { display:none }
 }
 
 #comparison { text-align:center }
@@ -1949,6 +1954,8 @@ body:not(.ai-race-active):not(.onlineRace) :is(#proxRadar,#flankAlerts), #compar
 #gear { font-size:54px; line-height:.95 }
 #speed { font-size:46px; line-height:1 }
 .unit { font-size:13px }
+.speedUnitStack { position:relative }
+#myDash { position:absolute; bottom:100%; right:0; font:700 11px/1 var(--mono); text-transform:uppercase; color:var(--accent) }
 #gearLine { display:flex; align-items:center; justify-content:space-between; gap:8px; height:20px; margin-bottom:2px }
 #revRow { margin:0; letter-spacing:.03em; text-transform:none; font-weight:600 }
 #revs { display:none }
@@ -2121,7 +2128,7 @@ body:has(#howDrive.big:not([hidden])) #countdown.launch:not(.go) { visibility:hi
   .rtHead { border:0; padding:0 }
   .ai-race-active .rtHead::after { content:attr(data-gaps); font-size:12px; font-weight:700; color:#b4c2d4 }
   body:not(.ai-race-active) #rtList, #race:has(#startGantryWrap:not(.faded) #startGantry:not(.is-hidden)) :is(#rtList,#relList) { display:none }
-  body.ai-race-active:not([data-cam=tv]) #rtList li:has(+ .you:not(:last-child)), #relList li.you { display:none }
+  body.ai-race-active:not([data-cam=tv],[data-cam=drone]) #rtList li:has(+ .you:not(:last-child)), #relList li.you { display:none }
   #launchPill { font-size:12px; padding-inline:12px } #launchPill.penalty #lpSplit { display:none }
   #map, .ai-race-active #map { width:92px; height:92px }
   #cornerCue, body:not(.ai-race-active) :is(#comparison:has(#delta:not(:empty)),#cornerCue) { min-width:230px } #cornerCue { padding-block:4px }
@@ -2467,6 +2474,7 @@ nav button { white-space:nowrap }
 h1 { font-size:min(5.7vw,11vh) }
 .tools { gap:clamp(4px,.6vw,12px) }
 .tools button { min-width:42px; height:42px }
+#musicHint { position:absolute; top:100%; right:var(--edge); padding:0 4px; border-radius:0 0 3px 3px; background:#0c1524e8; color:var(--accent); white-space:nowrap; font-size:12px; line-height:15px; font-weight:600; pointer-events:none }
 #nameWrap { margin-right:6px; height:42px; padding:0 12px; border:var(--rule); border-radius:4px; background:#0c1524a8 }
 #nameWrap:focus-within { border-color:var(--accent) }
 #name { width:128px }
@@ -2534,7 +2542,8 @@ body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
    Otherwise a fixed footer button can be closer than the next race setting. */
 body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
 @media (min-width:821px) and (min-height:561px) and (max-height:799px) and (pointer:fine) {
-  body.ai-race-mode #event { width:min(536px,50vw); margin-left:-4px; padding:4px 8px 8px 4px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+  #event { margin-left:-4px; padding:4px 8px 8px 4px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+  body.ai-race-mode #event { width:min(536px,50vw) }
   body.ai-race-mode #event :is(#raceConfig,#liveryPicker,#paintRow) { width:100%; max-width:none }
   body.ai-race-mode #today { display:none }
   body.ai-race-mode #howTo { max-width:39vw; gap:6px 14px }
@@ -2663,6 +2672,7 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   #trackName, body.ai-race-mode h1 { font-size:min(12.5vw,60px) }
   body:not(.ai-race-mode) #today #layout { position:static; width:24vw; height:150px } #today { align-items:flex-start; margin:12px 0 } #briefing { flex:1; width:auto; min-width:0; background:#0a1322e0 } #ladder li { min-height:29px }
   footer { flex-direction:column-reverse; justify-content:center; gap:6px } #options, #drive { width:100% } #options { flex:none } #drive { height:54px; padding:0 8% }
+  #options:has(#btnSurface:not([hidden])) { width:100%; flex:none }
   #options button + button { padding-left:6px }
   #vehicle { left:auto; right:var(--edge) }
   #howTo { left:var(--edge); right:var(--edge); max-width:none }
@@ -2699,7 +2709,7 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 }
 @media (max-width:420px) {
   nav button { font-size:15px } #name { width:82px } .tools { gap:4px } #options b { font-size:14px }
-  #options #envTag, #options #camTag { white-space:normal; line-height:1.05 }
+  #options #envTag, #options #camTag, #options #surfaceTag { white-space:normal; line-height:1.05 }
   #ladder .medalWord { display:none }
 }
 @media (max-width:375px) {
@@ -2709,8 +2719,8 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
   #name { width:68px }
   nav { gap:0 }
   nav button { font-size:14px; padding:0 3px }
-  #options button { padding-inline:2px!important }
-  #options span { font-size:11px }
+  #options button, #options:has(#btnSurface:not([hidden])) button { padding-inline:1px!important }
+  #options span { font-size:11px; letter-spacing:0 }
   #options b { font-size:13px }
   #briefing { padding-inline:9px }
   #today { gap:10px }

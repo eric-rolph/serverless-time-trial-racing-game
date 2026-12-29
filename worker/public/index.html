@@ -130,6 +130,7 @@
       <button id="driverBtn" type="button" title="Your driver page" aria-label="Your driver page"><svg class="icon"><use href="#driver"/></svg></button>
       <button id="btnKeys" type="button" title="Keys and rules (F1)" aria-label="Keys and rules"><svg class="icon"><use href="#keycaps"/></svg></button>
       <button id="mute" aria-label="Mute sound" aria-pressed="false" title="Sound (M)"><svg class="icon"><use id="speaker" href="#sound"/></svg></button>
+      <span id="musicHint" hidden>Tap or press Tab for music</span>
       <button id="btnSetup" title="Driver setup (I)" aria-label="Driver setup"><svg class="icon"><use href="#tune"/></svg><span>Setup</span></button>
     </div>
   </header>
@@ -279,7 +280,7 @@
       <button type="button" id="pcGuide"><svg class="icon"><use href="#eye-open"/></svg><b>Watch the guide</b><small>See the line and the braking points</small></button>
       <button type="button" id="pcTurn"><svg class="icon"><use href="#again-icon"/></svg><b>Practise a turn</b><small id="pcTurnNote">One turn, again and again</small></button>
       <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Save a point and retry your approach</small></button>
-      <div id="pcSurface" role="group" aria-label="Surface"><span><b>Surface</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
+      <div id="pcSurface" role="group" aria-label="Weather"><span><b>Weather</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
       <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>Past circuits</b><small id="pcPastNote">Drive circuits that are over</small></button>
       <button type="button" id="pcSetup" aria-haspopup="dialog" aria-controls="config"><svg class="icon"><use href="#tune"/></svg><b>Setup test</b><small>Try roll bars and differential</small></button>
     </div>
@@ -315,9 +316,9 @@
   <footer>
     <div id="options">
       <button type="button" id="btnRanked" role="switch" aria-label="Ranked time trial" aria-checked="false" title="Have the referee check your lap for the standings" hidden><span>Ranked<b id="rankTag">Off</b></span></button>
-      <button id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Surface<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button type="button" id="btnSurface" hidden aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C10 5 5 10 5 14a7 7 0 1 0 14 0c0-4-5-9-7-12ZM8 14a4 4 0 0 0 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Weather<b id="surfaceTag">Dry</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnLight" title="Lighting (L)"><svg class="icon"><use href="#sun"/></svg><span>Light<b id="envTag">Golden hour</b></span><svg class="arrow"><use href="#next"/></svg></button>
-      <button id="btnCam" title="Camera (C)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
+      <button id="btnCam" title="Camera (C) · Drone (8)"><svg class="icon"><use href="#lens"/></svg><span>Camera<b id="camTag">Chase</b></span><svg class="arrow"><use href="#next"/></svg></button>
       <button id="btnShift" title="Gearbox (G)"><svg class="icon"><use href="#trans"/></svg><span>Gearbox<b id="gearTag">Automatic</b></span><svg class="arrow"><use href="#next"/></svg></button>
     </div>
     <button class="primary" id="drive" disabled>Drive<svg class="icon"><use href="#return"/></svg></button>
@@ -442,7 +443,7 @@
   </div>
   <div class="dock" id="dockTR">
     <div id="quickBar" class="hud">
-      <button id="raceCam" aria-label="Change camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg></button>
+      <button id="raceCam" aria-label="Change camera" title="Change camera (C) · Drone (8)"><svg class="icon"><use href="#lens"/></svg></button>
       <button id="restart" aria-label="Restart lap" title="Restart lap (R)"><svg class="icon"><use href="#again-icon"/></svg><kbd>R</kbd></button>
       <button id="pause" aria-label="Menu" title="Menu (Esc)"><svg class="icon"><use href="#menu-icon"/></svg><kbd>Esc</kbd></button>
     </div>
@@ -539,7 +540,7 @@
           <path id="hudArcDrs" class="arcDrs" d="M 166 11 A 126 126 0 0 1 190 21" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
         </svg>
         <div id="rpmBar"><span id="rpmLaunchZone" aria-hidden="true"></span><span id="rpmFill"><i class="z-green"></i><i class="z-amber"></i><i class="z-red"></i><i class="z-cyan"></i></span><span id="rpmTick"></span></div>
-        <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="unit">km/h</span></div>
+        <div id="speedRow"><span id="gear"></span><span id="speed">0</span><span class="speedUnitStack"><span id="myDash" hidden>You</span><span class="unit">km/h</span></span></div>
         <div id="gearLine">
           <div id="revRow"><span id="shiftMode"></span><span id="revs"></span></div>
           <div id="assistFlags">
@@ -645,7 +646,7 @@
         <button id="reviewFocus" hidden title="Cycle focus car (Tab)">Auto Cam</button>
         <button id="reviewDirector" aria-pressed="true" title="Switch between trackside and onboard cameras">Director</button>
         <select id="reviewTurn" aria-label="Jump to corner"></select>
-        <button id="reviewCamera" aria-label="Change replay camera" title="Change camera (C)"><svg class="icon"><use href="#lens"/></svg><span></span></button>
+        <button id="reviewCamera" aria-label="Change replay camera" title="Change camera (C) · Drone (8)"><svg class="icon"><use href="#lens"/></svg><span></span></button>
       </div>
     </div>
     <div id="scrub">
@@ -1021,8 +1022,9 @@
           <summary>Music credits</summary>
           <dl>
             <div><dt>Opening and results</dt><dd>Last Turn Home</dd></div>
-            <div><dt>Menu and setup</dt><dd>Rolling Start</dd></div>
-            <div><dt>TV replay</dt><dd>Taillights at Noon</dd></div>
+            <div><dt>Dry menu and setup</dt><dd>Rolling Start</dd></div>
+            <div><dt>Dry TV replay</dt><dd>Taillights at Noon</dd></div>
+            <div><dt>Wet menu and TV replay</dt><dd>Rain on the Chicane</dd></div>
             <div><dt>Credits</dt><dd>Lost in the Motion</dd></div>
           </dl>
           <div class="creditControls">
@@ -1124,7 +1126,7 @@
     <section><h3>Race</h3>
       <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="pitRequest"></kbd></span>Request pit stop</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd>N</kbd></span>Page on the wheel display</p></section>
     <section><h3>Camera</h3>
-      <p><span><kbd data-action="camera"></kbd> <kbd>1</kbd>–<kbd>7</kbd></span>Change camera</p><p><span><kbd>Tab</kbd></span>Next car on TV</p><p><span><kbd>[</kbd> <kbd>]</kbd></span>Look left, right</p><p><span><kbd data-action="lookBack"></kbd></span>Look back</p><p><span><kbd>V</kbd></span>Mirror at the top</p><p><span><kbd>H</kbd></span>Halo in the cockpit</p><p><span><kbd>O</kbd></span>Clear the visor</p></section>
+      <p><span><kbd data-action="camera"></kbd> <kbd>1</kbd>–<kbd>8</kbd></span>Camera · 8 for Drone</p><p><span><kbd>Tab</kbd></span>Next car on TV or Drone</p><p><span><kbd>[</kbd> <kbd>]</kbd></span>Look left, right</p><p><span><kbd data-action="lookBack"></kbd></span>Look back</p><p><span><kbd>V</kbd></span>Mirror at the top</p><p><span><kbd>H</kbd></span>Halo in the cockpit</p><p><span><kbd>O</kbd></span>Clear the visor</p></section>
     <section><h3>Other</h3>
       <p><span><kbd>Shift+V</kbd></span>Racing line</p><p><span><kbd>T</kbd></span>Pedal and tyre traces</p><p><span><kbd>U</kbd></span>Display layout</p><p><span><kbd>L</kbd></span>Light</p><p><span><kbd>M</kbd></span>Sound</p><p><span><kbd>I</kbd></span>Setup</p><p><span><kbd>F1</kbd></span>This page</p></section>
     <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS active aero · LS handbrake · Y camera · D-pad ↓ pit limiter · R-Stick ↑ request stop · View restart</p>

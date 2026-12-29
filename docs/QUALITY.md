@@ -54,6 +54,19 @@ For fresh 1920 × 1080 Club solo captures using automatic graphics and the defau
 
 The checker recomputes totals from the saved report and companion. It includes repeat responses and excludes synthetic `/house/` replies. A transfer counts only once its reported timestamps all fall on or before the tick. Inverted clocks spanning that tick prevent a pass. A pending request, unmatched response, failed resource, compressed data, invalid lap or incompatible profile also prevents a pass. With `--check`, exit status 1 indicates a miss or incomplete capture and 2 indicates unreadable or malformed input. Keep the full-run bytes and timestamps for deferred banks. This check leaves deployed transfer sizes, streaming stalls and time-to-drive limits open.
 
+### Weather, sound and camera playtests
+
+Match a recording to its build, session, inputs, saved settings and clock. Preserve the original symptom and timestamp. Listen separately when a test clip is silent. For a comparison, hide the mix names, match listening levels and log the preferences before revealing the versions. Use the untouched signals for level measurements.
+
+| Symptom to reproduce | What to check | Repeat under pressure |
+| --- | --- | --- |
+| Rain is missing | Start from a fresh public grid. Enable Ranked and check the dry-only explanation. Disable it and choose wet weather. The trial must be unranked and use wet tyres. | Choose four cars, five laps and qualifying. Switch back to dry and then wet, start, restart, and check player and rivals. Check the button at 320 px and on a short desktop. |
+| Music never starts | In a new tab, check the saved mix and the interaction hint. After the first key or tap, check the requested score file, the audio context and the signal. | On a wet reload, expect *Rain on the Chicane*. Try mute, a saved zero music level, the last light, live driving, technical review and a serious incident. Each should silence music. |
+| A balloon looks pointed or flies at night | Inspect the crown edge-on. Switch between daylight and night and inspect the same part of the sky. | Reload a saved night, then try the circuit clock at night, rain and the low preset. The envelope and burner should both be absent. |
+| The camera loses a driver | Select Drone with **8**. Use **Tab** or a race tower row to follow a rival. Inspect the line crossing frame by frame and check the driver at the first bend. | Leave your car on the grid. Its dash should show **YOU** and the parked engine should recede as the camera follows the other car. Check a return cut, a saved binding on **8**, the mirror, portrait framing and replay. |
+
+For handling reports, repeat matched speed windows with assistance disabled and include a surface transition or a wheel near a grip boundary. Report actual pedal pressure, wheel loads, slip, tyre state, timing and rejected runs. Use ratios from comparable real conditions when available. A driver's estimate or a different car can suggest a check without establishing a tuning target.
+
 ## What ran on the available PC
 
 Ryzen 7 9800X3D, RTX 5090, Windows, headless Chrome with hardware acceleration requested. Fresh browser contexts on a shared PC. The job queue reserved these benchmark windows exclusively among queued jobs. Other processes could still compete for resources. The intended GTX 1080 and older Intel CPU remain untested.

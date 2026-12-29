@@ -74,6 +74,7 @@ import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
 import { setupSound } from "./sound-setup.js";
 import { SessionScore } from "./session-score.js";
+import { weatherChoice, weatherLink, weatherPage } from "./session-weather.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { TAILPIPE } from "./car-size.js";
 import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
@@ -83,6 +84,7 @@ import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
+import { DroneCamera, courseDrones } from "./broadcast-drone.js";
 import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
 import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
@@ -321,6 +323,8 @@ const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroA
   { prepare: early?.scenery, plannedLayout }));
 if (early) performance.mark("startup:early-programs", { detail: renderer.info.programs.length });
 scene.add(ambience);
+const drones = courseDrones(track), aerial = new DroneCamera(track);
+scene.add(drones.root);
 track.resetTrackEvolution?.();
 const raceDayWorldGroup = ambience.children.find(
   (c) => c?.userData?.getPitCornerWorldPos || c?.userData?.updatePitCrewState,
@@ -2102,6 +2106,12 @@ const _radioQueryCtx = {
 
 // Event-Scored Broadcast Director Focus Target state (AI Race TV + Multi-Car Race Replay)
 let tvManualFocusIdx = null; // null = Auto-Director, -1 = Player, 0..N-1 = AI rival index
+// Default to the driver in the live aerial view. An explicit tower pick or
+// Tab press persists between cameras, whereas this default belongs to Drone.
+let dronePlayerDefault = false;
+function followsField(mode) {
+  return mode === "tv" || mode === "drone";
+}
 let tvFocusIdx = -1;
 let tvFocusHoldSec = 0;
 let tvPrevFocusStation = -1;
@@ -2269,6 +2279,9 @@ let raceSettings = (() => {
   } catch {}
   return { ...DEFAULT_RACE_SETTINGS };
 })();
+// A weather link returns to the selected grid even if browser storage is unavailable.
+const returnPage = weatherPage(asked);
+if (returnPage) raceSettings.sessionMode = returnPage === "race" ? "ai_race" : "trial";
 const saveRaceSettings = () => storageSet("sttr-race-settings", JSON.stringify(raceSettings));
 
 // The pause selector also works with the controller's normal menu navigation.
@@ -3011,9 +3024,9 @@ function renderRaceTower(force = false) {
     }
   }
 
-  const activeFocusId = (cameraMode === "tv" && showRace && tvFocusIdx >= 0 && aiRace.cars[tvFocusIdx])
+  const activeFocusId = (followsField(cameraMode) && showRace && tvFocusIdx >= 0 && aiRace.cars[tvFocusIdx])
     ? aiRace.cars[tvFocusIdx].profile?.id
-    : (cameraMode === "tv" && showRace && tvFocusIdx === -1 && tvManualFocusIdx === -1 ? "__player__" : null);
+    : (followsField(cameraMode) && showRace && tvFocusIdx === -1 && tvManualFocusIdx === -1 ? "__player__" : null);
   const startGridSlot = (aiRace.playerGridSlot ?? 0) + 1;
   let orderChanged = rtListEl.children.length !== rows.length;
   for (let i = 0; i < rows.length; i++) {
@@ -3134,13 +3147,14 @@ function renderRaceTower(force = false) {
 // Click any #raceTower row to focus that car in TV Broadcast mode (clicking again returns to Auto-Director)
 rtListEl?.addEventListener("click", (e) => {
   const li = e.target.closest("li[data-key]");
-  if (!li || !isLiveAiRace() || cameraMode !== "tv") return;
+  if (!li || !isLiveAiRace() || !followsField(cameraMode)) return;
   const key = li.dataset.key;
   let targetIdx = -1;
   if (key !== "__player__") {
     targetIdx = aiRace.cars.findIndex((c) => c.profile?.id === key || `${c.profile?.code}_${c.hexCss}` === key);
     if (targetIdx < 0 || !tvVisible(aiRace.cars[targetIdx])) return;
   }
+  dronePlayerDefault = false;
   if (tvManualFocusIdx === targetIdx) {
     tvManualFocusIdx = null;
     snapCamera = snapLens = true;
@@ -3151,7 +3165,7 @@ rtListEl?.addEventListener("click", (e) => {
     tvFocusHoldSec = 0;
     snapCamera = snapLens = true;
     const code = targetIdx === -1 ? "YOU" : (aiRace.cars[targetIdx]?.profile?.code || `CAR ${targetIdx + 1}`);
-    setStatus(`TV camera on ${code}`);
+    if (tvCamPillEl?.hidden) setStatus(`${cameraMode === "drone" ? "Drone" : "TV"} camera on ${code}`);
   }
   renderRaceTower(true);
 });
@@ -3192,7 +3206,7 @@ function wantsVirtualMirror() {
   // The TV director may be following someone else. Never show the player's
   // rear camera over a spectator, recovery, photo or replay shot.
   return virtualMirrorOn && started && !photo.active && !viewer && !raceReplayViewer &&
-    !carGivenUp && !_hurtShown && cameraMode !== "tv" && hudMode !== "broadcast";
+    !carGivenUp && !_hurtShown && !followsField(cameraMode) && hudMode !== "broadcast";
 }
 function syncVirtualMirrorVisibility() {
   const show = wantsVirtualMirror();
@@ -3649,6 +3663,7 @@ function cycleBroadcastFocus(dir = 1) {
   for (let n = 0; n < totalStates && nextPos > 0 && gone(nextPos - 2); n++) {
     nextPos = (nextPos + dir + totalStates) % totalStates;
   }
+  dronePlayerDefault = false;
   tvManualFocusIdx = nextPos === 0 ? null : (nextPos - 2);
   // Only the local player model has a full eye rig. A change to a rival or
   // the director should select and label an actual camera for that model.
@@ -3666,7 +3681,7 @@ function cycleBroadcastFocus(dir = 1) {
     label = rMeta?.code || rc?.code || rc?.profile?.code || `CAR ${tvManualFocusIdx + 1}`;
   }
   if (reviewFocusEl) reviewFocusEl.textContent = tvManualFocusIdx === null ? "Auto Cam" : `Cam: ${label}`;
-  setStatus(`Camera on ${label}`);
+  if (tvManualFocusIdx === null || tvCamPillEl?.hidden) setStatus(`Camera on ${label}`);
   if (!raceReplayViewer && isLiveAiRace()) renderRaceTower(true);
   return tvManualFocusIdx;
 }
@@ -4419,8 +4434,8 @@ let countdownHideTimer = 0; // pending auto-hide for the #countdown overlay
 let countdownLitN = 0; // last start-gantry pod count beeped (0 = none yet this run)
 let gantryFadedForLap = false; // simulation-time guard so start gantry & LIGHTS OUT always fade cleanly
 // Camera seats (APEX "pick your seat"): C cycles chase → cockpit → helmet → tcam → bumper → TV → rear wing.
-const CAMERA_SEATS = ["chase", "cockpit", "helmet", "tcam", "bumper", "tv", "rearwing"];
-const CAMERA_LABELS = { chase: "Chase", cockpit: "Cockpit", helmet: "Helmet", tcam: "T-Cam", bumper: "Bumper", tv: "Trackside", rearwing: "Rear Wing" };
+const CAMERA_SEATS = ["chase", "cockpit", "helmet", "tcam", "bumper", "tv", "rearwing", "drone"];
+const CAMERA_LABELS = { chase: "Chase", cockpit: "Cockpit", helmet: "Helmet", tcam: "T-Cam", bumper: "Bumper", tv: "Trackside", rearwing: "Rear Wing", drone: "Drone" };
 let cameraMode = "chase";
 document.body.dataset.cam = cameraMode;
 let snapCamera = true;
@@ -4740,7 +4755,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     relativeBoxEl.hidden = !showRel;
     document.body.classList.toggle("rel-open", showRel);
   }
-  tvManualFocusIdx = null;
+  dronePlayerDefault = cameraMode === "drone";
+  tvManualFocusIdx = dronePlayerDefault ? -1 : null;
   tvFocusIdx = -1;
   tvFocusHoldSec = 0;
   tvPrevFocusStation = -1;
@@ -5094,7 +5110,7 @@ let loadingGhost = false;
 let hold = false;
 let graphicsLost = false;
 const running = () => !hold && !loadingGhost;
-const speedUnit = document.querySelector(".unit");
+const speedUnit = document.querySelector(".unit"), myDashEl = $("myDash");
 let syncArmedBoardRow = null;
 function syncOptions() {
   $("envTag").textContent = lighting.override === "today" ? lighting.mood.name : lightNames[lighting.override ?? "auto"];
@@ -5113,6 +5129,11 @@ function syncOptions() {
   const isAiTab = raceSettings.sessionMode === "ai_race" && $("board").hidden;
   document.body.classList.toggle("ai-race-mode", isAiTab && $("board").hidden);
   if ($("raceConfig")) $("raceConfig").hidden = !isAiTab;
+  const choice = weatherChoice({ wet, race: isAiTab, rankSelected, board: !$("board").hidden });
+  $("surfaceTag").textContent = choice.label;
+  $("btnSurface").title = choice.title;
+  $("btnSurface").setAttribute("aria-description", choice.title);
+  $("btnSurface").setAttribute("aria-disabled", String(!!choice.reason));
   if ($("drive")) {
     $("btnRanked").hidden = !ranked || rotation.changed || isAiTab;
     $("drive").childNodes[0].nodeValue = !isAiTab
@@ -5248,7 +5269,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   raceReport.reset();
   resetRaceWorld();
   track.resetTrackEvolution?.();
-  tvManualFocusIdx = null;
+  dronePlayerDefault = cameraMode === "drone";
+  tvManualFocusIdx = dronePlayerDefault ? -1 : null;
   tvFocusIdx = -1;
   tvFocusHoldSec = 0;
   tvPrevFocusStation = -1;
@@ -5304,6 +5326,16 @@ function selectCamera(seat) {
     setStatus(`${CAMERA_LABELS[seat]} camera after the restart. ${pressReset()} to start again`);
     return;
   }
+  if (!viewer && !raceReplayViewer) {
+    if (dronePlayerDefault && seat !== "drone") {
+      tvManualFocusIdx = null;
+      dronePlayerDefault = false;
+    }
+    if (seat === "drone" && !followsField(cameraMode) && tvManualFocusIdx === null) {
+      dronePlayerDefault = true;
+      tvManualFocusIdx = tvFocusIdx = -1;
+    }
+  }
   cameraMode = seat;
   document.body.dataset.cam = cameraMode;
   if (!viewer && !raceReplayViewer) storageSet("sttr-seat", cameraMode);
@@ -5328,7 +5360,7 @@ function cycleLight() {
   if (started) setStatus("Lighting · " + $("envTag").textContent);
 }
 const toggleSound = setupSound(audio, () => cameraMode, syncOptions, {
-  score,
+  score, wet,
   radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "full",
   silence: (silent) => engineer.setMuted(silent),
   radio(mode, speaks, writes) {
@@ -5373,7 +5405,7 @@ function syncFfbHighRatePump() {
 }
 function syncSoundScene(scene = soundScene(), isFinish = false) {
   const cinema = scene === "replay" && audio.replayMusic &&
-    score.cinematic(raceReplayViewer, cameraMode === "tv", tvDirectorMode && tvManualFocusIdx === null);
+    score.cinematic(raceReplayViewer, followsField(cameraMode), tvDirectorMode && tvManualFocusIdx === null);
   const countingDown = countdownMs > 0 || countInTimer !== 0;
   let cue = score.cue(scene, after, rescue?.medical, carGivenUp, countingDown, isFinish, cinema);
   if (!started && (cue === "menu" || cue === "pause")) {
@@ -6033,7 +6065,7 @@ addEventListener("keydown", e => {
     if (e.code === "Tab") { e.preventDefault(); return cycleBroadcastFocus(e.shiftKey ? -1 : 1); }
     if (e.code === "KeyH") return toggleView();
     if (e.code === "KeyC") return cycleCamera();
-    if (e.code >= "Digit1" && e.code <= "Digit7") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
+    if (e.code >= "Digit1" && e.code <= "Digit8") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
     if (e.code === "KeyL") return cycleLight();
     if (e.code === "KeyM") return mute();
     if (e.code === "ArrowLeft" || e.code === "ArrowRight") {
@@ -6062,7 +6094,7 @@ addEventListener("keydown", e => {
     if (e.code === "KeyG") { e.preventDefault(); return toggleReplayGhost(); }
     if (e.code === "KeyN") return cycleMfdPage();
     if (e.code === "KeyC") return cycleCamera();
-    if (e.code >= "Digit1" && e.code <= "Digit7") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
+    if (e.code >= "Digit1" && e.code <= "Digit8") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
     if (e.code === "KeyL") return cycleLight();
     if (e.code === "KeyM") return mute();
     return controls.key(e);
@@ -6084,7 +6116,7 @@ addEventListener("keydown", e => {
     else boardView(false);
     return;
   }
-  if (e.code === "Tab" && started && cameraMode === "tv" && liveTvRivals()?.length) {
+  if (e.code === "Tab" && started && followsField(cameraMode) && liveTvRivals()?.length) {
     e.preventDefault();
     return cycleBroadcastFocus(e.shiftKey ? -1 : 1);
   }
@@ -6115,7 +6147,7 @@ addEventListener("keydown", e => {
   if (started && e.code === "Space" && e.target.closest?.("button")) e.preventDefault();
   if (page === "KeyI") return showSetup();
   if (act === "camera") return cycleCamera();
-  if (e.code >= "Digit1" && e.code <= "Digit7") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
+  if (!act && e.code >= "Digit1" && e.code <= "Digit8") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
   if (page === "KeyM") return mute();
   if (page === "KeyL") return cycleLight();
   if (page === "KeyT") return toggleTelemetry();
@@ -6171,19 +6203,24 @@ document.body.dataset.cam = cameraMode;
 const light = storageGet("sttr-condition");
 if (wet) lighting.override = "wet";
 else if (light !== "wet" && Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
-if (practice && sim.e.sim_set_wetness) {
-  $("btnSurface").hidden = false;
-  $("btnSurface").setAttribute("aria-pressed", String(wet));
-  $("surfaceTag").textContent = wet ? "Wet" : "Dry";
-  $("btnSurface").title = wet ? "Switch to dry practice" : "Switch to wet practice with reduced grip";
-  $("btnSurface").onclick = () => {
-    const url = new URL(location.href);
-    if (wet) url.searchParams.delete("surface");
-    else url.searchParams.set("surface", "wet");
-    location.assign(url);
+function changeWeather(rain, page) {
+  location.assign(weatherLink(location.href, page, rain));
+}
+if (sim.e.sim_set_wetness) {
+  const surface = $("btnSurface");
+  // The grid also samples the pedals. Let Space activate a focused weather
+  // or Ranked button before the window treats it as a handbrake press.
+  for (const button of [surface, $("btnRanked")]) {
+    button.addEventListener("keydown", e => { if (!started && e.code === "Space") e.stopPropagation(); });
+  }
+  surface.hidden = false;
+  surface.setAttribute("aria-pressed", String(wet));
+  surface.onclick = () => {
+    if (surface.getAttribute("aria-disabled") === "true") return setStatus(surface.title);
+    changeWeather(!wet, raceSettings.sessionMode === "ai_race" ? "race" : "trial");
   };
   $("btnLight").disabled = wet;
-  $("btnLight").title = wet ? "Rain stays on throughout wet practice" : "Cycle lighting (L)";
+  $("btnLight").title = wet ? "Choose dry weather to change the light" : "Cycle lighting (L)";
   $("conditionNote").textContent = wet ? "Wet surface" : "";
 }
 const guide = describeTrack(track, trackHash, practice);
@@ -6191,6 +6228,8 @@ const sessionContext = [...$("trackName").children].map(node => node.textContent
   "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
 const aids = guide.turns.length > 0;
 if (pastCircuit) $("series").textContent = "Past circuit, not ranked";
+else if (wet) $("series").textContent = "Rain · unranked · no season points";
+if (wet) $("practiceTag").textContent = "Rain · unranked";
 const cueAt = aids ? cornerPlan(track, guide, wet) : null;
 function updateCue(element, label) {
   if (element.textContent !== label) element.textContent = label;
@@ -8011,10 +8050,10 @@ $("boardClaimName")?.addEventListener("keydown", (e) => {
 
 const pastCircuits = await Promise.race([pastCircuitsReady, new Promise((r) => setTimeout(r, 1500, []))]);
 screens.install({
-  wet,
+  wet, returnPage,
   start: () => { boardView(false); $("trialTab").click(); },
   state: () => ({
-    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer && !(cameraMode === "tv" && tvFocusIdx >= 0),
+    driving: !online?.race && started && !hold && !viewer && !raceReplayViewer && !(followsField(cameraMode) && tvFocusIdx >= 0),
     waiting: countdownMs > 0, inPit: pitMgr.state !== "track", over: frozen, invalid, practice: Boolean(drill) || freeRun, race: isLiveAiRace(), paused: menu.open || config.open,
     speed: curr.speed, throttle: lastThrottle, progress: curr.lapProgress, offTrack: lastOffTrack, sector: sectorTicks.length,
     spin: curr.speed > 3 && Math.abs(slipAngle()) > 1.4, line: Boolean(referenceLine?.visible),
@@ -8038,12 +8077,7 @@ screens.install({
   turnBest: (index) => turnRecords?.best[index] ?? null,
   leftMs: () => (ranked && !pastCircuit ? nextRotationMs() - Date.now() : 0),
   free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
-  surface: (rain) => {
-    const url = new URL(location.href);
-    if (rain) url.searchParams.set("surface", "wet"); else url.searchParams.delete("surface");
-    url.searchParams.set("page", "practice");
-    location.assign(url);
-  },
+  surface: (rain) => changeWeather(rain, "practice"),
   ...(pastCircuits.length ? { circuits: showPastCircuits } : null),
   archive: { has: (hash) => pastCircuits.some((c) => c.id === hash), open: openPastCircuit },
 });
@@ -8885,6 +8919,7 @@ function chooseTvDriver(rivals, dt) {
   const player = _tvFocusPlayerSnap;
   if (tvManualFocusIdx !== null && !tvVisible(tvManualFocusIdx === -1 ? player : rivals[tvManualFocusIdx])) {
     tvManualFocusIdx = null;
+    dronePlayerDefault = false;
     if (reviewFocusEl) reviewFocusEl.textContent = "Auto Cam";
   }
   const current = rivals[tvFocusIdx];
@@ -10272,6 +10307,11 @@ function drawRaceReplayFrame(now, dtMs) {
     _tvTel.steer = focusMotion?.steer ?? focusSlot.steer;
     tvTargetFov = filmDriver(focusObj, focusCode, station, dtSec, _rrRivalFocusView, true, rv.timeSec);
     fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
+  } else if (cameraMode === "drone") {
+    const at = (_rrRivalFocusView[tvFocusIdx] ?? _tvFocusPlayerSnap).station;
+    camera.userData.tvFocusCode = focusCode;
+    fov = aerial.film(camera, focusObj, at, focusSlot.speed, rv.playing ? dtSec * rv.rate : 0,
+      snapCamera, cameraLockEl.checked, rescue?.medical);
   } else if (localEye) {
     rv.localSeat.isHelmet = cameraMode === "helmet";
     fov = Number(cockpitFovEl.value);
@@ -10313,13 +10353,14 @@ function drawRaceReplayFrame(now, dtMs) {
   }
 
   if (tvCamPillEl) {
-    const showPill = Boolean(cameraMode === "tv" || tvManualFocusIdx !== null);
+    if (!myDashEl.hidden) myDashEl.hidden = true; // Replay telemetry follows the selected car.
+    const showPill = followsField(cameraMode) || tvManualFocusIdx !== null;
     tvCamPillEl.hidden = !showPill;
     tvCamPillEl.disabled = true;
     if (showPill) {
       const baseLbl = cameraMode === "tv" ? (camera.userData.tvLabel || "Trackside") : (CAMERA_LABELS[cameraMode] || "On board");
       const lbl = `${baseLbl} · ${focusCode}`;
-      const isOnb = cameraMode !== "tv" || camera.userData.tvArchetype === "onboard" || camera.userData.tvArchetype === "tcam" || camera.userData.tvArchetype === "rearwing";
+      const isOnb = !followsField(cameraMode) || camera.userData.tvArchetype === "onboard" || camera.userData.tvArchetype === "tcam" || camera.userData.tvArchetype === "rearwing";
       if (lbl !== _lastTvCamLabel) {
         _lastTvCamLabel = lbl;
         if (tvCamTextEl) tvCamTextEl.textContent = lbl;
@@ -10336,6 +10377,7 @@ function drawRaceReplayFrame(now, dtMs) {
   scene.userData.apexCockpit = localEye;
   lighting.update(timeSec, camera, !rv.playing, false);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, focusObj.position);
+  drones.update(rv.timeSec, focusObj.position, camera.position, true);
   ambience.userData.focusVerge(camera);
   camera.updateMatrixWorld();
   _camRightVec.set(camera.matrixWorld.elements[0], camera.matrixWorld.elements[1], camera.matrixWorld.elements[2]).normalize();
@@ -10424,7 +10466,7 @@ function drawRaceReplayFrame(now, dtMs) {
     rv.micTime = rv.timeSec;
     _rrMicPrev.copy(camera.position);
     _rrAudioExtras.camVel = _rrMicVel;
-    const audioCamMode = cameraMode === "tv" && (
+    const audioCamMode = cameraMode === "drone" ? "tv" : cameraMode === "tv" && (
       camera.userData.tvArchetype === "onboard"
       || camera.userData.tvArchetype === "tcam"
       || camera.userData.tvArchetype === "rearwing"
@@ -10990,8 +11032,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         : glanceKeys.right ? -1.18
           : glancePadYaw);
   const wasSnapFrame = snapCamera;
-  // Only TV needs the other cars' current pose before it can place the lens.
-  const fieldPosed = cameraMode === "tv" && isLiveAiRace() && !viewer;
+  // A broadcast lens can follow a rival. Pose the field before framing the driver.
+  const fieldPosed = followsField(cameraMode) && isLiveAiRace() && !viewer;
   if (fieldPosed) aiRace.poseField(dtSec);
   let sceneCut = false; // the film of the rescue has gone to its next picture
   const glanceSnapped = Math.abs(glanceTarget - glanceYawSmooth) > 2.4;
@@ -11375,7 +11417,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _tvTel.steer = driver?.steerRad ?? lastSteer;
     const focusStation = driver ? driver.station ?? aiRace.idxAt(driver.s) : station;
     const inserts = !!viewer || (rivals?.length && hudMode === "broadcast");
-    tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts, curr.tick / TICK_RATE);
+    if (cameraMode === "drone") {
+      camera.userData.tvFocusCode = code;
+      tvTargetFov = aerial.film(camera, body, focusStation, _tvTel.speed, idle ? 0 : dtSec, snapCamera, stable, rescue?.medical);
+    } else {
+      tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts, curr.tick / TICK_RATE);
+    }
     snapCamera = false;
   }
 
@@ -11383,7 +11430,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Smooth unobstructed Fast-Lane 3/4 Box #27 Hero Pit Cam when servicing (and hide any launch gantry / LIGHTS OUT!)
   const isPitServicingNow = started && !viewer && !photo.active && Boolean(
-    (cameraMode !== "tv" || camera.userData.tvFocusObj === car) &&
+    (!followsField(cameraMode) || camera.userData.tvFocusObj === car) &&
     (pitSnap?.state === "servicing" || drivingPit.state === "servicing"),
   );
   const wantPitCam = isPitServicingNow && Boolean(drivingPit.pitLane && (cameraMode === "chase" || cameraMode === "tv"));
@@ -11453,12 +11500,15 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (tvCamPillEl) {
     const showTvPill = Boolean(
       !photo.active && ( // at a stop of one's own the pit sign says where one is
-        (viewer && cameraMode === "tv")
-        || (started && !viewer && (cameraMode === "tv" || hudMode === "broadcast"))
+        (viewer && followsField(cameraMode))
+        || (started && !viewer && (followsField(cameraMode) || hudMode === "broadcast"))
       ),
     );
     if (tvCamPillEl.hidden !== !showTvPill) tvCamPillEl.hidden = !showTvPill;
-    const canPick = showTvPill && cameraMode === "tv" && !!liveTvRivals()?.length;
+    const canPick = showTvPill && followsField(cameraMode) && !!liveTvRivals()?.length;
+    // Drivers still control their own car while watching a rival.
+    const watchingRival = canPick && tvFocusIdx >= 0;
+    if (myDashEl.hidden === watchingRival) myDashEl.hidden = !watchingRival;
     if (tvCamPillEl.disabled === canPick) tvCamPillEl.disabled = !canPick;
     if (showTvPill || isPitCamLabelActive) {
       let lbl = "";
@@ -11466,7 +11516,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       if (isPitCamLabelActive) {
         isOnb = false;
         lbl = viewer ? "Pit lane, your box" : "Live · Pit lane, your box";
-      } else if (cameraMode === "tv") {
+      } else if (followsField(cameraMode)) {
         isOnb = camera.userData.tvArchetype === "onboard"
           || camera.userData.tvArchetype === "tcam"
           || camera.userData.tvArchetype === "rearwing";
@@ -11496,6 +11546,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
+    } else if (cameraMode === "drone") {
+      fovBase = fov = tvTargetFov;
+      fovDyn = 0;
     } else if (cameraMode === "chase") {
       fovBase = fov = lerp(chase.fov, 45, _pitCamBlend);
       fovDyn = 0;
@@ -11614,6 +11667,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   scene.userData.apexCockpit = started && !photo.active && isCockpitLike(cameraMode);
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
+  drones.update(curr.tick / TICK_RATE, car.position, camera.position, started && !carGivenUp);
   ambience.userData.focusVerge(camera);
   renderPitHud(pitSnap);
   // Active camera world velocity & viewer-right/forward/up basis for 3D HRTF audio, Doppler & AI LOD (zero GC)
@@ -11690,7 +11744,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   audio.trackside.listenerVelocity = _camVel;
   _camPrevPos.copy(camera.position);
   _hasCamPrev = true;
-  const audioCamRight = setTvMicRight(cameraMode);
+  const audioMode = cameraMode === "drone" ? "tv" : cameraMode;
+  const audioCamRight = setTvMicRight(audioMode);
 
   const aiFrame = isLiveAiRace()
     ? aiRace.syncVisuals(
@@ -12260,7 +12315,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         }
       }
     }
-    const focusTargetObj = (cameraMode === "tv" && camera.userData.tvFocusObj) ? camera.userData.tvFocusObj : car;
+    const focusTargetObj = (followsField(cameraMode) && camera.userData.tvFocusObj) ? camera.userData.tvFocusObj : car;
     const tvDofAp = (cameraMode === "tv" && Number.isFinite(camera.userData.tvDofAperture))
       ? camera.userData.tvDofAperture
       : 3.5;
@@ -12354,8 +12409,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       isCockpitLike(cameraMode) ? 1 : cameraMode === "tcam" ? 0.35 : 0
     );
     audio.update(curr, pedals.gas, sim, dtMs, idle, visualOffTrack, pedals.brake,
-      cameraMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, _audioExtras.brakeHeat, _wallProx, undefined, _audioExtras);
-    audio.updateRivals?.(netField && !idle ? netField.audio(camera.position, _camVel, audioCamRight) : aiFrame?.nearestAudio ?? null, cameraMode);
+      audioMode, lighting.wetness, camera.position, viewer ? sim.rate : 1, _audioExtras.brakeHeat, _wallProx, undefined, _audioExtras);
+    audio.updateRivals?.(netField && !idle ? netField.audio(camera.position, _camVel, audioCamRight) : aiFrame?.nearestAudio ?? null, audioMode);
   }
   // Live grandstand stadium crowd cheer: signed flyby Doppler, overtake/P1 cheers, and finish triumphs.
   {
