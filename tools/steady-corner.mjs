@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { CAR } from "../worker/public/js/car-data.js";
 import { Sim, TICK_RATE as HZ } from "../worker/public/js/sim.js";
+import { driverWheelIndices } from "../worker/public/js/telemetry.js";
 import { straightOval } from "./straight-oval.mjs";
 import { lateralG, launch } from "./handling-check.mjs";
 
@@ -18,14 +19,17 @@ const span = a => Math.max(...a) - Math.min(...a);
 
 // Check the trajectory independently of the velocity-derived lateral g.
 // Translate the three circle points to the first sample for numerical stability.
-export function checkTurn(speed, path, blocks, yaw) {
+export function checkTurn(speed, path, blocks, yaw, targetKmh = TARGET) {
+  assert(Number.isFinite(targetKmh) && targetKmh > 0 &&
+    [speed, blocks, yaw].every(a => a.length && a.every(Number.isFinite)) &&
+    path.length >= 3 && path.every(p => p.length === 2 && p.every(Number.isFinite)), "Invalid turn samples");
   const [x, z] = path[0], [u, v] = path[Math.floor(path.length / 2)], [p, q] = path.at(-1);
   const a = u - x, b = v - z, c = p - x, d = q - z;
   const det = 2 * (a * d - b * c);
   const g = mean(blocks), mps = mean(speed), rate = mean(yaw), spreadG = span(blocks);
   assert([g, mps, rate, spreadG, det].every(Number.isFinite) && mps > 0, "Invalid turn samples");
   const reasons = [];
-  if (speed.some(s => Math.abs(s * 3.6 - TARGET) > 2)) reasons.push("speed");
+  if (speed.some(s => Math.abs(s * 3.6 - targetKmh) > 2)) reasons.push("speed");
   if (g <= 0 || spreadG > .08) reasons.push("lateral");
   if (Math.abs(rate - g * G / mps) > .025) reasons.push("yaw");
   let radiusM = null, errorM = null, geometryG = null;
@@ -41,15 +45,22 @@ export function checkTurn(speed, path, blocks, yaw) {
     minKmh: Math.min(...speed) * 3.6, maxKmh: Math.max(...speed) * 3.6, yawRadSec: rate };
 }
 
-export function measureTurn(sim, track, wet, angle, boost) {
-  let { s, step } = launch(sim, track, wet, TARGET);
+export function measureTurn(sim, track, wet, angle, boost, targetKmh = TARGET) {
+  for (const api of ["sim_ffb_torque", "sim_tire_load", "sim_boost", "sim_energy"]) {
+    assert(typeof sim.e[api] === "function", "Missing export " + api);
+  }
+  assert(Number.isFinite(targetKmh) && targetKmh >= 40 && targetKmh <= 300, "Invalid turn speed");
+  assert(Number.isFinite(angle) && angle && Math.abs(angle) <= CAR.steeringLockDeg, "Invalid turn angle");
+  let { s, step } = launch(sim, track, wet, targetKmh);
   const sign = Math.sign(angle), speed = [], path = [], blocks = [], yaw = [];
   let prior = s.speed, gas = .3, sum = 0, full = 0, delivered = 0;
+  let effort = 0, signedRack = 0, minLoadN = Infinity, frontSlip = 0, rearSlip = 0, gasSum = 0;
+  const loads = Array.from({ length: 4 }, () => ({ minN: Infinity, sumN: 0, zero: 0, light: 0, run: 0, longest: 0 }));
   // Two seconds to settle. Turn in over 0.5 s. Request boost only from
   // turn-in so every run on a surface has exactly the same approach.
   for (let i = -2 * HZ; i < 5 * HZ; ++i) {
     const [x, , z] = s.linVel;
-    gas = clip(gas + (TARGET / 3.6 - s.speed) * .002 - (s.speed - prior) * 1.2);
+    gas = clip(gas + (targetKmh / 3.6 - s.speed) * .002 - (s.speed - prior) * 1.2);
     prior = s.speed;
     if (i === 3 * HZ) path.push([s.pos[0], s.pos[2]]);
     s = step(angle / CAR.steeringLockDeg * clip((i + 1) / (.5 * HZ)), gas, 0, boost && i >= 0);
@@ -63,9 +74,39 @@ export function measureTurn(sim, track, wet, angle, boost) {
     path.push([s.pos[0], s.pos[2]]);
     yaw.push(sign * s.angVel[1]);
     if (Math.round(gas * 65535) === 65535) ++full;
-    delivered += sim.boost();
+    const motor = sim.boost(), rack = sim.ffbTorque();
+    assert(Number.isFinite(motor) && Number.isFinite(rack), "Missing boost or rack torque");
+    delivered += motor;
+    effort += Math.abs(rack);
+    signedRack += sign * rack;
+    gasSum += gas;
+    const order = driverWheelIndices(s);
+    for (let j = 0; j < 4; j++) {
+      const w = order[j], load = sim.tireLoad(w), data = loads[j];
+      assert(Number.isFinite(load) && load >= 0, "Missing wheel load");
+      data.minN = Math.min(load, data.minN);
+      data.sumN += load;
+      if (load === 0) data.zero++;
+      if (load <= 250) data.light++;
+      data.run = load === 0 ? data.run + 1 : 0;
+      data.longest = Math.max(data.longest, data.run);
+      minLoadN = Math.min(minLoadN, load);
+      const slip = s.wheels[w].slipAngle;
+      assert(Number.isFinite(slip), "Missing slip angle");
+      if (w < 2) frontSlip += Math.abs(slip);
+      else rearSlip += Math.abs(slip);
+    }
   }
-  return { wet, angle, boost, ...checkTurn(speed, path, blocks, yaw), blocks,
+  const toDegrees = 180 / (Math.PI * speed.length * 2);
+  const wheels = Object.fromEntries(["FL", "FR", "RL", "RR"].map((id, i) => {
+    const d = loads[i], ms = 1000 / HZ;
+    return [id, { minN: d.minN, meanN: d.sumN / speed.length,
+      zeroMs: d.zero * ms, longestZeroMs: d.longest * ms, underOrAt250Ms: d.light * ms }];
+  }));
+  assert(Number.isFinite(sim.energy()), "Missing energy");
+  return { wet, angle, boost, targetKmh, signedRackNm: signedRack / speed.length, ...checkTurn(speed, path, blocks, yaw, targetKmh), blocks,
+    wheels, minLoadN, meanRackNm: effort / speed.length, meanThrottle: gasSum / speed.length,
+    frontSlipDeg: frontSlip * toDegrees, rearSlipDeg: rearSlip * toDegrees,
     fullThrottleShare: full / speed.length, meanBoost: delivered / speed.length,
     endCharge: sim.energy(), hash: sim.stateHash().toString(16) };
 }

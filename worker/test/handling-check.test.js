@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { brakingShare, lateralG, peakMean, trailCommand } from "../../tools/handling-check.mjs";
 import { checkTurn, measureTurn } from "../../tools/steady-corner.mjs";
+import { classifySweep, pairedTurn } from "../../tools/grip-envelope.mjs";
 import { flatOval } from "../../tools/car_table.mjs";
 import { Sim } from "../public/js/sim.js";
 
@@ -62,5 +63,62 @@ describe("offline handling measurement math", () => {
     expect(aided.endCharge).toBeLessThan(base.endCharge);
     expect(aided.minKmh).toBeGreaterThan(249);
     expect(aided.g).toBeCloseTo(aided.geometryG, 2);
+  });
+});
+
+
+describe("dry and wet grip sweeps", () => {
+  const turn = (angle, g, reasons = []) => ({
+    angle, g, wet: false, boost: false, targetKmh: 80, reasons, minLoadN: 1500,
+    meanRackNm: 5, signedRackNm: -5, frontSlipDeg: 3, rearSlipDeg: 2,
+    blocks: Array(8).fill(g), lowG: g, highG: g, firstG: g, lastG: g,
+  });
+
+  it("rejects different manoeuvres and asymmetric or lightly loaded turns", () => {
+    const left = turn(6, 1.5), right = turn(-6, 1.5);
+    expect(pairedTurn(left, right).reasons).toEqual([]);
+    expect(pairedTurn(left, turn(-6, 1.47)).reasons).toContain("mirror");
+    expect(pairedTurn(left, { ...right, minLoadN: 250 }).reasons).toContain("load");
+    expect(() => pairedTurn(left, { ...right, wet: true })).toThrow();
+    expect(() => pairedTurn(left, { ...right, targetKmh: 160 })).toThrow();
+    expect(() => pairedTurn(left, left)).toThrow();
+    expect(() => pairedTurn(left, { ...right, frontSlipDeg: null })).toThrow();
+    expect(() => pairedTurn(left, { ...right, blocks: [1] })).toThrow();
+    expect(pairedTurn(left, { ...right, signedRackNm: 5 }).reasons).toContain("asymmetric feedback");
+    expect(pairedTurn(left, { ...right, rearSlipDeg: 3 }).reasons).toContain("asymmetric feedback");
+  });
+
+  it("requires a rise followed by a fall with no failed samples in between", () => {
+    const a = turn(3, 1.40), b = turn(4, 1.6), c = turn(5, 1.57), d = turn(6, 1.45);
+    const slow = { ...c, reasons: ["speed"] };
+    expect(classifySweep([a,b,c,d])).toEqual({ accepted: 4, best: b, fall: d, band: [4], first: 4, last: 4 });
+    for (const curve of [[a,b,c],[a,b,slow,d],[a,{ ...slow, angle: 3.5 },b,d],[b,c,d],[slow]]) {
+      expect(classifySweep(curve).fall).toBeNull();
+    }
+    expect(classifySweep([slow]).best).toBeNull();
+  });
+
+  it("discloses ambiguous leaders, drifting grip and holes in the measured band", () => {
+    const drift = (angle, first, last) => pairedTurn(...[1, -1].map(sign => ({
+      ...turn(sign * angle, (first + last) / 2),
+      blocks: [...Array(4).fill(first), ...Array(4).fill(last)],
+    })));
+    const a = drift(3.5, 4.3, 4.27), b = drift(3.75, 4.278, 4.293);
+    const report = classifySweep([turn(3, 4), a, turn(3.6, 4.5, ["speed"]), b, turn(4, 4.1)]);
+    expect(report).toMatchObject({ accepted: 4, first: 3.5, last: 3.75, best: b, band: [3.5, 3.75], fall: null });
+    expect(() => classifySweep([b, a])).toThrow();
+  });
+
+  it("rejects missing samples and archived kernels without physical channels", () => {
+    expect(() => checkTurn([10, null], [[0,0],[1,1],[0,1]], [1,1], [1])).toThrow();
+    expect(() => measureTurn({ e: {} }, null, false, 3, false)).toThrow(/sim_ffb_torque/);
+  });
+
+  it("uses the requested speed for both speed and trajectory validation", () => {
+    const v = 80 / 3.6, radius = 35, g = v*v / (radius * 9.81);
+    const path = [0, .3, .6].map(t => [radius * Math.cos(t), radius * Math.sin(t)]);
+    const run = speed => checkTurn([v, v], path, [g, g], [v / radius], speed).reasons;
+    expect(run(80)).toEqual([]);
+    expect(run(120)).toEqual(["speed"]);
   });
 });
