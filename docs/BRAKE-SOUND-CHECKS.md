@@ -50,3 +50,16 @@ node tools/practice.mjs --dir dist --port 0 --track assets/tracks/rot-916938/tra
 Use the printed port in place of `PORT`. Run `node tools/entry-race-check.mjs PORT` and repeat with `--fault`. Both checks enter **Race → Start race** on a wet eight-car grid. At 21 m/s the check releases W, holds Space and then switches to S. Inspect the audio worklet parameters for rear lock with zero pedal pressure followed by a wet service-brake application. Chrome runs muted. This tests signal delivery only.
 
 The fault case intercepts the entry module until the first successful cache refresh. Expect one document reload, a preserved query and fragment, no referrer on the repair and no worklet or script errors. A healthy run should enter on the first document with zero repairs.
+
+## Recovering from an interrupted sound load
+
+An early failure of the tyre processor used to leave the driver on a fallback for the rest of the session. If the noise buffer was still being prepared, its looping sources could start silent. Finish preparing the buffer before starting the fallback. On a transient load error retry the same hashed module after one second, then once more after another four seconds. Each retry uses its own query string. The browser can remember a failed module URL even when the server sends no-store. Allow the current engine to keep playing. Never retry a processor constructor error.
+
+Use `node tools/entry-race-check.mjs PORT --road-fault` to simulate an initial AudioWorklet rejection. The retry fetches the real tyre module. Combine with `--fault` to also interrupt the entry script. Check for a single tyre processor, 75 parameters, a shared context with the brakes, rear lock with no service pressure and a wet pedal application. [The unit cases](../worker/test/audio.test.js) also check a closed or suspended context, muted audio, repeated failure and a successful first load.
+
+### Local comparisons on 29 December
+
+- Separate loopback tests returned a real 404 over HTTP. In Chrome and Firefox a retry of the identical URL issued no new request. A fresh query loaded the same bytes under both no-store and one-hour cache policies. This leaves Safari open.
+- At 35 m/s in the 48 kHz cockpit fixture, RMS on the left tyre channel with a front-left flat fell from 0.097118 to 0.003578 after a failed load. A clean tyre gave the same failed reading. The recovery trial returned 0.097090. Slicing preparation previously left 46 sources without a buffer. It now leaves zero.
+- Hold a wet front-left lock across the transition. Render the same scripted inputs at 50 updates per second, switch at 2 s and compare adjacent 50 ms stereo RMS windows every 10 ms on the road bus. The largest upward step was 13.06 dB for a 70 ms fade, 7.35 at 230 ms, 5.52 at 420 ms and 4.85 at 590 ms. With no lock it fell from 11.35 to 5.22 dB at 420 ms. Keep 70 ms on the tyre channel and on dry asphalt. Ease in a fully wet road over 420 ms to limit stale surface sound. The left tyre channel still led the right by 18.94 dB from 120 to 340 ms after the switch.
+- The recovery is audible in the synthetic wet clip. Changes in texture, real speaker levels and human localization still need independent listening. This change adds no recordings and makes no change to the healthy worklet mix.

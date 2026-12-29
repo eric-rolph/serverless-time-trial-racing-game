@@ -5281,7 +5281,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   renderRaceTower(true);
   const gridCallout = aiRace.getGridRadioCallout?.(setup.playerGridPos)
     || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
-  engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(), "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { emotion: "focused" });
+  engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(),
+    "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { category: "grid_briefing", emotion: "focused" });
   if (goalNotice) setStatus(goalNotice, "bad");
   else setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
 }

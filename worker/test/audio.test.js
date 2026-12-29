@@ -1450,6 +1450,221 @@ function tiresRoadParams(over = {}) {
   };
 }
 
+describe("tyre worklet recovery after a failed startup request", () => {
+  async function start({ failures = 1, error = "AbortError", pending, sliced = false, badNode = false } = {}) {
+    const modules = [], roads = [], nodes = [], sources = [];
+    vi.stubGlobal("setInterval", () => 1); // advance the existing audio tick explicitly
+    vi.stubGlobal("AudioContext", class extends SilentContext {
+      suspend = async () => { this.state = "suspended"; };
+      audioWorklet = { addModule: async (url, options) => {
+        modules.push(url.pathname);
+        if (!url.pathname.endsWith("/tires-road.js")) return;
+        roads.push({ url: new URL(url), credentials: options?.credentials });
+        if (roads.length <= failures) throw new DOMException("offline", error);
+        if (pending) await pending;
+      } };
+    });
+    vi.stubGlobal("AudioWorkletNode", class {
+      constructor(_, name) {
+        if (name === "ar01-tires-road" && badNode) throw Error("unavailable");
+        nodes.push(name);
+        this.parameters = new Map([["speed", new Param()], ["rpm", new Param()], ["load", new Param()]]);
+      }
+      connect(dest) { return dest; }
+      disconnect() {}
+    });
+    const audio = new EngineAudio();
+    const build = audio._buildRoadVoices;
+    audio._buildRoadVoices = function(...args) {
+      const ctx = this.ctx, buffer = ctx.createBufferSource, osc = ctx.createOscillator;
+      function source(noise) {
+        const s = { ...node(), noise, stop: vi.fn() };
+        sources.push(s);
+        return s;
+      }
+      ctx.createBufferSource = () => source(true);
+      ctx.createOscillator = () => source(false);
+      try { return build.apply(this, args); }
+      finally { ctx.createBufferSource = buffer; ctx.createOscillator = osc; }
+    };
+    if (sliced) {
+      let clock = 0;
+      const now = vi.spyOn(performance, "now").mockImplementation(() => clock += 3);
+      try { await audio.prepare(); } finally { now.mockRestore(); }
+    }
+    audio.start();
+    await audio.ready;
+    const ctx = audio.ctx;
+    const tick = async (seconds, wet = 0) => {
+      ctx.currentTime += seconds;
+      audio._tick();
+      await Promise.resolve();
+      await Promise.resolve();
+      state.tick += 8;
+      audio.update(state, .2, sim, 20, false, false, 0, "cockpit", wet);
+    };
+    return { audio, ctx, tick, modules, roads, nodes, sources };
+  }
+
+  it("never repeats a healthy load or a script or node error", async () => {
+    for (const options of [{ failures: 0 }, { error: "SyntaxError" }, { error: "SecurityError" }, { failures: 0, badNode: true }]) {
+      const { audio, tick, roads } = await start(options);
+      await tick(6);
+      await tick(20);
+      expect(roads).toHaveLength(1);
+      expect(!!audio.tiresRoadWorklet).toBe(!options.error && !options.badNode);
+      expect(audio.roadFallbackGate.gain.value).toBe(audio.tiresRoadWorklet ? 0 : 1);
+    }
+  });
+
+  it("keeps the engine live, then hands off once on fresh wheel input and stops every fallback source", async () => {
+    const { audio, ctx, roads, nodes, modules, sources, tick } = await start();
+    const engine = audio.engine, initial = modules.slice();
+    expect(engine).toBeTruthy();
+    expect(sources.length).toBeGreaterThan(0);
+    expect(audio.tiresFallbackGate.gain.value).toBe(1);
+    await tick(.1);
+    expect(roads).toHaveLength(1);
+    // Chromium can cut off a prior setTargetAtTime abruptly when the
+    // transition only calls cancelAndHoldAtTime. Require two timed ramps.
+    const fades = [audio.roadFallbackGate, audio.tiresFallbackGate].map(({ gain }) => {
+      gain.cancelAndHoldAtTime = vi.fn();
+      return [vi.spyOn(gain, "setValueAtTime"), vi.spyOn(gain, "linearRampToValueAtTime")];
+    });
+    await tick(2);
+    const stop = sources[0].stop.mock.calls[0][0];
+    expect(stop).toBeGreaterThan(ctx.currentTime);
+    expect(stop).toBeLessThan(ctx.currentTime + .15);
+    for (const [anchor, ramp] of fades) {
+      expect(anchor).toHaveBeenCalledWith(1, ctx.currentTime);
+      expect(ramp).toHaveBeenCalledWith(0, stop);
+    }
+    await tick(1);
+    expect(roads).toHaveLength(2);
+    expect(roads[1].url.pathname).toBe(roads[0].url.pathname);
+    expect(roads[1].url.origin).toBe(roads[0].url.origin);
+    expect(roads[0].credentials).toBe("omit");
+    expect(roads[1].url.search).not.toBe(roads[0].url.search);
+    expect(roads[1].credentials).toBe("omit");
+    expect(audio.tiresRoadWorklet.parameters.get("speed").value).toBeGreaterThan(0);
+    expect(audio.roadFallbackGate.gain.value).toBe(0);
+    expect(audio.tiresFallbackGate.gain.value).toBe(0);
+    expect(audio.wind).toBeFalsy();
+    expect(audio.tires.every(w => Number.isFinite(w.rumble) && !w.rub)).toBe(true);
+    await tick(20);
+    expect(audio.engine).toBe(engine);
+    expect(audio.ctx).toBe(ctx);
+    expect(nodes.filter(n => n === "ar01-tires-road")).toHaveLength(1);
+    expect(modules).toEqual([...initial, roads[0].url.pathname]);
+    for (const s of sources) expect(s.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("brings back the locking tyre quickly while easing in the louder wet road", async () => {
+    const { audio, ctx, tick, sources } = await start({});
+    const road = vi.spyOn(audio.roadFallbackGate.gain, "linearRampToValueAtTime");
+    const tyre = vi.spyOn(audio.tiresFallbackGate.gain, "linearRampToValueAtTime");
+    await tick(2, 1);
+    const tyreTime = tyre.mock.calls.at(-1)[1] - ctx.currentTime;
+    const roadTime = road.mock.calls.at(-1)[1] - ctx.currentTime;
+    expect(tyreTime).toBeCloseTo(.07, 4);
+    expect(roadTime).toBeCloseTo(.42, 4);
+    for (const source of sources) expect(source.stop.mock.calls[0][0]).toBeCloseTo(ctx.currentTime + roadTime, 4);
+  });
+
+  it("waits for the actual noise buffer on a very fast 404 during sliced preparation", async () => {
+    const { sources } = await start({ sliced: true });
+    const noise = sources.filter(s => s.noise);
+    expect(noise.length).toBeGreaterThan(0);
+    expect(noise.every(s => !!s.buffer)).toBe(true);
+  });
+
+  it("bounds permanent failures and keeps both fallback outputs running", async () => {
+    const { audio, roads, sources, tick } = await start({ failures: Infinity });
+    for (let i = 0; i < 6; ++i) await tick(15);
+    expect(roads).toHaveLength(3);
+    expect(new Set(roads.map(r => r.url.href)).size).toBe(3);
+    expect(audio.tiresRoadWorklet).toBeUndefined();
+    expect(audio.roadFallbackGate.gain.value).toBe(1);
+    expect(audio.tiresFallbackGate.gain.value).toBe(1);
+    for (const s of sources) expect(s.stop).not.toHaveBeenCalled();
+  });
+
+  it("backs off after a second failed request and accepts a late recovery only once", async () => {
+    const { audio, tick, roads, nodes } = await start({ failures: 2, error: "NetworkError" });
+    await tick(1);
+    await tick(3.95);
+    expect(roads).toHaveLength(2);
+    expect(audio.tiresFallbackGate.gain.value).toBe(1);
+    await tick(.1);
+    await tick(10);
+    expect(roads).toHaveLength(3);
+    expect(nodes.filter(n => n === "ar01-tires-road")).toHaveLength(1);
+    expect(audio.tiresFallbackGate.gain.value).toBe(0);
+  });
+
+  it("keeps the fallback on failed construction after a successful retry", async () => {
+    const { audio, tick, roads, sources } = await start({ badNode: true });
+    await tick(3);
+    await tick(30);
+    expect(roads).toHaveLength(2);
+    expect(audio.roadFallbackGate.gain.value).toBe(1);
+    expect(audio.tiresFallbackGate.gain.value).toBe(1);
+    for (const s of sources) expect(s.stop).not.toHaveBeenCalled();
+  });
+
+  it("does not retry muted or overlap requests, and defers a muted completion until unmute", async () => {
+    let resolve;
+    const pending = new Promise(r => { resolve = r; });
+    const { audio, tick, roads } = await start({ pending });
+    audio.toggleMute();
+    await tick(10);
+    expect(roads).toHaveLength(1);
+    audio.toggleMute();
+    await tick(1);
+    await tick(20);
+    expect(roads).toHaveLength(2);
+    audio.toggleMute();
+    resolve();
+    await tick(1);
+    expect(audio.tiresRoadWorklet).toBeUndefined();
+    expect(audio.master.gain.value).toBe(0);
+    audio.toggleMute();
+    await tick(1);
+    expect(audio.tiresRoadWorklet).toBeTruthy();
+    expect(roads).toHaveLength(2);
+  });
+
+  it("waits for the master bus and an awake context before retrying", async () => {
+    const { audio, ctx, tick, roads } = await start();
+    audio.setMix({ master: 0 });
+    await tick(2);
+    expect(roads).toHaveLength(1);
+    await audio.sleep();
+    audio.setMix({ master: .7 });
+    await tick(2);
+    expect(ctx.state).toBe("suspended");
+    expect(roads).toHaveLength(1);
+    audio.resume();
+    await tick(.05);
+    expect(roads).toHaveLength(2);
+    expect(audio.tiresRoadWorklet).toBeTruthy();
+  });
+
+  it("abandons a pending recovery when the context closes", async () => {
+    let resolve;
+    const pending = new Promise(r => { resolve = r; });
+    const { audio, ctx, tick, roads, nodes } = await start({ pending });
+    await tick(3);
+    expect(roads).toHaveLength(2);
+    ctx.state = "closed";
+    resolve();
+    await tick(5);
+    expect(nodes).not.toContain("ar01-tires-road");
+    expect(audio.tiresRoadWorklet).toBeUndefined();
+    expect(audio._roadRetry).toBeNull();
+  });
+});
+
 describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
   it("wires ar01-tires-road AudioWorklet with 2 stereo outputs, gates fallbacks to 0, and falls back cleanly on error", async () => {
     const modules = [];
