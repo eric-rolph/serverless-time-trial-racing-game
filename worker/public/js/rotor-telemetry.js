@@ -117,11 +117,16 @@ export class RotorTelemetry {
       if (input.brake > 0 && slow && level === 3 && (supported & (1 << i)))
         this.fullLockMask |= 1 << i;
     }
+    const active = this.frontRun[0] === REPORT_TICKS || this.frontRun[1] === REPORT_TICKS;
     for (let i = 0; i < 2; i++) {
       if (along <= 16 || !(this.fullLockMask & (1 << i))) this.frontRun[i] = 0;
-      else if (this.frontRun[i] < REPORT_TICKS && ++this.frontRun[i] === REPORT_TICKS)
-        this.reportTick = state.tick;
+      else if (this.frontRun[i] < REPORT_TICKS) this.frontRun[i]++;
     }
+    // A slow render can cover the entire onset. Keep an unread event
+    // fresh while the lock continues. Two fronts make a single call.
+    if ((!active || this.reportTick !== -Infinity) &&
+        (this.frontRun[0] === REPORT_TICKS || this.frontRun[1] === REPORT_TICKS))
+      this.reportTick = state.tick;
   }
   step(sim, spin, contact, dt, demand, speed, along, wet, bias, gas) {
     const e=sim?.e, prev=this.pressure;

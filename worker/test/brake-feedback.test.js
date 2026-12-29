@@ -67,6 +67,18 @@ describe("measured brake feedback", () => {
     expect(first).toBeGreaterThanOrEqual(153);
     expect(first).toBeLessThan(153 + Math.ceil(400/hz));
   });
+  it("keeps a sustained event across frame delays and merges the second front", () => {
+    const { trace, sample } = setup();
+    for (let i = 0; i < 135; i++) sample(1);
+    expect(trace.takeFrontLock()).toBe(true);
+    for (let i = 0; i < 72; i++) sample(3);
+    expect(trace.takeFrontLock()).toBe(false);
+    for (let i = 0; i < 5; i++) sample(2);
+    expect(trace.takeFrontLock()).toBe(false);
+    sample(0);
+    for (let i = 0; i < 80; i++) sample(2);
+    expect(trace.takeFrontLock()).toBe(true);
+  });
   it("does not splice wheels, gaps, restarts, a rear lock, or consecutive frames", () => {
     const { trace, state, sample } = setup();
     for (let i = 0; i < 110; i++) sample(i % 2 ? 1 : 2);
