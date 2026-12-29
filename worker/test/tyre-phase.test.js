@@ -50,3 +50,30 @@ it.each([32000, 44100, 48000, 96000])("keeps the hop underneath a loaded lock at
     expect(pulse / texture).toBeLessThan(.55);
   }
 });
+
+// Approximate 20 ms front-tyre snapshots from the dry straight and trail
+// braking fixtures. Inputs are normalized slip, warning, bite and lock.
+// Compare short-window power so a single crack cannot hide in a long RMS.
+it.each([32000, 44100, 48000, 96000])("keeps the approach below the lock at %i Hz", rate => {
+  const rolling = [[.42], [.49], [.55], [.7,.008,.05], [.9,.03,.24], [.82,.007,.01], [.6], [.5]];
+  const attack = [[.72], [.82], [1.02,.09,1], [1.1,.26,1], [1.28,.63,.32], [1.82,1]];
+  const lock = [[2.54,.95,0,.05], [3.4,.71,.1,.3], [4,.35,.34,.66], [4,0,0,1]];
+  for (const key of ["fl", "fr"]) {
+    const power = frames => {
+      const tyre = new TiresRoadSynth(rate)[key];
+      return frames.map(([slip, pre = 0, bite = 0, locked = 0]) => {
+        let sum = 0;
+        const n = rate / 50;
+        for (let i = 0; i < n; i++) sum += tyre.step(38, slip, 1, locked, pre, 85, 0, 0, 1, bite, 1) ** 2;
+        return sum / n;
+      });
+    };
+    const scrub = Math.max(...power(rolling));
+    const sequence = power(attack.concat(lock));
+    const bite = Math.max(...sequence.slice(0, attack.length));
+    const sustained = Math.max(...sequence.slice(-2));
+    expect(scrub).toBeGreaterThan(.001);
+    expect(bite).toBeGreaterThan(1.5 * scrub);
+    expect(bite).toBeLessThan(sustained);
+  }
+});

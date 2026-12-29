@@ -357,7 +357,7 @@ class CornerTire {
     this.strike = strike;
   }
 
-  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0) {
+  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0, braking = 0) {
     // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
     if (speed < 0.05) {
       this.flatSpot = 0;
@@ -538,8 +538,10 @@ class CornerTire {
     const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
     const scrubHi = this.scrubHiF.stepUnitBP((pn * 0.76 + wn * 0.24) * choppyTex);
-    const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) + scrubHi * (this.isFront ? 0.74 : 0.34))
-      * scrubEnv * (0.48 + 0.52 * dryMul) * 2.95;
+    // Keep low scrub behind the brakes while still rolling. As a slide
+    // develops, yield the extra patch attack instead. Both cues start on time.
+    const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) * (1 - .68 * braking * (1 - slide))
+      + scrubHi * (this.isFront ? 0.74 : 0.34)) * scrubEnv * (0.48 + 0.52 * dryMul) * 2.95;
 
     // --- STAGE 2: Tacky Fibrous Viscoelastic Limit-Grip Bite + >112% Breakaway Tread-Squirm Tear ---
     let squirmMod = 1;
@@ -588,7 +590,7 @@ class CornerTire {
       const body = bodyRaw * (this.isFront ? 0.82 : 1.15);
       const breath = 0.84 + 0.16 * ouT;
       const singSum = cA + cB + cC + sh + grit + body;
-      const frontBodyLift = this.isFront ? bodyRaw * 2.15 : 0;
+      const frontBodyLift = this.isFront ? bodyRaw * (2.15 - 1.52 * braking * slide) : 0;
       outSing = (tanh((singSum + 0.12 * singSum * singSum) * 0.84) + frontBodyLift) * singEnv * breath * 1.08;
     }
 
@@ -621,10 +623,13 @@ class CornerTire {
     } else {
       this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
     }
-    const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex *
-      (.12 + 3.84 * this.releaseEnv));
-    const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
-      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6);
+    // Under hard braking the front grain becomes more continuous. A sharp
+    // pulse on top of the lock and shudder previously sounded like a hit.
+    const release = .12 + 3.84 * this.releaseEnv + (this.isFront ? braking * (.45 - 3.12 * this.releaseEnv) : 0);
+    const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex * release);
+    const pull = (1 - .68 * braking * slide) * (
+      tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
+      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6));
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
@@ -1047,7 +1052,7 @@ export class TiresRoadSynth {
     let soilL, soilR, sprayL, sprayR, marblePan;
     let kFL, kFR, kRL, kRR, exactL, exactR;
     let hzFL, hzFR, hzRL, hzRR;
-    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
+    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, braking, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
       if (i === 0 || !still) {
@@ -1134,6 +1139,7 @@ export class TiresRoadSynth {
         mblIn = speed > 26.5 && wetIn < .35 ? get(p?.marble, i, 0, 0, 1) : 0;
         marblePan = get(p?.marblePan, i, 0, -1, 1);
         brkIn = get(p?.brake, i, 0, 0, 1);
+        braking = fade(brkIn, .30, .85);
         draftIn = get(p?.draft, i, 0, 0, 1);
         draftPanIn = get(p?.draftPan, i, 0, -1, 1);
         drsIn = get(p?.drs, i, 0, 0, 1);
@@ -1216,8 +1222,8 @@ export class TiresRoadSynth {
       // =====================================================================
       // OUTPUT 0: 4-CORNER RACING SLICK TIRES (Stereo L/R separation > 12 dB)
       // =====================================================================
-      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL);
-      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR);
+      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL, braking);
+      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR, braking);
       const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL);
       const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR);
       this.fl.hit = this.fr.hit = this.rl.hit = this.rr.hit = false;
