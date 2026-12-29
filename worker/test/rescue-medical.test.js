@@ -10,7 +10,7 @@ import * as rescue from "../public/js/rescue.js";
 import { KIND, chooseScene, dice } from "../public/js/rescue-medical.js";
 import { broadcastPlan, filmPass, resetBroadcastDirector } from "../public/js/presentation.js";
 import { BONES } from "../public/js/driver-figure.js";
-import { crash, crashKind, makeRig, Person, readPerson } from "../../tools/crew_clip.mjs";
+import { crash, crashKind, DrawnWreck, makeRig, overlaps, Person, readPerson, solidsNear } from "../../tools/crew_clip.mjs";
 
 // What happens to a hurt driver: which scene, that it is always the same one, that nobody is left behind, and that
 // it can be left at any moment.
@@ -101,6 +101,56 @@ describe("which scene", () => {
 });
 
 describe("a hurt driver", () => {
+  it.each([
+    [-4, 0.77, 0.55, 0.12, 36],
+    [30, 1.0, 0.80, -0.24, 60],
+  ])("approaches a tilted car between the GP rail and front row at %i m along the stand", (along, gap, pitch, yaw, hz) => {
+    const R = makeRig(m, { ...worlds.gp, seed: 5 }), { rd, cl, ctx, cc, layout } = R;
+    const panel = layout.worldColliders.find(p => p.owner === "stand:0" && p.half[2] < 0.3);
+    const s = Math.sin(panel.yaw), c = Math.cos(panel.yaw), [bx, , bz] = layout.standDefs[0].base;
+    const x = bx + c * along - s * (gap + 0.38), z = bz - s * along - c * (gap + 0.38), y = rd.ground(x, z);
+    const pos = new THREE.Vector3(x, y + 0.32 + 1.65 * Math.sin(pitch), z);
+    const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, panel.yaw + Math.PI + yaw, 0, "YXZ"));
+    ctx.carPos.copy(pos); ctx.carQuat.copy(quat); ctx.carUpY = Math.cos(pitch); ctx.isRace = false;
+    ctx.camPos.set(x - 7 * s + 6 * c, y + 4, z - 7 * c - 6 * s);
+    ctx.camFwd.set(x - ctx.camPos.x, -2.75, z - ctx.camPos.z).normalize();
+    cc.camPos.copy(ctx.camPos); cc.camFwd.copy(ctx.camFwd);
+    const data = { pos, quat, normal: null, level: 2, severity: 1, overturned: false,
+      fire: false, carIndex: -1, byPlayer: true, partFlags: 0, condition: HURT.arm };
+    rd.notify("wreck", data);
+    const wreck = new DrawnWreck(R, { data }), solids = solidsNear(R, x, z), faults = new Set(), last = new Map();
+    let peak = 0, turn = 0, count = 0;
+    for (let i = 1; i <= 14 * hz; i++) {
+      ctx.timeSec = cc.timeSec = i / hz; ctx.runOver = ctx.timeSec > 5;
+      cl.update(1 / hz, cc); rd.update(1 / hz, ctx);
+      const M = rd.medical;
+      if (!M.live) continue;
+      if (M.shot.name !== "he tries") break;
+      count++; wreck.update();
+      overlaps(R, [wreck], solids, (_, depth, limit, group, part, p) => {
+        if (!p.driver && depth > limit) faults.add(p.name + " " + part);
+      });
+      for (const p of M.people) if (p.used && p.shown && p.actor) {
+        const a = p.actor, prev = last.get(p.name0);
+        if (prev) {
+          peak = Math.max(peak, Math.hypot(a.x - prev.x, a.z - prev.z) * hz);
+          const q = a.yaw - prev.yaw;
+          turn = Math.max(turn, Math.abs(Math.atan2(Math.sin(q), Math.cos(q))) * hz);
+        }
+        last.set(p.name0, { x: a.x, z: a.z, yaw: a.yaw });
+      }
+    }
+    expect(count).toBeGreaterThan(7 * hz);
+    expect(peak).toBeLessThan(3.4); expect(turn).toBeLessThan(3.5);
+    expect([...faults]).toEqual([]);
+    expect(last.size).toBe(4);
+    for (const [role, a] of last) {
+      const aisle = gap - (a.x - x) * s - (a.z - z) * c;
+      expect(aisle, role).toBeGreaterThan(0.3);
+      expect(aisle, role).toBeLessThan(1.8);
+      expect(Math.hypot(a.x - x, a.z - z), role).toBeLessThan(role === "m1" || role === "m2" ? 2.5 : 4.25);
+    }
+  });
   it.each(Object.keys(HURT))("is looked after to the end: %s", (name) => {
     const R = makeRig(m, { ...worlds.gp, seed: 5 }), faults = [], order = [];
     const r = play(R, name.length % 4, HURT[name], { each: (M, t, cam) => {
