@@ -2692,7 +2692,7 @@ const aiRace = new AIRaceManager(track, {
       $("lapLabel").textContent = "Race";
       showOverlay(lastLap ? "Last lap" : `Lap ${ev.nextLap} / ${aiRace.totalLaps}`, {
         color: lastLap ? "var(--accent)" : "#ffffff",
-        fontSize: "52px",
+        inTiming: true,
         hideAfterMs: 1450,
       });
       // Final-lap radio is emitted once authoritatively via aiRace.pollSpotterEvent() -> engineer.submitSpotterEvent()!
@@ -4137,8 +4137,7 @@ function onRaceFlag({ place, lapsDown, lapMs, lap, standings }) {
   flagShown = true;
   _stoodTicks = 0;
   const banner = pending ? "First across the line" : place === 1 && !quiet ? "You win" : `Finished P${place}`;
-  showOverlay(banner, { color: victory ? "#ffd038" : "#ffffff", hideAfterMs: victory ? 5400 : 3500,
-    fontSize: victory ? "clamp(34px, min(8vh, 9vw), 78px)" : pending ? "clamp(22px, min(6vh, 6vw), 64px)" : "" });
+  showOverlay(banner, { color: victory ? "#ffd038" : "#ffffff", hideAfterMs: victory ? 5400 : 3500, inTiming: true });
   if (victory) {
     const hint = document.createElement("span");
     hint.className = "victoryHint";
@@ -4195,6 +4194,7 @@ function onAIRaceFinished(standings, red = false) {
   const bannerText = solemn ? "Race stopped" : out ? "Not finished" : myPos === 1 ? "You win" : `Finished P${myPos}`;
 
   const report = raceReport.finish(aiRace, rows, eventKey, red, seasonResult);
+  const winningTime = fmtMs(report.stoppedAtMs ?? report.classification[0]?.classifiedTimeMs ?? aiRace.raceElapsedMs);
   const openClassification = () => {
     checkeredPendingOpen = null;
     clearTimeout(checkeredCooldownTimer);
@@ -4231,7 +4231,7 @@ function onAIRaceFinished(standings, red = false) {
       const dTxt = gDelta > 0 ? `▲${gDelta}` : gDelta < 0 ? `▼${-gDelta}` : "—";
       const isFl = flId && (r.isPlayer ? flId === "__player__" : r.id === flId);
       const gTxt = i === 0
-        ? (fmtMs(r.finishTimeMs ?? report.stoppedAtMs ?? Math.round(aiRace.raceElapsedMs)))
+        ? winningTime
         : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       card.innerHTML = `<div class="pcTop"><span class="pcPos">P${r.pos}</span><span class="pcDelta ${dCls}">${dTxt}</span>${isFl ? '<span class="pcFl">Fastest lap</span>' : ""}</div><span class="pcName">${sanitizeName(r.name)}</span><span class="pcGap">${gTxt}</span>`;
       podiumWrap.appendChild(card);
@@ -4254,7 +4254,7 @@ function onAIRaceFinished(standings, red = false) {
       const bestTxt = r.bestLapMs ? fmtMs(r.bestLapMs) : "—";
       const penTag = r.penaltySec > 0 ? `<span class="penTag">+${r.penaltySec} s</span>` : "";
       const gapTxt = i === 0
-        ? (fmtMs(r.finishTimeMs ?? report.stoppedAtMs ?? Math.round(aiRace.raceElapsedMs)))
+        ? winningTime
         : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}${isFl ? '<span class="flTag">Fastest lap</span>' : ""}${penTag}</td><td>P${gPos}${dHtml}</td><td${isFl ? ' class="flCell"' : ""}>${bestTxt}</td><td style="text-align:right">${gapTxt}</td></tr>`;
     }
@@ -4569,7 +4569,7 @@ function showSectorBanner(sectorIdx, durationTicks, bestTicks, trapSpeedMps, riv
  *  touches the sim, the input quantiser, or the lap log). Big countdown type
  *  by default; inline color/fontSize override per message, cleared on the next
  *  resetRun. hideAfterMs > 0 auto-hides. Unboxed, per APEX. */
-function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = "" } = {}) {
+function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = "", inTiming = false } = {}) {
   const el = $("countdown");
   clearTimeout(countdownHideTimer);
   gantryFadedForLap = true;
@@ -4580,8 +4580,15 @@ function showOverlay(text, { color = "", fontSize = "", hideAfterMs = 0, head = 
   el.dataset.head = head;
   el.style.color = color;
   el.style.fontSize = fontSize;
-  el.style.display = "block";
-  if (hideAfterMs) countdownHideTimer = setTimeout(() => (el.style.display = "none"), hideAfterMs);
+  // A lap change often coincides with braking for T1. Use the message
+  // slot above the turn cue, and return the countdown for the next grid.
+  const host = inTiming ? $("dockTC") : startGantryWrapEl;
+  if (el.parentNode !== host) host.append(el);
+  el.style.display = inTiming ? "flex" : "block";
+  if (hideAfterMs) countdownHideTimer = setTimeout(() => {
+    el.style.display = "none";
+    if (inTiming) startGantryWrapEl.append(el);
+  }, hideAfterMs);
 }
 
 // Own the car and its recordings together. A test has no serializable lap,
@@ -4829,6 +4836,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   input.resetSmoothing();
   lastThrottle = 0;
   clearTimeout(countdownHideTimer);
+  if (bigTextEl.parentNode !== startGantryWrapEl) startGantryWrapEl.append(bigTextEl);
   gantryFadedForLap = false;
   startGantryWrapEl?.classList.remove("faded");
   $("countdown").classList.remove("launch", "go", "checkered", "pb-banner", "record-banner", "finish-banner");
@@ -4909,7 +4917,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     _suspDamageState.wheelDamage[i] = 0;
     _suspDamageState.wheelDetached[i] = false;
   }
-  telemetry.resetLap(curr, !!balanceTest);
+  telemetry.resetLap(curr, !!balanceTest, !!raceTiming);
   lastBrake = 0;
   lastSteer = 0;
   lastRackNm = 0;
@@ -5463,7 +5471,8 @@ function showMenu(reason = "Paused", message = "") {
   $("advanceTurn").hidden = true;
   $("openTurns").hidden = !!balanceTest || !aids || (!drill && !frozen && !invalid);
   syncPointPanel();
-  const hasTrace = telemetry.completedRowCount || telemetry.lapRowCount;
+  const hasTrace = telemetry.lapRowCount || (!raceTiming && telemetry.completedRowCount);
+  $("export").textContent = raceTiming ? "Save race telemetry as CSV" : "Save lap as CSV";
   $("export").hidden = !!drill || !hasTrace || !!balanceTest;
   $("exportTest").hidden = !balanceTest || !hasTrace;
   $("verdict").textContent = reason;
@@ -9646,7 +9655,8 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     const refPedal = (!drill && !isLiveAiRace() && ghost && ((ticks.length % 4 === 0) || isLapDone))
       ? referenceAt(ghost, curr.lapProgress)
       : null;
-    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg);
+    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg,
+      isLiveAiRace() ? aiRace : null);
     {
       const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
       const ctrT = track.center[stIdxT];
@@ -10040,20 +10050,21 @@ function drawRaceReplayFrame(now, dtMs) {
   car.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   car.translateY(SHELL_Y);
   car.updateMatrixWorld(true);
+  const tyreWetness = Number(motion?.wet ?? lighting.wetness);
   for (let i = 0; i < 4; i++) {
     const wm = wheelMeshes[i];
     const corner = motion?.wheels[i];
-    if (corner) {
-      wm.position.fromArray(corner.pos);
-      wm.userData.setTireTemp?.(corner.temp);
-      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
-        i, corner.compression, 0, travelSlip(motion, corner));
-    } else {
-      wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
-    }
+    if (corner) wm.position.fromArray(corner.pos);
+    else wm.position.copy(_raceReplayWheelOffs[i]).applyQuaternion(car.quaternion).add(car.position);
     wm.quaternion.copy(car.quaternion);
     if (corner || i < 2) wm.rotateY(corner?.steer ?? p.steer * 0.42);
     wm.rotateX(corner?.spin ?? p.wSpin);
+    if (corner) {
+      // Like the live wheels, flex applies camber to the steered, spinning hub.
+      wm.userData.setTireTemp?.(corner.temp);
+      wm.userData.flex?.(corner.spin, corner.load, corner.slipAngle, corner.slipRatio, p.speed,
+        i, corner.compression, tyreWetness, travelSlip(motion, corner));
+    }
     const tyre = _rrFxState.wheels[i];
     wm.position.toArray(tyre.pos);
     tyre.compression = corner?.compression ?? 0;
@@ -11892,8 +11903,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   const runningTicks = viewer ? sim.time : netField?.world.laps > 1 ? ticks.length - raceLapStartTicks
     : drill ? ticks.length : frozen ? sim.lapTimeTicks() || ticks.length : ticks.length;
+  // The race clock runs on for the rest of the field. At the flag keep
+  // the driver's actual crossing time on the wheel and the HUD.
+  const crossedAt = isLiveAiRace() ? aiRace.playerFinishTimeMs : null;
   const liveLapMs = isLiveAiRace()
-    ? Math.max(0, Math.round(aiRace.raceElapsedMs - aiRace.playerLapStartMs))
+    ? crossedAt ?? Math.max(0, Math.round(aiRace.raceElapsedMs - aiRace.playerLapStartMs))
     : Math.round((runningTicks * 1000) / 400);
   drawLapSigns();
   const hasLiveDelta = !viewer && !isLiveAiRace() && !idle && !!ghost && !frozen && countdownMs <= 0 && curr.lapProgress > 0.01;
@@ -12556,7 +12570,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _lastSpeedInt = speedInt;
     setText(speedEl, String(speedInt));
   }
-  const sectorLabel = drill ? "T" + drill.number : "S" + Math.min(sectorCount, sectorTicks.length + 1);
+  const sectorLabel = drill ? "T" + drill.number : crossedAt != null ? "FLAG" : "S" + Math.min(sectorCount, sectorTicks.length + 1);
   if (sectorIdEl.textContent !== sectorLabel) sectorIdEl.textContent = sectorLabel;
   if (drill) {
     const remaining = Math.max(0, stationMetres(guide, drill.target) - stationMetres(guide, curr.lapProgress));

@@ -176,6 +176,18 @@ try {
     assert.equal(observedMs, greenTo100Ms);
     assert.ok(Math.max(spin.RL, spin.RR) <= spin.either && spin.either <= Math.min(observedMs, spin.RL + spin.RR));
     console.log("Start", JSON.stringify(report.start));
+    const save = page.getByRole("button", { name: "Save race telemetry as CSV" });
+    const [telemetry] = await Promise.all([page.waitForEvent("download"), save.click()]);
+    const csv = await readFile(await telemetry.path(), "utf8");
+    const [header, ...rows] = csv.trimEnd().split("\n").map(line => line.split(","));
+    assert.equal(header.length, 77);
+    assert.equal(header[69], "wheel_omega_fl_rad_s");
+    assert.equal(header[76], "tire_flat_rr");
+    assert.ok(rows.every(row => row.length === header.length));
+    assert.ok(Number(rows.at(-1)?.[0]) >= Math.floor(crossedAt / 20) / 20, "Missing race launch");
+    assert.ok(rows.some(row => Number(row[69]) > 0 && row[76] !== ""));
+    if (output) await telemetry.saveAs(join(output, "race-telemetry.csv"));
+    console.log("Race telemetry", rows.length, "samples through", rows.at(-1)[0], "seconds");
   }
   if (stopped) {
     assert.equal(driver.stops, 1);
@@ -187,6 +199,7 @@ try {
     assert.equal(await page.locator("#result .podiumCards, #result .raceStory, #result .levelAdvice, #result .standingStart").count(), 0);
     assert.doesNotMatch(await page.locator("#menu").innerText(), /Achievement:|you win|on the podium/i);
     assert.equal(report.stoppedAtMs, 165000);
+    assert.ok(report.classification.every(row => row.classifiedTimeMs === null));
     assert.match(await page.locator("#result").innerText(), /2:45\.000/);
   } else {
     const chart = page.locator("#result .raceStory svg");
@@ -197,6 +210,12 @@ try {
     assert.equal(report.stoppedAtMs, null);
     assert.equal(driver.penaltySec, 5);
     assert.equal(driver.finishTimeMs, 211200);
+    assert.equal(driver.classifiedTimeMs, 216200);
+    // Order and gaps already include the five-second pit penalty. The
+    // downloaded crossing and the lap splits are always on the race clock.
+    assert.equal(driver.position, 1);
+    assert.equal(await page.locator("#result .podiumCard.p1 .pcGap").innerText(), "3:36.200");
+    assert.equal(await page.locator("#result .raceResultsTable tbody tr:first-child td:last-child").innerText(), "3:36.200");
     assert.equal(driver.completedLaps, 3);
     assert.doesNotMatch(await page.locator("#result").innerText(), /with penalties the win goes/);
     assert.ok(report.decisions.some(d => d.driver === "player" && d.seconds === 5));

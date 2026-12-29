@@ -3119,6 +3119,7 @@ varying float vMarkFraction;`,
     const astroPos = [];
     const astroUv = [];
     const astroFade = [];
+    const astroLift = [];
     const astroIdx = [];
     const A = 4; // 4-point terrain-hugging Astroturf cross-section with feathered outer edge
 
@@ -3299,11 +3300,13 @@ varying float vMarkFraction;`,
           const s2 = sampleShoulderFrac(sA, frac, sign, d2, 0.85);
           const s3 = sampleShoulderFrac(sA, frac, sign, d3, 0.85);
           const lift = 0.014 * astroRamp - 0.025 * (1 - astroRamp);
+          const inner = lift + 0.002 * astroRamp, buried = -0.055;
+          astroLift.push(lift, inner, lift, buried);
           astroRings.push([
             new THREE.Vector3(s0.x, s0.terrY + lift, s0.z),
-            new THREE.Vector3(s1.x, s1.terrY + lift + 0.002 * astroRamp, s1.z),
+            new THREE.Vector3(s1.x, s1.terrY + inner, s1.z),
             new THREE.Vector3(s2.x, s2.terrY + lift, s2.z),
-            new THREE.Vector3(s3.x, s3.terrY - 0.055, s3.z),
+            new THREE.Vector3(s3.x, s3.terrY + buried, s3.z),
           ]);
           astroUVs.push((run.start - pad + kFloat) * 0.45);
           astroEndFades.push(smooth01(astroRaw * 1.35));
@@ -3377,6 +3380,10 @@ varying float vMarkFraction;`,
       ag.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(astroUv), 2));
       ag.setAttribute("aFade", new THREE.BufferAttribute(new Float32Array(astroFade), 1));
       ag.setIndex(astroIdx);
+      // Visual tyre pickup reads these same triangles. The skirt still
+      // has a nonzero fade where it disappears under the verge.
+      track.astroTurf = { xyz: ag.attributes.position.array, index: ag.index.array,
+        fade: ag.attributes.aFade.array, lift: new Float32Array(astroLift) };
       ag.computeVertexNormals();
       const astroTex = astroTurfTexture();
       astroMat = new THREE.MeshStandardMaterial({

@@ -73,8 +73,28 @@ it("keeps a red flag during a wet stop separate from completed services", () => 
   expect(r.interruptedService.before).toMatchObject({ compound: "W", tyreLifePct: { FL: null, FR: null, RL: null, RR: null } });
   expect(r.redFlag).toBe(true);
   expect(r.stoppedAtMs).toBe(64350);
+  expect(r.classification.every(row => row.classifiedTimeMs === null)).toBe(true);
   expect(r.decisions).toHaveLength(1);
   log.reset();
   expect(log.finish(race, rows, "reset", false).decisions).toHaveLength(2);
   expect(r.season).toBeNull();
+});
+
+it("keeps the crossing clock separate from adjusted times for both drivers", () => {
+  const { log, race, rows } = fixture();
+  Object.assign(rows[1], { finishTimeMs: 217000, penaltySec: 2 });
+  const report = log.finish(race, rows, "dry", false);
+  expect(report.classification).toMatchObject([
+    { finishTimeMs: 214600, classifiedTimeMs: 219600, penaltySec: 5, position: 2 },
+    { finishTimeMs: 217000, classifiedTimeMs: 219000, penaltySec: 2, position: 1 },
+  ]);
+  expect(rows[0].finishTimeMs).toBe(214600);
+});
+
+it("leaves untimed and retired cars out of the classified clock", () => {
+  const { log, race, rows } = fixture();
+  rows[0].retired = true;
+  expect(log.finish(race, rows, "dry", false).classification.map(r => r.classifiedTimeMs)).toEqual([null, null]);
+  Object.assign(rows[1], { finishTimeMs: 180775 });
+  expect(log.finish(race, rows, "dry", false).classification[1].classifiedTimeMs).toBe(180775);
 });
