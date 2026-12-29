@@ -1100,6 +1100,14 @@ const luma = (css) => {
 
 const drawDesign = (pen, side, c, t) => (DESIGNS[t.design ?? t.id] ?? DRAWINGS[t.design])(pen, side, c, t);
 
+// The panel follows the same baseline as the name and its taller symbol.
+function finPanel(pen, zone, colour, coat) {
+  const angle = Math.atan(zone.tilt * pen.ky / pen.kx) * pen.dir;
+  pen.local(zone.z, zone.y, angle, g => {
+    g.fillRect(-zone.len * .55, -zone.cap * .86, zone.len * 1.10, zone.cap * 1.72);
+  }, colour, coat);
+}
+
 /**
  * Ink of a printed mark. The teams' own paint has it by hand; on the player's own paint it is the colour of the car that
  * reads best on what lies below, and where the ground is busy the mark gets a plate of its own, as on real cars.
@@ -1121,11 +1129,15 @@ function printer(pen, t, view, c, ink) {
       const worst = (col, all) => Math.min(...all.map(([l]) => Math.abs(l - luma(col))));
       const inks = [c.hi, c.acc, c.sec, c.pri, "#ffffff", "#0b0d12"], best = (all) => inks.find((i) => worst(i, all) > 105) ?? inks.reduce((a, b) => (worst(b, all) > worst(a, all) ? b : a));
       const colour = best(tones);
-      if (worst(colour, tones) > 62) known[name] = { colour };
+      // Fine dots or lines can cross a fin mark between all ten samples.
+      // Reserve a solid field for both the partner and the side number.
+      const onFin = key === "fin" || (key === "number" && view !== "top");
+      if (!onFin && worst(colour, tones) > 62) known[name] = { colour };
       else { const ground = tones.sort((a, b) => a[0] - b[0])[tones.length >> 1]; known[name] = { colour: best([ground]), ground: ground[1] }; }
     }
     const { colour, ground } = known[name];
-    if (ground && plate) pen.fill([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([q, h]) => { const a = q * zone.len * 0.54, b = h * zone.cap * 0.85, k = zone.tilt ?? 0; return along[0] ? [u + a, v + b + a * k] : [u + b, v + a]; }), ground, t.coat);
+    if (ground && plate && key === "fin") finPanel(pen, zone, ground, t.coat);
+    else if (ground && plate) pen.fill([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([q, h]) => { const a = q * zone.len * 0.54, b = h * zone.cap * 0.85, k = zone.tilt ?? 0; return along[0] ? [u + a, v + b + a * k] : [u + b, v + a]; }), ground, t.coat);
     return colour;
   };
 }
@@ -1223,13 +1235,9 @@ function paintSide(ctx, sCtx, t, dir) {
   drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, on("body", Z.crest), t.custom ? against(on("body", Z.crest), c) : c[CREST_INK[t.id] ?? ink.number], on("body", Z.crest));
   drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), on("body", Z.nose));
   if (ink.fin) {
-    // Norvane's fin straddles the coral stripe. A petrol patch holds
-    // the small white mark clear of the white map on either flank.
-    if (!t.custom && t.id === "kronos") {
-      pen.local(Z.fin.z, Z.fin.y, tilt(Z.fin), g => {
-        g.fillRect(-Z.fin.len * .55, -Z.fin.cap * .86, Z.fin.len * 1.10, Z.fin.cap * 1.72);
-      }, c.sec, t.coat);
-    }
+    // Clear the contour lines on Norvane and the dots on Amahoshi.
+    if (!t.custom && t.id === "kronos") finPanel(pen, Z.fin, c.sec, t.coat);
+    if (!t.custom && t.id === "kurokawa") finPanel(pen, Z.fin, c.acc, t.coat);
     drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), on("fin", Z.fin));
   }
   const plateInk = (ground, wanted) => {

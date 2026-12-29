@@ -1301,6 +1301,33 @@ describe("CrowdLife people for other modules", () => {
     expect(f[10] - a.y).toBeGreaterThan(1.5);
   });
 
+  it("keeps the roadside marshal's wrists beside separate screen grips", () => {
+    const { cl, ctx, o } = stage(), f = new Float32Array(12);
+    for (const seed of [.1, .32, .63, .87]) {
+      const h = cl.castClaim("MARSHAL", o.x, NaN, o.z, seed * 6), a = cl._castOf(h);
+      a.seed = seed;
+      expect(cl.castAct(h, "SCREEN")).toBe(true);
+      run(cl, ctx, 1.2);
+      const p = cl._props[a.propR];
+      for (let i = 0; i < 5; i++) {
+        run(cl, ctx, .15);
+        const local = new THREE.Matrix4().fromArray(cl._propArr[p.kind], p.idx * 16).invert();
+        const heights = [];
+        for (const side of ["L", "R"]) {
+          expect(cl.castHand(h, side, f)).toBe(true);
+          const v = new THREE.Vector3().fromArray(f, 9).applyMatrix4(local);
+          expect(Math.abs(v.x - (side === "L" ? .342 : -.342))).toBeLessThan(.012);
+          expect(Math.abs(v.z + .145)).toBeLessThan(.012);
+          expect(v.y).toBeGreaterThan(1);
+          expect(v.y).toBeLessThan(1.58);
+          heights.push(v.y);
+        }
+        expect(Math.abs(heights[0] - heights[1])).toBeGreaterThan(.1);
+      }
+      cl.castRelease(h, true);
+    }
+  });
+
   it("puts the right tool in their hands for the job and takes it away again", () => {
     const { cl, ctx, o } = stage();
     const held = (h) => cl._props.filter((p) => p.active && p.owner === (h & 255)).length;
