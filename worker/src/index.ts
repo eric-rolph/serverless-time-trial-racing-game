@@ -1400,14 +1400,18 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           }
           const bytes = await env.LEADERBOARD.get(`log:${event}:${player}`, "arrayBuffer");
           if (!bytes) return json({ error: "no replay stored" }, 404);
-          // Only a URL pinned to both event and settled time can be immutable.
-          // Older links still work and are revalidated after a layout change.
-          const ticks = new DataView(bytes).getUint32(bytes.byteLength - 4, true), settled = url.searchParams.get("ms") === String(ticksToMs(ticks));
+          // A personal best replaces the driver's log separately from the board.
+          // Compare the verified finish tick before packing or caching a specific lap.
+          const ms = url.searchParams.get("ms");
+          const finishTicks = new DataView(bytes).getUint32(bytes.byteLength - 4, true);
+          if (ms !== null && ms !== String(ticksToMs(finishTicks))) {
+            return json({ error: "replay_time_mismatch" }, 409, { "cache-control": "no-store" });
+          }
           return new Response(url.searchParams.get("pack") === "1" ? await packLog(new Uint8Array(bytes)) : bytes, {
             headers: {
               "content-type": "application/octet-stream",
               "x-event-hash": event,
-              "cache-control": requested && settled ? "public, max-age=604800, immutable" : "no-cache",
+              "cache-control": requested && ms !== null ? "public, max-age=604800, immutable" : "no-cache",
               "access-control-allow-origin": "*",
               ...SECURITY_HEADERS,
             },

@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { medalFor } from "../worker/public/js/house-laps.js";
+import { replayMatchesTime } from "../worker/public/js/lap.js";
 import { packLog } from "../worker/public/js/lap-store.js";
 import { circuitGuide, fnv1a64, inferCircuitBiome, parseTrack } from "../worker/public/js/track.js";
 
@@ -100,8 +101,10 @@ export async function archiveCircuit({ site, out, next = null, now = Date.now(),
         await r.body?.cancel();
         throw new Error("Replay belongs to another event.");
       }
+      const log = new Uint8Array(await r.arrayBuffer());
+      if (!replayMatchesTime(log, e.ms)) throw new Error("Replay time differs from the standings.");
       const file = `p${i + 1}.lap`;
-      files.push([file, await packLog(new Uint8Array(await r.arrayBuffer()))]);
+      files.push([file, await packLog(log)]);
       replays.push({ rank: i + 1, ms: e.ms, file });
     } catch (error) { say(`Replay ${i + 1} is left out: ${error.message}`); }
   }

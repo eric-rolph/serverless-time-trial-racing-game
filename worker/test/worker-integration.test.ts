@@ -673,6 +673,49 @@ describe("worker referee end-to-end integration", () => {
     expect((await req("/api/does-not-exist", env)).resp.status).toBe(404);
   });
 
+  it("rejects a stale replay time on either side of a personal best update", async () => {
+    const mockKv = createMockKV();
+    const env = makeEnv(mockKv.kv);
+    const kp = await makeDriverKeypair();
+    const player = kp.pubHex.slice(0, 16);
+    const earlier = await synthesizeCleanRealLap(simModule, trackBytes, 5, 5.5, 4.5);
+    const earlierMs = ticksToMs(parseLapLog(earlier).claimedLapTicks);
+    expect(earlierMs).toBeGreaterThan(cleanLapMs);
+    const submit = async (lap: Uint8Array, ms: number) => {
+      const session = await issueSession(env);
+      clockMs += ms + 2_000;
+      const msgs = await submitSignedLap(env, kp, lap, {
+        name: "ApexPilot", sessionToken: session.token, behavior: buildCleanBehavior(lap, session.sid),
+      });
+      expect(msgs.find((m) => m.type === "result")).toMatchObject({ status: "accepted", lapTimeMs: ms });
+    };
+    const download = async (ms: number) =>
+      (await req(`/api/replay?player=${player}&event=${eventHashHex}&ms=${ms}&pack=1`, env)).resp;
+    const boardTime = async () => {
+      const board = await (await req("/api/leaderboard", env)).resp.json() as { entries: LeaderboardEntry[] };
+      return board.entries[0].ms;
+    };
+    await submit(earlier, earlierMs);
+    const oldTime = await boardTime();
+    expect(oldTime).toBe(earlierMs);
+    // The new leaderboard entry is published before the replay KV write.
+    const conflicts: Response[] = [];
+    mockKv.beforePut = async (key) => {
+      if (key === `log:${eventHashHex}:${player}`) conflicts.push(await download(await boardTime()));
+    };
+    await submit(cleanLapRaw, cleanLapMs);
+    // A tab with the old standings can now fetch the faster replay.
+    conflicts.push(await download(oldTime));
+    expect(conflicts.map((r) => r.status)).toEqual([409, 409]);
+    for (const r of conflicts) {
+      expect(r.headers.get("cache-control")).toBe("no-store");
+      expect(await r.json()).toEqual({ error: "replay_time_mismatch" });
+    }
+    const fresh = await download(cleanLapMs);
+    expect(fresh.headers.get("cache-control")).toContain("immutable");
+    expect((await unpackLog(new Uint8Array(await fresh.arrayBuffer()))).buffer).toEqual(cleanLapRaw.buffer);
+  });
+
   it("completes full verified WS submission, burns single-use session token, and serves /api/replay", async () => {
     const mockKv = createMockKV();
     const env = makeEnv(mockKv.kv);
@@ -715,10 +758,9 @@ describe("worker referee end-to-end integration", () => {
     // Only the event and time together identify an immutable download.
     const packed = async (ms: number, event = eventHashHex) =>
       (await req(`/api/replay?player=${player16}&ms=${ms}&pack=1${event ? "&event=" + event : ""}`, env)).resp;
-    const small = await packed(cleanLapMs), stale = await packed(cleanLapMs - 100), body = new Uint8Array(await small.arrayBuffer());
+    const small = await packed(cleanLapMs), body = new Uint8Array(await small.arrayBuffer());
     expect(small.headers.get("cache-control")).toContain("immutable");
     expect(small.headers.get("x-event-hash")).toBe(eventHashHex);
-    expect(stale.headers.get("cache-control")).toBe("no-cache");
     expect(body.length).toBeLessThan(cleanLapRaw.length / 3);
     expect(await unpackLog(body)).toEqual(cleanLapRaw);
     const old = await packed(cleanLapMs, `${trackHashHex}-${simHashHex}-w${WORLD_LAYOUT_VERSION - 1}`);
@@ -727,6 +769,10 @@ describe("worker referee end-to-end integration", () => {
     const shared = await packed(cleanLapMs, "");
     expect(shared.headers.get("cache-control")).toBe("no-cache");
     expect(await unpackLog(new Uint8Array(await shared.arrayBuffer()))).toEqual(cleanLapRaw);
+    expect((await packed(cleanLapMs - 100, "")).status).toBe(409);
+    const latest = (await req(`/api/replay?player=${player16}&event=${eventHashHex}`, env)).resp;
+    expect(latest.headers.get("cache-control")).toBe("no-cache");
+    expect(await latest.arrayBuffer()).toEqual(cleanLapRaw.buffer);
 
     const lbResp = (await req("/api/leaderboard", env)).resp;
     const lbData = (await lbResp.json()) as { entries: LeaderboardEntry[] };
