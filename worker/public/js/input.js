@@ -581,7 +581,7 @@ export class Input {
     return help;
   }
 
-  /** True when either keyboard or controller TC is actively reducing throttle (< 0.94). */
+  /** True when the active accelerator's TC is reducing throttle (< 0.94). */
   get tcIntervening() {
     return (this.kTcEnv < 0.94) || (this.padTcEnv < 0.94);
   }
@@ -1577,9 +1577,9 @@ export class Input {
     this.kbStability.reset();
     this.keyBrakeFeedback.off();
   }
-  _dropStick() {
+  _dropStick(fromCentre = false) {
     this.padSteer = this.padThrottle = this.padBrake = 0;
-    this.padSteerActive = false;
+    this.padSteerActive = fromCentre;
     this.padStability.reset();
     this.guard.reset();
   }
@@ -1660,6 +1660,11 @@ export class Input {
               }
               if (rawThrottle !== null) this.kThrottle = this.kThrottleDemand = 0;
               if (rawBrake !== null) this.kBrake = this.kBrakeDemand = 0;
+            } else if (this.padSteerActive && out.device !== "rig") {
+              // The idle rig now owns the command. Leaving the old stick
+              // ramps frozen here could reapply a released pedal or turn.
+              // Restart steering progressively from the observed centre.
+              this._dropStick(true);
             }
             const kb = (rawSteer === null || rawThrottle === null || rawBrake === null)
               ? (telRead = true, this.sampleKeyboard(dtSec, simState, true))
@@ -1680,7 +1685,11 @@ export class Input {
             if(rigBrake!==null)this.brakeFeedback=null;
             // A rim may share the keyboard's pedals, or just one of them.
             if (rigBrake === null) out.onlineAids |= kb.onlineAids & ABS;
+            // Only the current accelerator can light TC. Clear any old pad
+            // indication before the rig calculates its own share below.
+            this.guard.gasShare = 1;
             if (rigThrottle === null) out.onlineAids |= kb.onlineAids & TC;
+            else this.kTcEnv = 1;
             out.handbrake = rigHb || this.bindings.pressed(this.keys, "handbrake");
             // Pedal help only: the front wheels stay where the driver's hands are.
             const wheel = this.wheelAssist;
