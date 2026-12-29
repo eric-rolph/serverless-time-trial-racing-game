@@ -21,6 +21,9 @@ export const SURFACES = {
   mud: { bytes: 298413, frames: 508440, clips: {
     l_mud_b: [2400, 503640],
   } },
+  asphalt: { bytes: 149856, frames: 254400, clips: {
+    l_roadmid_b: [2400, 249600],
+  } },
   edge: { bytes: 219744, frames: 374357, clips: {
     s_sod_1: [0, 27904],
     s_sod_2: [29440, 34543],
