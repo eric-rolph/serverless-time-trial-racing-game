@@ -106,6 +106,20 @@ export class LevelButtons {
       this.choose(level);
     }, true);
     root.closest("dialog")?.addEventListener("toggle", () => queueMicrotask(() => this.show()));
+    this.pedals = doc.getElementById("proPedals");
+    if (this.pedals) {
+      this.pedals.onchange = () => {
+        input.setKbAssist({ proPedals: this.pedals.checked });
+        this.show();
+      };
+      for (const id of ["fineGas", "fineBrake"]) {
+        const slider = doc.getElementById(id);
+        slider.oninput = () => {
+          input.setKbAssist({ [id]: Number(slider.value) / 100 });
+          doc.getElementById(id + "Val").value = slider.value + "%";
+        };
+      }
+    }
     this.show();
   }
 
@@ -134,7 +148,20 @@ export class LevelButtons {
   show() {
     const { input } = this, now = input.level;
     for (const b of this.root.querySelectorAll("[data-level]")) b.setAttribute("aria-pressed", String(b.dataset.level === now));
-    this.note.textContent = `For ${DEVICE_NAMES[input.device]}. Every device keeps its own choice.`;
+    const keyboard = input.device === "keyboard";
+    this.note.textContent = `For ${DEVICE_NAMES[input.device]}. Every device keeps its own choice.` +
+      (keyboard && now !== "pro" ? " Pro lets you set partial pedal levels." : "");
+    if (!this.pedals) return;
+    const show = keyboard && input.canUseProPedals;
+    this.pedals.checked = input.kbAssist.proPedals;
+    this.doc.getElementById("proPedalRow").hidden = !show;
+    this.doc.getElementById("proPedalGuide").hidden = !show || !this.pedals.checked;
+    for (const id of ["fineGas", "fineBrake"]) {
+      const slider = this.doc.getElementById(id);
+      this.doc.getElementById(id + "Row").hidden = !show || !this.pedals.checked;
+      slider.value = Math.round(input.kbAssist[id] * 100);
+      this.doc.getElementById(id + "Val").value = slider.value + "%";
+    }
   }
 }
 

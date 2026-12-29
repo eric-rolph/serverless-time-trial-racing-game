@@ -25,7 +25,7 @@ import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
-import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
+import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { LocalRaceRecorder, incidentList, raceTime } from "./race-incidents.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
@@ -3000,7 +3000,6 @@ function renderRaceTower(force = false) {
     }
   }
 
-  const wasFull = !force && rtListEl.children.length === rows.length;
   const activeFocusId = (cameraMode === "tv" && showRace && tvFocusIdx >= 0 && aiRace.cars[tvFocusIdx])
     ? aiRace.cars[tvFocusIdx].profile?.id
     : (cameraMode === "tv" && showRace && tvFocusIdx === -1 && tvManualFocusIdx === -1 ? "__player__" : null);
@@ -3030,9 +3029,9 @@ function renderRaceTower(force = false) {
       towerRowsByKey.set(key, entry);
       orderChanged = true;
     }
-    if (!force && entry.prevPos > 0 && r.pos < entry.prevPos) {
-      entry.flashUntil = now + 350;
-    }
+    // A restart can draw the new grid while the previous race's rows still exist.
+    if (aiRace.phase === "grid_lights") entry.flashUntil = 0;
+    else if (r.pos !== entry.prevPos) entry.flashUntil = !force && r.pos < entry.prevPos ? now + 350 : 0;
     entry.prevPos = r.pos;
     entry.li.classList.toggle("you", !!r.isPlayer);
     entry.li.classList.toggle("ov-flash", now < entry.flashUntil);
@@ -3109,9 +3108,8 @@ function renderRaceTower(force = false) {
   }
 
   if (orderChanged) {
-    // Where each row stood, so that an overtake glides. Measured only now: a measurement makes the browser lay the page out
-    const prevTops = new Map();
-    if (wasFull) for (const li of rtListEl.children) prevTops.set(li.dataset.key, li.getBoundingClientRect().top);
+    // Swap ranks together. Sliding through another row obscures both drivers'
+    // intervals and TV targets. The gain highlight fades in place.
     const frag = document.createDocumentFragment();
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
@@ -3119,19 +3117,6 @@ function renderRaceTower(force = false) {
       frag.appendChild(towerRowsByKey.get(key).li);
     }
     rtListEl.replaceChildren(frag);
-    if (prevTops.size) {
-      const glide = [];
-      for (const li of rtListEl.children) {
-        const dy = ((prevTops.get(li.dataset.key) ?? NaN) - li.getBoundingClientRect().top) / hud.scale;
-        if (Math.abs(dy) > 1) glide.push([li, dy]);
-      }
-      for (const [li, dy] of glide) {
-        li.style.transition = "none";
-        li.style.transform = `translateY(${dy.toFixed(1)}px)`;
-      }
-      if (glide.length) rtListEl.getBoundingClientRect(); // one layout for all of them
-      for (const [li] of glide) li.style.transition = li.style.transform = "";
-    }
   }
 }
 
@@ -3558,7 +3543,7 @@ function queryEngineer(topic = "gap", boxOverride = undefined) {
     const gaps = readRaceGaps(live ? aiRace.getStandings() : null, _radioQueryCtx);
     const green = live && !aiRace.vsc?.active && !aiRace.sc?.on && !aiRace.spotterState?.yellowAhead;
     gaps.drsEligible = Boolean(green && aiRace.playerDrsEligible);
-    gaps.drsActive = Boolean(green && _prevDrsActive);
+    gaps.drsActive = Boolean(green && aiRace.playerDrsOpen);
     return engineer.query(topic, gaps, performance.now() * 0.001);
   }
   updatePitRejoinEstimate(performance.now(), true);
@@ -10878,7 +10863,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Both live and recorded laps carry the actuator position. The threshold
   // drives the indicator only. Applying a second servo here would lag the car.
   const wingPosition = viewer ? viewer.recording.tape.drsOpen?.() : started ? sim.drsOpen() : 0;
-  const drsActive = wingPosition > .5;
+  const pfTel = sim.partFlags?.() ?? 0;
+  const drsActive = wingPosition > .5 && hasDrsWings(pfTel);
   if (isLiveAiRace() && !viewer) {
     aiRace.setPlayerDrs(drsActive);
     if (drsActive !== _prevDrsActive && started && !idle) {
@@ -11908,7 +11894,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Hoist proximity & damage zones BEFORE hero car updateTelemetry & RaceEngineerDirector (zero 1-frame lag!)
   computeProximityState(curr);
-  const pfTel = sim.partFlags?.() ?? 0;
   const noseOffTel = (pfTel & 4) !== 0;
   _damageZones.nose_cone = noseOffTel ? 1 : (sim.zoneDamage?.(0) ?? 0);
   _damageZones.front_wing_L = ((pfTel & 1) || noseOffTel) ? 1 : (sim.zoneDamage?.(1) ?? 0);
@@ -12766,7 +12751,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Unified Tire + Grip-Ring + Core-Temp + Brake-Heat + Aero-Damage Micro-Widget:
   // Cleanly hidden whenever TIRE FORCES telemetry panel is open (ZERO HUD overlap!).
-  const pfHud = sim.partFlags?.() ?? 0;
+  const pfHud = pfTel;
   raceEl.classList.toggle("cockpit", isCockpitLike(cameraMode));
   contactForcesEl.classList.toggle("onboard", isCockpitLike(cameraMode));
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
@@ -12775,7 +12760,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const showUnifiedTires = sim.tireTemp(0) !== null && !telemetry.visible && !viewer;
   if (showUnifiedTires) {
     if (tireTempsEl.style.display !== "block") tireTempsEl.style.display = "block";
-    let tip = "";
+    let tip = "Tyre numbers show tread temperature. The bars below show core temperature. Grey shows wear.\n";
     const corners = driverWheelIndices(curr);
     const isWet = !!(sim.wet ?? wet);
     const visualWetComp = isWet || lighting.wetness > 0.35;
@@ -12834,7 +12819,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
           _lastTireBrkOp[i] = 0;
           tireBrkGlowEls[i].style.opacity = "0";
         }
-        tip += `${TIRE_LABELS[i]} OFF  `;
+        tip += `${TIRE_LABELS[i]} OFF\n`;
       } else {
         const t = sim.tireTemp(idx);
         const tCore = sim.tireCore?.(idx) ?? t;
@@ -12895,7 +12880,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         }
         const worn = Math.round(sim.tireWear(idx) * 100);
         if (celsius != null) tip += `${TIRE_LABELS[i]} brake ${Math.round(celsius)}°C · `;
-        tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}  `;
+        tip += `${TIRE_LABELS[i]} ${Math.round(t)}°C (core ${Math.round(tCore)}°C)${worn ? `, ${worn}% worn` : ""}\n`;
       }
     }
     const nextTip = tip.trimEnd();

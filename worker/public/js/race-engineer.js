@@ -1442,10 +1442,13 @@ export class RaceEngineerDirector {
     if (!this.enabled) return null;
 
     // --- PRIORITY 3: Safety & Pit-Hold Calls ---
+    // Wing loss clears both the current zone offer and the next approach.
+    const drsM = Number.isFinite(tel.nextDrsM) ? tel.nextDrsM : 0;
     if (this._speaking && this._speakingOrder && (inPit || tel.canRepair === false)) this.cancelSpeech();
     if (this._speaking && ((this._speakingCode === "query_pit" && inPit) ||
         (this._speakingCode === "drs_range" &&
-        (!inRace || inPit || tel.neutral || tel.drsActive || !(ct.gapAheadSec < 1))) ||
+        (!inRace || inPit || tel.neutral || tel.drsActive || !(ct.gapAheadSec < 1) ||
+          (!ct.drsEligible && drsM <= 0))) ||
         (this._speakingCode === "defend_behind" && (tel.neutral || inPit || !(ct.gapBehindSec <= .8))) ||
         (this._speakingCode === "pit_window" && (inPit || !tel.vscActive && !tel.scActive))))
       this.cancelSpeech();
@@ -1520,7 +1523,6 @@ export class RaceEngineerDirector {
       }
 
       const gapAhead = Number.isFinite(tel.gapAheadSec) ? tel.gapAheadSec : Infinity;
-      const drsM = Number.isFinite(tel.nextDrsM) ? tel.nextDrsM : 0; // distance to the next zone; 0 = in one, or not known
       if (!tel.drsActive && (tel.drsEligible || (drsM > 40 && drsM < 350)) && gapAhead > 0.05 && gapAhead < 1.0 && tel.aheadCode && (tel.raceElapsedSec ?? 20) > 10
         && this._mayCall("drs_range", 2, t)) {
         const v = this._wording("drs_range"), g = gapAhead.toFixed(1), m = Math.round(drsM / 50) * 50, who = tel.aheadCode;

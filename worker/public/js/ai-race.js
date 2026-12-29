@@ -16,10 +16,18 @@ import {
   tyreCondition, tyreLoad,
 } from "./rival-pace.js";
 import { CAR as SPEC } from "./car-data.js";
+import { PART_FLAG } from "./sim.js";
 import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival, barrierIndex } from "./rival-dynamics.js";
 import { RaceStory } from "./race-story.js";
 import { SafetyCar } from "./safety-car.js";
 import { Stewards } from "./stewards.js";
+
+// Match the parts checked by sWingAndMotor. The actuator can still be
+// closing for several ticks after either front half or the rear wing goes.
+const DRS_WINGS = PART_FLAG.FRONT_WING_L | PART_FLAG.FRONT_WING_R | PART_FLAG.REAR_WING;
+export function hasDrsWings(parts) {
+  return (parts & DRS_WINGS) === 0;
+}
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const wrapS = (s, total) => ((s % total) + total) % total;
@@ -739,6 +747,7 @@ export class AIRaceManager {
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
     this.playerDirtyAirBest = 0;
+    this._playerWingMissing = false;
     this.playerDrsEligible = false;
     this.playerDrsZoneId = 0;
     this.playerNextDrsM = 0;  // m to the next DRS zone; 0 in one, or when there is none
@@ -1045,6 +1054,7 @@ export class AIRaceManager {
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
     this.playerDirtyAirBest = 0;
+    this._playerWingMissing = false;
     this.playerDrsEligible = false;
     this.playerDrsZoneId = 0;
     this.playerNextDrsM = 0;  // m to the next DRS zone; 0 in one, or when there is none
@@ -1367,6 +1377,7 @@ export class AIRaceManager {
     this.playerDraftBest = 0;
     this.playerDraftPan = 0;
     this.playerDirtyAirBest = 0;
+    this._playerWingMissing = false;
     this.playerDrsEligible = false;
     this.playerDrsZoneId = 0;
     this.playerNextDrsM = 0;  // m to the next DRS zone; 0 in one, or when there is none
@@ -1616,6 +1627,7 @@ export class AIRaceManager {
     this.playerLapStartMs = 0;
     this.playerDraftPan = 0;
     this.playerDirtyAirBest = 0;
+    this._playerWingMissing = false;
     this.playerDrsEligible = false;
     this.playerDrsZoneId = 0;
     this.playerNextDrsM = 0;  // m to the next DRS zone; 0 in one, or when there is none
@@ -2189,7 +2201,7 @@ export class AIRaceManager {
     const dirtyAmt = clamp(hasExplicitS ? bestDirty : Math.max(bestDirty, this.playerDirtyAirBest), 0, 1);
     const drsZone = this._findActiveDrsZone(pS);
     const drsZoneId = drsZone ? drsZone.id : 0;
-    const drsEligible = !this.wet && !this.vsc.active && drsZoneId > 0;
+    const drsEligible = !this.wet && !this.vsc.active && !this._playerWingMissing && drsZoneId > 0;
 
     out.inSlipstream = slipAmt > 0.05 && pSpd > 20;
     out.slipstreamAmt = out.inSlipstream ? slipAmt : 0;
@@ -2678,9 +2690,9 @@ export class AIRaceManager {
     this._standingsDirty = true;
   }
 
-  /** Inform AI race aero controller when player DRS flap is open so setDraftFactor combines tow + DRS cleanly. */
+  /** The HUD, standings and radio report operational straight mode. */
   setPlayerDrs(open = false) {
-    this.playerDrsOpen = Boolean(open);
+    this.playerDrsOpen = Boolean(open) && !this._playerWingMissing;
   }
 
   /** The way through the pit lane: metres up to each point of it, and the stretch of track beside it. */
@@ -3832,6 +3844,14 @@ export class AIRaceManager {
 
     // 6. Two-way rigid-body car-to-car collision resolution (Player <-> AI & AI <-> AI)
     if (live) this._resolveCarCollisions(playerSim, playerState);
+    // A contact above can detach a wing on this tick. Keep the zone ID for
+    // track position, but suppress both the current cue and advance advice.
+    this._playerWingMissing = !hasDrsWings(playerSim?.partFlags?.());
+    if (this._playerWingMissing) {
+      this.playerDrsEligible = false;
+      this.playerDrsOpen = false;
+      this.playerNextDrsM = 0;
+    }
     if (this.phase === "racing") this.story.step(dt);
     if (this.phase === "racing" && !this._alone && this.stewards.mode !== "off") {
       const ctx = this._stewardCtx;

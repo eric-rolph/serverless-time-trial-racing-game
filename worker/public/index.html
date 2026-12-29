@@ -518,7 +518,7 @@
         <span class="dmg-lbl" id="dmgDiagramPct">0%</span>
       </div>
       <div id="hud" class="hud">
-        <div id="tireTemps">
+        <div id="tireTemps" role="group" aria-label="Tyre and brake temperatures in degrees Celsius">
           <span class="chassis">
             <i class="mDmg mFw" id="mDmgFw"></i>
             <i class="mDmg mEng" id="mDmgEng"></i>
@@ -935,7 +935,12 @@
         <button type="button" data-level="normal">Normal<small>Helps you stay steady</small></button>
         <button type="button" data-level="pro">Pro<small>No help, manual gears</small></button>
       </div>
-      <div class="row"><label for="autoGear">Automatic gears <kbd>G</kbd><small>In either mode, stop and release the gas before changing direction. Shift down from first for reverse, then use the gas to back up. Stop again and shift up for first.</small></label><input type="checkbox" id="autoGear" checked></div>
+      <div class="row" id="proPedalRow" hidden><label for="proPedals">Direct keyboard pedals<small>Solo and AI races. Full throttle can spin the rear wheels. Full braking can lock the fronts.</small></label><input type="checkbox" id="proPedals" aria-controls="proPedalGuide fineGasRow fineBrakeRow"></div>
+      <p class="sub" id="proPedalGuide" hidden>Hold <kbd data-action="fine"></kbd> for gentler steering and the pedal levels below.<br>
+        Throttle <kbd data-action="gas" data-slot="0"></kbd> <kbd data-action="gas" data-slot="1"></kbd> · Brake <kbd data-action="brake" data-slot="0"></kbd> <kbd data-action="brake" data-slot="1"></kbd> · Handbrake <kbd data-action="handbrake"></kbd> · Shift down <kbd data-action="shiftDown"></kbd> · Shift up <kbd data-action="shiftUp"></kbd></p>
+      <div class="row" id="fineGasRow" hidden><label for="fineGas">Partial throttle<small>Try 60% on the grid. Hold the handbrake until lights out.</small></label><input type="range" id="fineGas" min="10" max="95" step="5" value="75"><output for="fineGas" id="fineGasVal">75%</output></div>
+      <div class="row" id="fineBrakeRow" hidden><label for="fineBrake">Partial brake</label><input type="range" id="fineBrake" min="10" max="95" step="5" value="50"><output for="fineBrake" id="fineBrakeVal">50%</output></div>
+      <div class="row"><label for="autoGear">Automatic gears <kbd data-action="gears">G</kbd><small>In either mode, stop and release the gas before changing direction. Shift down from first for reverse, then use the gas to back up. Stop again and shift up for first.</small></label><input type="checkbox" id="autoGear" checked></div>
       <div class="row"><label for="lineMode">Racing line <kbd>Shift+V</kbd><small>Yellow: lift. Red: brake.</small></label><select id="lineMode"><option value="off">Off</option><option value="zones">Braking zones</option><option value="full">Full</option></select><input type="checkbox" id="drivingLine" hidden></div>
       <div class="row" id="cueSetting" hidden><label for="turnCues">Turn signs<small>Next turn, distance and speed</small></label><input type="checkbox" id="turnCues" checked></div>
       <div class="row"><label for="ghostChoice">Ghost to race<small>The lap you drive against</small></label><select id="ghostChoice"><option value="next">Next rival</option><option value="best">My best</option><option value="first">First place</option><option value="off">Off</option></select><input type="checkbox" id="showGhost" checked hidden></div>
@@ -958,7 +963,7 @@
         <div class="row"><label for="lineOpacity">Racing line opacity<small>Raise for more contrast on bright roads</small></label><input type="range" id="lineOpacity" min="20" max="100" step="2" value="76"><output for="lineOpacity" id="lineOpacityText">76%</output></div>
         <h3>Keyboard</h3>
         <div class="row"><label for="keyResponse">Steering speed<small>How fast the wheel follows the keys</small></label><input id="keyResponse" type="range" min="60" max="150" step="5" value="100"><output id="keyResponseVal" for="keyResponse">100%</output></div>
-        <p class="sub" id="fineHint">Hold <kbd>Shift</kbd> for fine steering and half pedals.</p>
+        <p class="sub" id="fineHint">The fine control <kbd data-action="fine"></kbd> softens steering and reduces pedal travel. Choose Pro to adjust the pedal levels.</p>
         <div class="row"><label for="keyboardOnly">Keyboard only<small>Ignore controllers and wheels</small></label><input type="checkbox" id="keyboardOnly"></div>
         <div class="row"><label for="kbAssist">Help for the keyboard</label><input type="checkbox" id="kbAssist" checked></div>
         <div class="assist-grid">
@@ -1088,7 +1093,7 @@
   <div id="keys">
     <section><h3>Drive</h3>
       <p><span><kbd data-action="gas" data-slot="0"></kbd> <kbd data-action="gas" data-slot="1"></kbd></span>Accelerate</p><p><span><kbd data-action="brake" data-slot="0"></kbd> <kbd data-action="brake" data-slot="1"></kbd></span>Brake</p><p><span><kbd data-action="steerLeft" data-slot="0"></kbd> <kbd data-action="steerRight" data-slot="0"></kbd> <kbd data-action="steerLeft" data-slot="1"></kbd> <kbd data-action="steerRight" data-slot="1"></kbd></span>Steer</p>
-      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="shiftDown"></kbd></span>Reverse from first at rest</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open both wings</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, half pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p>
+      <p><span><kbd data-action="shiftDown"></kbd> <kbd data-action="shiftUp"></kbd></span>Gear down, up</p><p><span><kbd data-action="shiftDown"></kbd></span>Reverse from first at rest</p><p><span><kbd data-action="gears"></kbd></span>Automatic gears</p><p><span><kbd data-action="drs"></kbd></span>Open both wings</p><p><span><kbd data-action="boost"></kbd></span>Battery boost</p><p><span><kbd data-action="fine"></kbd></span>Fine steering, partial pedals</p><p><span><kbd data-action="handbrake"></kbd></span>Handbrake</p><p><span><kbd data-action="reset"></kbd></span>Restart the lap</p>
       <p><span><kbd data-action="markPoint"></kbd> <kbd data-action="runPoint"></kbd></span>Free running · save, return</p>
       <p><span><kbd>Esc</kbd></span>Menu</p></section>
     <section><h3>Race</h3>

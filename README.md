@@ -51,7 +51,8 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 | --- | --- | --- |
 | Throttle and brake | `W` `S` or `↑` `↓` | `RT` and `LT` |
 | Steer | `A` `D` or `←` `→` | Left stick |
-| Fine steering, half pedals | Hold `Shift` | |
+| Fine steering, partial pedals | Hold `Shift` | |
+| Handbrake | `Space` | Press the left stick |
 | Shift down or up | `Q` `E` | `LB` and `RB` |
 | Open both wings | `F` | Press the right stick |
 | Battery boost | `X` | `A` or `✕` |
@@ -65,6 +66,8 @@ Keyboard, gamepad and touch work without setup. For a wheel and pedals, follow t
 A phone or tablet shows a thumb pad and pedals, and can steer by tilting.
 
 New drivers start on **Normal** with automatic gears. You steer and brake, and the car helps you stay steady. **Easy** adds help slowing down for turns and runs the wings and battery for you. **Pro** switches the help off. The choice is under **Setup → Driving**, separately for each kind of controller.
+
+For solo driving and AI races, **Pro → Direct keyboard pedals** gives the keys full pedal travel. Hold `Shift` for [adjustable partial throttle and braking](docs/DRIVING-GUIDE.md#drive-with-the-keyboard). Use `S` or `↓` for regular braking.
 
 Set wing trim, front brake balance and final drive in **Setup → Driving** (changes take effect at your next start). See the [car measurements and test procedure](docs/FORMULA-26.md). Anti-roll bars and coast differential can be tested offline in **Practice → Setup test** ([setup sensitivity](docs/SETUP-SENSITIVITY.md)).
 
