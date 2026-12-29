@@ -58,6 +58,52 @@ describe("protection at the front of the stand", () => {
     expect(Math.min(...samples)).toBeGreaterThan(10);
     expect(Math.min(...reach)).toBeGreaterThan(-.14);
   });
+  it("lifts and lowers hands on the inside of a rotated front railing", () => {
+    const {cl, ctx, add, run} = audience();
+    const yaw = .54, f = Math.sin(yaw), g = Math.cos(yaw);
+    ctx.camPos.set(-9 * f, 2, -9 * g);
+    ctx.camFwd.set(f, 0, g);
+    cl._stands = [{ ox: 0, oy: 0, oz: 0, rx: g, rz: -f, fx: f, fz: g, trackYaw: yaw + Math.PI,
+      L: 48, tiers: 4, stepD: 1.06, stepH: .49, depth: 4.24, aisleXs: [] }];
+    const fans = [];
+    for (const sign of [-1, 1]) for (const [i, act] of [A.CHEER, A.PHONE, A.CLAP, A.PHONE_LOW].entries()) {
+      const x = sign * (1 + 1.2 * i), a = add(x * g + .16 * f, .16 * g - x * f);
+      a.stand = 0; a.y = .49; a.seed = .56 + .07 * i;
+      a.yaw = a.faceYaw = yaw + Math.PI + sign * (i === 1 ? 0 : 1.3);
+      fans.push({a, act, peak: 0});
+    }
+    let checked = 0, closest = Infinity;
+    const sample = () => {
+      for (const fan of fans) {
+        const {a} = fan;
+        for (const offset of [48, 60]) {
+          const p = a.fr, y = p[offset + 10] - a.y;
+          fan.peak = Math.max(fan.peak, y);
+          // The inner glass face is 12 cm ahead of the first tread.
+          // Check the elbow as well as the wrist through both turns.
+          for (const d of [0, .29]) {
+            const h = y + d * p[offset + 4];
+            if (h < .39 || h > 1.07) continue;
+            checked++;
+            const x = p[offset + 9] + d * p[offset + 3], z = p[offset + 11] + d * p[offset + 5];
+            closest = Math.min(closest, f * x + g * z);
+          }
+        }
+      }
+    };
+    run(.38, sample);
+    for (const fan of fans) cl._setAct(fan.a, fan.act);
+    run(.88, sample);
+    for (const {a, act, peak} of fans) {
+      if (act === A.CHEER || act === A.PHONE) expect(peak / a.scale).toBeGreaterThan(act === A.CHEER ? 1.8 : 1.5);
+      cl._setAct(a, A.IDLE);
+    }
+    run(.36, sample);
+    cl.notify("crash", {level: 3, severity: 1.3, devastating: true, pos: {x: -.4 * f, y: .4, z: -.4 * g}});
+    run(2, sample);
+    expect(checked).toBeGreaterThan(100);
+    expect(closest).toBeGreaterThan(-.12);
+  });
   it("staggers actual head lowering with attention and facing at the same alarm distance", () => {
     function onset(phone, facing) {
       const { cl, run, add } = audience();

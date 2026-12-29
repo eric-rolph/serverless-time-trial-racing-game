@@ -7506,7 +7506,10 @@ export class CrowdLife {
     if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace && !a.exact);
     if (a.stand >= 0 && a.attachTo < 0) {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
-      if (back < 0.5) this._foldIn(a, fin, (back + 0.1) / a.scale, -Math.sin(a.yaw) * st.fx - Math.cos(a.yaw) * st.fz);
+      if (back < .5) {
+        const sn = Math.sin(a.yaw), cs = Math.cos(a.yaw);
+        this._foldIn(a, fin, (back + .1) / a.scale, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt);
+      }
     }
     // A roadside bearer holds the same grips as the scripted rescue crew.
     // Solve in the actor frame after the torso settles, before limiting joint speed.
@@ -7640,20 +7643,48 @@ export class CrowdLife {
   }
 
   /** Right behind the glass of the front rail: elbows back and no deep bow, so nothing reaches through the pane. */
-  _foldIn(a, fin, room, square) {
-    if (square < 0.3) return;
-    room /= square;
-    const lean = Math.asin(clamp((room - 0.11) / NECK, 0, 1));
+  _foldIn(a, fin, room, square, side, dt) {
+    const near = smooth01((.47 - room) / .18), tuck = smooth01((Math.abs(side) - .48) * 2.4) * near;
+    if (tuck) {
+      // In a turn the outside shoulder can still lead into the rail
+      // after the hips point away. Keep that elbow beside the ribs.
+      const arm = side > 0 ? LR : RR;
+      if (fin[SY] * side > 0) fin[SY] *= 1 - tuck;
+      if (fin[SR] * side < 0) fin[SR] *= 1 - tuck;
+      if (fin[arm + 1] > .025) fin[arm + 1] += (.025 - fin[arm + 1]) * tuck;
+    }
+    if (square < .06) return;
+    const lean = Math.asin(clamp(((room - .02) / square - .11) / NECK, 0, 1));
     if (fin[SB] > lean) fin[SB] = lean;
-    fin[SY] *= 0.35;
-    const out = NECK * Math.sin(fin[SB]), up = WAIST + HIP_H + THIGH * Math.cos(fin[HL]) + SHIN * Math.cos(fin[HL] - fin[KL]) + SH_Y * Math.cos(fin[SB]);
+    fin[SY] *= 1 - .65 * smooth01(square * 4);
+    const out = SH_Y * Math.sin(fin[SB]) * square, hand = FARM + .055;
     for (let q = LR; q <= RR; q += RR - LR) {
-      for (let k = 0; k < 9; k++) {
-        const w = fin[q] - fin[SB], e = w + fin[q + 2];
-        if (out + UARM * Math.sin(w) + (FARM + 0.08) * Math.sin(e) <= room || (up - UARM * Math.cos(w) - FARM * Math.cos(e)) * a.scale > 1.14) break;
-        fin[q] -= 0.13;
-        fin[q + 2] += 0.05;
+      const flank = q === LR ? side : -side;
+      // Reserve cuff width and allow for sway as weight crosses the supporting
+      // foot. A spread elbow uses up room only if it points toward the pane.
+      const spread = Math.max(0, fin[q + 1] * flank) * .36;
+      const margin = (room - .045 - out - (SH_X + .025) * flank - spread) / square;
+      const raise = fin[q] - fin[SB], forearm = raise + fin[q + 2];
+      if (margin >= UARM + hand || raise <= -.9 || forearm >= Math.PI || raise >= 2.15) continue;
+      // Flex on the inside, then open up over the rail. Solve the horizontal
+      // reach of both links directly so a lowering hand retraces the arc.
+      const arc = smooth01((raise + .08) / 1.6) * near * smooth01((UARM + hand - margin) / .18);
+      const bend = mix(forearm, Math.PI, arc);
+      let upper = Math.min(raise, Math.asin(clamp((margin - hand * Math.sin(bend)) / UARM, -.65, 1)));
+      const elbow = Math.min(2.35, bend - upper);
+      if (a.posed && dt > 0 && dt < .25) {
+        // If the elbow is still unfolding at its angular limit, leave
+        // enough space for the actual forearm on this frame.
+        const trailing = a.was[q + 2] - QUICK[q + 2] * dt;
+        if (trailing > elbow) {
+          const reach = hand * Math.sin(Math.min(Math.PI / 2, upper + trailing));
+          upper = Math.min(upper, Math.asin(clamp((margin - reach) / UARM, -.65, 1)));
+        }
       }
+      const clear = Math.max(smooth01((raise - 1.55) / .6),
+        smooth01((raise - 1.05) / .45) * smooth01((forearm - 1.8) / .73));
+      fin[q] = mix(Math.max(-.88, upper + fin[SB]), fin[q], clear);
+      fin[q + 2] = mix(elbow, fin[q + 2], clear);
     }
   }
 
