@@ -57,6 +57,16 @@ The per-tick bound uses the faster crank endpoint and 100 W allowance for cumula
 
 **Cockpit.** Run `node tools/lock-warning-check.mjs` with Chrome and the tools dependencies installed. The wet 55% trace produced SLIP at 222.5 ms, EASE at 272.5 ms and LOCKED at 377.5 ms on the actual wheel texture. The previous display could show ABS with the aid inactive. The retest separates intervention, warning and wheel lock, with checks for missing wheels, loss of contact and pit priority. Readability, reaction time and physical wheel performance still require driver tests.
 
+## A championship that survives a break
+
+The local iRacing installation includes 22 AI season definitions. Its [official AI guide](https://support.iracing.com/support/solutions/articles/31000153530-how-to-use-iracing-ai) also documents an editable schedule, per-event weather, track conditions and custom points. Apex already has a [six-round local championship](../worker/public/js/season.js). Each three-day rotation supplies one event, with seven regular rivals, replacements for absent drivers, three tries, best-result scoring and a fastest-lap point. Missed events use the same seeded simulation on reload. Wins and then finishing positions break points ties.
+
+That distinction changes the priority. A driver returning from a break needs to recover the correct standings before choosing a custom calendar. At `05cf41b`, a missing field, null round or missing classification array caused exceptions on the driver page. A save with a gap could convert a completed event into a simulated absence. Practice could also advertise three more attempts after one was used.
+
+The [continuity suite](../worker/test/season-continuity.test.js) checks the full six-round sequence with retries and a missed round. A separate 121-finish sequence reopens the save after each event and checks that the latest 12 completed seasons survive. [The browser check](../tools/season-check.mjs) opens a damaged primary with a complete backup, checks points and history, and verifies that the original is unchanged. The season is local to this browser. A stale writer checks for changes before saving. Concurrent writes are still possible if two tabs write at the same instant.
+
+The next comparison should run a separate, player-defined offline schedule without changing the live rotation. Vary race length, tyre rules, weather and starts while keeping driver identities stable. Preserve the field, race order, seed, point system and event settings across reloads. Long-term human engagement requires consenting players.
+
 ## Next comparisons by driver task
 
 | ID and priority | Apex evidence or gap | Acceptance test |
@@ -67,7 +77,7 @@ The per-tick bound uses the faster crank endpoint and 100 W allowance for cumula
 | D11.1 · D22.1 · E | The standing launch uses brake or handbrake to hold revs. It lacks an independent calibrated clutch pedal. | Preserve assisted starts. Test clutch-only holds, bite, early release and exact green release with pedals and buttons. Check false starts and shared replay inputs. |
 | D10.1 · D17.1 · D21.1 | Brake balance is a setup choice. Standing starts do not provide full formation and rolling procedures. | Record bounded bias changes in deterministic commands. Check live, replay and referee balance. Run a formation lap with a stalled car and a skipped formation with identical initial order. |
 | D19.1 · D20.1 · D25.1 | Apex has guide-based corner drills, ghost fading and [lap CSV export](../worker/public/js/telemetry.js). A player-selected mid-lap reset with complete vehicle state and a multi-stop stint report remain separate needs. | Restore the same approach, temperatures, damage and battery in practice only. Prevent ranked submissions from restored states. Reconcile two services, a drive-through and classification against replay. |
-| S3 · D05.1 · D18.1 · G/H | Track rotation and AI races do not demonstrate linked seasons, points or field continuity. | Save a seeded three-round championship and restore it after an interruption. Test ties, tyre requirements, race restarts and AI continuity. Retain pit-entry and merge failures by seed. |
+| S3 · D05.1 · D18.1 · G/H | The fixed six-round season carries points and rivals forward. Custom calendars and per-event rules remain open. | Restore a player-defined schedule after an interruption. Test ties, tyre requirements, race restarts and AI continuity. Retain pit-entry and merge failures by seed. |
 | S1 · S2 · D03–08 · D13 · D15 | Off-track feedback, visible wheel action, camera and spectators share a moving scene. | Drive a split-surface event beside a full stand and through the pit approach. Synchronize individual contact, audio onset, spray, steering and replay. Review sightlines, delayed reactions and safe routes. |
 | S5 · D09.1 · D21.1 · I | Existing hosted and direct races need independent network checks. | Reconcile lag, contacts, rematches and timing on real routes. Follow the audio stage with expiring short invitations and local QR generation. Preserve manual and offline LAN entry. |
 

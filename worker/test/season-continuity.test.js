@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vitest";
+import { SEASON_COPY_KEY, SEASON_KEY, Season } from "../public/js/season.js";
+import { seasonGap } from "../public/js/driver-page.js";
+
+function storage() {
+  const map = new Map();
+  return { getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), map };
+}
+
+function finish(s, period, place = 1, fast = false) {
+  const ids = [...s.field()];
+  ids.splice(place - 1, 0, "player");
+  const rows = ids.map((id, i) => ({ id, isPlayer: id === "player", pos: i + 1,
+    gridSlot: i, bestLapMs: fast && id === "player" ? 80120 : 0 }));
+  return s.record({ period, circuit: "Circuit " + period, rows });
+}
+
+describe("a season across sessions", () => {
+  it("resumes a complete schedule after every round including a retry, missed race and rollover", () => {
+    const disk = storage(), resume = () => new Season({ storage: disk });
+    const first = finish(resume(), 60, 3);
+    expect(first.points).toBe(15);
+    expect(seasonGap(first.view)).toContain("10 points behind");
+    const retry = finish(resume(), 60, 1, true);
+    expect(retry).toMatchObject({ triesLeft: 1, points: 26, improved: true });
+    expect(seasonGap(retry.view)).toContain("8 points ahead");
+    expect(finish(resume(), 60, 2)).toMatchObject({ triesLeft: 0, points: 26, improved: false });
+    expect(finish(resume(), 60, 1)).toMatchObject({ counted: false, points: 26 });
+    const second = finish(resume(), 61, 2);
+    expect(seasonGap(second.view)).toContain("1 point ahead");
+    const third = finish(resume(), 62, 2);
+    expect(resume().view()).toMatchObject({ round: 3, triesLeft: 2, snapshot: true });
+    expect(third.view.table.find(r => r.isPlayer).points).toBe(62);
+    const fourth = resume().open({ period: 64 });
+    expect(fourth.rounds[3].state).toBe("missed");
+    expect(resume().open({ period: 64 })).toEqual(fourth);
+    finish(resume(), 64);
+    finish(resume(), 65);
+    const final = resume().open({ period: 66 });
+    expect(final.over).toBe(true);
+    expect(seasonGap(final)).toBe("");
+    const next = finish(resume(), 66);
+    expect(next.view.season).toBe(2);
+    expect(resume().view().old).toEqual([{ n: 1, place: final.place, points: 112,
+      champion: final.champion.isPlayer ? "You" : final.champion.name }]);
+  });
+
+  it("keeps the latest twelve completed seasons across 121 simulated finishes and reloads", () => {
+    const disk = storage();
+    for (let period = 0; period <= 120; period++) {
+      const race = finish(new Season({ storage: disk }), period, 1);
+      expect(race.view.season).toBe(1 + Math.floor(period / 6));
+      expect(race.view.round).toBe(period % 6 + 1);
+      expect(race.view.table[0].points).toBe((period % 6 + 1) * 25);
+    }
+    const view = new Season({ storage: disk }).view();
+    expect(view.old.map(s => s.n)).toEqual([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(view.old.every(s => s.place === 1 && s.points === 150 && s.champion === "You")).toBe(true);
+    expect(disk.map.size).toBe(2);
+  });
+
+  it("explains tied points without a false lead", () => {
+    const s = new Season({ storage: storage() });
+    finish(s, 1);
+    const v = finish(s, 2, 2).view;
+    expect(v.table[0].points).toBe(v.table[1].points);
+    expect(seasonGap(v)).toContain("Level on points");
+  });
+
+  it.each(["{", '{"v":1,"rounds":[]}', '{"v":1,"n":1,"field":["a"],"start":1,"rounds":[null]}',
+    '{"v":1,"n":1,"field":["a"],"start":1,"rounds":[{"n":0,"ids":["player"]}]}'])(
+    "leaves the damaged save intact and continues separately for %s", raw => {
+      const disk = storage();
+      disk.setItem(SEASON_KEY, raw);
+      const s = new Season({ storage: disk });
+      expect(s.open({ period: 3 }).notice).toContain("separately");
+      expect(s.goals()).toHaveLength(3);
+      finish(s, 3, 2);
+      expect(disk.getItem(SEASON_KEY)).toBe(raw);
+      const again = new Season({ storage: disk });
+      expect(again.open({ period: 3 }).rounds[0]).toMatchObject({ place: 2, points: 18 });
+      expect(finish(again, 4).view.notice).toContain("backup");
+      expect(disk.getItem(SEASON_KEY)).toBe(raw);
+    });
+
+  it("recovers the latest full classification, keeps both damaged saves and respects an intentional reset", () => {
+    const disk = storage(), s = new Season({ storage: disk });
+    finish(s, 43, 5);
+    const expected = finish(s, 43, 2).view;
+    disk.setItem(SEASON_KEY, "unreadable");
+    const restored = new Season({ storage: disk }).open({ period: 43 });
+    expect(restored.table).toEqual(expected.table);
+    expect(restored.triesLeft).toBe(1);
+    expect(restored.notice).toContain("backup");
+    disk.setItem(SEASON_COPY_KEY, "partial");
+    const broken = new Season({ storage: disk });
+    expect(finish(broken, 44).view.notice).toContain("unchanged");
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe("partial");
+    expect(disk.getItem(SEASON_KEY)).toBe("unreadable");
+    disk.map.delete(SEASON_KEY);
+    expect(new Season({ storage: disk }).view().rounds.every(r => !r.points)).toBe(true);
+  });
+
+  it("does not replace a newer classification from another tab", () => {
+    const disk = storage(), a = new Season({ storage: disk }), b = new Season({ storage: disk });
+    finish(a, 100, 1);
+    const newer = disk.getItem(SEASON_KEY);
+    expect(finish(b, 100, 4).view.notice).toContain("another tab");
+    expect(finish(b, 101, 2).view.notice).toContain("another tab");
+    expect(disk.getItem(SEASON_KEY)).toBe(newer);
+    expect(disk.getItem(SEASON_COPY_KEY)).toBe(newer);
+  });
+
+  it.each(["empty", "gap", "no player", "missing regular", "missed with points", "duplicate", "bad attempt"])(
+    "recovers a complete backup when the primary has %s", fault => {
+      const disk = storage(), s = new Season({ storage: disk });
+      finish(s, 43, 2);
+      finish(s, 44, 1);
+      const partial = JSON.parse(disk.getItem(SEASON_KEY));
+      const [r] = partial.rounds;
+      if (fault === "empty") partial.rounds = [];
+      if (fault === "gap") partial.rounds.shift();
+      if (fault === "no player") r.ids = r.ids.filter(id => id !== "player");
+      if (fault === "missing regular") r.ids.pop();
+      if (fault === "missed with points") { r.missed = true; r.tries = 0; }
+      if (fault === "duplicate") partial.rounds.push(r);
+      if (fault === "bad attempt") r.tries = 7;
+      const damaged = JSON.stringify(partial);
+      disk.setItem(SEASON_KEY, damaged);
+      const recovered = new Season({ storage: disk });
+      const view = recovered.open({ period: 46 });
+      expect(view.notice).toContain("backup");
+      expect(view.rounds.map(r => r.state)).toEqual(["done", "done", "missed", "open", "ahead", "ahead"]);
+      expect(view.table.find(r => r.isPlayer).points).toBe(43);
+      expect(disk.getItem(SEASON_KEY)).toBe(damaged);
+      expect(new Season({ storage: disk }).view().table).toEqual(view.table);
+    });
+
+  it.each(["missing", "null", "retired"])("protects a fastest-lap point when its driver is %s", fault => {
+    const disk = storage();
+    finish(new Season({ storage: disk }), 73, 1, true);
+    const data = JSON.parse(disk.getItem(SEASON_KEY)), r = data.rounds[0];
+    if (fault === "missing") delete r.fast;
+    if (fault === "null") r.fast = null;
+    if (fault === "retired") { r.fast = r.ids.at(-1); r.out.push(r.fast); }
+    const damaged = JSON.stringify(data);
+    disk.setItem(SEASON_KEY, damaged);
+    const recovered = new Season({ storage: disk });
+    expect(recovered.open({ period: 75 }).rounds[0].points).toBe(26);
+    expect(disk.getItem(SEASON_KEY)).toBe(damaged);
+    expect(new Season({ storage: disk }).view().rounds[0].points).toBe(26);
+  });
+
+  it("clears a temporary warning after a good write to the recovery copy", () => {
+    const disk = storage(), write = disk.setItem;
+    finish(new Season({ storage: disk }), 43, 2);
+    write(SEASON_KEY, "damaged");
+    const restored = new Season({ storage: disk });
+    disk.setItem = () => { throw Error("quota"); };
+    expect(finish(restored, 44).view.notice).toContain("only in this tab");
+    disk.setItem = write;
+    expect(finish(restored, 45).view.notice).toContain("backup");
+    expect(disk.getItem(SEASON_KEY)).toBe("damaged");
+    expect(new Season({ storage: disk }).view().table.find(r => r.isPlayer).points).toBe(68);
+  });
+
+  it("keeps points if optional older rivalry data is incomplete", () => {
+    const disk = storage(), s = new Season({ storage: disk });
+    finish(s, 42, 4);
+    const raw = JSON.parse(disk.getItem(SEASON_KEY));
+    raw.duels = { brenner: {} };
+    raw.heat = { brenner: 9 };
+    delete raw.hurt;
+    raw.old = [null];
+    disk.setItem(SEASON_KEY, JSON.stringify(raw));
+    const restored = new Season({ storage: disk });
+    expect(restored.view().rounds[0].points).toBe(12);
+    expect(restored.rival()).toMatchObject({ ahead: 0, behind: 0 });
+    expect(restored.view().old).toHaveLength(0);
+    expect(finish(restored, 43).view.notice).toBe("");
+  });
+
+  it("distinguishes a failed backup from a failed primary write", () => {
+    const disk = storage(), write = disk.setItem;
+    disk.setItem = (key, text) => {
+      if (key === SEASON_COPY_KEY) throw Error("quota");
+      write(key, text);
+    };
+    const s = new Season({ storage: disk });
+    expect(finish(s, 80).view.notice).toContain("Season saved");
+    const before = disk.getItem(SEASON_KEY);
+    disk.setItem = () => { throw Error("quota"); };
+    expect(finish(s, 81).view.notice).toContain("only in this tab");
+    expect(disk.getItem(SEASON_KEY)).toBe(before);
+    disk.setItem = write;
+    expect(finish(s, 82).view.notice).toBe("");
+    expect(new Season({ storage: disk }).view().table[0].points).toBe(75);
+  });
+});

@@ -4213,6 +4213,7 @@ function onAIRaceFinished(standings, red = false) {
       line.className = "seasonLine";
       line.textContent = !r.counted ? `Season: your ${SEASON_TRIES} tries on this circuit are used up.`
         : `Season round ${r.round} of ${SEASON_ROUNDS}: ${r.points} points${r.improved ? "" : " from your best try"}, P${r.view.place} overall. ${r.triesLeft ? `${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left here.` : "No tries left here."}${r.goal ? ` Goal ${r.goal.done ? "reached" : "missed"}: ${r.goal.text.toLowerCase()}.` : ""}${r.rival ? ` Your rival ${r.rival.name}: ${r.rival.ahead} to ${r.rival.behind}.` : ""}`;
+      if (r.view.notice) line.append(" " + r.view.notice);
       syncGoals();
       $("result").append(line);
     }
