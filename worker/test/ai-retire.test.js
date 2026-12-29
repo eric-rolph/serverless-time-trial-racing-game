@@ -162,6 +162,35 @@ describe("rivals that retire", () => {
 });
 
 describe("rescue scenes and the field", () => {
+  it.each([
+    ["wreck", 89, true, true],   // across the timing line, outside the avoidance horizon
+    ["wreck", 90, false, true],  // only the defending car has reached the yellow
+    ["wreck", -9, true, false],  // the attacker still has a metre to go
+    ["wreck", -10, false, false],
+    ["removed", 40, false, false],
+    ["spin", 84, true, true],
+    ["recovered", 84, false, false],
+  ])("respects the steward flag (%s at %d m)", (kind, gap, chaserYellow, aheadYellow) => {
+    const m = startRace("gp", { cars: 4 }), [chaser, ahead, casualty] = m.cars;
+    const L = m.geom.totalLen, s = L - 40;
+    run(m, player(m), 5); // all cars have cleared the launch delay
+    Object.assign(chaser, { s, totalDist: s, v: 40, atkOn: true, atkIdx: ahead.idx, atkPhase: 1, atkLook: 0.1, atkWay: 100 });
+    Object.assign(ahead, { s: s + 12, totalDist: s + 12, v: 40, defendTimer: 1, defendLat: 3 });
+    Object.assign(casualty, { s: (s + gap) % L, totalDist: s + gap, v: kind === "recovered" ? 35 : 0 });
+    casualty.lat = halfAt(m, casualty) + 1.7;
+    if (kind === "spin" || kind === "recovered") casualty.spinTimer = kind === "spin" ? 1 : 0.4;
+    else {
+      expect(m._retire(casualty, casualty.idx, 1)).toBe(true);
+      if (kind === "removed") m.removeWreck(casualty.idx);
+    }
+    expect(m.isYellowAt(chaser.s)).toBe(chaserYellow);
+    expect(m.isYellowAt(ahead.s)).toBe(aheadYellow);
+    run(m, player(m, { s: 300 }), DT);
+    expect(chaser.atkOn).toBe(!chaserYellow);
+    expect(ahead.defendTimer > 0).toBe(!aheadYellow);
+    expect(ahead.targetLat === ahead.defendLat).toBe(!aheadYellow);
+  });
+
   it("holds the virtual safety car while vehicles are on the road, but never for half the race", () => {
     const m = startRace("gp");
     m.onRadio = vi.fn();
