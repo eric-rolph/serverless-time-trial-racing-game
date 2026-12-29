@@ -776,6 +776,11 @@ export function createRoomCore({
       return startMatch();
     }
 
+    // A delayed final check or click can arrive after the next start.
+    // Use the original hub clock, shared by all seats and reconnects.
+    // Clients without the field can still finish their existing sessions.
+    if ((msg.t === "chk" || msg.t === "rematch") && msg.zeroMs !== undefined && msg.zeroMs !== zeroMs) return;
+
     if (msg.t === "rematch") {
       if (phase === "done") resetGrid();
       else if (phase === "live" && finals.has(s.seat)) rematchRequested = true;

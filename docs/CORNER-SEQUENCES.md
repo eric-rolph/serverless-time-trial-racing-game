@@ -1,5 +1,7 @@
 # Comparing corner sequences before choosing a rotation
 
+The [2,016-seed calendar check](CALENDAR-CHECKS.md) follows changes into subsequent races and records construction and venue rejections. Keep the default picker unchanged.
+
 The standard picker scores each lap against its character. It also compares its map to the previous six outlines and its landscape to the last two biomes. That leaves room for very different maps to ask for the same braking and turning sequence.
 
 This offline option is for comparing **already eligible** variants. It changes neither the generator nor the weekly workflow. The seed, variant, circuit binary, identity, guide, standings and replay stay untouched. Run from the repository root with the prepared variant folders and recent rotation files.
