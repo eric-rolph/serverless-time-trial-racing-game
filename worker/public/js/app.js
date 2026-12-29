@@ -10899,8 +10899,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.dtSec = dtSec;
   _hapticsParams.offTrack = visualOffTrack;
   _hapticsParams.wetness = lighting.wetness;
-  _hapticsParams.brake = lastBrake;
-  _hapticsParams.throttle = lastThrottle;
+  // HUD pedals preview the next packet. Feel the pressure applied to this seat.
+  // Expire held inputs with DriverFeedback's ABS cue so a stalled tick can't
+  // turn its last pressure release into a fresh unassisted lock.
+  const pedalsFresh = pedals.age < 49;
+  _hapticsParams.brake = pedalsFresh ? pedals.brake : 0;
+  _hapticsParams.throttle = pedalsFresh ? pedals.gas : 0;
   _hapticsParams.absActive = absActiveNow;
   _hapticsParams.idle = (idle && !gridRevNow) || !started || photo.active || !!viewer;
   _hapticsParams.disabled = input.kbAssist.keyboardOnly || (!hasHandheldPad && lastInputSource !== "gamepad") || document.hidden || !document.hasFocus();
@@ -10920,10 +10924,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   if (dualSense?.connected) {
     const contacts = roadContactMask(curr.wheels, _feelParams.tireLoads, _hapticsParams.partFlags);
-    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed, curr);
+    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, _hapticsParams.brake, curr.speed, curr);
     _dsParams.wetness = lighting.wetness ?? 0;
-    _dsParams.brake = lastBrake;
-    _dsParams.throttle = lastThrottle;
+    _dsParams.brake = _hapticsParams.brake;
+    _dsParams.throttle = _hapticsParams.throttle;
     _dsParams.speed = curr.speed;
     _dsParams.rpm = rpmNow ?? 900;
     _dsParams.shiftCueRpm = shiftCueRpm;
