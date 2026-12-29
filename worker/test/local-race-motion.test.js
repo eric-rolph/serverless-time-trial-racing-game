@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { gearLabel } from "../public/js/onboard-motion.js";
 import { LocalRaceFrames } from "../public/js/local-race-motion.js";
+import { TirePickup } from "../public/js/surface-geometry.js";
 import { LocalRaceRecorder } from "../public/js/race-incidents.js";
 import { RaceReplayRecorder } from "../public/js/replay.js";
 import { CAR } from "../public/js/car-data.js";
@@ -139,4 +140,86 @@ it("reconstructs each captured practice kernel state without writing to the car"
     expect(sim.stateHash()).toBe(hash);
   }
   expect(captured).toBe(23);
+});
+
+it("restores each tyre after a seek, wheel change, rewind, and ring overwrite", () => {
+  const tape = new LocalRaceFrames(4), clip = new LocalRaceFrames(4);
+  const pool = RaceReplayRecorder.createSamplePool(), visual = new TirePickup();
+  const pickup = { tread: [0, 0, 0, 0], dirt: [0, 0, 0, 0] };
+  const car = { ...driver, pickup };
+  function capture(n, withPickup = true) {
+    const tick = n * 16;
+    const s = { tick, linVel: [0, 0, 35], wheels: rates.map(() => ({
+      pos: [1, 2, 3], steer: 0, spin: 0, compression: .02, slipRatio: 0, slipAngle: 0,
+    })) };
+    expect(tape.recordFrame(n / 25, withPickup ? car : driver, [], s, sim, { throttle: 0, brake: 0 }, 0)).toBe(true);
+  }
+  for (let n = 0; n <= 3; ++n) {
+    pickup.tread[1] = n * .1;
+    pickup.dirt[0] = n * .18;
+    pickup.dirt[2] = .21;
+    pickup.tread[3] = .19;
+    capture(n);
+  }
+  pickup.tread.fill(0);
+  pickup.dirt.fill(0);
+  capture(4);  // new tyres, same compound
+  capture(5);
+  clip.copyWindow(tape, 2 / 25, 5 / 25);
+  for (let n = 6; n <= 10; ++n) capture(n, false);
+  tape.sampleAt(.4, pool);
+  expect(tape.motion[0].pickup).toBeNull();
+
+  for (const dt of [0, 1/60, .05]) {
+    visual.reset();
+    for (const n of [4, 2, 3, 3.99, 5, 3, 2.5]) {
+      clip.sampleAt(n / 25, pool);
+      const snapshot = clip.motion[0].pickup;
+      expect(snapshot).toBeTruthy();
+      visual.begin(driver, dt, 0, false, snapshot);
+      for (let i = 0; i < 4; ++i) visual.contact(i, true, .25, i % 2 ? 0 : 2);
+      const expected = n < 4 ? Math.floor(n) : 0;
+      const check = (got, values) => values.forEach((v, i) => expect(Math.abs(got[i] - v)).toBeLessThan(.002));
+      check(visual.tread, [0, .1 * expected, 0, expected ? .19 : 0]);
+      check(visual.dirt, [.18 * expected, 0, expected ? .21 : 0, 0]);
+    }
+  }
+  // Returning to the live car resumes accumulation.
+  const before = visual.dirt[0];
+  visual.begin(driver, .04);
+  visual.contact(0, true, 0, 2);
+  expect(visual.dirt[0]).toBeGreaterThan(before);
+  visual.reset();
+  expect(visual.dirt[0]).toBe(0);
+});
+
+it("holds the last recorded compound, kerb and tread together through a delayed pit sample", () => {
+  const tape = new LocalRaceFrames(4), clip = new LocalRaceFrames(4);
+  const pool = RaceReplayRecorder.createSamplePool();
+  const s = { tick: 1, linVel: [0,0,35], wheels: rates.map(() => ({
+    pos: [1, 2, 3], steer: 0, spin: 0, compression: .02, slipRatio: 0, slipAngle: 0,
+  })) };
+  const record = (ms, old, capture = true) => {
+    const car = { ...driver, compound: old ? "H" : "S",
+      pickup: { tread: [0, old ? .7 : 0, 0, 0], dirt: [0, 0, 0, 0] } };
+    const view = capture ? { ...sim, tireSurface: i => old ? [1,0,2,null][i] : 0 } : sim;
+    return tape.recordFrame(ms / 1000, car, [], s, view, { throttle: 0, brake: 0 }, 0);
+  };
+  expect(record(0,true)).toBe(true);
+  expect(record(35,true)).toBe(true);
+  expect(record(55,false)).toBe(false);
+  expect(record(135,false)).toBe(true);
+  expect(record(140,false)).toBe(false);
+  expect(record(170,false,false)).toBe(true);
+  clip.copyWindow(tape,0,.17);
+  for (const ms of [135, 134, 85, 35, 170, 132, 145]) {
+    const old = ms < 135;
+    clip.sampleAt(ms / 1000, pool);
+    const motion = clip.motion[0];
+    expect(motion.compound).toBe(old ? "hard" : "soft");
+    expect(pool[0].compoundIdx).toBe(old ? 2 : 0);
+    expect(motion.pickup.tread[1]).toBeCloseTo(old ? .7 : 0, 2);
+    expect(motion.wheels.map(w => w.surface)).toEqual(old ? [1,0,2,null]
+      : ms === 170 ? [null,null,null,null] : [0,0,0,0]);
+  }
 });
