@@ -101,23 +101,28 @@ describe("which scene", () => {
 });
 
 describe("a hurt driver", () => {
-  it.each([
-    [-4, 0.77, 0.55, 0.12, 36],
-    [30, 1.0, 0.80, -0.24, 60],
-  ])("approaches a tilted car between the GP rail and front row at %i m along the stand", (along, gap, pitch, yaw, hz) => {
-    const R = makeRig(m, { ...worlds.gp, seed: 5 }), { rd, cl, ctx, cc, layout } = R;
+  function tilted(along, gap, pitch, yaw, { byPlayer = true, seed = 5, condition = HURT.arm } = {}) {
+    const R = makeRig(m, { ...worlds.gp, seed }), { rd, ctx, cc, layout } = R;
     const panel = layout.worldColliders.find(p => p.owner === "stand:0" && p.half[2] < 0.3);
     const s = Math.sin(panel.yaw), c = Math.cos(panel.yaw), [bx, , bz] = layout.standDefs[0].base;
     const x = bx + c * along - s * (gap + 0.38), z = bz - s * along - c * (gap + 0.38), y = rd.ground(x, z);
     const pos = new THREE.Vector3(x, y + 0.32 + 1.65 * Math.sin(pitch), z);
     const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, panel.yaw + Math.PI + yaw, 0, "YXZ"));
-    ctx.carPos.copy(pos); ctx.carQuat.copy(quat); ctx.carUpY = Math.cos(pitch); ctx.isRace = false;
+    if (byPlayer) { ctx.carPos.copy(pos); ctx.carQuat.copy(quat); ctx.carUpY = Math.cos(pitch); ctx.isRace = false; }
+    else pos.y -= 0.30;
     ctx.camPos.set(x - 7 * s + 6 * c, y + 4, z - 7 * c - 6 * s);
     ctx.camFwd.set(x - ctx.camPos.x, -2.75, z - ctx.camPos.z).normalize();
     cc.camPos.copy(ctx.camPos); cc.camFwd.copy(ctx.camFwd);
     const data = { pos, quat, normal: null, level: 2, severity: 1, overturned: false,
-      fire: false, carIndex: -1, byPlayer: true, partFlags: 0, condition: HURT.arm };
+      fire: false, carIndex: byPlayer ? -1 : 3, byPlayer, partFlags: 0, condition };
     rd.notify("wreck", data);
+    return Object.assign(R, { x, z, s, c, data });
+  }
+  it.each([
+    [-4, 0.77, 0.55, 0.12, 36],
+    [30, 1.0, 0.80, -0.24, 60],
+  ])("approaches a tilted car between the GP rail and front row at %i m along the stand", (along, gap, pitch, yaw, hz) => {
+    const R = tilted(along, gap, pitch, yaw), { rd, cl, ctx, cc, x, z, s, c, data } = R;
     const wreck = new DrawnWreck(R, { data }), solids = solidsNear(R, x, z), faults = new Set(), last = new Map();
     let peak = 0, turn = 0, count = 0;
     for (let i = 1; i <= 14 * hz; i++) {
@@ -149,6 +154,83 @@ describe("a hurt driver", () => {
       expect(aisle, role).toBeGreaterThan(0.3);
       expect(aisle, role).toBeLessThan(1.8);
       expect(Math.hypot(a.x - x, a.z - z), role).toBeLessThan(role === "m1" || role === "m2" ? 2.5 : 4.25);
+    }
+  });
+  it.each([
+    [0.80, -0.24, 60, 37, HURT.leg],
+    [1.0, 0.8, 36, 5, HURT.arm],
+  ])("sets down clear of the rail only at the shot change for pitch %f", (pitch, yaw, hz, seed, condition) => {
+    const R = tilted(30.0037, 1, pitch, yaw, { seed, condition }), { rd, cl, ctx, cc, x, z, data } = R;
+    const wreck = new DrawnWreck(R, { data }), solids = solidsNear(R, x, z), faults = new Set();
+    const sc = rd.scenes[0], M = rd.medical, cam = lens();
+    let set = null, at = "", frames = 0;
+    for (let i = 1; i <= 20 * hz; i++) {
+      ctx.timeSec = cc.timeSec = i / hz; ctx.runOver = ctx.timeSec > 5;
+      cl.update(1 / hz, cc); rd.update(1 / hz, ctx);
+      if (!M.live) continue;
+      M.camera(cam, 1 / hz);
+      if (M.shot.name === "he tries") { expect(sc.posed).toBe(false); at = M.shot.name; continue; }
+      if (M.shot.name !== "the doctor") break;
+      if (!set) {
+        expect(at).toBe("he tries");
+        expect(sc.posed).toBe(true);
+        set = sc.P.clone();
+        expect(rd.plan.boxHits(set.x, set.z, sc.yaw, 2.92, 1.05)).toBe(false);
+      }
+      frames++;
+      expect(sc.P.distanceTo(set)).toBeLessThan(1e-5);
+      wreck.update();
+      overlaps(R, [wreck], solids, (_, depth, limit, group, part, p) => {
+        if (!p.driver && depth > limit && /solid|stand_panel/.test(part)) faults.add(p.name + " " + part);
+      });
+    }
+    expect(frames).toBeGreaterThan(6 * hz);
+    expect([...faults]).toEqual([]);
+  });
+  it.each([true, false])("holds at a blocked rail without claiming extraction (player %s)", (byPlayer) => {
+    const { rd, cl, ctx, cc } = tilted(30.0037, 1, 0.8, -0.24, { byPlayer });
+    const sc = rd.scenes[0], M = rd.medical, dt = 1 / 36;
+    // The space was clear at dispatch. Block the footprint after arrival.
+    const free = cl.casualties.solids.hit.bind(cl.casualties.solids);
+    let attempts = 0, open = false, held = 0;
+    const probe = vi.spyOn(cl.casualties.solids, "hit").mockImplementation((x, z, r) => {
+      if (r === 0.75 && M.live && !open) { attempts++; return 1; }
+      return free(x, z, r);
+    });
+    try {
+      for (let i = 1; i <= 36 * 26; i++) {
+        ctx.timeSec = cc.timeSec = i * dt; ctx.runOver = byPlayer && i > 180;
+        if (!byPlayer) ctx.camPos.set(400, 120, 200);
+        cl.update(dt, cc); rd.update(dt, ctx);
+        if (!attempts) continue;
+        if (byPlayer && held > 4) { open = true; if (sc.posed) break; }
+        if (!M.live) break;
+        expect(M.shot.name).toBe("he tries");
+        expect(sc.posed || sc.driverOut || sc.medicalDone).toBeFalsy();
+        held += dt;
+      }
+    } finally { probe.mockRestore(); }
+    expect(held).toBeGreaterThan(4);
+    expect(attempts).toBeGreaterThan(30);
+    if (byPlayer) {
+      expect(sc.posed).toBe(true);
+      expect(M.shot.name).toBe("the doctor");
+    } else {
+      expect(M.live || sc.staged || sc.posed || sc.driverOut || sc.medicalDone).toBeFalsy();
+      expect(sc.begun).toBe(true);
+      expect(sc.drv).toBeTruthy();
+      // Another incident can still receive the close-up team while the
+      // first rival remains in place with ordinary responders.
+      const P = rd.plan;
+      P.at(sc.s + 84, 0);
+      const pos = new THREE.Vector3(P.x, rd.ground(P.x, P.z), P.z);
+      const quat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(P.fx, P.fz));
+      rd.notify("wreck", { pos, quat, level: 2, severity: 1, carIndex: 4, byPlayer: false, condition: HURT.leg });
+      for (let i = 0; i < 144 && !M.live; i++) {
+        ctx.timeSec += dt; cc.timeSec = ctx.timeSec; cl.update(dt, cc); rd.update(dt, ctx);
+      }
+      expect(M.sc?.carIndex).toBe(4);
+      expect(sc.on && !sc.driverOut).toBe(true);
     }
   });
   it.each(Object.keys(HURT))("is looked after to the end: %s", (name) => {

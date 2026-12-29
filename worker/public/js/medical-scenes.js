@@ -254,7 +254,23 @@ function talk(S, k) {
   // follow his way out instead of staring back at the empty cockpit.
   S.do(1.72, () => m1.look(S.put(-2.30, 1.16, -1.50)));
   S.do(3.50, () => m1.look(null));
-  S.do(2.0, () => m1.walk(1.0, [[-1.95, 0.1], [-2.3, -1.5], [-2.2, -2.6]], 0.6));
+  S.do(2.0, () => {
+    const way = [[-1.95, 0.1], [-2.3, -1.5], [-2.2, -2.6]];
+    if (S.sc.beyond && S.sc.righted) {
+      // The rim projects ahead of his hands. A path wide enough for his
+      // feet can still drive it into the rail behind the recovered car.
+      let x = m1.x, z = m1.z;
+      for (let i = 0; i < way.length; i++) {
+        const [X, Z] = way[i];
+        if (!S.stands(X, Z, 0.69) || S._open(x, z, X, Z, 0.65) >= 0) {
+          way.length = i;
+          break;
+        }
+        x = X; z = Z;
+      }
+    }
+    if (way.length) m1.walk(1.0, way, 0.6);
+  });
   // the others
   m2.at(-0.92, -0.06, PI / 2).pose("LEAN_FAR", 0, { SB: 0.90 })
     .hand(R, S.onCar(-0.339, 0.761, 0.211), 0, "RAIL")

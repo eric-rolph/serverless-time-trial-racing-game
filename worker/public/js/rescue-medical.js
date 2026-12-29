@@ -92,7 +92,7 @@ export class MedicalStage {
     this.incident = new WreckView(this); this.foreground = new IncidentSight(); this._clear();
   }
   _clear() {
-    this.wheelAt = null;
+    this.wheelAt = null; this.landingRetries = 0;
     this.withdrawal = null; this._spray = 0;
     this.live = false; this.sc = null; this.van = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
     this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.mask = false; this.seated = true;
@@ -226,6 +226,12 @@ export class MedicalStage {
   _begin(sc) {
     const R = this.rescue, D = R.drivers;
     if (!D?.actors || !this.crowd) return false;
+    // There is one close-up team. Keep ordinary responders with an
+    // inaccessible rival rather than reserving that team for the whole race.
+    if (!sc.byPlayer) {
+      const h = this._hangs(sc);
+      if (h && !this._landing(sc, h)) return false;
+    }
     const u = dice(this.crowd.casualties?.trackId || 1, sc.pos.x, sc.pos.z), pick = chooseScene(sc.condition, u, { upside: sc.upside, fire: sc.burning || sc.carFire });
     if (!pick || !SCENES[pick.kind]) return false;
     R._begin(sc);
@@ -475,11 +481,28 @@ export class MedicalStage {
   kitSet(name, x, y, z, yaw = 0, size = 1) { this.world(x, y, z); this.kit?.set(name, _w[0], _w[1], _w[2], this.worldYaw(yaw), size); }
 
   _next() {
+    // A set-down is only allowed between shots. If the second shot has
+    // nowhere to go, keep the attendants at their posts and try again.
+    const h = this.k === 0 && this.shots.length > 1 && this._hangs();
+    if (h && !this._landing(this.sc, h)) {
+      if (!this.sc.byPlayer && ++this.landingRetries >= 6) {
+        // A new blockage since dispatch. Hand the still-seated rival
+        // back to the ordinary scene without claiming a successful lift.
+        const sc = this.sc, R = this.rescue;
+        sc.staged = false;
+        for (const v of sc.vehicles) if (v) v.crewOut = 0;
+        R._endDriver(sc); // includes leave() and releases this cast
+        R._begin(sc);
+        return;
+      }
+      this.d = this.t + 1.5;
+      return;
+    }
     if (this.shot?.pushers) for (const p of this.shot.pushers) if (p.actor) p.actor.brace = false;
     this.k++;
     if (this.k >= this.shots.length) { this.over = true; return; }
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
-    if (this.k > 1 && this.sc.upside) this._onWheels(); else if (this.k === 1) this._setDown();
+    if (this.k > 1 && this.sc.upside) this._onWheels(); else if (h) this._setDown(h);
     this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
     for (const p of this.people) { p.liftingBed = p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
@@ -599,18 +622,39 @@ export class MedicalStage {
   }
   /** Its nose hangs on a barrier or on another car: nobody can kneel on that. Between two pictures they have pulled it back and set it down. */
   /** How it stands: null when as good as level, else what is needed to set it down. */
-  _hangs() {
-    const sc = this.sc, R = this.rescue, mine = sc.byPlayer && R.hasCar; if (sc.upside || sc.posed || !sc.hasCar) return null;
+  _hangs(sc = this.sc) {
+    const R = this.rescue, mine = sc.byPlayer && R.hasCar; if (sc.upside || sc.posed || !sc.hasCar) return null;
     const q = mine ? R.carQuat : sc.Q0, p = mine ? R.carPos : sc.P0, f = new sc.P0.constructor(0, 0, 1).applyQuaternion(q), u = new sc.P0.constructor(0, 1, 0).applyQuaternion(q), l = Math.hypot(f.x, f.z);
     if (u.y < 0.3 || l < 0.3) return null;
     const to = q.clone().setFromAxisAngle(R._up, Math.atan2(f.x, f.z)); R._pitchTo(to, sc);
     const v = R._v0.set(0, 1, 0).applyQuaternion(to), low = sc.byPlayer ? 0 : 0.30;
     return u.dot(v) > 0.965 && p.y + low - R._restsAt(to, p.x, p.z) < 0.35 ? null : { q, p, f, l, to, low, mine };
   }
-  _setDown() {
-    const H = this._hangs(); if (!H) return;
-    const { q, p, f, l, to, low, mine } = H, sc = this.sc, R = this.rescue, dx = f.x / l, dz = f.z / l, back = f.y > 0 ? -1 : 1, solids = this.crowd.casualties?.solids;
-    let x = p.x, z = p.z; for (let d = 0.4; d < 3.2; d += 0.2) { x = p.x + dx * back * d; z = p.z + dz * back * d; let hit = false; for (let k = -2.2; k <= 2.7 && !hit; k += 0.35) hit = !!solids?.hit(x + dx * k, z + dz * k, 0.75); if (!hit) break; }
+  _landing(sc, H) {
+    const { p, f, l } = H, R = this.rescue, dx = f.x / l, dz = f.z / l, back = f.y > 0 ? -1 : 1;
+    const solids = this.crowd.casualties?.solids, yaw = Math.atan2(dx, dz);
+    // A car spanning the rail and the front row may have to be pulled back
+    // a whole car length. Leave room at the trailing end to walk around it.
+    for (let i = 2; i <= 31; i++) {
+      const x = p.x + dx * back * (i / 5), z = p.z + dz * back * (i / 5);
+      let blocked = false;
+      for (let k = -2.2; k <= 2.7 && !blocked; k += 0.35) blocked = !!solids?.hit(x + dx * k, z + dz * k, 0.75);
+      if (blocked) continue;
+      if (i > 15) {
+        if (R.plan.boxHits(x, z, yaw, 2.92, 1.05) || solids?.hit(x - back * dx * 2.65, z - back * dz * 2.65, 0.55)) continue;
+        for (let k = -2.3; k <= 2.7 && !blocked; k += 0.35) {
+          const X = x + dx * k, Z = z + dz * k;
+          blocked = R.space.thing(X, Z, 1.05) < Math.min(1.05, R.space.beyond(sc.index, X, Z));
+        }
+        if (blocked) continue;
+      }
+      H.x = x; H.z = z;
+      return true;
+    }
+    return false;
+  }
+  _setDown({ q, p, to, low, mine, x, z }) {
+    const sc = this.sc, R = this.rescue;
     if (mine) { sc.P0.copy(p); sc.Q0.copy(q); }
     sc.Q1.copy(to); sc.Q.copy(to); sc.P.set(x, R._restsAt(to, x, z) - low, z); sc.posed = true; sc.righting = 1; sc.away = 0; R._pushPose(sc); this._isUp(); sc.settled = 1.2;
   }
@@ -799,7 +843,7 @@ export class MedicalStage {
     this.t += dt;
     if (this.t >= this.d && !this.over && !this.due && this._mayCut(dt)) { if (this.camOn && this.seen > 0) this.due = true; else this._next(); } else if (this.due && !(this.seen > 0)) this._cut(); // the camera has been placed for this frame already: people who move on now would be seen from the old side
     this.seen = Math.max(0, this.seen - 1);
-    if (this.over) return;
+    if (!this.live || this.over) return;
     while (this._eventAt < this.events.length && this.events[this._eventAt].t <= this.t) this.events[this._eventAt++].fn();
     for (let k = 0; k < this.each.length; k++) this.each[k](this.t, dt);
     this._drive(dt); this._where();
