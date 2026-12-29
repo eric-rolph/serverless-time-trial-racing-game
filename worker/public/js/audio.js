@@ -2171,7 +2171,7 @@ export class EngineAudio {
         hybridOsc, hybridGain,
         airGain: null, airFreq: null, gritGain: null, gritLowGain: null, gritFreq: null,
         burbleGain: null, burbleFreq: null,
-        popEnv: null, popFreq: null, popAfter: 0,
+        popEnv: null, popFreq: null, popAfter: 0, popping: false,
         lockGain: null, lockFreq: null,
         prevGear: null, prevRpm: 0, prevThrottle: 0, prevTime: 0, burbleEnv: 0,
         prevPosX: 0, prevPosY: 0, prevPosZ: 0, hasPrevPos: false,
@@ -3092,6 +3092,7 @@ export class EngineAudio {
         v.hasPrevPos = false;
         v.id = null;
         v.popAfter = 0;
+        v.popping = false;
         continue;
       }
       const prox = isTv
@@ -3156,6 +3157,7 @@ export class EngineAudio {
       // Load-dependent overrun exhaust crackle & lift-off burble when rival RPM drops rapidly
       const rId = r.id ?? i;
       const sameRival = v.id === rId;
+      if (!sameRival) { v.burbleEnv = 0; v.popAfter = 0; v.popping = false; }
       const dtR = (sameRival && v.prevTime > 0 && t > v.prevTime) ? clamp(t - v.prevTime, 0.004, 0.15) : 0.016;
       const rpmDropRate = (sameRival && v.prevRpm > 0) ? (v.prevRpm - rpm) / dtR : 0;
       const liftOff = sameRival && v.prevThrottle > 0.50 && load < 0.24 && rpm > 3400;
@@ -3196,41 +3198,34 @@ export class EngineAudio {
         target(v.hybridOsc.frequency, hybridHz, t, 0.030);
         target(v.hybridGain.gain, clamp(hybridAmp, 0, 0.14), t, 0.032);
       }
-      // Top-2 rival tire-lockup & carbon brake screech (1280–2850 Hz * doppler, Q = 5.8)
+      // Same trigger as the loop renderer. Heavy braking alone is not a tyre lock.
       if (v.lockGain && v.lockFreq) {
-        const rLock = clamp(finite(r.lockup, 0), 0, 1);
-        const heavyBrake = rBrake > 0.62 && rSpeed > 18 ? fade(rBrake, 0.62, 0.96) * fade(rSpeed, 18, 52) : 0;
-        const screechDrive = Math.max(rLock, heavyBrake * 0.42);
-        const screechAmp = screechDrive > 0.02
-          ? clamp(effProx * screechDrive * (rLock > 0.1 ? 0.22 : 0.11) * volMul * (0.5 + 0.5 * lpMul), 0, 0.34)
-          : 0;
-        const baseScreechHz = rLock > 0.15
-          ? (1280 + 820 * clamp(rSpeed / 65, 0, 1) + mfgIdx * 36)
-          : (2120 + 730 * heavyBrake + mfgIdx * 42);
+        const lock = clamp(finite(r.lockup, 0), 0, 1) * fade(rSpeed, 1, 9);
+        const screechAmp = clamp(effProx * lock * .22 * volMul * (.5 + .5 * lpMul), 0, .34);
+        const baseScreechHz = 1280 + 820 * clamp(rSpeed / 65, 0, 1) + mfgIdx * 36;
         target(v.lockFreq, clampHz(baseScreechHz * doppler, 900, 4200, nyq), t, 0.025);
         target(v.lockGain, screechAmp, t, 0.024);
       }
-      // Tightened 24 ms seamless rival shift-cut ducking (0.64 dip) + subtle upshift ignition-cut pop crack
+      // Only an upshift cuts the engine. Infer one from RPM only for a
+      // legacy car that sends no gear and is still pulling under load.
       const rGear = Number.isFinite(r.gear) ? (r.gear | 0) : null;
-      if (sameRival && v.shiftDuck) {
-        const gearChanged = rGear != null && v.prevGear != null && rGear !== v.prevGear;
-        const isUpshift = rGear != null && v.prevGear != null && rGear > v.prevGear;
-        const rpmDropped = rGear == null && v.prevRpm - rpm > 850 && rSpeed > 12;
-        if (gearChanged || rpmDropped) {
-          const d = v.shiftDuck.gain;
-          hold(d, t);
-          rampLin(d, 0.64, t + 0.005, 0, 1);
-          rampLin(d, 1.0, t + 0.024, 0, 1);
-          if ((isUpshift || rpmDropped) && load > 0.55 && v.popEnv && v.popFreq && this.audible && t >= v.popAfter) {
-            v.popAfter = t + 0.10;
-            const crackPeak = clamp(effProx * 0.24 * load * volMul, 0.015, 0.34);
-            const crackHz = clampHz((620 + (idHash % 7) * 52) * doppler, 340, 2100, nyq);
-            cancel(v.popEnv, t);
-            setParamAt(v.popFreq, crackHz, t, 20, nyq);
-            setParamAt(v.popEnv, 0, t, 0, 1);
-            rampLin(v.popEnv, crackPeak, t + 0.002, 0, 1);
-            rampLin(v.popEnv, 0, t + 0.030, 0, 1);
-          }
+      const gearChanged = sameRival && rGear > 0 && v.prevGear > 0 && rGear !== v.prevGear;
+      const rpmDropped = sameRival && rGear == null && v.prevGear == null && v.prevRpm - rpm > 850
+        && rSpeed > 12 && load > .55 && v.prevThrottle > .4 && rBrake < .1;
+      if (v.shiftDuck && ((gearChanged && rGear > v.prevGear) || rpmDropped)) {
+        const d = v.shiftDuck.gain;
+        hold(d, t);
+        rampLin(d, 0.64, t + 0.005, 0, 1);
+        rampLin(d, 1.0, t + 0.024, 0, 1);
+        if (load > 0.55 && v.popEnv && v.popFreq && this.audible && t >= v.popAfter) {
+          v.popAfter = t + 0.10;
+          const crackPeak = clamp(effProx * 0.24 * load * volMul, 0.015, 0.34);
+          const crackHz = clampHz((620 + (idHash % 7) * 52) * doppler, 340, 2100, nyq);
+          cancel(v.popEnv, t);
+          setParamAt(v.popFreq, crackHz, t, 20, nyq);
+          setParamAt(v.popEnv, 0, t, 0, 1);
+          rampLin(v.popEnv, crackPeak, t + 0.002, 0, 1);
+          rampLin(v.popEnv, 0, t + 0.030, 0, 1);
         }
       }
       v.id = rId;
@@ -3239,11 +3234,12 @@ export class EngineAudio {
       v.prevThrottle = load;
       v.prevTime = t;
       target(v.vol.gain, effProx * (0.115 + 0.145 * load) * volMul * this.trackside.rivals.motorLevel(r.id), t, 0.040);
-      // Zero-alloc spatialized rival exhaust pops (explicit r.pop OR rapid overrun RPM drop crackle)
+      // A sustained overrun feeds the burble but is not a succession of impacts.
       const rPop = finite(r.pop, 0);
-      const overrunPop = (v.burbleEnv > 0.42 && rpmDropRate > 1550) ? clamp(v.burbleEnv * 0.68, 0, 0.85) : 0;
-      const effPop = Math.max(rPop, overrunPop);
-      if (effPop > 0.25 && v.popEnv && v.popFreq && this.audible && t >= v.popAfter) {
+      const effPop = Math.max(rPop, liftOff ? .7 : 0);
+      const trigger = effPop > .25 && (!v.popping || gearChanged);
+      v.popping = effPop > .25;
+      if (trigger && v.popEnv && v.popFreq && this.audible && t >= v.popAfter) {
         const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
         v.popAfter = t + (rPop > 0.25 ? 0.14 : 0.075 + (salt % 5) * 0.012);
         const popPeak = clamp(effProx * effPop * 0.46 * volMul, 0.02, 0.65);
@@ -5164,7 +5160,17 @@ export class EngineAudio {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
       if (!idle) this.events.shift(this.prevGear, gear, throttle, rpm);
-      this.shiftCut(gear > 0 && gear < this.prevGear);
+      // Zero is reverse while driving. The countdown also reports zero, but
+      // its release and a loaded change back to first still need the launch cue.
+      const selectReverse = this.prevGear === 1 && gear === 0;
+      const selectFirst = this.wasDriving && this.prevGear === 0 && gear === 1 &&
+        speed < 1 && rpm <= 1100 && throttle <= .1;
+      if (selectReverse || selectFirst) {
+        // The engine worklet already sounds the case. Keep the selector on
+        // the gear channel without adding a racing ignition cut and relight.
+        this.burst(1180, .12, .016, 1.75, .001, this.channels.gears);
+        if (!this.engine) this.knock(178, .12, .024, this.channels.gears);
+      } else this.shiftCut(gear > 0 && gear < this.prevGear);
     }
     this.prevGear = allowRevOnGrid ? 0 : gear;
 

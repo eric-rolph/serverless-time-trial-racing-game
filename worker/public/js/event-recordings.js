@@ -198,6 +198,10 @@ export class EventRecordings {
   }
 
   shift(from, to, throttle, rpm) {
+    if (from === 1 && to === 0) {
+      if (inside(this.audio._lastCam)) this.hit("paddle", this.audio.channels.gears, .10, .08, .075);
+      return;
+    }
     if (to < 1 || from < 0 || from === to || (!from && to !== 1)) return;
     const a = this.audio, ch = a.channels;
     this.hit(!from ? "first" : from < to ? "shiftup" : "shiftdown", ch.gears, .24, 0, .075);

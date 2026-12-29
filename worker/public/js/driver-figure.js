@@ -600,7 +600,7 @@ export class Body {
       copy(_push, _x1);
     }
   }
-  solveArm(l) {
+  solveArm(l, planted = 0) {
     const { pos, rot } = this, s = l.s, q = this.chestQ;
     // hand: fingers and palm as asked, the wrist behind them
     unit(_e, l.fingers);
@@ -628,6 +628,13 @@ export class Body {
     set(_c, clamp(_b[0], -0.25, 0.25) * 0.10 * give, 0.030 * up + 0.022 * l.shrug + 0.02 * give * clamp(_b[1] * 3, -0.5, 1), clamp(_b[2], -0.2, 0.5) * 0.11 * give + 0.012 * up);
     turn(_c, q, _c);
     addS(l.shoulder, l.shoulder, _c, 1);
+    // Carry a loaded glove through the last few millimetres with the
+    // shoulder blade. Keep both arm bones at their measured lengths.
+    if (planted > 0) {
+      sub(_c, l.wrist, l.shoulder);
+      const distance = len(_c), left = distance - full * 0.9985;
+      if (left > 0) addS(l.shoulder, l.shoulder, _c, Math.min(0.012 * planted, left) / distance);
+    }
     turn(_c, q, sub(_c, REST[l.b.clav], REST[B.chest]));
     addS(pos[l.b.clav], pos[B.chest], _c, 1);
     sub(_c, l.shoulder, pos[l.b.clav]);
@@ -1659,7 +1666,7 @@ export class Mover {
     const to = e.f === AT.WORLD || e.f === AT.CAR || (e.f >= AT.WHEEL && e.f <= AT.OTHER) ? 0 : 1;
     this.skin[i] += clamp(to - this.skin[i], -4 * this.body.dt, 4 * this.body.dt);
     if (this.skin[i] > 0 || len(l.off) > 1e-4) this.body._off(l, reach(this.skin[i]));
-    this.body.solveArm(l);
+    this.body.solveArm(l, e.f === AT.CAR ? 1 - this.skin[i] : 0);
     copy(F[me].p, l.wishP);
     copy(F[me].q, l.wishQ);
     for (let k = 0; k < PROPS.length; k++) {

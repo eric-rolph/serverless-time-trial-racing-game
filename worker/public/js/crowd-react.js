@@ -213,7 +213,9 @@ export function gradeCrash(hit, normal, sev, kind, byPlayer, out, info = null) {
     const l = Math.hypot(normal.x, normal.z);
     faces = l > 0.3 && (normal.x * hit.stand.fx + normal.z * hit.stand.fz) / l < -0.1;
   }
-  const wall = !out.ignore && hit.near && (isBarrierKind(kind) || held) && faces;
+  // A catch in front of the spectators can be loud enough to make them
+  // duck, but it cannot throw seats, cups or foam out of an intact stand.
+  const wall = !info?.heldBarrier && !out.ignore && hit.near && (isBarrierKind(kind) || held) && faces;
   out.standCrash = wall || among;
   const seats = hit.fanZone || (!!hit.stand && !hit.stand.soft);
   out.smash = !!byPlayer && seats && (wall ? sev >= (held ? 0.75 : 0.5) : among && owner === "stand");

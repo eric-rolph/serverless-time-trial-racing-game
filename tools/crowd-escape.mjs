@@ -204,6 +204,17 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
     assert(r.onset > 0.22 && r.recovery > 2 && r.poses > 8, "vary onset, recovery and gesture across the same row");
     assert(r.chair < 0.6, "spectators using wheelchairs stay seated");
+    for (const s of r.flights) {
+      assert(s.early > .1 && s.early < .85 && s.duck > .9 && s.late > .05 && s.late < .95 && !s.clear,
+        "stagger cover and recovery around the predicted crossing");
+      assert(!s.row && !s.remote && !s.behind && !s.surprise, "localize a warning to people who could see it in time");
+      assert(s.move < .001 && s.out > 3, "duck in place but still clear a genuine intrusion");
+      if (s.mode === 8192) assert(s.hip < .6, "stay in the wheelchair when taking cover");
+    }
+    for (const s of r.settled) {
+      assert(!s.hovering && !s.bent && s.tilted < s.seats / 10, "rest on the seat or bank during a sustained hush");
+      assert(s.watching > s.seats / 5 && s.watching < s.seats * .8, "keep some attention on either side of the incident");
+    }
     for (const w of r.witness) {
       assert(!w.jumps && w.head < .1 && Number.isFinite(w.arm + w.hip),
         "the end of the first alarm must not jerk heads, arms or seats");

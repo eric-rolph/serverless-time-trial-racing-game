@@ -3845,6 +3845,45 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(stats(sL2, sR2).peak).toBeLessThan(0.95);
   });
 
+  it("keeps fallback rival lock, shift and pop cues tied to the action", () => {
+    const { StrictContext } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+    const rival = { id: 7, dist: 8, rpm: 6100, speed: 52, throttle: .05, brake: 1, gear: 5 };
+    const drive = patch => {
+      audio.ctx.currentTime += .22;
+      audio.updateRivals([{ ...rival, ...patch }], "chase");
+    };
+    drive({});
+    const voice = audio.rivalVoices[0];
+    const cuts = () => voice.shiftDuck.gain.events.filter(e => e.v === .64).length;
+    const pops = () => voice.popEnv.events.filter(e => e.v > .01).length;
+    expect.soft(voice.lockGain.value).toBe(0);
+    drive({ lockup: .82 });
+    expect(voice.lockGain.value).toBeGreaterThan(.05);
+    drive({ lockup: .82, speed: 0 });
+    expect.soft(voice.lockGain.value).toBe(0);
+
+    const blip = { gear: 4, rpm: 7550, pop: .7 };
+    drive(blip);
+    expect.soft(cuts()).toBe(0);
+    expect(pops()).toBe(1);
+    drive(blip);
+    expect.soft(pops()).toBe(1);
+    drive({ gear: 5, rpm: 5900, throttle: 1, brake: 0 });
+    expect.soft(cuts()).toBe(1);
+    expect.soft(pops()).toBe(2);
+    drive({ gear: 0, speed: 0, rpm: 1600 });
+    drive({ gear: 1, speed: 0, rpm: 1800 });
+    expect.soft(cuts()).toBe(1);
+    drive({ id: 9, gear: 7, rpm: 7200 });
+    expect(voice.burbleEnv).toBe(0);
+    audio.updateRivals(null);
+    drive({ id: 9, gear: 4, rpm: 6800, pop: .7 });
+    expect.soft(pops()).toBe(3);
+  });
+
   it("delivers 6-voice grit rivals, start lights, telemetry chimes, RF radio, unified shiftCueRpm, grid pit-wall reflections & 4-corner pit stop", async () => {
     const { StrictContext, log } = makeStrictContext(48000, true);
     class FullWorkletNode {
@@ -4097,6 +4136,49 @@ describe("gear changes as they are heard", () => {
     car.setSetup({ wing: 0, bias: 0, gearing });
     return car;
   }
+
+  it.each([false, true])("keeps the selector audible at idle without a racing cut or a grid launch (worklet=%s)", async worklet => {
+    const car = await straightDrive(false, 0);
+    const shift = vi.spyOn(sound, "shiftCut"), events = vi.spyOn(sound.events, "shift");
+    const up = new Param(), ignition = vi.spyOn(up, "setValueAtTime");
+    if (worklet) sound.engine = { parameters: new Map([["upshift", up]]) };
+    const burst = vi.spyOn(sound, "burst"), knock = vi.spyOn(sound, "knock");
+    const changes = [];
+    let last = car.gear();
+    for (let tick = 1; tick <= 400; tick++) {
+      car.step(0, 0, 65535, tick === 160 ? FLAG.SHIFT_DOWN : tick === 320 ? FLAG.SHIFT_UP : 0);
+      if (last !== car.gear()) {
+        changes.push([tick, last, car.gear()]);
+        last = car.gear();
+      }
+      if (tick % 8) continue;
+      sound.ctx.currentTime += .02;
+      sound.update(car.state(), 0, car, 20, false, false, 1, "cockpit");
+    }
+    expect(changes).toEqual([[208, 1, 0], [348, 0, 1]]);
+    expect(events.mock.calls.map(([a, b]) => [a, b])).toEqual([[1, 0], [0, 1]]);
+    expect(shift).not.toHaveBeenCalled();
+    expect(ignition.mock.calls.some(([v]) => v > 0)).toBe(false);
+    expect(burst.mock.calls.filter(c => c[5] === sound.channels.gears)).toHaveLength(2);
+    expect(knock.mock.calls.filter(c => c[3] === sound.channels.gears)).toHaveLength(worklet ? 0 : 2);
+  });
+
+  it.each([["grid", 0, 900, 0], ["moving", 4.41, 4584, 0], ["loaded", .1, 900, 1]])(
+    "retains the first-gear engagement when %s", (mode, speed, rpm, throttle) => {
+      const shift = vi.spyOn(sound, "shiftCut"), events = vi.spyOn(sound.events, "shift");
+      const grid = mode === "grid";
+      state.speed = speed;
+      gear = grid ? 1 : 0;
+      sim.rpm = () => rpm;
+      sound.update(state, throttle, sim, 20, grid, false, 0, "cockpit", 0,
+        null, 1, null, 0, null, { allowRevOnGrid: grid });
+      gear = 1;
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, throttle, sim, 20, false, false, 0, "cockpit");
+      expect(shift).toHaveBeenCalledExactlyOnceWith(false);
+      expect(events).toHaveBeenCalledExactlyOnceWith(0, 1, throttle, rpm);
+    });
 
   it.each([
     [false, 0, 1002], [false, -3, 1118], [false, 3, 921], [true, 0, 1962],

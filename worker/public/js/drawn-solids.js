@@ -24,6 +24,15 @@ export class DrawnSolids {
       const l = Math.hypot(b.sh[0], b.sh[2]) || 1, fx = b.sh[0] * b.out / l, fz = b.sh[2] * b.out / l;
       this._add(b.base[0] - fx * 0.05, b.base[2] - fz * 0.05, fz, fx, b.L / 2, 0.12);
     }
+    // The stand wall can move 1.5 m under the first two treads before
+    // hitting the plinth. Keep this crush space closed to ground routes,
+    // even when the front panel has already been driven back.
+    for (const b of this.ud.layout?.standDefs ?? []) {
+      if (!b.sh || !b.base || !(b.L > 0)) continue;
+      const l = Math.hypot(b.sh[0], b.sh[2]) || 1;
+      const fx = b.sh[0] * b.out / l, fz = b.sh[2] * b.out / l;
+      this._add(b.base[0] + fx * 0.75, b.base[2] + fz * 0.75, fz, fx, b.L / 2 + 0.4, 0.75);
+    }
     // Fronts are narrow panels. A linked tyre belt has depth as well,
     // so people can't use hollows between stacks as standing positions.
     this._segments(this.ud.drawnFronts, 4);

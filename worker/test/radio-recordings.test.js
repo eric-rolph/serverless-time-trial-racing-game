@@ -5,6 +5,8 @@ import { RaceEngineerDirector } from "../public/js/race-engineer.js";
 import { VoiceClips } from "../public/js/voice-clips.js";
 import { RadioRecordings, recordedCaption } from "../public/js/radio-recordings.js";
 import { RADIO } from "../public/js/radio-catalog.js";
+import { AdviceRecordings } from "../public/js/advice-recordings.js";
+import { ADVICE } from "../public/js/advice-catalog.js";
 import { EngineAudio } from "../public/js/audio.js";
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -49,6 +51,36 @@ function rig(sampleRate = 48000) {
 }
 
 describe("recorded race radio", () => {
+  it.each([false, true])("keeps both three-wide takes in rotation with warmed advice, compact=%s", async compact => {
+    const { warm, voiceClips, audio } = rig();
+    const advice = voiceClips.advice = new AdviceRecordings({
+      compact,
+      decoder: { sampleRate: 16000, async decodeAudioData({ key }) {
+        const length = Math.round(ADVICE[key].frames / 3);
+        return { numberOfChannels: 2, sampleRate: 16000, length, duration: length / 16000 };
+      } },
+      get: async url => {
+        const key = url.split("/").at(-1).split(".")[0];
+        return { ok: true, arrayBuffer: async () => ({ key, byteLength: ADVICE[key].bytes }) };
+      },
+    });
+    await warm();
+    await Promise.all([...advice.banks.jobs.values()].map(j => j.result));
+    const pick = () => voiceClips.select({ source: "spotter", code: "three_wide" }).id;
+    const first = "v_rapid_both", second = "v_rapid_both2", other = "v_pitwall_three_short";
+    expect([pick(), pick(), pick(), pick()]).toEqual(compact ?
+      [first, second, first, second] : [first, other, second, other]);
+    const four = ev => Array.from({ length: 4 }, () => voiceClips.select(ev).id);
+    expect(four({ category: "race_control", code: "red_flag" })).toEqual(compact ?
+      ["v_rapid_red", "v_control_red", "v_rapid_red", "v_control_red"] :
+      ["v_rapid_red", "v_pitwall_red_short", "v_control_red", "v_immediate_red_stop"]);
+    expect(four({ category: "final_lap", code: "final_lap" })).toEqual(compact ?
+      ["v_incident_final_lap_2", "v_incident_final_lap_3", "v_incident_final_lap_2", "v_incident_final_lap_3"] :
+      ["v_incident_final_lap_2", "v_spotter_final_lap", "v_incident_final_lap_3", "v_stint_last_safe"]);
+    audio.score = "incident";
+    expect([pick(), pick()]).toEqual([first, second]);
+  });
+
   it("does not rotate in brake-point advice without a measured later onset", async () => {
     const { warm, voiceClips, e } = rig();
     await warm();

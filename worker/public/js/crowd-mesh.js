@@ -772,6 +772,9 @@ uniform vec4 uCrowdWave;
 uniform vec4 uCrowdWaveAxis;
 uniform vec4 uCrowdMourn;
 uniform vec4 uCrowdWatch;  // unresolved incident, independent of the initial flinch
+uniform vec4 uCrowdFlight[2];  // exposed row and lateral extent
+uniform vec4 uCrowdFlightK[2]; // approach direction, time to crossing, elapsed
+uniform int uCrowdFlightN;
 uniform vec4 uCrowdGlad;   // x, z, how far, how much: the driver has climbed out unhurt
 uniform vec4 uCrowdZone[2];
 uniform vec4 uCrowdZoneK[2];
@@ -925,6 +928,22 @@ void crowdDrive(float seed, int fl, float scl) {
     }
     afraid = max(afraid, alarm * smoothstep(0.0, 0.2, flinch));
   }
+  // A fragment crossing one row is a reason to cover, not to start a stampede.
+  // Banner holders see it together at the centre of the cloth.
+  for (int i = 0; i < uCrowdFlightN; i++) {
+    vec4 P = uCrowdFlight[i], K = uCrowdFlightK[i];
+    vec3 offset = wp - P.xyz;
+    if (holder) offset += row * ((iB.y - .5) * ${2 * BANNER_HALF});
+    float lateral = abs(dot(offset, row)), front = -dot(K.xy, fwd.xz);
+    if (abs(offset.y) > .55 || abs(dot(offset, fwd)) > .42 || lateral >= P.w || front < .1) continue;
+    float delay = .09 + .12 * h1 + .09 * (1.0 - front) + .10 * (1.0 - interest)
+                + .04 * lateral + .05 * (holder ? h6 : iB.y);
+    if (K.z < delay + .05) continue;
+    float brace = smoothstep(delay, delay + .19, K.w) * (1.0 - smoothstep(K.z + .13 + .22 * h7, K.z + .58 + .23 * h6, K.w));
+    brace *= 1.0 - smoothstep(.42 * P.w, P.w, lateral);
+    duck = max(duck, brace);
+    afraid = max(afraid, brace);
+  }
   // An approaching car, damaged seating or fire sets a hard deadline. Everyone
   // clears the original radius, with a different push and recovery per row.
   float inside = 0.0;
@@ -1059,7 +1078,9 @@ void crowdDrive(float seed, int fl, float scl) {
   seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, max(follow * .55 * yellow * (1.0 - still), cheer * .85)));
   seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
-  seatRise = max(seatRise, max(alarmRise, 0.35 * hush) * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
+  // The short alarm gets people up. Silence can last minutes, so let
+  // seated witnesses settle on the tread while still looking sideways.
+  seatRise = max(seatRise, alarmRise * (1.0 - smoothstep(stayUp, stayUp + 0.04, h6)));
   float crouch = duck;
   // Stay up while waiting in the row. Settle only back over one's own pan.
   seatRise = max(seatRise, max(run, openGround ? smoothstep(0.25, 0.7, shift) : stepOut));
@@ -2822,6 +2843,7 @@ export function createCrowdSystem({
   const heat = { value: Array.from({ length: MAX_HAZARDS }, V4) };
   const heatInfo = { value: Array.from({ length: MAX_HAZARDS }, V4) };
   const heatN = { value: 0 };
+  const flight = [V4(), V4()], flightK = [V4(), V4()], flightN = { value: 0 };
   const evac = { value: [V4(), V4()] };
   const zone = { value: [V4(), V4()] }, zoneK = { value: [V4(), V4()] };
   const mourn = { value: new THREE.Vector4(0, 0, 0, 0) }, glad = { value: new THREE.Vector4(0, 0, 100, 0) };
@@ -2833,6 +2855,7 @@ export function createCrowdSystem({
     uFlagMode: flagModeUniform || { value: 0 }, uCrowdWet: wetUniform, uCrowdNight: WORLD_ATMO?.uNightLampStrength || { value: 0 },
     uCrowdShock: react.uCrowdShock, uCrowdWave: react.uCrowdWave, uCrowdWaveAxis: react.uCrowdWaveAxis,
     uCrowdWatch: watch,
+    uCrowdFlight: { value: flight }, uCrowdFlightK: { value: flightK }, uCrowdFlightN: flightN,
     uCrowdCars: cars, uCrowdCarVel: carVel, uCrowdClear: clear, uCrowdEvac: evac, uCrowdZone: zone, uCrowdZoneK: zoneK,
     uCrowdHeat: heat, uCrowdHeatInfo: heatInfo, uCrowdHeatN: heatN,
     uCrowdLook: look, uCrowdBeat: beat, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
@@ -3380,6 +3403,16 @@ export function createCrowdSystem({
 
   function setReaction(r) {
     if (!r) return;
+    if (r.flights) {
+      let n = 0;
+      for (const f of r.flights) {
+        if (n === flight.length) break;
+        if (!(f.lead > 0 && f.r > 0) || !Number.isFinite(f.x + f.y + f.z + f.r + f.ux + f.uz + f.lead + f.age)) continue;
+        flight[n].set(f.x, f.y, f.z, f.r);
+        flightK[n++].set(f.ux, f.uz, f.lead, f.age);
+      }
+      flightN.value = n;
+    }
     if (r.shock !== undefined) react.uCrowdShock.value = clampFinite(r.shock, 0, 1.2, react.uCrowdShock.value);
     if (r.watch) {
       const { x, y, z, w } = r.watch;
@@ -3509,7 +3542,7 @@ export function createCrowdSystem({
 
   return {
     group,
-    uniforms: { react, cars, carVel, clear, look, beat, watch, heat, heatInfo, heatN },
+    uniforms: { react, cars, carVel, clear, look, beat, watch, heat, heatInfo, heatN, flight, flightK, flightN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
     bind(shader) {

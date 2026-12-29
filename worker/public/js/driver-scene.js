@@ -1010,6 +1010,7 @@ class Actor {
     yield* this.belts(fast);
     yield* this.wheelOff(fast);
     yield* this.surround(fast);
+    const slope = !celebrate && !this.level(0.99);
     this.mark("hands on the halo");
     m.body.close = true;
     this.keepFree(s, 0, 1.0, 2.0, 0.42);
@@ -1036,7 +1037,7 @@ class Actor {
     m.foot(F, AT.CAR, [s * E.footF[0], SEAT_Y, E.footF[1]], q * 0.86, T(0.34), { arc: [0, 0.05, 0] });
     // Clear the bar without folding the elbow as the hips turn.
     const overBar = [0, 0.08, 0];
-    this.halo(F, s, E.top[1], T(0.45), { arc: overBar, pole: [sg(F) * 0.7, 0, -0.7] });
+    this.halo(F, s, slope ? 0.490 : E.top[1], T(0.45), { turn: slope ? 0.09 : 0.05, arc: overBar, pole: [sg(F) * 0.7, 0, -0.7] });
     yield T(0.36);
     // The animation clock overlaps successive gestures. Do not overlap
     // the two supports when changing feet.
@@ -1060,33 +1061,36 @@ class Actor {
       tilt = (lead ? 1 : -1),
       x1 = G ? 0.46 : 0.525;
     m.lookAt(AT.CAR, s * 0.75, 0.2, 0.2, 5);
-    const [zL, zT] = O.foot;
-    hips(O.a, q, U(0.5), tilt * 0.10);
+    const [z0, zT] = O.foot, zL = slope ? (G ? 0.245 : 0.335) : z0;
+    hips(slope ? [-0.14, 1.055, 0.18, 0.34, 0.68] : O.a, q, U(0.5), tilt * 0.10);
     yield U(0.16);
-    // Release the forward hand first. Its elbow opens as a counterweight
-    // while the other arm stays bent near the body on the loaded side.
+    // Level cars allow a free arm for balance. On a slope the forward
+    // glove holds the front of the hoop until both boots are outside.
+    // The other arm clears the trailing knee before it crosses the tube.
     const steady = (i, front) => {
       const sign = sg(i);
       m.hand(i, AT.CHEST, [sign * (front ? 0.365 : 0.31), front ? -0.19 : -0.27, front ? 0.34 : 0.19],
-        [sign * 0.24, -0.68, 0.65], [-sign * 0.45, -0.84, -0.25], U(front ? 0.54 : 0.62),
-        { grip: "soft", pole: [sign * 0.56, -0.93, -0.45] });
+        [sign * 0.24, -0.68, 0.65], [-sign * 0.45, -0.84, -0.25], U(front ? 0.54 : slope ? 0.47 : 0.62),
+        { grip: "soft", pole: [sign * 0.56, -0.93, -0.45], arc: slope ? [0, 0.13, 0] : undefined });
     };
-    steady(lead, true);
+    if (!slope) steady(lead, true);
     m.foot(lead, AT.CAR, [s * x1, this.podY(x1, zL), zL], q, U(1.13), { bow: -0.455, arc: [s * O.lead[4], O.lead[0], 0.062], knee: [sg(lead) * O.lead[1], O.lead[2], 1], late: O.lead[3] });
     yield U(0.42);
-    steady(tail, false);
+    if (!slope) steady(tail, false);
     yield U(0.23);
     // Straddle the rim. The forward foot takes the load before the
     // other boot leaves the seat, including on the lower exposed bar.
-    hips(O.b, q, U(0.58));
-    yield U(O.wait[0]);
+    hips(slope ? [0.095, 0.97, 0.208, 0.18, 0.435] : O.b, q, U(0.58));
+    yield U(slope ? 0.23 : O.wait[0]);
+    if (slope) steady(tail, false);
     while (!m.feet[lead].done) yield 0;
     m.foot(tail, AT.CAR, [s * (x1 - 0.02), this.podY(x1, zT), zT], q * (tail === F ? 0.92 : 1.05), U(1.12), { bow: -0.48, arc: [s * O.tail[4], O.tail[0], -0.192], knee: [sg(tail) * O.tail[1], O.tail[2], 1], late: O.tail[3] });
     yield U(O.wait[1]);
-    hips(O.c, q, U(0.78), -tilt * 0.07);
+    hips(slope ? [0.42, 0.856, 0.225, 0.02, 0.05] : O.c, q, U(0.78), -tilt * 0.07);
+    if (slope) m.bend(0.01, -tilt * 0.25, tilt * 0.34, U(0.61));
     yield U(0.60);
-    const slope = !celebrate && !this.level();
     if (slope) {
+      while (!m.feet[tail].done) yield 0;
       // Keep the shoes planted on the sidepod or exposed crash bar. Shift
       // uphill and use the reachable side of the hoop to brace the crouch.
       const up = turn(_v, qinv(_q, m.frames[AT.CAR].q), set(_v, 0, 1, 0));
@@ -1094,6 +1098,7 @@ class Actor {
       const hand = dz < 0 ? lead : tail;
       const z = (zL + zT) * 0.5 + 0.60 * dz;
       const reach = U(0.50);
+      if (hand !== lead || fast) steady(lead, true);
       m.pelvis(AT.CAR, [s * clamp(0.51 + 0.24 * dx, 0.47, 0.58), G ? 0.814 : 0.822, z], q, 0.015 + dx * 0.5, -s * dz * 0.55, reach);
       m.bend(0.005 + dx * 0.44, -s * dz * 0.49, fast ? 0 : sg(hand) * 0.36, U(0.5));
       if (!fast) this.halo(hand, s, clamp(z - dz * 0.18 + (hand === lead ? 0.15 : -0.15), -0.12, 0.30), reach * 1.1,
@@ -1116,7 +1121,7 @@ class Actor {
           yield T(0.8);
         }
       }
-      if (!G && this.level() && !this.fire && this.cond === "ok") yield* this.wheelOn(); // the rule asks for it; nobody does it in smoke, on a slope of a car or with sore ribs
+      if (!G && !slope && this.level() && !this.fire && this.cond === "ok") yield* this.wheelOn(); // the rule asks for it; nobody does it in smoke, on a slope of a car or with sore ribs
     }
     if (celebrate) {
       // Both feet are planted on the sidepod. Leave both hands free for
@@ -1127,7 +1132,7 @@ class Actor {
       m.lookAt(AT.CAR, s * 2.35, 1.85, 1.22, 4);
       yield 1.65;
     }
-    yield* this.jump(fast || this.fire);
+    yield* this.jump(fast || this.fire, slope);
     if (!this.fire && this.sev > 0.8 && !this.shut) yield* this.steady();
   }
   *finish(level) {
@@ -1156,9 +1161,9 @@ class Actor {
     yield 1.35;
   }
   /** Does the car stand on the ground more or less as it was built to? */
-  level() {
+  level(minUp = 0.966) {
     turn(_v, this.m.frames[AT.CAR].q, set(_v, 0, 1, 0));
-    return _v[1] > 0.966;
+    return _v[1] > minUp;
   }
   /** After a very hard hit nobody walks off as if nothing had been: both hands on the car, a long breath, a look back at it. */
   *steady() {
@@ -1272,7 +1277,7 @@ class Actor {
     yield T(0.36);
   }
   /** Off the car with both feet, and only then onto the ground. */
-  *jump(fast) {
+  *jump(fast, slope) {
     const m = this.m, s = this.side, k = fast ? 0.7 : 1, sg = (i) => (i ? -1 : 1);
     this.mark("ready to jump");
     if (!fast) {
@@ -1293,7 +1298,7 @@ class Actor {
     if (this.shut) {
       // Step past the hoop with both arms free. The normal jump releases
       // its supporting hand later, at the start of the push-off.
-      if (!this.level()) {
+      if (slope) {
         for (let i = 0; i < 2; i++) if (m.hands[i].f === AT.CAR) this.balance(i, 0.39);
         m.bend(0.12, 0, 0, 0.46);
       }
@@ -1322,17 +1327,25 @@ class Actor {
     // the recovery so it cannot switch on at full amplitude at touchdown.
     m.alert.to(0, 0.34 * k);
     swing(0.332, -0.332, 0.19, 0.026, "tips", 0.285 * k);
+    // Up in the car's frame. Keep the crouch over the planted soles
+    // during extension instead of standing along the car's tilted normal.
+    const up = turn(_v, qinv(_q, m.frames[AT.CAR].q), set(_v, 0, 1, 0));
+    const dz = slope && !this.shut ? clamp(up[2], -0.54, 0.54) : 0;
+    const dx = slope && !this.shut ? clamp(s * up[0], -0.50, 0.50) : 0;
+    const base = this.bare ? 0.03 : 0.155;
     if (!this.shut) {
-      m.pelvis(AT.CAR, [s * 0.665, this.podY(0.6, 0.15) + 0.74, this.bare ? 0.03 : 0.155], Math.PI / 2 * s, 0.28, 0, 0.36 * k);
+      m.pelvis(AT.CAR, [s * (0.665 + 0.20 * dx), this.podY(0.6, 0.15) + 0.74 - 0.20 * (dx * dx + dz * dz), base + 0.48 * dz],
+        Math.PI / 2 * s, 0.28 + dx * 0.5, -s * dz * 0.55, 0.36 * k);
     } else m.pelvis(AT.CAR, [0, line(NOSE, 1.9) + 0.74, 1.98], 0, 0.28, 0, 0.36 * k);
-    m.bend(0.40, 0, 0, 0.34 * k);
+    m.bend(0.40 + dx * 0.44, -s * dz * 0.49, 0, 0.34 * k);
     yield 0.36 * k;
     // Transfer the weight off the seat side before the ballistic arc.
     // Keep each shoe anchored during this short extension.
     const push = fast ? 0.106 : 0.135;
     if (this.shut) m.pelvis(AT.CAR, [0, line(NOSE, 1.9) + 0.806, 2.04], 0, 0.22, 0, push);
-    else m.pelvis(AT.CAR, [s * 0.726, this.podY(0.6, 0.15) + 0.806, this.bare ? 0.03 : 0.155], Math.PI / 2 * s, 0.22, 0, push);
-    m.bend(0.34, 0, 0, push);
+    else m.pelvis(AT.CAR, [s * (0.726 + 0.22 * dx), this.podY(0.6, 0.15) + 0.806 - 0.28 * (dx * dx + dz * dz), base + 0.47 * dz],
+      Math.PI / 2 * s, 0.22 + dx * 0.5, -s * dz * 0.55, push);
+    m.bend(0.34 + dx * 0.44, -s * dz * 0.49, 0, push);
     swing(0.344, 0.055, 0.489, -0.038, "open", 0.35);
     yield push;
     this.mark("jump");

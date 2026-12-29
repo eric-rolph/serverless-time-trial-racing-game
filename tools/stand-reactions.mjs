@@ -309,6 +309,67 @@ export function checkReactions(gl, probe, stand, people, idle) {
   }
   const terraces = [terrace(true, 1.15), terrace(false, 1.15), terrace(true, 0), terrace(false, 1.45)];
 
+  // At the tail of a big crash, compare a seat and the bank with the same
+  // quiet row looking both ways. The right axis of the posed head measures
+  // the apparent sideways tilt as somebody turns to follow the rescuers.
+  const balance = probe(stand, `
+    crowdDrive(iB.x, int(iB.z), iB.w);
+    mat3 head = cMx(gBend) * cMz(gRoll) * cMy(gHeadYaw) * cMx(gHeadPitch);
+    result = vec4(gHip.y, head[0].y, gBend, (cMy(gTurn + gTwist) * head)[2].x);
+  `, n);
+  setSeats(balance, 0);
+  balance.uniform("uCrowdCars[0]", 0, -9999, 0, 0);
+  balance.uniform("uCrowdLook", 0, 0, 0, 0);
+  const settled = [];
+  for (const mode of [0, 2]) {
+    balance.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4 + mode, 1]));
+    for (const side of [-1, 1]) for (const hush of [0.35, 0.69, 0.9]) {
+      balance.uniform("uCrowdWatch", side * 18, .6, 8, 1);
+      balance.uniform("uCrowdCheer", -hush);
+      balance.uniform("uCrowdShock", .32 * hush / .9);
+      const frame = balance.sample(27.45), later = balance.sample(27.94);
+      const floor = mode === 2 ? 0.115 : 0.535;
+      let hovering = 0, tilted = 0, bent = 0, watching = 0;
+      for (const i of ids) {
+        const j = 4*i;
+        const high = f => f[j] > floor + 0.02 && f[j] < .74;
+        if (high(frame) && high(later) && Math.abs(frame[j] - later[j]) < .01) hovering++;
+        if (Math.abs(frame[j+1]) > .30) tilted++;
+        if (frame[j+2] > .40) bent++;
+        if (frame[j+3] * side > .6) watching++;
+      }
+      settled.push({ mode, side, hush, seats: n, hovering, tilted, bent, watching });
+    }
+  }
+
+  const cover = probe(stand, `
+    crowdDrive(iB.x, int(iB.z), iB.w);
+    result = vec4(gBend, gHip.y, length(gMove), gArmL.x);
+  `, n);
+  setSeats(cover, 0);
+  cover.uniform("uCrowdCars[0]", 0, -9999, 0, 0);
+  cover.uniform("uCrowdLook", 0, 0, 0, 0);
+  cover.uniform("uCrowdCheer", 0);
+  const flights = [];
+  for (const mode of [0, 1, 2, 3, 8192]) {
+    cover.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4 + mode, 1]));
+    const sample = (age, x = 0, z = 0, vz = -1, lead = .63, clear = 0) => {
+      cover.uniform("uCrowdClear[0]", -.5, 0, 3, clear);
+      cover.uniform("uCrowdFlight[0]", x, 0, z, 1.5);
+      cover.uniform("uCrowdFlightK[0]", 0, vz, lead, age);
+      gl.uniform1i(gl.getUniformLocation(cover.program, "uCrowdFlightN"), Number(age >= 0));
+      return cover.sample(24);
+    };
+    const rest = sample(-1);
+    const changed = pose => share(i => Math.abs(pose[4*i] - rest[4*i]) > .1);
+    const duck = sample(.60), exit = sample(.6,0,0,-1,.63,1);
+    flights.push({ mode, early: changed(sample(.24)), duck: changed(duck), late: changed(sample(1.22)),
+      clear: changed(sample(1.45)), row: changed(sample(.6,0,.72)), remote: changed(sample(.6,1.91)),
+      behind: changed(sample(.6,0,0,1)), surprise: changed(sample(.6,0,0,-1,.1)),
+      hip: Math.max(...ids.map(i => duck[4*i+1])),
+      move: Math.max(...ids.map(i => Math.abs(duck[4*i+2] - rest[4*i+2]))),
+      out: Math.min(...ids.map(i => exit[4*i+2])) });
+  }
   const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
     vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
   `, n);
@@ -429,6 +490,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, settled, flights, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }

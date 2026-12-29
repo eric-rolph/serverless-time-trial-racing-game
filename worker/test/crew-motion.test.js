@@ -52,6 +52,23 @@ describe("what is drawn beside the road without being solid for a car", () => {
     expect(d.hit(300, 0, 0.1)).toBe(0); d.near(300, 0); expect(d.hit(300, 0, 0.1)).toBe(1);
     const n = d.count; d.near(0, 0); d.near(300, 0); expect(d.count).toBe(n); expect(thick({ H: 0.6, R: 1 })).toBe(0);
   });
+  it("keeps walkers out of the space under the first rows on either side of the circuit", () => {
+    // GP first stand. The free concrete panels have 1.5 m of travel
+    // before the backstop. The first two treads still cover that void.
+    const stand = { base: [0, -0.73, -16.5], sh: [0, 0, -1], out: 1, L: 64 };
+    const diagonal = { base: [100, 0, 10], sh: [0.48, 0.6, -0.64], out: -1, L: 24 };
+    const d = new DrawnSolids({ userData: { layout: { standDefs: [stand, diagonal] } } });
+    expect(d.hit(-29.2732, -17.5173, 0)).toBe(1);
+    expect(d.hit(-32.2956, -17.2872, 0.22)).toBe(1);
+    expect(d.hit(-33, -17.1, 0.35)).toBe(0);
+    expect(d.hit(-29, -15.55, 0.35)).toBe(0);
+    for (const side of [-11.9, 0, 11.9]) {
+      const at = (depth) => d.hit(100 + side * 0.8 - depth * 0.6, 10 + side * 0.6 + depth * 0.8, 0.01);
+      expect(at(0.01)).toBe(1);
+      expect(at(1.499)).toBe(1);
+      expect(at(-0.6)).toBe(0);
+    }
+  });
   it("reserves the depth of a tyre belt while leaving gaps between runs open", () => {
     const d = new DrawnSolids({ userData: {
       drawnFronts: [0, 1.2, 3.7, 1.2, 8, 1.2, 11.7, 1.2],

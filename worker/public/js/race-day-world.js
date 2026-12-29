@@ -15,6 +15,7 @@ import { roadH } from "./kerb-profile.js";
 import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
 import { nearStage } from "./people-near.js";
 import { approachWindow, pickupWindow, walkRows } from "./concession-windows.js";
+import { BOOTHS, TRUCKS, RETAIL, RETAIL_CELLS, retailPrint, outfitBooth, truckGalley, truckOrder } from "./trackside-retail.js";
 import { CAMP_FRAG, CAMP_MAPS, CAMP_NORMAL, CAMP_VERT, campColor, campVert, loadCampMaps } from "./camp-look.js";
 import { refineVenues } from "./camp-refine.js";
 import { CELLS, SHEET } from "./camp-atlas.js";
@@ -195,6 +196,11 @@ const CHAT_KEYS = [
   [4.6, { ...HIPS, RR: 0.08, RE: 0.25, SR: 0.03, HY: -0.15 }],
 ];
 
+// The camp host reaches down to a cooler, the server over a low table.
+// At the taller food counter gesture above the worktop with the inside
+// arm. Keep the outside hand clear of the live pickup clerk and till.
+const INVITE = { RR: -0.14, RA: 0.09, RE: 0.18, LR: 0.12, LA: 0.10, LE: 2.22, LT: 0.49 };
+const LISTEN = { LR: -0.13, LA: 0.09, LE: 0.18, RR: 0.11, RA: 0.10, RE: 2.29, RT: 0.42 };
 /** Named clips: length in seconds, samples, and key poses. Everything not named stays at its rest value. */
 const CLIPS = [
   ["idle", 7.0, 14, [[0, { ...HANG, SR: 0.02, HA: 0.03 }], [2.6, { ...HANG, SR: -0.03, HA: 0.02, KL: 0.14, HL: 0.08, HY: 0.1 }], [5.0, { ...HANG, SR: 0.03, KR: 0.14, HR: 0.08, HY: -0.12 }]]],
@@ -236,7 +242,44 @@ const CLIPS = [
   ["rDuck", 1.0, 4, [[0, { SB: 0.75, HP: 0.45, HL: 1.45, HR: 1.30, KL: 2.05, KR: 1.90, LR: 2.20, LA: 0.35, LE: 2.30, LT: 0.7, RR: 2.20, RA: 0.35, RE: 2.30, RT: 0.7 }]]],
   // On the narrow deck keep the off hand down. A hip pose would
   // have to match the width of each apron to actually make contact.
-  ["galley", 8.0, 24, CHAT_KEYS.map(([t, key]) => [t, { ...key, LR: HANG.LR, LA: HANG.LA, LE: HANG.LE, LT: 0 }])],
+  ["galley", 8.0, 24, [
+    [0, { ...HANG, HP: 0.29, HY: 0.02 }],
+    [0.8, { ...HANG, HP: 0.32, HY: 0.13, SB: 0.03, RR: -0.24, RE: 0.43, RT: 0.22 }],
+    [1.7, { ...HANG, HP: 0.42, HY: 0.18, SB: 0.078, RR: -0.16, RE: 0.56, RT: 0.27 }],
+    [2.4, { ...HANG, HP: 0.25, HY: 0.12, SB: 0.052, RR: -0.21, RE: 0.48, RT: 0.18 }],
+    [3.4, { ...HANG, HP: 0.27, HY: 0.03 }],
+    [5.3, { ...HANG, HP: 0.21, HY: -0.34, SR: 0.026, KR: 0.12, HR: 0.08 }],
+    [6.7, { ...HANG, HP: 0.25, HY: -0.17, SB: 0.06 }],
+  ]],
+  ["hatch", 9.5, 22, [
+    [0, { ...HANG, HP: 0.29, HY: -0.08 }], [1.7, { ...HANG, HP: 0.38, HY: -0.22, SB: 0.083 }],
+    [3.1, { ...HANG, HP: 0.27, HY: -0.09, SB: 0.045 }], [3.6, { ...HANG, HP: 0.36, HY: -0.08 }],
+    [4.1, { ...HANG, HP: 0.25, HY: -0.04 }], [6.1, { ...HANG, HP: 0.19, HY: 0.29, SR: 0.033 }],
+    [7.3, { ...HANG, HP: 0.24, HY: 0.11, SR: 0.02, KL: 0.12, HL: 0.08 }],
+  ]],
+  ["deskHost", 14.7, 60, [
+    [0, { ...INVITE, HY: 0.15, SY: 0.08 }], [2.5, { ...INVITE, HP: 0.12, HY: 0.25, SY: 0.11 }],
+    [3.5, { ...INVITE, LR: 0.86, LE: 1.22, LT: 0.23, HY: 0.47, SB: 0.035, SY: 0.16 }],
+    [4.22, { ...INVITE, LR: 0.97, LE: 1.09, LT: 0.25, HY: 0.16, SY: 0.16 }],
+    [5.46, { ...INVITE, LR: 0.15, LE: 2.13, HP: 0.09 }], [6.4, { ...INVITE, HY: 0.19 }],
+    [9.3, { ...INVITE, HY: -0.44, SY: -0.1 }], [11.1, { ...INVITE, HY: -0.28, HP: 0.24, SB: 0.044 }],
+    [12.5, { ...INVITE, LR: 0.48, LE: 1.94, HY: -0.12 }], [13.1, { ...INVITE, LR: 0.44, LE: 1.80, HY: 0.07 }],
+  ]],
+  ["deskClerk", 11.4, 54, [
+    [0, { ...HANG, RR: -0.15, HY: -0.12 }], [1.85, { ...HANG, RR: -0.16, HY: 0.25, HP: 0.19 }],
+    [3.15, { ...HANG, RR: -0.13, HY: -0.14, HP: 0.06 }],
+    [3.72, { ...LISTEN, RR: -0.76, RE: 1.42, RT: 0.18, HY: -0.22 }],
+    [4.22, { ...LISTEN, RR: -0.72, RE: 2.43, RT: 0.61, HY: -0.32 }],
+    [4.78, { ...LISTEN, HY: -0.34, HP: 0.08 }],
+    [5.52, { ...LISTEN, RR: 0.63, RE: 1.55, HP: 0.13, HY: -0.15 }],
+    [6.13, { ...LISTEN, HY: -0.43, HP: 0.036, SY: -0.08 }],
+    [7.95, { ...LISTEN, HY: -0.34, RR: 0.84, RE: 1.46, RT: 0.56, SY: -0.17 }],
+    [8.56, { ...LISTEN, HY: -0.21, RR: 0.79, RE: 1.31, RT: 0.47, SY: -0.12 }],
+    [9.36, { ...LISTEN, HY: -0.11, HP: 0.15 }],
+    [9.86, { ...LISTEN, RR: -0.72, RE: 2.43, RT: 0.61, HY: -0.14 }],
+    [10.38, { ...LISTEN, RR: -0.76, RE: 1.42, RT: 0.18, HY: -0.21 }],
+    [10.97, { ...HANG, RR: -0.14, HY: -0.23 }],
+  ]],
 ];
 let _clipTex = null;
 const CLIP_AT = {};
@@ -4134,8 +4177,7 @@ const ATLAS_W = 2048, ATLAS_H = 1024 + CAR_SHEET[1], CAR_AT = 1024; // the pictu
 const ATLAS = {
   white: [8, 8, 48, 48],
   grill: [64, 0, 512, 128], cafe: [576, 0, 512, 128], drinks: [1088, 0, 512, 128], merch: [64, 128, 512, 128],
-  taco: [576, 128, 512, 128], tv: [1088, 128, 512, 128], menuA: [0, 256, 256, 256], menuB: [256, 256, 256, 256],
-  menuC: [512, 256, 256, 256], shirts: [768, 256, 256, 256],
+  taco: [576, 128, 512, 128], tv: [1088, 128, 512, 128], ...RETAIL_CELLS,
   flagCheck: [1024, 256, 256, 160], flagStripe: [1280, 256, 256, 160], flag27: [1536, 256, 256, 160], flagSun: [1792, 256, 256, 160],
   banner0: [0, 512, 512, 96], banner1: [512, 512, 512, 96], banner2: [1024, 512, 512, 96], banner3: [1536, 512, 512, 96],
   name0: [0, 608, 256, 64], name1: [256, 608, 256, 64], name2: [512, 608, 256, 64], name3: [768, 608, 256, 64],
@@ -4168,44 +4210,12 @@ function venueAtlas() {
       ctx.fillStyle = fill;
       ctx.fillText(s, x, y, maxW);
     };
-    const sign = (k, bg, accent, name, sub) => cell(k, (w, h) => {
-      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = accent; ctx.fillRect(0, h - 40, w, 40);
-      text(name, w * 0.5, 46, 66, "#f6f3ea", w - 40);
-      text(sub, w * 0.5, h - 19, 25, bg, w - 40, 700);
-    });
-    sign("grill", "#8d1f1b", "#efc05a", "APEX GRILL", "BURGERS   FRIES   RIBS");
-    sign("cafe", "#26364a", "#d8b98a", "PIT STOP CAFE", "ESPRESSO   PASTRIES");
-    sign("drinks", "#0f5f7f", "#bfe6ee", "COLD DRINKS", "DRAFT   SODA   WATER");
-    sign("merch", "#1b1e24", "#d8392c", "TRACK MERCH", "CAPS   TEES   FLAGS");
-    sign("taco", "#c65018", "#f2c94c", "TRACKSIDE TACOS", "CARNITAS   POLLO   VEG");
+    retailPrint(ctx, cell, text);
     cell("tv", (w, h) => {
       ctx.fillStyle = "#eef0f2"; ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = "#c8281f"; ctx.fillRect(24, 26, 128, 76);
       text("LIVE", 88, 66, 52, "#ffffff", 116);
       text("APEX TV", 330, 66, 74, "#1b2a40", 330);
-    });
-    const menu = (k, bg, head, rows) => cell(k, (w, h) => {
-      ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = "#c9b48a"; ctx.lineWidth = 6; ctx.strokeRect(6, 6, w - 12, h - 12);
-      text(head, w * 0.5, 38, 36, "#f2d48a", w - 40);
-      rows.forEach((r, i) => {
-        ctx.textAlign = "left"; text(r[0], 24, 84 + i * 32, 24, "#f3f1ea", 150, 700);
-        ctx.textAlign = "right"; text(r[1], w - 24, 84 + i * 32, 24, "#f3f1ea", 60, 700);
-        ctx.textAlign = "center";
-      });
-    });
-    menu("menuA", "#20262b", "MENU", [["BURGER", "9"], ["DOUBLE", "12"], ["HOT DOG", "6"], ["RIBS", "14"], ["FRIES", "5"]]);
-    menu("menuB", "#2b2320", "TODAY", [["TACO x3", "11"], ["BURRITO", "12"], ["NACHOS", "8"], ["LIMEADE", "4"], ["CORN", "5"]]);
-    menu("menuC", "#17313c", "ICE COLD", [["DRAFT", "8"], ["COLA", "4"], ["WATER", "3"], ["ICE TEA", "4"], ["SLUSH", "5"]]);
-    cell("shirts", (w, h) => {
-      ctx.fillStyle = "#3a3f47"; ctx.fillRect(0, 0, w, h);
-      ["#b82420", "#e8e4da", "#1e3046", "#d9861f", "#22262c", "#24528a"].forEach((c, i) => {
-        const x = 14 + (i % 3) * 80, y = 14 + Math.floor(i / 3) * 120;
-        ctx.fillStyle = c;
-        ctx.fillRect(x + 14, y + 6, 42, 96); ctx.fillRect(x, y + 6, 70, 30);
-        ctx.fillStyle = i === 1 ? "#b82420" : "#f2efe6"; ctx.fillRect(x + 22, y + 44, 26, 18);
-      });
     });
     const squares = (w, h, n, a, b) => {
       const s = h / n;
@@ -5603,43 +5613,39 @@ function modelTent(k, w, h, d, variant, opt) {
 }
 /** Stall with a counter. Front (+Z) serves; menu board, sign, stock and a lit counter. */
 function modelBooth(k, w, h, d, variant, opt) {
-  const hx = w / 2, hz = d / 2, H = clampN(h, 2.3, 3.2), cell = ["grill", "merch", "drinks", "taco", "cafe"][variant % 5], merch = cell === "merch", wall = [0x8d1f1b, 0x2a2e36, 0x0f5f7f, 0xc65018, 0x26364a][variant % 5];
+  const hx = w / 2, hz = d / 2, H = clampN(h, 2.3, 3.2), cell = BOOTHS[variant % BOOTHS.length], wall = RETAIL[cell][0];
+  const height = H - 0.14;
   if (opt.far) {
-    k.paint(wall, 0.7); for (const s of [-1, 1]) k.box(s * (hx - 0.03), H * 0.44, 0, 0.06, H * 0.88, d - 0.05); k.box(0, H * 0.44, -hz + 0.03, w - 0.05, H * 0.88, 0.05); k.box(0, 0.48, hz - 0.15, w - 0.12, 0.98, 0.30);
-    k.paint(0xaaa598, 0.8).quad([-hx + 0.07, 0, -hz + 0.07], [hx - 0.07, 0, -hz + 0.07], [hx - 0.07, H * 0.87, -hz + 0.07], [-hx + 0.07, H * 0.87, -hz + 0.07]); k.paint(0xc9a26a, 0.6).box(0, 1.0, hz - 0.08, w, 0.05, 0.52);
+    k.paint(wall, 0.7); for (const s of [-1, 1]) k.box(s * (hx - 0.03), height / 2, 0, 0.06, height, d - 0.05); k.box(0, height / 2, -hz + 0.03, w - 0.05, height, 0.05); k.box(0, 0.48, hz - 0.15, w - 0.12, 0.98, 0.30);
+    k.paint(0xdfd9ca, 0.8).quad([-hx + 0.07, 0, -hz + 0.07], [hx - 0.07, 0, -hz + 0.07], [hx - 0.07, height, -hz + 0.07], [-hx + 0.07, height, -hz + 0.07]); k.paint(0xc9a26a, 0.6).box(0, 1.0, hz - 0.08, w, 0.05, 0.52);
     k.paint(0xf0ede4, 0.7).box(0, H - 0.09, 0.08, w + 0.16, 0.1, d + 0.36);
-    k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.5 }).quad([-hx, H - 0.45, hz + 0.275], [hx, H - 0.45, hz + 0.275], [hx, H + 0.05, hz + 0.275], [-hx, H + 0.05, hz + 0.275], cell); return;
+    k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.33 }).quad([-hx, H - 0.45, hz + 0.275], [hx, H - 0.45, hz + 0.275], [hx, H + 0.05, hz + 0.275], [-hx, H + 0.05, hz + 0.275], cell); return;
   }
   const sheet = (name, x, y, z, sx, sy, sz, hex, o) => { k.part(name, [x, y, z], [sx / 2, sy / 2, sz / 2], o); k.paint(hex, 0.7).box(x, y, z, sx, sy, sz); };
-  sheet("left", -hx + 0.03, H * 0.44, 0, 0.05, H * 0.88, d - 0.05, wall, { off: 0.3, panel: true, n: [-1, 0, 0] });
-  sheet("right", hx - 0.03, H * 0.44, 0, 0.05, H * 0.88, d - 0.05, wall, { off: 0.3, panel: true, n: [1, 0, 0] });
-  sheet("back", 0, H * 0.44, -hz + 0.03, w - 0.05, H * 0.88, 0.05, wall, { main: true, off: 0.4, panel: true, n: [0, 0, -1] });
-  k.paint(0xdfd9ca, 0.8).box(0, H * 0.44, -hz + 0.06, w - 0.12, H * 0.86, 0.01);
+  sheet("left", -hx + 0.03, height / 2, 0, 0.05, height, d - 0.05, wall, { off: 0.3, panel: true, n: [-1, 0, 0] });
+  sheet("right", hx - 0.03, height / 2, 0, 0.05, height, d - 0.05, wall, { off: 0.3, panel: true, n: [1, 0, 0] });
+  sheet("back", 0, height / 2, -hz + 0.03, w - 0.05, height, 0.05, wall, { main: true, off: 0.4, panel: true, n: [0, 0, -1] });
+  k.paint(cell === "merch" ? 0x4b515a : 0xd9d0be, 0.8).box(0, height / 2, -hz + 0.06, w - 0.12, height - 0.018, 0.01);
   k.part("roof", [0, H - 0.08, 0.1], [hx + 0.1, 0.1, hz + 0.2], { off: 0.35 }); k.paint(0xf0ede4, 0.7).box(0, H - 0.09, 0.08, w + 0.16, 0.1, d + 0.36, { tz: 0.96 });
   lampOf(k, 0xffe6b8, 1.0).box(0, H - 0.155, hz * 0.4, w * 0.7, 0.03, 0.08);
   k.part("sign", [0, H - 0.22, hz + 0.27], [hx, 0.25, 0.04], { off: 0.2, panel: true, n: [0, 0, 1] });
-  k.paint(0x2a2e32, 0.6).box(0, H - 0.2, hz + 0.25, w + 0.1, 0.54, 0.04); k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.5 }).quad([-hx, H - 0.45, hz + 0.275], [hx, H - 0.45, hz + 0.275], [hx, H + 0.05, hz + 0.275], [-hx, H + 0.05, hz + 0.275], cell);
+  k.paint(0x2a2e32, 0.6).box(0, H - 0.2, hz + 0.25, w + 0.1, 0.54, 0.04); k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.33 }).quad([-hx, H - 0.45, hz + 0.275], [hx, H - 0.45, hz + 0.275], [hx, H + 0.05, hz + 0.275], [-hx, H + 0.05, hz + 0.275], cell);
   k.part("counter", [0, 0.52, hz - 0.12], [hx, 0.52, 0.25], { main: true, off: 0.45 }); k.paint(wall, 0.65).box(0, 0.48, hz - 0.15, w - 0.12, 0.98, 0.30); k.paint(0xc9a26a, 0.6).box(0, 1.0, hz - 0.08, w, 0.05, 0.52);
-  k.paint(0xf0ede4, 0.7); for (let q = 0; q < Math.floor(w / 0.42); q++) k.box(-hx + 0.3 + q * 0.42, 0.48, hz + 0.002, 0.025, 0.9, 0.012);
-  k.part("board", [-hx * 0.45, 1.7, -hz + 0.1], [0.5, 0.5, 0.03], { off: 0.15, panel: true, n: [0, 0, 1] }); k.paint(0xffffff, 0.7, 0, { kind: K_NIGHT, glow: 0.3 }).quad([-hx * 0.45 - 0.48, 1.24, -hz + 0.08], [-hx * 0.45 + 0.48, 1.24, -hz + 0.08], [-hx * 0.45 + 0.48, 2.2, -hz + 0.08], [-hx * 0.45 - 0.48, 2.2, -hz + 0.08], merch ? "shirts" : ["menuA", "menuB", "menuC"][variant % 3]);
-  k.part("stock", [hx * 0.4, 1.25, -hz + 0.25], [0.6, 0.6, 0.2], { off: 0.25 });
-  k.paint(0x8a6a4a, 0.8); for (const y of [0.9, 1.35, 1.8]) k.box(hx * 0.42, y, -hz + 0.24, hx * 0.95, 0.03, 0.34);
-  k.small(); for (let q = 0; q < 15; q++) { const y = [0.915, 1.365, 1.815][q % 3], x = hx * 0.42 + (Math.floor(q / 3) - 2) * hx * 0.19; if (merch) k.paint([0xb82420, 0x1e3046, 0xe8e4da, 0xd9861f][q % 4], 0.9).box(x, y + 0.07, -hz + 0.24, 0.2, 0.14, 0.24); else if (q % 2) FOOD.bottle(k, x, y, -hz + 0.22, [0xb8281c, 0x2f7a52, 0xd9a51a][q % 3], 0.24); else k.paint(0xc9a26a, 0.9).box(x, y + 0.09, -hz + 0.24, 0.2, 0.18, 0.2); }
-  k.part("ware0", [0.3, 1.1, hz - 0.08], [0.4, 0.1, 0.2], { scatter: true });
-  if (merch) { for (let q = 0; q < 4; q++) k.paint([0xb82420, 0x1e3046, 0xe8e4da, 0xd9861f][q], 0.9).dome(-hx * 0.55 + q * 0.32, 1.03, hz - 0.05, 0.1, { n: 8, m: 3, t1: Math.PI / 2 }).box(-hx * 0.55 + q * 0.32, 1.035, hz + 0.07, 0.15, 0.012, 0.1); } else { FOOD.tray(k, -0.4, 1.025, hz - 0.06, 0.34, 0.26, (a, y, z) => { for (let q = 0; q < 6; q++) FOOD.burger(k, a - 0.11 + (q % 3) * 0.11, y, z - 0.06 + (q > 2 ? 0.12 : 0)); }); FOOD.bottle(k, 0.1, 1.025, hz, 0xb8281c); FOOD.bottle(k, 0.18, 1.025, hz, 0xd9a51a); FOOD.cup(k, 0.5, 1.025, hz - 0.05); FOOD.cup(k, 0.6, 1.025, hz - 0.02, 0x1f4a72); k.paint(0x2a2e32, 0.4).box(0.95, 1.14, hz - 0.12, 0.26, 0.22, 0.22); }
-  k.small(false);
+  k.paint(0x292d33).box(0, 0.104, hz + 0.012, w - 0.12, 0.20, 0.032);
+  k.paint(0xf0ede4).box(0, 0.835, hz + 0.011, w - 0.12, 0.047, 0.03);
+  outfitBooth(k, FOOD, cell, hx, hz, H, variant, K_NIGHT);
 }
 /** Food truck: serving hatch on +Z, nose toward +X (or -X when mirrored). */
 function modelFoodTruck(k, w, h, d, variant, opt) {
-  const m = opt.flip ? -1 : 1, L = w, W = d, H = clampN(h, 2.7, 3.3), cell = ["taco", "grill", "cafe"][variant % 3], hexB = [0xc65018, 0x8d1f1b, 0x26364a][variant % 3], boxZ1 = L / 2 - 1.25;
+  const m = opt.flip ? -1 : 1, L = w, W = d, H = clampN(h, 2.7, 3.3), cell = TRUCKS[variant % TRUCKS.length], hexB = RETAIL[cell][0], boxZ1 = L / 2 - 1.25;
   k.at(0, 0, 0, -m * Math.PI / 2);
-  const arches = [{ z: L / 2 - 0.95, r: 0.44, y: 0.36 }, { z: -L / 2 + 1.35, r: 0.44, y: 0.36 }], hz0 = -L / 2 + 1.1, hz1 = boxZ1 - 0.55, C0 = 1.12, C1 = 2.18;
+  // The staff stand on a 645 mm deck. Carry the opening up to their caps.
+  const arches = [{ z: L / 2 - 0.95, r: 0.44, y: 0.36 }, { z: -L / 2 + 1.35, r: 0.44, y: 0.36 }], hz0 = -L / 2 + 1.1, hz1 = boxZ1 - 0.55, C0 = 1.12, C1 = 2.438;
   const pts = [[-L / 2, H - 0.1], [-L / 2 + 0.1, H], [boxZ1 - 0.1, H], [boxZ1, H - 0.12], [boxZ1 + 0.02, 2.12], [boxZ1 + 0.28, 2.06], [L / 2 - 0.38, 1.22], [L / 2 - 0.06, 1.06], [L / 2, 0.84]];
   const zs = bodyStations(-L / 2, L / 2, opt.far ? pts.map((q) => q[0]) : [...pts.map((q) => q[0]), hz0, hz1, boxZ1 + 0.36, boxZ1 + 0.85], opt.far ? [] : arches, opt.far ? 9 : 0.6), top = outline(pts), bot = archBottom(0.40, arches);
   for (const s of [m, -m]) k.part(s === m ? "serve" : "off", [s * (W / 2 - 0.05), 1.6, (hz0 + hz1) / 2], [(hz1 - hz0) / 2, 1.1, 0.05], { off: 0.5, panel: true, n: [s, 0, 0] });
   k.shell({
-    zs, top, bot, hw: (y, z) => W / 2 - 0.05 - (z > boxZ1 ? 0.06 + (z - boxZ1) * 0.07 : 0), rows: opt.far ? [0, C0, C1, 9] : [0, 0.60, 0.98, C0, C1, 2.34, 9], ch: 0.1,
-    inner: opt.far ? null : (z, i) => { if (i >= 0 || z < hz0 || z > hz1) return false; k.use("body"); k.paint(0xc4c9cc, 0.6); return true; },
+    zs, top, bot, hw: (y, z) => W / 2 - 0.05 - (z > boxZ1 ? 0.06 + (z - boxZ1) * 0.07 : 0), rows: opt.far ? [0, C0, C1, 9] : [0, 0.60, 0.98, C0, C1, C1 + 0.105, 9], ch: 0.1,
     side: (s, z, r) => {
       const inBox = z > hz0 && z < hz1; k.use(inBox && !opt.far ? (s === m ? "serve" : "off") : "body");
       const row = opt.far ? [0, 3, 5][r] : r;
@@ -5651,23 +5657,56 @@ function modelFoodTruck(k, w, h, d, variant, opt) {
     rim: (z, y, sl, j) => { k.use("body"); if (j === -1) { darkOf(k); return true; } if (sl < -0.9 && z > boxZ1 + 0.2 && y > 1.2 && z < L / 2 - 0.3) glassOf(k); else k.paint(z > boxZ1 + 0.01 ? hexB : 0xf0ede4, 0.45); return true; },
   });
   k.use("body");
-  if (opt.far) { darkOf(k); for (const a of arches) for (const s of [-1, 1]) k.box(s * (W / 2 - 0.15), 0.36, a.z, 0.24, 0.7, 0.7); return; }
+  const zc = (hz0 + hz1) / 2, a = zc + m * 1.12, b = zc - m * 1.12, face = m * 0.65;
+  const sign = () => k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.33 })
+    .quad([face, H - 0.02, a], [face, H - 0.02, b], [face, H + 0.52, b], [face, H + 0.52, a], cell);
+  if (opt.far) {
+    // At long range spend each axle's inner faces on the silhouette above it.
+    darkOf(k); for (const axle of arches) k.box(0, 0.36, axle.z, W - 0.06, 0.7, 0.7);
+    const x = m * (W / 2 + 0.92), lip = C1 + 0.101;
+    k.paint(hexB, 0.85).sheet([m, C1 + 0.197, hz0], [x, lip, hz0], [x, lip, hz1], [m, C1 + 0.197, hz1]);
+    k.sheet([x, C1, hz0], [x, C1, hz1], [x, lip, hz1], [x, lip, hz0]);
+    k.paint(0x2a2e32, 0.6).box(m * 0.62, H + 0.25, zc, 0.05, 0.6, 2.3);
+    sign();
+    k.home();
+    return;
+  }
   for (const a of arches) { k.paint(0x0c0d0e, 0.95).box(0, 0.46, a.z, W - 0.4, 0.6, 0.84); for (const s of [-1, 1]) k.wheel(s * (W / 2 - 0.18), 0.36, a.z, 0.24, s, { n: 14, dual: a.z < 0 }); }
   k.paint(0x2a2e32, 0.6, 0.2).box(0, 0.50, L / 2 + 0.01, W * 0.86, 0.2, 0.14); k.paint(0xdfe6ea, 0.12, 0.1); for (const s of [-1, 1]) k.rod([s * (W / 2 - 0.34), 0.80, L / 2 - 0.06], [s * (W / 2 - 0.34), 0.80, L / 2 + 0.012], 0.10, 0.10, 10); k.paint(0x8d1210, 0.3); for (const s of [-1, 1]) k.box(s * (W / 2 - 0.2), 0.95, -L / 2 - 0.01, 0.14, 0.26, 0.03);
-  // galley behind the hatch
-  k.paint(0xd6dadc, 0.5, 0.2).box(-m * (W / 2 - 0.16), (0.62 + H - 0.1) / 2, (hz0 + hz1) / 2, 0.04, H - 0.72, hz1 - hz0); for (const z of [hz0, hz1]) k.box(0, (0.62 + H - 0.1) / 2, z, W - 0.24, H - 0.72, 0.03); k.paint(0x8e959b, 0.35, 0.6).box(-m * (W / 2 - 0.44), 1.0, (hz0 + hz1) / 2, 0.5, 0.8, hz1 - hz0 - 0.2); k.paint(0x3a3f45, 0.5, 0.5).box(-m * (W / 2 - 0.42), 2.2, (hz0 + hz1) / 2, 0.5, 0.35, (hz1 - hz0) * 0.6, { tx: 0.6 });
-  k.paint(0x6a5a48, 0.8).box(0, 0.62, (hz0 + hz1) / 2, W - 0.24, 0.05, hz1 - hz0); lampOf(k, 0xffe2ae, 1.3).box(0, H - 0.14, (hz0 + hz1) / 2, 0.16, 0.04, (hz1 - hz0) * 0.8);
-  k.small(); for (let q = 0; q < 7; q++) { const z = mixN(hz0 + 0.25, hz1 - 0.25, q / 6); if (q % 2) FOOD.bottle(k, -m * (W / 2 - 0.44), 1.40, z, [0xb8281c, 0xd9a51a, 0x2f7a52][q % 3], 0.22); else k.paint(0xb4babf, 0.35, 0.7).can(-m * (W / 2 - 0.44), 1.40, z, 0.13, 0.16, 9); } k.small(false);
+  // Clad the inside of the box. A single flat headliner meets both
+  // bulkheads, hiding the open seam under the rounded outer roof.
+  const inner = W / 2 - 0.05, ceiling = H - 0.10;
+  k.paint(0xd6dadc, 0.5, 0.2).box(-m * (W / 2 - 0.16), (0.62 + ceiling) / 2, zc, 0.04, H - 0.72, hz1 - hz0);
+  for (const z of [hz0, hz1]) k.box(0, (0.62 + ceiling) / 2, z, 2 * inner - 0.006, H - 0.72, 0.03);
+  k.quad([-inner, ceiling, hz0], [inner, ceiling, hz0], [inner, ceiling, hz1], [-inner, ceiling, hz1]);
+  const side = m * (inner - 0.003), front = m > 0 ? hz0 : hz1, back = m > 0 ? hz1 : hz0;
+  k.quad([side, C1, front], [side, C1, back], [side, ceiling, back], [side, ceiling, front]);
+  k.paint(0x8e959b, 0.35, 0.6).box(-m * (W / 2 - 0.44), 1.0, zc, 0.5, 0.8, hz1 - hz0 - 0.2);
+  k.paint(0x3a3f45, 0.5, 0.5).box(-m * (W / 2 - 0.42), 2.2, zc, 0.5, 0.35, (hz1 - hz0) * 0.6, { tx: 0.6 });
+  k.paint(0x6a5a48, 0.8).box(0, 0.62, zc, W - 0.24, 0.05, hz1 - hz0);
+  lampOf(k, 0xffe2ae, 1.3).box(0, H - 0.12, zc, 0.16, 0.04, (hz1 - hz0) * 0.8);
+  truckGalley(k, FOOD, cell, m, W);
   k.part("shelf", [m * (W / 2 + 0.14), C0 - 0.02, (hz0 + hz1) / 2], [0.2, 0.05, (hz1 - hz0) / 2], { off: 0.25 }); steelOf(k).box(m * (W / 2 + 0.13), C0 - 0.02, (hz0 + hz1) / 2, 0.38, 0.04, hz1 - hz0 + 0.1); for (const z of [hz0 + 0.2, hz1 - 0.2]) k.rod([m * (W / 2 - 0.04), C0 - 0.34, z], [m * (W / 2 + 0.28), C0 - 0.04, z], 0.014, 0.014, 4);
-  k.small(); FOOD.bottle(k, m * (W / 2 + 0.16), C0, hz0 + 0.3, 0xb8281c); FOOD.bottle(k, m * (W / 2 + 0.16), C0, hz0 + 0.4, 0xd9a51a); FOOD.plate(k, m * (W / 2 + 0.14), C0, (hz0 + hz1) / 2, 0); k.paint(0xf4f2ec, 0.9).box(m * (W / 2 + 0.14), C0 + 0.04, hz1 - 0.35, 0.14, 0.08, 0.14); k.small(false);
+  k.small(); truckOrder(k, FOOD, cell, m, W, C0); k.small(false);
   k.part("flap", [m * (W / 2 + 0.35), C1 + 0.18, (hz0 + hz1) / 2], [0.45, 0.06, (hz1 - hz0) / 2], { cloth: true });
-  { const n = Math.max(6, Math.round((hz1 - hz0) / 0.34)), xa = m * (W / 2 - 0.02), xb = m * (W / 2 + 0.92), ya = C1 + 0.34, yb2 = C1 + 0.02; for (let q = 0; q < n; q++) { const z0 = mixN(hz0 - 0.06, hz1 + 0.06, q / n), z1 = mixN(hz0 - 0.06, hz1 + 0.06, (q + 1) / n); k.paint(q % 2 ? 0xf1eee4 : hexB, 0.85, 0, { kind: K_CLOTH }); k.sheet([xa, ya, z0], [xb, yb2, z0], [xb, yb2, z1], [xa, ya, z1], null, [0, 0.4, 0.4, 0]); k.sheet([xb, yb2 - 0.16, z0], [xb, yb2 - 0.16, z1], [xb, yb2, z1], [xb, yb2, z0], null, [0.5, 0.5, 0.4, 0.4]); } }
-  k.use("body"); steelOf(k); for (const z of [hz0, hz1]) k.rod([m * (W / 2 - 0.02), C1 - 0.3, z], [m * (W / 2 + 0.9), C1 + 0.02, z], 0.012, 0.012, 4);
-  k.part("sign", [0, H + 0.24, (hz0 + hz1) / 2], [(hz1 - hz0) / 2, 0.26, 0.06], { off: 0.25, panel: true, n: [m, 0, 0] });
-  k.paint(0x2a2e32, 0.6).box(m * 0.62, H + 0.25, (hz0 + hz1) / 2, 0.05, 0.6, 2.3); k.paint(0xffffff, 0.5, 0, { kind: K_NIGHT, glow: 0.6 });
-  { const x = m * 0.65, zc = (hz0 + hz1) / 2, a = zc + m * 1.12, b = zc - m * 1.12; k.quad([x, H - 0.02, a], [x, H - 0.02, b], [x, H + 0.52, b], [x, H + 0.52, a], cell); }
-  k.use("serve"); k.paint(0xffffff, 0.7); { const x = m * (W / 2 - 0.043), a = hz0 - 0.10, b = hz0 - 0.80; const p = m > 0 ? [b, a] : [a, b]; void p; }
-  k.use("body"); { const x = m * (W / 2 - 0.045), zc = -L / 2 + 0.55, a = zc + m * 0.36, b = zc - m * 0.36; k.paint(0xffffff, 0.7).quad([x, 1.24, a], [x, 1.24, b], [x, 1.96, b], [x, 1.96, a], ["menuB", "menuA", "menuC"][variant % 3]); }
+  { const n = Math.max(6, Math.round((hz1 - hz0) / 0.34)), xa = m * (W / 2 - 0.02), xb = m * (W / 2 + 0.92), ya = C1 + 0.197, yb2 = C1 + 0.101; for (let q = 0; q < n; q++) { const z0 = mixN(hz0 - 0.06, hz1 + 0.06, q / n), z1 = mixN(hz0 - 0.06, hz1 + 0.06, (q + 1) / n); k.paint(q % 2 ? 0xf1eee4 : hexB, 0.85, 0, { kind: K_CLOTH }); k.sheet([xa, ya, z0], [xb, yb2, z0], [xb, yb2, z1], [xa, ya, z1], null, [0, 0.4, 0.4, 0]); k.sheet([xb, yb2 - 0.101, z0], [xb, yb2 - 0.101, z1], [xb, yb2, z1], [xb, yb2, z0], null, [0.5, 0.5, 0.4, 0.4]); } }
+  k.use("body"); steelOf(k); for (const z of [hz0, hz1]) k.rod([m * (W / 2 - 0.02), C1 - 0.3, z], [m * (W / 2 + 0.9), C1 + 0.101, z], 0.012, 0.012, 4);
+  k.part("sign", [m * 0.62, H + 0.25, zc], [(hz1 - hz0) / 2, 0.26, 0.06], { off: 0.25, panel: true, n: [m, 0, 0] });
+  k.paint(0x2a2e32, 0.6).box(m * 0.62, H + 0.25, zc, 0.05, 0.6, 2.3);
+  sign();
+  k.use("body"); { const x = m * (W / 2 - 0.045), zc = -L / 2 + 0.55, a = zc + m * 0.36, b = zc - m * 0.36; k.paint(0xffffff, 0.7, 0, { kind: K_NIGHT, glow: 0.275 }).quad([x, 1.24, a], [x, 1.24, b], [x, 1.96, b], [x, 1.96, a], cell + "Menu"); }
+  k.use("serve");
+  // Raised service surface over the crew's deck. The low collection
+  // ledge and the moving cashier's entire end of the hatch stay open.
+  const run = hz1 + 0.48;
+  k.paint(hexB, 0.6).box(m * (inner - 0.071), 1.266, hz1 - run / 2, 0.142, 0.292, run);
+  steelOf(k).box(m * (inner - 0.101), 1.426, hz1 - run / 2, 0.208, 0.028, run);
+  k.paint(0xffffff, 0.66, 0, { kind: K_NIGHT, glow: 0.18 });
+  for (const [center, tile] of [[-1.025, "collect"], [0.20, "order"]]) {
+    const x = m * (W / 2 - 0.043), a = center + m * 0.212, b = center - m * 0.212;
+    k.quad([x, 0.823, a], [x, 0.823, b], [x, 0.958, b], [x, 0.958, a], tile);
+  }
+  k.use("body");
   k.paint(0x8e959b, 0.4, 0.6).can(-m * 0.5, H, -L / 2 + 1.0, 0.14, 0.34, 9); k.can(-m * 0.5, H + 0.34, -L / 2 + 1.0, 0.2, 0.05, 9);
   k.home();
 }
@@ -6571,7 +6610,11 @@ function buildVenues(layout, windUniform, U0, track) {
       }
     }
     if (it.tag === "camp_flagpole") { turn.setFromAxisAngle(UP, 0.62 - Math.PI / 2).premultiply(new THREE.Quaternion().setFromAxisAngle(UP, -it.yaw)); }
-    const vk = it.tag === "coach" ? (variant % 4) : it.tag === "camp_flagpole" ? roll(16) : it.tag === "gazebo" ? roll(6) : it.tag === "small_tent" ? (variant + 2 * roll(2)) % 4 : it.tag === "table" ? roll(12) : it.tag === "camp_chair" ? roll(4) : it.tag === "bin" ? roll(2) : it.tag === "pickup" ? roll(5) : variant;
+    // The main fan zone has its own taco counter. Give its truck the coffee
+    // service and let smaller zones keep the taco van. Keep all poses fixed.
+    const retail = it.tag === "food_truck" && !variant && fan?.kind === "primary" ? TRUCKS.indexOf("cafe")
+      : it.tag === "booth" && variant === 1 ? variant + roll(3) * BOOTHS.length : variant;
+    const vk = it.tag === "coach" ? (variant % 4) : it.tag === "camp_flagpole" ? roll(16) : it.tag === "gazebo" ? roll(6) : it.tag === "small_tent" ? (variant + 2 * roll(2)) % 4 : it.tag === "table" ? roll(12) : it.tag === "camp_chair" ? roll(4) : it.tag === "bin" ? roll(2) : it.tag === "pickup" ? roll(5) : retail;
     if (it.tag === "awning") { const c = looks.get(it.own ?? -1) || looks.get(nearest(coaches.filter((q) => q.owner === it.owner), it)?.index); opt.look = roll(5) + (c && COACH_SHORT.includes(c.kind) && c.kind !== "trailer" ? 10 : 0); } // round shoulders: the rail sits lower
     if (it.tag === "pickup" || it.tag === "parked_car") opt.look = roll(4, 2) === 0 ? "tent" : "";
     const o = { it, tag: it.tag, venue: V, p, q, turn, w, h, d, opt, variant: vk, tints: tintsOf(COACH_PAINT[opt.kind] ? { tints: COACH_PAINT[opt.kind] } : M, it), tpl: null, ground: under(it.pos[0], it.pos[2]), broken: false, links: [], people: [] };
@@ -6757,14 +6800,14 @@ function buildVenues(layout, windUniform, U0, track) {
         if (serve) windows.push(serve);
         // The end of the galley stays clear for the moving cashier.
         const m = o.opt.flip ? -1 : 1;
-        const xs = truck ? [-m * 0.50, m * 0.20] : [-o.w * 0.2, o.w * 0.22];
+        const xs = truck ? [-m * 0.56, m * 0.26] : [-o.w * 0.2, o.w * 0.22];
         // The galley crew stand well behind the hatch. Only the cashier
         // reaches out with food. Give the other two a short conversation,
         // with independent phases and speeds from PeopleBatch.
         xs.forEach((x, i) => {
-          const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.62);
-          const clip = truck ? (i ? "idle" : "galley") : (i ? "serve" : "host");
-          const yaw = yawF + (truck ? m * (i ? -0.26 : 0.31) : (i ? 0.1 : -0.1));
+          const p = at(x, inY, truck ? o.d * 0.10 : o.d / 2 - 0.69);
+          const clip = truck ? (i ? "hatch" : "galley") : (i ? "deskClerk" : "deskHost");
+          const yaw = yawF + (truck ? m * (i ? -0.21 : 0.21) : (i ? 0.1 : -0.1));
           rideOn(o, add({ pos: p, yaw, clip, apron: 1, react: 0, look: 0.45, stays: true, hat: V_CAP }));
         });
         // a queue that snakes sideways when there is no room straight out

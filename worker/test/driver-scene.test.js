@@ -36,6 +36,67 @@ const inOrder = (steps, want) => { let i = -1; for (const w of want) { const k =
 const clearOf = (a) => { const f = a.m.frames[AT.CAR], h = a.carYaw, x = a.st.x - f.p[0], z = a.st.z - f.p[2]; return Math.max(Math.abs(x * Math.cos(h) - z * Math.sin(h)) - 1.03, Math.abs(x * Math.sin(h) + z * Math.cos(h)) - 2.75); }; // metres to the outline of the car on the ground
 
 describe("the usual ending", () => {
+  it("takes load through real glove and boot contacts while crossing a tilted cockpit", () => {
+    for (const [hz, pitch, roll, bare, fire, side] of [
+      [24, 0.454, 0, true, true, 1], [30, -0.454, 0.04, false, true, -1],
+      [36, 0.454, 0, true, false, 1], [48, -0.45, 0.1, true, false, -1],
+      [60, 0, -0.40, false, false, 1], [120, -0.34, -0.23, false, false, -1],
+    ]) {
+      const world = road();
+      for (const p of world.track.center) p[0] *= side;
+      const d = new DriverScene({ ...world, seed: 5 });
+      const quat = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), pitch)
+        .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), roll));
+      d.begin(0, { pos: { x: 0, y: 2.59, z: 0 }, quat, severity: 1, condition: "ok", seed: 5, fire, partFlags: bare ? 48 : 0 });
+      const a = d.actors[0], m = a.m, b = m.body;
+      let onlyOne = 0, crossing = 0, missed = 0, lift = 0, reach = 0, air = 0, gap = 0;
+      for (let tick = 0; tick < 35 * hz && !a.st.out; tick++) {
+        d.update(1 / hz, null, null);
+        const f = m.flight;
+        if (f) {
+          // World gravity is vertical, regardless of which way the car pitched.
+          air++;
+          expect(m.hips.wp[1]).toBeCloseTo(f.y + f.up * f.t - 4.905 * f.t ** 2, 5);
+          expect(m.hands.every(h => h.f !== AT.CAR)).toBe(true);
+        }
+        if (a.st.phase !== "over the halo" && a.st.phase !== "on the side of the car") continue;
+        crossing++;
+        let shoes = 0, hands = 0;
+        for (let k = 0; k < 2; k++) {
+          const l = b.limbs[k];
+          if (m.feet[k].done && m.feet[k].f === AT.CAR) {
+            lift = Math.max(lift, l.legShort);
+            if (l.legShort < 0.01) shoes++;
+          }
+          if (!m.hands[k].done || m.hands[k].f !== AT.CAR) continue;
+          // Measure from the final skinning transforms. A target alone can
+          // be on the bar even when the wrist solver ran out of reach.
+          const q = new Quaternion(...b.rot[l.b.hand]);
+          const palm = new Vector3(...l.wrist)
+            .addScaledVector(new Vector3(...l.arm0).applyQuaternion(q), PALM_BACK)
+            .addScaledVector(new Vector3(...l.palm0).applyQuaternion(q), PALM_THICK);
+          const [x, y, z] = m.frames[AT.CAR].into(kit.V(), palm.toArray());
+          const [hx, hy] = _test.haloAt(z);
+          const error = Math.abs(Math.hypot(Math.abs(x) - hx, y - hy) - 0.019);
+          reach = Math.max(reach, l.short);
+          gap = Math.max(gap, error);
+          if (error < 0.008 && l.short < 0.012) hands++;
+        }
+        if (shoes === 1) onlyOne++;
+        if (shoes < 2 && (!shoes || !hands)) missed++;
+      }
+      const detail = JSON.stringify({ hz, pitch, roll, bare, fire, crossing, missed, lift, gap, reach, air });
+      expect(onlyOne, detail).toBeGreaterThan(hz * 0.5);
+      expect(missed, detail).toBe(0);
+      expect(a.side, detail).toBe(side);
+      expect(reach, detail).toBeLessThan(0.012);
+      expect(gap, detail).toBeLessThan(0.008);
+      expect(lift, detail).toBeLessThan(0.01);
+      expect(air, detail).toBeGreaterThan(hz * 0.35);
+      expect(a.st.out, detail).toBe(true);
+    }
+  });
+
   it("braces on the hoop above planted boots before leaving a steep sidepod or the exposed bar", () => {
     for (const [side, hz, pitch, bare] of [[-1, 36, 0.454, true], [1, 24, 0.45, false], [-1, 60, -0.45, false], [1, 48, -0.45, true]]) {
       const world = road();

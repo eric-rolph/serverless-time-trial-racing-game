@@ -5,6 +5,7 @@ import { parseTrack } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
+import { Solids } from "../public/js/casualties.js";
 import { RaceEffects } from "../public/js/effects.js";
 import { Lighting } from "../public/js/lighting.js";
 
@@ -875,7 +876,7 @@ describe("CrowdLife and how bad it looks", () => {
   });
 
   it("cheers when the driver climbs out unhurt: not all at once, not all the same way, and only then", () => {
-    const CHEER = 3, JUMPS = 9, glad = (a) => a.glad === 1 && a.react;
+    const { CHEER, JUMP } = CROWD_LIFE_LIMITS.acts, glad = (a) => a.glad === 1 && a.react;
     for (const seed of [5, 6, 7]) {
       const { cl, ctx, crash, free, amb } = audience(seed);
       crash();
@@ -890,7 +891,7 @@ describe("CrowdLife and how bad it looks", () => {
       expect(far).toBeGreaterThan(0.95); // the thousands in the stands hear of it too
       expect(starts.size / free().length).toBeGreaterThan(0.6);
       expect(kinds.size).toBeGreaterThanOrEqual(3);
-      expect(kinds.has(CHEER) || kinds.has(JUMPS)).toBe(true);
+      expect(kinds.has(CHEER) || kinds.has(JUMP)).toBe(true);
       const T = [...starts.values()].sort((a, b) => a - b);
       expect(T.at(-1) - T[0]).toBeGreaterThan(0.6); // it spreads
       run(cl, ctx, 25);
@@ -1432,6 +1433,9 @@ describe("CrowdLife and a car that leaves the road", () => {
       for (let i = 0; i < 4; i++) { ctx.carPos.x += vx * DT; ctx.carPos.z += vz * DT; cl.update(DT, ctx); }
       return cl.carThreat(o.x, o.z, 1);
     };
+    // This line crosses a real divider on its way into the GP fan zone.
+    expect(aim(o.x - 30, o.z, 40, 0)).toBe(Infinity);
+    cl.casualties.solids = new Solids(null, null, ground);
     expect(aim(o.x - 30, o.z, 40, 0)).toBeGreaterThan(0.4);
     expect(aim(o.x - 30, o.z, 40, 0)).toBeLessThan(0.75);
     expect(aim(o.x - 30, o.z + 6, 40, 0)).toBe(Infinity); // passing six metres to the side
@@ -1554,11 +1558,24 @@ describe("CrowdLife making way for a car", () => {
     return { ...there, warned, jump: among ? 0 : jump };
   };
 
-  it("parts every stand, bank, rail crowd, camp and fan zone before it gets there", () => {
+  it("keeps the GP front row still behind a real catch fence until a car can get over it", () => {
+    const { cl, ground } = rig("gp"), b = cl._zones[0];
+    const x = b.x - 8 * b.fx, z = b.z - 8 * b.fz, y = ground(x, z) + 0.4;
+    const car = { x, y, z, on: true, off: true, speed: 25, vx: 25 * b.fx, vz: 25 * b.fz, turn: 0, fresh: 3 };
+    const local = new THREE.Vector3();
+    expect(cl._intoCrowd(car, local)).toBe(Infinity);
+    car.y += 5.9;
+    expect(cl._intoCrowd(car, local)).toBeLessThan(0.5);
+  });
+
+  it("parts every stand, bank, rail crowd, camp and fan zone on an unobstructed route before arrival", () => {
     const b = bankWorld();
     const sets = [{ ...b, name: "bank" }, ...TRACKS.map((name) => ({ ...rig(name), name }))];
     let checked = 0;
     for (const { cl, ctx, ground, name } of sets) {
+      // The prescribed trajectories pass straight through track furniture.
+      // Isolate timing on those open lines. Actual cover is exercised above.
+      cl.casualties.solids = new Solids(null, null, ground);
       expect(cl._zones.length).toBeGreaterThan(name === "bank" ? 0 : 20);
       cl._zones.forEach((z, i) => {
         if (i % 3 && i < cl._zones.length - 8) return; // every third is plenty, and all camps and fan zones
@@ -1617,6 +1634,46 @@ describe("CrowdLife making way for a car", () => {
       expect(activeActors(cl).length, name).toBe(0);
       expect(cl._props.filter((p) => p.active).length, name).toBe(0);
     }
+  });
+
+  it("keeps the dog and the full length of the lead off the infield, open runoff and fence gaps", () => {
+    const { cl } = bankWorld();
+    const center = [];
+    for (let x = -45; x <= 45; x += 3) center.push([x, 0, 0]);
+    for (let x = 45; x >= -45; x -= 3) center.push([x, 0, 70]);
+    cl._track = { center };
+    cl._buildTrackLine();
+    const open = vi.spyOn(cl, "_openSpot").mockReturnValue(true);
+    const cover = vi.spyOn(cl.casualties.solids, "blocksFlight").mockReturnValue(true);
+    // Same position on either side of the straight, only the outside is public.
+    expect(cl._dogPath(-4, 26, 4, 26, 0)).toBe(false);
+    expect(cl._dogPath(-4, -10, 4, -10, 2)).toBe(false);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(true);
+    cover.mockReturnValue(false);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(false);
+    cover.mockImplementation((x, y, z, endX) => Math.abs(endX) > 0.25);
+    expect(cl._dogPath(-4, -26, 4, -26, 5)).toBe(false);
+    expect(cl._dogPath(1, -26, 1, -26, 5)).toBe(false); // the lead reaches the gap
+    cover.mockRestore();
+    open.mockRestore();
+    cl.dispose();
+  });
+
+  it("leaves protected turf for occasional dogs on real circuits", () => {
+    let checked = 0, eligible = 0;
+    for (const name of TRACKS) {
+      const { cl } = rig(name);
+      for (const a of cl._anchors) if (a.kind & (256 | 64 | 512)) {
+        checked++;
+        if (!cl._dogPath(a.x, a.z, a.x, a.z, a.y)) continue;
+        expect(cl._verge(a.x, a.z)).toBeGreaterThanOrEqual(12);
+        expect(cl._inPitLane(a.x, a.z)).toBe(false);
+        eligible++;
+      }
+      cl.dispose();
+    }
+    expect(eligible).toBeGreaterThan(0);
+    expect(eligible).toBeLessThan(checked);
   });
 
   it("wakes the sleeper and sends the dog home with its owner when it gets serious", () => {

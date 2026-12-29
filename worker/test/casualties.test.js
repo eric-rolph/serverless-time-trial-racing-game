@@ -4,7 +4,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
-import { JOB_NAME, PHASE_NAME, _test as K } from "../public/js/casualties.js";
+import { JOB_NAME, PHASE_NAME, Solids, _test as K } from "../public/js/casualties.js";
 import { REGION, STATE } from "../public/js/injury.js";
 import { CH } from "../public/js/crew-space.js";
 import { Person, readPerson } from "../../tools/crew_clip.mjs";
@@ -150,6 +150,73 @@ describe("who can be hurt", () => {
     expect(R.C.log.length).toBe(0);
     part.x = px; part.z = pz; part.y = w.y1 + 0.35; // and over the top it is another matter
     if (part.y < R.ground(x, z) + 1.7) { run(R, 0.4, () => { part.x += part.vx * DT; part.z += part.vz * DT; }); expect(R.C.log.length).toBe(1); }
+  });
+});
+
+describe("debris flight and cover", () => {
+  function scene(wallX, role = "FAN") {
+    const R = rig(), { cl, C } = R, { x, y, z } = meadow(R);
+    if (wallX != null) C.solids = new Solids({ worldColliders: [{ pos: [x + wallX, y + 0.56, z], half: [0.04, 0.56, 2] }] }, null, R.ground);
+    const a = cl._care(role, x, y, z, 0, 3);
+    const part = { x0: x - 1.2, y0: y + 0.8, z0: z, x: x + 0.1, y: y + 0.8, z, vx: 39, vy: 0, vz: 0, r: 0.18, mass: 14, hard: 1, serial: 11 };
+    return { ...R, a, part, x, y, z };
+  }
+  it("uses the measured flight across the person and the height at contact, including vertical drops", () => {
+    const { C, a, part, x, y } = scene();
+    C._parts([{ ...part, x0: x - 1, x: x + 1, y0: y + 0.1, y: y + 2.6, vx: 60, vy: 75 }], 1 / 30);
+    expect(C._of(a)).toBeTruthy();
+    const fall = scene();
+    fall.C._parts([{ ...fall.part, x0: x, x, y0: y + 2.8, y: y - 0.2, vx: 0, vy: -90 }], 1 / 30);
+    expect(fall.C._of(fall.a)).toBeTruthy();
+  });
+  it("does not extend a rebound back through people or drag a high arc down to its endpoint", () => {
+    const { C, part, x, y } = scene();
+    C._parts([{ ...part, x0: x + 0.47, x: x + 0.58 }], 1 / 30);
+    expect(C.log).toHaveLength(0);
+    C._parts([{ ...part, x0: x - 0.6, x: x + 0.85, y0: y + 5.4, y: y + 0.8, vx: 43.5, vy: -138 }], 1 / 30);
+    expect(C.log).toHaveLength(0);
+  });
+  it("tests the barrier at crossing height, including a descending piece that cleared the top", () => {
+    const { C, part, x, y, a } = scene(-0.9);
+    C._parts([{ ...part, x0: x - 1.5, y0: y + 0.2, y: y + 1.54, vy: 40.2 }], 1 / 30);
+    expect(C.log).toHaveLength(0);
+    C._parts([{ ...part, x0: x - 1.5, y0: y + 2.5, vy: -51 }], 1 / 30);
+    expect(C._of(a)).toBeTruthy();
+  });
+  it("resets a reused slot on the new piece, not when the old one slows for a bounce", () => {
+    const { C, a, part, x } = scene();
+    C._parts([{ ...part, x0: x - 4, x: x - 3 }], 1 / 30);
+    C._partHits[0] = 2;
+    C._parts([{ ...part, vx: 0 }], 1 / 30);
+    C._parts([part], 1 / 30);
+    expect(C.log).toHaveLength(0);
+    C._parts([{ ...part, serial: 12 }], 1 / 30);
+    expect(C._of(a)).toBeTruthy();
+  });
+  it("keeps a car's nose sweep on its own side of a solid", () => {
+    const { cl, C, x, y, z } = scene(-0.65);
+    Object.assign(cl._cars[0], { on: true, x: x - 1.4, y: y + 0.32, z, speed: 26, vx: 26, vz: 0, yaw: Math.PI / 2 });
+    C._cars(DT);
+    expect(C.log).toHaveLength(0);
+  });
+  it("leaves sheltered children in place and still pulls them clear in the open", () => {
+    for (const wall of [-0.65, null]) {
+      const { C, a, part } = scene(wall, "KID");
+      C._parts([part], 1 / 30);
+      expect(a.dodge).toBe(wall ? 0 : 2);
+      expect(C.log).toHaveLength(0);
+    }
+  });
+  it("does not fabricate a person ahead of an approaching part or through a shield", () => {
+    for (const wall of [-0.65, null]) {
+      const { C, a, cl, part, x, z } = scene(wall);
+      cl._freeActor(a);
+      cl._zones = [{ x, z, r: 3, fx: 1, fz: 0, rx: 0, rz: 1, half: 2, d0: 0, d1: 2 }];
+      C._parts([{ ...part, x0: x - 2, x: x - 0.9 }], 1 / 30);
+      expect(C._partHits[0]).toBe(0);
+      C._parts([part], 1 / 30);
+      expect(C._partHits[0]).toBe(wall ? 0 : 1);
+    }
   });
 });
 
