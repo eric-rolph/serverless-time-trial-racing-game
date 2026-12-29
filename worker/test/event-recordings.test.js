@@ -59,7 +59,7 @@ it("reconciles every race slice by ID, bank and sample interval", () => {
     ids.add(row.id);
   }
   expect(ids.size).toBe(310);
-  expect(rows.filter(r => r.route)).toHaveLength(610);
+  expect(rows.filter(r => r.route)).toHaveLength(611);
   // Four new wet contacts postdate the original 1,257-item library.
   for (let i = 1; i <= 4; i++) ids.add("x_wetlock_" + i);
   expect(ids).toEqual(new Set(Object.values(EVENTS).flatMap(bank => Object.keys(bank.clips))));

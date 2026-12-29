@@ -476,6 +476,7 @@ s_kerbin_1,Kerb entry,Shots,Road,kerbin,kerb,Feather,,surface,edge,173878,7468,s
 s_kerbin_3,Kerb entry,Shots,Road,kerbin,kerb,Snap,,surface,edge,182882,16466,s_kerbin,32170,16466,73005
 s_kerbout_2,Kerb exit,Shots,Road,kerbout,kerb,Loaded,,surface,edge,200884,36525,s_kerbout,11087,36525,75309
 l_mud_b,Waterlogged verge,Loops,Road,mud,road,Deep mud,,surface,mud,2400,503640,l_mud_b,2400,503640,298413
+l_roadmid_b,Worn asphalt,Loops,Road,roadmid,road,Loaded suspension,,surface,asphalt,2400,249600,l_roadmid_b,2400,579600,342765
 l_roadrough_b,Coarse aggregate,Loops,Road,roadrough,road,Bumpy entry,,surface,paving,2400,567120,l_roadrough_b,2400,567120,335373
 l_sand_a,Dry dust,Loops,Road,sand,gravel,Direct,,surface,sand,2400,343200,l_sand,2400,426240,253389
 s_sod_1,Verge cut,Shots,Road,sod,road,Feather,,surface,edge,0,27904,s_sod,0,27904,92973
@@ -1199,7 +1200,6 @@ l_roadfine_b,Smooth asphalt,Loops,Road,roadfine,road,Turn in,,,,,,l_roadfine_b,2
 l_roadhigh_a,Fast asphalt,Loops,Road,roadhigh,road,Direct,,,,,,l_roadhigh,2400,487680,289005
 l_roadhigh_b,Fast asphalt,Loops,Road,roadhigh,road,Floor resonance,,,,,,l_roadhigh_b,2400,602760,356205
 l_roadmid_a,Worn asphalt,Loops,Road,roadmid,road,Direct,,,,,,l_roadmid,2400,468960,278253
-l_roadmid_b,Worn asphalt,Loops,Road,roadmid,road,Loaded suspension,,,,,,l_roadmid_b,2400,579600,342765
 l_roadrough_a,Coarse aggregate,Loops,Road,roadrough,road,Direct,,,,,,l_roadrough,2400,458880,272205
 l_roadwet_a,Damp line,Loops,Road,roadwet,road,Direct,,,,,,l_roadwet,2400,462240,274221
 l_roadwet_b,Damp line,Loops,Road,roadwet,road,Full rain,,,,,,l_roadwet_b,2400,571320,338061
