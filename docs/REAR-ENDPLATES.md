@@ -27,7 +27,27 @@ post-processing off on an RTX 5090. Separate scene loads differed by
 two draw calls. Holding each pose and swapping only the old and new
 side textures gave identical draw and triangle counts in eight team
 views and eleven moving Rossavel views through a wing cycle. The colour
-map was 2048 × 1024 in both passes. This checks the ordinary texture.
-The deferred fine map, damaged panels, night, human legibility and
-target hardware still need review. The smallest strokes remain soft
-in the close view.
+map was 2048 × 1024 in both passes. A separate Rossavel check advanced
+the render clock in 45 ms steps until the active side texture measured
+3072 pixels across. This sharpened the number and safety mark, though
+small strokes still look soft at close range. Damaged panels, night,
+human legibility and target hardware still need review.
+
+## Mainplane joint on 29 December 2026
+
+The black triangle near the front edge of each plate was present
+before the paint change. The fixed carbon section reached 570 mm
+from the centreline. On all eight shaped cars its leading point
+protruded through the paint by 0.318–0.447 mm. The rear assembly
+test now checks the contact from both directions, so widening a
+gap inside the wing would also fail.
+
+The importer limits the fixed mainplane to 569.3 mm on either
+side before computing its texture coordinates. This leaves the
+lamp rails, moving flaps, original asset and physics alone. Across
+22 distinct section points per side and all eight cars, the
+minimum cover was 0.253 mm and the minimum engagement beyond
+the inner skin was 0.213 mm. The triangle disappeared in the same
+close views of Rossavel's left plate and Amahoshi's right. These
+measurements are for the intact car. Check the joint after changes to the
+[wing loft](../tools/blender/ar01_hero.py) or team bends.

@@ -123,6 +123,37 @@ describe("the rear of the car", () => {
     expect(clashes).toEqual([]);
   }, 60_000);
 
+  it("seats both ends of the mainplane between the two skins of each shaped plate", () => {
+    const car = buildCar("valenza", 1, false, true, body);
+    const wing = car.userData.detachableParts.rear_wing, wall = wing.getObjectByName("AR-01 / scarlet");
+    const carbon = wing.getObjectByName("AR-01 / carbon").geometry.attributes.position;
+    const ray = new Raycaster();
+    for (const { id } of TEAM_LIVERIES) {
+      car.userData.setShape(id);
+      car.updateMatrixWorld(true);
+      for (const side of [-1, 1]) {
+        let closest = Infinity, overlap = Infinity, samples = 0;
+        for (let i = 0; i < carbon.count; i++) {
+          const x = side * carbon.getX(i), y = carbon.getY(i), z = carbon.getZ(i);
+          // The outboard section ahead of the lamp rail, from leading to trailing edge.
+          if (x < .555 || z < HUB_R - .50) continue;
+          ray.ray.origin.set(side, y, z);
+          ray.ray.direction.set(-side, 0, 0);
+          const outside = ray.intersectObject(wall, false)[0];
+          ray.ray.origin.x = side * .5;
+          ray.ray.direction.x = side;
+          const inside = ray.intersectObject(wall, false)[0];
+          closest = Math.min(closest, side * outside.point.x - x);
+          overlap = Math.min(overlap, x - side * inside.point.x);
+          samples++;
+        }
+        expect(samples).toBeGreaterThan(10);
+        expect(closest, id + " outside").toBeGreaterThan(.0001);
+        expect(overlap, id + " inside").toBeGreaterThan(.0001);
+      }
+    }
+  }, 60_000);
+
   it("holds the flaps by the same pins and the same rod, shut and open", () => {
     const car = buildCar(0xed3b31, 1, false, true, body), flap = car.userData.drsFlap;
     const rod = car.getObjectByName("AR-01 / DRS actuator rod"), pin = car.getObjectByName("AR-01 / DRS flap clevis");
