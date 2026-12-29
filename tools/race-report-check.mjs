@@ -199,6 +199,7 @@ try {
     assert.equal(await page.locator("#result .podiumCards, #result .raceStory, #result .levelAdvice, #result .standingStart").count(), 0);
     assert.doesNotMatch(await page.locator("#menu").innerText(), /Achievement:|you win|on the podium/i);
     assert.equal(report.stoppedAtMs, 165000);
+    assert.ok(report.classification.every(row => row.classifiedTimeMs === null));
     assert.match(await page.locator("#result").innerText(), /2:45\.000/);
   } else {
     const chart = page.locator("#result .raceStory svg");
@@ -209,6 +210,12 @@ try {
     assert.equal(report.stoppedAtMs, null);
     assert.equal(driver.penaltySec, 5);
     assert.equal(driver.finishTimeMs, 211200);
+    assert.equal(driver.classifiedTimeMs, 216200);
+    // Order and gaps already include the five-second pit penalty. The
+    // downloaded crossing and the lap splits are always on the race clock.
+    assert.equal(driver.position, 1);
+    assert.equal(await page.locator("#result .podiumCard.p1 .pcGap").innerText(), "3:36.200");
+    assert.equal(await page.locator("#result .raceResultsTable tbody tr:first-child td:last-child").innerText(), "3:36.200");
     assert.equal(driver.completedLaps, 3);
     assert.doesNotMatch(await page.locator("#result").innerText(), /with penalties the win goes/);
     assert.ok(report.decisions.some(d => d.driver === "player" && d.seconds === 5));
