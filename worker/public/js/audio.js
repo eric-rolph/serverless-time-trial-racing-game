@@ -3749,6 +3749,10 @@ export class EngineAudio {
     rampLin(env, 0, t + 0.630, 0, 1);
   }
 
+  playVisorTear() {
+    this.events.tearOff();
+  }
+
   /**
    * Sample-accurate zero-alloc telemetry chimes scheduled strictly via ctx.currentTime offsets (zero setTimeout).
    * Supported kinds: "purple" | "green" | "slow" | "invalid" | "drs_open" | "drs_close" | "pit_limiter".

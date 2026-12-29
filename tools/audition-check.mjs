@@ -66,10 +66,10 @@ try {
   assert.equal(inventory.count, 1257);
   assert.equal(inventory.unique, inventory.count);
   assert.equal(inventory.banks, 406);
-  assert.equal(inventory.direct, 611);
+  assert.equal(inventory.direct, 613);
   if (process.argv.includes("--all")) assert.equal(inventory.measured, inventory.count);
   await page.selectOption("#use", "direct");
-  assert.match(await page.textContent("#count"), /611 sounds/);
+  assert.match(await page.textContent("#count"), /613 sounds/);
   await page.selectOption("#use", "");
   for (const kind of ["Dialogue", "Shots", "Loops", "Sequences"]) {
     await page.selectOption("#kind", kind);

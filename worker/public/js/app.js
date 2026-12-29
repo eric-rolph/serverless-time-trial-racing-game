@@ -6119,8 +6119,10 @@ addEventListener("keydown", e => {
   if (page === "KeyT") return toggleTelemetry();
   if (started && page === "KeyN") return cycleMfdPage();
   if (started && page === "KeyO" && isCockpitLike(cameraMode)) {
+    if (e.repeat || _tearOffActive || frozen || carGivenUp || countdownMs > 0 || !running()) return;
     _tearOffActive = true;
     _tearOffProgress = 0;
+    audio.playVisorTear();
     setStatus("Visor clean");
     return;
   }
@@ -12145,6 +12147,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Dynamic Cockpit & Helmet Visor Spray, Grime & Interactive 220 ms Tear-Off Wipe (forced 0 when still or non-cockpit)
   const visorActive = started && !photo.active && isCockpitLike(cameraMode);
+  // Finish an accepted pull even if the driver changes seats midway.
+  if (_tearOffActive) {
+    _tearOffProgress += dtSec / 0.22;
+    _visorGrime = Math.max(0, _visorGrime * (1 - Math.min(1, _tearOffProgress * 1.15)));
+    _visorSpray = Math.max(0, _visorSpray * Math.max(0.15, 1 - _tearOffProgress * 0.85));
+    if (_tearOffProgress >= 1) {
+      _tearOffActive = false;
+      _tearOffProgress = 0;
+      _visorGrime = 0;
+    }
+  }
   if (!visorActive) {
     postFx.setVisorState?.(0, 0, 0);
   } else {
@@ -12164,16 +12177,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
     } else {
       _visorSpray *= Math.exp(-2.5 * dtSec);
-    }
-    if (_tearOffActive) {
-      _tearOffProgress += dtSec / 0.22;
-      _visorGrime = Math.max(0, _visorGrime * (1 - Math.min(1, _tearOffProgress * 1.15)));
-      _visorSpray = Math.max(0, _visorSpray * Math.max(0.15, 1 - _tearOffProgress * 0.85));
-      if (_tearOffProgress >= 1) {
-        _tearOffActive = false;
-        _tearOffProgress = 0;
-        _visorGrime = 0;
-      }
     }
     postFx.setVisorState?.(_visorSpray, _visorGrime, _tearOffActive ? _tearOffProgress : 0);
   }

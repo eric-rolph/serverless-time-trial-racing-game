@@ -56,7 +56,7 @@ try {
       return { hz, count: slots.length, bytes: banks.bytes, quietest, peak, tail, bad };
     }, rate);
     console.log(JSON.stringify(result));
-    assert.equal(result.count, 314);
+    assert.equal(result.count, 316);
     assert.deepEqual(result.bad, []);
     assert.ok(result.bytes <= 28 * 1048576 && result.tail < .0001);
   }

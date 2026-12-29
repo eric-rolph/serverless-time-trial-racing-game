@@ -53,6 +53,8 @@ s_paddle_2,Shift paddle,Shots,Cockpit,paddle,shiftCut,Through the tub,,event,dri
 s_paddle_3,Shift paddle,Shots,Cockpit,paddle,shiftCut,Positive detent,,event,drive,11136,3264,s_paddle,31338,18890,55341
 s_paddle_4,Shift paddle,Shots,Cockpit,paddle,shiftCut,Full mechanism,,event,drive,15936,3264,s_paddle,51764,28401,55341
 l_rain_a,Rain on bodywork,Loops,Cockpit,rain,road,Direct,,surface,wet,2400,473280,l_rain,2400,473280,280269
+s_tearoff_1,Visor tear off,Shots,Cockpit,tearoff,idle,Dry,,event,drive,364416,9120,s_tearoff,0,30928,96813
+s_tearoff_3,Visor tear off,Shots,Cockpit,tearoff,idle,Positive detent,,event,drive,375072,9120,s_tearoff,65973,21744,96813
 s_wingopen_1,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Dry,,event,drive,273984,6000,s_wingopen,0,13206,79149
 s_wingopen_2,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Through the tub,,event,drive,281520,6000,s_wingopen,14742,35002,79149
 s_wingopen_3,Rear flap opens,Shots,Cockpit,wingopen,drs_open,Positive detent,,event,drive,289056,6000,s_wingopen,51280,18287,79149
@@ -737,9 +739,7 @@ s_switch_1,Guarded switch,Shots,Cockpit,switch,toggle,Dry,,,,,,s_switch,0,5232,6
 s_switch_2,Guarded switch,Shots,Cockpit,switch,toggle,Through the tub,,,,,,s_switch,6768,26951,69933
 s_switch_3,Guarded switch,Shots,Cockpit,switch,toggle,Positive detent,,,,,,s_switch,35255,18545,69933
 s_switch_4,Guarded switch,Shots,Cockpit,switch,toggle,Full mechanism,,,,,,s_switch,55336,47180,69933
-s_tearoff_1,Visor tear off,Shots,Cockpit,tearoff,idle,Dry,,,,,,s_tearoff,0,30928,96813
 s_tearoff_2,Visor tear off,Shots,Cockpit,tearoff,idle,Through the tub,,,,,,s_tearoff,32464,31973,96813
-s_tearoff_3,Visor tear off,Shots,Cockpit,tearoff,idle,Positive detent,,,,,,s_tearoff,65973,21744,96813
 s_tearoff_4,Visor tear off,Shots,Cockpit,tearoff,idle,Full mechanism,,,,,,s_tearoff,89253,53255,96813
 l_visor_a,Rain on visor,Loops,Cockpit,visor,wind,Direct,,,,,,l_visor,2400,466080,276237
 l_visor_b,Rain on visor,Loops,Cockpit,visor,wind,In motion,,,,,,l_visor_b,2400,576120,340749
