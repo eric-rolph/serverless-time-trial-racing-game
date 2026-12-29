@@ -1085,6 +1085,21 @@ export function computeGuardrailLayout(props, groundHit = null) {
 
 /** Build the complete deterministic world layout & 48-byte-compatible collider list from a TRK1 track or bytes. */
 export function buildWorldLayout(trackOrBytes, hash = null) {
+  return planWorld(trackOrBytes, hash, 1);
+}
+
+/**
+ * Offline design survey only. Site the main stand opposite the requested
+ * pits (+1 left, -1 right), then run all the usual placement and fallback
+ * checks. Inspect the actual pitLane.sideOut before counting a candidate.
+ * Never use a preview for a lap, replay or room with this track's identity.
+ */
+export function previewPitSide(trackOrBytes, sideOut) {
+  if (sideOut !== 1 && sideOut !== -1) throw new RangeError("Expected pit side +1 or -1");
+  return planWorld(trackOrBytes, null, -sideOut);
+}
+
+function planWorld(trackOrBytes, hash, standFirst) {
   const track = (
     trackOrBytes instanceof ArrayBuffer || ArrayBuffer.isView(trackOrBytes)
   ) ? parseTrackBytes(trackOrBytes) : trackOrBytes;
@@ -1646,7 +1661,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
   const FLAG_PALETTE = [
     0xdc2824, 0xf2f5f8, 0x1e58b8, 0xf4a81e, 0x16a85a, 0xe85a1c, 0x18a4b8, 0xd42244,
   ];
-  let mainStandOut = 1;
+  let mainStandOut = standFirst;
   let mainStraightLen = 40;
   const standDefs = [];
 
@@ -1696,7 +1711,7 @@ export function buildWorldLayout(trackOrBytes, hash = null) {
     let main = null;
     for (const L of [mainStraightLen, 60, 48, 32]) {
       if (main || L > mainStraightLen) continue;
-      for (const out of [1, -1]) for (const tiers of [16, 14, 12, 10, 8]) main ??= planStand(0, out, 11.5, L, tiers, "main");
+      for (const out of [standFirst, -standFirst]) for (const tiers of [16, 14, 12, 10, 8]) main ??= planStand(0, out, 11.5, L, tiers, "main");
     }
     if (main) mainStandOut = main.out;
   }

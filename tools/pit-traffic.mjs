@@ -1,12 +1,13 @@
-// Run with node tools/pit-traffic.mjs [--all | --prior-grid] [--json]. --self-test loads
+// Run with node tools/pit-traffic.mjs [--all | --prior-grid] [--preview-left] [--json]. --self-test loads
 // only the geometry checks. No browser, recording, account or network.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2), json = args.includes("--json");
 const priorGrid = args.includes("--prior-grid");
+const previewLeft = args.includes("--preview-left");
 if (priorGrid && args.includes("--all")) throw Error("Choose the current or previous grid");
-if (args.some(a => !["--all", "--prior-grid", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
+if (args.some(a => !["--all", "--prior-grid", "--preview-left", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
 const hz = 400, halfL = 2.20, halfW = 0.95, radius = Math.hypot(halfL, halfW);
 const round = v => Math.round(v * 1000) / 1000;
 const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -173,7 +174,8 @@ if (args.includes("--self-test")) {
 } else {
   const { AIRaceManager, buildLocalFallbackGrid, CAR_HALF_L, CAR_HALF_W } = await import("../worker/public/js/ai-race.js");
   const { parseTrack } = await import("../worker/public/js/track.js");
-  const { buildWorldLayout } = await import("../worker/public/js/world-colliders.js");
+  const { buildWorldLayout, previewPitSide } = await import("../worker/public/js/world-colliders.js");
+  if (previewLeft && !json) console.log("Offline left-side design preview");
   assert.equal(CAR_HALF_L, halfL);
   assert.equal(CAR_HALF_W, halfW);
   const routes = new Map(), results = [];
@@ -193,7 +195,8 @@ if (args.includes("--self-test")) {
     if (!routes.has(name)) {
       const bytes = readFileSync(new URL("../assets/tracks/" + name + "/track.bin", import.meta.url));
       const track = parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-      const { pitLane } = buildWorldLayout(new Uint8Array(bytes));
+      const { pitLane } = previewLeft ? previewPitSide(bytes, 1) : buildWorldLayout(new Uint8Array(bytes));
+      if (previewLeft) assert.equal(pitLane?.sideOut, 1, name + " could not fit left pits");
       routes.set(name, { track, pitLane });
     }
     const { track, pitLane } = routes.get(name);
@@ -218,6 +221,6 @@ if (args.includes("--self-test")) {
       r.visits + " stops", r.overlaps + " contact samples", r.longestSec + "s max", r.issues.length ? JSON.stringify(r.issues) : "");
   }
   const ok = results.every(r => !r.issues.length);
-  if (json) console.log(JSON.stringify({ ok, hz, priorGrid, results }));
+  if (json) console.log(JSON.stringify({ ok, hz, priorGrid, previewLeft: previewLeft || undefined, results }));
   if (!ok) process.exitCode = 1;
 }
