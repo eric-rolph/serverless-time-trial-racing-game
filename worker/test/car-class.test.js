@@ -145,11 +145,11 @@ describe("wing and battery", () => {
 // Recorded in Node outside the test runner. See docs/STOCK-AR01.md for the
 // preceding kernel, event boundary and independent replay checks.
 const GOLDEN = {
-  "gp": { ticks: 36019, hash: "7105cddfdabba335" },
-  "club": { ticks: 24862, hash: "70d716f8f5565e8f" },
-  "week-902651": { ticks: 34052, hash: "056acc6a26945414" },
-  "rot-916936": { ticks: 39712, hash: "b203d950ec2f6f18" },
-  "circuit1": { ticks: 33651, hash: "094e3aed392d7242" },
+  "gp": { ticks: 36018, hash: "73ef56f9109c385a" },
+  "club": { ticks: 24858, hash: "e22e357c66115710" },
+  "week-902651": { ticks: 34051, hash: "86436ee7afe41b53" },
+  "rot-916936": { ticks: 39706, hash: "8642782d7d77a263" },
+  "circuit1": { ticks: 33649, hash: "5252ae8921b5012d" },
 };
 
 describe("guide lap", () => {

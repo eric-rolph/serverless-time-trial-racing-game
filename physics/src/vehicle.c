@@ -136,8 +136,9 @@ typedef struct VehicleTuning
 	float thermal_c_surf;	   // surface-layer heat capacity (J/K)
 	float thermal_c_core;	   // carcass core heat capacity (J/K)
 	float thermal_h_conv;	   // convective cooling rate (1/s, scaled by speed)
-	float thermal_h_int;	   // surface->core exchange as seen by the surface (1/s)
-	float thermal_h_int2;	   // surface->core exchange as seen by the core (1/s)
+	float thermal_g_tire;      // tread <-> core conductance (W/K)
+	float thermal_g_brake;     // hot brake -> core effective conductance (W/K)
+	float thermal_c_brake;     // brake assembly heat capacity (J/K)
 	float thermal_h_core_amb;  // carcass->wheel-well ambient cooling rate (1/s)
 	float thermal_t_track;	   // asphalt temperature (deg C)
 	float thermal_h_track;	   // surface->track conduction while in contact (1/s)
@@ -309,8 +310,9 @@ static const VehicleTuning kTuning = {
 	.thermal_c_surf = 2400.0f,
 	.thermal_c_core = 12500.0f,
 	.thermal_h_conv = 0.0075f,
-	.thermal_h_int = 0.052f,
-	.thermal_h_int2 = 0.010f,
+	.thermal_g_tire = 124.8f,
+	.thermal_g_brake = 37.5f,
+	.thermal_c_brake = 2400.0f,
 	.thermal_h_core_amb = 0.010f,
 	.thermal_t_track = 30.0f, // ROAD-SURFACE §2
 	.thermal_h_track = 0.022f, // ROAD-SURFACE §2
@@ -680,6 +682,17 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->draft_drag_scale = 1.0f;
 	v->draft_front_aero_scale = 1.0f;
 	v->in_pit_lane = 0;
+}
+
+void vehicle_seed_wheel_centers( Vehicle* v )
+{
+	// Rejoin at full droop. The next solver tick owns contact, load and travel.
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		b3Vec3 hub = sVehicleHardpoint( i );
+		hub.y -= v->wheels[i].travel;
+		v->wheels[i].wheel_center = b3Body_GetWorldPoint( v->chassis, hub );
+	}
 }
 
 void vehicle_pit_service( Vehicle* v )
@@ -1534,9 +1547,11 @@ static void sTireThermalFull( WheelRuntime* w, float p_fric, float p_hyst, float
 							  float water_depth, float dt )
 {
 	const VehicleTuning* t = &kTuning;
-	float d_surf = ( t->thermal_slip_share * p_fric + 0.35f * p_hyst ) / t->thermal_c_surf -
-				   t->thermal_h_conv * ( 1.0f + 0.030f * speed ) * ( w->t_surf - t->thermal_t_amb ) -
-				   t->thermal_h_int * ( w->t_surf - w->t_core );
+	// Exchange watts, so the heat lost by one mass enters the other even
+	// when the two heat capacities differ.
+	float tread_to_core = t->thermal_g_tire * ( w->t_surf - w->t_core );
+	float d_surf = ( t->thermal_slip_share * p_fric + 0.35f * p_hyst - tread_to_core ) / t->thermal_c_surf -
+				   t->thermal_h_conv * ( 1.0f + 0.030f * speed ) * ( w->t_surf - t->thermal_t_amb );
 	if ( in_contact )
 	{
 		float hot = b3MaxFloat( 0.0f, w->t_surf - t->thermal_t_shed );
@@ -1548,12 +1563,8 @@ static void sTireThermalFull( WheelRuntime* w, float p_fric, float p_hyst, float
 			d_surf += water * ( t->thermal_t_amb - w->t_surf );
 		}
 	}
-	float d_core = ( 0.65f * p_hyst ) / t->thermal_c_core + t->thermal_h_int2 * ( w->t_surf - w->t_core ) -
+	float d_core = ( 0.65f * p_hyst + tread_to_core ) / t->thermal_c_core -
 				   t->thermal_h_core_amb * ( 1.0f + 0.015f * speed ) * ( w->t_core - t->thermal_t_amb );
-	if ( w->t_brake > w->t_core )
-	{
-		d_core += 0.0030f * ( w->t_brake - w->t_core );
-	}
 	w->t_surf += d_surf * dt;
 	w->t_core += d_core * dt;
 }
@@ -1563,7 +1574,7 @@ void vehicle_tire_thermal( WheelRuntime* w, float power, float speed, int in_con
 	sTireThermalFull( w, power, 0.0f, speed, in_contact, 0.0f, 0.0f, dt );
 }
 
-static void sBrakeThermalStep( WheelRuntime* w, float brake_trq, float omega, float speed, float dt )
+void vehicle_brake_thermal( WheelRuntime* w, float brake_trq, float omega, float speed, float dt )
 {
 	const VehicleTuning* t = &kTuning;
 	float tb = w->t_brake >= 1.0f ? w->t_brake : t->thermal_t_amb;
@@ -1574,7 +1585,11 @@ static void sBrakeThermalStep( WheelRuntime* w, float brake_trq, float omega, fl
 	const float tamb_k4 = 7.901988e9f; // (25.0 + 273.15)^4
 	float cool_conv = 0.0080f * ( 1.0f + 0.08f * speed ) * ( tb - t->thermal_t_amb );
 	float cool_rad = 3.5e-12f * b3MaxFloat( 0.0f, tk4 - tamb_k4 );
-	float d_tb = p_brk / 2400.0f - cool_conv - cool_rad;
+	// Lumped one-way soak through wheel and hub. Charge the same energy
+	// to the rotor even with the pedal up, stationary or off the ground.
+	float brake_to_core = t->thermal_g_brake * b3MaxFloat( 0.0f, tb - w->t_core );
+	w->t_core += ( brake_to_core / t->thermal_c_core ) * dt;
+	float d_tb = ( p_brk - brake_to_core ) / t->thermal_c_brake - cool_conv - cool_rad;
 	w->t_brake = b3ClampFloat( tb + d_tb * dt, t->thermal_t_amb, 1100.0f );
 }
 
@@ -3063,7 +3078,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					w->fy_prev = 0.0f;
 					w->fz_prev = 0.0f;
 					sTireThermalFull( w, 0.0f, 0.0f, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
-					sBrakeThermalStep( w, 0.0f, 0.0f, chassis_speed, sub_dt );
+					vehicle_brake_thermal( w, 0.0f, 0.0f, chassis_speed, sub_dt );
 					continue;
 				}
 
@@ -3167,7 +3182,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				continue;
 			}
 			float brk_hyd = v->brake_pressure * front_brake * vehicle_brake_pad_bite( w->t_brake );
-			sBrakeThermalStep( w, brk_hyd, w->omega, chassis_speed, sub_dt );
+			vehicle_brake_thermal( w, brk_hyd, w->omega, chassis_speed, sub_dt );
 			float brake_trq = brk_hyd + rr_trq_k[i];
 			if ( v->wheel_damage[i] > 0.0f )
 			{
@@ -3204,9 +3219,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			int widx = 2 + r_i;
 			WheelRuntime* wr = &v->wheels[widx];
 			float brk_hyd = brk_rear[r_i];
-			if ( !( static_hold && wt[widx].contact && wt[widx].fz > 0.0f ) )
+			int sheared = ( v->part_flags & ( SIM_PART_WHEEL_FR << widx ) ) != 0u;
+			if ( !sheared && !( static_hold && wt[widx].contact && wt[widx].fz > 0.0f ) )
 			{
-				sBrakeThermalStep( wr, b3MaxFloat( 0.0f, brk_hyd - motor_brake ), wr->omega, chassis_speed, sub_dt );
+				vehicle_brake_thermal( wr, b3MaxFloat( 0.0f, brk_hyd - motor_brake ), wr->omega, chassis_speed, sub_dt );
 			}
 			float bt = brk_hyd + ( handbrake ? t->handbrake_torque : 0.0f ) + rr_trq_k[widx];
 			if ( v->wheel_damage[widx] > 0.0f )

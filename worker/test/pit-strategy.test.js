@@ -41,6 +41,84 @@ describe("driver tyre window", () => {
   });
 });
 
+describe("the engineer behind the same car for two laps", () => {
+  const earlyStop = /stop first|early stop/i;
+  const attack = /brake late|fresher/i;
+  function advice(wear, { rival = .30, stopped = false, rate = 2, before, configure } = {}) {
+    const { race: r, car } = race();
+    r.playerPosInit = true;
+    r.playerPrevSpeed = 40;
+    r.playerTotalDist = 3 * r.geom.totalLen;
+    r._spotterLeftClearHold = r._spotterRightClearHold = 1;
+    car.s = 44;
+    car.totalDist = r.playerTotalDist + car.s;
+    r.tyreWearRate = rate;
+    car.tireWear = rival;
+    r.playerPitStops = Number(stopped);
+    r.getStandings = () => [
+      { id: car.profile.id, code: car.profile.code, gapSec: 0 },
+      { isPlayer: true, gapSec: 1.1 },
+    ];
+    const calls = [];
+    r.onRadio = message => calls.push(message);
+    before?.(r);
+    r._afterPlayerLap(2, 120000, { tireWear: () => .1 });
+    const sim = { tireWear: i => wear[i] };
+    configure?.(r, car, sim);
+    const lastCall = r._stuckToldMs;
+    r._afterPlayerLap(3, 120000, sim);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toMatch(/stop|brake late|fresher/i);
+    if (configure || before) expect(r._stuckToldMs).toBe(lastCall);
+    return calls[1];
+  }
+  it.each([0, 1, 2, 3])("considers a worn tyre at wheel %i for the undercut", i => {
+    const wear = [.08, .08, .08, .08];
+    wear[i] = .80;
+    expect(advice(wear)).toMatch(earlyStop);
+  });
+  it("does not recommend braking late on worn fronts or repeat a spent stop opportunity", () => {
+    const wear = [.80, .75, .08, .25];
+    expect(advice(wear)).toMatch(earlyStop);
+    expect(advice(wear, { stopped: true, rival: .99 })).not.toMatch(/stop|brake late|fresher/i);
+    expect(advice([.24, .12, .08, .10])).not.toMatch(attack);
+  });
+  it("uses the current set at normal wear rate and declines incomplete or disabled data", () => {
+    expect(advice([.08, .13, .08, .10], { rate: 1 })).toMatch(attack);
+    expect(advice([.08, .13, .08, .10], { rate: 0 })).not.toMatch(attack);
+    for (const unavailable of [undefined, NaN, -1, 2]) {
+      expect(advice([.08, unavailable, .08, .10])).not.toMatch(/stop|brake late|fresher/i);
+      expect(advice([.08, .13, .08, .10], { configure: (_, c) => c.tireWear = unavailable })).not.toMatch(attack);
+    }
+  });
+  it.each([
+    ["local yellow", r => r.spotterState.yellowAhead = true],
+    ["rescue just beyond the rival", r => { r._rescueLevel = 1; r._rescueS = 180; }],
+    ["safety car", r => r.sc.on = true],
+    ["VSC active", r => r.vsc.active = true],
+    ["VSC ended on this lap", r => r._lapHadVsc = true],
+    ["spotter busy", r => r.spotterState.carRight = true],
+    ["overlap before a spotter update", (r, c) => c.totalDist = r.playerTotalDist + 4],
+    ["app veto", r => r.canCoachPass = () => false],
+    ["player in pit lane", r => r._pitPath.playerAt = 0],
+    ["rival committed to stop", (_, c) => c.pitComing = "strategy"],
+    ["rival entering pits", (_, c) => c.pitPhase = "entering"],
+    ["rival rejoining", (_, c) => c.rejoin = 20],
+    ["lost front wheel", (_, c, sim) => sim.partFlags = () => 1024],
+    ["repair required", (_, c, sim) => sim.damage = () => .5],
+  ])("withholds attack and undercut calls during %s", (_, configure) => {
+    for (const front of [.13, .80]) {
+      expect(advice([front, .10, .08, .10], { rate: 1, configure })).not.toMatch(/stop first|early stop|brake late|fresher/i);
+    }
+  });
+  it("does not count a neutralized previous lap as another lap stuck behind a rival", () => {
+    expect(advice([.8, .1, .1, .1], { before: r => r._lapHadVsc = true })).not.toMatch(earlyStop);
+  });
+  it("does not recommend a stop without a usable pit route", () => {
+    expect(advice([.8, .1, .1, .1], { configure: r => r._pitPath = null })).not.toMatch(earlyStop);
+  });
+});
+
 describe("rival pit calls", () => {
   it("prices all later windows against an independent sum of both stints", () => {
     const laps = 6, load = 0.15, green = 12, now = 9;

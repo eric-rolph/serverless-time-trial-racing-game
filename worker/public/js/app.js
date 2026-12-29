@@ -1530,6 +1530,55 @@ function endPlayerWreck() {
   takeBackCar();
 }
 
+// Only the local AI race can put an overturned car back on its wheels mid-stint.
+function recoverRaceCar() {
+  const fell = curr.pos[1] < fellOffY;
+  let helped = false;
+  if (!fell) {
+    const qx = curr.quat[0], qz = curr.quat[2];
+    const upY = 1 - 2 * (qx * qx + qz * qz);
+    rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
+    if (!rolloverTicks) return;
+    helped = rescueHoldsCar();
+    if (rolloverTicks <= rolloverWait(helped, true) * 400) return;
+  }
+  if (playerCarAbandoned()) return;
+  // Try the nearer edge first. Hold the wreck and its crew in place if
+  // both sides are occupied. Never repair or reset clocks while waiting.
+  let opposite = false;
+  let pose = sim.rejoinPose(false);
+  if (pose && !aiRace.rejoinClear(pose, rescue?.obstacles)) {
+    opposite = true;
+    pose = sim.rejoinPose(true);
+    if (!pose || !aiRace.rejoinClear(pose, rescue?.obstacles)) return;
+  }
+  const restored = sim.rejoin(opposite);
+  if (restored === false) return;
+  if (restored === null) {
+    // Historical modules support only the original grid reset. Preserve
+    // horizontal station here too, including just before the finish line.
+    const i = aiRace.playerHintIdx;
+    const ctr = track.center[i], t = track.tangent[i];
+    const d = ((curr.pos[0] - ctr[0]) * t[0] + (curr.pos[2] - ctr[2]) * t[2]) / (t[0] ** 2 + t[2] ** 2);
+    pose = [ctr[0] + d * t[0], ctr[1] + d * t[1] + 0.86, ctr[2] + d * t[2], Math.atan2(t[0], t[2])];
+    if (!aiRace.rejoinClear(pose, rescue?.obstacles)) return;
+    sim.setGridPose(...pose);
+    sim.setSetup(runCar);
+  }
+  prev = curr = restored ? sim.state() : gridState(sim);
+  rolloverTicks = 0;
+  lastOffTrack = false;
+  // No suspension velocity, gear change or pending lock spans the lift.
+  audioRotors.reset();
+  roadSample.reset();
+  wheelContact.reset();
+  prevSubGear = sim.gear();
+  lastKerbDelta = lastRackNm = _lastSubBumpstop = 0;
+  _feelShock.maxVel = _feelShock.bumpstop = _feelShock.asymVel = 0;
+  endPlayerWreck();
+  setStatus(fell ? "You are back on the track" : helped ? "The marshals have you back on your wheels" : "Back on your wheels", "warn");
+}
+
 /** The car ran into a rescue vehicle. The push itself has already gone to the simulation. */
 function onRescueVehicleHit(hit) {
   const t = _rsTouch;
@@ -9665,30 +9714,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         if (audio.playTelemetryChime) audio.playTelemetryChime(chimeKind);
         else audio.beep(faster ? 880 : 440, 80, "sine", 0.10);
       }
-      if (curr.pos[1] < fellOffY) {
-        const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
-        const ctr = track.center[stIdx], tang = track.tangent[stIdx];
-        sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
-        sim.setSetup(runCar);
-        prev = curr = sim.state();
-        endPlayerWreck();
-        setStatus("You are back on the track", "warn");
-      } else {
-        const qx = curr.quat[0], qz = curr.quat[2];
-        const upY = 1 - 2 * (qx * qx + qz * qz);
-        rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
-        if (rolloverTicks > rolloverWait(rescueHoldsCar(), true) * 400 && !playerCarAbandoned()) {
-          const helped = rescueHoldsCar();
-          rolloverTicks = 0;
-          const stIdx = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
-          const ctr = track.center[stIdx], tang = track.tangent[stIdx];
-          sim.setGridPose?.(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
-          sim.setSetup(runCar);
-          prev = curr = sim.state();
-          endPlayerWreck();
-          setStatus(helped ? "The marshals have you back on your wheels" : "Back on your wheels", "warn");
-        }
-      }
+      recoverRaceCar();
       if (aiRace.phase === "finished") break;
       if (aiRace.phase === "cooldown") {
         _stoodTicks = curr.speed < 1 ? _stoodTicks + 1 : 0;

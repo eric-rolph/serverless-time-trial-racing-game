@@ -339,6 +339,12 @@ uint32_t sim_collider_broken( uint32_t id );
 //     front aero multiplier [0.85..1.0] (1.0 = clean air, zero Time Trial impact).
 // ---------------------------------------------------------------------------
 void sim_set_grid_pose( float x, float y, float z, float yaw );
+// Local AI race only. Preview the nearer edge (opposite = 0) or the other
+// edge (1). Four floats x,y,z,yaw, valid until the next call, or null.
+// After a traffic check, stand the car there without resetting the stint.
+// Returns 1 on success, 0 without changing state for an invalid request.
+sim_ptr_t sim_rejoin_pose( int32_t opposite );
+int32_t sim_rejoin( int32_t opposite );
 void sim_apply_car_contact( float world_x, float world_y, float world_z,
 							float normal_x, float normal_y, float normal_z,
 							float approach_speed, float impulse_mag, uint32_t other_id );

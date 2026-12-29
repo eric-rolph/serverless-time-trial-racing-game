@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
+import { AIRaceManager } from "../public/js/ai-race.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
 import { RescueDirector, RESCUE_LIMITS, triage, _test } from "../public/js/rescue.js";
@@ -989,6 +990,28 @@ describe("traffic, queues and housekeeping", () => {
       if (shut) expect(P.gap(v.s, 570)).toBeGreaterThan(4); // stopped short, the crew walk the rest
       else expect(P.gap(570, v.s)).toBeGreaterThan(5);
     }
+  });
+
+  it("reports the direction of an approaching or departing vehicle to marshal lifts", () => {
+    const { rd, track } = rig("club");
+    const race = new AIRaceManager(track), v = rd.vehicles[0];
+    const [x, y, z] = track.center[0], pose = [x, y + .86, z, 0];
+    Object.assign(v, { state: V_IN, x: x - 9, y, z, yaw: Math.PI / 2, v: 8, fade: 0 });
+    rd._report(1 / 60);
+    const o = rd.obstacles[0];
+    expect(o).toMatchObject({ active: true, y, moving: true, vx: 8 });
+    expect(o.vz).toBeCloseTo(0);
+    expect(race.rejoinClear(pose, rd.obstacles)).toBe(false);
+    v.yaw = -Math.PI / 2;
+    rd._report(1 / 60);
+    expect(o.vx).toBe(-8);
+    expect(race.rejoinClear(pose, rd.obstacles)).toBe(true);
+    v.state = V_PARKED;
+    rd._report(1 / 60);
+    expect(o).toMatchObject({ moving: false, vx: 0, vz: 0 });
+    v.x = x;
+    rd._report(1 / 60);
+    expect(race.rejoinClear(pose, rd.obstacles)).toBe(false);
   });
 
   it("drives forward only, inside its limits", () => {

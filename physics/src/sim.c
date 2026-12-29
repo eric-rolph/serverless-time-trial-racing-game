@@ -584,19 +584,23 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 // Lap logic — incremental nearest-centerline tracking, deterministic.
 // ---------------------------------------------------------------------------
 
-static float sDistSqToSample( b3Vec3 p, const CenterlineSample* s )
+static float sDistSqToSample( b3Vec3 p, const CenterlineSample* s, int planar )
 {
 	b3Vec3 d = b3Sub( p, s->pos );
+	if ( planar )
+	{
+		d.y = 0.0f;
+	}
 	return b3Dot( d, d );
 }
 
 // Search a fixed window around the previous nearest index; fixed iteration
 // order and strict '<' make the result deterministic.
-static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last )
+static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last, int planar )
 {
 	uint32_t n = t->sample_count;
 	uint32_t best = last;
-	float best_d = sDistSqToSample( p, &t->samples[last] );
+	float best_d = sDistSqToSample( p, &t->samples[last], planar );
 	for ( int k = -SIM_SEARCH_WINDOW; k <= SIM_SEARCH_WINDOW; ++k )
 	{
 		if ( k == 0 )
@@ -604,7 +608,7 @@ static uint32_t sFindNearest( const Track* t, b3Vec3 p, uint32_t last )
 			continue;
 		}
 		uint32_t idx = (uint32_t)( ( (int)last + k + (int)n ) % (int)n );
-		float d = sDistSqToSample( p, &t->samples[idx] );
+		float d = sDistSqToSample( p, &t->samples[idx], planar );
 		if ( d < best_d )
 		{
 			best_d = d;
@@ -675,8 +679,17 @@ static void sUpdateLap( uint32_t* status )
 	b3Vec3 p = { body_pos.x, body_pos.y, body_pos.z };
 
 	uint32_t prev_idx = sim->nearest_idx;
-	uint32_t idx = sFindNearest( t, p, prev_idx );
+	// Deep below the roadway, height biases the nearest sample downhill.
+	// Track the local horizontal station for recovery, but do not score
+	// sectors, cross the line or reset the harvest account from below.
+	int below = p.y < t->samples[prev_idx].pos.y - 4.0f;
+	uint32_t idx = sFindNearest( t, p, prev_idx, below );
 	sim->nearest_idx = idx;
+	if ( below )
+	{
+		*status |= SIM_STATUS_OFF_TRACK;
+		return;
+	}
 
 	const CenterlineSample* s = &t->samples[idx];
 
@@ -1393,6 +1406,107 @@ void sim_set_grid_pose( float x, float y, float z, float yaw )
 	sim->contact_grace = 0u;
 
 	sExportState();
+}
+
+// Preview and commit use identical geometry. The caller can hold a lift
+// while traffic passes without stepping, rewinding or moving the car.
+static int sRejoinPose( int32_t opposite, float pose[4] )
+{
+	const Sim* sim = &g_sim;
+	if ( !sim->world_valid || !sim->track_valid || !sim->vehicle.valid || sim->nearest_idx >= sim->track.sample_count ||
+		 ( opposite != 0 && opposite != 1 ) )
+	{
+		return 0;
+	}
+	const CenterlineSample* s = &sim->track.samples[sim->nearest_idx];
+	const b3Vec3 t = s->tangent;
+	const float h2 = t.x * t.x + t.z * t.z;
+	if ( !( h2 > 1.0e-8f && h2 < 1.0e6f && s->width > 3.0f ) )
+	{
+		return 0;
+	}
+
+	// Follow the bank, leaving 1.6 m between the chassis centre and the
+	// white line, capped at 10 m offset on wide proving grounds.
+	// Keep signed horizontal progress, even just before the
+	// timing line. A vertical fall must not gain distance on a slope.
+	const b3Vec3 side = b3Normalize( b3Cross( s->up, t ) );
+	const b3Pos p = b3Body_GetPosition( sim->vehicle.chassis );
+	const float dx = p.x - s->pos.x, dz = p.z - s->pos.z;
+	const float sign = ( ( dx * t.z - dz * t.x < 0.0f ) != opposite ) ? -1.0f : 1.0f;
+	const b3Vec3 shift = b3MulSV( sign * b3ClampFloat( 0.5f * s->width - 1.6f, 0.0f, 10.0f ), side );
+	const float lon = ( ( dx - shift.x ) * t.x + ( dz - shift.z ) * t.z ) / h2;
+	const uint32_t n = sim->track.sample_count, i = sim->nearest_idx;
+	const uint32_t adj = lon < 0.0f ? ( i + n - 1 ) % n : ( i + 1 ) % n;
+	const float reach = 0.5f * b3Distance( sim->track.samples[adj].pos, s->pos );
+	b3Vec3 pos = b3Add( b3Add( s->pos, shift ), b3MulSV( b3ClampFloat( lon, -reach, reach ), t ) );
+	pos.y += 0.86f;
+	if ( !( pos.x >= -1.0e6f && pos.x <= 1.0e6f && pos.y >= -1.0e5f && pos.y <= 1.0e5f &&
+			pos.z >= -1.0e6f && pos.z <= 1.0e6f ) )
+	{
+		return 0;
+	}
+	pose[0] = pos.x;
+	pose[1] = pos.y;
+	pose[2] = pos.z;
+	pose[3] = b3Atan2( t.x, t.z );
+	return 1;
+}
+
+sim_ptr_t sim_rejoin_pose( int32_t opposite )
+{
+	static float pose[4];
+	return sRejoinPose( opposite, pose ) ? (sim_ptr_t)pose : 0;
+}
+
+int32_t sim_rejoin( int32_t opposite )
+{
+	Sim* sim = &g_sim;
+	Vehicle* v = &sim->vehicle;
+	float pose[4];
+	if ( !sRejoinPose( opposite, pose ) )
+	{
+		return 0;
+	}
+	const b3Vec3 pos = { pose[0], pose[1], pose[2] };
+
+	// The marshals still repair the car. Restore only persistent stint data
+	// after vehicle_reset clears damage, velocities, contacts and slip history.
+	const Vehicle before = *v;
+	vehicle_reset( sim->world, v, pos, pose[3] );
+	v->wing = before.wing;
+	v->bias = before.bias;
+	v->gearing = before.gearing;
+#ifdef SIM_PRACTICE_BALANCE
+	v->practice_roll = before.practice_roll;
+	v->practice_coast = before.practice_coast;
+#endif
+	v->energy = before.energy;
+	v->recovered = before.recovered;
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		WheelRuntime* w = &v->wheels[i];
+		const WheelRuntime* old = &before.wheels[i];
+		w->wear = old->wear;
+		w->flat = old->flat;
+		w->t_surf = old->t_surf;
+		w->t_core = old->t_core;
+		w->t_brake = old->t_brake;
+	}
+	vehicle_seed_wheel_centers( v );
+
+	// Keep tick, checkpoints, lap timing, infringements and displaced scenery.
+	// End the excursion without advancing the clock or awarding a sector.
+	memset( sim->crash.contacts, 0, sizeof( sim->crash.contacts ) );
+	memset( sim->crash.pulses, 0, sizeof( sim->crash.pulses ) );
+	sim->crash.near_valid = 0u;
+	sim->impact_count = 0u;
+	sim->contact_grace = 0u;
+	sim->out_ticks = sim->in_ticks = 0u;
+	sim->last_status = SIM_STATUS_RUNNING | ( sim->lap_invalid ? SIM_STATUS_LAP_INVALID : 0u ) |
+					   ( sim->limit_broken ? SIM_STATUS_LIMITS : 0u );
+	sExportState();
+	return 1;
 }
 
 void sim_apply_car_contact( float world_x, float world_y, float world_z,
