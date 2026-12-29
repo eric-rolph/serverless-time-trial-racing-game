@@ -366,7 +366,7 @@ describe("recorded rolling and impacts", () => {
     frame();
     expect(banks).toEqual([]);
     await warm();
-    expect(banks).toEqual(["edge","sand","gravel","kerb"]);
+    expect(banks).toEqual(["edge","sand","gravel","kerb","asphalt"]);
     frame();
     const voice = g.wheels[1].solid;
     expect(starts).toEqual(["l_sand_a"]);
@@ -391,6 +391,77 @@ describe("recorded rolling and impacts", () => {
       expect(banks).toEqual([...new Set(banks)]);
       if (!compact && sampleRate <= 48000) expect(banks).toContain("mud");
     });
+
+  it("varies dry contact with speed and load, leaving the grip and grass attacks clear", async () => {
+    const {a,g,warm,state,frame,starts,playback} = rig();
+    await warm();
+    for (const w of state.wheels) w.pos = [0,.35,24];
+    frame({ speed:0 });
+    g.map.station = 0;
+    frame({ speed:0, rotors:{tick:state.tick+8,omega:[160,160,160,160]} });
+    expect(starts).toEqual([]);
+    frame({speed:14});
+    expect(starts).toEqual(Array(4).fill("l_roadmid_b"));
+    expect(new Set(playback.map(x=>x.offset)).size).toBe(4);
+    const v = g.wheels[0].solid, gain = v.level.gain, rate = v.source.playbackRate.value;
+    frame();
+    expect(v.source.playbackRate.value).toBeGreaterThan(rate);
+    const rolling = gain.value;
+    a._cornerLoads[0] = .25;
+    frame();
+    expect(gain.value).toBeCloseTo(rolling/2);
+    a._cornerLoads[0] = 1;
+    frame({order:[1,0,3,2],rotors:{tick:state.tick+8,omega:[92,0,92,92]}});
+    expect(gain.value).toBe(0);
+    expect(g.wheels[1].solid.level.gain.value).toBeGreaterThan(0);
+    for (const cue of [a._cornerBite,a._cornerPreLocks,a._cornerLocks,a._cornerSlips]) {
+      cue[3] = 1.2;
+      frame();
+      expect(gain.value).toBe(0);
+      cue[3] = 0;
+    }
+    frame();
+    expect(gain.value).toBeCloseTo(rolling);
+    expect(starts).toHaveLength(4);
+    expect([...g.soil]).toEqual([1,1]);
+    g.off[3] = 1;
+    frame();
+    expect(gain.value).toBeLessThan(rolling*.25);
+    expect(starts.slice(4)).toEqual(["l_grass_b","s_sod_1"]);
+    a._cornerLoads[0] = 0;
+    frame();
+    expect(gain.value).toBe(0);
+  });
+
+  it("gives the optional dry slot to water without sacrificing a required bank", async () => {
+    const {g,warm,state,frame,banks} = rig();
+    await warm();
+    state.wheels[0].pos = [0,.35,24];
+    frame();
+    expect(g.wheels[0].solid).toBeNull();
+    g.map.station = 0;
+    frame();
+    const dry = g.wheels[0].solid;
+    expect(dry.id).toBe("l_roadmid_b");
+    frame({wet:1});
+    expect(dry.on).toBe(false);
+    await warm(1);
+    await warm(0);
+    expect([...g.banks.cache.keys()].sort()).toEqual(["edge","grass","gravel","kerb","mud","wet"]);
+    expect(banks).toHaveLength(7);
+    expect(g.banks.evictions).toBe(1);
+    expect(g.banks.bytes).toBeLessThanOrEqual(20*1024*1024);
+  });
+
+  it("keeps mapped dry asphalt silent if the bank was denied", async () => {
+    const {g,warm,state,frame,starts} = rig({broken:"asphalt"});
+    await warm();
+    state.wheels[0].pos = [0,.35,24];
+    g.map.station = 0;
+    frame();
+    expect(starts).toEqual([]);
+    expect([...g.soil]).toEqual([1,1]);
+  });
 
   it("leaves the procedural voices on if a recording is unavailable", async () => {
     const { g, warm, starts, frame } = rig({broken:"grass"});
