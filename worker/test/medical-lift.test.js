@@ -20,7 +20,8 @@ for (const [n, pose, seconds] of [[133, "against a rail", 29], [139, "upside dow
     const kind = { ...crashKind(n * 2), pose, level: 2, fps: 60,
       hurt: lift ? HURT.unconscious : HURT.dead, fire: false, worldFire: false, two: false, player: true };
     const drawn = new Person();
-    let visible = 0, connected = 0, peak = 0;
+    let visible = 0, connected = 0, peak = 0, both = 0;
+    let corrections;
     const result = measure(rig, n, { kind, seconds, every: 1 / 30, each(t, dt) {
       const s = rig.rd.medical;
       if (s.shot?.name !== (lift ? "the lift" : "they stop")) return;
@@ -30,6 +31,10 @@ for (const [n, pose, seconds] of [[133, "against a rail", 29], [139, "upside dow
       const { C } = readPerson(rig.cl, p.actor, drawn);
       const head = s.local(at(C, 0, .5));
       peak = Math.max(peak, gap(head, at(s.bodies.C[p.id], 0, .5)));
+      if (lift && p.hands.every(h => s.holdsHelmet(h) && h.shell?.every(Number.isFinite))) {
+        both += dt;
+        corrections = p.hands.map(h => h.shell);
+      }
       if (lift && p.hands.some((h, i) => {
         if (!h.on || h.t < 1) return false;
         // The visible wrist is 29 cm along the forearm in the bind pose.
@@ -40,7 +45,14 @@ for (const [n, pose, seconds] of [[133, "against a rail", 29], [139, "upside dow
     } });
     expect(visible).toBeGreaterThan(lift ? 6.8 : 4.7);
     expect(peak).toBeLessThan(.02);
-    if (lift) expect(connected / visible).toBeGreaterThan(.98);
+    if (lift) {
+      expect(connected / visible).toBeGreaterThan(.98);
+      expect(both / visible).toBeGreaterThan(.98);
+      // measure() resets the rescue even if the scene is interrupted.
+      // Neither wrist should inherit a correction from the past helmet.
+      expect(corrections[0]).not.toBe(corrections[1]);
+      for (const delta of corrections) expect(delta.every(x => x === 0)).toBe(true);
+    }
     expect(result.faults.filter(e => e.group !== "driver alone")).toEqual([]);
   }, 60000);
 }

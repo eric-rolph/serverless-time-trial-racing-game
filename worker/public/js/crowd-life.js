@@ -7518,7 +7518,10 @@ export class CrowdLife {
     } else fWrite(fr, F_HEAD, this._bodyArr[M_HAIR], i * 16);
     // The planted foot can shift the spine after the medical pose was solved.
     // A walking escort keeps both the simple rig and the detailed glove on the sleeve.
-    if (a.taken === 2) this.medical?.shot?.support?.(a, F_TORSO);
+    if (a.taken === 2) {
+      this.medical?.shot?.support?.(a, F_TORSO);
+      this.medical?.supportHelmet?.(a, F_TORSO);
+    }
     a.cupWrist.fill(0);
     // The cup and palms follow the last frame of the torso and head.
     // Injury and evasion always take priority over carrying or reaching.

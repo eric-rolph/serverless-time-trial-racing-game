@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // node tools/rescue-grips.mjs fresh.json [--every-frame] [--banks | --assisted]
-// --banks checks every frame of ten lifts on uneven ground.
+// --banks checks moving gloves on the shell, handles and suit through ten
+// lifts on uneven ground. Add --app-track to repeat with per-circuit actors.
 // --assisted checks the transfer around the halo and the wrist coming
 // over the side of the car, including arm motion at 30, 48 and 60 Hz.
 // Run through the shared queue. Replays representative rescues without a display.
@@ -13,7 +14,10 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { GLTFLoader } from "../worker/public/vendor/GLTFLoader.js";
 import { buildCar } from "../worker/public/js/car.js";
+import { fnv1a64 } from "../worker/public/js/track.js";
+import { seedOf } from "../worker/public/js/injury.js";
 import { makeRig, loadModules, crashKind, measure } from "./crew_clip.mjs";
+import { helmetMesh } from "./helmet-mesh.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { MedicalKit, PARTS } from "../worker/public/js/medical-kit.js";
 import * as D from "../worker/public/js/driver-figure.js";
@@ -326,6 +330,31 @@ function kitSurface(geometry, part, keep) {
   return triangles(position.array, faces, 3, 1, 0, faces.length);
 }
 const equipment = new MedicalKit({ THREE });
+// Skin every glove vertex in the moving helmet frame, including the thumb.
+// The unsigned closest distance catches separation. For an additional depth
+// estimate, treat the side facing the centre as inside. At the liner and
+// spoiler this sign is approximate. Keep the independent outer-ray test.
+const helmet = banks ? helmetMesh() : null;
+const headwear = helmet && triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length);
+function onShell(scene, row, side) {
+  const hat = scene.m.frames[D.AT.HELMET], center = helmet.center;
+  let gap = Infinity;
+  for (const { q } of glove(row.body, side)) {
+    vertex(q, point);
+    hat.into(local, point);
+    const distance = Math.sqrt(headwear.search(scratch.fromArray(local), Infinity));
+    gap = Math.min(gap, distance);
+    headwear.closest.closestPointToPoint(scratch, nearest);
+    const outward = (scratch.x - nearest.x) * (scratch.x - center[0]) +
+      (scratch.y - nearest.y) * (scratch.y - center[1]) + (scratch.z - nearest.z) * (scratch.z - center[2]);
+    if (outward < 0) row.depth = Math.max(row.depth, distance);
+  }
+  row.n++;
+  row.minimum = Math.min(row.minimum, gap);
+  row.peak = Math.max(row.peak, gap);
+  row.sum += gap;
+}
+
 const rails = kitSurface(equipment.geometry, "BED", (x, y) => Math.abs(x) > .263 && Math.abs(y + .055) < .022);
 const grips = kitSurface(equipment.geometry, "BOARD", (x, y, z, roughness) =>
   Math.abs(x) > .18 && z < -.10 && roughness === .75);
@@ -571,6 +600,10 @@ function armMotion(fps) {
 function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
   const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);
   const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed });
+  // The interactive build derives cast proportions from the active circuit.
+  // Retain the earlier unseeded cast as an independent control.
+  if (process.argv.includes("--app-track"))
+    rig.cl.casualties.trackId = seedOf(fnv1a64(track.bytes).toString(16).padStart(16, "0"));
   rig.cl.figures.load = () => false; // The mesh is read directly above.
   const kind = { ...crashKind(n*2), pose: orientation, level: 2, hurt: HURT[hurt],
     fire: false, worldFire: false, two: false, player: true, fps };
@@ -612,6 +645,14 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
       for (let i = 0; i < 2; i++) {
         const k = s.at.side < 0 ? 1-i : i, h = p.hands[i];
         if (pass && p.name0 === "m1" && i === 1 && h.shape === "OPEN") crossing(s, k, pass);
+        if (headwear && sample && p.name0 === "aid" && s.helmetCenter(h)) {
+          if (!ready) { skin(a); ready = true; }
+          const id = [s.shot.name, p.name0, i, "shell"].join("/");
+          const row = rows[id] ??= { stride, body: F.crewLook(p.role, a.seed, a.look).body,
+            n: 0, sum: 0, minimum: Infinity, peak: 0, depth: 0 };
+          onShell(s, row, k);
+          continue;
+        }
         const prop = s.crowd._props[p.holds === "CUTTER" || k ? a.propR : a.propL];
         let type, propMesh;
         if (prop?.active && (p.holds === "CUTTER" || handles[F.THING[p.holds]])) {
@@ -656,7 +697,7 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     if (r.depth !== undefined) r.depth = round(r.depth);
     delete r.sum;
   }
-  return { name, n, hurt, fps, stride, stage, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
+  return { name, n, hurt, fps, stride, stage, trackId: rig.cl.casualties.trackId, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
     motion: motion?.peak, rows, faults: report.faults };
 }
 
@@ -699,6 +740,9 @@ const trials = (assisted ? [
   // In opposite camber the two elbows clear the hoop at different
   // times. Test intermediate steps as well as slow and fast playback.
   const hz = story[3] === "against a rail" ? [24, 30, 36, 45, 48, 55, 60, 72, 90, 120] : [24, 30, 48, 60];
+  // At 25 Hz a knee passing the upper handle finds a different
+  // gap than at 24 or 30 Hz. Retain both adjacent rates.
+  if (story[0] === "club" && story[1] === 136) hz.splice(1, 0, 25);
   return hz.map(fps => [...story, fps]);
 }).concat(
   [24, 45, 72].map(fps => ["gp", 132, "trapped", "on wheels", 5, fps])
@@ -723,6 +767,10 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
   };
   console.log(name, n, fps, "Hz holds", entries.length, "glove samples", entries.reduce((m, [, r]) => m + r.n, 0));
   for (const [id, r] of entries) {
+    if (id.endsWith("/shell")) {
+      check(id + " through helmet", r.depth <= .022);
+      check(id + " missed helmet", r.peak <= .012 && r.mean <= .005);
+    }
     if (id.endsWith("/board")) check(id + " through back of glove", r.inward >= .018 && r.dorsal >= .004);
     if (id.endsWith("/rail") || id.endsWith("/board") || id.endsWith("/BAG") || id.endsWith("/EXTINGUISHER"))
       check(id + " left the handle", r.peak <= .012);
@@ -751,6 +799,9 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     continue;
   }
   if (banks) {
+    // The bearers can push the medic beyond arm's reach while the
+    // board and suit still pass. Check both gloves all the way up.
+    for (const i of [0, 1]) hold("the lift/aid/" + i + "/shell", 9, .012);
     for (const [who, hand] of [["m1", 1], ["m2", 0]]) {
       hold("the lift/" + who + "/" + hand + "/board", 2, .012);
       hold("the lift/" + who + "/" + (1 - hand) + "/suit", 2, .020);
