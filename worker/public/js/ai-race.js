@@ -6,6 +6,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { buildCar } from "./car.js";
+import { HUB_F, HUB_X } from "./car-size.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
@@ -1034,8 +1035,7 @@ export class AIRaceManager {
       const team = resolveTeamLivery(p.teamId ?? p);
       const key = team.id;
       if (this._meshPool.has(key)) continue;
-      // The online field borrows at most the first three entries in insertion order.
-      const mesh = buildCar(team, 1, true, false, this.heroAssets, { rival: true, movingHubs: this._meshPool.size < 3 });
+      const mesh = buildCar(team, 1, true, false, this.heroAssets, { rival: true, movingHubs: true });
       mesh.visible = false;
       mesh.userData.isAICar = true;
       const badgeHex = team.id === "nocturne" ? team.accentHex : team.primaryHex;
@@ -4528,7 +4528,7 @@ export class AIRaceManager {
     }
   }
 
-  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null, camForward = null, posed = false) {
+  syncVisuals(dtSec, playerPos, playerQuat, playerVel, timeSec, headlightIntensity = 0, camPos = null, camRight = null, camVel = null, camForward = null, posed = false, contact = null) {
     if (!this.active) return this._syncInactiveOut;
 
     // Cached zero-GC standings refresh also updates c.racePos & c.gapSec directly on every AI car
@@ -4577,6 +4577,7 @@ export class AIRaceManager {
       const c = this.cars[i];
       if (c.wreck === WRECK_REMOVED) { // taken away: nothing to see, to hear or to find on the map
         if (c.mesh) c.mesh.visible = false;
+        contact?.(i, null);
         continue;
       }
       const dx = c.pos[0] - lx;
@@ -4585,7 +4586,8 @@ export class AIRaceManager {
       const dist = useCam3D ? Math.hypot(dx, dy, dz) : Math.hypot(dx, dz);
       const behindCam = hasCamFwd && dist > 16 && ((dx * fX + dy * fY + dz * fZ) / dist) < -0.25;
 
-      this._syncCarVisual(c, dtSec, timeSec, headlightIntensity, dist, behindCam);
+      const road = contact?.(i, c.mesh);
+      this._syncCarVisual(c, dtSec, timeSec, headlightIntensity, dist, behindCam, road);
 
       const dot = this._minimapPool[i];
       if (dot) {
@@ -4665,7 +4667,11 @@ export class AIRaceManager {
       _mBasis.makeBasis(_vS, _vU, _vT);
       _qBase.setFromRotationMatrix(_mBasis);
       const extraYaw = c.slipYaw + c.crab;
-      _eTilt.set(c.pitch, extraYaw, c.roll, "YXZ");
+      // The unloaded corner has only the static spring compression
+      // to give. Ease the visual lean toward that stop before lifting it.
+      const travel = Math.abs(c.pitch) * HUB_F + Math.abs(c.roll) * HUB_X;
+      const lean = c.retired ? 1 : .04627 / Math.hypot(.04627, travel);
+      _eTilt.set(c.pitch * lean, extraYaw, c.roll * lean, "YXZ");
     }
     _qTilt.setFromEuler(_eTilt);
     mesh.quaternion.copy(_qBase).multiply(_qTilt);
@@ -4675,7 +4681,7 @@ export class AIRaceManager {
     c.shownCurvature = sample.kappa;
   }
 
-  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false) {
+  _syncCarVisual(c, dtSec, timeSec = 0, headlightIntensity = 0, dist = 0, behindCam = false, road = null) {
     const mesh = c.mesh;
     if (!mesh || c.wreckPosed || c.wreck === WRECK_REMOVED) return;
 
@@ -4692,7 +4698,8 @@ export class AIRaceManager {
 
     const lodFrame = (c._lodFrame = (c._lodFrame + 1) & 3);
     if (nearFull || dist <= 60 || (lodFrame & 1) === 0) {
-      mesh.userData.setWheelPose?.(c.steerRad, c.shownSpin, c.brakeGlow, wetness, c.v);
+      mesh.userData.setWheelPose?.(c.steerRad, c.shownSpin, c.brakeGlow, wetness, c.v, 1, null,
+        c.pitPhase === "track" && !c.retired ? road : null);
     }
     mesh.userData.pitPose?.(mesh); // a crew at work on it holds its wheels
 

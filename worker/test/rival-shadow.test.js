@@ -88,6 +88,15 @@ it.each([0, .97, -2.1])("aligns both axles with the road at yaw %s while the cha
   expect(shell.matrix.elements).toEqual(pose.elements);
 });
 
+it("retains the height difference between diagonals as a bank changes", () => {
+  const shell = new Group();
+  shell.position.y = .30;
+  const patch = createContactPatch(new Scene(), (x, z) => .03*x + .02*z - .005*x*z/(HUB_X * HUB_F));
+  expect(patch.followRival(shell, 0).twist).toBeCloseTo(.005, 6);
+  shell.rotation.y = Math.PI / 2;
+  expect(patch.followRival(shell, 0).twist).toBeCloseTo(-.005, 6);
+});
+
 it("keeps a raised or hidden car from leaving a floating dark patch, including after slot reuse", () => {
   const shell = new Group(), patch = createContactPatch(new Scene(), () => 7);
   shell.position.set(-1, 7.82, 4);
