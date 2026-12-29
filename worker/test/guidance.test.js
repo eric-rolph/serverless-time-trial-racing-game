@@ -1,3 +1,4 @@
+import { guidePace, speedPlan } from "../public/js/guide-lap.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardRows, ghostPlan, goalLine, medalOf, medalTimes, nextGoal, nextMedal, placeOf, standingLine } from "../public/js/next-goal.js";
 import { adviceFor, matchedGearReference, plannedReference, QUIET_SEC, turnTimes, turnWindows } from "../public/js/lap-advice.js";
@@ -124,6 +125,17 @@ describe("one sentence of advice", () => {
     for (let i = 1; i < 3; i++) expect(a.worst[i].lossSec).toBeLessThanOrEqual(a.worst[i - 1].lossSec);
     for (const w of a.worst) { expect(w.text).toMatch(/^T\d+ cost you \d/); expect(w.tip.length).toBeGreaterThan(10); }
   });
+  it("reports the measured exit loss without prescribing full throttle on a matched pedal trace", () => {
+    const lap = drive({ top: at(1, 38, 50) });
+    const reference = drive();
+    lap.throttle.set(reference.throttle);
+    const advice = adviceFor({ lap, reference, guide, compareGears: false });
+    expect(advice.rule).toBe("straight");
+    expect(advice.text).toMatch(/after the exit/);
+    expect(advice.tip).toMatch(/exit speed/i);
+    expect(advice.tip).not.toMatch(/full throttle/i);
+  });
+
   it("sees a car that rolls into the turn on neither pedal", () => {
     const lap = drive({ apex: at(1, 19, 20) }), w = turnWindows(guide, BINS)[1];
     for (let b = w.apex - bin(70); b < w.apex; b++) { lap.brake[b] = 0; lap.throttle[b] = 0; }
@@ -155,6 +167,18 @@ describe("one sentence of advice", () => {
     for (let i = 0; i < n; i++) distance[i + 1] = distance[i] + Math.hypot(center[(i + 1) % n][0] - center[i][0], center[(i + 1) % n][2] - center[i][2]);
     const own = { distance, length: distance[n], turns: [{ start: 170, end: 350, peakIdx: 260, direction: 1 }, { start: 530, end: 710, peakIdx: 620, direction: 1 }] };
     const plan = plannedReference({ S: n, center, tangent: center, up: center }, own);
+    // At a sustained bend the standing-start profile has reached its
+    // corner limit. Match the speed envelope used by a real wet guide.
+    const tangent = center.map(([x, , z], i) => {
+      const [nx, , nz] = center[(i + 1) % n];
+      const ds = Math.hypot(nx - x, nz - z);
+      return [(nx - x) / ds, 0, (nz - z) / ds];
+    });
+    const course = { S: n, center, tangent };
+    const wet = plannedReference(course, own, true, n);
+    const { lateral, braking } = guidePace(true);
+    const speeds = speedPlan(course, lateral, braking, true);
+    for (const i of [260, 620]) expect(wet.speed[i]).toBeCloseTo(speeds[i], 3);
     for (let b = 1; b <= BINS; b++) expect(plan.tick[b]).toBeGreaterThanOrEqual(plan.tick[b - 1]);
     expect(plan.speed[0]).toBe(0);
     const slow = { ...plan, planned: false, tick: plan.tick.map((t, b) => t + (b > 400 ? 300 : 0)) };

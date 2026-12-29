@@ -182,7 +182,9 @@ const WORDS = {
     return [slower >= 1 ? `You were ${slower} ${mph ? "mph" : "km/h"} slower at the apex.` : "You could carry more speed through it.", "Come off the brake sooner."];
   },
   lateThrottle: (f) => [`You were ${f.throttleSec.toFixed(1)} s late on the throttle.`, "Accelerate as soon as the car points out of the turn."],
-  straight: () => ["You lost it on the straight after it.", "Get on full throttle early and stay on it."],
+  straight: (f) => f.straightSec > 0.6 * f.lossSec
+    ? ["The gap grew after the exit.", "Compare exit speed and throttle on the lap graph."]
+    : ["The gap opened before the exit.", "Compare your entry and apex speeds on the lap graph."],
   offTrack: () => ["You left the track there.", "Slow down more before you turn in."],
   inconsistent: (f, mph, range) => [`Your times there vary by ${range.toFixed(1)} s.`, "Brake at the same place every lap."],
   lockedBrakes: () => ["You locked a front tyre on entry.", "Ease off the brake pedal as speed drops and downforce falls."],
@@ -221,7 +223,7 @@ export function adviceFor({ lap, reference, guide, offTrack = null, history = nu
  */
 export function plannedReference(track, guide, wet = false, bins = 640) {
   const { lateral, braking } = guidePace(wet);
-  const limit = speedPlan(track, lateral, braking), n = track.S, d = guide.distance;
+  const limit = speedPlan(track, lateral, braking, wet), n = track.S, d = guide.distance;
   const v = new Float64Array(n + 1), t = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) {
     const ds = d[i + 1] - d[i], push = Math.max(0.4, accelAt(v[i]) * (wet ? 0.85 : 0.96));
