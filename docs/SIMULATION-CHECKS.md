@@ -32,3 +32,15 @@ Use `node tools/cpu-regression.mjs people`, `vehicle`, `grid` or `all` on Node 2
 Browser interaction jobs use a local practice server and a software WebGL context with triangle draws disabled. These checks exercise the game, the DOM and the real simulation. Test image quality and frame timing separately on hardware.
 
 The normal CI workflow splits the Worker tests across six jobs. The existing **Worker (typecheck + tests)** result requires all six. A change to the simulation workflow runs all twenty-four groups. Reference and physics changes also run braking, vehicle and multiplayer checks. Changes to the portable guard run its three groups. Selected crew, medical, vehicle and multiplayer files trigger the relevant groups automatically. The exact paths and mapping live in `.github/workflows/simulation-checks.yml`. You can also run any suite manually. Rendering, actual input devices, real Internet links and frame pacing still need a separate test machine.
+
+## Getting feedback on a local edit
+
+From the repository root, `node worker/test-edits.mjs --list` shows the edited tests since the merge base with `origin/main`. Omit `--list` to run them. Pass another base revision as the first argument to check a specific change. Install the Worker dependencies first.
+
+An edit inside an `it` or `test` body selects its declaration. A changed `.each` call runs its entire table. New files, unrecognized test declarations and conditions such as skipped suites run as whole files. When a patch changes a test and a shared helper together, a successful first pass is followed by the entire file. No edited test files gives exit code 2. Source-only edits need an explicit test selection. This command can miss effects on other cases when shared code changes. Run the relevant suites before integration and retain all release checks.
+
+## Repeating rescue cases
+
+`node tools/rescue-grips.mjs report.json --banks --workers 3` runs three independent simulations at a time, including the main thread. Supply a new report path. Add `--app-track` for circuit-specific casting. Omit `--workers` for the serial reference. All modes preserve the fixture order in the report. Each simulation keeps its complete timeline.
+
+Use the shared queue on the development PC. Reserve the workers, memory and processor threads for the whole command. The hosted jobs use three workers inside each existing grip check.
