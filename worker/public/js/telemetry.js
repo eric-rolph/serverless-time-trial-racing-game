@@ -7,7 +7,7 @@
 //   • Compact 20 Hz lap telemetry ring/log for 1-click CSV export (KeyX).
 import { RIM_LOCK_DEG } from "./input.js";
 import { roadContactMask } from "./haptics.js";
-import { travelSlip } from "./wheel-contact.js";
+import { brakingSlipLevel, travelSlip } from "./wheel-contact.js";
 import { rackWeight } from "./ffb.js";
 import { Sim, TICK_RATE } from "./sim.js";
 
@@ -350,7 +350,7 @@ export class TelemetryHUD {
     this._lastSyncTape = null;
     this._lastSyncTick = -1;
     this._replayForces = null;
-    this.lockup = false;
+    this.fullLock = this.lockup = false;
     this.preLock = false;
   }
 
@@ -417,7 +417,7 @@ export class TelemetryHUD {
     this._lastSyncTape = null;
     this._lastSyncTick = -1;
     this._replayForces = null;
-    this.lockup = false;
+    this.fullLock = this.lockup = false;
     this.preLock = false;
   }
 
@@ -452,7 +452,7 @@ export class TelemetryHUD {
     const moving = state?.speed > 6;
     const braking = brake > 0 && state?.speed * 3.6 >= 10;
     let front = 0, rear = 0, nf = 0, nr = 0;
-    out.lockup = out.preLock = false;
+    out.fullLock = out.lockup = out.preLock = false;
     for (let i = 0; i < 4; i++) {
       const w = wheels?.[i];
       if (!w || !(mask & (1 << i))) continue;
@@ -460,9 +460,10 @@ export class TelemetryHUD {
       // without a load reading infer support from spring travel.
       const known = Number.isFinite(loads?.[i]) || Number.isFinite(w.load);
       if (braking && (known || w.compression > .008)) {
-        const slip = travelSlip(state, w);
-        if (slip <= (wet ? -.11 : -.16)) out.preLock = true;
-        if (slip <= (wet ? -.35 : -.45)) out.lockup = true;
+        const level = brakingSlipLevel(travelSlip(state, w), wet, loads?.[i] ?? w.load);
+        if (level) out.preLock = true;
+        if (level >= 2) out.lockup = true;
+        if (level === 3) out.fullLock = true;
       }
       if (!moving || (!known && !(w.compression > .005)) || !Number.isFinite(w.slipAngle)) continue;
       if (i < 2) { front += Math.abs(w.slipAngle); nf++; }
@@ -644,7 +645,7 @@ export class TelemetryHUD {
       c.viewLon[f] = c.viewLonG;
       c.delta[f] = c.slipDelta;
       c.balance[f] = c.slipBalance;
-      c.locks[f] = c.lockup ? 2 : c.preLock ? 1 : 0;
+      c.locks[f] = c.fullLock ? 3 : c.lockup ? 2 : c.preLock ? 1 : 0;
     }
     this.latG = c.lat[frame];
     this.lonG = c.lon[frame];
@@ -653,7 +654,8 @@ export class TelemetryHUD {
     this.viewLonG = c.viewLon[frame];
     this.slipDelta = c.delta[frame];
     this.slipBalance = c.balance[frame];
-    this.lockup = c.locks[frame] === 2;
+    this.fullLock = c.locks[frame] === 3;
+    this.lockup = c.locks[frame] >= 2;
     this.preLock = c.locks[frame] > 0;
     this.gTrailCount = Math.min(frame, TRAIL_LEN);
     this.gTrailHead = this.gTrailCount % TRAIL_LEN;
@@ -689,7 +691,7 @@ export class TelemetryHUD {
       this.gTrailHead = this.gTrailCount = 0;
       this.throttle = this.brake = this.steer = 0;
       this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
-      this.lockup = this.preLock = false;
+      this.fullLock = this.lockup = this.preLock = false;
       this.hasPrevVel = false;
       this._lastSyncTape = null;
       this._lastSyncTick = -1;
@@ -720,7 +722,7 @@ export class TelemetryHUD {
       this.gTrailHead = this.gTrailCount = 0;
       this.throttle = this.brake = this.steer = 0;
       this.latG = this.lonG = this.viewLatG = this.viewLonG = this.peakG = 0;
-      this.lockup = this.preLock = false;
+      this.fullLock = this.lockup = this.preLock = false;
       this.slipBalance = this.slipDelta = 0;
       return true;
     }
@@ -1096,7 +1098,7 @@ export class TelemetryHUD {
     if (this.lockup) {
       ctx.fillStyle = "#ff4b42";
       ctx.font = '700 12px "Titillium Web", sans-serif';
-      ctx.fillText("Lock", bx, gy - 5);
+      ctx.fillText(this.fullLock ? "Lock" : "Ease", bx, gy - 5);
     } else if (this.preLock) {
       ctx.fillStyle = "#ffb32c";
       ctx.font = '700 12px "Titillium Web", sans-serif';

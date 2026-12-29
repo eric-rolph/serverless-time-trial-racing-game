@@ -13,7 +13,7 @@ export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
 const FLAG_MASK = 0x1f; // the buttons the kernel knows, worker/src/protocol.ts
 const TRACK_LIMITS = 0x10;
-const TRACE_VERSION = 1; // raise it when what a trace holds changes
+const TRACE_VERSION = 2; // raise it when what a trace holds changes
 
 async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worldColliders = null, setup = null) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
@@ -30,6 +30,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   let limits = false;
   GhostPath.write(path, 0, sim.state());
   const graph = new DistanceTrace();
+  const contact = { sim, wet };
   let furthest = 0;
   let sliceStart = performance.now();
   for (let i = 0; i < lapTicks; i++) {
@@ -52,7 +53,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
       state,
       ticks.getUint16(o + 4, true) / 65535,
       finished,
-      ticks.getUint16(o + 2, true) / 65535,
+      ticks.getUint16(o + 2, true) / 65535, contact,
     );
     furthest = finished ? 1 : Math.max(furthest, state.lapProgress);
     progress[i] = furthest;

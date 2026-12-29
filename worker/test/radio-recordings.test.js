@@ -49,6 +49,20 @@ function rig(sampleRate = 48000) {
 }
 
 describe("recorded race radio", () => {
+  it("does not rotate in brake-point advice without a measured later onset", async () => {
+    const { warm, voiceClips, e } = rig();
+    await warm();
+    const tel = { speed: 36, frontLockEvent: true, frontTireTemp: 82, rearTireTemp: 82 };
+    for (const t of [15, 155, 295]) {
+      const event = e.update(t, { ...tel, brakedLater: t === 295 });
+      expect(event?.code).toBe("player_lockup");
+      expect(event.line).toBe(t === 295 ? "front_lock_late" : "");
+      expect(voiceClips.select(event).id).toBe(t === 295
+        ? "v_tyre_engineer_front_lock_b" : "v_tyre_engineer_front_lock");
+      e.cancelSpeech();
+    }
+  });
+
   it("ships only complete files with distinct in-bounds slices, all reachable through actual event codes", async () => {
     const { voiceClips, library, warm } = rig();
     await warm();
@@ -68,7 +82,7 @@ describe("recorded race radio", () => {
     const hit = new Set();
     for (const code of ("car_left car_right three_wide still_left still_right clear_left clear_right clear_both " +
         "yellow_ahead blue_flag blue_flag_player unsafe_hold vsc vsc_end safety_car green_flag red_flag radio_check " +
-        "pit_in final_lap slipstream purple_1 purple_2 purple_3 track_record player_lockup tires_ready front_hot rear_hot ers_full clean_air").split(" ")) {
+        "pit_in final_lap slipstream purple_1 purple_2 purple_3 track_record player_lockup front_lock_late tires_ready front_hot rear_hot ers_full clean_air").split(" ")) {
       for (let i = 0; i < 4; i++) hit.add(voiceClips.select({ category: "race_control", code }).id);
     }
     for (const line of ["box_soft", "box_medium", "box_hard", "box_wet"]) {

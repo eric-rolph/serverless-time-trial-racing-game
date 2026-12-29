@@ -39,6 +39,8 @@ try {
       const data = new DataView(Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer);
       __sttr.setInputOverride(state => {
         const p = state.tick * 8, flags = data.getUint16(p + 6, true);
+        if (window.hardStop && state.tick >= 1200 && state.tick < 1380)
+          return { source: "analog", steer: 0, throttle: 0, brake: 1 };
         return { source: "analog", steer: data.getInt16(p, true) / 32767,
           throttle: (window.delayInput && state.tick < 1150 ? .8 : 1) * data.getUint16(p+2, true) / 65535, brake: data.getUint16(p+4, true) / 65535,
           handbrake: !!(flags & 1), shiftUp: !!(flags & 2), shiftDown: !!(flags & 4),
@@ -72,6 +74,10 @@ try {
       await page.screenshot({ path: join(output, name + "-" + trial + ".png") });
       assert(!/NaN|undefined|Reference|No time/.test(text));
       assert.equal(text.includes("Previous best"), trial > 0);
+      const row = await page.locator(".turnBrakes tbody tr").first().innerText();
+      assert.match(row, /0\.000 s$/);
+      if (trial) assert.equal((await page.locator(".turnBrakes tbody tr").last().innerText()),
+        row.replace(/^You/, "Previous best"));
       if (trial === 1) assert.match(text, /Even/);
       if (trial === 2) {
         assert(passes[2].ticks > passes[1].ticks, "expected the partial lift to cost time");
@@ -87,6 +93,48 @@ try {
     assert.deepEqual(passes[0], passes[1]);
     assert.deepEqual(requests.filter(p => /submit|score|lap|rank|claim|session/.test(p)), []);
     console.log("Identical retries and slower third attempt, no record changes or result submissions.");
+    // The fourth attempt brakes hard 250 ms after the saved approach.
+    // Compare the individual wheel totals with the common lock interval.
+    await page.locator("#again").click();
+    await page.waitForFunction(() => __sttr.info().countdownMs > 0 && !document.querySelector("#preparing").open);
+    const badges = await page.evaluate(() => {
+      window.delayInput = false;
+      window.hardStop = true;
+      __sttr.skipCountdown();
+      const changes = [];
+      for (let i = 0; i < 60 && __sttr.info().ticks < 500 && !__sttr.info().frozen; i++) {
+        __sttr.renderOnce(25);
+        const el = document.querySelector("#flagLock");
+        const label = el.classList.contains("on") ? el.textContent : "";
+        if (changes.at(-1) !== label) changes.push(label);
+      }
+      for (let i = 0; i < 250 && !__sttr.info().frozen; i++) __sttr.advance(250);
+      return changes;
+    });
+    await page.locator("#menu[open] #again").waitFor({ timeout: 7000 });
+    const hard = await page.locator("#result").innerText();
+    console.log("Hard stop", badges, hard);
+    assert(badges.includes("Lock"), "No measured lock in the live HUD");
+    assert.equal(badges.at(-1), "", "Stale lock after release");
+    for (const width of [1366,390,320]) {
+      await page.setViewportSize({ width, height: width === 1366 ? 820 : 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await page.screenshot({ path: join(output, name + "-braking-" + width + ".png") });
+      const layout = await page.locator("#response").evaluate(el => ({
+        right: el.getBoundingClientRect().right, width: el.clientWidth, text: el.scrollWidth, viewport: innerWidth,
+      }));
+      console.log(width, layout);
+      assert(layout.text <= layout.width + 1 && layout.right <= layout.viewport + .5);
+      assert(await page.locator(".turnBrakes").evaluate(el =>
+        el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth + .5));
+    }
+    assert.match(hard, /0\.250 s/);
+    assert.match(hard, /100%/);
+    assert.match(hard, /Lock time by tyre/);
+    assert.match(hard, /Front (left|right)/);
+    assert.deepEqual(await storage(), initial);
+    assert.deepEqual(requests.filter(p => /submit|score|lap|rank|claim|session/.test(p)), []);
+    await page.setViewportSize({ width: 1366, height: 820 });
     // Simulate a mismatch *after* installing the new car. The failed
     // attempt must be discarded, with an actionable message visible.
     await page.evaluate(() => {

@@ -720,6 +720,40 @@ export function cornerDebrief(exercise, unit) {
     }
   }
   $("result").append(table);
+  const brakes = exercise.brakes;
+  if (!brakes || (!brakes.peak && !exercise.bestBrakes?.peak)) return;
+  const braking = document.createElement("table");
+  braking.className = "turnResults turnBrakes";
+  braking.setAttribute("aria-label", "Braking from the start of this attempt");
+  const title = braking.createTHead().insertRow();
+  for (const text of ["Braking", "10% at", "Peak", "Locked"]) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = text;
+    title.append(th);
+  }
+  const data = braking.createTBody();
+  const seconds = t => (Math.round(t * DT_MS) / 1000).toFixed(3) + " s";
+  function appendRun(label, b) {
+    const row = data.insertRow();
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.textContent = label;
+    row.append(name);
+    row.insertCell().textContent = b.first == null ? "—" : seconds(b.first);
+    row.insertCell().textContent = Math.round(100 * b.peak / 65535) + "%";
+    row.insertCell().textContent = seconds(b.locked);
+  }
+  appendRun("You", brakes);
+  if (exercise.bestBrakes) appendRun("Previous best", exercise.bestBrakes);
+  $("result").append(braking);
+  if (brakes.locked) {
+    const note = document.createElement("p");
+    const names = ["Front right", "Front left", "Rear right", "Rear left"];
+    note.textContent = "Lock time by tyre · " + [1, 0, 3, 2].filter(i => brakes.wheels[i])
+      .map(i => names[i] + " " + seconds(brakes.wheels[i])).join(" · ");
+    $("result").append(note);
+  }
 }
 
 // ---------------------------------------------------------------- after a lap

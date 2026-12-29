@@ -1,6 +1,7 @@
 // One sentence that helps: the turn that cost most, and why.
 // Works on two distance traces (speed, brake, throttle and tick per station).
 import { TICK_RATE } from "./sim.js";
+import { STOCK } from "./car-setup.js";
 import { speedPlan, guidePace } from "./guide-lap.js";
 import { stationMetres } from "./corner-practice.js";
 import { accelAt, brakingAt } from "./car-data.js";
@@ -37,6 +38,34 @@ function brakeOnset(brake, from, to) {
   for (; i <= to; i++) if (brake[i] >= 0.2 || (brake[i] >= 0.12 && brake[i + 1] >= 0.12)) return i;
   return -1;
 }
+// Only suggest an earlier brake point when the driver's own clean lap
+// braked earlier in this same zone. Compare first passages at the same
+// track stations. A missed station, lift or second application abstains.
+export function brakedLater(live, best, tick, setup, wet) {
+  const ref = best?.graph, car = best?.setup ?? STOCK;
+  if (!ref || best.limits || !!best.wet !== !!wet || car.wing !== setup.wing ||
+      car.bias !== setup.bias || car.gearing !== setup.gearing) return false;
+  const i = live.cursor;
+  if (i < 4 || i > ref.cursor || !(tick >= live.tick[i] && tick - live.tick[i] <= .1*TICK_RATE) ||
+      !(live.speed[i] > ref.speed[i] + 2.5) || !(live.brake[i] >= .12)) return false;
+  let at = i;
+  while (at > 0 && live.brake[at-1] >= .12) at--;
+  if (at < 3 || tick - live.tick[at] > 2*TICK_RATE || !(live.speed[at] >= ref.speed[at])) return false;
+  // Two trace intervals and 120 ms on the reference, with no brake
+  // on the live approach. Both cars must be slowing in the same zone.
+  let early = at;
+  while (early > 1 && ref.brake[early-1] >= .12 && live.brake[early-1] < .05) early--;
+  // A second squeeze is not the first braking point. Reject a release
+  // in the reference or either car already braking on the approach.
+  for (let j = at; j <= i; j++) if (!(ref.brake[j] >= .12)) return false;
+  for (let j = early - 1; j >= 1 && live.tick[early] - live.tick[j] <= TICK_RATE; j--) {
+    if (ref.brake[j] >= .12 || live.brake[j] >= .05) return false;
+  }
+  return at - early >= 2 && ref.tick[at] - ref.tick[early] >= .12*TICK_RATE &&
+    ref.brake[at] >= .12 && ref.speed[early] > ref.speed[at] &&
+    live.speed[at] > live.speed[i] && ref.speed[at] > ref.speed[i];
+}
+
 function slowest(speed, from, to) {
   let at = from;
   for (let i = from; i <= to; i++) if (speed[i] < speed[at]) at = i;

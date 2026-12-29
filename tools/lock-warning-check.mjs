@@ -63,19 +63,23 @@ try {
       { timeSec: 5, yellowFlag: true }, { timeSec: 6, pitLimiter: true },
     ];
     const messages = overrides.map(change => present({ ...sample, ...change }));
+    for (const [i, load] of [0, 200, 250, 251].entries()) {
+      messages.push(present({ ...sample, timeSec: 7+i, tireLoads: [load,1500,2000,2000],
+        wheels: [{ slipRatio: -1, backwards: false }, {}, {}, {}] }));
+    }
     return { samples, images, messages };
   }, frames);
   const { samples, messages, images } = result;
-  console.log(JSON.stringify({ samples, messages, frontSlipMs: [.055, .12, .13, .35, .99].map(onset) }));
+  console.log(JSON.stringify({ samples, messages, frontSlipMs: [.055, .11, .12, .35, .99].map(onset) }));
   if (process.argv[2]) {
     for (const [name, data] of Object.entries(images)) await writeFile(
       process.argv[2] + "/wheel-" + name + ".png", Buffer.from(data.split(",")[1], "base64"), { flag: "wx" });
   }
   assert.ok(!samples.some(([, text]) => text === "ABS"));
-  assert.equal(samples.find(([, text]) => text === "SLIP")?.[0], onset(.12));
+  assert.equal(samples.find(([, text]) => text === "SLIP")?.[0], onset(.11));
   assert.equal(samples.find(([, text]) => text === "EASE")?.[0], onset(.35));
   assert.equal(samples.find(([, text]) => text === "LOCKED")?.[0], onset(.99));
-  assert.deepEqual(messages, ["SLIP", "ABS", "SLIP", "WET", "WET", "WET", "YELLOW", "PIT LIMIT"]);
+  assert.deepEqual(messages, ["SLIP", "ABS", "SLIP", "WET", "WET", "WET", "YELLOW", "PIT LIMIT", "WET", "EASE", "EASE", "LOCKED"]);
 } finally {
   await browser.close();
 }

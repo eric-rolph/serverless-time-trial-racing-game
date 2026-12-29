@@ -4,6 +4,16 @@
 // until the tire is changed. Wheel slots are FR, FL, RR, RL.
 const TAU = 2 * Math.PI;
 const HZ = 400;
+
+// Negative travel slip while braking. Only the final level means the
+// tread has almost stopped. Caller checks load, speed and brake demand.
+export function brakingSlipLevel(slip, wet, load) {
+  // A barely loaded inside wheel gets the pressure warning. Older
+  // recordings without forces fall back to their measured contact.
+  if (slip <= -.99 && (!Number.isFinite(load) || load > 250)) return 3;
+  if (slip <= (wet ? -.35 : -.45)) return 2;
+  return slip <= (wet ? -.11 : -.16) ? 1 : 0;
+}
 const HISTORY = 8;
 const FLATS = ["flatFL", "flatFR", "flatRL", "flatRR"];
 const STRIKES = ["strikeFL", "strikeFR", "strikeRL", "strikeRR"];

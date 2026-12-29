@@ -1,7 +1,7 @@
 // First passage through 640 equally spaced stations. Recording from the 400 Hz
 // simulation rather than the render loop keeps the graph independent of FPS.
 import { stationMetres } from "./corner-practice.js";
-import { brakeContact, travelSlip } from "./wheel-contact.js";
+import { brakeContact, brakingSlipLevel, travelSlip } from "./wheel-contact.js";
 
 const BINS = 640;
 export const TRACE_BINS = BINS;
@@ -62,13 +62,13 @@ export class DistanceTrace {
       steerQ = Math.max(-127, Math.min(127, Math.round(extra * TRACE_STEER_SCALE)));
     }
 
-    if (!lockMask && brake > 0.05 && state.speed > 3 && state.wheels?.length >= 4) {
+    if (!Number.isFinite(extra?.lockupMask) && !lockMask && brake > 0 && state.speed * 3.6 >= 10 && state.wheels?.length >= 4) {
       const wheels = state.wheels;
-      const lockThresh = extra?.wet ? -0.35 : -0.45;
       for (let w = 0; w < 4; w++) {
         const wh = wheels[w];
-        const loaded = extra?.contacts == null ? brakeContact(wh, w) : extra.contacts & (1 << w);
-        if (loaded && travelSlip(state, wh) <= lockThresh) {
+        const load = extra?.sim?.tireLoad?.(w) ?? wh?.load;
+        const loaded = extra?.contacts == null ? brakeContact(wh, w, load, extra?.sim?.partFlags?.()) : extra.contacts & (1 << w);
+        if (loaded && brakingSlipLevel(travelSlip(state, wh), extra?.wet, load) === 3) {
           lockMask |= (1 << w);
         }
       }

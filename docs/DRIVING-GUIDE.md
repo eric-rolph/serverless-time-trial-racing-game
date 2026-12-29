@@ -105,6 +105,8 @@ The yellow mark estimates how much brake the front tires can take in a straight 
 
 On the steering wheel, **SLIP** warns that a tyre is beginning to slide under braking. When **EASE** appears, release some pressure. **LOCKED** means a wheel has nearly stopped turning while the car is still moving. Ease off until it rolls again. **ABS** appears only when the brake aid intervenes.
 
+The live brake badge distinguishes **Ease** from **Lock**. A lock means nearly stopped tread on a loaded tyre. The engineer waits for 180 ms of continuous lock on one front wheel at speed. Brief locks can still matter. Check each tyre after a turn. An older race replay has only a brake slip flag, shown as **Slip**.
+
 Every new device starts on **Normal**. Your saved choices stay in place. In solo driving, after two spins in one lap on Normal, the game offers **Easy** once. Choose **Use Easy** for help slowing down for turns. Choose **Keep Normal** or keep driving to leave things as they are. You can change your mind anytime in **Setup → Driving**.
 
 All three modes are eligible for ranked time trials. The help changes your inputs before they are recorded, so the referee replays what the car was given.
@@ -214,6 +216,8 @@ Each layout has a separate personal best, splits and ghost. Practice laps may ta
 2. Press `J` to save one point. The next turn becomes your target. Keep driving to try it, then press `Z` to return. Both controls also appear on the pause menu and can be assigned to controller buttons.
 3. Set your wheel and pedals during the countdown. Apex restores the car state at the point, including speed, gear, tyre temperatures and battery. Your current pedals take over immediately. Digital and stick steering blend in over 150 ms. A calibrated wheel takes over directly.
 4. Drive through the exit. The first clean repeat sets the baseline. Then compare entry, apex and exit speeds and the total time to the gate up to 60 m beyond the bend. Press `R` to retry or choose **Free running** to go back to a full lap.
+
+The **Braking** row compares your last attempt with your previous best. **10% at** measures from the start of the attempt to the first brake command reaching 10%. A dash means you stayed below that threshold. **Peak** is the highest command after driving aids. **Locked** counts time with at least one loaded tyre nearly stopped under braking. If the fronts lock together, both individual readings include that interval and the total counts it once. [See the tests](BRAKE-FEEDBACK.md).
 
 Only clean repeats from that point compete with each other. They cannot update the leaderboard, ghost, lap best or guide turn records. A new point replaces the old one. Leaving Free running clears it. After an impact, off-track excursion or pit visit, restart the lap before saving a new point. The prior point stays available during that practice session.
 

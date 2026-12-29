@@ -2,7 +2,7 @@
 // the rear aero and lamp clusters come from the editable Blender assembly.
 // All static meshes enter the same deformable body before the dynamic groups.
 import * as THREE from "../vendor/three.module.js";
-import { brakeContact, roadContact, travelSlip } from "./wheel-contact.js";
+import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE } from "./car-size.js";
 import { bendPoint, teamBend } from "./car-shape.js";
@@ -14230,8 +14230,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Left column uses slots 1/3 and right 0/2. Wetness-aware thresholds on loaded wheels
     // trigger an amber SLIP pill + LED on incipient lockup and red LOCK on heavy lockup.
     const isWet = Boolean(wet || wetness > 0.35);
-    const lockThresh = isWet ? -0.35 : -0.45;
-    const preLockThresh = isWet ? -0.12 : -0.17;
     let locked = false;
     let anyPreLock = false, fullLock = false;
     let rearSlip = 0;
@@ -14250,8 +14248,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const loaded = contact(w, i, tireLoads?.[i], partFlags);
       if (loaded && i >= 2) rearSlip = Math.max(rearSlip, sr);
       const brakingFast = loaded && brake > 0 && speed * 3.6 >= 10;
-      const lock = brakingFast && sr <= lockThresh;
-      const preLock = brakingFast && !lock && brake > 0.15 && sr <= preLockThresh;
+      const level = brakingFast ? brakingSlipLevel(sr, isWet, tireLoads?.[i] ?? w?.load) : 0;
+      const lock = level >= 2;
+      const preLock = level === 1 && brake > 0.15;
       const led = tireLeds[i];
       led.emissive.setHex(lock || t > 118 ? 0xff2815 :
         preLock ? 0xff9a1a :
@@ -14259,7 +14258,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       led.emissiveIntensity = lock ? (Math.sin(timeSec * 48) > 0 ? 6 : .5) :
         preLock ? (Math.sin(timeSec * 28) > 0 ? 3.6 : .8) : .87;
       if (lock) locked = true;
-      if (lock && sr <= -.99) fullLock = true;
+      if (level === 3) fullLock = true;
       if (preLock) anyPreLock = true;
     }
 
