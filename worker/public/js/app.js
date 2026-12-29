@@ -4909,7 +4909,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     _suspDamageState.wheelDamage[i] = 0;
     _suspDamageState.wheelDetached[i] = false;
   }
-  telemetry.resetLap(curr, !!balanceTest);
+  telemetry.resetLap(curr, !!balanceTest, !!raceTiming);
   lastBrake = 0;
   lastSteer = 0;
   lastRackNm = 0;
@@ -5463,7 +5463,8 @@ function showMenu(reason = "Paused", message = "") {
   $("advanceTurn").hidden = true;
   $("openTurns").hidden = !!balanceTest || !aids || (!drill && !frozen && !invalid);
   syncPointPanel();
-  const hasTrace = telemetry.completedRowCount || telemetry.lapRowCount;
+  const hasTrace = telemetry.lapRowCount || (!raceTiming && telemetry.completedRowCount);
+  $("export").textContent = raceTiming ? "Save race telemetry as CSV" : "Save lap as CSV";
   $("export").hidden = !!drill || !hasTrace || !!balanceTest;
   $("exportTest").hidden = !balanceTest || !hasTrace;
   $("verdict").textContent = reason;
