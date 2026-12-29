@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardRows, ghostPlan, goalLine, medalOf, medalTimes, nextGoal, nextMedal, placeOf, standingLine } from "../public/js/next-goal.js";
-import { adviceFor, plannedReference, QUIET_SEC, turnTimes, turnWindows } from "../public/js/lap-advice.js";
+import { adviceFor, matchedGearReference, plannedReference, QUIET_SEC, turnTimes, turnWindows } from "../public/js/lap-advice.js";
 import { Career, CAREER_KEY, careerRaceResult, outlinePath, packOutline } from "../public/js/career.js";
 import { guardNameBox, nameProblem, refereeState } from "../public/js/result-view.js";
 import { firstSteps, hintFor, HINTS, keyLine } from "../public/js/first-steps.js";
@@ -387,6 +387,42 @@ describe("a challenge", () => {
 });
 
 describe("extended lap coaching rules", () => {
+  it("leaves automatic, mixed-mode, unclean or different setups out of gear coaching", () => {
+    const car = { gearing: 0, wing: 0, bias: 0 };
+    const ref = { graph: drive(), wet: false };
+    expect(matchedGearReference(true, car, false, ref)).toBe(true);
+    expect(matchedGearReference(false, car, false, ref)).toBe(false);
+    expect(matchedGearReference(true, car, true, ref)).toBe(false);
+    expect(matchedGearReference(true, car, false, { ...ref, limits: true })).toBe(false);
+    for (const key of Object.keys(car)) {
+      const setup = { ...car, [key]: 1 };
+      expect(matchedGearReference(true, setup, false, ref)).toBe(false);
+      expect(matchedGearReference(true, setup, false, { ...ref, setup })).toBe(true);
+    }
+  });
+
+  it("compares a stable apex choice on matched manual laps, never an automatic or planned one", () => {
+    const reference = drive();
+    const lap = drive({ apex: [19, 20, 20, 20], top: [46, 50, 50, 50] });
+    reference.gear = new Uint8Array(BINS + 1).fill(3);
+    lap.gear = new Uint8Array(BINS + 1).fill(4);
+    const read = () => adviceFor({ lap, reference, guide });
+    expect(read()).toMatchObject({ rule: "wrongGear", text: expect.stringMatching(/4.*3/) });
+    expect(adviceFor({ lap, reference, guide, compareGears: false }).rule).not.toBe("wrongGear");
+    reference.planned = true;
+    expect(read().rule).not.toBe("wrongGear");
+    reference.planned = false;
+    lap.gear[bin(250) + 1] = 3;
+    expect(read().rule).not.toBe("wrongGear");
+    lap.gear.fill(2);
+    expect(read()).toMatchObject({ rule: "wrongGear", text: expect.stringMatching(/2.*3/),
+      tip: expect.stringMatching(/higher/) });
+    reference.gear.fill(4);
+    expect(read().rule).not.toBe("wrongGear");
+    reference.gear.fill(0);
+    expect(read().rule).not.toBe("wrongGear");
+  });
+
   it("diagnoses front lockups and wrong apex gear when optional trace channels are present", () => {
     const ref = drive();
     const locked = drive({ apex: [14, 20, 20, 20] });

@@ -53,8 +53,12 @@ export class DistanceTrace {
       if (Number.isFinite(extra.steer)) {
         steerQ = Math.max(-127, Math.min(127, Math.round(extra.steer * TRACE_STEER_SCALE)));
       }
-      if (Number.isFinite(extra.gear)) {
-        gearQ = Math.max(0, Math.min(15, Math.round(extra.gear)));
+      // Replayed commands don't tell us whether a shift was accepted.
+      // Read the engaged gear after the step, only on new stations. The
+      // live driver already provides the same value at the same tick.
+      const gear = extra.gear ?? extra.sim?.gear?.();
+      if (Number.isFinite(gear)) {
+        gearQ = Math.max(0, Math.min(15, Math.round(gear)));
       }
       if (Number.isFinite(extra.latG)) {
         latGQ = Math.max(-127, Math.min(127, Math.round(extra.latG * TRACE_G_SCALE)));

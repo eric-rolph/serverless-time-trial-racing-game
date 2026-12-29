@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { lapStore } from "../public/js/lap-store.js";
 import { buildLapLog } from "../public/js/lap.js";
 import { PaceBook, deltaSeconds, referenceAt } from "../public/js/pace.js";
 import { Sim, STATUS } from "../public/js/sim.js";
@@ -111,6 +112,38 @@ describe("a full browser storage", () => {
 });
 
 describe("distance-matched pace", () => {
+  it("samples the engaged gear at each first passage, including the flag", async () => {
+    const scratch = simulation([0.5, 0.25, 0.75, 0]);
+    scratch.gear = () => [0, 4, 6, 3, 2][scratch.step.mock.calls.length];
+    Sim.instantiate.mockResolvedValueOnce(scratch);
+    const { graph } = await book().replay(lap.buffer, hash);
+    expect([0, 1, 320, 321, 480, 481, 640].map(i => graph.gear[i])).toEqual([0, 4, 4, 3, 3, 2, 2]);
+  });
+
+  it("refreshes only the graph of an older save, then restores without stepping", async () => {
+    const p = book(), scratch = simulation([0.25, 0.50, 0.75, 0]);
+    scratch.gear = () => 3;
+    Sim.instantiate.mockResolvedValueOnce(scratch);
+    const first = await p.replay(lap, hash);
+    const old = { v: 2, progress: first.progress, finalHash: first.finalHash,
+      graph: { ...first.graph, gear: new Uint8Array(641) }, path: first.path };
+    const stored = { log: lap, trace: old };
+    vi.spyOn(lapStore, "get").mockResolvedValue(stored);
+    const save = vi.spyOn(lapStore, "addTrace").mockImplementation(async (key, ticks, trace) => { stored.trace = trace; });
+    const next = simulation([0.25, 0.50, 0.75, 0]);
+    next.gear = () => 3;
+    Sim.instantiate.mockResolvedValueOnce(next);
+    await p.restore(hash);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(p.best.graph.gear[320]).toBe(3);
+    expect(stored.log).toBe(lap);
+    const calls = Sim.instantiate.mock.calls.length;
+    const fresh = book();
+    await fresh.restore(hash);
+    expect(fresh.best.graph.gear).toEqual(p.best.graph.gear);
+    expect(Sim.instantiate).toHaveBeenCalledTimes(calls);
+  });
+
   it("replays the unmodified quantized inputs, including signed steer, shift flags and view offsets", async () => {
     const scratch = simulation([0.25, 0.5, 0.75, 0]);
     Sim.instantiate.mockResolvedValueOnce(scratch);

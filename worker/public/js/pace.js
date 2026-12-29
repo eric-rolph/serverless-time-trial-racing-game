@@ -13,7 +13,9 @@ export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
 const FLAG_MASK = 0x1f; // the buttons the kernel knows, worker/src/protocol.ts
 const TRACK_LIMITS = 0x10;
-const TRACE_VERSION = 2; // raise it when what a trace holds changes
+// v2 reference graphs encoded every gear as unavailable. Rebuild these
+// from the retained commands once, without replacing the saved lap.
+const TRACE_VERSION = 3;
 
 async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worldColliders = null, setup = null) {
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||

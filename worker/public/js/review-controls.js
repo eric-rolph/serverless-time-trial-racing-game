@@ -117,7 +117,7 @@ let history = { guide: null, laps: [] }; // time per turn of the laps driven sin
 
 /**
  * The details of a finished lap: one sentence of advice at the top of the page, a chart and a table by turn.
- * options: { unit, practice(index) | null, wet, offTrack: [fractions], reference, track }
+ * options: { unit, practice(index) | null, wet, offTrack: [fractions], reference, track, compareGears }
  */
 export function opportunities(graph, reference, guide, jump, options = null) {
   const o = typeof options === "function" ? { practice: options } : options ?? {};
@@ -133,6 +133,7 @@ export function opportunities(graph, reference, guide, jump, options = null) {
   if (against) {
     const name = resultView.ghostName;
     const advice = adviceFor({ lap: graph, reference: against, guide, offTrack: o.offTrack ?? null, history: history.laps, unit,
+      compareGears: o.compareGears === true,
       than: !ghost ? "the guide" : name && !/your/i.test(name) ? (/house lap$/.test(name) ? `the ${name}` : name) : "before" });
     resultView.advice(advice, { watch: (index) => jump(rows[index].tick, index), practise: o.practice ?? null, lap: graph, reference: against,
       than: !ghost ? "the guide" : name ? (/house lap$/.test(name) ? `the ${name}` : name) : "your best" });

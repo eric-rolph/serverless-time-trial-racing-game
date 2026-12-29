@@ -68,7 +68,7 @@ import { replayReview } from "./online-review.js";
 import { inspector } from "./online-inspector.js";
 import { testSetup, balanceName, testSuffix, recordTestLap, loadTestCar, applyTestBalance, keepTest } from "./setup-trial.js";
 import { STOCK, validSetup } from "./car-setup.js";
-import { brakedLater } from "./lap-advice.js";
+import { brakedLater, matchedGearReference } from "./lap-advice.js";
 import { buildWorldLayout, inferCircuitBiome, TOWN_WALL_AT, WORLD_LAYOUT_VERSION } from "./world-colliders.js";
 import { EngineAudio, RIVAL_HEAR_M } from "./audio.js";
 import { voiceClips } from "./voice-clips.js";
@@ -4385,6 +4385,7 @@ const ticks = new LapInputs(PRACTICE_TICKS);
 let rackTrace = new RackTrace(PRACTICE_TICKS);
 const command = {};
 let lapTrace = new DistanceTrace();
+let manualLap = false;
 let frozen = false;
 let invalid = false;
 let acc = 0;
@@ -4953,6 +4954,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
     && !online?.race && !keepAiRace && !qualifyingForRace && !isLiveAiRace() && !runTainted;
   behavior.reset();
   lapTrace = new DistanceTrace();
+  manualLap = !input.gearAuto;
   frozen = false;
   invalid = false;
   // Re-arm after an automatic lap restart, once the old freeze has cleared.
@@ -8230,6 +8232,7 @@ async function onLapComplete() {
           unit: speedUnit.textContent === "mph" ? "mph" : "km/h",
           practice: aids ? (idx) => practiceCornerByIndex(idx) : null,
           wet, track, offTrack: offTrackAt, reference: (houseGhost ?? guideRecording)?.graph ?? null,
+          compareGears: matchedGearReference(clean && manualLap, runCar, wet, ghost?.graph ? ghost : houseGhost ?? guideRecording),
         },
       );
     }
@@ -9665,6 +9668,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _traceExtra.frontLockTick = audioRotors.frontLockTick;
     }
     lapTrace.record(curr, q.brake / 65535, isLapDone, q.throttle / 65535, _traceExtra);
+    manualLap &&= !input.gearAuto;
     if (!drill && !invalid) {
       const lapElapsedTicks = isLiveAiRace() || match?.laps > 1 ? Math.max(1, ticks.length - raceLapStartTicks) : ticks.length;
       const effLapProg = timingProgress(curr.lapProgress, liveMiniCursor, isLiveAiRace() && aiRace.playerTotalDist < 0);
