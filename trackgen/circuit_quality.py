@@ -3,6 +3,7 @@
 
   python trackgen/circuit_quality.py assets/tracks/*/track.bin            one line for each circuit
   python trackgen/circuit_quality.py --pick DIR... [--before DIR]         the best of several variants
+  python trackgen/circuit_quality.py --pick --sequences-v1 --before DIR DIR...  offline comparison
 
 measure() lays a racing line, drives it with the grip, brakes and power of worker/public/js/car-data.js
 and reads off what a circuit designer looks at: the mix of slow, medium and fast corners, places to
@@ -248,24 +249,102 @@ def likeness(a, b):
     return math.sqrt(max(0., 1 - best * best))
 
 
-def pick(folders, before):
+def braking_pairs(m):
+    """Heavy stops and their next substantial turn, with a timed section of the flying lap."""
+    corners = [c for c in m["corners"] if c["deg"] >= 30 and not (c["flat"] and c["type"] == "bend")]
+    if len(corners) < 3:
+        return []
+    t = m["trace"]
+    step, v = t["mean"], t["v"]
+    n = len(v)
+    clock = np.r_[0., np.cumsum(step / v)]
+    # Compare speed, signed line curvature and grade on similar scales.
+    # atan compresses very tight radii. These are design scales, not telemetry.
+    signals = [v / 10, np.arctan(50 * t["k"]) / .55, t["slope"] / .10]
+
+    def band(speed):
+        return 0 if speed < 110 else 1 if speed < 175 else 2
+
+    pairs = {}
+    for zone in m["zones"]:
+        loss = zone["v0"] - zone["v1"]
+        if loss < 85:
+            continue
+        # A single stop can span several nominal bends. Associate its end
+        # with the nearest speed minimum, including across the timing line.
+        end = (zone["at"] + zone["len"]) % n
+        distance = [abs((c["at"] - end + n // 2) % n - n // 2) for c in corners]
+        i = distance.index(min(distance))
+        if distance[i] * step > 60 or i in pairs:
+            continue
+        a, b = corners[i], corners[(i + 1) % len(corners)]
+        gap = float((clock[b["at"]] - clock[a["at"]]) % clock[-1])
+        if gap <= 0:
+            continue
+        kind = (a["dir"], b["dir"], band(zone["v1"]), band(b["v"]), loss >= 150)
+        at = (clock[end] + np.linspace(-2., 5., 29)) % clock[-1]
+        trace = np.array([np.interp(at, clock, np.r_[x, x[0]]) for x in signals])
+        pairs[i] = (kind, gap, trace)
+    return list(pairs.values())
+
+
+def repetition(pairs, previous):
+    """Return the fraction of repeated pairs and the similarity of the timed approaches and exits."""
+    if not pairs or not previous:
+        return 0., 0.
+    repeated = sum(any(kind == other and min(gap, dt) >= .75 * max(gap, dt) for other, dt, _ in previous)
+                   for kind, gap, _ in pairs)
+    history = np.array([trace for _, _, trace in previous])
+    nearest = [math.exp(-float(np.square(history - trace).mean(axis=(1, 2)).min())) for _, _, trace in pairs]
+    return repeated / len(pairs), .6 * float(np.mean(nearest)) + .4 * max(nearest)
+
+
+def credit_variety(rows):
+    """Opt-in tie-break. Keep the incumbent's passing opportunities and stay within two quality points."""
+    if not rows:
+        return
+    best = max(rows, key=lambda r: r["total"])
+    for row in rows:
+        credit = 0.
+        if (min(best["pairs"], row["pairs"]) >= 2 and row["points"] >= best["points"] - 2
+                and (best["similar"] or not row["similar"])
+                and row["passing"] >= best["passing"] and row["traceMatch"] < best["traceMatch"]):
+            credit = round(min(3., 18 * max(0., best["repetition"] - row["repetition"])), 2)
+        row["sequenceCredit"] = credit
+        row["total"] = round(row["total"] + credit, 2)
+
+
+def pick(folders, before, *, sequences=False):
     """Ranks finished variants, best first: points for the lap, less for a map or a country that the last
     circuits already had. before: track.bin files of earlier circuits, newest first."""
-    old = []
+    old, previous = [], []
     for f in before:
         try:
-            xz, _, _, ext = read_bin(f); old.append((outline(xz), (ext or {}).get("biome")))
-        except (OSError, ValueError, KeyError, struct.error) as error:       # an old file must not stop the rotation
+            xz, y, width, ext = read_bin(f)
+            old.append((outline(xz), (ext or {}).get("biome")))
+            if sequences and len(old) <= 6 and ext and ext.get("corners"):
+                previous.extend(braking_pairs(measure(xz, y, width, ext["corners"])))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error) as error:  # historical file
             print(f"skipped {f}: {error}", file=sys.stderr)
     rows = []
     for d in folders:
         xz = read_bin(d / "track.bin")[0]; m, points, parts, ext = judge(d / "track.bin"); less = []
+        current = outline(xz) if old else None
+        similar = False
         for k, (shape, biome) in enumerate(old[:6]):
-            less.append(60 * max(0., .28 - likeness(outline(xz), shape)))
+            distance = likeness(current, shape)
+            similar |= distance < .28
+            less.append(60 * max(0., .28 - distance))
             if k < 2 and biome and biome == ext.get("biome"):
                 less.append((3., 1.5)[k])
         rows.append(dict(folder=str(d), name=ext.get("name"), biome=ext.get("biome"), points=round(points, 2), less=round(sum(less), 2), total=round(points - sum(less), 2),
                          parts={k: round(float(v), 2) for k, v in parts.items()}, remarkable=sorted(remarkable(m)), mean=round(m["mean"]), passing=len(m["passing"])))
+        if sequences:
+            pairs = braking_pairs(m)
+            repeats, match = repetition(pairs, previous)
+            rows[-1].update(pairs=len(pairs), repetition=round(repeats, 5), traceMatch=round(match, 5), similar=similar)
+    if sequences:
+        credit_variety(rows)
     return sorted(rows, key=lambda r: -r["total"])
 
 
@@ -282,15 +361,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tracks", nargs="+", type=pathlib.Path, help="track.bin files, or with --pick the folders of the variants")
     ap.add_argument("--pick", action="store_true", help="print the variants best first, as one JSON line each")
+    ap.add_argument("--sequences-v1", action="store_true", help="offline comparison of heavy braking and corner sequences")
     ap.add_argument("--before", type=pathlib.Path, help="folder with the earlier circuits (rot-*/track.bin)")
     args = ap.parse_args()
+    if args.sequences_v1 and not (args.pick and args.before):
+        ap.error("--sequences-v1 needs --pick and --before")
     if not args.pick:
         for f in args.tracks:
             print(_line(f))
         return
     here = {f.name for f in args.tracks}
     before = sorted((f for f in args.before.glob("rot-*/track.bin") if f.parent.name not in here), key=lambda f: f.parent.name, reverse=True)[:6] if args.before else []
-    for row in pick(args.tracks, before):
+    for row in pick(args.tracks, before, sequences=args.sequences_v1):
         print(json.dumps(row))
 
 

@@ -101,9 +101,9 @@ class Quality(unittest.TestCase):
             (old / "rot-0").mkdir(parents=True)
             (old / "rot-0" / "track.bin").write_bytes(b"broken")
 
-            def run():
+            def run(*flags):
                 out = subprocess.run([sys.executable, str(HERE / "circuit_quality.py"), "--pick", "--before", str(old),
-                                      str(t / "v0" / "rot-1"), str(t / "v1" / "rot-1")], check=True, capture_output=True, text=True, encoding="utf-8").stdout
+                                      *flags, str(t / "v0" / "rot-1"), str(t / "v1" / "rot-1")], check=True, capture_output=True, text=True, encoding="utf-8").stdout
                 return [json.loads(x) for x in out.splitlines()]
 
             rows = run()
@@ -113,10 +113,59 @@ class Quality(unittest.TestCase):
             mine = next(r for r in again if Path(r["folder"]).parent.name == "v0")
             self.assertGreater(mine["less"], 15)
             self.assertAlmostEqual(mine["total"], mine["points"] - mine["less"], places=1)
+            self.assertNotIn("sequenceCredit", mine)
+            comparison = run("--sequences-v1")
+            same = next(r for r in comparison if r["folder"] == mine["folder"])
+            self.assertGreaterEqual(same["pairs"], 2)
+            self.assertEqual((same["repetition"], same["traceMatch"], same["sequenceCredit"]), (1., 1., 0.))
+            self.assertTrue(same["similar"])
+            self.assertEqual(run(), again)
 
     def test_every_character_has_targets(self):
         self.assertEqual(set(Q.TARGETS), set(D.CHARACTERS))
         self.assertEqual(sum(Q.WEIGHTS.values()), 100)
+
+    def test_braking_pairs_use_the_road_and_wrap_at_the_line(self):
+        def turn(at, direction, degrees=90):
+            return dict(at=at, dir=direction, deg=degrees, r=40, type="single", flat=False, v=96)
+
+        def brake(at, speed):
+            return dict(at=at, len=4, v0=speed, v1=96, climb=-.05)
+
+        m = dict(corners=[turn(5, 1), turn(30, -1), turn(48, -1), turn(91, 1, 15), turn(95, -1)],
+                 zones=[brake(26, 240), brake(28, 230), brake(44, 140), brake(91, 255)],
+                 trace=dict(v=np.full(100, 25.), mean=5., k=np.sin(np.arange(100) / 10.) / 40, slope=np.zeros(100)))
+        pairs = Q.braking_pairs(m)
+        self.assertEqual(len(pairs), 2)   # one anchor per turn, ignore the lift and the small kink
+        self.assertEqual(pairs[-1][0][:2], (-1, 1))
+        self.assertAlmostEqual(pairs[-1][1], 2.)  # 50 m across the line
+        self.assertEqual(Q.repetition(pairs, pairs[::-1]), (1., 1.))
+        self.assertEqual(Q.repetition(pairs, [pairs[0]])[0], .5)
+        self.assertEqual(Q.repetition(pairs, []), (0., 0.))
+        kind, gap, trace = pairs[-1]
+        self.assertEqual(Q.repetition([(kind, gap * 2, trace)], pairs), (0., 1.))
+        m["corners"][0]["dir"] *= -1
+        self.assertEqual(Q.repetition(Q.braking_pairs(m), pairs), (.5, 1.))
+        m["corners"][0]["dir"] *= -1
+        m["trace"]["slope"] += .08
+        repeated, match = Q.repetition(Q.braking_pairs(m), pairs)
+        self.assertEqual(repeated, 1.)
+        self.assertLess(match, 1.)
+
+    def test_only_a_close_alternative_can_earn_a_sequence_credit(self):
+        def row(name, total, repeat, points=85, passing=2, pairs=4, trace=.4, similar=False):
+            return dict(name=name, total=total, points=points, passing=passing,
+                        repetition=repeat, pairs=pairs, traceMatch=trace, similar=similar)
+
+        best = row("familiar", 83, .75, trace=.8)
+        change = row("different", 82, .40)
+        rows = [best, change, row("weaker", 82.9, 0, points=82.9),
+                row("lost pass", 82.8, .0, passing=1), row("unknown", 82.7, 0, pairs=1),
+                row("same driving trace", 82.6, .2, trace=.8), row("repeated map", 82.5, .1, similar=True)]
+        Q.credit_variety(rows)
+        self.assertEqual(max(rows, key=lambda r: r["total"])["name"], "different")
+        self.assertEqual(change["sequenceCredit"], 3.)
+        self.assertEqual([r["sequenceCredit"] for r in rows if r is not change], [0.] * 6)
 
 
 if __name__ == "__main__":
