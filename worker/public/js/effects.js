@@ -16,6 +16,7 @@
 //     around the camera when wetness > 0.45.
 import * as THREE from "../vendor/three.module.js";
 import { roadContact, travelSlip } from "./wheel-contact.js";
+import { TirePickup } from "./surface-geometry.js";
 import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
 import { HUB_F, HUB_R, TAIL_LAMP, TAILPIPE, WING_TIP } from "./car-size.js";
 
@@ -1622,7 +1623,7 @@ function buildExhaustPlumeGeo(baseR, bulgeR, tipR, length, radialSegs, axialSegs
 const _roadSpot = new THREE.Vector3(), _roadTurn = new THREE.Quaternion();
 
 export class RaceEffects {
-  constructor(scene) {
+  constructor(scene, track, road) {
     this.scene = scene;
     this.backfireGlow = 0;
     this.exhaustFlamePulse = 0;
@@ -2640,8 +2641,8 @@ export class RaceEffects {
     this._impactBudget = IMPACT_CAP;
     this._radSideToggle = 0;
     this._brakeHeat = [0, 0, 0, 0];
-    this._tireDirt = [0, 0, 0, 0];
-    this._tireMarbles = [0, 0, 0, 0];
+    this.pickup = new TirePickup(track, road);
+    this._tireDirt = this.pickup.dirt;
     this._prevAxle = [NaN, NaN];
     this._kerbSparkCd = 0;
     this._prevGear = -1;
@@ -2658,6 +2659,11 @@ export class RaceEffects {
     this.reset();
   }
 
+  resetTires() {
+    this.pickup.reset();
+    this._marbleAcc.fill(0);
+  }
+
   reset() {
     // Keep storage allocated. The draw range hides old laps until each
     // slot has been rewritten, even when seeking backwards in a replay.
@@ -2666,6 +2672,7 @@ export class RaceEffects {
     this._skidMesh.visible = false;
     for (const attr of Object.values(this._skidGeo.attributes)) attr.clearUpdateRanges();
 
+    this.resetTires();
     for (let i = 0; i < 4; i++) {
       this._hasPrevPatch[i] = false;
       this._hasPrevSmokePatch[i] = false;
@@ -2673,11 +2680,8 @@ export class RaceEffects {
       this._skidV[i] = 0;
       this._emitAcc[i] = 0;
       this._pebbleAcc[i] = 0;
-      this._marbleAcc[i] = 0;
       this._brakeHeat[i] = this._brakeGlow[i] = 0;
       this._trailLeft[i] = 0;
-      this._tireDirt[i] = 0;
-      this._tireMarbles[i] = 0;
       this._brakeDustAcc[i] = 0;
     }
     this._prevBrake = 0;
@@ -5430,14 +5434,13 @@ export class RaceEffects {
     gear = 1,
     offTrack = false,
     wetness = 0,
-    latOffset = 0,
-    trackHalfWidth = 6.0,
     sim = null,
     tireLoads = null,
     partFlags = 0,
     frozen = false,
     worldDtSec = null,
     onPit = null,
+    recordedPickup = null,
   }) {
     // Pause heat and particles with the replay, including in photo mode.
     // The live pre-start scene still has falling rain.
@@ -5637,17 +5640,10 @@ export class RaceEffects {
 
     // ---- Per-wheel brake thermal glow, feathered skidmarks, kerb sparks & volumetric plumes
     let maxLatSlip = 0;
-    const effLatOffset = Number.isFinite(latOffset) && latOffset !== 0
-      ? latOffset
-      : (Number.isFinite(state?.latOffset) ? state.latOffset : 0);
-    const effTrackHalfW = Number.isFinite(trackHalfWidth) && trackHalfWidth > 1.0 ? trackHalfWidth : 6.0;
-    const offLineDist = Math.abs(effLatOffset);
-    // Require real racing speed (>95 km/h) & genuine off-groove lateral offset so P4 standing-start grid launches stay spotless
-    const marblesThresh = Math.max(2.9, effTrackHalfW * 0.44);
-    const onMarblesZone = !offTrack && wetness < 0.35 && speed > 26.5 && offLineDist > marblesThresh;
-    const offLineFrac = onMarblesZone
-      ? Math.min(1.0, (offLineDist - marblesThresh) / Math.max(0.8, effTrackHalfW - marblesThresh))
-      : 0;
+    // The 50 ms particle budget is independent of time spent on a
+    // surface. Match the live clock's 250 ms bound through a hitch.
+    const elapsed = frozen ? 0 : Math.min(.25, Math.max(0, dtSec || 0) * (sim?.rate ?? 1));
+    this.pickup.begin(state, elapsed, wetness, onPit, recordedPickup);
 
     const brakeStomp = !frozen && (brake - this._prevBrake) > 0.25 && speed > 6.5;
     for (let i = 0; i < 4; i++) {
@@ -5673,21 +5669,9 @@ export class RaceEffects {
 
       const load = tireLoads?.[i] ?? w.load;
       const loaded = roadContact(w, i, load, partFlags) && (Number.isFinite(load) || w.compression > .005);
-      // Per-wheel off-track ochre/grass tire grime accumulation & ~2.5s tarmac scrub-off
-      if (!frozen && dt > 0) {
-        if (offTrack && loaded && speed > 2) {
-          const dirtGain = (1.35 + 0.95 * Math.min(1, speed / 18)) * dt;
-          this._tireDirt[i] = Math.min(1, this._tireDirt[i] + dirtGain);
-        } else if (!offTrack && loaded && speed > 4) {
-          const slipScrub = Math.hypot(Math.abs(w.slipAngle) * 1.15, Math.abs(w.slipRatio));
-          const spdFactor = 0.55 + 0.45 * Math.min(1, (speed - 4) / 26);
-          const scrubRate = (0.40 * spdFactor + Math.min(0.25, slipScrub * 0.45)) * (1 + wetness * 0.35);
-          this._tireDirt[i] = Math.max(0, this._tireDirt[i] - scrubRate * dt);
-        }
-      }
-      wheelMeshes[i]?.userData?.setTireDirt?.(this._tireDirt[i]);
-
       if (frozen) {
+        wheelMeshes[i]?.userData?.setTireDirt?.(this._tireDirt[i]);
+        wheelMeshes[i]?.userData?.setTireMarbles?.(this.pickup.tread[i]);
         this._hasPrevPatch[i] = false;
         this._hasPrevSmokePatch[i] = false;
         continue;
@@ -5703,10 +5687,16 @@ export class RaceEffects {
       // Ground contact patch just above asphalt
       this._patch.set(w.pos[0], w.pos[1], w.pos[2]).addScaledVector(this._up, -(WHEEL_RADIUS - 0.016));
 
-      // What this wheel stands on: a car half off the road tears up soil with two wheels, not four. Outside the
-      // road only counts as soil when the car is not on the pit apron, which is paved.
-      const edge = this._roadEdge ? this._roadEdge(this._patch.x, this._patch.z) : null;
-      const soft = edge === null ? offTrack : (offTrack || (onPit === false && edge < 4)) && edge > (offTrack ? 0.15 : 1.0);
+      // Use one contact for the tread, grime, ruts and spray. Recover
+      // the old edge estimate only when wheel geometry isn't available.
+      const map = this.pickup.coverage;
+      const edge = !map && !onPit && this._roadEdge ? this._roadEdge(this._patch.x, this._patch.z) : null;
+      const fallback = edge === null ? offTrack : (offTrack || (onPit === false && edge < 4)) && edge > (offTrack ? 0.15 : 1.0);
+      const surface = loaded && !onPit && (!map || map[i] || this.pickup.map.off[i])
+        ? w.surface ?? sim?.tireSurface?.(i) : null;
+      const offLineFrac = this.pickup.contact(i, loaded, slipMag, surface, fallback);
+      const soft = this.pickup.soil[i] > 0;
+      wheelMeshes[i]?.userData?.setTireDirt?.(this._tireDirt[i]);
 
       // ---- Feathered crisp deep-charcoal skidmarks / deep gravel-trap furrow rut
       // (Normal wet driving leaves ZERO chalky barcode ribbons; track.js apexWakeClear handles physical puddle clearing!)
@@ -5780,9 +5770,8 @@ export class RaceEffects {
       }
 
       // ---- Off-line dark vulcanized rubber marbles / clag kick-up & dynamic tread clag pickup (reuses _pebblePool, zero allocs!)
-      if (onMarblesZone && loaded) {
-        this._tireMarbles[i] = Math.min(1.0, this._tireMarbles[i] + (0.52 + 0.46 * offLineFrac) * dt);
-        this._marbleAcc[i] += dt;
+      if (offLineFrac > 0) {
+        this._marbleAcc[i] += dt * offLineFrac;
         const isRearM = i >= 2;
         const mIntv = isRearM ? 0.020 : (0.036 - 0.012 * offLineFrac);
         if (this._marbleAcc[i] >= mIntv) {
@@ -5806,11 +5795,8 @@ export class RaceEffects {
             this._spawnPebble(this._spawnPos, this._spawnVel, groundY, clagHex, 0.90 + Math.random() * 0.75);
           }
         }
-      } else if (!frozen && dt > 0 && loaded && speed > 4) {
-        const cleanRate = (0.26 + Math.min(0.32, slipMag * 0.55)) * (1.0 + wetness * 0.5);
-        this._tireMarbles[i] = Math.max(0.0, this._tireMarbles[i] - cleanRate * dt);
       }
-      wheelMeshes[i]?.userData?.setTireMarbles?.(this._tireMarbles[i]);
+      wheelMeshes[i]?.userData?.setTireMarbles?.(this.pickup.tread[i]);
 
       // ---- Flying 3D gravel pebbles kicked up off tires when off-track (heavy on rear slicks)
       if (gravelFurrow) {

@@ -832,8 +832,14 @@ export class TiresRoadSynth {
     this.kerbEdgeR = new SVF(sr, 1420, 1.45);
 
     // 4. OFF-LINE RUBBER MARBLES (burst-clustered hollow carbon-floor & sidepod clag pings!)
-    this.marblePhL = 0;
-    this.marblePhR = 0.41;
+    // A brief crossing can cover several metres before a second strike.
+    // Start partway through the first interval after a genuinely clean
+    // stretch. A single rough sample must not restart a burst. Keep the
+    // timing RNG separate so strikes never change tyre or wind noise.
+    this.rubberL = new FastRng(0x48f9541b);
+    this.rubberR = new FastRng(0x9d23b70e);
+    this.marbleQuiet = 1;
+    this.marblePhL = this.marblePhR = 0;
     this.marbleEnvL = 0;
     this.marbleEnvR = 0;
     this.marbleBurstLeftL = 0;
@@ -1112,7 +1118,9 @@ export class TiresRoadSynth {
         dcFR = get(p?.dCompFR, i, 0, -6, 6);
         dcRL = get(p?.dCompRL, i, 0, -6, 6);
         dcRR = get(p?.dCompRR, i, 0, -6, 6);
-        mblIn = get(p?.marble, i, 0, 0, 1);
+        // Match Runoff's pickup gate, including older clips with only
+        // a chassis-level estimate. Existing impacts ring down below.
+        mblIn = speed > 26.5 && wetIn < .35 ? get(p?.marble, i, 0, 0, 1) : 0;
         marblePan = get(p?.marblePan, i, 0, -1, 1);
         brkIn = get(p?.brake, i, 0, 0, 1);
         draftIn = get(p?.draft, i, 0, 0, 1);
@@ -1311,14 +1319,17 @@ export class TiresRoadSynth {
         this.hydroSprayL.tune(clamp(2200 + 1750 * spNorm, 2200, 4200), 0.88);
         this.hydroSprayR.tune(clamp(2340 + 1820 * spNorm, 2200, 4200), 0.88);
 
-        // Output voicing: cockpit carbon-monocoque stays super warm (<4% >2 kHz dry hiss!),
-        // chase stays muscular & silky (no surf hiss!), opening smoothly ONLY when active marbles (>18 m/s)/gravel/rain/kerbs hit!
-        const mblActiveGain = mbl * fade(sp, 18, 22);
-        const kerbActiveGain = Math.max(kerbL, kerbR);
-        const hiDetail = clamp(Math.max(wet * 0.52, this.stonesL, this.stonesR, off * 0.25, mblActiveGain * 0.86, kerbActiveGain * 0.34), 0, 1);
-        const roadCut = (5600 * Math.pow(1280 / 5600, cock)) * (1 + 3.2 * hiDetail * cock + 0.55 * hiDetail * (1 - cock));
-        this.roadOutL.tune(clamp(roadCut, 1180, 11500), 0.707);
-        this.roadOutR.tune(clamp(roadCut, 1180, 11500), 0.707);
+        // Open the road filter only on the side with fresh rubber.
+        // Brightening a louder gravel bed across the car can put the
+        // strongest change in timbre on the opposite side of a split.
+        const detail = Math.max(wet * .52, this.stonesL, this.stonesR, off * .25, Math.max(kerbL, kerbR) * .34);
+        const rubber = mbl * .86 * fade(sp, 18, 22);
+        const dryCut = 5600 * Math.pow(1280 / 5600, cock);
+        const depth = 3.2 * cock + .55 * (1 - cock);
+        const hiL = Math.max(detail, rubber * (1 - Math.max(0, marblePan)));
+        const hiR = Math.max(detail, rubber * (1 + Math.min(0, marblePan)));
+        this.roadOutL.tune(clamp(dryCut * (1 + depth * hiL), 1180, 11500), .707);
+        this.roadOutR.tune(clamp(dryCut * (1 + depth * hiR), 1180, 11500), .707);
         const tireCut = 4800 * Math.pow(4150 / 4800, cock);
         this.tireOutL.tune(tireCut, 0.707);
         this.tireOutR.tune(tireCut, 0.707);
@@ -1594,52 +1605,67 @@ export class TiresRoadSynth {
       // ---------------------------------------------------------------------
       // 4. Off-line rubber hitting the floor on the side that picked it up
       // ---------------------------------------------------------------------
-      const marbleActive = mbl > 0.12 && sp > 18 && off < 0.35;
+      const marbleActive = mbl > 0.12 && mblIn > 0 && sp > 18;
       if (marbleActive) {
+        if (this.marbleQuiet > .35) {
+          // Offset the two sides by part of a revolution without
+          // favouring the inside of a particular bend.
+          const firstLeft = this.rubberL.rand01() < .5;
+          this.marblePhL = (firstLeft ? .87 : .78) + .07 * this.rubberL.rand01();
+          this.marblePhR = (firstLeft ? .78 : .87) + .07 * this.rubberR.rand01();
+        }
+        this.marbleQuiet = 0;
+        // The mixer's pan identifies which side picked up rubber. Only
+        // silence a side when both patches are off, even on a diagonal.
+        const left = marblePan < 1 && (known ? sfFL < .35 || sfRL < .35 : offIn < .35);
+        const right = marblePan > -1 && (known ? sfFR < .35 || sfRR < .35 : offIn < .35);
         const mBurstRate = clamp((mbl - 0.10) * (2.8 + (sp - 16) * 0.16), 0, 8);
-        this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
-        this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
+        if (left) this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
+        else this.marbleBurstLeftL = this.marbleSubTimerL = 0;
+        if (right) this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
+        else this.marbleBurstLeftR = this.marbleSubTimerR = 0;
         if (this.marblePhL >= 1) {
-          this.marblePhL -= 0.42 + 1.16 * this.rngL.rand01();
-          const sz = this.rngL.rand01();
+          this.marblePhL -= 0.42 + 1.16 * this.rubberL.rand01();
+          const sz = this.rubberL.rand01();
           this.marbleEnvL = Math.max(this.marbleEnvL, 0.46 + 0.54 * sz * sz);
-          this.marbleHiL.tune(2450 + 3100 * this.rngL.rand01(), 1.45 + 0.95 * this.rngL.rand01());
-          this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 1.2 + .7 * this.rngL.rand01());
-          this.marbleBurstLeftL = (this.rngL.rand01() * 3) | 0;
-          this.marbleSubTimerL = 0.009 + 0.015 * this.rngL.rand01();
+          this.marbleHiL.tune(2450 + 3100 * this.rubberL.rand01(), 1.45 + 0.95 * this.rubberL.rand01());
+          this.marbleMidL.tune(820 + 980 * this.rubberL.rand01(), 1.2 + .7 * this.rubberL.rand01());
+          this.marbleBurstLeftL = (this.rubberL.rand01() * 3) | 0;
+          this.marbleSubTimerL = 0.009 + 0.015 * this.rubberL.rand01();
         }
         if (this.marbleBurstLeftL > 0) {
           this.marbleSubTimerL -= this.invRate;
           if (this.marbleSubTimerL <= 0) {
             this.marbleBurstLeftL--;
-            const sz = this.rngL.rand01();
+            const sz = this.rubberL.rand01();
             this.marbleEnvL = Math.max(this.marbleEnvL, 0.38 + 0.62 * sz * sz);
-            this.marbleHiL.tune(2450 + 3100 * this.rngL.rand01(), 1.45 + 0.95 * this.rngL.rand01());
-            this.marbleMidL.tune(820 + 980 * this.rngL.rand01(), 1.2 + .7 * this.rngL.rand01());
-            this.marbleSubTimerL = this.marbleBurstLeftL > 0 ? (0.009 + 0.015 * this.rngL.rand01()) : 0;
+            this.marbleHiL.tune(2450 + 3100 * this.rubberL.rand01(), 1.45 + 0.95 * this.rubberL.rand01());
+            this.marbleMidL.tune(820 + 980 * this.rubberL.rand01(), 1.2 + .7 * this.rubberL.rand01());
+            this.marbleSubTimerL = this.marbleBurstLeftL > 0 ? (0.009 + 0.015 * this.rubberL.rand01()) : 0;
           }
         }
         if (this.marblePhR >= 1) {
-          this.marblePhR -= 0.42 + 1.16 * this.rngR.rand01();
-          const sz = this.rngR.rand01();
+          this.marblePhR -= 0.42 + 1.16 * this.rubberR.rand01();
+          const sz = this.rubberR.rand01();
           this.marbleEnvR = Math.max(this.marbleEnvR, 0.46 + 0.54 * sz * sz);
-          this.marbleHiR.tune(2450 + 3100 * this.rngR.rand01(), 1.45 + 0.95 * this.rngR.rand01());
-          this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 1.2 + .7 * this.rngR.rand01());
-          this.marbleBurstLeftR = (this.rngR.rand01() * 3) | 0;
-          this.marbleSubTimerR = 0.009 + 0.015 * this.rngR.rand01();
+          this.marbleHiR.tune(2450 + 3100 * this.rubberR.rand01(), 1.45 + 0.95 * this.rubberR.rand01());
+          this.marbleMidR.tune(820 + 980 * this.rubberR.rand01(), 1.2 + .7 * this.rubberR.rand01());
+          this.marbleBurstLeftR = (this.rubberR.rand01() * 3) | 0;
+          this.marbleSubTimerR = 0.009 + 0.015 * this.rubberR.rand01();
         }
         if (this.marbleBurstLeftR > 0) {
           this.marbleSubTimerR -= this.invRate;
           if (this.marbleSubTimerR <= 0) {
             this.marbleBurstLeftR--;
-            const sz = this.rngR.rand01();
+            const sz = this.rubberR.rand01();
             this.marbleEnvR = Math.max(this.marbleEnvR, 0.38 + 0.62 * sz * sz);
-            this.marbleHiR.tune(2450 + 3100 * this.rngR.rand01(), 1.45 + 0.95 * this.rngR.rand01());
-            this.marbleMidR.tune(820 + 980 * this.rngR.rand01(), 1.2 + .7 * this.rngR.rand01());
-            this.marbleSubTimerR = this.marbleBurstLeftR > 0 ? (0.009 + 0.015 * this.rngR.rand01()) : 0;
+            this.marbleHiR.tune(2450 + 3100 * this.rubberR.rand01(), 1.45 + 0.95 * this.rubberR.rand01());
+            this.marbleMidR.tune(820 + 980 * this.rubberR.rand01(), 1.2 + .7 * this.rubberR.rand01());
+            this.marbleSubTimerR = this.marbleBurstLeftR > 0 ? (0.009 + 0.015 * this.rubberR.rand01()) : 0;
           }
         }
       } else {
+        this.marbleQuiet += this.invRate;
         this.marbleBurstLeftL = 0;
         this.marbleBurstLeftR = 0;
         this.marbleSubTimerL = 0;

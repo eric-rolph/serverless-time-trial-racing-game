@@ -54,13 +54,31 @@ try {
     });
     await page.waitForFunction(() => document.getElementById("bestVal").textContent === "1:01.234" &&
       document.getElementById("lastVal").textContent === "1:02.500");
+    const radii = () => page.evaluate(() => {
+      const { car, scene } = window.__sttr;
+      return scene.children.filter(obj => obj.userData?.setTireDirt)
+        .map(obj => obj.position.distanceTo(car.position));
+    });
+    const checkHubs = async () => {
+      const hubs = await radii();
+      assert.equal(hubs.length, 4);
+      assert.ok(hubs.every(r => r > 1.3 && r < 2.1), "hub detached from car");
+    };
+    await checkHubs();
+    await shot("race-grid");
     const result = await page.evaluate(() => {
       const game = window.__sttr;
       const race = game.aiRace, rec = game.raceReplay;
-      const { pos, quat, camera } = game.info();
+      // Raw grid snapshots have no hub positions until the first step.
+      // Use the same body and wheel pose for every synthetic frame.
+      const { camera } = game.info();
+      game.sim.step(0, 0, 0, 0);
+      const state = structuredClone(game.sim.state()), { pos, quat } = state;
       const p = { pos: [...pos], quat: [...quat], speed: 35, steer: 0.4, gear: 3, rpm: 5600, flags: 34 };
       const base = p.pos[0];
-      const state = game.sim.state(), wheelX = state.wheels.map(w => w.pos[0]);
+      const pickup = { tread: [.2, .4, .6, .8], dirt: [.8, .6, .4, .2] };
+      const fresh = { tread: [0, 0, 0, 0], dirt: [0, 0, 0, 0] };
+      const wheelX = state.wheels.map(w => w.pos[0]);
       const input = { throttle: 0, brake: 26214 };
       const rival = race.cars[0];
       rival.gear = 4;
@@ -80,6 +98,10 @@ try {
           pos: race.cars[0].pos, normal: [0, 1, 0] });
         p.pos[0] = base + (tick > 30 * 120 ? 4 : Math.sin(tick / 30));
         p.gear = tick >= 480 && tick < 500 ? 0 : 3;
+        // A tyre change at the marked frame. The replacement set must stay
+        // clean even when the archive is played at a different rate.
+        p.pickup = tick < 480 ? pickup : fresh;
+        p.compound = tick < 480 ? "H" : "M";
         state.wheels.forEach((w, i) => {
           w.pos[0] = wheelX[i] + p.pos[0] - base;
           w.steer = [.11, .14, 0, 0][i];
@@ -99,6 +121,14 @@ try {
     assert.match(await $("watchRaceReplay").innerText(), /Watch last /);
     await buttons.first().scrollIntoViewIfNeeded();
     await shot("race-decisions");
+    await page.evaluate(() => {
+      const wheels = window.__sttr.scene.children.filter(obj => obj.userData?.setTireDirt);
+      window.rings = [];
+      wheels.forEach(({ userData }, i) => {
+        const set = userData.setCompound;
+        userData.setCompound = compound => { window.rings[i] = compound; set(compound); };
+      });
+    });
     await buttons.first().tap();
     await $("reviewIncident").tap();
     await page.waitForFunction(() => document.getElementById("playhead").textContent.includes("08.0"));
@@ -114,14 +144,38 @@ try {
     await gear("R");
     await pedal("braking", .4);
     await pedal("gas", 0);
+    const treadAt = async used => {
+      await page.waitForFunction(dirty => {
+        const { tread, dirt } = window.__sttr.effects.pickup;
+        return window.rings.length === 4 && window.rings.every(c => c === (dirty ? "hard" : "medium")) &&
+          tread.every((v, i) => Math.abs(v - (dirty ? (i + 1) / 5 : 0)) < .001 &&
+          Math.abs(dirt[i] - (dirty ? (4 - i) / 5 : 0)) < .001);
+      }, used);
+    };
+    await treadAt(false);
     await $("stepBack").tap();
     await gear("3");
+    await treadAt(true);
+    await shot("race-used-tyres");
+    await checkHubs();
     await $("stepFwd").tap();
     await gear("R");
+    await treadAt(false);
     assert.equal(await $("playRecording").getAttribute("aria-label"), "Play replay");
     const x = await page.evaluate(() => window.__sttr.car.position.x);
     assert.ok(Math.abs(x - result.base - Math.sin(16)) < 0.02, "wrong archived car position");
     await shot("race-decision-paused");
+    await $("reviewRate").selectOption("2");
+    await $("replaySeek").evaluate(e => {
+      e.value = "215";
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await treadAt(true);
+    await $("playRecording").tap();
+    await page.waitForFunction(() => Number(document.getElementById("replaySeek").value) > 246);
+    await treadAt(false);
+    await $("reviewIncident").tap();
+    await gear("R");
     // The selected player cameras use the actual eye rig in the full model.
     await page.evaluate(() => {
       const ud = window.__sttr.car.userData, place = ud.placeCockpitEye;
@@ -172,6 +226,7 @@ try {
     }
     await $("leaveReview").tap();
     assert.ok(await buttons.first().evaluate(e => e === document.activeElement));
+    assert.deepEqual(await page.evaluate(() => window.rings), Array(4).fill("soft"));
     await buttons.nth(1).tap();
     await $("reviewIncident").tap();
     assert.equal(await $("reviewIncident").textContent(), "Incident 0:32");
@@ -195,7 +250,7 @@ try {
     assert.equal(await $("gridBest").textContent(), personal);
     assert.notEqual(personal, "1:01.234");
     assert.deepEqual(errors, []);
-    console.log("Passed early incident review, reverse shift, both pedal traces, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
+    console.log("Passed early incident review, reverse shift, archived tread at 2x and on rewind, both pedal traces, archived pose, transport, touch layouts, player eyes, rival focus, tail and exit.");
   } catch (error) {
     await shot("race-review-failed");
     console.error(errors, await page.evaluate(() => ({ state: window.__sttr?.info(), message: document.getElementById("playhead").textContent })));

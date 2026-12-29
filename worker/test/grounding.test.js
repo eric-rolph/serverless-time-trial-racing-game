@@ -2460,9 +2460,21 @@ describe("Full-world trackside colliders, destructible world, 6-DOF debris & dam
         slipRatio: 0,
       })),
     };
-    for (let f = 0; f < 60; f++) {
-      fx.update({ state: offTrackState, carGroup: car, wheelMeshes: [], camera: cam, dtSec: 1 / 60, offTrack: true });
+    // The destruction manager supplied a road-edge sampler. The chassis
+    // flag alone must not coat four tyres still on the grid.
+    const crossing = () => fx.update({ state: offTrackState, carGroup: car, wheelMeshes: [],
+      camera: cam, dtSec: 1 / 60, offTrack: true });
+    crossing();
+    expect(Array.from(fx._tireDirt)).toEqual([0, 0, 0, 0]);
+    const [tx, , tz] = track.tangent[0];
+    const offset = (track.width[0] * .5 + 3) / Math.hypot(tx, tz);
+    for (const { pos } of offTrackState.wheels) {
+      pos[0] += tz * offset;
+      pos[2] -= tx * offset;
+      pos[1] = ambGroup.userData.sampleGroundHeight(pos[0], pos[2]) + .33;
+      expect(fx._roadEdge(pos[0], pos[2])).toBeGreaterThan(.15);
     }
+    for (let f = 0; f < 60; f++) crossing();
     for (let i = 0; i < 4; i++) {
       expect(fx._tireDirt[i]).toBeGreaterThanOrEqual(0.75);
     }

@@ -8,7 +8,15 @@ The [geometry sampler](../worker/public/js/surface-geometry.js) projects each hu
 
 The first strip past the white line is still paved. A tyre can touch the visible verge before reaching the simulation's 1.35 m grip boundary. The sampler follows the painted apron, raised kerb, cobbles, soil border and gravel triangles, including their edge fades. It cannot change grip, forces, race limits or timing. Older replays can reconstruct hubs from the chassis pose. Their suspension and load are estimates when telemetry is missing.
 
-A tyre briefly lifted by a kerb goes quiet and can resume at the same point in the recording. A landing needs a measured interval off the ground followed by load. Steady motion through a material continues without replaying its entry hit. Changing tracks or seeking clears moving voices, hit history and rubber pickup.
+A tyre briefly lifted by a kerb goes quiet and can resume at the same point in the recording. A landing needs a measured interval off the ground followed by load. Steady motion through a material continues without replaying its entry hit. Changing tracks or seeking clears moving voices, hit history and the audio mixer’s short pickup envelope.
+
+## Loose rubber in a local race
+
+The player’s four tread textures accumulate dirt and loose rubber independently. The same signed racing line and loaded contact drive fresh rubber, spray and floor sounds. Fresh rubber needs a speed above 26.5 m/s, less than 35% wetness and a tyre on the asphalt away from the groove. Rubber already on the tread wears away over distance. A wheel in the air or missing from the car cannot collect or shed it. These deposits are visual and acoustic. They do not change grip or simulate graining.
+
+A tyre on a raised kerb can extend into the region where the road map predicts soil. The recorded wheel material takes precedence there. A local race saves two 8-bit amounts per hub and packs four material codes into the existing motion flag. That costs 28,800 extra bytes in the two-minute player ring or 52,096 bytes with eight full incident windows. The shared lap and network formats are unchanged. A replay holds the previous set and sidewall colour until the first captured frame with replacement tyres. Ending review restores the live tyres.
+
+To reproduce, run the surface, audio and local race motion tests under `worker` and use `node tools/race-review-check.mjs` in the GPU queue. The latter starts local practice, records a synthetic tyre change on an actual grid, rolls the history past it, then checks rewind, pause, double speed, sidewall changes and exit. The wrong-side audio check compares identical worklet inputs with and without rubber while two wheels are in grass. It measures the change in the road channel. Engine, radio and opponent masking still need separate listening tests.
 
 ## Pack the approved effects
 

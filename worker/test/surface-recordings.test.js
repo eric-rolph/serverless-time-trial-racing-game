@@ -4,7 +4,10 @@ import { EngineAudio } from "../public/js/audio.js";
 import { wheelSurfaces } from "../public/js/acoustics.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
 import { SURFACES } from "../public/js/surface-catalog.js";
-import { basin, Runoff } from "../public/js/surface-geometry.js";
+import { basin, Runoff, TirePickup } from "../public/js/surface-geometry.js";
+import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
+import { roadContact } from "../public/js/wheel-contact.js";
+import { driverWheelIndices } from "../public/js/telemetry.js";
 
 const wheels = () => Array.from({ length: 4 }, () => ({ slipAngle: 0, slipRatio: 0 }));
 const straight = () => {
@@ -116,6 +119,167 @@ describe("ground at the four contact patches", () => {
     expect([...map.rubber]).toEqual([1,.5,0,0]);
     sample(t,car(6.2,0,-6.2,-1.5),map);
     expect([...map.rubber]).toEqual([0,0,0,0]);
+  });
+
+  it("keeps both tracks clean in a signed groove, then dirties only the outer pair in either direction", () => {
+    for (const side of [-1,1]) for (const dir of [-1,1]) for (const first of [-1,1]) {
+      const t = straight(), lineOff = new Float32Array(64).fill(4 * side);
+      const pickup = new TirePickup(t, { lineOff });
+      const {g} = rig({ runoff: { lineOff } });
+      const s = { speed: 35, tick: 0, pos: [4*side,.35,24], quat: dir > 0 ? [0,0,0,1] : [0,1,0,0],
+        wheels: wheels().map((w,i) => ({ ...w, load: 1, pos: [
+          4*side + first*dir*(i%2 ? -HUB_X : HUB_X), .35, 24 + dir*(i < 2 ? HUB_F : HUB_R),
+        ] })) };
+      const step = () => {
+        s.tick += 20;
+        sample(t,s,g.map);
+        pickup.begin(s,.05,0,false);
+        expect([...pickup.coverage]).toEqual([...g.map.rubber]);
+        const fresh = s.wheels.map((_,i) => pickup.contact(i,true,0));
+        g.marbles(driverWheelIndices(s),35,0,.05);
+        return fresh;
+      };
+      for (let i=0; i<10; i++) expect(step()).toEqual([0,0,0,0]);
+      expect([...pickup.tread]).toEqual([0,0,0,0]);
+      expect(pickup.body).toBe(0);
+      expect([...g.pickup]).toEqual([0,0,0,0]);
+      lineOff.fill(2.5 * side);
+      s.pos[0] += .62*side;
+      for (const w of s.wheels) w.pos[0] += .62*side;
+      const fresh = step();
+      const dirty = first*dir === side ? [true,false,true,false] : [false,true,false,true];
+      expect(fresh.map(Boolean)).toEqual(dirty);
+      expect([...pickup.tread].map(Boolean)).toEqual(dirty);
+      expect(pickup.body).toBeCloseTo(.46,5);
+      expect(g.balance).toBe(-side*dir);
+    }
+  });
+
+  it("keeps genuine tread deposits through a lift, then scrubs individual tyres over clean asphalt", () => {
+    const t = straight(), pickup = new TirePickup(t);
+    const s = { ...car(5.5,5.5,5.5,5.5), speed: 35 };
+    const step = (dt=.05,wet=0,pit=false,flags=0,materials=[]) => {
+      pickup.begin(s,dt,wet,pit);
+      return s.wheels.map((w,i) => pickup.contact(i,roadContact(w,i,w.load,flags),0,materials[i]));
+    };
+    for (const w of s.wheels) w.load = 1;
+    for (let i=0; i<10; i++) step();
+    const dirty = pickup.tread[0];
+    expect(dirty).toBeCloseTo(.49,5);
+    expect(pickup.body).toBe(1);
+    s.wheels[0].load = 0;
+    s.wheels[1].contact = false;
+    s.wheels[2].detached = true;
+    expect(step(.05,0,false,1<<13)).toEqual([0,0,0,0]);
+    expect([...pickup.tread]).toEqual([dirty,dirty,dirty,dirty]);
+    expect(pickup.body).toBe(0);
+    s.wheels = car(0,5.5,5.5,5.5).wheels;
+    for (const w of s.wheels) w.load = 1;
+    expect(step(.05,0,false,0,[0,1,2,null])).toEqual([0,0,0,1]);
+    expect(pickup.body).toBe(.25);
+    expect(pickup.tread[0]).toBeCloseTo(dirty-.013,5);
+    expect(pickup.tread[3]).toBeGreaterThan(dirty);
+    const before = [...pickup.tread];
+    expect(step(0)).toEqual([0,0,0,0]);
+    expect([...pickup.tread]).toEqual(before);
+    expect(step(.05,.35)).toEqual([0,0,0,0]);
+    expect(step(.05,0,true)).toEqual([0,0,0,0]);
+    s.speed = 26.5;
+    expect(step()).toEqual([0,0,0,0]);
+    pickup.reset();
+    expect([...pickup.tread]).toEqual([0,0,0,0]);
+  });
+
+  it("rejects kerb footprints, runoff, missing hubs and wet road in both maps", () => {
+    const t = straight(), map = new Runoff(), pickup = new TirePickup(t);
+    t.painted.fill(1);
+    const s = { ...car(5.9,-5.9,6.8,-5.5), speed: 40 };
+    for (const wet of [0,.35,1]) {
+      sample(t,s,map,wet);
+      pickup.begin(s,.05,wet,false);
+      expect([...map.rubber]).toEqual([0,0,0,wet ? 0 : 1]);
+      expect(pickup.contact(3,true,0)).toBe(wet ? 0 : 1);
+    }
+    s.pos[0] = -5.5;
+    delete s.wheels[3].pos;
+    sample(t,s,map);
+    expect(map.rubber[3]).toBe(0);
+  });
+
+  it("collects soil outside and rubber inside the same road edge, regardless of the chassis flag", () => {
+    for (const side of [-1,1]) for (const offset of [5.95,6.60]) {
+      const t = straight(), p = new TirePickup(t), {g} = rig();
+      const x = side*offset;
+      const s = { ...car(x+HUB_X,x-HUB_X,x+HUB_X,x-HUB_X), pos: [x,.35,24], speed: 35 };
+      sample(t,s,g.map);
+      g.off.set(g.map.off);
+      const outer = side > 0 ? [1,0,1,0] : [0,1,0,1];
+      const density = offset === 6.60 ? 1 : (5.11-3)/2.4;
+      for (let tick=0; tick<10; tick++) {
+        p.begin(s,.05,0,false);
+        for (let i=0; i<4; i++) p.contact(i,true,0,0,offset>6);
+        expect(g.marbles(null,35,0,.05)).toBeCloseTo(.47*density,5);
+      }
+      expect([...p.map.off]).toEqual(outer);
+      expect([...p.dirt]).toEqual(outer);
+      expect(g.balance).toBe(side);
+      expect(p.body).toBeCloseTo(density*.5,5);
+      for (let i=0; i<4; i++) expect(p.tread[i]).toBeCloseTo(outer[i] ? 0 : .49*density,5);
+    }
+  });
+
+  it("accumulates by elapsed time on a steady split surface through hitches and pauses", () => {
+    const x = 6.6;
+    const s = { ...car(x+HUB_X,x-HUB_X,x+HUB_X,x-HUB_X), pos: [x,.35,24], speed: 35 };
+    for (const intervals of [[.04], [.02, .08], [0, .1], [.25]]) {
+      const p = new TirePickup(straight());
+      const cycle = intervals.reduce((a,b) => a+b);
+      for (let n = 0; n < Math.round(1/cycle); n++) for (const dt of intervals) {
+        p.begin(s,dt,0,false);
+        for (let i=0; i<4; i++) p.contact(i,true,0,0);
+      }
+      expect([...p.dirt]).toEqual([1,0,1,0]);
+      for (let i=0; i<4; i++) expect(p.tread[i]).toBeCloseTo(i%2 ? .98 : 0,5);
+    }
+  });
+
+  it("shares the fresh rubber speed gate while still picking up dirt on a slow or wet verge", () => {
+    const t = straight(), p = new TirePickup(t), {g} = rig();
+    const s = { ...car(5.54,3.86,5.54,3.86), pos: [4.7,.35,24], speed: 22 };
+    for (const speed of [22,26.5,26.51]) {
+      s.speed = speed;
+      sample(t,s,g.map);
+      p.begin(s,.05,0,false);
+      expect(p.contact(0,true,0,0)).toBe(speed > 26.5 ? 1 : 0);
+      expect(g.marbles(null,speed,0,.05)).toBeCloseTo(speed > 26.5 ? .47 : 0,5);
+    }
+    s.wheels[0].pos[0] = 6.9;
+    s.speed = 9;
+    p.begin(s,.05,.8,false);
+    expect(p.contact(0,true,0,0)).toBe(0);
+    expect(p.dirt[0]).toBeGreaterThan(0);
+    const dirty = p.dirt[0];
+    p.begin(s,.05,.8,false);
+    p.contact(0,false,0,0);
+    expect(p.dirt[0]).toBe(dirty);
+    p.begin(s,.05,.8,true);
+    p.contact(0,true,0,2,true);
+    expect(p.dirt[0]).toBeLessThan(dirty);
+    p.reset();
+    expect([...p.dirt]).toEqual([0,0,0,0]);
+  });
+
+  it("prefers measured surfaces without a track and keeps cobbles clear of soil", () => {
+    const p = new TirePickup();
+    p.begin({speed: 15},.05,0,false);
+    for (const [i,surface] of [null,0,1,2].entries()) p.contact(i,true,0,surface,true);
+    expect([...p.soil]).toEqual([1,0,0,1]);
+    expect([...p.tread]).toEqual([0,0,0,0]);
+    const street = new TirePickup(straight(), {paveAt: () => -.5});
+    street.begin({ ...car(6.8,0,0,0),speed: 35 },.05,0,false);
+    street.contact(0,true,0,2,true);
+    expect(street.dirt[0]).toBe(0);
+    expect(street.tread[0]).toBe(0);
   });
 });
 
