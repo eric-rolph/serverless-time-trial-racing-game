@@ -828,7 +828,11 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     // Catch the trailing boot between its lift and the doctor's release,
     // including the few frames after the second palm takes the weight.
     const exitShot = s.shot.name === "over the side";
-    if (!sample && !wheelShot && !exitShot && s.shot.name !== "loaded") return;
+    // During the transfer one palm changes between two parts of the
+    // suit. Sampling every eighth frame counted just 384 of 393 held
+    // frames on Club 124, below the 390 required. Time both arms in full.
+    const supportShot = s.shot.name === "under the arms";
+    if (!sample && !wheelShot && !exitShot && !supportShot && s.shot.name !== "loaded") return;
     let updated = false;
     for (const p of s.people) {
       const a = p.actor;
@@ -897,7 +901,8 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           propMesh = type === "CUTTER" ? (i ? ring[k] : trigger) : handles[F.THING[type]];
           propInverse.fromArray(s.crowd._propArr[prop.kind], 16*prop.idx).invert();
         } else type = target(s, p, h, i);
-        const moving = type === "rim" || type === "door" || exitShot && p.name0 === "doc";
+        const moving = type === "rim" || type === "door" || (exitShot && p.name0 === "doc") ||
+          (supportShot && type === "suit");
         if (!type || !sample && !moving) continue;
         if (banks && type !== "board" && type !== "suit") continue;
         if (!ready) { skin(a); ready = true; }
