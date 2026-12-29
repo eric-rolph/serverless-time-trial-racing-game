@@ -4631,6 +4631,7 @@ export class AIRaceManager {
     mesh.quaternion.copy(_qBase).multiply(_qTilt);
     mesh.position.set(c.shown[0], c.shown[1] + 0.30, c.shown[2]);
     mesh.userData.pitCar = c;
+    mesh.userData.rivalStation = sample.idx;
     c.shownCurvature = sample.kappa;
   }
 

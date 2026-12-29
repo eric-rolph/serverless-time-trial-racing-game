@@ -570,13 +570,14 @@ const lighting = new Lighting(
   },
 );
 const updateShadow = contactPatch(scene);
+const rivalGround = (x, z, station) => trackGroup.userData.ribbonHeight(x, z, station)
+  ?? ambience.userData.sampleGroundHeight(x, z);
 // Pre-allocated AI rival contact shadows (zero runtime geometry/material allocs; layer 0 only).
 const aiContactPatches = Array.from({ length: 8 }, () => {
-  const patch = createContactPatch(scene);
+  const patch = createContactPatch(scene, rivalGround);
   patch.setVisible(false);
   return patch;
 });
-const _aiPatchPose = { pos: [0, 0, 0], yaw: 0, lift: 0, visible: true };
 // Pre-filtered chase-camera obstruction lists (trees + tall walls/grandstands/boulders + concrete pit walls).
 const chaseTreeColliders = [];
 const chaseSolidColliders = [];
@@ -10189,19 +10190,10 @@ function drawRaceReplayFrame(now, dtMs) {
         }
       }
     }
-    if (i < aiContactPatches.length) {
-      _aiPatchPose.pos[0] = s.x;
-      _aiPatchPose.pos[1] = rv.review ? mesh.position.y - .30 : s.y;
-      _aiPatchPose.pos[2] = s.z;
-      const fxR = 2 * (s.qx * s.qz + s.qw * s.qy);
-      const fzR = 1 - 2 * (s.qx * s.qx + s.qy * s.qy);
-      _aiPatchPose.yaw = Math.atan2(fxR, fzR);
-      _aiPatchPose.visible = Boolean(mesh) && !gone;
-      aiContactPatches[i](_aiPatchPose, false, lighting.wetness);
-    }
     const fSnap = _rrRivalFocusSnaps[i];
     fSnap.pos[0] = s.x; fSnap.pos[1] = s.y; fSnap.pos[2] = s.z;
     const station = _stationFromXZ(s.x, s.z);
+    aiContactPatches[i]?.followRival(mesh, lighting.wetness, station);
     fSnap.station = station;
     fSnap.mesh = mesh;
     fSnap.s = aiRace.geom.cumS[station];
@@ -11844,18 +11836,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       endCrowdRivals();
     }
     for (let i = 0; i < aiContactPatches.length; i++) {
-      if (i < aiRace.cars.length) {
-        const rc = aiRace.cars[i];
-        const at = rc.shown ?? rc.pos;
-        _aiPatchPose.pos[0] = at[0];
-        _aiPatchPose.pos[1] = at[1];
-        _aiPatchPose.pos[2] = at[2];
-        _aiPatchPose.yaw = rc.yaw;
-        _aiPatchPose.visible = Boolean(rc.mesh?.visible);
-        aiContactPatches[i](_aiPatchPose, false, lighting.wetness);
-      } else {
-        aiContactPatches[i].setVisible(false);
-      }
+      aiContactPatches[i].followRival(aiRace.cars[i]?.mesh, lighting.wetness);
     }
     if (!idle && !viewer && !raceReplayViewer && !hold && !frozen && !photo.active &&
         !pitSnap?.unsafeReleaseHold && started && aiRace.phase === "racing") {

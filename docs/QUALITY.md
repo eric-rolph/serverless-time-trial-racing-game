@@ -373,6 +373,10 @@ Run `node tools/panel-shadow-check.mjs` with Chrome and the tools dependencies i
 
 These counts cover the car model in one shadow pass. Total frame time also depends on the rest of the scene, reflections, shading and browser load.
 
+Check the separate contact shadow under each car in a dry GP race. From a low trackside camera, follow the leaders through the first corner and replay the same passage. The front wing leaves a wide, shallow shadow ahead of the front tyres. The rear diffuser leaves a narrower one behind the rear tyres. Check that the shadow follows the banking while a car leans under braking. Try sunset and a wet road too.
+
+In `worker`, run `npm test -- test/rival-shadow.test.js` for the texture orientation, lap seam, slope, lift and reuse checks. Each visible rival still uses one two-triangle sheet in the main view. To check it in a frame, compare the render with the same camera and the rival sheets hidden. Keep the shadows from the sun enabled for both images.
+
 ### Two online drivers at 1080p
 
 On release 104, two local Chrome clients ran the same dry race with two AI. Both rendered 1920 × 1080 on the 9800X3D and RTX 5090. Added transport delay was 35 ms in each direction and measured round trip was 72 ms. Both clients finished on tick 27,699 and replayed the same result. This was a local network test with scripted inputs.
