@@ -614,8 +614,8 @@ class CornerTire {
     const overlap = slide * (1 - fade(pre, 0, .04));
     const residual = .25 * (1 - fade(sl, 1.5, 2.4));
     const texture = .54 + .70 * this.tearEnv + .27 * this.grainEnv;
-    const grains = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet)
-      * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack);
+    const strain = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet);
+    const grains = strain * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack);
     // Loaded rubber releases in short groups. Larger rear contact patches
     // let go more slowly, with a little variation in spacing and strength.
     if (this.biteS > .008) {
@@ -630,13 +630,22 @@ class CornerTire {
     } else {
       this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
     }
-    // Under hard braking the front grain becomes more continuous. A sharp
-    // pulse on top of the lock and shudder previously sounded like a hit.
-    const release = .12 + 3.84 * this.releaseEnv + (this.isFront ? braking * (.45 - 3.12 * this.releaseEnv) : 0);
+    // Bite peaks on the way into a lock and again as the wheel recovers.
+    // Either peak can coincide with a release pulse and swamp the lock.
+    // Ease only the pulse drive above 2, approaching 4 without clipping
+    // the waveform. Leave the slide crossfade and brake shudder separate.
+    const patchGain = this.isFront ? 20 : 33.6;
+    const pulse = .12 + 3.84 * this.releaseEnv;
+    const drive = strain * texture * pulse * patchGain;
+    const excess = drive > 2 ? 1 - 2 / drive : 0;
+    const cluster = pulse * (1 - excess * excess);
+    // The more continuous front warning under hard braking already has
+    // a shallow attack. Preserve it as pressure takes over from the pulse.
+    const release = this.isFront ? cluster * (1 - braking) + (.57 + .72 * this.releaseEnv) * braking : cluster;
     const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex * release);
     const pull = (1 - .68 * braking * slide) * (
       tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
-      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6));
+      + grains * (patch * patchGain + scrubHi * 2.6));
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
