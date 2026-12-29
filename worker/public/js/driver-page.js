@@ -80,7 +80,8 @@ export function seasonWords(view) {
       : `Season ${view.season}, round ${view.round} of ${view.rounds.length}. You are ${place}. ${open ? "You have not raced here yet."
         : left ? `${left} more ${left === 1 ? "race" : "races"} can improve this round.` : "No tries left on this circuit."}`,
     rounds: view.rounds.map((r) => ({ state: r.state, title: r.circuit || `Round ${r.n}`,
-      text: r.place ? `P${r.place}, ${r.points} points` : { missed: "Missed", open: "Now", ahead: "To come" }[r.state] ?? "" })),
+      text: r.retired ? "Retired, 0 points" : r.place ? `P${r.place}, ${r.points} points`
+        : { missed: "Missed", open: "Now", ahead: "To come" }[r.state] ?? "" })),
   };
 }
 export function seasonGap(view) {

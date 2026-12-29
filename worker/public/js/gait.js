@@ -83,6 +83,7 @@ export class Gait {
   reset() {
     this.cut = true;
     this.fixedLift = false;
+    this.leaningIn = false;
     this.liftingBed = false;
     this.openKnee = 0;
     this.sill = null;
@@ -118,7 +119,9 @@ export class Gait {
     // A medic on a sidepod and the four people lifting the stretcher
     // shift their hips over planted boots. A false stride here would
     // drop the shoulders as the solver tries to reach a trailing foot.
-    this.going = this.fixedLift || this.leans && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
+    // The hips can start moving into a lean before home() sees both
+    // feet behind them. Finish the last step without starting a stride.
+    this.going = this.fixedLift || (this.leaningIn || this.leans) && v < 0.9 ? false : this.going ? v > 0.10 : v > 0.19;
     const away = this.v > 0.05 && f < -0.35 * this.v ? 1 : 0;
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);
@@ -490,7 +493,13 @@ export class Gait {
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw), s = this.s;
     let worst = -1, most = 1;
     for (let i = 0; i < 2; i++) {
-      const g = i ? -1 : 1, ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s, oz = this.close || this.leans ? this._behind(i, y, this.Y[i]) * s : (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
+      const g = i ? -1 : 1, ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s;
+      let oz = (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
+      // Compare against the same foothold that _plant and _aim choose.
+      // On a bank, sampling the corrected footprint a second time can
+      // order another step immediately after the first one lands.
+      if (this.close || this.leans)
+        oz = this._behind(i, y, ground.under(this.x + c * ox + n * oz, this.z - n * ox + c * oz)) * s;
       const ex = this.x + c * ox + n * oz - this.X[i], ez = this.z - n * ox + c * oz - this.Z[i], e = Math.hypot(ex, ez) / s, a = Math.abs(wrap(this.yaw + g * (this.loose ? this.OW[i] : 0.05) - this.W[i]));
       // Push off the planted boot when getting up from one knee. If
       // that boot steps first, only the folded instep carries the body.

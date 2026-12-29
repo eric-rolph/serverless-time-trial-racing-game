@@ -20,7 +20,7 @@ import { Person, clamp, ease, mix } from "./medical-people.js";
 import { MedicalKit, PARTS } from "./medical-kit.js";
 import { SCENES } from "./medical-scenes.js";
 import { BodyRoom } from "./medical-room.js";
-import { glovePose } from "./medical-gloves.js";
+import { glovePose, seatHelmet } from "./medical-gloves.js";
 import { WreckView } from "./wreck-view.js";
 
 export const KIND = Object.freeze({ SHAKEN: "shaken", HELPED: "helped", CARRIED: "carried", UNCONSCIOUS: "unconscious", LOST: "lost" });
@@ -285,7 +285,8 @@ export class MedicalStage {
       a.tread.liftingBed = !!p.liftingBed;
       a.tread.openKnee = p.onCar ? (m ? p.openKnee : -p.openKnee) : 0;
     }
-    p.write(p.out, m); a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
+    p.write(p.out, m, this.bodies.C[p.id]);
+    a.own = true; a.posed = false; a.ownPose.set(p.out); a.ownRate = 1e5; a.exact = p.tight;
     // The pushers already lean in with their steps. Another swing of the
     // shoulders after solving the grips would pull each palm off its bar.
     if (this.shot?.pushers?.includes(p)) a.brace = p.hands[0].on || p.hands[1].on;
@@ -299,9 +300,20 @@ export class MedicalStage {
   }
 
   // ---------------------------------------------------------------- the driver, told for a car he leaves to the left
+  supportHelmet(a, torso) {
+    const p = this.cast.get("aid");
+    if (a !== p?.actor) return;
+    for (let i = 0; i < 2; i++) {
+      const h = p.hands[i];
+      if (this.holdsHelmet(h)) seatHelmet(a, torso, this._i(i), this.m.frames[AT.HELMET], h, p.dt);
+    }
+  }
+  holdsHelmet(h) {
+    return h.on && h.fn?.anchor === AT.HEAD && h.shape === "FLAT" &&
+      this.m?.props.helmet.on && this.m.props.helmet.f === AT.HEAD;
+  }
   helmetCenter(h) {
-    if (!h.on || h.fn?.anchor !== AT.HEAD || h.shape !== "FLAT" ||
-        !this.m?.props.helmet.on || this.m.props.helmet.f !== AT.HEAD) return null;
+    if (!this.holdsHelmet(h)) return null;
     this.m.frames[AT.HELMET].out(_v, SHELL_CENTER);
     return this.local(_v, _helmet);
   }

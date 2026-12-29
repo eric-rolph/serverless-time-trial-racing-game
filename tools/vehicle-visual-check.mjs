@@ -20,6 +20,115 @@ const angles = {
   deck: [[2.6, 1.3, -.55], [0, .26, -.23], 36],
   plan: [[.01, 6, .1], [0, 0, .1], 27, true],
 };
+// Hold the camera relative to the hinge so the same 1 mm rows are sampled
+// throughout articulation. Swap only the title field, keeping the real mesh,
+// paint shader and finish. Isolate the moving pair from the fixed mainplane.
+async function bannerCheck() {
+  const T = await import("/vendor/three.module.js");
+  const { LIVERY_ZONES } = await import("/js/liveries.js");
+  const { car, postFx: { renderer } } = window.__sttr;
+  const flap = car.userData.drsFlap, source = flap.getObjectByName("AR-01 / DRS scarlet");
+  const paint = source.material.userData.liveryUniforms.uLiveryTop, original = paint.value;
+  const scene = new T.Scene(), mesh = new T.Mesh(source.geometry, source.material);
+  scene.add(mesh, new T.AmbientLight(0xffffff, 2));
+  const target = new T.WebGLRenderTarget(640, 192), previous = renderer.getRenderTarget();
+  const camera = new T.OrthographicCamera(-.32, .32, .096, -.096, .1, 2);
+  const canvas = document.createElement("canvas");
+  canvas.width = original.image.width;
+  canvas.height = original.image.height;
+  const ctx = canvas.getContext("2d"), probe = new T.CanvasTexture(canvas);
+  probe.colorSpace = original.colorSpace;
+  probe.anisotropy = original.anisotropy;
+  const { z, cap } = LIVERY_ZONES.top.rearWing;
+  const pixels = color => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, (2.45 - z - cap / 2) / 4.70 * canvas.height, canvas.width, cap / 4.70 * canvas.height);
+    probe.needsUpdate = true;
+    renderer.render(scene, camera);
+    const data = new Uint8Array(target.width * target.height * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, data);
+    return data;
+  };
+  const rows = [];
+  try {
+    paint.value = probe;
+    renderer.setRenderTarget(target);
+    for (const stroke of [0, .5, 1]) {
+      car.userData.updateTelemetry({ wingPosition: stroke, timeSec: 1.1 });
+      if (Math.abs(flap.rotation.x + stroke * .58) > 1e-5) throw Error("Stuck rear actuator");
+      source.updateWorldMatrix(true, false);
+      mesh.matrixAutoUpdate = false;
+      mesh.matrix.copy(source.matrixWorld);
+      mesh.matrixWorldNeedsUpdate = true;
+      for (const face of [-1, 1]) {
+        const y = .646 - flap.position.y;
+        camera.position.copy(source.localToWorld(new T.Vector3(0, y, face)));
+        camera.up.set(0, 1, 0).transformDirection(source.matrixWorld);
+        camera.lookAt(source.localToWorld(new T.Vector3(0, y, 0)));
+        const a = pixels("#000"), b = pixels("#fff");
+        let upper = 0, lower = 0;
+        for (let i = 0; i < a.length; i += 4) {
+          if (Math.abs(a[i] - b[i]) < 32) continue;
+          const mm = 550 + Math.floor(i / 4 / target.width);
+          if (mm >= 631 && mm < 689) upper++;
+          if (mm >= 585 && mm < 617) lower++;
+        }
+        rows.push({ stroke, face, upper, lower });
+      }
+    }
+  } finally {
+    paint.value = original;
+    renderer.setRenderTarget(previous);
+    target.dispose();
+    probe.dispose();
+    car.userData.updateTelemetry({ wingPosition: 0, timeSec: 1.1 });
+  }
+  return rows;
+}
+
+// Check the finished side atlas. A few colour samples along the baseline
+// can miss a dot or stripe that crosses the lettering in between.
+async function finCheck() {
+  const { getTeamLiveryTextures, LIVERY_ZONES, TEAM_LIVERIES } = await import("/js/liveries.js");
+  const { teamZones } = await import("/js/car-shape.js");
+  const { paintTeam } = await import("/js/paint-designs.js");
+  const rows = [];
+  for (const team of TEAM_LIVERIES) {
+    const hasPartner = team.id !== "solara" && team.id !== "hyperion";
+    const zones = teamZones(team.id, LIVERY_ZONES).side;
+    for (const design of ["team", "kurokawa", "camouflage", "honeycomb"]) {
+      const marks = hasPartner ? ["fin"] : [];
+      if (design !== "team") marks.push("number");
+      if (!marks.length) continue;
+      const paint = design === "team" ? team : paintTeam(team, { design, colours: "polar" });
+      const image = getTeamLiveryTextures(paint).sideMap.image;
+      const kx = image.width / 4.70, ky = image.height / 2 / 1.14;
+      for (const mark of marks) for (const face of [-1, 1]) {
+        const f = zones[mark], partner = mark === "fin";
+        const w = (partner ? .55 : .54) * f.len, h = (partner ? .86 : .85) * f.cap;
+        const x = (face > 0 ? 2.45 - f.z : f.z + 2.25) * kx;
+        const y = (.96 - f.y) * ky + (face > 0 ? 0 : image.height / 2);
+        const angle = face * Math.atan(f.tilt * ky / kx), c = Math.cos(angle), s = Math.sin(angle);
+        const left = Math.floor(x) - 100, top = Math.floor(y) - 64;
+        const pixels = image.getContext("2d").getImageData(left, top, 200, 128).data;
+        const rim = [], field = [];
+        for (let j = 0; j < 128; j++) for (let i = 0; i < 200; i++) {
+          const u = (left + i + .5 - x) / kx, v = (top + j + .5 - y) / ky;
+          const margin = Math.min(w - Math.abs(u * c + v * s), h - Math.abs(v * c - u * s));
+          if (margin < .004) continue; // Allow for antialiasing at the outside edge.
+          const p = (j * 200 + i) * 4;
+          const luma = pixels[p] * .299 + pixels[p + 1] * .587 + pixels[p + 2] * .114;
+          field.push(luma);
+          if (margin < .006) rim.push(luma);
+        }
+        const strokes = field.filter(value => Math.abs(value - rim[0]) > 52).length;
+        rows.push({ id: team.id, design, mark, face, rim: Math.max(...rim) - Math.min(...rim), strokes, area: field.length });
+      }
+    }
+  }
+  return rows;
+}
+
 async function setup() {
   const game = window.__sttr;
   await game.reset({ countdownMs: 500 });
@@ -61,6 +170,24 @@ await checkWebGL(["gp"], async page => {
   assert.ok(!info.ranked && !info.fault);
   await freeze(page);
   console.log(info);
+  const banner = await page.evaluate(bannerCheck);
+  await writeFile(join(out, "banner.json"), JSON.stringify(banner, null, 2));
+  console.log(banner);
+  for (const row of banner) {
+    assert.ok(row.upper > 30_000, "Lost title on the upper flap " + JSON.stringify(row));
+    assert.equal(row.lower, 0, "Title repeated on the lower flap " + JSON.stringify(row));
+  }
+  if (args.includes("--banner-only")) return;
+  if (args.includes("--all") || args.includes("--fin-only")) {
+    const fins = await page.evaluate(finCheck);
+    await writeFile(join(out, "fins.json"), JSON.stringify(fins, null, 2));
+    assert.equal(fins.length, 96);
+    for (const row of fins) {
+      assert.ok(row.rim <= 8, "Pattern crossing the fin mark " + JSON.stringify(row));
+      assert.ok(row.strokes > .06 * row.area, "Missing fin mark " + JSON.stringify(row));
+    }
+    if (args.includes("--fin-only")) return;
+  }
   for (const team of args.includes("--all") ? info.teams : info.teams.slice(0, 1)) {
     const shape = await page.evaluate(id => {
       const game = window.__sttr;

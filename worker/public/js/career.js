@@ -15,10 +15,21 @@ const unsaved = "New progress is only in this tab. Keep it open and reopen Drive
 // even if the same track stays live across a physics update.
 const recordKey = (track, sim) => track && sim ? `${track}-${sim}` : track;
 
-// A lapped finisher or a red flag can shorten the drive. A driver taken
-// away before the flag can still appear in the frozen classification.
+// A red flag sets finished on every running car. Only the final crossing
+// sets finishTimeMs, including for a lapped driver on the cooldown lap.
+function driverFinished(row, carGivenUp) {
+  return Boolean(row && !row.retired && (!carGivenUp ||
+    (row.finished && Number.isFinite(row.finishTimeMs) && row.finishTimeMs > 0)));
+}
+
+/** Preserve the order. An empty car can coast over the line after the driver leaves. */
+export function raceResultRows(standings, carGivenUp, leftAtPlayerFlag = false) {
+  return standings.map(r => r.isPlayer && (leftAtPlayerFlag || !driverFinished(r, carGivenUp))
+    ? { ...r, finished: false, retired: true } : { ...r });
+}
+
 export function careerRaceResult(row, grid, carGivenUp = false) {
-  const finished = Boolean(row && !row.retired && !carGivenUp);
+  const finished = driverFinished(row, carGivenUp);
   return { position: row?.pos, grid, laps: finished ? int(row.lapsDone) : 0, finished };
 }
 

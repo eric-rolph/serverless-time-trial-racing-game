@@ -83,6 +83,31 @@ describe("the rear of the car", () => {
     }
   });
 
+  it("keeps the entire tilted partner panel on both flat faces of the fin", () => {
+    const car = buildCar("valenza", 1, false, true, body);
+    const cover = car.getObjectByName("AR-01 / part engine_cover"), ray = new Raycaster();
+    const misses = [];
+    for (const { id } of TEAM_LIVERIES) {
+      if (id === "solara" || id === "hyperion") continue; // No partner on the fin.
+      car.userData.setShape(id);
+      car.updateMatrixWorld(true);
+      const { fin, number } = teamZones(id, LIVERY_ZONES).side;
+      const angle = Math.atan(fin.tilt * (512 / 1.14) / (2048 / 4.70));
+      const c = Math.cos(angle), s = Math.sin(angle);
+      for (const flank of [-1, 1]) for (let i = -5; i <= 5; i++) for (let j = -2; j <= 2; j++) {
+        const u = fin.len * .55 * i / 5, v = fin.cap * .86 * j / 2;
+        const y = fin.y + u * s + v * c, z = fin.z + u * c - v * s;
+        ray.ray.origin.set(flank * .34, y, z);
+        ray.ray.direction.set(-flank, 0, 0);
+        const hit = ray.intersectObject(cover, false)[0];
+        // Side paint receives full weight at |normal.x| >= .68.
+        if (!hit || flank * hit.point.x <= 0 || flank * hit.face.normal.x < .68 ||
+            z > number.z - number.len / 2 - .04) misses.push({ id, flank, i, j });
+      }
+    }
+    expect(misses).toEqual([]);
+  });
+
   it("leaves room for the number, partner and safety mark on both rear endplates", () => {
     const car = buildCar("valenza", 1, false, true, body);
     const wing = car.userData.detachableParts.rear_wing, ray = new Raycaster();

@@ -11,6 +11,8 @@
 5. Each browser runs local 400 Hz WASM rollback with selective car rollback and an adaptive input-seal wait (45–110 ms, 150 ms cap). A car without fresh input for 250 ms becomes a contact-immune translucent ghost until 100 ms of fresh inputs return. An unexpected drop holds the seat for 15 seconds so the driver can reconnect.
 6. The fast lane passes the shared working box. Stop at **27** and obey the release light. The room applies the limiter and fits medium tyres. The confirmed race and the local prediction both simulate the stop and approaching traffic.
 7. The first driver across the finish line ends the race. Other active drivers are classified by distance on that tick, ahead of retirements. There are no extrapolated finish times. One remaining driver wins by elimination. A rematch request from another driver leaves your results on screen until you return to the grid or a new race starts.
+
+A retired car shows its distance as a percentage and keeps its original seat in the classification, even if the host leaves and the room assigns new seats. If the room disconnects after sending the finish, the result stays available and the rematch button clears. Clients include the start time of their race in state checks and rematch requests. This prevents a late message from deciding a later race. Older clients without a time can finish existing sessions.
 8. For local testing, `tools/multi-hub.mjs` runs the same shared room state machine (`worker/public/js/online-room-protocol.js`).
 
 ### What the link does
@@ -238,3 +240,14 @@ The p95 is the host time by which 95% of sampled inputs had reached physics. It 
 | 35 ms with a single 350 ms gap | 116.7 ms | 66.7 ms | 15 | 18 |
 
 A stalled frame is one where the host was due to advance but verified controls were missing. The in-game wait counter groups consecutive blocked frames into one episode. The shorter initial buffer makes isolated interruptions more visible. During a 350 ms delivery gap, the longest pause rose from about 267 to 317 ms. On a sustained ping increase the new policy reduced the number of stalls, with a 100 ms longest pause compared with 50 ms previously. Real household connections may behave differently.
+
+### Verify a hosted rematch locally
+
+Run `node tools/room-browser-check.mjs <output-directory>` from the repository root with an isolated browser profile. A local Worker admits seven peers and a browser, checks ghost recovery, retires the browser driver and reassigns seats after the host leaves. No internet opponents are involved. The optional final argument selects a disconnect case.
+
+| Argument | When the socket closes |
+| --- | --- |
+| `0` (default) | After a win appears |
+| `pinned` | After another driver opens the next lobby while the winner is reading results |
+| `200` | Before a delayed finish paints. This case also delivers the previous finish, next start and sealed controls together |
+| `600` | Before a delayed finish paints, beyond the first reconnect timer |

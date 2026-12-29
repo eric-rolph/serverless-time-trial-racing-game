@@ -965,6 +965,14 @@ const NTRY = TRY.length, TC = TRY.map((t) => Math.cos(t[0])), TS = TRY.map((t) =
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45, WAIST = 0.06, NECK = 0.48, SH_X = 0.19, SH_Y = 0.42, UARM = 0.28, FARM = 0.29;
 export const CH = Object.freeze({ SB: 0, SR: 1, SY: 2, HP: 3, HY: 4, LR: 5, LA: 6, LE: 7, RR: 8, RA: 9, RE: 10, HL: 11, KL: 12, HR: 13, KR: 14, BOB: 15, RP: 16, HA: 17, LT: 18, RT: 19 });
 export const BODY = Object.freeze({ HIP_H, HIP_X, THIGH, SHIN, WAIST, NECK, SH_X, SH_Y, UARM, FARM });
+
+// The folding privacy screen is placed at a scaled stride, but the
+// handles and poles are life size. The vertical grips face the bearer.
+export const SCREEN = Object.freeze({
+  stride: 0.56, inset: 0.122, span: 0.30, radius: 0.0095, low: 0.96, high: 1.61,
+  wristOut: 0.042, wristBack: 0.023, twist: 0.27,
+  levels: [[1.38, 1.15], [1.21, 1.34], [1.43, 1.22], [1.20, 1.41]],
+});
 /** Order of the capsules bodyCapsules() writes, 7 numbers each: from x y z, to x y z, radius. */
 export const CAP_NAMES = Object.freeze(["head", "chest", "belly", "hips", "left arm", "left forearm", "left hand", "right arm", "right forearm", "right hand",
   "left thigh", "left shin", "left foot", "right thigh", "right shin", "right foot"]);
@@ -1058,6 +1066,14 @@ function forearm(P, side, x, y, z, yaw, s, out) {
   rotX(F1, -P[o]); rotZ(F1, side * P[o + 1]); rotY(F1, -side * P[side > 0 ? 18 : 19]);
   move(F1, 0, -UARM, 0);
   rotX(F1, -P[o + 2]);
+}
+
+// Apply wrist roll and flex after the elbow, in the same order as the skin.
+export function wristFrame(p, P, side, grip, out) {
+  forearm(P, side, p.x, p.y, p.z, p.yaw, p.scale, out);
+  move(F1, 0, -0.235, 0);
+  rotY(F1, -side * grip[0]); rotZ(F1, side * grip[1]);
+  copy(out, F1);
 }
 
 // Contact points follow the joints of the detailed glove in crew-figures.

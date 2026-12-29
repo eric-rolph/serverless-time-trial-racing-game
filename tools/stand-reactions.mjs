@@ -98,6 +98,63 @@ export function checkPhones(probe, source) {
     blocked: countBlocked + occupied, escaping, wristGap, maxSizeError, lensError };
 }
 
+// The meal and the arm share a pose, but the exposed end of the roll
+// also changes shape. Measure its world length independently of the arm.
+export function checkInterruptedMeals(probe, source) {
+  const count = 480, seats = Array.from({ length: count }, (_, i) => i);
+  const seed = i => Math.fround((.1357 + i * .618033989) % 1);
+  const roll = i => Math.fround(seed(i) * Math.fround(53.71)) % 1 < .38;
+  const repeat = fn => seats.flatMap(i => [...fn(i), ...fn(i)]);
+  const meal = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gSip);", 2 * count);
+  meal.set("iA", repeat(i => [(i % 24 - 11) * .64, 0, -.72 * Math.floor(i / 24), 0]));
+  meal.set("iB", repeat(i => [seed(i), seed(i >> 2), 4 + 256 + i % 2, 1]));
+  meal.set("iD", [0,0,60,2048 * 4097]);
+  meal.set("iE", repeat(i => {
+    const body = [0,1,3,4,5,6][i % 6];
+    return [0, (body << 15) | (body === 5 ? 8 : 0), body === 3 ? .24 : 0, 0];
+  }));
+  meal.set("position", seats.flatMap(i => [0,0,0,1, 0,roll(i) ? .114 : .157,roll(i) ? .008 : 0,1]));
+  meal.set("aPart", repeat(i => [3,1,roll(i) ? 29 : 13,8]));
+  meal.uniform("uCrowdClose", 1);
+  meal.uniform("uCrowdLod", 200,300,400,0);
+  meal.uniform("uCrowdKind", 0);
+  for (let k = 0; k < 4; ++k) meal.uniform("uCrowdCars[" + k + "]", 0,-9999,0,-1);
+  const mm = (a,b,i,j=i) => 1000 * Math.hypot(a[i]-b[j], a[i+1]-b[j+1], a[i+2]-b[j+2]);
+  const sample = (age, hush, cue, x, z) => {
+    meal.uniform("uCrowdWatch", x,.6,z,hush ? 1 : 0);
+    meal.uniform("uCrowdShock", .32 * hush / .9);
+    meal.uniform("uCrowdCheer", -hush);
+    meal.uniform("uCrowdLook", x,.6,z,cue ? 265 : 0);
+    meal.uniform("uCrowdBeat", ...(cue ? [age,10,-1.1,.618] : [0,0,0,0]));
+    return meal.sample(15.01 + age);
+  };
+  let gripMm = 0, tipMm = 0;
+  for (const [x,z] of [[-152,44], [10,28], [300,0]]) for (const hush of [.9,.665,.35]) {
+    const before = sample(12,hush,true,x,z), after = sample(12,hush,false,x,z);
+    for (const i of seats) {
+      gripMm = Math.max(gripMm, mm(before,after,8*i));
+      tipMm = Math.max(tipMm, mm(before,after,8*i+4));
+    }
+  }
+  function countMeals(quiet) {
+    const lifted = new Set(), bitten = new Set();
+    let shortest = Infinity, strawError = 0;
+    for (let f = 0; f <= 160; f++) {
+      const age = 3 + f / 10, s = sample(age,quiet ? .9 : 0,quiet && age <= 12,-152,44);
+      for (const i of seats) {
+        const j = 8 * i, height = mm(s,s,j,j+4);
+        if (s[j+3] > .01) lifted.add(i);
+        if (roll(i)) {
+          shortest = Math.min(shortest, height);
+          if (height < 100) bitten.add(i);
+        } else strawError = Math.max(strawError, Math.abs(height - 157));
+      }
+    }
+    return { lifted: lifted.size, bitten: bitten.size, shortest, strawError };
+  }
+  return { count, gripMm, tipMm, quiet: countMeals(true), ordinary: countMeals(false) };
+}
+
 // Read the production head normals and face colour at the edges of the far head.
 export function checkReactions(gl, probe, stand, people, idle) {
   const n = 120, ids = Array.from({length: n}, (_, i) => i);

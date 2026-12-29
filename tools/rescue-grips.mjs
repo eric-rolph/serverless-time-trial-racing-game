@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// node tools/rescue-grips.mjs fresh.json [--every-frame] [--banks | --assisted]
-// --banks checks every frame of ten lifts on uneven ground.
+// node tools/rescue-grips.mjs fresh.json [--every-frame] [--banks | --assisted | --pulse]
+// --pulse follows both hands as the helper steadies the slumped head.
+// --banks checks moving gloves on the shell, handles and suit through ten
+// lifts on uneven ground. Add --app-track to repeat with per-circuit actors.
 // --assisted checks the transfer around the halo and the wrist coming
 // over the side of the car, including arm motion at 30, 48 and 60 Hz.
 // Run through the shared queue. Replays representative rescues without a display.
@@ -13,19 +15,27 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { GLTFLoader } from "../worker/public/vendor/GLTFLoader.js";
 import { buildCar } from "../worker/public/js/car.js";
+import { fnv1a64 } from "../worker/public/js/track.js";
+import { seedOf } from "../worker/public/js/injury.js";
 import { makeRig, loadModules, crashKind, measure } from "./crew_clip.mjs";
+import { helmetMesh } from "./helmet-mesh.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { MedicalKit, PARTS } from "../worker/public/js/medical-kit.js";
 import * as D from "../worker/public/js/driver-figure.js";
+import { SCREEN } from "../worker/public/js/crew-space.js";
 import * as F from "../worker/public/js/crew-figures.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url)), file = path => readFileSync(new URL(path, import.meta.url));
 const out = process.argv[2];
 assert(out && !out.startsWith("-"), "Supply a new path for the report");
 const banks = process.argv.includes("--banks");
+const pulse = process.argv.includes("--pulse");
+const checkHelmet = banks || pulse;
+const circuitCast = process.argv.includes("--app-track");
+const closeUp = (name, n, fps) => circuitCast && name === "gp" && n === 126 && fps === 48;
 const assisted = process.argv.includes("--assisted");
-assert(!(banks && assisted), "Select one replay set");
-const stride = banks || assisted || process.argv.includes("--every-frame") ? 1 : 8;
+assert([banks, pulse, assisted].filter(Boolean).length <= 1, "Select one replay set");
+const stride = checkHelmet || assisted || process.argv.includes("--every-frame") ? 1 : 8;
 const modules = await loadModules(root);
 const { THREE } = modules;
 const raw = file("../worker/public/models/crew.bin"), data = raw[0] === 31 ? gunzipSync(raw) : raw;
@@ -54,6 +64,48 @@ function glove(body, side) {
     map.set(key, vertices);
   }
   return map.get(key);
+}
+// The four fingers share joints. Separate the actual mesh beyond the
+// webbing, welding split UV seams in bind space before following edges.
+function fingerIds(body, side) {
+  const links = new Map(), seams = new Map(), wrist = (9 + 13 * side) * 12;
+  function link(a, b) {
+    if (!links.has(a) || !links.has(b)) return;
+    links.get(a).add(b);
+    links.get(b).add(a);
+  }
+  for (const { q, joint } of glove(body, side)) {
+    if (joint === 3) continue; // thumb
+    const [x, y, z] = kit.position.subarray(q, q + 3);
+    const along = (rest[wrist + 1] * x + rest[wrist + 4] * y + rest[wrist + 7] * z) / 4096;
+    if (along + rest[wrist + 10] >= -.105) continue;
+    links.set(q, new Set());
+    const id = [x, y, z].join();
+    if (seams.has(id)) link(q, seams.get(id));
+    else seams.set(id, q);
+  }
+  const { start, count } = kit.parts[3 * body];
+  for (let j = start; j < start + count; j += 3) {
+    const [a, b, c] = kit.index.subarray(j, j + 3);
+    link(4 * a, 4 * b);
+    link(4 * b, 4 * c);
+    link(4 * c, 4 * a);
+  }
+  const ids = new Map();
+  let n = 0;
+  for (const q of links.keys()) {
+    if (ids.has(q)) continue;
+    ++n;
+    const pending = [q];
+    while (pending.length) {
+      const p = pending.pop();
+      if (ids.has(p)) continue;
+      ids.set(p, n);
+      pending.push(...links.get(p));
+    }
+  }
+  assert.equal(n, 4, "Expected four separate fingers beyond the webbing");
+  return ids;
 }
 function skin(a) {
   frame.set(a.fr.subarray(12, 24));
@@ -218,7 +270,7 @@ async function carSurface() {
   return Object.assign(surface(null, faces), { rest });
 }
 const FRONT = .016075;
-const exterior = banks ? null : await carSurface();
+const exterior = checkHelmet ? null : await carSurface();
 const faceNormal = new THREE.Vector3(), delta = new THREE.Vector3();
 function tyreDepth(row) {
   const tri = exterior.closest;
@@ -326,6 +378,47 @@ function kitSurface(geometry, part, keep) {
   return triangles(position.array, faces, 3, 1, 0, faces.length);
 }
 const equipment = new MedicalKit({ THREE });
+// Skin every glove vertex in the moving helmet frame, including the thumb.
+// The unsigned closest distance catches separation. For an additional depth
+// estimate, treat the side facing the centre as inside. At the liner and
+// spoiler this sign is approximate. Keep the independent outer-ray test.
+const helmet = checkHelmet ? helmetMesh() : null;
+const headwear = helmet && triangles(helmet.positions, helmet.indices, 3, 1, 0, helmet.indices.length);
+function onShell(scene, row, side) {
+  const hat = scene.m.frames[D.AT.HELMET], center = helmet.center;
+  // A curled hand can skim the shell with the back of every finger.
+  // Follow the palm normal used in helmet-contact on the circuit cast too.
+  const b = 12 * (9 + 13 * side);
+  for (let j = 0; j < 3; j++) point[j] = frame[b + 9 + j] - .055 * frame[b + 3 + j];
+  hat.into(local, point);
+  const x = local[0], y = local[1], z = local[2];
+  for (let j = 0; j < 3; j++) point[j] += (side ? .019 : -.019) * frame[b + j];
+  hat.into(local, point);
+  const dx = center[0] - x, dy = center[1] - y, dz = center[2] - z;
+  const nx = local[0] - x, ny = local[1] - y, nz = local[2] - z;
+  const inward = (dx * nx + dy * ny + dz * nz) / (Math.hypot(nx, ny, nz) * Math.hypot(dx, dy, dz));
+  row.facing = Math.min(row.facing ?? 1, inward);
+  const step = Math.round(scene.t * 48);
+  const touching = row.fingerIds && step >= 116 && step <= 139 ? new Set() : null;
+  let gap = Infinity;
+  for (const { q } of glove(row.body, side)) {
+    vertex(q, point);
+    hat.into(local, point);
+    const distance = Math.sqrt(headwear.search(scratch.fromArray(local), Infinity));
+    if (touching && distance <= .005 && row.fingerIds.has(q)) touching.add(row.fingerIds.get(q));
+    gap = Math.min(gap, distance);
+    headwear.closest.closestPointToPoint(scratch, nearest);
+    const outward = (scratch.x - nearest.x) * (scratch.x - center[0]) +
+      (scratch.y - nearest.y) * (scratch.y - center[1]) + (scratch.z - nearest.z) * (scratch.z - center[2]);
+    if (outward < 0) row.depth = Math.max(row.depth, distance);
+  }
+  if (touching) row.support.push([step, touching.size]);
+  row.n++;
+  row.minimum = Math.min(row.minimum, gap);
+  row.peak = Math.max(row.peak, gap);
+  row.sum += gap;
+}
+
 const rails = kitSurface(equipment.geometry, "BED", (x, y) => Math.abs(x) > .263 && Math.abs(y + .055) < .022);
 const grips = kitSurface(equipment.geometry, "BOARD", (x, y, z, roughness) =>
   Math.abs(x) > .18 && z < -.10 && roughness === .75);
@@ -426,7 +519,16 @@ function record(row, s, type, k, propMesh) {
   for (const { q, joint } of glove(row.body, k)) {
     vertex(q, point);
     const back = type === "board" && !joint && dorsal(q, k);
-    let d = distance(s, type, row.tread || back ? Infinity : joint ? fingers : palm, propMesh);
+    let d;
+    if (type === "SCREEN") {
+      // Locate the working hand on its own upright in the rendered prop
+      // frame. A glove meeting the cloth alone does not count as a grip.
+      scratch.fromArray(point).applyMatrix4(propInverse);
+      const x = (k ? -1 : 1) * scratch.x;
+      d = Math.hypot(x - SCREEN.span, scratch.z + SCREEN.inset,
+        Math.max(0, SCREEN.low - scratch.y, scratch.y - SCREEN.high)) - SCREEN.radius;
+      row.clearance = Math.min(row.clearance ?? Infinity, round(-scratch.z));
+    } else d = distance(s, type, row.tread || back ? Infinity : joint ? fingers : palm, propMesh);
     if (back) row.dorsal = Math.min(row.dorsal ?? Infinity, round(d));
     if (row.tread) {
       // A planted palm should work at both simulated and static hub
@@ -571,16 +673,21 @@ function armMotion(fps) {
 function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
   const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);
   const rig = makeRig(modules, { track, layout: modules.buildWorldLayout(track), seed });
+  // The interactive build derives cast proportions from the active circuit.
+  // Retain the earlier unseeded cast as an independent control.
+  if (circuitCast)
+    rig.cl.casualties.trackId = seedOf(fnv1a64(track.bytes).toString(16).padStart(16, "0"));
   rig.cl.figures.load = () => false; // The mesh is read directly above.
   const kind = { ...crashKind(n*2), pose: orientation, level: 2, hurt: HURT[hurt],
     fire: false, worldFire: false, two: false, player: true, fps };
   const rows = {}, pass = stage === "under the arms" ? {} : null;
+  const tips = checkHelmet ? [{}, {}] : null;
   const motion = assisted ? armMotion(fps) : null;
   let tick = 0, folded, unsupported;
-  const report = measure(rig, n, { kind, seconds: banks || assisted ? 45 : 69, every: 1 / fps, each() {
+  const report = measure(rig, n, { kind, seconds: pulse ? 29 : banks || assisted ? 45 : 69, every: 1 / fps, each() {
     const s = rig.rd.medical;
     if (!s?.live || !s.m || !s.shot) return;
-    if (banks && s.shot.name !== "the lift") return;
+    if (checkHelmet && s.shot.name !== (pulse ? "the pulse" : "the lift")) return;
     if (stage && s.shot.name !== stage) return;
     let supporting = false;
     if (stage === "over the side") folded = kind.hurt.arm === (s.at.side > 0 ? 2 : 1);
@@ -612,9 +719,41 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
       for (let i = 0; i < 2; i++) {
         const k = s.at.side < 0 ? 1-i : i, h = p.hands[i];
         if (pass && p.name0 === "m1" && i === 1 && h.shape === "OPEN") crossing(s, k, pass);
-        const prop = s.crowd._props[p.holds === "CUTTER" || k ? a.propR : a.propL];
+        if (headwear && sample && p.name0 === "aid" && s.helmetCenter(h)) {
+          if (!ready) { skin(a); ready = true; }
+          const id = [s.shot.name, p.name0, i, "shell"].join("/");
+          const row = rows[id] ??= { stride, body: F.crewLook(p.role, a.seed, a.look).body,
+            n: 0, sum: 0, minimum: Infinity, peak: 0, depth: 0 };
+          // Use the same fingertip as helmet-contact, on consecutive
+          // frames of this hold. A fast hand can cross the helmet and
+          // finish each frame close to its surface.
+          const c = (11 + 13 * k) * 12;
+          const x = frame[c + 9] - .038 * frame[c + 3];
+          const y = frame[c + 10] - .038 * frame[c + 4];
+          const z = frame[c + 11] - .038 * frame[c + 5];
+          const last = tips[i];
+          if (last.tick + 1 === tick && last.t < s.t) {
+            const speed = fps * Math.hypot(x - last.x, y - last.y, z - last.z);
+            assert(Number.isFinite(speed), "Invalid fingertip");
+            if (speed > (row.speed ?? 0)) {
+              row.speed = speed;
+              row.fastest = round(s.t);
+            }
+          }
+          last.tick = tick;
+          last.t = s.t;
+          last.x = x; last.y = y; last.z = z;
+          if (i === 1 && closeUp(name, n, fps) && !row.fingerIds) {
+            row.fingerIds = fingerIds(row.body, k);
+            row.support = [];
+          }
+          onShell(s, row, k);
+          continue;
+        }
+        if (pulse) continue;
+        const prop = s.crowd._props[p.holds === "CUTTER" || p.holds === "SCREEN" || k ? a.propR : a.propL];
         let type, propMesh;
-        if (prop?.active && (p.holds === "CUTTER" || handles[F.THING[p.holds]])) {
+        if (prop?.active && (p.holds === "CUTTER" || p.holds === "SCREEN" || handles[F.THING[p.holds]])) {
           type = p.holds;
           propMesh = type === "CUTTER" ? (i ? ring[k] : trigger) : handles[F.THING[type]];
           propInverse.fromArray(s.crowd._propArr[prop.kind], 16*prop.idx).invert();
@@ -655,18 +794,30 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
     r.minimum = round(r.minimum);
     if (r.depth !== undefined) r.depth = round(r.depth);
     delete r.sum;
+    delete r.fingerIds;
   }
-  return { name, n, hurt, fps, stride, stage, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
+  return { name, n, hurt, fps, stride, stage, trackId: rig.cl.casualties.trackId, crossing: pass?.breadth, far: pass?.far, folded, unsupported,
     motion: motion?.peak, rows, faults: report.faults };
 }
 
 // The downhill pair share very little room between their boots. A
 // rolled tub or a different step interval changes which arm clears the
 // rail first. Replay each approach before measuring the settled hold.
-const trials = (assisted ? [
+// Match the accident numbers, cast, tilt and cadence of medic_clip.
+// GP 128 mirrors the supporting hand. Club 137 starts on its side.
+const trials = (pulse ? [
+  ["gp", 124, "unconscious", "on wheels", 5, 30],
+  ["gp", 128, "unconscious", "nose up", 5, 30],
+  ["gp", 131, "dead", "nose up", 5, 60],
+  ["club", 137, "unconscious", "on its side", 6, 60],
+  ["club", 134, "dead", "on wheels", 6, 30],
+] : assisted ? [
   ["gp", 107, "arm", "nose up", 5, "under the arms"],
   ["gp", 108, "arm2", "against a rail", 5, "under the arms"],
   ["gp", 110, "arm2", "nose up", 5, "under the arms"],
+  // A boot planted higher on the bank raises the shoulders after
+  // the initial reach. Both rail hands must remain on the hoop.
+  ["gp", 111, "leg", "against a rail", 5, "under the arms"],
   ["gp", 114, "arm2", "upside down", 5, "under the arms"],
   ["gp", 115, "leg", "on its side", 5, "under the arms"],
   ["gp", 116, "leg1", "nose up", 5, "under the arms"],
@@ -699,6 +850,9 @@ const trials = (assisted ? [
   // In opposite camber the two elbows clear the hoop at different
   // times. Test intermediate steps as well as slow and fast playback.
   const hz = story[3] === "against a rail" ? [24, 30, 36, 45, 48, 55, 60, 72, 90, 120] : [24, 30, 48, 60];
+  // At 25 Hz a knee passing the upper handle finds a different
+  // gap than at 24 or 30 Hz. Retain both adjacent rates.
+  if (story[0] === "club" && story[1] === 136) hz.splice(1, 0, 25);
   return hz.map(fps => [...story, fps]);
 }).concat(
   [24, 45, 72].map(fps => ["gp", 132, "trapped", "on wheels", 5, fps])
@@ -723,9 +877,29 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
   };
   console.log(name, n, fps, "Hz holds", entries.length, "glove samples", entries.reduce((m, [, r]) => m + r.n, 0));
   for (const [id, r] of entries) {
+    if (id.endsWith("/SCREEN")) {
+      check(id + " missed grip", r.peak <= .005 && r.fingersWithin20 === r.n && r.palmWithin20 === r.n);
+      check(id + " too close to cloth", r.clearance >= .035);
+    }
+    if (id.endsWith("/shell")) {
+      check(id + " through helmet", r.depth <= .022);
+      check(id + " missed helmet", r.peak <= .012 && r.mean <= .005);
+    }
     if (id.endsWith("/board")) check(id + " through back of glove", r.inward >= .018 && r.dorsal >= .004);
     if (id.endsWith("/rail") || id.endsWith("/board") || id.endsWith("/BAG") || id.endsWith("/EXTINGUISHER"))
       check(id + " left the handle", r.peak <= .012);
+  }
+  if (pulse) {
+    for (const i of [0, 1]) {
+      const id = "the pulse/aid/" + i + "/shell";
+      hold(id, 7, .006);
+      check(id + " deep contact", rows[id]?.depth <= .012);
+      check(id + " fingertip discontinuity", rows[id]?.speed <= 7.5);
+      check(id + " reversed palm", rows[id]?.facing >= 0);
+    }
+    check("sustained overlap during pulse check", !faults.some(e =>
+      e.group !== "driver alone" && e.who.includes(":the pulse")));
+    continue;
   }
   if (assisted) {
     check("missing continuous arm motion", motion.samples > fps);
@@ -751,6 +925,20 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     continue;
   }
   if (banks) {
+    // The bearers can push the medic beyond arm's reach while the
+    // board and suit still pass. Check both gloves all the way up.
+    for (const i of [0, 1]) {
+      const id = "the lift/aid/" + i + "/shell";
+      hold(id, 9, .012);
+      check(id + " fingertip discontinuity", rows[id]?.speed <= 7.5);
+      check(id + " reversed palm", rows[id]?.facing >= 0);
+    }
+    if (closeUp(name, n, fps)) {
+      const counts = rows["the lift/aid/1/shell"]?.support ?? [];
+      check("missing close-up frames", counts.length === 24 && counts.every(([step], i) => step === i + 116));
+      check("narrow support during lift", counts.filter(([, digits]) => digits >= 2).length >= 18);
+      check("lost second finger during handover", counts.filter(([step]) => step >= 128 && step <= 134).every(([, digits]) => digits >= 2));
+    }
     for (const [who, hand] of [["m1", 1], ["m2", 0]]) {
       hold("the lift/" + who + "/" + hand + "/board", 2, .012);
       hold("the lift/" + who + "/" + (1 - hand) + "/suit", 2, .020);
@@ -806,6 +994,7 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     if (shot === "the doctor") {
       hold("the doctor/aid/0/car", 4.8, .020);
       hold("the doctor/aid/0/suit", 2.2, .020);
+      check("the doctor/aid/0/suit sustained gap", rows["the doctor/aid/0/suit"]?.mean <= .005);
       hold("the doctor/aid/1/suit", 8, .020);
     }
     check("sustained overlap during assessment", !faults.some(e =>
@@ -820,6 +1009,8 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     }
   }
   if (n === 115) {
+    for (const hand of [0, 1]) check("missing screen grip " + hand,
+      entries.some(([id, r]) => id.endsWith("/" + hand + "/SCREEN") && r.n * r.stride >= 4 * fps));
     for (const [shot, seconds] of [["his legs are stuck", 6], ["cut free", 7]]) for (const hand of [0, 1]) {
       const id = [shot, "f1", hand, "CUTTER"].join("/");
       hold(id, seconds, .012);

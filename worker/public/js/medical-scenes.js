@@ -6,10 +6,11 @@
  * from the first touch to the last belt, wheel and head surround come off, the collar goes on, he comes up in line on a short
  * board with handles, he is carried feet first and loaded head first, and the screens go up before anything else when it is bad.
  */
+import { SCREEN } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
 import { cutter } from "./medical-cutter.js";
 import { pressDoor } from "./medical-door.js";
-import { settleGrip, supportPalm } from "./medical-gloves.js";
+import { easeCarry, guideHoop, settleGrip, supportPalm } from "./medical-gloves.js";
 import { receive } from "./medical-transfer.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
@@ -21,17 +22,39 @@ const line = (T, t) => { let i = 0; while (i < T.length - 2 && T[i + 1][0] <= t)
 
 // ================================================================ parts that several scenes share
 /** On his knees on the side box behind the seat, both hands on the helmet. */
-function holdsHead(S, p, { z = -0.60, SB = 0.50, againstRest = false } = {}) {
-  const o = S.onCar(0.64, POD, z)();
+function holdsHead(S, p, { z = -0.60, SB = 0.50, againstRest = false, lifting = false } = {}) {
+  // Make space for the shoulder bearer by kneeling a little farther
+  // back and inboard. As the sidepod rolls out, keep the wider base
+  // so the bearer can stand without crowding the lower handle.
+  const roll = lifting ? Math.abs(S.onCar(0.64, POD, z)()[0] - 0.64) : 0;
+  const tuck = lifting ? 1 - ease((roll - 0.01) / 0.02) : 0;
+  const o = S.onCar(0.64 - 0.039 * tuck, POD, z - 0.023 * tuck)();
   p.at(o[0], o[2], -0.24);
   p.up = o[1] - S.ground(o[0], o[2]);
   p.onCar = true;
   // On the seated driver the near hand needs to clear the headrest.
   const near = againstRest ? S.on(AT.HEAD, 0.170, 0.120, 0.048) : S.on(AT.HEAD, 0.170, 0.080, 0.0);
   p.pose("HEELS", 0, { SY: -0.30, SR: 0.10, SB })
-    .both(near, S.on(AT.HEAD, 0.095, 0.145, 0.085), 0, "FLAT")
+    .both(near, S.on(AT.HEAD, 0.050, 0.230, 0.059), 0, "FLAT")
     .look(S.on(AT.HEAD, 0, 0.12, 0.1));
   return p;
+}
+// Check the ground under the helper on the uphill side of the cockpit.
+function highSide(S) {
+  return S.ground(0.90, 0.53) > 0.10;
+}
+// Keep a low seat behind the hoop. Cup the near ear from behind, with
+// the other palm over the crown during the pulse check or a cut.
+function supportCut(S, p, lifting = false) {
+  // Turn the elbow a little farther in beside the uphill shoulder.
+  // A shorter reach has to stop nearer the top of the helmet.
+  const high = p.scale >= 1 && S.ground(0.90, 0.53) > 0.14;
+  const ear = high ? S.on(AT.HEAD, 0.128, 0.145, -0.053) : S.on(AT.HEAD, 0.131, 0.145, -0.050);
+  const short = p.scale < 0.98;
+  const crown = short ? S.on(AT.HEAD, -0.046, 0.239, 0.018) : S.on(AT.HEAD, -0.057, 0.238, 0.025);
+  holdsHead(S, p, { z: -0.76, SB: 0.72, lifting })
+    .hand(L, ear, 0, "FLAT", high ? 0.31 : 0.33)
+    .hand(R, crown, 0, "FLAT", short ? 1.15 : 1.18);
 }
 const watch = (S) => S.bone("head");
 // What he says hurts is what injury.js names
@@ -223,7 +246,8 @@ function talk(S, k) {
     S.do(2.6, () => { if (k.dizzy) S.m.shake(1.5, 0.16, 1.5); else S.m.nod(2, 0.12, 1.1); });
     S.do(3.4, () => S.say("driver", pain(k)));
     S.do(5.6, () => S.say("doctor", FIRST[k.first] ?? "We'll get you out. Slowly."));
-    S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.128, 0.086, 0.152), 0.9, "WORK"); });
+    // Keep the belt hand over the hard shoulder restraint as the helper leans in.
+    S.do(5.0, () => { S.m.belts.to(0, 0.6); aid.hand(L, S.on(AT.CHEST, 0.116, 0.086, 0.146), 0.9, "WORK"); });
   }
   S.do(3.4, () => doc.hand(R, S.onCar(0.45, 0.40, 0.092), 0.9, "LAY")); // from his knees he gets no farther than the edge of the cockpit
   return { d: 8.4, front: true, see: [watch(S), [0.9, 1.15, 0.34]], cams: [
@@ -271,14 +295,47 @@ function handSupport(S, people, tool) {
           // Finish the swing over the rim before rotating onto the
           // handle. Earlier in the reach the two elbow planes can face
           // opposite ways and the shorter rotation can reverse mid-grip.
-          const start = 0.68;
+          const start = handle?.arcBack ? 0.47 : 0.68;
           if (handle && h.t > start) {
             const q = handle.at();
-            settleGrip(a, torso, S._i(i), S.world(q[0], q[1], q[2]), ease((h.t - start) / (1 - start)), handle);
+            settleGrip(a, torso, S._i(i), S.world(q[0], q[1], q[2]), ease((h.t - start) / (1 - start)), handle, S.t);
+          } else if (h.fn?.arcBack && (h.fn.arcHold || h.t < 1)) {
+            // Release under the hoop before raising the fingers.
+            const arc = ease((h.t - .08) / .25) * (1 - ease((h.t - .5) / .25));
+            const lead = h.fn.arcHold ? 1 : Math.max(0, 1 - h.t / .62);
+            guideHoop(a, torso, S._i(i), h.fn, 0, 0, arc, lead);
           } else if (h.fn?.sleeve) {
+            if (h.fn.sleeve.shin) {
+              const palm = S._i(i) ? a.rightHand : a.leftHand;
+              const load = ease((S.t - 7.20) / 0.72);
+              palm[0] += 0.20 * load; palm[2] += 0.36 * load; palm[3] += 0.31 * load;
+            }
             supportPalm(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t, h.fn.sleeve);
+          } else if (h.fn?.steadyRail && a.tread?.more > .012) {
+            // Planting both feet on a bank can raise the hips after IK.
+            // Keep the elbow in its plane and let the fingers take the
+            // first few millimetres. Unload the forward rail as the far
+            // bearer brings the other hand down to the sloping tube.
+            const bar = h.fn.steadyRail, other = p.hands[1 - i];
+            const rise = bar.limit * ease((a.tread.more - .012) / (.5 * bar.limit));
+            const load = i === R && other.shape === "PRESS" ? 1 - ease((other.t - .25) / .5) : 1;
+            if (rise && load) guideHoop(a, torso, S._i(i), bar, 0, -rise * a.scale * load);
           } else if (h.shape === "TREAD") {
             settleGrip(a, torso, S._i(i), S.world(h.at[0], h.at[1], h.at[2]), h.t);
+          }
+          if (handle?.underElbow && h.t < 1) {
+            const w = ease((h.t - .16) / .30) * (1 - ease((h.t - .52) / .25));
+            if (w) guideHoop(a, torso, S._i(i), handle.underElbow, -0.023 * w, -0.052 * w);
+          }
+          if (handle?.passAhead && h.t < 1) {
+            const w = ease((h.t - 0.15) / 0.45) * (1 - ease((h.t - 0.755) / 0.245));
+            if (w) guideHoop(a, torso, S._i(i), handle, -0.030 * w, 0.130 * w, null, 0, 0.087 * w);
+          }
+          if (handle?.passAhead && h.t > 0.94) {
+            // The feet can recoil on a bank just as the handle seats.
+            // Keep the loaded elbow from locking and reopening in one frame.
+            const P = a.fin, j = S._i(i);
+            easeCarry(P, j, handle, S.t);
           }
         }
         return;
@@ -299,11 +356,19 @@ function braceTyre(S, p, arriving) {
 function lift(S, k) {
   const awake = k.kind === "carried", m = S.m;
   const quick = k.quick || !awake && !k.trapped, q = quick ? 0.68 : 1; // nobody waits for a board when he does not answer
-  S.dSeat({ bare: true, awake, hands: "chest" }); S.collar = !quick;
-  m.alert.to(0, 0); m.lookFree(6);
+  // On a high bank keep the driver's head in the frame used for the
+  // pulse check. Re-seating him here can put a glove in the air intake.
+  const supported = !awake && S.seated && (k.trapped ? S.shot?.name === "cut free" :
+    S.shot?.name === "the pulse" && highSide(S));
+  if (supported) S.dArmsIn(0);
+  else S.dSeat({ bare: true, awake, hands: "chest" });
+  S.collar = !quick;
+  m.alert.to(0, 0);
+  if (!supported) m.lookFree(6);
   // Cross the wrists while the shoulders are still below the lip.
   // Aim the elbows down the rib cage rather than out over the hoop.
   S.do(0.52 * q, () => {
+    if (supported) m.lookFree(6);
     for (let i = 0; i < 2; ++i) {
       const s = i ? -1 : 1;
       S.dHand(i, AT.CHEST, [-s * 0.028, i ? 0.053 : -0.01, i ? 0.163 : 0.176],
@@ -316,12 +381,20 @@ function lift(S, k) {
   // between the side rails. The boots stay behind the front crossbar
   // until their soles clear it, then swing forward over the nose.
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
+  // Kneeling farther back for a rapid lift adds forward bend in
+  // holdsHead. Ease half the extra lean from the pulse check before
+  // fitting the arms. Keep the turn towards the ear so the wrist
+  // doesn't flip over the intake as the shoulder bearer steps in.
+  if (quick && !supported) head.aid[0] *= 0.5;
+  // Start rising a fraction earlier without the backboard. Otherwise
+  // the load moves out to the fingertips midway through the quick lift.
+  const standEarly = quick && !k.trapped ? .20 : 0;
   S.every((t) => {
     const u = t / q;
     // Open the medic's bent knee as the shoulder bearer takes the load.
     // Both gloves must stay on the helmet, so turn from the hip, then
     // unwind as that leg straightens. Scale both phases with the lift.
-    head.openKnee = 0.50 * ease((u - 3.8) / 1.32) * (1 - ease((u - 5.9) / 1.2));
+    head.openKnee = 0.50 * ease((u + standEarly - 3.8) / 1.32) * (1 - ease((u - 5.9) / 1.2));
     if (u < 1.5) return;
     const lift = ease((u - 1.6) / 2.8), rise = ease((u - 4.4) / 2.6);
     const height = 0.25 + 0.37 * lift + 0.365 * rise;
@@ -344,20 +417,44 @@ function lift(S, k) {
       });
     }
   });
+  const nearFloor = S.ground(0.90, 0.53), farFloor = S.ground(-0.90, 0.53);
+  const drop = !quick && nearFloor < -0.13;
+  const crossDrop = drop && nearFloor < -0.16 && farFloor > 0.07;
   // Near palm high on the helmet until it clears the headrest. Move
   // the second glove over the crown before cupping the far side.
-  holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true });
-  head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
-  // Allow extra room for the different head angle on a rapid lift.
-  const crown = quick ? S.on(AT.HEAD, 0.029, 0.268, 0.052) : S.on(AT.HEAD, 0.024, 0.263, 0.044);
-  head.hand(R, crown, 0, "FLAT", 0.72);
-  S.do(2.0 * q, () => head.pose("HEELS", 1.2 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
+  if (supported && k.trapped) {
+    supportCut(S, head, true);
+    // Slide the lower palm up behind the headrest before taking the
+    // load. Let the far elbow roll off the edge of the intake first.
+    const crown = S.on(AT.HEAD, .024, .263, .044);
+    crown.intakeStage = S;
+    crown.intakeLip = S.onCar(0, .805, -.365);
+    S.do(.24, () => head.hand(R, crown, .82, "FLAT", .72));
+    S.do(.63, () => head.hand(L, S.on(AT.HEAD, .128, .151, -.009), .75, "FLAT"));
+  } else {
+    holdsHead(S, head, { z: -0.76, SB: 0.72, againstRest: true,
+      lifting: !quick && (k.trapped || highSide(S)) });
+    head.hand(L, S.on(AT.HEAD, 0.128, 0.151, -0.009), 0, "FLAT");
+    // On the rapid lift, a shorter arm has to cup the crown closer to
+    // its centre. Otherwise the wrist turns inside out past the intake.
+    const reach = clamp((head.scale - .95) / .03, 0, 1);
+    const crown = quick ? S.on(AT.HEAD, .012 + .011 * reach, .276 - .004 * reach, .019 + .018 * reach) :
+      S.on(AT.HEAD, 0.024, 0.263, 0.044);
+    crown.intakeStage = S;
+    // On the high side rotate the forearm clear of the intake while
+    // the nearer palm keeps its position and the helper rises.
+    crown.intakeLip = S.onCar(0, .805, -.365);
+    crown.highReach = crossDrop;
+    crown.advance = () => ease((S.t / q - .20) / .85);
+    head.hand(R, crown, 0, "FLAT", supported ? 0.35 : quick ? 0.88 : 0.72);
+  }
+  S.do(1.42 * q, () => head.pose("HEELS", 2.38 * q, { SY: -0.36, SR: 0.10, SB: 0.24 }));
   S.do(3.05 * q, () => head.hand(L, S.on(AT.HEAD, 0.137, 0.080, 0.016), 0.64 * q, "FLAT"));
   S.do(3.69 * q, () => head.hand(R, S.on(AT.HEAD, -0.094, 0.243, 0.050), 0.61 * q, "FLAT"));
   S.do(4.30 * q, () => head.hand(R, S.on(AT.HEAD, -0.174, 0.117, 0.022), 0.72 * q, "FLAT"));
-  S.do(4.0 * q, () => head.pose("KNEE", 1.1 * q,
+  S.do((4.0 - standEarly) * q, () => head.pose("KNEE", 1.1 * q,
     { SB: 0.16, SY: -0.42, SR: 0.10, HL: -0.04, KL: 1.55, HR: 1.10, KR: 1.80 }));
-  S.do(5.1 * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
+  S.do((5.1 - standEarly) * q, () => head.pose("STAND", 1.8 * q, { SB: 0.14, SY: -0.42, SR: 0.10 }));
   // the vest has handles at the shoulders and at the hips; the knees come within reach only when he is half-way up
   // Each has his place along the car and holds what lies before it: the hand nearer the tail behind, the other one in front of it. The hips stay at the car, only the back comes up.
   // Two begin at his shoulders, under the halo; one hand after the other comes out and takes him again from above. Hips and knees come within reach only then: the two in front wait for them with their hands on the halo.
@@ -365,7 +462,6 @@ function lift(S, k) {
   // At the first hand-off the lower handle is 0.80 m above the car origin.
   // Clear the hoop from above when it sits below the bent shoulder.
   // If the car leans out, the handle comes to him without the turn.
-  const nearFloor = S.ground(0.90, 0.53), farFloor = S.ground(-0.90, 0.53);
   // When both feet are below the cockpit, turn around the knee
   // instead of reaching straight down the side of the car.
   const shallow = !quick && nearFloor < -0.05 && nearFloor >= -0.07 && farFloor < 0;
@@ -373,31 +469,56 @@ function lift(S, k) {
   const farBank = !quick && farFloor < -0.07;
   // Only take the extra half step when the far boot drops more
   // than a hand's breadth. Otherwise leave space for the head support.
-  const acrossSlope = !quick && farFloor < -0.12 && nearFloor > 0.07;
+  const acrossSlope = !quick && farFloor < -0.10 && nearFloor > 0.07;
+  const steep = acrossSlope && nearFloor > 0.14 && farFloor < -0.15;
+  // When the front bearer stands well below the car he must wait for
+  // the next elbow to rise. On a full crossfall swing in underneath it.
+  // Duck only when the bearer at the shoulder can lift his arm
+  // above the front bearer's. Otherwise keep the open approach.
+  const under = crossDrop && a.scale < c.scale;
+  const bothLow = drop && farFloor < 0 && !farBank;
   const handle = S.onCar(0.255, 0.80, -0.07)();
   const lowHandle = bank && handle[1] - S.ground(0.96, 0.433) < 1.27 * a.scale;
   const reachAcross = lowHandle && handle[0] < 0.31;
+  // A short front bearer below the car must face the lower grip.
+  // Keep the steep-bank stance where the elbow goes over the hoop.
+  const shortFar = acrossSlope && !steep && b.scale < 0.985;
   const man = (p, x, z, behind, before, byWall = false) => {
     const s = x > 0 ? 1 : -1, r = s > 0 ? R : L, f = 1 - r, front = z > 0.2;
     // When the near boot stands a full step above the cockpit floor,
     // lead with the rear elbow through the narrow gap beside the hoop.
     // Lower down it has to clear before the head supporter's arm rises.
     const out = dz => {
-      const target = S.onCar(s * 0.461, 0.925, z + dz);
-      if (s > 0 && farBank && nearFloor > 0.14) target.turnRate = dz < 0 ? 8 : 9.5;
+      // Withdraw to the outside of the arm protecting the helmet.
+      if (dz < 0 && drop && reachAcross && !farBank) return s > 0 ? S.onCar(0.575, 0.88, z + 0.02) : S.onCar(-0.56, 0.87, z + 0.01);
+      if (s > 0 && dz < 0 && bothLow) return S.onCar(0.575, 0.88, z + 0.02);
+      // Draw the uphill glove outboard of the hoop before coming up.
+      const arc = s > 0 && acrossSlope && !steep && dz < 0;
+      const target = S.onCar(arc ? 0.39 : s * 0.461, arc ? 0.895 : 0.925, z + (arc ? -0.1 : dz));
+      if (arc) {
+        target.turnRate = 6;
+        target.arcBack = S.at;
+        target.frame = S.m.frames[AT.CAR];
+      } else if (s > 0 && farBank && nearFloor > 0.14) target.turnRate = dz < 0 ? 8 : 9.5;
       return target;
     };
     // On a bank, stand nearer the hip end of the board. Turn towards
     // the handle and take the shin a little farther down with an open hand.
     const downhill = front && !byWall && (S.ground(x, z) < -0.07 || s > 0 && shallow);
+    // On a fast extraction across a steep bank, step in towards the
+    // hip and turn the leading elbow up over the mirror while bracing.
+    const belowMirror = downhill && quick && s > 0 && farFloor > 0.10;
     if (downhill) {
-      if (s > 0 && shallow) p.at(0.95, 0.424, -1.92);
-      else if (s < 0 && acrossSlope) p.at(-0.97, 0.433, 1.88);
+      if (belowMirror) p.at(0.94, 0.41, -1.95);
+      else if (s > 0 && shallow) p.at(0.95, 0.424, -1.92);
+      else if (s < 0 && acrossSlope) p.at(-0.97, 0.433, shortFar ? 1.68 : 1.88);
       else if (s > 0 && reachAcross) p.at(0.95, 0.424, -1.961);
       else p.at(s * 0.96, 0.433, -s * 1.88);
       p.pose("LEAN_FAR", 0, { SB: 0.68, SY: s * 0.04 });
     } else if (byWall) p.at(x, z, 2.28).pose("STAND", 0, { SB: 0.87, SY: -0.02 });
-    else p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 });
+    else if (s > 0 && !front && drop && reachAcross && !farBank) {
+      p.at(x, z + 0.064, -PI / 2 + 0.03).pose("LEAN_FAR", 0, { SB: 1.02 });
+    } else p.at(x, z, -s * PI / 2).pose("LEAN_FAR", 0, { SB: front ? 0.60 : 1.02 });
     p.look(S.on(AT.CHEST, 0, 0.1, 0.1));
     if (front) {
       // The front hands wrap the hoop until the knees come up.
@@ -405,29 +526,56 @@ function lift(S, k) {
       const lip = byWall ? S.onCar(-0.382, 0.495, 0.30) :
         s > 0 ? S.onCar(0.341, 0.434, 0.292) : S.onCar(-0.390, 0.451, 0.32);
       p.hand(r, lip, 0, "RAIL")
-        .hand(f, S.onCar(s * 0.237, 0.758, 0.46), 0, "RAIL");
+        .hand(f, S.onCar(s * 0.237, 0.758, 0.46), 0, "RAIL", belowMirror ? 2.30 : 0.35);
       // Arc around the neighbouring elbow. A bearer standing much
       // lower down the bank cannot reach both the arc and the shin.
       const room = downhill && s > 0 ? ease((S.ground(x, z) + 0.14) / 0.022) : 0;
-      const over = byWall && !quick ? S.onCar(-0.52, 0.87, 0.127) :
+      const tuck = s > 0 && steep;
+      // Leave room for the arm carrying the next handle.
+      const lead = s < 0 && shortFar && downhill;
+      const waitForElbow = drop ? !crossDrop || under : reachAcross && farFloor > 0.07;
+      const wait = s > 0 && downhill && waitForElbow ? (under ? 0.38 : 0.18) : 0;
+      const over = wait ? (under ? S.onCar(0.62, 0.91, 0.405) : S.onCar(0.59, 0.78, 0.37)) :
+        lead ? S.onCar(-0.524, 0.817, 0.285) : tuck ? S.onCar(0.524, 0.777, 0.22) :
+        byWall && !quick ? S.onCar(-0.52, 0.87, 0.127) :
         s > 0 && lowHandle ? S.onCar(0.48, 0.895, 0.045) :
         S.onCar(s * 0.524, 0.777 + 0.025 * room, 0.127 + 0.035 * room);
-      S.do(4.48 * q, () => p.hand(r, over, 0.97 * q, "OPEN"));
-      S.do(5.45 * q, () => p.hand(r, behind(s), 1.42 * q));
-      S.do(5.32 * q, () => p.hand(f, before(s, downhill), 1.33 * q, downhill ? "WORK" : "GRIP"));
+      S.do(4.48 * q, () => p.hand(r, over, 0.97 * q, "OPEN", wait && under ? -0.65 : tuck ? -0.60 : 0.35));
+      S.do((5.45 + wait) * q, () => p.hand(r, behind(s), (1.42 - wait) * q, "GRIP", lead ? -1.05 : 0.35));
+      const open = downhill || (s < 0 && bothLow && !byWall);
+      S.do(5.32 * q, () => p.hand(f, before(s, downhill), 1.33 * q, open ? "WORK" : "GRIP"));
     } else {
-      // Take the outside of the far shoulder before the board comes up.
-      const shoulder = s < 0 && !quick ? -0.174 : s * 0.16;
-      p.hand(r, S.on(AT.CHEST, shoulder, 0.17, 0), 0).hand(f, S.on(AT.CHEST, s * 0.15, 0.13, 0.10), 0);
+      // The uphill bearer cannot get an arm under the hoop. Brace on
+      // it with the rear elbow tucked in until the far shoulder rises.
+      const besideHead = s > 0 && steep;
+      if (besideHead) {
+        p.hand(r, S.onCar(0.334, 0.713, -0.106), 0, "RAIL", -0.48)
+          .hand(f, S.onCar(0.338, 0.762, 0.155), 0, "RAIL", 0.04);
+      } else {
+        const shoulder = s < 0 && !quick ? -0.174 : s * 0.16;
+        const brace = S.on(AT.CHEST, s * 0.15, 0.13, 0.10);
+        // On a bank keep the elbow that cleared the hoop. On level
+        // ground it needs to give the front bearer room at the lip.
+        brace.underHoop = bank || farBank;
+        // Brace with a spread palm just below the far clavicle.
+        const low = s < 0 && bothLow;
+        const nearBrace = low ? S.on(AT.CHEST, shoulder, 0.16, 0.012) : S.on(AT.CHEST, shoulder, 0.17, 0);
+        if (s > 0 && acrossSlope && !steep) {
+          nearBrace.arcBack = S.at;
+          nearBrace.arcHold = true;
+          nearBrace.frame = S.m.frames[AT.CAR];
+        }
+        p.hand(r, nearBrace, 0, low ? "WORK" : "GRIP").hand(f, brace, 0);
+      }
       // Take the load in shifts. Draw the rear hand back outside the
       // cockpit, then come over the rail to the upper strap.
       const start = 1.83 + (s > 0 ? 0 : 0.16);
       // A taller bearer needs a shallower arc to leave room at the helmet.
       const clearance = p.scale >= 1 ? -0.075 : -0.126;
-      const back = s > 0 && reachAcross ? clearance : -0.16;
+      const back = besideHead ? -0.08 : s > 0 && reachAcross ? clearance : -0.16;
       S.do(start * q, () => p.hand(r, out(back), 0.89 * q, "OPEN"));
       S.do((start + 0.89) * q, () => p.hand(r, behind(s), 0.89 * q));
-      S.do((start + 1.07) * q, () => p.hand(f, out(0.12), 0.97 * q, "OPEN"));
+      S.do((start + 1.07) * q, () => p.hand(f, out(besideHead ? 0.02 : 0.12), 0.97 * q, "OPEN"));
       S.do((start + 2.80) * q, () => p.hand(f, before(s), 1.36 * q));
     }
     if (downhill) {
@@ -439,7 +587,9 @@ function lift(S, k) {
       // Plant the front foot beside the cockpit and turn across the
       // car. A long step back here would put a heel through the sign.
       S.do(2.2 * q, () => p.pose("STAND", 2.4 * q, { SB: 0.78, SY: -0.02 }));
-      S.do(4.8 * q, () => p.pose("LEAN_FAR", 2.2 * q, { SB: 0.52, SY: -0.02 }));
+      // On a rapid lift, start shifting the weight before reaching
+      // for the hip. A late sudden step swings the knee into the vane.
+      S.do((quick ? 3.4 : 4.8) * q, () => p.pose("LEAN_FAR", (quick ? 3.5 : 2.2) * q, { SB: 0.52, SY: -0.02 }));
     } else {
       S.do(2.2 * q, () => p.pose("LEAN_FAR", 2.4 * q, { SB: 0.78 }));
       S.do(4.8 * q, () => p.pose("LEAN_FAR", 2.2 * q, { SB: front ? 0.42 : 0.30 }));
@@ -450,31 +600,58 @@ function lift(S, k) {
     if (s < 0 && !downhill && bank) return S.on(frame, -0.071, -0.184, -0.083);
     if (s > 0 && shallow) return S.on(frame, lowHandle ? 0.068 : 0.062, -0.206, -0.092);
     if (s > 0 && lowHandle) return S.on(frame, 0.068, -0.234, -0.078);
+    if (downhill && s < 0 && shortFar) {
+      // The knee anchor turns with the pelvis. Follow the posed shin
+      // with the wider of the two sleeve grips for the actual hold.
+      const hold = S.on(frame, -0.062, -0.181, -0.078);
+      const leg = S.m.body.limbs[S._i(1)];
+      hold.sleeve = { arm: { elbow: leg.kneeAt, wrist: leg.ankle }, cuff: true, shin: true };
+      return hold;
+    }
     return downhill ? S.on(frame, s * 0.062, -0.181, -0.078) : S.on(frame, s * 0.063, -0.156, -0.09);
   };
   const low = s => {
     if (quick) return S.on(AT.PELVIS, s * 0.197, 0.01, 0.094);
     if (s > 0 && reachAcross) return onBoard(S, 0.245, -0.352, -0.13, "across");
-    return onBoard(S, s * 0.255, -0.371, -0.106, s < 0 && tight ? "wall" : null);
+    const approach = tight ? "wall" : steep ? "uphill" : shortFar ? "hip" : null;
+    const hold = onBoard(S, s * 0.255, -0.371, -0.106, s < 0 ? approach : null);
+    if (s > 0 && under) hold.handle.underElbow = { arcBack: S.at };
+    return hold;
   };
-  const mid = s => quick ? S.on(AT.CHEST, s * 0.195, -0.032, 0.089) : onBoard(S, s * 0.255, -0.05, -0.13, shallow ? "shallow" : null);
+  // Reach below the wrist already holding the upper handle.
+  const mid = s => quick ? S.on(AT.CHEST, s * 0.195, -0.032, 0.089) :
+    onBoard(S, s * 0.255, s > 0 && steep ? -0.17 : -0.05, -0.13, shallow ? "shallow" : null);
   // Centre both hands on the top handles. The bearer next to the medic
   // stands a little farther toward the feet to leave room at the helmet.
   const high = s => {
     if (quick) return S.on(AT.CHEST, s * 0.198, 0.117, 0.021);
     const approach = s > 0 && acrossSlope ? "uphill" : bank ? "downhill" : null;
-    return onBoard(S, s * 0.255, 0.10, -0.13, approach);
+    const grip = onBoard(S, s * 0.255, 0.10, -0.13, approach);
+    grip.handle.arcBack = s > 0 && acrossSlope && !steep ? S.at : null;
+    // A tall bearer can tuck the loaded elbow forward as the medic
+    // unfolds a knee. A shorter arm needs the original turn above the hoop.
+    if (s > 0 && bank && !drop && farFloor > 0.07 && !reachAcross && c.scale >= 1) {
+      const turn = grip.handle.turn;
+      S.every(t => {
+        const u = t / q;
+        grip.handle.turn = turn - 0.21 * ease((u - 4.5) / 0.8) * (1 - ease((u - 5.8) / 0.7));
+      });
+    }
+    return grip;
   };
   const tight = !S.stands(-0.90, -0.05, 0.22) && S.stands(-0.90, 0.48, 0.20) && tyreClear(S);
   // A fall in the ground along the cockpit drops the shoulder bearer
   // across the lower handle. Stagger both sets of feet toward the head.
   const along = !quick && !bank ? ease((S.ground(0.90, 0.53) - S.ground(0.90, -0.05) - 0.05) / 0.03) : 0;
-  man(a, 0.90, 0.53 - 0.06 * along, low, knee);
+  man(a, 0.90, steep ? 0.60 : 0.53 - 0.06 * along, low, knee);
   const nearKnee = () => S.on(AT.KNEE_R, -0.06, -0.178, -0.08);
   man(b, -0.90, tight ? 0.48 : 0.53, low, tight ? nearKnee : knee, tight);
   // Leave room to swing the nearer boot into the staggered stance.
-  const stagger = shallow ? -0.153 : reachAcross ? -0.10 : -0.093;
-  const shoulderZ = acrossSlope ? -0.086 : -0.015 - 0.070 * along;
+  // Increase separation on crossfall. When the near boot is well
+  // below the rocker, move forward again to clear the hoop on rising.
+  const setback = mix(-0.146, -0.154, ease((farFloor - nearFloor - 0.09) / 0.10));
+  const stagger = shallow ? -0.153 : mix(setback, reachAcross ? -0.10 : -0.093, ease((-nearFloor - 0.10) / 0.048));
+  const shoulderZ = steep ? 0.07 : acrossSlope ? -0.060 : -0.015 - 0.070 * along;
   man(c, 0.90, quick ? -0.05 : bank ? stagger : shoulderZ, high, mid);
   if (tight) braceTyre(S, e.at(-1.55, 1.31, PI / 2), false);
   else {
@@ -508,9 +685,11 @@ function onBoard(S, x, y, z = -0.13, approach = null) {
   // the near wrist goes above that arm instead of underneath.
   let height, roll, turn;
   if (low) {
-    height = approach === "across" ? -0.364 : -0.35;
+    height = approach === "hip" ? -0.318 : approach === "across" ? -0.364 : -0.35;
     roll = 1.66;
-    turn = approach === "wall" ? null : floor < -0.12 ? -0.20 : 0.25;
+    // From well below the cockpit, rotate the elbow out over the hoop
+    // while the same fingers stay wrapped around the lower handle.
+    turn = approach === "hip" ? -1.56 : approach === "wall" ? null : approach === "uphill" ? 1.24 : floor < -0.12 ? -0.20 : 0.25;
   } else if (mid) {
     height = far ? -0.106 : -0.117;
     roll = far ? 0.97 : approach === "shallow" ? 1.48 : 1.38;
@@ -519,13 +698,19 @@ function onBoard(S, x, y, z = -0.13, approach = null) {
     // Keep the elbow below the grip as the board goes over his head.
     const downhill = approach === "downhill", uphill = approach === "uphill";
     height = below ? 0.067 : 0.10;
-    roll = uphill ? 1.58 : downhill ? 1.44 : 1.5;
+    roll = uphill ? 1.63 : downhill ? 1.44 : 1.5;
     turn = below ? 1.05 : far ? null : uphill ? 0.41 : downhill ? 0.23 : 0.33;
   }
   at.handle = { at: S.on(AT.CHEST, Math.sign(x) * 0.237, height, -0.12), roll, turn };
   // Count the fingers' reach around the far bar. Otherwise the torso
   // chases the bar at wrist distance, pushing a forearm into the hoop.
   if (below) at.handle.reach = 0.60;
+  if (approach === "hip") {
+    // As the board crosses the hoop, turn without resetting the
+    // torso pose or releasing the other hand on the shin.
+    at.handle.turnIn = () => 0.10 * ease((S.t - 7) / 1.20);
+    at.handle.passAhead = S.at;
+  }
   return at;
 }
 
@@ -770,7 +955,10 @@ function helpedOut(S, k) {
     p.hand(r, S.on(AT.CHEST, s > 0 ? 0.18 : -0.173, s > 0 ? 0.195 : 0.20, s > 0 ? 0.019 : 0.01), 0, s > 0 ? "SHOULDER" : "FLAT");
     // Keep the near elbow tucked as the shoulder comes up. Flaring it
     // here drives the doctor back from both handholds.
-    p.hand(f, s > 0 ? S.onCar(0.355, 0.764, -0.018) : S.onCar(-0.313, 0.801, 0.2), 0, "RAIL", s > 0 ? 0.02 : 0.35);
+    // The forward hold allows less wrist travel than the descending tube.
+    const rail = s > 0 ? S.onCar(0.355, 0.764, -0.018) : S.onCar(-0.313, 0.801, 0.2);
+    rail.steadyRail = { passAhead: S.at, limit: s > 0 ? .014 : .005 };
+    p.hand(f, rail, 0, "RAIL", s > 0 ? 0.02 : 0.35);
     S.do(1.0, () => p.pose("LEAN_FAR", 2.6, { SB: 0.50 }));
     S.do(3.1, () => p.hand(f, S.on(AT.CHEST, s * 0.172, -0.007, 0.052), 0.9, s > 0 ? "FLAT" : "PRESS"));
   };
@@ -811,7 +999,7 @@ function helpedOut(S, k) {
   S.do(4.73, () => doc.hand(L, forearmSupport(S, 1, 0.79, bad, false), 1.0, "CRADLE", 0.43));
   aid.at(2.3, -0.9, -1.2).pose("STAND", 0).look(watch(S));
   S.dLook(AT.CAR, 0.4, 0.2, 1.4, 4);
-  return { d: 7.6, front: true, ...handSupport(S, [a, doc]), see: [watch(S), [0.1, 1.45, 0]], cams: [
+  return { d: 7.6, front: true, ...handSupport(S, [a, b, doc]), see: [watch(S), [0.1, 1.45, 0]], cams: [
     { from: [2.4, 2.0, 8.4], to: [2.2, 1.95, 7.8], at: [0.12, 1.08, 0.05], fov: 22 },
     { from: [-2.6, 2.0, 8.4], to: [-2.4, 1.95, 7.8], at: [0.12, 1.08, 0.05], fov: 22 },
     { from: [6.6, 2.0, 4.6], to: [6.2, 1.95, 4.3], at: [0.15, 1.05, 0.05], fov: 23 } ] };
@@ -1243,27 +1431,55 @@ function turnOver(S, k) {
 }
 
 // ================================================================ he does not answer
-/** Somebody holds a screen between him and the rest of the world; he looks away from him, over its edge. */
-function screen(S, name, x, z, yaw) { const p = S.who(name).at(x, z, yaw).pose("SCREEN", 0); S.prop(p, "SCREEN"); p.look(null); return p; }
+/** Brace both handles so the screen shields the patient from the stand. */
+function screen(S, name, x, z, yaw, slot) {
+  const p = S.who(name).at(x, z, yaw).pose("SCREEN", 0);
+  S.prop(p, "SCREEN");
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  // Offset the wrist from the bar centre so the thumb opposes the
+  // curled fingers. Keep the grip steady as the shoulders move.
+  const hold = (i, height) => {
+    const u = (i ? -1 : 1) * (SCREEN.span + SCREEN.wristOut), v = SCREEN.stride * p.scale - SCREEN.inset - SCREEN.wristBack;
+    const target = [x + u * cos + v * sin, 0, z + v * cos - u * sin];
+    p.hand(i, () => {
+      target[1] = p.y + height * p.scale;
+      return target;
+    }, 0, "UPRIGHT", SCREEN.twist);
+  };
+  const reach = SCREEN.levels[slot % SCREEN.levels.length];
+  hold(L, reach[0]);
+  hold(R, reach[1]);
+  p.look(null);
+  return p;
+}
 /**
  * A wall of cloth on the side the camera stands on (far: on the other side, against the stands). Each screen has its stretch of
  * a ring round him; where a piece of the car or a rail is in the way it stands further out, or not at all.
  */
 function wall(S, names, x, z, a, b, e, far = false) {
-  const dx = (e[0] - x) * (far ? -1 : 1), dz = (e[2] - z) * (far ? -1 : 1), n = names.length, A = a + 0.56, B = b + 0.56; let f0 = Math.atan2(dx / A, dz / B);
+  const dx = (e[0] - x) * (far ? -1 : 1), dz = (e[2] - z) * (far ? -1 : 1), n = names.length, A = a + SCREEN.stride, B = b + SCREEN.stride; let f0 = Math.atan2(dx / A, dz / B);
   for (let k = 0; k < n; k++) {
     let want = (k - (n - 1) / 2) * 1.74, f = f0; const s = Math.sign(want); want = Math.abs(want);
     while (want > 0) { f += s * 0.02; want -= 0.02 * Math.hypot(A * Math.cos(f), B * Math.sin(f)); }
     const nx = Math.sin(f) / A, nz = Math.cos(f) / B, l = Math.hypot(nx, nz), yaw = Math.atan2(nx / l, nz / l), px = x + A * Math.sin(f), pz = z + B * Math.cos(f), p = S.who(names[k]);
     p.shown = p.late = false;
-    for (const out of [0, 0.25, 0.5, 0.8, -0.25]) { const X = px + nx / l * out, Z = pz + nz / l * out; if (!S.screenFits(X, Z, yaw)) continue; screen(S, names[k], X - nx / l * 0.56, Z - nz / l * 0.56, yaw); p.late = p.behind = true; break; }
+    for (const out of [0, 0.25, 0.5, 0.8, -0.25]) { const X = px + nx / l * out, Z = pz + nz / l * out; if (!S.screenFits(X, Z, yaw)) continue; screen(S, names[k], X - nx / l * SCREEN.stride, Z - nz / l * SCREEN.stride, yaw, k); p.late = p.behind = true; break; }
   }
 }
 /** Fast and quiet: his head is held, the doctor feels for a pulse, everybody else brings what is needed next. */
 function noAnswer(S, k) {
   const awake = k.kind === "carried"; S.dSeat({ bare: true, awake }); const m = S.m;
   const doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), m1 = S.who("m1"), m2 = S.who("m2"), m3 = S.who("m3"), f1 = S.who("f1", "FIRE");
-  holdsHead(S, aid); if (awake) { S.actor.lap(0); m.lookFree(8); } else m.tilt.to(S.side * -0.16, 0); S.do(0.3, () => { m.tilt.to(0, 1.6); S.dLook(AT.CAR, 0, 0.50, 3, 2.2); }); // the head is brought into line
+  if (!awake && (k.trapped || highSide(S))) supportCut(S, aid);
+  else if (!awake) {
+    // With the head down the near sleeve has to pass above the rim.
+    // Take the shell higher at the ear and crown, then follow it into
+    // the usual hold as the head comes upright.
+    holdsHead(S, aid).both(S.on(AT.HEAD, 0.170, 0.140, 0), S.on(AT.HEAD, 0.046, 0.254, 0.071), 0, "FLAT");
+    S.do(0.35, () => aid.both(S.on(AT.HEAD, 0.170, 0.080, 0), S.on(AT.HEAD, 0.050, 0.230, 0.059), 0.85, "FLAT"));
+  } else holdsHead(S, aid);
+  if (awake) { S.actor.lap(0); m.lookFree(8); } else m.tilt.to(S.side * -0.16, 0);
+  S.do(0.3, () => { m.tilt.to(0, 1.6); S.dLook(AT.CAR, 0, 0.50, 3, 2.2); }); // the head is brought into line
   doc.at(0.92, 0.24, TO_CAR).pose("LEAN_FAR", 0, { SB: 0.86 })
     .hand(R, S.on(AT.CHEST, 0.115, 0.212, 0.055), 0, "FLAT")
     .hand(L, S.onCar(0.341, 0.434, 0.292), 0, "WORK").look(watch(S));
@@ -1286,10 +1502,15 @@ function noAnswer(S, k) {
   m2.at(-3.4, 1.0, 1.2).pose("STAND", 0).walk(2.3, path, PI / 2).going();
   m2.onEnd = () => {
     if (front) return braceTyre(S, m2, true);
-    // Take the high bar first. Let the last step settle before the other
-    // hand reaches over the edge of the low panel.
-    m2.pose("LEAN_FAR", 0.8, { SB: 0.70 }).hand(R, S.onCar(-0.335, HALO, 0.02), 0.7).look(watch(S));
-    S.do(S.t + 0.4, () => m2.hand(L, S.onCar(-0.58, 0.355, -0.32), 0.65, "LAY"));
+    // On the high side, plant the uphill boot before leaning over the
+    // hoop. Otherwise the foot can settle under the car and leave the
+    // front bearer reaching across his neighbour when the lift starts.
+    const high = S.ground(-1.20, -0.24) > 0.10 && S.ground(0.90, 0.53) < -0.07;
+    if (m2.actor?.tread) m2.actor.tread.leaningIn = high;
+    const hoop = high ? S.onCar(-0.297, 0.742, -0.04) : S.onCar(-0.335, HALO, 0.02);
+    const panel = high ? S.onCar(-0.50, 0.32, -0.085) : S.onCar(-0.58, 0.355, -0.32);
+    m2.pose("LEAN_FAR", high ? 1.15 : 0.8, { SB: 0.70 }).hand(R, hoop, high ? 0.94 : 0.7).look(watch(S));
+    S.do(S.t + (high ? 0.57 : 0.4), () => m2.hand(L, panel, high ? 0.72 : 0.65, "LAY"));
   };
   m3.at(2.05, -2.35, -0.6).pose("EASY", 0).look(S.put(0, 0.7, -1.4)); S.prop(m3, "EXTINGUISHER");
   f1.at(4.4, -2.7).pose("STAND", 0).walk(2.4, [[2.1, -1.2], [k.trapped ? 1.89 : 1.75, -1.0]], -1.0).going(); f1.look(S.put(0.3, 0.9, 0));
@@ -1301,9 +1522,16 @@ function noAnswer(S, k) {
 }
 /** A bent bar lies over the cockpit: it is cut, and two lift it away. */
 function cutFree(S, k) {
-  const awake = k.kind === "carried"; S.dSeat({ bare: true, awake }); if (awake) { S.actor.lap(0); S.m.lookFree(8); } S.collar = true; const p0 = S.wreckage();
+  const awake = k.kind === "carried";
+  // The preceding pulse check already brought his head into line.
+  // Reseating him here would tip him back into his original slump.
+  if (awake || !S.seated || S.shot?.name !== "the pulse") S.dSeat({ bare: true, awake });
+  if (awake) { S.actor.lap(0); S.m.lookFree(8); }
+  S.collar = true;
+  const p0 = S.wreckage();
   const f1 = S.who("f1", "FIRE"), m1 = S.who("m1"), m2 = S.who("m2"), doc = S.who("doc", "MEDIC", 1), aid = S.who("aid", "MEDIC", 0), m3 = S.who("m3");
-  holdsHead(S, aid);
+  if (awake) holdsHead(S, aid);
+  else supportCut(S, aid);
   f1.at(0.99, 0.74, TO_CAR - 0.12).pose("CUT", 0).look(S.put(0.30, HALO_Y, 0.66));
   S.every((t) => { const on = t > 0.5 && t < 3.3; S.sparks = on && (t * 1.7 % 1) < 0.82 ? 1 : 0; f1.a1[0] = 0.36 + (on ? 0.012 * Math.sin(t * 71) : 0); });
   S.sparkAt = [0.31, HALO_Y + 0.015, 0.68];
@@ -1316,9 +1544,10 @@ function cutFree(S, k) {
   S.every((t) => { const q = line([[3.5, 0, 0, 0], [4.7, -0.05, 0.30, 0], [6.1, -0.95, 0.12, 0.2], [30, -0.95, 0.12, 0.2]], Math.max(t, 3.5)); S.piece[0] = p0[0] + q[0]; S.piece[1] = p0[1] + q[1]; S.piece[2] = p0[2]; S.piece[3] = q[2] * 0.0; });
   S.do(3.6, () => S.say("marshal", "It's off. Lifting.")); S.do(3.6, () => { m1.pose("STAND", 1.2, { SB: 0.16 }); m2.pose("STAND", 1.2, { SB: 0.16 }); });
   S.do(4.7, () => {
-    // The back step lands beyond the hips. Shorten the stride by the rail.
-    const pace = S.stands(-1.86, 0.62, 0.35) ? 0.62 : 0.44;
-    m1.walk(pace, [[-1.86, 0.62]], PI / 2, true);
+    // Even at the slower pace the last backward step lands about
+    // 20 cm behind the hips. Reserve that space beside a barrier.
+    const end = -1.86, clear = S.stands(end, 0.62, 0.35);
+    m1.walk(clear ? 0.62 : 0.44, [[clear ? end : end + 0.20, 0.62]], PI / 2, true);
     m2.walk(0.62, [[-1.84, -0.22]], PI / 2, true);
   });
   S.do(3.5, () => { f1.pose("STAND", 1.0, { SB: 0.08 }).walk(0.6, [[1.65, 0.95]], TO_CAR - 0.2, true); });
