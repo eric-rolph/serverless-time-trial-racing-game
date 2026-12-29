@@ -18,7 +18,7 @@ import { tracksideTexture } from "./trackside-tex.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
-import { KERB_KAPPA, makeKerbSampler } from "./kerb-profile.js";
+import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
 
 export { inferCircuitBiome };
@@ -351,7 +351,7 @@ export function cullIndexedLoop(mesh, facesPerSpan) {
   return mesh;
 }
 
-export const roadH = f => 0.005 - 0.025 * f * f;
+export { roadH };
 
 /** Also worn by the stand-in that the game draws while loading: one text, so the shader made then is the one the line needs. */
 export const referenceLineMaterial = () => new THREE.MeshBasicMaterial({
