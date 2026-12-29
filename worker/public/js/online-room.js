@@ -210,9 +210,14 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     if (box.open) box.close();
     exit();
   }
+  function visibleResult() {
+    if (race?.phase === "done") return race.result;
+    if (pinned && race?.phase === "lobby") return finished;
+    return null;
+  }
   function failed(reason) {
     clearDuel();
-    const result = race?.phase === "done" ? race.result : pinned && race?.phase === "lobby" ? finished : null;
+    const result = visibleResult();
     if (result) {
       // An already agreed finish survives the other driver leaving,
       // even after a peer has opened the next lobby in the background.
@@ -299,6 +304,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       // A peer can request a new grid while we watch the finish. Keep the
       // original classified rows (including our seat) until we leave them.
       if (pinned && (r.phase === "lobby" || r.phase === "done")) {
+        if (link?.closed) return failed("Room disconnected.");
         const note = r.desyncTick == null ? "" : " · Desync at tick " + r.desyncTick;
         status(finished.reason + note + (r.phase === "lobby" ? " · Rematch available" : ""));
         return;
@@ -595,7 +601,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     // The last ordered group can be waiting for a paint when a socket
     // closes. It is already here. A rejoin is unavailable after "end".
     function keepFinish() {
-      const onResults = r.phase === "done" || (pinned && r.phase === "lobby");
+      const onResults = visibleResult();
       if (!onResults && !r.terminal) return false;
       r.nextGrid = null;
       link.close();
@@ -705,6 +711,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   ready.onclick = prepareGrid;
   async function prepareGrid() {
     if (!race || preparing || reader || reviewing || race.localReady) return;
+    if (race.isMulti && link?.closed && visibleResult()) return failed("Room disconnected.");
     if (race.isMulti) {
       if (pinned && race.phase === "lobby") { pinned = false; change(race); }
       else if (race.phase === "done") { pinned = false; race.requestRematch(); }
@@ -806,6 +813,9 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       }
     },
     pump() {
+      // A closing socket cannot send a rematch. A quiet room can stay
+      // in CLOSING for seconds before the browser dispatches close.
+      if (pinned && !ready.hidden && link?.closed && visibleResult()) failed("Room disconnected.");
       race?.pump();
       if (race?.phase === "lobby" && !race.isMulti && race.round === 1 && race.testTimes.length >= 3) {
         const peak = Math.ceil(Math.max(...race.testTimes));
