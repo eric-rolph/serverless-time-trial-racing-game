@@ -4799,9 +4799,9 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           // The front flaps run through below the nose: there they take the colour of the wing, not that of the nose.
           float apexUnderNose = step(1.90, apexLivP.z) * step(apexLivP.z, 2.24) * step(apexLivP.y, 0.004 - 0.115 * (apexLivP.z - 1.98));
           apexRwX = mix(apexRwX, (apexLivP.x < 0.0 ? -1.0 : 1.0) * max(abs(apexLivP.x), 0.175), apexUnderNose);
-          // Surfaces that look up are seen edge-on: letters would smear there.
-          float apexRwUp = smoothstep(0.84, 0.94, abs(apexObjN.y));
-          float apexRwZ = mix(-1.99 + clamp((apexLivP.y - 0.660) * 1.96, -0.13, 0.13), -1.86, apexRwUp);
+          // The upper flap carries the banner at 631–689 mm. The lower one ends at
+          // 613 mm. Blending by surface normal sweeps back through the letters on its curved lip.
+          float apexRwZ = -1.99 + clamp((apexLivP.y - 0.660) * 1.96, -0.13, 0.13);
           float apexTopZ = mix(apexLivP.z, apexRwZ, apexRearWingMain);
           vec2 apexTopUv = vec2(clamp(0.5 - apexRwX * 0.5, 0.001, 0.999), clamp((apexTopZ + 2.25) / 4.70, 0.001, 0.999));
           // The front endplates have their own field in the map, above the low nose.

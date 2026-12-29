@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { makeRig, loadModules, crashKind, measure } from "./crew_clip.mjs";
+import { helmetMesh } from "./helmet-mesh.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { AT } from "../worker/public/js/driver-figure.js";
 import * as figures from "../worker/public/js/crew-figures.js";
@@ -20,27 +21,11 @@ const norm = v => Math.hypot(...v);
 const out = process.argv[2];
 assert.ok(out && !out.startsWith("-"), "Supply a new path for the report.");
 
-// The in-game helmet uses the first mesh and its local car.js transform.
 // Cast rays from inside it and keep the outermost triangle in each direction.
 // The distance is radial, so an oblique miss can exceed the shortest distance.
-function shell(glb) {
-  const length = glb.readUInt32LE(12);
-  const doc = JSON.parse(glb.subarray(20, 20 + length));
-  const part = doc.meshes[0].primitives[0];
-  function read(index, Type, size) {
-    const a = doc.accessors[index], view = doc.bufferViews[a.bufferView];
-    assert.equal(a.componentType, Type === Float32Array ? 5126 : 5123);
-    assert(!view.byteStride || view.byteStride === size * Type.BYTES_PER_ELEMENT);
-    const offset = length + 28 + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
-    return new Type(glb.buffer, glb.byteOffset + offset, a.count * size);
-  }
-  const p = read(part.attributes.POSITION, Float32Array, 3), ix = read(part.indices, Uint16Array, 1);
-  const c = Math.cos(.05), s = Math.sin(.05), scale = 1.06;
-  const center = [0, .024 + c * .02 * scale, .004 + s * .02 * scale];
-  const vertex = i => {
-    const x = p[i*3], y = p[i*3+1] - .02, z = p[i*3+2];
-    return [scale * x, scale * (c*y - s*z), scale * (c*z + s*y)];
-  };
+function shell() {
+  const { positions: p, indices: ix, center } = helmetMesh();
+  const vertex = i => [p[i*3] - center[0], p[i*3+1] - center[1], p[i*3+2] - center[2]];
   // inv([a b c]) d gives the unnormalised barycentric weights for ray d.
   // The reciprocal of their sum gives the intersection distance.
   const inv = [];
@@ -66,7 +51,7 @@ function shell(glb) {
   return { center, gap };
 }
 
-const helmet = shell(file("../worker/public/models/f1_helmet.glb"));
+const helmet = shell();
 const modules = await loadModules(root);
 const tracks = ["gp", "club"].map(name => {
   const track = modules.parseTrack(Uint8Array.from(file("../assets/tracks/" + name + "/track.bin")).buffer);

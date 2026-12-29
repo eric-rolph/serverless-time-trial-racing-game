@@ -9,7 +9,7 @@
  * Everything is told for a car whose driver leaves it to the left (+x). For the other side the whole scene is mirrored
  * when it is written out, so one choreography does for both. A foot stands where it was put until it is lifted again.
  */
-import { CH, BODY, armTo, neckAim, shoulderAt } from "./crew-space.js";
+import { CH, BODY, armTo, armFrom, bodyCapsules, neckAim, shoulderAt } from "./crew-space.js";
 import { down, knees, sway } from "./crew-motion.js";
 
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
@@ -56,7 +56,7 @@ const Q0 = [0, 0, 0], _s = new Float64Array(3), LONG = 0.545, MOST = [[-0.25, 1.
 /** One hand: where it goes, and from which angles of the arm it set out. */
 class Hand {
   constructor() { this.at = new Float64Array(3); this.from = new Float32Array(4); this.now = new Float32Array(4); this.drawn = new Float32Array(4); this.glove = new Float32Array(5); this.opening = new Float32Array(5); this.clear(); }
-  clear() { this.posed = this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
+  clear() { this.shell?.fill(0); this.posed = this.on = false; this.fresh = false; this.fn = null; this.t = 1; this.d = 1; this.shape = "LOOSE"; this.twist = 0.35; this.miss = 0; }
 }
 
 const LATE = new Float32Array(N); LATE[LR] = LATE[RR] = 0.07; LATE[LA] = LATE[RA] = 0.10; LATE[LE] = LATE[RE] = 0.16; LATE[LT] = LATE[RT] = 0.14; LATE[HP] = 0.05;
@@ -247,6 +247,8 @@ export class Person {
     if (carrying) this._look(P, dt, snap, true);
     // hands
     for (const h of this.hands) { const g = h.fn?.(); h.on = !!g; if (g) { h.at[0] = g[0]; h.at[1] = g[1]; h.at[2] = g[2]; } }
+    const inward = this.hands[0].fn?.handle?.turnIn;
+    if (inward && this.hands[0].on) P[SY] -= inward();
     this._reach(dt, room, snap);
     // Free of the load, the head can compensate for the final bend
     // over the halo. In either case the eyes finish on the moving target.
@@ -387,14 +389,100 @@ export class Person {
   }
 
   /** For the actor of crowd-life.js: the angles, mirrored if the scene is. */
-  write(O, mirrored) {
-    const P = this.P;
+  write(O, mirrored, body) {
+    let P = this.P;
     for (let i = 0; i < 2; i++) { // at the end of a straight arm a hand turns over, it does not flip
       const A = ARMS[i], h = this.hands[i];
       if (!this.anew && P[A[2]] < 0.35) P[A[3]] = this.twist(i, this.dt);
       for (let k = 0; k < 4; k++) h.drawn[k] = P[A[k]];
     }
     this.anew = false;
+    const near = this.hands[0], far = this.hands[1];
+    const S = far.fn?.intakeStage;
+    if (near.on && far.on && far.fn?.intakeLip && S?.sc && !(S.rescue.space.wrecks[S.sc.index]?.flags & (1 << 8))) {
+      // At the final contact solve the palm cups the round shell. Turn
+      // around the planted shoulder so the lower glove keeps its hold.
+      const lip = far.fn.intakeLip(), s = this.scale;
+      this.shoulder(1, _s);
+      const high = ease((lip[1] - far.at[1]) / .113);
+      const need = (lip[2] - _s[2]) / s - BODY.UARM - .014;
+      const turn = .40 * ease(need / .050) * (far.fn.advance?.() ?? ease(far.t)) * high;
+      far.fn.overLip = ease(turn / .22);
+      if (turn > 0) {
+        const C = this.crownCaps ??= new Float64Array(16 * 7);
+        bodyCapsules(P, this.x, this.y, this.z, this.yaw, s, C, this.balance);
+        const posed = this.crownPose ??= new Float64Array(P.length);
+        posed.set(P);
+        const r = P[SR], b = P[SB], x = BODY.SH_X, y = BODY.SH_Y;
+        const across = x * Math.cos(r) - y * Math.sin(r), up = x * Math.sin(r) + y * Math.cos(r);
+        const rise = up * Math.cos(b), forward = up * Math.sin(b);
+        const u = Math.cos(turn) * across - Math.sin(turn) * forward;
+        const v = Math.sin(turn) * across + Math.cos(turn) * forward;
+        posed[SY] += turn;
+        posed[SB] = Math.atan2(v, rise);
+        posed[SR] = Math.atan2(Math.hypot(v, rise), u) - Math.atan2(y, x);
+        // Let the torso settle before reaching again, damping the
+        // authored change of support while the hands remain planted.
+        const chest = far.fn.chest ??= new Float64Array(3);
+        const lag = far.fn.still && this.dt > 0 ? Math.exp(-43 * this.dt) * ease(turn / .18) : 0;
+        for (let j = 0; j < 3; j++) {
+          posed[j] += (chest[j] - posed[j]) * lag;
+          chest[j] = posed[j];
+        }
+        far.fn.still = true;
+        // Recover the original hand point on both arms.
+        // For the far arm keep the hand, then choose the closest point
+        // on the new elbow circle. Both segment lengths remain exact.
+        for (let i = 0; i < 2; i++) {
+          const side = i ? -1 : 1, o = (5 + 3 * i) * 7;
+          let ex = C[o], ey = C[o + 1], ez = C[o + 2];
+          const hx = ex + (C[o + 3] - ex) * BODY.FARM / .23;
+          const hy = ey + (C[o + 4] - ey) * BODY.FARM / .23;
+          const hz = ez + (C[o + 5] - ez) * BODY.FARM / .23;
+          {
+            shoulderAt(posed, side, this.x, this.y, this.z, this.yaw, s, _s);
+            const dx = hx - _s[0], dy = hy - _s[1], dz = hz - _s[2], d = Math.hypot(dx, dy, dz);
+            const U = BODY.UARM * s, F = BODY.FARM * s;
+            if (d < .16 * s || d >= U + F) break;
+            const fraction = ((ex - _s[0]) * dx + (ey - _s[1]) * dy + (ez - _s[2]) * dz) / (d * d);
+            let ax = ex - _s[0] - dx * fraction, ay = ey - _s[1] - dy * fraction, az = ez - _s[2] - dz * fraction;
+            // Stay on the same elbow circle while taking the shorter way
+            // around the planted hand. Fade the preference as it lifts.
+            const pole = far.fn.elbow ??= new Float64Array(3);
+            if (i && far.fn.turning && this.dt > 0) {
+              const along = (pole[0] * dx + pole[1] * dy + pole[2] * dz) / (d * d);
+              const px = pole[0] - dx * along, py = pole[1] - dy * along, pz = pole[2] - dz * along;
+              const l = Math.hypot(ax, ay, az), prev = Math.hypot(px, py, pz);
+              if (l > 1e-6 && prev > 1e-6) {
+                const angle = Math.acos(clamp((ax * px + ay * py + az * pz) / (l * prev), -1, 1));
+                if (angle > 2.7 * this.dt) {
+                  const lag = (1 - 2.7 * this.dt / angle) * ease(turn / .16);
+                  ax += (px * l / prev - ax) * lag;
+                  ay += (py * l / prev - ay) * lag;
+                  az += (pz * l / prev - az) * lag;
+                }
+              }
+            }
+            if (i) {
+              far.fn.turning = true;
+              pole[0] = ax;
+              pole[1] = ay;
+              pole[2] = az;
+            }
+            const offset = (U * U - F * F + d * d) / (2 * d);
+            const height = Math.sqrt(Math.max(0, U * U - offset * offset)) / Math.max(Math.hypot(ax, ay, az), 1e-7);
+            ex = _s[0] + dx * offset / d + ax * height;
+            ey = _s[1] + dy * offset / d + ay * height;
+            ez = _s[2] + dz * offset / d + az * height;
+          }
+          armFrom(posed, side, this.x, this.y, this.z, this.yaw, s, ex, ey, ez, hx, hy, hz);
+          if (i) P = posed;
+        }
+      }
+    }
+    // Reserve the new head, shoulder and elbow positions for the other
+    // bearers on their next reach. BodyRoom uses the unmirrored scene.
+    if (P !== this.P && body) bodyCapsules(P, this.x, this.y, this.z, this.yaw, this.scale, body, this.balance);
     O.set(P);
     if (!mirrored) return;
     O[SR] = -P[SR]; O[SY] = -P[SY]; O[HY] = -P[HY];

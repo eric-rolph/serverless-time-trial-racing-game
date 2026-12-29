@@ -3,7 +3,7 @@
 // and the simple crowd shader read the same pose, even after a cut.
 import { AT } from "./driver-figure.js";
 import { HANDS, wheelGrip } from "./crew-figures.js";
-import { armFrom, armTo, bodyCapsules, gloveContacts, inForearm, shoulderAt, BODY } from "./crew-space.js";
+import { armFrom, armTo, wristFrame, bodyCapsules, gloveContacts, inForearm, shoulderAt, BODY, CLOSE_PIECES } from "./crew-space.js";
 
 const clip = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
 const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
@@ -61,7 +61,7 @@ export function grasp(a, torso, i, target, twist) {
 const TREAD = [0.94, 0.13, 0.12, 0.10, -0.69];
 
 // Blend onto a grip only after the hand is clear of the cockpit rim.
-export function settleGrip(a, torso, i, point, t, handle = null) {
+export function settleGrip(a, torso, i, point, t, handle = null, time) {
   const f = handle ? t : smooth(2 * t - 1);
   if (!f) return;
   const P = a.fin, side = i ? -1 : 1, j = 5 + i * 3;
@@ -70,12 +70,96 @@ export function settleGrip(a, torso, i, point, t, handle = null) {
     const hand = i ? a.rightHand : a.leftHand;
     hand[0] += f * (handle.roll - hand[0]);
     hand[1] += f * (0.22 - hand[1]);
-    grasp(a, torso, i, point, handle.turn ?? twist);
+    // On a cross-body reach armTo can force a tucked elbow outward.
+    // Ease it back through the available arc as the load comes up.
+    // Limit the pole before solving so the fingers keep their hold.
+    let turn = handle.turn ?? twist;
+    // A separate, guided swing carries the low handle round the hip.
+    const tucked = handle.turn < 0 && !handle.passAhead;
+    if (tucked && t < 1) turn = Math.max(turn, twist * (1 - t));
+    if (tucked && time >= handle.reachTime)
+      turn = Math.max(turn, handle.reachTurn - 3.2 * (time - handle.reachTime));
+    grasp(a, torso, i, point, turn);
+    if (tucked) {
+      handle.reachTime = time;
+      handle.reachTurn = P[18 + i];
+    }
   } else {
     shoulderRoot(a, torso, side);
     armTo(P, side, aim[0], aim[1], aim[2], a.yaw, a.scale, point[0], point[1], point[2], twist);
   }
   if (t < 1) blendArm(P, i, pitch, swing, flex, twist, f);
+  if (handle?.arcBack && t < 1) guideHoop(a, torso, i, handle, 4 * .095 * f * (1 - f), 4 * .125 * f * (1 - f));
+}
+
+export function easeCarry(P, i, grip, time) {
+  const j = 5 + 3 * i, dt = time - grip.lastHold;
+  if (dt > 0 && dt < 0.1) {
+    const step = Math.abs(P[j + 2] - grip.lastBend);
+    if (step > 6.5 * dt)
+      blendArm(P, i, grip.lastPitch, grip.lastSwing, grip.lastBend, grip.lastTurn, 6.5 * dt / step);
+  }
+  grip.lastHold = time;
+  grip.lastPitch = P[j];
+  grip.lastSwing = P[j + 1];
+  grip.lastBend = P[j + 2];
+  grip.lastTurn = P[18 + i];
+}
+export function guideHoop(a, torso, i, handle, sideLift, upLift, arc = null, lead = 0, forward = 0) {
+  // Ease above the hoop. Resolve the elbow around the shoulder and
+  // hand axis, keeping its original pole and both segment lengths.
+  const side = i ? -1 : 1, P = a.fin, yaw = a.yaw, s = a.scale;
+  shoulderRoot(a, torso, side);
+  const x = aim[0], y = aim[1], z = aim[2];
+  const C = handle.caps ??= new Float64Array(16 * 7);
+  bodyCapsules(P, x, y, z, yaw, s, C);
+  const j = 7 * (5 + i * 3);
+  const ex = C[j], ey = C[j + 1], ez = C[j + 2];
+
+  if (arc !== null) {
+    // Elbows already outside the hoop withdraw under it before lifting.
+    if (handle.outer === undefined) {
+      const tmp = new Float64Array(3);
+      handle.frame.into(tmp, [ex, ey, ez]);
+      handle.outer = Math.abs(tmp[0]) > .294;
+    }
+    if (!arc && (!lead || handle.outer)) return;
+    if (!handle.outer) {
+      const pt = C.subarray(0, 3);
+      pt[0] = C[j + 3];
+      pt[1] = C[j + 4];
+      pt[2] = C[j + 5];
+      handle.frame.into(aim, pt);
+      arc *= smooth((aim[1] - 0.27) / 0.2);
+      if (!arc && (!lead || handle.outer)) return;
+    }
+    sideLift = arc * (handle.outer ? 0.117 : -0.078 * smooth((Math.abs(aim[0]) - .105) / .082));
+    upLift = arc * (handle.outer ? -0.059 : 0.023);
+    forward = arc * (handle.outer ? 0.077 : 0.11);
+  }
+  const A = handle.arcBack ?? handle.passAhead, sideway = A.side * sideLift;
+  const hx = A.s * forward + A.c * sideway + ex + (C[j + 3] - ex) * BODY.FARM / .23;
+  const hy = ey + (C[j + 4] - ey) * BODY.FARM / .23 + upLift;
+  const hz = A.c * forward - A.s * sideway + ez + (C[j + 5] - ez) * BODY.FARM / .23;
+  const X = C[j - 7], Y = C[j - 6], Z = C[j - 5];
+  const dx = hx - X, dy = hy - Y, dz = hz - Z, d = Math.hypot(dx, dy, dz);
+  const u = BODY.UARM * s, v = BODY.FARM * s;
+  if (d > .02) {
+    const k = ((ex - X) * dx + (ey - Y) * dy + (ez - Z) * dz) / (d * d);
+    let px = ex - X - dx * k, py = ey - Y - dy * k, pz = ez - Z - dz * k;
+    if (lead && !handle.outer) {
+      // Rotate on a real elbow circle, never choose a new pole across its centre.
+      const turn = side * 1.026 * lead, a = Math.cos(turn), b = Math.sin(turn) / d;
+      const ax = px, ay = py, az = pz;
+      px = a * ax + b * (dy * az - dz * ay);
+      py = a * ay + b * (dz * ax - dx * az);
+      pz = a * az + b * (dx * ay - dy * ax);
+    }
+    const h = (u * u - v * v + d * d) / (2 * d);
+    const r = Math.sqrt(Math.max(0, u * u - h * h)) / Math.max(Math.hypot(px, py, pz), 1e-6);
+    armFrom(P, side, x, y, z, yaw, s,
+      X + dx * h / d + px * r, Y + dy * h / d + py * r, Z + dz * h / d + pz * r, hx, hy, hz);
+  }
 }
 
 function blendArm(P, i, pitch, swing, flex, twist, f) {
@@ -244,7 +328,7 @@ function cup(p, side, center, out) {
   const reach = smooth((bend - 0.83) / 0.34);
   out[2] = (0.08 + 0.21 * contact) * (1 - open) - 0.12 * reach;
   out[3] = (0.07 + 0.17 * contact) * (1 - open) - 0.14 * reach;
-  out[4] = 0.17 + 0.14 * contact;
+  out[4] = -0.12 + 0.12 * contact;
 }
 
 // Helmet shell measured from its interior centre. The rear spoiler
@@ -257,13 +341,14 @@ function shellRadius(x, y, z) {
 }
 
 const contact = new Float64Array(9), point = new Float64Array(3);
+const SHELL_RATE = 7.2;
 // The clearance solver may swing an elbow partway round the wrist.
 // Measure the glove on that final arm and keep the normal wrist rate
 // limit on the correction, including while the head crosses the halo.
 function followShell(scene, p, side, out) {
   // The forearm can turn faster than the wrist. Probe the roll that
   // the glove can actually reach this frame rather than its future roll.
-  const h = p.hands[side > 0 ? 0 : 1], roll = out[0], rate = 7.2 * p.dt;
+  const h = p.hands[side > 0 ? 0 : 1], roll = out[0], rate = SHELL_RATE * p.dt;
   if (h.posed) out[0] = h.glove[0] + clip(roll - h.glove[0], -rate, rate);
   gloveContacts(p, p.P, side, out, contact);
   out[0] = roll;
@@ -286,6 +371,262 @@ function followShell(scene, p, side, out) {
   out[1] = clip(out[1] + room * easeOff - 0.40 * reach, -0.50, 1.38);
   out[2] -= 0.075 * easeOff;
   out[3] -= 0.034 * easeOff;
+}
+
+// Heights run from 40 degrees below the ear to the crown, in 10-degree
+// steps. Each row samples the outer shell from back to front every 30
+// degrees. Use the outside of the visor and rear lip, never the liner.
+const SHELL = [
+  171, 170, 158, 151, 162, 195, 225,
+  179, 168, 155, 145, 153, 184, 213,
+  178, 166, 162, 141, 148, 175, 196,
+  180, 166, 149, 138, 144, 164, 183,
+  184, 168, 147, 136, 142, 160, 176,
+  186, 170, 146, 138, 144, 161, 174,
+  189, 181, 148, 140, 141, 154, 164,
+  213, 189, 153, 141, 145, 155, 164,
+  202, 194, 157, 144, 148, 156, 166,
+  179, 173, 163, 148, 154, 156, 165,
+  167, 163, 160, 153, 153, 159, 165,
+  162, 161, 157, 155, 155, 157, 161,
+  159, 159, 158, 157, 157, 156, 157,
+  158, 158, 158, 158, 158, 158, 158,
+];
+function skinGap(x, y, z) {
+  y -= 0.045;
+  z -= 0.005;
+  const r = Math.hypot(x, y, z);
+  const e = clip(4 + 18 / Math.PI * Math.asin(y / (r || 1)), 0, 12.999);
+  const a = Math.min(5.999, 6 / Math.PI * Math.atan2(Math.abs(x), -z));
+  const i = Math.floor(e), j = Math.floor(a), k = 7 * i + j;
+  const v = e - i, u = a - j;
+  const lower = (1 - u) * SHELL[k] + u * SHELL[k + 1];
+  const upper = (1 - u) * SHELL[k + 7] + u * SHELL[k + 8];
+  return r - .001 * ((1 - v) * lower + v * upper);
+}
+
+// The edge of the wrist and the thumb can lead the palm by several cm.
+// Sample the supporting edges of the medic gloves in the moving hand
+// frame in millimetres, including the knuckle and fingertip rotations.
+const palm = [
+  -26,8,-6, -23,8,-16, -22,4,13, -20,-18,24, -24,-47,-24,
+  -17,-66,-32, -23,-58,0, -17,-76,27, -15,-87,-23, -7,-110,-41,
+];
+const tips = [
+  -16,-23,-46, -9,-5,-48, -18,-60,12, -11,-24,-50, -16,-66,8,
+  -16,-51,-23, -12,-3,35, -10,-29,29, -12,-52,-8,
+];
+const thumbs = [
+  -62,-84,64, -63,-81,74, -47,-57,60, -50,-72,55, -42,-46,47,
+];
+const shellPads = new Float64Array(palm.length + tips.length + thumbs.length);
+function gloveOutline(side, hand) {
+  shellPads.set(palm);
+  const c = Math.cos(hand[2]), s = Math.sin(hand[2]);
+  const C = Math.cos(hand[2] + hand[3]), S = Math.sin(hand[2] + hand[3]);
+  let k = palm.length;
+  for (let j = 0; j < tips.length; j += 3) {
+    shellPads[k++] = C * tips[j] + S * tips[j + 1] - 38 * s;
+    shellPads[k++] = -S * tips[j] + C * tips[j + 1] - 38 * c - 88;
+    shellPads[k++] = tips[j + 2];
+  }
+  const bend = hand[4] - .25;
+  const u = Math.cos(bend), v = Math.sin(bend);
+  for (let j = 0; j < thumbs.length; j += 3) {
+    const x = thumbs[j] + 14, y = thumbs[j + 1] + 30;
+    shellPads[k++] = u * x + v * y - 14;
+    shellPads[k++] = u * y - v * x - 30;
+    shellPads[k++] = thumbs[j + 2] + y * .25 * bend;
+  }
+  if (side < 0)
+    for (let j = 0; j < shellPads.length; j += 3) shellPads[j] *= -1;
+}
+function distanceToShell(H, k) {
+  const x = shellPads[k], y = shellPads[k + 1], z = shellPads[k + 2];
+  for (let d = 0; d < 3; d++) point[d] = glove[9 + d] + (glove[d] * x + glove[d + 3] * y + glove[d + 6] * z) * .001;
+  H.into(aim, point);
+  return skinGap(aim[0], aim[1], aim[2]);
+}
+
+const gradient = new Float64Array(4), base = new Float64Array(4);
+const glove = new Float64Array(12);
+const intake = CLOSE_PIECES.find(piece => piece.name === "airbox top");
+const aCorner = new Float64Array(3), bCorner = new Float64Array(3), barrier = new Float64Array(4);
+function armGap(scene, side, hand) {
+  // Undo flex. Wrist roll leaves the y axis of the forearm unchanged.
+  const angle = side * hand[1], si = Math.sin(angle), co = Math.cos(angle);
+  const x = si * glove[0] + co * glove[3], y = si * glove[1] + co * glove[4], z = si * glove[2] + co * glove[5];
+  const space = scene.rescue.space, id = scene.sc.index;
+  space.toCar(id, glove[9] + .235 * x, glove[10] + .235 * y, glove[11] + .235 * z, aCorner);
+  space.toCar(id, glove[9] + .005 * x, glove[10] + .005 * y, glove[11] + .005 * z, bCorner);
+  const {c, h} = intake;
+  let best = 1;
+  for (let n = 0; n <= 18; n++) {
+    const u = n / 18;
+    const ax = Math.abs(aCorner[0] + u * (bCorner[0] - aCorner[0]) - c[0]) - h[0];
+    const ay = Math.abs(aCorner[1] + u * (bCorner[1] - aCorner[1]) - c[1]) - h[1];
+    const az = Math.abs(aCorner[2] + u * (bCorner[2] - aCorner[2]) - c[2]) - h[2];
+    const d = Math.min(0, Math.max(ax, ay, az)) +
+        Math.sqrt(Math.max(0, ax) ** 2 + Math.max(0, ay) ** 2 + Math.max(0, az) ** 2);
+    best = Math.min(best, d);
+  }
+  return best - .038 * gripRoot.scale;
+}
+
+// Correct the contact in the planted torso frame. Move the upper arm,
+// elbow and wrist together without changing the length of either bone.
+export function seatHelmet(a, torso, i, H, state, dt) {
+  const env = state.fn?.intakeStage,
+    check = env?.sc && env.rescue.space.wrecks[env.sc.index]?.on &&
+      !(env.rescue.space.wrecks[env.sc.index].flags & (1 << intake.bit));
+  const side = i ? -1 : 1, P = a.fin, j = 5 + 3 * i, hand = i ? a.rightHand : a.leftHand;
+  shoulderRoot(a, torso, side);
+  gripRoot.x = aim[0];
+  gripRoot.y = aim[1];
+  gripRoot.z = aim[2];
+  gripRoot.scale = a.scale;
+  gripRoot.yaw = a.yaw;
+
+  // With a board under the shoulders, the far palm rolls over the
+  // crown while the wrist clears the intake. Begin to extend the wrist
+  // a palm length below the edge. A late turn can leave the fingers on
+  // the far side of the dome and pull the thumb through it in one frame.
+  const height = check && state.fn.wasBraced ? state.at[1] - state.fn.intakeLip()[1] : -1;
+  let clearing = 0;
+  if (check && env.collar) {
+    // Check whether the palm turns inward just before the reach. It
+    // can briefly roll out as the elbow shifts. A palm already facing
+    // out throughout this approach needs no second turn.
+    if (height < -.07) {
+      const turn = smooth(-hand[0] / .35);
+      state.fn.crossing = height < -.09 ? turn : Math.max(state.fn.crossing ?? 0, turn);
+    }
+    // Start one palm ahead. Let the correction fade a little more
+    // slowly than the roll so the fingertips keep their purchase.
+    const crossing = state.fn.crossing ?? 0;
+    clearing = crossing * smooth((height + .07) / .07) * (1 - smooth((height - .09) / .10));
+    const lead = crossing * smooth((height + .07) / .13) * (1 - smooth((height - .08) / .084));
+    let roll = hand[0] + lead * Math.max(0, 1.28 - hand[0]);
+    if (state.fn.highReach && state.fn.wasBraced) {
+      const grip = state.fn;
+      // The arm turns first on the steep side. Remember its initial
+      // bend so the hand does not alternate paths as the elbow opens.
+      const twist = P[18 + i];
+      if (height < -.105) grip.edgeOn = smooth(-hand[0] / .35) * smooth(1 + 2 * Math.cos(twist));
+      grip.braceAge = (grip.braceAge ?? 0) + dt;
+      const room = grip.elbowRoom ??= smooth((1.43 - P[j + 2]) / .10);
+      const load = smooth((grip.braceAge - .5) / .8) * (1 - smooth((height - .065) / .12));
+      const pole = -1 + .48 * smooth((height + .109) / .098);
+      const delta = room * load * Math.max(0, twist - pole);
+      if (delta > 0) {
+        const across = smooth(delta / .4);
+        const below = load * smooth((height + .145) / .023) * (1 - smooth((height + .109) / .071));
+        P[18 + i] -= delta;
+        P[j] += .5 * delta;
+        P[j + 1] -= .33 * delta;
+        P[j + 2] -= below * .13 * delta;
+        hand[0] = Math.max(-1.15, hand[0] - 2.4 * delta * smooth(load));
+        hand[1] += below * across * (1.33 - hand[1]);
+        if (height < -.105) grip.edgeOn = Math.max(grip.edgeOn ?? 0, across);
+        roll = hand[0] + lead * Math.max(0, 1.28 - hand[0]);
+      }
+      // Raise the elbow to pass the lower glove. Roll in less with an
+      // open elbow, then bring the thumb around once clear of the glove.
+      const edge = grip.edgeOn ?? 0;
+      const pass = edge * smooth((height + .128) / .031) * (1 - smooth((height + .08) / .05));
+      const reach = edge * smooth((height + .117) / .07) * (1 - smooth((height - .09) / .105));
+      const open = smooth((twist + .48) / .105) * (1 - smooth((height - .082) / .065));
+      roll += reach * (1.1 - .16 * open - roll);
+      hand[1] += reach * (1.33 - hand[1]);
+      hand[2] += .085 * reach;
+      hand[4] += .65 * reach * smooth((height - .005) / .075);
+      P[18 + i] += .18 * reach;
+      P[j] += .11 * pass - reach * (.05 + .23 * smooth(height / .06));
+      P[j + 1] -= .20 * reach;
+      P[j + 2] = Math.max(.055, P[j + 2] - .13 * reach);
+    }
+    const last = state.fn.crownRoll ?? hand[0];
+    state.fn.crownRoll = hand[0] = last + clip(roll - last, -SHELL_RATE * dt, SHELL_RATE * dt);
+    hand[1] -= Math.min(Math.max(0, hand[1] - .12), .25 * lead * (1 - smooth((height - .01) / .08)));
+  }
+  gloveOutline(side, hand);
+  base[0] = P[j];
+  base[1] = P[j + 1];
+  base[2] = P[j + 2];
+  base[3] = hand[1];
+  // Retain the last correction as the wrist moves. Starting afresh
+  // lets a tangent hand jump to the other side of the shell.
+  const previous = state.shell ??= new Float64Array(4);
+  const carry = Math.exp(-(46 - 40 * clearing) * dt);
+  // Once a sleeve clears the lip, let the elbow open to follow the helmet.
+  const room = smooth((height - .032) / .026);
+  for (let n = 0; n < 3; n++) P[j + n] += carry * previous[n];
+  hand[1] = clip(hand[1] + carry * previous[3], -.5, 1.38);
+  for (let pass = 0; pass < 6; pass++) {
+    wristFrame(gripRoot, P, side, hand, glove);
+    let gap = Infinity, pad = 0;
+    for (let k = 0; k < shellPads.length; k += 3) {
+      const d = distanceToShell(H, k);
+      if (d < gap) {
+        gap = d;
+        pad = k;
+      }
+    }
+    const error = gap + .003;  // allow for the glove padding
+    const space = check ? armGap(env, side, hand) : 1;
+    if (Math.abs(error) < .00075 && space >= -.0005) break;
+    let cross = 0, norm = .002;
+    // Probe a milliradian along each joint axis. Prefer the wrist
+    // and damp the step when the contact is tangent to the shell.
+    let sum = .017;
+    for (let n = 0; n < 4; n++) {
+      const q = n === 3 ? hand : P, v = n === 3 ? 1 : j + n;
+      const current = q[v];
+      q[v] = current + .001;
+      wristFrame(gripRoot, P, side, hand, glove);
+      q[v] = current;
+      const slope = (distanceToShell(H, pad) - gap) * 1000;
+      gradient[n] = n === 3 ? 2 * slope : slope;
+      sum += slope * gradient[n];
+      if (check) {
+        const slopeArm = n === 3 ? 0 : 1000 * (armGap(env, side, hand) - space);
+        barrier[n] = slopeArm;
+        cross += slopeArm * gradient[n];
+        norm += slopeArm * slopeArm;
+      }
+    }
+    // Retain the shell objective, restricting the step only if it
+    // would move the sleeve through the intake at the final pose.
+    const wall = check ? Math.min(0, (space - cross * error / sum) / (norm - cross * cross / sum)) : 0;
+    const drive = (error - cross * wall) / sum;
+    for (let n = 0; n < 4; n++) {
+      const q = n === 3 ? hand : P, v = n === 3 ? 1 : j + n;
+      const limit = n < 2 ? .16 : .30;
+      const step = clip(wall ? drive * gradient[n] + wall * barrier[n] : error * gradient[n] / sum, -.10, .10);
+      q[v] = clip(q[v] - step, base[n] - limit, base[n] + limit);
+      // Keeping the upper arm quiet when braced leaves the wrist
+      // and elbow free to retain the grip as the chest shifts.
+      if (n < 3 && check && dt > 0 && state.fn.crownAngles && (state.fn.overLip || state.fn.wasBraced)) {
+        const slack = state.fn.overLip ? (n === 2 ? .6 : 1.5 * dt + (1 - state.fn.overLip) * .25) :
+                                         (n === 2 ? 9 + 6 * room : 6) * dt;
+        const old = state.fn.crownAngles[n];
+        const bound = clip(clip(q[v], old - slack, old + slack), base[n] - limit, base[n] + limit);
+        // Yield the release preference in the direction away from the intake.
+        if (state.fn.overLip || space >= -.0005 || (q[v] - bound) * barrier[n] <= 0) q[v] = bound;
+      }
+    }
+    P[j + 2] = clip(P[j + 2], .055, 2.71);
+    hand[1] = clip(hand[1], -.50, 1.38);
+  }
+  for (let n = 0; n < 3; n++) previous[n] = P[j + n] - base[n];
+  previous[3] = hand[1] - base[3];
+  if (check) {
+    if (state.fn.overLip > .95) state.fn.wasBraced = true;
+    const old = state.fn.crownAngles ??= new Float64Array(3);
+    old[0] = P[j];
+    old[1] = P[j + 1];
+    old[2] = P[j + 2];
+  }
 }
 
 function rim(p, side, h, body, out) {
@@ -364,7 +705,7 @@ export function glovePose(p, i, shape, center, body, scene) {
         next = open + (next - open) * smooth((t - (j === 3 ? 0.61 : 0.52)) / (j === 3 ? 0.39 : 0.48));
       } else next = start + (next - start) * smooth(t / (h.on ? 0.82 : 0.46));
     }
-    const limit = (j < 2 ? (center ? 7.2 : 5.5) : 9.5) * p.dt;
+    const limit = (j < 2 ? (center ? SHELL_RATE : 5.5) : 9.5) * p.dt;
     out[j] = h.posed ? out[j] + clip(next - out[j], -limit, limit) : next;
   }
   h.posed = true;
