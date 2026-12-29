@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { Matrix4, Object3D, Scene, Vector3 } from "../public/vendor/three.module.js";
+import { Matrix4, Object3D, Raycaster, Scene, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { rearAero, rearHinge, rearRod } from "../public/js/ar01-mesh.js";
 import { buildCar } from "../public/js/car.js";
+import { teamZones } from "../public/js/car-shape.js";
+import { letteringWidth, LIVERY_ZONES, NUMERALS, TEAM_LIVERIES } from "../public/js/liveries.js";
 import { HUB_F, HUB_R, HUB_X, TAIL_LAMP, TAILPIPE, WING_TIP } from "../public/js/car-size.js";
 import { RaceEffects } from "../public/js/effects.js";
 
@@ -80,6 +82,77 @@ describe("the rear of the car", () => {
       expect(cuts(wing, x, z).filter((y) => y > 0.20 && y < 0.50), `${x} ${z}`).toEqual([]);
     }
   });
+
+  it("leaves room for the number, partner and safety mark on both rear endplates", () => {
+    const car = buildCar("valenza", 1, false, true, body);
+    const wing = car.userData.detachableParts.rear_wing, ray = new Raycaster();
+    const hardware = wing.getObjectByName("AR-01 / titanium").geometry.attributes.position;
+    const paint = wing.getObjectByName("AR-01 / scarlet"), clashes = [], margin = .004;
+    for (const { id, number } of TEAM_LIVERIES) {
+      car.userData.setShape(id);
+      car.updateMatrixWorld(true);
+      const zones = teamZones(id, LIVERY_ZONES).side;
+      // The single 4 and the slanted 63 use very different widths in Pen.text.
+      const style = NUMERALS[id], units = letteringWidth(String(number), style) + 6 * style.s;
+      const width = units * zones.rearNumber.cap / (6 + style.w);
+      expect(width, id).toBeLessThanOrEqual(zones.rearNumber.len);
+      expect(zones.rearNumber.cap, id).toBeGreaterThanOrEqual(.11);
+      for (const side of [-1, 1]) for (const mark of ["rearNumber", "rearPlate", "safety"]) {
+        const { y, z, cap, len } = zones[mark];
+        // Allow for the partner symbol and triangle beyond the letter height.
+        const h = cap * (mark === "rearNumber" ? 1 : 1.35) / 2 + margin;
+        const w = (mark === "rearNumber" ? width : len) / 2 + margin;
+        const label = [id, side, mark].join("/");
+        // Project the actual fasteners. Small bolt heads can fall between rays.
+        for (let i = 0; i < hardware.count; i++) {
+          if (side * hardware.getX(i) > 0 && Math.abs(hardware.getY(i) - y) < h && Math.abs(hardware.getZ(i) - z) < w) {
+            clashes.push(label);
+            break;
+          }
+        }
+        // Check the shaped wall too. The edge can curl away from the side map.
+        ray.ray.direction.set(-side, 0, 0);
+        for (let i = -4; i <= 4; i++) for (const j of [-1, 0, 1]) {
+          ray.ray.origin.set(side, y + j * h, z + i / 4 * w);
+          const hit = ray.intersectObject(paint, false)[0];
+          expect(hit ? hit.point.x * side : 0, label).toBeGreaterThan(.50);
+          expect(hit.normal.normalize().x * side, label).toBeGreaterThan(.68);
+        }
+      }
+    }
+    expect(clashes).toEqual([]);
+  }, 60_000);
+
+  it("seats both ends of the mainplane between the two skins of each shaped plate", () => {
+    const car = buildCar("valenza", 1, false, true, body);
+    const wing = car.userData.detachableParts.rear_wing, wall = wing.getObjectByName("AR-01 / scarlet");
+    const carbon = wing.getObjectByName("AR-01 / carbon").geometry.attributes.position;
+    const ray = new Raycaster();
+    for (const { id } of TEAM_LIVERIES) {
+      car.userData.setShape(id);
+      car.updateMatrixWorld(true);
+      for (const side of [-1, 1]) {
+        let closest = Infinity, overlap = Infinity, samples = 0;
+        for (let i = 0; i < carbon.count; i++) {
+          const x = side * carbon.getX(i), y = carbon.getY(i), z = carbon.getZ(i);
+          // The outboard section ahead of the lamp rail, from leading to trailing edge.
+          if (x < .555 || z < HUB_R - .50) continue;
+          ray.ray.origin.set(side, y, z);
+          ray.ray.direction.set(-side, 0, 0);
+          const outside = ray.intersectObject(wall, false)[0];
+          ray.ray.origin.x = side * .5;
+          ray.ray.direction.x = side;
+          const inside = ray.intersectObject(wall, false)[0];
+          closest = Math.min(closest, side * outside.point.x - x);
+          overlap = Math.min(overlap, x - side * inside.point.x);
+          samples++;
+        }
+        expect(samples).toBeGreaterThan(10);
+        expect(closest, id + " outside").toBeGreaterThan(.0001);
+        expect(overlap, id + " inside").toBeGreaterThan(.0001);
+      }
+    }
+  }, 60_000);
 
   it("holds the flaps by the same pins and the same rod, shut and open", () => {
     const car = buildCar(0xed3b31, 1, false, true, body), flap = car.userData.drsFlap;

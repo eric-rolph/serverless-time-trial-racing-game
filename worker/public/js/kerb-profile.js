@@ -5,7 +5,8 @@ import { Vector3 } from "../vendor/three.module.js";
 // physics detail, as on the main visual ribbon.
 export const KERB_KAPPA = 0.022;
 const CROWN = 0.025;
-const EDGE = 0.005 - CROWN; // same visual lift as roadH(1)
+export const roadH = f => 0.005 - CROWN * f * f;
+const EDGE = roadH(1);
 const SLOPE = (1.2 - CROWN) / 8;
 const TREAD = [0.16, 0.86, 0.98];
 
