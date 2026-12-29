@@ -39,7 +39,7 @@ These are the keys the game starts with. Under **Setup → Controls** every driv
 
 Buttons have the names of an Xbox gamepad. The game shows those of a PlayStation gamepad when you use one.
 
-**To back up**, stop in first and release the gas. Press gear down once (`Q`, `LB` or your mapped downshift paddle). Wait for **R**, then use the gas and steer. Stop again, release the gas and press gear up (`E`, `RB` or the upshift paddle) for first. This works with automatic or manual gears. The brake alone keeps you stopped. If you shift while moving, release the button and press it again at rest. The `R` key restarts the lap.
+**To back up**, stop in first and release the gas. Press gear down once (`Q`, `LB` or your mapped downshift paddle). Wait for **R**, then use the gas and steer. Stop again, release the gas and press gear up (`E`, `RB` or the upshift paddle) for first. This works with automatic or manual gears. The brake alone keeps you stopped. If a direction change is refused, release the key or paddle and press it again at rest with the gas off. A held paddle can stay blocked through pause or reconnection. The `R` key restarts the lap.
 
 On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automatic gas pauses in reverse. Tap **1** at rest to go forward.
 

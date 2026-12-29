@@ -28,7 +28,7 @@ The Apex integration thread owns this index and the release checks. Work is spli
 | D08.4, D08.5, F.1, K03 | Integration, Audience | [Trackside and rivals released](docs/TRACKSIDE-AUDIO.md#production-on-december-28). Compare surface, service and music in context. Track per-ID inclusion, fallback, initial bytes and decoded memory. |
 | C.1, H.1, S3, D05.1, D12.1, D15.1, D18.1, D28.1 | Integration, Steward | [Stock fixtures](docs/STOCK-AR01.md) pin solo laps. Identify the C8 full-grid load, then check pit, race and route metrics over versioned seeds. Keep rejected cases. |
 | D.1, G.1, D10.1, D25.1, D27.1 | Integration | Profile consecutive sessions and teardown, verify stable save histories, then measure repeat play with consent. |
-| I.1, D09.1, D21.1, S5, K04 | Integration | Keep existing rooms and LAN coverage. After audio, test consent, expiry, links and local QR on hosted and direct routes, then compare independent machines. |
+| I.1, D09.1, D21.1, S5, K04 | Integration | Recheck explicit consent, expiry, local QR and offline LAN as the two invitation paths evolve. Test independent devices and networks. |
 
 ## Signature capabilities
 
@@ -91,7 +91,7 @@ Start with A, B and E alongside ongoing work. Keep invitation implementation aft
 | F | Next | Measure cold/warm first drive, slow network and offline restart. Set explicit byte, time, decoded audio, GPU and stall limits from data before enforcing them. |
 | G | Follow-up | Evaluate all retention features in master section G. Test saved history through upgrades and measure voluntary repeat play in consenting cohorts. |
 | H | Next | Run thousands of seeds with predeclared limits for all section H metrics. Archive rejected seeds, distributions, human choices and difficult outliers. |
-| I | After audio for invites | Compare local simulation, separate LAN machines and distant peers. Test jitter, loss, reconnection, contact, final hashes, link validation, expiry, explicit Join, QR, copy fallback and offline LAN. |
+| I | Live on one host | Compare local simulation, separate LAN machines and distant peers. Test jitter, loss, reconnection, contact, final hashes, link validation, expiry, explicit Join, QR, copy fallback and offline LAN. |
 | J | Ongoing | Inventory worktrees read-only before integration. Record owners, bases, unique work, duplication, conflicts and storage. Preserve changes and request separate approval for cleanup. |
 
 ### Measurement conventions
@@ -102,12 +102,12 @@ For E, retain raw foreground frame intervals. Compute the 1% low as 1000 divided
 
 | ID | Evidence and impact | Next decision |
 |---|---|---|
-| K01 · E | [Historical checks](docs/QUALITY.md) used a 9800X3D and RTX 5090. Two later mixed host runs averaged 77.6 and 79.4 FPS with 24.3 ms p99. The older ≥59 FPS mean gate cannot certify the target. | Update tooling and measure on target hardware. Keep certification open. |
+| K01 · E | [Historical checks](docs/QUALITY.md) used a 9800X3D and RTX 5090. Two later mixed host runs averaged 77.6 and 79.4 FPS with 24.3 ms p99. [Cloud](docs/CLOUD-STARTS.md) and development grid runs missed the 1% low. | The [current check](tools/drive-report.mjs) verifies both pacing thresholds. Diagnose long frames and measure on target hardware. Keep certification open. |
 | K02 · B | [Grip release](https://github.com/eric-rolph/serverless-time-trial-racing-game/pull/169) reported two 32/32 signal detections. Detection does not establish what drivers hear. | Collect blinded physical listening results. Preserve failures by wheel and masking event. |
-| K03 · B/F | Handoff inventory lists 1,257 IDs in 406 banks, about 87 MB. The baseline [radio catalog](worker/public/js/radio-catalog.js) lists 42 clips in 15 banks. These are different measures. | Reconcile 401 voice lines, 158 loops and 698 effects/sequences. Count packaged, mapped, heard and excluded IDs with reasons. |
-| K04 · I | [Hosted rooms](docs/ONLINE.md) already offer codes and links. Direct duels still describe a manual reply. Historical latency tests used simulated links. | Test both paths independently on real machines. Preserve LAN and avoid regressions in privacy. |
+| K03 · B/F | The original radio baseline was 42 clips in 15 banks. The [coverage audit](docs/AUDIO-COVERAGE.md) now maps 611 of 1,257 preview IDs in 406 banks to eligible gameplay cues. Edited cuts can have other names. | Retest audible admission, exclusions, masking and memory under load. Track human perception separately. |
+| K04 · I | [Hosted rooms and direct duels](docs/ONLINE.md) both support links and locally generated QR codes. Production pairings on one PC passed in #203 and #204. Manual local exchange remains available offline. | Test on separate machines and networks. Cover real QR scanning, poor connections, address disclosure and offline LAN. |
 | K05 · D03 | [Motion checks](docs/CHARACTER-MOTION.md) document slip and idle waits. [Contact checks](docs/QUALITY.md) include helmet penetration. | Reproduce on current build before closing. Compare front, side and rear footage and measured contact. |
-| K06 · A/J | The [checklist](docs/MUST-HAVES.md) previously listed racing as open. It now distinguishes hosted rooms and direct duels, matching the [room guide](docs/ONLINE.md). | Verify separate networks under I.1. The direct reply step remains open. |
+| K06 · A/J | The [checklist](docs/MUST-HAVES.md) distinguishes hosted rooms and direct duels. A [one-use private link](docs/ONLINE.md#send-one-private-link) removed the routine reply step in #204. | Keep both routes and the separate offline fallback in the test matrix under I.1. |
 
 ### Body and footing review on 28 December 2026
 
