@@ -33,6 +33,34 @@ async function download(hud) {
   }
 }
 
+it("samples a race at the projected line, including a non-aligned tick, and excludes lap-of-honour markers", async () => {
+  const hud = new TelemetryHUD();
+  const sample = (tick, kernelFinish, progress, lapStart) => {
+    // The kernel wraps to the nearest start station before the race car passes the timing line.
+    hud.record({ ...state, lapProgress: 0 }, tick, go, sim, null, kernelFinish, null, null, undefined,
+      { playerProgress: progress, playerLapStartMs: lapStart });
+  };
+  const points = async () => (await download(hud)).slice(1).map(row => row.slice(0, 2));
+  hud.resetLap(state, false, true);
+  sample(72303, true, .99940, 0);
+  sample(72310, false, 0, 180775);
+  sample(72320, false, .00133, 180775);
+  sample(99766, true, .99937, 180775);
+  sample(99780, false, .99992, 180775);
+  sample(99782, false, .00001, 180775);
+  expect(await points()).toEqual([["180.7750", "1.00000"], ["180.8000", "0.00133"], ["249.4500", "0.99992"]]);
+
+  // Another race, now exactly on a periodic sample.
+  hud.resetLap(state, false, true);
+  sample(72300, true, .999998, 0);
+  sample(72320, false, .00001, 180800);
+  expect(await points()).toEqual([["180.7500", "0.99999"], ["180.8000", "1.00000"]]);
+
+  hud.resetLap(state);
+  hud.record(state, 72303, go, sim, null, true);
+  expect(await points()).toEqual([["180.7575", "1.00000"]]);
+});
+
 it("keeps the completed solo lap through staging and cancellation, then exports the race that started", async () => {
   const hud = new TelemetryHUD();
   record(hud, 20);

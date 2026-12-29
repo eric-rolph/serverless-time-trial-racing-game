@@ -9655,7 +9655,8 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     const refPedal = (!drill && !isLiveAiRace() && ghost && ((ticks.length % 4 === 0) || isLapDone))
       ? referenceAt(ghost, curr.lapProgress)
       : null;
-    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg);
+    telemetry.record(curr, ticks.length, q, sim, ffb, isLapDone, refPedal?.brake, refPedal?.throttle, lockDeg,
+      isLiveAiRace() ? aiRace : null);
     {
       const stIdxT = ((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S;
       const ctrT = track.center[stIdxT];

@@ -349,6 +349,7 @@ export class TelemetryHUD {
     this._doneCount = 0;
     this._doneRowsCache = null;
     this._race = this._raceStarted = false;
+    this._raceLapStartMs = 0;
     this.lastTick = 0;
     this.contactSource = null;
     this.contactFrame = -1;
@@ -393,6 +394,7 @@ export class TelemetryHUD {
     // Keep the last solo lap available through grid cancellation and
     // after returning to practice. A live race has its own continuous trace.
     this._race = race;
+    this._raceLapStartMs = 0;
     this._raceStarted = false;
     this.head = 0;
     this.count = 0;
@@ -518,7 +520,14 @@ export class TelemetryHUD {
   // Sample in the physics loop. The HUD gets a four-second history regardless
   // of screen refresh. Export every twentieth tick plus the exact finish.
   // Optional 7th/8th args accept `(refBrake, refThrottle)` (0..1 or null) OR a `{ brake, throttle }` ref object.
-  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined, lockDeg = RIM_LOCK_DEG) {
+  record(state, tick, q, sim, ffb, finished, refBrake = undefined, refThrottle = undefined, lockDeg = RIM_LOCK_DEG, race = null) {
+    // A solo lap ends at the nearest station wrap. The local race uses
+    // the projected line, potentially several ticks later. Sample that
+    // tick once, even off cadence. A lap of honour never starts a new lap.
+    if (race) {
+      finished = race.playerLapStartMs > this._raceLapStartMs;
+      this._raceLapStartMs = race.playerLapStartMs;
+    }
     if (this._race && tick > 0) this._raceStarted = true;
     if (tick % (TICK_RATE / TRACE_HZ) && !finished) return;
     const dt = (tick - this.lastTick) / TICK_RATE;
@@ -576,7 +585,9 @@ export class TelemetryHUD {
     const corners = driverWheelIndices(state);
     const ffbCommand = ffb?.command ?? null;
     buf[base] = tick;
-    buf[base + 1] = finished ? 1 : state.lapProgress;
+    // At five decimals only a timed crossing should print 1.00000.
+    const progress = race ? Math.min(.99999, race.playerProgress) : state.lapProgress;
+    buf[base + 1] = finished ? 1 : progress;
     buf[base + 2] = state.speed * 3.6;
     buf[base + 3] = Math.round(sim.rpm() ?? 0);
     buf[base + 4] = sim.gear() ?? 1;
