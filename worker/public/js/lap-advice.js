@@ -102,16 +102,26 @@ export function turnFacts(lap, reference, guide) {
   if (!lap?.tick || !reference?.tick || !guide?.turns?.length) return [];
   const bins = lap.tick.length - 1;
   return turnWindows(guide, bins).map((w) => {
-    const lossSec = seconds(lap, w.from, w.to) - seconds(reference, w.from, w.to);
+    // Subtract before converting to seconds so an exact 32-tick loss
+    // can't round down below the 80 ms quiet threshold.
+    const lostTicks = (from, to) => lap.tick[to] - lap.tick[from] - (reference.tick[to] - reference.tick[from]);
+    const lossSec = lostTicks(w.from, w.to) / TICK_RATE;
     const mine = slowest(lap.speed, w.entry, w.exit), theirs = slowest(reference.speed, w.entry, w.exit);
     const lead = Math.max(w.from, w.entry - Math.round(bins * 0.16));
     const a = brakeOnset(lap.brake, lead, w.apex), b = brakeOnset(reference.brake, lead, w.apex);
     const metres = (i) => stationMetres(guide, i / bins);
     const onA = throttleOn(lap, mine, w.to), onB = throttleOn(reference, theirs, w.to);
-    let lockBins = 0;
-    if (lap.lockupMask) {
-      for (let i = lead; i <= w.apex; i++) if (lap.lockupMask[i] & 3) lockBins++;
+    let lockBins = 0, lockedAt = -1;
+    for (let i = lead; i <= w.apex; i++) {
+      if (lap.lockupMask?.[i] & 3) lockBins++;
+      if (lockedAt < 0 && lap.frontLocks?.[i]) lockedAt = i;
     }
+    // Check both the entire approach and the stretch from the lock's
+    // station to the apex. Losses before braking or on exit alone don't
+    // implicate a lock. Older graphs only have sampled wheel masks.
+    const entryLock = lap.frontLocks
+      ? lockedAt >= 0 && Math.min(lostTicks(w.from, w.apex), lostTicks(lockedAt, w.apex)) >= QUIET_SEC * TICK_RATE
+      : lockBins >= 3;
     const apexGear = lap.gear?.[mine] ?? 0, refGear = reference.gear?.[theirs] ?? 0;
     return {
       ...w, lossSec,
@@ -122,7 +132,7 @@ export function turnFacts(lap, reference, guide) {
         ? seconds(lap, mine, onA) - seconds(reference, theirs, onB) : null,
       wideM: ranWide(lap, reference, w),
       coastSec: reference.planned ? 0 : coasting(lap, lead, w.apex) - coasting(reference, lead, w.apex),
-      lockBins,
+      lockBins, entryLock,
       apexGear: apexGear > 0 && refGear > 0 ? apexGear - refGear : 0,
     };
   });
@@ -130,7 +140,7 @@ export function turnFacts(lap, reference, guide) {
 
 function reason(f, offTrack, bins, history) {
   if (offTrack?.some((p) => p * bins >= f.from && p * bins <= f.to)) return "offTrack";
-  if (f.lockBins >= 3) return "lockedBrakes";
+  if (f.entryLock) return "lockedBrakes";
   if (f.brakeM !== null && f.brakeM < -LIMIT.earlyM) return "brakedEarly";
   if (f.brakeM !== null && f.brakeM > LIMIT.lateM && f.wideM !== null && f.wideM > LIMIT.wideM) return "lateAndWide";
   if (f.throttleSec !== null && f.throttleSec > LIMIT.throttleSec && f.apexKmh > -2 * LIMIT.apexKmh) return "lateThrottle";
