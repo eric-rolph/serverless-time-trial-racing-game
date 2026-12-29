@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Run in the GPU queue against a local, bundled practice server.
-// node tools/entry-race-check.mjs PORT [--fault]
+// node tools/entry-race-check.mjs PORT [--fault] [--road-fault]
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 
 const port = process.argv[2], fail = process.argv.includes("--fault");
+const roadFault = process.argv.includes("--road-fault");
 assert.match(port ?? "", /^\d+$/, "Supply the local practice port");
 const base = "http://127.0.0.1:" + port;
 const browser = await chromium.launch({ channel: "chrome", args: [
@@ -31,7 +32,20 @@ try {
     }
     return route.continue();
   });
-  await page.addInitScript(() => {
+  await page.addInitScript(roadFault => {
+    // AudioWorklet module requests can bypass Playwright's page routing.
+    // Simulate only the initial rejection, then await the real hashed URL.
+    const load = Worklet.prototype.addModule;
+    const requests = window.roadRequests = [];
+    Worklet.prototype.addModule = function (src, options) {
+      const url = new URL(src, location.href);
+      if (/\/tires-road-[\w-]+\.js$/.test(url.pathname)) {
+        requests.push(url.pathname + url.search);
+        if (roadFault && requests.length === 1)
+          return Promise.reject(new DOMException("Missing tyre module", "AbortError"));
+      }
+      return load.call(this, src, options);
+    };
     localStorage.setItem("sttr-picture", "low");
     localStorage.setItem("sttr-race-settings", JSON.stringify({
       gridSize: 8, laps: 3, chosenSlot: 8, placementMode: "choose", skillMode: "club",
@@ -41,14 +55,16 @@ try {
     // Observe the game's own worklets without replacing their signal or their input.
     const nodes = window.observedNodes = {};
     const faults = window.processorFaults = [];
+    window.roadNodes = 0;
     window.AudioWorkletNode = class extends AudioWorkletNode {
       constructor(ctx, name, options) {
         super(ctx, name, options);
         nodes[name] = this;
+        if (name === "ar01-tires-road") window.roadNodes++;
         this.addEventListener("processorerror", () => faults.push(name));
       }
     };
-  });
+  }, roadFault);
   const route = base + "/?surface=wet#review-check";
   await page.goto(route, { waitUntil: "commit" });
   if (fail) await page.waitForFunction(() => /Retrying/.test(document.querySelector("#statusText")?.textContent));
@@ -86,6 +102,15 @@ try {
     return bp.get("brake").value > .12 && bp.get("wetness").value > .5;
   }, null, { timeout: 5500 });
   await page.keyboard.up("s");
+  const roadRequests = await page.evaluate(() => window.roadRequests);
+  console.log("Tyre module", roadRequests);
+  assert.equal(roadRequests.length, roadFault ? 2 : 1);
+  if (roadFault) assert.equal(roadRequests[1], roadRequests[0] + "?retry=1");
+  const road = await page.evaluate(() => {
+    const node = observedNodes["ar01-tires-road"];
+    return [roadNodes, node.parameters.size, node.context === observedNodes["ar01-brakes"].context];
+  });
+  assert.deepEqual(road, [1, 75, true]);
   assert.deepEqual(await page.evaluate(() => processorFaults), []);
   assert.deepEqual(errors, []);
   console.log({ repairs, documents, wet: true, handbrake: true, serviceBrake: true });

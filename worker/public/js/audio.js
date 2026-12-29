@@ -48,6 +48,7 @@ const MENU_CAR = { id: "menu", dist: 200, rpm: 5000, throttle: 1, gear: 4, speed
 const MENU_CARS = [MENU_CAR];
 const FADE = 0.05; // time constant: 95 % after 150 ms
 const DOZE_S = 10; // so long without a sound, and the audio engine is put to sleep
+const roadLoadFailed = e => e?.name === "AbortError" || e?.name === "NetworkError";
 const dB = (v) => Math.pow(10, v / 20);
 export const CRASH_MATERIAL = Object.freeze({
   RUBBER: 0,
@@ -429,8 +430,9 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
 
 // Give each contact patch a different offset in the same noise buffer.
 // Duplicating a mono noise source at either pan position would collapse to mono.
-function noiseVoice(ctx, buffer, destination, offset, hz, q) {
+function noiseVoice(ctx, buffer, destination, offset, hz, q, sources) {
   const src = ctx.createBufferSource();
+  sources?.push(src);
   src.buffer = buffer;
   src.loop = true;
   const bp = filter(ctx, "bandpass", hz, q);
@@ -1384,7 +1386,7 @@ export class EngineAudio {
 
     yield;
     // Wind and breeze run on these for minutes. Two seconds going round can be heard, seven cannot.
-    const buffer = this.noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 5, ctx.sampleRate);
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 5, ctx.sampleRate);
     const samples = buffer.getChannelData(0);
     // Seeded xorshift32 white noise: identical texture every session, so mixes and
     // offline audio regressions are reproducible (perceptually the same as Math.random()).
@@ -1394,6 +1396,9 @@ export class EngineAudio {
       samples[i] = ((noiseSeed >>> 0) / 4294967296) * 2 - 1;
       if ((i & 32767) === 32767) yield;
     }
+    this.noiseBuf = buffer;
+    this._noiseReady?.();
+    this._noiseReady = null;
 
     // Pre-baked pink-tilted & sparse composite-fracture buffers for organic crashes,
     // metallic tarmac scraping, and pressurized radiator steam (created once; zero drive allocs).
@@ -1873,9 +1878,16 @@ export class EngineAudio {
   }
 
   /** Tyres, road and weather from filtered noise, for browsers without an audio worklet. */
-  _buildRoadVoices() {
+  _buildRoadVoices(sources) {
     const ctx = this.ctx, t = ctx.currentTime, buffer = this.noiseBuf;
-    this.wind = noiseVoice(ctx, buffer, this.roadFallbackGate, 0, 560, 0.65);
+    // Only a temporary fallback needs to retain its scheduled sources.
+    const noise = (dest, offset, hz, q) => noiseVoice(ctx, buffer, dest, offset, hz, q, sources);
+    const oscillator = () => {
+      const lfo = ctx.createOscillator();
+      sources?.push(lfo);
+      return lfo;
+    };
+    this.wind = noise(this.roadFallbackGate, 0, 560, 0.65);
     // Stereo open-cockpit helmet wind buffeting (> 130 km/h) with independent L/R turbulence LFOs
     this.windStereo = [-0.76, 0.76].map((pan, i) => {
       let dest = this.roadFallbackGate;
@@ -1886,17 +1898,17 @@ export class EngineAudio {
         dest = side;
       }
       const mod = gain(ctx, 0.76);
-      const lfo = ctx.createOscillator();
+      const lfo = oscillator();
       lfo.frequency.value = i === 0 ? 4.3 : 5.9;
       lfo.start(t);
       const lfoDepth = gain(ctx, 0.24);
       lfo.connect(lfoDepth).connect(mod.gain);
       mod.connect(dest);
-      return noiseVoice(ctx, buffer, mod, 0.37 + i * 1.26, 380 + i * 55, 0.72);
+      return noise(mod, 0.37 + i * 1.26, 380 + i * 55, 0.72);
     });
-    this.roadGrain = noiseVoice(ctx, buffer, this.roadFallbackGate, 0.19, 215, 0.85);
-    this.gravel = noiseVoice(ctx, buffer, this.roadFallbackGate, 0.25, 320, 0.85);
-    this.spray = noiseVoice(ctx, buffer, this.roadFallbackGate, 0.73, 2100, 0.58);
+    this.roadGrain = noise(this.roadFallbackGate, 0.19, 215, 0.85);
+    this.gravel = noise(this.roadFallbackGate, 0.25, 320, 0.85);
+    this.spray = noise(this.roadFallbackGate, 0.73, 2100, 0.58);
     this.rain = [-0.62, 0.62].map((pan, i) => {
       let dest = this.roadFallbackGate;
       if (ctx.createStereoPanner) {
@@ -1905,10 +1917,10 @@ export class EngineAudio {
         side.connect(this.roadFallbackGate);
         dest = side;
       }
-      return noiseVoice(ctx, buffer, dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
+      return noise(dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
     });
     // Speed-coupled stereo sawtooth kerb rumble-strip tooth flutter (fallback path)
-    const kerbLfo = ctx.createOscillator();
+    const kerbLfo = oscillator();
     kerbLfo.type = "triangle";
     kerbLfo.frequency.value = 48;
     kerbLfo.start(t);
@@ -1925,7 +1937,7 @@ export class EngineAudio {
       const lfoDepth = gain(ctx, 0.42);
       kerbLfo.connect(lfoDepth).connect(mod.gain);
       mod.connect(dest);
-      return noiseVoice(ctx, buffer, mod, 0.81 + side * 0.67, 260, 1.55);
+      return noise(mod, 0.81 + side * 0.67, 260, 1.55);
     });
     const stereo = [-0.69, 0.69].map(pan => {
       if (!ctx.createStereoPanner) return this.tiresFallbackGate;
@@ -1936,28 +1948,28 @@ export class EngineAudio {
     });
     // Dual inharmonic speed-coupled LFOs for organic front threshold-braking tread-block
     // shudder (eliminates sterile single-frequency tremolo buzz while remaining audio-rate).
-    const shudderLfo = ctx.createOscillator();
+    const shudderLfo = oscillator();
     shudderLfo.frequency.value = 21;
     shudderLfo.start(t);
     this.shudderFreq = shudderLfo.frequency;
-    const shudderLfo2 = ctx.createOscillator();
+    const shudderLfo2 = oscillator();
     shudderLfo2.frequency.value = 29;
     shudderLfo2.start(t);
     this.shudderFreq2 = shudderLfo2.frequency;
 
     // Shared organic FM warble & flat-spot carcass-hop LFOs for screaming locked racing slicks
-    const lockFm1 = ctx.createOscillator();
+    const lockFm1 = oscillator();
     lockFm1.frequency.value = 6.4;
     lockFm1.start(t);
-    const lockFm2 = ctx.createOscillator();
+    const lockFm2 = oscillator();
     lockFm2.type = "triangle";
     lockFm2.frequency.value = 14.3;
     lockFm2.start(t);
-    const lockHopLfo = ctx.createOscillator();
+    const lockHopLfo = oscillator();
     lockHopLfo.frequency.value = 22;
     lockHopLfo.start(t);
     this.lockHopFreq = lockHopLfo.frequency;
-    const lockHopLfo2 = ctx.createOscillator();
+    const lockHopLfo2 = oscillator();
     lockHopLfo2.type = "triangle";
     lockHopLfo2.frequency.value = 31.5;
     lockHopLfo2.start(t);
@@ -2000,8 +2012,8 @@ export class EngineAudio {
       }
       const tearDrive = gain(ctx, 1);
       // Resonant screaming slick rubber modes BEFORE gentle asymmetric saturation (never fuzzy static!)
-      const tear1 = noiseVoice(ctx, buffer, tearDrive, offset + 0.31, front ? 1320 : 1020, 8.8);
-      const tear2 = noiseVoice(ctx, buffer, tearDrive, offset + 0.39, front ? 2280 : 1780, 7.6);
+      const tear1 = noise(tearDrive, offset + 0.31, front ? 1320 : 1020, 8.8);
+      const tear2 = noise(tearDrive, offset + 0.39, front ? 2280 : 1780, 7.6);
       const fmDepth1 = gain(ctx, 0);
       const fmDepth2 = gain(ctx, 0);
       lockFm1.connect(fmDepth1);
@@ -2013,7 +2025,7 @@ export class EngineAudio {
       tearShaper.oversample = "2x";
       const tearLP = filter(ctx, "lowpass", 6400, 0.707);
       // Route high asphalt rubber-smoke rip AFTER shaper so it stays crisp and never clips into fuzz!
-      const tearRip = noiseVoice(ctx, buffer, tearLP, offset + 0.43, front ? 3950 : 3200, 2.4);
+      const tearRip = noise(tearLP, offset + 0.43, front ? 3950 : 3200, 2.4);
       const tearHopMod = gain(ctx, 1);
       const tearHopDepth = gain(ctx, 0);
       const tearHopDepth2 = gain(ctx, 0);
@@ -2023,7 +2035,7 @@ export class EngineAudio {
       tearDrive.connect(tearShaper).connect(tearLP).connect(tearHopMod).connect(tearOut).connect(lockPan);
 
       // Flat-spot carcass hammer (tight vulcanized rubber slap + restrained sub-throb AM-gated by hop)
-      const throbOsc = ctx.createOscillator();
+      const throbOsc = oscillator();
       throbOsc.type = "triangle";
       throbOsc.frequency.value = front ? 56 : 48;
       throbOsc.start(t);
@@ -2031,7 +2043,7 @@ export class EngineAudio {
       const throbSubGain = gain(ctx, 0.62);
       const throbMix = gain(ctx, 1);
       throbOsc.connect(throbLP).connect(throbSubGain).connect(throbMix);
-      const throbSlap = noiseVoice(ctx, buffer, throbMix, offset + 0.51, front ? 155 : 122, 2.2);
+      const throbSlap = noise(throbMix, offset + 0.51, front ? 155 : 122, 2.2);
       const throbHopMod = gain(ctx, 1);
       const throbHopDepth = gain(ctx, 0);
       lockHopLfo.connect(throbHopDepth).connect(throbHopMod.gain);
@@ -2039,11 +2051,11 @@ export class EngineAudio {
       throbMix.connect(throbHopMod).connect(throbOut).connect(lockPan);
 
       return {
-        rub: noiseVoice(ctx, buffer, contactDest, offset, 650, 1.25),
-        bite: noiseVoice(ctx, buffer, contactDest, offset + 0.07, front ? 1060 : 520, front ? 2.8 : 2.3),
-        howl: noiseVoice(ctx, buffer, channel, offset + 0.14, 1500, 7.2),
-        howl2: noiseVoice(ctx, buffer, channel, offset + 0.21, 2180, 5.8),
-        bump: noiseVoice(ctx, buffer, channel, offset + 0.28, front ? 124 : 98, 1.45),
+        rub: noise(contactDest, offset, 650, 1.25),
+        bite: noise(contactDest, offset + 0.07, front ? 1060 : 520, front ? 2.8 : 2.3),
+        howl: noise(channel, offset + 0.14, 1500, 7.2),
+        howl2: noise(channel, offset + 0.21, 2180, 5.8),
+        bump: noise(channel, offset + 0.28, front ? 124 : 98, 1.45),
         lockTear: {
           tear1, tear2, tearRip,
           fm1: fmDepth1.gain, fm2: fmDepth2.gain,
@@ -2277,16 +2289,18 @@ export class EngineAudio {
 
   async connectEngine(hasWorklet, pipe, intake, brakeDest, brakeFallbackGate, tiresDest, roadDest, tiresFallbackGate, roadFallbackGate, crowdDest, auxDest = null) {
     const ctx = this.ctx;
+    const roadURL = hasWorklet ? new URL("./tires-road.js", import.meta.url) : null;
     let builtFallbackEngine = false;
     let connectedBrakes = false;
     let connectedTiresRoad = false;
+    let retryRoad = false;
     let connectedCrowd = false;
     if (hasWorklet) {
       const [engRes, brkRes, trRes, crRes, crashRes] = await Promise.allSettled([
         ctx.audioWorklet.addModule(new URL("./engine-voice.js", import.meta.url)).then(() => { this._voice = true; })
           .catch(() => ctx.audioWorklet.addModule(new URL("./combustion.js", import.meta.url))),
         ctx.audioWorklet.addModule(new URL("./brakes.js", import.meta.url)),
-        ctx.audioWorklet.addModule(new URL("./tires-road.js", import.meta.url)),
+        ctx.audioWorklet.addModule(roadURL, { credentials: "omit" }),
         ctx.audioWorklet.addModule(new URL("./crowd-audio.js", import.meta.url)),
         ctx.audioWorklet.addModule(new URL("./crash-audio.js", import.meta.url)),
       ]);
@@ -2321,19 +2335,8 @@ export class EngineAudio {
           /* fall through to synthesized brake loop */
         }
       }
-      if (trRes.status === "fulfilled") {
-        try {
-          const tNode = new AudioWorkletNode(ctx, "ar01-tires-road", {
-            numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2],
-          });
-          tNode.connect(tiresDest, 0);
-          tNode.connect(roadDest, 1);
-          this.tiresRoadWorklet = tNode;
-          connectedTiresRoad = true;
-        } catch {
-          /* fall through to legacy BiquadFilter tire/road fallback */
-        }
-      }
+      if (trRes.status === "fulfilled") connectedTiresRoad = this._connectRoad(tiresDest, roadDest);
+      else retryRoad = roadLoadFailed(trRes.reason);
       if (crRes.status === "fulfilled" && crowdDest) {
         try {
           const cNode = new AudioWorkletNode(ctx, "ar01-crowd", {
@@ -2362,12 +2365,19 @@ export class EngineAudio {
       this.playbackRates = fallbackEngine(ctx, pipe, intake);
       builtFallbackEngine = true;
     }
-    if (!connectedTiresRoad && ctx.state !== "closed") {
-      if (hasWorklet) this._buildRoadVoices();
+    // A cached error can arrive before prepare() has even created the noise
+    // buffer. Starting a looping source with a null buffer leaves it silent.
+    if (hasWorklet && (!connectedTiresRoad || !connectedBrakes) && !this.noiseBuf && this._job)
+      await new Promise(resolve => { this._noiseReady = resolve; });
+    if (ctx.state === "closed" || this.ctx !== ctx) return;
+    if (!connectedTiresRoad) {
+      const sources = retryRoad ? [] : null;
+      if (hasWorklet) this._buildRoadVoices(sources);
       target(tiresFallbackGate.gain, 1, ctx.currentTime, 0.02);
       target(roadFallbackGate.gain, 1, ctx.currentTime, 0.02);
+      if (retryRoad) this._roadRetry = { ctx, url: roadURL, sources, at: ctx.currentTime + 1, attempt: 0 };
     }
-    if (!connectedBrakes && ctx.state !== "closed") {
+    if (!connectedBrakes) {
       // Yield across a macrotask between fallbackEngine & fallbackBrakes so main-thread
       // frame pacing never stalls on headless/non-worklet audio startup.
       if (builtFallbackEngine) await new Promise((r) => setTimeout(r, 0));
@@ -2382,6 +2392,68 @@ export class EngineAudio {
       this.crowdLoop = fallbackCrowd(ctx, crowdDest);
     }
     this.rivalsReady = hasWorklet ? this._field.load(ctx, this.rivalOut) : Promise.resolve(false);
+  }
+
+  async _retryRoad(retry) {
+    retry.at = Infinity; // at most one pending request, never on the ready path
+    // Both the worklet module map and HTTP cache can remember the 404.
+    // Keep the same versioned file. A fragment alone still hits the HTTP cache.
+    const url = new URL(retry.url);
+    url.searchParams.set("retry", String(++retry.attempt));
+    let again = false;
+    try {
+      await retry.ctx.audioWorklet.addModule(url, { credentials: "omit" });
+      retry.loaded = true; // hand off only when we have a fresh audible frame
+    } catch (e) {
+      again = retry.attempt < 2 && roadLoadFailed(e);
+    }
+    if (retry !== this._roadRetry) return;
+    if (retry.ctx !== this.ctx || retry.ctx.state === "closed") this._roadRetry = null;
+    else if (again) retry.at = retry.ctx.currentTime + 4;
+    else if (!retry.loaded) this._roadRetry = null;
+  }
+
+  _connectRoad(tiresDest, roadDest, sources) {
+    const ctx = this.ctx;
+    let node;
+    try {
+      node = new AudioWorkletNode(ctx, "ar01-tires-road", {
+        numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2],
+      });
+      const tires = sources ? gain(ctx, 0) : tiresDest;
+      const road = sources ? gain(ctx, 0) : roadDest;
+      node.connect(tires, 0);
+      node.connect(road, 1);
+      if (sources) {
+        tires.connect(tiresDest);
+        road.connect(roadDest);
+        // Bring back grip detail promptly. The wet road adds much more
+        // spray energy, so let it settle separately from the tyre cue.
+        const t = ctx.currentTime, tireEnd = t + .07;
+        const roadEnd = tireEnd + .35 * this._wet;
+        const ramp = (gate, value, end) => {
+          // Holding an earlier fade-in target can cut the signal short.
+          gate.gain.setValueAtTime(1 - value, t);
+          gate.gain.linearRampToValueAtTime(value, end);
+        };
+        ramp(tires, 1, tireEnd);
+        ramp(this.tiresFallbackGate, 0, tireEnd);
+        ramp(road, 1, roadEnd);
+        ramp(this.roadFallbackGate, 0, roadEnd);
+        for (const source of sources) source.stop(roadEnd);
+        // Release the old filters. The live kerb calculation still needs
+        // the last four independent rumble amounts on the worklet path.
+        this.tires = this.tires.map(({ rumble }) => ({ rumble }));
+        this.wind = this.windStereo = this.roadGrain = this.gravel = this.spray = this.rain = null;
+        this.kerbToothFreq = this.kerbFlutter = null;
+        this.shudderFreq = this.shudderFreq2 = this.lockHopFreq = this.lockHopFreq2 = null;
+      }
+      this.tiresRoadWorklet = node;
+      return true;
+    } catch {
+      node?.disconnect();
+      return false;
+    }
   }
 
   // Silence the car in a still frame, keeping the player's mute and mixer
@@ -2475,6 +2547,8 @@ export class EngineAudio {
   _tick() {
     if (!this._built || this.ctx.state !== "running") return;
     const t = this.ctx.currentTime;
+    if (this._roadRetry?.at <= t && !this.muted && this.mix.master > 0 && !this._faded)
+      this._retryRoad(this._roadRetry);
     if (this._menuLevel() > 0 && !this.muted) { this.menuBranch.wake(t); this._circuitBehindMenu(t); }
     this._rest(t);
     this._watchLoad(t);
@@ -5431,6 +5505,11 @@ export class EngineAudio {
     }
 
     const wet = this._wet = clamp(finite(wetness));
+    if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
+      const retry = this._roadRetry;
+      this._roadRetry = null;
+      if (retry.ctx === this.ctx) this._connectRoad(this.tyreTrim, this.channels.road, retry.sources);
+    }
     const roadVoices = !this.tiresRoadWorklet && !!this.wind;
     const draft = idle ? 0 : clamp(finite(extras?.draftLevel, 0), 0, 1);
     const draftPan = idle ? 0 : clamp(finite(extras?.draftPan, 0), -1, 1);

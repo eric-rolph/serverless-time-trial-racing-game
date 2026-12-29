@@ -65,3 +65,24 @@ The [coverage audit](AUDIO-COVERAGE.md) includes the 35 trackside recordings and
 At `6887a2b` the complete suite passed 3,357 checks. At `07e1bed`, the caption build passed 188 focused checks. In each of two separate Chrome audits, one per revision, the isolated event taps produced a nonzero signal for all 49 radio takes and 35 trackside takes at both 44.1 and 48 kHz. The bundled dry and wet starts at `07e1bed` stopped the initial order after 320 and 670 ms respectively. Its source was stopped in the same audio clock interval as the cancellation started. Both played the announced compound. With nine downloads denied, the instructions remained on screen, no traced source started and 45 other buffer starts were recorded.
 
 These are automated checks and simulated listening. They do not establish a physical listener's ability to pick out a voice in a full race. The next listening test needs timed questions, interruptions and corner identification on the same playback gear. Recheck the lead-change PA call at a crossing and watch for two nearby battles producing stale passing advice.
+
+## Heat warnings on the opening lap
+
+The automatic call uses each wheel's temperature. Previously a hot rear pair could mean one tyre at 119.57 °C and the other at 101.61 °C. A single right rear at 111 °C could also go unmentioned.
+
+- Above 22 m/s, wait for 1.8 continuous seconds above 108 °C in the dry or 90 °C in the wet. A marginal excursion already cooling can pass silently. Use recent temperature history over about 250 ms to keep a small fluctuation from triggering a late call. A further rise of more than 4 °C is required for a repeat on that wheel.
+- Keep traffic, urgent lock and safety calls ahead of temperature advice. Reset the heat history on a tyre change. A sustained overheat followed by a cool-down must not trigger a new-set warm-up report.
+- The grid briefing still leaves eight seconds of breathing room. Allow two routine calls in 45 seconds while driving. A fastest sector and clear-road reassurance share one of those slots. When encouragement and a tactical call use both, one heat warning can still play. The warning requires eight seconds of silence and starts its normal 90-second cooldown. Two tactical calls still take priority. After 0.9 seconds of continuous heat, hold the encouragement so it cannot cover the warning. The driver can still request the current readings.
+
+### Retest
+
+Run `worker/test/engineer-thermals.test.js` with the radio tests. In the GPU queue, use a bundled local practice session for each circuit. From the repository root, start `node tools/practice.mjs --dir dist --track assets/tracks/rot-916938/track.bin --port 0` after building the Worker. Use the printed port with `node tools/tyre-radio-check.mjs PORT rot-916938`. Repeat both commands for `rot-916937`. Keep the server and Chrome within the same reservation.
+
+Chrome drove from pole at Club level 30 with eight cars and five laps selected. The script supplied steering and pedals, including shifts and energy use. It did not supply tyre temperatures, traffic, calls or sector times. Traffic and radio timing vary between runs.
+
+| Dry circuit | Before | After at b0adf65 |
+|---|---|---|
+| 916938 | A closing rival at 12.01 s and a sector compliment at 21.27 s left no slot for a warning. Without the rival call the same compliment delayed the warning to 29.28 s. | Rival at 12.01 s and left rear at 21.57 s with 117.60 °C on the left and 100.47 °C on the right. Six spotter calls got through at 39.84–43.29 s. |
+| 916937 | Sector at 22.62 s and reassurance at 30.63 s. No warning during 5.49 s of heat. | Sector at 22.62 s and right rear at 60.92 s with 93.36 °C on the left and 108.83 °C on the right. Clear-road advice followed at 68.92 s. |
+
+A wet start from fifth on 916938 produced 13 successful recorded playback requests, including three-wide traffic, and no heat warning. These checks verify the selected voice and visible caption. Human intelligibility over the engine, advice under sustained high traffic and the effect on driving remain open.
