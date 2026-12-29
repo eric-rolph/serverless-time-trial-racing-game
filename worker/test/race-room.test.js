@@ -18,7 +18,10 @@ function fixture() {
     sendBinary: (id, pkt) => packets.push({ id, ...decodeSealedGroup(pkt) }) });
   const hub = fresh();
   const send = (who, body, server = hub) => server.handleText(who, JSON.stringify(body));
-  for (let i = 0; i < 8; i++) send("s" + i, { ...join, name: "P" + i });
+  for (let i = 0; i < 8; i++) {
+    send("s" + i, { ...join, t: i ? "join" : "create", name: "P" + i });
+    if (i) send("s0", { t: "admit", id: inbox.at(-1).drivers[0].id, allow: true });
+  }
   const start = () => { send("s0", { t: "start" }); time += LIGHTS_MS; hub.tick(); };
   const ids = n => new Set(Array.from({ length: n }, (_, i) => "s" + i));
   const advance = (ms, server = hub) => { time += ms; server.tick(); };
@@ -158,7 +161,12 @@ function service() {
     url: "https://example.org/api/room/RA4EV8" + (rejoin ? "?rejoin=1" : "") });
   const add = async () => {
     await fetch(false);
-    await room.webSocketMessage(sockets.at(-1), JSON.stringify({ ...join, extra: { t: "ping" } }));
+    const host = sockets.find(ws => ws.readyState === 1);
+    await room.webSocketMessage(sockets.at(-1), JSON.stringify({ ...join, t: host === sockets.at(-1) ? "create" : "join", extra: { t: "ping" } }));
+    if (host !== sockets.at(-1)) {
+      const id = JSON.parse(host.messages.at(-1)).drivers[0].id;
+      await room.webSocketMessage(host, JSON.stringify({ t: "admit", id, allow: true }));
+    }
   };
   return { state, sockets, data, room, fetch, add };
 }

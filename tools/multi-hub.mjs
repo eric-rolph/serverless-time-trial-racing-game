@@ -80,9 +80,9 @@ export function startMultiHub({ port = 0, host = "127.0.0.1", sealWaitMs = 75, o
           if (text.length <= ROOM_MAX_TEXT_BYTES) room.core.handleText(peerId, text);
         }
       });
-      const cleanup = code => {
+      const cleanup = closeCode => {
         if (!room.sockets.delete(peerId)) return;
-        room.core.handleLeave(peerId, code === 1000);
+        room.core.handleLeave(peerId, closeCode === 1000);
         if (room.sockets.size === 0) {
           room.core.close();
           rooms.delete(code);

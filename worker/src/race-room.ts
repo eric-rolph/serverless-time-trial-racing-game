@@ -4,9 +4,8 @@
 // per-socket token-bucket rate limiting and automatic 15-minute expiry.
 
 // @ts-expect-error -- shared JS room core
-import { CLIENT_INPUT_BYTES, ROOM_MAX_TEXT_BYTES, createRoomCore } from "../public/js/online-room-protocol.js";
+import { CLIENT_INPUT_BYTES, ROOM_MAX_TEXT_BYTES, ROOM_MAX_LIFETIME_MS, createRoomCore } from "../public/js/online-room-protocol.js";
 
-const ROOM_MAX_LIFETIME_MS = 15 * 60_000;
 const ROOM_STORAGE_KEY = "room";
 const SOCKET_RATE_PER_SEC = 120;
 const SOCKET_BURST = 64;
@@ -118,7 +117,7 @@ export class RaceRoom {
       await this.persistRoom();
     }
     for (const [peerId, att] of attachments) {
-      if (!core.hasPeer(peerId)) this.admitUntil(peerId, (att.acceptedAt ?? Date.now()) + 5000);
+      if (!core.hasPeer(peerId) && !core.hasRequest(peerId)) this.admitUntil(peerId, (att.acceptedAt ?? Date.now()) + 5000);
     }
   }
 
@@ -221,7 +220,7 @@ export class RaceRoom {
     if (typeof message === "string") {
       if (message.length > ROOM_MAX_TEXT_BYTES || new TextEncoder().encode(message).length > ROOM_MAX_TEXT_BYTES) return;
       if (core.handleText(att.peerId, message)) {
-        if (core.hasPeer(att.peerId)) this.clearAdmission(att.peerId);
+        if (core.hasPeer(att.peerId) || core.hasRequest(att.peerId)) this.clearAdmission(att.peerId);
         await this.persistRoom();
         if (before === "lobby" && core.phase === "lights") {
           await this.state.storage.setAlarm(Date.now() + ROOM_MAX_LIFETIME_MS);
@@ -240,7 +239,7 @@ export class RaceRoom {
     if (!id) return;
     await this.restoreIfNeeded(att?.code ?? "", id);
     this.forget(id);
-    if (!this.core?.hasPeer(id)) return;
+    if (!this.core || !(this.core.hasPeer(id) || this.core.hasRequest(id))) return;
     this.core.handleLeave(id, closeCode === 1000);
     await this.persistRoom();
   }

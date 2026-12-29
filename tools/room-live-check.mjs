@@ -77,7 +77,7 @@ function dial(seat, token) {
     let fromGroup = 0;
     while (frames[seat].has(fromGroup)) fromGroup++;
     send(token ? { t: "rejoin", seat, token, fromGroup } :
-      { t: "join", name: "Test " + seat, event: "local-" + trackName, laps: 1 });
+      { t: seat === 0 ? "create" : "join", name: "Test " + seat, event: "local-" + trackName, laps: 1 });
   });
   ws.on("error", err => errors.push(err.message));
   ws.on("message", (raw,binary) => {
@@ -94,6 +94,7 @@ function dial(seat, token) {
       return;
     }
     const msg = JSON.parse(raw.toString());
+    if (msg.t === "requests") for (const { id } of msg.drivers) send({ t: "admit", id, allow: true });
     if (msg.t === "welcome" || msg.t === "rejoined") {
       if (msg.seat !== seat) errors.push("wrong seat");
       welcome.resolve(msg);

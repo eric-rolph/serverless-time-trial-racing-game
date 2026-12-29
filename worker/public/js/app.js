@@ -4149,6 +4149,9 @@ function onRaceFlag({ place, lapsDown, lapMs, lap, standings }) {
   ambience.userData.setFlagMode?.(3);
   checkeredPendingOpen = () => aiRace.endCooldown();
 }
+function liveSeasonPeriod() {
+  return rotation.changed ? null : periodOf({ nextRotationMs: nextRotationMs() });
+}
 function onAIRaceFinished(standings, red = false) {
   frozen = true;
   hideSectorBanner();
@@ -4173,8 +4176,10 @@ function onAIRaceFinished(standings, red = false) {
   if (out) setStatus("");
   if (!solemn && !out && myRow && (!flagShown || (penSec > 0 && myPos === 1))) greetFinisher(myPos);
 
+  // The page keeps its loaded circuit even if the rotation changes during a race.
   const seasonResult = !ranked ? null
-    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), playerTeamId: aiRace.playerTeam?.id, circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
+    : season.record({ playerTeamId: aiRace.playerTeam?.id, rows, contacts: aiRace.totalContacts,
+      fights: aiRace.story.playerFights(), livePeriod: liveSeasonPeriod() });
 
   // Identify fastest-lap holder across final classification
   let flId = null;
@@ -4311,13 +4316,14 @@ function onAIRaceFinished(standings, red = false) {
       };
       $("result").append(b);
     }
-    if (seasonResult) {
+    if (seasonResult || (ranked && season.stale())) {
       const line = document.createElement("p"), r = seasonResult;
       line.className = "seasonLine";
-      line.textContent = !r.counted ? `Season: your ${SEASON_TRIES} tries on this circuit are used up.`
+      line.textContent = !r ? season.view().notice
+        : !r.counted ? `Season: your ${SEASON_TRIES} tries on this circuit are used up.`
         : `Season round ${r.round} of ${SEASON_ROUNDS}: ${r.points} points${r.improved ? "" : " from your best try"}, P${r.view.place} overall. ${r.triesLeft ? `${r.triesLeft} ${r.triesLeft === 1 ? "try" : "tries"} left here.` : "No tries left here."}${r.goal ? ` Goal ${r.goal.done ? "reached" : "missed"}: ${r.goal.text.toLowerCase()}.` : ""}${r.rival ? ` Your rival ${r.rival.name}: ${r.rival.ahead} to ${r.rival.behind}.` : ""}`;
-      if (r.goalNotice) line.append(" " + r.goalNotice);
-      if (r.view.notice) line.append(" " + r.view.notice);
+      if (r?.goalNotice) line.append(" " + r.goalNotice);
+      if (r?.view.notice) line.append(" " + r.view.notice);
       syncGoals();
       $("result").append(line);
     }
@@ -5240,6 +5246,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   _touchedAt.fill(-1e9);
   _touchedBy = -1;
   const setup = aiRace.setupRace(gridResp, raceSetup(), { wet, qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null });
+  if (ranked) season.checkRotation(liveSeasonPeriod());
   const goalNotice = syncGoals(aiRace.cars, setup.playerGridPos);
   sim.setCompound?.(wet ? 1 : 0); // soft, as the wheels show
   sim.setWear?.(aiRace.tyreWearRate);
@@ -14073,6 +14080,8 @@ if (!wet && new URLSearchParams(location.search).get("review") === "1") {
   path.searchParams.delete("review");
   history.replaceState(history.state, "", path);
   online.openTransfer();
+} else if (!wet) {
+  online.openInvitation();
 }
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
   stageSceneryWith(async texture => {

@@ -2932,7 +2932,9 @@ input[type=range] { touch-action:pan-y } /* a finger that goes up or down scroll
 #onlineRoom .netStarts { display:flex; flex-wrap:wrap; gap:8px; margin:3px 0 16px }
 #onlineRoom .netStarts button { flex:1 0 auto; margin:0; min-height:44px; padding-inline:14px; white-space:nowrap }
 #onlineRoom textarea { flex:1; min-width:0; resize:none; padding:9px; font:13px/1.35 var(--mono); background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; overflow-wrap:anywhere }
-#onlineRoom .netCode button { align-self:stretch; min-width:78px; color:var(--accent); font-size:16px }
+#onlineRoom .netCode button { align-self:stretch; min-width:78px; font-size:16px }
+#onlineRoom .netCode button:not(.primary) { color:var(--accent) }
+#onlineRoom .netCode button.primary { color:white; background:#c9281d }
 #onlineRoom #onlineRelay { margin-top:10px }
 #onlineRoom #onlineRelay summary { padding:10px 0; cursor:pointer; font-weight:600 }
 #onlineRoom #onlineTicket { flex:1; min-width:0; height:44px; padding:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px }
@@ -2971,12 +2973,29 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 #onlineRoom #onlineDriverName { width:100%; height:40px; padding:6px 10px; margin-bottom:8px; background:#080f19; color:var(--ink); border:var(--rule); border-radius:4px; font:600 15px var(--mono); box-sizing:border-box }
 #onlineRoom #onlineRoomCode { width:104px; height:44px; padding:6px 10px; background:#080f19; color:white; border:var(--rule); border-radius:4px; font:700 16px var(--mono); letter-spacing:.14em; text-transform:uppercase; text-align:center; box-sizing:border-box }
 #onlineRoom .netRoomActions { flex-wrap:wrap }
+#onlineRoom:not([data-preview]) #onlineRoomConfirm,
+#onlineRoom[data-preview] #onlineMulti summary, #onlineRoom[data-preview] #onlineRoomHelp,
+#onlineRoom[data-preview] #onlineRoomCreate, #onlineRoom[data-preview] #onlineFirst,
+#onlineRoom[data-preview] #onlineReceiver, #onlineRoom[data-preview] #onlineFiles,
+#onlineRoom[data-preview] #onlineRelay { display:none }
+#onlineRoom[data-preview] #onlineRoomJoin { flex:auto }
+#onlineRoom[data-preview] .netRoomActions { margin:4px 0 0 }
+#onlineRoom[data-preview] .netTrack { gap:4px; font-size:14px }
 #onlineRoomBar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; margin:6px 0 10px; border-radius:6px; background:rgba(89,225,214,.09); border:1px solid rgba(89,225,214,.32) }
 #onlineRoomBar[hidden] { display:none }
 .netCodeBadge { font:600 13px var(--mono); color:var(--muted); letter-spacing:.08em }
 .netCodeBadge strong { color:#fff; font-size:20px; letter-spacing:.16em; margin-left:4px }
-.netBarBtns { display:flex; gap:6px }
+.netBarBtns { display:flex; flex-wrap:wrap; gap:6px }
 .netBarBtns button { padding:6px 10px; font-size:13px; color:var(--accent) }
+#onlineRoomBar .netBarBtns button { min-height:40px }
+#onlineRoom .netQR { display:block; margin:4px auto; max-width:100%; height:auto; image-rendering:pixelated }
+#onlineRoom .netURL { width:100%; min-width:0; height:42px; padding:0 10px; box-sizing:border-box; border:var(--rule); background:#080f19; color:white; font:14px var(--mono) }
+#onlineRoom .netQR[hidden], #onlineRoom .netURL[hidden], #onlineRoom .netBarBtns button[hidden] { display:none }
+#onlineRequests { margin:10px 0; border-top:var(--rule) }
+#onlineRequests > div { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:8px 0; border-bottom:var(--rule) }
+#onlineRequests span { flex:1 0 114px; overflow-wrap:anywhere }
+#onlineRequests button { padding:8px 12px; font-size:15px; min-height:42px }
+#onlineRequests button:last-child { color:var(--accent) }
 #onlineHostBar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px }
 #onlineHostBar[hidden] { display:none }
 #onlineHostBar #onlineLapsToggle { padding:8px 14px; font-size:14px }

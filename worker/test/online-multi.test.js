@@ -28,6 +28,15 @@ async function createMultiWorld(n, revision = MULTI_REVISION) {
   return new OnlineWorld(sims.slice(0, n), club, revision);
 }
 
+// Consent is explicit here too. The hub sends each request only to seat zero.
+function addDriver(hub, i, fields) {
+  hub.handleText("p" + i, JSON.stringify({ ...fields, t: i ? "join" : "create" }));
+  if (i) {
+    const { id } = hub.exportSnapshot().requests[0];
+    hub.handleText("p0", JSON.stringify({ t: "admit", id, allow: true }));
+  }
+}
+
 describe("multi-driver room protocol & 8-player differing-latency rollback", () => {
   it("encodes and decodes compact binary frames cleanly for 8 human drivers", () => {
     const code = randomRoomCode();
@@ -67,7 +76,7 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
     });
 
     for (let i = 0; i < 8; ++i) {
-      hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev1", laps: 1 }));
+      addDriver(hub, i, { event: "ev1", laps: 1 });
     }
     expect(hub.count).toBe(8);
 
@@ -135,13 +144,17 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
       for (const m of due) {
         if (m.kind === "ct") hub.handleText("s" + m.from, JSON.stringify(m.data));
         else if (m.kind === "cb") hub.handleBinary("s" + m.from, m.data);
-        else if (m.kind === "st") clients[m.to].receiveText(m.data);
+        else if (m.kind === "st") {
+          const c = clients[m.to];
+          c.receiveText(m.data);
+          if (m.data.t === "requests" && c.requests.length) c.admit(c.requests[0].id, true);
+        }
         else if (m.kind === "sb") clients[m.to].receiveBinary(m.data);
       }
     }
 
     // Lobby join, ping sync, ready up all 8 drivers.
-    for (const c of clients) c.open();
+    clients.forEach((c, i) => c.open(i === 0));
     for (let step = 0; step < 25; ++step) {
       now += 20;
       flush();
@@ -222,7 +235,7 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
       sendText: () => {},
       sendBinary: (_id, bytes) => packets.push(decodeSealedGroup(bytes)),
     });
-    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1 }));
+    for (let i = 0; i < 4; ++i) addDriver(hub, i, { event: "ev", laps: 1 });
     for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
     now = hub.zeroMs;
     hub.tick();
@@ -272,7 +285,7 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
       sendText: () => {},
       sendBinary: (id, bytes) => { if (id === "p0") sealed.push(decodeSealedGroup(bytes)); },
     });
-    for (let i = 0; i < 6; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1 }));
+    for (let i = 0; i < 6; ++i) addDriver(hub, i, { event: "ev", laps: 1 });
     for (let i = 0; i < 6; ++i) hub.handleText("p" + i, JSON.stringify({ t: "ready", on: true }));
     now = hub.zeroMs;
     hub.tick();
@@ -306,7 +319,7 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
       sendBinary: (id, bytes) => record(id, { type: "b", frame: decodeSealedGroup(bytes) }),
       closePeer: (id, code, reason) => closed.push({ id, code, reason }),
     });
-    for (let i = 0; i < 4; ++i) hub.handleText("p" + i, JSON.stringify({ t: "join", event: "ev", laps: 1, name: "Racer " + i }));
+    for (let i = 0; i < 4; ++i) addDriver(hub, i, { event: "ev", laps: 1, name: "Racer " + i });
     const welcome2 = inbox.get("p2").find(x => x.type === "t" && x.msg.t === "welcome").msg;
     expect(welcome2.token).toMatch(/^[a-f0-9]{32}$/);
     expect(welcome2.name).toBe("Racer 2");
@@ -457,11 +470,15 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
       for (const m of due) {
         if (m.kind === "ct") hub.handleText("s" + m.from, JSON.stringify(m.data));
         else if (m.kind === "cb") hub.handleBinary("s" + m.from, m.data);
-        else if (m.kind === "st") clients[m.to].receiveText(m.data);
+        else if (m.kind === "st") {
+          const c = clients[m.to];
+          c.receiveText(m.data);
+          if (m.data.t === "requests" && c.requests.length) c.admit(c.requests[0].id, true);
+        }
         else if (m.kind === "sb") clients[m.to].receiveBinary(m.data);
       }
     };
-    for (const c of clients) c.open();
+    clients.forEach((c, i) => c.open(i === 0));
     for (let k = 0; k < 25; ++k) { now += 25; flush(); for (const c of clients) c.pump(); }
     for (let s = 0; s < N; ++s) clients[s].ready(confirmed[s]);
     for (let k = 0; k < 25; ++k) { now += 25; flush(); for (const c of clients) c.pump(); }
@@ -497,8 +514,8 @@ describe("multi-driver room protocol & 8-player differing-latency rollback", () 
 
     let now = 5000;
     const hub1 = createRoomCore({ code: "H1BNT2", now: () => now, sendText: () => {}, sendBinary: () => {} });
-    hub1.handleText("p0", JSON.stringify({ t: "join", event: "ev", laps: 3, name: "Alice" }));
-    hub1.handleText("p1", JSON.stringify({ t: "join", event: "ev", laps: 3, name: "Bob" }));
+    addDriver(hub1, 0, { event: "ev", laps: 3, name: "Alice" });
+    addDriver(hub1, 1, { event: "ev", laps: 3, name: "Bob" });
     const snap = hub1.exportSnapshot();
     hub1.close();
 
