@@ -27,6 +27,32 @@ slide the car on the way out of a slow corner. The battery adds torque at the
 rear wheels and takes its charge out of the rear brakes. The brake force stays
 the same, so charging never changes the balance.
 
+### Hearing traction recovery and shifts
+
+The kernel reports the outgoing gear until the new one engages. During
+those 70 ms on an upshift or 120 ms on a downshift, the engine sound
+can anticipate a cut or rev match from crank speed. A spinning rear
+tyre finding grip can produce the same slope in RPM.
+
+The [mixer](../worker/public/js/audio.js) checks the current rear shaft
+sample against the crank before predicting a shift. It uses the signed
+differential average, the selected ratio and the setup gearing. Agreement
+within 1 rpm suppresses a new prediction and ends the pitch estimate after
+engagement. The confirmed gear still triggers its own sound. Replays
+without a matching wheel sample retain the speed estimate and can still
+produce the false cue.
+
+Run `npm --prefix worker test -- test/audio.test.js -t "gear changes as they are heard"`
+to repeat the [controls](../worker/test/audio.test.js) with the practice
+kernel. In a stock dry launch sampled at 50 Hz, tick 864 had 6,275 rpm
+in first. The prior mixer cut the spark and targeted 5,020 rpm. It now
+keeps 6,275 rpm and still cuts before second engages at tick 1,030.
+In third, handbrake release alone formerly produced an 85% synthetic
+throttle opening. It now stays at zero. A later request for second
+still raises the sound's throttle target before engagement.
+These are software checks.
+Driver recognition with physical playback remains unverified.
+
 ### Hybrid recovery on the AR-01
 
 Under braking the rear motor replaces equal torque at each rear hub up to the smaller brake demand. The limit uses 500 Nm at the slower of crank and coupled speeds, scaled by clutch engagement. Reverse, a shift, missing rear wheel, backwards rotation, a handbrake pull or requested deployment leave the braking work to friction. The hydraulic pressure can persist briefly after the pedal is released.
