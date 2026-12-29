@@ -33,3 +33,20 @@ In a randomized five-pair comparison against 2a4d9cd at matched −20.45 dBFS st
 That intermediate version reduced both bands of rolling scrub at all four wheels. In a masked 43 and 66 m/s test, the waveform detector identified the right side but the wrong axle on two dry right rear events at 66 m/s, with ABS on and off. Restricting the change to the fronts alone still missed one of these in a spot check. The final mix keeps the upper scrub band and limits the rolling adjustment to the front low resonance. The blind votes above apply only to the intermediate version.
 
 On retest the same detector identified 32/32 wheels and stayed quiet on eight controls. Median lead over the 16 full locks was 698 ms, down from 724 ms on 2a4d9cd. The other 16 trials included ABS. These single-wheel ramps used synthetic telemetry, traffic and radio. They omit the utilization signal and do not establish that a driver can identify a lock or hear the warning in time.
+
+## Review of the final mix
+
+An AI reviewer chose between seven anonymous stereo pairs matched to −20.446 dBFS RMS before seeing the key. The revised mix won four choices (unmasked trail braking, straight dry braking, quiet wet braking at 44.1 kHz and trail braking under radio). The earlier mix won wet trail braking under radio. Light braking and coasting tied. Every decisive choice went to the first clip presented. The order bias makes this weak evidence. Repeat with the order reversed and fresh listeners. In particular, check whether the two attacks around 1.2 and 1.5 seconds still resemble impacts. The downshift at 1.82 seconds should remain audible.
+
+## Browser check
+
+Use an isolated local practice server with a fresh bundled build. From the repository root, run these commands under the shared resource queue.
+
+```sh
+npm run build --prefix worker
+node tools/practice.mjs --dir dist --port 0 --track assets/tracks/rot-916938/track.bin
+```
+
+Use the printed port in place of `PORT`. Run `node tools/entry-race-check.mjs PORT` and repeat with `--fault`. Both checks enter **Race → Start race** on a wet eight-car grid. At 21 m/s the check releases W, holds Space and then switches to S. Inspect the audio worklet parameters for rear lock with zero pedal pressure followed by a wet service-brake application. Chrome runs muted. This tests signal delivery only.
+
+The fault case intercepts the entry module until the first successful cache refresh. Expect one document reload, a preserved query and fragment, no referrer on the repair and no worklet or script errors. A healthy run should enter on the first document with zero repairs.
