@@ -69,17 +69,26 @@ export function pitReport(ctx, budget) {
   return loss?.concat(position);
 }
 
+const names = ["left front", "right front", "left rear", "right rear"];
+
+// The automatic call uses the same labels and takes, after testing how
+// long each tyre has been hot. Bit order here is FL, FR, RL, RR.
+export function hotTyreReport(mask) {
+  if (!mask) return null;
+  if (mask === 15) return { text: "all four too hot, go easier on them", id: tyre("all_hot") };
+  const hot = names.filter((_, i) => mask & (1 << i));
+  if (hot.length !== 1) return { text: hot.join(" and ") + " too hot, go easier on them", id: null };
+  const i = names.indexOf(hot[0]);
+  const advice = i < 2 ? "ease off in long corners" : "feed the power in gently";
+  return { text: hot[0] + " too hot, " + advice, id: tyre(["fl_hot", "fr_hot", "rl_hot", "rr_hot"][i]) };
+}
+
 // Share corner interpretation between the radio, text-only mode and the fallback voice.
 export function thermalReport(ctx, top) {
   const temps = [ctx?.tireTempFL, ctx?.tireTempFR, ctx?.tireTempRL, ctx?.tireTempRR];
   if (!temps.every(v => Number.isFinite(v) && v > 0)) return null;
-  const names = ["left front", "right front", "left rear", "right rear"];
-  const hot = names.filter((_, i) => temps[i] > top);
-  if (hot.length === 4) return { text: "all four too hot, go easier on them", id: tyre("all_hot") };
-  if (hot.length) return {
-    text: hot.join(" and ") + " too hot, go easier on them",
-    id: hot.length === 1 ? tyre(["fl_hot", "fr_hot", "rl_hot", "rr_hot"][names.indexOf(hot[0])]) : null,
-  };
+  const hot = hotTyreReport(temps.reduce((mask, t, i) => t > top ? mask | (1 << i) : mask, 0));
+  if (hot) return hot;
   const cold = names.filter((_, i) => temps[i] < 68);
   if (!cold.length) return null;
   const axle = temps[0] < 68 && temps[1] < 68 ? "front" : temps[2] < 68 && temps[3] < 68 ? "rear" : "";

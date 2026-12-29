@@ -8,7 +8,7 @@
 //   - No objects are made in update(), which runs every frame.
 
 import { STOP_LAPS } from "./rival-pace.js";
-import { gapReport, pitReport, seconds as stopTime, thermalReport, tyreReport } from "./radio-report.js";
+import { gapReport, hotTyreReport, pitReport, seconds as stopTime, thermalReport, tyreReport } from "./radio-report.js";
 
 /** Lines that must be heard at once: id -> [text, side]. Side: -1 left, 1 right, 0 middle. The ids are file names. */
 export const URGENT_LINES = Object.freeze({
@@ -112,6 +112,24 @@ const HOTTER_BY = 4;            // degrees by which tyres have to be hotter than
 const HIGH_PRIO_HOLD_SEC = 2.4;
 const QUERY_DEBOUNCE_SEC = 0.30;
 const VOICE_CACHE_MAX = 48;
+
+function measuredPair(left, right, axle) {
+  if (left === undefined && right === undefined) return Number.isFinite(axle) && axle > 0;
+  return Number.isFinite(left) && left > 0 && Number.isFinite(right) && right > 0;
+}
+
+// Each tyre needs its own uninterrupted 1.8 s above the limit. A brief
+// excursion cooling back through the limit needn't start a "getting hot"
+// recording. Keep a strong warning even if the tyre is starting to cool.
+function hotCorner(wheel, temp, top, dt) {
+  // Compare with roughly a quarter second of recent temperatures. A
+  // single noisy frame can otherwise look like a rise during a cool-down.
+  const rising = !wheel.hold || temp >= wheel.recent;
+  wheel.recent = wheel.hold ? wheel.recent + (temp - wheel.recent) * dt / (.25 + dt) : temp;
+  wheel.temp = temp;
+  wheel.hold = dt > 0 && temp > top ? wheel.hold + dt : 0;
+  return wheel.hold >= 1.8 && (rising || temp > top + HOTTER_BY) && temp > wheel.said + HOTTER_BY;
+}
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -658,6 +676,7 @@ export class RaceEngineerDirector {
     this.muted = false;
     this.still = false;
     this.strategy = new StrategyAdvisor();
+    this._heat = Array.from({ length: 4 }, () => ({ hold: 0, temp: 0, recent: 0, said: 0 }));
 
     // Pre-allocated cooldown table & scratch output objects (zero GC on hot paths)
     this._catLastTime = Object.create(null);
@@ -752,6 +771,7 @@ export class RaceEngineerDirector {
     this.enabled = Boolean(enabled);
     if (!this.enabled) {
       this._damageHold = 0;
+      for (const wheel of this._heat) wheel.hold = 0;
       this.cancelSpeech();
     }
     return this.enabled;
@@ -799,7 +819,6 @@ export class RaceEngineerDirector {
     this._lastEmitPriority = 0;
     this._quietA = this._quietB = -999; // when the last call that was not urgent was made, and the one before it
     this._wordings ??= Object.create(null); // goes on from race to race
-    this._saidFrontHot = this._saidRearHot = 0;
     this._lastQueryTime = -999;
     this._lastExternalText = "";
     this._lastExternalTime = -999;
@@ -820,7 +839,6 @@ export class RaceEngineerDirector {
     ct.drsActive = false;
     ct.frontTireTemp = 82;
     ct.rearTireTemp = 82;
-    ct.tireWear = NaN;
     ct.totalLaps = 0;
     ct.compound = "";
     ct.flatSpot = 0;
@@ -830,13 +848,10 @@ export class RaceEngineerDirector {
     ct.wet = false;
     ct.inRace = false;
 
-    this._frontHotHold = 0;
-    this._rearHotHold = 0;
+    this._resetTyres(false);
     this._cleanAirHold = 0;
     this._inTraffic = false;
     this._alongside = false;
-    this._sawColdTires = false;
-    this._tiresWarmAnnounced = false;
     this._damageBoxLatched = false;
     this._damageHold = 0;
     this._unsafeHoldLatched = false;
@@ -934,6 +949,7 @@ export class RaceEngineerDirector {
     if (still && !this.still) {
       this._flagPlace = 0;
       this._damageHold = 0;
+      for (const wheel of this._heat) wheel.hold = 0;
       this.cancelSpeech();
     }
     this.still = Boolean(still);
@@ -1336,6 +1352,13 @@ export class RaceEngineerDirector {
     );
   }
 
+  _resetTyres(fitted) {
+    for (const wheel of this._heat) wheel.hold = wheel.temp = wheel.recent = wheel.said = 0;
+    this._cachedTel.tireWear = fitted ? 0 : NaN;
+    this._sawColdTires = fitted;
+    this._tiresWarmAnnounced = false;
+  }
+
   notifyPitComplete(pitSnap, timeSec = 0, exitBusy = false) {
     if (pitSnap?.unsafeReleaseHold) return null;
     // The traffic lamp can clear 300 ms before the service finishes.
@@ -1343,8 +1366,7 @@ export class RaceEngineerDirector {
     if (this._speaking && (this._speakingOrder || this._speakingCode === "query_pit" || this._speakingCode === "unsafe_hold" ||
         this._speakingCode === "damage_box" || this._speakingCode === "pit_in")) this.cancelSpeech();
     this._unsafeHoldLatched = false;
-    this._tiresWarmAnnounced = false;
-    this._sawColdTires = true;
+    this._resetTyres(true);
     this._damageBoxLatched = false;
     this._damageHold = 0;
     this._boxConfirmed = false;
@@ -1396,6 +1418,7 @@ export class RaceEngineerDirector {
   update(timeSec, tel) {
     if (!tel) return null;
     const t = Number.isFinite(timeSec) ? timeSec : 0;
+    const elapsed = t - this._lastUpdateTime;
     const dt = (this._lastUpdateTime >= 0 && t > this._lastUpdateTime)
       ? clamp(t - this._lastUpdateTime, 0, 0.25)
       : 0.016;
@@ -1411,7 +1434,6 @@ export class RaceEngineerDirector {
     const tRR = Number.isFinite(tel.tireTempRR) ? tel.tireTempRR : tRL;
     const frontAvg = 0.5 * (tFL + tFR);
     const rearAvg = 0.5 * (tRL + tRR);
-    const allAvg = 0.5 * (frontAvg + rearAvg);
 
     const ct = this._cachedTel;
     ct.playerPos = tel.inRace !== false && Number.isSafeInteger(tel.playerPos) && tel.playerPos > 0 ? tel.playerPos : 0;
@@ -1433,11 +1455,6 @@ export class RaceEngineerDirector {
     ct.wet = Boolean(tel.wet);
     ct.inRace = inRace;
     if (Number.isFinite(tel.totalLaps)) ct.totalLaps = tel.totalLaps;
-
-    if (allAvg < 70 || Math.min(tFL, tFR, tRL, tRR) < 68) this._sawColdTires = true;
-    const hotThresh = tel.wet ? 90 : 108;
-    this._frontHotHold = (!inPit && speed > 22 && frontAvg > hotThresh) ? this._frontHotHold + dt : 0;
-    this._rearHotHold = (!inPit && speed > 22 && rearAvg > hotThresh) ? this._rearHotHold + dt : 0;
 
     if (!this.enabled) return null;
 
@@ -1465,6 +1482,7 @@ export class RaceEngineerDirector {
       this._flagPlace = 0;
       this._damageHold = 0;
       if (!this._unsafeHoldLatched) {
+        for (const wheel of this._heat) wheel.hold = 0;
         this._unsafeHoldLatched = true;
         return this.emit("unsafe_hold", "Hold, hold. Car coming.", ENGINEER_PRIORITY.CRITICAL, t, { bypassCooldown: true, emotion: "urgent" });
       }
@@ -1482,6 +1500,33 @@ export class RaceEngineerDirector {
     // Asked for once the car is being driven again, not while it slides away from the wall or when no wheel is left to
     // drive on, and only where somebody could repair it
     const drivable = totalDmg < 0.7 && ((partFlags >>> 10) & 0xf) === 0;
+    const frontKnown = measuredPair(tel.tireTempFL, tel.tireTempFR, tel.frontTireTemp);
+    const rearKnown = measuredPair(tel.tireTempRL, tel.tireTempRR, tel.rearTireTemp);
+    const hotThresh = tel.wet ? 90 : 108;
+    const coaching = !inPit && !this.still && !tel.neutral && !tel.vscActive && !tel.scActive &&
+      !this._alongside && !tel.finishUnsafe && drivable && !heavyDamage;
+    // Do not join readings across a stall or count a repeated timestamp.
+    const moving = coaching && speed > 22 && elapsed > 0 && elapsed <= .25;
+    const fdt = moving && frontKnown ? elapsed : 0, rdt = moving && rearKnown ? elapsed : 0;
+    const heat = this._heat;
+    const hotMask = (hotCorner(heat[0], tFL, hotThresh, fdt) ? 1 : 0) |
+      (hotCorner(heat[1], tFR, hotThresh, fdt) ? 2 : 0) |
+      (hotCorner(heat[2], tRL, hotThresh, rdt) ? 4 : 0) |
+      (hotCorner(heat[3], tRR, hotThresh, rdt) ? 8 : 0);
+    const measured = frontKnown && rearKnown;
+    const coldest = Math.min(tFL, tFR, tRL, tRR);
+    if (measured && (frontAvg + rearAvg < 140 || coldest < 68)) this._sawColdTires = true;
+    // Cooling after an overheat is not a fresh warm-up. Wait for a new set.
+    if (hotMask) this._tiresWarmAnnounced = true;
+    // Use the same rounded life and damage thresholds as the tyre query.
+    // Some recordings encourage a push, so skip those on a compromised car.
+    const worn = Math.round((1 - ct.tireWear) * 100) <= 48;
+    const soundSet = !worn && (tel.tireWear === undefined || Number.isFinite(tel.tireWear)) &&
+      frontDmg < .08 && ct.rearWingDamage < .12 && totalDmg < .15;
+    const ready = measured && coaching && speed >= 10 && coldest >= (tel.wet ? 68 : 78) &&
+      Math.max(tFL, tFR, tRL, tRR) < hotThresh && soundSet;
+    if (this._speaking && ((this._speakingCode === "tires_ready" && !ready) ||
+        (this._speakingCode === "tires_hot" && !coaching))) this.cancelSpeech();
     const needsStop = heavyDamage && drivable && !this.still && tel.canRepair !== false;
     if (!needsStop && this._speaking && this._speakingCode === "damage_box") this.cancelSpeech();
     this._damageHold = needsStop && speed > 10 ? this._damageHold + dt : 0;
@@ -1559,32 +1604,38 @@ export class RaceEngineerDirector {
     }
 
     // --- PRIORITY 1: Stint & Thermal Coaching ---
-    const warmTarget = tel.wet ? 68 : 78;
-    if (!tel.neutral && !heavyDamage && Math.max(tFL, tFR, tRL, tRR) < hotThresh &&
-        this._sawColdTires && !this._tiresWarmAnnounced && Math.min(tFL, tFR, tRL, tRR) >= warmTarget && (tel.raceElapsedSec ?? 20) > 10) {
-      this._tiresWarmAnnounced = true;
+    if (ready && this._sawColdTires && !this._tiresWarmAnnounced &&
+        (tel.raceElapsedSec ?? 20) > 10 && this._mayCall("tires_ready", 1, t)) {
       const v = this._wording("tires_ready");
-      const inWindow = [tel.tireTempFL, tel.tireTempFR, tel.tireTempRL, tel.tireTempRR].every(Number.isFinite);
-      const ev = this.emit("tires_ready", v === 0 ? "Tyres are warm. You can push now." : v === 1 ? "Good, the tyres are up to temperature."
-        : v === 2 ? "Full grip now, the tyres are warm." : "Tyres are ready. Go for it.", ENGINEER_PRIORITY.COACHING, t,
-        inWindow ? { ...CALMING, words: ["v_tyre_engineer_working"] } : CALMING);
-      if (ev) return ev;
+      const four = Number.isFinite(tel.tireTempFL) && Number.isFinite(tel.tireTempRL);
+      const ev = this.emit("tires_ready", v === 0 ? "Tyres are warm." : v === 1 ? "Good, the tyres are up to temperature."
+        : v === 2 ? "Tyre temperatures look good." : "Tyres are in the window.", ENGINEER_PRIORITY.COACHING, t,
+        four ? { ...CALMING, words: ["v_tyre_engineer_working"] } : CALMING);
+      if (ev) { this._tiresWarmAnnounced = true; return ev; }
     }
 
-    // Once, and again only if they have got clearly hotter than they were then
-    if (this._frontHotHold >= 1.8 && frontAvg > this._saidFrontHot + HOTTER_BY && this._mayCall("tires_hot", 1, t)) {
-      this._saidFrontHot = frontAvg;
-      const v = this._wording("front_hot");
-      return this.emit("tires_hot", v === 0 ? "The front tyres are getting hot. Less steering in the middle of the corner."
-        : v === 1 ? "Front tyres are too hot now. Turn in a little slower."
-          : v === 2 ? "Fronts are hotter still. Give them a calm lap." : "You're cooking the front tyres. Ease off in the long corners.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "front_hot" });
-    }
-    if (this._rearHotHold >= 1.8 && rearAvg > this._saidRearHot + HOTTER_BY && this._mayCall("tires_hot", 1, t)) {
-      this._saidRearHot = rearAvg;
-      const v = this._wording("rear_hot");
-      return this.emit("tires_hot", v === 0 ? "The rear tyres are getting hot. Go easy on the throttle out of slow corners."
-        : v === 1 ? "Rear tyres are too hot now. Less wheelspin, please."
-          : v === 2 ? "Rears are hotter still. Give them a calm lap." : "You're cooking the rear tyres. Wait longer with the throttle.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "rear_hot" });
+    // Spend one radio slot. Name a pair only when both tyres qualify.
+    if (hotMask && this._mayCall("tires_hot", 1, t)) {
+      let worst = -1;
+      for (let i = 0; i < 4; ++i)
+        if ((hotMask & (1 << i)) && (worst < 0 || heat[i].temp > heat[worst].temp)) worst = i;
+      const report = hotMask === 15 ? 15 : hotMask & (worst < 2 ? 3 : 12);
+      for (let i = 0; i < 4; ++i) if (report & (1 << i)) heat[i].said = heat[i].temp;
+      if (report === 3) {
+        const v = this._wording("front_hot");
+        return this.emit("tires_hot", v === 0 ? "The front tyres are getting hot. Less steering in the middle of the corner."
+          : v === 1 ? "Front tyres are too hot now. Turn in a little slower."
+            : v === 2 ? "Fronts are hot. Give them a calm lap." : "You're cooking the front tyres. Ease off in the long corners.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "front_hot" });
+      }
+      if (report === 12) {
+        const v = this._wording("rear_hot");
+        return this.emit("tires_hot", v === 0 ? "The rear tyres are getting hot. Go easy on the throttle out of slow corners."
+          : v === 1 ? "Rear tyres are too hot now. Feed the power in gently."
+            : v === 2 ? "Rears are hot. Give them a calm lap." : "You're cooking the rear tyres. Wait longer with the throttle.", ENGINEER_PRIORITY.COACHING, t, { ...CALMING, line: "rear_hot" });
+      }
+      const { text, id } = hotTyreReport(report);
+      return this.emit("tires_hot", text[0].toUpperCase() + text.slice(1) + ".",
+        ENGINEER_PRIORITY.COACHING, t, { ...CALMING, words: [id] });
     }
 
     const ersSoc = Number.isFinite(tel.ersSoc) ? tel.ersSoc : -1;
