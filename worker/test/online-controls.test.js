@@ -82,6 +82,20 @@ it("observes a released trigger and a disconnect between two draws", () => {
   expect(poll).toHaveBeenCalledTimes(4);
 });
 
+it("forgets the old press when a pad reconnects in the same slot between polls", () => {
+  const pad = { ...device("054c-0ce6-DualSense"), mapping: "", axes: [0,0,0,-1,-1,0] };
+  pads.push(pad);
+  const input = controls();
+  pad.axes[4] = 1;
+  pad.timestamp = 1020;
+  expect(sample(input, 1025, 1025)[0].throttle).toBe(65535);
+  const disconnect = addEventListener.mock.calls.find(([event]) => event === "gamepaddisconnected");
+  disconnect?.[1]({ gamepad: pad });
+  pads[0] = { ...pad, timestamp: 1070, axes: [0,0,0,0,0,0] };
+  const groups = sample(input, 1050, 1075);
+  expect(groups.map(q => [q.throttle, q.brake])).toEqual([[0,0], [0,0]]);
+});
+
 it("keeps steering and pedal deadlines separate across two bound USB devices", () => {
   const wheel = device("WebHID Wheel");
   const pedals = device("WebHID Pedals", 1);
@@ -157,6 +171,38 @@ it("refuses an early shift to first on the online path without replaying it at r
   expect(first(.25)).toBe(0);
   input.touchButtons(true, false, false, false, now + 1);
   expect(first(.25)).toBe(2);
+});
+
+it.each([0, 1])("retains a refused paddle through empty groups and replug in gear %i", gear => {
+  const pad = device();
+  pads.push(pad);
+  const input = controls();
+  input.attachSim({ gear: () => gear });
+  const paddle = pad.buttons[gear ? 4 : 5];
+  function next(held, speed = 0) {
+    now += 25;
+    pad.timestamp = now - 1;
+    paddle.pressed = held;
+    input.beginFrame();
+    const flags = quantize(input.sampleOnline(.025, { speed }, now, true)).flags & 6;
+    input.endFrame();
+    return flags;
+  }
+  expect(next(true, 2)).toBe(0);
+  input.releaseControls();
+  pad.connected = false;
+  pads.push(device(pad.id, 1)); // an idle second pad cannot release the first
+  expect(next(true)).toBe(0);
+  pads.pop();
+  pad.connected = true;
+  expect(next(true)).toBe(0);
+  pad.connected = false;
+  expect(next(true)).toBe(0);
+  pad.connected = true;
+  pad.index = 3; // a new browser slot, same held button
+  expect(next(true)).toBe(0);
+  expect(next(false)).toBe(0);
+  expect(next(true)).toBe(gear ? 4 : 2);
 });
 
 it("snapshots touch buttons and direct shifter bits without rewriting older groups", () => {
