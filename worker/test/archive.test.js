@@ -28,10 +28,20 @@ describe("the archive", () => {
       asked.push(`${q.method} ${url.pathname}`);
       const answer = (body, status = 200) => { r.writeHead(status); r.end(body); };
       if (broken.has(url.pathname)) return answer("no", 500);
-      if (url.pathname === "/api/track/current") return answer(live.bytes);
-      if (url.pathname === "/api/leaderboard") return answer(JSON.stringify({ track: live.id, sim: SIM, entries: live.entries }));
-      if (url.pathname === "/api/replay") return answer(lap(20));
-      if (url.pathname === `${base}.json`) return answer(JSON.stringify({ v: 1, track: live.id, sim: SIM, referenceMs: 100_000, gold: 106_000, silver: 115_000, bronze: 130_000, laps: [{ medal: "author", name: "A", ms: 100_000, corners: [] }], guard: [] }));
+      const event = `${live.id}-${SIM}-w${live.layout}`;
+      if (url.pathname === "/api/track/current") {
+        r.setHeader("x-event-hash", event);
+        return answer(live.bytes);
+      }
+      if (url.pathname === "/api/leaderboard") return answer(JSON.stringify({ track: live.id, sim: SIM, event: live.boardEvent ?? event, entries: live.entries }));
+      if (url.pathname === "/api/replay") {
+        live.requested = url.searchParams.get("event");
+        if (!live.oldApi) r.setHeader("x-event-hash", live.replayEvent ?? event);
+        if (live.rotate) live.layout++;
+        return answer(lap(20));
+      }
+      if (url.pathname === `${base}.json` && live.noHouse) return answer("", 404);
+      if (url.pathname === `${base}.json`) return answer(JSON.stringify({ v: 1, track: live.id, sim: SIM, layout: live.houseLayout, referenceMs: 100_000, gold: 106_000, silver: 115_000, bronze: 130_000, laps: [{ medal: "author", name: "A", ms: 100_000, corners: [] }], guard: [] }));
       if (url.pathname === `${base}-author.lap`) return answer(await packLog(lap(10)));
       return answer("not here", 404);
     });
@@ -40,7 +50,7 @@ describe("the archive", () => {
   });
   afterAll(() => new Promise((done) => server.close(done)));
   beforeEach(() => { out = mkdtempSync(join(tmpdir(), "apex-archive-")); asked.length = 0; broken.clear(); archive.forget(); return () => rmSync(out, { recursive: true, force: true }); });
-  const goLive = (name, entries) => { const bytes = circuit(name); live = { bytes, id: idOf(bytes), entries }; return live.id; };
+  const goLive = (name, entries) => { const bytes = circuit(name); live = { bytes, id: idOf(bytes), entries, layout: WORLD_LAYOUT_VERSION }; return live.id; };
   /** As the edge serves it: static files only. */
   const get = async (url) => {
     const path = join(out, url.replace(/^\/archive\//, ""));
@@ -78,6 +88,47 @@ describe("the archive", () => {
     goLive("club", DRIVERS);
     expect(await archiveCircuit({ site, out, next: circuit("club"), now: at(1) })).toBeNull();
     expect(readdirSync(out)).toEqual([]);
+  });
+
+  it("archives the departing layout without a house file or replay header and preserves its folder on re-use", async () => {
+    const id = goLive("club", DRIVERS);
+    live.layout--;
+    live.noHouse = live.oldApi = true;
+    await archiveCircuit({ site, out, now: at(3) });
+    expect(live.requested).toBe(`${id}-${SIM}-w${live.layout}`);
+    const past = await archive.open(id, { sim: SIM, get });
+    expect(past).toMatchObject({ ghosts: [], house: null, bestMs: 99_000 });
+    expect((await archive.open(id, { sim: SIM, get, layout: live.layout })).ghosts).toHaveLength(3);
+    const file = join(out, id, "meta.json"), saved = readFileSync(file, "utf8");
+    live.layout++;
+    await expect(archiveCircuit({ site, out, now: at(6) })).rejects.toThrow(/different event/);
+    expect(readFileSync(file, "utf8")).toBe(saved);
+  });
+
+  it("rejects a deployment change during the board or legacy replay download", async () => {
+    const id = goLive("club", DRIVERS.slice(0, 1));
+    live.boardEvent = `${id}-${SIM}-w${live.layout - 1}`;
+    await expect(archiveCircuit({ site, out })).rejects.toThrow(/event/);
+    delete live.boardEvent;
+    live.oldApi = live.rotate = true;
+    await expect(archiveCircuit({ site, out })).rejects.toThrow(/event/);
+    expect(readdirSync(out)).toEqual([]);
+  });
+
+  it("does not relabel the departing board when a cached house file is stale", async () => {
+    const id = goLive("club", DRIVERS);
+    live.houseLayout = live.layout - 1;
+    await archiveCircuit({ site, out });
+    const past = await archive.open(id, { sim: SIM, get });
+    expect(past).toMatchObject({ bestMs: 99_000, house: null });
+    expect(past.ghosts).toHaveLength(3);
+  });
+
+  it("keeps standings without attaching a replay served by another event", async () => {
+    const id = goLive("club", DRIVERS);
+    live.replayEvent = `${id}-${SIM}-w${live.layout - 1}`;
+    await archiveCircuit({ site, out });
+    expect(await archive.open(id, { sim: SIM, get })).toMatchObject({ ghosts: [], bestMs: 99_000 });
   });
 
   it("leaves the archive as it was when the site fails half way", async () => {
