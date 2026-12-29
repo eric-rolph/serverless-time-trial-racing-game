@@ -151,10 +151,16 @@ function keyBox(key) {
 }
 
 function draw() {
+  career.refresh();
   const body = $("driverBody"), list = career.circuits(), parts = [], name = ($("name")?.value ?? "").trim();
   $("driverTitle").textContent = "Driver";
   const head = (text) => parts.push(el("h3", "", text)), sum = career.totals();
   parts.push(licenceCard(name));
+  if (career.notice) {
+    const notice = el("p", "seasonNotice", career.notice);
+    notice.setAttribute("role", "status");
+    parts.push(notice);
+  }
   if (sum.laps || sum.races) parts.push(totals(sum));
   const near = nearest();
   if (near.childElementCount) { head("Within reach"); parts.push(near); }
