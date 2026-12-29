@@ -314,6 +314,7 @@ export class ReplayTape {
   damage(i) { return this.info[8+i]; }
   ffbTorque() { return this.info[3]; }
   drsOpen() { return this.info[WING]; }
+  partFlags() { return this.world.partFlagsAt(Math.min(this._currSample * STRIDE, this.lapTicks)); }
 }
 
 // Divide the lap halfway between consecutive apexes. Every tick belongs

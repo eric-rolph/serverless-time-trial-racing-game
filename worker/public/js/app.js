@@ -25,7 +25,7 @@ import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
 import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
-import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid } from "./ai-race.js";
+import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
 import { LocalRaceRecorder, incidentList, raceTime } from "./race-incidents.js";
 import { RuntimeBehaviorCollector } from "./behavior.js";
@@ -3543,7 +3543,7 @@ function queryEngineer(topic = "gap", boxOverride = undefined) {
     const gaps = readRaceGaps(live ? aiRace.getStandings() : null, _radioQueryCtx);
     const green = live && !aiRace.vsc?.active && !aiRace.sc?.on && !aiRace.spotterState?.yellowAhead;
     gaps.drsEligible = Boolean(green && aiRace.playerDrsEligible);
-    gaps.drsActive = Boolean(green && _prevDrsActive);
+    gaps.drsActive = Boolean(green && aiRace.playerDrsOpen);
     return engineer.query(topic, gaps, performance.now() * 0.001);
   }
   updatePitRejoinEstimate(performance.now(), true);
@@ -10863,7 +10863,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Both live and recorded laps carry the actuator position. The threshold
   // drives the indicator only. Applying a second servo here would lag the car.
   const wingPosition = viewer ? viewer.recording.tape.drsOpen?.() : started ? sim.drsOpen() : 0;
-  const drsActive = wingPosition > .5;
+  const pfTel = sim.partFlags?.() ?? 0;
+  const drsActive = wingPosition > .5 && hasDrsWings(pfTel);
   if (isLiveAiRace() && !viewer) {
     aiRace.setPlayerDrs(drsActive);
     if (drsActive !== _prevDrsActive && started && !idle) {
@@ -11893,7 +11894,6 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Hoist proximity & damage zones BEFORE hero car updateTelemetry & RaceEngineerDirector (zero 1-frame lag!)
   computeProximityState(curr);
-  const pfTel = sim.partFlags?.() ?? 0;
   const noseOffTel = (pfTel & 4) !== 0;
   _damageZones.nose_cone = noseOffTel ? 1 : (sim.zoneDamage?.(0) ?? 0);
   _damageZones.front_wing_L = ((pfTel & 1) || noseOffTel) ? 1 : (sim.zoneDamage?.(1) ?? 0);
@@ -12751,7 +12751,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // Unified Tire + Grip-Ring + Core-Temp + Brake-Heat + Aero-Damage Micro-Widget:
   // Cleanly hidden whenever TIRE FORCES telemetry panel is open (ZERO HUD overlap!).
-  const pfHud = sim.partFlags?.() ?? 0;
+  const pfHud = pfTel;
   raceEl.classList.toggle("cockpit", isCockpitLike(cameraMode));
   contactForcesEl.classList.toggle("onboard", isCockpitLike(cameraMode));
   const tireData = started && telemetry.visible && sim.tireLoad(0) !== null;
