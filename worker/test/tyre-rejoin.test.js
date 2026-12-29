@@ -1,18 +1,22 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { TestDriver } from "../../tools/car_table.mjs";
+import { TestDriver, flatOval } from "../../tools/car_table.mjs";
 import { FLAG, Sim } from "../public/js/sim.js";
 import { rolloverWait } from "../public/js/incidents.js";
+import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
+import { parseTrack } from "../public/js/track.js";
 
 const kernel = new WebAssembly.Module(readFileSync(new URL("../../assets/practice/ar01.wasm", import.meta.url)));
 // Run the real app routing without constructing a WebGL scene. Override only
 // the triggering pose. The whole stint and the rejoin use the shipped kernel.
 const app = readFileSync(new URL("../public/js/app.js", import.meta.url), "utf8");
 const recovery = app.match(/function recoverRaceCar\(\) \{[^]*?\n\}/)[0];
-function controls(sim, { fall = false, helped = false, abandoned = false, ticks = 0 } = {}) {
+function controls(sim, { fall = false, helped = false, abandoned = false, ticks = 0, race, obstacles } = {}) {
   const state = sim.state();
-  const curr = { ...state, speed: 0, pos: [0, fall ? -30 : 1, 0], quat: [1, 0, 0, 0] };
+  const curr = { ...state, speed: 0, pos: state.pos ? [...state.pos] : [1, 1, 3], quat: [1, 0, 0, 0] };
+  if (fall) curr.pos[1] = -30;
   const ctx = {
+    aiRace: race ?? { playerHintIdx: 0, rejoinClear: () => true }, rescue: { obstacles },
     sim, curr, rolloverTicks: ticks, rolloverWait, fellOffY: -25, rescueHoldsCar: () => helped,
     playerCarAbandoned: () => abandoned, endPlayerWreck: vi.fn(), setStatus: vi.fn(),
     roadSample: { reset: vi.fn() }, wheelContact: { reset: vi.fn() }, audioRotors: { reset: vi.fn() },
@@ -84,12 +88,69 @@ describe("AI race recovery", () => {
     sim.state = () => ({});
     const left = controls(sim, { abandoned: true, ticks: 800 });
     left.check();
+    controls(sim, { abandoned: true, fall: true }).check();
     expect(sim.e.sim_rejoin).not.toHaveBeenCalled();
     const refused = controls(sim, { ticks: 800 });
     refused.check();
     expect(sim.e.sim_rejoin).toHaveBeenCalledOnce();
     expect(refused.setStatus).not.toHaveBeenCalled();
     expect(refused.endPlayerWreck).not.toHaveBeenCalled();
+  });
+
+  it("holds both edges for traffic then lifts beside a passing car without crossing the line", async () => {
+    const bytes = flatOval(500, 80, 12);
+    const sim = await Sim.instantiate(kernel);
+    sim.loadTrack(bytes);
+    const track = parseTrack(bytes.buffer);
+    const settings = { laps: 3, gridSize: 3, skillMode: "club", level: 45, seed: 3, failures: false };
+    const race = new AIRaceManager(track);
+    race.setupRace(buildLocalFallbackGrid(settings), settings);
+    race.goGreen();
+    const L = race.geom.totalLen;
+    // Last tenth of a metre with the lap armed. A nearest-sample snap to
+    // sample zero used to award a stationary car the lap on the next tick.
+    sim.setGridPose(1, .86, -250.1, 0);
+    sim.step(0, 0, 65535, 0);
+    Object.assign(race, { playerHintIdx: 0, playerPrevProgress: 1 - .1 / L,
+      playerPassedHalf: true, playerTotalDist: L - .1, raceElapsedMs: 45000, playerLapStartMs: 0 });
+    const [near, far] = [false, true].map(b => [...sim.rejoinPose(b)]);
+    expect(near[0]).toBeCloseTo(4.4);
+    expect(near[2]).toBeCloseTo(-250.1, 3);
+    expect(far[0]).toBeCloseTo(-4.4);
+    const c = race.cars[0];
+    c.pos[0] = near[0]; c.pos[1] = 0; c.pos[2] = near[2] - 4;
+    c.vel[2] = 40;
+    Object.assign(c, { s: L - 4.1, lat: near[0], v: 40, yaw: 0 });
+    const truck = { active: true, x: far[0], z: far[2], y: 0, yaw: 0, halfL: 3, halfW: 1.2 };
+    const ui = controls(sim, { race, obstacles: [truck], ticks: 800 });
+    const before = sim.state();
+    ui.check();
+    expect(sim.state()).toEqual(before);
+    expect(ui.endPlayerWreck).not.toHaveBeenCalled();
+    // Crossing from the side and a curved approach from across lap zero.
+    expect(race.rejoinClear(far, [{ ...truck, x: far[0] - 9, vx: 8 }])).toBe(false);
+    expect(race.rejoinClear(far, [{ ...truck, x: far[0] - 9, vx: -8 }])).toBe(true);
+    c.pos[0] = 18; c.pos[2] = near[2] - 40;
+    c.s = L - 40;
+    expect(race.rejoinClear(near)).toBe(false);
+    Object.assign(race.sc, { on: true, phase: "pacing", v: 18, s: L - 12, lat: far[0] });
+    expect(race.rejoinClear(far)).toBe(false);
+    race.sc.on = false;
+    // Far side now clear. The same crew returns the car without waiting
+    // for the near lane to clear. The next tick must neither hit nor finish.
+    truck.active = false;
+    const { curr } = ui.check();
+    expect(curr.pos).toEqual(far.slice(0, 3));
+    expect(curr.tick).toBe(before.tick);
+    expect(curr.checkpoints).toBe(before.checkpoints);
+    expect(ui.endPlayerWreck).toHaveBeenCalledOnce();
+    sim.step(0, 0, 65535, 0);
+    race.stepPhysics(1 / 400, sim, sim.state());
+    expect(race.playerPassedHalf).toBe(true);
+    expect(race.playerLap).toBe(1);
+    expect(race.playerPrevProgress).toBeGreaterThan(.99);
+    expect(race.totalContacts).toBe(0);
+    expect(race.raceElapsedMs).toBe(45002.5);
   });
 
   it("uses the old grid operation only for a historical module lacking rejoin", () => {

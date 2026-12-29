@@ -433,7 +433,7 @@ static void test_grid_pose_restores( void )
 	crash( 20.0f, &t, 1u, 200 );
 	CHECK( sim_moved_count() == 1u, "the table has moved" );
 	uint64_t moved = moved_hash();
-	CHECK( sim_rejoin() && sim_moved_count() == 1u && moved_hash() == moved, "recovery leaves the table where it fell" );
+	CHECK( sim_rejoin( 0 ) && sim_moved_count() == 1u && moved_hash() == moved, "recovery leaves the table where it fell" );
 	sim_set_grid_pose( 0.0f, 0.85f, 400.0f, 1.5707963f );
 	CHECK( sim_moved_count() == 0u && sim_collider_broken( 1u ) == 0u, "sim_set_grid_pose puts it back" );
 	crash( 20.0f, &t, 1u, 200 );
@@ -481,7 +481,17 @@ static void test_rejoin_stint( void )
 	// A collision can leave several ticks of impulses queued at the old pose.
 	sim_apply_car_contact( s->pos[0] + 2.0f, s->pos[1], s->pos[2], -1, 0, 0, 20.0f, 12000.0f, 9u );
 	CHECK( sim_impact_count() > 0 && sim_damage( 0 ) > 0, "fixture includes a real damage event" );
-	CHECK( sim_rejoin() == 1 && sim_damage( 0 ) == 0 && sim_impact_count() == 0, "marshals repair crash damage" );
+	CHECK( !sim_rejoin_pose( -1 ) && !sim_rejoin( 2 ) && sim_damage( 0 ) > 0, "invalid lift cannot repair the car" );
+	const float* p = (const float*)sim_rejoin_pose( 1 );
+	CHECK( p != NULL, "preview far edge" );
+	const float far_x = p[0], far_z = p[2];
+	p = (const float*)sim_rejoin_pose( 0 );
+	CHECK( p != NULL && hypotf( p[0] - far_x, p[2] - far_z ) > 5.0f, "distinct traffic checks at both edges" );
+	CHECK( s->pos[0] == before.pos[0] && s->pos[2] == before.pos[2] && sim_damage( 0 ) > 0,
+		   "preview does not move or repair the car" );
+	CHECK( sim_rejoin( 0 ) == 1 && sim_damage( 0 ) == 0 && sim_impact_count() == 0, "marshals repair crash damage" );
+	CHECK( s->pos[0] == p[0] && s->pos[1] == p[1] && s->pos[2] == p[2] && s->lap_progress == before.lap_progress,
+		   "checked position exactly, no timing jump" );
 	CHECK( s->tick == before.tick && s->checkpoint_mask == before.checkpoint_mask && s->lap_progress > 0 &&
 		   fabsf( s->lap_progress - before.lap_progress ) < 0.001f && !sim_set_setup( 0, 0, 0 ),
 		   "rejoin stays at the same station and time, after setup closed" );

@@ -1540,15 +1540,29 @@ function recoverRaceCar() {
     rolloverTicks = upY < 0.35 && curr.speed < 1.0 ? rolloverTicks + 1 : 0;
     if (!rolloverTicks) return;
     helped = rescueHoldsCar();
-    if (rolloverTicks <= rolloverWait(helped, true) * 400 || playerCarAbandoned()) return;
+    if (rolloverTicks <= rolloverWait(helped, true) * 400) return;
   }
-  const restored = sim.rejoin();
+  if (playerCarAbandoned()) return;
+  // Try the nearer edge first. Hold the wreck and its crew in place if
+  // both sides are occupied. Never repair or reset clocks while waiting.
+  let opposite = false;
+  let pose = sim.rejoinPose(false);
+  if (pose && !aiRace.rejoinClear(pose, rescue?.obstacles)) {
+    opposite = true;
+    pose = sim.rejoinPose(true);
+    if (!pose || !aiRace.rejoinClear(pose, rescue?.obstacles)) return;
+  }
+  const restored = sim.rejoin(opposite);
   if (restored === false) return;
   if (restored === null) {
-    // Historical modules support only the original grid reset.
-    const i = Math.max(0, Math.min(track.S - 1, Math.floor((curr.lapProgress || 0) * track.S)));
-    const ctr = track.center[i], tang = track.tangent[i];
-    sim.setGridPose(ctr[0], ctr[1] + 0.86, ctr[2], Math.atan2(tang[0], tang[2]));
+    // Historical modules support only the original grid reset. Preserve
+    // horizontal station here too, including just before the finish line.
+    const i = aiRace.playerHintIdx;
+    const ctr = track.center[i], t = track.tangent[i];
+    const d = ((curr.pos[0] - ctr[0]) * t[0] + (curr.pos[2] - ctr[2]) * t[2]) / (t[0] ** 2 + t[2] ** 2);
+    pose = [ctr[0] + d * t[0], ctr[1] + d * t[1] + 0.86, ctr[2] + d * t[2], Math.atan2(t[0], t[2])];
+    if (!aiRace.rejoinClear(pose, rescue?.obstacles)) return;
+    sim.setGridPose(...pose);
     sim.setSetup(runCar);
   }
   prev = curr = restored ? sim.state() : gridState(sim);

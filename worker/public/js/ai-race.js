@@ -627,6 +627,32 @@ const RESCUE_VSC_MAX_SEC = 25; // one retirement must not slow the field for hal
 const WRECK_NONE = 0, WRECK_COASTING = 1, WRECK_STOPPED = 2, WRECK_REMOVED = 3;
 const MAX_OBSTACLES = 8;
 
+// The car is stationary on landing. Sweep the other vehicle over the
+// next reaction interval against both axes of the landing footprint.
+// Keep a margin for steering and the first suspension stroke.
+const LIFT_CLEAR_SEC = 1.5;
+function approachesLift(pose, x, y, z, yaw, vx, vz, halfL, halfW) {
+  if (Number.isFinite(y) && Math.abs(y - pose[1]) > 3) return false;
+  const dx = x - pose[0], dz = z - pose[2];
+  const fx = Math.sin(pose[3]), fz = Math.cos(pose[3]);
+  const c = Math.abs(Math.cos(yaw - pose[3])), s = Math.abs(Math.sin(yaw - pose[3]));
+  let enter = 0, leave = LIFT_CLEAR_SEC;
+  for (let a = 0; a < 2; a++) {
+    const d = a ? dx * fz - dz * fx : dx * fx + dz * fz;
+    const v = a ? vx * fz - vz * fx : vx * fx + vz * fz;
+    const limit = 0.6 + (a ? CAR_HALF_W + c * halfW + s * halfL : CAR_HALF_L + c * halfL + s * halfW);
+    if (Math.abs(v) < 1e-5) {
+      if (Math.abs(d) > limit) return false;
+    } else {
+      const t0 = (-limit - d) / v, t1 = (limit - d) / v;
+      enter = Math.max(enter, Math.min(t0, t1));
+      leave = Math.min(leave, Math.max(t0, t1));
+      if (enter > leave) return false;
+    }
+  }
+  return true;
+}
+
 export class AIRaceManager {
   constructor(track, { scene = null, heroAssets = null, sampleGroundHeight = null, pitLane = null, onCarContact = null, onRadio = null, onIncident = null, onLapProgress = null,
     onPlayerFlag = null, onClassified = null, onRedFlag = null, onSteward = null, canCoachPass = null } = {}) {
@@ -1668,6 +1694,29 @@ export class AIRaceManager {
       this.vsc.remainingSec = Math.min(this.vsc.remainingSec, 3.5);
       this._rescueVsc = false;
     }
+  }
+
+  /** Called only while the player awaits a marshal lift. */
+  rejoinClear(pose, vehicles) {
+    const site = projectWorldToTrack(this.track, this.geom, pose[0], pose[2], this.playerHintIdx, this._obsProj);
+    for (const c of this.cars) {
+      if (c.wreck === WRECK_REMOVED) continue;
+      if (approachesLift(pose, c.pos[0], c.pos[1], c.pos[2], c.yaw, c.vel[0], c.vel[2], CAR_HALF_L, CAR_HALF_W)) return false;
+      // A straight-line sweep misses an approach around a bend or over
+      // a crest. Check the rival's road station as well, across lap zero.
+      if (c.pitPhase !== "track" || c.retired) continue;
+      const ds = signedDeltaS(c.s, site.s, this.geom.totalLen);
+      if (ds > 0 && ds < 2 * CAR_HALF_L + LIFT_CLEAR_SEC * c.v &&
+          Math.abs(c.lat - site.lat) < 2 * CAR_HALF_W + 0.6 + Math.abs(c.vLat) * LIFT_CLEAR_SEC) return false;
+    }
+    if (this.sc.on && this.sc.phase !== "gone") {
+      const ds = signedDeltaS(this.sc.s, site.s, this.geom.totalLen);
+      if (ds >= -6 && ds <= 6 + LIFT_CLEAR_SEC * this.sc.v && Math.abs(site.lat - this.sc.lat) < 3) return false;
+    }
+    if (vehicles) for (const o of vehicles) {
+      if (o?.active && approachesLift(pose, o.x, o.y, o.z, o.yaw || 0, o.vx || 0, o.vz || 0, o.halfL || 2, o.halfW || 1)) return false;
+    }
+    return true;
   }
 
   /** Rescue vehicles (pooled list of { active, x, z, halfL, halfW, yaw }) for the rivals to steer round. */

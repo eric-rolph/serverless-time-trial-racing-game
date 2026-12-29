@@ -500,9 +500,16 @@ export class Sim {
     else this.reset();
   }
 
-  /** AI rescue at the current station. null means the older kernel lacks this operation. */
-  rejoin() {
-    return this.e.sim_rejoin ? this.e.sim_rejoin() === 1 : null;
+  /** Borrowed x, y, z, yaw until the next preview. Only the local AI race uses this. */
+  rejoinPose(opposite) {
+    if (!this.e.sim_rejoin_pose) return null;
+    const p = this.e.sim_rejoin_pose(+opposite);
+    return p ? new Float32Array(this.e.memory.buffer, p, 4) : null;
+  }
+
+  /** null means the older kernel lacks this operation. */
+  rejoin(opposite) {
+    return this.e.sim_rejoin ? this.e.sim_rejoin(+opposite) === 1 : null;
   }
 
   /** ABI 1.7 (AI Race Mode): apply 3D Box3D car-to-car impulse + tuned wheel-to-wheel damage. */
