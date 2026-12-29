@@ -28,7 +28,7 @@ describe("Keys and buttons", () => {
   });
 
   it("changes both slots of every action on keyboard and controller, and keeps them after a reload", () => {
-    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash"]);
+    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash", "Minus", "Equal"]);
     const store = memory(), b = new Bindings(store);
     ACTIONS.forEach((a, i) => {
       expect(b.set("keys", a.id, 0, keys[2 * i])).toBe(true);
@@ -44,6 +44,25 @@ describe("Keys and buttons", () => {
     expect(again.pressed(new Set(["KeyA"]), "steerLeft")).toBe(false);
   });
 
+  it("keeps custom v1 bindings ahead of new stop defaults and preserves an explicit empty request", () => {
+    const store = memory({ [STORAGE_KEY]: JSON.stringify({
+      v: 1, keys: { boost: ["KeyY", null] }, pad: { camera: ["ry-", null], limiter: ["dpadRight", null] },
+    }) });
+    const b = new Bindings(store);
+    expect(b.actionFor({ code: "KeyY" })).toBe("boost");
+    expect(b.keys.pitRequest).toEqual([null, null]);
+    expect(b.pad.pitRequest).toEqual([null, null]);
+    expect(b.pad.camera[0]).toBe("ry-");
+    expect(b.pad.limiter[0]).toBe("dpadRight");
+    expect(b.actionFor({ code: "KeyP" })).toBeNull();
+    expect(b.actionFor({ code: "KeyP", shiftKey: true })).toBe("pitRequest");
+    b.set("keys", "limiter", 1, "KeyP");
+    expect(b.actionFor({ code: "KeyP", shiftKey: true })).toBe("limiter");
+    b.set("pad", "camera", 0, "north");
+    const loaded = new Bindings(store);
+    expect(loaded.pad.pitRequest).toEqual([null, null]);
+    expect(loaded.pad.limiter).toEqual(b.pad.limiter);
+  });
   it("lets two actions change places when a key is taken already", () => {
     const b = new Bindings(memory());
     expect(b.owner("keys", "KeyQ", { id: "drs", slot: 0 })).toEqual({ id: "shiftDown", name: "Gear down", slot: 0 });
@@ -212,6 +231,57 @@ describe("The bindings in the car", () => {
     expect(input.readPadRaw()).toMatchObject({ dpadUp: true, east: true });
     input.releaseControls();
     expect(input.readHandheldUI()).toMatchObject({ dpadUp: true, east: true });
+  });
+
+  it("separates limiter, box request and glance edges even across menus, holds and rebinding", () => {
+    const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+    const axes = [0, 0, 0, 0];
+    pads = [{ id: "Xbox Wireless Controller", index: 0, connected: true, mapping: "standard", timestamp: 1, axes, buttons }];
+    const input = new Input();
+    const read = () => input.readHandheldUI().pitAction;
+    const drive = () => input.sample(1 / 400, state(10), nowMs);
+    buttons[13].pressed = true; // A held menu direction carries over into driving.
+    expect(read()).toBeNull();
+    drive();
+    expect(read()).toBeNull();
+    buttons[13].pressed = false;
+    expect(read()).toBeNull();
+    buttons[13].pressed = true;
+    expect(read()).toBe("limiter");
+    expect(read()).toBeNull();
+    buttons[13].pressed = false;
+    axes[2] = .65; axes[3] = -.7;
+    expect(read()).toBeNull();
+    axes[2] = 0; axes[3] = -1;
+    expect(read()).toBeNull(); // rolling off the glance is not a new request
+    axes[3] = 0;
+    expect(read()).toBeNull();
+    axes[3] = -1;
+    expect(read()).toBe("pitRequest");
+    for (const y of [-1, -.5, -.65, -.3, -.9, 0]) {
+      axes[3] = y;
+      expect(read()).toBeNull();
+    }
+    axes[3] = -1;
+    expect(read()).toBe("pitRequest");
+    axes[3] = 0;
+    input.releaseControls();
+    expect(read()).toBeNull();
+    input.bindings.set("pad", "pitRequest", 0, "dpadDown"); // swap with limiter
+    input.bindings.set("pad", "pitRequest", 1, "dpadRight");
+    drive();
+    buttons[13].pressed = true;
+    expect(read()).toBe("pitRequest");
+    buttons[15].pressed = true;
+    expect(input.readHandheldUI()).toMatchObject({ pitAction: null, dpadRight: false });
+    buttons[13].pressed = false;
+    expect(read()).toBeNull();
+    buttons[15].pressed = false;
+    axes[3] = -1;
+    expect(read()).toBe("limiter");
+    input.releaseControls();
+    buttons[13].pressed = true;
+    expect(input.readHandheldUI()).toMatchObject({ pitAction: null, dpadDown: true });
   });
 
   it("opens the wing with one press until the brake, and pushes while the battery key is held", () => {

@@ -360,7 +360,9 @@ export function readNormalizedPad(pad, out = createNormalizedPadState()) {
     // Face buttons: 0=Square, 1=Cross, 2=Circle, 3=Triangle, 4=L1, 5=R1, 6=L2, 7=R2, 8=Create, 9=Options
     // Axes: 0=LX, 1=LY, 2=RX, 3=L2 (-1..+1), 4=R2 (-1..+1), 5=RY, 9=POV Hat
     out.rightX = finite(axes[2]);
-    out.rightY = axes.length > 5 ? finite(axes[5]) : finite(axes[3]);
+    // Once axes 3 and 4 are the triggers, a missing RY is neutral.
+    // Reusing the brake for RY would request a stop on brake release.
+    out.rightY = axes.length > 4 ? finite(axes[5]) : finite(axes[3]);
     out.brake = axes.length > 4
       ? readRawTriggerAxis(axes, 3, buttons[6], tracker)
       : btnValue(buttons, 6);

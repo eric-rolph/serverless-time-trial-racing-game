@@ -25,6 +25,7 @@ export const ACTIONS = Object.freeze([
   action("lookBack", "Look back", ["KeyB", "Numpad2"], ["ry+", null]),
   action("camera", "Change camera", ["KeyC", null], ["north", null], false),
   action("limiter", "Pit limiter", ["KeyK", null], ["dpadDown", null], false),
+  action("pitRequest", "Request pit stop", ["KeyY", null], ["ry-", null], false),
   action("reset", "Restart the lap", ["KeyR", null], ["view", null], false),
   action("gears", "Automatic gears", ["KeyG", null], [null, null], false),
 ]);
@@ -116,7 +117,10 @@ export class Bindings {
   }
 
   /** What a key press means: an action id, or null. */
-  actionFor(event) { return this.byCode.get(event?.code)?.id ?? null; }
+  actionFor(event) {
+    // Keep Shift+P with the strategy page unless P has been reassigned.
+    return this.byCode.get(event?.code)?.id ?? (event?.code === "KeyP" && event.shiftKey ? "pitRequest" : null);
+  }
   isHeld(code) { return this.byCode.get(code)?.held === true; }
   /** For the behaviour record: which action, never which key. */
   nameOf(code) {
@@ -131,12 +135,12 @@ export class Bindings {
   }
 
   /** 0..1 of a normalised controller. */
-  padValue(state, id) {
+  padValue(state, id, ignore = null) {
     const pair = this.padRead[id];
     let most = 0;
     for (let i = 0; i < 2; i++) {
       const b = pair[i];
-      if (!b) continue;
+      if (!b || b === ignore) continue;
       const raw = state[b.field];
       const v = b.sign ? raw * b.sign : raw === true ? 1 : raw || 0;
       if (v > most) most = v;
@@ -213,7 +217,8 @@ export class Bindings {
     const b = (id) => this.label(id, { device: "pad" });
     const stick = this.pad.steerLeft[0] === "lx-" && this.pad.steerRight[0] === "lx+" ? "Left stick" : `${b("steerLeft")} ${b("steerRight")}`;
     const parts = [[stick, "steer"], [b("gas"), "accelerate"], [b("brake"), "brake"], [`${b("shiftDown")} ${b("shiftUp")}`, "gears"], [b("boost"), "boost"],
-      [b("drs"), "active aero"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit"], [b("reset"), "restart"]];
+      [b("drs"), "active aero"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit limiter"],
+      [b("pitRequest"), "request stop"], [b("reset"), "restart"]];
     return parts.filter(([key]) => key.trim()).map(([key, what]) => `${key} ${what}`).join(" · ");
   }
 

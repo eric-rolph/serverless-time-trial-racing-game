@@ -75,6 +75,18 @@ describe("Universal handheld controller profiles (PS5, Xbox, Switch, Generic Dir
     expect(findHandheldPad([generic, ps5])).toBe(ps5); // prefers standard over raw fallback
   });
 
+  it("never reads a raw Sony brake release as a box order when the right stick Y axis is missing", () => {
+    const raw = { id: "054c-0ce6-DualSense Wireless Controller", index: 0, connected: true,
+      mapping: "", axes: [0, 0, 0, 0, 0], buttons: btns(14) };
+    pads.push(raw);
+    const input = new Input();
+    input.drivenAt = nowMs;
+    for (const brake of [0, -1, 1, -1]) {
+      raw.axes[3] = brake;
+      expect(input.readHandheldUI()).toMatchObject({ rightY: 0, pitAction: null });
+    }
+  });
+
   it("normalizes raw Windows DirectInput PS5 DualSense (mapping='') without phantom 50% untouched throttle", () => {
     const rawPs5 = {
       id: "054c-0ce6-DualSense Wireless Controller",

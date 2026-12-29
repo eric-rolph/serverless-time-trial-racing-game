@@ -68,7 +68,7 @@ On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automat
 | Action | Key |
 | --- | --- |
 | Pit strategy, on circuits with a pit lane | `P` |
-| Call a pit stop | `Shift+P` |
+| Call a pit stop | `Y` or `Shift+P` |
 | Pit limiter | `K` |
 | Whole field or the cars near you | `F2` |
 | Ask the race engineer | `F3` |
@@ -149,6 +149,7 @@ Choose **Race** on the grid, set it up and press **Start race**.
 - **Both wings** can open in a marked dry zone, even when you lead. They stay closed under a safety car or virtual safety car.
 - **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The pit complex uses a two-lane layout with a passing lane beside the pit boxes. The limit in the pit lane is 80 km/h. The entry and exit can have different lengths and shapes. Look for the bollard, lane markings and limiter gantry. **WAIT** holds a stopped car while traffic passes the working lane. Move on **GO**. Green at pit exit means the lane is open. Flashing blue warns of traffic approaching the merge. Check your mirrors before merging.
 - **Pit strategy** estimates a stop window from tyre life and shows the expected position change and nearby cars on rejoining. Traffic and pace can change those estimates.
+- **Request pit stop** with `Y`, `Shift+P` or a straight upward push on the right stick. Release the stick between requests. In dry AI races of five laps or more, press again within 3.5 seconds to cycle tyres. Wait longer before pressing again to cancel. The pit limiter has its own control, `K` or D-pad down. You can rebind both actions under **Setup → Controls**.
 - **Wheel and energy display** shows rotor temperatures and briefly holds the indication for a locking wheel. The energy bar distinguishes harvesting under braking from electrical power going to the rear wheels.
 - **Chase speed effects** controls the change in framing under acceleration and braking. The default is 40%. Set it to zero for a steady lens and distance.
 - **Practise a turn** includes a driving note on featured sections of newly generated circuits. The orange trace on the chart shows braking.
