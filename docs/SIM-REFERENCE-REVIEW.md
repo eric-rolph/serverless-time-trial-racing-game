@@ -1,8 +1,8 @@
 # What Apex can learn from the installed sims
 
-29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
+29 December 2026 UTC · Integration, Steward and Audience · Apex 36fd497 through 3143795 · S1–S5, D01, D05, D08–D22, D28–D30 and audits B–I.
 
-A driver should be able to set up a car, practise a difficult turn, race through a pit cycle and explain the result afterwards. The most urgent gaps found in this pass concern the pit controls and hybrid braking. The best existing evidence covers a single light-braking manoeuvre. Heavy braking, wet adhesion and trail braking still need independent measurements.
+A driver should be able to set up a car, practise a difficult turn, race through a pit cycle and explain the result afterwards. This pass separated the pit controls, corrected excess hybrid recovery and distinguished tyre slip from automatic brake intervention. The best existing evidence covers a single light-braking manoeuvre. Heavy braking, wet adhesion and trail braking still need independent measurements.
 
 ## Scope and evidence
 
@@ -37,6 +37,25 @@ A capture break, counter reset, simulation step above 31 ms or wall pause above 
 **Steering direction.** We divided continuous runs into consecutive blocks of 26 samples, rejected spans outside 0.500 ± 0.025 s and applied the following gates. Speed spread ≤ 1.25 m/s, steering spread ≤ 0.025 with magnitude ≥ 0.05, yaw-rate spread ≤ 0.07 rad/s with magnitude ≥ 0.05 rad/s, no sign reversals, brake ≤ 0.02. Both measured lateral acceleration and forward speed times yaw rate had to reach 1 m/s² in magnitude. This selected 486 blocks, 290 on the 3,177 m course and 196 on the 4,246 m course. The steering and yaw signs agreed in every block. Shaft torque opposed the steering in all 486. Median absolute difference between lateral acceleration and speed times yaw rate was 0.0058 g, with a 90th percentile of 0.0157 g. This cross-check concerns stable turns. It excludes rapid changes in sideslip. The reported 450° rim range does not resolve the reference steering map or toe units. No steering gain or torque magnitude was fitted.
 
 **Apex response.** Run `node tools/steering-response.mjs report.json` in the shared measurement queue. The test repeats 18 manoeuvres three times on the production module, at 75, 105 and 135 km/h entry, 1°, 2° and 3° central road-wheel commands in both directions, a 0.2 s ramp and 18% throttle. It checks the last 0.5 s of each 1.2 s response. Maximum mirror differences were 0.00331°/s yaw, 0.00068 g lateral acceleration and 0.0181 Nm at the rack. The regression bounds are 0.1°/s, 0.01 g and 0.1 Nm. They are internal symmetry limits. [Apex rack sign](FFB.md) and rFactor 2 shaft sign describe different signals. The default simulated Fanatec output opposed the turn, the user inversion reversed the command and release returned the transmitted command to zero. A mock endpoint cannot measure hardware latency, torque or stability.
+
+## What the brakes and the steering wheel do
+
+**Motor and discs.** Run `node tools/hybrid-recovery.mjs` against the practice module. The test applies 60% pedal from 180 km/h for one second per gear. The controller limits recovery by crank torque, coupling, rear demand, power and available storage. It leaves the remaining work to the discs. In eighth gear the corrected run stored 146.5 kJ instead of 190.9 kJ. The right rear disc warmed by 2.96 °C where it had cooled by 6.71 °C. The largest end-speed change across the four gears was below 0.00002 m/s. Recovery and deployment no longer overlap during the hydraulic pressure tail. See [drivetrain](DRIVETRAIN.md) for the distinction between mechanical power and the FIA bus limit.
+
+| Gear | Peak implied Nm before | After | Ticks over bound before / after |
+| --- | ---: | ---: | ---: |
+| 5 | 435.0 | 435.0 | 0 / 0 |
+| 6 | 495.7 | 495.7 | 0 / 0 |
+| 7 | 557.4 | 500.0 | 386 / 0 |
+| 8 | 658.5 | 500.0 | 391 / 0 |
+
+The per-tick bound uses the faster crank endpoint and 100 W allowance for cumulative float rounding. Native tests exercise the substep bounds. The high-speed run at 288 km/h also reaches the power ceiling. The reference stop and mirrored steering results above repeat on the revised kernel. [Saved controls](STOCK-AR01.md) establish reproducibility.
+
+**Pedal and lock.** Run `node tools/handling-check.mjs assets/practice/ar01.wasm report.json`. With medium tyres, stock bias and no assists on the synthetic oval, a wet run from 100 to 10 km/h took 36.11 m at 45% pedal and 44.32 m at 55%. The first front wheel locked after 377.5 ms at the higher input. The dry run at 55% took 29.13 m without locking. These are discrete trials. They do not establish a universal optimum or a wet coefficient of friction.
+
+**What happens on lift.** The paired runs repeat an identical approach and change the surface at brake onset. From a dry approach, 25% pedal produced 58.094 m dry and 57.781 m wet. A separate experimental kernel disabling only the wet engine torque reduction gave 58.115 m wet. Disabling only standing-water drag had no measurable effect here. The 16 ms inlet pressure filter leaves drive torque briefly after lift. With a 200 ms coast before the same pedal input the initial speed was 99.94 km/h and the production model gave 56.386 m dry and 56.399 m wet. This explains the small reversal at light pressure. Treat the switch as a diagnostic. Keep the approach, lift interval and brake ramp fixed in future reference captures.
+
+**Cockpit.** Run `node tools/lock-warning-check.mjs` with Chrome and the tools dependencies installed. The wet 55% trace produced SLIP at 222.5 ms, EASE at 272.5 ms and LOCKED at 377.5 ms on the actual wheel texture. The previous display could show ABS with the aid inactive. The retest separates intervention, warning and wheel lock, with checks for missing wheels, loss of contact and pit priority. Readability, reaction time and physical wheel performance still require driver tests.
 
 ## Next comparisons by driver task
 
