@@ -164,6 +164,14 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
     html = html.replace("</head>", `<script>globalThis.apexBytes=${JSON.stringify(sizes)}</script>\n</head>`);
   }
   const preload = first.map((url) => `<link rel="modulepreload" href="${url}">`);
+  // The page must be able to report a failed rollout even when the load meter itself is missing.
+  const entry = apart.get(join(js, "app.js"));
+  if (entry) {
+    const recovery = esbuild.transformSync(readFileSync(join(root, "entry-recovery.js"), "utf8"), {
+      define: { ENTRY: JSON.stringify(entry), FILES: JSON.stringify(first) }, format: "iife", target: "es2022", minify: true,
+    });
+    preload.unshift(`<script id="entry-recovery">${recovery.code}</script>`);
+  }
   if (relay) {
     const endpoint = new URL(relay);
     if (endpoint.protocol !== "wss:" || relay !== `wss://${endpoint.host}/duel`) throw Error("Use a fixed wss://host/duel relay URL");

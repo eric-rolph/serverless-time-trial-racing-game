@@ -16,7 +16,7 @@ function slope(tick, lat, lon, turn = false) {
   };
 }
 
-it("exports all 69 fields in driver order across growth, exact finish and a lap reset", async () => {
+it("retains the first 69 fields across growth, exact finish and a lap reset", async () => {
   const live = new TelemetryHUD();
   const sim = { ...car, brakeTemp: k => 100 + k, brakePressure: () => .65, energy: () => .81,
     drsOpen: () => .9, tireWear: k => .05 + .1*k };
@@ -31,7 +31,7 @@ it("exports all 69 fields in driver order across growth, exact finish and a lap 
   live.finishLap();
   live.resetLap(slope(0, 0, 0));
   expect(live.lapRows).toHaveLength(0);
-  expect(live.lastCompletedRows.at(-2).slice(55).map(Number)).toEqual(
+  expect(live.lastCompletedRows.at(-2).slice(55, 69).map(Number)).toEqual(
     [101,100,103,102,.65,.81,.9,.15,.05,.35,.25,count,7,-5]);
   let blob;
   vi.useFakeTimers();
@@ -41,10 +41,11 @@ it("exports all 69 fields in driver order across growth, exact finish and a lap 
     expect(live.exportCSV()).toBe(true);
     const lines = (await blob.text()).trimEnd().split("\n").map(row => row.split(","));
     expect(lines).toHaveLength(count + 2);
-    expect(lines.every(row => row.length === 69)).toBe(true);
+    expect(lines.every(row => row.length === 77)).toBe(true);
     expect(lines[0][55]).toBe("brake_temp_fl_c");
     expect(lines[0][68]).toBe("pos_z_m");
-    expect(lines.at(-1).slice(-3).map(Number)).toEqual([1,2,3]);
+    expect(lines.at(-1).slice(66, 69).map(Number)).toEqual([1,2,3]);
+    expect(lines.at(-1).slice(69)).toEqual(Array(8).fill(""));
     expect(+lines.at(-1)[0]).toBeCloseTo(t/400, 4);
   } finally {
     spy.mockRestore();

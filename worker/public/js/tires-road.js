@@ -274,6 +274,11 @@ class CornerTire {
     this.patchPhB = cornerIdx * 0.43 + 0.31;
 
     // Stage 3: Full lockup heavy tearing rubber scrub + visceral carcass flat-spot thump (ZERO 3.5 kHz screech!)
+    // Both shear and lock run during a slide. Sharing phase adds their two
+    // pitches, and sharing filter memory advances the resonance twice per sample.
+    this.lockPhA = this.patchPhA;
+    this.lockPhB = this.patchPhB;
+    this.lockBodyF = new SVF(sampleRate, (isFront ? 290 : 225) * det, isFront ? 2.15 : 1.75);
     this.lockScreechA = new SVF(sampleRate, (isFront ? 780 : 540) * det, 2.5);
     this.lockScreechB = new SVF(sampleRate, (isFront ? 1260 : 880) * det, 2.2);
     this.lockRaspF = new SVF(sampleRate, (isFront ? 1820 : 1380) * det, 1.35);
@@ -309,6 +314,7 @@ class CornerTire {
     this.singClusterC.flush();
     this.singShoulder.flush();
     this.singGritF.flush();
+    this.lockBodyF.flush();
     this.lockScreechA.flush();
     this.lockScreechB.flush();
     this.lockRaspF.flush();
@@ -351,7 +357,7 @@ class CornerTire {
     this.strike = strike;
   }
 
-  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0) {
+  step(speed, slip, load, lock, preLock, temp, wet, offTrack, dop, bite = 0, braking = 0) {
     // Reset persistent flat-spot cleanly at standstill (< 0.05 m/s)
     if (speed < 0.05) {
       this.flatSpot = 0;
@@ -507,7 +513,10 @@ class CornerTire {
       this.scrubLoF.tune((this.isFront ? 360 : 235) * d * (0.86 + 0.24 * spNorm), 1.55);
       this.scrubHiF.tune((this.isFront ? 960 : 590) * d * (0.86 + 0.24 * spNorm), 1.55);
       this.patchF.tune((this.isFront ? 1610 : 570) * d * (.89 + .15 * spNorm) * tempShift * driftShift, 2.25);
-      this.carcassBodyF.tune((this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin), this.isFront ? 2.15 : 1.75);
+      const bodyHz = (this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin);
+      const bodyQ = this.isFront ? 2.15 : 1.75;
+      this.carcassBodyF.tune(bodyHz, bodyQ);
+      this.lockBodyF.tune(bodyHz, bodyQ);
 
       // Heavy rubbery lockup scrub, carcass flat-spot thump & crisp unlock chirp (ZERO piercing 3.5 kHz screech!)
       const lkSp = 0.86 + 0.22 * spNorm + 0.03 * ouP;
@@ -529,8 +538,10 @@ class CornerTire {
     const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
     const scrubHi = this.scrubHiF.stepUnitBP((pn * 0.76 + wn * 0.24) * choppyTex);
-    const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) + scrubHi * (this.isFront ? 0.74 : 0.34))
-      * scrubEnv * (0.48 + 0.52 * dryMul) * 2.95;
+    // Keep low scrub behind the brakes while still rolling. As a slide
+    // develops, yield the extra patch attack instead. Both cues start on time.
+    const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) * (1 - .68 * braking * (1 - slide))
+      + scrubHi * (this.isFront ? 0.74 : 0.34)) * scrubEnv * (0.48 + 0.52 * dryMul) * 2.95;
 
     // --- STAGE 2: Tacky Fibrous Viscoelastic Limit-Grip Bite + >112% Breakaway Tread-Squirm Tear ---
     let squirmMod = 1;
@@ -579,7 +590,7 @@ class CornerTire {
       const body = bodyRaw * (this.isFront ? 0.82 : 1.15);
       const breath = 0.84 + 0.16 * ouT;
       const singSum = cA + cB + cC + sh + grit + body;
-      const frontBodyLift = this.isFront ? bodyRaw * 2.15 : 0;
+      const frontBodyLift = this.isFront ? bodyRaw * (2.15 - 1.52 * braking * slide) : 0;
       outSing = (tanh((singSum + 0.12 * singSum * singSum) * 0.84) + frontBodyLift) * singEnv * breath * 1.08;
     }
 
@@ -612,10 +623,13 @@ class CornerTire {
     } else {
       this.releasePhase = this.releaseEnv = this.releaseDrive = 0;
     }
-    const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex *
-      (.12 + 3.84 * this.releaseEnv));
-    const pull = tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
-      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6);
+    // Under hard braking the front grain becomes more continuous. A sharp
+    // pulse on top of the lock and shudder previously sounded like a hit.
+    const release = .12 + 3.84 * this.releaseEnv + (this.isFront ? braking * (.45 - 3.12 * this.releaseEnv) : 0);
+    const patch = this.patchF.stepUnitBP((pn * .64 + wn * .36) * choppyTex * release);
+    const pull = (1 - .68 * braking * slide) * (
+      tension * (scrubLo * (4.7 + 1.5 * tempNorm) + scrubHi * (4.8 - 1.3 * tempNorm))
+      + grains * (patch * (this.isFront ? 20 : 33.6) + scrubHi * 2.6));
 
     // --- STAGE 3B: Full Lockup Violent Rubber Shred & Unipolar Flat-Spot Carcass Thump ---
     let outLock = 0;
@@ -633,12 +647,12 @@ class CornerTire {
 
       // Warm, heavy tearing locked-slick rubber scrub + visceral flat-spot carcass thump (ZERO ear-piercing 3.5 kHz screech!)
       const lkHz = (this.isFront ? 780 : 540) * (0.86 + 0.22 * spNorm) * dop;
-      this.patchPhA += lkHz * (0.97 + 0.08 * pn + 0.04 * ouP) * this.invSr;
-      this.patchPhB += lkHz * 1.54 * (1.02 - 0.07 * pn + 0.04 * ouT) * this.invSr;
-      if (this.patchPhA >= 1) this.patchPhA -= Math.floor(this.patchPhA);
-      if (this.patchPhB >= 1) this.patchPhB -= Math.floor(this.patchPhB);
-      const lSawA = this.patchPhA * 2 - 1;
-      const lSawB = this.patchPhB * 2 - 1;
+      this.lockPhA += lkHz * (0.97 + 0.08 * pn + 0.04 * ouP) * this.invSr;
+      this.lockPhB += lkHz * 1.54 * (1.02 - 0.07 * pn + 0.04 * ouT) * this.invSr;
+      if (this.lockPhA >= 1) this.lockPhA -= Math.floor(this.lockPhA);
+      if (this.lockPhB >= 1) this.lockPhB -= Math.floor(this.lockPhB);
+      const lSawA = this.lockPhA * 2 - 1;
+      const lSawB = this.lockPhB * 2 - 1;
       const lTearA = tanh(lSawA * 1.85) - 0.45 * lSawA;
       const lTearB = tanh(lSawB * 1.85) - 0.45 * lSawB;
       const lockChop = (0.34 + 0.66 * this.grainEnv) * (0.48 + 0.52 * this.tearEnv);
@@ -649,10 +663,12 @@ class CornerTire {
       const scA = this.lockScreechA.stepUnitBP(shearExc) * 1.30;
       const scB = this.lockScreechB.stepUnitBP(shearExc) * 0.72;
       const rasp = this.lockRaspF.stepUnitBP((pn * 0.64 + wn * 0.36) * lockChop * 0.92) * 0.46;
-      const lkBody = this.carcassBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
+      const lkBody = this.lockBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
       const lockRaw = scA + scB + rasp + lkBody;
       const dryTear = tanh((lockRaw + 0.12 * lockRaw * lockRaw) * 0.88) * (0.44 + 0.56 * dryMul);
-      outLock = (dryTear * 1.85 + carcassHop * 1.85) * lkEnv;
+      // The hop filter already adds body gain. Leave this pulse below the
+      // continuous tear so two braking wheels do not resemble two impacts.
+      outLock = (dryTear * 1.85 + carcassHop) * lkEnv;
     }
 
     // --- Per-Revolution Persistent Flat-Spot Thump & Sharp Lockup-Unlock Re-Spin Chirp ---
@@ -1036,7 +1052,7 @@ export class TiresRoadSynth {
     let soilL, soilR, sprayL, sprayR, marblePan;
     let kFL, kFR, kRL, kRR, exactL, exactR;
     let hzFL, hzFR, hzRL, hzRR;
-    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
+    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, braking, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
       if (i === 0 || !still) {
@@ -1123,6 +1139,7 @@ export class TiresRoadSynth {
         mblIn = speed > 26.5 && wetIn < .35 ? get(p?.marble, i, 0, 0, 1) : 0;
         marblePan = get(p?.marblePan, i, 0, -1, 1);
         brkIn = get(p?.brake, i, 0, 0, 1);
+        braking = fade(brkIn, .30, .85);
         draftIn = get(p?.draft, i, 0, 0, 1);
         draftPanIn = get(p?.draftPan, i, 0, -1, 1);
         drsIn = get(p?.drs, i, 0, 0, 1);
@@ -1205,8 +1222,8 @@ export class TiresRoadSynth {
       // =====================================================================
       // OUTPUT 0: 4-CORNER RACING SLICK TIRES (Stereo L/R separation > 12 dB)
       // =====================================================================
-      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL);
-      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR);
+      const yFL = this.fl.step(speed, sFL, lFL, lkFL, pFL, tFL, wet, this.offFL, dop, bFL, braking);
+      const yFR = this.fr.step(speed, sFR, lFR, lkFR, pFR, tFR, wet, this.offFR, dop, bFR, braking);
       const yRL = this.rl.step(speed, sRL, lRL, lkRL, pRL, tRL, wet, this.offRL, dop, bRL);
       const yRR = this.rr.step(speed, sRR, lRR, lkRR, pRR, tRR, wet, this.offRR, dop, bRR);
       this.fl.hit = this.fr.hit = this.rl.hit = this.rr.hit = false;

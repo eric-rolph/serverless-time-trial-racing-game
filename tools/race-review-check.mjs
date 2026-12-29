@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local practice and Chrome only. Run in the shared GPU queue.
-// node tools/race-review-check.mjs [optional screenshot directory]
+// node tools/race-review-check.mjs [optional screenshot directory] [--wet]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { softwareCheck } from "./practice-browser.mjs";
 
-const out = process.argv[2];
+const wet = process.argv.includes("--wet"), out = process.argv.slice(2).find(arg => arg !== "--wet");
 if (out) await mkdir(out, { recursive: true });
 const server = spawn(process.execPath, [fileURLToPath(new URL("practice.mjs", import.meta.url)), "--port", "0"],
   { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
@@ -39,7 +39,7 @@ try {
     return route.continue();
   });
   try {
-    await page.goto(url + "?layout=club", { waitUntil: "commit" });
+    await page.goto(url + "?layout=club" + (wet ? "&surface=wet" : ""), { waitUntil: "commit" });
     await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 150000 });
     // Send an early ruling through the real steward callback, then feed
     // synthetic fixtures to the local recorder until its tail has rolled.
@@ -65,6 +65,24 @@ try {
       assert.ok(hubs.every(r => r > 1.3 && r < 2.1), "hub detached from car");
     };
     await checkHubs();
+    const tyres = () => page.evaluate(() => {
+      const { scene, car } = window.__sttr, inverse = car.quaternion.clone().invert();
+      return scene.children.filter(obj => obj.userData?.setTireDirt).map(hub => {
+        const [tread, wall] = hub.getObjectByName("AR-01 / carcass").material;
+        const axle = hub.position.clone().set(1, 0, 0).applyQuaternion(hub.quaternion).applyQuaternion(inverse);
+        return { finish: [tread.roughness, wall.roughness, tread.normalScale.x, tread.map?.id, tread.normalMap?.id],
+          camber: Math.asin(axle.y) * 180 / Math.PI };
+      });
+    });
+    const live = await tyres();
+    console.log("Live", wet ? "wet" : "dry", JSON.stringify(live));
+    assert.ok(live.every(w => (w.finish[0] < 1) === wet), "wrong live tyre surface");
+    const checkFinish = async (stage, replay = true) => {
+      const seen = await tyres();
+      console.log(stage, JSON.stringify(seen));
+      assert.deepEqual(seen.map(w => w.finish), live.map(w => w.finish), stage + " tread and sidewalls");
+      if (replay) assert.ok(seen.every((w, i) => w.camber * (i % 2 ? 1 : -1) > .5), stage + " lost upright camber");
+    };
     await shot("race-grid");
     const result = await page.evaluate(() => {
       const game = window.__sttr;
@@ -101,10 +119,11 @@ try {
         // A tyre change at the marked frame. The replacement set must stay
         // clean even when the archive is played at a different rate.
         p.pickup = tick < 480 ? pickup : fresh;
-        p.compound = tick < 480 ? "H" : "M";
+        p.compound = game.sim.wet ? "W" : tick < 480 ? "H" : "M";
         state.wheels.forEach((w, i) => {
           w.pos[0] = wheelX[i] + p.pos[0] - base;
           w.steer = [.11, .14, 0, 0][i];
+          w.compression = .05;
         });
         rec.stepWheels(state);
         rec.recordFrame(tick / 30, p, race.cars, state, game.sim, input, 1.62);
@@ -147,10 +166,12 @@ try {
     const treadAt = async used => {
       await page.waitForFunction(dirty => {
         const { tread, dirt } = window.__sttr.effects.pickup;
-        return window.rings.length === 4 && window.rings.every(c => c === (dirty ? "hard" : "medium")) &&
+        const compound = window.__sttr.sim.wet ? "wet" : dirty ? "hard" : "medium";
+        return window.rings.length === 4 && window.rings.every(c => c === compound) &&
           tread.every((v, i) => Math.abs(v - (dirty ? (i + 1) / 5 : 0)) < .001 &&
           Math.abs(dirt[i] - (dirty ? (4 - i) / 5 : 0)) < .001);
       }, used);
+      await checkFinish(used ? "Used set" : "Fresh set");
     };
     await treadAt(false);
     await $("stepBack").tap();
@@ -226,7 +247,8 @@ try {
     }
     await $("leaveReview").tap();
     assert.ok(await buttons.first().evaluate(e => e === document.activeElement));
-    assert.deepEqual(await page.evaluate(() => window.rings), Array(4).fill("soft"));
+    assert.deepEqual(await page.evaluate(() => window.rings), Array(4).fill(wet ? "wet" : "soft"));
+    await checkFinish("Back to live", false);
     await buttons.nth(1).tap();
     await $("reviewIncident").tap();
     assert.equal(await $("reviewIncident").textContent(), "Incident 0:32");
@@ -236,7 +258,9 @@ try {
     assert.ok((await $("reviewFocus").innerText()).includes(result.code));
     await $("reviewIncident").tap();
     await $("leaveReview").tap();
+    await page.evaluate(() => { window.rings = []; });
     await $("watchRaceReplay").tap();
+    await treadAt(false);
     assert.ok(await $("reviewIncident").isHidden());
     assert.equal(await page.locator("#replayGates i.incident").count(), 0);
     assert.equal(await $("reviewFocus").innerText(), "Auto Cam");
@@ -247,6 +271,7 @@ try {
     assert.ok(await list.isVisible());
     await page.evaluate(() => document.getElementById("returnGrid").click());
     await page.waitForFunction(() => !window.__sttr.info().started);
+    await checkFinish("Returned to grid", false);
     assert.equal(await $("gridBest").textContent(), personal);
     assert.notEqual(personal, "1:01.234");
     assert.deepEqual(errors, []);
