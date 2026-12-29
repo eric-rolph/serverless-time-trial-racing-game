@@ -15,6 +15,7 @@ import { ABS, TC, STEER_SOFT, STEER_FULL } from "./online-pedals.js";
 import { OnlineControls } from "./online-controls.js";
 import { cancelButtonCapture, readReportBit, startButtonCapture } from "./hid-input.js";
 import {
+  BUTTONS,
   createNormalizedPadState,
   findHandheldPad,
   padGlyphs,
@@ -300,6 +301,7 @@ export class Input {
     };
     this._normPad = createNormalizedPadState();
     this._uiPad = createNormalizedPadState();
+    this._pitGlance = this._limiterDown = this._requestDown = false;
     this._rawPad = createNormalizedPadState();
     this.drivenAt = -Infinity; // when the physics last asked for inputs
     this.answerHelp = null; // a question on the screen takes the d-pad
@@ -661,7 +663,27 @@ export class Input {
     const pad = this.activeHandheldPad(pads);
     if (!pad) return null;
     const out = readNormalizedPad(pad, this._uiPad);
-    return this.driving ? this._padAsActions(out) : out;
+    const driving = this.driving;
+    // Observe the physical buttons in menus too. Holding a control on resume
+    // must not count as asking for a stop or switching on the limiter.
+    out.pitAction = this._pitPress(out, driving);
+    return driving ? this._padAsActions(out) : out;
+  }
+
+  _pitPress(pad, driving) {
+    // Right-stick up is free while driving. A sideways glance rolling up
+    // along the rim must pass through centre before it can request a stop.
+    if (Math.abs(pad.rightX) > .20) this._pitGlance = true;
+    else if (Math.abs(pad.rightY) < .25) this._pitGlance = false;
+    const ignore = this._pitGlance ? BUTTONS["ry-"] : null;
+    const limiter = this.bindings.padValue(pad, "limiter", ignore);
+    const request = this.bindings.padValue(pad, "pitRequest", ignore);
+    const limitEdge = limiter > .55 && !this._limiterDown;
+    const requestEdge = request > .55 && !this._requestDown;
+    this._limiterDown = limitEdge || (this._limiterDown && limiter > .25);
+    this._requestDown = requestEdge || (this._requestDown && request > .25);
+    if (!driving) return null;
+    return limitEdge ? "limiter" : requestEdge ? "pitRequest" : null;
   }
 
   /** The controller as it is, for choosing a button and for answering a question. */

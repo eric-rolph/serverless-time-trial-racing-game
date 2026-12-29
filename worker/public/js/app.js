@@ -5811,6 +5811,16 @@ function orderStop(box) {
   if (!queryEngineer("box", box)) setPitStrategy({ boxRequested: box });
 }
 
+function handlePitAction(action) {
+  if (!started || online?.race || drill || !ambience.userData.pitLane) return;
+  if (action === "pitRequest") return handleBoxRequestPress();
+  if (action === "limiter") {
+    const on = pitMgr.toggleManualLimiter();
+    setStatus(on ? `Pit limiter on (${pitMgr.pitLane.speedLimitKmh ?? 80} km/h)`
+      : pitMgr.limiterActive ? "Automatic pit limiter active" : "Pit limiter off");
+  }
+}
+
 function handleBoxRequestPress() {
   if (!canPlanStop() || pitCommitted()) return false;
   const now = performance.now();
@@ -5917,6 +5927,10 @@ addEventListener("keydown", e => {
     return cycleBroadcastFocus(e.shiftKey ? -1 : 1);
   }
   const page = act && act !== "gears" ? null : e.code; // a key given to the car has no other job
+  if (act === "limiter" || act === "pitRequest") {
+    e.preventDefault();
+    return handlePitAction(act);
+  }
   if (started && page === "KeyH") return cycleHaloMode();
   if (started && page === "KeyU") return cycleHudMode();
   if (started && e.code === "F2" && isLiveAiRace()) {
@@ -5945,23 +5959,14 @@ addEventListener("keydown", e => {
     setStatus("Visor clean");
     return;
   }
-  if (!online?.race && started && !drill && page === "KeyP" && pitServiceAllowed() && ambience.userData.pitLane) {
-    if (e.shiftKey) {
-      handleBoxRequestPress();
-    } else {
-      togglePitMfd();
-    }
+  if (!act && started && !drill && page === "KeyP" && pitServiceAllowed() && ambience.userData.pitLane) {
+    togglePitMfd();
     return;
   }
   if (started && !e.target.closest?.("input,textarea,select")) {
     if (page === "BracketLeft" || page === "Numpad4") { glanceKeys.left = true; return; }
     if (page === "BracketRight" || page === "Numpad6") { glanceKeys.right = true; return; }
     if (act === "lookBack") { glanceKeys.back = true; return; }
-  }
-  if (!online?.race && started && !drill && act === "limiter" && ambience.userData.pitLane) {
-    const on = pitMgr.toggleManualLimiter();
-    setStatus(on ? "Pit limiter on (80 km/h)" : "Pit limiter off");
-    return;
   }
   if (page === "KeyV") {
     if (e.shiftKey) {
@@ -8549,17 +8554,8 @@ function pollGamepadUI(dtMs = 16.67) {
     restartSession();
   } else if (northEdge) {
     cycleCamera();
-  } else if (westEdge && !drill && ambience.userData.pitLane) {
-    const inOrNearPit = Boolean(
-      pitMgr.inPitLane || pitMgr.nearPitEntry || pitMgr.inPitZone || pitMgr.onPitAsphalt
-      || (pitMgr.state && pitMgr.state !== "track") || pitMgr.manualLimiter,
-    );
-    if (pitServiceAllowed() && !inOrNearPit) {
-      handleBoxRequestPress();
-    } else {
-      const on = pitMgr.toggleManualLimiter();
-      setStatus(on ? "Pit limiter on (80 km/h)" : "Pit limiter off");
-    }
+  } else if (np.pitAction) {
+    handlePitAction(np.pitAction);
   } else if (eastEdge) {
     input.setGearMode(!input.gearAuto);
   } else if (leftEdge) {
