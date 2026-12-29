@@ -867,6 +867,7 @@ export class EngineAudio {
     this._sparkTickAfter = 0;
     if (!keepIncident) this._steamSputterAfter = this._fireCrackleAfter = 0; // cleared every frame they would buzz
     this._cornerDComps.fill(0);
+    this._cornerLocks.fill(0);
     this._ribSign.fill(2);
     this._marbleLevel = 0;
     this._misfirePhase = 0;
@@ -2419,7 +2420,7 @@ export class EngineAudio {
     const speaking = open > 0 && this._radioDuckActive;
     target(this.radioDuck.gain, speaking ? 0.63 : 1, t, tau);
     target(this.musicDuck.gain, speaking ? .36 : 1, t, tau);
-    if (this.tyreRadio) target(this.tyreRadio.gain, speaking ? 1.47 : 1, t, tau);
+    if (this.tyreRadio) target(this.tyreRadio.gain, speaking ? this._tyreRadioGain() : 1, t, tau);
     target(this.impactGate.gain, open, t, tau);
     if (this._pitCrowdDipEnd > t) {
       cancel(this.crowdGate.gain, t);
@@ -3249,6 +3250,18 @@ export class EngineAudio {
     }
   }
 
+  // Keep individual warnings audible over speech. Once multiple locked tyres
+  // overlap, their sustained rasp can duck with the car. Restore the warning
+  // gain for a fresh bite or pre-lock signal on any other contact patch.
+  _tyreRadioGain() {
+    let locks = 0, warning = 0;
+    for (let i = 0; i < 4; i++) {
+      locks += this._cornerLocks[i];
+      warning = Math.max(warning, this._cornerBite[i], this._cornerPreLocks[i]);
+    }
+    return 1.47 - .47 * fade(locks, 1, 2) * (1 - fade(warning, 0, .08));
+  }
+
   /**
    * Duck the car while preserving tyre feedback and world-space hazards.
    */
@@ -3260,7 +3273,7 @@ export class EngineAudio {
     const t = this.ctx.currentTime;
     target(this.radioDuck.gain, on ? 0.63 : 1.0, t, on ? 0.035 : 0.095);
     if (this.musicDuck) target(this.musicDuck.gain, on ? .36 : 1, t, on ? .032 : .34);
-    if (this.tyreRadio) target(this.tyreRadio.gain, on ? 1.47 : 1, t, on ? 0.05 : 0.07);
+    if (this.tyreRadio) target(this.tyreRadio.gain, on ? this._tyreRadioGain() : 1, t, on ? 0.05 : 0.07);
   }
 
   /**
@@ -5555,8 +5568,10 @@ export class EngineAudio {
       let sl = Math.hypot(lat, sr / PEAK_RATIO);
       const utilVal = extTireUtil ? extTireUtil[idx] : sim?.tireUtilization?.(idx);
       if (Number.isFinite(utilVal) && utilVal > 0.42) {
-        // Weight viscoelastic tire sing/scrub against the real physics grip ceiling (including wet puddles!)
-        sl = Math.max(sl, fade(utilVal, 0.42, 0.99) * 1.12);
+        // High force alone need not mean sliding. Bring the load texture in
+        // with measured slip, reaching full weight at the nominal peak.
+        const support = fade(sl, 0, 1);
+        sl = Math.max(sl, fade(utilVal, 0.42, 0.99) * 1.12 * support);
       }
       cornerSlips[c] = clamp(sl, 0, 4);
       const loadN = extTireLoad ? extTireLoad[idx] : sim?.tireLoad?.(idx);
@@ -5606,10 +5621,16 @@ export class EngineAudio {
 
     this.events.playWheelAttacks();
     this.events.motion(t, speed, gear, throttle, line, idle, broken);
+    if (this._radioDuckActive && this._open > 0 && this.tyreRadio)
+      target(this.tyreRadio.gain, this._tyreRadioGain(), t, .04);
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
+    // The handbrake leaves the service line at zero. Wake the caliper for a
+    // loaded rear lock even after a long coast. A free slide keeps its tyre rasp.
+    const rearLockVal = line > .005 || extras?.handbrake ? Math.max(cornerLocks[2], cornerLocks[3]) : 0;
     if (this.brakeBus) {
       if (line > 0.005 || !this.brakeWorklet) this.brakeBranch.wake(t, 8); // the discs tick for a while as they cool
+      else if (rearLockVal > 0) this.brakeBranch.wake(t, .5);
       const camBrakeBusGain = cockpit ? 1.12 : tcam ? 1.14 : bumper ? 1.60 : tv ? 1.04 : 0.98;
       target(this.brakeBus.gain, camBrakeBusGain, t, 0.04);
     }
@@ -5620,7 +5641,6 @@ export class EngineAudio {
     const cockpitBlend = cockpit ? 1 : tcam ? 0.35 : 0;
     const absEnVal = absEnabled ? 1 : 0;
     const stroke = clamp(Math.round(finite(extras?.absStroke,-1)),-1,65535);
-    const rearLockVal = idle ? 0 : Math.max(cornerLocks[2],cornerLocks[3]);
     if (this.brakeWorklet) {
       const bp = this.brakeWorklet.parameters;
       setParam(bp, "brake", line, t, hasLine ? 0.002 : 0.008);

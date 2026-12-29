@@ -959,6 +959,87 @@ describe("Grip at each contact patch", () => {
     expect([...sound._cornerLocks]).toEqual([1, 1, 1, 0]); // raw RR has zero load
   });
 
+  it("lets two established locks duck with the car under radio, preserving a new warning", () => {
+    sound.setScene("drive");
+    frame();
+    sound.setRadioDuck(true);
+    state.wheels[1].slipRatio = -.94;
+    frame();
+    expect(sound.tyreRadio.gain.value).toBeCloseTo(1.47); // one wheel
+    state.wheels[2].slipRatio = -.94;
+    frame({ tireLoad: [1800, 1800, 0, 1800] });
+    expect(sound.tyreRadio.gain.value).toBeCloseTo(1.47); // one in the air
+    frame();
+    expect(sound.tyreRadio.gain.value).toBe(1);
+    expect([...sound._cornerLocks]).toEqual([1, 0, 0, 1]);
+    state.wheels[0].slipRatio = -.105;
+    frame();
+    expect(sound._cornerBite[1]).toBeGreaterThan(.5);
+    expect(sound.tyreRadio.gain.value).toBeCloseTo(1.47); // FR starts to slip
+    for (const w of state.wheels) w.slipRatio = -.99;
+    frame();
+    expect(sound.tyreRadio.gain.value).toBe(1);
+    sound.setRadioDuck(false);
+    sound.setRadioDuck(true); // call starts in mid-slide
+    expect(sound.tyreRadio.gain.value).toBe(1);
+    for (const w of state.wheels) w.slipRatio = 0;
+    frame();
+    expect(sound.tyreRadio.gain.value).toBeCloseTo(1.47);
+    sound.setRadioDuck(false);
+    expect(sound.tyreRadio.gain.value).toBe(1);
+  });
+
+  it("keeps rolling tyre scrub progressive below an actual slip warning", () => {
+    sound.setScene("drive");
+    const tireUtil = [.75, .75, .75, .75];
+    frame({ tireUtil });
+    expect([...sound._cornerSlips]).toEqual([0, 0, 0, 0]);
+    state.wheels[1].slipRatio = -.049;
+    frame({ tireUtil });
+    expect(sound._cornerSlips[0]).toBeCloseTo(.049 / .12); // loaded, still rolling
+    expect(sound._cornerSlips[0]).toBeLessThan(.58);
+    expect(sound._cornerBite[0]).toBe(0);
+    for (const wet of [0, 1]) {
+      state.wheels[1].slipRatio = wet ? -.073 : -.096;
+      state.wheels[0].slipAngle = .105;
+      frame({ tireUtil: [.99, .99, 0, 0], wet });
+      expect(sound._cornerSlips[0]).toBeGreaterThan(-state.wheels[1].slipRatio / .12);
+      expect(sound._cornerSlips[1]).toBeGreaterThan(.105 / .136);
+      expect(sound._cornerBite[0]).toBeGreaterThan(0);
+      expect(sound._cornerBite[1]).toBeGreaterThan(0);
+      state.wheels[1].slipRatio = -.12;
+      frame({ tireUtil: [0, .99, 0, 0], wet });
+      expect(sound._cornerSlips[0]).toBeCloseTo(1.12);
+    }
+  });
+
+  it("wakes the brake worklet for a loaded handbrake lock after a long coast", () => {
+    sound.setScene("drive");
+    const rear = new Param();
+    sound.brakeWorklet = { parameters: new Map([["rearLock", rear]]) };
+    const hand = { handbrake: true, rotors: { pressure: 0 } };
+    frame({ brake: .75 });
+    sound.ctx.currentTime += 9;
+    state.wheels[0].slipRatio = -.95; // FR does not use the handbrake
+    state.wheels[2].slipRatio = -.95; // RR is in the air
+    frame({ ...hand, tireLoad: [1850, 1850, 0, 2100] });
+    expect(rear.value).toBe(0);
+    expect(sound.brakeBranch.on).toBe(false);
+    frame(hand);
+    expect(rear.value).toBe(1);
+    expect(sound.brakeBranch.on).toBe(true);
+    // A continuing slide after release still has tyre rasp, but no caliper snatch.
+    frame({ brake: 0 });
+    expect(sound._cornerLocks[3]).toBe(1);
+    expect(rear.value).toBe(0);
+    sound.ctx.currentTime += 9;
+    frame({ brake: 0 });
+    expect(sound.brakeBranch.on).toBe(false);
+    frame({ brake: .75 });
+    expect(sound.brakeBranch.on).toBe(true);
+    expect(rear.value).toBe(1);
+  });
+
   it("combines equal simultaneous lock attacks in the same update without merging slip telemetry", () => {
     sound.setScene("drive");
     sound.events.primed = true;
