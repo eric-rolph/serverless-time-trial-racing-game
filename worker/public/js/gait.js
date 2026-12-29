@@ -689,7 +689,7 @@ export class Gait {
           const align = Math.asin(clamp(z1 * D / length, -1, 1)) - (h - be);
           const change = Math.atan2(SHANK * Math.sin(knee), THIGH + SHANK * Math.cos(knee)) - be + align;
           out[q + 2] += change;
-          out[q + 3] = knee;
+          if (this.flight) out[q + 3] = knee;
           out[q + 4] = clamp(lift - up + h + change - knee, ANKLE_MIN, 1.0);
         }
       }
