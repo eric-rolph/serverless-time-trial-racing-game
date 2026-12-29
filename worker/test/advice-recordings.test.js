@@ -138,7 +138,7 @@ it("selects all 124 additional recordings through the director, keeping the prev
   drive({ vscActive: true, neutral: true, totalLaps: 10, lapsRemaining: 5, tireWear: .55, canRepair: true, pitWindowSec: 5 });
   drive({ playerPos: 1, gapBehindSec: 2.4 });
   drive({ rearTireTemp: 118 });
-  drive({}, true);
+  drive({ frontTireTemp: 84, rearTireTemp: 86 }, true);
   drive({ tireTempFL: 80, tireTempFR: 81, tireTempRL: 86, tireTempRR: 83 }, true);
   for (const place of [1, 1, 2, 3, 4]) {
     d.reset();
@@ -221,6 +221,27 @@ it("keeps per-wheel thermal advice in agreement with the caption and withholds a
   expect(d.update(1, cold)).toBeNull();
   expect(d.update(2, cold)).toBeNull();
   expect(d.update(3, { ...cold, tireTempFL: 81 }).code).toBe("tires_ready");
+});
+
+it("starts the matching corner warning, cancels it in the lane and avoids an unsafe warm-up call", async () => {
+  const { voice, audio, saved } = await rig();
+  const d = new RaceEngineerDirector({ enabled: true, voiceEnabled: true, audio, voiceClips: voice, ttsEndpoint: "" });
+  const tel = { speed: 49, raceElapsedSec: 23, tireTempFL: 88, tireTempFR: 73, tireTempRL: 119.56, tireTempRR: 101.72 };
+  try {
+    for (let i = 0; i < 100; ++i) d.update(21 + i / 50, tel);
+    expect(saved.map(s => s.recording)).toEqual(["v_tyre_engineer_rl_hot"]);
+    audio.stopRadioVoice.mockClear();
+    d.update(23, { ...tel, inPit: true });
+    expect(audio.stopRadioVoice).toHaveBeenCalledTimes(1);
+    d.reset();
+    d.update(60, { ...tel, tireTempRL: 60 });
+    const ready = { ...tel, tireTempFR: 86, tireTempRL: 84, tireTempRR: 87 };
+    expect(d.update(62, ready)?.code).toBe("tires_ready");
+    expect(saved.at(-1).recording).toBe("v_tyre_engineer_working");
+    audio.stopRadioVoice.mockClear();
+    d.update(62.2, { ...ready, neutral: true });
+    expect(audio.stopRadioVoice).toHaveBeenCalledTimes(1);
+  } finally { d.cancelSpeech(); }
 });
 
 it("releases optional memory on mute, limits compact devices and never speaks in text mode", async () => {
