@@ -1004,6 +1004,7 @@ export class MedicalStage {
     const rise = carrying ? this.ground(end[0], end[2]) - this.ground(this.bed.x, this.bed.z) : 0;
     const [px, py, pz] = pts[0];
     mask.sample(this, px, pz);
+    if (r.front && !r.then) mask.approaches(this);
     let best = -9, pick = null;
     if (!recut) {
       this._look = .28; this._shut = 0; this._reframed = this.age;
@@ -1051,12 +1052,6 @@ export class MedicalStage {
           const far = Math.max(Math.hypot(px - x, pz - z), Math.hypot(px + dx - x, pz + dz - z));
           cost += .55 * Math.max(0, .32 - (y - py - Math.max(0, rise)) / far);
         }
-      }
-      if (r.front && !r.then && mask.approaching) {
-        // A marshal walking up to the far side of the cockpit can
-        // finish with their back squarely between driver and lens.
-        const later = mask.cover(x, y, z, px, py, pz, .16, 1);
-        cost += .5 * Math.max(0, later - cover);
       }
       if (loading) {
         // Look between the two pushers and through the rear opening.

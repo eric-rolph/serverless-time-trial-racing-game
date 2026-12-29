@@ -16,13 +16,12 @@ export class IncidentSight {
 
   // Sample once per visibility check, never once per candidate ray.
   sample(S, x, z, rivals = null, player = null) {
-    this.count = 0; this.approaching = false;
+    this.count = 0;
     const A = S.at, R = S.rescue, C = this.body;
     for (const p of S.people) if (p.actor && p.used && p.shown && !p.behind) {
       bodyCapsules(p.P, p.x, p.y, p.z, p.yaw, p.scale, C, p.balance);
       let dx = 0, dz = 0;
-      if ((S.shot?.end || S.shot?.front) && p.wayN > p.wayI) {
-        this.approaching = true;
+      if (S.shot?.end && p.wayN > p.wayI) {
         const X = (p.way[2 * p.wayN - 2] - p.x) * A.side, Z = p.way[2 * p.wayN - 1] - p.z;
         dx = A.c * X + A.s * Z; dz = -A.s * X + A.c * Z;
       }
@@ -57,6 +56,25 @@ export class IncidentSight {
       this._car(car.mesh?.position ?? car.pos, x, z);
     }
   }
+  // Only front views of a stationary subject need the whole approach.
+  // A marshal can cross the driver's face and stop clear of it, even
+  // when both ends of the route look safe. Follow turns around the nose.
+  approaches(S) {
+    for (const p of S.people) if (p.actor && p.used && p.shown && !p.behind) {
+      let x = p.x, z = p.z;
+      for (let k = p.wayI; k < p.wayN; k++) {
+        const X = p.way[k * 2], Z = p.way[k * 2 + 1];
+        const n = Math.min(16, Math.ceil(Math.hypot(X - x, Z - z) / .24));
+        for (let i = 1; i <= n; i++) {
+          const a = x + (X - x) * i / n, b = z + (Z - z) * i / n;
+          const v = S.world(a, S.ground(a, b), b);
+          this._person(v[0], v[1], v[2], p.scale);
+        }
+        x = X; z = Z;
+      }
+    }
+  }
+
   _car(p, x, z) {
     if (!p) return;
     const X = p.x ?? p[0], Y = p.y ?? p[1], Z = p.z ?? p[2];

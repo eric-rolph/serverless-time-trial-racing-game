@@ -514,6 +514,52 @@ describe("a hurt driver", () => {
     expect(eye.toArray()).toEqual(origin.toArray());
   });
 
+  it.each([["gp", 124], ["club", 246]])("can see the driver as the second marshal walks around the car on %s", (name, n) => {
+    const R = makeRig(m, { ...worlds[name], seed: 5 }), { rd, ctx, cl, cc } = R, M = rd.medical;
+    const cam = new THREE.PerspectiveCamera(36, 16 / 9, .05, 500), dt = 1 / 48;
+    const hurt = { ...HURT.unconscious, exit: "at once", part: "head", collar: false, carry: false };
+    crash(R, n, { pose: "on wheels", level: 2, hurt, player: true, fire: false, worldFire: false, two: false, lost: 0 });
+    const v = () => new THREE.Vector3(), head = v(), a = v(), b = v(), closest = v();
+    const ray = new THREE.Ray(), body = new Person();
+    let frames = 0, blocked = 0, drawn = 0;
+    for (let frame = 0; frame < 48 * 55; ++frame) {
+      ctx.runOver = frame >= 241;
+      ctx.timeSec += dt; cc.timeSec = ctx.timeSec;
+      if (M.camera(cam, dt)) {
+        ctx.camPos.copy(cam.position); cc.camPos.copy(cam.position);
+        ctx.camFwd.copy(cam.getWorldDirection(cc.camFwd)); ctx.camFovDeg = cam.fov;
+      }
+      cl.update(dt, cc); rd.update(dt, ctx);
+      if (!M.live || M.shot.name !== "the pulse") {
+        if (frames) break;
+        continue;
+      }
+      if (frame % 3) continue;
+      frames++;
+      head.fromArray(M.m.body.pos[BONES.head]);
+      ray.origin.copy(cam.position);
+      ray.direction.subVectors(head, cam.position).normalize();
+      const d = head.distanceTo(cam.position);
+      let shut = false;
+      for (const p of M.people) if (p.used && p.shown && p.actor?.posed && !p.actor.zeroed) {
+        // Check the posed meshes, independent of the predicted route.
+        const { C, n } = readPerson(cl, p.actor, body);
+        drawn++;
+        for (let k = 0; k < n * 7; k += 7) {
+          const gap = ray.distanceSqToSegment(a.fromArray(C, k), b.fromArray(C, k + 3), closest);
+          if (gap < C[k + 6] ** 2 && closest.distanceTo(cam.position) < d - .13) shut = true;
+        }
+      }
+      if (shut) blocked++;
+      cam.updateMatrixWorld();
+      head.project(cam);
+      expect(Math.max(Math.abs(head.x), Math.abs(head.y), Math.abs(head.z))).toBeLessThan(1);
+    }
+    expect(frames).toBeGreaterThan(108);
+    expect(drawn).toBeGreaterThan(frames * 4);
+    expect(blocked).toBe(0);
+  });
+
   it.each([["gp", 100, true], ["club", 11, false]])("keeps the stretcher and departing ambulance in shot on %s", (name, n, player) => {
     const R = makeRig(m, { ...worlds[name], seed: 5 }), { rd, ctx, cl, cc } = R, M = rd.medical;
     const cam = new THREE.PerspectiveCamera(36, 16 / 9, .05, 500), dt = 1 / 24;
