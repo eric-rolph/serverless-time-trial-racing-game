@@ -616,7 +616,11 @@ The lift check needs at least nine seconds of support **per glove**. It skins th
 
 The same bank runs measure each supporting fingertip in world space on consecutive frames. Keep the 7.5 m/s continuity limit from the helmet check. In the GP 126 circuit cast at 48 Hz, inspect the far wrist from both sides as the helmet clears the intake, especially 2.4–2.95 seconds into the lift. A hand can touch the helmet in both frames and still jump from one side to the other.
 
-For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices. It measures contact coverage. Inspect both gloves together on film for overlaps.
+For the same shot at 48 Hz, require at least two fingers within 5 mm of the helmet in 18 of the 24 frames from 116 to 139, including every frame from 128 to 134. The test separates the four fingers beyond the webbing on the rest mesh and follows their skinned vertices.
+
+Contact with the back of a glove can pass the distance check. For each supporting hand the bank tests also measure the direction from the palm to its pad, 55 mm along the hand and 19 mm towards the gripping side. A negative `facing` value means the hand turned away from the helmet centre. Inspect both gloves together on film as the upper hand passes the lower one, including the approach over the engine cover.
+
+For GP 126, check the thumb against the firefighter’s brim from behind the car at frames 124–128. Look down from the nose at frame 131 to see which fingers support the driver. A positive palm direction and two fingertips on the shell can still leave the palm or the index finger raised.
 
 ## Officials at the car and the Turn 6 signal
 
