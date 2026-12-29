@@ -21,6 +21,7 @@ import { helmetMesh } from "./helmet-mesh.mjs";
 import { HURT } from "./medic_clip.mjs";
 import { MedicalKit, PARTS } from "../worker/public/js/medical-kit.js";
 import * as D from "../worker/public/js/driver-figure.js";
+import { SCREEN } from "../worker/public/js/crew-space.js";
 import * as F from "../worker/public/js/crew-figures.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url)), file = path => readFileSync(new URL(path, import.meta.url));
@@ -455,7 +456,16 @@ function record(row, s, type, k, propMesh) {
   for (const { q, joint } of glove(row.body, k)) {
     vertex(q, point);
     const back = type === "board" && !joint && dorsal(q, k);
-    let d = distance(s, type, row.tread || back ? Infinity : joint ? fingers : palm, propMesh);
+    let d;
+    if (type === "SCREEN") {
+      // Locate the working hand on its own upright in the rendered prop
+      // frame. A glove meeting the cloth alone does not count as a grip.
+      scratch.fromArray(point).applyMatrix4(propInverse);
+      const x = (k ? -1 : 1) * scratch.x;
+      d = Math.hypot(x - SCREEN.span, scratch.z + SCREEN.inset,
+        Math.max(0, SCREEN.low - scratch.y, scratch.y - SCREEN.high)) - SCREEN.radius;
+      row.clearance = Math.min(row.clearance ?? Infinity, round(-scratch.z));
+    } else d = distance(s, type, row.tread || back ? Infinity : joint ? fingers : palm, propMesh);
     if (back) row.dorsal = Math.min(row.dorsal ?? Infinity, round(d));
     if (row.tread) {
       // A planted palm should work at both simulated and static hub
@@ -673,9 +683,9 @@ function run([name, n, hurt, orientation, seed, fps = 60, stage]) {
           onShell(s, row, k);
           continue;
         }
-        const prop = s.crowd._props[p.holds === "CUTTER" || k ? a.propR : a.propL];
+        const prop = s.crowd._props[p.holds === "CUTTER" || p.holds === "SCREEN" || k ? a.propR : a.propL];
         let type, propMesh;
-        if (prop?.active && (p.holds === "CUTTER" || handles[F.THING[p.holds]])) {
+        if (prop?.active && (p.holds === "CUTTER" || p.holds === "SCREEN" || handles[F.THING[p.holds]])) {
           type = p.holds;
           propMesh = type === "CUTTER" ? (i ? ring[k] : trigger) : handles[F.THING[type]];
           propInverse.fromArray(s.crowd._propArr[prop.kind], 16*prop.idx).invert();
@@ -787,6 +797,10 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
   };
   console.log(name, n, fps, "Hz holds", entries.length, "glove samples", entries.reduce((m, [, r]) => m + r.n, 0));
   for (const [id, r] of entries) {
+    if (id.endsWith("/SCREEN")) {
+      check(id + " missed grip", r.peak <= .005 && r.fingersWithin20 === r.n && r.palmWithin20 === r.n);
+      check(id + " too close to cloth", r.clearance >= .035);
+    }
     if (id.endsWith("/shell")) {
       check(id + " through helmet", r.depth <= .022);
       check(id + " missed helmet", r.peak <= .012 && r.mean <= .005);
@@ -895,6 +909,8 @@ for (const { name, n, hurt, fps, rows, faults, stage, crossing, far, folded, uns
     }
   }
   if (n === 115) {
+    for (const hand of [0, 1]) check("missing screen grip " + hand,
+      entries.some(([id, r]) => id.endsWith("/" + hand + "/SCREEN") && r.n * r.stride >= 4 * fps));
     for (const [shot, seconds] of [["his legs are stuck", 6], ["cut free", 7]]) for (const hand of [0, 1]) {
       const id = [shot, "f1", hand, "CUTTER"].join("/");
       hold(id, seconds, .012);

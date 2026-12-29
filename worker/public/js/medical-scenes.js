@@ -6,6 +6,7 @@
  * from the first touch to the last belt, wheel and head surround come off, the collar goes on, he comes up in line on a short
  * board with handles, he is carried feet first and loaded head first, and the screens go up before anything else when it is bad.
  */
+import { SCREEN } from "./crew-space.js";
 import { AT } from "./driver-figure.js";
 import { cutter } from "./medical-cutter.js";
 import { pressDoor } from "./medical-door.js";
@@ -1411,20 +1412,39 @@ function turnOver(S, k) {
 }
 
 // ================================================================ he does not answer
-/** Somebody holds a screen between him and the rest of the world; he looks away from him, over its edge. */
-function screen(S, name, x, z, yaw) { const p = S.who(name).at(x, z, yaw).pose("SCREEN", 0); S.prop(p, "SCREEN"); p.look(null); return p; }
+/** Brace both handles so the screen shields the patient from the stand. */
+function screen(S, name, x, z, yaw, slot) {
+  const p = S.who(name).at(x, z, yaw).pose("SCREEN", 0);
+  S.prop(p, "SCREEN");
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
+  // Offset the wrist from the bar centre so the thumb opposes the
+  // curled fingers. Keep the grip steady as the shoulders move.
+  const hold = (i, height) => {
+    const u = (i ? -1 : 1) * (SCREEN.span + SCREEN.wristOut), v = SCREEN.stride * p.scale - SCREEN.inset - SCREEN.wristBack;
+    const target = [x + u * cos + v * sin, 0, z + v * cos - u * sin];
+    p.hand(i, () => {
+      target[1] = p.y + height * p.scale;
+      return target;
+    }, 0, "UPRIGHT", SCREEN.twist);
+  };
+  const reach = SCREEN.levels[slot % SCREEN.levels.length];
+  hold(L, reach[0]);
+  hold(R, reach[1]);
+  p.look(null);
+  return p;
+}
 /**
  * A wall of cloth on the side the camera stands on (far: on the other side, against the stands). Each screen has its stretch of
  * a ring round him; where a piece of the car or a rail is in the way it stands further out, or not at all.
  */
 function wall(S, names, x, z, a, b, e, far = false) {
-  const dx = (e[0] - x) * (far ? -1 : 1), dz = (e[2] - z) * (far ? -1 : 1), n = names.length, A = a + 0.56, B = b + 0.56; let f0 = Math.atan2(dx / A, dz / B);
+  const dx = (e[0] - x) * (far ? -1 : 1), dz = (e[2] - z) * (far ? -1 : 1), n = names.length, A = a + SCREEN.stride, B = b + SCREEN.stride; let f0 = Math.atan2(dx / A, dz / B);
   for (let k = 0; k < n; k++) {
     let want = (k - (n - 1) / 2) * 1.74, f = f0; const s = Math.sign(want); want = Math.abs(want);
     while (want > 0) { f += s * 0.02; want -= 0.02 * Math.hypot(A * Math.cos(f), B * Math.sin(f)); }
     const nx = Math.sin(f) / A, nz = Math.cos(f) / B, l = Math.hypot(nx, nz), yaw = Math.atan2(nx / l, nz / l), px = x + A * Math.sin(f), pz = z + B * Math.cos(f), p = S.who(names[k]);
     p.shown = p.late = false;
-    for (const out of [0, 0.25, 0.5, 0.8, -0.25]) { const X = px + nx / l * out, Z = pz + nz / l * out; if (!S.screenFits(X, Z, yaw)) continue; screen(S, names[k], X - nx / l * 0.56, Z - nz / l * 0.56, yaw); p.late = p.behind = true; break; }
+    for (const out of [0, 0.25, 0.5, 0.8, -0.25]) { const X = px + nx / l * out, Z = pz + nz / l * out; if (!S.screenFits(X, Z, yaw)) continue; screen(S, names[k], X - nx / l * SCREEN.stride, Z - nz / l * SCREEN.stride, yaw, k); p.late = p.behind = true; break; }
   }
 }
 /** Fast and quiet: his head is held, the doctor feels for a pulse, everybody else brings what is needed next. */
