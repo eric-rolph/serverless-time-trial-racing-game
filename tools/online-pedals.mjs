@@ -4,7 +4,7 @@
 // clock. Only dry stock is available online. Rain and bias are stress cases.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 import { launch } from "./handling-check.mjs";
 import { Input, quantize, quantizeOnline } from "../worker/public/js/input.js";
 import { ABS, TC, OnlinePedals } from "../worker/public/js/online-pedals.js";
@@ -15,7 +15,7 @@ const output = process.argv[2], compare = process.argv.includes("--compare");
 assert.ok(output && !output.startsWith("-"), "Choose a new output path");
 const bytes = readFileSync(new URL("../assets/practice/ar01.wasm", import.meta.url));
 const sim = await Sim.instantiate(new WebAssembly.Module(bytes));
-const oval = flatOval(), track = parseTrack(oval.buffer);
+const oval = straightOval(), track = parseTrack(oval.buffer);
 const pad = { id: "pad", index: 0, mapping: "standard", connected: true, timestamp: 1,
   axes: [0, 0, 0, 0], buttons: Array.from({length: 17}, () => ({pressed: false, value: 0})) };
 const stub = (name, value) => Object.defineProperty(globalThis, name, {value, configurable: true});

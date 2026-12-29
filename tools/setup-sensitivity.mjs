@@ -9,11 +9,11 @@ import { pathToFileURL } from "node:url";
 import { CAR, KERNEL } from "../worker/public/js/car-data.js";
 import { STOCK } from "../worker/public/js/car-setup.js";
 import { COMPOUND, Sim, STATUS, TICK_RATE as HZ } from "../worker/public/js/sim.js";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 import { lateralG, launch } from "./handling-check.mjs";
 import { checkTurn } from "./steady-corner.mjs";
 
-const track = flatOval(), degrees = 180 / Math.PI;
+const track = straightOval(), degrees = 180 / Math.PI;
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const stateHash = sim => sim.stateHash().toString(16).padStart(16, "0");
 const clamp = x => Math.max(0, Math.min(1, x));

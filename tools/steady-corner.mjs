@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { CAR } from "../worker/public/js/car-data.js";
 import { Sim, TICK_RATE as HZ } from "../worker/public/js/sim.js";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 import { lateralG, launch } from "./handling-check.mjs";
 
 const G = 9.81, TARGET = 250;
@@ -73,7 +73,7 @@ export function measureTurn(sim, track, wet, angle, boost) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert(process.argv[2], "Choose a fresh report path");
   const kernel = readFileSync(new URL("../assets/practice/ar01.wasm", import.meta.url));
-  const sim = await Sim.instantiate(new WebAssembly.Module(kernel)), track = flatOval(), rows = [];
+  const sim = await Sim.instantiate(new WebAssembly.Module(kernel)), track = straightOval(), rows = [];
   const angles = [2, 2.1, 2.2, 2.3, 2.35, 2.375, 2.39, 2.4, 2.5, 2.75, 2.8, 2.85, 2.9, 2.95, 3, 3.25, 3.5, 4];
   for (const wet of [false, true]) for (const boost of [false, true]) {
     const accepted = [];

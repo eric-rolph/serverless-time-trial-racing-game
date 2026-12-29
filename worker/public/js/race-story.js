@@ -56,7 +56,7 @@ export class RaceStory {
     const front = now.find((e) => !e.gone);
     if (!front) return;
     const at = front.d / L, lap = Math.max(1, Math.floor(at) + 1), sc = r.sc?.on === true;
-    if (now[0] === front && at < r.totalLaps) this._lead.set(front.id, (this._lead.get(front.id) ?? 0) + passed * front.v / L);
+    if (!r._alone && now[0] === front && at < r.totalLaps) this._lead.set(front.id, (this._lead.get(front.id) ?? 0) + passed * front.v / L);
     if (at >= this._next) {
       const order = now.map(e => e.id);
       // Cars ignore the player in the pit lane or while simulating the
@@ -69,6 +69,10 @@ export class RaceStory {
       this.chart.push({ at: Math.min(at, r.totalLaps), ids: order });
       this._next = (Math.floor(at * POINTS_PER_LAP) + 1) / POINTS_PER_LAP;
     }
+    // Fast-forward can fill the classification and chart. The live
+    // battle history already ended at the flag, as it did for spectators
+    // who watched the cooldown.
+    if (r._alone) return;
     if (sc !== this._sc) {
       this._sc = sc;
       if (sc) { this.neutral.push([at, at]); this._add("safety", "", "", 0, lap); }

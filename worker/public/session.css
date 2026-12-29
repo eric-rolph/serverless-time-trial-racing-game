@@ -846,6 +846,10 @@ body[data-cam="chase"] #proxRadar {
 .raceSummaryStrip .rsVal.dn { color: #ff6e54; }
 #result .seasonLine { margin: 10px 0 0; }
 #result .raceStory { margin-top: 12px; }
+#result .standingStart { margin-top: 6px; border-block: 1px solid #ffffff21; }
+#result .standingStart summary { padding: 12px 0; cursor: pointer; font-size: 15px; font-weight: 650; }
+#result .standingStart p { margin: 0 0 12px; font-size: 14px; line-height: 1.45; }
+#result .standingStart small { display:block; margin:-4px 0 10px; font-size:13px; color:#aebfd5; line-height:1.4 }
 #result .raceStory h3 { margin: 0 0 4px; font-size: 14px; }
 #result .raceStory p { margin: 2px 0; font-size: 14px; line-height: 1.4; }
 #result .raceStory svg { display: block; width: 100%; height: auto; margin-top: 8px; border-radius: 6px; background: rgba(255,255,255,.035); }
@@ -2319,7 +2323,8 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #quickGaps { grid-column:2/-1; min-width:0; width:100%; min-height:34px; font-size:15px; scroll-margin-block:6px }
 @media (pointer:coarse) { #quickGaps { min-height:44px } }
 /* A race has one page: the order. */
-#menu.result:has(.raceResultsTable)[open] { display:flex; width:min(860px,94vw) }
+#menu.result:has(.raceResultsTable)[open] { display:flex; width:min(860px,94vw); white-space:normal }
+#menu.result:has(.raceResultsTable) #result { overflow-wrap:anywhere; container-type:inline-size }
 #menu.result:has(.raceResultsTable) #resultTop { flex:none; padding-bottom:12px }
 #menu.result:has(.raceResultsTable) #resultMore { border-left:0; border-top:var(--rule); padding-top:12px }
 #menu.result:has(.raceResultsTable) :is(#moreToggle,#export,#practiceTurn,#openTurns) { display:none }
@@ -2327,6 +2332,34 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #result .raceResultsTable { font:600 15px/1.35 "Titillium Web",sans-serif } #result .raceResultsTable th { font:600 13px "Titillium Web",sans-serif; letter-spacing:0; text-transform:none }
 #result .raceResultsTable :is(td,th) { padding:6px 8px } #result .raceResultsTable td:nth-child(n+4) { font-family:var(--mono); font-size:14px }
 #result .rsLbl { font:600 13px "Titillium Web",sans-serif; letter-spacing:0; text-transform:none } #result .rsVal { font-size:15px }
+
+/* Fit the classification to the panel, including UI zoom and phones. Keep
+   native headers and both timing columns. Badges can wrap below the driver. */
+@container (max-width: 550px) {
+  #result .podiumCards { grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px }
+  #result .podiumCard { min-width:0; padding:7px 5px }
+  #result .pcTop { flex-wrap:wrap; gap:4px }
+  #result .pcPos { font-size:18px }
+  #result .pcName { font-size:14px }
+  #result .pcGap { margin-top:auto; font-size:12px }
+  #result .pcFl { display:none } /* Same badge in the classification. */
+  #result .raceResultsTable { table-layout:fixed; font-size:14px }
+  #result .raceResultsTable :is(td,th) { padding:5px 2px; white-space:normal }
+  #result .raceResultsTable th:first-child { width:38px }
+  #result .raceResultsTable th:nth-child(3) { width:52px }
+  #result .raceResultsTable th:nth-child(n+4) { width:76px }
+  #result .raceResultsTable td:nth-child(n+4) { font-size:12px }
+  #result .raceResultsTable :is(.penTag,.flTag) { margin:2px 0 0 3px; max-width:100%; text-align:center }
+  #result .raceSummaryStrip { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+}
+@container (max-width: 365px) {
+  #result .raceResultsTable td:nth-child(2) { font-size:13px }
+  #result .raceResultsTable :is(.penTag,.flTag) { margin-left:0; margin-right:2px; padding-inline:2px }
+  #result .raceResultsTable td:nth-child(2) > span:first-child { display:none !important }
+  #result .raceResultsTable th:nth-child(3) { width:36px }
+  #result .raceResultsTable th:nth-child(n+4) { width:70px }
+  #result .raceResultsTable :is(.gridUp,.gridDn,.gridEq) { display:block; margin:0 }
+}
 @media (min-width:1100px) and (min-height:560px) {
   #menu.result[open] { width:min(1180px,calc(95vw/var(--ui,1))); display:grid; grid-template:"top advice" auto "top more" minmax(0,1fr) "actions actions" auto/minmax(0,.72fr) minmax(0,1fr) }
   #menu.result #advice { grid-area:advice; border-top:0; border-left:var(--rule) }
@@ -2375,6 +2408,8 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
   #standing button { margin-left:0; width:100% }
   #advice { flex-direction:column; align-items:stretch; gap:12px } #adviceMapBox { flex:none; max-width:none; order:1 } #adviceTurns button { min-height:48px } #around button { min-height:40px } #around li { min-height:44px }
   #resultMore { overflow:visible } #menu.result[open] { overflow:auto; display:block }
+  #menu.result:has(.raceResultsTable)[open] { display:block; scroll-padding-bottom:132px }
+  #menu.result:has(.raceResultsTable) #resultMore { padding-inline:8px }
   #menu.result #resultTop { overflow:visible }
   #menu.result .actions { position:sticky; bottom:0 }
 }

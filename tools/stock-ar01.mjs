@@ -12,6 +12,7 @@ import { guideLap, speedPlan } from "../worker/public/js/guide-lap.js";
 import { buildLapLog, LapInputs } from "../worker/public/js/lap.js";
 import { COMPOUND, FLAG, Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { driverWheelIndices } from "../worker/public/js/telemetry.js";
+import { StandingStart } from "../worker/public/js/standing-start.js";
 import { fnv1a64, parseTrack } from "../worker/public/js/track.js";
 import { buildWorldLayout, packWorldColliders, WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
 
@@ -123,7 +124,16 @@ const columns = ["tick", "progress", "x", "y", "z", "speedMps", "gear", "rpm", "
   "flags", "rackNm", "linePressure", ...["FR", "FL", "RR", "RL"].flatMap(w =>
     ["loadN", "contact", "surface", "rawSlipRatio", "slipAngle", "compression", "tempC"].map(k => w + "_" + k))];
 
-function replay(sim, track, colliders, ref, commands, mixed) {
+// Independent 400 Hz counts from the unchanged C6 command streams.
+// Green to 30, green to 100, time spinning per rear and either rear (ms).
+const clubStarts = {
+  "club-dry": [962.5, 2567.5, 142.5],
+  "club-wet": [1667.5, 4957.5, 165],
+  "club-mixed": [962.5, null, 125],
+};
+
+function replay(sim, track, colliders, ref, commands, mixed, expectedStart) {
+  const launch = expectedStart && new StandingStart();
   start(sim, track, colliders, ref.wet);
   let off = 0, finish = 0, grass = 0, kerb = 0, recovered = 0;
   let grassRun = 0, kerbRun = 0;
@@ -139,6 +149,7 @@ function replay(sim, track, colliders, ref, commands, mixed) {
     if (status & STATUS.OFF_TRACK) off++;
     const s = sim.state();
     assert.equal(s.tick, tick);
+    if (launch && !launch.done) launch.step(sim, s, { throttle: gas, brake, flags });
     if (tick === TICK_RATE) assert.deepEqual(driverWheelIndices(s), [1, 0, 3, 2], "Wheel order changed");
     speed[tick] = s.speed * 3.6;
     const emit = tick === 1 || tick % 20 === 0 || tick === ref.ticks || (mixed && s.lapProgress > .062 && s.lapProgress < .176);
@@ -171,7 +182,13 @@ function replay(sim, track, colliders, ref, commands, mixed) {
   } else assert.equal(off, 0, "Unexpected course departure");
   const csv = rows.join("\n") + "\n";
   assert.equal(sha(csv), ref.traceSha256, "Sampled telemetry changed");
-  return { csv, speed, off, grass, kerb, recovered };
+  const splits = launch?.report();
+  if (expectedStart) {
+    const [greenTo30Ms, greenTo100Ms, spin] = expectedStart;
+    assert.deepEqual(splits, { greenTo30Ms, greenTo100Ms, observedMs: greenTo100Ms ?? 10000,
+      poweredSpinMs: { RL: spin, RR: spin, either: spin } }, "C6 standing start changed");
+  }
+  return { csv, speed, off, grass, kerb, recovered, splits };
 }
 
 // These thresholds select useful repeatable maneuvers. They do not validate real tyre or car behavior.
@@ -245,10 +262,10 @@ async function run({ street, from, out }, cases) {
         await guideLap(pilot, track, { setup: STOCK, wet: ref.wet, colliders, background: true }));
     }
     const commands = readCommands(log, ref, layout.layoutHash);
-    const result = replay(await Sim.instantiate(module), track, colliders, ref, commands, mixed);
+    const result = replay(await Sim.instantiate(module), track, colliders, ref, commands, mixed, clubStarts[key]);
     const id = cases.find(k => corpus.cases[k].primary === key);
     const evidence = landmarks(id, track, world, commands, result);
-    report.laps[key] = { ...ref, track: layout.layoutHash, logSha256: sha(log), offTicks: result.off, ...evidence };
+    report.laps[key] = { ...ref, track: layout.layoutHash, logSha256: sha(log), offTicks: result.off, start: result.splits, ...evidence };
     if (out) {
       writeFileSync(join(out, key + ".stlg"), log, { flag: "wx" });
       writeFileSync(join(out, key + ".csv"), result.csv, { flag: "wx" });

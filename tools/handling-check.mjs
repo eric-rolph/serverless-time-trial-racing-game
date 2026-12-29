@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 import { CAR } from "../worker/public/js/car-data.js";
 import { STOCK, LIMITS } from "../worker/public/js/car-setup.js";
 import { Sim, FLAG, STATUS, COMPOUND, TICK_RATE as HZ } from "../worker/public/js/sim.js";
@@ -209,11 +209,11 @@ async function measure(module, oval, wet) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const path = process.argv[2] ?? new URL("../assets/practice/ar01.wasm", import.meta.url);
-  const bytes = readFileSync(path), module = new WebAssembly.Module(bytes), oval = flatOval();
+  const bytes = readFileSync(path), module = new WebAssembly.Module(bytes), oval = straightOval();
   const report = {
     kernel: hash(bytes), track: hash(oval), harness: hash(readFileSync(new URL(import.meta.url))), hz: HZ,
     notes: [
-      "Synthetic wide oval, medium tyres, stock wing and gearing, upshifts only. No boost, DRS, assists or steering feedback device.",
+      "Synthetic wide oval, spawn 50 on the straight, medium tyres, stock wing and gearing, upshifts only. No boost, DRS, assists or steering feedback device.",
       "Positive requested steer is left. G, yaw and simulated rack torque are signed toward the requested turn.",
       "Entry peak over 200 ms in the first second. Held means over seconds 2 to 4. Speeds are min/mean/max. Compare only at matched speeds.",
       "Trail starts at 100 km/h. Hold pedal for 250 ms, then release over 750 ms while increasing steer to 2 degrees. Integrate signed yaw rate over the full second.",

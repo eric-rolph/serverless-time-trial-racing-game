@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 
 const target = process.argv[2], output = process.argv[3];
 const stopped = process.argv.includes("--red");
+const drive = process.argv.includes("--drive");
 assert.ok(/^\d+$/.test(target) || target === "--live");
 const base = target === "--live" ? "https://sttr-referee.ericrolph.workers.dev" : "http://127.0.0.1:" + target;
 const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio", "--renderer-process-limit=2",
@@ -32,6 +33,17 @@ try {
   await page.keyboard.press("q");
   await page.evaluate(() => __sttr.startAIRace());
   await page.waitForFunction(() => __sttr.info().started && __sttr.info().ticks > 40 && __sttr.info().countdownMs <= 0);
+  let crossedAt;
+  if (drive) {
+    // Take the start through keyboard -> pedal help -> quantization -> WASM.
+    // Only the later lap and service events are scripted.
+    await page.keyboard.down("w");
+    try {
+      await page.waitForFunction(() => __sttr.info().speed >= 100 / 3.6 || __sttr.info().ticks > 4100);
+      crossedAt = await page.evaluate(() => __sttr.info().ticks);
+      assert.ok(crossedAt < 4100, "A standing start did not reach 100 km/h");
+    } finally { await page.keyboard.up("w"); }
+  }
   await page.evaluate(stop => {
     const {aiRace: race, pitMgr: pits} = __sttr;
     if (race.totalLaps !== 3 || race.cars.length !== 7) throw Error("need three laps and seven rivals");
@@ -69,6 +81,37 @@ try {
   }, stopped);
   const button = page.getByRole("button", { name: "Save race report" });
   await button.waitFor();
+  if (drive && !stopped) {
+    await page.locator("#result .standingStart summary").click();
+    assert.match(await page.locator("#result .standingStart p").innerText(), /wheelspin/);
+    if (output) {
+      const detail = page.locator("#result .standingStart");
+      const center = el => el.scrollIntoView({ block: "center", behavior: "instant" });
+      await detail.evaluate(center);
+      await page.screenshot({ path: join(output, "standing-start.png") });
+      for (const [width, height] of [[390, 844], [320, 680], [600, 844], [844, 390]]) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          for (const el of document.querySelectorAll("#menu,#resultMore")) el.scrollTop = 0;
+        });
+        await page.screenshot({ path: join(output, "classification-" + width + ".png") });
+        await detail.evaluate(center);
+        assert(await detail.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const footer = document.querySelector("#menu .actions").getBoundingClientRect();
+          return box.top >= 0 && box.bottom <= Math.min(window.innerHeight, footer.top) + 1;
+        }), "Launch details covered at " + width + " px");
+        await page.screenshot({ path: join(output, "standing-start-" + width + ".png") });
+        const overflow = await page.evaluate(() => Array.from(document.querySelectorAll(
+          "#menu,#resultMore,#result,.raceResultsTable,th,td,.podiumCard,.standingStart,.standingStart summary,.standingStart p"
+        )).filter(el => el.closest("#menu") && el.scrollWidth > el.clientWidth + 1)
+          .map(el => [el.id || el.tagName, el.clientWidth, el.scrollWidth]));
+        assert.deepEqual(overflow, [], "Overflow at " + width + "px " + JSON.stringify(overflow));
+      }
+      await page.setViewportSize({ width: 1366, height: 820 });
+    }
+  }
   await button.scrollIntoViewIfNeeded();
   if (output) await page.screenshot({ path: join(output, "race-results.png") });
   const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
@@ -80,6 +123,14 @@ try {
   assert.equal(report.classification.length, 8);
   const driver = report.classification.find(x => x.driver === "player");
   assert.equal(report.redFlag, stopped);
+  if (drive) {
+    const { observedMs, greenTo30Ms, greenTo100Ms, poweredSpinMs: spin } = report.start;
+    assert.ok(greenTo30Ms > 0 && greenTo30Ms < greenTo100Ms);
+    assert.ok(greenTo100Ms <= crossedAt * 2.5);
+    assert.equal(observedMs, greenTo100Ms);
+    assert.ok(Math.max(spin.RL, spin.RR) <= spin.either && spin.either <= Math.min(observedMs, spin.RL + spin.RR));
+    console.log("Start", JSON.stringify(report.start));
+  }
   if (stopped) {
     assert.equal(driver.stops, 1);
     assert.equal(report.laps.length, 2);
@@ -87,7 +138,7 @@ try {
     assert.equal(report.interruptedService.lap, 3);
     assert.equal(report.interruptedService.before.compound, "M");
     assert.deepEqual(report.decisions.map(d => d.reason), ["pit_speed"]);
-    assert.equal(await page.locator("#result .podiumCards, #result .raceStory, #result .levelAdvice").count(), 0);
+    assert.equal(await page.locator("#result .podiumCards, #result .raceStory, #result .levelAdvice, #result .standingStart").count(), 0);
     assert.doesNotMatch(await page.locator("#menu").innerText(), /Achievement:|you win|on the podium/i);
     assert.equal(report.stoppedAtMs, 165000);
     assert.match(await page.locator("#result").innerText(), /2:45\.000/);

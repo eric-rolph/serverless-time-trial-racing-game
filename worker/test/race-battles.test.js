@@ -207,6 +207,21 @@ describe("the story of a race", () => {
     expect(story.chart[0].ids).toEqual(["berg", "costa"]);
   });
 
+  it("keeps the measured fight history when rivals finish after the player", () => {
+    const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 120000, playerTotalDist: 3000,
+      playerPrevSpeed: 55, playerFinishTimeMs: 120000, _ghostPlayer: true, _alone: true,
+      cars: [car("berg", 2020), car("costa", 2010)] };
+    const story = new RaceStory(race);
+    for (let i = 0; i < 50; i++) {
+      race.raceElapsedMs += 300;
+      for (const c of race.cars) c.totalDist += 15;
+      story.step(.3);
+    }
+    expect(story.chart[0].ids[0]).toBe(PLAYER_ID);
+    expect(story.fights()).toEqual([]);
+    expect(story.events).toEqual([]);
+  });
+
   it("counts a place only when it is held, and says how the race was won", () => {
     const race = { geom: { totalLen: 1000 }, totalLaps: 3, raceElapsedMs: 0, playerTotalDist: 0, playerPrevSpeed: 50, playerInPits: false, playerFinishTimeMs: null, cars: [car("berg", 20), car("costa", -60)] };
     const story = new RaceStory(race);

@@ -5,11 +5,11 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { Sim, TICK_RATE } from "../worker/public/js/sim.js";
 import { launch } from "./handling-check.mjs";
-import { flatOval } from "./car_table.mjs";
+import { straightOval } from "./straight-oval.mjs";
 
 const kernel = await WebAssembly.compile(await readFile(new URL("../assets/practice/ar01.wasm", import.meta.url)));
 const sim = await Sim.instantiate(kernel);
-const { step } = launch(sim, flatOval(), true, 100);
+const { step } = launch(sim, straightOval(), true, 100);
 const frames = [];
 for (let tick = 1; tick <= TICK_RATE; tick++) {
   const car = step(0, 0, .55);
