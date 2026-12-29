@@ -235,6 +235,7 @@ export class Casualties {
     this._info = { state: 0, dead: false, byPlayer: false, deliberate: false, x: 0, y: 0, z: 0, tick: 0 };
     this._sent = [null, null]; this._partHits = new Uint8Array(64); this._heading = new Float64Array(8);
     this._partSerial = new Float64Array(this._partHits.length);
+    this._warned = new Uint8Array(this._partHits.length);
     this.reset(true);
   }
   /** The player has just hit something solid: what comes next is not meant. */
@@ -249,6 +250,7 @@ export class Casualties {
     for (const f of this.frozen) f.a = null;
     this.n = 0; this.nHelp = 0; this.time = 0; this.tick = 0; this.first = 0; this._plan = 0; this._paths = 0; this.teams = 0; this.teamAt = 0; this._callAt = 0; this._calm = 99; this._aim = 0; this._lastHit = -99; this._hits = 0;
     this._sent[0] = this._sent[1] = null; this._partHits.fill(0); this._partSerial.fill(NaN);
+    this._warned.fill(0);
     this.space.reset();
     this._next = 0;
     if (!this.replaying || all) this.log.length = 0;
@@ -331,7 +333,7 @@ export class Casualties {
       if (!p) continue;
       const v2 = p.vx * p.vx + p.vy * p.vy + p.vz * p.vz;
       if (Number.isFinite(p.serial)) {
-        if (this._partSerial[k] !== p.serial) { this._partSerial[k] = p.serial; this._partHits[k] = 0; }
+        if (this._partSerial[k] !== p.serial) { this._partSerial[k] = p.serial; this._partHits[k] = this._warned[k] = 0; }
       } else if (!(v2 > 1)) this._partHits[k] = 0;
       if (!(v2 > 12) || !Number.isFinite(v2 + p.x + p.y + p.z) || this._partHits[k] >= 2) continue;
       const measured = Number.isFinite(p.x0) && Number.isFinite(p.y0) && Number.isFinite(p.z0);
@@ -344,6 +346,7 @@ export class Casualties {
       const warn = v > 7 && (p.mass || 0) >= 1 && p.vx * p.vx + p.vz * p.vz > 9 &&
         !this.solids.blocksFlight(bx, by, bz, p.x, p.y, p.z);
       if (!warn && !this.shown) continue;
+      if (warn && measured && Number.isFinite(p.serial) && !this._warned[k] && C._warnRow(p, r)) this._warned[k] = 1;
       let near = false;
       for (let i = 0; i < A.length; i++) {
         const a = A[i];

@@ -342,6 +342,34 @@ export function checkReactions(gl, probe, stand, people, idle) {
     }
   }
 
+  const cover = probe(stand, `
+    crowdDrive(iB.x, int(iB.z), iB.w);
+    result = vec4(gBend, gHip.y, length(gMove), gArmL.x);
+  `, n);
+  setSeats(cover, 0);
+  cover.uniform("uCrowdCars[0]", 0, -9999, 0, 0);
+  cover.uniform("uCrowdLook", 0, 0, 0, 0);
+  cover.uniform("uCrowdCheer", 0);
+  const flights = [];
+  for (const mode of [0, 1, 2, 3, 8192]) {
+    cover.set("iB", ids.flatMap(i => [seed(i), seed(i >> 2), 4 + mode, 1]));
+    const sample = (age, x = 0, z = 0, vz = -1, lead = .63, clear = 0) => {
+      cover.uniform("uCrowdClear[0]", -.5, 0, 3, clear);
+      cover.uniform("uCrowdFlight[0]", x, 0, z, 1.5);
+      cover.uniform("uCrowdFlightK[0]", 0, vz, lead, age);
+      gl.uniform1i(gl.getUniformLocation(cover.program, "uCrowdFlightN"), Number(age >= 0));
+      return cover.sample(24);
+    };
+    const rest = sample(-1);
+    const changed = pose => share(i => Math.abs(pose[4*i] - rest[4*i]) > .1);
+    const duck = sample(.60), exit = sample(.6,0,0,-1,.63,1);
+    flights.push({ mode, early: changed(sample(.24)), duck: changed(duck), late: changed(sample(1.22)),
+      clear: changed(sample(1.45)), row: changed(sample(.6,0,.72)), remote: changed(sample(.6,1.91)),
+      behind: changed(sample(.6,0,0,1)), surprise: changed(sample(.6,0,0,-1,.1)),
+      hip: Math.max(...ids.map(i => duck[4*i+1])),
+      move: Math.max(...ids.map(i => Math.abs(duck[4*i+2] - rest[4*i+2]))),
+      out: Math.min(...ids.map(i => exit[4*i+2])) });
+  }
   const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
     vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
   `, n);
@@ -462,6 +490,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, settled, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, settled, flights, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }

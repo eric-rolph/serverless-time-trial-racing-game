@@ -166,6 +166,71 @@ describe("local cover from a flying part", () => {
     expect(pass({ high: 0.82, shown: false }).hit).toBe(false);
     for (const far of [true, false]) expect(pass({ far }).hit).toBe(false);
   });
+  it("warns the actual row only for an approaching, visible crossing, once per piece", () => {
+    const mesh = createCrowdSystem(), displacedObjects = new Map();
+    const panel = { id: 90, kind: COLLIDER_KIND.MOVABLE, material: COLLIDER_MAT.CONCRETE, pos: [0, 2, 4], half: [6, 2, .1] };
+    const { cl, run, ctx } = audience({ mesh, displacedObjects, worldColliders: [panel] });
+    cl._amb.userData.crowdStands = [{ base: [0, 0, 0], right: [1, 0, 0], fwdOut: [0, 0, -1], tiers: 4, L: 20 }];
+    cl._buildZones();
+    cl.casualties.setShown(false);
+    const p = { x0: -2.125, x: -2, z0: 8.5, z: 8, y0: 3, y: 3, vx: 4, vy: 0, vz: -16, r: .21, mass: 12, serial: 2 };
+    const { flightN, flight, flightK } = mesh.uniforms;
+    ctx.loose = [p];
+    run(dt);
+    expect(flightN.value).toBe(0);
+    displacedObjects.set(90, false);
+    for (const mod of [{ vz: 16 }, { z: -4 }, { x: 15 }, { mass: .12 }, { vy: 8 }, { z0: undefined }]) {
+      ctx.loose = [{ ...p, ...mod }];
+      run(dt);
+      expect(flightN.value).toBe(0);
+    }
+    ctx.loose = [p];
+    run(dt);
+    const lead = (8 + .56 * 1.06) / 16;
+    expect(flightN.value).toBe(1);
+    expect(flight[0].x).toBeCloseTo(4 * lead - 2);
+    expect(flight[0].z).toBeCloseTo(-.56 * 1.06);
+    expect(flight[0].y).toBeCloseTo(.49);
+    expect(flightK[0].z).toBeCloseTo(lead);
+    run(.5);
+    expect(flightN.value).toBe(1);
+    expect(flightK[0].w).toBeCloseTo(.5);
+    run(1);
+    expect(flightN.value).toBe(0);
+    p.serial++;
+    run(dt);
+    expect(flightN.value).toBe(1);
+    cl.reset();
+    expect(flightN.value).toBe(0);
+    mesh.dispose();
+  });
+  it("samples a sloped bank and a rail in their own frames and freezes on pause", () => {
+    const mesh = createCrowdSystem(), { cl, run, ctx } = audience({ mesh });
+    const bank = { base: [0, 2, 0], sh: [1, 0, 0], out: 1, rows: 3, depth: 4.5, L: 20 };
+    const rail = { ...bank, base: [0, 2, 25], out: -1, rows: 2 };
+    cl._amb.userData.banks = [bank];
+    cl._amb.userData.railCrowds = [rail];
+    cl._ground = x => 2 + .15 * x;
+    cl._buildZones();
+    const { flightN, flight, flightK } = mesh.uniforms;
+    const part = { x: -8, y: 4.65, z: 0, x0: -8.4, y0: 4.65, z0: 0, vx: 16, vy: 0, vz: 0, r: .3, mass: 2, serial: 4 };
+    ctx.loose = [part, { ...part, x: 8, z: 25, x0: 8.4, z0: 25, vx: -16 }];
+    cl.casualties.setShown(false);
+    run(dt);
+    expect(flightN.value).toBe(2);
+    expect(flight[0].x).toBeCloseTo(1.5 * .55);
+    expect(flight[1].x).toBeCloseTo(-.42);
+    for (const f of flight) expect(f.y).toBeCloseTo(2 + .15 * f.x);
+    ctx.paused = true;
+    run(2);
+    expect(flightN.value).toBe(2);
+    expect(flightK[0].w).toBe(0);
+    ctx.paused = false;
+    ctx.loose = [];
+    run(2);
+    expect(flightN.value).toBe(0);
+    mesh.dispose();
+  });
 });
 
 describe("seeing an event together", () => {

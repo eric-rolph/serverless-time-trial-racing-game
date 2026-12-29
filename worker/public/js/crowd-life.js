@@ -1179,6 +1179,7 @@ export class CrowdLife {
     // The place everyone watches can be across the track, far outside the patch that has to clear.
     this._cue = this._reaction.cue = { x: 0, y: 0, z: 0, radius: 0, age: 0, duration: 0, strength: 0, seed: 0, racing: false };
     this._reaction.watch = { x: 0, y: 0, z: 0, w: 0 };
+    this._reaction.flights = Array.from({ length: 2 }, () => ({ lead: 0, age: 0, at: 0, x: 0, y: 0, z: 0, r: 0, ux: 0, uz: 0 }));
     this._shock = 0;
     this._panic = 0; this._panicHold = 0; this._panicR = 0.01; this._panicPos = new T.Vector3(0, -9999, 0);
     this._alarmed = false;
@@ -1546,6 +1547,7 @@ export class CrowdLife {
     this._vCount.fill(0);
     this._cue.radius = this._cue.seed = this._cue.age = 0;
     this._reaction.watch.w = 0;
+    for (const f of this._reaction.flights) f.lead = 0;
     this._shock = 0; this._panic = 0; this._panicHold = 0; this._fightPanic = 0;
     this._wavePhase = 0; this._waveActive = 0;
     this._panicPos.set(0, -9999, 0); this._panicR = 0.01; this._alarmed = false;
@@ -2589,12 +2591,24 @@ export class CrowdLife {
   /** Everywhere people stand or sit, as flat oriented boxes: frame, half length, near and far edge. */
   _buildZones() {
     const ud = this._amb?.userData || {}, lay = this._layout || {}, list = this._zones = [];
-    const add = (b, rx, rz, fx, fz, half, d0, d1) => list.push({ x: b[0], y: b[1], z: b[2], rx, rz, fx, fz, half, d0, d1, r: Math.hypot(half, Math.max(-d0, d1)) + 4 });
-    for (const s of ud.crowdStands || []) if (s?.base && s.right) add(s.base, s.right[0], s.right[2], s.fwdOut[0], s.fwdOut[2], s.L * 0.5, 0, s.depth || (s.tiers || 4) * 1.06);
-    for (const b of [...(ud.banks || lay.banks || []), ...(ud.railCrowds || lay.railCrowds || [])]) {
-      const q = this._bankFrame(b);
-      if (q) add(b.base, q.rx, q.rz, q.fx, q.fz, b.L * 0.5, 0, b.depth || Math.max(1.5, (b.rows || 1) * 0.8));
+    const add = (b, rx, rz, fx, fz, half, d0, d1, rows = 0, first = 0, pitch = 0, rise = 0) =>
+      list.push({ x: b[0], y: b[1], z: b[2], rx, rz, fx, fz, half, d0, d1, r: Math.hypot(half, Math.max(-d0, d1)) + 4, rows, first, pitch, rise });
+    // Row anchors used by peopleStand, peopleBank and peopleRail in crowd-mesh.
+    for (const s of ud.crowdStands || []) if (s?.base && s.right) {
+      const pitch = s.stepD || 1.06;
+      add(s.base, s.right[0], s.right[2], s.fwdOut[0], s.fwdOut[2], s.L * 0.5, 0, s.depth || (s.tiers || 4) * pitch,
+        s.tiers, .56 * pitch, pitch, s.stepH || .49);
     }
+    const open = (b, rail) => {
+      const q = this._bankFrame(b);
+      if (!q) return;
+      const rows = rail ? clamp(b.rows || 2, 1, 3) : b.rows || Math.max(2, Math.floor(b.depth / 1.3));
+      const pitch = rail ? .72 : b.depth / rows;
+      add(b.base, q.rx, q.rz, q.fx, q.fz, b.L * 0.5, 0, b.depth || Math.max(1.5, (b.rows || 1) * 0.8),
+        rows, rail ? .42 : .55 * pitch, pitch);
+    };
+    for (const b of ud.banks || lay.banks || []) open(b, false);
+    for (const b of ud.railCrowds || lay.railCrowds || []) open(b, true);
     const sites = ud.raceDaySites || lay.raceDaySites || {};
     for (const f of sites.fanZones || []) if (f?.pos && f.right) add(f.pos, f.right[0], f.right[2], f.fwdOut[0], f.fwdOut[2], 11, -5, 6);
     for (const c of sites.rvCamps || []) if (c?.pos && c.toTrack) add(c.pos, c.toTrack[2], -c.toTrack[0], c.toTrack[0], c.toTrack[2], 15, -5, 11.5);
@@ -3362,6 +3376,44 @@ export class CrowdLife {
     const wait = 0.11 + 0.14 * hash2(a.seed, 82) + 0.10 * (1 - front) + (busy ? 0.17 : 0);
     if (t < wait + 0.05) return;
     this._respond(a, A_DUCK, wait, t - wait + 0.31 + 0.41 * hash2(a.seed, 83), L_POINT);
+  }
+
+  // A measured approaching piece can make its first exposed row flinch.
+  // This prediction never causes an injury or orders a stand to evacuate.
+  _warnRow(p, radius) {
+    if (!this._amb?.userData?.setCrowdReaction) return false;
+    const slots = this._reaction.flights, out = slots[0].lead ? slots[1] : slots[0];
+    if (out.lead) return false;
+    const speed = Math.sqrt(p.vx * p.vx + p.vz * p.vz), reach = Math.min(14, speed * .76);
+    const solids = this.casualties.solids, r = Math.min(1.9, radius + .98);
+    let first = reach / speed;
+    for (const b of this._zones) {
+      if (!b.rows) continue;
+      const dx = p.x - b.x, dz = p.z - b.z;
+      if (dx * dx + dz * dz > (b.r + reach) ** 2) continue;
+      const into = p.vx * b.fx + p.vz * b.fz, depth = dx * b.fx + dz * b.fz;
+      if (into < .12 * speed || depth + first * into < b.first) continue;
+      for (let j = 0; j < b.rows; j++) {
+        const t = (b.first + j * b.pitch - depth) / into;
+        if (t > first) break;
+        if (t < .16) continue;
+        const x = p.x + p.vx * t, z = p.z + p.vz * t;
+        if (Math.abs((x - b.x) * b.rx + (z - b.z) * b.rz) > b.half) continue;
+        const floor = b.rise ? b.y + (j + 1) * b.rise : this._ground(x, z, b.y);
+        const y = p.y + (p.vy - 4.905 * t) * t;
+        if (y < floor + .3) break;
+        if (y > floor + 2.2) continue;
+        if (solids.blocksFlight(p.x, p.y, p.z, x, y, z) ||
+            solids.blocksFlight(p.x, p.y, p.z, x - b.rx * r, y, z - b.rz * r) ||
+            solids.blocksFlight(p.x, p.y, p.z, x + b.rx * r, y, z + b.rz * r)) break;
+        first = t;
+        out.x = x; out.y = floor; out.z = z; out.r = r;
+        out.ux = p.vx / speed; out.uz = p.vz / speed;
+        out.lead = t; out.at = this._time;
+        break;
+      }
+    }
+    return out.lead > 0;
   }
 
   // Do not depend on camera LOD or raw pose samples for a replayable hit.
@@ -8008,6 +8060,7 @@ export class CrowdLife {
 
   _pushReaction() {
     const r = this._reaction;
+    for (const f of r.flights) if (f.lead && (f.age = this._time - f.at) > f.lead + .82) f.lead = 0;
     r.shock = this._shock;
     let intensity = this._panic, radius = this._panicR;
     if (this._fightPanic > intensity && this._fightPanic > 0.02) {
