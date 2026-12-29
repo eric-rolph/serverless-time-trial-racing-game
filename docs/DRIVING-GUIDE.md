@@ -208,6 +208,15 @@ Each layout has a separate personal best, splits and ghost. Practice laps may ta
 
 ![Three practice layouts](assets/practice-circuits.jpg)
 
+## Repeat your own approach
+
+1. Choose **Practice → Free running**. On a clean lap, drive towards a turn at 18 km/h or more. Pick a straight section where you can settle the car again.
+2. Press `J` to save one point. The next turn becomes your target. Keep driving to try it, then press `Z` to return. Both controls also appear on the pause menu and can be assigned to controller buttons.
+3. Set your wheel and pedals during the countdown. Apex restores the car state at the point, including speed, gear, tyre temperatures and battery. Your current pedals take over immediately. Digital and stick steering blend in over 150 ms. A calibrated wheel takes over directly.
+4. Drive through the exit. The first clean repeat sets the baseline. Then compare entry, apex and exit speeds and the total time to the gate up to 60 m beyond the bend. Press `R` to retry or choose **Free running** to go back to a full lap.
+
+Only clean repeats from that point compete with each other. They cannot update the leaderboard, ghost, lap best or guide turn records. A new point replaces the old one. Leaving Free running clears it. After an impact, off-track excursion or pit visit, restart the lap before saving a new point. The prior point stays available during that practice session.
+
 ## Learn a turn
 
 1. **Pick a turn.** Choose **Practice → Practise a turn**, or **Practise a turn** in the session menu. Pick a numbered bend on the map or use `←` `→`. The teal trace shows guide speed over the entire run. Orange shows braking. Compare entry, apex and exit speeds before choosing **Watch** or **Drive**.

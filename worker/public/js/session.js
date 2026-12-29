@@ -709,7 +709,10 @@ export function cornerDebrief(exercise, unit) {
     head.append(cell);
   }
   const body = table.createTBody();
-  for (const [label,key] of [["You","actual"],["Reference","speed"]]) {
+  const rows = [["You","actual"]];
+  if (!exercise.mark || exercise.gates.some(gate => gate.speed != null))
+    rows.push([exercise.mark ? "Previous best" : "Reference","speed"]);
+  for (const [label,key] of rows) {
     const row = body.insertRow();
     row.insertCell().textContent = label;
     for (const gate of exercise.gates) {

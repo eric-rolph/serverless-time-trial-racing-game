@@ -12,15 +12,20 @@ function arrival(progress, target) {
   return Math.min(progress.length, lo + 1);
 }
 
+export function turnTarget(guide, index) {
+  const turn = guide.turns[index], count = guide.distance.length - 1;
+  let exit = Math.min(count, turn.end);
+  while (exit < count && guide.distance[exit] - guide.distance[turn.end] < 60) ++exit;
+  return exit / count;
+}
+
 // Use the same entry and exit gates on every attempt. Each attempt includes
 // 2.5 seconds of the reference approach and 60 m beyond the bend.
 export function cornerPractice(guide, recording, index) {
   const turn = guide.turns[index];
   const count = guide.distance.length - 1;
   const start = Math.max(0, arrival(recording.progress, turn.start / count) - 2.5 * TICK_RATE);
-  let exit = Math.min(count, turn.end);
-  while (exit < count && guide.distance[exit] - guide.distance[turn.end] < 60) ++exit;
-  const target = exit / count;
+  const target = turnTarget(guide, index);
   const finish = arrival(recording.progress, target);
   const gates = [turn.start, turn.peakIdx, turn.end].map(station => {
     const fraction = station / count;

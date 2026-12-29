@@ -1492,6 +1492,17 @@ body:is(.cleanView,.photographing,.loading) #frameMeter { display:none }
 .turnResults th,.turnResults td:first-child { color:#cbd6e7; font:600 14px "Titillium Web",sans-serif }
 .turnResults :first-child:is(td,th) { text-align:left }
 .turnResults tbody tr:first-child { color:var(--accent) }
+#result .turnTimes { display:flex; flex-wrap:wrap; gap:10px 28px; white-space:normal }
+.turnTimes > div { display:grid; gap:3px }
+.turnTimes span { font:600 14px/1.25 "Titillium Web",sans-serif; color:#b7c6db }
+.turnTimes strong { font:700 clamp(17px,1.65vw,24px)/1.15 var(--mono); letter-spacing:-.045em }
+.turnTimes strong.faster { color:var(--delta-pb) }
+.turnTimes strong.slower { color:#ff8d7d }
+#result .turnTimes ~ p { white-space:normal; font-size:15px; line-height:1.35 }
+@media (max-width: 480px) {
+  #result .turnTimes { gap:10px 14px }
+  #result .turnResults th, #result .turnResults td { padding-inline:3px; white-space:normal }
+}
 #offTrack { padding:6px 14px; border-radius:4px; background:#ffb020; color:#1a1206; font-size:16px; font-weight:700; line-height:1.25; text-align:center }
 #wrongWay { position:absolute; left:50%; top:34%; transform:translateX(-50%); display:flex; align-items:center; gap:14px; padding:10px 22px; border-radius:6px; background:#0a111de6; color:#fff; white-space:nowrap; pointer-events:none; z-index:7 }
 #wrongWay b { font-size:40px; line-height:1; font-style:italic }
@@ -2320,6 +2331,12 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 #pauseQuick { display:grid; grid-template-columns:auto 1fr 52px; align-items:center; gap:6px 14px; margin-top:12px; font-size:15px; font-weight:600 }
 #pauseQuick input { height:30px; margin:0 }
 #pauseQuick output { font:600 14px var(--mono); text-align:right; color:var(--accent) }
+#menu.result #pointPanel { display:none }
+#pointPanel { margin-top:10px; padding-block:10px; border-block:var(--rule); white-space:normal }
+#pointNote { font:600 15px/1.35 "Titillium Web",sans-serif; color:#c3d5e9 }
+#pointPanel > div:last-child { margin-top:8px; display:flex; flex-wrap:wrap; gap:8px }
+#pointPanel button { flex:1 1 auto; min-height:44px; font-size:15px; padding:5px 12px }
+#pointPanel #runPoint { color:var(--accent); border-color:#59e1d666 }
 #quickGaps { grid-column:2/-1; min-width:0; width:100%; min-height:34px; font-size:15px; scroll-margin-block:6px }
 @media (pointer:coarse) { #quickGaps { min-height:44px } }
 /* A race has one page: the order. */

@@ -24,11 +24,13 @@ describe("Keys and buttons", () => {
     }
     expect(b.actionFor({ code: "KeyF" })).toBe("drs");
     expect(b.actionFor({ code: "KeyX" })).toBe("boost");
-    expect(b.actionFor({ code: "KeyZ" })).toBeNull();
+    expect(b.actionFor({ code: "KeyJ" })).toBe("markPoint");
+    expect(b.actionFor({ code: "KeyZ" })).toBe("runPoint");
+    expect(b.actionFor({ code: "KeyL" })).toBeNull();
   });
 
   it("changes both slots of every action on keyboard and controller, and keeps them after a reload", () => {
-    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash", "Minus", "Equal"]);
+    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash", "Minus", "Equal", "Semicolon", "BracketLeft", "BracketRight", "Quote"]);
     const store = memory(), b = new Bindings(store);
     ACTIONS.forEach((a, i) => {
       expect(b.set("keys", a.id, 0, keys[2 * i])).toBe(true);
@@ -231,6 +233,31 @@ describe("The bindings in the car", () => {
     expect(input.readPadRaw()).toMatchObject({ dpadUp: true, east: true });
     input.releaseControls();
     expect(input.readHandheldUI()).toMatchObject({ dpadUp: true, east: true });
+  });
+
+  it("keeps existing choices ahead of the new defaults and only saves on a fresh press", () => {
+    const custom = new Bindings(memory({ [STORAGE_KEY]: JSON.stringify({ keys: { camera: ["KeyJ", "KeyZ"] } }) }));
+    expect(custom.keys.markPoint).toEqual([null, null]);
+    expect(custom.keys.runPoint).toEqual([null, null]);
+    const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+    pads = [{ id: "Xbox Wireless Controller", index: 0, connected: true, mapping: "standard", timestamp: 1, axes: [0,0,0,0], buttons }];
+    const input = new Input();
+    input.bindings.set("pad", "markPoint", 0, "dpadUp");
+    input.bindings.set("pad", "runPoint", 0, "dpadRight");
+    const read = () => input.readHandheldUI().practiceAction;
+    buttons[12].pressed = true;
+    expect(read()).toBeNull();
+    input.sample(1 / 400, state(10), nowMs);
+    expect(read()).toBeNull();
+    buttons[12].pressed = false;
+    expect(read()).toBeNull();
+    buttons[12].pressed = true;
+    expect(read()).toBe("markPoint");
+    expect(read()).toBeNull();
+    buttons[12].pressed = false;
+    buttons[15].pressed = true;
+    expect(read()).toBe("runPoint");
+    expect(read()).toBeNull();
   });
 
   it("separates limiter, box request and glance edges even across menus, holds and rebinding", () => {

@@ -302,6 +302,7 @@ export class Input {
     this._normPad = createNormalizedPadState();
     this._uiPad = createNormalizedPadState();
     this._pitGlance = this._limiterDown = this._requestDown = false;
+    this._markHeld = this._returnHeld = false;
     this._rawPad = createNormalizedPadState();
     this.drivenAt = -Infinity; // when the physics last asked for inputs
     this.answerHelp = null; // a question on the screen takes the d-pad
@@ -667,6 +668,11 @@ export class Input {
     // Observe the physical buttons in menus too. Holding a control on resume
     // must not count as asking for a stop or switching on the limiter.
     out.pitAction = this._pitPress(out, driving);
+    // Sample in menus too so holding a control cannot save or jump on resume.
+    const save = this.bindings.padPressed(out, "markPoint"), run = this.bindings.padPressed(out, "runPoint");
+    out.practiceAction = !driving ? null : save && !this._markHeld ? "markPoint" : run && !this._returnHeld ? "runPoint" : null;
+    this._markHeld = save;
+    this._returnHeld = run;
     return driving ? this._padAsActions(out) : out;
   }
 
