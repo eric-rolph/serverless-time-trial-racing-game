@@ -1,12 +1,14 @@
-// Run with node tools/pit-traffic.mjs [--all | --prior-grid] [--json]. --self-test loads
+// Run with node tools/pit-traffic.mjs [--all | --prior-grid] [--preview-left] [--wet] [--json]. --self-test loads
 // only the geometry checks. No browser, recording, account or network.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2), json = args.includes("--json");
 const priorGrid = args.includes("--prior-grid");
+const previewLeft = args.includes("--preview-left");
+const wet = args.includes("--wet");
 if (priorGrid && args.includes("--all")) throw Error("Choose the current or previous grid");
-if (args.some(a => !["--all", "--prior-grid", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
+if (args.some(a => !["--all", "--prior-grid", "--preview-left", "--wet", "--json", "--self-test"].includes(a))) throw Error("Unknown pit check option");
 const hz = 400, halfL = 2.20, halfW = 0.95, radius = Math.hypot(halfL, halfW);
 const round = v => Math.round(v * 1000) / 1000;
 const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -67,6 +69,10 @@ const phases = { track: "entering", entering: "pitting", pitting: "exiting", exi
 function check(race, track, name, seed, policy) {
   const cars = race.cars, path = race._pitPath, lane = race.pitLane;
   const issues = [], seen = new Set();
+  // Keep the dry qualifying order and seeded stop schedule for both sides.
+  // Auto uses the live crossover decision, including the rush for wets.
+  const rainTick = policy === "scheduled" ? 0 : Math.round(0.5 * race.refLapSec * hz);
+  let weatherCalls = 0, wetStops = 0;
   let tick = 0, visits = 0, exits = 0, overlaps = 0, longest = 0, maxServiceSpeed = 0;
   function fail(reason, car, other) {
     const key = reason + "/" + car + "/" + other;
@@ -81,6 +87,10 @@ function check(race, track, name, seed, policy) {
   const order = cars.map(c => c.id).join(" ");
   if (order !== grid) fail("grid changed", order, grid);
   if (policy === "scheduled") {
+    if (wet) {
+      for (const c of cars) c.compound = "W";
+      race.setWet(true);
+    }
     const booked = new Uint8Array(11);
     race._pitReason = c => {
       if (c.damage > 0.30) return "damage";
@@ -109,6 +119,7 @@ function check(race, track, name, seed, policy) {
   cars.forEach((c, i) => sample(c, previous[i]));
   const deadline = Math.ceil(20 * race.refLapSec * hz);
   for (tick = 1; tick <= deadline; tick++) {
+    if (wet && tick === rainTick) race.setWet(true);
     race.stepPhysics(1 / hz, wear, state, false, 0);
     let checkPairs = false, done = true;
     for (let i = 0; i < cars.length; i++) {
@@ -132,12 +143,18 @@ function check(race, track, name, seed, policy) {
       if (phases[old.phase] !== phase) fail("bad phase", i);
       if (phase === "entering") {
         visits++;
+        if (wet) {
+          if (!race.wet || !c.planWet || c.plan !== c.planWet.plan) fail("missing wet approach", i);
+          if (policy === "auto" && c.pitReason === "weather" && c.compound !== "W") weatherCalls++;
+          if (policy === "scheduled" && c.compound !== "W") fail("wrong starting tyres", i);
+        }
         visit.start = tick; visit.laps = old.laps; visit.count = c.pitStops;
       } else if (phase === "pitting") {
         visit.service = tick;
         maxServiceSpeed = Math.max(maxServiceSpeed, c.v);
         if (c.v !== 0 || c.pitTimer !== 3) fail("service start", i);
       } else if (phase === "exiting") {
+        if (wet && c.compound === "W") wetStops++;
         const hold = tick - visit.service;
         if (!(hold >= 3 * hz && hold <= 11 * hz) || c.pitStops !== visit.count + 1) fail("service timing", i);
       } else if (phase === "track") {
@@ -164,7 +181,12 @@ function check(race, track, name, seed, policy) {
   const finishers = cars.filter(c => c.finished && c.lapsDone === 10 && c.pitPhase === "track"
     && c.finishTimeMs > 0 && c.finishTimeMs <= (1000 * deadline / hz)).length;
   if (finishers !== 7 || tick > deadline) fail("finish timing");
-  return { name, seed, policy, finishers, visits, overlaps, longestSec: round(longest), maxServiceMps: round(maxServiceSpeed), issues };
+  if (wet) {
+    if (wetStops !== visits || cars.some(c => c.compound !== "W")) fail("missing wet tyres");
+    if (policy === "auto" && weatherCalls !== cars.length) fail("missed weather call");
+  }
+  return { name, seed, policy, finishers, visits, overlaps, longestSec: round(longest), maxServiceMps: round(maxServiceSpeed),
+    ...(wet ? { rainTick, weatherCalls, wetStops } : {}), issues };
 }
 
 selfTest();
@@ -173,7 +195,9 @@ if (args.includes("--self-test")) {
 } else {
   const { AIRaceManager, buildLocalFallbackGrid, CAR_HALF_L, CAR_HALF_W } = await import("../worker/public/js/ai-race.js");
   const { parseTrack } = await import("../worker/public/js/track.js");
-  const { buildWorldLayout } = await import("../worker/public/js/world-colliders.js");
+  const { buildWorldLayout, previewPitSide } = await import("../worker/public/js/world-colliders.js");
+  if (previewLeft && !json) console.log("Offline left-side design preview");
+  if (wet && !json) console.log("Wet scheduled stops and dry-to-wet automatic stops");
   assert.equal(CAR_HALF_L, halfL);
   assert.equal(CAR_HALF_W, halfW);
   const routes = new Map(), results = [];
@@ -193,7 +217,8 @@ if (args.includes("--self-test")) {
     if (!routes.has(name)) {
       const bytes = readFileSync(new URL("../assets/tracks/" + name + "/track.bin", import.meta.url));
       const track = parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-      const { pitLane } = buildWorldLayout(new Uint8Array(bytes));
+      const { pitLane } = previewLeft ? previewPitSide(bytes, 1) : buildWorldLayout(new Uint8Array(bytes));
+      if (previewLeft) assert.equal(pitLane?.sideOut, 1, name + " could not fit left pits");
       routes.set(name, { track, pitLane });
     }
     const { track, pitLane } = routes.get(name);
@@ -218,6 +243,6 @@ if (args.includes("--self-test")) {
       r.visits + " stops", r.overlaps + " contact samples", r.longestSec + "s max", r.issues.length ? JSON.stringify(r.issues) : "");
   }
   const ok = results.every(r => !r.issues.length);
-  if (json) console.log(JSON.stringify({ ok, hz, priorGrid, results }));
+  if (json) console.log(JSON.stringify({ ok, hz, priorGrid, previewLeft: previewLeft || undefined, wet: wet || undefined, results }));
   if (!ok) process.exitCode = 1;
 }
