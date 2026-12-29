@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { loadModules, makeRig } from "../../tools/crew_clip.mjs";
+import { DrawnWreck, loadModules, makeRig, overlaps, solidsNear } from "../../tools/crew_clip.mjs";
 
 let m, track, layout;
 /** A car on its wheels behind the wall, in a camp, or null where there is no room for one. */
@@ -29,6 +29,56 @@ describe("a car that went over the wall into a camp", () => {
     m = await loadModules();
     track = m.parseTrack(Uint8Array.from(readFileSync(new URL("../../assets/tracks/gp/track.bin", import.meta.url))).buffer);
     layout = m.buildWorldLayout(track);
+  });
+
+  it.each([36, 120])("keeps the medic and marshal in the aisle when GP bay 2240 is blocked at %i Hz", (hz) => {
+    // Two poses from a 36 m/s overflight of GP rail 970. The sloping wreck
+    // shifts another half metre after the call. The crew must approach it
+    // without repeatedly booking a spot across the unbroken rail.
+    const R = makeRig(m, { track, layout, seed: 5 }), { rd, cl, ctx, cc, THREE } = R;
+    const pos = ctx.carPos.set(-29.6003, -0.1481, -14.9253), quat = ctx.carQuat.set(0.0207, -0.9698, 0.1063, -0.2184).normalize();
+    const from = pos.clone(), turn = quat.clone(), end = new THREE.Vector3(-29.1663, -0.3173, -14.6931);
+    const rest = new THREE.Quaternion(0.1259, -0.8371, 0.2168, -0.4863).normalize();
+    ctx.partFlags = 3319; ctx.isRace = false;
+    const data = { pos, quat, level: 2, severity: 1, byPlayer: true, carIndex: -1, partFlags: ctx.partFlags, fire: false, overturned: false };
+    const wreck = new DrawnWreck(R, { data }), solids = solidsNear(R, end.x, end.z);
+    const dt = 1 / hz, prev = new Map(), reached = new Set();
+    let reversals = 0, through = 0, peak = 0, turnRate = 0, worst = "";
+    for (let i = 0; i < hz * 24; i++) {
+      const t = i * dt, q = Math.min(1, t / 3.2);
+      pos.lerpVectors(from, end, q); quat.slerpQuaternions(turn, rest, q);
+      ctx.carUpY = 1 - 2 * (quat.x ** 2 + quat.z ** 2);
+      ctx.timeSec = cc.timeSec = t; ctx.runOver = t >= 7;
+      if (t < 10) ctx.camPos.set(-32.24 - 2.45 * q, 3.3, -9.24 - 2.66 * q);
+      else ctx.camPos.set(-40.02, 3.12, -16.34);
+      ctx.camFwd.subVectors(pos, ctx.camPos).normalize(); cc.camPos.copy(ctx.camPos); cc.camFwd.copy(ctx.camFwd);
+      if (!i) rd.notify("wreck", data);
+      cl.update(dt, cc); rd.update(dt, ctx);
+      for (const c of rd.crew) {
+        if (c.phase !== 3 || c.job !== 0 && c.job !== 4) continue;
+        const p = prev.get(c.h), vx = p ? (c.px - p.x) / dt : 0, vz = p ? (c.pz - p.z) / dt : 0;
+        if (p) {
+          if (vx * p.vx + vz * p.vz < -0.08) reversals++;
+          const d = c.yaw - p.yaw;
+          turnRate = Math.max(turnRate, Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) / dt);
+        }
+        peak = Math.max(peak, Math.hypot(vx, vz));
+        prev.set(c.h, { x: c.px, z: c.pz, yaw: c.yaw, vx, vz });
+        if (c.pz >= -13.85 || c.task >= 0 && !c.scanning && c.z >= -13.85) through++;
+        if (c.there && c.task >= 0 && Math.hypot(c.px - pos.x, c.pz - pos.z) < 5) reached.add(c.job);
+      }
+      wreck.update();
+      overlaps(R, [wreck], solids, (_, depth, limit, group, part, a) => {
+        if (depth > limit && !a.driver && part.includes("stand_panel")) worst ||= `${a.name} ${part} at ${t} s`;
+      });
+    }
+    expect(rd.scenes[0].beyond).toBe(true);
+    expect(through).toBe(0);
+    expect(reached).toEqual(new Set([0, 4]));
+    expect(reversals).toBe(0);
+    expect(peak).toBeLessThan(5);
+    expect(turnRate).toBeLessThan(3.5);
+    expect(worst).toBe("");
   });
 
   it("gets help from its own side of the wall, within 40 s and by a way without jumps", () => {
