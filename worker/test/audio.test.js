@@ -3845,6 +3845,45 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(stats(sL2, sR2).peak).toBeLessThan(0.95);
   });
 
+  it("keeps fallback rival lock, shift and pop cues tied to the action", () => {
+    const { StrictContext } = makeStrictContext(48000, true);
+    vi.stubGlobal("AudioContext", StrictContext);
+    const audio = new EngineAudio();
+    audio.start();
+    const rival = { id: 7, dist: 8, rpm: 6100, speed: 52, throttle: .05, brake: 1, gear: 5 };
+    const drive = patch => {
+      audio.ctx.currentTime += .22;
+      audio.updateRivals([{ ...rival, ...patch }], "chase");
+    };
+    drive({});
+    const voice = audio.rivalVoices[0];
+    const cuts = () => voice.shiftDuck.gain.events.filter(e => e.v === .64).length;
+    const pops = () => voice.popEnv.events.filter(e => e.v > .01).length;
+    expect.soft(voice.lockGain.value).toBe(0);
+    drive({ lockup: .82 });
+    expect(voice.lockGain.value).toBeGreaterThan(.05);
+    drive({ lockup: .82, speed: 0 });
+    expect.soft(voice.lockGain.value).toBe(0);
+
+    const blip = { gear: 4, rpm: 7550, pop: .7 };
+    drive(blip);
+    expect.soft(cuts()).toBe(0);
+    expect(pops()).toBe(1);
+    drive(blip);
+    expect.soft(pops()).toBe(1);
+    drive({ gear: 5, rpm: 5900, throttle: 1, brake: 0 });
+    expect.soft(cuts()).toBe(1);
+    expect.soft(pops()).toBe(2);
+    drive({ gear: 0, speed: 0, rpm: 1600 });
+    drive({ gear: 1, speed: 0, rpm: 1800 });
+    expect.soft(cuts()).toBe(1);
+    drive({ id: 9, gear: 7, rpm: 7200 });
+    expect(voice.burbleEnv).toBe(0);
+    audio.updateRivals(null);
+    drive({ id: 9, gear: 4, rpm: 6800, pop: .7 });
+    expect.soft(pops()).toBe(3);
+  });
+
   it("delivers 6-voice grit rivals, start lights, telemetry chimes, RF radio, unified shiftCueRpm, grid pit-wall reflections & 4-corner pit stop", async () => {
     const { StrictContext, log } = makeStrictContext(48000, true);
     class FullWorkletNode {
