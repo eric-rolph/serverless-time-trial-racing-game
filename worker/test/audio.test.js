@@ -959,6 +959,33 @@ describe("Grip at each contact patch", () => {
     expect([...sound._cornerLocks]).toEqual([1, 1, 1, 0]); // raw RR has zero load
   });
 
+  it("wakes the brake worklet for a loaded handbrake lock after a long coast", () => {
+    sound.setScene("drive");
+    const rear = new Param();
+    sound.brakeWorklet = { parameters: new Map([["rearLock", rear]]) };
+    const hand = { handbrake: true, rotors: { pressure: 0 } };
+    frame({ brake: .75 });
+    sound.ctx.currentTime += 9;
+    state.wheels[0].slipRatio = -.95; // FR does not use the handbrake
+    state.wheels[2].slipRatio = -.95; // RR is in the air
+    frame({ ...hand, tireLoad: [1850, 1850, 0, 2100] });
+    expect(rear.value).toBe(0);
+    expect(sound.brakeBranch.on).toBe(false);
+    frame(hand);
+    expect(rear.value).toBe(1);
+    expect(sound.brakeBranch.on).toBe(true);
+    // A continuing slide after release still has tyre rasp, but no caliper snatch.
+    frame({ brake: 0 });
+    expect(sound._cornerLocks[3]).toBe(1);
+    expect(rear.value).toBe(0);
+    sound.ctx.currentTime += 9;
+    frame({ brake: 0 });
+    expect(sound.brakeBranch.on).toBe(false);
+    frame({ brake: .75 });
+    expect(sound.brakeBranch.on).toBe(true);
+    expect(rear.value).toBe(1);
+  });
+
   it("combines equal simultaneous lock attacks in the same update without merging slip telemetry", () => {
     sound.setScene("drive");
     sound.events.primed = true;
