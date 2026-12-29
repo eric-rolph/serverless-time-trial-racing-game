@@ -14,6 +14,15 @@ export const POINTS = Object.freeze([25, 18, 15, 12, 10, 8, 6, 4]);
 export const FASTEST_LAP_POINT = 1;
 export const ROUND_MS = 3 * 86400 * 1000;
 
+/** The same lap earns the bonus and the results badge. Ties follow final order. */
+export function fastestFinisher(rows) {
+  let fast = null;
+  for (const r of rows) {
+    if (!r.retired && r.bestLapMs > 0 && r.bestLapMs < (fast?.bestLapMs ?? Infinity)) fast = r;
+  }
+  return fast;
+}
+
 const ME = "player";
 const HISTORY = 12; // old seasons that are remembered
 
@@ -221,8 +230,8 @@ export class Season {
     if (n < 0) return null;
     const order = rows.slice().sort((a, b) => a.pos - b.pos), mine = order.find((r) => r.isPlayer);
     const ids = order.map((r) => (r.isPlayer ? ME : r.id)), out = order.filter((r) => r.retired).map((r) => (r.isPlayer ? ME : r.id));
-    let best = Infinity, fast = "";
-    for (const r of order) if (!r.retired && r.bestLapMs > 0 && r.bestLapMs < best) { best = r.bestLapMs; fast = r.isPlayer ? ME : r.id; }
+    const quickest = fastestFinisher(order);
+    const fast = quickest?.isPlayer ? ME : quickest?.id ?? "";
     // Whoever of the seven was not in this race is classed behind it, without points
     for (const id of d.field) if (!ids.includes(id)) { ids.push(id); out.push(id); }
 
@@ -301,7 +310,8 @@ export class Season {
         state: r ? (r.missed ? "missed" : "done") : n === current ? "open" : "ahead",
         circuit: r?.circuit || (!snapshot && n === current ? this.now.circuit : ""),
         place: r && !r.missed ? r.ids.indexOf(ME) + 1 : 0, points: r ? this._scoreOf(r, ME) : 0,
-        winner: r ? this._who(r.ids[0]).name : "", tries: r?.tries ?? 0,
+        retired: Boolean(r && !r.missed && r.out.includes(ME)),
+        winner: r && !r.out.includes(r.ids[0]) ? this._who(r.ids[0]).name : "", tries: r?.tries ?? 0,
       };
     });
     const table = this._table();
