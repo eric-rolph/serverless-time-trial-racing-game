@@ -2835,6 +2835,16 @@ class Actor {
         bz = z;
       }
     }
+    // The last running stride can overshoot the chosen spot. Leave room
+    // for that stride and for both elbows when turning back to signal.
+    if (this.o._solid(bx, bz, 1.05)) {
+      const dx = m.x - bx, dz = m.z - bz, d = Math.hypot(dx, dz);
+      for (let step = 0.25; step <= 1 && step < d; step += 0.25) {
+        const x = bx + dx * step / d, z = bz + dz * step / d;
+        if (this.fromCar(x, z) < HEAT + 1 || this.o._solid(x, z, 1.05) || !sp.clear(x, z, 0.4, BODY_ID + this.slot)) continue;
+        bx = x; bz = z; break;
+      }
+    }
     yield* this.walkTo(bx, bz, this.badLeg ? 2.4 : 3.3, 0.6);
     this.face = Math.atan2(c[0] - m.x, c[2] - m.z);
     this.look(c[0], c[1] + 0.5, c[2], 5);
