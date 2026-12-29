@@ -33,6 +33,15 @@ try {
         const cut = banks.clip(id);
         if (!cut || cut.buffer.sampleRate !== 16000) throw Error(id);
         const offset = Math.round(cut.offset * 16000), frames = Math.round(cut.duration * 16000);
+        if (id === "v_timing_gap_front") {
+          // Require a short quiet lead-in, then speech, without a click.
+          for (let ch = 0; ch < cut.buffer.numberOfChannels; ++ch) {
+            const data = cut.buffer.getChannelData(ch);
+            const peakAt = (from, to) => Math.max(...data.slice(offset + from, offset + to).map(Math.abs));
+            if (peakAt(0, 240) > .003 || peakAt(240, 3200) < .05)
+              throw Error("Check the opening of the gap call");
+          }
+        }
         let local = 0;
         for (let i = offset; i < offset + frames; i++)
           local = Math.max(local, Math.abs((cut.buffer.getChannelData(0)[i] + cut.buffer.getChannelData(1)[i]) / 2));
@@ -45,6 +54,7 @@ try {
         gapReport({ playerPos: 2, gapAheadSec: 1.3, gapBehindSec: 2.3 }, {}),
         tyreReport({ frontTireTemp: 101, rearTireTemp: 82 }, {}),
         pitReport({ totalLaps: 18, pitLossSec: 20.3, rejoinPos: 8 }, { laps: 12 }),
+        gapReport({ playerPos: 2, gapAheadSec: 5.6, gapBehindSec: 6.5 }, {}),
       ];
       const durations = [], clips = [];
       for (const words of samples) {
@@ -62,12 +72,14 @@ try {
         }
       }
       const resident = banks.bytes;
+      if (voice.join(gapReport({ playerPos: 2, gapAheadSec: 24.5, gapBehindSec: 23.7 }, {})) !== null)
+        throw Error("Long report must fall back as a whole");
       voice.sync(audio, "off", { unlocked: true, race: true });
       return { keys, count, peak, weakest, resident, released: banks.bytes, durations, clips };
     }, { compact, audition: !!process.argv[2] && !compact });
     const { clips, ...metrics } = report;
     console.log(JSON.stringify(metrics));
-    assert.equal(metrics.count, compact ? 76 : 120);
+    assert.equal(metrics.count, compact ? 76 : 124);
     assert.ok(metrics.resident > 0 && metrics.resident <= (compact ? 11 : 22) * 1048576);
     assert.equal(metrics.released, 0);
     for (const [i, encoded] of clips.entries())

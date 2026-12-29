@@ -9,6 +9,7 @@ from pack_service import RATE, GAP, encode, mono_rms
 
 PUBLIC = Path(__file__).resolve().parents[1] / "worker/public"
 GROUPS = {
+    "finish": {"stint": "win_b win_c top_three finish"},
     "values": {
         "timing": " ".join(f"n{i}" for i in [*range(21), *range(30, 100, 10)]) +
                   " unit_a unit_s unit_pt unit_hr unit_deg unit_pct",
@@ -76,10 +77,24 @@ def pack():
                 if family == "timing":
                     active = np.flatnonzero(np.max(abs(audio), axis=1) > .003)
                     audio = audio[max(0, active[0]-720):active[-1]+1200]
+                # A click follows the second win call after over half a
+                # second of silence. Keep the complete word and its decay.
+                if key == "v_stint_win_c":
+                    if len(audio) != 141897 or np.max(abs(audio[112000:135000])) > .001:
+                        raise ValueError(key)
+                    audio = audio[:115200]
                 audio *= min(.083 / mono_rms(audio), .72 / np.max(abs(audio)), 2)
                 audio[:96] *= np.linspace(0, 1, 96)[:, None]
                 audio[-144:] *= np.linspace(1, 0, 144)[:, None]
-                cuts[key] = (offset, len(audio))
+                # This take has an isolated click before "Gap ahead". Keep
+                # the encoded bank and the starts of neighbouring words
+                # fixed. Start playback 220 ms in, still before the breath.
+                skip = 0
+                if key == "v_timing_gap_front":
+                    skip = round(.220 * RATE)
+                    if len(audio) != 61468 or np.max(abs(audio[1440:skip+720])) > .003:
+                        raise ValueError("Recheck the gap call onset before updating this bank")
+                cuts[key] = (offset + skip, len(audio) - skip)
                 chunks.extend([audio, pad])
                 offset += len(audio) + GAP
         buf = encode(np.concatenate(chunks), cuts, bitrate="96k")

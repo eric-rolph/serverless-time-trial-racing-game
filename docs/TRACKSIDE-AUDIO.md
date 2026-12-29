@@ -1,6 +1,6 @@
 # Trackside audio
 
-The ten MP3 banks under `worker/public/field` add 35 distinct prepared recordings to the game. The [catalog](../worker/public/js/field-catalog.js) lists the exact source IDs, offsets and lengths in 48 kHz stereo frames. Each ID occupies one slice. Multiple race events can use that slice. The driver's radio has its own banks and is counted separately.
+The eleven MP3 banks under `worker/public/field` contain 35 prepared recordings from the library and one new winner response. The [catalog](../worker/public/js/field-catalog.js) lists the exact source IDs, offsets and lengths in 48 kHz stereo frames. Each ID occupies one slice. Multiple race events can use that slice. The driver's radio has its own banks and is counted separately.
 
 | Bank | IDs | Event or input |
 | --- | ---: | --- |
@@ -10,12 +10,21 @@ The ten MP3 banks under `worker/public/field` add 35 distinct prepared recording
 | support | 4 | Overtake, fast car, wheel-to-wheel contact, confirmed safe exit |
 | react | 9 | Surprise, near miss, loss of position, distress, relief |
 | applause | 6 | Start, place gained, lead, strong sector, finish, record |
+| ovation | 1 | A win near an occupied grandstand |
 | turnstiles | 2 | Nearby grandstand or small spectator group |
 | power | 3 | Engine speed, throttle, braking and overrun |
 | rush | 2 | Close, approaching car on a dry track |
 | spray | 2 | Close, approaching car in the wet |
 
-## Listening and coverage
+## Leading and winning
+
+Lead changes are rare when the player starts from pole. During a green race against the computer, each stand can salute a passing leader once per lap. Nearby sections share a nine-second pause. There are no salutes in pit lane, during neutralisation or after a serious injury.
+
+A confirmed first place near spectators activates a six-second recording of a crowd erupting into applause. Only responses to leading and winning keep the width of a whole stand. Individual shouts and passing cars still use point sources. A fast sector just before the flag can no longer suppress this reaction. It comes from the stand and falls away with distance. At a cold start the system can use an available shorter recording or the generated crowd. An alarm cuts the celebration. A time penalty defers a win until classification.
+
+After a green-flag win, drive another lap or press **Enter** for results. Tapping the track or coming to a stop also ends the lap. Stands can respond again along this lap, starting six seconds after the flag and at least 4.5 seconds apart. The race clock for the winner stops at the flag. Finishing again adds no lap, fastest lap or score. The ordinary cooldown remains 20 seconds. The winner has up to three times their last lap time, bounded between 150 and 480 seconds.
+
+## Listening and coverage of the original ten banks
 
 | Check | Unique IDs |
 | --- | ---: |
@@ -39,7 +48,7 @@ Run `npm --prefix worker run test -- --maxWorkers=2 test/field-recordings.test.j
 
 ## Loading
 
-The ten banks total 1,551,618 bytes. A trusted interaction and a running game scene are required before any fetch. Proximity, weather and available rivals determine what loads. One field bank decodes at a time. The full set uses 23.46 MiB at 48 kHz within a 24 MiB cache. Devices reporting at most 2 GiB of memory or requesting reduced data use have a 15 MiB cache and one recorded motor. At high sample rates the mixer skips lower-priority banks to fit the same cap.
+The eleven banks total 1,648,431 bytes. The new 96,813-byte bank loads during racing near spectators. A trusted interaction and a running game scene are required before any fetch. Proximity, weather and available rivals determine what loads. One field bank decodes at a time. The full set requires 23.57 MiB of stereo samples at 44.1 kHz within a 24 MiB cache. Devices reporting at most 2 GiB of memory or requesting reduced data use have a 15 MiB cache and one recorded motor. The decoder uses at most 44.1 kHz, or 32 kHz on compact devices, where the browser supports offline decoding. The playback clock still runs at the output rate. If a bank will not fit, higher priority banks get first choice.
 
 If a clip is cold or unavailable, the existing procedural sounds continue. A completed download never replays an old event. A camera jump drops the current sources. Replays retain rival motion without fresh live race announcements. Muting another group leaves still-relevant downloads and decoded banks intact.
 
@@ -68,3 +77,9 @@ The test follows each download through SHA-256, browser decode and the exact buf
 | All eight field requests blocked | 0 | 42 | 2,596 |
 
 Nine distinct field IDs started in this sample. The dry race played two fly-by takes. The wet race loaded the appropriate spray bank but never started a close pass from it. A separate bundled wet start did play both wet pass variants. All 35 field IDs and the 42 original radio IDs produced measurable signal under directed conditions at both rates. The inventory has 77 of 1,257 distinct prepared IDs in this release. Keep isolated meters, live starts and actual listener recognition separate.
+
+## Finish check on December 29
+
+The local browser check used an eight-car field and real keyboard acceleration. Only the finish state was scripted. Start from the last grid position in chase view with full engineer and crowd audio. As a leader on the last lap, trigger a strong sector near a stand less than half a second before the line. Keep driving past the stand, then repeat with immediate **Enter**. Try the same with crowd volume at zero, the radio off, a time penalty, a red flag and missing recordings.
+
+In Chrome at 96 kHz the initial mix played the recording but the engine masked it. A blind simulated comparison preferred the wider stand in both the original and level-matched pairs. The next comparison favoured a softer top end and slower fall in level at distance. At the line the final mix started one recording, then the engineer spoke 3.205 seconds later. A 48 kHz immediate skip kept the cheer without repeating it or starting the delayed voice. Both rates retained 22,952,272 bytes of field audio in this dry fixture. The independent review still heard some sharpness in the first second. Headphone, speaker, high-speed cockpit, reference hardware and player checks remain open.

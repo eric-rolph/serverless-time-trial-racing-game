@@ -2658,7 +2658,7 @@ export class EngineAudio {
       applause = Math.min(1.12, 1.04 * k);
       decay = 0.38;
       horn = 0.85;
-    } else if (kind === "finish") {
+    } else if (kind === "finish" || kind === "victory") {
       burst = Math.min(1.42, 1.02 * k);
       applause = Math.min(1.18, 0.95 * k);
       decay = k >= 1.0 ? 0.26 : 0.48;
@@ -2698,6 +2698,15 @@ export class EngineAudio {
     camps.forEach((c, i) => { if (i % 2 === 0) this._campRadios.push({ active: true, kind: "radio", x: c.x + 1.5, y: c.y - 0.3, z: c.z - 1, level: 1, rate: 0 }); });
   }
 
+  // Pull down celebration without killing an alarm, a gasp or the hush
+  // that a serious incident leaves behind.
+  stopCelebration() {
+    this.trackside.alarm();
+    this._crowdBurst = this._crowdBurstApplause = this._crowdChant = this._crowdChantHold = 0;
+    this._crowdHornTimer = this._crowdHornLevel = this._crowdVisual = 0;
+    this._crowdMood.gladLeft = 0;
+  }
+
   /**
    * The crowd sees a crash, by GRADE (crowd-react.js): 0 heads turn, 1 a gasp, 2 a gasp and then silence, 3 screams.
    * `pos` {x,y,z}: those nearest are loudest. After 2 and 3 the crowd stays hushed until crowdRelief(), or for 25 s,
@@ -2709,15 +2718,13 @@ export class EngineAudio {
     const m = this._crowdMood, t = this.ctx ? this.ctx.currentTime : 0;
     if (g === 0) { this.triggerCrowdCheer("ooh", .4, pan, pos); return; }
     if (g === 1) { this.triggerCrowdCheer("gasp", 0.7, pan, pos); return; }
+    this.stopCelebration();
     if (g === 2) {
-      this.trackside.alarm();
       this.triggerCrowdCheer("gasp", 1.05, pan, pos);
-    }
-    else {
+    } else {
       this.triggerCrowdCheer("panic", 1.2, pan, pos);
       this.trackside.event("evacuate", pos);
     }
-    this._crowdBurst = this._crowdBurstApplause = this._crowdChant = this._crowdChantHold = 0; // nobody goes on cheering
     m.worry = 1;
     m.hushFrom = t + (g === 2 ? 2 : 4.2);
     m.hushTo = t + 27;

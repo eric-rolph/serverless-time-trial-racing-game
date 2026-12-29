@@ -39,6 +39,20 @@ describe("live gap replies", () => {
     expect(e.query("gaps", { gapAheadSec: -1, gapBehindSec: .4 }, 16).message).toBe("Car behind, 0.4 seconds.");
   });
 
+  it("keeps the requested rear reading beyond the warning range, including in text only", () => {
+    const e = new RaceEngineerDirector({ enabled: true, voiceEnabled: false });
+    const rows = [first, player(2, 5.6), car("d", "FOR", 12.1)];
+    const out = readRaceGaps(rows);
+    const answer = e.query("gap", out, 5);
+    expect(answer.message).toBe("ONE is 5.6 ahead. FOR is 6.5 behind.");
+    expect(answer.words).toEqual(["gap_front", "n5", "unit_pt", "n6", "gap_rear", "n6", "unit_pt", "n5", "unit_s"]
+      .map(id => "v_timing_" + id));
+    rows[2].retired = true;
+    const next = e.query("gap", readRaceGaps(rows, out), 6);
+    expect(next.message).toBe("ONE is 5.6 ahead.");
+    expect(next.words).not.toContain("v_timing_gap_rear");
+  });
+
   it("does not turn missing timing into a lead, a clear track or an old gap", () => {
     const e = new RaceEngineerDirector({ enabled: true, voiceEnabled: false });
     e.update(1, { inRace: true, playerPos: 1, behindCode: "OLD", gapBehindSec: .8 });

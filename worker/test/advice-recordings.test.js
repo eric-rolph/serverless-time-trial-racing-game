@@ -67,7 +67,7 @@ function stop(hold, busy, error = 0, lateral = 0) {
   return answer;
 }
 
-it("selects all 120 additional recordings through the director, keeping the previous routes separate", async () => {
+it("selects all 124 additional recordings through the director, keeping the previous routes separate", async () => {
   const { advice, d, record, heard } = await rig();
   expect(advice.banks.bytes).toBeLessThan(22 * 1048576);
   expect(advice.banks.failures + advice.banks.evictions).toBe(0);
@@ -140,14 +140,46 @@ it("selects all 120 additional recordings through the director, keeping the prev
   drive({ rearTireTemp: 118 });
   drive({}, true);
   drive({ tireTempFL: 80, tireTempFR: 81, tireTempRL: 86, tireTempRR: 83 }, true);
+  for (const place of [1, 1, 2, 3, 4]) {
+    d.reset();
+    d.takeFlag(place, 100);
+    const tel = { inRace: true, playerPos: place, speed: 40, gapBehindSec: 31, ersSoc: 1, raceElapsedSec: 112 };
+    for (let i = 0; i < 32; i++) expect(d.update(100 + i / 10, tel)).toBeNull();
+    const call = record(d.update(103.3, tel));
+    expect(call.id).toMatch(place === 1 ? /^v_stint_win_[bc]$/ : place <= 3 ? /^v_stint_top_three$/ : /^v_stint_finish$/);
+    d.takeFlag(place, 105);
+    for (let i = 0; i < 45; i++) expect(d.update(105 + i / 10, tel)).toBeNull();
+    expect(d.notifySector(0, 3, 122)).toBeNull();
+  }
   const catalog = JSON.parse(readFileSync(new URL("../public/listen/catalog.json", import.meta.url)));
   const routed = catalog.filter(r => r.route === "advice");
   for (const row of routed)
     expect(ADVICE[row.raceBank].clips[row.id]).toEqual([row.raceStart, row.raceFrames]);
-  expect(routed).toHaveLength(120);
+  expect(routed).toHaveLength(124);
   expect([...advice.banks.cuts.keys()].filter(k => !heard.has(k))).toEqual([]);
   expect(heard.delete("v_strategy_plan_off_b")).toBe(true); // already deployed in the original order bank
-  expect(heard.size).toBe(120);
+  expect(heard.size).toBe(124);
+});
+
+it("drops late or unsafe congratulations and keeps immediate safety messages", async () => {
+  const { d } = await rig();
+  const tel = { inRace: true, playerPos: 1, speed: 62, gapBehindSec: 9, raceElapsedSec: 120, ersSoc: .98 };
+  for (const interrupt of ["finishUnsafe", "neutral", "inPit", "scActive", "vscActive", "mute", "pause", "red", "hold", "late"]) {
+    d.reset();
+    d.takeFlag(1, 10);
+    if (interrupt === "mute") { d.setMuted(true); d.setMuted(false); }
+    else if (interrupt === "pause") { d.setStill(true); d.setStill(false); }
+    else if (interrupt === "red") d.takeFlag(0, 11);
+    else if (interrupt === "hold") expect(d.update(11, { ...tel, unsafeReleaseHold: true })?.category).toBe("unsafe_hold");
+    else if (interrupt !== "late") expect(d.update(11, { ...tel, [interrupt]: true })).toBeNull();
+    expect(d.update(interrupt === "late" ? 16 : 13.4, tel)).toBeNull();
+    expect(d.update(19, tel)).toBeNull();
+  }
+  d.reset();
+  d.takeFlag(0, 100);
+  expect(d.update(103.6, tel)).toBeNull();
+  d.reset();
+  expect(d.notifySector(0, 3, 110)?.category).toBe("purple_sector");
 });
 
 it("rounds the displayed interval, identifies only the measured rival, and never utters half an answer", async () => {
