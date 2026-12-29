@@ -39,6 +39,14 @@ The [straight section of the oval](COMBINED-INPUTS.md) starts each unassisted me
 
 The observer checks contact, command, hydraulic pressure, shaft speed, at least 99% braking slip, load above 250 N and speed above 10 km/h. A radio candidate requires 180 ms on the same front tyre above 16 m/s. The 110 ms audio hold cannot extend the measured duration. Silence, priority, damage, pit and flag rules still govern delivery. A recording suggesting an earlier brake point requires the driver to have braked earlier on a matching clean personal best and to be going slower on that reference at this location. Confirm speech intelligibility and usefulness with drivers. The timing and eligibility tests establish neither.
 
+## Turn debrief
+
+A 180 ms lock can fall between two of the 640 chart stations. The live lap now remembers the station occupied when the same front tyre reaches 72 continuous qualifying ticks, even if the renderer already collected the radio event. It keeps the plotted samples unchanged. Brief hops and alternating wheels do not add up to a lock.
+
+For the debrief to highlight a lock, the turn must lose at least 80 ms against the reference. The approach through the apex and the interval from the confirmation station to the apex must each lose at least 80 ms too. An off-track excursion takes priority. This establishes when the loss occurred to within the chart spacing. A lock alone cannot explain the whole time difference. Graphs without live confirmation retain their three-station fallback.
+
+In a dry stock GP guide lap on the 7729201e kernel, applying full brake and zero throttle for 210 ticks from tick 4222 produced 171 consecutive locked ticks on the front left, but just one sampled lock. Of the 532.5 ms lost in T1, 495 ms had accrued by the apex. The debrief now highlights the front lock instead of recommending earlier throttle. The guide resumed control after the imposed input. See `worker/test/entry-lock.test.js` for synthetic timing, reset and release checks.
+
 ## Compatibility
 
 The [driver controls survey](DRIVER-CONTROLS-AUDIT.md) identifies live brake adjustment as an open request. [FIA 2026 C11.1.4](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_19_-_2026-06-25.pdf#page=119) describes direct driver input and rear-control exceptions. The local controller profiles establish available actions across classes. They give no evidence for a particular increment or automatic change by corner. The online pedal format already assigns 0x20 and 0x40 to retirement and ABS. A future change needs explicit protocol and kernel support, signed log validation across clients and the referee, and tests of older logs and events.

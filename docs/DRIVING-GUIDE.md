@@ -191,6 +191,8 @@ For a standing start with Direct, try 60% partial throttle. Hold `Space` first a
 
 Try one corner at a time. Brake at the same marker on consecutive laps. If the front tyres lock, hold `Shift` sooner on the second run. Compare corner entry speed and the next split. Use manual gears to hold a higher gear through a slippery exit. Staying on partial power for the whole straight costs time.
 
+After a clean manual lap, the engineer can show your gear and the reference gear at the same apex. Try the other gear on a practice run and compare exit speed. Automatic or mixed shifting, a change of setup or weather, and a shift right at the apex all rule out this tip.
+
 Switching away from Pro keeps your saved values for next time. Online races, touch controls and a keyboard sharing pedals with an active wheel use the usual response.
 
 In an **online race** the mark shows the current speed reference. If you start braking at 180 km/h or more with at least 200 ms of commands queued, a sustained Pro keyboard press in manual gears can stay below that mark. Pressure tapers as the car loses downforce while the command waits. Short taps and Shift keep their usual response. You still choose when to brake and release. A short burst of braking can leave you carrying more speed into a turn.

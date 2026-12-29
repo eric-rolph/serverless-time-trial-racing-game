@@ -3749,6 +3749,10 @@ export class EngineAudio {
     rampLin(env, 0, t + 0.630, 0, 1);
   }
 
+  playVisorTear() {
+    this.events.tearOff();
+  }
+
   /**
    * Sample-accurate zero-alloc telemetry chimes scheduled strictly via ctx.currentTime offsets (zero setTimeout).
    * Supported kinds: "purple" | "green" | "slow" | "invalid" | "drs_open" | "drs_close" | "pit_limiter".
@@ -4942,19 +4946,21 @@ export class EngineAudio {
   }
 
   /**
-   * The engine speed as it is heard through a gear change. The kernel opens the clutch for 70 ms, tells of the new gear
-   * at the end and lets the clutch slip for a tenth of a second more; a racing gearbox is there at once. So the ignition
-   * goes out in the first frame in which the engine slows down under power (unless a wheel had been spinning), the note
-   * falls straight to where the next gear will hold it, and the spark comes back with that gear. Downwards the engine
-   * revs up on its own before the lower gear goes in: that is the bark of a downshift, and it needs an open throttle.
+   * The kernel reports the outgoing gear during a shift. Listen for the
+   * falling crank speed during a 70 ms upshift and the rise over the last
+   * 60 ms of a downshift. The actual gear change triggers the engagement.
    */
-  _hearShift(state, rpm, gear, throttle, dtSec, t) {
+  _hearShift(state, rpm, gear, throttle, dtSec, t, pairRpm) {
     const last = this._lastRpm;
     this._lastRpm = rpm;
     const rise = (rpm - last) / Math.max(0.2, dtSec * 60);
     const drive = (Math.abs(finite(state.speed)) * (throttle > 0.3 ? 1.03 : 1) * 9.5493) / WHEEL_M; // under power the tyres creep by 3 %
     const held = (g) => clamp(drive * this._ratios[g], 900, 8500);
     if (!(gear >= 1) || !(last > 0) || drive < 60) { this._cutting = false; this._blip = 0; return rpm; }
+    // Catching a slide or releasing the rear brakes can change RPM as
+    // quickly as a shift. When crank and selected pair still agree to
+    // one rpm, the tyres explain the change. NaN keeps the replay estimate.
+    const coupled = Math.abs(pairRpm - rpm) <= 1;
     const up = this.engine?.parameters?.get?.("upshift");
     if (this._cutting) {
       if (gear !== this._cutGear || throttle < 0.3 || rise > -40 || t - this._cutAt > 0.12) { // a wheel that finds grip again also slows the engine, for one frame
@@ -4962,13 +4968,15 @@ export class EngineAudio {
         if (gear > this._cutGear) this._gripAt = t;
         else if (up) { hold(up, t); rampLin(up, 0, t + 0.004, 0, 1); }
       }
-    } else if (gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
+    } else if (!coupled && gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
       this._cutting = true; this._cutGear = gear; this._cutAt = t;
       if (up) { hold(up, t); setParamAt(up, 1, t, 0, 1); }
     }
-    const rev = throttle < 0.3 && rise > 90 && rpm > 2500 && rpm < 1.02 * held(Math.max(1, gear - 1));
+    const rev = (!coupled || gear < this.prevGear) && throttle < 0.3 && rise > 90 &&
+      rpm > 2500 && rpm < 1.02 * held(Math.max(1, gear - 1));
     this._blip = rev ? 0.85 : this._blip > 0.05 ? this._blip * Math.exp(-dtSec / 0.02) : 0;
     if (this._cutting) return Math.max(rpm * 0.8, Math.min(rpm, held(gear + 1)));
+    if (coupled) return rpm;
     const slip = 1 - clamp((t - this._gripAt - 0.16) / 0.08); // from here on the kernel has caught up
     return this._gripAt > 0 && slip > 0 && throttle > 0.3 && rpm > held(gear) ? rpm + (held(gear) - rpm) * slip : rpm;
   }
@@ -5137,7 +5145,21 @@ export class EngineAudio {
     }
     const rpm = clamp(finite(reported, 900 + speed * 260 + throttle * 600), 900, 8500);
     const rev = clamp((rpm - 900) / 6600);
-    const turning = playbackRate <= 1.5 && !idle && !allowRevOnGrid ? this._hearShift(state, rpm, gear, throttle, dtSec, t) : rpm;
+    // Reuse the gearbox sample for shift prediction. It belongs to this
+    // physics tick, including the player's final-drive adjustment.
+    const rotors = extras?.rotors;
+    const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
+    const gIdx = (gear != null && gear >= 0 && gear < this._ratios.length) ? (gear | 0) : -1;
+    // AR-01 reverse is -9 in vehicle.c. The forward table starts in first.
+    const ratio = gIdx === 0 && this._ratios === GEAR_RATIOS ? 9 : Math.abs(this._ratios[gIdx]);
+    const gearScale = Number.isInteger(extras?.gearing) && Math.abs(extras.gearing) <= 3
+      ? 1 + .02 * extras.gearing : 1;
+    const rearOmega = rearShaft(state, rotors, detached);
+    const tracked = Number.isFinite(rearOmega) && Number.isFinite(ratio) && ratio > 0;
+    const shaftHz = tracked ? rearOmega / (2 * Math.PI) : speed / (2 * Math.PI * WHEEL_M);
+    const measuredPairHz = tracked ? shaftHz * ratio * gearScale : NaN;
+    const turning = playbackRate <= 1.5 && !idle && !allowRevOnGrid
+      ? this._hearShift(state, rpm, gear, throttle, dtSec, t, measuredPairHz * 60) : rpm;
     if (!allowRevOnGrid && gear != null && this.prevGear != null && gear !== this.prevGear && playbackRate <= 1.5) {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
@@ -5420,21 +5442,11 @@ export class EngineAudio {
       target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
     }
 
-    const rotors = extras?.rotors;
-    const detached = ((extras?.partFlags ?? sim?.partFlags?.() ?? 0) >>> 10) & 15;
     const nyqCap = Math.min(nyq, (this.ctx.sampleRate || 44100) * 0.42);
-    const gIdx = (gear != null && gear >= 0 && gear < this._ratios.length) ? (gear | 0) : -1;
     const teeth = this._teeth[gIdx >= 0 ? gIdx : this._teeth.length - 1];
     // The engine can run ahead of its clutch. Follow the selected pair
     // until the new gear engages, leaving the crank and cut independent.
-    // AR-01 reverse is -9 in vehicle.c. The forward table starts in first.
-    const ratio = gIdx === 0 && this._ratios === GEAR_RATIOS ? 9 : Math.abs(this._ratios[gIdx]);
-    const gearScale = Number.isInteger(extras?.gearing) && Math.abs(extras.gearing) <= 3
-      ? 1 + .02 * extras.gearing : 1;
-    const rearOmega = rearShaft(state, rotors, detached);
-    const tracked = Number.isFinite(rearOmega) && Number.isFinite(ratio) && ratio > 0;
-    const shaftHz = tracked ? rearOmega / (2 * Math.PI) : speed / (2 * Math.PI * WHEEL_M);
-    const pairHz = tracked ? shaftHz * ratio * gearScale : turning / 60;
+    const pairHz = tracked ? measuredPairHz : turning / 60;
     const meshHz = clamp(pairHz * teeth * pitchAll, 40, nyqCap * 0.48);
     const pinionHz = clamp(shaftHz * 36 * pitchAll, 30, nyqCap * 0.45);
     target(this.gearPitch, meshHz, t, 0.02, 0.001);

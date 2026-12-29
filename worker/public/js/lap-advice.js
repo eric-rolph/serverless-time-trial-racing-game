@@ -97,44 +97,70 @@ function ranWide(lap, ref, w) {
   return far;
 }
 
+// Match the geometric apex, not two different speed minima. A shift,
+// reverse or missing sample within one station of the apex is ambiguous.
+function heldGear(trace, i) {
+  const gear = trace.gear?.[i];
+  return gear >= 1 && gear <= 8 && trace.gear[i - 1] === gear && trace.gear[i + 1] === gear ? gear : 0;
+}
+
+// A change in setup, weather or assistance can explain the choice.
+export function matchedGearReference(manualLap, setup, wet, reference) {
+  const other = reference?.setup ?? STOCK;
+  return !!(manualLap && reference?.graph && !reference.limits && !!reference.wet === !!wet &&
+    other.wing === setup.wing && other.gearing === setup.gearing && other.bias === setup.bias);
+}
+
 /** Everything that can be said about each turn, compared with a reference trace. */
 export function turnFacts(lap, reference, guide) {
   if (!lap?.tick || !reference?.tick || !guide?.turns?.length) return [];
   const bins = lap.tick.length - 1;
   return turnWindows(guide, bins).map((w) => {
-    const lossSec = seconds(lap, w.from, w.to) - seconds(reference, w.from, w.to);
+    // Subtract before converting to seconds so an exact 32-tick loss
+    // can't round down below the 80 ms quiet threshold.
+    const lostTicks = (from, to) => lap.tick[to] - lap.tick[from] - (reference.tick[to] - reference.tick[from]);
+    const lossSec = lostTicks(w.from, w.to) / TICK_RATE;
     const mine = slowest(lap.speed, w.entry, w.exit), theirs = slowest(reference.speed, w.entry, w.exit);
     const lead = Math.max(w.from, w.entry - Math.round(bins * 0.16));
     const a = brakeOnset(lap.brake, lead, w.apex), b = brakeOnset(reference.brake, lead, w.apex);
     const metres = (i) => stationMetres(guide, i / bins);
     const onA = throttleOn(lap, mine, w.to), onB = throttleOn(reference, theirs, w.to);
-    let lockBins = 0;
-    if (lap.lockupMask) {
-      for (let i = lead; i <= w.apex; i++) if (lap.lockupMask[i] & 3) lockBins++;
+    let lockBins = 0, lockedAt = -1;
+    for (let i = lead; i <= w.apex; i++) {
+      if (lap.lockupMask?.[i] & 3) lockBins++;
+      if (lockedAt < 0 && lap.frontLocks?.[i]) lockedAt = i;
     }
-    const apexGear = lap.gear?.[mine] ?? 0, refGear = reference.gear?.[theirs] ?? 0;
+    // Check both the entire approach and the stretch from the lock's
+    // station to the apex. Losses before braking or on exit alone don't
+    // implicate a lock. Older graphs only have sampled wheel masks.
+    const entryLock = lap.frontLocks
+      ? lockedAt >= 0 && Math.min(lostTicks(w.from, w.apex), lostTicks(lockedAt, w.apex)) >= QUIET_SEC * TICK_RATE
+      : lockBins >= 3;
+    const apexGear = heldGear(lap, w.apex), refGear = heldGear(reference, w.apex);
     return {
       ...w, lossSec,
-      straightSec: seconds(lap, w.exit, w.to) - seconds(reference, w.exit, w.to),
+      straightSec: lostTicks(w.exit, w.to) / TICK_RATE,
       brakeM: a >= 0 && b >= 0 ? metres(a) - metres(b) : null,
       apexKmh: (lap.speed[mine] - reference.speed[theirs]) * 3.6,
       throttleSec: onA >= 0 && onB >= 0 && !reference.planned
         ? seconds(lap, mine, onA) - seconds(reference, theirs, onB) : null,
       wideM: ranWide(lap, reference, w),
       coastSec: reference.planned ? 0 : coasting(lap, lead, w.apex) - coasting(reference, lead, w.apex),
-      lockBins,
+      lockBins, entryLock,
+      gear: apexGear, refGear,
       apexGear: apexGear > 0 && refGear > 0 ? apexGear - refGear : 0,
     };
   });
 }
 
-function reason(f, offTrack, bins, history) {
+function reason(f, offTrack, bins, history, compareGears) {
   if (offTrack?.some((p) => p * bins >= f.from && p * bins <= f.to)) return "offTrack";
-  if (f.lockBins >= 3) return "lockedBrakes";
+  if (f.entryLock) return "lockedBrakes";
   if (f.brakeM !== null && f.brakeM < -LIMIT.earlyM) return "brakedEarly";
   if (f.brakeM !== null && f.brakeM > LIMIT.lateM && f.wideM !== null && f.wideM > LIMIT.wideM) return "lateAndWide";
   if (f.throttleSec !== null && f.throttleSec > LIMIT.throttleSec && f.apexKmh > -2 * LIMIT.apexKmh) return "lateThrottle";
-  if (f.apexGear !== 0 && Math.abs(f.apexGear) >= 1 && f.straightSec > 0.08 && !f.planned) return "wrongGear";
+  if (compareGears && Math.abs(f.apexGear) === 1 && Math.abs(f.apexKmh) <= LIMIT.apexKmh &&
+      f.straightSec > QUIET_SEC) return "wrongGear";
   if (f.apexKmh < -LIMIT.apexKmh) return "slowApex";
   if (f.coastSec > LIMIT.coastSec) return "coasted";
   if (f.straightSec > 0.6 * f.lossSec) return "straight";
@@ -156,11 +182,14 @@ const WORDS = {
     return [slower >= 1 ? `You were ${slower} ${mph ? "mph" : "km/h"} slower at the apex.` : "You could carry more speed through it.", "Come off the brake sooner."];
   },
   lateThrottle: (f) => [`You were ${f.throttleSec.toFixed(1)} s late on the throttle.`, "Accelerate as soon as the car points out of the turn."],
-  straight: () => ["You lost it on the straight after it.", "Get on full throttle early and stay on it."],
+  straight: (f) => f.straightSec > 0.6 * f.lossSec
+    ? ["The gap grew after the exit.", "Compare exit speed and throttle on the lap graph."]
+    : ["The gap opened before the exit.", "Compare your entry and apex speeds on the lap graph."],
   offTrack: () => ["You left the track there.", "Slow down more before you turn in."],
   inconsistent: (f, mph, range) => [`Your times there vary by ${range.toFixed(1)} s.`, "Brake at the same place every lap."],
   lockedBrakes: () => ["You locked a front tyre on entry.", "Ease off the brake pedal as speed drops and downforce falls."],
-  wrongGear: (f) => [f.apexGear > 0 ? "You carried a gear too high through the apex." : "You dropped a gear too low at the apex.", f.apexGear > 0 ? "Downshift one more gear for stronger exit pull." : "Hold one higher gear to keep the rear settled on exit."],
+  wrongGear: (f) => [`You used gear ${f.gear} at the apex. The reference used ${f.refGear}.`,
+    `Try one gear ${f.apexGear > 0 ? "lower" : "higher"} in practice and compare exit speed.`],
 };
 
 /** Time per turn in seconds, to keep for the "inconsistent" rule. */
@@ -172,7 +201,7 @@ export const turnTimes = (lap, guide) => turnWindows(guide, lap.tick.length - 1)
  * @returns {{turn:number|null, index:number, rule:string, lossSec:number, text:string, tip:string,
  *   worst:{turn:number,index:number,rule:string,lossSec:number,text:string,tip:string}[]}|null} the three worst turns, each with its reason
  */
-export function adviceFor({ lap, reference, guide, offTrack = null, history = null, unit = "km/h", than = "" } = {}) {
+export function adviceFor({ lap, reference, guide, offTrack = null, history = null, unit = "km/h", than = "", compareGears = true } = {}) {
   const facts = turnFacts(lap, reference, guide);
   if (!facts.length) return null;
   const worst = facts.filter((f) => f.lossSec >= QUIET_SEC).sort((a, b) => b.lossSec - a.lossSec);
@@ -182,7 +211,7 @@ export function adviceFor({ lap, reference, guide, offTrack = null, history = nu
       text: best.lossSec <= -QUIET_SEC ? `Clean lap. Your best turn was T${best.number}, ${(-best.lossSec).toFixed(2)} s faster${than ? ` than ${than}` : ""}.` : "Clean lap. No turn cost you time." };
   }
   const three = worst.slice(0, 3).map((f) => {
-    const rule = reason(f, offTrack, lap.tick.length - 1, history), [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
+    const rule = reason(f, offTrack, lap.tick.length - 1, history, compareGears && !reference.planned), [why, tip] = WORDS[rule](f, unit === "mph", spread(history, f.index));
     return { turn: f.number, index: f.index, rule, lossSec: f.lossSec, tip, text: `T${f.number}${guide.turns[f.index]?.name ? ` (${guide.turns[f.index].name})` : ""} cost you ${f.lossSec.toFixed(2)} s. ${why}` };
   });
   return { ...three[0], worst: three };
@@ -194,7 +223,7 @@ export function adviceFor({ lap, reference, guide, offTrack = null, history = nu
  */
 export function plannedReference(track, guide, wet = false, bins = 640) {
   const { lateral, braking } = guidePace(wet);
-  const limit = speedPlan(track, lateral, braking), n = track.S, d = guide.distance;
+  const limit = speedPlan(track, lateral, braking, wet), n = track.S, d = guide.distance;
   const v = new Float64Array(n + 1), t = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) {
     const ds = d[i + 1] - d[i], push = Math.max(0.4, accelAt(v[i]) * (wet ? 0.85 : 0.96));

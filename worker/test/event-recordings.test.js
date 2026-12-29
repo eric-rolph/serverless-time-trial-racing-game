@@ -29,7 +29,7 @@ function fixture(compact = false) {
   const a = {
     ctx, audible: true, scene: "drive", _lastCam: "cockpit", _damageEngine: 0, _damageRadiator: 0,
     _damageScrape: 0, _marbleLevel: 0, _pose: { set: true, x: 0, y: 0, z: 0, rx: 1, ry: 0, rz: 0 },
-    trackside: { unlocked: true, places: [{}] }, mix: { master: 1, gears: 1, tires: 1, crowd: 1, engineer: 1 },
+    trackside: { unlocked: true, places: [{}] }, mix: { master: 1, gears: 1, tires: 1, road: 1, crowd: 1, engineer: 1 },
     channels: { gears: node(), exhaust: node(), tires: node(), road: node() },
     impactBus: node(), radioGate: node(), radioOut: node(), impactGate: node(), brakeHeat: [.3, .3, .3, .3],
   };
@@ -58,8 +58,8 @@ it("reconciles every race slice by ID, bank and sample interval", () => {
     expect(EVENTS[row.raceBank].clips[row.id]).toEqual([row.raceStart, row.raceFrames]);
     ids.add(row.id);
   }
-  expect(ids.size).toBe(310);
-  expect(rows.filter(r => r.route)).toHaveLength(611);
+  expect(ids.size).toBe(312);
+  expect(rows.filter(r => r.route)).toHaveLength(613);
   // Four new wet contacts postdate the original 1,257-item library.
   for (let i = 1; i <= 4; i++) ids.add("x_wetlock_" + i);
   expect(ids).toEqual(new Set(Object.values(EVENTS).flatMap(bank => Object.keys(bank.clips))));
@@ -80,6 +80,7 @@ it("reaches every edit from distinct driving, damage, signal and spectator event
       advance();
       e.signal(kind);
     }
+    advance(); e.tearOff();
     advance(); e.shift(0, 1, 1, 7800);
     advance(); e.shift(2, 3, 1, 8800);
     advance(); e.shift(4, 3, .1, 8000);
@@ -129,7 +130,7 @@ it("reaches every edit from distinct driving, damage, signal and spectator event
   }
   const missing = [...e.banks.cuts.keys()].filter(id => !seen.has(id));
   expect(missing).toEqual([]);
-  expect(seen.size).toBe(314);
+  expect(seen.size).toBe(316);
 });
 
 it("holds playback until consent, respects memory and never replays a cold event", async () => {
@@ -340,4 +341,46 @@ it("reserves the lock accent for slip even during a hot, hard wet stop", async (
     e.motion(ctx.currentTime, 35, 3, 0, .95, false, false);
   }
   expect([...seen]).toEqual(["s_press_1", "s_pad_1", "s_bitesqueal_1"]);
+});
+
+it("ties the two film pulls to an active cockpit, available audio and the road mix", async () => {
+  const { a, e, files, warm, seen, advance } = fixture(true);
+  a.mix.gears = a.mix.exhaust = 0;
+  e.tearOff();
+  await warm();
+  expect(files).toContain("/events/drive.mp3");
+  // No late playback for a missed pull. Do not advance the rotation
+  // on mute, external camera, grid, pause, replay or serious incident.
+  for (const change of [{ muted: true }, { _lastCam: "chase" }, { _lastCam: "tv" },
+    { scene: "grid" }, { scene: "pause" }, { scene: "replay" }, { score: "incident" }, { still: true }]) {
+    const key = Object.keys(change)[0], old = a[key];
+    Object.assign(a, change);
+    e.tearOff();
+    a[key] = old;
+  }
+  a.mix.road = 0;
+  e.tearOff();
+  expect(seen.size).toBe(0);
+  a.mix.road = 1;
+  e.tearOff();
+  e.tearOff();
+  expect([...seen]).toEqual(["s_tearoff_1"]);
+  expect(e.voices).toHaveLength(1);
+  const v = e.voices[0];
+  expect(v.cut.frequency.value).toBeGreaterThan(4700);
+  advance(.21);
+  e.tearOff();
+  expect([...seen]).toEqual(["s_tearoff_1"]);
+  advance(.02);
+  a._lastCam = "helmet";
+  e.tearOff();
+  expect([...seen]).toEqual(["s_tearoff_1", "s_tearoff_3"]);
+  expect(e.voices[0].id).toBe("s_tearoff_3");
+  for (const id of seen) expect(EVENTS.drive.clips[id][1]).toBe(9120);
+  for (const [wet, id] of [[.7, 1], [.9, 1], [0, 1], [0, 3]]) {
+    advance(.3);
+    a._wet = wet;
+    e.tearOff();
+    expect(e.voices[0].id).toBe("s_tearoff_" + id);
+  }
 });
