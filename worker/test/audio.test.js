@@ -936,6 +936,39 @@ describe("Grip at each contact patch", () => {
     sound.update(state, gas, sim, 16, false, false, brake, camera, wet, null, 1, null, 0, null, extras);
     return Array.from(sound._cornerBite);
   }
+  it("routes a single measured lock onset after filtering unsupported corners in driver order", () => {
+    sound.setScene("drive");
+    sound.events.primed = true;
+    const hits = vi.spyOn(sound.events, "hit").mockImplementation(() => {});
+    for (const w of state.wheels) w.slipRatio = -.96;
+    // Input order is FR, FL, RR, RL. The FL spring still has load over a crest.
+    state.wheels[2].detached = true;
+    state.wheels[3].contact = false;
+    frame({ rotors: { tick: state.tick + 7, loaded: [1, 0, 1, 1], pressure: .7 } });
+    expect([...sound._cornerLocks]).toEqual([0, 1, 0, 0]);
+    expect(hits.mock.calls.filter(h => h[0] === "lockchirp").map(h => h[3])).toEqual([.68]);
+  });
+
+  it("keeps a handbrake lock on the rear axle even with no service brake pressure", () => {
+    sound.setScene("drive");
+    sound.events.primed = true;
+    const hits = vi.spyOn(sound.events, "hit").mockImplementation(() => {});
+    for (const w of state.wheels) w.slipRatio = -.96;
+    frame({ handbrake: true, rotors: { pressure: 0 }, tireLoad: [1850, 1850, 0, 2100] });
+    expect(hits.mock.calls.filter(h => h[0] === "lockchirp").map(h => h[3])).toEqual([-.51]);
+    expect([...sound._cornerLocks]).toEqual([1, 1, 1, 0]); // raw RR has zero load
+  });
+
+  it("combines equal simultaneous lock attacks in the same update without merging slip telemetry", () => {
+    sound.setScene("drive");
+    sound.events.primed = true;
+    const hits = vi.spyOn(sound.events, "hit").mockImplementation(() => {});
+    state.wheels[0].slipRatio = state.wheels[3].slipRatio = -.96;
+    frame({ wet: .8 });
+    expect(hits.mock.calls.filter(h => h[0] === "lockchirp").map(h => h[3])).toEqual([0]);
+    expect([...sound._cornerLocks]).toEqual([0, 1, 1, 0]);
+  });
+
   it.each([0, 1, 2, 3])("routes corner %i from either axle order before any full lock", c => {
     for (const reverse of [true, false]) {
       const index = reverse ? c ^ 1 : c;

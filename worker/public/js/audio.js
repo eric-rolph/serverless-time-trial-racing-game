@@ -5586,7 +5586,7 @@ export class EngineAudio {
       const stretch = fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84));
       const brakeBite = stretch * (1 - .86 * pressure);
       const lateral = Math.abs(lat);
-      this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle);
+      this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle, extras?.handbrake);
       const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(lateral, 1, 1.45));
       const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .29));
@@ -5604,6 +5604,7 @@ export class EngineAudio {
       else rearPeak = Math.max(rearPeak, cornerSlips[c]);
     }
 
+    this.events.playWheelAttacks();
     this.events.motion(t, speed, gear, throttle, line, idle, broken);
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).

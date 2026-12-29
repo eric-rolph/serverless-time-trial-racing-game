@@ -16,6 +16,7 @@ const ROLL = {
   kerb:   { id: "l_kerb_b",    level: .78, hz: 2100, highpass: 87 },
   wet:    { id: "l_rain_a",    level: .40, hz: 6100 },
   mud:    { id: "l_mud_b",     level: .32, hz: 3200 },
+  asphalt: { id: "l_roadmid_b", level: .19, hz: 1800, highpass: 135 },
 };
 const SOD = ["s_sod_1","s_sod_2"], GRIT = ["s_gravelhit_1","s_gravelhit_3","s_gravelhit_2"];
 const DUST = ["s_ground_1"], KERB = ["s_kerbin_1","s_kerbin_3"], DROP = ["s_kerbout_2"];
@@ -62,11 +63,13 @@ class Wheel {
   roll(layer, key, owner, t, level, rate, tone) {
     const def = ROLL[key];
     let voice = this[layer];
-    if (voice && (voice.id !== def?.id || level < .0001)) {
+    // Let a warning mute the road grain without restarting all four
+    // playheads when the driver releases the brake.
+    if (voice && (voice.id !== def?.id || (level < .0001 && key !== "asphalt"))) {
       voice.stop(t, .012);
       this[layer] = voice = null;
     }
-    if (!def || level < .0001) return false;
+    if (!def || (!voice && level < .0001)) return false;
     if (!voice) {
       const cut = owner.banks.clip(def.id);
       if (!cut) return false;
@@ -74,13 +77,13 @@ class Wheel {
       // at the same audible accent.
       // A rib can leave the recording's useful pitch range several
       // times per pass. Do not move the rain playhead or the next stone.
-      const take = key === "kerb" ? ++this.kerbCount : ++this.count;
+      const take = key === "asphalt" ? 0 : key === "kerb" ? ++this.kerbCount : ++this.count;
       const offset = ((.31 * this.c + .618 * take) % 1) * cut.duration;
       const a = owner.audio;
       this[layer] = voice = new FieldVoice(a.ctx, a.channels.road, cut,
         { loop: true, rate, offset, highpass: def.highpass ?? 45 });
     }
-    voice.place(t, level * def.level, owner.width * PAN[this.c], def.hz * tone, rate, .021);
+    voice.place(t, level * def.level, owner.width * PAN[this.c], def.hz * tone, rate, level ? .021 : .006);
     return true;
   }
 }
@@ -155,7 +158,11 @@ export class SurfaceRecordings {
       const device = globalThis.navigator;
       const compact = this.options?.compact ?? (device?.deviceMemory <= 2 || device?.connection?.saveData);
       const limit = (compact ? 12 : 20) * 1024 * 1024;
-      this.banks = new RecordingBanks(ctx, "/surfaces/", SURFACES, { ...this.options, limit, parallel: 1 });
+      // A dry start can turn wet. Water can reclaim the optional asphalt
+      // allocation without evicting a kerb or verge bank.
+      const pinned = Object.keys(SURFACES).filter(k => k !== "asphalt");
+      this.banks = new RecordingBanks(ctx, "/surfaces/", SURFACES, { ...this.options, pinned, limit, parallel: 1 });
+      this.asphaltBytes = Math.ceil((SURFACES.asphalt.frames/48000 + .005) * ctx.sampleRate) * 8;
       this.free = limit;
       this.allowed = [];
       this.warmAt = this.rain = -1;
@@ -164,8 +171,8 @@ export class SurfaceRecordings {
     if (rain !== this.rain) {
       this.rain = rain;
       const town = this.map?.paveAt, desert = this.map?.desert;
-      // Never fill the cache by evicting a bank needed on the next bend,
-      // even at 96 kHz. A missing layer leaves its procedural voice intact.
+      // Reserve the core banks first, even at 96 kHz. A missing layer
+      // leaves its procedural voice intact.
       for (const key of ["edge", rain && "wet", town && "paving", desert ? "sand" : "grass",
         this.hasGravel && "gravel", "kerb", rain && !desert && "mud"]) {
         if (!key || this.allowed.includes(key)) continue;
@@ -180,8 +187,10 @@ export class SurfaceRecordings {
     for (const key of this.allowed) {
       if (this.banks.cache.has(key) || this.banks.retry.get(key) > t) continue;
       this.banks.warm(key);
-      break;
+      return;
     }
+    if (!rain && this.map && this.asphaltBytes <= this.free && !this.banks.cache.has("asphalt"))
+      this.banks.warm("asphalt");
   }
 
   shot(w, ids, t, amount, rate, hz) {
@@ -231,12 +240,15 @@ export class SurfaceRecordings {
     this.tick = state.tick;
     this.width = a._lastCam === "tv" ? .12 : inside(a._lastCam) ? 1 : .84;
     const cockpit = inside(a._lastCam);
-    let warning = 0;
+    let warning = 0, crossing = 0;
     for (let c = 0; c < 4; c++) {
+      crossing = Math.max(crossing, this.off[c], a._kerbHit[c], this.kerb[c]);
       warning = Math.max(warning, a._cornerBite[c]*3, a._cornerPreLocks[c]*3, a._cornerLocks[c]*3,
         (a._cornerSlips[c]-.75)*1.8);
     }
     const priority = (1 - .57 * clamp(warning)) * (a._nearRival < 14 ? .77 : 1) * (a._radioDuckActive ? .7 : 1);
+    const asphalt = wet <= .02 && speed > 2 && this.map?.station >= 0 && this.banks.cache.has("asphalt");
+    const roadGain = priority * (1 - .8 * crossing);
     this.soil.fill(1);
     this.spray.fill(0);
     for (const w of this.wheels) {
@@ -281,7 +293,18 @@ export class SurfaceRecordings {
       // the cut on grass follows each loaded wheel pushing through stalks.
       const ripple = material === "grass" ? .92 + .62*shake : .96 + .27*shake;
       const brush = material === "grass" ? .75 + .41*shake + .35*slip + .2*pace : 1;
-      const rolling = w.roll("solid", material, this, t, level * cover * ripple, solidRate, tone * brush);
+      // Only the mapped, turning contact gets an asphalt texture. Do not
+      // count it as a verge transition or let it subtract from loose soil.
+      let rolling = false;
+      if (asphalt && tyre.pos && !kerb && !this.kerb[c] && !off) {
+        const clear = 1 - clamp(Math.max(warning * 1.5, this.pickup[c], this.map.rubber[idx]));
+        const roll = Math.min(speed,tread), run = clamp(roll/52);
+        const grain = Math.sqrt(load) * clamp((roll-2)/7) * (.35 + .8*run + .38*Math.sqrt(shake));
+        w.roll("solid", "asphalt", this, t, grain * roadGain * clear,
+          clamp((.69 + .58*run) * RATE[c] * pitch, .34, 1.85), tone);
+      } else {
+        rolling = w.roll("solid", material, this, t, level * cover * ripple, solidRate, tone * brush);
+      }
       if (rolling && material !== "kerb") {
         // Only trim this wheel's share of the existing stereo bed. Its
         // neighbour may be on a material that has not loaded yet.

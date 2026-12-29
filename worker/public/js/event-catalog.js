@@ -54,7 +54,7 @@ export const EVENTS = {
     s_frontaero_3: [349344, 6000],
     s_frontaero_4: [356880, 6000],
   } },
-  rotors: { bytes: 218952, frames: 433536, clips: {
+  rotors: { bytes: 155136, frames: 462720, channels: 1, clips: {
     s_press_1: [1536, 3744],
     s_press_2: [6816, 3744],
     s_press_3: [12096, 3744],
@@ -115,6 +115,10 @@ export const EVENTS = {
     s_bottom_2: [407328, 7200],
     s_bottom_3: [416064, 7200],
     s_bottom_4: [424800, 7200],
+    x_wetlock_1: [433536, 5760],
+    x_wetlock_2: [440832, 5760],
+    x_wetlock_3: [448128, 5760],
+    x_wetlock_4: [455424, 5760],
   } },
   damage: { bytes: 377472, frames: 698304, clips: {
     s_hub_1: [1536, 11280],

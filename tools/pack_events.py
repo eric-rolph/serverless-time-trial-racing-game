@@ -1,6 +1,7 @@
 """Cut short event transients from the prepared 48 kHz audition banks.
-Run from the repo with python tools/pack_events.py. No master files needed.
+Run with python tools/pack_events.py. Uses the preview banks and tools/foley.
 """
+import argparse
 import json
 from pathlib import Path
 
@@ -52,7 +53,40 @@ def trim(samples, ms):
     return out
 
 
-def pack():
+# Windows in the reviewed mono recordings, in milliseconds. Do the edit once
+# offline. One point source goes to the wheel panner, even under heavy braking.
+def foley(source, starts, frames=5760):
+    data, rate = sf.read(Path(__file__).parent / "foley" / f"{source}.flac")
+    if rate != RATE or data.ndim != 1:
+        raise ValueError(source)
+    for ms in starts:
+        x = data[ms*48:ms*48+frames, None].copy()
+        if len(x) != frames or mono_rms(x) < .005:
+            raise ValueError(f"Bad cut {source} at {ms} ms")
+        x[:240] *= np.sin(np.linspace(0, np.pi/2, 240)[:, None]) ** 2
+        x[-1728:] *= np.cos(np.linspace(0, np.pi/2, 1728)[:, None]) ** 2
+        yield x / mono_rms(x)
+
+
+def blend(attack, texture, amount):
+    x = attack + amount * texture / mono_rms(texture)
+    return x * min(.11 / mono_rms(x), .68 / np.max(abs(x)))
+
+
+def wheel_edits():
+    # Ordinary pressure gets a restrained carbon rasp. Keep a little of
+    # each pad's grain, more for hot rotors. Reserve rubber for actual locks.
+    for family, source, starts, texture in [
+        ("brakegrit", "carbon", (40, 272, 136, 367), .14),
+        ("bitesqueal", "carbon", (228, 72, 321, 184), .28),
+        ("lockchirp", "slick", (19, 312, 121, 433), .32),
+    ]:
+        for i, attack in enumerate(foley(source, starts), 1):
+            yield f"s_{family}_{i}", (attack, texture)
+
+
+def pack(*, rotors_only=False):
+    edits = dict(wheel_edits())
     library = PUBLIC / "listen"
     rows = json.loads((library / "catalog.json").read_text(encoding="utf8"))
     destination = PUBLIC / "events"
@@ -73,18 +107,46 @@ def pack():
                         raise ValueError(row["id"])
                     at = row["start"]
                     take = trim(data[at:at+row["frames"]], ms)
+                    if row["id"] in edits:
+                        attack, texture = edits.pop(row["id"])
+                        take = blend(attack, take, texture)
                     times[row["id"]] = (offset, len(take))
                     chunks.extend([take, pad])
                     offset += len(take) + GAP
+        mono = name == "rotors"
+        if mono:
+            # Append outside the original library so its offsets remain stable.
+            wet = foley("water", (100, 295, 173, 387))
+            rubber = foley("slick", (21, 135, 327, 408))
+            for i, (spray, grab) in enumerate(zip(wet, rubber), 1):
+                take = blend(spray, grab, .38)
+                times[f"x_wetlock_{i}"] = (offset, len(take))
+                chunks.extend([take, pad])
+                offset += len(take) + GAP
+            chunks = [x.mean(axis=1, keepdims=True) for x in chunks]
         frames = np.concatenate(chunks)
-        buf = encode(frames, times)
-        (destination / f"{name}.mp3").write_bytes(buf)
-        result.append(f"  {name}: {{ bytes: {len(buf)}, frames: {offset}, clips: {{")
+        path = destination / f"{name}.mp3"
+        if rotors_only and not mono:
+            # Preserve the existing encodes and require their frame tables to match.
+            existing = (PUBLIC / "js/event-catalog.js").read_text(encoding="utf8")
+            buf = path.read_bytes()
+            table = "\n".join(f"    {key}: [{a}, {b}]," for key, (a, b) in times.items())
+            if f"  {name}: {{ bytes: {len(buf)}, frames: {offset}, clips: {{\n{table}\n  }} }}" not in existing:
+                raise ValueError(f"Unexpected table for {name}")
+        else:
+            buf = encode(frames, times, bitrate="128k" if mono else "192k")
+            path.write_bytes(buf)
+        channels = "channels: 1, " if mono else ""
+        result.append(f"  {name}: {{ bytes: {len(buf)}, frames: {offset}, {channels}clips: {{")
         result.extend(f"    {key}: [{a}, {b}]," for key, (a, b) in times.items())
         result.append("  } },")
-        print(name, len(times), len(buf), offset*8)
+        print(name, len(times), len(buf), frames.size * 4)
+    if edits:
+        raise ValueError(f"Missing shots: {sorted(edits)}")
     (PUBLIC / "js/event-catalog.js").write_text("\n".join(result + ["};", ""]), encoding="utf8", newline="\n")
 
 
 if __name__ == "__main__":
-    pack()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rotors-only", action="store_true", help="Preserve the other five published banks")
+    pack(rotors_only=parser.parse_args().rotors_only)

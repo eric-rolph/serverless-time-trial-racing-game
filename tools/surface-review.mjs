@@ -81,7 +81,7 @@ async function review({ cases, circuits, fallback }) {
   const { SURFACES } = await import("/js/surface-catalog.js");
   const clips = new Set(Object.values(SURFACES).flatMap(b=>Object.keys(b.clips)));
   const hz = fallback ? 44100 : 48000, step = hz/50;
-  const ctx = new OfflineAudioContext(6, cases.reduce((n,c)=>n+c.rows.length*step,0),hz);
+  const ctx = new OfflineAudioContext(8, cases.reduce((n,c)=>n+c.rows.length*step,0),hz);
   let now = 0, at = 0, current;
   Object.defineProperties(ctx,{ currentTime:{get:()=>now},state:{value:"running"} });
   if (fallback) Object.defineProperty(ctx,"audioWorklet",{value:null});
@@ -94,10 +94,10 @@ async function review({ cases, circuits, fallback }) {
   if (!!a.engine===fallback) throw Error("Unexpected audio path");
   a.trackside.unlocked = true;
   g.options = {compact:false};
-  const master = ctx.createChannelMerger(6), recordings = ctx.createGain();
+  const master = ctx.createChannelMerger(8), recordings = ctx.createGain(), asphalt = ctx.createGain();
   master.connect(ctx.destination);
   a.masterOut.disconnect(ctx.destination);
-  [a.masterOut,recordings,a.channels.road].forEach((node,i)=>{
+  [a.masterOut,recordings,a.channels.road,asphalt].forEach((node,i)=>{
     const split = ctx.createChannelSplitter(2);
     node.connect(split);
     split.connect(master,0,i*2);
@@ -106,7 +106,7 @@ async function review({ cases, circuits, fallback }) {
   const place = FieldVoice.prototype.place;
   FieldVoice.prototype.place = function(t,...args) {
     if (this.first==null && clips.has(this.id)) {
-      (this.pan ?? this.cut).connect(recordings);
+      (this.pan ?? this.cut).connect(this.id === "l_roadmid_b" ? asphalt : recordings);
       current.played.push(this.id);
     }
     return place.call(this,t,...args);
@@ -155,6 +155,7 @@ async function review({ cases, circuits, fallback }) {
     const {start,end} = c;
     c.mix = stats(0,start,end);
     c.layer = [2,3].map(ch=>stats(ch,start,end).rms);
+    c.dry = [6,7].map(ch=>stats(ch,start,end).rms);
     c.tail = Math.max(...[2,3].map(ch=>stats(ch,end-step*10,end).rms));
     c.road = Math.max(...[4,5].map(ch=>stats(ch,start+step*20,end).rms));
   }
@@ -163,10 +164,12 @@ async function review({ cases, circuits, fallback }) {
 
 const server = createServer(async (req,res)=>{
   if (req.url==="/") return res.writeHead(200,{"content-type":"text/html"}).end("<title>Road audio</title>");
-  if (!/^\/(js\/[\w-]+\.js|vendor\/[\w.-]+\.js|surfaces\/\w+\.mp3)$/.test(req.url)) return res.writeHead(204).end();
+  if (req.url !== "/data/rivals.json" && !/^\/(js\/[\w-]+\.js|vendor\/[\w.-]+\.js|surfaces\/\w+\.mp3)$/.test(req.url))
+    return res.writeHead(204).end();
   try {
     const data = await readFile(new URL(req.url.slice(1),root));
-    res.writeHead(200,{"content-type":req.url.endsWith(".js")?"text/javascript":"audio/mpeg"}).end(data);
+    const type = req.url.endsWith(".json") ? "application/json" : req.url.endsWith(".js") ? "text/javascript" : "audio/mpeg";
+    res.writeHead(200,{"content-type":type}).end(data);
   } catch { res.writeHead(404).end(); }
 });
 const browser = await chromium.launch({ channel:"chrome",args:[
@@ -181,16 +184,21 @@ try {
   const fallback = process.argv.includes("--fallback");
   const result = await page.evaluate(review,{cases,circuits,fallback});
   assert.deepEqual(errors,[]);
-  console.table(result.map(({id,layer,tail,road,mix,crossed,played})=>({
-    id,left:layer[0],right:layer[1],tail,road,mix:mix.rms,patches:crossed.join("/"),starts:played.length,
+  console.table(result.map(({id,layer,dry,tail,road,mix,crossed,played})=>({
+    id,left:layer[0],right:layer[1],dry:dry.join("/"),tail,road,mix:mix.rms,patches:crossed.join("/"),starts:played.length,
   })));
   for (const c of result) {
     assert.ok(c.mix.rms>-54 && c.mix.peak<.89,c.id);
+    if (c.wet || c.id==="pit" || c.id==="replay") assert.ok(!c.played.includes("l_roadmid_b"),c.id);
+    if (c.id==="middle") {
+      assert.deepEqual(c.played,Array(4).fill("l_roadmid_b"));
+      assert.ok(c.dry.every(db=>db>-48 && db<-30) && Math.abs(c.dry[0]-c.dry[1])<1);
+    }
     if (c.wet) {
       assert.ok(c.played.some(id=>id.startsWith("pool_")));
       assert.ok(c.layer.every(db=>db>-52));
     } else if (c.id==="middle" || c.id==="margin" || c.id==="pit") {
-      assert.deepEqual(c.played,[]);
+      assert.deepEqual(c.played.filter(id=>id!=="l_roadmid_b"),[]);
       if (c.id!=="pit") assert.ok(c.road<result[0].road+2);
       assert.deepEqual(c.crossed,[0,0]);
     } else {

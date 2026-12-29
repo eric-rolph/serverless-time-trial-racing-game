@@ -35,6 +35,8 @@ for (const bank of Object.values(EVENTS)) {
 const order = ["signals", "drive", "rotors", "damage", "objects", "stands"];
 const wait = [0, .25, .55, 1.4, 2.3, 3.2];
 const pan = [-.68, .68, -.51, .51];
+// If the voice budget is tight, give a new lock priority over a recovery.
+const wheelSounds = ["lockchirp", "spinstart", "turnchirp", "slidesnap", "recover"];
 
 export class EventRecordings {
   constructor(audio, options = {}) {
@@ -42,6 +44,8 @@ export class EventRecordings {
     this.options = options;
     this.voices = [];
     this.sliding = new Uint8Array(4);
+    this.wheelShots = new Array(4);
+    this.wheelStrength = new Float64Array(4);
     this.next = new Map();
     this.after = new Map();
     this.retry = new Map();
@@ -60,6 +64,7 @@ export class EventRecordings {
     this.voices.length = 0;
     this.after.clear();
     this.sliding.fill(0);
+    this.wheelShots.fill("");
     this.primed = this.braking = this.heavy = this.marble = this.failed = false;
     this.coast = this.cool = 0;
     if (!cancelLoads) return;
@@ -141,7 +146,10 @@ export class EventRecordings {
     const list = this.voices;
     for (let i = list.length - 1; i >= 0; i--) if (!list[i].on) list.splice(i, 1);
     if (list.length >= (a.quality || this.compact ? 3 : 5)) return;
-    const clip = this.pick(name, tier);
+    // Water changes the rubber contact, not the cooldown or stereo position.
+    // Keep a single lock slot across the wet/dry crossover.
+    const family = name === "lockchirp" && a._wet > .35 ? "wetlock" : name;
+    const clip = this.pick(family, tier);
     if (!clip) return;
     const driver = inside(a._lastCam);
     // Keep the first grip warning clear of coincident gear changes or shift cuts.
@@ -153,7 +161,7 @@ export class EventRecordings {
     }
     const voice = new FieldVoice(a.ctx, bus, clip, { delay, highpass: 65 });
     voice.place(t, level * trim, clamp(Number.isFinite(p) ? p : 0, -.95, .95),
-      driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
+      name === "release" ? 2400 : driver && bus !== a.radioOut ? 4700 : 8200, 1, .001);
     list.push(voice);
     this.after.set(name, t + gap);
   }
@@ -184,22 +192,49 @@ export class EventRecordings {
 
   // Use the same loaded FL/FR/RL/RR samples as the continuous tyre worklet.
   // Ignore initial state, free wheels, ordinary onset and changes within a skid.
-  wheel(i, loaded, lock, lateral, ratio, speed, brake, throttle) {
+  wheel(i, loaded, lock, lateral, ratio, speed, brake, throttle, handbrake = false) {
     if (!this.primed || !loaded || speed < 3) { this.sliding[i] = 0; return; }
-    const ch = this.audio.channels;
     if (this.sliding[i]) {
       if (lock < .08 && lateral < .72 && Math.abs(ratio) < .085) {
         this.sliding[i] = 0;
-        if (speed > 6) this.hit("recover", ch.tires, .12, pan[i], .38);
+        if (speed > 6) {
+          this.wheelShots[i] = "recover";
+          this.wheelStrength[i] = 1;
+        }
       }
       return;
     }
-    const name = brake > .07 && lock > .40 ? "lockchirp" :
+    const name = (brake > .07 || i > 1 && handbrake) && lock > .40 ? "lockchirp" :
       i > 1 && throttle > .30 && ratio > .23 ? "spinstart" :
       lateral > 1.45 ? (i > 1 ? "slidesnap" : "turnchirp") : "";
     if (name) {
       this.sliding[i] = 1;
-      this.hit(name, ch.tires, .15, pan[i], .30);
+      this.wheelShots[i] = name;
+      this.wheelStrength[i] = name === "lockchirp" ? lock : name === "spinstart" ? ratio : lateral;
+    }
+  }
+
+  // Resolve each shared recording before its cooldown starts. Balance the
+  // sides independently of axle width so equally strong diagonals centre.
+  playWheelAttacks() {
+    const shots = this.wheelShots;
+    if (!shots[0] && !shots[1] && !shots[2] && !shots[3]) return;
+    for (let k = 0; k < wheelSounds.length; k++) {
+      const name = wheelSounds[k];
+      let left = 0, right = 0, width = 0;
+      for (let i = 0; i < 4; i++) {
+        if (shots[i] !== name) continue;
+        shots[i] = "";
+        const weight = this.wheelStrength[i];
+        if (i & 1) right += weight;
+        else left += weight;
+        width += weight * Math.abs(pan[i]);
+      }
+      const total = left + right;
+      if (!total) continue;
+      const position = (right - left) / total * (width / total);
+      const recovery = name === "recover";
+      this.hit(name, this.audio.channels.tires, recovery ? .12 : .15, position, recovery ? .38 : .30);
     }
   }
 
@@ -220,9 +255,9 @@ export class EventRecordings {
         this.hit("press", ch.tires, .12, 0, .38);
         if (speed > 9) this.hit("pad", ch.tires, .10, 0, .4, undefined, .025);
       }
-      if (this.braking && line < .025) this.hit("release", ch.tires, .10, 0, .36);
+      if (this.braking && line < .025) this.hit("release", ch.tires, .064, 0, .36);
       if (!this.heavy && line > .62 && speed > 10)
-        this.hit(heat > .64 ? "bitesqueal" : "brakegrit", ch.tires, .13, 0, 1);
+        this.hit(heat > .64 ? "bitesqueal" : "brakegrit", ch.tires, .105, 0, 1);
       if (line > .12 && this.speed > 2.5 && speed <= 2.5)
         this.hit("brakegroan", ch.tires, .17, 0, 1.5);
       if (speed < 1 && heat > .52 && heat < this.heat && t >= this.cool) {
