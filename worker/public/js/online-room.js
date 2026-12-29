@@ -1,4 +1,5 @@
 import { OnlineLink } from "./online-link.js";
+import { inviteActions, roomFromSearch, roomLink } from "./invite-share.js";
 import { OnlineRace, startInputClock } from "./online-race.js";
 import { OnlineMultiRace, roomClassification } from "./online-multi.js";
 import { ROOM_CODE_RE, randomRoomCode, sanitizeDriverLabel } from "./online-room-protocol.js";
@@ -14,6 +15,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   const box = el("Room"), out = el("Out"), input = el("In"), ready = el("Ready");
   const relay = el("Relay"), ticket = el("Ticket");
   const three = el("Three"), distance = el("Distance");
+  const shareRoom = inviteActions({ copy: el("CopyLink"), qr: el("RoomShow"), share: el("RoomShare"),
+    canvas: el("RoomQR"), field: el("RoomLink"), status });
   three.onchange = () => { distance.textContent = three.checked ? "3 laps" : "1 lap"; };
   let stopClock, nextInterval = 0, finished = null, presenting = null;
   const interval = el("Interval"), practice = el("Practice");
@@ -32,11 +35,11 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     el("Switch").hidden = true;
     el("Circuit").onclick = null;
   }
-  const status = (msg, bad = false) => {
+  function status(msg, bad = false) {
     hideSwitch();
     el("Status").textContent = msg;
     el("Status").toggleAttribute("data-error", bad);
-  };
+  }
   const clearCodes = () => { out.value = input.value = ticket.value = ""; };
   let log = null, reviewing = false, reader = null, markTimer;
   function files() {
@@ -132,7 +135,36 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     el("Join").disabled = el("Accept").disabled = !canInvite() || busy || preparing || !!reader || !input.value.trim();
     ready.disabled = preparing || !!reader || !!race?.localReady;
   }
+  let renderedRequests;
+  function renderRequests(requests) {
+    if (renderedRequests === requests) return;
+    renderedRequests = requests;
+    const list = el("Requests");
+    list.replaceChildren();
+    list.hidden = !requests?.length;
+    for (const { id, name } of requests ?? []) {
+      const label = document.createElement("span"), row = document.createElement("div");
+      label.textContent = name + " wants to join";
+      row.append(label);
+      for (const allow of [false, true]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = allow ? "Let in" : "Decline";
+        button.setAttribute("aria-label", button.textContent + " " + name);
+        button.onclick = () => race?.admit(id, allow);
+        row.append(button);
+      }
+      list.append(row);
+    }
+  }
   function disconnect() {
+    if (box.hasAttribute("data-preview")) {
+      box.removeAttribute("data-preview");
+      el("RoomJoin").classList.remove("primary");
+      el("Title").textContent = "Online race";
+    }
+    renderRequests(null);
+    shareRoom("");
     stopClock?.();
     stopClock = null;
     link?.close();
@@ -242,6 +274,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
         return;
       }
       if (r.phase === "lights") {
+        shareRoom("");
+        renderRequests(null);
         pinned = false;
         if (!r.world && !preparing) {
           preparing = true;
@@ -270,11 +304,13 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       el("Pair").hidden = relay.hidden = true;
       el("Grid").hidden = ready.hidden = false;
       el("ClassicRows").hidden = true;
-      el("RoomBar").hidden = false;
+      el("RoomBar").hidden = r.phase !== "lobby";
       el("CodeOut").textContent = r.code;
+      shareRoom(r.phase === "lobby" ? roomLink(r.code) : "");
       el("Seats").hidden = false;
       const isHost = r.seat === r.host && !r.result;
       el("HostBar").hidden = !isHost;
+      renderRequests(isHost ? r.requests : null);
       if (isHost) {
         el("LapsToggle").textContent = r.laps === 3 ? "3 laps (switch)" : "1 lap (switch)";
         el("StartNow").disabled = r.seats.filter(s => s.connected).length < 2;
@@ -303,7 +339,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
         }
         status(reason + (r.desyncTick != null ? " · Desync at tick " + r.desyncTick : ""));
       } else {
-        status(r.localReady ? "Waiting for other drivers…" : "Share room code " + r.code + " or link and choose Ready.");
+        status(r.localReady ? "Waiting for other drivers…" : isHost
+          ? "Share the room and let in drivers you recognize." : "Choose Ready when you’re set to race.");
       }
       controls();
       return;
@@ -460,7 +497,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   el("Create").onclick = () => exchange("create");
   el("Join").onclick = () => exchange("join");
   el("Accept").onclick = () => exchange("accept");
-  function openMultiRoom(code) {
+  function openMultiRoom(code, create = false) {
     if (busy || preparing || race || reader || replayOnly) return;
     const clean = String(code || "").trim().toUpperCase();
     if (!ROOM_CODE_RE.test(clean)) return status("Enter a 6-character room code.", true);
@@ -491,13 +528,21 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       socket.onopen = () => {
         if (race !== r) return;
         if (isRejoin && (r.phase === "live" || r.phase === "lights") && r.rejoinToken) r.rejoin();
-        else r.open();
+        else {
+          r.open(create);
+          create = false; // A reconnect can never create a new room.
+        }
       };
       socket.onmessage = ({ data }) => {
         if (race !== r) return;
         if (typeof data === "string") {
           let msg;
           try { msg = JSON.parse(data); } catch { return; }
+          if (msg.t === "waiting") {
+            reconnecting = false;
+            status("Waiting for the host of " + clean + " to let you in…");
+            return;
+          }
           if (msg.t === "welcome" || msg.t === "rejoined") {
             reconnecting = false;
             reconnectAttempt = 0;
@@ -533,10 +578,16 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
       },
     };
     el("Pair").hidden = relay.hidden = true;
-    status("Joining room " + clean + "…");
+    status(create ? "Creating room…" : "Requesting access to " + clean + "…");
     dial(false);
   }
-  el("RoomCreate").onclick = () => openMultiRoom(randomRoomCode());
+  el("RoomCreate").onclick = () => openMultiRoom(randomRoomCode(), true);
+  el("DriverName").onkeydown = e => {
+    if (e.key === "Enter" && !e.isComposing && box.hasAttribute("data-preview")) {
+      e.preventDefault();
+      el("RoomJoin").focus();
+    }
+  };
   el("RoomJoin").onclick = () => openMultiRoom(el("RoomCode").value);
   el("RoomCode").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); el("RoomJoin").click(); } };
   el("CopyCode").onclick = async () => {
@@ -545,35 +596,12 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     catch { status("Room code: " + race.code); }
     setTimeout(() => { el("CopyCode").textContent = "Copy code"; }, 1400);
   };
-  el("CopyLink").onclick = async () => {
-    if (!race?.code) return;
-    const shareUrl = location.origin + location.pathname + "?room=" + race.code;
-    try { await navigator.clipboard.writeText(shareUrl); el("CopyLink").textContent = "Copied"; }
-    catch { status(shareUrl); }
-    setTimeout(() => { el("CopyLink").textContent = "Copy link"; }, 1400);
-  };
   el("LapsToggle").onclick = () => {
     if (race?.isMulti && race.seat === race.host) race.setLaps(race.laps === 3 ? 1 : 3);
   };
   el("StartNow").onclick = () => {
     if (race?.isMulti && race.seat === race.host) race.startNow();
   };
-  // Deep link (?room=ABCDEF): auto-open room join dialog when ready.
-  if (!replayOnly) {
-    const inviteCode = new URLSearchParams(location.search).get("room")?.toUpperCase() || "";
-    if (ROOM_CODE_RE.test(inviteCode)) {
-      const waitAuto = setInterval(() => {
-        if (!enabled()) return;
-        clearInterval(waitAuto);
-        if (openRoom()) {
-          el("Multi").open = true;
-          el("RoomCode").value = inviteCode;
-          status("Ready to join room " + inviteCode + ". Choose Join room.");
-        }
-      }, 250);
-      setTimeout(() => clearInterval(waitAuto), 15000);
-    }
-  }
   input.oninput = controls;
   el("Copy").onclick = async () => {
     try { await navigator.clipboard.writeText(out.value); el("Copy").textContent = "Copied"; }
@@ -623,6 +651,25 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     get race() { return race; },
     leavePractice() {
       if (race?.practice && race.phase === "paused") leave();
+    },
+    // Present the invitation after the first frame. Loading a circuit can
+    // take minutes on a cold device. Only Join opens a connection.
+    openInvitation() {
+      if (replayOnly) return;
+      const code = roomFromSearch(location.search);
+      if (code === null || !openRoom()) return;
+      box.setAttribute("data-preview", "room");
+      el("Title").textContent = "Room invitation";
+      el("RoomJoin").classList.add("primary");
+      distance.textContent = "1 or 3 laps";
+      el("Multi").open = true;
+      el("RoomCode").value = code;
+      if (code) {
+        el("DriverName").value ? el("RoomJoin").focus() : el("DriverName").focus();
+      } else {
+        status("Invalid room link. Ask the host for the six-character code.", true);
+        el("RoomCode").focus();
+      }
     },
     openTransfer() {
       if (!openRoom()) return;

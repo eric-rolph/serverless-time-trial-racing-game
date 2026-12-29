@@ -5,13 +5,21 @@
 ## Race in a room (up to 8 drivers)
 
 1. Open [Apex](https://sttr-referee.ericrolph.workers.dev/) and select **Online → Room (up to 8 drivers)**.
-2. Enter your display name (up to 16 characters). Select **Create room** to get a 6-character code and shareable link, or enter a friend's code and select **Join room**.
+2. Give yourself a name (up to 16 characters). Select **Create room** and share its six-character code, **Copy link**, **QR code** or **Share** if available. Your guest opens the link, checks the room and chooses **Join room**. Approve each expected driver by name. Anyone with the code can *ask*, so check with your friend if a name looks unfamiliar.
 3. The host can switch between **1 lap** and **3 laps** and press **Start now** with at least two connected drivers. This starts everyone, even drivers who have yet to press **Ready**. If everyone marks themselves ready, the race starts automatically.
 4. Room traffic goes through a Cloudflare SQLite Durable Object (`/api/room/<CODE>`, `RaceRoom`) with WebSocket Hibernation, so drivers do not exchange IP addresses with each other. The room keeps a 30-second catch-up buffer and expires automatically after 15 minutes (or clears from storage once empty in the lobby). Results stay unranked.
 5. Each browser runs local 400 Hz WASM rollback with selective car rollback and an adaptive input-seal wait (45–110 ms, 150 ms cap). A car without fresh input for 250 ms becomes a contact-immune translucent ghost until 100 ms of fresh inputs return. An unexpected drop holds the seat for 15 seconds so the driver can reconnect.
 6. The fast lane passes the shared working box. Stop at **27** and obey the release light. The room applies the limiter and fits medium tyres. The confirmed race and the local prediction both simulate the stop and approaching traffic.
 7. The first driver across the finish line ends the race. Other active drivers are classified by distance on that tick, ahead of retirements. There are no extrapolated finish times. One remaining driver wins by elimination. A rematch request from another driver leaves your results on screen until you return to the grid or a new race starts.
 8. For local testing, `tools/multi-hub.mjs` runs the same shared room state machine (`worker/public/js/online-room-protocol.js`).
+
+### What the link does
+
+The hosted game builds a fresh HTTPS URL with just `?room=` and the code. The local QR encoder uses the identical URL. No QR service sees the link. When the browser refuses clipboard access, the game selects the text for manual copying. A different origin can use the code entry field.
+
+Opening a link shows a preview. It cannot create a room, ask for a seat or take a driver's place. Join requests last up to 45 seconds. Leaving, changing host or starting the race cancels pending requests. Closing the last lobby connection ends that room. If another driver remains after a host leaves, the new host controls new requests. Stale links cannot open a new room. A browser reconnects through its separate seat credential, which is never included in the invitation.
+
+The Worker distinguishes explicit creation, a request to join and a reconnect. Clients from before host approval should reload before creating or joining a room. Verify name and host independently when privacy matters. Display names are self-reported.
 
 ### Reproduce the room checks
 

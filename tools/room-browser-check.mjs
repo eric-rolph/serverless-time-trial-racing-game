@@ -23,7 +23,7 @@ async function add(event, seat) {
   peers.push(ws);
   const opened = Promise.withResolvers();
   ws.on("error", opened.reject);
-  ws.on("open", () => ws.send(JSON.stringify({ t: "join", event, name: "Racer " + (seat+1) })));
+  ws.on("open", () => ws.send(JSON.stringify({ t: seat === 0 ? "create" : "join", event, name: "Racer " + (seat+1) })));
   ws.on("message", (data, binary) => {
     if (ws.readyState !== 1) return;
     if (binary) {
@@ -31,6 +31,7 @@ async function add(event, seat) {
       if (!silent || seat !== 5) ws.send(encodeClientInput(g + 2, retire ? stop : park));
     } else {
       const m = JSON.parse(data);
+      if (m.t === "requests") for (const { id } of m.drivers) ws.send(JSON.stringify({ t: "admit", id, allow: true }));
       if (m.t === "welcome") opened.resolve(m.seat);
       if (m.t === "err") opened.reject(Error(m.msg));
       if (m.t === "start") for (let g = 0; g <= 1; ++g) ws.send(encodeClientInput(g,park));

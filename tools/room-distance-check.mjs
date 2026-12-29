@@ -24,7 +24,8 @@ for (let i = 0; i < 8; ++i) {
     sendText: m => core.handleText(i,JSON.stringify(m)), change() {} });
   r.world = new OnlineWorld(cars,club,MULTI_REVISION,pit);
   peers.push(r);
-  r.open();
+  r.open(i === 0);
+  if (i) peers[0].admit(peers[0].requests[0].id, true);
 }
 for (const r of peers) r.ready(r.world);
 const world = peers[0].world;

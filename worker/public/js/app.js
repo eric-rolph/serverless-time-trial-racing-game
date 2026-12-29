@@ -14073,6 +14073,8 @@ if (!wet && new URLSearchParams(location.search).get("review") === "1") {
   path.searchParams.delete("review");
   history.replaceState(history.state, "", path);
   online.openTransfer();
+} else if (!wet) {
+  online.openInvitation();
 }
 buildRest().then(() => { // what comes now needs shaders of its own, and would wait behind all the others
   stageSceneryWith(async texture => {

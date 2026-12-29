@@ -24,6 +24,8 @@ export const SEAL_HISTORY_LIMIT = 1200; // 30 s ring buffer for seamless reconne
 export const MAX_CLIENT_LOOKAHEAD_GROUPS = 32;
 export const MAX_CLIENT_LATE_GROUPS = 2;
 export const ROOM_MAX_TEXT_BYTES = 1024;
+export const ROOM_MAX_LIFETIME_MS = 15 * 60_000;
+const REQUEST_TIMEOUT_MS = 45_000;
 export const CLIENT_INPUT_BYTES = 12;
 export const SHIFT_BITS = FLAG.SHIFT_UP | FLAG.SHIFT_DOWN;
 
@@ -212,6 +214,10 @@ export function createRoomCore({
   const finals = new Map(); // connected seat -> its confirmed terminal stamp
 
   const peers = new Map();       // peerId -> seat entry
+  // A request is neither a seat nor a reconnect credential. Only the host
+  // receives its opaque ID. The original socket must still be waiting.
+  const requests = new Map();
+  let inviteUntil = 0;
   let seats = [];                // [{ peerId, token, name, seat, ready, connected, graceUntil, rtt, lastInput, staleRun, freshRun, retired }]
   const pending = new Map();     // group -> Map<seat, input>
   const sealedHistory = new Map(); // group -> Uint8Array (bounded SEAL_HISTORY_LIMIT)
@@ -474,6 +480,7 @@ export function createRoomCore({
 
   function startMatch() {
     if (phase !== "lobby" || connectedCount() < MIN_ROOM_DRIVERS) return false;
+    clearRequests("The race has started.");
     count = seats.length;
     activeMask = (1 << count) - 1;
     staleMask = 0;
@@ -529,6 +536,57 @@ export function createRoomCore({
     }
   }
 
+  function rejectRequest(peerId, reason) {
+    sendText(peerId, { t: "err", msg: reason });
+    closePeer(peerId, 4009, "not_admitted");
+  }
+
+  function showRequests() {
+    const host = seats[hostSeat];
+    if (!host?.connected) return;
+    const drivers = Array.from(requests.values(), ({ id, name }) => ({ id, name }));
+    sendText(host.peerId, { t: "requests", drivers });
+  }
+
+  function removeRequest(peerId) {
+    const req = requests.get(peerId);
+    if (!req) return;
+    requests.delete(peerId);
+    req.cancel?.();
+    return req;
+  }
+
+  function clearRequests(reason) {
+    for (const peer of requests.keys()) {
+      removeRequest(peer);
+      if (reason) rejectRequest(peer, reason);
+    }
+  }
+
+  function queueRequest(peerId, req) {
+    requests.set(peerId, req);
+    if (schedule) req.cancel = schedule(Math.max(1, req.until - now()), () => {
+      if (requests.get(peerId) !== req) return;
+      removeRequest(peerId);
+      rejectRequest(peerId, "The join request expired. Try again.");
+      showRequests();
+    });
+  }
+
+  function decideRequest(msg) {
+    if (typeof msg.allow !== "boolean" || typeof msg.id !== "string") return;
+    for (const [peer, req] of requests) {
+      if (req.id !== msg.id) continue;
+      removeRequest(peer);
+      if (now() >= req.until) rejectRequest(peer, "The join request expired. Try again.");
+      else if (!msg.allow) rejectRequest(peer, "The host declined your request.");
+      else if (seats.length >= MAX_ROOM_DRIVERS) rejectRequest(peer, "Room is full.");
+      else seatDriver(peer, req.name);
+      showRequests();
+      return true;
+    }
+  }
+
   function handleJoin(peerId, msg) {
     if (phase !== "lobby") {
       sendText(peerId, { t: "err", msg: "Race already in progress." });
@@ -544,18 +602,33 @@ export function createRoomCore({
       sendText(peerId, { t: "err", msg: "Invalid circuit key." });
       return;
     }
-    if (!event) {
+    if (msg.t === "create") {
+      if (seats.length) return rejectRequest(peerId, "This code is in use. Create a new room.");
+      inviteUntil = now() + ROOM_MAX_LIFETIME_MS;
       event = msg.event;
       laps = msg.laps === 3 ? 3 : 1;
       revision = laps === 3 ? MULTI_THREE_LAP_REVISION : MULTI_REVISION;
-    } else if (msg.event !== event) {
+      return seatDriver(peerId, msg.name);
+    }
+    if (!seats[hostSeat]?.connected || now() >= inviteUntil)
+      return rejectRequest(peerId, "Room closed or invite expired. Ask the host for a new link.");
+    if (msg.event !== event) {
       sendText(peerId, { t: "err", msg: "Different circuit, physics or layout. Reload the same dry circuit." });
       closePeer(peerId, 4003, "event_mismatch");
       return;
     }
+    if (seats.length + requests.size >= MAX_ROOM_DRIVERS) return rejectRequest(peerId, "Room is full.");
+    const until = Math.min(now() + REQUEST_TIMEOUT_MS, inviteUntil);
+    queueRequest(peerId, { id: crypto.randomUUID(), name: sanitizeDriverLabel(msg.name), until });
+    sendText(peerId, { t: "waiting" });
+    showRequests();
+    return true;
+  }
+
+  function seatDriver(peerId, label) {
     const seat = seats.length;
     const token = randomRejoinToken();
-    const name = sanitizeDriverLabel(msg.name, "Driver " + (seat + 1));
+    const name = sanitizeDriverLabel(label, "Driver " + (seat + 1));
     const entry = {
       peerId,
       token,
@@ -648,7 +721,8 @@ export function createRoomCore({
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== "object" || typeof msg.t !== "string") return;
 
-    if (msg.t === "join") {
+    if (requests.has(peerId)) return;
+    if (msg.t === "create" || msg.t === "join") {
       if (peers.has(peerId)) return;
       return handleJoin(peerId, msg);
     }
@@ -660,6 +734,8 @@ export function createRoomCore({
 
     const s = peers.get(peerId);
     if (!s) return;
+
+    if (msg.t === "admit" && phase === "lobby" && s.seat === hostSeat) return decideRequest(msg);
 
     if (msg.t === "ping") {
       if (typeof msg.seq === "number" && Number.isFinite(msg.seq)) {
@@ -762,11 +838,13 @@ export function createRoomCore({
   }
 
   function handleLeave(peerId, graceful = false) {
+    if (removeRequest(peerId)) { showRequests(); return; }
     const s = peers.get(peerId);
     if (!s) return;
     peers.delete(peerId);
     s.connected = false;
     if (phase === "lobby") {
+      if (s.seat === hostSeat) clearRequests("The host left. Ask for a fresh invite.");
       compactLobby();
       return;
     }
@@ -808,6 +886,8 @@ export function createRoomCore({
       revision,
       laps,
       hostSeat,
+      inviteUntil,
+      requests: Array.from(requests, ([peerId, { id, name, until }]) => ({ peerId, id, name, until })),
       zeroMs,
       nextGroup,
       maxGroups,
@@ -896,7 +976,18 @@ export function createRoomCore({
         }
       }
     }
-    if (phase === "lobby" && connectedCount() < seats.length) compactLobby();
+    clearRequests();
+    inviteUntil = Number.isFinite(snap.inviteUntil) ? snap.inviteUntil : 0;
+    if (phase === "lobby") {
+      const sameHost = seats[hostSeat]?.connected;
+      for (const { peerId, id, name, until } of snap.requests ?? []) {
+        if (livePeerIds && !livePeerIds.has(peerId)) continue;
+        if (!sameHost || now() >= until || until > inviteUntil) rejectRequest(peerId, "The join request expired.");
+        else queueRequest(peerId, { id, name, until });
+      }
+      if (connectedCount() < seats.length) compactLobby();
+      if (snap.requests?.length) showRequests();
+    }
     if (phase === "lights" || phase === "live") {
       let lost = false;
       for (const s of seats) {
@@ -923,6 +1014,7 @@ export function createRoomCore({
         seats.filter(s => !s.connected && !s.retired && s.graceUntil > now()).length : 0;
     },
     hasPeer: id => peers.has(id),
+    hasRequest: id => requests.has(id),
     get activeMask() { return activeMask; },
     get staleMask() { return staleMask; },
     get sealWaitMs() { return activeSealWait; },
@@ -934,6 +1026,6 @@ export function createRoomCore({
     startMatch,
     exportSnapshot,
     restoreSnapshot,
-    close: cancelTimer,
+    close() { clearRequests(); cancelTimer(); },
   };
 }

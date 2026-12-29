@@ -54,6 +54,7 @@ export class OnlineMultiRace {
   constructor({ event, name = "", sendText, sendBinary, sample, change, laps = 1, now = () => performance.now() }) {
     Object.assign(this, { event, sendText, sendBinary, sample, change, now });
     this.isMulti = true;
+    this.requests = [];
     this.name = sanitizeDriverLabel(name, "");
     this.names = [];
     this.rejoinToken = null;
@@ -114,8 +115,8 @@ export class OnlineMultiRace {
       : Infinity;
   }
 
-  open() {
-    this.sendText({ t: "join", event: this.event, laps: this.laps, name: this.name });
+  open(create = false) {
+    this.sendText({ t: create ? "create" : "join", event: this.event, laps: this.laps, name: this.name });
     this._sendPing();
   }
 
@@ -192,6 +193,12 @@ export class OnlineMultiRace {
     this.change(this);
   }
 
+  admit(id, allow) {
+    if (this.phase === "lobby" && this.seat === this.host && this.requests.some(r => r.id === id)) {
+      this.sendText({ t: "admit", id, allow });
+    }
+  }
+
   startNow() {
     if (this.phase === "lobby" && this.seat === this.host) {
       this.sendText({ t: "start" });
@@ -224,6 +231,11 @@ export class OnlineMultiRace {
     if (this.phase === "void") return;
     if (!msg || typeof msg !== "object") return;
     switch (msg.t) {
+      case "requests":
+        if (this.phase !== "lobby" || this.seat !== this.host || !Array.isArray(msg.drivers)) return;
+        this.requests = msg.drivers;
+        this.change(this);
+        break;
       case "welcome":
         this.code = msg.code;
         this.seat = msg.seat;
@@ -287,6 +299,7 @@ export class OnlineMultiRace {
         }
         break;
       case "start":
+        this.requests = [];
         this.code = msg.code;
         this.revision = msg.revision;
         this.laps = raceLaps(msg.revision);
