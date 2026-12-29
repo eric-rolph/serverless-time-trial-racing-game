@@ -3032,14 +3032,14 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 #onlineSeats[hidden] { display:none }
 .netSeatRow { display:flex; align-items:center; gap:9px; padding:7px 12px; border-radius:5px; background:#ffffff0c; border-left:4px solid var(--seat-color, var(--accent)); font-size:15px }
 .netSeatRow.is-you { background:rgba(89,225,214,.14) }
-.netSeatRow.is-out { opacity:.55 }
+.netSeatRow.is-out .netSeatName { color:var(--muted) }
+.netSeatRow.is-out .netSeatPos { color:#ffada5 }
 .netSeatPos { font:700 13px var(--mono); color:var(--muted); min-width:26px }
 .netSeatName { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; color:#fff }
 .netSeatTag { font:600 11px var(--mono); text-transform:uppercase; padding:2px 6px; border-radius:3px; background:#ffffff14; color:var(--muted) }
 .netSeatTag.ready { background:rgba(52,224,130,.2); color:#7dffb6 }
 .netSeatTag.win { background:rgba(255,208,56,.25); color:#ffe06b }
 .netSeatTag.warn { background:rgba(255,179,78,.2); color:#ffbb66 }
-.netSeatTag.out { background:rgba(255,59,46,.22); color:#ff8a80 }
 .netSeatPing { font:600 12px var(--mono); min-width:50px; text-align:right; color:var(--muted) }
 .netSeatPing.good { color:var(--good) }
 .netSeatPing.mid { color:#ffbb66 }

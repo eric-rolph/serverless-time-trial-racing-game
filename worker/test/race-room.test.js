@@ -129,6 +129,135 @@ it("drains the last sealed group before end, ignores stale updates, clears old w
   expect(race.world).toBeNull();
 });
 
+// The hub only needs final reports from connected, non-retired drivers.
+// P7 is still connected but hasn't painted the group containing their retirement.
+function delayedFinish(startAgain = false) {
+  const { hub, start, send, advance, inbox, packets } = fixture();
+  const rows = [], sent = [];
+  const race = new OnlineMultiRace({ now: () => 0, sendText: m => sent.push(m), change(r) {
+    if (r.phase === "done") rows.push({ seat: r.seat, laps: r.laps,
+      winner: r.driverName(r.result.winner), order: roomClassification(r).map(x => x.name) });
+  }});
+  function deliver() {
+    for (const msg of inbox.splice(0)) if (msg.id === "s7") race.receiveText(msg);
+    for (const p of packets.splice(0)) if (p.id === "s7") {
+      race.receiveBinary(encodeSealedGroup(p.group, p.inputs, p.activeMask, p.staleMask).buffer);
+    }
+  }
+  start();
+  deliver();
+  race.phase = "live";
+  const world = race.world = {
+    tick: 0, laps: 1, completedLaps: Array(8).fill(0), lastLapTick: Array(8).fill(0),
+    states: Array.from({ length: 8 }, (_, i) => ({ lapProgress: i / 10 })), out: [],
+    stamp: () => "finish", step(inputs) {
+      this.out = inputs.map(q => q.flags === RETIRE);
+      if (++this.tick === 8) this.result = { tick: 8, winner: 2, reason: "Finish" };
+    },
+  };
+  hub.handleLeave("s0", true);
+  hub.handleBinary("s7", encodeClientInput(0, { ...input, flags: RETIRE, throttle: 0 }));
+  advance(60);
+  deliver();
+  const final = { t: "chk", final: true, stamp: "finish", tick: 8 };
+  send("s1", final);
+  send("s1", { t: "rematch" });
+  for (let i = 2; i < 7; ++i) send("s" + i, final);
+  expect(hub.phase).toBe("lobby");
+  send("s1", { t: "laps", laps: 3 });
+  if (startAgain) {
+    send("s1", { t: "start" });
+    advance(LIGHTS_MS + 60);
+  }
+  deliver();
+  return { race, rows, world, sent };
+}
+
+it.each([false, true])("keeps the final seat and distance until the render returns (early start %s)", async startAgain => {
+  const { race, rows, world, sent } = delayedFinish(startAgain);
+  expect([race.phase, race.seat, race.laps, race.cars]).toEqual(["live", 7, 1, 8]);
+  for (let i = 0; i < 8; i++) expect(race.step()).toHaveLength(8);
+  // The app still reads the confirmed world and reconciles the final rollback here.
+  expect(race.world).toBe(world);
+  expect(race.seat).toBe(7);
+  expect(rows).toEqual([{ seat: 7, laps: 1, winner: "P2",
+    order: ["P2", "P6", "P5", "P4", "P3", "P1", "P7", "P0"] }]);
+  expect(sent.some(m => m.t === "chk")).toBe(false);
+  await Promise.resolve();
+  expect([race.phase, race.round, race.seat, race.cars, race.laps])
+    .toEqual([startAgain ? "lights" : "lobby", 2, 6, 7, 3]);
+  expect(race.driverName(6)).toBe("P7");
+  expect(race.world).toBeNull();
+  expect(race.result).toBeNull();
+  expect(race.terminal).toBeNull();
+  if (startAgain) expect(race.sealed.get(0)?.inputs).toHaveLength(7);
+  else {
+    race.ready(null);
+    expect(sent.at(-1)).toEqual({ t: "ready", on: true });
+  }
+});
+
+it("does not revive a failed room after the final paint", async () => {
+  const { race } = delayedFinish(true);
+  for (let i = 0; i < 8; i++) race.step();
+  race.fail("Left room");
+  await Promise.resolve();
+  expect(race.phase).toBe("void");
+  expect(race.sealed.size).toBe(0);
+});
+
+it("does not apply delayed checks or a rematch click to the following start", () => {
+  const { hub, inbox, send, start, advance } = fixture();
+  start();
+  advance(100);
+  const old = hub.zeroMs;
+  const final = { t: "chk", tick: 8, final: true, stamp: "old", zeroMs: old };
+  for (let i = 0; i < 8; i++) send("s" + i, final);
+  send("s1", { t: "rematch", zeroMs: old });
+  start();
+  advance(100);
+  expect(hub.zeroMs).not.toBe(old);
+  send("s0", final);
+  const current = { ...final, stamp: "new", zeroMs: hub.zeroMs };
+  for (let i = 1; i < 8; i++) send("s" + i, current);
+  expect(inbox.some(m => m.t === "desync")).toBe(false);
+  expect(hub.phase).toBe("live");
+  send("s0", current);
+  expect(hub.phase).toBe("done");
+  send("s1", { t: "rematch", zeroMs: old });
+  expect(hub.phase).toBe("done");
+  send("s1", { t: "rematch", zeroMs: hub.zeroMs });
+  expect(hub.phase).toBe("lobby");
+});
+
+it("tags periodic and final checks with the original hub clock during a delayed finish", () => {
+  const sent = [];
+  const race = new OnlineMultiRace({ now: () => 1000, sendText: m => sent.push(m), change() {} });
+  race.receiveText({ t: "start", serverNow: 1200, zeroMs: 4400, cars: 2 });
+  race.phase = "live";
+  race.world = { tick: 399, stamp: () => "ok", step() {
+    if (++this.tick === 401) this.result = { tick: 401, winner: 0, reason: "Finish" };
+  }};
+  for (const group of [39,40]) race.receiveBinary(encodeSealedGroup(group,[input,input],3,0));
+  race.receiveText({ t: "end", tick: 401 });
+  race.step(); race.step();
+  race.requestRematch();
+  expect(sent).toEqual([
+    { t: "chk", tick: 400, stamp: "ok", zeroMs: 4400 },
+    { t: "chk", tick: 401, stamp: "ok", final: true, zeroMs: 4400 },
+    { t: "rematch", zeroMs: 4400 },
+  ]);
+});
+
+it("drops an overlong deferred grid without feeding its packets to the last race", () => {
+  const { race } = delayedFinish(true);
+  const packet = encodeSealedGroup(0, Array(7).fill(input), 127, 0);
+  for (let i = 0; i <= SEAL_HISTORY_LIMIT; i++) race.receiveBinary(packet);
+  expect(race.phase).toBe("void");
+  expect(race.world.tick).toBe(0);
+  expect(race.sealed.size).toBe(0);
+});
+
 function service() {
   vi.useFakeTimers();
   const sockets = [], data = new Map();

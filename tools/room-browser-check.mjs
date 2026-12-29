@@ -12,6 +12,9 @@ import { RETIRE } from "../worker/public/js/online-pedals.js";
 import { WORLD_LAYOUT_VERSION, fnv1a64 } from "../worker/public/js/world-colliders.js";
 
 const out = process.argv[2];
+const pinnedDisconnect = process.argv[3] === "pinned";
+const delayedCloseMs = pinnedDisconnect ? 0 : Number(process.argv[3] ?? 0);
+assert.ok([0, 200, 600].includes(delayedCloseMs));
 assert.ok(out, "Pass an output directory");
 mkdirSync(out, { recursive: true });
 const env = await localRooms(), peers = [], code = randomRoomCode();
@@ -91,6 +94,7 @@ try {
     await wait(() => __sttr.onlinePhase() === "done");
     await button("Ready").waitFor({state:"visible"});
     await shot("results");
+    assert.equal(await button("Files").isVisible(), false);
     assert.equal(await button("Seats").locator(".netSeatRow").count(),8);
     assert.equal(await button("Seats").locator(".is-you .netSeatPos").textContent(),"P1");
     assert.equal(await button("Seats").locator(".is-out").count(),7);
@@ -104,7 +108,136 @@ try {
     await shot("rematch");
     assert.equal(await page.evaluate(() => __sttr.info().ranked),false);
     console.log("PASS lobby, eight-car grid, ghost and recovery, winner and rematch");
-  }, page => page.addInitScript(ws => { window.apexRoomUrl = ws; }, env.ws));
+
+    // The host departs while the last seat is retired. Hold the final
+    // messages in order until the new grid is already on three laps.
+    const retired = Promise.withResolvers(), lastSeatOut = Promise.withResolvers();
+    let regrid = true;
+    peers[1].on("message", (data, binary) => {
+      if (binary) {
+        const packet = decodeSealedGroup(new Uint8Array(data));
+        if (packet.inputs[7]?.flags === RETIRE) retired.resolve();
+        if (packet.count === 7 && packet.inputs[6].flags === RETIRE) lastSeatOut.resolve();
+      } else if (JSON.parse(data).t === "end" && regrid) {
+        regrid = false;
+        peers[1].send(JSON.stringify({ t: "rematch" }));
+        peers[1].send(JSON.stringify({ t: "laps", laps: 3 }));
+      }
+    });
+    await button("Retire").click();
+    const timeout = setTimeout(() => retired.reject(Error("Retirement timeout")), 10000);
+    try { await retired.promise; } finally { clearTimeout(timeout); }
+    await page.evaluate(() => { window.held = []; });
+    peers[0].close(1000);
+    await wait(() => held.some(data => typeof data === "string" && JSON.parse(data).seats?.[0].connected === false));
+    retire = true;
+    await wait(() => held.some(data => typeof data === "string" && JSON.parse(data).laps === 3));
+    retire = false;
+    const rapidStart = delayedCloseMs === 200;
+    if (rapidStart) {
+      // Include the next countdown and controls in the same task as the
+      // delayed flag. The first sealed group must reach the new world.
+      peers[1].send(JSON.stringify({ t: "start" }));
+      await wait(() => {
+        const index = held.findIndex(m => typeof m === "string" && JSON.parse(m).t === "start");
+        return index >= 0 && held.slice(index + 1).some(m => typeof m !== "string");
+      });
+      await page.evaluate(() => window.deliver());
+    } else {
+      await page.evaluate(() => window.deliver());
+      await wait(() => __sttr.onlinePhase() === "lobby" && __sttr.online().cars === 7);
+      assert.equal(await button("Seats").locator(".netSeatRow").count(), 8);
+      assert.equal(await button("Seats").locator(".is-you .netSeatName").textContent(), "Driver eight");
+      assert.equal(await button("Seats").locator(".is-you .netSeatPos").textContent(), "OUT");
+      const ownRow = button("Seats").locator(".is-you");
+      assert.equal(await ownRow.evaluate(el => getComputedStyle(el).opacity), "1");
+      assert.match(await ownRow.locator(".netSeatTag").last().textContent(), /^\d+%$/);
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await shot("retired-phone");
+      assert.ok(await ownRow.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.setViewportSize(size);
+      await shot("retired");
+      assert.equal(await button("Files").isVisible(), false);
+      await button("Ready").click();
+      assert.equal(await button("Seats").locator(".netSeatRow").count(), 7);
+      assert.equal(await button("Seats").locator(".netSeatPos").count(), 0);
+      assert.equal(await page.evaluate(() => __sttr.online().seat), 6);
+      peers[1].send(JSON.stringify({ t: "start" }));
+    }
+    await wait(() => __sttr.onlinePhase() === "live" && __sttr.online().tick > 200);
+    assert.equal(await page.evaluate(() => __sttr.online().cars), 7);
+    assert.equal(await page.evaluate(() => __sttr.online().seat), 6);
+    console.log(rapidStart ? "PASS rapid restart from eighth to seventh seat in the same batch as the flag"
+                           : "PASS retired driver sees original eight rows, then rejoins seven on a new grid");
+    if (delayedCloseMs) {
+      await button("Retire").click();
+      const timer = setTimeout(() => lastSeatOut.reject(Error("Last seat not retired")), 10000);
+      try { await lastSeatOut.promise; } finally { clearTimeout(timer); }
+      await page.evaluate(() => { window.held = []; });
+      retire = true;
+      await wait(() => held.some(data => typeof data === "string" && JSON.parse(data).t === "end"));
+      await page.evaluate(async ms => {
+        window.parked = [];
+        window.deliver();
+        if (__sttr.onlinePhase() !== "live") throw Error("Need a pending finish");
+        const socket = window.roomSocket;
+        await new Promise(resolve => {
+          socket.addEventListener("close", resolve, { once: true });
+          socket.close(1000);
+        });
+        await new Promise(resolve => setTimeout(resolve, ms));
+        if (socket !== window.roomSocket) throw Error("Reconnected a finished race");
+        const frames = window.parked;
+        window.parked = null;
+        for (const fn of frames) requestAnimationFrame(fn);
+      }, delayedCloseMs);
+      await wait(() => __sttr.onlinePhase() === "done");
+      console.log("PASS disconnect before the last paint", delayedCloseMs);
+    } else {
+      retire = true;
+      await wait(() => __sttr.onlinePhase() === "done");
+      await button("Ready").waitFor({state:"visible"});
+      if (pinnedDisconnect) {
+        peers[1].send(JSON.stringify({ t: "rematch" }));
+        await wait(() => __sttr.onlinePhase() === "lobby");
+        assert.equal(await button("Seats").locator(".is-you .netSeatPos").textContent(), "P1");
+      }
+      await page.evaluate(() => window.roomSocket.close(1000));
+    }
+    await button("Ready").waitFor({state:"hidden", timeout: 4000});
+    if (pinnedDisconnect) console.log("PASS result visible after another driver opens the next grid and the room disconnects");
+    assert.match(await button("Status").textContent(), /disconnected/i);
+    assert.equal(await button("Seats").locator(".is-you .netSeatPos").textContent(), delayedCloseMs ? "OUT" : "P1");
+    await shot("closed");
+    await button("Leave").click();
+    await button("Tab").click();
+    assert.equal(await button("Import").isVisible(), true);
+    console.log("PASS result preserved after a room disconnect with no dead rematch button");
+  }, page => page.addInitScript(ws => {
+    window.apexRoomUrl = ws;
+    const raf = requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = fn => raf(t => window.parked ? window.parked.push(fn) : fn(t));
+    window.deliver = () => {
+      const batch = window.held;
+      window.held = null;
+      for (const data of batch) window.roomSocket.onmessage({ data });
+    };
+    // Delay delivery only in this local test, keeping the real hub and
+    // browser clients running. Replay the batch inside a single JS task.
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args);
+        if (!this.url.startsWith(ws + "/api/room/")) return;
+        window.roomSocket = this;
+        this.addEventListener("message", e => {
+          if (!window.held) return;
+          e.stopImmediatePropagation();
+          window.held.push(e.data);
+        });
+      }
+    };
+  }, env.ws));
 } finally {
   for (const peer of peers) peer.terminate();
   await env.close();

@@ -89,8 +89,8 @@ import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
-import { SEASON_ROUNDS, SEASON_TRIES, Season, periodOf } from "./season.js";
-import { careerRaceResult } from "./career.js";
+import { SEASON_ROUNDS, SEASON_TRIES, Season, fastestFinisher, periodOf } from "./season.js";
+import { careerRaceResult, raceResultRows } from "./career.js";
 import { SAFETY_CAR_LAPS } from "./safety-car.js";
 import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
@@ -4098,7 +4098,7 @@ function skipCheckeredBanner() {
   return true;
 }
 
-let flagShown = false, _stoodTicks = 0;
+let flagShown = false, leftAtPlayerFlag = false, _stoodTicks = 0;
 /** The last sector of a race lap: his own split, and the one that is measured for everybody. */
 function recordLastRaceSector(lapMs) {
   const lapTicks = Math.round(lapMs / DT_MS);
@@ -4119,6 +4119,7 @@ function greetFinisher(place) {
 }
 
 function onRaceFlag({ place, lapsDown, lapMs, lap, standings }) {
+  leftAtPlayerFlag = carGivenUp;
   raceReport.lap(aiRace, sim, curr, lap, lapMs, true);
   const quiet = score.observe(after, rescue?.medical) || carGivenUp;
   const row = standings.find(r => r.isPlayer);
@@ -4136,7 +4137,7 @@ function onRaceFlag({ place, lapsDown, lapMs, lap, standings }) {
   if (lapMs > 0) recordLastRaceSector(lapMs);
   flagShown = true;
   _stoodTicks = 0;
-  const banner = pending ? "First across the line" : place === 1 && !quiet ? "You win" : `Finished P${place}`;
+  const banner = leftAtPlayerFlag ? "Not finished" : pending ? "First across the line" : place === 1 && !quiet ? "You win" : `Finished P${place}`;
   showOverlay(banner, { color: victory ? "#ffd038" : "#ffffff", hideAfterMs: victory ? 5400 : 3500, inTiming: true });
   if (victory) {
     const hint = document.createElement("span");
@@ -4165,7 +4166,7 @@ function onAIRaceFinished(standings, red = false) {
   ffb?.stopHighRatePump?.();
   ffb?.neutral();
   const pName = sanitizeClientDriverName($("name").value) || "YOU";
-  const rows = (standings ?? aiRace.getStandings(pName)).map((r) => ({ ...r }));
+  const rows = raceResultRows(standings ?? aiRace.getStandings(pName), carGivenUp, leftAtPlayerFlag);
   // Apply steward time penalties (jump-start +2.0s, pit speeding +5.0s) strictly to final classification (zero sim.wasm mutation!)
   const myRow = rows.find((r) => r.isPlayer);
   const penSec = myRow?.penaltySec ?? 0;
@@ -4180,16 +4181,7 @@ function onAIRaceFinished(standings, red = false) {
     : season.record({ playerTeamId: aiRace.playerTeam?.id, rows, contacts: aiRace.totalContacts,
       fights: aiRace.story.playerFights(), livePeriod: liveSeasonPeriod() });
 
-  // Identify fastest-lap holder across final classification
-  let flId = null;
-  let flBest = Infinity;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (r.bestLapMs > 0 && r.bestLapMs < flBest) {
-      flBest = r.bestLapMs;
-      flId = r.isPlayer ? "__player__" : r.id;
-    }
-  }
+  const fastest = fastestFinisher(rows);
 
   const bannerText = solemn ? "Race stopped" : out ? "Not finished" : myPos === 1 ? "You win" : `Finished P${myPos}`;
 
@@ -4215,7 +4207,7 @@ function onAIRaceFinished(standings, red = false) {
     $("again").textContent = "Race again";
 
     const startSlot = (aiRace.playerGridSlot ?? 0) + 1;
-    screens.race(careerRaceResult(myRow, startSlot, carGivenUp), { quiet: solemn });
+    screens.race(careerRaceResult(myRow, startSlot), { quiet: solemn });
     // Top-3 Broadcast Podium Cards (team stripe + grid delta + FL pip)
     const podiumWrap = document.createElement("div");
     podiumWrap.className = "podiumCards";
@@ -4229,10 +4221,8 @@ function onAIRaceFinished(standings, red = false) {
       const gDelta = gPos - r.pos;
       const dCls = gDelta > 0 ? "up" : gDelta < 0 ? "dn" : "";
       const dTxt = gDelta > 0 ? `▲${gDelta}` : gDelta < 0 ? `▼${-gDelta}` : "—";
-      const isFl = flId && (r.isPlayer ? flId === "__player__" : r.id === flId);
-      const gTxt = i === 0
-        ? winningTime
-        : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
+      const isFl = r === fastest;
+      const gTxt = r.retired ? "Out" : i === 0 ? winningTime : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       card.innerHTML = `<div class="pcTop"><span class="pcPos">P${r.pos}</span><span class="pcDelta ${dCls}">${dTxt}</span>${isFl ? '<span class="pcFl">Fastest lap</span>' : ""}</div><span class="pcName">${sanitizeName(r.name)}</span><span class="pcGap">${gTxt}</span>`;
       podiumWrap.appendChild(card);
     }
@@ -4250,20 +4240,18 @@ function onAIRaceFinished(standings, red = false) {
         : gDelta < 0
           ? `<span class="gridDn">▼${-gDelta}</span>`
           : `<span class="gridEq">—</span>`;
-      const isFl = flId && (r.isPlayer ? flId === "__player__" : r.id === flId);
+      const isFl = r === fastest;
       const bestTxt = r.bestLapMs ? fmtMs(r.bestLapMs) : "—";
       const penTag = r.penaltySec > 0 ? `<span class="penTag">+${r.penaltySec} s</span>` : "";
-      const gapTxt = i === 0
-        ? winningTime
-        : r.retired ? "Out" : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
+      const gapTxt = r.retired ? "Out" : i === 0 ? winningTime : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}${isFl ? '<span class="flTag">Fastest lap</span>' : ""}${penTag}</td><td>P${gPos}${dHtml}</td><td${isFl ? ' class="flCell"' : ""}>${bestTxt}</td><td style="text-align:right">${gapTxt}</td></tr>`;
     }
     tbody += `</tbody>`;
     tbl.innerHTML = tbody;
 
     const playerGridDelta = startSlot - myPos;
-    const gdStr = playerGridDelta > 0 ? `+${playerGridDelta}` : String(playerGridDelta);
-    const gdCls = playerGridDelta > 0 ? "up" : playerGridDelta < 0 ? "dn" : "";
+    const gdStr = out ? "—" : playerGridDelta > 0 ? `+${playerGridDelta}` : String(playerGridDelta);
+    const gdCls = out ? "" : playerGridDelta > 0 ? "up" : playerGridDelta < 0 ? "dn" : "";
     const strip = document.createElement("div");
     strip.className = "raceSummaryStrip";
     const rtVal = aiJumpStartFlagged
@@ -4700,6 +4688,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   checkeredCooldownTimer = 0;
   checkeredPendingOpen = null;
   flagShown = false;
+  leftAtPlayerFlag = false;
   hideLaunchPill();
   hideRaceRadio();
   if (!keepAiRace) {
@@ -10910,8 +10899,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.dtSec = dtSec;
   _hapticsParams.offTrack = visualOffTrack;
   _hapticsParams.wetness = lighting.wetness;
-  _hapticsParams.brake = lastBrake;
-  _hapticsParams.throttle = lastThrottle;
+  // HUD pedals preview the next packet. Feel the pressure applied to this seat.
+  // Expire held inputs with DriverFeedback's ABS cue so a stalled tick can't
+  // turn its last pressure release into a fresh unassisted lock.
+  _hapticsParams.brake = pedals.fresh ? pedals.brake : 0;
+  _hapticsParams.throttle = pedals.fresh ? pedals.gas : 0;
   _hapticsParams.absActive = absActiveNow;
   _hapticsParams.idle = (idle && !gridRevNow) || !started || photo.active || !!viewer;
   _hapticsParams.disabled = input.kbAssist.keyboardOnly || (!hasHandheldPad && lastInputSource !== "gamepad") || document.hidden || !document.hasFocus();
@@ -10931,10 +10923,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   if (dualSense?.connected) {
     const contacts = roadContactMask(curr.wheels, _feelParams.tireLoads, _hapticsParams.partFlags);
-    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, lastBrake, curr.speed, curr);
+    triggerGrip(_dsParams, curr.wheels, contacts, _audioTireUtil, _hapticsParams.brake, curr.speed, curr);
     _dsParams.wetness = lighting.wetness ?? 0;
-    _dsParams.brake = lastBrake;
-    _dsParams.throttle = lastThrottle;
+    _dsParams.brake = _hapticsParams.brake;
+    _dsParams.throttle = _hapticsParams.throttle;
     _dsParams.speed = curr.speed;
     _dsParams.rpm = rpmNow ?? 900;
     _dsParams.shiftCueRpm = shiftCueRpm;

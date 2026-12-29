@@ -292,7 +292,9 @@ export class DriverFeedback {
     const pedal=world?undefined:input?.brakePedal;
     this.demand=unit(pedal ?? (feedback?.enabled ? feedback.demand : undefined) ?? this.brake);
     this.enabled=!!feedback?.enabled;
-    this.active=!idle && this.enabled && !!feedback?.active && this.age<49;
+    // Drop held pedal cues together if an online tick stops advancing.
+    this.fresh=this.age<49;
+    this.active=!idle && this.enabled && !!feedback?.active && this.fresh;
     this.stroke=feedback?.stroke??-1;
     this.relief=this.active?Math.max(feedback.depth,.37*feedback.peak):0;
     this.axle=this.active?feedback.axle:0;

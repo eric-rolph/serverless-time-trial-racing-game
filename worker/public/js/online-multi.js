@@ -12,6 +12,7 @@ import {
   GROUP_MS,
   GROUP_TICKS,
   NEUTRAL_INPUT,
+  SEAL_HISTORY_LIMIT,
   decodeSealedGroup,
   encodeClientInput,
   sanitizeDriverLabel,
@@ -74,6 +75,7 @@ export class OnlineMultiRace {
     this.retiring = false;
     this.terminal = null;
     this.round = 1;
+    this.nextGrid = null;
 
     // Clock sync (NTP min-RTT offset + jitter pad for real Wi-Fi variance).
     this.rtt = 0;
@@ -178,6 +180,7 @@ export class OnlineMultiRace {
   fail(reason = "Lost connection to race room.") {
     if (this.phase === "void") return;
     this.phase = "void";
+    this.nextGrid = null;
     this.error = reason;
     this.sealed.clear();
     this.ownInputs.clear();
@@ -213,7 +216,7 @@ export class OnlineMultiRace {
 
   requestRematch() {
     if (this.phase === "done") {
-      this.sendText({ t: "rematch" });
+      this.sendText({ t: "rematch", zeroMs: this.serverZeroMs });
     }
   }
 
@@ -227,9 +230,21 @@ export class OnlineMultiRace {
     return n;
   }
 
+  // The hub can compact seats without waiting for a retired driver's
+  // last paint. Preserve the wire order through a rapid start, including
+  // its first sealed controls. Never let a stalled tab grow this unbounded.
+  deferGrid(message) {
+    this.nextGrid ??= [];
+    if (this.nextGrid.length >= SEAL_HISTORY_LIMIT) return this.fail("Rematch too far behind. Rejoin the room.");
+    this.nextGrid.push(message);
+  }
+
   receiveText(msg) {
     if (this.phase === "void") return;
     if (!msg || typeof msg !== "object") return;
+    if (this.nextGrid && msg.t !== "err" && msg.t !== "pong") return this.deferGrid(msg);
+    if (this.terminal && this.phase !== "done" &&
+        (msg.t === "seat" || (msg.t === "lobby" && msg.phase === "lobby"))) return this.deferGrid(msg);
     switch (msg.t) {
       case "requests":
         if (this.phase !== "lobby" || this.seat !== this.host || !Array.isArray(msg.drivers)) return;
@@ -272,7 +287,8 @@ export class OnlineMultiRace {
       case "seat":
         this.seat = msg.seat;
         this.host = msg.host;
-        this.change(this);
+        // The following lobby carries the matching roster.
+        if (this.phase !== "done") this.change(this);
         break;
       case "lobby":
         this.code = msg.code;
@@ -347,6 +363,7 @@ export class OnlineMultiRace {
   }
 
   receiveBinary(bytes) {
+    if (this.nextGrid) return this.deferGrid(bytes);
     if (this.phase !== "live" && this.phase !== "lights") return;
     const frame = decodeSealedGroup(bytes);
     if (!frame || frame.count !== this.cars || frame.group >= this.maxGroups ||
@@ -414,8 +431,8 @@ export class OnlineMultiRace {
       this.finish(this.world.result ?? this.terminal);
       return frame.inputs;
     }
-    if (this.world.tick % 400 === 0) {
-      this.sendText({ t: "chk", tick: this.world.tick, stamp: this.world.stamp() });
+    if (!this.nextGrid && this.world.tick % 400 === 0) {
+      this.sendText({ t: "chk", tick: this.world.tick, stamp: this.world.stamp(), zeroMs: this.serverZeroMs });
     }
     return frame.inputs;
   }
@@ -423,8 +440,20 @@ export class OnlineMultiRace {
   finish(result) {
     this.result = result;
     this.phase = "done";
-    if (this.world?.result) this.sendText({ t: "chk", final: true, tick: this.world.tick, stamp: this.world.stamp() });
+    if (this.world?.result && !this.nextGrid) {
+      this.sendText({ t: "chk", final: true, tick: this.world.tick, stamp: this.world.stamp(), zeroMs: this.serverZeroMs });
+    }
     this.change(this);
+    // Let the caller finish lap timing and reconcile the old world first.
+    const grid = this.nextGrid;
+    if (grid) queueMicrotask(() => {
+      if (this.nextGrid !== grid) return;
+      this.nextGrid = null;
+      for (const message of grid) {
+        if (message instanceof Uint8Array || message instanceof ArrayBuffer) this.receiveBinary(message);
+        else this.receiveText(message);
+      }
+    });
   }
 
   viewAlpha(fraction) {
