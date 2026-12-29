@@ -67,6 +67,18 @@ describe("in and out of the vehicles", () => {
     expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055); // as deep as a cushion gives
   });
 
+  it.each([0, 1])("clears the crane sill between keys with the turning boot, door %i", door => {
+    const v = vehicle("craneFlatbed", door), way = boardWay(v.kind, door, true), a = person("RECOVERY");
+    let worst = { deep: 0 };
+    for (const scale of [.97, 1, 1.04]) for (let frame = 0; frame <= 60; frame++) {
+      const t = 3.15 + frame / 120;
+      put(a, v, way, door, t, scale);
+      const d = depthInVehicle(models, cl, a, v);
+      if (d.deep > worst.deep) worst = { ...d, t, scale };
+    }
+    expect(worst.deep, JSON.stringify(worst)).toBeLessThan(.055);
+  });
+
   it.each([0, 1])("holds the rendered boot on the road as the medic pivots, door %i", door => {
     const a = person("MEDIC"), way = boardWay("medicalCar", door), v = vehicle("medicalCar", door);
     const foot = 12 * door, xyz = new Float64Array(24);

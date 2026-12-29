@@ -1,6 +1,8 @@
 // Solids made of drawn triangles, for the checks that boxes and capsules are too coarse for: a rescuer on a step, in a doorway or on a seat.
 //
 // A solid is a grid of small cells. Whatever cannot be reached from outside belongs to it, and every cell knows its distance to the open air.
+import { Quaternion, Vector3 } from "../worker/public/vendor/three.module.js";
+
 const FAR = 1e9, RIDER = 2;
 
 /** Squared distances along one line of the grid (Felzenszwalb and Huttenlocher, Distance Transforms of Sampled Functions). */
@@ -111,6 +113,24 @@ export function capsulesInVehicle(models, C, n, v, name = String) {
   }
   return best;
 }
+/** Render the shin and every shoe vertex with the same ankle pivot as posePalm.
+ * Testing the unrotated shoe sweeps it through the sill when the shin leans. */
+function posedShin(g, turn, n) {
+  const { position, aAux } = g.attributes, p = new Vector3();
+  const rotation = new Quaternion().fromArray(turn, n * 4);
+  const out = new Float32Array(position.count * 3);
+  for (let j = 0; j < position.count; j++) {
+    p.fromBufferAttribute(position, j);
+    if (aAux.getY(j) > 2.5) {
+      p.y += .36;
+      p.applyQuaternion(rotation);
+      p.y -= .36;
+    }
+    p.toArray(out, j * 3);
+  }
+  return out;
+}
+
 /** Deepest point of a drawn person of crowd-life.js in the drawn body of a vehicle or in one of its doors, however far they stand open. */
 export function depthInVehicle(models, cl, a, v) {
   const S = vehicleSolids(models, v.kind), best = { deep: 0, what: "" };
@@ -119,8 +139,10 @@ export function depthInVehicle(models, cl, a, v) {
     for (let m = 0; m < 8; m++) {
       const two = cl._bodyMult[m] === 2, T = cl._trim[m]?.array ?? cl._trim[m];
       for (let s = 0; s < (two ? 2 : 1); s++) {
-        const M = cl._bodyArr[m], n = two ? a.mi * 2 + s : a.mi, o = n * 16, P = pointsOf(cl._body[m].geometry, T ? T[n * 4 + 3] >= 0.5 : false);
+        const M = cl._bodyArr[m], n = two ? a.mi * 2 + s : a.mi, o = n * 16;
         if (Math.abs(M[o]) + Math.abs(M[o + 1]) + Math.abs(M[o + 2]) < 1e-6) continue;
+        const g = cl._body[m].geometry;
+        const P = m === 7 && cl._ankle ? posedShin(g, cl._ankle.array, n) : pointsOf(g, T ? T[n * 4 + 3] >= 0.5 : false);
         for (let i = 0; i < P.length; i += 3) {
           const X = M[o] * P[i] + M[o + 4] * P[i + 1] + M[o + 8] * P[i + 2] + M[o + 12] - e[12], Y = M[o + 1] * P[i] + M[o + 5] * P[i + 1] + M[o + 9] * P[i + 2] + M[o + 13] - e[13], Z = M[o + 2] * P[i] + M[o + 6] * P[i + 1] + M[o + 10] * P[i + 2] + M[o + 14] - e[14];
           const d = solid.depth(e[0] * X + e[1] * Y + e[2] * Z, e[4] * X + e[5] * Y + e[6] * Z, e[8] * X + e[9] * Y + e[10] * Z);

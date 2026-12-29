@@ -15,6 +15,8 @@
 // ground at 55 %, the toes at 45 degrees; hips 4 cm up and down and 4 cm from side to side, 5 degrees of turn and 4 of drop; feet 8 to 12 cm
 // apart; arms opposite to the legs, 15 to 20 degrees at a walk, bent to a right angle at a run.
 
+import { fitStairs } from "./aisle-walk.js";
+
 const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45, SHANK = 0.36; // as in crowd-life.js; the ankle sits 0.36 below the knee
 const ANKLE = 0.097;                                    // height of the ankle over a flat sole
 const ANKLE_MIN = -0.62;                                // boot flex against the shin, radians
@@ -85,6 +87,7 @@ export class Gait {
     this.fixedLift = false;
     this.leaningIn = false;
     this.liftingBed = false;
+    this.flight = null;
     this.openKnee = 0;
     this.sill = null;
     this.shuffle.fill(false);
@@ -353,6 +356,7 @@ export class Gait {
       }
       return;
     }
+    if (this.flight) return fitStairs(this, y);
     if (this.leans) this.brace = true;
     if (this.going || !this.loose || this.brace || Math.abs(this.w) > .25) this.relax = 0;
     this._feet(y, ground, dt);
@@ -677,12 +681,15 @@ export class Gait {
       // bend leaves the thigh aiming at an ankle the shin can no longer
       // reach. Keep the leg pointing at the same footprint as it folds.
       if (keep && e > 0.999 && lie < 0.001) {
-        const reach = SWIFT[3] * this.dt, knee = clamp(k, was[q + 3] - reach, was[q + 3] + reach);
+        // A stair walker has time to fold the knee before the next
+        // tread. Do not spend the limit reserved for a running step.
+        const reach = (this.flight ? 13.8 : SWIFT[3]) * this.dt, knee = clamp(k, was[q + 3] - reach, was[q + 3] + reach);
         if (knee !== k) {
           const length = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(knee));
           const align = Math.asin(clamp(z1 * D / length, -1, 1)) - (h - be);
           const change = Math.atan2(SHANK * Math.sin(knee), THIGH + SHANK * Math.cos(knee)) - be + align;
           out[q + 2] += change;
+          if (this.flight) out[q + 3] = knee;
           out[q + 4] = clamp(lift - up + h + change - knee, ANKLE_MIN, 1.0);
         }
       }
