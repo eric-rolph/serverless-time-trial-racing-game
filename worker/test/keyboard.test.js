@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatOval } from "../../tools/car_table.mjs";
+import { straightOval } from "../../tools/straight-oval.mjs";
 import { parseTrack } from "../public/js/track.js";
 import { brakePedalAt } from "../public/js/car-data.js";
 import { signedSpeed } from "../public/js/onboard-motion.js";
-import { Input, quantize } from "../public/js/input.js";
+import { Input, quantize, quantizeOnline } from "../public/js/input.js";
+import { ABS, TC } from "../public/js/online-pedals.js";
 import { registerHidDevice } from "../public/js/hid-input.js";
 import { Sim, STATUS, TICK_RATE } from "../public/js/sim.js";
 
@@ -124,6 +126,124 @@ describe("digital steering and pedals", () => {
     expect(driver.kFine).toBe(false);
     expect(quantize(driver.sample(NaN, {speed:NaN, wheels}))).toEqual({steer:0, throttle:0, brake:0, flags:0});
     expect(hold(["KeyW"], 300).throttle).toBe(1);
+  });
+});
+
+describe("Direct keyboard pedals", () => {
+  it("keeps the profile opt-in, preserves manual choices and restores it only on Pro", () => {
+    driver.setLevel("pro");
+    expect(driver.gearAuto).toBe(false);
+    expect(hold(["KeyW", "ShiftLeft"], 300).throttle).toBe(.5);
+    driver.setGearMode(true);
+    driver.setKbAssist({ proPedals: true, fineGas: .7, fineBrake: .55 });
+    driver = new Input();
+    expect(driver.gearAuto).toBe(true);
+    expect(driver.level).toBe("pro");
+    expect(hold(["ArrowUp", "ShiftRight"], 300).throttle).toBe(.7);
+    driver.setLevel("normal");
+    expect(hold(["KeyW", "ShiftLeft"], 300).throttle).toBe(.5);
+    driver.setLevel("pro");
+    expect(hold(["KeyS", "ShiftRight"], 300).brake).toBe(.55);
+    driver.setKbAssist({ abs: true });
+    expect(hold(["KeyS", "ShiftRight"], 300).brake).toBe(.5);
+    driver.setKbAssist({ proPedals: "true", fineGas: 0, fineBrake: 5 });
+    expect(driver.kbAssist).toMatchObject({ proPedals: false, fineGas: .75, fineBrake: .5 });
+  });
+
+  it("supports partial holds, taps and full pressure through remapped keys", () => {
+    driver.setLevel("pro");
+    driver.setKbAssist({ proPedals: true });
+    driver.bindings.set("keys", "fine", 0, "Comma");
+    const state = { speed: 30, wheels: Array.from({length: 4}, () => ({ slipAngle: .2, slipRatio: .4 })) };
+    expect(hold(["KeyW"], 50, state).throttle).toBeCloseTo(.21);
+    expect(hold(["KeyW", "Comma"], 300, state).throttle).toBe(.75);
+    expect(hold(["ArrowUp", "KeyD"], 100, state).throttle).toBe(1);
+    expect(hold(["ArrowDown", "ArrowUp", "Comma"], 150, state)).toMatchObject({ brake: .5, throttle: 0 });
+    expect(hold(["KeyS"], 100, state)).toMatchObject({ brake: 1, handbrake: false, onlineAids: 0 });
+    expect(hold(["Space"], 100, state)).toMatchObject({ brake: 0, handbrake: true });
+    driver.releaseControls();
+    expect(hold([], 5, state)).toMatchObject({ brake: 0, throttle: 0, handbrake: false });
+  });
+
+  it.each(["normal", "pro"])("leaves %s online commands and assist masks untouched", level => {
+    function tape(proPedals) {
+      const d = new Input();
+      d.setLevel(level);
+      d.setKbAssist({ proPedals, fineGas: .85, fineBrake: .3 });
+      d.setOnlineDriving(true);
+      d.beginFrame();
+      const commands = Array.from({ length: 48 }, (_, i) => {
+        d.keys = new Set([i < 24 ? "KeyW" : "KeyS", "KeyD"]);
+        if (i % 24 < 12) d.keys.add("ShiftRight");
+        return quantizeOnline(d.sampleOnline(.025, { speed: 36, tick: i * 10 }, Infinity, true));
+      });
+      d.endFrame();
+      return commands;
+    }
+    const before = tape(false);
+    expect(tape(true)).toEqual(before);
+    expect(new Set(before.map(q => q.flags & (ABS | TC)))).toEqual(new Set([level === "pro" ? 0 : ABS | TC]));
+  });
+
+  it("leaves touch buttons and keyboard pedals shared with a steering wheel alone", () => {
+    driver.setLevel("pro", { device: "touch" });
+    driver.setLevel("pro", { device: "keyboard" });
+    driver.setKbAssist({ proPedals: true, fineGas: .85 });
+    driver.touchKeys(null, true, false, false);
+    expect(hold(["ShiftLeft"], 300)).toMatchObject({ source: "touch", throttle: .5 });
+    driver.releaseControls();
+    pads.push({ id: "wheel", connected: true, axes: [.6], buttons: [], timestamp: 1 });
+    driver.cal = { steer: { id: "wheel", axis: 0, rest: 0, ext: -1 } };
+    expect(hold(["ShiftLeft", "KeyW"], 300)).toMatchObject({ source: "analog", throttle: .5 });
+  });
+
+  it("can sustain and catch power oversteer with keys, then replay the same commands", async () => {
+    const sim = await Sim.instantiate(await WebAssembly.compile(asset("practice/ar01.wasm")));
+    sim.loadTrack(straightOval(), false);
+    driver.attachSim(sim);
+    driver.setLevel("pro");
+    driver.setKbAssist({ proPedals: true });
+    function corner(power, correct) {
+      driver.releaseControls();
+      sim.reset();
+      let s = sim.state(), status = 0, turn = null;
+      const commands = [];
+      // Same approach in first. Turn left at 40 km/h, feed in power after
+      // 250 ms, then either stay on the gas or lift and countersteer.
+      for (let i = 0; i < 1600; i++) {
+        if (turn === null && s.speed * 3.6 >= 40) turn = i;
+        const t = turn === null ? -1 : i - turn;
+        const keys = driver.keys;
+        keys.clear();
+        if (t < 0) { keys.add("KeyW"); keys.add("ShiftLeft"); }
+        else if (correct && t >= 280) { if (t <= 360) keys.add("KeyD"); }
+        else {
+          if (t < 280) keys.add("KeyA");
+          if (power && t >= 100) keys.add("KeyW");
+        }
+        const q = quantize(driver.sample(dt, s));
+        commands.push([q.steer, q.throttle, q.brake, q.flags]);
+        status |= sim.step(...commands.at(-1));
+        s = sim.state();
+        if (t === 440) break;
+      }
+      expect(turn).not.toBeNull();
+      expect(commands.length).toBe(turn + 441);
+      expect(status).toBe(STATUS.RUNNING);
+      const rear = s.wheels.slice(2);
+      const angle = Math.max(...rear.map(w => Math.abs(w.slipAngle)));
+      const spin = Math.min(...rear.map(w => w.slipRatio));
+      const hash = sim.stateHash();
+      sim.reset();
+      for (const q of commands) sim.step(...q);
+      expect(sim.stateHash()).toBe(hash);
+      return { angle, spin };
+    }
+    expect(corner(false, false).angle).toBeLessThan(.05);
+    const slide = corner(true, false);
+    expect(slide.angle).toBeGreaterThan(.15);
+    expect(slide.spin).toBeGreaterThan(.2);
+    expect(corner(true, true).angle).toBeLessThan(.05);
   });
 });
 
