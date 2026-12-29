@@ -695,15 +695,17 @@
       </div>
     </details>
     <div id="onlineFirst">
-      <small class="netSectionLabel">Direct 2-driver invite / offline LAN</small>
+      <small class="netSectionLabel">Direct duel</small>
       <label class="netDiscovery netChoice"><input type="checkbox" id="onlineBots"> Add two AI drivers</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineThree"> 3 laps (no relay)</label>
       <label class="netDiscovery"><input type="checkbox" id="onlineStun" checked> Find internet routes (STUN)</label>
-      <small>Share codes privately. Your friend may see your IP address.</small>
+      <small id="onlinePrivateHint">Share codes privately. Your friend may see your IP address.</small>
       <div class="netStarts">
-        <button id="onlineCreate" class="primary">Create invite</button>
+        <button id="onlineDuelCreate" type="button" class="primary" hidden>Create duel link</button>
+        <button id="onlineCreate" type="button" class="primary">Create invite</button>
         <button id="onlinePractice" type="button" title="Practise the same start offline">Race AI</button>
       </div>
+      <button id="onlineManual" type="button" aria-expanded="false" aria-controls="onlineReceiver onlineCreate" hidden>Use manual codes / offline LAN</button>
     </div>
     <div id="onlineSender" hidden>
       <label for="onlineOut" id="onlineOutLabel">Send your invite</label>
@@ -716,6 +718,23 @@
         <button id="onlineJoin" disabled>Join</button><button id="onlineAccept" hidden disabled>Connect</button>
       </div>
     </div>
+  </div>
+  <div id="onlineDuelOffer" hidden>
+    <p>Send this private link to one friend. The first person to join uses it up.</p>
+    <div class="netBarBtns">
+      <button type="button" id="onlineDuelCopy">Copy link</button>
+      <button type="button" id="onlineDuelShow" aria-expanded="false" aria-controls="onlineDuelQR">QR code</button>
+      <button type="button" id="onlineDuelShare" hidden>Share</button>
+    </div>
+    <input id="onlineDuelLink" class="netURL" type="text" aria-label="Private one-use invitation" autocomplete="off" spellcheck="false" readonly hidden>
+    <canvas id="onlineDuelQR" class="netQR" role="img" aria-label="Private link to this duel. One use only." hidden></canvas>
+    <small>Expires in three minutes. Back to grid cancels it.</small>
+  </div>
+  <div id="onlineDuelPreview" hidden>
+    <p>Join a direct race with a friend you trust.</p>
+    <small>Apex passes the connection details between you. The race runs directly between your devices. Your friend may see your IP address.</small>
+    <label class="netDiscovery"><input type="checkbox" id="onlineDuelStun" checked> Find internet routes (STUN)</label>
+    <div class="netStarts"><button type="button" class="primary" id="onlineDuelJoin">Join duel</button></div>
   </div>
   <details id="onlineRelay" hidden>
     <summary>Use a private relay</summary>

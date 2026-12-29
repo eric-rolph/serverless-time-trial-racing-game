@@ -39,8 +39,17 @@ The hub commits ordered inputs. It does not certify human driving or rank room r
 
 ## Race a friend
 
+### Send one private link
+
+1. On the [current game](https://sttr-referee.ericrolph.workers.dev/) choose **Online**. The host can add two AI drivers, select three laps or keep the default one-lap duel. **Find internet routes** can help across networks.
+2. Choose **Create duel link** and send it privately with **Copy link** or **Share**. If you're together, **QR code** shows the same link. Only send this to someone you trust. A direct race can disclose your IP address to the other driver. [WebRTC privacy](https://www.w3.org/TR/webrtc/#revealing-ip-addresses)
+3. The guest opens the link and explicitly chooses **Join duel**. A preview cannot take the seat. The first valid claim uses the invitation. Both browsers pair automatically. Check the grid, lap count and connection estimate before selecting **Ready**.
+4. Use the link within three minutes. **Back to grid** cancels a pending invitation. A disconnected or spent link needs a new invitation. If the browsers can't find a direct route, create a hosted room.
+
+### Pair with manual codes on a LAN
+
 1. Both drivers open [Apex](https://sttr-referee.ericrolph.workers.dev/) and refresh so the builds match. For the portable release, extract the entire ZIP on each PC. Install Node.js 22.18 or newer if needed. On Windows, open **Play-Club.cmd**. Elsewhere run `node tools/practice.mjs --visitor --open` from the extracted folder. Leave the terminal open while driving. A current desktop Chrome browser with WebGL 2 is the tested setup.
-2. Both drivers choose **Online** on the starting screen. In a checkout use the same current dry circuit. The practice server listens on your own computer. Do not send your localhost address or open a router port.
+2. Both drivers choose **Online** on the starting screen. On the hosted game, choose **Use manual codes / offline LAN**. On portable builds the manual fields appear directly. Clear **Find internet routes** on both computers for a local-only connection. In a checkout use the same current dry circuit. The practice server listens on your own computer. Do not send your localhost address or open a router port.
 3. Before pairing, the host can tick **Add two AI drivers** and **3 laps (no relay)** independently. Leave both off for a one-lap duel. The host selects **Create invite** and sends the entire code to the other driver in a private conversation. Treat the code as sensitive. It contains connection details, and a direct connection can reveal your IP address. Only pair with someone you trust. [WebRTC privacy](https://www.rfc-editor.org/rfc/rfc8827.html#section-6)
 4. The other driver pastes that code, selects **Join**, then sends the complete reply code back. The host pastes the reply and selects **Connect**. The invitation window lasts three minutes. If a messaging app truncates long messages, send the code in a private text file.
 5. Check the lap count, grid and connection estimate. Both choose **Ready** and keep the race tab visible. Wait for lights out. Drive with **W** to accelerate, **S** to brake, **A/D** to steer and **C** to change camera, or use your configured controls. Stock gearing, wings, brake bias and medium tyres apply for this race. Your saved solo setup stays intact.
@@ -106,11 +115,18 @@ Each driver can add 32 private marks. The file keeps the latest 96 automatic eve
 
 ## Hosting decision
 
-Drivers exchange connection codes themselves. Direct WebRTC sends racing data between them without the ranked referee. Optional Cloudflare STUN helps browsers discover reachable addresses. Cloudflare lists this service as free and unlimited. It carries no race data. [Cloudflare pricing](https://developers.cloudflare.com/realtime/turn/faq/)
+For a one-use duel the game opens a first-party signaling socket. The share link is an HTTPS page on the canonical origin. Its fragment contains a random lookup and guest credential. The browser removes the fragment on startup. Keep the link private. A forwarded copy, QR image or clipboard entry can still be used until it expires, is claimed or is cancelled.
+
+The guest connects only on confirmation and submits the credential in the first message. The server checks the origin, applies the per-subnet request limit and permits one guest on the same actor as the host. Only a matching claim starts the offer and answer. The service processes both descriptions in memory and closes its sockets after the answer. The host keeps authority through its original socket. There is no saved signaling record or reconnect capability in the URL. Room credentials and relay tickets are separate. See [session handling](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and the [Web Share API](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/share).
+
+Manual pairing keeps the signaling exchange between the two drivers. Direct WebRTC sends racing data between them without the ranked referee. Optional Cloudflare STUN helps browsers discover reachable addresses. Cloudflare lists this service as free and unlimited. It carries no race data. [Cloudflare pricing](https://developers.cloudflare.com/realtime/turn/faq/)
 
 Direct races need no Worker, database, GitHub Action or hosted signaling service. The optional WSS relay is disabled by default. Enabling it requires a separate host with its own network cost controls. A race data limit alone cannot bound the host's bill. See [Scaling](SCALING.md) for the rest of the game's infrastructure.
 
 ## Reproduce the checks in the source repository
+
+For invitation checks, serve the built Worker assets with a local dry practice circuit. From the root use `node tools/invite-browser-check.mjs <port> <private-output-folder> <mode>` in the shared queue. Use `room` for approval, `duel` for automatic WebRTC, `cancel` for revocation, or `lan` to block HTTP after load and pair manually without STUN. Each run uses two isolated Chrome profiles on one machine. The HTTPS page maps to loopback and the Worker uses a local SQLite Durable Object. Clipboard denial and native share are simulated. Keep test images private. Verify both room PNGs with a local QR reader against `locator.txt`. For the one-time QR, compare the SHA-256 of the decoded URL to `digest.txt` without printing the URL. These runs leave physical phones, real operating system sharing and distant networks unverified.
+
 
 - In `worker`, run `npx vitest run test/online-link.test.js test/online-race.test.js test/online-world.test.js test/online-grid.test.js test/online-controls.test.js test/review-events.test.js test/club-driver.test.js test/online-review.test.js`. These cover the ticket exchange, rate limits, mismatched builds, tampering, replay, timing, contacts, limits and a complete Club race.
 - In the repository root with the tools dependencies and Chrome installed, run `node tools/online-smoke.mjs`. With a production build use `node tools/online-smoke.mjs --dir dist --delay 35` to add 35 ms one way, exercise both moving cars and cut one connection. Use `--grid` for four cars, a manual incident, file export, independent guest replay and rematch. In a separate run add `--lap` to replay a complete legal Club race through the browsers and compare it with offline physics. Use `node tools/online-smoke.mjs --grid --lap --three` to verify three laps, the live lap counter and both players’ replays against the offline simulation. Add `--rematch` to `--lap` to repeat the full distance over the same connection. For a functional check on a busy PC, add `--low` to use low graphics in the two temporary browser profiles. These loopback tests disable STUN and block external HTTP requests.

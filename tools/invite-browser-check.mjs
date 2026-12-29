@@ -2,6 +2,7 @@
 // request local while exercising the normal HTTPS invite and origin checks.
 // Run after the Worker build. Pass the practice port and a private output folder.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
@@ -9,7 +10,8 @@ import { WebSocket } from "ws";
 import { localRooms } from "./local-room-runtime.mjs";
 import { INVITE_ORIGIN } from "../worker/public/js/invite-share.js";
 
-const [port, out] = process.argv.slice(2);
+const [port, out, mode = "room"] = process.argv.slice(2);
+assert.ok(["room", "duel", "lan", "cancel"].includes(mode));
 assert.ok(/^\d+$/.test(port) && out);
 await mkdir(out, { recursive: true });
 const hub = await localRooms();
@@ -32,9 +34,14 @@ async function client(viewport, target, denied) {
       await res.dispose();
     } catch { await route.abort().catch(() => {}); }
   });
+  const sockets = [];
+  page.openings = sockets;
   await page.routeWebSocket("**/*", route => {
     const u = new URL(route.url());
-    if (u.origin !== INVITE_ORIGIN.replace("https:", "wss:") || !/^\/api\/room\/[2-9A-HJ-NP-Z]{6}$/.test(u.pathname)) {
+    const valid = mode === "room" ? /^\/api\/room\/[2-9A-HJ-NP-Z]{6}$/.test(u.pathname)
+      : mode !== "lan" && /^\/api\/duel(?:\/[A-Za-z0-9_-]{16})?$/.test(u.pathname) && !u.search && !u.hash;
+    sockets.push(valid);
+    if (!valid || u.origin !== INVITE_ORIGIN.replace("https:", "wss:")) {
       errors.push("Unexpected websocket route");
       return route.close();
     }
@@ -46,7 +53,7 @@ async function client(viewport, target, denied) {
     });
     socket.on("open", () => { for (const data of pending) socket.send(data); });
     socket.on("message", (data, bin) => route.send(bin ? data : data.toString()));
-    socket.on("close", () => route.close().catch(() => {}));
+    socket.on("close", code => route.close({code: code === 1000 || code >= 4000 ? code : 4003}).catch(() => {}));
     socket.on("error", () => route.close().catch(() => {}));
     route.onClose(() => socket.close());
   });
@@ -55,6 +62,14 @@ async function client(viewport, target, denied) {
     localStorage.setItem("sttr-picture", "low");
     localStorage.setItem("sttr-postfx", "false");
     window.inviteTest = { opens: 0, copied: "", deny: denied };
+    const NativeRTC = RTCPeerConnection;
+    window.inviteTest.ice = [];
+    window.RTCPeerConnection = class extends NativeRTC {
+      constructor(config) {
+        window.inviteTest.ice.push(config?.iceServers?.length ?? 0);
+        super(config);
+      }
+    };
     const NativeSocket = WebSocket;
     window.WebSocket = class extends NativeSocket {
       constructor(url, ...args) {
@@ -73,7 +88,7 @@ async function client(viewport, target, denied) {
   await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 180000 });
   return page;
 }
-try {
+async function room() {
   const host = await client({width:1280,height:850}, INVITE_ORIGIN + "/?unrelated=remove#old", true), h = net(host);
   await h("Tab").click();
   await h("Multi").locator("summary").click();
@@ -145,6 +160,95 @@ try {
   for (const p of [host,guest]) await p.waitForFunction(() => __sttr.onlinePhase() === "live" && __sttr.online()?.tick > 100);
   await writeFile(join(out,"locator.txt"),url);
   console.log("Two isolated clients reached the race");
+}
+async function direct() {
+  const manual = mode === "lan", cancel = mode === "cancel";
+  const host = await client({ width:1280, height:850 }, INVITE_ORIGIN + "/", true), h = net(host);
+  await h("Tab").click();
+  await h("Bots").check();
+  await h("Three").check();
+  let guest, g;
+  if (manual) {
+    guest = await client({ width:390, height:844 }, INVITE_ORIGIN + "/", false);
+    g = net(guest);
+    await g("Tab").click();
+    for (const page of [host,guest]) {
+      const p = net(page);
+      // Once the build is loaded, refuse HTTP and WS. Do not use STUN.
+      await page.route("**/*", route => route.abort());
+      await p("Manual").click();
+      assert.equal(await p("Stun").isChecked(),false);
+    }
+    const paste = async (from,to) => {
+      await from("Out").waitFor({state:"visible"});
+      const text = await from("Out").inputValue();
+      await to("In").evaluate((el,v) => { el.value=v; el.dispatchEvent(new Event("input")); },text);
+    };
+    await h("Create").click();
+    await paste(h,g);
+    await g("Join").click();
+    await paste(g,h);
+    await h("Accept").click();
+  } else {
+    await h("Stun").uncheck();
+    await h("Manual").click();
+    await h("Manual").click();
+    assert.equal(await h("Stun").isChecked(),false);
+    await h("DuelCreate").click();
+    await h("DuelCopy").waitFor({state:"visible", timeout:18000});
+    await h("DuelCopy").click();
+    const url = await h("DuelLink").inputValue();
+    assert.ok(url.startsWith(INVITE_ORIGIN + "/#duel=") && /^#duel=[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}$/.test(new URL(url).hash));
+    assert.equal(new URL(url).search,"");
+    assert.deepEqual(await host.evaluate(() => inviteTest.ice),[]);
+    await h("DuelShare").click();
+    assert.ok(await host.evaluate(() => inviteTest.shared === document.getElementById("onlineDuelLink").value));
+    await h("DuelShow").click();
+    await h("DuelQR").waitFor({state:"visible"});
+    await h("DuelQR").screenshot({path:join(out,"duel-qr.png")});
+    await writeFile(join(out,"digest.txt"),createHash("sha256").update(url).digest("hex"));
+    // Never attach a URL, signaling message or network address to a test log.
+    guest = await client({ width:390, height:844 }, url, false).catch(() => { throw Error("Guest did not load"); });
+    g = net(guest);
+    await g("DuelJoin").waitFor({state:"visible",timeout:8000});
+    assert.ok(guest.url() === INVITE_ORIGIN + "/");
+    assert.equal(guest.openings.length,0);
+    assert.deepEqual(await guest.evaluate(() => inviteTest.ice),[]);
+    await g("DuelStun").uncheck();
+    await guest.screenshot({path:join(out,"duel-preview.png")});
+    if (cancel) {
+      await h("Leave").click();
+      await h("Room").waitFor({state:"hidden"});
+      await guest.waitForTimeout(300);
+    }
+    await g("DuelJoin").click();
+    if (cancel) {
+      await guest.waitForFunction(() => document.getElementById("onlineStatus").hasAttribute("data-error"),null,{timeout:15000});
+      for (const p of [host,guest]) assert.deepEqual(await p.evaluate(() => inviteTest.ice),[]);
+      assert.equal(await h("DuelQR").getAttribute("width"),"0");
+      assert.ok(!(await h("DuelLink").inputValue()));
+      console.log("Cancelled invite was rejected without gathering ICE");
+      return;
+    }
+  }
+  for (const page of [host,guest]) {
+    await page.waitForFunction(() => __sttr.online()?.cars === 4,null,{timeout:28000});
+    assert.deepEqual(page.openings,manual ? [] : [true]);
+    assert.deepEqual(await page.evaluate(() => inviteTest.ice),[0]);
+    assert.equal(await net(page)("Distance").textContent(),"3 laps");
+    assert.ok(!(await net(page)("DuelLink").inputValue()));
+    assert.ok(await net(page)("DuelQR").isHidden());
+  }
+  await guest.screenshot({path:join(out,mode+"-grid.png")});
+  await h("Ready").click();
+  await g("Ready").click();
+  for (const page of [host,guest]) await page.waitForFunction(() => __sttr.onlinePhase() === "live" && __sttr.online()?.tick > 200);
+  console.log(manual ? "Manual WebRTC, no HTTP transport, WS or STUN" : "One-time link, automatic exchange, no STUN");
+  console.log("Real WebRTC data channel, two drivers, two AI, three laps reached live racing");
+}
+try {
+  if (mode === "room") await room();
+  else await direct();
   assert.deepEqual(errors,[]);
 } finally {
   await browser.close();

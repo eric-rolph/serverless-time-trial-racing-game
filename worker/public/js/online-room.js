@@ -1,5 +1,6 @@
 import { OnlineLink } from "./online-link.js";
-import { inviteActions, roomFromSearch, roomLink } from "./invite-share.js";
+import { inviteActions, roomFromSearch, roomLink, INVITE_ORIGIN } from "./invite-share.js";
+import { exchangeDuel, takeDuel } from "./duel-invite.js";
 import { OnlineRace, startInputClock } from "./online-race.js";
 import { OnlineMultiRace, roomClassification } from "./online-multi.js";
 import { ROOM_CODE_RE, randomRoomCode, sanitizeDriverLabel } from "./online-room-protocol.js";
@@ -22,6 +23,27 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   const interval = el("Interval"), practice = el("Practice");
   const canInvite = () => !!(globalThis.isSecureContext && globalThis.crypto?.subtle && globalThis.RTCPeerConnection);
   const duelRules = el("Rules").textContent;
+  const privateHint = el("PrivateHint").textContent;
+  const quickAvailable = () => canInvite() && location.origin === INVITE_ORIGIN && !replayOnly;
+  const shareDuel = inviteActions({ copy: el("DuelCopy"), qr: el("DuelShow"), share: el("DuelShare"),
+    canvas: el("DuelQR"), field: el("DuelLink"), status });
+  let incoming = takeDuel(), guestInvite = null, exchangeSocket = null;
+  function setManual(manual) {
+    el("DuelCreate").hidden = manual;
+    el("Manual").hidden = !quickAvailable();
+    el("Manual").textContent = manual ? "Use a one-time link" : "Use manual codes / offline LAN";
+    el("Manual").setAttribute("aria-expanded", String(manual));
+    el("Create").hidden = el("Receiver").hidden = !manual;
+    el("PrivateHint").textContent = manual ? privateHint :
+      "Apex exchanges connection details for you. Only share with someone you trust. Your friend may see your IP address.";
+  }
+  function clearDuel() {
+    guestInvite = null;
+    exchangeSocket?.close();
+    exchangeSocket = null;
+    shareDuel("");
+    el("DuelOffer").hidden = el("DuelPreview").hidden = true;
+  }
   let pinned = false;
   const localHint = el("Local").textContent;
   const describeGrid = () => { practice.textContent = el("Bots").checked ? "Race 3 AI" : "Race AI"; };
@@ -129,6 +151,8 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
   };
   function controls() {
     files();
+    el("DuelCreate").disabled = el("Manual").disabled = el("DuelJoin").disabled =
+      !quickAvailable() || busy || preparing || !!reader || !!link || !!race;
     practice.disabled = replayOnly || !!race || busy || preparing || !!reader || !!link;
     el("Bots").disabled = three.disabled = busy || preparing || !!reader || !!link || !!race;
     el("Create").disabled = el("Stun").disabled = !canInvite() || three.disabled;
@@ -158,6 +182,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     }
   }
   function disconnect() {
+    clearDuel();
     if (box.hasAttribute("data-preview")) {
       box.removeAttribute("data-preview");
       el("RoomJoin").classList.remove("primary");
@@ -184,6 +209,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     exit();
   }
   function failed(reason) {
+    clearDuel();
     if (race?.phase === "done") {
       // An already agreed finish survives the other driver leaving.
       ready.hidden = true;
@@ -402,22 +428,66 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     } else status(r.localReady ? "Waiting for your rival…" : r.peerReady ? "Rival ready. Take your place on the grid." : link.relayed ? "Relay connected. Choose Ready to race." : "Connected directly. Choose Ready to race.");
     controls();
   }
-  function connect(seat) {
+  function connect(seat, quick = false) {
     disconnect();
     const l = link = new OnlineLink({
       stun: el("Stun").checked,
       onOpen(assignedSeat = seat) {
         if (l !== link) return;
+        if (quick) {
+          clearDuel();
+          busy = false;
+          el("Title").textContent = "Direct duel";
+        }
         race = new OnlineRace({ event, seat: assignedSeat, cars: el("Bots").checked ? 4 : 2,
           laps: three.checked ? 3 : 1, relayed: l.relayed, send: p => l.send(p), change, sample });
         race.open();
       },
-      onStatus: msg => { if (l === link) status(msg); },
+      onStatus: msg => { if (!quick && l === link) status(msg); },
       onMessage: p => { if (l === link) race?.receive(p); },
       onClose: msg => { if (l === link) failed(msg); },
     });
     return l;
   }
+  function quickDuel(invite) {
+    if (busy || preparing || race || reader || link || !box.open || !quickAvailable()) return;
+    if (invite) el("Stun").checked = el("DuelStun").checked;
+    const l = connect(invite ? 1 : 0, true);
+    busy = true;
+    el("Title").textContent = "Direct duel";
+    el("Pair").hidden = relay.hidden = true;
+    controls();
+    status(invite ? "Checking your invitation…" : "Creating a private link…");
+    const fail = message => {
+      if (l !== link || race) return;
+      busy = false;
+      failed(message);
+    };
+    try {
+      exchangeSocket = exchangeDuel({
+        invite, link: l, fail, progress: status,
+        publish(url) {
+          if (l !== link) return;
+          shareDuel(url);
+          el("DuelOffer").hidden = !url;
+          if (url) {
+            status("Waiting for your friend…");
+            el("DuelCopy").focus();
+          }
+        },
+      });
+    } catch { fail("Unable to open this invitation. Try a hosted room or manual codes."); }
+  }
+  el("DuelCreate").onclick = () => quickDuel(null);
+  el("DuelJoin").onclick = () => { if (guestInvite) quickDuel(guestInvite); };
+  el("Manual").onclick = () => {
+    if (busy || preparing || race || reader || link || !quickAvailable()) return;
+    setManual(el("Create").hidden);
+    // Manual exchange must be usable without external ICE traffic.
+    if (!el("Create").hidden) el("Stun").checked = false;
+    input.value = "";
+    controls();
+  };
   async function exchange(mode) {
     if (busy || preparing || race || reader || replayOnly || !canInvite()) return;
     hideSwitch();
@@ -462,6 +532,7 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     el("Sender").hidden = el("Accept").hidden = el("Grid").hidden = ready.hidden = true;
     el("Join").hidden = el("First").hidden = el("Receiver").hidden = false;
     el("Pair").hidden = replayOnly;
+    setManual(!quickAvailable());
     el("Multi").hidden = replayOnly;
     el("Multi").open = false;
     el("ClassicRows").hidden = false;
@@ -656,6 +727,24 @@ export function onlineRoom({ event, enabled, prepare, start, finish, exit, pause
     // take minutes on a cold device. Only Join opens a connection.
     openInvitation() {
       if (replayOnly) return;
+      if (incoming !== null) {
+        const invite = incoming;
+        incoming = null;
+        if (!openRoom()) return;
+        box.setAttribute("data-preview", "duel");
+        el("Title").textContent = "Duel invitation";
+        distance.textContent = "1 or 3 laps";
+        el("Pair").hidden = true;
+        if (!invite || !quickAvailable()) {
+          status(invite ? "Direct duels require a browser with WebRTC." : "Invalid invitation. Ask for a fresh link.", true);
+          el("Leave").focus();
+          return;
+        }
+        guestInvite = invite;
+        el("DuelPreview").hidden = false;
+        el("DuelJoin").focus();
+        return;
+      }
       const code = roomFromSearch(location.search);
       if (code === null || !openRoom()) return;
       box.setAttribute("data-preview", "room");

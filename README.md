@@ -97,9 +97,9 @@ node tools/practice.mjs --open
 
 **Race.** Your browser chooses the rivals and runs the race locally. Qualifying and race laps stay off the standings.
 
-**Online rooms.** Room traffic goes through a Cloudflare Durable Object (`/api/room/<CODE>`), so drivers do not exchange IP addresses with each other. The room receives your chosen display name and 40 Hz control batches, keeps a 30-second buffer for reconnect catch-up, and expires automatically after 15 minutes (or clears from storage once empty in the lobby). Results stay off the leaderboard.
+**Online rooms.** Share the code, link or local QR. The host approves each driver. Room traffic goes through a Cloudflare Durable Object (`/api/room/<CODE>`), so drivers do not exchange IP addresses with each other. The room receives your chosen display name and 40 Hz control batches, keeps a 30-second buffer for reconnect catch-up, and expires automatically after 15 minutes (or clears from storage once empty in the lobby). Results stay off the leaderboard.
 
-**Direct duel.** Exchange invite codes only with a trusted friend. Browser-to-browser WebRTC can reveal your IP address to that driver. Optional Cloudflare STUN helps find a direct route. If both players opt into a [private relay](docs/RELAY.md), its operator can see their inputs. Results stay off the leaderboard. [Connection guide and limits](docs/ONLINE.md)
+**Direct duel.** Send a trusted friend a one-use link or show its QR code. The Apex service passes the connection details between browsers before the race. You can still exchange manual codes on a LAN. Browser-to-browser WebRTC can reveal your IP address to that driver. Optional Cloudflare STUN helps find a direct route. If both players opt into a [private relay](docs/RELAY.md), its operator can see their inputs. Results stay off the leaderboard. [Connection guide and limits](docs/ONLINE.md)
 
 **Race engineer.** The voice is off by default. If you turn it on, the text of each radio line goes to the server to be spoken.
 

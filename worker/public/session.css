@@ -2987,7 +2987,11 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 .netCodeBadge strong { color:#fff; font-size:20px; letter-spacing:.16em; margin-left:4px }
 .netBarBtns { display:flex; flex-wrap:wrap; gap:6px }
 .netBarBtns button { padding:6px 10px; font-size:13px; color:var(--accent) }
-#onlineRoomBar .netBarBtns button { min-height:40px }
+#onlineRoomBar .netBarBtns button, #onlineDuelOffer .netBarBtns button { min-height:40px }
+#onlineRoom .netStarts button[hidden], #onlineManual[hidden] { display:none }
+#onlineManual { width:100%; margin:0 0 12px }
+#onlineRoom #onlineDuelOffer .netURL, #onlineRoom #onlineDuelOffer .netQR { margin:12px auto }
+#onlineRoom .netStarts .primary { background:#c9281d }
 #onlineRoom .netQR { display:block; margin:4px auto; max-width:100%; height:auto; image-rendering:pixelated }
 #onlineRoom .netURL { width:100%; min-width:0; height:42px; padding:0 10px; box-sizing:border-box; border:var(--rule); background:#080f19; color:white; font:14px var(--mono) }
 #onlineRoom .netQR[hidden], #onlineRoom .netURL[hidden], #onlineRoom .netBarBtns button[hidden] { display:none }

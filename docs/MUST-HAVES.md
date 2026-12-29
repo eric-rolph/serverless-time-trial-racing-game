@@ -41,7 +41,7 @@ Everything here works in the browser unless it says otherwise.
 | Pit stops, safety car with a queue and a restart (virtual in short races), stewards | Done |
 | Season of six circuits | Done, on the player's device |
 | Rescue crews, and drivers who can be hurt | Done |
-| Races between players | [Hosted rooms for 2–8 drivers and direct duels](ONLINE.md) are unranked. Hosted rooms support codes and links. Direct invitations still need a reply. |
+| Races between players | [Hosted rooms for 2–8 drivers and direct duels](ONLINE.md) are unranked. Hosted rooms require approval. Direct duels use a one-time link. Both support locally generated QR codes. Offline LAN retains manual pairing. |
 
 ## Referee and site
 
