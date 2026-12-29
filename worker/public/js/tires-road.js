@@ -274,6 +274,11 @@ class CornerTire {
     this.patchPhB = cornerIdx * 0.43 + 0.31;
 
     // Stage 3: Full lockup heavy tearing rubber scrub + visceral carcass flat-spot thump (ZERO 3.5 kHz screech!)
+    // Both shear and lock run during a slide. Sharing phase adds their two
+    // pitches, and sharing filter memory advances the resonance twice per sample.
+    this.lockPhA = this.patchPhA;
+    this.lockPhB = this.patchPhB;
+    this.lockBodyF = new SVF(sampleRate, (isFront ? 290 : 225) * det, isFront ? 2.15 : 1.75);
     this.lockScreechA = new SVF(sampleRate, (isFront ? 780 : 540) * det, 2.5);
     this.lockScreechB = new SVF(sampleRate, (isFront ? 1260 : 880) * det, 2.2);
     this.lockRaspF = new SVF(sampleRate, (isFront ? 1820 : 1380) * det, 1.35);
@@ -309,6 +314,7 @@ class CornerTire {
     this.singClusterC.flush();
     this.singShoulder.flush();
     this.singGritF.flush();
+    this.lockBodyF.flush();
     this.lockScreechA.flush();
     this.lockScreechB.flush();
     this.lockRaspF.flush();
@@ -507,7 +513,10 @@ class CornerTire {
       this.scrubLoF.tune((this.isFront ? 360 : 235) * d * (0.86 + 0.24 * spNorm), 1.55);
       this.scrubHiF.tune((this.isFront ? 960 : 590) * d * (0.86 + 0.24 * spNorm), 1.55);
       this.patchF.tune((this.isFront ? 1610 : 570) * d * (.89 + .15 * spNorm) * tempShift * driftShift, 2.25);
-      this.carcassBodyF.tune((this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin), this.isFront ? 2.15 : 1.75);
+      const bodyHz = (this.isFront ? 290 : 225) * d * (0.86 + 0.20 * spNorm) * (1 - 0.12 * breakWin);
+      const bodyQ = this.isFront ? 2.15 : 1.75;
+      this.carcassBodyF.tune(bodyHz, bodyQ);
+      this.lockBodyF.tune(bodyHz, bodyQ);
 
       // Heavy rubbery lockup scrub, carcass flat-spot thump & crisp unlock chirp (ZERO piercing 3.5 kHz screech!)
       const lkSp = 0.86 + 0.22 * spNorm + 0.03 * ouP;
@@ -633,12 +642,12 @@ class CornerTire {
 
       // Warm, heavy tearing locked-slick rubber scrub + visceral flat-spot carcass thump (ZERO ear-piercing 3.5 kHz screech!)
       const lkHz = (this.isFront ? 780 : 540) * (0.86 + 0.22 * spNorm) * dop;
-      this.patchPhA += lkHz * (0.97 + 0.08 * pn + 0.04 * ouP) * this.invSr;
-      this.patchPhB += lkHz * 1.54 * (1.02 - 0.07 * pn + 0.04 * ouT) * this.invSr;
-      if (this.patchPhA >= 1) this.patchPhA -= Math.floor(this.patchPhA);
-      if (this.patchPhB >= 1) this.patchPhB -= Math.floor(this.patchPhB);
-      const lSawA = this.patchPhA * 2 - 1;
-      const lSawB = this.patchPhB * 2 - 1;
+      this.lockPhA += lkHz * (0.97 + 0.08 * pn + 0.04 * ouP) * this.invSr;
+      this.lockPhB += lkHz * 1.54 * (1.02 - 0.07 * pn + 0.04 * ouT) * this.invSr;
+      if (this.lockPhA >= 1) this.lockPhA -= Math.floor(this.lockPhA);
+      if (this.lockPhB >= 1) this.lockPhB -= Math.floor(this.lockPhB);
+      const lSawA = this.lockPhA * 2 - 1;
+      const lSawB = this.lockPhB * 2 - 1;
       const lTearA = tanh(lSawA * 1.85) - 0.45 * lSawA;
       const lTearB = tanh(lSawB * 1.85) - 0.45 * lSawB;
       const lockChop = (0.34 + 0.66 * this.grainEnv) * (0.48 + 0.52 * this.tearEnv);
@@ -649,7 +658,7 @@ class CornerTire {
       const scA = this.lockScreechA.stepUnitBP(shearExc) * 1.30;
       const scB = this.lockScreechB.stepUnitBP(shearExc) * 0.72;
       const rasp = this.lockRaspF.stepUnitBP((pn * 0.64 + wn * 0.36) * lockChop * 0.92) * 0.46;
-      const lkBody = this.carcassBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
+      const lkBody = this.lockBodyF.stepUnitBP((pn * 0.84 + wn * 0.16) * lockChop * 1.72) * (this.isFront ? 1.15 : 1.40);
       const lockRaw = scA + scB + rasp + lkBody;
       const dryTear = tanh((lockRaw + 0.12 * lockRaw * lockRaw) * 0.88) * (0.44 + 0.56 * dryMul);
       outLock = (dryTear * 1.85 + carcassHop * 1.85) * lkEnv;

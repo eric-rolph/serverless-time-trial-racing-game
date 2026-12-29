@@ -5608,8 +5608,12 @@ export class EngineAudio {
     this.events.motion(t, speed, gear, throttle, line, idle, broken);
 
     // Physical stereo carbon-ceramic braking synthesis (ar01-brakes AudioWorklet + loop fallback).
+    // The handbrake leaves the service line at zero. Wake the caliper for a
+    // loaded rear lock even after a long coast. A free slide keeps its tyre rasp.
+    const rearLockVal = line > .005 || extras?.handbrake ? Math.max(cornerLocks[2], cornerLocks[3]) : 0;
     if (this.brakeBus) {
       if (line > 0.005 || !this.brakeWorklet) this.brakeBranch.wake(t, 8); // the discs tick for a while as they cool
+      else if (rearLockVal > 0) this.brakeBranch.wake(t, .5);
       const camBrakeBusGain = cockpit ? 1.12 : tcam ? 1.14 : bumper ? 1.60 : tv ? 1.04 : 0.98;
       target(this.brakeBus.gain, camBrakeBusGain, t, 0.04);
     }
@@ -5620,7 +5624,6 @@ export class EngineAudio {
     const cockpitBlend = cockpit ? 1 : tcam ? 0.35 : 0;
     const absEnVal = absEnabled ? 1 : 0;
     const stroke = clamp(Math.round(finite(extras?.absStroke,-1)),-1,65535);
-    const rearLockVal = idle ? 0 : Math.max(cornerLocks[2],cornerLocks[3]);
     if (this.brakeWorklet) {
       const bp = this.brakeWorklet.parameters;
       setParam(bp, "brake", line, t, hasLine ? 0.002 : 0.008);
