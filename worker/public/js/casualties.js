@@ -20,6 +20,7 @@
 import { chance, strike, injuriesShown, STATE, REGION } from "./injury.js";
 import { CrewSpace, armTo, BODY, CH } from "./crew-space.js";
 import { DrawnSolids } from "./drawn-solids.js";
+import { COLLIDER_KIND, COLLIDER_MAT } from "./world-colliders.js";
 
 const { SB, SR, SY, HP, HY, LR, LA, LE, RR, RA, RE, HL, KL, HR, KR, BOB, RP, HA, LT, RT } = CH;
 const { SHAKEN, WALKING, SITTING, WEAK, STILL, DEAD } = STATE;
@@ -104,20 +105,26 @@ function hipHeight(P) {
 const GRID = 8;
 /** Everything of the circuit nobody walks or falls through, with its height. */
 export class Solids {
-  constructor(layout, track, ground) {
+  constructor(layout, track, ground, displaced = null) {
     this.cells = new Map(); this.B = []; this.drawn = null;
-    const add = (p, yaw, h) => {
+    this.displaced = displaced;
+    const add = (p, yaw, h, kind, material, id) => {
       const g = ground(p[0], p[2]), base = Number.isFinite(g) ? g : p[1] - h[1];
       if (p[1] - h[1] > base + 2.1) return; // walked under
-      const b = { x: p[0], z: p[2], c: Math.cos(yaw), s: Math.sin(yaw), hx: h[0], hz: h[2], y0: p[1] - h[1], y1: p[1] + h[1] };
+      // The walking map also contains lightweight tables and signs. Only
+      // substantial cover can shield someone from a car or a flying wheel.
+      const cover = kind !== COLLIDER_KIND.FOAM_BOARD && kind !== COLLIDER_KIND.FLEX_BOLLARD &&
+        kind !== COLLIDER_KIND.BREAKABLE_POST && kind !== COLLIDER_KIND.FLOODLIGHT_MAST &&
+        (kind !== COLLIDER_KIND.MOVABLE || material === COLLIDER_MAT.CONCRETE || material === COLLIDER_MAT.STEEL);
+      const b = { x: p[0], z: p[2], c: Math.cos(yaw), s: Math.sin(yaw), hx: h[0], hz: h[2], y0: p[1] - h[1], y1: p[1] + h[1], cover, movable: kind === COLLIDER_KIND.MOVABLE ? id : null };
       const rx = Math.abs(b.c) * b.hx + Math.abs(b.s) * b.hz + 0.8, rz = Math.abs(b.s) * b.hx + Math.abs(b.c) * b.hz + 0.8;
       this.B.push(b);
       for (let i = Math.floor((b.x - rx) / GRID); i <= Math.floor((b.x + rx) / GRID); i++) for (let k = Math.floor((b.z - rz) / GRID); k <= Math.floor((b.z + rz) / GRID); k++) {
         const key = i * 65536 + k; let L = this.cells.get(key); if (!L) this.cells.set(key, (L = [])); L.push(b);
       }
     };
-    for (const c of layout?.worldColliders ?? []) add(c.pos, c.yaw || 0, c.half);
-    for (const p of track?.props ?? []) if (p?.pos && p.half) add(p.pos, p.yaw || 0, p.half);
+    for (const c of layout?.worldColliders ?? []) add(c.pos, c.yaw || 0, c.half, c.kind, c.material, c.id);
+    for (const p of track?.props ?? []) if (p?.pos && p.half) add(p.pos, p.yaw || 0, p.half, p.type);
   }
   _cell(x, z) { return this.cells.get(Math.floor(x / GRID) * 65536 + Math.floor(z / GRID)); }
   hit(x, z, m = 0) {
@@ -148,7 +155,10 @@ export class Solids {
       last = L;
       if (!L) continue;
       for (const b of L) {
-        if (Math.min(y0, y1) >= b.y1 || Math.max(y0, y1) <= b.y0) continue;
+        if (!b.cover || Math.min(y0, y1) >= b.y1 || Math.max(y0, y1) <= b.y0) continue;
+        // An object resting away from its original position still has an
+        // entry, even when the entry's awake flag is false.
+        if (b.movable != null && this.displaced?.has(b.movable)) continue;
         let enter = 0, exit = 1;
         if (dy) {
           const a = (b.y0 - y0) / dy, c = (b.y1 - y0) / dy;
@@ -206,7 +216,7 @@ const _o = new Float64Array(8), _p = new Float64Array(3), _hit = {};
 export class Casualties {
   constructor(crowd, { acts, props, kits, kitKind, care }) {
     this.crowd = crowd; this.care = care; this.acts = acts; this.kits = kits; this.kitKind = kitKind; this.props = props;
-    this.solids = new Solids(crowd._layout, crowd._track, (x, z) => crowd._ground(x, z, 0));
+    this.solids = new Solids(crowd._layout, crowd._track, (x, z) => crowd._ground(x, z, 0), crowd._amb?.userData?.displacedObjects);
     const solid = (x, z, m) => this.solids.hit(x, z, m);
     this.space = new CrewSpace({ hit: solid, ground: (x, z) => crowd._ground(x, z, 0) });
     this.hurt = Array.from({ length: MAX_HURT }, (_, i) => new Hurt(i));
@@ -384,11 +394,14 @@ export class Casualties {
     if (this._sent[slot] && !(s.amt < 0.05)) return;
     if (!this.shown || this.replaying || c.speed < 6 || t > 0.75) { if (s.amt < 0.05) this._sent[slot] = null; return; }
     this._sent[slot] = c;
+    // A car first seen on the far side of a barrier can already be in the
+    // rows. Keep avoiding it, but don't add a fresh person under its nose.
+    if (t < 0.30) return;
     const C = this.crowd, v = c.speed, ux = c.vx / v, uz = c.vz / v, n = 1 + (v > 14) + (v > 24);
     for (let i = 0; i < n; i++) {
       const u = chance(this.trackId, this.tick, i, 4), ahead = v * t + 2.6 + (i + u) * 1.7, lat = (chance(this.trackId, this.tick, i, 5) - 0.5) * 2.2;
       const x = c.x + ux * ahead + uz * lat, z = c.z + uz * ahead - ux * lat, y = C._ground(x, z, c.y);
-      if (Math.abs(y - c.y) > 2.2 || !this._rows(x, z) || this.solids.hit(x, z, 0.3) ||
+      if (Math.abs(y - c.y) > 2.2 || !this._rows(x, z) || this.solids.hit(x, z, 0.3) || C._taken(null, x, y, z) ||
           this.solids.blocksFlight(c.x, c.y + 0.1, c.z, x, c.y + 0.1, z)) continue;
       const f = this.frozen.find((q) => !q.a); if (!f) return;
       const a = C._care("FAN", x, y, z, Math.atan2(-ux, -uz), this.tick + i * 97);

@@ -3,13 +3,14 @@ import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
 import { createCrowdSystem } from "../public/js/crowd-mesh.js";
 import { DrawnSolids } from "../public/js/drawn-solids.js";
+import { COLLIDER_KIND, COLLIDER_MAT } from "../public/js/world-colliders.js";
 
 const dt = 1 / 30;
 const A = CROWD_LIFE_LIMITS.acts;
-function audience({ seed = 137, effects = {}, worldColliders = [], mesh = null } = {}) {
+function audience({ seed = 137, effects = {}, worldColliders = [], displacedObjects = null, mesh = null } = {}) {
   const ground = () => 0, scene = new THREE.Scene();
   const layout = { sampleGroundHeight: ground, worldColliders };
-  const ambience = { userData: { layout, sampleGroundHeight: ground, setCrowdReaction: mesh?.setReaction } };
+  const ambience = { userData: { layout, sampleGroundHeight: ground, displacedObjects, setCrowdReaction: mesh?.setReaction } };
   const cl = new CrowdLife({ scene, ambience, layout, THREE, effects, seed });
   cl.externalRescue = true;
   cl._dirTimer = cl._pitCd = 1e8;
@@ -30,6 +31,94 @@ function facing(a, at) {
   const f = a.fr, x = at.x - f[45], z = at.z - f[47];
   return (x * f[42] + z * f[44]) / (Math.hypot(x, z) * Math.hypot(f[42], f[44]));
 }
+
+describe("protection at the front of the stand", () => {
+  const wall = { pos: [0, 0.65, 0], half: [6, 0.65, 0.08] };
+  function approaching(y, z = -2, material = [wall]) {
+    const { cl, add } = audience({ worldColliders: material });
+    const fan = add(0, 0.8);
+    cl._zones = [{ x: 0, y: 0, z: 0.6, fx: 0, fz: 1, rx: 1, rz: 0, r: 6, d0: 0, d1: 3, half: 5 }];
+    const car = cl._cars[0];
+    Object.assign(car, { on: true, fresh: 2, off: true, x: 0, y, z, speed: 18, vx: 0, vz: 18, turn: 0 });
+    return { cl, car, fan };
+  }
+  it("keeps a projected approach behind the rail from emptying the rows, moving the crew or hiding fans", () => {
+    for (const z of [-7, -2, -0.45]) {
+      const { cl, fan } = approaching(0.32, z);
+      const helper = cl._care("MARSHAL", 0, 0, 0.48, 0, 2);
+      for (let n = 0; n < 12; n++) {
+        cl._stepClear(dt);
+        cl._dodgeStep(fan, dt);
+        cl._dodgeStep(helper, dt);
+      }
+      expect(cl.clearSlots.some(s => s.amt > 0)).toBe(false);
+      expect([fan.dodge, helper.dodge]).toEqual([0, 0]);
+      expect(cl._underCar(fan.x, fan.y, fan.z)).toBeNull();
+    }
+  });
+  it("still opens a path over a low rail, beyond it and through an open gap", () => {
+    for (const { cl, fan } of [approaching(1.52), approaching(0.32, 0.28), approaching(0.32, -2, [])]) {
+      for (let n = 0; n < 12; n++) cl._stepClear(dt);
+      expect(cl.clearSlots.some(s => s.amt > 0.95)).toBe(true);
+      cl._dodgeStep(fan, dt);
+      expect(cl._stats.jumpedClear).toBe(1); // including a dive into cover
+    }
+  });
+  it("walks around lightweight objects without trusting them as shelter", () => {
+    for (const shape of [
+      { kind: COLLIDER_KIND.MOVABLE, material: COLLIDER_MAT.PLASTIC },
+      { kind: COLLIDER_KIND.FOAM_BOARD }, { kind: COLLIDER_KIND.BREAKABLE_POST },
+    ]) {
+      const { cl, car, fan } = approaching(0.32, -2, [{ ...wall, ...shape }]);
+      expect(cl.casualties.solids.hit(0, 0)).toBeTruthy();
+      expect(cl._shielded(car, fan.x, fan.z)).toBe(false);
+    }
+  });
+  it("does not add frozen onlookers right under a car emerging into the rows", () => {
+    for (const t of [0, 0.17, 0.51]) {
+      const { cl, car } = approaching(0.32, -18 * t - 2, []);
+      cl._zones[0].d1 = 9;
+      cl.casualties.setShown(true);
+      cl.casualties.crowdAhead(0, car, t, { amt: 0.15 });
+      expect(cl.casualties.frozen.some(f => f.a)).toBe(t > 0.3);
+    }
+  });
+  it("uses a stand panel only while it covers the route, including rest and restore", () => {
+    const displacedObjects = new Map();
+    const { cl } = audience({ displacedObjects, worldColliders: [{ ...wall, id: 56, kind: COLLIDER_KIND.MOVABLE, material: COLLIDER_MAT.CONCRETE }] });
+    const blocked = () => cl.casualties.solids.blocksFlight(0, 0.6, -2, 0, 0.6, 2);
+    expect(blocked()).toBe(true);
+    displacedObjects.set(56, true);
+    expect(blocked()).toBe(false);
+    displacedObjects.set(56, false);
+    expect(blocked()).toBe(false);
+    displacedObjects.clear();
+    expect(blocked()).toBe(true);
+  });
+  it("watches a confirmed catch and flinches locally without starting a mass flight", () => {
+    const { cl, fans, run } = audience({ worldColliders: [wall] });
+    const row = fans();
+    cl.notify("crash", { pos: { x: 0, y: 0.35, z: -0.4 }, severity: 1.1, nearStand: true, heldBarrier: true });
+    cl.notify("wreck", { pos: { x: 0, y: 0.35, z: -0.4 }, level: 2 });
+    const start = new Map();
+    run(2.2, t => {
+      for (const a of row) {
+        if (a.react === A.DUCK && !start.has(a)) start.set(a, t);
+        expect(a.panicStage).toBe(0);
+        expect(a.moving).toBe(false);
+      }
+    });
+    expect(cl._panic).toBe(0);
+    expect(start.size).toBeGreaterThan(3);
+    expect(start.size).toBeLessThan(row.length);
+    expect(new Set(start.values()).size).toBeGreaterThan(2);
+    expect(row.filter(a => a.gazeT > 0).length).toBeGreaterThan(row.length * 0.6);
+    cl.notify("crash", { pos: { x: 0, y: 0.35, z: 1.5 }, severity: 1.1, nearStand: true });
+    run(0.2);
+    expect(cl._wreck.active).toBe(true);
+    expect(row.some(a => a.panicStage)).toBe(true);
+  });
+});
 
 describe("seeing an event together", () => {
   it("lets pit wall celebrations spread, taper and stop for danger", () => {

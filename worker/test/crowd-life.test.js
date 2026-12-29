@@ -5,6 +5,7 @@ import { parseTrack } from "../public/js/track.js";
 import { buildAmbience } from "../public/js/ambience.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
+import { Solids } from "../public/js/casualties.js";
 import { RaceEffects } from "../public/js/effects.js";
 import { Lighting } from "../public/js/lighting.js";
 
@@ -1432,6 +1433,9 @@ describe("CrowdLife and a car that leaves the road", () => {
       for (let i = 0; i < 4; i++) { ctx.carPos.x += vx * DT; ctx.carPos.z += vz * DT; cl.update(DT, ctx); }
       return cl.carThreat(o.x, o.z, 1);
     };
+    // This line crosses a real divider on its way into the GP fan zone.
+    expect(aim(o.x - 30, o.z, 40, 0)).toBe(Infinity);
+    cl.casualties.solids = new Solids(null, null, ground);
     expect(aim(o.x - 30, o.z, 40, 0)).toBeGreaterThan(0.4);
     expect(aim(o.x - 30, o.z, 40, 0)).toBeLessThan(0.75);
     expect(aim(o.x - 30, o.z + 6, 40, 0)).toBe(Infinity); // passing six metres to the side
@@ -1554,11 +1558,24 @@ describe("CrowdLife making way for a car", () => {
     return { ...there, warned, jump: among ? 0 : jump };
   };
 
-  it("parts every stand, bank, rail crowd, camp and fan zone before it gets there", () => {
+  it("keeps the GP front row still behind a real catch fence until a car can get over it", () => {
+    const { cl, ground } = rig("gp"), b = cl._zones[0];
+    const x = b.x - 8 * b.fx, z = b.z - 8 * b.fz, y = ground(x, z) + 0.4;
+    const car = { x, y, z, on: true, off: true, speed: 25, vx: 25 * b.fx, vz: 25 * b.fz, turn: 0, fresh: 3 };
+    const local = new THREE.Vector3();
+    expect(cl._intoCrowd(car, local)).toBe(Infinity);
+    car.y += 5.9;
+    expect(cl._intoCrowd(car, local)).toBeLessThan(0.5);
+  });
+
+  it("parts every stand, bank, rail crowd, camp and fan zone on an unobstructed route before arrival", () => {
     const b = bankWorld();
     const sets = [{ ...b, name: "bank" }, ...TRACKS.map((name) => ({ ...rig(name), name }))];
     let checked = 0;
     for (const { cl, ctx, ground, name } of sets) {
+      // The prescribed trajectories pass straight through track furniture.
+      // Isolate timing on those open lines. Actual cover is exercised above.
+      cl.casualties.solids = new Solids(null, null, ground);
       expect(cl._zones.length).toBeGreaterThan(name === "bank" ? 0 : 20);
       cl._zones.forEach((z, i) => {
         if (i % 3 && i < cl._zones.length - 8) return; // every third is plenty, and all camps and fan zones
