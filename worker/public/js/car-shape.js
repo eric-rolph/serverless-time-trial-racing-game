@@ -182,6 +182,9 @@ export function teamZones(id, zones) {
   F.y += tall * 0.55;
   F.cap *= 1 + 3 * tall;
   F.len *= 1 + 3 * tall;
+  // A longer sponsor panel on a tall fin can wrap onto the trailing
+  // fillet. Keep the aft end of its baseline forward of z = -1.185 m.
+  F.z = Math.max(F.z, -1.185 + F.len * .55);
   // The front endplate rises with both the wing and its own lip.
   // Sample the two ends of the baseline on the curved wall (endplate_x
   // in ar01_hero.py). Only the change in height belongs in the side map.

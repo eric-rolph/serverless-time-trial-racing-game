@@ -86,6 +86,49 @@ async function bannerCheck() {
   return rows;
 }
 
+// Check the finished side atlas. A few colour samples along the baseline
+// can miss a dot or stripe that crosses the lettering in between.
+async function finCheck() {
+  const { getTeamLiveryTextures, LIVERY_ZONES, TEAM_LIVERIES } = await import("/js/liveries.js");
+  const { teamZones } = await import("/js/car-shape.js");
+  const { paintTeam } = await import("/js/paint-designs.js");
+  const rows = [];
+  for (const team of TEAM_LIVERIES) {
+    const hasPartner = team.id !== "solara" && team.id !== "hyperion";
+    const zones = teamZones(team.id, LIVERY_ZONES).side;
+    for (const design of ["team", "kurokawa", "camouflage", "honeycomb"]) {
+      const marks = hasPartner ? ["fin"] : [];
+      if (design !== "team") marks.push("number");
+      if (!marks.length) continue;
+      const paint = design === "team" ? team : paintTeam(team, { design, colours: "polar" });
+      const image = getTeamLiveryTextures(paint).sideMap.image;
+      const kx = image.width / 4.70, ky = image.height / 2 / 1.14;
+      for (const mark of marks) for (const face of [-1, 1]) {
+        const f = zones[mark], partner = mark === "fin";
+        const w = (partner ? .55 : .54) * f.len, h = (partner ? .86 : .85) * f.cap;
+        const x = (face > 0 ? 2.45 - f.z : f.z + 2.25) * kx;
+        const y = (.96 - f.y) * ky + (face > 0 ? 0 : image.height / 2);
+        const angle = face * Math.atan(f.tilt * ky / kx), c = Math.cos(angle), s = Math.sin(angle);
+        const left = Math.floor(x) - 100, top = Math.floor(y) - 64;
+        const pixels = image.getContext("2d").getImageData(left, top, 200, 128).data;
+        const rim = [], field = [];
+        for (let j = 0; j < 128; j++) for (let i = 0; i < 200; i++) {
+          const u = (left + i + .5 - x) / kx, v = (top + j + .5 - y) / ky;
+          const margin = Math.min(w - Math.abs(u * c + v * s), h - Math.abs(v * c - u * s));
+          if (margin < .004) continue; // Allow for antialiasing at the outside edge.
+          const p = (j * 200 + i) * 4;
+          const luma = pixels[p] * .299 + pixels[p + 1] * .587 + pixels[p + 2] * .114;
+          field.push(luma);
+          if (margin < .006) rim.push(luma);
+        }
+        const strokes = field.filter(value => Math.abs(value - rim[0]) > 52).length;
+        rows.push({ id: team.id, design, mark, face, rim: Math.max(...rim) - Math.min(...rim), strokes, area: field.length });
+      }
+    }
+  }
+  return rows;
+}
+
 async function setup() {
   const game = window.__sttr;
   await game.reset({ countdownMs: 500 });
@@ -135,6 +178,16 @@ await checkWebGL(["gp"], async page => {
     assert.equal(row.lower, 0, "Title repeated on the lower flap " + JSON.stringify(row));
   }
   if (args.includes("--banner-only")) return;
+  if (args.includes("--all") || args.includes("--fin-only")) {
+    const fins = await page.evaluate(finCheck);
+    await writeFile(join(out, "fins.json"), JSON.stringify(fins, null, 2));
+    assert.equal(fins.length, 96);
+    for (const row of fins) {
+      assert.ok(row.rim <= 8, "Pattern crossing the fin mark " + JSON.stringify(row));
+      assert.ok(row.strokes > .06 * row.area, "Missing fin mark " + JSON.stringify(row));
+    }
+    if (args.includes("--fin-only")) return;
+  }
   for (const team of args.includes("--all") ? info.teams : info.teams.slice(0, 1)) {
     const shape = await page.evaluate(id => {
       const game = window.__sttr;
