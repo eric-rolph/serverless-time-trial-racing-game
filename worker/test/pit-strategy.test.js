@@ -41,6 +41,46 @@ describe("driver tyre window", () => {
   });
 });
 
+describe("the engineer behind the same car for two laps", () => {
+  const earlyStop = /stop first|early stop/i;
+  const attack = /brake late|fresher/i;
+  function advice(wear, { rival = .30, stopped = false, rate = 2 } = {}) {
+    const { race: r, car } = race();
+    r.tyreWearRate = rate;
+    car.tireWear = rival;
+    r.playerPitStops = Number(stopped);
+    r.getStandings = () => [
+      { id: car.profile.id, code: car.profile.code, gapSec: 0 },
+      { isPlayer: true, gapSec: 1.1 },
+    ];
+    const calls = [];
+    r.onRadio = message => calls.push(message);
+    r._afterPlayerLap(2, 120000, { tireWear: () => .1 });
+    r._afterPlayerLap(3, 120000, { tireWear: i => wear[i] });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toMatch(/stop|brake late|fresher/i);
+    return calls[1];
+  }
+  it.each([0, 1, 2, 3])("considers a worn tyre at wheel %i for the undercut", i => {
+    const wear = [.08, .08, .08, .08];
+    wear[i] = .80;
+    expect(advice(wear)).toMatch(earlyStop);
+  });
+  it("does not recommend braking late on worn fronts or repeat a spent stop opportunity", () => {
+    const wear = [.80, .75, .08, .25];
+    expect(advice(wear)).toMatch(earlyStop);
+    expect(advice(wear, { stopped: true, rival: .99 })).not.toMatch(/stop|brake late|fresher/i);
+    expect(advice([.24, .12, .08, .10])).not.toMatch(attack);
+  });
+  it("uses the current set at normal wear rate and declines incomplete or disabled data", () => {
+    expect(advice([.08, .13, .08, .10], { rate: 1 })).toMatch(attack);
+    expect(advice([.08, .13, .08, .10], { rate: 0 })).not.toMatch(attack);
+    for (const unavailable of [undefined, NaN, -1, 2]) {
+      expect(advice([.08, unavailable, .08, .10])).not.toMatch(/stop|brake late|fresher/i);
+    }
+  });
+});
+
 describe("rival pit calls", () => {
   it("prices all later windows against an independent sum of both stints", () => {
     const laps = 6, load = 0.15, green = 12, now = 9;

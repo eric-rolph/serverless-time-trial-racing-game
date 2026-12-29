@@ -1180,6 +1180,25 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 	}
 	float cap = b3MaxFloat( 0.0f, sCrushForce( car, e, local_n, depth, v_n, k->v_hit, engaged ) * SIM_DT - used );
 	float j = share * b3MinFloat( want, cap );
+	// A slow push may overcome static friction before the normal impact
+	// threshold. Use the fixed support only to decide whether it yields.
+	// Once it does, use BOTH masses at the contact, just as on a hard hit.
+	if ( e->movable != 0u && e->mass < 1000.0f && !e->is_awake && v_n < 1.0f && b3AbsFloat( n.y ) < 0.5f &&
+		 j > 0.9f * SIM_G * SIM_DT * e->mass && sYieldsToLean( &c->movables[e->movable - 1u], e, v_n ) )
+	{
+		int first = !e->broken;
+		sRelease( c, e );
+		obj_inv_i = b3Body_GetWorldInverseRotationalInertia( e->body );
+		obj_com = b3Body_GetWorldCenter( e->body );
+		inv_obj = sInvMassAlong( obj_inv_i, 1.0f / e->mass, b3Sub( h->at, obj_com ), n );
+		// No stored rebound or position correction to launch a newly freed object.
+		want = b3MaxFloat( 0.0f, v_n ) / ( inv_car + inv_obj );
+		j = share * b3MinFloat( want, cap );
+		if ( first )
+		{
+			sEmit( sink, e, h->at, h->local, n, b3MaxFloat( v_n, 0.0f ), j, SIM_IMPACT_BROKEN );
+		}
+	}
 	if ( want > cap )
 	{
 		k->set = b3MaxFloat( k->set, depth ); // still folding
@@ -1203,19 +1222,6 @@ static float sSolveHit( CrashWorld* c, CarNow* car, const CarHit* h, float share
 	{
 		drag = b3MinFloat( drag, share * 8.0f * SIM_G * SIM_DT * car->mass );
 		j = b3MinFloat( j, b3MaxFloat( 0.0f, ( SIM_CLIMB_SPEED - car->v.y ) * car->mass / n.y ) );
-	}
-
-	// Leaning on something light shoves it along, however slowly the car rolls. Heavy things (a parked car,
-	// a motorhome) still need a real hit, and what the car lies on only carries it.
-	if ( e->movable != 0u && e->mass < 1000.0f && !e->is_awake && v_n < 1.0f && b3AbsFloat( n.y ) < 0.5f &&
-		 j > 0.9f * SIM_G * SIM_DT * e->mass && sYieldsToLean( &c->movables[e->movable - 1u], e, v_n ) )
-	{
-		int first = !e->broken;
-		sRelease( c, e );
-		if ( first )
-		{
-			sEmit( sink, e, h->at, h->local, n, b3MaxFloat( v_n, 0.0f ), j, SIM_IMPACT_BROKEN );
-		}
 	}
 
 	b3Vec3 total = b3MulSV( j, n );

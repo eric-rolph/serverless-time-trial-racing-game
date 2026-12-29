@@ -339,6 +339,10 @@ uint32_t sim_collider_broken( uint32_t id );
 //     front aero multiplier [0.85..1.0] (1.0 = clean air, zero Time Trial impact).
 // ---------------------------------------------------------------------------
 void sim_set_grid_pose( float x, float y, float z, float yaw );
+// Additive, AI race only. Stand the repaired car on its current centreline
+// sample, keeping the lap, setup, tyre and brake history and energy accounts.
+// Returns 1 on success, 0 without changing state if no usable sample exists.
+int32_t sim_rejoin( void );
 void sim_apply_car_contact( float world_x, float world_y, float world_z,
 							float normal_x, float normal_y, float normal_z,
 							float approach_speed, float impulse_mag, uint32_t other_id );

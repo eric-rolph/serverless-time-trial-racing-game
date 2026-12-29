@@ -1395,6 +1395,66 @@ void sim_set_grid_pose( float x, float y, float z, float yaw )
 	sExportState();
 }
 
+int32_t sim_rejoin( void )
+{
+	Sim* sim = &g_sim;
+	Vehicle* v = &sim->vehicle;
+	if ( !sim->world_valid || !sim->track_valid || !v->valid || sim->nearest_idx >= sim->track.sample_count )
+	{
+		return 0;
+	}
+
+	// Keep the last tracked station even where a second stretch of road crosses it.
+	const CenterlineSample* s = &sim->track.samples[sim->nearest_idx];
+	b3Vec3 pos = s->pos;
+	pos.y += 0.86f;
+	float heading2 = s->tangent.x * s->tangent.x + s->tangent.z * s->tangent.z;
+	if ( !( pos.x >= -1.0e6f && pos.x <= 1.0e6f && pos.y >= -1.0e5f && pos.y <= 1.0e5f &&
+			pos.z >= -1.0e6f && pos.z <= 1.0e6f && heading2 > 1.0e-8f && heading2 < 1.0e6f ) )
+	{
+		return 0;
+	}
+
+	// The marshals still repair the car. Restore only persistent stint data
+	// after vehicle_reset clears damage, velocities, contacts and slip history.
+	const Vehicle before = *v;
+	vehicle_reset( sim->world, v, pos, b3Atan2( s->tangent.x, s->tangent.z ) );
+	v->wing = before.wing;
+	v->bias = before.bias;
+	v->gearing = before.gearing;
+#ifdef SIM_PRACTICE_BALANCE
+	v->practice_roll = before.practice_roll;
+	v->practice_coast = before.practice_coast;
+#endif
+	v->energy = before.energy;
+	v->recovered = before.recovered;
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		WheelRuntime* w = &v->wheels[i];
+		const WheelRuntime* old = &before.wheels[i];
+		w->wear = old->wear;
+		w->flat = old->flat;
+		w->t_surf = old->t_surf;
+		w->t_core = old->t_core;
+		w->t_brake = old->t_brake;
+	}
+	vehicle_seed_wheel_centers( v );
+
+	// Keep tick, checkpoints, lap timing, infringements and displaced scenery.
+	// End the excursion without advancing the clock or awarding a sector.
+	memset( sim->crash.contacts, 0, sizeof( sim->crash.contacts ) );
+	memset( sim->crash.pulses, 0, sizeof( sim->crash.pulses ) );
+	sim->crash.near_valid = 0u;
+	sim->impact_count = 0u;
+	sim->contact_grace = 0u;
+	sim->out_ticks = sim->in_ticks = 0u;
+	sim->last_status = SIM_STATUS_RUNNING | ( sim->lap_invalid ? SIM_STATUS_LAP_INVALID : 0u ) |
+					   ( sim->limit_broken ? SIM_STATUS_LIMITS : 0u );
+	sim->state.lap_progress = (float)sim->nearest_idx / (float)sim->track.sample_count;
+	sExportState();
+	return 1;
+}
+
 void sim_apply_car_contact( float world_x, float world_y, float world_z,
 							float normal_x, float normal_y, float normal_z,
 							float approach_speed, float impulse_mag, uint32_t other_id )

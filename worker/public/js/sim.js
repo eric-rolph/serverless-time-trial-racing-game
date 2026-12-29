@@ -500,6 +500,11 @@ export class Sim {
     else this.reset();
   }
 
+  /** AI rescue at the current station. null means the older kernel lacks this operation. */
+  rejoin() {
+    return this.e.sim_rejoin ? this.e.sim_rejoin() === 1 : null;
+  }
+
   /** ABI 1.7 (AI Race Mode): apply 3D Box3D car-to-car impulse + tuned wheel-to-wheel damage. */
   applyCarContact(wx, wy, wz, nx, ny, nz, approachSpeed, impulseMag, otherId = 0) {
     if (this.e.sim_apply_car_contact) {

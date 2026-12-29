@@ -34,6 +34,19 @@ export { CAR_HALF_L, CAR_HALF_W };
 export const CAR_MASS = CAR.mass;
 const WHEEL_RADIUS = SPEC.wheelRadius;
 
+// One worn front can decide a braking contest. Incomplete telemetry cannot
+// support a claim that the whole set is fresher than the rival's.
+function mostWornTyre(sim) {
+  if (!sim?.tireWear) return 0;
+  let worst = 0;
+  for (let i = 0; i < 4; i++) {
+    const wear = sim.tireWear(i);
+    if (!Number.isFinite(wear) || wear < 0 || wear > 1) return 0;
+    worst = Math.max(worst, wear);
+  }
+  return worst;
+}
+
 // Keep the live phase bounded as before. A replay needs the complete turns
 // too, or an accelerating car can appear to roll backwards between samples.
 function rollWheels(c, dt) {
@@ -724,7 +737,6 @@ export class AIRaceManager {
     this.sc = new SafetyCar(this); // the real one, for longer races
     this.story = new RaceStory(this);
     this._slipToldMs = this._stuckToldMs = -1e9; // when the engineer last said it
-    this._playerWear = 0;
     this._scAt = { x: 0, z: 0, tx: 0, tz: 1, sx: 1, sz: 0 };
     this._scHitSec = 0;
     this._scDot = { pos: [0, 0, 0], hexCss: "#ffffff", code: "SC" };
@@ -1617,7 +1629,6 @@ export class AIRaceManager {
     this._vscCooldownSec = 0;
     this._vscEndingAnnounced = false;
     this._slipToldMs = this._stuckToldMs = -1e9;
-    this._playerWear = 0;
     this.sc.reset();
     this.story.reset();
     this._incidentTimes.fill(-999);
@@ -2833,8 +2844,7 @@ export class AIRaceManager {
     const pProj = projectWorldToTrack(this.track, this.geom, playerState.pos[0], playerState.pos[2], this.playerHintIdx, this._projBuf);
     this.playerHintIdx = pProj.idx;
     // Tyres that wear in this race wear for everybody: the rivals wait until the player's car shows it too
-    if (this.tyreWearRate > 1) this._playerWear = playerSim?.tireWear?.(2) ?? 0;
-    if (!this._playerWears && this._playerWear > 0) this._playerWears = true;
+    if (!this._playerWears && this.tyreWearRate > 1 && mostWornTyre(playerSim) > 0) this._playerWears = true;
     const wearRate = this._playerWears ? this.tyreWearRate : 1;
     const pTan = this.track.tangent[pProj.idx];
     const pSx = this.geom.sideX[pProj.idx];
@@ -2897,7 +2907,7 @@ export class AIRaceManager {
               this._spotterFinalLapPending = true;
             }
             this._playerSector(2, this.raceElapsedMs);
-            this._afterPlayerLap(completedLap, lapMs);
+            this._afterPlayerLap(completedLap, lapMs, playerSim);
             this.onLapProgress?.({ type: "lap_complete", lap: completedLap, nextLap: this.playerLap, lapMs });
           }
         }
@@ -4217,7 +4227,7 @@ export class AIRaceManager {
   }
 
   /** A lap of the player is done: an adaptive field takes note of his pace, and the rivals make up their minds. */
-  _afterPlayerLap(lap, lapMs) {
+  _afterPlayerLap(lap, lapMs, playerSim) {
     if (lap <= this.lastAdaptLap) return;
     this.lastAdaptLap = lap;
     // Only a clean lap says how fast somebody is
@@ -4240,12 +4250,12 @@ export class AIRaceManager {
           : gap < 0 && gap > -1.4 ? (style === "late_braker" || style === "charger" ? "push" : "draft")
             : late ? "push" : "hold";
     }
-    const said = this._lapRadio(lap);
+    const said = this._lapRadio(lap, playerSim);
     if (said) this.onRadio?.(said, "engineer");
   }
 
   /** One line after a lap: a warning after contact, or how the race stands. The last lap has its own call. */
-  _lapRadio(lap) {
+  _lapRadio(lap, playerSim) {
     const left = this.totalLaps - lap;
     if (left < 1 || (left === 1 && (this._spotterFinalLapSent || this._spotterFinalLapPending))) return "";
     const rows = this.getStandings(), i = rows.findIndex((r) => r.isPlayer);
@@ -4259,9 +4269,10 @@ export class AIRaceManager {
     T.behind = behind?.id ?? ""; T.back = back;
     // Behind the same car for two laps: tyres are the way past
     const his = stuck && this.totalLaps >= STOP_LAPS && left > 2 && this.raceElapsedMs > this._stuckToldMs + 150_000 ? this._carById.get(ahead.id) : null;
-    if (his && this._playerWear > 0) {
-      const text = !this.playerPitStops && this.pitLane && !his.pitStops && this._playerWear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
-        : his.tireWear > this._playerWear + 0.15 ? [`${ahead.code} has older tyres than you. Brake late and try it.`, `Your tyres are fresher than those of ${ahead.code}. Now is the time.`] : null;
+    const wear = his && this.tyreWearRate > 0 ? mostWornTyre(playerSim) : 0;
+    if (his && wear > 0) {
+      const text = !this.playerPitStops && this.pitLane && !his.pitStops && wear > 0.35 ? [`You're stuck behind ${ahead.code}. Stop first and use the new tyres.`, `Two laps behind ${ahead.code}. An early stop could win the place.`]
+        : wear <= 0.35 && his.tireWear > wear + 0.15 ? [`${ahead.code} has older tyres than you. Brake late and try it.`, `Your tyres are fresher than those of ${ahead.code}. Now is the time.`] : null;
       if (text) { this._stuckToldMs = this.raceElapsedMs; return text[this._line(LINE_STUCK, FOUR) & 1]; }
     }
     const v = this._line(LINE_LAP, FOUR);

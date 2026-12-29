@@ -630,6 +630,10 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 								 SIM_MAT_CONCRETE, NULL );
 	}
 	CHECK( ( v_rear.part_flags & SIM_PART_WHEEL_RL ) != 0u, "WHEEL_RL sheared off" );
+	// An absent corner has no rolling surface, wheel or hot hub remaining
+	// on the car. Sample the same hot assembly on both axles after impact.
+	v_wreck.wheels[1].t_brake = v_rear.wheels[3].t_brake = 400.0f;
+	v_wreck.wheels[1].t_core = v_rear.wheels[3].t_core = 35.0f;
 
 	// Launch the cars at 22 m/s coasting on the flat ground plane; a car that
 	// lost a wheel drops that corner onto the upright stub, generating
@@ -660,6 +664,12 @@ static void test_zones_parts_wheel_shear_and_scrape( void )
 	CHECK( v_clean.scrape_intensity == 0.0f, "pristine car has zero scrape_intensity" );
 	CHECK( rear_sp < clean_sp - 4.0f, "a sheared rear wheel causes real extra drag" );
 	CHECK( wreck_sp < clean_sp - 0.3f, "sheared front wheel + damaged aero causes extra drag" );
+	CHECK( v_wreck.wheels[1].t_brake == 400.0f && v_wreck.wheels[1].t_core == 35.0f,
+		   "sheared front corner does not exchange heat" );
+	CHECK( v_rear.wheels[3].t_brake == 400.0f && v_rear.wheels[3].t_core == 35.0f,
+		   "sheared rear corner does not exchange heat" );
+	CHECK( v_rear.wheels[2].t_brake < 150.0f && v_wreck.wheels[0].t_brake < 150.0f,
+		   "remaining corners still cool" );
 
 	// Verify tire stack material softens damage vs concrete at identical speed.
 	Vehicle v_tire = { 0 }, v_conc = { 0 };
