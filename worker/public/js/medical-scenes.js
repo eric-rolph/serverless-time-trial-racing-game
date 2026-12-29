@@ -381,11 +381,11 @@ function lift(S, k) {
   // between the side rails. The boots stay behind the front crossbar
   // until their soles clear it, then swing forward over the nose.
   S.do(1.5 * q, () => { m.tuck.to(0, 2.6); m.anchor.to(0, 2.2); m.body.tight = false; });
-  // For a rapid removal the medic changes kneeling position. Refit
-  // the torso from the new stance, or the previous reach towards the
-  // ear can steer the elbow into the shoulder bearer's forearm.
-  // Keep the existing lean when supporting the head across a cut.
-  if (quick && !supported) head.aid.fill(0);
+  // Kneeling farther back for a rapid lift adds forward bend in
+  // holdsHead. Ease half the extra lean from the pulse check before
+  // fitting the arms. Keep the turn towards the ear so the wrist
+  // doesn't flip over the intake as the shoulder bearer steps in.
+  if (quick && !supported) head.aid[0] *= 0.5;
   // Start rising a fraction earlier without the backboard. Otherwise
   // the load moves out to the fingertips midway through the quick lift.
   const standEarly = quick && !k.trapped ? .20 : 0;
