@@ -313,6 +313,7 @@ class Actor {
     this.react = 0; this.reactT = 0; this.passCd = 0; this.feelAct = 0; this.feelT = 0; this.rise = 0;
     this.reply = 0; this.replyWait = 0; this.replyDur = 0; this.replyLook = L_NONE; this.raceReply = false;
     this.coverAt = Infinity;
+    this.startle = 0;
     this.busy = false;
     this.panicStage = 0; this.panicT = 0; this.panicX = 0; this.panicZ = 0;
     this.fleeAge = 0; this.fleeSpeed = 0; this.fleePush = 0; this.fleeCheck = 0; this.fleeLook = 0;
@@ -2285,6 +2286,7 @@ export class CrowdLife {
     a.dodge = 1; a.dodgeT = 0;
     a.lift = 0;
     a.panicStage = 0; a.reply = 0;
+    a.startle = 0; a.f_evacStop = NaN;
     if (!a.cast) {
       if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active) this._detachFromVig(a, o); }
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
@@ -3028,6 +3030,7 @@ export class CrowdLife {
     a.act = A_IDLE; a.actT = 0; a.fast = false;
     a.reply = 0; a.react = 0; a.reactT = 0; a.passCd = this._rand() * 3; a.feelAct = 0; a.feelT = 0; a.rise = 0;
     a.coverAt = Infinity;
+    a.startle = 0;
     a.busy = false;
     a.panicStage = 0; a.panicT = 0;
     a.hazard = null;
@@ -3419,7 +3422,8 @@ export class CrowdLife {
 
   // Do not depend on camera LOD or raw pose samples for a replayable hit.
   _underCover(a) {
-    return !a.dodge && !a.panicStage && a.react === A_DUCK && this._canReact(a) && this._time >= a.coverAt;
+    return !a.dodge && this._time >= a.coverAt &&
+      (a.panicStage === 1 || (!a.panicStage && a.react === A_DUCK && this._canReact(a)));
   }
 
   // One shared cue for the people in the stands and the foreground. Positive is good
@@ -3584,7 +3588,7 @@ export class CrowdLife {
       const dx = a.x - px, dz = a.z - pz;
       const dist = Math.sqrt(dx * dx + dz * dz);
       if (dist > radius) continue;
-      this._scare(a, px, py, pz, dist);
+      this._scare(a, px, py, pz, dist, this._startleDelay(a, px, pz, dist));
       // Closest people may stumble and fall (then get back up)
       a.f_fall = dist < radius * 0.45 && a.seed < 0.55 && a.role !== R_KID ? 1 : 0;
     }
@@ -3603,8 +3607,16 @@ export class CrowdLife {
     }
   }
 
-  /** One person learns of it when the fright reaches them; whatever they held flies. */
-  _scare(a, px, py, pz, dist) {
+  // The alarm reaches a group together. Someone already facing the crash
+  // usually gets down before a neighbour looking at their phone.
+  _startleDelay(a, px, pz, dist) {
+    const facing = ((px - a.x) * Math.sin(a.yaw) + (pz - a.z) * Math.cos(a.yaw)) / Math.max(.1, dist);
+    const busy = a.act === A_PHONE || a.act === A_SELFIE || a.act === A_TALK;
+    return .09 + .12 * neighbours(a, this._cue.seed) + .14 * hash2(a.seed, 84 + this._cue.seed) +
+      .05 * (1 - facing) + (busy ? .14 : 0);
+  }
+
+  _scare(a, px, py, pz, dist, delay = 0) {
     if (a.role === R_VENDOR) this._offCounter(a);
     // A scripted spectator may have been sitting at an exact point. Release the
     // constraint before handing over to locomotion, just as castPlace(h, null) does.
@@ -3614,6 +3626,29 @@ export class CrowdLife {
       if (v.active && v.type !== V_MARSHAL) this._detachFromVig(a, v);
     }
     if (a.attachTo >= 0) this._dismount(a);
+    const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
+    a.panicStage = wait > 0.05 ? 5 : 1;
+    a.panicT = wait > 0.05 ? wait : delay + 0.31 + hash2(a.seed, 42) * 0.70;
+    a.f_delay = 0; // interrupt a queued entrance too
+    a.f_evacStop = NaN;
+    a.panicX = px; a.panicZ = pz;
+    a.hazard = null;
+    a.homeX = a.x; a.homeZ = a.z;
+    a.reply = 0; a.react = 0; a.reactT = 0;
+    a.busy = true;
+    a.moving = false; a.pathN = 0; a.pathI = 0;
+    this._look(a, L_POINT, px, py, pz);
+    this._turnAside(a, px, pz);
+    // Fire and other immediate hazards take priority over watching the row.
+    a.startle = delay ? delay + (a.panicStage === 5 ? wait : 0) : 0;
+    a.coverAt = Infinity;
+    if (!a.startle) this._takeCover(a);
+  }
+
+  _takeCover(a) {
+    a.startle = 0;
+    a.coverAt = this._time + .18;
+    const px = a.panicX, pz = a.panicZ, dist = Math.hypot(a.x - px, a.z - pz);
     if (a.propL >= 0 && this._props[a.propL].kind === P_BALLOON) this._releaseProp(a.propL, 1, 0, 0.6, 0);
     for (let k = 0; k < this._props.length; k++) {
       const q = this._props[k];
@@ -3623,18 +3658,6 @@ export class CrowdLife {
       this._releaseProp(k, 2, (a.x - px) * inv, q.kind === P_CUP ? 1.2 : 0.6, (a.z - pz) * inv);
       q.floorY = a.y + (q.kind === P_TYRE ? 0.1 : q.kind === P_CAMERA ? 0.05 : 0.02);
     }
-    const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
-    a.panicStage = wait > 0.05 ? 5 : 1;
-    a.panicT = wait > 0.05 ? wait : 0.31 + hash2(a.seed, 42) * 0.70;
-    a.f_delay = 0; // interrupt a queued entrance too
-    a.panicX = px; a.panicZ = pz;
-    a.hazard = null;
-    a.homeX = a.x; a.homeZ = a.z;
-    a.reply = 0; a.react = 0; a.reactT = 0;
-    a.busy = true;
-    a.moving = false; a.pathN = 0; a.pathI = 0;
-    this._look(a, L_POINT, px, py, pz);
-    this._turnAside(a, px, pz);
   }
 
   /** At the front rail there is glass where they would double up: they turn along it first, away from the danger. */
@@ -4819,10 +4842,11 @@ export class CrowdLife {
       if (ai < 0) break;
       const a = this._actors[ai];
       a.panicStage = 1;
-      a.panicT = 0.25 + this._rand() * 0.6;
+      const dist = Math.hypot(px - a.x, pz - a.z);
+      a.startle = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V + this._startleDelay(a, px, pz, dist);
+      a.panicT = a.startle + 0.25 + this._rand() * 0.6;
       a.panicX = px; a.panicZ = pz;
       this._turnAside(a, px, pz);
-      if (a.aside) a.yaw = a.asideYaw; // they appear already down
       a.busy = true;
       a.f_fall = 0;
       a.f_evacStop = stop;
@@ -6306,11 +6330,12 @@ export class CrowdLife {
 
   _panicStep(a, dt) {
     if (!a.panicStage) return;
+    if (a.startle > 0 && (a.startle -= dt) <= 0) this._takeCover(a);
     a.panicT -= dt;
     if (a.panicT > 0) return;
     switch (a.panicStage) {
       case 5: // the fright has reached them
-        a.panicStage = 1; a.panicT = 0.31 + hash2(a.seed, 42) * 0.70;
+        a.panicStage = 1; a.panicT = a.startle + 0.31 + hash2(a.seed, 42) * 0.70;
         break;
       case 1:
         // ducked; now stumble/fall or flee, or first to the child
@@ -6589,7 +6614,7 @@ export class CrowdLife {
   }
 
   _face(a, dt) {
-    if (a.aside && a.panicStage && a.panicStage <= 5 && !a.moving) {
+    if (a.aside && a.panicStage && a.panicStage <= 5 && a.startle < .14 && !a.moving) {
       a.yaw = wrapPi(a.yaw + wrapPi(a.asideYaw - a.yaw) * (1 - Math.exp(-16 * dt)));
       return;
     }
@@ -6736,10 +6761,13 @@ export class CrowdLife {
     if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
     else if (a.panicStage) {
       switch (a.panicStage) {
-        case 1: act = A_DUCK; break;
+        case 1:
+          if (!a.startle) act = A_DUCK;
+          else if (a.startle < .12 && a.seed < .4 && a.act === A_IDLE) act = A_GASP;
+          break;
         case 2: act = A_FALL; break;
         case 3: act = A_GETUP; break;
-        case 5: act = A_GASP; break;
+        case 5: if (!a.startle) act = A_GASP; break;
         case 6: act = a.role === R_KID ? A_HUDDLE : A_RUN; break;
         case 7: act = a.role === R_KID ? A_HUDDLE : A_SHIELD_KID; break;
         case 8: act = A_WALK; break;

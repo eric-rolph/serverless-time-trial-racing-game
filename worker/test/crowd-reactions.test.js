@@ -33,6 +33,46 @@ function facing(a, at) {
 }
 
 describe("protection at the front of the stand", () => {
+  it("staggers actual head lowering with attention and facing at the same alarm distance", () => {
+    function onset(phone, facing) {
+      const { cl, run, add } = audience();
+      const group = Array.from({length: 24}, (_, i) => {
+        const angle = i * Math.PI / 12, a = add(4.9 * Math.sin(angle), 4.9 * Math.cos(angle));
+        a.yaw = a.faceYaw = angle + (facing ? Math.PI : 0);
+        if (phone) cl._setAct(a, A.PHONE);
+        return a;
+      });
+      run(.4);
+      const necks = group.map(a => a.fr[46]), first = group.map(() => Infinity);
+      cl.notify("crash", { level: 3, severity: 1, pos: {x: 0, y: 0, z: 0} });
+      run(1.2, t => group.forEach((a, i) => {
+        if (a.panicStage === 1 && a.fr[46] < necks[i] - .15) first[i] = Math.min(t, first[i]);
+      }));
+      return first.sort((a,b) => a-b);
+    }
+    const fast = onset(false, true), phone = onset(true, true), turned = onset(false, false);
+    expect(fast[0]).toBeGreaterThan(.12);
+    expect(new Set(fast).size).toBeGreaterThan(4);
+    expect(fast[21] - fast[2]).toBeGreaterThan(.08);
+    expect(phone[12]).toBeGreaterThan(fast[12] + .1);
+    expect(turned[12]).toBeGreaterThan(fast[12] + .06);
+    expect(Math.max(...phone, ...fast, ...turned)).toBeLessThan(.8);
+    expect(onset(false, true)).toEqual(fast);
+  });
+  it("hangs on to a cup until the local alarm reaches its owner, unless fire arrives first", () => {
+    const {cl, run, add} = audience();
+    const fan = add(13, 0), cup = cl._props[cl._allocProp(3, fan.i, 1)];
+    run(.3);
+    cl.notify("crash", { level: 3, severity: 1, pos: {x: 0, y: 0, z: 0} });
+    run(.3);
+    expect(cup.owner).toBe(fan.i);
+    cl.notify("fire", { id: 9, pos: { x: 12.4, y: 0, z: 0 }, radius: 2, durationSec: 9 });
+    run(.1);
+    expect(cup.owner).toBe(-1);
+    expect(fan.panicStage).toBe(1);
+    run(3);
+    expect(fan.x).toBeGreaterThan(15);
+  });
   it("uses free steps away from an intrusion and does not invent an aisle", () => {
     const { cl, add } = audience();
     const st = { ox: 0, oy: 0, oz: 0, rx: 1, rz: 0, fx: 0, fz: 1, trackYaw: Math.PI,
