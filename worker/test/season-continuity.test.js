@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SEASON_COPY_KEY, SEASON_KEY, Season } from "../public/js/season.js";
 import { seasonGap } from "../public/js/driver-page.js";
+import { pickCast } from "../public/js/rival-pace.js";
 
 function storage() {
   const map = new Map();
@@ -15,7 +16,92 @@ function finish(s, period, place = 1, fast = false) {
   return s.record({ period, circuit: "Circuit " + period, rows });
 }
 
+function startWithInjury(s, injured, hurt) {
+  s.record({ period: 60, rows: ["player", ...s.field()].map((id, i) => ({
+    id, pos: i + 1, isPlayer: !i, retired: id === injured, hurt: id === injured ? hurt : 0,
+  })) });
+}
+
 describe("a season across sessions", () => {
+  it("uses the team on the starting grid when the paint selected in the menus differs", () => {
+    const disk = storage(), s = new Season({ storage: disk, playerTeamId: "valenza" });
+    const grid = pickCast(7, "kronos").map(p => p.id);
+    s.record({ period: 10, playerTeamId: "kronos", rows: ["player", ...grid].map((id, i) =>
+      ({ id, pos: i + 1, isPlayer: !i })) });
+    expect(s.field()).toEqual(grid);
+    const reload = new Season({ storage: disk, playerTeamId: "valenza" });
+    reload.open({ period: 12 });
+    expect(reload.field()).toEqual(grid);
+    expect([...reload.data.rounds[1].ids].sort()).toEqual(["player", ...grid].sort());
+  });
+
+  it("keeps the original reserve and standings after switching from Valenza to Kronos", () => {
+    const disk = storage(), original = new Season({ storage: disk, playerTeamId: "valenza" });
+    startWithInjury(original, "brenner", 3);
+    const swapped = storage(), load = () => new Season({ storage: swapped, playerTeamId: "kronos" });
+    swapped.setItem(SEASON_KEY, disk.getItem(SEASON_KEY));
+    const standings = v => v.table.map(({ id, pos, points, wins }) => ({ id, pos, points, wins }));
+    const expected = original.open({ period: 62 }), changed = load().open({ period: 62 });
+    expect(standings(changed)).toEqual(standings(expected));
+    const restored = load();
+    expect(restored.data.rounds[1].ids).toContain("wilczur");
+    expect(restored.data.rounds[1].fast).toBe("alvarez");
+    expect(restored.data).toEqual(original.data);
+    expect(restored.absent()).toEqual(["brenner"]);
+    expect(restored.open({ period: 62 })).toEqual(changed);
+  });
+
+  it("keeps unknown regulars in legacy saves without guessing a reserve", () => {
+    const disk = storage(), load = () => new Season({ storage: disk });
+    startWithInjury(load(), "brenner", 3);
+    disk.setItem(SEASON_KEY, disk.getItem(SEASON_KEY).replaceAll("bellandi", "old-driver"));
+    const s = load();
+    s.open({ period: 62 });
+    expect(new Set(s.data.rounds[1].ids)).toEqual(new Set(["player", ...s.field()]));
+    expect(s.data.rounds[1].out).toContain("brenner");
+    expect(load().notice).toBe("");
+    expect(load().data).toEqual(s.data);
+  });
+
+  it.each([3, 4])("uses eligible stand-ins and advances hurt %i once per missed race", hurt => {
+    const disk = storage(), s = new Season({ storage: disk });
+    const [injured] = s.field();
+    startWithInjury(s, injured, hurt);
+    const original = disk.getItem(SEASON_KEY);
+    const reserve = pickCast(7, s.playerTeamId, [injured]).find(r => r.reserve).id;
+    const steps = storage(), resume = () => new Season({ storage: steps });
+    steps.setItem(SEASON_KEY, original);
+    for (let period = 61; period <= 66; period++) {
+      const season = resume(), view = season.open({ period });
+      expect(season.absent()).toEqual(period < (hurt === 3 ? 64 : 66) ? [injured] : []);
+      expect(resume().open({ period })).toEqual(view);
+      if (period === 64) {
+        expect(view.table.find(r => r.id === injured)).toMatchObject({ points: 0, wins: 0 });
+        expect(view.table.find(r => r.id === reserve).points).toBeGreaterThan(0);
+      }
+    }
+    const jump = storage();
+    jump.setItem(SEASON_KEY, original);
+    const skipped = new Season({ storage: jump });
+    const final = skipped.open({ period: 66 });
+    expect(skipped.data).toEqual(resume().data);
+    expect(skipped.data.rounds[0]).toEqual(JSON.parse(original).rounds[0]);
+    for (const r of skipped.data.rounds.slice(1)) {
+      if (hurt === 4 || r.n <= 3) {
+        expect(r.ids).toContain(reserve);
+        expect(r.out).toContain(injured);
+        expect(r.fast).not.toBe(injured);
+      } else {
+        expect(r.ids).not.toContain(reserve);
+        expect(r.out).not.toContain(injured);
+      }
+    }
+    const next = finish(s, 66);
+    expect(next.view.old[0]).toMatchObject({ champion: final.champion.name, place: final.place });
+    expect(new Season({ storage: disk }).view().old).toEqual(next.view.old);
+    expect(s.absent()).toEqual([]);
+  });
+
   it("resumes a complete schedule after every round including a retry, missed race and rollover", () => {
     const disk = storage(), resume = () => new Season({ storage: disk });
     const first = finish(resume(), 60, 3);

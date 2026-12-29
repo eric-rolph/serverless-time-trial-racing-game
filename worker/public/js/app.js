@@ -4115,7 +4115,7 @@ function onAIRaceFinished(standings, red = false) {
   }
 
   const seasonResult = !ranked ? null
-    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
+    : season.record({ period: periodOf({ nextRotationMs: nextRotationMs() }), playerTeamId: aiRace.playerTeam?.id, circuit: $("trackName")?.textContent || "", rows, contacts: aiRace.totalContacts, fights: aiRace.story.playerFights() });
 
   // Identify fastest-lap holder across final classification
   let flId = null;
@@ -5587,6 +5587,7 @@ if ($("paintRow")) {
 
 function selectTeamLivery(teamId) {
   activeTeamLivery = paintTeam(resolveTeamLivery(teamId), carPaint);
+  season.playerTeamId = activeTeamLivery.id;
   storageSet("sttr-team-livery", activeTeamLivery.id);
   car.userData.setLivery?.(activeTeamLivery);
   if (car.userData.shape && car.userData.shape !== activeTeamLivery.id) { // each team has its own body: bend the undamaged one, then dents start from there
