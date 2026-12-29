@@ -120,6 +120,54 @@ describe("protection at the front of the stand", () => {
   });
 });
 
+describe("local cover from a flying part", () => {
+  function pass({ shown = true, turn = 0, wall = false, offset = 0, high = 1.69, range = 9, hz = 30, far = false, distracted = false } = {}) {
+    const worldColliders = wall ? [{ pos: [0, 1.6, 1], half: [5, 1.6, 0.08] }] : [];
+    const { cl, add, ctx } = audience({ worldColliders });
+    const fan = add(0, 0), neighbor = add(3.5, 0), step = 1 / hz;
+    cl.casualties.setShown(shown);
+    fan.yaw = fan.faceYaw = turn;
+    if (distracted) cl._setAct(fan, A.PHONE);
+    if (far) ctx.camPos.set(0, 2, -400);
+    const v = 16, at = range / v;
+    const p = { x0: offset, x: offset, vx: 0, vz: -v, mass: 12, r: 0.2, serial: 8 };
+    const y = t => high - 2.4 * (t-at) - 4.905 * (t-at) ** 2;
+    ctx.loose = [p];
+    let start = Infinity, head = -Infinity, nearby = false;
+    for (let frame = 1; frame < 2 * hz; frame++) {
+      const t = frame * step;
+      p.z0 = range - v * (t-step); p.z = range - v*t;
+      p.y0 = y(t-step); p.y = y(t); p.vy = -2.4 - 9.81 * (t-at);
+      cl.update(step, ctx);
+      if (fan.react === A.DUCK) start = Math.min(start, t);
+      if (Math.abs(t-at) <= step) head = Math.max(head, fan.fr[46] - fan.y);
+      if (neighbor.react === A.DUCK) nearby = true;
+    }
+    return { start, at, head, nearby, hit: cl.casualties.log.some(h => h.seed === fan.seed), released: !fan.react && !fan.reply };
+  }
+  it("sees the piece, gets below it and recovers, even with injuries disabled", () => {
+    for (const shown of [true, false]) for (const hz of [24, 36, 60]) {
+      const r = pass({ shown, hz });
+      expect(r.start).toBeGreaterThan(0.07);
+      expect(r.start).toBeLessThan(r.at - .19);
+      expect(r.head).toBeGreaterThan(0.4);
+      expect(r.head).toBeLessThan(1.24);
+      expect(r.nearby || r.hit || !r.released).toBe(false);
+    }
+  });
+  it("distinguishes an unseen approach, a last-instant strike, an overhead miss and a shield", () => {
+    expect(pass({ turn: Math.PI }).start).toBe(Infinity);
+    expect(pass({ range: 1.4 }).start).toBe(Infinity);
+    expect(pass({ high: 3.6 }).start).toBe(Infinity);
+    expect(pass({ wall: true, offset: 0.64 }).start).toBe(Infinity);
+    expect(pass({ offset: 0.64 }).start).toBeLessThan(0.4);
+    expect(pass({ offset: -0.64, distracted: true }).start).toBeGreaterThan(pass({ offset: -0.64 }).start + 0.1);
+    expect(pass({ high: 0.82 }).hit).toBe(true);
+    expect(pass({ high: 0.82, shown: false }).hit).toBe(false);
+    for (const far of [true, false]) expect(pass({ far }).hit).toBe(false);
+  });
+});
+
 describe("seeing an event together", () => {
   it("lets pit wall celebrations spread, taper and stop for danger", () => {
     for (const win of [true, false]) {

@@ -312,6 +312,7 @@ class Actor {
     this.act = A_IDLE; this.actT = 0; this.fast = false;
     this.react = 0; this.reactT = 0; this.passCd = 0; this.feelAct = 0; this.feelT = 0; this.rise = 0;
     this.reply = 0; this.replyWait = 0; this.replyDur = 0; this.replyLook = L_NONE; this.raceReply = false;
+    this.coverAt = Infinity;
     this.busy = false;
     this.panicStage = 0; this.panicT = 0; this.panicX = 0; this.panicZ = 0;
     this.fleeAge = 0; this.fleeSpeed = 0; this.fleePush = 0; this.fleeCheck = 0; this.fleeLook = 0;
@@ -3011,6 +3012,7 @@ export class CrowdLife {
     a.lookMode = L_NONE; a.lookRef = -1;
     a.act = A_IDLE; a.actT = 0; a.fast = false;
     a.reply = 0; a.react = 0; a.reactT = 0; a.passCd = this._rand() * 3; a.feelAct = 0; a.feelT = 0; a.rise = 0;
+    a.coverAt = Infinity;
     a.busy = false;
     a.panicStage = 0; a.panicT = 0;
     a.hazard = null;
@@ -3344,6 +3346,29 @@ export class CrowdLife {
   /** Free people react; so do the crew leaning on the pit wall. */
   _canReact(a) { return !a.busy || a.act === A_LEAN_WALL; }
 
+  /** Nearby flying pieces may prompt a flinch, never a guessed strike.
+   * Leave the timing of a jump, family escape or actual care untouched. */
+  _seePart(a, p, r) {
+    if (a.cast || a.slow || a.moving || a.dodge || a.panicStage || a.exiting || a.react === A_DUCK || a.reply === A_DUCK ||
+        !this._canReact(a) || a.act === A_CARRY_KID || a.act === A_SIT || isRescueRole(a.role)) return;
+    const x = a.x - p.x, z = a.z - p.z, d2 = x * x + z * z;
+    const t = (x * p.vx + z * p.vz) / (p.vx * p.vx + p.vz * p.vz);
+    if (t < 0.14 || t > 0.76 || d2 > 14 * 14 || (x - p.vx * t) ** 2 + (z - p.vz * t) ** 2 > (r + 0.9) ** 2) return;
+    const y = p.y + (p.vy - 4.905 * t) * t;
+    if (y < a.y || y > a.y + 2.45 * a.scale || this.casualties.solids.blocksFlight(p.x, p.y, p.z, a.x, y, a.z)) return;
+    const front = -(x * Math.sin(a.yaw) + z * Math.cos(a.yaw)) / Math.sqrt(d2);
+    if (front < -0.22) return;
+    const busy = a.act === A_PHONE || a.act === A_SELFIE || a.act === A_TALK;
+    const wait = 0.11 + 0.14 * hash2(a.seed, 82) + 0.10 * (1 - front) + (busy ? 0.17 : 0);
+    if (t < wait + 0.05) return;
+    this._respond(a, A_DUCK, wait, t - wait + 0.31 + 0.41 * hash2(a.seed, 83), L_POINT);
+  }
+
+  // Do not depend on camera LOD or raw pose samples for a replayable hit.
+  _underCover(a) {
+    return !a.dodge && !a.panicStage && a.react === A_DUCK && this._canReact(a) && this._time >= a.coverAt;
+  }
+
   // One shared cue for the people in the stands and the foreground. Positive is good
   // news, zero is a lost position, negative means look at the incident. The seed
   // advances per event, independently of the director and the number of camera cuts.
@@ -3395,6 +3420,7 @@ export class CrowdLife {
       const gesture = a.raceReply ? this._raceGesture(a, a.reply) : a.reply;
       if (!gesture) { a.reply = 0; return; }
       a.react = gesture; a.reactT = a.replyDur + Math.min(0, a.replyWait);
+      if (gesture === A_DUCK) a.coverAt = this._time + 0.18;
       if (a.replyLook === L_CAR) a.lookMode = L_CAR;
     }
     a.reply = 0;

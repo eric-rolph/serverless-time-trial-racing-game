@@ -264,7 +264,10 @@ export class Casualties {
     // Foot down beside the road for a while: whoever has lost the car lifts off or brakes
     this._aim = this._throttle > 0.25 && ctx?.offTrack !== false ? this._aim + dt : Math.max(0, this._aim - 3 * dt);
     if (this.replaying) this._again();
-    else if (this.shown) { this._cars(dt); if (ctx?.loose) this._parts(ctx.loose, dt); }
+    else {
+      if (this.shown) this._cars(dt);
+      if (ctx?.loose) this._parts(ctx.loose, dt);
+    }
     for (const f of this.frozen) if (f.a) this._thaw(f, dt);
     if (!this.n) { if (this.scene.active && !this.scene.dead) this._over(); return; }
     this._paths = 0;
@@ -338,14 +341,22 @@ export class Casualties {
       // Old feeds have no collision history. Keep their longer cover check,
       // never extend a measured rebound backwards through the impact surface.
       const bx = measured ? sx : p.x - p.vx * 0.3, by = measured ? sy : p.y - p.vy * 0.3, bz = measured ? sz : p.z - p.vz * 0.3;
+      const warn = v > 7 && (p.mass || 0) >= 1 && p.vx * p.vx + p.vz * p.vz > 9 &&
+        !this.solids.blocksFlight(bx, by, bz, p.x, p.y, p.z);
+      if (!warn && !this.shown) continue;
       let near = false;
       for (let i = 0; i < A.length; i++) {
         const a = A[i];
         if (!a.active || a.attachTo >= 0 || a.taken === 1) continue;
         const ex = a.x - sx, ez = a.z - sz;
+        if (warn && Math.abs(ex) < 15 && Math.abs(ez) < 15 && !a.taken) C._seePart(a, p, r);
+        if (!this.shown) continue;
         if (ex * ex + ez * ez > reach2) continue;
         near = true;
-        const height = 1.72 * a.scale, lo = a.y - 0.05 * height, hi = a.y + 1.12 * height;
+        const height = 1.72 * a.scale, lo = a.y - 0.05 * height;
+        // Posed head and raised forearms fit below 1.18 m at unit scale
+        // once down. Allow 1.24 m plus the part radius, still testing falls.
+        const hi = a.y + (C._underCover(a) ? Math.min(1.12 * height, 1.24 * a.scale + (p.r || 0.25)) : 1.12 * height);
         if (Math.min(sy, p.y) > hi || Math.max(sy, p.y) < lo) continue;
         // Find the closest point *while* the part is at body height. For a
         // vertical fall the first contact is at the top of that interval.
@@ -366,7 +377,7 @@ export class Casualties {
         this._strike(a, o, p.vx / v * o.push, p.vz / v * o.push, false);
         break;
       }
-      if (!near && v > 7 && (p.mass || 0) >= 4 && !this._partHits[k]) this._intoRow(k, p, v, bx, by, bz);
+      if (this.shown && !near && v > 7 && (p.mass || 0) >= 4 && !this._partHits[k]) this._intoRow(k, p, v, bx, by, bz);
     }
   }
   /** A wheel lands among people who are only drawn by the graphics card: one of them stands there for real. */
