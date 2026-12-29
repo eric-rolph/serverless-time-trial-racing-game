@@ -13,6 +13,18 @@ const manifest = Object.fromEntries(Array.from({ length: 18 }, (_, i) => ["bank"
 const create = (overrides = {}, audio = ctx()) => new RecordingBanks(audio, "/audio-bank/", manifest, { get, ...overrides });
 
 describe("Bounded on-demand recording cache", () => {
+  it("charges actual mono bytes only when the bank and decoder agree", async () => {
+    const one = { m: { ...manifest.bank1, channels: 1 } };
+    const mono = { ...ctx(), decodeAudioData: async () => ({ length: 48000, numberOfChannels: 1, duration: 1 }) };
+    const bank = new RecordingBanks(mono, "/audio-bank/", one, { get, limit: 48000 * 4 });
+    expect(await bank.warm("m")).toBeTruthy();
+    expect(bank.bytes).toBe(48000 * 4);
+    const wrong = new RecordingBanks(ctx(), "/audio-bank/", one, { get });
+    expect(await wrong.warm("m")).toBeNull();
+    expect(wrong.bytes).toBe(0);
+    expect(await create({}, mono).warm("bank1")).toBeNull();
+  });
+
   it.each(["https://other.example/", "/", "//cdn/", "/../", "/f/1234567890/x/../../"])("rejects %s", root => {
     expect(() => new RecordingBanks(ctx(), root, {})).toThrow();
   });
@@ -20,7 +32,7 @@ describe("Bounded on-demand recording cache", () => {
     for (const meta of [
       { "one/other": manifest.bank1 }, { constructor: manifest.bank1 },
       { a: manifest.bank1, b: manifest.bank1 },
-      ...[{ bytes: 0 }, { frames: NaN }, { frames: 60 * 48000 + 1 }, { bytes: 8e6 },
+      ...[{ channels: 3 }, { channels: 0 }, { channels: "1" }, { bytes: 0 }, { frames: NaN }, { frames: 60 * 48000 + 1 }, { bytes: 8e6 },
         ...[[0], [0, 2, 3], [0.1, 35], [-1, 42], [0, 0], [0, 48001], [500, 48000]].map(a => ({ clips: { a } })),
       ].map(changes => ({ a: { ...manifest.bank1, ...changes } })),
     ]) expect(() => new RecordingBanks(ctx(), "/f/1234567890/voices/", meta)).toThrow();

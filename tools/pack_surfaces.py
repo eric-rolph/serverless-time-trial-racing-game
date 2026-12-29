@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from pack_contacts import FFMPEG, GAP, RATE, RAW, STRIDE, decode, verify
+from pack_contacts import FFMPEG, GAP, RATE, RAW, STRIDE, decode, rolling_steel as loop_slice, verify
 
 
 # One prepared loop per file keeps city paving off a rural course, and
@@ -14,7 +14,7 @@ from pack_contacts import FFMPEG, GAP, RATE, RAW, STRIDE, decode, verify
 LOOPS = {
     "grass": "l_grass_b", "gravel": "l_gravel", "sand": "l_sand",
     "paving": "l_roadrough_b", "kerb": "l_kerb_b", "wet": "l_rain",
-    "mud": "l_mud_b",
+    "mud": "l_mud_b", "asphalt": "l_roadmid_b",
 }
 HITS = {
     "s_sod": (1, 2), "s_gravelhit": (1, 2, 3), "s_ground": (1,),
@@ -85,7 +85,13 @@ def pack(prepared, output):
         clip = name if name.endswith("_b") else name + "_a"
         if bank["kind"] != "loop" or bank["ids"] != [clip] or not 0 < 2 * guard < bank["frames"]:
             raise ValueError(f"Unexpected loop {name}")
-        if key == "sand":
+        if key == "asphalt":
+            # 5.2 s of even rolling. Wrap the joined section before MP3
+            # encoding so the two decoder guards have continuous material.
+            body = loop_slice(raw, 2000, 7280, 80)
+            raw = body[-guard*STRIDE:] + body + body[:guard*STRIDE]
+            data = encode(raw, key)
+        elif key == "sand":
             raw = sand_loop(raw)
             data = encode(raw, key)
         else:

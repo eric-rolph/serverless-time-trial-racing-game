@@ -25,7 +25,8 @@ export class RecordingBanks {
     this.manifest = manifest;
     this.bytes = this.active = this.failures = this.evictions = 0;
     this.closed = false;
-    for (const [key, { bytes, frames, clips }] of Object.entries(manifest)) {
+    for (const [key, { bytes, frames, channels = 2, clips }] of Object.entries(manifest)) {
+      if (channels !== 1 && channels !== 2) throw Error("Invalid channel count");
       if (!valid(key) || !Number.isInteger(bytes) || bytes < 1 || bytes > 5 * MiB ||
           !Number.isInteger(frames) || frames < 1 || frames > 60 * 48000) throw Error("Invalid recording size");
       for (const [id, slice] of Object.entries(clips)) {
@@ -130,7 +131,7 @@ export class RecordingBanks {
   }
 
   async decode({ key, controller }) {
-    const { bytes, frames } = this.manifest[key];
+    const { bytes, frames, channels = 2 } = this.manifest[key];
     const timer = setTimeout(() => controller.abort(), this.timeout);
     let data;
     try {
@@ -146,7 +147,7 @@ export class RecordingBanks {
     const buffer = await this.decoder.decodeAudioData(data);
     if (this.closed || controller.signal.aborted || this.ctx.state === "closed") return null;
     if (this.decoder !== this.ctx && buffer.sampleRate !== this.decoder.sampleRate) throw Error("Unexpected recording rate");
-    if (buffer.numberOfChannels !== 2 || !Number.isFinite(buffer.duration) ||
+    if (buffer.numberOfChannels !== channels || !Number.isFinite(buffer.duration) ||
         Math.abs(buffer.duration - frames / 48000) > .005) throw Error("Unexpected recording duration");
     const size = buffer.numberOfChannels * buffer.length * 4;
     let required = size;
