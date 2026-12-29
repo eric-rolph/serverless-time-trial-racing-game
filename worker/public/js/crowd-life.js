@@ -7307,8 +7307,11 @@ export class CrowdLife {
     if (act === A_SCREEN && !a.exact && !a.set) {
       const levels = SCREEN.levels[Math.floor(a.seed * SCREEN.levels.length) % SCREEN.levels.length];
       const x = SCREEN.span + SCREEN.wristOut, z = SCREEN.stride * a.scale - SCREEN.inset - SCREEN.wristBack;
-      armTo(fin, 1, 0, 0, 0, 0, a.scale, x, levels[0] * a.scale, z, SCREEN.twist);
-      armTo(fin, -1, 0, 0, 0, 0, a.scale, -x, levels[1] * a.scale, z, SCREEN.twist);
+      // Feet set apart on uneven ground can shift the pelvis along the
+      // rail. Follow the settled stance. Height can slide along the grip.
+      const gait = a.tread, over = gait.dx * smooth01(gait.blend) * a.scale;
+      armTo(fin, 1, over, 0, 0, 0, a.scale, x, levels[0] * a.scale, z, SCREEN.twist);
+      armTo(fin, -1, over, 0, 0, 0, a.scale, -x, levels[1] * a.scale, z, SCREEN.twist);
     }
     // No limb is somewhere else from one picture to the next, whoever changed his mind about the pose
     const was = a.was;
