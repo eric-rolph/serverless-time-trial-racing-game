@@ -26,6 +26,37 @@ function start(wet = false, course = track, seed = 21, skillMode = "club") {
 }
 
 describe("racing room on corner entry", () => {
+  it("keeps a wet defender from repeatedly releasing the brake as the line steps past a reserved lane", () => {
+    const seed = 24330;
+    const random = vi.spyOn(Math, "random").mockImplementation(seeded(seed * 104729 + 11));
+    try {
+      const data = readFileSync(new URL("../../assets/tracks/week-902650/track.bin", import.meta.url));
+      const { race, step } = start(true, parseTrack(Uint8Array.from(data).buffer), seed, "pro");
+      const defender = race.cars[1];
+      // Count abrupt changes and total variation so a train of smaller
+      // brake pulses cannot pass simply by slipping below 6 m/s² per tick.
+      let defending = 0, changes = 0, variation = 0;
+      for (let tick = 0; tick < 150 * 400; tick++) {
+        const before = defender.ax;
+        step();
+        if (defender.lap < 2 || defender.s < 1275) continue;
+        if (defender.s > 1300) break;
+        if (defender.late > 0 && defender.v > 10) defending++;
+        const delta = Math.abs(defender.ax - before);
+        variation += delta;
+        if (delta >= 6) changes++;
+      }
+      expect(defender.s).toBeGreaterThan(1300);
+      expect(defending).toBeGreaterThan(300);
+      expect(changes).toBeLessThan(3);
+      expect(variation).toBeLessThan(60);
+      expect(race.rivalContacts).toBe(0);
+      expect(race.rivalBarrierHits).toBe(0);
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   it.each([["club", 14], ["week-902651", 16]])("holds a wet following gap through the first bend on %s", (name, seconds) => {
     const seed = 22;
     const random = vi.spyOn(Math, "random").mockImplementation(seeded(seed * 104729 + 11));
@@ -161,18 +192,21 @@ describe("racing room on corner entry", () => {
     for (let i = 0; i < 40; i++) step();
     expect(car.cornerYieldAx).toBe(Infinity);
     car.cornerYieldAx = -6;
+    car.laneBrakeLimited = true;
     car.spinTimer = 0.5;
     step();
     expect(car.cornerYieldAx).toBe(Infinity);
+    expect(car.laneBrakeLimited).toBe(false);
   });
 
-  it("drops an earlier corner yield when the player pulls alongside", () => {
-    const { race, car, step } = start();
+  it.each([false, true])("drops earlier corner limits when the player pulls alongside (wet %s)", wet => {
+    const { race, car, step } = start(wet);
     for (let i = 0; i < 800; i++) step();
     const { sideX, sideZ } = race.geom, i = race.idxAt(car.s);
     const [x, y, z] = car.pos, across = car.lat < 0 ? 3 : -3;
     race.playerHintIdx = i;
     car.cornerYieldAx = -6;
+    car.laneBrakeLimited = true;
     race.stepPhysics(DT, null, {
       pos: [x + sideX[i] * across, y + 0.45, z + sideZ[i] * across],
       linVel: [...car.vel],
@@ -180,6 +214,7 @@ describe("racing room on corner entry", () => {
     }, false, 0);
     expect(race._ghostPlayer).toBe(false);
     expect(car.cornerYieldAx).toBe(Infinity);
+    expect(car.laneBrakeLimited).toBe(false);
   });
 
   it("keeps the player's right of way and urgent following limits immediate", () => {

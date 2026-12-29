@@ -1265,6 +1265,7 @@ export class AIRaceManager {
         lockupTimer: 0,
         lockupSide: 0,
         cornerYieldAx: Infinity,
+        laneBrakeLimited: false,
         brakeZoneLocked: false,
         brakeZoneLockLat: pose.lat,
         noisePhase: (slot + 1) * 1.93,
@@ -3125,6 +3126,8 @@ export class AIRaceManager {
       // A spin or pit stop skips normal driving and ends the corner yield.
       const lastYieldAx = c.cornerYieldAx;
       c.cornerYieldAx = Infinity;
+      const lastLaneLimit = c.laneBrakeLimited;
+      c.laneBrakeLimited = false;
       if (c.incidentCaution > 0) c.incidentCaution = Math.max(0, c.incidentCaution - (0.25 / 14) * dt);
       if (c.overrunPop > 0) c.overrunPop = Math.max(0, c.overrunPop - dt * 5.8);
       if (c.shy > 0) c.shy -= dt;
@@ -3716,13 +3719,30 @@ export class AIRaceManager {
         }
       }
       // Brakes later than on his own, down to the same speed at the slowest point
+      const plannedV = targetV;
       if (c.late > 0) {
         const left = wrapS(this.geom.cumS[c.apex[sample.idx]] - c.s, totalLen);
         if (left < 150) targetV = Math.min(targetV + LATE_GAIN, Math.sqrt(targetV * targetV + 2 * c.late * brakeAccel(c.v, this.wet) * left));
       }
-      if (!onLine || lineDev > 0.9) {
+      const laneRequired = !onLine || lineDev > 0.9;
+      if (laneRequired || lastLaneLimit) {
         const lane = this.wet ? this.geom.laneWet : this.geom.laneDry;
-        targetV = Math.min(targetV, (lane[k0] + (lane[(k0 + 1) % S] - lane[k0]) * kf) * Math.sqrt(grip));
+        const laneV = (lane[k0] + (lane[(k0 + 1) % S] - lane[k0]) * kf) * Math.sqrt(grip);
+        // A sampled line can step past the car and back while the same lane
+        // stays blocked. Hold only the clipped defensive bonus for one lateral
+        // sample, then restore it over the next. Mandatory caps always win.
+        const defending = this.wet && env.cornerNear && !playerAlongside && !c.atkOn && c.late > 0;
+        if (laneRequired) {
+          c.laneBrakeLimited = defending && plannedV <= laneV && targetV > laneV;
+          targetV = Math.min(targetV, laneV);
+        } else if (defending && plannedV <= laneV && targetV > laneV) {
+          const step = Math.abs(line.slope[lineIdx]) * this.geom.avgStep;
+          const room = Math.abs(c.lat - desiredLat);
+          if (room < 2 * step) {
+            c.laneBrakeLimited = true;
+            targetV = laneV + (targetV - laneV) * Math.max(0, room / step - 1);
+          }
+        }
       }
       if (c.tactic === "conserve") targetV *= 0.985;
       targetV *= 1 - 0.004 * c.pressure; // his eyes are in the mirrors
