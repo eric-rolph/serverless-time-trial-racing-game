@@ -273,6 +273,55 @@ describe("the end of a race", () => {
     }
   });
 
+  it("gives the winner a skippable lap without revising the result or recording another lap", () => {
+    const flags = [], recorded = [];
+    const { M, run } = race({ laps: 1, cars: 8, level: 15, slot: 1, failures: false, on: {
+      onPlayerFlag: row => flags.push(row),
+      onClassified: row => recorded.push(row.isPlayer ? "player" : row.id),
+    } });
+    expect(M.startVictoryLap()).toBe(false);
+    run(150, steady(1.15), () => M.phase === "cooldown");
+    expect(flags).toHaveLength(1);
+    expect(flags[0].place).toBe(1);
+    const ms = M.playerFinishTimeMs, best = M.playerBestLapMs;
+    expect(M.startVictoryLap()).toBe(true);
+    const line = M.playerTotalDist;
+    expect(M.startVictoryLap()).toBe(false);
+    run(23, steady(.62));
+    expect(M.phase).toBe("cooldown");
+    expect(M.victoryLap).toBe(true);
+    run(240, steady(.62), () => M.phase === "finished");
+    expect(M.phase).toBe("finished");
+    expect(M.victoryLap).toBe(false);
+    expect(M.playerTotalDist - line).toBeCloseTo(M.geom.totalLen, 0);
+    expect(flags).toHaveLength(1);
+    expect(recorded).toHaveLength(8);
+    expect(new Set(recorded).size).toBe(8);
+    expect(M.getStandings()[0]).toMatchObject({ isPlayer: true, finishTimeMs: ms, bestLapMs: best, lapsDone: 1 });
+  });
+
+  it("keeps provisional, neutralised and non-winning flags separate from a victory lap", () => {
+    for (const block of ["penalty", "second", "vsc", "red", "skip"]) {
+      const { M } = race({ laps: 1, on: { onPlayerFlag() {} } });
+      M.raceElapsedMs = 62_000;
+      M._playerLapsDone = 1;
+      if (block === "penalty") M.stewards.player.seconds = 5;
+      if (block === "second") Object.assign(M.cars[0], { finished: true, lapsDone: 1, finishTimeMs: 61_000 });
+      if (block === "vsc") M.vsc.active = true;
+      M._playerFlag(1, 62_000);
+      const eligible = block === "skip" || block === "red";
+      expect(M.startVictoryLap(), block).toBe(eligible);
+      if (block === "red") {
+        expect(M.redFlag({ reason: "crash" })).toBe(true);
+        expect(M.victoryLap).toBe(false);
+      }
+      M.endCooldown();
+      expect(M.phase).toBe("finished");
+      expect(M.victoryLap).toBe(false);
+      expect(M.startVictoryLap()).toBe(false);
+    }
+  });
+
   it("lets the rivals drive on after the player's flag and times everybody at the line", () => {
     const flags = [], classed = [];
     const { M, run } = race({ laps: 2, on: { onPlayerFlag: (e) => flags.push(e), onClassified: (r) => classed.push({ id: r.isPlayer ? "you" : r.id, ms: r.finishTimeMs }) } });

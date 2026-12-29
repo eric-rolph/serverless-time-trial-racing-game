@@ -59,7 +59,7 @@ it("reconciles every race slice by ID, bank and sample interval", () => {
     ids.add(row.id);
   }
   expect(ids.size).toBe(310);
-  expect(rows.filter(r => r.route)).toHaveLength(606);
+  expect(rows.filter(r => r.route)).toHaveLength(610);
   expect(ids).toEqual(new Set(Object.values(EVENTS).flatMap(bank => Object.keys(bank.clips))));
 });
 

@@ -7,7 +7,7 @@ const APPLAUSE = ["s_ovation_1", "s_ovation_2"];
 const CHEER = ["s_cheer_1", "s_cheer_3"];
 const RESPONSES = {
   start: CHEER, overtake: CHEER, lead: ["s_p1_2"], sector: APPLAUSE, pb: APPLAUSE,
-  finish: APPLAUSE, beat_ghost: CHEER, record: ["s_record_1"],
+  salute: CHEER, victory: APPLAUSE, finish: APPLAUSE, beat_ghost: CHEER, record: ["s_record_1"],
   gasp: ["s_gasp_2", "s_ooh_3", "s_surprise_1"], ooh: ["s_ooh_1", "s_ooh_3"],
   dismay: ["s_groan_1", "s_worry_1"], panic: ["s_panic_1"], relief: ["s_relief_2", "s_relief_1"],
 };
@@ -22,7 +22,7 @@ const FAN = {
 };
 const WORDS = new Set(["launch", "post", "booth", "support"]);
 const CARS = new Set(["power", "rush", "spray"]);
-const ORDER = ["power", "react", "post", "launch", "rush", "spray", "applause", "booth", "turnstiles", "support"];
+const ORDER = ["power", "ovation", "react", "applause", "post", "launch", "rush", "spray", "booth", "turnstiles", "support"];
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const valid = p => p && Number.isFinite(p.x + p.y + p.z);
 
@@ -97,11 +97,20 @@ export class TracksideRecordings {
     const device = globalThis.navigator;
     this.compact = this.options?.compact ?? (device?.deviceMemory <= 2 || !!device?.connection?.saveData);
     const limit = (this.compact ? 15 : 24) * 1024 * 1024;
-    this.banks = new RecordingBanks(ctx, "/field/", FIELD, { ...this.options, parallel: 1, limit });
+    // Loading a 48 kHz source on a 96 kHz output used twice the RAM and
+    // silently crowded applause out of both budgets. Decode once at a
+    // bounded rate. Playback, scheduling and Doppler stay on the live clock.
+    let decoder = this.options?.decoder;
+    const rate = this.compact ? 32000 : 44100;
+    if (!decoder && ctx.sampleRate > rate) {
+      try { decoder = new OfflineAudioContext(2, 1, rate); } catch { /* budget at the device rate */ }
+    }
+    if (!decoder?.decodeAudioData || !(decoder.sampleRate > 0)) decoder = ctx;
+    this.banks = new RecordingBanks(ctx, "/field/", FIELD, { ...this.options, decoder, parallel: 1, limit });
     this.allowed = new Set();
     let free = limit;
     for (const key of ORDER) {
-      const size = Math.ceil((FIELD[key].frames / 48000 + .005) * ctx.sampleRate) * 8;
+      const size = Math.ceil((FIELD[key].frames / 48000 + .005) * decoder.sampleRate) * 8;
       if (size > free) continue;
       this.allowed.add(key);
       free -= size;
@@ -204,6 +213,7 @@ export class TracksideRecordings {
     if (elapsed >= 1) this.warm("react", 4);
     if (a.quality < 2) this.warm("turnstiles", 3);
     if (elapsed >= 1.4) this.warm("applause", 2);
+    if (racing && a.scene === "drive") this.warm("ovation", 1);
     if (this.spoken) {
       if (racing && this.hasPA) this.warm("booth", 2);
       if (elapsed >= 1.8) this.warm("support", 1);
@@ -268,16 +278,27 @@ export class TracksideRecordings {
     if (serious && !danger && kind !== "relief" && kind !== "unharmed") return;
     if (kind === "yellow" && this.shots.some(v => v.on && v.id === "v_marshal_back")) return;
     if (danger) this.alarm();
-    if (RESPONSES[kind] && (danger ? t >= this.panicAfter : t >= this.reactAt)) {
+    // A flying final sector and the flag can be less than one ordinary
+    // reaction apart. A win can replace that cheer, never an alarm.
+    const win = kind === "victory";
+    const salute = kind === "salute";
+    if ((win || salute) && !this.race) return;
+    if (win && this.shots.some(v => v.on && v.win)) return;
+    if (RESPONSES[kind] && (danger || win ? t >= this.panicAfter : t >= this.reactAt)) {
       const stand = closestPlace(this.places, ear, pos, false, 110, p);
       if (stand) {
-        const clip = a.events?.crowd(kind) ?? this.pick(RESPONSES[kind]);
+        const clip = win ? this.banks.clip("s_ovation_win") ?? this.pick(APPLAUSE) ?? this.pick(CHEER)
+          : a.events?.crowd(kind) ?? this.pick(RESPONSES[kind]);
         if (clip) {
           const strength = clamp(amount, .15, 1.2) * clamp(Math.sqrt(stand.size / 80), .31, 1);
-          this.shot(clip, p, t, strength / (1 + (distance(p, pos) / 54) ** 2), false, false, danger);
+          if (win) {
+            for (const v of this.shots) if (v.on && !v.words && !v.danger) v.stop(t, .055);
+          }
+          const range = win ? 86 : salute ? 68 : 54;
+          this.shot(clip, p, t, strength / (1 + (distance(p, pos) / range) ** 2), false, false, danger, 0, win, salute);
           // A second section can join a big reaction a few beats later.
           // Give it another take, and leave room for the PA or one person.
-          if (strength > .8 && !this.compact && !a.quality && RESPONSES[kind].length > 1) {
+          if (!win && !salute && strength > .8 && !this.compact && !a.quality && RESPONSES[kind].length > 1) {
             const next = closestPlace(this.places, ear, pos, false, 90, this.near, stand);
             if (next && next.size >= 36 && distance(p, this.near) > 18) {
               const variants = RESPONSES[kind];
@@ -285,7 +306,7 @@ export class TracksideRecordings {
               if (second) this.shot(second, this.near, t, .46 * strength, false, false, danger, .17);
             }
           }
-          this.reactAt = t + .74;
+          this.reactAt = t + (win ? 4.2 : .74);
           if (danger) this.panicAfter = t + 1.6;
         }
       }
@@ -314,7 +335,7 @@ export class TracksideRecordings {
     this.last.set(clip.id, t);
   }
 
-  shot(clip, p, t, strength, words, pa, danger, lag = 0) {
+  shot(clip, p, t, strength, words, pa, danger, lag = 0, win = false, salute = false) {
     const d = distance(p, this.audio._pose);
     const delay = lag + d / 343 + (danger ? .06 : .12 + Math.random() * .15);
     const rate = words ? 1 : .956 + .088 * Math.random();
@@ -328,21 +349,37 @@ export class TracksideRecordings {
         this.shots.splice(i, 1);
       }
     }
-    const v = this.play(clip, false, { delay, rate, highpass: pa ? 320 : words ? 145 : 110 });
-    Object.assign(v, { x: p.x, y: p.y, z: p.z, words, pa, danger, strength });
+    const v = this.play(clip, false, { delay, rate, highpass: pa ? 320 : words ? 145 : 110, stereo: win || salute });
+    Object.assign(v, { x: p.x, y: p.y, z: p.z, words, pa, danger, strength, win, salute });
     this.shots.push(v);
     this.place(v, t);
   }
 
   place(v, t) {
     const ear = this.audio._pose, d = distance(v, ear), cockpit = inside(this.camera);
-    const far = v.pa ? 145 : v.words ? 62 : 125;
+    // The whole grandstand is louder and carries further than one group.
+    // The source stays at the stand as the car pulls away.
+    const far = v.win ? 235 : v.pa ? 145 : v.words ? 62 : 125;
     if (d > far) { v.stop(t); return; }
-    const ref = v.pa ? 39 : v.words ? 21 : 25;
-    const gain = Math.min(1, ref / Math.max(1, d)) * clamp((far - d) / 22);
-    const level = v.strength * gain * (cockpit ? .55 : 1) * (v.pa ? 1.65 : v.words ? 1.4 : .96);
-    const hz = (v.pa ? 4200 : 10400) / (1 + d / 65) * (cockpit ? .58 : 1);
-    v.place(t, level, side(ear, v.x, v.y, v.z, d), hz);
+    const ref = v.win ? 55 : v.salute ? 40 : v.pa ? 39 : v.words ? 21 : 25;
+    // A whole section radiates along the straight. Let its applause fall
+    // off more slowly than a point source, with a smooth exit at the end.
+    const drop = Math.min(1, ref / Math.max(1, d));
+    const gain = v.win ? Math.sqrt(drop) * clamp((far - d) / 60) : drop * clamp((far - d) / 22);
+    let scale = v.pa ? 1.65 : v.words ? 1.4 : .96;
+    let pan = side(ear, v.x, v.y, v.z, d);
+    if (v.win || v.salute) {
+      // The moving mic hears a short swell before the stand falls behind.
+      // Keep a fixed TV mic and a parked car out of the high-speed trim.
+      const vel = this.listenerVelocity;
+      const speed = vel ? Math.hypot(vel.x, vel.y, vel.z) : 0;
+      const pass = clamp(((Number.isFinite(speed) ? speed : 0) - 10) / 30);
+      scale = v.win ? 2.1 + .8 * pass : 1.5 + .8 * pass;
+      pan *= .72 + .28 * clamp(d / 100);
+    }
+    const level = v.strength * gain * (cockpit ? .55 : 1) * scale;
+    const hz = (v.pa ? 4200 : v.win ? 7800 : 10400) / (1 + d / 65) * (cockpit ? .58 : 1);
+    v.place(t, level, pan, hz);
   }
 
   crowd(t) {
