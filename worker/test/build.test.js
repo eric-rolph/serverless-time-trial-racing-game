@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "../build.mjs";
@@ -81,6 +82,101 @@ describe("the build", () => {
     expect(all).not.toMatch(/"\.\/[\w-]+\.js",\s*import\.meta\.url/);
     expect(page.match(/rel="modulepreload"/g)).toHaveLength(made.first.length);
     expect(page).not.toContain('src="js/app.js"');
+  });
+
+  describe("the inlined entry recovery", () => {
+    afterEach(() => vi.useRealTimers());
+    const script = () => new Response("export {}", { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+    async function page() {
+      const [library, meter, app] = (await make()).first.map(f => f.url), html = text("index.html");
+      const code = html.match(/<script id="entry-recovery">([^]*?)<\/script>/)[1];
+      expect(html.indexOf(code)).toBeLessThan(html.indexOf('rel="modulepreload"'));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const fetch = vi.fn(async () => script()), reload = vi.fn(), history = {
+        state: { round: 5 }, replaceState: vi.fn(function (state) { this.state = state; }),
+      };
+      const button = { hidden: true }, status = {}, nodes = {
+        "#statusText": status, "#tryAgain": button, "#status": {}, "#loadBar": { classList: new Set() },
+      };
+      function open() {
+        const handlers = new Map();
+        runInNewContext(code, {
+          fetch, AbortSignal, history, location: { reload }, setTimeout, clearTimeout,
+          addEventListener: (type, fn) => handlers.set(type, fn), removeEventListener: type => handlers.delete(type),
+          document: { querySelector: key => nodes[key] },
+        });
+        return (type = "error", url = app, tagName = "SCRIPT") => handlers.get(type)?.({
+          type, target: { tagName, type: "module", rel: tagName === "LINK" ? "modulepreload" : "", getAttribute: () => url },
+        });
+      }
+      return { library, meter, app, history, fetch, reload, button, status, emit: open(), open };
+    }
+
+    it("repairs the exact failed modules, then starts a fresh graph at most once", async () => {
+      const { emit, open, fetch, reload, history, library, meter, status } = await page();
+      emit("error", library, "LINK");
+      emit("error", meter);
+      emit("error", "/b/other.js", "LINK");
+      emit();
+      fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(reload).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([library, meter, library]);
+      expect(fetch.mock.calls[0][1]).toMatchObject({ cache: "reload", mode: "same-origin", redirect: "error", referrerPolicy: "no-referrer" });
+      expect(reload).toHaveBeenCalledTimes(1);
+      open()(); // the second document also rejects its module, despite successful probes
+      await vi.runAllTimersAsync();
+      expect(status.textContent).toMatch(/unavailable/);
+      expect(history.replaceState.mock.calls.map(([, ...args]) => args)).toEqual([[""], [""]]); // never rewrite the URL
+      expect(history.state).toEqual({ round: 5 });
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops after three failed checks and leaves a working retry even without the meter", async () => {
+      const { emit, fetch, reload, status, button, app } = await page();
+      fetch.mockResolvedValueOnce(new Response("page", { headers: { "Content-Type": "text/html" } }))
+        .mockResolvedValueOnce(new Response("", { headers: { "Content-Type": "application/javascript" } }))
+        .mockRejectedValueOnce(Error("offline"));
+      emit();
+      await vi.runAllTimersAsync();
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([app, app, app]);
+      expect(button).toMatchObject({ hidden: false, disabled: false });
+      expect(status.textContent).toMatch(/unavailable/);
+      expect(reload).not.toHaveBeenCalled();
+      await button.onclick();
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("won't navigate on an interrupted transfer or automatically reload if history is blocked", async () => {
+      const { emit, fetch, button, reload, history } = await page();
+      history.replaceState.mockImplementation(() => { throw Error("denied"); });
+      fetch.mockResolvedValueOnce({ status: 200, headers: script().headers, arrayBuffer: () => Promise.reject(Error("connection lost")) });
+      emit();
+      await vi.runAllTimersAsync();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(reload).not.toHaveBeenCalled();
+      await button.onclick();
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a running game alone and cancels checks when leaving the page", async () => {
+      const { emit, open, app, fetch, reload } = await page();
+      emit("error", app, "LINK");
+      emit("error", app, "WINDOW");
+      emit("load");
+      emit();
+      const other = open();
+      other();
+      await vi.advanceTimersByTimeAsync(10);
+      other("pagehide");
+      await vi.runAllTimersAsync();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+    });
   });
 
   it("asks for few files: one for each script of the page, one for the library, one for all typefaces", async () => {
