@@ -835,6 +835,7 @@ export class AIRaceManager {
     this._projBuf = { idx: 0, s: 0, lat: 0 };
     this._obsScratch = {
       speedCap: Infinity,
+      cornerCap: Infinity,
       slipstream: 0,
       dirtyAir: 0,
       sideBlockedL: false,
@@ -1259,6 +1260,7 @@ export class AIRaceManager {
         pressure: 0,
         lockupTimer: 0,
         lockupSide: 0,
+        cornerYieldAx: Infinity,
         brakeZoneLocked: false,
         brakeZoneLockLat: pose.lat,
         noisePhase: (slot + 1) * 1.93,
@@ -3107,6 +3109,9 @@ export class AIRaceManager {
         continue;
       }
 
+      // A spin or pit stop skips normal driving and ends the corner yield.
+      const lastYieldAx = c.cornerYieldAx;
+      c.cornerYieldAx = Infinity;
       if (c.incidentCaution > 0) c.incidentCaution = Math.max(0, c.incidentCaution - (0.25 / 14) * dt);
       if (c.overrunPop > 0) c.overrunPop = Math.max(0, c.overrunPop - dt * 5.8);
       if (c.shy > 0) c.shy -= dt;
@@ -3463,6 +3468,7 @@ export class AIRaceManager {
 
       const obs = this._obsScratch;
       obs.speedCap = Infinity;
+      obs.cornerCap = Infinity;
       obs.slipstream = 0;
       obs.dirtyAir = 0;
       obs.sideBlockedL = false;
@@ -3486,6 +3492,7 @@ export class AIRaceManager {
       if (!this._ghostPlayer) {
         this._see(c, env, PLAYER, pProj.s, pProj.lat, pVLon, this.playerVLat, this.playerAx, false, this.playerTotalDist);
       }
+      const playerAlongside = obs.sideBlockedL || obs.sideBlockedR;
 
       // What this car means for the player: tow, wake, DRS, and the spotter's calls
       const dsPlayerToCar = signedDeltaS(pProj.s, c.s, totalLen);
@@ -3714,6 +3721,23 @@ export class AIRaceManager {
       if (this.phase === "red" || c.finished) {
         const cruise = this.phase === "red" ? 25 : targetV * 0.6;
         targetV = Math.min(targetV, Math.max(cruise, c.v - 5 * CONTROL_SEC));
+      }
+      // Alongside another rival, a few centimetres or crossing the late-brake
+      // threshold can flip right of way every tick. Give this voluntary lift
+      // one control horizon for a full pedal sweep. Other limits still win
+      // immediately, including the player and cars closing in the same lane.
+      if (playerAlongside) obs.speedCap = Math.min(obs.speedCap, obs.cornerCap);
+      else if (obs.cornerCap < Infinity || lastYieldAx < Infinity) {
+        const free = Math.max(0, engineAccel(c.v, this.wet) + boostAccel(c.v));
+        const stop = brakeAccel(c.v, this.wet);
+        const wanted = clamp((obs.cornerCap - c.v) / CONTROL_SEC, -stop, free);
+        const last = Math.min(lastYieldAx, free);
+        const step = (free + stop) * dt / CONTROL_SEC;
+        const nextAx = last + clamp(wanted - last, -step, step);
+        if (nextAx < free) {
+          c.cornerYieldAx = nextAx;
+          obs.speedCap = Math.min(obs.speedCap, c.v + CONTROL_SEC * nextAx);
+        }
       }
       const dmgFactor = 1 - 0.24 * c.damage;
       targetV = Math.min(targetV * Math.sqrt(dmgFactor), obs.speedCap);
@@ -3964,11 +3988,14 @@ export class AIRaceManager {
       // the other one's rear wheels, and each leaves the other a lane.
       if (env.cornerNear && env.turn && !stuck && oV >= 10 && Math.abs(ds) < 4.9) {
         const inside = env.turn > 0 ? -1 : 1, weInside = (c.lat - oLat) * inside > 0;
+        let yieldV = Infinity;
         if (weInside) {
-          if (ds > 3.6 && !(c.late > 0 && c.brake > 0.2)) obs.speedCap = Math.min(obs.speedCap, oV * 0.955);
+          if (ds > 3.6 && !(c.late > 0 && c.brake > 0.2)) yieldV = oV * 0.955;
         } else if (ds > (isPlayer || env.lap1 ? -2.0 - 1.6 * env.caution : -2.6 + 1.8 * c.nerve)) {
-          obs.speedCap = Math.min(obs.speedCap, Math.max(8, oV * 0.97 - (ds > 0 ? 0.6 : 0)));
+          yieldV = Math.max(8, oV * 0.97 - (ds > 0 ? 0.6 : 0));
         }
+        if (isPlayer) obs.speedCap = Math.min(obs.speedCap, yieldV);
+        else obs.cornerCap = Math.min(obs.cornerCap, yieldV);
       }
       return;
     }

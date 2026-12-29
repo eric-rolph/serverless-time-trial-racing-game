@@ -77,3 +77,27 @@ In local Chrome, High at 1600 × 900 with midday lighting, use the same frozen c
 | 916936 entry | −58.59 / −7.78 | 23,499 → 36,940 | 6,060 → 6,282 |
 
 All eight views retained the same scene draw counts, with one paint draw and unchanged triangle counts. The revised paint masks matched a final paint pass with the depth buffer cleared. This corrects visible clipping in these views. Moving recognition in spray, night lighting and low settings still need review.
+
+## Following a queue in a local race
+
+Run `npm test -- --maxWorkers=1 test/pit-following.test.js` in `worker`. The seven driving cases use the stock AR-01 at 400 Hz, an occupied last stall, a second rival waiting or slowing for it and a player aiming down the lane. The remaining checks cover the app handoff, observation boundary, lane exit, manual controls and shared pit commands.
+
+On wet Club, with a stationary rival first seen 32.22 m ahead, the old automatic limiter waited until 18.55 m to apply more than 1% brake. The player hit the car at 9.89 m/s. The local assist now accounts for the other car braking, the time to build pressure and the surface loaded by the simulation. Braking started at 26.00 m and the smallest centre gap was 6.53 m. A harder driver input still wins.
+
+Local comparison against `e5af371`, kernel `7729201e`. Stage the queue when the player reaches the listed distance along the lane. The player starts 2 m inside the speed line and ramps to full requested throttle except where noted. Run wet and dry, stopped and moving traffic. Count a run once at the first player contact or end it at the exit speed line.
+
+| Set | Layouts and sides | Queue appears at (m) | Moving rival | Contacts before → after |
+|---|---|---|---:|---:|
+| Development | Club, GP, 916937, 916938 on the right | −20, −16, −12, −8 | 12 m/s | 48 → 0 of 64 |
+| Regression after tuning | 916936, 902651, 902636 on both sides | −18, −14 (62% throttle), −11, −8 | 12 m/s | 64 → 0 of 96 |
+| Fresh check | 902648, 902649, 902650 on both sides | −17, −15 (72% throttle), −13 | 10 m/s | 47 → 0 of 72 |
+
+The revised controller kept at least 6.48 m between centres in all 192 ordinary runs. None had a wheel below −0.90 signed slip ratio above 4 m/s. The 40 deliberately late cases at −8 m had 29 contacts before and none after, but 21 still crossed that slip threshold and the smallest gap was 4.92 m. This measure flags severe slip. It does not establish a stationary wheel.
+
+These 232 comparisons use medium tyres with wear off. A separate set used each layout on both sides, soft tyres in the dry and medium in the wet with the ten-lap race wear rate. The moving rival arrived at 11 m/s. At −19 and −12 m, contacts fell from 88/160 to zero and none of the revised runs crossed the slip threshold. At −8 m, contacts fell from 46/80 to zero, with severe slip still present in 42. In an additional wet check at −11 m, two of 40 runs showed severe slip.
+
+A final check used Club, 916937, 902651 and 902648 on both sides with the same race settings, moving speed 9 m/s. At −15.5 m (85% throttle) and −12.5 m, contacts fell from 37/64 to zero. One wet 916937 run behind a moving car reached severe slip for 69 ticks. At −9 m contacts fell from 20/32 to zero, with 12 severe slips. All revised traces repeated.
+
+**Clearance.** No ordinary run went below the 5.6 m route screen. At −8 m, 15/40 medium and 36/80 race runs went below it, all wet. None did at −9 m. The shortest centre gap was 4.841 m on the wet 916937 left preview. The collision solver uses two 2.20 m half-lengths. The near and far body meshes reach 2.490 m forward and the rear brake lights reach 2.0562 m back, leaving about 0.295 m if aligned. A clean solver result cannot rule out visual overlap with pitched or turned bodywork.
+
+The left lanes are offline previews. The fixtures use scripted steering and staged traffic with pedal aids off. They stop before the main-track merge. Check the closest gaps in motion, simultaneous releases, accumulated wear and human control.

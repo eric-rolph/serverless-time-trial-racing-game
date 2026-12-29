@@ -22,6 +22,8 @@ export const PIT_SERVICE_DURATION_SEC = 5.6;
 const PIT_TIRE_BASE_MAX_SEC = 2.75;
 export const GOOD_STOP_SEC = 2.45;
 const LANE_GAP_M = 6.4; // middle to middle, behind a car that stands in the lane
+const RIVAL_PIT_BRAKE = 9.5; // m/s² in AIRaceManager's normal approach to the box
+const FOLLOW_RESPONSE = 0.25; // seconds of allowance for the limiter to build brake pressure
 
 // Match the single-precision damage returned by the simulation at the boundary.
 const FRONT_REPAIR_THRESHOLD = Math.fround(0.12);
@@ -215,7 +217,7 @@ const VISIT_STATE = [
   "onPitAsphalt", "inPitZone", "along", "zOff", "distToBox", "serviceDuration", "serviceRemaining",
   "serviceProgress", "stopPrecisionGrade", "servicedThisVisit", "speedingWarn", "speedingPenaltyCount",
   "unsafeReleaseHold", "unsafeHoldElapsed", "boxRequested", "pitVisits", "lastSurfaceSent",
-  "_aheadGapM", "_aheadSpeed", "_lastStateEmitted", "_prevInPitZone", "_prevAlong", "_speedingCheckedThisVisit",
+  "_aheadGapM", "_aheadSpeed", "_localPitBrake", "_lastStateEmitted", "_prevInPitZone", "_prevAlong", "_speedingCheckedThisVisit",
 ];
 
 export class PitLaneManager {
@@ -371,8 +373,7 @@ export class PitLaneManager {
     this.boxRequested = false;
     this.pitVisits = 0;
     this.lastSurfaceSent = -1;
-    this._aheadGapM = Infinity;
-    this._aheadSpeed = 0;
+    this.setCarAhead(null);
     this._lastStateEmitted = "track";
     this._prevInPitZone = false;
     this._prevAlong = -Infinity;
@@ -455,8 +456,26 @@ export class PitLaneManager {
     let hold = 0.72;
     if (this.serviceEnabled && !this.manualLimiter && this.onPitAsphalt && this._aheadGapM < 60) {
       const room = Math.max(0, this._aheadGapM - LANE_GAP_M);
-      const safe = Math.sqrt(this._aheadSpeed * this._aheadSpeed + 20 * room);
-      if (safe < limit) { limit = safe; hold = 1; }
+      const v2 = this._aheadSpeed * this._aheadSpeed;
+      const decel = this._localPitBrake;
+      let safe, pressure = 1;
+      if (decel) {
+        // The rival may keep braking to a stop. Count its stopping distance
+        // once and start our lift early enough for the proportional limiter.
+        const available = room + v2 / (2 * RIVAL_PIT_BRAKE);
+        const approach = Math.sqrt(2 * decel * available);
+        safe = Math.max(0, approach - decel * FOLLOW_RESPONSE);
+        // Above the planned stopping curve by more than 1 m/s, allow
+        // another 10% of pedal travel per excess m/s. Never cap a harder
+        // driver input or limit braking inside the gap or over lane speed.
+        if (room > 0 && speedMps <= this.pitLane.speedLimitMps) {
+          const excess = Math.max(0, speedMps - approach - 1);
+          pressure = Math.min(0.45, decel / 20 + 0.10 * excess);
+        }
+      } else {
+        safe = Math.sqrt(v2 + 20 * room); // existing shared race protocol
+      }
+      if (safe < limit) { limit = safe; hold = pressure; }
       if (room < 0.4 && this._aheadSpeed < 1 && speedMps < 2) {
         raw.throttle = 0;
         raw.brake = Math.max(raw.brake, 0.6);
@@ -479,6 +498,13 @@ export class PitLaneManager {
   setCarAhead(ahead) {
     this._aheadGapM = ahead?.gapM ?? Infinity;
     this._aheadSpeed = ahead?.speed ?? 0;
+    this._localPitBrake = 0;
+  }
+
+  /** Local AI races only. Use the loaded car surface, independent of visual rain. */
+  setLocalCarAhead(ahead, wet) {
+    this.setCarAhead(ahead);
+    this._localPitBrake = wet ? 5 : 8; // planned deceleration, m/s²
   }
 
   /** Alias for step() supporting optional fastLaneBlocked flag. */
