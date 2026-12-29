@@ -36,7 +36,7 @@ export const WORLD_COLLIDER_STRIDE = 48;
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
  * key, so a page with the old layout is told to reload instead of driving a lap the referee cannot reproduce.
  */
-export const WORLD_LAYOUT_VERSION = 5;
+export const WORLD_LAYOUT_VERSION = 6;
 
 // What a car does to each thing it can reach beside the road: kind, material, kg, the impact
 // speed (m/s) that moves or breaks it, and metres of crush. Light things are plastic or foam, so
@@ -823,16 +823,119 @@ function pointBuckets(xs, zs, cell) {
   return near;
 }
 
+export const MESH_BASE_Y = 1.08;
+export const MESH_FULL_H = 2.24;
+const MESH_RISE = 9.6;
+
+export function perimeterSubdivisions(a, b) {
+  return Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 1.5));
+}
+
+export function perimeterMeshHeight(room) {
+  if (room <= 0.05) return 0;
+  if (room >= MESH_RISE) return MESH_FULL_H;
+  const t = room / MESH_RISE;
+  return MESH_FULL_H * (t * t * (3 - 2 * t));
+}
+
+// Level the string of posts over small bumps. Keep the end posts fixed where the rail dives into the ground.
+// Rendering and collision use the same levels, including on banks and at transitions to bare Armco.
+function perimeterRailLevels(run, at) {
+  const y = run.map(([a]) => a[1]);
+  y.push(run[run.length - 1][1][1]);
+  const reach = 11;
+  return y.map((v, i) => {
+    let sum = 0, all = 0;
+    for (let d = -1; d <= 1; d += 2) {
+      for (let j = d < 0 ? i : i + 1; j >= 0 && j < y.length && Math.abs(at[j] - at[i]) < reach; j += d) {
+        const f = Math.abs(at[j] - at[i]) / reach, w = (1 - f * f) ** 2;
+        sum += y[j] * w;
+        all += w;
+      }
+    }
+    const end = Math.min(1, Math.min(at[i], at[y.length - 1] - at[i]) / 8);
+    return v + Math.max(-0.05, Math.min(0.17, sum / all - v)) * end;
+  });
+}
+
+// Cover the steel and its catch mesh with a single contact surface. Stacking another set of
+// barriers on the old rail doubles impacts at the seam and consumes the scenery budget.
+// Bound both the chord error on bends and the height step over banks and mesh cut-outs.
+function addPerimeterBarriers(layout, add) {
+  for (let ri = 0; ri < layout.runs.length; ri++) {
+    const run = layout.runs[ri], room = layout.meshRoom[ri], levels = layout.railLevels[ri];
+    let start = null, end = null, bottom, minTop, top, bare;
+    let shiftX = 0, shiftZ = 0;
+    const joints = [];
+    const flush = () => {
+      if (!end) return;
+      const dx = end.x - start.x, dz = end.z - start.z;
+      add({
+        kind: COLLIDER_KIND.ARMCO_RAIL, material: COLLIDER_MAT.STEEL,
+        pos: [(start.x + end.x) * 0.5 + shiftX, (bottom + top) * 0.5, (start.z + end.z) * 0.5 + shiftZ],
+        yaw: Math.atan2(-dz, dx),
+        half: [Math.hypot(dx, dz) * 0.5 + 0.08, (top - bottom) * 0.5, 0.20],
+        deformMax: 0.80,
+      });
+      shiftX = shiftZ = 0;
+      joints.length = 0;
+      start = end;
+      end = null;
+    };
+    const append = (p) => {
+      if (!start) { start = p; return; }
+      if (end) {
+        const dx = p.x - start.x, dz = p.z - start.z, length = Math.hypot(dx, dz);
+        // Centre the chord across the bend. All intervening posts must lie inside the
+        // lateral thickness with room for the top rail and wire on the road side.
+        let lo = 0, hi = 0;
+        for (const q of joints) {
+          const offset = dx * (q.z - start.z) - dz * (q.x - start.x);
+          lo = Math.min(lo, offset);
+          hi = Math.max(hi, offset);
+        }
+        const lowPost = bare || p.bare;
+        if (length > 36 || hi - lo > 0.28 * length ||
+            Math.max(top, p.top) - Math.min(minTop, p.top) > (lowPost ? 0.16 : 0.52)) {
+          flush();
+        } else if (length > 0) {
+          const scale = (lo + hi) / (2 * length * length);
+          shiftX = -dz * scale;
+          shiftZ = dx * scale;
+        }
+      }
+      bare = (end ? bare : start.bare) || p.bare;
+      bottom = Math.min(end ? bottom : start.y, p.y);
+      minTop = Math.min(end ? minTop : start.top, p.top);
+      top = Math.max(end ? top : start.top, p.top);
+      joints.push(p);
+      end = p;
+    };
+    for (let k = 0; k < run.length; k++) {
+      const [a, b] = run[k];
+      const steps = perimeterSubdivisions(a, b);
+      for (let j = k ? 1 : 0; j <= steps; j++) {
+        const t = j / steps;
+        const y = levels[k] + t * (levels[k + 1] - levels[k]);
+        const h = perimeterMeshHeight(room[k] + t * (room[k + 1] - room[k]));
+        append({
+          x: a[0] + t * (b[0] - a[0]), z: a[2] + t * (b[2] - a[2]),
+          y: Math.min(y, a[1] + t * (b[1] - a[1])), top: y + Math.max(1.24, MESH_BASE_Y + h), bare: h <= 0.16,
+        });
+      }
+    }
+    flush();
+  }
+}
+
 /**
  * low(x, z): true where the armco keeps no mesh on top, so people behind it can look over it.
  * clear(x, z): false where something already stands. The sloping end of a rail is shortened to stop before it.
  */
 export function computePerimeterFencingLayout(spans, groundHit = null, low = null, clear = null) {
   if (!spans.length) {
-    return { runs: [], meshRoom: [], railSpans: [], taperBays: [], terminals: [], fullCount: 0, postCount: 0 };
+    return { runs: [], meshRoom: [], railLevels: [], railSpans: [], taperBays: [], terminals: [], fullCount: 0, postCount: 0 };
   }
-  const MESH_BASE_Y = 1.08;
-  const MESH_FULL_H = 2.24;
   const runs = [];
   let curRun = [];
   for (let idx = 0; idx < spans.length; idx++) {
@@ -850,13 +953,7 @@ export function computePerimeterFencingLayout(spans, groundHit = null, low = nul
     if (metres < MIN_RAIL_M) runs.splice(r, 1);
   }
 
-  const postHeightFromMeters = (dEndMeters) => {
-    if (dEndMeters <= 0.05) return 0.0;
-    if (dEndMeters >= 9.6) return MESH_FULL_H;
-    const t = dEndMeters / 9.6;
-    return MESH_FULL_H * (t * t * (3 - 2 * t));
-  };
-
+  const railLevels = [];
   const posts = [];
   const railSpans = [];
   const taperBays = [];
@@ -882,6 +979,7 @@ export function computePerimeterFencingLayout(spans, groundHit = null, low = nul
     for (let k = 1; k <= m; k++) room[k] = Math.min(room[k], room[k - 1] + cumLen[k] - cumLen[k - 1]);
     for (let k = m - 1; k >= 0; k--) room[k] = Math.min(room[k], room[k + 1] + cumLen[k + 1] - cumLen[k]);
     meshRoom.push(room);
+    railLevels.push(perimeterRailLevels(run, cumLen));
     for (let k = 0; k < m; k++) {
       const [a, b] = run[k];
       const ex = b[0] - a[0], ey = b[1] - a[1], ez = b[2] - a[2];
@@ -892,8 +990,8 @@ export function computePerimeterFencingLayout(spans, groundHit = null, low = nul
       const normal = [nx, 0, nz];
       railSpans.push([a, b]);
 
-      const hA = postHeightFromMeters(room[k]);
-      const hB = postHeightFromMeters(room[k + 1]);
+      const hA = perimeterMeshHeight(room[k]);
+      const hB = perimeterMeshHeight(room[k + 1]);
       posts.push({ pt: a, extraH: hA });
       if (k === m - 1) posts.push({ pt: b, extraH: hB });
 
@@ -950,7 +1048,7 @@ export function computePerimeterFencingLayout(spans, groundHit = null, low = nul
     }
   }
 
-  return { runs, meshRoom, posts, railSpans, fullFlags, fullCount, taperBays, terminals, postCount: posts.length };
+  return { runs, meshRoom, railLevels, posts, railSpans, fullFlags, fullCount, taperBays, terminals, postCount: posts.length };
 }
 
 export function computeGuardrailLayout(props, groundHit = null) {
@@ -3829,58 +3927,7 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     });
     railCrowds.forEach((rc, k) => { rc.id = k; });
     if (perimeterLayout.railSpans.length) {
-      let segStart = null, segEnd = null, segDirX = 0, segDirZ = 0, segLen = 0;
-      const flushFenceCollider = () => {
-        if (!segStart || !segEnd) return;
-        const dx = segEnd[0] - segStart[0], dy = segEnd[1] - segStart[1], dz = segEnd[2] - segStart[2];
-        const lenXZ = Math.hypot(dx, dz);
-        if (lenXZ >= 0.25) {
-          addWorldCollider({
-            kind: CK_ARMCO,
-            material: CM_STEEL,
-            pos: [
-              (segStart[0] + segEnd[0]) * 0.5,
-              (segStart[1] + segEnd[1]) * 0.5 + 0.62,
-              (segStart[2] + segEnd[2]) * 0.5,
-            ],
-            yaw: Math.atan2(-dz / lenXZ, dx / lenXZ),
-            half: [lenXZ * 0.5 + 0.08, 0.62 + Math.abs(dy) * 0.35, 0.20],
-            deformMax: 0.80, // on posts that fold: room to slow a car that comes across the run-off
-          });
-        }
-        segStart = segEnd = null;
-        segLen = 0;
-      };
-      for (let si = 0; si < perimeterLayout.railSpans.length; si++) {
-        const [a, b] = perimeterLayout.railSpans[si];
-        const dx = b[0] - a[0], dz = b[2] - a[2];
-        const lenXZ = Math.hypot(dx, dz);
-        if (lenXZ < 0.15) continue;
-        const ux = dx / lenXZ, uz = dz / lenXZ;
-        if (segEnd) {
-          const gap = Math.hypot(a[0] - segEnd[0], a[2] - segEnd[2]);
-          const dot = ux * segDirX + uz * segDirZ;
-          const dY = Math.abs(b[1] - segStart[1]);
-          if (gap > 0.25 || dot < 0.994 || segLen + lenXZ > 16.0 || dY > 0.65) {
-            flushFenceCollider();
-          }
-        }
-        if (!segStart) {
-          segStart = a;
-          segEnd = b;
-          segDirX = ux;
-          segDirZ = uz;
-          segLen = lenXZ;
-        } else {
-          segEnd = b;
-          segLen += lenXZ;
-          const totalDx = segEnd[0] - segStart[0], totalDz = segEnd[2] - segStart[2];
-          const tLen = Math.hypot(totalDx, totalDz) || 1;
-          segDirX = totalDx / tLen;
-          segDirZ = totalDz / tLen;
-        }
-      }
-      flushFenceCollider();
+      addPerimeterBarriers(perimeterLayout, addWorldCollider);
       for (let ti = 0; ti < perimeterLayout.terminals.length; ti++) {
         const tm = perimeterLayout.terminals[ti];
         const topY = tm.mid[1] + tm.h * 0.85;

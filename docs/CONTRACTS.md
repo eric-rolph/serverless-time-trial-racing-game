@@ -358,7 +358,7 @@ leaderboard entry for audit.
 
 ## 7. Leaderboard (Cloudflare KV, binding `LEADERBOARD`)
 
-- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. Version 5 reserves the full track-dependent pit entry and exit, including the wall nose and entry bollard. A lap from an earlier event gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
+- The event key is `{track_hash_hex}-{sim_hash_hex}-w{WORLD_LAYOUT_VERSION}` on the current referee. `WORLD_LAYOUT_VERSION` (`worker/public/js/world-colliders.js`) goes up whenever anything solid beside the road moves, so that laps driven in different worlds never share a board. Version 6 includes the catch mesh above perimeter rails, with the same tapered sightlines and grades as the visible fence. Version 5 reserves the full track-dependent pit entry and exit, including the wall nose and entry bollard. A lap from an earlier event gets the detail `session_event_mismatch` and is asked to reload. The `x-event-hash` header identifies the active key for queued replay validation. Older track-only records stay separate.
 - Entry: `lb:{event}:{lap_ticks zero-padded to 8}:{pubkey_hex[:16]}`
   → JSON `{ pubkey, name, ticks, ms, submittedAt, flags, fp, trust }`, mirrored
   in KV entry `metadata` so `kv.list()` can return laps in time order without
