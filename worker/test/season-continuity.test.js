@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SEASON_COPY_KEY, SEASON_KEY, Season } from "../public/js/season.js";
 import { seasonGap } from "../public/js/driver-page.js";
+import { pickCast } from "../public/js/rival-pace.js";
 
 function storage() {
   const map = new Map();
@@ -15,7 +16,158 @@ function finish(s, period, place = 1, fast = false) {
   return s.record({ period, circuit: "Circuit " + period, rows });
 }
 
+function startWithInjury(s, injured, hurt) {
+  s.record({ period: 60, rows: ["player", ...s.field()].map((id, i) => ({
+    id, pos: i + 1, isPlayer: !i, retired: id === injured, hurt: id === injured ? hurt : 0,
+  })) });
+}
+
+describe("goals for the next race", () => {
+  const grid = (s, size) => pickCast(size - 1, s.playerTeamId, s.absent()).map(p => p.id);
+  const rows = ids => ids.map((id, i) => ({ id, pos: i + 1, isPlayer: id === "player", gridSlot: i }));
+  const second = s => s.record({ period: 60, rows: rows(["alvarez", "player", ...s.field().filter(id => id !== "alvarez")]) });
+
+  it.each([[4, "brenner"], [6, "brenner"], [8, "alvarez"]])("offers an entrant on a %i-car grid after reload", (size, rival) => {
+    const disk = storage();
+    second(new Season({ storage: disk }));
+    const s = new Season({ storage: disk }), entrants = grid(s, size);
+    const goal = s.setGoal(s.goals(null, entrants)[0]);
+    expect(goal.rival).toBe(rival);
+    expect(entrants).toContain(rival);
+    expect(s.record({ period: 61, rows: rows(["player", ...entrants]) }).goal.done).toBe(true);
+    expect(new Season({ storage: disk }).view().goalsDone).toBe(1);
+  });
+
+  it("keeps a selected rival through qualifying until the rival leaves the grid", () => {
+    const s = new Season({ storage: storage() });
+    second(s);
+    const selected = s.setGoal(s.goals(null, grid(s, 4))[0]);
+    expect(s.checkGoal(grid(s, 8))).toBe("");
+    expect(s.goals(2, grid(s, 8))[0]).toEqual(selected);
+    s.playerTeamId = "kronos";
+    expect(s.checkGoal(grid(s, 8))).toContain("Brenner");
+    expect(s.goal).toBeNull();
+    expect(s.goals()[0].rival).not.toBe(selected.rival);
+    expect(s.goals(null, []).map(g => g.type)).toEqual(["clean", "gain"]);
+  });
+
+  it("distinguishes an absent regular from a rival who actually beat the player", () => {
+    const s = new Season({ storage: storage() });
+    second(s);
+    const goal = s.setGoal(s.goals()[0]);
+    const win = s.record({ period: 61, rows: rows(["player", ...grid(s, 4)]) });
+    expect(s.data.rounds[1].out).toContain("alvarez");
+    expect(win.goal).toBeNull();
+    expect(win.goalNotice).toContain("Alvarez");
+    s.setGoal(goal);
+    expect(s.record({ period: 62, rows: rows(["alvarez", "player"]) }).goal.done).toBe(false);
+  });
+
+  it("uses actual starters for goals, excluding injury absences and unfilled seats", () => {
+    const s = new Season({ storage: storage() });
+    startWithInjury(s, "brenner", 3);
+    expect(s.goals()[0].rival).not.toBe("brenner");
+    const selected = s.setGoal(s.goals(null, ["wilczur"])[0]);
+    s.open({ period: 62 });
+    expect(s.data.rounds[1].ids).toContain("wilczur");
+    expect(s.goal).toEqual(selected);
+    const result = s.record({ period: 62, rows: rows(["player", "alvarez", "fraser", "sato"]) });
+    expect(result.goal).toBeNull();
+    expect(result.goalNotice).toContain("Wilczur");
+    expect(result.view.goalsDone).toBe(0);
+    expect(s.goal).toBeNull();
+  });
+
+  it.each(["clean", "gain"])("keeps the %s goal through a grid change", type => {
+    const s = new Season({ storage: storage() });
+    s.setGoal(s.goals(4).find(g => g.type === type));
+    expect(s.checkGoal(grid(s, 4))).toBe("");
+    const order = rows(["player", ...grid(s, 4)]);
+    [order[0].gridSlot, order[3].gridSlot] = [3, 0];
+    expect(s.record({ period: 61, rows: order }).goal).toMatchObject({ type, done: true });
+  });
+});
+
 describe("a season across sessions", () => {
+  it("uses the team on the starting grid when the paint selected in the menus differs", () => {
+    const disk = storage(), s = new Season({ storage: disk, playerTeamId: "valenza" });
+    const grid = pickCast(7, "kronos").map(p => p.id);
+    s.record({ period: 10, playerTeamId: "kronos", rows: ["player", ...grid].map((id, i) =>
+      ({ id, pos: i + 1, isPlayer: !i })) });
+    expect(s.field()).toEqual(grid);
+    const reload = new Season({ storage: disk, playerTeamId: "valenza" });
+    reload.open({ period: 12 });
+    expect(reload.field()).toEqual(grid);
+    expect([...reload.data.rounds[1].ids].sort()).toEqual(["player", ...grid].sort());
+  });
+
+  it("keeps the original reserve and standings after switching from Valenza to Kronos", () => {
+    const disk = storage(), original = new Season({ storage: disk, playerTeamId: "valenza" });
+    startWithInjury(original, "brenner", 3);
+    const swapped = storage(), load = () => new Season({ storage: swapped, playerTeamId: "kronos" });
+    swapped.setItem(SEASON_KEY, disk.getItem(SEASON_KEY));
+    const standings = v => v.table.map(({ id, pos, points, wins }) => ({ id, pos, points, wins }));
+    const expected = original.open({ period: 62 }), changed = load().open({ period: 62 });
+    expect(standings(changed)).toEqual(standings(expected));
+    const restored = load();
+    expect(restored.data.rounds[1].ids).toContain("wilczur");
+    expect(restored.data.rounds[1].fast).toBe("alvarez");
+    expect(restored.data).toEqual(original.data);
+    expect(restored.absent()).toEqual(["brenner"]);
+    expect(restored.open({ period: 62 })).toEqual(changed);
+  });
+
+  it("keeps unknown regulars in legacy saves without guessing a reserve", () => {
+    const disk = storage(), load = () => new Season({ storage: disk });
+    startWithInjury(load(), "brenner", 3);
+    disk.setItem(SEASON_KEY, disk.getItem(SEASON_KEY).replaceAll("bellandi", "old-driver"));
+    const s = load();
+    s.open({ period: 62 });
+    expect(new Set(s.data.rounds[1].ids)).toEqual(new Set(["player", ...s.field()]));
+    expect(s.data.rounds[1].out).toContain("brenner");
+    expect(load().notice).toBe("");
+    expect(load().data).toEqual(s.data);
+  });
+
+  it.each([3, 4])("uses eligible stand-ins and advances hurt %i once per missed race", hurt => {
+    const disk = storage(), s = new Season({ storage: disk });
+    const [injured] = s.field();
+    startWithInjury(s, injured, hurt);
+    const original = disk.getItem(SEASON_KEY);
+    const reserve = pickCast(7, s.playerTeamId, [injured]).find(r => r.reserve).id;
+    const steps = storage(), resume = () => new Season({ storage: steps });
+    steps.setItem(SEASON_KEY, original);
+    for (let period = 61; period <= 66; period++) {
+      const season = resume(), view = season.open({ period });
+      expect(season.absent()).toEqual(period < (hurt === 3 ? 64 : 66) ? [injured] : []);
+      expect(resume().open({ period })).toEqual(view);
+      if (period === 64) {
+        expect(view.table.find(r => r.id === injured)).toMatchObject({ points: 0, wins: 0 });
+        expect(view.table.find(r => r.id === reserve).points).toBeGreaterThan(0);
+      }
+    }
+    const jump = storage();
+    jump.setItem(SEASON_KEY, original);
+    const skipped = new Season({ storage: jump });
+    const final = skipped.open({ period: 66 });
+    expect(skipped.data).toEqual(resume().data);
+    expect(skipped.data.rounds[0]).toEqual(JSON.parse(original).rounds[0]);
+    for (const r of skipped.data.rounds.slice(1)) {
+      if (hurt === 4 || r.n <= 3) {
+        expect(r.ids).toContain(reserve);
+        expect(r.out).toContain(injured);
+        expect(r.fast).not.toBe(injured);
+      } else {
+        expect(r.ids).not.toContain(reserve);
+        expect(r.out).not.toContain(injured);
+      }
+    }
+    const next = finish(s, 66);
+    expect(next.view.old[0]).toMatchObject({ champion: final.champion.name, place: final.place });
+    expect(new Season({ storage: disk }).view().old).toEqual(next.view.old);
+    expect(s.absent()).toEqual([]);
+  });
+
   it("resumes a complete schedule after every round including a retry, missed race and rollover", () => {
     const disk = storage(), resume = () => new Season({ storage: disk });
     const first = finish(resume(), 60, 3);

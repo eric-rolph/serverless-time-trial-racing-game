@@ -83,6 +83,10 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
     plugins: [{
       name: "addresses",
       setup(b) {
+        // Data URLs are already versioned by rename(). Resolve static JSON
+        // imports at build time so a cold roster request cannot race scoring.
+        b.onResolve({ filter: /^\/f\/[^/]+\/data\/[\w-]+\.json$/ }, ({ path }) =>
+          path.startsWith(folders.get("data")) ? { path: join(to, path) } : undefined);
         b.onLoad({ filter: /\.js$/ }, ({ path }) => ({
           contents: rename(readFileSync(path, "utf8")).replace(byAddress, (all, file) =>
             (addresses.has(file) ? `new URL(${JSON.stringify(addresses.get(file))}, location.origin)` : all)),

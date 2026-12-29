@@ -3,6 +3,7 @@
 // circuit so that he laps in the time his level asks for.
 
 import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt } from "./car-data.js";
+import roster from "../data/rivals.json" with { type: "json" };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
@@ -87,17 +88,9 @@ export function cornerSpeed(k, share, wet = false) {
 }
 
 // ---- The cast -----------------------------------------------------------------------------------------------
-/** The invented drivers of data/rivals.json, which the server uses too. Empty until the file has arrived. */
-export let CAST = [];
-export function useCast(file) {
-  if (Array.isArray(file?.drivers) && file.drivers.length) CAST = file.drivers;
-  return CAST;
-}
-const castUrl = new URL("../data/rivals.json", import.meta.url);
-const disk = castUrl.protocol === "file:" ? globalThis.process?.getBuiltinModule?.("node:fs") : null; // tests and tools
-export const castReady = disk
-  ? Promise.resolve(useCast(JSON.parse(disk.readFileSync(castUrl, "utf8"))))
-  : fetch(castUrl).then((r) => (r.ok ? r.json() : null)).then(useCast).catch(() => CAST);
+// Missed rounds are scored as soon as the season opens. Resolve the same
+// roster as the referee before any page can save a classification.
+export const CAST = roster.drivers;
 
 /** The rivals of a race: always the same people, whatever the settings are. `out` holds ids of drivers who cannot start. */
 export function pickCast(count, playerTeamId = "valenza", out = []) {
