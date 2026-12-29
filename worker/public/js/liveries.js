@@ -209,10 +209,11 @@ export const LIVERY_ZONES = Object.freeze({
     fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Ahead of the inboard flap tip and above the outboard dive plane.
     frontPlate: { z: HUB_F + 0.765, y: 0.052 + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
-    // On the upright part of the endplate: 0.17 to 0.74 behind the axle, above y 0.47.
-    rearNumber: { z: HUB_R - 0.325, y: 0.605, len: 0.25, cap: 0.115, tilt: 0 },
-    rearPlate: { z: HUB_R - 0.588, y: 0.627, len: 0.254, cap: 0.035, tilt: 0 },
-    safety: { z: HUB_R - 0.580, y: 0.578, len: 0.17, cap: 0.016, tilt: 0 },
+    // The fasteners at y 0.577 separate the partner from the number and safety mark.
+    // Stay aft of the sloping carbon edge and below the cut at the top of the plate.
+    rearNumber: { z: HUB_R - 0.390, y: 0.506, len: 0.204, cap: 0.115, tilt: 0 },
+    rearPlate: { z: HUB_R - 0.501, y: 0.623, len: 0.380, cap: 0.046, tilt: 0 },
+    safety: { z: HUB_R - 0.612, y: 0.506, len: 0.200, cap: 0.020, tilt: 0 },
   }),
   top: Object.freeze({
     noseCrest: { x: 0, z: 1.92, len: 0.13, cap: 0.13 },
