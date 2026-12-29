@@ -20,6 +20,18 @@ function run(w, sec, speed, { upY = 1, crippled = false, burning = false, trying
 }
 
 describe("WreckWatch", () => {
+  it("remembers a held catch until a secondary intrusion, even if it is softer", () => {
+    const w = new WreckWatch();
+    w.hit(AT, N, 1.4, GRADE.SERIOUS, "", true);
+    expect(w.heldBarrier).toBe(true);
+    w.hit(AT, N, 0.7, GRADE.SERIOUS, "stand");
+    expect(w.heldBarrier).toBe(false);
+    expect(w.among).toBe(true);
+    w.hit(AT, N, 1.6, GRADE.SERIOUS, "", true);
+    expect(w.heldBarrier).toBe(false);
+    w.reset();
+    expect(w.heldBarrier).toBe(false);
+  });
   it("leaves an ordinary stop alone", () => {
     const w = new WreckWatch();
     expect(run(w, 30, 0)).toEqual([]);

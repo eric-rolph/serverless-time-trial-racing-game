@@ -506,6 +506,8 @@ destruction.setTeamPalette?.(activeTeamLivery.primaryHex, activeTeamLivery.accen
 // fan zones and pit lane. Presentation only (zero colliders, zero sim.wasm impact). Constructed
 // before Lighting so its one-time shadow traversal and prewarmScene() both see the crowd meshes.
 await loadingBreak(0.985);
+const _displaced = new Map(); // id -> was it still moving when last drawn
+ambience.userData.displacedObjects = _displaced;
 let crowdLife = null;
 try {
   // A new seed every visit (presentation only: nothing here reaches the sim or lap verification)
@@ -1080,9 +1082,9 @@ const _crowdLifeRivals = Array.from({ length: 4 }, () => ({ pos: new THREE.Vecto
 const _crowdLifeRivalsOut = [];
 const _clCrash = {
   pos: new THREE.Vector3(), severity: 0, colliderKind: -1, nearStand: false, devastating: false, byPlayer: true,
-  level: GRADE.TAP, into: "", camp: -1,
+  level: GRADE.TAP, into: "", camp: -1, heldBarrier: false,
 };
-const _clWreck = { pos: new THREE.Vector3(), level: 0 };
+const _clWreck = { pos: new THREE.Vector3(), level: 0, heldBarrier: false };
 const _clFire = { id: 0, pos: new THREE.Vector3(), radius: 3, durationSec: 30 };
 const _clOvertake = { pos: new THREE.Vector3(), gained: 1, toP1: false };
 const _clPosLost = { pos: new THREE.Vector3(), lost: 1 };
@@ -1105,7 +1107,7 @@ const _crowdZones = buildCrowdZones(track, ambience.userData.crowdStands, ambien
 audio.setCrowdZones?.(_crowdZones, worldLayout?.marshalSites, crowdLife, ambience.userData.nearestFlagMarshal);
 const _standHit = makeStandHit();
 const _crashGrade = makeCrashGrade();
-const _struck = { owner: "", tag: "", mass: 0, broken: false, approach: 0 };
+const _struck = { owner: "", tag: "", mass: 0, broken: false, approach: 0, heldBarrier: false };
 const SMASH_STAND_OPTS = { stand: null };
 const SMASH_FANZONE_OPTS = Object.freeze({ seats: false, board: true, rail: true });
 const _crowdReact = {
@@ -1523,6 +1525,8 @@ function stepWreckWatch(dt) {
   if (what === "sweep") return;
   _clWreck.pos.copy(w.pos);
   _clWreck.level = w.level;
+  _clWreck.heldBarrier = wreckWatch.heldBarrier && !w.fire &&
+    Math.hypot(w.pos.x - wreckWatch.pos[0], w.pos.z - wreckWatch.pos[2]) < 5;
   crowdLife?.notify?.("wreck", _clWreck);
   if (what === "wreck" && rescue) {
     setStatus(isLiveAiRace() ? "Help is on the way" : `Help is on the way. ${pressReset()} to start again`, "warn"); // whether he is all right, the pit wall asks through rescue.drivers
@@ -1654,11 +1658,11 @@ function onAiIncident(ev) {
   rescue?.notify("wreck", w);
   _clWreck.pos.copy(w.pos);
   _clWreck.level = w.level;
+  _clWreck.heldBarrier = false;
   crowdLife?.notify?.("wreck", _clWreck);
 }
 
 // Objects the simulation has knocked out of place: the drawing follows them, and goes back when they do.
-const _displaced = new Map(); // id -> was it still moving when last drawn
 const _stillDisplaced = new Set();
 const _movedPos = new THREE.Vector3(), _movedQuat = new THREE.Quaternion();
 const _clMoved = { id: 0, pos: new THREE.Vector3() };
@@ -1801,6 +1805,10 @@ function describeStruck(ev) {
   _struck.mass = c?.mass ?? 0;
   _struck.broken = (ev.flags & 1) !== 0;
   _struck.approach = ev.approachSpeed;
+  // A stand front has its own collider owner. An unowned perimeter
+  // rail is a catch, even within the stand probe's geometric radius.
+  _struck.heldBarrier = !_struck.owner && !_struck.broken &&
+    (ev.colliderKind === 0 || ev.colliderKind === 1 || ev.colliderKind === 2);
   return _struck;
 }
 
@@ -1880,7 +1888,7 @@ function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel, str
   const tNow = performance.now() * 0.001;
   const near = crowdStandProbe(pos);
   const g = gradeCrash(_standHit, normal, sev, colliderKind, byPlayer, _crashGrade, struck);
-  if (byPlayer) wreckWatch.hit(pos, normal, sev, g.level, g.into);
+  if (byPlayer) wreckWatch.hit(pos, normal, sev, g.level, g.into, struck?.heldBarrier);
   if (g.ignore) return; // scrapes, light taps and clipped signs: nobody in the stands notices
   if (byPlayer) _crowdReact.nearMiss.crash();
   const camD = camera.position.distanceTo(pos);
@@ -1912,6 +1920,7 @@ function reactCrowdToCrash(pos, normal, sev, colliderKind, byPlayer, impVel, str
     _clCrash.byPlayer = !!byPlayer;
     _clCrash.level = g.level;
     _clCrash.into = g.into;
+    _clCrash.heldBarrier = !!struck?.heldBarrier;
     _clCrash.camp = _standHit.camp;
     crowdLife?.notify?.("crash", _clCrash);
   }

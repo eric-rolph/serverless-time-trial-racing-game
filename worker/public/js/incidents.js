@@ -38,6 +38,7 @@ export class WreckWatch {
     this.overturned = false;
     this.fire = false;
     this.among = false;       // went in among spectators
+    this.heldBarrier = false;
     this.out = false;         // the driver cannot go on (aftermath.js): nobody waits to see whether he does
     this.stuck = 0;           // s it has been going nowhere since then: wrecked, and nobody trying to drive it
     this._age = Infinity;     // s since the remembered hit
@@ -51,11 +52,12 @@ export class WreckWatch {
   get justHit() { return this._age < 2.5; }
 
   /** One graded contact of the player's car (see gradeCrash). The hardest recent one is remembered. */
-  hit(pos, normal, severity, grade, into = "") {
+  hit(pos, normal, severity, grade, into = "", held = false) {
     if (!(severity > 0) || grade < GRADE.HARD) return;
-    if (this._age <= REMEMBER && severity < this.severity && !(grade === GRADE.HORROR && !this.among)) return;
+    if (this._age <= REMEMBER && severity < this.severity && !((grade === GRADE.HORROR || into) && !this.among)) return;
     this.severity = Math.max(severity, this._age <= REMEMBER ? this.severity : 0);
     this.among = (this._age <= REMEMBER && this.among) || grade === GRADE.HORROR || into !== "";
+    this.heldBarrier = !!held && !this.among;
     this._age = 0;
     this._swept = severity < SERIOUS_SEV;
     this.pos[0] = pos.x; this.pos[1] = pos.y; this.pos[2] = pos.z;
@@ -100,6 +102,7 @@ export class WreckWatch {
     }
 
     const recent = this._age <= REMEMBER;
+    if (!recent) this.heldBarrier = false;
     const hurt = (recent && this.severity >= SERIOUS_SEV) || !!crippled || !!burning || (recent && this.among);
     const needsHelp = this._over >= OVER_FOR || (hurt && this._stopped >= STOPPED_FOR) || (this.out && this._stopped >= OUT_FOR) || (!!burning && this._stopped >= FIRE_FOR);
     if (needsHelp) {

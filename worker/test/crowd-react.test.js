@@ -375,6 +375,16 @@ describe("gradeCrash", () => {
     expect(grade({ hit: { ...makeStandHit(), near: true, fanZone: true }, normal: { x: 0, y: 0, z: 1 } })).toEqual(FULL);
   });
 
+  it("keeps the seats intact behind a caught strike but recognises an actual breach", () => {
+    const out = newGrade();
+    for (const kind of [TYRES, ARMCO, CONCRETE]) {
+      gradeCrash(near, toTrack, 1.7, kind, true, out, { heldBarrier: true, approach: 88 });
+      expect(out).toMatchObject({ level: GRADE.SERIOUS, smash: false, devastating: false, standCrash: false, into: "" });
+      gradeCrash(near, toTrack, 1, PANEL, true, out, { owner: "stand:1", approach: 35, broken: true });
+      expect(out).toMatchObject({ level: GRADE.HORROR, smash: true, devastating: true, into: "stand" });
+    }
+  });
+
   it("overwrites every field of a reused result", () => {
     const out = gradeCrash(near, toTrack, 1.3, CONCRETE, true, newGrade());
     expect(gradeCrash(makeStandHit(), toTrack, 0.1, FOAM, true, out)).toBe(out);
