@@ -23,7 +23,7 @@ import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, whee
 import { DriverFeedback } from "./pedal-guard.js";
 import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
+import { gearLabel, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -316,7 +316,9 @@ setStaticWheelLoad(CAR.weightN / 4); // the tyres sit on the road as deep as in 
 let carPaint = cleanPaint(null); // the player's own paint: "team" three times is the paint of the team
 try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
 let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
-const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
+// The steering wheel is built once for the picture level the game starts with
+const wheelDetail = ["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : firstLevel();
+const car = buildCar(activeTeamLivery, 1, false, true, heroAssets, { wheelDetail }); // deformable body for crash denting
 early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
 const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
@@ -659,6 +661,7 @@ function setPictureQuality(level) {
   ambience.userData.setDetail(level);
   setPeopleDetail(level);
   car.userData.setLiveryDetail?.(level !== "low");
+  car.userData.setWheelDetail?.(level);
   car.userData.mirrorEconomy = level === "low";
 }
 const ownPicture = () => (["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : null);
@@ -10089,6 +10092,11 @@ function reviewGauges(m, name) {
   }
 }
 
+const _replayRim = [0, 0, -1];
+// The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
+function steadyReplayRim(t, timeSec) {
+  if (t && Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, timeSec);
+}
 function drawRaceReplayFrame(now, dtMs) {
   const rv = raceReplayViewer;
   if (!rv) return;
@@ -10154,7 +10162,10 @@ function drawRaceReplayFrame(now, dtMs) {
     car.worldToLocal(_wheelLocals[i]);
   }
   car.userData.updateSuspension?.(_wheelLocals, null);
-  if (rv.review) car.userData.updateTelemetry?.(motion);
+  if (rv.review) {
+    steadyReplayRim(motion, rv.timeSec);
+    car.userData.updateTelemetry?.(motion);
+  }
   else if (rv.localTelemetry) {
     // Use the recorded inputs to pose the rim and instruments, and let the
     // full player rig switch the halo and helmet with the selected camera.
@@ -10175,6 +10186,7 @@ function drawRaceReplayFrame(now, dtMs) {
     }
     t.wetness = lighting.wetness;
     t.darkness = lighting.darkness;
+    steadyReplayRim(t, rv.timeSec);
     car.userData.updateTelemetry?.(t);
   }
   if (playerGone) updateShadow.setVisible(false);
@@ -12126,6 +12138,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ) * 0.5;
     _carTelParams.virtualWheel = virtualWheelEl.checked;
     _carTelParams.rimAngle = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
+    // A lap that is watched, not driven: its tape steers in steps (see steadyRim)
+    if (viewer) {
+      // (its time already counts parts of a tick)
+      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
+    }
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;

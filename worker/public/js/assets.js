@@ -78,12 +78,10 @@ export function loadHeroAssets(land = "green") {
   }
   _cached = Promise.all([
     loadGLB("/models/ar01_body.glb"),
-    loadGLB("/models/f1_wheel.glb"),
     loadGLB("/models/f1_helmet.glb"),
     loadTrees(land),
-  ]).then(([ar01Body, f1Wheel, f1Helmet, trees]) => ({
+  ]).then(([ar01Body, f1Helmet, trees]) => ({
     ar01Body,
-    f1Wheel,
     f1Helmet,
     trees,
   }));
