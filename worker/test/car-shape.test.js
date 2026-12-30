@@ -124,6 +124,24 @@ describe("the cars of the teams", () => {
     }
   });
 
+  it("begins the edge wing of the floor behind the last board", () => {
+    const scene = body.ar01Body.scene, p = new Vector3();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) {
+      const node = scene.getObjectByName(lod + "_carbon"), src = node.geometry.attributes.position;
+      let beside = 0, behind = 0;
+      for (let i = 0; i < src.count; i++) {
+        p.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+        // The height of the wing's blade, outside of the floor. No row of a board lies at this height.
+        if (Math.abs(p.x) < 0.765 || Math.abs(p.x) > 0.83 || p.y < -0.108 || p.y > -0.087) continue;
+        if (p.z > 0.14 && p.z < 0.62) beside++;
+        else if (p.z < 0.11 && p.z > -0.50) behind++;
+      }
+      expect(beside, lod).toBe(0);
+      expect(behind, lod).toBeGreaterThan(20);
+    }
+  });
+
   it("keeps the carbon keel behind both painted cheeks ahead of the intakes", () => {
     const scene = body.ar01Body.scene, ray = new Raycaster();
     scene.updateMatrixWorld(true);

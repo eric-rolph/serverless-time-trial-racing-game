@@ -154,7 +154,7 @@ def add_mesh(name, mat, verts, faces, group="Body", outward=None, seen=None):
             f.normal_update()
             if f.normal.dot(want) < 0:
                 f.normal_flip()
-    bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method="SHORT_EDGE", ngon_method="BEAUTY")
+    bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method="FIXED", ngon_method="BEAUTY")
     bm.to_mesh(data)
     bm.free()
     data.polygons.foreach_set("use_smooth", [True] * len(data.polygons))
@@ -699,13 +699,13 @@ def intake_behind(cover, grow, back):
 
 
 def build_engine_cover():
-    segs = level.n(56, 28, True)
+    segs = 72 if level is NEAR else level.n(56, 28, True)  # the near skin needs the corners for the hollow between body and duct
     zs = np.concatenate([[-0.388], np.linspace(-0.405, HUB_R + 0.150, level.n(22, 11)), np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
     rings = [cover_ring(z, segs) for z in zs]
     loft("Engine_Cover", "scarlet", [intake_behind(rings[0], 0.0, 0.0), intake_behind(rings[0], 0.0025, 0.014)] + rings, front=False, back=False)
     end = np.array(cover_ring(HUB_R + 0.050, segs))
     mid = np.array([0.0, 0.110, 0.0])
-    loft("Engine_Exit", "lining", [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in ((1.0, 0.0), (0.985, -0.003), (0.965, 0.0), (0.93, 0.055))], front=False, seen=(0, 0.12, HUB_R - 0.4))
+    loft("Engine_Exit", "lining", [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in ((1.0, 0.0), (0.992, -0.002), (0.982, 0.0), (0.955, 0.055))], front=False, seen=(0, 0.12, HUB_R - 0.4))
 
     turn = np.linspace(0, math.pi, level.n(7, 4))
     segs = level.n(36, 20, True)
@@ -854,11 +854,13 @@ def build_front_wing():
                         lambda q, h, x=x: (s * x, h, q), 0.004, 0.0015, inner=())
             # The housing of the adjuster, where the part of the upper flap that moves begins.
             x = 0.160
-            a, b, c = fw_on(x, 2, 0.84), fw_on(x, 3, 0.10), fw_on(x, 3, 0.46)
+            # It is no bigger than the fairings of the slots, and carries the screw with which the angle is set.
+            a, b, c = fw_on(x, 2, 0.86), fw_on(x, 3, 0.10), fw_on(x, 3, 0.32)
             plate(f"FW_Adjuster_{s}", "carbon", outline([
-                (a[0] + 0.010, a[1] - 0.003, 0.003), (b[0] + 0.012, b[1] + 0.012, 0.012), (c[0], c[1] + 0.008, 0.008), (c[0] - 0.004, c[1] - 0.004, 0.003),
-                (b[0], b[1] - 0.012, 0.004)], 0.6),
-                lambda q, h: (s * x, h, q), 0.012, 0.004, inner=())
+                (a[0] + 0.004, a[1] - 0.003, 0.003), (b[0] + 0.006, b[1] + 0.011, 0.010), (c[0], c[1] + 0.006, 0.005), (c[0] - 0.003, c[1] - 0.003, 0.003),
+                (b[0], b[1] - 0.008, 0.003)], 0.6),
+                lambda q, h: (s * x, h, q), 0.007, 0.002, inner=())
+            tube(f"FW_AdjusterScrew_{s}", "titanium", [(s * x, b[1] + 0.006, b[0] - 0.004), (s * x, b[1] + 0.0165, b[0] - 0.006)], (0.0036, 0.0036), segs=8)
 
 
 # --- Front suspension -------------------------------------------------------
@@ -943,16 +945,17 @@ def build_floor():
 
             def slat(z, y, x0=x0, front=front):
                 q = max(0.0, front - z)
-                return (s * (x0 - 0.20 * q - 0.55 * q * q + 0.05 * max(0.0, y)), y, z)
+                return (s * (x0 - 0.20 * q - 0.55 * q * q + 0.025 * (math.hypot(y, 0.03) + y)), y, z)  # flares out towards its top, without a fold where the flare begins
             sheet(f"Floor_Board_{s}_{i}", "carbon", outline([
                 (front, -0.114, 0.006), (front - 0.012, top - 0.120, 0.10), (front - 0.060, top, 0.035), (front - 0.225, top - 0.040, 0.020), (front - 0.250, -0.114, 0.006)], 0.30),
-                slat, 0.006, level.n(7, 4), level.n(8, 5), rim=0.004, also=(top - 0.046,))
+                slat, 0.006, level.n(7, 4), level.n(8, 5), rim=0.004, also=(top - 0.046, *((top - 0.026, top - 0.013) if level.small_parts else ())))  # near: rows for the round upper corners
         plate(f"Floor_Foot_{s}", "carbon", outline([
             (0.748, 0.560, 0.02), (0.792, z0 - 0.120, 0.05), (0.836, z0 + 0.012, 0.03), (0.882, z0 + 0.006, 0.02), (0.884, z0 - 0.200, 0.10), (0.862, z0 - 0.655, 0.03), (0.748, z0 - 0.690, 0.03)], 0.3),
             lambda x, z: (s * x, FLOOR_Y + 0.030, z), 0.011, inner=(0.5,))
         tube(f"Floor_Brace_{s}", "carbon", [(s * 0.833, 0.020, z0 - 0.110), (s * 0.560, 0.010, z0 - 0.140), (s * 0.290, -0.010, z0 - 0.170)], [(0.019, 0.0045)] * 2, segs=level.n(10, 6), steps=level.n(6, 3))
         # A narrow wing stands off the edge of the floor on three feet: its rolled rim is what catches the light low on the car.
-        zs = np.linspace(0.430, astern(-0.540, -0.860), level.n(13, 7))
+        # It begins behind the last board, with a gap, so that the two never run through each other.
+        zs = np.linspace(z0 - 0.690, astern(-0.540, -0.860), level.n(13, 7))
         rings = []
         for z in zs:
             k = (zs[0] - z) / (zs[0] - zs[-1])
@@ -961,7 +964,7 @@ def build_floor():
             top = [(x0 + wide * q, -0.106 + 0.004 * k + 0.014 * q ** 2.4) for q in (0.0, 0.35, 0.65, 0.85, 1.0)]
             rings.append([(s * x, y + 0.0025, z) for x, y in top] + [(s * x, y - 0.0025, z) for x, y in top[::-1]])
         loft(f"Floor_EdgeWing_{s}", "carbon", rings)
-        for i, z in enumerate((0.300, -0.060, astern(-0.400, -0.660)) if level.small_parts else ()):
+        for i, z in enumerate((z0 - 0.760, -0.160, astern(-0.400, -0.660)) if level.small_parts else ()):
             plate(f"Floor_EdgeFoot_{s}_{i}", "carbon", outline([(z + 0.020, -0.132, 0.003), (z + 0.012, -0.104, 0.004), (z - 0.012, -0.104, 0.004), (z - 0.020, -0.132, 0.003)], 0.8),
                   lambda q, y: (s * 0.781, y, q), 0.004, 0.0015, inner=())
         for i, x0 in enumerate((0.395, 0.475) if level.small_parts else ()):  # two low fences on the leading edge
@@ -1003,10 +1006,18 @@ def build_diffuser():
     faces += [(a + k, a + k + 1, a + n - 2 - k, a + n - 1 - k) for a in (0, last) for k in range(n // 2 - 1)]  # the edge of the sheet at both ends
     add_mesh("Rear_Diffuser", "carbon_matte", [p for r in rings for p in r], faces)
     for s in SIDES:
-        # A lip stands on the trailing edge of the roof, outside of the tail, which has its own box in car.js.
-        top = diffuser_roof(-0.418) + 0.004
-        plate(f"Diffuser_Lip_{s}", "carbon", outline([(0.212, top - 0.004, 0.002), (0.212, top + 0.016, 0.004), (0.352, top + 0.016, 0.008), (0.372, top - 0.004, 0.002)], 0.8),
-              lambda x, y: (s * x, y, HUB_R - 0.418 - 0.25 * (y - top)), 0.004, 0.0015, inner=())
+        # A lip stands on the trailing edge, outside of the tail, which has its own box in car.js. It follows the roof
+        # round the corner and runs out on the side wall, so no end of it hangs in the air.
+        top, wide, bend = diffuser_roof(-0.418) + 0.004, 0.372, 0.045
+        turn = np.linspace(0, math.pi / 2, level.n(7, 4))
+        line = [(0.212, top, 0.0, 1.0), (0.232, top, 0.0, 1.0)] + [(wide - bend + bend * math.sin(a), top - bend + bend * math.cos(a), math.sin(a), math.cos(a)) for a in turn]
+        line += [(wide, top - bend - 0.022, 1.0, 0.0), (wide, top - bend - 0.050, 1.0, 0.0)]
+        tall = [0.0, 1.0] + [1.0] * len(turn) + [0.55, 0.0]
+        rings = []
+        for (x, y, nx, ny), k in zip(line, tall):
+            low, high = 0.002, 0.0045 + 0.001 + 0.015 * k
+            rings.append([(s * (x + nx * h), y + ny * h, HUB_R - 0.418 + dz - 0.25 * h) for h, dz in ((low, 0.002), (high, 0.002), (high, -0.002), (low, -0.002))])
+        loft(f"Diffuser_Lip_{s}", "carbon", rings)
         for i, x0 in enumerate((0.118, 0.238)):
             rings = []
             for d in np.linspace(0.16, -0.396, level.n(9, 5)):
