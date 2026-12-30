@@ -669,3 +669,22 @@ it("keeps idle mount vibration distinct from the pipe and frees it on pull-away"
   expect(f.loops.has("mount")).toBe(false);
   expect(v.src.stop).toHaveBeenCalled();
 });
+
+it("lets the air column lose pressure gradually after a hard lift, without a second throttle event",()=>{
+  const {a,f}=rig();
+  a.channels.intake={};
+  a._prevSpeed=54;
+  a.prevGear=5;
+  a.revTarget=6300;
+  f.buffers.contact={};
+  f.motor(1,1,1,true,false,1);
+  const rasp=f.loops.get("rasp"), target=vi.spyOn(rasp.level,"setTargetAtTime");
+  f.motor(1.02,0,1,true,false,1,.02);
+  expect(target.mock.calls.at(-1)[2]).toBeGreaterThan(.09);
+  const early=rasp.level.value;
+  f.motor(2.52,0,1,true,false,1,1.5);
+  expect(target.mock.calls.at(-1)[2]).toBeLessThan(.04);
+  expect(rasp.level.value).toBeLessThan(.5*early);
+  expect(rasp.src.playbackRate.value).toBeCloseTo(6300/6000);
+  expect([...f.hits].map(v=>v.name)).toEqual(["vent"]);
+});
