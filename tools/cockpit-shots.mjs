@@ -2,6 +2,7 @@
 // Repeatable pictures of the steering wheel and the driver's hands in the running game.
 //   node tools/cockpit-shots.mjs <new folder> [--only eye|rain|wheel|hands|gloves|motion|time] [--track track.bin]
 //     [--size 1600x900] [--picture low|medium|high] [--game <checkout>] [--at .33]
+// cost (only when asked for): what the wheel and hands alone add to a frame, drawn in turns with and without them.
 // eye: what the driver sees by day, under cloud and at night (rain: the same on a wet circuit).
 // wheel: five close views (front, 45 degrees from each side, top, back). hands: 0, 90 and 180 degrees of lock,
 // a paddle pull and a button press. gloves: six close views of the hands. motion: 3 s of a corner as single frames.
@@ -86,7 +87,7 @@ async function open(surface) {
     if (game.replayTape.playing) document.getElementById("playRecording").click();
     game.setCamera("cockpit");
     // Telemetry the pictures need (lock, gear, buttons) replaces what the recording says
-    const shot = window.cockpitShot = { force: null, view: null };
+    const shot = window.cockpitShot = { force: null, view: null, bare: false };
     const tell = car.userData.updateTelemetry;
     car.userData.updateTelemetry = p => tell(p && shot.force ? { ...p, ...shot.force } : p);
     const column = car.getObjectByName("AR-01 / virtual wheel");
@@ -96,6 +97,7 @@ async function open(surface) {
     const hidden = [];
     postFx.render = options => {
       const view = shot.view;
+      if (shot.bare) { column.visible = false; draw(options); column.visible = true; return; }
       if (!view) { camera.near = near; return draw(options); }
       const [from, to, lens, up, hide] = view;
       column.updateWorldMatrix(true, false);
@@ -163,7 +165,7 @@ async function still(page, name, [from, to, lens, up, hide, force = { rimAngle: 
 
 try {
   for (const surface of ["dry", "wet"]) {
-    const parts = surface === "wet" ? ["rain"] : ["eye", "wheel", "hands", "gloves", "motion", "time"];
+    const parts = surface === "wet" ? ["rain"] : ["eye", "wheel", "hands", "gloves", "motion", "time", "cost"];
     if (!parts.some(wants)) continue;
     const page = await open(surface);
     await seek(page, at);
@@ -225,6 +227,27 @@ try {
       });
       console.log("time", JSON.stringify(time));
       report.push({ name: "time", ...time });
+    }
+    if (surface === "dry" && only?.includes("cost")) {
+      await seek(page, at);
+      const cost = await page.evaluate(async () => {
+        const game = __sttr, gl = game.postFx.renderer.getContext(), pixel = new Uint8Array(4), shot = window.cockpitShot, sums = [[], []];
+        const frame = () => { const start = performance.now(); game.renderOnce(0); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); return performance.now() - start; };
+        for (let k = 0; k < 30; k++) frame();
+        for (let block = 0; block < 24; block++) {
+          shot.bare = block % 2 === 1;
+          frame(); frame();
+          let sum = 0;
+          for (let k = 0; k < 25; k++) sum += frame();
+          sums[block % 2].push(sum / 25);
+          await new Promise(requestAnimationFrame);
+        }
+        shot.bare = false;
+        const mid = list => list.sort((a, b) => a - b)[list.length >> 1];
+        return { with: mid(sums[0]), without: mid(sums[1]), wheel: mid(sums[0]) - mid(sums[1]) };
+      });
+      console.log("cost", JSON.stringify(cost));
+      report.push({ name: "cost", ...cost });
     }
     await page.close();
   }

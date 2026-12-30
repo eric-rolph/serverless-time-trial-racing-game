@@ -469,11 +469,11 @@ function weave() {
     const shoulder = Math.cos(across * Math.PI) * Math.pow(Math.abs(Math.cos(across * Math.PI)), 2.2);
     const dip = Math.cos(along * Math.PI) * .35;
     const fibres = .5 + .5 * Math.sin(across * Math.PI * 10);
-    const shade = (warp ? 31 : 13) + fibres * 5 - Math.abs(shoulder) * 8;
+    const shade = (warp ? 40 : 17) + fibres * 6 - Math.abs(shoulder) * 9;
     const k = (y * size + x) * 4;
     a.data[k] = shade; a.data[k + 1] = shade * 1.02; a.data[k + 2] = shade * 1.06; a.data[k + 3] = 255;
     const nx = warp ? shoulder : dip, ny = warp ? dip : shoulder;
-    b.data[k] = 128 + nx * 110; b.data[k + 1] = 128 - ny * 110; b.data[k + 2] = 255; b.data[k + 3] = 255;
+    b.data[k] = 128 + nx * 46; b.data[k + 1] = 128 - ny * 46; b.data[k + 2] = 255; b.data[k + 3] = 255;
   }
   colour.ctx.putImageData(a, 0, 0); relief.ctx.putImageData(b, 0, 0);
   const tile = (cv, srgb) => {
@@ -527,13 +527,13 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const mats = {
     // Carbon under clear lacquer: the cloth scatters, the lacquer above it mirrors
     carbon: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: cloth.map ? 0xffffff : 0x1a1b1e, map: cloth.map ?? null, normalMap: cloth.normalMap ?? null,
-      normalScale: new THREE.Vector2(1.1, 1.1), roughness: .42, metalness: .35, envMapIntensity: .8, ...(physical && { clearcoat: 1, clearcoatRoughness: .07 }) }), "carbon"),
-    rubber: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: 1.6,
-      roughness: 1, metalness: 0, envMapIntensity: .9, ...(physical && { sheen: .25, sheenRoughness: .6, sheenColor: new THREE.Color(0x5a6070) }) }), "rubber"),
+      normalScale: new THREE.Vector2(1, 1), roughness: .5, metalness: .1, envMapIntensity: .55, ...(physical && { clearcoat: .6, clearcoatRoughness: .07 }) }), "carbon"),
+    rubber: named(new THREE.MeshStandardMaterial({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: 1.6,
+      roughness: 1, metalness: 0, envMapIntensity: .9 }), "rubber"),
     // Parts that are drawn many times at once need materials of their own
     matte: housing("matte"), knob: housing("knob"), metal: anodised("metal"), thumb: anodised("thumb"),
     // Glossy caps: every one its own colour, and its own glow when its function is on
-    cap: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ roughness: .3, metalness: 0, envMapIntensity: .9, ...(physical && { clearcoat: .7, clearcoatRoughness: .12 }) }), "cap", shader => {
+    cap: named(new THREE.MeshStandardMaterial({ roughness: .2, metalness: 0, envMapIntensity: 1 }), "cap", shader => {
       shader.vertexShader = "attribute float aGlow;\nvarying float vGlow;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = aGlow;");
       shader.fragmentShader = "varying float vGlow;\n" + shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow;");
     }),
@@ -579,8 +579,15 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   // Slots 0-3 are the tyres [FR, FL, RR, RL] above and below, 4 and 5 the flag lamp between them
   const LAMP_PLACES = [[1, 0], [-1, 0], [1, 2], [-1, 2], [-1, 1], [1, 1]];
   LAMP_PLACES.forEach(([side, row], k) => lamps.setMatrixAt(k, at(side * FLAGS.u, FLAGS.v[row], Z_POD - .2)));
-  const tireLeds = Array.from({ length: 4 }, () => ({ emissive: new THREE.Color(0x1685ff), emissiveIntensity: .87 }));
-  const lampKey = new Float32Array(6).fill(-1);
+  // The car sets a colour and a strength for each tyre as it did for the old lamps; they are kept under the old names
+  const tireLeds = ["FR", "FL", "RR", "RL"].map(corner => {
+    const lamp = new THREE.Object3D();
+    lamp.name = "AR-01 / tread " + corner;
+    lamp.material = { emissive: new THREE.Color(0x1685ff), emissiveIntensity: .87 };
+    root.add(lamp);
+    return lamp.material;
+  });
+  const lampKey = new Float64Array(6).fill(-1);
 
   const caps = many("wheel buttons", geo.cap, mats.cap, 12);
   const glow = new THREE.InstancedBufferAttribute(new Float32Array(12), 1);
