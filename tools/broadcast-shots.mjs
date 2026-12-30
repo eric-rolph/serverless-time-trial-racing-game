@@ -158,8 +158,10 @@ async function side() {
       const c = m.boundingSphere?.center ?? m.geometry.boundingSphere.center, f = near(c.x, c.z), eye = at(f - 12 / (n * 2), 0, 1.3);
       views.push([`side-tyres-${k + 1}`, eye, [c.x, eye[1] - .4, c.z], 40]);
     });
-    const signs = named("Circuit signs")[0]?.geometry.attributes.position;
-    if (signs) for (const b of [0, Math.floor(signs.count / 36) * 18]) {
+    // The first free-standing board and one from the middle of all corners; the edges of the countdown trays do not count
+    const signMesh = named("Circuit signs")[0], signs = signMesh?.geometry.attributes.position, signUp = signMesh?.geometry.attributes.normal;
+    const trays = signs && Math.abs(signUp.getY(signs.count - 6)) > .5 ? 24 * signMesh.userData.countdowns.length : 0;
+    if (signs) for (const b of [0, Math.floor((signs.count - trays) / 36) * 18]) {
       const c = [0, 1, 2].map(k => (signs.array[b * 3 + k] + signs.array[(b + 4) * 3 + k]) / 2), f = near(c[0], c[2]), road = at(f, 0, 0);
       const out = [c[0] - road[0], 0, c[2] - road[2]], l = Math.hypot(out[0], out[2]) || 1;
       views.push([`side-board-back-${b ? 2 : 1}`, [c[0] + out[0] / l * 5, c[1] + .4, c[2] + out[2] / l * 5 + 2.5], c, 45]);
@@ -167,7 +169,7 @@ async function side() {
     // The back of a countdown board that stands on the fence: its last six corners, or the six before the edges of all the trays
     const fenceSigns = named("Circuit signs")[0];
     if (fenceSigns?.userData.countdowns.length) {
-      const p = fenceSigns.geometry.attributes.position, q = fenceSigns.geometry.attributes.normal, b = p.count - 6 - (Math.abs(q.getY(p.count - 6)) > .5 ? 24 * fenceSigns.userData.countdowns.length : 0);
+      const p = fenceSigns.geometry.attributes.position, q = fenceSigns.geometry.attributes.normal, b = p.count - 6 - trays;
       const c = [0, 1, 2].map(k => (p.array[b * 3 + k] + p.array[(b + 4) * 3 + k]) / 2);
       views.push(["side-count-back", [c[0] + q.getX(b) * 9 + q.getZ(b) * 3, c[1] - .6, c[2] + q.getZ(b) * 9 - q.getX(b) * 3], c, 40]);
     }
