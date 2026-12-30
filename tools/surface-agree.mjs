@@ -15,6 +15,8 @@
 //     (smoothedCurvature, circuitGuide, paintedKerbs, rimRule, roadSurfaces, the braking zones of buildWorldLayout),
 //     and from numbers read by hand out of its shaders and mesh builders where it is not (the white line and the soil of
 //     trackside-edge.js, the gravel beds of ambience.js, the turf of track.js). It is no comparison of pixels.
+//     The pit entry, lane and exit are asphalt the game lays by the hash of the circuit's file (PitLaneManager.project
+//     says where). The generator cannot know that hash, so the map has grass or soil there: counted as a difference.
 //
 // Exit 1 when a circuit agrees on less than --limit of the area, or when a station differs inside the white lines by
 // more than two of the 5 cm steps. Band edges are whole centimetres in the file and two lane borders lie in there, so
@@ -29,6 +31,7 @@ import { roadSurfaces, BOOK } from "../worker/public/js/surface-looks.js";
 import { KERB_KAPPA, circuitGuide, parseTrack, smoothedCurvature } from "../worker/public/js/track.js";
 import { paintedKerbs, rimRule } from "../worker/public/js/trackside-edge.js";
 import { buildWorldLayout, inferCircuitBiome } from "../worker/public/js/world-colliders.js";
+import { PitLaneManager } from "../worker/public/js/pit-lane.js";
 import { storedTwin } from "./v3-twin.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,12 +85,13 @@ function picture(track) {
   const paintedAt = (s, sign) => painted[s * 2 + (sign > 0 ? 0 : 1)] === 1;
   const rim = rimRule({ n, distance, city, kerbAt: (s, sign) => raised(s) || paintedAt(s, sign) });
   const lanes = roadSurfaces({ length: distance[n], seed: n });
+  const layout = buildWorldLayout(track), pit = layout.pitLane ? new PitLaneManager(layout.pitLane) : null;
   // ambience.js: gravel outside the four hardest braking zones, rounded at both ends
   const beds = new Map(), side = frame(track);
   if (!city) {
     let step = 0;
     for (let i = 0; i < n; i++) { const a = track.center[i], b = track.center[(i + 1) % n]; step += Math.hypot(b[0] - a[0], b[2] - a[2]) / n; }
-    for (const z of buildWorldLayout(track).zones.slice(0, 4)) {
+    for (const z of layout.zones.slice(0, 4)) {
       const p = z.peakIdx, t = track.tangent[p], t2 = track.tangent[(p + 1) % n];
       const inside = Math.sign((t2[0] - t[0]) * side[p][0] + (t2[1] - t[1]) * side[p][1] + (t2[2] - t[2]) * side[p][2]) || 1;
       const i0 = (z.start - 3 + n) % n, len = Math.min(n, z.len + 6);
@@ -105,6 +109,7 @@ function picture(track) {
   }
   return (s, lat) => {
     const sign = lat >= 0 ? 1 : -1, half = track.width[s] / 2, out = Math.abs(lat) - half;
+    if (out > 0.30 && pit?.project([track.center[s][0] + side[s][0] * lat, 0, track.center[s][2] + side[s][2] * lat]).onPitAsphalt) return "pit asphalt";
     if (out < -0.345) {
       const cell = Math.min(BOOK.cells - 1, Math.floor((distance[s] / distance[n]) * BOOK.cells));
       const name = lanes(((cell + 0.5) / BOOK.cells) * distance[n], Math.max(0, Math.min(2, Math.floor(3 * (lat / half + 1) / 2)))).name;
@@ -136,7 +141,7 @@ for (const name of names) {
     console.log(`  bands ${String(depth).padStart(2)} m deep: ${(100 * f.whole).toFixed(1)} % of the station sides whole, ${(100 * f.clear).toFixed(1)} % of the area unambiguous, shallowest ${f.shallow.toFixed(1)} m`);
   }
   const drawn = picture(track), guide = circuitGuide(track);
-  let same = 0, all = 0, insideWrong = 0, insideAll = 0, insideWorst = 0;
+  let same = 0, all = 0, insideWrong = 0, insideAll = 0, insideWorst = 0, pitArea = 0;
   const wrong = new Map();
   for (let s = 0; s < n; s++) {
     const half = track.width[s] / 2, long = guide.distance[s + 1] - guide.distance[s];
@@ -146,6 +151,7 @@ for (const name of names) {
       const mapped = NAME[at ? at.material : groundAt(map, track.center[s][0] + side[s][0] * lat, track.center[s][2] + side[s][2] * lat)];
       const seen = drawn(s, lat), area = STEP * long, inside = Math.abs(lat) < half - 0.345;
       all += area; insideAll += inside ? area : 0;
+      if (seen === "pit asphalt") pitArea += area;
       if (mapped === seen) same += area;
       else {
         insideWrong += inside ? area : 0;
@@ -159,6 +165,7 @@ for (const name of names) {
   console.log(`  agreement: ${(100 * same / all).toFixed(2)} % of ${all.toFixed(0)} m2 (road and 8 m beside it); inside the white lines ${(100 * (1 - insideWrong / insideAll)).toFixed(2)} %`);
   for (const [key, area] of [...wrong].sort((a, b) => b[1] - a[1]).slice(0, 6)) console.log(`    ${area.toFixed(0).padStart(6)} m2  ${key}`);
   console.log(`  widest difference inside the white lines at one station: ${(100 * insideWorst).toFixed(0)} cm`);
+  console.log(`  pit asphalt within 8 m of the road, which the map does not hold: ${pitArea.toFixed(0)} m2 (without it the agreement would be ${(100 * same / (all - pitArea)).toFixed(2)} %)`);
   if (same / all < LIMIT || insideWorst > 2.5 * STEP) failed = true;
 }
 console.log(failed ? "\nFAIL: below the limit, or a difference inside the white lines" : `\nok: every circuit agrees on at least ${100 * LIMIT} % of the area, and inside the white lines but for the rounding of a band edge`);
