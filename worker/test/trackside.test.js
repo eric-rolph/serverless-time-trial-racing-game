@@ -360,6 +360,22 @@ describe("printed cloth on the debris fence", () => {
     for (const i of high) { expect(p.getY(i) - 2).toBeGreaterThan(1.2); expect(p.getX(i)).toBeGreaterThanOrEqual(90); expect(p.getX(i)).toBeLessThan(110); expect(rowOf(i)).toBe([...second][0]); }
   });
 
+  it("begins and ends a row at a post, lists those ends for their plates, and lets the two sides of a corner to different sponsors", () => {
+    // a post every 4.5 m, two stations between; boards are wanted from 5 m to 40 m only
+    const stations = Array.from({ length: 41 }, (_, i) => ({ pt: new THREE.Vector3(i * 1.5, 2, 0), dist: i * 1.5, extraH: 2.24, post: i % 3 === 0 })), dirs = stations.map(() => ({ x: 1, z: 0 }));
+    const rowsOf = (right) => {
+      const cloth = fenceCloth({ share: 1, zone: (x) => ({ id: 2, inside: x < 5 || x > 40, railed: false, near: false, right }) });
+      cloth.add(stations, dirs, 1, 2.24);
+      const { geometry: g } = cloth.build(), p = g.attributes.position, xs = Array.from({ length: p.count }, (_, i) => p.getX(i));
+      return { cloth, from: Math.min(...xs), to: Math.max(...xs), row: Math.floor((1 - g.attributes.uv.getY(0)) * 8) };
+    };
+    const left = rowsOf(false), right = rowsOf(true);
+    expect([left.from, left.to]).toEqual([9, 36]); // the first post after 5 m, the last before 40 m
+    expect(left.cloth.ends.map((e) => e.pt.x)).toEqual([9, 36]);
+    for (const e of left.cloth.ends) { expect(e.before).toBeGreaterThan(0.1); expect(e.foot).toBeLessThan(0); expect(e.foot + e.high).toBeCloseTo(1.10, 2); }
+    expect(right.row).not.toBe(left.row);
+  });
+
   it("knows the corner of every place beside the road, its inner side and what stands there", () => {
     for (const name of ["rot-916937", "week-902651"]) {
       const { track, layout } = world(name), zone = boardZones(track, layout), { turns } = layout.guide, C = track.center, T = track.tangent;

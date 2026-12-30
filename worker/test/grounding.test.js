@@ -135,7 +135,7 @@ describe("Track and trackside terrain grounding", () => {
     const physical = layout.signPlacements.length;
     expect(group.getObjectByName("Circuit marker supports").count).toBe(physical);
     expect(layout.signPlacements.filter((p) => p.meters)).toHaveLength(12);
-    expect(position.count).toBe(physical * 6 + 18 * mounts.length);
+    expect(position.count).toBe(physical * 6 + 18 * mounts.length + 24 * mounts.length); // three faces each, then the four folded edges of every tray
     const m = new THREE.Matrix4(), v = new THREE.Vector3();
     for (const [j, { turn, meters, post }] of mounts.entries()) {
       const { start, direction } = turns[turn - 1];
@@ -198,6 +198,18 @@ describe("Track and trackside terrain grounding", () => {
       }
       expect(leaning).toBeGreaterThan(400);
       expect(upright).toBeGreaterThan(20);
+    }
+
+    // The leaning mesh ends on a cable along the tips of the arms, not in the air
+    {
+      const fp = fence.geometry.attributes.position, tp = top.geometry.attributes.position, fh = fence.userData.perimDeform.localH, th = top.userData.perimDeform.localH;
+      const cable = []; for (let i = 0; i < tp.count; i++) if (th[i] > 3.69) cable.push([tp.getX(i), tp.getY(i), tp.getZ(i)]);
+      let edges = 0;
+      for (let i = 0; i < fp.count; i++) {
+        if (fh[i] < 3.715 || edges++ % 60) continue;
+        expect(Math.min(...cable.map((c) => Math.hypot(c[0] - fp.getX(i), c[1] - fp.getY(i), c[2] - fp.getZ(i))))).toBeLessThan(0.03);
+      }
+      expect(edges).toBeGreaterThan(200);
     }
 
     // A scrape lands on the board that stands before the rail, not on the hidden rail behind it

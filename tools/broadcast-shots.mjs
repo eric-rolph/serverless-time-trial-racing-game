@@ -164,10 +164,10 @@ async function side() {
       const out = [c[0] - road[0], 0, c[2] - road[2]], l = Math.hypot(out[0], out[2]) || 1;
       views.push([`side-board-back-${b ? 2 : 1}`, [c[0] + out[0] / l * 5, c[1] + .4, c[2] + out[2] / l * 5 + 2.5], c, 45]);
     }
-    // The back of a countdown board that stands on the fence: its last six corners
+    // The back of a countdown board that stands on the fence: its last six corners, or the six before the edges of all the trays
     const fenceSigns = named("Circuit signs")[0];
     if (fenceSigns?.userData.countdowns.length) {
-      const p = fenceSigns.geometry.attributes.position, q = fenceSigns.geometry.attributes.normal, b = p.count - 6;
+      const p = fenceSigns.geometry.attributes.position, q = fenceSigns.geometry.attributes.normal, b = p.count - 6 - (Math.abs(q.getY(p.count - 6)) > .5 ? 24 * fenceSigns.userData.countdowns.length : 0);
       const c = [0, 1, 2].map(k => (p.array[b * 3 + k] + p.array[(b + 4) * 3 + k]) / 2);
       views.push(["side-count-back", [c[0] + q.getX(b) * 9 + q.getZ(b) * 3, c[1] - .6, c[2] + q.getZ(b) * 9 - q.getX(b) * 3], c, 40]);
     }
