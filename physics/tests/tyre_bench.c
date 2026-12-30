@@ -32,7 +32,7 @@ typedef struct Force
 static const Rig kBase = { 3500.0f, 150.0f, 0, 0, 0, 90.0f, 90.0f, 0, 0, 0, 0, SIM_COMPOUND_MEDIUM };
 
 static FILE* g_golden;
-static int g_rows, g_moved;
+static int g_rows, g_moved, g_pair_bad;
 
 // One row: a name, eleven settings, four results. Against a golden file each
 // number may differ by 0.01 % of itself or by the last printed digit.
@@ -265,6 +265,35 @@ int main( int argc, char** argv )
 		put( "BC", r );
 	}
 
+	// B17 pairs: two causes at once through the grip rule (grip_combine.c). Columns: the first
+	// cause alone, the second alone, both together, and how far "both" stands above the floor.
+	// The side force of the base tyre at 6 degrees is scaled by "both" in the last check below.
+	{
+		GripTerms pairs[5][2];
+		for ( int i = 0; i < 5; i++ )
+			pairs[i][0] = pairs[i][1] = grip_terms_none();
+		pairs[0][0].loose_road = .035f, pairs[0][1].fine_tyre = .06f;	   // marbles in the cell, a dusty tyre
+		pairs[1][0].thermal_now = .20f, pairs[1][1].thermal_held = .08f;   // cold, and grained
+		pairs[2][0].thermal_now = .15f, pairs[2][1].thermal_held = .10f;   // hot, and blistered
+		pairs[3][0].wet = pairs[3][1].wet = 1;							   // a wet cell: dust, and laid rubber
+		pairs[3][0].fine_road = .10f, pairs[3][1].rubber = GRIP_RUBBER_MAX;
+		pairs[4][0].fine_road = 1, pairs[4][0].rubber = 0;				   // everything in the cell at its worst,
+		pairs[4][1].thermal_now = 1, pairs[4][1].pressure = .99f;		   // and everything in the tyre
+		for ( int i = 0; i < 5; i++ )
+		{
+			GripTerms both = pairs[i][0];
+			const GripTerms* second = &pairs[i][1];
+			both.fine_tyre = second->fine_tyre, both.thermal_now = b3MaxFloat( both.thermal_now, second->thermal_now );
+			both.thermal_held = second->thermal_held, both.pressure = second->pressure;
+			if ( second->rubber != 1 )
+				both.rubber = second->rubber;
+			float one = grip_combine( &pairs[i][0] ), two = grip_combine( second ), all = grip_combine( &both );
+			row( "B17", &kBase, one, two, all, all - GRIP_STATE_FLOOR );
+			g_pair_bad += !( all >= GRIP_STATE_FLOOR && all <= b3MinFloat( one, two ) + 1e-6f &&
+							 ( i == 4 || i == 3 || all == b3MinFloat( one, two ) ) );
+		}
+	}
+
 	// Limits of the plan. The first is the kernel's old reference: 3,500 N, warm, no sliding-speed loss.
 	float peak = 0, at = 0, fx, fy, trail, bad = 0;
 	for ( int i = 1; i < 400; i++ )
@@ -292,6 +321,8 @@ int main( int argc, char** argv )
 		bad += !( share > .60f && share < .75f );
 		fprintf( stderr, "locked wheel at %.0f km/h keeps %.3f of the peak\n", *kmh, share );
 	}
+	bad += g_pair_bad;
+	fprintf( stderr, "grip rule: %d of 5 pairs outside the rule\n", g_pair_bad );
 	if ( g_golden && fgetc( g_golden ) != EOF )
 		g_moved++, fprintf( stderr, "the golden file has more rows\n" );
 	fprintf( stderr, "%d rows, %d moved, %.0f outside a limit\n", g_rows, g_moved, bad );
