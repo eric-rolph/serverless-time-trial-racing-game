@@ -357,3 +357,37 @@ it("delays only the optional contact request and preserves the bank cancellation
     expect(fetch).toHaveBeenCalledWith(url,{signal});
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("refills a bounded edge pool and prepares at most one silent rebound for each rear corner",()=>{
+  const {a,d,sources}=tapRig(), pending=[];
+  a.audible=true;
+  a.ctx.createOscillator=vi.fn(()=>({connect:node=>node,disconnect:vi.fn(),start:vi.fn()}));
+  d.prepareRoad("/surfaces/edge.mp3");
+  const pool=a.channels.road._roadVoices[49];
+  pool.splice(0,4);
+  d.wheels[2].carried=d.wheels[3].carried=1;
+  vi.stubGlobal("scheduler",{postTask:fn=>{pending.push(fn);return Promise.resolve();}});
+  try {
+    for(let i=0;i<4;i++){
+      d.refillRoad(); d.refillRoad();
+      expect(pending.length).toBe(1);
+      pending.shift()();
+      expect(pool.length).toBe(i+1);
+    }
+    d.refillRoad();
+    expect(pending.length).toBe(0);
+    expect(sources).toHaveLength(8);
+    expect(a.ctx.createOscillator).toHaveBeenCalledTimes(2);
+    const rear=d.wheels[2].knock;
+    expect(rear.envelope.dest).toBe(a.roadStereo[0]);
+    expect(rear.source.start).not.toHaveBeenCalled();
+    pool.pop();
+    d.refillRoad();
+    d.clear();
+    expect(rear.source.disconnect).toHaveBeenCalledOnce();
+    a.ctx.state="closed";
+    pending.shift()();
+    expect(pool).toHaveLength(3);
+    expect(d.wheels[3].knock).toBeNull();
+  } finally {vi.unstubAllGlobals();}
+});

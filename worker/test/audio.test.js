@@ -4374,3 +4374,20 @@ describe("gear changes as they are heard", () => {
     expect(h.every((e) => e.up === 0)).toBe(true);
   });
 });
+
+it("gives a prepared gravel rebound the same pitch sweep, lifetime and disposal as a fresh knock",()=>{
+  const source=node(), envelope=node(), dest=node();
+  source.start=vi.fn();source.stop=vi.fn();source.connect=vi.fn();
+  source.disconnect=vi.fn();envelope.disconnect=vi.fn();
+  const make=vi.spyOn(sound.ctx,"createOscillator");
+  sound.knock(240,.2,.048,dest,{source,envelope});
+  expect(make).not.toHaveBeenCalled();
+  expect(source.connect).not.toHaveBeenCalled();
+  expect(source.start).toHaveBeenCalledWith(sound.ctx.currentTime);
+  expect(source.stop.mock.calls[0][0]).toBeCloseTo(sound.ctx.currentTime+.052,5);
+  expect(source.frequency.value).toBeCloseTo(.43*240,5);
+  expect(envelope.gain.value).toBeCloseTo(.0001,6);
+  source.onended();
+  expect(source.disconnect).toHaveBeenCalledOnce();
+  expect(envelope.disconnect).toHaveBeenCalledOnce();
+});

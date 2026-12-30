@@ -477,7 +477,7 @@ function parameter(params,name) {
 
 function setParam(params, name, value, now, time = 0.02, tol = 0.005) {
   const p = parameter(params,name);
-  if (p) target(p, value, now, time, tol);
+  if (p && p._about?.at !== value) target(p, value, now, time, tol);
 }
 
 /**
@@ -496,20 +496,21 @@ class Branch {
   }
 }
 
-function transient(ctx, source, destination, t, level, duration, offset = 0, extraNode = null) {
+function transient(ctx, source, destination, t, level, duration, offset = 0, extraNode = null, prepared = null) {
   const peak = clamp(finite(level, 0), 0, 2);
   if (!(peak > 0.0002)) {
+    if (prepared) { source.disconnect(); prepared.disconnect(); }
     extraNode?.disconnect();
     return;
   }
   const start = Math.max(0, finite(t, ctx.currentTime));
   const dur = clamp(finite(duration, 0.05), 0.012, 2);
   const attack = Math.min(0.002, dur * 0.3);
-  const envelope = gain(ctx);
+  const envelope = prepared ?? gain(ctx);
   setParamAt(envelope.gain, 0, start, 0, 2);
   rampLin(envelope.gain, peak, start + attack, 0.0002, 2);
   rampExp(envelope.gain, 0.0001, start + dur, 0.0001, 2);
-  source.connect(envelope).connect(destination);
+  if (!prepared) source.connect(envelope).connect(destination);
   if (offset > 0) source.start(start, offset);
   else source.start(start);
   source.stop(start + dur + 0.004);
@@ -3840,16 +3841,16 @@ export class EngineAudio {
 
   // The exhaust and transmission also excite the body with a brief,
   // pitched impulse. A downward sweep keeps the hit distinct from a beep.
-  knock(hz, amp, seconds, destination) {
+  knock(hz, amp, seconds, destination, prepared) {
     const ctx = this.ctx;
-    const source = ctx.createOscillator();
+    const source = prepared?.source ?? ctx.createOscillator();
     const t = ctx.currentTime;
     const nyq = nyquistCap(ctx);
     const f0 = clamp(finite(hz, 120), 20, nyq);
     const dur = clamp(finite(seconds, 0.08), 0.012, 1);
     setParamAt(source.frequency, f0, t, 20, nyq);
     rampExp(source.frequency, clamp(0.43 * f0, 20, nyq), t + dur, 20, nyq);
-    transient(ctx, source, destination, t, amp, dur);
+    transient(ctx, source, destination, t, amp, dur, 0, null, prepared?.envelope);
   }
 
   _nextOffset() {
@@ -5230,22 +5231,29 @@ export class EngineAudio {
       if (this.wallRefl.wallBodyFreq) {
         target(this.wallRefl.wallBodyFreq, clampHz((1280 + 1450 * rev) * (proxTop > 0.05 ? proxTopDop : 1), 600, 3800, nyq), t, 0.035);
       }
-      const taps = this.wallRefl.taps;
-      for (let i = 0; i < taps.length; i++) {
-        const tap = taps[i];
-        const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
-        const topProx = proxTop * wallGainScale;
-        const lvl = tap.baseLevel * (1 + 0.35 * sideProx + 0.25 * topProx);
-        target(tap.gain, lvl, t, 0.04);
-      }
-      const slapTaps = this.wallRefl.slapTaps;
-      if (slapTaps) {
-        for (let i = 0; i < slapTaps.length; i++) {
-          const tap = slapTaps[i];
+      // Once all six returns have their open-track targets, a change
+      // of camera alone leaves those levels unchanged. On first approach
+      // or departure send the new gains in the same frame.
+      const clear = !wallGainScale || !(proxL || proxR || proxTop);
+      if (!clear || !this.wallRefl.clear) {
+        this.wallRefl.clear = clear;
+        const taps = this.wallRefl.taps;
+        for (let i = 0; i < taps.length; i++) {
+          const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const prox = clamp(sideProx + 0.55 * topProx);
-          target(tap.gain, this._profile ? 0 : tap.maxLevel * prox, t, 0.04);
+          const lvl = tap.baseLevel * (1 + 0.35 * sideProx + 0.25 * topProx);
+          target(tap.gain, lvl, t, 0.04);
+        }
+        const slapTaps = this.wallRefl.slapTaps;
+        if (slapTaps) {
+          for (let i = 0; i < slapTaps.length; i++) {
+            const tap = slapTaps[i];
+            const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
+            const topProx = proxTop * wallGainScale;
+            const prox = clamp(sideProx + 0.55 * topProx);
+            target(tap.gain, this._profile ? 0 : tap.maxLevel * prox, t, 0.04);
+          }
         }
       }
     }
@@ -5625,8 +5633,8 @@ export class EngineAudio {
     // upper partials can mask the front contact. The paddle still cuts through.
     const bite = Math.max(cornerBite[0], cornerBite[1], cornerBite[2], cornerBite[3]);
     target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite) * (1-.89*shock), t, .038);
-    const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
-    const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
+    const understeerBias = roadVoices && fade(frontPeak - rearPeak, 0.08, 0.45);
+    const oversteerBias = roadVoices && fade(rearPeak - frontPeak, 0.08, 0.45);
     let maxComp = 0;
     let maxPosDComp = 0;
     for (let corner = 0; corner < 4; corner++) {
@@ -5776,8 +5784,10 @@ export class EngineAudio {
       setParam(ep, "recover", recoverVal, t, 0.020);
       if (Number.isFinite(extras?.manifold)) setParam(ep, "manifold", clamp(extras.manifold, 0, 1), t, 0.015);
       if (Number.isFinite(extras?.vent)) setParam(ep, "vent", clamp(extras.vent, 0, 1), t, 0.012);
-      setParam(ep, "camMode", cockpit ? 2 : tcam ? 1 : bumper ? 3 : tv ? 4 : 0, t, 0.030);
-      setParam(ep, "tvRecede", 0.5 * tvRecede, t, 0.025);
+      if (!this._voice) {
+        setParam(ep, "camMode", cockpit ? 2 : tcam ? 1 : bumper ? 3 : tv ? 4 : 0, t, 0.030);
+        setParam(ep, "tvRecede", 0.5 * tvRecede, t, 0.025);
+      }
     }
     this._prevOpening = opening;
 

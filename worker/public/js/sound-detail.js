@@ -253,11 +253,43 @@ export class Detail {
     const spare = pools[highpass] ??= [];
     while (spare.length < 4) spare.push(new FieldVoice(ctx,road,null,{highpass}));
   }
+  // The first four edge takes can all fire on entry. Replenish the
+  // unstarted slots before later stones, without delaying real contacts.
+  // Later hits are still synchronous if the browser has no idle time.
+  refillRoad() {
+    const a = this.a, ctx = a.ctx, road = a.channels.road;
+    const spare = road._roadVoices?.[49];
+    if (!(spare?.length < 4) && (this.wheels[2].carried <= .045 || this.wheels[2].knock) &&
+        (this.wheels[3].carried <= .045 || this.wheels[3].knock)) return;
+    if (this.filling || ctx.startRendering || !globalThis.scheduler?.postTask ||
+        globalThis.navigator?.connection?.saveData) return;
+    this.filling = true;
+    scheduler.postTask(()=>{
+      this.filling = false;
+      if (a.ctx !== ctx || a.channels?.road !== road || !a.audible || a.quality >= 2 || ctx.state === "closed") return;
+      if (spare?.length < 4) spare.push(new FieldVoice(ctx,road,null,{highpass:49}));
+      for (let c=2;c<4;c++) {
+        const w = this.wheels[c];
+        if (w.carried > .045 && !w.knock && ctx.createOscillator) {
+          const source = ctx.createOscillator(), envelope = ctx.createGain();
+          envelope.gain.value = 0;
+          const dest = a.roadStereo[c%2];
+          source.connect(envelope).connect(dest);
+          w.knock = {source,envelope,dest};
+        }
+      }
+    },{priority:"background"}).catch(()=>{this.filling=false;});
+  }
   clear() {
     const t = this.a.ctx.currentTime;
     for (const w of this.wheels) {
       w.road?.quiet(t);
       w.tyre?.quiet(t);
+      if (w.knock) {
+        w.knock.source.disconnect();
+        w.knock.envelope.disconnect();
+        w.knock = null;
+      }
       w.clump = w.ripple = w.phase = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
@@ -377,7 +409,10 @@ export class Detail {
       // Larger stones bounce off the floor once more after the wheel
       // reaches tarmac. Offset the two sides and leave gaps in the shower.
       if (u > .55 && c>=2) {
-        a.knock(187+89*u, gain*.63, .048, dest);
+        if (w.knock?.dest === dest) {
+          a.knock(187+89*u, gain*.63, .048, dest, w.knock);
+          w.knock = null;
+        } else a.knock(187+89*u, gain*.63, .048, dest);
         tap(a, w.road, 2, dest, t, 710+420*u, gain*1.25, .021, 3, (.036+.041*u)/rate);
       }
       tap(a, w.road, 0, dest, t, 1620 + 3050*u, gain, .012 + .009*u, 2.3);
@@ -556,6 +591,8 @@ export class Detail {
       }
       w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
+    if (!light && (a.channels.road?._roadVoices || this.wheels[2].carried > .045 || this.wheels[3].carried > .045))
+      this.refillRoad();
     this.field.finish(t);
   }
 }
