@@ -3527,6 +3527,9 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   }
 
   holder.add(tireMesh, alloyMesh, spokesMesh, spokeBlurMesh);
+  // rival-wheels.js draws the wheels of the whole field together and reads this
+  if (isRival) holder.userData.fleetWheel = { tire: tireMesh, alloy: alloyMesh, spokes: spokesMesh, blur: spokeBlurMesh,
+    state: { rear: () => rearStance, wet: () => isWetCompound, spinBlur, shutter, spinFast, tireTemp, tireDirt, tireMarbles, flatSpot, sidewallAccent, brakeHeat, brakeShare, spokeVis, blurAlpha } };
   if (clipMesh) holder.add(clipMesh);
   if (rimStripeMesh) holder.add(rimStripeMesh);
   holder.userData.setRimAccent = (hex) => {
@@ -8215,7 +8218,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           if (!ch || ch === group || ch.isLight || ch.isSprite || _mirrorTaggedRoots.has(ch)) continue;
           const ud = ch.userData;
           if (!ud || ud.updateSurface || ud.updateAmbience || ud.skipReflection) continue;
-          if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar) {
+          if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar || ud.carParts) {
             _mirrorTaggedRoots.add(ch);
             ch.traverse((obj) => {
               if (obj.userData?.skipReflection || obj.isSprite) return;
