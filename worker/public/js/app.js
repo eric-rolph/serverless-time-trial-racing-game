@@ -100,7 +100,7 @@ import { moodFor } from "./track-moods.js";
 import { graphicsControls } from "./graphics.js";
 import { firstLevel, handheld } from "./graphics-levels.js";
 import { cardOf, keepWay, pictureArrives, plainer, MOST_TEXTURES, refused, texturesOf, wayFor } from "./picture-check.js";
-import { PostProcessPipeline } from "./postprocess.js";
+import { PostProcessPipeline, tvBlur } from "./postprocess.js";
 import { RaceEffects } from "./effects.js";
 import { CrowdLife } from "./crowd-life.js";
 import {
@@ -8448,6 +8448,8 @@ const _ffbHints = {
   wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelContact,
 };
 const _tvTel = { speed: 0, brake: 0, lonG: 0, steer: 0 };
+/** Shutter of the television cameras: 1 = 1/100 s, on a floodlit night. Daylight takes 1/250 s: the background streaks, the car stays sharp. */
+const tvShutter = () => cameraMode === "tv" ? 0.4 + 0.6 * lighting.darkness : 1;
 const _heatPlume0 = new THREE.Vector4();
 const _heatPlume1 = new THREE.Vector4();
 const _heatWorld = new THREE.Vector3();
@@ -8515,7 +8517,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
 };
 const _audioExtras = {
@@ -10566,7 +10568,9 @@ function drawRaceReplayFrame(now, dtMs) {
     _postFxParams.exposure = exposure;
     _postFxParams.capture = false;
     _postFxParams.focusDistance = camera.position.distanceTo(focusObj.position);
-    _postFxParams.aperture = tvAp;
+    _postFxParams.aperture = Math.min(tvAp, tvBlur(camera.fov, _postFxParams.focusDistance));
+    _postFxParams.shutter = tvShutter();
+    _postFxParams.panning = cameraMode === "tv" && lighting.darkness < 0.5;
     _postFxParams.telephotoChroma = tvCh;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -12343,15 +12347,17 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.exposure = exposure;
     _postFxParams.capture = photo.capturing;
     _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(focusTargetObj.position);
-    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? tvDofAp : 0;
+    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? Math.min(tvDofAp, tvBlur(camera.fov, _postFxParams.focusDistance)) : 0;
     _postFxParams.telephotoChroma = tvTeleChroma;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
     const inChase = started && !photo.active && cameraMode === "chase";
-    _postFxParams.shutter = inChase ? chaseAmount : 1;
-    _postFxParams.speedNorm = (!started || curr.speed < 1.0)
+    _postFxParams.shutter = inChase ? chaseAmount : started && !photo.active ? tvShutter() : 1;
+    _postFxParams.panning = started && !photo.active && cameraMode === "tv" && lighting.darkness < 0.5;
+    const filmed = started && !photo.active && cameraMode === "tv" ? _tvTel.speed : curr.speed; // the camera pans with a rival while the own car stands
+    _postFxParams.speedNorm = (!started || filmed < 1.0)
       ? 0
-      : Math.min(1.15, curr.speed / 82 + (inChase ? 0 : (drsActive ? 0.08 : 0) + draftLevelNow * 0.10));
+      : Math.min(1.15, filmed / 82 + (inChase ? 0 : (drsActive ? 0.08 : 0) + draftLevelNow * 0.10));
     _postFxParams.wetness = lighting.wetness;
     _postFxParams.timeSec = timeSec;
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);

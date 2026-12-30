@@ -1077,7 +1077,8 @@ void main() {
     vec3 off = world.xyz - uCarAt[i];
     if (dot(off, off) > 13.0) continue;
     vec3 on = (uCarInv[i] * world).xyz;
-    if (abs(on.x) < 1.2 && abs(on.z) < 3.4 && on.y < 1.25 && on.y > 0.035 + dot(uCarRoad[i], vec3(1.0, on.xz))) was = uCarWas[i] * world;
+    // Before the wing and behind the tail the road may rise above the plane under the wheels: it must not pass for the car
+    if (abs(on.x) < 1.2 && on.z > -2.4 && on.z < 2.5 && on.y < 1.25 && on.y > 0.035 + 0.012 * max(abs(on.z) - 1.3, 0.0) + dot(uCarRoad[i], vec3(1.0, on.xz))) was = uCarWas[i] * world;
   }
   vec4 before = uPrevViewProj * was;
   vec2 way = before.w > 0.05 ? (uv - (before.xy / before.w * 0.5 + 0.5)) * vec2(size) * 0.5 * uShutter.x : vec2(0.0);
@@ -2321,6 +2322,16 @@ function probeHalfFloatSupport(renderer) {
 const TILES = 60; // across the picture, for the reach of the motion blur
 const _carAt = new THREE.Vector3(), _carWas = new THREE.Vector3();
 
+/**
+ * The blur of a television lens at f/5.6 behind a sharp car, as the `aperture` of render(). Its size is that of the
+ * opening seen against the picture's width at the car. The camera places stand about four times as near as real ones,
+ * so the lens is taken to be four times as long. fov: degrees, upright; distance: metres to the car.
+ */
+export function tvBlur(fov, distance) {
+  const slope = Math.tan(fov * Math.PI / 360);
+  return Math.min(6, 1.6 / (Math.max(distance, 2) * slope * slope));
+}
+
 export class PostProcessPipeline {
   constructor(renderer, scene, camera) {
     this.renderer = renderer;
@@ -3152,6 +3163,7 @@ export class PostProcessPipeline {
     bloomThreshold = 1.05,
     speedNorm = 0,
     shutter = 1,
+    panning = false, // a camera beside the road follows the car: its background runs past at any speed
     wetness = 0,
     cockpit,
     timeSec = 0,
@@ -3253,7 +3265,7 @@ export class PostProcessPipeline {
         this._prevViewProj.copy(this._currViewProj);
       }
       const shutterScale = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
-        ? THREE.MathUtils.clamp(0.008333 / Math.max(dtSec, 0.002), 0.45, 3.2)
+        ? THREE.MathUtils.clamp(0.008333 / Math.max(dtSec, 0.002), panning ? 0.1 : 0.45, 3.2) // a slow picture does not open a real shutter for longer
         : 1.0;
 
       // Read live sun direction/glow safely from scene sky dome or shared WORLD_ATMO
@@ -3319,7 +3331,7 @@ export class PostProcessPipeline {
         : 0.0;
       const effMistDensity = Number.isFinite(mistDensity)
         ? Math.max(0, Math.min(1.5, mistDensity))
-        : THREE.MathUtils.clamp(0.05 + hazeBoost * 0.62 + wetness * 0.44 + lowSunFactor * 0.24, 0.0, 1.25);
+        : THREE.MathUtils.clamp(0.05 + hazeBoost * 0.62 + wetness * 0.12 + lowSunFactor * 0.24, 0.0, 1.25);
       const volCompositeGate = Math.max(
         shaftStrength,
         offAxisStrength * 0.75,
@@ -3612,7 +3624,7 @@ export class PostProcessPipeline {
       cU.uLens.value.set(focusDistance, aperture);
       if (!this._lensWarmed || aperture > 0.01) this._blurLens(aperture, activeQTier);
       this._followCars(resetMotion, cockpitFlag);
-      const open = resetMotion ? 0 : shutter * shutterScale * THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85);
+      const open = resetMotion ? 0 : shutter * shutterScale * (panning ? 1 : THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85));
       cU.uMotionOn.value = open > 0.001 ? 1 : 0;
       if (!this._smearWarmed || open > 0.001) this._smearMotion(open, activeQTier);
       this._runFullscreenPass(composite, prevTarget);
