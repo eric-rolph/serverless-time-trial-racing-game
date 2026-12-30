@@ -10,7 +10,7 @@ import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
-import { createAnatomicalDriverRig, thighSag } from "./driver-rig.js";
+import { createAnatomicalDriverRig, FOREARM_LEN, HUMERUS_LEN, thighSag } from "./driver-rig.js";
 import { dressGloveMaterial } from "./cockpit-glove.js";
 import { buildCockpitWheel, WHEEL_GRIP } from "./cockpit-wheel.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
@@ -3133,6 +3133,8 @@ vec2 apexRaceDirt(vec3 p, float px) {
 }
 `;
 
+// Where the sleeve ends on the arm, m from the shoulder, as driver-rig.js builds it
+const SLEEVE_END = HUMERUS_LEN + 0.84 * FOREARM_LEN, glsl = (v) => v.toFixed(4);
 const SLEEVE_FOLD = `
 varying vec3 vSleeveP;
 uniform vec3 uSleeveBend;
@@ -3153,10 +3155,14 @@ float apexSleeveFold(vec3 p) {
   vec2 around = p.xy / max(length(p.xy), 1e-4);
   float inside = dot(around, crook), side = crook.x * around.y - crook.y * around.x;
   float slack = 0.5 + 0.5 * cos(p.z * 118.0 + 2.3 * side + 1.4 * inside + 1.5 * sin(p.z * 37.0 + 2.1 * side));
-  float reach = smoothstep(0.02, 0.10, p.z) * (1.0 - smoothstep(0.50, 0.53, p.z));
-  float h = slack * slack * reach * (0.45 + 0.55 * smoothstep(-0.7, 0.8, inside + 0.5 * side)) * (0.5 + 0.5 * min(bend, 1.2)) * 0.0021;
-  float up = 0.543 - p.z; // way up from the edge of the glove
-  h += smoothstep(0.0, 0.005, up) * exp(-max(up, 0.0) / 0.024) * (0.5 + 0.5 * cos(up * 430.0 + 1.3 * around.x + 0.8 * around.y)) * 0.0022;
+  float reach = smoothstep(0.02, 0.10, p.z) * (1.0 - smoothstep(${glsl(SLEEVE_END - 0.03)}, ${glsl(SLEEVE_END - 0.003)}, p.z));
+  float h = slack * slack * reach * (0.45 + 0.55 * smoothstep(-0.7, 0.8, inside + 0.5 * side)) * (0.5 + 0.5 * min(bend, 1.2)) * 0.0030;
+  // Along the forearm the thin cloth winds a little, as a sleeve does on a turned arm: long slanting folds of uneven depth
+  float wind = p.z * 74.0 + 2.0 * atan(around.y, around.x) + 1.3 * sin(p.z * 23.0);
+  float ridge = 0.5 + 0.5 * cos(wind);
+  h += ridge * ridge * ridge * smoothstep(${glsl(HUMERUS_LEN + 0.03)}, ${glsl(HUMERUS_LEN + 0.10)}, p.z) * (1.0 - smoothstep(${glsl(SLEEVE_END - 0.055)}, ${glsl(SLEEVE_END - 0.01)}, p.z)) * (0.55 + 0.45 * sin(p.z * 31.0 + 4.0 * around.x)) * 0.0024;
+  float up = ${glsl(SLEEVE_END)} - p.z; // way up from the edge of the cuff
+  h += smoothstep(0.0, 0.004, up) * exp(-max(up, 0.0) / 0.030) * (0.5 + 0.5 * cos(up * 400.0 + 1.9 * around.x + 1.1 * around.y + 1.2 * sin(up * 90.0))) * 0.0032;
   return h + apexElbowFold(p);
 }
 `;
@@ -12382,13 +12388,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v4";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v5";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
           shader.vertexShader = (SLEEVE_FOLD + shader.vertexShader)
             .replace("#include <begin_vertex>", `#include <begin_vertex>
               vSleeveP = position;
-              transformed += normalize(vec3(position.xy, 1e-4)) * (apexElbowFold(position) - 0.0008 * min(1.0, length(uSleeveBend.xy)));`);
+              transformed += normalize(vec3(position.xy, 1e-4)) * (apexSleeveFold(position) - 0.0008 * min(1.0, length(uSleeveBend.xy)));`);
           shader.uniforms.uSuitAccent = sleeveAccentUniform;
           shader.uniforms.uShiftGlowCol = shiftGlowCol;
           shader.uniforms.uCockpitNightFill = cockpitNightFill;
@@ -12401,6 +12407,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 {
                   // The folds are finer than the mesh: lean the normal by the slope of the cloth.
                   float slH = apexSleeveFold(vSleeveP);
+                  // The knit itself, where the picture is close enough to hold it: wales 1.1 mm wide
+                  float slWale = atan(vSleeveP.y, vSleeveP.x) * 36.0, slCourse = vSleeveP.z * 700.0;
+                  slH += cos(6.2832 * slWale) * (0.65 + 0.35 * cos(6.2832 * slCourse)) * 0.00005 * (1.0 - smoothstep(0.12, 0.38, fwidth(slWale) + fwidth(slCourse)));
                   vec3 slSx = dFdx(-vViewPosition), slSy = dFdy(-vViewPosition);
                   vec3 slR1 = cross(slSy, normal), slR2 = cross(normal, slSx);
                   float slDet = dot(slSx, slR1) * faceDirection;
@@ -12564,9 +12573,28 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       lipAo.addColorStop(1, "rgba(8,10,16,0)");
       ctx.fillStyle = lipAo;
       ctx.fillRect(0, 75, 512, 11);
-      for (let k = 0; k < 16000; k++) {
-        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.16)" : "rgba(255,255,255,.050)";
-        ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
+      // Stretch panel round the elbow: a darker rib knit between two flat seams
+      ctx.fillStyle = "rgba(10,4,4,0.16)";
+      ctx.fillRect(0, 222, 512, 62);
+      for (let ry = 224; ry < 284; ry += 3) {
+        ctx.fillStyle = "rgba(0,0,0,0.10)";
+        ctx.fillRect(0, ry, 512, 1);
+      }
+      for (const sy of [220, 285]) {
+        ctx.fillStyle = "rgba(20,8,8,0.42)";
+        ctx.fillRect(0, sy, 512, 1.5);
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = "rgba(255,225,220,0.22)";
+        ctx.beginPath(); ctx.moveTo(0, sy - 2.5); ctx.lineTo(512, sy - 2.5); ctx.moveTo(0, sy + 4); ctx.lineTo(512, sy + 4); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // Soft uneven wear instead of specks, which read as scratches
+      for (let k = 0; k < 90; k++) {
+        const wx = rng() * 512, wy = rng() * 512, wr = 14 + rng() * 34, wg = ctx.createRadialGradient(wx, wy, 0, wx, wy, wr);
+        wg.addColorStop(0, rng() > 0.5 ? "rgba(0,0,0,.07)" : "rgba(255,235,230,.05)");
+        wg.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = wg;
+        ctx.fillRect(wx - wr, wy - wr, 2 * wr, 2 * wr);
       }
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -12612,7 +12640,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       ctx.fillText("APEX", 0, 0);
       ctx.restore();
       for (let k = 0; k < 12000; k++) {
-        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.15)" : "rgba(255,255,255,.045)";
+        ctx.fillStyle = rng() > 0.5 ? "rgba(0,0,0,.05)" : "rgba(255,255,255,.03)";
         ctx.fillRect(rng() * 512, rng() * 512, 1, 2);
       }
       const tex = new THREE.CanvasTexture(cv);
