@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
-import { buildCar } from "../public/js/car.js";
+import { buildCar, evenVertexNormals } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
 import { LIVERY_ZONES, PLATE_LIFT, TEAM_LIVERIES } from "../public/js/liveries.js";
@@ -140,6 +140,75 @@ describe("the cars of the teams", () => {
       expect(beside, lod).toBe(0);
       expect(behind, lod).toBeGreaterThan(20);
     }
+  });
+
+  it("lets the spine of the engine cover fall in one line from the intake to the tail", () => {
+    const scene = body.ar01Body.scene, p = new Vector3();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) {
+      const node = scene.getObjectByName(lod + "_scarlet"), src = node.geometry.attributes.position;
+      // The crest as in COVER of ar01_hero.py and BASE.fin of car-shape.js. It used to stay at 0.65 until the rear axle and end in an upright edge.
+      const want = [[-0.55, 0.785], [-0.70, 0.725], [-0.85, 0.650], [-1.00, 0.566], [-1.15, 0.482]], crest = want.map(() => 0);
+      for (let i = 0; i < src.count; i++) {
+        p.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+        if (Math.abs(p.x) > 0.03) continue;
+        want.forEach(([z], k) => { if (Math.abs(p.z - z) < 0.04) crest[k] = Math.max(crest[k], p.y); });
+      }
+      want.forEach(([z, y], k) => {
+        expect(Math.abs(crest[k] - y), `${lod} ${z}`).toBeLessThan(0.035);
+        if (k) expect(crest[k], `${lod} ${z}`).toBeLessThan(crest[k - 1] - 0.04);
+      });
+    }
+  });
+
+  it("stands the head surround beside the helmet up to the visor, and keeps it low at the arms", () => {
+    const scene = body.ar01Body.scene, p = new Vector3();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) {
+      const node = scene.getObjectByName(lod + "_lining"), src = node.geometry.attributes.position;
+      let beside = 0, behind = 0, arms = 0;
+      for (let i = 0; i < src.count; i++) {
+        p.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+        const a = Math.abs(p.x);
+        if (a > 0.15 && a < 0.27 && p.z > -0.26 && p.z < -0.14) beside = Math.max(beside, p.y);
+        if (a < 0.10 && p.z > -0.39 && p.z < -0.30) behind = Math.max(behind, p.y);
+        if (a > 0.20 && a < 0.30 && p.z > 0.225 && p.z < 0.26 && p.y > 0.3) arms = Math.max(arms, p.y);
+      }
+      // The helmet is 0.25 tall round y = 0.55. The legs of the halo stand outside the surround, and the eyes look over its low end at the mirrors.
+      expect(beside, lod).toBeGreaterThan(0.57);
+      expect(beside, lod).toBeLessThan(0.61);
+      expect(behind, lod).toBeGreaterThan(0.59);
+      expect(behind, lod).toBeLessThan(0.63);
+      expect(arms, lod).toBeLessThan(0.43);
+    }
+  });
+
+  it("gives a round skin the same normals however it is cut into triangles", () => {
+    // A patch of a ball of 0.4 m with rows that grow wider, as the rings of a loft do. The true normal is the radius.
+    const rows = 9, cols = 9, at = [], index = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const up = 0.5 + 0.012 * r ** 1.8, round = 0.03 * c + 0.004 * c * c;
+      at.push(0.4 * Math.sin(up) * Math.cos(round), 0.4 * Math.cos(up), 0.4 * Math.sin(up) * Math.sin(round));
+    }
+    for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c;
+      index.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1);
+    }
+    const lean = (geo) => {
+      const n = geo.attributes.normal;
+      let worst = 0;
+      for (let r = 1; r < rows - 1; r++) for (let c = 1; c < cols - 1; c++) {
+        const i = r * cols + c, dot = Math.abs(n.getX(i) * at[i * 3] + n.getY(i) * at[i * 3 + 1] + n.getZ(i) * at[i * 3 + 2]) / 0.4;
+        worst = Math.max(worst, Math.acos(Math.min(1, dot)) * 180 / Math.PI);
+      }
+      return worst;
+    };
+    const patch = new BufferGeometry();
+    patch.setAttribute("position", new Float32BufferAttribute(at, 3));
+    patch.setIndex(index);
+    patch.computeVertexNormals();
+    expect(lean(patch)).toBeGreaterThan(0.3); // by area: towards the larger triangles
+    expect(lean(evenVertexNormals(patch))).toBeLessThan(0.02);
   });
 
   it("keeps the carbon keel behind both painted cheeks ahead of the intakes", () => {

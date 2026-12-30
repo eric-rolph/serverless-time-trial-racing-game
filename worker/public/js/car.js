@@ -6062,18 +6062,40 @@ function computeCreaseSplitNormals(geo, creaseDeg = 38) {
     }
   }
 
-  if (!needsSplit) {
-    geo.computeVertexNormals();
-    return geo;
-  }
+  if (!needsSplit) return evenVertexNormals(geo);
 
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.Float32BufferAttribute(outPos, 3));
   if (outUv) out.setAttribute("uv", new THREE.Float32BufferAttribute(outUv, 2));
   out.setIndex(new THREE.BufferAttribute(nextVert < 65536 ? new Uint16Array(outIdx) : outIdx, 1));
-  out.computeVertexNormals();
   geo.dispose();
-  return out;
+  return evenVertexNormals(out);
+}
+
+/**
+ * Normals of a smooth skin that do not depend on how it was cut into triangles. Every corner counts with the cross product
+ * of its two edges over their squared lengths (Max 1999), which is exact on a sphere. Weighting by area, as
+ * computeVertexNormals() does, leans each normal towards the larger triangles: on long panels the lacquer then mirrors
+ * the horizon as a wavy line.
+ */
+export function evenVertexNormals(geo) {
+  const p = geo.attributes.position.array, index = geo.index.array, sum = new Float64Array(p.length);
+  for (let t = 0; t < index.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = index[t + k] * 3, a = index[t + (k + 1) % 3] * 3, b = index[t + (k + 2) % 3] * 3;
+      const ax = p[a] - p[i], ay = p[a + 1] - p[i + 1], az = p[a + 2] - p[i + 2], bx = p[b] - p[i], by = p[b + 1] - p[i + 1], bz = p[b + 2] - p[i + 2];
+      const scale = (ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz);
+      if (scale < 1e-20) continue;
+      sum[i] += (ay * bz - az * by) / scale; sum[i + 1] += (az * bx - ax * bz) / scale; sum[i + 2] += (ax * by - ay * bx) / scale;
+    }
+  }
+  const normal = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i += 3) {
+    const l = Math.hypot(sum[i], sum[i + 1], sum[i + 2]) || 1;
+    normal[i] = sum[i] / l; normal[i + 1] = sum[i + 1] / l; normal[i + 2] = sum[i + 2] / l;
+  }
+  geo.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+  return geo;
 }
 
 /**
@@ -7241,7 +7263,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   };
 
   // Hero clearcoat metallic livery paint (object-space Top + Dual-Strip Side projection)
-  const PAINT_SATIN = 0.12, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
+  const PAINT_DRY = 0.06, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
   const paintSolid = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyAutomotivePaintShader(new THREE.MeshPhysicalMaterial({
         color: colorHex === SCARLET ? 0xa4060b : colorHex,
@@ -7249,12 +7271,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        // A satin lacquer, as on today's cars. A mirror shows every corner of the mesh as a kink in the reflected horizon.
-        clearcoatRoughness: PAINT_SATIN,
+        // Glossy, but short of a mirror: clouds and grandstands stay readable in it, and the rows of the stands do not turn into
+        // hard lines on the flat sides. At 0.12 the mirrored sky lay on the paint like haze.
+        clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms)
     : stdMat(colorHex, { metalness: 0.48, roughness: 0.26 });
-  paintSolid.userData.dryCcRough = PAINT_SATIN;
+  paintSolid.userData.dryCcRough = PAINT_DRY;
   paintSolid.userData.wetCcRough = PAINT_WET;
 
   // Both flaps of the rear wing turn as one about this line (ar01_hero.py: RW_HINGE).
@@ -7267,11 +7290,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        clearcoatRoughness: PAINT_SATIN,
+        clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms, new THREE.Vector3(0, DRS_HINGE_Y, DRS_HINGE_Z))
     : paintSolid;
-  drsFlapPaintSolid.userData.dryCcRough = PAINT_SATIN;
+  drsFlapPaintSolid.userData.dryCcRough = PAINT_DRY;
   drsFlapPaintSolid.userData.wetCcRough = PAINT_WET;
 
   // Shared car-instance uniforms: rear taillight bounce + cockpit-only night/wet OLED & shift-LED bounce fill
