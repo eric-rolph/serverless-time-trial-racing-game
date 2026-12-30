@@ -430,6 +430,7 @@ Throwaway code in a copy of the kernel outside the repository, same compiler fla
 | The same three as version 3 with live controls | | +0.4 %, +1.9 %, +0.7 % (one pass) |
 
 - The passes differ from each other by as much as the kernels do: the gate costs nothing that this method can see, and its limit of 2 % is as fine as the method gets. A run that had to settle less than 1 % would need many more repeats.
+- **After the repair** (kernel e6f79146 against d26622ba, same method, PC reserved, two passes): dry −1.4 % and +1.0 %, wet −2.1 % and +0.8 %, kerbs −2.3 % and +2.1 %; as version 3 with live controls, one pass: +1.0 %, +1.2 %, +0.6 %. Same end states. The two passes lie 2 to 4 points apart on the same pair of kernels, so this day's noise is larger than the 2 % limit and the kerb figure of +2.1 % in one pass says nothing against the −2.3 % in the other. The repair moved one comparison in front of four additions; nothing in it can cost time on an old track.
 - **Kerbs and water are cheap today**: 1 to 2 % above the dry lap. A lap spent on grass (gp-rough, 81 % of ticks) costs 5.9 µs, less than the road.
 - The dry figure is 7.2 to 7.4 µs here against 6.90 in the table above: another day, whole laps and the world's colliders registered.
 - Still not measured by anyone: the feature list, the kerb profiles, the outer ground grid, the water law, wind, and the plan's footprint saving away from the centre line.
