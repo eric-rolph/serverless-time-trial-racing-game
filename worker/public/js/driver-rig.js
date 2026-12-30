@@ -250,7 +250,7 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + L2 * 0.75, 0,  0.000, 0.0280, 0.0302, 0.0280, 2.5, 2.5, 0.80, 1.0],
     [L1 + L2 * 0.84, 0,  0.000, 0.0268, 0.0292, 0.0274, 2.6, 2.6, 0.84, 0.7], // sleeveEndIdx (Group 0 -> Group 1!)
     // Group 1: Dark charcoal glove gauntlet stepping +2.4 mm OUTWARD OVER the aramid sleeve!
-    [L1 + L2 * 0.86, 0,  0.000, 0.0294, 0.0314, 0.0299, 2.7, 2.7, 0.86, 0.3], // crisp flared gauntlet lip
+    [L1 + L2 * 0.86, 0,  0.000, 0.0277, 0.0300, 0.0283, 2.7, 2.7, 0.86, 0.3], // thin edge of the cuff, close on the sleeve
     [L1 + L2 * 0.91, 0,  0.000, 0.0240, 0.0270, 0.0262, 2.5, 2.5, 0.91, 0.2], // elastic ribbed wrist cinch
     [L1 + L2 * 0.96, 0,  0.000, 0.0202, 0.0258, 0.0250, 2.5, 2.5, 0.96, 0.1], // radiocarpal crease
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
@@ -1034,7 +1034,11 @@ export function createAnatomicalDriverRig({
       const planted = rig.lift < 0.15 ? 1 : 0;
       const wantPress = (s === 1 ? thumbLeft : thumbRight) ? planted : 0;
       rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, brakeBrace);
+      // The hand clenches with what it has to hold: before braking, with the load of the corner (the outer hand
+      // works harder) and for a moment when a kerb kicks the rack
+      const cornerHold = THREE.MathUtils.clamp(Math.abs(smoothLatG) / 3.2, 0, 1) * (s * signedRimAngle < 0 ? 1 : .55);
+      const hold = Math.min(1, Math.max(brakeBrace, cornerHold) + Math.min(.5, Math.abs(tKick - smoothKick) * 12));
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, hold);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);

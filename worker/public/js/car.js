@@ -12012,6 +12012,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * (0.45 + 0.35 * whFall));
                 totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.012, 0.015, 0.018)) * uShiftGlowCol * (0.24 * whFall);
               }`,
+            ).replace(
+              // By night the lamps stand behind the driver, who shades the wheel: no bare glint of them on its face
+              "#include <lights_fragment_end>",
+              `#include <lights_fragment_end>
+              reflectedLight.directSpecular *= 1.0 - 0.8 * uCockpitNightFill;
+              #ifdef USE_CLEARCOAT
+                clearcoatSpecularDirect *= 1.0 - 0.8 * uCockpitNightFill;
+              #endif`,
             );
           applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
         },
@@ -12388,7 +12396,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v5";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v6";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
           shader.vertexShader = (SLEEVE_FOLD + shader.vertexShader)
@@ -12406,10 +12414,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 `#include <normal_fragment_maps>
                 {
                   // The folds are finer than the mesh: lean the normal by the slope of the cloth.
-                  float slH = apexSleeveFold(vSleeveP);
+                  float slH = slFold;
                   // The knit itself, where the picture is close enough to hold it: wales 1.1 mm wide
                   float slWale = atan(vSleeveP.y, vSleeveP.x) * 36.0, slCourse = vSleeveP.z * 700.0;
-                  slH += cos(6.2832 * slWale) * (0.65 + 0.35 * cos(6.2832 * slCourse)) * 0.00005 * (1.0 - smoothstep(0.12, 0.38, fwidth(slWale) + fwidth(slCourse)));
+                  slH += cos(6.2832 * slWale) * (0.65 + 0.35 * cos(6.2832 * slCourse)) * 0.00008 * (1.0 - smoothstep(0.12, 0.38, fwidth(slWale) + fwidth(slCourse)));
                   vec3 slSx = dFdx(-vViewPosition), slSy = dFdy(-vViewPosition);
                   vec3 slR1 = cross(slSy, normal), slR2 = cross(normal, slSx);
                   float slDet = dot(slSx, slR1) * faceDirection;
@@ -12423,7 +12431,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 #ifdef USE_MAP
                   float slCloth = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
                   diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent * (diffuseColor.r * 0.92), slCloth);
-                #endif`,
+                #endif
+                // Little light reaches the bottom of a fold; its crest is rubbed a shade paler
+                float slFold = apexSleeveFold(vSleeveP);
+                diffuseColor.rgb *= mix(0.66, 1.05, smoothstep(-0.0004, 0.0026, slFold));`,
               )
               .replace(
                 "#include <emissivemap_fragment>",
@@ -13418,6 +13429,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let prevShiftGear = null;
   let shiftPullSide = 0;
   let shiftPullTimer = 0;
+  const SHIFT_PULL_SEC = 0.16;
   // 3 damped wing-buffet 2nd-order oscillators (> 223 km/h aero flutter & kerb ringing) + MFD rotary dial state
   let rwOsc = 0, rwOscVel = 0;
   let fwOscL = 0, fwOscLVel = 0;
@@ -13568,14 +13580,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       group.userData.mfdDialPivot.rotation.z = mfdDialRot;
     }
 
-    // 110 ms mechanical paddle-shift finger pull on gear change (right = upshift, left = downshift)
+    // Paddle-shift finger pull on gear change (right = upshift, left = downshift): 50 ms in, 110 ms letting go,
+    // so that the eye catches it
     if (prevShiftGear !== null && gear != null && gear !== prevShiftGear) {
       if (gear > prevShiftGear) {
         shiftPullSide = -1; // right paddle upshift
-        shiftPullTimer = 0.110;
+        shiftPullTimer = SHIFT_PULL_SEC;
       } else if (gear < prevShiftGear) {
         shiftPullSide = 1; // left paddle downshift
-        shiftPullTimer = 0.110;
+        shiftPullTimer = SHIFT_PULL_SEC;
       }
     }
     prevShiftGear = gear;
@@ -13583,7 +13596,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (rawDt < 0) shiftPullTimer = 0;
       else shiftPullTimer = Math.max(0, shiftPullTimer - (telDt > 0 ? telDt : 0));
     }
-    const shiftPullEnv = shiftPullTimer > 0 ? Math.sin((shiftPullTimer / 0.110) * Math.PI) : 0;
+    const shiftPullEnv = shiftPullTimer > 0 ? Math.sin(Math.pow(1 - shiftPullTimer / SHIFT_PULL_SEC, .6) * Math.PI) : 0;
     for (let i = 0; i < shiftPaddles.length; i++) {
       const p = shiftPaddles[i];
       const active = p.side === shiftPullSide ? shiftPullEnv : 0;
