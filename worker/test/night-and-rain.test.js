@@ -15,8 +15,7 @@ function lampAt(x, z) {
   const { data, width, height } = WORLD_ATMO.uCircuitLightMap.value.image, b = WORLD_ATMO.uCircuitBounds.value;
   const u = Math.floor((x - b.x) * b.z * width), v = Math.floor((z - b.y) * b.w * height);
   if (u < 0 || v < 0 || u >= width || v >= height) return 0;
-  const t = data[v * width + u];
-  return ((t >>> 9) & 511) * 2 ** ((t >>> 27) - 24) * 8;
+  return THREE.DataUtils.fromHalfFloat(data[(v * width + u) * 4]) * 8;
 }
 
 const ROAD = 14, HALF = 7; // a straight road along x, 14 m wide, with masts every 45 m on one side
@@ -73,6 +72,48 @@ describe("a floodlit night", () => {
       const sum = (list, f) => list.reduce((s, o) => s + o.w * f(o), 0);
       for (const f of [(o) => o.x, (o) => o.z, () => 1]) expect(Math.abs(sum(out, f) - sum(was, f))).toBeLessThan(0.05);
     }
+  });
+
+  it("lets the drawn shadows fall away from the lamps and swing from one to the next", () => {
+    const { car, lighting } = circuit(), cast = WORLD_ATMO.uLampCast.value, way = new THREE.Vector3();
+    expect(WORLD_ATMO.uLampAim.value).toBeCloseTo(1, 2);
+    let last = null, most = 0;
+    const seen = [];
+    for (let x = 30; x <= 105; x += 0.5) {
+      car.position.set(x, 0, ROAD);
+      lighting.update(2);
+      expect(cast.w).toBeGreaterThan(0.9);
+      expect(cast.z).toBeLessThan(-0.2); // the masts stand at z = 0, the road at 14
+      expect(cast.y).toBeGreaterThan(0.5);
+      if (last) most = Math.max(most, Math.acos(Math.min(1, last.dot(way.set(cast.x, cast.y, cast.z)))));
+      last = (last ?? new THREE.Vector3()).set(cast.x, cast.y, cast.z);
+      seen.push(cast.x);
+    }
+    expect(most).toBeLessThan(0.12); // radians for half a metre: a swing, never a jump
+    expect(Math.max(...seen)).toBeGreaterThan(0.25); // towards the mast ahead
+    expect(Math.min(...seen)).toBeLessThan(-0.25); // and back to the one behind
+    // the moon keeps its own place for the land
+    expect(lighting.sun.position.clone().sub(lighting.sun.target.position).normalize().dot(lighting._dir)).toBeCloseTo(1, 5);
+    lighting.setQuality("low");
+    lighting.update(3);
+    expect(WORLD_ATMO.uLampAim.value).toBe(0); // the low step keeps the one light from the moon's side
+    lighting.setQuality("high");
+  });
+
+  it("picks the lamps that lie on the road as sheen and streaks, each fading in from nothing", () => {
+    const { car, lighting } = circuit(), glint = WORLD_ATMO.uLampGlint.value;
+    let was = null;
+    for (let x = 0; x <= 180; x += 1) {
+      car.position.set(x, 0, ROAD);
+      lighting.update(2);
+      const now = new Map(glint.filter((g) => g.w > 0).map((g) => [g.x, g.w]));
+      expect(now.size).toBeGreaterThan(1);
+      if (was) for (const [k, w] of now) if (!was.has(k)) expect(w).toBeLessThan(0.06);
+      was = now;
+    }
+    lighting.override = "midday";
+    lighting.update(3);
+    expect(glint.every((g) => g.w === 0)).toBe(true);
   });
 
   it("throws no lamp shadows by day", () => {
