@@ -248,6 +248,26 @@ describe("Direct keyboard pedals", () => {
 });
 
 describe("keyboard source selection", () => {
+  it("turns the page of the display with a button of a real wheel, once per press and only while driving", async () => {
+    let emit;
+    const hid = { opened: true, productName: "page-test", collections: [], addEventListener: (_, cb) => { emit = cb; } };
+    await registerHidDevice(hid);
+    const press = on => emit({ reportId: 2, data: new DataView(Uint8Array.of(0, on ? 8 : 0).buffer) });
+    press(true);
+    expect(driver.wheelPagePressed()).toBe(false); // no button chosen yet
+    driver.cal = { page: { id: "WebHID page-test", reportId: 2, byte: 1, bit: 3 } };
+    driver.drivenAt = -Infinity;
+    expect(driver.wheelPagePressed()).toBe(false); // in a menu
+    driver.drivenAt = performance.now();
+    expect(driver.wheelPagePressed()).toBe(false); // still the same press
+    press(false);
+    expect(driver.wheelPagePressed()).toBe(false);
+    press(true);
+    expect(driver.wheelPagePressed()).toBe(true);
+    expect(driver.wheelPagePressed()).toBe(false);
+    hid.opened = false;
+  });
+
   it("ignores a connected pad and held paddle without forgetting calibration", async () => {
     pads.push({id:"pad",connected:true,mapping:"standard",axes:[1,1],
       buttons:Array.from({length:8}, (_,i) => ({pressed:i===4,value:i===6?1:0}))});

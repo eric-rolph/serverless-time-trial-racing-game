@@ -121,6 +121,7 @@ import { RaceReport } from "./race-report.js";
 import { launchTrigger, reacted, reactionRating, standingStartSummary } from "./standing-start.js";
 import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
+import { DISPLAY_PAGES } from "./cockpit-display.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
 import { recordedCaption } from "./radio-recordings.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
@@ -6005,11 +6006,30 @@ $("gl").addEventListener("pointerdown", () => {
   document.body.classList.remove("cleanView");
 });
 $("race").addEventListener("pointerdown", () => { skipCheckeredBanner(); });
-const MFD_PAGE_NAMES = ["Race", "Tyres", "Damage"];
 function cycleMfdPage() {
-  _mfdPage = (_mfdPage + 1) % 3;
+  _mfdPage = (_mfdPage + 1) % DISPLAY_PAGES.length;
   _mfdPageDirty = true;
-  setStatus(`Wheel display: ${MFD_PAGE_NAMES[_mfdPage]}`);
+  const name = DISPLAY_PAGES[_mfdPage];
+  setStatus(`Wheel display: ${name[0] + name.slice(1).toLowerCase()}`);
+}
+/** For what no value of the car tells: a cap of the drawn wheel goes down and its display confirms it for a second. */
+function tellWheel(cap, label, value, tone) { car.userData.tellDriver?.({ cap, label, value, tone }); }
+/** What the dials of the drawn wheel stand at. A change is confirmed on its display (cockpit-display.js). */
+const _wheelSettings = { aero: 0, ratio: 0, tc: true, abs: true, gears: true, screen: 0, seat: 5, seatMm: 0, mirror: false, stop: "" };
+const HUD_MODES = ["full", "diegetic", "broadcast"], STOP_TYRES = { S: "soft", M: "medium", H: "hard", W: "wet" };
+function readWheelSettings(setup) {
+  const s = _wheelSettings, help = input.aidsFor(input.device);
+  s.aero = setup?.wing ?? 0;
+  s.ratio = setup?.gearing ?? 0;
+  s.tc = help.enabled !== false && !!help.traction;
+  s.abs = help.enabled !== false && !!help.abs;
+  s.gears = input.gearAuto;
+  s.screen = HUD_MODES.indexOf(hudMode);
+  s.seatMm = Math.round(seatErgo.seatY * 1000);
+  s.seat = Math.round((seatErgo.seatY + .055) / .12 * 11);
+  s.mirror = virtualMirrorOn;
+  s.stop = pitMgr.boxRequested && canPlanStop() ? STOP_TYRES[plannedPitCompound()] ?? "" : "";
+  return s;
 }
 const BOX_COMP_NAMES = { S: "Softs", M: "Mediums", H: "Hards", W: "Wets" };
 function orderStop(box) {
@@ -6105,7 +6125,7 @@ addEventListener("keydown", e => {
     if (e.code === "KeyP") return $("takePhoto").click();
     if (e.code === "KeyT") return toggleTelemetry();
     if (e.code === "KeyG") { e.preventDefault(); return toggleReplayGhost(); }
-    if (e.code === "KeyN") return cycleMfdPage();
+    if (input.bindings.actionFor(e) === "page") return cycleMfdPage();
     if (e.code === "KeyC") return cycleCamera();
     if (e.code >= "Digit1" && e.code <= "Digit8") return selectCamera(CAMERA_SEATS[e.code.charCodeAt(5) - 49]);
     if (e.code === "KeyL") return cycleLight();
@@ -6154,7 +6174,7 @@ addEventListener("keydown", e => {
     e.preventDefault();
     const topic = RADIO_TOPICS[_radioCycleIdx % RADIO_TOPICS.length];
     _radioCycleIdx = (_radioCycleIdx + 1) % RADIO_TOPICS.length;
-    queryEngineer(topic);
+    if (queryEngineer(topic)) tellWheel("radio", "RADIO", { gap: "GAPS", pit: "STOP", tires: "TYRES", box: "BOX" }[topic], "info");
     return;
   }
   if (started && e.code === "Space" && e.target.closest?.("button")) e.preventDefault();
@@ -6164,7 +6184,7 @@ addEventListener("keydown", e => {
   if (page === "KeyM") return mute();
   if (page === "KeyL") return cycleLight();
   if (page === "KeyT") return toggleTelemetry();
-  if (started && page === "KeyN") return cycleMfdPage();
+  if (started && act === "page") return cycleMfdPage();
   if (started && page === "KeyO" && isCockpitLike(cameraMode)) {
     if (e.repeat || _tearOffActive || frozen || carGivenUp || countdownMs > 0 || !running()) return;
     _tearOffActive = true;
@@ -7040,6 +7060,7 @@ function pointAction(id) {
       practicePoint = markApproach(guide, track, sim, ticks, runCar, curr);
       if (menu.open) return syncPointPanel();
       const key = pointKey("runPoint");
+      tellWheel("mark", "TURN " + practicePoint.number, "SAVED", "on");
       setStatus("Turn " + practicePoint.number + " saved · " + (key ? key + " to return" : "Return from pause"), "ok");
       return;
     } catch (error) { text = error.message; }
@@ -8440,6 +8461,7 @@ const _crowdParams = {
 const _carTireTemps = new Float32Array(4);
 const _carTireCoreC = new Float32Array(4);
 const _carTireGrip = new Float32Array(4);
+const _carTireWear = new Float32Array(4);
 const _carBrakeTempC = new Float32Array(4).fill(140);
 const _subtickLoads = new Float32Array(4);
 const _wheelDmgArr = new Float32Array(4);
@@ -8502,19 +8524,29 @@ const _effectsParams = {
   brake: 0, throttle: 0, gear: 1, offTrack: false, wetness: 0, sim: null, frozen: true,
   rpm: 900, flatSpots: _flatSpotSev,
 };
+/** Place, lap and distances of an online race, in metres as its board has them. */
+function readOnlineRace(board, out) {
+  const own = board.player, at = board.rows.indexOf(own), ahead = board.rows[at - 1], behind = board.rows[at + 1];
+  out.gapUnit = "m";
+  out.racePos = own.out ? null : own.pos ?? null;
+  out.raceGapAhead = ahead ? own.gapMetres - ahead.gapMetres : null;
+  out.raceGapBehind = behind && !behind.out ? behind.gapMetres - own.gapMetres : null;
+  out.aheadCode = ahead?.code ?? "";
+  out.behindCode = behind?.code ?? "";
+}
 const _carTelParams = {
   renderer, scene, mirrorCamera: camera, sim: null, wheels: null, wheelSteer: _wheelSteer,
   steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rpm: 900,
   brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, darkness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
-  delta: null, lapTimeMs: 0, tireTemps: _carTireTemps, tireCoreC: _carTireCoreC, tireGrip: _carTireGrip,
+  delta: null, lapTimeMs: 0, tireTemps: _carTireTemps, tireCoreC: _carTireCoreC, tireGrip: _carTireGrip, tireWear: _carTireWear,
   flatSpots: _flatSpotSev,
   drs: false, latG: 0, lonG: 0,
   offTrack: false, yellowFlag: false,
   tcActive: false, absActive: false, brakeBias: 57.5, draftLevel: 0, otsActive: false, brakeTempC: _carBrakeTempC,
   shiftCueRpm: SHIFT_LIGHT_RPM, pitLimiter: false, launchMode: false, launchOk: false,
-  racePos: null, raceGapAhead: null, raceGapBehind: null,
-  damageZones: _damageZones, mfdPage: 0, ersSoc: 0.85, ersMode: "BAL",
+  racePos: null, raceGapAhead: null, raceGapBehind: null, aheadCode: "", behindCode: "", gapUnit: "s", lap: null, laps: null, lastMs: null, bestMs: null,
+  damageZones: _damageZones, mfdPage: 0, ersSoc: 0.85, ersMode: "BAL", ersFlow: null, harvestedJ: null, wheelSettings: _wheelSettings,
   proxLeft: 0, proxRight: 0, compound: "soft", raceWear: _raceWear,
   virtualMirror: false,
 };
@@ -8894,13 +8926,13 @@ function pollGamepadUI(dtMs = 16.67) {
     cycleCamera();
   } else if (np.pitAction) {
     handlePitAction(np.pitAction);
+  } else if (np.pageAction) {
+    cycleMfdPage();
   } else if (np.practiceAction) {
     pointAction(np.practiceAction);
   } else if (eastEdge) {
     input.setGearMode(!input.gearAuto);
   } else if (leftEdge) {
-    toggleTelemetry();
-  } else if (rightEdge) {
     $("drivingLine")?.click();
     setStatus($("drivingLine")?.checked ? "Racing line on" : "Racing line off");
   } else if (upEdge) {
@@ -10622,6 +10654,7 @@ function renderFrame(now) {
     const dtMs = Math.max(0, Math.min(now - last, 250)); // monotonic + anti-spiral clamp
     if (now > last) last = now;
     pollGamepadUI(dtMs);
+    if (input.wheelPagePressed()) cycleMfdPage();
     if (finishFilm) {
       online?.pump();
       try { drawFinishFilm(now, dtMs); }
@@ -12123,8 +12156,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       _carTireTemps[i] = sim.tireTemp?.(i) ?? 80;
       _carTireCoreC[i] = sim.tireCore?.(i) ?? _carTireTemps[i];
       _carTireGrip[i] = sim.tireGrip?.(i) ?? NaN;
+      _carTireWear[i] = sim.tireWear?.(i) ?? NaN;
       const kIdx = cornersTel[i];
-      _carBrakeTempC[i] = measured ? measured.celsius[kIdx] : liveBrakeHeat ? (85 + 860 * Math.max(0, Math.min(1, liveBrakeHeat[kIdx] ?? 0))) : 160;
+      _carBrakeTempC[i] = measured ? measured.celsius[kIdx] : NaN; // a recording holds no disc temperatures: the display shows a dash
     }
     _carTelParams.sim = sim;
     _carTelParams.wheels = curr.wheels;
@@ -12173,9 +12207,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.yellowFlag = aiYellowNow;
     _carTelParams.tcActive = tcActiveNow;
     _carTelParams.absActive = absActiveNow;
-    _carTelParams.brakeBias = 58 + ((viewer ? viewer.recording.setup : runCar)?.bias ?? 0);
+    const setupNow = viewer ? viewer.recording.setup : started ? runCar : nextCar;
+    _carTelParams.brakeBias = 58 + (setupNow?.bias ?? 0);
+    _carTelParams.wheelSettings = readWheelSettings(setupNow);
     _carTelParams.draftLevel = draftLevelNow;
-    _carTelParams.otsActive = _ersMode === "OTS" || draftLevelNow > 0.22;
+    _carTelParams.otsActive = _ersMode === "OTS"; // the tow of a car ahead is no button: draftLevel tells it
     _carTelParams.brakeTempC = _carBrakeTempC;
     _carTelParams.shiftCueRpm = shiftCueRpm;
     _carTelParams.pitLimiter = !!drivingPit.limiterActive;
@@ -12184,9 +12220,20 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.racePos = racePosNow;
     _carTelParams.raceGapAhead = raceGapAheadNow;
     _carTelParams.raceGapBehind = raceGapBehindNow;
+    _carTelParams.aheadCode = aheadCodeNow;
+    _carTelParams.behindCode = behindCodeNow;
+    _carTelParams.gapUnit = "s";
+    if (netField && !viewer) readOnlineRace(netField.board, _carTelParams);
+    _carTelParams.lap = netField ? netField.board.player.lap : isLiveAiRace() ? Math.min(aiRace.playerLap, aiRace.totalLaps) : null;
+    _carTelParams.laps = netField ? netField.world.laps : isLiveAiRace() ? aiRace.totalLaps : null;
+    _carTelParams.lastMs = timing.last || null;
+    _carTelParams.bestMs = timing.best || null;
     _carTelParams.damageZones = _damageZones;
     _carTelParams.mfdPage = _mfdPage;
-    _carTelParams.ersSoc = _ersSoc;
+    // A recording holds no charge either
+    _carTelParams.ersSoc = viewer ? null : sim.energy?.() ?? null;
+    _carTelParams.ersFlow = rotors ? flow : null;
+    _carTelParams.harvestedJ = rotors ? sim.harvested() : null;
     _carTelParams.ersMode = _ersMode;
     _carTelParams.proxLeft = _warnLeft;
     _carTelParams.proxRight = _warnRight;

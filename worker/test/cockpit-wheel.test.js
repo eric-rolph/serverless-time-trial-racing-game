@@ -90,6 +90,40 @@ describe("the measured steering wheel", () => {
     expect(named(rim, "left clutch paddle").rotation.y).toBeGreaterThan(.05);
   });
 
+  it("sets its dials to the car, the help, the screen and the seat, and dips a cap for every other function", () => {
+    const { rim, wheel } = build(), knobs = named(rim, "wheel rotaries"), caps = named(rim, "wheel buttons"), ink = named(rim, "wheel labels").geometry.attributes.position;
+    const settings = { aero: 0, ratio: 0, tc: true, abs: true, screen: 0, seat: 5, mirror: false, stop: "" }, m = new Matrix4();
+    const turn = k => { knobs.getMatrixAt(k, m); return Math.atan2(m.elements[1], m.elements[0]); };
+    wheel.update({ ...quiet, settings });
+    const [aero, tc, labels, uploads] = [turn(0), turn(2), ink.array.slice(), knobs.instanceMatrix.version];
+    expect(aero).toBeCloseTo(0);
+    wheel.update({ ...quiet, settings });
+    expect(knobs.instanceMatrix.version).toBe(uploads); // nothing changed, nothing uploaded
+    wheel.update({ ...quiet, settings: { ...settings, aero: 2, tc: false, screen: 1 } });
+    expect(turn(0)).toBeCloseTo(1.1);
+    expect(Math.sign(turn(2))).toBe(-Math.sign(tc));
+    const moved = [...ink.array].filter((v, k) => v !== labels[k]).length;
+    expect(moved).toBeGreaterThan(6); // the numbers on the left drum turned under their index
+    expect(moved).toBeLessThanOrEqual(12);
+    // Reverse, a stop, a question to the engineer; the thumb gets the row of the cap that is down
+    const [reverse, radio, box] = [0, 2, 9], glow = caps.geometry.getAttribute("aGlow"), rest = depth(caps, box);
+    expect(wheel.thumbRow(-1)).toBe(-1);
+    wheel.update({ ...quiet, gear: 0, settings: { ...settings, stop: "hard" } });
+    expect(glow.getX(reverse)).toBeGreaterThan(1);
+    expect(glow.getX(box)).toBeGreaterThan(1);
+    expect(wheel.thumbRow(-1)).toBe(3);
+    wheel.update({ ...quiet, dt: .08, gear: 0, settings: { ...settings, stop: "hard" } });
+    expect(depth(caps, box)).toBeGreaterThan(rest + .001);
+    wheel.tap("radio");
+    expect(wheel.thumbRow(1)).toBe(0); // reverse is still down
+    wheel.update({ ...quiet, dt: .1, gear: 0, settings: { ...settings, stop: "hard" } });
+    expect(wheel.thumbRow(1)).toBe(2);
+    expect(depth(caps, radio)).toBeGreaterThan(rest + .001);
+    wheel.tap("nothing of the kind");
+    wheel.update({ ...quiet, gear: 0, boost: true, dt: .2, settings });
+    expect(wheel.thumbRow(1)).toBe(1);
+  });
+
   it("shows the tyres on the lamp columns and a yellow flag between them", () => {
     const { rim, wheel } = build(), lamps = named(rim, "flag lights"), c = new Color();
     wheel.tireLeds[0].emissive.setRGB(1, 0, 0);

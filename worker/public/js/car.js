@@ -15,7 +15,7 @@ import { dressGloveMaterial } from "./cockpit-glove.js";
 import { buildCockpitWheel, WHEEL_GRIP } from "./cockpit-wheel.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
 import { buildCockpitInterior, clearTub } from "./cockpit-interior.js";
-import { repainted } from "./texture-pack.js";
+import { createCockpitDisplay, DISPLAY_PAGES } from "./cockpit-display.js";
 import {
   FineSideMap,
   getNeutralLiveryFallbackTexture,
@@ -3719,586 +3719,6 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
   };
 
   return holder;
-}
-
-// ---------------------------------------------------------------------------
-// Live 512×256 High-DPI OLED Steering-Wheel Telemetry (~20 Hz)
-// Zero per-frame heap allocations via hoisted frozen palettes & layout table.
-// ---------------------------------------------------------------------------
-const PAL_HOT = Object.freeze({ bg: "#430d0c", border: "#ff3022", fg: "#ff9286" });
-const PAL_WARM = Object.freeze({ bg: "#3a2506", border: "#ffb420", fg: "#ffd876" });
-const PAL_OPT = Object.freeze({ bg: "#093224", border: "#22e88c", fg: "#82f8c2" });
-const PAL_COLD = Object.freeze({ bg: "#0b2746", border: "#1e8eff", fg: "#82ccff" });
-const OLED_TILE_W = 80;
-const OLED_TILE_H = 37;
-const OLED_TILE_LAYOUT = Object.freeze([
-  Object.freeze({ x: 342, y: 94 }), // front left
-  Object.freeze({ x: 426, y: 94 }),
-  Object.freeze({ x: 342, y: 135 }),
-  Object.freeze({ x: 426, y: 135 }), // rear right
-]);
-// Whole fields change colour, as on a real wheel: a driver reads the colour before the number.
-const OLED_HOT = "#d92a1c", OLED_WARM = "#d98a0c", OLED_FIT = "#0b7a44", OLED_COOL = "#1560c4";
-const OLED_FONT = "'Titillium Web', 'Segoe UI', Arial, sans-serif";
-
-function createOledDisplay() {
-  const res = makeCanvas(512, 256);
-  if (!res) return null;
-  const { cv, ctx } = res;
-  const tex = new THREE.CanvasTexture(repainted(cv));
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-
-  let lastDrawTime = -10, previousSample = -10;
-  let lastUrgentKey = -1;
-  let lastKey = "";
-  const tileTemps = new Int16Array(4);
-  const tileCore = new Int16Array(4);
-  const tileGrip = new Int16Array(4);
-  const tileFlat = new Int16Array(4);
-  const brkCorners = new Int16Array(4);
-
-  const formatLap = (ms) => {
-    if (!Number.isFinite(ms) || ms < 0) return "0:00.00";
-    const totalCs = Math.floor(ms / 10);
-    const cs = totalCs % 100;
-    const totalSec = Math.floor(totalCs / 100);
-    const sec = totalSec % 60;
-    const min = Math.floor(totalSec / 60);
-    return `${min}:${sec < 10 ? "0" : ""}${sec}.${cs < 10 ? "0" : ""}${cs}`;
-  };
-
-  const formatGap = (g, prefixSign = "") => {
-    if (typeof g === "string" && g.length) return g;
-    if (!Number.isFinite(g)) return "--.--";
-    const v = Math.abs(g);
-    if (v >= 99.9) return `${prefixSign}99.9s`;
-    return `${prefixSign}${v.toFixed(2)}s`;
-  };
-
-  const dmgZoneVal = (zones, key, idxFallback = -1) => {
-    if (!zones) return 0;
-    if (Array.isArray(zones) || ArrayBuffer.isView(zones)) {
-      if (idxFallback >= 0 && idxFallback < zones.length) {
-        const v = zones[idxFallback];
-        return Number.isFinite(v) ? THREE.MathUtils.clamp(v, 0, 1.5) : 0;
-      }
-      return 0;
-    }
-    const raw = zones[key];
-    if (raw === true || raw === "detached") return 1.2;
-    return Number.isFinite(raw) ? THREE.MathUtils.clamp(raw, 0, 1.5) : 0;
-  };
-
-  const dmgColor = (v) => {
-    if (v >= 0.98) return "#36404d"; // detached
-    if (v >= 0.48) return "#ff2e20"; // red critical
-    if (v >= 0.14) return "#ffb624"; // amber damaged
-    return "#1ee886"; // green intact
-  };
-
-  const dmgStroke = (v) => {
-    if (v >= 0.98) return "#ff3628";
-    if (v >= 0.48) return "#ff786a";
-    if (v >= 0.14) return "#ffe078";
-    return "#6cf8b4";
-  };
-
-  const compBadgeMeta = (comp) => {
-    switch (comp) {
-      case "soft": return { lbl: "SOFT", bg: "#dc2420", fg: "#ffffff" };
-      case "medium": return { lbl: "MED", bg: "#f2c21a", fg: "#0b0e12" };
-      case "hard": return { lbl: "HARD", bg: "#e6ecf4", fg: "#0b0e12" };
-      case "inter": return { lbl: "INT", bg: "#1ec45a", fg: "#04120a" };
-      case "wet": return { lbl: "WET", bg: "#1d82e8", fg: "#ffffff" };
-      default: return null;
-    }
-  };
-
-  const ersModeMeta = (mode) => {
-    switch (mode) {
-      case "OTS": return { lbl: "OTS", bg: "#a442ff", fg: "#ffffff" };
-      case "DEP": return { lbl: "DEP", bg: "#18d4ff", fg: "#030b12" };
-      case "HARV": return { lbl: "HARV", bg: "#1ee886", fg: "#04120a" };
-      default: return { lbl: "BAL", bg: "#203448", fg: "#b8d4ec" };
-    }
-  };
-
-  const tireColor = (tempC) => {
-    if (tempC > 115) return PAL_HOT;
-    if (tempC >= 100) return PAL_WARM;
-    if (tempC >= 60) return PAL_OPT;
-    return PAL_COLD;
-  };
-
-  const brakeDotColor = (tempC) => {
-    if (tempC >= 700) return "#ff4820";
-    if (tempC >= 460) return "#ffb424";
-    if (tempC >= 260) return "#22e88c";
-    return "#3494ff";
-  };
-
-  const draw = (
-    rpm, speedMs, gear, brake, throttle, wetness, timeSec,
-    unit = "km/h", lock = false, preLock = false, wet = false, extra = null,
-    minInterval = 0.016,
-  ) => {
-    const advancing = timeSec > previousSample;
-    previousSample = timeSec;
-    const gCode = gear === "N" ? 15 : ((Number(gear) || 0) + 2) & 15;
-    const urgentKey = gCode
-      | ((lock ? 1 : 0) << 4)
-      | ((preLock ? 1 : 0) << 5)
-      | (((extra?.mfdPage ?? 0) & 7) << 6)
-      | ((extra?.pitLimiter ? 1 : 0) << 9)
-      | ((extra?.drs ? 1 : 0) << 10)
-      | ((extra?.yellow ? 1 : 0) << 11)
-      | ((extra?.absActive ? 1 : 0) << 12)
-      | ((extra?.fullLock ? 1 : 0) << 13);
-    const urgentChange = urgentKey !== lastUrgentKey;
-    if (advancing && !urgentChange && timeSec - lastDrawTime < minInterval) return;
-    lastUrgentKey = urgentKey;
-    const indicated = Math.round(Math.max(0, speedMs) * (unit === "mph" ? 2.236936 : 3.6));
-    const rpmRound = Math.round(rpm);
-    const gearStr = gear === 0 ? "R" : gear === "N" ? "N" : String(gear ?? 1);
-    const cueRpm = (extra && typeof extra.shiftCueRpm === "number" && Number.isFinite(extra.shiftCueRpm) && extra.shiftCueRpm >= 3000)
-      ? extra.shiftCueRpm
-      : 7200;
-    const pitLim = Boolean(extra?.pitLimiter);
-    const lchMode = Boolean(extra?.launchMode);
-    const lchOk = Boolean(lchMode && extra?.launchOk);
-    const pitWave = pitLim ? (Math.floor(timeSec * 8) & 1) : 0;
-    const flash = !pitLim && rpm >= cueRpm && Math.sin(timeSec * 38) > 0;
-    const isWet = Boolean(wet || wetness > .35);
-    const rpmFrac = THREE.MathUtils.clamp((rpm - 1500) / Math.max(1500, cueRpm + 300 - 1500), 0, 1);
-
-    const delta = extra && Number.isFinite(extra.delta) ? extra.delta : null;
-    const lapTimeMs = extra && Number.isFinite(extra.lapTimeMs) ? extra.lapTimeMs : null;
-    const temps = extra?.tireTemps;
-    // SimStateV1 slot order: 0=FR, 1=FL, 2=RR, 3=RL
-    const tFR = Math.round(Number.isFinite(temps?.[0]) ? temps[0] : 22);
-    const tFL = Math.round(Number.isFinite(temps?.[1]) ? temps[1] : 22);
-    const tRR = Math.round(Number.isFinite(temps?.[2]) ? temps[2] : 22);
-    const tRL = Math.round(Number.isFinite(temps?.[3]) ? temps[3] : 22);
-    const coreArr = extra?.tireCoreC;
-    const hasCore = Boolean(coreArr && coreArr.length >= 4);
-    if (hasCore) {
-      tileCore[0] = Math.round(Number.isFinite(coreArr[1]) ? coreArr[1] : tFL);
-      tileCore[1] = Math.round(Number.isFinite(coreArr[0]) ? coreArr[0] : tFR);
-      tileCore[2] = Math.round(Number.isFinite(coreArr[3]) ? coreArr[3] : tRL);
-      tileCore[3] = Math.round(Number.isFinite(coreArr[2]) ? coreArr[2] : tRR);
-    }
-    const gripArr = extra?.tireGrip;
-    // sim_tire_grip is the temperature multiplier alone. Retain five-point
-    // steps and reserve -1 for unavailable readings in the display key.
-    for (let i = 0; i < 4; i++) {
-      const value = gripArr?.[i ^ 1];
-      tileGrip[i] = Number.isFinite(value) && value >= 0 && value <= 1 ? Math.round(value * 20) * 5 : -1;
-    }
-    const flatArr = extra?.flatSpots;
-    if (flatArr && flatArr.length >= 4) {
-      tileFlat[0] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[1]) ? flatArr[1] : 0, 0, 1) * 100);
-      tileFlat[1] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[0]) ? flatArr[0] : 0, 0, 1) * 100);
-      tileFlat[2] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[3]) ? flatArr[3] : 0, 0, 1) * 100);
-      tileFlat[3] = Math.round(THREE.MathUtils.clamp(Number.isFinite(flatArr[2]) ? flatArr[2] : 0, 0, 1) * 100);
-    } else {
-      tileFlat[0] = tileFlat[1] = tileFlat[2] = tileFlat[3] = 0;
-    }
-    const mfdPage = extra && (extra.mfdPage === 1 || extra.mfdPage === 2) ? extra.mfdPage : 0;
-    const ersSoc = extra && Number.isFinite(extra.ersSoc) ? THREE.MathUtils.clamp(extra.ersSoc, 0, 1) : 0.85;
-    const ersSocQ = Math.round(ersSoc * 50) * 2;
-    const ersMode = extra?.ersMode || (extra?.otsActive ? "OTS" : "BAL");
-    const racePos = extra?.racePos ?? null;
-    const gapAhead = extra?.raceGapAhead ?? null;
-    const gapBehind = extra?.raceGapBehind ?? null;
-    const hasRaceGaps = racePos != null || gapAhead != null || gapBehind != null;
-    const compKey = extra?.compound ? String(extra.compound).toLowerCase() : "";
-    const dmgZones = extra?.damageZones ?? null;
-
-    const drsOn = Boolean(extra?.drs);
-    const tcOn = Boolean(extra?.tcActive);
-    const absOn = Boolean(extra?.absActive);
-    const rawBias = extra && Number.isFinite(extra.brakeBias) ? extra.brakeBias : 57.5;
-    const bbalPct = rawBias <= 1.5 ? rawBias * 100 : rawBias;
-    const bbalQ = Math.round(THREE.MathUtils.clamp(bbalPct, 40, 75) * 2) * 0.5;
-    const draftLvl = extra && Number.isFinite(extra.draftLevel) ? THREE.MathUtils.clamp(extra.draftLevel, 0, 1) : 0;
-    const otsOn = Boolean(extra?.otsActive || draftLvl > 0.16);
-
-    // Support both real per-corner brakeTempC array [FL, FR, RL, RR] and legacy scalar brakeTempC
-    const rawBrkCorners = extra?.brakeTempCorners ?? (extra?.brakeTempC && typeof extra.brakeTempC.length === "number" && extra.brakeTempC.length >= 4 ? extra.brakeTempC : null);
-    let brkTempC = 0;
-    for (let i = 0; i < 4; i++) {
-      const v = rawBrkCorners ? rawBrkCorners[i] : extra?.brakeTempC;
-      // The bar starts at 80 °C. A cold or locked rotor can be cooler.
-      brkCorners[i] = Number.isFinite(v) && v >= 0 && v <= 1150 ? Math.round(v) : -1;
-      // Keep the race page's original alert quantisation.
-      if (brkCorners[i] >= 0) brkTempC = Math.max(brkTempC, rawBrkCorners ? Math.round(v / 10) * 10 : brkCorners[i]);
-    }
-    const brkKey = mfdPage === 1 ? brkCorners.join(",") : brkTempC >= 900;
-    const gripKey = mfdPage === 1 ? tileGrip.join(",") + "|" + (hasCore ? tileCore.join(",") : "") : "";
-    const flatKey = mfdPage === 1 ? `${tileFlat[0]},${tileFlat[1]},${tileFlat[2]},${tileFlat[3]}` : "";
-    const gapKey = hasRaceGaps
-      ? `${racePos ?? ""}|${typeof gapAhead === "number" ? Math.round(gapAhead * 100) : (gapAhead ?? "")}|${typeof gapBehind === "number" ? Math.round(gapBehind * 100) : (gapBehind ?? "")}`
-      : "";
-    let dmgKey = "", engineDamage = null;
-    if (mfdPage === 2 && dmgZones) {
-      const engine = dmgZones.engine;
-      if (Number.isFinite(engine) && engine >= 0 && engine <= 1) engineDamage = engine;
-      const dFwL = Math.round(dmgZoneVal(dmgZones, "front_wing_L", 0) * 10);
-      const dFwR = Math.round(dmgZoneVal(dmgZones, "front_wing_R", 1) * 10);
-      const dNose = Math.round(dmgZoneVal(dmgZones, "nose_cone", 2) * 10);
-      const dSpL = Math.round(dmgZoneVal(dmgZones, "sidepod_L", 3) * 10);
-      const dSpR = Math.round(dmgZoneVal(dmgZones, "sidepod_R", 4) * 10);
-      const dRw = Math.round(dmgZoneVal(dmgZones, "rear_wing", 5) * 10);
-      const dEng = Math.round(dmgZoneVal(dmgZones, "engine_cover", 6) * 10);
-      const dDiff = Math.round(dmgZoneVal(dmgZones, "diffuser", 7) * 10);
-      const dW = `${Math.round(dmgZoneVal(dmgZones, "wheel_FL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_FR") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RL") * 10)},${Math.round(dmgZoneVal(dmgZones, "wheel_RR") * 10)}`;
-      dmgKey = `${dFwL},${dFwR},${dNose},${dSpL},${dSpR},${dRw},${dEng},${dDiff}|${dW}|${engineDamage}`;
-    }
-
-    const deltaQ = delta === null ? "N" : Math.round(delta * 100);
-    const lapQ = lapTimeMs === null ? -1 : Math.floor(lapTimeMs / 50);
-    const key = `${mfdPage}|${extra?.yellow ? 1 : 0}|${gearStr}|${indicated}|${unit}|${Math.round(rpmRound / 40)}|${flash}|${pitLim}|${pitWave}|${lchMode}|${lchOk}|${Math.round(cueRpm / 50)}|${lock}|${!!extra?.fullLock}|${preLock}|${isWet}|${drsOn}|${tcOn}|${absOn}|${otsOn}|${bbalQ}|${brkKey}|${deltaQ}|${lapQ}|${tFL},${tFR},${tRL},${tRR}|${gripKey}|${ersSocQ}|${ersMode}|${gapKey}|${compKey}|${flatKey}|${dmgKey}`;
-    lastDrawTime = timeSec;
-    if (key === lastKey) return;
-    lastKey = key;
-
-    // MFD PAGE 0, THE RACE PAGE. On the wheel it is only some 150 pixels wide, so it holds few,
-    // very large fields: speed, lap and place on the left, the gear in the middle, gap or delta
-    // and the tyres on the right, battery and the one most urgent message along the bottom.
-    if (mfdPage === 0) {
-      ctx.fillStyle = "#000000";
-      ctx.fillRect(0, 0, 512, 256);
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "center";
-      const alarm = pitLim ? (pitWave ? "#ffb624" : "#8a5c00") : flash ? "#19e8ff" : null;
-      ctx.fillStyle = alarm ?? "#121820";
-      ctx.fillRect(178, 6, 156, 166);
-      ctx.fillStyle = alarm ? "#000000" : "#ffffff";
-      ctx.font = `700 184px ${OLED_FONT}`;
-      ctx.fillText(gearStr, 256, 96, 144);
-
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `700 82px ${OLED_FONT}`;
-      ctx.fillText(String(indicated), 89, 47, 162);
-      ctx.font = `700 44px ${OLED_FONT}`;
-      ctx.fillText(formatLap(lapTimeMs), 89, 111, 164);
-      const badge = racePos == null ? compBadgeMeta(compKey) : null;
-      if (racePos != null) {
-        ctx.fillStyle = "#ffd84a";
-        ctx.fillText(typeof racePos === "number" ? `P${racePos}` : String(racePos), 89, 152, 164);
-      } else if (badge) {
-        ctx.fillStyle = badge.bg;
-        ctx.fillRect(28, 138, 122, 32);
-        ctx.fillStyle = badge.fg;
-        ctx.font = `700 30px ${OLED_FONT}`;
-        ctx.fillText(badge.lbl, 89, 155, 116);
-      }
-
-      if (hasRaceGaps) {
-        const leads = racePos === 1 && gapAhead == null;
-        ctx.fillStyle = "#16202b";
-        ctx.fillRect(342, 6, 164, 40);
-        ctx.fillRect(342, 49, 164, 40);
-        ctx.font = `700 38px ${OLED_FONT}`;
-        ctx.fillStyle = leads ? "#d58bff" : "#ffb627";
-        ctx.fillText(leads ? "LEAD" : formatGap(gapAhead, "-"), 424, 27, 156);
-        ctx.fillStyle = gapBehind != null ? "#34f29a" : "#5d7488";
-        ctx.fillText(formatGap(gapBehind, "+"), 424, 70, 156);
-      } else {
-        const known = delta !== null;
-        ctx.fillStyle = !known ? "#16202b" : delta <= -0.35 ? "#8a2be0" : delta <= 0 ? "#0b8a4c" : "#c07808";
-        ctx.fillRect(342, 6, 164, 83);
-        ctx.fillStyle = known ? "#ffffff" : "#5d7488";
-        ctx.font = `700 66px ${OLED_FONT}`;
-        ctx.fillText(known ? `${delta >= 0 ? "+" : "-"}${Math.abs(delta).toFixed(2)}` : "-.--", 424, 49, 154);
-      }
-      ctx.font = `700 34px ${OLED_FONT}`;
-      tileTemps[0] = tFL; tileTemps[1] = tFR; tileTemps[2] = tRL; tileTemps[3] = tRR;
-      for (let i = 0; i < 4; i++) {
-        const tile = OLED_TILE_LAYOUT[i], c = tileTemps[i];
-        ctx.fillStyle = c > 115 ? OLED_HOT : c >= 100 ? OLED_WARM : c >= 60 ? OLED_FIT : OLED_COOL;
-        ctx.fillRect(tile.x, tile.y, OLED_TILE_W, OLED_TILE_H);
-        ctx.fillStyle = "#ffffff";
-        ctx.fillText(String(c), tile.x + OLED_TILE_W * 0.5, tile.y + OLED_TILE_H * 0.5 + 2, OLED_TILE_W - 8);
-      }
-
-      const em = ersModeMeta(ersMode);
-      ctx.fillStyle = "#16202b";
-      ctx.fillRect(6, 180, 246, 70);
-      ctx.fillStyle = ersSoc < 0.16 ? OLED_HOT : ersMode === "BAL" ? "#1f6d9c" : em.bg;
-      ctx.fillRect(6, 180, Math.round(246 * ersSoc), 70);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `700 46px ${OLED_FONT}`;
-      ctx.fillText(ersMode === "BAL" ? `${ersSocQ}%` : `${em.lbl} ${ersSocQ}%`, 129, 217, 232);
-
-      let say = `BB ${bbalQ.toFixed(1)}`, back = "#16202b", ink = "#b9cad8";
-      if (pitLim) { say = "PIT LIMIT"; back = pitWave ? "#ffb624" : "#8a5c00"; ink = "#000000"; }
-      else if (lchMode) { say = lchOk ? "REVS OK" : "LAUNCH"; back = lchOk ? "#1cf07c" : "#ffb624"; ink = "#000000"; }
-      else if (extra?.yellow) { say = "YELLOW"; back = "#ffe100"; ink = "#000000"; }
-      else if (extra?.fullLock) { say = "LOCKED"; back = OLED_HOT; ink = "#ffffff"; }
-      else if (absOn) { say = "ABS"; back = "#ffb624"; ink = "#000000"; }
-      else if (lock) { say = "EASE"; back = OLED_HOT; ink = "#ffffff"; }
-      else if (preLock) { say = "SLIP"; back = "#ffb624"; ink = "#000000"; }
-      else if (drsOn) { say = "DRS"; back = "#1cf07c"; ink = "#000000"; }
-      else if (extra?.otsActive) { say = "OVERTAKE"; back = "#a442ff"; ink = "#ffffff"; }
-      else if (tcOn) { say = "SPIN"; back = "#ffb624"; ink = "#000000"; }
-      else if (otsOn) { say = "TOW"; back = "#18d4ff"; ink = "#000000"; }
-      else if (brkTempC >= 900) { say = "BRAKES"; back = OLED_HOT; ink = "#ffffff"; }
-      else if (isWet) { say = "WET"; back = "#1560c4"; ink = "#ffffff"; }
-      ctx.fillStyle = back;
-      ctx.fillRect(260, 180, 246, 70);
-      ctx.fillStyle = ink;
-      ctx.fillText(say, 383, 217, 234);
-      tex.needsUpdate = true;
-      return;
-    }
-
-    // Tyre and damage page: 24-segment RPM bar above, then the cards
-    ctx.fillStyle = "#02060b";
-    ctx.fillRect(0, 0, 512, 256);
-    ctx.fillStyle = "#070e17";
-    ctx.fillRect(8, 6, 496, 20);
-
-    const segs = 24;
-    const litSegs = rpm < 1500 ? 0 : Math.max(1, Math.round(rpmFrac * segs));
-    const segGap = 2;
-    const segW = (492 - segGap * (segs - 1)) / segs;
-    for (let i = 0; i < segs; i++) {
-      const sx = 10 + i * (segW + segGap);
-      const segRpm = 1500 + (i / (segs - 1)) * Math.max(1500, cueRpm + 300 - 1500);
-      if (pitLim) {
-        ctx.fillStyle = ((i + pitWave) & 1) === 0 ? "#ffb624" : "#19e8ff";
-      } else if (flash) {
-        ctx.fillStyle = "#19e8ff";
-      } else if (i < litSegs) {
-        ctx.fillStyle = segRpm < cueRpm * 0.75 ? "#18e882" : segRpm < cueRpm * 0.89 ? "#ffcc24" : segRpm < cueRpm ? "#ff2f22" : "#19e8ff";
-      } else {
-        ctx.fillStyle = "#0d1622";
-      }
-      ctx.fillRect(sx, 8, segW, 16);
-    }
-
-    tileTemps[0] = tFL;
-    tileTemps[1] = tFR;
-    tileTemps[2] = tRL;
-    tileTemps[3] = tRR;
-
-    // =========================================================================
-    // MFD PAGE 1: TYRE + BRAKE THERMAL & GRIP MONITOR
-    // =========================================================================
-    if (mfdPage === 1) {
-      // Compact top telemetry header bar (Page badge | Gear & Speed | Compound badge)
-      ctx.fillStyle = "#08121d";
-      ctx.fillRect(10, 30, 492, 26);
-      ctx.strokeStyle = "#1a3046";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(10.75, 30.75, 490.5, 24.5);
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "#18d4ff";
-      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
-      ctx.fillText("P2 · TYRE+BRK", 18, 43);
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#f2f7fc";
-      ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
-      ctx.fillText(`G${gearStr}   ${indicated} ${unit.toUpperCase()}   BB ${bbalQ.toFixed(1)}%`, 256, 43, 250);
-      const cb = compBadgeMeta(compKey);
-      if (cb) {
-        ctx.fillStyle = cb.bg;
-        ctx.fillRect(436, 34, 60, 18);
-        ctx.fillStyle = cb.fg;
-        ctx.font = "900 12px 'Segoe UI', Arial, sans-serif";
-        ctx.textAlign = "center";
-        ctx.fillText(cb.lbl, 466, 43.5);
-      }
-
-      // 4 expanded corner cards (2×2 grid: FL, FR top; RL, RR bottom)
-      const tags = ["FL", "FR", "RL", "RR"];
-      for (let i = 0; i < 4; i++) {
-        const col = i & 1;
-        const row = i >> 1;
-        const cx = 10 + col * 249;
-        const cy = 62 + row * 94;
-        const cw = 243;
-        const ch = 88;
-        const surfC = tileTemps[i];
-        const coreC = hasCore ? tileCore[i] : Math.max(20, surfC - 4);
-        const gripPct = tileGrip[i];
-        const fsPct = tileFlat[i];
-        const rotC = brkCorners[i];
-        const pal = tireColor(surfC);
-
-        ctx.fillStyle = "#060e16";
-        ctx.fillRect(cx, cy, cw, ch);
-        ctx.strokeStyle = pal.border;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(cx + 0.75, cy + 0.75, cw - 1.5, ch - 1.5);
-
-        // Corner tag + surface °C + core °C
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = pal.border;
-        ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(tags[i], cx + 8, cy + 16);
-        ctx.fillStyle = pal.fg;
-        ctx.font = "900 28px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(`${surfC}°`, cx + 38, cy + 20, 68);
-        ctx.fillStyle = "#88aac4";
-        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(`CORE ${coreC}°C`, cx + 112, cy + 15, 122);
-
-        // Flat-spot % readout
-        ctx.fillStyle = fsPct >= 40 ? "#ff3828" : fsPct >= 15 ? "#ffb624" : "#6c8ea8";
-        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(`FLAT ${fsPct}%`, cx + 112, cy + 32, 122);
-
-        // Thermal multiplier. Wear, flat spots, surface and load act separately.
-        ctx.fillStyle = "#7ba2bf";
-        ctx.font = "800 11px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText("THERMAL GRIP", cx + 8, cy + 51, 86);
-        ctx.fillStyle = "#0b1622";
-        ctx.fillRect(cx + 100, cy + 46, 90, 10);
-        ctx.fillStyle = gripPct < 45 ? "#ff3828" : gripPct < 72 ? "#ffb824" : "#22e88c";
-        if (gripPct >= 0) ctx.fillRect(cx + 100, cy + 46, Math.round(90 * (gripPct * 0.01)), 10);
-        ctx.textAlign = "right";
-        ctx.fillStyle = "#e6f2fb";
-        ctx.fillText(gripPct >= 0 ? `${gripPct}%` : "—", cx + cw - 8, cy + 51);
-
-        // Rotor °C bar
-        ctx.textAlign = "left";
-        ctx.fillStyle = "#ff8a80";
-        ctx.fillText("BRK", cx + 8, cy + 72);
-        const rFrac = THREE.MathUtils.clamp((rotC - 80) / 920, 0.04, 1);
-        ctx.fillStyle = "#190c10";
-        ctx.fillRect(cx + 44, cy + 67, 146, 10);
-        ctx.fillStyle = brakeDotColor(rotC);
-        if (rotC >= 0) ctx.fillRect(cx + 44, cy + 67, Math.round(146 * rFrac), 10);
-        ctx.textAlign = "right";
-        ctx.fillStyle = rotC >= 700 ? "#ff6838" : "#d8e6f4";
-        ctx.fillText(rotC >= 0 ? `${rotC}°` : "—", cx + cw - 8, cy + 72);
-      }
-
-      tex.needsUpdate = true;
-      return;
-    }
-
-    // =========================================================================
-    // MFD PAGE 2: TOP-DOWN AR-01 CHASSIS & AERO DAMAGE SCHEMATIC
-    // =========================================================================
-    if (mfdPage === 2) {
-      ctx.fillStyle = "#08121d";
-      ctx.fillRect(10, 30, 492, 26);
-      ctx.strokeStyle = "#1a3046";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(10.75, 30.75, 490.5, 24.5);
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "#ffb624";
-      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
-      ctx.fillText("P3 · DAMAGE", 18, 43);
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#f2f7fc";
-      ctx.font = "900 15px 'Segoe UI', Arial, sans-serif";
-      ctx.fillText(`G${gearStr}   ${indicated} ${unit.toUpperCase()}`, 256, 43);
-
-      const dFwL = dmgZoneVal(dmgZones, "front_wing_L", 0);
-      const dFwR = dmgZoneVal(dmgZones, "front_wing_R", 1);
-      const dNose = dmgZoneVal(dmgZones, "nose_cone", 2);
-      const dSpL = dmgZoneVal(dmgZones, "sidepod_L", 3);
-      const dSpR = dmgZoneVal(dmgZones, "sidepod_R", 4);
-      const dRw = dmgZoneVal(dmgZones, "rear_wing", 5);
-      const dEng = dmgZoneVal(dmgZones, "engine_cover", 6);
-      const dDiff = dmgZoneVal(dmgZones, "diffuser", 7);
-      const dFl = dmgZoneVal(dmgZones, "floor", 8);
-      const dWFL = dmgZoneVal(dmgZones, "wheel_FL");
-      const dWFR = dmgZoneVal(dmgZones, "wheel_FR");
-      const dWRL = dmgZoneVal(dmgZones, "wheel_RL");
-      const dWRR = dmgZoneVal(dmgZones, "wheel_RR");
-
-      const maxDmg = Math.max(dFwL, dFwR, dNose, dSpL, dSpR, dRw, dEng, dDiff, dFl, dWFL, dWFR, dWRL, dWRR,
-        engineDamage ?? 0);
-      ctx.textAlign = "right";
-      ctx.fillStyle = maxDmg >= 0.48 ? "#ff3828" : maxDmg >= 0.14 ? "#ffb624" : "#1ee886";
-      ctx.font = "900 13px 'Segoe UI', Arial, sans-serif";
-      ctx.fillText(maxDmg >= 0.48 ? "BOX · DAMAGE" : maxDmg >= 0.14 ? "CAUTION" : "ALL OK", 494, 43);
-
-      // Center schematic box (x = 152..360, y = 62..246)
-      ctx.fillStyle = "#050b12";
-      ctx.fillRect(152, 62, 208, 184);
-      ctx.strokeStyle = "#162638";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(152.75, 62.75, 206.5, 182.5);
-
-      const drawZoneRect = (x, y, w, h, val) => {
-        ctx.fillStyle = dmgColor(val);
-        ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = dmgStroke(val);
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-        if (val >= 0.98) {
-          ctx.beginPath();
-          ctx.moveTo(x + 2, y + 2); ctx.lineTo(x + w - 2, y + h - 2);
-          ctx.moveTo(x + w - 2, y + 2); ctx.lineTo(x + 2, y + h - 2);
-          ctx.stroke();
-        }
-      };
-
-      const cx = 256;
-      // Front wing L / R & Nose cone (top = front of AR-01)
-      drawZoneRect(cx - 56, 70, 44, 16, dFwL);
-      drawZoneRect(cx + 12, 70, 44, 16, dFwR);
-      drawZoneRect(cx - 12, 68, 24, 34, dNose);
-      // Front wheels FL / FR
-      drawZoneRect(cx - 64, 96, 18, 30, dWFL);
-      drawZoneRect(cx + 46, 96, 18, 30, dWFR);
-      // Survival cell & floor spine
-      drawZoneRect(cx - 18, 102, 36, 46, dFl);
-      // Sidepods L / R
-      drawZoneRect(cx - 46, 126, 26, 54, dSpL);
-      drawZoneRect(cx + 20, 126, 26, 54, dSpR);
-      // Engine cover
-      drawZoneRect(cx - 18, 148, 36, 54, dEng);
-      // Rear wheels RL / RR
-      drawZoneRect(cx - 66, 184, 22, 34, dWRL);
-      drawZoneRect(cx + 44, 184, 22, 34, dWRR);
-      // Diffuser & Rear wing
-      drawZoneRect(cx - 26, 204, 52, 16, dDiff);
-      drawZoneRect(cx - 54, 222, 108, 16, dRw);
-
-      // Left & right health summary cards
-      const aeroHealth = Math.round(100 * (1 - THREE.MathUtils.clamp((dFwL + dFwR + dRw + dDiff) * 0.25, 0, 1)));
-      const bodyHealth = Math.round(100 * (1 - THREE.MathUtils.clamp((dNose + dSpL + dSpR + dEng) * 0.25, 0, 1)));
-      const suspHealth = Math.round(100 * (1 - THREE.MathUtils.clamp(Math.max(dWFL, dWFR, dWRL, dWRR), 0, 1)));
-      const drawStatCard = (x, y, label, pct) => {
-        ctx.fillStyle = "#060d15";
-        ctx.fillRect(x, y, 134, 56);
-        ctx.strokeStyle = pct == null ? "#163042" : pct < 55 ? "#ff3828" : pct < 85 ? "#ffb624" : "#163042";
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x + 0.75, y + 0.75, 132.5, 54.5);
-        ctx.textAlign = "left";
-        ctx.fillStyle = "#7ba2bf";
-        ctx.font = "800 12px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(label, x + 10, y + 16);
-        ctx.textAlign = "right";
-        ctx.fillStyle = pct == null ? "#7ba2bf" : pct < 55 ? "#ff4838" : pct < 85 ? "#ffc440" : "#1ee886";
-        ctx.font = "900 24px 'Segoe UI', Arial, sans-serif";
-        ctx.fillText(pct == null ? "—" : `${pct}%`, x + 124, y + 36);
-      };
-      drawStatCard(10, 62, "AERO", aeroHealth);
-      drawStatCard(10, 126, "BODY", bodyHealth);
-      drawStatCard(10, 190, "SUSP", suspHealth);
-      drawStatCard(368, 62, "F-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(Math.max(dFwL, dFwR), 0, 1))));
-      drawStatCard(368, 126, "R-WING", Math.round(100 * (1 - THREE.MathUtils.clamp(dRw, 0, 1))));
-      drawStatCard(368, 190, "ENGINE", engineDamage == null ? null : Math.round(100 * (1 - engineDamage)));
-
-      tex.needsUpdate = true;
-      return;
-    }
-  };
-
-  draw(900, 0, 1, 0, 0, 0, 0);
-  return { tex, draw };
 }
 
 // The reference car has a fixed pose relative to its four wheels. Collapse it
@@ -10859,7 +10279,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   if (!isRival) {
     if (useHeroWheel) {
       // The player's wheel is built from measured parts in cockpit-wheel.js; here it gets the car's display, lamps and light.
-      oled = createOledDisplay();
+      oled = createCockpitDisplay(makeCanvas(512, 256));
       const oledMat = oled
         ? (typeof THREE.MeshPhysicalMaterial === "function"
             ? new THREE.MeshPhysicalMaterial({
@@ -11162,7 +10582,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
 
     // Live 512×256 OLED Telemetry Display under recessed anti-glare optical cockpit glass (player car only)
-    oled = translucent ? null : createOledDisplay();
+    oled = translucent ? null : createCockpitDisplay(makeCanvas(512, 256));
     const oledMat = oled
       ? (typeof THREE.MeshPhysicalMaterial === "function"
           ? new THREE.MeshPhysicalMaterial({
@@ -11276,8 +10696,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     rackKick: 0,
     shiftPullSide: 0,
     shiftPullEnv: 0,
-    thumbLeft: false,
-    thumbRight: false,
+    thumbLeft: -1,
+    thumbRight: -1,
     clutch: 0,
     dt: 0,
   };
@@ -12368,8 +11788,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let fwOscL = 0, fwOscLVel = 0;
   let fwOscR = 0, fwOscRVel = 0;
   let wingBuffetEnv = 0;
-  let mfdDialRot = -Math.PI / 8; // Page 0 = -22.5°, Page 1 = 0°, Page 2 = +22.5°
-  let lastMfdPage = 0;
+  const pageTurn = page => (page - 2) * (Math.PI / 8); // the page selector clicks 22.5° a page, the first two pages left of the top
+  let mfdDialRot = pageTurn(0);
   let helmetPitch = 0.025;
   let helmetYaw = 0;
   let helmetRoll = 0;
@@ -12386,6 +11806,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     for (let ci = 0; ci < tag.length; ci++) h = Math.imul(h ^ tag.charCodeAt(ci), 16777619) >>> 0;
     defaultRainPhase = ((h & 0xffff) / 65536) * Math.PI * 2;
   }
+  /** The driver changed something the telemetry does not tell: `cap` goes down (a name of cockpit-wheel.js) and the display confirms it. */
+  group.userData.tellDriver = ({ cap, label, value, tone }) => {
+    if (cap) cockpitWheel?.tap(cap);
+    if (label) oled?.show(label, value, tone, lastTelTime ?? 0);
+  };
   group.userData.setRainLightPhase = (phaseRad = 0) => {
     defaultRainPhase = Number.isFinite(phaseRad) ? phaseRad : 0;
   };
@@ -12396,7 +11821,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const _oledTireGrip = new Float32Array([1, 1, 1, 1]);
   const _oledFlatSpots = new Float32Array([0, 0, 0, 0]);
   const _oledBrakeCorners = new Float32Array([140, 140, 140, 140]);
-  const _wheelState = { dt: 0, timeSec: 0, gear: 1, boost: false, wing: false, pitLimiter: false, launchMode: false, mfdPage: 0,
+  const _wheelState = { dt: 0, timeSec: 0, gear: 1, boost: false, wing: false, pitLimiter: false, launchMode: false, mfdPage: 0, settings: null,
     ersMode: null, brakeBias: 57.5, yellowFlag: false, wet: false, pullSide: 0, pull: 0 };
   const _oledExtra = {
     delta: null,
@@ -12414,12 +11839,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     otsActive: false,
     brakeTempC: 140,
     brakeTempCorners: null,
+    tireWear: null, ersFlow: null, harvestedJ: null, lap: null, laps: null, lastMs: null, bestMs: null, aheadCode: "", behindCode: "", gapUnit: "s", settings: null,
     shiftCueRpm: 7200,
     pitLimiter: false,
     launchMode: false,
     launchOk: false,
     mfdPage: 0,
-    ersSoc: 0.85,
+    ersSoc: null,
     ersMode: "BAL",
     racePos: null,
     raceGapAhead: null,
@@ -12476,6 +11902,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     mfdPage = 0,
     ersSoc = null,
     ersMode = null,
+    // What the further pages of the display show, and the settings the dials of the wheel stand at
+    tireWear = null, ersFlow = null, harvestedJ = null, lap = null, laps = null, lastMs = null, bestMs = null, aheadCode = "", behindCode = "", gapUnit = "s",
+    wheelSettings = null,
     proxLeft = 0,
     proxRight = 0,
     compound = null,
@@ -12500,10 +11929,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const visualKick = cockpit && Number.isFinite(rackKick) ? rackKick : 0;
     steerWheel.rotation.z = -(rimAngle + visualKick);
 
-    // Central MFD page-selector rotary encoder clicks ±22.5° on mfdPage (0 | 1 | 2) change
-    const pageIdx = (mfdPage === 1 || mfdPage === 2) ? mfdPage : 0;
-    const mfdTarget = (pageIdx - 1) * (Math.PI / 8);
-    if (pageIdx !== lastMfdPage) lastMfdPage = pageIdx;
+    const pageIdx = DISPLAY_PAGES[mfdPage] ? mfdPage : 0;
+    const mfdTarget = pageTurn(pageIdx);
     if (group.userData.mfdDialPivot) {
       if (telDt > 1e-4 && rawDt <= 0.25) {
         mfdDialRot += (mfdTarget - mfdDialRot) * (1 - Math.exp(-26 * telDt));
@@ -12548,9 +11975,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _driverRigArg.rackKick = visualKick;
       _driverRigArg.shiftPullSide = shiftPullSide;
       _driverRigArg.shiftPullEnv = shiftPullEnv;
-      // Thumbs lie on BOOST and WING while those are on; ring and little fingers hold the clutch paddles at the start
-      _driverRigArg.thumbLeft = Boolean(otsActive);
-      _driverRigArg.thumbRight = Boolean((typeof drs === "boolean" ? drs : throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08) && brake < 0.05);
+      // Thumbs lie on boost and wings, the second caps, while those are on, and go to every other cap that is pressed;
+      // ring and little fingers hold the clutch paddles at the start
+      const leftRow = cockpitWheel?.thumbRow(1) ?? -1, rightRow = cockpitWheel?.thumbRow(-1) ?? -1;
+      _driverRigArg.thumbLeft = leftRow >= 0 ? leftRow : otsActive ? 1 : -1;
+      _driverRigArg.thumbRight = rightRow >= 0 ? rightRow : (typeof drs === "boolean" ? drs : throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08) && brake < 0.05 ? 1 : -1;
       _driverRigArg.clutch = launchMode ? 1 : 0;
       _driverRigArg.dt = telDt;
       driverRig.update(_driverRigArg);
@@ -13015,6 +12444,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const w = _wheelState;
       w.dt = telDt; w.timeSec = timeSec; w.gear = gear; w.boost = Boolean(otsActive); w.wing = drsLit;
       w.pitLimiter = pitLim; w.launchMode = lchMode; w.mfdPage = pageIdx; w.ersMode = ersMode; w.brakeBias = brakeBias;
+      w.settings = wheelSettings;
       w.yellowFlag = Boolean(yellowFlag); w.wet = isWet; w.pullSide = shiftPullSide; w.pull = shiftPullEnv;
       if (isWet !== glovesWet) gloveCloth?.setWet(glovesWet = isWet);
       cockpitWheel.update(w);
@@ -13044,13 +12474,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _oledExtra.launchMode = lchMode;
       _oledExtra.launchOk = lchOk;
       _oledExtra.mfdPage = pageIdx;
-      _oledExtra.ersSoc = Number.isFinite(ersSoc) ? THREE.MathUtils.clamp(ersSoc, 0, 1) : 0.85;
+      _oledExtra.ersSoc = Number.isFinite(ersSoc) ? THREE.MathUtils.clamp(ersSoc, 0, 1) : null;
       _oledExtra.ersMode = ersMode ? String(ersMode).toUpperCase() : (otsActive ? "OTS" : "BAL");
       _oledExtra.racePos = racePos;
       _oledExtra.raceGapAhead = raceGapAhead;
       _oledExtra.raceGapBehind = raceGapBehind;
       _oledExtra.damageZones = damageZones;
       _oledExtra.compound = compound;
+      _oledExtra.tireWear = tireWear; _oledExtra.ersFlow = ersFlow; _oledExtra.harvestedJ = harvestedJ;
+      _oledExtra.lap = lap; _oledExtra.laps = laps; _oledExtra.lastMs = lastMs; _oledExtra.bestMs = bestMs;
+      _oledExtra.settings = wheelSettings; _oledExtra.aheadCode = aheadCode; _oledExtra.behindCode = behindCode; _oledExtra.gapUnit = gapUnit;
       if (flatSpots && typeof flatSpots.length === "number" && flatSpots.length >= 4) {
         for (let i = 0; i < 4; i++) _oledFlatSpots[i] = Number.isFinite(flatSpots[i]) ? flatSpots[i] : 0;
         _oledExtra.flatSpots = _oledFlatSpots;
@@ -13083,7 +12516,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         }
         _oledExtra.brakeTempCorners = _oledBrakeCorners;
         _oledExtra.brakeTempC = Math.round(peakB);
-      } else if (Number.isFinite(brakeTempC) || pageIdx === 1) {
+      } else if (Number.isFinite(brakeTempC) || pageIdx === 3) {
         _oledExtra.brakeTempCorners = null;
         _oledExtra.brakeTempC = Number.isFinite(brakeTempC) ? brakeTempC : null;
       } else {

@@ -20,7 +20,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { thumbAt } from "./onboard-motion.js";
-import { buildGlove, GLOVE_HOLD } from "./cockpit-glove.js";
+import { buildGlove, GLOVE_HOLD, THUMB_REACHES } from "./cockpit-glove.js";
 
 // Pre-allocated scratch math objects (strictly zero GC during live frames)
 const _wristPos = new THREE.Vector3();
@@ -545,6 +545,7 @@ export function createAnatomicalDriverRig({
       lift: 0,
       fingerOpen: 0,
       press: 0,
+      pressRow: 1,
       handRoll: 0,
       phase: "planted",
       _wristQuat: new THREE.Quaternion(),
@@ -954,8 +955,8 @@ export function createAnatomicalDriverRig({
     rackKick = 0,
     shiftPullSide = 0,
     shiftPullEnv = 0,
-    thumbLeft = false,
-    thumbRight = false,
+    thumbLeft = -1, // row of the cap the thumb presses, -1: none
+    thumbRight = -1,
     clutch = 0,
     dt = 0,
   } = {}) {
@@ -1004,6 +1005,8 @@ export function createAnatomicalDriverRig({
 
       // 1a. Solve hand position, roll, lift & finger unclamp in wheelRig space
       solveHandWheelPose(rig, signedRimAngle);
+      // For a cap that the thumb alone does not reach the hand slides along the grip
+      if (rig.press > .001) rig.handPosWheel.add(_pTmp.set(0, (THUMB_REACHES[rig.pressRow]?.slide ?? 0) * rig.press, 0).applyQuaternion(sQuat));
 
       // 1b. Ergonomic hand orientation in wheelRig space (0.000 deg change at 0 deg!):
       //     - Z-roll aligns palm tangentially with the wheel handle (`rig.handRoll`)
@@ -1032,13 +1035,14 @@ export function createAnatomicalDriverRig({
       const calm = livingT > 0 ? (1 - Math.min(1, fOpen * 4)) * THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1) : 0;
       if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = 0;
       const planted = rig.lift < 0.15 ? 1 : 0;
-      const wantPress = (s === 1 ? thumbLeft : thumbRight) ? planted : 0;
+      const row = s === 1 ? thumbLeft : thumbRight, wantPress = row >= 0 ? planted : 0;
+      if (row >= 0) rig.pressRow = row;
       rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
       // The hand clenches with what it has to hold: before braking, with the load of the corner (the outer hand
       // works harder) and for a moment when a kerb kicks the rack
       const cornerHold = THREE.MathUtils.clamp(Math.abs(smoothLatG) / 3.2, 0, 1) * (s * signedRimAngle < 0 ? 1 : .55);
       const hold = Math.min(1, Math.max(brakeBrace, cornerHold) + Math.min(.5, Math.abs(tKick - smoothKick) * 12));
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, hold);
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, hold, rig.pressRow);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);

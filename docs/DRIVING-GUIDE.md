@@ -56,7 +56,7 @@ On a phone, tap **R** above the pedals when stopped, then press **Gas**. Automat
 | Display: full, cockpit wheel only, television | `U` |
 | Pedal and tire traces | `T` |
 | Light: local time, golden hour, midday, hazy, overcast, night | `L` |
-| Page on the wheel display | `N` |
+| Next page on the wheel display | `N`, D-pad right, or a button of your wheel (**Setup → Controls → Display page**) |
 | Clear the visor, in the cockpit | `O` |
 | Seat position | `Alt` with arrows or `[` `]` |
 | Setup | `I` |
@@ -154,6 +154,7 @@ Choose **Race** on the grid, set it up and press **Start race**.
 - **Pit stops** change tires and repair the car. Wear is higher over 10 laps. Check your tire life before deciding when to stop. The pit complex uses a two-lane layout with a passing lane beside the pit boxes. The limit in the pit lane is 80 km/h. The entry and exit can have different lengths and shapes. Look for the bollard, lane markings and limiter gantry. **WAIT** holds a stopped car while traffic passes the working lane. Move on **GO**. Green at pit exit means the lane is open. Flashing blue warns of traffic approaching the merge. Check your mirrors before merging.
 - **Pit strategy** estimates a stop window from tyre life and shows the expected position change and nearby cars on rejoining. Traffic and pace can change those estimates.
 - **Request pit stop** with `Y`, `Shift+P` or a straight upward push on the right stick. Release the stick between requests. In dry AI races of five laps or more, press again within 3.5 seconds to cycle tyres. Wait longer before pressing again to cancel. The pit limiter has its own control, `K` or D-pad down. You can rebind both actions under **Setup → Controls**.
+- **The display on the wheel** has six pages: drive, tyres, energy, brakes, race and damage. What you change (boost, wings, pit limiter, a stop, gears, mirror, seat) stands large on it for a second. The dials show your wing trim, final drive, traction control and ABS. A dash means that the game has no value, for example the battery in a recording. On a gamepad D-pad left switches the racing line; the pedal traces are on `T`.
 - **Wheel and energy display** shows rotor temperatures and briefly holds the indication for a locking wheel. The energy bar distinguishes harvesting under braking from electrical power going to the rear wheels.
 - **Chase speed effects** controls the change in framing under acceleration and braking. The default is 40%. Set it to zero for a steady lens and distance.
 - **Practise a turn** includes a driving note on featured sections of newly generated circuits. The orange trace on the chart shows braking.
