@@ -14256,7 +14256,10 @@ if (shadersMissing) {
 }
 car.userData.setHaloCockpitMode?.(haloMode);
 while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
-await seePicture("first");
+// A compile alone can leave the pit crew's first draw to the driver mid-race.
+const pitFigures = raceDayWorldGroup?.userData?.pitStops?.figures;
+pitFigures?.setPrewarm(true);
+try { await seePicture("first"); } finally { pitFigures?.setPrewarm(false); }
 onRetry(null);
 await loadMeter.done();
 $("drive").disabled = graphicsLost;
