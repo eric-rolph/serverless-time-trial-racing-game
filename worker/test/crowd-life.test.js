@@ -452,8 +452,21 @@ describe("CrowdLife scenes", () => {
       expect(facing(a, b)).toBeGreaterThan(0.95);
       expect(facing(b, a)).toBeGreaterThan(0.95);
       expect(flat(guard, start)).toBeGreaterThan(k ? 8 : 6);
-      let closest = Infinity, back = Infinity;
+      // The race-day spectators use a separate renderer and pool. Check
+      // the full path each of them can walk, including the queue at the kiosk.
+      const near = k ? amb.userData.raceDayWorld.crowds.flatMap(c => c.batch.list)
+        .filter(q => Math.hypot(q.pos[0] - start.x, q.pos[2] - start.z) < 35) : [];
+      if (k) expect(near.length).toBeGreaterThan(0);
+      const response = v.response;
+      let closest = Infinity, back = Infinity, room = Infinity;
       const took = run(cl, ctx, 60, () => {
+        for (const actor of [a, b, guard]) for (const q of near) {
+          if (Math.abs(actor.y - q.pos[1]) > 1.8) continue;
+          const dx = actor.x - q.pos[0], dz = actor.z - q.pos[2];
+          const x = q.path?.dx || 0, z = q.path?.dz || 0;
+          const t = Math.max(0, Math.min(1, (dx * x + dz * z) / (x * x + z * z || 1)));
+          room = Math.min(room, Math.hypot(dx - t * x, dz - t * z));
+        }
         closest = Math.min(closest, flat(guard, start));
         if (v.phase === 4 && v.t > 1) back = Math.min(back, facing(guard, start));
         return v.active;
@@ -461,6 +474,10 @@ describe("CrowdLife scenes", () => {
       expect(took).toBeLessThan(45);
       expect(closest).toBeLessThan(1.6);
       expect(back).toBeGreaterThan(0.5); // faces the pair while separating them
+      if (k) {
+        expect(room).toBeGreaterThan(0.7);
+        expect(response.touch).toBeGreaterThan(0);
+      } else expect(response.raised).toBeUndefined();
       expect(cl.stats.securityDispatches).toBe(1);
       expect(cl.stats.fightsResolved).toBe(1);
       expect(Math.max(flat(a, start), flat(b, start))).toBeGreaterThan(5);
@@ -520,7 +537,7 @@ describe("CrowdLife scenes", () => {
 
 describe("CrowdLife at race speed", () => {
   it("lets a driver at 45 m/s see things happen, not just people waiting for their cue", () => {
-    // The moment each scene is about: balloon slips, shove, drink handed over, drink spilled, hat gone
+    // The moment each scene is about: balloon slips, steward approaches, drink handed over, drink spilled, hat gone
     const moments = ["balloon", "scuffle", "vendor", "spill", "hat"].map(typeOf);
     for (const name of ["gp", "club"]) {
       const seen = new Map();

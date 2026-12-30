@@ -7897,6 +7897,9 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
     campPeople,
     wreck: world.wreck,
     venues: world.venues,
+    // The incident director checks both static footprints and walking lanes.
+    crowds: world.crowds,
+    solids: world.solids,
     concessions: world.concessions,
     /** Fetch the detailed camp models and swap them in, place by place. Resolves with { left } or rejects and changes nothing. Starts by itself with the first picture. */
     refineCamps: world.refine,
