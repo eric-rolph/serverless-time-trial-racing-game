@@ -60,6 +60,17 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0):
         for centre, q, depth in [(1560, 3.2, .62), (900, 3.1, .36)]:
             b, a = signal.iirpeak(centre, q, fs=hz)
             x -= depth * signal.filtfilt(b, a, x)
+    if key == "case":
+        # Remove the donor's acceleration envelope and strongest moving
+        # lines. Keep only the broadband strain above the firing orders.
+        from scipy.ndimage import uniform_filter1d
+        scale = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.05*hz))))
+        x /= np.maximum(scale, .1*scale.max())
+        f, _, z = signal.stft(x, hz, nperseg=2048, noverlap=1536)
+        from scipy.ndimage import median_filter
+        floor = median_filter(abs(z), size=(23,1))
+        z *= np.minimum(1, 1.6*floor/(abs(z)+1e-9))
+        x = signal.istft(z, hz, nperseg=2048, noverlap=1536)[1][:len(x)]
     if key == "rasp":
         # Retain the launch's irregular exhaust pulses between harmonic
         # peaks. Leave the strong pitched orders to the engine worklet.
@@ -104,6 +115,8 @@ cut("lock", 104026, .175, .82, 365, 7500, .115)
 cut("crumple", 675475, .074, .951, 78, 2860)
 cut("visor", 328103, .015, .31, 165, 9600)
 cut("rotary", 788043, 1.922, 2.19, 370, 9600)
+cut("rest", 185152, 2.56, 3.70, 53, 1600, .127)
+cut("case", 669622, 2.55, 4.32, 580, 3500, .109)
 write()
 
 bank, parts = "ground", []

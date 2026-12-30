@@ -297,6 +297,14 @@ function fallbackCrowd(ctx, destination) {
   return { cutoff: lp.frequency, pan: pan?.pan ?? null, level: level.gain };
 }
 
+// The shapers use different resolutions but all sample the bipolar
+// input domain, including both endpoints. Build once with the graph.
+function transfer(size, shape) {
+  const curve = new Float32Array(size);
+  for (let i=0;i<size;i++) curve[i] = shape(2*i/(size-1)-1);
+  return curve;
+}
+
 function gain(ctx, level = 0) {
   const node = ctx.createGain();
   node.gain.value = clampParam(node.gain, level, 0, 4);
@@ -1009,14 +1017,14 @@ export class EngineAudio {
     // Only a limiter stands behind the mix. It is transparent up to -4.4 dB, which nothing but a crash goes beyond,
     // and rounds off softly below -1 dB true peak.
     const masterLimit = ctx.createWaveShaper();
-    masterLimit.curve = Float32Array.from({ length: 4097 }, (_, i) => {
-      const x = (i / 2048 - 1) * 4, ax = Math.abs(x);
+    masterLimit.curve = transfer(4097, input => {
+      const x = input * 4, ax = Math.abs(x);
       return ax <= 0.6 ? x : Math.sign(x) * (0.6 + 0.24 * Math.tanh((ax - 0.6) / 0.24));
     });
     masterLimit.oversample = "2x";
     // The resampling filter of the limiter rings a little on a full-scale crash: a plain ceiling catches it
     const ceiling = ctx.createWaveShaper();
-    ceiling.curve = Float32Array.from({ length: 2049 }, (_, i) => clamp(i / 1024 - 1, -0.87, 0.87));
+    ceiling.curve = transfer(2049, x => clamp(x, -.87, .87));
     // A shaper only knows -1..1: with a quarter in front its curve covers four times full scale
     this.toLimiter = gain(ctx, 0.25);
     this.bus = gain(ctx, LEVEL.sum);
@@ -1090,10 +1098,7 @@ export class EngineAudio {
     const impactClip = this.impactClip = ctx.createWaveShaper();
     const impK = 1.45;
     const invImpTanh = 1 / Math.tanh(impK);
-    impactClip.curve = Float32Array.from({ length: 1024 }, (_, i) => {
-      const x = (i * 2) / 1023 - 1;
-      return Math.tanh(x * impK) * invImpTanh;
-    });
+    impactClip.curve = transfer(1024, x => Math.tanh(x * impK) * invImpTanh);
     impactClip.oversample = "2x";
     const impactOut = gain(ctx, 1.26);
     this.impactGate = gain(ctx, 1);
@@ -1103,8 +1108,7 @@ export class EngineAudio {
       .connect(gain(ctx, LEVEL.impact)).connect(this.master);
 
     // Pre-allocated shared harsh asymmetric sheet-metal WaveShaper(s) (hot crumpled sheet-metal drive, zero per-impact allocs)
-    const metalCurve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
+    const metalCurve = transfer(1025, x => {
       const driven = x * 4.4 + 0.56 * x * x - 0.42 * x * x * x;
       return clamp(Math.tanh(driven) - 0.18 * Math.sin(x * Math.PI * 1.75) * Math.abs(x), -1, 1);
     });
@@ -1130,10 +1134,7 @@ export class EngineAudio {
 
     yield;
     // Pre-allocated heavy warm low-end chassis-crush saturator (38–150 Hz deceleration slam, zero per-impact allocs)
-    const crushCurve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
-      return clamp(Math.tanh(x * 2.5 + 0.24 * x * x), -1, 1);
-    });
+    const crushCurve = transfer(1025, x => Math.tanh(x * 2.5 + 0.24 * x * x));
     this.chassisClip = clip(crushCurve, 26, .88);
     this.chassisClipL = clip(crushCurve, 26, .88, -.68);
     this.chassisClipR = clip(crushCurve, 26, .88, .68);
@@ -1144,10 +1145,7 @@ export class EngineAudio {
     const drive = gain(ctx, 0.62);
     const saturate = ctx.createWaveShaper();
     const invSatNorm = 1 / Math.tanh(1.55 * 1.14);
-    saturate.curve = Float32Array.from({ length: 2049 }, (_, i) => {
-      const x = i / 1024 - 1;
-      return Math.tanh(1.55 * (x + 0.14 * x * x)) * invSatNorm;
-    });
+    saturate.curve = transfer(2049, x => Math.tanh(1.55 * (x + 0.14 * x * x)) * invSatNorm);
     saturate.oversample = "2x";
     const postSatDC = filter(ctx, "highpass", 28, 0.707);
     const body = filter(ctx, "peaking", 148, 0.82);
@@ -1292,10 +1290,7 @@ export class EngineAudio {
     gearShaftLfo.connect(gearRunOut);
 
     const gearShaper = ctx.createWaveShaper();
-    gearShaper.curve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
-      return Math.tanh(1.85 * (x + 0.26 * x * x));
-    });
+    gearShaper.curve = transfer(1025, x => Math.tanh(1.85 * (x + 0.26 * x * x)));
     gearShaper.oversample = "2x";
     const gearBody = filter(ctx, "bandpass", 1340, 1.32);
     const gearCasePeak = filter(ctx, "peaking", 2150, 1.5);
@@ -1581,10 +1576,7 @@ export class EngineAudio {
     scrapeLfo2.connect(gain(ctx, 0.07)).connect(scrapeAmGain.gain);
 
     const scrapeRasp = this.scrapeRasp = ctx.createWaveShaper();
-    scrapeRasp.curve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
-      return clamp(Math.tanh(x * 2.8 + 0.38 * x * x), -1, 1);
-    });
+    scrapeRasp.curve = transfer(1025, x => Math.tanh(x * 2.8 + 0.38 * x * x));
     scrapeRasp.oversample = "2x";
     const scrapeCrackleSrc = ctx.createBufferSource();
     scrapeCrackleSrc.buffer = crackleBuf;
@@ -1660,10 +1652,7 @@ export class EngineAudio {
     fireLfo3.connect(gain(ctx, 0.12)).connect(fireFlickerMod.gain);
 
     const fireSat = ctx.createWaveShaper();
-    fireSat.curve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
-      return clamp(Math.tanh(x * 1.9 + 0.22 * x * x), -1, 1);
-    });
+    fireSat.curve = transfer(1025, x => Math.tanh(x * 1.9 + 0.22 * x * x));
     fireSat.oversample = "2x";
     const fireDc = filter(ctx, "highpass", 32, 0.707);
     fireSat.connect(fireDc).connect(fireFlickerMod);
@@ -1849,10 +1838,7 @@ export class EngineAudio {
     lockHopLfo2.start(t);
     this.lockHopFreq2 = lockHopLfo2.frequency;
 
-    const lockTearCurve = Float32Array.from({ length: 1025 }, (_, i) => {
-      const x = i / 512 - 1;
-      return Math.tanh(1.95 * (x + 0.16 * x * x));
-    });
+    const lockTearCurve = transfer(1025, x => Math.tanh(1.95 * (x + 0.16 * x * x)));
 
     // Voice order is always driver-relative FL, FR, RL, RR.
     // Distinct front/rear pre-limit bite bands (1060 Hz front vs 520 Hz rear)
@@ -1961,8 +1947,7 @@ export class EngineAudio {
     const ctx = this.ctx, t = ctx.currentTime, pinkBuf = this.pinkBuf, crackleBuf = this.crackleBuf;
     // 6-voice 3D HRTF spatialized AI rival 1.6L V6 turbo-hybrid waveguide-shaped race-engine + MGU-K + overrun burble + combustion grit + Doppler passing air-whoosh (0 gain in Time Trial!).
     const invRivalNorm = 1 / Math.tanh(2.55 * 1.32);
-    const rivalClipCurve = Float32Array.from({ length: 2049 }, (_, i) => {
-      const x = i / 1024 - 1;
+    const rivalClipCurve = transfer(2049, x => {
       // Asymmetric 1.6L V6 firing-order saturation: warm 2nd-order spine (+0.32 x^2),
       // crisp 3rd-order collector bite (-0.12 x^3), and subtle 6th-order harmonic shimmer
       const shaped = x + 0.32 * x * x - 0.12 * x * x * x + 0.06 * Math.sin(x * Math.PI * 2.0) * (x * x);
@@ -5013,7 +4998,7 @@ export class EngineAudio {
     // their distance, pan and air absorption throughout the pass.
     if (tv || camera !== this._eqCamera) {
       this._eqCamera = camera;
-      const camIntakeHz = cockpit ? 4750 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
+      const camIntakeHz = cockpit ? 5400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
       if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
       if (this.auxLevel) {
         const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
@@ -5117,7 +5102,9 @@ export class EngineAudio {
     const camPipeMul = (cockpit ? .67 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
     const camIndBase = cockpit ? .69 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
-    const idleBoost = 1 - fade(rpm, 1020, 1720);
+    // Support the gap before the recorded high-load layer spins up.
+    // At closed throttle a coasting car keeps its normal overrun mix.
+    const idleBoost = 1 - fade(rpm, 1020, 1720 + (cockpit && this.engine ? 1600 * load : 0));
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
       target(this.pipeBodyFreq, clampHz((148 + 16 * load + 58 * overrun) * pitch, 55, 360, nyq), t, 0.03);
@@ -5134,7 +5121,7 @@ export class EngineAudio {
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
-    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .52 * idleBoost : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
+    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .26 * idleBoost : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
@@ -5212,11 +5199,11 @@ export class EngineAudio {
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
-      const cockSend = cockpit ? 0.111 : tcam ? 0.047 : bumper ? 0.014 : tv ? 0.004 : 0.012;
+      const cockSend = cockpit ? 0.18 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once
-        : (cockpit ? 0.017 : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
+        : (cockpit ? 0.032 : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
       if (cockSend > 0.02 && this._light < 2) this.cockBranch.wake(t);
       if (this._light < 2 && trackSend > 0) this.trackBranch.wake(t);
       target(this.spaces.cockGain, cockSend, t, 0.06);
@@ -5677,7 +5664,7 @@ export class EngineAudio {
     }
     // The engine gives way slowly, by known causes and not by its own loudness: 3 dB for tyres at their limit, 2 dB for
     // a car alongside. What the driver has to hear then stands clear without being turned up.
-    const giveWay = (cockpit ? -3 + 1.8 * excess : -3) * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
+    const giveWay = (cockpit ? -3 + excess : -3) * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
     const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past

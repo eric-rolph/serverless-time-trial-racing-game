@@ -272,8 +272,8 @@ export class EngineVoice {
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let
       // the throat respond to the uneven inlet pressure, even at speed.
-      const knockLoad = this.rock * (.38*idle + .64*open);
-      const draw = breath * (.65 + .1*wB) + admission * (.64*(a-b) + .32*rush);
+      const knockLoad = this.rock * (.21*idle + .39*open);
+      const draw = breath * (.65 + .1*wB) + admission * (.43*(a-b) + .19*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + 1.05*push) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
@@ -287,7 +287,7 @@ export class EngineVoice {
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
-      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.34 * idle);
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.22 * idle);
       const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
       const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);

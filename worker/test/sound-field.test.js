@@ -27,7 +27,7 @@ it("keeps edit boundaries guarded and each bank optional",()=>{
 
 it("never replays a missed contact after decode, or requests it at light quality", async()=>{
   const {a,f}=rig();
-  a.ctx.decodeAudioData=vi.fn().mockResolvedValue({duration:9});
+  a.ctx.decodeAudioData=vi.fn().mockResolvedValue({duration:12});
   const request=vi.fn().mockResolvedValue({ok:true,arrayBuffer:async()=>new ArrayBuffer(1)});
   vi.stubGlobal("fetch",request);
   try {
@@ -461,7 +461,28 @@ it("lets a returning driven tyre settle below the same slip on the way out",()=>
   expect(voice.level.value).toBeGreaterThan(0);
 });
 
-it("keeps only the firing order in the cockpit at a rolling stop and respects a stall",()=>{
+it("retains case vibration through a shift without starting it when stalled",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.revTarget=6550;
+  a.prevGear=3;
+  a._stall=.5;
+  f.motor(1,.9,1,true,false,1);
+  expect(f.loops.has("case")).toBe(false);
+  a._stall=0;
+  f.motor(1.3,.9,1,true,false,1);
+  const v=f.loops.get("case"), full=v.level.value;
+  a.prevGear=4;
+  f.motor(1.4,.9,1,true,false,1);
+  expect(v.level.value).toBeLessThan(full);
+  expect(v.level.value).toBeGreaterThan(.6*full);
+  expect(f.loops.has("rest")).toBe(false);
+  f.motor(2,.9,1,false,false,1);
+  f.finish(2);
+  expect(f.loops.has("case")).toBe(false);
+});
+
+it("keeps the idle and firing orders in the cockpit at a rolling stop and respects a stall",()=>{
   const {a,f}=rig();
   f.buffers.contact={};
   a.revTarget=1080;
@@ -469,11 +490,15 @@ it("keeps only the firing order in the cockpit at a rolling stop and respects a 
   f.motor(1,0,1,true,false,1);
   const order=f.loops.get("power"), moving=order.level.value;
   expect(order.src.playbackRate.value).toBeCloseTo(.18);
-  expect([...f.loops.keys()]).toEqual(["power"]);
+  expect([...f.loops.keys()]).toEqual(["rest","power"]);
+  const rest=f.loops.get("rest");
+  expect(rest.src.playbackRate.value).toBeCloseTo(1080/760);
   a.revTarget=900;
   a._prevSpeed=0;
   f.motor(1.4,0,1,true,false,1);
   expect(order.src.playbackRate.value).toBeCloseTo(.15);
+  expect(rest.src.playbackRate.value).toBeCloseTo(900/760);
+  expect(rest.level.value).toBeGreaterThan(order.level.value);
   expect(order.level.value).toBeGreaterThan(0);
   expect(order.level.value).toBeLessThan(moving);
   a._stall=.4;

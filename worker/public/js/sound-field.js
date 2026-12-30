@@ -191,7 +191,8 @@ export class Field {
     // The airbox, exhaust and the mechanical catch settle at different rates.
     const since = this.rejoin == null ? 2 : Math.max(0,t-this.rejoin)*rate;
     const shift = since < 1.2 ? Math.exp(-since/.165) : 0;
-    const gap = unit(1-since/.125);
+    // Taller gears take up less shaft slack after the cut.
+    const gap = unit(1-since/(.152-.072*unit((gear-1)/5)));
     const flow = pressure * (1 - .84*gap*gap);
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
@@ -201,14 +202,25 @@ export class Field {
     const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.28*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
-    // The light-load recording faded out completely at 1,650 rpm.
-    // Keep just the firing order through a rolling stop, with the same
-    // speed and stall gate as the live engine. No added idle oscillator.
+    // The neutral V6 has a broad pair near 76 and 152 Hz. Follow
+    // the crank's sixth order at idle, fading into the running motor
+    // before the measured rise would pitch the rattle out of range.
     const idle = cabin && awake<1 && !a._stall && !a.carDead
       ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.088+.149*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
+    if (idle) {
+      const still = unit((2600-rpm/rate)/1100);
+      this.loop("rest","rest",t,idle*still*(3.95-2.46*unit(a._prevSpeed/12)),rpm/760,0,a.channels.exhaust,.047);
+    }
     this.loop("power","power",t,idle+flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
+    // Structure-borne strain persists while the shafts spin. The
+    // donor's pitched lines were removed before the loop was cut.
+    if (cabin && awake && !a._stall && !a.carDead) {
+      const caseLevel = awake*balance*(.18+.38*this.charge+.17*push+.16*pumping)*
+        (1-.46*impact)*(1-.25*gap)*(a._misfireMul ?? 1);
+      this.loop("case","case",t,caseLevel,rate*(.59+.42*level),-.08,a.channels.exhaust,.068);
+    }
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
     // The mechanical order is still transmitted through the tub while
@@ -218,7 +230,7 @@ export class Field {
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
     const caseFlow = (pressure + awake*balance*(.22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-.69*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.42*this.charge-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.13*this.charge-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);
@@ -241,7 +253,7 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? 1.46+.37*v+.31*unit(x.slip-.7) : 1;
+      const rolling = asphalt ? 1.46+1.1*v+.31*unit(x.slip-.7) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }
