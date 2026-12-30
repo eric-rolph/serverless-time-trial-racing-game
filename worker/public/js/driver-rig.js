@@ -1,10 +1,10 @@
 // Anatomical Human Upper-Limb Skeleton, SkinnedMesh Arms, Sculpted Gloves
 // & Collision-Constrained 2-Bone Analytical IK Solver for the Apex AR-01.
 //
-// Anthropometry (50th-percentile athletic adult racing driver, 1.76 m seated at ~32 deg recline):
+// Anthropometry (lean adult racing driver, 1.70 m seated at ~32 deg recline):
 //   - Clavicle (Sternoclavicular -> Acromion/Glenohumeral): biacromial half-width ~0.178 m
-//   - Humerus (Glenohumeral -> Olecranon Elbow): 0.316 m
-//   - Forearm (Olecranon -> Radiocarpal Wrist): 0.270 m
+//   - Humerus (Glenohumeral -> Olecranon Elbow): 0.300 m
+//   - Forearm (Olecranon -> Radiocarpal Wrist): 0.256 m
 //   - Humeral Internal/External Rotation: unfrozen axial shoulder roll naturally absorbs ~45-50%
 //     of deep +/-140 deg steering lock, keeping radioulnar pronation/supination inside +/-75 deg.
 //   - Radioulnar Pronation/Supination: distributed smoothly across 3 forearm bones
@@ -135,9 +135,10 @@ function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t, rim = nu
   return physOut;
 }
 
-// Anatomical bone lengths (meters, 50th-percentile athletic driver — NASA-STD-3000)
-export const HUMERUS_LEN = 0.316;
-export const FOREARM_LEN = 0.270;
+// Bone lengths (m) of a lean driver of 1.70 m: 5 % under the 50th-percentile table (NASA-STD-3000: 0.316 and 0.270),
+// much like the hand in cockpit-glove.js. With a hand of real length between wrist and grip the longer arm had no room.
+export const HUMERUS_LEN = 0.300;
+export const FOREARM_LEN = 0.256;
 
 // Exact cockpit inner tub wall curve (matches car.js buildContouredTubWall)
 function wallInnerX(z) {
@@ -1025,7 +1026,7 @@ export function createAnatomicalDriverRig({
       const planted = rig.lift < 0.15 ? 1 : 0;
       const wantPress = (s === 1 ? thumbLeft : thumbRight) ? planted : 0;
       rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumb[0] * calm, thumb[1] * straight * calm, rig.press, clutch * planted);
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumb[0] * calm, thumb[1] * straight * calm, rig.press, clutch * planted, brakeBrace);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);

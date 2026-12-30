@@ -429,7 +429,7 @@ function drawGlove(ctx, px, layer, team) {
     else ctx.fillRect(mid - seam, at(d.ys[2] + 9), 2 * seam, 2.2);
     // Cloth stretched over the knuckles shows fine cross lines; inside the joints it folds
     for (const j of [1, 2]) for (let n = -3; n <= 3; n++) {
-      ctx.fillStyle = ink("rgba(0,0,0,.10)", 112, KNIT); ctx.fillRect(mid - seam + 1.5, at(d.ys[j]) + n * 1.15 - .2, 2 * seam - 3, .4);
+      ctx.fillStyle = ink("rgba(0,0,0,.12)", 98, KNIT); ctx.fillRect(mid - seam + 1.5, at(d.ys[j]) + n * 1.15 - .2, 2 * seam - 3, .45);
       ctx.fillStyle = ink("rgba(0,0,0,.35)", 70, SUEDE);
       if (Math.abs(n) < 2) { ctx.fillRect(x, at(d.ys[j]) + n * 1.5 - .3, w / 2 - seam - 1.5, .6); ctx.fillRect(mid + seam + 1.5, at(d.ys[j]) + n * 1.5 - .3, w / 2 - seam - 1.5, .6); }
     }
@@ -440,6 +440,14 @@ function drawGlove(ctx, px, layer, team) {
       for (const sx of [x + .8, mid + seam + 2.2]) dots(sx, top, w / 2 - seam - 3, low - top, 3.1, 1.15, print, 205);
     }
     stitch(mid - seam, y, y + h); stitch(mid + seam, y, y + h);
+    if (d.thumb) {
+      // The thumb is a piece of its own, sewn into the hand around the ball of the thumb: dark stretch cloth below that seam
+      const sewn = at(d.ys[1] - 21);
+      ctx.fillStyle = ink(dark, 128, KNIT); ctx.fillRect(mid - seam + .6, sewn, 2 * seam - 1.2, y + h - sewn);
+      ctx.fillStyle = ink("#3a3d42", 190, KNIT); ctx.fillRect(x, sewn - .55, w, 1.1);
+      ctx.fillStyle = ink("#c9cdd2", 150, KNIT);
+      if (high || colour) for (const off of [-1.25, 1]) for (let xx = x + .4; xx < x + w - 1; xx += 1.9) ctx.fillRect(xx, sewn + off, 1.15, .32);
+    }
   };
   DIGITS.forEach((d, k) => d.thumb ? strip(...STRIP.thumbAt, d, k) : strip(2 + k * STRIP.finger, 2, STRIP.finger - 2, STRIP.long - 2, d, k));
   // Palm sheet: back of the hand in the middle, palm at both edges
@@ -490,7 +498,8 @@ function reliefSheet(w, h) {
   if (!high || !kind) return null;
   drawGlove(high.ctx, w / ATLAS.w, "height", 0);
   drawGlove(kind.ctx, w / ATLAS.w, "kind", 0);
-  const H = high.ctx.getImageData(0, 0, w, h).data, K = kind.ctx.getImageData(0, 0, w, h).data, out = new Uint8Array(w * h * 4);
+  const H = high.ctx.getImageData(0, 0, w, h)?.data, K = kind.ctx.getImageData(0, 0, w, h)?.data, out = new Uint8Array(w * h * 4);
+  if (!H || !K) return null;
   const at = (x, y) => H[(Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const k = ((h - 1 - y) * w + x) * 4, s = (y * w + x) * 4;
@@ -577,7 +586,7 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
 
 /**
  * One gloved hand on its bones, bound in the grip. Hang `group` in the hand's pivot on the rim.
- * pose(open, pull, sway, reach, press, clutch) moves fingers and thumb without allocating.
+ * pose(open, pull, sway, reach, press, clutch, tight) moves fingers and thumb without allocating.
  */
 export function buildGlove({ side, level = "high", material, tabMaterial = null }) {
   const name = side > 0 ? "left" : "right", group = new THREE.Group();
@@ -632,24 +641,26 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
     setDetail(next) { if (next === level) return; level = next; mesh.geometry.dispose(); mesh.geometry = handGeometry(side, level); },
     /**
      * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger pull the
-     * shift paddle. sway, reach: the thumb's small life (rad, 0-1). press 0-1: thumb on its button.
-     * clutch 0-1: ring and little finger pull the clutch paddle.
+     * shift paddle. sway, reach: the thumb's small life (rad towards the middle of the wheel, 0-1). press 0-1: thumb on its button.
+     * clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
      */
-    pose(open = 0, pull = 0, sway = 0, reach = 0, press = 0, clutch = 0) {
+    pose(open = 0, pull = 0, sway = 0, reach = 0, press = 0, clutch = 0, tight = 0) {
       for (let k = 0; k < 4; k++) {
         const o = smooth(open * 1.3 - .1 * k), a = GRIP_ANGLES[k], tug = k < 2 ? pull : clutch;
         // An open hand in the air stays loosely curled
         flex(k * 3, -o * (a[0] - .25) + .04 * tug);
         flex(k * 3 + 1, -o * (a[1] - .55) + .16 * tug);
-        flex(k * 3 + 2, -o * (a[2] - .30));
+        flex(k * 3 + 2, -o * (a[2] - .30) + .10 * tight * (1 - o));
       }
-      const off = smooth(open * 1.6), on = press * (1 - off);
+      // Now and then the thumb goes a third of the way to its button and back
+      const off = smooth(open * 1.6), on = Math.max(press, .35 * reach) * (1 - off);
       for (let j = 0; j < 3; j++) {
         const q = thumb[j].bone.quaternion.copy(thumb[j].q);
         if (off > 0) q.slerp(away[j], off);
         if (on > 0) q.slerp(onButton[j], on);
+        if (j === 2 && tight > 0) q.multiply(_q.setFromAxisAngle(X, -.14 * tight * (1 - on) * (1 - off)));
       }
-      if (sway || reach) thumb[0].bone.quaternion.multiply(_q.setFromAxisAngle(Z, side * sway * (1 - on))).multiply(_q.setFromAxisAngle(X, .12 * reach * (1 - on)));
+      if (sway) thumb[0].bone.quaternion.multiply(_q.setFromAxisAngle(Z, -side * sway * (1 - on)));
     },
   };
 }
