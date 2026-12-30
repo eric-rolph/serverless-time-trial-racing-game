@@ -207,7 +207,7 @@ function landMaterial(kind, key, uniforms, vertex, color, more = {}) {
     shader.fragmentShader = shader.fragmentShader
       .replace(/(vec3 atmoHazeCol = airToward\([^;]*;)/g, "$1\n  atmoHazeCol *= 1.0 - 0.36 * (1.0 - clamp(uSunDisc, 0.0, 1.0)) * smoothstep(0.0, 0.055, atmoToFrag.y / max(atmoDist, 1.0)) * clamp(2.0 - uAir.x * 3000.0, 0.0, 1.0);")
       .replace(/(atmoCloudVis\( vAtmoWorldPos, [\d.]+ \))/, "$1 * landSun")
-      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
+      .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>${color.head.includes("landLamps") ? "\n        totalEmissiveRadiance += landLamps;" : ""}
         reflectedLight.indirectDiffuse *= landShade;
         // Woods, meadows and broken rock have no gloss. The engine's rough surface shines white where the sun stands behind it
         reflectedLight.directSpecular = reflectedLight.indirectSpecular = vec3(0.0);`);
@@ -260,6 +260,27 @@ const ROCK = {
   eifel: "",
 };
 
+// Farms, villages and a road far out, as the night shows them: single lamps on level ground, more of them where a
+// village lies. The ground draws them itself, one to a cell of its own net, and none is ever smaller than the picture
+// can hold: a lamp too far to fill a dot is spread over the dot and keeps its light.
+const LAND_LIGHTS = { moab: "0.3", alpine: "1.0", eifel: "0.8" };
+const LIGHTS = /* glsl */ `
+vec3 landLamps = vec3(0.0);
+vec3 landLights(vec4 land, float level, float many) {
+  float out_ = max(land.z, 300.0);
+  vec2 at = vec2(land.x * 420.0, log(out_) * 66.85), cell = floor(at), in_ = at - cell, wide = fwidth(at);
+  vec3 rnd = fract(sin(vec3(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)), dot(cell, vec2(419.2, 371.9)))) * 43758.5453);
+  // villages: where a slow pattern runs high, and only on ground a house can stand on
+  float town = smoothstep(0.60, 0.80, texture2D(uGrain, vec2(land.x * 5.0, log(out_) * 0.8)).r);
+  float lit = step(1.0 - many * (0.012 + 0.30 * town * town), rnd.z) * smoothstep(0.90, 0.97, level) * smoothstep(500.0, 800.0, land.z);
+  vec2 off = in_ - 0.25 - 0.5 * rnd.xy;
+  float dot_ = max(0.07, 0.75 * max(wide.x, wide.y)), far = length(off) / dot_;
+  float glow = exp(-far * far * 2.2) * min(1.0, 0.0147 / (dot_ * dot_) + 0.10) * smoothstep(1.4, 0.5, max(wide.x, wide.y));
+  vec3 lamp = rnd.x > 0.72 ? vec3(0.80, 0.90, 1.0) : mix(vec3(1.0, 0.56, 0.20), vec3(1.0, 0.74, 0.42), rnd.y);
+  return lamp * (lit * glow * 5.5 * smoothstep(0.3, 0.75, uNightDarken) * (0.82 + 0.18 * sin(uCloudTime * (2.0 + 5.0 * rnd.y) + rnd.x * 40.0)));
+}
+`;
+
 /** The ground out to the last ridge. */
 function groundMesh(gis, shared, order, seen) {
   const { place, index, head } = gis.land, count = index.length, geo = new THREE.BufferGeometry();
@@ -281,7 +302,7 @@ function groundMesh(gis, shared, order, seen) {
       vec3 transformed = landAt(landU, landV, position.z);
       vLand = vec4(landU, landV, uLandR.x * exp(landV * uLandR.y), transformed.y);`,
   }, {
-    head: `${SKYLINE}uniform sampler2D uLandColor;\nuniform sampler2D uCanopy;\nuniform sampler2D uWall;\nuniform mat3 uLandTurn;\nuniform vec3 uLandGain;\nuniform float uWetness;\nvarying vec4 vLand;${LOOK}${MIST}`,
+head: `${SKYLINE}uniform sampler2D uLandColor;\nuniform sampler2D uCanopy;\nuniform sampler2D uWall;\nuniform mat3 uLandTurn;\nuniform vec3 uLandGain;\nuniform float uWetness;\nvarying vec4 vLand;${LOOK}${MIST}${LIGHTS}`,
     mist: "landMist(vLand.x, vLand.w, vLand.z)",
     body: `
       vec3 tone = texture2D(uLandColor, vLand.xy).rgb * mix(uLandGain, vec3(0.94), smoothstep(0.04, 0.36, vLand.y));
@@ -296,7 +317,8 @@ function groundMesh(gis, shared, order, seen) {
       ${gis.canopy ? WOODS : ""}
       ${(gis.wall && ROCK[gis.site] || "").replace(gis.canopy ? ", bump;" : "#", gis.canopy ? ";" : "#")}
       landN = normalize(landN * uLandTurn);
-      diffuseColor.rgb = tone * (1.0 - 0.28 * uWetness);`,
+      diffuseColor.rgb = tone * (1.0 - 0.28 * uWetness);
+      landLamps = landLights(vLand, landN.y, ${LAND_LIGHTS[gis.site] ?? 1});`,
   });
   const mesh = new THREE.Mesh(geo, mat), S = head.sector, arcs = S.length - 1;
   mesh.name = `Land (${gis.site})`;
