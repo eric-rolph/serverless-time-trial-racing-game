@@ -1,6 +1,7 @@
 // Apex AR-01 single-seater. The chassis and suspension are procedural, and
 // the rear aero and lamp clusters come from the editable Blender assembly.
 // All static meshes enter the same deformable body before the dynamic groups.
+import { lightThroughOpening } from "./cockpit-light.js";
 import * as THREE from "../vendor/three.module.js";
 import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
@@ -10769,7 +10770,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v6";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v7";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
           shader.vertexShader = (SLEEVE_FOLD + shader.vertexShader)
@@ -10803,7 +10804,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 `#include <map_fragment>
                 #ifdef USE_MAP
                   float slCloth = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-                  diffuseColor.rgb = mix(diffuseColor.rgb, uSuitAccent * (diffuseColor.r * 0.92), slCloth);
+                  // Dyed aramid gives back about half of its colour, and a little of every other
+                  vec3 slDye = mix(uSuitAccent, vec3(dot(uSuitAccent, vec3(0.2126, 0.7152, 0.0722))), 0.10);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, slDye * (diffuseColor.r * 0.56), slCloth);
                 #endif
                 // Little light reaches the bottom of a fold; its crest is rubbed a shade paler
                 float slFold = apexSleeveFold(vSleeveP);
@@ -13004,6 +13007,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         }
       }
     });
+  }
+
+  // The tub gets its sky light through the opening above it (cockpit-light.js); the gloves darken grip and lap
+  if (!translucent && !isRival && cockpitInterior) {
+    lightThroughOpening(group, [cockpitSeatGroup, driverLegsGroup, cockpitInterior.tub.parent, wheelRig, driverRig?.armsGroup]);
+    // Two hands of 19,000 triangles: only the camera in the seat sees what they shade
+    const setView = group.userData.setCockpitView, shade = (on) => { for (const arm of driverRig?.arms ?? []) { arm.glove.mesh.castShadow = on; arm.glove.mesh.userData.skipShadowCast = !on; } };
+    group.userData.setCockpitView = (cockpit, ...rest) => { setView(cockpit, ...rest); shade(!!cockpit); };
+    shade(false);
   }
 
   // Hero Cockpit 0.70 cm/texel Self-Shadowing:
