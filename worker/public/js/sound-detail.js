@@ -491,7 +491,10 @@ export class Detail {
       this.field.crowd(t,this.sky,cockpit,tv);
     }
     const rpmRate = (.61 + .75*motor) * rate;
-    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.25 : .82),
+    // With the recorded motor awake, let the broad coasting loop
+    // enter behind the pitched overrun instead of arriving all at once.
+    const coast = cockpit && this.field.buffers.contact ? .39*(1-.78*this.field.charge) : cockpit ? 1.25 : .82;
+    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * coast,
       rpmRate,0,a.channels.exhaust);
     const shock = this.field.unload(t);
     this.motion.layer("gear",1,t,rolling * (.13 + .13*throttleOff + .095*load) * balance *

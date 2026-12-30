@@ -252,7 +252,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .57*(1-.51*this.cutFlow) : .59*gap*(1-.63*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+.36*pumping : 1.14)*(1-.47*level)*(1-.71*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+.51*pumping : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -266,7 +266,7 @@ export class Field {
       // The engine is still coupled on overrun. Carry the vibration
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
-      const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.21*pumping+
+      const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
         driven*(.16+.35*(1-load))+.52*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
@@ -279,7 +279,7 @@ export class Field {
     // The structure continues to vibrate after the initial load dip.
     // Follow its short rebound independently of the exhaust and gears.
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
-    const caseFlow = (pressure + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
+    const caseFlow = (pressure*(cabin ? 1-.5*inletTail : 1) + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
     this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.91*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the

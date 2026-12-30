@@ -4931,13 +4931,13 @@ export class EngineAudio {
     if (throttle > 0.56 && rpm > 4200) this.liftArmed = true;
     if (this.liftArmed && (throttle < 0.16 || rpm < 4000)) {
       if (rpm >= 4000 && t >= this.popAfter && playbackRate <= 1.5) {
-        const liftTrim = this.engine ? .16 : 1.35;
-        this.knock(163, 0.34 * rev * liftTrim, 0.15, exhaustPopDest);
-        this.burst(330, 0.83 * rev * liftTrim, 0.14, 1.1, 0, exhaustPopDest);
-        if (rpm > 6000) this.burst(720, 0.42 * rev * liftTrim, 0.076, 0.74, 0.089, exhaustPopDest);
+        // Only a cold fallback needs an artificial release. The engine
+        // already emits the last lit strokes from its collector.
+        if (!idle) this.events.lift(rpm, rev);
+        if (!this.engine && !(this.events.after.get("bang") > t))
+          this.burst(410, .48*rev, .068, 1.1, 0, exhaustPopDest);
         this.lastPopIntensity = Math.max(this.lastPopIntensity, clamp(0.55 + 0.45 * rev, 0, 1.25));
         this.popAfter = t + 0.24;
-        if (!idle) this.events.lift(rpm, rev);
       }
       this.liftArmed = false;
     }

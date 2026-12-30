@@ -713,3 +713,19 @@ it("keeps the same case source at the driver on a moving lift, then lets the sha
   f.motor(2,0,1,true,false,1,.38);
   expect(v.level.value).toBeLessThan(before);
 });
+
+it("lets the crank order lead the lower body response just after a cockpit lift",()=>{
+  const {a,f}=rig();
+  a.channels.intake=a.channels.gears={};
+  a._prevSpeed=55;
+  a.prevGear=5;
+  a.revTarget=6300;
+  f.buffers.contact={};
+  f.motor(1,1,1,true,false,1);
+  const block=f.loops.get("block"), pipe=f.loops.get("power");
+  const body=block.level.value, firing=pipe.level.value;
+  f.motor(1.02,0,1,true,false,1,.02);
+  expect(block.level.value/body).toBeLessThan(.6);
+  expect(pipe.level.value/firing).toBeGreaterThan(.78);
+  expect(pipe.src.playbackRate.value).toBeCloseTo(1.05);
+});
