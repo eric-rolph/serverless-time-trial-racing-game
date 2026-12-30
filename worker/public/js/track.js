@@ -1837,7 +1837,7 @@ if (apexEffWet > .01) {
   // It lies in streaks along the road, and where the tyres run they press it out
   float filmStreak = smoothstep(0.34, 0.66, fibers.b * 0.55 + apexMacro.g * 0.25 + apexMed.a * 0.20);
   filmStreak = mix(0.55, filmStreak, 0.25 + 0.75 * smoothstep(0.38, 0.62, apexMacro.r)); // more in one place than in another
-  float film = mix(0.72, 1.14, filmStreak) * (1.0 - 0.42 * (1.0 - smoothstep(0.10, 0.55, apexTire)));
+  float film = mix(0.72, 1.14, filmStreak) * (1.0 - 0.32 * (1.0 - smoothstep(0.10, 0.55, apexTire)));
   float reflWeight = clamp(wetFilm * mix((0.06 + 0.80 * waterFresnel) * film, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
   float planarCov = 0.0;
   vec3 planarCol = vec3(0.0);
@@ -1856,7 +1856,7 @@ if (apexEffWet > .01) {
     float planeDist = abs(dot(vWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w);
     float planeHeightFade = 1.0 - smoothstep(0.40, 6.2, planeDist);
     float planeNormAlign = smoothstep(0.84, 0.985, abs(dot(normalize(vWorldNormal), uMirrorPlane.xyz)));
-    float planeFade = planeHeightFade * planeHeightFade * planeNormAlign;
+    float planeFade = planeHeightFade * mix(planeHeightFade, 1.0, smoothstep(1.2, 3.0, zoom)) * planeNormAlign;
     planarCov = clamp(uMirrorStrength * valid * farFade * planeFade * (1.0 - clamp(apexWakeClear * 0.68 + apexWakeTire * 0.26, 0.0, 0.92)), 0.0, 1.0);
     planarCov *= (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
     if (planarCov > 0.004) {
@@ -1902,7 +1902,7 @@ if (apexEffWet > .01) {
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
   vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
-  outgoingLight *= mix(1.0, mix(0.64, 0.86, filmStreak), apexEffWet * (1.0 - apexPuddle));
+  outgoingLight *= mix(1.0, mix(0.70, 0.83, filmStreak), apexEffWet * (1.0 - apexPuddle));
   // Where the mirror knows what stands there, the open sky must not shine through it a second time
   outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
@@ -2027,6 +2027,19 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const frac = vLen2 > 1e-4 ? Math.max(0, Math.min(1, ((lx - p0[0]) * vx + (lz - p0[2]) * vz) / vLen2)) : 0;
     return { i: bestI, j: iNext, frac };
   };
+  /** How far the road is from the middle of the view there, squared; _along: how far down the view that is. */
+  let _along = 0;
+  const offAxis = (camera, i) => {
+    next.fromArray(track.center[i]).sub(camera.position);
+    _along = next.dot(camFwd);
+    return next.lengthSq() - _along * _along;
+  };
+  /** The plane of the road at one place; how high above it the camera stands. */
+  const layPlane = (camera, i, j, frac) => {
+    n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]), frac).normalize();
+    center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]), frac);
+    return delta.copy(camera.position).sub(center).dot(n);
+  };
   group.userData.restoreContext = () => {
     target?.dispose();
     target = null;
@@ -2050,30 +2063,32 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     let near = seedI;
     const zoom = Math.max(1, camera.projectionMatrix.elements[5] * 0.55);
     if (zoom > 1.6) { // a long lens: the road under what stands in the middle of its picture, up to 450 m away
-      let least = 0.02;
-      for (let i = 0; i < S; i += 2) {
-        const c = track.center[i], x = c[0] - lookPt.x, y = c[1] - lookPt.y, z = c[2] - lookPt.z;
-        const along = x * camFwd.x + y * camFwd.y + z * camFwd.z;
-        if (along < 0 || along > 450) continue;
-        const off = (x * x + y * y + z * z - along * along) / ((along + lookAhead) * (along + lookAhead));
-        if (off < least) { least = off; near = i; }
+      let first = -1, least = 450;
+      for (let i = 0; i < S; i += 2) if (offAxis(camera, i) < 36 && _along > 4 && _along < least) { least = _along; first = i; }
+      if (first >= 0) { // from where the view comes over the road on to where it meets it
+        offAxis(camera, (first + 1) % S);
+        const on = _along > least ? 1 : S - 1;
+        let off = offAxis(camera, first);
+        near = first;
+        for (let k = 0; k < 250; k++) {
+          const i = (near + on) % S, now = offAxis(camera, i);
+          if (now > off) break;
+          off = now;
+          near = i;
+        }
+        lookPt.fromArray(track.center[near]);
       }
-      if (least < 0.02) lookPt.fromArray(track.center[near]);
     }
     const sample = findNearestTrackSample(lookPt.x, lookPt.z, near);
-    const lay = ({ i, j, frac }) => {
-      n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]), frac).normalize();
-      center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]), frac);
-      return delta.copy(camera.position).sub(center).dot(n);
-    };
-    let height = lay(sample);
-    if (zoom > 1.6 && height < 0.3 + 0.004 * delta.length()) {
-      // The car is on a rise or behind a crest and shows its road from below: take the nearest road before it that shows its top
+    let height = layPlane(camera, sample.i, sample.j, sample.frac);
+    if (zoom > 1.6) {
+      // Most of the road in the picture lies before the car. On a rise it may even show its road from below: then nearer
+      // still, to the first place that shows its top.
       const own = findNearestTrackSample(camera.position.x, camera.position.z, near).i;
       const way = ((own - near + S * 1.5) % S) - S / 2;
-      for (let k = 1; k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
+      for (let k = 2; k === 2 || k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
         const i = (((near + Math.round(way * k / 8)) % S) + S) % S;
-        height = lay({ i, j: (i + 1) % S, frac: 0 });
+        height = layPlane(camera, i, i, 0);
       }
     }
     if (height < .06 || delta.lengthSq() > (260 * Math.min(2, zoom)) ** 2) return;

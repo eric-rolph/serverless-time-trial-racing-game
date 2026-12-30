@@ -3407,7 +3407,7 @@ export class PostProcessPipeline {
             : (this.scale <= 0.72 ? 2 : this.scale <= 0.85 ? 1 : 0));
       const allowSsr = (ssrEnabled !== undefined ? Boolean(ssrEnabled) : this._ssrEnabled) && this._enabled;
       // In the rain the road has its planar mirror: the pass over the spray takes the place of this one
-      const activeSsrSteps = !allowSsr || sprayed
+      const activeSsrSteps = !allowSsr || spray && wetness > 0.3
         ? 0
         : (Number.isFinite(ssrSteps)
             ? Math.max(0, Math.min(12, Math.round(ssrSteps)))

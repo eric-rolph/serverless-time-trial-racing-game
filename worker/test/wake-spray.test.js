@@ -127,13 +127,14 @@ describe("the pass that draws it", () => {
 
   it("costs nothing without spray, and with it takes the place of the reflections in screen space", () => {
     const { post, drawn, scene, camera } = chain(), spray = new WakeSpray(scene, new THREE.Texture());
-    const render = () => { drawn.length = 0; post.render({ wetness: 1, dtSec: DT, speedNorm: 0 }); return drawn.map((d) => d.material); };
-    render(); // the first picture warms everything
-    const without = render();
+    const render = (wetness) => { drawn.length = 0; post.render({ wetness, dtSec: DT, speedNorm: 0 }); return drawn.map((d) => d.material); };
+    render(0); // the first picture warms everything
+    const without = render(0);
     expect(without).toContain(post._ssrMat);
+    expect(render(1)).not.toContain(post._ssrMat); // the same whether a car moves or not: nothing may switch as it sets off
     expect(without).not.toContain(post._sprayMat);
     spray.prewarm(true, 0, 1, -5);
-    const withIt = render();
+    const withIt = render(1);
     expect(withIt).toContain(post._sprayMat);
     expect(withIt).not.toContain(post._ssrMat);
     expect(withIt.length).toBeLessThanOrEqual(without.length + 1);
