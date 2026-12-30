@@ -128,7 +128,7 @@ async function weather(surface) {
   const { place, keys } = await page.evaluate(() => __sttr.weather()), asked = option("--weather") ?? "all";
   for (const key of asked === "all" ? keys : asked.split(",").filter(k => keys.includes(k))) {
     assert.ok(await page.evaluate(key => __sttr.setWeather(key), key), key + " cannot be shown");
-    await page.evaluate(() => __sttr.weatherTime?.(0)); // the situation as it is named, before its weather moves on
+    const storm = await page.evaluate(() => __sttr.weatherTime?.(0)?.lightning.rate ?? 0); // the situation as it is named, before its weather moves on
     for (const camera of list("--cameras", ["tv", "cockpit"])) {
       await page.evaluate(mode => __sttr.setCamera(mode), camera);
       for (const at of list("--moments", [.33]).map(Number)) {
@@ -143,6 +143,20 @@ async function weather(surface) {
           }
           tape.playing = false;
         }, at);
+        // A thunderstorm is shown at the second of the bolt of its first three minutes that stands best in the picture
+        if (storm) await page.evaluate(async rate => {
+          const { lightningAt } = await import("/js/weather-state.js"), L = __sttr.lighting, eye = L.dome.position, car = L.car;
+          let x = car.position.x - eye.x, z = car.position.z - eye.z;
+          if (Math.hypot(x, z) < 3) { const q = car.quaternion; x = 2 * (q.x * q.z + q.w * q.y); z = 1 - 2 * (q.x * q.x + q.y * q.y); } // from the seat: where the car points
+          const far = Math.hypot(x, z) || 1, rad = Math.PI / 180;
+          let best = 0, when = 0;
+          for (let t = 0; t < 180; t += 0.02) {
+            const b = lightningAt(rate, t, L._skyLight.seed), seen = b.flash * Math.max(0, (Math.cos(b.bearing * rad) * x + Math.sin(b.bearing * rad) * z) / far - 0.9);
+            if (seen > best) { best = seen; when = t; }
+          }
+          __sttr.weatherTime(when);
+          for (let j = 0; j < 3; j++) tick();
+        }, storm);
         await save(page, `${place}-${key}-${camera}-${Math.round(at * 100)}`);
       }
     }
