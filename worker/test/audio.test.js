@@ -141,6 +141,46 @@ describe("AR-01 sound", () => {
     expect(at(900, "chase")).toBe(0);
   });
 
+  it("keeps a quarter-speed 900 rpm idle below the running layers", () => {
+    const rpm = new Param();
+    sound.engine = {parameters:new Map([["rpm",rpm]])};
+    sound.detail = new Detail(sound);
+    const field = sound.detail.field;
+    field.buffers.contact={};
+    const loop=vi.spyOn(field,"loop").mockImplementation(()=>{});
+    sound.setStill(false);
+    sound.setScene("replay");
+    sound.update({...state,speed:0},0,{...sim,rpm:()=>900},16,false,false,0,"cockpit",0,null,.25);
+    expect(rpm.value).toBe(900);
+    expect(sound.revTarget).toBe(225);
+    const active=loop.mock.calls.filter(v=>v[3]>.003).map(v=>v[1]);
+    expect(active).toContain("rest");
+    expect(active).not.toContain("case");
+    expect(active).not.toContain("block");
+    expect(loop.mock.calls.find(v=>v[1]==="rest")[4]).toBeCloseTo(225/760);
+  });
+
+  it("releases an unfinished ignition cut when fast replay bypasses shift detection",()=>{
+    const up=new Param();
+    sound.engine={parameters:new Map([["upshift",up]])};
+    const frame=rate=>{
+      state.tick+=8;
+      sound.ctx.currentTime+=.02;
+      sound.update(state,.91,sim,20,false,false,0,"cockpit",0,null,rate);
+    };
+    sound.setStill(false);
+    sound.setScene("replay");
+    frame(1);
+    sound._cutting=true;
+    sound._cutGear=gear;
+    up.value=1;
+    frame(2);
+    expect(sound._cutting).toBe(false);
+    expect(up.value).toBe(0);
+    frame(1);
+    expect(up.value).toBe(0);
+  });
+
   it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
     const params = new Map(["rpm","load","drivetrainLash"].map(k => [k,new Param()]));
     sound.engine = {parameters:params};

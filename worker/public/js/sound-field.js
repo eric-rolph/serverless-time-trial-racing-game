@@ -165,7 +165,7 @@ export class Field {
     // the case. Carry the previous frame's torque across engagement
     // only if it immediately followed a cut.
     const gear = a.prevGear;
-    const retained = this.cutFlow;
+    const retained = rate <= 1.5 && gear === this.prevGear+1 ? this.cutFlow : 0;
     this.cutFlow = cabin && a._cutting ? unit((gear-1)/3)*load : 0;
     const pressure = awake * balance * (1-.86*impact) * (a._cutting ? .23+.61*this.cutFlow :
       .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
