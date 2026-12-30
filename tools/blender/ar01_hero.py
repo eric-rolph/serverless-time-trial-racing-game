@@ -620,8 +620,10 @@ COVER = Table("b cb tb nt d yd td fin w slope", [
     (astern(-0.500, -0.520), 0.334, 0.200, 0.500, 2.6, 0.129, 0.645, 0.804, 0.800, 0.0120, 0.10),
     (astern(-0.640, -0.760), 0.332, 0.190, 0.462, 2.5, 0.112, 0.560, 0.745, 0.752, 0.0120, 0.55), (astern(-0.825, -1.180), 0.322, 0.170, 0.412, 2.4, 0.084, 0.450, 0.640, 0.664, 0.0120, 1.0),
     (astern(-1.000, -1.390), 0.294, 0.130, 0.376, 2.3, 0.060, 0.390, 0.530, 0.566, 0.0110, 1.0), (HUB_R + 0.150, 0.252, 0.100, 0.350, 2.3, 0.040, 0.350, 0.440, 0.482, 0.0090, 1.0),
-    (HUB_R + 0.112, 0.240, 0.092, 0.345, 2.3, 0.034, 0.345, 0.412, 0.452, 0.0078, 1.0), (HUB_R + 0.082, 0.230, 0.086, 0.340, 2.3, 0.030, 0.340, 0.388, 0.420, 0.0066, 1.0),
-    (HUB_R + 0.050, 0.220, 0.080, 0.336, 2.3, 0.026, 0.330, 0.368, 0.372, 0.0055, 1.0),
+    (HUB_R + 0.112, 0.240, 0.092, 0.345, 2.3, 0.032, 0.345, 0.412, 0.452, 0.0078, 1.0), (HUB_R + 0.082, 0.230, 0.086, 0.340, 2.3, 0.023, 0.340, 0.370, 0.398, 0.0066, 1.0),
+    # Behind the partner's mark the spine draws in and runs out into the round roof: while a neck stood on it to the end, the edge
+    # of the opening was a crooked, stepped line.
+    (HUB_R + 0.050, 0.220, 0.080, 0.336, 2.3, 0.012, 0.330, 0.336, 0.338, 0.0055, 1.0),
 ])
 COVER_LOW = -0.112
 INTAKE = dict(cy=0.672, rx=0.124, top=0.131, bot=0.104, nt=2.3, nb=2.6, pinch=0.24)
@@ -639,6 +641,8 @@ FILL_STEP = 0.00025  # fine enough that the rounded corner has no steps for the 
 def fill_corner(x, r=0.045):
     """Rounds the hollow corners of a side x(y), given on even steps of FILL_STEP, with a ball of radius r. Bulges stay as they are."""
     n = round(r / FILL_STEP)
+    if n < 1:
+        return x
     wide = np.concatenate([np.full(n, -9.0), x, np.full(n, -9.0)])
     ball = [math.sqrt(max(0.0, r * r - (i * FILL_STEP) ** 2)) for i in range(-n, n + 1)]
     over = np.max([wide[n + i:len(wide) - n + i] + ball[i + n] for i in range(-n, n + 1)], axis=0)
@@ -674,7 +678,9 @@ def cover_ring(z, count):
     cap = bulge((y - top + 0.012) / 0.012, 2.0) * (y > top - 0.012) + (y <= top - 0.012)
     x = np.maximum(soft_max(body, duct, 0.075), fin * (y < k["fin"])) * cap
     even = np.arange(COVER_LOW, top, FILL_STEP)
-    x = np.maximum(x, np.interp(y, even, fill_corner(np.interp(even, y, x))) * (y < top - 0.014))
+    # The ball must fit below the crest. Where the spine runs out it did not, and its fill ended as a flat shelf with a sharp edge.
+    fill = max(0.0, min(0.045, 0.9 * (top - 0.014 - k["tb"])))
+    x = np.maximum(x, np.interp(y, even, fill_corner(np.interp(even, y, x), fill)) * (y < top - 0.014))
     x[0] = x[-1] = 0.0
     x, y = even_half(x, y, count // 2 + 1)
     z = z - 0.10 * (np.clip(y, 0.567, 0.803) - 0.672) * smooth(-0.66, -0.40, z)
@@ -714,7 +720,11 @@ def build_engine_cover():
     loft("Engine_Cover", "scarlet", [intake_behind(rings[0], 0.0, 0.0), intake_behind(rings[0], 0.0025, 0.014)] + rings, front=False, back=False)
     end = np.array(cover_ring(HUB_R + 0.050, segs))
     mid = np.array([0.0, 0.110, 0.0])
-    loft("Engine_Exit", "lining", [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in ((1.0, 0.0), (0.992, -0.002), (0.982, 0.0), (0.955, 0.055))], front=False, seen=(0, 0.12, HUB_R - 0.4))
+    inset = lambda rows: [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in rows]
+    # The skin turns inwards over 7 mm and keeps its paint there: a rim with a thickness. The lining went up to the very edge and
+    # drew it as a crooked black line round a skin as thin as paper.
+    loft("Engine_Exit_Lip", "scarlet", inset(((1.0, 0.0), (0.988, -0.004), (0.968, 0.0))), front=False, back=False, seen=(0, 0.12, HUB_R - 0.4))
+    loft("Engine_Exit", "lining", inset(((0.968, 0.0), (0.945, 0.055))), front=False, seen=(0, 0.12, HUB_R - 0.4))
 
     turn = np.linspace(0, math.pi, level.n(7, 4))
     segs = level.n(56, 20, True)  # the hoop is seen from the car behind and from the cockpit camera: no corners in its rim
@@ -1068,12 +1078,40 @@ def in_tail(p):
     return abs(p[0] / k["rx"]) ** n + abs(up / tall) ** n < 1.0
 
 
+def link_foot(name, inside, a, b, chord, thick, tall=0.028, segs=12, steps=((1.24, 2.10, 0.0), (1.10, 1.40, 0.40), (1.035, 1.15, 1.0), (0.70, 0.50, 0.97))):
+    """The foot of a link on the body: a fillet that begins on the skin, wider than the link, and ends square across the link as
+    a sleeve 2 mm thick. A step is the growth of chord and thickness and how far from the skin to that square end it lies.
+    A collar that kept the slant of the skin to its end, and whose corners missed the body, stood round the link like bent foil."""
+    a, b = np.array(a, float), np.array(b, float)
+    d = (b - a) / np.linalg.norm(b - a)
+
+    def skin(offset):  # the corner of the section and how far along the link it leaves the body
+        hits = lambda o: any(inside(a + o + d * t) for t in np.linspace(-0.06, 0.20, 27))
+        low, high = (1.0, 1.0) if hits(offset) else (0.0, 1.0)
+        for _ in range(12 if high > low else 0):  # a corner that would pass beside the body comes in to its outline
+            mid = (low + high) / 2
+            low, high = (mid, high) if hits(offset * mid) else (low, mid)
+        offset = offset * low
+        t = max(t for t in np.linspace(-0.06, 0.20, 105) if inside(a + offset + d * t))
+        low, high = t, t + 0.0025
+        for _ in range(12):
+            mid = (low + high) / 2
+            low, high = (mid, high) if inside(a + offset + d * mid) else (low, mid)
+        return offset, low
+
+    n = level.n(segs, 12)
+    feet = [[skin(o) for o in link_section(a, b, chord * grow, thick * wide, n)] for grow, wide, _ in steps]
+    end = max(t for _, t in feet[0]) + tall
+    rings = [[tuple(a + o + d * ((t - 0.003) * (1 - w) + end * w)) for o, t in ring] for ring, (_, _, w) in zip(feet, steps)]
+    return loft(name, "carbon", rings, front=False, back=False)
+
+
 def build_tail():
-    if level.small_parts:  # without a gaiter a link that pierces the bare housing looks like a blade that ends in the air
+    if level.small_parts:  # a link that pierces the bare housing looks like a blade that ends in the air
         for s in SIDES:
             for i, (a, b, chord, thick) in enumerate(REAR_LINKS):
                 side = np.array((s, 1, 1))
-                root_fairing(f"Tail_Root_{s}_{i}", in_tail, side * a, side * b, chord, thick, segs=12, steps=((1.50, 2.30, -0.004), (1.20, 1.50, 0.5), (1.03, 1.06, 1.1), (0.5, 0.4, 0.9)))
+                link_foot(f"Tail_Root_{s}_{i}", in_tail, side * a, side * b, chord, thick)
     segs = level.n(32, 18, True)
     rings = [ring(HUB_R + d, segs=segs, **TAIL(d)) for d in np.linspace(0.300, -0.735, level.n(20, 11))]
     end = TAIL(-0.735)

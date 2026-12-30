@@ -244,6 +244,58 @@ describe("the cars of the teams", () => {
     }
   });
 
+  it("ends the engine cover in one round line, with a rim that turns inwards", () => {
+    const scene = body.ar01Body.scene, p = new Vector3();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) {
+      const node = scene.getObjectByName(lod + "_scarlet"), src = node.geometry.attributes.position, edge = [];
+      let rim = 0;
+      for (let i = 0; i < src.count; i++) {
+        p.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+        if (p.y < 0.27 || Math.abs(p.x) > 0.30) continue; // the roof of the opening
+        if (Math.abs(p.z - HUB_R - 0.050) < 0.0005 && p.x >= 0) edge.push([p.x, p.y]);
+        if (p.z < HUB_R + 0.047) rim++;
+      }
+      edge.sort((a, b) => a[0] - b[0]);
+      // The outer line is the highest at each width. A spine that stood on the roof to the end left a shelf with a sharp edge in it.
+      const outer = edge.filter(([x, y]) => !edge.some(([u, v]) => u >= x - 1e-6 && v > y + 0.004));
+      expect(outer.length, lod).toBeGreaterThan(8);
+      expect(outer[0][1], lod).toBeLessThan(0.345);
+      for (let k = 1; k < outer.length; k++) {
+        const [x0, y0] = outer[k - 1], [x1, y1] = outer[k];
+        expect(y1, `${lod} ${x1.toFixed(3)}`).toBeLessThan(y0 + 0.0005);
+        if (x1 - x0 > 0.004) expect((y0 - y1) / (x1 - x0), `${lod} ${x1.toFixed(3)}`).toBeLessThan(0.25 + 9 * x1); // no step in the roof
+      }
+      expect(rim, lod).toBeGreaterThan(8);
+    }
+  });
+
+  it("gives each rear link behind the axle a foot on the gearbox that stays round the link", () => {
+    const scene = body.ar01Body.scene, p = new Vector3();
+    scene.updateMatrixWorld(true);
+    // Where the links begin and end, as REAR_LINKS in ar01_hero.py and the hardpoints in car.js.
+    const links = [[[0.070, 0.150, HUB_R - 0.185], [HUB_X - 0.165, 0.138, HUB_R]], [[0.050, 0.022, HUB_R - 0.205], [HUB_X - 0.165, -0.079, HUB_R]],
+      [[0.070, 0.085, HUB_R - 0.265], [HUB_X - 0.165, 0.038, HUB_R - 0.125]]];
+    const off = (q, [a, b]) => {
+      const d = b.map((v, i) => v - a[i]), l = Math.hypot(...d), t = d.reduce((s, v, i) => s + v * (q[i] - a[i]), 0) / l;
+      return [t, Math.hypot(...q.map((v, i) => v - a[i] - d[i] / l * t))];
+    };
+    for (const [lod, feet] of [["near", 6], ["far", 0]]) {
+      const node = scene.getObjectByName(lod + "_carbon"), src = node.geometry.attributes.position, seen = new Set();
+      for (let i = 0; i < src.count; i++) {
+        p.fromBufferAttribute(src, i).applyMatrix4(node.matrixWorld);
+        // Between the strakes of the diffuser and above it only the feet are carbon.
+        if (Math.abs(p.x) < 0.14 || Math.abs(p.x) > 0.23 || p.z > HUB_R - 0.095 || p.z < HUB_R - 0.30 || p.y < 0.0 || p.y > 0.26) continue;
+        const near = links.map((link, k) => [...off([Math.abs(p.x), p.y, p.z], link), k]).sort((a, b) => a[1] - b[1])[0];
+        // Half the chord of the widest ring is 57 mm.
+        expect(near[1], `${lod} ${p.x.toFixed(3)} ${p.y.toFixed(3)} ${p.z.toFixed(3)}`).toBeLessThan(0.060);
+        expect(near[0], lod).toBeLessThan(0.16);
+        seen.add(Math.sign(p.x) + ":" + near[2]);
+      }
+      expect(seen.size, lod).toBe(feet);
+    }
+  });
+
   it("stands the head surround beside the helmet up to the visor, and keeps it low at the arms", () => {
     const scene = body.ar01Body.scene, p = new Vector3();
     scene.updateMatrixWorld(true);
