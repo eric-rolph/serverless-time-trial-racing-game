@@ -358,6 +358,18 @@ describe("AR-01 sound", () => {
     expect(turn([0,0,-60,-60])[0]).toBeCloseTo(.75 * gearTeeth(ratios)[0] * 600 / (2*Math.PI));
   });
 
+  it("puts the exhaust behind the airbox at the driver's ear and clears that path outside", () => {
+    // This minimal context omits DelayNode. Observe the actual
+    // automation when its optional outlet parameter is available.
+    sound.outlet = new Param();
+    for (const camera of ["cockpit","tcam","helmet","chase","cockpit","tv"]) {
+      state.tick += 7;
+      sound.update(state, 1, sim, 16, false, false, 0, camera);
+      const seated = camera === "cockpit" || camera === "helmet";
+      expect(sound.outlet.value).toBeCloseTo(seated ? .0028 : 0, 6);
+    }
+  });
+
   it("softens the upper-gear cockpit resonance most on lift without moving the mesh note", () => {
     const teeth = gearTeeth(GEAR_RATIOS);
     state.speed = 68;

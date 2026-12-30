@@ -39,7 +39,6 @@ const SURF = corners("surf"), KERB = corners("kerb");
 const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock");
 const PRE = corners("preLock"), BITE = corners("bite"), TEMP = corners("temp"), DCOMP = corners("dComp");
 const RIB = corners("ribHz"), RIB_START = corners("ribStart");
-const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 6 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
 const SCENES = Object.freeze({
   menu: [0, 2.6], pause: [0, 2.2], results: [1, 1.8], grid: [1, 0], drive: [1, 0], replay: [1, 0],
@@ -1159,7 +1158,12 @@ export class EngineAudio {
     const pipeLevel = gain(ctx, 0.15);
     pipe.connect(drive).connect(saturate).connect(postSatDC)
       .connect(body).connect(pipePresence).connect(cutoff)
-      .connect(pipeLevel).connect(ch.exhaust).connect(this.engineDuck);
+      .connect(pipeLevel).connect(ch.exhaust);
+    // The outlet is behind the airbox. At the driver's ear the
+    // extra path is about a metre. Keep the close induction direct.
+    const rear = ctx.createDelay?.(.01);
+    this.outlet = rear?.delayTime;
+    (rear ? ch.exhaust.connect(rear) : ch.exhaust).connect(this.engineDuck);
     this.exhaustFormantIn = body;
     this.pipeBodyFreq = body.frequency;
     this.pipeBodyGain = body.gain;
@@ -5008,6 +5012,7 @@ export class EngineAudio {
     // their distance, pan and air absorption throughout the pass.
     if (tv || camera !== this._eqCamera) {
       this._eqCamera = camera;
+      target(this.outlet, cockpit ? .0028 : 0, t, .035, .001);
       const camIntakeHz = cockpit ? 5400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
       target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
       if (this.auxLevel) {
@@ -5132,7 +5137,7 @@ export class EngineAudio {
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
-    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .36*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
+    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
@@ -5676,7 +5681,7 @@ export class EngineAudio {
     // The engine gives way slowly, by known causes and not by its own loudness: 3 dB for tyres at their limit, 2 dB for
     // a car alongside. What the driver has to hear then stands clear without being turned up.
     const giveWay = (cockpit ? -3 + excess : -3) * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
-    const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
+    const seat = tcam ? 1.5 : bumper ? 5 : tv ? 6 : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past
     target(this.engineSlow.gain, dB(giveWay + seat - .6 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);

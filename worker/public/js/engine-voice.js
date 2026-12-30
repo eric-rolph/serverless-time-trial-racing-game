@@ -264,9 +264,7 @@ export class EngineVoice {
       out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .22*open*(a-b));
       if (release > .15 || this.lash > .01)
         out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
-      // When the pedal closes the intake fader goes dry. The
-      // turning crank still shakes the case behind the driver's seat.
-      // Let the shaft reaction reach the pipe through the hot lift.
+      // The turning crank still shakes the case behind the driver's seat.
       out += this.rock * release * rev * (.32 + 1.24*this.recentLoad);
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
@@ -281,8 +279,17 @@ export class EngineVoice {
       pipe[i] = (v - this.hp[0]) * 1.2;
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
-      const admission = (this.shiftCut > 0 ? .68 : 1) * (.1 + .9*open + (.36*this.recentLoad + .29*high)*rev*release);
-      const breath = admission * suck * this.charge;
+      // Closing the butterfly sheds flow noise. The cam still opens each
+      // port against the manifold vacuum on every induction stroke.
+      // Keep that pulsation out of the turbulent part of the signal.
+      const admission = (this.shiftCut > 0 ? .68 : 1) * (.1 + .9*open + (.24*this.recentLoad + .14*high)*rev*release);
+      const flowIn = admission * suck * this.charge;
+      // Subtract the mean of six 0.30-cycle half sines. Scale by
+      // piston speed and engine braking. Free rolling is quieter
+      // than driving the engine from the wheels at the same rpm.
+      const strokes = clamp((rpm-900)/7200, 0, 1);
+      const pumping = strokes * release * (.36 + .61*back + .12*this.recentLoad - .22*high) * (suck - 3.6/Math.PI);
+      const breath = flowIn + pumping;
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let
       // the throat respond to the uneven inlet pressure, even at speed.
@@ -290,7 +297,7 @@ export class EngineVoice {
       // Inlet turbulence varies with each draw. At the top of a pull
       // the pressure waves reach the driver through the ports and walls,
       // with less of the coherent trumpet resonance.
-      const draw = breath * (.51 + .22*wB) + admission * (.35*(a-b) + .38*rush);
+      const draw = .51*breath + .22*wB*flowIn + admission * (.35*(a-b) + .38*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + (.93-.44*rev)*push) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;

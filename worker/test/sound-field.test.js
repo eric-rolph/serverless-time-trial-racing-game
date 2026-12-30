@@ -729,3 +729,28 @@ it("lets the crank order lead the lower body response just after a cockpit lift"
   expect(pipe.level.value/firing).toBeGreaterThan(.78);
   expect(pipe.src.playbackRate.value).toBeCloseTo(1.05);
 });
+
+it("leaves distinct upper-gear recoveries at full pedal on the practice ratios",()=>{
+  function after(gear,before,rpm){
+    const {a,f}=rig();
+    a.channels.gears={};
+    f.buffers.contact={};
+    a._prevSpeed=45;
+    a.prevGear=gear;
+    a.revTarget=before;
+    f.motor(1,1,1,true,false,1);
+    a._cutting=true;
+    f.motor(1.02,1,1,true,false,1);
+    a._cutting=false;
+    a.prevGear++;
+    a.revTarget=rpm;
+    f.motor(1.08,1,1,true,false,1);
+    f.motor(1.13,1,1,true,false,1);
+    const edge=f.loops.get("rasp").level.value;
+    f.motor(2.5,1,1,true,false,1);
+    return edge/f.loops.get("rasp").level.value;
+  }
+  const ratios=[[6945,5432],[6952,5660],[6951,5796],[6926,6106]];
+  const lift=ratios.map(([start,end],i)=>after(i+1,start,end));
+  for(let i=1;i<4;i++) expect(lift[i]).toBeGreaterThan(lift[i-1]+.025);
+});

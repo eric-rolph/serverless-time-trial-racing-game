@@ -166,6 +166,21 @@ describe("the engine as it is heard", () => {
 });
 
 describe("Light throttle and overrun", () => {
+  it.each([29400,44100,48000])("keeps a quieter cam pulse after the manifold empties at %i Hz", sr => {
+    for (const rpm of [5700, 10000, 11800]) {
+      const engine = new EngineVoice(sr);
+      const gear = {rpm,redline:12000,speed:52,gear:3};
+      const level = load => {
+        const air = run(1, () => ({...gear, load, engineBrake:.35*(1-load)}), {engine,sr})[1];
+        return db(power(air, Math.round(sr*.65)));
+      };
+      const full = level(1);
+      const change = level(0) - full;
+      expect(change).toBeGreaterThan(-12);
+      expect(change).toBeLessThan(-2);
+    }
+  });
+
   // A kerb-like hit lasts a few firings. Measure fluctuations in 20 ms
   // of actual exhaust rather than just testing the afterfire command.
   function spread(pipe, sr) {

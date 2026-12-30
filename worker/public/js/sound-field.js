@@ -191,7 +191,9 @@ export class Field {
       const tall = unit((gear-2)/4);
       if (!(a.events?.after.get("shiftup") > t)) this.hit("shift",t,(.39-.22*tall)*balance,rate*(.91+.31*tall),0,a.channels.gears);
       this.rejoin = t;
-      this.held = unit(retained*(1+.83*(1-drop)));
+      // Only the remaining pressure loss is available to recover.
+      // Otherwise both high gears reach the same clamp at full load.
+      this.held = unit(retained*(1+1.24*(1-retained)*(1-drop)));
     }
     // Crossing the pedal threshold can take several frames. The retained
     // pressure distinguishes a brisk lift from rolling off gently.
@@ -226,7 +228,7 @@ export class Field {
     const inletTail = cabin ? coast*(1-impact) : 0;
     // A spark cut removes the sharp edge before the lower vibration.
     // Do not fake a second pedal lift or change the sound of the shaft.
-    const edge = coupled ? flow*(1-.68*coupled) : flow;
+    const edge = coupled ? flow*(1-.68*coupled) : flow*(1-.49*shift*(1-held));
     // The high edge is most exposed at sustained full load. Hold
     // back that band once the rate of climb settles.
     const hard = cabin ? loaded*unit(1-push)*unit(level*3) : 0;
@@ -252,7 +254,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .57*(1-.51*this.cutFlow) : .59*gap*(1-.63*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+.51*pumping : 1.14)*(1-.47*level)*(1-.71*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -281,7 +283,7 @@ export class Field {
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
     const caseFlow = (pressure*(cabin ? 1-.5*inletTail : 1) + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.91*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.46*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);
