@@ -5014,6 +5014,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   // either way (no ticks are stepped or logged until it hits zero). Restarts
   // get one quick 5-pod red beat (400 ms); standing starts illuminate pods 1->5.
   countdownMs = grid ? 0 : startCountdownMs;
+  if (countdownMs > 0) syncSoundScene();
   countdownTotalMs = countdownMs;
   countdownLitN = 0; // re-arm the per-pod start tones
   clearTimeout(countdownHideTimer);
@@ -12174,8 +12175,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.rimAngle = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
     // A lap that is watched, not driven: its tape steers in steps (see steadyRim)
     if (viewer) {
-      const tape = viewer.recording.tape;
-      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, (tape.time + (tape.alpha || 0)) * DT_MS * 0.001);
+      // (its time already counts parts of a tick)
+      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
     }
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
@@ -12475,6 +12476,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.allowRevOnGrid = gridRevNow;
     _audioExtras.gridRpm = gridLaunchRpm;
     _audioExtras.drs = drsActive ? 1 : 0;
+    _audioExtras.rimAngle = _carTelParams.rimAngle;
+    _audioExtras.redlineRpm = RPM_BAR_MAX;
     _audioExtras.shiftCueRpm = shiftCueRpm;
     _audioExtras.manualShift = manualShiftNow;
     _audioExtras.camVel = _camVel;

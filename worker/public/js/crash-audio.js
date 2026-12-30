@@ -619,7 +619,7 @@ export class CrashSynth extends GrainPool {
     const absorb = struct === S.TYRES ? 0.5 : struct === S.TENT || struct === S.TABLE || struct === S.SIGN || struct === S.FENCE ? 0.34 : 1;
 
     // First contact: a click as hard as the surfaces
-    this._burst(1, R.f(1300, 2600) * lerp(0.55, 1, absorb), 0.5, 1.1 * slam * absorb, 0.0002, 0.0006, lerp(0.0022, 0.005, heavy), bus, pan, w);
+    this._burst(1, R.f(1300, 2600) * lerp(0.55, 1, absorb), 0.5, (inside ? .56 : 1.1) * slam * absorb, inside ? .0012 : .0002, .0006, lerp(0.0022, 0.005, heavy), bus, pan, w);
     this._burst(2, lerp(170, 92, heavy) * R.r(0.9, 1.1), 0.7, 0.8 * slam * lerp(0.7, 1, absorb) * clamp(x / 0.35, 0.3, 1), 0.0006, 0.01, lerp(0.018, 0.05, heavy), bus, pan * 0.4, w);
     this._crush(struct, x, heavy, ruin, inside, bus, pan, delay, slam, fresh, spd);
     if (x > 0.14) {
@@ -630,7 +630,7 @@ export class CrashSynth extends GrainPool {
       if (x > 0.26) this._grains(G.BOLT, bus, pan, delay + 0.012, D * 1.6, lerp(10, 26, heavy), 320, 1900, 0.4 * c, 1.3, 1.2, 0);
       if (heavy > 0.3) this._grains(G.SHEET, bus, pan, delay + 0.01, D * 1.5, lerp(8, 22, heavy), 150, 560, 0.5 * c * heavy, 1.2, 1.1, 0);
     }
-    this._struck(struct, x, heavy, ruin, spd, bus, pan, delay, 1);
+    this._struck(struct, x, heavy, ruin, spd, bus, pan, delay + (inside ? .009 : 0), inside ? .81 : 1);
     if (x > 0.3) this.tail(sev * lerp(0.75, 1, fresh), bus, pan, delay + lerp(0.12, 0.3, heavy), struct, seed);
   }
 

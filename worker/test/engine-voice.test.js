@@ -241,3 +241,15 @@ describe("Exhaust round trip",()=>{
     }
   });
 });
+
+it("keeps the six combustion events in step with a 12k display and moves the fuel cut", () => {
+  const engine = new EngineVoice(SR);
+  engine.even = true;
+  const at = rpm => run(.65, () => ({rpm, load:1, redline:12000, speed:70, gear:7}), {engine});
+  const steady = at(11200);
+  expect(engine.cutIn).toBe(0);
+  expect(near(steady[0].subarray(9600), 560)).toBeGreaterThan(near(steady[0].subarray(9600),375));
+  const limit = at(12000);
+  expect(engine.cutIn).toBeGreaterThan(0);
+  expect(limit.every(x => x.every(Number.isFinite))).toBe(true);
+});

@@ -5,7 +5,7 @@ import * as THREE from "../vendor/three.module.js";
 import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE, TYRE_R, HUB_X } from "./car-size.js";
-import { bendPoint, teamBend } from "./car-shape.js";
+import { HOUSE_PARTS, SHAPES, bendPoint, teamBend } from "./car-shape.js";
 import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
@@ -3781,6 +3781,43 @@ function bakeReference(group, opacity, paint, accent, brake, rain) {
   group.userData.staticReference = true;
 }
 
+/** The same part on the other side of the car. */
+function mirroredPart(geo) {
+  const other = geo.clone().scale(-1, 1, 1), ix = other.index.array;
+  for (let i = 0; i < ix.length; i += 3) { const k = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = k; }
+  return other;
+}
+
+/** A small wing through stations [x, y, z of its leading edge, chord, thickness], left side: round nose, smooth skin, closed at its tip, open at its root inside the body. */
+function houseVane(stations) {
+  const section = [[0, 0], [0.06, 0.62], [0.22, 1], [0.60, 0.78], [1, 0], [0.60, -0.78], [0.22, -1], [0.06, -0.62]], n = section.length, pos = [], idx = [];
+  for (const [x, y, z, chord, thick] of stations) for (const [f, h] of section) pos.push(x, y + h * thick / 2, z - f * chord);
+  for (let i = 0; i < stations.length - 1; i++) for (let k = 0; k < n; k++) {
+    const a = i * n + k, b = i * n + (k + 1) % n;
+    idx.push(a, a + n, b, b, a + n, b + n);
+  }
+  const tip = (stations.length - 1) * n;
+  for (let k = 1; k < n - 1; k++) idx.push(tip, tip + k + 1, tip + k);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * The parts of HOUSE_PARTS in car space; the bend of the team moves them with the body. `want(kind)` picks the kinds.
+ */
+function buildHouseParts(want) {
+  const out = [];
+  if (want("horns")) {
+    // From inside the intake's flank outwards, rising a little and swept back: thick at the root, where it grows out of the flank.
+    const left = houseVane([[0.085, 0.700, -0.455, 0.135, 0.030], [0.150, 0.712, -0.472, 0.112, 0.021], [0.215, 0.726, -0.494, 0.088, 0.015], [0.262, 0.737, -0.514, 0.064, 0.010]]);
+    out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
+  }
+  return out;
+}
+
 const _shapeBase = new WeakMap(); // geometry -> its points and normals on the shared car, and the car that owns it
 const _identity = new THREE.Matrix4(), _toCar = new THREE.Matrix4(), _fromCar = new THREE.Matrix4(), _shapeN = new THREE.Matrix3(), _shapeP = new THREE.Vector3(), _shapeM = new THREE.Vector3(), _bent = new Float64Array(6);
 
@@ -3829,6 +3866,7 @@ function shapeCar(group, id) {
       M?.setXYZ(i, _shapeM.x, _shapeM.y, _shapeM.z);
     }
     if (!base) return;
+    if (M) bentNormals(geo, base);
     m.geometry = geo;
     seen.set(geo, _toCar.clone());
     _shapeBase.set(geo, base);
@@ -3839,6 +3877,47 @@ function shapeCar(group, id) {
   });
   group.userData.shape = id;
   return true;
+}
+
+/**
+ * Normals of a bent geometry, taken from its bent faces. Turning the old normal with the local stretch of the bend is exact at a
+ * point, but the bend changes faster than the faces are small, and the lacquer then mirrors every change as a crease. So the
+ * faces are weighed as in evenVertexNormals() before and after the bend, and each normal takes the difference: where nothing
+ * moved it stays what it was, hard edges stay hard, and corners that share a place and a normal across a seam stay alike.
+ */
+function bentNormals(geo, base) {
+  const P = geo.attributes.position.array, N = geo.attributes.normal, B = base.p, n = B.length / 3, index = geo.index?.array, count = index ? index.length : n;
+  if (!base.weld) {
+    const first = new Map(), weld = base.weld = new Int32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 3) {
+      const key = Math.round(B[j] * 2e4) + "," + Math.round(B[j + 1] * 2e4) + "," + Math.round(B[j + 2] * 2e4) + "," + Math.round(base.n[j] * 8) + "," + Math.round(base.n[j + 1] * 8) + "," + Math.round(base.n[j + 2] * 8);
+      const at = first.get(key);
+      if (at === undefined) first.set(key, i);
+      weld[i] = at ?? i;
+    }
+  }
+  const weld = base.weld, was = new Float64Array(n * 3), now = new Float64Array(n * 3);
+  const weigh = (p, sum, i, a, b) => {
+    const ax = p[a] - p[i], ay = p[a + 1] - p[i + 1], az = p[a + 2] - p[i + 2], bx = p[b] - p[i], by = p[b + 1] - p[i + 1], bz = p[b + 2] - p[i + 2];
+    const scale = (ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz), w = weld[i / 3] * 3;
+    if (scale < 1e-20) return;
+    sum[w] += (ay * bz - az * by) / scale; sum[w + 1] += (az * bx - ax * bz) / scale; sum[w + 2] += (ax * by - ay * bx) / scale;
+  };
+  for (let t = 0; t < count; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = (index ? index[t + k] : t + k) * 3, a = (index ? index[t + (k + 1) % 3] : t + (k + 1) % 3) * 3, b = (index ? index[t + (k + 2) % 3] : t + (k + 2) % 3) * 3;
+      weigh(B, was, i, a, b); weigh(P, now, i, a, b);
+    }
+  }
+  for (let i = 0, j = 0; i < n; i++, j += 3) {
+    const w = weld[i] * 3, l0 = Math.hypot(was[w], was[w + 1], was[w + 2]), l1 = Math.hypot(now[w], now[w + 1], now[w + 2]);
+    if (l0 < 1e-12 || l1 < 1e-12) continue;
+    const dx = now[w] / l1 - was[w] / l0, dy = now[w + 1] / l1 - was[w + 1] / l0, dz = now[w + 2] / l1 - was[w + 2] / l0;
+    if (dx * dx + dy * dy + dz * dz < 1e-10) continue; // the bend's own normal stands where the faces did not turn
+    const turn = was[w] * base.n[j] + was[w + 1] * base.n[j + 1] + was[w + 2] * base.n[j + 2] < 0 ? -1 : 1; // a mirrored piece winds the other way
+    const x = base.n[j] + turn * dx, y = base.n[j + 1] + turn * dy, z = base.n[j + 2] + turn * dz, l = Math.hypot(x, y, z) || 1;
+    N.setXYZ(i, x / l, y / l, z / l);
+  }
 }
 
 function restoreShape(geo, base) {
@@ -3911,6 +3990,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     uFlakeTint: { value: new THREE.Vector3(1.0, 0.72, 0.32) },
     uFlopTint: { value: new THREE.Vector3(0.30, 0.028, 0.038) },
     uFlopStrength: { value: 0.66 },
+    uNoseWide: { value: 0 },
   };
   const offsetUniform = { value: posOffset ? posOffset.clone() : new THREE.Vector3(0, 0, 0) };
   mat.userData.liveryUniforms = shared;
@@ -3928,6 +4008,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     shader.uniforms.uFlakeTint = shared.uFlakeTint;
     shader.uniforms.uFlopTint = shared.uFlopTint;
     shader.uniforms.uFlopStrength = shared.uFlopStrength;
+    shader.uniforms.uNoseWide = shared.uNoseWide ?? _ZERO_UNIFORM;
     shader.uniforms.uLiveryPosOffset = offsetUniform;
     shader.uniforms.uBeadFlow = shared.uBeadFlow ?? _ZERO_UNIFORM;
     shader.uniforms.uRaceWear = shared.uRaceWear ?? _ZERO_VEC4_UNIFORM;
@@ -3966,6 +4047,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         uniform vec3 uFlakeTint;
         uniform vec3 uFlopTint;
         uniform float uFlopStrength;
+        uniform float uNoseWide;
         uniform vec3 uLiveryPosOffset;
         uniform float uBeadFlow;
         uniform vec4 uRaceWear;
@@ -4039,6 +4121,11 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         if (uHasLivery > 0.5) {
           float apexRearWingMain = (1.0 - smoothstep(${axleZ(-0.40)}, ${axleZ(-0.36)}, apexLivP.z)) * smoothstep(0.545, 0.585, apexLivP.y) * (1.0 - smoothstep(0.45, 0.76, abs(apexObjN.x)));
           float apexSideW = smoothstep(0.34, 0.68, abs(apexObjN.x)) * (1.0 - apexRearWingMain);
+          // The front flaps are painted from above alone. Where a flap curls or kinks its faces turn sideways, and the side picture
+          // would lay the colours of the nose across the flap and its lettering. The nose ends at 170 mm, wider on some teams.
+          float apexFlapOnly = step(1.80, apexLivP.z) * step(abs(apexLivP.x), 0.585)
+            * step(0.173 * (1.0 + uNoseWide * smoothstep(1.50, 2.15, apexLivP.z)), abs(apexLivP.x));
+          apexSideW *= 1.0 - apexFlapOnly;
           // Map the full moving span, with signed derivatives on both faces.
           float apexRwFront = step(0.0, apexObjN.z);
           float apexRwX = apexLivP.x * mix(1.0, -1.0, apexRwFront * apexRearWingMain);
@@ -4081,6 +4168,11 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             * smoothstep(.15, .30, -apexLivP.x * apexObjN.x);
           apexLivSpec = mix(apexLivSpec, vec4(.16, .44, .24, 1.0), apexInside);
           livCol *= 1.0 - apexInside;
+          // Below the pods the carbon is bare. What faces the road carries no paint, and the names on flank and deck, which
+          // are laid on from the side and from above, do not come out again upside down on the underside.
+          float apexBelow = smoothstep(0.62, 0.78, -apexObjN.y) * step(0.30, abs(apexLivP.x)) * step(-1.25, apexLivP.z) * step(apexLivP.z, 0.72) * step(apexLivP.y, 0.26);
+          apexLivSpec = mix(apexLivSpec, vec4(.16, .44, .24, 1.0), apexBelow);
+          livCol *= 1.0 - apexBelow;
           if (apexLivSpec.a > 0.04) {
             vec3 cTri = texture2D(uCarbonMap, apexLivP.zy * 16.0).rgb * apexTriW.x
                       + texture2D(uCarbonMap, apexLivP.xz * 16.0).rgb * apexTriW.y
@@ -4129,7 +4221,8 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           vec2 gNose = apexGap(apexLivP.z - 1.50, apexGapW) * mNose;
           vec2 gHatch = apexGap(apexLivP.y - 0.38, apexGapW) * mHatch;
           vec2 gFront = apexGap(apexLivP.z + 0.385, apexGapW) * mFront;
-          vec2 gPod = apexGap(axPos - 0.395, apexGapW) * mPod;
+          // The joint along the pod's roof is a line of equal x: on a flank it would wander, wide and blurred, so it ends where the skin turns down.
+          vec2 gPod = apexGap(axPos - 0.395, apexGapW) * mPod * (1.0 - smoothstep(0.45, 0.75, abs(apexObjN.x)));
           vec2 gCollar = apexGap(apexLivP.z - 0.66, apexGapW) * mCollar;
           apexPanelSeam = clamp(max(max(gNose.x, max(gHatch.x, gFront.x)), max(gPod.x, gCollar.x)), 0.0, 1.0) * apexSeamFade;
           // Narrower than a pixel or two the lit edge would only flicker.
@@ -6502,6 +6595,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     uFlakeTint: { value: new THREE.Vector3(...activeTeam.flakeTint) },
     uFlopTint: { value: new THREE.Vector3(...activeTeam.flopTint) },
     uFlopStrength: { value: activeTeam.flopStrength },
+    uNoseWide: { value: (SHAPES[activeTeam.id]?.nose[0] ?? 1) - 1 }, // car-shape.js: how much wider than the shared nose
     uBeadFlow: beadFlow,
     uRaceWear: raceWearUniform,
   };
@@ -6851,6 +6945,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     metalness: 0.1,
   });
 
+  const houseParts = []; // meshes of the parts only some houses have
   const add = (geo, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
     const m = new THREE.Mesh(geo, material);
     m.position.set(x, y, z);
@@ -7201,7 +7296,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const feet = mirrorGround(paintedShell);
     const mirrorLampMat = !skipInterior && stdMat(0xff9a1e, { emissive: new THREE.Color(0xff8a10), emissiveIntensity: 0.55, roughness: 0.24, metalness: 0.05 });
     for (const s of [-1, 1]) {
-      const side = s > 0 ? "left" : "right", m = buildMirror(feet, s, { fine: !skipInterior, style: activeTeam.mirrorStay });
+      const side = s > 0 ? "left" : "right", m = buildMirror(feet, s, { fine: !skipInterior, style: SHAPES[activeTeam.id]?.mirror });
       const pieces = [add(m.shell, paintSolid), add(buildMergedGeometry(m.mount), carbonGloss), add(m.glass, mirrorGlass)];
       if (m.lamp && mirrorLampMat) pieces.push(add(m.lamp, mirrorLampMat));
       pieces.forEach((piece, i) => {
@@ -7209,6 +7304,19 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         piece.userData.whole = s > 0 ? "mirror_L" : "mirror_R";
       });
       mirrorFaces.push(pieces[2]);
+    }
+
+    // Parts only some houses have. The player's car carries them all and shows those of its team, since it can change teams;
+    // a rival is built with its own alone, and they go into its one batch.
+    if (!translucent) {
+      const built = buildHouseParts(isRival ? (kind) => HOUSE_PARTS[kind].includes(activeTeam.id) : () => true);
+      for (const { kind, geo, part } of built) {
+        const m = add(geo, paintSolid);
+        m.name = "AR-01 / house " + kind;
+        m.userData.whole = part;
+        m.visible = HOUSE_PARTS[kind].includes(activeTeam.id);
+        houseParts.push(m);
+      }
     }
 
     // Rivals keep the plain wall behind the wheel: bulkhead, footwell shroud and column boot. The player's car has its leg tunnel there (cockpit-interior.js).
@@ -10277,11 +10385,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               // By night the lamps stand behind the driver, who shades the wheel: no bare glint of them on its face
               "#include <lights_fragment_end>",
               `#include <lights_fragment_end>
-              reflectedLight.directSpecular *= 1.0 - 0.95 * uCockpitNightFill;
-              reflectedLight.indirectSpecular *= 1.0 - 0.9 * uCockpitNightFill;
+              // (the cars carry no headlights, so the lamps of the circuit say when it is night)
+              float whNight = clamp(max(uCockpitNightFill, uNightLampStrength), 0.0, 1.0);
+              reflectedLight.directSpecular *= 1.0 - 0.6 * whNight;
+              reflectedLight.indirectSpecular *= 1.0 - 0.6 * whNight;
               #ifdef USE_CLEARCOAT
-                clearcoatSpecularDirect *= 1.0 - 0.95 * uCockpitNightFill;
-                clearcoatSpecularIndirect *= 1.0 - 0.5 * uCockpitNightFill;
+                clearcoatSpecularDirect *= 1.0 - 0.95 * whNight;
+                clearcoatSpecularIndirect *= 1.0 - 0.92 * whNight;
               #endif`,
             );
           applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
@@ -13014,6 +13124,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     liveryUniforms.uFlakeTint.value.set(...next.flakeTint);
     liveryUniforms.uFlopTint.value.set(...next.flopTint);
     liveryUniforms.uFlopStrength.value = next.flopStrength;
+    liveryUniforms.uNoseWide.value = (SHAPES[next.id]?.nose[0] ?? 1) - 1;
     paintSolid.color.setHex(next.primaryHex);
     if (drsFlapPaintSolid !== paintSolid) drsFlapPaintSolid.color.setHex(next.primaryHex);
     tcamMat.color.setHex(next.tcamHex);
@@ -13040,7 +13151,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   group.userData.updateTelemetry();
   // Last of all the body takes the shape of its team; whoever keeps copies of its points must renew them after a change.
   // The simple car without the model file keeps the shared body, and so does `shape: null`.
-  group.userData.setShape = (id) => useHeroBody && opts?.shape !== null && shapeCar(group, resolveTeamLivery(id).id);
+  group.userData.setShape = (id) => {
+    if (!useHeroBody || opts?.shape === null) return false;
+    const team = resolveTeamLivery(id).id;
+    for (const m of houseParts) m.visible = HOUSE_PARTS[m.name.slice(14)].includes(team);
+    return shapeCar(group, team);
+  };
   if (!translucent) group.userData.setShape(activeTeam.id);
   if (withWheels && translucent) {
     bakeReference(group, opacity, paintSolid, accentMat, brakeLightMat, rainStrobeMat);

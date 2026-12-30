@@ -684,7 +684,12 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
     return m;
   };
   const shiftBar = many("shift lights", geo.lens, lensMaterial, 15);
-  for (let k = 0; k < 15; k++) shiftBar.setMatrixAt(k, at((k - 7) * LIGHTS.pitch, LIGHTS.v, Z_POD + 1.9));
+  // On High every lens sits in a bore of the strip; below that the strip is closed and the lenses stand on it
+  const seatShiftLights = () => {
+    for (let k = 0; k < 15; k++) shiftBar.setMatrixAt(k, at((k - 7) * LIGHTS.pitch, LIGHTS.v, Z_POD + (detail === "high" ? 1.9 : -.1)));
+    shiftBar.instanceMatrix.needsUpdate = true;
+  };
+  seatShiftLights();
   const lamps = many("flag lights", geo.lens, lensMaterial, 6);
   // Slots 0-3 are the tyres [FR, FL, RR, RL] above and below, 4 and 5 the flag lamp between them
   const LAMP_PLACES = [[1, 0], [-1, 0], [1, 2], [-1, 2], [-1, 1], [1, 1]];
@@ -811,6 +816,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
     geo = shapes(next);
     geo.cap.setAttribute("aGlow", glow);
     body.geometry = geo.carbon; grips.geometry = geo.grips; matte.geometry = geo.matte; metal.geometry = geo.metal;
+    seatShiftLights();
     shiftBar.geometry = lamps.geometry = geo.lens; caps.geometry = geo.cap; knobs.geometry = geo.knob; thumbs.geometry = geo.thumb; centre.geometry = geo.centre;
     blades.forEach((blade, k) => { blade.geometry = (k < 2 ? geo.shift : geo.clutch)[k % 2]; });
     for (const g of Object.values(old).flat()) g.dispose();
