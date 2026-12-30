@@ -12,7 +12,8 @@ export async function init({mask = false} = {}) {
   if (!a.detail) throw Error("Detail module failed");
   a.setScene("drive");
   a.setStill(false);
-  await Promise.all([a.detail.controls.warm(),a.detail.motion.warm()]);
+  await Promise.all([a.detail.controls.warm(),a.detail.motion.warm(),
+    ...["contact","ground","storm","stands"].map(k=>a.detail.field.warm(k))]);
   const radio = await a.ctx.decodeAudioData(await (await fetch("/radio/v_immediate_1.mp3")).arrayBuffer());
   const wheels = Array.from({length:4},()=>({compression:.05}));
   Object.assign(a._pose,{set:true,x:0,y:3,z:9});

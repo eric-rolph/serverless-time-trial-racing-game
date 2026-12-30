@@ -50,7 +50,7 @@ try {
       Object.defineProperties(ctx,{currentTime:{get:()=>now},state:{value:"running"}});
       window.AudioContext=function(){return ctx};
       const {a,step}=await init({mask:items[0].abs!=null});
-      if (!a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
+      if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
       // Native disconnections are immediate, not scheduled on the audio clock.
       // Preserve past frames until startRendering actually consumes them.
