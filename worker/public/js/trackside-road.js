@@ -119,8 +119,8 @@ export function gravelMaterial(dry) {
   tile.name = "gravel"; tile.wrapS = tile.wrapT = THREE.RepeatWrapping; tile.magFilter = THREE.LinearFilter; tile.minFilter = THREE.LinearMipmapLinearFilter;
   tile.generateMipmaps = true; tile.anisotropy = 12; tile.needsUpdate = true;
   // Warm river stones; those of the desert have bleached in the sun
-  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour.map((v, i) => v * (dry ? [1.32, 1.26, 1.16][i] : 1))), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
-  mat.customProgramCacheKey = () => "TracksideGravel_3";
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour.map((v, i) => v * (dry ? [1.12, 1.14, 1.16][i] : 1))), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
+  mat.customProgramCacheKey = () => "TracksideGravel_4";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPebbles = { value: tile };
     shader.uniforms.uGravelWet = WORLD_ATMO.uWetness;
@@ -162,16 +162,17 @@ export function gravelMaterial(dry) {
         diffuseColor.rgb *= gLight * ( 1.0 + vec3( 0.13, 0.0, -0.17 ) * ( gStone.r * 2.0 - 0.95 + ( gSoft.b - 0.4 ) * 1.8 ) );
         // Fine dust and damp gather in the hollows, the ridges are washed pale
         float gTone = 0.62 + 0.62 * gBig.g + 0.34 * ( gSoft.r - 0.4 );
-        diffuseColor.rgb *= mix( vec3( 0.86, 0.80, 0.70 ), vec3( 1.0 ), smoothstep( 0.62, 0.92, gTone ) ) * gTone * ( 1.0 - 0.36 * gRut + 0.14 * gLip - 0.30 * gPrint + 0.09 * gRake + 0.05 * gSwell + 0.13 * gFurrow );
-        // It lies a little lower than what surrounds it: shade and earth along the rim
-        diffuseColor.rgb *= mix( vec3( 0.60, 0.56, 0.50 ), vec3( 1.0 ), smoothstep( -0.10, 0.34, gIn ) );
+        diffuseColor.rgb *= mix( vec3( 0.86, 0.80, 0.70 ), vec3( 1.0 ), smoothstep( 0.62, 0.92, gTone ) ) * gTone * ( 1.0 - 0.36 * gRut + 0.14 * gLip - 0.30 * gPrint + 0.09 * gRake + 0.05 * gSwell + 0.17 * gFurrow );
+        // It lies a little lower than what surrounds it: earth and shade under a rounded rim, then the first ridge of the rake
+        float gShelf = smoothstep( -0.10, 0.10, gIn ) * ( 1.0 - smoothstep( 0.10, 0.46, gIn ) );
+        diffuseColor.rgb *= mix( vec3( 0.66, 0.60, 0.52 ), vec3( 1.0 ), smoothstep( -0.10, 0.16, gIn ) ) * ( 1.0 - 0.30 * gShelf );
         float gWet = clamp( uGravelWet, 0.0, 1.0 );
         diffuseColor.rgb *= 1.0 - 0.46 * gWet;`)
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.44, gWet * 0.8 );")
       .replace("#include <normal_fragment_maps>", /* glsl */ `#include <normal_fragment_maps>
         {
           vec3 gAlong = normalize( dFdx( vBedAt ) * dFdy( vBed.y ) - dFdy( vBedAt ) * dFdx( vBed.y ) + 1e-7 ), gAcross = normalize( cross( gAlong, vec3( 0.0, 1.0, 0.0 ) ) );
-          vec3 gBend = vec3( gTilt.x, 0.0, gTilt.y ) * 0.62 + gAcross * ( cos( gCross * 62.0 ) * 0.17 * gFine * gFlat + cos( gCross * 11.5 ) * 0.20 * gFurrowShow + cos( gCross * 8.3 + 2.4 * gBig.b + 0.9 * sin( vBed.x * 0.11 ) ) * 0.10 * gFlat - sign( gPath ) * sign( abs( gPath ) - 0.80 ) * gRut * gWheel * 2.6 );
+          vec3 gBend = vec3( gTilt.x, 0.0, gTilt.y ) * 0.62 + gAcross * ( cos( gCross * 62.0 ) * 0.17 * gFine * gFlat + cos( gCross * 11.5 ) * 0.30 * gFurrowShow + 0.55 * gShelf + cos( gCross * 8.3 + 2.4 * gBig.b + 0.9 * sin( vBed.x * 0.11 ) ) * 0.10 * gFlat - sign( gPath ) * sign( abs( gPath ) - 0.80 ) * gRut * gWheel * 2.6 );
           normal = normalize( normal - ( viewMatrix * vec4( gBend, 0.0 ) ).xyz );
         }`);
     applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.64, farFadeStart: 145.0, farFadeEnd: 215.0 });

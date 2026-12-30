@@ -244,7 +244,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
   const cardMaterial = (range, tall = false) => {
     const bunch = tall && dry;
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true });
-    m.customProgramCacheKey = () => `ApexGrassCards_v4|${range}|${bunch ? 1 : 0}`;
+    m.customProgramCacheKey = () => `ApexGrassCards_v5|${range}|${bunch ? 1 : 0}`;
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms, { uStrip: { value: textures?.strip ?? null }, uGroundNoise: { value: noise }, uEye, uCarPos: car, uReach, uGrassWind: wind, uGrassWet: wet });
       shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>\n${INSTANCE}\nattribute vec4 aAt, aUp;\nattribute vec2 aPiece;\nvarying vec2 vGrassUv;\nvarying vec3 vGrassTone;\nvarying vec3 vGrassUp;\n${SHARED}`)
@@ -264,6 +264,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
           ${tall ? "gKeep *= 1.0 - 0.9 * smoothstep(0.35, 0.60, gBare);" : `// Worn ground carries no mown rows, whose straight feet look like joints between slabs, but small tufts: the barer, the fewer
           if (aPiece.y > 0.5 && gOwn.y < smoothstep(0.04, 0.15, gBare)) { gPiece = vec2(floor(fract(gOwn.x * 7.3) * 4.0) * 0.25 + 0.004 + (aUp.x * 0.5 + 0.5) * 0.242, aUp.y > 0.5 ? 0.497 : 0.004); gWide *= 0.38 + 0.36 * fract(gOwn.z * 5.7); gTall *= 1.25; }
           gKeep *= step(fract(gOwn.z * 3.1 + gOwn.x), 1.0 - 0.95 * smoothstep(0.14, 0.80, gBare)) * (1.0 - 0.35 * smoothstep(0.3, 0.9, gBare));`}
+          gKeep *= smoothstep(0.22, 0.40, iC.x + gFoot.y); // no blade hangs over the painted line
           gKeep *= step(fract(gRank * 7.31 + gOwn.y), iC.w); // thin towards the edge of a meadow: fewer tufts, not cut ones
           vec2 gCar = gXz - uCarPos.xz; float carCrush = step(0.0001, dot(uCarPos, uCarPos)) * (1.0 - smoothstep(1.7, 2.5, length(gCar))) * (1.0 - smoothstep(1.2, 2.2, abs(iA.y - uCarPos.y)));
           gKeep *= 1.0 - 0.85 * carCrush;
@@ -406,8 +407,10 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
           const h = y?.(p[0], p[2]) ?? -Infinity; if (h > p[1] + 0.04 * (1 - across / SHOULDER) + 0.006) { p[1] = h; p[3] = (y(p[0] + 0.4, p[2]) ?? h) - (y(p[0] - 0.4, p[2]) ?? h); p[4] = (y(p[0], p[2] + 0.4) ?? h) - (y(p[0], p[2] - 0.4) ?? h); if (Math.abs(p[3]) > 0.8 || Math.abs(p[4]) > 0.8) continue; }
           if (turf) { turf.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], (0.72 + 0.5 * r()) * (row ? 1 : 1.6), row + 0.55, w, // what grows against the kerb stones no mower reaches
             0.94 + 0.12 * r(), 1]); made.turf++; }
-          if (row < 4 && (w > 0.3 || dry) && r() < (dry ? 0.16 : w * (1 - row * 0.22))) { stones.list.push([p[0], p[1], p[2], r(), r() * 6.283, p[3], p[4], 0.7 + 0.7 * r(), 0, 0, 1, 0]); made.stones++; }
-          if (dry && r() < 0.02 + 0.07 * (row / SHOULDER)) { rough.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], 0.5 + 0.6 * r(), 9, 0, 0.8 + 0.3 * r(), 0.3 + 0.7 * r()]); made.rough++; }
+          // The first metre is swept clean of stones
+          if (row < 4 && (w > 0.3 || dry) && r() < (dry ? 0.16 : w * (1 - row * 0.22)) && row) { stones.list.push([p[0], p[1], p[2], r(), r() * 6.283, p[3], p[4], 0.7 + 0.7 * r(), 0, 0, 1, 0]); made.stones++; }
+          // A bush reaches out more than a metre from its middle: none in the first two rows
+          if (dry && r() < 0.02 + 0.07 * (row / SHOULDER) && row > 1) { rough.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], 0.5 + 0.6 * r(), 9, 0, 0.8 + 0.3 * r(), 0.3 + 0.7 * r()]); made.rough++; }
         }
       }
     }
