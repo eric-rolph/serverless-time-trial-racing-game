@@ -381,6 +381,49 @@ describe("repairs after the first look by a critic", () => {
   });
 });
 
+describe("repairs after the second look by a critic", () => {
+  it("lights a cloud all through after dark: its body is no darker than half its rim, on every landscape", () => {
+    for (const place of ["alpine", "moab", "eifel"]) for (const key of ["floodlit-night", "moonlit-night", "cloudy-night"]) {
+      const look = lookFor(key, place, false);
+      expect(lum(look.cloudShadow), `${key} on ${place}`).toBeGreaterThan(0.5 * lum(look.cloudTint));
+    }
+    const day = lookFor("summer-clouds", "alpine", false);
+    expect(lum(day.cloudTint)).toBeGreaterThan(0.9); // the day keeps its white
+  });
+
+  it("holds the key of the floodlights as high as their masts after dark", () => {
+    const plan = runningWeather("golden-evening", "moab", "916939");
+    for (let t = 1500; t <= 2400; t += 50) expect(lookOf(weatherAt(plan, t)).el).toBeGreaterThanOrEqual(29.99);
+  });
+
+  it("tells the two rainy nights apart: light rain with sight, and a cloudburst with lightning", () => {
+    const rain = lookFor("night-rain", "alpine", true), storm = lookFor("night-cloudburst", "alpine", true);
+    expect(rain.lightning).toBe(0);
+    expect(storm.lightning).toBeGreaterThan(0);
+    expect(storm.rain).toBeGreaterThan(2.5 * rain.rain);
+    expect(rain.fogFar).toBeGreaterThan(1.25 * storm.fogFar);
+  });
+
+  it("leaves the greys of the picture alone when the sun is low", () => {
+    for (const key of ["sunrise", "golden-evening", "golden-broken", "sunset"]) {
+      const gain = lookFor(key, "moab", false).gradeGain;
+      for (const v of gain) expect(Math.abs(v - 1), key).toBeLessThan(0.03);
+    }
+  });
+
+  it("opens a closed sky over minutes, not in one", () => {
+    for (const key of ["grey-sky", "passing-shower"]) {
+      const plan = runningWeather(key, "moab", "916939");
+      let last = weatherAt(plan, 0).sky.cover;
+      for (let t = 10; t <= 1400; t += 10) {
+        const cover = weatherAt(plan, t).sky.cover;
+        expect(Math.abs(cover - last), `${key} at ${t}`).toBeLessThan(0.022); // a tenth of the sky takes the better part of a minute
+        last = cover;
+      }
+    }
+  });
+});
+
 describe("lightning", () => {
   it("strikes at the same seconds for everybody, and the thunder follows by the distance", () => {
     let flashes = 0, lit = false;

@@ -690,7 +690,9 @@ if ( uNightLampStrength > 0.004 ) {
   #else
     float atmoClSmooth = 0.25;
   #endif
-  reflectedLight.directDiffuse += atmoClIrr * ( ${(1 - LAMP_KEY).toFixed(3)} * atmoClUp ) * material.diffuseColor * RECIPROCAL_PI;
+  // A key that stands low reaches the road only in part: what it loses stays with the others, or the road would
+  // brighten and dim again while the key climbs over the top in the dusk
+  reflectedLight.directDiffuse += atmoClIrr * ( ( 1.0 - ${LAMP_KEY.toFixed(3)} * min( 1.0, uSunDir.y * 2.0 ) ) * atmoClUp ) * material.diffuseColor * RECIPROCAL_PI;
   #ifdef USE_CLEARCOAT
     // One light stands for many lamps here. Lacquer would show all of them as one spark that glows like a lamp of its own
     reflectedLight.directSpecular /= 1.0 + 0.8 * uNightLampStrength * reflectedLight.directSpecular;
@@ -877,6 +879,8 @@ float hash21(vec2 p) {
   p += dot(p, p + 34.23);
   return fract(p.x * p.y);
 }
+// A line of straight pieces between chance corners, -0.5..0.5
+float zig(float k, float s) { float i = floor(k); return mix(hash21(vec2(i, s)), hash21(vec2(i + 1.0, s)), k - i) - 0.5; }
 
 float noise2(vec2 p) {
   vec2 i = floor(p);
@@ -1007,7 +1011,7 @@ void main() {
     // Crisp HDR Moon disc & lunar aureole at night
     // The moon has its own place and rises and sets there, wherever the lamp of the night stands
     float moonAngular = 1.0 - dot(d, uMoon.xyz);
-    float moonMask = 1.0 - smoothstep(0.00007,0.00011,moonAngular);
+    float moonMask = (1.0 - smoothstep(0.000009,0.000014,moonAngular)) * (0.62 + 0.7 * textureLod(cloudNoise, (d - uMoon.xyz) * 55.0 + 0.4, 0.0).r); // half a degree wide, with its seas
     float moonHalo = (exp(-moonAngular * 220.0) * 0.65 + exp(-moonAngular * 24.0) * 0.14) * (1.0 - 0.94 * poleVis);
     skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * uMoon.w * skyFade);
   }
@@ -1040,16 +1044,22 @@ void main() {
   // The same air as over the land: whatever is far enough away ends in the colour of the horizon
   float up = max(d.y, 0.0), bent = up + 0.055 * exp(-up * 14.0);
   skyCol = mix(airToward(d, sDir, discVis, glowColor), skyCol, airThrough(7.2 / (bent * uAir.y), uSkyEyeY, 20.0 / uAir.y));
-  // Lightning: one crooked channel from the cloud to the ground, and the cloud lit where it leaves it
+  // Lightning: a channel of straight pieces with corners of every size from the cloud to the ground, thick and thin
+  // along its way, two branches that leave it and run out in the air, and the cloud lit from inside where it starts
   if (uBolt.z > 0.003) {
     vec2 toward = normalize(d.xz + 1e-5);
     if (dot(toward, uBolt.xy) > 0.5) {
-      float beside = toward.x * uBolt.y - toward.y * uBolt.x, high = d.y / max(length(d.xz), 1e-3) / uBolt.w;
-      float bend = (textureLod(cloudNoise, vec3(high * 0.8, 0.21, uBolt.x), 0.0).r - 0.5) * 0.16 + (textureLod(cloudNoise, vec3(high * 4.5, 0.57, uBolt.y), 0.0).g - 0.5) * 0.035;
-      float off = abs(beside - bend * (0.25 + high)), wide = max(0.0007, fwidth(beside) * 1.3);
-      float channel = (1.0 - smoothstep(0.0, wide, off)) * (1.0 - smoothstep(0.95, 1.2, high)) * step(0.0, high);
-      float lit = exp(-(beside * beside * 14.0 + (high - 1.15) * (high - 1.15) * 2.5));
-      skyCol += vec3(0.86, 0.90, 1.0) * (uBolt.z * (channel * 7.0 + 0.12 * exp(-off * 90.0) + 0.55 * lit));
+      float beside = toward.x * uBolt.y - toward.y * uBolt.x, high = d.y / max(length(d.xz), 1e-3) / uBolt.w, s = uBolt.x * 37.0;
+      float way = beside - (zig(high * 2.6, s) * 0.11 + zig(high * 9.0, s + 1.0) * 0.04 + zig(high * 31.0, s + 2.0) * 0.012) * (0.25 + high);
+      float thick = max(0.0003, fwidth(beside) * 1.3) * (0.55 + 1.3 * (zig(high * 6.0, s + 3.0) + 0.5));
+      float channel = (1.0 - smoothstep(0.0, thick, abs(way))) * (1.0 - smoothstep(0.95, 1.2, high));
+      for (float k = 0.0; k < 2.0; k++) {
+        float under = 0.42 + 0.3 * k + 0.2 * hash21(vec2(s, k)) - high, lean = (k - 0.5) * (0.5 + 0.5 * hash21(vec2(k, s)));
+        float off = way - under * lean - zig(high * 14.0, s + 5.0 + k) * 0.05 * min(1.0, under * 8.0);
+        channel += 0.45 * (1.0 - smoothstep(0.0, thick * 0.6, abs(off))) * step(0.0, under) * (1.0 - smoothstep(0.08, 0.3, under));
+      }
+      float lit = exp(-(beside * beside * 9.0 + (high - 1.2) * (high - 1.2) * 2.2)) * smoothstep(0.55, 1.0, high);
+      skyCol += vec3(0.86, 0.90, 1.0) * (uBolt.z * step(0.0, high) * (channel * 7.0 + 0.12 * exp(-abs(way) * 90.0) + 1.3 * lit));
     }
   }
   // A floodlit circuit stands under a dome of its own light: dust in the beams, brightest low and towards the track. A
@@ -2843,7 +2853,9 @@ export class Lighting {
     this.hemi.groundColor.r += bounce;
     this.hemi.groundColor.g += bounce * 0.86;
     this.hemi.groundColor.b += bounce * 0.68;
-    this.hemi.intensity = fill + 2.6 * this.flash; // lightning lights the whole deck from inside
+    // Lightning lights the whole deck from inside. By day that is a flicker; only the night turns white
+    const flash = 0.6 * this.flash * this._f("dark") ** 2;
+    this.hemi.intensity = fill + 2.6 * flash;
     this.sun.color.copy(this._mix("sunColor"));
     this.sun.intensity = this._f("sunInt");
     this.sun.shadow.radius = this._softness * (1 + 1.5 * this._some("soft")); // a lamp as wide as the sky throws no edge
@@ -2997,10 +3009,10 @@ export class Lighting {
     U.cloudTint.value.copy(this._mix("cloudTint")).multiplyScalar(lift);
     U.cloudShadow.value.copy(this._mix("cloudShadow")).multiplyScalar(lift);
     if (this.flash > 0) { // a closed deck is drawn from the colours of the sky: lightning lights those as well
-      U.cloudTint.value.addScalar(1.5 * this.flash);
-      U.cloudShadow.value.addScalar(0.7 * this.flash);
-      U.horizonColor.value.addScalar(0.6 * this.flash);
-      U.topColor.value.addScalar(0.45 * this.flash);
+      U.cloudTint.value.addScalar(1.5 * flash);
+      U.cloudShadow.value.addScalar(0.7 * flash);
+      U.horizonColor.value.addScalar(0.6 * flash);
+      U.topColor.value.addScalar(0.45 * flash);
     }
     U.glowAmount.value = this._f("haze");
     U.discVis.value = this._f("disc");
