@@ -245,9 +245,13 @@ export class Detail {
       const cue=a._cornerBite[c]>.04 || a._cornerPreLocks[c]>.04;
       if (!a._cornerLoads[c]) w.settleUntil=w.cueUntil=0;
       else if (a._cornerLocks[c]>.28 || (c>=2 && w.input.spin>.22)) {
-        w.settleUntil=t+.28;
+        w.driven = c>=2 && w.input.spin>.22;
+        w.settleUntil=t+(w.driven ? .45 : .28);
         w.cueUntil=0;
       } else if (cue && !w.cue && !(w.settleUntil>t)) w.cueUntil=t+.32;
+      // Slip ratio falls as the driver lifts. Keep the old contact
+      // engaged until the tyre rolls, without restarting its warning.
+      w.input.unwind=w.driven ? unit((w.settleUntil-t)/.23) : 0;
       w.cue=cue;
       if (cue && w.cueUntil>t) fresh=true;
       if (w.settleUntil>until) until=w.settleUntil;
@@ -313,7 +317,8 @@ export class Detail {
       }
       w.clump = w.ripple = w.phase = w.braking = 0;
       w.input.recovery = w.cueUntil = w.settleUntil = 0;
-      w.cue = false;
+      w.cue = w.driven = false;
+      w.input.unwind = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
       w.held = false;

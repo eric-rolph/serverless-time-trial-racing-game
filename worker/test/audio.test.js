@@ -4433,3 +4433,37 @@ it("gives a prepared gravel rebound the same pitch sweep, lifetime and disposal 
   expect(source.disconnect).toHaveBeenCalledOnce();
   expect(envelope.disconnect).toHaveBeenCalledOnce();
 });
+
+it("keeps the tooth order audible but eases the second harmonic as power comes off",()=>{
+  gear=4;
+  const run=gas=>{
+    state.tick+=7;
+    sound.update(state,gas,sim,16,false,false,0,"cockpit");
+    expect(sound.gear2Pitch.value).toBeCloseTo(2*sound.gearPitch.value);
+    return sound.gear2Level.value;
+  };
+  const pull=run(1),coast=run(0);
+  expect(coast).toBeGreaterThan(0);
+  expect(coast).toBeLessThan(pull*.6);
+});
+
+it("keeps the shared collision channels connected after the last voice ends",()=>{
+  const ctx=sound.ctx, sources=[];
+  ctx.createOscillator=ctx.createBufferSource=()=>{
+    const v=node();
+    sources.push(v);
+    return v;
+  };
+  const shared=[sound.impactBus,sound.metalClipL,sound.metalClipR,sound.chassisClipL,sound.chassisClipR];
+  for (const v of shared) vi.spyOn(v,"disconnect");
+  const make=vi.spyOn(sound,"_makeEventBus");
+  sound.impact(.9,1,24,-.72);
+  const bus=make.mock.results[0].value;
+  expect(bus.nodes.length).toBeGreaterThanOrEqual(4);
+  for(const v of bus.nodes) vi.spyOn(v,"disconnect");
+  expect(sources.length).toBeGreaterThan(1);
+  for(const v of sources) v.onended?.();
+  expect(bus.count).toBe(0);
+  for(const v of bus.nodes) expect(v.disconnect).toHaveBeenCalledTimes(1);
+  for(const v of shared) expect(v.disconnect).not.toHaveBeenCalled();
+});

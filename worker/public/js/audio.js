@@ -531,14 +531,7 @@ function transient(ctx, source, destination, t, level, duration, offset = 0, ext
 
 function disconnectEventBus(bus) {
   if (!bus) return;
-  if (bus.panner) bus.panner.disconnect();
-  if (bus.metalMix) bus.metalMix.disconnect();
-  if (bus.metalL) bus.metalL.disconnect();
-  if (bus.metalR) bus.metalR.disconnect();
-  if (bus.crushMix) bus.crushMix.disconnect();
-  if (bus.crushL) bus.crushL.disconnect();
-  if (bus.crushR) bus.crushR.disconnect();
-  if (bus.extraMod) bus.extraMod.disconnect();
+  for (const node of bus.nodes) node.disconnect();
   if (bus.slotArr && bus.slot >= 0 && bus.slotArr[bus.slot] === bus.slotEnd) {
     bus.slotArr[bus.slot] = 0;
   }
@@ -3879,60 +3872,30 @@ export class EngineAudio {
   }
 
   _makeEventBus(pan, destination, slotArr = null, slot = -1, slotEnd = 0, maxPan = 0.85) {
-    const ctx = this.ctx;
-    const clampedPan = clamp(finite(pan, 0), -maxPan, maxPan);
-    if (!ctx.createStereoPanner) {
-      return {
-        dest: destination, panner: null, metalMix: null, metalL: null, metalR: null,
-        crushMix: null, crushL: null, crushR: null, extraMod: null,
-        count: 0, slotArr, slot, slotEnd,
-      };
+    // Only the event owns these nodes. The clip channels and the
+    // destination are shared by all the simultaneous impacts.
+    const bus = {dest: destination, nodes: [], count: 0, slotArr, slot, slotEnd};
+    if (this.ctx.createStereoPanner) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clampParam(panner.pan, clamp(finite(pan), -maxPan, maxPan), -1, 1);
+      panner.connect(destination);
+      bus.dest = panner;
+      bus.nodes.push(panner);
     }
-    const panner = ctx.createStereoPanner();
-    panner.pan.value = clampParam(panner.pan, clampedPan, -1, 1);
-    panner.connect(destination);
-    return {
-      dest: panner, panner, metalMix: null, metalL: null, metalR: null,
-      crushMix: null, crushL: null, crushR: null, extraMod: null,
-      count: 0, slotArr, slot, slotEnd,
-    };
+    return bus;
   }
 
-  _makeMetalSend(bus, pan) {
-    const ctx = this.ctx;
-    const mix = gain(ctx, 1);
-    bus.metalMix = mix;
-    const p = clamp(finite(pan, 0), -0.85, 0.85);
-    if (this.metalClipL && this.metalClipR && Math.abs(p) >= 0.04) {
-      const norm = (p / 0.85 + 1) * 0.5;
-      const gL = gain(ctx, Math.cos(norm * Math.PI * 0.5));
-      const gR = gain(ctx, Math.sin(norm * Math.PI * 0.5));
-      mix.connect(gL).connect(this.metalClipL);
-      mix.connect(gR).connect(this.metalClipR);
-      bus.metalL = gL;
-      bus.metalR = gR;
-    } else {
-      mix.connect(this.metalClip || bus.dest);
-    }
-    return mix;
-  }
-
-  _makeCrushSend(bus, pan) {
-    const ctx = this.ctx;
-    const mix = gain(ctx, 1);
-    bus.crushMix = mix;
-    const p = clamp(finite(pan, 0), -0.85, 0.85);
-    if (this.chassisClipL && this.chassisClipR && Math.abs(p) >= 0.04) {
-      const norm = (p / 0.85 + 1) * 0.5;
-      const gL = gain(ctx, Math.cos(norm * Math.PI * 0.5));
-      const gR = gain(ctx, Math.sin(norm * Math.PI * 0.5));
-      mix.connect(gL).connect(this.chassisClipL);
-      mix.connect(gR).connect(this.chassisClipR);
-      bus.crushL = gL;
-      bus.crushR = gR;
-    } else {
-      mix.connect(this.chassisClip || bus.dest);
-    }
+  _impactSend(bus, pan, centre, left, right) {
+    const mix = gain(this.ctx, 1);
+    bus.nodes.push(mix);
+    const p = clamp(finite(pan), -.85, .85);
+    if (left && right && Math.abs(p) >= .04) {
+      const angle = (p / .85 + 1) * Math.PI * .25;
+      const l = gain(this.ctx, Math.cos(angle)), r = gain(this.ctx, Math.sin(angle));
+      mix.connect(l).connect(left);
+      mix.connect(r).connect(right);
+      bus.nodes.push(l,r);
+    } else mix.connect(centre || bus.dest);
     return mix;
   }
 
@@ -4019,7 +3982,7 @@ export class EngineAudio {
     if (own && mat <= 4 && sev > .48) this._duckEngine(1 - .28 * sev, .125, t);
     let crushSend = null;
     if (mat <= 4) {
-      crushSend = this._makeCrushSend(bus, pan);
+      crushSend = this._impactSend(bus, pan, this.chassisClip, this.chassisClipL, this.chassisClipR);
       // Deep felt 38–92 Hz vehicular frame & air-pressure deceleration slam (broadband pinkBuf into crushSend)
       const subDur = clamp((mat === 2 ? 0.34 : mat === 3 ? 0.26 : 0.30) * (0.88 + 0.16 * sev), 0.20, 0.36);
       shapedNoise(ctx, this.pinkBuf, bus, (mat === 2 ? 52 : 60) * detune, 0.80, t,
@@ -4102,7 +4065,7 @@ export class EngineAudio {
         shapedNoise(ctx, this.crackleBuf, bus, 3050 * (2 - detune), 1.35, t,
           0.60 * amp, 0.020, this._nextOffset(), 0.001);
         // Primary nonlinear FM plate modes at t === t0 (4 plate modes + 1 FM mod = 5 oscs, 75–165 ms) driven hot into metalSend
-        metalSend = this._makeMetalSend(bus, pan);
+        metalSend = this._impactSend(bus, pan, this.metalClip, this.metalClipL, this.metalClipR);
         const leadMode = STEEL_MODES[0];
         const leadHz = leadMode[0] * detune;
         const leadDur = clamp(leadMode[1] * (0.88 + 0.14 * sev), 0.075, 0.165);
@@ -4234,7 +4197,7 @@ export class EngineAudio {
 
     // Layer 3b — Hollow Metallic Wheel-Rim & Suspension Clang (full on STEEL; -10 dB subdued on CONCRETE so masonry stays dead & dry!)
     if (sev > 0.40 && (mat === 1 || mat === 2)) {
-      if (!metalSend) metalSend = this._makeMetalSend(bus, pan);
+      if (!metalSend) metalSend = this._impactSend(bus, pan, this.metalClip, this.metalClipL, this.metalClipR);
       const rimAmp = clamp((sev - 0.40) / 0.60, 0.25, 1.0) * amp;
       const rimScale = mat === 2 ? 0.30 : 1.12;
       const rimStart = t + 0.005;
@@ -4310,7 +4273,7 @@ export class EngineAudio {
       shapedOsc(ctx, bus, "triangle", 340 * detune, 235 * detune, t, 0.24 * amp, 0.028, 0.001);
     } else {
       // Heavy Formula shunt: survival-cell monocoque crush via pre-allocated crushSend
-      const crushSend = this._makeCrushSend(bus, pan);
+      const crushSend = this._impactSend(bus, pan, this.chassisClip, this.chassisClipL, this.chassisClipR);
       shapedOsc(ctx, bus, "triangle", 128 * detune, 58 * detune, t, 0.36 * amp, 0.062, 0.0012);
       shapedNoise(ctx, this.pinkBuf, bus, 62 * detune, 0.88, t,
         1.04 * amp, clamp(0.22 + 0.08 * sev, 0.18, 0.30), this._nextOffset(), 0.001, crushSend, 0.34, 0.64);
@@ -4362,7 +4325,7 @@ export class EngineAudio {
 
     const nyq = nyquistCap(ctx);
     const bus = this._makeEventBus(pan, this.impactBus, null, -1, 0, 0.85);
-    const crushSend = this._makeCrushSend(bus, pan);
+    const crushSend = this._impactSend(bus, pan, this.chassisClip, this.chassisClipL, this.chassisClipR);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
     const detune = 0.96 + ((salt * 17) % 9) * 0.01;
     const scale = clamp(amp, 0.15, 1.25);
@@ -4495,7 +4458,7 @@ export class EngineAudio {
       shapedNoise(ctx, this.crackleBuf, bus, 2650 * detune, 1.32, t, 0.88, 0.024, this._nextOffset(), 0.001);
       shapedNoise(ctx, this.noiseBuf, bus, 4150 * (2 - detune), 1.55, t + 0.002, 0.62, 0.020, this._nextOffset(), 0.001);
       // Brief FM metallic shear screech (< 90 ms) driven through shared asymmetric metalClip
-      const metalSend = this._makeMetalSend(bus, pan);
+      const metalSend = this._impactSend(bus, pan, this.metalClip, this.metalClipL, this.metalClipR);
       const lead = WHEEL_SHEAR_MODES[0];
       const leadHz = lead[0] * detune;
       shapedFmOsc(ctx, bus, metalSend, "triangle", leadHz, leadHz * 0.84, 2.73,
@@ -5320,7 +5283,9 @@ export class EngineAudio {
     }
     const g2HiTaper = 1 - 0.45 * fade(meshHz * 2, 2200, 5200);
     const g3HiTaper = 1 - 0.62 * fade(meshHz * 3, 2200, 4800);
-    if (this.gear2Level) target(this.gear2Level, (0.68 + 0.17 * load + 0.12 * overrun) * g2HiTaper, t, 0.03);
+    // The second harmonic used to swell on the coast flank as the
+    // brake released. Let it follow tooth load without moving its pitch.
+    if (this.gear2Level) target(this.gear2Level, (.17 + .22 * load) * g2HiTaper, t, 0.03);
     if (this.gear3Level) target(this.gear3Level, (0.03 + 0.03 * load + 0.02 * overrun) * g3HiTaper, t, 0.03);
     const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
@@ -6067,7 +6032,7 @@ export class EngineAudio {
     const trim = gain(this.ctx, scale);
     trim.connect(this.impactBus);
     const bus = this._makeEventBus(pan, trim);
-    bus.extraMod = trim;
+    bus.nodes.push(trim);
     return bus;
   }
 

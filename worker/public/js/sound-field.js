@@ -108,7 +108,10 @@ export class Field {
     if (name === "sheet") {
       v.level.value=0;
       v.level.setTargetAtTime(gain,t,.026);
-      v.level.setTargetAtTime(0,t+.117,.091);
+      v.level.setTargetAtTime(0,t+.158,.105);
+      // Free the bounded one-shot slot after the wash, even at low
+      // playback rates where the source itself would last over 2 s.
+      v.src.stop(v.end=t+.77);
     }
     return true;
   }
@@ -258,10 +261,11 @@ export class Field {
     const shear = unit((x.slip-1)/1.3) * (1-locked) * (1-spin);
     // The rear recording bypasses the synthesized tyre trim. Let the
     // warning speak first, then make space for the engine under power.
-    const driven = front ? 0 : unit((spin-.16)*3);
+    const unwind = unit(x.unwind);
+    const driven = front ? 0 : Math.max(unit((spin-.16)*3),unwind);
     const settle = unit(x.recovery)*(1-drive);
-    const level = rough + .32*warning + .32*settle +
-      drive*(.40+.15*locked+.17*spin+.11*shear)*(1-.33*driven);
+    const level = rough + .32*warning*(1-.74*unwind) + .32*settle +
+      drive*(.40+.15*locked+.17*spin+.11*shear)*(1-.39*driven);
     const chatter = 1 + (wear || chip ? (3.1*wear+1.8*chip)*torn**6 : 0) +
       (heat ? 2.35*heat*(1-torn)**4 : 0);
     if (attack) {
@@ -331,8 +335,11 @@ export class Field {
       crash.setTargetAtTime(this.normal*(1-.58*synthetic*water*impulse),t,.006);
       crash.setTargetAtTime(this.normal,t+.18,.11);
     }
-    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*dry*(1-.43*water*synthetic),
-      .79+.18*sev-.11*synthetic,side,a.impactBus);
+    // With the direct strike already present, let the lower flex of
+    // the structure follow it. The fallback already models the flex.
+    const body = water*(1-synthetic);
+    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*(dry+.19*body)*(1-.43*water*synthetic),
+      .79+.18*sev-.11*synthetic-.29*body,side,a.impactBus);
     // The dry mix controls the direct hit. A second, lower shiver
     // reaches the driver through the tub even with a recorded strike.
     if (impulse>.34) {
@@ -341,7 +348,7 @@ export class Field {
       // Water displaced at the barrier arrives just behind the hard hit.
       // Keep it on the struck side and in the same limited impact bus.
       if (water && this.buffers.storm)
-        this.hit("sheet",t+.116,.25*water*impulse,.54+.19*unit(speed/35),side,a.impactBus);
+        this.hit("sheet",t+.116,.43*water*impulse,.61+.24*unit(speed/35),side,a.impactBus);
     }
   }
 }

@@ -444,3 +444,16 @@ it("ducks only the wet synthetic crash and restores its original level on seek",
   expect(gain.setValueAtTime).toHaveBeenCalledWith(.25,2.11);
   expect(f.wash).toBe(0);
 });
+
+it("lets a returning driven tyre settle below the same slip on the way out",()=>{
+  const {f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",load:2030,side:-.8,speed:37,slip:1.35,rear:true,temperature:80,
+    spin:.15,bite:.62};
+  f.contact(2,x,1,1,1,1);
+  const voice=f.loops.get(6),onset=voice.level.value;
+  f.contact(2,{...x,unwind:1},1.5,1,1,1);
+  expect(f.loops.get(6)).toBe(voice);
+  expect(voice.level.value).toBeLessThan(onset*.6);
+  expect(voice.level.value).toBeGreaterThan(0);
+});
