@@ -47,6 +47,31 @@ def steady(x, origin, rate):
     return np.interp(np.arange(int(phase[-1])), phase, x)
 
 
+def idle_texture(x, seconds, overlap, seed):
+    """Assemble longer stretches without repeating an entire cough on each turn."""
+    rng = np.random.default_rng(seed)
+    n = round(overlap * hz)
+    out = np.empty(round(seconds * hz))
+    filled = 0
+    # Each edit keeps several firing cycles intact. Move the splice by
+    # up to one low-order period to line up the waveforms before blending.
+    weight = .5 - .5 * np.cos(np.linspace(0, np.pi, n))
+    while filled < len(out):
+        size = min(len(out)-filled, round(hz*rng.uniform(.126, .255)))
+        start = rng.integers(0, len(x)-size-n-1600)
+        if filled:
+            tail = out[filled-n:filled]
+            region = x[start:start+n+1600]
+            energy = np.insert(np.cumsum(region*region), 0, 0.)
+            scores = np.correlate(region, tail) / np.sqrt(np.maximum(1e-14, energy[n:]-energy[:-n]))
+            start += int(scores.argmax())
+            tail += weight * (x[start:start+n]-tail)
+            start += n
+        out[filled:filled+size] = x[start:start+size]
+        filled += size
+    return out
+
+
 def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
     x = sample(number, start, end, lo, hi, channel)
     if rate:
@@ -68,6 +93,9 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
         from scipy.ndimage import uniform_filter1d
         energy = uniform_filter1d(x*x, round(.086*hz))
         x /= np.maximum(energy, .08*energy.max())**.4
+        x = idle_texture(x, 5.214, .036, 185152)
+    if key == "mount":
+        x = idle_texture(x, 4.534, .016, 669622)
     if key == "case":
         # Remove the donor's acceleration envelope and strongest moving
         # lines. Keep only the broadband strain above the firing orders.
@@ -123,7 +151,7 @@ cut("lock", 104026, .175, .82, 365, 7500, .115)
 cut("crumple", 675475, .074, .951, 78, 2860)
 cut("visor", 328103, .015, .31, 165, 9600)
 cut("rotary", 788043, 1.922, 2.19, 370, 9600)
-cut("rest", 185152, 2.56, 3.70, 53, 1600, .127)
+cut("rest", 185152, 2.07, 3.79, 53, 1600, .127)
 cut("case", 669622, 2.55, 4.32, 580, 3500, .109)
 cut("mount", 669622, .058, 1.442, 195, 3140, .137, channel=0)
 write()

@@ -633,7 +633,8 @@ it("carries rotation through the first loaded cut and discards its history on a 
   a.revTarget=6950;
   f.motor(1,1,1,true,false,1);
   const body=f.loops.get("block"), power=f.loops.get("power");
-  const level=body.level.value, pipe=power.level.value;
+  const edge=f.loops.get("rasp");
+  const level=body.level.value, pipe=power.level.value, high=edge.level.value;
   a._cutting=true;
   a.revTarget=6600;
   f.motor(1.015,1,1,true,false,1);
@@ -641,6 +642,7 @@ it("carries rotation through the first loaded cut and discards its history on a 
   f.motor(1.065,1,1,true,false,1);
   expect(f.beforeCut).toBe(6950);
   expect(body.level.value).toBeGreaterThan(.55*level);
+  expect(edge.level.value/high).toBeLessThan(.5*body.level.value/level);
   expect(power.level.value).toBeLessThan(.8*pipe);
   expect(power.level.value).toBeGreaterThan(.36*pipe);
   f.clear(1.07);

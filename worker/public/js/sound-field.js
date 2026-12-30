@@ -224,7 +224,10 @@ export class Field {
     // The rougher high orders lose pressure through a cut, but the
     // flowing column in the ports takes longer to settle on lift.
     const inletTail = cabin ? coast*(1-impact) : 0;
-    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .69+.13*loaded+.17*level+.24*inletTail : 1.46),
+    // A spark cut removes the sharp edge before the lower vibration.
+    // Do not fake a second pedal lift or change the sound of the shaft.
+    const edge = coupled ? flow*(1-.68*coupled) : flow;
+    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .69+.13*loaded+.17*level+.24*inletTail : 1.46),
       rpm/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping+470*inletTail,t,.055);
     // The neutral V6 has a broad pair near 76 and 152 Hz. Follow
@@ -245,7 +248,7 @@ export class Field {
     const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
-    const carried = rotating*(a._cutting ? .49*(1-.66*this.cutFlow) : .49*gap*(1-.73*held));
+    const carried = rotating*(a._cutting ? .57*(1-.51*this.cutFlow) : .59*gap*(1-.63*held));
     this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+.36*pumping : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
@@ -269,7 +272,7 @@ export class Field {
     // The structure continues to vibrate after the initial load dip.
     // Follow its short rebound independently of the exhaust and gears.
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
-    const caseFlow = (pressure + awake*balance*(.45*coupled*(1-.87*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
+    const caseFlow = (pressure + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
     this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.91*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
