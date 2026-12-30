@@ -38,6 +38,8 @@ varying vec2 vNoise;
 varying vec4 vColor;
 varying vec3 vDepth; // distance, depth of the puff, height above the road
 varying float vAge;
+varying vec3 vFine; // where in the grain of the drops, how much of it shows
+varying vec2 vSpare; // own spray right before the lens: how much of it the car is spared, how far away the car is
 void main() {
   float age = uTime - aBorn.w, u = age / aMove.w;
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -48,13 +50,14 @@ void main() {
   float seed = aLook.w * 6.2832;
   at.xz += vec2(cos(seed + age * 1.9), sin(seed * 1.7 + age * 1.6)) * 0.30 * age;
   float size = mix(aLook.x, aLook.y, pow(u, 0.55));
-  at.y = max(at.y, aKind.x + size * 0.30);
+  at.y = max(at.y, aKind.x + size * 0.18);
   vec4 view = viewMatrix * vec4(at, 1.0);
   float far = -view.z;
   // One the camera flies through must not cover the whole picture in a single step
   float near = smoothstep(0.30, 1.15, far / size) * smoothstep(0.6, 2.6, far);
   float cover = aLook.z * smoothstep(0.0, 0.10 * aLook.x * aLook.x, age) * pow(1.0 - u, 1.25) * near;
-  if (aKind.w > 0.5 && uOwnView.w > 0.0) cover *= 1.0 - uOwnView.w * (1.0 - smoothstep(0.7, 2.4, far / max(distance(cameraPosition, uOwnView.xyz), 1.0)));
+  // The camera behind the player's car would only see its water: what rises between the two covers the road, hardly the car
+  vSpare = vec2(aKind.w * uOwnView.w, uOwnView.w > 0.0 ? -(viewMatrix * vec4(uOwnView.xyz, 1.0)).z : 0.0);
   if (cover < 0.003) return;
   // Young water still flies in streaks, a cloud has no direction
   vec2 along = (viewMatrix * vec4(aMove.xyz, 0.0)).xy;
@@ -68,6 +71,8 @@ void main() {
   vAt = corner;
   vAge = u;
   vNoise = corner * (0.20 + 0.045 * size) + vec2(aLook.w * 7.13, aLook.w * 3.71 + age * 0.05);
+  // Close to the tyre single drops still show, in threads along their way
+  vFine = vec3(corner * vec2(0.55, 1.05) * (0.5 + size) + vec2(aLook.w * 5.3, aLook.w * 9.1), exp(-5.0 * age));
   float height = max(at.y - aKind.x + dot(vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]), vec3(0.0, 1.0, 0.0)) * lean.y * size * 0.5, 0.0);
   vDepth = vec3(far, 0.15 + size * 0.32, height);
 
@@ -103,18 +108,24 @@ varying vec2 vNoise;
 varying vec4 vColor;
 varying vec3 vDepth;
 varying float vAge;
+varying vec3 vFine;
+varying vec2 vSpare;
 void main() {
   vec4 noise = texture2D(uNoise, vNoise);
-  vec2 torn = vAt + (noise.rg - 0.5) * 0.55 * (1.0 - vAt * vAt); // no two are round
+  vec4 fine = texture2D(uNoise, vFine.xy);
+  vec2 torn = vAt + ((noise.rg - 0.5) * 0.65 + (fine.gr - 0.5) * 0.16) * (1.0 - vAt * vAt); // no two are round
   float round = 1.0 - dot(torn, torn);
   if (round <= 0.0) discard;
   float body = round * round;
   // It tears at the edge first, and more so with age
-  float cloud = smoothstep(0.10 + 0.22 * vAge, 0.95, body * 0.85 + (noise.r * 0.65 + noise.g * 0.35) * 0.62 - 0.10);
-  float a = vColor.a * body * mix(0.20, 1.60, cloud) * smoothstep(0.0, 0.25, vDepth.z);
+  float cloud = smoothstep(0.10 + 0.22 * vAge, 0.95, body * 0.85 + (noise.r * 0.55 + noise.g * 0.30 + fine.r * 0.15) * 0.64 - 0.11);
+  float a = vColor.a * body * mix(0.20, 1.60, cloud) * smoothstep(0.0, 0.10, vDepth.z);
+  a *= mix(1.0, 0.62 + 0.80 * smoothstep(0.25, 0.78, fine.a * 0.6 + fine.r * 0.4), vFine.z);
   if (uLens.z > 0.0) {
     float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy * uLens.z), 0).x * 2.0 - 1.0;
-    a *= clamp((1.0 / max(uLens.x * d + uLens.y, 1e-6) - vDepth.x) / vDepth.y + 0.35, 0.0, 1.0);
+    float behind = 1.0 / max(uLens.x * d + uLens.y, 1e-6);
+    a *= clamp((behind - vDepth.x) / vDepth.y + 0.35, 0.0, 1.0);
+    a *= 1.0 - vSpare.x * smoothstep(2.9, 1.5, vSpare.y - behind) * smoothstep(vSpare.y + 9.0, vSpare.y + 1.0, vDepth.x);
   }
   a = min(a, 0.92);
   if (a < 0.002) discard;
@@ -254,16 +265,16 @@ export class WakeSpray {
       out = (r() < 0.5 ? -1 : 1) * (0.82 + r() * 0.12); aft = -1.25; up = 0.8 + 1.2 * r(); carry = 0.45; side = out * (0.8 + r());
       life = 0.25 + 0.15 * r(); size0 = 0.25; size1 = 1.1; thick = 0.10; drag = 3;
     } else if (kind === 0 || kind === 3 || kind === 5) { // the cloud that stays: it climbs behind the rear wing and spreads
-      out = (r() - 0.5) * 1.5; aft = 2.0 + r() * 0.8; up = (1.0 + 4.6 * r() * r()) * (0.45 + 0.75 * fast); carry = 0.20 + 0.28 * r();
+      out = (r() - 0.5) * 1.5; aft = 2.0 + r() * 0.8; up = (1.2 + 5.6 * r() * r()) * (0.35 + 0.95 * fast); carry = 0.20 + 0.28 * r();
       side = out * 0.7 + (r() - 0.5) * 2.4;
-      life = (1.25 + 0.9 * r()) * (0.6 + 0.65 * fast); size0 = 0.8 + 0.5 * r(); size1 = 2.6 + 2.6 * r() + 1.3 * fast; thick = 0.125; drag = 1.7 + 0.5 * r();
+      life = (1.25 + 0.9 * r()) * (0.6 + 0.65 * fast); size0 = 0.7 + 0.6 * r(); size1 = 2.3 + 3.0 * r() * r() + 1.6 * fast; thick = 0.13 + 0.12 * r(); drag = 1.7 + 0.5 * r();
       lamp = Math.abs(out) < 0.4 ? 0.3 : 0;
     } else { // off the rear tyres: thick and in streaks
-      out = sign * (0.78 + (r() - 0.5) * 0.3); aft = 1.70 + r() * 0.3; up = (1.6 + 4.2 * r()) * (0.45 + 0.75 * fast); carry = 0.30 + 0.25 * r();
-      side = sign * (0.2 + 0.9 * r()) + (r() - 0.5);
-      life = 0.42 + 0.30 * r(); size0 = 0.55 + 0.35 * r(); size1 = 2.2 + 0.9 * r(); thick = 0.36; drag = 2.6;
+      out = sign * (0.78 + (r() - 0.5) * 0.3); aft = 1.85 + r() * 0.5; up = (1.6 + 4.2 * r()) * (0.45 + 0.75 * fast); carry = 0.30 + 0.25 * r();
+      side = sign * (1.7 * r() - 0.8) + (r() - 0.5); // out and in: behind the car the two become one
+      life = 0.42 + 0.30 * r(); size0 = 0.35 + 0.5 * r(); size1 = 1.9 + 1.5 * r(); thick = 0.34 + 0.12 * r(); drag = 2.6;
     }
-    const high = kind === 7 ? 0.12 : kind === 0 || kind === 3 || kind === 5 ? 0.35 + 0.75 * r() : 0.18 + 0.3 * r();
+    const high = kind === 7 ? 0.12 : kind === 0 || kind === 3 || kind === 5 ? 0.35 + 0.75 * r() : 0.08 + 0.28 * r();
     const run = -(aft + back);
     this._put(
       at.x + _fwd.x * run + _side.x * out, road + high, at.z + _fwd.z * run + _side.z * out, born,
@@ -278,7 +289,7 @@ export class WakeSpray {
     const U = this.material.uniforms;
     U.uTime.value = this.time;
     U.uWind.value.copy(wind);
-    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.45);
+    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.82);
     else U.uOwnView.value.w = 0;
     this._send();
   }

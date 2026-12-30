@@ -57,6 +57,12 @@ describe("the spray behind a car", () => {
     expect(cover(1.7, 12)).toBeGreaterThan(2 * cover(40, 70));
   });
 
+  it("stands higher than the car at speed and stays low behind a slow one", () => {
+    const high = (speed) => { const all = drive({ speed }).puffs().map((p) => p.y - 5).sort((a, b) => a - b); return all[Math.floor(all.length * 0.95)]; };
+    expect(high(70)).toBeGreaterThan(1.9); // a car is 0.95 m high
+    expect(high(18)).toBeLessThan(0.7 * high(70));
+  });
+
   it("grows with speed and with the water on the road, and there is none in the dry or in the pit lane", () => {
     const amount = (o) => drive(o).puffs().reduce((sum, p) => sum + p.cover, 0);
     expect(amount({ speed: 75 })).toBeGreaterThan(1.8 * amount({ speed: 25 }));
