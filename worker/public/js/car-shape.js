@@ -63,7 +63,7 @@ export const SHAPES = Object.freeze({
   thornhill: { house: "broad nose, slab sides to the floor that draw in to a tight waist, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.044, 0.044],
     podOut: [0.040, 0.030, 0.015, -0.030, -0.030], podTop: [0.020, 0.020, 0.020, 0, 0], podLow: [-0.040, -0.050, -0.030, 0, 0], tilt: NONE, tuck: [-0.01, -0.02, 0, 0, 0], lip: [0, -0.050],
     cover: [1, 1, 1, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
-  kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.006, 0.012, 0.004, 0], wingTe: [0, 0.022, 0.066, 0.052, -0.006], plate: [0, 0.032],
+  kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.006, 0.012, 0.004, 0], wingTe: [0, 0.018, 0.046, 0.034, -0.006], plate: [0, 0.032],
     podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.020, 0.020, 0.030, 0, -0.020], podLow: [0.080, 0.100, 0.115, 0.115, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
     cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.055, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
   nocturne: { house: "cooling over the driver, pods that fall away at once", nose: [1.25, 0.012, 0], wingLe: NONE, wingTe: [0, 0.060, 0.032, -0.018, -0.025], plate: [-0.040, -0.035],

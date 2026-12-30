@@ -3956,8 +3956,10 @@ function shapeInstances(m, bend) {
 // Dark glossy parts show little but the mirrored sky, and a picture of that is navy blue. The eye
 // allows for the colour of the light, so only a share of it stays in what a surface mirrors.
 const CARBON_SKY = "0.22", METAL_SKY = "0.40", PAINT_SKY = "0.30";
-// The lacquer of the paint: how much it mirrors at a flat angle, how soft and how strong it mirrors the surroundings.
-const PAINT_F90 = "0.50", PAINT_CALM = "0.22", PAINT_MIRROR = "0.60";
+// The lacquer of the paint: how much it mirrors at a flat angle, how soft and how strong it mirrors the surroundings. Tried side
+// by side: in full and softer than 0.10 the sky lies on the paint as a milky veil; at half strength and 0.22 the paint is saturated
+// but looks like plastic; sharper than 0.10 the stands show as wavy lines. These keep the colour and still show a lacquer.
+const PAINT_F90 = "0.65", PAINT_CALM = "0.14", PAINT_MIRROR = "0.80";
 function calmSkyColour(shader, share, diffuse = false) {
   const calm = (v) => `${v} = mix(vec3(dot(${v}, vec3(0.2126, 0.7152, 0.0722))), ${v}, ${share});`;
   shader.fragmentShader = shader.fragmentShader.replace(
@@ -4263,9 +4265,9 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             apexRelief += inEng > 0.5 ? vec3(0.0, qd.x, qd.y) : vec3(qd.x * axSide, 0.0, qd.y);
           }
         }
-        // Cooling slots in the roof of the pods: ahead of each the skin rises to the rear, and the slot itself is a dark opening.
-        // Cut by the paint they have the pod's own colour and gloss and a clean edge at every distance.
-        float apexGillFade = (1.0 - smoothstep(0.004, 0.013, apexPx)) * smoothstep(0.45, 0.70, apexObjN.y) * step(0.02, apexLivP.y);
+        // Cooling louvres in the roof of the pods. Near, each is a low body in the skin (ar01_hero.py) and the paint darkens the fall
+        // behind its lip into an opening; far off the dark opening alone is left, with a clean edge, and then nothing.
+        float apexGillFade = (1.0 - smoothstep(0.004, 0.013, apexPx)) * smoothstep(0.25, 0.50, apexObjN.y) * step(0.02, apexLivP.y);
         float apexSlot = 0.0;
         if (apexGillFade > 0.01 && apexLivP.z < -0.30 && apexLivP.z > -0.80) {
           float gSoft = max(0.0012, apexPx * 0.9);
@@ -4273,10 +4275,8 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             vec3 gill = uGill[g];
             float gAcross = abs(abs(apexLivP.x) - gill.x), gBack = gill.y - apexLivP.z;
             if (gAcross > gill.z + 0.01 || gBack < -0.01 || gBack > 0.06) continue;
-            float gEnd = 1.0 - pow(min(1.0, gAcross / gill.z), 5.0);
             float gHole = length(vec2(max(gAcross - gill.z * 0.90 + 0.0045, 0.0), gBack - 0.0405)) - 0.0045;
             apexSlot = max(apexSlot, 1.0 - smoothstep(-gSoft, gSoft, gHole));
-            apexRelief.z += 0.26 * smoothstep(0.0, 0.016, gBack) * (1.0 - smoothstep(0.034, 0.037, gBack)) * gEnd * apexGillFade;
           }
           apexSlot *= apexGillFade;
           apexPanelSeam = max(apexPanelSeam, apexSlot);
@@ -4285,21 +4285,22 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.27, 0.32), apexDzusRing * 0.80);
         diffuseColor.rgb *= (1.0 - apexDzusHole * 0.78);
         // Stint bodywork race wear: marbles (x), brake dust (y), mud splatter (z), exhaust soot (w). A car that has left its garage is
-        // never spotless: a breath of rubber, dust and soot lies on it from the first lap, and the stint adds to that.
+        // never spotless: a breath of rubber, dust and soot lies on it from the first lap as an even film, and the stint adds its
+        // flecks to that. The film has no flecks of its own: on a white endplate they stood as blotches.
         float apexWearAmt = 0.0;
-        vec4 apexWear = max(uRaceWear, vec4(0.10, 0.12, 0.05, 0.08));
+        vec4 apexWear = uRaceWear, apexFilmDust = max(vec4(0.10, 0.12, 0.05, 0.08) - uRaceWear, 0.0);
         {
           vec2 rwDirt = apexRaceDirt(apexLivP, apexPx);
           float rwNoise = rwDirt.x, rwFleck = max(rwDirt.x * rwDirt.x * 0.75, rwDirt.y);
           float rwMarbZone = max(smoothstep(1.25, 1.95, apexLivP.z), smoothstep(0.32, 0.56, abs(apexLivP.x)) * (1.0 - smoothstep(0.18, 0.38, apexLivP.y)) * smoothstep(-0.35, 0.65, apexLivP.z));
-          float rwMarb = clamp(apexWear.x * rwMarbZone * (0.35 + 0.65 * rwFleck) * 0.72, 0.0, 0.78);
+          float rwMarb = clamp((apexWear.x * (0.35 + 0.65 * rwFleck) + apexFilmDust.x * (0.40 + 0.20 * rwNoise)) * rwMarbZone * 0.72, 0.0, 0.78);
           float rwBrkZone = smoothstep(0.34, 0.62, abs(apexLivP.x)) * (1.0 - smoothstep(0.16, 0.42, apexLivP.y))
             * max(smoothstep(0.45, 1.10, apexLivP.z) * (1.0 - smoothstep(1.25, 1.55, apexLivP.z)), smoothstep(-1.75, -1.15, apexLivP.z) * (1.0 - smoothstep(-0.95, -0.55, apexLivP.z)));
-          float rwBrk = clamp(apexWear.y * rwBrkZone * (0.55 + 0.45 * rwNoise) * 0.76, 0.0, 0.80);
+          float rwBrk = clamp((apexWear.y * (0.55 + 0.45 * rwNoise) + apexFilmDust.y * (0.65 + 0.20 * rwNoise)) * rwBrkZone * 0.76, 0.0, 0.80);
           float rwMudZone = (1.0 - smoothstep(-0.08, 0.28, apexLivP.y)) * (0.45 + 0.55 * smoothstep(0.28, 0.62, abs(apexLivP.x)));
-          float rwMud = clamp(apexWear.z * rwMudZone * (0.40 + 0.60 * rwFleck) * 0.82, 0.0, 0.84);
+          float rwMud = clamp((apexWear.z * (0.40 + 0.60 * rwFleck) + apexFilmDust.z * (0.45 + 0.20 * rwNoise)) * rwMudZone * 0.82, 0.0, 0.84);
           float rwSootZone = (1.0 - smoothstep(0.10, 0.34, abs(apexLivP.x))) * smoothstep(0.10, 0.24, apexLivP.y) * (1.0 - smoothstep(0.38, 0.58, apexLivP.y)) * (1.0 - smoothstep(-2.06, -1.72, apexLivP.z));
-          float rwSoot = clamp(apexWear.w * rwSootZone * (0.65 + 0.35 * rwNoise) * 0.85, 0.0, 0.88);
+          float rwSoot = clamp((apexWear.w + apexFilmDust.w) * rwSootZone * (0.65 + 0.35 * rwNoise) * 0.85, 0.0, 0.88);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.019), rwMarb);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.017, 0.014), rwBrk);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.036, 0.025, 0.015), rwMud);
@@ -7022,18 +7023,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       side: 1, front: true,
       ...frontRoots(1),
     },
-    {
-      side: -1, front: false,
-      uF: [-0.118, 0.150, HUB_R + 0.215], uR: [-0.098, 0.150, HUB_R - 0.185],
-      lF: [-0.118, -0.030, HUB_R + 0.215], lR: [-0.088, 0.022, HUB_R - 0.205],
-      pr: [-0.098, 0.230, HUB_R + 0.080],
-    },
-    {
-      side: 1, front: false,
-      uF: [0.118, 0.150, HUB_R + 0.215], uR: [0.098, 0.150, HUB_R - 0.185],
-      lF: [0.118, -0.030, HUB_R + 0.215], lR: [0.088, 0.022, HUB_R - 0.205],
-      pr: [0.098, 0.230, HUB_R + 0.080],
-    },
+    // The rear links end 2 to 3 cm inside the housing of the gearbox (TAIL in ar01_hero.py). On its skin or beside it their
+    // cut ends stood in the air as points.
+    ...[-1, 1].map((side) => ({
+      side, front: false,
+      uF: [side * 0.066, 0.150, HUB_R + 0.215], uR: [side * 0.070, 0.150, HUB_R - 0.185],
+      lF: [side * 0.040, -0.020, HUB_R + 0.215], lR: [side * 0.050, 0.022, HUB_R - 0.205],
+      pr: [side * 0.060, 0.230, HUB_R + 0.080],
+    })),
   ];
   const lining = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyCockpitLiningShader(new THREE.MeshPhysicalMaterial({
@@ -11743,7 +11740,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           const gbX = r.side * 0.105, gbY = 0.068, gbZ = HUB_R;
           const hubX = wx - r.side * 0.148, hubY = wy, hubZ = wz;
           writeAeroRod(halfShafts, hi, gbX, gbY, gbZ, hubX, hubY, hubZ);
-          writeAeroRod(toeLinks, hi, r.side * 0.088, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
+          writeAeroRod(toeLinks, hi, r.side * 0.070, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
           const dx = hubX - gbX, dy = hubY - gbY, dz = hubZ - gbZ;
           const len = Math.hypot(dx, dy, dz);
           if (cvBoots && len > 1e-4) { // the wide end of each boot lies at its joint

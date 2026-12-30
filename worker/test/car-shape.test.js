@@ -135,6 +135,23 @@ describe("the cars of the teams", () => {
   }, 60_000);
   afterEach(() => vi.unstubAllGlobals());
 
+  it("raises a low louvre over each cooling slot of the near body, and none on the far one", () => {
+    const scene = body.ar01Body.scene, ray = new Raycaster();
+    scene.updateMatrixWorld(true);
+    const top = (node, x, z) => {
+      ray.set(new Vector3(x, 1.2, z), new Vector3(0, -1, 0));
+      return ray.intersectObject(node)[0].point.y;
+    };
+    for (const [level, low, high] of [["near", 0.003, 0.008], ["far", -0.001, 0.001]]) {
+      const node = scene.getObjectByName(level + "_scarlet");
+      for (const s of [-1, 1]) for (const [x, z] of gillSlots("nobody")) {
+        const crest = top(node, s * x, z - 0.035), skin = (top(node, s * x, z + 0.008) * 17 + top(node, s * x, z - 0.052) * 43) / 60;
+        expect(crest - skin, `${level} ${s} ${z.toFixed(3)}`).toBeGreaterThan(low);
+        expect(crest - skin, `${level} ${s} ${z.toFixed(3)}`).toBeLessThan(high); // twice as high they stood as torn blades
+      }
+    }
+  });
+
   it("keeps the partner mark on both faces of each front endplate", () => {
     const scene = body.ar01Body.scene, ray = new Raycaster(), point = new Vector3();
     scene.updateMatrixWorld(true);

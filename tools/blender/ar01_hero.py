@@ -555,6 +555,12 @@ def pod_ring(z, s, segs, inset=0.0, duct=0.0):
                 segs=segs, skew=s * 0.010, shear=lambda x, y: pod_front(x, y) * follow)
 
 
+def pod_top(x, z):
+    pts = [p for p in pod_ring(z, 1, 96) if p[1] >= POD(z)["cy"]]
+    pts.sort()
+    return float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts]))
+
+
 def build_sidepods():
     segs = level.n(42, 22, True)
     inside = lambda x, y, z: abs(x) < (0.312 if z > -0.45 else COVER(z)["b"] - 0.045) and z < 0.52
@@ -588,7 +594,18 @@ def build_sidepods():
             half, mid = (k["out"] - inner) / 2, (k["top"] + low) / 2
             rings.append(ring(z, s * (inner + half), mid, half, k["top"] - mid, mid - low, 3.0, 4.0, foot=0.045 * smooth(0.56, 0.35, z), segs=level.n(26, 14, True)))
         cull(loft(f"Sidepod_Undercut_{s}", "obsidian", rings), lambda x, y, z: abs(x) < 0.26)
-        # The cooling slots in the roof are drawn by the paint (car.js, apexGill): loose blades on the skin read as torn patches.
+        # Cooling louvres in the roof, where gillSlots in car-shape.js says: each a low closed body that grows out of the skin, rises
+        # 6 mm to the rear and falls to the skin again behind a lip, with both ends inside the panel. The paint darkens the fall
+        # into an opening (car.js, apexGill). Open blades twice as high showed their torn ends from the car behind.
+        for g in range(6 if level.small_parts else 0):
+            z0, x0, wide = -0.345 - 0.062 * g, POD(-0.345 - 0.062 * g)["out"] - 0.215 + 0.010 * g, 0.066 - 0.004 * g
+            us = (-1.0, -0.86, -0.45, 0.0, 0.45, 0.86, 1.0)
+            rows = ((0.0, -0.0012), (0.030, 0.0056), (0.036, 0.0065), (0.0445, -0.0012))  # distance behind the front edge, height
+            verts = [(s * (x0 + wide * u), pod_top(x0 + wide * u, z0 - back) + (up if up < 0 else up * (1 - abs(u) ** 3)), z0 - back)
+                     for back, up in rows for u in us]
+            n = len(us)
+            faces = [(r * n + k, r * n + k + 1, r * n + n + k + 1, r * n + n + k) for r in range(len(rows) - 1) for k in range(n - 1)]
+            add_mesh(f"Sidepod_Gill_{s}_{g}", "scarlet", verts, faces, outward=(0, 1, -0.4))
 
 
 # --- Engine cover, air intake, spine and camera -----------------------------
@@ -846,7 +863,7 @@ def build_front_wing():
                 for i in range(last):
                     a, b, c, d, e = fw_on(x, i, 0.86), fw_on(x, i + 1, 0.10), fw_on(x, i + 1, 0.30), fw_on(x, i + 1, 0.22, 0), fw_on(x, i, 0.94, 0)
                     plate(f"FW_Bracket_{s}_{x}_{i}", "carbon", outline([
-                        (a[0], a[1] - 0.003, 0.003), (b[0] + 0.003, b[1] + 0.008, 0.012), (c[0], c[1] - 0.003, 0.003), (d[0], d[1], 0.003), (e[0], e[1], 0.003)], 0.8),
+                        (a[0], a[1] - 0.003, 0.003), (b[0] + 0.003, b[1] + 0.008, 0.012), (c[0], c[1] - 0.003, 0.003), (d[0], d[1], 0.003), (e[0], e[1], 0.003)], 1.7),  # corners of 3 mm need no arc
                         lambda q, h, x=x: (s * x, h, q), 0.004, 0.0015, inner=())
             # The housing of the adjuster, where the part of the upper flap that moves begins.
             x = 0.160
@@ -886,8 +903,9 @@ def link_section(a, b, chord, thick, segs):
     return out
 
 
-def root_fairing(name, inside, a, b, chord, thick, tall=0.013):
-    """The gaiter where a link goes into the body: spread on the skin, tight round the link."""
+def root_fairing(name, inside, a, b, chord, thick, tall=0.013, segs=14, steps=((1.42, 2.10, -0.003), (1.22, 1.52, 0.004), (1.10, 1.22, 1.0), (1.02, 1.04, 1.15), (0.5, 0.4, 0.85))):
+    """The gaiter where a link goes into the body: spread on the skin, tight round the link. A step is the growth of the chord
+    and of the thickness, and how far it stands off the skin (metres if below 0.01, else a share of `tall`)."""
     a, b = np.array(a, float), np.array(b, float)
     d = (b - a) / np.linalg.norm(b - a)
 
@@ -899,9 +917,9 @@ def root_fairing(name, inside, a, b, chord, thick, tall=0.013):
         return low
 
     rings = []
-    for grow, wide, up in ((1.42, 2.10, -0.003), (1.22, 1.52, 0.004), (1.10, 1.22, tall), (1.02, 1.04, tall + 0.002), (0.5, 0.4, tall - 0.002)):
-        section = link_section(a, b, chord * grow, thick * wide, level.n(18, 12))
-        rings.append([tuple(a + o + d * (skin(o) + up)) for o in section])
+    for grow, wide, up in steps:
+        section = link_section(a, b, chord * grow, thick * wide, level.n(segs, 12))
+        rings.append([tuple(a + o + d * (skin(o) + (up if abs(up) < 0.01 else up * tall))) for o in section])
     return loft(name, "carbon", rings, front=False)
 
 
@@ -1032,7 +1050,30 @@ TAIL = Table("cy rx top bot nt nb", [
 ])
 
 
+# The rear links where they enter the housing of the gearbox, and their joints at the wheel: as hardpoints and jointX in car.js.
+REAR_LINKS = [
+    ((0.070, 0.150, HUB_R - 0.185), (HUB_X - 0.165, HUB_Y + 0.112, HUB_R), 0.092, 0.0245),
+    ((0.050, 0.022, HUB_R - 0.205), (HUB_X - 0.165, HUB_Y - 0.105, HUB_R), 0.092, 0.0245),
+    ((0.070, 0.085, HUB_R - 0.265), (HUB_X - 0.165, HUB_Y + 0.012, HUB_R - 0.125), 0.066, 0.0200),
+]
+
+
+def in_tail(p):
+    d = p[2] - HUB_R
+    if not -0.735 < d < 0.300:
+        return False
+    k = TAIL(d)
+    up = p[1] - k["cy"]
+    tall, n = (k["top"], k["nt"]) if up >= 0 else (k["bot"], k["nb"])
+    return abs(p[0] / k["rx"]) ** n + abs(up / tall) ** n < 1.0
+
+
 def build_tail():
+    if level.small_parts:  # without a gaiter a link that pierces the bare housing looks like a blade that ends in the air
+        for s in SIDES:
+            for i, (a, b, chord, thick) in enumerate(REAR_LINKS):
+                side = np.array((s, 1, 1))
+                root_fairing(f"Tail_Root_{s}_{i}", in_tail, side * a, side * b, chord, thick, segs=12, steps=((1.50, 2.30, -0.004), (1.20, 1.50, 0.5), (1.03, 1.06, 1.1), (0.5, 0.4, 0.9)))
     segs = level.n(32, 18, True)
     rings = [ring(HUB_R + d, segs=segs, **TAIL(d)) for d in np.linspace(0.300, -0.735, level.n(20, 11))]
     end = TAIL(-0.735)
@@ -1042,7 +1083,7 @@ def build_tail():
     loft("Tail_Structure", "carbon", rings)
 
     # One pipe on the middle line. It turns in at its end, so that the thin wall is seen from behind.
-    loft("Exhaust_Barrel", "heat_titanium", [ring(HUB_R + d, 0, 0.272, r, r, r, 2, 2, segs=level.n(32, 18, True)) for d, r in (
+    loft("Exhaust_Barrel", "heat_titanium", [ring(HUB_R + d, 0, 0.272, r, r, r, 2, 2, segs=level.n(28, 18, True)) for d, r in (
         (0.125, 0.0820), (0.085, 0.0820), (0.045, 0.0560), (-0.170, 0.0560), (-0.366, 0.0555), (-0.372, 0.0580), (-0.390, 0.0580), (-0.3945, 0.0565), (-0.3950, 0.0545), (-0.392, 0.0530), (-0.250, 0.0520))],
          front=False, back=False)
     plate("Exhaust_Bracket", "titanium", outline([(-0.038, 0.190, 0.004), (0.038, 0.190, 0.004), (0.041, 0.2320, 0.002), (0.036, 0.2317, 0.001), (0.018, 0.2211, 0.001), (0, 0.218, 0.001),
