@@ -71,7 +71,7 @@ async function open(surface) {
   await page.addStyleTag({ content: "body > *:not(#gl):not(:has(#gl)) { visibility: hidden !important }" });
   return page;
 }
-async function save(page, name) {
+async function save(page, name, step = moving ? 16.7 : 0) {
   const data = await page.evaluate(step => {
     // The canvas is cleared after every picture: draw and read in one go
     const gl = __sttr.postFx.renderer;
@@ -80,7 +80,7 @@ async function save(page, name) {
     __sttr.renderOnce(step);
     gl.info.autoReset = true;
     return { image: gl.domElement.toDataURL("image/jpeg", .95), calls: gl.info.render.calls, triangles: gl.info.render.triangles, error: gl.getContext().getError() };
-  }, moving ? 16.7 : 0);
+  }, step);
   await writeFile(join(out, name + ".jpg"), Buffer.from(data.image.split(",")[1], "base64"));
   const { image, ...rest } = data;
   assert.ok(image.length > 60000, name + " is empty");
@@ -131,8 +131,9 @@ async function weather(surface) {
     const storm = await page.evaluate(() => __sttr.weatherTime?.(0)?.lightning.rate ?? 0); // the situation as it is named, before its weather moves on
     for (const camera of list("--cameras", ["tv", "cockpit"])) {
       await page.evaluate(mode => __sttr.setCamera(mode), camera);
+      const live = camera === "cockpit";
       for (const at of list("--moments", [.33]).map(Number)) {
-        await page.evaluate(async at => {
+        await page.evaluate(async ([at, live]) => {
           const seek = document.getElementById("replaySeek"), tape = __sttr.replayTape;
           seek.value = Math.max(0, at - .03) * Number(seek.max);
           seek.dispatchEvent(new Event("input"));
@@ -141,8 +142,11 @@ async function weather(surface) {
             tick();
             if (k % 15 === 0) await breathe();
           }
-          tape.playing = false;
-        }, at);
+          // From the seat the last pictures run at the game's own sixty a second: held after pictures at thirty, the
+          // shutter smears the distance far more than in play and no braking board can be read
+          for (let k = 0; live && k < 6; k++) tick(16.7);
+          tape.playing = live;
+        }, [at, live]);
         // A thunderstorm is shown at the second of the bolt of its first three minutes that stands best in the picture
         if (storm) await page.evaluate(async rate => {
           const { lightningAt } = await import("/js/weather-state.js"), L = __sttr.lighting, eye = L.dome.position, car = L.car;
@@ -155,9 +159,10 @@ async function weather(surface) {
             if (seen > best) { best = seen; when = t; }
           }
           __sttr.weatherTime(when);
-          for (let j = 0; j < 3; j++) tick();
+          for (let j = 0; j < 3; j++) tick(16.7);
         }, storm);
-        await save(page, `${place}-${key}-${camera}-${Math.round(at * 100)}`);
+        await save(page, `${place}-${key}-${camera}-${Math.round(at * 100)}`, live ? 16.7 : 0);
+        await page.evaluate(() => { __sttr.replayTape.playing = false; });
       }
     }
   }
@@ -165,7 +170,7 @@ async function weather(surface) {
 }
 
 // Weather that runs, from one place on a lap that stands still: only light and weather differ between the pictures.
-const SERIES = { shower: ["wet", "passing-shower", 0, 640], night: ["dry", "golden-evening", 0, 1900], clearing: ["dry", "grey-sky", 0, 980] };
+const SERIES = { shower: ["wet", "passing-shower", 0, 900], night: ["dry", "golden-evening", 0, 1900], clearing: ["dry", "grey-sky", 0, 1200] };
 async function series(name) {
   const [surface, key, start, end] = SERIES[name], from = Number(option("--from") ?? start), to = Number(option("--to") ?? end);
   const frames = Number(option("--frames") ?? 24), fine = args.includes("--fine"), every = Number(option("--every") ?? 1), at = Number(option("--moments") ?? .33);
