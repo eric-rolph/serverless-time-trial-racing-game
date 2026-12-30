@@ -1,6 +1,6 @@
 """Make blind pairs from two sound-audition runs and the credited previews.
 
-Usage: python tools/sound-pairs.py <candidate> <baseline> <source tree> <new folder> [--onboard]
+Usage: python tools/sound-pairs.py <candidate> <baseline> <source tree> <new folder> [--onboard | --cockpit]
 Run in the shared queue. Requires ffmpeg, numpy and pyloudnorm. No downloads.
 Keep the key and credit sheet outside the audition folder until scoring.
 """
@@ -21,6 +21,7 @@ onboard = sys.argv[5:] == ["--onboard"]
 sheet = Path(__file__).resolve().parents[1] / "docs/SOUND-SOURCES.md"
 credits = sheet.read_text(encoding="utf8")
 masters = dict(re.findall(r"/sounds/(\d+)/\).*?([0-9a-f]{64})", credits))
+masters.update(re.findall(r"\[([\w.-]+\.(?:ogg|webm))\]\(\S+\) `([0-9a-f]{64})`", credits))
 meter = pyloudnorm.Meter(48000, block_size=.26)
 selection = [
     ("accel", "power", 0, 6),
@@ -60,6 +61,26 @@ if onboard:
         selection.append(("wetwall", "wetwall", 0, 6))
 
 
+if sys.argv[5:] == ["--cockpit"]:
+    trace = "launch-trace.json"
+    if (candidate / trace).read_bytes() != (baseline / trace).read_bytes():
+        raise ValueError("Practice launch inputs differ")
+    clio = "clio-240p.webm"
+    selection = [
+        ("idle", "launch", .5, 3.4),
+        ("start", "launch", 3.15, 4.45),
+        ("pull", "launch", 6.45, 4.10),
+        ("lift", "launch", 9.45, 2.55),
+        ("high", "power", .1, 5.8),
+        ("R1", "launch", .65, 2.4, clio, 15),
+        ("R2", "launch", .65, 2.4, 185152, 12.95),
+        ("R3", "launch", 4, 5.5, 669622, 1.8),
+        ("R4", "launch", 6.7, 3.2, "Regera_Goodwood_2018.ogg", 1.7),
+        ("R5", "launch", 9.45, 2.55, clio, 183.5),
+        ("R6", "launch", 7.7, 2.3, clio, 238.86),
+    ]
+
+
 def load(path, offset, seconds):
     data = subprocess.check_output([
         "ffmpeg", "-v", "error", "-threads", "1", "-ss", str(offset), "-i", str(path),
@@ -72,7 +93,10 @@ def load(path, offset, seconds):
 
 
 def field(number):
-    path = next(p for p in sources.rglob("*.mp3") if re.match(rf"(fs-)?{number}([_.])", p.name))
+    if isinstance(number, str):
+        path = next(sources.rglob(number))
+    else:
+        path = next(p for p in sources.rglob("*.mp3") if re.match(rf"(fs-)?{number}([_.])", p.name))
     if hashlib.sha256(path.read_bytes()).hexdigest() != masters[str(number)]:
         raise ValueError(f"Unexpected file for {number}")
     return path
@@ -101,4 +125,4 @@ dest.mkdir(parents=True, exist_ok=False)
 key = {args[0]: pair(*args) for args in selection}
 dest.with_name(dest.name+"-key.json").write_text(json.dumps(key, indent=2), encoding="utf8")
 dest.with_name(dest.name+"-credits.md").write_text(credits, encoding="utf8")
-print(f"{len(key)} pairs. Keep the credit sheet with any shared material, including R6 (CC BY 4.0).")
+print(f"{len(key)} pairs. Keep the credit sheet with any shared material, including all CC BY excerpts.")

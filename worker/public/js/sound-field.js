@@ -205,7 +205,7 @@ export class Field {
     // Keep just the firing order through a rolling stop, with the same
     // speed and stall gate as the live engine. No added idle oscillator.
     const idle = cabin && awake<1 && !a._stall && !a.carDead
-      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.139+.098*unit(a._prevSpeed/12))*
+      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.088+.149*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
     this.loop("power","power",t,idle+flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
@@ -218,7 +218,7 @@ export class Field {
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
     const caseFlow = (pressure + awake*balance*(.22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-.69*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.42*this.charge-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);

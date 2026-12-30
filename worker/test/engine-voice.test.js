@@ -100,6 +100,20 @@ describe("the engine as it is heard", () => {
     expect(Math.max(mean[0], mean[1]) - mean[3]).toBeLessThan(20); // 26 before
   });
 
+  it("retains the two banks in the intake at high load and unloads through a spark cut", () => {
+    for (const rpm of [6250, 10000, 11600]) {
+      const engine = new EngineVoice(SR);
+      const frame = {rpm, redline:12000, load:1, speed:55, gear:5};
+      const air = run(.6, () => frame, {engine})[1].subarray(SR*.24);
+      const bank = rpm/40;
+      expect(db(near(air,bank)/near(air,2*bank))).toBeGreaterThan(-9);
+      const cut = run(.05, () => ({...frame,upshift:1}), {engine})[1];
+      expect(db(power(cut, SR*.025)/power(air))).toBeLessThan(-5);
+      const back = run(.12, () => frame, {engine})[1];
+      expect(db(power(back, SR*.06)/power(air))).toBeGreaterThan(-3);
+    }
+  });
+
   it("does not hiss like a radio while it idles or rolls", () => {
     // The valves once were bursts of plain noise: at idle the small parts were only 6 dB below the tailpipe, all of it hiss.
     for (const at of [{ rpm: 900, load: 0, gear: 0, speed: 0 }, { rpm: 5000, load: 0, gear: 5, speed: 50 }]) {

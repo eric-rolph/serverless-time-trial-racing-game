@@ -5,7 +5,8 @@ import {resolve} from "node:path";
 import assert from "node:assert/strict";
 const grip = process.argv[3] === "--grip";
 const wet = process.argv[3] === "--wet-strike";
-const balance = wet || process.argv[3] === "--balance";
+const cockpit = process.argv[3] === "--cockpit";
+const balance = cockpit || wet || process.argv[3] === "--balance";
 const onboard = balance || process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
@@ -43,13 +44,15 @@ try {
     scenes.barrier = [{strike:true,redline:7500}];
     scenes.traffic = [{mode:"stress",strike:true,redline:7500,sky:"heavy",tyre:"slight slip",corner:1}];
   }
-  if (wet) {
-    const {wetStrike} = await import("./sound-impact-drive.mjs");
-    const trace = await wetStrike();
-    assert.equal(trace.length,360);
-    await writeFile(resolve(out,"wetwall-trace.json"),JSON.stringify(trace));
+  if (wet || cockpit) {
+    const {practiceRun} = await import("./sound-impact-drive.mjs");
+    const trace = await practiceRun(wet);
+    assert.equal(trace.length,wet ? 360 : 720);
+    const name = wet ? "wetwall" : "launch";
+    await writeFile(resolve(out,name+"-trace.json"),JSON.stringify(trace));
     for(const name of Object.keys(scenes)) delete scenes[name];
-    scenes.wetwall = [{mode:"wall",strike:true,redline:7500,trace}];
+    scenes[name] = [{mode:name,strike:wet,dry:cockpit,redline:7500,trace}];
+    if (cockpit) scenes.power = [{mode:"power"}];
   }
   if (grip) {
     for(const name of Object.keys(scenes)) delete scenes[name];
@@ -63,7 +66,7 @@ try {
   for (const [name,items] of Object.entries(scenes)) {
     if (!grip && !onboard && process.argv[3] && !process.argv.slice(3).includes(name)) continue;
     await p.reload();
-    const seconds = grip ? 3.5 : ({surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
+    const seconds = grip ? 3.5 : ({launch:12,surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
     const hz = 48000;
     const {peak,rms,blocks,levels} = await p.evaluate(async({hz,items,seconds,balance})=>{
       // Pair the session seed and transient source offsets across builds.
@@ -113,7 +116,7 @@ try {
       // already heard. On the offline clock, scheduling the first gear or
       // impact duck at frame zero can turn a 2 ms dip into a 2 s fade.
       // Advance Chrome through each step for drives with those events.
-      const advance = items.some(o=>o.strike || ["stress","night","power"].includes(o.mode));
+      const advance = items.some(o=>o.trace || o.strike || ["stress","night","power"].includes(o.mode));
       let render;
       for(let i=0;i<items.length;i++)for(let f=0;f<frames;f++) {
         now=(i*frames+f)/60;

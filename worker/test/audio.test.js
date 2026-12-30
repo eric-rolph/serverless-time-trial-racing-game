@@ -122,6 +122,25 @@ describe("AR-01 sound", () => {
     expect(step(0)).toBeCloseTo(.8);
   });
 
+  it("hears the breathing motor at zero pedal only at cockpit idle with a worklet", () => {
+    const crank = new Param(), load = new Param();
+    const at = (rpm, camera) => {
+      sound.ctx.currentTime += .04;
+      sound.update({...state,speed:0},0,{...sim,rpm:()=>rpm},40,false,false,0,camera);
+      return sound.induction.value;
+    };
+    expect(at(900, "cockpit")).toBe(0);
+    sound.engine = {parameters:new Map([["rpm",crank],["load",load]])};
+    sound._voice = true;
+    const idle = at(900, "cockpit");
+    expect(idle).toBeGreaterThan(0);
+    expect(crank.value).toBe(900);
+    expect(load.value).toBe(0);
+    expect(at(1400, "cockpit")).toBeLessThan(idle);
+    expect(at(1850, "cockpit")).toBe(0);
+    expect(at(900, "chase")).toBe(0);
+  });
+
   it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
     const params = new Map(["rpm","load","drivetrainLash"].map(k => [k,new Param()]));
     sound.engine = {parameters:params};

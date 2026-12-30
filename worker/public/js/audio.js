@@ -5013,7 +5013,7 @@ export class EngineAudio {
     // their distance, pan and air absorption throughout the pass.
     if (tv || camera !== this._eqCamera) {
       this._eqCamera = camera;
-      const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
+      const camIntakeHz = cockpit ? 4750 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
       if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
       if (this.auxLevel) {
         const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
@@ -5134,7 +5134,7 @@ export class EngineAudio {
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
-    target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
+    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .52 * idleBoost : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
@@ -5212,11 +5212,11 @@ export class EngineAudio {
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
-      const cockSend = cockpit ? 0.21 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
+      const cockSend = cockpit ? 0.111 : tcam ? 0.047 : bumper ? 0.014 : tv ? 0.004 : 0.012;
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once
-        : (cockpit ? 0.03 : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
+        : (cockpit ? 0.017 : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
       if (cockSend > 0.02 && this._light < 2) this.cockBranch.wake(t);
       if (this._light < 2 && trackSend > 0) this.trackBranch.wake(t);
       target(this.spaces.cockGain, cockSend, t, 0.06);
@@ -5677,7 +5677,7 @@ export class EngineAudio {
     }
     // The engine gives way slowly, by known causes and not by its own loudness: 3 dB for tyres at their limit, 2 dB for
     // a car alongside. What the driver has to hear then stands clear without being turned up.
-    const giveWay = -3 * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
+    const giveWay = (cockpit ? -3 + 1.8 * excess : -3) * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
     const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past

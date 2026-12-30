@@ -39,7 +39,7 @@ export async function init({mask = false} = {}) {
       voice = false;
     }
     if (frame) {
-      // Replay the kernel's actual wet-oval contact and drive inputs.
+      // Replay the kernel's actual oval contact and drive inputs.
       // Keep the constant-speed stress test separate to isolate the mix.
       const {state,gas,brake,rpm,gear,load,util,surface,temp,rotors,hits} = frame;
       for (const {ev,prev} of hits) {
@@ -52,7 +52,7 @@ export async function init({mask = false} = {}) {
         tireSurface:i=>surface[i],tireTemp:i=>temp[i]};
       a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,0,null,{
         rotors,partFlags:frame.partFlags,redlineRpm:o.redline,wheelSurfaces:surface,
-        weather:{rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}
+        weather:o.dry ? {rain:0,waterDepth:0,wind:2,direction:.5,spray:0} : {rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}
       });
       return rpm;
     }
