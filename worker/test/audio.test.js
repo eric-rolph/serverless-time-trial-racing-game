@@ -91,6 +91,17 @@ afterEach(() => {
 });
 
 describe("AR-01 sound", () => {
+  it("does not unload the player's engine when someone else hits a barrier", () => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    sound.worldCrash("barrier",1,null,17);
+    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBe(0);
+    vi.spyOn(sound.contacts,"impact").mockReturnValue(.43);
+    sound.vehicleImpact({colliderKind:9,material:1,approachSpeed:9,flags:0},.86,state);
+    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBeGreaterThan(.15);
+  });
+
   it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
     const params = new Map(["rpm","load","drivetrainLash"].map(k => [k,new Param()]));
     sound.engine = {parameters:params};
@@ -104,7 +115,8 @@ describe("AR-01 sound", () => {
       return [...params.values()].map(p=>p.value);
     };
     expect(update(.02)).toEqual([6000,.82,0]);
-    sound.impact(.97,2,16,.3);
+    vi.spyOn(sound.contacts,"impact").mockReturnValue(.115);
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:16,flags:0},.97,state);
     const [rpm,load,lash] = update(.035);
     expect(rpm).toBe(6000);
     expect(load).toBeLessThan(.5);

@@ -200,6 +200,12 @@ export class Detail {
   constructor(audio) {
     this.a = audio;
     this.field = new Field(audio);
+    // Start optional downloads between pictures. Grip synthesis stays
+    // immediate while the browser makes room for background network work.
+    if (audio.surfaces && !audio.surfaces.options && globalThis.scheduler?.postTask) {
+      audio.surfaces.options = {get:(url,init)=>scheduler.postTask(
+        ()=>fetch(url,init),{priority:"background",signal:init.signal})};
+    }
     this.controls = new Cockpit(audio, this.field);
     this.motion = new Motion(audio);
     this.sky = new Sky(audio, this.field);
@@ -309,7 +315,7 @@ export class Detail {
     if (b.level && w.carried > .045 && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
-      const gain = .52 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
+      const gain = (rubble ? .59 : .74) * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
       // Larger stones bounce off the floor once more after the wheel
       // reaches tarmac. Offset the two sides and leave gaps in the shower.
@@ -343,8 +349,8 @@ export class Detail {
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
     if (!light) {
-      this.motion.warm();
-      this.field.warm("contact");
+      if (!this.motion.loading) this.motion.warm();
+      if (!this.field.wait.contact) this.field.warm("contact");
     }
     this.depth = light ? .69 : this.field.buffers.contact ? 1.20 : this.motion.buffer ? .84 : .69;
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
@@ -361,7 +367,7 @@ export class Detail {
       (.65+speed/116)*rate,0,a.channels.gears);
     if (cockpit) {
       this.controls.inside = true;
-      this.controls.warm();
+      if (!this.controls.loading) this.controls.warm();
       this.controls.update(state, extras);
     } else if (this.controls.inside) this.controls.clear();
     const sky = extras?.weather;
@@ -395,21 +401,24 @@ export class Detail {
       const patch = tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      let angular;
       if (!light) {
         // Integrate speed. Multiplying uptime by the current speed creates
         // a pitch jump at every change in acceleration or replay rate.
         const rotors = extras?.rotors;
         const omega = rotors?.tick === state.tick ? rotors?.omega?.[i] : NaN;
-        const angular = Number.isFinite(omega) ? Math.abs(omega) : speed / .33 * ((a._cornerRolls?.[c] ?? 1) + .56*unit(x.spin));
+        angular = Number.isFinite(omega) ? Math.abs(omega) : speed / .33 * ((a._cornerRolls?.[c] ?? 1) + .56*unit(x.spin));
         x.phase = w.phase = ((w.phase || 0) + dt * rate * angular) % (2*Math.PI);
         this.field.contact(c,x,t,rate,mix,scuff);
       }
       // Keep the old loops as fallback. Two recordings following the
       // same slip envelope otherwise repeat their pitch sweep together.
       const fallback = this.field.buffers.contact ? 0 : scuff;
-      this.motion.layer(c,2,t,fallback * x.spin * .88,(.78+.09*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
-      this.motion.layer(c+4,3,t,fallback * Math.max(x.lock,.57*unit(x.slip-1)) * .46,
-        (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
+      if (fallback && x.spin || this.motion.voices.has(c))
+        this.motion.layer(c,2,t,fallback*x.spin*.88,(.78+.09*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
+      if (fallback && (x.lock || x.slip>1) || this.motion.voices.has(c+4))
+        this.motion.layer(c+4,3,t,fallback*Math.max(x.lock,.57*unit(x.slip-1))*.46,
+          (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
       this.wheel(c, x, t, dt * rate, rate, mix * (1 - .56*unit(patch.level * 7)));
       if (light) continue;
       if (!w.tyre && patch.level) w.tyre = new Grain(a.ctx, a.tyreTrim, a.noiseBuf, .47 + c*1.13);
@@ -421,7 +430,7 @@ export class Detail {
         // envelope alone can miss nearly a whole rotation on slower PCs.
         const damage = Math.max(hot,chip*.62,unit(x.wear)*.48);
         if (damage || w.tyre.ridge) {
-          const hz = damage && scuff ? speed*rate/(.33*2*Math.PI) : 0;
+          const hz = damage && scuff ? angular*rate/(2*Math.PI) : 0;
           w.tyre.ridges(a.ctx,hz,damage*scuff*(.153+.15*hot),t);
         }
         const lift = .5 + .5*Math.cos(w.phase + .81*c);
@@ -500,7 +509,7 @@ class Sky {
   reset(t) {
     for (const layer of this.layers) layer?.quiet(t);
     this.pending.length = 0;
-    this.rain = this.dropAt = this.floorAt = 0;
+    this.active = this.rain = this.dropAt = this.floorAt = 0;
     this.time = this.count = 0;
     this.flash = null;
   }
@@ -517,14 +526,18 @@ class Sky {
   }
   frame(input, v, dt, rate, cabin, tv, mix) {
     const s = weather(input, this.state), a = this.a, t = a.ctx.currentTime;
+    if (!s.rain && !s.water && !s.wind && !this.rain && !this.pending.length &&
+        input.lightningId == null && input.flash == null && !this.active) return;
+    this.active = s.rain || s.water || s.wind;
     this.time += dt * rate;
     const pace = unit(v/65), wash = (input.spray ?? input.draftLevel) || 0;
     this.rain = s.rain >= (this.rain || 0) ? s.rain : s.rain + (this.rain - s.rain) * Math.exp(-dt*rate/.53);
-    const rain = this.rain < .001 ? 0 : this.rain, spray = s.water * pace * unit(wash);
+    if (this.rain < .001) this.rain = 0;
+    const rain = this.rain, spray = s.water * pace * unit(wash);
     if (!(a.quality >= 2)) this.field.rain(t,s,pace,rate,mix);
     const roof = unit(input.stands ?? this.stands), wind = s.wind;
     const gust = 1 + .19*Math.sin(this.time*1.73) + .12*Math.cos(this.time*4.2);
-    this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain), -.34, t);
+    this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain)*gust, -.34, t);
     this.layer(1, 310 + 340*rain, 3170, mix * (.018*Math.sqrt(rain) + .12*rain**3), .44, t);
     this.layer(2, 205, 2310, mix * roof * rain * (cabin ? .045 : .146), this.standPan ?? 0, t);
     this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);

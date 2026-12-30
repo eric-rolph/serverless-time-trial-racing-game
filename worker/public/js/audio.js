@@ -426,7 +426,7 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
 
 // Give each contact patch a different offset in the same noise buffer.
 // Duplicating a mono noise source at either pan position would collapse to mono.
-function noiseVoice(ctx, buffer, destination, offset, hz, q, sources) {
+function noiseVoice(ctx, buffer, destination, offset, hz, q, sources, start = 0) {
   const src = ctx.createBufferSource();
   sources?.push(src);
   src.buffer = buffer;
@@ -434,7 +434,7 @@ function noiseVoice(ctx, buffer, destination, offset, hz, q, sources) {
   const bp = filter(ctx, "bandpass", hz, q);
   const level = gain(ctx);
   src.connect(bp).connect(level).connect(destination);
-  src.start(0, offset);
+  src.start(start, offset);
   return { frequency: bp.frequency, level: level.gain };
 }
 
@@ -1260,9 +1260,9 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, .29);
+    this.crashOwn = gain(ctx, .235);
     const crashCabin = filter(ctx, "highshelf", 1650, .7);
-    crashCabin.gain.value = -3.5;
+    crashCabin.gain.value = -4.5;
     this.crashOwn.connect(crashCabin).connect(this.impactBus);
     this.worldBus = gain(ctx, 1);
     this.worldAir = filter(ctx, "lowpass", OUTSIDE_OPEN[0], 0.6);
@@ -1485,71 +1485,28 @@ export class EngineAudio {
       const rfAlertHp = filter(ctx, "highpass", 350, 0.707);
       const rfAlertLp = filter(ctx, "lowpass", 2900, 0.80);
       rfAlertHp.connect(rfAlertLp).connect(radioBus);
-      const rfChimeOsc1 = ctx.createOscillator();
-      rfChimeOsc1.type = "sine";
-      rfChimeOsc1.frequency.value = 1480;
-      const rfChimeEnv1 = gain(ctx, 0);
-      rfChimeOsc1.connect(rfChimeEnv1).connect(rfAlertHp);
-      rfChimeOsc1.start(t);
-      const rfChimeOsc2 = ctx.createOscillator();
-      rfChimeOsc2.type = "triangle";
-      rfChimeOsc2.frequency.value = 1960;
-      const rfChimeEnv2 = gain(ctx, 0);
-      rfChimeOsc2.connect(rfChimeEnv2).connect(rfAlertHp);
-      rfChimeOsc2.start(t);
-      this.rfChimeFreq1 = rfChimeOsc1.frequency;
-      this.rfChimeEnv1 = rfChimeEnv1.gain;
-      this.rfChimeFreq2 = rfChimeOsc2.frequency;
-      this.rfChimeEnv2 = rfChimeEnv2.gain;
+      const cueTone = (dest, hz, type = "sine") => {
+        const osc = ctx.createOscillator();
+        osc.type = type;
+        osc.frequency.value = hz;
+        const envelope = gain(ctx);
+        osc.connect(envelope).connect(dest);
+        osc.start(t);
+        return [osc.frequency, envelope.gain];
+      };
+      [this.rfChimeFreq1, this.rfChimeEnv1] = cueTone(rfAlertHp, 1480);
+      [this.rfChimeFreq2, this.rfChimeEnv2] = cueTone(rfAlertHp, 1960, "triangle");
 
       yield;
-      const radioNoiseSrc = ctx.createBufferSource();
-      radioNoiseSrc.buffer = buffer;
-      radioNoiseSrc.loop = true;
-      const radioBp = filter(ctx, "bandpass", 1820, 2.4);
-      const radioNoiseEnv = gain(ctx, 0);
-      radioNoiseSrc.connect(radioBp).connect(radioNoiseEnv).connect(radioBus);
-      radioNoiseSrc.start(t, 0.67);
-      const radioOsc = ctx.createOscillator();
-      radioOsc.type = "sine";
-      radioOsc.frequency.value = 1780;
-      const radioToneEnv = gain(ctx, 0);
-      radioOsc.connect(radioToneEnv).connect(radioBus);
-      radioOsc.start(t);
-      this.radioNoiseEnv = radioNoiseEnv.gain;
-      this.radioNoiseFreq = radioBp.frequency;
-      this.radioToneFreq = radioOsc.frequency;
-      this.radioToneEnv = radioToneEnv.gain;
+      const radioNoise = noiseVoice(ctx, buffer, radioBus, 0.67, 1820, 2.4, null, t);
+      this.radioNoiseEnv = radioNoise.level;
+      this.radioNoiseFreq = radioNoise.frequency;
+      [this.radioToneFreq, this.radioToneEnv] = cueTone(radioBus, 1780);
 
-      // Zero-alloc pre-allocated cockpit/T-cam helmet upshift, over-rev & DRS double-chirp oscillator
-      const shiftPipOsc = ctx.createOscillator();
-      shiftPipOsc.type = "sine";
-      shiftPipOsc.frequency.value = 2520;
-      const shiftPipEnv = gain(ctx, 0);
-      shiftPipOsc.connect(shiftPipEnv).connect(cues);
-      shiftPipOsc.start(t);
-      this.shiftPipFreq = shiftPipOsc.frequency;
-      this.shiftPipEnv = shiftPipEnv.gain;
-
-      // Zero-alloc pre-allocated dual-harmonic 5-red-light & telemetry chime voices -> radioGate -> master
-      const cueOsc1 = ctx.createOscillator();
-      cueOsc1.type = "sine";
-      cueOsc1.frequency.value = 494;
-      const cueEnv1 = gain(ctx, 0);
-      cueOsc1.connect(cueEnv1).connect(cues);
-      cueOsc1.start(t);
-
-      const cueOsc2 = ctx.createOscillator();
-      cueOsc2.type = "triangle";
-      cueOsc2.frequency.value = 988;
-      const cueEnv2 = gain(ctx, 0);
-      cueOsc2.connect(cueEnv2).connect(cues);
-      cueOsc2.start(t);
-
-      this.cueOsc1Freq = cueOsc1.frequency;
-      this.cueOsc1Env = cueEnv1.gain;
-      this.cueOsc2Freq = cueOsc2.frequency;
-      this.cueOsc2Env = cueEnv2.gain;
+      // Helmet shift/DRS cue and the two start-light harmonics bypass the radio filter.
+      [this.shiftPipFreq, this.shiftPipEnv] = cueTone(cues, 2520);
+      [this.cueOsc1Freq, this.cueOsc1Env] = cueTone(cues, 494);
+      [this.cueOsc2Freq, this.cueOsc2Env] = cueTone(cues, 988, "triangle");
 
       // Pre-allocated zero-GC Pit-Lane Entry Warning Klaxon (680 Hz / 860 Hz dual-tone brassy horn
       // routed through direct dry path + trackside open-air reverb when available).
@@ -1639,14 +1596,16 @@ export class EngineAudio {
     this.scrapeBranch = this._branch(scrapeMaster, this.impactBus);
     const scrapeAmGain = gain(ctx, 0.80);
     scrapeAmGain.connect(scrapeMaster);
-    const scrapeLfo1 = ctx.createOscillator();
-    scrapeLfo1.type = "triangle";
-    scrapeLfo1.frequency.value = 24;
-    scrapeLfo1.start(t);
-    const scrapeLfo2 = ctx.createOscillator();
-    scrapeLfo2.type = "sine";
-    scrapeLfo2.frequency.value = 35.3;
-    scrapeLfo2.start(t);
+    // Independent modulation for the scrape, steam and fire channels.
+    const damageLfo = (type, hz) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.value = hz;
+      osc.start(t);
+      return osc;
+    };
+    const scrapeLfo1 = damageLfo("triangle", 24);
+    const scrapeLfo2 = damageLfo("sine", 35.3);
     scrapeLfo1.connect(gain(ctx, 0.13)).connect(scrapeAmGain.gain);
     scrapeLfo2.connect(gain(ctx, 0.07)).connect(scrapeAmGain.gain);
 
@@ -1693,14 +1652,8 @@ export class EngineAudio {
     this.steamBranch = this._branch(steamMaster, this.impactBus);
     const steamAmGain = gain(ctx, 0.88);
     steamAmGain.connect(steamMaster);
-    const steamLfo1 = ctx.createOscillator();
-    steamLfo1.type = "sine";
-    steamLfo1.frequency.value = 1.45;
-    steamLfo1.start(t);
-    const steamLfo2 = ctx.createOscillator();
-    steamLfo2.type = "triangle";
-    steamLfo2.frequency.value = 3.44;
-    steamLfo2.start(t);
+    const steamLfo1 = damageLfo("sine", 1.45);
+    const steamLfo2 = damageLfo("triangle", 3.44);
     steamLfo1.connect(gain(ctx, 0.075)).connect(steamAmGain.gain);
     steamLfo2.connect(gain(ctx, 0.045)).connect(steamAmGain.gain);
 
@@ -1728,18 +1681,9 @@ export class EngineAudio {
     this.fireBranch = this._branch(fireMaster, this.impactBus);
     const fireFlickerMod = gain(ctx, 0.62);
     fireFlickerMod.connect(fireMaster);
-    const fireLfo1 = ctx.createOscillator();
-    fireLfo1.type = "sine";
-    fireLfo1.frequency.value = 1.6;
-    fireLfo1.start(t);
-    const fireLfo2 = ctx.createOscillator();
-    fireLfo2.type = "triangle";
-    fireLfo2.frequency.value = 3.7;
-    fireLfo2.start(t);
-    const fireLfo3 = ctx.createOscillator();
-    fireLfo3.type = "sine";
-    fireLfo3.frequency.value = 6.8;
-    fireLfo3.start(t);
+    const fireLfo1 = damageLfo("sine", 1.6);
+    const fireLfo2 = damageLfo("triangle", 3.7);
+    const fireLfo3 = damageLfo("sine", 6.8);
     fireLfo1.connect(gain(ctx, 0.25)).connect(fireFlickerMod.gain);
     fireLfo2.connect(gain(ctx, 0.18)).connect(fireFlickerMod.gain);
     fireLfo3.connect(gain(ctx, 0.12)).connect(fireFlickerMod.gain);
@@ -1753,39 +1697,21 @@ export class EngineAudio {
     const fireDc = filter(ctx, "highpass", 32, 0.707);
     fireSat.connect(fireDc).connect(fireFlickerMod);
 
-    const fireSubSrc = ctx.createBufferSource();
-    fireSubSrc.buffer = pinkBuf;
-    fireSubSrc.loop = true;
-    const fireSubBp = filter(ctx, "bandpass", 85, 0.85);
-    fireSubSrc.connect(fireSubBp).connect(gain(ctx, 2.45)).connect(fireSat);
-    fireSubSrc.start(t, 0.11);
-
-    const fireRoarSrc = ctx.createBufferSource();
-    fireRoarSrc.buffer = pinkBuf;
-    fireRoarSrc.loop = true;
-    const fireRoarBp = filter(ctx, "bandpass", 195, 0.88);
-    fireRoarSrc.connect(fireRoarBp).connect(gain(ctx, 2.15)).connect(fireSat);
-    fireRoarSrc.start(t, 0.73);
-
-    const fireWhooshSrc = ctx.createBufferSource();
-    fireWhooshSrc.buffer = pinkBuf;
-    fireWhooshSrc.loop = true;
-    const fireWhooshBp = filter(ctx, "bandpass", 380, 0.92);
-    fireWhooshSrc.connect(fireWhooshBp).connect(gain(ctx, 1.25)).connect(fireSat);
-    fireWhooshSrc.start(t, 1.37);
-
-    const fireCrackleSrc = ctx.createBufferSource();
-    fireCrackleSrc.buffer = crackleBuf;
-    fireCrackleSrc.loop = true;
-    const fireBp = filter(ctx, "bandpass", 1750, 1.05);
-    fireCrackleSrc.connect(fireBp).connect(gain(ctx, 1.30)).connect(fireMaster);
-    fireCrackleSrc.start(t, 0.43);
-    const fireHissSrc = ctx.createBufferSource();
-    fireHissSrc.buffer = crackleBuf;
-    fireHissSrc.loop = true;
-    const fireHp = filter(ctx, "highpass", 2850, 0.85);
-    fireHissSrc.connect(fireHp).connect(gain(ctx, 0.38)).connect(fireMaster);
-    fireHissSrc.start(t, 1.19);
+    // Saturate the rumble, but let the sharper crackle and hiss bypass it.
+    const fireBand = (buffer, dest, offset, hz, q, level, type = "bandpass") => {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      const band = filter(ctx, type, hz, q);
+      src.connect(band).connect(gain(ctx, level)).connect(dest);
+      src.start(t, offset);
+      return band;
+    };
+    const fireSubBp = fireBand(pinkBuf, fireSat, 0.11, 85, 0.85, 2.45);
+    const fireRoarBp = fireBand(pinkBuf, fireSat, 0.73, 195, 0.88, 2.15);
+    fireBand(pinkBuf, fireSat, 1.37, 380, 0.92, 1.25);
+    const fireBp = fireBand(crackleBuf, fireMaster, 0.43, 1750, 1.05, 1.30);
+    fireBand(crackleBuf, fireMaster, 1.19, 2850, 0.85, 0.38, "highpass");
     this.fireGain = fireMaster.gain;
     this.fireFilter = fireBp;
     this.fireRoarFilter = fireRoarBp;
@@ -1812,23 +1738,9 @@ export class EngineAudio {
         side.connect(drops);
         dest = side;
       }
-      const dropSrc = ctx.createBufferSource();
-      dropSrc.buffer = crackleBuf;
-      dropSrc.loop = true;
-      const dropBp = filter(ctx, "bandpass", 2600 + i * 480, 2.6);
-      const dropEnv = gain(ctx, 0);
-      dropSrc.connect(dropBp).connect(dropEnv).connect(dest);
-      dropSrc.start(t, 0.23 + i * 0.79);
-
-      const bedSrc = ctx.createBufferSource();
-      bedSrc.buffer = crackleBuf;
-      bedSrc.loop = true;
-      const bedBp = filter(ctx, "bandpass", 2950 + i * 420, 1.55);
-      const bedGain = gain(ctx, 0);
-      bedSrc.connect(bedBp).connect(bedGain).connect(dest);
-      bedSrc.start(t, 0.61 + i * 0.83);
-
-      return { env: dropEnv.gain, freq: dropBp.frequency, bedGain: bedGain.gain, bedFreq: bedBp.frequency };
+      const drop = noiseVoice(ctx, crackleBuf, dest, 0.23 + i * 0.79, 2600 + i * 480, 2.6, null, t);
+      const bed = noiseVoice(ctx, crackleBuf, dest, 0.61 + i * 0.83, 2950 + i * 420, 1.55, null, t);
+      return { env: drop.level, freq: drop.frequency, bedGain: bed.level, bedFreq: bed.frequency };
     });
     this.roadStereo = [-0.65, 0.65].map(pan => {
       if (!ctx.createStereoPanner) return ch.road;
@@ -2085,28 +1997,23 @@ export class EngineAudio {
       const shaped = x + 0.32 * x * x - 0.12 * x * x * x + 0.06 * Math.sin(x * Math.PI * 2.0) * (x * x);
       return clamp(Math.tanh(2.55 * shaped) * invRivalNorm, -1, 1);
     });
+    // Shape, base frequency, spacing between rivals, gain before saturation.
+    const partials = [
+      ["sawtooth", 225, 10, 0.68], // V6 firing fundamental
+      ["sawtooth", 450, 20, 0.56], // second firing harmonic
+      ["triangle", 338, 15, 0.34], // cross-bank beat
+      ["triangle", 112,  5, 0.28], // single bank
+      ["triangle", 150,  7, 0.36], // second crank order
+    ];
     this._rivalVoices = [];
     for (let rv = 0; rv < 6; rv++) {
-      const oscA = ctx.createOscillator();
-      const oscB = ctx.createOscillator();
-      const oscC = ctx.createOscillator();
-      const oscD = ctx.createOscillator();
-      const oscE = ctx.createOscillator();
-      oscA.type = "sawtooth";
-      oscB.type = "sawtooth";
-      oscC.type = "triangle";
-      oscD.type = "triangle";
-      oscE.type = "triangle";
-      oscA.frequency.value = 225 + rv * 10; // 3rd order (V6 firing fundamental)
-      oscB.frequency.value = 450 + rv * 20; // 6th order (2x firing harmonic)
-      oscC.frequency.value = 338 + rv * 15; // 4.5th order (cross-bank beat)
-      oscD.frequency.value = 112 + rv * 5;  // 1.5th order (single-bank chest)
-      oscE.frequency.value = 150 + rv * 7;  // 2nd order (crank harmonic spine)
-      const mixA = gain(ctx, 0.68);
-      const mixB = gain(ctx, 0.56);
-      const mixC = gain(ctx, 0.34);
-      const mixD = gain(ctx, 0.28);
-      const mixE = gain(ctx, 0.36);
+      const oscillators = partials.map(([shape, hz, step]) => {
+        const osc = ctx.createOscillator();
+        osc.type = shape;
+        osc.frequency.value = hz + rv * step;
+        return osc;
+      });
+      const levels = partials.map(p => gain(ctx, p[3]));
       const drive = gain(ctx, 0.85);
       const shaper = ctx.createWaveShaper();
       shaper.curve = rivalClipCurve;
@@ -2137,11 +2044,7 @@ export class EngineAudio {
         pan.connect(this.rivalBus);
       }
       const vDest = panner3d || pan || this.rivalBus;
-      oscA.connect(mixA).connect(drive);
-      oscB.connect(mixB).connect(drive);
-      oscC.connect(mixC).connect(drive);
-      oscD.connect(mixD).connect(drive);
-      oscE.connect(mixE).connect(drive);
+      for (let i = 0; i < oscillators.length; i++) oscillators[i].connect(levels[i]).connect(drive);
       drive.connect(shaper);
       shaper.connect(body).connect(tailpipe).connect(bp).connect(lp).connect(shiftDuck).connect(vol);
       vol.connect(vDest);
@@ -2151,12 +2054,9 @@ export class EngineAudio {
       hybridOsc.frequency.value = 2400 + rv * 140;
       const hybridGain = gain(ctx, 0);
       hybridOsc.connect(hybridGain).connect(vDest);
-      oscA.start(t);
-      oscB.start(t);
-      oscC.start(t);
-      oscD.start(t);
-      oscE.start(t);
+      for (const osc of oscillators) osc.start(t);
       hybridOsc.start(t);
+      const [oscA, oscB, oscC, oscD, oscE] = oscillators;
       this.rivalVoices.push({
         oscA, oscB, oscC, oscD, oscE, drive, shaper, body, tailpipe, bp, lp, shiftDuck, vol, pan, panner3d,
         hybridOsc, hybridGain,
@@ -2169,75 +2069,30 @@ export class EngineAudio {
         id: null,
       });
     }
-    // Wire combustion grit injection, load-dependent overrun burble, 3D-localized zero-alloc exhaust pops, and passing aero whoosh onto AI rival voices
+    // The two grit bands feed the engine shaper. Air, burble, pop and
+    // tyre lock go straight to the rival's spatial output.
+    const noise = (buffer, dest, offset, hz, q) => noiseVoice(ctx, buffer, dest, offset % 1.8, hz, q, null, t);
     for (let rv = 0; rv < this.rivalVoices.length; rv++) {
       const v = this.rivalVoices[rv];
       const vDest = v.panner3d || v.pan || this.rivalBus;
-
-      const airSrc = ctx.createBufferSource();
-      airSrc.buffer = pinkBuf;
-      airSrc.loop = true;
-      const airBp = filter(ctx, "bandpass", 480, 0.85);
-      const airG = gain(ctx, 0);
-      airSrc.connect(airBp).connect(airG).connect(vDest);
-      airSrc.start(t, (rv * 0.43) % 1.8);
-      v.airGain = airG.gain;
-      v.airFreq = airBp.frequency;
-
-      // Pre-baked crackleBuf & pinkBuf combustion grit fed into rival's shaper (scaled by load in updateRivals)
-      const gritSrc = ctx.createBufferSource();
-      gritSrc.buffer = crackleBuf;
-      gritSrc.loop = true;
-      const gritBp = filter(ctx, "bandpass", 950 + rv * 40, 1.15);
-      const gritG = gain(ctx, 0);
-      gritSrc.connect(gritBp).connect(gritG).connect(v.shaper);
-      gritSrc.start(t, (rv * 0.29 + 0.11) % 1.8);
-
-      const gritLowSrc = ctx.createBufferSource();
-      gritLowSrc.buffer = pinkBuf;
-      gritLowSrc.loop = true;
-      const gritLowBp = filter(ctx, "bandpass", 260 + rv * 18, 0.95);
-      const gritLowG = gain(ctx, 0);
-      gritLowSrc.connect(gritLowBp).connect(gritLowG).connect(v.shaper);
-      gritLowSrc.start(t, (rv * 0.37 + 0.53) % 1.8);
-
-      v.gritGain = gritG.gain;
-      v.gritLowGain = gritLowG.gain;
-      v.gritFreq = gritBp.frequency;
-
-      // Pre-allocated lift-off overrun burble/crackle bed (routed through rival's resonant tailpipe/shaper)
-      const burbleSrc = ctx.createBufferSource();
-      burbleSrc.buffer = crackleBuf;
-      burbleSrc.loop = true;
-      const burbleBp = filter(ctx, "bandpass", 460 + rv * 32, 1.65);
-      const burbleG = gain(ctx, 0);
-      burbleSrc.connect(burbleBp).connect(burbleG).connect(vDest);
-      burbleSrc.start(t, (rv * 0.41 + 0.63) % 1.8);
-      v.burbleGain = burbleG.gain;
-      v.burbleFreq = burbleBp.frequency;
-
-      // Pre-allocated pan/3D-localized rival exhaust pop channel (zero runtime allocations!)
-      const popSrc = ctx.createBufferSource();
-      popSrc.buffer = crackleBuf;
-      popSrc.loop = true;
-      const popBp = filter(ctx, "bandpass", 580 + rv * 35, 1.35);
-      const popG = gain(ctx, 0);
-      popSrc.connect(popBp).connect(popG).connect(vDest);
-      popSrc.start(t, (rv * 0.31 + 0.87) % 1.8);
-      v.popEnv = popG.gain;
-      v.popFreq = popBp.frequency;
-
-      // Top 2 nearest rival slots: pre-allocated rival tire-lockup & carbon brake screech (zero runtime allocs!)
+      const air = noise(pinkBuf, vDest, rv * 0.43, 480, 0.85);
+      const grit = noise(crackleBuf, v.shaper, rv * 0.29 + 0.11, 950 + rv * 40, 1.15);
+      const low = noise(pinkBuf, v.shaper, rv * 0.37 + 0.53, 260 + rv * 18, 0.95);
+      const burble = noise(crackleBuf, vDest, rv * 0.41 + 0.63, 460 + rv * 32, 1.65);
+      const pop = noise(crackleBuf, vDest, rv * 0.31 + 0.87, 580 + rv * 35, 1.35);
+      v.airGain = air.level;
+      v.airFreq = air.frequency;
+      v.gritGain = grit.level;
+      v.gritLowGain = low.level;
+      v.gritFreq = grit.frequency;
+      v.burbleGain = burble.level;
+      v.burbleFreq = burble.frequency;
+      v.popEnv = pop.level;
+      v.popFreq = pop.frequency;
       if (rv < 2) {
-        const lockSrc = ctx.createBufferSource();
-        lockSrc.buffer = crackleBuf;
-        lockSrc.loop = true;
-        const lockBp = filter(ctx, "bandpass", 1680 + rv * 190, 5.8);
-        const lockG = gain(ctx, 0);
-        lockSrc.connect(lockBp).connect(lockG).connect(vDest);
-        lockSrc.start(t, (rv * 0.47 + 0.21) % 1.8);
-        v.lockGain = lockG.gain;
-        v.lockFreq = lockBp.frequency;
+        const lock = noise(crackleBuf, vDest, rv * 0.47 + 0.21, 1680 + rv * 190, 5.8);
+        v.lockGain = lock.level;
+        v.lockFreq = lock.frequency;
       }
     }
 
@@ -2955,7 +2810,7 @@ export class EngineAudio {
       level = Math.min(1, 14 / Math.max(1, d));
       pan = clamp((dx * this._lrx + dy * this._lry + dz * this._lrz) / Math.max(1, d), -0.85, 0.85);
     }
-    if (sev * level > 0.04) this.impact(sev * level, 2, speed, pan);
+    if (sev * level > 0.04) this.impact(sev * level, 2, speed, pan, null, 1, false);
   }
 
   /**
@@ -4094,7 +3949,7 @@ export class EngineAudio {
       pan = this.contacts.pan;
       mix *= this.contacts.power;
     }
-    if (car && speed < 10) this.playCarContact(severity * mix, speed, pan, isPanelRub(hit));
+    if (car && speed < 10) this.playCarContact(severity * mix, speed, pan, isPanelRub(hit), severity);
     else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix);
   }
 
@@ -4103,7 +3958,7 @@ export class EngineAudio {
    * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC. `tag` names the struck object
    * ("coach", "tent", "stand" ...) where the material alone would say too little.
    */
-  impact(severity, material = 2, speed = 15, pan = 0, tag = null, dry = 1) {
+  impact(severity, material = 2, speed = 15, pan = 0, tag = null, dry = 1, own = true) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0)) return;
     this.trackBranch?.wake(this.ctx.currentTime, 2);
@@ -4115,7 +3970,9 @@ export class EngineAudio {
     if (t < this._impactMatAfter[mat]) return;
     const struct = crashStruct(tag, mat);
     this.events.object(struct, tag, sev, pan, null, false, dry);
-    this.detail?.field.impact(dry * sev, mat, pan, finite(speed,15));
+    // A loaded contact bank replaces most of the synthetic hit. The
+    // load through the player's driveline still follows the full impulse.
+    if (own) this.detail?.field.impact(sev, mat, pan, finite(speed,15), dry);
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
@@ -4144,7 +4001,7 @@ export class EngineAudio {
     const bodyDur = clamp(duration * (0.88 + 0.14 * sev), 0.032, bodyMax);
     const bodyStart = startHz * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
     shapedOsc(ctx, bus, "triangle", bodyStart, endHz, t, strength * amp, bodyDur, 0.0012);
-    if (mat <= 4 && sev > .48) this._duckEngine(1 - .28 * sev, .125, t);
+    if (own && mat <= 4 && sev > .48) this._duckEngine(1 - .28 * sev, .125, t);
     let crushSend = null;
     if (mat <= 4) {
       crushSend = this._makeCrushSend(bus, pan);
@@ -4406,7 +4263,7 @@ export class EngineAudio {
    *   - Heavy shunt (`>= 4.6 m/s`): monocoque crush (`crushSend`) + dry brittle carbon-fiber laminate rifle-cracks
    *     (1.5 / 2.9 / 4.4 kHz `crackleBuf` snaps) + short titanium suspension snap + brief carbon shard skitter!
    */
-  playCarContact(severity = 0.5, approachSpeed = 3.0, pan = 0, lightRub = false) {
+  playCarContact(severity = 0.5, approachSpeed = 3.0, pan = 0, lightRub = false, strength = severity) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0) || !this.impactBus) return;
     const ctx = this.ctx;
@@ -4467,8 +4324,8 @@ export class EngineAudio {
       // Momentary subtle shock duck on severe shunts
       if (sev > .55) {
         this._duckEngine(clamp(1 - .68*(sev-.5), .66, .92), .105, t);
-        this.detail?.field.impact(sev, 1, pan, spd);
       }
+      if (strength > .55) this.detail?.field.impact(strength, 1, pan, spd, sev/strength);
     }
 
     if (bus.count === 0) disconnectEventBus(bus);

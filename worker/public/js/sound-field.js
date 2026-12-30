@@ -16,10 +16,10 @@ function set(p,value,t,time) {
 // Materials map to different physical contributors. Keep joint spacing in
 // the contact model: the strip recording supplies chassis chatter only.
 const paths = {
-  freshAsphalt:["road",.096,.96], metal:["road",.11,1.43],
+  freshAsphalt:["road",.151,.96], metal:["road",.11,1.43],
   oldAsphalt:["road",.15,1.08], coarseAsphalt:["road",.25,1.34],
   concrete:["road",.19,.82], polishedAsphalt:["road",.044,.71],
-  pavedRunoff:["road",.14,1.24], abrasiveRunoff:["chips",.12,1.23],
+  pavedRunoff:["road",.17,1.24], abrasiveRunoff:["chips",.12,1.23],
   grass:["stalks",.29,1.12], grassGrid:["stalks",.15,1.36],
   artificialTurf:["stalks",.115,1.62], gravel:["stones",.48,.90],
   sand:["chips",.26,.54], dirt:["stones",.29,.59],
@@ -99,7 +99,7 @@ export class Field {
     if (this.hits.size >= 9) return false;
     const v = this.start(name,t,rate,pan,dest,false,0);
     v.level.value = gain;
-    if (name === "lock") set(v.level,0,t+.044/rate,.049/rate);
+    if (name === "lock") v.level.setTargetAtTime(0,t+.028/rate,.057/rate);
     return true;
   }
   loop(key,name,t,gain,rate,pan,dest,tau=.026) {
@@ -132,8 +132,8 @@ export class Field {
   unload(t) {
     if (!this.shock || t >= this.crushAt) return 0;
     const age = t + .46 - this.crushAt;
-    const fall = 1 - age / .46;
-    return this.shock * unit(age/.027) * fall*fall * (.89 + .11*Math.cos(57*age));
+    const fall = unit((.46-age)/.342);
+    return this.shock * unit(age/.027) * fall*fall * (.86 + .14*Math.cos(57*age));
   }
   motor(t,load,rate,cabin,tv,balance,dt = 1/60) {
     const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
@@ -143,8 +143,8 @@ export class Field {
     this.charge = load + coast;
     const pumping = awake * (1-load) * unit((rpm/rate-2500)/5200);
     const impact = this.unload(t);
-    const pressure = awake * balance * (1-.48*impact) * (a._cutting ? .29 :
-      .18+.82*load+.48*coast+.14*pumping) * (a._misfireMul ?? 1);
+    const pressure = awake * balance * (1-.73*impact) * (a._cutting ? .23 :
+      .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
     // Reuse one decoded voice if the engine drops to its light mode.
     // No loads, extra filters for the body, one-shots or crowd in that mode.
     if (a.quality >= 2) {
@@ -156,7 +156,7 @@ export class Field {
       this.hit("shift",t,.36*balance,rate*1.1,0,a.channels.gears);
       this.rejoin = t;
     }
-    if (this.prevLoad>.59 && load<.27 && level>.36 && !(this.liftAt>t)) {
+    if (this.prevLoad>.59 && load<.27 && level>.26 && !(this.liftAt>t)) {
       this.hit("vent",t,.38*balance*level,rate*1.21,.17,a.channels.intake);
       this.liftAt=t+.61;
     }
@@ -166,18 +166,18 @@ export class Field {
     // A fixed microphone hears more of the rear-facing pipe as the
     // car leaves. Use the pitch already computed for this camera.
     const away = tv && a._lastRpm>0 ? unit((1-rpm/rate/a._lastRpm)*7) : 0;
-    const shift = this.rejoin == null ? 0 : Math.exp(-Math.max(0,t-this.rejoin)*rate/.126);
+    const shift = this.rejoin == null ? 0 : Math.exp(-Math.max(0,t-this.rejoin)*rate/.165);
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
     const chest = level*(.55+.45*load)*(1-.51*impact), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
     this.lastRPM = rpm;
     const push = unit(rise / (9000 * Math.max(dt,.001)));
-    const grit = this.loop("rasp","rasp",t,pressure*(.47+.84*chest+.36*slow+.21*push+.71*shift+.38*pumping+.36*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
+    const grit = this.loop("rasp","rasp",t,pressure*(.52+1.03*chest+.34*slow+.39*push+.92*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
-    if (grit?.tone) set(grit.tone,(cabin ? 930 : 1250)+780*chest+390*push-395*impact-230*pumping,t,.055);
-    this.loop("power","power",t,pressure*(tv ? 1.79+1.38*away : cabin ? 1.16 : 1.4)*(1-.45*level)*(1-.53*shift),
+    if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
+    this.loop("power","power",t,pressure*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
-    this.loop("block","block",t,pressure*(cabin ? .95-.21*slow+.43*shift+.65*pumping+.53*impact : tv ? 1.21+1.38*away : .64),
+    this.loop("block","block",t,pressure*(cabin ? 1.45-.49*slow+.91*shift+.57*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
       rpm/10200,0,a.channels.exhaust);
   }
   contact(c,x,t,rate,mix,scuff) {
@@ -196,7 +196,9 @@ export class Field {
     // Hysteresis stops ABS chatter from repeatedly starting the same
     // squeak. A lifted wheel or a released brake re-arms that corner.
     const bit = 1 << c;
+    const attack = x.lock > .42 && !(this.locked & bit);
     if (!scuff || !(x.lock > .14)) this.locked &= ~bit;
+    else if (attack) this.locked |= bit;
     if (!scuff || !this.buffers.contact) return;
     const slip = unit((x.slip-.85)/.79), spin = unit(x.spin), locked = unit(x.lock);
     const warning = Math.max(unit(x.bite),unit(x.preLock));
@@ -212,16 +214,15 @@ export class Field {
     const flutter = 1 + (.08*drive+.37*chip)*Math.sin(roll) + .22*spin*Math.sin(roll*2);
     const k = (front ? 1.01 : .59) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
     const torn = .5+.5*Math.cos(roll);
-    const level = rough + .37*warning + drive*(.27+.047*locked+.061*spin);
+    const level = rough + .37*warning + drive*(.34+.080*locked+.136*spin);
     const chatter = 1 + (3.1*wear+1.8*chip)*torn**6 + 2.35*heat*(1-torn)**4;
-    if (locked>.42 && !(this.locked & bit)) {
-      this.locked |= bit;
-      this.hit("lock",t,.085*scuff*locked,(front ? 1.16 : .89)*rate*(.94+.21*v+.026*c),side,a.tyreRadio);
+    if (attack) {
+      this.hit("lock",t,.061*scuff*locked,(front ? 1.16 : .89)*rate*(.94+.21*v+.026*c),side,a.tyreRadio);
     }
     // Slip changes the strength of this broadband layer far more than
     // its pitch. Keep neighbouring contact patches out of unison.
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.78+.34*v+.035*spin-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
+      k*rate*(.78+.34*v+.057*spin-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;
@@ -250,7 +251,7 @@ export class Field {
       v.level.value = v.base*prox;
     }
   }
-  impact(sev,mat,pan,speed=15) {
+  impact(sev,mat,pan,speed=15,dry=1) {
     const a = this.a, t = a.ctx.currentTime;
     if (sev < .4 || mat > 4) return;
     const impulse = unit((sev-.38)/.58) * unit((speed-1)/13) * (mat===0 ? .52 : 1);
@@ -259,6 +260,6 @@ export class Field {
     this.shock = impulse;
     this.crushAt = t+.46;
     if (fresh && (mat === 1 || mat === 2))
-      this.hit("crumple",t+.019,.31*sev,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
+      this.hit("crumple",t+.019,.31*sev*dry,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
   }
 }

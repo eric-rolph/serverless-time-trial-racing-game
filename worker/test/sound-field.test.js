@@ -231,3 +231,15 @@ it("changes the abrasion level under spin without a repeating wide pitch sweep",
   f.contact(3,{...x,spin:1,side:.8},1.25,1,1,1);
   expect(f.loops.get(7).src.playbackRate.value).not.toEqual(voice.src.playbackRate.value);
 });
+it("does not chirp retrospectively when the tyre recording decodes during lock",()=>{
+  const {f}=rig();
+  const x={material:"paint",load:1800,side:-.8,speed:42,slip:1.7,lock:.99};
+  f.contact(0,x,1,1,1,1);
+  f.buffers.contact={};
+  f.contact(0,x,1.2,1,1,1);
+  expect(f.hits.size).toBe(0);
+  expect(f.loops.get(4)?.name).toBe("drag");
+  f.contact(0,{...x,lock:0},1.4,1,1,1);
+  f.contact(0,x,1.6,1,1,1);
+  expect(f.hits.size).toBe(1);
+});
