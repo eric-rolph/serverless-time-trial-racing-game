@@ -316,7 +316,9 @@ setStaticWheelLoad(CAR.weightN / 4); // the tyres sit on the road as deep as in 
 let carPaint = cleanPaint(null); // the player's own paint: "team" three times is the paint of the team
 try { carPaint = cleanPaint(JSON.parse(storageGet("sttr-paint") || "null")); } catch {}
 let activeTeamLivery = paintTeam(resolveTeamLivery(storageGet("sttr-team-livery") || DEFAULT_TEAM_ID), carPaint);
-const car = buildCar(activeTeamLivery, 1, false, true, heroAssets); // deformable body for crash denting
+// The steering wheel is built once for the picture level the game starts with
+const wheelDetail = ["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : firstLevel();
+const car = buildCar(activeTeamLivery, 1, false, true, heroAssets, { wheelDetail }); // deformable body for crash denting
 early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
 const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
@@ -659,6 +661,7 @@ function setPictureQuality(level) {
   ambience.userData.setDetail(level);
   setPeopleDetail(level);
   car.userData.setLiveryDetail?.(level !== "low");
+  car.userData.setWheelDetail?.(level);
   car.userData.mirrorEconomy = level === "low";
 }
 const ownPicture = () => (["low", "medium", "high"].includes(storageGet("sttr-picture")) ? storageGet("sttr-picture") : null);

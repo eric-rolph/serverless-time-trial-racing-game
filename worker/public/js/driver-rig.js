@@ -110,20 +110,22 @@ function setPhysicalWheelPos(out, physLx, physLy, lz, fullAngle) {
 }
 
 /**
- * Quadratic Bezier along the solid, dial-free / LED-free outer rim perimeter of f1_wheel.glb:
+ * Quadratic Bezier along the solid, dial-free / LED-free outer rim perimeter of the wheel:
  *   - Even half-turns (cycleParity > 0): slides from suede handle -> curved lower arch (|x|=0.086, y=-0.097),
  *     completely outboard of the lower rotary knobs (|x|<=0.035, y=-0.056) and landing squarely at ~12:00!
  *   - Odd half-turns  (cycleParity < 0): slides from suede handle -> solid carbon top brow (|x|=0.048, y=+0.095),
  *     cleanly ABOVE the shift-light LED strip (y=+0.0715) and OLED bezel!
  */
-function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t) {
+function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t, rim = null) {
   const mt = 1 - t;
   const p0x = startSign * gripX;
   const p0y = gripY;
-  const p1x = startSign * (cycleParity > 0 ? 0.138 : 0.142);
-  const p1y = cycleParity > 0 ? -0.078 : 0.086;
-  const p2x = startSign * (cycleParity > 0 ? 0.086 : 0.048);
-  const p2y = cycleParity > 0 ? -0.097 : 0.095;
+  // A narrower wheel draws the same path closer in; its lower arch lies a little higher
+  const kx = rim?.scaleX ?? 1, low = rim?.lowerArch ?? 1;
+  const p1x = startSign * (cycleParity > 0 ? 0.138 : 0.142) * kx;
+  const p1y = cycleParity > 0 ? -0.078 * low : 0.086;
+  const p2x = startSign * (cycleParity > 0 ? 0.086 : 0.048) * kx;
+  const p2y = cycleParity > 0 ? -0.097 * low : 0.095;
   physOut.set(
     mt * mt * p0x + 2 * mt * t * p1x + t * t * p2x,
     mt * mt * p0y + 2 * mt * t * p1y + t * t * p2y,
@@ -870,6 +872,7 @@ export function createAnatomicalDriverRig({
   wheelRig,
   steerWheel,
   useHeroWheel,
+  wheelGrip = null,
   sleeveMat,
   sleeveMatLeft,
   sleeveMatRight,
@@ -883,10 +886,11 @@ export function createAnatomicalDriverRig({
   consoleW = 0.238,
   consoleH = 0.072,
 }) {
-  // Exact grip & ergonomic low-deviation radiocarpal wrist local coordinates matched to f1_wheel.glb
-  const gripX = useHeroWheel ? 0.141 : 0.146;
-  const gripY = useHeroWheel ? -0.022 : -0.015;
-  const gripZ = useHeroWheel ? 0.002 : -0.004;
+  // Exact grip & ergonomic low-deviation radiocarpal wrist local coordinates matched to the wheel
+  // The measured wheel says where its grips are (cockpit-wheel.js)
+  const gripX = wheelGrip?.x ?? (useHeroWheel ? 0.141 : 0.146);
+  const gripY = wheelGrip?.y ?? (useHeroWheel ? -0.022 : -0.015);
+  const gripZ = wheelGrip?.z ?? (useHeroWheel ? 0.002 : -0.004);
   const wristLocalX = gripX + 0.011;
   const wristLocalY = gripY - 0.015;
   const wristLocalZ = gripZ - 0.048;
@@ -1366,7 +1370,7 @@ export function createAnatomicalDriverRig({
           rig.handRoll = -turnDir * (phi * 0.90);
         } else {
           const slideT = smoothstep3((phi - PHI_PUSH_SLIDE_START) / (PHI_PUSH_RELEASE - PHI_PUSH_SLIDE_START));
-          evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, slideT);
+          evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, slideT, wheelGrip);
           setPhysicalWheelPos(rig.handPosWheel, _pTmp.x, _pTmp.y, gripZ, fullAngle);
           const rollScale = THREE.MathUtils.lerp(0.90, 0.84, slideT);
           rig.handRoll = -turnDir * (phi * rollScale);
@@ -1377,7 +1381,7 @@ export function createAnatomicalDriverRig({
       } else if (phi < PHI_PUSH_END) {
         const v = (phi - PHI_PUSH_RELEASE) / (PHI_PUSH_END - PHI_PUSH_RELEASE);
         const e = smoothstep3(v);
-        evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, 1);
+        evalRimSlide(_pTmp, startHandleSign, gripX, gripY, cycleParity, 1, wheelGrip);
         setPhysicalWheelPos(_pStart, _pTmp.x, _pTmp.y, gripZ, baseAngle + turnDir * PHI_PUSH_RELEASE);
         setPhysicalWheelPos(_pLand, endHandleSign * gripX, gripY, gripZ, baseAngle + turnDir * PHI_PUSH_END);
         rig.handPosWheel.lerpVectors(_pStart, _pLand, e);

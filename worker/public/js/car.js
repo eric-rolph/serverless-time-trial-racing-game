@@ -11,6 +11,7 @@ import {
 } from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig, thighSag } from "./driver-rig.js";
+import { buildCockpitWheel, WHEEL_GRIP } from "./cockpit-wheel.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
 import { repainted } from "./texture-pack.js";
 import {
@@ -7203,7 +7204,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const heroBodyLevel = isRival || translucent ? "far_" : "near_";
   const useHeroBody = hasValidHeroMesh(heroAssets?.ar01Body, heroBodyLevel);
   const useHeroHelmet = !translucent && hasValidHeroMesh(heroAssets?.f1Helmet);
-  const useHeroWheel = !skipInterior && hasValidHeroMesh(heroAssets?.f1Wheel);
+  const useHeroWheel = !skipInterior;
 
   // --- Procedural PBR Material Palette --------------------------------------
   const carbonTex = translucent ? {} : getCarbonTextures();
@@ -11917,225 +11918,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     6400, 6560, 6720, 6880, 7040,
   ];
   let oled = null;
+  let cockpitWheel = null;
 
   if (!isRival) {
     if (useHeroWheel) {
-      // High-detail PBR Carbon & suede Steering Wheel
-      // Front faceplate faces +Z in the GLB -> rotate Y by PI so it faces driver (-Z).
-      const heroWheel = heroAssets.f1Wheel.scene.clone(true);
-      heroWheel.name = "AR-01 / hero wheel";
-      const heroWheelMatCache = new Map();
-      heroWheel.traverse((n) => {
-        if (!n.isMesh) return;
-        const src = n.material;
-        if (src && typeof THREE.MeshPhysicalMaterial === "function") {
-          let wheelPhys = heroWheelMatCache.get(src);
-          if (!wheelPhys) {
-            wheelPhys = new THREE.MeshPhysicalMaterial({
-              color: 0xd8dce4,
-              map: src.map ?? null,
-              normalMap: src.normalMap ?? null,
-              normalScale: new THREE.Vector2(1.05, 1.05),
-              roughnessMap: src.roughnessMap ?? null,
-              metalnessMap: src.metalnessMap ?? null,
-              roughness: src.roughness ?? 0.40,
-              metalness: src.metalness ?? 0.28,
-              clearcoat: 0.58,
-              clearcoatRoughness: 0.16,
-              sheen: 0.65,
-              sheenRoughness: 0.74,
-              sheenColor: new THREE.Color(0x768092),
-              envMapIntensity: 1.25,
-            });
-            // Smooth carbon faceplate gets crisp satin-gloss clearcoat & 0 sheen; suede grips get 0 clearcoat & velvet sheen!
-            wheelPhys.customProgramCacheKey = () => "apex_hero_wheel_suede_2026_v3";
-            wheelPhys.onBeforeCompile = (shader) => {
-              shader.uniforms.uCockpitNightFill = cockpitNightFill;
-              shader.uniforms.uShiftGlowCol = shiftGlowCol;
-              shader.vertexShader =
-                "varying vec3 vWheelLocalPos;\n" +
-                shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvWheelLocalPos = position;");
-              shader.fragmentShader =
-                "uniform float uCockpitNightFill;\nuniform vec3 uShiftGlowCol;\nvarying vec3 vWheelLocalPos;\n" +
-                shader.fragmentShader
-                  .replace(
-                    "#include <lights_physical_fragment>",
-                    `#include <lights_physical_fragment>
-                    float whSuedeMask = smoothstep(0.28, 0.54, roughnessFactor);
-                    #ifdef USE_CLEARCOAT
-                      material.clearcoat *= (1.0 - whSuedeMask);
-                    #endif
-                    #ifdef USE_SHEEN
-                      material.sheenColor *= whSuedeMask;
-                    #endif`,
-                  )
-                  .replace(
-                    "#include <emissivemap_fragment>",
-                    `#include <emissivemap_fragment>
-                    if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
-                      float whD = length(vWheelLocalPos - vec3(0.0, 0.04, 0.02));
-                      float whFall = exp(-whD * whD * 22.0);
-                      totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * (0.45 + 0.35 * whFall));
-                      totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.012, 0.015, 0.018)) * uShiftGlowCol * (0.24 * whFall);
-                    }`,
-                  );
-              applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-            };
-            heroWheelMatCache.set(src, wheelPhys);
-          }
-          n.material = wheelPhys;
-        }
-      });
-      // Merge static sub-meshes inside heroWheel sharing the same material (collapses ~20 GLB button/grip draws -> 1-2 draws!)
-      heroWheel.updateMatrixWorld(true);
-      const hwInv = new THREE.Matrix4().copy(heroWheel.matrixWorld).invert();
-      const hwRel = new THREE.Matrix4();
-      const hwBuckets = new Map();
-      const hwLeaves = [];
-      heroWheel.traverse((n) => {
-        if (n.isMesh && !n.isInstancedMesh && !n.children.length && n.geometry?.attributes?.position && n.material && !Array.isArray(n.material) && !n.material.transparent) {
-          hwLeaves.push(n);
-        }
-      });
-      for (let i = 0; i < hwLeaves.length; i++) {
-        const n = hwLeaves[i];
-        hwRel.multiplyMatrices(hwInv, n.matrixWorld);
-        if (hwRel.determinant() <= 1e-8) continue;
-        let b = hwBuckets.get(n.material);
-        if (!b) { b = []; hwBuckets.set(n.material, b); }
-        b.push({ mesh: n, mat4: hwRel.clone() });
-      }
-      for (const [mat, items] of hwBuckets) {
-        if (items.length < 2) continue;
-        const geos = [];
-        for (let i = 0; i < items.length; i++) {
-          const g = items[i].mesh.geometry.clone();
-          g.applyMatrix4(items[i].mat4);
-          geos.push(g);
-          items[i].mesh.parent?.remove(items[i].mesh);
-        }
-        const mergedHw = new THREE.Mesh(buildMergedGeometry(geos), mat);
-        mergedHw.name = "AR-01 / hero wheel body";
-        heroWheel.add(mergedHw);
-      }
-      heroWheel.rotation.y = Math.PI;
-      heroWheel.position.set(0, -0.008, 0.004);
-      heroWheel.scale.setScalar(0.96);
-      steerWheel.add(heroWheel);
-
-      // Precision true-scale dark-gunmetal CNC knurled rotary encoder crowns with crisp anodized accent rings (matches ref_04!)
-      if (!translucent) {
-        const whTiGeos = [];
-        const whDarkBezelGeos = [];
-        const whAnodizedSpecs = [
-          [0.0365, -0.0175, -0.0266, 0x9c1e1b, 0.35],  // Upper-left anodized crimson accent ring (matches red dial!)
-          [-0.0365, -0.0175, -0.0266, 0x1c78b4, -0.42], // Upper-right anodized cyan accent ring (matches cyan dial!)
-          [0.0260, -0.0565, -0.0266, 0x9aa4b2, 0.18],   // Lower-left brushed titanium accent ring (matches silver dial!)
-          [-0.0260, -0.0565, -0.0266, 0xc0983a, -0.25], // Lower-right champagne-gold accent ring (matches gold dial!)
-        ];
-        const whDialMat = stdMat(0xffffff, {
-          vertexColors: true,
-          metalness: 0.88,
-          roughness: 0.24,
-          envMapIntensity: 1.25,
-        });
-        const whDialEntries = [];
-        for (const [dx, dy, dz, hex, pAng] of whAnodizedSpecs) {
-          const r = 0.0086;
-          // Dark bead-blasted gunmetal CNC barrel + sleek metallic anodized accent collar ring (zero candy-colored caps!)
-          whDialEntries.push(
-            [new THREE.CylinderGeometry(r * 0.90, r * 0.98, 0.0062, 20).rotateX(Math.PI / 2).translate(dx, dy, dz), 0x262c36],
-            [new THREE.CylinderGeometry(r * 0.62, r * 0.64, 0.0068, 16).rotateX(Math.PI / 2).translate(dx, dy, dz - 0.0004), 0x161a22],
-            [new THREE.TorusGeometry(r * 1.04, 0.0014, 6, 20).translate(dx, dy, dz + 0.0016), hex],
-          );
-          // 16 fine precision radial CNC knurling ridges around the gunmetal crown
-          for (let fk = 0; fk < 16; fk++) {
-            const fa = (fk / 16) * Math.PI * 2;
-            whDialEntries.push([
-              new THREE.BoxGeometry(0.0010, 0.0010, 0.0052)
-                .rotateZ(fa)
-                .translate(dx + Math.cos(fa) * (r * 0.94), dy + Math.sin(fa) * (r * 0.94), dz - 0.0002),
-              0x4c5666,
-            ]);
-          }
-          // Crisp razor-thin silver machined index pointer bar across crown face
-          whTiGeos.push(
-            new THREE.BoxGeometry(0.0014, r * 1.02, 0.0014)
-              .rotateZ(pAng)
-              .translate(dx - Math.sin(pAng) * (r * 0.22), dy + Math.cos(pAng) * (r * 0.22), dz - 0.0038),
-          );
-        }
-        const mergedDials = buildMergedGeometry(whDialEntries.map(([g]) => g));
-        const dColBuf = new Float32Array(mergedDials.attributes.position.count * 3);
-        let dOff = 0;
-        for (const [g, hex] of whDialEntries) {
-          const c = new THREE.Color(hex);
-          for (let k = 0; k < g.attributes.position.count; k++, dOff += 3) c.toArray(dColBuf, dOff);
-        }
-        mergedDials.setAttribute("color", new THREE.BufferAttribute(dColBuf, 3));
-        const whDialsMesh = new THREE.Mesh(mergedDials, whDialMat);
-        whDialsMesh.name = "AR-01 / wheel rotary crowns";
-        steerWheel.add(whDialsMesh);
-
-        // Live central MFD page-selector rotary encoder crown pivot (clicks visibly ±22.5° on mfdPage change!)
-        const mfdDialPivot = new THREE.Group();
-        mfdDialPivot.name = "AR-01 / mfd dial";
-        mfdDialPivot.position.set(0, -0.036, -0.0258);
-        const mfdDialEntries = [
-          [new THREE.CylinderGeometry(0.0076, 0.0084, 0.0064, 18).rotateX(Math.PI / 2), 0x242a34],
-          [new THREE.CylinderGeometry(0.0052, 0.0054, 0.0070, 14).rotateX(Math.PI / 2).translate(0, 0, -0.0004), 0x141820],
-          [new THREE.TorusGeometry(0.0088, 0.0013, 6, 18).translate(0, 0, 0.0015), 0x19d8e8],
-        ];
-        const mfdDialGeo = buildMergedGeometry(mfdDialEntries.map(([g]) => g));
-        const mfdColBuf = new Float32Array(mfdDialGeo.attributes.position.count * 3);
-        let mfdOff = 0;
-        for (const [g, hex] of mfdDialEntries) {
-          const c = new THREE.Color(hex);
-          for (let k = 0; k < g.attributes.position.count; k++, mfdOff += 3) c.toArray(mfdColBuf, mfdOff);
-        }
-        mfdDialGeo.setAttribute("color", new THREE.BufferAttribute(mfdColBuf, 3));
-        mfdDialPivot.add(
-          new THREE.Mesh(mfdDialGeo, whDialMat),
-          new THREE.Mesh(new THREE.BoxGeometry(0.0018, 0.0092, 0.0018).translate(0, 0.0022, -0.0038), titaniumMat),
-        );
-        steerWheel.add(mfdDialPivot);
-        group.userData.mfdDialPivot = mfdDialPivot;
-
-        // Recessed chamfered OLED anti-glare bezel frame (0.091 × 0.047 at y = 0.037, z = -0.0176)
-        whDarkBezelGeos.push(
-          new THREE.BoxGeometry(0.097, 0.0032, 0.0042).translate(0, 0.037 + 0.0246, -0.0180),
-          new THREE.BoxGeometry(0.097, 0.0032, 0.0042).translate(0, 0.037 - 0.0246, -0.0180),
-          new THREE.BoxGeometry(0.0032, 0.052, 0.0042).translate(-0.0472, 0.037, -0.0180),
-          new THREE.BoxGeometry(0.0032, 0.052, 0.0042).translate(0.0472, 0.037, -0.0180),
-        );
-        // 8 recessed stainless titanium faceplate Torx screws around the wheel carbon faceplate
-        for (const [sx, sy, sz] of [
-          [-0.068, 0.056, -0.0186], [0.068, 0.056, -0.0186],
-          [-0.072, 0.012, -0.0186], [0.072, 0.012, -0.0186],
-          [-0.064, -0.046, -0.0188], [0.064, -0.046, -0.0188],
-          [-0.012, -0.072, -0.0188], [0.012, -0.072, -0.0188],
-        ]) {
-          whTiGeos.push(
-            new THREE.CylinderGeometry(0.0024, 0.0026, 0.0026, 6).rotateX(Math.PI / 2).translate(sx, sy, sz),
-          );
-        }
-        steerWheel.add(
-          new THREE.Mesh(buildMergedGeometry(whTiGeos), titaniumMat),
-          new THREE.Mesh(buildMergedGeometry(whDarkBezelGeos), cockpitCarbonTrimMat),
-        );
-      }
-
-      // 4 Tire thermal/lock LEDs seated neatly inside the wheel's left/right LED pods
-      for (let i = 0; i < 4; ++i) {
-        const mat = stdMat(0x18191d, { emissive: 0x1685ff });
-        const led = new THREE.Mesh(new THREE.BoxGeometry(0.0045, 0.011, 0.004), mat);
-        led.name = "AR-01 / tread " + ["FR", "FL", "RR", "RL"][i];
-        led.position.set(i % 2 ? 0.055 : -0.055, i < 2 ? 0.053 : 0.038, -0.0202);
-        steerWheel.add(led);
-        tireLeds.push(mat);
-      }
-
-      // Live 512×256 OLED Telemetry Display under recessed anti-glare optical cockpit glass
+      // The player's wheel is built from measured parts in cockpit-wheel.js; here it gets the car's display, lamps and light.
       oled = createOledDisplay();
       const oledMat = oled
         ? (typeof THREE.MeshPhysicalMaterial === "function"
@@ -12192,75 +11979,42 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             );
         };
       }
-      const oledScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.091, 0.047), oledMat);
-      oledScreen.name = "AR-01 / oled";
-      oledScreen.rotation.y = Math.PI;
-      oledScreen.position.set(0, 0.037, -0.0176);
-      steerWheel.add(oledScreen);
-
-      // 15 Live RGB Shift LEDs mapped directly onto the wheel's top shift-light bar
       const lens = stdMat(0x12161e, { roughness: 0.16, metalness: 0.12 });
-      const led = new THREE.CylinderGeometry(0.0029, 0.0029, 0.004, 12).rotateX(Math.PI / 2);
       lens.customProgramCacheKey = () => "apex_shift_led_lens_2026";
       lens.onBeforeCompile = (shader) => {
         shader.fragmentShader = shader.fragmentShader
           .replace("#include <color_fragment>", "")
           .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = vColor.rgb;");
       };
-      shiftBar = new THREE.InstancedMesh(led, lens, 15);
-      shiftBar.name = "AR-01 / shift lights";
-      steerWheel.add(shiftBar);
-      const transform = new THREE.Matrix4();
-      for (let k = 0; k < 15; k++) {
-        const t = k / 14 - 0.5;
-        transform.makeTranslation((7 - k) * 0.0063, 0.0715 - t * t * 0.004, -0.0205);
-        shiftBar.setMatrixAt(k, transform);
-      }
-
-      // Tactile contoured rear carbon rocker shift paddles + lower dual-clutch paddles & billet magnetic actuators
-      for (const s of [-1, 1]) {
-        const swBox = new THREE.Mesh(
-          buildMergedGeometry([
-            new THREE.BoxGeometry(0.022, 0.030, 0.015),
-            new THREE.CylinderGeometry(0.0046, 0.0046, 0.012, 10).rotateX(Math.PI / 2).translate(s * 0.004, 0.006, 0.008),
-          ]),
-          cockpitCarbonTrimMat,
-        );
-        swBox.position.set(s * 0.056, 0.012, 0.017);
-        const swPin = new THREE.Mesh(
-          buildMergedGeometry([
-            new THREE.CylinderGeometry(0.0030, 0.0030, 0.034, 8),
-            new THREE.CylinderGeometry(0.0052, 0.0052, 0.006, 6).translate(0, 0.016, 0),
-          ]),
-          titaniumMat,
-        );
-        swPin.position.set(s * 0.060, 0.012, 0.020);
-        steerWheel.add(swBox, swPin);
-
-        const paddlePivot = new THREE.Group();
-        paddlePivot.name = "AR-01 / " + (s > 0 ? "left" : "right") + " paddle";
-        paddlePivot.position.set(s * 0.060, 0.012, 0.020);
-        // Sculpted curved fingertip carbon rocker blade + milled rib + lower dual-clutch bite paddle
-        const paddleGeo = buildMergedGeometry([
-          new THREE.BoxGeometry(0.056, 0.024, 0.0045).translate(s * 0.028, 0, 0),
-          new THREE.BoxGeometry(0.014, 0.028, 0.0055).rotateY(-s * 0.24).translate(s * 0.054, 0, -0.002),
-          new THREE.BoxGeometry(0.042, 0.005, 0.0075).translate(s * 0.022, 0, 0.0025),
-        ]);
-        const blade = new THREE.Mesh(paddleGeo, cockpitCarbonTrimMat);
-        paddlePivot.add(blade);
-        const baseYaw = s * 0.16;
-        paddlePivot.rotation.y = baseYaw;
-        steerWheel.add(paddlePivot);
-        shiftPaddles.push({ side: s, pivot: paddlePivot, baseYaw });
-
-        // Lower secondary carbon dual-clutch launch paddle
-        const clutchBlade = new THREE.Mesh(
-          new THREE.BoxGeometry(0.044, 0.016, 0.004).rotateY(s * 0.18),
-          cockpitCarbonTrimMat,
-        );
-        clutchBlade.position.set(s * 0.078, -0.022, 0.020);
-        steerWheel.add(clutchBlade);
-      }
+      cockpitWheel = buildCockpitWheel({
+        rim: steerWheel, screen: oledMat, level: opts?.wheelDetail ?? "high", lensMaterial: lens,
+        // Fill light of the cockpit at night, the glow of the shift lights, and the weather of the world
+        dress: (shader) => {
+          shader.uniforms.uCockpitNightFill = cockpitNightFill;
+          shader.uniforms.uShiftGlowCol = shiftGlowCol;
+          shader.vertexShader =
+            "varying vec3 vWheelLocalPos;\n" +
+            shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvWheelLocalPos = position;");
+          shader.fragmentShader =
+            "uniform float uCockpitNightFill;\nuniform vec3 uShiftGlowCol;\nvarying vec3 vWheelLocalPos;\n" +
+            shader.fragmentShader.replace(
+              "#include <emissivemap_fragment>",
+              `#include <emissivemap_fragment>
+              if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
+                float whD = length(vWheelLocalPos - vec3(0.0, 0.06, -0.02));
+                float whFall = exp(-whD * whD * 22.0);
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * (0.45 + 0.35 * whFall));
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.012, 0.015, 0.018)) * uShiftGlowCol * (0.24 * whFall);
+              }`,
+            );
+          applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
+        },
+      });
+      shiftBar = cockpitWheel.shiftBar;
+      for (const led of cockpitWheel.tireLeds) tireLeds.push(led);
+      group.userData.mfdDialPivot = cockpitWheel.mfdDialPivot;
+      group.userData.setWheelDetail = cockpitWheel.setDetail;
+      group.userData.cockpitWheel = cockpitWheel;
     } else {
     // Sculpted beveled butterfly carbon steering wheel faceplate
     const swPts = [
@@ -12974,6 +12728,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       wheelRig,
       steerWheel,
       useHeroWheel,
+      wheelGrip: cockpitWheel ? WHEEL_GRIP : null,
       sleeveMat: sleeveMatLeft,
       sleeveMatLeft,
       sleeveMatRight,
@@ -13747,6 +13502,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const _oledTireGrip = new Float32Array([1, 1, 1, 1]);
   const _oledFlatSpots = new Float32Array([0, 0, 0, 0]);
   const _oledBrakeCorners = new Float32Array([140, 140, 140, 140]);
+  const _wheelState = { dt: 0, timeSec: 0, gear: 1, boost: false, wing: false, pitLimiter: false, launchMode: false, mfdPage: 0,
+    ersMode: null, brakeBias: 57.5, yellowFlag: false, wet: false, pullSide: 0, pull: 0 };
   const _oledExtra = {
     delta: null,
     lapTimeMs: null,
@@ -14359,6 +14116,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         marshalBar.instanceColor.needsUpdate = true;
         lastMarshalKey = mKey;
       }
+    }
+
+    // Caps, dials, paddles and lamps of the wheel follow what the driver does
+    if (cockpitWheel && wheelRig.visible) {
+      const w = _wheelState;
+      w.dt = telDt; w.timeSec = timeSec; w.gear = gear; w.boost = Boolean(otsActive); w.wing = drsLit;
+      w.pitLimiter = pitLim; w.launchMode = lchMode; w.mfdPage = pageIdx; w.ersMode = ersMode; w.brakeBias = brakeBias;
+      w.yellowFlag = Boolean(yellowFlag); w.wet = isWet; w.pullSide = shiftPullSide; w.pull = shiftPullEnv;
+      cockpitWheel.update(w);
     }
 
     // Live 512×256 OLED telemetry update: silky 60 Hz (0.016 s) in cockpit/tcam/grid/closeup,
