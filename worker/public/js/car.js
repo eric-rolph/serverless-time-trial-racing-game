@@ -717,43 +717,6 @@ function getCockpitConsoleTextures() {
     if (alcantaraNormal) alcantaraNormal.repeat.set(2, 2);
   }
 
-  // 5. WOVEN STAINLESS-STEEL AEROQUIP HYDRAULIC OVERBRAID (128×128, crisp metallic wire contrast)
-  let braidMap = null;
-  let braidNormal = null;
-  const bRes = makeCanvas(128, 128);
-  if (bRes) {
-    const S = 128;
-    const img = bRes.ctx.createImageData(S, S);
-    const d = img.data;
-    const heights = new Float32Array(S * S);
-    for (let y = 0; y < S; y++) {
-      for (let x = 0; x < S; x++) {
-        const a = Math.sin(((x + y) / 14) * Math.PI * 2);
-        const b = Math.sin(((x - y) / 14) * Math.PI * 2);
-        const over = ((Math.floor((x + y) / 7) + Math.floor((x - y + 256) / 7)) & 1) === 0;
-        const primary = over ? Math.max(0, a) : Math.max(0, b);
-        const secondary = over ? Math.max(0, b) * 0.45 : Math.max(0, a) * 0.45;
-        const wireStrands = 0.5 + 0.5 * Math.sin(((over ? x - y : x + y) / 2.2) * Math.PI * 2);
-        const h = Math.max(0.06, Math.min(1, 0.16 + primary * 0.62 + secondary * 0.14 + wireStrands * 0.12));
-        heights[y * S + x] = h;
-        const v = Math.round(96 + h * 144);
-        const idx = (y * S + x) * 4;
-        d[idx] = Math.min(255, Math.round(v * 0.96));
-        d[idx + 1] = Math.min(255, v);
-        d[idx + 2] = Math.min(255, Math.round(v * 1.05));
-        d[idx + 3] = 255;
-      }
-    }
-    bRes.ctx.putImageData(img, 0, 0);
-    braidMap = new THREE.CanvasTexture(bRes.cv);
-    braidMap.colorSpace = THREE.SRGBColorSpace;
-    braidMap.wrapS = braidMap.wrapT = THREE.RepeatWrapping;
-    braidMap.repeat.set(18, 2);
-    braidMap.anisotropy = 6;
-
-    braidNormal = heightFieldToNormalTexture(heights, S, S, 3.2, true);
-    if (braidNormal) braidNormal.repeat.set(18, 2);
-  }
 
   // 6. EMBROIDERED APEX SHOULDER HARNESS PAD TOP PATCH (256×512 portrait -> upright on top face!)
   let harnessPatchMap = null;
@@ -838,102 +801,7 @@ function getCockpitConsoleTextures() {
     if (consoleNormal) consoleNormal.repeat.set(4, 2);
   }
 
-  // 8. CNC MILLED & BRUSHED 6061-T6 BILLET ALUMINUM PEDAL TEXTURE SUITE (256×256)
-  let pedalBilletMap = null;
-  let pedalBilletNormal = null;
-  let pedalBilletRoughness = null;
-  const pbAlbRes = makeCanvas(256, 256);
-  const pbRghRes = makeCanvas(256, 256);
-  if (pbAlbRes && pbRghRes) {
-    const S = 256;
-    const aImg = pbAlbRes.ctx.createImageData(S, S);
-    const rImg = pbRghRes.ctx.createImageData(S, S);
-    const ad = aImg.data;
-    const rd = rImg.data;
-    const pbH = new Float32Array(S * S);
-    const rng = mulberry32(0x61b111e7);
-    const rowShift = new Float32Array(S);
-    for (let y = 0; y < S; y++) rowShift[y] = (rng() - 0.5) * 0.30 + Math.sin(y * 0.68) * 0.08;
-    for (let y = 0; y < S; y++) {
-      const brushRow = rowShift[y];
-      for (let x = 0; x < S; x++) {
-        // Fine horizontal brushed-aluminum hairline grain + subtle CNC fly-cutter toolpath scallops
-        const millArc = Math.sin(Math.hypot((x - 128) * 0.14, (y % 64 - 32) * 0.22) * 3.2) * 0.06;
-        const streak = Math.sin(x * 0.14 + y * 2.1) * 0.045 + brushRow * 0.55;
-        const micro = (rng() - 0.5) * 0.12;
-        const h = Math.max(0.06, Math.min(0.94, 0.50 + streak + millArc + micro));
-        pbH[y * S + x] = h;
 
-        const idx = (y * S + x) * 4;
-        const base = Math.max(194, Math.min(252, Math.round(226 + (h - 0.5) * 52)));
-        ad[idx] = Math.round(base * 0.97);
-        ad[idx + 1] = base;
-        ad[idx + 2] = Math.min(255, Math.round(base * 1.03));
-        ad[idx + 3] = 255;
-
-        // Directional milled billet roughness breakup (0.72..1.00 multiplier on mat roughness 0.28 -> 0.20..0.28)
-        const rv = Math.max(182, Math.min(255, Math.round((0.86 - (h - 0.5) * 0.26) * 255)));
-        rd[idx] = rd[idx + 1] = rd[idx + 2] = rv;
-        rd[idx + 3] = 255;
-      }
-    }
-    pbAlbRes.ctx.putImageData(aImg, 0, 0);
-    pbRghRes.ctx.putImageData(rImg, 0, 0);
-
-    pedalBilletMap = new THREE.CanvasTexture(pbAlbRes.cv);
-    pedalBilletMap.colorSpace = THREE.SRGBColorSpace;
-    pedalBilletMap.wrapS = pedalBilletMap.wrapT = THREE.RepeatWrapping;
-    pedalBilletMap.repeat.set(2, 2);
-    pedalBilletMap.anisotropy = 6;
-
-    pedalBilletRoughness = new THREE.CanvasTexture(pbRghRes.cv);
-    pedalBilletRoughness.colorSpace = THREE.NoColorSpace;
-    pedalBilletRoughness.wrapS = pedalBilletRoughness.wrapT = THREE.RepeatWrapping;
-    pedalBilletRoughness.repeat.set(2, 2);
-    pedalBilletRoughness.anisotropy = 4;
-
-    pedalBilletNormal = heightFieldToNormalTexture(pbH, S, S, 1.25, true);
-    if (pedalBilletNormal) pedalBilletNormal.repeat.set(2, 2);
-  }
-
-  // 9. COARSE SILICON-CARBIDE SCUFFED ANTI-SLIP HEEL-REST GRIP TAPE (256×256)
-  let gripTapeMap = null;
-  let gripTapeNormal = null;
-  const gtRes = makeCanvas(256, 256);
-  if (gtRes) {
-    const S = 256;
-    const img = gtRes.ctx.createImageData(S, S);
-    const d = img.data;
-    const gH = new Float32Array(S * S);
-    const rng = mulberry32(0x64197a9e);
-    for (let y = 0; y < S; y++) {
-      const v = y / S;
-      for (let x = 0; x < S; x++) {
-        const u = x / S;
-        // Two worn boot-heel scuff ovals (left brake foot & right throttle heel)
-        const dL = Math.hypot((u - 0.30) * 1.4, (v - 0.52) * 1.8);
-        const dR = Math.hypot((u - 0.72) * 1.4, (v - 0.50) * 1.8);
-        const scuff = Math.max(0, 1 - dL * 2.1) * 0.72 + Math.max(0, 1 - dR * 2.1) * 0.85;
-        const grit = rng();
-        const sparkle = grit > 0.94 ? 1.0 : 0.0;
-        const h = Math.max(0.04, Math.min(0.98, 0.25 + grit * 0.65 - scuff * 0.22));
-        gH[y * S + x] = h;
-        const base = 13 + grit * 13 + scuff * 14 + sparkle * 14;
-        const idx = (y * S + x) * 4;
-        d[idx] = Math.min(64, Math.round(base * 0.94));
-        d[idx + 1] = Math.min(68, Math.round(base * 0.98));
-        d[idx + 2] = Math.min(76, Math.round(base * 1.06));
-        d[idx + 3] = 255;
-      }
-    }
-    gtRes.ctx.putImageData(img, 0, 0);
-    gripTapeMap = new THREE.CanvasTexture(gtRes.cv);
-    gripTapeMap.colorSpace = THREE.SRGBColorSpace;
-    gripTapeMap.wrapS = gripTapeMap.wrapT = THREE.RepeatWrapping;
-    gripTapeMap.anisotropy = 6;
-
-    gripTapeNormal = heightFieldToNormalTexture(gH, S, S, 3.6, true);
-  }
 
   // 10. WOVEN CRIMSON HERRINGBONE TWILL 6-POINT HARNESS WEBBING (128×256)
   let harnessWebbingMap = null;
@@ -1009,50 +877,6 @@ function getCockpitConsoleTextures() {
     harnessTagMap.anisotropy = 4;
   }
 
-  // 11. GOLDEN-AMBER KAPTON SPIRAL-LACED WIRE HARNESS WRAP (128×128)
-  let kaptonMap = null;
-  let kaptonNormal = null;
-  const kpRes = makeCanvas(128, 128);
-  if (kpRes) {
-    const S = 128;
-    const img = kpRes.ctx.createImageData(S, S);
-    const d = img.data;
-    const kH = new Float32Array(S * S);
-    for (let y = 0; y < S; y++) {
-      for (let x = 0; x < S; x++) {
-        // Overlapping diagonal film amber polyimide tape bands + braided wire bundle ribs beneath
-        const band = ((x * 2 + y) % 32) / 32;
-        const lapEdge = band < 0.14 ? (band / 0.14) : 1.0;
-        const rib = 0.5 + 0.5 * Math.sin((y / 10) * Math.PI * 2);
-        const lace = Math.abs(((x * 2 - y + 256) % 48) - 24) < 2.2 ? 0.25 : 0;
-        const h = Math.max(0.08, Math.min(0.98, 0.34 + lapEdge * 0.36 + rib * 0.16 + lace));
-        kH[y * S + x] = h;
-        const idx = (y * S + x) * 4;
-        if (lace > 0) {
-          // Waxed cream aramid lacing cord binding the burnt-amber film bundle
-          d[idx] = 186;
-          d[idx + 1] = 172;
-          d[idx + 2] = 140;
-        } else {
-          // Authentic deep burnt-amber translucent polyimide film tape
-          const glow = 0.62 + h * 0.44;
-          d[idx] = Math.min(255, Math.round(146 * glow));
-          d[idx + 1] = Math.min(255, Math.round(84 * glow));
-          d[idx + 2] = Math.min(255, Math.round(14 * glow));
-        }
-        d[idx + 3] = 255;
-      }
-    }
-    kpRes.ctx.putImageData(img, 0, 0);
-    kaptonMap = new THREE.CanvasTexture(kpRes.cv);
-    kaptonMap.colorSpace = THREE.SRGBColorSpace;
-    kaptonMap.wrapS = kaptonMap.wrapT = THREE.RepeatWrapping;
-    kaptonMap.repeat.set(8, 2);
-    kaptonMap.anisotropy = 6;
-
-    kaptonNormal = heightFieldToNormalTexture(kH, S, S, 2.8, true);
-    if (kaptonNormal) kaptonNormal.repeat.set(8, 2);
-  }
 
   _cockpitTexCache = {
     leftMap,
@@ -1061,22 +885,13 @@ function getCockpitConsoleTextures() {
     rightEmissiveMap,
     consoleNormal,
     consoleRoughness,
-    pedalBilletMap,
-    pedalBilletNormal,
-    pedalBilletRoughness,
     plaqueMap,
     alcantaraMap,
     alcantaraNormal,
-    braidMap,
-    braidNormal,
     harnessPatchMap,
-    gripTapeMap,
-    gripTapeNormal,
     harnessWebbingMap,
     harnessWebbingNormal,
     harnessTagMap,
-    kaptonMap,
-    kaptonNormal,
   };
   return _cockpitTexCache;
 }
@@ -7976,6 +7791,48 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       mirrorFaces.push(pieces[2]);
     }
 
+    // Rivals keep the plain wall behind the wheel: bulkhead, footwell shroud and column boot. The player's car has its leg tunnel there (cockpit-interior.js).
+    if (isRival) {
+      // Flush sculpted dark matte-carbon bulkhead baffle (driver-facing face at z = 0.641, clear of cowl exterior)
+      const bulkheadBaffle = buildExtrudedAero([
+        [-0.150, 0.026], [0.150, 0.026], [0.196, 0.110], [0.242, 0.200], [0.244, 0.325], [0.214, 0.362],
+        [0.145, 0.379], [0.000, 0.384], [-0.145, 0.379], [-0.214, 0.362], [-0.244, 0.325], [-0.242, 0.200], [-0.196, 0.110],
+      ], 0.010, 0.002, 2);
+      add(bulkheadBaffle, bulkheadMat, 0, 0, 0.648);
+
+      // Recessed dark footwell cowl under-tray & side structural survival-cell gussets (creates authentic 3D shadow well)
+      const underCowlLip = buildExtrudedAero([
+        [-0.222, 0.348], [0.222, 0.348], [0.188, 0.374], [0.000, 0.382], [-0.188, 0.374],
+      ], 0.024, 0.002, 1);
+      add(underCowlLip, bulkheadMat, 0, 0, 0.638);
+
+      for (const s of [-1, 1]) {
+        const gusset = buildExtrudedAero([
+          [0.575, 0.194], [0.646, 0.194], [0.646, 0.358], [0.608, 0.358], [0.575, 0.285],
+        ], 0.022, 0.002, 1).rotateY(-Math.PI / 2);
+        add(gusset, bulkheadMat, s * 0.210, 0, 0);
+      }
+
+      // Recessed black footwell lower apron floor step
+      add(new THREE.BoxGeometry(0.33, 0.012, 0.10), bulkheadMat, 0, 0.196 - footwellDrop(0.6), 0.601);
+
+      // Compact machined carbon steering-column bulkhead bearing housing & CNC U-joint socket (zero giant flat saucer!)
+      const colBoot = new THREE.CylinderGeometry(0.022, 0.030, 0.052, 18);
+      add(colBoot, cockpitCarbonTrimMat, 0, 0.236, 0.630, Math.PI / 2 + 0.65, 0, 0);
+
+      // Machined titanium billet steering-column clamp ring, bulkhead bearing flange & 4 hex socket bolts
+      add(new THREE.TorusGeometry(0.024, 0.0038, 10, 24), titaniumMat, 0, 0.249, 0.612, 0.65, 0, 0);
+      add(new THREE.TorusGeometry(0.032, 0.0034, 8, 24), titaniumMat, 0, 0.232, 0.636, 0.65, 0, 0);
+      for (const sx of [-0.036, 0.036]) {
+        for (const sy of [0.208, 0.256]) {
+          add(
+            new THREE.CylinderGeometry(0.0038, 0.0038, 0.005, 6).rotateX(Math.PI / 2),
+            titaniumMat,
+            sx, sy, 0.640,
+          );
+        }
+      }
+    }
   } else {
   const radialSegs = translucent ? 16 : 48;
 
@@ -10543,7 +10400,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const consoleFaceMats = [];
   let consoleGlowAmberMatRef = null;
   let cockpitInterior = null;
-  const _interiorState = { throttle: 0, brake: 0, wear: 0 };
+  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0 };
   let leftConsoleFrame = null;
   let rightConsoleFrame = null;
   const CONSOLE_W = 0.160;
@@ -12704,6 +12561,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _interiorState.throttle = throttle;
       _interiorState.brake = brake;
       _interiorState.wear = raceWearUniform.value.x;
+      _interiorState.latG = Number.isFinite(latG) ? latG : 0;
+      _interiorState.lonG = Number.isFinite(lonG) ? lonG : 0;
+      _interiorState.speed = speed;
+      _interiorState.timeSec = timeSec;
       cockpitInterior.update(_interiorState);
     }
 

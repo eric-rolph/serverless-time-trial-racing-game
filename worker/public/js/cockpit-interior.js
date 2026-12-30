@@ -98,7 +98,7 @@ const FOAMS = [0x6f6a5f, 0x2b2d31, 0x39424e, 0x54514c, 0x1d1e21, 0x4a4035];
 function teamLook(team) {
   let h = 2166136261;
   for (const c of String(team?.id ?? "")) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
-  return { foam: FOAMS[h % FOAMS.length], side: (h >> 5) & 1 ? 1 : -1, band: team?.accentHex ?? 0xd8d8d8, piping: team?.suitPipingHex ?? 0xd9d6cf };
+  return { foam: FOAMS[h % FOAMS.length], side: (h >> 5) & 1 ? 1 : -1, band: team?.accentHex ?? 0xd8d8d8, piping: team?.suitPipingHex ?? 0xd9d6cf, belt: team?.secondaryHex ?? 0x9c1a18 };
 }
 
 // --- Small geometry kit: every part carries its colour and how much of the sky reaches it -------------------------
@@ -247,41 +247,77 @@ function buildLiner({ floorY, q }) {
   return merge(geos);
 }
 
+/** A place on the left leg's cloth at z, at the angle a around it (0 = outside, a quarter turn = on top): writes x, y and the depth of the fold there. */
+function legPoint(z, a, out) {
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const n = across(LEG, z, "n"), rx = across(LEG, z, "rx"), ry = sa > 0 ? across(LEG, z, "rt") : across(LEG, z, "rb");
+  let x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+  const top = smooth(sa * 0.5 + 0.5), under = 1 - top;
+  let fold = 0;
+  // Hip: creases that run from the crotch outwards over the top of the thigh
+  fold += 0.0036 * bell(z, 0.07, 0.07) * top * Math.sin((z + ca * 0.06) * 150);
+  // Above and over the knee: cloth pulled into three or four cross folds, deeper underneath where it bunches
+  fold += (0.0028 * top + 0.0055 * under) * bell(z, 0.405, 0.060) * Math.sin(z * 235 + ca * 1.3);
+  // Shin: long folds that wind around, and the cloth gathered into rings above the boot
+  fold += 0.0022 * smooth((z - 0.45) / 0.06) * Math.sin(z * 62 + a * 2.0 + Math.sin(a * 3) * 0.6);
+  fold += 0.0035 * bell(z, 0.715, 0.028) * Math.sin(z * 380 + ca * 0.8);
+  // Everywhere: the cloth is never quite smooth
+  fold += 0.0012 * Math.sin(z * 95 + a * 5) * Math.sin(z * 41 - a * 3);
+  // The cuff is drawn together by its elastic
+  fold -= 0.002 * smooth((z - 0.725) / 0.02);
+  const r = Math.hypot(x, y) || 1;
+  out[0] = across(LEG, z, "cx") + x + (x / r) * fold;
+  out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * fold;
+  out[2] = fold;
+  return out;
+}
+const _leg = [0, 0, 0];
 /** One leg from the hip into the boot, with the folds a thin suit makes on a leg that is nearly straight. */
 function buildLeg(s, q, floorY) {
   const rings = Math.round(96 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z;
   const TILE = 9; // cloth tiles per metre
   return sheet(sides, rings, (u, v, out) => {
     const z = lerp(z0, z1, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-    const n = across(LEG, z, "n"), rx = across(LEG, z, "rx"), ry = sa > 0 ? across(LEG, z, "rt") : across(LEG, z, "rb");
-    let x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
-    // Folds, in metres along the surface normal (roughly radial)
-    const top = smooth(sa * 0.5 + 0.5), under = 1 - top, inner = smooth(-ca * 0.5 + 0.5);
-    let fold = 0;
-    // Hip: creases that run from the crotch outwards over the top of the thigh
-    fold += 0.0048 * bell(z, 0.07, 0.07) * top * Math.sin((z * 1.0 + ca * 0.06) * 150);
-    // Above and over the knee: cloth pulled into three or four cross folds, deeper underneath where it bunches
-    fold += (0.0040 * top + 0.0060 * under) * bell(z, 0.405, 0.060) * Math.sin(z * 235 + ca * 1.3);
-    // Shin: long folds that wind around, and the cloth gathered into rings above the boot
-    fold += 0.0032 * smooth((z - 0.45) / 0.06) * Math.sin(z * 62 + a * 2.0 + Math.sin(a * 3) * 0.6);
-    fold += 0.0042 * bell(z, 0.715, 0.028) * Math.sin(z * 380 + ca * 0.8);
-    // Everywhere: the cloth is never quite smooth
-    fold += 0.0018 * Math.sin(z * 95 + a * 5) * Math.sin(z * 41 - a * 3);
-    // The cuff is drawn together by its elastic
-    const cuff = smooth((z - 0.725) / 0.02);
-    fold -= 0.002 * cuff;
-    const r = Math.hypot(x, y) || 1;
-    x += (x / r) * fold; y += (y / r) * fold;
-    const cy = across(LEG, z, "cy") - thighSag(z);
-    out[0] = s * (across(LEG, z, "cx") + x); out[1] = cy + y; out[2] = z;
-    // Shade: deep folds, the seam along the outside, the inside of the thighs and the underside are darker
-    const seam = bell(a, 0.12, 0.035) + bell(a, Math.PI * 2 + 0.12, 0.035), inseam = bell(a, Math.PI - 0.1, 0.03);
-    const shade = (1 + 45 * Math.min(0, fold)) * (1 - 0.30 * seam - 0.22 * inseam);
+    const [x, y, fold] = legPoint(z, a, _leg), top = smooth(sa * 0.5 + 0.5), inner = smooth(-ca * 0.5 + 0.5);
+    out[0] = s * x; out[1] = y; out[2] = z;
+    // Shade: deep folds, the seam down the inside of the leg and the underside are darker
+    const shade = (1 + 45 * Math.min(0, fold)) * (1 - 0.22 * bell(a, Math.PI - 0.1, 0.03));
     out[3] = out[4] = out[5] = clamp01(shade);
-    const sky = skyAt(cy + y, z, floorY(Math.min(z, 0.62)) - 0.02);
+    const sky = skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02);
     out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * (1 + 90 * Math.min(0, fold)));
     out[7] = u * 0.33 * TILE * s; out[8] = z * TILE;
   }, { closed: true, flip: s > 0 });
+}
+/** The stripe sewn down the outside of a leg, 9 mm wide, in the team's piping colour. */
+function buildPiping(s, q, hex, floorY) {
+  _c.setHex(hex);
+  const r = _c.r, g = _c.g, b = _c.b;
+  return sheet(2, Math.round(96 * q), (u, v, out) => {
+    const z = lerp(0.03, LEG[LEG.length - 1].z - 0.004, v), a = 0.30 + (u - 0.5) * 0.16;
+    const [x, y, fold] = legPoint(z, a, _leg), lift = 0.0016 + 0.0006 * Math.sin(u * Math.PI);
+    out[0] = s * (x + lift * Math.cos(a)); out[1] = y + lift * Math.sin(a); out[2] = z;
+    const shade = 1 + 45 * Math.min(0, fold);
+    out[3] = r * shade; out[4] = g * shade; out[5] = b * shade;
+    out[6] = clamp01(skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02) * 0.8);
+    out[7] = u; out[8] = z * 9;
+  }, { flip: s > 0 });
+}
+/** A loose end of belt webbing behind its adjuster, hanging from the origin along -y: 48 mm wide, doubled over at the tip. */
+function buildBeltTail(length, hex) {
+  _c.setHex(hex);
+  const r = _c.r, g = _c.g, b = _c.b;
+  const strip = sheet(4, 8, (u, v, out) => {
+    const x = (u - 0.5) * 0.048, curl = 0.012 * v * v;
+    out[0] = x; out[1] = -length * v; out[2] = curl + 0.0012 * Math.sin(v * 9);
+    // Woven edge darker, stitched bar across the tip
+    const shade = (0.80 + 0.20 * Math.sin(u * Math.PI)) * (v > 0.86 ? 0.7 : 1);
+    out[3] = r * shade; out[4] = g * shade; out[5] = b * shade; out[6] = 0.8; out[7] = u; out[8] = v * length * 20;
+  });
+  const back = strip.clone();
+  back.index.array.reverse();
+  back.translate(0, 0, -0.0015);
+  back.computeVertexNormals();
+  return merge([strip, back]);
 }
 /** Lap and hips between the legs, under the belts. */
 function buildLap(q) {
@@ -512,6 +548,16 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
   const part = {};
   if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.cloth], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
   part.legs = mesh("driver legs cloth", ghost ?? mats.suit, legs);
+  if (!ghost) part.piping = mesh("suit piping", mats.cloth, legs);
+  // Loose belt ends behind the adjusters: [x, y, z, lean outwards, lean forwards, length]. They lie on the suit and stir with the car.
+  const tails = ghost ? [] : [[0.150, 0.262, 0.064, 1.25, 0.5, 0.085], [-0.150, 0.262, 0.064, -1.25, 0.5, 0.085], [0.082, 0.297, 0.012, 0.35, 1.15, 0.070], [-0.082, 0.297, 0.012, -0.35, 1.15, 0.070]]
+    .map(([x, y, z, out, fwd, length], i) => {
+      const hang = new THREE.Group();
+      hang.name = "AR-01 / belt end " + i;
+      hang.position.set(x, y, z);
+      tub.add(hang);
+      return { hang, out, fwd, length, mesh: mesh("belt end webbing " + i, mats.cloth, hang) };
+    });
   const feet = {};
   for (const [side, s, kind] of [["left", 1, "brake"], ["right", -1, "throttle"]]) {
     const boot = new THREE.Group();
@@ -550,6 +596,9 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     dress();
     for (const f of Object.values(feet)) f.bootMesh.geometry = buildBoot(f.s, q, look);
     if (ghost) return;
+    part.piping.geometry = merge([buildPiping(1, q, look.piping, floorY), buildPiping(-1, q, look.piping, floorY)]);
+    _c.setHex(look.belt);
+    for (const t of tails) { t.mesh.geometry.dispose(); t.mesh.geometry = buildBeltTail(t.length, _c.getHex()); }
     part["tub skin"].geometry = buildLiner({ floorY, q });
     const fit = buildFittings({ floorY, q, look });
     part["tub fittings"].geometry = fit.hard; part["tub metal"].geometry = fit.metal; part["tub padding"].geometry = fit.soft;
@@ -571,9 +620,16 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     /** For the car's night fill: how strongly each material answers the glow of the display. */
     nightMaterials: mats ? Object.values(mats).map((mat) => ({ mat, peak: 0.5 })) : [],
     /** Feet and pedals follow the inputs; `wear` (0..1 over a race) lets crumbs gather on the floor. */
-    update({ throttle = 0, brake = 0, wear = 0 }) {
+    update({ throttle = 0, brake = 0, wear = 0, latG = 0, lonG = 0, speed = 0, timeSec = 0 }) {
       pose(feet.throttle, clamp01(throttle));
       pose(feet.brake, clamp01(brake));
+      // Belt ends: thrown outwards in a corner, forwards under braking, and shaken by the car at speed
+      const buzz = Math.min(1, speed / 70) * 0.035;
+      for (let i = 0; i < tails.length; i++) {
+        const t = tails[i], shake = buzz * (Math.sin(timeSec * (41 + i * 7)) + 0.6 * Math.sin(timeSec * (67 + i * 5) + i));
+        t.hang.rotation.z = t.out - latG * 0.05 + shake;
+        t.hang.rotation.x = -t.fwd + lonG * 0.04 + shake * 0.5;
+      }
       if (crumbs && Math.abs(wear - worn) > 0.01) { worn = clamp01(wear); part["floor crumbs"].geometry.setDrawRange(0, Math.round(crumbs * worn) * 12); }
     },
     setTeam(next) {

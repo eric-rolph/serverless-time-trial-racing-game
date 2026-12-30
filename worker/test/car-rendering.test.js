@@ -739,7 +739,7 @@ describe("AR-01 rendering batches", () => {
       if (obj.isMesh) detailMeshes.push(obj);
     });
     expect(detailMeshes.length).toBeGreaterThanOrEqual(14);
-    expect(detailMeshes.length).toBeLessThanOrEqual(20);
+    expect(detailMeshes.length).toBeLessThanOrEqual(22); // four loose belt ends hang on their own, so that they can stir
 
     // Verify all required museum-grade cockpit sub-assemblies exist with finite vertices & normals
     const requiredParts = [
