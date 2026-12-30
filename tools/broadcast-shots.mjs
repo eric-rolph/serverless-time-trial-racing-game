@@ -3,6 +3,8 @@
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
 //   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side] [--track track.bin] [--size 1600x900] [--picture low|medium|high]
+// --lights overcast,midday --cameras tv,chase,cockpit --moments .12,.33 take a part of the lap or other lights; --moving draws
+// with the shutter of a running picture (60 a second), so that a panning lens leaves its streaks.
 // --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,7 +17,8 @@ import { chromium } from "playwright";
 const [out, ...args] = process.argv.slice(2);
 assert.ok(out && !out.startsWith("--"), "Pass an output folder");
 const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : null;
-const only = option("--only"), track = option("--track");
+const only = option("--only"), track = option("--track"), moving = args.includes("--moving");
+const list = (name, or) => option(name)?.split(",") ?? or;
 const [width, height] = (option("--size") ?? "1600x900").split("x").map(Number);
 await mkdir(out, { recursive: true });
 
@@ -53,15 +56,15 @@ async function open(surface) {
   return page;
 }
 async function save(page, name) {
-  const data = await page.evaluate(() => {
+  const data = await page.evaluate(step => {
     // The canvas is cleared after every picture: draw and read in one go
     const gl = __sttr.postFx.renderer;
     gl.info.autoReset = false;
     gl.info.reset();
-    __sttr.renderOnce();
+    __sttr.renderOnce(step);
     gl.info.autoReset = true;
     return { image: gl.domElement.toDataURL("image/jpeg", .95), calls: gl.info.render.calls, triangles: gl.info.render.triangles, error: gl.getContext().getError() };
-  });
+  }, moving ? 16.7 : 0);
   await writeFile(join(out, name + ".jpg"), Buffer.from(data.image.split(",")[1], "base64"));
   const { image, ...rest } = data;
   assert.ok(image.length > 60000, name + " is empty");
@@ -74,13 +77,13 @@ async function lap(surface) {
   await page.evaluate(() => document.getElementById("watchGuide").click());
   await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
   await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); });
-  for (const light of surface === "wet" ? [null] : ["midday", "overcast"]) {
+  for (const light of list("--lights", surface === "wet" ? [null] : ["midday", "overcast"])) {
     if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
-    for (const camera of ["tv", "chase", "cockpit"]) {
+    for (const camera of list("--cameras", ["tv", "chase", "cockpit"])) {
       await page.evaluate(mode => __sttr.setCamera(mode), camera);
-      for (const at of camera === "tv" ? [.12, .33, .56, .8] : [.33, .7]) {
+      for (const at of list("--moments", camera === "tv" ? [.12, .33, .56, .8] : [.33, .7]).map(Number)) {
         // Run into the moment, so that spray, smoke, marks and the lens are as in play
-        await page.evaluate(async at => {
+        await page.evaluate(async ([at, moving]) => {
           const game = __sttr, seek = document.getElementById("replaySeek"), tape = game.replayTape;
           seek.value = Math.max(0, at - .03) * Number(seek.max);
           seek.dispatchEvent(new Event("input"));
@@ -89,8 +92,9 @@ async function lap(surface) {
             game.renderOnce(33.3);
             if (k % 15 === 0) await new Promise(requestAnimationFrame);
           }
-          tape.playing = false;
-        }, at);
+          tape.playing = moving;
+          for (let k = 0; moving && k < 6; k++) game.renderOnce(16.7);
+        }, [at, moving]);
         await save(page, `${surface}-${light ?? "rain"}-${camera}-${Math.round(at * 100)}`);
       }
     }
@@ -108,9 +112,9 @@ async function pack(surface) {
     game.setCamera("chase");
     game.skipCountdown();
   });
-  if (surface === "dry") await page.evaluate(() => __sttr.setLighting("overcast"));
+  if (surface === "dry") await page.evaluate(mode => __sttr.setLighting(mode), option("--lights") ?? "overcast");
   for (const [far, lens] of [[70, 14], [130, 8], [45, 22]]) {
-    const state = await page.evaluate(async ([far, lens]) => {
+    const state = await page.evaluate(async ([far, lens, moving]) => {
       const game = __sttr, { postFx, effects } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
       delete postFx.render; delete effects.updateRivals;
       const lead = () => game.aiRace.cars.reduce((a, b) => b.v > a.v ? b : a);
@@ -130,7 +134,7 @@ async function pack(surface) {
         camera.lookAt(car.pos[0], car.pos[1] + .5, car.pos[2]);
         camera.fov = lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
         world?.userData.focusVerge(camera);
-        draw({ ...options, speed: 0 });
+        draw({ ...options, speed: 0, ...(moving && { speedNorm: 1 }) });
       };
       let away = Infinity, k = 0;
       for (; k < 420 && away > far; k++) {
@@ -139,7 +143,7 @@ async function pack(surface) {
         if (k % 15 === 0) await new Promise(requestAnimationFrame);
       }
       return { away, frames: k, speed: car.v, puffs: effects._smokeMesh?.count };
-    }, [far, lens]);
+    }, [far, lens, moving]);
     console.log(surface, JSON.stringify(state));
     await save(page, `${surface}-pack-${far}m`);
   }

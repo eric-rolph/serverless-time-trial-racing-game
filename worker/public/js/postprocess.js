@@ -2321,6 +2321,16 @@ function probeHalfFloatSupport(renderer) {
 const TILES = 60; // across the picture, for the reach of the motion blur
 const _carAt = new THREE.Vector3(), _carWas = new THREE.Vector3();
 
+/**
+ * The blur of a television lens at f/5.6 behind a sharp car, as the `aperture` of render(). Its size is that of the
+ * opening seen against the picture's width at the car. The camera places stand about four times as near as real ones,
+ * so the lens is taken to be four times as long. fov: degrees, upright; distance: metres to the car.
+ */
+export function tvBlur(fov, distance) {
+  const slope = Math.tan(fov * Math.PI / 360);
+  return Math.min(6, 1.6 / (Math.max(distance, 2) * slope * slope));
+}
+
 export class PostProcessPipeline {
   constructor(renderer, scene, camera) {
     this.renderer = renderer;
@@ -3152,6 +3162,7 @@ export class PostProcessPipeline {
     bloomThreshold = 1.05,
     speedNorm = 0,
     shutter = 1,
+    panning = false, // a camera beside the road follows the car: its background runs past at any speed
     wetness = 0,
     cockpit,
     timeSec = 0,
@@ -3319,7 +3330,7 @@ export class PostProcessPipeline {
         : 0.0;
       const effMistDensity = Number.isFinite(mistDensity)
         ? Math.max(0, Math.min(1.5, mistDensity))
-        : THREE.MathUtils.clamp(0.05 + hazeBoost * 0.62 + wetness * 0.44 + lowSunFactor * 0.24, 0.0, 1.25);
+        : THREE.MathUtils.clamp(0.05 + hazeBoost * 0.62 + wetness * 0.12 + lowSunFactor * 0.24, 0.0, 1.25);
       const volCompositeGate = Math.max(
         shaftStrength,
         offAxisStrength * 0.75,
@@ -3612,7 +3623,7 @@ export class PostProcessPipeline {
       cU.uLens.value.set(focusDistance, aperture);
       if (!this._lensWarmed || aperture > 0.01) this._blurLens(aperture, activeQTier);
       this._followCars(resetMotion, cockpitFlag);
-      const open = resetMotion ? 0 : shutter * shutterScale * THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85);
+      const open = resetMotion ? 0 : shutter * shutterScale * (panning ? 1 : THREE.MathUtils.smoothstep(speedNorm, 0.22, 0.85));
       cU.uMotionOn.value = open > 0.001 ? 1 : 0;
       if (!this._smearWarmed || open > 0.001) this._smearMotion(open, activeQTier);
       this._runFullscreenPass(composite, prevTarget);

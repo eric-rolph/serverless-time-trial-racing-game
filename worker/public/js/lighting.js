@@ -25,8 +25,8 @@ const COND = {
     gradeLift: [0, 0, 0], gradeGain: [1.055, 1.005, 0.945], gradeSat: 1.06,
   },
   midday: {
-    el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.90,
-    hemiSky: 0xd2deef, hemiGround: 0x4a453f, hemiInt: .66,
+    el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.55,
+    hemiSky: 0xcfddf2, hemiGround: 0x5a5248, hemiInt: 1.05,
     skyTop: 0x074896, skyHorizon: 0xadd4ff, skyBottom: 0x3d3f44,
     glowC: 0xfff8ec, haze: 0.34, disc: 1.0,
     cloudCover: .41, cirrusCover: .45, cloudTint: 0xffffff, cloudShadow: 0x7b8ea8,
@@ -34,7 +34,7 @@ const COND = {
     fog: 0x9ebfd8, fogNear: 120, fogFar: 1180,
     exposure: .94, bloomStrength: .24, bloomThreshold: 1.22,
     head: 0.0, dark: 0.0, glow: 0.22, pole: 0.0, atmoHaze: 0.0,
-    gradeLift: [0, 0, 0], gradeGain: [1.01, 1.005, 0.995], gradeSat: 1.03,
+    gradeLift: [0, 0, 0], gradeGain: [1.01, 1.005, 0.995], gradeSat: 1.10,
   },
   hazy: {
     el: 26.0, az: 34, sunColor: 0xffe4b8, sunInt: 4.10,
@@ -48,29 +48,29 @@ const COND = {
     head: 0.0, dark: 0.0, glow: 0.45, pole: 0.0, atmoHaze: 1.0,
     gradeLift: [0.006, 0.004, 0.002], gradeGain: [1.045, 1.015, 0.955], gradeSat: 0.97,
   },
-  overcast: { // a grey day is still a day: the whole sky is the lamp
-    el: 50, az: 68, sunColor: 0xd8e1eb, sunInt: 0.95,
-    hemiSky: 0xc4cbd3, hemiGround: 0x45433e, hemiInt: 1.70,
-    skyTop: 0x66727f, skyHorizon: 0xb2bcc5, skyBottom: 0x2a2f36,
+  overcast: { // a grey day is still a day: the whole sky is the lamp, nearly white and about ten times as bright as the road
+    el: 50, az: 68, overhead: 80, sunColor: 0xe9ecef, sunInt: 2.3, soft: 1,
+    hemiSky: 0xd3d8dc, hemiGround: 0x55524c, hemiInt: 1.55,
+    skyTop: 0x9ba6b2, skyHorizon: 0xd6dbe0, skyBottom: 0x3a3c3f, skyGain: 1.0,
     glowC: 0xc8d0da, haze: 0.14, disc: 0.0,
-    cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xdde2e7, cloudShadow: 0x73808d,
-    stars: 0.0, wetness: 0.0, envInt: 1.10,
-    fog: 0xadb7c0, fogNear: 88, fogFar: 930,
-    exposure: 1.03, bloomStrength: 0.26, bloomThreshold: 1.08,
-    head: 0.0, dark: 0.14, glow: 0.52, pole: 0.0, atmoHaze: 0.42,
-    gradeLift: [-0.016, -0.013, -0.006], gradeGain: [1.0, 1.005, 1.025], gradeSat: 1.04,
+    cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xe6eaee, cloudShadow: 0x8d98a4,
+    stars: 0.0, wetness: 0.0, envInt: 0.55,
+    fog: 0xd2d7db, fogNear: 88, fogFar: 920,
+    exposure: 1.08, bloomStrength: 0.22, bloomThreshold: 2.2,
+    head: 0.0, dark: 0.10, glow: 0.52, pole: 0.0, atmoHaze: 0.06,
+    gradeLift: [-0.004, -0.004, -0.003], gradeGain: [1.0, 1.0, 1.0], gradeSat: 1.20,
   },
   wet: { // the cloud is one bright white-grey lamp from edge to edge, and the distance goes under in it
-    el: 52, az: 68, sunColor: 0xdfe3e8, sunInt: 0.42,
-    hemiSky: 0xc3c8cd, hemiGround: 0x3b3a36, hemiInt: 1.86,
-    skyTop: 0x9299a0, skyHorizon: 0xc0c5c9, skyBottom: 0x34373b,
+    el: 52, az: 68, overhead: 80, sunColor: 0xe6e9ec, sunInt: 1.5, soft: 1,
+    hemiSky: 0xcfd3d7, hemiGround: 0x44423e, hemiInt: 1.3,
+    skyTop: 0xa4aab1, skyHorizon: 0xcdd1d5, skyBottom: 0x34373b, skyGain: 0.75,
     glowC: 0xc6cbd0, haze: 0.18, disc: 0.0,
     cloudCover: 0.98, cirrusCover: 0.08, cloudTint: 0xdadee2, cloudShadow: 0xa9aeb3,
-    stars: 0.0, wetness: 1.0, envInt: 1.20,
-    fog: 0xafb4b8, fogNear: 42, fogFar: 640,
-    exposure: 1.30, bloomStrength: 0.34, bloomThreshold: 1.05,
-    head: 0.0, dark: 0.22, glow: 1.10, pole: 0.40, atmoHaze: 0.64,
-    gradeLift: [-0.009, -0.006, -0.002], gradeGain: [0.985, 1.0, 1.012], gradeSat: 0.93,
+    stars: 0.0, wetness: 1.0, envInt: 0.55,
+    fog: 0xc6cbcf, fogNear: 42, fogFar: 740,
+    exposure: 1.10, bloomStrength: 0.26, bloomThreshold: 2.0,
+    head: 0.0, dark: 0.22, glow: 1.10, pole: 0.40, atmoHaze: 0.12,
+    gradeLift: [-0.012, -0.010, -0.007], gradeGain: [0.99, 1.0, 1.01], gradeSat: 1.16,
   },
   night: {
     // A floodlit Grand Prix: deep black sky and crisp shadows carved by stadium floodlight pools,
@@ -582,7 +582,8 @@ float atmoVogelShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowInte
   // Four samples may all miss the edge of a thin shadow: filter then as well, or it breaks up into dots
   float avgBlocker = blockerCnt < 0.5 ? sc.z : blockerSum / blockerCnt;
   float dz = max( 0.0, sc.z - avgBlocker );
-  float penumbra = clamp( 0.80 + dz * 82.0 * shadowRadius, 0.80, 3.4 * shadowRadius );
+  // The sun is half a degree wide. A radius above 2 stands for a clouded sky: its shadows run out softly
+  float penumbra = clamp( 0.80 + dz * ( 82.0 * shadowRadius + 2600.0 * max( shadowRadius - 2.0, 0.0 ) ), 0.80, 3.4 * shadowRadius );
   float sum = 0.0;
   for ( int k = 0; k < 8; k++ ) {
     float fk = ( float( k ) + 0.5 ) * 0.125;
@@ -1840,7 +1841,7 @@ export class Lighting {
     sc.updateProjectionMatrix();
     this.sun.shadow.bias = -0.00007;
     this.sun.shadow.normalBias = 0.015;
-    this.sun.shadow.radius = 1.6;
+    this.sun.shadow.radius = this._softness = 1.6;
 
     // Cascade 1 (Amortized Far ±125m): tiny non-zero intensity prevents Three.js culling,
     // while patched lights_fragment_begin zeroes directLight.color at UNROLLED_LOOP_INDEX == 1.
@@ -1960,7 +1961,7 @@ export class Lighting {
       this.domeUniforms.uFastSky.value = (this._externalFastSky || t >= 1) ? 1.0 : 0.0;
     }
     if (this.sun?.shadow) {
-      this.sun.shadow.radius = t >= 2 ? 1.2 : 1.6;
+      this._softness = t >= 2 ? 1.2 : 1.6;
     }
     return t;
   }
@@ -2813,7 +2814,9 @@ export class Lighting {
     this.bloomThreshold = this._f("bloomThreshold");
 
     // Atmosphere: fog + background lock
-    this._cFog.copy(this._mix("fog"));
+    // A closed sky is brighter than any colour written as a hex value can say
+    const lift = 1 + this._some("skyGain");
+    this._cFog.copy(this._mix("fog")).multiplyScalar(lift);
     this.scene.background.copy(this._cFog);
     if (this.scene.fog) {
       this.scene.fog.color.copy(this._cFog);
@@ -2831,11 +2834,13 @@ export class Lighting {
     this.hemi.intensity = fill;
     this.sun.color.copy(this._mix("sunColor"));
     this.sun.intensity = this._f("sunInt");
+    this.sun.shadow.radius = this._softness * (1 + 1.5 * this._some("soft")); // a lamp as wide as the sky throws no edge
     if (this.renderer) this.renderer.toneMappingExposure = this.currentExposure;
     if ("environmentIntensity" in this.scene) this.scene.environmentIntensity = this._f("envInt");
 
     // Sun / moon direction vector
-    const el = this._f("el") * DEG;
+    // Under a closed deck the light comes from above, wherever the sun stands behind it
+    const el = Math.max(this._f("el"), this._some("overhead")) * DEG;
     const azr = az * DEG;
     this._dir.set(
       Math.cos(azr) * Math.cos(el),
@@ -2968,13 +2973,13 @@ export class Lighting {
     this.dome.position.copy(skyOrigin);
     const U = this.domeUniforms;
     U.uSkyOriginXZ.value.set(skyOrigin.x, skyOrigin.z);
-    U.topColor.value.copy(this._mix("skyTop"));
-    U.horizonColor.value.copy(this._mix("skyHorizon"));
+    U.topColor.value.copy(this._mix("skyTop")).multiplyScalar(lift);
+    U.horizonColor.value.copy(this._mix("skyHorizon")).multiplyScalar(lift);
     U.bottomColor.value.copy(this._mix("skyBottom"));
     U.fogColor.value.copy(this._cFog);
     U.glowColor.value.copy(this._mix("glowC"));
-    U.cloudTint.value.copy(this._mix("cloudTint"));
-    U.cloudShadow.value.copy(this._mix("cloudShadow"));
+    U.cloudTint.value.copy(this._mix("cloudTint")).multiplyScalar(lift);
+    U.cloudShadow.value.copy(this._mix("cloudShadow")).multiplyScalar(lift);
     U.glowAmount.value = this._f("haze");
     U.discVis.value = this._f("disc");
     U.cloudCover.value = this._f("cloudCover");
