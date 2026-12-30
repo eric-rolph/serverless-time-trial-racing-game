@@ -7,6 +7,7 @@ import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { buildCar } from "./car.js";
 import { HUB_F, HUB_X } from "./car-size.js";
+import { RivalWheels } from "./rival-wheels.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
@@ -1049,6 +1050,7 @@ export class AIRaceManager {
         mesh.userData.tagSprite = tag;
       }
       this.scene.add(mesh);
+      if (this.scene.isScene) (this._fleetWheels ??= new RivalWheels(this.scene)).add(mesh);
       this._meshPool.set(key, mesh);
     }
   }
