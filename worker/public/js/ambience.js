@@ -2639,6 +2639,19 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         tRailIdx.push(base + c, base + j, base + topStride + c, base + j, base + topStride + j, base + topStride + c);
       }
       tRailIdx.push(base + 4, base + 5, base + 6, base + 4, base + 6, base + 7); // welded shut at the tip
+      // The clamp that holds the top rail on the post: a collar a finger wider than the rail
+      const clamp = tRailPos.length / 3;
+      for (const e of [-1, 1]) for (const [ly, lz] of topLoop) {
+        tRailPos.push(rawPts[k].x + tx * e * 0.05 + nx * lz * 0.041, rawPts[k].y + foot + 0.01 + ly * 0.038, rawPts[k].z + tz * e * 0.05 + nz * lz * 0.041);
+        tRailUv.push(k * 0.37 + e * 0.05, (1 + ly) * 0.5);
+        tRailLocalH.push(foot + 0.01 + ly * 0.038);
+        tRailCrank.push(0, 0, 0);
+      }
+      for (let c = 0; c < topStride; c++) {
+        const j = (c + 1) % topStride;
+        tRailIdx.push(clamp + c, clamp + j, clamp + topStride + c, clamp + j, clamp + topStride + j, clamp + topStride + c);
+      }
+      tRailIdx.push(clamp, clamp + 2, clamp + 1, clamp, clamp + 3, clamp + 2, clamp + 4, clamp + 5, clamp + 6, clamp + 4, clamp + 6, clamp + 7);
     }
 
     // The cable the mesh is clipped to along the tips of the arms: without it the wire would end in the air
@@ -2713,6 +2726,26 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     tRailIdx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
   }
 
+  // The angle iron a raised row of boards stands on, from post to post
+  for (const { line, side, foot, before } of cloth?.shelves ?? []) {
+    let prevRing = -1;
+    for (const { pt, dir } of line) {
+      const base = tRailPos.length / 3;
+      for (const [ly, lz] of topLoop) {
+        const out = (0.5 + 0.5 * lz) * (before + 0.03) * side, h = foot - 0.02 + ly * 0.02;
+        tRailPos.push(pt.x - dir.z * out, pt.y + h, pt.z + dir.x * out);
+        tRailUv.push(0, (1 + ly) * 0.5);
+        tRailLocalH.push(h);
+        tRailCrank.push(0, 0, 0);
+      }
+      if (prevRing >= 0) for (let k = 0; k < topStride; k++) {
+        const j = (k + 1) % topStride;
+        tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+      }
+      prevRing = base;
+    }
+  }
+
   let uprightsMesh = null;
   if (posts.length) {
     uprightsMesh = new THREE.InstancedMesh(postGeometry(0.066, 0.09, 0.022), steel, posts.length);
@@ -2782,6 +2815,8 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
   }
   const clothMesh = cloth?.build({ tear: fenceRipple?.tear, bend: (s) => applyFenceRippleShader(s, fenceRipple, 1.45) }) ?? null;
   if (clothMesh) group.add(cullLongMesh(clothMesh, center, 2));
+  const clothShade = cloth?.shade() ?? null;
+  if (clothShade) group.add(cullLongMesh(clothShade, center, 2));
 
   // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
   // into turf/gravel (end-cap top >= 12cm below ground) at every open start/end.
@@ -5955,8 +5990,13 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           }
         }
         const baseV = fPos.length / 3;
-        let uAcc = 0;
+        let uAcc = 0, long = 0;
         const own = Math.ceil(baseV / 4); // whole pictures: every wall has weather and marks of its own
+        for (let i = 1; i < pts.length; i++) long += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        // No name is cut off at the end of a wall: the belt is whole lengths of 4.2 m, the last one with or without its
+        // white end, pulled a little longer or shorter. A wall too short for the name gets the white length alone
+        const panels = [3, 4].map((k) => k + 4 * Math.max(0, Math.round((long / 1.05 - k) / 4))).sort((a, b) => Math.abs(a * 1.05 - long) - Math.abs(b * 1.05 - long))[0];
+        const named = long > 2.5, span = named ? panels / 4 : 0.24, lead = named ? 0 : 0.755;
         let windSum = 0;
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
@@ -5972,13 +6012,13 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           // The belt hangs from its bolts: its upper edge is never a ruled line
           const hang = 0.03 + 0.018 * (1 + Math.sin(uAcc * 1.9 + own * 2.4)) + 0.008 * Math.sin(uAcc * 5.3 + own);
           const beltTopY = Math.max(pt.topY - hang, fHit ? fHit.point.y + 0.16 : pt.topY - hang);
-          const uCoord = own + uAcc / 4.2;
+          const uCoord = own + lead + (uAcc / long) * span;
           fPos.push(pt.x, beltBotY, pt.z, pt.x, beltTopY, pt.z);
           fUv.push(uCoord, 0.0, uCoord, 1.0);
         }
         const flipWinding = windSum < 0;
         // The name on the belt reads from the road: where the strip runs from right to left, so does its picture
-        if (flipWinding) for (let i = baseV * 2; i < fUv.length; i += 2) fUv[i] = 2 * own + Math.ceil(uAcc / 4.2) - fUv[i];
+        if (flipWinding) for (let i = baseV * 2; i < fUv.length; i += 2) fUv[i] = 2 * (own + lead) + span - fUv[i];
         for (let i = 0; i < pts.length - 1; i++) {
           const b0 = baseV + i * 2;
           const t0 = b0 + 1;

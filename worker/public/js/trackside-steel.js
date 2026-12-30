@@ -100,7 +100,7 @@ export function railMaterial(bend) {
  */
 export function steelMaterial({ color = 0xffffff, vertexColors = false, side = THREE.DoubleSide, bend = null } = {}) {
   const mat = new THREE.MeshStandardMaterial({ color, vertexColors, metalness: 1, roughness: 1, envMapIntensity: 0.7, side });
-  mat.customProgramCacheKey = () => `TracksideSteel_2${bend ? "b" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideSteel_3${bend ? "b" : ""}`;
   mat.onBeforeCompile = (shader) => {
     bend?.(shader);
     shader.uniforms.uZinc = { value: tracksideTexture("zinc") };
@@ -113,6 +113,8 @@ export function steelMaterial({ color = 0xffffff, vertexColors = false, side = T
           vec3 zp = vAtmoWorldPos, zn = abs( normalize( vAtmoWorldNormal ) );
           vec2 zuv = zn.y > 0.7 ? zp.xz : vec2( zn.x > zn.z ? zp.z : zp.x, zp.y );
           vec3 zinc = texture2D( uZinc, zuv * 0.667 ).rgb;
+          // Hot-dip zinc is fine crystals, a thumb across, over broad clouds: seen close the crystals lead, and from afar neither
+          zinc = mix( vec3( 0.39, 0.41, 0.42 ), zinc, 0.6 ) * ( 1.0 + 1.1 * ( texture2D( uZinc, zuv * 5.9 + 0.37 ).g - 0.41 ) );
           float zMix = 1.0;
           #ifdef USE_COLOR_ALPHA
             zMix = step( 0.5, vColor.a ); diffuseColor.a = opacity;
