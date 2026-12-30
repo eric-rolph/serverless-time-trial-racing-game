@@ -1,6 +1,6 @@
 """Make blind pairs from two sound-audition runs and the credited previews.
 
-Usage: python tools/sound-pairs.py <candidate> <baseline> <source tree> <new folder>
+Usage: python tools/sound-pairs.py <candidate> <baseline> <source tree> <new folder> [--onboard]
 Run in the shared queue. Requires ffmpeg, numpy and pyloudnorm. No downloads.
 Keep the key and credit sheet outside the audition folder until scoring.
 """
@@ -16,7 +16,8 @@ import wave
 import numpy as np
 import pyloudnorm
 
-candidate, baseline, sources, dest = map(Path, sys.argv[1:])
+candidate, baseline, sources, dest = map(Path, sys.argv[1:5])
+onboard = sys.argv[5:] == ["--onboard"]
 sheet = Path(__file__).resolve().parents[1] / "docs/SOUND-SOURCES.md"
 credits = sheet.read_text(encoding="utf8")
 masters = dict(re.findall(r"/sounds/(\d+)/\).*?([0-9a-f]{64})", credits))
@@ -44,6 +45,12 @@ selection = [
     ("R6", "crowd", 1.12, 4.42, 400130, 3.01),
     ("R7", "switches", 4.76, .4, 328103, 0),
 ]
+
+
+if onboard:
+    selection = [(name, name, 0, 6) for name in ("barrier", "traffic", "shifts")] + [
+        row for row in selection if row[0] in {"skid", "accel", "load", "R1", "R2"}
+    ]
 
 
 def load(path, offset, seconds):
