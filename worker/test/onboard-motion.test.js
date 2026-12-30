@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heldRim, headLean, headLook, rimDeg, thumbAt, wheelForBend } from "../public/js/onboard-motion.js";
+import { heldRim, headLean, headLook, rimDeg, steadyRim, thumbAt, wheelForBend } from "../public/js/onboard-motion.js";
 import { CockpitFeel } from "../public/js/cockpit-feel.js";
 
 const DEG = 180 / Math.PI;
@@ -25,6 +25,23 @@ describe("head and hands of a real driver", () => {
       before = deg;
     }
     for (const d of ["keyboard", "pad", "touch"]) expect(rimDeg(-0.2, d, 390)).toBe(heldRim(-0.2));
+  });
+
+  it("turn the drawn wheel of a recorded lap without the steps of the recording", () => {
+    // The house driver's lap: a slow turn-in with a saw of 12 degrees every 0.1 s on top
+    const state = [0, 0, 0], raw = (t) => (-40 * Math.min(1, t / 1.2) + ((t * 10) % 1) * 12 - 6) / DEG;
+    let last = 0, swing = 0;
+    for (let k = 1; k <= 144; k++) {
+      const t = k / 48, now = steadyRim(state, raw(t), t), step = now - last;
+      if (t > 1.8) { swing = Math.max(swing, Math.abs(now * DEG + 40)); }
+      expect(Math.abs(step) * 48 * DEG).toBeLessThan(721); // never faster than hands
+      last = now;
+    }
+    expect(swing).toBeLessThan(1.5); // the recording swings by 6 either way
+    // Standing still it stays; after a seek it is on the recording at once
+    expect(steadyRim(state, 0.5, 3)).toBe(last);
+    expect(steadyRim(state, 0.5, 9)).toBe(0.5);
+    expect(steadyRim(state, -0.3, 8)).toBe(-0.3);
   });
 
   it("let the thumbs wander a few millimetres and reach for a button every few seconds", () => {
