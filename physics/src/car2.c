@@ -176,8 +176,11 @@ static const float kDeploy[5] = { 0.50f, 0.75f, 1.00f, 1.20f, 1.40f };
 #endif
 #define CAR2_MASS 800.0f
 #define CAR2_PEDAL_LO 0.85f		 // the map comes in over the last part of the pedal [C]
-#define CAR2_FADE_FULL 0.60f	 // the map is whole above this share of the store [C]
-#define CAR2_FADE_NONE 0.30f	 // and gone at this one: the rest is the button's
+// 0.60 and 0.30 until the map was withheld in corners and the rear brakes
+// harvested more: the store then stood higher and was still falling by 3 to
+// 5 % in the third lap. With these it settles within three laps (§11).
+#define CAR2_FADE_FULL 0.70f	 // the map is whole above this share of the store [C]
+#define CAR2_FADE_NONE 0.40f	 // and gone at this one: the rest is the button's
 #define CAR2_CHARGE_W 120000.0f	 // most the engine gives to the store at part throttle [C]
 #define CAR2_CLIP_W 100000.0f	 // most it gives at full throttle at the end of a straight [C]
 #define CAR2_CLIP_LO 310.0f		 // km/h: where that begins, the end of the map,

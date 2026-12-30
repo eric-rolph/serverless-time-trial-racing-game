@@ -196,7 +196,7 @@ static void test_straight( void )
 	CHECK( fabsf( button.g[3] - kP90[2] ) <= 0.10f, "with the button: within 0.10 g of the 90th percentile at 200 to 225 km/h" );
 	CHECK( above_ok, "with the button and an open wing: not below the 90th percentile from 225 to 325 km/h (0.01 g allowed)" );
 	CHECK( both.peak >= 335.0f && both.peak <= 345.0f, "top speed with the button and an open wing: 335 to 345 km/h" );
-	CHECK( plain.low >= 0.30f, "without the button the map never takes the store below 30 %, on a straight of 40 s" );
+	CHECK( plain.low >= 0.40f, "without the button the map never takes the store below 40 %, on a straight of 40 s" );
 
 	// The same car on a version 2 pad: the button gives what it always gave.
 	pad_load( 0u, 2 );
