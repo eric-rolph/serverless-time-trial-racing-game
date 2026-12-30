@@ -20,6 +20,8 @@ Kernel `226ce214` at `f234d33` (30 December 2026) repairs how gravel and sand tr
 
 Kernel `f7067da4` at `50f27ff` (30 December 2026) adds the car of a version 3 file: heave element, energy rule, brake migration and three more live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §11 and §14, package 2). All of it lies behind feature bit 2; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch (`node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and C4 and C8 with the street venue of the pinned SHA-256 `66a3ed4a…`). C8's rendering question stays open. After the repair of that package the kernel is `24fd6c1e` at `dba994e`: the same eight cases, driven again from scratch, end on the same ticks and hashes.
 
+Kernel `2cf54ccd` at `0e961fe` (30 December 2026) adds the tyre of a version 3 file: friction level, pressure, tread zones and layers, growth and compounds ([DRIVING-NEXT](DRIVING-NEXT.md) §8 and §14, package 3). All of it lies behind feature bit 3; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch, as above. C8's rendering question stays open.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.

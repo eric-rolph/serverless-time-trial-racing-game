@@ -625,6 +625,18 @@ Throwaway code in a copy of the kernel outside the repository, same compiler fla
 - Not measured: the cost in a browser, and of `test_car2` itself (18 s).
 - **After the repair** (kernel `24fd6c1e`, the same tool, PC reserved, best of nine, two passes): version 3 with the map and the car 7.54 and 7.56 dry, 7.78 and 7.79 wet, 7.75 and 7.76 over the kerbs. Against the kernel before the repair on its version 2 lap (7.26, 7.28, 7.38) that is +3.9, +7.0 and +5.0 %; against the kernel of package 1 (7.16, 7.28, 7.34) +5.6, +7.0 and +5.8 %. The budget is +15 %. The repair added a filter, two multiplications and one more table look-up per tick. Old tracks in the new kernel: 7.28, 7.42, 7.43 and 7.29, 7.39, 7.48, which is +0.3, +1.9 and +0.7 % against the kernel before the repair and +1.8, +1.5 and +1.9 % against package 1. Inside 2 % in both passes, and still inside the scatter of the method. `test_car2` now runs for 40 s.
 
+**Package 3, measured on 30 December** with `tools/surface-cost.mjs --tyre2` (the guide's own three laps on the version 3 twin of rot-916939 with map, controls, car and tyre, replayed with `sim_replay`), the PC to itself through the queue, best of nine, **one pass**. Kernel `2cf54ccd` against `24fd6c1e` (package 2). Microseconds per step:
+
+| Lap | Version 3 with map, car and tyre | The stored version 2 lap in this kernel | The same in kernel `24fd6c1e` |
+|---|---|---|---|
+| Dry, guide line | 7.74 | 7.44 | 7.29 |
+| Wet, guide line | 7.96 | 7.51 | 7.45 |
+| Wide line over the kerbs | 7.91 | 7.57 | 7.40 |
+
+- **Map, car and tyre together are 6.2, 6.9 and 7.0 % above the kernel of package 2 on its version 2 lap.** Package 2 measured 3.9, 7.0 and 5.0 % for map and car on another pass, so the tyre costs somewhere between nothing and 2 %: its slow states run once per tick and the old thermal step is skipped in their place. The tyre alone was not separated in one pass. The budget is +15 %.
+- **Old tracks: +2.1, +0.8 and +2.3 % against the kernel of package 2 in this one pass.** Two of the three are above the limit of 2 % by less than the 2 to 4 points by which passes differ here. The code a version 1 or 2 track runs gained a test of one flag in about ten places per wheel and sub-step and a fourth-wheel loop that copies the fixed radius; nothing else. The limit is again neither confirmed nor broken, and this time the single figure leans the wrong way: a second and third pass would be worth their minute.
+- Not measured: a browser; the referee's own replay; `test_tyre2` (about a second) and the stint tool are not part of any budget.
+
 ## 14. Packages, in build order
 
 New code goes into new files. Package 0 puts every call into `vehicle.c`, `road.c` and `sim.c` once.
@@ -787,7 +799,7 @@ After package 0, packages 1, 2 and 3 touch different files and can be built side
 | pressure rise 0.10 to 0.30 bar | after lap 2 (159 s): front +0.12, rear +0.20 bar; settled after twelve laps: +0.16 and +0.26 |
 | quickest pressure inside the range and not at its lower end | **Measured as grip, not as lap time**: the guide drives a fixed speed plan, so its lap time does not follow the grip (77.75 to 77.80 s at every pressure). Mean of thermal grip times pressure term over lap 2, both axles moved together: 0.990 at −6 steps, **0.999 at −4**, 0.997 at −2, 0.993 at 0, 0.989 at +2, 0.980 at +6. Before the under-inflation term −6 steps was the best (1.002) |
 | Practice, 12 laps: temperatures settle within 3 laps | From lap 3 to lap 4 no layer moves by more than 2 °C, from lap 4 on by less than 1 |
-| soft beats medium by 0.4 to 0.8 % on lap 1 | Estimated, not measured: the soft has 1.7 % more grip over lap 1 (warmer in its window and 1.4 % by compound); the guide told that much more grip was 0.92 % quicker with the first figure of 1.020 (80.33 against 81.08 s), which was too much; with 1.014 the same proportion gives about 0.7 %. Not run again with 1.014 |
+| soft beats medium by 0.4 to 0.8 % on lap 1 | 0.69 %, by an indirect measure: the guide drives a fixed speed plan, so it was told the soft's grip. Over lap 1 the soft has 1.7 % more grip than the medium (1.011 against 0.994: 1.4 % by compound, the rest because it is sooner in its window); told 10.58 instead of 10.4 m/s² the guide laps in 80.52 s against 81.08 s. With the plan's 1.020 it was 0.92 % (80.33 s), above the limit, hence 1.014. The hard, with the plan's 0.982, was 1.2 % slower on lap 1; not run again with 0.984 |
 | Referee accepts a version 3 log and still rejects a non-zero reserved byte | The kernel takes the pressure bytes on a track with bit 3, refuses them without it and beyond 6 steps, and still refuses the reserved byte (`test_tyre2.c`, `test_gen3_gate.c`, `lap-controls.test.js`). **Not run:** a whole lap with pressures through `replay.ts` or `validate_pending.mjs` |
 | All balance and limits tests pass on a version 3 twin | **Not run.** Those tools drive version 2 pads. In their place, on the pad of `car2_pad.h` (below) |
 | Old tracks | 21 of 21 stored runs replay to the same states, as version 2 and as version 3 without features; smoke hashes `c5a3a57b65af8dd4` dry and `2e7e76374110a4cf` wet as before; every older native test passes; `test_car2` passes unchanged; the car table is the same but for the kernel's name |
