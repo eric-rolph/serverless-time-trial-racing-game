@@ -112,14 +112,14 @@ export const FRONT_JOINT = 0.140;
 export const STEER_ARM = Object.freeze([0.105, 0.075, 0.097]);
 
 /**
- * One faired link from z = -0.5 to z = 0.5: a drop-shaped section with closed ends.
+ * One faired link from z = -0.5 to z = 0.5: a wing-like section, round ahead and thin behind, with closed ends.
  * Local x points back along the car, so the blunt side is at -x.
  */
 export function buildLinkGeometry(chord, thick, segs = 16) {
   const pos = [], uvs = [], idx = [], ring = [];
   for (let k = 0; k <= segs; k++) {
     const w = (k / segs) * Math.PI * 2, c = Math.cos(w);
-    ring.push([-c * chord * 0.5, Math.sin(w) * thick * 0.5 * (0.80 + 0.30 * c)]);
+    ring.push([-c * chord * 0.5, Math.sin(w) * thick * 0.5 * (0.66 + 0.44 * c)]);
   }
   for (const z of [-0.5, 0.5]) ring.forEach(([x, y], k) => { pos.push(x, y, z); uvs.push(k / segs, z + 0.5); });
   const cols = segs + 1;
@@ -257,7 +257,7 @@ export function buildWheelFace(half, isRear, far, spoke) {
   const spokes = [];
   for (let k = 0; k < 10; k++) {
     const a = (k / 10) * Math.PI * 2;
-    spokes.push(spoke(new THREE.Vector3(hub - 0.0080, 0, 0.0440), new THREE.Vector3(half - 0.0225, 0, 0.1495), 0.0092, 0.0068, 0.0150, 0.0120, 1).rotateX(a));
+    spokes.push(spoke(new THREE.Vector3(hub - 0.0080, 0, 0.0440), new THREE.Vector3(half - 0.0225, 0, 0.1495), 0.0130, 0.0082, 0.0160, 0.0120, 1).rotateX(a));
   }
   // The spokes at speed: a disc through their outer faces, cut out of the middle of the picture of a whole wheel.
   const rings = [[hub + 0.0040, 0.054], [hub + (half - hub) * 0.32, 0.084], [half - 0.0150, 0.1475]], around = far ? 32 : 48;

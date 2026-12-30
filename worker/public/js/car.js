@@ -7733,25 +7733,26 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       [ 0.268, 0.545, -0.340],
       [ 0.264, 0.478, -0.386],
     ];
-    // [rxLead, rxTrail, ryTop, ryBot, gurneyLip] — sleek ~76 mm wide × 34 mm flattened NACA carbon aero fairing!
+    // [rxLead, rxTrail, ryTop, ryBot, gurneyLip]: a 50 mm tube in a short fairing, about 70 mm by 48 mm. Seen from the side it has the
+    // depth of the real part; a flatter section reads as a strap.
     const heroHaloProfiles = [
-      [0.023, 0.034, 0.0170, 0.0145, 0.000],
-      [0.025, 0.039, 0.0180, 0.0155, 0.000],
-      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
-      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
-      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
-      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
-      [0.027, 0.040, 0.0185, 0.0160, 0.000],
-      [0.028, 0.038, 0.0190, 0.0170, 0.000],
-      [0.029, 0.039, 0.0195, 0.0180, 0.000],
-      [0.028, 0.038, 0.0190, 0.0170, 0.000],
-      [0.027, 0.040, 0.0185, 0.0160, 0.000],
-      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
-      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
-      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
-      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
-      [0.025, 0.039, 0.0180, 0.0155, 0.000],
-      [0.023, 0.034, 0.0170, 0.0145, 0.000],
+      [0.025, 0.030, 0.0230, 0.0225, 0.0000],
+      [0.027, 0.035, 0.0240, 0.0235, 0.0000],
+      [0.029, 0.040, 0.0245, 0.0235, 0.0024],
+      [0.030, 0.042, 0.0245, 0.0235, 0.0042],
+      [0.031, 0.043, 0.0245, 0.0235, 0.0045],
+      [0.030, 0.040, 0.0245, 0.0235, 0.0015],
+      [0.029, 0.036, 0.0245, 0.0240, 0.0000],
+      [0.030, 0.034, 0.0250, 0.0250, 0.0000],
+      [0.031, 0.035, 0.0255, 0.0260, 0.0000],
+      [0.030, 0.034, 0.0250, 0.0250, 0.0000],
+      [0.029, 0.036, 0.0245, 0.0240, 0.0000],
+      [0.030, 0.040, 0.0245, 0.0235, 0.0015],
+      [0.031, 0.043, 0.0245, 0.0235, 0.0045],
+      [0.030, 0.042, 0.0245, 0.0235, 0.0042],
+      [0.029, 0.040, 0.0245, 0.0235, 0.0024],
+      [0.027, 0.035, 0.0240, 0.0235, 0.0000],
+      [0.025, 0.030, 0.0230, 0.0225, 0.0000],
     ];
     const heroBowBuilt = buildHaloAirfoilBow(
       heroHaloPts,
@@ -7799,21 +7800,21 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (!translucent) {
       add(
         buildLoftedSurface([
-          { z: 0.638, cx: 0, cy: 0.703, rx: 0.013, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
-          { z: 0.618, cx: 0, cy: 0.700, rx: 0.012, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
-          { z: 0.607, cx: 0, cy: 0.699, rx: 0.008, ryTop: 0.006, ryBot: 0.007, nTop: 2.4, nBot: 2.4 },
+          { z: 0.638, cx: 0, cy: 0.696, rx: 0.013, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.618, cx: 0, cy: 0.693, rx: 0.012, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.607, cx: 0, cy: 0.692, rx: 0.008, ryTop: 0.006, ryBot: 0.007, nTop: 2.4, nBot: 2.4 },
         ], 14, true),
         haloCarbonMat,
       );
       add(
         new THREE.CylinderGeometry(0.0062, 0.0070, 0.008, 16).rotateX(Math.PI / 2),
         titaniumMat,
-        0, 0.699, 0.607,
+        0, 0.692, 0.607,
       );
       add(
         new THREE.CylinderGeometry(0.0044, 0.0044, 0.004, 16).rotateX(Math.PI / 2),
         mirrorGlass,
-        0, 0.699, 0.603,
+        0, 0.692, 0.603,
       );
 
       // The feet of the two rear legs: a flared carbon foot on the shoulder, a titanium collar round the leg, four bolts
@@ -12980,8 +12981,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     // Every link has closed ends and its blunt side to the front; the ends lie inside the body and inside the drums.
     const linkSegs = isRival || translucent ? 10 : 16;
-    const wishboneGeo = buildLinkGeometry(0.076, 0.023, linkSegs);
-    const pushrodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+    const wishboneGeo = buildLinkGeometry(0.092, 0.020, linkSegs);
+    const pushrodGeo = buildLinkGeometry(0.066, 0.016, linkSegs);
 
     // One material on both plain and instanced meshes makes the renderer look its program up
     // again at every change, so the links wear their own copy. Rivals bake their links instead.
@@ -13016,7 +13017,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       tieRods = pair(4);
       toeLinks = pair(6);
     } else {
-      const tieRodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+      const tieRodGeo = buildLinkGeometry(0.066, 0.016, linkSegs);
       tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
       toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
     }
