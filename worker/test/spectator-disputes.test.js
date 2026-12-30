@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { handPoints, skinHand } from "../../tools/cup-contact.mjs";
+import { HANDS } from "../public/js/crew-figures.js";
 import { readPeople } from "../public/js/people-near.js";
 import { afterEach, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
@@ -163,9 +164,33 @@ describe("spectator disputes", () => {
   });
 });
 
-describe("a shared napkin", () => {
+describe("spectator hand contact", () => {
   const bytes = gunzipSync(readFileSync(new URL("../public/models/people.bin", import.meta.url)));
   const mesh = readPeople(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length));
+
+  it.each([0, 1, 3, 4, 5, 6])("folds the tips back as the guards meet on adult body %i", body => {
+    const { a, b, r, run } = fixture().start();
+    a.skinBody = b.skinBody = body;
+    run(() => r.touch);
+    expect(r.touch).toBeGreaterThan(0);
+    const forearm = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    for (const [actor, right] of [[a, false], [b, true]]) {
+      const hand = handPoints(mesh, body, right);
+      const tip = Math.min(...hand.pts.map(p => p.y)) + 0.012;
+      const tipsAt = angle => {
+        let sum = 0, count = 0;
+        skinHand(hand, { forearm, elbow: 0, base: [0, 0, 0], curl: Math.sin(angle) }, (_, y, z, bind) => {
+          if (bind.y < tip) { sum += y; ++count; }
+        });
+        return sum / count;
+      };
+      const closed = tipsAt((right ? actor.rightHand : actor.leftHand)[2]);
+      // A grip leaves space for a prop. A fist folds the tips back past
+      // the first knuckle without reaching through the wrist at 241 mm.
+      expect(closed - tipsAt(HANDS.GRIP[2])).toBeGreaterThan(0.06);
+      expect(closed).toBeLessThan(-0.241);
+    }
+  });
 
   // Measure the closest skinned finger against the actual oriented box,
   // independently of the knuckle used to solve the arm.

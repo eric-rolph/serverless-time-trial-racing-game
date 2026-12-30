@@ -396,6 +396,16 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       float c = sqrt(max(0.0, 1.0 - s * s));
       mat2 flex = mat2(c, -s, s, c);
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
+      // A closed fist bends again beyond the knuckle. Leave the palm,
+      // cups and handoffs on the ordinary grip curve.
+      if (nFrom == 1 && nCurl > 0.88 && all(equal(nWrist, vec2(0.0)))) {
+        vec2 joint = knuckle - vec2(0.010 * side, 0.058);
+        float bend = side * 1.50 * smoothstep(0.88, 0.975, nCurl) * smoothstep(-0.014, 0.023, joint.y - l.y);
+        float sn = sin(bend), cs = cos(bend);
+        mat2 distal = mat2(cs, -sn, sn, cs);
+        l.xy = joint + distal * (l.xy - joint);
+        ln.xy = distal * ln.xy;
+      }
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
     }
