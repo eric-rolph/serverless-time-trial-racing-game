@@ -546,7 +546,12 @@ function releaseEventVoice(bus, source, envelope, extraNode = null) {
   }
 }
 
-function shapedOsc(ctx, bus, type, startHz, endHz, t, level, duration, attack = 0.002, destOverride = null) {
+function shapedFmOsc(ctx, bus, dest, type, startHz, endHz, modRatio, modIndexHz, modDur, t, level, duration, attack = 0.0015) {
+  shapedOsc(ctx, bus, type, finite(startHz, 310), endHz, t, level, finite(duration, .12),
+    finite(attack, .0015), dest, finite(modRatio, 2.73), modIndexHz, modDur);
+}
+
+function shapedOsc(ctx, bus, type, startHz, endHz, t, level, duration, attack = 0.002, dest = null, modRatio = null, modIndexHz, modDur) {
   const peak = clamp(finite(level, 0), 0, 1.5);
   if (!(peak > 0.0002)) return;
   const start = Math.max(0, finite(t, ctx.currentTime));
@@ -555,53 +560,29 @@ function shapedOsc(ctx, bus, type, startHz, endHz, t, level, duration, attack = 
   const nyq = nyquistCap(ctx);
   const f0 = clamp(finite(startHz, 120), 20, nyq);
   const f1 = clamp(finite(endHz, f0), 20, nyq);
-  const osc = ctx.createOscillator();
-  osc.type = type;
-  setParamAt(osc.frequency, f0, start, 20, nyq);
-  if (Math.abs(f1 - f0) > 0.5) rampExp(osc.frequency, f1, start + dur, 20, nyq);
-  const env = gain(ctx);
-  setParamAt(env.gain, 0, start, 0, 2);
-  rampLin(env.gain, peak, start + atk, 0.0002, 2);
-  rampExp(env.gain, 0.0001, start + dur, 0.0001, 2);
-  osc.connect(env).connect(destOverride || bus.dest);
-  bus.count++;
-  osc.start(start);
-  osc.stop(start + dur + 0.004);
-  osc.onended = () => releaseEventVoice(bus, osc, env);
-}
-
-function shapedFmOsc(ctx, bus, dest, type, startHz, endHz, modRatio, modIndexHz, modDur, t, level, duration, attack = 0.0015) {
-  const peak = clamp(finite(level, 0), 0, 1.5);
-  if (!(peak > 0.0002)) return;
-  const start = Math.max(0, finite(t, ctx.currentTime));
-  const dur = clamp(finite(duration, 0.12), 0.012, 1.2);
-  const atk = Math.min(clamp(finite(attack, 0.0015), 0.001, 0.02), dur * 0.35);
-  const nyq = nyquistCap(ctx);
-  const f0 = clamp(finite(startHz, 310), 20, nyq);
-  const f1 = clamp(finite(endHz, f0), 20, nyq);
   const carrier = ctx.createOscillator();
   carrier.type = type;
   setParamAt(carrier.frequency, f0, start, 20, nyq);
   if (Math.abs(f1 - f0) > 0.5) rampExp(carrier.frequency, f1, start + dur, 20, nyq);
-
-  // Brief inharmonic FM modulator bursts jagged sheet-metal sidebands on attack
-  const mDur = clamp(finite(modDur, 0.045), 0.015, Math.min(0.12, dur));
-  const mHz = clamp(f0 * finite(modRatio, 2.73), 30, nyq);
-  const mIdx = clamp(finite(modIndexHz, f0 * 2.4), 10, Math.max(10, nyq * 0.35));
-  const mod = ctx.createOscillator();
-  mod.type = "sine";
-  setParamAt(mod.frequency, mHz, start, 20, nyq);
-  const fmGain = gain(ctx);
-  setParamAt(fmGain.gain, mIdx, start, 0.1, nyq * 0.4);
-  rampExp(fmGain.gain, 0.5, start + mDur, 0.1, nyq * 0.4);
-  mod.connect(fmGain).connect(carrier.frequency);
-  mod.start(start);
-  mod.stop(start + mDur + 0.004);
-  mod.onended = () => {
-    mod.disconnect();
-    fmGain.disconnect();
-  };
-
+  if (modRatio != null) {
+    // Brief inharmonic FM modulator bursts jagged sheet-metal sidebands on attack
+    const mDur = clamp(finite(modDur, 0.045), 0.015, Math.min(0.12, dur));
+    const mHz = clamp(f0 * modRatio, 30, nyq);
+    const mIdx = clamp(finite(modIndexHz, f0 * 2.4), 10, Math.max(10, nyq * 0.35));
+    const mod = ctx.createOscillator();
+    mod.type = "sine";
+    setParamAt(mod.frequency, mHz, start, 20, nyq);
+    const fmGain = gain(ctx);
+    setParamAt(fmGain.gain, mIdx, start, 0.1, nyq * 0.4);
+    rampExp(fmGain.gain, 0.5, start + mDur, 0.1, nyq * 0.4);
+    mod.connect(fmGain).connect(carrier.frequency);
+    mod.start(start);
+    mod.stop(start + mDur + 0.004);
+    mod.onended = () => {
+      mod.disconnect();
+      fmGain.disconnect();
+    };
+  }
   const env = gain(ctx);
   setParamAt(env.gain, 0, start, 0, 2);
   rampLin(env.gain, peak, start + atk, 0.0002, 2);
@@ -613,7 +594,7 @@ function shapedFmOsc(ctx, bus, dest, type, startHz, endHz, modRatio, modIndexHz,
   carrier.onended = () => releaseEventVoice(bus, carrier, env);
 }
 
-function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.002, destOverride = null, holdFrac = 0, holdLvl = 0.62) {
+function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.002, destOverride = null, holdFrac = 0, holdLvl = 0.62, flutter = false) {
   const peak = clamp(finite(level, 0), 0, 1.5);
   if (!(peak > 0.0002)) return;
   const start = Math.max(0, finite(t, ctx.currentTime));
@@ -626,7 +607,12 @@ function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack
   const env = gain(ctx);
   setParamAt(env.gain, 0, start, 0, 2);
   rampLin(env.gain, peak, start + atk, 0.0002, 2);
-  if (holdFrac > 0.02 && dur > 0.025) {
+  if (flutter) {
+    rampLin(env.gain, peak * 0.42, start + dur * 0.28, 0.0002, 2);
+    rampLin(env.gain, peak * 0.86, start + dur * 0.46, 0.0002, 2);
+    rampLin(env.gain, peak * 0.34, start + dur * 0.68, 0.0002, 2);
+    rampLin(env.gain, peak * 0.56, start + dur * 0.80, 0.0002, 2);
+  } else if (holdFrac > 0.02 && dur > 0.025) {
     const holdT = Math.min(start + dur * 0.75, Math.max(start + atk + 0.002, start + dur * clamp(holdFrac, 0.05, 0.55)));
     rampLin(env.gain, peak * clamp(holdLvl, 0.15, 0.95), holdT, 0.0002, 2);
   }
@@ -640,29 +626,9 @@ function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack
 }
 
 function shapedFlutterNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack = 0.035) {
-  const peak = clamp(finite(level, 0), 0, 1.5);
-  if (!(peak > 0.0002)) return;
-  const start = Math.max(0, finite(t, ctx.currentTime));
-  const dur = clamp(finite(duration, 0.5), 0.12, 1.5);
-  const atk = Math.min(clamp(finite(attack, 0.035), 0.002, 0.10), dur * 0.25);
-  const src = ctx.createBufferSource();
-  src.buffer = buffer;
-  src.loop = true;
-  const bp = filter(ctx, "bandpass", hz, q);
-  const env = gain(ctx);
-  setParamAt(env.gain, 0, start, 0, 2);
-  rampLin(env.gain, peak, start + atk, 0.0002, 2);
-  rampLin(env.gain, peak * 0.42, start + dur * 0.28, 0.0002, 2);
-  rampLin(env.gain, peak * 0.86, start + dur * 0.46, 0.0002, 2);
-  rampLin(env.gain, peak * 0.34, start + dur * 0.68, 0.0002, 2);
-  rampLin(env.gain, peak * 0.56, start + dur * 0.80, 0.0002, 2);
-  rampExp(env.gain, 0.0001, start + dur, 0.0001, 2);
-  src.connect(bp).connect(env).connect(bus.dest);
-  bus.count++;
-  const safeOff = ((finite(offset, 0) % 1.8) + 1.8) % 1.8;
-  src.start(start, safeOff);
-  src.stop(start + dur + 0.004);
-  src.onended = () => releaseEventVoice(bus, src, env, bp);
+  const dur = clamp(finite(duration, .5), .12, 1.5);
+  const atk = Math.min(clamp(finite(attack, .035), .002, .10), dur * .25);
+  shapedNoise(ctx, buffer, bus, hz, q, t, level, dur, offset, atk, null, 0, 0, true);
 }
 
 export class EngineAudio {
@@ -3929,7 +3895,11 @@ export class EngineAudio {
       const rub = isPanelRub(hit);
       if (!rub) this.detail?.field.impact(severity, 1, pan, speed, mix, power);
       this.playCarContact(severity * mix * power, speed, pan, rub);
-    } else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix, true, power);
+    } else {
+      const object = car ? "car" : tag || null;
+      if (power === 1) this.impact(severity, hit.material, speed, pan, object, mix);
+      else this.impact(severity, hit.material, speed, pan, object, mix * power, true, power);
+    }
   }
 
   /**
@@ -3937,7 +3907,7 @@ export class EngineAudio {
    * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC. `tag` names the struck object
    * ("coach", "tent", "stand" ...) where the material alone would say too little.
    */
-  impact(severity, material = 2, speed = 15, pan = 0, tag = null, mix = 1, own = true, power = 1) {
+  impact(severity, material = 2, speed = 15, pan = 0, tag = null, dry = 1, own = true, power = 1) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0)) return;
     this.trackBranch?.wake(this.ctx.currentTime, 2);
@@ -3950,11 +3920,10 @@ export class EngineAudio {
     const struct = crashStruct(tag, mat);
     // A distant camera attenuates the sound without changing the
     // recording blend or the load on the car.
-    const dry = mix * power;
     this.events.object(struct, tag, sev, pan, null, false, dry);
     // A loaded contact bank replaces most of the synthetic hit. The
     // load through the player's driveline still follows the full impulse.
-    if (own) this.detail?.field.impact(sev, mat, pan, finite(speed,15), mix, power);
+    if (own) this.detail?.field.impact(sev, mat, pan, finite(speed,15), power ? dry / power : dry, power);
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
