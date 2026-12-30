@@ -365,8 +365,15 @@ describe("RaceEffects puffs", () => {
       }));
       const car = new THREE.Group();
       car.position.set(0, road + 0.33, 0);
-      step(20, 1 / 60, { state: { tick: 10, speed: 30, linVel: [0, 0, 30], wheels }, carGroup: car, brake: wet ? 0 : 1, wetness: wet });
-      const puffs = fx._smokePool.filter((p) => p.alive);
+      for (let k = 0; k < 20; k++) {
+        if (wet) { car.position.z += 0.5; for (const w of wheels) w.pos[2] += 0.5; } // the water is laid over the way the car comes
+        step(1, 1 / 60, { state: { tick: 10, speed: 30, linVel: [0, 0, 30], wheels }, carGroup: car, brake: wet ? 0 : 1, wetness: wet });
+      }
+      // Spray has its own puffs (wake-spray.js): aKind.x is the height of the road under each
+      const water = fx.spray.mesh.geometry.attributes, wetPuffs = [];
+      for (let i = 0; i < water.aBorn.count; i++) if (water.aBorn.getW(i) >= -2) wetPuffs.push({ r: 1, g: 1, b: 1, groundY: water.aKind.getX(i) });
+      const puffs = wet ? wetPuffs : fx._smokePool.filter((p) => p.alive);
+      if (!wet) expect(wetPuffs).toEqual([]);
       expect(puffs.length).toBeGreaterThan(dusty ? 20 : 40);
       expect(puffs.filter(dust).length > 0, `slip ${slipRatio}`).toBe(dusty); // a disc that stands still grinds nothing off its pads
       for (const p of puffs) expect(Math.abs(p.groundY - road)).toBeLessThan(0.05);
@@ -383,6 +390,31 @@ describe("RaceEffects held still", () => {
     const wheels = Array.from({ length: 4 }, () => ({ pos: null, compression: 0.05, slipAngle: 0, slipRatio: 0 }));
     step(5, 1 / 60, { state: { tick: 10, speed: 40, linVel: [0, 0, 40], wheels }, wetness: 1, frozen: true, worldDtSec: 1 / 60 });
     expect(fx._smokePool.some((p) => p.alive)).toBe(false);
+    expect(fx.spray.mesh.visible).toBe(false);
+  });
+});
+
+describe("RaceEffects.updateRivals", () => {
+  const lockup = [{ id: "a", pos: [0, 0.3, 0], yaw: 0, v: 40, gear: 6, lockupIntensity: 1, lockupSide: 1 }];
+  const smokeFrom = (away, fov) => {
+    const { fx, step } = rig(), camera = new THREE.PerspectiveCamera(fov, 16 / 9, 0.1, 2000);
+    camera.position.set(0, 3, away);
+    step(1, 1 / 60, { camera });
+    for (let i = 0; i < 20; i++) fx.updateRivals(1 / 60, lockup, 0, 1, camera.position);
+    return alive(fx._smokePool);
+  };
+  it("asks how large a car is in the picture, not how far away it stands", () => {
+    expect(smokeFrom(300, 60)).toBe(0);
+    expect(smokeFrom(300, 8)).toBeGreaterThan(5);
+    expect(smokeFrom(40, 60)).toBeGreaterThan(5);
+  });
+
+  it("gives every rival its water by its model, as far off as it may be", () => {
+    const { fx, step, scene } = rig();
+    const cars = [20, 350, 900].map((z) => { const c = new THREE.Group(); c.userData.isAICar = true; c.position.set(8, 0.3, z); scene.add(c); return c; });
+    for (let k = 0; k < 30; k++) { for (const c of cars) c.position.z += 1; step(1, 1 / 60, { wetness: 1, state: { tick: 1, speed: 0, linVel: [0, 0, 0], wheels: Array.from({ length: 4 }, () => ({ pos: [0, 0.33, -60], compression: 0, slipAngle: 0, slipRatio: 0 })) } }); }
+    const at = fx.spray.mesh.geometry.attributes.aBorn, near = (z) => Array.from({ length: at.count }, (_, i) => i).filter((i) => at.getW(i) > -10 && Math.abs(at.getZ(i) - z) < 90).length;
+    for (const z of [20, 350, 900]) expect(near(z), `${z} m`).toBeGreaterThan(50);
   });
 });
 

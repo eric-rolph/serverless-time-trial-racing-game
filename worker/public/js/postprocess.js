@@ -2845,6 +2845,10 @@ export class PostProcessPipeline {
         this._fsMesh.material = material;
         r.compile(this._fsScene, this._fsCam);
       }
+      // The spray in its own pass: without the lights of the scene three.js takes that for another program
+      const spray = this.scene?.userData?.wakeSpray;
+      r.setRenderTarget(this._sceneRT);
+      if (spray) r.compile(spray, this.camera);
     } finally {
       this._fsMesh.material = worn;
       r.setRenderTarget(was);

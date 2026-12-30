@@ -1896,7 +1896,7 @@ if (apexEffWet > .01) {
   // with matched skyFallback exposure to eliminate crest transition seams.
   vec3 skyEnvSpec = rawSkySpec / (vec3(1.0) + rawSkySpec * 0.18);
   vec3 skyFallback = baseDiff * (0.42 - 0.20 * apexPuddle) + min(skyEnvSpec, vec3(3.2)) * (0.84 + 0.10 * apexPuddle);
-  vec3 planarMirror = (planarCol / (vec3(1.0) + planarCol * 0.16)) * 0.88;
+  vec3 planarMirror = (planarCol / (vec3(1.0) + planarCol * 0.16)) * mix(0.70, 0.88, apexPuddle);
   planarMirror = max(planarMirror, skyEnvSpec * 0.12);
   vec3 envChoice = mix(skyFallback, min(planarMirror, vec3(3.2)), planarCov);
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles

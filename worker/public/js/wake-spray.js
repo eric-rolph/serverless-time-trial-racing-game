@@ -7,6 +7,7 @@ import { WORLD_ATMO } from "./lighting.js";
 
 /** Only the pass in postprocess.js looks at this layer. */
 export const SPRAY_LAYER = 27;
+const REFLECT_CAR_LAYER = 28; // the wet road and the mirrors of the car show it too
 export const MAX_SPRAY = 6144;
 const PER_METRE = 4; // puffs a car lays down
 const SLOWEST = 7; // m/s: below it the tyres only push the water aside
@@ -117,7 +118,10 @@ void main() {
   }
   a = min(a, 0.92);
   if (a < 0.002) discard;
-  gl_FragColor = vec4(vColor.rgb * (0.94 + 0.12 * noise.b) * a, a);
+  gl_FragColor = vec4(vColor.rgb * (0.94 + 0.12 * noise.b), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  gl_FragColor = vec4(gl_FragColor.rgb * a, a);
 }`;
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
@@ -148,7 +152,7 @@ export class WakeSpray {
         ...Object.fromEntries(["uSkyHorizonColor", "uSkyTopColor", "uFogColor", "uSunDir", "uSunDisc", "uSunGlowColor", "uHeadlightPos",
           "uHeadlightDir", "uHeadlightInt", "uNearestPolePos", "uNearestPoleColor", "uNearestPoleInt"].map((name) => [name, WORLD_ATMO[name]])),
       },
-      vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false, toneMapped: false,
+      vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
@@ -158,6 +162,7 @@ export class WakeSpray {
     this.mesh.visible = false;
     this.mesh.renderOrder = 7;
     this.mesh.layers.enable(SPRAY_LAYER);
+    this.mesh.layers.enable(REFLECT_CAR_LAYER);
     scene.add(this.mesh);
     scene.userData.wakeSpray = this.mesh;
     this.reset();
