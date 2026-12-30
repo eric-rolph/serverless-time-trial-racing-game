@@ -405,11 +405,17 @@ export class CloudLayer {
 
   /** Once a frame. light: { cover, ice, disc, sun (Vector3 toward it), seed }; at: the camera; home: middle of the circuit. */
   update(t, light, at, home = null) {
-    const key = `${light.cover.toFixed(2)} ${light.sun.x.toFixed(2)} ${light.sun.y.toFixed(2)} ${light.sun.z.toFixed(2)}`, U = this.uniforms;
+    const tower = light.tower ?? 0;
+    const key = `${light.cover.toFixed(2)} ${light.sun.x.toFixed(2)} ${light.sun.y.toFixed(2)} ${light.sun.z.toFixed(2)} ${tower.toFixed(2)}`, U = this.uniforms;
     const fresh = key !== this.key, L = this.layer, move = U.uShotMove.value;
     if (fresh) {
-      const big = !this.key || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 || this.sun.dot(light.sun) < 0.995;
+      const big = !this.key || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 || this.sun.dot(light.sun) < 0.995 || Math.abs(tower - (this.tower ?? 0)) > 0.1;
       this.layer.splice(0, 7, ...layerFor(light.cover));
+      if (light.cover < 0.16) L[0] *= light.cover / 0.16; // a clear sky: the few clouds of the thinnest layer, fewer still
+      // Towering cloud: fewer and larger cells that stand much higher over the same base
+      L[2] *= 1 + 1.5 * tower;
+      L[3] = Math.round(L[3] * (1 - 0.3 * tower));
+      this.tower = tower;
       this.cover = light.cover;
       this.sun.copy(light.sun);
       if (big) this._sunnySide(light.seed ?? 1, home, t);

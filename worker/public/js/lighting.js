@@ -5,88 +5,15 @@ import * as THREE from "../vendor/three.module.js";
 import { AIR, AIR_GLSL, CLOUD_VIEW, CloudLayer, patchFogChunk, setAir } from "./nature-sky.js";
 import { LOW_PICTURES } from "./loader.js";
 import { batchPanelShadows } from "./panel-shadows.js";
+import { PRESETS, lightningAt } from "./weather-state.js";
 
 const smoothstep = (u) => u * u * (3 - 2 * u);
 const DEG = Math.PI / 180;
 patchFogChunk();
 
-// Per-condition physical lighting, atmosphere, cloud & HDR post-process targets.
-const COND = {
-  golden: {
-    el: 14.5, az: 18, sunColor: 0xffc380, sunInt: 5.05,
-    hemiSky: 0xbccce0, hemiGround: 0x4e453c, hemiInt: 0.72,
-    skyTop: 0x174a80, skyHorizon: 0xffc27c, skyBottom: 0x46403e,
-    glowC: 0xffca86, haze: .78, disc: 1.0,
-    cloudCover: .43, cirrusCover: .67, cloudTint: 0xffcf9c, cloudShadow: 0x5d6470,
-    stars: 0.0, wetness: 0.0, envInt: .96,
-    fog: 0xdfb28a, fogNear: 145, fogFar: 1320,
-    exposure: 1.05, bloomStrength: .34, bloomThreshold: 1.12,
-    head: 0.0, dark: 0.0, glow: 0.68, pole: 0.0, atmoHaze: 0.36,
-    gradeLift: [0, 0, 0], gradeGain: [1.055, 1.005, 0.945], gradeSat: 1.06,
-  },
-  midday: {
-    el: 48, az: 61, sunColor: 0xfff4dc, sunInt: 4.55,
-    hemiSky: 0xcfddf2, hemiGround: 0x5a5248, hemiInt: 1.05,
-    skyTop: 0x074896, skyHorizon: 0xadd4ff, skyBottom: 0x3d3f44,
-    glowC: 0xfff8ec, haze: 0.34, disc: 1.0,
-    cloudCover: .41, cirrusCover: .45, cloudTint: 0xffffff, cloudShadow: 0x7b8ea8,
-    stars: 0.0, wetness: 0.0, envInt: .88,
-    fog: 0x9ebfd8, fogNear: 120, fogFar: 1180,
-    exposure: .94, bloomStrength: .24, bloomThreshold: 1.22,
-    head: 0.0, dark: 0.0, glow: 0.22, pole: 0.0, atmoHaze: 0.0,
-    gradeLift: [0, 0, 0], gradeGain: [1.01, 1.005, 0.995], gradeSat: 1.10,
-  },
-  hazy: {
-    el: 26.0, az: 34, sunColor: 0xffe4b8, sunInt: 4.10,
-    hemiSky: 0xdcdfe8, hemiGround: 0x4e4942, hemiInt: 0.94,
-    skyTop: 0x456b96, skyHorizon: 0xecdcc6, skyBottom: 0x5c574f,
-    glowC: 0xffe2ad, haze: 1.48, disc: 0.86,
-    cloudCover: 0.49, cirrusCover: 0.80, cloudTint: 0xfff1dd, cloudShadow: 0x868c9a,
-    stars: 0.0, wetness: 0.0, envInt: 0.94,
-    fog: 0xe2d4be, fogNear: 56, fogFar: 620,
-    exposure: 1.03, bloomStrength: 0.44, bloomThreshold: 1.00,
-    head: 0.0, dark: 0.0, glow: 0.45, pole: 0.0, atmoHaze: 1.0,
-    gradeLift: [0.006, 0.004, 0.002], gradeGain: [1.045, 1.015, 0.955], gradeSat: 0.97,
-  },
-  overcast: { // a grey day is still a day: the whole sky is the lamp, nearly white and about ten times as bright as the road
-    el: 50, az: 68, overhead: 80, sunColor: 0xe9ecef, sunInt: 2.3, soft: 1,
-    hemiSky: 0xd3d8dc, hemiGround: 0x55524c, hemiInt: 1.55,
-    skyTop: 0xaeb7c1, skyHorizon: 0xd9dde1, skyBottom: 0x3a3c3f, skyGain: 1.0,
-    glowC: 0xc8d0da, haze: 0.14, disc: 0.0,
-    cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xe6eaee, cloudShadow: 0x8d98a4,
-    stars: 0.0, wetness: 0.0, envInt: 0.46,
-    fog: 0xd2d7db, fogNear: 88, fogFar: 1000,
-    exposure: 1.08, bloomStrength: 0.22, bloomThreshold: 2.2,
-    head: 0.0, dark: 0.10, glow: 0.52, pole: 0.0, atmoHaze: 0.06,
-    gradeLift: [-0.006, -0.006, -0.005], gradeGain: [1.0, 1.0, 1.0], gradeSat: 1.28,
-  },
-  wet: { // the cloud is one bright white-grey lamp from edge to edge, and the distance goes under in it
-    el: 52, az: 68, overhead: 80, sunColor: 0xe6e9ec, sunInt: 1.5, soft: 1,
-    hemiSky: 0xcfd3d7, hemiGround: 0x44423e, hemiInt: 1.3,
-    skyTop: 0xb2b8be, skyHorizon: 0xd0d4d8, skyBottom: 0x34373b, skyGain: 0.75,
-    glowC: 0xc6cbd0, haze: 0.18, disc: 0.0,
-    cloudCover: 0.98, cirrusCover: 0.08, cloudTint: 0xdadee2, cloudShadow: 0xa9aeb3,
-    stars: 0.0, wetness: 1.0, envInt: 0.55,
-    fog: 0xc8cbcd, fogNear: 42, fogFar: 900,
-    exposure: 1.10, bloomStrength: 0.26, bloomThreshold: 2.0,
-    head: 0.0, dark: 0.22, glow: 1.10, pole: 0.40, atmoHaze: 0.12,
-    gradeLift: [-0.012, -0.010, -0.007], gradeGain: [0.99, 1.0, 1.01], gradeSat: 1.24,
-  },
-  night: {
-    // A floodlit Grand Prix: deep black sky and crisp shadows carved by stadium floodlight pools,
-    // volumetric mist haze around the masts, and crisp dual-filter bloom on emissives.
-    el: 47, az: 245, sunColor: 0x9eb8df, sunInt: 0.16,
-    hemiSky: 0x1b2230, hemiGround: 0x07090d, hemiInt: 0.24,
-    skyTop: 0x040507, skyHorizon: 0x101319, skyBottom: 0x080a0e,
-    glowC: 0x4c6082, haze: 0.34, disc: 0.0,
-    cloudCover: 0.16, cirrusCover: 0.18, cloudTint: 0x0b0e14, cloudShadow: 0x04060a,
-    stars: 1.0, wetness: 0.0, envInt: 0.44,
-    fog: 0x0e1218, fogNear: 46, fogFar: 460,
-    exposure: 0.64, bloomStrength: 0.78, bloomThreshold: 0.86,
-    head: 0.0, dark: 1.0, glow: 3.25, pole: 1.0, atmoHaze: 0.56,
-    gradeLift: [-0.011, -0.007, -0.002], gradeGain: [1.045, 1.005, 0.965], gradeSat: 1.12,
-  },
-};
+// Per-condition physical lighting, atmosphere, cloud & HDR post-process targets: the tuned rows of weather-state.js,
+// the circuit's own light and the look of the session's weather beside them.
+const COND = { ...PRESETS };
 
 const AUTO = [
   [0.0, "night", -90],
@@ -110,6 +37,9 @@ const LABELS = {
 };
 // The circuit's own light (track-moods.js) is one more preset once setMood() has been called
 const MOOD = "today", MOOD_AT = ORDER.push(MOOD) - 1;
+// And so is the weather of weather-state.js once setWeather() has been called. Its light may change while it is shown
+const WEATHER = "weather", WEATHER_ENV = 5000;
+ORDER.push(WEATHER);
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
 const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 0.48;
@@ -1070,9 +1000,10 @@ void main() {
     }
 
     // Crisp HDR Moon disc & lunar aureole at night
+    // Only in the night proper: at dusk the light still comes from where the sun went down, and no moon stands there
     float moonMask = 1.0 - smoothstep(0.00007,0.00011,sunAngular);
     float moonHalo = (exp(-sunAngular * 220.0) * 0.65 + exp(-sunAngular * 24.0) * 0.14) * (1.0 - 0.94 * poleVis);
-    skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * starVis * skyFade);
+    skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * starVis * smoothstep(0.75, 0.95, starVis) * skyFade);
   }
 
   #ifdef BAKE_ENV
@@ -1789,6 +1720,14 @@ export class Lighting {
     this.darkness = 0; // 0 by day .. 1 at night
     this.mood = null;
     delete COND[MOOD];
+    delete COND[WEATHER];
+    this.weather = null;
+    this._weatherStamp = 0;
+    this.rain = 0; // 0 none .. 1 cloudburst: how hard it falls, where `wetness` says that the road is wet
+    this.rainSun = 0;
+    this.wind = { x: 0, z: 0 }; // m/s over the ground
+    this.flash = 0; // lightning, 0..1
+    this._bolt = {};
     this.conditionKey = "golden"; // the preset, also while the circuit's own light is shown
     this.currentExposure = COND.golden.exposure;
     this.bloomStrength = COND.golden.bloomStrength;
@@ -2724,6 +2663,19 @@ export class Lighting {
     if (this._activeEnvId === MOOD_AT) this._activeEnvId = -1;
   }
 
+  /**
+   * The look of the session's weather (lookOf() of weather-state.js) becomes the light "weather"; show it with
+   * override = "weather". Call it again whenever the weather has moved on: the reflections are baked again.
+   * Nothing takes it away.
+   */
+  setWeather(look, name = "") {
+    this.weather = look;
+    if (!look) { delete COND[WEATHER]; return; }
+    COND[WEATHER] = look;
+    LABELS[WEATHER] = name.toLowerCase();
+    this._weatherStamp++;
+  }
+
   /** L key: one light after the other, the local clock and the circuit's own among them. */
   cycle() {
     do this.override = ORDER[(ORDER.indexOf(this.override) + 1) % ORDER.length];
@@ -2789,6 +2741,11 @@ export class Lighting {
       envId = ORDER.indexOf(this.override);
       isAuto = false;
       domKey = this.mood && this.override === MOOD ? this.mood.base : this.override;
+      if (this.override === WEATHER) { // one map that follows the weather, as the local clock has one
+        envId = WEATHER_ENV + this._weatherStamp;
+        isAuto = true;
+        domKey = A.stars > 0.5 ? "night" : A.wetness > 0.5 ? "wet" : A.cloudCover > 0.8 ? "overcast" : A.atmoHaze > 0.7 ? "hazy" : A.el < 20 ? "golden" : "midday";
+      }
     } else {
       const h = this.hour();
       A = B = COND.night;
@@ -2816,6 +2773,12 @@ export class Lighting {
 
     this.conditionKey = domKey;
     this.wetness = this._f("wetness");
+    this.rain = this._some("rain");
+    this.rainSun = this._some("rainSun");
+    this.wind.x = this._some("windX");
+    this.wind.z = this._some("windZ");
+    const bolts = this._some("lightning");
+    this.flash = bolts > 0 ? lightningAt(bolts, t, this._skyLight.seed, this._bolt).flash : 0;
     this.currentExposure = this._f("exposure");
     this.bloomStrength = this._f("bloomStrength");
     this.bloomThreshold = this._f("bloomThreshold");
@@ -2838,7 +2801,7 @@ export class Lighting {
     this.hemi.groundColor.r += bounce;
     this.hemi.groundColor.g += bounce * 0.86;
     this.hemi.groundColor.b += bounce * 0.68;
-    this.hemi.intensity = fill;
+    this.hemi.intensity = fill + 2.6 * this.flash; // lightning lights the whole deck from inside
     this.sun.color.copy(this._mix("sunColor"));
     this.sun.intensity = this._f("sunInt");
     this.sun.shadow.radius = this._softness * (1 + 1.5 * this._some("soft")); // a lamp as wide as the sky throws no edge
@@ -2987,6 +2950,11 @@ export class Lighting {
     U.glowColor.value.copy(this._mix("glowC"));
     U.cloudTint.value.copy(this._mix("cloudTint")).multiplyScalar(lift);
     U.cloudShadow.value.copy(this._mix("cloudShadow")).multiplyScalar(lift);
+    if (this.flash > 0) {
+      U.cloudTint.value.addScalar(1.5 * this.flash);
+      U.cloudShadow.value.addScalar(0.7 * this.flash);
+      U.horizonColor.value.addScalar(0.35 * this.flash);
+    }
     U.glowAmount.value = this._f("haze");
     U.discVis.value = this._f("disc");
     U.cloudCover.value = this._f("cloudCover");
@@ -3006,6 +2974,7 @@ export class Lighting {
     const night = U.starVis.value, sky = this._skyLight;
     sky.cover = U.cloudCover.value;
     sky.ice = U.cirrusCover.value;
+    sky.tower = this._some("tower");
     sky.sun = this._dir;
     U.uSkyEyeY.value = skyOrigin.y - (this._groundY ?? 0);
     setAir({ far: this._f("fogFar"), haze: hazeBoostVal, disc, night, cover: sky.cover, wet: this.wetness, fog: this._cFog, top: U.topColor.value });
