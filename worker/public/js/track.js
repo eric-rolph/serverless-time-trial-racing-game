@@ -2191,11 +2191,13 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const prevMirrorTex = mirror.value;
     const prevMirrorStr = strength.value;
     const prevFastShadow = WORLD_ATMO?.uFastShadow ? WORLD_ATMO.uFastShadow.value : 0.0;
+    const prevLampAim = WORLD_ATMO?.uLampAim ? WORLD_ATMO.uLampAim.value : 0.0;
     try {
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.autoClear = true;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = 1.0;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = 0.0; // the blurred mirror does not show where a lamp stands: the plain light is cheaper
       scene?.userData?.setFastSky?.(true);
       mirror.value = dummyMirror;
       strength.value = 0;
@@ -2206,6 +2208,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       renderer.render(scene, eye);
     } finally {
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = prevFastShadow;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = prevLampAim;
       mirror.value = prevMirrorTex || target.texture;
       strength.value = prevMirrorStr;
       if (ribbonMesh) ribbonMesh.visible = ribbonVis;
