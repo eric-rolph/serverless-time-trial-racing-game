@@ -103,6 +103,20 @@ describe("picture chain", () => {
     expect(low.up).toBeLessThan(0.3);
   });
 
+  it("lets the lamp masts throw shadows by day, but never the shadow of a lamp in its own light", () => {
+    const scene = new THREE.Scene(), car = new THREE.Group(), mast = new THREE.Mesh(new THREE.BoxGeometry(1, 16, 1)), stand = mast.clone();
+    scene.fog = new THREE.Fog(0xffffff, 10, 100);
+    mast.name = "Circuit floodlight masts";
+    mast.castShadow = stand.castShadow = true;
+    scene.add(car, mast, stand);
+    const lighting = new Lighting(scene, car, [], null, {}, { updateSurface() {} });
+    for (const [key, casts] of [["night", false], ["golden", true], ["night", false], ["overcast", true]]) {
+      lighting.override = key; lighting.update(1);
+      expect(mast.castShadow, key).toBe(casts);
+      expect(stand.castShadow, key).toBe(true);
+    }
+  });
+
   it("gives a long television lens a shallow focus, a wide one hardly any", () => {
     const long = tvBlur(8, 60), wide = tvBlur(40, 15);
     expect(long).toBeGreaterThan(3);

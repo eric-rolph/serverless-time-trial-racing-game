@@ -887,7 +887,7 @@ describe("circuit lighting", () => {
     lighting.override = "night";
     lighting.update(2);
     expect(cones.visible).toBe(true);
-    expect(cones.material.opacity).toBeCloseTo(0.055);
+    expect(cones.material.opacity).toBeCloseTo(0.02, 3); // clear air shows next to no beam
 
     // PaintProbe keeps liveFiltered allocated in-place across parked->driving & envId changes
     const paint = new THREE.MeshPhysicalMaterial({ clearcoat: 1 });

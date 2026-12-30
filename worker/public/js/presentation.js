@@ -1229,8 +1229,8 @@ function getContactPatchAssets() {
     shadow(0, -0.18, 1.14, 2.26, 0.58, 0.44);
     // Tight core Venturi floor & monocoque keel occlusion
     shadow(0, -0.12, 0.80, 1.86, 0.78, 0.60);
-    // Swept front wing & endplate drop shadow
-    shadow(0, 2.02, 1.04, 0.30, 0.62, 0.48);
+    // Swept front wing & endplate drop shadow, as far ahead as the wing itself
+    shadow(0, HUB_F + 0.92, 1.04, 0.30, 0.62, 0.48);
     // Rear diffuser exit occlusion
     shadow(0, HUB_R - 0.22, 0.78, 0.48, 0.62, 0.50);
     // Tight dark 4-tire ground contact footprints
@@ -1249,16 +1249,56 @@ function getContactPatchAssets() {
   return { tex: _sharedContactTex, geo: _sharedContactGeo };
 }
 
+// The large parts of the car as plain boxes over the road: |x| from and to, y from and to, z from and to
+const CAR_BOXES = [
+  [HUB_X - 0.15, HUB_X + 0.15, 0, 0.66, HUB_F - 0.2, HUB_F + 0.2], [HUB_X - 0.15, HUB_X + 0.15, 0.14, 0.52, HUB_F - 0.32, HUB_F + 0.32],
+  [HUB_X - 0.18, HUB_X + 0.15, 0, 0.66, HUB_R - 0.2, HUB_R + 0.2], [HUB_X - 0.18, HUB_X + 0.15, 0.14, 0.52, HUB_R - 0.32, HUB_R + 0.32],
+  [0, 0.76, 0.07, 0.15, HUB_R - 0.1, 0.95], [0, 0.82, 0.12, 0.6, -0.75, 0.8], // floor, sidepods
+  [0, 0.38, 0.1, 0.8, HUB_R, 1.0], [0, 0.18, 0.16, 0.5, 1.0, HUB_F + 1.24], // tub and engine cover, nose
+  [0, 0.9, 0.14, 0.24, HUB_F + 0.62, HUB_F + 1.2], [0, 0.57, 0.78, 0.94, HUB_R - 0.7, HUB_R - 0.25], // wings
+];
+export const SKY_SHEET = [3.84, 7.2]; // metres, across and along
+let _skyShadeTex = null;
+/** Share of the sky that the car hides from each place on the road round it, counted once along 80 ways up into the sky. */
+export function carSkyShade() {
+  if (_skyShadeTex) return _skyShadeTex;
+  const W = 40, H = 72, RAYS = 80, data = new Uint8Array(W * H), up = [];
+  for (let k = 0; k < RAYS; k++) { // more of them near the zenith: from there the road takes most of its light
+    const r = Math.sqrt((k + 0.5) / RAYS), a = k * 2.399963;
+    up.push([r * Math.cos(a) || 1e-6, Math.sqrt(1 - r * r), r * Math.sin(a) || 1e-6]);
+  }
+  const hits = (x, z, ray, box) => {
+    const a = (box[0] - x) / ray[0], b = (box[1] - x) / ray[0], c = (box[4] - z) / ray[2], d = (box[5] - z) / ray[2];
+    return Math.max(Math.min(a, b), Math.min(c, d), box[2] / ray[1]) < Math.min(Math.max(a, b), Math.max(c, d), box[3] / ray[1]);
+  };
+  const boxes = CAR_BOXES.flatMap(([a, b, ...yz]) => a > 0 ? [[a, b, ...yz], [-b, -a, ...yz]] : [[-b, b, ...yz]]);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W / 2; i++) {
+    const x = ((i + 0.5) / W - 0.5) * SKY_SHEET[0], z = ((j + 0.5) / H - 0.5) * SKY_SHEET[1];
+    let hidden = 0;
+    for (let k = 0; k < RAYS; k++) for (let n = 0; n < boxes.length; n++) if (hits(x, z, up[k], boxes[n])) { hidden++; break; }
+    // Nothing left at the rim of the sheet, or it shows as a plate
+    const rim = Math.min(1, (SKY_SHEET[0] / 2 - Math.abs(x)) / 0.5) * Math.min(1, (SKY_SHEET[1] / 2 - Math.abs(z)) / 0.6);
+    data[j * W + i] = data[j * W + W - 1 - i] = Math.round(255 * hidden / RAYS * rim);
+  }
+  _skyShadeTex = new THREE.DataTexture(data, W, H, THREE.RedFormat);
+  _skyShadeTex.minFilter = _skyShadeTex.magFilter = THREE.LinearFilter;
+  _skyShadeTex.unpackAlignment = 1;
+  _skyShadeTex.needsUpdate = true;
+  return _skyShadeTex;
+}
+
 /**
  * Reusable sculpted multi-lobe contact shadow factory (shared texture/geometry, zero per-frame allocs).
  * Works for both the hero car (4-wheel array) and pooled AI rivals (pose object `{ pos, yaw, quat, lift, visible }`).
  * Excluded from PaintProbe (layer 0 only) and planar wet road reflections; smoothly attenuates with
  * wet puddle mirror brightness (`1.0 - wetness * 0.55`) and airborne lift.
  * At night the same sheet grows and also takes the soft shadows that the car throws away from the nearest floodlights.
+ * Under a closed sky it grows too, and the road loses the light of that part of the sky which the car hides from it.
+ * ground(x, z, station): height of the road as it is drawn; stationAt(x, z): the place along the circuit, for the player's car.
  */
-export function createContactPatch(scene, ground = null) {
+export function createContactPatch(scene, ground = null, stationAt = null) {
   const { tex, geo } = getContactPatchAssets();
-  const patchWetUniform = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) };
+  const patchWetUniform = { value: 0 }, skyShade = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) };
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
@@ -1268,9 +1308,11 @@ export function createContactPatch(scene, ground = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v1";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v3";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
+    shader.uniforms.uPatchSky = skyShade;
+    shader.uniforms.uSkyShade = { value: carSkyShade() };
     shader.uniforms.uLampShadow = lampShadows;
     shader.uniforms.uPatchWide = wide;
     shader.vertexShader = shader.vertexShader
@@ -1280,6 +1322,8 @@ export function createContactPatch(scene, ground = null) {
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
 uniform float uPatchWet;
+uniform float uPatchSky;
+uniform sampler2D uSkyShade;
 uniform vec4 uLampShadow[3];
 uniform vec2 uPatchWide;
 varying vec2 vPatchXZ;`)
@@ -1299,9 +1343,11 @@ float lampShade(vec4 s) {
         if (pWet > 0.001) {
           float pRear = 1.0 - smoothstep(-2.45, -1.05, vPatchXZ.y);
           float pSide = smoothstep(0.62, 1.46, abs(vPatchXZ.x));
-          diffuseColor.a *= (1.0 - pWet * clamp(0.58 * pRear + 0.18 * pSide * pRear, 0.0, 0.74));
+          diffuseColor.a *= (1.0 - pWet * clamp(0.30 * pRear + 0.18 * pSide * pRear, 0.0, 0.48));
         }
-        if (uPatchWide.x > 1.0) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2])));`,
+        // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
+        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
+        if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2])));`,
       );
   };
   const mesh = new THREE.Mesh(geo, mat);
@@ -1319,7 +1365,8 @@ float lampShade(vec4 s) {
   const euler = new THREE.Euler(0, 0, 0, "YXZ"), lamps = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()], turn = new THREE.Quaternion(), run = new THREE.Vector3();
   const lampsOn = () => {
     const at = mesh.position, night = (WORLD_ATMO?.uNightLampStrength?.value ?? 0) > 0.01 && mesh.visible;
-    wide.value.set(night ? 2.1 : 1, night ? 1.66 : 1);
+    const sky = skyShade.value = night ? 0 : (1 - (WORLD_ATMO?.uSunDisc?.value ?? 1)) * (1 - (WORLD_ATMO?.uNightDarken?.value ?? 0));
+    wide.value.set(night ? 2.1 : 1 + (SKY_SHEET[0] / 3.2 - 1) * sky, night ? 1.66 : 1 + (SKY_SHEET[1] * 96 / 512 - 1) * sky);
     if (!night) return;
     lampsNear(at.x, at.y, at.z, lamps);
     turn.copy(mesh.quaternion).conjugate();
@@ -1335,9 +1382,10 @@ float lampShade(vec4 s) {
       ? Math.max(0, Math.min(1, wetness))
       : Math.max(0, Math.min(1, WORLD_ATMO?.uWetness?.value ?? 0));
     patchWetUniform.value = wet;
-    const wetAtten = Math.max(0.22, 1.0 - wet * 0.55);
+    const wetAtten = 1.0 - wet * 0.25; // no sky light reaches the road below the car, wet or dry
 
-    // Subtle golden-hour sun-angle directional contact shadow shift (±0.14 m away from WORLD_ATMO.uSunDir)
+    // Subtle golden-hour sun-angle directional contact shadow shift (±0.05 m away from WORLD_ATMO.uSunDir):
+    // more of it lay beside the tyres as a black stain, also where the car stands in the shade of a wood
     let sunOx = 0;
     let sunOz = 0;
     const sunDir = WORLD_ATMO?.uSunDir?.value;
@@ -1346,7 +1394,7 @@ float lampShade(vec4 s) {
       const sunAmt = Math.min(1, sunDisc) * (1.0 - THREE.MathUtils.smoothstep(sunDir.y, 0.14, 0.78));
       const hLen = Math.hypot(sunDir.x, sunDir.z);
       if (hLen > 1e-4 && sunAmt > 0.001) {
-        const shift = Math.min(0.14, 0.14 * sunAmt * (1.0 - wet * 0.55));
+        const shift = 0.05 * sunAmt * (1.0 - wet * 0.55);
         sunOx = -(sunDir.x / hLen) * shift;
         sunOz = -(sunDir.z / hLen) * shift;
       }
@@ -1366,6 +1414,17 @@ float lampShade(vec4 s) {
       mesh.quaternion.setFromRotationMatrix(basis.makeBasis(x, y, z));
       mesh.position.copy(fl.position).add(fr.position).add(rl.position).add(rr.position)
         .multiplyScalar(.25).addScaledVector(y, (onGrid ? -.314 : -.308) - airborne);
+      // The kernel rolls on a coarser road than the one drawn, and a loaded tyre gives way: the sheet would lie up to
+      // 3 cm under the asphalt. It follows the drawn road at the wheels, but never bridges a step.
+      if (ground && airborne === 0) {
+        const station = stationAt?.(mesh.position.x, mesh.position.z);
+        const up = w => {
+          const below = w.position.y - .308 * y.y, road = ground(w.position.x, w.position.z, station) + .012 - below;
+          return road > 0 && road < .08 ? road : 0;
+        };
+        const a = up(fl), b = up(fr), c = up(rl), d = up(rr);
+        mesh.position.y += Math.max((a + b + c + d) / 4, Math.max(a, b, c, d) - .004);
+      }
       if (sunOx !== 0 || sunOz !== 0) {
         // Project sun offset onto local road plane (x, z) so contact shadow hugs slopes/banking cleanly
         const localSunX = sunOx * x.x + sunOz * x.z;
@@ -1455,6 +1514,6 @@ float lampShade(vec4 s) {
 
 // High-resolution sculpted multi-lobe contact patch anchors the Venturi floor,
 // four tires, front wing endplates and rear diffuser under all lighting conditions.
-export function contactPatch(scene) {
-  return createContactPatch(scene);
+export function contactPatch(scene, ground, stationAt) {
+  return createContactPatch(scene, ground, stationAt);
 }
