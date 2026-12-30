@@ -62,8 +62,8 @@ export class EngineVoice {
     this.rate = rate; this.seed = seed >>> 0;
     this.crankDeg=0; this.phase=0; this.cycles=0;
     this.nextFire=FIRE.slice(); this.strokes=0; this.lit=0;
-    this.jitter = new Float64Array(6); this.hit = new Float64Array(6); this.hitFast = new Float64Array(6); this.rock = 0; this.pop = 0;
-    this.kd = new Float64Array(6).fill(0.9); this.ka = new Float64Array(6).fill(0.5);
+    this.hit = new Float64Array(6); this.hitFast = new Float64Array(6); this.rock = 0; this.pop = 0;
+    this.kd = new Float64Array(6).fill(0.9); this.ka = .5;
     // The return path dilates with the pitch of a slow replay. Reserve
     // its full cold-gas round trip once, outside the audio callback.
     const tube=metres=>new Tube(rate,2*metres/(COLD_GAS_MPS*PITCH_MIN));
@@ -79,9 +79,9 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0; this.lastOpen = 0;
-    this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.turboPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0, 0, 0]; this.gain = 0.2; this.dullness = 0; this.pre = 0;
-    this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.t2 = coef(0.0012, rate); this.kHp = coef(1 / (TAU * 32), rate);
+    this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
+    this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
+    this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
     this.hold = { header: new Float64Array(6), collector: new Float64Array(2), tail: 40, cyc: 40 };
   }
@@ -105,8 +105,8 @@ export class EngineVoice {
     // Pulses get shorter as the engine turns faster: they last a certain part of a turn
     for (let k = 0; k < 6; k++) {
       this.kd[k] = Math.exp(-(720 * cyc) / (14 + 12 * (1 - open) + 3 * STRONG[(k + 2) % 6]) / r);
-      this.ka[k] = Math.exp(-1 / ((0.00013 - 0.00007 * open) * r));
     }
+    this.ka = Math.exp(-1 / ((0.00013 - 0.00007 * open) * r));
   }
 
   /**
@@ -216,15 +216,25 @@ export class EngineVoice {
             }
             if (lit) this.lit++;
           }
+          // During the dog change the cylinders are pumping, then
+          // charge recovers over a few cycles. Taller pairs need less
+          // time to take up the same load. Work in firing events so
+          // the recovery follows both shaft speed and replay pitch.
+          if (this.shiftCut > 0) this.charge = .48;
+          else if (this.charge < 1) {
+            this.charge += (1-this.charge)*(.036+.013*gear);
+            if (this.charge > .999) this.charge=1;
+            s *= 1 - open*(1-this.charge);
+          }
           s *= STRONG[k]; this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
-          this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka[k], late);
+          this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka, late);
           // The reaction at the mounts changes direction with the bank.
           // Keep the strength of the actual firing, including torque cuts.
           this.rock += (k & 1) ? -s : s;
-          this.jitter[k] = ((LATE + 1.4 * (1 - open) + 1.2 * idle) / 720) * this.noise() * (this.even ? 0.3 : 1);
-          this.nextFire[k]=Math.round(due-FIRE[k])+1+FIRE[k]+this.jitter[k];
+          const jitter = ((LATE + 1.4 * (1 - open) + 1.2 * idle) / 720) * this.noise() * (this.even ? 0.3 : 1);
+          this.nextFire[k]=Math.round(due-FIRE[k])+1+FIRE[k]+jitter;
         }
-        this.hit[k] *= this.kd[k]; this.hitFast[k] *= this.ka[k];
+        this.hit[k] *= this.kd[k]; this.hitFast[k] *= this.ka;
         const flow = this.hit[k] - this.hitFast[k]; gas += flow;
         const wave = this.headers[k].step(flow, h.header[k], -0.46, 0.62);
         if (k & 1) sum1 += wave; else sum0 += wave;
@@ -254,6 +264,10 @@ export class EngineVoice {
       out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .22*open*(a-b));
       if (release > .15 || this.lash > .01)
         out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
+      // When the pedal closes the intake fader goes dry. The
+      // turning crank still shakes the case behind the driver's seat.
+      // Let the shaft reaction reach the pipe through the hot lift.
+      out += this.rock * release * rev * (.32 + 1.24*this.recentLoad);
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short
@@ -268,11 +282,11 @@ export class EngineVoice {
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
       const admission = (this.shiftCut > 0 ? .22 : 1) * (.1 + .9*open + (.36*this.recentLoad + .29*high)*rev*release);
-      const breath = admission * suck;
+      const breath = admission * suck * this.charge;
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let
       // the throat respond to the uneven inlet pressure, even at speed.
-      const knockLoad = this.rock * (.21*idle + .39*open);
+      const knockLoad = this.rock * (.15*idle + .39*open);
       const draw = breath * (.65 + .1*wB) + admission * (.43*(a-b) + .19*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + 1.05*push) + .69*this.airRush.step(draw * (.5 + .8*open));
@@ -287,7 +301,7 @@ export class EngineVoice {
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
-      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.22 * idle);
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.15 * idle);
       const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
       const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);

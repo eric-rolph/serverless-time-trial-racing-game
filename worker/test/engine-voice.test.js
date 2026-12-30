@@ -114,6 +114,21 @@ describe("the engine as it is heard", () => {
     }
   });
 
+  it("recharges over firing events after a cut, faster in the taller pair", () => {
+    const recover = gear => {
+      const engine = new EngineVoice(SR);
+      const pedal = {rpm:6200, load:.95, gear};
+      run(.05, () => ({...pedal,upshift:1}), {engine});
+      expect(engine.charge).toBeLessThan(.6);
+      run(.04, () => pedal, {engine});
+      const partial = engine.charge;
+      run(.4, () => pedal, {engine});
+      expect(engine.charge).toBeGreaterThan(.99);
+      return partial;
+    };
+    expect(recover(5)).toBeGreaterThan(recover(2));
+  });
+
   it("does not hiss like a radio while it idles or rolls", () => {
     // The valves once were bursts of plain noise: at idle the small parts were only 6 dB below the tailpipe, all of it hiss.
     for (const at of [{ rpm: 900, load: 0, gear: 0, speed: 0 }, { rpm: 5000, load: 0, gear: 5, speed: 50 }]) {
