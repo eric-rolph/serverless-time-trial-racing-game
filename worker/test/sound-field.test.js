@@ -100,3 +100,18 @@ it("ties a staggered audience response to a local event, yields to hush and clea
   f.clear(3);
   expect(group.every(x=>x.src.stop.mock.calls.length===1)).toBe(true);
 });
+
+it("uses only one already decoded source under sustained audio load",()=>{
+  const {a,f}=rig();
+  a.quality=2;
+  a.revTarget=9310;
+  f.motor(1,.8,1,true,false,1);
+  expect(f.loops.size).toBe(0);
+  f.buffers.contact={};
+  f.motor(2,.8,1,true,false,1);
+  expect([...f.loops.keys()]).toEqual(["power"]);
+  f.motor(3,0,1,true,false,1);
+  f.clear(3);
+  expect(f.loops.size).toBe(0);
+  expect(f.hits.size).toBe(0);
+});

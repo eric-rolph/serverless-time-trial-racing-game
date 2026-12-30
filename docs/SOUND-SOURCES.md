@@ -27,3 +27,12 @@ Run `python tools/sound-field.py <source directory>` with these files saved as t
 | [applauses.wav](https://freesound.org/people/schafferdavid/sounds/198320/) by schafferdavid | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | [MP3](https://cdn.freesound.org/previews/198/198320_98337-hq.mp3) `78ad85171df4046164143771c8a0dc56fcfcb8dc65f6f21a7486768437a226fb` | stands.mp3 · claps .14–6.59 |
 
 The V6 hillclimb car is a load and tone reference. Its RPM and induction system were not measured. The tyre takes feature passenger cars and a trailer. Grass uses high-passed bicycle tyre texture. Road strips, closed-window asphalt, urban wet passes and window rain are proxies. The crowd uses short nonverbal reactions from stadium and outdoor gatherings. The collision edit uses performed metal foley. None of these establishes calibrated cockpit SPL, speed or race kerb dimensions.
+
+## Comparison material kept outside the game
+
+| Recording and author | Licence | Preview and SHA-256 | Use on 2026-12-30 |
+| --- | --- | --- | --- |
+| [Formula F1 Racing.wav](https://freesound.org/people/monkeyman535/sounds/400130/) by monkeyman535 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [MP3](https://cdn.freesound.org/previews/400/400130_4524389-hq.mp3) `34fbcca296f895ee50eb165f950a1fe8c2e11347c410050566e61f469d1c9cff` | Montreal pass, 3.01–7.43 s. Cut, resampled and level matched for blind R6 only. No audio derived from it in the game or public listening pack. |
+| [Formula 1 Whoosh Zip Flyby 4](https://freesound.org/people/Geoff-Bremner-Audio/sounds/745817/) by Geoff Bremner | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) | Streamed preview only, no retained file | Listening only for the difference between approach and departure. No samples, processing assets or test excerpts. |
+
+The gearbox contact is a Mini Cooper S recording. The vent is a turbo release on a passing car. The power and rasp edits come from the same hillclimb take. The latter reduces narrow peaks in the frequency domain before the live engine sets pitch. Grip, stereo placement, rev timing and replay speed still come from the game.

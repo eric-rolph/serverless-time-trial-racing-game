@@ -205,7 +205,7 @@ export class Detail {
         w.road.ridges(a.ctx, blocks && b.level ? b.hz * rate : 0, b.level * mix * (m === "grassGrid" ? .69 : b.stepMm / 6), t);
     }
     if (b.level && m === "metal" && w.last !== m) {
-      if (c<2) this.field.hit("rattle",t,.53*mix,rate*(1+c*.058),x.side,a.channels.road);
+      if (c<2 && this.field.buffers.ground) this.field.hit("rattle",t,.53*mix,rate*(1+c*.058),x.side,a.channels.road);
       // One leading lip per contact. A plate is smooth between the edges.
       const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
       a.knock(244, impact * 1.48, .074, side);
@@ -245,6 +245,12 @@ export class Detail {
       const u = w.seed / 4294967296;
       const gain = .46 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
+      // Larger stones bounce off the floor once more after the wheel
+      // reaches tarmac. Offset the two sides and leave gaps in the shower.
+      if (u > .68 && c>=2) {
+        a.knock(187+89*u, gain*.63, .048, dest);
+        a.burst(710+420*u, gain*1.25, .021, 3, (.036+.041*u)/rate, dest);
+      }
       a.burst(1620 + 3050*u, gain, .012 + .009*u, 2.3, 0, dest);
       a.burst(408 + 414*u, gain*.8, .037, 2, .004, dest);
       w.next = t + (.036 + .115*u) / ((.4 + w.carried) * rate);
@@ -278,8 +284,8 @@ export class Detail {
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
+    this.field.motor(t,load,rate,cockpit,tv,balance);
     if (!light) {
-      this.field.motor(t,load,rate,cockpit,tv,balance);
       this.field.crowd(t,this.sky,cockpit,tv);
     }
     const rpmRate = (.61 + .75*motor) * rate;
@@ -338,6 +344,13 @@ export class Detail {
         // Rubber sticks and releases at the footprint. Torn tread interrupts
         // that band in uneven groups as it rotates back onto the ground.
         const chip = unit(x.graining), hot = unit(x.blistering);
+        // Use the audio clock for the high-speed rotating scabs. A frame
+        // envelope alone can miss nearly a whole rotation on slower PCs.
+        const damage = Math.max(hot,chip*.62,unit(x.wear)*.48);
+        if (damage || w.tyre.ridge) {
+          const hz = damage && scuff ? speed*rate/(.33*2*Math.PI) : 0;
+          w.tyre.ridges(a.ctx,hz,damage*scuff*(.153+.15*hot),t);
+        }
         const lift = .5 + .5*Math.cos(w.phase + .81*c);
         patch.level *= 1 + chip * (.23 + .46*Math.sin(2*w.phase)) + hot * (2.3*lift**6 - .3) + x.spin * (.39*Math.sin(.74*w.phase)+.21*lift);
         target(w.tyre.bands[1].q, .84 + chip*2.3 + patch.tear*5.8, t);
@@ -357,7 +370,7 @@ export class Detail {
       }
       w.tyre?.play(patch, t, (1-.5*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
-    if (!light) this.field.finish(t);
+    this.field.finish(t);
   }
 }
 
@@ -444,10 +457,10 @@ class Sky {
     this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);
     this.layer(4, 665, 5550, mix * spray * .10, input.draftPan || 0, t);
     if (rain && cabin && t >= this.dropAt) {
-      const h = (.5 + .5*Math.sin(++this.count*141.871));
+      const h = .5 + .5*Math.sin(++this.count*141.871 + 3*Math.cos(this.count*3.27));
       // Hollow halo impacts above the sharper independent helmet drops.
-      a.burst(910 + 640*h, mix * (.19 + .18*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
-      if (h < .67) a.burst(2700 + 1400*h, mix*.115, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
+      a.burst(910 + 640*h, mix * (.275 + .12*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
+      if (h < .67) a.burst(2700 + 1400*h, mix*.16, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
       this.dropAt = t + (.033 + .12*h*h) / ((.11 + rain*1.85) * rate);
     }
     if ((spray || s.water*pace) && !tv && t >= this.floorAt) {

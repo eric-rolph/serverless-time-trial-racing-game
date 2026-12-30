@@ -8,7 +8,7 @@ const files = {
   stands:"/sound-controls/stands.mp3", storm:"/sound-controls/storm.mp3"
 };
 function set(p,value,t,time) {
-  if (p._field === value) return;
+  if (p._field === value || (value !== 0 && Math.abs(p._field-value) < Math.abs(value)*.003)) return;
   p.setTargetAtTime(value,t,time);
   p._field = value;
 }
@@ -16,12 +16,12 @@ function set(p,value,t,time) {
 // Materials map to different physical contributors. Keep joint spacing in
 // the contact model: the strip recording supplies chassis chatter only.
 const paths = {
-  freshAsphalt:["road",.061,.96], metal:["road",.11,1.43],
+  freshAsphalt:["road",.096,.96], metal:["road",.11,1.43],
   oldAsphalt:["road",.15,1.08], coarseAsphalt:["road",.25,1.34],
   concrete:["road",.19,.82], polishedAsphalt:["road",.044,.71],
   pavedRunoff:["road",.14,1.24], abrasiveRunoff:["chips",.12,1.23],
   grass:["stalks",.29,1.12], grassGrid:["stalks",.15,1.36],
-  artificialTurf:["stalks",.115,1.62], gravel:["stones",.73,.87],
+  artificialTurf:["stalks",.115,1.62], gravel:["stones",.48,.90],
   sand:["chips",.26,.54], dirt:["stones",.29,.59],
   rumbleKerb:["strip",.32,1.08], cobbles:["strip",.37,.76],
 };
@@ -37,8 +37,8 @@ export class Field {
   }
   warm(name) {
     const a = this.a, ctx = a.ctx;
-    if (a.quality >= 2 || !ctx.decodeAudioData || globalThis.navigator?.connection?.saveData) return;
     if (this.wait[name]) return this.wait[name];
+    if (a.quality >= 2 || !ctx.decodeAudioData || globalThis.navigator?.connection?.saveData) return;
     return this.wait[name] = fetch(files[name]).then(async res=>{
       if (!res.ok) return;
       const b = await ctx.decodeAudioData(await res.arrayBuffer());
@@ -58,7 +58,7 @@ export class Field {
     this.loops.clear();
     this.hits.clear();
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
-    this.prevGear = this.prevLoad = null;
+    this.prevGear = this.prevLoad = this.lastRPM = null;
   }
   start(name,t,rate,pan,dest,loop,offset) {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
@@ -67,10 +67,18 @@ export class Field {
     src.playbackRate.value = rate;
     p.pan.value = pan;
     g.gain.value = 0;
-    src.connect(g).connect(p).connect(dest);
-    const v = {src,name,level:g.gain,pan:p.pan,end:t+n/48000/rate};
+    let body;
+    if (name === "rasp" && ctx.createBiquadFilter) {
+      body = ctx.createBiquadFilter();
+      body.type = "lowpass";
+      body.frequency.value = 1850;
+      body.Q.value = .63;
+      src.connect(body).connect(g);
+    } else src.connect(g);
+    g.connect(p).connect(dest);
+    const v = {src,name,tone:body?.frequency,level:g.gain,pan:p.pan,end:t+n/48000/rate};
     src.onended = ()=>{
-      src.disconnect(); g.disconnect(); p.disconnect();
+      src.disconnect(); body?.disconnect(); g.disconnect(); p.disconnect();
       this.hits.delete(v);
     };
     if (loop) {
@@ -97,25 +105,34 @@ export class Field {
     if (v?.name !== name) {
       if (v) this.stop(v,t);
       const offset = (t*.313 + (Number(key)||0)*.217) % 1;
-      this.loops.set(key,v=this.start(name,t,rate,pan,dest,true,offset));
+      v=this.start(name,t,rate,pan,dest,true,offset);
+      v.key=key;
+      this.loops.set(key,v);
     }
     v.at = t;
     set(v.level,gain,t,tau);
     set(v.src.playbackRate,rate,t,.019);
     set(v.pan,pan,t,.06);
+    return v;
   }
   finish(t) {
-    for (const [k,v] of this.loops) if (v.at !== t) {
+    for (const v of this.loops.values()) if (v.at !== t) {
       set(v.level,0,t,.019);
       if (t-v.at > .16) {
         this.stop(v,t);
-        this.loops.delete(k);
+        this.loops.delete(v.key);
       }
     }
   }
   motor(t,load,rate,cabin,tv,balance) {
     const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
     const pressure = awake * balance * (a._cutting ? .29 : .18+.82*load) * (a._misfireMul ?? 1);
+    // Reuse one decoded voice if the engine drops to its light mode.
+    // No loads, extra filters for the body, one-shots or crowd in that mode.
+    if (a.quality >= 2) {
+      this.loop("power","power",t,.72*pressure,rpm/6000,0,a.channels.exhaust);
+      return;
+    }
     const gear = a.prevGear, level = unit((rpm/rate-3900)/7400);
     if (this.prevGear>0 && gear>this.prevGear && load>.35)
       this.hit("shift",t,.29*balance,rate*1.1,0,a.channels.gears);
@@ -128,28 +145,35 @@ export class Field {
     const slow = unit((1-rate)*2);
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
-    this.loop("rasp","rasp",t,pressure*(.3+.67*level+.28*slow)*(tv ? 2.15 : cabin ? .84 : 1.25),
+    const chest = level*(.55+.45*load), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
+    this.lastRPM = rpm;
+    const push = unit(rise/150);
+    const grit = this.loop("rasp","rasp",t,pressure*(.47+.84*chest+.36*slow+.21*push)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
-    this.loop("power","power",t,pressure*(tv ? 1.44 : cabin ? 1.09 : 1.4)*(1-.48*level),
+    if (grit?.tone) set(grit.tone,(cabin ? 930 : 1250)+780*chest+390*push,t,.055);
+    this.loop("power","power",t,pressure*(tv ? 1.79 : cabin ? 1.16 : 1.4)*(1-.45*level),
       rpm/6000,0,a.channels.exhaust);
-    this.loop("block","block",t,pressure*(cabin ? .73+.61*slow : .38),
+    this.loop("block","block",t,pressure*(cabin ? .95-.21*slow : tv ? 1.21 : .64),
       rpm/10200,0,a.channels.exhaust);
   }
   contact(c,x,t,rate,mix,scuff) {
     const a = this.a, v = unit(x.speed/75), side = x.side;
-    const road = paths[x.material];
+    // The steady asphalt bed is common to both axles. A single pair
+    // suffices there. Kerbs, loose ground and slip still follow each wheel.
+    const road = c>=2 && x.material==="freshAsphalt" ? null : paths[x.material];
     if (road && x.load > 0) {
-      this.warm("ground");
-      const pressure = unit(x.load/1900)*unit(x.speed/7);
+      if (!this.wait.ground) this.warm("ground");
+      const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v),
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }
-    if (x.load && x.material==="gravel") this.loop(8+c,"chips",t,.41*mix*unit(x.speed/9),
+    if (c>=2 && x.load && x.material==="gravel") this.loop(8+c,"chips",t,.3*mix*unit(x.speed/9),
       (.82+.48*v)*rate,-side*.72,a.channels.road);
     if (!scuff || !this.buffers.contact) return;
     const slip = unit((x.slip-.85)/.79), spin = unit(x.spin), locked = unit(x.lock);
     const warning = Math.max(unit(x.bite),unit(x.preLock));
     const front = !x.rear, drive = Math.max(locked,spin,slip);
+    if (!warning && !drive && !x.wear && !x.graining && !x.blistering && !(x.temperature<72 && x.slip>0)) return;
     // The direct front contact has a short bright rub. Rear contact
     // travels through the chassis and drops in pitch, on the same side.
     const texture = drive>.34 ? "drag" : "scrub";
@@ -165,22 +189,23 @@ export class Field {
     if (locked>.21) {
       // A brief stick-release cry above the sustained abrasion. Avoid four
       // long, pitch-coherent copies of the narrow braking squeak.
-      const pulse = unit((Math.sin(roll)+.67*Math.sin(roll*2+t*17)-.39)*1.27);
-      this.loop(12+c,"lock",t,.24*scuff*locked*pulse,(front ? .79 : .57)*rate*(.94+.21*v),side,a.tyreRadio,.009);
+      const pulse = unit((Math.sin(roll)+.67*Math.sin(roll*2+t*17)-.53)*1.27);
+      this.loop(12+c,"lock",t,.16*scuff*locked*pulse,(front ? .79 : .57)*rate*(.94+.21*v),side,a.tyreRadio,.009);
     }
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.67+.29*v+.25*spin-.13*locked+.048*Math.sin(t*15+c)),side,a.tyreRadio,.014);
+      k*rate*(.67+.29*v+.25*spin-.07*locked+.025*Math.sin(t*15+c)),side,a.tyreRadio,.014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;
-    this.warm("storm");
+    if (!this.wait.storm) this.warm("storm");
     const road = this.a.channels.road;
-    this.loop("glass","drops",t,mix*(.37*Math.sqrt(s.rain)+.39*s.rain),rate*(.8+.4*pace),-.24,road);
+    const gust = 1+.18*Math.sin(t*1.5)+.11*Math.cos(t*4.17);
+    this.loop("glass","drops",t,mix*gust*(.68*Math.sqrt(s.rain)+.26*s.rain),rate*(.8+.4*pace),-.24,road);
     this.loop("spray","sheet",t,mix*.42*s.water*pace,(.66+.68*pace)*rate,.24,road,.13);
   }
   crowd(t,sky,cabin,tv) {
     const a = this.a, prox = sky.stands || 0, burst = unit(a._crowdBurst);
-    if (prox) this.warm("stands");
+    if (prox && !this.wait.stands) this.warm("stands");
     const newCheer = burst > .18 && this.burst <= .18;
     this.burst = burst;
     const hush = unit(a._crowdMood?.hush);
@@ -189,7 +214,7 @@ export class Field {
     if (!newCheer || t<this.cheerAt || !prox || hush>.08 || !this.buffers.stands) return;
     this.cheerAt = t+7;
     const pan = sky.standPan, gain = burst * (tv ? 1.10 : cabin ? .12 : .39);
-    for (const [name,delay,side,k] of [["ovation",.35,pan,.65],["claps",.08,-pan,.73],["whistle",.69,pan*.7,.57]]) {
+    for (const [name,delay,side,k] of [["ovation",.59,pan,.72],["claps",.12,-pan,.56],["whistle",.69,pan*.7,.57]]) {
       if (this.hits.size >= 9) break;
       const v = this.start(name,t+delay,1+.031*Math.sin(t+delay),side,a.crowdBus,false,0);
       v.base = gain*k;

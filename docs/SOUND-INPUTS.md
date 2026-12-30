@@ -56,3 +56,11 @@ Audit B uses randomized 32 events plus 8 controls, two speeds, wet and dry, ABS 
 See [the physics table](SURFACE-AUDIO.md#surface-and-weather-handoff) for all 20 materials, per-wheel water and the alternative wind vector and flash names. The last four in listening order are polished asphalt, grass grid, cobbles and metal.
 
 The optional motion bank adds short loops for overrun, high gear, wheelspin and lock. Engine load, rpm, speed, side, wetness, tyre contact and slip drive their level and playback rate. The engine layer uses the exhaust channel, transmission the gear channel, and spin and lock the individual tyre channels. Run `python tools/sound-motion.py` in the queue to rebuild the 118,317-byte sprite from four existing bank cuts. Each loop lasts two seconds, with 50 ms guards, and starts only on demand after decoding. The module skips this bank on data saver. Missing banks leave the existing synthesized signals available.
+
+## Optional field recordings
+
+The field banks in [SOUND-SOURCES](SOUND-SOURCES.md) use the existing audio inputs. No new car or weather fields are required. They load on demand after audio unlock. Light mode and data saver skip new field downloads. Under sustained audio load the light mode can reuse one already decoded engine voice. If a download is unavailable the synthesized inputs still operate. The local audition tool deliberately warms all banks first, so an audition does not check first-drive fetch timing.
+
+An engine order at 300 Hz corresponds to 6,000 rpm at three firing events per crank revolution. The engine controls a normalized layer at half that playback duration for 12,000 rpm. Approach and replay use the existing pitch target. The cockpit layer follows the lower orders. Tyre cues use measured slip, wheel load, wheel side and contact independently. The wear texture integrates road speed. The axle cue changes pitch and the left/right pan stays on the wheel's side. The model does not infer tyre temperature or grip from the sound.
+
+Keep the same classification and finish sequence. The optional loops clear on menu, classification, seek and replay transitions. A score change by itself does not start a motor or repeat a missed control event.

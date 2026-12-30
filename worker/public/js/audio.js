@@ -2464,12 +2464,7 @@ export class EngineAudio {
     // never leak into an incident, the lights or a technical replay.
     const gain = this.musicOut.gain;
     const level = this.score === "drive" || this.score === "incident" ? 0 : 1.35;
-    if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(t);
-    else {
-      const value = gain.value;
-      gain.cancelScheduledValues(t);
-      gain.setValueAtTime(value, t);
-    }
+    hold(gain, t);
     gain.linearRampToValueAtTime(level, t + (level ? .12 : .018));
     this.ownBranch.wake(t, 0.5);
     cancel(this.playback.gain, t);
@@ -3947,12 +3942,7 @@ export class EngineAudio {
     if (this.ctx) {
       const t = this.ctx.currentTime;
       const level = this.master.gain;
-      if (level.cancelAndHoldAtTime) level.cancelAndHoldAtTime(t);
-      else {
-        const current = level.value;
-        cancel(level, t);
-        level.setValueAtTime(current, t);
-      }
+      hold(level, t);
       const end = this.muted ? 0 : MASTER;
       const tau = this.muted ? 0.004 : 0.018;
       level.setTargetAtTime(end, t, tau);
@@ -5230,8 +5220,8 @@ export class EngineAudio {
       target(this.cameraBodyEq.gain, clamp(camBodyDb, -12, 12), t, 0.04);
     }
     if (this.cameraAirShelf) {
-      const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 3600 : 4200;
-      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (1.2 * (1 - distNorm) + 1.8 * rear - 3.5 * front + 1.3 * sway * this._air.b) : 3.4;
+      const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 1900 : 4200;
+      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
       target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
       target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
     }
@@ -5239,7 +5229,7 @@ export class EngineAudio {
       if (hasTvGeom && speed > 14) {
         const nearPass = Math.pow(clamp(1 - (distance - 4) / 22, 0, 1), 1.75);
         const wakeBoost = 0.85 + 0.20 * fade(-toward, -10, 18);
-        const whooshLvl = nearPass * fade(speed, 14, 62) * .58 * wakeBoost;
+        const whooshLvl = nearPass * fade(speed, 14, 62) * .47 * wakeBoost;
         const whooshHz = clampHz((310 + speed * 9.5) * pitch, 220, 2400, nyq);
         if (whooshLvl > 0.001) this.whooshBranch.wake(t, 0.5);
         target(this.tvWhoosh.level, whooshLvl, t, 0.025);
@@ -5297,7 +5287,7 @@ export class EngineAudio {
     const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
     const camPipeMul = (cockpit ? .67 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
-    const camIndBase = cockpit ? .69 : tcam ? .75 : bumper ? .68 : tv ? (.25 - .08 * tvRecede) : .23;
+    const camIndBase = cockpit ? .69 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
     const idleBoost = 1 - fade(rpm, 1020, 1720);
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
@@ -5865,7 +5855,7 @@ export class EngineAudio {
     const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past
-    target(this.engineSlow.gain, dB(giveWay + seat - 1.6 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);
+    target(this.engineSlow.gain, dB(giveWay + seat - .6 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);
     this._giveWay = giveWay;
     // The oscillator fallback and the worklet use the same 0.42 m pitch.
     // Combine static L/R compression asymmetry with dynamic L/R rumble asymmetry so inside-apex
@@ -6148,11 +6138,7 @@ export class EngineAudio {
     // Gentle -4 dB (0.63) crowd sidechain dip during service so wheel guns pop crisply
     if (this.crowdGate && !this.still) {
       const cg = this.crowdGate.gain;
-      if (cg.cancelAndHoldAtTime) cg.cancelAndHoldAtTime(t);
-      else {
-        cancel(cg, t);
-        setParamAt(cg, cg.value, t, 0, 2);
-      }
+      hold(cg, t, 0, 2);
       rampLin(cg, 0.63, t + 0.08, 0, 2);
       rampLin(cg, 0.63, t + Math.max(0.25, dur - 0.12), 0, 2);
       rampLin(cg, 1.0, t + dur + 0.18, 0, 2);
