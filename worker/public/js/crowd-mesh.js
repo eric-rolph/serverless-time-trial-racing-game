@@ -1513,7 +1513,7 @@ void crowdDrive(float seed, int fl, float scl) {
     float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
     // A pole occupies the right hand even when the waving stops.
     // Keep the staff in front of the shoulder as the elbow rises.
-    vec4 rest = vec4(.39 + .18 * h4, .12, 1.28, .23);
+    vec4 rest = vec4(.79 + .18 * h4, .09, 1.04, .18);
     vec4 high = vec4(1.65 + .20 * wv, .11 + .085 * wv, .44, .10);
     gArmR = mix(gArmR, mix(rest, high, smoothstep(.05, .44, excite) * flagAction), gHold);
   }
@@ -1580,6 +1580,11 @@ void crowdDrive(float seed, int fl, float scl) {
     gBend = mix(gBend, clamp(gBend, .037, .255), resting);
   }
 #endif
+  // Keep the pole facing the circuit. The head can still follow a passing car.
+  if ((fl & ${F.FLAG}) != 0) {
+    gTurn = mix(gTurn, yaw - bodyYaw, .80 * gHold);
+    gTwist *= 1.0 - .70 * gHold;
+  }
   gHeadYaw = clamp(ly - gTwist - gTurn, -1.15, 1.15);
   gHeadPitch = clamp(lp - gBend * 0.85, -0.85, 0.85);
   // Look across the gap from this neck, not straight out of a tilted
@@ -1645,8 +1650,8 @@ void crowdDrive(float seed, int fl, float scl) {
 // Keep the same handle angle while moving between the detailed hand
 // and its simpler stand-in. Tilt the canopy back over the carrier.
 mat3 cShaft(bool flag, float seed) {
-  float sway = flag ? -.22 * (1.0 - gPut) * sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - .5) : .14;
-  float tip = flag ? -.08 : -.20 + .04 * sin(uWindTime * 1.1 + seed * 30.0);
+  float sway = flag ? -.15 * (1.0 - gPut) * sin(uCrowdFlagPhase * 2.4 + fract(seed * 41.37) * 6.28 - .5) : .14;
+  float tip = flag ? .06 : -.20 + .04 * sin(uWindTime * 1.1 + seed * 30.0);
   return cMz(sway) * cMx(tip);
 }
 
@@ -2226,9 +2231,12 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
       } else if (chain == ${CH.FLAG}) {
         // The pole stands in the fist; the cloth streams and lags behind the hand.
-        float furl = smoothstep(0.1, 0.7, gPut); if (slot == ${SL.CLOTH}) p.x *= 1.0 - 0.94 * furl;
-        float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
         if (slot == ${SL.CLOTH}) {
+          // Gather the fly around the pole until the lower hem clears heads.
+          float lift = smoothstep(1.37, 1.59, hand.y * size);
+          float furl = smoothstep(0.1, 0.7, gPut);
+          p.x *= mix(.32, 1.0, lift) * (1.0 - .94 * furl);
+          float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
           p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
           p.y -= 0.16 * fly * fly;
           n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
@@ -2647,9 +2655,15 @@ function peopleStand(v, def, seed, covered) {
         p.flags = (p.flags | F.BANNER) & ~(F.KID | F.CUP | F.FLAG);
         if (banner.other) v.add("banner", block, cell, x + BANNER_HALF, z, y, { ...p, group: 0.5, kinds: banner.k << 4, shirt: pack(0xe9e5da), trim: TEAMS[zoneOf(j, i)] ? pack(TEAMS[zoneOf(j, i)][0]) : p.trim });
       } else if (i > 0 && !p.kid && !(p.flags & F.CUP) && rnd() < 0.034) {
-        p.flags |= F.FLAG;
-        const t = TEAMS[zoneOf(j, i)];
-        v.add("flag", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]), kinds: p.kinds | (Math.floor(rnd() * 4) << 4) });
+        // Keep the full sweep (arm, pole and cloth) outside the two-seat
+        // stair lane. Draw the pattern even when blocked so the rest of the
+        // stand, including the vacant seats used by walkers, stays identical.
+        const pattern = Math.floor(rnd() * 4);
+        if (aisleXs.every(ax => Math.abs(x - ax) > SEAT_PITCH + 1.4)) {
+          p.flags |= F.FLAG;
+          const t = TEAMS[zoneOf(j, i)];
+          v.add("flag", block, cell, x, z, y, { ...p, shirt: pack(t[0]), trim: pack(t[1]), kinds: p.kinds | (pattern << 4) });
+        }
       } else if (!covered && !p.kid && rnd() < 0.15) {
         p.flags = (p.flags | F.UMBRELLA) & ~F.CUP;
         const t = rnd.pick(TEAMS);

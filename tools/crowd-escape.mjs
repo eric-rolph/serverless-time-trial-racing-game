@@ -263,6 +263,9 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
       "keep the four grips on the banner and its hem inside the carriers' row");
     assert(banner.low < 1.4 && banner.peak > 1.80 && banner.jerk < .05,
       "raise the banner above head level without snapping");
+    const hem = g.flags.clearance;
+    assert(hem.neighbours > .22 && hem.face > .14 && hem.width > .80,
+      "open raised flags without sweeping a neighbour or the holder's face");
     for (const {pressure, headRoom, wrist, straight} of [g.flags, g.umbrellas]) {
       assert(straight < .0001 && wrist <= .31 && headRoom > .14, "keep handles straight, out of faces, with a reachable wrist");
       assert(pressure.measured > 5000 && pressure.maxGapMm < 4 && pressure.maxPenetrationMm < 4,
