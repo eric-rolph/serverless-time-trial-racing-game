@@ -286,12 +286,15 @@ export class EngineVoice {
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let
       // the throat respond to the uneven inlet pressure, even at speed.
-      const knockLoad = this.rock * (.15*idle + .39*open);
-      const draw = breath * (.65 + .1*wB) + admission * (.43*(a-b) + .19*rush);
+      const knockLoad = this.rock * (.13*idle + .26*open + .19*rev*release);
+      // Inlet turbulence varies with each draw. At the top of a pull
+      // the pressure waves reach the driver through the ports and walls,
+      // with less of the coherent trumpet resonance.
+      const draw = breath * (.51 + .22*wB) + admission * (.35*(a-b) + .38*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
-      let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + 1.05*push) + .69*this.airRush.step(draw * (.5 + .8*open));
+      let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + (.93-.44*rev)*push) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
-      air = tanh((air + 0.4 * (z0 + z1)) * 0.62); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
+      air = tanh((air + .32 * (z0 + z1)) * .54); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
       inlet[i] = (air - this.hp[3]) * 1.28;
       if (!aux) continue;
 

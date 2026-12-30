@@ -600,3 +600,24 @@ it("reconnects a smaller measured ratio change sooner, even on the same gear pai
   }
   expect(recovery(6200)).toBeGreaterThan(1.17*recovery(5100));
 });
+
+it("lets suspension travel excite the loaded side without altering case pitch",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.revTarget=5600;
+  a._prevSpeed=33;
+  a._cornerDComps=[0,0,0,0];
+  f.motor(1,.9,1,true,false,1);
+  const v=f.loops.get("case"), steady=v.level.value, rate=v.src.playbackRate.value;
+  a._cornerDComps[0]=-.32;
+  f.motor(1.1,.9,1,true,false,1);
+  expect(v.pan.value).toBeLessThan(-.4);
+  expect(v.level.value).toBeGreaterThan(steady*1.5);
+  a._cornerDComps=[0,0,0,.32];
+  f.motor(1.2,.9,1,true,false,1);
+  expect(v.pan.value).toBeGreaterThan(.2);
+  expect(v.src.playbackRate.value).toBe(rate);
+  a._prevSpeed=0;
+  f.motor(1.3,.9,1,true,false,1);
+  expect(v.level.value).toBeCloseTo(steady);
+});

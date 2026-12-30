@@ -235,9 +235,16 @@ export class Field {
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
     if (cabin && awake && !a._stall && !a.carDead) {
-      const caseLevel = awake*balance*(.18+.21*this.charge+.18*push+.23*pumping)*
+      // A short burst of structure-borne sound follows the suspension
+      // travel on that side of the tub, independently of the spark.
+      const travel = a._cornerDComps;
+      const left = travel ? Math.abs(travel[0])+Math.abs(travel[2]) : 0;
+      const right = travel ? Math.abs(travel[1])+Math.abs(travel[3]) : 0;
+      const movement = unit((left+right-.07)*3)*unit(a._prevSpeed/12);
+      const caseLevel = awake*balance*(.18+.21*this.charge+.18*push+.23*pumping+.69*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
-      this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),-.14,a.channels.exhaust,.114);
+      const side = -.12+.59*movement*(right-left)/(left+right+.02);
+      this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.exhaust,movement>.23 ? .021 : .095);
     }
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.

@@ -78,6 +78,7 @@ if sys.argv[5:] == ["--cockpit"]:
         ("R4", "launch", 6.7, 3.2, "Regera_Goodwood_2018.ogg", 1.7),
         ("R5", "launch", 9.45, 2.55, clio, 183.5),
         ("R6", "launch", 6.85, 3.84, clio, 343.06),
+        ("R7", "launch", 5.9, 4.70, 193679, 12.1),
     ]
 
 

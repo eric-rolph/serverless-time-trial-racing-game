@@ -404,14 +404,15 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
     return buf;
   };
 
-  // 1. Carbon-monocoque cockpit early reflection cabinet (~72 ms)
+  // Nearby tub and head surround. Model 16–77 cm of excess path
+  // before the weaker bulkhead return. The open top vents the tail.
   const cockConv = ctx.createConvolver();
   cockConv.normalize = false;
-  cockConv.buffer = bakeIR(0.072, [
-    [2.6, 0.55, 0.22], [3.8, 0.20, 0.52],
-    [7.4, 0.36, 0.18], [9.1, 0.16, 0.34],
-    [15.2, 0.22, 0.14], [19.8, 0.12, 0.20],
-  ], 0.024, 2400, 0x51a7c3d1);
+  cockConv.buffer = bakeIR(.032, [
+    [.47,.55,.23], [.63,.23,.54],
+    [1.78,-.29,-.12], [2.25,-.11,-.26],
+    [4.6,.21,.16], [6.1,.11,.18],
+  ], .009, 3100, 0x51a7c3d1);
   const cockHp = filter(ctx, "highpass", 130, 0.707);
   const cockSend = gain(ctx, 0);
   vehicleOut.connect(cockHp).connect(cockConv).connect(cockSend);
@@ -1330,7 +1331,7 @@ export class EngineAudio {
     gearPinion.type = "triangle";
     gearPinion.frequency.value = 130;
     gearPinion.start(t);
-    const gearPinionGain = gain(ctx, .83);
+    const gearPinionGain = gain(ctx, .68);
     gearPinion.connect(gearPinionGain).connect(gearAmMod);
 
     this.gearPitch = gear1.frequency;
@@ -5131,7 +5132,7 @@ export class EngineAudio {
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
-    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .26 * idleBoost : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
+    target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .36*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
@@ -5209,7 +5210,7 @@ export class EngineAudio {
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
-      const cockSend = cockpit ? .16 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
+      const cockSend = cockpit ? .29 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once

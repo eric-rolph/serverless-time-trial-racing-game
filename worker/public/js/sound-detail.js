@@ -495,7 +495,7 @@ export class Detail {
       rpmRate,0,a.channels.exhaust);
     const shock = this.field.unload(t);
     this.motion.layer("gear",1,t,rolling * (.13 + .13*throttleOff + .095*load) * balance *
-      (cockpit ? 2.04 : .42)*(1-.92*shock), (.65+speed/116)*rate,-.13,a.channels.gears);
+      (cockpit ? 1.8-.66*throttleOff : .42)*(1-.92*shock), (.65+speed/116)*rate,cockpit ? -.13 : 0,a.channels.gears);
     if (cockpit) {
       this.controls.inside = true;
       if (!this.controls.loading) this.controls.warm();
@@ -723,7 +723,7 @@ class Sky {
     if (cabin && v > 7 && !(a.quality >= 2)) {
       if (!this.field.wait.ground) this.field.warm("ground");
       const rush = unit((v-7)/49), cross = .24*s.wind*s.pan;
-      const level = mix*rush*(.79+.53*rush)*(1-.43*unit(input.draftLevel))*(1-.28*s.rain);
+      const level = mix*rush*(.67+.22*rush)*(1-.43*unit(input.draftLevel))*(1-.28*s.rain);
       const pitch = rate*(.83+.33*rush);
       this.field.loop("windL","windL",t,level*(1-cross),pitch,-.83,a.channels.road,.085);
       this.field.loop("windR","windR",t,level*(1+cross),pitch,.83,a.channels.road,.085);
