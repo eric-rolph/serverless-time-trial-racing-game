@@ -69,7 +69,9 @@ describe("LAPLOG 3", () => {
     const broken = tiny(setup);
     broken[28 + 10] = 3; // deployment mode beyond its limit
     expect(() => parseLapLog(broken)).toThrow(/setup/);
-    broken[28 + 10] = 2; broken[28 + 3] = 7; // a pressure beyond six steps of 0.05 bar
+    broken[28 + 10] = 2; broken[28 + 3] = 9; // a pressure beyond eight steps
+    expect(() => parseLapLog(broken)).toThrow(/setup/);
+    broken[28 + 3] = 255; // one step below the circuit's minimum (-1)
     expect(() => parseLapLog(broken)).toThrow(/setup/);
   });
 });
