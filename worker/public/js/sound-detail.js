@@ -85,6 +85,7 @@ class Grain {
 export class Detail {
   constructor(audio) {
     this.a = audio;
+    this.controls = new Cockpit(audio);
     this.sky = new Sky(audio);
     this.sky.reset(audio.ctx?.currentTime ?? 0);
     this.wheels = Array.from({length:4}, (_, c) => ({
@@ -102,6 +103,7 @@ export class Detail {
     }
     this.tick = null;
     this.sky.reset(t);
+    this.controls.clear();
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
@@ -148,6 +150,10 @@ export class Detail {
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
+    if (cockpit) {
+      this.controls.warm();
+      this.controls.update(state, extras);
+    } else if (this.controls.active.size || this.controls.angle != null) this.controls.clear();
     const sky = extras?.weather;
     this.sky.frame({rain:wet, waterDepth:wet, draftLevel:extras?.draftLevel, draftPan:extras?.draftPan, ...sky},
       speed, dt, rate, cockpit, tv, (a._radioDuckActive ? .53 : 1) * (cockpit ? .81 : 1));
@@ -277,5 +283,94 @@ class Sky {
         a.burst(freq, mix * event.gain * strength, 1.38, .8, delay / rate, a.channels.road);
       }
     }
+  }
+}
+
+// One mono sprite, in 48 kHz frames. The oil pump is a filtered proxy for
+// the drinks motor. No result from a late fetch can replay a missed action.
+const cuts = {button:[1536,3264],thumb:[6336,2064],rotary:[9936,4080],paddle:[15552,4320],
+  glove:[21408,12480],belt:[35424,9936],release:[46896,4928],visor:[53360,4965],
+  raise:[59861,5077],radio:[66474,4608],drink:[72618,24480]};
+export const controls = Object.keys(cuts);
+export class Cockpit {
+  constructor(audio) {
+    this.a = audio;
+    this.last = new Map();
+    this.active = new Set();
+    this.clear();
+  }
+  warm() {
+    if (this.loading || !this.a.ctx.decodeAudioData) return this.loading;
+    const ctx = this.a.ctx;
+    this.loading = fetch("/sound-controls/wheel.mp3").then(async r => {
+      if (!r.ok) return;
+      const b = await ctx.decodeAudioData(await r.arrayBuffer());
+      if (ctx.state !== "closed" && b.duration > 2) this.buffer = b;
+    }).catch(() => {});
+    return this.loading;
+  }
+  clear() {
+    this.last.clear();
+    this.angle = this.drs = this.event = null;
+    for (const v of this.active) {
+      const t = this.a.ctx.currentTime;
+      v.level.gain.setTargetAtTime(0,t,.004);
+      v.src.stop(t+.022);
+    }
+    this.active.clear();
+  }
+  update(state, extras) {
+    const angle = extras?.rimAngle, drs = extras?.drs;
+    if (Number.isFinite(angle)) {
+      if (this.angle == null) this.angle = angle;
+      if (Math.abs(angle-this.angle) > .82) {
+        this.play("glove", Math.sign(angle-this.angle));
+        this.angle = angle;
+      }
+    }
+    if (drs != null) {
+      if (this.drs === false && drs > .5 && !state.replay) this.play("button", 1);
+      this.drs = drs > .5;
+    }
+    const ev = extras?.control;
+    if (ev?.id != null && this.event !== ev.id) {
+      this.event = ev.id;
+      this.play(ev.kind, ev.side);
+    }
+  }
+  play(kind, side = 0) {
+    const a = this.a, ctx = a.ctx, t = ctx.currentTime;
+    if (!Object.hasOwn(cuts,kind) || !["cockpit","helmet"].includes(a._lastCam) ||
+      !a.audible || a.still || a.muted || this.active.size >= 5) return false;
+    const gap = kind === "glove" ? .62 : kind === "drink" ? .8 : .036;
+    if (t - (this.last.get(kind) ?? -Infinity) < gap) return false;
+    this.last.set(kind,t);
+    const trim = (a._radioDuckActive ? .38 : 1) * (kind === "glove" ? .053 : kind === "drink" ? .083 : .19);
+    const dest = a.channels.gears;
+    if (!this.buffer) {
+      const f = [2130,3370,1330,840,530,735,1170,580,810,2790,380][controls.indexOf(kind)];
+      a.burst(f,trim,kind === "drink" ? .37 : kind === "glove" ? .11 : .027,1.9,0,dest);
+      this.warm();
+      return true;
+    }
+    const src = ctx.createBufferSource(), pan = ctx.createStereoPanner(), level = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = kind === "drink" ? 710 : kind === "glove" ? 1720 : 8200;
+    src.buffer = this.buffer;
+    const [start, frames] = cuts[kind];
+    const rate = (kind === "thumb" ? 1.31 : kind === "drink" ? .86 : 1) * (1+.026*Math.sin(179*t));
+    src.playbackRate.value = rate;
+    pan.pan.value = .49 * Math.max(-1,Math.min(1,side || 0));
+    level.gain.value = trim;
+    const v = {src,level};
+    src.connect(filter).connect(level).connect(pan).connect(dest);
+    this.active.add(v);
+    src.onended = () => {
+      this.active.delete(v);
+      src.disconnect(); filter.disconnect(); level.disconnect(); pan.disconnect();
+    };
+    src.start(t,start/48000,frames/48000);
+    return true;
   }
 }

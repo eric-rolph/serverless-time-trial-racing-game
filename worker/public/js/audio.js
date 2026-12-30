@@ -2527,6 +2527,10 @@ export class EngineAudio {
     this._enter(name, score);
   }
 
+  playControl(kind, side = 0) {
+    return this.detail?.controls.play(kind, side) ?? false;
+  }
+
   // Don't add a fictional passing car and cheering behind a stopped race.
   _menuLevel() { return this.score === "incident" ? 0 : SCENES[this.scene][1]; }
 

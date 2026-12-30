@@ -72,3 +72,23 @@ it("keeps drying roads independent of rain, turns wind, delays one roll per flas
   d.clear();
   expect(d.sky.pending).toEqual([]);
 });
+
+import { Cockpit, controls } from "../public/js/sound-detail.js";
+it("plays one detent per edge, never a stale click on TV", () => {
+  const hits = [];
+  const a = {ctx:{currentTime:0},channels:{gears:{}},_lastCam:"cockpit",audible:true,burst:f=>hits.push(f)};
+  const w = new Cockpit(a);
+  for (const kind of controls) {
+    a.ctx.currentTime++;
+    w.update({}, {control:{kind,id:kind}});
+    a.ctx.currentTime++;
+    w.update({}, {control:{kind,id:kind}});
+  }
+  expect(new Set(hits).size).toBe(11);
+  expect(hits.length).toBe(11);
+  a._lastCam = "tv";
+  expect(w.play("paddle")).toBe(false);
+  a._lastCam = "helmet";
+  a.still = true;
+  expect(w.play("rotary")).toBe(false);
+});
