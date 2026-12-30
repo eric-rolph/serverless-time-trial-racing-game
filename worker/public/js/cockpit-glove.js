@@ -12,20 +12,21 @@ const MM = .00096;
 // Knuckle [x, y, z], fan (rad, + = towards the thumb), bone lengths, then half width and half thickness at
 // knuckle, middle joint, end joint and tip.
 const FINGERS = [
-  { name: "index", at: [27, 93, 0], fan: .07, len: [43, 25, 24], w: [9.9, 9.3, 8.4, 7.4], t: [9, 8.2, 7.2, 6] },
-  { name: "middle", at: [6, 97, 1.5], fan: 0, len: [47, 29, 25], w: [10.1, 9.5, 8.6, 7.6], t: [9.2, 8.4, 7.4, 6.2] },
-  { name: "ring", at: [-14, 92, 0], fan: -.05, len: [43, 27, 25], w: [9.5, 8.9, 8.1, 7.1], t: [8.7, 7.9, 6.9, 5.8] },
-  { name: "little", at: [-32, 82, -3], fan: -.11, len: [34, 19, 22], w: [8.5, 7.9, 7.2, 6.4], t: [7.8, 7, 6.2, 5.3] },
+  { name: "index", at: [27, 93, 0], fan: .07, len: [43, 25, 24], w: [9.7, 9.1, 8.2, 7.1], t: [8.2, 7.5, 6.6, 5.4] },
+  { name: "middle", at: [6, 97, 1.5], fan: 0, len: [47, 29, 25], w: [9.9, 9.3, 8.4, 7.3], t: [8.4, 7.7, 6.8, 5.6] },
+  { name: "ring", at: [-14, 92, 0], fan: -.05, len: [43, 27, 25], w: [9.3, 8.7, 7.9, 6.8], t: [7.9, 7.2, 6.3, 5.2] },
+  { name: "little", at: [-32, 82, -3], fan: -.11, len: [34, 19, 22], w: [8.3, 7.7, 7, 6.1], t: [7.1, 6.4, 5.7, 4.8] },
 ];
-// The thumb starts at its own base joint beside the wrist; its first bone lies in the ball of the thumb.
-// along / nail: roughly where that bone points and where the nail looks, in the hand's frame; the base joint is then
-// swung until the pad lies at `rest` (pivot frame, m): arched over the thumb rest, the tip between drum and buttons.
-const THUMB = { name: "thumb", at: [21, 19, -9], len: [46, 34, 31], w: [16, 10.8, 10, 9.1], t: [14, 10, 8.5, 6.6],
-  along: [.60, .78, .20], nail: [.62, -.60, .50], rest: [-.031, .056, -.0255], most: [0, .9, 1.2] };
+// The thumb starts at its own base joint beside the wrist; its first bone lies in the ball of the thumb. It closes
+// like a finger, in the plane through its base and `aim` (pivot frame, m): across the front of the grip, the ball
+// of the thumb on the grip and the pad on the wheel's face beside it, below the drum.
+const THUMB = { name: "thumb", at: [21, 19, -9], len: [44, 31, 27], w: [14.2, 9.5, 8.7, 7.2], t: [12.4, 8.7, 7.4, 5.5],
+  aim: [-.014, .040, -.016], most: [1.3, .9, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
 // How the hand lies on the left grip: turned about the grip so that its back looks out and a little to the driver,
-// its long axis rising from the forearm; the middle knuckle sits outside the grip. Metres in the pivot's frame.
-const HOLD = { turn: .46, rise: .32, roll: 0, knuckle: [.0296, .002, .000] };
+// its long axis rising with the forearm, which comes from below. The grip lies across the palm: `deep` mm towards
+// the wrist from the middle knuckle and `off` mm under the middle of the hand; `up`: m the hand sits higher.
+const HOLD = { turn: .40, rise: .45, roll: 0, deep: 28, off: 29, up: -.004 };
 const ATLAS = { w: 455, h: 227.5 }; // mm of cloth on the texture sheet: 4.5 px to a mm at 2048 x 1024
 const STRIP = { finger: 58, long: 118, thumbAt: [2, 122, 68, 104], palmAt: [236, 2, 217, 116], strapAt: [76, 124, 190, 24], webAt: [76, 152, 70, 44] };
 const SEAM = 1.36; // rad from the middle of the back to the seam on each side of a finger
@@ -42,7 +43,9 @@ const HAND = (() => {
   const base = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0));
   const m = new THREE.Matrix4().makeRotationY(HOLD.turn).multiply(base)
     .multiply(_m.makeRotationZ(-HOLD.rise)).multiply(new THREE.Matrix4().makeRotationY(HOLD.roll));
-  const wrist = new THREE.Vector3(...FINGERS[1].at).multiplyScalar(MM).applyMatrix4(m).negate().add(new THREE.Vector3(...HOLD.knuckle));
+  const e = m.elements, knuckle = new THREE.Vector3(e[4], e[5], e[6]).multiplyScalar(HOLD.deep * MM).addScaledVector(new THREE.Vector3(e[8], e[9], e[10]), HOLD.off * MM);
+  knuckle.y += HOLD.up;
+  const wrist = new THREE.Vector3(...FINGERS[1].at).multiplyScalar(MM).applyMatrix4(m).negate().add(knuckle);
   return m.setPosition(wrist).scale(new THREE.Vector3(MM, MM, MM));
 })();
 
@@ -51,8 +54,12 @@ function digit(spec, thumb = false) {
   const [a, b, c] = spec.len, ys = [0, a, a + b, a + b + c];
   const base = new THREE.Matrix4();
   if (thumb) {
-    const y = new THREE.Vector3(...spec.along).normalize(), z = new THREE.Vector3(...spec.nail);
-    z.addScaledVector(y, -z.dot(y)).normalize();
+    // Straight, it stands off the wheel towards the driver; bending brings it down onto the place it aims at
+    const turn = new THREE.Matrix3().setFromMatrix4(HAND).invert(), from = new THREE.Vector3(...spec.at).applyMatrix4(HAND);
+    const to = new THREE.Vector3(...spec.aim).sub(from).normalize(), z = new THREE.Vector3(0, 0, -1).addScaledVector(to, to.z).normalize();
+    const y = to.clone().multiplyScalar(Math.cos(.9)).addScaledVector(z, Math.sin(.9));
+    z.multiplyScalar(Math.cos(.9)).addScaledVector(to, -Math.sin(.9));
+    y.applyMatrix3(turn).normalize(); z.applyMatrix3(turn).normalize();
     base.makeBasis(new THREE.Vector3().crossVectors(y, z), y, z);
   } else base.makeRotationZ(-spec.fan);
   base.setPosition(...spec.at);
@@ -68,10 +75,11 @@ function section(d, y, out) {
   const w = lerp(d.w[k], d.w[k + 1], t), th = lerp(d.t[k], d.t[k + 1], t);
   const joints = hump(y, d.ys[1], 5) + hump(y, d.ys[2], 4.4), pads = Math.sin(Math.PI * Math.min(1, t)) * (y > 0 ? 1 : 0);
   // Wider at the joints, a little waisted between them
-  out.a = w * (1 + .05 * joints - .025 * pads) + (!d.thumb && y < 16 ? .5 : 0);
+  out.a = w * (1 + .045 * joints - .03 * pads) + (!d.thumb && y < 16 ? .5 : 0);
   // A finger grows out of the back of the hand as a low ridge and stands up at its knuckle
-  out.back = th * (1 + .085 * joints + (d.thumb ? .07 * hump(y, d.ys[1], 6) : .15 * hump(y, 1, 8))) * (d.thumb ? 1 : lerp(.5, 1, smooth((y - d.from) / 13)));
-  out.palm = th * (1 + .07 * pads - .06 * joints);
+  out.back = th * (1 + .06 * joints + (d.thumb ? .05 * hump(y, d.ys[1], 6) : .10 * hump(y, 1, 7))) * (d.thumb ? 1 : lerp(.5, 1, smooth((y - d.from) / 13)));
+  // The ball of the thumb is thick towards the palm
+  out.palm = th * (1 + .07 * pads - .06 * joints) + (d.thumb ? 4.5 * (1 - smooth(y / 30)) : 0);
   return out;
 }
 /** Bends a point of a straight digit (mm, in the digit's own frame) by the joint angles; y0 is where it lay along the digit. */
@@ -88,13 +96,25 @@ function bend(d, angles, p, y0, soft = true) {
 /** The same point in the frame of the left pivot, in metres. */
 const place = (d, p) => p.applyMatrix4(d.base).applyMatrix4(HAND);
 
+const curve = (table, y) => {
+  let k = 0;
+  while (k + 2 < table.length && y > table[k + 1][0]) k++;
+  const [y0, v0] = table[k], [y1, v1] = table[k + 1];
+  return lerp(v0, v1, smooth((y - y0) / (y1 - y0)));
+};
+
 // What the left hand may not pass through, in the pivot's frame: the grip, the paddles behind it and the plate.
 const box = (b, pad = 0) => ({ x: [b.x[0] - WHEEL_GRIP.x - pad, b.x[1] - WHEEL_GRIP.x + pad], y: [b.y[0] - WHEEL_GRIP.y - pad, b.y[1] - WHEEL_GRIP.y + pad],
   z: [b.z[0] - WHEEL_GRIP.z, b.z[1] - WHEEL_GRIP.z] });
 // A finger between two paddles is squeezed a little: their edges count 2 mm less
+const HOLE = box(WHEEL_GRIP.thumbHole), PLATE_Z = [WHEEL_GRIP.plateFront - WHEEL_GRIP.z, WHEEL_GRIP.plateFront - WHEEL_GRIP.z + .004];
 const SOLIDS = [box(WHEEL_GRIP.shiftPad, -.002), box(WHEEL_GRIP.clutchPad, -.002),
-  { x: [-.2, -.011], y: [-.2, .2], z: [WHEEL_GRIP.plateFront - WHEEL_GRIP.z, WHEEL_GRIP.plateFront - WHEEL_GRIP.z + .004] }];
+  // The plate inside the grip, around the opening for the thumb
+  { x: [-.2, -.011], y: [-.2, HOLE.y[0]], z: PLATE_Z }, { x: [-.2, -.011], y: [HOLE.y[1], .2], z: PLATE_Z }, { x: [-.2, HOLE.x[0]], y: [HOLE.y[0], HOLE.y[1]], z: PLATE_Z }];
 const REST_Y = WHEEL_GRIP.thumbRest[1] - WHEEL_GRIP.y;
+const POD = WHEEL_GRIP.podEdge.map(([y, x]) => [y - WHEEL_GRIP.y, x - WHEEL_GRIP.x]), POD_FRONT = WHEEL_GRIP.podFront - WHEEL_GRIP.z;
+const DRUM = { x: WHEEL_GRIP.thumbDrum[0] - WHEEL_GRIP.x, y: WHEEL_GRIP.thumbDrum[1] - WHEEL_GRIP.y, r: WHEEL_GRIP.thumbDrum[2],
+  z: [WHEEL_GRIP.plateFront - WHEEL_GRIP.z - WHEEL_GRIP.thumbDrum[3], WHEEL_GRIP.plateFront - WHEEL_GRIP.z] };
 /** Free room (m, + = free) between a point and the wheel. */
 export function gripRoom(x, y, z) {
   const swell = .0013 * hump(y, 0, .026), a = WHEEL_GRIP.halfWidth + swell, b = WHEEL_GRIP.halfDepth + swell;
@@ -107,7 +127,11 @@ export function gripRoom(x, y, z) {
     const out = Math.hypot(dx, dy, dz);
     room = Math.min(room, out > 0 ? out : Math.max(s.x[0] - x, x - s.x[1], s.y[0] - y, y - s.y[1], s.z[0] - z, z - s.z[1]));
   }
-  return room;
+  // The drum above the thumb, and the raised housing of the buttons beside it
+  const side = Math.hypot(x - DRUM.x, y - DRUM.y) - DRUM.r, front = Math.max(DRUM.z[0] - z, z - DRUM.z[1]);
+  room = Math.min(room, side > 0 || front > 0 ? Math.hypot(Math.max(side, 0), Math.max(front, 0)) : Math.max(side, front));
+  const edge = Math.max(x - curve(POD, y), POD[0][0] - y), face = POD_FRONT - z;
+  return Math.min(room, edge > 0 || face > 0 ? Math.hypot(Math.max(edge, 0), Math.max(face, 0)) : Math.max(edge, face));
 }
 const _sec = {}, _p = new THREE.Vector3();
 /** Least room under the palm side of one bone of a digit at these angles. */
@@ -123,21 +147,51 @@ function boneRoom(d, angles, j) {
 }
 /**
  * Closes a finger joint by joint, from the knuckle outwards. A joint stops when its own bone or the still straight
- * rest of the finger lies on the wheel; the cloth gives .5 mm.
+ * rest of the finger lies on the wheel; cloth and flesh give 1.2 mm.
  */
 function close(d) {
-  const angles = [0, 0, 0], give = -.0005;
+  const angles = [0, 0, 0], give = -.0012;
   const room = j => { let least = 1; for (let k = j; k < 3; k++) least = Math.min(least, boneRoom(d, angles, k)); return least; };
   for (let j = 0; j < 3; j++) {
-    let free = 0, hit = 0;
-    for (let a = .03; a <= d.most[j] && !hit; a += .03) { angles[j] = a; room(j) < give ? hit = a : free = a; }
-    if (!hit) { angles[j] = d.most[j] * (j ? .55 : .8); continue; } // nothing to lie on: a loosely curled joint
+    let free = 0, hit = 0, near = 0, least = 1;
+    for (let a = .03; a <= d.most[j] && !hit; a += .03) {
+      angles[j] = a;
+      const r = room(j);
+      if (r < least) { least = r; near = a; }
+      r < give ? hit = a : free = a;
+    }
+    // Nothing to lie on: as near as the joint comes, or a loosely curled joint in free air
+    if (!hit) { angles[j] = least < .012 ? near : d.most[j] * (j ? .55 : .8); continue; }
     for (let k = 0; k < 10; k++) { angles[j] = (free + hit) / 2; room(j) < give ? hit = angles[j] : free = angles[j]; }
     angles[j] = free;
   }
   // A finger that lies flat on a paddle keeps a slight arch in its end joint, as a resting hand does
   if (angles[2] < .15) { angles[1] -= .10; angles[2] += .20; }
   return angles;
+}
+/**
+ * The thumb hooks over the edge of the grip. For every bend of its two outer joints its first bone comes down as far
+ * as the wheel lets it; of all those holds it takes the one where the ball of the thumb lies on the grip, the pad
+ * rests on something, and the joints are bent as a relaxed thumb's are (BENT rad).
+ */
+const BENT = [.3, .55];
+function closeThumb(d) {
+  const angles = [0, 0, 0], best = [0, 0, 0];
+  let least = Infinity;
+  for (let a1 = -.2; a1 <= d.most[1]; a1 += .05) for (let a2 = .15; a2 <= d.most[2]; a2 += .05) {
+    angles[1] = a1; angles[2] = a2;
+    let free = -1, ball = 1, pad = 1;
+    for (let a = 0; a <= d.most[0]; a += .02) {
+      angles[0] = a;
+      const b = boneRoom(d, angles, 0), p = Math.min(boneRoom(d, angles, 1), boneRoom(d, angles, 2));
+      if (b < -.0025 || p < -.0012) break;
+      free = a; ball = b; pad = p;
+    }
+    if (free < 0) continue;
+    const cost = Math.max(ball, 0) * 60 + Math.max(pad, 0) * 90 + (a1 - BENT[0]) ** 2 + (a2 - BENT[1]) ** 2;
+    if (cost < least) { least = cost; best[0] = free; best[1] = a1; best[2] = a2; }
+  }
+  return best;
 }
 /** Bone frames of a digit (pivot frame, metres) for joint angles: knuckle, middle joint, end joint. */
 function boneFrames(d, angles) {
@@ -158,7 +212,7 @@ function thumbPad(bends, swingX, swingZ, out) {
 }
 /** Swing of the thumb's base and bend of its two joints that bring the pad onto a place of the wheel. */
 function reach(target, from) {
-  const v = [0, 0, ...from], lo = [-.7, -.8, .05, .05], hi = [.7, .8, .7, .7], to = new THREE.Vector3();
+  const v = [0, 0, ...from], lo = [-.7, -.8, 0, .05], hi = [.7, .8, .9, .9], to = new THREE.Vector3();
   const miss = () => thumbPad([v[2], v[3]], v[0], v[1], to).distanceTo(target);
   let best = miss();
   for (let step = .2; step > .003; step *= .6) for (let pass = 0; pass < 5; pass++) for (let k = 0; k < 4; k++) for (const dir of [1, -1]) {
@@ -177,15 +231,15 @@ function reach(target, from) {
   }
   return { swingX: v[0], swingZ: v[1], bend: [v[2], v[3]], miss: best };
 }
-// At rest the thumb's base is swung until the pad is in its place; from then on that is the thumb's own frame
-const THUMB_REST = reach(new THREE.Vector3(...THUMB.rest), [.75, .85]);
-DIGITS[4].base.multiply(_m.makeTranslation(0, 0, DIGITS[4].joint[0].z)).multiply(_m.makeRotationZ(THUMB_REST.swingZ))
-  .multiply(_m.makeRotationX(-THUMB_REST.swingX)).multiply(_m.makeTranslation(0, 0, -DIGITS[4].joint[0].z));
+// The thumb closes on the wheel as the fingers do; where its base joint stops is from then on the thumb's own frame
+const THUMB_REST = closeThumb(DIGITS[4]);
+DIGITS[4].base.multiply(_m.makeTranslation(0, 0, DIGITS[4].joint[0].z)).multiply(_m.makeRotationX(-THUMB_REST[0]))
+  .multiply(_m.makeTranslation(0, 0, -DIGITS[4].joint[0].z));
 /** Joint angles of the five digits (index to little finger, thumb) while the hand holds the grip. */
-export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? [0, ...THUMB_REST.bend] : close(d));
+export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? [0, THUMB_REST[1], THUMB_REST[2]] : close(d));
 // The upper button the thumb works without letting go: BOOST on the left, WING on the right (the same place, mirrored)
 const BUTTON = new THREE.Vector3(.074 - WHEEL_GRIP.x, .053 - WHEEL_GRIP.y, -.0189 - WHEEL_GRIP.z);
-export const THUMB_REACH = reach(BUTTON, THUMB_REST.bend);
+export const THUMB_REACH = reach(BUTTON, GRIP_ANGLES[4].slice(1));
 
 /** Where the wrist is and how the hand lies, for the arm that carries it: metres from the grip, left hand. */
 export const GLOVE_HOLD = (() => {
@@ -220,7 +274,7 @@ class Skin {
     // Where palm and fingers press on the wheel the flesh gives way: points inside it move out to its surface
     for (let pass = 0; pass < 2; pass++) for (let k = 0; k < n; k++) {
       const x = pos[k * 3], y = pos[k * 3 + 1], z = pos[k * 3 + 2], room = gripRoom(x, y, z), e = .0004;
-      if (room > -.0001 || room < -.006) continue;
+      if (room > -.0001 || room < -.010) continue;
       _v.set(gripRoom(x + e, y, z) - gripRoom(x - e, y, z), gripRoom(x, y + e, z) - gripRoom(x, y - e, z), gripRoom(x, y, z + e) - gripRoom(x, y, z - e));
       if (_v.lengthSq() < 1e-12) continue;
       _v.normalize().multiplyScalar(-room);
@@ -275,7 +329,7 @@ const rounded = (c, n) => Math.sign(c) * Math.pow(Math.abs(c), 2 / n);
 
 /** One finger or the thumb as a skin around its bones, bent into the grip it is bound in. */
 function digitSkin(skin, d, index, f) {
-  const angles = GRIP_ANGLES[index], ring = around(Math.max(8, Math.round(22 * f))), ys = along(d, 2.3 / f), cap = d.t[3];
+  const angles = GRIP_ANGLES[index], ring = around(Math.max(8, Math.round(20 * f))), ys = along(d, 2.3 / f), cap = d.t[3];
   // The tip closes as a flattened dome
   const dome = [.22, .45, .66, .84, .95].filter((_, k) => f > .6 || k % 2 === 0);
   const rows = ys.length + dome.length, sec = {}, bone = 1 + index * 3;
@@ -295,7 +349,7 @@ function digitSkin(skin, d, index, f) {
     const a = (sec.a + welt) * shrink, b = ((cos >= 0 ? sec.back : sec.palm) + welt) * shrink;
     // A fold inside each bent joint, and a flatter nail side at the tip
     const crease = cos < 0 ? .5 * (hump(y, d.ys[1], 1.6) + hump(y, d.ys[2], 1.4)) * -cos : 0;
-    o.p.set(rounded(sin, 2.2) * a, y, rounded(cos, cos >= 0 ? 2.2 : 2.1) * (b - crease) - (tip < 0 ? 0 : .9 * lift));
+    o.p.set(rounded(sin, 2.35) * a, y, rounded(cos, cos >= 0 ? 2.7 : 2.1) * (b - crease) - (tip < 0 ? 0 : .9 * lift));
     place(d, bend(d, angles, o.p, y));
     o.u = (th + Math.PI) / (2 * Math.PI); o.v = 1 - (y - d.from) / (long + 1);
     weigh(y, o);
@@ -304,14 +358,9 @@ function digitSkin(skin, d, index, f) {
     o.u = .5; o.v = 0; weigh(d.total, o);
   } });
 }
-const PALM = { from: -14, a: [[-14, 25.2], [0, 25.6], [20, 33], [45, 37.6], [70, 39], [99, 38.6]], back: [[-14, 15.6], [0, 15.6], [25, 13], [55, 10.4], [80, 7.4], [99, 5.2]],
-  palm: [[-14, 15.6], [0, 15.6], [25, 14.6], [55, 13], [80, 12], [99, 9.5]] };
-const curve = (table, y) => {
-  let k = 0;
-  while (k + 2 < table.length && y > table[k + 1][0]) k++;
-  const [y0, v0] = table[k], [y1, v1] = table[k + 1];
-  return lerp(v0, v1, smooth((y - y0) / (y1 - y0)));
-};
+// Under the strap the hand narrows to the wrist, which ends inside the cuff of the sleeve at every angle
+const PALM = { from: -14, a: [[-14, 13.5], [-4, 21], [4, 26.5], [20, 33], [45, 37.6], [70, 39], [99, 38.6]], back: [[-14, 12], [-4, 13.6], [4, 14.4], [25, 12], [55, 9.4], [80, 6.8], [99, 5]],
+  palm: [[-14, 12], [-4, 13.6], [4, 15], [25, 14.6], [55, 13], [80, 12], [99, 9.5]] };
 /** Where the palm ends towards the fingers, across the hand (-1 little finger side .. 1 thumb side). */
 const knuckleLine = side => 99 - 5 * side * side - (side < 0 ? 5 * side * side - 4 * side : 0);
 /** One point of the palm's skin in the hand's frame (mm). */
@@ -326,7 +375,7 @@ function palmPoint(v, th, grow, out) {
     // Heel of the hand under the little finger, and the hollow of the palm
     b += 4.5 * hump(y, 30, 24) * smooth((-side - .05) / .6) * -cos - 2.6 * hump(y, 52, 22) * hump(side, .1, .5) * -cos;
   }
-  return out.set(cx + side * a, y, rounded(cos, n) * b * lip);
+  return out.set(cx + side * a, y, rounded(cos, cos >= 0 ? n + .7 : n) * b * lip);
 }
 const CUFF = 16; // the bone that lies in the end of the sleeve's cuff
 /** The wrist bends between the cuff and the palm: how much of a point at y (mm from the wrist) goes with the cuff. */
@@ -356,24 +405,37 @@ function strapSkin(skin, f) {
     wristShare(y, o);
   }, { rect: STRIP.strapAt });
 }
-/** The web between thumb and forefinger: a soft fold from the edge of the palm to the thumb, stretched by both. */
+/**
+ * The web between thumb and forefinger: a short saddle of cloth from the edge of the palm to the first bone of the
+ * thumb. Its free rim hangs back in a curve, it is thick where the muscle lies and thin at the rim, and it lies on
+ * the grip where the grip is in its way.
+ */
 function webSkin(skin, f) {
-  const d = DIGITS[4], angles = GRIP_ANGLES[4], rows = Math.max(6, Math.round(14 * f)), cols = Math.max(8, Math.round(16 * f));
+  const d = DIGITS[4], angles = GRIP_ANGLES[4], rows = Math.max(7, Math.round(16 * f)), cols = Math.max(10, Math.round(20 * f));
   const a = new THREE.Vector3(), b = new THREE.Vector3(), a2 = new THREE.Vector3(), b2 = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3();
-  const edge = (t, out) => out.set(lerp(29, 35, t), lerp(34, 86, t), lerp(-7, -3.5, t)).applyMatrix4(HAND);
-  const bone = (t, out) => { const y = lerp(4, d.ys[1] + 12, t); return place(d, bend(d, angles, out.set(0, y, 0), y)); };
+  const edge = (t, out) => out.set(lerp(29, 34, t), lerp(26, 76, t), lerp(-8, -4, t)).applyMatrix4(HAND);
+  const bone = (t, out) => { const y = lerp(0, d.ys[1] + 3, t); return place(d, bend(d, angles, out.set(0, y, 0), y)); };
   skin.sheet(rows, cols, (j, k, o) => {
-    const t = j / (rows - 1), th = 2 * Math.PI * k / cols, cos = Math.cos(th), sin = Math.sin(th);
+    const th = 2 * Math.PI * k / cols, cos = Math.cos(th), sin = Math.sin(th), share = THREE.MathUtils.clamp(.5 + .56 * cos, 0, 1);
+    // Towards the rim the middle of the web hangs back
+    const t = j / (rows - 1) * (1 - .42 * Math.sin(Math.PI * share)), last = j === rows - 1;
     edge(t, a); bone(t, b); edge(t + .02, a2); bone(t + .02, b2);
     across.subVectors(b, a);
     up.subVectors(a2, a).add(b2).sub(b).cross(across).normalize();
-    // Thickest in the middle of its length, a thin fold at both ends
-    const thick = (1.5 + 4.2 * Math.sin(Math.PI * t)) * MM, share = .5 + .5 * cos, y = lerp(4, d.ys[1] + 12, t);
-    o.p.copy(a).addScaledVector(across, .5 + .56 * cos).addScaledVector(up, thick * sin * (1 - .5 * hump(cos, 0, .5) * Math.sin(Math.PI * t)));
-    o.u = k / cols; o.v = t;
-    const w = d.joint.map(J => smooth((y - (J.y - J.h)) / (2 * J.h)));
-    o.b[0] = 0; o.b[1] = 13; o.b[2] = 14; o.b[3] = 15;
-    o.w[0] = 1 - share + share * (1 - w[0]); o.w[1] = share * (w[0] - w[1]); o.w[2] = share * (w[1] - w[2]); o.w[3] = share * w[2];
+    const thick = (last ? .2 : 1.2 + 5.2 * Math.pow(1 - j / (rows - 1), 1.3)) * MM;
+    o.p.copy(a).addScaledVector(across, .5 + .56 * cos).addScaledVector(up, thick * sin);
+    for (let pass = 0; pass < 3; pass++) {
+      const room = gripRoom(o.p.x, o.p.y, o.p.z), e = .0004;
+      if (room > .0004) break;
+      _v.set(gripRoom(o.p.x + e, o.p.y, o.p.z) - gripRoom(o.p.x - e, o.p.y, o.p.z), gripRoom(o.p.x, o.p.y + e, o.p.z) - gripRoom(o.p.x, o.p.y - e, o.p.z),
+        gripRoom(o.p.x, o.p.y, o.p.z + e) - gripRoom(o.p.x, o.p.y, o.p.z - e));
+      if (_v.lengthSq() < 1e-12) break;
+      o.p.addScaledVector(_v.normalize(), .0004 - room);
+    }
+    o.u = k / cols; o.v = j / (rows - 1);
+    // It goes with the thumb's first bone on that side, and folds between
+    o.b[0] = 0; o.b[1] = 13; o.b[2] = o.b[3] = 0;
+    o.w[0] = 1 - smooth(share); o.w[1] = smooth(share); o.w[2] = o.w[3] = 0;
   }, { rect: STRIP.webAt });
 }
 function handGeometry(side, level) {
@@ -411,6 +473,16 @@ function drawGlove(ctx, px, layer, team) {
       ctx.fill();
     }
   };
+  // Cloth pushed together lies in short uneven folds: `n` of them between x0 and x1, scattered about y
+  let seed = 4099;
+  const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const folds = (x0, x1, y, spread, n, depth, kind, dark = .16) => {
+    for (let k = 0; k < n; k++) {
+      const yy = y + (rnd() - .5) * 2 * spread, a = x0 + (x1 - x0) * rnd() * .4, b = x1 - (x1 - x0) * rnd() * .4, sag = (rnd() - .5) * 1.8, end = (rnd() - .5);
+      ctx.strokeStyle = ink(`rgba(0,0,0,${(dark * (.5 + rnd())).toFixed(3)})`, Math.round(depth + 26 * rnd()), kind); ctx.lineWidth = .3 + .55 * rnd();
+      ctx.beginPath(); ctx.moveTo(a, yy); ctx.quadraticCurveTo((a + b) / 2, yy + sag, b, yy + end); ctx.stroke();
+    }
+  };
   const stitch = (x, y0, y1) => {
     // A raised welt with a row of thread on each side of it
     ctx.fillStyle = ink("#3a3d42", 190, KNIT); ctx.fillRect(x - .55, y0, 1.1, y1 - y0);
@@ -425,13 +497,13 @@ function drawGlove(ctx, px, layer, team) {
     ctx.fillStyle = ink(white, 128, KNIT); ctx.fillRect(mid - seam, y, 2 * seam, h);
     // The team's colour on the back of the last joint
     ctx.fillStyle = ink(teamInk, 128, KNIT);
-    if (k === 0 || k === 4) ctx.fillRect(mid - seam, y, 2 * seam, at(d.ys[2] - 2) - y);
+    if (k === 0) ctx.fillRect(mid - seam, y, 2 * seam, at(d.ys[2] - 2) - y);
     else ctx.fillRect(mid - seam, at(d.ys[2] + 9), 2 * seam, 2.2);
-    // Cloth stretched over the knuckles shows fine cross lines; inside the joints it folds
-    for (const j of [1, 2]) for (let n = -3; n <= 3; n++) {
-      ctx.fillStyle = ink("rgba(0,0,0,.12)", 98, KNIT); ctx.fillRect(mid - seam + 1.5, at(d.ys[j]) + n * 1.15 - .2, 2 * seam - 3, .45);
-      ctx.fillStyle = ink("rgba(0,0,0,.35)", 70, SUEDE);
-      if (Math.abs(n) < 2) { ctx.fillRect(x, at(d.ys[j]) + n * 1.5 - .3, w / 2 - seam - 1.5, .6); ctx.fillRect(mid + seam + 1.5, at(d.ys[j]) + n * 1.5 - .3, w / 2 - seam - 1.5, .6); }
+    // Over a bent joint the cloth is drawn tight and creases beside it; inside the joint it folds deep
+    for (const j of [1, 2]) {
+      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j]), 3.6, 7, 78, KNIT, .13);
+      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j] - 9), 2.2, 2, 88, KNIT, .08);
+      for (const [a, b] of [[x, mid - seam - 1.5], [mid + seam + 1.5, x + w]]) folds(a, b, at(d.ys[j]), 2.4, 5, 52, SUEDE, .4);
     }
     // Silicone print on the pads of each bone, both halves of the palm side
     for (let j = 0; j < 3; j++) {
@@ -463,6 +535,9 @@ function drawGlove(ctx, px, layer, team) {
   }
   // Stretch ribs over the knuckles
   for (let n = 0; n < 9; n++) { ctx.fillStyle = ink("rgba(0,0,0,.09)", 108, KNIT); ctx.fillRect(mid - half + 2, py0 + 5 + n * 1.7, 2 * half - 4, .55); }
+  // Above the strap the cloth gathers when the wrist bends; over the knuckles it creases
+  folds(mid - half + 2, mid + half - 2, py0 + ph * .70, 5, 11, 80, KNIT, .11);
+  folds(mid - half + 2, mid + half - 2, py0 + 12, 5, 9, 86, KNIT, .09);
   // The game's name, printed in raised rubber
   ctx.fillStyle = ink("#16181b", 215, RUBBER);
   ctx.font = "italic 900 15px Arial, Helvetica, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
@@ -479,17 +554,33 @@ function drawGlove(ctx, px, layer, team) {
     ctx.beginPath(); ctx.moveTo(x0, py0 + ya); ctx.quadraticCurveTo(x0 + dir * 22, py0 + ya - 4, x0 + dir * (pw / 2 - half - 3), py0 + yb); ctx.stroke();
   }
   stitch(mid - half, py0, py0 + ph); stitch(mid + half, py0, py0 + ph);
-  // The web between thumb and forefinger: knit on its back, suede inside, drawn tight in fine ribs
+  // The web between thumb and forefinger: dark stretch cloth in fine ribs, the same on both hands
   const [wx, wy, ww, wh] = STRIP.webAt;
-  ctx.fillStyle = ink(white, 128, KNIT); ctx.fillRect(wx, wy, ww, wh);
-  ctx.fillStyle = ink(suede, 128, SUEDE); ctx.fillRect(wx + ww / 2, wy, ww / 2, wh);
-  for (let n = 0; n < 16; n++) { ctx.fillStyle = ink("rgba(0,0,0,.08)", 108, KNIT); ctx.fillRect(wx + 2 + n * 2.1, wy, .5, wh); }
+  ctx.fillStyle = ink(dark, 128, KNIT); ctx.fillRect(wx, wy, ww, wh);
+  for (let n = 0; n < 33; n++) { ctx.fillStyle = ink("rgba(0,0,0,.25)", 100, KNIT); ctx.fillRect(wx + 1 + n * 2.1, wy, .5, wh); }
   // Strap: dark band with stitched edges and a tab in the team's colour where it closes
   const [sx, sy, sw, sh] = STRIP.strapAt;
   ctx.fillStyle = ink("#1b1d20", 150, RUBBER); ctx.fillRect(sx, sy, sw, sh);
   ctx.fillStyle = ink("#5a5e66", 120, RUBBER);
   for (const y of [sy + 4.2, sy + sh - 4.6]) for (let x = sx + .5; x < sx + sw; x += 1.9) ctx.fillRect(x, y, 1.15, .32);
   ctx.fillStyle = ink(teamInk, 175, RUBBER); ctx.fillRect(sx + sw / 2 + 18, sy + 7, 7, sh - 14);
+  if (colour) {
+    // A used glove: tyre dust and rubber in soft patches, darkest on the palm side and at the finger ends
+    let s = 977;
+    const r = () => (s = s * 16807 % 2147483647) / 2147483647;
+    for (let k = 0; k < 150; k++) {
+      const gx = r() * ATLAS.w, gy = r() * 150, size = 5 + 16 * r(), g = ctx.createRadialGradient(gx, gy, 0, gx, gy, size);
+      const grey = r() < .6 ? "62,58,54" : "128,118,104";
+      g.addColorStop(0, `rgba(${grey},${(.05 + .09 * r()).toFixed(3)})`); g.addColorStop(1, `rgba(${grey},0)`);
+      ctx.fillStyle = g; ctx.fillRect(gx - size, gy - size, 2 * size, 2 * size);
+    }
+    DIGITS.forEach((d, k) => {
+      const [x, y, w, h] = d.thumb ? STRIP.thumbAt : [2 + k * STRIP.finger, 2, STRIP.finger - 2, STRIP.long - 2];
+      const g = ctx.createLinearGradient(0, y, 0, y + h * .45);
+      g.addColorStop(0, "rgba(48,45,42,.22)"); g.addColorStop(1, "rgba(48,45,42,0)");
+      ctx.fillStyle = g; ctx.fillRect(x, y, w, h * .45);
+    });
+  }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 /** Relief and kind of cloth in one sheet: red, green = slope of the surface; blue = knit, print or suede; alpha = roughness. */
@@ -586,7 +677,7 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
 
 /**
  * One gloved hand on its bones, bound in the grip. Hang `group` in the hand's pivot on the rim.
- * pose(open, pull, sway, reach, press, clutch, tight) moves fingers and thumb without allocating.
+ * pose(open, pull, sway, press, clutch, tight) moves fingers and thumb without allocating.
  */
 export function buildGlove({ side, level = "high", material, tabMaterial = null }) {
   const name = side > 0 ? "left" : "right", group = new THREE.Group();
@@ -640,27 +731,28 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
     triangles: () => mesh.geometry.index.count / 3,
     setDetail(next) { if (next === level) return; level = next; mesh.geometry.dispose(); mesh.geometry = handGeometry(side, level); },
     /**
-     * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger pull the
-     * shift paddle. sway, reach: the thumb's small life (rad towards the middle of the wheel, 0-1). press 0-1: thumb on its button.
+     * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger hook the
+     * shift paddle towards the driver. sway: the thumb's small life (rad towards the middle of the wheel). press 0-1: thumb on its button.
      * clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
      */
-    pose(open = 0, pull = 0, sway = 0, reach = 0, press = 0, clutch = 0, tight = 0) {
+    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0) {
       for (let k = 0; k < 4; k++) {
         const o = smooth(open * 1.3 - .1 * k), a = GRIP_ANGLES[k], tug = k < 2 ? pull : clutch;
-        // An open hand in the air stays loosely curled
+        // An open hand in the air stays loosely curled; a pulling finger hooks its end joint behind the paddle
         flex(k * 3, -o * (a[0] - .25) + .04 * tug);
         flex(k * 3 + 1, -o * (a[1] - .55) + .16 * tug);
-        flex(k * 3 + 2, -o * (a[2] - .30) + .10 * tight * (1 - o));
+        flex(k * 3 + 2, -o * (a[2] - .30) + (.10 * tight + .34 * tug) * (1 - o));
       }
-      // Now and then the thumb goes a third of the way to its button and back
-      const off = smooth(open * 1.6), on = Math.max(press, .35 * reach) * (1 - off);
+      const off = smooth(open * 1.6), on = press * (1 - off);
       for (let j = 0; j < 3; j++) {
         const q = thumb[j].bone.quaternion.copy(thumb[j].q);
+        // No two hands lie alike: the right thumb rests a little straighter and further in
+        if (side < 0 && j) q.multiply(_q.setFromAxisAngle(X, j === 1 ? .05 : .16));
         if (off > 0) q.slerp(away[j], off);
         if (on > 0) q.slerp(onButton[j], on);
         if (j === 2 && tight > 0) q.multiply(_q.setFromAxisAngle(X, -.14 * tight * (1 - on) * (1 - off)));
       }
-      if (sway) thumb[0].bone.quaternion.multiply(_q.setFromAxisAngle(Z, -side * sway * (1 - on)));
+      thumb[0].bone.quaternion.multiply(_q.setFromAxisAngle(Z, -side * (sway + (side < 0 ? .07 : 0)) * (1 - on)));
     },
   };
 }

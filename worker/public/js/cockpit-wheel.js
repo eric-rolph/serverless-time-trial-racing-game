@@ -35,16 +35,17 @@ const BUTTONS = [
 ];
 // Four rotaries around the centre one: [u, v, ring colour, label, rest angle]. Skirt 24 mm, knob 15 mm.
 const ROTARIES = [
-  [-34, -2, 0xb3261e, "RECOV", .5], [34, -2, 0x1f6fb0, "ENGINE", -.9],
-  [-31, -38, 0x9aa4b2, "DIFF", -.3], [31, -38, 0xc0983a, "TORQUE", 1.2],
+  [-31, 1, 0xb3261e, "RECOV", .5], [31, 1, 0x1f6fb0, "ENGINE", -.9],
+  [-30, -38, 0x9aa4b2, "DIFF", -.3], [30, -38, 0xc0983a, "TORQUE", 1.2],
 ];
-const CENTRE = { u: 0, v: -17, ring: 21.5 };         // page selector, coloured ring 43 mm
+const CENTRE = { u: 0, v: -17, ring: 20 };           // page selector, coloured ring 40 mm
 const RING_WORDS = ["TYRE", "DMG", "ERS", "FUEL", "BRK", "DIFF", "AERO", "TC", "HS", "GAIN", "DAMP", "SLIP", "SHIFT", "FAIL", "PIT", "RACE"];
 const RING_HEX = ["#1d1d1f", "#c8281e", "#e8e8e8", "#2f9e44", "#e8e8e8", "#f0c81e", "#2f9e44", "#e8e8e8", "#1b9e77", "#e8e8e8", "#e8e8e8", "#2a6fd6", "#e8e8e8", "#e8892a", "#f0c81e", "#c8281e"];
 const THUMBWHEEL = { u: 80, v: 2, r: 7, w: 8 };      // ribbed wheels in slots beside the fourth button
 const THUMB_ROTARY = { u: 112, v: 56, r: 11 };       // drums on the ears, 24 mm
 // Centre line of a grip [u, v, depth]: 32 mm across and 37 mm deep, a horn turning in under the plate.
-const GRIP_LINE = [[123, 45, 0], [122.5, 20, 1], [123, -15, 2], [121.5, -48, 2], [112, -69, 1], [97, -79, 0], [77, -81, -1]];
+// It leans in under the ear at the top and runs out along the lower edge of the plate.
+const GRIP_LINE = [[119.5, 56, -3], [122.6, 42, 0], [122.5, 20, 1], [123, -15, 2], [121.5, -48, 2], [112, -69, 1], [97, -79, 0], [77, -81, -1], [62, -79.5, -2]];
 /** Where the hands sit and what they reach, in metres in the frame of the rim (x to the driver's left). The right side mirrors x. */
 export const WHEEL_GRIP = {
   x: .1228, y: -.008, z: .002, halfWidth: .0158, halfDepth: .0186,
@@ -55,10 +56,16 @@ export const WHEEL_GRIP = {
   shiftPad: { x: [.076, .121], y: [-.013, .039], z: [.0255, .0306] },
   clutchPad: { x: [.057, .110], y: [-.054, -.029], z: [.0265, .0296] },
   plateFront: -.012,
+  // The drum on the ear above the thumb: [x, y, radius, how far it stands off the plate]
+  thumbDrum: [THUMB_ROTARY.u * MM, THUMB_ROTARY.v * MM, .013, .0112],
+  // The opening in the plate beside the grip, where the thumb hooks in: [from, to] in x and y
+  thumbHole: { x: [.087, .1108], y: [.019, .041], z: [0, 0] },
+  // Outer edge of the raised button housing beside the thumb: [y, x] from below upwards, and the depth of its face
+  podEdge: [[.018, .079], [.036, .079], [.045, .086], [.064, .096], [.091, .096]], podFront: -.0165,
 };
 const PADDLE = { pivot: [30, 12, 19], reach: 91, pull: .075, clutchPivot: [28, -40, 19] };
 const TRAVEL = 1.5; // mm a cap goes down
-const WEAVE = .048; // m of cloth to one tile of 32 tows: 1.5 mm to a tow
+const WEAVE = .024; // m of cloth to one tile of 32 tows: .75 mm to a tow, as fine as the cloth of a real wheel reads
 
 const quality = level => level === "low" ? .36 : level === "medium" ? .62 : 1;
 const paper = (w, h) => {
@@ -178,25 +185,26 @@ const box = (w, h, d) => new THREE.BoxGeometry(w * MM, h * MM, d * MM);
 function grip(s, rings, around) {
   const curve = new THREE.CatmullRomCurve3(GRIP_LINE.map(([u, v, z]) => new THREE.Vector3(s * u * MM, v * MM, z * MM)), false, "centripetal");
   const pos = [], uvs = [], idx = [], cols = around + 1, c = new THREE.Vector3(), tan = new THREE.Vector3(), out = new THREE.Vector3(), back = new THREE.Vector3();
-  // Rounded ends: the last rings shrink and step along the line
-  const ends = [[0, -.55], [.55, -.42], [.86, -.2]], rows = [];
-  for (const [scale, shift] of ends) rows.push([0, scale, shift]);
-  for (let k = 0; k <= rings; k++) rows.push([k / rings, 1, 0]);
-  for (const [scale, shift] of ends.slice().reverse()) rows.push([1, scale, -shift]);
+  // Both ends run out into the carbon: the section flattens onto the plate and closes inside it, so that no end shows
+  const rows = [[0, 0]];
+  for (let k = 0; k <= rings; k++) rows.push([k / rings, 1]);
+  rows.push([1, 0]);
+  const TOP = .085, FOOT = .14, plate = (Z_PLATE + PLATE_THICK / 2) * MM;
   const bump = (x, mid, wide) => Math.exp(-(((x - mid) / wide) ** 2));
-  for (const [t, scale, shift] of rows) {
+  for (const [t, scale] of rows) {
     curve.getPointAt(t, c); curve.getTangentAt(t, tan);
+    const merge = 1 - THREE.MathUtils.smoothstep(t, 0, TOP) * (1 - THREE.MathUtils.smoothstep(t, 1 - FOOT, 1));
     out.set(tan.y, -tan.x, 0).multiplyScalar(-s).normalize();
     back.set(0, 0, 1).addScaledVector(tan, -tan.z).normalize();
     const y = c.y / MM, upright = THREE.MathUtils.smoothstep(Math.abs(c.x) / MM, 104, 118);
     const palm = 1.3 * bump(y, -8, 26) * upright, horn = 1 - .14 * (1 - upright);
-    const a = (WHEEL_GRIP.halfWidth / MM + palm) * horn, b = (WHEEL_GRIP.halfDepth / MM + palm) * horn;
-    c.addScaledVector(tan, shift * a * MM);
+    const a = (WHEEL_GRIP.halfWidth / MM + palm) * horn * (1 - .45 * merge), b = THREE.MathUtils.lerp((WHEEL_GRIP.halfDepth / MM + palm) * horn, PLATE_THICK / 2 + 1.1, merge);
+    c.z += (plate - c.z) * merge;
     for (let k = 0; k <= around; k++) {
       const th = k / around * 2 * Math.PI, cos = Math.cos(th), sin = Math.sin(th);
       // An oval with flatter sides than an ellipse
       const e = 1 / Math.pow(Math.pow(Math.abs(cos / a), 2.6) + Math.pow(Math.abs(sin / b), 2.6), 1 / 2.6);
-      const thumb = 3.6 * bump(y, 31, 9) * upright * Math.max(0, Math.cos(th - 3.95)) ** 3;       // towards the driver and the plate
+      const thumb = 3.6 * bump(y, 31, 9) * upright * (1 - merge) * Math.max(0, Math.cos(th - 3.95)) ** 3;       // towards the driver and the plate
       const ridges = WHEEL_GRIP.fingerRidges.reduce((sum, at) => sum + bump(y, at / MM, 3.4), 0);
       const fingers = 1.9 * ridges * upright * Math.max(0, Math.cos(th - 1.95)) ** 2;              // behind, towards the plate
       const r = (e + thumb + fingers) * scale * MM;
@@ -222,26 +230,63 @@ function grip(s, rings, around) {
   return g;
 }
 
-/** A paddle cut from thin carbon plate: outline in mm from its pivot outwards, bent back to pass behind the grip. */
-function paddle(s, outline, hole, f, behind) {
-  const pts = rounded(outline.map(([x, y]) => [-x, y]), 3, Math.max(1, Math.round(4 * f)));
-  const holes = hole && f > .5 ? [rounded(hole.map(([x, y]) => [-x, y]), 2, 3).reverse()] : [];
-  const g = slab(pts, holes, 0, 2.6, .9), p = g.attributes.position;
-  for (let k = 0; k < p.count; k++) {
-    const x = p.getX(k) / MM, rise = THREE.MathUtils.smoothstep(x, 6, 52), curl = Math.max(0, x - 62) / 30;
-    p.setZ(k, p.getZ(k) + (behind * rise - 3.2 * curl * curl) * MM);
+/**
+ * A paddle cut from thin carbon plate: outline in mm from its pivot outwards, bent back to pass behind the grip.
+ * It is built as bars lofted along its length, section by section, so that faces and chamfers follow the bend and
+ * the outline point by point; a slot splits it into an upper and a lower bar.
+ */
+function paddle(s, outline, slot, f, behind) {
+  const pts = rounded(outline.map(([x, y]) => [-x, y]), 3, Math.max(1, Math.round(4 * f))).map(p => [p.x / MM, p.y / MM]);
+  const THICK = 2.6, xs = pts.map(p => p[0]), x0 = Math.min(...xs) + .05, x1 = Math.max(...xs) - .05;
+  // Lowest and highest point of the outline at x
+  const span = x => {
+    let low = Infinity, high = -Infinity;
+    for (let k = 0; k < pts.length; k++) {
+      const [ax, ay] = pts[k], [bx, by] = pts[(k + 1) % pts.length];
+      if ((ax - x) * (bx - x) > 0 || ax === bx) continue;
+      const y = ay + (by - ay) * (x - ax) / (bx - ax);
+      low = Math.min(low, y); high = Math.max(high, y);
+    }
+    return [low, high];
+  };
+  const line = ([[xa, ya], [xb, yb]], x) => ya + (yb - ya) * (x - xa) / (xb - xa);
+  const pos = [], uv = [], idx = [];
+  const bar = (from, to, low, high) => {
+    const n = Math.max(3, Math.round((to - from) / 2.4 * f)), rings = [];
+    for (let k = 0; k <= n; k++) {
+      const x = from + (to - from) * k / n, a = low(x), b = Math.max(high(x), a + .3), c = Math.min(.9, (b - a) * .3);
+      const rise = THREE.MathUtils.smoothstep(x, 6, 52), curl = Math.max(0, x - 62) / 30, z = behind * rise - 3.2 * curl * curl;
+      rings.push([x, z, [[a + c, 0], [b - c, 0], [b, c], [b, THICK - c], [b - c, THICK], [a + c, THICK], [a, THICK - c], [a, c]]]);
+    }
+    const put = (x, z, [y, d]) => { pos.push(x * MM, y * MM, (z + d) * MM); uv.push(x * MM / WEAVE, y * MM / WEAVE); return pos.length / 3 - 1; };
+    // Eight faces around, each with corners of its own, so that the chamfers stay crisp
+    for (let side = 0; side < 8; side++) {
+      const base = pos.length / 3;
+      for (const [x, z, ring] of rings) { put(x, z, ring[side]); put(x, z, ring[(side + 1) % 8]); }
+      for (let k = 0; k < n; k++) { const a = base + 2 * k; idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+    }
+    for (const [end, flip] of [[rings[0], true], [rings[n], false]]) {
+      const base = pos.length / 3;
+      for (const corner of end[2]) put(end[0], end[1], corner);
+      for (let k = 1; k < 7; k++) flip ? idx.push(base, base + k + 1, base + k) : idx.push(base, base + k, base + k + 1);
+    }
+  };
+  const low = x => span(x)[0], high = x => span(x)[1];
+  if (slot && f > .5) {
+    const [a, b, c, d] = slot, from = a[0], to = b[0];
+    bar(x0, from, low, high); bar(to, x1, low, high);
+    bar(from, to, low, x => line([a, b], x)); bar(from, to, x => line([d, c], x), high);
+  } else bar(x0, x1, low, high);
+  const g = new THREE.BufferGeometry();
+  if (s < 0) {
+    for (let k = 0; k < pos.length; k += 3) pos[k] = -pos[k];
+    for (let k = 0; k < idx.length; k += 3) { const t = idx[k + 1]; idx[k + 1] = idx[k + 2]; idx[k + 2] = t; }
   }
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
   g.computeVertexNormals();
-  const uv = g.attributes.uv;
-  for (let k = 0; k < p.count; k++) uv.setXY(k, p.getX(k) / WEAVE, p.getY(k) / WEAVE);
-  if (s < 0) flipWinding(g.scale(-1, 1, 1));
   return g;
-}
-function flipWinding(g) {
-  for (const name of ["position", "normal", "uv"]) {
-    const a = g.attributes[name], n = a.itemSize, arr = a.array;
-    for (let k = 0; k < a.count; k += 3) for (let j = 0; j < n; j++) { const t = arr[k * n + j]; arr[k * n + j] = arr[(k + 2) * n + j]; arr[(k + 2) * n + j] = t; }
-  }
 }
 const SHIFT_BLADE = [[-8, -6], [10, -7], [40, -9], [54, -17], [64, -24], [84, -25], [90, -18], [91, 10], [87, 24], [76, 28], [62, 26], [52, 17], [38, 10], [10, 8], [-8, 7]];
 const SHIFT_SLOT = [[16, -3.5], [36, -4.5], [36, 5], [16, 3.5]];
@@ -253,7 +298,7 @@ const HOLE_UPPER = [[88, 43], [106, 44], [112, 36], [110, 18], [88, 16], [84, 22
 const HOLE_LOWER = [[84, -12], [108, -12], [110, -30], [107, -52], [98, -62], [84, -64], [78, -56], [80, -20]];
 const POD = [[53, 91], [91, 91], [96, 85], [96, 64], [86, 45], [79, 36], [79, 18], [93, 16], [93, -12], [77, -14], [74, -38], [68, -47], [50, -47], [46, -38], [47, 0], [50, 30], [53, 52]];
 const HOUSING = [[0, 86], [72, 86], [80, 78], [80, 18], [74, 8], [74, -52], [62, -66], [0, -66]];
-const PLATE_SCREWS = [[20, -71], [52, -73], [133, 60], [123, 70]], POD_SCREWS = [[52, -41], [57, 59]];
+const PLATE_SCREWS = [[20, -71], [52, -73], [133, 60], [127.5, 66.5]], POD_SCREWS = [[52, -41], [57, 59]];
 
 const drumPlace = side => at(side * THUMB_ROTARY.u, THUMB_ROTARY.v, Z_PLATE, -.22, side * .3, 0);
 
@@ -394,15 +439,15 @@ function labels() {
   const scale = cell(256, 256);
   if (ctx) {
     ctx.save(); ctx.translate(scale[0] + 128, scale[1] + 128);
-    ctx.fillStyle = ctx.strokeStyle = "#e9ebee"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `700 25px ${face}`; ctx.lineWidth = 3;
+    ctx.fillStyle = ctx.strokeStyle = "#e9ebee"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `800 21px ${face}`; ctx.lineWidth = 3;
     for (let k = 0; k < 12; k++) {
       const a = (k - 5.5) / 12 * 2 * Math.PI * .86;
-      ctx.fillText(String(k + 1), Math.sin(a) * 108, -Math.cos(a) * 108);
-      ctx.beginPath(); ctx.moveTo(Math.sin(a) * 88, -Math.cos(a) * 88); ctx.lineTo(Math.sin(a) * 94, -Math.cos(a) * 94); ctx.stroke();
+      ctx.fillText(String(k + 1), Math.sin(a) * 110, -Math.cos(a) * 110);
+      ctx.beginPath(); ctx.moveTo(Math.sin(a) * 92, -Math.cos(a) * 92); ctx.lineTo(Math.sin(a) * 98, -Math.cos(a) * 98); ctx.stroke();
     }
     ctx.restore();
   }
-  for (const [u, v] of ROTARIES) quads.push({ u, v, z: Z_PLATE - .1, w: 35, h: 35, turn: 0, r: scale });
+  for (const [u, v] of ROTARIES) quads.push({ u, v, z: Z_PLATE - .1, w: 34, h: 34, turn: 0, r: scale });
   // The same numbers on top of the two thumb drums, leaning with them
   for (const side of [1, -1]) quads.push({ u: 0, v: 0, z: -11.3, w: 20.5, h: 20.5, turn: 0, r: scale, lean: drumPlace(side) });
   // Coloured ring of the page selector: sixteen fields of 22.5 degrees, the three pages of the display at the top
@@ -426,11 +471,11 @@ function labels() {
   // Words on the plate and the housings
   const INK = "#e9ebee";
   print(0, 18.6, Z_PLATE - .1, 24, 6.6, 0, 256, word("APEX", INK, "italic 900", .96));
-  for (const [u, v, , text] of ROTARIES.slice(0, 2)) print(u, 19.6, Z_PLATE - .1, 14, 3.4, 0, 160, word(text, INK));
+  for (const [u, , , text] of ROTARIES.slice(0, 2)) print(u, 21.6, Z_PLATE - .1, 17, 4.1, 0, 192, word(text, INK, 800));
   print(ROTARIES[2][0], -59.5, Z_PLATE - .1, 14, 4.6, 0, 160, word(ROTARIES[2][3], "#fff", 800, .8, "#8a3fc4"));
   print(ROTARIES[3][0], -59.5, Z_PLATE - .1, 17, 4.6, 0, 192, word(ROTARIES[3][3], "#fff", 800, .8, "#2a6fd6"));
-  print(-85.5, 14.1, Z_POD - .1, 12, 2.7, 0, 128, word("BBAL", INK));
-  print(85.5, 14.1, Z_POD - .1, 12, 2.7, 0, 128, word("ENTRY", INK));
+  print(-85.5, 14.2, Z_POD - .1, 13, 3.2, 0, 160, word("BBAL", INK, 800));
+  print(85.5, 14.2, Z_POD - .1, 13, 3.2, 0, 160, word("ENTRY", INK, 800));
   print(-118, 73.2, Z_PLATE - .1, 11, 2.8, .42, 128, word("MODE", INK));
   print(118, 73.2, Z_PLATE - .1, 11, 2.8, -.42, 128, word("FUEL", INK));
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
@@ -531,7 +576,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const mats = {
     // Carbon under clear lacquer: the cloth scatters, the lacquer above it mirrors
     carbon: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: cloth.map ? 0xffffff : 0x1a1b1e, map: cloth.map ?? null, normalMap: cloth.normalMap ?? null,
-      normalScale: new THREE.Vector2(1, 1), roughness: .5, metalness: .1, envMapIntensity: .55, ...(physical && { clearcoat: .6, clearcoatRoughness: .07 }) }), "carbon"),
+      normalScale: new THREE.Vector2(.5, .5), roughness: .46, metalness: .1, envMapIntensity: .55, ...(physical && { clearcoat: .85, clearcoatRoughness: .05 }) }), "carbon"),
     rubber: named(new THREE.MeshStandardMaterial({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: 1.6,
       roughness: 1, metalness: 0, envMapIntensity: .9 }), "rubber"),
     // Parts that are drawn many times at once need materials of their own

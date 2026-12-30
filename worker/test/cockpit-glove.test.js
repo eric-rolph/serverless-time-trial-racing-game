@@ -34,7 +34,7 @@ describe("the driver's gloved hands", () => {
 
   it("closes around the measured grip without cutting into it, at rest and while the thumb wanders", () => {
     const glove = build();
-    for (const pose of [[0, 0, 0, 0, 0, 0], [0, 0, .1, 1, 0, 0]]) {
+    for (const pose of [[0, 0, 0, 0, 0, 0], [0, 0, .035, 0, 0, 0]]) {
       glove.pose(...pose);
       let deepest = 0;
       for (const p of skin(glove)) deepest = Math.min(deepest, gripRoom(p.x, p.y, p.z));

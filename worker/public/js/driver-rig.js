@@ -135,10 +135,11 @@ function evalRimSlide(physOut, startSign, gripX, gripY, cycleParity, t, rim = nu
   return physOut;
 }
 
-// Bone lengths (m) of a lean driver of 1.70 m: 5 % under the 50th-percentile table (NASA-STD-3000: 0.316 and 0.270),
-// much like the hand in cockpit-glove.js. With a hand of real length between wrist and grip the longer arm had no room.
-export const HUMERUS_LEN = 0.300;
-export const FOREARM_LEN = 0.256;
+// Bone lengths (m) of a lean driver: 2.5 % under the 50th-percentile table (NASA-STD-3000: 0.316 and 0.270). The hand
+// of cockpit-glove.js puts the wrist 63 mm in front of the grip; with the full table the elbow then jumps 13 mm between
+// two degrees of steering.
+export const HUMERUS_LEN = 0.308;
+export const FOREARM_LEN = 0.263;
 
 // Exact cockpit inner tub wall curve (matches car.js buildContouredTubWall)
 function wallInnerX(z) {
@@ -240,12 +241,14 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + 0.016,     0, -0.0012, 0.0408, 0.0405, 0.0424, 2.2, 2.4, 0.525, 0.8],
     [L1 + 0.032,     0, -0.0004, 0.0412, 0.0414, 0.0412, 2.3, 2.4, 0.55, 0.7],
     [L1 + 0.048,     0,  0.0010, 0.0415, 0.0420, 0.0398, 2.4, 2.5, 0.58, 0.7],
-    // Muscular brachioradialis proximal forearm tapering smoothly into tailored aramid sleeve
-    [L1 + L2 * 0.32, 0,  0.002, 0.0392, 0.0400, 0.0368, 2.4, 2.5, 0.64, 0.7],
-    [L1 + L2 * 0.48, 0,  0.001, 0.0358, 0.0366, 0.0338, 2.4, 2.5, 0.70, 0.8],
-    [L1 + L2 * 0.64, 0,  0.001, 0.0322, 0.0334, 0.0312, 2.5, 2.5, 0.76, 0.9],
-    [L1 + L2 * 0.75, 0,  0.000, 0.0296, 0.0312, 0.0294, 2.5, 2.5, 0.80, 1.0],
-    [L1 + L2 * 0.84, 0,  0.000, 0.0280, 0.0300, 0.0284, 2.6, 2.6, 0.84, 0.7], // sleeveEndIdx (Group 0 -> Group 1!)
+    // The forearm of a driver: the belly of the muscles a hand's width below the elbow, thickest on the thumb side,
+    // then a quick taper to a slim wrist. The thin sleeve lies close on it.
+    [L1 + L2 * 0.26, 0,  0.0030, 0.0418, 0.0440, 0.0382, 2.3, 2.5, 0.615, 0.7],
+    [L1 + L2 * 0.36, 0,  0.0030, 0.0402, 0.0428, 0.0366, 2.3, 2.5, 0.65, 0.7],
+    [L1 + L2 * 0.48, 0,  0.0020, 0.0362, 0.0384, 0.0332, 2.4, 2.5, 0.70, 0.8],
+    [L1 + L2 * 0.62, 0,  0.0010, 0.0314, 0.0332, 0.0300, 2.5, 2.5, 0.75, 0.9],
+    [L1 + L2 * 0.75, 0,  0.000, 0.0280, 0.0302, 0.0280, 2.5, 2.5, 0.80, 1.0],
+    [L1 + L2 * 0.84, 0,  0.000, 0.0268, 0.0292, 0.0274, 2.6, 2.6, 0.84, 0.7], // sleeveEndIdx (Group 0 -> Group 1!)
     // Group 1: Dark charcoal glove gauntlet stepping +2.4 mm OUTWARD OVER the aramid sleeve!
     [L1 + L2 * 0.86, 0,  0.000, 0.0294, 0.0314, 0.0299, 2.7, 2.7, 0.86, 0.3], // crisp flared gauntlet lip
     [L1 + L2 * 0.91, 0,  0.000, 0.0240, 0.0270, 0.0262, 2.5, 2.5, 0.91, 0.2], // elastic ribbed wrist cinch
@@ -253,10 +256,13 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
     [L1 + L2 + 0.012,0,  0.000, 0.0164, 0.0262, 0.0252, 2.8, 2.8, 1.00, 0.0], // tapers seamlessly into handBack heel!
   ];
-  // Twice as many rings at the elbow, where the sleeve folds.
+  // The folds of the sleeve move its surface: a ring every 16 mm along the upper arm, every 10 mm along the forearm
+  // and every 5 mm above the cuff, where the cloth gathers.
   for (let i = profile.length - 1; i > 0; i--) {
     const a = profile[i - 1], b = profile[i];
-    if (a[0] >= L1 - 0.049 && b[0] <= L1 + 0.049) profile.splice(i, 0, a.map((v, k) => (v + b[k]) / 2));
+    if (a[0] < 0 || b[8] > 0.84) continue;
+    const parts = Math.ceil((b[0] - a[0]) / (a[0] > L1 + L2 * 0.6 ? 0.005 : a[0] > L1 ? 0.010 : 0.016) - 1e-6);
+    for (let n = parts - 1; n > 0; n--) profile.splice(i, 0, a.map((v, k) => v + (b[k] - v) * n / parts));
   }
   const sleeveEndIdx = profile.findIndex((p) => p[8] === 0.84);
 
@@ -1021,12 +1027,14 @@ export function createAnatomicalDriverRig({
       // Fingers let go one after another while the hand is in the air; a paddle is pulled only by a planted hand.
       // The thumb is never quite still, as measured, and lies on its button while that function is on.
       const fOpen = rig.fingerOpen;
-      const calm = livingT > 0 ? 1 - Math.min(1, fOpen * 4) : 0, straight = THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1);
-      if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = thumb[1] = 0;
+      // Only on the straight, and a third of what was measured: with the hand shut it reads as slipping. The thumb
+      // goes to a button when that button is used, not in between.
+      const calm = livingT > 0 ? (1 - Math.min(1, fOpen * 4)) * THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1) : 0;
+      if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = 0;
       const planted = rig.lift < 0.15 ? 1 : 0;
       const wantPress = (s === 1 ? thumbLeft : thumbRight) ? planted : 0;
       rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumb[0] * calm, thumb[1] * straight * calm, rig.press, clutch * planted, brakeBrace);
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumb[0] * calm * .35, rig.press, clutch * planted, brakeBrace);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);
