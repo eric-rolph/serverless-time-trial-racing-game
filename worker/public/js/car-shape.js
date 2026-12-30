@@ -55,30 +55,31 @@ export const SHAPES = Object.freeze({
     podOut: [0.020, 0.010, 0.020, 0.080, 0.070], podTop: [0.040, 0.040, 0.060, 0.100, 0.090], podLow: [0.070, 0.090, 0.100, 0.090, 0.040], tilt: NONE, tuck: [0.04, 0.08, 0.10, 0.09, 0.03], lip: [0, 0.02],
     cover: [0.90, 0.86, 0.88, 1], fin: [0, 0.040, 0.080, 0.100, 0.090], air: [1.00, 1.05, 0], rear: [0.110, 0], boards: 0.75, mirror: "twin" },
   solara: { house: "wide shoulders, water slide, wide low intake", nose: [1.30, -0.008, 0.030], wingLe: NONE, wingTe: [0, -0.024, 0, 0.048, 0.022], plate: [-0.030, -0.022],
-    podOut: [0.050, 0.030, 0.035, 0.110, 0.060], podTop: [0.030, 0.040, 0.020, -0.070, -0.060], podLow: [-0.030, -0.018, 0, 0, 0], tilt: [0, -0.040, -0.090, -0.090, -0.030], tuck: [-0.010, 0, 0, 0, 0], lip: [0.040, 0.020],
-    cover: [1.12, 1.22, 1.18, 1.05], fin: NONE, air: [1.35, 0.90, -0.20], rear: [0, 0.050], boards: 1, mirror: "arch" },
-  marlin: { house: "almost no pods, a fin as tall as the intake", nose: [1.00, 0.020, 0.020], wingLe: NONE, wingTe: [0, -0.008, -0.045, 0.030, 0.024], plate: [0.064, 0.048],
-    podOut: [-0.170, -0.195, -0.195, -0.150, -0.040], podTop: [0.030, 0.030, 0.020, 0, 0], podLow: [-0.040, 0, 0.030, 0.030, 0.010], tilt: NONE, tuck: [0.08, 0.13, 0.15, 0.10, 0.03], lip: [-0.050, 0],
+    podOut: [0.050, 0.035, 0.035, 0.045, 0.020], podTop: [0.030, 0.030, 0.010, -0.030, -0.030], podLow: [-0.030, -0.018, 0, 0, 0], tilt: [0, -0.030, -0.050, -0.050, -0.020], tuck: [-0.010, 0, 0, 0, 0], lip: [0.040, 0.020],
+    cover: [1.08, 1.12, 1.10, 1.03], fin: NONE, air: [1.35, 0.90, -0.20], rear: [0, 0.050], boards: 1, mirror: "arch" },
+  marlin: { house: "slim pods that draw in early, a fin as tall as the intake", nose: [1.00, 0.020, 0.020], wingLe: NONE, wingTe: [0, -0.008, -0.045, 0.030, 0.024], plate: [0.064, 0.048],
+    podOut: [-0.030, -0.035, -0.060, -0.110, -0.040], podTop: [0.025, 0.025, 0.020, 0, 0], podLow: [-0.040, 0, 0.030, 0.030, 0.010], tilt: NONE, tuck: [0.08, 0.13, 0.15, 0.10, 0.03], lip: [-0.050, 0],
     cover: [0.88, 0.78, 0.82, 0.95], fin: [0.030, 0.100, 0.170, 0.220, 0.160], air: [0.82, 1.14, 0.30], rear: [0, 0], boards: 0.74, mirror: "twin" },
-  thornhill: { house: "broad nose, slab sides to the floor, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.044, 0.044],
-    podOut: [0.040, 0.020, 0.020, 0.070, 0.100], podTop: [0.020, 0.030, 0.050, 0.070, 0.050], podLow: [-0.040, -0.050, -0.030, 0, 0], tilt: NONE, tuck: [-0.01, -0.02, 0, 0, 0], lip: [0, -0.050],
-    cover: [1.06, 1.10, 1.06, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
+  thornhill: { house: "broad nose, slab sides to the floor that draw in to a tight waist, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.044, 0.044],
+    podOut: [0.040, 0.030, 0.015, -0.030, -0.030], podTop: [0.020, 0.025, 0.020, 0, 0], podLow: [-0.040, -0.050, -0.030, 0, 0], tilt: NONE, tuck: [-0.01, -0.02, 0, 0, 0], lip: [0, -0.050],
+    cover: [1, 1, 1, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
   kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.010, 0.020, -0.006, 0], wingTe: [0, 0.060, -0.026, 0.060, -0.010], plate: [0, 0.032],
-    podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.030, 0.035, 0.030, 0, -0.020], podLow: [0.100, 0.140, 0.160, 0.130, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
+    podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.030, 0.035, 0.030, 0, -0.020], podLow: [0.080, 0.100, 0.125, 0.130, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
     cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.055, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
   nocturne: { house: "cooling over the driver, pods that fall away at once", nose: [1.25, 0.012, 0], wingLe: NONE, wingTe: [0, 0.060, 0.032, -0.018, -0.025], plate: [-0.040, -0.035],
-    podOut: [-0.020, -0.010, -0.040, -0.100, -0.050], podTop: [0, -0.025, -0.060, -0.070, -0.035], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
-    cover: [1.10, 1.16, 1.14, 1.05], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.40, 1.18, 0.20], rear: [0.100, 0], boards: 0.85, mirror: "arch" },
+    podOut: [-0.020, -0.015, -0.040, -0.070, -0.040], podTop: [0, -0.025, -0.060, -0.070, -0.035], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
+    cover: [1.04, 1.06, 1.05, 1.02], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.40, 1.18, 0.20], rear: [0.100, 0], boards: 0.85, mirror: "arch" },
   hyperion: { house: "forward wedge with an overbite, low oval intake", nose: [0.92, 0.065, 0.090], wingLe: [0, 0.016, 0.006, 0, 0], wingTe: [0, 0.060, 0.060, -0.024, -0.026], plate: [-0.040, 0.040],
     podOut: [0.035, 0.014, 0.040, 0.085, 0.055], podTop: [0.050, 0.010, -0.040, -0.060, -0.010], podLow: [0.035, 0.055, 0.045, 0.015, 0], tilt: [0, -0.030, -0.070, -0.080, -0.030], tuck: [0.04, 0.07, 0.05, 0.02, 0], lip: [0.060, 0.120],
     cover: [1, 1.02, 1.05, 1.04], fin: [0.010, 0.050, 0.100, 0.140, 0.130], air: [1.00, 0.84, -0.30], rear: [0, -0.040], boards: 0.72, mirror: "twin" },
 });
 
-/** Parts that only some houses have. car.js builds them: winglets beside the air intake, gills in the roof of the pods, gills in the flanks of the engine cover. */
+/**
+ * Parts that only some houses have. car.js builds them: winglets beside the air intake. Rows of louvres in pods and cover were
+ * tried twice as loose meshes on the skin and read as torn blades from every distance: a slot must be cut into the body itself.
+ */
 export const HOUSE_PARTS = Object.freeze({
   horns: ["kronos", "hyperion"],
-  podGills: ["solara", "thornhill", "kronos"],
-  coverGills: ["nocturne", "marlin", "valenza"],
 });
 
 const made = new Map();
@@ -118,14 +119,19 @@ export function makeBend(t) {
       // Sidepods, their inside, and the dark body below them down to the floor.
       const roof = read(BASE.top, z), under = read(BASE.low, z), side = read(BASE.out, z), high = 1 - smooth(roof + 0.015, roof + 0.10, y);
       if (high > 0 && y > FLOOR_Y) {
-        const ends = smooth(HUB_R - 0.05, HUB_R + 0.22, z) * (1 - smooth(0.74, 0.86, z)), grow = read(out, z), wide = 1 - smooth(side + 0.012, side + 0.075 + 2 * Math.abs(grow), a);
+        // Beside the vanes behind the front wheels only 2 cm of air lie between pod and vane. There the pod's side moves 34 mm at most and
+        // the move ends within that air; what lifts the pod fades over its outer wall, what tucks it in ends before the wall: the vanes
+        // stand as they were built.
+        const vane = smooth(0.06, 0.14, z), full = read(out, z), grow = full + (0.034 * Math.tanh(full / 0.034) - full) * smooth(-0.06, 0.16, z);
+        const ends = smooth(HUB_R - 0.05, HUB_R + 0.22, z) * (1 - smooth(0.74, 0.86, z)), far = side + 0.075 + 2 * Math.abs(grow), wide = 1 - smooth(side + 0.012 - 0.009 * vane, far + (side + 0.021 - far) * vane, a);
+        const edge = 1 - vane * smooth(side - 0.095, side - 0.005, a), lifted = ends * high * (1 - smooth(side + 0.012 - 0.060 * vane, far + (side + 0.018 - far) * vane, a));
         const inner = smooth(0.27, 0.42, a), v = Math.min(1, Math.max(0, (y - under) / (roof - under))), reach = Math.max(0.20, side - 0.34), k = Math.min(1, Math.max(0, (a - side + reach) / reach));
         const lift = read(low, z), all = ends * wide * high;
         const rise = lift * (1 - v) * Math.min(1, (y - FLOOR_Y) / Math.max(0.06, under - FLOOR_Y)) + (read(top, z) + read(tilt, z) * k * k) * v; // nothing at the floor
-        dy += rise * inner * all;
+        dy += rise * inner * lifted;
         const pod = smooth(under - 0.03, under + 0.09, y);
-        dx += (grow * k * pod - read(tuck, z) * smooth(0.22, 0.62, a) * (1 - pod) * smooth(FLOOR_Y, Math.max(FLOOR_Y + 0.07, under), y)) * all;
-        dz += (lipZ * smooth(0.05, 0.56, z) + lipR * (v - 0.5) * smooth(0.25, 0.585, z)) * inner * pod * all;
+        dx += (grow * k * pod - read(tuck, z) * smooth(0.22, 0.62, a) * (1 - pod) * smooth(FLOOR_Y, Math.max(FLOOR_Y + 0.07, under), y) * edge) * all;
+        dz += (lipZ * smooth(0.05, 0.56, z) + lipR * (v - 0.5) * smooth(0.25, 0.585, z)) * inner * pod * lifted;
       }
     }
     if (boards !== 1 && a > 0.69 && z > 0.02 && z < 0.88 && y > FLOOR_Y && y < 0.34) {
@@ -144,7 +150,7 @@ export function makeBend(t) {
         dx += (airW - 1 - airLow * high / 0.131) * Math.min(a, 0.124) * up;
       }
       const top = read(BASE.duct, z);
-      dx += (read(cover, z) - 1) * Math.min(a, 0.33) * (1 - smooth(0.33, 0.52, a)) * smooth(-0.42, -0.60, z) * smooth(HUB_R + 0.04, HUB_R + 0.20, z) * smooth(0.06, 0.22, y) * (1 - 0.7 * air * smooth(0.50, 0.62, y));
+      dx += (read(cover, z) - 1) * Math.min(a, 0.33) * (1 - smooth(0.33, 0.52, a)) * smooth(-0.42, -0.76, z) * smooth(HUB_R + 0.04, HUB_R + 0.20, z) * smooth(0.06, 0.22, y) * (1 - 0.7 * air * smooth(0.50, 0.62, y));
       if (a < 0.16) dy += read(fin, z) * Math.min(1, Math.max(0, (y - top) / Math.max(0.02, read(BASE.fin, z) - top))) * (1 - smooth(0.03, 0.16, a));
     } else if (z < HUB_R - 0.10) {
       if (a > 0.553) dy -= cut * smooth(0.55, 0.715, y) * smooth(HUB_R - 0.30, HUB_R - 0.17, z); // endplate: its corner ahead of the partner's mark and of the moving flap

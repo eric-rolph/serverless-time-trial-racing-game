@@ -4561,89 +4561,16 @@ function houseVane(stations) {
   return geo;
 }
 
-/** The triangles of `skin` that have a corner in the box [x0, x1, y0, y1, z0, z1], as one mesh to aim rays at: a few hundred instead of the whole body. */
-function skinPatch(skin, [x0, x1, y0, y1, z0, z1], material) {
-  const pos = [];
-  for (const g of skin) {
-    const P = g.attributes.position.array, ix = g.index?.array, n = ix ? ix.length : P.length / 3;
-    for (let i = 0; i < n; i += 3) {
-      let near = false;
-      for (let k = 0; k < 3 && !near; k++) { const j = (ix ? ix[i + k] : i + k) * 3; near = P[j] > x0 && P[j] < x1 && P[j + 1] > y0 && P[j + 1] < y1 && P[j + 2] > z0 && P[j + 2] < z1; }
-      if (near) for (let k = 0; k < 3; k++) { const j = (ix ? ix[i + k] : i + k) * 3; pos.push(P[j], P[j + 1], P[j + 2]); }
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  return new THREE.Mesh(geo, material);
-}
-
-/** A band of quads between two rows of points, facing `out`; a row of one point closes it to a triangle. */
-function houseBand(a, b, out) {
-  const pos = [], idx = [], n = a.length;
-  for (const p of a) pos.push(p.x, p.y, p.z);
-  for (const p of b) pos.push(p.x, p.y, p.z);
-  const turn = new THREE.Vector3().subVectors(a[n - 1], a[0]).cross(new THREE.Vector3().subVectors(b[0], a[0])).dot(out) < 0;
-  if (b.length === 1) idx.push(...(turn ? [0, n, 1] : [0, 1, n]));
-  else for (let k = 0; k < n - 1; k++) idx.push(...(turn ? [k, k + n, k + 1, k + 1, k + n, k + n + 1] : [k, k + 1, k + n, k + 1, k + n + 1, k + n]));
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  return geo;
-}
-
 /**
- * The parts of HOUSE_PARTS in car space, on the shared body `skin` (its painted geometries); the bend of the team moves them with it.
- * `want(kind)` picks the kinds; `fine` is the player's car.
+ * The parts of HOUSE_PARTS in car space; the bend of the team moves them with the body. `want(kind)` picks the kinds.
  */
-function buildHouseParts(skin, want, fine) {
-  const out = [], ray = new THREE.Raycaster(), both = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
-  /**
-   * Louvres let into the skin. Each is a dark slot that lies on the surface and follows its curve, and a blade in the paint of the
-   * body that rises 8 mm from the slot's front edge. `rays` are [from, aim] of the middle of each, `side` the way its length runs.
-   * Returns [slots, blades], or null where a ray misses the skin.
-   */
-  const louvres = (box, rays, side, wide, chord) => {
-    const patch = skinPatch(skin, box, both), across = new THREE.Vector3(...side), slots = [], blades = [], steps = fine ? 4 : 2, from = new THREE.Vector3(), aim = new THREE.Vector3(), normal = new THREE.Vector3();
-    patch.updateMatrixWorld();
-    const row = (origin, dz) => {
-      const points = [];
-      for (let k = 0; k <= steps; k++) {
-        ray.set(from.set(...origin).addScaledVector(across, (k / steps - 0.5) * wide).setZ(origin[2] + dz), aim);
-        const hit = ray.intersectObject(patch, false)[0];
-        if (!hit) return null;
-        normal.copy(hit.face.normal);
-        if (normal.dot(aim) > 0) normal.negate();
-        points.push({ p: hit.point.addScaledVector(normal, 0.002), n: normal.clone() });
-      }
-      return points;
-    };
-    for (const [origin, to] of rays) {
-      aim.set(...to).normalize();
-      const front = row(origin, chord / 2), rear = row(origin, -chord / 2);
-      if (!front || !rear) continue;
-      const lead = front.map((q) => q.p), trail = rear.map((q) => q.p), crest = front.map((q, k) => q.p.clone().lerp(rear[k].p, 0.78).addScaledVector(q.n, 0.008)), face = front[steps >> 1].n;
-      slots.push(houseBand(lead, trail, face));
-      for (const k of [0, steps]) slots.push(houseBand([lead[k], crest[k]], [lead[k].clone().lerp(trail[k], 0.78)], across.clone().multiplyScalar(k ? 1 : -1))); // the blade's closed ends
-      blades.push(houseBand(lead, crest, face));
-    }
-    patch.geometry.dispose();
-    return slots.length ? [buildMergedGeometry(slots), buildMergedGeometry(blades)] : null;
-  };
+function buildHouseParts(want) {
+  const out = [];
   if (want("horns")) {
     // From inside the intake's flank outwards, rising a little and swept back: thick at the root, where it grows out of the flank.
     const left = houseVane([[0.085, 0.700, -0.455, 0.135, 0.030], [0.150, 0.712, -0.472, 0.112, 0.021], [0.215, 0.726, -0.494, 0.088, 0.015], [0.262, 0.737, -0.514, 0.064, 0.010]]);
     out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
   }
-  if (want("podGills")) {
-    const n = fine ? 7 : 5, pair = louvres([0.34, 0.66, 0.10, 0.50, -0.76, -0.28], Array.from({ length: n }, (_, i) => [[0.528 - 0.066 * i / (n - 1), 0.60, -0.37 - 0.27 * i / (n - 1)], [0, -1, 0]]), [1, 0, 0], 0.086, 0.030); // behind the name on the deck
-    if (pair) for (const [i, geo] of pair.entries()) out.push({ kind: "podGills", geo, carbon: !i, part: "sidepod_L" }, { kind: "podGills", geo: mirroredPart(geo), carbon: !i, part: "sidepod_R" });
-  }
-  if (want("coverGills")) {
-    const n = fine ? 6 : 4, pair = louvres([0.04, 0.60, 0.30, 0.56, -0.98, -0.50], Array.from({ length: n }, (_, i) => [[0.60, 0.436 - 0.040 * i / (n - 1), -0.60 - 0.27 * i / (n - 1)], [-1, 0, 0]]), [0, 1, 0], 0.064, 0.028); // below the number, clear of it from above, ahead of the partner's mark
-    if (pair) for (const [i, geo] of pair.entries()) out.push({ kind: "coverGills", geo: buildMergedGeometry([geo, mirroredPart(geo)]), carbon: !i, part: "engine_cover" });
-  }
-  both.dispose();
   return out;
 }
 
@@ -4695,6 +4622,7 @@ function shapeCar(group, id) {
       M?.setXYZ(i, _shapeM.x, _shapeM.y, _shapeM.z);
     }
     if (!base) return;
+    if (M) bentNormals(geo, base);
     m.geometry = geo;
     seen.set(geo, _toCar.clone());
     _shapeBase.set(geo, base);
@@ -4705,6 +4633,47 @@ function shapeCar(group, id) {
   });
   group.userData.shape = id;
   return true;
+}
+
+/**
+ * Normals of a bent geometry, taken from its bent faces. Turning the old normal with the local stretch of the bend is exact at a
+ * point, but the bend changes faster than the faces are small, and the lacquer then mirrors every change as a crease. So the
+ * faces are weighed as in evenVertexNormals() before and after the bend, and each normal takes the difference: where nothing
+ * moved it stays what it was, hard edges stay hard, and corners that share a place and a normal across a seam stay alike.
+ */
+function bentNormals(geo, base) {
+  const P = geo.attributes.position.array, N = geo.attributes.normal, B = base.p, n = B.length / 3, index = geo.index?.array, count = index ? index.length : n;
+  if (!base.weld) {
+    const first = new Map(), weld = base.weld = new Int32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 3) {
+      const key = Math.round(B[j] * 2e4) + "," + Math.round(B[j + 1] * 2e4) + "," + Math.round(B[j + 2] * 2e4) + "," + Math.round(base.n[j] * 8) + "," + Math.round(base.n[j + 1] * 8) + "," + Math.round(base.n[j + 2] * 8);
+      const at = first.get(key);
+      if (at === undefined) first.set(key, i);
+      weld[i] = at ?? i;
+    }
+  }
+  const weld = base.weld, was = new Float64Array(n * 3), now = new Float64Array(n * 3);
+  const weigh = (p, sum, i, a, b) => {
+    const ax = p[a] - p[i], ay = p[a + 1] - p[i + 1], az = p[a + 2] - p[i + 2], bx = p[b] - p[i], by = p[b + 1] - p[i + 1], bz = p[b + 2] - p[i + 2];
+    const scale = (ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz), w = weld[i / 3] * 3;
+    if (scale < 1e-20) return;
+    sum[w] += (ay * bz - az * by) / scale; sum[w + 1] += (az * bx - ax * bz) / scale; sum[w + 2] += (ax * by - ay * bx) / scale;
+  };
+  for (let t = 0; t < count; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = (index ? index[t + k] : t + k) * 3, a = (index ? index[t + (k + 1) % 3] : t + (k + 1) % 3) * 3, b = (index ? index[t + (k + 2) % 3] : t + (k + 2) % 3) * 3;
+      weigh(B, was, i, a, b); weigh(P, now, i, a, b);
+    }
+  }
+  for (let i = 0, j = 0; i < n; i++, j += 3) {
+    const w = weld[i] * 3, l0 = Math.hypot(was[w], was[w + 1], was[w + 2]), l1 = Math.hypot(now[w], now[w + 1], now[w + 2]);
+    if (l0 < 1e-12 || l1 < 1e-12) continue;
+    const dx = now[w] / l1 - was[w] / l0, dy = now[w + 1] / l1 - was[w + 1] / l0, dz = now[w + 2] / l1 - was[w + 2] / l0;
+    if (dx * dx + dy * dy + dz * dz < 1e-10) continue; // the bend's own normal stands where the faces did not turn
+    const turn = was[w] * base.n[j] + was[w + 1] * base.n[j + 1] + was[w + 2] * base.n[j + 2] < 0 ? -1 : 1; // a mirrored piece winds the other way
+    const x = base.n[j] + turn * dx, y = base.n[j + 1] + turn * dy, z = base.n[j + 2] + turn * dz, l = Math.hypot(x, y, z) || 1;
+    N.setXYZ(i, x / l, y / l, z / l);
+  }
 }
 
 function restoreShape(geo, base) {
@@ -8095,9 +8064,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Parts only some houses have. The player's car carries them all and shows those of its team, since it can change teams;
     // a rival is built with its own alone, and they go into its one batch.
     if (!translucent) {
-      const built = buildHouseParts(paintedShell, isRival ? (kind) => HOUSE_PARTS[kind].includes(activeTeam.id) : () => true, !isRival);
-      for (const { kind, geo, carbon, part } of built) {
-        const m = add(geo, carbon ? carbonSatin : paintSolid);
+      const built = buildHouseParts(isRival ? (kind) => HOUSE_PARTS[kind].includes(activeTeam.id) : () => true);
+      for (const { kind, geo, part } of built) {
+        const m = add(geo, paintSolid);
         m.name = "AR-01 / house " + kind;
         m.userData.whole = part;
         m.visible = HOUSE_PARTS[kind].includes(activeTeam.id);
