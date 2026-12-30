@@ -4,7 +4,8 @@ import {writeFile,mkdir,readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 const grip = process.argv[3] === "--grip";
-const onboard = process.argv[3] === "--onboard";
+const balance = process.argv[3] === "--balance";
+const onboard = balance || process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
 const {server,url} = await studio(0, process.env.APEX_SOUND_ROOT || (onboard && process.argv[4] ? resolve(process.argv[4]) : undefined));
@@ -33,6 +34,7 @@ try {
   });
   if (onboard) {
     for(const name of Object.keys(scenes)) delete scenes[name];
+    if (balance) scenes.mix = [{mode:"stress",sky:"cloudburst",tyre:"slight slip",corner:1,material:"coarseAsphalt"}];
     scenes.bend = [{mode:"bend",redline:7500}];
     scenes.coast = [{mode:"coast",redline:7500}];
     scenes.braking = [{mode:"braking",redline:7500}];
@@ -54,20 +56,35 @@ try {
     await p.reload();
     const seconds = grip ? 3.5 : ({surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
     const hz = 48000;
-    const {peak,rms,blocks} = await p.evaluate(async({hz,items,seconds})=>{
+    const {peak,rms,blocks,levels} = await p.evaluate(async({hz,items,seconds,balance})=>{
       // Pair the session seed and transient source offsets across builds.
       // Each scene has a fresh page. The live game's RNG stays untouched.
       let seed=0x41313030;
       Math.random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
       const {init} = await import("/drive.js");
       const n = Math.round(hz*seconds*items.length);
-      const ctx = new OfflineAudioContext(2,n,hz);
+      const ctx = new OfflineAudioContext(balance ? 16 : 2,n,hz);
       let now=0;
       Object.defineProperties(ctx,{currentTime:{get:()=>now},state:{value:"running"}});
       window.AudioContext=function(){return ctx};
       const {a,step}=await init({mask:items[0].abs!=null});
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
+      // Capture stereo branches before the vehicle mix. Channels 0 and 1
+      // retain the ordinary listener mix, including compression and radio.
+      const taps = balance && {engine:a.engineSlow,tyres:a.channels.tires,
+        road:a.roadWeather,impact:a.impactGate,brake:a.brakeBus,
+        tread:a.tyreTrim,gears:a.channels.gears};
+      if (taps) {
+        const merger=ctx.createChannelMerger(16);
+        let channel=2;
+        for (const bus of Object.values(taps)) {
+          const split=ctx.createChannelSplitter(2);
+          bus.connect(split);
+          for (let i=0;i<2;i++) split.connect(merger,i,channel++);
+        }
+        merger.connect(ctx.destination);
+      }
       if (items[0].abs==null && (items[0].redline || ["power","stress"].includes(items[0].mode) || items[0].tyre)) {
         a.events.watch(0);
         for (const key of ["drive","rotors"]) {
@@ -113,8 +130,22 @@ try {
       }
       const b=new Uint8Array(data.buffer);
       for(let i=0;i<b.length;i+=32768)blocks.push(btoa(String.fromCharCode(...b.subarray(i,i+32768))));
-      return {peak,rms:Math.sqrt(sum/n/2),blocks};
-    },{hz,items,seconds});
+      const levels={};
+      if (taps) {
+        let channel=0;
+        for(const name of ["mix",...Object.keys(taps)]) {
+          const x=pcm.getChannelData(channel++), y=pcm.getChannelData(channel++);
+          const span=hz/20, rows=levels[name]=[];
+          for(let at=0;at<n;at+=span) {
+            let energy=0;
+            for(let j=at;j<at+span;j++) energy+=x[j]*x[j]+y[j]*y[j];
+            rows.push(+Math.max(-120,10*Math.log10(energy/(2*span))).toFixed(2));
+          }
+        }
+      }
+      return {peak,rms:Math.sqrt(sum/n/2),blocks,levels};
+    },{hz,items,seconds,balance});
+    if(balance) await writeFile(resolve(out,name+".json"),JSON.stringify(levels));
     console.log(name,peak?.toFixed(4),rms?.toFixed(4));
     assert.ok(peak<1 && rms>.00001,name);
     const pcm=Buffer.concat(blocks.map(s=>Buffer.from(s,"base64")));

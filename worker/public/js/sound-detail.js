@@ -290,7 +290,8 @@ export class Detail {
         w.knock.envelope.disconnect();
         w.knock = null;
       }
-      w.clump = w.ripple = w.phase = 0;
+      w.clump = w.ripple = w.phase = w.braking = 0;
+      w.input.recovery = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
       w.held = false;
@@ -496,6 +497,15 @@ export class Detail {
         !x.wear && !x.graining && !x.blistering;
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      // As a braked wheel picks up speed again, keep only the scrub left
+      // by the previous deformation. Never extend lock or pre-lock cues.
+      const braking = Math.max(unit(x.preLock), unit(x.lock));
+      if (!scuff || light || !this.field.buffers.contact) w.braking = 0;
+      else if (w.braking > braking) {
+        w.braking = Math.max(braking, w.braking * Math.exp(-dt*rate/.16));
+        if (w.braking < .018) w.braking = 0;
+      } else w.braking = braking;
+      x.recovery = Math.max(0,w.braking-braking);
       // Keep adhesion pulses moving even when the wheel itself stops.
       // Both the recording and the tread filter share the same pressure.
       if (!light && (x.slip>1 || x.lock || x.spin || x.blistering)) {
@@ -514,7 +524,7 @@ export class Detail {
         // Keep its loops alive, preserving the playheads. Every onset,
         // lift, material change or buffer arrival takes the full path.
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
-          !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
+          !x.recovery && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
           x.temperature >= 72 && this.field.buffers.contact && this.field.buffers.ground;
         // The quiet road has 21–26 ms smoothing. Coalesce very small
         // speed increments for at most one 60 Hz frame. Preserve all

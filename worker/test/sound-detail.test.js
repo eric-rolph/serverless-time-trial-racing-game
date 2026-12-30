@@ -391,3 +391,34 @@ it("refills a bounded edge pool and prepares at most one silent rebound for each
     expect(d.wheels[3].knock).toBeNull();
   } finally {vi.unstubAllGlobals();}
 });
+
+it("lets the braked wheel settle into a rolling sound without extending a lock",()=>{
+  const {a,d}=tapRig();
+  Object.assign(a,{quality:0,channels:{road:{},exhaust:{},gears:{}},revTarget:0,loadTarget:0,
+    surfaces:{kerb:[],off:[0,0,0,0],grit:[],paving:[]},_kerbHit:[],_onKerb:[],tyreTrim:{},tyreRadio:{},
+    _cornerLoads:[1,1,1,1],_cornerSlips:[.62,0,0,0],_cornerLocks:[0,0,0,0],
+    _cornerPreLocks:[1,0,0,0],_cornerTemps:[90,90,90,90],_cornerBite:[0,0,0,0]});
+  d.field.buffers={ground:{},contact:{}};
+  function step(i) {
+    a.ctx.currentTime=i/60;
+    d.drive({tick:i*7},null,null,{},31,0,1/60,1,true,false);
+    return d.wheels[0].input.recovery;
+  }
+  d.controls.loading=true;
+  expect(step(0)).toBe(0);
+  a._cornerPreLocks[0]=0;
+  expect(step(1)).toBeGreaterThan(.85);
+  expect(d.wheels[0].input.lock).toBe(0);
+  expect(d.wheels[0].input.preLock).toBe(0);
+  expect(d.field.loops.get(4).name).toBe("scrub");
+  for(let i=2;i<10;i++) step(i);
+  expect(step(10)).toBeCloseTo(Math.exp(-10/60/.16),4);
+  for(let i=11;i<=54;i++) step(i);
+  expect(d.field.loops.has(4)).toBe(false);
+  a._cornerPreLocks[0]=1;
+  step(55);
+  a._cornerLoads[0]=a._cornerPreLocks[0]=0;
+  expect(step(56)).toBe(0);
+  d.clear();
+  expect(d.wheels[0].braking).toBe(0);
+});

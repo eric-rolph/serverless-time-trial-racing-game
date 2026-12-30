@@ -5512,7 +5512,8 @@ export class EngineAudio {
       const lat = finite(w.slipAngle) / PEAK_ANGLE;
       const sr = travelSlip(state, w);
       if (this.detail) this.detail.wheels[c].input.spin = clamp((sr-.085)/.48);
-      let sl = Math.hypot(lat, sr / PEAK_RATIO);
+      const combined = Math.hypot(lat, sr / PEAK_RATIO);
+      let sl = combined;
       const utilVal = extTireUtil ? extTireUtil[idx] : sim?.tireUtilization?.(idx);
       if (Number.isFinite(utilVal) && utilVal > 0.42) {
         // High force alone need not mean sliding. Bring the load texture in
@@ -5549,9 +5550,11 @@ export class EngineAudio {
       const brakeBite = stretch * (1 - .86 * pressure);
       const lateral = Math.abs(lat);
       this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle, extras?.handbrake);
-      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(lateral, 1, 1.45));
+      // A spinning rear tyre can still have the lateral angle of a tyre
+      // at turn-in. Its combined slip is already past the warning zone.
+      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(combined, 1, 1.45));
       const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
-        fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .29));
+        fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .218));
       cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
         fade(cornerLoads[c], .03, .38) : 0;
       cornerTemps[c] = clamp(finite(extras?.tyres?.[idx]?.temperature, finite(sim?.tireTemp?.(idx), 80)), 20, 140);

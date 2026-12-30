@@ -400,3 +400,28 @@ it.each([30,60,120])("hears one pressure release across a 160 ms lift at %i fps,
   expect(close(.16)).toBe(1);
   expect(close(2)).toBe(0);
 });
+
+it("sends just one short wash to the wet struck side and preserves the dry response",()=>{
+  const {a,f}=rig();
+  f.buffers={contact:{},ground:{},storm:{}};
+  const hit=vi.spyOn(f,"hit");
+  f.impact(.94,2,.61,17,.115);
+  expect(hit.mock.calls.map(v=>v[0])).toEqual(["crumple","rattle"]);
+  const dry=hit.mock.calls[1][2];
+  a.ctx.currentTime=2;
+  a._wet=.84;
+  f.impact(.94,2,-.7,17,.115);
+  f.impact(.94,2,-.7,17,.115);
+  expect(hit.mock.calls.slice(2).map(v=>v[0])).toEqual(["crumple","rattle","sheet"]);
+  expect(hit.mock.calls[3][2]).toBeGreaterThan(dry);
+  const wash=hit.mock.calls[4];
+  expect(wash[1]).toBeCloseTo(2.078);
+  expect(wash[4]).toBe(-.7);
+  expect(wash[5]).toBe(a.impactBus);
+  f.clear(2.1);
+  expect(f.hits.size).toBe(0);
+  delete f.buffers.storm;
+  a.ctx.currentTime=3;
+  f.impact(.94,1,.4,17);
+  expect(hit.mock.calls.slice(5).map(v=>v[0])).toEqual(["crumple","rattle"]);
+});

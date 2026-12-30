@@ -1000,6 +1000,27 @@ describe("Grip at each contact patch", () => {
     sound.update(state, gas, sim, 16, false, false, brake, camera, wet, null, 1, null, 0, null, extras);
     return Array.from(sound._cornerBite);
   }
+  it("makes room for the motor under sustained combined rear spin without burying a new front warning", () => {
+    sound.setScene("drive");
+    const gas=.8;
+    for(const w of state.wheels.slice(2)) {
+      w.slipAngle=.126;
+      w.slipRatio=.115;
+    }
+    expect(frame({gas,brake:0})[2]).toBeGreaterThan(.2);
+    const early=sound.tyreTrim.gain.value;
+    for(const w of state.wheels.slice(2)) w.slipRatio=.315;
+    const spinning=frame({gas,brake:0});
+    expect(spinning.slice(2)).toEqual([0,0]);
+    expect(sound.tyreTrim.gain.value).toBeLessThan(.65*early);
+    state.wheels[0].slipRatio=-.115;
+    frame({gas,brake:.4});
+    expect(sound.tyreTrim.gain.value).toBeCloseTo(early);
+    expect(sound._cornerPreLocks[1]).toBeGreaterThan(0);
+    for(const w of state.wheels) w.slipRatio=0;
+    expect(frame({gas,brake:0})[2]).toBeGreaterThan(.4);
+  });
+
   it("routes a single measured lock onset after filtering unsupported corners in driver order", () => {
     sound.setScene("drive");
     sound.events.primed = true;

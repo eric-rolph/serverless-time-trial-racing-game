@@ -104,6 +104,11 @@ export class Field {
     v.level.value = gain;
     if (name === "lock") v.level.setTargetAtTime(0,t+.018/rate,.041/rate);
     if (name === "vent") v.level.setTargetAtTime(0,t+.048/rate,.069/rate);
+    if (name === "sheet") {
+      v.level.value=0;
+      v.level.setTargetAtTime(gain,t,.026);
+      v.level.setTargetAtTime(0,t+.117,.091);
+    }
     return true;
   }
   loop(key,name,t,gain,rate,pan,dest,tau=.026) {
@@ -230,7 +235,7 @@ export class Field {
     const slip = unit((x.slip-.85)/.79), spin = unit(x.spin), locked = unit(x.lock);
     const warning = Math.max(unit(x.bite),unit(x.preLock));
     const front = !x.rear, drive = Math.max(locked,spin,slip);
-    if (!warning && !drive && !x.wear && !x.graining && !x.blistering && !(x.temperature<72 && x.slip>0)) return;
+    if (!warning && !drive && !x.recovery && !x.wear && !x.graining && !x.blistering && !(x.temperature<72 && x.slip>0)) return;
     // The direct front contact has a short bright rub. Rear contact
     // travels through the chassis and drops in pitch, on the same side.
     // A correction at the limit must not restart both recordings at
@@ -248,7 +253,12 @@ export class Field {
     // Grip repeatedly breaks and recovers near peak slip. Let the
     // wavering recorded squeal through as the footprint tears away.
     const shear = unit((x.slip-1)/1.3) * (1-locked) * (1-spin);
-    const level = rough + .32*warning + drive*(.40+.15*locked+.17*spin+.11*shear);
+    // The rear recording bypasses the synthesized tyre trim. Let the
+    // warning speak first, then make space for the engine under power.
+    const driven = front ? 0 : unit((spin-.16)*3);
+    const settle = unit(x.recovery)*(1-drive);
+    const level = rough + .32*warning + .32*settle +
+      drive*(.40+.15*locked+.17*spin+.11*shear)*(1-.33*driven);
     const chatter = 1 + (wear || chip ? (3.1*wear+1.8*chip)*torn**6 : 0) +
       (heat ? 2.35*heat*(1-torn)**4 : 0);
     if (attack) {
@@ -257,7 +267,7 @@ export class Field {
     // Slip changes the strength of this broadband layer far more than
     // its pitch. Keep neighbouring contact patches out of unison.
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.78+.34*v+.057*spin+.11*shear-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
+      k*rate*(.78+.34*v+.057*spin+.11*shear-.08*locked+.044*(c%2)),side,a.tyreRadio,settle ? .052 : .014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;
@@ -298,12 +308,18 @@ export class Field {
     const side = Math.max(-1,Math.min(1,pan||0));
     // With no wall recording the crash synthesizer already supplies
     // the leading crack. Leave space for the chassis to answer it.
-    const synthetic = unit((dry-.2)/.8);
+    const synthetic = unit((dry-.2)/.8), water = unit(a._wet);
     this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*dry,
       .79+.18*sev-.11*synthetic,side,a.impactBus);
     // The dry mix controls the direct hit. A second, lower shiver
     // reaches the driver through the tub even with a recorded strike.
-    if (impulse>.34)
-      this.hit("rattle",t+.094+.057*synthetic,.35*impulse,.83-.17*impulse,.52*side,a.impactBus);
+    if (impulse>.34) {
+      this.hit("rattle",t+.094+.057*synthetic,(.35+.18*water)*impulse,
+        .83-.17*impulse-.06*water,.52*side,a.impactBus);
+      // Water displaced at the barrier arrives just behind the hard hit.
+      // Keep it on the struck side and in the same limited impact bus.
+      if (water && this.buffers.storm)
+        this.hit("sheet",t+.078,.43*water*impulse,.78+.26*unit(speed/35),side,a.impactBus);
+    }
   }
 }
