@@ -158,7 +158,7 @@ describe("AR-01 rendering batches", () => {
     const carbonGloss = named(car, "carbon").material;
     expect(paintSolid.isMeshPhysicalMaterial).toBe(true);
     expect(paintSolid.metalness).toBeCloseTo(0.24, 3);
-    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.015, 4);
+    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.12, 4);
     expect(paintSolid.envMapIntensity).toBeCloseTo(1.05, 3);
 
     for (const mat of [paintSolid, carbonGloss]) {
@@ -397,13 +397,13 @@ describe("AR-01 rendering batches", () => {
     const carbonGloss = named(car, "carbon").material;
     const carbonSatin = named(car, "wishbones").material;
 
-    expect(carbonGloss.color.getHex()).toBe(0x464749);
+    expect(carbonGloss.color.getHex()).toBe(0x555759);
     expect(carbonGloss.metalness).toBeCloseTo(0.18, 3);
     expect(carbonGloss.clearcoat).toBeCloseTo(0.58, 3);
-    expect(carbonGloss.envMapIntensity).toBeCloseTo(0.62, 3);
+    expect(carbonGloss.envMapIntensity).toBeCloseTo(1.00, 3);
 
-    expect(carbonSatin.color.getHex()).toBe(0x3c3d3f);
-    expect(carbonSatin.envMapIntensity).toBeCloseTo(0.38, 3);
+    expect(carbonSatin.color.getHex()).toBe(0x4a4b4d);
+    expect(carbonSatin.envMapIntensity).toBeCloseTo(0.60, 3);
 
     const glossShader = {
       uniforms: {},
