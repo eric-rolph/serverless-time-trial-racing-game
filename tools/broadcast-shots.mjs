@@ -5,7 +5,7 @@
 //   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side|road|wetroad] [--track track.bin] [--size 1600x900] [--picture low|medium|high]
 // --lights overcast,midday --cameras tv,chase,cockpit --moments .12,.33 take a part of the lap or other lights; --moving draws
 // with the shutter of a running picture (60 a second), so that a panning lens leaves its streaks.
-// --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
+// --shots high,kerb takes a part of the road pictures. --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -246,6 +246,7 @@ async function road(surface) {
   for (const light of surface === "wet" ? [null] : ["overcast", "midday"]) {
     if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
     for (const [name, shot] of Object.entries(shots)) {
+      if (option("--shots") && !option("--shots").split(",").includes(name)) continue;
       await page.evaluate(async shot => {
         const game = __sttr, { postFx } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
         delete postFx.render;
