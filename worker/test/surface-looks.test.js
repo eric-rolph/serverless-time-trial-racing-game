@@ -94,6 +94,15 @@ describe("the dry road", () => {
     expect(Math.max(...shown)).toBe(1); expect(Math.min(...shown)).toBeLessThan(0.7); expect(Math.min(...shown)).toBeGreaterThan(0.15);
   });
 
+  it("keeps every tyre mark in the rows of the picture that the shader softens, each strip one row", () => {
+    const n = 200, distance = Float32Array.from({ length: n + 1 }, (_, i) => i * 2.5), half = () => 6, on = (s, lat, lift) => [lat, lift, s * 2.5];
+    const make = (turns) => marksGeometry({ n, distance, half, on, rim: () => false, turns, seed: 3 }).attributes.uv;
+    const rubber = (uv) => Array.from({ length: uv.count }, (_, i) => uv.getY(i)).filter((v) => v > 0.75);
+    const marks = rubber(make([{ start: 60, end: 90, peak: 0.03, direction: 1, peakIdx: 72 }]));
+    expect(marks.length).toBeGreaterThan(100); expect(rubber(make([]))).toEqual([]);
+    for (const v of marks) expect(Math.abs((v * 16) % 1 - 0.5)).toBeGreaterThan(0.45); // both rims of a strip, where the shader has faded it out
+  });
+
   it("bows the painted line out to the curve that its straight pieces cut short", () => {
     const n = 60, R = 24, step = 2 * Math.PI * R / n, distance = Float32Array.from({ length: n + 1 }, (_, i) => i * step), half = () => 5;
     const on = (s, lat, lift) => { const a = (s / n) * 2 * Math.PI; return [Math.cos(a) * (R + lat), lift, Math.sin(a) * (R + lat)]; };

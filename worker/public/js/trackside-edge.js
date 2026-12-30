@@ -16,7 +16,7 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_6_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_7_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader
@@ -41,9 +41,9 @@ varying vec3 vBow; // station, bow of the curve between two stations (m x 4), ke
         vec4 eBig = texture2D(uEdgeNoise, vAtmoWorldPos.xz * 0.017), eMid = texture2D(uEdgeNoise, vAtmoWorldPos.zx * 0.083);
         float eShift = (eBig.g + eMid.g) - 0.76, eSoil = smoothstep(0.30, 0.62, eOut);
         // No two stretches alike: the line is fresher here and thinner there, the grass comes closer or stays away
-        // The line itself is painted for every race: white from end to end, a little greyer where cars cross it, in long stretches
+        // The line is painted over for every race, but the wear of the last one shows through: cracks, chips and grey tyre strokes
         float eLine = smoothstep(-0.345, -0.330, eOut) * (1.0 - smoothstep(-0.150, -0.135, eOut)), eRubbed = 0.30 + 0.55 * smoothstep(0.30, 0.66, eBig.b * 0.75 + eMid.b * 0.25);
-        diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.80, 0.80, 0.78), vec3(0.34), 0.36 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (1.0 - 0.16 * eRubbed));
+        diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.80, 0.80, 0.78), vec3(0.34), 0.36 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (0.62 - 0.50 * eRubbed));
         // The soil thins out in patches of two metres, half a metre and a hand, and is gone before the ribbon ends
         vec2 eAt = vAtmoWorldPos.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
         diffuseColor.a = mix(diffuseColor.a, smoothstep(0.0, 0.55, diffuseColor.a * 0.6 + 0.44 - 0.86 * eOut + 0.62 * eRag) * (1.0 - smoothstep(1.18, 1.46, eOut)), eSoil);
@@ -52,7 +52,10 @@ varying vec3 vBow; // station, bow of the curve between two stations (m x 4), ke
         // Behind the line a kerb takes the place of margin and soil
         diffuseColor.a *= 1.0 - clamp(vBow.z * 2.0, 0.0, 1.0) * smoothstep(0.02, 0.10, eOut);
         ${town ? "diffuseColor.a *= 1.0 - smoothstep(0.402, 0.402 + max(fwidth(eOut), 0.006), eOut);" : ""}
-        ${biome === "moab" ? "diffuseColor.rgb *= mix(vec3(1.0), vec3(1.62, 1.38, 1.22), clamp(eSoil + 0.30 * step(0.0, eOut), 0.0, 1.0));" : ""}`)
+        ${biome === "moab" ? `diffuseColor.rgb *= mix(vec3(1.0), vec3(1.62, 1.38, 1.22), clamp(eSoil + 0.30 * step(0.0, eOut), 0.0, 1.0));
+        // The wind blows sand across the line in thin tongues, grain by grain
+        float eSand = (1.0 - eSoil) * smoothstep(-0.46, -0.34, eOut) * smoothstep(-0.10, 0.70, 0.50 * eWide + 0.42 * eSpots(vec2(vEdge.x * 13.0 + eOut * 2.0, eOut * 7.0)) + 0.30 * eHand);
+        diffuseColor = mix(diffuseColor, vec4(0.42, 0.325, 0.22, 0.94), 0.72 * eSand);` : ""}`)
       .replace("#include <roughnessmap_fragment>", /* glsl */ `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, max(roughnessFactor, 0.72), eSoil);`);
     applyWorldAtmosphere?.(shader, {
@@ -171,9 +174,9 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
     }
     // Out of the corner on the throttle: long thin marks that leave the line and run out towards the outside, each on its own way
     if (turn.peakIdx == null) return;
-    for (let k = 0, m = Math.round(4 + 9 * hard); k < m; k++) {
-      const s = turn.peakIdx + (4 + 34 * hash(k, t + 21)) / step, long = 26 + 44 * hash(t + 22, k), end = wrap(Math.round(s + long / step)), room = half(end) - 1.0;
-      const from = (lineOff ? lineOff[wrap(Math.round(s))] : 0) + (hash(k + 23, t) - 0.5) * 1.3, to = Math.max(-room, Math.min(room, turn.direction * room * (0.25 + 0.75 * hash(t, k + 24)))), show = 0.30 + 0.45 * hash(k, t + 25);
+    for (let k = 0, m = Math.round(4 + 8 * hard); k < m; k++) {
+      const s = turn.peakIdx + (-12 + 70 * hash(k, t + 21)) / step, long = 26 + 44 * hash(t + 22, k), end = wrap(Math.round(s + long / step)), room = half(end) - 1.0;
+      const from = (lineOff ? lineOff[wrap(Math.round(s))] : 0) + (hash(k + 23, t) - 0.5) * 2.6, to = Math.max(-room, Math.min(room, turn.direction * room * (0.25 + 0.75 * hash(t, k + 24)))), show = 0.28 + 0.40 * hash(k, t + 25);
       if (Math.abs(from) > half(wrap(Math.round(s))) - 1.6) continue;
       along(s, long, from - 0.80, Math.max(-room - 0.4, to - 0.80), 0.32, SKIDS[k % 3], 0.008, show);
       if (hash(k, t + 26) < 0.7) along(s, long, from + 0.80, Math.min(room + 0.4, to + 0.80), 0.32, SKIDS[(k + 1) % 3], 0.008, show * 0.8);

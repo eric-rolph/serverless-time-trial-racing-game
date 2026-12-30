@@ -1357,8 +1357,8 @@ const ASPHALT_FRAG_COLOR = /* glsl */ `
 vec2 apexWp = vWorldPos.xz;
 float apexWorldPx = max( fwidth( apexWp.x ), fwidth( apexWp.y ) );
 float apexViewDist = length( vViewPosition );
-// The picture of the asphalt is coarse: past the first metres its own blurred copy takes over, as stones melt into one grey
-diffuseColor.rgb = mix( diffuse * texture2D( map, vMapUv, 3.5 ).rgb, diffuseColor.rgb, mix( 0.75, 0.25, smoothstep( 2.0, 14.0, apexViewDist ) ) );
+// The picture of the asphalt is coarse: its own blurred copy takes the flakes out of it, as stones melt into one grey
+diffuseColor.rgb = mix( diffuse * texture2D( map, vMapUv, 3.5 ).rgb, diffuseColor.rgb, mix( 0.62, 0.60, smoothstep( 2.0, 14.0, apexViewDist ) ) );
 vec4 apexMacro = texture2D( uPuddleMap, apexWp * 0.0115 );
 vec4 apexMed   = texture2D( uPuddleMap, apexWp * 0.043 + vec2( 0.37, 0.61 ) );
 vec4 apexFine  = texture2D( uPuddleMap, apexWp * 0.19 - vec2( 0.19, 0.43 ) );
@@ -1390,7 +1390,7 @@ float apexNear    = 1.0 - smoothstep( 20.0, 90.0, apexViewDist );
 float apexBrakeRange = 1.0 - smoothstep( 58.0, 165.0, apexViewDist );
 
 // Multi-frequency world-space asphalt breakup (eliminates straightaway tiling)
-float apexPatch = ( apexMacro.g - 0.5 ) * 0.12 + ( apexMed.g - 0.5 ) * 0.10 + ( apexFine.g - 0.5 ) * 0.07;
+float apexPatch = ( apexMacro.g - 0.5 ) * 0.18 + ( apexMed.g - 0.5 ) * 0.10 + ( apexFine.g - 0.5 ) * 0.07;
 // Smooth organic basalt/granite micro-aggregate variation + dual-scale stochastic quartz/basalt sparkle
 float apexAggFade = 1.0 - smoothstep( 10.0, 52.0, apexViewDist );
 float apexMicroGrain = ( ( apexMicroA.a - 0.5 ) * 0.07 + ( apexMicroB.a - 0.5 ) * 0.04 + ( apexMicroB.b - 0.5 ) * 0.03 ) * apexAggFade;
@@ -1436,7 +1436,7 @@ float apexFilm = exp( -0.95 * apexQ * apexQ ) * ( 0.90 + 0.20 * ( apexMacro.r - 
 apexLaid = mix( apexLaid, vec4( 0.50196, 0.50196, 0.42, 0.40 ), 0.80 * smoothstep( 0.15, 0.75, apexFilm ) );
 // Sharp light and dark stones; rubber and water even them out
 // Only close to the eye do they stand out one by one: a few metres on they would crawl like noise in the picture
-float apexStoneShow = ( 1.0 - 0.45 * apexFilm ) * ( 1.0 - 0.35 * clamp( uWetness, 0.0, 1.0 ) ) * apexLaid.b * 2.0 * mix( 0.60, 0.17, smoothstep( 2.0, 14.0, apexViewDist ) );
+float apexStoneShow = ( 1.0 - 0.45 * apexFilm ) * ( 1.0 - 0.35 * clamp( uWetness, 0.0, 1.0 ) ) * apexLaid.b * 2.0 * mix( 0.55, 0.42, smoothstep( 2.0, 14.0, apexViewDist ) );
 diffuseColor.rgb *= 1.0 + ( vec3( stoneTone ) - 1.0 ) * apexStoneShow;
 diffuseColor.rgb *= 1.0 + stoneWarm * apexStoneShow * vec3( 0.55, 0.06, -0.50 );
 diffuseColor.rgb *= ( 1.0 + apexPatch + apexMicroGrain );
@@ -1469,8 +1469,10 @@ float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 )
 // Everything a paver, rain and years draw on a road runs along it: tones of a lane, long pale and dark drifts
 vec4 apexDrift = texture2D( uPuddleMap, vec2( station * 0.0043, apexRoadLat * 0.052 + 0.31 ) );
 vec4 apexRolled = texture2D( uPuddleMap, vec2( station * 0.0021, apexRoadLat * 0.37 ) );
-float patchTone = ( ( apexDrift.g - 0.5 ) * 0.24 + ( apexRolled.b - 0.5 ) * 0.13 + ( apexMacro.r - 0.5 ) * 0.10 ) * ( 1.0 - 0.6 * apexFilm ) + ( apexFine.b - 0.5 ) * 0.07;
+float patchTone = ( ( apexDrift.g - 0.5 ) * 0.40 + ( apexRolled.b - 0.5 ) * 0.34 + ( apexMacro.r - 0.5 ) * 0.20 ) * ( 1.0 - 0.5 * apexFilm ) + ( apexFine.b - 0.5 ) * 0.07;
 diffuseColor.rgb *= apexLaid.r * 2.0 * ( 1.0 + vec3( 0.5, 0.0, -0.5 ) * ( apexLaid.g - 0.50196 ) );
+// Through a long lens a dry circuit is a dark road with a cold grey, clearly darker than all the ground beside it
+diffuseColor.rgb *= mix( mix( vec3( 0.74, 0.765, 0.80 ), vec3( 0.77, 0.77, 0.77 ), uMoabDesert ), vec3( 1.0 ), apexEffWet );
 diffuseColor.rgb *= ( 1.0 + patchTone - seam * 0.44 - apexTarJoint * 0.16 ) * ( 1.0 - 0.5 * apexCut );
 vec4 fibers = texture2D( uPuddleMap, vec2( station * 0.019, apexLine * 1.23 + 0.07 * apexMacro.g ) );
 float thread = fibers.b;
@@ -1488,12 +1490,13 @@ float apexTire = abs( abs( apexOff ) - 0.79 );
 // A track thinner than a pixel is paler, not gone: a long lens still sees what all of them together have darkened
 float apexAcross = fwidth( apexRoadLat ), apexTracks = 0.0, apexTurnLap = 6.2831853 / max( uTrackLength, 1.0 );
 if ( apexFilm > 0.01 ) {
-  float clean = 1.0, soft = 0.05 + apexAcross;
+  float clean = 1.0;
   for ( int i = 0; i < 6; i++ ) {
     float k = float( i ), way = apexTurnLap * apexArcS;
-    float home = ( fract( k * 0.618 + 0.21 ) - 0.5 ) * 1.5 + 0.20 * sin( way * floor( uTrackLength / ( 170.0 + 37.0 * k ) ) + k * 2.4 );
-    float show = smoothstep( -0.55, 0.85, sin( way * floor( uTrackLength / ( 118.0 + 29.0 * k ) ) + k * 4.1 ) ) * ( 0.55 + 0.45 * fract( k * 0.377 + 0.5 ) );
-    float off = abs( abs( apexOff - home * apexLineHere.x * 0.62 ) - 0.78 ), wide = 0.15 + 0.03 * fract( k * 0.73 );
+    // The first car keeps to the middle and is always seen: it gives the road its direction
+    float home = i == 0 ? 0.0 : ( fract( k * 0.618 + 0.21 ) - 0.5 ) * 1.7 + 0.24 * sin( way * floor( uTrackLength / ( 170.0 + 37.0 * k ) ) + k * 2.4 );
+    float show = i == 0 ? 0.70 : smoothstep( -0.35, 0.95, sin( way * floor( uTrackLength / ( 118.0 + 29.0 * k ) ) + k * 4.1 ) ) * ( 0.55 + 0.45 * fract( k * 0.377 + 0.5 ) );
+    float off = abs( abs( apexOff - home * apexLineHere.x * 0.62 ) - 0.78 ), wide = 0.10 + 0.08 * fract( k * 0.73 ), soft = 0.55 * wide + apexAcross;
     clean *= 1.0 - show * ( 1.0 - smoothstep( wide - soft, wide + soft, off ) ) * wide / ( wide + 0.5 * apexAcross );
   }
   apexTracks = 1.0 - clean;
@@ -1501,9 +1504,9 @@ if ( apexFilm > 0.01 ) {
 // Along the road the rubber is drawn out into hair lines
 float apexHair = ( thread - 0.5 ) * ( 1.0 - smoothstep( 0.03, 0.16, apexAcross ) );
 float brakeStreaks = apexTracks * apexFilm;
-float apexWear = apexFilm * ( 0.33 + 0.09 * apexBraking + 0.06 * apexPower + 0.10 * apexEvoRubber )
-  + apexTracks * sqrt( apexFilm ) * ( 0.25 + 0.13 * apexBraking + 0.10 * apexPower ) * ( 1.0 + 0.9 * apexHair )
-  + apexHair * apexFilm * 0.14;
+float apexWear = apexFilm * ( 0.36 + 0.09 * apexBraking + 0.06 * apexPower + 0.10 * apexEvoRubber )
+  + apexTracks * sqrt( apexFilm ) * ( 0.27 + 0.10 * apexBraking + 0.07 * apexPower ) * ( 1.0 + 1.7 * apexHair )
+  + apexHair * apexFilm * 0.26;
 apexWear = clamp( apexWear, 0.0, 0.64 ) * ( 1.0 - 0.30 * apexEffWet );
 diffuseColor.rgb *= 1.0 - apexWear;
 // Rubber is a neutral black: it takes the warmth out of old stone
@@ -1526,9 +1529,9 @@ if ( uMoabDesert > 0.01 ) {
   vec4 wisp = texture2D( uPuddleMap, vec2( apexArcS * 0.013 + apexRoadLat * 0.02, apexRoadLat * 0.15 - apexArcS * 0.0021 ) );
   float edgeCreep = smoothstep( 0.62, 1.0, apexLatEdge );
   // It comes and goes in patches, gathers in the joints and against the line, and every car that strays there clears a track
-  float sandStreaks = smoothstep( 0.50, 0.84, wisp.g * 0.40 + fibers.r * 0.22 + apexMed.b * 0.24 + apexFine.r * 0.10 + 0.22 * edgeCreep );
+  float sandStreaks = smoothstep( 0.54, 0.76, wisp.g * 0.38 + fibers.r * 0.34 + apexMed.b * 0.18 + apexFine.r * 0.10 + 0.24 * edgeCreep ) * ( 0.70 + 0.60 * mix( 0.5, apexMicroB.a, apexAggFade ) );
   float sandRut = smoothstep( 0.02, 0.30, abs( abs( ( 1.0 - apexLatEdge ) * 6.0 - 2.0 + 0.9 * ( apexDrift.b - 0.5 ) ) - 0.79 ) );
-  apexSandDust = ( sandStreaks * ( 0.12 + 0.46 * edgeCreep ) * mix( 0.35, 1.0, sandRut ) + 0.30 * ( seam + apexTarJoint ) * apexMed.b ) * ( 1.0 - 0.9 * apexFilm ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.92 );
+  apexSandDust = ( sandStreaks * ( 0.10 + 0.54 * edgeCreep ) * mix( 0.35, 1.0, sandRut ) + 0.20 * seam * apexMed.b ) * ( 1.0 - 0.9 * apexFilm ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.92 );
   diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( 0.32, 0.245, 0.165 ), vec3( 0.42, 0.33, 0.23 ), apexFine.g ), apexSandDust );
 }
 
@@ -1785,12 +1788,13 @@ if ( apexEffWet < 0.45 && apexGrooveFactor > 0.08 && spSunVis > 0.01 ) {
 // Seen flat along the ground a dry road shines a little too: old stone most, new asphalt and laid rubber least.
 // From a long lens this is what shows the lanes of the paver
 if ( apexEffWet < 0.95 ) {
-  // Laid rubber stays black in the sun: it has no bright stones that would throw the light back
-  reflectedLight.directSpecular *= 1.0 - 0.70 * apexFilm * ( 1.0 - apexEffWet );
+  // Dry stone is matt. The shine of the plain model lies on it like a pale veil at noon and washes out all wear below it
+  float dryOnly = 1.0 - apexEffWet;
+  reflectedLight.directSpecular *= 1.0 - ( 0.50 + 0.40 * apexFilm ) * dryOnly;
   float dryNdv = clamp( dot( nonPerturbedNormal, normalize( vViewPosition ) ), 0.0, 1.0 );
   float drySheen = pow( 1.0 - dryNdv, 9.0 ) * ( apexLaid.a * ( 0.55 + 0.9 * apexRolled.b ) + 0.06 * apexGrooveFactor ) * ( 1.0 - 0.6 * apexFilm );
-  reflectedLight.indirectSpecular *= 1.0 - 0.40 * apexFilm * ( 1.0 - apexEffWet ); // rubber swallows the light
-  reflectedLight.indirectSpecular += uWetSky * ( 0.09 * drySheen * ( 1.0 - apexEffWet ) * ( 1.0 - apexMarbles * 0.6 ) );
+  reflectedLight.indirectSpecular *= 1.0 - ( 0.30 + 0.25 * apexFilm ) * dryOnly;
+  reflectedLight.indirectSpecular += uWetSky * ( 0.09 * drySheen * dryOnly * ( 1.0 - apexMarbles * 0.6 ) );
 }
 if ( apexEffWet > 0.01 ) {
   float wetIblScale = mix( 1.0, mix( 0.58, 0.82, apexPuddle ), apexEffWet );
@@ -2813,7 +2817,7 @@ export function* buildTrackSections(track) {
     envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
-  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v21";
+  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v22";
   asphaltMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -3047,8 +3051,17 @@ varying float vMarkFraction;`,
         map: tracksideTexture("marks"), vertexColors: true, transparent: true, depthWrite: false, roughness: 0.74, metalness: 0, envMapIntensity: 0.45,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       });
-      marksMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v3";
+      marksMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v4";
       marksMat.onBeforeCompile = (shader) => {
+        // Rubber fades out to both sides of the tyre, drawn from the blurred picture: sharp it is a ribbon with a rim and a pattern.
+        // It lies in the pores of the road, so it never shines brighter than the asphalt around it
+        shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>", `#include <map_fragment>
+        float mRubber = 0.0;
+        #ifdef USE_COLOR_ALPHA
+          float mAcross = abs(fract(vMapUv.y * 16.0) - 0.5) * 2.0, mSoft = texture2D(map, vMapUv, 3.0).a;
+          mRubber = step(0.75, vMapUv.y);
+          diffuseColor.a = mix(diffuseColor.a, (0.70 * mSoft + 0.30 * diffuseColor.a) * (1.0 - smoothstep(0.30, 0.95, mAcross)), mRubber);
+        #endif`).replace("#include <opaque_fragment>", "outgoingLight -= totalSpecular * (0.85 * mRubber * (1.0 - clamp(uWetness, 0.0, 1.0)));\n#include <opaque_fragment>");
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true, dualCascade: true, aerialPerspective: true,
           cloudStrength: 0.58, farFadeStart: 145.0, farFadeEnd: 215.0,
@@ -3090,7 +3103,7 @@ varying float vMarkFraction;`,
     envMapIntensity: 0.95,
     side: THREE.DoubleSide,
   });
-  kerbMat.customProgramCacheKey = () => "TracksideKerb_4";
+  kerbMat.customProgramCacheKey = () => "TracksideKerb_5";
   kerbMat.onBeforeCompile = (shader) => {
     shader.uniforms.uKerbNoise = { value: pbrMaps.puddleMap };
     shader.uniforms.uKerbWetness = asphaltUniforms.uWetness;
@@ -3113,9 +3126,11 @@ varying float vMarkFraction;`,
         // Painted before every race: clean blocks with a straight cut, 24 teeth to four of them, bare concrete behind
         float kBlock = vKerbUv.x * 2.0, kCut = clamp((0.25 - abs(fract(kBlock) - 0.25)) / max(fwidth(kBlock), 1e-4) + 0.5, 0.0, 1.0);
         kCut = mix(kCut, 0.5, smoothstep(0.25, 0.5, fwidth(kBlock)));
-        vec3 kPaint = mix(vec3(0.70, 0.70, 0.68), vec3(0.50, 0.020, 0.018), kCut);
+        vec3 kPaint = mix(vec3(0.60, 0.595, 0.57), vec3(0.42, 0.024, 0.020), kCut);
         float kBack = smoothstep(0.855, 0.855 + max(fwidth(vKerbUv.y), 0.008), vKerbUv.y);
-        kPaint = mix(kPaint, vec3(0.33, 0.315, 0.285), kBack);
+        // Cast in place piece by piece: grey streaks along it and an open seam at every block
+        float kSeam = 1.0 - smoothstep(0.006, 0.010 + fwidth(kBlock), abs(fract(kBlock + 0.5) - 0.5));
+        kPaint = mix(kPaint, vec3(0.33, 0.315, 0.285) * (0.62 + 0.76 * texture2D(uKerbNoise, vec2(vKerbUv.x * 1.9, vKerbUv.y * 2.3 + 0.6)).a) * (1.0 - 0.55 * kSeam), kBack);
         float kStep = vKerbUv.x * 24.0, kPx = fwidth(kStep), kTooth = 0.5 + 0.5 * sin(kStep * 6.2831853), kTeethShow = 1.0 - smoothstep(0.12, 0.45, kPx);
         float kRidged = kTeethShow * smoothstep(0.04, 0.10, vKerbUv.y) * (1.0 - smoothstep(0.66, 0.74, vKerbUv.y));
         // A ridge climbs slowly and drops in one short step: the step lies in shade and has a dark foot
@@ -3125,20 +3140,23 @@ varying float vMarkFraction;`,
         float kNear = 1.0 - smoothstep(0.004, 0.030, max(fwidth(kerbWp.x), fwidth(kerbWp.y)));
         float kEdge = max(kRidged * (1.0 - smoothstep(0.0, 0.10, abs(kPhase - 0.02))), 1.0 - smoothstep(0.0, 0.05, abs(fract(kBlock * 2.0 + 0.5) - 0.5)));
         float kChip = smoothstep(0.60, 0.70, kSand.b * 0.50 + kGrit.a * 0.34 + 0.16 * kEdge + 0.08 * (kMacro.r - 0.5)) * (0.25 + 0.75 * kEdge) * kNear;
-        kPaint = mix(kPaint, vec3(0.30, 0.285, 0.26), 0.75 * kChip) * (1.0 + ((kGrit.b - 0.5) * 0.30 + (kSand.a - 0.5) * 0.22) * kNear);
+        // Floors and stones have scraped it off in strokes along the kerb, in long worn stretches between fresher ones
+        float kAlong = vKerbUv.x * 10.08, kStroke = texture2D(uKerbNoise, vec2(kAlong * 0.19, vKerbUv.y * 2.3 + 0.2)).a, kUsed = smoothstep(0.36, 0.60, texture2D(uKerbNoise, vec2(kAlong * 0.0231, 0.43)).r);
+        kChip = max(kChip, (0.35 + 0.65 * kUsed) * smoothstep(0.53, 0.68, kStroke * 0.62 + kSand.b * 0.38) * (1.0 - smoothstep(0.66, 0.84, vKerbUv.y)));
+        kPaint = mix(kPaint, vec3(0.30, 0.285, 0.26), 0.70 * kChip) * (1.0 + ((kGrit.b - 0.5) * 0.30 + (kSand.a - 0.5) * 0.22) * kNear);
         kPaint *= (1.0 - 0.34 * kRidged * kRiser) * (1.0 - 0.36 * kRidged * kFoot);
         // Cars run over it one behind the other: a few long smears of tyre width that cross several blocks and lie on the crests
-        float kAlong = vKerbUv.x * 10.08, kSmear = 0.0;
-        for (int i = 0; i < 3; i++) {
-          float k = float(i), slow = texture2D(uKerbNoise, vec2(kAlong * 0.0117 + 0.31 * k, 0.17 + 0.23 * k)).g, way = 0.10 + 0.17 * k + 0.55 * (texture2D(uKerbNoise, vec2(kAlong * 0.0061 + 0.5 * k, 0.71)).b - 0.5);
-          kSmear = max(kSmear, (0.95 - 0.25 * k) * smoothstep(0.44, 0.62, slow) * (1.0 - smoothstep(0.075, 0.105 + fwidth(vKerbUv.y), abs(vKerbUv.y - way))));
+        float kSmear = 0.0;
+        for (int i = 0; i < 4; i++) {
+          float k = float(i), slow = texture2D(uKerbNoise, vec2(kAlong * 0.0117 + 0.31 * k, 0.17 + 0.23 * k)).g, way = 0.08 + 0.15 * k + 0.60 * (texture2D(uKerbNoise, vec2(kAlong * 0.0061 + 0.5 * k, 0.71)).b - 0.5);
+          kSmear = max(kSmear, (0.95 - 0.16 * k) * smoothstep(0.38, 0.60, slow) * (1.0 - smoothstep(0.045, 0.130 + fwidth(vKerbUv.y), abs(vKerbUv.y - way))));
         }
         float kCrest = mix(0.55, 1.0 - smoothstep(0.30, 0.62, min(kPhase, 1.0 - kPhase)), kRidged);
-        float kRubber = clamp(kSmear * (0.55 + 0.9 * (kSand.a - 0.5) * kNear) + 0.10 * (1.0 - smoothstep(0.10, 0.50, vKerbUv.y)), 0.0, 1.0) * kCrest * (1.0 - smoothstep(0.74, 0.84, vKerbUv.y));
+        float kRubber = clamp(kSmear * (0.30 + 0.90 * kStroke + 0.6 * (kSand.a - 0.5) * kNear) + (0.12 + 0.30 * kUsed) * kStroke * (1.0 - smoothstep(0.15, 0.75, vKerbUv.y)), 0.0, 1.0) * kCrest * (1.0 - smoothstep(0.74, 0.84, vKerbUv.y));
         diffuseColor.rgb = mix(kPaint, diffuseColor.rgb, 0.10) * (1.0 + (kMacro.g - 0.5) * 0.20 + (kFine.a - 0.5) * 0.10);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.034, 0.033, 0.033), kRubber * 0.72);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.034, 0.033, 0.033), kRubber * 0.80);
         // Dust settles between the ridges and along the back
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12), (0.16 * (1.0 - kTooth) * kTeethShow + 0.10) * smoothstep(0.35, 0.75, kFine.g) + 0.22 * kBack * kMacro.b);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12), (0.22 * (1.0 - kTooth) * kTeethShow + 0.20) * smoothstep(0.30, 0.70, kFine.g) + 0.22 * kBack * kMacro.b);
         // Phase-locked sawtooth flute trough mask (24 teeth per UV repeat) for wet pooling
         float kWet = clamp(max(uKerbWetness, uAtmoWetness), 0.0, 1.0);
         float kSawPhi = vKerbUv.x * 24.0 * 6.2831853;
@@ -3461,7 +3479,7 @@ varying float vMarkFraction;`,
         forceSinglePass: true,
       });
       // Feather outer & tapered Astroturf margins organically into surrounding mowed turf
-      astroMat.customProgramCacheKey = () => "ApexTurfMat_5";
+      astroMat.customProgramCacheKey = () => "ApexTurfMat_6";
       astroMat.onBeforeCompile = (shader) => {
         shader.vertexShader = shader.vertexShader
           .replace("#include <common>", "#include <common>\nattribute float aFade;\nvarying float vAstroFade;\nvarying vec2 vMat;")
@@ -3479,8 +3497,8 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
             diffuseColor.rgb = vec3(${surfaceLook("artificial-turf").colour.map((v) => v.toFixed(3)).join(", ")});
             // Trodden and driven over: faded in places, dusty where stones and soil are thrown on it
             vec2 matAt = vAtmoWorldPos.xz; float matWorn = 0.6 * matSpots(matAt * 0.45) + 0.4 * matSpots(matAt * 1.9 + 7.0);
-            float matM = vMat.x * 5.56, matPx = max(fwidth(matAt.x), fwidth(matAt.y)), matFine = (matSpots(matAt * 9.0) - 0.5) * (1.0 - smoothstep(0.03, 0.12, matPx));
-            diffuseColor.rgb = mix(diffuseColor.rgb * (0.74 + 0.46 * matWorn + 0.22 * matFine), vec3(0.120, 0.128, 0.070), 0.42 * smoothstep(0.50, 0.84, matWorn));
+            float matM = vMat.x * 5.56, matPx = max(fwidth(matAt.x), fwidth(matAt.y)), matFine = (matSpots(matAt * 9.0) - 0.5) * (1.0 - smoothstep(0.03, 0.12, matPx)) + 1.3 * (matSpots(vec2(matM * 26.0, vMat.y * 190.0)) - 0.5) * (1.0 - smoothstep(0.012, 0.04, matPx));
+            diffuseColor.rgb = mix(diffuseColor.rgb * (0.80 + 0.32 * matWorn + 0.40 * matFine), vec3(0.120, 0.128, 0.070), 0.26 * smoothstep(0.50, 0.84, matWorn));
             // It comes off a roll four metres wide: from piece to piece another green, and a joint where two meet
             float matRoll = matM / 4.0, matPiece = floor(matRoll), matJoint = min(fract(matRoll), 1.0 - fract(matRoll)) * 4.0;
             diffuseColor.rgb *= (0.93 + 0.14 * matHash(vec2(matPiece, 3.7))) * (1.0 - 0.45 * (1.0 - smoothstep(0.012, 0.022 + 0.5 * matPx, matJoint)) * 0.022 / (0.022 + 0.5 * matPx));
@@ -3488,7 +3506,7 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
             float matTyre = 1.0 - smoothstep(0.022, 0.040 + fwidth(vMat.y), abs(vMat.y - 0.10 - 0.16 * matSpots(vec2(matM * 0.045, 2.0))));
             diffuseColor.rgb *= 1.0 - 0.42 * matTyre * smoothstep(0.52, 0.72, matSpots(vec2(matM * 0.07, 9.0)));
             float matRim = max(1.0 - smoothstep(0.03, 0.085, vMat.y), smoothstep(0.225, 0.285, vMat.y));
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.110, 0.092, 0.062), 0.62 * matRim * smoothstep(0.30, 0.62, matSpots(matAt * 1.3 + 3.0) * 0.6 + matSpots(matAt * 6.0) * 0.4));
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.110, 0.092, 0.062), 0.66 * matRim * smoothstep(0.42, 0.62, matSpots(matAt * 1.3 + 3.0) * 0.35 + matSpots(matAt * 7.0) * 0.35 + matSpots(matAt * 23.0) * 0.30));
             // cut off before its skirt dips into the ground
             diffuseColor.a *= clamp((vAstroFade - 0.90) / max(fwidth(vAstroFade), 0.02) + 0.5, 0.0, 1.0);`,
           );
