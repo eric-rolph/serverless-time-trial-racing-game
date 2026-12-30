@@ -331,7 +331,7 @@ static void heat( void )
 	tyre2_setup( v, 6, 6 );
 	tyre2_patch( v, 1, 50.0f, 3500.0f );
 	float before = v->t2p[1].thermal;
-	tyre2_floor( v, 1, 0.955f * 0.90f );
+	tyre2_ground( v, 1, 0.955f * 0.90f, 1.0f );
 	float state = 0.955f * 0.90f * v->t2p[1].p_term * v->t2p[1].thermal;
 	printf( "   green, dusty, overheated, 1.8 bar set and hot (%.2f bar): thermal %.3f held at %.3f, state %.3f\n", v->t2[1].pressure, before, v->t2p[1].thermal, state );
 	CHECK( before < 0.73f && state >= GRIP_STATE_FLOOR - 1e-4f, "state %.4f under the floor", state );
@@ -412,6 +412,28 @@ static void kernel( void )
 	}
 	CHECK( hp[0] != hp[1], "one step of rear pressure changes the hash" );
 	(void)fz_without;
+
+	// Every slow state of the tyre is part of the state hash, and none of it
+	// on a track without the tyre.
+	Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
+	uint64_t base = tyre2_hash( 1469598103934665603ull, v );
+	int all = 1;
+	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+	{
+		float* field[] = { &v->t2[i].zone[0], &v->t2[i].zone[1], &v->t2[i].zone[2], &v->t2[i].bulk, &v->t2[i].carcass,
+						   &v->t2[i].gas,	  &v->t2[i].pressure, &v->t2[i].share[0], &v->t2[i].share[1], &v->t2[i].share[2] };
+		for ( int k = 0; k < 10; ++k )
+		{
+			float keep = *field[k];
+			*field[k] = keep + 0.25f;
+			all &= tyre2_hash( 1469598103934665603ull, v ) != base;
+			*field[k] = keep;
+		}
+	}
+	CHECK( all && tyre2_hash( 1469598103934665603ull, v ) == base, "each of the ten states of each tyre changes the hash" );
+	v->features = 0u;
+	v->t2[2].gas += 5.0f;
+	CHECK( tyre2_hash( 77ull, v ) == 77ull, "and none of them on a track without the tyre" );
 }
 
 int main( int argc, char** argv )

@@ -161,6 +161,9 @@ target_link_libraries(test_surface PRIVATE sim)
 target_include_directories(test_surface PRIVATE src)
 set_target_properties(test_surface PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME surface COMMAND test_surface)
+# The same grounds under the controls, the car and the tyre of version 3
+# (bits 0, 2 and 3): the limits of package 1 on what a circuit will carry.
+add_test(NAME surface_car_tyre COMMAND test_surface 13)
 
 # The car of track version 3 (package 2): heave element, energy rule, brake
 # migration, recovery and deployment controls.
@@ -177,6 +180,14 @@ target_link_libraries(test_tyre2 PRIVATE sim)
 target_include_directories(test_tyre2 PRIVATE src)
 set_target_properties(test_tyre2 PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tyre2 COMMAND test_tyre2)
+
+# The tyre of version 3 in the running car: every place vehicle.c,
+# grip_combine.c and car2.c wire it in, through the kernel's public calls.
+add_executable(test_tyre2_car tests/test_tyre2_car.c tests/make_test_track.c)
+target_link_libraries(test_tyre2_car PRIVATE sim)
+target_include_directories(test_tyre2_car PRIVATE src)
+set_target_properties(test_tyre2_car PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tyre2_car COMMAND test_tyre2_car)
 
 # Works out the brake migration map from the car's own loads. After a change of
 # the car's weight, wings, springs or tyres write the table again:
