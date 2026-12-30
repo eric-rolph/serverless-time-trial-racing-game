@@ -108,6 +108,8 @@ describe("wing and battery", () => {
     expect(autoDeploy({ ...state, steer: .5 })).toBe(0);
     expect(autoDeploy({ ...state, speed: 10 })).toBe(0);
     expect(autoDeploy({ ...state, slip: .15 })).toBe(FLAG.DRS);
+    // On a track with the car of version 3 the kernel spends the battery itself.
+    expect(autoDeploy({ ...state, car2: true })).toBe(FLAG.DRS);
   });
 
   // This driver knows only full throttle, no throttle and the brake.

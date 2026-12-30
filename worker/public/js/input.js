@@ -28,7 +28,7 @@ import { Bindings, BindingsPanel } from "./bindings.js";
 import { Stability, stickCurve, stickLimit, advanceStick, MAX_STICK_GAIN } from "./stick-steering.js";
 import { CAR, steeringAt } from "./car-data.js";
 import { brakeReference, QueuedKeyBrake } from "./brake-reference.js";
-import { autoDeploy } from "./guide-lap.js";
+import { autoDeploy, FEATURE_CAR2 } from "./guide-lap.js";
 import { BrakeHelp } from "./brake-help.js";
 import { CarSignals } from "./haptics.js";
 import { TouchControls } from "./touch-controls.js";
@@ -1868,6 +1868,7 @@ export class Input {
     d.steer = out.steer;
     d.energy = this.sim()?.energy?.() ?? 0;
     d.slip = rearSpin;
+    d.car2 = ((this.sim()?.features?.() ?? 0) & FEATURE_CAR2) !== 0;
     const flags = autoDeploy(d);
     if (flags & FLAG_DRS) out.drs = true;
     if (flags & FLAG_BOOST) out.boost = true;

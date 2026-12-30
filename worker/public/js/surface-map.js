@@ -8,7 +8,7 @@
 import { MATERIALS } from "./materials.js";
 
 export const SRF1_MAGIC = 0x31465253;
-export const FEATURE = { controls: 1, surface: 2 };
+export const FEATURE = { controls: 1, surface: 2, car2: 4 };
 export const KERB_KINDS = ["flat", "ramped", "rumble", "sausage"];
 
 const TABLE = MATERIALS.materials;

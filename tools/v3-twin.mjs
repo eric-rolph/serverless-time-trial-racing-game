@@ -4,7 +4,7 @@
 // assets/tracks/<name>/track.bin: the SRF1 chunk, and in front of it a TRX1 chunk with the landscape where the
 // version 2 file had none (trackgen/test_surface_map.py fails when the generator no longer writes exactly these bytes). So the tools and tests of the game can drive a version 3 circuit without running the generator.
 //
-//   node tools/v3-twin.mjs <name> <out.bin> [--controls]
+//   node tools/v3-twin.mjs <name> <out.bin> [--controls] [--car2]
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { gunzipSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const STORED = ["club", "gp", "rot-916936", "rot-916937", "rot-916938", "rot-916939"];
-export const FEATURE_CONTROLS = 1, FEATURE_SURFACE = 2;
+export const FEATURE_CONTROLS = 1, FEATURE_SURFACE = 2, FEATURE_CAR2 = 4;
 
 /** The stored chunks of a circuit, as they follow its version 2 bytes. */
 export const surfaceChunk = (name) => new Uint8Array(gunzipSync(readFileSync(join(ROOT, "tools/fixtures/surface", `${name}.srf1.gz`))));
@@ -36,9 +36,9 @@ export const storedTwin = (name, features = FEATURE_SURFACE) =>
   v3Twin(new Uint8Array(readFileSync(join(ROOT, "assets/tracks", name, "track.bin"))), surfaceChunk(name), features);
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [name, out, flag] = process.argv.slice(2);
-  if (!STORED.includes(name) || !out) { console.error(`usage: node tools/v3-twin.mjs <${STORED.join("|")}> <out.bin> [--controls]`); process.exit(2); }
-  const bytes = storedTwin(name, FEATURE_SURFACE | (flag === "--controls" ? FEATURE_CONTROLS : 0));
+  const [name, out, ...flags] = process.argv.slice(2);
+  if (!STORED.includes(name) || !out) { console.error(`usage: node tools/v3-twin.mjs <${STORED.join("|")}> <out.bin> [--controls] [--car2]`); process.exit(2); }
+  const bytes = storedTwin(name, FEATURE_SURFACE | (flags.includes("--controls") ? FEATURE_CONTROLS : 0) | (flags.includes("--car2") ? FEATURE_CAR2 : 0));
   writeFileSync(out, bytes);
   console.log(`${name} as version 3: ${bytes.length} bytes -> ${out}`);
 }
