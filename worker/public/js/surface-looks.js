@@ -8,13 +8,13 @@
  */
 const LOOKS = {
   "asphalt-old": { colour: [0.100, 0.098, 0.095], grain: 1.0, sheen: 0.50, wear: 0.90 },
-  "asphalt-new": { colour: [0.069, 0.069, 0.070], grain: 0.70, sheen: 0.24, wear: 0.72 },
-  "asphalt-coarse": { colour: [0.108, 0.105, 0.100], grain: 1.45, sheen: 0.62, wear: 0.95 },
+  "asphalt-new": { colour: [0.089, 0.088, 0.087], grain: 0.80, sheen: 0.42, wear: 0.72 },
+  "asphalt-coarse": { colour: [0.103, 0.101, 0.097], grain: 1.30, sheen: 0.55, wear: 0.95 },
   concrete: { colour: [0.300, 0.290, 0.268], grain: 0.35, sheen: 0.34, wear: 1.0 },
-  patch: { colour: [0.080, 0.080, 0.081], grain: 0.80, sheen: 0.32, wear: 0.80 },
+  patch: { colour: [0.091, 0.090, 0.089], grain: 0.85, sheen: 0.45, wear: 0.80 },
   "run-off": { colour: [0.112, 0.112, 0.110], grain: 0.85, sheen: 0.42, wear: 0.60 },
   "artificial-turf": { colour: [0.020, 0.110, 0.047], grain: 0.0, sheen: 0.10, wear: 0.35 },
-  gravel: { colour: [0.400, 0.318, 0.222], grain: 1.0, sheen: 0.0, wear: 0.0 },
+  gravel: { colour: [0.420, 0.285, 0.172], grain: 1.0, sheen: 0.0, wear: 0.0 },
   sand: { colour: [0.470, 0.350, 0.245], grain: 0.4, sheen: 0.0, wear: 0.0 },
   dirt: { colour: [0.092, 0.068, 0.043], grain: 0.6, sheen: 0.0, wear: 0.0 },
   grass: { colour: [0.054, 0.063, 0.026], grain: 0.0, sheen: 0.05, wear: 0.0 },
@@ -31,17 +31,17 @@ const hash = (a, b = 0) => { const x = Math.sin(a * 127.1 + b * 311.7 + 9.3) * 4
 const soft = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /**
- * Where which asphalt lies: a circuit is resurfaced piece by piece, now and then across its whole width, mostly in
- * one lane of the paver. Returns (metres along the road, lane 0..2) => { name, tone }, tone = brightness of that day's load.
+ * Where which asphalt lies: most of a circuit is one old surface; now and then a lane of the paver has been laid again for
+ * some hundred metres, once or twice the whole width. Returns (metres along the road, lane 0..2) => { name, tone }, tone = brightness of that day's load.
  * All of it is asphalt with the grip the physics gives the road.
  */
 export function roadSurfaces({ length, seed = 1 }) {
   const lanes = [0, 1, 2].map((lane) => {
     const cuts = [];
     for (let s = -40 * hash(seed, lane), k = 0; s < length; k++) {
-      const long = 45 + 190 * hash(k, seed + lane * 7.3) ** 1.4, what = hash(k + 0.5, seed + lane * 3.1);
+      const long = 130 + 330 * hash(k, seed + lane * 7.3), what = hash(k + 0.5, seed + lane * 3.1);
       // The last piece ends where the first began, so that the line has no joint of its own
-      cuts.push({ from: s, name: what < 0.13 ? "asphalt-new" : what < 0.27 ? "patch" : what > 0.86 ? "asphalt-coarse" : "asphalt-old", tone: 0.90 + 0.19 * hash(k, lane + 5.7) });
+      cuts.push({ from: s, name: what < 0.12 ? "asphalt-new" : what < 0.24 ? "patch" : what > 0.86 ? "asphalt-coarse" : "asphalt-old", tone: 0.975 + 0.05 * hash(k, lane + 5.7) });
       s += long;
     }
     return cuts;
@@ -49,8 +49,8 @@ export function roadSurfaces({ length, seed = 1 }) {
   const wide = [];
   for (let s = 260 + 420 * hash(seed, 41), k = 0; s < length - 200; k++) {
     const long = 90 + 230 * hash(k, seed + 43);
-    wide.push({ from: s, to: Math.min(s + long, length - 60), tone: 0.96 + 0.08 * hash(k, 47) });
-    s += long + 620 + 700 * hash(k, seed + 53);
+    wide.push({ from: s, to: Math.min(s + long, length - 60), tone: 0.98 + 0.04 * hash(k, 47) });
+    s += long + 1100 + 900 * hash(k, seed + 53);
   }
   return (s, lane) => {
     const across = wide.find((p) => s >= p.from && s < p.to), cuts = lanes[lane];
@@ -121,13 +121,25 @@ export function wornLine({ n, distance, turns, brake, lineOff, half }) {
 
 /** Reads the road book in a shader. Needs uniform sampler2D uRoadBook, uTrackLength and the metres along the road. */
 export const BOOK_GLSL = /* glsl */ `
+float bookJoint = 0.0; // how much of the last piece's tarred joint a pixel shows
 vec4 bookLane( float at, float lane, float soft ) {
-  // Pieces of asphalt end in a straight cut across the lane, one pixel wide at any distance
+  // Pieces of asphalt end in a cut across the lane, never harder than one pixel, and the cut is filled with tar
   float x = fract( at ) * ${BOOK.cells}.0, cell = floor( x ), f = x - cell, w = clamp( soft * ${BOOK.cells}.0, 0.004, 1.0 );
   int y = ${BOOK.lane} + int( clamp( lane, 0.0, 2.0 ) ), a = int( cell ) % ${BOOK.cells};
   vec4 here = texelFetch( uRoadBook, ivec2( a, y ), 0 );
-  if ( f < 1.0 - w ) return here;
-  return mix( here, texelFetch( uRoadBook, ivec2( ( a + 1 ) % ${BOOK.cells}, y ), 0 ), ( f - 1.0 + w ) / w );
+  bookJoint = 0.0;
+  if ( f < 0.94 - w ) return here;
+  vec4 next = texelFetch( uRoadBook, ivec2( ( a + 1 ) % ${BOOK.cells}, y ), 0 );
+  bookJoint = step( 0.004, dot( abs( here - next ), vec4( 1.0 ) ) ) * ( 1.0 - smoothstep( 0.010, 0.016 + 0.5 * w, abs( f - 0.97 + 0.5 * w ) ) ) * 0.016 / ( 0.016 + 0.5 * w );
+  return mix( here, next, clamp( ( f - 0.97 + w ) / w, 0.0, 1.0 ) );
+}
+/** The asphalt at a place across the road, 0..3 lanes; two lanes meet in a line as soft as one pixel. joint: tar between two pieces. */
+vec4 bookAsphalt( float at, float lane, float soft, out float joint ) {
+  float l = lane - 0.5, k = floor( l ), t = clamp( ( l - k - 0.5 ) / max( fwidth( lane ), 0.003 ) + 0.5, 0.0, 1.0 );
+  vec4 a = bookLane( at, k, soft ); joint = bookJoint * ( 1.0 - t );
+  if ( t <= 0.0 ) return a;
+  vec4 b = bookLane( at, k + 1.0, soft ); joint += bookJoint * t;
+  return mix( a, b, t );
 }
 vec4 bookLine( float at ) {
   float x = fract( at ) * ${BOOK.cells}.0 - 0.5, cell = floor( x );

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { BOOK, BOOK_GLSL, roadBook, roadSurfaces, SURFACE_NAMES, surfaceLook, wornLine } from "../public/js/surface-looks.js";
-import { marksGeometry } from "../public/js/trackside-edge.js";
+import { edgeGeometry, marksGeometry } from "../public/js/trackside-edge.js";
 import { buildTrackMeshes, parseTrack, smoothedCurvature, surfaceGuide } from "../public/js/track.js";
 
 const load = (name) => { const b = readFileSync(new URL(`../../assets/tracks/${name}/track.bin`, import.meta.url)); return parseTrack(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
@@ -29,6 +29,20 @@ describe("looks of the surfaces", () => {
       seen.add(name);
     }
     expect(seen.size).toBeGreaterThan(2);
+  });
+
+  it("keeps two pieces of asphalt that meet close in tone and lays them long, so that no cut reads as a tile", () => {
+    const length = 4100, at = roadSurfaces({ length, seed: 7 }), grey = ({ name, tone }) => tone * surfaceLook(name).colour.reduce((a, b) => a + b);
+    for (let lane = 0; lane < 3; lane++) {
+      let cuts = 0;
+      for (let s = 1; s < length; s++) {
+        const a = at(s - 1, lane), b = at(s, lane);
+        if (a.name === b.name && a.tone === b.tone) continue;
+        cuts++;
+        expect(Math.abs(grey(a) / grey(b) - 1)).toBeLessThan(0.22);
+      }
+      expect(length / cuts).toBeGreaterThan(130);
+    }
   });
 
   it("writes joints, lanes and line into the rows the shader reads", () => {
@@ -78,6 +92,28 @@ describe("the dry road", () => {
     for (let i = 0; i < p.count; i++) expect(Math.abs(p.getX(i))).toBeLessThan(6);
     const shown = Array.from({ length: c.count }, (_, i) => c.getW(i));
     expect(Math.max(...shown)).toBe(1); expect(Math.min(...shown)).toBeLessThan(0.7); expect(Math.min(...shown)).toBeGreaterThan(0.15);
+  });
+
+  it("bows the painted line out to the curve that its straight pieces cut short", () => {
+    const n = 60, R = 24, step = 2 * Math.PI * R / n, distance = Float32Array.from({ length: n + 1 }, (_, i) => i * step), half = () => 5;
+    const on = (s, lat, lift) => { const a = (s / n) * 2 * Math.PI; return [Math.cos(a) * (R + lat), lift, Math.sin(a) * (R + lat)]; };
+    const at = (s, side, out) => { const [x, , z] = on(s, side * (5 + out), 0); return { x, z, roadY: 0, terrY: -0.1 }; };
+    const rim = edgeGeometry({ n, distance, half, at, on, rim: () => false }).attributes.aRim, row = rim.count / (n + 1);
+    // A chord of a circle of radius r leaves r (1 - cos) between itself and the arc; the shader takes a quarter of the bow there
+    for (const [k, r, sign] of [[0, R - 5, -1], [row / 2, R + 5, 1]]) expect(rim.getZ(7 * row + k) / 4).toBeCloseTo(sign * r * (1 - Math.cos(Math.PI / n)), 3);
+  });
+
+  it("ends every mat in a point behind a kerb that still has its whole width", () => {
+    const track = load("rot-916939"), g = buildTrackMeshes(track).getObjectByName("Astroturf").geometry, p = g.attributes.position, uv = g.attributes.uv, wide = (i) => Math.hypot(p.getX(i + 2) - p.getX(i + 1), p.getZ(i + 2) - p.getZ(i + 1));
+    let mats = 0;
+    for (let i = 0; i < p.count; i += 4) {
+      const first = i === 0 || Math.abs(uv.getX(i) - uv.getX(i - 4)) > 0.2;
+      if (!first) { expect(Math.abs(wide(i) - wide(i - 4))).toBeLessThan(0.16); continue; } // 0.6 m further on: no blunt end
+      mats++;
+      expect(wide(i)).toBeLessThan(0.08);
+      if (i) expect(wide(i - 4)).toBeLessThan(0.08);
+    }
+    expect(mats).toBeGreaterThan(5);
   });
 
   it("takes no more pictures than before: one phone chip binds only thirteen", () => {

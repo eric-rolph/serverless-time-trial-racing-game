@@ -16,36 +16,41 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_5_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_6_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float aRim;\nvarying vec3 vEdge;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvEdge = vec3(uv, aRim);");
+      .replace("#include <common>", "#include <common>\nattribute vec4 aRim;\nvarying vec3 vEdge;\nvarying vec3 vBow;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvEdge = vec3(uv, aRim.x);\nvBow = aRim.yzw;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>
 uniform sampler2D uEdgeNoise;
 varying vec3 vEdge;
+varying vec3 vBow; // station, bow of the curve between two stations (m x 4), kerb on this side
         // Soft spots without corners, for the soil
         float eHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
         float eSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f); return mix(mix(eHash(i), eHash(i + vec2(1.0, 0.0)), f.x), mix(eHash(i + vec2(0.0, 1.0)), eHash(i + vec2(1.0)), f.x), f.y) * 2.0 - 1.0; }`)
       .replace("#include <map_fragment>", /* glsl */ `
-        float eRim = step(0.5, vEdge.z), eOut = vEdge.y * 2.0 - 0.46;
-        vec2 eUv = vec2(vEdge.x, (clamp(vEdge.y, 0.004, 0.996) + 1.0 - eRim) * 0.5), eStep = vec2(vEdge.x, vEdge.y * 0.5);
+        // The road is built of straight pieces 2.5 m long; what is painted along it follows the curve through their ends
+        float eTurn = fract(vBow.x), eAcross = vEdge.y - 0.5 * vBow.y * eTurn * (1.0 - eTurn);
+        float eRim = step(0.5, vEdge.z), eOut = eAcross * 2.0 - 0.46;
+        vec2 eUv = vec2(vEdge.x, (clamp(eAcross, 0.004, 0.996) + 1.0 - eRim) * 0.5), eStep = vec2(vEdge.x, vEdge.y * 0.5);
         vec4 eTex = textureGrad(map, eUv, dFdx(eStep), dFdy(eStep));
         diffuseColor *= eTex;`)
       .replace("#include <color_fragment>", /* glsl */ `#include <color_fragment>
         vec4 eBig = texture2D(uEdgeNoise, vAtmoWorldPos.xz * 0.017), eMid = texture2D(uEdgeNoise, vAtmoWorldPos.zx * 0.083);
         float eShift = (eBig.g + eMid.g) - 0.76, eSoil = smoothstep(0.30, 0.62, eOut);
         // No two stretches alike: the line is fresher here and thinner there, the grass comes closer or stays away
-        // The line itself is painted for every race: white from end to end, only rubbed grey where cars cross it
-        float eLine = smoothstep(-0.345, -0.330, eOut) * (1.0 - smoothstep(-0.150, -0.135, eOut)), eRubbed = smoothstep(0.42, 0.62, eMid.b + eShift * 0.5);
-        diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.78, 0.78, 0.76), vec3(0.34), 0.45 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (1.0 - 0.45 * eRubbed));
+        // The line itself is painted for every race: white from end to end, a little greyer where cars cross it, in long stretches
+        float eLine = smoothstep(-0.345, -0.330, eOut) * (1.0 - smoothstep(-0.150, -0.135, eOut)), eRubbed = 0.30 + 0.55 * smoothstep(0.30, 0.66, eBig.b * 0.75 + eMid.b * 0.25);
+        diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.80, 0.80, 0.78), vec3(0.34), 0.36 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (1.0 - 0.16 * eRubbed));
         // The soil thins out in patches of two metres, half a metre and a hand, and is gone before the ribbon ends
         vec2 eAt = vAtmoWorldPos.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
         diffuseColor.a = mix(diffuseColor.a, smoothstep(0.0, 0.55, diffuseColor.a * 0.6 + 0.44 - 0.86 * eOut + 0.62 * eRag) * (1.0 - smoothstep(1.18, 1.46, eOut)), eSoil);
         diffuseColor.rgb *= 1.0 + mix(eShift * 0.55, 0.30 * eRag + 0.22 * eHand - 0.10, eSoil);
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.61, 0.49), eSoil * smoothstep(-0.35, 0.55, eSpots(eAt * 1.7 + 3.1) + 0.5 * eHand));
+        // Behind the line a kerb takes the place of margin and soil
+        diffuseColor.a *= 1.0 - clamp(vBow.z * 2.0, 0.0, 1.0) * smoothstep(0.02, 0.10, eOut);
         ${town ? "diffuseColor.a *= 1.0 - smoothstep(0.402, 0.402 + max(fwidth(eOut), 0.006), eOut);" : ""}
         ${biome === "moab" ? "diffuseColor.rgb *= mix(vec3(1.0), vec3(1.62, 1.38, 1.22), clamp(eSoil + 0.30 * step(0.0, eOut), 0.0, 1.0));" : ""}`)
       .replace("#include <roughnessmap_fragment>", /* glsl */ `#include <roughnessmap_fragment>
@@ -66,16 +71,19 @@ varying vec3 vEdge;
 
 /**
  * Edge ribbon on both sides of a closed road. at(station, side, out) returns { x, z, roadY, terrY } beside the road,
- * on(station, lat) a point of the road surface. Stations follow each other so that the ribbon can be culled in spans.
+ * on(station, lat) a point of the road surface, kerb(station, side) whether one lies there. Stations follow each other so that the ribbon can be culled in spans.
  */
-export function edgeGeometry({ n, distance, half, at, on, rim }) {
-  const M = EDGE_ROWS.length, row = M * 2, pos = new Float32Array((n + 1) * row * 3), uv = new Float32Array((n + 1) * row * 2), kind = new Float32Array((n + 1) * row), idx = [];
-  const lateral = new Float32Array(kind.length);
+export function edgeGeometry({ n, distance, half, at, on, rim, kerb = () => false }) {
+  const M = EDGE_ROWS.length, row = M * 2, pos = new Float32Array((n + 1) * row * 3), uv = new Float32Array((n + 1) * row * 2), kind = new Float32Array((n + 1) * row * 4), idx = [];
+  const lateral = new Float32Array((n + 1) * row);
   const whole = Math.max(1, Math.round(distance[n] / EDGE_LONG)) / distance[n];
   for (let i = 0; i <= n; i++) {
     const s = i % n;
     for (let k = 0; k < 2; k++) {
-      const side = k ? 1 : -1, rimHere = rim(s, side) ? 1 : 0;
+      const side = k ? 1 : -1, rimHere = rim(s, side) ? 1 : 0, kerbHere = kerb(s, side) ? 1 : 0;
+      // How far the curve through the stations bows out of the straight edge: half the second difference, at its fullest a quarter of it
+      const e = (j) => on((s + j + n) % n, side * half((s + j + n) % n), 0), a = e(-1), b = e(0), c = e(1), d = on(s, side * (half(s) - 1), 0);
+      const bow = -0.5 * [0, 1, 2].reduce((sum, q) => sum + (a[q] + c[q] - 2 * b[q]) * (b[q] - d[q]), 0);
       for (let m = 0; m < M; m++) {
         const out = EDGE_ROWS[m], v = i * row + k * M + m;
         let x, y, z;
@@ -87,7 +95,7 @@ export function edgeGeometry({ n, distance, half, at, on, rim }) {
         }
         pos.set([x, y, z], v * 3);
         uv.set([distance[i] * whole + k * 0.37, (out - EDGE_ROWS[0]) / 2], v * 2);
-        kind[v] = rimHere;
+        kind.set([rimHere, i, bow, kerbHere], v * 4);
         lateral[v] = side * (1 + out / half(s));
       }
     }
@@ -100,7 +108,7 @@ export function edgeGeometry({ n, distance, half, at, on, rim }) {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-  g.setAttribute("aRim", new THREE.BufferAttribute(kind, 1));
+  g.setAttribute("aRim", new THREE.BufferAttribute(kind, 4));
   g.setAttribute("aRoadFraction", new THREE.BufferAttribute(lateral, 1));
   g.setIndex(idx);
   g.computeVertexNormals();
@@ -110,7 +118,8 @@ export const EDGE_FACES = (EDGE_ROWS.length - 1) * 4; // per station
 
 /** Pictures in the marks atlas, 2048 x 1024: [u0, v0, u1, v1], u along the road. */
 const cell = (x0, y0, x1, y1) => [x0 / 2048, 1 - y1 / 1024, x1 / 2048, 1 - y0 / 1024];
-const SKIDS = [0, 1, 2, 3].map((k) => cell(1, k * 64 + 1, 2047, k * 64 + 63));
+// The fourth strip of the picture, a tyre that stutters, looked like a dashed line from afar
+const SKIDS = [0, 1, 2].map((k) => cell(1, k * 64 + 1, 2047, k * 64 + 63));
 const JOINT = cell(0, 257, 2048, 319), SEALED = cell(0, 321, 2048, 383);
 const REPAIR = [cell(1, 385, 205, 895), cell(205, 385, 820, 895), cell(820, 385, 1023, 895)]; // 1 m with the first cut, 3 m of surface, 1 m with the last cut
 const LID = cell(1025, 385, 1279, 639), GRATE = cell(1281, 385, 1791, 639), SPILL = cell(1793, 385, 2047, 639), CRACK = cell(1025, 641, 2047, 895), CROSS = cell(1, 897, 2047, 1023);
@@ -151,13 +160,14 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   const along = (s, long, lat0, lat1, wide, uv, lift = 0.008, show = 1) => strips.push({ s: wrap(Math.floor(s)), from: s, long, lat0, lat1, wide, uv, lift, show });
   turns.forEach((turn, t) => {
     if (turn.peak < 0.006) return;
-    const hard = Math.min(1, turn.peak / 0.03), count = Math.round(3 + 7 * hard), reach = 26 + 60 * hard;
+    const hard = Math.min(1, turn.peak / 0.03), count = Math.round(2 + 4 * hard), reach = 34 + 66 * hard;
+    // One wheel locked here for good; the others are long pale strokes that later cars have half covered
     for (let k = 0; k < count; k++) {
-      const s = turn.start - (reach * (0.15 + 0.85 * hash(t, k))) / step, long = 7 + 16 * hash(k, t) * (0.4 + 0.6 * hard);
-      const mid = (lineOff ? lineOff[wrap(Math.round(s + long / step))] : 0) + (hash(t + 3, k) - 0.5) * half(wrap(Math.round(s))) * 0.7, drift = (hash(k, t + 9) - 0.5) * 0.9, u = SKIDS[Math.floor(hash(k + 5, t) * 4)];
+      const s = turn.start - (reach * (0.15 + 0.85 * hash(t, k))) / step, long = 16 + 30 * hash(k, t) * (0.4 + 0.6 * hard), show = k ? 0.35 + 0.35 * hash(t + 6, k) : 1;
+      const mid = (lineOff ? lineOff[wrap(Math.round(s + long / step))] : 0) + (hash(t + 3, k) - 0.5) * half(wrap(Math.round(s))) * 0.7, drift = (hash(k, t + 9) - 0.5) * 0.9, u = SKIDS[Math.floor(hash(k + 5, t) * 3)];
       if (Math.abs(mid) > half(wrap(Math.round(s))) - 1.6) continue;
-      along(s, long, mid - 0.80, mid - 0.80 + drift, 0.34, u);
-      if (hash(k, t + 4) < 0.62) along(s + 0.4 * hash(k), long * (0.7 + 0.3 * hash(t, k + 2)), mid + 0.80, mid + 0.80 + drift, 0.34, SKIDS[Math.floor(hash(k + 8, t) * 4)]);
+      along(s, long, mid - 0.80, mid - 0.80 + drift, 0.32, u, 0.008, show);
+      if (hash(k, t + 4) < 0.62) along(s + 0.4 * hash(k), long * (0.7 + 0.3 * hash(t, k + 2)), mid + 0.80, mid + 0.80 + drift, 0.32, SKIDS[Math.floor(hash(k + 8, t) * 3)], 0.008, show * 0.8);
     }
     // Out of the corner on the throttle: long thin marks that leave the line and run out towards the outside, each on its own way
     if (turn.peakIdx == null) return;
@@ -178,8 +188,8 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   });
   // Joint between two lanes of the paver: straight, nearly closed, sealed again here and there
   for (let s = 0, k = 0; s < n; k++) {
-    const long = 8 * (3 + Math.floor(hash(seed, k) * 6)), lat = (hash(k, 3) < 0.5 ? -1 : 1) * half(wrap(s)) * (0.32 + 0.03 * hash(k, 4)), open = hash(k, seed);
-    if (open < 0.62) for (let m = 0; m < long; m += 8) along(s + m / step, 8, lat, lat, 0.5, open < 0.14 ? SEALED : JOINT, 0.007);
+    const long = 8 * (3 + Math.floor(hash(seed, k) * 6)), lat = (hash(k, 3) < 0.5 ? -1 : 1) * half(wrap(s)) / 3, open = hash(k, seed);
+    if (open < 0.62) for (let m = 0; m < long; m += 8) along(s + m / step, 8, lat, (s + (m + 8) / step >= n ? lat : Math.sign(lat) * half(wrap(Math.round(s + (m + 8) / step))) / 3), 0.5, open < 0.14 ? SEALED : JOINT, 0.007, 0.35 + 0.3 * hash(k, 4));
     s += Math.round((long + 14 + 50 * hash(k, 6)) / step);
   }
   // Damage is rare and never two kinds in one place: a cut-out filled again, a crack that branches, a stain
@@ -193,7 +203,7 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
       along(s, 1, middle, middle, wide, REPAIR[0], 0.006);
       for (let m = 1; m < long - 1; m += 3) along(s + m / step, 3, middle, middle, wide, REPAIR[1], 0.006);
       along(s + (long - 1) / step, 1, middle, middle, wide, REPAIR[2], 0.006);
-    } else if (kind < 0.68) along(s, long = 5.5 + 3 * hash(k, 29), side * h * (0.40 + 0.30 * hash(k, 30)), null, 1.4, CRACK, 0.006);
+    } else if (kind < 0.68) along(s, long = 5.5 + 3 * hash(k, 29), side * h * (0.40 + 0.30 * hash(k, 30)), null, 1.4, CRACK, 0.006, 0.6);
     else if (kind < 0.80) strips.push({ s: wrap(s), from: s, across: true, wide: 0.62, uv: CROSS, lift: 0.007 });
     else along(s, long = 0.9, (hash(k, 32) - 0.5) * h * 1.3, null, 0.9, SPILL, 0.006);
     s += Math.round((long + (city ? 46 : 105) * (0.5 + hash(k, 25))) / step);
