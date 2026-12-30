@@ -445,6 +445,68 @@ describe("digital brake on a circuit with the car of track version 3", () => {
     expect(car.metres).toBeGreaterThan(best.metres);
   });
 
+  // The tyre of track version 3 (bit 3) beside the car: the pedal reference
+  // knows how wet the session is as a share. The second check of package 3
+  // found a damp road (0.15) stopping longer than a soaked one, because any
+  // water was taken for standing water.
+  describe("with the tyre of track version 3", () => {
+    const tyre3 = new Uint8Array(v3);
+    new DataView(tyre3.buffer).setUint32(v2.length + 12, 13, true); // live controls, the car, the tyre
+    async function wetStop(wetness, from) {
+      const sim = await Sim.instantiate(module);
+      sim.loadTrack(tyre3, wetness);
+      const input = new Input();
+      input.attachSim(sim);
+      input.setLevel("pro");
+      input.setLevel("pro", { device: "keyboard" });
+      let s = sim.state();
+      for (let i = 0; i < 16000 && s.speed * 3.6 < from; i++) {
+        input.keys = new Set(["KeyW"]);
+        const q = quantize(input.sample(1 / HZ, s));
+        sim.step(q.steer, q.throttle, q.brake, q.flags);
+        s = sim.state();
+      }
+      let metres = 0, locked = 0, ticks = 0;
+      for (; ticks < 6000 && s.speed * 3.6 > 20; ticks++) {
+        input.keys = new Set(["KeyS"]);
+        const q = quantize(input.sample(1 / HZ, s));
+        sim.step(q.steer, q.throttle, q.brake, q.flags);
+        s = sim.state();
+        metres += s.speed / HZ;
+        locked += Math.min(...s.wheels.map(w => w.slipRatio)) < -.2;
+      }
+      return { metres, locked: locked / ticks, wetness: sim.wetness };
+    }
+
+    it("blends the surface from dry to soaked with the wetness of the session", () => {
+      const at = (share, wet = share > 0) => brakeReference(30, wet, 0, { ...loads(3500, 3500), features: () => 13, wetness: share });
+      const soaked = .73 - .12 * 900 / 3025;
+      expect(at(0)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * 3500 / 2250), 8);
+      expect(at(1)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * soaked * 3500 / 2250), 8);
+      expect(at(.15)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * (1 + .33 * .85) * (1 - .15 * (1 - soaked)) * 3500 / 2250), 8);
+      // Steadily less pedal as the road gets wetter, and never a step.
+      let last = at(0);
+      for (let k = 1; k <= 20; k++) {
+        const now = at(k / 20);
+        expect(now).toBeLessThan(last);
+        expect(last - now).toBeLessThan(.05);
+        last = now;
+      }
+      // A source that does not say how wet it is: wet means soaked, as before.
+      expect(brakeReference(30, true, 0, { ...loads(3500, 3500), features: () => 13 })).toBe(at(1));
+      // Without the tyre bit nothing changes, whatever the share.
+      expect(brakeReference(30, true, 0, { ...loads(3500, 3500), wetness: .15 })).toBe(brakeReference(30, true, 0, loads(3500, 3500)));
+    });
+
+    it("stops a damp road shorter than a soaked one, with no wheel locked", async () => {
+      const dry = await wetStop(false, 100), damp = await wetStop(.15, 100), soaked = await wetStop(true, 100);
+      expect([dry.wetness, damp.wetness, soaked.wetness]).toEqual([0, .15, 1]);
+      expect(dry.locked + damp.locked + soaked.locked).toBe(0);
+      expect(damp.metres).toBeGreaterThan(dry.metres);
+      expect(damp.metres).toBeLessThan(dry.metres + .45 * (soaked.metres - dry.metres));
+    });
+  });
+
   it("scales the queued key brake to the mapped front torque", () => {
     const state = { tick: 0, speed: 40 };
     const plain = new QueuedKeyBrake(), mapped = new QueuedKeyBrake();

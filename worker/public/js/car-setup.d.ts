@@ -11,6 +11,7 @@ export const LIMITS: Readonly<CarSetup>;
 export const FIELDS3: readonly (keyof CarSetup3)[];
 export const STOCK3: Readonly<CarSetup3>;
 export const LIMITS3: Readonly<CarSetup3>;
+export const LOWEST3: Readonly<Partial<CarSetup3>>;
 export function isSetup3(value: unknown): value is CarSetup3;
 export function validSetup3(value: unknown): value is CarSetup3;
 export function readSetup3(view: DataView, offset: number): CarSetup3;

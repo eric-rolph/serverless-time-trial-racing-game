@@ -43,7 +43,7 @@ describe("LAPLOG 3", () => {
     writeSetup3(view, 0, setup);
     expect(readSetup3(view, 0)).toEqual(setup);
     expect(validSetup3({ wing: 0, bias: 0, gearing: 0 })).toBe(false);
-    for (const bad of [{ deploy: 3 }, { migration: -4 }, { pressureFront: 7 }, { pressureRear: -7 }, { bias: 5 }, { diffMid: 1.5 }]) {
+    for (const bad of [{ deploy: 3 }, { migration: -4 }, { pressureFront: 9 }, { pressureRear: -1 }, { bias: 5 }, { diffMid: 1.5 }]) {
       expect(() => writeSetup3(view, 0, { ...setup, ...bad })).toThrow();
     }
     view.setUint8(11, 1);

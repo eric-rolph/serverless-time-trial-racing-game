@@ -179,6 +179,7 @@ export class Sim {
     if (this.e.sim_load_track(this._trackPtr, trackBytes.length) !== 0) throw new Error("track load failed");
     if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
     this.wet = wet;
+    this.wetness = Math.max(0, Math.min(1, Number(wet) || 0)); // the share the kernel was told
     this.e.sim_set_wetness?.(Number(wet));
     this.e.sim_reset();
   }
@@ -209,6 +210,14 @@ export class Sim {
    *  3 tread bulk, 4 carcass, 5 gas and rim, in deg C; pressure in bar (gauge). Outputs only. */
   tireLayer(wheel, layer) { return this.e.sim_tire_layer?.(wheel, layer) ?? 0; }
   tirePressure(wheel) { return this.e.sim_tire_pressure?.(wheel) ?? 0; }
+  /** The pressure a tyre was set to at 70 deg C (bar): the circuit's minimum plus the steps of the setup. */
+  tireSetPressure(wheel) { return this.e.sim_tire_set_pressure?.(wheel) ?? 0; }
+  /** Which of the five dry compounds C1 (hardest) to C5 a slot (0 soft, 1 medium, 2 hard) is on this circuit:
+   *  1..5, 0 without the tyre of track version 3. */
+  compoundName(slot) { return this.e.sim_compound_name?.(slot >>> 0) ?? 0; }
+  /** A puncture: the tyre loses `rate` of its air per second from now on (0.005 is a slow one, 0 stops it).
+   *  A pit stop and a reset fit tight tyres. Not part of a lap log: never in a ranked lap. */
+  tireLeak(wheel, rate) { return !!this.e.sim_tire_leak?.(wheel >>> 0, rate); }
   /** Where a live control stands now (CONTROL in car-setup.js), in steps from stock. */
   control(which) { return this.e.sim_control?.(which) ?? 0; }
 

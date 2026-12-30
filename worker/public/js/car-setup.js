@@ -25,20 +25,23 @@ export function readSetup(view, offset) {
 
 // LAPLOG 3 (CONTRACTS section 3): twelve signed bytes before the hash. The first
 // three are the setup above. Then the two tyre pressures, in steps of 0.05 bar
-// from nominal (the kernel refuses them off stock on a track without its tyre),
+// above the circuit's minimum starting pressure, which is the lowest a car may
+// run, as in the sport (the kernel refuses them off stock on a track without its tyre),
 // and the six settings the driver can also change
 // from the wheel while driving. One reserved zero.
 export const FIELDS3 = Object.freeze(["wing", "bias", "gearing", "pressureFront", "pressureRear",
   "migration", "diffEntry", "diffMid", "diffExit", "recovery", "deploy"]);
-export const LIMITS3 = Object.freeze({ wing: 3, bias: 4, gearing: 3, pressureFront: 6, pressureRear: 6,
+export const LIMITS3 = Object.freeze({ wing: 3, bias: 4, gearing: 3, pressureFront: 8, pressureRear: 8,
   migration: 3, diffEntry: 3, diffMid: 3, diffExit: 3, recovery: 3, deploy: 2 });
+/** Fields that do not go below stock: a pressure below the minimum is against the rules. */
+export const LOWEST3 = Object.freeze({ pressureFront: 0, pressureRear: 0 });
 export const STOCK3 = Object.freeze(Object.fromEntries(FIELDS3.map(k => [k, 0])));
 
 /** A setup of LAPLOG 3 has the fields of the wheel; one of LAPLOG 2 has not. */
 export const isSetup3 = value => !!value && typeof value === "object" && "migration" in value;
 
 export function validSetup3(value) {
-  return isSetup3(value) && FIELDS3.every(k => Number.isInteger(value[k]) && Math.abs(value[k]) <= LIMITS3[k]);
+  return isSetup3(value) && FIELDS3.every(k => Number.isInteger(value[k]) && value[k] <= LIMITS3[k] && value[k] >= (LOWEST3[k] ?? -LIMITS3[k]));
 }
 
 export function writeSetup3(view, offset, setup) {
