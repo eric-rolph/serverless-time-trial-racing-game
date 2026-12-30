@@ -134,8 +134,8 @@ class Grain {
       src.connect(filter).connect(gain).connect(this.pan);
       return {hz: filter.frequency, level: gain.gain, q: filter.Q};
     });
-    src.start(0, offset % (buffer.duration || 1));
     this.source = src;
+    this.started = false;
     this.sourceOffset = offset;
   }
   ridges(ctx, hz, depth, t) {
@@ -161,6 +161,10 @@ class Grain {
   }
   play(x, t, gain) {
     if (!x.level || !gain) return this.quiet(t);
+    if (!this.started) {
+      this.source.start(0, this.sourceOffset % (this.source.buffer.duration || 1));
+      this.started = true;
+    }
     this.live = true;
     target(this.pan.pan, x.pan, t);
     const low = this.bands[0], high = this.bands[1];
@@ -171,7 +175,8 @@ class Grain {
   }
   release(t) {
     this.quiet(t);
-    this.source.stop(t+.06);
+    if (this.started) this.source.stop(t+.06);
+    else { this.pan.disconnect(); this.source.disconnect(); }
     this.ridge?.src.stop(t+.06);
   }
   clearTaps() {
@@ -203,13 +208,23 @@ export class Detail {
     this.field = new Field(audio);
     // Start optional downloads between pictures. Grip synthesis stays
     // immediate while the browser makes room for background network work.
-    if (audio.surfaces && !audio.surfaces.options && globalThis.scheduler?.postTask) {
+    if (globalThis.scheduler?.postTask) {
       const ctx = audio.ctx;
-      audio.surfaces.options = {get:(url,init)=>scheduler.postTask(async()=>{
+      const get = (url,init)=>scheduler.postTask(async()=>{
         const res = await fetch(url,init);
-        if (res.ok && !init.signal?.aborted && audio.ctx === ctx) this.prepareRoad(url);
+        if (res.ok && !init.signal?.aborted && audio.ctx === ctx && url.includes("/surfaces/"))
+          this.prepareRoad(url);
         return res;
-      },{priority:"background",signal:init.signal})};
+      },{priority:"background",signal:init.signal});
+      for (const recordings of [audio.surfaces,audio.contacts])
+        if (recordings && !recordings.options) recordings.options = {get};
+      // The first wet bend can bring in four tyres and five weather
+      // layers in one picture. Build at most one idle graph per task.
+      if (ctx?.createBufferSource && !ctx.startRendering && !globalThis.navigator?.connection?.saveData) {
+        for (let i=0; i<9; i++) scheduler.postTask(()=>{
+          if (audio.ctx === ctx) this.prepareGrain(i);
+        },{priority:"background"}).catch(()=>{});
+      }
     }
     this.controls = new Cockpit(audio, this.field);
     this.motion = new Motion(audio);
@@ -218,6 +233,12 @@ export class Detail {
     this.wheels = Array.from({length:4}, (_, c) => ({
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
     }));
+  }
+  prepareGrain(i) {
+    const {ctx,channels,tyreTrim,quality,noiseBuf} = this.a;
+    if (!noiseBuf || !channels?.road || !tyreTrim || quality >= 2 || ctx.state === "closed") return;
+    if (i < 4) this.wheels[i].tyre ??= new Grain(ctx,tyreTrim,noiseBuf,.47 + i*1.13);
+    else this.sky.layers[i-4] ??= new Grain(ctx,channels.road,noiseBuf,.25 + (i-4)*.72);
   }
   // Decode completion can make four loops playable on the same tick.
   // Wire the optional gain, filters and pan before the decoder runs.

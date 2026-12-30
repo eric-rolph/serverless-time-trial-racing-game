@@ -314,3 +314,46 @@ it("prepares unstarted road voices once, binds the real clip on contact and hand
   d.prepareRoad("/surfaces/gravel.mp3");
   expect(sources).toHaveLength(9);
 });
+
+it("keeps the spare weather and tread beds silent until first use, including quality changes",()=>{
+  const {a,d,sources}=tapRig();
+  a.tyreTrim={};
+  for (let i=0;i<9;i++) { d.prepareGrain(i); d.prepareGrain(i); }
+  expect(sources).toHaveLength(9);
+  for(const s of sources) { s.stop=vi.fn(); s.start=vi.fn(); }
+  expect(d.wheels.every(w=>!w.tyre.started)).toBe(true);
+  expect(d.sky.layers.every(x=>!x.started)).toBe(true);
+  d.clear();
+  d.sky.layer(1,300,1700,.1,0,1);
+  d.sky.layer(1,340,1900,.2,0,2);
+  expect(sources[5].start).toHaveBeenCalledTimes(1);
+  d.wheels[2].tyre.release(2);
+  expect(sources[2].stop).not.toHaveBeenCalled();
+  a.quality=2;
+  d.sky.layer(1,340,1900,.2,0,3);
+  d.prepareGrain(5);
+  expect(sources[5].stop).toHaveBeenCalledTimes(1);
+  expect(sources).toHaveLength(9);
+});
+
+it("delays only the optional contact request and preserves the bank cancellation signal",async()=>{
+  const pending=[], fetch=vi.fn(async()=>({ok:true}));
+  vi.stubGlobal("fetch",fetch);
+  vi.stubGlobal("scheduler",{postTask:(fn,options)=>{
+    pending.push({fn,options});
+    return Promise.resolve();
+  }});
+  try {
+    const custom = {get:vi.fn()};
+    const a={ctx:{currentTime:0},contacts:{},surfaces:{options:custom}};
+    new Detail(a);
+    const signal=new AbortController().signal;
+    const url="/contacts/strike.mp3";
+    a.contacts.options.get(url,{signal});
+    expect(a.surfaces.options).toBe(custom);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pending[0].options).toEqual({priority:"background",signal});
+    await pending[0].fn();
+    expect(fetch).toHaveBeenCalledWith(url,{signal});
+  } finally { vi.unstubAllGlobals(); }
+});

@@ -454,8 +454,9 @@ function hold(param, t, lo = -1e6, hi = 1e6) {
 }
 /** Glides to `value`. A change under half a percent (`tol`) of the last goal is not worth a message to the audio thread. */
 function target(param, value, now, time = 0.035, tol = 0.005) {
-  if (param._about?.at === value && Number.isFinite(value)) return;
-  const v = clampParam(param, value), c = param._about;
+  const c = about(param);
+  if (c.at === value) return;
+  const v = clamp(finite(value,c.base), c.lo, c.hi);
   if (v === c.at || (v !== 0 && Math.abs(v - c.at) <= Math.max(tol * Math.abs(c.at), tol < 0.004 ? 0 : c.fine))) return;
   c.at = v;
   param.setTargetAtTime(v, Math.max(0, finite(now, 0)), Math.max(0.001, finite(time, 0.035)));
@@ -476,7 +477,7 @@ function parameter(params,name) {
 
 function setParam(params, name, value, now, time = 0.02, tol = 0.005) {
   const p = parameter(params,name);
-  if (p && p._about?.at !== value) target(p, value, now, time, tol);
+  if (p) target(p, value, now, time, tol);
 }
 
 /**
@@ -1075,7 +1076,7 @@ export class EngineAudio {
     const vehicle = gain(ctx, 1);
     this.distanceGain = vehicle.gain;
     this.distanceFilter = filter(ctx, "lowpass", nyquistCap(ctx), 0.68);
-    this._eqCamera = null;
+    this._eqCamera = undefined;
     this.cameraBodyEq = filter(ctx, "peaking", 170, 0.85);
     this.cameraBodyEq.gain.value = 0;
     this.cameraAirShelf = filter(ctx, "highshelf", 3400, 0.707);
@@ -1375,7 +1376,6 @@ export class EngineAudio {
     this.gearShaftFreq = gearShaftLfo.frequency;
     this.gearPinionPitch = gearPinion.frequency;
     this.gearBodyFreq = gearBody.frequency;
-    this.gearBodyQ = gearBody.Q;
     this.gearLevel = gearLevel.gain;
 
     yield;
@@ -5068,6 +5068,23 @@ export class EngineAudio {
     // their distance, pan and air absorption throughout the pass.
     if (tv || camera !== this._eqCamera) {
       this._eqCamera = camera;
+      const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
+      if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
+      if (this.auxLevel) {
+        const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
+        const camAuxLp = cockpit ? 8200 : tcam ? 9800 : bumper ? 9200 : tv ? (9800 * clamp(pitch, 0.78, 1.26)) : 9600;
+        if (this.auxPeakFreq) target(this.auxPeakFreq, clampHz(3500 * pitch, 1400, 5800, nyq), t, 0.04);
+        if (this.auxPeakGain) target(this.auxPeakGain, clamp(camAuxPeak, -6, 6), t, 0.04);
+        if (this.auxCutoff) target(this.auxCutoff, clampHz(camAuxLp, 1800, 11000, nyq), t, 0.04);
+      }
+      // Match perceived level after the camera filters. Keep this on the dry
+      // vehicle and rival path, even when convolution isn't available. Leave
+      // impact headroom, intercom, menu and stand levels independent.
+      target(this.ownDirect.gain, cockpit ? 1.78 : tcam ? 1.82 : bumper ? 1.85 : tv ? 1 : 1.55, t, 0.06);
+      if (this.brakeBus) {
+        const camBrakeBusGain = cockpit ? 1.12 : tcam ? 1.14 : bumper ? 1.60 : tv ? 1.04 : 0.98;
+        target(this.brakeBus.gain, camBrakeBusGain, t, 0.04);
+      }
       if (this.distanceFilter) {
         const airAbsHz = tv ? clampHz(1.4 * airCutoff(distance), 1150, 17500, nyq) : nyq;
         target(this.distanceFilter.frequency, airAbsHz, t, 0.04);
@@ -5155,7 +5172,6 @@ export class EngineAudio {
     const camPipeMul = (cockpit ? .67 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
     const camIndBase = cockpit ? .69 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
-    const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
     const idleBoost = 1 - fade(rpm, 1020, 1720);
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
@@ -5172,18 +5188,12 @@ export class EngineAudio {
     const pull = loop ? 1 + 0.9 * load : 1;
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
-    if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
     if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
     target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
-      const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
-      const camAuxLp = cockpit ? 8200 : tcam ? 9800 : bumper ? 9200 : tv ? (9800 * clamp(pitch, 0.78, 1.26)) : 9600;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
-      if (this.auxPeakFreq) target(this.auxPeakFreq, clampHz(3500 * pitch, 1400, 5800, nyq), t, 0.04);
-      if (this.auxPeakGain) target(this.auxPeakGain, clamp(camAuxPeak, -6, 6), t, 0.04);
-      if (this.auxCutoff) target(this.auxCutoff, clampHz(camAuxLp, 1800, 11000, nyq), t, 0.04);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
     // (live Combustion AudioWorklet owns cylinder-by-cylinder rev-limiter & pit-limiter cuts with zero double-chop).
@@ -5260,10 +5270,6 @@ export class EngineAudio {
       target(this.spaces.cockGain, cockSend, t, 0.06);
       target(this.spaces.trackGain, trackSend, t, 0.06);
     }
-    // Match perceived level after the camera filters. Keep this on the dry
-    // vehicle and rival path, even when convolution isn't available. Leave
-    // impact headroom, intercom, menu and stand levels independent.
-    target(this.ownDirect.gain, cockpit ? 1.78 : tcam ? 1.82 : bumper ? 1.85 : tv ? 1 : 1.55, t, 0.06);
     if (this.circuitAir) {
       // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
       const calm = 1 - fade(speed, 6, 26);
@@ -5288,7 +5294,6 @@ export class EngineAudio {
     if (this.gearBodyFreq) {
       const caseBase = GEAR_CASE_HZ[gIdx] ?? 1340;
       target(this.gearBodyFreq, clampHz(caseBase + 90 * load - 110 * overrun, 880, 2100, nyq), t, 0.035);
-      target(this.gearBodyQ, 1.32, t, 0.04);
     }
     if (this.gearCaseFreq) {
       // In the cockpit the upper gears sit directly under this resonance.
@@ -5563,8 +5568,6 @@ export class EngineAudio {
     if (this.brakeBus) {
       if (line > 0.005 || !this.brakeWorklet) this.brakeBranch.wake(t, 8); // the discs tick for a while as they cool
       else if (rearLockVal > 0) this.brakeBranch.wake(t, .5);
-      const camBrakeBusGain = cockpit ? 1.12 : tcam ? 1.14 : bumper ? 1.60 : tv ? 1.04 : 0.98;
-      target(this.brakeBus.gain, camBrakeBusGain, t, 0.04);
     }
     const frontRoll = 0.5 * (cornerRolls[0] + cornerRolls[1]);
     const brakeSurface = (offTrack ? 0.25 : 1) * frontRoll;
