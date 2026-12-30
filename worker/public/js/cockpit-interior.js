@@ -940,7 +940,7 @@ function answersDark(mat, dark) {
     before.call(this, shader, renderer);
     shader.uniforms.uTubDark = dark;
     shader.fragmentShader = ("uniform float uTubDark;\n" + shader.fragmentShader)
-      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\ntotalEmissiveRadiance += ${nightGlow("0.8")};`);
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>\ntotalEmissiveRadiance += ${nightGlow("1.0")};`);
   };
   mat.needsUpdate = true;
 }
