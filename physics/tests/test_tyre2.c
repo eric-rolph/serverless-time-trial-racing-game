@@ -398,6 +398,39 @@ static void compounds( void )
 							  kComp[c].life < kComp[c - 1].life && kComp[c].blister < kComp[c - 1].blister && kComp[c].flex > kComp[c - 1].flex );
 	}
 	CHECK( table, "each softer compound: more grip, a cooler window, a shorter life, an earlier blister, more flexing heat" );
+	// The table can be right and a column not wired: flexing heat, bristle
+	// stiffness and the temperature from which the hot tread sheds rubber
+	// must reach the tyre as compounds.inc has them.
+	float flexed[5], answer[5], shed[5];
+	for ( uint32_t c = 0; c < TYRE2_COMPOUNDS; ++c )
+	{
+		Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
+		v->t2_trio[SIM_COMPOUND_MEDIUM] = (uint8_t)c;
+		all_at( v, 0.5f * ( kComp[c].lo + kComp[c].hi ) );
+		const Tyre2Patch* p = patch_at( v, 1, P0F, 150.0f, 3500.0f );
+		flexed[c] = p->flex;
+		answer[c] = side( p, 3500.0f, 0.25f, 0.0f, NULL );
+		// A tread at 108 deg C on a road at 108 deg C, two seconds at 150 km/h
+		// with nothing sliding and nothing flexing: what cools it is the air,
+		// alike for all, and the rubber it sheds from 27 K below its limit.
+		all_at( v, 108.0f );
+		v->t2[1].gas = 108.0f;
+		run( v, 1, 2.0f, 0.0f, 0.0f, 150.0f, 108.0f );
+		shed[c] = v->t2[1].zone[1];
+	}
+	printf( "   flexing heat C1 to C5: %.3f %.3f %.3f %.3f %.3f; side force at 0.25 deg against C3: %.4f %.4f %.4f %.4f; the middle zone from 108 C after 2 s: %.2f %.2f %.2f %.2f %.2f C\n",
+			flexed[0], flexed[1], flexed[2], flexed[3], flexed[4], answer[0] / answer[2], answer[1] / answer[2], answer[3] / answer[2], answer[4] / answer[2], shed[0], shed[1],
+			shed[2], shed[3], shed[4] );
+	int flex_ok = 1, stiff_ok = 1, shed_ok = 1;
+	for ( uint32_t c = 0; c < TYRE2_COMPOUNDS; ++c )
+	{
+		flex_ok &= fabsf( flexed[c] - kComp[c].flex ) < 0.001f;
+		stiff_ok &= fabsf( answer[c] / answer[2] - kComp[c].stiff / kComp[2].stiff ) < 0.008f;
+		shed_ok &= c == 0u || shed[c] < shed[c - 1] - 0.05f || ( 108.0f < kComp[c - 1].blister - 27.0f && shed[c] < shed[c - 1] + 0.001f );
+	}
+	CHECK( flex_ok && flexed[0] < flexed[4] - 0.15f, "the tyre flexes with its compound's own heat: C1 %.2f, C5 %.2f", flexed[0], flexed[4] );
+	CHECK( stiff_ok && answer[0] > 1.08f * answer[4], "and answers with its own bristle stiffness: C1 %.1f %% firmer than C5 at a quarter of a degree", 100.0f * ( answer[0] / answer[4] - 1.0f ) );
+	CHECK( shed_ok && shed[4] < shed[0] - 0.3f, "and sheds hot rubber from its own temperature: at 108 C C5 cools %.2f K more than C1 in two seconds", shed[0] - shed[4] );
 	// One lap at Monza 2026 (87 s): C4 0.2 to 0.3 s quicker than C3, C5 0.5 to
 	// 0.6 s quicker than C4, at 0.3 s per per cent of grip: 0.7 to 1.0 % and
 	// 1.7 to 2.0 %. The two harder steps are taken as 0.8 % [E].
@@ -498,6 +531,13 @@ static void kernel( void )
 	printf( "   a leak of 1 %% a second, ten seconds standing: %.3f bar lost of %.3f, the other front tyre at %.3f\n", lost, before, sim_tire_pressure( 0 ) );
 	CHECK( lost > 0.24f && lost < 0.32f && fabsf( sim_tire_pressure( 0 ) - before ) < 0.03f && tight != leaking, "a tenth of the air is a tenth of the absolute pressure" );
 	CHECK( sim_tire_leak( 4, 0.01f ) == 0 && sim_tire_leak( 1, -1.0f ) == 0, "no such wheel, no such rate" );
+	// No leak is faster than half the air a second: a rate of five a second
+	// is taken as that, and after a second half of the absolute pressure is left.
+	sim_reset();
+	CHECK( sim_tire_leak( 1, 5.0f ) == 1, "a burst is taken" );
+	for ( int t = 0; t < 400; ++t ) sim_step( 0, 0, 65535, 0u );
+	printf( "   a rate of five a second, one second standing: %.3f bar left of %.3f\n", sim_tire_pressure( 1 ), before );
+	CHECK( sim_tire_pressure( 1 ) > 0.25f && sim_tire_pressure( 1 ) < 0.45f, "the fastest leak is half the air a second: %.3f bar after one second (0.35)", sim_tire_pressure( 1 ) );
 	sim_reset();
 	for ( int t = 0; t < 400; ++t ) sim_step( 0, 0, 65535, 0u );
 	CHECK( fabsf( sim_tire_pressure( 1 ) - before ) < 0.01f, "a reset fits tight tyres: %.3f bar", sim_tire_pressure( 1 ) );

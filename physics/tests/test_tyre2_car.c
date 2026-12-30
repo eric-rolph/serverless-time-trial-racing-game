@@ -9,7 +9,8 @@
 // sixteen of them out one at a time, and its second check eight more; the
 // list of all faults tried, with the check that catches each, is at the end
 // of this file. Package 3b added sections 5 to 7: the
-// brakes that grew with the tyre, the standing car's hold, a puncture.
+// brakes that grew with the tyre, the standing car's hold, a puncture; its
+// repair added section 8, a flat rear tyre.
 //
 //   test_tyre2_car [section]
 
@@ -767,6 +768,256 @@ static void puncture( void )
 	CHECK( fabsf( sim_tire_pressure( 1 ) - sim_tire_pressure( 0 ) ) < 0.01f && sim_tire_pressure( 1 ) > 1.65f, "a pit stop fits a tight tyre: %.2f bar five seconds later", sim_tire_pressure( 1 ) );
 }
 
+// ---------------------------------------------------------------------------
+// 8. A flat rear tyre (the repair of package 3b)
+// ---------------------------------------------------------------------------
+
+// Half a minute at a held speed, the rear right tyre (wheel 2) losing its
+// air on the way when `flat` is set, then the car as it stands on the pad.
+static void rear_ready( float kmh, int flat )
+{
+	start( 0, 0 );
+	pad_reach( kmh, 0u, 60.0f );
+	g_foot = 0.3f;
+	g_yaw = 0.0f;
+	for ( int t = 0; t < 800; ++t )
+	{
+		keep_straight( kmh );
+	}
+	if ( flat )
+	{
+		sim_tire_leak( 2, 0.035f );
+	}
+	for ( int t = 0; t < 8000; ++t )
+	{
+		keep_straight( kmh );
+	}
+	sim_tire_leak( 2, 0.0f );
+}
+
+// The direction the car travels in (rad), and the turn from `before` to it.
+static float course( void )
+{
+	const SimStateV1* s = sim_state();
+	return atan2f( s->lin_vel[2], s->lin_vel[0] );
+}
+
+static float turned_since( float before )
+{
+	float d = course() - before;
+	return d > 3.14159f ? d - 6.28319f : ( d < -3.14159f ? d + 6.28319f : d );
+}
+
+// The lock wound on over twenty seconds at a held speed: the best half
+// second of sideways acceleration (g) before the rear tyres pass 15 degrees
+// of slip, by the turn of the car's path, not of its nose: a car that comes
+// round turns its nose faster than its path. `spun`: the share of the lock
+// at which it came round, 0 if it never did.
+static float wound( float kmh, int dir, float* spun )
+{
+	const SimStateV1* s = sim_state();
+	float best = 0.0f, from = course(), sum = 0.0f;
+	int n = 0;
+	*spun = 0.0f;
+	for ( int t = 0; t < 400 * 20; ++t )
+	{
+		float lock = (float)t / ( 400.0f * 26.0f );
+		hold( kmh, (int32_t)( lock * 32767.0f ) * g_left * dir );
+		sum += turned_since( from );
+		from = course();
+		if ( *spun == 0.0f && 57.3f * fabsf( 0.5f * ( s->wheels[2].slip_angle + s->wheels[3].slip_angle ) ) > 15.0f )
+		{
+			*spun = lock;
+		}
+		if ( ++n == 200 )
+		{
+			float g = fabsf( sum ) / 0.5f * s->speed / G;
+			if ( *spun == 0.0f && fabsf( kmh - pad_kmh() ) < 6.0f && g > best )
+			{
+				best = g;
+			}
+			sum = 0.0f;
+			n = 0;
+		}
+	}
+	return best;
+}
+
+// A lock held at a held speed for six seconds, then the mean of a second:
+// sideways acceleration (g, by the turn of the path), what each rear tyre
+// drives with (N) and what the two front tyres carry (N).
+static float steady( float kmh, int dir, float lock, float* inner, float* outer, float* front )
+{
+	const SimStateV1* s = sim_state();
+	int32_t steer = (int32_t)( lock * 32767.0f ) * g_left * dir;
+	for ( int t = 0; t < 2400; ++t )
+	{
+		hold( kmh, (int32_t)( ( t < 1600 ? (float)t / 1600.0f : 1.0f ) * (float)steer ) );
+	}
+	double in = 0.0, out = 0.0, load = 0.0, turn = 0.0, speed = 0.0;
+	float from = course();
+	for ( int t = 0; t < 400; ++t )
+	{
+		hold( kmh, steer );
+		turn += turned_since( from );
+		from = course();
+		speed += s->speed;
+		// A left turn (dir +1) has the right wheels outside: wheel 2 is the rear right.
+		in += sim_tire_fx( dir > 0 ? 3u : 2u );
+		out += sim_tire_fx( dir > 0 ? 2u : 3u );
+		load += sim_tire_load( 0u ) + sim_tire_load( 1u );
+	}
+	*inner = (float)( in / 400.0 );
+	*outer = (float)( out / 400.0 );
+	*front = (float)( load / 400.0 );
+	return (float)( fabs( turn ) * ( speed / 400.0 ) / G );
+}
+
+// The same lock held, then the foot off for half a second and the mean of
+// the next quarter second: sideways acceleration (g) of the coasting car.
+static float coasting( float kmh, int dir, float lock )
+{
+	const SimStateV1* s = sim_state();
+	int32_t steer = (int32_t)( lock * 32767.0f ) * g_left * dir;
+	for ( int t = 0; t < 2400; ++t )
+	{
+		hold( kmh, (int32_t)( ( t < 1600 ? (float)t / 1600.0f : 1.0f ) * (float)steer ) );
+	}
+	for ( int t = 0; t < 200; ++t )
+	{
+		pad_step( steer, 0u, 0u, 0u, 1 );
+	}
+	double turn = 0.0, speed = 0.0;
+	float from = course();
+	for ( int t = 0; t < 100; ++t )
+	{
+		pad_step( steer, 0u, 0u, 0u, 1 );
+		turn += turned_since( from );
+		from = course();
+		speed += s->speed;
+	}
+	return (float)( fabs( turn ) * 4.0 * ( speed / 100.0 ) / G );
+}
+
+static void rear_puncture( void )
+{
+	printf( "8. a flat rear tyre\n" );
+	CHECK( pad_load( TYRE, 3 ) == 0, "pad with the tyre" );
+	start( 0, 0 );
+	pad_reach( 60.0f, 0u, 30.0f );
+	for ( int t = 0; t < 200; ++t )
+	{
+		pad_step( 3000, 20000u, 0, 0u, 1 );
+	}
+	g_left = sim_state()->ang_vel[1] > 0.0f ? 1 : -1;
+
+	// The lock wound on at 80 and 120 km/h, both ways: [0] to the left, which
+	// leans on the rear right tyre, [1] to the right, which takes load off it.
+	float best[2][2][2], spun[2][2][2], bar = 0.0f;
+	for ( int v = 0; v < 2; ++v )
+	{
+		float kmh = v ? 120.0f : 80.0f;
+		for ( int flat = 0; flat < 2; ++flat )
+		{
+			for ( int k = 0; k < 2; ++k )
+			{
+				rear_ready( kmh, flat );
+				bar = sim_tire_pressure( 2 );
+				best[v][flat][k] = wound( kmh, k ? -1 : 1, &spun[v][flat][k] );
+			}
+		}
+		printf( "   cornering at %.0f km/h under power: %.2f g to the left and %.2f g to the right on four sound tyres, %.2f and %.2f g with the rear right at %.2f bar",
+				kmh, best[v][0][0], best[v][0][1], best[v][1][0], best[v][1][1], bar );
+		printf( spun[v][1][0] > 0.0f ? "; to the left it comes round at %.2f of the lock\n" : "\n", spun[v][1][0] );
+	}
+	CHECK( bar < 0.05f, "the rear right tyre is flat: %.2f bar", bar );
+	CHECK( fabsf( best[1][0][0] / best[1][0][1] - 1.0f ) < 0.03f && fabsf( best[0][0][0] / best[0][0][1] - 1.0f ) < 0.03f, "sound tyres turn alike both ways" );
+	for ( int v = 0; v < 2; ++v )
+	{
+		CHECK( best[v][1][0] < 0.92f * best[v][0][0] && best[v][1][0] > 0.60f * best[v][0][0],
+			   "at %d km/h the turn that leans on the flat rear tyre loses grip and can still be driven: %.0f %% left", v ? 120 : 80, 100.0f * best[v][1][0] / best[v][0][0] );
+		// The turn that takes the load off the flat tyre is quicker than on
+		// four sound tyres while the car is driven, by 8 to 10 %. No tyre
+		// grips more: the sound car drives through its inner rear wheel,
+		// which pushes the nose out of the turn, and a flat inner tyre cannot
+		// carry the drive, so the outer wheel does and pulls the nose in. The
+		// front tyres limit this car and the rear ones have room. Known and
+		// left to the balance work (docs/DRIVING-NEXT.md, open question 51);
+		// the limit keeps it from growing.
+		CHECK( best[v][1][1] > 0.95f * best[v][0][1] && best[v][1][1] < 1.12f * best[v][0][1],
+			   "at %d km/h the other way the car is no more than 12 %% quicker than on sound tyres (known, question 51): %+.1f %%", v ? 120 : 80,
+			   100.0f * ( best[v][1][1] / best[v][0][1] - 1.0f ) );
+	}
+	CHECK( spun[0][0][0] == 0.0f && spun[0][0][1] == 0.0f, "on sound tyres the car does not come round at 80 km/h with three quarters of the lock" );
+	float g_power[2], in[2], out[2], front[2];
+	for ( int flat = 0; flat < 2; ++flat )
+	{
+		rear_ready( 120.0f, flat );
+		g_power[flat] = steady( 120.0f, -1, 0.18f, &in[flat], &out[flat], &front[flat] );
+	}
+	printf( "   the right turn at 0.18 of the lock: sound %.2f g, the inner rear wheel drives with %.0f N and the outer with %.0f N, front tyres carry %.0f N; "
+			"flat %.2f g, %.0f and %.0f N, %.0f N\n",
+			g_power[0], in[0], out[0], front[0], g_power[1], in[1], out[1], front[1] );
+	CHECK( in[0] > out[0] + 500.0f && out[1] > in[1], "the cause: the sound car drives through its inner rear wheel, the flat inner tyre leaves the drive to the outer one" );
+	CHECK( fabsf( front[1] / front[0] - 1.0f ) < 0.03f, "and not the load on the front tyres, which is the same: %.0f and %.0f N", front[0], front[1] );
+	float coast[2] = { 0.0f, 0.0f };
+	for ( int flat = 0; flat < 2; ++flat )
+	{
+		for ( int k = 0; k < 2; ++k )
+		{
+			rear_ready( 120.0f, flat );
+			coast[flat] = fmaxf( coast[flat], coasting( 120.0f, -1, k ? 0.23f : 0.18f ) );
+		}
+	}
+	printf( "   the same turn half a second after the foot came off (the better of 0.18 and 0.23 of the lock): %.2f g sound, %.2f g flat\n", coast[0], coast[1] );
+	CHECK( coast[1] < 1.06f * coast[0], "coasting, where no wheel is driven, the flat tyre makes the car hardly quicker: %+.1f %%", 100.0f * ( coast[1] / coast[0] - 1.0f ) );
+
+	// Full throttle for four seconds from 60 km/h, the heading held.
+	rear_ready( 60.0f, 1 );
+	g_yaw = 0.0f;
+	float turned = 0.0f, lock = 0.0f;
+	for ( int t = 0; t < 1600; ++t )
+	{
+		const SimStateV1* st = sim_state();
+		g_yaw += st->ang_vel[1] / 400.0f;
+		float want = -( 3.0f * g_yaw + 0.4f * st->ang_vel[1] );
+		want = want > 0.5f ? 0.5f : ( want < -0.5f ? -0.5f : want );
+		pad_step( (int32_t)( 32767.0f * want ) * g_left, 65535u, 0u, 0u, 0 );
+		turned = fmaxf( turned, fabsf( g_yaw ) );
+		lock = fmaxf( lock, fabsf( want ) );
+	}
+	printf( "   full throttle from 60 km/h for four seconds: %.0f km/h, the nose within %.1f degrees with %.0f %% of the lock\n", pad_kmh(), 57.3f * turned, 100.0f * lock );
+	CHECK( pad_kmh() > 180.0f && turned < 0.06f && lock < 0.25f, "the car still pulls away on a flat rear tyre and can be held" );
+
+	// Stops from 120 and 200 km/h with the heading held: 46 %% of the pedal,
+	// and the pedal stamped. A stamped pedal locks the flat tyre and then the
+	// other rear one, and the car comes round: that is what the brake help
+	// of the game is for (worker/test/low-tyre-brake.test.js).
+	float metres[2][2], nose[2][2];
+	for ( int from = 0; from < 2; ++from )
+	{
+		for ( int full = 0; full < 2; ++full )
+		{
+			rear_ready( from ? 200.0f : 120.0f, 1 );
+			g_yaw = 0.0f;
+			metres[from][full] = nose[from][full] = 0.0f;
+			for ( int t = 0; t < 4000 && pad_kmh() > 10.0f; ++t )
+			{
+				const SimStateV1* st = sim_state();
+				g_yaw += st->ang_vel[1] / 400.0f;
+				float want = -( 3.0f * g_yaw + 0.4f * st->ang_vel[1] );
+				want = want > 0.5f ? 0.5f : ( want < -0.5f ? -0.5f : want );
+				pad_step( (int32_t)( 32767.0f * want ) * g_left, 0, full ? 65535u : 30000u, 0u, 1 );
+				nose[from][full] = fmaxf( nose[from][full], fabsf( g_yaw ) );
+				metres[from][full] += st->speed / 400.0f;
+			}
+		}
+		printf( "   a stop from %d km/h: %.1f m and the nose within %.1f degrees at 46 %% of the pedal, %.1f m and %.1f degrees with the pedal stamped\n",
+				from ? 200 : 120, metres[from][0], 57.3f * nose[from][0], metres[from][1], 57.3f * nose[from][1] );
+	}
+	CHECK( nose[0][0] < 0.12f && nose[1][0] < 0.12f, "at 46 %% of the pedal the nose stays within 7 degrees (%.1f and %.1f)", 57.3f * nose[0][0], 57.3f * nose[1][0] );
+}
+
 int main( int argc, char** argv )
 {
 	int only = argc > 1 ? atoi( argv[1] ) : 0;
@@ -777,6 +1028,7 @@ int main( int argc, char** argv )
 	if ( !only || only == 5 ) brakes();
 	if ( !only || only == 6 ) standing();
 	if ( !only || only == 7 ) puncture();
+	if ( !only || only == 8 ) rear_puncture();
 	printf( "%d checks, %d failed\n", g_checks, g_fail );
 	return g_fail ? 1 : 0;
 }
@@ -882,3 +1134,16 @@ int main( int argc, char** argv )
 //      test_surface 13, part 1: rolling and digging beside the tyre's own loss: 0.25 of the weight in grave...
 // 47 gravel passes two fifths of the drive again
 //      test_surface 13, part 1: three tenths of a driving force move the car in gravel at speed, all of it...
+//
+// The repair of package 3b (30 December): five faults its review put in and no program noticed. Each has a
+// check since, and each was put into a copy again; the unchanged copy passes.
+// 48 the floor sees the body rise instead of sink (vehicle.c, the sign of the lowering handed to surface_drag)
+//      test_surface, with and without bits 0, 2 and 3: the floor ploughs as the downforce lowers the body
+// 49 the limit of the leak rate removed
+//      test_tyre2: the fastest leak is half the air a second
+// 50 the compound's flexing heat ignored
+//      test_tyre2: the tyre flexes with its compound's own heat
+// 51 the compound's bristle stiffness ignored
+//      test_tyre2: and answers with its own bristle stiffness
+// 52 every compound sheds hot rubber from C3's temperature
+//      test_tyre2: and sheds hot rubber from its own temperature

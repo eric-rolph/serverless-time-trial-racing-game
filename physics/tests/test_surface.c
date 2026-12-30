@@ -873,7 +873,7 @@ static void test_coasting( void )
 	// Package 3b: the beds against the measurements (TYRE-DATA §1).
 	static const float bed_kmh[] = { 10.0f, 20.0f, 40.0f, 60.0f, 100.0f, 150.0f, 200.0f };
 	int gravel_ok = 1, sand_ok = 1, below = 1, level = 1;
-	float bed60 = 0.0f;
+	float bed60 = 0.0f, floor_at[7] = { 0 };
 	printf( "   rolling freely (top gear, clutch open), four wheels in the bed, g:   km/h  asphalt  gravel  sand   the gravel's own part\n" );
 	g_free = 1;
 	for ( int k = 0; k < 7; ++k )
@@ -887,6 +887,12 @@ static void test_coasting( void )
 			sand_ok &= s >= 0.16f && s <= 0.20f;
 		}
 		below &= s > 0.0f && s < g;
+		// What is left of the gravel's own part after the furrow: the floor.
+		{
+			float v = bed_kmh[k] / 3.6f;
+			float skim = v < 5.56f ? 1.0f : ( v > 36.1f ? 0.6f : 1.0f - 0.4f * ( v - 5.56f ) / 30.54f );
+			floor_at[k] = g - a - kRow[SURFACE_MAT_GRAVEL].dig * skim;
+		}
 		if ( bed_kmh[k] == 60.0f )
 		{
 			bed60 = g - a;
@@ -901,6 +907,14 @@ static void test_coasting( void )
 	CHECK( sand_ok, "coasting in sand: 0.16 to 0.20 g at 20, 40 and 60 km/h" );
 	CHECK( below, "sand slows a coasting car less than gravel at every speed from 10 to 200 km/h" );
 	CHECK( level, "the bed does not bite harder with speed: its own part at 100, 150 and 200 km/h is no more than at 60" );
+	// The floor ploughs once the body has come down into the rut, and the
+	// downforce brings it down: next to nothing at 20 km/h, a good part of
+	// its tenth of the weight at 200 km/h. (Wired the wrong way round, a body
+	// that sinks would count as one that rises and the floor would never touch.)
+	printf( "   the floor's part of that (the gravel's own part less its furrow): %.3f g at 20 km/h, %.3f g at 100, %.3f g at 150, %.3f g at 200\n", floor_at[1], floor_at[4],
+			floor_at[5], floor_at[6] );
+	CHECK( floor_at[1] < 0.04f && floor_at[6] > 0.04f && floor_at[6] < 0.12f && floor_at[6] > floor_at[4] + 0.02f,
+		   "the floor ploughs as the downforce lowers the body: under 0.04 g at 20 km/h, 0.04 to 0.12 g at 200 km/h and 0.02 g more there than at 100" );
 }
 
 static float best_braking( uint8_t material, float kmh )
