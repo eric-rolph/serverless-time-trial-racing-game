@@ -11,6 +11,11 @@ const CARRIED = Object.freeze({
   uSidewallAccent: "vWheelC",
   uBrakeHeat: "vWheelD.x", uBrakeShare: "vWheelD.y", uSpokeVis: "vWheelD.z", uBlurAlpha: "vWheelD.w",
 });
+// Parts of a rival that are thinner than a pixel from this distance on, seen through a lens of 50 degrees (a TV camera's
+// long lens brings the car nearer). A part of 3 cm covers a third of a pixel there on a screen of 1080 lines.
+const FINE_M = 110;
+const FINE = /pushrods|wishbones|half shafts|cv boots|toe links|track rod|tie rods|brake duct|hans collar/;
+const FINE_KEY = /^apex_(radiator_louver|exhaust_inner|cockpit_lining)/;
 const LETTERS = ["A", "B", "C", "D"], PARTS = ["tire", "alloy", "spokes", "blur"];
 
 /** The shader of one wheel, made to read its state from the instance. */
@@ -57,7 +62,7 @@ export class RivalWheels {
     scene.add(this.group);
     // three calls this once every object has its place and before it looks at what to draw
     const before = scene.onBeforeRender;
-    scene.onBeforeRender = (...args) => { before.apply(scene, args); this.sync(); };
+    scene.onBeforeRender = (...args) => { before.apply(scene, args); this.sync(); this.thinOut(args[2]); };
   }
 
   /** Takes over the drawing of this car's wheels. */
@@ -71,7 +76,9 @@ export class RivalWheels {
       this.sets[k + 1] ??= this._set(w, k ? "rear wet" : "front wet");
       for (const part of PARTS) for (const m of [].concat(w[part].material)) m.visible = false;
     }
-    this.cars.push({ car, wheels });
+    const fine = [];
+    car.traverse((o) => { if (o.isMesh && !Array.isArray(o.material) && (FINE.test(o.name) || FINE_KEY.test(o.material.customProgramCacheKey()))) fine.push({ mesh: o, mask: 0 }); });
+    this.cars.push({ car, wheels, fine, thin: false });
     this.stamp = NaN;
     this.sync();
   }
@@ -100,6 +107,22 @@ export class RivalWheels {
       return mesh;
     });
     return { meshes, state, reach, first: null };
+  }
+
+  /** Leaves the finest parts out of cars that are far away for this camera. Called before every picture, mirrors as well. */
+  thinOut(camera) {
+    if (!camera?.isPerspectiveCamera) return;
+    const eye = camera.matrixWorld.elements, lens = Math.tan(camera.fov * Math.PI / 360) / 0.4663;
+    for (const c of this.cars) {
+      if (!c.car.visible) continue;
+      const at = c.car.matrixWorld.elements, thin = Math.hypot(at[12] - eye[12], at[13] - eye[13], at[14] - eye[14]) * lens > FINE_M;
+      if (thin === c.thin) continue;
+      c.thin = thin;
+      for (const f of c.fine) {
+        if (thin) { f.mask = f.mesh.layers.mask; f.mesh.layers.mask = 0; }
+        else f.mesh.layers.mask = f.mask;
+      }
+    }
   }
 
   /** Places and states of all wheels that are to be seen now. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Matrix4, Scene, ShaderLib } from "../public/vendor/three.module.js";
+import { Matrix4, PerspectiveCamera, Scene, ShaderLib } from "../public/vendor/three.module.js";
 import { buildCar } from "../public/js/car.js";
 import { RivalWheels } from "../public/js/rival-wheels.js";
 
@@ -74,5 +74,14 @@ describe("the wheels of the field", () => {
     const before = mesh("front wet tire").instanceMatrix.version;
     draw(); draw();
     expect(mesh("front wet tire").instanceMatrix.version).toBe(before);
+  });
+
+  it("leaves out the finest parts of far cars, but not through a long lens", () => {
+    const eye = new PerspectiveCamera(50, 1), ducts = single(cars[0], "brake duct FL"), masks = ducts.map((d) => d.layers.mask);
+    expect(ducts.length).toBeGreaterThan(0);
+    const seen = (z, fov) => { eye.position.set(0, 1, z); eye.fov = fov; eye.updateMatrixWorld(); fleet.thinOut(eye); return ducts.map((d) => d.layers.mask); };
+    expect(seen(-30, 50)).toEqual(masks);
+    expect(seen(-200, 50)).toEqual(masks.map(() => 0));
+    expect(seen(-200, 8)).toEqual(masks);
   });
 });
