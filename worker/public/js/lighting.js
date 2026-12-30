@@ -759,6 +759,11 @@ if ( uNightLampStrength > 0.004 ) {
     float atmoClSmooth = 0.25;
   #endif
   reflectedLight.directDiffuse += atmoClIrr * ( ${(1 - LAMP_KEY).toFixed(3)} * atmoClUp ) * material.diffuseColor * RECIPROCAL_PI;
+  #ifdef USE_CLEARCOAT
+    // One light stands for many lamps here. Lacquer would show all of them as one spark that glows like a lamp of its own
+    reflectedLight.directSpecular /= 1.0 + 0.8 * uNightLampStrength * reflectedLight.directSpecular;
+    clearcoatSpecularDirect /= 1.0 + 0.8 * uNightLampStrength * clearcoatSpecularDirect;
+  #endif
   reflectedLight.directSpecular += atmoClIrr * ( atmoClFres * atmoClSmooth * RECIPROCAL_PI );
 }`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", circuitLightBlock);
@@ -2554,7 +2559,7 @@ export class Lighting {
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
     this.halos.material.uniforms.strength.value = brightness;
     this.halos.visible = brightness > .02;
-    if (this.floodCones) this.floodCones.material.opacity = brightness * (0.055 + 0.10 * this.wetness); // dry air shows next to no beam
+    if (this.floodCones) this.floodCones.material.opacity = brightness * (0.02 + 0.135 * this.wetness); // clear air shows next to no beam, and never one that ends halfway down
     // Keep all pooled PointLights permanently visible (constant NUM_POINT_LIGHTS
     // prevents WebGL shader recompiles when cycling conditions); modulate intensity only.
     if (!this.halos.visible) {
