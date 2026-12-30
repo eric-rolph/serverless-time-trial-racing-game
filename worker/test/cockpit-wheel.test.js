@@ -108,6 +108,17 @@ describe("the measured steering wheel", () => {
     expect(c.b).toBeLessThan(.2);
   });
 
+  it("shines on rubber and housings while the track is wet, and dries again", () => {
+    const { rim, wheel } = build(), rubber = named(rim, "wheel grips").material, housing = named(rim, "wheel housings").material;
+    wheel.update(quiet);
+    const dry = [rubber.roughness, housing.roughness];
+    wheel.update({ ...quiet, wet: true });
+    expect(rubber.roughness).toBeLessThan(dry[0] * .7);
+    expect(housing.roughness).toBeLessThan(dry[1] * .7);
+    wheel.update(quiet);
+    expect([rubber.roughness, housing.roughness]).toEqual(dry);
+  });
+
   it("tells the hands where the grips are", () => {
     const { rim } = build(), box = new Box3().setFromObject(named(rim, "wheel grips"));
     expect(box.max.x).toBeCloseTo(WHEEL_GRIP.x + WHEEL_GRIP.halfWidth, 2);

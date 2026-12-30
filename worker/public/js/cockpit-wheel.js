@@ -703,7 +703,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
 
   // What the driver last did, so that a cap goes down for a moment when its function changes
   const press = new Float32Array(12), down = new Float32Array(12).fill(-1), lit = new Float32Array(12).fill(-1);
-  const last = { gear: null, pit: null, launch: null, page: null, bias: null, knob: -9, thumb: -9, clutch: -1 };
+  const last = { gear: null, pit: null, launch: null, page: null, bias: null, knob: -9, thumb: -9, clutch: -1, wet: false };
   const LIVE = Object.fromEntries(BUTTONS.map((b, k) => [b.live, k]).filter(([name]) => name));
   const RECOVERY = { HARV: -.9, BAL: .5, OTS: 1.7 };
   const tap = name => { press[LIVE[name]] = .16; };
@@ -717,6 +717,12 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
     if (last.page !== null && s.mfdPage !== last.page) tap("menu");
     if (last.bias !== null && Math.abs(s.brakeBias - last.bias) > .01) tap(s.brakeBias > last.bias ? "biasUp" : "biasDown");
     last.gear = neutral; last.pit = pit; last.launch = launch; last.page = s.mfdPage; last.bias = s.brakeBias;
+    if (Boolean(s.wet) !== last.wet) {
+      // In the rain a film of water lies on rubber and housings: they shine, the lacquered carbon did already
+      last.wet = Boolean(s.wet);
+      mats.rubber.roughness = last.wet ? .55 : 1; mats.rubber.envMapIntensity = last.wet ? 1.6 : .9;
+      mats.matte.roughness = last.wet ? .26 : .5; mats.matte.envMapIntensity = last.wet ? 1.1 : .7;
+    }
     let moved = false, shone = false;
     for (let k = 0; k < 12; k++) {
       if (press[k] > 0) press[k] = Math.max(0, press[k] - dt);

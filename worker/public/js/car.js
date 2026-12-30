@@ -12017,6 +12017,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               "#include <lights_fragment_end>",
               `#include <lights_fragment_end>
               reflectedLight.directSpecular *= 1.0 - 0.8 * uCockpitNightFill;
+              reflectedLight.indirectSpecular *= 1.0 - 0.9 * uCockpitNightFill;
               #ifdef USE_CLEARCOAT
                 clearcoatSpecularDirect *= 1.0 - 0.8 * uCockpitNightFill;
               #endif`,
@@ -12335,7 +12336,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // twist bones -> Wrist), continuous SkinnedMesh aramid sleeves & sculpted gloved hands
   // gripping the exact 9-and-3 suede handles with collision-constrained 2-bone IK.
   let driverRig = null;
-  let gloveCloth = null;
+  let gloveCloth = null, glovesWet = false;
   const _driverRigArg = {
     visible: true,
     rimAngle: 0,
@@ -14085,6 +14086,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       w.dt = telDt; w.timeSec = timeSec; w.gear = gear; w.boost = Boolean(otsActive); w.wing = drsLit;
       w.pitLimiter = pitLim; w.launchMode = lchMode; w.mfdPage = pageIdx; w.ersMode = ersMode; w.brakeBias = brakeBias;
       w.yellowFlag = Boolean(yellowFlag); w.wet = isWet; w.pullSide = shiftPullSide; w.pull = shiftPullEnv;
+      if (isWet !== glovesWet) gloveCloth?.setWet(glovesWet = isWet);
       cockpitWheel.update(w);
     }
 

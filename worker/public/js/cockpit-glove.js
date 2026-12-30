@@ -24,9 +24,10 @@ const FINGERS = [
 const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 10.2, 9, 7.4], t: [10.4, 9.2, 7.6, 5.6],
   ball: 0, over: [-.020, .036, -.0215], into: [-.027, .043, .004], most: [1.3, 1, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
-// How the hand lies on the left grip: turned about the grip so that its back looks out and a little to the driver,
-// its long axis rising with the forearm, which comes from below. The grip lies across the palm: `deep` mm towards
-// the wrist from the middle knuckle and `off` mm under the middle of the hand; `up`: m the hand sits higher.
+// How the hand lies on the left grip: turned about the grip until its back looks out and towards the driver, whose
+// eye then sees the back of a fist and not its edge; its long axis rising with the forearm, which comes from below;
+// rolled a little about that axis. The grip lies across the palm: `deep` mm towards the wrist from the middle
+// knuckle and `off` mm under the middle of the hand; `up`: m the hand sits higher.
 const HOLD = { turn: .7, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
 const ATLAS = { w: 455, h: 227.5 }; // mm of cloth on the texture sheet: 4.5 px to a mm at 2048 x 1024
 const STRIP = { finger: 58, long: 118, thumbAt: [2, 122, 68, 104], palmAt: [236, 2, 217, 116], strapAt: [76, 124, 190, 24] };
@@ -677,7 +678,7 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
     mat.map.needsUpdate = true;
   };
   paint();
-  const relief = colour ? reliefSheet(1024, 512) : null, cloth = relief ? clothTile() : null;
+  const relief = colour ? reliefSheet(1024, 512) : null, cloth = relief ? clothTile() : null, sheen = { value: 1 };
   mat.color.setHex(colour ? 0xffffff : 0xc9cbcd);
   mat.normalMap = relief; mat.roughnessMap = null;
   mat.normalScale.set(1.1, 1.1);
@@ -688,10 +689,11 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
     mat.onBeforeCompile = (shader, renderer) => {
       before?.(shader, renderer);
       shader.uniforms.uGloveCloth = { value: cloth };
+      shader.uniforms.uGloveSheen = sheen;
       // The fine cloth repeats every 6 mm of the sheet
       shader.uniforms.uGloveTile = { value: new THREE.Vector2(ATLAS.w / 6, ATLAS.h / 6) };
-      shader.fragmentShader = ("uniform sampler2D uGloveCloth;\nuniform vec2 uGloveTile;\n" + shader.fragmentShader)
-        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp(texture2D(normalMap, vNormalMapUv).a, .2, 1.);")
+      shader.fragmentShader = ("uniform sampler2D uGloveCloth;\nuniform vec2 uGloveTile;\nuniform float uGloveSheen;\n" + shader.fragmentShader)
+        .replace("#include <roughnessmap_fragment>", "float roughnessFactor = clamp(texture2D(normalMap, vNormalMapUv).a * uGloveSheen, .2, 1.);")
         .replace("#include <normal_fragment_maps>", `
           vec4 gloveRelief = texture2D(normalMap, vNormalMapUv);
           vec4 gloveCloth = texture2D(uGloveCloth, vNormalMapUv * uGloveTile) * 2. - 1.;
@@ -703,6 +705,8 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
   }
   mat.needsUpdate = true;
   return {
+    /** Wet cloth is darker and shines a little. */
+    setWet(wet) { sheen.value = wet ? .62 : 1; mat.color.setScalar(colour ? (wet ? .74 : 1) : .79); },
     setTeam(next) { if (next !== team) { team = next; paint(); } },
     setDetail(next) { if (next !== level) { level = next; paint(); mat.needsUpdate = true; } },
   };
