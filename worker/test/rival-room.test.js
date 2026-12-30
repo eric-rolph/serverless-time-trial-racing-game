@@ -194,7 +194,7 @@ describe("racing room on corner entry", () => {
       const prev = car.ax;
       step();
       if (car.s < 450 || car.s > 545) continue;
-      if (car.brake > 0.1) braking++;
+      if (car.braking > 0.1) braking++;
       if (race.cars.some(o => o !== car && Math.abs(o.totalDist - car.totalDist) < 4.9 && Math.abs(o.lat - car.lat) > 1.9)) alongside++;
       // An abrupt change of at least 6 m/s² reversed within a tenth of a second.
       const change = car.ax - prev;

@@ -60,6 +60,8 @@ export function driveRival(c, dt, wet, road, targetAx, laneAx, grip, launch, mot
   const ax = fx - resistance;
   const throttle = clamp(fx / Math.max(0.6, ice + assist), 0, 1);
   c.throttle += (throttle - c.throttle) * Math.min(1, 14 * dt);
+  // How much of what the tyres hold just now: his own decisions and those of the others go by this
+  c.braking += (clamp(-fx / Math.max(1, stop * 0.72), 0, 1) - c.braking) * Math.min(1, 30 * dt);
   c.brake += (clamp(-fx / PEDAL, 0, 1) - c.brake) * Math.min(1, 12 * dt); // a quarter of a second to nine tenths, as measured
 
   // Count every deployment, including the share used on a normal lap.
