@@ -698,7 +698,7 @@ static void test_differential_and_stored( void )
 		same &= circle_run( kStored[i], 2, &s ) == yaw0;
 		same &= memcmp( &s, &stock, sizeof( SimStateV1 ) ) == 0;
 	}
-	CHECK( same, "migration, recovery and deployment mode are stored and change nothing yet" );
+	CHECK( same, "migration, recovery and deployment mode are stored and change nothing on a track without the car bit" );
 
 	// The three numbers themselves.
 	Vehicle v;

@@ -70,12 +70,36 @@ uint64_t car2_hash( uint64_t h, const Vehicle* v );
 // ramp (exit), coast ramp (entry). Changes the three values in place.
 void car2_diff( const Vehicle* v, float* preload, float* power_lock, float* coast_lock );
 
-// Package 2. Brake torque of each axle at full pressure (Nm per wheel) from
-// the migration map; the most the by-wire rear axle may give; deployment and
-// recovery of the motor, once per tick after the wing and the boost request.
-void car2_brake_split( const Vehicle* v, float v_fwd, float brake, float* front, float* rear );
+// Package 2, behind SIM_FEATURE_CAR2 (DRIVING-NEXT §11).
+//
+// Brake migration: torque of each axle at full pressure (Nm per wheel) from
+// the map of physics/src/car2_brake.inc, which gives the rear axle's share of
+// the whole retarding force by speed and wing. `held` is what the engine and
+// the motor already hold back at each rear wheel (Nm): the by-wire rear
+// brakes give their share less that. The sum of the two stays as it came in.
+void car2_brake_split( const Vehicle* v, float v_fwd, float held, float* front, float* rear );
+// The most the rear brakes may give. No limit: the rear wheels can lock.
 float car2_rear_hold( const Vehicle* v, float v_fwd, float hold );
+// Deployment and the three harvests, once per tick after the wing and the
+// boost request: sets Vehicle.boost, car2_charge, car2_clip and car2_regen.
 void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd );
+// The motor as a generator on the crank, once per sub-step. `coupled` is the
+// clutch (0..1), `full` the engine's torque at an open throttle now, `keep`
+// what the rear tyres' slip leaves of any engine braking.
+void car2_crank( Vehicle* v, float coupled, float th_eff, float full, float omega, float keep, float dt, float* t_comb,
+				 float* t_eb );
+// The combined axle torque the low gears may give (Nm): more as the
+// downforce comes in.
+float car2_axle_limit( float limit, float v_fwd );
+// The heave element of each axle: force on each of its two wheels (N) from
+// the mean compression beyond the standing car's (m) and its speed (m/s).
+void car2_heave( float x_front, float x_rear, float v_front, float v_rear, float* f_front, float* f_rear );
+// Ride heights for the aero map (m against the standing car, < 0 = lower):
+// lowered by what the softer heave element of versions 1 and 2 would have
+// moved further under the same load, so the map keeps its meaning.
+void car2_aero_heights( float x_front, float x_rear, float* dh_front, float* dh_rear );
+// The map's rear share for this wing and speed, before balance and migration.
+float car2_brake_share( int wing, float kmh );
 
 // ---------------------------------------------------------------------------
 // surface.c — the surface map of the track file (package 1)

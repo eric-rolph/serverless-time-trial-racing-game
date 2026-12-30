@@ -162,6 +162,22 @@ target_include_directories(test_surface PRIVATE src)
 set_target_properties(test_surface PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME surface COMMAND test_surface)
 
+# The car of track version 3 (package 2): heave element, energy rule, brake
+# migration, recovery and deployment controls.
+add_executable(test_car2 tests/test_car2.c tests/make_test_track.c)
+target_link_libraries(test_car2 PRIVATE sim)
+target_include_directories(test_car2 PRIVATE src)
+set_target_properties(test_car2 PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME car2 COMMAND test_car2)
+
+# Works out the brake migration map from the car's own loads. After a change of
+# the car's weight, wings, springs or tyres write the table again:
+#   brake_envelope > src/car2_brake.inc
+add_executable(brake_envelope tests/brake_envelope.c tests/make_test_track.c)
+target_link_libraries(brake_envelope PRIVATE sim)
+target_include_directories(brake_envelope PRIVATE src)
+set_target_properties(brake_envelope PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+
 # Replays tick records on a track file and prints the state hashes, for
 # tools/native-agree.mjs: native against wasm on a surface track.
 add_executable(harness_replay tests/harness_replay.c)
@@ -194,6 +210,8 @@ if (UNIX)
     target_link_libraries(tyre_bench PRIVATE m)
     target_link_libraries(test_gen3_gate PRIVATE m)
     target_link_libraries(test_surface PRIVATE m)
+    target_link_libraries(test_car2 PRIVATE m)
+    target_link_libraries(brake_envelope PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)
     target_link_libraries(test_tire PRIVATE m)

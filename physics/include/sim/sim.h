@@ -58,12 +58,12 @@ extern "C" {
 #define SIM_FLAG_CTL_FIELD 0x1F00u
 
 #define SIM_CTL_BRAKE_BALANCE 1u   // -4..4 points of front share from 58 %, as in the setup
-#define SIM_CTL_BRAKE_MIGRATION 2u // -3..3 (effect: package 2)
+#define SIM_CTL_BRAKE_MIGRATION 2u // -3..3 balance toward the rear (+) as the pedal comes off (needs SIM_FEATURE_CAR2)
 #define SIM_CTL_DIFF_ENTRY 3u	   // -3..3 locking off the throttle
 #define SIM_CTL_DIFF_MID 4u		   // -3..3 preload
 #define SIM_CTL_DIFF_EXIT 5u	   // -3..3 locking under power
-#define SIM_CTL_RECOVERY 6u		   // -3..3 (effect: package 2)
-#define SIM_CTL_DEPLOY 7u		   // -2..2 (effect: package 2)
+#define SIM_CTL_RECOVERY 6u		   // -3..3 how hard the motor holds the car back off the throttle (SIM_FEATURE_CAR2)
+#define SIM_CTL_DEPLOY 7u		   // -2..2 how much of the deployment map is asked for (SIM_FEATURE_CAR2)
 #define SIM_CTL_COUNT 8u
 
 // ---------------------------------------------------------------------------
@@ -441,7 +441,9 @@ int32_t sim_set_practice_balance( int32_t roll, int32_t coast );
 #endif
 
 // Energy store 0..1 (4 MJ), full at reset. Braking recovers up to 350 kW.
-// SIM_FLAG_BOOST requests up to 350 kW above 50 km/h.
+// SIM_FLAG_BOOST requests up to 350 kW above 50 km/h. On a track with
+// SIM_FEATURE_CAR2 the kernel also deploys by its own map at full throttle
+// without the flag, and harvests at part throttle and off the throttle.
 float sim_energy( void );
 float sim_boost( void ); // 0..1, how hard the motor pushes right now
 
@@ -499,7 +501,7 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
-#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE )
+#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 

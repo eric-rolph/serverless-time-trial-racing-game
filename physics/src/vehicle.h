@@ -153,6 +153,12 @@ typedef struct Vehicle
 	// on reset. Brake balance lives in `bias`, so ctl[1] is unused.
 	uint32_t features;
 	int8_t ctl[SIM_CTL_COUNT];
+	// Package 2 (car2.c), on tracks with SIM_FEATURE_CAR2 only. Like the engine
+	// and the store they follow from the inputs and are not hashed themselves.
+	float car2_ramp;   // share of the deployment map let in, 0..1
+	float car2_charge; // W the engine may put into the store beside the driver's demand
+	float car2_clip;   // W taken from the engine at full throttle at the end of a straight
+	float car2_regen;  // Nm at the crank that the motor holds back off the throttle
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;
@@ -368,6 +374,9 @@ void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t
 // Engine braking crank torque (Nm, <= 0): linear from -20 Nm at idle to
 // -60 Nm at redline, faded to zero by 10% throttle (docs/DRIVETRAIN.md §2).
 float vehicle_engine_brake_torque( float engine_omega, float throttle );
+// Put mechanical joules into the store: the room left, the 8.5 MJ a lap may
+// recover and the storage loss, as for braking. Returns the joules taken.
+float vehicle_store( Vehicle* v, float joules );
 
 // One 1600 Hz sub-step of the per-wheel slip relaxation filter
 // (docs/DRIVETRAIN.md §5): advances w->sigma_x_rel / w->sigma_y_rel toward

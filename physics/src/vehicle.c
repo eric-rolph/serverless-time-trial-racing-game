@@ -2182,6 +2182,17 @@ float vehicle_recover_rear_brake( Vehicle* v, int handbrake, const float demand[
 	return harvested / ( 2.0f * axle_speed * dt );
 }
 
+// The same bookkeeping for the harvests of track version 3 (car2.c).
+float vehicle_store( Vehicle* v, float joules )
+{
+	const VehicleTuning* t = &kTuning;
+	float room = b3MinFloat( ( t->ers_capacity - v->energy ) / 0.94f, 8.5e6f - v->recovered );
+	float harvested = b3ClampFloat( joules, 0.0f, b3MaxFloat( 0.0f, room ) );
+	v->energy = b3MinFloat( t->ers_capacity, v->energy + 0.94f * harvested );
+	v->recovered += harvested;
+	return harvested;
+}
+
 // Drivetrain + coupled 2x2 rear wheel spin sub-step:
 //   - Smooth dynamic slipping clutch integrating v->engine_omega continuously
 //     (eliminates the discontinuous w_c >= clutch_omega torque & 7x inertia jump)
@@ -2337,6 +2348,10 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 	// has no access to tyre slip. Recompute the power and SOC limits at 1600 Hz.
 	float omega = b3MaxFloat( v->engine_omega, 1.0f );
 	float limit = 4350.0f * ( 1.0f - 0.54f * v->wetness );
+	if ( ( v->features & SIM_FEATURE_CAR2 ) != 0u )
+	{
+		limit = car2_axle_limit( limit, v_fwd );
+	}
 	float headroom = b3MaxFloat( 0.0f, limit / b3MaxFloat( ratio, 1.0f ) - sGearTorque( v, rpm_now ) );
 	float motor = b3MinFloat( headroom, b3MinFloat( t->ers_torque_max, v->boost / omega ) );
 	float requested = rev_cut * th_eff * motor * omega;
@@ -2350,6 +2365,11 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 	float drag_slip = -b3MinFloat( v->wheels[2].sigma_x_rel, v->wheels[3].sigma_x_rel );
 	float eb_keep = 1.0f - sSmoothstep( t->eb_slip_lo, t->eb_slip_hi, drag_slip );
 	float t_eb = vehicle_engine_brake_torque( v->engine_omega, th_eff ) * ( 1.0f - creep_active ) * eb_keep;
+	if ( ( v->features & SIM_FEATURE_CAR2 ) != 0u )
+	{
+		// Track version 3: the motor as a generator on the crank.
+		car2_crank( v, beta, th_eff, rev_cut * sGearTorque( v, rpm_now ) * eng_scale, omega, eb_keep, dt, &t_comb, &t_eb );
+	}
 	float t_eng = t_comb + t_eb;
 
 	float w_hold = t->idle_omega + th_eff * ( t->clutch_hold_omega - t->idle_omega );
@@ -2644,7 +2664,21 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
 	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 	{
-		car2_brake_split( v, v_fwd, brake, &front_brake, &rear_brake );
+		// What the engine and the motor already hold back at each rear wheel.
+		float held = 0.0f;
+		if ( v->gear > 0 && v->shift_ticks == 0 && !handbrake )
+		{
+			// As in the drivetrain: both give way when a rear tyre starts to drag.
+			float drag_slip = -b3MinFloat( v->wheels[2].sigma_x_rel, v->wheels[3].sigma_x_rel );
+			float keep = 1.0f - sSmoothstep( t->eb_slip_lo, t->eb_slip_hi, drag_slip );
+			held = 0.5f * keep * ( v->car2_regen - vehicle_engine_brake_torque( v->engine_omega, v->throttle_plenum ) ) *
+				   sRatio( v, v->gear ) * t->driveline_eff;
+		}
+		if ( v->shock_ticks > 0 )
+		{
+			held += 0.5f * v->shock_torque; // a downshift that has just gone in
+		}
+		car2_brake_split( v, v_fwd, held, &front_brake, &rear_brake );
 	}
 
 	// Gearbox state machine (docs/DRIVETRAIN.md §1): edge-detected shift bits,
@@ -2989,6 +3023,14 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	}
 	float dh_f = 0.5f * ( dh_w[0] + dh_w[1] );
 	float dh_r = 0.5f * ( dh_w[2] + dh_w[3] );
+	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
+	{
+		// Track version 3: the stiff heave element moves less, and the aero map
+		// is read at the height the softer one would have reached.
+		car2_aero_heights( t->rest_length - 0.5f * ( v->wheels[0].travel + v->wheels[1].travel ) - t->settle_comp_front,
+						   t->rest_length - 0.5f * ( v->wheels[2].travel + v->wheels[3].travel ) - t->settle_comp_rear,
+						   &dh_f, &dh_r );
+	}
 	float pitch_dn = b3ClampFloat( ( dh_r - dh_f ) / ( 2.0f * t->wheelbase_half ), -0.10f, 0.15f );
 	float caster_eff = b3MaxFloat( 0.008f, t->ffb_caster_trail * ( 1.0f - 2.5f * pitch_dn ) );
 	const float sin_kpi = 0.15643447f; // sin(9.0 deg)
@@ -3043,6 +3085,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		float heave_v_r = -0.5f * ( v->wheels[2].travel_vel + v->wheels[3].travel_vel );
 		f_heave_f += t->heave_c_front * heave_v_f;
 		f_heave_r += t->heave_c_rear * heave_v_r;
+		if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
+		{
+			// Track version 3: the stiff heave element of car2.c in place of the one above.
+			car2_heave( c_avg_f - t->settle_comp_front, c_avg_r - t->settle_comp_rear, heave_v_f, heave_v_r,
+						&f_heave_f, &f_heave_r );
+		}
 
 		if ( v->part_flags & ( SIM_PART_WHEEL_FR | SIM_PART_WHEEL_FL ) )
 		{
