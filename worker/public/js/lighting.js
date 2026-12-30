@@ -284,7 +284,7 @@ export const WORLD_ATMO = {
   uFastShadow: { value: 0.0 },
 };
 
-const LAMP_NIGHT = 0.9; // how much more the lamps give in the full night than in the dusk, where the sky still helps
+const LAMP_NIGHT = 0.7; // how much more the lamps give in the full night than in the dusk, where the sky still helps
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
 const DIR_SHADOW_RE =
@@ -698,6 +698,9 @@ if ( uNightDarken > 0.001 ) {
     const circuitLightBlock = `#include <lights_fragment_end>
 if ( uNightLampStrength > 0.004 ) {
   vec3 atmoClIrr = atmoLamps( vAtmoWorldPos );
+  // The cameras open up for the dark road. White paint, kerbs and pale sand would burn out with it: they keep their shape
+  atmoClIrr *= 1.0 - ${(0.7 * LAMP_NIGHT).toFixed(3)} * uNightDarken * smoothstep( 0.22, 0.65, dot( material.diffuseColor, vec3( 0.333 ) ) ) / ( 1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken );
+
   vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
   float atmoClUp = 0.40 + 0.60 * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 );
   float atmoClNdv = clamp( abs( dot( geometryNormal, geometryViewDir ) ), 0.0, 1.0 );
@@ -723,7 +726,12 @@ if ( uNightLampStrength > 0.004 ) {
       atmoLamp.direction = normalize( ( viewMatrix * vec4( atmoWayW, 0.0 ) ).xyz );
       atmoLamp.color = atmoClIrr * ( atmoWayShare * atmoKeyShade / max( atmoWayW.y, 0.3 ) );
       atmoLamp.visible = true;
+      vec3 atmoGloss = reflectedLight.directSpecular;
       RE_Direct( atmoLamp, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+      // One way stands for a row of lamps: on water or lacquer its mirror picture would be one white band with a ruled edge
+      vec3 atmoGlossNew = max( reflectedLight.directSpecular - atmoGloss, vec3( 0.0 ) );
+      reflectedLight.directSpecular = atmoGloss + atmoGlossNew / ( 1.0 + 1.6 * max( atmoGlossNew.r, max( atmoGlossNew.g, atmoGlossNew.b ) ) );
+
       vec3 atmoWN = inverseTransformDirection( geometryNormal, viewMatrix );
       vec2 atmoRow = normalize( vec2( -atmoWayW.z, atmoWayW.x ) + vec2( 1e-4 ) ) * 0.84;
       float atmoRowLit = abs( atmoWN.x * atmoRow.x + atmoWN.z * atmoRow.y );
@@ -739,8 +747,9 @@ if ( uNightLampStrength > 0.004 ) {
     reflectedLight.directSpecular /= 1.0 + 0.8 * uNightLampStrength * reflectedLight.directSpecular;
     clearcoatSpecularDirect /= 1.0 + 0.8 * uNightLampStrength * clearcoatSpecularDirect;
   #endif
-  // lamps ahead and behind draw a bright edge on what stands across their light
-  reflectedLight.directSpecular += atmoClIrr * ( atmoClFres * atmoClSmooth * RECIPROCAL_PI * ( 1.0 + 2.2 * atmoClRim * atmoClRest ) );
+  // lamps ahead and behind draw a bright edge on what stands across their light: on its outline only, a face seen
+  // straight on would turn milky
+  reflectedLight.directSpecular += atmoClIrr * ( ( atmoClFres + 0.21 * pow( 1.0 - atmoClNdv, 3.2 ) * atmoClRim * atmoClRest ) * atmoClSmooth * RECIPROCAL_PI );
 }`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", circuitLightBlock);
   }
@@ -1112,7 +1121,7 @@ void main() {
     float reach = length(hub), facing = dot(side, hub / max(reach, 1.0)) * min(reach / 450.0, 1.0);
     skyCol += vec3(0.046, 0.047, 0.049) * ((exp(-up * 5.5) + 0.8 * exp(-up * 22.0)) * (0.66 + 0.34 * facing) * lampDome);
     // and a closed sky hangs low enough to take their light on its underside, widest over the circuit
-    skyCol += vec3(0.060, 0.056, 0.052) * (smoothstep(0.3, 0.9, cloudCover) * exp(-up * 2.4) * (0.5 + 0.5 * facing) * lampDome);
+    skyCol += vec3(0.038, 0.035, 0.032) * (smoothstep(0.3, 0.9, cloudCover) * exp(-up * 3.6) * (0.5 + 0.5 * facing) * lampDome);
     skyCol += vec3(0.105, 0.058, 0.026) * (pow(max(dot(side, vec2(-0.56, 0.83)), 0.0), 9.0) * exp(-up * 15.0) * lampDome);
   }
   #endif
@@ -2676,8 +2685,8 @@ export class Lighting {
     if (first) {
       WORLD_ATMO.uNearestPolePos.value.copy(first.pos);
       WORLD_ATMO.uNearestPoleColor.value.copy(first.color);
-      // spray and smoke under the lamp follow the road they hang over into the brighter night
-      WORLD_ATMO.uNearestPoleInt.value = brightness * (1 + 0.7 * WORLD_ATMO.uNightDarken.value) * first.level * (0.45 + 0.55 * first.near) * (1.0 - THREE.MathUtils.smoothstep(first.distance, 18, 48));
+      WORLD_ATMO.uNearestPoleInt.value = brightness * first.level * (0.45 + 0.55 * first.near) * (1.0 - THREE.MathUtils.smoothstep(first.distance, 18, 48));
+
     } else {
       WORLD_ATMO.uNearestPoleInt.value = 0;
     }
