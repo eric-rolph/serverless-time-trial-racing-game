@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Milliseconds per picture, processor and graphics card together, at fixed moments of a race and of the guide lap.
-//   node tools/frame-cost.mjs <new folder> [--game other/checkout] [--track track.bin] [--size 1920x1080] [--picture high]
+//   node tools/frame-cost.mjs <new folder> [--game other/checkout] [--track track.bin] [--size 1920x1080] [--picture high] [--grid 8]
 // Run it through the shared PC queue with nothing beside it, old and new in turns. It says what a change costs on this
 // machine. It does not stand for the frame rate on another one.
 import assert from "node:assert/strict";
@@ -78,19 +78,29 @@ const measure = (page, count) => page.evaluate(async count => {
 const rows = {};
 for (const surface of ["dry", "wet"]) {
   const page = await open(surface);
-  await page.evaluate(async () => {
+  await page.evaluate(async grid => {
+    if (grid) document.querySelector(`#rcGridSize [data-val="${grid}"]`).click(); // 4, 6 or 8 cars
     const { aiRace } = __sttr, { setupRace } = aiRace;
     aiRace.setupRace = (grid, settings, ...rest) => setupRace.call(aiRace, grid, { ...settings, seed: 7 }, ...rest);
     hold();
     await __sttr.startAIRace();
     __sttr.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 1, source: "keyboard" }));
     __sttr.skipCountdown();
-  });
+  }, option("--grid"));
   if (surface === "dry") await page.evaluate(() => __sttr.setLighting("midday"));
   for (const camera of ["chase", "cockpit"]) {
     await page.evaluate(mode => __sttr.setCamera(mode), camera);
     const ms = await measure(page, 220);
-    rows[`${surface} start, ${camera}`] = { middle: +middle(ms).toFixed(2), slow: +middle(ms, .99).toFixed(2) };
+    // What one whole picture of the grid draws: all its passes together, and the programs compiled so far.
+    const drawn = await page.evaluate(() => {
+      const gl = __sttr.postFx.renderer;
+      gl.info.autoReset = false;
+      gl.info.reset();
+      tick(16.7);
+      gl.info.autoReset = true;
+      return { calls: gl.info.render.calls, triangles: gl.info.render.triangles, programs: gl.info.programs.length, cars: __sttr.aiRace?.cars?.length ?? null };
+    });
+    rows[`${surface} start, ${camera}`] = { middle: +middle(ms).toFixed(2), slow: +middle(ms, .99).toFixed(2), ...drawn };
   }
   await page.close();
 }

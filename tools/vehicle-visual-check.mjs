@@ -74,6 +74,12 @@ async function clay() {
       if (Math.abs(p.x) < .25) r.lowMid = Math.min(r.lowMid, y);
     }
   });
+  // The wheels are no part of the car's group, and the ring on their rims has the colour of the team.
+  window.__sttr.scene.traverse(mesh => {
+    if (mesh.name !== "AR-01 / rim accent") return;
+    kept.push([mesh, mesh.material, mesh.visible]);
+    mesh.visible = false;
+  });
   window.unclay = () => { for (const [mesh, material, visible] of kept) { mesh.material = material; mesh.visible = visible; } };
   const round = v => Math.round(v * 1000) / 1000;
   return [...rows.values()].sort((a, b) => b.z - a.z).map(r => ({ z: r.z, low: round(r.low), lowMid: round(r.lowMid), high: round(r.high), half: round(r.half) }));
