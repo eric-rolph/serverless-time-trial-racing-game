@@ -718,7 +718,7 @@ if ( uNightLampStrength > 0.004 ) {
     float atmoWayK = length( atmoWay.gba );
     if ( atmoWayK > 0.02 ) {
       vec3 atmoWayW = vec3( atmoWay.g, atmoWay.a, atmoWay.b ) / atmoWayK;
-      float atmoWayShare = min( 0.64, atmoWayK * 0.72 ) * uLampAim; // the road and everything pale throw a part of it back from all sides
+      float atmoWayShare = min( 0.52, atmoWayK * 0.60 ) * uLampAim; // the road and everything pale throw a part of it back from all sides
       IncidentLight atmoLamp;
       atmoLamp.direction = normalize( ( viewMatrix * vec4( atmoWayW, 0.0 ) ).xyz );
       atmoLamp.color = atmoClIrr * ( atmoWayShare * atmoKeyShade / max( atmoWayW.y, 0.3 ) );
@@ -728,7 +728,7 @@ if ( uNightLampStrength > 0.004 ) {
       vec2 atmoRow = normalize( vec2( -atmoWayW.z, atmoWayW.x ) + vec2( 1e-4 ) ) * 0.84;
       float atmoRowLit = abs( atmoWN.x * atmoRow.x + atmoWN.z * atmoRow.y );
       float atmoRowUp = max( atmoWN.y * 0.54 + atmoRowLit, 0.0 ) + max( atmoWN.y * 0.54 - atmoRowLit, 0.0 );
-      atmoClUp = mix( atmoClUp, 0.42 * atmoClUp + 0.58 * atmoRowUp / 1.08, uLampAim );
+      atmoClUp = mix( atmoClUp, 0.60 * atmoClUp + 0.40 * atmoRowUp / 1.08, uLampAim );
       atmoClRest = mix( atmoClRest, 1.0 - atmoWayShare, uLampAim );
       atmoClRim = atmoRowLit * uLampAim;
     }
@@ -2649,12 +2649,9 @@ export class Lighting {
     this._lampGlints(p, cam, brightness);
     this._followLamps();
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
-    // Lamps switched on in the rain of a grey day are small bright panels: the light round them and the beams below show only
-    // as it gets dark. By day they stood as white upright blobs before the woods
-    const dark = WORLD_ATMO.uNightDarken.value, glow = brightness * (0.2 + 0.8 * dark);
-    this.halos.material.uniforms.strength.value = glow;
+    this.halos.material.uniforms.strength.value = brightness;
     this.halos.visible = brightness > .02;
-    if (this.floodCones) this.floodCones.material.opacity = glow * (0.02 + 0.135 * this.wetness); // clear air shows next to no beam, and never one that ends halfway down
+    if (this.floodCones) this.floodCones.material.opacity = brightness * (0.02 + 0.135 * this.wetness); // clear air shows next to no beam, and never one that ends halfway down
     // Keep all pooled PointLights permanently visible (constant NUM_POINT_LIGHTS
     // prevents WebGL shader recompiles when cycling conditions); modulate intensity only.
     if (!this.halos.visible) {
