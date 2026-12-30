@@ -1,8 +1,12 @@
 # Stock AR-01 reference laps
 
-C.1a and H.1a, 29 December 2026. [Current v4](../tools/fixtures/stock-ar01-v4.json) · [Archived v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+C.1a and H.1a, 30 December 2026. [Current v5](../tools/fixtures/stock-ar01-v5.json) · [Archived v4](../tools/fixtures/stock-ar01-v4.json) · [Archived v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
 
 These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 remains open** until rendered grid measurements establish which scene produces the highest load. These laps provide no evidence of physical accuracy, human driving or target hardware performance.
+
+## Version 5: the kernel that knows track version 3
+
+Kernel `d7240349` at `6e45dbc` (30 December 2026) adds track version 3, feature bits and live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §14, package 0). On version 1 and 2 tracks it takes the code of kernel `d26622ba`. Version 5 of this corpus is version 4 with the new kernel hash, date and revision: no track, command, tick count or final hash changed. Checked on 30 December with `node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`: the ten solo laps of those six cases were driven again from scratch in the new kernel and ended on the tick counts and state hashes of version 4. **C4 and C8 were not run** (they need the generated street venue). The branch is local: nothing is live and no leaderboard event has started.
 
 ## Containment and scoring in v4
 
