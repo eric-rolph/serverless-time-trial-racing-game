@@ -228,14 +228,19 @@ export class Field {
     // the crank's sixth order at idle, fading into the running motor
     // before the measured rise would pitch the rattle out of range.
     const idle = cabin && awake<1 && !a._stall && !a.carDead
-      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.054+.149*unit(a._prevSpeed/12))*
+      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.031+.172*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
     if (idle) {
       const still = unit((3100-rpm/rate)/1540);
-      this.loop("rest","rest",t,idle*still*(4.48-2.79*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
+      // Chassis microphone. This lighter rattle has a different
+      // duration and follows the crank less closely than the pipe.
+      const mount = still*unit(1-a._prevSpeed/8)*(1-.53*load);
+      if (mount) this.loop("mount","mount",t,1.63*idle*mount,
+        .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
+      this.loop("rest","rest",t,idle*still*(6.65-4.96*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
     }
     const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
-    // A closed spark does not stop the crank. The lower firing order
+    // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .37*(1-this.cutFlow) : .44*gap*(1-held));
     this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 2.14-.38*loaded : 1.14)*(1-.47*level)*(1-.71*shift),

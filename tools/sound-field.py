@@ -62,6 +62,12 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
         for centre, q, depth in [(1560, 3.2, .62), (900, 3.1, .36)]:
             b, a = signal.iirpeak(centre, q, fs=hz)
             x -= depth * signal.filtfilt(b, a, x)
+    if key == "rest":
+        # Keep individual strokes, taking the broad, repeating surge
+        # out of the short stationary microphone excerpt.
+        from scipy.ndimage import uniform_filter1d
+        energy = uniform_filter1d(x*x, round(.086*hz))
+        x /= np.maximum(energy, .08*energy.max())**.4
     if key == "case":
         # Remove the donor's acceleration envelope and strongest moving
         # lines. Keep only the broadband strain above the firing orders.
@@ -119,6 +125,7 @@ cut("visor", 328103, .015, .31, 165, 9600)
 cut("rotary", 788043, 1.922, 2.19, 370, 9600)
 cut("rest", 185152, 2.56, 3.70, 53, 1600, .127)
 cut("case", 669622, 2.55, 4.32, 580, 3500, .109)
+cut("mount", 669622, .058, 1.442, 195, 3140, .137, channel=0)
 write()
 
 bank, parts = "ground", []

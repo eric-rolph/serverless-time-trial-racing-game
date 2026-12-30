@@ -27,7 +27,9 @@ it("keeps edit boundaries guarded and each bank optional",()=>{
 
 it("never replays a missed contact after decode, or requests it at light quality", async()=>{
   const {a,f}=rig();
-  a.ctx.decodeAudioData=vi.fn().mockResolvedValue({duration:12});
+  const duration=Math.max(...Object.values(cuts).filter(([bank])=>bank==="contact")
+    .map(([,start,n])=>(start+n)/48000))+.04;
+  a.ctx.decodeAudioData=vi.fn().mockResolvedValue({duration});
   const request=vi.fn().mockResolvedValue({ok:true,arrayBuffer:async()=>new ArrayBuffer(1)});
   vi.stubGlobal("fetch",request);
   try {
@@ -644,4 +646,26 @@ it("carries rotation through the first loaded cut and discards its history on a 
   f.clear(1.07);
   expect(f.beforeCut).toBeNull();
   expect(f.loops.size).toBe(0);
+});
+
+it("keeps idle mount vibration distinct from the pipe and frees it on pull-away",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.channels.gears={};
+  a.revTarget=900;
+  a._prevSpeed=0;
+  f.motor(1,0,1,true,false,1);
+  const v=f.loops.get("mount"), rest=f.loops.get("rest");
+  expect(v.pan.value).toBeGreaterThan(0);
+  expect(v.level.value).toBeLessThan(rest.level.value);
+  expect(v.src.playbackRate.value).toBeCloseTo(1);
+  a.revTarget=225;
+  f.motor(1.15,0,.25,true,false,1);
+  expect(v.src.playbackRate.value).toBeCloseTo(.25);
+  a._prevSpeed=10;
+  a.revTarget=2200;
+  f.motor(1.5,.55,1,true,false,1);
+  f.finish(1.5);
+  expect(f.loops.has("mount")).toBe(false);
+  expect(v.src.stop).toHaveBeenCalled();
 });

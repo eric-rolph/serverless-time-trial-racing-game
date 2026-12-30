@@ -13,6 +13,7 @@ export const cuts = {
   rotary:["contact", 405117, 12864],
   rest:["contact", 421821, 48624],
   case:["contact", 474285, 79728],
+  mount:["contact", 557853, 59856],
   rattle:["ground", 1920, 18528],
   stones:["ground", 24288, 120480],
   chips:["ground", 148608, 120960],
