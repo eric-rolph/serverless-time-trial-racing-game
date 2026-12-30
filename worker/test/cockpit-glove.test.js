@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Box3, MeshStandardMaterial, Vector3 } from "../public/vendor/three.module.js";
-import { buildGlove, GLOVE_HOLD, GRIP_ANGLES, gripRoom, THUMB_REACH } from "../public/js/cockpit-glove.js";
+import { buildGlove, GLOVE_HOLD, GRIP_ANGLES, gripRoom, THUMB_REACH, THUMB_REACHES } from "../public/js/cockpit-glove.js";
 import { WHEEL_GRIP } from "../public/js/cockpit-wheel.js";
 
 const build = (side = 1, level = "high") => {
@@ -79,6 +79,9 @@ describe("the driver's gloved hands", () => {
     for (const a of GRIP_ANGLES) for (const v of a) expect(v).toBeGreaterThanOrEqual(0);
     // BOOST on the left and WING on the right lie under the pad of the thumb, within the cap
     expect(THUMB_REACH.miss).toBeLessThan(.004);
+    // The other caps a driver uses on the way: the hand slides at most 16 mm, the thumb does the rest
+    expect(THUMB_REACHES).toHaveLength(4);
+    for (const { miss, slide } of THUMB_REACHES) { expect(miss).toBeLessThan(.004); expect(Math.abs(slide)).toBeLessThan(.017); }
   });
 
   it("rests the ball of the thumb on the grip and hooks the thumb over its shoulder into the opening, no two thumbs alike", () => {

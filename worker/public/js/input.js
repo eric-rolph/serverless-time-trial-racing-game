@@ -697,6 +697,9 @@ export class Input {
     out.pitAction = this._pitPress(out, driving);
     // Sample in menus too so holding a control cannot save or jump on resume.
     const save = this.bindings.padPressed(out, "markPoint"), run = this.bindings.padPressed(out, "runPoint");
+    const page = this.bindings.padPressed(out, "page");
+    out.pageAction = driving && page && !this._pageHeld;
+    this._pageHeld = page;
     out.practiceAction = !driving ? null : save && !this._markHeld ? "markPoint" : run && !this._returnHeld ? "runPoint" : null;
     this._markHeld = save;
     this._returnHeld = run;
@@ -717,6 +720,13 @@ export class Input {
     this._requestDown = requestEdge || (this._requestDown && request > .25);
     if (!driving) return null;
     return limitEdge ? "limiter" : requestEdge ? "pitRequest" : null;
+  }
+
+  /** The page button of the steering wheel, once per press. Asked once a frame, in menus too, so that a held one does not count. */
+  wheelPagePressed() {
+    const down = !this.kbAssist.keyboardOnly && readReportBit(this.cal?.page), pressed = down && !this._wheelPageHeld;
+    this._wheelPageHeld = down;
+    return pressed && this.driving;
   }
 
   /** The controller as it is, for choosing a button and for answering a question. */
@@ -876,9 +886,8 @@ export class Input {
       box.addEventListener("change", () => this.setGearMode(box.checked));
     }
     const refresh = () => {
-      for (const ch of ["shiftUp", "shiftDown"]) {
-        const label = $(ch === "shiftUp" ? "bindShiftUp" : "bindShiftDown");
-        const btn = $(ch === "shiftUp" ? "mapShiftUp" : "mapShiftDown");
+      for (const [ch, name] of [["shiftUp", "ShiftUp"], ["shiftDown", "ShiftDown"], ["page", "Page"]]) {
+        const label = $("bind" + name), btn = $("map" + name);
         const c = this.cal?.[ch];
         if (label) {
           label.textContent = c
@@ -904,7 +913,7 @@ export class Input {
           refresh();
           msg(`${name} → "${binding.id.replace("WebHID ", "").slice(0, 22)}" report ${binding.reportId}, byte ${binding.byte}, bit ${binding.bit}`);
           // A mapped wheel shifter defaults the profile to MANUAL (§6).
-          if (this.gearAuto) this.setGearMode(false, `${name.toLowerCase()} mapped, so you shift now`);
+          if (this.gearAuto && ch !== "page") this.setGearMode(false, `${name.toLowerCase()} mapped, so you shift now`);
         });
         if (!ok) {
           msg("no raw-HID devices — click 'Add HID device' first, then map");
@@ -921,6 +930,7 @@ export class Input {
     };
     wire("mapShiftUp", "shiftUp", "MAP UPSHIFT");
     wire("mapShiftDown", "shiftDown", "MAP DOWNSHIFT");
+    wire("mapPage", "page", "DISPLAY PAGE");
   }
 
   /** Register a function returning gamepad-shaped objects — WebHID-backed
@@ -1917,7 +1927,7 @@ export class Input {
 
   clearCalibration() {
     this.calibrating = null;
-    this.cal = null; // includes shiftUp/shiftDown button bindings
+    this.cal = null; // includes the shiftUp, shiftDown and page buttons
     storageRemove(CAL_KEY);
     this.refreshShiftUI?.();
   }

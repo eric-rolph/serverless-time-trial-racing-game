@@ -224,9 +224,9 @@ function thumbPad(bends, swingX, swingZ, out) {
   return out.set(0, d.len[2] - 9, -d.t[3] - d.joint[2].z).applyMatrix4(m);
 }
 /** Swing of the thumb's base and bend of its two joints that bring the pad onto a place of the wheel. */
-function reach(target, from) {
+function reach(target, from, most) {
   // The end joint stays bent, so that the pad presses and not the tip
-  const v = [0, 0, from[0], Math.max(from[1], .4)], lo = [-.7, -.8, -.3, .35], hi = [.7, .8, 1, 1], to = new THREE.Vector3();
+  const v = [0, 0, from[0], Math.max(from[1], .4)], lo = [-most, -.8, -.3, .35], hi = [most, .8, 1, 1], to = new THREE.Vector3();
   const miss = () => thumbPad([v[2], v[3]], v[0], v[1], to).distanceTo(target);
   let best = miss();
   for (let step = .2; step > .003; step *= .6) for (let pass = 0; pass < 5; pass++) for (let k = 0; k < 4; k++) for (const dir of [1, -1]) {
@@ -247,9 +247,13 @@ function reach(target, from) {
 }
 /** Joint angles of the five digits (index to little finger, thumb) while the hand holds the grip. */
 export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? closeThumb(d) : close(d));
-// The upper button the thumb works without letting go: BOOST on the left, WING on the right (the same place, mirrored)
-const BUTTON = new THREE.Vector3(.074 - WHEEL_GRIP.x, .053 - WHEEL_GRIP.y, -.0193 - WHEEL_GRIP.z);
-export const THUMB_REACH = reach(BUTTON, GRIP_ANGLES[4].slice(1));
+// The upper four caps of a side (mirrored on the right). BOOST and WING, the second, lie best under the thumb. For the
+// outer ones the whole hand slides along the grip by `slide` (metres) and the thumb does the rest.
+export const THUMB_REACHES = WHEEL_GRIP.buttons.slice(0, 4).map(([x, y], row) => {
+  const slide = [.014, 0, 0, -.016][row];
+  return { slide, ...reach(new THREE.Vector3(x - WHEEL_GRIP.x, y - WHEEL_GRIP.y - slide, -.0193 - WHEEL_GRIP.z), GRIP_ANGLES[4].slice(1), row === 1 ? .7 : .5) };
+});
+export const THUMB_REACH = THUMB_REACHES[1];
 
 /** Where the wrist is and how the hand lies, for the arm that carries it: metres from the grip, left hand. */
 export const GLOVE_HOLD = (() => {
@@ -723,7 +727,7 @@ export function dressGloveMaterial(mat, { team = 0xc8281e, level = "high" } = {}
 
 /**
  * One gloved hand on its bones, bound in the grip. Hang `group` in the hand's pivot on the rim.
- * pose(open, pull, sway, press, clutch, tight) moves fingers and thumb without allocating.
+ * pose(open, pull, sway, press, clutch, tight, row) moves fingers and thumb without allocating.
  */
 export function buildGlove({ side, level = "high", material, tabMaterial = null }) {
   const name = side > 0 ? "left" : "right", group = new THREE.Group();
@@ -765,10 +769,10 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
     cuff.add(tab);
   }
   // The thumb's other poses, as turns of its three bones: lifted off while the hand lets go, and on its button
-  const thumb = rest.slice(12), T = THUMB_REACH, g = GRIP_ANGLES[4];
+  const thumb = rest.slice(12), g = GRIP_ANGLES[4];
   const turned = (j, x, z = 0) => thumb[j].q.clone().multiply(_q.setFromAxisAngle(Z, side * z)).multiply(new THREE.Quaternion().setFromAxisAngle(X, -x));
   const away = [turned(0, -.16, -.18), turned(1, -g[1] * .5), turned(2, -g[2] * .5)];
-  const onButton = [turned(0, T.swingX, T.swingZ), turned(1, T.bend[0] - g[1]), turned(2, T.bend[1] - g[2])];
+  const onButtons = THUMB_REACHES.map(T => [turned(0, T.swingX, T.swingZ), turned(1, T.bend[0] - g[1]), turned(2, T.bend[1] - g[2])]);
   const flex = (k, by) => { const r = rest[k]; r.bone.quaternion.copy(r.q).multiply(_q.setFromAxisAngle(X, -by)); };
   return {
     group, mesh, bones, shiftFinger: bones[1],
@@ -778,10 +782,10 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
     setDetail(next) { if (next === level) return; level = next; mesh.geometry.dispose(); mesh.geometry = handGeometry(side, level); },
     /**
      * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger hook the
-     * shift paddle towards the driver. sway: the thumb's small life (rad towards the middle of the wheel). press 0-1: thumb on its button.
-     * clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
+     * shift paddle towards the driver. sway: the thumb's small life (rad towards the middle of the wheel). press 0-1: thumb on the button
+     * of `row` (0 to 3 from above). clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
      */
-    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0) {
+    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0, row = 1) {
       for (let k = 0; k < 4; k++) {
         const o = smooth(open * 1.3 - .1 * k), a = GRIP_ANGLES[k], tug = k < 2 ? pull : clutch;
         // An open hand in the air stays loosely curled; a pulling finger hooks its end joint behind the paddle
@@ -789,7 +793,7 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
         flex(k * 3 + 1, -o * (a[1] - .55) + (.015 * tight + .2 * tug) * (1 - o));
         flex(k * 3 + 2, -o * (a[2] - .30) + (.07 * tight + .34 * tug) * (1 - o));
       }
-      const off = smooth(open * 1.6), on = press * (1 - off);
+      const off = smooth(open * 1.6), on = press * (1 - off), onButton = onButtons[row] ?? onButtons[1];
       for (let j = 0; j < 3; j++) {
         const q = thumb[j].bone.quaternion.copy(thumb[j].q);
         // No two hands lie alike: the right thumb rests a little straighter and further in
