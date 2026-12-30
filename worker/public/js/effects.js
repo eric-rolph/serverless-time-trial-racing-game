@@ -5250,9 +5250,14 @@ export class RaceEffects {
       }
       if (onRoad) this.spray.trail(carGroup, carGroup.position, carGroup.quaternion, roadY, wet * this._waterAt(carGroup.position) * onRoad / 4, dt, true);
     }
-    // A camera that rides behind the car would only see white
-    const near = camera && camera.position.distanceToSquared(carGroup.position) < 13 * 13;
-    this.spray.update(poolDt, this._wind, near ? carGroup.position : null);
+    // A camera that rides behind the car would only see white. One beside the road looks across it, or towards it.
+    let rides = false;
+    if (camera) {
+      this._segDir.subVectors(carGroup.position, camera.position);
+      const E = camera.matrixWorld.elements, F = this._fwd;
+      rides = this._segDir.lengthSq() < 13 * 13 && this._segDir.dot(F) > 2 && -(E[8] * F.x + E[9] * F.y + E[10] * F.z) > 0.85;
+    }
+    this.spray.update(poolDt, this._wind, rides ? carGroup.position : null);
   }
 
   /** The water does not lie evenly: the same long waves as in roadWaterDepth of track.js. */

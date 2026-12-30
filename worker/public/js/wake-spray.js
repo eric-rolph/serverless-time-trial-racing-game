@@ -273,7 +273,7 @@ export class WakeSpray {
     const U = this.material.uniforms;
     U.uTime.value = this.time;
     U.uWind.value.copy(wind);
-    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.8);
+    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.45);
     else U.uOwnView.value.w = 0;
     this._send();
   }

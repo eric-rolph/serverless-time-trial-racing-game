@@ -1836,7 +1836,8 @@ if (apexEffWet > .01) {
   float wetFilm = apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)) * (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
   // It lies in streaks along the road, and where the tyres run they press it out
   float filmStreak = smoothstep(0.34, 0.66, fibers.b * 0.55 + apexMacro.g * 0.25 + apexMed.a * 0.20);
-  float film = mix(0.66, 1.14, filmStreak) * (1.0 - 0.42 * (1.0 - smoothstep(0.10, 0.55, apexTire)));
+  filmStreak = mix(0.55, filmStreak, 0.25 + 0.75 * smoothstep(0.38, 0.62, apexMacro.r)); // more in one place than in another
+  float film = mix(0.72, 1.14, filmStreak) * (1.0 - 0.42 * (1.0 - smoothstep(0.10, 0.55, apexTire)));
   float reflWeight = clamp(wetFilm * mix((0.06 + 0.80 * waterFresnel) * film, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
   float planarCov = 0.0;
   vec3 planarCol = vec3(0.0);
@@ -1901,7 +1902,7 @@ if (apexEffWet > .01) {
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
   vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
-  outgoingLight *= mix(1.0, mix(0.62, 0.90, filmStreak), apexEffWet * (1.0 - apexPuddle));
+  outgoingLight *= mix(1.0, mix(0.64, 0.86, filmStreak), apexEffWet * (1.0 - apexPuddle));
   // Where the mirror knows what stands there, the open sky must not shine through it a second time
   outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
