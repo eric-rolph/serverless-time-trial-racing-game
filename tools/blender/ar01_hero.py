@@ -36,6 +36,9 @@ SIDES = (-1, 1)
 # Anchors, the same names and numbers as in worker/public/js/car-size.js: parts are tied to these.
 HUB_F, HUB_R, HUB_X = 1.30, -1.30, 0.84
 HUB_Y = 0.026  # height of the front wheels while the car stands still
+# The front wing hangs this far below the height its numbers are written for (FW_DROP in car-size.js): 0.11 m above the
+# road instead of 0.16. At top speed the nose sinks about 0.07 m on its springs and tyres, so it cannot hang lower.
+FW_DROP = 0.045
 
 
 class Level:
@@ -134,6 +137,8 @@ def add_mesh(name, mat, verts, faces, group="Body", outward=None, seen=None):
     """`outward` turns every face that way; `seen` turns an open piece as a whole towards the place it is looked at from."""
     data = bpy.data.meshes.new(name)
     bm = bmesh.new()
+    if name.startswith("FW_") and not name.startswith(("FW_Pylon", "FW_Actuator")):  # those two reach from the wing to the nose
+        verts = [(p[0], p[1] - FW_DROP, p[2]) for p in verts]
     vs = [bm.verts.new(to_bl(p)) for p in verts]
     for f in faces:
         try:
@@ -329,10 +334,10 @@ def mark(name, mat, points, outward, group="Rear"):
 # --- Nose, cockpit rim and lower tub ----------------------------------------
 
 NOSE = Table("cy rx top bot nt nb pinch dip", [
-    (HUB_F + 1.080, -0.012, 0.070, 0.0300, 0.0260, 2.3, 2.3, 0.03, 0.000),
-    (HUB_F + 0.900, 0.022, 0.102, 0.0520, 0.0400, 2.5, 2.6, 0.06, 0.001),
-    (HUB_F + 0.680, 0.066, 0.134, 0.0720, 0.0570, 2.8, 3.0, 0.08, 0.003),
-    (HUB_F + 0.440, 0.112, 0.162, 0.0900, 0.0780, 3.0, 3.4, 0.09, 0.004),
+    (HUB_F + 1.080, -0.042, 0.070, 0.0300, 0.0260, 2.3, 2.3, 0.03, 0.000),  # the tip droops to the wing
+    (HUB_F + 0.900, -0.002, 0.102, 0.0520, 0.0400, 2.5, 2.6, 0.06, 0.001),
+    (HUB_F + 0.680, 0.052, 0.134, 0.0720, 0.0570, 2.8, 3.0, 0.08, 0.003),
+    (HUB_F + 0.440, 0.106, 0.162, 0.0900, 0.0780, 3.0, 3.4, 0.09, 0.004),
     (HUB_F + 0.200, 0.146, 0.184, 0.1130, 0.1020, 3.2, 3.8, 0.09, 0.005),
     (HUB_F, 0.160, 0.208, 0.1400, 0.1240, 3.3, 4.2, 0.08, 0.005),
     (1.120, 0.161, 0.254, 0.1715, 0.1610, 3.4, 4.6, 0.07, 0.006),
@@ -813,7 +818,10 @@ def build_front_wing():
 
     last = len(FW_PARTS) - 1
 
-    def upper(x, z):  # upper side of the wing under the nose
+    def upper(x, z):
+        return wing_top(x, z) - FW_DROP
+
+    def wing_top(x, z):  # upper side of the wing under the nose, at the height its numbers are written for
         for i in range(last + 1):
             le, _, c, w = front_wing_station(x)[i]
             f = (le - z) / (c * math.cos(w))

@@ -33,10 +33,10 @@ try {
     const { batchPanelShadows } = await import("/js/panel-shadows.js");
     const { GLTFLoader } = await import("/vendor/GLTFLoader.js");
     const models = new GLTFLoader();
-    const [ar01Body, f1Wheel, f1Helmet] = await Promise.all(["ar01_body", "f1_wheel", "f1_helmet"]
+    const [ar01Body, f1Helmet] = await Promise.all(["ar01_body", "f1_helmet"]
       .map(name => models.loadAsync("/models/" + name + ".glb")));
     const reports = [];
-    for (const assets of [null, { ar01Body, f1Wheel, f1Helmet }]) {
+    for (const assets of [null, { ar01Body, f1Helmet }]) {
       const car = buildCar(0xed3b31, 1, false, true, assets);
       const crumple = new Crumple(car), scene = new T.Scene(), camera = new T.PerspectiveCamera();
       camera.position.set(4, 2, 5);

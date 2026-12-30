@@ -1,7 +1,7 @@
 // The corners of the car: links of the suspension, drums with their ducts and the face of the wheels.
 // Shapes only, in metres; car.js gives them their materials and moves them.
 import * as THREE from "../vendor/three.module.js";
-import { HUB_F, HUB_R, TAILPIPE, TAIL_LAMP } from "./car-size.js";
+import { FW_DROP, HUB_F, HUB_R, TAILPIPE, TAIL_LAMP } from "./car-size.js";
 
 /** Service hardware on the near body. These pieces are batched with their
  * host parts before deformation. The wing leaves with its pivots and the
@@ -40,7 +40,7 @@ export function serviceHardware(hinge) {
       const back = (1.060 - d) / .530;
       const x = .602 + .060 * back ** 1.6 + .9 * Math.max(0, h + .04) ** 2;
       body.push(new THREE.CylinderGeometry(.0048, .0048, .017, 8)
-        .rotateZ(Math.PI / 2).translate(x * s, h, HUB_F + d));
+        .rotateZ(Math.PI / 2).translate(x * s, h - FW_DROP, HUB_F + d));
     }
   }
   return { body, wing, surround };
@@ -71,7 +71,7 @@ export function frontFlap(geometry, paintIndex) {
       const key = ((Math.round(x * 1e5) * 1e5 + Math.round(y * 1e5)) * 1e6 + Math.round(z * 1e5));
       parent[i] = seen.get(key) ?? i;
       seen.set(key, i);
-      if (x < .555 && y > .05 && z < 1.96) seed = i;
+      if (x < .555 && y > .05 - FW_DROP && z < 1.96) seed = i;
     }
     if (j > group.start && (j - group.start) % 3) parent[root(i)] = root(ix[j - 1]);
   }
@@ -86,7 +86,7 @@ export function frontFlap(geometry, paintIndex) {
     // leading edge follows front_wing_station in ar01_hero.py.
     const angle = -.235 * smooth(x, .17, .255) * (1 - smooth(x, .555, .62));
     if (!angle) continue;
-    const y = p.getY(i) - (-.053 + .069 * smooth(x, .12, .54));
+    const y = p.getY(i) - (-.053 - FW_DROP + .069 * smooth(x, .12, .54));
     const z = p.getZ(i) - (2.077 - .132 * (x / .56) ** 1.9);
     const c = Math.cos(angle) - 1, s = Math.sin(angle);
     dp.setXYZ(i, 0, y * c - z * s, z * c + y * s);
