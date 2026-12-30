@@ -54,3 +54,83 @@ node tools/surface-review.mjs --fallback
 The tool steers the practice WASM car on the club and GP opening straights. It renders the same measured runs through the 48 kHz worklet and the 44.1 kHz fallback in separate invocations. It checks that the middle and hard margin stay clear, each one-sided excursion favors the correct channel, the return to asphalt ends the rolling sound and the wet pass crosses water. Two additional checks reuse those positions with a pit asphalt override and a chassis-only replay.
 
 The dry column measures asphalt separately so the left and right readings still isolate the other surfaces. Levels are measured after each recording's filters and pan, before the road bus. These checks do not establish how clearly listeners can identify a surface in the full mix.
+
+## Surface and weather handoff
+
+Use the existing final `extras` object on EngineAudio.update. Each tyre entry shares the same index as the corresponding physics wheel. Keep values synchronized to state.tick, including on replay. No independent audio weather timeline is needed.
+
+```js
+extras.tyres = [
+  { material: "kerb", kerb: "ramped", waterDepth: .1, temperature: 73 },
+  { material: "asphalt", waterDepth: .12, temperature: 76 },
+  { material: "metal", stepMm: 4, temperature: 91 },
+  { material: "grass-grid", looseness: .3, temperature: 92 }
+];
+extras.weather = {
+  rain: .18, waterDepth: .12, wind: { right: -9, forward: 12 },
+  lightningDistance: 343, lightningId: 5, spray: .33
+};
+```
+
+### Material names
+
+| Physics | Audio | Detail |
+| --- | --- | --- |
+| asphalt | oldAsphalt | Irregular aggregate |
+| asphalt-new | freshAsphalt | Fine, subdued |
+| asphalt-coarse | coarseAsphalt | Raised upper band |
+| asphalt-polished | polishedAsphalt | Thin hiss over a lower base |
+| concrete | concrete | 4.8 m seams |
+| paint | paint | Bright contact patch |
+| kerb-flat | flatKerb | Short-grain roll |
+| kerb-ramped | rampedKerb | Entry and suspension return |
+| kerb-rumble | rumbleKerb | Measured teeth when mapped |
+| kerb-sausage | sausageKerb | Deeper entry and longer rebound |
+| turf | artificialTurf | Close-set ribs |
+| run-off | pavedRunoff | Hard paving seams |
+| run-off-abrasive | abrasiveRunoff | Rough grain and loose fragments |
+| grass | grass | Irregular low-frequency roll |
+| gravel | gravel | Continuous crunch with floor hits and pickup |
+| sand | sand | Moving low band |
+| dirt | dirt | Coarse dragging and debris |
+| grass-grid | grassGrid | Broken 36 cm grid |
+| cobbles | cobbles | 6 mm blocks every 12 cm, repetition at speed in m/s divided by .12 |
+| metal | metal | One 3–5 mm step on entry, then sheet resonance |
+
+Use `material: "kerb"` with `kerb` set to flat, ramped, rumble or sausage as an alternative. Bare kerb defaults to rumble. Audio names, road, and 0/1/2 stay valid. An unknown explicit name warns once per name per module load and uses asphalt. Omission preserves existing track detection. The procedural extensions fall back to existing audio on the lowest processing tier.
+
+### Per-wheel object
+
+| Key | Units and range | If omitted |
+| --- | --- | --- |
+| material | Table name | `wheel.surfaceMaterial`, then `sim.tireMaterial(i)`, then geometry and legacy surface detection. `extras.materials[i]` takes priority over this object. |
+| kerb | String shape | Rumble for bare kerb |
+| stepMm | Millimetres, 3–5 | 4 for metal, 6 fixed for cobbles |
+| looseness | Fraction 0–1 | Material default. `extras.looseness[i]` takes priority. |
+| waterDepth | Normalized local water 0–1, dry to saturated | Shared water depth. Only detailed rolling and tread layers use this per-wheel override. |
+| temperature | °C, 20–140 | `sim.tireTemp(i)`, then 80 |
+| wear | Fraction 0–1, 0 fresh | `sim.tireWear(i)`, then 0 |
+| graining | Severity 0–1 | `sim.tireGraining(i)`, then 0 |
+| blistering | Severity 0–1 | `sim.tireBlistering(i)`, then 0 |
+
+Do not duplicate load, slip, contact, spin, flat spots or speed inside this object. Use the existing channels documented in SOUND-INPUTS.md. For direct sound design calls `surface` also accepts the optional kerb shape and stepMm. Zero load or speed mutes rolling noise.
+
+### Weather object
+
+| Key | Units and range | If omitted |
+| --- | --- | --- |
+| rain | Intensity 0–1 | Positional wetness, else dry |
+| waterDepth | Normalized road water 0–1 | Positional wetness, else dry |
+| wind | Object with signed right and forward components in m/s, car-relative direction of arrival, strength capped at 30 m/s | Calm. A scalar magnitude in m/s plus direction in radians also works. |
+| direction | Radians positive right, zero ahead | 0, ignored with complete vector |
+| lightningDistance | Nonnegative metres | stormDistance, otherwise no roll |
+| lightningId | Unique non-null string or number per flash | flash, otherwise no roll |
+| spray | Normalized nearby car spray 0–1 | draftLevel, then 0 |
+| draftPan | −1 left through +1 right | Existing draftPan, then centre |
+| stands | Nearby canopy amount 0–1 | Active crowd proximity, otherwise zero |
+
+Use both lightning fields together. Repeating the same ID does not schedule another roll. The delay is distance divided by 343, in simulated seconds. The cockpit rain hits decay independently from tyre wash. Keep normalized depths distinct from physical millimetres until the weather and physics teams agree on a conversion.
+
+### Verification
+
+The sound-detail test checks all 20 names and distinct bands, collision-free aliases, one warning per unknown, block spacing, metal entry count and height response, vector pan, speed and propagation. The local listening room enumerates all profiles from the same table. The extra inputs have been exercised with synthetic telemetry. Live producer wiring and blind human discrimination remain open.

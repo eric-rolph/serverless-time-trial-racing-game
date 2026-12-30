@@ -1,11 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { surface, materials, Detail } from "../public/js/sound-detail.js";
 
 const input = {speed:33, load:2500, slip:.15, side:-1, wetness:0};
 describe("wheel materials", () => {
-  it("maintains 16 distinct spectra and three legacy aliases", () => {
+  it("maintains 20 distinct spectra and three legacy aliases", () => {
     const timbres = materials.map(material => surface({...input,material}));
-    expect(new Set(timbres.map(x => [x.body,x.grit].join("/"))).size).toBe(16);
+    expect(new Set(timbres.map(x => [x.body,x.grit].join("/"))).size).toBe(20);
     for (const [i,id] of ["freshAsphalt","rumbleKerb","grass"].entries()) {
       expect(surface({...input,material:i}).material).toBe(id);
     }
@@ -91,4 +91,31 @@ it("plays one detent per edge, never a stale click on TV", () => {
   a._lastCam = "helmet";
   a.still = true;
   expect(w.play("rotary")).toBe(false);
+});
+
+it("covers the entire SYSTEMS physics table including four kerb shapes",()=>{
+  const names=["asphalt","asphalt-new","asphalt-coarse","asphalt-polished","concrete","paint",
+    "kerb-flat","kerb-ramped","kerb-rumble","kerb-sausage","turf","run-off","run-off-abrasive",
+    "grass","gravel","sand","dirt","grass-grid","cobbles","metal"];
+  const rows=names.map(material=>surface({...input,material}));
+  expect(rows.map(x=>x.material).sort()).toEqual([...materials].sort());
+  expect(new Set(rows.map(x=>[x.body,x.grit,x.level,x.hz].join("/"))).size).toBe(names.length);
+  for (const shape of ["flat","ramped","rumble","sausage"])
+    expect(surface({...input,material:"kerb",kerb:shape})).toEqual(surface({...input,material:"kerb-"+shape}));
+  expect(rows.at(-2)).toMatchObject({hz:275,stepMm:6});
+  expect(rows.at(-1)).toMatchObject({hz:0,stepMm:4});
+  const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try {
+    for (let n=0;n<3;n++) expect(surface({...input,material:"new-unknown"})).toEqual(rows[0]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  } finally {warn.mockRestore()}
+});
+it("strikes just the leading edge of a metal plate and accepts the weather vector",()=>{
+  const hits=[];
+  const d=new Detail({ctx:{currentTime:0},roadStereo:[{},{}],knock:(hz,level)=>hits.push(level),burst(){}});
+  d.wheels[0].road={bands:[{q:{setTargetAtTime(){}}}],play(){},quiet(){}};
+  ["metal","metal","road","metal"].forEach((material,i)=>d.wheel(0,{...input,material,stepMm:i?5:3},i/60,1/60,1,1));
+  expect(hits).toHaveLength(2);
+  expect(hits[1]/hits[0]).toBeCloseTo(5/3);
+  expect(weather({wind:{right:-9,forward:12},lightningDistance:343})).toMatchObject({wind:.5,pan:-.6,delay:1});
 });

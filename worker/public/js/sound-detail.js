@@ -17,21 +17,40 @@ const beds = {
   dirt: [323, 962, .24, .62, 0, .56],
   pavedRunoff: [210, 2270, .078, .4, 2.9, .08],
   abrasiveRunoff: [490, 3900, .136, .75, 0, .32],
+  polishedAsphalt: [158, 4170, .049, .67, 0, 0],
+  grassGrid: [226, 1650, .15, .62, .36, .18],
+  cobbles: [365, 1360, .194, .46, .12, .035],
+  metal: [855, 4760, .10, .55, 0, 0],
 };
 export const materials = Object.keys(beds);
 const unit = n => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
 const travel = speed => Math.min(125, Math.abs(speed || 0));
-const aliases = { road: "freshAsphalt", kerb: "rumbleKerb", 0: "freshAsphalt", 1: "rumbleKerb", 2: "grass" };
-function materialName(value) {
+const aliases = {
+  road:"freshAsphalt", 0:"freshAsphalt", 1:"rumbleKerb", 2:"grass",
+  asphalt:"oldAsphalt", "asphalt-new":"freshAsphalt", "asphalt-coarse":"coarseAsphalt",
+  "asphalt-polished":"polishedAsphalt", turf:"artificialTurf", "grass-grid":"grassGrid",
+  "run-off":"pavedRunoff", "run-off-abrasive":"abrasiveRunoff", kerb:"rumbleKerb",
+  "kerb-flat":"flatKerb", "kerb-ramped":"rampedKerb", "kerb-rumble":"rumbleKerb", "kerb-sausage":"sausageKerb",
+};
+const missing = new Set();
+function materialName(value, kerb) {
+  if (value == null) return "oldAsphalt";
+  if (value === "kerb" && kerb) value = "kerb-" + kerb;
   if (Object.hasOwn(beds, value)) return value;
-  return Object.hasOwn(aliases, value) ? aliases[value] : "freshAsphalt";
+  if (Object.hasOwn(aliases, value)) return aliases[value];
+  if (!missing.has(value)) {
+    missing.add(value);
+    console.warn("Unknown tyre material, using asphalt", value);
+  }
+  return "oldAsphalt";
 }
-export function surface({material, speed, load, slip, looseness, wetness, side}, out = {}) {
-  const id = materialName(material);
+export function surface({material, kerb, stepMm, speed, load, slip, looseness, wetness, side}, out = {}) {
+  const id = materialName(material,kerb);
   const [body, grit, strength, high, pitch, loose] = beds[id];
   const v = travel(speed), pace = Math.sqrt(v / 55), wet = unit(wetness), slide = unit(slip);
   const pressure = Math.sqrt(unit(load / 3200)) * unit((v - .6) / 4);
   out.material = id;
+  out.stepMm = id === "cobbles" ? 6 : id === "metal" ? (Number.isFinite(stepMm) ? Math.max(3,Math.min(5,stepMm)) : 4) : 0;
   out.pan = Number.isFinite(side) ? unit((side + 1) / 2) * 2 - 1 : 0;
   out.loose = looseness == null ? loose : unit(looseness);
   out.body = body * (.66 + .48 * pace);
@@ -68,6 +87,19 @@ class Grain {
     src.start(0, offset % (buffer.duration || 1));
     this.source = src;
   }
+  ridges(ctx, hz, depth, t) {
+    if (!this.ridge && !hz) return;
+    if (!this.ridge) {
+      const osc = ctx.createOscillator(), drive = ctx.createGain();
+      drive.gain.value = 0;
+      osc.type = "triangle";
+      osc.connect(drive).connect(this.bands[0].level);
+      osc.start(t);
+      this.ridge = {hz:osc.frequency,depth:drive.gain};
+    }
+    if (hz) target(this.ridge.hz, hz, t, .009);
+    target(this.ridge.depth, hz ? depth : 0, t, .009);
+  }
   play(x, t, gain) {
     if (!x.level || !gain) return this.quiet(t);
     this.live = true;
@@ -79,6 +111,7 @@ class Grain {
     target(high.level, gain * x.level * x.high, t);
   }
   quiet(t) {
+    if (this.ridge) target(this.ridge.depth, 0, t, .009);
     if (this.live) for (const b of this.bands) target(b.level, 0, t, .009);
     this.live = false;
   }
@@ -109,8 +142,9 @@ export class Detail {
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
-    const value = extras?.materials?.[i] ?? wheel.surfaceMaterial ?? sim?.tireMaterial?.(i);
-    const id = this.wheels[c].explicit = value == null ? null : materialName(value);
+    const tyre = extras?.tyres?.[i];
+    const value = extras?.materials?.[i] ?? tyre?.material ?? wheel.surfaceMaterial ?? sim?.tireMaterial?.(i);
+    const id = this.wheels[c].explicit = value == null ? null : materialName(value,tyre?.kerb);
     if (!id || !contact) return;
     const edge = id === "rumbleKerb";
     g.kerb[c] = edge ? 1 : 0;
@@ -125,7 +159,7 @@ export class Detail {
     // Corrugations too fast for frame ticks still beat at the rolling
     // frequency. Slower concrete seams get individual suspension hits.
     if (b.hz >= 34 && b.material !== "rumbleKerb") {
-      b.body = b.hz;
+      b.body = b.hz * rate;
       b.high *= .66;
     }
     const m = b.material;
@@ -138,7 +172,17 @@ export class Detail {
     if (w.road) {
       target(w.road.bands[0].q, b.hz >= 34 ? 6 : 1.4, t);
       w.road.play(b, t, mix * (b.hz >= 34 ? 1.65 : 1));
+      // Clock close-set blocks at audio rate, including at high speed.
+      if (m === "cobbles" || w.road.ridge)
+        w.road.ridges(a.ctx, m === "cobbles" && b.level ? b.hz * rate : 0, b.level * mix * b.stepMm / 6, t);
     }
+    if (b.level && m === "metal" && w.last !== m) {
+      // One leading lip per contact. A plate is smooth between the edges.
+      const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
+      a.knock(244, impact * 1.48, .074, side);
+      a.burst(2330, impact * 1.72, .099, 7, 0, side);
+    }
+    if (m !== w.last) w.joint = 0;
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
     if (b.level && rubble) w.carried = Math.max(w.carried, b.loose);
     else w.carried *= Math.exp(-dt * (1.15 + travel(x.speed) * .023));
@@ -150,7 +194,7 @@ export class Detail {
       a.burst(tall ? 102 : 169, b.level * mix * (tall ? 2.4 : 1.4), tall ? .115 : .063, 1.6, 0, a.roadStereo[c%2]);
     }
     // Kerb teeth in the base graph already follow actual travel direction.
-    if (b.level && b.hz && b.hz < 34 && m !== "rumbleKerb" && t >= w.joint) {
+    if (b.level && b.hz && b.hz < 34 && m !== "cobbles" && m !== "rumbleKerb" && t >= w.joint) {
       a.burst(260, b.level * mix * 2.5, .054, 1.3, 0, a.roadStereo[c%2]);
       if (c<2) a.knock(124, b.level * mix * .63, .047, a.roadStereo[c%2]);
       w.joint = t + 1 / (b.hz * rate);
@@ -193,10 +237,12 @@ export class Detail {
       x.speed = speed;
       x.load = a._cornerLoads[c] * (c < 2 ? 1850 : 2100);
       x.slip = a._cornerSlips[c];
-      x.looseness = extras?.looseness?.[i];
-      x.wetness = wet;
+      const condition = extras?.tyres?.[i];
+      x.looseness = extras?.looseness?.[i] ?? condition?.looseness;
+      x.stepMm = condition?.stepMm;
+      x.wetness = condition?.waterDepth ?? wet;
       x.side = (c%2 ? 1 : -1) * (tv ? .13 : .77);
-      const w = this.wheels[c], condition = extras?.tyres?.[i];
+      const w = this.wheels[c];
       x.temperature = condition?.temperature ?? a._cornerTemps[c];
       x.wear = condition?.wear ?? sim?.tireWear?.(i);
       x.graining = condition?.graining ?? sim?.tireGraining?.(i);
@@ -264,9 +310,17 @@ export function weather(state = {}, out = {}) {
   out.rain = rain;
   out.water = water;
   out.stage = !rain ? "dry" : rain < .23 ? "drizzle" : rain < .58 ? "steady" : rain < .86 ? "heavy" : "cloudburst";
-  out.wind = unit(Math.abs(state.wind || 0) / 30);
-  out.pan = Math.sin(Number.isFinite(state.direction) ? state.direction : 0);
-  out.delay = Number.isFinite(state.stormDistance) && state.stormDistance >= 0 ? state.stormDistance / 343 : null;
+  const wind = state.wind, right = wind?.right, forward = wind?.forward;
+  if (Number.isFinite(right) && Number.isFinite(forward)) {
+    const speed = Math.hypot(right,forward);
+    out.wind = unit(speed / 30);
+    out.pan = speed ? right / speed : 0;
+  } else {
+    out.wind = unit(Math.abs(wind || 0) / 30);
+    out.pan = Math.sin(Number.isFinite(state.direction) ? state.direction : 0);
+  }
+  const distance = state.lightningDistance ?? state.stormDistance;
+  out.delay = Number.isFinite(distance) && distance >= 0 ? distance / 343 : null;
   return out;
 }
 
@@ -314,8 +368,9 @@ class Sky {
       a.burst(345 + pace*100, mix * (.054*s.water*pace + .11*spray), .11, 1.33, 0, a.channels.road);
       this.floorAt = t + (.11 + .033*Math.sin(t*23)) / rate;
     }
-    if (input.flash != null && this.flash !== input.flash && s.delay != null) {
-      this.flash = input.flash;
+    const flash = input.lightningId ?? input.flash;
+    if (flash != null && this.flash !== flash && s.delay != null) {
+      this.flash = flash;
       if (this.pending.length < 6) this.pending.push({at:this.time + s.delay, gain: 1.24/(1+s.delay*.38)});
     }
     for (let i=this.pending.length-1;i>=0;i--) {
