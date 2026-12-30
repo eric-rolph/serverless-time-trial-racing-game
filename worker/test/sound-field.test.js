@@ -418,7 +418,10 @@ it("sends just one short wash to the wet struck side and preserves the dry respo
   expect(wash[1]).toBeCloseTo(2.116);
   expect(wash[4]).toBe(-.7);
   expect(wash[5]).toBe(a.impactBus);
-  f.clear(2.1);
+  const pending=[...f.hits].find(v=>v.name==="sheet");
+  pending.level.cancelScheduledValues=vi.fn();
+  f.clear(2.09);
+  expect(pending.level.cancelScheduledValues).toHaveBeenCalledWith(2.09);
   expect(f.hits.size).toBe(0);
   delete f.buffers.storm;
   a.ctx.currentTime=3;

@@ -45,6 +45,8 @@ export async function init({mask = false} = {}) {
       for (const {ev,prev} of hits) {
         const severity = Math.min(1.5,Math.max(.16,ev.approachSpeed/22));
         a.vehicleImpact(ev,severity,prev);
+        if (!a.contacts.shots.some(v=>v.id.startsWith("s_concrete_")))
+          throw Error("Wet practice collision missed the concrete recording");
       }
       const sim = {rpm:()=>rpm,gear:()=>gear,tireLoad:i=>load[i],tireUtilization:i=>util[i],
         tireSurface:i=>surface[i],tireTemp:i=>temp[i]};

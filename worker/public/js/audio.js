@@ -3913,7 +3913,8 @@ export class EngineAudio {
   vehicleImpact(hit, severity, state, other, tag, contactTime) {
     if (!this.audible || this.still || (hit.flags & 16)) return;
     let pan = clamp(-finite(hit.localPos?.[0]) * .85, -.85, .85);
-    let mix = this.contacts.impact(hit, state, other, pan, contactTime);
+    const mix = this.contacts.impact(hit, state, other, pan, contactTime);
+    let power = 1;
     const car = hit.colliderKind === 9, speed = hit.approachSpeed;
     if (!mix || (car && speed < .5)) return;
     if (this._lastCam === "tv" && this._pose?.set && hit.worldPos) {
@@ -3922,13 +3923,13 @@ export class EngineAudio {
       const p = hit.worldPos;
       this.contacts.locate(pan, p[0], p[1], p[2]);
       pan = this.contacts.pan;
-      mix *= this.contacts.power;
+      power = this.contacts.power;
     }
     if (car && speed < 10) {
       const rub = isPanelRub(hit);
-      if (!rub) this.detail?.field.impact(severity, 1, pan, speed, mix);
-      this.playCarContact(severity * mix, speed, pan, rub);
-    } else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix);
+      if (!rub) this.detail?.field.impact(severity, 1, pan, speed, mix, power);
+      this.playCarContact(severity * mix * power, speed, pan, rub);
+    } else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix, true, power);
   }
 
   /**
@@ -3936,7 +3937,7 @@ export class EngineAudio {
    * Material codes: 0=RUBBER, 1=STEEL, 2=CONCRETE, 3=WOOD, 4=ROCK, 5=FOAM, 6=PLASTIC. `tag` names the struck object
    * ("coach", "tent", "stand" ...) where the material alone would say too little.
    */
-  impact(severity, material = 2, speed = 15, pan = 0, tag = null, dry = 1, own = true) {
+  impact(severity, material = 2, speed = 15, pan = 0, tag = null, mix = 1, own = true, power = 1) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0)) return;
     this.trackBranch?.wake(this.ctx.currentTime, 2);
@@ -3947,10 +3948,13 @@ export class EngineAudio {
     // Per-material 35 ms debounce + max 6 concurrent transient crash bursts
     if (t < this._impactMatAfter[mat]) return;
     const struct = crashStruct(tag, mat);
+    // A distant camera attenuates the sound without changing the
+    // recording blend or the load on the car.
+    const dry = mix * power;
     this.events.object(struct, tag, sev, pan, null, false, dry);
     // A loaded contact bank replaces most of the synthetic hit. The
     // load through the player's driveline still follows the full impulse.
-    if (own) this.detail?.field.impact(sev, mat, pan, finite(speed,15), dry);
+    if (own) this.detail?.field.impact(sev, mat, pan, finite(speed,15), mix, power);
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;

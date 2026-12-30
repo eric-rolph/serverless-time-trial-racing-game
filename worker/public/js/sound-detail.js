@@ -243,11 +243,20 @@ export class Detail {
     for (let c=0;c<4;c++) {
       const w=this.wheels[c];
       const cue=a._cornerBite[c]>.04 || a._cornerPreLocks[c]>.04;
-      if (!a._cornerLoads[c]) w.settleUntil=w.cueUntil=0;
+      if (!a._cornerLoads[c]) {
+        w.settleUntil=w.cueUntil=0;
+        w.driven=false;
+      }
       else if (a._cornerLocks[c]>.28 || (c>=2 && w.input.spin>.22)) {
         w.driven = c>=2 && w.input.spin>.22;
         w.settleUntil=t+(w.driven ? .45 : .28);
         w.cueUntil=0;
+      } else if (w.driven && a._cornerPreLocks[c]>.04) {
+        // A change from positive slip to brake slip is a new event,
+        // even if the corner is still loaded laterally.
+        w.driven=false;
+        w.settleUntil=0;
+        w.cueUntil=t+.32;
       } else if (cue && !w.cue && !(w.settleUntil>t)) w.cueUntil=t+.32;
       // Slip ratio falls as the driver lifts. Keep the old contact
       // engaged until the tyre rolls, without restarting its warning.
@@ -551,7 +560,7 @@ export class Detail {
         // Keep its loops alive, preserving the playheads. Every onset,
         // lift, material change or buffer arrival takes the full path.
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
-          !x.recovery && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
+          !x.recovery && !x.unwind && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
           x.temperature >= 72 && this.field.buffers.contact && this.field.buffers.ground;
         // The quiet road has 21–26 ms smoothing. Coalesce very small
         // speed increments for at most one 60 Hz frame. Preserve all

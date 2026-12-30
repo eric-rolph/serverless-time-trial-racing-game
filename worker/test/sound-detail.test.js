@@ -447,3 +447,17 @@ it("limits repeat warnings on recovery and immediately protects a different tyre
   d.clear();
   expect(d.tyreGain(0,0)).toBe(1.4);
 });
+
+it("rearms the same rear corner for braking immediately after wheelspin",()=>{
+  const {a,d}=tapRig(), x=d.wheels[2].input;
+  Object.assign(a,{_cornerLoads:[1,1,1,1],_cornerBite:[0,0,.5,0],
+    _cornerLocks:[0,0,0,0],_cornerPreLocks:[0,0,0,0]});
+  x.spin=.53;
+  d.tyreGain(0,1);
+  x.spin=0;
+  expect(d.tyreGain(0,1.05)).toBeCloseTo(.56);
+  expect(x.unwind).toBe(1);
+  a._cornerPreLocks[2]=.18;
+  expect(d.tyreGain(0,1.08)).toBe(1.4);
+  expect(x.unwind).toBe(0);
+});

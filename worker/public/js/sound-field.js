@@ -49,6 +49,9 @@ export class Field {
     }).catch(()=>{});
   }
   stop(v,t) {
+    // A seek can precede the start of a delayed spray or rattle.
+    // Remove its queued attack before fading out the active source.
+    v.level.cancelScheduledValues?.(t);
     set(v.level,0,t,.012);
     v.src.stop(t+.066);
   }
@@ -311,7 +314,7 @@ export class Field {
     this.damped.setValueAtTime(this.normal,t);
     this.damped=null;
   }
-  impact(sev,mat,pan,speed=15,dry=1) {
+  impact(sev,mat,pan,speed=15,dry=1,power=1) {
     const a = this.a, t = a.ctx.currentTime;
     if (sev < .4 || mat > 4) return;
     const impulse = unit((sev-.38)/.58) * unit((speed-1)/13) * (mat===0 ? .52 : 1);
@@ -338,17 +341,17 @@ export class Field {
     // With the direct strike already present, let the lower flex of
     // the structure follow it. The fallback already models the flex.
     const body = water*(1-synthetic);
-    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*(dry+.19*body)*(1-.43*water*synthetic),
+    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*power*(dry+.19*body)*(1-.43*water*synthetic),
       .79+.18*sev-.11*synthetic-.29*body,side,a.impactBus);
     // The dry mix controls the direct hit. A second, lower shiver
     // reaches the driver through the tub even with a recorded strike.
     if (impulse>.34) {
-      this.hit("rattle",t+.094+.057*synthetic,(.35+.18*water)*impulse,
+      this.hit("rattle",t+.094+.057*synthetic,(.35+.18*water)*impulse*power,
         .83-.17*impulse-.06*water,.52*side,a.impactBus);
       // Water displaced at the barrier arrives just behind the hard hit.
       // Keep it on the struck side and in the same limited impact bus.
       if (water && this.buffers.storm)
-        this.hit("sheet",t+.116,.43*water*impulse,.61+.24*unit(speed/35),side,a.impactBus);
+        this.hit("sheet",t+.116,.43*water*impulse*power,.61+.24*unit(speed/35),side,a.impactBus);
     }
   }
 }

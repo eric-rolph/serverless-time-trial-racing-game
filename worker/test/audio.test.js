@@ -4467,3 +4467,25 @@ it("keeps the shared collision channels connected after the last voice ends",()=
   for(const v of bus.nodes) expect(v.disconnect).toHaveBeenCalledTimes(1);
   for(const v of shared) expect(v.disconnect).not.toHaveBeenCalled();
 });
+
+it.each([1,.115])("scales all three wet wall layers at the TV microphone with blend %f",mix=>{
+  sound.detail=new Detail(sound);
+  sound.setStill(false);
+  sound.setScene("drive");
+  sound._lastCam="tv";
+  sound._wet=1;
+  Object.assign(sound._pose,{set:true,x:0,y:0,z:0});
+  const f=sound.detail.field;
+  f.buffers.storm={};
+  const layers=vi.spyOn(f,"hit").mockReturnValue(true);
+  vi.spyOn(sound.contacts,"impact").mockReturnValue(mix);
+  function collide(z) {
+    sound.ctx.currentTime+=1;
+    layers.mockClear();
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:18,worldPos:[0,0,z],flags:0},.93,state);
+    expect(layers.mock.calls.map(c=>c[0])).toEqual(["crumple","rattle","sheet"]);
+    return layers.mock.calls.map(c=>c[2]);
+  }
+  const near=collide(14),far=collide(140);
+  far.forEach((v,i)=>expect(v).toBeCloseTo(.1*near[i],6));
+});
