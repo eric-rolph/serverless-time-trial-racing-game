@@ -129,7 +129,7 @@ void main() {
     float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy * uLens.z), 0).x * 2.0 - 1.0;
     float behind = 1.0 / max(uLens.x * d + uLens.y, 1e-6);
     a *= clamp((behind - vDepth.x) / vDepth.y + 0.35, 0.0, 1.0);
-    foot = mix(0.6, 1.0, foot); // that already fades it there, and before a tyre it must reach down to the ground
+    foot = mix(0.92, 1.0, foot); // that already fades it there, and before a tyre it must reach down to the ground
     // What this pixel shows behind the water: is it a part of the car, or the road beside, below and behind it?
     if (vSpare.w > 0.0) {
       vec3 p = uOwnEye + (vSpare.xyz - uOwnEye) * behind / vDepth.x;
