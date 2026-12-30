@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Repeatable local livery views in the actual lighting rig, then an instrumented launch and brake.
 // --all every team, --stills the pictures alone, --clay every team in one plain grey with the height of its outline.
-// With --clay, --teams=a,b and --views=side,far take a part of the set, for quick looks while shaping.
+// --teams=a,b and --views=side,far take a part of the set, painted or with --clay, for quick looks while shaping.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -235,9 +235,10 @@ await checkWebGL(["gp"], async page => {
   assert.ok(!info.ranked && !info.fault);
   await freeze(page);
   console.log(info);
+  const pick = key => args.find(a => a.startsWith(key))?.slice(key.length).split(",");
+  const teams = pick("--teams="), views = pick("--views=");
   if (args.includes("--clay")) {
-    const outline = {}, pick = key => args.find(a => a.startsWith(key))?.slice(key.length).split(",");
-    const teams = pick("--teams="), views = pick("--views=");
+    const outline = {};
     for (const team of info.teams) {
       if (teams && !teams.includes(team)) continue;
       const shape = await page.evaluate(id => {
@@ -273,7 +274,7 @@ await checkWebGL(["gp"], async page => {
     }
     if (args.includes("--fin-only")) return;
   }
-  for (const team of args.includes("--all") ? info.teams : info.teams.slice(0, 1)) {
+  for (const team of teams ?? (args.includes("--all") ? info.teams : info.teams.slice(0, 1))) {
     const shape = await page.evaluate(id => {
       const game = window.__sttr;
       game.setLivery(id);
@@ -283,6 +284,7 @@ await checkWebGL(["gp"], async page => {
     console.log(team, shape);
     assert.equal(shape, team);
     for (const [id, view] of Object.entries(angles)) {
+      if (views && !views.includes(id)) continue;
       const data = await page.evaluate(v => window.portrait(v), view);
       await save(team + "-" + id, data);
     }
