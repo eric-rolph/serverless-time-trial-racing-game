@@ -7,6 +7,7 @@ import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel, clipGeometryByPlane } from "../public/js/car.js";
 import { Crumple } from "../public/js/crumple.js";
 import { HUB_R, TAIL_LAMP } from "../public/js/car-size.js";
+import { WHEEL_GRIP } from "../public/js/cockpit-wheel.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const named = (car, name) => car.getObjectByName("AR-01 / " + name);
@@ -1088,9 +1089,10 @@ describe("AR-01 rendering batches", () => {
     const pHandL = new Vector3();
     const b4Pos = new Vector3();
     const wSocket = new Vector3();
-    const gripXRef = 0.146;
-    const gripYRef = -0.015;
-    const gripZRef = -0.004;
+    // The hands hold the measured wheel where it says its grips are
+    const gripXRef = WHEEL_GRIP.x;
+    const gripYRef = WHEEL_GRIP.y;
+    const gripZRef = WHEEL_GRIP.z;
     const wRel = driverRig.wristLocal;
     for (const deg of [-390, -315, -240, -180, -160, -136, -132, -115, -90, 0, 90, 115, 132, 136, 160, 180, 240, 315, 390]) {
       const rimAngle = deg * DEG;

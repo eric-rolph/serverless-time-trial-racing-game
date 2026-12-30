@@ -251,6 +251,8 @@ const POD = [[53, 91], [91, 91], [96, 85], [96, 64], [86, 45], [79, 36], [79, 18
 const HOUSING = [[0, 86], [72, 86], [80, 78], [80, 18], [74, 8], [74, -52], [62, -66], [0, -66]];
 const PLATE_SCREWS = [[20, -71], [52, -73], [133, 60], [123, 70]], POD_SCREWS = [[52, -41], [57, 59]];
 
+const drumPlace = side => at(side * THUMB_ROTARY.u, THUMB_ROTARY.v, Z_PLATE, -.22, side * .3, 0);
+
 /** Every solid of the wheel at one level of detail. */
 function shapes(level) {
   const f = quality(level), seg = (n, least = 6) => Math.max(least, Math.round(n * f)), fine = f > .5, full = f > .9;
@@ -269,7 +271,7 @@ function shapes(level) {
     slots.push(rounded(side > 0 ? slot : slot.reverse(), 1.5, 2).reverse());
   }
   carbon.add(slab(rounded(mirrored(HOUSING), 4, corner), slots, Z_PLATE + PLATE_THICK, Z_BACK - Z_PLATE - PLATE_THICK, 1.6), null, 0xffffff, true);
-  if (fine) matte.add(box(60, 40, .4), at(0, 60, Z_BACK - 9), 0x050506); // the dark inside behind the slots
+  if (fine) matte.add(box(150, 44, .4), at(0, 58, Z_BACK - 9), 0x050506); // the dark inside behind the slots
 
   // Raised housings of the two button columns
   for (const side of [1, -1]) {
@@ -306,10 +308,10 @@ function shapes(level) {
   }
   // Thumb rotaries on the ears: a drum leaning towards the thumb, with an index line
   for (const side of [1, -1]) {
-    const place = at(side * THUMB_ROTARY.u, THUMB_ROTARY.v, Z_PLATE, -.22, side * .3, 0);
+    const place = drumPlace(side);
     matte.add(turned([[13, 0], [13, 3], [11.6, 4.2], [0, 4.2]], seg(28, 10)), place, BLACK);
     metal.add(turned([[THUMB_ROTARY.r, 4, 1], [THUMB_ROTARY.r, 10, 1], [THUMB_ROTARY.r - 1.2, 11.2], [0, 11.2]], seg(48, 16) & ~1, fine ? .55 : 0), place, DARK);
-    matte.add(box(1.3, 9, .3), place.clone().multiply(at(0, 5.5, -11.3)), 0xf2c21a);
+    matte.add(box(1.5, 2.4, .7), place.clone().multiply(at(0, 12.1, -3.8)), 0xf2c21a); // fixed index beside the numbers
   }
 
   // Screws sit below the surface in their bores
@@ -373,7 +375,7 @@ function labels() {
     if (box) { c.fillStyle = box; c.beginPath(); c.roundRect(1, 1, w - 2, h - 2, h * .22); c.fill(); }
     let size = h * (box ? .7 : .92);
     c.font = `${weight} ${size}px ${face}`;
-    const wide = c.measureText(text).width;
+    const wide = c.measureText(text)?.width ?? 0;
     if (wide > w * fill) size *= w * fill / wide;
     c.font = `${weight} ${size}px ${face}`;
     c.fillStyle = ink; c.textAlign = "center"; c.textBaseline = "middle";
@@ -397,6 +399,8 @@ function labels() {
     ctx.restore();
   }
   for (const [u, v] of ROTARIES) quads.push({ u, v, z: Z_PLATE - .1, w: 35, h: 35, turn: 0, r: scale });
+  // The same numbers on top of the two thumb drums, leaning with them
+  for (const side of [1, -1]) quads.push({ u: 0, v: 0, z: -11.3, w: 20.5, h: 20.5, turn: 0, r: scale, lean: drumPlace(side) });
   // Coloured ring of the page selector: sixteen fields of 22.5 degrees, the three pages of the display at the top
   print(CENTRE.u, CENTRE.v, Z_PLATE - .1, 2 * CENTRE.ring, 2 * CENTRE.ring, 0, 384, (c, w) => {
     const mid = w / 2, outer = mid - 2, inner = mid * 11.2 / CENTRE.ring;
@@ -410,7 +414,7 @@ function labels() {
       const light = ["#e8e8e8", "#f0c81e"].includes(RING_HEX[k]);
       c.fillStyle = light ? "#111" : "#fff"; c.textAlign = "center"; c.textBaseline = "middle";
       let size = 30; c.font = `800 ${size}px ${face}`;
-      const fit = (outer + inner) / 2 * 2 * half * .9 / c.measureText(RING_WORDS[k]).width;
+      const fit = (outer + inner) / 2 * 2 * half * .9 / (c.measureText(RING_WORDS[k])?.width || 1);
       if (fit < 1) c.font = `800 ${size * fit}px ${face}`;
       c.fillText(RING_WORDS[k], 0, 1); c.restore();
     }
@@ -428,11 +432,13 @@ function labels() {
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
 
   const pos = [], uv = [], nor = [], idx = [];
-  for (const { u, v, z, w, h, turn, r } of quads) {
+  for (const { u, v, z, w, h, turn, r, lean } of quads) {
     const cos = Math.cos(turn), sin = Math.sin(turn), base = pos.length / 3;
     for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
       const du = a * w / 2 * cos - b * h / 2 * sin, dv = a * w / 2 * sin + b * h / 2 * cos;
-      pos.push(-(u + du) * MM, (v + dv) * MM, z * MM); nor.push(0, 0, -1);
+      _v.set(-(u + du) * MM, (v + dv) * MM, z * MM); _w.set(0, 0, -1);
+      if (lean) { _v.applyMatrix4(lean); _w.transformDirection(lean); }
+      pos.push(_v.x, _v.y, _v.z); nor.push(_w.x, _w.y, _w.z);
       uv.push((r[0] + (a > 0 ? r[2] : 0)) / 1024, 1 - (r[1] + (b > 0 ? 0 : r[3])) / 1024);
     }
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -463,7 +469,7 @@ function weave() {
     const shoulder = Math.cos(across * Math.PI) * Math.pow(Math.abs(Math.cos(across * Math.PI)), 2.2);
     const dip = Math.cos(along * Math.PI) * .35;
     const fibres = .5 + .5 * Math.sin(across * Math.PI * 10);
-    const shade = (warp ? 36 : 19) + fibres * 5 - Math.abs(shoulder) * 10;
+    const shade = (warp ? 31 : 13) + fibres * 5 - Math.abs(shoulder) * 8;
     const k = (y * size + x) * 4;
     a.data[k] = shade; a.data[k + 1] = shade * 1.02; a.data[k + 2] = shade * 1.06; a.data[k + 3] = 255;
     const nx = warp ? shoulder : dip, ny = warp ? dip : shoulder;
@@ -493,8 +499,8 @@ function rubber() {
     // Palm outside and in front, thumb in front near the top, fingers behind
     const wear = Math.min(1, bump(up, .34, .2) * (bump(round, .86, .2) + bump(round, -.14, .2) + .8 * bump(round, .3, .16)) + .9 * bump(up, .1, .07) * bump(round, .66, .12));
     const line = Math.min(Math.abs(round - .5), Math.abs(round - .002), Math.abs(round - .998)) * w;
-    let value = 214 + grain * (1 - .75 * wear) - 78 * wear;
-    if (line < 1.1) value = 246; else if (line < 2.4) value -= 30;
+    let value = 205 + grain * (1 - .8 * wear) - 105 * wear;
+    if (line < 1.1) value = 255; else if (line < 2.4) value -= 45;
     const k = (y * w + x) * 4;
     img.data[k] = img.data[k + 1] = img.data[k + 2] = Math.max(0, Math.min(255, value)); img.data[k + 3] = 255;
   }
@@ -516,14 +522,16 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
     material.onBeforeCompile = shader => { patch?.(shader); dress?.(shader); };
     return material;
   };
+  const housing = key => named(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .5, metalness: .12, envMapIntensity: .7 }), key);
+  const anodised = key => named(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .3, metalness: .92, envMapIntensity: 1.1 }), key);
   const mats = {
     // Carbon under clear lacquer: the cloth scatters, the lacquer above it mirrors
     carbon: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: cloth.map ? 0xffffff : 0x1a1b1e, map: cloth.map ?? null, normalMap: cloth.normalMap ?? null,
-      normalScale: new THREE.Vector2(.9, .9), roughness: .46, metalness: .35, envMapIntensity: 1, ...(physical && { clearcoat: 1, clearcoatRoughness: .07 }) }), "carbon"),
-    rubber: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: .6,
-      roughness: 1, metalness: 0, envMapIntensity: .55, ...(physical && { sheen: .25, sheenRoughness: .6, sheenColor: new THREE.Color(0x5a6070) }) }), "rubber"),
-    matte: named(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .5, metalness: .12, envMapIntensity: .7 }), "matte"),
-    metal: named(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .3, metalness: .92, envMapIntensity: 1.1 }), "metal"),
+      normalScale: new THREE.Vector2(1.1, 1.1), roughness: .42, metalness: .35, envMapIntensity: .8, ...(physical && { clearcoat: 1, clearcoatRoughness: .07 }) }), "carbon"),
+    rubber: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: 1.6,
+      roughness: 1, metalness: 0, envMapIntensity: .9, ...(physical && { sheen: .25, sheenRoughness: .6, sheenColor: new THREE.Color(0x5a6070) }) }), "rubber"),
+    // Parts that are drawn many times at once need materials of their own
+    matte: housing("matte"), knob: housing("knob"), metal: anodised("metal"), thumb: anodised("thumb"),
     // Glossy caps: every one its own colour, and its own glow when its function is on
     cap: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ roughness: .3, metalness: 0, envMapIntensity: .9, ...(physical && { clearcoat: .7, clearcoatRoughness: .12 }) }), "cap", shader => {
       shader.vertexShader = "attribute float aGlow;\nvarying float vGlow;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = aGlow;");
@@ -580,10 +588,10 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const setCap = (k, down) => { const [u, v, size] = capPlace[k]; put(_m, u, v, Z_POD + down).scale(_v.set(size, size, 1)); caps.setMatrixAt(k, _m); };
   BUTTONS.forEach((b, k) => { setCap(k, 0); caps.setColorAt(k, _c.set(b.hex)); });
   geo.cap.setAttribute("aGlow", glow);
-  const knobs = many("wheel rotaries", geo.knob, mats.matte, 4);
+  const knobs = many("wheel rotaries", geo.knob, mats.knob, 4);
   const setKnob = (k, turn) => knobs.setMatrixAt(k, put(_m, ROTARIES[k][0], ROTARIES[k][1], Z_PLATE - 3.6, 0, 0, turn));
   ROTARIES.forEach((r, k) => setKnob(k, r[4]));
-  const thumbs = many("wheel thumb wheels", geo.thumb, mats.metal, 2);
+  const thumbs = many("wheel thumb wheels", geo.thumb, mats.thumb, 2);
   const setThumb = (k, turn) => thumbs.setMatrixAt(k, put(_m, (k ? 1 : -1) * THUMBWHEEL.u, THUMBWHEEL.v, Z_POD + 1.9, turn));
   setThumb(0, 0); setThumb(1, .4);
 
