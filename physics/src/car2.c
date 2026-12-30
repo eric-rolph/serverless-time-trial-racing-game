@@ -101,6 +101,13 @@ void car2_reset( Vehicle* v )
 	{
 		v->ctl[which] = 0;
 	}
+	v->car2_ramp = 0.0f;
+	v->car2_charge = 0.0f;
+	v->car2_clip = 0.0f;
+	v->car2_regen = 0.0f;
+	v->car2_v_prev = 0.0f;
+	v->car2_slowing = 0.0f;
+	v->car2_front = 0.0f;
 }
 
 void car2_rejoin( Vehicle* v, const Vehicle* before )
@@ -162,6 +169,12 @@ static const float kDeploy[5] = { 0.50f, 0.75f, 1.00f, 1.20f, 1.40f };
 #define CAR2_RAMP_OUT 0.1f		 // s to take it away again [C]
 #define CAR2_HOLD_TURN 6.0f		 // steering share times m/s from which the map is withheld (the client's rule)
 #define CAR2_HOLD_SLIP 0.10f	 // and the rear slip
+#ifndef CAR2_SIDE_LO
+#define CAR2_SIDE_LO 0.35f		 // side force over load of the tyres from which the map is cut back [C]
+#define CAR2_SIDE_HI 0.85f		 // and at which nothing of it is left
+#define CAR2_SPIN_LO 0.05f		 // rear slip from which it is cut back, to nothing at CAR2_HOLD_SLIP [C]
+#endif
+#define CAR2_MASS 800.0f
 #define CAR2_PEDAL_LO 0.85f		 // the map comes in over the last part of the pedal [C]
 #define CAR2_FADE_FULL 0.60f	 // the map is whole above this share of the store [C]
 #define CAR2_FADE_NONE 0.30f	 // and gone at this one: the rest is the button's
@@ -203,16 +216,16 @@ static float sMapKw( float kmh )
 	return 0.0f;
 }
 
-// Rear share of the whole retarding force, by wing and speed.
+// Rear share of the whole retarding force, by wing and speed, on a dry road
+// and on a soaked one.
 #define CAR2_BRAKE_SPEEDS 8
 #define CAR2_BRAKE_STEP 40.0f // km/h between the columns, the first at 40
-static const float kBrakeShare[7][CAR2_BRAKE_SPEEDS] = {
+static const float kBrakeShare[2][7][CAR2_BRAKE_SPEEDS] = {
 #include "car2_brake.inc"
 };
 
-float car2_brake_share( int wing, float kmh )
+static float sShareRow( const float* row, float kmh )
 {
-	const float* row = kBrakeShare[wing < -3 ? 0 : ( wing > 3 ? 6 : wing + 3 )];
 	float x = ( kmh - CAR2_BRAKE_STEP ) / CAR2_BRAKE_STEP;
 	if ( x <= 0.0f )
 	{
@@ -226,26 +239,65 @@ float car2_brake_share( int wing, float kmh )
 	return row[i] + ( x - (float)i ) * ( row[i + 1] - row[i] );
 }
 
-void car2_brake_split( const Vehicle* v, float v_fwd, float held, float* front, float* rear )
+float car2_brake_share( int wing, float kmh, float wetness )
+{
+	int row = wing < -3 ? 0 : ( wing > 3 ? 6 : wing + 3 );
+	float dry = sShareRow( kBrakeShare[0][row], kmh );
+	// A wet road holds less, so less load moves forward and the rear axle
+	// can do more: the same sum as the dry map, with the wet tyre's friction.
+	return wetness > 0.0f ? dry + sClamp01( wetness ) * ( sShareRow( kBrakeShare[1][row], kmh ) - dry ) : dry;
+}
+
+// While a shift has the clutch open the rear wheels are free of the crank,
+// which is worth three to five wheels in the low gears: they then lock as
+// quickly as the fronts, and the body's bounce on its tyres takes up to a
+// quarter of the rear axle's load away for a moment. The rear brakes give
+// this much of their share until the gear is in [C, set by test_car2: with
+// the whole share a downshift near 100 km/h took the rears first under a
+// rising pedal; 0.75 held too, and cost 2 to 4 % of a stop from 150 km/h
+// and above, where the car is between gears for half the time].
+#ifndef CAR2_SHIFT_SHARE
+#define CAR2_SHIFT_SHARE 0.90f
+#endif
+#define CAR2_SLOWING_TAU 0.025f // s [C]
+#define CAR2_SLOWING_MAX 70.0f	// m/s²: more than any stop, less than a wall
+
+float car2_decel( Vehicle* v, float v_fwd )
+{
+	float now = ( v->car2_v_prev - v_fwd ) / CAR2_DT;
+	v->car2_v_prev = v_fwd;
+	// A car driving backwards or one put down at speed after a reset is not braking.
+	now = v_fwd <= 0.0f || now < 0.0f ? 0.0f : ( now > CAR2_SLOWING_MAX ? CAR2_SLOWING_MAX : now );
+	v->car2_slowing += ( CAR2_DT / ( CAR2_SLOWING_TAU + CAR2_DT ) ) * ( now - v->car2_slowing );
+	return v->car2_slowing;
+}
+
+void car2_brake_split( Vehicle* v, float v_fwd, float held_front, float held_rear, int shifting, float* front, float* rear )
 {
 	float total = *front + *rear;
-	float share = car2_brake_share( v->wing, 3.6f * sAbs( v_fwd ) );
+	float share = car2_brake_share( v->wing, 3.6f * sAbs( v_fwd ), v->wetness );
 	float pressure = v->brake_pressure;
 	// Balance: a point of front share per step, as the setup always meant it.
 	// Migration: toward the rear (+) or the front (-) as the pedal comes off.
 	share -= 0.01f * (float)v->bias;
 	share += CAR2_MIGRATION_STEP * (float)v->ctl[SIM_CTL_BRAKE_MIGRATION] * ( 1.0f - sClamp01( pressure ) );
-	// Rear brakes and engine together give `share` of all that slows the car,
-	// with the bite the pads of each axle have at their temperature now:
-	// p x rear x bite_r + held = share x ( p x ( front x bite_f + rear x bite_r ) + held ),
-	// and front + rear = total, so the pedal keeps its line pressure.
+	share = share < 0.05f ? 0.05f : ( share > 0.80f ? 0.80f : share );
+	// The pedal works the front brakes alone, as on the real cars: their
+	// torque follows the foot and the slow map and nothing else. A front axle
+	// that took over whatever the rear gave up would jump with every shift.
+	float f = ( 1.0f - share ) * total;
+	// The by-wire rear brakes then fill in what makes the rear tyres give
+	// `share` of all that slows the car, with the bite the pads of each axle
+	// have at their temperature now:
+	// p x rear x bite_r + held_r = share / ( 1 - share ) x ( p x front x bite_f + held_f ).
 	float bite_f = 0.5f * ( vehicle_brake_pad_bite( v->wheels[0].t_brake ) + vehicle_brake_pad_bite( v->wheels[1].t_brake ) );
 	float bite_r = 0.5f * ( vehicle_brake_pad_bite( v->wheels[2].t_brake ) + vehicle_brake_pad_bite( v->wheels[3].t_brake ) );
-	float r = ( share * total * bite_f - ( 1.0f - share ) * held / ( pressure > 0.05f ? pressure : 0.05f ) ) /
-			  ( bite_r * ( 1.0f - share ) + bite_f * share );
-	r = r < 0.0f ? 0.0f : ( r > total ? total : r );
-	*rear = r;
-	*front = total - r;
+	float p = pressure > 0.05f ? pressure : 0.05f;
+	float rear_share = shifting ? CAR2_SHIFT_SHARE * share : share;
+	float r = ( rear_share / ( 1.0f - rear_share ) * ( p * f * bite_f + held_front ) - held_rear ) / ( p * bite_r );
+	*rear = r < 0.0f ? 0.0f : ( r > total ? total : r );
+	*front = f;
+	v->car2_front = f;
 }
 
 float car2_rear_hold( const Vehicle* v, float v_fwd, float hold )
@@ -256,7 +308,7 @@ float car2_rear_hold( const Vehicle* v, float v_fwd, float hold )
 	return 1.0e9f;
 }
 
-void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd )
+void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd, float turn )
 {
 	float kmh = 3.6f * v_fwd;
 	float store = vehicle_energy( v );
@@ -271,7 +323,25 @@ void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t 
 	float slip = v->wheels[2].sigma_x_rel > v->wheels[3].sigma_x_rel ? v->wheels[2].sigma_x_rel : v->wheels[3].sigma_x_rel;
 	int free = sAbs( steer ) * v_fwd < CAR2_HOLD_TURN && slip < CAR2_HOLD_SLIP && throttle > CAR2_PEDAL_LO && brake <= 0.02f &&
 			   rolling && !button;
-	v->car2_ramp = sClamp01( v->car2_ramp + ( free ? CAR2_DT / CAR2_RAMP_IN : -CAR2_DT / CAR2_RAMP_OUT ) );
+	// And only as far as the rear tyres have room for it. They give up the
+	// map step by step as the corner takes their grip (`turn`: the car's
+	// side acceleration, set against the load on all four tyres) and as
+	// they begin to spin, so that a throttle floored out of a slow corner
+	// gets the push as the car straightens and as the tyres take it.
+	float load = v->wheels[0].load + v->wheels[1].load + v->wheels[2].load + v->wheels[3].load;
+	float side = CAR2_MASS * sAbs( turn ) / ( load > 2000.0f ? load : 2000.0f );
+	float u = sClamp01( ( side - CAR2_SIDE_LO ) / ( CAR2_SIDE_HI - CAR2_SIDE_LO ) );
+	float w = sClamp01( ( slip - CAR2_SPIN_LO ) / ( CAR2_HOLD_SLIP - CAR2_SPIN_LO ) );
+	float room = free ? ( 1.0f - u * u * ( 3.0f - 2.0f * u ) ) * ( 1.0f - w * w * ( 3.0f - 2.0f * w ) ) : 0.0f;
+	if ( v->car2_ramp < room )
+	{
+		v->car2_ramp = sMin( room, v->car2_ramp + CAR2_DT / CAR2_RAMP_IN );
+	}
+	else
+	{
+		float down = v->car2_ramp - CAR2_DT / CAR2_RAMP_OUT;
+		v->car2_ramp = down > room ? down : room;
+	}
 	if ( button )
 	{
 		// The button: the rule's whole envelope, set by the caller, and no

@@ -10,13 +10,20 @@
 // load times the axle's friction times the load law (vehicle.c: com_height,
 // wheelbase, mu_front, mu_rear, k_load, brush_fz0). The program solves that
 // for the deceleration and takes the rear axle's part of the grip: the share
-// at which both axles are used alike. The map gives the rear axle a little
-// less of its grip than the front, so that the fronts lock first:
+// at which both axles are used alike. The map gives the rear axle less of
+// its grip than the front, so that the fronts lock first:
 // share' = m s / ( m s + 1 - s ) with m = MARGIN.
 //
-// The friction of a tyre at its peak, MU_PEAK, is an estimate: it gives a
-// stop of 1.65 g at 40 km/h, where a foot that held the car near the limit
-// measured about 1.55 g. The share hardly depends on it. Nothing here measures a locked wheel:
+// The table is written twice: for a dry road and for a soaked one, where
+// the tyres hold less, less load moves forward and the rear axle can do
+// more. The kernel goes between the two with the wetness.
+//
+// MU_DRY and MU_WET are the friction of a tyre at its peak with the axle
+// factor and the load law taken out, measured: front tyres held at 9 % of
+// slip (7 % in the wet) by a program give 1.31 to 1.36 of their load from
+// 70 to 100 km/h dry and 0.98 to 1.01 wet (tests/test_car2.c prints them).
+// The first build guessed 1.47, which moved too much load forward and hid
+// a rear axle that did too little. Nothing here measures a locked wheel:
 // tests/test_car2.c does that, and decides whether the margin is enough.
 //
 //   brake_envelope > physics/src/car2_brake.inc
@@ -24,7 +31,13 @@
 #include "car2_pad.h"
 
 #ifndef MARGIN
-#define MARGIN 0.93f // [E]: 7 %. DRIVING-NEXT §11 began with 6 %, which let the rear go first in one run of test_car2 one step rearward
+// [C, set by test_car2]: 11 %. With it no rear wheel passes 20 % of slip in
+// a stop held at the front tyres' limit, at stock balance or one step
+// rearward, dry or wet, from 200, 150, 100 and 70 km/h; two steps rearward
+// one goes from 100 km/h, three steps from 100 and 70. 7 % was the first
+// build's figure, on a rear axle that in truth did a fifth to a third less
+// than the map said; with a true 7 % the rear went at stock balance.
+#define MARGIN 0.89f
 #endif
 #define MASS 800.0f
 #define COM_HEIGHT 0.512f
@@ -33,14 +46,16 @@
 #define MU_REAR 1.065f
 #define K_LOAD 0.138f
 #define FZ0 3500.0f
-#define MU_PEAK 1.47f
+#define MU_DRY 1.32f
+#define MU_WET 0.95f
+static float g_mu = MU_DRY;
 
 // What one axle holds with `fz` on its two tyres.
 static float grip( float fz, float mu )
 {
 	float law = 1.0f - K_LOAD * ( 0.5f * fz - FZ0 ) / FZ0;
 	law = law < 0.70f ? 0.70f : ( law > 1.15f ? 1.15f : law );
-	return fz * MU_PEAK * mu * law;
+	return fz * g_mu * mu * law;
 }
 
 int main( void )
@@ -51,13 +66,18 @@ int main( void )
 		return 1;
 	}
 	printf( "// car2_brake.inc — rear axle's share of the whole retarding force, by wing\n"
-			"// setting (rows, -3 to +3) and speed (columns, 40 to 320 km/h in steps of 40).\n"
+			"// setting (rows, -3 to +3) and speed (columns, 40 to 320 km/h in steps of 40):\n"
+			"// seven rows for a dry road, then seven for a soaked one.\n"
 			"// Written by physics/tests/brake_envelope.c from the loads on the axles of the\n"
 			"// coasting car: the rear axle's part of what the tyres hold in a stop at the\n"
 			"// limit, less a margin of %.0f %% of the rear axle's grip so that the fronts\n"
 			"// lock first. The column for 320 km/h repeats 280. Do not edit by hand; run\n"
 			"// the program again when the car changes.\n",
 			100.0f * ( 1.0f - MARGIN ) );
+	for ( int wet = 0; wet < 2; ++wet )
+	{
+	g_mu = wet ? MU_WET : MU_DRY;
+	printf( wet ? "},\n{ // soaked\n" : "{ // dry\n" );
 	for ( int wing = -3; wing <= 3; ++wing )
 	{
 		pad_start_setup( wing, 0, SIM_CTL_RECOVERY, -3 );
@@ -89,8 +109,8 @@ int main( void )
 			}
 			float s = grip( r, MU_REAR ) / ( grip( f, MU_FRONT ) + grip( r, MU_REAR ) );
 			row[i] = MARGIN * s / ( MARGIN * s + 1.0f - s );
-			fprintf( stderr, "wing %+d %3.0f km/h: coasting %5.0f / %5.0f N; at the limit %.2f g from the tyres, %5.0f / %5.0f N, rear holds %.4f, map %.4f\n",
-					 wing, band, front, rear, force / ( MASS * G ), f, r, s, row[i] );
+			fprintf( stderr, "%s wing %+d %3.0f km/h: coasting %5.0f / %5.0f N; at the limit %.2f g from the tyres, %5.0f / %5.0f N, rear holds %.4f, map %.4f\n",
+					 wet ? "wet" : "dry", wing, band, front, rear, force / ( MASS * G ), f, r, s, row[i] );
 		}
 		row[7] = row[6];
 		printf( "\t{ " );
@@ -99,5 +119,7 @@ int main( void )
 			printf( "%.4ff%s", row[i], i < 7 ? ", " : " },\n" );
 		}
 	}
+	}
+	printf( "},\n" );
 	return 0;
 }

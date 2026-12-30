@@ -998,6 +998,11 @@ uint32_t sim_features( void )
 	return g_sim.track_valid ? g_sim.track.features : 0u;
 }
 
+float sim_brake_front( void )
+{
+	return g_sim.track_valid && ( g_sim.track.features & SIM_FEATURE_CAR2 ) != 0u ? g_sim.vehicle.car2_front : 0.0f;
+}
+
 int32_t sim_set_setup3( sim_ptr_t ptr )
 {
 	if ( !g_sim.world_valid || !g_sim.track_valid || g_sim.state.tick != 0 || ptr == 0 )

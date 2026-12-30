@@ -189,4 +189,95 @@ static int pad_lock_order( int wing, int bias, float kmh, int ramp, int down, Lo
 	return r.front < 0 ? -9999 : r.rear - r.front;
 }
 
+// A stop in a straight line, the driver shifting down. `target` > 0: the
+// pedal follows the slip of the front tyres and holds the worse of the two
+// at `target`, with no eye on the rear wheels: a stop at the front limit.
+// `target` = 0: the pedal goes to full in 33 ticks and stays there. The
+// stop is measured from nine tenths of the starting speed down to 20 km/h,
+// so that the foot's way to the pedal does not count.
+typedef struct LimitStop
+{
+	float metres;		 // from 0.9 x kmh to 20 km/h
+	float front_gone;	 // share of those ticks with a front wheel beyond 20 % of slip
+	float rear_gone;	 // the same for a rear wheel
+	float mu_f, mu_r;	 // mean force over load of each axle
+	float share;		 // rear axle's part of the tyres' retarding force
+	float load_f, load_r; // mean load on each axle (N)
+	float kmh_mean;		 // mean speed of those ticks
+} LimitStop;
+
+static LimitStop pad_limit_stop( int bias, float kmh, float target, float wetness )
+{
+	pad_start_setup( 0, bias, 0u, 0 );
+	sim_set_wetness( wetness );
+	g_shift_wait = 0;
+	pad_reach( kmh + 8.0f, kmh > 150.0f ? SIM_FLAG_BOOST : 0u, 90.0f );
+	for ( int t = 0; t < 4000 && pad_kmh() > kmh; ++t )
+	{
+		pad_step( 0, 0, 0, 0u, 1 );
+	}
+	const SimStateV1* s = sim_state();
+	LimitStop o = { 0 };
+	double fx_f = 0.0, fx_r = 0.0, fz_f = 0.0, fz_r = 0.0, v_sum = 0.0;
+	float pedal = 0.0f;
+	int n = 0;
+	for ( int t = 0; t < 12000 && pad_kmh() > 20.0f; ++t )
+	{
+		float f = fminf( s->wheels[0].slip_ratio, s->wheels[1].slip_ratio );
+		float r = fminf( s->wheels[2].slip_ratio, s->wheels[3].slip_ratio );
+		if ( target > 0.0f )
+		{
+			float err = target + f;
+			pedal += err > 0.0f ? fminf( 0.03f, 0.24f * err ) : 0.8f * err;
+			pedal = pedal < 0.0f ? 0.0f : ( pedal > 1.0f ? 1.0f : pedal );
+		}
+		else
+		{
+			pedal = fminf( 1.0f, pedal + 0.03f );
+		}
+		pad_step( 0, 0, (uint32_t)( pedal * 65535.0f ), 0u, 1 );
+		if ( pad_kmh() > 0.9f * kmh )
+		{
+			continue;
+		}
+		o.metres += s->speed / 400.0f;
+		o.front_gone += f < PAD_GONE;
+		o.rear_gone += r < PAD_GONE;
+		fx_f -= sim_tire_fx( 0 ) + sim_tire_fx( 1 );
+		fx_r -= sim_tire_fx( 2 ) + sim_tire_fx( 3 );
+		fz_f += sim_tire_load( 0 ) + sim_tire_load( 1 );
+		fz_r += sim_tire_load( 2 ) + sim_tire_load( 3 );
+		v_sum += pad_kmh();
+		n++;
+	}
+	sim_set_wetness( 0.0f );
+	if ( n > 0 )
+	{
+		o.front_gone /= (float)n;
+		o.rear_gone /= (float)n;
+		o.mu_f = (float)( fx_f / fz_f );
+		o.mu_r = (float)( fx_r / fz_r );
+		o.share = (float)( fx_r / ( fx_f + fx_r ) );
+		o.load_f = (float)( fz_f / n );
+		o.load_r = (float)( fz_r / n );
+		o.kmh_mean = (float)( v_sum / n );
+	}
+	return o;
+}
+
+// The same with the best of three slips for the front tyres: the shortest.
+static LimitStop pad_best_stop( int bias, float kmh, float wetness )
+{
+	LimitStop best = { 0 };
+	for ( int i = 0; i < 3; ++i )
+	{
+		LimitStop x = pad_limit_stop( bias, kmh, ( wetness > 0.0f ? 0.05f : 0.07f ) + 0.02f * (float)i, wetness );
+		if ( i == 0 || x.metres < best.metres )
+		{
+			best = x;
+		}
+	}
+	return best;
+}
+
 #endif // SIM_CAR2_PAD_H

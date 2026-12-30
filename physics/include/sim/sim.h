@@ -505,6 +505,14 @@ uint32_t sim_limits( uint32_t which );
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 
+// Additive, read-only, not in the state hash: the torque each front brake
+// gives at full pressure in the last tick (Nm), on a track with
+// SIM_FEATURE_CAR2, where it follows the brake migration map, the balance
+// and the wetness. 0 on every other track and before the first tick: there
+// the front brakes are the 2,250 Nm of the car table plus the balance.
+// For the client's pedal reference and its marker; no input to the kernel.
+float sim_brake_front( void );
+
 // ABI 1.12 (additive): the material under a tyre on a track with a surface
 // map (SIM_FEATURE_SURFACE): bits 0-7 its number in physics/src/materials.inc
 // (0 = bedded-in asphalt, which is also the answer on every other track),

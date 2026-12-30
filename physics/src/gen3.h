@@ -74,15 +74,23 @@ void car2_diff( const Vehicle* v, float* preload, float* power_lock, float* coas
 //
 // Brake migration: torque of each axle at full pressure (Nm per wheel) from
 // the map of physics/src/car2_brake.inc, which gives the rear axle's share of
-// the whole retarding force by speed and wing. `held` is what the engine and
-// the motor already hold back at each rear wheel (Nm): the by-wire rear
-// brakes give their share less that. The sum of the two stays as it came in.
-void car2_brake_split( const Vehicle* v, float v_fwd, float held, float* front, float* rear );
+// the whole retarding force by speed, wing and wetness. `held_front` and
+// `held_rear` are what slows each wheel of the axle beside its brake (Nm):
+// the engine and the motor at the rear, less what the turning masses push
+// on while the car slows (the wheels, and at the rear the crank). The
+// front brakes follow the pedal and the map alone; the by-wire rear brakes
+// fill in what gives the rear tyres their share. `shifting`: the clutch is
+// open in a gear change.
+void car2_brake_split( Vehicle* v, float v_fwd, float held_front, float held_rear, int shifting, float* front, float* rear );
+// How fast the car is slowing (m/s², never below 0), smoothed over 25 ms.
+// Once per tick, before the split.
+float car2_decel( Vehicle* v, float v_fwd );
 // The most the rear brakes may give. No limit: the rear wheels can lock.
 float car2_rear_hold( const Vehicle* v, float v_fwd, float hold );
 // Deployment and the three harvests, once per tick after the wing and the
 // boost request: sets Vehicle.boost, car2_charge, car2_clip and car2_regen.
-void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd );
+// `turn`: the car's side acceleration (m/s²), forward speed times yaw rate.
+void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd, float turn );
 // The motor as a generator on the crank, once per sub-step. `coupled` is the
 // clutch (0..1), `full` the engine's torque at an open throttle now, `keep`
 // what the rear tyres' slip leaves of any engine braking.
@@ -99,7 +107,7 @@ void car2_heave( float x_front, float x_rear, float v_front, float v_rear, float
 // moved further under the same load, so the map keeps its meaning.
 void car2_aero_heights( float x_front, float x_rear, float* dh_front, float* dh_rear );
 // The map's rear share for this wing and speed, before balance and migration.
-float car2_brake_share( int wing, float kmh );
+float car2_brake_share( int wing, float kmh, float wetness );
 
 // ---------------------------------------------------------------------------
 // surface.c — the surface map of the track file (package 1)

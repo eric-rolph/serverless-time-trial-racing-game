@@ -159,6 +159,9 @@ typedef struct Vehicle
 	float car2_charge; // W the engine may put into the store beside the driver's demand
 	float car2_clip;   // W taken from the engine at full throttle at the end of a straight
 	float car2_regen;  // Nm at the crank that the motor holds back off the throttle
+	float car2_v_prev; // m/s forward in the last tick, for the next line
+	float car2_slowing; // m/s² the car is losing, smoothed over 25 ms, never below 0
+	float car2_front;	// Nm each front brake gives at full pressure in this tick (sim_brake_front)
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;

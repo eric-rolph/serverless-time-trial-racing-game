@@ -2664,21 +2664,34 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
 	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 	{
-		// What the engine and the motor already hold back at each rear wheel.
-		float held = 0.0f;
+		// What already slows each rear wheel beside its brake: the engine and
+		// the motor. And what pushes every wheel on while the car slows: its
+		// own inertia, and at the rear the crank's, which is worth five rear
+		// wheels in first gear. A brake that forgets it leaves the rear tyres
+		// a third of their grip unused in the low gears.
+		float spin = car2_decel( v, v_fwd ) / t->wheel_radius; // rad/s² the wheels lose
+		float held_front = -t->wheel_inertia * spin;
+		float held = held_front;
 		if ( v->gear > 0 && v->shift_ticks == 0 && !handbrake )
 		{
 			// As in the drivetrain: both give way when a rear tyre starts to drag.
 			float drag_slip = -b3MinFloat( v->wheels[2].sigma_x_rel, v->wheels[3].sigma_x_rel );
 			float keep = 1.0f - sSmoothstep( t->eb_slip_lo, t->eb_slip_hi, drag_slip );
-			held = 0.5f * keep * ( v->car2_regen - vehicle_engine_brake_torque( v->engine_omega, v->throttle_plenum ) ) *
-				   sRatio( v, v->gear ) * t->driveline_eff;
+			float ratio = sRatio( v, v->gear );
+			// The clutch lets go as the engine nears its idle speed (the
+			// drivetrain's own rule, from the speed of the rear wheels): from there
+			// the crank neither holds the wheels back nor pushes them on.
+			float clutch = sSmoothstep( t->idle_omega, 1.35f * t->clutch_omega,
+										0.5f * ( v->wheels[2].omega + v->wheels[3].omega ) * ratio );
+			held += clutch * 0.5f * keep * ( v->car2_regen - vehicle_engine_brake_torque( v->engine_omega, v->throttle_plenum ) ) *
+					ratio * t->driveline_eff;
+			held -= clutch * 0.5f * t->engine_inertia * ratio * ratio * spin;
 		}
 		if ( v->shock_ticks > 0 )
 		{
 			held += 0.5f * v->shock_torque; // a downshift that has just gone in
 		}
-		car2_brake_split( v, v_fwd, held, &front_brake, &rear_brake );
+		car2_brake_split( v, v_fwd, held_front, held, v->shift_ticks != 0, &front_brake, &rear_brake );
 	}
 
 	// Gearbox state machine (docs/DRIVETRAIN.md §1): edge-detected shift bits,
@@ -2688,7 +2701,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	sWingAndMotor( v, throttle, brake, flags, v_fwd );
 	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 	{
-		car2_motor( v, steer, throttle, brake, flags, v_fwd );
+		car2_motor( v, steer, throttle, brake, flags, v_fwd, v_fwd * b3Dot( b3Body_GetAngularVelocity( chassis ), up ) );
 	}
 
 	// Friction of each tyre against the reference one: axle, compound, wear.
