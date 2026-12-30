@@ -366,3 +366,81 @@ The last randomized pairs differed by less than 0.000010 LU. The five scenarios 
 - The listening room passed playback checks for all 18 stereo scenes. Six pairs compare with `ae8a66ac` and ten with PR 230. Five field comparisons have their individual source links. Both buttons, reveal states, repeat windows, the synchronized telemetry panel and all clip identities were checked. The player files retain 48 kHz stereo.
 - All 40 masked trials contained the call, minimum correlation 0.580. All 32 balance shifts favored the affected wheel. All 16 matched front signals had more high-frequency energy than the rear. These signal checks cannot score human direction finding.
 - Timing remains open. No new speed runs. Last measured at `0ba113c`, 0.110 ms median and 0.415 ms p99 in the shorter test, above 0.1/0.3. Results here are local. No push, merge, deployment or live verification.
+
+## 2026-12-30 · Driver's seat, idle and loaded shifts
+
+Work on `codex/sound-004` from `75edbd55`. The new practice test uses the branch's AR-01 module. At rest the crank runs at 900 rpm in first. The pedal opens after 4 s, reaches full travel at 5.22 s and closes at 10.6 s. The same 12-second run goes through five gears. The 12,000 rpm scene remains a separate scripted stress test. The practice car keeps its existing 7,500 rpm limit.
+
+### Listening method
+
+Use `node tools/sound-audition.mjs <output> --cockpit [public-root]` for each revision. Use the same tool checkout, input module and driver. This exercises the real audio graph in a muted browser with 48 kHz stereo output and frame-by-frame context advancement. Use `python tools/sound-pairs.py <new> <other> <source-tree> <empty-new-path> --cockpit` separately for the release audio and previous revision. The pair builder checks the trace byte for byte. Each pair targets −21 LUFS with one common attenuation to keep peaks below 0.89. Renders used local copies of the PR 230 audio and branch code. This does not establish current service behavior.
+
+Every reviewer was a new model listener with no earlier scores, file identities or targets. Each heard five pairs against PR 230, the same five against the preceding local revision and six against recordings, shuffled together under anonymous labels. The reviewers used inline listening copies. User files preserve the stereo masters. Each table cell gives candidate realism/place, then comparator realism/place. The ten simulated pairs repeat five candidate excerpts. Scores reflect judgments from one listener per round, with different scoring ranges. The direct within-round comparison is the strongest evidence of a change. Scores do not represent independent participants in a human listening test.
+
+### What changed
+
+- R17 · `0485fdcb`. The airbox responds to the two banks and the crank now excites it at closed-pedal cockpit idle. Cutting reflections aggressively made the car sound too isolated. The critic heard a papery flutter and a repeated, abrupt return to power.
+- R18 · `86cf44e9`. The new idle cut uses the 76 Hz region of the Formula V6 recording and follows the sixth order, about 90 Hz at rest. The engine retains its 45 Hz firing order. A second cut from two contact microphones supplies engine strain. The processing suppresses the donor car's pitched lines. Early reflections returned and the handoff between idle and running load widened. The critic scored the scripted high-rev run 8/8, still hearing repeated gear changes and a hollow lift.
+- R19 · `20c0d370`. Cylinder charge returns over individual firings after a cut. The higher gears recover faster. Residual pressure reaches the exhaust as the throttle shuts. The reviewer scored the new and previous versions identically in all five direct comparisons. Release comparisons favored the new version on four scenes. The loaded shifts still lost.
+- R20 · `7bca01fb`. The case keeps a share of the load through a detected upshift according to gear. Engagement consumes the immediately preceding cut state. A seek clears that state. The rolling bed strengthens with speed and the idle relies less on a slowed launch sample.
+- Replay and fallback check · `c89cd714`. A 900 rpm idle at ¼ speed had hit a 600 rpm lower bound, making the running samples start early. The worklet still receives 900 rpm while the field layers now advance at an equivalent 225 rpm. Fast-forward could also leave a shift cut active. Crossing the detection boundary releases the cut and clears the previous RPM reading. Carryover requires a single adjacent upward change. These are the changes included in the R20 render.
+
+### Source boundaries
+
+The [source ledger](SOUND-SOURCES.md) records authors, licences, excerpt times, bank edits and SHA-256 hashes. The Clio rally car and Regera at Goodwood are real onboard comparisons with unknown microphone positions. The Mini uses a chassis and a block microphone. The Formula racer was recorded from outside. Only CC0 material supplies the game. The Mini comparison overlaps the new case texture. The Formula idle comparison uses another time range in the same source recording. Neither supplies independent validation. The other two vehicles are independent proxies. None supplies a synchronized cockpit feed of the target V6.
+
+Two original OpenAI Sound studies, an 11-second idle and pull and an 8-second loaded shift and coast, informed the balance of valve chatter, induction and motion across the cut. They were listening references only. The Williams FW29 [sound effects preview](https://www.asoundeffect.com/sound-library/formula1-sound-effects/) provided another listening reference for the texture under load. The [recording notes](https://pole.se/product/f1-williams-fw29-2007/) describe a different V8 and mixed perspectives. The game, comparison clips and repository contain no audio from that preview or the two new studies.
+
+The [Clio source](https://commons.wikimedia.org/wiki/File:Vasja_Miklav%C4%8Di%C4%8D_(Renault_Clio_2.0)_OnBoard_1._Rally_Nova_Gorica_2012_Banj%C5%A1ice.webm) has a very strong narrow low end and substantial saturation. We left the field comparison as recorded except for the excerpt, PCM conversion and loudness match. The [Goodwood clip](https://commons.wikimedia.org/wiki/File:Regera_Goodwood_2018.ogg) starts after the spoken remark. Neither driver calls nor commentary appear in the cuts. The [Mini microphones](https://freesound.org/people/TheLittleCrow/sounds/669622/) isolate structure-borne vibration. In the game cut, local level normalization and suppression of narrow spectral peaks leave the worklet in control of pitch. The idle sample comes from a short stretch of [Formula V6](https://freesound.org/people/Ears68/sounds/185152/) before the launch. The source masters and their licence records stay outside the game checkout.
+
+### Blind results
+
+| Round | Candidate | Release audio | Previous mix | Candidate vs previous, wins / ties / losses | Largest level gap in LU |
+|---|---:|---:|---:|---:|---:|
+| 17 | 5.20 / 3.60 | 5.30 / 4.60 | 5.50 / 4.30 | 0 / 2 / 3 | 0.000024 |
+| 18 | 6.00 / 5.40 | 6.00 / 5.30 | 5.80 / 5.20 | 1 / 4 / 0 | 0.000027 |
+| 19 | 6.60 / 5.56 | 6.10 / 5.10 | 6.60 / 5.56 | 0 / 5 / 0 | 0.000025 |
+| 20 | 6.94 / 5.98 | 6.80 / 5.64 | 6.94 / 5.98 | 0 / 5 / 0 | 0.000027 |
+
+Means use the five driving excerpts. The candidate received the same mean across the five previous-mix comparisons as across the release comparisons in each round. Level gaps are upper bounds after 16-bit conversion. Wins use the average of the two dimensions within each pair.
+
+#### Against the release audio
+
+| Scene | R17 | R18 | R19 | R20 |
+|---|---:|---:|---:|---:|
+| Idle | 4/2.5 vs 4/2.5 | 5.5/4.5 vs 4.5/3.5 | 6.3/5.1 vs 4.4/3.3 | 6.6/5.3 vs 5.9/4.4 |
+| Launch | 5.5/3.5 vs 5.5/5 | 6/5 vs 6.5/5.5 | 7.1/5.3 vs 6.7/5.6 | 7/5.9 vs 7.2/6.2 |
+| Loaded shifts | 5/3 vs 5.5/4.5 | 5/4.5 vs 5.5/5 | 5.8/4.8 vs 6/5.1 | 6.5/5.4 vs 6.9/5.9 |
+| Lift | 5/4 vs 5/5 | 5.5/5 vs 6/5.5 | 6.2/5.7 vs 5.9/5.2 | 7.1/6.5 vs 6.8/5.6 |
+| 12,000 rpm | 6.5/5 vs 6.5/6 | 8/8 vs 7.5/7 | 7.6/6.9 vs 7.5/6.3 | 7.5/6.8 vs 7.2/6.1 |
+
+#### Against the previous local revision
+
+| Scene | R17 | R18 | R19 | R20 |
+|---|---:|---:|---:|---:|
+| Idle | 4/2.5 vs 4/2.5 | 5.5/4.5 vs 4.5/3.5 | 6.3/5.1 vs 6.3/5.1 | 6.6/5.3 vs 6.6/5.3 |
+| Launch | 5.5/3.5 vs 6/5 | 6/5 vs 6/5 | 7.1/5.3 vs 7.1/5.3 | 7/5.9 vs 7/5.9 |
+| Loaded shifts | 5/3 vs 5.5/4.5 | 5/4.5 vs 5/4.5 | 5.8/4.8 vs 5.8/4.8 | 6.5/5.4 vs 6.5/5.4 |
+| Lift | 5/4 vs 5.5/4.5 | 5.5/5 vs 5.5/5 | 6.2/5.7 vs 6.2/5.7 | 7.1/6.5 vs 7.1/6.5 |
+| 12,000 rpm | 6.5/5 vs 6.5/5 | 8/8 vs 8/8 | 7.6/6.9 vs 7.6/6.9 | 7.5/6.8 vs 7.5/6.8 |
+
+#### Against the recordings
+
+| Scene | R17 | R18 | R19 | R20 |
+|---|---:|---:|---:|---:|
+| Idle · Clio | 4/2.5 vs 7/5.5 | 5/4 vs 7/6 | 6.3/5.1 vs 5.2/4.5 | 6.6/5.3 vs 6.2/5 |
+| Idle · Formula V6 | 4/2.5 vs 7/5 | 5/4 vs 7.5/6.5 | 6.3/5.1 vs 6/5.7 | 6.6/5.3 vs 5.9/4.9 |
+| Contact · Mini | 5.5/3.5 vs 8/5 | 5.5/5 vs 8.5/7.5 | 6.8/5.4 vs 7.7/7.2 | 7/5.9 vs 7.1/3.6 |
+| Onboard · Regera | 5/3 vs 7/5 | 5/4.5 vs 8/7 | 5.8/4.8 vs 5.8/5.8 | 6.5/5.4 vs 6.9/5.8 |
+| Lift · Clio | 5/4 vs 6.5/5 | 5.5/5 vs 7/6.5 | 6.2/5.7 vs 4.4/4 | 7.1/6.5 vs 5.4/4.7 |
+| Climb · Clio | 5/3 vs 6.5/5 | 5/4.5 vs 7/6 | 5.8/4.9 vs 4/3.6 | 6.5/5.4 vs 5.2/4.5 |
+
+### Verification and remaining work
+
+- The dry trace matched across all six builds, with 720 snapshots, four upshifts, 6,952 peak rpm and 197 km/h peak speed. The independent wet-stop traces matched as well. The 12k script is separate from these measurements. No game physics, telemetry inputs, menu transitions or global volume settings changed.
+- Stereo RMS in the unnormalized dry run moved from −42.12 to −33.61 dBFS at idle (0.70–3.75 s), from −19.06 to −17.90 under load (7.50–10.50 s) and from −21.65 to −19.72 on lift (10.80–11.98 s), relative to R16. The idle-to-load gap fell from 23.06 to 15.71 dB. Levels at 4.37–4.55 s relative to 4.19–4.31 s changed from −3.22 to −0.68 dB. For the last 60 ms before engagement relative to 180–90 ms before it, shifts one through four showed −4.90, −3.83, −2.07 and −3.97 dB. The changes are measurable. The reviewer still heard repeated edges around 0.8, 1.9 and 3.1 s in the loaded-shift excerpt.
+- All 575 checks passed in 21 audio suites. In 40 trials the radio remained present, with minimum correlation 0.583. All 32 measured side shifts favored the loaded wheel and all 16 matched fronts were brighter than the rears. Human wheel identification remains open.
+- Production entry 6,188,072 bytes, gzip 2,401,903, against 6,191,659 and 2,401,955 on the reference build. This removes a 54-byte gzip overage in the intermediate R19 build. The optional contact bank grew 39,648 bytes to 163,005. Chrome decoded the hashed assets. Menu, countdown, time-trial result, race win, restart, option off and wake behaved as expected. The test covered 17 score states and 16 recorded transitions at both 44.1 and 48 kHz. The results are from a local test harness. Timing was closed to further measurements. The last evidence remains 0.110 / 0.415 ms median / p99 at `0ba113c`, above the 0.1 / 0.3 target.
+- Browser QA passed all 19 local scenes, five R16 comparisons, five release comparisons and six recording comparisons. Both sides played. Reveal, looping and the trace display worked on the applicable pages. The grip page started with consent unchecked and 40 trials. Playback copies retain source credits.
+- The last reviewer preferred the new idle, scripted high-rpm case and lift to the release. Launch and the loaded changes still lost. At idle, a believable low pulse needs quieter and less periodic mechanical details. Under load, engine sound still buries air and road noise. Gear engagements retain similar edges. The upper sweep still has a sustained vowel quality. Two successive independent reviewers gave identical scores to both versions in every direct previous-revision pair. Stop under the 004 plateau rule. **10/10 is unverified.** Scores for the real recordings also reflect microphone placement, vehicle differences and recording quality.
+- Next useful evidence is a clean cockpit recording of the target hybrid with synchronized crank, throttle, wheel and gear telemetry. Use it to compare the shift envelope, quiet body vibration, road level and wind independently at the same speed. Repeat with a human driver on headphones before release. Local implementation only. No merge, push, deployment or live sign-off for this pass.
