@@ -11,6 +11,7 @@ import {
 } from "./car-corners.js";
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig, thighSag } from "./driver-rig.js";
+import { dressGloveMaterial } from "./cockpit-glove.js";
 import { buildCockpitWheel, WHEEL_GRIP } from "./cockpit-wheel.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
 import { repainted } from "./texture-pack.js";
@@ -11905,7 +11906,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   steerWheel.name = "AR-01 / rim";
   const tireLeds = [];
   const shiftPaddles = [];
-  const shiftFingers = [];
   let shiftBar, lastShiftMask = -1;
   // Unified with HUD (1500–7500 RPM): 0 LEDs at 900 RPM idle;
   // 5 Green (1500–5400) -> 5 Amber (5400–6400) -> 5 Red (6400–7200); all 15 flash cyan at >= 7200 RPM
@@ -12321,6 +12321,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // twist bones -> Wrist), continuous SkinnedMesh aramid sleeves & sculpted gloved hands
   // gripping the exact 9-and-3 suede handles with collision-constrained 2-bone IK.
   let driverRig = null;
+  let gloveCloth = null;
   const _driverRigArg = {
     visible: true,
     rimAngle: 0,
@@ -12329,100 +12330,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     rackKick: 0,
     shiftPullSide: 0,
     shiftPullEnv: 0,
+    thumbLeft: false,
+    thumbRight: false,
+    clutch: 0,
     dt: 0,
   };
   if (!skipInterior) {
     // Anthracite suede/aramid gloves & cloth-fold aramid sleeves with realistic microfiber sheen
     const gloveTex = getGloveTextures();
-    const fabric = (typeof THREE.MeshPhysicalMaterial === "function")
-      ? new THREE.MeshPhysicalMaterial({
-          color: gloveTex.map ? 0xe6eaf2 : 0x262c36,
-          map: gloveTex.map ?? null,
-          metalness: 0.0,
-          roughness: 0.89,
-          normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.66, 0.66),
-          roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.65,
-          sheenRoughness: 0.74,
-          sheenColor: new THREE.Color(0x5c6678),
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-          envMapIntensity: 0.28,
-        })
-      : stdMat(gloveTex.map ? 0xffffff : 0x282e38, {
-          map: gloveTex.map ?? null,
-          metalness: 0.0,
-          roughness: 0.88,
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-        });
-    fabric.customProgramCacheKey = () => "apex_glove_fabric_atmo_2026";
-    fabric.onBeforeCompile = (shader) => {
-      shader.uniforms.uShiftGlowCol = shiftGlowCol;
-      shader.uniforms.uCockpitNightFill = cockpitNightFill;
-      shader.vertexShader =
-        "varying vec3 vGlovePos;\n" +
-        shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlovePos = position;");
-      shader.fragmentShader =
-        "uniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\nvarying vec3 vGlovePos;\n" +
-        shader.fragmentShader.replace(
-          "#include <emissivemap_fragment>",
-          `#include <emissivemap_fragment>
-          if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
-            float gD = length(vGlovePos - vec3(0.0, 0.04, -0.02));
-            float gFall = exp(-gD * gD * 14.0);
-            totalEmissiveRadiance += (diffuseColor.rgb * 0.62 + vec3(0.009, 0.012, 0.016)) * uShiftGlowCol * (0.24 * gFall);
-            totalEmissiveRadiance += (diffuseColor.rgb * 0.45 + vec3(0.008, 0.011, 0.015)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.14 * gFall);
-          }`,
-        );
-      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-    };
-    const palmLeather = (typeof THREE.MeshPhysicalMaterial === "function")
-      ? new THREE.MeshPhysicalMaterial({
-          color: gloveTex.map ? 0x34363b : 0x1e232c,
-          map: gloveTex.map ?? null,
-          metalness: 0.02,
-          roughness: 0.90,
-          normalMap: gloveTex.normalMap ?? cockpitTex.alcantaraNormal ?? nomexTex.normalMap ?? null,
-          normalScale: new THREE.Vector2(0.52, 0.52),
-          roughnessMap: gloveTex.roughnessMap ?? nomexTex.roughnessMap ?? null,
-          sheen: 0.65,
-          sheenRoughness: 0.74,
-          sheenColor: new THREE.Color(0x4c5566),
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-          envMapIntensity: 0.24,
-        })
-      : stdMat(gloveTex.map ? 0x34363b : 0x1c2028, {
-          map: gloveTex.map ?? null,
-          metalness: 0.02,
-          roughness: 0.90,
-          emissive: new THREE.Color(0x5a7488),
-          emissiveIntensity: 0.0,
-        });
-    palmLeather.customProgramCacheKey = () => "apex_glove_palm_atmo_2026";
-    palmLeather.onBeforeCompile = (shader) => {
-      shader.uniforms.uShiftGlowCol = shiftGlowCol;
-      shader.uniforms.uCockpitNightFill = cockpitNightFill;
-      shader.vertexShader =
-        "varying vec3 vPalmPos;\n" +
-        shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvPalmPos = position;");
-      shader.fragmentShader =
-        "uniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\nvarying vec3 vPalmPos;\n" +
-        shader.fragmentShader.replace(
-          "#include <emissivemap_fragment>",
-          `#include <emissivemap_fragment>
-          if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
-            float pD = length(vPalmPos - vec3(0.0, 0.04, -0.02));
-            float pFall = exp(-pD * pD * 14.0);
-            totalEmissiveRadiance += (diffuseColor.rgb * 0.58 + vec3(0.008, 0.011, 0.015)) * uShiftGlowCol * (0.20 * pFall);
-            totalEmissiveRadiance += (diffuseColor.rgb * 0.42 + vec3(0.007, 0.010, 0.014)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.12 * pFall);
-          }`,
-        );
-      applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });
-    };
-    // Conformal molded autoclave 2×2 carbon dorsal guard pad matching the steering wheel's physical carbon weave
+    // Moulded carbon tab at the end of each glove's strap, in the weave of the steering wheel
     const knuckleAccent = (typeof THREE.MeshPhysicalMaterial === "function")
       ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
           color: 0x47484b,
@@ -12560,14 +12476,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const sleeveMatRight = makeSleeveMat();
     const gauntletMatLeft = makeGauntletMat();
     const gauntletMatRight = makeGauntletMat();
+    // Both hands wear one cloth, painted and woven in cockpit-glove.js
+    const gloveMat = makeGauntletMat();
+    gloveCloth = dressGloveMaterial(gloveMat, { team: activeTeam.primaryHex, level: opts?.wheelDetail ?? "high" });
     sleeveMatRef = sleeveMatLeft;
     cockpitNightMats.push(
-      { mat: fabric, peak: 0.038 },
-      { mat: palmLeather, peak: 0.032 },
       { mat: sleeveMatLeft, peak: 0.034 },
       { mat: sleeveMatRight, peak: 0.034 },
       { mat: gauntletMatLeft, peak: 0.036 },
       { mat: gauntletMatRight, peak: 0.036 },
+      { mat: gloveMat, peak: 0.036 },
     );
     // Shared procedural tailored aramid sleeve normal map (fine longitudinal aramid weave, zero harsh horizontal banding!)
     let sleeveNrm = null;
@@ -12734,18 +12652,21 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       sleeveMatRight,
       gauntletMatLeft,
       gauntletMatRight,
-      fabricMat: fabric,
-      palmMat: palmLeather,
+      gloveMat,
+      gloveLevel: opts?.wheelDetail ?? "high",
       knuckleMat: knuckleAccent,
       leftConsoleFrame,
       rightConsoleFrame,
       consoleW: CONSOLE_W,
       consoleH: CONSOLE_H,
     });
-    for (const sf of driverRig.shiftFingers) shiftFingers.push(sf);
-    if (driverRig.stitchMat) {
-      driverRig.stitchMat.color.setHex(0x646e7e).lerp(_tmpColor.setHex(activeTeam.suitPipingHex), 0.18);
-    }
+    // The picture level reaches wheel and gloves by one call
+    const wheelDetail = group.userData.setWheelDetail;
+    group.userData.setWheelDetail = (level) => {
+      wheelDetail?.(level);
+      driverRig.setGloveDetail(level);
+      gloveCloth.setDetail(level);
+    };
     driverRig.update({ visible: true });
     group.userData.driverRig = driverRig;
   }
@@ -13640,11 +13561,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       const active = p.side === shiftPullSide ? shiftPullEnv : 0;
       p.pivot.rotation.y = p.baseYaw + p.side * active * 0.24;
     }
-    for (let i = 0; i < shiftFingers.length; i++) {
-      const f = shiftFingers[i];
-      const active = f.side === shiftPullSide ? shiftPullEnv : 0;
-      f.pivot.rotation.y = -f.side * active * 0.28;
-    }
 
     if (driverRig) {
       _driverRigArg.visible = wheelRig.visible && !emptySeatShowcase;
@@ -13658,6 +13574,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _driverRigArg.rackKick = visualKick;
       _driverRigArg.shiftPullSide = shiftPullSide;
       _driverRigArg.shiftPullEnv = shiftPullEnv;
+      // Thumbs lie on BOOST and WING while those are on; ring and little fingers hold the clutch paddles at the start
+      _driverRigArg.thumbLeft = Boolean(otsActive);
+      _driverRigArg.thumbRight = Boolean((typeof drs === "boolean" ? drs : throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08) && brake < 0.05);
+      _driverRigArg.clutch = launchMode ? 1 : 0;
       _driverRigArg.dt = telDt;
       driverRig.update(_driverRigArg);
     }
@@ -14780,9 +14700,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     tcamMat.color.setHex(next.tcamHex);
     if (suitMatRef) suitMatRef.color.setHex(next.primaryHex).multiplyScalar(SUIT_SHADE);
     if (sleeveAccentUniform) sleeveAccentUniform.value.setHex(next.primaryHex);
-    if (driverRig?.stitchMat?.color) {
-      driverRig.stitchMat.color.setHex(0x646e7e).lerp(_tmpColor.setHex(next.suitPipingHex), 0.18);
-    }
+    gloveCloth?.setTeam(next.primaryHex);
     if (harnessAccentUniform) harnessAccentUniform.value.setHex(next.secondaryHex);
     if (harnessCrimsonMatRef) harnessCrimsonMatRef.color.setHex(next.suitPipingHex);
     for (let i = 0; i < attachedWheelSpinners.length; i++) {

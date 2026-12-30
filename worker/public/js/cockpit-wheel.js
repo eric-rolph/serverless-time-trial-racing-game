@@ -51,6 +51,10 @@ export const WHEEL_GRIP = {
   fingerRidges: [.012, -.008, -.028], thumbRest: [.114, .030, -.014],
   // What the gloves were made for; the hand paths around the rim scale by these
   scaleX: .1228 / .141, lowerArch: .090 / .097,
+  // Where the fingers find the left paddles at rest, read from the built blades: [from, to] in x, y and z (z: front and back face)
+  shiftPad: { x: [.076, .121], y: [-.013, .039], z: [.0255, .0306] },
+  clutchPad: { x: [.057, .110], y: [-.054, -.029], z: [.0265, .0296] },
+  plateFront: -.012,
 };
 const PADDLE = { pivot: [30, 12, 19], reach: 91, pull: .075, clutchPivot: [28, -40, 19] };
 const TRAVEL = 1.5; // mm a cap goes down

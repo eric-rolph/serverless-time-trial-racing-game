@@ -448,7 +448,7 @@ describe("AR-01 rendering batches", () => {
     expect(rearWash.material.opacity).toBeGreaterThan(0.04);
     expect(uRearBounce.value).toBeCloseTo(0.025, 4);
 
-    // Conformal molded matte-carbon 3K dorsal glove guard pads mounted on steering rim (ZERO detached knuckle spheres!)
+    // Moulded carbon tabs at the end of the gloves' straps: they hang on the hands, and so on the rim
     const rim = named(car, "rim");
     const knuckleMeshes = [];
     rim.traverse((obj) => {
@@ -463,7 +463,7 @@ describe("AR-01 rendering batches", () => {
       expect(m.material.roughness).toBeCloseTo(0.36, 2);
       expect(m.material.customProgramCacheKey?.()).toContain("cockpit");
     }
-    // Articulated index shift fingers carry clean sculpted fireproof glove meshes only (ZERO detached knuckle balls!)
+    // The index fingers that pull the paddles are bones of the gloves now: each carries its next joint and nothing else
     for (const side of ["left", "right"]) {
       const sf = named(car, side + " shift finger");
       expect(sf).toBeTruthy();

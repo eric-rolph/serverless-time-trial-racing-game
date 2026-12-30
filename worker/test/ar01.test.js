@@ -147,8 +147,9 @@ describe("AR-01 Blender assembly", () => {
     expect(seen(buildCar("solara", 1, false, true, assets, { detail: "player" }))).toEqual(own);
     const withWheels = seen(buildCar("solara", 1, true, true, assets));
     expect(own.meshes).toBeLessThanOrEqual(176);
-    // 4,000 more than before: the steering wheel built from measured parts has 38,000 triangles on High
-    expect(own.tris).toBeLessThanOrEqual(176000);
+    // The steering wheel built from measured parts has 38,000 triangles on High, the two gloved hands
+    // on their bones 44,000 (the old tube hands had 11,000)
+    expect(own.tris).toBeLessThanOrEqual(210000);
     expect(rival.tris / withWheels.tris).toBeLessThanOrEqual(0.4);
   }, 60000);
 
