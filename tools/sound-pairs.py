@@ -51,6 +51,13 @@ if onboard:
     selection = [(name, name, 0, 6) for name in ("bend", "coast", "braking", "barrier", "traffic", "shifts")] + [
         row for row in selection if row[0] in {"skid", "accel", "load", "R1", "R2"}
     ]
+    # Keep old audition directories usable. A wall comparison requires
+    # one identical, independently reproduced kernel trace on both sides.
+    if any((root / "wetwall.wav").exists() for root in (candidate, baseline)):
+        trace = "wetwall-trace.json"
+        if (candidate / trace).read_bytes() != (baseline / trace).read_bytes():
+            raise ValueError("Wet impact inputs differ")
+        selection.append(("wetwall", "wetwall", 0, 6))
 
 
 def load(path, offset, seconds):

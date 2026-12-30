@@ -27,7 +27,7 @@ export async function init({mask = false} = {}) {
   // ambient fetches whose timing would give different trials different beds.
   if (mask) a.trackside.unlocked=false;
   let last, duck = false, voice, cheer = false;
-  return {a, step(o,t,dt) {
+  return {a, step(o,t,dt,frame) {
     const mode = o.mode || "road", cabin = o.camera || "cockpit";
     const stand = mode === "stands", busy = mode === "stress", power = mode === "power" || mode === "night";
     const panel = mode === "controls", tv = cabin === "tv", radioOn = busy || mode === "radio" || mask;
@@ -37,6 +37,22 @@ export async function init({mask = false} = {}) {
       a.setListening(mode === "night" ? "night" : "headphones");
       a.setMix(o.isolate || panel ? {...MIX,exhaust:0,intake:0,gears:panel ? 1 : 0,crowd:stand ? 1 : 0} : MIX);
       voice = false;
+    }
+    if (frame) {
+      // Replay the kernel's actual wet-oval contact and drive inputs.
+      // Keep the constant-speed stress test separate to isolate the mix.
+      const {state,gas,brake,rpm,gear,load,util,surface,temp,rotors,hits} = frame;
+      for (const {ev,prev} of hits) {
+        const severity = Math.min(1.5,Math.max(.16,ev.approachSpeed/22));
+        a.vehicleImpact(ev,severity,prev);
+      }
+      const sim = {rpm:()=>rpm,gear:()=>gear,tireLoad:i=>load[i],tireUtilization:i=>util[i],
+        tireSurface:i=>surface[i],tireTemp:i=>temp[i]};
+      a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,0,null,{
+        rotors,partFlags:frame.partFlags,redlineRpm:o.redline,wheelSurfaces:surface,
+        weather:{rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}
+      });
+      return rpm;
     }
     const speak = radioOn && t >= 1.2 && t <= 1.35 + radio.duration;
     if (duck !== speak) a.setRadioDuck(duck = speak);

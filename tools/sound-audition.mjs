@@ -4,7 +4,8 @@ import {writeFile,mkdir,readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 const grip = process.argv[3] === "--grip";
-const balance = process.argv[3] === "--balance";
+const wet = process.argv[3] === "--wet-strike";
+const balance = wet || process.argv[3] === "--balance";
 const onboard = balance || process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
@@ -41,6 +42,14 @@ try {
     scenes.shifts = [{mode:"power",redline:7500}];
     scenes.barrier = [{strike:true,redline:7500}];
     scenes.traffic = [{mode:"stress",strike:true,redline:7500,sky:"heavy",tyre:"slight slip",corner:1}];
+  }
+  if (wet) {
+    const {wetStrike} = await import("./sound-impact-drive.mjs");
+    const trace = await wetStrike();
+    assert.equal(trace.length,360);
+    await writeFile(resolve(out,"wetwall-trace.json"),JSON.stringify(trace));
+    for(const name of Object.keys(scenes)) delete scenes[name];
+    scenes.wetwall = [{mode:"wall",strike:true,redline:7500,trace}];
   }
   if (grip) {
     for(const name of Object.keys(scenes)) delete scenes[name];
@@ -115,7 +124,7 @@ try {
           await pause;
         }
         const t = f/60 - (items[0].abs!=null ? .75 : 0);
-        step(items[i],t,1/60);
+        step(items[i],t,1/60,items[i].trace?.[f]);
       }
       if (items[0].mode==="stands" && (!a.trackside.bed || !a.trackside.shots.length)) throw Error("Missing spectator loop or response");
       if (items[0].abs!=null && !a._activeRadioVoiceSrc) throw Error("Missing masked warning");
