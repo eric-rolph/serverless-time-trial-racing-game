@@ -4577,13 +4577,14 @@ function skinPatch(skin, [x0, x1, y0, y1, z0, z1], material) {
   return new THREE.Mesh(geo, material);
 }
 
-/** A band of quads between two rows of points, facing `out`. */
+/** A band of quads between two rows of points, facing `out`; a row of one point closes it to a triangle. */
 function houseBand(a, b, out) {
   const pos = [], idx = [], n = a.length;
   for (const p of a) pos.push(p.x, p.y, p.z);
   for (const p of b) pos.push(p.x, p.y, p.z);
   const turn = new THREE.Vector3().subVectors(a[n - 1], a[0]).cross(new THREE.Vector3().subVectors(b[0], a[0])).dot(out) < 0;
-  for (let k = 0; k < n - 1; k++) idx.push(...(turn ? [k, k + n, k + 1, k + 1, k + n, k + n + 1] : [k, k + 1, k + n, k + 1, k + n + 1, k + n]));
+  if (b.length === 1) idx.push(...(turn ? [0, n, 1] : [0, 1, n]));
+  else for (let k = 0; k < n - 1; k++) idx.push(...(turn ? [k, k + n, k + 1, k + 1, k + n, k + n + 1] : [k, k + 1, k + n, k + 1, k + n + 1, k + n]));
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   geo.setIndex(idx);
@@ -4623,7 +4624,7 @@ function buildHouseParts(skin, want, fine) {
       if (!front || !rear) continue;
       const lead = front.map((q) => q.p), trail = rear.map((q) => q.p), crest = front.map((q, k) => q.p.clone().lerp(rear[k].p, 0.78).addScaledVector(q.n, 0.008)), face = front[steps >> 1].n;
       slots.push(houseBand(lead, trail, face));
-      for (const k of [0, steps]) slots.push(houseBand([lead[k], crest[k]], [lead[k].clone().lerp(trail[k], 0.78), crest[k]], across.clone().multiplyScalar(k ? 1 : -1))); // the blade's closed ends
+      for (const k of [0, steps]) slots.push(houseBand([lead[k], crest[k]], [lead[k].clone().lerp(trail[k], 0.78)], across.clone().multiplyScalar(k ? 1 : -1))); // the blade's closed ends
       blades.push(houseBand(lead, crest, face));
     }
     patch.geometry.dispose();
