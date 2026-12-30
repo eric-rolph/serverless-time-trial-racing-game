@@ -50,7 +50,7 @@ const MAX_SPARKS = 1200;
 // Reserve most of the burst for the actual metal strike, even in a debris field.
 const IMPACT_CAP = 88, IMPACT_REFILL = 36, HEAVY_RESERVE = 64;
 const MAX_RAIN = 1408;
-const MAX_RAIN_SPLASH = 240;
+const MAX_RAIN_SPLASH = 720;
 const MAX_MOTES = 160;
 const MAX_PEBBLES = 520;
 const MAX_FIRE = 256;
@@ -1136,6 +1136,7 @@ uniform float uRainTime;
 uniform vec3 uRainRake; // the camera's own flight
 uniform vec3 uRainTurn; // and how it turns
 uniform float uRainStretch;
+uniform float uRainLens; // how much the lens draws near, 1 at 60 degrees, less for a longer one
 varying vec2 vUv;
 varying float vCamDist;
 varying vec3 vWorldPos;
@@ -1172,19 +1173,19 @@ void main() {
     vec3 side = cross(sDir, toCam);
     float sideLen2 = dot(side, side);
     side = sideLen2 > 1e-6 ? side * inversesqrt(sideLen2) : vec3(1.0, 0.0, 0.0);
-    float len = min(speed * aRainMeta.x * uRainStretch, 1.7);
+    float len = min(speed * aRainMeta.x * uRainStretch, 0.85);
     float camD = length(toCam);
     float rawHalfW = abs(position.x) * mix(0.55, 1.75, fract(aRainMeta.w * 7.31));
     // Too close for the lens: wide and faint. Too far for a pixel: a pixel wide and fainter still.
-    vSoft = 1.0 - smoothstep(1.4, 4.6, camD);
-    float effHalfW = max(rawHalfW * (1.0 + 5.0 * vSoft), camD * 0.0016);
+    vSoft = 1.0 - smoothstep(1.4, 4.6, camD * uRainLens);
+    float effHalfW = max(rawHalfW * (1.0 + 3.0 * vSoft), camD * 0.0011 * uRainLens);
     vWidthAtten = clamp(rawHalfW / max(effHalfW, 1e-5), 0.10, 1.0);
     vec3 worldV = center + side * (sign(position.x) * effHalfW) + sDir * (sign(position.y) * 0.5 * len);
     wp = vec4(worldV, 1.0);
   }
   vWorldPos = wp.xyz;
   vec4 mvPosition = viewMatrix * wp;
-  vCamDist = -mvPosition.z;
+  vCamDist = -mvPosition.z - 5.2 * (1.0 / uRainLens - 1.0); // as if the box stood right before the camera
   gl_Position = projectionMatrix * mvPosition;
 }`;
 
@@ -1244,7 +1245,7 @@ void main() {
   float nearFade = smoothstep(0.9, 2.2, vCamDist);
   float farFade = 1.0 - smoothstep(10.0, 21.0, vCamDist);
   float bright = fract(vPhase * 5.17);
-  float layerAlpha = 0.35 + 1.15 * bright * bright;
+  float layerAlpha = 0.40 + 0.60 * bright * bright;
   float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), mix(1.60, 1.05, vSoft));
   float along = smoothstep(0.0, 0.30, vUv.y) * (1.0 - smoothstep(0.62, 1.0, vUv.y));
   float baseShape = across * along * nearFade * farFade * layerAlpha * vWidthAtten;
@@ -2515,6 +2516,7 @@ export class RaceEffects {
         uRainRake: { value: new THREE.Vector3() },
         uRainTurn: { value: new THREE.Vector3() },
         uRainStretch: { value: 1.0 },
+        uRainLens: { value: 1.0 },
         uSunDir: WORLD_ATMO.uSunDir,
         uSunDisc: WORLD_ATMO.uSunDisc,
         uSunGlowColor: WORLD_ATMO.uSunGlowColor,
@@ -2541,10 +2543,18 @@ export class RaceEffects {
     this._rainMesh.frustumCulled = false;
     this._rainMesh.visible = false;
     this._rainMesh.renderOrder = 9;
+    // The rain falls where the lens that draws the picture looks: a long one sees it further out, thin and near together
+    this._rainMesh.onBeforeRender = (_renderer, _scene, camera) => {
+      const U = this._rainMat.uniforms, lens = Math.min(1, Math.max(0.11, 1.732 / camera.projectionMatrix.elements[5]));
+      camera.getWorldDirection(this._rainLook);
+      U.uRainCenter.value.setFromMatrixPosition(camera.matrixWorld).addScaledVector(this._rainLook, 5.2 / lens);
+      U.uRainLens.value = lens;
+      this._rainMat.uniformsNeedUpdate = true;
+    };
     scene.add(this._rainMesh);
 
     // --------------------------------------------------------- 5b. Tarmac rain splashes (120 ms cycle)
-    const splashGeo = new THREE.PlaneGeometry(0.22, 0.22);
+    const splashGeo = new THREE.PlaneGeometry(0.095, 0.095);
     splashGeo.rotateX(-Math.PI / 2);
     const splashRng = makeRng(0x501a5426);
     const splashSeedArr = new Float32Array(MAX_RAIN_SPLASH * 4);
@@ -6627,11 +6637,10 @@ export class RaceEffects {
       this._flight.step(camera, fell, rides ? vx : 0, rides ? vz : 0);
 
       const rU = this._rainMat.uniforms;
-      rU.uOpacity.value = rainVis * 0.52;
+      rU.uOpacity.value = rainVis * 0.46;
       rU.uRainWrapMode.value = 1.0;
-      rU.uRainCenter.value.copy(this._rainBoxCenter);
       rU.uRainTime.value = this._rainTime;
-      rU.uRainStretch.value = 0.024; // seconds the shutter is open
+      rU.uRainStretch.value = 0.013; // seconds the shutter is open
       this._rainMesh.count = MAX_RAIN;
 
       // Camera-local splashes follow the road even on hills and in a
