@@ -7765,13 +7765,9 @@ export class CrowdLife {
           const drive = smooth01((G.v - 2.6) / 1.7);
           for (let c = 0; c < 8; c += 4) {
             const reach = clamp(O[5 + c], -0.4, 0.4);
-            osc[ARMS[c]] += swing * reach * (0.32 + r * (0.50 + 0.45 * drive) + (crew ? 0.20 * (1 - r) : 0));
+            osc[ARMS[c]] += swing * reach * (0.32 + r * (0.50 + 0.45 * drive));
             const elbow = ARMS[c + 2], open = 0.19 - Math.min(0, reach) * (1.1 + 0.6 * drive);
             osc[elbow] -= swing * r * Math.min(open, Math.max(0, tg[elbow] + osc[elbow] - 1.36));
-            if (crew && r < 0.6) {
-              const bend = Math.max(0, reach) * 0.22 + Math.min(0, reach) * 0.10;
-              osc[elbow] += swing * (1 - r) * clamp(bend, -Math.max(0, tg[elbow] + osc[elbow] - 0.04), Math.max(0, 2.35 - tg[elbow] - osc[elbow]));
-            }
           }
         }
       } else if (act === A_DRINK && a.propL < 0 && !a.own && !a.taken) {
@@ -7779,16 +7775,11 @@ export class CrowdLife {
       } else if (!a.brace && !a.exact && !a.taken && !a.own && (act === A_RADIO || act === A_CARRY && a.propR >= 0 && this._props[a.propR].attach === AT_HAND_R)) {
         // Counterbalance a one-sided load with the free arm. The hand on the radio or bag keeps its authored pose.
         const from = act === A_RADIO ? 4 : 0;
-        for (let c = from; c < from + 4; c++) osc[ARMS[c]] += swing * (c === from + 1 ? 0.2 : crew ? 0.80 : 0.65) * O[5 + c];
-        if (crew && r < 0.6) {
-          const reach = clamp(O[5 + from], -0.4, 0.4), elbow = ARMS[from + 2];
-          osc[elbow] += swing * (1 - r) * clamp(Math.max(0, reach) * 0.20, 0, Math.max(0, 2.2 - tg[elbow] - osc[elbow]));
-        }
+        for (let c = from; c < from + 4; c++) osc[ARMS[c]] += swing * (c === from + 1 ? 0.2 : 0.65) * O[5 + c];
       }
       if (act !== A_POSE || !a.brace) {
         osc[SB] += G.walk * mix(0.028 * u, 0.13 + 0.012 * G.v, r) * (1 - 1.6 * G.back) + w * O[0]; osc[SR] += w * O[1]; osc[SY] += w * O[2];
-        const stab = crew && G.walk > 0.1 ? 0.65 : 1;
-        osc[HP] += w * O[3] * stab - G.walk * mix(0.010, 0.09, r); osc[HY] += w * O[4] * stab;
+        osc[HP] += w * O[3] - G.walk * mix(0.010, 0.09, r); osc[HY] += w * O[4];
       }
     }
     if (freeArms && a.role === R_FAN && a.vig >= 0 && !a.dodge && !a.panicStage) {
