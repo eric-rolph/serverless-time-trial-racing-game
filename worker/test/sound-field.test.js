@@ -277,3 +277,38 @@ it("preserves the impact, load and lock through optional voice shedding",()=>{
   f.clear(1.12);
   expect(f.unload(1.13)+f.charge+f.locked).toBe(0);
 });
+
+it("keeps the case shiver audible with a warm wall bank and releases the shafts",()=>{
+  const {a,f}=rig();
+  f.buffers={contact:{},ground:{}};
+  a.revTarget=6500;
+  a.prevGear=3;
+  f.motor(1,.8,1,true,false,1);
+  const body=f.loops.get("block"), power=f.loops.get("power");
+  const pitch=body.src.playbackRate.value;
+  f.impact(18/22,2,-.46,18,.115);
+  f.impact(18/22,2,-.46,18,.115);
+  f.motor(1.1,.8,1,true,false,1);
+  expect([...f.hits].map(v=>v.name)).toEqual(["crumple","rattle"]);
+  const [wall,bodyHit]=[...f.hits];
+  expect(bodyHit.src.start.mock.calls[0][0]).toBeCloseTo(1.094);
+  expect(bodyHit.level.value).toBeGreaterThan(wall.level.value);
+  expect(body.src.playbackRate.value).toBeLessThan(.96*pitch);
+  expect(power.src.playbackRate.value).toBeCloseTo(6500/6000);
+  f.motor(1.61,.8,1,true,false,1);
+  expect(body.src.playbackRate.value).toBeCloseTo(pitch);
+});
+
+it("opens a torque gap and restores the steady combustion order after engagement",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.prevGear=3;
+  a.revTarget=7300;
+  f.motor(1,.96,1,true,false,1);
+  const block=f.loops.get("block"), level=block.level.value;
+  a.prevGear=4;
+  f.motor(1.2,.96,1,true,false,1);
+  expect(block.level.value).toBeLessThan(.4*level);
+  f.motor(2.5,.96,1,true,false,1);
+  expect(block.level.value).toBeCloseTo(level);
+});

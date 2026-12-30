@@ -400,8 +400,9 @@ export class Detail {
     const rpmRate = (.61 + .75*motor) * rate;
     this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.25 : .82),
       rpmRate,0,a.channels.exhaust);
-    this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance * (cockpit ? 1 : .42),
-      (.65+speed/116)*rate,0,a.channels.gears);
+    const shock = this.field.unload(t);
+    this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance *
+      (cockpit ? 1 : .42)*(1-.92*shock), (.65+speed/116)*rate,0,a.channels.gears);
     if (cockpit) {
       this.controls.inside = true;
       if (!this.controls.loading) this.controls.warm();
@@ -493,7 +494,7 @@ export class Detail {
       if (fallback && (x.lock || x.slip>1) || this.motion.voices.has(c+4))
         this.motion.layer(c+4,3,t,fallback*Math.max(x.lock,.57*unit(x.slip-1))*.46,
           (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
-      this.wheel(c, x, t, dt * rate, rate, patch ? mix * (1 - .56*unit(patch.level * 7)) : mix);
+      this.wheel(c, x, t, dt * rate, rate, patch ? mix * (1 - .32*unit(patch.level * 7)) : mix);
       if (light) continue;
       if (!patch) {
         if (w.tyre?.live) w.tyre.quiet(t);

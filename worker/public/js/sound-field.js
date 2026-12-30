@@ -146,7 +146,7 @@ export class Field {
     this.charge = load + coast;
     const pumping = awake * (1-load) * unit((rpm/rate-2500)/5200);
     const impact = a.prevGear === 0 && !(a._prevSpeed >= 1.2) ? 0 : this.unload(t);
-    const pressure = awake * balance * (1-.73*impact) * (a._cutting ? .23 :
+    const pressure = awake * balance * (1-.86*impact) * (a._cutting ? .23 :
       .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
     // Reuse one decoded voice if the engine drops to its light mode.
     // No loads, extra filters for the body, one-shots or crowd in that mode.
@@ -172,19 +172,25 @@ export class Field {
     // A fixed microphone hears more of the rear-facing pipe as the
     // car leaves. Use the pitch already computed for this camera.
     const away = tv && a._lastRpm>0 ? unit((1-rpm/rate/a._lastRpm)*7) : 0;
-    const shift = this.rejoin == null ? 0 : Math.exp(-Math.max(0,t-this.rejoin)*rate/.165);
+    // A shift interrupts exhaust flow before torque loads the new gear.
+    // The airbox, exhaust and the mechanical catch settle at different rates.
+    const since = this.rejoin == null ? 2 : Math.max(0,t-this.rejoin)*rate;
+    const shift = since < 1.2 ? Math.exp(-since/.165) : 0;
+    const flow = pressure * (1 - .82*unit(1-since/.085));
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
     const chest = level*(.55+.45*load)*(1-.51*impact), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
     this.lastRPM = rpm;
     const push = unit(rise / (9000 * Math.max(dt,.001)));
-    const grit = this.loop("rasp","rasp",t,pressure*(.52+1.03*chest+.34*slow+.39*push+.92*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
+    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.61*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
-    this.loop("power","power",t,pressure*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
+    this.loop("power","power",t,flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
-    this.loop("block","block",t,pressure*(cabin ? 1.45-.49*slow+.91*shift+.57*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
-      rpm/10200,0,a.channels.exhaust);
+    this.loop("block","block",t,flow*(cabin ? 1.45-.49*slow+.68*shift+.57*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
+      // The short case resonance drops under the impulse. Keep the
+      // combustion order on measured RPM throughout.
+      rpm/10200*(1-.105*impact),0,a.channels.exhaust);
   }
   // Keep hysteresis current even while recorded layers are suspended.
   lockEdge(c,lock,scuff) {
@@ -196,13 +202,15 @@ export class Field {
   }
   contact(c,x,t,rate,mix,scuff) {
     const a = this.a, v = unit(x.speed/75), side = x.side;
-    // The steady asphalt bed is common to both axles. A single pair
-    // suffices there. Kerbs, loose ground and slip still follow each wheel.
-    const road = c>=2 && x.material==="freshAsphalt" ? null : paths[x.material];
+    // Share the quiet asphalt bed between axles. Restore the local
+    // road bed on the rear wheel when it slips under power.
+    const road = c>=2 && x.material==="freshAsphalt" && !x.spin ? null : paths[x.material];
     if (road && x.load > 0) {
       if (!this.wait.ground) this.warm("ground");
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
-      this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v),
+      // Keep a rolling floor underneath a slide or rear wheelspin.
+      const slide = x.material === "freshAsphalt" ? unit(x.slip-.7) : 0;
+      this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * (1+1.6*slide),
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }
     if (c>=2 && x.load && x.material==="gravel") this.loop(8+c,"chips",t,.3*mix*unit(x.speed/9),
@@ -277,5 +285,9 @@ export class Field {
     this.crushAt = t+.54;
     if (fresh && (mat === 1 || mat === 2))
       this.hit("crumple",t+.033,.395*sev*dry,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
+    // The dry mix controls the direct hit. A second, lower shiver
+    // reaches the driver through the tub even with a recorded strike.
+    if (fresh && impulse>.34 && (mat===1 || mat===2))
+      this.hit("rattle",t+.094,.35*impulse,.83-.17*impulse,.52*Math.max(-1,Math.min(1,pan||0)),a.impactBus);
   }
 }
