@@ -141,8 +141,19 @@ target_include_directories(test_tire_dynamics PRIVATE src)
 set_target_properties(test_tire_dynamics PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tire_dynamics COMMAND test_tire_dynamics)
 
+# One tyre on a rig (docs/DRIVING-NEXT.md §4). It includes src/vehicle.c, so the
+# linker takes no second copy from the library. After an intended change of the
+# tyre, write the new table with: tyre_bench > tests/tyre-bench.csv
+add_executable(tyre_bench tests/tyre_bench.c)
+target_link_libraries(tyre_bench PRIVATE sim)
+target_include_directories(tyre_bench PRIVATE src)
+set_target_properties(tyre_bench PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tyre_bench COMMAND tyre_bench ${CMAKE_CURRENT_SOURCE_DIR}/tests/tyre-bench.csv)
+
+
 if (UNIX)
     target_link_libraries(test_tire_dynamics PRIVATE m)
+    target_link_libraries(tyre_bench PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)
     target_link_libraries(test_tire PRIVATE m)

@@ -128,6 +128,9 @@ One row per effect. "Bench" names the row of the matrix in §4. "State" is what 
 | B17 Pairs | four pairs | from package 0 | the rule of §2 |
 
 - The first run freezes today's tyre as `tests/bench-golden.json`. From then on the bench is a regression test: any package that moves a row it did not mean to move fails.
+- **Built on 30 December** (`tests/tyre_bench.c`, table `tests/tyre-bench.csv`). It includes `vehicle.c` instead of using a `SIM_BENCH` entry, so no kernel source changed. The table is CSV, which a C program can compare without a parser. 901 rows take under 0.1 s.
+- **Corrected limit.** A locked wheel keeps 0.680, 0.725 and 0.729 of the peak at 60, 150 and 250 km/h. The 0.656 of §3 divides by the reference peak, which leaves out sliding speed. Both now count at the same road speed, and the limit is 0.60 to 0.75. The tyre itself is unchanged.
+- **What today's table shows.** Tread at 0 °C with a warm carcass still gives 91 % of the side force at 5°. Soft and hard differ by 3 % at the peak. The aligning moment changes sign near 6° and reaches 22 Nm the other way at 9°, against 38 Nm at 2°. Tread wear does not depend on temperature below 110 °C. Packages 3 and 7 address the first two and the last; the moment goes to the tTool comparison.
 - `tools/bench-diff.mjs` makes the tables of difference against each reference. tTool tyres are GT and prototype tyres: forces are compared after scaling by load and peak, and only shapes and trends count. rFactor 2 is another model, not the truth. No tyre file or parameter table of it enters the repository.
 - Order of trust: measured real tyres, published physics, tTool, driving in rFactor 2, estimates.
 
