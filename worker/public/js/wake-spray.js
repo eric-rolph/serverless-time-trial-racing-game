@@ -34,6 +34,9 @@ uniform float uHeadlightInt;
 uniform vec3 uNearestPolePos;
 uniform vec3 uNearestPoleColor;
 uniform float uNearestPoleInt;
+uniform highp sampler2D uCircuitLightMap;
+uniform vec4 uCircuitBounds;
+uniform float uNightLampStrength;
 varying vec2 vAt;
 varying vec2 vNoise;
 varying vec4 vColor;
@@ -94,6 +97,11 @@ void main() {
   if (uNearestPoleInt > 0.004) {
     float way2 = dot(uNearestPolePos - at, uNearestPolePos - at);
     light += uNearestPoleColor * (uNearestPoleInt * 0.55 * (1.0 - smoothstep(20.0, 68.0, sqrt(way2))) / (1.0 + way2 * 0.0032));
+  }
+  // Under the floodlights water in the air is lit wherever it hangs, behind every car: brighter than the night behind it
+  if (uNightLampStrength > 0.004 && uCircuitBounds.z > 0.0) {
+    vec2 lit = clamp((at.xz - uCircuitBounds.xy) * uCircuitBounds.zw, 0.002, 0.998);
+    light += vec3(0.985, 0.985, 0.975) * (textureLod(uCircuitLightMap, lit, 0.0).r * uNightLampStrength * 0.9 * open);
   }
   // The rear lamp glows in the first metres behind its car
   light += vec3(1.15, 0.05, 0.03) * (aKind.z * exp(-24.0 * age) * step(0.0, sin(uTime * 25.13)));
@@ -174,7 +182,9 @@ export class WakeSpray {
         uTime: { value: 0 }, uWind: { value: new THREE.Vector3() },
         uOwnCar: { value: new THREE.Matrix4() }, uOwnSpare: { value: 0 }, uOwnEye: { value: new THREE.Vector3() },
         ...Object.fromEntries(["uSkyHorizonColor", "uSkyTopColor", "uFogColor", "uSunDir", "uSunDisc", "uSunGlowColor", "uHeadlightPos",
-          "uHeadlightDir", "uHeadlightInt", "uNearestPolePos", "uNearestPoleColor", "uNearestPoleInt"].map((name) => [name, WORLD_ATMO[name]])),
+          "uHeadlightDir", "uHeadlightInt", "uNearestPolePos", "uNearestPoleColor", "uNearestPoleInt", "uCircuitLightMap", "uCircuitBounds",
+          "uNightLampStrength"].map((name) => [name, WORLD_ATMO[name]])),
+
       },
       vertexShader: VERT, fragmentShader: FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
