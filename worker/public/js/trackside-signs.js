@@ -377,8 +377,7 @@ export function boardZones(track, layout) {
     let best = Infinity;
     turns.forEach((t, k) => {
       const d = reach(i, t);
-      if (d < best) { best = d; zone[i] = k; }
-      if (d < 30 && t.peak >= 0.008) bend[i] = t.direction;
+      if (d < best) { best = d; zone[i] = k; bend[i] = d < 30 && t.peak >= 0.008 ? t.direction : 0; }
     });
   }
   const kept = [...(layout.signPlacements ?? []), ...(layout.marshalSites ?? [])].map((s) => s.p);

@@ -2,7 +2,7 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side] [--track track.bin] [--size 1600x900]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side] [--track track.bin] [--size 1600x900] [--picture low|medium|high]
 // --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -43,10 +43,10 @@ async function open(surface) {
     if (!req.url().startsWith(url) || req.method() !== "GET" || /\/api\/(?:session|submit)/.test(req.url())) return route.abort();
     return route.continue();
   });
-  await page.addInitScript(() => {
-    localStorage.setItem("sttr-picture", "high");
+  await page.addInitScript(picture => {
+    localStorage.setItem("sttr-picture", picture);
     localStorage.setItem("sttr-resolution", "100");
-  });
+  }, option("--picture") ?? "high");
   await page.goto(`${url}?surface=${surface}`, { waitUntil: "commit" });
   await page.waitForFunction(() => window.__sttr && !document.body.classList.contains("loading"), null, { timeout: 180000 });
   await page.addStyleTag({ content: "body > *:not(#gl):not(:has(#gl)) { visibility: hidden !important }" });
@@ -145,7 +145,7 @@ async function pack(surface) {
 // at fence, tyre wall and the back of a board. Not part of a full run: the other shots keep their numbers.
 async function side() {
   const page = await open("dry");
-  await page.evaluate(() => __sttr.setLighting("overcast"));
+  await page.evaluate(mode => __sttr.setLighting(mode), option("--light") ?? "overcast");
   const views = await page.evaluate(() => {
     const game = __sttr, { center, tangent } = game.track, n = center.length, views = [];
     const at = (f, across, up) => { const i = Math.floor(f * n) % n, p = center[i], t = tangent[i]; return [p[0] - t[2] * across, p[1] + up, p[2] + t[0] * across]; };
@@ -176,6 +176,7 @@ async function side() {
   const wanted = option("--shots"); // part of a name, to repeat a few of them
   for (const [name, eye, look, lens] of views) {
     if (wanted && !name.includes(wanted)) continue;
+    eye[0] += Number(option("--nudge") ?? 0); // metres: a second picture from a step aside shows what crawls
     await page.evaluate(async ([eye, look, lens]) => {
       const game = __sttr, { postFx } = game, { camera } = postFx;
       delete postFx.render;

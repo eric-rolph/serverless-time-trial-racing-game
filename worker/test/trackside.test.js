@@ -5,7 +5,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { CARS, CAR_SHEET, carShell, onSheet } from "../public/js/trackside-cars.js";
 import { EDGE_FACES, EDGE_ROWS, edgeGeometry, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, tramGeometry } from "../public/js/trackside-edge.js";
 import { gravelMaterial, pebbleTile, stoneTile } from "../public/js/trackside-road.js";
-import { circuitSigns, clockHour, fenceCloth, openView, panelPost, signHardware } from "../public/js/trackside-signs.js";
+import { boardZones, circuitSigns, clockHour, fenceCloth, openView, panelPost, signHardware } from "../public/js/trackside-signs.js";
 import { buildVenues, designOf } from "../public/js/trackside-stands.js";
 import { fenceMaterial, postGeometry, railMaterial, RAIL_SHEET, steelMaterial } from "../public/js/trackside-steel.js";
 import { tracksideTexture } from "../public/js/trackside-tex.js";
@@ -337,6 +337,42 @@ describe("printed cloth on the debris fence", () => {
       expect((p.getX(end) - p.getX(i)) / prints).toBeLessThan(3.75 * 1.25);
     });
     expect(starts.length).toBeGreaterThan(0);
+  });
+
+  it("gives a corner one sponsor, stands boards before the rails and hangs a banner only where a guard rail hides those", () => {
+    const stations = Array.from({ length: 81 }, (_, i) => ({ pt: new THREE.Vector3(i * 1.5, 2, 0), dist: i * 1.5, extraH: 2.24 })), dirs = stations.map(() => ({ x: 1, z: 0 }));
+    // Two corners meet at x = 60; a guard rail stands before the last 30 m, and people behind the very end of it
+    const zone = (x) => ({ id: x < 60 ? 4 : 5, inside: false, railed: x >= 90, near: false }), cloth = fenceCloth({ share: 1, free: (x) => x < 110, zone });
+    cloth.add(stations, dirs, 1, 2.24);
+    const { geometry: g, userData } = cloth.build(), p = g.attributes.position, uv = g.attributes.uv, rowOf = (i) => Math.floor((1 - uv.getY(i)) * 8);
+    const low = [], high = [];
+    for (let i = 0; i < p.count; i += 2) (userData.perimDeform.localH[i] < 1 ? low : high).push(i);
+    // boards: from the ground to the top of the rails, in front of them, in an unbroken row up to the guard rail
+    for (const i of low) { expect(p.getY(i) - 2).toBeLessThan(0.12); expect(p.getY(i + 1) - 2).toBeGreaterThan(1.05); expect(p.getZ(i)).toBeGreaterThan(0.11); expect(p.getX(i)).toBeLessThanOrEqual(90); }
+    expect(Math.min(...low.map((i) => p.getX(i)))).toBe(0);
+    expect(new Set(low.map((i) => p.getX(i))).size).toBe(60); // every station from 0 to 88.5 m
+    const first = new Set(low.filter((i) => p.getX(i) < 60).map(rowOf)), second = new Set(low.filter((i) => p.getX(i) > 60).map(rowOf));
+    expect(first.size).toBe(1);
+    expect(second.size).toBe(1);
+    expect([...first][0]).not.toBe([...second][0]);
+    // the banner: above the guard rail, of the same sponsor as the boards of its corner, and not before the people
+    expect(high.length).toBeGreaterThan(8);
+    for (const i of high) { expect(p.getY(i) - 2).toBeGreaterThan(1.2); expect(p.getX(i)).toBeGreaterThanOrEqual(90); expect(p.getX(i)).toBeLessThan(110); expect(rowOf(i)).toBe([...second][0]); }
+  });
+
+  it("knows the corner of every place beside the road, its inner side and what stands there", () => {
+    for (const name of ["rot-916937", "week-902651"]) {
+      const { track, layout } = world(name), zone = boardZones(track, layout), { turns } = layout.guide, C = track.center, T = track.tangent;
+      const beside = (i, lat) => { const l = Math.hypot(T[i][0], T[i][2]); return [C[i][0] + (T[i][2] / l) * lat, C[i][2] - (T[i][0] / l) * lat]; };
+      turns.forEach((t, k) => {
+        if (t.peak < 0.008) return;
+        // the same side rule as the countdown boards: direction * cross > 0 is the outside
+        const out = zone(...beside(t.peakIdx, t.direction * 14)), inner = zone(...beside(t.peakIdx, -t.direction * 14));
+        expect([out.id, out.inside, inner.id, inner.inside], `${name} turn ${k + 1}`).toEqual([k, false, k, true]);
+      });
+      for (const s of layout.signPlacements) expect(zone(s.p[0], s.p[2]).near).toBe(true);
+      for (const { p } of layout.guardrailLayout?.sections ?? []) expect(zone(p[0], p[2]).railed).toBe(true);
+    }
   });
 
   it("never hangs between people and the road", () => {

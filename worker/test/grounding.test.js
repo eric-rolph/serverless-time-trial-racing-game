@@ -178,6 +178,44 @@ describe("Track and trackside terrain grounding", () => {
     expect(normal.array).toEqual(normals);
   }, HEAVY_TEST_TIMEOUT_MS);
 
+  it("leans the debris fence over the road, stands it upright at the countdown boards, and marks the advertising boards a car scrapes", () => {
+    const track = loadTrack("../../assets/tracks/rot-916937/track.bin"), group = buildAmbience(track);
+    const fence = group.getObjectByName("Perimeter catch-fence mesh"), top = group.getObjectByName("Perimeter top rails");
+    const posts = group.getObjectByName("Perimeter uprights"), mounts = group.getObjectByName("Circuit signs").userData.countdowns;
+    const toRoad = (x, z) => Math.min(...track.center.map((c) => Math.hypot(c[0] - x, c[2] - z)));
+    const m = new THREE.Matrix4(), spots = mounts.map(({ post }) => { posts.getMatrixAt(post, m); return [m.elements[12], m.elements[14], posts.userData.perimPostMeta[post].groundY]; });
+    expect(spots).toHaveLength(6);
+    for (const mesh of [fence, top]) {
+      const { crank, perimDeform: { localH } } = mesh.userData, p = mesh.geometry.attributes.position;
+      expect(crank.length).toBe(p.count * 3);
+      let leaning = 0, upright = 0;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i), near = spots.find((s) => Math.hypot(s[0] - x, s[1] - z) < 2);
+        if (near) { upright++; expect(localH[i]).toBeLessThan(1.08 + 2.24 + 0.05); expect(p.getY(i) - near[2]).toBeLessThan(1.08 + 2.24 + 0.3); continue; }
+        // the full fence ends 3.32 m up; what is higher is the part that leans, and it leans towards the road
+        if (localH[i] < 3.6 || leaning++ % 40) continue;
+        expect(toRoad(x, z)).toBeLessThan(toRoad(x - crank[i * 3], z - crank[i * 3 + 2]) - 0.2);
+      }
+      expect(leaning).toBeGreaterThan(400);
+      expect(upright).toBeGreaterThan(20);
+    }
+
+    // A scrape lands on the board that stands before the rail, not on the hidden rail behind it
+    const boards = group.getObjectByName("Fence cloth"), b = boards.geometry.attributes.position, h = boards.userData.perimDeform.localH;
+    let at = -1;
+    for (let i = 8; i < b.count - 8 && at < 0; i += 2) if ([-8, -4, 0, 4, 8].every((k) => h[i + k] < 0.1) && Math.hypot(b.getX(i + 2) - b.getX(i), b.getZ(i + 2) - b.getZ(i)) > 0.5) at = i;
+    expect(at).toBeGreaterThan(0);
+    const foot = new THREE.Vector3().fromBufferAttribute(b, at), along = new THREE.Vector3().fromBufferAttribute(b, at + 2).sub(foot).setY(0).normalize();
+    const out = new THREE.Vector3(-along.z, 0, along.x);
+    if (toRoad(foot.x + out.x, foot.z + out.z) > toRoad(foot.x - out.x, foot.z - out.z)) out.negate();
+    const hit = foot.clone().setY(foot.y + 0.5), car = hit.clone().addScaledVector(out, 2.5), pos = new THREE.Vector3(), normal = new THREE.Vector3();
+    expect(group.userData.snapScuffToBarrier(hit, out, car, pos, normal)).toBe(1);
+    const proud = pos.clone().sub(hit).dot(out);
+    expect(proud).toBeGreaterThan(0.002);
+    expect(proud).toBeLessThan(0.04);
+    expect(normal.dot(out)).toBeGreaterThan(0.9);
+  }, HEAVY_TEST_TIMEOUT_MS);
+
   for (const [name, relPath] of CIRCUITS) {
     it(`grounds kerbs, Astroturf, tire walls, Armco posts, and gravel traps on ${name}`, () => {
       const track = loadTrack(relPath);

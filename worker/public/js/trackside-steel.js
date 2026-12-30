@@ -140,7 +140,7 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
     alphaTest: 0.004, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
   mat.userData.allowTransparentAtmo = true;
-  mat.customProgramCacheKey = () => (bend ? "TracksideFence_4b" : "TracksideFence_4");
+  mat.customProgramCacheKey = () => (bend ? "TracksideFence_5b" : "TracksideFence_5");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFenceHeight = { value: panelHeight };
     shader.uniforms.uFenceBars = { value: new THREE.Vector2(bars?.[0] ?? 0, bars?.[1] ?? 0) };
@@ -193,7 +193,7 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
         vec2 wf = max( abs( dFdx( wp ) ) + abs( dFdy( wp ) ), vec2( 1e-4 ) );
         vec3 wn = normalize( cross( dFdx( vViewPosition ), dFdy( vViewPosition ) ) );
         float wc = max( abs( dot( wn, normalize( vViewPosition ) ) ), 0.09 );
-        float ww = min( 0.052 * sqrt( 0.5 + 0.5 / ( wc * wc ) ), 0.13 ); // a round wire keeps its width while the gaps close; far less than all of it reads as a veil
+        float ww = min( 0.060 * sqrt( 0.5 + 0.5 / ( wc * wc ) ), 0.14 ); // a round wire keeps its width while the gaps close; far less than all of it reads as a veil
         float wa = wireShare( wp.x, wf.x, ww ), wb = wireShare( wp.y, wf.y, ww );
         float wire = 1.0 - ( 1.0 - wa ) * ( 1.0 - wb );
         float cf = max( fwidth( mesh.y ) * 2.0, 1e-4 );
