@@ -108,6 +108,12 @@ float road_wet_grip( const RoadQuery* q, float speed, float wetness );
 // white edge / kerb (0.935), smoothly blended over 5 cm.
 float road_dry_grip( const RoadQuery* q );
 
+// Track version 3 with a surface map: the driven line as two shares 0..1
+// (rubbered groove, marbles off line), and the share of grip a water film
+// takes on hard ground. Both leave out paint and kerb, which are materials.
+void road_line_terms( const RoadQuery* q, float* groove, float* marbles );
+float road_wet_film( const RoadQuery* q, float speed, float wetness );
+
 // Standing-water puddle depth in [0, 1] using the exact pool basin geometry of
 // road_wet_grip scaled by wetness. Returns 0 when dry or on grass.
 float road_water_depth( const RoadQuery* q, float wetness );

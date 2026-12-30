@@ -2704,6 +2704,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		int sheared = ( v->part_flags & ( 1u << ( 10u + (uint32_t)i ) ) ) != 0u;
 		float wd = v->wheel_damage[i];
 		*c = ( WheelTick ){ .surface_scale = 1.0f, .facing = 1.0f };
+		if ( ( features & SIM_FEATURE_SURFACE ) != 0u )
+		{
+			surface_plain( &c->surface ); // until the road query of this tick says otherwise
+		}
 
 		// Kinematic camber/toe from the CURRENT spring compression
 		// (docs/SUSPENSION.md §2). Travel clamps keep it in [0, max_travel].
@@ -2786,7 +2790,20 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				c->query = rq;
 				if ( ( features & SIM_FEATURE_SURFACE ) != 0u )
 				{
-					surface_contact( road, &rq, i, &c->surface );
+					// The map of the track file names the ground, the track
+					// limit and what the older output calls it. The pit lane
+					// is plain asphalt inside the limit, as on version 2.
+					if ( v->in_pit_lane )
+					{
+						surface_plain( &c->surface );
+					}
+					else
+					{
+						surface_contact( road, &rq, i, chassis_speed, v->wetness, &c->surface );
+					}
+					w->outside = c->surface.limit;
+					w->surface = surface_old_kind( &c->surface );
+					w->material = c->surface.material | ( c->surface.param << 8 );
 				}
 			}
 
@@ -2939,8 +2956,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		w->slip_angle = b3Atan2( -v_lat, denom );
 
 		c->contact = 1;
-		c->grass = v->in_pit_lane ? 0 : grass;
-		c->shoulder_grass = v->in_pit_lane ? 0.0f : shoulder_grass;
+		// With a surface map grass and verge are materials: their grip, drag
+		// and softness come from the map alone, never from these two as well.
+		int mapped = v->in_pit_lane || ( features & SIM_FEATURE_SURFACE ) != 0u;
+		c->grass = mapped ? 0 : grass;
+		c->shoulder_grass = mapped ? 0.0f : shoulder_grass;
 		c->hit_dist = hit_dist;
 		c->hit_dist_dot = hit_dist_dot;
 		c->contact_point = contact_point;
@@ -3147,7 +3167,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f ) * mu_tire[i];
 				if ( ( features & SIM_GEN3_GRIP ) != 0u )
 				{
-					mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale );
+					mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale, mu_tire[i] );
 				}
 				if ( v->wheel_puncture[i] > 0.0f )
 				{
@@ -3202,7 +3222,9 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				float p_fric = vehicle_slip_power( fx, fy, v_slip_x, c->v_lat );
 				c->slide_sum += p_fric;
 				c->flex_sum += p_hyst;
-				sTireThermalFull( w, p_fric, p_hyst, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
+				// An abrasive surface heats the tread faster for the same sliding.
+				float p_heat = ( features & SIM_FEATURE_SURFACE ) != 0u ? p_fric * c->surface.heat : p_fric;
+				sTireThermalFull( w, p_heat, p_hyst, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
 				if ( v->wear_rate > 0.0f )
 				{
 					sWearStep( w, v->compound, v->wear_rate, p_fric, c->v_long, eff_radius, fz, sub_dt );
@@ -3410,7 +3432,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f ) * mu_tire[i];
 			if ( ( features & SIM_GEN3_GRIP ) != 0u )
 			{
-				mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale );
+				mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale, mu_tire[i] );
 			}
 			if ( v->wheel_puncture[i] > 0.0f )
 			{

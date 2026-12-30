@@ -155,6 +155,24 @@ target_include_directories(test_gen3_gate PRIVATE src)
 set_target_properties(test_gen3_gate PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME gen3_gate COMMAND test_gen3_gate)
 
+# Surface map, materials and track limit of track version 3 (package 1).
+add_executable(test_surface tests/test_surface.c tests/make_test_track.c)
+target_link_libraries(test_surface PRIVATE sim)
+target_include_directories(test_surface PRIVATE src)
+set_target_properties(test_surface PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME surface COMMAND test_surface)
+
+# The table of materials as the game and the generator read it. After a change
+# of src/materials.inc write both copies again:
+#   materials_dump > ../trackgen/materials.json
+#   materials_dump --js > ../worker/public/js/materials.js
+add_executable(materials_dump tests/materials_dump.c)
+target_include_directories(materials_dump PRIVATE include src box3d/include)
+set_target_properties(materials_dump PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME materials COMMAND materials_dump --check
+    ${CMAKE_CURRENT_SOURCE_DIR}/../trackgen/materials.json
+    ${CMAKE_CURRENT_SOURCE_DIR}/../worker/public/js/materials.js)
+
 # One tyre on a rig (docs/DRIVING-NEXT.md §4). It includes src/vehicle.c, so the
 # linker takes no second copy from the library. After an intended change of the
 # tyre, write the new table with: tyre_bench > tests/tyre-bench.csv
@@ -169,6 +187,7 @@ if (UNIX)
     target_link_libraries(test_tire_dynamics PRIVATE m)
     target_link_libraries(tyre_bench PRIVATE m)
     target_link_libraries(test_gen3_gate PRIVATE m)
+    target_link_libraries(test_surface PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)
     target_link_libraries(test_tire PRIVATE m)

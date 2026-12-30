@@ -499,9 +499,16 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
-#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS )
+#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
+
+// ABI 1.12 (additive): the material under a tyre on a track with a surface
+// map (SIM_FEATURE_SURFACE): bits 0-7 its number in physics/src/materials.inc
+// (0 = bedded-in asphalt, which is also the answer on every other track),
+// bits 8-15 the band's own byte (the kind of a kerb). Output only: picture,
+// sound, dust and force feedback read it, the state hash does not.
+uint32_t sim_tire_material( uint32_t wheel );
 
 // Setup of LAPLOG 3: 12 signed bytes at `ptr` — wing, brake balance, final
 // drive, front and rear pressure (must be 0 until package 3), brake migration,

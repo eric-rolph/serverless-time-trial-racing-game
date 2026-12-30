@@ -65,6 +65,9 @@ typedef struct WheelRuntime
 	// and what it stands on (SIM_SURFACE_*). For the lap rules and telemetry.
 	float outside;
 	uint32_t surface;
+	// Track version 3 with a surface map: material and band byte under the
+	// tyre (sim_tire_material). Output only, 0 elsewhere.
+	uint32_t material;
 	// Tread wear 0..1 and flat spot 0..1. Both stay 0 unless wear is switched on.
 	float wear;
 	float flat;

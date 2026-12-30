@@ -107,8 +107,6 @@ static Sim g_sim; // zero-initialized: world_valid = 0, track_valid = 0
 // TRK1 v3 chunks (CONTRACTS §8).
 #define SIM_MAX_CHUNKS 64u
 #define SIM_CHUNK_SRF1 0x31465253u // "SRF1"
-#define SIM_SRF1_FORMAT 1u
-#define SIM_MATERIALS_EDITION 0u // no materials table yet (package 1)
 
 #define SIM_MAX_PROPS 4096u
 #define SIM_PROP_RECORD_SIZE 36u
@@ -414,6 +412,7 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 	uint32_t features = 0;
 	const unsigned char* surface_body = NULL;
 	uint32_t surface_len = 0;
+	uint32_t surface_format = 0;
 	if ( version >= 3 )
 	{
 		size_t off = need;
@@ -443,16 +442,19 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 				memcpy( &format, r.p + off + 8, 2 );
 				memcpy( &edition, r.p + off + 10, 2 );
 				memcpy( &features, r.p + off + 12, 4 );
-				if ( format != SIM_SRF1_FORMAT )
+				// Format 1 is the header alone and names no materials; format
+				// 2 carries the map, made for one edition of the table.
+				if ( format != 1u && format != SURFACE_FORMAT )
 				{
 					return SIM_ERR_BAD_CHUNK;
 				}
-				if ( edition != SIM_MATERIALS_EDITION || ( features & ~SIM_FEATURE_READY ) != 0u )
+				if ( edition != ( format == 1u ? 0u : SURFACE_EDITION ) || ( features & ~SIM_FEATURE_READY ) != 0u )
 				{
 					return SIM_ERR_BAD_FEATURES;
 				}
 				surface_body = r.p + off + 16;
 				surface_len = chunk_len - 8u;
+				surface_format = format;
 			}
 			off += 8 + (size_t)chunk_len;
 		}
@@ -629,7 +631,7 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		// new modules make. Without an SRF1 chunk the track has no features.
 		t->features = features;
 		t->road.features = features;
-		int32_t rc = surface_body != NULL ? surface_load( &t->road, surface_body, surface_len ) : 0;
+		int32_t rc = surface_body != NULL ? surface_load( &t->road, surface_format, surface_body, surface_len ) : 0;
 		if ( rc == 0 )
 		{
 			rc = roadstate_load( &t->road );
@@ -1468,6 +1470,12 @@ uint32_t sim_tire_surface( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
 	return w ? w->surface : SIM_SURFACE_ROAD;
+}
+
+uint32_t sim_tire_material( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	return w ? w->material : 0u;
 }
 
 uint32_t sim_limits( uint32_t which )

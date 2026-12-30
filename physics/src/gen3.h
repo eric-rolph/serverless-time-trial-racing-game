@@ -81,24 +81,63 @@ void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t 
 // surface.c — the surface map of the track file (package 1)
 // ---------------------------------------------------------------------------
 
-// What the map says about the ground under one tyre.
+// The materials of physics/src/materials.inc, by their number in a track file.
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
+			 snd_s )                                                                                                   \
+	SURFACE_MAT_##ident,
+enum
+{
+#include "materials.inc"
+	SURFACE_MATERIAL_COUNT
+};
+#undef MAT
+
+// SRF1 format 1 is the header alone (package 0); format 2 carries the map.
+// The edition names the numbers of materials.inc: a track made for another
+// edition is refused, so a material can never change under a stored lap.
+#define SURFACE_FORMAT 2u
+#define SURFACE_EDITION 1u
+#define SURFACE_MAX_BANDS 16u
+
+// What the map says about the ground under one tyre. The numbers are blended
+// over the width of the tread where it stands on two bands.
 typedef struct SurfaceContact
 {
-	uint32_t material; // index into the materials table, 0 = bedded-in asphalt
+	uint32_t material; // number of the material under the middle of the tread, 0 = bedded-in asphalt
+	uint32_t param;	   // the band's own byte: the kind of a kerb
 	float grip;		   // dry grip against bedded-in asphalt
 	float wet_factor;  // times grip on a wet cell
 	float rolling;	   // rolling drag, share of the wheel load
-	float digging;	   // digging drag, share of the static weight on the wheel
+	float roll_v;	   // and N per m/s of patch speed
+	float digging;	   // digging drag, share of a quarter of the car's weight
+	float dig_v;	   // and the same per m/s
 	float softness;	   // scale of the tyre spring, 1 on hard ground
+	float heat;		   // times the sliding power that heats the tread
+	float hard;		   // share of the tread on ground that carries a water film
+	float line;		   // share on ground where rubber and marbles count
+	float rubber;	   // the terms that went into the grip rule
+	float loose;
+	float water;
+	float mu;	 // the grip rule's answer: multiplier on the tyre's friction
+	float limit; // how far the hub is beyond the track limit of the file (m, < 0 inside)
 } SurfaceContact;
 
 // Bytes of the SRF1 chunk after its 8-byte header. 0 = ok, else a SIM_ERR_*.
-int32_t surface_load( Road* r, const unsigned char* body, uint32_t len );
+int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint32_t len );
 void surface_free( Road* r );
-void surface_contact( const Road* r, const RoadQuery* q, int wheel, SurfaceContact* out );
+// Once per tick and wheel. `speed` of the car and `wetness` of the session
+// are for the water film.
+void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed, float wetness, SurfaceContact* out );
+// Bedded-in asphalt inside the limit: where the map does not apply (pit lane).
+void surface_plain( SurfaceContact* out );
 // Drag of the material against the patch's motion (N): rolling by load,
-// digging by static weight and wheel slip.
+// digging by the car's weight and wheel slip.
 float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio );
+// SIM_SURFACE_ROAD, _KERB or _GRASS for the older output sim_tire_surface.
+uint32_t surface_old_kind( const SurfaceContact* s );
+// Session values of the file: 0 air and 1 road temperature (deg C), 2 rubber
+// and 3 dust level 0..1. Nothing reads them before packages 3, 6 and 9.
+float surface_session( const Road* r, uint32_t which );
 
 // ---------------------------------------------------------------------------
 // tyre2.c — pressure, zones and layers (package 3), wear by zone (package 7)
@@ -160,13 +199,16 @@ typedef struct GripTerms
 #define GRIP_STATE_FLOOR 0.64f
 
 // The two places vehicle.c asks. `legacy` is what the version 2 code worked
-// out, and what comes back while the packages behind the bits are not built:
+// out and `tyre` its tyre part alone (axle, compound, temperature, wear). On
+// a track with a surface map the answer is `tyre` times the grip rule on the
+// map's ground; otherwise `legacy` comes back while the packages behind the
+// other bits are not built:
 // the tyre's friction multiplier on this surface (packages 1, 3, 6, 7 and 8
 // fill a GripTerms from their own modules and return grip_combine times the
 // axle and compound factor), and the scale of the tyre spring (soft ground,
 // pressure).
 float gen3_grip( const Vehicle* v, const Road* r, int wheel, const RoadQuery* q, const SurfaceContact* s,
-				 float legacy );
+				 float legacy, float tyre );
 float gen3_spring( const Vehicle* v, int wheel, const SurfaceContact* s, float legacy );
 
 // Every term at "nothing lost".

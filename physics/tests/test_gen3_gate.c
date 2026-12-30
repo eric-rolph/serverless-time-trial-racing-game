@@ -272,7 +272,7 @@ static void test_loader( void )
 	{
 		Blob b = make_v2();
 		b.p[4] = 3;
-		add_surface( &b, 2, 0, 0u, 0 );
+		add_surface( &b, 3, 0, 0u, 0 );
 		CHECK( load( b ) == SIM_ERR_BAD_CHUNK, "an unknown surface format is refused" );
 		free( b.p );
 	}
@@ -280,7 +280,7 @@ static void test_loader( void )
 		Blob b = make_v2();
 		b.p[4] = 3;
 		add_surface( &b, 1, 0, 0u, 8 );
-		CHECK( load( b ) == SIM_ERR_BAD_CHUNK, "bytes behind the surface header are refused until package 1 defines them" );
+		CHECK( load( b ) == SIM_ERR_BAD_CHUNK, "format 1 is the header alone: bytes behind it are refused" );
 		free( b.p );
 	}
 	{
@@ -294,6 +294,13 @@ static void test_loader( void )
 		Blob b = make_v2();
 		b.p[4] = 3;
 		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE, 0 );
+		CHECK( load( b ) == SIM_ERR_BAD_FEATURES, "the surface bit without a map is refused" );
+		free( b.p );
+	}
+	{
+		Blob b = make_v2();
+		b.p[4] = 3;
+		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_TYRE2, 0 );
 		CHECK( load( b ) == SIM_ERR_BAD_FEATURES, "a feature whose package is not built is refused" );
 		free( b.p );
 	}

@@ -68,20 +68,20 @@ float grip_combine( const GripTerms* g )
 }
 
 float gen3_grip( const Vehicle* v, const Road* r, int wheel, const RoadQuery* q, const SurfaceContact* s,
-				 float legacy )
+				 float legacy, float tyre )
 {
-	(void)v;
-	(void)r;
 	(void)wheel;
 	(void)q;
-	(void)s;
-	return legacy;
+	(void)r;
+	// Package 1: the material, the driven line and the water film were put
+	// through the rule once this tick (surface_contact). Paint, kerb, grass
+	// and the verge of the version 2 code are materials now, so nothing of
+	// `legacy` is counted beside them.
+	return ( v->features & SIM_FEATURE_SURFACE ) != 0u ? tyre * s->mu : legacy;
 }
 
 float gen3_spring( const Vehicle* v, int wheel, const SurfaceContact* s, float legacy )
 {
-	(void)v;
 	(void)wheel;
-	(void)s;
-	return legacy;
+	return ( v->features & SIM_FEATURE_SURFACE ) != 0u ? s->softness : legacy;
 }
