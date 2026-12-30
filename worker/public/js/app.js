@@ -97,7 +97,7 @@ import { SAFETY_CAR_LAPS } from "./safety-car.js";
 import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
 import { moodFor, sunAheadShare } from "./track-moods.js";
-import { circuitNorth, dayWeather, lookOf, planWeather, situation, situationsFor, weatherAt } from "./weather-state.js";
+import { circuitNorth, dayWeather, lookOf, planWeather, runningWeather, situation, situationsFor, weatherAt } from "./weather-state.js";
 import { graphicsControls } from "./graphics.js";
 import { firstLevel, handheld } from "./graphics-levels.js";
 import { cardOf, keepWay, pictureArrives, plainer, MOST_TEXTURES, refused, texturesOf, wayFor } from "./picture-check.js";
@@ -653,14 +653,42 @@ lighting.override = "today";
 // Light and weather are looks: the road is as dry or as wet as the session was started. "day" is what the circuit
 // brings; otherwise a situation of weather-state.js, or one of the plain lights of lighting.js.
 const weatherNorth = circuitNorth(trackHashHex, az => sunAheadShare(track, az));
-let lightChoice = "day", weatherPlan = null;
+let lightChoice = "day", weatherPlan = null, weatherBeat = -1, weatherHeld = null, weatherShift = 0;
+// The weather is worked out on a slow beat and the light glides from one beat to the next; the map of reflections is
+// drawn again every few beats, because that costs about a picture's worth of work
+const WEATHER_BEAT = 4, WEATHER_BAKE = 5;
+const weatherLook = seconds => lookOf(weatherAt(weatherPlan, seconds), { wet, north: weatherNorth });
 function showWeather(key) {
-  const plan = planWeather(key, gisSite, trackHashHex);
+  // Time runs in the weather: the sun moves, clouds and rain come and go. A ranked lap is driven in one light
+  const plan = (rankSelected || rankThisRun ? planWeather : runningWeather)(key, gisSite, trackHashHex);
   if (!plan || plan.wet !== wet) return false;
   weatherPlan = plan;
-  lighting.setWeather(lookOf(weatherAt(plan, 0), { wet, north: weatherNorth }), plan.name);
+  weatherBeat = -1;
+  weatherHeld = null;
+  weatherShift = 0;
+  lighting.setWeather(weatherLook(0), plan.name);
+  lighting.skyTime = plan.pace || plan.fronts.length ? 0 : null;
   lighting.override = "weather";
   return true;
+}
+/**
+ * Seconds of the session that its weather goes by: the ticks of the run, which a recording of it counts again, and
+ * the clock of a race. Never the clock of the PC: the same second shows the same sky to everybody.
+ */
+const weatherSeconds = () => raceReplayViewer ? raceReplayViewer.timeSec
+  : viewer ? viewer.recording.tape.time * DT_MS * 0.001
+  : isLiveAiRace() ? aiRace.raceElapsedMs * 0.001 : ticks.length * DT_MS * 0.001;
+/** Once a picture, before the light is set. */
+function runWeather() {
+  if (lighting.override !== "weather" || lighting.skyTime === null || weatherHeld !== null) return;
+  const seconds = Math.max(0, weatherSeconds() + weatherShift), beat = Math.floor(seconds / WEATHER_BEAT);
+  if (beat !== weatherBeat) {
+    const on = beat === weatherBeat + 1 && lighting.weatherNext; // the end of the last beat is the begin of this one
+    lighting.setWeather(on || weatherLook(beat * WEATHER_BEAT), weatherPlan.name, weatherLook((beat + 1) * WEATHER_BEAT), !on || beat % WEATHER_BAKE === 0);
+    weatherBeat = beat;
+  }
+  lighting.weatherShare = seconds / WEATHER_BEAT - beat;
+  lighting.skyTime = seconds;
 }
 function setLight(choice) {
   if (situation(choice) && showWeather(choice)) lightChoice = choice;
@@ -10443,6 +10471,7 @@ function drawRaceReplayFrame(now, dtMs) {
   const timeSec = now * 0.001;
   if (crowdLife?.casualties) keepAway(camera.position, crowdLife.casualties.scene); // no close-ups of people who are hurt
   scene.userData.apexCockpit = localEye;
+  runWeather();
   lighting.update(timeSec, camera, !rv.playing, false);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, focusObj.position);
   drones.update(rv.timeSec, focusObj.position, camera.position, true);
@@ -11736,6 +11765,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     postFx.setQualityTier?.(nextQTier);
   }
   scene.userData.apexCockpit = started && !photo.active && isCockpitLike(cameraMode);
+  runWeather();
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   drones.update(curr.tick / TICK_RATE, car.position, camera.position, started && !carGivenUp);
@@ -14345,6 +14375,21 @@ const sttrHandle = {
     const shown = showWeather(key);
     if (shown) { lightChoice = key; sttrHandle.setLighting("weather"); }
     return shown;
+  },
+  /**
+   * For pictures: the weather as it is `seconds` into the session, whatever the session's clock says; null lets it run
+   * again. `run`: the session's clock is only put to that second and the weather goes on from there by itself.
+   */
+  weatherTime: (seconds, run = false) => {
+    weatherShift = run && seconds !== null ? seconds - weatherSeconds() : 0;
+    weatherHeld = run ? null : seconds;
+    if (seconds === null || !weatherPlan || lighting.override !== "weather") return null;
+    if (run) return weatherAt(weatherPlan, seconds);
+    weatherBeat = -1;
+    lighting.setWeather(weatherLook(seconds), weatherPlan.name);
+    lighting.skyTime = seconds;
+    lighting.clouds.redrawNow();
+    return weatherAt(weatherPlan, seconds);
   },
   setLighting: (mode) => {
     lighting.override = mode;

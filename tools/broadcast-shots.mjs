@@ -7,6 +7,9 @@
 // with the shutter of a running picture (60 a second), so that a panning lens leaves its streaks.
 // --only weather photographs named situations of light and weather (weather-state.js): --weather all, or names such as
 // high-noon,cloudburst; --surface dry|wet takes only those of one road. Pictures are named landscape-situation-camera-moment.
+// --only series takes weather that runs as single pictures from one place: --series shower|night|clearing, --from and --to
+// seconds of the session, --frames how many. --fine draws the game's own running path instead, one picture every --every
+// thirtieths of a second from --from on, to look for flicker between neighbours.
 // --shots high,kerb takes a part of the road pictures. --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -138,6 +141,48 @@ async function weather(surface) {
         }, at);
         await save(page, `${place}-${key}-${camera}-${Math.round(at * 100)}`);
       }
+    }
+  }
+  await page.close();
+}
+
+// Weather that runs, from one place on a lap that stands still: only light and weather differ between the pictures.
+const SERIES = { shower: ["wet", "passing-shower", 0, 640], night: ["dry", "golden-evening", 0, 1900], clearing: ["dry", "grey-sky", 0, 980] };
+async function series(name) {
+  const [surface, key, start, end] = SERIES[name], from = Number(option("--from") ?? start), to = Number(option("--to") ?? end);
+  const frames = Number(option("--frames") ?? 24), fine = args.includes("--fine"), every = Number(option("--every") ?? 1), at = Number(option("--moments") ?? .33);
+  const page = await open(surface);
+  await page.evaluate(() => document.getElementById("watchGuide").click());
+  await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
+  await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); hold(); });
+  assert.ok(await page.evaluate(key => __sttr.setWeather(key), key), key + " cannot be shown");
+  for (const camera of list("--cameras", ["tv"])) {
+    await page.evaluate(async ([camera, at]) => {
+      __sttr.setCamera(camera);
+      const seek = document.getElementById("replaySeek"), tape = __sttr.replayTape;
+      seek.value = Math.max(0, at - .03) * Number(seek.max);
+      seek.dispatchEvent(new Event("input"));
+      tape.playing = true;
+      for (let k = 0; k < 90 && Number(seek.value) / Number(seek.max) < at; k++) {
+        tick();
+        if (k % 15 === 0) await breathe();
+      }
+      tape.playing = false;
+    }, [camera, at]);
+    if (fine) await page.evaluate(async from => { // let the sky settle where the series begins
+      for (let k = 0; k < 30; k++) { __sttr.weatherTime(from, true); tick(); if (k % 15 === 0) await breathe(); }
+    }, from);
+    for (let k = 0; k < frames; k++) {
+      const t = fine ? from + k * every / 30 : from + (to - from) * k / Math.max(1, frames - 1);
+      const state = await page.evaluate(async ([t, fine, every]) => {
+        let state = null;
+        if (fine) for (let j = every - 1; j >= 0; j--) { state = __sttr.weatherTime(t - j / 30, true); if (j) tick(); }
+        else { state = __sttr.weatherTime(t); for (let j = 0; j < 3; j++) tick(); }
+        await breathe();
+        return state;
+      }, [t, fine, every]);
+      await save(page, `${name}-${camera}-${String(k).padStart(3, "0")}-t${t.toFixed(fine ? 2 : 0)}`);
+      Object.assign(report.at(-1), { seconds: t, hour: +state.hour.toFixed(3), sun: +state.sun.el.toFixed(2), cover: +state.sky.cover.toFixed(3), rain: +state.rain.rate.toFixed(3) });
     }
   }
   await page.close();
@@ -382,6 +427,7 @@ async function side() {
 
 try {
   if (only === "side") await side();
+  if (only === "series") for (const name of list("--series", Object.keys(SERIES))) await series(name);
   if (only === "weather") for (const surface of option("--surface") ? [option("--surface")] : ["dry", "wet"]) await weather(surface);
   if (!only || only === "dry") await lap("dry");
   if (!only || only === "wet") await lap("wet");
