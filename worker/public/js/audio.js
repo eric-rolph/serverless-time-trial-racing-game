@@ -4962,7 +4962,7 @@ export class EngineAudio {
     this._lastRpm = rpm;
     const rise = (rpm - last) / Math.max(0.2, dtSec * 60);
     const drive = (Math.abs(finite(state.speed)) * (throttle > 0.3 ? 1.03 : 1) * 9.5493) / WHEEL_M; // under power the tyres creep by 3 %
-    const held = (g) => clamp(drive * this._ratios[g], 900, 8500);
+    const held = (g) => clamp(drive * this._ratios[g], 900, 15000);
     if (!(gear >= 1) || !(last > 0) || drive < 60) { this._cutting = false; this._blip = 0; return rpm; }
     // Catching a slide or releasing the rear brakes can change RPM as
     // quickly as a shift. When crank and selected pair still agree to
@@ -5122,25 +5122,27 @@ export class EngineAudio {
     if (allowRevOnGrid) offTrack = false;
 
     const gear = idle ? (allowRevOnGrid ? (sim?.gear?.() ?? 1) : null) : sim?.gear?.();
+    const redline = clamp(finite(extras?.redlineRpm, 7500), 5000, 14000);
+    const scale = redline / 7500;
     let reported;
     if (allowRevOnGrid) {
       const simRpm = sim?.rpm?.();
       if (Number.isFinite(extras?.gridRpm)) {
-        this._gridRpm = clamp(extras.gridRpm, 900, 8200);
+        this._gridRpm = clamp(extras.gridRpm, 900, redline + 700);
       } else if (Number.isFinite(simRpm) && simRpm > 1050) {
         this._gridRpm = simRpm;
       } else {
-        const tgtRpm = 940 + throttle * 6760;
+        const tgtRpm = 940 + throttle * (redline - 740);
         const tau = tgtRpm > this._gridRpm ? 0.072 : 0.22;
         if (this._gridLimDrop) {
           this._gridRpm -= 5800 * dtSec;
-          if (this._gridRpm <= 7280 || throttle <= 0.72) {
+          if (this._gridRpm <= redline - 220 || throttle <= 0.72) {
             this._gridLimDrop = false;
           }
         } else {
           this._gridRpm += (tgtRpm - this._gridRpm) * (1 - Math.exp(-dtSec / tau));
-          if (this._gridRpm >= 7540 && throttle > 0.72) {
-            this._gridRpm = 7540;
+          if (this._gridRpm >= redline + 40 && throttle > 0.72) {
+            this._gridRpm = redline + 40;
             this._gridLimDrop = true;
           }
         }
@@ -5150,8 +5152,8 @@ export class EngineAudio {
       reported = idle ? 900 : sim?.rpm?.();
       this._gridRpm = finite(reported, 900);
     }
-    const rpm = clamp(finite(reported, 900 + speed * 260 + throttle * 600), 900, 8500);
-    const rev = clamp((rpm - 900) / 6600);
+    const rpm = clamp(finite(reported, 900 + speed * 260 + throttle * 600), 900, redline + 1000);
+    const rev = clamp((rpm - 900) / (redline - 900));
     // Reuse the gearbox sample for shift prediction. It belongs to this
     // physics tick, including the player's final-drive adjustment.
     const rotors = extras?.rotors;
@@ -5214,8 +5216,8 @@ export class EngineAudio {
       this.lastPopIntensity = Math.max(this.lastPopIntensity, clamp(burble * 2.5, 0.28, 1.05));
       this.brakePopAfter = t + 0.18 + ((state.tick * 37) % 100) * 0.0018;
     }
-    if (!idle && rpm > 7420 && throttle > 0.25) {
-      this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.38 * fade(rpm, 7420, 7520));
+    if (!idle && rpm > redline - 80 && throttle > 0.25) {
+      this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.38 * fade(rpm, redline - 80, redline + 20));
     }
 
     // A trackside broadcast pass uses instantaneous relative radial velocity (car vs camera),
@@ -5301,13 +5303,17 @@ export class EngineAudio {
     const opening = this._cutting ? throttle : Math.max(throttle, 0.82 * blipRem * blipRem, this._blip);
     // Approach and replay speed bend the pitch only. The engine is told its true speed, or it would hit its limiter.
     const pitchAll = clamp(pitch * playbackRate, 0.15, 3.5);
-    this.revTarget = clamp(turning * pitchAll, 600, 11500);
+    this.revTarget = clamp(turning * pitchAll, 600, 24000);
     const prevLoadTgt = this.loadTarget;
     this.loadTarget = opening;
     if (this.engine) {
       const ep = this.engine.parameters;
-      setParam(ep, "rpm", turning, t, 0.017, 0.001);
-      setParam(ep, "pitchFactor", pitchAll, t, 0.020, 0.001);
+      // The backup processor has a fixed 7500 limiter. Translate its
+      // controls and undo the translation at its acoustic clock only.
+      const backup = this._voice || scale === 1 ? 1 : scale;
+      if (ep.get("redline")) discrete(ep.get("redline"), redline, t);
+      setParam(ep, "rpm", turning / backup, t, 0.017, 0.001);
+      setParam(ep, "pitchFactor", pitchAll * backup, t, 0.020, 0.001);
       setParam(ep, "load", opening, t, opening < prevLoadTgt ? 0.014 : 0.022);
     } else if (this.playbackRates) {
       for (const r of this.playbackRates) target(r, this.revTarget / 3600, t, 0.017, 0.001);
@@ -5374,7 +5380,7 @@ export class EngineAudio {
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
     // (live Combustion AudioWorklet owns cylinder-by-cylinder rev-limiter & pit-limiter cuts with zero double-chop).
     const pitCut = pitLim > 0.25 ? 0.46 * pitLim * fade(throttle, 0.05, 0.25) : 0;
-    const cut = this.engine ? 0 : Math.max(0.43 * fade(rpm, 7420, 7500) * fade(throttle, 0.25, 0.75), pitCut);
+    const cut = this.engine ? 0 : Math.max(0.43 * fade(rpm, redline - 80, redline) * fade(throttle, 0.25, 0.75), pitCut);
     if (this.chopFreq) target(this.chopFreq, pitCut > 0 ? 16.5 : 15, t, 0.015);
     target(this.limiter, 1 - cut, t, 0.007);
     target(this.depth, cut, t, 0.007);
@@ -5494,14 +5500,14 @@ export class EngineAudio {
     const meshLevel = meshing * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;
 
     // Unified shiftCueRpm (default 7180) & manual-shift over-rev 2950 Hz double-chirp warning
-    const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180), 4000, 8200);
+    const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180 * scale), 4000, redline + 700);
     const manualShift = !!extras?.manualShift;
     const wantShiftPipCam = cockpit || tcam || (manualShift && !tv);
     if (this.shiftPipEnv && this.shiftPipFreq && wantShiftPipCam && !idle && !allowRevOnGrid && playbackRate <= 1.5) {
       if (rpm < shiftCueRpm - 260 || (gear != null && gear !== this._shiftPipGear)) {
         this._shiftPipArmed = true;
       }
-      if (manualShift && rpm >= 7380 && throttle > 0.45 && gear >= 1 && gear < this._ratios.length - 1 && t >= this._overRevPipAfter) {
+      if (manualShift && rpm >= redline - 120 && throttle > 0.45 && gear >= 1 && gear < this._ratios.length - 1 && t >= this._overRevPipAfter) {
         const pipEnv = this.shiftPipEnv;
         const pipFreq = this.shiftPipFreq;
         this.cueBranch?.wake(t, 1);

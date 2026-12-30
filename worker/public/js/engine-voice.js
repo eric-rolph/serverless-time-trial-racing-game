@@ -88,8 +88,8 @@ export class EngineVoice {
   noise() { let s = this.seed; s ^= s << 13; s ^= s >>> 17; s ^= s << 5; this.seed = s >>> 0; return this.seed / 2147483648 - 1; }
 
   /** What moves slowly: lengths in samples, resonances, the turbocharger. */
-  _control(cyc, open, rpm) {
-    const c = COLD_GAS_MPS + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - 900) / 6700, 0, 1.1), d = this.dop;
+  _control(cyc, open, rpm, redline) {
+    const c = COLD_GAS_MPS + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - 900) / (redline - 800), 0, 1.1), d = this.dop;
     // A Doppler shift moves the whole sound, its resonances included
     for (let k = 0; k < 6; k++) h.header[k] = ((2 * HEADER_M[k]) / c) * r / d;
     for (let k = 0; k < 2; k++) h.collector[k] = ((2 * COLLECTOR_M[k]) / c) * r / d;
@@ -115,7 +115,8 @@ export class EngineVoice {
   render(pipe, inlet, rpmIn, loadIn, extras = null, aux = null) {
     const n = pipe.length, r = this.rate, h = this.hold, x = extras ?? {}, up6 = 1 / 6;
     for (let i = 0; i < n; i++) {
-      const rpm = clamp(at(rpmIn, i, 900), 500, 12000), load = clamp(at(loadIn, i, 0), 0, 1), gear = clamp(at(x.gear, i, 1), 0, 8);
+      const redline = clamp(at(x.redline, i, 7500), 5000, 14000);
+      const rpm = clamp(at(rpmIn, i, 900), 500, 15000), load = clamp(at(loadIn, i, 0), 0, 1), gear = clamp(at(x.gear, i, 1), 0, 8);
       const upshift = clamp(at(x.upshift, i, 0), 0, 1), blipIn = clamp(at(x.shiftBlip, i, 0), 0, 1), pit = clamp(at(x.pitLimiter, i, 0), 0, 1), back = clamp(at(x.engineBrake, i, 0), 0, 1);
       this.dop += (clamp(at(x.pitchFactor ?? x.doppler, i, 1), PITCH_MIN, PITCH_MAX) - this.dop) * this.t15;
       this.spin += (clamp(at(x.wheelSpin, i, 0), 0, 1) - this.spin) * this.t30; this.lash += (clamp(at(x.drivetrainLash, i, 0), 0, 1) - this.lash) * (this.lash < 0.02 ? this.t4 : this.t30 * 0.4);
@@ -123,7 +124,7 @@ export class EngineVoice {
       this.blip += (blipIn - this.blip) * (blipIn > this.blip ? this.t4 : this.t30);
       const want = Math.max(load, 0.5 * this.blip), was = this.open;
       this.open += (want - this.open) * (want > this.open ? this.t15 : this.t30);
-      const open = this.open, rev = clamp((rpm - 900) / 6700, 0, 1.15), idle = clamp(1 - (rpm - 900) / 900, 0, 1);
+      const open = this.open, rev = clamp((rpm - 900) / (redline - 800), 0, 1.15), idle = clamp(1 - (rpm - 900) / 900, 0, 1);
       this.recentLoad += (open - this.recentLoad) * (open > this.recentLoad ? this.t100 : this.t400);
       const manifold=at(x.manifold,i,-1),vent=at(x.vent,i,-1);
       if(manifold>=0)this.boost+=(clamp(manifold,0,1)-this.boost)*this.t4;
@@ -143,10 +144,10 @@ export class EngineVoice {
       let twist = 0;
       if (this.lash > 0.01) { this.lashPh += (17 + 6 * rev) / r; twist = 0.012 * this.lash * sin(TAU * this.lashPh); }
       const cyc = cycleHz(rpm) * (1 + .67*this.wander + this.hunt * idle + twist + .012*this.blip) * this.dop;
-      if (--this.ctl <= 0) { this.ctl = this.every; this._control(cyc, open, rpm); }
+      if (--this.ctl <= 0) { this.ctl = this.every; this._control(cyc, open, rpm, redline); }
 
       // Who may not fire: at the limiter, in the pit lane and for a moment in every upshift
-      if (rpm > 7420 && load > 0.25) { this.cutIn -= 1 / r; if (this.cutIn <= 0) { this.cutOn = !this.cutOn; this.cutIn = this.cutOn ? 0.030 + 0.012 * (0.5 + 0.5 * this.noise()) : 0.024 + 0.008 * (0.5 + 0.5 * this.noise()); } } else { this.cutOn = false; this.cutIn = 0; }
+      if (rpm > redline - 80 && load > 0.25) { this.cutIn -= 1 / r; if (this.cutIn <= 0) { this.cutOn = !this.cutOn; this.cutIn = this.cutOn ? 0.030 + 0.012 * (0.5 + 0.5 * this.noise()) : 0.024 + 0.008 * (0.5 + 0.5 * this.noise()); } } else { this.cutOn = false; this.cutIn = 0; }
       // AudioParam events end at engagement. A seek or source reset can
       // release the spark even in the middle of a render block. Bound a
       // stale high command beyond the slowest supported 70 ms replay cut.
@@ -247,7 +248,7 @@ export class EngineVoice {
       pipe[i] = (v - this.hp[0]) * 1.2;
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
-      const breath = suck * (0.10 + 0.90 * open), draw = breath * (0.84 + 0.16 * wB); // the strokes carry the sound of the air, not the noise in it
+      const breath = suck * (0.10 + 0.90 * open + .11 * rev * this.recentLoad * (1 - open)), draw = breath * (0.84 + 0.16 * wB); // the strokes carry the sound of the air, not the noise in it
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = 0.9 * this.snorkel.step(breath + 0.25 * pipeEnd) + 1.0 * this.trumpet.step(breath + 0.35 * push * 3) + 0.9 * this.airRush.step(draw * (0.5 + 0.8 * open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
@@ -257,7 +258,7 @@ export class EngineVoice {
 
       // Turbocharger, motor on the shaft, gears going in
       let small = (this.whistle.step(wB) * 0.7 + this.whistle2.step(wA) * 0.3) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
-      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += 23 / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * 1.5; }
+      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * 1.5; }
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
@@ -280,7 +281,7 @@ if (typeof registerProcessor === "function") {
   registerProcessor("ar01-four", class extends AudioWorkletProcessor {
     static get parameterDescriptors() {
       const slow = (name, defaultValue, minValue, maxValue) => ({ name, defaultValue, minValue, maxValue, automationRate: "k-rate" });
-      return [{ name: "rpm", defaultValue: 900, minValue: 600, maxValue: 11500 }, slow("load", 0, 0, 1), slow("wheelSpin", 0, 0, 1), slow("drivetrainLash", 0, 0, 1),
+      return [{ name: "rpm", defaultValue: 900, minValue: 600, maxValue: 15000 }, slow("redline",7500,5000,14000), slow("load", 0, 0, 1), slow("wheelSpin", 0, 0, 1), slow("drivetrainLash", 0, 0, 1),
         slow("engineBrake", 0, 0, 1), slow("pitLimiter", 0, 0, 1), slow("shiftBlip", 0, 0, 1), slow("brake", 0, 0, 1), slow("speed", 0, 0, 130), slow("gear", 1, 0, 8),
         slow("deploy",-1,-1,1), slow("recover",-1,-1,1),
         slow("manifold",-1,-1,1), slow("vent",-1,-1,1),

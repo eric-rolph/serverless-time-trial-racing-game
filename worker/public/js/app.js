@@ -12411,6 +12411,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.allowRevOnGrid = gridRevNow;
     _audioExtras.gridRpm = gridLaunchRpm;
     _audioExtras.drs = drsActive ? 1 : 0;
+    _audioExtras.redlineRpm = RPM_BAR_MAX;
     _audioExtras.shiftCueRpm = shiftCueRpm;
     _audioExtras.manualShift = manualShiftNow;
     _audioExtras.camVel = _camVel;
