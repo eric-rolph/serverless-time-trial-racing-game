@@ -12,6 +12,10 @@ Kernel `e6f79146` at `49533f0` (30 December 2026) adds track version 3, feature 
 
 Kernel `d9061ec5` at `9fef47d` (30 December 2026) adds the surface map, the materials and the track limit of a version 3 file ([DRIVING-NEXT](DRIVING-NEXT.md) §14, package 1). On version 1 and 2 tracks it still takes the code of kernel `d26622ba`. Version 5 keeps its number, because it was never live, and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases: `node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and `node tools/stock-ar01.mjs C4 C8 --street street-v2/track.bin`, first driven from scratch and then replayed from the saved logs. The twelve solo laps ended on the tick counts and state hashes of version 4, the street venue among them (35,521 ticks dry, 46,943 wet). **C4 and C8 are run for the first time since version 4**: the street venue was generated with the generator of `673b87b` taken out of the repository's history, and its bytes have the pinned SHA-256 `66a3ed4a…`. C8's rendering question stays open as before: these are solo CPU replays.
 
+### The kernel after the review of the surface map
+
+Kernel `226ce214` at `f234d33` (30 December 2026) repairs how gravel and sand treat a car under power ([DRIVING-NEXT](DRIVING-NEXT.md) §6 and §14). The change lies behind the surface bit of a version 3 file; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases, driven from scratch, and C4 and C8 replayed from the saved logs as well; the street venue is the file with the pinned SHA-256 `66a3ed4a…` made for the check before. C8's rendering question stays open.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
