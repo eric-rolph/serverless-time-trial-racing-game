@@ -140,7 +140,7 @@ describe("AR-01 Blender assembly", () => {
   });
 
   it("keeps all that the driver's eye sees of the cockpit inside its triangles at every picture level", () => {
-    // Wheel, hands, arms, seat, belts, legs, pedals and the inside of the tub together: 131,000 / 72,000 / 41,000 today
+    // Wheel, hands, arms, seat, belts, legs, pedals and the inside of the tub together: 134,000 / 73,000 / 42,000 today
     const car = player(), count = {};
     for (const [level, most] of [["high", 260000], ["medium", 120000], ["low", 55000]]) {
       car.userData.setWheelDetail(level);
