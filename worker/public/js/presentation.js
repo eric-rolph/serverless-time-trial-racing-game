@@ -1301,7 +1301,10 @@ function carHigh() {
     data[j * W + i] = Math.round(255 * Math.min(1, top / CAR_HIGH));
   }
   _carHighTex = new THREE.DataTexture(data, W, H, THREE.RedFormat);
-  _carHighTex.minFilter = _carHighTex.magFilter = THREE.LinearFilter;
+  // read coarser the further a shadow runs: its edge grows soft with the way, and no part falls between two looks
+  _carHighTex.generateMipmaps = true;
+  _carHighTex.minFilter = THREE.LinearMipmapLinearFilter;
+  _carHighTex.magFilter = THREE.LinearFilter;
   _carHighTex.unpackAlignment = 1;
   _carHighTex.needsUpdate = true;
   return _carHighTex;
@@ -1328,7 +1331,7 @@ export function createContactPatch(scene, ground = null, stationAt = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v4";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v5";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
     shader.uniforms.uPatchSky = skyShade;
@@ -1358,14 +1361,17 @@ float lampShade(vec4 s) {
   float open = (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.12, 2.6).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.30, 3.0).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.48, 3.2).a) * (1.0 - 0.55 * textureLod(map, vMapUv - step1 * 0.66, 3.4).a);
   return s.w * (1.0 - open);
 }
-// The same with the edge a lamp draws: whatever of the car reaches up into the way from this place to the lamp
+// The same with the edge a lamp draws: whatever of the car reaches up into the way from this place to the lamp.
+// Each look takes in the ground up to the next one and a height up to the next one, so the eight of them leave one
+// shadow and not eight outlines, and its edge is the softer the further it lies from what throws it
 float lampCast(vec4 s) {
   if (s.w < 0.004) return 0.0;
-  float dark = 0.0;
+  float dark = 0.0, wide = log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
   for (int i = 0; i < 8; i++) {
     float high = (float(i) + 0.5) * ${(CAR_HIGH / 8).toFixed(5)};
-    float top = textureLod(uCarHigh, (vPatchXZ - s.xy * high) / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r * ${CAR_HIGH.toFixed(2)};
-    dark = max(dark, smoothstep(high - 0.03 - 0.10 * high, high + 0.02, top));
+    float top = textureLod(uCarHigh, (vPatchXZ - s.xy * high) / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, min(wide + 1.6 * high, 3.6)).r * ${CAR_HIGH.toFixed(2)};
+    dark = max(dark, smoothstep(max(high - ${(CAR_HIGH / 8).toFixed(3)} - 0.22 * high, 0.03), high + 0.02, top));
+
   }
   return s.w * dark;
 }`)
@@ -1383,7 +1389,7 @@ float lampCast(vec4 s) {
         // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
         if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
         if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * (uPatchSharp > 0.5
-          ? min(0.8, lampCast(uLampShadow[0]) + lampCast(uLampShadow[1]) + lampCast(uLampShadow[2]))
+          ? min(0.7, lampCast(uLampShadow[0]) + lampCast(uLampShadow[1]) + lampCast(uLampShadow[2]))
           : min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2]))));`,
       );
   };
@@ -1414,7 +1420,8 @@ float lampCast(vec4 s) {
     const drawn = cast && cast.w > 0 ? cast.w * (1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(at.x - where.x), Math.abs(at.z - where.z)) / where.w, 0.6, 0.9)) : 0;
     for (let k = 0; k < 3; k++) {
       const far = Math.hypot(lamps[k].x, lamps[k].z) || 1, flat = Math.hypot(cast?.x ?? 0, cast?.z ?? 0) || 1;
-      const same = drawn * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.82, 0.97);
+      const same = drawn * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
+
       run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
       lampShadows.value[k].set(run.x, run.z, 0, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
     }
