@@ -4415,7 +4415,8 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           // Measured in the game with one part of the paint switched off at a time: the cloudy veil is the lacquer's mirror picture of
           // sky, clouds and pit wall, as bright as the red below it, blurred to a haze and drawn into streaks by every unevenness of the
           // skin. A lacquered panel is no sheet of glass: at a flat angle it mirrors half of what glass would.
-          material.clearcoatF90 = ${PAINT_F90};
+          float apexFilm = smoothstep(0.05, 0.65, clamp(uWetness, 0.0, 1.0)); // a film of rain is smooth water: it mirrors nearly in full
+          material.clearcoatF90 = mix(${PAINT_F90}, 0.85, apexFilm);
         #endif`,
       )
       .replace(
@@ -4423,7 +4424,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         `#ifdef USE_CLEARCOAT
           // The sun keeps its narrow glint. The surroundings are mirrored as a calm, even sheen: sharp, they show every triangle of
           // the skin as a wavy line. Under a film of water the lacquer mirrors sharply again.
-          material.clearcoatRoughness = max(material.clearcoatRoughness, ${PAINT_CALM} * (1.0 - smoothstep(0.05, 0.65, clamp(uWetness, 0.0, 1.0))));
+          material.clearcoatRoughness = max(material.clearcoatRoughness, ${PAINT_CALM} * (1.0 - apexFilm));
         #endif
         #include <lights_fragment_maps>`,
       )
@@ -4469,7 +4470,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         #ifdef USE_CLEARCOAT
           clearcoatSpecularDirect = clearcoatSpecularDirect / (1.0 + clearcoatSpecularDirect * 0.20);
           clearcoatSpecularDirect *= (1.0 - apexPanelSeam * 0.88);
-          clearcoatSpecularIndirect *= ${PAINT_MIRROR} * (1.0 - apexPanelSeam * 0.88);
+          clearcoatSpecularIndirect *= mix(${PAINT_MIRROR}, 0.90, apexFilm) * (1.0 - apexPanelSeam * 0.88);
           // Satin and matte paint show a broad, calm highlight: it never grows much brighter than the panel's own colour, so no
           // white patch burns out over a sponsor's name.
           float apexSatin = 1.0 - smoothstep(0.30, 0.90, uHasLivery > 0.5 ? apexLivSpec.b : 1.0);
