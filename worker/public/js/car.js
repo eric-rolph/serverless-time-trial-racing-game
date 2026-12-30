@@ -13012,7 +13012,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // The tub gets its sky light through the opening above it (cockpit-light.js); the gloves darken grip and lap
   if (!translucent && !isRival && cockpitInterior) {
     lightThroughOpening(group, [cockpitSeatGroup, driverLegsGroup, cockpitInterior.tub.parent, wheelRig, driverRig?.armsGroup]);
-    for (const arm of driverRig?.arms ?? []) { arm.glove.mesh.castShadow = true; arm.glove.mesh.userData.skipShadowCast = false; }
+    // Two hands of 19,000 triangles: only the camera in the seat sees what they shade
+    const setView = group.userData.setCockpitView, shade = (on) => { for (const arm of driverRig?.arms ?? []) { arm.glove.mesh.castShadow = on; arm.glove.mesh.userData.skipShadowCast = !on; } };
+    group.userData.setCockpitView = (cockpit, ...rest) => { setView(cockpit, ...rest); shade(!!cockpit); };
+    shade(false);
   }
 
   // Hero Cockpit 0.70 cm/texel Self-Shadowing:

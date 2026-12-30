@@ -27,12 +27,12 @@ export function wallInnerX(z) {
   return 0.246;
 }
 /** Top edge of the inner skin, under the rolled sill. */
-const rimY = (z) => (z < 0 ? 0.418 + (-z / 0.38) * 0.056 : 0.418 - Math.max(0, z - 0.42) * 0.17);
+export const rimHeight = (z) => (z < 0 ? 0.418 + (-z / 0.38) * 0.056 : 0.418 - Math.max(0, z - 0.42) * 0.17);
 // How far the top of the wall leans out to the sill. Beside the dash the sill draws in over it: there the skin leans
 // further out, so that its edge ends inside the sill and does not cut through the cowl's trim as a row of teeth.
 const flare = (z) => 0.017 + 0.012 * smooth((z - 0.46) / 0.12);
 /** The wall at a height: in its top 70 mm it leans out to the sill. */
-export const wallAt = (z, y) => wallInnerX(z) + flare(z) * (1 - smooth((rimY(z) - y) / 0.07));
+export const wallAt = (z, y) => wallInnerX(z) + flare(z) * (1 - smooth((rimHeight(z) - y) / 0.07));
 /** Leg tunnel: half width, floor and roof. It draws in towards the pedals as the nose does. */
 export const TUNNEL = {
   half: (z) => lerp(0.196, 0.166, clamp01((z - Z_DASH) / (Z_PEDALS - Z_DASH))),
@@ -46,7 +46,7 @@ function inTub(x, y, z, floorY) {
   // The nose draws in around the tunnel: a piece of shell that lies in its skin, or 2 mm outside, would stand in it as a shard
   if (z > Z_DASH) return Math.abs(x) < TUNNEL.half(z) + 0.002 && y > TUNNEL.floor(z) - 0.002 && y < TUNNEL.roof(z) + 0.002;
   // On Low the skin has few flats around the fillet and lies up to 3 mm inside its true round: what is that close behind it goes too
-  return Math.abs(x) < wallInnerX(z) + 0.004 && y > floorY(z) - 0.004 && y < rimY(z) - 0.03;
+  return Math.abs(x) < wallInnerX(z) + 0.004 && y > floorY(z) - 0.004 && y < rimHeight(z) - 0.03;
 }
 /**
  * Take out of a body shell every triangle that reaches into the tub: the shell was drawn with a lid over the legs
@@ -337,7 +337,7 @@ function across(table, z, key) {
 // --- Parts -------------------------------------------------------------------------------------------------------
 /** How much of the sky reaches a place inside the tub: less towards the floor, little in the tunnel. */
 function skyAt(y, z, floor) {
-  const depth = smooth((y - floor) / Math.max(0.05, rimY(Math.min(z, Z_DASH)) - floor));
+  const depth = smooth((y - floor) / Math.max(0.05, rimHeight(Math.min(z, Z_DASH)) - floor));
   // Light comes down the opening and back off pale suit and floor: the tunnel is dim, but its walls, the pedals and the boots still part
   const tunnel = 1 - 0.30 * smooth((z - 0.50) / 0.40);
   return (0.62 + 0.38 * depth) * tunnel;
@@ -353,7 +353,7 @@ function buildLiner({ floorY, q }) {
   const WEAVE = 3.1; // the car's carbon picture has 256 tows across: 1.3 mm a tow, a fine 1K cloth as bare tubs show
   // Open part: from the left rim down the wall, through the fillet, over the floor and up the right wall
   const section = (z, u, out) => {
-    const wx = wallInnerX(z), top = rimY(z), floor = floorY(z), s = u < 0.5 ? 1 : -1, t = s > 0 ? u * 2 : (1 - u) * 2; // t: 0 rim .. 1 centre of the floor
+    const wx = wallInnerX(z), top = rimHeight(z), floor = floorY(z), s = u < 0.5 ? 1 : -1, t = s > 0 ? u * 2 : (1 - u) * 2; // t: 0 rim .. 1 centre of the floor
     const wall = top - floor - FILLET, arc = FILLET * Math.PI / 2, flat = wx - FILLET, total = wall + arc + flat, d = t * total;
     let x, y;
     if (d < wall) { y = top - d; x = wx + flare(z) * (1 - smooth(d / 0.07)); }
@@ -394,12 +394,12 @@ function buildLiner({ floorY, q }) {
   // Dash bulkhead: from the tunnel's roof up to the cowl
   geos.push(sheet(around / 2, 3, (u, v, out) => {
     ring(Z_DASH, u * 0.5, out);
-    const wx = wallInnerX(Z_DASH) + flare(Z_DASH), top = rimY(Z_DASH) + 0.012;
+    const wx = wallInnerX(Z_DASH) + flare(Z_DASH), top = rimHeight(Z_DASH) + 0.012;
     out[0] = lerp(out[0], wx * Math.cos(u * Math.PI), v); out[1] = lerp(out[1], top, v);
     out[3] = out[4] = out[5] = 0.96; out[6] = 0.5 + 0.3 * v; out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE;
   }, { flip: true }));
   // Behind the seat
-  geos.push(sheet(span, 2, (u, v, out) => { section(Z_BACK, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], rimY(Z_BACK), v); out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }));
+  geos.push(sheet(span, 2, (u, v, out) => { section(Z_BACK, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], rimHeight(Z_BACK), v); out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }));
   return merge(geos);
 }
 

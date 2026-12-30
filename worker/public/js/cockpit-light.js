@@ -67,7 +67,7 @@ export function lightThroughOpening(car, roots) {
   const inverse = new THREE.Matrix4(), mats = new Set(), others = new Set(), inside = new Set();
   // Read when a material is sent to the card, after the car has been moved for this picture
   const seat = { get value() { return inverse.copy(car.matrixWorld).invert(); } };
-  for (const root of roots) root?.traverse((o) => inside.add(o));
+  for (const root of roots) root?.traverse((o) => { if (!/ (leds|lights|oled)$/.test(o.name)) inside.add(o); }); // lamps and the display shine themselves
   const of = (o) => (o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []);
   car.traverse((o) => { for (const m of of(o)) (inside.has(o) ? mats : others).add(m); });
   for (const m of others) mats.delete(m);
