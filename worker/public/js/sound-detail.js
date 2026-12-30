@@ -205,6 +205,7 @@ export class Detail {
         w.road.ridges(a.ctx, blocks && b.level ? b.hz * rate : 0, b.level * mix * (m === "grassGrid" ? .69 : b.stepMm / 6), t);
     }
     if (b.level && m === "metal" && w.last !== m) {
+      if (c<2) this.field.hit("rattle",t,.53*mix,rate*(1+c*.058),x.side,a.channels.road);
       // One leading lip per contact. A plate is smooth between the edges.
       const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
       a.knock(244, impact * 1.48, .074, side);
@@ -214,8 +215,8 @@ export class Detail {
           const panel = a.ctx.createOscillator(), g = a.ctx.createGain();
           panel.frequency.value = hz + 6*c;
           g.gain.setValueAtTime(.0001,t);
-          g.gain.linearRampToValueAtTime(impact * (hz<900 ? .51 : .28), t+.002);
-          g.gain.exponentialRampToValueAtTime(.0001,t+.149);
+          g.gain.linearRampToValueAtTime(impact * (hz<900 ? .243 : .146), t+.002);
+          g.gain.exponentialRampToValueAtTime(.0001,t+.074);
           panel.connect(g).connect(side);
           panel.start(t);
           panel.stop(t+.15);
@@ -225,7 +226,7 @@ export class Detail {
     if (m !== w.last) w.joint = 0;
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
     if (b.level && rubble) w.carried = Math.max(w.carried, b.loose);
-    else w.carried *= Math.exp(-dt * (1.15 + travel(x.speed) * .023));
+    else w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
     if (b.level && w.last && w.last !== m && (m === "sausageKerb" || m === "rampedKerb")) {
       const tall = m === "sausageKerb";
       const side = a.roadStereo[c%2];
@@ -242,11 +243,11 @@ export class Detail {
     if (b.level && w.carried > .045 && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
-      const gain = .29 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
+      const gain = .46 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
       a.burst(1620 + 3050*u, gain, .012 + .009*u, 2.3, 0, dest);
       a.burst(408 + 414*u, gain*.8, .037, 2, .004, dest);
-      w.next = t + (.048 + .19*u) / ((.4 + w.carried) * rate);
+      w.next = t + (.036 + .115*u) / ((.4 + w.carried) * rate);
     }
     w.last = b.level ? m : null;
   }
@@ -273,7 +274,7 @@ export class Detail {
       this.motion.warm();
       this.field.warm("contact");
     }
-    this.depth = light ? .69 : this.field.buffers.contact ? 1.325 : this.motion.buffer ? .84 : .69;
+    this.depth = light ? .69 : this.field.buffers.contact ? 1.27 : this.motion.buffer ? .84 : .69;
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
@@ -282,7 +283,7 @@ export class Detail {
       this.field.crowd(t,this.sky,cockpit,tv);
     }
     const rpmRate = (.61 + .75*motor) * rate;
-    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.72 : .97),
+    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.25 : .82),
       rpmRate,0,a.channels.exhaust);
     this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance * (cockpit ? 1 : .42),
       (.65+speed/116)*rate,0,a.channels.gears);
@@ -321,7 +322,12 @@ export class Detail {
       const patch = tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
-      if (!light) this.field.contact(c,x,t,rate,mix,scuff);
+      if (!light) {
+        // Integrate speed. Multiplying uptime by the current speed creates
+        // a pitch jump at every change in acceleration or replay rate.
+        x.phase = w.phase = ((w.phase || 0) + dt * rate * speed / .33) % (2*Math.PI);
+        this.field.contact(c,x,t,rate,mix,scuff);
+      }
       this.motion.layer(c,2,t,scuff * x.spin * .88,(.59+.43*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
       this.motion.layer(c+4,3,t,scuff * Math.max(x.lock,.57*unit(x.slip-1)) * .46,
         (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
@@ -331,7 +337,6 @@ export class Detail {
       if (w.tyre) {
         // Rubber sticks and releases at the footprint. Torn tread interrupts
         // that band in uneven groups as it rotates back onto the ground.
-        w.phase = ((w.phase || 0) + dt * rate * speed / .33) % (2*Math.PI);
         const chip = unit(x.graining), hot = unit(x.blistering);
         const lift = .5 + .5*Math.cos(w.phase + .81*c);
         patch.level *= 1 + chip * (.23 + .46*Math.sin(2*w.phase)) + hot * (2.3*lift**6 - .3) + x.spin * (.39*Math.sin(.74*w.phase)+.21*lift);
@@ -590,7 +595,7 @@ export class Cockpit {
     if (t - (this.last.get(kind) ?? -Infinity) < gap) return false;
     this.last.set(kind,t);
     const trim = (a._radioDuckActive ? .38 : 1) *
-      (kind === "glove" ? .063 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
+      (kind === "glove" ? .041 : kind === "belt" ? .148 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
     const dest = a.channels.gears;
     if ((kind === "visor" || kind === "rotary") &&
       this.field?.hit(kind,t,trim*(kind==="visor" ? 2.5 : 1.65),1,.44*side,dest)) return true;

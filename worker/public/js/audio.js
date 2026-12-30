@@ -37,7 +37,7 @@ const TV_NEAR_M = 12;
 const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
 const SURF = corners("surf"), KERB = corners("kerb");
 const RIB = corners("ribHz"), RIB_START = corners("ribStart");
-const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 7 };
+const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 6 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
 const SCENES = Object.freeze({
   menu: [0, 2.6], pause: [0, 2.2], results: [1, 1.8], grid: [1, 0], drive: [1, 0], replay: [1, 0],
@@ -1254,7 +1254,7 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, .31);
+    this.crashOwn = gain(ctx, .29);
     const crashCabin = filter(ctx, "highshelf", 1650, .7);
     crashCabin.gain.value = -3.5;
     this.crashOwn.connect(crashCabin).connect(this.impactBus);
@@ -2519,8 +2519,8 @@ export class EngineAudio {
 
   _enter(name, score = name) {
     if (!SCENES[name] || (name === this.scene && score === this.score)) return;
+    if (name === "replay" || this.scene === "replay" || name === "results" || name === "menu") this.detail?.clear();
     if (name === "replay" || this.scene === "replay") {
-      this.detail?.clear();
       this.trackside.clear();
       this.contacts.clear();
       this.surfaces.clear();
@@ -4126,7 +4126,7 @@ export class EngineAudio {
       const fast = clamp(finite(speed, 15), 0, 130);
       this.incident.hit(struct, dry * sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
         this._lastCam === "cockpit" || this._lastCam === "helmet");
-      if (mat <= 4 && sev > 0.48) this._duckEngine(1 - .19 * sev, .10 + .09 * sev, t);
+      if (mat <= 4 && sev > 0.48) this._duckEngine(1 - .28 * sev, .07 + .07 * sev, t);
       return;
     }
     const [startHz, endHz, duration, strength, crunchW, maxDur] = IMPACT_PROFILES[mat];
@@ -4152,7 +4152,7 @@ export class EngineAudio {
     if (mat <= 4 && sev > 0.48 && this.engineDuck) {
       const duck = this.engineDuck.gain;
       hold(duck, t);
-      const dip = 1 - .19 * sev;
+      const dip = 1 - .28 * sev;
       rampLin(duck, dip, t + 0.004, 0, 1);
       rampLin(duck, 1, t + 0.125, 0, 1);
     }
@@ -5239,7 +5239,7 @@ export class EngineAudio {
       if (hasTvGeom && speed > 14) {
         const nearPass = Math.pow(clamp(1 - (distance - 4) / 22, 0, 1), 1.75);
         const wakeBoost = 0.85 + 0.20 * fade(-toward, -10, 18);
-        const whooshLvl = nearPass * fade(speed, 14, 62) * 0.32 * wakeBoost;
+        const whooshLvl = nearPass * fade(speed, 14, 62) * .58 * wakeBoost;
         const whooshHz = clampHz((310 + speed * 9.5) * pitch, 220, 2400, nyq);
         if (whooshLvl > 0.001) this.whooshBranch.wake(t, 0.5);
         target(this.tvWhoosh.level, whooshLvl, t, 0.025);
@@ -5295,9 +5295,9 @@ export class EngineAudio {
     const camBodyGainOff = cockpit ? 0.2 : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
     const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
     const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
-    const camPipeMul = (cockpit ? .65 : tcam ? .86 : bumper ? .50 : tv ? (.83 + .24 * tvRecede) : .97)
+    const camPipeMul = (cockpit ? .67 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
-    const camIndBase = cockpit ? 0.95 : tcam ? 0.84 : bumper ? 0.72 : tv ? (0.40 - 0.12 * tvRecede) : 0.24;
+    const camIndBase = cockpit ? .69 : tcam ? .75 : bumper ? .68 : tv ? (.25 - .08 * tvRecede) : .23;
     const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
     const idleBoost = 1 - fade(rpm, 1020, 1720);
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
@@ -5320,7 +5320,7 @@ export class EngineAudio {
     target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? 0.34 : tcam ? 0.30 : bumper ? 0.22 : tv ? (0.34 + 0.26 * front - 0.18 * tvRecede) : 0.20;
+      const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       const camAuxPeak = cockpit ? 0.4 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
       const camAuxLp = cockpit ? 8200 : tcam ? 9800 : bumper ? 9200 : tv ? (9800 * clamp(pitch, 0.78, 1.26)) : 9600;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
@@ -5973,7 +5973,7 @@ export class EngineAudio {
     const kerbLVal = Math.max(hit[0], hit[2]), kerbRVal = Math.max(hit[1], hit[3]);
     const rolling = !idle && !pit && (mapped || under || loose || wet || kerbLVal || kerbRVal);
     ground.update(rolling ? state : null, order, rotors, speed, wet, pitchAll, t);
-    if (!idle && !pit) this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv);
+    if (!idle && !pit && !this._classified) this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv);
     else if (this.detail?.tick != null) this.detail.clear();
     if (roadVoices) {
       const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
