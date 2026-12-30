@@ -103,6 +103,10 @@ typedef struct Tyre2Patch
 	float radius;	// rolling radius (m)
 	float rolling;	// rolling loss, share of the load
 	float flex;		// flexing heat against version 2: pressure and compound
+	float level;	// the friction level on this ground now: 1.33 dry and firm, 1 on loose ground or a soaked road
+	float mu1;		// friction and bristle stiffness at level 1
+	float cp1;
+	float dry;		// share of the contact that is dry
 } Tyre2Patch;
 
 typedef struct DamageEpisode

@@ -29,6 +29,17 @@
 // slope 0.183 per reference load gives 1.81 at 2,000 N and 1.46 at 6,000 N.
 // The bristle stiffness rises with the level, so the peak stays at the same
 // slip angle and slip and the curve keeps its shape on both sides of it.
+//
+// The level is the rubber's friction on a dry, firm surface, and counts only
+// there (sLevel):
+//  - On ground that gives way (grass, gravel, sand, dirt: MAT_LOOSE of
+//    materials.inc) the shear of the soil sets the grip, not the rubber. Such
+//    ground keeps the absolute grip of package 1, by its share of the tread.
+//  - On a wet road the level fades in a straight line with the wetness, to 1
+//    on a soaked one [C]: a soaked road holds this tyre as it held the tyre
+//    of version 2 (0.98 of the load at the reference point), which is 0.59
+//    of its dry grip; the tyre lab's slick kept 0.52 in its deepest water.
+//    The water itself is package 8's.
 #define T2_LEVEL 1.33f
 // Nominal pressures at 70 deg C, the temperature the tyres leave the
 // blankets with [C], and the step of the setup.
@@ -154,6 +165,15 @@ static float sWindow( const Compound* c, float t )
 	return 1.0f;
 }
 
+// Friction and bristle stiffness with the level on `share` of the contact:
+// the dry, firm part of it.
+static void sLevel( Tyre2Patch* p, float share )
+{
+	p->level = 1.0f + ( T2_LEVEL - 1.0f ) * share;
+	p->mu = p->level * p->mu1;
+	p->cp = p->level * p->cp1;
+}
+
 int tyre2_setup( Vehicle* v, int front, int rear )
 {
 	int on = ( v->features & SIM_FEATURE_TYRE2 ) != 0u;
@@ -171,9 +191,8 @@ int tyre2_setup( Vehicle* v, int front, int rear )
 	return 1;
 }
 
-void tyre2_reset( Vehicle* v )
+void tyre2_new_set( Vehicle* v )
 {
-	v->t2_set[0] = v->t2_set[1] = 0;
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 	{
 		Tyre2State* s = &v->t2[i];
@@ -181,8 +200,16 @@ void tyre2_reset( Vehicle* v )
 		s->bulk = s->carcass = s->gas = T2_T_SET;
 		s->share[0] = s->share[1] = s->share[2] = 1.0f / 3.0f;
 		s->pressure = tyre2_set_pressure( v, i );
-		v->t2p[i] = ( Tyre2Patch ){ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, T2_RADIUS, T2_ROLLING, 1.0f };
+		v->t2p[i] = ( Tyre2Patch ){ .mu = T2_LEVEL, .p_term = 1.0f, .thermal = 1.0f, .cp = T2_LEVEL, .patch = 1.0f,
+									.spring = 1.0f, .growth = 0.0f, .radius = T2_RADIUS, .rolling = T2_ROLLING, .flex = 1.0f,
+									.level = T2_LEVEL, .mu1 = 1.0f, .cp1 = 1.0f, .dry = 1.0f };
 	}
+}
+
+void tyre2_reset( Vehicle* v )
+{
+	v->t2_set[0] = v->t2_set[1] = 0;
+	tyre2_new_set( v );
 }
 
 void tyre2_rejoin( Vehicle* v, const Vehicle* before )
@@ -237,8 +264,12 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	{
 		p->p_term *= 1.0f - T2_UNDER * under * under;
 	}
-	p->mu = T2_LEVEL * c->grip * p->p_term;
-	p->cp = T2_LEVEL * c->stiff * ( 1.0f - 0.80f * d + 0.72f * d * d );
+	p->mu1 = c->grip * p->p_term;
+	p->cp1 = c->stiff * ( 1.0f - 0.80f * d + 0.72f * d * d );
+	// Plain asphalt until the surface map says what lies under the tread
+	// (tyre2_ground); the wetness is the session's.
+	p->dry = 1.0f - sClamp( v->wetness, 0.0f, 1.0f );
+	sLevel( p, p->dry );
 	p->patch = 1.0f / sqrtf( xp );
 	// Each zone on its own place in the window, weighed by the load it carries.
 	float thermal = 0.0f;
@@ -256,11 +287,13 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	p->flex = c->flex * ( 1.0f + T2_FLEX_PRESSURE * ( 1.0f / ratio - 1.0f ) );
 }
 
-void tyre2_floor( Vehicle* v, int wheel, float surface_state )
+void tyre2_ground( Vehicle* v, int wheel, float surface_state, float firm )
 {
+	Tyre2Patch* p = &v->t2p[wheel];
+	// The friction level counts on the firm part of the contact alone.
+	sLevel( p, p->dry * sClamp( firm, 0.0f, 1.0f ) );
 	// Rubber, contamination, pressure and temperature together never take
 	// more than the floor of the grip rule (§2).
-	Tyre2Patch* p = &v->t2p[wheel];
 	float least = GRIP_STATE_FLOOR / ( surface_state * p->p_term );
 	if ( p->thermal < least )
 	{

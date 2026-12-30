@@ -248,6 +248,7 @@ static void sAdd( SurfaceContact* out, uint32_t material, float w )
 	out->softness += w * m->soft;
 	out->heat += w * m->heat;
 	out->hard += ( m->flags & MAT_HARD ) != 0u ? w : 0.0f;
+	out->firm += ( m->flags & MAT_LOOSE ) == 0u ? w : 0.0f;
 	out->line += ( m->flags & MAT_LINE ) != 0u ? w : 0.0f;
 }
 

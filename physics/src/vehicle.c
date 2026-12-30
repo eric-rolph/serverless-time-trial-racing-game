@@ -714,6 +714,18 @@ void vehicle_pit_service( Vehicle* v )
 		v->wheels[i].wear = 0.0f;
 		v->wheels[i].flat = 0.0f;
 	}
+	if ( ( v->features & SIM_FEATURE_TYRE2 ) != 0u )
+	{
+		// The new set comes off the blankets at the pressures of the setup:
+		// nothing of the old set's heat stays in zones, bulk, carcass or gas.
+		tyre2_new_set( v );
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			// The two temperatures the older code reads, as tyre2_tick leaves them.
+			v->wheels[i].t_surf = v->t2[i].zone[1];
+			v->wheels[i].t_core = v->t2[i].carcass;
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2902,7 +2914,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					w->material = c->surface.material | ( c->surface.param << 8 );
 					if ( tyre2 )
 					{
-						tyre2_floor( v, i, c->surface.state );
+						tyre2_ground( v, i, c->surface.state, c->surface.firm );
 					}
 				}
 			}
@@ -3564,6 +3576,14 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float mu_t = vehicle_tire_grip_eff( w->t_surf, w->t_core );
 			float mu_load = b3ClampFloat( 1.0f - t->k_load * ( ( c->fz - t->brush_fz0 ) / t->brush_fz0 ),
 										  t->load_clamp_lo, t->load_clamp_hi );
+			if ( tyre2 )
+			{
+				// The standing car holds on the same tyre it drives on: its
+				// zones and its load law, not those of version 2.
+				mu_t = v->t2p[i].thermal;
+				mu_load = b3ClampFloat( 1.0f - TYRE2_K_LOAD * ( ( c->fz - t->brush_fz0 ) / t->brush_fz0 ),
+										TYRE2_LOAD_LO, t->load_clamp_hi );
+			}
 			float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f ) * mu_tire[i];
 			if ( ( features & SIM_GEN3_GRIP ) != 0u )
 			{

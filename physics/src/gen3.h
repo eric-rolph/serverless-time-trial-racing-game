@@ -108,6 +108,8 @@ void car2_heave( float x_front, float x_rear, float v_front, float v_rear, float
 void car2_aero_heights( float x_front, float x_rear, float* dh_front, float* dh_rear );
 // The map's rear share for this wing and speed, before balance and migration.
 float car2_brake_share( int wing, float kmh, float wetness );
+// The same from the map made for the tyre of version 3 (car2_brake2.inc).
+float car2_brake_share2( int wing, float kmh, float wetness );
 
 // ---------------------------------------------------------------------------
 // surface.c — the surface map of the track file (package 1)
@@ -147,6 +149,7 @@ typedef struct SurfaceContact
 	float softness;	   // scale of the tyre spring, 1 on hard ground
 	float heat;		   // times the sliding power that heats the tread
 	float hard;		   // share of the tread on ground that carries a water film
+	float firm;		   // share on ground that holds together: the rubber's friction sets the grip there
 	float line;		   // share on ground where rubber and marbles count
 	float rubber;	   // the terms that went into the grip rule
 	float loose;
@@ -196,9 +199,13 @@ float tyre2_layer( const Vehicle* v, int wheel, uint32_t layer );
 // reads (Vehicle.t2p) from the slow states. `speed` of the car (m/s), `load`
 // of the last tick (N).
 void tyre2_patch( Vehicle* v, int wheel, float speed, float load );
-// Holds the state part of the grip rule at its floor: `surface_state` is the
-// rubber term times what contamination leaves, from the surface map.
-void tyre2_floor( Vehicle* v, int wheel, float surface_state );
+// After the surface map has named the ground of this tick. `firm`: share of
+// the tread on ground that holds together; the friction level counts there
+// alone. Then holds the state part of the grip rule at its floor:
+// `surface_state` is the rubber term times what contamination leaves.
+void tyre2_ground( Vehicle* v, int wheel, float surface_state, float firm );
+// A new set off the blankets at the pressures of the setup: a pit stop.
+void tyre2_new_set( Vehicle* v );
 // Slow states, once per 400 Hz tick, with the mean sliding and flexing power
 // of the four sub-steps (W). `gamma`: lean against the road (rad, + = top to
 // the left); `water`: depth of a puddle under the tyre, 0..1; air and road

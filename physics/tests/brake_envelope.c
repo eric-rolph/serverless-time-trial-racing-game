@@ -30,9 +30,10 @@
 //
 // Built with -DTYRE2 it writes physics/src/car2_brake2.inc, the map for a
 // track that also has the tyre of version 3 (package 3): the car coasts on
-// that tyre, the friction is 1.33 times as high (tyre2.c, T2_LEVEL) and the
-// load law is the steeper one of vehicle.c (TYRE2_K_LOAD, TYRE2_LOAD_LO).
-// More grip moves more load forward, so the rear axle's share is smaller.
+// that tyre, the friction is 1.33 times as high on a dry road and as on
+// version 2 on a soaked one (tyre2.c, T2_LEVEL) and the load law is the
+// steeper one of vehicle.c (TYRE2_K_LOAD, TYRE2_LOAD_LO). More grip moves
+// more load forward, so the rear axle's share is smaller on a dry road.
 
 #include "car2_pad.h"
 
@@ -55,7 +56,7 @@
 #define K_LOAD 0.183f
 #define LOAD_LO 0.60f
 #define MU_DRY ( 1.33f * 1.32f )
-#define MU_WET ( 1.33f * 0.95f )
+#define MU_WET 0.95f // the friction level fades to 1 on a soaked road (tyre2.c)
 #define FEATURES ( SIM_FEATURE_CAR2 | SIM_FEATURE_CONTROLS | SIM_FEATURE_TYRE2 )
 #define NAME "car2_brake2.inc"
 #define WHAT " with the tyre of version 3"
