@@ -12981,8 +12981,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     // Every link has closed ends and its blunt side to the front; the ends lie inside the body and inside the drums.
     const linkSegs = isRival || translucent ? 10 : 16;
-    const wishboneGeo = buildLinkGeometry(0.092, 0.020, linkSegs);
-    const pushrodGeo = buildLinkGeometry(0.066, 0.016, linkSegs);
+    const wishboneGeo = buildLinkGeometry(0.092, 0.0245, linkSegs);
+    const pushrodGeo = buildLinkGeometry(0.066, 0.020, linkSegs);
 
     // One material on both plain and instanced meshes makes the renderer look its program up
     // again at every change, so the links wear their own copy. Rivals bake their links instead.
@@ -13017,7 +13017,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       tieRods = pair(4);
       toeLinks = pair(6);
     } else {
-      const tieRodGeo = buildLinkGeometry(0.066, 0.016, linkSegs);
+      const tieRodGeo = buildLinkGeometry(0.066, 0.020, linkSegs);
       tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
       toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
     }

@@ -247,9 +247,10 @@ def plate(name, mat, edge, at, thick, rim=None, inner=(0.66, 0.33), group="Body"
     return add_mesh(name, mat, verts, faces, group)
 
 
-def sheet(name, mat, edge, at, thick, rows, cols, rim=0.005, group="Body"):
+def sheet(name, mat, edge, at, thick, rows, cols, rim=0.005, also=(), group="Body"):
     """A thin panel cut from a curved surface, as an even grid, so that light runs over it without facets. Its rims are
-    chamfered. A line across the outline at any height (its second coordinate) may cut it only twice."""
+    chamfered. A line across the outline at any height (its second coordinate) may cut it only twice; `also` are heights
+    of corners that need a row of their own."""
     edge = np.array(edge, float)
     low, high = edge[:, 1].min(), edge[:, 1].max()
 
@@ -264,7 +265,7 @@ def sheet(name, mat, edge, at, thick, rows, cols, rim=0.005, group="Body"):
         n = np.cross(np.array(at(u + e, v)) - m, np.array(at(u, v + e)) - m)
         return m + n / max(1e-12, np.linalg.norm(n)) * (thick * 0.5 * h)
 
-    vs = [low + 1e-4, *np.linspace(low + rim, high - rim, rows), high - 1e-4]
+    vs = [low + 1e-4, *sorted([*np.linspace(low + rim, high - rim, rows), *also]), high - 1e-4]
     wide = cols + 2
     verts, faces = [], []
     for face in (1, -1):
@@ -340,10 +341,13 @@ NOSE = Table("cy rx top bot nt nb pinch dip", [
     (0.660, 0.192, 0.338, 0.2180, 0.2680, 3.6, 4.8, 0.04, 0.002),
 ])
 NOSE_ROUND, NOSE_TIP = HUB_F + 1.080, HUB_F + 1.158
+NOSE_JOINT = HUB_F + 0.200  # the nose cone comes off here (nose_cone in car.js)
 
 
-def nose_ring(z, segs):
+def nose_ring(z, segs, inset=0.0):
     s = NOSE(min(z, NOSE_ROUND))
+    for k in ("rx", "top", "bot"):
+        s[k] -= inset
     if z > NOSE_ROUND:  # the last centimetres close like the end of an egg
         f = math.sqrt(max(0.0, 1 - ((z - NOSE_ROUND) / (NOSE_TIP - NOSE_ROUND)) ** 2))
         s["cy"] += -0.004 * (1 - f)
@@ -371,8 +375,11 @@ def nose_under(x, z):
 def build_nose():
     segs = level.n(44, 20, True)
     tip = [NOSE_ROUND + (NOSE_TIP - NOSE_ROUND) * math.sin(a) for a in np.linspace(math.pi / 2, 0, level.n(9, 5))]
-    zs = tip + list(np.linspace(NOSE_ROUND, 0.660, level.n(36, 18)))[1:]
-    loft("Nose_Monocoque", "scarlet", [nose_ring(z, segs) for z in zs])
+    zs = [(z, 0.0) for z in tip + list(np.linspace(NOSE_ROUND, 0.660, level.n(36, 18)))[1:]]
+    if level.small_parts:  # the joint of the nose cone: a gap of 2 mm between two panels
+        gap = [(NOSE_JOINT + 0.0018, 0.0), (NOSE_JOINT + 0.0010, 0.0022), (NOSE_JOINT - 0.0010, 0.0022), (NOSE_JOINT - 0.0018, 0.0)]
+        zs = sorted([q for q in zs if abs(q[0] - NOSE_JOINT) > 0.008] + gap, reverse=True)
+    loft("Nose_Monocoque", "scarlet", [nose_ring(z, segs, inset) for z, inset in zs])
 
     # The two small cameras at its sides, each on a stub that grows out of the skin.
     for s in SIDES:
@@ -859,12 +866,12 @@ def build_front_wing():
 # Where the six members of a front wheel begin inside the nose (left side) and where they end in the drum,
 # with chord and thickness. FRONT_ROOTS in worker/public/js/car-corners.js has the same numbers.
 FRONT_LINKS = [
-    ((0.146, 0.222, HUB_F + 0.120), (HUB_X - 0.140, HUB_Y + 0.112, HUB_F), 0.092, 0.0200),
-    ((0.230, 0.152, HUB_F - 0.160), (HUB_X - 0.140, HUB_Y + 0.112, HUB_F), 0.092, 0.0200),
-    ((0.158, 0.080, HUB_F + 0.112), (HUB_X - 0.140, HUB_Y - 0.105, HUB_F), 0.092, 0.0200),
-    ((0.236, 0.048, HUB_F - 0.215), (HUB_X - 0.140, HUB_Y - 0.105, HUB_F), 0.092, 0.0200),
-    ((0.176, 0.250, HUB_F - 0.070), (HUB_X - 0.140, HUB_Y - 0.085, HUB_F), 0.066, 0.0160),
-    ((0.158, 0.136, HUB_F + 0.156), (HUB_X - 0.105, HUB_Y + 0.075, HUB_F + 0.097), 0.066, 0.0160),
+    ((0.146, 0.222, HUB_F + 0.120), (HUB_X - 0.140, HUB_Y + 0.112, HUB_F), 0.092, 0.0245),
+    ((0.230, 0.152, HUB_F - 0.160), (HUB_X - 0.140, HUB_Y + 0.112, HUB_F), 0.092, 0.0245),
+    ((0.158, 0.080, HUB_F + 0.112), (HUB_X - 0.140, HUB_Y - 0.105, HUB_F), 0.092, 0.0245),
+    ((0.236, 0.048, HUB_F - 0.215), (HUB_X - 0.140, HUB_Y - 0.105, HUB_F), 0.092, 0.0245),
+    ((0.176, 0.250, HUB_F - 0.070), (HUB_X - 0.140, HUB_Y - 0.085, HUB_F), 0.066, 0.0200),
+    ((0.158, 0.136, HUB_F + 0.156), (HUB_X - 0.105, HUB_Y + 0.075, HUB_F + 0.097), 0.066, 0.0200),
 ]
 
 
@@ -931,15 +938,15 @@ def build_floor():
     z0 = ahead(0.800, 1.050)
     for s in SIDES:
         # The board behind the front wheel: three slats that turn the air inwards, on one foot, held by one brace.
-        for i, (d, top, x0) in enumerate(((0.0, 0.150, 0.862), (0.205, 0.108, 0.852), (0.400, 0.062, 0.840))):
+        for i, (d, top, x0) in enumerate(((0.0, 0.232, 0.862), (0.205, 0.172, 0.852), (0.400, 0.090, 0.840))):  # crew-space.js has their outline
             front = z0 - d
 
             def slat(z, y, x0=x0, front=front):
                 q = max(0.0, front - z)
                 return (s * (x0 - 0.20 * q - 0.55 * q * q + 0.05 * max(0.0, y)), y, z)
             sheet(f"Floor_Board_{s}_{i}", "carbon", outline([
-                (front, -0.114, 0.006), (front - 0.010, top - 0.090, 0.08), (front - 0.070, top, 0.030), (front - 0.215, top - 0.034, 0.016), (front - 0.235, -0.114, 0.006)], 0.30),
-                slat, 0.006, level.n(7, 4), level.n(8, 5), rim=0.004)
+                (front, -0.114, 0.006), (front - 0.012, top - 0.120, 0.10), (front - 0.060, top, 0.035), (front - 0.225, top - 0.040, 0.020), (front - 0.250, -0.114, 0.006)], 0.30),
+                slat, 0.006, level.n(7, 4), level.n(8, 5), rim=0.004, also=(top - 0.046,))
         plate(f"Floor_Foot_{s}", "carbon", outline([
             (0.748, 0.560, 0.02), (0.792, z0 - 0.120, 0.05), (0.836, z0 + 0.012, 0.03), (0.882, z0 + 0.006, 0.02), (0.884, z0 - 0.200, 0.10), (0.862, z0 - 0.655, 0.03), (0.748, z0 - 0.690, 0.03)], 0.3),
             lambda x, z: (s * x, FLOOR_Y + 0.030, z), 0.011, inner=(0.5,))
