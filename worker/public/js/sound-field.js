@@ -60,7 +60,8 @@ export class Field {
   }
   clear(t) {
     this.silence(t);
-    this.shock = this.charge = this.locked = 0;
+    this.shock = this.charge = this.locked = this.wash = 0;
+    this.restoreCrash(t);
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
     this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = null;
   }
@@ -198,7 +199,9 @@ export class Field {
       rpm/6000,0,a.channels.exhaust);
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
-    const caseFlow = pressure * (1-.69*gap*gap);
+    // The mechanical order is still transmitted through the tub while
+    // wet contact noise covers the direct sound of the exhaust.
+    const caseFlow = (pressure + awake*balance*.22*impact*unit(this.wash)) * (1-.69*gap*gap);
     this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
@@ -275,7 +278,9 @@ export class Field {
     const road = this.a.channels.road;
     const gust = 1+.18*Math.sin(t*1.5)+.11*Math.cos(t*4.17);
     this.loop("glass","drops",t,mix*gust*(.99*Math.sqrt(s.rain)+.15*s.rain),rate*(.8+.4*pace),-.24,road);
-    this.loop("spray","sheet",t,mix*.42*s.water*pace,(.66+.68*pace)*rate,.24,road,.13);
+    const hit = this.wash ? this.unload(t)*this.wash : 0;
+    this.loop("spray","sheet",t,mix*(.42+.47*hit)*s.water*pace,
+      (.66+.68*pace-.33*hit)*rate,.24,road,hit ? .034 : .13);
   }
   crowd(t,sky,cabin,tv) {
     const a = this.a, prox = sky.stands || 0, burst = unit(a._crowdBurst);
@@ -296,20 +301,37 @@ export class Field {
       v.level.value = v.base*prox;
     }
   }
+  restoreCrash(t) {
+    if (!this.damped) return;
+    this.damped.cancelScheduledValues(t);
+    this.damped.setValueAtTime(this.normal,t);
+    this.damped=null;
+  }
   impact(sev,mat,pan,speed=15,dry=1) {
     const a = this.a, t = a.ctx.currentTime;
     if (sev < .4 || mat > 4) return;
     const impulse = unit((sev-.38)/.58) * unit((speed-1)/13) * (mat===0 ? .52 : 1);
     if (!impulse || (t < this.crushAt && impulse <= this.shock)) return;
     const fresh = t >= this.crushAt;
+    this.wash = mat===1 || mat===2 ? unit(a._wet) : 0;
     this.shock = impulse;
     this.crushAt = t+.54;
     if (!fresh || (mat!==1 && mat!==2)) return;
     const side = Math.max(-1,Math.min(1,pan||0));
     // With no wall recording the crash synthesizer already supplies
     // the leading crack. Leave space for the chassis to answer it.
-    const synthetic = unit((dry-.2)/.8), water = unit(a._wet);
-    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*dry,
+    const synthetic = unit((dry-.2)/.8), water = this.wash;
+    // The wet contact has three coincident attacks. Make space on the
+    // synthetic branch only, leaving the initial impulse and tail distinct.
+    const crash = a.crashOwn?.gain;
+    if (crash && synthetic*water*impulse>.1) {
+      if (this.damped!==crash) this.normal=crash.value;
+      this.damped=crash;
+      crash.cancelScheduledValues(t);
+      crash.setTargetAtTime(this.normal*(1-.58*synthetic*water*impulse),t,.006);
+      crash.setTargetAtTime(this.normal,t+.18,.11);
+    }
+    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*dry*(1-.43*water*synthetic),
       .79+.18*sev-.11*synthetic,side,a.impactBus);
     // The dry mix controls the direct hit. A second, lower shiver
     // reaches the driver through the tub even with a recorded strike.
@@ -319,7 +341,7 @@ export class Field {
       // Water displaced at the barrier arrives just behind the hard hit.
       // Keep it on the struck side and in the same limited impact bus.
       if (water && this.buffers.storm)
-        this.hit("sheet",t+.078,.43*water*impulse,.78+.26*unit(speed/35),side,a.impactBus);
+        this.hit("sheet",t+.116,.25*water*impulse,.54+.19*unit(speed/35),side,a.impactBus);
     }
   }
 }

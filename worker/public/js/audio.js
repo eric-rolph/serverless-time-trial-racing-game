@@ -5486,7 +5486,7 @@ export class EngineAudio {
     const order = state.quat && state.wheels[0]?.pos && state.wheels[1]?.pos
       ? driverWheelIndices(state) : null;
     // Measure front vs rear peak slip so axle-dominant slides stand out acoustically
-    let frontPeak = 0, rearPeak = 0;
+    let frontPeak = 0, rearPeak = 0, warning = 0, bite = 0;
     const cornerSlips = this._cornerSlips;
     const cornerLoads = this._cornerLoads;
     const cornerLocks = this._cornerLocks;
@@ -5512,8 +5512,7 @@ export class EngineAudio {
       const lat = finite(w.slipAngle) / PEAK_ANGLE;
       const sr = travelSlip(state, w);
       if (this.detail) this.detail.wheels[c].input.spin = clamp((sr-.085)/.48);
-      const combined = Math.hypot(lat, sr / PEAK_RATIO);
-      let sl = combined;
+      let sl = Math.hypot(lat, sr / PEAK_RATIO);
       const utilVal = extTireUtil ? extTireUtil[idx] : sim?.tireUtilization?.(idx);
       if (Number.isFinite(utilVal) && utilVal > 0.42) {
         // High force alone need not mean sliding. Bring the load texture in
@@ -5552,7 +5551,7 @@ export class EngineAudio {
       this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle, extras?.handbrake);
       // A spinning rear tyre can still have the lateral angle of a tyre
       // at turn-in. Its combined slip is already past the warning zone.
-      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(combined, 1, 1.45));
+      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(sr > PEAK_RATIO ? sl : lateral, 1, 1.45));
       const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .218));
       cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
@@ -5565,6 +5564,8 @@ export class EngineAudio {
         const coolOut = this.brakeHeat[c] * (0.14 + speed * 0.0045 + wet * 0.22) * dtSec;
         this.brakeHeat[c] = clamp(this.brakeHeat[c] + heatIn - coolOut, 0.08, 1);
       }
+      bite = Math.max(bite, cornerBite[c]);
+      warning = Math.max(warning, bite, pre);
       if (front) frontPeak = Math.max(frontPeak, cornerSlips[c]);
       else rearPeak = Math.max(rearPeak, cornerSlips[c]);
     }
@@ -5573,10 +5574,10 @@ export class EngineAudio {
     this.events.motion(t, speed, gear, throttle, line, idle, broken);
     // Keep the first bite intact. A pair of fully sliding tyres can
     // otherwise mask both the engine and the next wheel to break away.
-    const saturated = fade(Math.max(frontPeak,rearPeak), 1.05, 1.8);
-    let warning = 0;
-    for (let c=0;c<4;c++) warning = Math.max(warning, cornerBite[c], cornerPreLocks[c]);
-    target(this.tyreTrim.gain, 1.4 - (this.detail?.depth ?? .69)*saturated*(1-fade(warning, .04, .24)), t, .046);
+    const peakSlip = Math.max(frontPeak,rearPeak);
+    const saturated = fade(peakSlip, 1.05, 1.8);
+    const excess = saturated*(1-fade(warning,.04,.24));
+    target(this.tyreTrim.gain, this.detail ? this.detail.tyreGain(excess,t) : 1.4-.69*excess, t, .046);
     if (this._radioDuckActive && this._open > 0 && this.tyreRadio)
       target(this.tyreRadio.gain, this._tyreRadioGain(), t, .04);
 
@@ -5642,7 +5643,6 @@ export class EngineAudio {
 
     // Pull only the sustained mesh whine back as the tire loads up. Its
     // upper partials can mask the front contact. The paddle still cuts through.
-    const bite = Math.max(cornerBite[0], cornerBite[1], cornerBite[2], cornerBite[3]);
     target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite) * (1-.89*shock), t, .038);
     const understeerBias = roadVoices && fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = roadVoices && fade(rearPeak - frontPeak, 0.08, 0.45);
@@ -5739,7 +5739,7 @@ export class EngineAudio {
     }
     // The engine gives way slowly, by known causes and not by its own loudness: 3 dB for tyres at their limit, 2 dB for
     // a car alongside. What the driver has to hear then stands clear without being turned up.
-    const giveWay = -3 * fade(Math.max(frontPeak, rearPeak), 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
+    const giveWay = -3 * fade(peakSlip, 0.5, 1) * moving - 2 * fade(18 - this._nearRival, 0, 4);
     const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past
@@ -5898,7 +5898,7 @@ export class EngineAudio {
       }
       const offLinePickup = fade(latOff, 0.55, 0.92);
       const exitKerbPickup = asymWeight * Math.max(leftRumble, rightRumble) * 0.65;
-      const slipPickup = fade(Math.max(frontPeak, rearPeak), 0.72, 1.45) * 0.48;
+      const slipPickup = fade(peakSlip, 0.72, 1.45) * 0.48;
       const targetMarble = offTrack
         ? clamp(0.85 * moving, 0, 1)
         : clamp(Math.max(offLinePickup, exitKerbPickup, slipPickup) * moving, 0, 1);

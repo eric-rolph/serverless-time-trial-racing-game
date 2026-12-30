@@ -422,3 +422,28 @@ it("lets the braked wheel settle into a rolling sound without extending a lock",
   d.clear();
   expect(d.wheels[0].braking).toBe(0);
 });
+
+it("limits repeat warnings on recovery and immediately protects a different tyre",()=>{
+  const {a,d}=tapRig();
+  Object.assign(a,{_cornerLoads:[1,1,1,1],_cornerBite:[0,0,0,0],
+    _cornerLocks:[0,0,0,0],_cornerPreLocks:[0,0,0,0]});
+  a._cornerPreLocks[0]=.17;
+  expect(d.tyreGain(0,1)).toBe(1.4);
+  a._cornerLocks[0]=.83;
+  expect(d.tyreGain(0,1.2)).toBeCloseTo(.56);
+  a._cornerLocks[0]=0;
+  a._cornerBite[0]=.84;
+  expect(d.tyreGain(0,1.29)).toBeCloseTo(.56);
+  a._cornerBite[2]=.48;
+  expect(d.tyreGain(0,1.30)).toBeCloseTo(1.4);
+  a._cornerBite.fill(0);
+  a._cornerPreLocks.fill(0);
+  expect(d.tyreGain(0,1.42)).toBeGreaterThan(.8);
+  expect(d.tyreGain(0,1.51)).toBe(1.4);
+  d.wheels[2].input.spin=.59;
+  expect(d.tyreGain(0,1.81)).toBeCloseTo(.56);
+  a._cornerLoads[2]=0;
+  expect(d.tyreGain(0,1.82)).toBe(1.4);
+  d.clear();
+  expect(d.tyreGain(0,0)).toBe(1.4);
+});

@@ -415,7 +415,7 @@ it("sends just one short wash to the wet struck side and preserves the dry respo
   expect(hit.mock.calls.slice(2).map(v=>v[0])).toEqual(["crumple","rattle","sheet"]);
   expect(hit.mock.calls[3][2]).toBeGreaterThan(dry);
   const wash=hit.mock.calls[4];
-  expect(wash[1]).toBeCloseTo(2.078);
+  expect(wash[1]).toBeCloseTo(2.116);
   expect(wash[4]).toBe(-.7);
   expect(wash[5]).toBe(a.impactBus);
   f.clear(2.1);
@@ -424,4 +424,23 @@ it("sends just one short wash to the wet struck side and preserves the dry respo
   a.ctx.currentTime=3;
   f.impact(.94,1,.4,17);
   expect(hit.mock.calls.slice(5).map(v=>v[0])).toEqual(["crumple","rattle"]);
+});
+
+it("ducks only the wet synthetic crash and restores its original level on seek",()=>{
+  const {a,f}=rig();
+  const gain={value:.25,cancelScheduledValues:vi.fn(),setTargetAtTime:vi.fn(),setValueAtTime:vi.fn()};
+  a.crashOwn={gain};
+  a._wet=1;
+  f.impact(.95,2,.1,18,.115);
+  expect(gain.setTargetAtTime).not.toHaveBeenCalled();
+  a.ctx.currentTime=2;
+  f.impact(.95,2,.1,18);
+  const [dip,returnToBase]=gain.setTargetAtTime.mock.calls;
+  expect(dip[0]).toBeGreaterThan(0);
+  expect(dip[0]).toBeLessThan(.15);
+  expect(returnToBase).toEqual([.25,2.18,.11]);
+  f.clear(2.11);
+  expect(gain.cancelScheduledValues).toHaveBeenLastCalledWith(2.11);
+  expect(gain.setValueAtTime).toHaveBeenCalledWith(.25,2.11);
+  expect(f.wash).toBe(0);
 });

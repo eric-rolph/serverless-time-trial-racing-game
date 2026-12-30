@@ -234,6 +234,27 @@ export class Detail {
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
     }));
   }
+  // Once a tyre has locked or spun, passing back through the warning
+  // band is a recovery. Do not bring back the full warning a second
+  // time. Another wheel starting to slip still takes priority.
+  tyreGain(excess,t) {
+    const a=this.a;
+    let until=0, fresh=false;
+    for (let c=0;c<4;c++) {
+      const w=this.wheels[c];
+      const cue=a._cornerBite[c]>.04 || a._cornerPreLocks[c]>.04;
+      if (!a._cornerLoads[c]) w.settleUntil=w.cueUntil=0;
+      else if (a._cornerLocks[c]>.28 || (c>=2 && w.input.spin>.22)) {
+        w.settleUntil=t+.28;
+        w.cueUntil=0;
+      } else if (cue && !w.cue && !(w.settleUntil>t)) w.cueUntil=t+.32;
+      w.cue=cue;
+      if (cue && w.cueUntil>t) fresh=true;
+      if (w.settleUntil>until) until=w.settleUntil;
+    }
+    const ceiling = fresh || until<=t ? 1.4 : 1.4-.84*unit((until-t)/.14);
+    return Math.min(ceiling,1.4-(this.depth ?? .69)*excess);
+  }
   prepareGrain(i) {
     const {ctx,channels,tyreTrim,quality,noiseBuf} = this.a;
     if (!noiseBuf || !channels?.road || !tyreTrim || quality >= 2 || ctx.state === "closed") return;
@@ -291,7 +312,8 @@ export class Detail {
         w.knock = null;
       }
       w.clump = w.ripple = w.phase = w.braking = 0;
-      w.input.recovery = 0;
+      w.input.recovery = w.cueUntil = w.settleUntil = 0;
+      w.cue = false;
       w.carried = w.next = w.joint = 0;
       w.last = null;
       w.held = false;
