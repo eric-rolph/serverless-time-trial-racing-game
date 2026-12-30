@@ -36,7 +36,7 @@ describe("the driver's place", () => {
   it("wears the belts on top of the race suit", () => {
     const car = player(), down = new Vector3(0, -1, 0), ray = new Raycaster(), p = new Vector3();
     car.updateMatrixWorld(true);
-    const hips = named(car, "driver pelvis");
+    const hips = named(car, "driver legs cloth");
     for (const name of ["harness camlock", "left lap strap", "right lap strap"]) {
       const belt = named(car, name), at = belt.geometry.attributes.position;
       let above = 0, tried = 0;
@@ -53,9 +53,9 @@ describe("the driver's place", () => {
   });
 
   it("ends the tub wall under the sill beside the nose", () => {
-    const p = named(player(), "cockpit carbon tub").geometry.attributes.position;
+    const p = named(player(), "tub skin").geometry.attributes.position;
     let top = 0;
-    for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0.6) top = Math.max(top, p.getY(i));
+    for (let i = 0; i < p.count; i++) if (p.getZ(i) > 0.6 && p.getZ(i) < 0.645) top = Math.max(top, p.getY(i));
     expect(top).toBeLessThan(0.4); // at .418 it stood in the picture as a black fin
   });
 
@@ -72,7 +72,7 @@ describe("the driver's place", () => {
   });
 
   it("closes the legs: thighs almost touch and the shins end inside the boots", () => {
-    const thighs = named(player(), "driver thighs").geometry, p = thighs.attributes.position;
+    const thighs = named(player(), "driver legs cloth").geometry, p = thighs.attributes.position;
     let gap = 1, far = 0;
     for (let i = 0; i < p.count; i++) {
       if (p.getZ(i) < 0.22) gap = Math.min(gap, Math.abs(p.getX(i)));

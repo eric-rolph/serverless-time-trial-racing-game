@@ -1,7 +1,6 @@
 import { EngineAudio, MIX } from "./audio.js";
 import { shownRpm } from "./rev-display.js";
 import { uiAudio } from "./ui-audio.js";
-import { RecordedScore } from "./recorded-score.js";
 import { voiceClips } from "./voice-clips.js";
 
 const $ = id => document.getElementById(id);
@@ -167,20 +166,17 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   }
   async function playMusic() {
     if (musicHint) musicHint.hidden = touched || sound.score !== "menu" || !audible() || typeof AudioContext === "undefined";
+    if (wanted() && !document.hidden && sound._dozing) sound.resume();
     if (music) return selectMusic();
     creditState();
     if (!wanted() || musicAsked || sound.score === "drive" || sound.score === "incident") return;
     musicAsked = true;
     try {
-      await sound.prepare?.();
+      const prepared = sound.prepare?.();
+      const { makeScore } = await import(new URL("./sound-score.js", import.meta.url).href);
+      if (!sound.musicOut) await prepared;
       if (!sound.musicOut) return;
-      let synth = null;
-      try {
-        const { Music } = await import("./music.js");
-        const worklet = new Music(sound.ctx, sound.musicOut);
-        if (await worklet.load()) synth = worklet;
-      } catch { /* Decoded recordings can play without an AudioWorklet. */ }
-      music = new RecordedScore(sound.ctx, sound.musicOut, synth, { ended: finished, wet });
+      music = makeScore(sound.ctx, sound.musicOut, { ended: finished, wet });
       selectMusic();
     } catch { /* A failed audio context leaves the rest of the game usable. */ }
     finally {
@@ -193,8 +189,13 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   sound.setListening(prefs.listening);
   sound.prepare?.();
   const GESTURES = ["pointerdown", "pointerup", "touchend", "click", "keydown"];
+  let unlocked = false;
   function wake(event) {
     if (event?.isTrusted === false) return;
+    if (unlocked) {
+      if (wanted() && !document.hidden && sound.ctx?.state !== "running") sound.resume();
+      return;
+    }
     touched = true;
     if (!document.hidden) sound.resume();
     playMusic();
@@ -202,7 +203,8 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     else sound.ctx?.addEventListener?.("statechange", () => sound.ctx.state === "running" && awake(), {once: true});
   }
   function awake() {
-    for (const g of GESTURES) removeEventListener(g, wake, true);
+    if (unlocked) return;
+    unlocked = true;
     sound.ctx?.addEventListener?.("statechange", updateVoice);
     voiceClips.unlock();
     if (sound.trackside) sound.trackside.unlocked = true;

@@ -7,6 +7,8 @@ import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel, clipGeometryByPlane } from "../public/js/car.js";
 import { Crumple } from "../public/js/crumple.js";
 import { HUB_R, TAIL_LAMP } from "../public/js/car-size.js";
+import { FOOT } from "../public/js/cockpit-interior.js";
+import { WHEEL_GRIP } from "../public/js/cockpit-wheel.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const named = (car, name) => car.getObjectByName("AR-01 / " + name);
@@ -447,7 +449,7 @@ describe("AR-01 rendering batches", () => {
     expect(rearWash.material.opacity).toBeGreaterThan(0.04);
     expect(uRearBounce.value).toBeCloseTo(0.025, 4);
 
-    // Conformal molded matte-carbon 3K dorsal glove guard pads mounted on steering rim (ZERO detached knuckle spheres!)
+    // Moulded carbon tabs at the end of the gloves' straps: they hang on the hands, and so on the rim
     const rim = named(car, "rim");
     const knuckleMeshes = [];
     rim.traverse((obj) => {
@@ -462,7 +464,7 @@ describe("AR-01 rendering batches", () => {
       expect(m.material.roughness).toBeCloseTo(0.36, 2);
       expect(m.material.customProgramCacheKey?.()).toContain("cockpit");
     }
-    // Articulated index shift fingers carry clean sculpted fireproof glove meshes only (ZERO detached knuckle balls!)
+    // The index fingers that pull the paddles are bones of the gloves now: each carries its next joint and nothing else
     for (const side of ["left", "right"]) {
       const sf = named(car, side + " shift finger");
       expect(sf).toBeTruthy();
@@ -554,27 +556,40 @@ describe("AR-01 rendering batches", () => {
         car.userData.updateTelemetry({ ...telemetry, ...changes, timeSec: t });
         return labels;
       };
+      // A new page stands behind its name for the best part of a second.
+      const turnTo = page => { read({ mfdPage: page }); t += 1; };
+      turnTo(1);
       const locked = read({});
-      expect.soft(locked.filter(s => s === "THERMAL GRIP")).toHaveLength(4);
-      expect.soft(locked.filter(s => /^\d+%$/.test(s))).toEqual(["95%", "90%", "100%", "80%"]);
-      expect.soft(locked.filter(s => /^\d+°$/.test(s))).toEqual(["139°", "35°", "139°", "25°", "106°", "678°", "106°", "1100°"]);
-      expect.soft(read({ tireCoreC: [72, 73, 135, 135] })).toContain("CORE 73°C");
-      expect.soft(read({ brakeTempC: 150 }).filter(s => s === "150°")).toHaveLength(4);
-      const invalid = { tireGrip: [null, -1, NaN, Infinity], brakeTempC: [null, -1, NaN, Infinity] };
-      expect.soft(read(invalid).filter(s => s === "—")).toHaveLength(8);
+      expect.soft(locked.filter(s => /^\d+\/\d+$/.test(s))).toEqual(["139/71", "139/72", "106/135", "106/135"]);
+      expect.soft(locked.filter(s => /^\d+%$/.test(s)).slice(0, 2)).toEqual(["95%", "90%"]);
+      expect.soft(locked.filter(s => s === "FLAT 100%")).toHaveLength(2);
+      expect.soft(read({ tireCoreC: [72, 73, 135, 135] })).toContain("139/73");
+      expect.soft(read({ tireWear: [.1, .2, .3, NaN] })).toContain("30%");
+      const invalid = { tireGrip: [null, -1, NaN, Infinity], tireWear: null };
+      expect.soft(read(invalid).filter(s => s === "—")).toHaveLength(6); // four grips, and the wear of the two rear tyres
       expect.soft(read(invalid)).toEqual([]);
-      expect.soft(read({ tireGrip: null, brakeTempC: null })).toEqual([]);
-      expect.soft(read({ brakeTempC: [35, 36, 700, 900] })).toContain("36°");
-      expect.soft(read({ brakeTempC: [35, 37, 700, 900] })).toContain("37°");
-      // Hidden tyre detail must not redraw the race page or mask an alert.
+      expect.soft(read({ tireGrip: null })).toEqual([]);
+      // The discs have their own page.
+      const discs = brakeTempC => read({ mfdPage: 3, brakeTempC });
+      turnTo(3);
+      expect.soft(discs([34.66, 25, 677.8, 1100]).filter(s => /^\d+°$/.test(s))).toEqual(["35°", "25°", "678°", "1100°"]);
+      expect.soft(discs(150).filter(s => s === "150°")).toHaveLength(4);
+      expect.soft(discs([null, -1, NaN, Infinity]).filter(s => s === "—")).toHaveLength(4);
+      expect.soft(discs([null, -1, NaN, Infinity])).toEqual([]);
+      expect.soft(discs(null)).toEqual([]);
+      expect.soft(discs([35, 36, 700, 900])).toContain("36°");
+      expect.soft(discs([35, 37, 700, 900])).toContain("37°");
+      // Hidden detail must not redraw the first page or mask an alert.
+      turnTo(0);
       expect.soft(read({ mfdPage: 0, brakeTempC: [35, 36, 700, 894] })).not.toContain("BRAKES");
       expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 894] })).toEqual([]);
       expect.soft(read({ mfdPage: 0, brakeTempC: [35, 37, 700, 895] })).toContain("BRAKES");
 
       // A rear strike can remove the wing and cover while the engine still runs.
       // Keep the indicated engine health independent of the two body parts.
+      turnTo(5);
       const damage = (engine, engine_cover = 1, rear_wing = 1) =>
-        read({ mfdPage: 2, damageZones: { engine, engine_cover, rear_wing } });
+        read({ mfdPage: 5, damageZones: { engine, engine_cover, rear_wing } });
       const value = (labels, name) => labels[labels.indexOf(name) + 1];
       const rear = damage(.24520563);
       expect.soft(value(rear, "R-WING")).toBe("0%");
@@ -586,15 +601,15 @@ describe("AR-01 rendering batches", () => {
       const engineOnly = damage(1, 0, 0);
       expect.soft(value(engineOnly, "ENGINE")).toBe("0%");
       expect.soft(value(engineOnly, "BODY")).toBe("100%");
-      expect.soft(engineOnly).toContain("BOX · DAMAGE");
-      expect.soft(damage(.48, 0, 0)).toContain("BOX · DAMAGE");
-      expect.soft(damage(.479, 0, 0)).toContain("CAUTION");
+      expect.soft(engineOnly).toContain("BOX");
+      expect.soft(damage(.48, 0, 0)).toContain("BOX");
+      expect.soft(damage(.479, 0, 0)).toContain("CARE");
       expect.soft(value(damage(0, 0, 0), "ENGINE")).toBe("100%");
       expect.soft(value(damage(undefined), "ENGINE")).toBe("—");
       for (const invalid of [null, -1, NaN, Infinity, 1.1]) expect.soft(damage(invalid)).toEqual([]);
 
       // Verify procedural cockpit console, plaque, suede, braided line & upright harness pad textures build cleanly
-      for (const name of ["left console", "right console", "chassis plaque", "cockpit alcantara", "cockpit braided lines", "left harness pad", "right harness pad"]) {
+      for (const name of ["left console", "right console", "chassis plaque", "seat cushions", "left harness pad", "right harness pad"]) {
         const mesh = named(car, name);
         expect(mesh?.isMesh, `missing ${name}`).toBe(true);
         expect(mesh.material.map).toBeTruthy();
@@ -655,7 +670,7 @@ describe("AR-01 rendering batches", () => {
       expect(darkChannelPx).toBeGreaterThan(512 * 512 * 0.20);
 
       // Deep matte charcoal suede/Confor-Foam suede with subtle tonal graphite stitches (ZERO red plaid/stripes!)
-      const alcMesh = named(car, "cockpit alcantara");
+      const alcMesh = named(car, "seat cushions");
       const alcImg = alcMesh.material.map.image._imageData;
       expect(alcImg?.data?.length).toBe(256 * 256 * 4);
       let strayRedPx = 0;
@@ -691,14 +706,6 @@ describe("AR-01 rendering batches", () => {
         expect(radSh.fragmentShader).toContain("mix(0.06, 0.18, radFinMask)");
       }
 
-      // Brushed-aluminum procedural canvas map + roughnessMap + normalMap on CNC billet pedals
-      for (const pedalName of ["brake pedal billet", "throttle pedal billet"]) {
-        const pm = named(car, pedalName);
-        expect(pm.material.map).toBeTruthy();
-        expect(pm.material.map.colorSpace).toBe("srgb");
-        expect(pm.material.roughnessMap).toBeTruthy();
-        expect(pm.material.normalMap).toBeTruthy();
-      }
 
       // Bead-blasted anti-glare console faceplates (zero orange mirror wash!) + zero emissive rectangular border
       for (const cm of [leftConsole, rightConsole]) {
@@ -710,17 +717,17 @@ describe("AR-01 rendering batches", () => {
       }
 
       // Cockpit-only night OLED/dash bounce fill activates strictly when inCockpit && headLevel > 0.2 (zero material.needsUpdate!)
-      const alcVerBefore = alcMesh.material.version;
+      const fillMat = named(car, "tub padding").material, fillVerBefore = fillMat.version;
       car.userData.setHeadlights(0);
       car.userData.setCockpitView(true);
-      expect(alcMesh.material.emissiveIntensity).toBe(0);
+      expect(fillMat.emissiveIntensity).toBe(0);
       car.userData.setHeadlights(1.0);
-      expect(alcMesh.material.emissiveIntensity).toBeGreaterThan(0.02);
-      expect(alcMesh.material.emissiveIntensity).toBeLessThan(0.06);
+      expect(fillMat.emissiveIntensity).toBeGreaterThan(0.2);
+      expect(fillMat.emissiveIntensity).toBeLessThan(0.6);
       car.userData.setCockpitView(false);
-      expect(alcMesh.material.emissiveIntensity).toBe(0);
+      expect(fillMat.emissiveIntensity).toBe(0);
       car.userData.setHeadlights(0);
-      expect(alcMesh.material.version).toBe(alcVerBefore);
+      expect(fillMat.version).toBe(fillVerBefore);
 
       // The drums take a faint light from the brakes, from uBrakeHeat 0.44 on
       const ductFR = named(car, "brake duct FR");
@@ -745,7 +752,7 @@ describe("AR-01 rendering batches", () => {
       if (obj.isMesh) detailMeshes.push(obj);
     });
     expect(detailMeshes.length).toBeGreaterThanOrEqual(14);
-    expect(detailMeshes.length).toBeLessThanOrEqual(20);
+    expect(detailMeshes.length).toBeLessThanOrEqual(22); // four loose belt ends hang on their own, so that they can stir
 
     // Verify all required museum-grade cockpit sub-assemblies exist with finite vertices & normals
     const requiredParts = [
@@ -758,15 +765,13 @@ describe("AR-01 rendering batches", () => {
       "cockpit titanium hardware",
       "cockpit gold anodized",
       "cockpit crimson anodized",
-      "cockpit blue anodized",
-      "cockpit safety loops",
-      "cockpit alcantara",
       "cockpit wiring looms",
-      "cockpit kapton harness",
-      "cockpit heel grip tape",
-      "cockpit braided lines",
-      "cockpit cyan accents",
       "cockpit amber accents",
+      "tub skin",
+      "tub fittings",
+      "tub metal",
+      "tub padding",
+      "driver legs cloth",
     ];
     for (const partName of requiredParts) {
       const m = named(car, partName);
@@ -799,8 +804,7 @@ describe("AR-01 rendering batches", () => {
     const trimMesh = named(car, "cockpit carbon trim");
     const haloPost = named(car, "halo post");
     const tubMesh = named(car, "cockpit carbon tub");
-    const alcantaraMesh = named(car, "cockpit alcantara");
-    const braidMesh = named(car, "cockpit braided lines");
+    const alcantaraMesh = named(car, "seat cushions");
     expect(trimMesh.material.isMeshPhysicalMaterial).toBe(true);
     expect(trimMesh.material.color.getHex()).toBe(0x4c4d50);
     expect(trimMesh.material.metalness).toBeCloseTo(0.16, 3);
@@ -834,9 +838,6 @@ describe("AR-01 rendering batches", () => {
     expect(alcantaraMesh.material.metalness).toBe(0);
     expect(alcantaraMesh.material.envMapIntensity).toBeCloseTo(0.20, 3);
     // Gleaming woven stainless-steel Aeroquip braided lines with footwell depth AO
-    expect(braidMesh.material.color.getHex()).toBe(0xa8b2c0);
-    expect(braidMesh.material.envMapIntensity).toBeCloseTo(1.05, 3);
-    expect(braidMesh.material.customProgramCacheKey?.()).toBe("apex_cockpit_braid_ao_2026_v2");
 
     const cockpitCarbonShader = {
       uniforms: {},
@@ -885,11 +886,6 @@ describe("AR-01 rendering batches", () => {
     expect(chunkyFloorCubeTiVerts).toBe(0);
     expect(probeVerts).toBeGreaterThan(8);
     expect(probeWide).toBeLessThan(0.005);
-    const gripTapeMesh = named(car, "cockpit heel grip tape");
-    expect(gripTapeMesh?.isMesh).toBe(true);
-    gripTapeMesh.geometry.computeBoundingBox();
-    expect(gripTapeMesh.geometry.boundingBox.min.z).toBeGreaterThan(0.50);
-    expect(gripTapeMesh.geometry.boundingBox.max.z).toBeLessThan(0.60);
     const trimPos = trimMesh.geometry.attributes.position;
     for (const [orig, nDir, rDir] of [
       [new Vector3(0.213, 0.335, 0.426), new Vector3(-0.92, 0.37, -0.10), new Vector3(-0.155, -0.02, 0.988)],
@@ -909,8 +905,9 @@ describe("AR-01 rendering batches", () => {
     }
 
     // Inner dark carbon tub extends cleanly rearward past driver shoulders (z <= -0.235)
-    tubMesh.geometry.computeBoundingBox();
-    expect(tubMesh.geometry.boundingBox.min.z).toBeLessThanOrEqual(-0.235);
+    const skin = named(car, "tub skin").geometry;
+    skin.computeBoundingBox();
+    expect(skin.boundingBox.min.z).toBeLessThanOrEqual(-0.235);
 
     // Recessed kill-switch seated flush in chamfered matte-carbon coaming pocket (zero protruding stalk!)
     const killSwitch = named(car, "kill switch");
@@ -931,9 +928,7 @@ describe("AR-01 rendering batches", () => {
     expect(aeroScreen.material.customProgramCacheKey?.()).toBe("apex_aero_screen_fresnel_2026_v3");
 
     // Complete seated driver (pelvis, thighs, knee pads) & grounded 6-point camlock + upright harness pads
-    const pelvis = named(car, "driver pelvis");
-    const thighs = named(car, "driver thighs");
-    const kneePads = named(car, "driver knee pads");
+    const thighs = named(car, "driver legs cloth"), pelvis = thighs;
     const camlock = named(car, "harness camlock");
     const hansCollar = named(car, "hans collar");
     const leftPad = named(car, "left harness pad");
@@ -942,7 +937,7 @@ describe("AR-01 rendering batches", () => {
     const rightLap = named(car, "right lap strap");
     const leftSub = named(car, "left sub strap");
     const rightSub = named(car, "right sub strap");
-    for (const part of [pelvis, thighs, kneePads, camlock, hansCollar, leftPad, rightPad, leftLap, rightLap, leftSub, rightSub]) {
+    for (const part of [thighs, camlock, hansCollar, leftPad, rightPad, leftLap, rightLap, leftSub, rightSub]) {
       expect(part?.isMesh).toBe(true);
       part.geometry.computeBoundingBox();
     }
@@ -1088,9 +1083,10 @@ describe("AR-01 rendering batches", () => {
     const pHandL = new Vector3();
     const b4Pos = new Vector3();
     const wSocket = new Vector3();
-    const gripXRef = 0.146;
-    const gripYRef = -0.015;
-    const gripZRef = -0.004;
+    // The hands hold the measured wheel where it says its grips are
+    const gripXRef = WHEEL_GRIP.x;
+    const gripYRef = WHEEL_GRIP.y;
+    const gripZRef = WHEEL_GRIP.z;
     const wRel = driverRig.wristLocal;
     for (const deg of [-390, -315, -240, -180, -160, -136, -132, -115, -90, 0, 90, 115, 132, 136, 160, 180, 240, 315, 390]) {
       const rimAngle = deg * DEG;
@@ -1913,7 +1909,8 @@ describe("AR-01 rendering batches", () => {
       expect(midSidepodRedVerts, `${label} unexpected red hose span`).toBe(0);
 
       // 3D raycast containment & cockpit inner-wall overlap verification across every unique internal vertex
-      const grid = buildTriGrid(car.userData.bodyMeshes);
+      // The inner skin of the tub hides what lies under the cockpit floor (cockpit-interior.js)
+      const grid = buildTriGrid([...car.userData.bodyMeshes, named(car, "tub skin")]);
       const seenVerts = new Set();
       const pt = new Vector3();
       let axisBleed = 0;
@@ -2026,39 +2023,31 @@ describe("AR-01 rendering batches", () => {
     expect(frontHaloCollar.parent).toBe(named(car, "halo post"));
 
     car.userData.updateTelemetry({ brake: 0, throttle: 0 });
-    expect(brakePedal.rotation.x).toBe(0);
-    expect(throttlePedal.rotation.x).toBe(0);
+    // A pedal leans with the foot that rests on it and goes forward with it: the brake a little, the throttle far
+    const leftBoot = named(car, "driver boot left"), rightBoot = named(car, "driver boot right");
+    const rest = [brakePedal.rotation.x, throttlePedal.rotation.x];
+    expect(rest[0]).toBeCloseTo(FOOT.brakeRest, 4);
+    expect(rest[1]).toBeCloseTo(FOOT.throttleRest, 4);
     car.userData.updateTelemetry({ brake: 1, throttle: 0.75 });
-    expect(brakePedal.rotation.x).toBeCloseTo(0.24, 4);
-    expect(throttlePedal.rotation.x).toBeCloseTo(0.27, 4);
+    expect(brakePedal.rotation.x - rest[0]).toBeCloseTo(FOOT.brakeTravel, 4);
+    expect(throttlePedal.rotation.x - rest[1]).toBeCloseTo(FOOT.throttleTravel * 0.75, 4);
+    expect(leftBoot.rotation.x).toBeCloseTo(brakePedal.rotation.x, 4);
+    expect(rightBoot.rotation.x).toBeCloseTo(throttlePedal.rotation.x, 4);
     car.userData.updateTelemetry({ brake: 0, throttle: 0 });
 
-    // Contoured milled Tilton/AP billet pedals: brushed aluminum finish + darkened anodized backing webs (0x242932) + CNC billet grip teeth (0xc8d2de)
-    const darkAnodizedCol = new Color(0x242932);
-    const billetToothCol = new Color(0xc8d2de);
-    for (const pedalMesh of [named(car, "brake pedal billet"), named(car, "throttle pedal billet")]) {
+    // Plates of bare alloy with dark punched holes, as in a real footwell: paint and shade are in the corners' colours
+    for (const pedalMesh of [named(car, "brake pedal plate"), named(car, "throttle pedal plate")]) {
       expect(pedalMesh?.isMesh).toBe(true);
-      expect(pedalMesh.material.color.getHex()).toBe(0xdce4ee);
-      expect(pedalMesh.material.metalness).toBeCloseTo(0.90, 3);
-      expect(pedalMesh.material.roughness).toBeCloseTo(0.22, 3);
-      expect(pedalMesh.material.envMapIntensity).toBeCloseTo(1.25, 3);
+      expect(pedalMesh.material.metalness).toBeGreaterThan(0.7);
       const colAttr = pedalMesh.geometry.attributes.color;
-      let brightBilletVerts = 0;
-      let billetToothVerts = 0;
-      let darkWebVerts = 0;
-      let darkGripVerts = 0;
+      let bare = 0, holes = 0;
       for (let i = 0; i < colAttr.count; i++) {
-        const r = colAttr.getX(i), g = colAttr.getY(i), b = colAttr.getZ(i);
-        const lum = (r + g + b) / 3;
-        if (lum > 0.90) brightBilletVerts++;
-        if (Math.hypot(r - billetToothCol.r, g - billetToothCol.g, b - billetToothCol.b) < 0.01) billetToothVerts++;
-        if (Math.hypot(r - darkAnodizedCol.r, g - darkAnodizedCol.g, b - darkAnodizedCol.b) < 0.01) darkWebVerts++;
-        if (lum < 0.05) darkGripVerts++;
+        const lum = (colAttr.getX(i) + colAttr.getY(i) + colAttr.getZ(i)) / 3;
+        if (lum > 0.35) bare++;
+        if (lum < 0.02) holes++;
       }
-      expect(brightBilletVerts).toBeGreaterThan(20);
-      expect(billetToothVerts).toBeGreaterThan(40);
-      expect(darkWebVerts).toBeGreaterThan(20);
-      expect(darkGripVerts).toBeGreaterThan(20);
+      expect(bare).toBeGreaterThan(40);
+      expect(holes).toBeGreaterThan(100);
     }
 
     // 2. Tire dirt shader: non-periodic circumferential dark wet-loam fBm (ZERO diagonal corduroy sine waves!),

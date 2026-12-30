@@ -76,64 +76,64 @@ it("shows only on bare heads and leaves the original rescue figure intact on reu
   figure.pose(mover);
   expect(figure.u.uPortrait.value.x).toBe(0);
   expect(mover.body.size[BONES.hairA][0]).toBe(1);
-  for (const level of [null, undefined, -1, 5, 2.5, "0"]) {
+  for (const level of [null, undefined, -1, 6, 2.5, "0"]) {
     figure.setPortrait(level);
     expect(pose()).toBe(-1);
   }
   expect(sceneryImage).not.toHaveBeenCalled();
 });
 
-it("uses five distinct looks for the same person in a single skinned draw", async () => {
+it("uses six distinct custom head looks for the same person in a single skinned draw", async () => {
   const identity = () => [figure.u.uSkin, figure.u.uHair, figure.u.uIris].map(u => u.value.getHex());
   const before = identity(), bones = figure.mesh.skeleton;
-  const styles = new Set();
+  const styles = new Set(), geometries = new Set();
   pose();
   const head = figure.bones[BONES.head].matrixWorld.clone();
-  for (let i = 0; i <= 4; i++) {
+  for (let i = 0; i <= 5; i++) {
     draw.lineTo.mockClear(); draw.ellipse.mockClear(); draw.drawImage.mockClear();
     await figure.setPortrait(i);
     expect(pose()).toBe(i);
     const geometry = figure.mesh.geometry;
-    if (i === 0 || i === 4) {
-      expect(geometry).not.toBe(kit.geometry);
-      const { aLook, skinIndex, skinWeight, position } = geometry.attributes;
-      const start = kit.geometry.attributes.position.count;
-      expect(position.count).toBeGreaterThan(start + (i === 4 ? 10000 : 400));
-      let error = 0;
-      for (let k = start; k < position.count; k++) {
-        const weight = skinWeight.getX(k) + skinWeight.getY(k);
-        error = Math.max(error, Math.abs(weight - 1), skinIndex.getX(k) === BONES.head ? 0 : 1,
-          skinIndex.getY(k) === BONES.neck ? 0 : 1);
-      }
-      expect(position.array.every(Number.isFinite)).toBe(true);
-      expect(error).toBeLessThan(1e-5);
-      expect(geometry.index.array.some(v => [3, 4].includes(aLook.getX(v)) || v >= position.count)).toBe(false);
-      expect(geometry.attributes.normal.array.every(Number.isFinite)).toBe(true);
-      expect(pose(1)).toBe(-1);
-      expect(figure.mesh.geometry).toBe(kit.geometry);
-      pose();
-      expect(figure.mesh.geometry).toBe(geometry);
-    } else expect(geometry).toBe(kit.geometry);
+    expect(geometry).not.toBe(kit.geometry);
+    geometries.add(geometry);
+    const { aLook, skinIndex, skinWeight, position } = geometry.attributes;
+    const start = kit.geometry.attributes.position.count;
+    expect(position.count).toBeGreaterThan(start + (i === 5 ? 10000 : 400));
+    let error = 0;
+    for (let k = start; k < position.count; k++) {
+      const weight = skinWeight.getX(k) + skinWeight.getY(k);
+      error = Math.max(error, Math.abs(weight - 1), skinIndex.getX(k) === BONES.head ? 0 : 1,
+        skinIndex.getY(k) === BONES.neck ? 0 : 1);
+    }
+    expect(position.array.every(Number.isFinite)).toBe(true);
+    expect(error).toBeLessThan(1e-5);
+    expect(geometry.index.array.some(v => [3, 4].includes(aLook.getX(v)) || v >= position.count)).toBe(false);
+    expect(geometry.attributes.normal.array.every(Number.isFinite)).toBe(true);
+    expect(pose(1)).toBe(-1);
+    expect(figure.mesh.geometry).toBe(kit.geometry);
+    pose();
+    expect(figure.mesh.geometry).toBe(geometry);
     expect(figure.mesh.skeleton).toBe(bones);
     expect(figure.bones[BONES.head].matrixWorld.equals(head)).toBe(true);
     expect(identity()).toEqual(before);
     expect(scene.children).toEqual([figure.mesh]);
     styles.add([draw.lineTo.mock.calls.length, draw.ellipse.mock.calls.length, draw.drawImage.mock.calls.length].join("/"));
-    if (i === 3) expect(draw.drawImage).toHaveBeenCalledWith(image, 1024, 0, 256, 336, 0, 0, 256, 336);
-    else if (i < 3) expect(sceneryImage).not.toHaveBeenCalled();
+    if (i === 4) expect(draw.drawImage).toHaveBeenCalledWith(image, 1024, 0, 256, 336, 0, 0, 256, 336);
+    else if (i < 4) expect(sceneryImage).not.toHaveBeenCalled();
     else expect(figure.u.uPortraitMap.value.image).toBe(image);
   }
-  expect(styles.size).toBe(5);
+  expect(styles.size).toBe(6);
+  expect(geometries.size).toBe(6);
   expect(sceneryImage.mock.calls).toEqual([["/textures/people_faces.webp"], ["/textures/driver-champion.webp"]]);
   const version = figure.portraitMap.version;
-  await figure.setPortrait(4);
+  await figure.setPortrait(5);
   expect(figure.portraitMap.version).toBe(version);
 });
 
 it("keeps the painted face when the optional detail image is missing", async () => {
   sceneryImage.mockRejectedValueOnce(new Error("offline"));
-  await figure.setPortrait(4);
-  expect(pose()).toBe(4);
+  await figure.setPortrait(5);
+  expect(pose()).toBe(5);
   expect(figure.u.uPortrait.value.y).toBe(0);
   expect(figure.mesh.geometry).toBe(kit.geometry);
   expect(draw.ellipse).toHaveBeenCalled();
@@ -143,7 +143,7 @@ it("keeps the painted face when the optional detail image is missing", async () 
 it("cannot overwrite a new drawing with a late photo", async () => {
   let resolve;
   sceneryImage.mockReturnValueOnce(new Promise(r => { resolve = r; }));
-  const pending = figure.setPortrait(3);
+  const pending = figure.setPortrait(4);
   figure.setPortrait(0);
   resolve(image);
   await pending;
@@ -155,7 +155,7 @@ it("cannot overwrite a new drawing with a late photo", async () => {
 it("disposes its own texture and never draws into it after disposal", async () => {
   let resolve;
   sceneryImage.mockReturnValueOnce(new Promise(r => { resolve = r; }));
-  const pending = figure.setPortrait(4);
+  const pending = figure.setPortrait(5);
   const disposed = vi.fn();
   figure.portraitMap.addEventListener("dispose", disposed);
   figure.dispose();

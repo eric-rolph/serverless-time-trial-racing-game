@@ -79,6 +79,7 @@
 <link rel="modulepreload" href="js/trackside-cars.js">
 <link rel="modulepreload" href="js/liveries.js">
 <link rel="modulepreload" href="js/medical-scenes.js">
+<link rel="modulepreload" href="js/cockpit-interior.js">
 </head>
 <body class="loading">
 <canvas id="gl" aria-hidden="true"></canvas>
@@ -1087,6 +1088,7 @@
         <h3>Buttons</h3>
         <div class="row"><label>Shift up</label><span id="bindShiftUp" class="sub grow">Unbound</span><button id="mapShiftUp">Set</button></div>
         <div class="row"><label>Shift down</label><span id="bindShiftDown" class="sub grow">Unbound</span><button id="mapShiftDown">Set</button></div>
+        <div class="row"><label>Display page</label><span id="bindPage" class="sub grow">Unbound</span><button id="mapPage">Set</button></div>
         <div id="bindings" class="slot sub"></div>
         <div class="row"><button id="addHid">Add a wheel base</button><button id="clearCal">Clear all</button><button id="sendDiag">Diagnostics</button></div>
         <div class="row sub" id="hidDiag"></div>
@@ -1124,12 +1126,12 @@
       <p><span><kbd data-action="markPoint"></kbd> <kbd data-action="runPoint"></kbd></span>Free running · save, return</p>
       <p><span><kbd>Esc</kbd></span>Menu</p></section>
     <section><h3>Race</h3>
-      <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="pitRequest"></kbd></span>Request pit stop</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd>N</kbd></span>Page on the wheel display</p></section>
+      <p><span><kbd>P</kbd></span>Pit strategy</p><p><span><kbd data-action="pitRequest"></kbd></span>Request pit stop</p><p><span><kbd data-action="limiter"></kbd></span>Pit limiter</p><p><span><kbd>F2</kbd></span>Whole field or cars near me</p><p><span><kbd>F3</kbd></span>Ask the engineer</p><p><span><kbd data-action="page"></kbd></span>Page on the wheel display</p></section>
     <section><h3>Camera</h3>
       <p><span><kbd data-action="camera"></kbd> <kbd>1</kbd>–<kbd>8</kbd></span>Camera · 8 for Drone</p><p><span><kbd>Tab</kbd></span>Next car on TV or Drone</p><p><span><kbd>[</kbd> <kbd>]</kbd></span>Look left, right</p><p><span><kbd data-action="lookBack"></kbd></span>Look back</p><p><span><kbd>V</kbd></span>Mirror at the top</p><p><span><kbd>H</kbd></span>Halo in the cockpit</p><p><span><kbd>O</kbd></span>Clear the visor</p></section>
     <section><h3>Other</h3>
       <p><span><kbd>Shift+V</kbd></span>Racing line</p><p><span><kbd>T</kbd></span>Pedal and tyre traces</p><p><span><kbd>U</kbd></span>Display layout</p><p><span><kbd>L</kbd></span>Light</p><p><span><kbd>M</kbd></span>Sound</p><p><span><kbd>I</kbd></span>Setup</p><p><span><kbd>F1</kbd></span>This page</p></section>
-    <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS active aero · LS handbrake · Y camera · D-pad ↓ pit limiter · R-Stick ↑ request stop · View restart</p>
+    <p id="padLegend" class="padSpan">Left stick steer · RT accelerate · LT brake · LB RB gears · A boost · RS active aero · LS handbrake · Y camera · D-pad ↓ pit limiter · D-pad → wheel page · R-Stick ↑ request stop · View restart</p>
   </div>
   <div id="rules"><h3>Rules</h3>
     <ul><li>A lap starts from standstill. In a time trial the clock starts when you accelerate.</li><li>Be on the track at every sector line, or the lap does not count.</li><li>A lap is not ranked if all four wheels leave the track three times, or once for more than a second.</li><li>Every posted lap is driven again by the referee before it is ranked.</li><li>The circuit changes every three days. Your medals stay.</li></ul></div>

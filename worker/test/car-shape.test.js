@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
-import { SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
+import { HOUSE_PARTS, SHAPES, podPaintLine, teamBend, teamZones } from "../public/js/car-shape.js";
 import { buildCar, evenVertexNormals } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
@@ -46,6 +46,26 @@ describe("the bend of each team", () => {
     expect(step, where).toBeLessThan(0.007); // over 2 mm
   });
 
+  it.each(teams)("%s keeps the tailpipe round between the pylons", (id) => {
+    const f = teamBend(id);
+    for (const z of span(HUB_R - 0.39, HUB_R - 0.11, 0.04)) for (const turn of span(0, 6.2, 0.2)) for (const r of [0.052, 0.058]) {
+      const x = r * Math.cos(turn), y = 0.272 + r * Math.sin(turn);
+      f(x, y, z, o);
+      expect(Math.hypot(o[0] - x, o[1] - y, o[2] - z)).toBeLessThan(1e-9);
+    }
+  });
+
+  it.each(teams)("%s leaves the vanes behind the front wheels where they stand, only lower", (id) => {
+    // The three slats of tools/blender/ar01_hero.py (Floor_Board): a pod that moves beside them may not drag them along.
+    const f = teamBend(id);
+    for (const [d, top, x0] of [[0.0, 0.232, 0.862], [0.205, 0.172, 0.852], [0.400, 0.090, 0.840]]) for (const q of span(0, 0.25, 0.05)) for (const y of span(-0.114, top, 0.02)) {
+      const x = x0 - 0.20 * q - 0.55 * q * q + 0.025 * (Math.hypot(y, 0.03) + y), z = 0.80 - d - q;
+      f(x, y, z, o);
+      expect(Math.abs(o[0] - x) + Math.abs(o[2] - z), `${x.toFixed(3)} ${y.toFixed(3)} ${z.toFixed(3)}`).toBeLessThan(0.0015);
+      expect(o[1]).toBeLessThanOrEqual(y + 1e-9);
+    }
+  });
+
   it("keeps the spine on or above the lowest line the rules allow", () => {
     for (const id of teams) for (const v of SHAPES[id].fin) expect(v).toBeGreaterThanOrEqual(0);
   });
@@ -55,9 +75,34 @@ describe("the bend of each team", () => {
       const T = teamZones(id, LIVERY_ZONES).side.title;
       expect(T.cap).toBeGreaterThan(0.06);
       expect(T.cap).toBeLessThanOrEqual(LIVERY_ZONES.side.title.cap);
-      expect(Math.abs(T.y - LIVERY_ZONES.side.title.y)).toBeLessThan(0.08);
+      expect(Math.abs(T.y - LIVERY_ZONES.side.title.y)).toBeLessThan(0.10); // Norvane's flank lies 9 cm higher than the shared one
     }
     expect(teamZones("nobody", LIVERY_ZONES)).toBe(LIVERY_ZONES);
+  });
+
+  it("keeps the driver's name on the cockpit side above the roof of the pod", () => {
+    for (const id of teams) {
+      const D = teamZones(id, LIVERY_ZONES).side.driver, f = teamBend(id);
+      expect(D.y - LIVERY_ZONES.side.driver.y).toBeLessThan(0.0125); // the cockpit's rim is 2 cm above the letters
+      for (const z of span(D.z - D.len / 2, D.z + D.len / 2, 0.02)) for (const x of span(0.36, 0.50, 0.02)) {
+        f(x, 0.35, z, o); // the shared roof is at most 352 mm high here
+        expect(D.y + D.tilt * (z - D.z) - D.cap / 2 - o[1], `${id} ${z.toFixed(2)}`).toBeGreaterThan(0.008);
+      }
+    }
+  });
+
+  it("ends the paint of a deeply undercut pod in one line, below the long name", () => {
+    expect(teams.filter((id) => podPaintLine(id))).toEqual(teams.filter((id) => Math.max(...SHAPES[id].podLow) >= 0.08));
+    expect(podPaintLine("nobody")).toBeNull();
+    for (const id of teams) {
+      const line = podPaintLine(id), T = teamZones(id, LIVERY_ZONES).side.title;
+      if (!line) continue;
+      for (let i = 1; i < line.length; i++) {
+        expect(line[i][0]).toBeLessThan(line[i - 1][0]);
+        expect(Math.abs(line[i][1] - line[i - 1][1]), id).toBeLessThan(0.015); // 3 cm apart: no step in it
+      }
+      for (const [z, y] of line) if (Math.abs(z - T.z) <= T.len / 2) expect(T.y + T.tilt * (z - T.z) - T.cap / 2 - y, `${id} ${z.toFixed(2)}`).toBeGreaterThan(T.cap / 10);
+    }
   });
 });
 
@@ -226,16 +271,42 @@ describe("the cars of the teams", () => {
     }
   });
 
+  it.each(teams)("%s keeps the feet of its long name clear of the skin that faces the road", (id) => {
+    // The shader leaves bare what faces down below the pods (car.js, apexBelow): the name on the flank must end above that.
+    const car = buildCar(id, 1, false, true, body), T = teamZones(id, LIVERY_ZONES).side.title, f = teamBend(id), p = new Vector3(), n = new Vector3(), high = new Map();
+    car.updateMatrixWorld(true);
+    const toCar = car.matrixWorld.clone().invert();
+    for (const m of car.userData.bodyMeshes) {
+      const P = m.geometry.attributes.position, N = m.geometry.attributes.normal;
+      if (!N) continue;
+      const M = toCar.clone().multiply(m.matrixWorld);
+      for (let i = 0; i < P.count; i++) {
+        p.fromBufferAttribute(P, i).applyMatrix4(M); n.fromBufferAttribute(N, i).transformDirection(M);
+        if (p.z > 0.25 || Math.abs(p.z - T.z) > T.len / 2 || p.y > 0.30 || p.y < -0.10 || n.y > -0.70) continue; // ahead of 0.25 the inlet's own lips face down
+        f(0.73, 0.2, p.z, o);
+        if (Math.abs(p.x) < o[0] - 0.12) continue; // the outer shell alone
+        const k = Math.round(p.z / 0.05);
+        high.set(k, Math.max(high.get(k) ?? -1, p.y));
+      }
+    }
+    expect(high.size).toBeGreaterThan(5);
+    for (const [k, y] of high) expect(T.y + T.tilt * (k * 0.05 - T.z) - T.cap / 2 - y, `${id} at ${(k * 0.05).toFixed(2)}`).toBeGreaterThan(T.cap / 10);
+  }, 60_000);
+
   it("change on the player's car, and the way back gives the same points", () => {
-    const car = buildCar(teams[0], 1, false, true, body), first = corners(car), seen = [first];
+    const normals = (car) => car.userData.bodyMeshes.filter((m) => m.geometry.attributes.normal).map((m) => Float32Array.from(m.geometry.attributes.normal.array));
+    const short = (all) => all.reduce((sum, n) => { for (let i = 0; i < n.length; i += 3) if (!(Math.abs(Math.hypot(n[i], n[i + 1], n[i + 2]) - 1) < 1e-3)) sum++; return sum; }, 0);
+    const car = buildCar(teams[0], 1, false, true, body), first = corners(car), seen = [first], facing = normals(car), lost = short(facing); // a few corners of faces without area have none
     for (const id of teams.slice(1)) {
       expect(car.userData.setShape(id)).toBe(true);
       const now = corners(car);
+      expect(short(normals(car)), id).toBe(lost); // normals come from the bent faces, and each still has length one
       for (const other of seen) expect(apart(now, other)).toBeGreaterThan(0.03); // no two alike
       seen.push(now);
     }
     expect(car.userData.setShape(teams[0])).toBe(true);
     expect(apart(corners(car), first)).toBe(0);
+    expect(apart(normals(car), facing)).toBeLessThan(1e-6);
     expect(car.userData.setShape(teams[0])).toBe(false);
   }, 60_000);
 
@@ -259,6 +330,23 @@ describe("the cars of the teams", () => {
     expect(apart(points(a), before)).toBe(0);
     expect(apart(points(again), before)).toBe(0);
     expect(apart(points(b), before)).toBeGreaterThan(0.05);
+  }, 60_000);
+
+  it("show the parts only some houses have on those houses alone", () => {
+    const shown = (car) => { const all = new Set(); car.traverse((m) => { if (m.isMesh && m.visible && m.name.startsWith("AR-01 / house ")) all.add(m.name.slice(14)); }); return [...all].sort(); };
+    const own = (id) => Object.keys(HOUSE_PARTS).filter((k) => HOUSE_PARTS[k].includes(id)).sort();
+    for (const houses of Object.values(HOUSE_PARTS)) for (const id of houses) expect(teams).toContain(id);
+    const car = buildCar(teams[0], 1, false, true, body);
+    for (const id of [...teams.slice(1), teams[0]]) {
+      car.userData.setShape(id);
+      expect(shown(car), id).toEqual(own(id));
+    }
+    // They come off and are dented with the part they stand on.
+    for (const m of car.userData.bodyMeshes) if (m.name.startsWith("AR-01 / house ")) expect(m.parent.userData.partName).toBe(m.userData.whole);
+    expect(car.userData.bodyMeshes.filter((m) => m.name.startsWith("AR-01 / house ")).length).toBeGreaterThan(0);
+    // A rival is one batch: it holds its own parts and no others, so a house with none has fewer corners.
+    const count = (id) => { let n = 0; buildCar(id, 1, true, false, body, { rival: true }).traverse((m) => { if (m.isMesh && m.name === "AR-01 / rival body batch") n += m.geometry.attributes.position.count; }); return n; };
+    expect(count("kronos")).toBeGreaterThan(count("kurokawa"));
   }, 60_000);
 
   it("give the ghost the shape of the player's team", () => {

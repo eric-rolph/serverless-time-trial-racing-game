@@ -1,0 +1,76 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Apex · Blind wheel check</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{background:#101519;color:#efeee9;font:18px/1.45 system-ui;max-width:720px;margin:6vh auto;padding:0 6%}
+h1{letter-spacing:-.04em;font-size:44px;margin:8px 0}b{font:600 16px monospace;color:#ffae79}
+button,input{padding:14px;background:#202930;color:white;font:inherit;border:1px solid #627078;border-radius:6px;margin:5px 3px}
+button:enabled{cursor:pointer}button:disabled{opacity:.4}#go,#start{background:#ffa671;color:#111}button:hover{border-color:white}
+section{margin-top:24px;border-top:1px solid #54606b;padding-top:15px}pre{white-space:pre-wrap;font:15px/1.5 monospace}
+</style><b>APEX / 40 TRIALS</b><h1>Which tyre moved first?</h1>
+<p>Use stereo headphones. Start quietly. Check each position before you begin. Responses stay in this page and disappear when you close it.</p>
+<div id="cal"></div>
+<section id="setup"><p>Identify the first tyre losing grip. Choose Clear when all four roll cleanly. Each clip stops before the lock or ABS release. Answer once per clip. The optional timing round uses full clips with ABS off.</p>
+<input id="kit" placeholder="Headphones or speakers" maxlength="80">
+<p><label><input type="checkbox" id="consent"> I agree to the listening test and hear left, centre and right correctly.</label></p>
+<button id="start">Start blind check</button></section>
+<section id="panel" hidden><b id="n"></b><p id="hint"></p>
+<button id="go">Play</button><div id="buttons"></div></section><pre id="summary"></pre>
+<script>
+const data=/*TRIALS*/[], $=id=>document.getElementById(id), names=["Front left","Front right","Rear left","Rear right","Clear"];
+let ctx,src,order=[],answers=[],index=0,at,stage=0,armed=false;
+async function init(){
+  ctx ??= new AudioContext();await ctx.resume();
+}
+for(const [i,name] of ["Left","Centre","Right"].entries()){
+  const b=document.createElement("button");b.textContent=name;$("cal").append(b);
+  b.onclick=async()=>{await init();const t=ctx.currentTime,osc=ctx.createOscillator(),g=ctx.createGain(),pan=ctx.createStereoPanner();
+    osc.frequency.value=510;pan.pan.value=i-1;g.gain.value=0;g.gain.linearRampToValueAtTime(.045,t+.025);g.gain.linearRampToValueAtTime(0,t+.38);
+    osc.connect(g).connect(pan).connect(ctx.destination);osc.start();osc.stop(t+.4)};
+}
+function shuffle(items){for(let i=items.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]]}return items}
+function ready(){armed=false;$("go").disabled=false;$("n").textContent="TRIAL "+(index+1)+" / "+order.length;
+  for(const b of $("buttons").children)b.disabled=true}
+function begin(){
+  index=0;answers=[];order=shuffle(data.filter(o=>!stage || !o.abs));
+  $("panel").hidden=false;$("cal").hidden=$("setup").hidden=true;
+  $("hint").textContent=stage?"Press Space as soon as grip starts to go. Do nothing on a clean pass.":"Pick a wheel after playback.";
+  $("buttons").replaceChildren();
+  (stage?["Grip loss · Space"]:names).forEach((name,i)=>{
+    const b=document.createElement("button");b.textContent=name;b.onclick=()=>answer(i);$("buttons").append(b)});
+  ready()
+}
+$("start").onclick=async()=>{if(!$("consent").checked || !$("kit").value.trim())return alert("Confirm stereo and enter your equipment first.");
+  await init();begin()};
+$("go").onclick=async()=>{
+  $("go").disabled=true;await init();
+  const raw=Uint8Array.from(atob(order[index].src),c=>c.charCodeAt(0));
+  src=ctx.createBufferSource();src.buffer=await ctx.decodeAudioData(raw.buffer);
+  const g=ctx.createGain();src.connect(g).connect(ctx.destination);
+  at=ctx.currentTime+.18;const length=stage?2.48:1.83;
+  g.gain.value=0;g.gain.linearRampToValueAtTime(.8,at+.024);g.gain.setValueAtTime(.8,at+length-.022);g.gain.linearRampToValueAtTime(0,at+length);
+  src.onended=()=>{if(stage)answer(4);else{armed=true;for(const b of $("buttons").children)b.disabled=false}};
+  src.start(at,0,length);
+  if(stage){armed=true;$("buttons").firstChild.disabled=false}
+};
+onkeydown=e=>{if(stage && e.code==="Space"){e.preventDefault();if(!e.repeat)answer(0)}};
+function answer(i){
+  if(!armed)return;armed=false;
+  src.onended=null;
+  const o=order[index];answers.push({actual:o.corner,pick:i,speed:o.speed,wet:o.sky,abs:o.abs,lead:i===4?null:Math.round((2-ctx.currentTime+at)*1000)});
+  if(stage && i!==4)src.stop();
+  if(++index<order.length)return ready();
+  $("panel").hidden=true;
+  const clean=answers.filter(r=>r.actual===4&&r.pick!==4).length;
+  const events=answers.filter(r=>r.actual<4),ok=events.filter(r=>r.actual===r.pick);
+  let result="";
+  if(!stage){
+    const sides=events.filter(r=>r.pick!==4&&r.actual%2===r.pick%2).length;
+    result=$("kit").value+"\nSide "+sides+"/32 · Wheel "+ok.length+"/32\nFL FR RL RR out of eight  "+[0,1,2,3].map(i=>ok.filter(r=>r.actual===i).length).join("  ")+"\nClean false alarms "+clean+"/8\n";
+    $("summary").textContent=result+answers.map((r,i)=>[i+1,r.speed,r.wet,r.abs?"ABS":"off",names[r.actual],names[r.pick]].join(" · ")).join("\n");
+    const b=document.createElement("button");b.textContent="Timing round · 20 trials";b.onclick=()=>{b.remove();stage=1;begin()};$("summary").before(b);
+  } else {
+    const a=events.map(r=>r.lead??-500).sort((a,b)=>a-b);
+    $("summary").textContent="Median response lead "+((a[7]+a[8])/2)+" ms to simulated lock.\nMisses "+events.filter(r=>r.pick===4).length+"/16 (scored −500 ms) · false alarms "+clean+"/4\nIncludes human reaction and device delay.\n"+$("summary").textContent;
+  }
+}
+</script></html>

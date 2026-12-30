@@ -38,7 +38,6 @@ describe("hero asset preloader graceful degradation", () => {
 
     expect(assets).toEqual({
       ar01Body: null,
-      f1Wheel: null,
       f1Helmet: null,
       trees: null,
     });
@@ -62,9 +61,10 @@ describe("buildCar procedural & hero-wheel fallback when document === undefined 
     );
 
     const variants = [
-      { label: "null heroAssets", arg: null, expectHeroWheel: false },
-      { label: "empty heroAssets {}", arg: {}, expectHeroWheel: false },
-      { label: "hero f1Wheel with null oled", arg: { f1Wheel: { scene: fakeScene } }, expectHeroWheel: true },
+      // The wheel is built in code, so it is there with or without downloaded models
+      { label: "null heroAssets", arg: null, expectHeroWheel: true },
+      { label: "empty heroAssets {}", arg: {}, expectHeroWheel: true },
+      { label: "hero helmet with null oled", arg: { f1Helmet: { scene: fakeScene } }, expectHeroWheel: true },
     ];
 
     const wheelCoords = [
