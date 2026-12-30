@@ -460,10 +460,11 @@ def build_cockpit():
             path.append((s * (x - 0.0005), y - 0.0015, z))
         tube(f"Cockpit_Edge_{s}", "carbon", path, [(0.0045, 0.0070)] * 2, segs=level.n(8, 5))
 
-    # One horseshoe round the head: low at the arms, as high as the visor's lower edge behind.
-    half = [(0.262, 0.399, 0.245, 0.018, 0.014), (0.250, 0.424, 0.180, 0.028, 0.032), (0.238, 0.440, 0.060, 0.036, 0.048), (0.230, 0.458, -0.080, 0.040, 0.062),
-            (0.208, 0.470, -0.205, 0.038, 0.072), (0.150, 0.477, -0.302, 0.032, 0.076), (0.070, 0.480, -0.340, 0.027, 0.078)]
-    line = spline(half + [(0.0, 0.481, -0.347, 0.026, 0.079)] + [(-x, y, z, w, h) for x, y, z, w, h in half[::-1]], level.n(33, 19) // 2 * 2 + 1)
+    # One horseshoe round the head: low at the arms, and beside and behind the helmet as high as the middle of the visor, so
+    # that from the side the chin is hidden and only the upper half of the helmet shows. It stands inside the legs of the halo.
+    half = [(0.262, 0.399, 0.245, 0.018, 0.014), (0.250, 0.426, 0.180, 0.028, 0.034), (0.238, 0.4485, 0.060, 0.036, 0.0565), (0.230, 0.4755, -0.080, 0.040, 0.0795),
+            (0.208, 0.494, -0.205, 0.038, 0.096), (0.150, 0.503, -0.302, 0.032, 0.102), (0.070, 0.506, -0.340, 0.027, 0.104)]
+    line = spline(half + [(0.0, 0.507, -0.347, 0.026, 0.105)] + [(-x, y, z, w, h) for x, y, z, w, h in half[::-1]], level.n(33, 19) // 2 * 2 + 1)
     rings, segs = [], level.n(18, 10, True)
     for i, (x, y, z, w, h) in enumerate(line):
         t = line[min(i + 1, len(line) - 1)][:3] - line[max(i - 1, 0)][:3]
@@ -613,13 +614,15 @@ def build_sidepods():
 
 # One skin: a low wide body, the tall narrow duct behind the intake and the fin, joined by soft fillets.
 # Body: half width, widest line, top, squareness; duct: half width, widest line, top; fin: crest, half thickness; and how
-# far the round roof of the duct has become a slope that runs out into the fin.
+# far the round roof of the duct has become a slope that runs out into the fin. Duct and crest fall in one line from the
+# intake to the tail, the crest a few centimetres over the duct: a spine, not a board. BASE.duct and BASE.fin in car-shape.js
+# follow these numbers.
 COVER = Table("b cb tb nt d yd td fin w slope", [
     (-0.388, 0.296, 0.200, 0.478, 2.7, 0.1265, 0.660, 0.805, 0.800, 0.0120, 0.0), (-0.425, 0.326, 0.200, 0.508, 2.7, 0.128, 0.658, 0.805, 0.800, 0.0120, 0.0),
     (astern(-0.500, -0.520), 0.334, 0.200, 0.500, 2.6, 0.129, 0.645, 0.804, 0.800, 0.0120, 0.10),
-    (astern(-0.640, -0.760), 0.332, 0.190, 0.462, 2.5, 0.112, 0.560, 0.782, 0.782, 0.0120, 0.55), (astern(-0.825, -1.180), 0.322, 0.170, 0.412, 2.4, 0.084, 0.450, 0.700, 0.732, 0.0120, 1.0),
-    (astern(-1.000, -1.390), 0.294, 0.130, 0.376, 2.3, 0.060, 0.390, 0.600, 0.686, 0.0110, 1.0), (HUB_R + 0.150, 0.252, 0.100, 0.350, 2.3, 0.040, 0.350, 0.500, 0.652, 0.0090, 1.0),
-    (HUB_R + 0.112, 0.240, 0.092, 0.345, 2.3, 0.034, 0.345, 0.455, 0.610, 0.0078, 1.0), (HUB_R + 0.082, 0.230, 0.086, 0.340, 2.3, 0.030, 0.340, 0.410, 0.500, 0.0066, 1.0),
+    (astern(-0.640, -0.760), 0.332, 0.190, 0.462, 2.5, 0.112, 0.560, 0.745, 0.752, 0.0120, 0.55), (astern(-0.825, -1.180), 0.322, 0.170, 0.412, 2.4, 0.084, 0.450, 0.640, 0.664, 0.0120, 1.0),
+    (astern(-1.000, -1.390), 0.294, 0.130, 0.376, 2.3, 0.060, 0.390, 0.530, 0.566, 0.0110, 1.0), (HUB_R + 0.150, 0.252, 0.100, 0.350, 2.3, 0.040, 0.350, 0.440, 0.482, 0.0090, 1.0),
+    (HUB_R + 0.112, 0.240, 0.092, 0.345, 2.3, 0.034, 0.345, 0.412, 0.452, 0.0078, 1.0), (HUB_R + 0.082, 0.230, 0.086, 0.340, 2.3, 0.030, 0.340, 0.388, 0.420, 0.0066, 1.0),
     (HUB_R + 0.050, 0.220, 0.080, 0.336, 2.3, 0.026, 0.330, 0.368, 0.372, 0.0055, 1.0),
 ])
 COVER_LOW = -0.112
@@ -632,11 +635,14 @@ def soft_max(a, b, k):
     return np.maximum(a, b) + np.maximum(k - np.abs(a - b), 0) ** 2 / (4 * k)
 
 
+FILL_STEP = 0.00025  # fine enough that the rounded corner has no steps for the lacquer to mirror
+
+
 def fill_corner(x, r=0.045):
-    """Rounds the hollow corners of a side x(y), given on even steps of 1 mm, with a ball of radius r. Bulges stay as they are."""
-    n = int(r * 1000)
+    """Rounds the hollow corners of a side x(y), given on even steps of FILL_STEP, with a ball of radius r. Bulges stay as they are."""
+    n = round(r / FILL_STEP)
     wide = np.concatenate([np.full(n, -9.0), x, np.full(n, -9.0)])
-    ball = [math.sqrt(max(0.0, r * r - (i / 1000) ** 2)) for i in range(-n, n + 1)]
+    ball = [math.sqrt(max(0.0, r * r - (i * FILL_STEP) ** 2)) for i in range(-n, n + 1)]
     over = np.max([wide[n + i:len(wide) - n + i] + ball[i + n] for i in range(-n, n + 1)], axis=0)
     wide = np.concatenate([np.full(n, 9.0), over, np.full(n, 9.0)])
     return np.maximum(x, np.min([wide[n + i:len(wide) - n + i] - ball[i + n] for i in range(-n, n + 1)], axis=0))
@@ -647,18 +653,21 @@ def even_half(x, y, count):
     step = np.hypot(np.diff(x), np.diff(y))
     keep = np.concatenate([[True], step > 1e-7])
     x, y = x[keep], y[keep]
-    dx, dy = np.diff(x), np.diff(y)
-    step, way = np.hypot(dx, dy), np.unwrap(np.arctan2(dy, dx))
+    run = np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
+    # The turning is read every 2 mm: on the fine outline itself it is mostly rounding, and differs from ring to ring.
+    far = np.linspace(0, run[-1], max(48, round(run[-1] / 0.002)))
+    dx, dy = np.diff(np.interp(far, run, x)), np.diff(np.interp(far, run, y))
+    way = np.unwrap(np.arctan2(dy, dx))
     turn = np.abs(np.diff(way, prepend=way[0])) + np.abs(np.diff(way, append=way[-1]))
-    s = np.concatenate([[0], np.cumsum(step / step.sum() + 0.42 * turn / turn.sum())])
-    at = np.linspace(0, s[-1], count)
-    return np.interp(at, s, x), np.interp(at, s, y)
+    s = np.concatenate([[0], np.cumsum(1 / len(dx) + 0.42 * turn / turn.sum())])
+    at = np.interp(np.linspace(0, s[-1], count), s, far)
+    return np.interp(at, run, x), np.interp(at, run, y)
 
 
 def cover_ring(z, count):
     k = COVER(z)
     top = max(k["tb"], k["td"], k["fin"])
-    y = COVER_LOW + (top - COVER_LOW) * (1 - np.cos(np.linspace(0, math.pi, 900))) / 2
+    y = COVER_LOW + (top - COVER_LOW) * (1 - np.cos(np.linspace(0, math.pi, 3600))) / 2
     bulge = lambda t, n: np.maximum(0.0, 1 - np.clip(np.abs(t), 0, 1) ** n) ** (1 / n)
     body = k["b"] * np.where(y > k["cb"], bulge((y - k["cb"]) / (k["tb"] - k["cb"]), k["nt"]), bulge((k["cb"] - y) / (k["cb"] - COVER_LOW), 4.0))
     t = np.clip((y - k["yd"]) / (k["td"] - k["yd"]), 0, 1)
@@ -666,7 +675,7 @@ def cover_ring(z, count):
     fin = k["w"] * bulge((y - k["fin"] + 0.014) / 0.014, 2.0) * (y > k["fin"] - 0.014) + k["w"] * (y <= k["fin"] - 0.014)
     cap = bulge((y - top + 0.012) / 0.012, 2.0) * (y > top - 0.012) + (y <= top - 0.012)
     x = np.maximum(soft_max(body, duct, 0.075), fin * (y < k["fin"])) * cap
-    even = np.arange(COVER_LOW, top, 0.001)
+    even = np.arange(COVER_LOW, top, FILL_STEP)
     x = np.maximum(x, np.interp(y, even, fill_corner(np.interp(even, y, x))) * (y < top - 0.014))
     x[0] = x[-1] = 0.0
     x, y = even_half(x, y, count // 2 + 1)
@@ -700,7 +709,7 @@ def intake_behind(cover, grow, back):
 
 def build_engine_cover():
     segs = 72 if level is NEAR else level.n(56, 28, True)  # the near skin needs the corners for the hollow between body and duct
-    zs = np.concatenate([[-0.388], np.linspace(-0.405, HUB_R + 0.150, level.n(22, 11)), np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
+    zs = np.concatenate([[-0.388], np.linspace(-0.405, HUB_R + 0.150, level.n(28 if level is NEAR else 22, 11)), np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
     rings = [cover_ring(z, segs) for z in zs]
     loft("Engine_Cover", "scarlet", [intake_behind(rings[0], 0.0, 0.0), intake_behind(rings[0], 0.0025, 0.014)] + rings, front=False, back=False)
     end = np.array(cover_ring(HUB_R + 0.050, segs))
@@ -722,7 +731,7 @@ def build_engine_cover():
     wing("TCam_Bar", "tcam_accent", [(half * math.sin(a), -0.436 - 0.014 * math.sin(a) ** 2, 0.857, 0.088 - 0.020 * math.sin(a) ** 2, 0.0) for a in np.linspace(-1.42, 1.42, level.n(13, 7))], 0.40, 0.0)
     loft("TCam_Lens", "obsidian", [ring(z, 0, 0.857, r, r, r, 2.0, 2.0, segs=12) for z, r in ((-0.440, 0.0120), (-0.4335, 0.0120), (-0.4320, 0.0100))], back=False)
     if level.small_parts:
-        tube("Antenna", "carbon", [(0, 0.775, -0.600), (0, 0.850, -0.612)], [(0.0030, 0.0030), (0.0014, 0.0014)], segs=6)
+        tube("Antenna", "carbon", [(0, 0.755, -0.600), (0, 0.850, -0.612)], [(0.0030, 0.0030), (0.0014, 0.0014)], segs=6)
 
 
 # --- Front wing -------------------------------------------------------------
@@ -978,7 +987,7 @@ def build_floor():
                   lambda z, y, x0=x0: (s * (x0 + 0.16 * (z1 - z)), y, z), 0.005, inner=())
         for i, (a, b) in enumerate((((0.540, 0.055, -0.620), (0.735, -0.132, -0.520)), ((0.430, 0.050, -0.820), (0.690, -0.146, -0.700)))):
             shift = astern(0.0, -0.20)
-            tube(f"Floor_Stay_{s}_{i}", "carbon", [(s * p[0], p[1], p[2] + shift) for p in (a, b)], (0.0027, 0.0027), segs=level.n(6, 4))
+            tube(f"Floor_Stay_{s}_{i}", "carbon", [(s * p[0], p[1], p[2] + shift) for p in (a, b)], (0.0040, 0.0040), segs=level.n(6, 4))  # 8 mm rods: thinner ones break up into dots a few metres away
 
 
 def diffuser_roof(d):

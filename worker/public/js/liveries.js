@@ -206,7 +206,7 @@ export const LIVERY_ZONES = Object.freeze({
     second: { z: -0.03, y: 0.405, len: 0.325, cap: 0.032, tilt: -0.03 },
     crest: { z: 0.910, y: 0.203, len: 0.13, cap: 0.130, tilt: 0 },
     nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
-    fin: { z: -1.055, y: 0.580, len: 0.21, cap: 0.038, tilt: 0.17 },
+    fin: { z: -1.010, y: 0.506, len: 0.21, cap: 0.030, tilt: 0.56 }, // between the duct and the crest of the spine, falling with both
     // Ahead of the inboard flap tip and above the outboard dive plane.
     frontPlate: { z: HUB_F + 0.765, y: 0.052 + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
     // The fasteners at y 0.577 separate the partner from the number and safety mark.

@@ -28,6 +28,9 @@ const angles = {
   wheel: [[2.5, .18, 2.35], [.84, .0, 1.30], 20],
   floor: [[2.5, .22, 1.05], [.60, -.04, .30], 28],
   diffuser: [[.75, .20, -3.95], [.05, .0, -1.75], 22],
+  // From low beside the track, as a camera there sees the car, and the engine cover from behind the rear wheel.
+  trackside: [[-6, .6, 2.5], [0, .2, .2], 22],
+  cover: [[3.4, 1.0, -2.2], [0, .40, -.85], 22],
 };
 // Hold the camera relative to the hinge so the same 1 mm rows are sampled
 // throughout articulation. Swap only the title field, keeping the real mesh,
