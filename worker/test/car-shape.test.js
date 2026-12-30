@@ -109,6 +109,21 @@ describe("the cars of the teams", () => {
     }
   }, 60_000);
 
+  it("ends the lower planes of the front wing inside its endplates", () => {
+    const scene = body.ar01Body.scene, ray = new Raycaster();
+    scene.updateMatrixWorld(true);
+    for (const lod of ["near", "far"]) for (const side of [-1, 1]) {
+      const wall = scene.getObjectByName(lod + "_scarlet"), planes = scene.getObjectByName(lod + "_carbon");
+      ray.ray.direction.set(-side, 0, 0);
+      // From outside, just above the foot: where the tips of the two carbon planes meet the wall from within.
+      for (const [y, z] of [[-0.087, HUB_F + 1.000], [-0.086, HUB_F + 0.985], [-0.072, HUB_F + 0.870], [-0.070, HUB_F + 0.830]]) {
+        ray.ray.origin.set(side, y, z);
+        const paint = ray.intersectObject(wall, false)[0], carbon = ray.intersectObject(planes, false)[0];
+        expect(paint?.distance, [lod, side, y, z].join("/")).toBeLessThan(carbon?.distance ?? Infinity);
+      }
+    }
+  });
+
   it("keeps the carbon keel behind both painted cheeks ahead of the intakes", () => {
     const scene = body.ar01Body.scene, ray = new Raycaster();
     scene.updateMatrixWorld(true);
