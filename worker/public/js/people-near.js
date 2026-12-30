@@ -1202,6 +1202,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     const body = life.body[i] = mech ? BODY.man : bodyOf({ kid, slight, girth, design, flags, grey, gown: slight && flags & F.SHORTS && !apron && same(pants, i * 3, shirt, i * 3) });
     lifeLip(body, seed, a);
     R[o + 10] = design + 16 * body; R[o + 11] = body === BODY.heavy ? Math.min(girth - 0.24, 0.02) : body === BODY.elder ? girth - 0.05 : girth;
+    a.skinBody = body; a.skinGirth = R[o + 11];
     R[o + 12] = -(i + 1); R[o + 13] = life.face[i]; R[o + 14] = pair[0]; R[o + 15] = pair[1];
   }
 
