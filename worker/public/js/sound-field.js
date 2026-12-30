@@ -67,7 +67,7 @@ export class Field {
     this.shock = this.charge = this.locked = this.wash = 0;
     this.restoreCrash(t);
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
-    this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = null;
+    this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = this.beforeCut = null;
     this.held = this.cutFlow = 0;
   }
   start(name,t,rate,pan,dest,loop,offset) {
@@ -167,9 +167,13 @@ export class Field {
     const gear = a.prevGear;
     // Measure how far the shafts had to synchronize. The pressure
     // recovery on a short ratio step is quicker than on a large one.
-    if (a._cutting && !this.cutFlow) this.beforeCut = this.lastRPM;
+    if (a._cutting) this.beforeCut ??= this.lastRPM;
     const drop = this.beforeCut > rpm ? unit(((this.beforeCut-rpm)/this.beforeCut-.11)/.15) : 1;
     const retained = rate <= 1.5 && gear === this.prevGear+1 ? this.cutFlow : 0;
+    // The driver's chest still feels the turning assembly while the
+    // combustion pressure falls. Keep its lower order continuous.
+    const coupled = cabin && a._cutting && a._prevSpeed > 3 ? load : 0;
+    if (!a._cutting) this.beforeCut = null;
     this.cutFlow = cabin && a._cutting ? unit((gear-1)/3)*load : 0;
     const pressure = awake * balance * (1-.86*impact) * (a._cutting ? .27+.69*this.cutFlow :
       .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
@@ -217,7 +221,7 @@ export class Field {
     const chest = level*(.55+.45*load)*(1-.51*impact), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
     this.lastRPM = rpm;
     const push = unit(rise / (9000 * Math.max(dt,.001)));
-    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.28*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .65+.09*loaded+.08*level : 1.46),
+    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .49+.13*loaded+.12*level : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
     // The neutral V6 has a broad pair near 76 and 152 Hz. Follow
@@ -230,7 +234,11 @@ export class Field {
       const still = unit((3100-rpm/rate)/1540);
       this.loop("rest","rest",t,idle*still*(4.48-2.79*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
     }
-    this.loop("power","power",t,idle+flow*(tv ? 1.29+1.34*away : cabin ? 1.48-.34*loaded : 1.14)*(1-.47*level)*(1-.71*shift),
+    const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
+    // A closed spark does not stop the crank. The lower firing order
+    // also comes through the crankcase while the pipe goes quiet.
+    const carried = rotating*(a._cutting ? .37*(1-this.cutFlow) : .44*gap*(1-held));
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 2.14-.38*loaded : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -241,7 +249,7 @@ export class Field {
       const left = travel ? Math.abs(travel[0])+Math.abs(travel[2]) : 0;
       const right = travel ? Math.abs(travel[1])+Math.abs(travel[3]) : 0;
       const movement = unit((left+right-.07)*3)*unit(a._prevSpeed/12);
-      const caseLevel = awake*balance*(.18+.21*this.charge+.18*push+.23*pumping+.69*movement)*
+      const caseLevel = awake*balance*(.13+.16*this.charge+.13*push+.15*pumping+.5*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
       this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.exhaust,movement>.23 ? .021 : .095);
@@ -253,9 +261,9 @@ export class Field {
     // The structure continues to vibrate after the initial load dip.
     // Follow its short rebound independently of the exhaust and gears.
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
-    const caseFlow = (pressure + awake*balance*(.22*impact*unit(this.wash) +
+    const caseFlow = (pressure + awake*balance*(.38*coupled*(1-this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.76-.43*this.charge-.49*slow+.04*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.91*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);

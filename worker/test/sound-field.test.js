@@ -621,3 +621,27 @@ it("lets suspension travel excite the loaded side without altering case pitch",(
   f.motor(1.3,.9,1,true,false,1);
   expect(v.level.value).toBeCloseTo(steady);
 });
+
+it("carries rotation through the first loaded cut and discards its history on a seek",()=>{
+  const {a,f}=rig();
+  a.channels.gears={};
+  f.buffers.contact={};
+  a._prevSpeed=27;
+  a.prevGear=1;
+  a.revTarget=6950;
+  f.motor(1,1,1,true,false,1);
+  const body=f.loops.get("block"), power=f.loops.get("power");
+  const level=body.level.value, pipe=power.level.value;
+  a._cutting=true;
+  a.revTarget=6600;
+  f.motor(1.015,1,1,true,false,1);
+  a.revTarget=5522;
+  f.motor(1.065,1,1,true,false,1);
+  expect(f.beforeCut).toBe(6950);
+  expect(body.level.value).toBeGreaterThan(.55*level);
+  expect(power.level.value).toBeLessThan(.8*pipe);
+  expect(power.level.value).toBeGreaterThan(.36*pipe);
+  f.clear(1.07);
+  expect(f.beforeCut).toBeNull();
+  expect(f.loops.size).toBe(0);
+});
