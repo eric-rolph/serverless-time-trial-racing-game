@@ -43,6 +43,11 @@ sim_control(which: u32) -> i32            // ABI 1.11: where live control 1..7 s
 sim_brake_front() -> f32                  // additive: N·m each front brake gives at full pressure in the
                                           // last tick on a track with the car bit (§8), else 0;
                                           // output-only, not hashed, for the client's pedal reference
+sim_tire_layer(wheel: u32, layer: u32) -> f32 // ABI 1.13: a temperature of one tyre (deg C) on a track with
+                                          // the tyre bit (§8), else 0: layer 0 inner, 1 middle, 2 outer zone
+                                          // of the tread, 3 tread bulk, 4 carcass, 5 gas and rim; output-only
+sim_tire_pressure(wheel: u32) -> f32      // ABI 1.13: inflation pressure now (bar, gauge), 0 without the
+                                          // tyre bit; output-only
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)
@@ -311,7 +316,8 @@ stock. Apply the recorded setup after reset or grid placement, before tick one.
 
 A v3 log occupies 44 + 8N bytes. Its setup is twelve bytes: the three of v2
 (i8 wing, i8 front brake offset, i8 final drive), i8 front and i8 rear tyre
-pressure (must be 0 until the kernel has pressures), then the starting
+pressure (-6..6 steps of 0.05 bar from 1.50 bar front and 1.40 bar rear, set
+at 70 °C; must be 0 on a track without feature bit 3), then the starting
 positions of the live controls of §2 in their order from 2 to 7 (i8 brake
 migration, differential entry, middle and exit, recovery, deployment mode,
 each within its range), and one reserved u8 equal to zero. The brake balance
@@ -633,7 +639,7 @@ lane is exempt as before.
 | 0 | live controls (§2) | yes |
 | 1 | surface map, materials, track limit from the file (needs format 2) | yes |
 | 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
-| 3 | tyre pressure, tread zones and layers | no |
+| 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, compounds (docs/DRIVING-NEXT.md §8). Its temperatures and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
 | 4 | kerb kinds, relief by material | no |
 | 5 | road state: rubber, loose, fine | no |
 | 6 | wear by zone, graining, blistering | no |

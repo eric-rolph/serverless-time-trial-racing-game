@@ -13,7 +13,9 @@
 // tyre bit, for comparison.
 //
 // Per lap: the time; at the line the three zones, bulk, carcass and gas of a front and a rear tyre and their
-// pressures; over the lap the hottest zone, the least thermal grip, and the mean thermal grip.
+// pressures; over the lap the hottest zone, the least thermal grip, the mean thermal grip, and the mean of thermal
+// grip times the pressure term and the compound's grip: what heat, pressure and compound together make of the
+// medium tyre's friction at nominal pressure inside its window.
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -32,6 +34,8 @@ const { buildWorldColliders } = await import("../worker/public/js/world-collider
 const { STOCK3 } = await import("../worker/public/js/car-setup.js");
 
 const COMPOUNDS = ["soft", "medium", "hard"];
+/** Grip of each compound against the medium (physics/src/compounds.inc). */
+const GRIP = [1.014, 1.000, 0.984];
 
 /** Laps of the guide without a stop. Returns one record per lap. */
 export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, front = 0, rear = 0, lateral = 10.4, old = false }) {
@@ -42,7 +46,10 @@ export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, fron
   const sim = await Sim.instantiate(module), step = sim.step, load = sim.loadTrack, e = sim.e;
   const setup = { ...STOCK3, pressureFront: front, pressureRear: rear };
   const out = [];
-  const fresh = () => ({ ticks: 0, hot: 0, least: 1, grip: 0, top: 0 });
+  const fresh = () => ({ ticks: 0, hot: 0, least: 1, grip: 0, both: 0, top: 0 });
+  // The pressure term of the grip (physics/src/tyre2.c): stiffness 0.78 + 0.22 p/p0, grip to the power -0.30,
+  // and the loss of an under-inflated tyre below 97 % of nominal.
+  const term = (bar, nominal) => { const d = 0.22 * (bar / nominal - 1), under = Math.max(0, 0.97 - bar / nominal); return (1 - 0.30 * d + 0.195 * d * d) * (1 - 3 * under * under); };
   let lap = fresh(), loaded = false, done = false;
   sim.loadTrack = (...a) => { if (loaded) return; loaded = true; load.apply(sim, a); sim.setCompound(compound); };
   const set = sim.setSetup;
@@ -56,11 +63,12 @@ export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, fron
       const g = e.sim_tire_grip(w);
       lap.least = Math.min(lap.least, g);
       lap.grip += g / 4;
+      lap.both += g * (old ? 1 : GRIP[compound] * term(e.sim_tire_pressure(w), w < 2 ? 1.5 : 1.4)) / 4;
       if (!old) for (let z = 0; z < 3; z++) lap.hot = Math.max(lap.hot, e.sim_tire_layer(w, z));
       else lap.hot = Math.max(lap.hot, e.sim_tire_temp(w));
     }
     if (status & STATUS.LAP_COMPLETE) {
-      out.push({ ...lap, seconds: lap.ticks / TICK_RATE, grip: lap.grip / lap.ticks,
+      out.push({ ...lap, seconds: lap.ticks / TICK_RATE, grip: lap.grip / lap.ticks, both: lap.both / lap.ticks,
         frontLayers: old ? [e.sim_tire_temp(1), e.sim_tire_core(1)] : layers(1), rearLayers: old ? [e.sim_tire_temp(3), e.sim_tire_core(3)] : layers(3),
         frontBar: e.sim_tire_pressure?.(1) ?? 0, rearBar: e.sim_tire_pressure?.(3) ?? 0, store: e.sim_energy() });
       lap = fresh();
@@ -83,7 +91,7 @@ export function show(name, { out, why, last, at }, quiet = false) {
   console.log(name);
   if (!quiet) out.forEach((l, i) => console.log(
     `  lap ${String(i + 1).padStart(2)}: ${l.seconds.toFixed(2)} s  front ${fix(l.frontLayers)} C ${l.frontBar.toFixed(3)} bar  rear ${fix(l.rearLayers)} C ${l.rearBar.toFixed(3)} bar  ` +
-    `hottest zone ${l.hot.toFixed(0)} C, thermal grip least ${l.least.toFixed(3)} mean ${l.grip.toFixed(4)}, top ${l.top.toFixed(0)} km/h`));
+    `hottest zone ${l.hot.toFixed(0)} C, thermal grip least ${l.least.toFixed(3)} mean ${l.grip.toFixed(4)}, with pressure and compound ${l.both.toFixed(4)}, top ${l.top.toFixed(0)} km/h`));
   if (why) console.log(`  stopped in lap ${out.length + 1} after ${(last.ticks / TICK_RATE).toFixed(1)} s at ${(100 * at).toFixed(0)} % of the lap: ${why}`);
 }
 

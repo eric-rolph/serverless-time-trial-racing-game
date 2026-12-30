@@ -205,6 +205,10 @@ export class Sim {
   features() { return this.e.sim_features?.() ?? 0; }
   /** Torque of each front brake at full pressure in the last tick (N·m) on a circuit with the car bit, else 0. */
   brakeFront() { return this.e.sim_brake_front?.() ?? 0; }
+  /** Tyre of track version 3 (feature bit 3), 0 without it. Layer 0 inner, 1 middle, 2 outer zone of the tread,
+   *  3 tread bulk, 4 carcass, 5 gas and rim, in deg C; pressure in bar (gauge). Outputs only. */
+  tireLayer(wheel, layer) { return this.e.sim_tire_layer?.(wheel, layer) ?? 0; }
+  tirePressure(wheel) { return this.e.sim_tire_pressure?.(wheel) ?? 0; }
   /** Where a live control stands now (CONTROL in car-setup.js), in steps from stock. */
   control(which) { return this.e.sim_control?.(which) ?? 0; }
 

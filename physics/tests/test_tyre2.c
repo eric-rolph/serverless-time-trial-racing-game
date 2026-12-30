@@ -180,7 +180,7 @@ static void pressure( void )
 	printf( "   1.50 bar at 70 deg C is %.3f bar at 100\n", v->t2[1].pressure );
 	CHECK( fabsf( v->t2[1].pressure - 1.72f ) <= 0.01f, "gas law: %.3f bar", v->t2[1].pressure );
 	all_at( v, 85.0f );
-	static const float kBar[5] = { 1.10f, 1.30f, 1.50f, 1.70f, 1.90f };
+	static const float kBar[5] = { 1.30f, 1.50f, 1.70f, 1.90f, 2.10f };
 	float grip[5], stiff[5], spring[5], len[5];
 	for ( int k = 0; k < 5; ++k )
 	{
@@ -195,11 +195,24 @@ static void pressure( void )
 		{
 			float dk = spring[k] / spring[k - 1] - 1.0f, dg = 1.0f - grip[k] / grip[k - 1], dc = 1.0f - stiff[k] / stiff[k - 1], dl = 1.0f - len[k] / len[k - 1];
 			CHECK( dk >= 0.023f && dk <= 0.035f, "stiffness +%.2f %% per 0.2 bar (2.3 to 3.5)", 100.0f * dk );
-			CHECK( dg >= 0.006f && dg <= 0.012f, "grip -%.2f %% per 0.2 bar (0.6 to 1.2)", 100.0f * dg );
+			if ( k > 1 ) // from nominal up; below it the under-inflated tyre has its own check
+			{
+				CHECK( dg >= 0.006f && dg <= 0.012f, "grip -%.2f %% per 0.2 bar (0.6 to 1.2)", 100.0f * dg );
+			}
 			CHECK( dc >= 0.015f && dc <= 0.030f, "cornering stiffness -%.2f %% per 0.2 bar (1.5 to 3)", 100.0f * dc );
 			CHECK( dl >= 0.010f && dl <= 0.020f, "patch -%.2f %% per 0.2 bar (1 to 2)", 100.0f * dl );
 		}
 	}
+	// The most grip is a little below nominal, not at the end of the range.
+	float best = 0.0f, best_bar = 0.0f, at_low = 0.0f, at_nominal = grip[1];
+	for ( float bar = 1.10f; bar <= 1.9001f; bar += 0.01f )
+	{
+		float g = peak( patch_at( v, 1, bar, 0.0f, 3500.0f ), 3500.0f, 0.0f, NULL );
+		if ( g > best ) { best = g; best_bar = bar; }
+		if ( at_low == 0.0f ) at_low = g;
+	}
+	printf( "   most grip at %.2f bar: %.2f %% above nominal; at 1.10 bar %.2f %% below nominal\n", best_bar, 100.0f * ( best / at_nominal - 1.0f ), 100.0f * ( 1.0f - at_low / at_nominal ) );
+	CHECK( best_bar >= 1.38f && best_bar <= 1.50f && at_low < 0.98f * at_nominal, "most grip at %.2f bar", best_bar );
 	const Tyre2Patch* lo = patch_at( v, 1, 1.30f, 100.0f, 3500.0f );
 	float flex_lo = lo->flex, roll_lo = lo->rolling;
 	const Tyre2Patch* p = patch_at( v, 1, 1.50f, 100.0f, 3500.0f );
@@ -342,7 +355,7 @@ static void compounds( void )
 		}
 		printf( "   %s: peak %.0f N at 92 C; thermal grip at 70, 88, 108 C: %.3f %.3f %.3f; flexing heat %.2f\n", c == 0 ? "soft  " : c == 1 ? "medium" : "hard  ", grip[c], win[c][0], win[c][1], win[c][2], p->flex );
 	}
-	CHECK( fabsf( grip[0] / grip[1] - 1.020f ) < 0.004f && fabsf( grip[2] / grip[1] - 0.982f ) < 0.004f, "soft %.4f, hard %.4f of the medium", grip[0] / grip[1], grip[2] / grip[1] );
+	CHECK( fabsf( grip[0] / grip[1] - 1.014f ) < 0.004f && fabsf( grip[2] / grip[1] - 0.984f ) < 0.004f, "soft %.4f, hard %.4f of the medium", grip[0] / grip[1], grip[2] / grip[1] );
 	CHECK( win[0][0] > win[1][0] && win[1][0] > win[2][0], "cold: the soft works first" );
 	CHECK( win[2][2] > win[1][2] && win[1][2] > win[0][2], "hot: the hard lasts longest" );
 	CHECK( win[1][1] == 1.0f && win[0][1] == 1.0f, "inside the window" );

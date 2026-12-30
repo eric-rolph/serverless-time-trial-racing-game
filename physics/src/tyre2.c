@@ -54,6 +54,10 @@
 #define T2_FZ0 3500.0f
 // Rolling loss 0.0135 of the load at 100 km/h, +10 % per 100 km/h [E].
 #define T2_ROLLING 0.0135f
+// Under-inflation: from this share of the nominal pressure down the grip
+// falls with the square of the shortfall [E].
+#define T2_UNDER_FROM 0.97f
+#define T2_UNDER 3.0f
 // Flexing heat per pressure: 10 % for 0.2 bar [E].
 #define T2_FLEX_PRESSURE 0.75f
 
@@ -224,6 +228,15 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	// 0.2 bar], cornering stiffness (k/k0)^-0.8 [lab: -6 to -12 % from 145 to
 	// 230 kPa], patch length (k/k0)^-0.5.
 	p->p_term = 1.0f - 0.30f * d + 0.195f * d * d;
+	// Below the lowest pressure the lab tried (145 kPa on a tyre like the
+	// front one) the tread no longer lies flat: the middle of the patch
+	// carries less and the gain turns into a loss [E]. Without this the
+	// lowest pressure of the setup was the quickest in every run.
+	float under = T2_UNDER_FROM - ratio;
+	if ( under > 0.0f )
+	{
+		p->p_term *= 1.0f - T2_UNDER * under * under;
+	}
 	p->mu = T2_LEVEL * c->grip * p->p_term;
 	p->cp = T2_LEVEL * c->stiff * ( 1.0f - 0.80f * d + 0.72f * d * d );
 	p->patch = 1.0f / sqrtf( xp );

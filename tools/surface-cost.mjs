@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // What a step costs on a circuit with a surface map (docs/DRIVING-NEXT.md §13, package 1).
 //
-//   node tools/surface-cost.mjs [--wasm physics/out/sim.wasm] [--against <older kernel>] [--circuit rot-916939] [--repeat 9] [--car2]
+//   node tools/surface-cost.mjs [--wasm physics/out/sim.wasm] [--against <older kernel>] [--circuit rot-916939] [--repeat 9] [--car2] [--tyre2]
 //
 // A version 3 circuit cannot be driven by an older kernel, and the stored laps of tools/golden-laps.mjs leave the
 // road when the road under them changes. So this tool drives its own laps on the stored version 3 twin of a circuit
@@ -30,8 +30,8 @@ const { parseTrack } = await import("../worker/public/js/track.js");
 const { buildWorldColliders, packWorldColliders } = await import("../worker/public/js/world-colliders.js");
 
 const module = new WebAssembly.Module(readFileSync(wasmA));
-const car2 = args.includes("--car2");
-const v3 = storedTwin(circuit, FEATURE_SURFACE | (car2 ? FEATURE_CONTROLS | FEATURE_CAR2 : 0));
+const tyre2 = args.includes("--tyre2"), car2 = tyre2 || args.includes("--car2");
+const v3 = storedTwin(circuit, FEATURE_SURFACE | (car2 ? FEATURE_CONTROLS | FEATURE_CAR2 : 0) | (tyre2 ? 8 : 0));
 const track = { ...parseTrack(v3.buffer.slice(v3.byteOffset, v3.byteOffset + v3.byteLength)), bytes: v3 };
 const colliders = buildWorldColliders(track), packed = packWorldColliders(colliders);
 
@@ -77,7 +77,7 @@ const laps = [
   ["wet", true, await guide(track, { wet: true })],
   ["kerbs", false, await guide(wide, {})],
 ];
-console.log(`${circuit}${car2 ? ", with the car of package 2" : ""}, best of ${repeat}, microseconds per step`);
+console.log(`${circuit}${tyre2 ? ", with the car of package 2 and the tyre of package 3" : car2 ? ", with the car of package 2" : ""}, best of ${repeat}, microseconds per step`);
 console.log(`lap     this kernel, version 3 with its map | this kernel, version 2 | ${wasmB ? "older kernel, version 2 | map against older" : ""}`);
 for (const [name, wet, lap] of laps) {
   const r = { wet }, stored = JSON.parse(readFileSync(join(DIR, `${circuit}-${name}.json`), "utf8"));
