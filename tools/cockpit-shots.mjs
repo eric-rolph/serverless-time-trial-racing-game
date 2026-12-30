@@ -2,10 +2,11 @@
 // Repeatable pictures of the steering wheel and the driver's hands in the running game.
 //   node tools/cockpit-shots.mjs <new folder> [--only eye|rain|wheel|hands|gloves|motion|time] [--track track.bin]
 //     [--size 1600x900] [--picture low|medium|high] [--game <checkout>] [--at .33]
-// cost (only when asked for): what the wheel and hands alone add to a frame, drawn in turns with and without them.
+// cost (only when asked for): what the wheel and hands alone add to a frame, drawn in turns with and without them,
+// and what building the gloves takes.
 // eye: what the driver sees by day, under cloud and at night (rain: the same on a wet circuit).
 // wheel: five close views (front, 45 degrees from each side, top, back). hands: 0, 90 and 180 degrees of lock,
-// a paddle pull and a button press. gloves: six close views of the hands. motion: 3 s of a corner as single frames.
+// a paddle pull, a button press and an open hand changing grips. gloves: six close views of the hands. motion: 3 s of a corner as single frames.
 // time: milliseconds per picture from the driver's seat. --game photographs another checkout with this tool.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -54,6 +55,8 @@ const HAND_VIEWS = {
   "hands-180": [[0, .17, -.40], [0, -.01, 0], 40, [0, 1, 0], null, { rimAngle: Math.PI }],
   "hands-paddle": [[-.30, .10, .16], [-.11, 0, .02], 30, [0, 1, 0], "car", { rimAngle: 0, pull: 1 }],
   "hands-button": [[.02, .12, -.30], [.08, .01, 0], 30, [0, 1, 0], null, { rimAngle: 0, otsActive: true, drs: true, wingPosition: 1 }],
+  // The left hand in the air between two grips, open
+  "hands-open": [[0, .17, -.40], [0, -.01, 0], 40, [0, 1, 0], null, { rimAngle: 115 * Math.PI / 180 }],
 };
 const GLOVE_VIEWS = {
   "glove-left-back": [[.30, .14, -.22], [.14, -.02, 0], 24, [0, 1, 0], null, { rimAngle: 0 }],
@@ -248,6 +251,17 @@ try {
       });
       console.log("cost", JSON.stringify(cost));
       report.push({ name: "cost", ...cost });
+      // What the gloves take at the start: painting and weaving their cloth, then building both hands
+      const build = await page.evaluate(async () => {
+        const T = await import("./vendor/three.module.js"), G = await import("./js/cockpit-glove.js").catch(() => null);
+        if (!G) return null;
+        const mat = new T.MeshStandardMaterial(), start = performance.now();
+        G.dressGloveMaterial(mat, {});
+        const cloth = performance.now() - start;
+        const hands = [1, -1].map(side => G.buildGlove({ side, material: mat }));
+        return { clothMs: cloth, handsMs: performance.now() - start - cloth, triangles: hands[0].triangles() + hands[1].triangles() };
+      });
+      if (build) { console.log("gloves", JSON.stringify(build)); report.push({ name: "gloves", ...build }); }
     }
     await page.close();
   }
