@@ -1513,7 +1513,8 @@ diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( apexRubDark, 
 // Pronounced dual-track braking-zone vulcanized rubber streaks & subtle twin +/-0.72m threshold lockup smears
 float striation = 0.5 + 0.5 * sin( 96.0 * apexLine + apexMed.r * 2.0 + apexMacro.g * 4.0 )
   * ( 1.0 - smoothstep( 0.008, 0.035, fwidth( apexLine ) ) );
-float dark = ( 0.72 + apexBrake * 0.54 ) * ( 0.48 + thread * 0.52 + striation * 0.18 );
+// Water lies over the fine threads of the rubber: only the broad marks show through it
+float dark = ( 0.72 + apexBrake * 0.54 ) * mix( 0.48 + thread * 0.52 + striation * 0.18, 0.62, 0.85 * apexEffWet ) * ( 1.0 - 0.35 * apexEffWet );
 float brakeShift = 0.40 * drift + 0.32 * ( apexMacro.b - 0.5 );
 float brakingTrack = 1.0 - smoothstep( 0.05, 0.25, abs( abs( apexLine + brakeShift ) - 0.80 ) );
 float brakingInner = 1.0 - smoothstep( 0.04, 0.18, abs( abs( apexLine + brakeShift * 0.65 ) - 0.64 ) );
@@ -1541,7 +1542,7 @@ diffuseColor.rgb *= ( 1.0 - apexAlbedoWear )
 float apexOuterMarbleEdge = smoothstep( 0.48, 0.92, apexLatEdge );
 float apexMarbleDark = clamp( apexGranuleMarbles * ( 0.58 + 0.48 * apexOuterMarbleEdge ) + apexMarblePellet * apexMarbles * 0.42, 0.0, 1.0 );
 diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.018, 0.019, 0.022 ), apexMarbleDark * 0.40 * ( 1.0 - apexEffWet * 0.42 ) );
-float apexDust = apexMarbles * ( 0.07 + 0.10 * apexFine.g ) * ( 1.0 - apexEffWet * 0.72 );
+float apexDust = apexMarbles * ( 0.07 + 0.10 * apexFine.g ) * ( 1.0 - apexEffWet * 0.92 );
 vec3 apexDustCol = mix( vec3( 0.21, 0.22, 0.23 ), vec3( 0.30, 0.235, 0.165 ), uMoabDesert );
 diffuseColor.rgb = mix( diffuseColor.rgb, apexDustCol, apexDust );
 
@@ -1551,13 +1552,15 @@ if ( uMoabDesert > 0.01 ) {
   vec4 wisp = texture2D( uPuddleMap, vec2( apexArcS * 0.031 + apexRoadLat * 0.05, apexRoadLat * 0.21 - apexArcS * 0.006 ) );
   float edgeCreep = smoothstep( 0.52, 1.0, apexLatEdge );
   float sandStreaks = smoothstep( 0.54, 0.80, wisp.g * 0.50 + fibers.r * 0.18 + apexMed.b * 0.14 + 0.30 * edgeCreep );
-  apexSandDust = sandStreaks * ( 0.22 + 0.60 * edgeCreep ) * ( 1.0 - 0.85 * apexRubber ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.65 );
+  apexSandDust = sandStreaks * ( 0.22 + 0.60 * edgeCreep ) * ( 1.0 - 0.85 * apexRubber ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.92 );
   diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( 0.32, 0.245, 0.165 ), vec3( 0.42, 0.33, 0.23 ), apexFine.g ), apexSandDust );
 }
 
 // Traffic can streak the surface film. It cannot drain a basin or restore
 // grip to the polished groove (road_wet_grip subtracts 0.10 * wet * groove).
 float apexPuddle = roadWaterDepth( apexWp, apexLatEdge );
+// Its shore follows the hollows of the stone: ragged, with a damp rim, never one smooth line
+if ( apexPuddle > 0.0 ) apexPuddle = clamp( apexPuddle + ( apexMed.a * 0.5 + apexFine.g * 0.35 + apexMacro.b * 0.35 - 0.60 ) * 2.6 * apexPuddle * ( 1.15 - apexPuddle ), 0.0, 1.0 );
 float apexWetRim = smoothstep( 0.0, 0.22, apexPuddle ) * ( 1.0 - apexPuddle );
 float apexCapillaryRim = apexWetRim * apexWetRim;
 float apexSpatialDry = apexEvoDry * smoothstep( 0.18, 0.34, uRoadRain )
@@ -1699,9 +1702,9 @@ vec3 apexMesoViewTilt = vec3( 0.0 );
     normal = normalize( normal + tbn[ 0 ] * ( ( apexFacetTap.r - 0.5 ) * 0.14 * mRelief ) + tbn[ 1 ] * ( ( apexFacetTap.g - 0.5 ) * 0.14 * mRelief ) );
   }
 
-  if ( apexPuddle > 0.01 || apexWakeTurb > 0.01 ) {
+  if ( apexPuddle > 0.01 || apexWakeTurb > 0.01 || ( apexEffWet * uRoadRain > 0.05 && apexViewDist < 58.0 ) ) {
     float apexRipFade = 1.0 - smoothstep( 7.0, 58.0, apexViewDist );
-    apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime, apexWorldPx ) * apexPuddle * apexRipFade;
+    apexRippleSlope = apexRainRipples( vWorldPos.xz, uTime, apexWorldPx ) * max( apexPuddle, 0.30 * apexEffWet * uRoadRain ) * apexRipFade;
     if ( apexWakeTurb > 0.01 ) {
       // Turbulent chevron V-wake water-displacement ripples trailing the car
       float wakeWave = sin( dot( apexWp, uCarWakeFwd.xz ) * 9.5 + uTime * 22.0 + apexFine.b * 4.0 );
@@ -1834,43 +1837,58 @@ if (apexEffWet > .01) {
   float waterFresnel = apexWaterFresnel;
   // Standing water: dark underfoot, a mirror further out. The film on the stones shines less and smears what it shows.
   float wetFilm = apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)) * (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
-  float reflWeight = clamp(wetFilm * mix(0.05 + (0.46 + 0.10 * apexGroove) * waterFresnel, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
+  // One calm sheet: thicker in some long wide places than in others, pressed out where the tyres run
+  float filmThick = smoothstep(0.30, 0.70, texture2D(uPuddleMap, vec2(station * 0.0052, apexRoadLat * 0.034)).g * 0.7 + apexMacro.r * 0.3);
+  float film = mix(0.76, 1.08, filmThick) * (1.0 - 0.26 * (1.0 - smoothstep(0.10, 0.60, apexTire)));
+  float reflWeight = clamp(wetFilm * mix((0.06 + 0.88 * waterFresnel) * film, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
   float planarCov = 0.0;
   vec3 planarCol = vec3(0.0);
+  vec3 around = vec3(0.0); // what a long lens sees about there, for road that lies beside the mirror
+  float useAround = 0.0;
   if (uMirrorStrength > 0.01) {
     vec4 clip = uMirrorVP * vec4(vWorldPos, 1.0);
     vec2 uvR = 0.5 + 0.5 * clip.xy / max(0.001, clip.w);
+    // How far away something looks depends on the lens: a television camera sees 300 m as others see 40
+    float zoom = 0.5 * length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1]));
     // The mirror shows what the camera shows: only what a turn has brought in since its last picture lies outside
+    // or, for a long lens, road that lies a little higher or lower than the mirror: there its edge has to do
     vec2 beyond = abs(uvR - 0.5) - 0.5;
-    float valid = (1.0 - smoothstep(0.0, 0.10, max(beyond.x, beyond.y))) * step(0.01, clip.w);
-    float farFade = 1.0 - smoothstep(68.0, 195.0, apexViewDist);
+    float past = max(0.0, max(beyond.x, beyond.y));
+    float valid = (1.0 - smoothstep(0.0, mix(0.10, 2.5, smoothstep(1.2, 3.0, zoom)), past)) * step(0.01, clip.w);
+    float lookDist = apexViewDist * min(1.0, 0.9 / zoom);
+    float farFade = 1.0 - smoothstep(68.0, 195.0, lookDist);
     // Feather planar reflection smoothly over crests & camber dips before perspective warp occurs
     float planeDist = abs(dot(vWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w);
     float planeHeightFade = 1.0 - smoothstep(0.40, 6.2, planeDist);
     float planeNormAlign = smoothstep(0.84, 0.985, abs(dot(normalize(vWorldNormal), uMirrorPlane.xyz)));
-    float planeFade = planeHeightFade * planeHeightFade * planeNormAlign;
-    planarCov = clamp(uMirrorStrength * valid * farFade * planeFade * (1.0 - clamp(apexWakeClear * 0.68 + apexWakeTire * 0.26, 0.0, 0.92)), 0.0, 1.0);
+    float planeFade = planeHeightFade * mix(planeHeightFade, 1.0, smoothstep(1.2, 3.0, zoom)) * planeNormAlign;
+    planarCov = clamp(uMirrorStrength * valid * farFade * planeFade, 0.0, 1.0);
     planarCov *= (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
+    useAround = 0.75 * smoothstep(1.2, 2.0, zoom) * step(0.01, clip.w) * uMirrorStrength;
+    if (useAround > 0.0) around = textureLod(uRoadMirror, clamp(uvR, vec2(0.06), vec2(0.94)), 5.0).rgb;
     if (planarCov > 0.004) {
       vec2 distort = (normal.xy - nonPerturbedNormal.xy) * (0.045 * (1.0 - apexPuddle * 0.72))
         + (apexMed.rg - 0.5) * vec2(0.005, 0.009) * (1.0 - apexPuddle * 0.78) + 0.030 * apexRippleSlope;
       vec2 tap = clamp(uvR + distort, vec2(0.002), vec2(0.998));
       // Smooth hardware-mipmapped trilinear lookup: eliminates damp-road Poisson fizzle & speeds wet shading ~60%
-      float reflLod = clamp((1.0 - apexPuddle) * 2.65 + apexWakeTurb * 1.45 + smoothstep(22.0, 120.0, apexViewDist) * 0.85, 0.15, 4.2);
+      float reflLod = clamp((1.0 - apexPuddle) * mix(1.6, 0.6, filmThick) + apexWakeTurb * 1.45 + smoothstep(22.0, 120.0, lookDist) * 0.85 + 14.0 * past, 0.9, 5.0); // finer than this the mirror picture has steps
       planarCol = textureLod(uRoadMirror, tap, reflLod).rgb;
-      // Rough wet stone draws every light out into a long upright streak: the same few degrees up and down in every
-      // lens, folded back at the horizon, below which there is nothing to reflect
+      // Rough wet stone draws everything out into a long upright streak, folded back at the horizon, below which there is
+      // nothing to reflect. Seen flat along the road only the tops of the film show, and those lie nearly level.
       if (apexPuddle < 0.98) {
-        float zoom = 0.5 * length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1]));
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
-        float reach = zoom * (0.052 + 0.02 * (apexFine.b - 0.5));
-        float smearLod = clamp(log2(reach * 175.0), 1.0, 5.0);
-        vec3 smear = planarCol * 0.20;
-        for (int i = 1; i <= 3; i++) {
-          float up = horizon - abs(horizon - reach * float(i)), down = -reach * float(i);
-          float w = i == 1 ? 0.19 : i == 2 ? 0.13 : 0.08;
-          smear += (textureLod(uRoadMirror, clamp(tap + vec2(0.0, up), vec2(0.002), vec2(0.998)), smearLod).rgb
-            + textureLod(uRoadMirror, clamp(tap + vec2(0.0, down), vec2(0.002), vec2(0.998)), smearLod).rgb) * w;
+        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)); // looked at from higher up, a car stays a car in it
+        float smearLod = clamp(log2(reach * 230.0) + 14.0 * past, 0.6, 5.0);
+        float jog = (apexFine.b - 0.5) * 0.8;
+        // and a little to both sides, so that no edge in it stays a ruled line
+        float lean = reach * (0.34 + 0.7 * (apexMed.r + apexFine.g - 1.0));
+        vec3 smear = planarCol * 0.34;
+        // It is drawn out towards the eye more than away from it: a dark tyre stands dark on the road right below itself
+        for (int i = 1; i <= 4; i++) {
+          float way = reach * (float(i) + jog), up = horizon - abs(horizon - way * 1.5), side = (i == 2 || i == 3 ? -lean : lean) * (0.6 + 0.4 * float(i));
+          float w = i == 1 ? 0.19 : i == 2 ? 0.13 : i == 3 ? 0.085 : 0.05;
+          smear += textureLod(uRoadMirror, clamp(tap + vec2(side, up), vec2(0.002), vec2(0.998)), smearLod).rgb * w
+            + textureLod(uRoadMirror, clamp(tap - vec2(side, way * 0.6), vec2(0.002), vec2(0.998)), smearLod).rgb * (w * 0.45);
         }
         smear = mix(smear, uWetSky, 0.12); // the steepest stones look at the cloud overhead
         planarCol = mix(smear, planarCol, apexPuddle);
@@ -1888,15 +1906,18 @@ if (apexEffWet > .01) {
   // with matched skyFallback exposure to eliminate crest transition seams.
   vec3 skyEnvSpec = rawSkySpec / (vec3(1.0) + rawSkySpec * 0.18);
   vec3 skyFallback = baseDiff * (0.42 - 0.20 * apexPuddle) + min(skyEnvSpec, vec3(3.2)) * (0.84 + 0.10 * apexPuddle);
-  vec3 planarMirror = (planarCol / (vec3(1.0) + planarCol * 0.16)) * 0.88;
+  skyFallback = mix(skyFallback, around * mix(0.58, 0.78, apexPuddle), useAround);
+  vec3 planarMirror = (planarCol / (vec3(1.0) + planarCol * 0.16)) * mix(0.60, 0.82, apexPuddle);
   planarMirror = max(planarMirror, skyEnvSpec * 0.12);
-  vec3 envChoice = mix(skyFallback, min(planarMirror, vec3(3.2)), planarCov);
+  // Seen flat along the road the stones stand before each other: the film keeps a part of the light to itself
+  float hidden = mix(0.54, 1.0, max(smoothstep(0.0, 0.20, ndv), apexPuddle));
+  vec3 envChoice = mix(skyFallback, min(planarMirror, vec3(3.2)), planarCov) * hidden;
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
   vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
-  outgoingLight *= mix(1.0, 0.90, apexEffWet * (1.0 - apexPuddle));
+  outgoingLight *= mix(1.0, mix(0.70, 0.76, filmThick), apexEffWet * (1.0 - apexPuddle));
   // Where the mirror knows what stands there, the open sky must not shine through it a second time
-  outgoingLight = mix(outgoingLight, baseDiff + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
+  outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
   outgoingLight = mix(outgoingLight, wetSoftOut, apexPuddle * apexEffWet * 0.65);
   outgoingLight = mix(outgoingLight, envChoice, reflWeight) + wetLampPreserve;
@@ -1907,25 +1928,25 @@ if (uCarWakePos.y > -500.0 && abs(vWorldPos.y - uCarWakePos.y) < 3.5 && (apexEff
   vec2 rlTailXZ = uCarWakePos.xz - uCarWakeFwd.xz * 2.15;
   vec2 rlDelta = apexWp - rlTailXZ;
   float rlBehind = -dot(rlDelta, uCarWakeFwd.xz);
-  if (rlBehind > -0.20 && rlBehind < 9.5) {
+  if (dot(rlDelta, rlDelta) < 90.0) {
     vec2 rlRight = vec2(-uCarWakeFwd.z, uCarWakeFwd.x);
     float rlLat = dot(rlDelta, rlRight);
     vec3 rearRainStreak = vec3(0.0);
     if (apexEffWet > 0.01) {
-      float rlW = 0.15 + max(rlBehind, 0.0) * 0.032;
-      float rlCoreX = rlLat / max(rlW, 1e-4);
-      float rlSideW = rlW * 0.80;
-      float rlSideLX = (rlLat + 0.62) / max(rlSideW, 1e-4);
-      float rlSideRX = (rlLat - 0.62) / max(rlSideW, 1e-4);
-      float rlCore = exp(-(rlCoreX * rlCoreX));
-      float rlSideL = exp(-(rlSideLX * rlSideLX));
-      float rlSideR = exp(-(rlSideRX * rlSideRX));
-      float rlLong = smoothstep(-0.20, 0.38, rlBehind) * exp(-max(rlBehind, 0.0) * (0.62 - 0.18 * apexPuddle));
-      float rlWave = 0.5 + 0.5 * sin(rlBehind * 7.8 + apexMed.r * 6.2 + apexFine.g * 4.5 - uTime * 3.6);
+      // It lies on the line from below the lamp to whoever looks, wherever that is: longest towards a low camera
+      vec2 rlWay = cameraPosition.xz - rlTailXZ;
+      float rlFar = length(rlWay);
+      vec2 rlTo = rlWay / max(rlFar, 0.01);
+      float rlNear = dot(rlDelta, rlTo), rlOff = dot(rlDelta, vec2(-rlTo.y, rlTo.x));
+      float rlSpot = rlFar * 0.42 / max(0.42 + cameraPosition.y - vWorldPos.y, 0.6);
+      float rlW = 0.10 + 0.0035 * rlFar + max(rlNear, 0.0) * 0.03;
+      float rlCore = exp(-(rlOff * rlOff) / (rlW * rlW));
+      float rlLong = smoothstep(0.0, 0.5 * rlSpot, rlNear) * (1.0 - smoothstep(rlSpot, 3.2 * rlSpot, rlNear));
+      float rlWave = 0.5 + 0.5 * sin(rlNear * 7.8 + apexMed.r * 6.2 + apexFine.g * 4.5 - uTime * 3.6);
       float rlRipple = smoothstep(0.22, 0.88, rlWave * (0.58 + 0.42 * apexFine.a) + length(apexRippleSlope) * 1.25);
       float rlStrobe = 0.72 + 0.28 * step(0.0, sin(uTime * 25.1327));
-      float rlRefl = apexPuddle * (0.35 + 0.65 * rlRipple) * (0.32 + 0.68 * apexWaterFresnel) * apexEffWet;
-      float rlMask = (rlCore * 0.82 + (rlSideL + rlSideR) * 0.12) * rlLong * rlStrobe * rlRefl;
+      float rlRefl = mix(0.55, 1.0, apexPuddle) * (0.35 + 0.65 * rlRipple) * (0.32 + 0.68 * apexWaterFresnel) * apexEffWet;
+      float rlMask = rlCore * 0.82 * rlLong * rlStrobe * rlRefl;
       rearRainStreak += vec3(1.05, 0.055, 0.025) * min(rlMask * 0.32, 0.38);
     }
     if (uHeadlightInt > 0.25 && rlBehind > 0.25 && rlBehind < 3.40) {
@@ -2019,6 +2040,12 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const frac = vLen2 > 1e-4 ? Math.max(0, Math.min(1, ((lx - p0[0]) * vx + (lz - p0[2]) * vz) / vLen2)) : 0;
     return { i: bestI, j: iNext, frac };
   };
+  /** The plane of the road at one place; how high above it the camera stands. */
+  const layPlane = (camera, i, j, frac) => {
+    n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]), frac).normalize();
+    center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]), frac);
+    return delta.copy(camera.position).sub(center).dot(n);
+  };
   group.userData.restoreContext = () => {
     target?.dispose();
     target = null;
@@ -2039,11 +2066,34 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const camToSeed = Math.hypot(camera.position.x - seedC[0], camera.position.z - seedC[2]);
     const lookAhead = Math.min(28, Math.max(8, camToSeed * 0.65));
     lookPt.copy(camera.position).addScaledVector(camFwd, lookAhead);
-    const sample = findNearestTrackSample(lookPt.x, lookPt.z, seedI);
-    n.fromArray(track.up[sample.i]).lerp(next.fromArray(track.up[sample.j]), sample.frac).normalize();
-    center.fromArray(track.center[sample.i]).lerp(next.fromArray(track.center[sample.j]), sample.frac);
-    delta.copy(camera.position).sub(center);
-    if (delta.dot(n) < .06 || delta.lengthSq() > 260 * 260) return;
+    let near = seedI;
+    const zoom = Math.max(1, camera.projectionMatrix.elements[5] * 0.55);
+    if (zoom > 1.6) { // a long lens: the road under what stands in the middle of its picture, up to 450 m away
+      // A lens on a car runs half a metre above the road there, a little beside its middle. Before the car it is higher,
+      // beyond it lower: that tells the place from others that happen to lie in line.
+      let least = 60;
+      for (let i = 0; i < S; i++) {
+        next.fromArray(track.center[i]).sub(camera.position);
+        const along = next.dot(camFwd);
+        if (along < 4 || along > 450) continue;
+        const above = camFwd.y * along - next.y - 0.5, x = next.x - camFwd.x * along, z = next.z - camFwd.z * along;
+        const off = 4 * above * above + 0.1 * (x * x + z * z) + 0.02 * along;
+        if (off < least) { least = off; near = i; }
+      }
+      if (least < 60) lookPt.fromArray(track.center[near]);
+    }
+    const sample = findNearestTrackSample(lookPt.x, lookPt.z, near);
+    let height = layPlane(camera, sample.i, sample.j, sample.frac);
+    if (zoom > 1.6 && height < 0.3 + 0.004 * delta.length()) {
+      // The car is on a rise or behind a crest and shows its road from below: take the nearest road before it that shows its top
+      const own = findNearestTrackSample(camera.position.x, camera.position.z, near).i;
+      const way = ((own - near + S * 1.5) % S) - S / 2;
+      for (let k = 1; k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
+        const i = (((near + Math.round(way * k / 8)) % S) + S) % S;
+        height = layPlane(camera, i, i, 0);
+      }
+    }
+    if (height < .06 || delta.lengthSq() > (260 * Math.min(2, zoom)) ** 2) return;
     strength.value = wetness;
 
     // Throttle expensive reflection render pass to <= 60 Hz (saves ~105 passes/sec at 165 FPS!)
@@ -2774,7 +2824,7 @@ export function* buildTrackSections(track) {
     envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
-  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v17";
+  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v19";
   asphaltMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -2869,6 +2919,9 @@ varying float vMarkFraction;`,
         "#include <color_fragment>",
         `#include <color_fragment>
         float mPuddle = 0.0;
+        // Old skid marks and mended patches lie under the water: a little darker than the road, never pale. Paint stays white
+        float mDrowned = ${edge ? "0.0" : "clamp(uWetness, 0.0, 1.0) * (1.0 - smoothstep(0.06, 0.22, max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))))"};
+        diffuseColor.a *= 1.0 - 0.62 * mDrowned;
         if (uWetness > 0.005) {
           mPuddle = roadWaterDepth(vAtmoWorldPos.xz, abs(vMarkFraction));
           ${edge ? "mPuddle *= 1.0 - smoothstep(0.30, 0.62, eOut);" : ""}
@@ -2889,7 +2942,7 @@ varying float vMarkFraction;`,
           float mViewDist = length(vViewPosition);
           float mNdv = clamp(abs(dot(normalize(vViewPosition), normalize(normal))), 0.0, 1.0);
           float mFres = 0.04 + 0.96 * pow(1.0 - mNdv, 3.8);
-          float mReflW = clamp((0.06 * uWetness + 0.94 * mPuddle) * (0.28 + 0.58 * mFres), 0.0, 0.84);
+          float mReflW = clamp(mix(uWetness * (0.05 + 0.62 * mFres), 0.28 + 0.58 * mFres, mPuddle), 0.0, 0.84);
           vec3 mSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
           vec3 mReflCol = mSpec / (vec3(1.0) + mSpec * 0.18);
           if (uMirrorStrength > 0.01 && mReflW > 0.005) {
@@ -2897,7 +2950,8 @@ varying float vMarkFraction;`,
             vec2 mUvR = 0.5 + 0.5 * mClip.xy / max(0.001, mClip.w);
             vec2 mRim = min(mUvR, 1.0 - mUvR);
             float mValid = smoothstep(0.0, 0.06, min(mRim.x, mRim.y)) * step(0.01, mClip.w);
-            float mFar = 1.0 - smoothstep(68.0, 195.0, mViewDist);
+            float mLook = mViewDist * min(1.0, 1.8 / length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1])));
+            float mFar = 1.0 - smoothstep(68.0, 195.0, mLook);
             float mPDist = abs(dot(vAtmoWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w);
             float mPFade = 1.0 - smoothstep(0.40, 6.2, mPDist);
             float mCov = clamp(uMirrorStrength * mValid * mFar * mPFade * mPFade, 0.0, 1.0);
@@ -2907,13 +2961,14 @@ varying float vMarkFraction;`,
                 cos(vAtmoWorldPos.z * 3.1 - vAtmoWorldPos.x * 1.4 + uTime * 2.2)
               ) * (0.004 * mPuddle);
               vec2 mTap = clamp(mUvR + mRip, vec2(0.002), vec2(0.998));
-              float mLod = clamp((1.0 - mPuddle) * 2.4 + smoothstep(22.0, 120.0, mViewDist) * 0.85, 0.15, 4.0);
+              float mLod = clamp((1.0 - mPuddle) * 2.4 + smoothstep(22.0, 120.0, mLook) * 0.85, 0.15, 4.0);
               vec3 mPlanar = textureLod(uRoadMirror, mTap, mLod).rgb;
               mPlanar = (mPlanar / (vec3(1.0) + mPlanar * 0.16)) * 0.88;
               mReflCol = mix(mReflCol, min(mPlanar, vec3(3.2)), mCov);
             }
           }
-          outgoingLight = mix(outgoingLight, mReflCol, mReflW);
+          mReflCol *= mix(0.54, 1.0, max(smoothstep(0.0, 0.20, mNdv), mPuddle)); // as on the asphalt beside it
+          outgoingLight = mix(outgoingLight, mReflCol, mReflW) * (1.0 - 0.72 * mDrowned);
         }
         #include <opaque_fragment>`,
       );
@@ -3002,7 +3057,7 @@ varying float vMarkFraction;`,
         map: tracksideTexture("marks"), transparent: true, depthWrite: false, roughness: 0.74, metalness: 0, envMapIntensity: 0.45,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       });
-      marksMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v2";
+      marksMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v3";
       marksMat.onBeforeCompile = (shader) => {
         applyWorldAtmosphere?.(shader, {
           cloudShadows: true, dualCascade: true, aerialPerspective: true,

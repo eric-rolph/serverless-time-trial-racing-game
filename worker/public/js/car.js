@@ -1540,7 +1540,6 @@ function getTireTextures(isRear = false) {
   };
   for (let k = 0; k < 2; k++) {
     const off = k * Math.PI;
-    drawArcBand(201, 5, off + .28, off + Math.PI - .28, "#e63320");
     drawArcBand(237, 3, off + .59, off + 1.04, "#eee6d5");
     drawArcBand(237, 3, off + 2.10, off + 2.55, "#eee6d5");
     for (let j=0; j<3; ++j) {
@@ -1567,8 +1566,8 @@ function getTireTextures(isRear = false) {
     }
     sctx.restore();
   };
-  drawCurvedText("APEX R27", 222, -Math.PI / 2, 0.107, "italic 900 28px 'Segoe UI', Arial, sans-serif", "#eef4fa");
-  drawCurvedText("APEX R27", 222, Math.PI / 2, 0.107, "italic 900 28px 'Segoe UI', Arial, sans-serif", "#eef4fa");
+  drawCurvedText("APEX R27", 222, -Math.PI / 2, 0.107, "italic 900 25px 'Segoe UI', Arial, sans-serif", "#c4c8cc");
+  drawCurvedText("APEX R27", 222, Math.PI / 2, 0.107, "italic 900 25px 'Segoe UI', Arial, sans-serif", "#c4c8cc");
   const sizeLabel = isRear ? "R27 · SLICK · 360/660" : "R27 · SLICK · 305/660";
   drawCurvedText(sizeLabel, 187, 0, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
   drawCurvedText(sizeLabel, 187, Math.PI, 0.060, "700 11px 'Segoe UI', Arial, sans-serif", "#a8b6c6");
@@ -3489,7 +3488,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
             }
             // Optional motorsport compound sidewall accent stripe (soft/medium/hard/inter/wet via uSidewallAccent)
             if (uSidewallAccent.a > 0.005) {
-              float cRing = 1.0 - smoothstep(0.014, 0.025, abs(swRadV - 0.745));
+              float cRing = 1.0 - smoothstep(0.010, 0.018, abs(swRadV - 0.745));
               float cAng = atan(swP.y, swP.x);
               float cDash = mix(smoothstep(-0.32, 0.12, sin(cAng * 2.0)), 1.0, smoothstep(0.10, 0.45, uSweep));
               float cMask = cRing * (0.28 + 0.72 * cDash) * uSidewallAccent.a;
@@ -6063,18 +6062,40 @@ function computeCreaseSplitNormals(geo, creaseDeg = 38) {
     }
   }
 
-  if (!needsSplit) {
-    geo.computeVertexNormals();
-    return geo;
-  }
+  if (!needsSplit) return evenVertexNormals(geo);
 
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.Float32BufferAttribute(outPos, 3));
   if (outUv) out.setAttribute("uv", new THREE.Float32BufferAttribute(outUv, 2));
   out.setIndex(new THREE.BufferAttribute(nextVert < 65536 ? new Uint16Array(outIdx) : outIdx, 1));
-  out.computeVertexNormals();
   geo.dispose();
-  return out;
+  return evenVertexNormals(out);
+}
+
+/**
+ * Normals of a smooth skin that do not depend on how it was cut into triangles. Every corner counts with the cross product
+ * of its two edges over their squared lengths (Max 1999), which is exact on a sphere. Weighting by area, as
+ * computeVertexNormals() does, leans each normal towards the larger triangles: on long panels the lacquer then mirrors
+ * the horizon as a wavy line.
+ */
+export function evenVertexNormals(geo) {
+  const p = geo.attributes.position.array, index = geo.index.array, sum = new Float64Array(p.length);
+  for (let t = 0; t < index.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = index[t + k] * 3, a = index[t + (k + 1) % 3] * 3, b = index[t + (k + 2) % 3] * 3;
+      const ax = p[a] - p[i], ay = p[a + 1] - p[i + 1], az = p[a + 2] - p[i + 2], bx = p[b] - p[i], by = p[b + 1] - p[i + 1], bz = p[b + 2] - p[i + 2];
+      const scale = (ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz);
+      if (scale < 1e-20) continue;
+      sum[i] += (ay * bz - az * by) / scale; sum[i + 1] += (az * bx - ax * bz) / scale; sum[i + 2] += (ax * by - ay * bx) / scale;
+    }
+  }
+  const normal = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i += 3) {
+    const l = Math.hypot(sum[i], sum[i + 1], sum[i + 2]) || 1;
+    normal[i] = sum[i] / l; normal[i + 1] = sum[i + 1] / l; normal[i + 2] = sum[i + 2] / l;
+  }
+  geo.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+  return geo;
 }
 
 /**
@@ -7242,6 +7263,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   };
 
   // Hero clearcoat metallic livery paint (object-space Top + Dual-Strip Side projection)
+  const PAINT_DRY = 0.10, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
   const paintSolid = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyAutomotivePaintShader(new THREE.MeshPhysicalMaterial({
         color: colorHex === SCARLET ? 0xa4060b : colorHex,
@@ -7249,12 +7271,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.015,
+        // A soft gloss. Sharper than this (0.06 was tried) the flat sides mirror the rows of stands and garages as wavy lines,
+        // because the skin is cut into triangles of some centimetres; duller, the mirrored sky lies on the paint like haze.
+        clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms)
     : stdMat(colorHex, { metalness: 0.48, roughness: 0.26 });
-  paintSolid.userData.dryCcRough = 0.015;
-  paintSolid.userData.wetCcRough = 0.010;
+  paintSolid.userData.dryCcRough = PAINT_DRY;
+  paintSolid.userData.wetCcRough = PAINT_WET;
 
   // Both flaps of the rear wing turn as one about this line (ar01_hero.py: RW_HINGE).
   const [DRS_HINGE_Y, DRS_HINGE_Z] = rearHinge;
@@ -7266,12 +7290,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.015,
+        clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms, new THREE.Vector3(0, DRS_HINGE_Y, DRS_HINGE_Z))
     : paintSolid;
-  drsFlapPaintSolid.userData.dryCcRough = 0.015;
-  drsFlapPaintSolid.userData.wetCcRough = 0.010;
+  drsFlapPaintSolid.userData.dryCcRough = PAINT_DRY;
+  drsFlapPaintSolid.userData.wetCcRough = PAINT_WET;
 
   // Shared car-instance uniforms: rear taillight bounce + cockpit-only night/wet OLED & shift-LED bounce fill
   const rearTaillightBounce = { value: 0 };
@@ -7285,7 +7309,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Satin-gloss carbon-black livery contrast panels (sidepod undercut, nose spine, shark fin)
   const obsidianMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
-        color: 0x404143,
+        color: 0x4e5052,
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
         normalScale: new THREE.Vector2(0.38, 0.38),
@@ -7294,7 +7318,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.78,
         clearcoat: 0.62,
         clearcoatRoughness: 0.09,
-        envMapIntensity: 0.74,
+        envMapIntensity: 1.10,
       }), "obsidian", null, null, null, beadFlow, null, raceWearUniform)
     : stdMat(0x141517, { metalness: 0.25, roughness: 0.40 });
   obsidianMat.userData.dryCcRough = 0.09;
@@ -7319,7 +7343,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Gloss clearcoated 2×2 twill woven carbon fiber (wings, endplates, mirrors, tub)
   const carbonGloss = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyTriplanarCarbonShader(new THREE.MeshPhysicalMaterial({
-        color: 0x464749,
+        // Carbon is dark grey, not black: in the shade it has to keep its shape under the light of the sky alone.
+        color: 0x555759,
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
         normalScale: new THREE.Vector2(0.38, 0.38),
@@ -7328,7 +7353,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.62,
         clearcoat: 0.58,
         clearcoatRoughness: 0.10,
-        envMapIntensity: 0.62,
+        envMapIntensity: 1.00,
       }), "gloss", null, rearTaillightBounce, null, beadFlow, null, raceWearUniform)
     : stdMat(CARBON_DARK, { metalness: 0.30, roughness: 0.42 });
   carbonGloss.userData.dryCcRough = 0.10;
@@ -7407,14 +7432,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Dark autoclave structural woven carbon (wishbones, diffuser, Venturi floor, cockpit cowl)
   const carbonSatin = translucent
     ? stdMat(CARBON_DARK, { metalness: 0.25, roughness: 0.48 })
-    : applyTriplanarCarbonShader(stdMat(0x3c3d3f, {
+    : applyTriplanarCarbonShader(stdMat(0x4a4b4d, {
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
         normalScale: new THREE.Vector2(0.48, 0.48),
         roughnessMap: carbonTex.roughnessMap ?? null,
         metalness: 0.12,
         roughness: 1.0,
-        envMapIntensity: 0.38,
+        envMapIntensity: 0.60,
       }), "satin", null, rearTaillightBounce, null, null, null, raceWearUniform);
 
   // Satin-clearcoated autoclave 2×2 twill carbon for cockpit monocoque tub walls, footwell & bulkhead
@@ -7733,25 +7758,26 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       [ 0.268, 0.545, -0.340],
       [ 0.264, 0.478, -0.386],
     ];
-    // [rxLead, rxTrail, ryTop, ryBot, gurneyLip] — sleek ~76 mm wide × 34 mm flattened NACA carbon aero fairing!
+    // [rxLead, rxTrail, ryTop, ryBot, gurneyLip]: a 50 mm tube in a short fairing, about 70 mm by 48 mm. Seen from the side it has the
+    // depth of the real part; a flatter section reads as a strap.
     const heroHaloProfiles = [
-      [0.023, 0.034, 0.0170, 0.0145, 0.000],
-      [0.025, 0.039, 0.0180, 0.0155, 0.000],
-      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
-      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
-      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
-      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
-      [0.027, 0.040, 0.0185, 0.0160, 0.000],
-      [0.028, 0.038, 0.0190, 0.0170, 0.000],
-      [0.029, 0.039, 0.0195, 0.0180, 0.000],
-      [0.028, 0.038, 0.0190, 0.0170, 0.000],
-      [0.027, 0.040, 0.0185, 0.0160, 0.000],
-      [0.028, 0.044, 0.0185, 0.0155, 0.0025],
-      [0.029, 0.047, 0.0185, 0.0155, 0.0075],
-      [0.028, 0.046, 0.0185, 0.0155, 0.0070],
-      [0.027, 0.044, 0.0185, 0.0155, 0.0040],
-      [0.025, 0.039, 0.0180, 0.0155, 0.000],
-      [0.023, 0.034, 0.0170, 0.0145, 0.000],
+      [0.025, 0.030, 0.0230, 0.0225, 0.0000],
+      [0.027, 0.035, 0.0240, 0.0235, 0.0000],
+      [0.029, 0.040, 0.0245, 0.0235, 0.0024],
+      [0.030, 0.042, 0.0245, 0.0235, 0.0042],
+      [0.031, 0.043, 0.0245, 0.0235, 0.0045],
+      [0.030, 0.040, 0.0245, 0.0235, 0.0015],
+      [0.029, 0.036, 0.0245, 0.0240, 0.0000],
+      [0.030, 0.034, 0.0250, 0.0250, 0.0000],
+      [0.031, 0.035, 0.0255, 0.0260, 0.0000],
+      [0.030, 0.034, 0.0250, 0.0250, 0.0000],
+      [0.029, 0.036, 0.0245, 0.0240, 0.0000],
+      [0.030, 0.040, 0.0245, 0.0235, 0.0015],
+      [0.031, 0.043, 0.0245, 0.0235, 0.0045],
+      [0.030, 0.042, 0.0245, 0.0235, 0.0042],
+      [0.029, 0.040, 0.0245, 0.0235, 0.0024],
+      [0.027, 0.035, 0.0240, 0.0235, 0.0000],
+      [0.025, 0.030, 0.0230, 0.0225, 0.0000],
     ];
     const heroBowBuilt = buildHaloAirfoilBow(
       heroHaloPts,
@@ -7799,21 +7825,21 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (!translucent) {
       add(
         buildLoftedSurface([
-          { z: 0.638, cx: 0, cy: 0.703, rx: 0.013, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
-          { z: 0.618, cx: 0, cy: 0.700, rx: 0.012, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
-          { z: 0.607, cx: 0, cy: 0.699, rx: 0.008, ryTop: 0.006, ryBot: 0.007, nTop: 2.4, nBot: 2.4 },
+          { z: 0.638, cx: 0, cy: 0.696, rx: 0.013, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.618, cx: 0, cy: 0.693, rx: 0.012, ryTop: 0.008, ryBot: 0.009, nTop: 2.6, nBot: 2.6 },
+          { z: 0.607, cx: 0, cy: 0.692, rx: 0.008, ryTop: 0.006, ryBot: 0.007, nTop: 2.4, nBot: 2.4 },
         ], 14, true),
         haloCarbonMat,
       );
       add(
         new THREE.CylinderGeometry(0.0062, 0.0070, 0.008, 16).rotateX(Math.PI / 2),
         titaniumMat,
-        0, 0.699, 0.607,
+        0, 0.692, 0.607,
       );
       add(
         new THREE.CylinderGeometry(0.0044, 0.0044, 0.004, 16).rotateX(Math.PI / 2),
         mirrorGlass,
-        0, 0.699, 0.603,
+        0, 0.692, 0.603,
       );
 
       // The feet of the two rear legs: a flared carbon foot on the shoulder, a titanium collar round the leg, four bolts
@@ -8062,14 +8088,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   }
   const cowlMat = translucent
     ? cloneMaterial(carbonSatin)
-    : applyTriplanarCarbonShader(stdMat(0x3c3d3f, {
+    : applyTriplanarCarbonShader(stdMat(0x4a4b4d, {
         map: carbonTex.map ?? null,
         normalMap: carbonTex.normalMap ?? null,
         normalScale: new THREE.Vector2(0.18, 0.18),
         roughnessMap: carbonTex.roughnessMap ?? null,
         metalness: 0.12,
         roughness: 1.0,
-        envMapIntensity: 0.38,
+        envMapIntensity: 0.60,
       }), "satin");
   add(hood, cowlMat);
 
@@ -12980,8 +13006,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
 
     // Every link has closed ends and its blunt side to the front; the ends lie inside the body and inside the drums.
     const linkSegs = isRival || translucent ? 10 : 16;
-    const wishboneGeo = buildLinkGeometry(0.076, 0.023, linkSegs);
-    const pushrodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+    const wishboneGeo = buildLinkGeometry(0.092, 0.0245, linkSegs);
+    const pushrodGeo = buildLinkGeometry(0.066, 0.020, linkSegs);
 
     // One material on both plain and instanced meshes makes the renderer look its program up
     // again at every change, so the links wear their own copy. Rivals bake their links instead.
@@ -13016,7 +13042,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       tieRods = pair(4);
       toeLinks = pair(6);
     } else {
-      const tieRodGeo = buildLinkGeometry(0.056, 0.018, linkSegs);
+      const tieRodGeo = buildLinkGeometry(0.066, 0.020, linkSegs);
       tieRods = links("tie rods", tieRodGeo, carbonGloss, 2);
       toeLinks = links("rear toe links", tieRodGeo, carbonGloss, 2);
     }
@@ -13072,7 +13098,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (translucent || isRival || typeof document === "undefined") return isGloss ? carbonGloss : carbonSatin;
       const base = isGloss && typeof THREE.MeshPhysicalMaterial === "function"
         ? new THREE.MeshPhysicalMaterial({
-            color: 0x464749,
+            color: 0x555759,
             map: carbonTex.map ?? null,
             normalMap: carbonTex.normalMap ?? null,
             normalScale: new THREE.Vector2(0.42, 0.42),
@@ -13081,16 +13107,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             roughness: 0.62,
             clearcoat: 0.58,
             clearcoatRoughness: 0.10,
-            envMapIntensity: 0.72,
+            envMapIntensity: 1.10,
           })
-        : stdMat(0x3c3d3f, {
+        : stdMat(0x4a4b4d, {
             map: carbonTex.map ?? null,
             normalMap: carbonTex.normalMap ?? null,
             normalScale: new THREE.Vector2(0.48, 0.48),
             roughnessMap: carbonTex.roughnessMap ?? null,
             metalness: 0.12,
             roughness: 1.0,
-            envMapIntensity: 0.38,
+            envMapIntensity: 0.60,
           });
       return applyTriplanarCarbonShader(base, isGloss ? "gloss" : "satin", { heatUniform, sideSign });
     };

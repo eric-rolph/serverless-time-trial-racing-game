@@ -319,16 +319,21 @@ const FAR_NORMAL = /* glsl */ `
   vec3 normal = normalize(vTreeA * tXy.x + vTreeB * tXy.y + vNormal * sqrt(max(0.03, 1.0 - dot(tXy, tXy))));
   vec3 nonPerturbedNormal = normal;`;
 const RE_DIRECT = "RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );";
+/** Under a closed sky no leaf stands against the sun: none glows, less light finds its way into the crown, and the green is that of a dull day. */
+const DULL = /* glsl */ `#include <lights_lambert_fragment>
+  float tDull = (1.0 - clamp(uSunDisc, 0.0, 1.0)) * (1.0 - clamp(uNightDarken, 0.0, 1.0));
+  material.diffuseColor = mix(material.diffuseColor, vec3(dot(material.diffuseColor, vec3(0.30, 0.59, 0.11))) * vec3(0.98, 1.0, 0.94), 0.30 * tLeaf * tDull);`;
 /** Sun through and between the leaves. Shadow and clouds are in directLight.color already. */
 const THROUGH = /* glsl */ `
   {
     directLight.color *= 0.30 + 0.70 * min(1.0, tOpen * 1.7);
     // Boughs shade each other. Near by the shadow map does it, farther off a tree's shadow leaves it out (see uTreeSun)
     directLight.color *= mix(1.0, 0.36 + 0.64 * smoothstep(0.16, 0.60, tOpen), clamp(vTreeTint.a, 0.0, 1.0));
+    directLight.color *= mix(1.0, 0.55 + 0.30 * tOpen, tLeaf * tDull);
     ${RE_DIRECT}
     float tNdl = dot( geometryNormal, directLight.direction ), tHalf = clamp( tNdl * 0.5 + 0.5, 0.0, 1.0 );
     float tBack = pow( clamp( dot( geometryViewDir, -directLight.direction ), 0.0, 1.0 ), 4.0 );
-    vec3 tGlow = material.diffuseColor * vec3( 1.25, 1.30, 0.42 );
+    vec3 tGlow = material.diffuseColor * vec3( 1.25, 1.30, 0.42 ) * ( 1.0 - 0.8 * tDull );
     reflectedLight.directDiffuse += tLeaf * directLight.color * RECIPROCAL_PI * ( material.diffuseColor * max( 0.0, tHalf * tHalf - max( tNdl, 0.0 ) ) * 0.30 + tGlow * ( 0.05 + 0.20 * max( 0.0, -tNdl ) + 0.75 * tBack * ( 0.3 + 0.7 * tOpen ) ) );
     float tWet = clamp( uLeafWet, 0.0, 1.0 );
     if ( tWet > 0.01 ) reflectedLight.directDiffuse += directLight.color * RECIPROCAL_PI * 0.4 * tWet * tOpen * pow( max( dot( geometryNormal, normalize( directLight.direction + geometryViewDir ) ), 0.0 ), 40.0 );
@@ -409,6 +414,7 @@ export function createForest({ textures = null, atmosphere = null, wind = { valu
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", `#include <common>\n${extra}\n${FRAGMENT_HEAD}${part}`)
         .replace("#include <map_fragment>", colour).replace("#include <alphatest_fragment>", "").replace("#include <normal_fragment_begin>", normal)
+        .replace("#include <lights_lambert_fragment>", DULL)
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>\nreflectedLight.indirectDiffuse *= ${fixed(SKYFILL)} * (${fixed(DEEP)} + ${fixed(1 - DEEP)} * tOpen * (0.45 + 0.55 * tOpen)) * mix(vec3(1.0), vec3(1.0, 1.06, 0.86), tLeaf * (1.0 - tOpen));`);
       atmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.65, farFadeStart: 145.0, farFadeEnd: 215.0 });
       shader.uniforms.uTreeSun = shader.uniforms.uSunDir ?? { value: new THREE.Vector3(0, 1, 0) };
@@ -421,10 +427,10 @@ export function createForest({ textures = null, atmosphere = null, wind = { valu
   };
   const leafUniforms = { uLeaf: texture(textures?.leaf), uLeafN: texture(textures?.leafN), uGrain: { value: leafGrain() } }, barkUniforms = { uBark: { value: layersOf(textures?.bark?.image, BARKS.length, { name: "Bark" }) } };
   const lambert = () => new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true });
-  const cardMat = (steps, herb) => wire(lambert(), { head: (herb ? "#define HERB\n" : "") + VERTEX_DATA, colour: CARD_COLOUR, normal: CARD_NORMAL, uniforms: leafUniforms, steps, part: "\nvarying vec2 vTreeHalf;\nuniform highp sampler2DArray uGrain;", key: `ApexTree_v3|${steps}|${herb ? 1 : 0}` });
-  const woodMat = () => wire(lambert(), { head: WOOD_VERTEX, colour: WOOD_COLOUR, normal: WOOD_NORMAL, uniforms: barkUniforms, steps: 1, part: WOOD_HEAD, key: "ApexTreeWood_v2" });
+  const cardMat = (steps, herb) => wire(lambert(), { head: (herb ? "#define HERB\n" : "") + VERTEX_DATA, colour: CARD_COLOUR, normal: CARD_NORMAL, uniforms: leafUniforms, steps, part: "\nvarying vec2 vTreeHalf;\nuniform highp sampler2DArray uGrain;", key: `ApexTree_v4|${steps}|${herb ? 1 : 0}` });
+  const woodMat = () => wire(lambert(), { head: WOOD_VERTEX, colour: WOOD_COLOUR, normal: WOOD_NORMAL, uniforms: barkUniforms, steps: 1, part: WOOD_HEAD, key: "ApexTreeWood_v3" });
   const farUniforms = Object.fromEntries(Object.entries(FAR_SHEETS).map(([name, s]) => [name, { uFarAt: { value: FAR.map((f) => (f?.sheet === name ? new THREE.Vector4(f.x, f.y, f.w, f.h) : new THREE.Vector4(0, 0, 1, 1))) }, uFarK: { value: FAR.map((f, row) => (f?.sheet === name ? (NEEDLES.has(ROWS[row].kind) ? -f.k : f.k) : 1e6)) }, uFarSize: { value: new THREE.Vector2(...s.size) }, uFarHigh: { value: s.size[1] }, uLeaf: texture(textures?.[name]), uLeafN: texture(textures?.[`${name}N`]), uGrain: { value: leafGrain() }, uAll: { value: 0 } }]));
-  const farMat = (sheet, own = farUniforms[sheet]) => wire(lambert(), { head: FAR_VERTEX, colour: FAR_COLOUR, normal: FAR_NORMAL, uniforms: own, steps: 1, extra: "uniform float uFarHigh;\nuniform highp sampler2DArray uGrain;", part: "\nvarying vec3 vGrain;", key: "ApexTreeFar_v3" });
+  const farMat = (sheet, own = farUniforms[sheet]) => wire(lambert(), { head: FAR_VERTEX, colour: FAR_COLOUR, normal: FAR_NORMAL, uniforms: own, steps: 1, extra: "uniform float uFarHigh;\nuniform highp sampler2DArray uGrain;", part: "\nvarying vec3 vGrain;", key: "ApexTreeFar_v4" });
   /** The picture the sun sees. */
   const depthMat = (head, own, far, steps, wood = false) => {
     const set = { ROWS: ROWS.length, CELLS: CELL_NAMES.length, STEPS: fixed(steps), MID: fixed(MID_CARDS), MIDRINGS: fixed(MID_RINGS), NEARSHARE: fixed(NEAR_SHARE), FADEBY: "0.01", HERBFAR: fixed(HERB_FAR) }, sun = { value: new THREE.Vector3(0, 1, 0) };
