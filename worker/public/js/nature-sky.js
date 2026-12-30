@@ -75,6 +75,7 @@ precision highp sampler3D;
 ${LAYER}${SHELL}
 uniform vec3 uSun;
 uniform vec2 uFrom; // the camera in the layer's own coordinates
+uniform vec4 uEdge; // where the wind blows to; how open the sky is beyond the deck's edge downwind and upwind
 varying vec2 vAt;
 float lobe(float c, float g) { float k = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (k * sqrt(k)); }
 void main() {
@@ -102,6 +103,11 @@ void main() {
     float h = (t * d.y + t * t * ${(0.5 / EARTH).toExponential(5)} - uLayerA.y) / uLayerA.z;
     vec2 at = uFrom + d.xz * t;
     float w = layerAt(at, h, 1.0 - near01(2500.0, 14000.0, t));
+    if (w > 0.004 && uEdge.z + uEdge.w > 0.0) {
+      // A front has an edge: a few kilometres off the deck ends in a ragged line, and under it stands the open sky
+      float along = dot(d.xz, uEdge.xy) * t + (textureLod(uNoise, vec3(at * uLayerB.w * 2.0, 0.71), 0.0).r - 0.5) * 2200.0;
+      w *= 1.0 - uEdge.z * near01(1500.0, 3300.0, along) - uEdge.w * near01(1500.0, 3300.0, -along);
+    }
     if (w > 0.004) {
       float deep = 0.0, s = 45.0;
       for (int l = 0; l < 6; l++) {
@@ -174,6 +180,7 @@ uniform sampler2D uIce;
 uniform vec4 uShotMove; // how far the clouds went since either picture was taken, m
 uniform vec4 uShotLook; // height that stands for the layer, share of the second picture, turn of the ice, its run
 uniform vec4 uIceShare; // fibres, ripples, how much of the sun the layer gets, how closed it is
+uniform float uEdgeGlow; // the deck has an edge, and the sky beyond it is in the sun
 ${SHELL}
 float lowSun(vec3 sun, float disc) { return disc * (1.0 - smoothstep(0.20, 0.62, sun.y)); }
 vec3 coolRim(vec3 rim) { return dot(rim, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.66, 0.78, 0.96); }
@@ -202,7 +209,8 @@ vec4 shotAt(sampler2D shot, vec3 p) {
   if (edge > 0.02 && uFastSky < 0.5) {
     float fray = textureLod(cloudNoise, vec3(a * 112.0, e * 28.0, 0.5), 0.0).g * 0.6 + textureLod(cloudNoise, vec3(a * 304.0, e * 76.0, 0.2), 0.0).g * 0.4 - 0.55;
     // Hard above, where the air still rises, and soft at the foot, where the drops dry up
-    float top = smoothstep(0.22, 0.55, c.b / max(c.a, 0.02)), now = clamp(c.a + fray * edge * (0.12 + 0.36 * top) * smoothstep(0.02, 0.12, e), 0.0, 1.0);
+    // The edge of a front is a soft grey shelf, not the crumbs of a heap
+    float top = smoothstep(0.22, 0.55, c.b / max(c.a, 0.02)), now = clamp(c.a + fray * edge * (0.12 + 0.36 * top) * smoothstep(0.02, 0.12, e) * (1.0 - 0.85 * uEdgeGlow), 0.0, 1.0);
     now = mix(now, smoothstep(0.20, 0.80, now), 0.75 * top);
     c.rg *= sqrt(now / max(c.a, 0.01));
     c.a = now;
@@ -215,7 +223,9 @@ vec3 seeClouds(vec3 d, vec3 sky, float sunCos) {
   vec2 ice = d.xz * far + vec2(uShotLook.w, 0.0);
   ice = mat2(cos(uShotLook.z), sin(uShotLook.z), -sin(uShotLook.z), cos(uShotLook.z)) * ice;
   vec2 icy = texture2D(uIce, ice / 31000.0).rg, icy2 = texture2D(uIce, ice / 13000.0 + 0.37).rg;
-  float thin = clamp(uIceShare.x * (icy.r * 0.72 + icy2.r * 0.30 * icy.r + 0.10 * smoothstep(0.75, 1.0, uIceShare.x)) + uIceShare.y * icy.g * (0.35 + 0.65 * icy2.g), 0.0, 1.0);
+  // A sky of ice cloud alone shows its fibres plainly; under other clouds they are only a veil
+  float combed = smoothstep(0.7, 1.0, uIceShare.x);
+  float thin = clamp(uIceShare.x * (icy.r * (0.72 + 0.85 * combed) + icy2.r * (0.30 + 0.5 * combed) * icy.r + 0.10 * combed) + uIceShare.y * icy.g * (0.35 + 0.65 * icy2.g), 0.0, 1.0);
   thin *= smoothstep(0.03, 0.16, d.y);
   float ahead = max(sunCos, 0.0);
   float a2 = ahead * ahead, a8 = a2 * a2 * a2 * a2;
@@ -242,7 +252,7 @@ vec3 seeClouds(vec3 d, vec3 sky, float sunCos) {
     vec3 fold = mix(horizonColor, topColor, 0.15 + 0.35 * up) * mix(vec3(0.42, 0.46, 0.51), vec3(1.42, 1.40, 1.37), thin);
     lit = mix(lit, fold * c.a, uIceShare.w);
   }
-  return sky * (1.0 - c.a) + lit;
+  return sky * ((1.0 - c.a) * (1.0 + 1.5 * uEdgeGlow * uIceShare.w)) + lit;
 }
 `;
 
@@ -318,6 +328,7 @@ export class CloudLayer {
     this.taken = [new THREE.Vector4(), new THREE.Vector4()]; // wind and camera when either picture was begun
     this.high = [1400, 1400]; // height that stands for the layer in either picture
     this.shotSun = this.sun.clone(); // each picture keeps the sky of the moment it was begun in, down to its last tile
+    this.edge = [0, 0]; // open sky beyond the deck downwind and upwind
     this.tile = 0;
     this.fade = 0;
     this.last = NaN;
@@ -326,7 +337,7 @@ export class CloudLayer {
     this.none = none;
     this.uniforms = {
       uShotA: { value: none }, uShotB: { value: none }, uIce: { value: none }, uShotMove: { value: new THREE.Vector4() },
-      uShotLook: { value: new THREE.Vector4(1400, 0, 0, 0) }, uIceShare: { value: new THREE.Vector4(0.4, 0, 0.9, 0) },
+      uShotLook: { value: new THREE.Vector4(1400, 0, 0, 0) }, uIceShare: { value: new THREE.Vector4(0.4, 0, 0.9, 0) }, uEdgeGlow: { value: 0 },
     };
     // For the ground: where the pattern of shadows lies now (share of a tile), 1 / tile
     this.shade = { value: none };
@@ -337,7 +348,8 @@ export class CloudLayer {
     this.layerU = [A, B];
     this.shotU = [{ value: new THREE.Vector4() }, { value: new THREE.Vector4() }];
     this.from = { value: new THREE.Vector2() };
-    this.shotMat = mat(SHOT_FRAG, { uNoise: noiseU, uLayerA: this.shotU[0], uLayerB: this.shotU[1], uSun: { value: this.shotSun }, uFrom: this.from });
+    this.shotEdge = { value: new THREE.Vector4() };
+    this.shotMat = mat(SHOT_FRAG, { uNoise: noiseU, uLayerA: this.shotU[0], uLayerB: this.shotU[1], uSun: { value: this.shotSun }, uFrom: this.from, uEdge: this.shotEdge });
     this.shadeMat = mat(SHADE_FRAG, { uNoise: noiseU, uLayerA: A, uLayerB: B, uSun: sunU });
     this.iceMat = mat(ICE_FRAG, { uNoise: noiseU });
     const geo = new THREE.BufferGeometry();
@@ -407,6 +419,7 @@ export class CloudLayer {
     this.shotSun.copy(this.sun);
     this.shotU?.[0].value.set(L[0], L[1], L[2], L[3]);
     this.shotU?.[1].value.set(L[4], L[5], L[6] / 1000, 1 / CLOUD_TILE);
+    this.shotEdge?.value.set(this.wind[0] / SPEED, this.wind[1] / SPEED, this.edge[0], this.edge[1]);
   }
 
   /**
@@ -425,7 +438,7 @@ export class CloudLayer {
   }
 
   /**
-   * Once a frame. light: { cover, ice, disc, sun (Vector3 toward it), seed, tower, wind { x, z } or nothing, fixed };
+   * Once a frame. light: { cover, ice, disc, sun (Vector3 toward it), seed, tower, ahead, behind, wind { x, z } or nothing, fixed };
    * at: the camera; home: middle of the circuit. fixed: t is the clock of a session, and the clouds are to lie where
    * they lie for everybody at that second.
    */
@@ -435,6 +448,7 @@ export class CloudLayer {
     const wx0 = blows > 0.1 ? (wind.x / blows) * SPEED : WIND[0], wz0 = blows > 0.1 ? (wind.z / blows) * SPEED : WIND[1];
     const turned = Math.abs(wx0 - this.wind[0]) + Math.abs(wz0 - this.wind[1]) > 0.05;
     const key = `${light.cover.toFixed(2)} ${light.sun.x.toFixed(2)} ${light.sun.y.toFixed(2)} ${light.sun.z.toFixed(2)} ${tower.toFixed(2)}`, U = this.uniforms;
+    this.edge[0] = light.ahead ?? 0; this.edge[1] = light.behind ?? 0; // the next picture of the sky takes them along
     const L = this.layer, move = U.uShotMove.value;
     if (key !== this.key || turned) {
       // Weather that runs changes a little all the time: the shadows on the ground follow in small steps, and the sky
@@ -444,8 +458,8 @@ export class CloudLayer {
       this.layer.splice(0, 7, ...layerFor(light.cover));
       if (light.cover < 0.16) L[0] *= light.cover / 0.16; // a clear sky: the few clouds of the thinnest layer, fewer still
       // Towering cloud: fewer and larger cells that stand much higher over the same base
-      L[2] *= 1 + 1.5 * tower;
-      L[3] = Math.round(L[3] * (1 - 0.3 * tower));
+      L[2] *= 1 + 2.4 * tower;
+      L[3] = Math.round(L[3] * (1 - 0.45 * tower));
       this.tower = tower;
       this.cover = light.cover;
       this.sun.copy(light.sun);
@@ -456,6 +470,7 @@ export class CloudLayer {
     }
     const deck = Math.max(0, Math.min(1, (light.cover - 0.72) / 0.14));
     U.uIceShare.value.set(light.ice * (1 - deck), light.ice > 0.6 && light.cover < 0.35 ? (light.ice - 0.6) * 0.9 : 0, 0.9 - 0.42 * deck, deck);
+    U.uEdgeGlow.value = Math.max(this.edge[0], this.edge[1]);
     U.uShotLook.value.w = -WIND[0] * 2.4 * t;
     const wx = this.wind[0] * t, wz = this.wind[1] * t, run = this.run.value, share = (v) => v / CLOUD_TILE - Math.floor(v / CLOUD_TILE);
     run.set(share(this.start[0] - wx), share(this.start[1] - wz), 1 / CLOUD_TILE, 0);

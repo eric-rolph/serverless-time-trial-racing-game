@@ -745,6 +745,9 @@ uniform float poleVis;
 uniform float hazeBoost;
 uniform float uFastSky;
 uniform vec3 sunDir;
+uniform vec4 uMoon; // where the moon stands, and how much of it shows
+uniform float uBeams;
+uniform vec4 uBolt; // over the ground toward the bolt, how bright it is now, how high the cloud stands it comes out of
 uniform vec4 uCircuitBounds;
 varying vec3 vDir;
 
@@ -1002,10 +1005,11 @@ void main() {
     }
 
     // Crisp HDR Moon disc & lunar aureole at night
-    // Only in the night proper: at dusk the light still comes from where the sun went down, and no moon stands there
-    float moonMask = 1.0 - smoothstep(0.00007,0.00011,sunAngular);
-    float moonHalo = (exp(-sunAngular * 220.0) * 0.65 + exp(-sunAngular * 24.0) * 0.14) * (1.0 - 0.94 * poleVis);
-    skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * starVis * smoothstep(0.75, 0.95, starVis) * skyFade);
+    // The moon has its own place and rises and sets there, wherever the lamp of the night stands
+    float moonAngular = 1.0 - dot(d, uMoon.xyz);
+    float moonMask = 1.0 - smoothstep(0.00007,0.00011,moonAngular);
+    float moonHalo = (exp(-moonAngular * 220.0) * 0.65 + exp(-moonAngular * 24.0) * 0.14) * (1.0 - 0.94 * poleVis);
+    skyCol += vec3(0.80, 0.89, 1.0) * ((moonMask * 2.6 + moonHalo) * uMoon.w * skyFade);
   }
 
   #ifdef BAKE_ENV
@@ -1024,9 +1028,30 @@ void main() {
   #else
   // Above a floodlit circuit the eye loses the clouds: a black, calm sky, only a hint of them round the moon
   if (d.y > 0.0) skyCol = mix(skyCol, seeClouds(d, skyCol, cosTheta), 1.0 - 0.72 * poleVis * starVis);
+  // The sun behind broken cloud: shafts of lit air fan out from it, brightest below it where they cross the haze
+  if (uBeams > 0.01 && sDir.y > 0.03) {
+    vec3 side = normalize(cross(sDir, vec3(0.0, 1.0, 0.0))), over = cross(side, sDir);
+    float turn = atan(dot(d, side), dot(d, over)) * 0.159154943, from = acos(clamp(cosTheta, -1.0, 1.0));
+    float shafts = textureLod(cloudNoise, vec3(turn * 3.0, 0.37, 0.61), 0.0).r * 0.7 + textureLod(cloudNoise, vec3(turn * 8.0, 0.83, 0.19), 0.0).r * 0.3;
+    shafts = smoothstep(0.44, 0.74, shafts) * smoothstep(0.14, 0.40, from) * (1.0 - smoothstep(0.60, 1.20, from));
+    shafts *= (0.25 + 0.75 * (1.0 - smoothstep(-0.75, 0.25, dot(d, over) / max(sin(from), 0.05)))) * smoothstep(-0.01, 0.05, d.y);
+    skyCol += glowColor * (shafts * uBeams * 0.17);
+  }
   // The same air as over the land: whatever is far enough away ends in the colour of the horizon
   float up = max(d.y, 0.0), bent = up + 0.055 * exp(-up * 14.0);
   skyCol = mix(airToward(d, sDir, discVis, glowColor), skyCol, airThrough(7.2 / (bent * uAir.y), uSkyEyeY, 20.0 / uAir.y));
+  // Lightning: one crooked channel from the cloud to the ground, and the cloud lit where it leaves it
+  if (uBolt.z > 0.003) {
+    vec2 toward = normalize(d.xz + 1e-5);
+    if (dot(toward, uBolt.xy) > 0.5) {
+      float beside = toward.x * uBolt.y - toward.y * uBolt.x, high = d.y / max(length(d.xz), 1e-3) / uBolt.w;
+      float bend = (textureLod(cloudNoise, vec3(high * 0.8, 0.21, uBolt.x), 0.0).r - 0.5) * 0.16 + (textureLod(cloudNoise, vec3(high * 4.5, 0.57, uBolt.y), 0.0).g - 0.5) * 0.035;
+      float off = abs(beside - bend * (0.25 + high)), wide = max(0.0007, fwidth(beside) * 1.3);
+      float channel = (1.0 - smoothstep(0.0, wide, off)) * (1.0 - smoothstep(0.95, 1.2, high)) * step(0.0, high);
+      float lit = exp(-(beside * beside * 14.0 + (high - 1.15) * (high - 1.15) * 2.5));
+      skyCol += vec3(0.86, 0.90, 1.0) * (uBolt.z * (channel * 7.0 + 0.12 * exp(-off * 90.0) + 0.55 * lit));
+    }
+  }
   // A floodlit circuit stands under a dome of its own light: dust in the beams, brightest low and towards the track. A
   // town far away leaves a warm one. The land stays dark in front of them, and so the night has a distance.
   float lampDome = poleVis * starVis;
@@ -2243,6 +2268,9 @@ export class Lighting {
       uFastSky: { value: 0.0 },
       uTime: { value: 0.0 },
       sunDir: { value: new THREE.Vector3(0, 0.25, 0.97) },
+      uMoon: { value: new THREE.Vector4(0, 1, 0, 0) },
+      uBeams: { value: 0.0 },
+      uBolt: { value: new THREE.Vector4(1, 0, 0, 1) },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms: this.domeUniforms,
@@ -2819,6 +2847,10 @@ export class Lighting {
     this.sun.color.copy(this._mix("sunColor"));
     this.sun.intensity = this._f("sunInt");
     this.sun.shadow.radius = this._softness * (1 + 1.5 * this._some("soft")); // a lamp as wide as the sky throws no edge
+    // Between the sun and the night the lamp changes sides, and throws no shadow while it does
+    const cast = A.shadows === undefined ? 1 : A.shadows + ((B.shadows ?? 1) - A.shadows) * u;
+    this.sun.shadow.intensity = this.sunFar.shadow.intensity = cast;
+    if (this.sunHero?.shadow) this.sunHero.shadow.intensity = cast;
     if (this.renderer) this.renderer.toneMappingExposure = this.currentExposure;
     if ("environmentIntensity" in this.scene) this.scene.environmentIntensity = this._f("envInt");
 
@@ -2964,10 +2996,11 @@ export class Lighting {
     U.glowColor.value.copy(this._mix("glowC"));
     U.cloudTint.value.copy(this._mix("cloudTint")).multiplyScalar(lift);
     U.cloudShadow.value.copy(this._mix("cloudShadow")).multiplyScalar(lift);
-    if (this.flash > 0) {
+    if (this.flash > 0) { // a closed deck is drawn from the colours of the sky: lightning lights those as well
       U.cloudTint.value.addScalar(1.5 * this.flash);
       U.cloudShadow.value.addScalar(0.7 * this.flash);
-      U.horizonColor.value.addScalar(0.35 * this.flash);
+      U.horizonColor.value.addScalar(0.6 * this.flash);
+      U.topColor.value.addScalar(0.45 * this.flash);
     }
     U.glowAmount.value = this._f("haze");
     U.discVis.value = this._f("disc");
@@ -2976,6 +3009,14 @@ export class Lighting {
     U.starVis.value = this._f("stars");
     U.uTime.value = t;
     U.sunDir.value.copy(this._dir);
+    if (A.moonVis === undefined) U.uMoon.value.set(this._dir.x, this._dir.y, this._dir.z, U.starVis.value * smoothstep(Math.max(0, Math.min(1, (U.starVis.value - 0.75) / 0.2))));
+    else {
+      const mEl = this._some("moonEl") * DEG, mAz = (A.moonAz + (((B.moonAz - A.moonAz) % 360 + 540) % 360 - 180) * u) * DEG;
+      U.uMoon.value.set(Math.cos(mAz) * Math.cos(mEl), Math.sin(mEl), Math.sin(mAz) * Math.cos(mEl), this._some("moonVis"));
+    }
+    U.uBeams.value = this._some("beams");
+    if (this.flash > 0) U.uBolt.value.set(Math.cos(this._bolt.bearing * DEG), Math.sin(this._bolt.bearing * DEG), this.flash, Math.min(1.4, AIR.uAir.value.w / this._bolt.reach));
+    else U.uBolt.value.z = 0;
 
     // ---- Sky lighting for paint, polished metal and surface reflections
     const pf = this._f("pole");
@@ -2989,6 +3030,8 @@ export class Lighting {
     sky.cover = U.cloudCover.value;
     sky.ice = U.cirrusCover.value;
     sky.tower = this._some("tower");
+    sky.ahead = this._some("ahead");
+    sky.behind = this._some("behind");
     sky.sun = this._dir;
     sky.wind = this.wind;
     sky.fixed = running; // the same clouds over the same second of a session, whenever they are drawn
