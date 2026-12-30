@@ -42,7 +42,7 @@ These are simulated loads. Matching real brake hardware, continuous pedal traces
 
 ## Reading the wheel
 
-Press `N` to cycle to the **Tyres** page. **THERMAL GRIP** shows how tread and core temperatures affect the tyre's potential grip, rounded to five percentage points. At 100%, the tyre is in or close to its preferred temperature range. It can still be worn, flat-spotted, sliding or on a wet patch. The telemetry CSV calls this factor `thermal_grip`. The overlay's **Tyre grip in use** shows force utilisation, a different measurement.
+Press `N` to cycle to the **Tyres** page. It shows surface and core temperature, and wear or the flat spot of each tyre. **GRIP** shows how tread and core temperatures affect the tyre's potential grip, rounded to five percentage points. At 100%, the tyre is in or close to its preferred temperature range. It can still be worn, flat-spotted, sliding or on a wet patch. The telemetry CSV calls this factor `thermal_grip`. The overlay's **Tyre grip in use** shows force utilisation, a different measurement.
 
 **BRK** shows disc temperature in whole degrees Celsius. Its bar keeps the same scale starting at 80 °C. Cold readings can fall below that. A dash replaces an unavailable grip or disc sample on the tyre page.
 

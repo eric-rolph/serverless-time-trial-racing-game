@@ -41,10 +41,26 @@ function controls(options = {}) {
     input.drivenAt = performance.now();
     poll();
   };
-  return { pitMgr, input, togglePitMfd, setStatus, key, press, advance: ms => { now += ms; } };
+  const page = down => { pad.buttons[15].pressed = down; input.drivenAt = performance.now(); poll(); };
+  return { page, pitMgr, input, togglePitMfd, setStatus, key, press, advance: ms => { now += ms; } };
 }
 
 describe("Pit controls on track", () => {
+  it("turns the page of the wheel's display with its key and its pad button, once per press, wherever they lie", () => {
+    const cycleMfdPage = vi.fn(), { input, key, page } = controls({ cycleMfdPage, audio: { start() {} } });
+    key("KeyN");
+    key("KeyN", { repeat: true });
+    expect(cycleMfdPage).toHaveBeenCalledTimes(1);
+    page(true); page(true);
+    expect(cycleMfdPage).toHaveBeenCalledTimes(2);
+    page(false);
+    input.bindings.set("keys", "page", 0, "Numpad0");
+    key("KeyN");
+    expect(cycleMfdPage).toHaveBeenCalledTimes(2);
+    key("Numpad0");
+    page(true);
+    expect(cycleMfdPage).toHaveBeenCalledTimes(4);
+  });
   it.each([false, true])("keeps limiter independent of stop and compound, manual mode %s", manual => {
     const { pitMgr, key, press, advance, togglePitMfd } = controls();
     pitMgr.setManualLimiterMode(manual);

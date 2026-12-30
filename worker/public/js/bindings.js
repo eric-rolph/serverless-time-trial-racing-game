@@ -26,6 +26,7 @@ export const ACTIONS = Object.freeze([
   action("camera", "Change camera", ["KeyC", null], ["north", null], false),
   action("limiter", "Pit limiter", ["KeyK", null], ["dpadDown", null], false),
   action("pitRequest", "Request pit stop", ["KeyY", null], ["ry-", null], false),
+  action("page", "Next page on the wheel", ["KeyN", null], ["dpadRight", null], false),
   action("reset", "Restart the lap", ["KeyR", null], ["view", null], false),
   action("markPoint", "Save practice point", ["KeyJ", null], [null, null], false),
   action("runPoint", "Return to practice point", ["KeyZ", null], [null, null], false),
@@ -40,7 +41,7 @@ const TAKEN = Object.freeze({
   Digit1: "Chase", Digit2: "Cockpit", Digit3: "Helmet", Digit4: "T-Cam", Digit5: "Bumper",
   Digit6: "Trackside", Digit7: "Rear Wing", Digit8: "Drone",
   KeyI: "Setup", KeyH: "Halo", KeyU: "Display layout", KeyT: "Pedal traces", KeyL: "Light", KeyM: "Sound",
-  KeyV: "Mirror", KeyN: "Wheel display", KeyO: "Clear the visor", KeyP: "Pit strategy", BracketLeft: "Look left",
+  KeyV: "Mirror", KeyO: "Clear the visor", KeyP: "Pit strategy", BracketLeft: "Look left",
   BracketRight: "Look right", Numpad4: "Look left", Numpad6: "Look right", F1: "Keys and rules", F2: "Cars near me", F3: "Ask the engineer",
 });
 
@@ -221,7 +222,7 @@ export class Bindings {
     const b = (id) => this.label(id, { device: "pad" });
     const stick = this.pad.steerLeft[0] === "lx-" && this.pad.steerRight[0] === "lx+" ? "Left stick" : `${b("steerLeft")} ${b("steerRight")}`;
     const parts = [[stick, "steer"], [b("gas"), "accelerate"], [b("brake"), "brake"], [`${b("shiftDown")} ${b("shiftUp")}`, "gears"], [b("boost"), "boost"],
-      [b("drs"), "active aero"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit limiter"],
+      [b("drs"), "active aero"], [b("handbrake"), "handbrake"], [b("camera"), "camera"], [b("limiter"), "pit limiter"], [b("page"), "wheel page"],
       [b("pitRequest"), "request stop"], [b("reset"), "restart"]];
     return parts.filter(([key]) => key.trim()).map(([key, what]) => `${key} ${what}`).join(" · ");
   }

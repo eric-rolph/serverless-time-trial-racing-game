@@ -19,32 +19,40 @@ const FLAGS = { u: 58, v: [82, 75.5, 69] };          // two columns of three, 6.
 // Six buttons a side on a line that leans inwards: [u, v, big]. Caps 11 mm, the top one 15 mm; guards 18 and 23 mm.
 const BUTTON_PLACES = [[80, 75, 1], [74, 53, 0], [66, 32, 0], [62, 10, 0], [61, -12, 0], [59, -33, 0]];
 // What each cap says and does: left column first (driver's left), top to bottom. `live` names the game state it follows.
-// Three letters at most, so that they can be read from the seat: OT overtake boost, RAD radio, LCH launch, DRK drink,
-// WNG open wing, PG display page, WET rain light.
+// Every one stands for something the game has. Three letters at most, so that they can be read from the seat:
+// R reverse, BST battery boost, RAD a question to the engineer, BB brake balance (set in the garage), LCH launch,
+// MRK save a practice point, PIT limiter, WNG open wings, PG display page, BOX stop on this lap, WET rain light.
+// What a driver presses on the way lies in the upper four rows, where his thumb gets to.
 const BUTTONS = [
-  { text: "N", hex: 0x2fae4a, ink: "#fff", live: "neutral" },
-  { text: "OT", hex: 0x8a3fc4, ink: "#fff", live: "boost" },
-  { text: "RAD", hex: 0xe8892a, ink: "#111" },
+  { text: "R", hex: 0x2fae4a, ink: "#fff", live: "reverse" },
+  { text: "BST", hex: 0x8a3fc4, ink: "#fff", live: "boost" },
+  { text: "RAD", hex: 0xe8892a, ink: "#111", live: "radio" },
+  { text: "MRK", hex: 0xe9ebee, ink: "#111", live: "mark" },
   { text: "BB+", hex: 0x9fd7e6, ink: "#111", live: "biasUp" },
   { text: "LCH", hex: 0xd9482b, ink: "#fff", live: "launch" },
-  { text: "DRK", hex: 0xe9ebee, ink: "#111" },
   { text: "PIT", hex: 0xf0c81e, ink: "#111", live: "pit" },
   { text: "WNG", hex: 0x2a6fd6, ink: "#fff", live: "wing" },
-  { text: "OK", hex: 0xe9ebee, ink: "#111" },
+  { text: "PG", hex: 0x2fae4a, ink: "#fff", live: "page" },
+  { text: "BOX", hex: 0xe9ebee, ink: "#111", live: "box" },
   { text: "BB\u2212", hex: 0x9fd7e6, ink: "#111", live: "biasDown" },
-  { text: "PG", hex: 0x2fae4a, ink: "#fff", live: "menu" },
   { text: "WET", hex: 0xd0d4da, ink: "#111", live: "rain" },
 ];
-// Four rotaries around the centre one: [u, v, ring colour, label, rest angle]. Skirt 24 mm, knob 15 mm.
+// Four rotaries around the centre one: [u, v, ring colour, label, the setting it stands at, its scale]. Skirt 24 mm, knob 15 mm.
+// They show how the car is set up: wings and gear ratios from the garage, traction control and ABS from the driving help.
+// The controls of the coming hybrid physics (recovery, differential) take their places in this table: controls.md of the lane.
+const STEPS = { at: value => value * .55, marks: [-3, -2, -1, 0, 1, 2, 3].map(n => [n, n > 0 ? "+" + n : String(n)]) };
+const SWITCH = { at: value => value ? .65 : -.65, marks: [[0, "OFF"], [1, "ON"]] };
 const ROTARIES = [
-  [-31, 1, 0xb3261e, "RECOV", .5], [31, 1, 0x1f6fb0, "ENGINE", -.9],
-  [-30, -38, 0x9aa4b2, "DIFF", -.3], [30, -38, 0xc0983a, "TORQUE", 1.2],
+  [-31, 1, 0xb3261e, "AERO", "aero", STEPS], [31, 1, 0x1f6fb0, "RATIO", "ratio", STEPS],
+  [-30, -38, 0x9aa4b2, "TC", "tc", SWITCH], [30, -38, 0xc0983a, "ABS", "abs", SWITCH],
 ];
 const CENTRE = { u: 0, v: -17, ring: 20 };           // page selector, coloured ring 40 mm
-const RING_WORDS = ["TYRE", "DMG", "ERS", "FUEL", "BRK", "DIFF", "AERO", "TC", "HS", "GAIN", "DAMP", "SLIP", "SHIFT", "FAIL", "PIT", "RACE"];
-const RING_HEX = ["#1d1d1f", "#c8281e", "#e8e8e8", "#2f9e44", "#e8e8e8", "#f0c81e", "#2f9e44", "#e8e8e8", "#1b9e77", "#e8e8e8", "#e8e8e8", "#2a6fd6", "#e8e8e8", "#e8892a", "#f0c81e", "#c8281e"];
+// Fields of its ring, clockwise from the top. The pages of the display lie around the top, the first one two fields left.
+const RING_WORDS = ["ERS", "BRK", "RACE", "DMG", "", "", "", "", "", "", "", "", "", "", "DRV", "TYRE"];
+const RING_HEX = ["#2f9e44", "#e8e8e8", "#c8281e", "#e8892a", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#2a6fd6", "#f0c81e"];
 const THUMBWHEEL = { u: 80, v: 2, r: 7, w: 8 };      // ribbed wheels in slots beside the fourth button
-const THUMB_ROTARY = { u: 112, v: 56, r: 11 };       // drums on the ears, 24 mm
+const THUMB_ROTARY = { u: 112, v: 56, r: 11 };       // drums on the ears, 24 mm: what the screen shows, height of the seat
+const DRUM_MARKS = 12;
 // Centre line of a grip [u, v, depth]: 32 mm across and 37 mm deep, a horn turning in under the plate. It bows
 // outwards, widest where the palm lies; its top runs in under the drum on the ear, its foot ends in a clamp on the
 // lower edge of the plate.
@@ -63,6 +71,8 @@ export const WHEEL_GRIP = {
   shiftPad: { x: [.076, .121], y: [-.013, .039], z: [.0255, .0306] },
   clutchPad: { x: [.057, .110], y: [-.054, -.029], z: [.0265, .0296] },
   plateFront: -.012,
+  // Caps under the thumb from above downwards [x, y]
+  buttons: BUTTON_PLACES.map(([u, v]) => [u * MM, v * MM]),
   // The drum on the ear above the thumb: [x, y, radius, how far it stands off the plate]
   thumbDrum: [THUMB_ROTARY.u * MM, THUMB_ROTARY.v * MM, .013, .0112],
   // The opening in the plate beside the grip, where the thumb hooks in: [from, to] in x and y
@@ -468,21 +478,25 @@ function labels() {
     const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2;
     print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, word(b.text, b.ink, 900, .94));
   });
-  // Scales of the four rotaries, the same print under each
-  const scale = cell(256, 256);
-  if (ctx) {
-    ctx.save(); ctx.translate(scale[0] + 128, scale[1] + 128);
-    ctx.fillStyle = ctx.strokeStyle = "#e9ebee"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = `800 21px ${face}`; ctx.lineWidth = 3;
-    for (let k = 0; k < 12; k++) {
-      const a = (k - 5.5) / 12 * 2 * Math.PI * .86;
-      ctx.fillText(String(k + 1), Math.sin(a) * 110, -Math.cos(a) * 110);
-      ctx.beginPath(); ctx.moveTo(Math.sin(a) * 92, -Math.cos(a) * 92); ctx.lineTo(Math.sin(a) * 98, -Math.cos(a) * 98); ctx.stroke();
+  // Scales under the four rotaries, each its own
+  for (const [u, v, , , , scale] of ROTARIES) print(u, v, Z_PLATE - .1, 34, 34, 0, 192, (c, w) => {
+    c.translate(w / 2, w / 2); c.scale(w / 256, w / 256);
+    c.fillStyle = c.strokeStyle = "#e9ebee"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = `800 ${scale === SWITCH ? 27 : 24}px ${face}`; c.lineWidth = 3;
+    for (const [value, text] of scale.marks) {
+      const a = scale.at(value), sin = Math.sin(a), cos = -Math.cos(a);
+      c.fillText(text, sin * 108, cos * 108);
+      c.beginPath(); c.moveTo(sin * 90, cos * 90); c.lineTo(sin * 96, cos * 96); c.stroke();
     }
-    ctx.restore();
-  }
-  for (const [u, v] of ROTARIES) quads.push({ u, v, z: Z_PLATE - .1, w: 34, h: 34, turn: 0, r: scale });
-  // The same numbers on top of the two thumb drums, leaning with them
-  for (const side of [1, -1]) quads.push({ u: 0, v: 0, z: -11.3, w: 20.5, h: 20.5, turn: 0, r: scale, lean: drumPlace(side) });
+  });
+  // Numbers on top of the two thumb drums, leaning and turning with them under a fixed index
+  const drums = [1, -1].map(side => {
+    print(0, 0, -11.3, 20.5, 20.5, 0, 160, (c, w) => {
+      c.translate(w / 2, w / 2); c.fillStyle = "#e9ebee"; c.textAlign = "center"; c.textBaseline = "middle"; c.font = `800 22px ${face}`;
+      for (let k = 0; k < DRUM_MARKS; k++) { c.fillText(String(k + 1), 0, -w * .4); c.rotate(2 * Math.PI / DRUM_MARKS); }
+    });
+    quads[quads.length - 1].lean = drumPlace(side);
+    return quads.length - 1;
+  });
   // Coloured ring of the page selector: sixteen fields of 22.5 degrees, the three pages of the display at the top
   print(CENTRE.u, CENTRE.v, Z_PLATE - .1, 2 * CENTRE.ring, 2 * CENTRE.ring, 0, 384, (c, w) => {
     const mid = w / 2, outer = mid - 2, inner = mid * 11.2 / CENTRE.ring;
@@ -505,24 +519,33 @@ function labels() {
   const INK = "#e9ebee";
   print(0, 18.6, Z_PLATE - .1, 24, 6.6, 0, 256, word("APEX", INK, "italic 900", .96));
   for (const [u, , , text] of ROTARIES.slice(0, 2)) print(u, 21.6, Z_PLATE - .1, 17, 4.1, 0, 192, word(text, INK, 800));
-  print(ROTARIES[2][0], -59.5, Z_PLATE - .1, 14, 4.6, 0, 160, word(ROTARIES[2][3], "#fff", 800, .8, "#8a3fc4"));
-  print(ROTARIES[3][0], -59.5, Z_PLATE - .1, 17, 4.6, 0, 192, word(ROTARIES[3][3], "#fff", 800, .8, "#2a6fd6"));
+  print(ROTARIES[2][0], -60, Z_PLATE - .1, 16, 6.4, 0, 160, word(ROTARIES[2][3], "#fff", 900, .9, "#8a3fc4"));
+  print(ROTARIES[3][0], -60, Z_PLATE - .1, 16, 6.4, 0, 160, word(ROTARIES[3][3], "#fff", 900, .9, "#2a6fd6"));
   print(-84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("BAL", INK, 900));
-  print(84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("ENT", INK, 900));
+  print(84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("MIR", INK, 900));
   print(-119, 74, Z_PLATE - .1, 14, 4.2, .42, 128, word("MODE", INK, 900));
-  print(119, 74, Z_PLATE - .1, 14, 4.2, -.42, 128, word("FUEL", INK, 900));
+  print(119, 74, Z_PLATE - .1, 14, 4.2, -.42, 128, word("SEAT", INK, 900));
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
 
-  const pos = [], uv = [], nor = [], idx = [];
-  for (const { u, v, z, w, h, turn, r, lean } of quads) {
-    const cos = Math.cos(turn), sin = Math.sin(turn), base = pos.length / 3;
-    for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      const du = a * w / 2 * cos - b * h / 2 * sin, dv = a * w / 2 * sin + b * h / 2 * cos;
-      _v.set(-(u + du) * MM, (v + dv) * MM, z * MM); _w.set(0, 0, -1);
-      if (lean) { _v.applyMatrix4(lean); _w.transformDirection(lean); }
-      pos.push(_v.x, _v.y, _v.z); nor.push(_w.x, _w.y, _w.z);
-      uv.push((r[0] + (a > 0 ? r[2] : 0)) / 1024, 1 - (r[1] + (b > 0 ? 0 : r[3])) / 1024);
+  /** Corners of a quad, turned by `turn`: written to `put`. */
+  const corners = ({ u, v, z, w, h, lean }, turn, put) => {
+    const cos = Math.cos(turn), sin = Math.sin(turn);
+    for (let k = 0; k < 4; k++) {
+      const a = k === 1 || k === 2 ? 1 : -1, b = k > 1 ? 1 : -1, du = a * w / 2 * cos - b * h / 2 * sin, dv = a * w / 2 * sin + b * h / 2 * cos;
+      _v.set(-(u + du) * MM, (v + dv) * MM, z * MM);
+      if (lean) _v.applyMatrix4(lean);
+      put(_v, a, b, k);
     }
+  };
+  const pos = [], uv = [], nor = [], idx = [];
+  for (const quad of quads) {
+    const { turn, r, lean } = quad, base = pos.length / 3;
+    _w.set(0, 0, -1);
+    if (lean) _w.transformDirection(lean);
+    corners(quad, turn, (p, a, b) => {
+      pos.push(p.x, p.y, p.z); nor.push(_w.x, _w.y, _w.z);
+      uv.push((r[0] + (a > 0 ? r[2] : 0)) / 1024, 1 - (r[1] + (b > 0 ? 0 : r[3])) / 1024);
+    });
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
   const g = new THREE.BufferGeometry();
@@ -536,7 +559,11 @@ function labels() {
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
   }
-  return { geometry: g, map };
+  return { geometry: g, map, used: y + row, turnDrum(k, turn) {
+    const at = g.attributes.position;
+    corners(quads[drums[k]], turn, (p, a, b, corner) => at.setXYZ(drums[k] * 4 + corner, p.x, p.y, p.z));
+    at.needsUpdate = true;
+  } };
 }
 
 /** 2x2 twill, tows 2 mm wide: colour of the cloth and the lie of its fibres. */
@@ -685,7 +712,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   geo.cap.setAttribute("aGlow", glow);
   const knobs = many("wheel rotaries", geo.knob, mats.knob, 4);
   const setKnob = (k, turn) => knobs.setMatrixAt(k, put(_m, ROTARIES[k][0], ROTARIES[k][1], Z_PLATE - 3.6, 0, 0, turn));
-  ROTARIES.forEach((r, k) => setKnob(k, r[4]));
+  ROTARIES.forEach((r, k) => setKnob(k, r[5].at(0)));
   const thumbs = many("wheel thumb wheels", geo.thumb, mats.thumb, 2);
   const setThumb = (k, turn) => thumbs.setMatrixAt(k, put(_m, (k ? 1 : -1) * THUMBWHEEL.u, THUMBWHEEL.v, Z_POD + 1.9, turn));
   setThumb(0, 0); setThumb(1, .4);
@@ -708,20 +735,29 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
 
   // What the driver last did, so that a cap goes down for a moment when its function changes
   const press = new Float32Array(12), down = new Float32Array(12).fill(-1), lit = new Float32Array(12).fill(-1);
-  const last = { gear: null, pit: null, launch: null, page: null, bias: null, knob: -9, thumb: -9, clutch: -1, wet: false };
-  const LIVE = Object.fromEntries(BUTTONS.map((b, k) => [b.live, k]).filter(([name]) => name));
-  const RECOVERY = { HARV: -.9, BAL: .5, OTS: 1.7 };
-  const tap = name => { press[LIVE[name]] = .16; };
+  const last = { reverse: null, pit: null, launch: null, page: null, bias: null, thumb: -9, box: null, mirror: null, wet: false };
+  const stands = new Float64Array(ROTARIES.length).fill(NaN), drumStands = new Float64Array(2).fill(NaN);
+  const LIVE = Object.fromEntries(BUTTONS.map((b, k) => [b.live, k]));
+  const PRESS_SEC = .16;
+  /** A cap goes down once: for functions the car's telemetry does not tell (radio, practice point). */
+  const tap = name => { if (name in LIVE) press[LIVE[name]] = PRESS_SEC; };
+  /** Row of the cap (0 to 3 from above) that the left (1) or right (-1) thumb is on, or -1. */
+  function thumbRow(side) {
+    const first = side > 0 ? 0 : 6;
+    for (let k = 0; k < 4; k++) if (press[first + k] > 0) return k;
+    return down[first + 1] === 1 ? 1 : -1; // held: boost and wings
+  }
   /** Once a frame from the car's telemetry. Nothing is allocated and nothing uploaded unless a part moved. */
   function update(s) {
     const dt = s.dt > 0 ? Math.min(s.dt, .1) : 0;
-    const neutral = s.gear === "N", pit = Boolean(s.pitLimiter), launch = Boolean(s.launchMode);
-    if (last.gear !== null && neutral !== last.gear && neutral) tap("neutral");
+    const reverse = s.gear === 0, set = s.settings, box = Boolean(set?.stop), pit = Boolean(s.pitLimiter), launch = Boolean(s.launchMode);
+    if (last.reverse !== null && reverse !== last.reverse) tap("reverse");
+    if (last.box !== null && box !== last.box) tap("box");
     if (last.pit !== null && pit !== last.pit) tap("pit");
     if (last.launch !== null && launch !== last.launch) tap("launch");
-    if (last.page !== null && s.mfdPage !== last.page) tap("menu");
+    if (last.page !== null && s.mfdPage !== last.page) tap("page");
     if (last.bias !== null && Math.abs(s.brakeBias - last.bias) > .01) tap(s.brakeBias > last.bias ? "biasUp" : "biasDown");
-    last.gear = neutral; last.pit = pit; last.launch = launch; last.page = s.mfdPage; last.bias = s.brakeBias;
+    last.reverse = reverse; last.box = box; last.pit = pit; last.launch = launch; last.page = s.mfdPage; last.bias = s.brakeBias;
     if (Boolean(s.wet) !== last.wet) {
       // In the rain a film of water lies on rubber and housings: they shine, the lacquered carbon did already
       last.wet = Boolean(s.wet);
@@ -733,17 +769,26 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
       if (press[k] > 0) press[k] = Math.max(0, press[k] - dt);
       const name = BUTTONS[k].live;
       const held = (name === "boost" && s.boost) || (name === "wing" && s.wing);
-      const on = held || (name === "neutral" && neutral) || (name === "pit" && pit) || (name === "launch" && launch) || (name === "rain" && s.wet);
-      const depth = held ? 1 : press[k] > 0 ? Math.sin(press[k] / .16 * Math.PI) : 0;
+      const on = held || (name === "reverse" && reverse) || (name === "box" && box) || (name === "pit" && pit) || (name === "launch" && launch) || (name === "rain" && s.wet);
+      const depth = held ? 1 : press[k] > 0 ? Math.sin(press[k] / PRESS_SEC * Math.PI) : 0;
       if (Math.abs(depth - down[k]) > .02) { down[k] = depth; setCap(k, depth * TRAVEL); moved = true; }
       const shine = on ? 1.6 : 0;
       if (shine !== lit[k]) { lit[k] = shine; glow.array[k] = shine; shone = true; }
     }
     if (moved) caps.instanceMatrix.needsUpdate = true;
     if (shone) glow.needsUpdate = true;
-    // The recovery rotary follows the flow of the battery, the left thumb wheel the brake balance
-    const turn = RECOVERY[s.ersMode] ?? RECOVERY.BAL;
-    if (turn !== last.knob) { last.knob = turn; setKnob(0, turn); knobs.instanceMatrix.needsUpdate = true; }
+    // Dials stand at the settings of car, driving help, screen and seat; the left thumb wheel at the brake balance
+    if (set) {
+      for (let k = 0; k < ROTARIES.length; k++) {
+        const value = Number(set[ROTARIES[k][4]]) || 0;
+        if (value !== stands[k]) { stands[k] = value; setKnob(k, ROTARIES[k][5].at(value)); knobs.instanceMatrix.needsUpdate = true; }
+      }
+      const screen = Number(set.screen) || 0, seat = Number(set.seat) || 0;
+      if (screen !== drumStands[0]) { drumStands[0] = screen; ink.turnDrum(0, screen * 2 * Math.PI / DRUM_MARKS); }
+      if (seat !== drumStands[1]) { drumStands[1] = seat; ink.turnDrum(1, seat * 2 * Math.PI / DRUM_MARKS); }
+      const mirror = Boolean(set.mirror);
+      if (mirror !== last.mirror) { last.mirror = mirror; setThumb(1, mirror ? .55 : .4); thumbs.instanceMatrix.needsUpdate = true; }
+    }
     const bias = Number.isFinite(s.brakeBias) ? Math.round(s.brakeBias * 10) * .07 : 0;
     if (bias !== last.thumb) { last.thumb = bias; setThumb(0, bias); thumbs.instanceMatrix.needsUpdate = true; }
     for (const p of pivots) {
@@ -785,5 +830,5 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   };
   // Only the plate and the grips throw a shadow on the driver's legs
   root.traverse(o => { if ((o.isMesh || o.isInstancedMesh) && o !== body && o !== grips) { o.castShadow = false; o.userData.skipShadowCast = true; } });
-  return { root, shiftBar, tireLeds, mfdDialPivot, update, setDetail, triangles, materials: mats, get detail() { return detail; } };
+  return { root, shiftBar, tireLeds, mfdDialPivot, update, tap, thumbRow, setDetail, triangles, materials: mats, get detail() { return detail; } };
 }

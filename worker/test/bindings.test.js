@@ -30,7 +30,7 @@ describe("Keys and buttons", () => {
   });
 
   it("changes both slots of every action on keyboard and controller, and keeps them after a reload", () => {
-    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash", "Minus", "Equal", "Semicolon", "BracketLeft", "BracketRight", "Quote"]);
+    const keys = Array.from({ length: 10 }, (_, i) => `Digit${i}`).concat(Array.from({ length: 12 }, (_, i) => `Numpad${i}`), ["Home", "End", "Insert", "PageUp", "PageDown", "Comma", "Period", "Slash", "Minus", "Equal", "Semicolon", "BracketLeft", "BracketRight", "Quote", "Backslash", "Backquote"]);
     const store = memory(), b = new Bindings(store);
     ACTIONS.forEach((a, i) => {
       expect(b.set("keys", a.id, 0, keys[2 * i])).toBe(true);
