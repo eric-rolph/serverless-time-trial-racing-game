@@ -1877,16 +1877,16 @@ if (apexEffWet > .01) {
       // nothing to reflect. Seen flat along the road only the tops of the film show, and those lie nearly level.
       if (apexPuddle < 0.98) {
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
-        float reach = zoom * min(0.026, 0.0018 + 0.042 * ndv);
+        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)); // looked at from higher up, a car stays a car in it
         float smearLod = clamp(log2(reach * 230.0) + 14.0 * past, 0.6, 5.0);
         float jog = (apexFine.b - 0.5) * 0.8;
         // and a little to both sides, so that no edge in it stays a ruled line
         float lean = reach * (0.34 + 0.7 * (apexMed.r + apexFine.g - 1.0));
-        vec3 smear = planarCol * 0.26;
+        vec3 smear = planarCol * 0.34;
         // It is drawn out towards the eye more than away from it: a dark tyre stands dark on the road right below itself
         for (int i = 1; i <= 4; i++) {
           float way = reach * (float(i) + jog), up = horizon - abs(horizon - way * 1.5), side = (i == 2 || i == 3 ? -lean : lean) * (0.6 + 0.4 * float(i));
-          float w = i == 1 ? 0.20 : i == 2 ? 0.15 : i == 3 ? 0.10 : 0.06;
+          float w = i == 1 ? 0.19 : i == 2 ? 0.13 : i == 3 ? 0.085 : 0.05;
           smear += textureLod(uRoadMirror, clamp(tap + vec2(side, up), vec2(0.002), vec2(0.998)), smearLod).rgb * w
             + textureLod(uRoadMirror, clamp(tap - vec2(side, way * 0.6), vec2(0.002), vec2(0.998)), smearLod).rgb * (w * 0.45);
         }
