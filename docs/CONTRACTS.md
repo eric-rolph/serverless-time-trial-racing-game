@@ -40,6 +40,9 @@ sim_set_setup3(ptr: u32) -> i32           // ABI 1.11: the 12 setup bytes of LAP
 sim_features() -> u32                     // ABI 1.11: feature bits of the loaded track (§8), 0 for
                                           // versions 1 and 2
 sim_control(which: u32) -> i32            // ABI 1.11: where live control 1..7 stands (§2), output-only
+sim_brake_front() -> f32                  // additive: N·m each front brake gives at full pressure in the
+                                          // last tick on a track with the car bit (§8), else 0;
+                                          // output-only, not hashed, for the client's pedal reference
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)

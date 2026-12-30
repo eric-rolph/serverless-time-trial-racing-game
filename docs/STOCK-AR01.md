@@ -18,7 +18,7 @@ Kernel `226ce214` at `f234d33` (30 December 2026) repairs how gravel and sand tr
 
 ### The kernel with the car of track version 3
 
-Kernel `f7067da4` at `50f27ff` (30 December 2026) adds the car of a version 3 file: heave element, energy rule, brake migration and three more live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §11 and §14, package 2). All of it lies behind feature bit 2; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch (`node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and C4 and C8 with the street venue of the pinned SHA-256 `66a3ed4a…`). C8's rendering question stays open.
+Kernel `f7067da4` at `50f27ff` (30 December 2026) adds the car of a version 3 file: heave element, energy rule, brake migration and three more live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §11 and §14, package 2). All of it lies behind feature bit 2; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch (`node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and C4 and C8 with the street venue of the pinned SHA-256 `66a3ed4a…`). C8's rendering question stays open. After the repair of that package the kernel is `24fd6c1e` at `dba994e`: the same eight cases, driven again from scratch, end on the same ticks and hashes.
 
 ## Containment and scoring in v4
 
