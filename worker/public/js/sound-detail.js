@@ -13,8 +13,8 @@ const beds = {
   artificialTurf: [530, 2400, .11, .47, .084, 0],
   grass: [265, 890, .13, .65, 0, .21],
   gravel: [470, 3150, .145, .68, 0, 1],
-  sand: [185, 1490, .134, .46, 0, .82],
-  dirt: [236, 720, .152, .6, 0, .56],
+  sand: [175, 1910, .24, .51, 0, .82],
+  dirt: [323, 962, .24, .62, 0, .56],
   pavedRunoff: [210, 2270, .078, .4, 2.9, .08],
   abrasiveRunoff: [490, 3900, .136, .75, 0, .32],
 };
@@ -32,7 +32,7 @@ export function surface({material, speed, load, slip, looseness, wetness, side},
   const v = travel(speed), pace = Math.sqrt(v / 55), wet = unit(wetness), slide = unit(slip);
   const pressure = Math.sqrt(unit(load / 3200)) * unit((v - .6) / 4);
   out.material = id;
-  out.pan = unit((side + 1) / 2) * 2 - 1;
+  out.pan = Number.isFinite(side) ? unit((side + 1) / 2) * 2 - 1 : 0;
   out.loose = looseness == null ? loose : unit(looseness);
   out.body = body * (.66 + .48 * pace);
   out.grit = grit * (.61 + .52 * pace + .16 * slide) * (1 - .41 * wet * out.loose);
@@ -43,6 +43,8 @@ export function surface({material, speed, load, slip, looseness, wetness, side},
 }
 
 function target(p, v, t, tau = .021) {
+  if (p._detail === v) return;
+  p._detail = v;
   p.setTargetAtTime(v, t, tau);
 }
 
@@ -61,9 +63,9 @@ class Grain {
       filter.Q.value = i ? .84 : 1.4;
       gain.gain.value = 0;
       src.connect(filter).connect(gain).connect(this.pan);
-      return {hz: filter.frequency, level: gain.gain};
+      return {hz: filter.frequency, level: gain.gain, q: filter.Q};
     });
-    src.start(0, offset % buffer.duration);
+    src.start(0, offset % (buffer.duration || 1));
     this.source = src;
   }
   play(x, t, gain) {
@@ -97,7 +99,7 @@ export class Detail {
     for (const w of this.wheels) {
       w.road?.quiet(t);
       w.tyre?.quiet(t);
-      w.ripple = 0;
+      w.clump = w.ripple = w.phase = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
     }
@@ -115,29 +117,48 @@ export class Detail {
     a._kerbHit[c] = edge ? kerbGain : 0;
     g.grit[c] = id === "gravel" ? 1 : 0;
     g.paving[c] = id === "pavedRunoff" || id === "abrasiveRunoff" ? 1 : 0;
-    g.off[c] = g.paving[c] || g.grit[c] || id === "grass" ? 1 : 0;
+    g.off[c] = g.grit[c] ? .76 : id === "grass" ? 1 : 0;
   }
   wheel(c, x, t, dt, rate, mix) {
     const w = this.wheels[c], a = this.a, b = surface(x, w.bed);
     if (!w.road && b.level) w.road = new Grain(a.ctx, a.channels.road, a.noiseBuf, c * 1.017);
-    w.road?.play(b, t, mix);
+    // Corrugations too fast for frame ticks still beat at the rolling
+    // frequency. Slower concrete seams get individual suspension hits.
+    if (b.hz >= 34 && b.material !== "rumbleKerb") {
+      b.body = b.hz;
+      b.high *= .66;
+    }
     const m = b.material;
+    if (b.level && (m === "sand" || m === "dirt" || m === "oldAsphalt")) {
+      w.clump = (w.clump || 0) + dt * rate * travel(x.speed);
+      const swell = .33*Math.sin(w.clump*1.87+c) + .21*Math.sin(w.clump*2.7+2*c);
+      b.level *= 1+swell;
+      b.grit *= 1+swell*.38;
+    }
+    if (w.road) {
+      target(w.road.bands[0].q, b.hz >= 34 ? 6 : 1.4, t);
+      w.road.play(b, t, mix * (b.hz >= 34 ? 1.65 : 1));
+    }
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
     if (b.level && rubble) w.carried = Math.max(w.carried, b.loose);
     else w.carried *= Math.exp(-dt * (1.15 + travel(x.speed) * .023));
     if (b.level && w.last && w.last !== m && (m === "sausageKerb" || m === "rampedKerb")) {
       const tall = m === "sausageKerb";
+      const side = a.roadStereo[c%2];
+      a.knock(tall ? 153 : 188, b.level * mix * (tall ? 1.95 : 1.32), tall ? .165 : .11, side);
+      a.burst(tall ? 345 : 510, b.level * mix * 2, .095, .9, (tall ? .094 : .046)/rate, side);
       a.burst(tall ? 102 : 169, b.level * mix * (tall ? 2.4 : 1.4), tall ? .115 : .063, 1.6, 0, a.roadStereo[c%2]);
     }
     // Kerb teeth in the base graph already follow actual travel direction.
     if (b.level && b.hz && b.hz < 34 && m !== "rumbleKerb" && t >= w.joint) {
-      a.burst(170, b.level * mix, .042, 1.3, 0, a.roadStereo[c%2]);
+      a.burst(260, b.level * mix * 2.5, .054, 1.3, 0, a.roadStereo[c%2]);
+      if (c<2) a.knock(124, b.level * mix * .63, .047, a.roadStereo[c%2]);
       w.joint = t + 1 / (b.hz * rate);
     }
     if (b.level && w.carried > .045 && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
-      const gain = .16 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
+      const gain = .29 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
       a.burst(1620 + 3050*u, gain, .012 + .009*u, 2.3, 0, dest);
       a.burst(408 + 414*u, gain*.8, .037, 2, .004, dest);
@@ -148,12 +169,17 @@ export class Detail {
   drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv) {
     const a = this.a, g = a.surfaces, t = a.ctx.currentTime;
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
+    if (a.quality >= 2) {
+      if (this.tick != null) this.clear();
+      return;
+    }
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
     if (cockpit) {
+      this.controls.inside = true;
       this.controls.warm();
       this.controls.update(state, extras);
-    } else if (this.controls.active.size || this.controls.angle != null) this.controls.clear();
+    } else if (this.controls.inside) this.controls.clear();
     const sky = extras?.weather;
     this.sky.frame({rain:wet, waterDepth:wet, draftLevel:extras?.draftLevel, draftPan:extras?.draftPan, ...sky},
       speed, dt, rate, cockpit, tv, (a._radioDuckActive ? .53 : 1) * (cockpit ? .81 : 1));
@@ -183,6 +209,15 @@ export class Detail {
       const ground = 1 - .8 * g.off[c];
       this.wheel(c, x, t, dt * rate, rate, mix * (1 - .56*unit(patch.level * 7)));
       if (!w.tyre && patch.level) w.tyre = new Grain(a.ctx, a.tyreTrim, a.noiseBuf, .47 + c*1.13);
+      if (w.tyre) {
+        // Rubber sticks and releases at the footprint. Torn tread interrupts
+        // that band in uneven groups as it rotates back onto the ground.
+        w.phase = ((w.phase || 0) + dt * rate * speed / .33) % (2*Math.PI);
+        const chip = unit(x.graining), hot = unit(x.blistering);
+        const lift = .5 + .5*Math.cos(w.phase + .81*c);
+        patch.level *= 1 + chip * (.23 + .46*Math.sin(2*w.phase)) + hot * (2.3*lift**6 - .3) + x.spin * (.39*Math.sin(.74*w.phase)+.21*lift);
+        target(w.tyre.bands[1].q, .84 + chip*2.3 + patch.tear*5.8, t);
+      }
       if (patch.tear) {
         // A locked contact chatters. Avoid a clean, fixed oscillator note.
         w.ripple += dt * rate * (27 + .72*speed + 3*c);
@@ -190,7 +225,13 @@ export class Detail {
         patch.grit *= 1 + .13*shiver*patch.tear;
         patch.level *= 1 + .24*shiver*patch.tear;
       }
-      w.tyre?.play(patch, t, ground * (tv ? .24 : cockpit ? 1 : .75));
+      const skid = Math.max(x.spin,x.lock,unit(x.slip-1));
+      if (skid) {
+        patch.body *= 1 + .17*Math.sin(w.ripple*.47);
+        patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
+        patch.level *= 1 + 1.05*skid;
+      }
+      w.tyre?.play(patch, t, (1-.5*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
   }
 }
@@ -211,8 +252,8 @@ export function tread(x, out = {}) {
   out.grit = (front ? 2420 : 1360) * (1 + .23*cold - .21*hot + .25*spin - .22*lock + .16*worn);
   out.high = unit(.48 + .28*cold - .18*hot + .32*grain + .13*worn - .14*blister);
   out.level = grip * (1-.48*unit(x.wetness)) *
-    (.115*edge + .068*ripping + .042*blister + .022*grain + .016*worn + .07*lock + .046*spin);
-  out.tear = grip * (1-unit(x.wetness)*.65) * Math.max(lock, .72*spin, .53*blister);
+    (.125*edge + .06*ripping + .105*blister + .095*grain + .063*worn + .11*lock + .064*spin + .043*cold*shear + .04*hot*shear);
+  out.tear = grip * (1-unit(x.wetness)*.65) * Math.max(lock, .72*spin, .53*blister, .52*unit(x.slip-1));
   return out;
 }
 
@@ -239,7 +280,7 @@ class Sky {
   reset(t) {
     for (const layer of this.layers) layer?.quiet(t);
     this.pending.length = 0;
-    this.dropAt = this.floorAt = 0;
+    this.rain = this.dropAt = this.floorAt = 0;
     this.time = this.count = 0;
     this.flash = null;
   }
@@ -253,18 +294,20 @@ class Sky {
     const s = weather(input, this.state), a = this.a, t = a.ctx.currentTime;
     this.time += dt * rate;
     const pace = unit(v/65), wash = (input.spray ?? input.draftLevel) || 0;
-    const rain = s.rain, spray = s.water * pace * unit(wash);
+    this.rain = s.rain >= (this.rain || 0) ? s.rain : s.rain + (this.rain - s.rain) * Math.exp(-dt*rate/.53);
+    const rain = this.rain < .001 ? 0 : this.rain, spray = s.water * pace * unit(wash);
     const roof = unit(input.stands ?? this.stands), wind = s.wind;
     const gust = 1 + .19*Math.sin(this.time*1.73) + .12*Math.cos(this.time*4.2);
     this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain), -.34, t);
     this.layer(1, 310 + 340*rain, 3170, mix * (.018*Math.sqrt(rain) + .12*rain**3), .44, t);
     this.layer(2, 205, 2310, mix * roof * rain * (cabin ? .045 : .146), this.standPan ?? 0, t);
     this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);
-    this.layer(4, 665, 5550, mix * spray * .18, input.draftPan || 0, t);
+    this.layer(4, 665, 5550, mix * spray * .10, input.draftPan || 0, t);
     if (rain && cabin && t >= this.dropAt) {
       const h = (.5 + .5*Math.sin(++this.count*141.871));
       // Hollow halo impacts above the sharper independent helmet drops.
-      a.burst(910 + 640*h, .044 + .096*rain, .033, 3.6, 0, a.roadStereo[h>.47?1:0]);
+      a.burst(910 + 640*h, mix * (.19 + .18*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
+      if (h < .67) a.burst(2700 + 1400*h, mix*.115, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
       this.dropAt = t + (.033 + .12*h*h) / ((.11 + rain*1.85) * rate);
     }
     if ((spray || s.water*pace) && !tv && t >= this.floorAt) {
@@ -273,14 +316,14 @@ class Sky {
     }
     if (input.flash != null && this.flash !== input.flash && s.delay != null) {
       this.flash = input.flash;
-      if (this.pending.length < 6) this.pending.push({at:this.time + s.delay, gain: .51/(1+s.delay*.38)});
+      if (this.pending.length < 6) this.pending.push({at:this.time + s.delay, gain: 1.24/(1+s.delay*.38)});
     }
     for (let i=this.pending.length-1;i>=0;i--) {
       const event = this.pending[i];
       if (this.time < event.at) continue;
       this.pending.splice(i,1);
       for (const [freq,delay,strength] of [[182,0,1],[83,.14,1.2],[117,.49,.75],[70,.83,.6]]) {
-        a.burst(freq, mix * event.gain * strength, 1.38, .8, delay / rate, a.channels.road);
+        a.burst(freq, mix * event.gain * strength, 1.85, .8, delay / rate, a.channels.road);
       }
     }
   }
@@ -310,6 +353,7 @@ export class Cockpit {
     return this.loading;
   }
   clear() {
+    this.inside = false;
     this.last.clear();
     this.angle = this.drs = this.event = null;
     for (const v of this.active) {
@@ -340,12 +384,15 @@ export class Cockpit {
   }
   play(kind, side = 0) {
     const a = this.a, ctx = a.ctx, t = ctx.currentTime;
+    // Background tabs may delay onended until after the next interaction.
+    for (const v of this.active) if (v.end <= t) this.active.delete(v);
     if (!Object.hasOwn(cuts,kind) || !["cockpit","helmet"].includes(a._lastCam) ||
       !a.audible || a.still || a.muted || this.active.size >= 5) return false;
     const gap = kind === "glove" ? .62 : kind === "drink" ? .8 : .036;
     if (t - (this.last.get(kind) ?? -Infinity) < gap) return false;
     this.last.set(kind,t);
-    const trim = (a._radioDuckActive ? .38 : 1) * (kind === "glove" ? .053 : kind === "drink" ? .083 : .19);
+    const trim = (a._radioDuckActive ? .38 : 1) *
+      (kind === "glove" ? .063 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
     const dest = a.channels.gears;
     if (!this.buffer) {
       const f = [2130,3370,1330,840,530,735,1170,580,810,2790,380][controls.indexOf(kind)];
@@ -357,13 +404,18 @@ export class Cockpit {
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.frequency.value = kind === "drink" ? 710 : kind === "glove" ? 1720 : 8200;
+    if (kind === "radio" || kind === "visor") {
+      filter.type = "highpass";
+      filter.frequency.value = kind === "radio" ? 1680 : 680;
+      a.burst(kind === "radio" ? 3300 : 1150,.069,.079,1.1,.013,dest);
+    }
     src.buffer = this.buffer;
     const [start, frames] = cuts[kind];
     const rate = (kind === "thumb" ? 1.31 : kind === "drink" ? .86 : 1) * (1+.026*Math.sin(179*t));
     src.playbackRate.value = rate;
     pan.pan.value = .49 * Math.max(-1,Math.min(1,side || 0));
     level.gain.value = trim;
-    const v = {src,level};
+    const v = {src,level,end:t+frames/(48000*rate)};
     src.connect(filter).connect(level).connect(pan).connect(dest);
     this.active.add(v);
     src.onended = () => {

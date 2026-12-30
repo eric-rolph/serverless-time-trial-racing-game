@@ -853,12 +853,12 @@ export class CrowdCheerSynth {
         this.stompFlt.tick(0);
       }
 
-      // 3. Dense stadium hand-clap & applause wall (24 overlapping voices -> smooth massive crowd applause)
+      // A few people start, then nearby rows join at irregular intervals.
       if (clapDrive > 0.03) {
-        const clapsPerSec = 24 + 195 * clapDrive;
+        const clapsPerSec = 3 + 118 * clapDrive * clapDrive;
         this.clapAcc += clapsPerSec * dt;
         if (this.clapAcc >= 1) {
-          this.clapAcc -= 1;
+          this.clapAcc -= .39 + 1.22 * this._randU();
           if (this._randU() < 0.90) this._spawnClap(this.smPan);
         }
       }
@@ -883,7 +883,7 @@ export class CrowdCheerSynth {
           this.clapEnv[c] = 0;
         }
       }
-      const clapGain = 0.38 + 0.56 * Math.min(1, clapDrive);
+      const clapGain = .83 + .48 * Math.min(1, clapDrive);
       roarL += clapL * clapGain;
       roarR += clapR * clapGain;
 

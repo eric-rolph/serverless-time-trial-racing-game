@@ -897,6 +897,7 @@ export class EngineAudio {
     if (!this._activeRadioVoiceSrc && !keepIncident) this._radioDuckActive = false;
     if (!this._radioDuckActive && this.ctx && this.radioDuck) {
       target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
+      if (this.standDuck) target(this.standDuck.gain, 1, this.ctx.currentTime, .09);
       if (this.musicDuck) target(this.musicDuck.gain, 1, this.ctx.currentTime, .09);
       if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
     }
@@ -1106,7 +1107,8 @@ export class EngineAudio {
     this.ownSource.connect(this.engineBus);
     ch.gears.connect(this.engineBus);
     ch.tires.connect(this.tyreBus);
-    ch.road.connect(this.tyreBus);
+    this.roadWeather = gain(ctx, 1);
+    ch.road.connect(this.roadWeather).connect(this.tyreBus);
 
     // Dedicated soft-clipped impact & damage bus (independent of Road & wind slider,
     // routed into master mute + master mix chain so setMuted/mix.master/setStill silence cleanly).
@@ -1261,7 +1263,9 @@ export class EngineAudio {
     this.brakeFallbackGate.connect(ch.tires);
     this.crowdBus = gain(ctx, 1);
     this.crowdGate = gain(ctx, 1);
-    this.crowdBus.connect(ch.crowd).connect(this.crowdGate).connect(this.bus);
+    this.standDuck = gain(ctx, 1);
+    this.terrace = gain(ctx, 1);
+    this.crowdBus.connect(this.standDuck).connect(ch.crowd).connect(this.terrace).connect(this.crowdGate).connect(this.bus);
     ch.crowd.connect(filter(ctx, "lowpass", 950, 0.6)).connect(gain(ctx, 0.20)).connect(this.menuAir);
     yield;
 
@@ -1278,8 +1282,10 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, 0.85);
-    this.crashOwn.connect(this.impactBus);
+    this.crashOwn = gain(ctx, .60);
+    const crashCabin = filter(ctx, "highshelf", 1650, .7);
+    crashCabin.gain.value = -3.5;
+    this.crashOwn.connect(crashCabin).connect(this.impactBus);
     this.worldBus = gain(ctx, 1);
     this.worldAir = filter(ctx, "lowpass", OUTSIDE_OPEN[0], 0.6);
     this.worldLevel = gain(ctx, 1);
@@ -2496,8 +2502,13 @@ export class EngineAudio {
     this.ownBranch.wake(t, 0.5);
     cancel(this.playback.gain, t);
     target(this.playback.gain, open, t, tau);
+    // Leave the finish film, crowd and radio intact. A frozen classification
+    // can still receive idle updates while the driver reads the result.
+    this._classified = this.scene === "results" && ["victory","results","retirement"].includes(this.score);
+    target(this.ownSource.gain, this._classified || this._stall > .4 ? 0 : LEVEL.own, t, .052);
     const speaking = open > 0 && this._radioDuckActive;
     target(this.radioDuck.gain, speaking ? 0.63 : 1, t, tau);
+    target(this.standDuck.gain, speaking ? .57 : 1, t, tau);
     target(this.musicDuck.gain, speaking ? .36 : 1, t, tau);
     if (this.tyreRadio) target(this.tyreRadio.gain, speaking ? this._tyreRadioGain() : 1, t, tau);
     target(this.impactGate.gain, open, t, tau);
@@ -2537,6 +2548,7 @@ export class EngineAudio {
   _enter(name, score = name) {
     if (!SCENES[name] || (name === this.scene && score === this.score)) return;
     if (name === "replay" || this.scene === "replay") {
+      this.detail?.clear();
       this.trackside.clear();
       this.contacts.clear();
       this.surfaces.clear();
@@ -2632,7 +2644,7 @@ export class EngineAudio {
     this._nightOn = night;
     if (night) {
       master.connect(this.nightIn); this.nightOut.connect(this.toLimiter);
-      target(this.nightOut.gain, 0.9, t, 0.03);
+      target(this.nightOut.gain, .71, t, 0.03);
       master.disconnect(this.toLimiter);
     } else {
       master.connect(this.toLimiter);
@@ -3353,6 +3365,7 @@ export class EngineAudio {
     if (!this.ctx || !this.radioDuck) return;
     const t = this.ctx.currentTime;
     target(this.radioDuck.gain, on ? 0.63 : 1.0, t, on ? 0.035 : 0.095);
+    if (this.standDuck) target(this.standDuck.gain, on ? .57 : 1, t, on ? .03 : .28);
     if (this.musicDuck) target(this.musicDuck.gain, on ? .36 : 1, t, on ? .032 : .34);
     if (this.tyreRadio) target(this.tyreRadio.gain, on ? this._tyreRadioGain() : 1, t, on ? 0.05 : 0.07);
   }
@@ -3926,7 +3939,7 @@ export class EngineAudio {
     const prox = clamp(finite(opts?.proximity, burst > 0.05 ? 0.92 : 0.5), 0, 1);
     const react = Math.max(gasp, dismay, panic);
     if (this.detail) {
-      this.detail.sky.stands = prox;
+      this.detail.sky.stands = active ? prox : 0;
       this.detail.sky.standPan = clamp(finite(opts?.pan), -1, 1);
     }
     const basePan = burst > 0.12 ? this._crowdBurstPan * 0.65 + finite(opts?.pan, 0) * 0.35 : finite(opts?.pan, 0);
@@ -3944,6 +3957,10 @@ export class EngineAudio {
       return this._crowdVisual;
     }
     const t = this.ctx.currentTime;
+    // A fixed broadcast microphone keeps the nearby stand when the
+    // car has moved away. It still yields immediately to the intercom.
+    const local = this._lastCam === "tv" && active && !this._radioDuckActive ? prox * talk : 0;
+    target(this.terrace.gain, 1 + local * (.52 + .52*applause), t, local ? .24 : .035);
     if (this.places && !this.still) {
       const stir = Math.max(excite, 0.7 * burst);
       this.places.update(this._lx, this._ly, this._lz,
@@ -5008,7 +5025,9 @@ export class EngineAudio {
     // Millisecond torque-overlap dip (wider 24 ms on 1->2 down to tight 14 ms on 5->6; pneumatic N->1st engagement bite)
     const dipDur = isNeutralToFirst ? 0.028 : isDownshift ? 0.020 : (0.024 - 0.010 * hiGearNorm);
     const cutDone = !isDownshift && t > 0 && this._gripAt === t; // the cut is over: only the spark comes back
-    rampLin(duck, cutDone ? 0.9 : isNeutralToFirst ? 0.78 : isDownshift ? 0.72 : (0.58 + 0.08 * hiGearNorm), t + 0.002, 0, 1);
+    rampLin(duck, cutDone ? .9 : isNeutralToFirst ? .78 : isDownshift ? .72 : (.32 + .08 * hiGearNorm), t + .002, 0, 1);
+    if (!cutDone && !isNeutralToFirst && !isDownshift)
+      rampLin(duck, .46, t + dipDur * .72, 0, 1);
     rampLin(duck, 1, t + (cutDone ? 0.006 : dipDur), 0, 1);
     // Dry carbon-fiber magnetic paddle switch double-click (tactile "tck!" in Cockpit & T-Cam, softened out of harsh >6 kHz range!)
     this.burst(isDownshift ? 3200 : 3550, 0.62 * paddleMul, 0.012, 3.2, 0, this.channels.gears);
@@ -5187,7 +5206,10 @@ export class EngineAudio {
         // the gear channel without adding a racing ignition cut and relight.
         this.burst(1180, .12, .016, 1.75, .001, this.channels.gears);
         if (!this.engine) this.knock(178, .12, .024, this.channels.gears);
-      } else this.shiftCut(gear > 0 && gear < this.prevGear);
+      } else {
+        if (this.prevGear > 0 && gear > 0) this.playControl("paddle",gear > this.prevGear ? 1 : -1);
+        this.shiftCut(gear > 0 && gear < this.prevGear);
+      }
     }
     this.prevGear = allowRevOnGrid ? 0 : gear;
 
@@ -5269,7 +5291,7 @@ export class EngineAudio {
     // A broken engine does not idle on in a wreck: it dies within a moment, and comes back when the car can still go
     const broken = this._damageEngine >= 0.69 && speed < 1 && (idle || !(throttle > 0.08));
     this._stall = broken ? this._stall + dtSec : 0;
-    target(this.ownSource.gain, this._stall > 0.4 ? 0 : LEVEL.own, t, this._stall > 0.4 ? 0.2 : 0.04);
+    target(this.ownSource.gain, this._classified || this._stall > 0.4 ? 0 : LEVEL.own, t, this._stall > 0.4 ? 0.2 : 0.04);
     if (this.distanceFilter) {
       const airAbsHz = tv ? clampHz(1.4 * airCutoff(distance), 1150, 17500, nyq) : nyq;
       target(this.distanceFilter.frequency, airAbsHz, t, 0.04);
@@ -5348,8 +5370,9 @@ export class EngineAudio {
     const camDriveOff = cockpit ? -0.08 : bumper ? -0.06 : (!tcam && !tv) ? 0.12 : 0;
     const camBodyGainOff = cockpit ? 0.2 : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
     const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
-    const camCutoffMul = cockpit ? 0.56 : tcam ? 0.88 : bumper ? 0.66 : tv ? clamp(pitch, 0.78, 1.28) : 1.24;
-    const camPipeMul = cockpit ? 0.58 : tcam ? 0.86 : bumper ? 0.50 : tv ? (0.94 + 0.21 * tvRecede) : 1.14;
+    const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
+    const camPipeMul = (cockpit ? .65 : tcam ? .86 : bumper ? .50 : tv ? (.83 + .24 * tvRecede) : .97)
+      * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
     const camIndBase = cockpit ? 0.95 : tcam ? 0.84 : bumper ? 0.72 : tv ? (0.40 - 0.12 * tvRecede) : 0.24;
     const camIntakeHz = cockpit ? 6400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
     const idleBoost = 1 - fade(rpm, 1020, 1720);
@@ -5545,6 +5568,9 @@ export class EngineAudio {
 
     const wet = this._wet = clamp(finite(extras?.weather?.waterDepth, finite(wetness)));
     const falling = clamp(finite(extras?.weather?.rain, finite(wetness)));
+    // Water noise approaches the motor level at speed. Ease the sustained
+    // bed down in the cabin, leaving the four contact warnings alone.
+    target(this.roadWeather.gain, 1 - (cockpit ? .54 : .28) * wet, t, .095);
     if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
       const retry = this._roadRetry;
       this._roadRetry = null;
@@ -5727,7 +5753,7 @@ export class EngineAudio {
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .29));
       cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
         fade(cornerLoads[c], .03, .38) : 0;
-      cornerTemps[c] = clamp(finite(sim?.tireTemp?.(idx), 80), 20, 140);
+      cornerTemps[c] = clamp(finite(extras?.tyres?.[idx]?.temperature, finite(sim?.tireTemp?.(idx), 80)), 20, 140);
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
       } else {
@@ -5741,6 +5767,12 @@ export class EngineAudio {
 
     this.events.playWheelAttacks();
     this.events.motion(t, speed, gear, throttle, line, idle, broken);
+    // Keep the first bite intact. A pair of fully sliding tyres can
+    // otherwise mask both the engine and the next wheel to break away.
+    const saturated = fade(Math.max(frontPeak,rearPeak), 1.05, 1.8);
+    let warning = 0;
+    for (let c=0;c<4;c++) warning = Math.max(warning, cornerBite[c], cornerPreLocks[c]);
+    target(this.tyreTrim.gain, 1.4 - .69*saturated*(1-fade(warning, .04, .24)), t, .046);
     if (this._radioDuckActive && this._open > 0 && this.tyreRadio)
       target(this.tyreRadio.gain, this._tyreRadioGain(), t, .04);
 
@@ -6007,7 +6039,7 @@ export class EngineAudio {
       this._ribHz[c] = hit[c] > 0 && mapped ? ground.map.ribHz[idx] : -1;
       const world = mapped && under === terrain;
       const value = clamp(finite(under?.[idx], surface === 2 || offTrack ? 1 : 0), 0, 2);
-      const width = ground.off[c] = !contact || surface === 1 ? 0 : world ? ground.map.off[idx] : Math.min(1, value);
+      ground.off[c] = !contact || surface === 1 ? 0 : world ? ground.map.off[idx] : Math.min(1, value);
       ground.grit[c] = world ? ground.map.stones[idx] : Math.max(0, value - 1);
       ground.paving[c] = world ? ground.map.town[idx] : 0;
       ground.pool[c] = mapped && contact ? ground.map.pool[idx] : 0;

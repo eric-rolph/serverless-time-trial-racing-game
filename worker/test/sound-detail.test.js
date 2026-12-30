@@ -28,7 +28,7 @@ describe("wheel materials", () => {
   it("sheds stones on return and clears them on a seek", () => {
     const d = new Detail({ctx:{currentTime:0},roadStereo:[{},{}],burst(){}});
     const w = d.wheels[0];
-    w.road = {play(){}, quiet(){}};
+    w.road = {bands:[{q:{setTargetAtTime(){}}}], play(){}, quiet(){}};
     d.wheel(0,{...input,material:"gravel"},0,.1,1,1);
     expect(w.carried).toBe(1);
     d.wheel(0,{...input,material:"road"},.1,.1,1,1);

@@ -235,6 +235,10 @@ export class EngineVoice {
       const low = this.chest.step(pipeEnd), mid = this.throat.step(pipeEnd), hard = this.edge.step(push * 3.2 + rush * 0.25);
       const crack = this.pop > 0 ? this.popBand.step(this.pop * (0.4 + 0.6 * wA)) * 2.4 + this.popEdge.step(this.pop * wB) * 1.5 : 0;
       let out = LOW * low + MID * mid + PUSH * push * (0.6 + 0.4 * open) + SCREAM * this.scream.step(push) * (0.4 + 0.6 * open) + HARD * hard * (0.35 + 0.65 * open) + RUSH * rush + crack * 0.6;
+      // A closed throttle still pumps air. Let the crank wind down under
+      // the short, irregular combustion noise after the accelerator lifts.
+      const high = smooth(6500, 11000, rpm);
+      out += high * (.62 * hard * open + .63 * rush + .48 * (a - b) * (1 - open));
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short
@@ -248,7 +252,7 @@ export class EngineVoice {
       pipe[i] = (v - this.hp[0]) * 1.2;
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
-      const breath = suck * (0.10 + 0.90 * open + .11 * rev * this.recentLoad * (1 - open)), draw = breath * (0.84 + 0.16 * wB); // the strokes carry the sound of the air, not the noise in it
+      const breath = suck * (this.shiftCut > 0 ? .22 : 1) * (0.10 + 0.90 * open + (.36 * this.recentLoad + .29 * high) * rev * (1 - open)), draw = breath * (0.84 + 0.16 * wB); // the strokes carry the sound of the air, not the noise in it
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = 0.9 * this.snorkel.step(breath + 0.25 * pipeEnd) + 1.0 * this.trumpet.step(breath + 0.35 * push * 3) + 0.9 * this.airRush.step(draw * (0.5 + 0.8 * open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
@@ -258,7 +262,7 @@ export class EngineVoice {
 
       // Turbocharger, motor on the shaft, gears going in
       let small = (this.whistle.step(wB) * 0.7 + this.whistle2.step(wA) * 0.3) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
-      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * 1.5; }
+      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * (1.5 + high * 2.1); }
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
@@ -271,7 +275,7 @@ export class EngineVoice {
       this.regenPh += ((this.speed * 20.5 + 90) * this.dop) / r; if (this.regenPh >= 1) this.regenPh -= Math.floor(this.regenPh);
       const m = TAU * this.motorPh, q = TAU * this.regenPh;
       const hum = this.motor * 0.055 * (sin(m) + 0.45 * sin(2 * m + 0.4)) + this.regen * 0.075 * (sin(q) + 0.4 * sin(2 * q + 0.6) + 0.18 * sin(3 * q));
-      small += this.motorBody.step(hum * (1 + 0.5 * wA)) + 0.5 * hum;
+      small += this.motorBody.step(hum * (1 + 0.5 * wA)) + (0.5 + high * .61) * hum;
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }
   }
