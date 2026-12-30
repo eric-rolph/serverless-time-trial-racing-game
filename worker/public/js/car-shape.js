@@ -44,7 +44,7 @@ const NONE = [0, 0, 0, 0, 0];
  * nose [width x, tip up, tip back]; wingLe, wingTe front wing's leading and trailing edge along the span; plate its endplate's upper edge [rear, front];
  * podOut, podTop, podLow, tilt outer side, roof, underside and slope of the roof; tuck body below the pod steps in; lip inlet [ahead, upper lip ahead of the lower];
  * cover its width x; fin crest, never below the shared one, which stands on the lowest line the rules allow; air intake [width x, height x, wider below than above];
- * rear [upper front corner of the endplate cut, pylons apart]; boards height x of the vanes behind the front wheels; mirror how its stays run (car-mirrors.js).
+ * rear [upper front corner of the endplate cut, pylons apart at the wing]; boards height x of the vanes behind the front wheels; mirror how its stays run (car-mirrors.js).
  * The differences are meant to be seen from 60 m: a nose, a pod or a fin of another house is another part, not the same one moved a little.
  */
 export const SHAPES = Object.freeze({
@@ -59,19 +59,19 @@ export const SHAPES = Object.freeze({
     cover: [1.12, 1.22, 1.18, 1.05], fin: NONE, air: [1.35, 0.90, -0.20], rear: [0, 0.050], boards: 1, mirror: "arch" },
   marlin: { house: "almost no pods, a fin as tall as the intake", nose: [1.00, 0.020, 0.020], wingLe: NONE, wingTe: [0, -0.008, -0.045, 0.030, 0.024], plate: [0.064, 0.048],
     podOut: [-0.170, -0.195, -0.195, -0.150, -0.040], podTop: [0.030, 0.030, 0.020, 0, 0], podLow: [-0.040, 0, 0.030, 0.030, 0.010], tilt: NONE, tuck: [0.08, 0.13, 0.15, 0.10, 0.03], lip: [-0.050, 0],
-    cover: [0.88, 0.78, 0.82, 0.95], fin: [0.030, 0.100, 0.170, 0.220, 0.160], air: [0.82, 1.14, 0.30], rear: [0, 0], boards: 0.7, mirror: "twin" },
-  thornhill: { house: "broad nose, slab sides to the floor, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.072, 0.072],
+    cover: [0.88, 0.78, 0.82, 0.95], fin: [0.030, 0.100, 0.170, 0.220, 0.160], air: [0.82, 1.14, 0.30], rear: [0, 0], boards: 0.74, mirror: "twin" },
+  thornhill: { house: "broad nose, slab sides to the floor, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.044, 0.044],
     podOut: [0.040, 0.020, 0.020, 0.070, 0.100], podTop: [0.020, 0.030, 0.050, 0.070, 0.050], podLow: [-0.040, -0.050, -0.030, 0, 0], tilt: NONE, tuck: [-0.01, -0.02, 0, 0, 0], lip: [0, -0.050],
     cover: [1.06, 1.10, 1.06, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
   kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.010, 0.020, -0.006, 0], wingTe: [0, 0.060, -0.026, 0.060, -0.010], plate: [0, 0.032],
     podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.030, 0.035, 0.030, 0, -0.020], podLow: [0.100, 0.140, 0.160, 0.130, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
     cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.055, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
   nocturne: { house: "cooling over the driver, pods that fall away at once", nose: [1.25, 0.012, 0], wingLe: NONE, wingTe: [0, 0.060, 0.032, -0.018, -0.025], plate: [-0.040, -0.035],
-    podOut: [-0.020, -0.010, -0.040, -0.140, -0.060], podTop: [0, -0.030, -0.110, -0.130, -0.060], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
-    cover: [1.18, 1.32, 1.24, 1.08], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.40, 1.18, 0.20], rear: [0.100, 0], boards: 0.85, mirror: "arch" },
+    podOut: [-0.020, -0.010, -0.040, -0.100, -0.050], podTop: [0, -0.025, -0.060, -0.070, -0.035], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
+    cover: [1.10, 1.16, 1.14, 1.05], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.40, 1.18, 0.20], rear: [0.100, 0], boards: 0.85, mirror: "arch" },
   hyperion: { house: "forward wedge with an overbite, low oval intake", nose: [0.92, 0.065, 0.090], wingLe: [0, 0.016, 0.006, 0, 0], wingTe: [0, 0.060, 0.060, -0.024, -0.026], plate: [-0.040, 0.040],
     podOut: [0.035, 0.014, 0.040, 0.085, 0.055], podTop: [0.050, 0.010, -0.040, -0.060, -0.010], podLow: [0.035, 0.055, 0.045, 0.015, 0], tilt: [0, -0.030, -0.070, -0.080, -0.030], tuck: [0.04, 0.07, 0.05, 0.02, 0], lip: [0.060, 0.120],
-    cover: [1, 1.02, 1.05, 1.04], fin: [0.010, 0.050, 0.100, 0.140, 0.130], air: [1.00, 0.84, -0.30], rear: [0, -0.040], boards: 0.62, mirror: "twin" },
+    cover: [1, 1.02, 1.05, 1.04], fin: [0.010, 0.050, 0.100, 0.140, 0.130], air: [1.00, 0.84, -0.30], rear: [0, -0.040], boards: 0.72, mirror: "twin" },
 });
 
 /** Parts that only some houses have. car.js builds them: winglets beside the air intake, gills in the roof of the pods, gills in the flanks of the engine cover. */
@@ -100,9 +100,10 @@ export function makeBend(t) {
     if (z > HUB_F + 0.20) {
       // Nose, with the cameras on its sides; the wing below it stays level.
       const near = 1 - smooth(0.19, 0.36, a);
+      // The width fades out over the whole flap: beside a broad nose a short fade squeezed the flap to a fifth and turned its faces sideways.
+      if (a < 0.56) dx += (noseW - 1) * Math.min(a, 0.17) * smooth(HUB_F + 0.20, HUB_F + 0.85, z) * (1 - smooth(0.19, 0.56, a));
       if (near > 0) {
         const up = smooth(-0.10 - FW_DROP, -0.03 - FW_DROP, y) * near;
-        dx += (noseW - 1) * Math.min(a, 0.17) * smooth(HUB_F + 0.20, HUB_F + 0.85, z) * near;
         dy += noseUp * smooth(HUB_F + 0.32, HUB_F + 1.10, z) * up;
         dz -= noseBack * smooth(HUB_F + 0.45, HUB_F + 1.15, z) * up;
       }
@@ -127,9 +128,11 @@ export function makeBend(t) {
         dz += (lipZ * smooth(0.05, 0.56, z) + lipR * (v - 0.5) * smooth(0.25, 0.585, z)) * inner * pod * all;
       }
     }
-    if (boards !== 1 && a > 0.775 && z > 0.10 && z < 0.88 && y > FLOOR_Y && y < 0.34) {
-      // The vanes behind the front wheels stand lower; their feet stay on the floor.
-      dy += (boards - 1) * (y - FLOOR_Y) * smooth(0.775, 0.81, a) * smooth(0.10, 0.20, z) * (1 - smooth(0.80, 0.88, z)) * (1 - smooth(0.24, 0.34, y));
+    if (boards !== 1 && a > 0.69 && z > 0.02 && z < 0.88 && y > FLOOR_Y && y < 0.34) {
+      // The vanes behind the front wheels stand lower; their feet stay on the floor. Each vane goes down as a whole: the fade lies in
+      // the air between the pod and the vanes (low down, where the pod is tucked in, further inboard), and behind the last vane.
+      const inner = 0.69 + (Math.max(0.70, read(BASE.out, Math.min(z, 0.585))) - 0.688) * smooth(0.03, 0.10, y);
+      dy += (boards - 1) * (y - FLOOR_Y) * smooth(inner, inner + 0.05, a) * smooth(0.02, 0.12, z) * (1 - smooth(0.80, 0.88, z)) * (1 - smooth(0.24, 0.34, y));
     }
     if (z < -0.26 && z > HUB_R && a < 0.52 && y > 0.05) {
       // Intake over the driver with the camera on it, engine cover, spine.
@@ -145,7 +148,7 @@ export function makeBend(t) {
       if (a < 0.16) dy += read(fin, z) * Math.min(1, Math.max(0, (y - top) / Math.max(0.02, read(BASE.fin, z) - top))) * (1 - smooth(0.03, 0.16, a));
     } else if (z < HUB_R - 0.10) {
       if (a > 0.553) dy -= cut * smooth(0.55, 0.715, y) * smooth(HUB_R - 0.30, HUB_R - 0.17, z); // endplate: its corner ahead of the partner's mark and of the moving flap
-      else if (apart && a < 0.22) dx += apart * smooth(0.028, 0.065, a) * (1 - smooth(0.095, 0.22, a)) * smooth(0.15, 0.36, y) * (1 - smooth(0.56, 0.585, y)); // rear wing pylons
+      else if (apart && a < 0.22) dx += apart * smooth(0.028, 0.065, a) * (1 - smooth(0.095, 0.22, a)) * smooth(0.335, 0.43, y) * (1 - smooth(0.56, 0.585, y)); // rear wing pylons lean apart or together above the tailpipe, which stays round
     }
     o[0] = x + (x < 0 ? -dx : dx);
     o[1] = y + dy;

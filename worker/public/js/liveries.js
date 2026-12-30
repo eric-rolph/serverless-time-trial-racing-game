@@ -1089,12 +1089,12 @@ const WINGS = {
 
 /**
  * Where a house leaves the carbon bare to save the weight of the paint: outlines in the side view (z, y) and from above (x, z, on
- * both sides). They keep clear of the name, the number and the partners' marks.
+ * both sides). They keep clear of the name, the number and the partners' marks. `rim` is the same outline a little larger, in the
+ * accent colour: a painted line closes the edge, so that the carbon reads as left bare and not as paint that is missing.
  */
 const BARE = {
   kronos: { side: [[[2.55, -0.30], [2.55, -0.10], [0.75, 0.020], [0.40, 0.050], [-1.30, 0.030], [-1.30, -0.30]]], top: [] },
-  kurokawa: { side: [[[-0.62, -0.30], [-0.78, 0.160], [-1.00, 0.330], [-1.32, 0.330], [-1.32, -0.30]]], top: [] },
-  hyperion: { side: [[[-0.86, 0.96], [-0.86, 0.560], [-1.32, 0.330], [-1.32, 0.96]]], top: [] },
+  hyperion: { rim: [[[-0.86, 0.96], [-0.86, 0.560], [-1.32, 0.330], [-1.32, 0.96]]], side: [[[-0.872, 0.96], [-0.872, 0.566], [-1.32, 0.342], [-1.32, 0.96]]], top: [] },
 };
 
 /** Second colour of a crest, where it needs one that reads on the first. */
@@ -1231,6 +1231,7 @@ function paintSide(ctx, sCtx, t, dir) {
   const rect = (z0, z1, a, b, col, finish = t.coat) => pen.fill([[z0, a], [z1, a], [z1, b], [z0, b]], col, finish);
   rect(Z_REAR - 0.1, Z_FRONT + 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c.pri);
   drawDesign(pen, true, c, t);
+  if (!t.custom) for (const area of BARE[t.id]?.rim ?? []) pen.fill(area, c.acc, t.coat);
   if (!t.custom) for (const area of BARE[t.id]?.side ?? []) pen.fill(area, "#14161b", CARBON);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.

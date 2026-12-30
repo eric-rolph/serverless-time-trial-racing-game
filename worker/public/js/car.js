@@ -4544,9 +4544,9 @@ function mirroredPart(geo) {
   return other;
 }
 
-/** A thin wing through stations [x, y, z of its leading edge, chord, thickness], left side; closed at its tip, open at its root inside the body. */
+/** A small wing through stations [x, y, z of its leading edge, chord, thickness], left side: round nose, smooth skin, closed at its tip, open at its root inside the body. */
 function houseVane(stations) {
-  const section = [[0, 0], [0.22, 1], [0.62, 0.8], [1, 0], [0.62, -0.8], [0.22, -1]], n = section.length, pos = [], idx = [];
+  const section = [[0, 0], [0.06, 0.62], [0.22, 1], [0.60, 0.78], [1, 0], [0.60, -0.78], [0.22, -1], [0.06, -0.62]], n = section.length, pos = [], idx = [];
   for (const [x, y, z, chord, thick] of stations) for (const [f, h] of section) pos.push(x, y + h * thick / 2, z - f * chord);
   for (let i = 0; i < stations.length - 1; i++) for (let k = 0; k < n; k++) {
     const a = i * n + k, b = i * n + (k + 1) % n;
@@ -4557,10 +4557,38 @@ function houseVane(stations) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   geo.setIndex(idx);
-  const flat = geo.toNonIndexed(); // sharp edges: each face its own corners
-  flat.computeVertexNormals();
-  flat.setIndex([...Array(flat.attributes.position.count).keys()]);
-  return flat;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** The triangles of `skin` that have a corner in the box [x0, x1, y0, y1, z0, z1], as one mesh to aim rays at: a few hundred instead of the whole body. */
+function skinPatch(skin, [x0, x1, y0, y1, z0, z1], material) {
+  const pos = [];
+  for (const g of skin) {
+    const P = g.attributes.position.array, ix = g.index?.array, n = ix ? ix.length : P.length / 3;
+    for (let i = 0; i < n; i += 3) {
+      let near = false;
+      for (let k = 0; k < 3 && !near; k++) { const j = (ix ? ix[i + k] : i + k) * 3; near = P[j] > x0 && P[j] < x1 && P[j + 1] > y0 && P[j + 1] < y1 && P[j + 2] > z0 && P[j + 2] < z1; }
+      if (near) for (let k = 0; k < 3; k++) { const j = (ix ? ix[i + k] : i + k) * 3; pos.push(P[j], P[j + 1], P[j + 2]); }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  return new THREE.Mesh(geo, material);
+}
+
+/** A band of quads between two rows of points, facing `out`. */
+function houseBand(a, b, out) {
+  const pos = [], idx = [], n = a.length;
+  for (const p of a) pos.push(p.x, p.y, p.z);
+  for (const p of b) pos.push(p.x, p.y, p.z);
+  const turn = new THREE.Vector3().subVectors(a[n - 1], a[0]).cross(new THREE.Vector3().subVectors(b[0], a[0])).dot(out) < 0;
+  for (let k = 0; k < n - 1; k++) idx.push(...(turn ? [k, k + n, k + 1, k + 1, k + n, k + n + 1] : [k, k + 1, k + n, k + 1, k + n + 1, k + n]));
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /**
@@ -4569,35 +4597,50 @@ function houseVane(stations) {
  */
 function buildHouseParts(skin, want, fine) {
   const out = [], ray = new THREE.Raycaster(), both = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
-  const shell = skin.map((g) => new THREE.Mesh(g, both)), across = new THREE.Vector3(), along = new THREE.Vector3(), up = new THREE.Vector3(), basis = new THREE.Matrix4();
-  /** Slats that stand open at the rear, each on the skin where its ray meets it. */
-  const gills = (rays, wide, long) => {
-    const slats = [];
-    for (const [from, aim] of rays) {
-      ray.set(new THREE.Vector3(...from), new THREE.Vector3(...aim).normalize());
-      const hit = ray.intersectObjects(shell, false)[0];
-      if (!hit) continue;
-      up.copy(hit.face.normal);
-      if (up.dot(ray.ray.direction) > 0) up.negate();
-      across.set(0, 0, -1).cross(up).normalize();
-      along.crossVectors(across, up);
-      basis.makeBasis(across, up, along).setPosition(hit.point.addScaledVector(up, 0.005));
-      slats.push(new THREE.BoxGeometry(wide, 0.005, long).rotateX(0.40).applyMatrix4(basis));
+  /**
+   * Louvres let into the skin. Each is a dark slot that lies on the surface and follows its curve, and a blade in the paint of the
+   * body that rises 8 mm from the slot's front edge. `rays` are [from, aim] of the middle of each, `side` the way its length runs.
+   * Returns [slots, blades], or null where a ray misses the skin.
+   */
+  const louvres = (box, rays, side, wide, chord) => {
+    const patch = skinPatch(skin, box, both), across = new THREE.Vector3(...side), slots = [], blades = [], steps = fine ? 4 : 2, from = new THREE.Vector3(), aim = new THREE.Vector3(), normal = new THREE.Vector3();
+    patch.updateMatrixWorld();
+    const row = (origin, dz) => {
+      const points = [];
+      for (let k = 0; k <= steps; k++) {
+        ray.set(from.set(...origin).addScaledVector(across, (k / steps - 0.5) * wide).setZ(origin[2] + dz), aim);
+        const hit = ray.intersectObject(patch, false)[0];
+        if (!hit) return null;
+        normal.copy(hit.face.normal);
+        if (normal.dot(aim) > 0) normal.negate();
+        points.push({ p: hit.point.addScaledVector(normal, 0.002), n: normal.clone() });
+      }
+      return points;
+    };
+    for (const [origin, to] of rays) {
+      aim.set(...to).normalize();
+      const front = row(origin, chord / 2), rear = row(origin, -chord / 2);
+      if (!front || !rear) continue;
+      const lead = front.map((q) => q.p), trail = rear.map((q) => q.p), crest = front.map((q, k) => q.p.clone().lerp(rear[k].p, 0.78).addScaledVector(q.n, 0.008)), face = front[steps >> 1].n;
+      slots.push(houseBand(lead, trail, face));
+      for (const k of [0, steps]) slots.push(houseBand([lead[k], crest[k]], [lead[k].clone().lerp(trail[k], 0.78), crest[k]], across.clone().multiplyScalar(k ? 1 : -1))); // the blade's closed ends
+      blades.push(houseBand(lead, crest, face));
     }
-    return slats.length ? buildMergedGeometry(slats) : null;
+    patch.geometry.dispose();
+    return slots.length ? [buildMergedGeometry(slots), buildMergedGeometry(blades)] : null;
   };
   if (want("horns")) {
-    // From inside the intake's flank outwards, rising a little and swept back.
-    const left = houseVane([[0.090, 0.705, -0.470, 0.110, 0.012], [0.190, 0.722, -0.490, 0.090, 0.009], [0.300, 0.745, -0.520, 0.060, 0.006]]);
+    // From inside the intake's flank outwards, rising a little and swept back: thick at the root, where it grows out of the flank.
+    const left = houseVane([[0.085, 0.700, -0.455, 0.135, 0.030], [0.150, 0.712, -0.472, 0.112, 0.021], [0.215, 0.726, -0.494, 0.088, 0.015], [0.262, 0.737, -0.514, 0.064, 0.010]]);
     out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
   }
   if (want("podGills")) {
-    const n = fine ? 7 : 5, left = gills(Array.from({ length: n }, (_, i) => [[0.530 - 0.070 * i / (n - 1), 0.60, -0.36 - 0.30 * i / (n - 1)], [0, -1, 0]]), 0.100, 0.034); // behind the name on the deck
-    if (left) out.push({ kind: "podGills", geo: left, carbon: true, part: "sidepod_L" }, { kind: "podGills", geo: mirroredPart(left), carbon: true, part: "sidepod_R" });
+    const n = fine ? 7 : 5, pair = louvres([0.34, 0.66, 0.10, 0.50, -0.76, -0.28], Array.from({ length: n }, (_, i) => [[0.528 - 0.066 * i / (n - 1), 0.60, -0.37 - 0.27 * i / (n - 1)], [0, -1, 0]]), [1, 0, 0], 0.086, 0.030); // behind the name on the deck
+    if (pair) for (const [i, geo] of pair.entries()) out.push({ kind: "podGills", geo, carbon: !i, part: "sidepod_L" }, { kind: "podGills", geo: mirroredPart(geo), carbon: !i, part: "sidepod_R" });
   }
   if (want("coverGills")) {
-    const n = fine ? 6 : 4, left = gills(Array.from({ length: n }, (_, i) => [[0.60, 0.455 - 0.05 * i / (n - 1), -0.58 - 0.30 * i / (n - 1)], [-1, 0, 0]]), 0.095, 0.036); // below the number, ahead of the partner's mark
-    if (left) out.push({ kind: "coverGills", geo: buildMergedGeometry([left, mirroredPart(left)]), carbon: true, part: "engine_cover" });
+    const n = fine ? 6 : 4, pair = louvres([0.04, 0.60, 0.30, 0.56, -0.98, -0.50], Array.from({ length: n }, (_, i) => [[0.60, 0.436 - 0.040 * i / (n - 1), -0.60 - 0.27 * i / (n - 1)], [-1, 0, 0]]), [0, 1, 0], 0.064, 0.028); // below the number, clear of it from above, ahead of the partner's mark
+    if (pair) for (const [i, geo] of pair.entries()) out.push({ kind: "coverGills", geo: buildMergedGeometry([geo, mirroredPart(geo)]), carbon: !i, part: "engine_cover" });
   }
   both.dispose();
   return out;
@@ -4733,6 +4776,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     uFlakeTint: { value: new THREE.Vector3(1.0, 0.72, 0.32) },
     uFlopTint: { value: new THREE.Vector3(0.30, 0.028, 0.038) },
     uFlopStrength: { value: 0.66 },
+    uNoseWide: { value: 0 },
   };
   const offsetUniform = { value: posOffset ? posOffset.clone() : new THREE.Vector3(0, 0, 0) };
   mat.userData.liveryUniforms = shared;
@@ -4750,6 +4794,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     shader.uniforms.uFlakeTint = shared.uFlakeTint;
     shader.uniforms.uFlopTint = shared.uFlopTint;
     shader.uniforms.uFlopStrength = shared.uFlopStrength;
+    shader.uniforms.uNoseWide = shared.uNoseWide ?? _ZERO_UNIFORM;
     shader.uniforms.uLiveryPosOffset = offsetUniform;
     shader.uniforms.uBeadFlow = shared.uBeadFlow ?? _ZERO_UNIFORM;
     shader.uniforms.uRaceWear = shared.uRaceWear ?? _ZERO_VEC4_UNIFORM;
@@ -4788,6 +4833,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         uniform vec3 uFlakeTint;
         uniform vec3 uFlopTint;
         uniform float uFlopStrength;
+        uniform float uNoseWide;
         uniform vec3 uLiveryPosOffset;
         uniform float uBeadFlow;
         uniform vec4 uRaceWear;
@@ -4861,6 +4907,11 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         if (uHasLivery > 0.5) {
           float apexRearWingMain = (1.0 - smoothstep(${axleZ(-0.40)}, ${axleZ(-0.36)}, apexLivP.z)) * smoothstep(0.545, 0.585, apexLivP.y) * (1.0 - smoothstep(0.45, 0.76, abs(apexObjN.x)));
           float apexSideW = smoothstep(0.34, 0.68, abs(apexObjN.x)) * (1.0 - apexRearWingMain);
+          // The front flaps are painted from above alone. Where a flap curls or kinks its faces turn sideways, and the side picture
+          // would lay the colours of the nose across the flap and its lettering. The nose ends at 170 mm, wider on some teams.
+          float apexFlapOnly = step(1.80, apexLivP.z) * step(abs(apexLivP.x), 0.585)
+            * step(0.173 * (1.0 + uNoseWide * smoothstep(1.50, 2.15, apexLivP.z)), abs(apexLivP.x));
+          apexSideW *= 1.0 - apexFlapOnly;
           // Map the full moving span, with signed derivatives on both faces.
           float apexRwFront = step(0.0, apexObjN.z);
           float apexRwX = apexLivP.x * mix(1.0, -1.0, apexRwFront * apexRearWingMain);
@@ -4903,6 +4954,11 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             * smoothstep(.15, .30, -apexLivP.x * apexObjN.x);
           apexLivSpec = mix(apexLivSpec, vec4(.16, .44, .24, 1.0), apexInside);
           livCol *= 1.0 - apexInside;
+          // Below the pods the carbon is bare. What faces the road carries no paint, and the names on flank and deck, which
+          // are laid on from the side and from above, do not come out again upside down on the underside.
+          float apexBelow = smoothstep(0.62, 0.78, -apexObjN.y) * step(0.30, abs(apexLivP.x)) * step(-1.25, apexLivP.z) * step(apexLivP.z, 0.72) * step(apexLivP.y, 0.26);
+          apexLivSpec = mix(apexLivSpec, vec4(.16, .44, .24, 1.0), apexBelow);
+          livCol *= 1.0 - apexBelow;
           if (apexLivSpec.a > 0.04) {
             vec3 cTri = texture2D(uCarbonMap, apexLivP.zy * 16.0).rgb * apexTriW.x
                       + texture2D(uCarbonMap, apexLivP.xz * 16.0).rgb * apexTriW.y
@@ -4951,7 +5007,8 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           vec2 gNose = apexGap(apexLivP.z - 1.50, apexGapW) * mNose;
           vec2 gHatch = apexGap(apexLivP.y - 0.38, apexGapW) * mHatch;
           vec2 gFront = apexGap(apexLivP.z + 0.385, apexGapW) * mFront;
-          vec2 gPod = apexGap(axPos - 0.395, apexGapW) * mPod;
+          // The joint along the pod's roof is a line of equal x: on a flank it would wander, wide and blurred, so it ends where the skin turns down.
+          vec2 gPod = apexGap(axPos - 0.395, apexGapW) * mPod * (1.0 - smoothstep(0.45, 0.75, abs(apexObjN.x)));
           vec2 gCollar = apexGap(apexLivP.z - 0.66, apexGapW) * mCollar;
           apexPanelSeam = clamp(max(max(gNose.x, max(gHatch.x, gFront.x)), max(gPod.x, gCollar.x)), 0.0, 1.0) * apexSeamFade;
           // Narrower than a pixel or two the lit edge would only flicker.
@@ -7324,6 +7381,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     uFlakeTint: { value: new THREE.Vector3(...activeTeam.flakeTint) },
     uFlopTint: { value: new THREE.Vector3(...activeTeam.flopTint) },
     uFlopStrength: { value: activeTeam.flopStrength },
+    uNoseWide: { value: (SHAPES[activeTeam.id]?.nose[0] ?? 1) - 1 }, // car-shape.js: how much wider than the shared nose
     uBeadFlow: beadFlow,
     uRaceWear: raceWearUniform,
   };
@@ -15089,6 +15147,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     liveryUniforms.uFlakeTint.value.set(...next.flakeTint);
     liveryUniforms.uFlopTint.value.set(...next.flopTint);
     liveryUniforms.uFlopStrength.value = next.flopStrength;
+    liveryUniforms.uNoseWide.value = (SHAPES[next.id]?.nose[0] ?? 1) - 1;
     paintSolid.color.setHex(next.primaryHex);
     if (drsFlapPaintSolid !== paintSolid) drsFlapPaintSolid.color.setHex(next.primaryHex);
     tcamMat.color.setHex(next.tcamHex);

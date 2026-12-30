@@ -46,6 +46,15 @@ describe("the bend of each team", () => {
     expect(step, where).toBeLessThan(0.007); // over 2 mm
   });
 
+  it.each(teams)("%s keeps the tailpipe round between the pylons", (id) => {
+    const f = teamBend(id);
+    for (const z of span(HUB_R - 0.39, HUB_R - 0.11, 0.04)) for (const turn of span(0, 6.2, 0.2)) for (const r of [0.052, 0.058]) {
+      const x = r * Math.cos(turn), y = 0.272 + r * Math.sin(turn);
+      f(x, y, z, o);
+      expect(Math.hypot(o[0] - x, o[1] - y, o[2] - z)).toBeLessThan(1e-9);
+    }
+  });
+
   it("keeps the spine on or above the lowest line the rules allow", () => {
     for (const id of teams) for (const v of SHAPES[id].fin) expect(v).toBeGreaterThanOrEqual(0);
   });
@@ -273,6 +282,21 @@ describe("the cars of the teams", () => {
     // They come off and are dented with the part they stand on.
     for (const m of car.userData.bodyMeshes) if (m.name.startsWith("AR-01 / house ")) expect(m.parent.userData.partName).toBe(m.userData.whole);
     expect(car.userData.bodyMeshes.filter((m) => m.name.startsWith("AR-01 / house ")).length).toBeGreaterThan(3);
+    // Louvres are let into the skin: no corner of a slot or a blade stands more than 12 mm off the body below it.
+    const skin = car.userData.bodyMeshes.filter((m) => !m.name.startsWith("AR-01 / house ") && /sidepod_L|engine_cover/.test(m.parent.userData.partName ?? ""));
+    for (const m of car.userData.bodyMeshes) {
+      if (!/house (podGills|coverGills)$/.test(m.name) || m.userData.whole === "sidepod_R") continue;
+      const P = m.geometry.attributes.position, p = new Vector3();
+      let far = 0;
+      for (let i = 0; i < P.count; i += 3) {
+        p.fromBufferAttribute(P, i);
+        if (p.x < 0) continue;
+        let near = 1;
+        for (const s of skin) { const Q = s.geometry.attributes.position.array; for (let j = 0; j < Q.length; j += 3) near = Math.min(near, (Q[j] - p.x) ** 2 + (Q[j + 1] - p.y) ** 2 + (Q[j + 2] - p.z) ** 2); }
+        far = Math.max(far, Math.sqrt(near));
+      }
+      expect(far, m.name).toBeLessThan(0.04); // to the nearest corner of the skin, whose faces are a few centimetres wide
+    }
     // A rival is one batch: it holds its own parts and no others, so a house with none has fewer corners.
     const count = (id) => { let n = 0; buildCar(id, 1, true, false, body, { rival: true }).traverse((m) => { if (m.isMesh && m.name === "AR-01 / rival body batch") n += m.geometry.attributes.position.count; }); return n; };
     expect(count("kronos")).toBeGreaterThan(count("kurokawa"));
