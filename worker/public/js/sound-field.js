@@ -33,7 +33,7 @@ export class Field {
     this.wait = {};
     this.loops = new Map();
     this.hits = new Set();
-    this.cheerAt = this.crushAt = this.shock = this.charge = this.locked = 0;
+    this.cheerAt = this.crushAt = this.shock = this.charge = this.locked = this.wallSide = 0;
   }
   warm(name) {
     const a = this.a, ctx = a.ctx;
@@ -201,13 +201,23 @@ export class Field {
     const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.28*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
-    this.loop("power","power",t,flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
+    // The light-load recording faded out completely at 1,650 rpm.
+    // Keep just the firing order through a rolling stop, with the same
+    // speed and stall gate as the live engine. No added idle oscillator.
+    const idle = cabin && awake<1 && !a._stall && !a.carDead
+      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.139+.098*unit(a._prevSpeed/12))*
+        (1-.46*gap)*(a._misfireMul ?? 1) : 0;
+    this.loop("power","power",t,idle+flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
     // The mechanical order is still transmitted through the tub while
     // wet contact noise covers the direct sound of the exhaust.
-    const caseFlow = (pressure + awake*balance*.22*impact*unit(this.wash)) * (1-.69*gap*gap);
+    // The structure continues to vibrate after the initial load dip.
+    // Follow its short rebound independently of the exhaust and gears.
+    const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
+    const caseFlow = (pressure + awake*balance*(.22*impact*unit(this.wash) +
+      .37*response*(1-impact)*unit(1-load))) * (1-.69*gap*gap);
     this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
@@ -284,8 +294,14 @@ export class Field {
     if (!this.wait.storm) this.warm("storm");
     const road = this.a.channels.road;
     const gust = 1+.18*Math.sin(t*1.5)+.11*Math.cos(t*4.17);
-    this.loop("glass","drops",t,mix*gust*(.99*Math.sqrt(s.rain)+.15*s.rain),rate*(.8+.4*pace),-.24,road);
-    const hit = this.wash ? this.unload(t)*this.wash : 0;
+    // A splash reaches the visor after the near tyre throws it. The
+    // drops are still there when wheel spray stops. Use the existing
+    // wet glass loop so a missing rain bank stays silent.
+    const age = t-this.crushAt+.54;
+    const splash = this.wash && age<1.35 ? this.wash*this.shock*this.wallPower*unit((age-.13)/.22)*unit((1.35-age)/.94) : 0;
+    this.loop("glass","drops",t,mix*gust*(.99*Math.sqrt(s.rain)+.15*s.rain+1.23*splash),
+      rate*(.8+.4*pace-.14*splash),-.24+splash*(this.wallSide+.24),road);
+    const hit = this.wash ? this.unload(t)*this.wash*this.wallPower : 0;
     this.loop("spray","sheet",t,mix*(.42+.47*hit)*s.water*pace,
       (.66+.68*pace-.33*hit)*rate,.24,road,hit ? .034 : .13);
   }
@@ -321,10 +337,12 @@ export class Field {
     if (!impulse || (t < this.crushAt && impulse <= this.shock)) return;
     const fresh = t >= this.crushAt;
     this.wash = mat===1 || mat===2 ? unit(a._wet) : 0;
+    this.wallSide = Math.max(-1,Math.min(1,pan||0));
+    this.wallPower = power;
     this.shock = impulse;
     this.crushAt = t+.54;
     if (!fresh || (mat!==1 && mat!==2)) return;
-    const side = Math.max(-1,Math.min(1,pan||0));
+    const side = this.wallSide;
     // With no wall recording the crash synthesizer already supplies
     // the leading crack. Leave space for the chassis to answer it.
     const synthetic = unit((dry-.2)/.8), water = this.wash;

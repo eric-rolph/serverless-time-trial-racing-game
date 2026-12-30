@@ -460,3 +460,50 @@ it("lets a returning driven tyre settle below the same slip on the way out",()=>
   expect(voice.level.value).toBeLessThan(onset*.6);
   expect(voice.level.value).toBeGreaterThan(0);
 });
+
+it("keeps only the firing order in the cockpit at a rolling stop and respects a stall",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.revTarget=1080;
+  a._prevSpeed=9;
+  f.motor(1,0,1,true,false,1);
+  const order=f.loops.get("power"), moving=order.level.value;
+  expect(order.src.playbackRate.value).toBeCloseTo(.18);
+  expect([...f.loops.keys()]).toEqual(["power"]);
+  a.revTarget=900;
+  a._prevSpeed=0;
+  f.motor(1.4,0,1,true,false,1);
+  expect(order.src.playbackRate.value).toBeCloseTo(.15);
+  expect(order.level.value).toBeGreaterThan(0);
+  expect(order.level.value).toBeLessThan(moving);
+  a._stall=.4;
+  f.motor(1.8,0,1,true,false,1);
+  f.finish(1.8);
+  expect(f.loops.size).toBe(0);
+  a._stall=0;
+  f.motor(2,0,1,false,true,1);
+  expect(f.loops.size).toBe(0);
+});
+
+it("moves delayed spray toward the wet contact even as the car comes to a stop",()=>{
+  const {a,f}=rig(),sky={rain:.7,water:1};
+  f.buffers.storm={};
+  a._wet=1;
+  f.rain(1,sky,.5,1,1);
+  const glass=f.loops.get("glass"),level=glass.level.value;
+  f.impact(.96,2,.8,19,.115);
+  f.rain(1.05,sky,.5,1,1);
+  expect(glass.pan.value).toBe(-.24);
+  f.rain(1.4,sky,0,1,1);
+  expect(glass.pan.value).toBeGreaterThan(.65);
+  expect(glass.level.value).toBeGreaterThan(1.5*level);
+  f.rain(2.6,sky,0,1,1);
+  expect(glass.pan.value).toBe(-.24);
+  a.ctx.currentTime=3;
+  f.impact(.96,2,.8,19,.115,.1);
+  f.rain(3.4,sky,0,1,1);
+  expect(glass.pan.value).toBeLessThan(0);
+  f.clear(3.41);
+  f.rain(3.5,sky,.5,1,1);
+  expect(f.loops.get("glass").pan.value).toBe(-.24);
+});
