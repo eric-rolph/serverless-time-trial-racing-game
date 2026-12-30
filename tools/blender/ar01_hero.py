@@ -555,12 +555,6 @@ def pod_ring(z, s, segs, inset=0.0, duct=0.0):
                 segs=segs, skew=s * 0.010, shear=lambda x, y: pod_front(x, y) * follow)
 
 
-def pod_top(x, z):
-    pts = [p for p in pod_ring(z, 1, 96) if p[1] >= POD(z)["cy"]]
-    pts.sort()
-    return float(np.interp(x, [p[0] for p in pts], [p[1] for p in pts]))
-
-
 def build_sidepods():
     segs = level.n(42, 22, True)
     inside = lambda x, y, z: abs(x) < (0.312 if z > -0.45 else COVER(z)["b"] - 0.045) and z < 0.52
@@ -582,7 +576,8 @@ def build_sidepods():
             return rings
         mouth = (s * 0.54, 0.235, POD_FRONT - 0.02)
         loft(f"Sidepod_Inlet_{s}", "carbon", inlet(lip), front=False, back=False, seen=(s * 0.54, 0.235, POD_FRONT + 0.5))
-        loft(f"Sidepod_Duct_{s}", "lining", inlet(duct), front=False, back=False, seen=mouth)
+        # Bare matte carbon, which takes the daylight at its mouth and the pod's shadow further in: the cloth of the cockpit stayed black.
+        loft(f"Sidepod_Duct_{s}", "carbon_matte", inlet(duct), front=False, back=False, seen=mouth)
         loft(f"Sidepod_Core_{s}", "radiator", inlet([duct[-1], (duct[-1][0] - 0.004, 0.046, 1.0)]), front=False, seen=mouth)
 
         rings = []
@@ -593,26 +588,7 @@ def build_sidepods():
             half, mid = (k["out"] - inner) / 2, (k["top"] + low) / 2
             rings.append(ring(z, s * (inner + half), mid, half, k["top"] - mid, mid - low, 3.0, 4.0, foot=0.045 * smooth(0.56, 0.35, z), segs=level.n(26, 14, True)))
         cull(loft(f"Sidepod_Undercut_{s}", "obsidian", rings), lambda x, y, z: abs(x) < 0.26)
-
-        for g in range(6):  # gills: the skin rises to the rear over a dark slot
-            z0, long = astern(-0.345, -0.420) - g * astern(0.062, 0.075), 0.044
-            out = POD(z0)["out"]
-            x0, wide = out - 0.215 + 0.010 * g, 0.066 - 0.004 * g
-            us, vs = np.linspace(-1, 1, level.n(9, 5)), np.linspace(0, 1, level.n(5, 3))
-            lift = lambda u, v: -0.0015 + 0.0125 * v ** 1.4 * (1 - abs(u) ** 5)
-
-            def at(u, v, up):
-                x, z = x0 + wide * u, z0 - long * v - 0.012 * (1 - u) * 0.5
-                return (s * x, pod_top(x, z) + up, z)
-            if level.small_parts:
-                verts = [at(u, v, lift(u, v)) for v in vs for u in us]
-                n = len(us)
-                faces = [(r * n + k, r * n + k + 1, r * n + n + k + 1, r * n + n + k) for r in range(len(vs) - 1) for k in range(n - 1)]
-                add_mesh(f"Sidepod_Gill_{s}_{g}", "scarlet", verts, faces, outward=(0, 1, 0))
-            else:
-                verts, n = [at(u, 1.0, 0.0008) for u in us], len(us)
-            slot = [at(u, 1.0, lift(u, 1.0) - 0.0008) for u in us] + [at(u, 1.0 + 0.25 * (1 - u * u), 0.0012) for u in us]
-            add_mesh(f"Sidepod_Slot_{s}_{g}", "obsidian", slot, [(k, k + 1, n + k + 1, n + k) for k in range(n - 1)], outward=(0, 0.6, -0.8))
+        # The cooling slots in the roof are drawn by the paint (car.js, apexGill): loose blades on the skin read as torn patches.
 
 
 # --- Engine cover, air intake, spine and camera -----------------------------
@@ -714,7 +690,9 @@ def intake_behind(cover, grow, back):
 
 def build_engine_cover():
     segs = 72 if level is NEAR else level.n(56, 28, True)  # the near skin needs the corners for the hollow between body and duct
-    zs = np.concatenate([[-0.388], np.linspace(-0.405, HUB_R + 0.150, level.n(28 if level is NEAR else 22, 11)), np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
+    # Closer rings behind the hoop, where the round duct turns into the spine: with even steps the back of the intake showed flat faces.
+    zs = np.concatenate([[-0.388], np.linspace(-0.405, -0.800, level.n(19 if level is NEAR else 12, 6)), np.linspace(-0.800, HUB_R + 0.150, level.n(11, 6))[1:],
+                         np.linspace(HUB_R + 0.150, HUB_R + 0.050, level.n(8, 5))[1:]])
     rings = [cover_ring(z, segs) for z in zs]
     loft("Engine_Cover", "scarlet", [intake_behind(rings[0], 0.0, 0.0), intake_behind(rings[0], 0.0025, 0.014)] + rings, front=False, back=False)
     end = np.array(cover_ring(HUB_R + 0.050, segs))
@@ -722,7 +700,7 @@ def build_engine_cover():
     loft("Engine_Exit", "lining", [[tuple(mid + (p - mid) * (f, f, 1) + (0, 0, dz)) for p in end] for f, dz in ((1.0, 0.0), (0.992, -0.002), (0.982, 0.0), (0.955, 0.055))], front=False, seen=(0, 0.12, HUB_R - 0.4))
 
     turn = np.linspace(0, math.pi, level.n(7, 4))
-    segs = level.n(36, 20, True)
+    segs = level.n(56, 20, True)  # the hoop is seen from the car behind and from the cockpit camera: no corners in its rim
     edge = [intake_ring(segs, 0.0085 * (1 - math.cos(a)), -0.012 * math.sin(a)) for a in turn] + [intake_ring(segs, 0.0185, 0.030)]
     loft("Airbox_Lip", "carbon", edge, front=False, back=False, seen=(0, 0.68, 0.2))
     loft("Airbox_Duct", "lining", [edge[-1], intake_ring(segs, 0.022, 0.090, 0.006), intake_ring(segs, 0.030, 0.200, 0.030)], front=False, seen=(0, 0.68, INTAKE_Z))
@@ -799,10 +777,11 @@ def blade(name, mat, x, front, back, foot, head, thick):
 
 
 def build_front_wing():
-    count = level.n(32, 18, True) + 1
-    u = np.linspace(-1, 1, count)
-    span = (0.72 * u + 0.28 * np.sin(u * math.pi / 2)) * WING_TIP
     for i, (name, mat, thick, camber) in enumerate(FW_PARTS):
+        # The painted flaps are bent by every house (car-shape.js): closer sections let their edges flow.
+        count = level.n(38 if level is NEAR and mat == "scarlet" else 32, 18, True) + 1
+        u = np.linspace(-1, 1, count)
+        span = (0.72 * u + 0.28 * np.sin(u * math.pi / 2)) * WING_TIP
         section = foil(level.n(10, 6), 1.0, 0.0)
         rings = []
         for x in span:

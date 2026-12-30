@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
-import { HOUSE_PARTS, SHAPES, podPaintLine, teamBend, teamZones } from "../public/js/car-shape.js";
+import { HOUSE_PARTS, SHAPES, gillSlots, podPaintLine, teamBend, teamZones } from "../public/js/car-shape.js";
 import { buildCar, evenVertexNormals } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
@@ -91,6 +91,27 @@ describe("the bend of each team", () => {
     }
   });
 
+  it("lets the trailing edge of each front flap rise and fall once, not in a saw-tooth", () => {
+    for (const id of teams) {
+      const te = [0, ...SHAPES[id].wingTe], way = [];
+      for (let i = 1; i < te.length; i++) if (te[i] !== te[i - 1]) way.push(Math.sign(te[i] - te[i - 1]));
+      expect(way.filter((s, i) => i && s !== way[i - 1]).length, id).toBeLessThanOrEqual(2); // one crest and at most one hollow
+    }
+  });
+
+  it("puts the six cooling slots in the roof of every house's pod, one behind the other", () => {
+    for (const id of [...teams, "nobody"]) {
+      const slots = gillSlots(id);
+      expect(slots.length).toBe(6);
+      slots.forEach(([x, z, half], g) => {
+        expect(half, id).toBeGreaterThan(0.04);
+        expect(x - half, id).toBeGreaterThan(0.26); // clear of the engine cover
+        if (g) expect(slots[g - 1][1] - z, id).toBeGreaterThan(0.048); // each slot is 44 mm long
+        expect(x + half, id).toBeLessThan(0.70);
+      });
+    }
+  });
+
   it("ends the paint of a deeply undercut pod in one line, below the long name", () => {
     expect(teams.filter((id) => podPaintLine(id))).toEqual(teams.filter((id) => Math.max(...SHAPES[id].podLow) >= 0.08));
     expect(podPaintLine("nobody")).toBeNull();
@@ -99,7 +120,7 @@ describe("the bend of each team", () => {
       if (!line) continue;
       for (let i = 1; i < line.length; i++) {
         expect(line[i][0]).toBeLessThan(line[i - 1][0]);
-        expect(Math.abs(line[i][1] - line[i - 1][1]), id).toBeLessThan(0.015); // 3 cm apart: no step in it
+        expect(Math.abs(line[i][1] - line[i - 1][1]), id).toBeLessThan(0.006); // 1 cm apart: no step in it
       }
       for (const [z, y] of line) if (Math.abs(z - T.z) <= T.len / 2) expect(T.y + T.tilt * (z - T.z) - T.cap / 2 - y, `${id} ${z.toFixed(2)}`).toBeGreaterThan(T.cap / 10);
     }

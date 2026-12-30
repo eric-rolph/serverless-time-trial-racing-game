@@ -160,7 +160,7 @@ describe("AR-01 rendering batches", () => {
     const carbonGloss = named(car, "carbon").material;
     expect(paintSolid.isMeshPhysicalMaterial).toBe(true);
     expect(paintSolid.metalness).toBeCloseTo(0.24, 3);
-    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.10, 4);
+    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.07, 4);
     expect(paintSolid.envMapIntensity).toBeCloseTo(1.05, 3);
 
     for (const mat of [paintSolid, carbonGloss]) {
@@ -702,7 +702,7 @@ describe("AR-01 rendering batches", () => {
         expect(rm.material.roughnessMap).toBeTruthy();
         const radSh = { uniforms: {}, vertexShader: ShaderLib.standard.vertexShader, fragmentShader: ShaderLib.standard.fragmentShader };
         rm.material.onBeforeCompile(radSh);
-        expect(radSh.fragmentShader).toContain("vec3(0.014, 0.017, 0.022)");
+        expect(radSh.fragmentShader).toContain("vec3(0.060, 0.066, 0.076)"); // dim fins that can be made out, no black hole
         expect(radSh.fragmentShader).toContain("mix(0.06, 0.18, radFinMask)");
       }
 
