@@ -461,3 +461,35 @@ it("rearms the same rear corner for braking immediately after wheelspin",()=>{
   expect(d.tyreGain(0,1.08)).toBe(1.4);
   expect(x.unwind).toBe(0);
 });
+
+it("keeps the two visor channels together through a calm-weather shift and releases them outside",()=>{
+  const {a,d}=tapRig();
+  d.field.buffers.ground={};
+  const frame=(t,v,input={},inside=true)=>{
+    a.ctx.currentTime=t;
+    d.sky.frame(input,v,1/60,1,inside,false,1);
+    d.field.finish(t);
+  };
+  frame(1,0);
+  expect(d.field.loops.size).toBe(0);
+  frame(2,42);
+  const l=d.field.loops.get("windL"), r=d.field.loops.get("windR");
+  expect(l.pan.value).toBeLessThan(0);
+  expect(r.pan.value).toBeGreaterThan(0);
+  expect(l.src.loopEnd-l.src.loopStart).toBeCloseTo(r.src.loopEnd-r.src.loopStart,6);
+  const gain=l.level._field;
+  a._cutting=true;
+  frame(2.03,42);
+  expect(d.field.loops.get("windL")).toBe(l);
+  expect(l.level._field).toBe(gain);
+  frame(2.06,42,{draftLevel:.8});
+  expect(l.level._field).toBeLessThan(gain);
+  frame(2.12,52,{wind:{right:12,forward:0}});
+  expect(l.level._field).toBeLessThan(r.level._field);
+  expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
+  frame(2.4,52,{},false);
+  expect(d.field.loops.size).toBe(0);
+  a.quality=2;
+  frame(3,54);
+  expect(d.field.loops.size).toBe(0);
+});

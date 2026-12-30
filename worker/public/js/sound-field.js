@@ -181,7 +181,7 @@ export class Field {
     const level = unit((rpm/rate-3900)/7400);
     if (this.prevGear>0 && gear>this.prevGear && load>.35) {
       const tall = unit((gear-2)/4);
-      this.hit("shift",t,(.39-.22*tall)*balance,rate*(.91+.31*tall),0,a.channels.gears);
+      if (!(a.events?.after.get("shiftup") > t)) this.hit("shift",t,(.39-.22*tall)*balance,rate*(.91+.31*tall),0,a.channels.gears);
       this.rejoin = t;
       this.held = retained;
     }

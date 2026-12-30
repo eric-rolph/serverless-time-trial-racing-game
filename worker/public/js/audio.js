@@ -4711,8 +4711,9 @@ export class EngineAudio {
     const rev = (!coupled || gear < this.prevGear) && throttle < 0.3 && rise > 90 &&
       rpm > 2500 && rpm < 1.02 * held(Math.max(1, gear - 1));
     this._blip = rev ? 0.85 : this._blip > 0.05 ? this._blip * Math.exp(-dtSec / 0.02) : 0;
+    // With measured shafts the crank already traces the full cut.
+    if (Number.isFinite(pairRpm)) return rpm;
     if (this._cutting) return Math.max(rpm * 0.8, Math.min(rpm, held(gear + 1)));
-    if (coupled) return rpm;
     const slip = 1 - clamp((t - this._gripAt - 0.16) / 0.08); // from here on the kernel has caught up
     return this._gripAt > 0 && slip > 0 && throttle > 0.3 && rpm > held(gear) ? rpm + (held(gear) - rpm) * slip : rpm;
   }
@@ -4723,8 +4724,8 @@ export class EngineAudio {
     if (up) { hold(up,t); rampLin(up,0,t+.004,0,1); }
   }
 
-  // 8-speed Seamless-Shift Gearbox (SSG): millisecond torque-overlap upshift
-  // micro-crack, crisp carbon-fiber paddle switch double-click, and compressed rev-matched downshift bark.
+  // One paddle, one engagement. Fall back only for sounds the optional
+  // event bank or the engine worklet could not supply.
   shiftCut(isDownshift = false) {
     if (!this.audible) return;
     const t = this.ctx.currentTime;
@@ -4743,14 +4744,11 @@ export class EngineAudio {
     if (!cutDone && !isNeutralToFirst && !isDownshift)
       rampLin(duck, .46, t + dipDur * .72, 0, 1);
     rampLin(duck, 1, t + (cutDone ? 0.006 : dipDur), 0, 1);
-    // Dry carbon-fiber magnetic paddle switch double-click (tactile "tck!" in Cockpit & T-Cam, softened out of harsh >6 kHz range!)
-    this.burst(isDownshift ? 3200 : 3550, 0.62 * paddleMul, 0.012, 3.2, 0, this.channels.gears);
-    this.burst(isDownshift ? 4800 : 5200, 0.34 * paddleMul, 0.010, 2.6, 0.0022, this.channels.gears);
-    this.burst(1850, 0.38 * paddleMul, 0.012, 2.4, 0.001, this.channels.gears);
-    // Compact pneumatic barrel actuator thump & dog-ring engagement (distinct heavy N->1st mechanical KLUNK!)
-    this.knock(isNeutralToFirst ? 148 : 178, isNeutralToFirst ? 0.42 : (isDownshift ? 0.22 : 0.19), isNeutralToFirst ? 0.036 : 0.024, this.channels.gears);
-    this.burst(isNeutralToFirst ? 760 : (isDownshift ? 1180 : 1480), isNeutralToFirst ? 0.46 : (isDownshift ? 0.30 : 0.34), 0.016, 1.75, 0.001, this.channels.gears);
-    this.burst(isDownshift ? 2450 : 2300, 0.20, 0.012, 2.4, 0.002, this.channels.gears);
+    const played = this.events.after;
+    if (fromG > 0 && toG > 0 && !(played.get("paddle") > t))
+      this.playControl("paddle",isDownshift ? -1 : 1);
+    if (!this.engine && !(played.get(isNeutralToFirst ? "first" : isDownshift ? "shiftdown" : "shiftup") > t))
+      this.knock(isNeutralToFirst ? 148 : 178, .27*paddleMul, .028, this.channels.gears);
     const exhaustCrackDest = this.exhaustFormantIn || this.channels.exhaust;
     if (isDownshift) {
       // Organic rev-match V6 throttle-blip bark (pitch warms smoothly down from 6->5 down to 2->1!)
@@ -4761,10 +4759,8 @@ export class EngineAudio {
         setParamAt(sb, 1.0, t + 0.026, 0, 1);
         rampLin(sb, 0.0, t + 0.048, 0, 1);
       }
-      const blipTrim = this.engine ? 0.24 : 1.0;
-      const downBodyHz = 360 + 180 * hiGearNorm;
-      this.burst(downBodyHz, 0.48 * blipTrim, 0.032, 1.05, 0.006, exhaustCrackDest);
-      this.burst(downBodyHz * 2.35, 0.36 * blipTrim, 0.024, 1.25, 0.005, exhaustCrackDest);
+      if (!sb && !(played.get("blip") > t))
+        this.burst(360 + 180 * hiGearNorm, .48, .032, 1.05, .006, exhaustCrackDest);
     } else if (!isNeutralToFirst) {
       // Seamless upshift ignition-cut + warm pressurized relight BRAP! (deeper punch in 1->2, crisper in 5->6)
       const up = this.engine?.parameters?.get?.("upshift");
@@ -4777,10 +4773,8 @@ export class EngineAudio {
           rampLin(up, 0.0, t + dipDur + 0.014, 0, 1);
         }
       }
-      const relOff = cutDone ? 0.004 : Math.max(0.011, dipDur - 0.004);
-      this.burst(215 + 45 * hiGearNorm, 0.62 - 0.12 * hiGearNorm, 0.030, 1.05, relOff, exhaustCrackDest);
-      this.burst(720 + 140 * hiGearNorm, 0.68, 0.022, 1.25, relOff, exhaustCrackDest);
-      this.burst(1280 + 180 * hiGearNorm, 0.52, 0.018, 1.30, relOff, exhaustCrackDest);
+      if (!up && !(played.get("cut") > t))
+        this.burst(720 + 140 * hiGearNorm, .56, .022, 1.25, dipDur, exhaustCrackDest);
     }
     this.popAfter = t + (isDownshift ? 0.058 : 0.10);
     this.blipEnd = isDownshift ? t + 0.038 : 0;
@@ -4925,7 +4919,6 @@ export class EngineAudio {
         this.burst(1180, .12, .016, 1.75, .001, this.channels.gears);
         if (!this.engine) this.knock(178, .12, .024, this.channels.gears);
       } else {
-        if (this.prevGear > 0 && gear > 0) this.playControl("paddle",gear > this.prevGear ? 1 : -1);
         this.shiftCut(gear > 0 && gear < this.prevGear);
       }
     }

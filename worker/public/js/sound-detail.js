@@ -718,6 +718,16 @@ class Sky {
   }
   frame(input, v, dt, rate, cabin, tv, mix) {
     const s = weather(input, this.state), a = this.a, t = a.ctx.currentTime;
+    // Air across the visor follows road speed through torque cuts, even
+    // in still weather. Keep both ears on the same playback clock.
+    if (cabin && v > 7 && !(a.quality >= 2)) {
+      if (!this.field.wait.ground) this.field.warm("ground");
+      const rush = unit((v-7)/54), cross = .24*s.wind*s.pan;
+      const level = mix*rush*(.23+.36*rush)*(1-.43*unit(input.draftLevel))*(1-.28*s.rain);
+      const pitch = rate*(.83+.33*rush);
+      this.field.loop("windL","windL",t,level*(1-cross),pitch,-.83,a.channels.road,.085);
+      this.field.loop("windR","windR",t,level*(1+cross),pitch,.83,a.channels.road,.085);
+    }
     if (!s.rain && !s.water && !s.wind && !this.rain && !this.pending.length &&
         input.lightningId == null && input.flash == null && !this.active) return;
     this.active = s.rain || s.water || s.wind;

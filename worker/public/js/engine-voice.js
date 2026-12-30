@@ -164,7 +164,7 @@ export class EngineVoice {
       let pitCut = false;
       if (pit > 0.25 && (load > 0.02 || pit > 0.7)) { this.pitPh += 16 / r; if (this.pitPh >= 1) this.pitPh -= 1; pitCut = this.pitPh < 0.55 * pit; }
       const dead = this.cutOn || this.shiftCut > 0 || pitCut;
-      if (this.lastGear >= 0 && Math.abs(gear - this.lastGear) > 0.5) this.clunkEnv = Math.max(this.clunkEnv, this.lastGear === 0 ? 1 : 0.55);
+      if (this.lastGear >= 0 && Math.abs(gear - this.lastGear) > 0.5) this.clunkEnv = Math.max(this.clunkEnv, this.lastGear === 0 ? 1 : (.44-.032*gear)*(.45+.55*load));
       this.lastGear = Math.round(gear);
 
       // The crank
@@ -182,7 +182,7 @@ export class EngineVoice {
           const late = Math.min(1, (position-due)/step), luck = this.noise();
           this.strokes++;
           let s;
-          if (dead) { s = 0.05; this.unburnt = Math.min(2, this.unburnt + 0.35 * load); }
+          if (dead) { s = 0.05; this.unburnt = Math.min(this.shiftCut > 0 ? (.98-.079*gear)*load : 2, this.unburnt + 0.35 * load); }
           else {
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
             // With all cylinders firing at light load, each burns less charge.
@@ -220,7 +220,7 @@ export class EngineVoice {
           // charge recovers over a few cycles. Taller pairs need less
           // time to take up the same load. Work in firing events so
           // the recovery follows both shaft speed and replay pitch.
-          if (this.shiftCut > 0) this.charge = .48;
+          if (this.shiftCut > 0) this.charge = .42+.025*gear;
           else if (this.charge < 1) {
             this.charge += (1-this.charge)*(.036+.013*gear);
             if (this.charge > .999) this.charge=1;
@@ -281,7 +281,7 @@ export class EngineVoice {
       pipe[i] = (v - this.hp[0]) * 1.2;
 
       // The airbox over the head: the same strokes, sucked in instead of blown out
-      const admission = (this.shiftCut > 0 ? .22 : 1) * (.1 + .9*open + (.36*this.recentLoad + .29*high)*rev*release);
+      const admission = (this.shiftCut > 0 ? .68 : 1) * (.1 + .9*open + (.36*this.recentLoad + .29*high)*rev*release);
       const breath = admission * suck * this.charge;
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let

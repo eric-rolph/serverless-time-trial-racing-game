@@ -20,15 +20,17 @@ docs = (root / "docs/SOUND-SOURCES.md").read_text(encoding="utf8")
 inputs = dict(re.findall(r"/sounds/(\d+)/\).*?([0-9a-f]{64})", docs))
 
 
-def sample(number, start, stop, lo, hi):
+def sample(number, start, stop, lo, hi, channel):
     path = next(p for p in source.rglob("*.mp3") if re.match(rf"(fs-)?{number}([_.])", p.name))
     if sha256(path.read_bytes()).hexdigest() != inputs[str(number)]:
         raise ValueError(f"Wrong master for {number}")
     pcm = subprocess.check_output([
         "ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-ss", str(start),
-        "-t", str(stop-start), "-ar", str(hz), "-ac", "1", "-f", "f32le", "-"
+        "-t", str(stop-start), "-ar", str(hz), "-ac", "1" if channel is None else "2", "-f", "f32le", "-"
     ])
     x = np.frombuffer(pcm, "<f4").astype(float)
+    if channel is not None:
+        x = x.reshape(-1, 2)[:, channel]
     if abs(len(x) - round((stop-start)*hz)) > 2:
         raise ValueError(f"Short read for {number}")
     return signal.sosfiltfilt(signal.butter(3, (lo, hi), "bandpass", fs=hz, output="sos"), x)
@@ -45,8 +47,8 @@ def steady(x, origin, rate):
     return np.interp(np.arange(int(phase[-1])), phase, x)
 
 
-def cut(key, number, start, end, lo, hi, blend=0, rate=0):
-    x = sample(number, start, end, lo, hi)
+def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
+    x = sample(number, start, end, lo, hi, channel)
     if rate:
         x = steady(x, start, rate)
     if key == "drag":
@@ -126,6 +128,9 @@ cut("chips", 529225, 10.23, 12.99, 595, 9900, .24)
 cut("stalks", 340197, 6.46, 7.86, 655, 9500, .17)
 cut("road", 685074, 121.12, 124.45, 55, 4100, .31)
 cut("strip", 176215, 5.923, 6.84, 75, 3200, .12)
+# Store the two ears as synchronous loops in the existing mono bank.
+for channel, key in enumerate(("windL", "windR")):
+    cut(key, 685078, 32.5, 37.15, 280, 5700, .29, channel=channel)
 write()
 
 bank, parts = "storm", []

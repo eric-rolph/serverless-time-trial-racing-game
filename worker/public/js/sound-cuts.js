@@ -19,6 +19,8 @@ export const cuts = {
   stalks:["ground", 273408, 59040],
   road:["ground", 336288, 144960],
   strip:["ground", 485088, 38256],
+  windL:["ground", 527184, 209280],
+  windR:["ground", 740304, 209280],
   drops:["storm", 1920, 181920],
   sheet:["storm", 187680, 68640],
   roll:["storm", 260160, 283680],

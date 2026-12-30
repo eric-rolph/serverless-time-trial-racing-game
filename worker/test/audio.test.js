@@ -4367,9 +4367,10 @@ describe("gear changes as they are heard", () => {
       else {
         if (tick < request) peakSlip = Math.max(peakSlip, s.wheels[3].slipRatio);
         expect(up.value).toBe(0);
-        // Consecutive RPM targets within 0.1 percent are coalesced.
-        expect(Math.abs(rpm.value - car.rpm())).toBeLessThan(car.rpm() * .00101);
       }
+      // Follow each crank reading through the cut too. Only targets
+      // within 0.1 percent may be coalesced.
+      expect(Math.abs(rpm.value - car.rpm())).toBeLessThan(car.rpm() * .00101);
     }
     expect(car.gear()).toBe(2);
     expect(peakSlip).toBeGreaterThan(.08);

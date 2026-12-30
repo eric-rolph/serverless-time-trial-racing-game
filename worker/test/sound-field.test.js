@@ -560,3 +560,19 @@ it("moves delayed spray toward the wet contact even as the car comes to a stop",
   f.rain(3.5,sky,.5,1,1);
   expect(f.loops.get("glass").pan.value).toBe(-.24);
 });
+
+it("sounds the case only once when the shift recording is already playing",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.channels.gears={};
+  a.events={after:new Map([["shiftup",1.08]])};
+  a.prevGear=2;
+  a.revTarget=7000;
+  f.motor(1,1,1,true,false,1);
+  a.prevGear=3;
+  f.motor(1.02,1,1,true,false,1);
+  expect(f.hits.size).toBe(0);
+  a.prevGear=4;
+  f.motor(1.82,1,1,true,false,1);
+  expect([...f.hits].map(v=>v.name)).toEqual(["shift"]);
+});
