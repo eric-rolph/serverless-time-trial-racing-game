@@ -18,6 +18,7 @@ import { CAR } from "../worker/public/js/car-data.js";
 import { guideLap } from "../worker/public/js/guide-lap.js";
 import { Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
 import { parseTrack } from "../worker/public/js/track.js";
+import { parseSurfaceMap } from "../worker/public/js/surface-map.js";
 import {
   COLLIDER_KIND, MAX_WORLD_COLLIDERS, WORLD_COLLIDER_STRIDE, buildWorldLayout, fnv1a64, packWorldColliders, parseTrackBytes,
 } from "../worker/public/js/world-colliders.js";
@@ -355,7 +356,15 @@ export async function gateTrack(trackBytes, wasmBytes) {
 
   const tail = 28 + 40 * track.S + 4 * track.checkpoints.length + 4 * (track.verts.length + track.tris.length) + 12 +
     (new DataView(bytes.buffer).getUint16(4, true) >= 2 ? 4 + 36 * (track.props?.length ?? 0) : 0);
-  need(bytes.length === tail || track.ext, `${bytes.length - tail} bytes after the track are not a readable TRX1 chunk`);
+  if (track.version === 3) {
+    // Version 3: a list of chunks to the end of the file. The kernel walks it when it loads the track below; here
+    // the map must be one the game can read, made for the materials this game has.
+    let map = null;
+    try { map = parseSurfaceMap(bytes); } catch (err) { need(false, `surface map: ${err.message}`); }
+    need(!map || !map.stations || map.stations.length === track.S, "the surface map is for another number of stations");
+  } else {
+    need(bytes.length === tail || track.ext, `${bytes.length - tail} bytes after the track are not a readable TRX1 chunk`);
+  }
 
   // The client builds the world from its parsed track, the referee from raw bytes.
   const layout = buildWorldLayout(track);

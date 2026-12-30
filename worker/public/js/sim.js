@@ -276,6 +276,9 @@ export class Sim {
   tireLoad(i) { return this.e.sim_tire_load?.(i) ?? null; }
   // SIM_SURFACE_ROAD = 0, KERB = 1, GRASS = 2. Older modules may omit it.
   tireSurface(i) { return this.e.sim_tire_surface?.(i) ?? null; }
+  // On a circuit with a surface map: the material under the tyre, bits 0-7 its number in materials.js, bits 8-15 the
+  // kind of a kerb (surface-map.js, materialOf). 0 = bedded-in asphalt, also on every older circuit. Output only.
+  tireMaterial(i) { return this.e.sim_tire_material?.(i) ?? 0; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }

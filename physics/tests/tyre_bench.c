@@ -33,6 +33,24 @@ static const Rig kBase = { 3500.0f, 150.0f, 0, 0, 0, 90.0f, 90.0f, 0, 0, 0, 0, S
 
 static FILE* g_golden;
 static int g_rows, g_moved, g_pair_bad;
+// The ground of row B16: the grip rule's answer for a material of the surface map. 1 = bedded-in asphalt.
+static float g_ground = 1.0f;
+
+// The names of the materials, for the first column of B16.
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
+			 snd_s )                                                                                                   \
+	name,
+static const char* const kMaterialName[SURFACE_MATERIAL_COUNT] = {
+#include "../src/materials.inc"
+};
+#undef MAT
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
+			 snd_s )                                                                                                   \
+	texture,
+static const float kMaterialTexture[SURFACE_MATERIAL_COUNT] = {
+#include "../src/materials.inc"
+};
+#undef MAT
 
 // One row: a name, eleven settings, four results. Against a golden file each
 // number may differ by 0.01 % of itself or by the last printed digit.
@@ -89,7 +107,7 @@ static Force force( const Rig* r )
 	// The road's own wet law on plain asphalt beside the groove, plus a pool of the given depth.
 	float u = b3ClampFloat( v / 55.0f, 0.0f, 1.0f );
 	float road = b3MaxFloat( 0.35f, 1.0f - r->wet * ( 0.15f + 0.12f * u * u + 0.22f * r->pool * u * u ) );
-	float mu = road * vehicle_tire_condition( r->compound, r->wear, r->flat ), trail;
+	float mu = g_ground * road * vehicle_tire_condition( r->compound, r->wear, r->flat ), trail;
 	sBrushPatchEx( r->slip, sy, r->load, r->tread, r->carcass, mu, sqrtf( slide_x * slide_x + v_lat * v_lat ), gamma,
 				   r->wet, 1.0f, &f.fx, &f.fy, &trail );
 	f.mz = -f.fy * trail * ( 1.0f - 0.45f * r->wet * r->pool * u * u );
@@ -263,6 +281,56 @@ int main( int argc, char** argv )
 	{
 		r = kBase, r.compound = c, r.angle = 7;
 		put( "BC", r );
+	}
+
+	// B16 road: one row per material of the surface map (physics/src/materials.inc), through the kernel's own
+	// surface_contact on a map of that material alone, beside the driven line. Columns: the grip rule's answer dry,
+	// the same with the contact fully wet at this speed, the peak side force at 3,500 N on it (N), and the texture
+	// number of the table. The tyre lab's GT slick moves 0.78, 1.00, 1.26 of its grip over texture 0.05, 0.25, 0.45.
+	{
+		static RoadSample samples[4];
+		for ( int i = 0; i < 4; i++ )
+		{
+			samples[i].pos = ( b3Vec3 ){ 2.5f * (float)i, 0, 0 };
+			samples[i].up = ( b3Vec3 ){ 0, 1, 0 };
+			samples[i].tangent = ( b3Vec3 ){ 1, 0, 0 };
+			samples[i].width = 12;
+		}
+		for ( uint32_t m = 0; m < SURFACE_MATERIAL_COUNT; m++ )
+		{
+			unsigned char body[16 + 16 + 4 * 16 + 4] = { 0 };
+			uint32_t count = 4;
+			float corner = -100;
+			uint16_t one = 1, cell = 10000;
+			int16_t left = 800, limit = 600, right = -800;
+			memcpy( body + 8, &count, 4 );
+			memcpy( body + 16, &corner, 4 ), memcpy( body + 20, &corner, 4 );
+			memcpy( body + 24, &one, 2 ), memcpy( body + 26, &one, 2 ), memcpy( body + 28, &cell, 2 );
+			for ( unsigned char* s = body + 32; s < body + 96; s += 16 )
+			{
+				s[0] = 1, s[14] = (unsigned char)m;
+				memcpy( s + 2, &left, 2 ), memcpy( s + 4, &limit, 2 ), memcpy( s + 6, &limit, 2 ), memcpy( s + 12, &right, 2 );
+			}
+			body[96] = (unsigned char)m;
+			Road road = { .samples = samples, .count = 4, .features = SIM_FEATURE_SURFACE };
+			RoadQuery q = { .point = { 3, 0, -2.2f }, .half_width = 6, .lateral = 2.2f, .on_road = 1, .seg = 1 };
+			SurfaceContact dry, wet;
+			g_pair_bad += surface_load( &road, SURFACE_FORMAT, body, sizeof body ) != 0;
+			surface_contact( &road, &q, 0, kBase.kmh / 3.6f, 0, &dry );
+			surface_contact( &road, &q, 0, kBase.kmh / 3.6f, 1, &wet );
+			surface_free( &road );
+			float best = 0;
+			g_ground = dry.mu;
+			for ( int i = 1; i <= 60; i++ )
+			{
+				r = kBase, r.angle = .25f * i;
+				best = b3MaxFloat( best, force( &r ).fy );
+			}
+			g_ground = 1;
+			char name[48];
+			snprintf( name, sizeof name, "B16.%s", kMaterialName[m] );
+			row( name, &kBase, dry.mu, wet.mu, best, kMaterialTexture[m] );
+		}
 	}
 
 	// B17 pairs: two causes at once through the grip rule (grip_combine.c). Columns: the first

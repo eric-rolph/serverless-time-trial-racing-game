@@ -165,8 +165,24 @@ const TRX1_MAGIC = 0x31585254;
  * (name, character, biome, corners, terrain grid size, spectator banks, camp pads). The kernel
  * ignores these bytes. Returns null for tracks without one and for anything malformed.
  */
+/**
+ * Where a chunk of a version 3 track begins, or -1: chunks { magic u32, length u32, bytes } follow each other from
+ * `offset` to the end of the file, each length a multiple of four. The kernel refuses a file whose list is broken.
+ */
+export function trackChunk(bytes, offset, magic) {
+  if (!bytes) return -1;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let o = offset, seen = 0; o + 8 <= bytes.byteLength && seen < 64; seen++) {
+    const length = dv.getUint32(o + 4, true);
+    if (length % 4 !== 0 || o + 8 + length > bytes.byteLength) return -1;
+    if (dv.getUint32(o, true) === magic) return o;
+    o += 8 + length;
+  }
+  return -1;
+}
+
 export function parseTrackExt(bytes, offset) {
-  if (!bytes || offset + 8 > bytes.byteLength) return null;
+  if (!bytes || offset < 0 || offset + 8 > bytes.byteLength) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (dv.getUint32(offset, true) !== TRX1_MAGIC) return null;
   const length = dv.getUint32(offset + 4, true);
@@ -225,7 +241,7 @@ export function parseTrackBytes(bufOrView) {
   const dv = new DataView(buf, byteOffset, bytes.byteLength);
   if (dv.getUint32(0, true) !== 0x4b525453) return null;
   const version = dv.getUint16(4, true);
-  if (version !== 1 && version !== 2) return null;
+  if (version < 1 || version > 3) return null;
   const checkpointCount = dv.getUint16(6, true);
   const S = dv.getUint32(16, true);
   const V = dv.getUint32(20, true);
@@ -240,7 +256,7 @@ export function parseTrackBytes(bufOrView) {
   }
   let need = 28 + 40 * S + 4 * checkpointCount + 12 * V + 12 * T + 12;
   let propCount = 0;
-  if (version === 2) {
+  if (version >= 2) {
     if (bytes.byteLength < need + 4) return null;
     propCount = dv.getUint32(need, true);
     if (propCount > 4096) return null;
@@ -275,7 +291,7 @@ export function parseTrackBytes(bufOrView) {
   o += 12;
 
   const props = [];
-  if (version === 2) {
+  if (version >= 2) {
     o += 4;
     for (let p = 0; p < propCount; p++) {
       props.push({
@@ -288,8 +304,10 @@ export function parseTrackBytes(bufOrView) {
     }
   }
 
-  const ext = version === 2 ? parseTrackExt(bytes, o) : null;
-  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext };
+  // Version 3 is version 2 with a list of chunks behind the props (CONTRACTS §8): the layout of the
+  // world needs none of them but TRX1, so a version 3 circuit gets the same objects as its version 2 twin.
+  const ext = version === 2 ? parseTrackExt(bytes, o) : version === 3 ? parseTrackExt(bytes, trackChunk(bytes, o, TRX1_MAGIC)) : null;
+  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext, version, chunks: version === 3 ? o : -1 };
 }
 
 function smoothedCurvatureRaw(track, smooth = KERB_SMOOTH) {
