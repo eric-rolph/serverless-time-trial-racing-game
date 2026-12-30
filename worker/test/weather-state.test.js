@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import * as THREE from "../public/vendor/three.module.js";
-import { Lighting } from "../public/js/lighting.js";
+import { Lighting, WORLD_ATMO } from "../public/js/lighting.js";
+import { CloudLayer } from "../public/js/nature-sky.js";
 import {
   AIRS, PLACES, PRESETS, RAINS, SITUATIONS, SKIES, SUNS, blendWeather, circuitNorth, composeWeather, dayWeather, hourOfSun,
-  lightningAt, lookOf, planWeather, situationsFor, sunPlace, weatherAt,
+  DAY_PACE, STORIES, lightningAt, lookOf, planWeather, runningWeather, situation, situationsFor, sunPlace, weatherAt,
 } from "../public/js/weather-state.js";
 
 const places = Object.keys(PLACES);
@@ -186,6 +187,74 @@ describe("the weather of a session", () => {
     }
   });
 
+  it("tells a story only with parts that exist, about situations that exist, and never dries or wets the road", () => {
+    for (const [key, story] of Object.entries(STORIES)) {
+      const s = situation(key);
+      expect(s, key).toBeTruthy();
+      let from = 0;
+      for (const [at, over, parts] of story) {
+        expect(at, key).toBeGreaterThanOrEqual(from); // one change after the other
+        expect(over, key).toBeGreaterThanOrEqual(60);
+        from = at;
+        if (parts.sky) expect(SKIES[parts.sky], key).toBeTruthy();
+        if (parts.air) expect(AIRS[parts.air], key).toBeTruthy();
+        if (parts.rain) expect(RAINS[parts.rain], key).toBeTruthy();
+        if (!s.wet) expect(parts.rain, key).toBeUndefined();
+      }
+    }
+    for (const place of places) for (const wet of [false, true]) for (const s of situationsFor(place, wet)) {
+      const plan = runningWeather(s.key, place, "916939");
+      for (let t = 0; t <= 1800; t += 30) {
+        const look = lookOf(weatherAt(plan, t), { wet });
+        expect(look.wetness, s.key).toBe(wet ? 1 : 0);
+        if (!wet) expect(look.rain, s.key).toBe(0);
+      }
+    }
+  });
+
+  it("runs the same for everybody on a circuit: a plan from its name, the place and the circuit alone", () => {
+    const a = runningWeather("passing-shower", "eifel", "916937"), b = runningWeather("passing-shower", "eifel", "916937");
+    expect(a.pace).toBe(DAY_PACE);
+    expect(a.fronts).toHaveLength(STORIES["passing-shower"].length);
+    for (const t of [0, 17.5, 140, 333, 900]) expect(weatherAt(a, t)).toEqual(weatherAt(b, t));
+    expect(runningWeather("passing-shower", "eifel", "916939").fronts[0].at).not.toBe(a.fronts[0].at);
+    expect(planWeather("passing-shower", "eifel", "916937").fronts).toHaveLength(0); // a ranked lap: the weather stands
+  });
+
+  it("lets a shower pass: the rain grows, eases and ends, and the sky opens over a road that is still wet", () => {
+    const plan = runningWeather("passing-shower", "alpine", "916937"), at = (t) => lookOf(weatherAt(plan, t), { wet: true });
+    const last = plan.fronts.at(-1), peak = plan.fronts[1].at;
+    expect(at(peak).rain).toBeGreaterThan(at(0).rain + 0.2);
+    expect(at(peak).fogFar).toBeLessThan(at(0).fogFar);
+    const after = at(last.at + last.over + 5);
+    expect(after.rain).toBe(0);
+    expect(after.wetness).toBe(1);
+    expect(after.cloudCover).toBeLessThan(at(peak).cloudCover - 0.15);
+    expect(after.sunInt).toBeGreaterThan(at(peak).sunInt * 1.5);
+  });
+
+  it("never jumps while it runs: every second of every story and of the day into the night is close to the one before", () => {
+    const steady = ["hemiInt", "exposure", "stars", "pole", "dark", "cloudCover", "cirrusCover", "haze", "disc", "envInt", "rain", "atmoHaze"];
+    const colours = ["sunColor", "hemiSky", "skyTop", "skyHorizon", "fog", "cloudTint", "cloudShadow", "glowC"];
+    const shade = (hex) => [hex >> 16, (hex >> 8) & 255, hex & 255];
+    for (const place of places) for (const wet of [false, true]) for (const s of situationsFor(place, wet)) {
+      const plan = runningWeather(s.key, place, "916939"), end = s.sun === "golden" || s.sun === "sunset" ? 3000 : 1200;
+      let last = lookOf(weatherAt(plan, 0), { wet, north: 30 });
+      for (let t = 1; t <= end; t++) {
+        const look = lookOf(weatherAt(plan, t), { wet, north: 30 }), where = `of ${s.key} on ${place} at ${t}`;
+        for (const k of steady) expect(Math.abs(look[k] - last[k]), `${k} ${where}`).toBeLessThan(0.025);
+        expect(Math.abs(look.sunInt - last.sunInt), `sunInt ${where}`).toBeLessThan(0.1);
+        expect(Math.abs(look.glow - last.glow), `glow ${where}`).toBeLessThan(0.08);
+        expect(Math.abs(Math.log(look.fogFar / last.fogFar)), `fogFar ${where}`).toBeLessThan(0.03);
+        for (const c of colours) shade(look[c]).forEach((v, i) => expect(Math.abs(v - shade(last[c])[i]), `${c} ${where}`).toBeLessThan(5));
+        // Shadows never swing round in sight: where the light's direction steps (the moon takes over), the light is out
+        const turn = Math.hypot(look.el - last.el, (((look.az - last.az) % 360 + 540) % 360 - 180) * Math.cos(look.el * Math.PI / 180));
+        expect(turn * Math.min(look.sunInt, last.sunInt), `turn ${where}`).toBeLessThan(0.2);
+        last = look;
+      }
+    }
+  });
+
   it("brings a front in over its time and leaves it standing", () => {
     const plan = planWeather("summer-clouds", "eifel", 9, { fronts: [{ at: 100, over: 200, sky: "storm" }] });
     const cover = [0, 100, 150, 200, 250, 300, 900].map((t) => weatherAt(plan, t).sky.cover);
@@ -229,6 +298,22 @@ describe("lightning", () => {
     expect(flashes).toBeGreaterThanOrEqual(8);
     expect(flashes).toBeLessThanOrEqual(30); // one bolt is up to three strokes
     expect(lightningAt(0, 12, 77).flash).toBe(0);
+  });
+
+  it("keeps the seconds of its bolts while a storm grows or fades: a weaker storm only leaves some out", () => {
+    const strikes = (rate) => {
+      const at = [];
+      for (let t = 0, lit = false; t < 600; t += 0.05) {
+        const on = lightningAt(rate, t, 77).flash > 0;
+        if (on && !lit) at.push(Math.floor(t / 10));
+        lit = on;
+      }
+      return new Set(at);
+    };
+    const strong = strikes(5), weak = strikes(2);
+    expect(weak.size).toBeLessThan(strong.size);
+    expect(weak.size).toBeGreaterThan(5);
+    for (const slot of weak) expect(strong.has(slot)).toBe(true);
   });
 });
 
@@ -279,6 +364,44 @@ describe("lighting.js", () => {
     expect(lighting.darkness).toBeGreaterThan(0.9);
   });
 
+  it("glides from one look of running weather to the next, and bakes its reflections only when told", () => {
+    const scene = new THREE.Scene(), car = new THREE.Group();
+    scene.fog = new THREE.Fog(0, 8, 100);
+    const lighting = new Lighting(scene, car), plan = runningWeather("passing-shower", "eifel", "916937");
+    const a = lookOf(weatherAt(plan, 100), { wet: true }), b = lookOf(weatherAt(plan, 104), { wet: true });
+    lighting.setWeather(a, plan.name, b);
+    lighting.override = "weather";
+    const stamp = lighting._weatherStamp;
+    for (const u of [0, 0.25, 0.5, 1]) {
+      lighting.weatherShare = u;
+      lighting.update(5);
+      expect(lighting.rain).toBeCloseTo(a.rain + (b.rain - a.rain) * u, 6);
+      expect(scene.fog.far).toBeCloseTo(a.fogFar + (b.fogFar - a.fogFar) * u, 4);
+      expect(lighting.sun.intensity).toBeCloseTo(a.sunInt + (b.sunInt - a.sunInt) * u, 6);
+    }
+    lighting.setWeather(b, plan.name, lookOf(weatherAt(plan, 108), { wet: true }), false);
+    expect(lighting._weatherStamp).toBe(stamp);
+    expect(lighting.weatherShare).toBe(0);
+    lighting.setWeather(b, plan.name);
+    expect(lighting._weatherStamp).toBe(stamp + 1);
+  });
+
+  it("times lightning by the session's seconds while the weather runs, not by the page's clock", () => {
+    const scene = new THREE.Scene(), car = new THREE.Group();
+    scene.fog = new THREE.Fog(0, 8, 100);
+    const lighting = new Lighting(scene, car), look = lookFor("thunderstorm", "eifel", true);
+    lighting.setWeather(look, "Thunderstorm");
+    lighting.override = "weather";
+    const seed = lighting._skyLight.seed;
+    let at = 0;
+    while (lightningAt(look.lightning, at, seed).flash < 0.2) at += 0.02;
+    lighting.skyTime = at;
+    lighting.update(1234.5);
+    expect(lighting.flash).toBeCloseTo(lightningAt(look.lightning, at, seed).flash, 6);
+    lighting.update(77.7);
+    expect(lighting.flash).toBeCloseTo(lightningAt(look.lightning, at, seed).flash, 6);
+  });
+
   it("keeps its plain lights as they were", () => {
     const scene = new THREE.Scene(), car = new THREE.Group();
     scene.fog = new THREE.Fog(0, 8, 100);
@@ -291,5 +414,32 @@ describe("lighting.js", () => {
       expect(scene.fog.far).toBe(PRESETS[key].fogFar);
       expect(lighting.sun.intensity).toBe(PRESETS[key].sunInt);
     }
+  });
+});
+
+describe("the clouds of running weather", () => {
+  const sun = new THREE.Vector3(0.4, 0.7, 0.2).normalize(), at = new THREE.Vector3();
+  const layer = (wind, t = 0) => {
+    const c = new CloudLayer(null, WORLD_ATMO.uCloudNoise.value);
+    c.update(t, { cover: 0.5, ice: 0.2, disc: 1, sun, seed: 7, wind, fixed: true }, at);
+    return c;
+  };
+
+  it("drift the way the weather's wind blows, always at the same speed", () => {
+    const calm = layer(null), east = layer({ x: 3, z: 0 }), gale = layer({ x: 12, z: 0 }), north = layer({ x: 0, z: -6 });
+    expect(Math.hypot(...east.wind)).toBeCloseTo(Math.hypot(...calm.wind), 6);
+    expect(east.wind).toEqual(gale.wind);
+    expect(east.wind[0]).toBeGreaterThan(0);
+    expect(east.wind[1]).toBeCloseTo(0, 6);
+    expect(north.wind[1]).toBeLessThan(0);
+    // What shades a place now shades the place downwind a little later
+    const dt = 20, x = 300, z = -150;
+    expect(east.shadeAt(x + east.wind[0] * dt, z, dt)).toBeCloseTo(east.shadeAt(x, z, 0), 6);
+  });
+
+  it("lie in the same place at the same second, whenever the layer was first drawn", () => {
+    const early = layer({ x: 3, z: 1 }, 0), late = layer({ x: 3, z: 1 }, 480);
+    expect(late.start).toEqual(early.start);
+    for (const [x, z] of [[0, 0], [400, -900], [-2500, 1300]]) expect(late.shadeAt(x, z, 480)).toBe(early.shadeAt(x, z, 480));
   });
 });

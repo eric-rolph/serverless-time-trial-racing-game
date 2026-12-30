@@ -1722,6 +1722,9 @@ export class Lighting {
     delete COND[MOOD];
     delete COND[WEATHER];
     this.weather = null;
+    this.weatherNext = null;
+    this.weatherShare = 0; // how far the weather is on its way from `weather` to `weatherNext`
+    this.skyTime = null; // seconds of the session while its weather runs: clouds and lightning go by them, not by the page's clock
     this._weatherStamp = 0;
     this.rain = 0; // 0 none .. 1 cloudburst: how hard it falls, where `wetness` says that the road is wet
     this.rainSun = 0;
@@ -2665,15 +2668,18 @@ export class Lighting {
 
   /**
    * The look of the session's weather (lookOf() of weather-state.js) becomes the light "weather"; show it with
-   * override = "weather". Call it again whenever the weather has moved on: the reflections are baked again.
-   * Nothing takes it away.
+   * override = "weather". While the weather runs, call it on a slow beat with the look of the beat's begin and, as
+   * `next`, that of its end; weatherShare (0..1) says every frame how far the beat is gone. `bake` draws the map of
+   * reflections again: it costs a frame's worth, so not on every beat. Nothing takes the weather away.
    */
-  setWeather(look, name = "") {
+  setWeather(look, name = "", next = null, bake = true) {
     this.weather = look;
+    this.weatherNext = next;
+    this.weatherShare = 0;
     if (!look) { delete COND[WEATHER]; return; }
     COND[WEATHER] = look;
     LABELS[WEATHER] = name.toLowerCase();
-    this._weatherStamp++;
+    if (bake) this._weatherStamp++;
   }
 
   /** L key: one light after the other, the local clock and the circuit's own among them. */
@@ -2742,6 +2748,11 @@ export class Lighting {
       isAuto = false;
       domKey = this.mood && this.override === MOOD ? this.mood.base : this.override;
       if (this.override === WEATHER) { // one map that follows the weather, as the local clock has one
+        if (this.weatherNext) {
+          B = this.weatherNext;
+          u = Math.max(0, Math.min(1, this.weatherShare));
+          az = A.az + (((B.az - A.az) % 360 + 540) % 360 - 180) * u; // the short way round
+        }
         envId = WEATHER_ENV + this._weatherStamp;
         isAuto = true;
         domKey = A.stars > 0.5 ? "night" : A.wetness > 0.5 ? "wet" : A.cloudCover > 0.8 ? "overcast" : A.atmoHaze > 0.7 ? "hazy" : A.el < 20 ? "golden" : "midday";
@@ -2777,8 +2788,9 @@ export class Lighting {
     this.rainSun = this._some("rainSun");
     this.wind.x = this._some("windX");
     this.wind.z = this._some("windZ");
-    const bolts = this._some("lightning");
-    this.flash = bolts > 0 ? lightningAt(bolts, t, this._skyLight.seed, this._bolt).flash : 0;
+    const bolts = this._some("lightning"), running = this.override === WEATHER && this.skyTime !== null;
+    const skyT = running ? this.skyTime : t;
+    this.flash = bolts > 0 ? lightningAt(bolts, skyT, this._skyLight.seed, this._bolt).flash : 0;
     this.currentExposure = this._f("exposure");
     this.bloomStrength = this._f("bloomStrength");
     this.bloomThreshold = this._f("bloomThreshold");
@@ -2976,10 +2988,12 @@ export class Lighting {
     sky.ice = U.cirrusCover.value;
     sky.tower = this._some("tower");
     sky.sun = this._dir;
+    sky.wind = this.wind;
+    sky.fixed = running; // the same clouds over the same second of a session, whenever they are drawn
     U.uSkyEyeY.value = skyOrigin.y - (this._groundY ?? 0);
     setAir({ far: this._f("fogFar"), haze: hazeBoostVal, disc, night, cover: sky.cover, wet: this.wetness, fog: this._cFog, top: U.topColor.value });
     if (cam && !this._inCtor) {
-      this.clouds.update(t, sky, skyOrigin, p);
+      this.clouds.update(skyT, sky, skyOrigin, p);
       WORLD_ATMO.uCloudShadowMap.value = this.clouds.shade.value;
       WORLD_ATMO.uCloudRun.value.copy(this.clouds.run.value);
     }
@@ -3048,7 +3062,7 @@ export class Lighting {
         THREE.MathUtils.smoothstep(disc, 0.05, 0.25) *
         THREE.MathUtils.smoothstep(cloudCovCar, 0.08, 0.36);
       let rawShade = 0.0;
-      if (cloudActCar > 0.001) rawShade = this.clouds.shadeAt(p.x, p.z, t) * cloudActCar * 0.78;
+      if (cloudActCar > 0.001) rawShade = this.clouds.shadeAt(p.x, p.z, skyT) * cloudActCar * 0.78;
       const canopyShade = Number(this.scene?.userData?.apexCanopyShade) || 0;
       const targetShade = Math.max(0, Math.min(1, Math.max(rawShade, canopyShade)));
       const shadeDt = Number.isFinite(this._lastShadeT) ? (t - this._lastShadeT) : NaN;

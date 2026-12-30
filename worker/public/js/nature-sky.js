@@ -7,6 +7,7 @@ import * as THREE from "../vendor/three.module.js";
 const EARTH = 6371000;
 export const CLOUD_TILE = 25600; // m after which the layer repeats
 const WIND = [8.6, -3.3]; // m/s
+const SPEED = Math.hypot(...WIND);
 const WIDE = 3072, HIGH = 640, COLS = 32, ROWS = 16;
 const REACH = 900; // m the wind may carry a picture before all of it has to be drawn at once
 
@@ -310,6 +311,7 @@ export class CloudLayer {
     this.wide = WIDE;
     this.layer = layerFor(0.41);
     this.start = [0, 0];
+    this.wind = [...WIND]; // m/s up there; a session's weather turns it its own way
     this.sun = new THREE.Vector3(0.5, 0.7, 0.5).normalize();
     this.key = "";
     this.front = 0;
@@ -395,7 +397,10 @@ export class CloudLayer {
     if (r.info) r.info.autoReset = info;
   }
 
-  _begin(k, t, x, z) { this.taken[k].set(WIND[0] * t, WIND[1] * t, x, z); }
+  _begin(k, t, x, z) { this.taken[k].set(this.wind[0] * t, this.wind[1] * t, x, z); }
+
+  /** Draw the whole picture again at the next update, as the sky is now. For pictures of a moment that was not lived through. */
+  redrawNow() { this.redraw = true; }
 
   _tile(k, n) {
     const to = this.shots[k], w = to.width / COLS, h = to.height / ROWS, a = this.taken[k];
@@ -403,13 +408,25 @@ export class CloudLayer {
     this._pass(this.shotMat, to, (n % COLS) * w, Math.floor(n / COLS) * h, w, h);
   }
 
-  /** Once a frame. light: { cover, ice, disc, sun (Vector3 toward it), seed }; at: the camera; home: middle of the circuit. */
+  /**
+   * Once a frame. light: { cover, ice, disc, sun (Vector3 toward it), seed, tower, wind { x, z } or nothing, fixed };
+   * at: the camera; home: middle of the circuit. fixed: t is the clock of a session, and the clouds are to lie where
+   * they lie for everybody at that second.
+   */
   update(t, light, at, home = null) {
-    const tower = light.tower ?? 0;
+    const tower = light.tower ?? 0, wind = light.wind, blows = wind ? Math.hypot(wind.x, wind.z) : 0;
+    // Up there it blows the way the weather says and always as hard: where a cloud is must follow from the second alone
+    const wx0 = blows > 0.1 ? (wind.x / blows) * SPEED : WIND[0], wz0 = blows > 0.1 ? (wind.z / blows) * SPEED : WIND[1];
+    const turned = Math.abs(wx0 - this.wind[0]) + Math.abs(wz0 - this.wind[1]) > 0.05;
     const key = `${light.cover.toFixed(2)} ${light.sun.x.toFixed(2)} ${light.sun.y.toFixed(2)} ${light.sun.z.toFixed(2)} ${tower.toFixed(2)}`, U = this.uniforms;
-    const fresh = key !== this.key, L = this.layer, move = U.uShotMove.value;
+    const L = this.layer, move = U.uShotMove.value;
+    // Weather that runs changes a little all the time: such a sky is taken over with the next picture and fades in.
+    // Only a sky that is suddenly another one is drawn at once
+    const far = light.fixed ? 3 : 1; // running weather may be some way ahead of the picture that is being drawn
+    const big = !this.key || turned || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 * far || Math.abs(tower - (this.tower ?? 0)) > 0.1 * far || (!light.fixed && this.sun.dot(light.sun) < 0.995);
+    const fresh = (key !== this.key || turned) && (big || this.redraw || this.tile === 0 || !this.shots);
     if (fresh) {
-      const big = !this.key || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 || this.sun.dot(light.sun) < 0.995 || Math.abs(tower - (this.tower ?? 0)) > 0.1;
+      this.wind[0] = wx0; this.wind[1] = wz0;
       this.layer.splice(0, 7, ...layerFor(light.cover));
       if (light.cover < 0.16) L[0] *= light.cover / 0.16; // a clear sky: the few clouds of the thinnest layer, fewer still
       // Towering cloud: fewer and larger cells that stand much higher over the same base
@@ -418,7 +435,7 @@ export class CloudLayer {
       this.tower = tower;
       this.cover = light.cover;
       this.sun.copy(light.sun);
-      if (big) this._sunnySide(light.seed ?? 1, home, t);
+      if (big) this._sunnySide(light.seed ?? 1, home, light.fixed ? 0 : t);
       this.key = key;
       this.redraw = this.redraw || big;
       this.shadeDue = true;
@@ -427,7 +444,7 @@ export class CloudLayer {
     const deck = Math.max(0, Math.min(1, (light.cover - 0.72) / 0.14));
     U.uIceShare.value.set(light.ice * (1 - deck), light.ice > 0.6 && light.cover < 0.35 ? (light.ice - 0.6) * 0.9 : 0, 0.9 - 0.42 * deck, deck);
     U.uShotLook.value.w = -WIND[0] * 2.4 * t;
-    const wx = WIND[0] * t, wz = WIND[1] * t, run = this.run.value, share = (v) => v / CLOUD_TILE - Math.floor(v / CLOUD_TILE);
+    const wx = this.wind[0] * t, wz = this.wind[1] * t, run = this.run.value, share = (v) => v / CLOUD_TILE - Math.floor(v / CLOUD_TILE);
     run.set(share(this.start[0] - wx), share(this.start[1] - wz), 1 / CLOUD_TILE, 0);
     if (!this.quad) return;
     if (!this.shots) { this._targets(); this.redraw = this.shadeDue = this.iceDue = true; }
@@ -468,7 +485,7 @@ export class CloudLayer {
     const tries = this.cover > 0.12 && this.cover < 0.8 ? 40 : 1;
     let pick = [0, 0];
     for (let k = 0; k < tries; k++) {
-      this.start = [rand() * CLOUD_TILE + WIND[0] * t, rand() * CLOUD_TILE + WIND[1] * t];
+      this.start = [rand() * CLOUD_TILE + this.wind[0] * t, rand() * CLOUD_TILE + this.wind[1] * t];
       let sum = tries > 1 ? 0 : -1;
       for (let i = 0; i < 10 && sum >= 0 && sum < best; i++) sum += this.shadeAt(x + (i % 5 - 2) * 170, z + ((i * 2) % 5 - 2) * 170, t + (i > 4 ? 110 : 0));
       if (sum < best) { best = sum; pick = this.start; }
@@ -495,7 +512,7 @@ export class CloudLayer {
     let deep = 0;
     for (let i = 0; i < S; i++) {
       const h = (i + 0.5) / S, y = base + h * thick;
-      const u = (x + this.start[0] - WIND[0] * t + (this.sun.x / sy) * y) / CLOUD_TILE, w = (z + this.start[1] - WIND[1] * t + (this.sun.z / sy) * y) / CLOUD_TILE, up = (h * thick) / CLOUD_TILE;
+      const u = (x + this.start[0] - this.wind[0] * t + (this.sun.x / sy) * y) / CLOUD_TILE, w = (z + this.start[1] - this.wind[1] * t + (this.sun.z / sy) * y) / CLOUD_TILE, up = (h * thick) / CLOUD_TILE;
       const big = this._noise(u, 0.13, w, 0) * 0.55 + this._noise(u * 2 + 0.37, 0.61, w * 2 + 0.11, 0) * 0.45;
       const need = 1 - share - (big - 0.5) * (1.3 * heap + 0.5 * deck) + heap * (0.02 + 0.42 * h ** 1.25) + deck * 0.3 * Math.abs(h - 0.45) ** 1.5;
       let d = this._noise(u * n, up * n + 0.2, w * n, 0) - need;

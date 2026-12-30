@@ -192,6 +192,41 @@ export const SITUATIONS = [
   { key: "night-cloudburst", name: "Cloudburst at night", wet: true, sun: "floodlit", sky: "storm", rain: "cloudburst", chance: 0.3 },
 ];
 
+/** Hours of the day that pass in one second of a session whose time runs: an hour in ten minutes. */
+export const DAY_PACE = 1 / 600;
+
+/**
+ * How a situation goes on while the session runs: [seconds in, seconds it takes, the parts that change]. A circuit
+ * stretches or shortens these times a little. Rain comes and goes only where the road is wet, and never ends a wet
+ * road: the ground stays what the session started with.
+ */
+export const STORIES = {
+  "morning-mist": [[120, 260, { air: "normal" }]],
+  "valley-fog": [[150, 300, { sky: "broken", air: "mist" }], [560, 260, { air: "normal" }]],
+  "fair-morning": [[300, 300, { sky: "broken" }]],
+  "summer-clouds": [[240, 320, { sky: "towering" }]],
+  "grey-sky": [[50, 150, { sky: "breaks" }], [260, 180, { sky: "broken" }], [520, 220, { sky: "fair", air: "clean" }]],
+  "broken-cloud": [[200, 260, { sky: "fair" }]],
+  "towering-clouds": [[280, 300, { sky: "broken" }]],
+  "dust-wind": [[240, 240, { air: "haze" }]],
+  sunbeams: [[150, 220, { sky: "broken" }]],
+  "storm-front": [[240, 260, { sky: "grey" }]],
+  "golden-broken": [[200, 260, { sky: "fair" }]],
+  "grey-dusk": [[180, 260, { sky: "broken" }]],
+  "cloudy-night": [[280, 300, { sky: "broken" }]],
+  drizzle: [[160, 200, { rain: "light" }], [520, 220, { rain: "drizzle" }]],
+  "misty-rain": [[200, 240, { air: "normal", rain: "drizzle" }]],
+  "light-rain": [[120, 200, { rain: "steady" }], [480, 220, { rain: "drizzle" }]],
+  "steady-rain": [[180, 200, { rain: "light" }], [560, 220, { rain: "steady" }]],
+  "heavy-rain": [[140, 140, { rain: "cloudburst" }], [400, 220, { sky: "grey", rain: "steady" }]],
+  cloudburst: [[170, 170, { rain: "heavy" }], [480, 220, { sky: "grey", rain: "steady" }]],
+  thunderstorm: [[300, 220, { rain: "heavy" }]],
+  "passing-shower": [[30, 80, { sky: "storm", rain: "heavy" }], [190, 110, { sky: "breaks", rain: "shower" }], [360, 130, { sky: "broken", air: "clean", rain: "none" }]],
+  "rain-at-dusk": [[200, 220, { rain: "light" }]],
+  "night-rain": [[200, 220, { rain: "light" }], [560, 220, { rain: "steady" }]],
+  "night-cloudburst": [[150, 170, { rain: "heavy" }]],
+};
+
 /** A number in 0..1 from a circuit's hash (number, bigint or text) and a salt, as track-moods.js draws its lots. */
 export function lot(hash, salt) {
   let h = 0x811c9dc5 ^ salt;
@@ -277,6 +312,15 @@ export function planWeather(key, place = "alpine", seed = 1, { pace = 0, fronts 
   return { key: s.key, name: s.name, wet: !!s.wet, place: PLACES[place] ? place : "alpine", seed, hour, pace, parts, fronts: [...fronts].sort((a, b) => a.at - b.at) };
 }
 
+/**
+ * The plan of a session in which time runs: the sun moves on from where the situation finds it and the weather goes
+ * the way STORIES tells. The same circuit gets the same course, another circuit one a little faster or slower.
+ */
+export function runningWeather(key, place = "alpine", seed = 1) {
+  const stretch = 0.8 + 0.4 * lot(seed, 601);
+  return planWeather(key, place, seed, { pace: DAY_PACE, fronts: (STORIES[key] ?? []).map(([at, over, parts]) => ({ ...parts, at: at * stretch, over: over * stretch })) });
+}
+
 /** The weather of a plan `seconds` into the session. */
 export function weatherAt(plan, seconds = 0) {
   const t = Number.isFinite(seconds) ? Math.max(0, seconds) : 0, hour = plan.hour + plan.pace * t;
@@ -309,9 +353,11 @@ export function dayWeather(trackHash, place, wet = false, session = "") {
 export function lightningAt(rate, seconds, seed = 1, out = {}) {
   out.flash = 0; out.thunderAt = -1; out.distance = 0;
   if (!(rate > 0) || !Number.isFinite(seconds)) return out;
-  const every = 60 / rate, slot = Math.floor(seconds / every);
+  // A storm has a moment for a bolt every ten seconds, and the rate says how many of them strike: a storm that grows
+  // or fades gains or loses bolts, and those that stay keep their second
+  const every = 10, slot = Math.floor(seconds / every);
   for (const k of [slot, slot - 1]) { // the thunder of the flash before may still be on its way
-    if (k < 0) continue;
+    if (k < 0 || lot(seed, 1002 + k * 3) >= rate * every / 60) continue;
     const at = (k + 0.15 + 0.7 * lot(seed, 1000 + k * 3)) * every, age = seconds - at;
     if (age < 0) continue;
     const distance = 600 + 3400 * lot(seed, 1001 + k * 3), near = 1 - distance / 6000;
@@ -416,17 +462,17 @@ export function lookOf(state, { wet = false, north = 0 } = {}) {
   L.haze += 0.25 * veil;
   // Rain by its strength: the harder it falls, the nearer the distance ends, the darker the deck and its folds
   if (raining > 0) {
-    const r = rate;
-    L.fogFar = Math.max(300, L.fogFar * lerp(1.28, 0.36, r));
-    L.fogNear *= lerp(1.5, 0.5, r);
-    L.skyGain *= lerp(1.3, 0.3, r);
-    L.sunInt *= lerp(1.3, 0.55, r);
-    L.hemiInt *= lerp(1.12, 0.72, r);
-    L.cloudShadow = times(L.cloudShadow, lerp(0.86, 0.5, r));
-    L.cloudCover = Math.min(L.cloudCover, lerp(0.9, 0.95, r)); // a deck with folds in it, not one even sheet
-    L.dark = Math.max(L.dark, lerp(0.1, 0.5, r));
+    const r = rate, w = smooth(0, 0.08, r), by = (k) => lerp(1, k, w); // the first drops change nothing yet
+    L.fogFar = Math.max(300 * w, L.fogFar * by(lerp(1.28, 0.36, r)));
+    L.fogNear *= by(lerp(1.5, 0.5, r));
+    L.skyGain *= by(lerp(1.3, 0.3, r));
+    L.sunInt *= by(lerp(1.3, 0.55, r));
+    L.hemiInt *= by(lerp(1.12, 0.72, r));
+    L.cloudShadow = times(L.cloudShadow, by(lerp(0.86, 0.5, r)));
+    L.cloudCover = Math.min(L.cloudCover, lerp(1, lerp(0.9, 0.95, r), w)); // a deck with folds in it, not one even sheet
+    L.dark = Math.max(L.dark, w * lerp(0.1, 0.5, r));
     L.pole = Math.max(L.pole, 0.85 * smooth(0.45, 0.9, r));
-    L.glow = Math.max(L.glow, lerp(0.8, 1.7, r));
+    L.glow = Math.max(L.glow, w * lerp(0.8, 1.7, r));
     L.exposure -= 0.1 * Math.max(0, r - 0.5) * day;
   }
   if (sky.dark > 0) {
@@ -498,7 +544,9 @@ export function lookOf(state, { wet = false, north = 0 } = {}) {
   }
 
   // ---- Where the light comes from: the sun while it is up and a while after, then the moon
+  // The lamp changes sides while it is dark: no shadow turns round in sight
   const byMoon = el < MOON_FROM, from = byMoon ? moon : sun;
+  L.sunInt *= byMoon ? smooth(0, 1.5, MOON_FROM - el) : smooth(0, 2.5, el - MOON_FROM);
   L.el = Math.max(from.el, byMoon ? MOON_MIN : SUN_MIN);
   L.az = (((north + from.az) % 360) + 360) % 360;
   L.wetness = wet ? 1 : 0;
