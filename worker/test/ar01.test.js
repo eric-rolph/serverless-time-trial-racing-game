@@ -139,6 +139,19 @@ describe("AR-01 Blender assembly", () => {
     expect(fs.statSync(bodyFile).size).toBeLessThan(650628 + 300 * 1024);
   });
 
+  it("keeps all that the driver's eye sees of the cockpit inside its triangles at every picture level", () => {
+    // Wheel, hands, arms, seat, belts, legs, pedals and the inside of the tub together: 131,000 / 72,000 / 41,000 today
+    const car = player(), count = {};
+    for (const [level, most] of [["high", 260000], ["medium", 120000], ["low", 55000]]) {
+      car.userData.setWheelDetail(level);
+      count[level] = 0;
+      for (const name of ["cockpit details", "cockpit seat", "driver legs", "virtual wheel", "driver arms", "kill switch"]) {
+        part(car, name).traverse((o) => { if (o.isMesh) count[level] += triangles(o); });
+      }
+      expect(count[level], level).toBeLessThanOrEqual(most);
+    }
+  });
+
   it("gives rivals the lighter car under both names of the option", async () => {
     const assets = { ar01Body: await loadBody() };
     const own = seen(buildCar("solara", 1, false, true, assets)); // its wheels are built on their own

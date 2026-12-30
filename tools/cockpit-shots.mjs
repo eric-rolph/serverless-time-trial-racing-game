@@ -90,7 +90,7 @@ const INTERIOR_VIEWS = {
   "int-seat-front": [[0, .74, .40], [0, .30, -.16], 48, [0, 1, 0], "wheel arms", "tcam", true],
 };
 const CAMERA_VIEWS = {
-  "cam-behind-head": [[0, .80, -.50], [0, .46, .50], 68, [0, 1, 0], null, "tcam"],
+  "cam-behind-head": [[0, .97, -.44], [0, .50, .60], 62, [0, 1, 0], null, "tcam"],
   "cam-airbox-side": [[.21, .74, -.46], [-.02, .40, .42], 60, [0, 1, 0], null, "tcam"],
   "cam-airbox-side-right": [[-.21, .74, -.46], [.02, .40, .42], 60, [0, 1, 0], null, "tcam"],
 };
@@ -275,6 +275,24 @@ try {
         });
         await writeFile(join(out, "motion", String(k).padStart(2, "0") + ".jpg"), Buffer.from(image.split(",")[1], "base64"));
       }
+      // The same 3 s seen in the footwell: feet and pedals under braking and throttle
+      await seek(page, corner);
+      await mkdir(join(out, "motion-feet"), { recursive: true });
+      await page.evaluate(view => { cockpitShot.view = view; cockpitShot.frame = "car"; }, INTERIOR_VIEWS["int-footwell-close"]);
+      for (let k = 0; k < 36; k++) {
+        const { image, pedals } = await page.evaluate(() => {
+          const game = __sttr, tape = game.replayTape;
+          tape.playing = true;
+          for (let j = 0; j < 4; j++) game.renderOnce(20.83);
+          tape.playing = false;
+          game.renderOnce(0);
+          const turn = name => +(game.car.getObjectByName("AR-01 / " + name)?.rotation.x ?? 0).toFixed(3);
+          return { image: game.postFx.renderer.domElement.toDataURL("image/jpeg", .9), pedals: [turn("brake pedal"), turn("throttle pedal")] };
+        });
+        report.push({ name: "motion-feet " + k, pedals });
+        await writeFile(join(out, "motion-feet", String(k).padStart(2, "0") + ".jpg"), Buffer.from(image.split(",")[1], "base64"));
+      }
+      await page.evaluate(() => { cockpitShot.view = cockpitShot.frame = null; });
     }
     if (surface === "dry" && wants("time")) {
       // Whole frames from the seat while the lap runs, finished on the graphics card before the clock is read

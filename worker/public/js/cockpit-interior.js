@@ -80,7 +80,7 @@ const LEG = [
   { z: 0.550, cx: 0.073, cy: 0.164, rx: 0.049, rt: 0.042, rb: 0.058, n: 2.0 },   // calf
   { z: 0.640, cx: 0.072, cy: 0.156, rx: 0.044, rt: 0.040, rb: 0.050, n: 2.0 },
   { z: 0.710, cx: 0.071, cy: 0.154, rx: 0.041, rt: 0.040, rb: 0.042, n: 2.0 },
-  { z: 0.748, cx: 0.070, cy: 0.152, rx: 0.045, rt: 0.045, rb: 0.045, n: 2.0 },   // cuff over the boot
+  { z: 0.748, cx: 0.070, cy: 0.152, rx: 0.047, rt: 0.047, rb: 0.047, n: 2.0 },   // cuff over the boot
 ];
 /** Ankle joints: the boots turn about them. */
 export const ANKLE = { x: 0.070, y: 0.152, z: 0.780 };
@@ -368,7 +368,7 @@ function buildBoot(s, q, look) {
   }, { closed: true, flip: s < 0 });
   // The collar runs up the shin, into the cuff of the suit
   const collar = sheet(Math.round(20 * q), 4, (u, v, out) => {
-    const a = u * Math.PI * 2, z = lerp(0.010, -0.085, v), r = lerp(0.039, 0.036, v);
+    const a = u * Math.PI * 2, z = lerp(0.010, -0.085, v), r = lerp(0.039, 0.032, v);
     out[0] = Math.cos(a) * r * 0.92; out[1] = 0.004 + Math.sin(a) * r; out[2] = z;
     _c.setHex(upper);
     out[3] = _c.r; out[4] = _c.g; out[5] = _c.b; out[6] = 0.6; out[7] = u * 3; out[8] = v;
@@ -603,7 +603,7 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     const fit = buildFittings({ floorY, q, look });
     part["tub fittings"].geometry = fit.hard; part["tub metal"].geometry = fit.metal; part["tub padding"].geometry = fit.soft;
     crumbs = q > 0.5 ? 140 : 0;
-    part["floor crumbs"].geometry = crumbs ? buildCrumbs(floorY, crumbs) : new THREE.BufferGeometry();
+    part["floor crumbs"].geometry = buildCrumbs(floorY, crumbs || 1); // never an empty geometry: other code measures every mesh
     part["floor crumbs"].visible = crumbs > 0;
     part["floor crumbs"].geometry.setDrawRange(0, Math.round(crumbs * worn) * 12);
     feet.brake.pedalMesh.geometry = buildPedal("brake", q);
