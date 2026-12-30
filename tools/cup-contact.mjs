@@ -81,7 +81,14 @@ export function skinHand(hand, {
   const ce = Math.cos(elbow), se = Math.sin(elbow);
   for (const p of pts) {
     const sn = side * curl * p.curl, cs = Math.sqrt(Math.max(0, 1 - sn * sn));
-    const px = p.x * width - knuckleX, py = p.y - knuckleY;
+    let px = p.x * width - knuckleX, py = p.y - knuckleY;
+    if (curl > 0.88 && !roll && !bend && !palmUp) {
+      const jx = -0.010 * side, jy = -0.058;
+      const fold = side * 1.50 * ease(saturate((curl - 0.88) / 0.095)) * ease(saturate((jy - py + 0.014) / 0.037));
+      const x = px - jx, y = py - jy, c = Math.cos(fold), s = Math.sin(fold);
+      px = jx + c * x + s * y;
+      py = jy - s * x + c * y;
+    }
     let x = knuckleX + cs * px + sn * py - side * fit * p.cuff;
     let y = knuckleY - sn * px + cs * py + 0.241;
     let thumb = 0;
