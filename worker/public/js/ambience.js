@@ -18,6 +18,7 @@ import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
+import { splitByMaterial } from "./mesh-split.js";
 import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
 import { STOOLS, DOOR_AT } from "./pit-room.js";
@@ -466,6 +467,7 @@ function batchArchitecture(parent) {
     if (ck.startsWith("ApexAtmo2026_00110_")) return "sky";
     return null;
   };
+  splitByMaterial(parent);
   parent.updateMatrixWorld(true);
   const invParent = new THREE.Matrix4().copy(parent.matrixWorld).invert();
   const relMat = new THREE.Matrix4();
