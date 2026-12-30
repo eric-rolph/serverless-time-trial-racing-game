@@ -60,7 +60,7 @@ export class CrewIdle {
     if ((c.prop === "BAG" || c.prop === "EXTINGUISHER") && R.space.thing(c.px, c.pz, 0.9) < 0.85) return task; // hemmed in with it
     const k = this._pick(c, sc, b);
     if (!k) { b.rest = 1.5; return task; }
-    b.kind = k; b.n++; b.arg = (b.arg | 0) + 1; b.over = false; b.got = 0; b.item = -1; b.s = k === JOB.PICK ? sc.s + 12 * R._rand() - 4 : c.s; b.dir = R._rand() < 0.5 ? -1 : 1;
+    b.kind = k; b.held = 0; b.n++; b.arg = (b.arg | 0) + 1; b.over = false; b.got = 0; b.item = -1; b.s = k === JOB.PICK ? sc.s + 12 * R._rand() - 4 : c.s; b.dir = R._rand() < 0.5 ? -1 : 1;
     b.want = k === JOB.PICK ? 2 + (R._rand() * 2 | 0) : k === JOB.LINE ? 3 : 1; b.time = 7 + 5 * R._rand(); b.spare = Math.max(0, b.spare - 8);
     R._arg = b.arg; R._sp = 1.45;
     return ERRAND;
@@ -186,6 +186,20 @@ export class CrewIdle {
         return;
       }
       case JOB.GROUND: { // on one knee: is there oil?
+        // Walking drivers are absent from the static clearance check. The head
+        // moves into their arm swing well ahead of the boots during the lean.
+        if (t < 0.1) {
+          for (const scene of R.scenes ?? [sc]) {
+            const d = scene.drv;
+            if (!scene.on || !d?.out || d.done || Math.hypot(d.x - c.px, d.z - c.pz) > 2.2) continue;
+            R._look(c, 1, d.x, R._faceOf(scene), d.z);
+            R._act(c, "IDLE");
+            c.t = 0;
+            if ((b.held += dt) > 2.5) { b.held = 0; this._next(c, b); }
+            return;
+          }
+          b.held = 0;
+        }
         const k = smooth(0.1, 0.9, t) * (1 - smooth(4.6, 5.5, t)), low = smooth(0.8, 1.4, t) * (1 - smooth(2.2, 2.8, t)), rub = smooth(2.3, 2.9, t) * (1 - smooth(4.2, 4.7, t));
         R._look(c, 1, c.px + sx * 0.75, c.py + 0.75 * rub, c.pz + cz * 0.75);
         // Step out first, then lower the other knee. On the way up,

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CrewSpace } from "../public/js/crew-space.js";
+import { CrewIdle, JOB } from "../public/js/crew-idle.js";
 import { RescueDirector, _test } from "../public/js/rescue.js";
 import { loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
 
@@ -100,6 +101,33 @@ describe("space around the rescue team", () => {
     expect(close()).toBe(false);
     pose[end] = side * 0.70;
     expect(close()).toBe(false);
+  });
+
+  it.each([30, 60, 120])("waits to kneel until a walking driver has passed at %i Hz", hz => {
+    // Club #30. The boots clear the driver's path, the lowered head would not.
+    const c = { id: 0, h: 305, px: 0, py: 0, pz: 0, yaw: -1.745, t: 0, P: new Float64Array(20) };
+    const sc = { on: true }, other = { on: true, drv: { out: true, x: .88, z: 1.74 } };
+    const idle = new CrewIdle({ crew: [c], scenes: [sc, other], cast: {}, _faceOf: () => 1.6,
+      _look() {}, _act(person, act) { person.act = act; } });
+    const job = idle.book[0];
+    job.kind = JOB.GROUND;
+    const step = () => { c.t += 1 / hz; idle.perform(c, sc, 1 / hz); };
+    for (let i = 0; i < hz; i++) step();
+    expect(c.act).toBe("IDLE");
+    expect(c.t).toBe(0);
+    expect(job.over).toBe(false);
+    other.drv.z = -3;
+    step();
+    expect(c.act).toBe("GROUND");
+    expect(c.t).toBeCloseTo(1 / hz);
+    expect(job.held).toBe(0);
+
+    // Do not leave a responder stuck waiting for a stationary driver.
+    c.t = 0;
+    other.drv.z = 1;
+    for (let i = 0; i < 3 * hz && !job.over; i++) step();
+    expect(job.over).toBe(true);
+    expect(c.act).toBe("IDLE");
   });
 
   it("keeps the forearms clear while reaching over the inverted floor", async () => {
