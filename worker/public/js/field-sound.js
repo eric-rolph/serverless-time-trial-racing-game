@@ -73,11 +73,16 @@ export class FieldVoice {
       if (this.pan) this.pan.pan.value = pan;
       this.cut.frequency.value = hz;
     } else {
-      this.pan?.pan.setTargetAtTime(pan, t, tau);
-      this.cut.frequency.setTargetAtTime(hz, t, tau);
+      if (this.lastPan !== pan) this.pan?.pan.setTargetAtTime(pan, t, tau);
+      if (this.lastHz !== hz) this.cut.frequency.setTargetAtTime(hz, t, tau);
     }
+    this.lastPan = pan;
+    this.lastHz = hz;
     this.level.gain.setTargetAtTime(level * this.people, t, tau);
-    if (rate) this.source.playbackRate.setTargetAtTime(rate, t, tau);
+    if (rate && this.lastRate !== rate) {
+      this.source.playbackRate.setTargetAtTime(rate, t, tau);
+      this.lastRate = rate;
+    }
   }
 
   stop(t, tau = .008) {

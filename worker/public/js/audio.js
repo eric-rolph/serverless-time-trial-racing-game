@@ -452,6 +452,7 @@ function hold(param, t, lo = -1e6, hi = 1e6) {
 }
 /** Glides to `value`. A change under half a percent (`tol`) of the last goal is not worth a message to the audio thread. */
 function target(param, value, now, time = 0.035, tol = 0.005) {
+  if (param._about?.at === value && Number.isFinite(value)) return;
   const v = clampParam(param, value), c = param._about;
   if (v === c.at || (v !== 0 && Math.abs(v - c.at) <= Math.max(tol * Math.abs(c.at), tol < 0.004 ? 0 : c.fine))) return;
   c.at = v;
@@ -466,9 +467,14 @@ function discrete(param,value,t) {
   state.at=value;
 }
 
+function parameter(params,name) {
+  const map = params._byName ??= Object.create(null);
+  return map[name] ??= params.get(name);
+}
+
 function setParam(params, name, value, now, time = 0.02, tol = 0.005) {
-  const map = params._byName || (params._byName = Object.create(null)), p = map[name] || (map[name] = params.get(name));
-  if (p) target(p, value, now, time, tol);
+  const p = parameter(params,name);
+  if (p && p._about?.at !== value) target(p, value, now, time, tol);
 }
 
 /**
@@ -4109,7 +4115,7 @@ export class EngineAudio {
     if (t < this._impactMatAfter[mat]) return;
     const struct = crashStruct(tag, mat);
     this.events.object(struct, tag, sev, pan, null, false, dry);
-    this.detail?.field.impact(dry * sev, mat, pan);
+    this.detail?.field.impact(dry * sev, mat, pan, finite(speed,15));
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
@@ -4138,14 +4144,7 @@ export class EngineAudio {
     const bodyDur = clamp(duration * (0.88 + 0.14 * sev), 0.032, bodyMax);
     const bodyStart = startHz * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
     shapedOsc(ctx, bus, "triangle", bodyStart, endHz, t, strength * amp, bodyDur, 0.0012);
-    // Momentary physical shock-wave duck on massive non-frangible hits so the crash slam dominates the soundstage!
-    if (mat <= 4 && sev > 0.48 && this.engineDuck) {
-      const duck = this.engineDuck.gain;
-      hold(duck, t);
-      const dip = 1 - .28 * sev;
-      rampLin(duck, dip, t + 0.004, 0, 1);
-      rampLin(duck, 1, t + 0.125, 0, 1);
-    }
+    if (mat <= 4 && sev > .48) this._duckEngine(1 - .28 * sev, .125, t);
     let crushSend = null;
     if (mat <= 4) {
       crushSend = this._makeCrushSend(bus, pan);
@@ -4466,12 +4465,9 @@ export class EngineAudio {
           2.6, t + skitterT[k], 0.38 * amp * dec, 0.024, this._nextOffset(), 0.001);
       }
       // Momentary subtle shock duck on severe shunts
-      if (sev > 0.55 && this.engineDuck) {
-        const duck = this.engineDuck.gain;
-        hold(duck, t);
-        const dip = clamp(1 - 0.34 * clamp((sev - 0.50) / 0.50, 0.2, 1), 0.62, 0.92);
-        rampLin(duck, dip, t + 0.004, 0, 1);
-        rampLin(duck, 1, t + 0.105, 0, 1);
+      if (sev > .55) {
+        this._duckEngine(clamp(1 - .68*(sev-.5), .66, .92), .105, t);
+        this.detail?.field.impact(sev, 1, pan, spd);
       }
     }
 
@@ -5244,6 +5240,7 @@ export class EngineAudio {
     // Approach and replay speed bend the pitch only. The engine is told its true speed, or it would hit its limiter.
     const pitchAll = clamp(pitch * playbackRate, 0.15, 3.5);
     this.revTarget = clamp(turning * pitchAll, 600, 24000);
+    const shock = idle || !gear ? 0 : this.detail?.field.unload(t) || 0;
     const prevLoadTgt = this.loadTarget;
     this.loadTarget = opening;
     if (this.engine) {
@@ -5251,10 +5248,10 @@ export class EngineAudio {
       // The backup processor has a fixed 7500 limiter. Translate its
       // controls and undo the translation at its acoustic clock only.
       const backup = this._voice || scale === 1 ? 1 : scale;
-      if (ep.get("redline")) discrete(ep.get("redline"), redline, t);
+      discrete(parameter(ep,"redline"), redline, t);
       setParam(ep, "rpm", turning / backup, t, 0.017, 0.001);
       setParam(ep, "pitchFactor", pitchAll * backup, t, 0.020, 0.001);
-      setParam(ep, "load", opening, t, opening < prevLoadTgt ? 0.014 : 0.022);
+      setParam(ep, "load", opening*(1-.76*shock), t, opening < prevLoadTgt || shock ? .014 : .022);
     } else if (this.playbackRates) {
       for (const r of this.playbackRates) target(r, this.revTarget / 3600, t, 0.017, 0.001);
     }
@@ -5723,10 +5720,10 @@ export class EngineAudio {
       setParam(bp, "surface", offTrack ? 0.25 : 1, t, 0.02);
       setParam(bp, "cockpit", cockpitBlend, t, 0.03);
       setParam(bp, "doppler", doppler, t, 0.02);
-      discrete(bp.get("absEnabled"),absEnVal,t);
-      discrete(bp.get("absStroke"),stroke,t);
-      discrete(bp.get("absRelief"),pressure,t);
-      discrete(bp.get("absAxle"),finite(extras?.absAxle,0),t);
+      discrete(parameter(bp,"absEnabled"),absEnVal,t);
+      discrete(parameter(bp,"absStroke"),stroke,t);
+      discrete(parameter(bp,"absRelief"),pressure,t);
+      discrete(parameter(bp,"absAxle"),finite(extras?.absAxle,0),t);
       setParam(bp, "rearLock", rearLockVal, t, 0.012);
     } else if (this.brakes) {
       if (this.brakeLoop) {
@@ -5890,7 +5887,7 @@ export class EngineAudio {
       const tipStepLash = this.wasDriving
         ? fade(Math.abs(opening - this._prevOpening), 0.35, 0.85) * fade(rpm, 1800, 4200) * 0.7
         : 0;
-      const drivetrainLash = idle ? 0 : clamp(Math.max(this._shiftLash, rearBumpShock, tipStepLash), 0, 1);
+      const drivetrainLash = idle ? 0 : clamp(Math.max(this._shiftLash, rearBumpShock, tipStepLash, shock), 0, 1);
       const engineBrake = idle ? 0 : clamp((1 - load) * fade(rpm, 2400, 5800) * (0.35 + 0.65 * clamp(brake + this._decelG * 0.25, 0, 1)), 0, 1);
       setParam(ep, "wheelSpin", wheelSpin, t, 0.015);
       setParam(ep, "drivetrainLash", drivetrainLash, t, 0.010);
@@ -6068,13 +6065,13 @@ export class EngineAudio {
         // and physical entry intact, reducing only the repeated impulse.
         const strength = this._ribHz[c] > 0 && hit[c] > .03
           ? .03 + (hit[c]-.03) * (.30 + .70 * Math.sqrt(ground.map.ribDepth[idx])) : hit[c];
-        discrete(tp.get(KERB[c]), strength, t);
-        discrete(tp.get(RIB[c]), this._ribHz[c] < 0 ? -1 : Math.min(1500, this._ribHz[c] * pitchAll), t);
+        discrete(parameter(tp,KERB[c]), strength, t);
+        discrete(parameter(tp,RIB[c]), this._ribHz[c] < 0 ? -1 : Math.min(1500, this._ribHz[c] * pitchAll), t);
         // Seed once on entry or change of direction. Keep the worklet's
         // phase continuous under Doppler, instead of resetting each frame.
         const sign = this._ribHz[c] > 0 ? ground.map.ribSign[idx] : 0;
         if (sign !== this._ribSign[c]) {
-          const start = tp.get(RIB_START[c]), phase = sign ? ground.map.ribPhase[idx] : -1;
+          const start = parameter(tp,RIB_START[c]), phase = sign ? ground.map.ribPhase[idx] : -1;
           // Replaying the same seek can give the exact same phase. Leave
           // the lower cycle unchanged and signal a new edge with +2.
           discrete(start, sign && start?._about?.at === phase ? 2 + phase : phase, t);

@@ -55,6 +55,11 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0):
         from scipy.ndimage import uniform_filter1d
         rms = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.079*hz))))
         x /= np.maximum(rms, .14*rms.max())**.94
+        # The pass has two stable ringing bands. Suppress only their
+        # coherent energy, keeping the fast, irregular tread impacts.
+        for centre, q, depth in [(1560, 3.2, .62), (900, 3.1, .36)]:
+            b, a = signal.iirpeak(centre, q, fs=hz)
+            x -= depth * signal.filtfilt(b, a, x)
     if key == "rasp":
         # Retain the launch's irregular exhaust pulses between harmonic
         # peaks. Leave the strong pitched orders to the engine worklet.

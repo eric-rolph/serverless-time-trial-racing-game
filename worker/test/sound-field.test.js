@@ -152,3 +152,82 @@ it("preserves one shift and one pressure release through a changing frame rate",
   f.motor(2,1,1,true,false,1);
   expect(f.hits.size).toBe(0);
 });
+
+it("loads the driveline after hard contact, with no recoil after a seek, rub or foam tap",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.revTarget=8400;
+  f.motor(1,.8,1,true,false,1);
+  const v=f.loops.get("power"), normal=v.level.value;
+  f.impact(.9,5,0,19);
+  f.impact(.9,1,0,.75);
+  expect(f.unload(1.04)).toBe(0);
+  f.impact(.9,1,0,19);
+  expect(f.unload(1.04)).toBeGreaterThan(.5);
+  f.motor(1.04,.8,1,true,false,1);
+  expect(v.level.value).toBeLessThan(.77*normal);
+  expect(v.src.playbackRate.value).toBeCloseTo(8400/6000);
+  f.motor(1.55,.8,1,true,false,1);
+  expect(v.level.value).toBeCloseTo(normal);
+  expect(f.unload(1.55)).toBe(0);
+  a.ctx.currentTime=2;
+  f.impact(.96,2,0,20);
+  f.clear(2.02);
+  expect(f.unload(2.07)).toBe(0);
+});
+
+it("carries the prior charge into overrun at the same rate in simulation time",()=>{
+  function lift(hz,rate) {
+    const {a,f}=rig();
+    f.buffers.contact={};
+    a.channels.intake={};
+    a.revTarget=9900*rate;
+    f.motor(1,1,rate,true,false,1);
+    const power=f.loops.get("power");
+    const full=power.level.value;
+    let early;
+    for(let i=1;i<=hz*2/rate;i++) {
+      f.motor(1+i/hz,0,rate,true,false,1,1/hz);
+      if(i===hz*.2/rate) early=power.level.value;
+    }
+    expect(power.level.value).toBeGreaterThan(.23*full);
+    expect(early).toBeGreaterThan(1.5*power.level.value);
+    expect(early).toBeLessThan(full);
+    f.clear(6);
+    f.motor(7,0,rate,true,false,1);
+    expect(f.charge).toBe(0);
+    return early;
+  }
+  expect(lift(30,1)).toBeCloseTo(lift(120,.5),5);
+});
+
+it("only chirps at the lock edge and rearms that wheel after actual release",()=>{
+  const {f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",load:1850,side:.8,speed:45,slip:2,lock:1,temperature:83};
+  const hit=vi.spyOn(f,"hit");
+  for(let frame=0;frame<120;frame++) f.contact(1,x,1+frame/60,1,1,1);
+  expect(hit).toHaveBeenCalledTimes(1);
+  expect(f.loops.has(13)).toBe(false);
+  f.contact(1,{...x,lock:.25},3,1,1,1);
+  f.contact(1,x,3.02,1,1,1);
+  expect(hit).toHaveBeenCalledTimes(1);
+  f.contact(1,x,3.04,1,1,0);
+  f.contact(1,x,3.1,1,1,1);
+  expect(hit).toHaveBeenCalledTimes(2);
+  f.clear(3.2);
+  expect(f.locked).toBe(0);
+});
+
+it("changes the abrasion level under spin without a repeating wide pitch sweep",()=>{
+  const {f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",load:2030,side:-.8,speed:43,slip:2,rear:true,temperature:88};
+  f.contact(2,{...x,spin:.45},1,1,1,1);
+  const voice=f.loops.get(6),low=voice.src.playbackRate.value,gain=voice.level.value;
+  f.contact(2,{...x,spin:1},1.25,1,1,1);
+  expect(voice.src.playbackRate.value/low).toBeLessThan(1.035);
+  expect(voice.level.value).not.toEqual(gain);
+  f.contact(3,{...x,spin:1,side:.8},1.25,1,1,1);
+  expect(f.loops.get(7).src.playbackRate.value).not.toEqual(voice.src.playbackRate.value);
+});

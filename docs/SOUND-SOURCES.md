@@ -35,7 +35,7 @@ The V6 hillclimb car is a load and tone reference. Its RPM and induction system 
 | [Formula F1 Racing.wav](https://freesound.org/people/monkeyman535/sounds/400130/) by monkeyman535 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | [MP3](https://cdn.freesound.org/previews/400/400130_4524389-hq.mp3) `34fbcca296f895ee50eb165f950a1fe8c2e11347c410050566e61f469d1c9cff` | Montreal pass, 3.01–7.43 s. Cut, resampled and level matched for blind R6 only. No audio derived from it in the game or public listening pack. |
 | [Formula 1 Whoosh Zip Flyby 4](https://freesound.org/people/Geoff-Bremner-Audio/sounds/745817/) by Geoff Bremner | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) | Streamed preview only, no retained file | Listening only for the difference between approach and departure. No samples, processing assets or test excerpts. |
 
-The sliding tyre edit removes the passing vehicle’s slow rise and fall in volume before looping. The gearbox contact is a Mini Cooper S recording. The vent is a turbo release on a passing car. The power and rasp edits come from the same hillclimb take. The latter reduces narrow peaks in the frequency domain before the live engine sets pitch. Grip, stereo placement, rev timing and replay speed still come from the game.
+The sliding tyre edit removes the passing vehicle’s slow rise and fall in volume before looping. The 004 follow-up also attenuates the sustained 1,560 Hz and 900 Hz resonances of the 71738 excerpt before encoding. The 004 release at 492d17b used contact.mp3 with SHA-256 `1104227ab6632bed99a406dcea69771c999be89dbc9781f4853085cd767864b7`. The gearbox contact is a Mini Cooper S recording. The vent is a turbo release on a passing car. The power and rasp edits come from the same hillclimb take. The latter reduces narrow peaks in the frequency domain before the live engine sets pitch. Grip, stereo placement, rev timing and replay speed still come from the game.
 
 ## Shipped derivatives
 
@@ -43,7 +43,7 @@ These four recordings total 692,004 bytes on disk. At 48 kHz their combined mono
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
-| contact.mp3 | 123,357 | `1104227ab6632bed99a406dcea69771c999be89dbc9781f4853085cd767864b7` |
+| contact.mp3 | 123,357 | `26c58642ad3b75b85498aed2defe614d44882adfc6c92ac010f17f65d581e890` |
 | ground.mp3 | 153,933 | `7e842c56ac91bc2ee650ac3746dbabe2a8bcaa551114dfd6660c3157de91a88f` |
 | stands.mp3 | 254,733 | `739b2c03ca6fc693eb925c8ab9dca951244123218a2552740abb5e60f7da0da7` |
 | storm.mp3 | 159,981 | `0debfc173c37fb52b3f7a0639ca747e784ba609d99f74d4e89807e737e476c8c` |

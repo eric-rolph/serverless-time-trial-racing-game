@@ -2,6 +2,35 @@ import { describe, it, expect, vi } from "vitest";
 import { surface, materials, Detail } from "../public/js/sound-detail.js";
 
 const input = {speed:33, load:2500, slip:.15, side:-1, wetness:0};
+
+function tapRig() {
+  const sources = [], filters = [];
+  const param = () => ({
+    setTargetAtTime(){}, setValueAtTime(){}, cancelScheduledValues(){}, cancelAndHoldAtTime(){},
+    linearRampToValueAtTime:vi.fn(), exponentialRampToValueAtTime(){},
+  });
+  const node = () => ({
+    connect(dest){ this.dest=dest; return dest; },
+    disconnect(){ this.dest=null; },
+  });
+  const ctx = {
+    currentTime:0, createGain:()=>({...node(),gain:param()}),
+    createStereoPanner:()=>({...node(),pan:param()}),
+    createBiquadFilter(){
+      const f = {...node(),Q:param(),frequency:param()};
+      filters.push(f);
+      return f;
+    },
+    createBufferSource(){
+      const src={...node(),start(){},stop(){}};
+      sources.push(src);
+      return src;
+    },
+  };
+  const a = {ctx, roadStereo:[{pan:-1},{pan:1}], channels:{road:{}}, noiseBuf:{duration:2}, burst:vi.fn(), knock:vi.fn()};
+  return {d:new Detail(a), a, sources, filters};
+}
+
 describe("wheel materials", () => {
   it("maintains 20 distinct spectra and three legacy aliases", () => {
     const timbres = materials.map(material => surface({...input,material}));
@@ -37,6 +66,33 @@ describe("wheel materials", () => {
     d.clear();
     expect(w.carried).toBe(0);
   });
+  it("spreads gravel pickups, reuses both road channels and clears delayed rebounds",()=>{
+    const {d,a,sources,filters}=tapRig();
+    const step=(t,material)=>{
+      a.ctx.currentTime=t;
+      for(let c=0;c<4;c++) d.wheel(c,{...input,material},t,1/60,1,1);
+    };
+    step(0,"gravel");
+    expect(d.wheels.filter(w=>w.road.taps)).toHaveLength(1);
+    for(let f=1;f<120;f++) step(f/60, f<90 ? "gravel" : "road");
+    expect(sources).toHaveLength(4);
+    expect(a.burst).not.toHaveBeenCalled();
+    expect(a.knock).toHaveBeenCalled();
+    const taps=d.wheels.flatMap(({road},c)=>{
+      const [strike,body,bounce]=road.taps;
+      expect(strike.gate.gain.linearRampToValueAtTime.mock.calls.length).toBeGreaterThan(5);
+      expect(body.filter.dest).toBe(a.roadStereo[c%2]);
+      expect(!!bounce).toBe(c>=2);
+      return road.taps;
+    });
+    expect(filters).toHaveLength(8+taps.length);
+    d.clear();
+    expect(taps.every(v=>!v.filter.dest && !v.gate.dest)).toBe(true);
+    d.wheel(3,{...input,material:"gravel"},0,1/60,1,1);
+    expect(d.wheels[3].road.taps[0].filter.dest).toBe(a.roadStereo[1]);
+    for(let f=1;f<180;f++) step(f/60,"road");
+    expect(d.wheels[3].road.taps).toBeNull();
+  });
 });
 
 import {tread} from "../public/js/sound-detail.js";
@@ -57,6 +113,23 @@ it("separates temperature, damage and slip without inventing a lock", () => {
 });
 
 import {weather} from "../public/js/sound-detail.js";
+it("shares a single light rain bed with stereo droplets and the floor",()=>{
+  const {a,d,filters,sources}=tapRig();
+  a.quality=2;
+  for(let f=0;f<120;f++){
+    a.ctx.currentTime=f/60;
+    d.sky.frame({rain:.9,waterDepth:.6},30,1/60,1,true,false,1);
+  }
+  expect(sources).toHaveLength(1);
+  expect(filters).toHaveLength(7);
+  const taps=d.sky.layers[0].taps;
+  expect(taps.map(v=>v.filter.dest)).toEqual([...a.roadStereo,...a.roadStereo,a.channels.road]);
+  expect(a.burst).not.toHaveBeenCalled();
+  d.clear();
+  expect(taps.every(v=>!v.filter.dest && !v.gate.dest)).toBe(true);
+  d.sky.frame({waterDepth:.6},30,1/60,1,true,false,1);
+  expect(a.burst).toHaveBeenCalledTimes(1);
+});
 it("keeps drying roads independent of rain, turns wind, delays one roll per flash", () => {
   expect([0,.1,.4,.7,1].map(rain=>weather({rain}).stage)).toEqual(["dry","drizzle","steady","heavy","cloudburst"]);
   expect(weather({rain:0,waterDepth:.7}).water).toBe(.7);

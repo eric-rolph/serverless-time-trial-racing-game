@@ -64,3 +64,9 @@ The field banks in [SOUND-SOURCES](SOUND-SOURCES.md) use the existing audio inpu
 An engine order at 300 Hz corresponds to 6,000 rpm at three firing events per crank revolution. The engine controls a normalized layer at half that playback duration for 12,000 rpm. Approach and replay use the existing pitch target. The cockpit layer follows the lower orders. Tyre cues use measured slip, wheel load, wheel side and contact independently. The wear texture integrates road speed. The axle cue changes pitch and the left/right pan stays on the wheel's side. The model does not infer tyre temperature or grip from the sound.
 
 Keep the same classification and finish sequence. The optional loops clear on menu, classification, seek and replay transitions. A score change by itself does not start a motor or repeat a missed control event.
+
+## 004 follow-up
+
+The field layer uses existing telemetry only. For tyre rotation, use the absolute angular speed in rad/s from `extras.rotors.omega[i]` only when its tick matches the car. Preserve a measured zero. With no matching sample, estimate rotation from speed and the existing signed wheel slip. The first loaded lock edge and the sustained abrasion are separate sounds. Slip does not bend the four warnings together.
+
+A hard impact uses the existing approach speed, material, severity and direction. The engine sound briefly unloads and takes up shaft lash in the engaged gear. This never changes the vehicle's RPM, throttle, grip, damage or motion. On lift-off the residual exhaust layer follows recent load in playback time. A motion reset clears both envelopes.

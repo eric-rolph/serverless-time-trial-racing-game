@@ -6,6 +6,7 @@ import { Sim, FLAG } from "../public/js/sim.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
+import { Detail } from "../public/js/sound-detail.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "../public/js/combustion.js";
 import { CrowdCheerSynth } from "../public/js/crowd-audio.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
@@ -90,6 +91,36 @@ afterEach(() => {
 });
 
 describe("AR-01 sound", () => {
+  it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
+    const params = new Map(["rpm","load","drivetrainLash"].map(k => [k,new Param()]));
+    sound.engine = {parameters:params};
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const update = dt => {
+      state.tick += Math.round(dt*400);
+      sound.ctx.currentTime += dt;
+      sound.update(state,.82,sim,1000*dt,false,false,0,"cockpit");
+      return [...params.values()].map(p=>p.value);
+    };
+    expect(update(.02)).toEqual([6000,.82,0]);
+    sound.impact(.97,2,16,.3);
+    const [rpm,load,lash] = update(.035);
+    expect(rpm).toBe(6000);
+    expect(load).toBeLessThan(.5);
+    expect(lash).toBeGreaterThan(.5);
+    for(let i=0;i<12;i++) update(.045);
+    // The gain controller coalesces changes below 0.5 percent.
+    const [recoveredRPM,recoveredLoad,recoveredLash] = update(.02);
+    expect(recoveredRPM).toBe(6000);
+    expect(Math.abs(recoveredLoad-.82)).toBeLessThan(.82*.005);
+    expect(recoveredLash).toBe(0);
+    sound.impact(.96,2,14);
+    expect(update(.035)[1]).toBeLessThan(.5);
+    sound.resetMotion();
+    expect(update(.035)).toEqual([6000,.82,0]);
+  });
+
   it("keeps the gearbox resonances in range through reverse and eighth, with the stationary transmission quiet", () => {
     const teeth = gearTeeth(GEAR_RATIOS);
     const fullLoad = [880, 910, 1070, 1230, 1410, 1610, 1830, 1920, 2090];
