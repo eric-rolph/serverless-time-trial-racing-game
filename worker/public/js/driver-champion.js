@@ -114,12 +114,12 @@ export function championGeometry(kit, bones) {
     }
     ring(128, y === -38);
   }
-  // The lower neck follows the neck joint, the throat follows the chin.
-  for (let j = 0; j <= 20; j++) {
-    const y = 590 + j * 34, k = fade(710, 960, y), r = 189 + 20 * k + 24 * fade(1010, 1220, y);
+  // The lower neck follows the neck joint down smoothly into the suit collar.
+  for (let j = 0; j <= 22; j++) {
+    const y = 590 + j * 31.5, k = fade(710, 960, y), r = 191 + 20 * k + 34 * fade(1010, 1280, y);
     for (let i = 0; i < 48; i++) {
       const t = Math.PI * i / 24;
-      vertex(Math.sin(t) * r, y, 1313 - Math.cos(t) * (209 + 23 * k), 1, 12, .8 - .44 * fade(960, 1200, y), 1 - fade(765, 1120, y));
+      vertex(Math.sin(t) * r, y, 1313 - Math.cos(t) * (209 + 25 * k + 18 * fade(1030, 1280, y)), 1, 12, .88 - .36 * fade(980, 1260, y), 1 - fade(765, 1140, y));
     }
     ring(48, j === 0);
   }
@@ -136,32 +136,62 @@ export function championGeometry(kit, bones) {
       ring(28, j === 0, sign < 0);
     }
   }
-  // Tufts rise from the hairline and curl over the temple. Use tapered
-  // tubes so that the silhouette and the shadow both survive a head turn.
+  // Tufts rise from the hairline and curl over the temple, plus layered crown,
+  // temple, occipital and nape locks so the silhouette holds from all 360 degrees.
   let seed = 42;
   const random = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296;
-  for (let n = 0; n < 92; n++) {
-    const f = random() * 2 - 1, x = f * 283, y = 144 + f * f * 79 + random() * 32;
-    const lock = n < 38, width = lock ? 6 + random() * 17 : 1.4 + random() * 2.5;
-    const ny = (lock ? 143 : 94) + random() * 65, sweep = 81 + random() * 112;
-    const flip = f > .46 ? -1 : 1;
-    const start = profile(section(y), x, y, false);
+  const addTuft = (p0, p1, p2, p3, width, steps = 10) => {
     const curve = new THREE.CubicBezierCurve3(
-      new THREE.Vector3(x, y, start + 70),
-      new THREE.Vector3(x - flip * sweep * .56, y + 134 * random() - 43, start - 117),
-      new THREE.Vector3(x + flip * sweep * .57, y - ny - 132, 890 + 118 * f * f),
-      new THREE.Vector3(x + flip * sweep, y - ny * .63, 1224)
+      new THREE.Vector3(...p0), new THREE.Vector3(...p1),
+      new THREE.Vector3(...p2), new THREE.Vector3(...p3),
     );
-    const frames = curve.computeFrenetFrames(12, false);
-    for (let j = 0; j <= 12; j++) {
-      const p = curve.getPointAt(j / 12), radius = width * (.07 + .93 * Math.sin(Math.PI * (j / 12) ** .92));
+    const frames = curve.computeFrenetFrames(steps, false);
+    for (let j = 0; j <= steps; j++) {
+      const p = curve.getPointAt(j / steps), radius = width * (.08 + .92 * Math.sin(Math.PI * (j / steps) ** .88));
       for (let i = 0; i < 5; i++) {
         const t = Math.PI * i * .4;
         const q = p.clone().addScaledVector(frames.normals[j], radius * Math.sin(t) * .48).addScaledVector(frames.binormals[j], radius * Math.cos(t));
-        vertex(q.x, q.y, q.z, random() * .15, 14, .86 + .14 * Math.cos(t));
+        vertex(q.x, q.y, q.z, random() * .15, 14, .88 + .12 * Math.cos(t));
       }
       ring(5, j === 0);
     }
+  };
+  // Front & top signature windswept locks
+  for (let n = 0; n < 92; n++) {
+    const f = random() * 2 - 1, x = f * 283, y = 144 + f * f * 79 + random() * 32;
+    const lock = n < 38, width = lock ? 7 + random() * 18 : 2.0 + random() * 3.0;
+    const ny = (lock ? 143 : 94) + random() * 65, sweep = 81 + random() * 112;
+    const flip = f > .46 ? -1 : 1;
+    const start = profile(section(y), x, y, false);
+    addTuft(
+      [x, y, start + 70],
+      [x - flip * sweep * .56, y + 134 * random() - 43, start - 117],
+      [x + flip * sweep * .57, y - ny - 132, 890 + 118 * f * f],
+      [x + flip * sweep, y - ny * .63, 1224],
+      width, 11
+    );
+  }
+  // Full rear, occipital, side and tapered nape coverage so rear/3-4 views look lush and seamless
+  for (let n = 0; n < 78; n++) {
+    const u = (random() * 2 - 1) * 0.94;
+    const rowT = random();
+    const yStart = 20 + rowT * 390; // crown down to mid-occipital
+    const yEnd = Math.min(725, yStart + 180 + random() * 170);
+    const s0 = section(Math.max(-10, yStart));
+    const s1 = section(Math.min(900, yEnd));
+    const x0 = u * s0.width * 0.95;
+    const x1 = (u * 0.86 + (random() - 0.5) * 0.14) * s1.width * 0.90;
+    const z0 = profile(s0, x0, Math.max(-10, yStart), true);
+    const z1 = profile(s1, x1, Math.min(900, yEnd), true);
+    const loft = 24 + random() * 32;
+    const width = 16 + random() * 20;
+    addTuft(
+      [x0, yStart, z0 - 8],
+      [x0 + (x1 - x0) * 0.3, yStart + (yEnd - yStart) * 0.32, Math.max(z0, z1) + loft],
+      [x0 + (x1 - x0) * 0.72, yStart + (yEnd - yStart) * 0.68, Math.max(z0, z1) + loft * 0.65],
+      [x1, yEnd, z1 + 4],
+      width, 8
+    );
   }
   return replaceHead(kit, { pos, indices, uv, look, weights, joints });
 }
