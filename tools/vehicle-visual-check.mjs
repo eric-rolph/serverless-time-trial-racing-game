@@ -2,6 +2,7 @@
 // Repeatable local livery views in the actual lighting rig, then an instrumented launch and brake.
 // --all every team, --stills the pictures alone, --clay every team in one plain grey with the height of its outline.
 // --teams=a,b and --views=side,far take a part of the set, painted or with --clay, for quick looks while shaping.
+// --light=midday|overcast|night|wet takes the pictures in that light; midday without it.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -33,6 +34,9 @@ const angles = {
   // From low beside the track, as a camera there sees the car, and the engine cover from behind the rear wheel.
   trackside: [[-6, .6, 2.5], [0, .2, .2], 22],
   cover: [[3.4, 1.0, -2.2], [0, .40, -.85], 22],
+  // The painted car from where the driver behind sits and through the long lens from 60 m, as in the grey set.
+  chase: [[0, 1.25, -7.2], [0, .35, 0], 30],
+  far: [[-5.5, 1.8, 60], [0, .2, .1], 4.6],
 };
 // The shapes alone, for telling the teams apart without paint: the views a critic pairs, close and through a long lens from 60 m,
 // and from where the driver behind sits. --clay takes these of every team, all in one grey, and measures the outline.
@@ -194,10 +198,10 @@ async function finCheck() {
   return rows;
 }
 
-async function setup() {
+async function setup(light) {
   const game = window.__sttr;
   await game.reset({ countdownMs: 500 });
-  game.setLighting("midday");
+  game.setLighting(light);
   game.setCamera("chase");
   game.setPostFx(false);
   game.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 1, source: "keyboard" }));
@@ -231,10 +235,12 @@ async function setup() {
     teams: game.teamLiveries.map(t => t.id), ranked: game.info().ranked, fault: !!game.fault };
 }
 await checkWebGL(["gp"], async page => {
-  const info = await page.evaluate(setup);
+  const info = await page.evaluate(setup, args.find(a => a.startsWith("--light="))?.slice(8) ?? "midday");
   assert.ok(!info.ranked && !info.fault);
   await freeze(page);
   console.log(info);
+  // The car mirrors its surroundings from the second frame on: the first picture would be darker than all the others.
+  for (let k = 0; k < 3; k++) await page.evaluate(v => { window.portrait(v); }, angles.left);
   const pick = key => args.find(a => a.startsWith(key))?.slice(key.length).split(",");
   const teams = pick("--teams="), views = pick("--views=");
   if (args.includes("--clay")) {
