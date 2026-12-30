@@ -42,8 +42,10 @@ try {
   }
   if (grip) {
     for(const name of Object.keys(scenes)) delete scenes[name];
-    for(let i=0;i<8;i++) {
-      scenes["test"+i] = [0,1,2,3,4].map(corner=>({corner,speed:i&1?182:112,sky:i&2?"steady":"dry",abs:!!(i&4)}));
+    // A subsequent radio call stops and disconnects the previous source.
+    // Give each trial a fresh graph, including its brake heat and radio.
+    for(let i=0;i<8;i++) for(let corner=0;corner<=4;corner++) {
+      scenes["test"+i+"-"+corner] = [{corner,speed:i&1?182:112,sky:i&2?"steady":"dry",abs:!!(i&4)}];
     }
   }
   const trials=[];
@@ -53,6 +55,10 @@ try {
     const seconds = grip ? 3.5 : ({surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
     const hz = 48000;
     const {peak,rms,blocks} = await p.evaluate(async({hz,items,seconds})=>{
+      // Pair the session seed and transient source offsets across builds.
+      // Each scene has a fresh page. The live game's RNG stays untouched.
+      let seed=0x41313030;
+      Math.random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
       const {init} = await import("/drive.js");
       const n = Math.round(hz*seconds*items.length);
       const ctx = new OfflineAudioContext(2,n,hz);
@@ -62,6 +68,13 @@ try {
       const {a,step}=await init({mask:items[0].abs!=null});
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
+      if (items[0].abs==null && (items[0].redline || ["power","stress"].includes(items[0].mode) || items[0].tyre)) {
+        a.events.watch(0);
+        for (const key of ["drive","rotors"]) {
+          await a.events.banks.warm(key);
+          if (!a.events.banks.cache.has(key)) throw Error("Missing event bank "+key);
+        }
+      }
       if (items[0].strike) {
         a.contacts.warm(0);
         await a.contacts.banks.warm("strike");
@@ -88,6 +101,7 @@ try {
         step(items[i],t,1/60);
       }
       if (items[0].mode==="stands" && (!a.trackside.bed || !a.trackside.shots.length)) throw Error("Missing spectator loop or response");
+      if (items[0].abs!=null && !a._activeRadioVoiceSrc) throw Error("Missing masked warning");
       if (render) await ctx.resume();
       const pcm=await (render || ctx.startRendering()),l=pcm.getChannelData(0),r=pcm.getChannelData(1);
       let peak=0,sum=0;
@@ -110,12 +124,9 @@ try {
     wav.writeUInt32LE(hz,24);wav.writeUInt32LE(hz*4,28);wav.writeUInt16LE(4,32);
     wav.writeUInt16LE(16,34);wav.write("data",36);wav.writeUInt32LE(pcm.length,40);
     if (grip) {
-      for (const [i,params] of items.entries()) {
-        const start = (i*seconds+.75)*hz*4;
-        const data = pcm.subarray(start,start+hz*4*2.5);
-        wav.writeUInt32LE(36+data.length,4);wav.writeUInt32LE(data.length,40);
-        trials.push({...params,src:Buffer.concat([wav,data]).toString("base64")});
-      }
+      const data = pcm.subarray(.75*hz*4,3.25*hz*4);
+      wav.writeUInt32LE(36+data.length,4);wav.writeUInt32LE(data.length,40);
+      trials.push({...items[0],src:Buffer.concat([wav,data]).toString("base64")});
     } else await writeFile(resolve(out,name+".wav"),Buffer.concat([wav,pcm]));
   }
   if (grip) {

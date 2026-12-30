@@ -163,7 +163,9 @@ export class Field {
       this.hit("shift",t,.49*balance,rate*1.1,0,a.channels.gears);
       this.rejoin = t;
     }
-    if (this.prevLoad>.59 && load<.27 && level>.26 && !(this.liftAt>t)) {
+    // Crossing the pedal threshold can take several frames. The retained
+    // pressure distinguishes a brisk lift from rolling off gently.
+    if (this.prevLoad>=.27 && load<.27 && this.charge>.52 && level>.26 && !(this.liftAt>t)) {
       this.hit("vent",t,.16*balance*level,rate*1.21,.17,a.channels.intake);
       this.liftAt=t+.61;
     }
@@ -192,7 +194,7 @@ export class Field {
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
     const caseFlow = pressure * (1-.69*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);
@@ -214,8 +216,9 @@ export class Field {
       if (!this.wait.ground) this.warm("ground");
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
-      const slide = x.material === "freshAsphalt" ? unit(x.slip-.7) : 0;
-      this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * (1+1.6*slide),
+      const asphalt = x.material === "freshAsphalt";
+      const rolling = asphalt ? 1.46+.37*v+.31*unit(x.slip-.7) : 1;
+      this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }
     if (c>=2 && x.load && x.material==="gravel") this.loop(8+c,"chips",t,.3*mix*unit(x.speed/9),
@@ -239,13 +242,13 @@ export class Field {
     const rough = .19*chip + .18*heat + .19*wear + .15*cold*unit(x.slip);
     const roll = (x.phase || 0)+c*2;
     const flutter = 1 + (drive || chip ? (.08*drive+.37*chip)*Math.sin(roll) : 0)
-      + drive*(.37+.08*spin)*(x.pulse || 0);
-    const k = (front ? 1.01 : .59+.162*spin) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
+      + drive*(.085+.075*locked)*(x.pulse || 0);
+    const k = (front ? 1.01 : .59+.118*spin) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
     const torn = wear || chip || heat ? .5+.5*Math.cos(roll) : 0;
     // Grip repeatedly breaks and recovers near peak slip. Let the
     // wavering recorded squeal through as the footprint tears away.
     const shear = unit((x.slip-1)/1.3) * (1-locked) * (1-spin);
-    const level = rough + .32*warning + drive*(.44+.18*locked+.32*spin+.25*shear);
+    const level = rough + .32*warning + drive*(.40+.15*locked+.17*spin+.11*shear);
     const chatter = 1 + (wear || chip ? (3.1*wear+1.8*chip)*torn**6 : 0) +
       (heat ? 2.35*heat*(1-torn)**4 : 0);
     if (attack) {
@@ -254,7 +257,7 @@ export class Field {
     // Slip changes the strength of this broadband layer far more than
     // its pitch. Keep neighbouring contact patches out of unison.
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.78+.34*v+.057*spin+.19*shear-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
+      k*rate*(.78+.34*v+.057*spin+.11*shear-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;

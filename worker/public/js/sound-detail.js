@@ -445,7 +445,7 @@ export class Detail {
       if (!this.motion.loading) this.motion.warm();
       if (!this.field.wait.contact) this.field.warm("contact");
     }
-    this.depth = light ? .69 : this.field.buffers.contact ? 1.20 : this.motion.buffer ? .84 : .69;
+    this.depth = light ? .69 : this.field.buffers.contact ? 1.255 : this.motion.buffer ? .84 : .69;
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
@@ -586,7 +586,7 @@ export class Detail {
         // A locked contact chatters. Avoid a clean, fixed oscillator note.
         const shiver = x.pulse;
         patch.grit *= 1 + .13*shiver*patch.tear;
-        patch.level *= 1 + .43*shiver*patch.tear;
+        patch.level *= 1 + .23*shiver*patch.tear;
       }
       const skid = Math.max(x.spin,x.lock,unit(x.slip-1));
       if (skid) {

@@ -55,8 +55,7 @@ export async function init({mask = false} = {}) {
       : panel ? 0 : (o.speed ?? 155)/3.6 * (power ? .57+.64*ramp(t/3.7)-.43*ramp((t-4)/1.6) : 1);
     const rain = o.sky==="drying" ? 1-ramp(t/.95) : [0,.11,.42,.72,1,0][sky.indexOf(o.sky)] || 0;
     const waterDepth = o.sky === "drying" ? 1-ramp(t/5) : rain;
-    const rpm = bend || stop || coast ? speed * (bend ? 240 : 214) * (1+spin)
-      : power ? 5400+6450*ramp(t/2)-2590*ramp((t-2)/.08)+2770*ramp((t-2.1)/1.5)-5140*ramp((t-4)/1.6)
+    const rpm = power ? 5400+6450*ramp(t/2)-2590*ramp((t-2)/.08)+2770*ramp((t-2.1)/1.5)-5140*ramp((t-4)/1.6)
       : panel ? 900 : Math.min(11780,1700+speed*154);
     const gas = coast ? .91*(1-ramp((t-1.62)/.16))+.095*ramp((t-3.9)/.6)+.48*ramp((t-4.95)/.6)
       : bend ? .32-.25*ramp(t/1.2)+.8*ramp((t-3.14)/.77)-.51*ramp((t-4.15)/.32)+.36*ramp(t-5)
@@ -92,7 +91,14 @@ export async function init({mask = false} = {}) {
       wheelSurfaces:[0,0,0,0],materials:Array(4).fill(o.material || materials[0]),tyres:Array(4).fill(condition),
       weather:{rain,waterDepth,wind:rain*17,direction:Math.sin(t)*1.4,spray:.72,
         flash:rain===1 ? o.flash ?? 1 : null,stormDistance:380,stands:.8}};
-    const shaft = o.redline ? rpm*o.redline/12000 : rpm;
+    let shaft = o.redline ? rpm*o.redline/12000 : rpm;
+    if (bend || stop || coast) {
+      // Couple the crank to the selected gear. A stopped front wheel is
+      // independent of the two driven wheels and their differential.
+      const omega = wheels.map(w=>speed/.33*Math.max(0,1+w.slipRatio));
+      extras.rotors={tick:state.tick,omega,pressure:brake};
+      shaft = (omega[2]+omega[3])*.5*a._ratios[gear]*60/(2*Math.PI);
+    }
     const sim = {rpm:()=>shaft,gear:()=>gear,tireTemp:()=>temp};
     a.update(state,gas,sim,dt*1000,false,false,brake,cabin,waterDepth,tv ? {x:0,y:3,z:9} : null,
       mode==="replay" ? .58 : 1,null,0,null,extras);

@@ -1,6 +1,7 @@
 """Measure the rendered stereo warning relative to the clear pass.
 
-python tools/sound-grip-meter.py path/to/Grip.html [report.json]
+python tools/sound-grip-meter.py path/to/Grip.html [report.json] [--check-radio]
+Checking radio presence needs ffmpeg and the game's original radio clip.
 These are matched acoustic differences, never listener answers or latencies.
 """
 import base64
@@ -9,16 +10,49 @@ import io
 import json
 from pathlib import Path
 import sys
+import subprocess
 import wave
 
 import numpy as np
 
 
-def measure(encoded):
+def radio_spectrum(x):
+    # First 560 ms after the call, before the player's 1.808 s fade.
+    n = 26880
+    spectrum = np.fft.rfft(x[:n] * np.hanning(n))
+    hz = np.fft.rfftfreq(n, 1/48000)
+    spectrum[(hz < 900) | (hz > 3600)] = 0
+    return spectrum / max(np.linalg.norm(spectrum), 1e-12)
+
+
+def check_radio(trials):
+    clip = Path(__file__).resolve().parents[1] / "worker/public/radio/v_immediate_1.mp3"
+    original = subprocess.check_output(["ffmpeg", "-v", "error", "-threads", "1", "-i", str(clip),
+                                        "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+    reference = radio_spectrum(np.frombuffer(original, "<f4"))
+    matches = []
+    for row in trials:
+        pcm = samples(row["src"]).reshape(-1, 2).mean(axis=1)
+        spectrum = radio_spectrum(pcm[57600:])  # line begins at 1.2 s
+        corr = np.abs(np.fft.irfft(spectrum * reference.conj()))
+        # Allow 10 ms for the intercom path and browser audio blocks.
+        matches.append(len(corr)/2 * np.roll(corr, 480)[:961].max())
+    # Detect absent calls. This does not establish intelligibility.
+    print("Radio present", sum(v > .2 for v in matches), "/", len(matches),
+          "minimum correlation", round(float(min(matches)), 3))
+    if min(matches) <= .2:
+        raise ValueError("Missing radio in masked grip trial")
+
+
+def samples(encoded):
     with wave.open(io.BytesIO(base64.b64decode(encoded))) as audio:
         assert audio.getparams()[:3] == (2, 2, 48000)
         assert audio.getnframes() == 120000
-        raw = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+        return np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2")
+
+
+def measure(encoded):
+    raw = samples(encoded)
     # The driver is asked to pick before the release at 2.00 s. Stop
     # before the player fade at 1.808 s. Include the voice and traffic.
     frames = raw.reshape(-1, 2)[55200:86400].reshape(-1, 2400, 2)
@@ -35,9 +69,11 @@ def measure(encoded):
     return np.array([band(250, 5000), band(300, 680), band(680, 3000)])
 
 
-def examine(path):
+def examine(path, radio=False):
     page = Path(path).read_text(encoding="utf8")
     trials, _ = json.JSONDecoder().raw_decode(page.split("const data=", 1)[1])
+    if radio:
+        check_radio(trials)
     groups = defaultdict(dict)
     for row in trials:
         key = row["speed"], row["sky"], row["abs"]
@@ -58,7 +94,8 @@ def examine(path):
 
 
 if __name__ == "__main__":
-    rows = examine(sys.argv[1])
+    args = [s for s in sys.argv[1:] if s != "--check-radio"]
+    rows = examine(args[0], "--check-radio" in sys.argv)
     print("Side shifts toward loaded corner", sum(r["side"] > 0 for r in rows), "/32")
     for i, name in enumerate(("FL", "FR", "RL", "RR")):
         part = [row for row in rows if row["corner"] == i]
@@ -66,5 +103,5 @@ if __name__ == "__main__":
               *(round(float(np.median([r[k] for r in part])), 3) for k in ("side", "tilt")))
     print("Brighter front than matched rear", sum(
         rows[i]["tilt"] > rows[i+2]["tilt"] for i in range(len(rows)) if i % 4 < 2), "/16")
-    if len(sys.argv) == 3:
-        Path(sys.argv[2]).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf8")
+    if len(args) == 2:
+        Path(args[1]).write_text(json.dumps(rows, indent=2) + "\n", encoding="utf8")

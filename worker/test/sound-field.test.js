@@ -341,7 +341,8 @@ it("keeps a locked patch breaking away even with the axle stopped",()=>{
   f.contact(1,{...x,pulse:-1},1,1,1,1);
   const v=f.loops.get(5), low=v.level.value, pitch=v.src.playbackRate.value;
   f.contact(1,{...x,pulse:1},1.1,1,1,1);
-  expect(v.level.value).toBeGreaterThan(1.8*low);
+  expect(v.level.value).toBeGreaterThan(1.18*low);
+  expect(v.level.value).toBeLessThan(1.6*low);
   expect(v.src.playbackRate.value).toBe(pitch);
   expect(f.hits.size).toBe(1);
 });
@@ -378,4 +379,24 @@ it("spaces the secondary body response behind the synthetic wall without weakeni
   expect(fallback.hit).toBeLessThan(.24);
   expect(fallback.hit).toBeGreaterThan(bank.hit);
   expect(fallback.shock).toBe(bank.shock);
+});
+
+it.each([30,60,120])("hears one pressure release across a 160 ms lift at %i fps, but none on a slow roll-off",hz=>{
+  function close(duration) {
+    const {a,f}=rig();
+    f.buffers.contact={};
+    a.channels.intake={};
+    a.revTarget=7160;
+    const hit=vi.spyOn(f,"hit");
+    f.motor(0,.91,1,true,false,1,1/hz);
+    const body=f.loops.get("block"), full=body.level.value;
+    for(let i=1;i<=Math.ceil((duration+.3)*hz);i++) {
+      const t=i/hz;
+      f.motor(t,.91*Math.max(0,1-t/duration),1,true,false,1,1/hz);
+      expect(body.level.value).toBeLessThanOrEqual(1.04*full);
+    }
+    return hit.mock.calls.filter(([name])=>name==="vent").length;
+  }
+  expect(close(.16)).toBe(1);
+  expect(close(2)).toBe(0);
 });
