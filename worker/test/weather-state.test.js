@@ -293,6 +293,94 @@ describe("the weather of a session", () => {
   });
 });
 
+describe("repairs after the first look by a critic", () => {
+  it("throws no shadow while the lamp changes sides in the dusk, and turns only then", () => {
+    const plan = runningWeather("golden-evening", "moab", "916939"), rad = Math.PI / 180;
+    let last = lookOf(weatherAt(plan, 0)), dark = 0;
+    expect(last.shadows).toBe(1);
+    for (let t = 1; t <= 2400; t++) {
+      const look = lookOf(weatherAt(plan, t));
+      const cos = Math.sin(look.el * rad) * Math.sin(last.el * rad) + Math.cos(look.el * rad) * Math.cos(last.el * rad) * Math.cos((look.az - last.az) * rad);
+      const turn = Math.acos(Math.min(1, cos)) / rad;
+      if (look.shadows > 0.02) expect(turn, `turn with shadows at ${t}`).toBeLessThan(0.05);
+      expect(Math.abs(look.shadows - last.shadows)).toBeLessThan(0.03);
+      if (look.shadows === 0) dark++;
+      last = look;
+    }
+    expect(dark).toBeGreaterThan(60);
+    expect(last.shadows).toBe(1); // the shadows of the night
+  });
+
+  it("gives the moon its own slow way across the sky, whatever the lamp does", () => {
+    const plan = runningWeather("golden-evening", "moab", "916939");
+    let last = null, seen = 0;
+    for (let t = 900; t <= 2400; t += 5) {
+      const state = weatherAt(plan, t), look = lookOf(state, { north: 40 });
+      expect(look.moonEl).toBe(state.moon.el);
+      expect(look.moonAz).toBeCloseTo((state.moon.az + 40) % 360, 9);
+      if (last) {
+        expect(Math.abs(look.moonEl - last.moonEl)).toBeLessThan(0.12); // degrees in five seconds
+        expect(Math.abs(look.moonVis - last.moonVis)).toBeLessThan(0.06);
+      }
+      if (state.sun.el > -4 || state.moon.el < -1) expect(look.moonVis).toBe(0);
+      seen = Math.max(seen, look.moonVis);
+      last = look;
+    }
+    expect(seen).toBeGreaterThan(0.4);
+  });
+
+  it("keeps a long blue-grey dusk under a closed sky and in rain: not yet night", () => {
+    for (const place of places) {
+      const dusk = lookFor("grey-dusk", place, false), night = lookFor("cloudy-night", place, false);
+      expect(lum(dusk.skyHorizon)).toBeGreaterThan(lum(night.skyHorizon) * 1.8);
+      expect(dusk.hemiInt).toBeGreaterThan(night.hemiInt * 2.5);
+      expect(dusk.stars).toBeLessThan(0.5);
+      expect(dusk.pole).toBeGreaterThanOrEqual(0.8); // the lamps are on
+      const rain = lookFor("rain-at-dusk", place, true), nightRain = lookFor("night-rain", place, true);
+      expect(lum(rain.skyHorizon)).toBeGreaterThan(lum(nightRain.skyHorizon) * 1.8);
+      expect(rain.stars).toBeLessThan(0.5);
+    }
+  });
+
+  it("lets hard rain fall only from a closed sky, and leaves sight across the track in a cloudburst", () => {
+    const sunny = (rate) => lookOf({ ...composeWeather({ sky: "breaks", rain: "sunshower" }, "alpine", 15, 1), rain: { rate, sun: 1 } }, { wet: true });
+    expect(sunny(0.2).rainSun).toBeGreaterThan(0.9);
+    expect(sunny(0.5).rainSun).toBe(0);
+    expect(sunny(0.5).cloudCover).toBeGreaterThanOrEqual(0.88);
+    for (const place of places) expect(lookFor("cloudburst", place, true).fogFar).toBeGreaterThanOrEqual(430);
+    const shower = lookFor("passing-shower", "alpine", true);
+    expect(shower.cloudCover).toBeGreaterThanOrEqual(0.88);
+    expect(shower.behind).toBe(1); // the edge of the cloud shows where the weather comes from
+  });
+
+  it("keeps a wet road dark and neutral in low sun, and tells the named skies apart", () => {
+    const wetLow = lookFor("wet-low-sun", "moab", true), spread = (hex) => Math.max(hex >> 16, (hex >> 8) & 255, hex & 255) - Math.min(hex >> 16, (hex >> 8) & 255, hex & 255);
+    expect(spread(wetLow.fog)).toBeLessThan(16);
+    expect(spread(wetLow.hemiGround)).toBeLessThan(8);
+    expect(wetLow.gradeGain[0] - wetLow.gradeGain[2]).toBeLessThan(0.03);
+    expect(lookFor("sunbeams", "moab", false).beams).toBeGreaterThan(0.9);
+    expect(lookFor("broken-cloud", "moab", false).beams).toBe(0);
+    expect(lookFor("storm-front", "moab", false).ahead).toBe(1);
+    expect(lookFor("high-cloud", "moab", false).cloudCover).toBeLessThan(0.1);
+    expect(lookFor("high-cloud", "moab", false).cirrusCover).toBeGreaterThan(0.9);
+    expect(lookFor("fair-morning", "moab", false).cloudCover).toBeLessThan(lookFor("summer-clouds", "moab", false).cloudCover - 0.1);
+    const heat = lookFor("desert-heat", "moab", false), noon = lookFor("high-noon", "moab", false);
+    expect(heat.exposure).toBeGreaterThan(noon.exposure + 0.05);
+    expect(heat.gradeSat).toBeLessThan(noon.gradeSat - 0.08);
+    expect(lum(lookFor("cloudy-night", "moab", false).skyTop)).toBeGreaterThan(lum(lookFor("floodlit-night", "moab", false).skyTop) * 2);
+  });
+
+  it("says where the bolt stands that lights the sky", () => {
+    let found = null;
+    for (let t = 0; t < 120 && !found; t += 0.02) { const b = lightningAt(5, t, 77); if (b.flash > 0.3) found = { ...b, t }; }
+    expect(found).not.toBeNull();
+    expect(found.bearing).toBeGreaterThanOrEqual(0);
+    expect(found.bearing).toBeLessThan(360);
+    expect(found.reach).toBe(found.distance);
+    expect(lightningAt(5, found.t, 77).bearing).toBe(found.bearing); // the same for everybody
+  });
+});
+
 describe("lightning", () => {
   it("strikes at the same seconds for everybody, and the thunder follows by the distance", () => {
     let flashes = 0, lit = false;
