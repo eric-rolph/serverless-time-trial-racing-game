@@ -399,8 +399,14 @@ export class CloudLayer {
 
   _begin(k, t, x, z) { this.taken[k].set(this.wind[0] * t, this.wind[1] * t, x, z); }
 
-  /** Draw the whole picture again at the next update, as the sky is now. For pictures of a moment that was not lived through. */
-  redrawNow() { this.redraw = true; }
+  /**
+   * Draw the whole picture again at the next update, as the sky is now: for a moment that was not lived through.
+   * anew: it is another sky altogether, which also looks for its own place over the circuit.
+   */
+  redrawNow(anew = false) {
+    this.redraw = true;
+    if (anew) this.key = "";
+  }
 
   _tile(k, n) {
     const to = this.shots[k], w = to.width / COLS, h = to.height / ROWS, a = this.taken[k];

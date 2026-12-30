@@ -10,6 +10,8 @@
 // --only series takes weather that runs as single pictures from one place: --series shower|night|clearing, --from and --to
 // seconds of the session, --frames how many. --fine draws the game's own running path instead, one picture every --every
 // thirtieths of a second from --from on, to look for flicker between neighbours.
+// --only pace measures the time a picture takes with a full field at the start of a race: --surface dry|wet, --weather a
+// situation (or --lights a plain light), --frames how many. The weather runs from --from seconds on; --still holds it there.
 // --shots high,kerb takes a part of the road pictures. --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -58,6 +60,7 @@ async function open(surface) {
     performance.now = () => clock ?? now();
     window.requestAnimationFrame = f => clock === null ? raf(f) : 0;
     window.breathe = () => new Promise(raf);
+    window.realNow = now;
     window.hold = () => { clock ??= 1e6; };
     window.tick = (ms = 33.3) => { clock += ms; __sttr.renderOnce(ms); };
     localStorage.setItem("sttr-picture", picture);
@@ -185,6 +188,45 @@ async function series(name) {
       Object.assign(report.at(-1), { seconds: t, hour: +state.hour.toFixed(3), sun: +state.sun.el.toFixed(2), cover: +state.sky.cover.toFixed(3), rain: +state.rain.rate.toFixed(3) });
     }
   }
+  await page.close();
+}
+
+// How long a picture takes: the whole field leaves the grid, the player stays and looks after it. Every picture is
+// waited for until the card has drawn it, so the numbers are work done and not the beat of the screen.
+async function pace(surface) {
+  const page = await open(surface);
+  await page.evaluate(async () => {
+    const game = __sttr, { aiRace } = game, { setupRace } = aiRace;
+    aiRace.setupRace = (grid, settings, ...rest) => setupRace.call(aiRace, grid, { ...settings, seed: 7 }, ...rest);
+    hold();
+    await game.startAIRace();
+    game.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 1, source: "keyboard" }));
+    game.setCamera("chase");
+    game.skipCountdown();
+  });
+  const key = option("--weather"), from = Number(option("--from") ?? 0);
+  if (key) assert.ok(await page.evaluate(key => __sttr.setWeather(key), key), key + " cannot be shown");
+  else if (option("--lights")) await page.evaluate(mode => __sttr.setLighting(mode), option("--lights"));
+  const times = await page.evaluate(async ([frames, from, still, weather]) => {
+    const gl = __sttr.postFx.renderer.getContext(), px = new Uint8Array(4), times = [];
+    if (weather) __sttr.weatherTime(from, !still);
+    for (let k = 0; k < 150; k++) { tick(16.7); if (k % 30 === 0) await breathe(); }
+    for (let k = 0; k < frames; k++) {
+      const t = realNow();
+      tick(16.7);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      times.push(realNow() - t);
+      if (k % 60 === 59) await breathe();
+    }
+    return times;
+  }, [Number(option("--frames") ?? 480), from, args.includes("--still"), !!key]);
+  const sorted = [...times].sort((a, b) => a - b), at = share => +sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))].toFixed(2);
+  const result = { name: `pace-${surface}-${key ?? option("--lights") ?? "day"}${args.includes("--still") ? "-still" : ""}`, frames: times.length,
+    mean: +(times.reduce((a, b) => a + b, 0) / times.length).toFixed(2), median: at(.5), p95: at(.95), p99: at(.99), max: at(1), times: times.map(t => +t.toFixed(2)) };
+  report.push(result);
+  const { times: _, ...short } = result;
+  console.log(JSON.stringify(short));
+  await save(page, result.name);
   await page.close();
 }
 
@@ -427,6 +469,7 @@ async function side() {
 
 try {
   if (only === "side") await side();
+  if (only === "pace") await pace(option("--surface") ?? "wet");
   if (only === "series") for (const name of list("--series", Object.keys(SERIES))) await series(name);
   if (only === "weather") for (const surface of option("--surface") ? [option("--surface")] : ["dry", "wet"]) await weather(surface);
   if (!only || only === "dry") await lap("dry");

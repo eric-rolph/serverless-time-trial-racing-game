@@ -39,6 +39,8 @@ const LABELS = {
 const MOOD = "today", MOOD_AT = ORDER.push(MOOD) - 1;
 // And so is the weather of weather-state.js once setWeather() has been called. Its light may change while it is shown
 const WEATHER = "weather", WEATHER_ENV = 5000;
+// A sun that moves with the session turns a hair every picture: the far shadows are drawn again after a tenth of a degree
+const FAR_TURN = Math.cos(0.1 * Math.PI / 180);
 ORDER.push(WEATHER);
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
@@ -2908,7 +2910,7 @@ export class Lighting {
     const farTimeReady = discNow >= 0.02 || !Number.isFinite(this._lastFarUpdateT) ||
       t < this._lastFarUpdateT || (t - this._lastFarUpdateT) >= 0.25;
     const farStateChanged = !farShadow.map || !this._farInitialized ||
-      !this._farShadowDir.equals(this._dir) ||
+      this._farShadowDir.dot(this._dir) < FAR_TURN ||
       parked !== this._lastFarParked ||
       envId !== this._lastFarCond;
     // After a cut to another camera the trees near it need their own shadows in the same picture

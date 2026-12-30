@@ -667,6 +667,7 @@ function showWeather(key) {
   weatherHeld = null;
   weatherShift = 0;
   lighting.setWeather(weatherLook(0), plan.name);
+  lighting.clouds?.redrawNow(true); // a chosen sky is there at once; only running weather fades from picture to picture
   lighting.skyTime = plan.pace || plan.fronts.length ? 0 : null;
   lighting.override = "weather";
   return true;
