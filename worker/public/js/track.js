@@ -1527,9 +1527,9 @@ float apexLockupTwin = 1.0 - smoothstep( 0.05, 0.16, abs( abs( apexOff + 0.9 * (
 float apexLockupStreak = apexLockupZone * apexLockupTwin * smoothstep( 0.42, 0.72, apexDrift.a * 0.5 + fibers.a * 0.5 ) * apexTracksShow;
 float brakeStreaks = clamp( apexBands * ( 0.35 + 0.65 * apexStreakTex ) + apexStreaks * 0.6, 0.0, 1.0 );
 float striation = ( thread - 0.5 ) * apexFilm * ( 1.0 - smoothstep( 0.02, 0.10, apexAcross ) );
-float apexWear = apexFilm * ( 0.17 + 0.13 * apexBraking + 0.10 * apexPower + 0.10 * apexEvoRubber )
-  + apexFilm * apexStreaks * ( 0.17 + 0.17 * apexBraking + 0.24 * apexPower )
-  + apexBands * sqrt( apexFilm ) * ( 0.05 + 0.22 * apexBraking + 0.06 * apexPower ) * ( 0.45 + 0.75 * apexStreakTex )
+float apexWear = apexFilm * ( 0.29 + 0.11 * apexBraking + 0.10 * apexPower + 0.10 * apexEvoRubber )
+  + apexFilm * apexStreaks * ( 0.21 + 0.15 * apexBraking + 0.24 * apexPower )
+  + apexBands * sqrt( apexFilm ) * ( 0.09 + 0.20 * apexBraking + 0.06 * apexPower ) * ( 0.45 + 0.75 * apexStreakTex )
   + apexLockupStreak * 0.20 + striation * 0.16;
 apexWear = clamp( apexWear, 0.0, 0.66 ) * ( 1.0 - 0.30 * apexEffWet );
 diffuseColor.rgb *= 1.0 - apexWear;
@@ -1550,7 +1550,7 @@ diffuseColor.rgb = mix( diffuseColor.rgb, apexDustCol, apexDust );
 // Desert: a thin film of pale sand in wisps along the edges and off the line; it lies between the stones, not on them
 float apexSandDust = 0.0;
 if ( uMoabDesert > 0.01 ) {
-  vec4 wisp = texture2D( uPuddleMap, vec2( apexArcS * 0.031 + apexRoadLat * 0.05, apexRoadLat * 0.21 - apexArcS * 0.006 ) );
+  vec4 wisp = texture2D( uPuddleMap, vec2( apexArcS * 0.013 + apexRoadLat * 0.02, apexRoadLat * 0.15 - apexArcS * 0.0021 ) );
   float edgeCreep = smoothstep( 0.52, 1.0, apexLatEdge );
   float sandStreaks = smoothstep( 0.54, 0.80, wisp.g * 0.50 + fibers.r * 0.18 + apexMed.b * 0.14 + 0.30 * edgeCreep );
   apexSandDust = sandStreaks * ( 0.22 + 0.60 * edgeCreep ) * ( 1.0 - 0.85 * apexRubber ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.92 );
@@ -3408,7 +3408,7 @@ varying float vMarkFraction;`,
     // The painted ones go into the same mesh: no draw call more
     const PAINT_SUB = 2, PR = PAINT_ROWS.length;
     for (const { start, len, sign } of painted) {
-      layTurf({ start, count: len, closed: false, sign, lip: 1.08, width: 0.92 });
+      if (track.ext?.character !== "street") layTurf({ start, count: len, closed: false, sign, lip: 1.08, width: 0.92 }); // a town has setts there
       const count = (len - 1) * PAINT_SUB + 1, base = kerbPos.length / 3;
       let along = 0, before = 0;
       for (let k = 0; k < count; k++) {
@@ -3477,13 +3477,19 @@ varying float vMarkFraction;`,
           .replace("#include <common>", "#include <common>\nattribute float aFade;\nvarying float vAstroFade;")
           .replace("#include <begin_vertex>", "#include <begin_vertex>\nvAstroFade = aFade;");
         shader.fragmentShader = shader.fragmentShader
-          .replace("#include <common>", "#include <common>\nvarying float vAstroFade;")
+          .replace("#include <common>", `#include <common>
+varying float vAstroFade;
+float matHash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f); return mix(mix(matHash(i), matHash(i + vec2(1.0, 0.0)), f.x), mix(matHash(i + vec2(0.0, 1.0)), matHash(i + vec2(1.0)), f.x), f.y); }`)
           .replace(
             "#include <map_fragment>",
             `#include <map_fragment>
             float edgeNoise = (diffuseColor.g - 0.28) * 0.45;
             // One green for every mat of the circuit
             diffuseColor.rgb = vec3(${surfaceLook("artificial-turf").colour.map((v) => v.toFixed(3)).join(", ")}) * (0.35 + 0.65 * diffuseColor.g / 0.115);
+            // Trodden and driven over: faded in places, dusty where stones and soil are thrown on it
+            vec2 matAt = vAtmoWorldPos.xz; float matWorn = 0.6 * matSpots(matAt * 0.45) + 0.4 * matSpots(matAt * 1.9 + 7.0);
+            diffuseColor.rgb = mix(diffuseColor.rgb * (0.80 + 0.40 * matWorn), vec3(0.135, 0.120, 0.075), 0.34 * smoothstep(0.52, 0.86, matWorn));
             diffuseColor.a *= smoothstep(0.05, 0.72, vAstroFade + edgeNoise * (1.0 - vAstroFade));`,
           );
         applyWorldAtmosphere?.(shader, {

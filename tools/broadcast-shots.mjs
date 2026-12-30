@@ -2,7 +2,7 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|road|wetroad] [--track track.bin] [--size 1600x900] [--game other/checkout]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|road|wetroad] [--track track.bin] [--size 1600x900] [--game other/checkout] [--shots high,kerb] (road only)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -237,6 +237,7 @@ async function road(surface) {
   for (const light of surface === "wet" ? [null] : ["overcast", "midday"]) {
     if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
     for (const [name, shot] of Object.entries(shots)) {
+      if (option("--shots") && !option("--shots").split(",").includes(name)) continue;
       await page.evaluate(async shot => {
         const game = __sttr, { postFx } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
         delete postFx.render;

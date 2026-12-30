@@ -119,7 +119,7 @@ export function gravelMaterial(dry) {
   tile.name = "gravel"; tile.wrapS = tile.wrapT = THREE.RepeatWrapping; tile.magFilter = THREE.LinearFilter; tile.minFilter = THREE.LinearMipmapLinearFilter;
   tile.generateMipmaps = true; tile.anisotropy = 12; tile.needsUpdate = true;
   // Warm river stones; those of the desert have bleached in the sun
-  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour).multiplyScalar(dry ? 1.35 : 1), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
+  const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour.map((v, i) => v * (dry ? [1.32, 1.26, 1.16][i] : 1))), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
   mat.customProgramCacheKey = () => "TracksideGravel_3";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPebbles = { value: tile };

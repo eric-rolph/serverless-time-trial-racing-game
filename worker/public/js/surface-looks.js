@@ -13,7 +13,7 @@ const LOOKS = {
   concrete: { colour: [0.300, 0.290, 0.268], grain: 0.35, sheen: 0.34, wear: 1.0 },
   patch: { colour: [0.080, 0.080, 0.081], grain: 0.80, sheen: 0.32, wear: 0.80 },
   "run-off": { colour: [0.112, 0.112, 0.110], grain: 0.85, sheen: 0.42, wear: 0.60 },
-  "artificial-turf": { colour: [0.022, 0.128, 0.050], grain: 0.0, sheen: 0.10, wear: 0.35 },
+  "artificial-turf": { colour: [0.020, 0.110, 0.047], grain: 0.0, sheen: 0.10, wear: 0.35 },
   gravel: { colour: [0.400, 0.318, 0.222], grain: 1.0, sheen: 0.0, wear: 0.0 },
   sand: { colour: [0.470, 0.350, 0.245], grain: 0.4, sheen: 0.0, wear: 0.0 },
   dirt: { colour: [0.092, 0.068, 0.043], grain: 0.6, sheen: 0.0, wear: 0.0 },
@@ -41,7 +41,7 @@ export function roadSurfaces({ length, seed = 1 }) {
     for (let s = -40 * hash(seed, lane), k = 0; s < length; k++) {
       const long = 45 + 190 * hash(k, seed + lane * 7.3) ** 1.4, what = hash(k + 0.5, seed + lane * 3.1);
       // The last piece ends where the first began, so that the line has no joint of its own
-      cuts.push({ from: s, name: what < 0.13 ? "asphalt-new" : what < 0.27 ? "patch" : what > 0.86 ? "asphalt-coarse" : "asphalt-old", tone: 0.94 + 0.12 * hash(k, lane + 5.7) });
+      cuts.push({ from: s, name: what < 0.13 ? "asphalt-new" : what < 0.27 ? "patch" : what > 0.86 ? "asphalt-coarse" : "asphalt-old", tone: 0.90 + 0.19 * hash(k, lane + 5.7) });
       s += long;
     }
     return cuts;

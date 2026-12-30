@@ -44,6 +44,11 @@ const SHARED = /* glsl */ `
     vec3 c = mix(uGrassTone, uGrassDeep, smoothstep(-0.6, 1.8, macro.x * 0.8 - broad.y * 0.5));
     return mix(c, uGrassStraw, straw * 0.62) * (1.0 + 0.07 * detail.y + 0.05 * macro.x);
   }
+  // Mown up and down along the road: every other stripe, two metres wide, leans towards the eye and is the darker one
+  float mownStripe(float edge, float soft) {
+    float row = edge * 0.25, s = max(0.05, soft * 0.4);
+    return (smoothstep(-s, s, 0.25 - abs(fract(row) - 0.5)) * 2.0 - 1.0) * (1.0 - smoothstep(0.15, 0.4, s)) * (1.0 - smoothstep(30.0, 42.0, edge));
+  }
   // How bare the ground is, before the single blades decide: edge = m from the asphalt, torn = 0..1 along the road
   float bareGround(float edge, float torn, vec2 broad, vec2 macro, vec2 detail, vec2 fine) {
     float rim = 1.0 * exp(-max(edge, 0.0) / max(0.12, 0.46 + 0.16 * detail.x + 0.55 * torn));
@@ -88,7 +93,9 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
     }
     // Here and there somebody has been off for no reason
     for (let k = 0, m = Math.round(dist[n] / 420); k < m; k++) { const a = Math.floor(r() * n), side = r() < 0.5 ? 0 : 1, l = 4 + Math.floor(r() * 9); add(side, a, 0, l, 0.35 + 0.4 * r()); if (r() < 0.6) exits.push({ side, i: a, long: 12 + 14 * r(), much: 0.5 }); }
-    for (let k = 0; k < n; k++) for (const side of [0, 1]) lane[side][k] = kerbed[k] ? 2.0 : 0;
+    // Nothing grows on the green mats: neither behind the raised kerbs nor behind the painted ones (left and right of the road)
+    const mat = (k, side) => { for (let d = -1; d <= 1; d++) if (track.painted?.[at(k + d) * 2 + 1 - side]) return true; return false; };
+    for (let k = 0; k < n; k++) for (const side of [0, 1]) lane[side][k] = kerbed[k] || mat(k, side) ? 2.0 : 0;
     for (const a of lane) for (let pass = 0; pass < 2; pass++) { const c = a.slice(); for (let k = 0; k < n; k++) a[k] = (c[at(k - 1)] + 2 * c[k] + c[at(k + 1)]) / 4; }
   }
 
@@ -145,10 +152,8 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
       gGround = mix(gGround, uEarth * gStones, 0.65 * clamp(1.1 * exp(-max(gLane.x, 0.0) / 0.5) + gLane.y * (1.0 - smoothstep(0.0, 4.0, gLane.x)), 0.0, 1.0));
       ${apron ? "" : "#ifdef USE_COLOR\n      gGround *= vColor;\n      #endif"}
       ` : `
-      // Mown up and down along the road: every other stripe leans towards the eye and is the darker one
-      float gHigh = dot(gBlade, vec3(0.33)), gRow = (gLane.x + 0.25 * gDetail.x) * 0.2, gRowSoft = max(0.10, fwidth(gRow) * 1.5);
-      float gStripe = (smoothstep(-gRowSoft, gRowSoft, 0.25 - abs(fract(gRow) - 0.5)) * 2.0 - 1.0) * (1.0 - smoothstep(0.30, 0.6, gRowSoft)) * (1.0 - smoothstep(30.0, 42.0, gLane.x));
-      vec3 gGround = gTone * gBlade * (1.0 + gStripe * vec3(0.20, 0.16, 0.18));
+      float gHigh = dot(gBlade, vec3(0.33));
+      vec3 gGround = gTone * gBlade * (1.0 + mownStripe(gLane.x + 0.08 * gDetail.x, fwidth(gLane.x)) * vec3(0.27, 0.23, 0.25));
       float gBare = bareGround(gLane.x, gLane.y, gBroad, gMacro, gDetail, gFine);
       gBare = smoothstep(0.24, 0.72, gBare + 0.10 * gFine.y - (gHigh - 1.0) * 0.42);
       vec3 gSoil = mix(uEarth * (0.80 + 0.10 * gFine.y), uStone, clamp(smoothstep(1.10, 1.32, gStones) + (0.75 * gLane.y * (1.0 - smoothstep(0.2, 3.2, gLane.x)) + 0.35 * (1.0 - smoothstep(-0.2, 0.5, gLane.x))) * smoothstep(-1.3, 0.9, gFine.x + 0.6 * gDetail.y), 0.0, 1.0)) * mix(1.0, gStones, 0.9);
@@ -239,7 +244,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
   const cardMaterial = (range, tall = false) => {
     const bunch = tall && dry;
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true });
-    m.customProgramCacheKey = () => `ApexGrassCards_v3|${range}|${bunch ? 1 : 0}`;
+    m.customProgramCacheKey = () => `ApexGrassCards_v4|${range}|${bunch ? 1 : 0}`;
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms, { uStrip: { value: textures?.strip ?? null }, uGroundNoise: { value: noise }, uEye, uCarPos: car, uReach, uGrassWind: wind, uGrassWet: wet });
       shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>\n${INSTANCE}\nattribute vec4 aAt, aUp;\nattribute vec2 aPiece;\nvarying vec2 vGrassUv;\nvarying vec3 vGrassTone;\nvarying vec3 vGrassUp;\n${SHARED}`)
@@ -252,6 +257,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
           float gFar = distance(uEye, vec3(gXz.x, iA.y, gXz.y)) / (${range.toFixed(1)} * uReach), gStraw;
           ${tall ? "" : "vec2 gPiece = aPiece;"}
           vGrassTone = ${bunch ? "mix(vec3(0.330, 0.268, 0.160), vec3(0.205, 0.185, 0.112), smoothstep(-0.9, 1.3, gDetail.y))" : "grassTone(gBroad, gMacro, gDetail, gStraw)"} * iC.z;
+          ${tall ? "" : "vGrassTone *= 1.0 + 0.24 * mownStripe(iC.x + gFoot.y, 0.1);"}
           float gBare = bareGround((iC.x + dot(gFoot, vec2(0.0, 1.0))) * 0.7, iC.y, gBroad, gMacro, gDetail, gFine);
           // Each card sinks away at a distance of its own
           float gKeep = 1.0 - smoothstep(0.50 + 0.36 * gRank, 0.64 + 0.36 * gRank, gFar), gWide = aAt.w;
@@ -361,12 +367,12 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
     }
     if (!index.length) return 0;
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("aRut", new THREE.Float32BufferAttribute(uv.flatMap((v, i) => (i % 2 ? [v, fade[(i - 1) / 2]] : [v])), 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3)); g.setIndex(index);
-    const m = new THREE.MeshLambertMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); m.customProgramCacheKey = () => "ApexTornTurf_v2";
+    const m = new THREE.MeshLambertMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); m.customProgramCacheKey = () => "ApexTornTurf_v3";
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms); shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute vec3 aRut; varying vec3 vRut; varying vec2 vRutAt;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvRut = aRut; vRutAt = position.xz;");
-      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\nuniform highp sampler2DArray uTurfTile; uniform vec3 uEarth; varying vec3 vRut; varying vec2 vRutAt;\n${SKY_ON_GROUND}`).replace("#include <map_fragment>", `
+      shader.fragmentShader = shader.fragmentShader.replace("#include <common>", `#include <common>\nuniform highp sampler2DArray uTurfTile; uniform vec3 uEarth, uGrassDeep; varying vec3 vRut; varying vec2 vRutAt;\n${SKY_ON_GROUND}`).replace("#include <map_fragment>", `
         vec4 gTile = texture(uTurfTile, vec3(mat2(0.608, 0.141, -0.141, 0.608) * vRutAt, 0.0)); float gStones = gTile.a * 1.70, gRim = 1.0 - abs(vRut.x * 2.0 - 1.0);
-        diffuseColor = vec4(uEarth * 0.74 * mix(1.0, gStones, 0.9), clamp((gRim * 1.7 - 0.25 + (gStones - 1.0) * 1.3 - (gTile.g / ${TURF_MEAN[1]} - 1.0) * 0.55 + 0.35 * sin(vRut.y * 2.1) * sin(vRut.y * 0.77)) * 1.5, 0.0, 0.92) * vRut.z * (1.0 - smoothstep(0.35, 1.1, fwidth(vRut.x)))); // thinner than a pixel it would be a dashed line`).replace("#include <lights_fragment_end>", SKY);
+        diffuseColor = vec4(mix(uEarth, uGrassDeep, 0.45) * 0.8 * mix(1.0, gStones, 0.7), clamp((gRim * 1.7 - 0.25 + (gStones - 1.0) * 1.3 - (gTile.g / ${TURF_MEAN[1]} - 1.0) * 0.55 + 0.35 * sin(vRut.y * 2.1) * sin(vRut.y * 0.77)) * 1.5, 0.0, 0.70) * vRut.z * (1.0 - smoothstep(0.35, 1.1, fwidth(vRut.x)))); // thinner than a pixel it would be a dashed line`).replace("#include <lights_fragment_end>", SKY);
       atmosphere?.(shader, LIGHT);
     };
     const mesh = new THREE.Mesh(g, m); mesh.name = "Torn turf"; mesh.receiveShadow = true; mesh.userData.skipShadowCast = true; mesh.userData.skipProbe = true; mesh.renderOrder = 3; g.computeBoundingSphere(); mesh.frustumCulled = false; group.add(mesh); return made;
