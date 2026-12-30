@@ -65,8 +65,10 @@ const USE = `#include <aomap_fragment>
 /** Lets every material that is used only under `roots` see the sky through the opening of `car`. Returns those materials. */
 export function lightThroughOpening(car, roots) {
   const inverse = new THREE.Matrix4(), mats = new Set(), others = new Set(), inside = new Set();
-  // Read when a material is sent to the card, after the car has been moved for this picture
-  const seat = { get value() { return inverse.copy(car.matrixWorld).invert(); } };
+  // Follows the car whenever it is placed for a picture. A plain value, no getter: one uniform of another kind takes the
+  // fast path from the upload of all materials (measured: 1 ms more script a picture)
+  const seat = { value: inverse }, place = car.updateMatrixWorld;
+  car.updateMatrixWorld = function (force) { place.call(this, force); inverse.copy(this.matrixWorld).invert(); };
   for (const root of roots) root?.traverse((o) => { if (!/ (leds|lights|oled)$/.test(o.name)) inside.add(o); }); // lamps and the display shine themselves
   const of = (o) => (o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []);
   car.traverse((o) => { for (const m of of(o)) (inside.has(o) ? mats : others).add(m); });
@@ -74,8 +76,9 @@ export function lightThroughOpening(car, roots) {
   for (const m of mats) {
     if (!(m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) || m.transparent || m.userData.seatLight) { mats.delete(m); continue; }
     m.userData.seatLight = true;
-    const before = m.onBeforeCompile, key = m.customProgramCacheKey.bind(m);
-    m.customProgramCacheKey = () => key() + "|seat2";
+    // three.js tells programs apart by the text of the hook: here that is the text of the hook before this one
+    const before = m.onBeforeCompile, own = m.customProgramCacheKey, plain = own === THREE.Material.prototype.customProgramCacheKey;
+    m.customProgramCacheKey = () => (plain ? before.toString() : own.call(m)) + "|seat2";
     m.onBeforeCompile = function (shader, renderer) {
       before?.call(this, shader, renderer);
       if (!shader.fragmentShader.includes("#include <aomap_fragment>")) return;

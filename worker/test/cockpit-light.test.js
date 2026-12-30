@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { Vector3 } from "../public/vendor/three.module.js";
-import { OPENING } from "../public/js/cockpit-light.js";
+import { Group, Mesh, BufferGeometry, MeshStandardMaterial, Vector3 } from "../public/vendor/three.module.js";
+import { OPENING, lightThroughOpening } from "../public/js/cockpit-light.js";
 import { buildCar } from "../public/js/car.js";
 import { rimHeight } from "../public/js/cockpit-interior.js";
 
@@ -34,5 +34,15 @@ describe("sky light in the cockpit", () => {
     expect(glove.castShadow).toBe(true);
     car.userData.setCockpitView(false);
     expect(glove.castShadow).toBe(false);
+  });
+
+  it("keeps materials with different hooks of their own in different programs", () => {
+    const group = new Group(), a = new MeshStandardMaterial(), b = new MeshStandardMaterial(), c = new MeshStandardMaterial();
+    a.onBeforeCompile = (s) => { s.first = true; }; b.onBeforeCompile = (s) => { s.second = true; };
+    c.customProgramCacheKey = () => "own";
+    for (const m of [a, b, c]) group.add(new Mesh(new BufferGeometry(), m));
+    expect(lightThroughOpening(group, [group]).size).toBe(3);
+    expect(new Set([a, b, c].map((m) => m.customProgramCacheKey())).size).toBe(3);
+    expect(c.customProgramCacheKey()).toMatch(/^own/);
   });
 });
