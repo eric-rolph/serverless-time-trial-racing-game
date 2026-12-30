@@ -19,6 +19,18 @@ const angles = {
   nose: [[-.85, 1.26, 3.86], [0, .05, 1.68], 32],
   deck: [[2.6, 1.3, -.55], [0, .26, -.23], 36],
   plan: [[.01, 6, .1], [0, 0, .1], 27, true],
+  // Close views of the parts that carry the detail: wing, halo, wheel, floor edge and diffuser.
+  fwing: [[1.30, .22, 3.62], [.22, -.03, 2.22], 24],
+  fwingtop: [[-.95, 1.25, 3.25], [-.30, -.02, 2.18], 26],
+  endplate: [[2.30, .16, 2.75], [.62, -.02, 2.14], 18],
+  halo: [[1.45, 1.12, 1.95], [0, .56, .16], 26],
+  haloside: [[2.7, .72, .25], [0, .56, .14], 20],
+  wheel: [[2.5, .18, 2.35], [.84, .0, 1.30], 20],
+  floor: [[2.5, .22, 1.05], [.60, -.04, .30], 28],
+  diffuser: [[.75, .20, -3.95], [.05, .0, -1.75], 22],
+  // From low beside the track, as a camera there sees the car, and the engine cover from behind the rear wheel.
+  trackside: [[-6, .6, 2.5], [0, .2, .2], 22],
+  cover: [[3.4, 1.0, -2.2], [0, .40, -.85], 22],
 };
 // Hold the camera relative to the hinge so the same 1 mm rows are sampled
 // throughout articulation. Swap only the title field, keeping the real mesh,
@@ -212,6 +224,7 @@ await checkWebGL(["gp"], async page => {
       await save(id + stroke, await page.evaluate(([v, s]) => window.portrait(v, s), [view, stroke]));
     }
   }
+  if (args.includes("--stills")) return; // the pictures alone, for work on the shapes
   await page.evaluate(() => {
     const game = window.__sttr;
     game.setPostFx(true);
