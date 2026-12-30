@@ -2,9 +2,11 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side|road|wetroad] [--track track.bin] [--size 1600x900] [--picture low|medium|high]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side|road|wetroad|weather] [--track track.bin] [--size 1600x900] [--picture low|medium|high]
 // --lights overcast,midday --cameras tv,chase,cockpit --moments .12,.33 take a part of the lap or other lights; --moving draws
 // with the shutter of a running picture (60 a second), so that a panning lens leaves its streaks.
+// --only weather photographs named situations of light and weather (weather-state.js): --weather all, or names such as
+// high-noon,cloudburst; --surface dry|wet takes only those of one road. Pictures are named landscape-situation-camera-moment.
 // --shots high,kerb takes a part of the road pictures. --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -104,6 +106,37 @@ async function lap(surface) {
           for (let k = 0; moving && k < 6; k++) tick(16.7);
         }, [at, moving]);
         await save(page, `${surface}-${light ?? "rain"}-${camera}-${Math.round(at * 100)}`);
+      }
+    }
+  }
+  await page.close();
+}
+
+// One situation after the other on the same lap, from the same places: only light and weather differ between the pictures.
+// A situation belongs to a dry or to a wet road, and not every landscape knows every one: the game says which.
+async function weather(surface) {
+  const page = await open(surface);
+  await page.evaluate(() => document.getElementById("watchGuide").click());
+  await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
+  await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); hold(); });
+  const { place, keys } = await page.evaluate(() => __sttr.weather()), asked = option("--weather") ?? "all";
+  for (const key of asked === "all" ? keys : asked.split(",").filter(k => keys.includes(k))) {
+    assert.ok(await page.evaluate(key => __sttr.setWeather(key), key), key + " cannot be shown");
+    for (const camera of list("--cameras", ["tv", "cockpit"])) {
+      await page.evaluate(mode => __sttr.setCamera(mode), camera);
+      for (const at of list("--moments", [.33]).map(Number)) {
+        await page.evaluate(async at => {
+          const seek = document.getElementById("replaySeek"), tape = __sttr.replayTape;
+          seek.value = Math.max(0, at - .03) * Number(seek.max);
+          seek.dispatchEvent(new Event("input"));
+          tape.playing = true;
+          for (let k = 0; k < 90 && Number(seek.value) / Number(seek.max) < at; k++) {
+            tick();
+            if (k % 15 === 0) await breathe();
+          }
+          tape.playing = false;
+        }, at);
+        await save(page, `${place}-${key}-${camera}-${Math.round(at * 100)}`);
       }
     }
   }
@@ -349,6 +382,7 @@ async function side() {
 
 try {
   if (only === "side") await side();
+  if (only === "weather") for (const surface of option("--surface") ? [option("--surface")] : ["dry", "wet"]) await weather(surface);
   if (!only || only === "dry") await lap("dry");
   if (!only || only === "wet") await lap("wet");
   if (!only || only === "drypack") await pack("dry");

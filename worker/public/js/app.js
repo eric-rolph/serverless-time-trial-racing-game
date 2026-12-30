@@ -96,7 +96,8 @@ import { careerRaceResult, raceResultRows } from "./career.js";
 import { SAFETY_CAR_LAPS } from "./safety-car.js";
 import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
-import { moodFor } from "./track-moods.js";
+import { moodFor, sunAheadShare } from "./track-moods.js";
+import { circuitNorth, dayWeather, lookOf, planWeather, situation, situationsFor, weatherAt } from "./weather-state.js";
 import { graphicsControls } from "./graphics.js";
 import { firstLevel, handheld } from "./graphics-levels.js";
 import { cardOf, keepWay, pictureArrives, plainer, MOST_TEXTURES, refused, texturesOf, wayFor } from "./picture-check.js";
@@ -649,6 +650,32 @@ syncCamPips();
 orbitDrag($("grid"),orbit,()=>!started && !gridBlocked());
 lighting.setMood(moodFor(trackHash, track)); // every circuit has its own light, until the player chooses another
 lighting.override = "today";
+// Light and weather are looks: the road is as dry or as wet as the session was started. "day" is what the circuit
+// brings; otherwise a situation of weather-state.js, or one of the plain lights of lighting.js.
+const weatherNorth = circuitNorth(trackHashHex, az => sunAheadShare(track, az));
+let lightChoice = "day", weatherPlan = null;
+function showWeather(key) {
+  const plan = planWeather(key, gisSite, trackHashHex);
+  if (!plan || plan.wet !== wet) return false;
+  weatherPlan = plan;
+  lighting.setWeather(lookOf(weatherAt(plan, 0), { wet, north: weatherNorth }), plan.name);
+  lighting.override = "weather";
+  return true;
+}
+function setLight(choice) {
+  if (situation(choice) && showWeather(choice)) lightChoice = choice;
+  else if (!wet && choice !== "wet" && choice !== "today" && Object.hasOwn(lightNames, choice)) {
+    lighting.override = choice === "auto" ? null : choice;
+    lightChoice = choice;
+  } else {
+    lightChoice = "day";
+    if (wet) showWeather(dayWeather(trackHashHex, gisSite, true).key);
+    else lighting.override = "today";
+  }
+}
+const lightChoices = () => ["day", ...situationsFor(gisSite, wet).map(s => s.key), ...(wet ? [] : ["auto"])];
+const lightLabel = () => lighting.override === "weather" ? weatherPlan.name : lighting.override === "today" ? lighting.mood.name : lightNames[lighting.override ?? "auto"];
+const LIGHT_KEPT = () => wet ? "sttr-rain-look" : "sttr-condition";
 // Distance thresholds only. Changing the mirror layout reallocates its target.
 function setPeopleDetail(level) {
   crowdLife?.setDetail(level);
@@ -841,7 +868,10 @@ const ranked = !practice && !pastCircuit; // eligibility, independent of a drive
 const rotation = new RotationWatch({ track: trackHashHex, sim: Sim.build, event: ranked ? eventKey : null });
 let rankSelected = false, rankThisRun = false, resumedOutbox = false;
 function selectRanked(on) {
+  const was = rankSelected;
   rankSelected = on && ranked && !rotation.changed;
+  // A ranked lap is driven in the light the day brings, the same for everybody
+  if (was !== rankSelected) setLight(rankSelected ? "day" : storageGet(LIGHT_KEPT()));
   $("btnRanked").setAttribute("aria-checked", String(rankSelected));
   $("rankTag").textContent = rankSelected ? "On" : "Off";
 }
@@ -4095,6 +4125,7 @@ function drawFinishFilm(now, dtMs) {
   if (!audio.muted && t.rpm) {
     _rrAudioRpm = t.rpm;
     _rrAudioGear = t.gear;
+    _rrAudioExtras.rain = lighting.rain;
     _rrAudioExtras.pitLimiter = t.pitLimiter ? .8 : 0;
     _rrAudioExtras.pitAsphalt = !!t.pitLimiter;
     _rrAudioExtras.drs = 0;
@@ -5126,7 +5157,9 @@ const running = () => !hold && !loadingGhost;
 const speedUnit = document.querySelector(".unit"), myDashEl = $("myDash");
 let syncArmedBoardRow = null;
 function syncOptions() {
-  $("envTag").textContent = lighting.override === "today" ? lighting.mood.name : lightNames[lighting.override ?? "auto"];
+  $("envTag").textContent = lightLabel();
+  if ($("lightPick").value !== lightChoice) $("lightPick").value = lightChoices().includes(lightChoice) ? lightChoice : "";
+  $("lightPick").disabled = rankSelected;
   $("camTag").textContent = CAMERA_LABELS[cameraMode] ?? (cameraMode[0].toUpperCase() + cameraMode.slice(1));
   document.body.dataset.cam = cameraMode;
   $("gearTag").textContent = input.gearAuto ? "Auto" : "Manual";
@@ -5364,14 +5397,22 @@ function cycleCamera() {
   const seat = carGivenUp && !viewer && !raceReplayViewer ? _seatBeforeWreck ?? cameraMode : cameraMode;
   selectCamera(CAMERA_SEATS[(CAMERA_SEATS.indexOf(seat) + 1) % CAMERA_SEATS.length]);
 }
-function cycleLight() {
-  if (wet) return setStatus("In rain the light stays as it is. Choose Dry on the grid to change it");
-  lighting.cycle();
-  if (lighting.override === "wet") lighting.cycle();
-  storageSet("sttr-condition", lighting.override ?? "auto");
+function chooseLight(choice) {
+  if ((rankSelected || rankThisRun) && !viewer && !raceReplayViewer) return setStatus("A ranked lap is driven in the light of the day");
+  setLight(choice);
+  storageSet(LIGHT_KEPT(), lightChoice);
+  lighting.update(performance.now() * 0.001, camera);
   syncOptions();
-  if (started) setStatus("Lighting · " + $("envTag").textContent);
+  if (started) setStatus("Light · " + $("envTag").textContent);
 }
+function cycleLight() {
+  const list = lightChoices();
+  chooseLight(list[(list.indexOf(lightChoice) + 1) % list.length]);
+}
+for (const key of lightChoices()) {
+  $("lightPick").append(new Option(key === "day" ? "As the day brings it" : key === "auto" ? lightNames.auto : situation(key).name, key));
+}
+$("lightPick").onchange = () => chooseLight($("lightPick").value);
 const toggleSound = setupSound(audio, () => cameraMode, syncOptions, {
   score, wet,
   radioMode: { true: "full", false: "off" }[storageGet("sttr-engineer-enabled")] ?? "full",
@@ -6213,9 +6254,7 @@ $("resetSeatErgo")?.addEventListener("click", () => setSeatErgo({ seatY: 0, seat
 const seat = storageGet("sttr-seat");
 if (CAMERA_SEATS.includes(seat)) cameraMode = seat;
 document.body.dataset.cam = cameraMode;
-const light = storageGet("sttr-condition");
-if (wet) lighting.override = "wet";
-else if (light !== "wet" && Object.hasOwn(lightNames, light)) lighting.override = light === "auto" ? null : light;
+setLight(storageGet(LIGHT_KEPT()));
 function changeWeather(rain, page) {
   location.assign(weatherLink(location.href, page, rain));
 }
@@ -6232,8 +6271,7 @@ if (sim.e.sim_set_wetness) {
     if (surface.getAttribute("aria-disabled") === "true") return setStatus(surface.title);
     changeWeather(!wet, raceSettings.sessionMode === "ai_race" ? "race" : "trial");
   };
-  $("btnLight").disabled = wet;
-  $("btnLight").title = wet ? "Choose dry weather to change the light" : "Cycle lighting (L)";
+  $("btnLight").title = wet ? "Rain and light (L)" : "Light and weather (L)";
   $("conditionNote").textContent = wet ? "Wet surface" : "";
 }
 const guide = describeTrack(track, trackHash, practice);
@@ -10214,6 +10252,8 @@ function drawRaceReplayFrame(now, dtMs) {
   _rrFx.dtSec = _rrFx.frozen ? dtSec : dtSec * rv.rate;
   _rrFx.worldDtSec = rv.playing ? dtSec * rv.rate : 0;
   _rrFx.wetness = lighting.wetness;
+  _rrFx.rain = lighting.rain;
+  _rrFx.rainWind = lighting.wind;
   _rrFx.onPit = (p.flags & 1) !== 0;
   _rrFx.partFlags = motion?.partFlags ?? 0;
   _rrFx.gear = p.gear;
@@ -10477,6 +10517,7 @@ function drawRaceReplayFrame(now, dtMs) {
         _rrAudioWheels[w].slipRatio = w < 2 ? focusLock : 0;
       }
     }
+    _rrAudioExtras.rain = lighting.rain;
     _rrAudioExtras.pitLimiter = focusInPit ? 0.8 : 0;
     _rrAudioExtras.pitAsphalt = focusInPit;
     _rrAudioExtras.drs = focusMotion?.wingPosition ?? ((focusSlot.drs > 0.5) ? 1 : 0);
@@ -11967,6 +12008,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _effectsParams.offTrack = visualOffTrack;
   _effectsParams.onPit = drivingPit.onPitAsphalt;
   _effectsParams.wetness = lighting.wetness;
+  _effectsParams.rain = lighting.rain;
+  _effectsParams.rainWind = lighting.wind;
   _effectsParams.sim = sim;
   _effectsParams.tireLoads = _feelParams.tireLoads;
   _effectsParams.partFlags = _feelParams.partFlags;
@@ -12405,6 +12448,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   audio.setStill(!started || (!!viewer && !sim.playing));
   if (!audio.still) {
     const preLimThr = viewer ? lastThrottle : lastPreLimThrottle;
+    _audioExtras.rain = lighting.rain;
     _audioExtras.latOffset = trackLatOffNow;
     _audioExtras.trackHalfWidth = trackHalfWNow;
     _audioExtras.pitAsphalt = !viewer && !drill && drivingPit.onPitAsphalt;
@@ -14295,6 +14339,13 @@ const sttrHandle = {
     worldColliderCount: ambience.userData.worldColliders?.length ?? 0,
     trackPropCount: track.props?.length ?? 0,
   }),
+  /** The situations of weather-state.js that this circuit and this road know, and showing one of them by name. */
+  weather: () => ({ place: gisSite, wet, keys: situationsFor(gisSite, wet).map(s => s.key), choice: lightChoice }),
+  setWeather: (key) => {
+    const shown = showWeather(key);
+    if (shown) { lightChoice = key; sttrHandle.setLighting("weather"); }
+    return shown;
+  },
   setLighting: (mode) => {
     lighting.override = mode;
     lighting.update(performance.now() * 0.001, camera);
