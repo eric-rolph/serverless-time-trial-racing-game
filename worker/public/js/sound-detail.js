@@ -1,3 +1,5 @@
+import {Field} from "./sound-field.js";
+
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
 const beds = {
@@ -140,9 +142,10 @@ class Grain {
 export class Detail {
   constructor(audio) {
     this.a = audio;
-    this.controls = new Cockpit(audio);
+    this.field = new Field(audio);
+    this.controls = new Cockpit(audio, this.field);
     this.motion = new Motion(audio);
-    this.sky = new Sky(audio);
+    this.sky = new Sky(audio, this.field);
     this.sky.reset(audio.ctx?.currentTime ?? 0);
     this.wheels = Array.from({length:4}, (_, c) => ({
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
@@ -161,6 +164,8 @@ export class Detail {
     this.sky.reset(t);
     this.controls.clear();
     this.motion.clear(t);
+    this.field.clear(t);
+    this.depth = .69;
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
@@ -254,6 +259,7 @@ export class Detail {
     if (light !== this.light) {
       if (light) {
         this.motion.clear(t);
+        this.field.clear(t);
         for (const w of this.wheels) {
           w.tyre?.release(t);
           w.tyre = null;
@@ -263,10 +269,18 @@ export class Detail {
     }
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
-    if (!light) this.motion.warm();
+    if (!light) {
+      this.motion.warm();
+      this.field.warm("contact");
+    }
+    this.depth = light ? .69 : this.field.buffers.contact ? 1.325 : this.motion.buffer ? .84 : .69;
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
+    if (!light) {
+      this.field.motor(t,load,rate,cockpit,tv,balance);
+      this.field.crowd(t,this.sky,cockpit,tv);
+    }
     const rpmRate = (.61 + .75*motor) * rate;
     this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.72 : .97),
       rpmRate,0,a.channels.exhaust);
@@ -307,6 +321,7 @@ export class Detail {
       const patch = tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      if (!light) this.field.contact(c,x,t,rate,mix,scuff);
       this.motion.layer(c,2,t,scuff * x.spin * .88,(.59+.43*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
       this.motion.layer(c+4,3,t,scuff * Math.max(x.lock,.57*unit(x.slip-1)) * .46,
         (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
@@ -337,6 +352,7 @@ export class Detail {
       }
       w.tyre?.play(patch, t, (1-.5*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
+    if (!light) this.field.finish(t);
   }
 }
 
@@ -383,7 +399,8 @@ export function weather(state = {}, out = {}) {
 }
 
 class Sky {
-  constructor(a) {
+  constructor(a,field) {
+    this.field = field;
     this.a = a;
     this.state = {};
     this.layers = [];
@@ -413,6 +430,7 @@ class Sky {
     const pace = unit(v/65), wash = (input.spray ?? input.draftLevel) || 0;
     this.rain = s.rain >= (this.rain || 0) ? s.rain : s.rain + (this.rain - s.rain) * Math.exp(-dt*rate/.53);
     const rain = this.rain < .001 ? 0 : this.rain, spray = s.water * pace * unit(wash);
+    if (!(a.quality >= 2)) this.field.rain(t,s,pace,rate,mix);
     const roof = unit(input.stands ?? this.stands), wind = s.wind;
     const gust = 1 + .19*Math.sin(this.time*1.73) + .12*Math.cos(this.time*4.2);
     this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain), -.34, t);
@@ -440,6 +458,7 @@ class Sky {
       const event = this.pending[i];
       if (this.time < event.at) continue;
       this.pending.splice(i,1);
+      if (this.field.hit("roll",t,mix*event.gain*1.6,rate,s.pan*.36,a.channels.road)) continue;
       for (const [freq,delay,strength] of [[182,0,1],[83,.14,1.2],[117,.49,.75],[70,.83,.6]]) {
         a.burst(freq, mix * event.gain * strength, 1.85, .8, delay / rate, a.channels.road);
       }
@@ -514,7 +533,8 @@ const cuts = {button:[1536,3264],thumb:[6336,2064],rotary:[9936,4080],paddle:[15
   raise:[59861,5077],radio:[66474,4608],drink:[72618,24480]};
 export const controls = Object.keys(cuts);
 export class Cockpit {
-  constructor(audio) {
+  constructor(audio,field) {
+    this.field = field;
     this.a = audio;
     this.last = new Map();
     this.active = new Set();
@@ -572,6 +592,8 @@ export class Cockpit {
     const trim = (a._radioDuckActive ? .38 : 1) *
       (kind === "glove" ? .063 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
     const dest = a.channels.gears;
+    if ((kind === "visor" || kind === "rotary") &&
+      this.field?.hit(kind,t,trim*(kind==="visor" ? 2.5 : 1.65),1,.44*side,dest)) return true;
     if (!this.buffer) {
       const f = [2130,3370,1330,840,530,735,1170,580,810,2790,380][controls.indexOf(kind)];
       a.burst(f,trim,kind === "drink" ? .37 : kind === "glove" ? .11 : .027,1.9,0,dest);

@@ -27,22 +27,34 @@ export const MIX = Object.freeze({master: 0.8, exhaust: 0.9, intake: 0.84, gears
 const LEVEL = Object.freeze({
   own: 0.62,     // exhaust, intake and turbo at the source (-4 dB)
   sum: 0.44,     // cars and crowd into the sum (-7 dB), which leaves 12 dB of room above full throttle
-  impact: 0.95,  // a crash is the loudest thing in the game
+  impact: 0.62,  // a crash is the loudest thing in the game
   rivals: 1.05,
   voice: 0.72,   // radio, start lights and warnings
 });
 const WHEEL_M = 0.33; // radius of a tyre
 /** A trackside microphone hears a car at this distance at full level. */
 const TV_NEAR_M = 12;
-const SURF = ["surfFL", "surfFR", "surfRL", "surfRR"];
-const KERB = ["kerbFL", "kerbFR", "kerbRL", "kerbRR"];
-const RIB = ["ribHzFL", "ribHzFR", "ribHzRL", "ribHzRR"];
-const RIB_START = ["ribStartFL", "ribStartFR", "ribStartRL", "ribStartRR"];
+const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
+const SURF = corners("surf"), KERB = corners("kerb");
+const RIB = corners("ribHz"), RIB_START = corners("ribStart");
 const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 7 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
 const SCENES = Object.freeze({
   menu: [0, 2.6], pause: [0, 2.2], results: [1, 1.8], grid: [1, 0], drive: [1, 0], replay: [1, 0],
 });
+// Peak, reaction, peak applause, applause, decay, horn.
+const CHEERS = {
+  record:      [1.42,1.32,1.18,1.12,.34,.95],
+  beat_ghost:  [1.35,1.18,1.12,1.04,.39,.8],
+  overtake_p1: [1.32,1.15,1.10,1.02,.42,.72],
+  overtake:    [1.02,.78,.92,.72,.56,0],
+  pb:          [1.15,.92,1,.86,.44,0],
+  start:       [1.30,1.12,1.08,.94,.44,.65],
+  sector:      [.85,.58,.70,.44,.95,0],
+  lead:        [1.40,1.24,1.12,1.04,.38,.85],
+  finish:      [1.42,1.02,1.18,.95,.48,.95],
+  other:       [.75,.46,.75,.54,.62,0],
+};
 const MENU_EAR = { set: false, x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0 };
 const MENU_CAR = { id: "menu", dist: 200, rpm: 5000, throttle: 1, gear: 4, speed: 60, pan: 0, doppler: 1 };
 const MENU_CARS = [MENU_CAR];
@@ -59,22 +71,17 @@ export const CRASH_MATERIAL = Object.freeze({
   FOAM: 5,
   PLASTIC: 6,
 });
-const IMPACT_PROFILES = Object.freeze([
-  // 0: RUBBER (tire stack) — deep weighted rubber carcass thud + pneumatic slap + rebound, zero metallic ring
-  Object.freeze({ bodyStart: 108, bodyEnd: 54, bodyDur: 0.065, bodyGain: 0.28, bodyType: "triangle", crunch: 0.42, maxDur: 0.48 }),
-  // 1: STEEL (Armco / pole / gantry) — heavy chassis crush + inharmonic Armco crumple/clang + decelerating rail shudders
-  Object.freeze({ bodyStart: 124, bodyEnd: 62, bodyDur: 0.062, bodyGain: 0.30, bodyType: "triangle", crunch: 0.96, maxDur: 0.78 }),
-  // 2: CONCRETE (wall / building) — massive dead dry masonry slam + shock crack + discrete falling rubble chunks
-  Object.freeze({ bodyStart: 132, bodyEnd: 58, bodyDur: 0.065, bodyGain: 0.32, bodyType: "triangle", crunch: 1.0, maxDur: 0.72 }),
-  // 3: WOOD (tree trunk) — hollow woody trunk thud + explosive hardwood timber-splinter cracks + light flutter canopy & twigs
-  Object.freeze({ bodyStart: 142, bodyEnd: 88, bodyDur: 0.058, bodyGain: 0.26, bodyType: "triangle", crunch: 0.82, maxDur: 0.62 }),
-  // 4: ROCK (Moab canyon boulder) — heavy chassis crush + brittle granite fracture + stone-chip scatter
-  Object.freeze({ bodyStart: 136, bodyEnd: 64, bodyDur: 0.062, bodyGain: 0.30, bodyType: "triangle", crunch: 0.96, maxDur: 0.52 }),
-  // 5: FOAM (brake board) — ultra-brief <= 68 ms dry polystyrene pop-crunch, zero sub-bass
-  Object.freeze({ bodyStart: 185, bodyEnd: 135, bodyDur: 0.042, bodyGain: 0.22, bodyType: "triangle", crunch: 0.0, maxDur: 0.068 }),
-  // 6: PLASTIC (apex bollard) — short < 55 ms dead hollow polyurethane knock, zero boing
-  Object.freeze({ bodyStart: 192, bodyEnd: 148, bodyDur: 0.044, bodyGain: 0.26, bodyType: "triangle", crunch: 0.0, maxDur: 0.054 }),
-]);
+// Rubber, steel, concrete, wood, rock, foam, plastic (CRASH_MATERIAL).
+// Pitch sweep (Hz), body length (s), gain, crunch share, slot length (s).
+const IMPACT_PROFILES = [
+  [108, 54, .065, .28, .42, .48],
+  [124, 62, .062, .30, .96, .78],
+  [132, 58, .065, .32, 1, .72],
+  [142, 88, .058, .26, .82, .62],
+  [136, 64, .062, .30, .96, .52],
+  [185,135, .042, .22, 0, .068],
+  [192,148, .044, .26, 0, .054],
+];
 // Tightly damped inharmonic Armco plate modes (75–165 ms; driven through asymmetric metalClip + FM)
 const STEEL_MODES = Object.freeze([
   Object.freeze([312, 0.156, 0.28]),
@@ -216,6 +223,27 @@ function fallbackEngine(ctx, pipe, intake) {
   });
 }
 
+function stereoLoop(ctx, rawL, rawR, length, overlap) {
+  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
+  const outL = buf.getChannelData(0);
+  const outR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
+  for (let i = 0; i < length; i++) {
+    if (i < overlap) {
+      const a = (i / overlap) * Math.PI * 0.5;
+      const gIn = Math.sin(a), gOut = Math.cos(a);
+      outL[i] = rawL[i + length] * gOut + rawL[i] * gIn;
+      if (outR) outR[i] = rawR[i + length] * gOut + rawR[i] * gIn;
+    } else {
+      outL[i] = rawL[i];
+      if (outR) outR[i] = rawR[i];
+    }
+  }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  return src;
+}
+
 // On origins without AudioWorklet, pre-render a seamless stereo carbon-ceramic
 // braking bed from BrakeSynth so fallback origins keep realistic rotor & pad timbre.
 function fallbackBrakes(ctx, destination) {
@@ -235,23 +263,7 @@ function fallbackBrakes(ctx, destination) {
   };
   synth.render(warmL, warmR, params);
   synth.render(rawL, rawR, params);
-  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
-  const outL = buf.getChannelData(0);
-  const outR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
-  for (let i = 0; i < length; i++) {
-    if (i < overlap) {
-      const a = (i / overlap) * Math.PI * 0.5;
-      const gIn = Math.sin(a), gOut = Math.cos(a);
-      outL[i] = rawL[i + length] * gOut + rawL[i] * gIn;
-      if (outR) outR[i] = rawR[i + length] * gOut + rawR[i] * gIn;
-    } else {
-      outL[i] = rawL[i];
-      if (outR) outR[i] = rawR[i];
-    }
-  }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.loop = true;
+  const src = stereoLoop(ctx, rawL, rawR, length, overlap);
   src.playbackRate.value = 1;
   const bp = filter(ctx, "lowpass", 6500, 0.707);
   const level = gain(ctx, 0);
@@ -273,23 +285,7 @@ function fallbackCrowd(ctx, destination) {
   const p = { excite: [0.75], burst: [0.45], applause: [0.85], horn: [0], proximity: [0.9], pan: [0], cockpit: [0], doppler: [1] };
   synth.render(warmL, warmR, p);
   synth.render(rawL, rawR, p);
-  const buf = ctx.createBuffer(2, length, ctx.sampleRate);
-  const outL = buf.getChannelData(0);
-  const outR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : null;
-  for (let i = 0; i < length; i++) {
-    if (i < overlap) {
-      const a = (i / overlap) * Math.PI * 0.5;
-      const gIn = Math.sin(a), gOut = Math.cos(a);
-      outL[i] = rawL[i + length] * gOut + rawL[i] * gIn;
-      if (outR) outR[i] = rawR[i + length] * gOut + rawR[i] * gIn;
-    } else {
-      outL[i] = rawL[i];
-      if (outR) outR[i] = rawR[i];
-    }
-  }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.loop = true;
+  const src = stereoLoop(ctx, rawL, rawR, length, overlap);
   const lp = filter(ctx, "lowpass", 4800, 0.72);
   const pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
   const level = gain(ctx, 0);
@@ -1134,29 +1130,25 @@ export class EngineAudio {
       const driven = x * 4.4 + 0.56 * x * x - 0.42 * x * x * x;
       return clamp(Math.tanh(driven) - 0.18 * Math.sin(x * Math.PI * 1.75) * Math.abs(x), -1, 1);
     });
-    const makeMetalShaper = (dest) => {
+    // Keep the centre and two side paths independent. A clipping
+    // transient on one wheel must not modulate the opposite side.
+    const clip = (curve, hz, level, side = 0) => {
+      if (side && !ctx.createStereoPanner) return null;
       const shaper = ctx.createWaveShaper();
-      shaper.curve = metalCurve;
+      shaper.curve = curve;
       shaper.oversample = "2x";
-      const dcBlock = filter(ctx, "highpass", 45, 0.707);
-      const trim = gain(ctx, 0.76);
-      shaper.connect(dcBlock).connect(trim).connect(dest);
+      const trim = gain(ctx, level);
+      shaper.connect(filter(ctx, "highpass", hz, .707)).connect(trim);
+      if (side) {
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = side;
+        trim.connect(pan).connect(this.impactBus);
+      } else trim.connect(this.impactBus);
       return shaper;
     };
-    this.metalClip = makeMetalShaper(this.impactBus);
-    if (ctx.createStereoPanner) {
-      const mpL = ctx.createStereoPanner();
-      mpL.pan.value = -0.85;
-      mpL.connect(this.impactBus);
-      const mpR = ctx.createStereoPanner();
-      mpR.pan.value = 0.85;
-      mpR.connect(this.impactBus);
-      this.metalClipL = makeMetalShaper(mpL);
-      this.metalClipR = makeMetalShaper(mpR);
-    } else {
-      this.metalClipL = null;
-      this.metalClipR = null;
-    }
+    this.metalClip = clip(metalCurve, 45, .76);
+    this.metalClipL = clip(metalCurve, 45, .76, -.85);
+    this.metalClipR = clip(metalCurve, 45, .76, .85);
 
     yield;
     // Pre-allocated heavy warm low-end chassis-crush saturator (38–150 Hz deceleration slam, zero per-impact allocs)
@@ -1164,29 +1156,9 @@ export class EngineAudio {
       const x = i / 512 - 1;
       return clamp(Math.tanh(x * 2.5 + 0.24 * x * x), -1, 1);
     });
-    const makeCrushShaper = (dest) => {
-      const shaper = ctx.createWaveShaper();
-      shaper.curve = crushCurve;
-      shaper.oversample = "2x";
-      const dcBlock = filter(ctx, "highpass", 26, 0.707);
-      const trim = gain(ctx, 0.88);
-      shaper.connect(dcBlock).connect(trim).connect(dest);
-      return shaper;
-    };
-    this.chassisClip = makeCrushShaper(this.impactBus);
-    if (ctx.createStereoPanner) {
-      const cpL = ctx.createStereoPanner();
-      cpL.pan.value = -0.68;
-      cpL.connect(this.impactBus);
-      const cpR = ctx.createStereoPanner();
-      cpR.pan.value = 0.68;
-      cpR.connect(this.impactBus);
-      this.chassisClipL = makeCrushShaper(cpL);
-      this.chassisClipR = makeCrushShaper(cpR);
-    } else {
-      this.chassisClipL = null;
-      this.chassisClipR = null;
-    }
+    this.chassisClip = clip(crushCurve, 26, .88);
+    this.chassisClipL = clip(crushCurve, 26, .88, -.68);
+    this.chassisClipR = clip(crushCurve, 26, .88, .68);
 
     yield;
     this.engineDuck = gain(ctx, 1);
@@ -1282,7 +1254,7 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, .51);
+    this.crashOwn = gain(ctx, .31);
     const crashCabin = filter(ctx, "highshelf", 1650, .7);
     crashCabin.gain.value = -3.5;
     this.crashOwn.connect(crashCabin).connect(this.impactBus);
@@ -2712,64 +2684,15 @@ export class EngineAudio {
       this._crowdChantHold = Math.max(this._crowdChantHold, 6.0);
       return;
     }
-    let burst = 0.55 * k;
-    let applause = 0.50 * k;
-    let decay = 0.55;
-    let horn = 0;
-    if (kind === "record") {
-      burst = Math.min(1.42, 1.32 * k);
-      applause = Math.min(1.18, 1.12 * k);
-      decay = 0.34;
-      horn = 0.95;
-    } else if (kind === "beat_ghost") {
-      burst = Math.min(1.35, 1.18 * k);
-      applause = Math.min(1.12, 1.04 * k);
-      decay = 0.39;
-      horn = 0.80;
-    } else if (kind === "overtake_p1") {
-      burst = Math.min(1.32, 1.15 * k);
-      applause = Math.min(1.10, 1.02 * k);
-      decay = 0.42;
-      horn = 0.72;
-    } else if (kind === "overtake") {
-      burst = Math.min(1.02, 0.78 * k);
-      applause = Math.min(0.92, 0.72 * k);
-      decay = 0.56;
-      horn = 0;
-    } else if (kind === "pb") {
-      burst = Math.min(1.15, 0.92 * k);
-      applause = Math.min(1.0, 0.86 * k);
-      decay = 0.44;
-      horn = 0;
-    } else if (kind === "start") {
-      burst = Math.min(1.30, 1.12 * k);
-      applause = Math.min(1.08, 0.94 * k);
-      decay = 0.44;
-      horn = 0.65;
-    } else if (kind === "sector") {
-      burst = Math.min(0.85, 0.58 * k);
-      applause = Math.min(0.70, 0.44 * k);
-      decay = 0.95;
-      horn = 0;
-    } else if (kind === "lead") {
-      burst = Math.min(1.40, 1.24 * k);
-      applause = Math.min(1.12, 1.04 * k);
-      decay = 0.38;
-      horn = 0.85;
-    } else if (kind === "finish" || kind === "victory") {
-      burst = Math.min(1.42, 1.02 * k);
-      applause = Math.min(1.18, 0.95 * k);
-      decay = k >= 1.0 ? 0.26 : 0.48;
-      horn = k >= 1.0 ? 0.95 : 0;
-      if (k >= 1.05) {
-        this._crowdChant = Math.max(this._crowdChant, Math.min(1.1, 0.7 * k));
-        this._crowdChantHold = Math.max(this._crowdChantHold, 5.0);
-      }
-    } else {
-      burst = Math.min(0.75, 0.46 * k);
-      applause = Math.min(0.75, 0.54 * k);
-      decay = 0.62;
-      horn = 0;
+    const finish = kind === "finish" || kind === "victory";
+    const [cap, size, clapCap, claps, fade, level] = finish ? CHEERS.finish :
+      Object.hasOwn(CHEERS, kind) ? CHEERS[kind] : CHEERS.other;
+    const burst = Math.min(cap, size * k), applause = Math.min(clapCap, claps * k);
+    const decay = finish && k >= 1 ? .26 : fade;
+    const horn = finish && k < 1 ? 0 : level;
+    if (finish && k >= 1.05) {
+      this._crowdChant = Math.max(this._crowdChant, Math.min(1.1, .7 * k));
+      this._crowdChantHold = Math.max(this._crowdChantHold, 5);
     }
     this._crowdBurst = Math.max(this._crowdBurst, burst);
     this._crowdBurstApplause = Math.max(this._crowdBurstApplause, applause);
@@ -4194,18 +4117,20 @@ export class EngineAudio {
     const mat = rawMat >= 0 && rawMat <= 6 ? rawMat : 2;
     // Per-material 35 ms debounce + max 6 concurrent transient crash bursts
     if (t < this._impactMatAfter[mat]) return;
-    this.events.object(crashStruct(tag, mat), tag, sev, pan, null, false, dry);
+    const struct = crashStruct(tag, mat);
+    this.events.object(struct, tag, sev, pan, null, false, dry);
+    this.detail?.field.impact(dry * sev, mat, pan);
     if (this.incident) {
       this._impactMatAfter[mat] = t + 0.035;
       this._ownHitAt = t;
       const fast = clamp(finite(speed, 15), 0, 130);
-      this.incident.hit(crashStruct(tag, mat), dry * sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
+      this.incident.hit(struct, dry * sev * (0.86 + 0.5 * clamp(fast / 50)), fast, clamp(finite(pan, 0), -0.85, 0.85),
         this._lastCam === "cockpit" || this._lastCam === "helmet");
-      if (mat <= 4 && sev > 0.48) this._duckEngine(1 - 0.42 * clamp((sev - 0.45) / 0.55, 0.25, 1), 0.16 + 0.22 * sev, t);
+      if (mat <= 4 && sev > 0.48) this._duckEngine(1 - .19 * sev, .10 + .09 * sev, t);
       return;
     }
-    const prof = IMPACT_PROFILES[mat];
-    const slot = this._claimSlot(this._impactSlots, t, prof.maxDur);
+    const [startHz, endHz, duration, strength, crunchW, maxDur] = IMPACT_PROFILES[mat];
+    const slot = this._claimSlot(this._impactSlots, t, maxDur);
     if (slot < 0) return;
     this._impactMatAfter[mat] = t + 0.035;
 
@@ -4214,20 +4139,20 @@ export class EngineAudio {
     const speedScale = 0.74 + 0.40 * spdNorm;
     const energy = Math.pow(sev, 0.76);
     const amp = dry * energy * speedScale;
-    const bus = this._makeEventBus(pan, this.impactBus, this._impactSlots, slot, t + prof.maxDur, 0.85);
+    const bus = this._makeEventBus(pan, this.impactBus, this._impactSlots, slot, t + maxDur, 0.85);
     const salt = (this._noiseSalt = (this._noiseSalt + 1) & 1023);
     const detune = 0.97 + ((salt * 19) % 7) * 0.01; // ±3% organic pitch variation
 
     // Layer 1 — Massive Broadband Saturated Chassis Crush Core (trimmed brief triangle body + heavy 38–220 Hz crushSend + 1 ms decel crack)
     const bodyMax = mat === 3 ? 0.066 : mat === 5 ? 0.050 : mat === 6 ? 0.048 : 0.068;
-    const bodyDur = clamp(prof.bodyDur * (0.88 + 0.14 * sev), 0.032, bodyMax);
-    const bodyStart = prof.bodyStart * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
-    shapedOsc(ctx, bus, prof.bodyType, bodyStart, prof.bodyEnd, t, prof.bodyGain * amp, bodyDur, 0.0012);
+    const bodyDur = clamp(duration * (0.88 + 0.14 * sev), 0.032, bodyMax);
+    const bodyStart = startHz * (0.95 + 0.10 * clamp(spd / 60, 0, 1));
+    shapedOsc(ctx, bus, "triangle", bodyStart, endHz, t, strength * amp, bodyDur, 0.0012);
     // Momentary physical shock-wave duck on massive non-frangible hits so the crash slam dominates the soundstage!
     if (mat <= 4 && sev > 0.48 && this.engineDuck) {
       const duck = this.engineDuck.gain;
       hold(duck, t);
-      const dip = clamp(1 - 0.42 * clamp((sev - 0.45) / 0.55, 0.25, 1), 0.52, 0.90);
+      const dip = 1 - .19 * sev;
       rampLin(duck, dip, t + 0.004, 0, 1);
       rampLin(duck, 1, t + 0.125, 0, 1);
     }
@@ -4250,7 +4175,6 @@ export class EngineAudio {
     }
 
     // Layer 2 — Cascading Multi-Stage Carbon-Fiber & Bodywork Shatter Crunch (0.0–0.42 s, 5–7 overlapping bursts)
-    const crunchW = prof.crunch;
     if (crunchW > 0.01 && sev > 0.08) {
       const cAmp = crunchW * amp;
       // 7 staggered ragged composite-delamination & fiberglass/carbon shatter bursts (0, 14, 34, 65, 115, 195, 290 ms)
@@ -5570,7 +5494,7 @@ export class EngineAudio {
     const falling = clamp(finite(extras?.weather?.rain, finite(wetness)));
     // Water noise approaches the motor level at speed. Ease the sustained
     // bed down in the cabin, leaving the four contact warnings alone.
-    target(this.roadWeather.gain, 1 - (cockpit ? .57 : .28) * wet, t, .095);
+    target(this.roadWeather.gain, 1 - (cockpit ? .78 : .58) * wet, t, .16);
     if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
       const retry = this._roadRetry;
       this._roadRetry = null;
@@ -5772,7 +5696,7 @@ export class EngineAudio {
     const saturated = fade(Math.max(frontPeak,rearPeak), 1.05, 1.8);
     let warning = 0;
     for (let c=0;c<4;c++) warning = Math.max(warning, cornerBite[c], cornerPreLocks[c]);
-    target(this.tyreTrim.gain, 1.4 - (this.quality < 2 && this.detail?.motion?.buffer ? .84 : .69)*saturated*(1-fade(warning, .04, .24)), t, .046);
+    target(this.tyreTrim.gain, 1.4 - (this.detail?.depth ?? .69)*saturated*(1-fade(warning, .04, .24)), t, .046);
     if (this._radioDuckActive && this._open > 0 && this.tyreRadio)
       target(this.tyreRadio.gain, this._tyreRadioGain(), t, .04);
 
@@ -5941,7 +5865,7 @@ export class EngineAudio {
     const seat = cockpit ? SEAT_DB.cockpit : tcam ? SEAT_DB.tcam : bumper ? SEAT_DB.bumper : tv ? SEAT_DB.tv : 0; // every seat about equally loud
     // From the side of the track the tail pipe takes over from the intake; the sum of both must not grow, or the car
     // would be loudest when it has long gone past
-    target(this.engineSlow.gain, dB(giveWay + seat - 3 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);
+    target(this.engineSlow.gain, dB(giveWay + seat - 1.6 * tvRecede), t, tv ? 0.03 : giveWay < this._giveWay ? 0.10 : 0.35, 0.01);
     this._giveWay = giveWay;
     // The oscillator fallback and the worklet use the same 0.42 m pitch.
     // Combine static L/R compression asymmetry with dynamic L/R rumble asymmetry so inside-apex
