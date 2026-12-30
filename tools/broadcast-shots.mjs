@@ -50,7 +50,7 @@ async function open(surface) {
     performance.now = () => clock ?? now();
     window.requestAnimationFrame = f => clock === null ? raf(f) : 0;
     window.breathe = () => new Promise(raf);
-    window.hold = () => { clock ??= now() + 100; };
+    window.hold = () => { clock ??= 1e6; };
     window.tick = () => { clock += 33.3; __sttr.renderOnce(33.3); };
     localStorage.setItem("sttr-picture", "high");
     localStorage.setItem("sttr-resolution", "100");
@@ -111,12 +111,11 @@ async function pack(surface) {
   const page = await open(surface);
   await page.evaluate(async () => {
     const game = __sttr;
-    // The field draws its luck from one number: the same race every time
-    const random = Math.random;
-    let luck = 7;
+    // The field draws its luck from one number and starts at the same time: the same race in every run
+    const { aiRace } = game, { setupRace } = aiRace;
+    aiRace.setupRace = (grid, settings, ...rest) => setupRace.call(aiRace, grid, { ...settings, seed: 7 }, ...rest);
     hold();
-    Math.random = () => (luck = (luck * 16807) % 2147483647) / 2147483647;
-    try { await game.startAIRace(); } finally { Math.random = random; }
+    await game.startAIRace();
     game.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 1, source: "keyboard" }));
     game.setCamera("chase");
     game.skipCountdown();
