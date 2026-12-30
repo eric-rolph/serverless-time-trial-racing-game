@@ -201,6 +201,43 @@ describe("waiting where it is safe, until he is fetched", () => {
     let over = 0; for (let seed = 1; seed <= 4; seed++) { const { a, steps } = wait({ seed }, { boxes: [RAIL(4.6)], until: 150, ride: { at: 70, vehicle: { x: 2, y: 0.1, z: 12, yaw: 0 }, side: 1, door: [1.25, 0.1], seat: [0.42, 0.44, -0.12], floor: 0.14 } }); over += steps.filter((s) => s === "over the barrier").length > 1; expect(a.sat, `seed ${seed}: ${steps.at(-1)}`).toBe(true); }
     expect(over).toBeGreaterThan(1);
   });
+  it("finds a clear gap between tire stacks along a blocking barrier and carefully climbs over to reach the medical car", () => {
+    // Reproduce the user's screenshot: a long barrier wall separating driver and medical car,
+    // lined on the driver's side with two dense tire stacks leaving a ~1.3 m clear wall gap at z = 0.
+    const boxes = [
+      { pos: [6.0, 0.48, 0], half: [0.16, 0.48, 30], yaw: 0 },
+      { pos: [5.0, 0.56, -4.65], half: [0.85, 0.56, 4.0], yaw: 0 },
+      { pos: [5.0, 0.56, 4.65], half: [0.85, 0.56, 4.0], yaw: 0 },
+    ];
+    const D = cast(new DriverScene({ ...road(), layout: { worldColliders: boxes }, seed: 7 }));
+    const ride = { vehicle: { x: 10.5, y: 0.1, z: 0.4, yaw: Math.PI, state: 2, fade: 0 }, side: 1, door: [1.25, 0.1], seat: [0.42, 0.44, -0.12], floor: 0.14 };
+    D.begin(0, { pos: { x: 0, y: 0.3, z: 0 }, quat: UP, severity: 0.3, condition: "ok", seed: 7 });
+    const a = D.actors[0];
+    // Place the driver right in front of the tire stacks on the far side (behind === false, wall === null)
+    for (let t = 0; t < 20 && !a.st.out; t += DT) D.update(DT, null, null);
+    a.behind = false;
+    a.wall = null;
+    a.m.place(2.8, 2.2, Math.PI * 0.5);
+    a.st.phase = "watches";
+    a.st.wants = "ride";
+    a.it = a.getIn();
+    a.wait = 0;
+    D.offerRide(0, ride);
+    let climbed = false, foundGap = false, hitTire = false;
+    for (let t = 0; t < 45 && !a.sat; t += DT) {
+      D.update(DT, null, null);
+      const step = a.log.at(-1)?.step;
+      if (step === "finds a clear spot at the barrier") foundGap = true;
+      if (step === "over the barrier") climbed = true;
+      // Verify the driver never walks inside either tire stack
+      const mx = a.m.x, mz = a.m.z;
+      if (mx > 4.25 && mx < 5.75 && Math.abs(mz) > 0.75 && Math.abs(mz) < 8.55) hitTire = true;
+    }
+    expect(foundGap).toBe(true);
+    expect(climbed).toBe(true);
+    expect(hitTire).toBe(false);
+    expect(a.sat).toBe(true);
+  });
   it("steps out of the way of a vehicle that comes straight at him while he stands", () => {
     for (let seed = 1; seed <= 4; seed++) {
       const truck = { x: 0, z: -400, yaw: 0, spec: { W: 2.4, L: 6 } }; let hit = 0, aim = 0;

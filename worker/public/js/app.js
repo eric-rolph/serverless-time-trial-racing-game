@@ -93,6 +93,7 @@ import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-str
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, fastestFinisher, periodOf } from "./season.js";
 import { careerRaceResult, raceResultRows } from "./career.js";
+import { career } from "./session.js";
 import { SAFETY_CAR_LAPS } from "./safety-car.js";
 import { SafetyCarView } from "./safety-car-view.js";
 import { LEVELS, nearestLevel } from "./rival-pace.js";
@@ -539,7 +540,7 @@ if (crowdLife && worldLayout) {
     rescue = new RescueDirector(shared);
     if (rescue.drivers) {
       // What a driver and his pit wall say after a crash; only for the player's own car
-      rescue.drivers.playerPortrait = () => reception({ previous: storageGet(PORTRAIT_KEY) }).portrait;
+      rescue.drivers.playerPortrait = () => Math.max(reception({ previous: storageGet(PORTRAIT_KEY) }).portrait, career?.licence?.().level ?? 0);
       rescue.drivers.onRadio = (e) => { if (e.byPlayer) showRaceRadio(e.text, e.who === "pit" ? "pit-wall" : "driver", { code: "crash", priority: 2 }); };
     }
     if (rescue.medical) rescue.medical.onSay = (e) => sayAtWreck(e);

@@ -291,14 +291,14 @@ export class Gait {
       this.C[i] = 0.014 * smooth(0, 0.20, Math.min(u, 1 - u));
       return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u));
     }
-    this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
+    this.C[i] = up * mix((this.going ? 0.038 : 0.036) + 0.030 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.075 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
   }
   /** The angle a foot lands with: heel first, at a fast run nearly flat, backwards on the toes. */
   _strike(i, l) {
     if (!this.going) return -0.05 * Math.min(1, l * 2);
     const q = clamp(this.v / Math.sqrt(this.s) / 1.4, 0, 1.15) * (1 - 0.8 * this.across);
-    return mix(mix(-0.36 * q, -0.10, this.run), 0.28 * Math.min(1, q * 1.4), this.back) * (this.limp > 0 && (i === 1) === !!this.bad ? 1 - 0.7 * this.limp : 1);
+    return mix(mix(-0.40 * q, -0.12, this.run), 0.28 * Math.min(1, q * 1.4), this.back) * (this.limp > 0 && (i === 1) === !!this.bad ? 1 - 0.7 * this.limp : 1);
   }
 
   /**
@@ -367,8 +367,8 @@ export class Gait {
     const w = L !== R ? 11 : this.relax ? 8 : 4.5;
     this.sideV += (w * w * (to - this.side) - 2 * w * this.sideV) * h; this.side = clamp(this.side + this.sideV * h, -1.5, 1.5); // a spring that never overshoots
     const p = this.ph - Math.floor(this.ph), over = Math.sin(2 * Math.PI * (p - 0.06)) - (this.limp ? (this.bad ? 0.5 : -0.5) * this.limp : 0), sw = this.swing;
-    this.dx = keep * mix(0.050 * this.side, sw * (mix(0.020, 0.008, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
-    this.roll = keep * mix(0.055 * this.side, (0.062 - 0.028 * run) * over, W);
+    this.dx = keep * mix(0.050 * this.side, sw * (mix(0.025, 0.010, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
+    this.roll = keep * mix(0.055 * this.side, (0.072 - 0.030 * run) * over, W);
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw);
     const dz = ((this.X[0] - this.X[1]) * n + (this.Z[0] - this.Z[1]) * c) / s;
     this.turn += (keep * -clamp(dz * 0.16, -0.12, 0.12) * W - this.turn) * ease(20, dt);
@@ -388,12 +388,13 @@ export class Gait {
     let high = this.soft;
     this.low = clamp((want - this.soft - 0.03) / 0.25, 0, 1);
     if (W > 0.001) {
-      const travel = Math.min(1.1, this.v / s * this.DUTY[0] * 2 / this.cad), most = 0.893 - 0.010 * this.load - 0.022 * this.back - 0.012 * this.heavy;
+      const travel = Math.min(1.1, this.v / s * this.DUTY[0] * 2 / this.cad), most = 0.902 - 0.010 * this.load - 0.022 * this.back - 0.012 * this.heavy;
       rolled(this._strike(0, 1));
       const plan = mix(0.335, 0.50, this.back) * travel; if (!(this.front > 0)) this.front = plan;
       this.reach += (this.front - this.reach) * (this.reach > 0 ? ease(9, dt) : 1); this.lower += (this.drop - this.lower) * ease(9, dt);
-      const front = this.reach - at[0], low = Math.min(most - 0.006, HIP_H + this.lower + at[1] + Math.sqrt(Math.max(0.2, LONGEST * LONGEST - front * front)) - 0.004), top = Math.min(most, low + 0.062 * this.bounce);
-      const walking = mix(top, low, 0.5 + 0.5 * Math.cos(4 * Math.PI * (p - 0.018))), running = 0.876 - 0.010 * smooth(2.5, 4.6, this.v) - 0.036 * this.bounce * Math.cos(4 * Math.PI * (p - this.DUTY[0] * 0.5));
+      const front = this.reach - at[0], low = Math.min(most - 0.006, HIP_H + this.lower + at[1] + Math.sqrt(Math.max(0.2, LONGEST * LONGEST - front * front)) - 0.004), top = Math.min(most, low + 0.066 * this.bounce);
+      const p2 = (2 * p) % 1, cushion = 0.011 * Math.exp(-Math.pow((p2 - 0.10) / 0.07, 2)) * (1 - run);
+      const walking = mix(top, low, 0.5 + 0.5 * Math.cos(4 * Math.PI * (p - 0.018))) - cushion, running = 0.876 - 0.010 * smooth(2.5, 4.6, this.v) - 0.036 * this.bounce * Math.cos(4 * Math.PI * (p - this.DUTY[0] * 0.5));
       high = mix(high, Math.min(hips, mix(walking, running, run)), W); if (this.low > 0) high = Math.min(high, this.soft);
     }
     let most = 9;
@@ -549,11 +550,11 @@ export class Gait {
     const k = ease(26, dt); this.TILT[i] += (this.TT[i] - this.TILT[i]) * k; this.SIDE[i] += (this.ST[i] - this.SIDE[i]) * k; this.LIE[i] += ((this.FLAT[i] ? 0 : 1) - this.LIE[i]) * ease(20, dt);
     if (this.going) {
       const t = this._phase(i) / this.DUTY[i], q = clamp(this.v / Math.sqrt(this.s) / 1.4, 0, 1.2) * (1 - 0.6 * this.across), r = this.run, bad = this.limp > 0 && (i === 1) === !!this.bad ? 1 - 0.6 * this.limp : 1;
-      const from = mix(0.54, 0.42, r), off = mix(mix(0.98 * Math.min(1.05, q), 0.95, r), -0.12, this.back) * bad, flat = mix(0.15, 0.20, r);
+      const from = mix(0.50, 0.40, r), off = mix(mix(0.98 * Math.min(1.05, q), 0.95, r), -0.12, this.back) * bad, flat = mix(0.15, 0.20, r);
       if (t < flat && this.AGE[i] < 0.35) want = this._strike(i, 1) * (1 - t / flat);
-      else if (t > from) want = off * Math.pow(Math.min(1, (t - from) / (1 - from)), mix(1.7, 1.3, r));
+      else if (t > from) want = off * Math.pow(Math.min(1, (t - from) / (1 - from)), mix(1.6, 1.3, r));
       if (t > 0.3 && this.back < 0.5) want = Math.max(want, this.P[i] * 0.6 + this.NEED[i]);
-      rate = mix(8, 15, r);
+      rate = mix(12, 16, r);
     } else if (this.P[i] > 0 && this.FLAT[i] && Math.abs(this.w) > .4) {
       // Ease off the ball as the planted leg untwists. Slamming the heel
       // down each frame would make the knee alternately lock and buckle.
