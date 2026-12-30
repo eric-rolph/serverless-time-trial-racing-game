@@ -2854,7 +2854,7 @@ export class Lighting {
     this.hemi.groundColor.g += bounce * 0.86;
     this.hemi.groundColor.b += bounce * 0.68;
     // Lightning lights the whole deck from inside. By day that is a flicker; only the night turns white
-    const flash = 0.6 * this.flash * this._f("dark") ** 2;
+    const flash = 0.35 * this.flash * this._f("dark") ** 2;
     this.hemi.intensity = fill + 2.6 * flash;
     this.sun.color.copy(this._mix("sunColor"));
     this.sun.intensity = this._f("sunInt");
