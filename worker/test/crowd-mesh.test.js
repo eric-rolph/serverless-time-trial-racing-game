@@ -104,6 +104,24 @@ describe("crowd-mesh", () => {
     }
   });
 
+  it("keeps waving flags out of both stair approaches without emptying the stands", () => {
+    const { stand, wing } = world();
+    let count = 0;
+    for (const venue of [stand, wing]) {
+      const records = recordsOf(venue.group).array;
+      for (let i = 0; i < records.length; i += REC) {
+        if (!(records[i + FLAGS] & 1024)) continue;
+        count++;
+        const x = records[i + 13]; // stand-local, including the mirrored wing
+        for (const aisle of venue.aisleXs) {
+          // Full flag reach plus half of the two-seat stairway.
+          expect(Math.abs(x - aisle)).toBeGreaterThan(1.4 + 0.635);
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(10);
+  });
+
   it("keeps the standing bays empty in the same seats at every viewing distance", () => {
     const { crowd, stand, see } = world();
     const bays = stand.emptySeats.filter(s => Number.isFinite(s.frontX));

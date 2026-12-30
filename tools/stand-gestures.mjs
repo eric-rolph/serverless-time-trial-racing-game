@@ -787,15 +787,21 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
   // The pole is a separate draw. Test the drawn endpoints against the
   // skinned fingers, including the changing wrist angle in the wave.
   function shafts(wet) {
-    const shaft = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gCurl);", n * 2);
-    const per = fn => actors.flatMap(a => [...fn(a), ...fn(a)]);
+    // Include the flag's lower hem in the same draw as the two pole endpoints.
+    const vertices = wet ? 2 : 10;
+    const shaft = probe(source, "vec3 p,n; crowdVertex(p,n); result=vec4(p,gCurl);", n * vertices);
+    const per = fn => actors.flatMap(a => Array(vertices).fill(fn(a)).flat());
     const bits = a => a.flags | (wet ? 4096 : 1024);
     const jobs = [];
     const pressure = distances();
     const skinGap = types.map(() => distances());
     let headRoom = 10, wrist = 0, straight = 0;
-    shaft.set("position", actors.flatMap(() => wet ? [0,-.62,0,1, 0,.24,0,1] : [0,-.16,0,1, 0,1.18,0,1]));
-    shaft.set("aPart", wet ? [11,0,10,10] : [13,1,18,10]);
+    const hem = Array.from({length: 8}, (_, j) => [.92*j/7,.62,0,1]).flat();
+    const clearance = { neighbours: 10, face: 10, width: 0 };
+    shaft.set("position", actors.flatMap(() => wet ? [0,-.62,0,1, 0,.24,0,1] : [0,-.16,0,1, 0,1.18,0,1, ...hem]));
+    shaft.set("aPart", wet ? [11,0,10,10] : actors.flatMap(() => [
+      13,1,18,10, 13,1,18,10, ...Array(8).fill([13,1,16,10]).flat(),
+    ]));
     shaft.set("iA", per(a => [a.x,0,a.z,0]));
     shaft.set("iB", per(a => [a.seed,0,bits(a),a.scale]));
     shaft.set("iD", [0,0,60,2048 * 4097]);
@@ -835,7 +841,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
         const out = drawSkin(joints);
         actors.forEach((a, i) => {
           if (!diners[i]) return;
-          const b = 8*i, r = 4*points*i;
+          const b = 4*vertices*i, r = 4*points*i;
           const x = poles[b], y = poles[b+1], z = poles[b+2];
           const dx = poles[b+4]-x, dy = poles[b+5]-y, dz = poles[b+6]-z;
           const len = Math.hypot(dx,dy,dz);
@@ -849,6 +855,19 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
             const head = d => joints[r+24+d] + .14 * (joints[r+28+d]-joints[r+24+d]);
             headRoom = Math.min(headRoom, distance(head(0)-x,head(1)-y,head(2)-z) / a.scale);
             straight = Math.max(straight, Math.abs(len/a.scale - (wet ? .86 : 1.34)));
+            if (!wet) {
+              // Test head height at both seated and standing depths in the next seats.
+              for (let j = b+8; j < b+4*vertices; j += 4) {
+                const x = poles[j], y = poles[j+1], z = poles[j+2];
+                clearance.face = Math.min(clearance.face, Math.hypot(x-head(0), y-head(1), z-head(2)) / a.scale);
+                if (y > 1.95) continue;
+                const dx = Math.abs(x-a.x) - .635, dz = z-a.z;
+                clearance.neighbours = Math.min(clearance.neighbours, Math.hypot(dx, dz), Math.hypot(dx, dz-.23));
+              }
+              const tip = b + 4*(vertices-1);
+              clearance.width = Math.max(clearance.width,
+                Math.hypot(poles[tip]-poles[b+8], poles[tip+1]-poles[b+9], poles[tip+2]-poles[b+10]) / a.scale);
+            }
             wrist = Math.max(wrist, Math.abs(joints[r+75]-2));
           }
           for (let j = i*4*samples; j < (i+1)*4*samples; j+=4) {
@@ -862,7 +881,7 @@ export async function checkGestures(gl, probe, source, lod = 0, fit = false, gue
       addDistance(pressure, gap[i]);
       addDistance(skinGap[actors[i].body], gap[i]);
     }
-    return {pressure, skinGap, headRoom, wrist, straight};
+    return {pressure, skinGap, headRoom, wrist, straight, ...(!wet && {clearance})};
   }
   const flags = shafts(false), umbrellas = shafts(true);
   const banners = checkBanners(probe, source);
