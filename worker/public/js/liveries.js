@@ -8,7 +8,7 @@
 
 import * as THREE from "../vendor/three.module.js";
 import { FW_DROP, HUB_F, HUB_R } from "./car-size.js";
-import { teamZones } from "./car-shape.js";
+import { podPaintLine, teamZones } from "./car-shape.js";
 import { DRAWINGS } from "./paint-designs.js";
 import { LOW_PICTURES } from "./loader.js";
 import { packLater } from "./texture-pack.js";
@@ -1233,12 +1233,14 @@ function paintSide(ctx, sCtx, t, dir) {
   drawDesign(pen, true, c, t);
   if (!t.custom) for (const area of BARE[t.id]?.rim ?? []) pen.fill(area, c.acc, t.coat);
   if (!t.custom) for (const area of BARE[t.id]?.side ?? []) pen.fill(area, "#14161b", CARBON);
+  const under = t.custom ? null : podPaintLine(t.id);
+  if (under) pen.fill([[0.60, -0.30], ...under, [under.at(-1)[0], -0.30]], "#14161b", CARBON);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
   rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);
   // Bare carbon where the plate slants in to the diffuser.
   pen.fill([[HUB_R - 0.155, 0.475], [Z_REAR - 0.1, 0.225], [Z_REAR - 0.1, Y_BOTTOM - 0.1], [HUB_R - 0.155, Y_BOTTOM - 0.1]], "#14161b", CARBON);
-  rect(1.80, 2.42, 0.32, 0.62, c[wing.frontPlate]);
+  rect(1.80, 2.42, 0.32 - FW_DROP - 0.005, 0.62, c[wing.frontPlate]); // down to the foot of the lowered plate
   rect(0.575, 0.74, 0.47, 0.56, c[wing.mirror]);
 
   const tilt = (z) => Math.atan(z.tilt * ((STRIP_H / HEIGHT) / (SIDE_W / LENGTH))) * dir;

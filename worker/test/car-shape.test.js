@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
-import { HOUSE_PARTS, SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
+import { HOUSE_PARTS, SHAPES, podPaintLine, teamBend, teamZones } from "../public/js/car-shape.js";
 import { buildCar, evenVertexNormals } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
@@ -75,9 +75,34 @@ describe("the bend of each team", () => {
       const T = teamZones(id, LIVERY_ZONES).side.title;
       expect(T.cap).toBeGreaterThan(0.06);
       expect(T.cap).toBeLessThanOrEqual(LIVERY_ZONES.side.title.cap);
-      expect(Math.abs(T.y - LIVERY_ZONES.side.title.y)).toBeLessThan(0.08);
+      expect(Math.abs(T.y - LIVERY_ZONES.side.title.y)).toBeLessThan(0.10); // Norvane's flank lies 9 cm higher than the shared one
     }
     expect(teamZones("nobody", LIVERY_ZONES)).toBe(LIVERY_ZONES);
+  });
+
+  it("keeps the driver's name on the cockpit side above the roof of the pod", () => {
+    for (const id of teams) {
+      const D = teamZones(id, LIVERY_ZONES).side.driver, f = teamBend(id);
+      expect(D.y - LIVERY_ZONES.side.driver.y).toBeLessThan(0.0125); // the cockpit's rim is 2 cm above the letters
+      for (const z of span(D.z - D.len / 2, D.z + D.len / 2, 0.02)) for (const x of span(0.36, 0.50, 0.02)) {
+        f(x, 0.35, z, o); // the shared roof is at most 352 mm high here
+        expect(D.y + D.tilt * (z - D.z) - D.cap / 2 - o[1], `${id} ${z.toFixed(2)}`).toBeGreaterThan(0.008);
+      }
+    }
+  });
+
+  it("ends the paint of a deeply undercut pod in one line, below the long name", () => {
+    expect(teams.filter((id) => podPaintLine(id))).toEqual(teams.filter((id) => Math.max(...SHAPES[id].podLow) >= 0.08));
+    expect(podPaintLine("nobody")).toBeNull();
+    for (const id of teams) {
+      const line = podPaintLine(id), T = teamZones(id, LIVERY_ZONES).side.title;
+      if (!line) continue;
+      for (let i = 1; i < line.length; i++) {
+        expect(line[i][0]).toBeLessThan(line[i - 1][0]);
+        expect(Math.abs(line[i][1] - line[i - 1][1]), id).toBeLessThan(0.015); // 3 cm apart: no step in it
+      }
+      for (const [z, y] of line) if (Math.abs(z - T.z) <= T.len / 2) expect(T.y + T.tilt * (z - T.z) - T.cap / 2 - y, `${id} ${z.toFixed(2)}`).toBeGreaterThan(T.cap / 10);
+    }
   });
 });
 
@@ -245,6 +270,28 @@ describe("the cars of the teams", () => {
       }
     }
   });
+
+  it.each(teams)("%s keeps the feet of its long name clear of the skin that faces the road", (id) => {
+    // The shader leaves bare what faces down below the pods (car.js, apexBelow): the name on the flank must end above that.
+    const car = buildCar(id, 1, false, true, body), T = teamZones(id, LIVERY_ZONES).side.title, f = teamBend(id), p = new Vector3(), n = new Vector3(), high = new Map();
+    car.updateMatrixWorld(true);
+    const toCar = car.matrixWorld.clone().invert();
+    for (const m of car.userData.bodyMeshes) {
+      const P = m.geometry.attributes.position, N = m.geometry.attributes.normal;
+      if (!N) continue;
+      const M = toCar.clone().multiply(m.matrixWorld);
+      for (let i = 0; i < P.count; i++) {
+        p.fromBufferAttribute(P, i).applyMatrix4(M); n.fromBufferAttribute(N, i).transformDirection(M);
+        if (p.z > 0.25 || Math.abs(p.z - T.z) > T.len / 2 || p.y > 0.30 || p.y < -0.10 || n.y > -0.70) continue; // ahead of 0.25 the inlet's own lips face down
+        f(0.73, 0.2, p.z, o);
+        if (Math.abs(p.x) < o[0] - 0.12) continue; // the outer shell alone
+        const k = Math.round(p.z / 0.05);
+        high.set(k, Math.max(high.get(k) ?? -1, p.y));
+      }
+    }
+    expect(high.size).toBeGreaterThan(5);
+    for (const [k, y] of high) expect(T.y + T.tilt * (k * 0.05 - T.z) - T.cap / 2 - y, `${id} at ${(k * 0.05).toFixed(2)}`).toBeGreaterThan(T.cap / 10);
+  }, 60_000);
 
   it("change on the player's car, and the way back gives the same points", () => {
     const normals = (car) => car.userData.bodyMeshes.filter((m) => m.geometry.attributes.normal).map((m) => Float32Array.from(m.geometry.attributes.normal.array));
