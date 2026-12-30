@@ -641,6 +641,14 @@ Throwaway code in a copy of the kernel outside the repository, same compiler fla
 - **Map, car and tyre together are 6.2, 6.9 and 7.0 % above the kernel of package 2 on its version 2 lap.** Package 2 measured 3.9, 7.0 and 5.0 % for map and car on another pass, so the tyre costs somewhere between nothing and 2 %: its slow states run once per tick and the old thermal step is skipped in their place. The tyre alone was not separated in one pass. The budget is +15 %.
 - **Old tracks: +2.1, +0.8 and +2.3 % against the kernel of package 2 in this one pass.** Two of the three are above the limit of 2 % by less than the 2 to 4 points by which passes differ here. The code a version 1 or 2 track runs gained a test of one flag in about ten places per wheel and sub-step and a fourth-wheel loop that copies the fixed radius; nothing else. The limit is again neither confirmed nor broken, and this time the single figure leans the wrong way: a second and third pass would be worth their minute.
 - Not measured: a browser; the referee's own replay; `test_tyre2` (about a second) and the stint tool are not part of any budget.
+- **After the repair of package 3** (kernel `039e6be7`, the same tool, the PC reserved through the queue, best of nine, two passes about a quarter of an hour apart, on a day when many other jobs waited for the PC). Microseconds per step, dry / wet / kerbs:
+
+| Pass | Version 3 with map, car and tyre | The stored version 2 lap in this kernel | The same in kernel `24fd6c1e` |
+|---|---|---|---|
+| 1 | 8.40 / 8.44 / 9.26 | 7.74 / 8.42 / 8.67 | 8.23 / 8.66 / 8.59 |
+| 2 | 8.10 / 8.62 / 8.27 | 7.68 / 7.91 / 8.01 | 7.45 / 7.51 / 7.56 |
+
+  With the features on, against the kernel of package 2 on its version 2 lap: +2.1, −2.6 and +7.8 % in the first pass, +8.8, +14.8 and +9.4 % in the second; the budget is +15 %. Old tracks: −6.0, −2.8 and +0.9 % in the first pass, +3.1, +5.3 and +6.0 % in the second, against a limit of 2 %. **The two passes differ by up to 9 points for the same code, and the same kernel differs by up to 14 % between them, so this measurement settles nothing today.** What is known without it: the repair added no work to a version 1 or 2 track (its three changes sit behind bit 3 or in the pit service), and on a track with the tyre it added three multiplications per wheel and tick. The reviewer's two passes on the first build, on a quieter PC, gave about zero for old tracks and +1.5 to +10.8 % with the features. A pass on a quiet PC is still owed before release.
 
 ## 14. Packages, in build order
 
@@ -850,6 +858,7 @@ After package 0, packages 1, 2 and 3 touch different files and can be built side
 | Heat in the kernel | 20 s at 150 km/h: tread 57 °C dry, 43 °C on a wet road; three stops from 250 km/h: gas 72.4 °C over a carcass at 71.3 °C; abrasive run-off: treads at 103 °C where plain run-off gives 85 °C; a road 20 °C hotter warms the tread by 4 °C; air at 10 °C instead of 45 °C cools the carcass by 7 °C whatever the road |
 | Rejoin and grid | a rejoin keeps every layer and both pressures; a place on the grid starts on tyres off the blankets |
 | Three-minute run on `gp` | as before: front +0.12, rear +0.20 bar after lap 2; hottest zone 103 °C; mean grip with pressure 0.993 at nominal, 0.999 at −4 steps, 0.990 at −6, 0.986 at +3 |
+| Step cost | two passes that disagree by up to 9 points (§13): with the features +2.1 to +14.8 % against a budget of 15; old tracks −6.0 to +6.0 % against a limit of 2. Not settled |
 | Keyboard through `Input`, brake key held, from 108 km/h | dry, normal level: 20.1 m (car of package 2: 25.6; version 2: 29.1). Dry, pro: 23.8 m (30.1; 31.8). Soaked, the session told so: normal 29.3 m from 100 km/h (29.3; 33.8), pro 39.4 m (40.2; 42.6). No wheel locks in any of them. At half wetness the pro level stops in 44.5 m against 42.8 m on the car alone: the reference treats every wet road as soaked |
 
 **What the repair found beside the findings:**
@@ -953,6 +962,7 @@ The telemetry stalled in three sessions of the first task; Codex's new reader pa
 - **Mavros, "A thermo-frictional tyre model including the effect of flash temperature", Vehicle System Dynamics 57 (2019)**, Loughborough record 9224234: only the record and abstract were read (the page refused access). It supports friction that depends on sliding speed, flash temperature, pressure and road roughness. No number here comes from it.
 - **Lambourn and Wesley, TRL PPR496 (2010)**, read. Three motorcycle tyres and one car tyre on a braked trailer wheel at 32, 64 and 100 km/h. Dry: peak about 1.2, locked 0.7 to 0.9. Per tyre, the car tyre on hot rolled asphalt: 0.76 over 0.93 at 32 km/h and 0.73 over 1.12 at 100 km/h. Three more car tyres at 64 km/h: 0.68 over 1.13, 0.70 over 1.15, 0.59 over 1.15. So locked over peak runs from 0.51 to 0.82 and falls with speed. Apex's 0.656 lies inside. Wet at 1 mm of water: locked 0.52 to 0.67 at 100 km/h.
 - **Horne and Dreher, NASA TN D-2056 (1963)**, text read: 9 √p knots, p in psi, which is 6.35 √(p in kPa) km/h; valid for smooth tyres, and for treaded ones where the water is deeper than the grooves; minimum depth 2.5 to 10 mm; checked from 24 to 150 psi.
+- **Limebeer, Perantoni and Rao, "Optimal control of Formula One car energy recovery systems"**, author's copy in the Oxford University Research Archive (dated 7 March 2016), appendix A and table 3 read from the file's text, in the repair of package 3. The tyre of Perantoni and Limebeer (2014): reference loads 2,000 and 6,000 N; peak longitudinal friction 1.75 and 1.40 at slip 0.11 and 0.10; peak lateral friction 1.80 and 1.45 at 9° and 8°; shape factors 1.9; straight lines between the loads. In the extracted text the column of values stood one row lower than the column of names; the values were taken in their order. Perantoni and Limebeer's own paper (doi 10.1080/00423114.2014.889315) was not opened: the copy found came back empty.
 - FIA Appendix O could not be read (error 404). No video was analysed.
 
 ## 19. Review of 30 December
