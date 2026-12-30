@@ -4,9 +4,10 @@ import {writeFile,mkdir,readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 const grip = process.argv[3] === "--grip";
+const onboard = process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
-const {server,url} = await studio();
+const {server,url} = await studio(0, onboard && process.argv[4] ? resolve(process.argv[4]) : undefined);
 const browser = await chromium.launch({channel:"chrome",args:["--disable-gpu","--mute-audio"]});
 try {
   const p = await browser.newPage();
@@ -30,6 +31,12 @@ try {
       cameras:[{camera:"cockpit"},{camera:"chase"},{mode:"replay"}],
       night:[{mode:"night"}], onset:[{probe:true,corner:0},{probe:true,corner:3,sky:"heavy"}]};
   });
+  if (onboard) {
+    for(const name of Object.keys(scenes)) delete scenes[name];
+    scenes.shifts = [{mode:"power",redline:7500}];
+    scenes.barrier = [{strike:true,redline:7500}];
+    scenes.traffic = [{mode:"stress",strike:true,redline:7500,sky:"heavy",tyre:"slight slip",corner:1}];
+  }
   if (grip) {
     for(const name of Object.keys(scenes)) delete scenes[name];
     for(let i=0;i<8;i++) {
@@ -38,7 +45,7 @@ try {
   }
   const trials=[];
   for (const [name,items] of Object.entries(scenes)) {
-    if (!grip && process.argv[3] && !process.argv.slice(3).includes(name)) continue;
+    if (!grip && !onboard && process.argv[3] && !process.argv.slice(3).includes(name)) continue;
     await p.reload();
     const seconds = grip ? 3.5 : ({surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
     const hz = 48000;
@@ -52,6 +59,10 @@ try {
       const {a,step}=await init({mask:items[0].abs!=null});
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
+      if (items[0].strike) {
+        a.contacts.warm(0);
+        await a.contacts.banks.warm("strike");
+      }
       // Native disconnections are immediate, not scheduled on the audio clock.
       // Preserve past frames until startRendering actually consumes them.
       a._rest = () => {};

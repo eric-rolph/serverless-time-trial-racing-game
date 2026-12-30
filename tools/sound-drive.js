@@ -65,11 +65,12 @@ export async function init({mask = false} = {}) {
       const lock = waterDepth>.35 ? .18 : .24;
       w.slipRatio = mask ? -(!on ? baseline : baseline+(lock-baseline)*ramp((t-.44)/1.56)**1.45 + (o.abs ? -.072 : .58)*ramp((t-2)*4)) : !on ? 0 : active==="locked" && i<2 ? -.92*ramp(t*3.7) : active==="spinning" && i>=2 ? .49+.17*Math.sin(t*12) : 0;
     });
-    const extras = {absEnabled:o.abs ?? true,redlineRpm:12000,deploy:gas,recover:brake,manifold:gas,vent:power && t>=4 && t<4.1 ? .95 : 0,camRight:{x:1,y:0,z:0},
+    const extras = {absEnabled:o.abs ?? true,redlineRpm:o.redline || 12000,deploy:gas,recover:brake,manifold:gas,vent:power && t>=4 && t<4.1 ? .95 : 0,camRight:{x:1,y:0,z:0},
       wheelSurfaces:[0,0,0,0],materials:Array(4).fill(o.material || materials[0]),tyres:Array(4).fill(condition),
       weather:{rain,waterDepth,wind:rain*17,direction:Math.sin(t)*1.4,spray:.72,
         flash:rain===1 ? o.flash ?? 1 : null,stormDistance:380,stands:.8}};
-    const sim = {rpm:()=>rpm,gear:()=>gear,tireTemp:()=>temp};
+    const shaft = o.redline ? rpm*o.redline/12000 : rpm;
+    const sim = {rpm:()=>shaft,gear:()=>gear,tireTemp:()=>temp};
     a.update(state,gas,sim,dt*1000,false,false,brake,cabin,waterDepth,tv ? {x:0,y:3,z:9} : null,
       mode==="replay" ? .58 : 1,null,0,null,extras);
     a.updateCrowd(stand || busy ? {excite:.33+.67*ramp(t-1),applause:ramp((t-.6)/2),proximity:.94,pan:-.48,cockpit:+(cabin==="cockpit")} : null,dt);
@@ -88,7 +89,18 @@ export async function init({mask = false} = {}) {
       const i = Math.floor(t/.68);
       if (i<controls.length && i !== a.testClick) a.playControl(controls[a.testClick=i],i%2 ? -1 : 1);
     } else a.testClick = -1;
-    if (busy && t>=2.45 && t<2.466) a.impact(.93);
-    return rpm;
+    if (t>=2.45 && t<2.466) {
+      if (o.strike) {
+        // Match the live severity scale and use the recorded contact
+        // path. Hold the throttle steady to isolate the engine response.
+        const speed = 18;
+        const hit = {colliderKind:2,material:2,flags:0,approachSpeed:speed,impulse:520*speed,
+          localPos:[.46,0,1.54],worldPos:state.pos};
+        a.vehicleImpact(hit,speed/22,state);
+        if (!a.contacts.shots.some(v=>v.id.startsWith("s_concrete_")))
+          throw Error("Recorded collision fell back to synthesis");
+      } else if (busy) a.impact(.93);
+    }
+    return shaft;
   }};
 }

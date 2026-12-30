@@ -3950,8 +3950,11 @@ export class EngineAudio {
       pan = this.contacts.pan;
       mix *= this.contacts.power;
     }
-    if (car && speed < 10) this.playCarContact(severity * mix, speed, pan, isPanelRub(hit), severity);
-    else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix);
+    if (car && speed < 10) {
+      const rub = isPanelRub(hit);
+      if (!rub) this.detail?.field.impact(severity, 1, pan, speed, mix);
+      this.playCarContact(severity * mix, speed, pan, rub);
+    } else this.impact(severity, hit.material, speed, pan, car ? "car" : tag || null, mix);
   }
 
   /**
@@ -4264,7 +4267,7 @@ export class EngineAudio {
    *   - Heavy shunt (`>= 4.6 m/s`): monocoque crush (`crushSend`) + dry brittle carbon-fiber laminate rifle-cracks
    *     (1.5 / 2.9 / 4.4 kHz `crackleBuf` snaps) + short titanium suspension snap + brief carbon shard skitter!
    */
-  playCarContact(severity = 0.5, approachSpeed = 3.0, pan = 0, lightRub = false, strength = severity) {
+  playCarContact(severity = 0.5, approachSpeed = 3.0, pan = 0, lightRub = false) {
     const sev = clamp(finite(severity, 0), 0, 1);
     if (!this.audible || !(sev > 0) || !this.impactBus) return;
     const ctx = this.ctx;
@@ -4326,7 +4329,6 @@ export class EngineAudio {
       if (sev > .55) {
         this._duckEngine(clamp(1 - .68*(sev-.5), .66, .92), .105, t);
       }
-      if (strength > .55) this.detail?.field.impact(strength, 1, pan, spd, sev/strength);
     }
 
     if (bus.count === 0) disconnectEventBus(bus);
@@ -5103,7 +5105,8 @@ export class EngineAudio {
     // Approach and replay speed bend the pitch only. The engine is told its true speed, or it would hit its limiter.
     const pitchAll = clamp(pitch * playbackRate, 0.15, 3.5);
     this.revTarget = clamp(turning * pitchAll, 600, 24000);
-    const shock = idle || !gear ? 0 : this.detail?.field.unload(t) || 0;
+    const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
+    const shock = idle || gear == null || isNeutralGear ? 0 : this.detail?.field.unload(t) || 0;
     const prevLoadTgt = this.loadTarget;
     this.loadTarget = opening;
     if (this.engine) {
@@ -5297,7 +5300,6 @@ export class EngineAudio {
     if (this.gear2Level) target(this.gear2Level, (0.68 + 0.17 * load + 0.12 * overrun) * g2HiTaper, t, 0.03);
     if (this.gear3Level) target(this.gear3Level, (0.03 + 0.03 * load + 0.02 * overrun) * g3HiTaper, t, 0.03);
     const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
-    const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
     const meshing = tracked ? Math.min(moving, fade(rearOmega * WHEEL_M, .8, 2.8)) : moving;
     const meshLevel = meshing * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;

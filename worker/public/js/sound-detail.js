@@ -222,6 +222,7 @@ export class Detail {
       w.clump = w.ripple = w.phase = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
+      w.held = false;
     }
     this.tick = null;
     this.stoneAt = 0;
@@ -355,10 +356,11 @@ export class Detail {
     if (light !== this.light) {
       if (light) {
         this.motion.clear(t);
-        this.field.clear(t);
+        this.field.silence(t);
         for (const w of this.wheels) {
           w.tyre?.release(t);
           w.tyre = null;
+          w.held = false;
         }
       }
       this.light = light;
@@ -428,8 +430,38 @@ export class Detail {
         const omega = rotors?.tick === state.tick ? rotors?.omega?.[i] : NaN;
         angular = Number.isFinite(omega) ? Math.abs(omega) : speed / .33 * ((a._cornerRolls?.[c] ?? 1) + .56*unit(x.spin));
         x.phase = w.phase = ((w.phase || 0) + dt * rate * angular) % (2*Math.PI);
+        // A settled patch on ordinary tarmac needs no new automation.
+        // Keep its loops alive, preserving the playheads. Every onset,
+        // lift, material change or buffer arrival takes the full path.
+        const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
+          !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
+          x.temperature >= 72 && this.field.buffers.contact && this.field.buffers.ground;
+        if (settled && w.held && w.speed === speed && w.load === x.load && w.slip === x.slip &&
+            w.temp === x.temperature && w.wet === x.wetness && w.rate === rate && w.mix === mix &&
+            w.bite === x.bite && w.preLock === x.preLock && w.side === x.side) {
+          if (w.rolling) w.rolling.at = t;
+          if (w.scrubbing) w.scrubbing.at = t;
+          continue;
+        }
         this.field.contact(c,x,t,rate,mix,scuff);
-      }
+        w.held = !!settled;
+        if (settled) {
+          const bed = this.field.loops.get(c), rub = this.field.loops.get(c+4);
+          w.rolling = bed?.at === t ? bed : null;
+          w.scrubbing = rub?.at === t ? rub : null;
+          if (this.motion.voices.has(c) || this.motion.voices.has(c+4)) w.held = false;
+          w.speed = speed;
+          w.load = x.load;
+          w.slip = x.slip;
+          w.temp = x.temperature;
+          w.wet = x.wetness;
+          w.rate = rate;
+          w.mix = mix;
+          w.bite = x.bite;
+          w.preLock = x.preLock;
+          w.side = x.side;
+        }
+      } else this.field.lockEdge(c,x.lock,scuff);
       // Keep the old loops as fallback. Two recordings following the
       // same slip envelope otherwise repeat their pitch sweep together.
       const fallback = this.field.buffers.contact ? 0 : scuff;

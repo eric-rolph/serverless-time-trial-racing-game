@@ -199,7 +199,7 @@ export class EngineVoice {
               // hot lift, adjacent cycles can burn in clusters. Update
               // residual charge once per two crank revolutions.
               if (!k) this.residual = .68*this.residual + .32*luck;
-              const heat = release * smooth(4900,9300,rpm);
+              const heat = release * smooth(.41,.78,rpm/redline);
               lit = .5 + .5 * this.noise() < 1 - coast * (.58 - .2 * back - .8*heat*this.residual);
               s += ((lit ? .40 + .24 * luck : .09 + .05 * luck) - s) * coast;
               s *= 1 + .49*heat*closed*this.residual;
@@ -248,8 +248,9 @@ export class EngineVoice {
       // Expose the two banks through the collector when the shafts
       // pick up slack. The charge dies away while the crank keeps turning.
       const release = 1 - open;
-      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush +
-        (a - b) * (.22*open + (.72 + .54*this.recentLoad)*release + .95*this.lash));
+      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .22*open*(a-b));
+      if (release > .15 || this.lash > .01)
+        out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short

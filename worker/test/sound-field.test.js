@@ -249,3 +249,31 @@ it("does not chirp retrospectively when the tyre recording decodes during lock",
   f.contact(0,x,1.6,1,1,1);
   expect(f.hits.size).toBe(1);
 });
+
+it("preserves the impact, load and lock through optional voice shedding",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",load:1800,side:-.8,speed:42,slip:1.7,lock:.99};
+  a.prevGear=3;
+  a.revTarget=8100;
+  f.motor(1,.95,1,true,false,1);
+  f.contact(0,x,1,1,1,1);
+  f.impact(.85,2,.1,15);
+  expect(f.hits.size).toBe(2);
+  a.quality=2;
+  f.silence(1.02);
+  expect(f.hits.size+f.loops.size).toBe(0);
+  expect(f.unload(1.05)).toBeGreaterThan(.5);
+  a.prevGear=4;
+  f.motor(1.05,.1,1,true,false,1);
+  expect(f.charge).toBeGreaterThan(.7);
+  f.lockEdge(0,.9,1);
+  f.lockEdge(2,.9,1);
+  a.quality=0;
+  f.motor(1.1,.1,1,true,false,1);
+  f.contact(0,x,1.1,1,1,1);
+  f.contact(2,x,1.1,1,1,1);
+  expect(f.hits.size).toBe(0);
+  f.clear(1.12);
+  expect(f.unload(1.13)+f.charge+f.locked).toBe(0);
+});

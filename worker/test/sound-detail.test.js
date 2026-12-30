@@ -22,7 +22,7 @@ function tapRig() {
       return f;
     },
     createBufferSource(){
-      const src={...node(),start(){},stop(){}};
+      const src={...node(),playbackRate:param(),start(){},stop(){}};
       sources.push(src);
       return src;
     },
@@ -246,4 +246,39 @@ it("keeps a wheel event and independent materials when the game sheds optional l
   expect(hits).toContain(2130);
   expect(d.wheels.map(w=>w.bed.material)).toEqual(["paint","oldAsphalt","sand","grass"]);
   expect(d.motion.voices.size).toBe(0);
+});
+
+it("keeps settled road playheads alive but updates the first changed wheel immediately",()=>{
+  const {a,d}=tapRig();
+  Object.assign(a,{quality:0,channels:{road:{},exhaust:{},gears:{}},revTarget:0,loadTarget:0,
+    surfaces:{kerb:[],off:[0,0,0,0],grit:[],paving:[]},_kerbHit:[],_onKerb:[],tyreTrim:{},tyreRadio:{},
+    _cornerLoads:[1,1,1,1],_cornerSlips:[0,0,0,0],_cornerLocks:[0,0,0,0],
+    _cornerPreLocks:[],_cornerTemps:[90,90,90,90],_cornerBite:[.45,0,0,0]});
+  d.field.buffers={ground:{},contact:{}};
+  const call=vi.spyOn(d.field,"contact");
+  const step=i=>{
+    a.ctx.currentTime=i/60;
+    d.drive({tick:i*7},null,null,{},30,0,1/60,1,false,false);
+  };
+  step(0);
+  const road=d.field.loops.get(0), rub=d.field.loops.get(4);
+  for(let i=1;i<16;i++) step(i);
+  expect(call).toHaveBeenCalledTimes(4);
+  expect(d.field.loops.get(0)).toBe(road);
+  expect(d.field.loops.get(4)).toBe(rub);
+  a._cornerBite[0]=0;
+  step(16);
+  expect(call).toHaveBeenCalledTimes(5);
+  expect(rub.level._field).toBe(0);
+  for(let i=17;i<32;i++) step(i);
+  expect(d.field.loops.has(4)).toBe(false);
+  a._cornerLocks[1]=1;
+  step(32);
+  expect(d.field.loops.get(5).name).toBe("drag");
+  a._cornerLoads[0]=0;
+  step(33);
+  expect(road.level._field).toBe(0);
+  d.clear();
+  step(34);
+  expect(d.field.loops.has(1)).toBe(true);
 });

@@ -52,11 +52,14 @@ export class Field {
     set(v.level,0,t,.012);
     v.src.stop(t+.066);
   }
-  clear(t) {
+  silence(t) {
     for (const v of this.loops.values()) this.stop(v,t);
     for (const v of this.hits) this.stop(v,t);
     this.loops.clear();
     this.hits.clear();
+  }
+  clear(t) {
+    this.silence(t);
     this.shock = this.charge = this.locked = 0;
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
     this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = null;
@@ -142,12 +145,15 @@ export class Field {
     const coast = Math.max(0, this.charge - load) * Math.exp(-dt*rate/.31);
     this.charge = load + coast;
     const pumping = awake * (1-load) * unit((rpm/rate-2500)/5200);
-    const impact = this.unload(t);
+    const impact = a.prevGear === 0 && !(a._prevSpeed >= 1.2) ? 0 : this.unload(t);
     const pressure = awake * balance * (1-.73*impact) * (a._cutting ? .23 :
       .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
     // Reuse one decoded voice if the engine drops to its light mode.
     // No loads, extra filters for the body, one-shots or crowd in that mode.
     if (a.quality >= 2) {
+      this.prevGear = a.prevGear;
+      this.prevLoad = load;
+      this.lastRPM = rpm;
       this.loop("power","power",t,.72*pressure,rpm/6000,0,a.channels.exhaust);
       return;
     }
@@ -180,6 +186,14 @@ export class Field {
     this.loop("block","block",t,pressure*(cabin ? 1.45-.49*slow+.91*shift+.57*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
       rpm/10200,0,a.channels.exhaust);
   }
+  // Keep hysteresis current even while recorded layers are suspended.
+  lockEdge(c,lock,scuff) {
+    const bit = 1 << c;
+    const attack = lock > .42 && !(this.locked & bit);
+    if (!scuff || !(lock > .14)) this.locked &= ~bit;
+    else if (attack) this.locked |= bit;
+    return attack && !!scuff;
+  }
   contact(c,x,t,rate,mix,scuff) {
     const a = this.a, v = unit(x.speed/75), side = x.side;
     // The steady asphalt bed is common to both axles. A single pair
@@ -195,10 +209,7 @@ export class Field {
       (.82+.48*v)*rate,-side*.72,a.channels.road);
     // Hysteresis stops ABS chatter from repeatedly starting the same
     // squeak. A lifted wheel or a released brake re-arms that corner.
-    const bit = 1 << c;
-    const attack = x.lock > .42 && !(this.locked & bit);
-    if (!scuff || !(x.lock > .14)) this.locked &= ~bit;
-    else if (attack) this.locked |= bit;
+    const attack = this.lockEdge(c,x.lock,scuff);
     if (!scuff || !this.buffers.contact) return;
     const slip = unit((x.slip-.85)/.79), spin = unit(x.spin), locked = unit(x.lock);
     const warning = Math.max(unit(x.bite),unit(x.preLock));

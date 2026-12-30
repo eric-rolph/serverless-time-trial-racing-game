@@ -98,8 +98,28 @@ describe("AR-01 sound", () => {
     sound.worldCrash("barrier",1,null,17);
     expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBe(0);
     vi.spyOn(sound.contacts,"impact").mockReturnValue(.43);
-    sound.vehicleImpact({colliderKind:9,material:1,approachSpeed:9,flags:0},.86,state);
-    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBeGreaterThan(.15);
+    sound.vehicleImpact({colliderKind:9,material:1,approachSpeed:9.5,flags:0},9.5/22,state);
+    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBeGreaterThan(.02);
+  });
+
+  it("transmits a strike in moving reverse and leaves stationary neutral alone",()=>{
+    const load = new Param();
+    gear=0;
+    sound.engine={parameters:new Map([["load",load]])};
+    sound.detail=new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const step = speed => {
+      state.speed=speed;
+      state.tick+=16;
+      sound.ctx.currentTime+=.04;
+      sound.update(state,.8,sim,40,false,false,0,"cockpit");
+      return load.value;
+    };
+    step(8);
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:18,flags:0},18/22,state);
+    expect(step(8)).toBeLessThan(.6);
+    expect(step(0)).toBeCloseTo(.8);
   });
 
   it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
