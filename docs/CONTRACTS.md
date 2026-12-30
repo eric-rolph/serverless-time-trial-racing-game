@@ -100,7 +100,8 @@ sim_drs_zone_count() / sim_drs_zone_ptr() -> u32
                                           // from the line; end < start crosses it
 sim_drs_open() -> f32                     // both wings, 0 shut .. 1 open
 sim_energy() -> f32                       // battery charge 0..1, full at reset
-sim_boost() -> f32                        // how hard the motor pushes, 0..1
+sim_boost() -> f32                        // how hard the motor pushes, 0..1. On a track with feature
+                                          // bit 2 (§8) it also pushes without flag bit 4, by a map
 sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
 sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
 sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
@@ -257,12 +258,12 @@ and the referee replays it.
 | Bits 8–11 | Control | Range, steps from stock | Effect |
 |---|---|---|---|
 | 1 | Brake balance | −4…4 | one point of front share per step, the same value as the setup's |
-| 2 | Brake migration | −3…3 | none yet (stored, hashed, replayed) |
+| 2 | Brake migration | −3…3 | with feature bit 2 (the car): 0.4 points of rear share per step as the pedal comes off, none at full pedal. Without it: none (stored, hashed, replayed) |
 | 3 | Differential, entry | −3…3 | coast-ramp locking 0.12…0.32, stock 0.22 |
 | 4 | Differential, middle | −3…3 | preload 14…62 Nm, stock 38 |
 | 5 | Differential, exit | −3…3 | power-ramp locking 0.25…0.55, stock 0.40 |
-| 6 | Recovery | −3…3 | none yet |
-| 7 | Deployment mode | −2…2 | none yet |
+| 6 | Recovery | −3…3 | with feature bit 2: the motor holds the car back off the throttle, 25 Nm at the crank and at most 20 kW per step above −3, stock 75 Nm and 60 kW. Without it: none |
+| 7 | Deployment mode | −2…2 | with feature bit 2: 50, 75, 100, 120, 140 % of the deployment map. Without it: none |
 
 Bit 12 is the direction: 0 one step up, 1 one step down. The kernel acts when
 bits 8–12 differ from the previous tick's: one step per change, holding does
@@ -628,7 +629,7 @@ lane is exempt as before.
 |---|---|---|
 | 0 | live controls (§2) | yes |
 | 1 | surface map, materials, track limit from the file (needs format 2) | yes |
-| 2 | energy rule, brake migration | no |
+| 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
 | 3 | tyre pressure, tread zones and layers | no |
 | 4 | kerb kinds, relief by material | no |
 | 5 | road state: rubber, loose, fine | no |

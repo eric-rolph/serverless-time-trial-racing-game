@@ -14,9 +14,9 @@
 // less of its grip than the front, so that the fronts lock first:
 // share' = m s / ( m s + 1 - s ) with m = MARGIN.
 //
-// The friction of a tyre at its peak, MU_PEAK, is an estimate set so that
-// the stop at 40 km/h comes out at the 1.55 g the car reaches there; the
-// share hardly depends on it. Nothing here measures a locked wheel:
+// The friction of a tyre at its peak, MU_PEAK, is an estimate: it gives a
+// stop of 1.65 g at 40 km/h, where a foot that held the car near the limit
+// measured about 1.55 g. The share hardly depends on it. Nothing here measures a locked wheel:
 // tests/test_car2.c does that, and decides whether the margin is enough.
 //
 //   brake_envelope > physics/src/car2_brake.inc

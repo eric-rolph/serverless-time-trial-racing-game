@@ -139,4 +139,26 @@ describe("a version 3 circuit in the kernel and at the referee", () => {
     sim.step(0, 0, 0, 0);
     expect(sim.tireMaterial(0)).toBe(0);
   }, 120_000);
+
+  it("drives the car of version 3 where the file asks for it: the battery by the kernel's map, replayed by the referee", async () => {
+    resetReplayCache();
+    const withCar = storedTwin("club", FEATURE.surface | FEATURE.controls | FEATURE.car2);
+    const sim = await Sim.instantiate(module);
+    sim.loadTrack(withCar);
+    expect(sim.features()).toBe(FEATURE.surface | FEATURE.controls | FEATURE.car2);
+    // The guide never presses the button here, and the motor pushes all the same.
+    const step = sim.step;
+    let pressed = 0, pushed = 0;
+    sim.step = (s, t, b, f) => { const status = step.call(sim, s, t, b, f); pressed += f & 16 ? 1 : 0; pushed += sim.boost() > 0.2 ? 1 : 0; return status; };
+    const track = { ...parseTrack(buffer(withCar)), bytes: withCar };
+    const lap = await guideLap(sim, track, { background: true, colliders: buildWorldColliders(track) });
+    const log = parseLapLog(lap);
+    expect(pressed).toBe(0);
+    expect(pushed).toBeGreaterThan(2000);
+    expect(sim.energy()).toBeGreaterThan(0.3);
+    expect(replayLap(module, withCar, log, lap)).toMatchObject({ ok: true, lapTicks: log.claimedLapTicks, stateHash: log.finalStateHash });
+    // The same pedals without the car bit are another lap: no map, other brakes, other springs.
+    resetReplayCache();
+    expect(replayLap(module, club3, log, lap).ok).toBe(false);
+  }, 120_000);
 });

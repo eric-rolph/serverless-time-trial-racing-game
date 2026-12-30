@@ -36,7 +36,7 @@ ROOT = HERE.parent
 FIXTURES = ROOT / "tools" / "fixtures" / "surface"
 SRF1_MAGIC = 0x31465253
 TRX1_MAGIC = 0x31585254
-FEATURE_CONTROLS, FEATURE_SURFACE = 1, 2
+FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2 = 1, 2, 4
 KERB_FLAT, KERB_TEETH, KERB_RUMBLE, KERB_SAUSAGE = 0, 1, 2, 3
 KERB_SOUND = ["flatKerb", "rampedKerb", "rumbleKerb", "sausageKerb"]
 
@@ -463,7 +463,7 @@ def request(features=("surface",)):
 
 
 def feature_bits(names):
-    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS}
+    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2}
     return sum(bits[x] for x in set(names))
 
 
