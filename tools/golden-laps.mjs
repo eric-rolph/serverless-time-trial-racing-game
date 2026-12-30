@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Twenty stored runs that every kernel must replay to the same state
+// Twenty-one stored runs that every kernel must replay to the same state
 // (docs/DRIVING-NEXT.md §14, package 0). They hold what "old tracks stay bit
 // for bit" means: gp, club and four rotation circuits, dry and wet, on the
-// guide's line and well off it, with kerbs, grass, props, setups, the wing
+// guide's line, over the kerbs and well off it, with grass, props, setups, the wing
 // and the battery.
 //
-//   node tools/golden-laps.mjs check  [--wasm physics/out/sim.wasm] [--only gp]
-//   node tools/golden-laps.mjs record [--wasm assets/practice/ar01.wasm]
+//   node tools/golden-laps.mjs check  [--wasm file] [--only gp]     (the built kernel, else the committed one)
+//   node tools/golden-laps.mjs record --wasm <reference kernel>
 //
 // check:  replays each run tick by tick and compares, every 400 ticks and at
 //         the end, the state hash and a second hash over values the state
@@ -15,7 +15,7 @@
 // record: drives the runs again and rewrites tools/fixtures/golden-laps/.
 //         Only for a kernel whose behaviour on old tracks is meant to be the
 //         reference: the files in the repository were recorded with the
-//         kernel of sha256 d26622ba… (assets/practice/ar01.wasm on 30 Dec 2026).
+//         kernel of sha256 d26622ba…, the one live on 29 December 2026 (assets/practice/ar01.wasm at commit db4c2d4).
 //
 // The inputs are stored, not driven again at check time, so a later change
 // to the guide driver cannot move the reference.
@@ -23,11 +23,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const DIR = join(ROOT, "tools/fixtures/golden-laps");
+export const DIR = join(ROOT, "tools/fixtures/golden-laps");
 const EVERY = 400;
 const args = process.argv.slice(2);
 const mode = args[0];
@@ -36,7 +36,7 @@ const opt = name => { const i = args.indexOf(`--${name}`); return i < 0 ? null :
 const TRACKS = ["gp", "club", "rot-916936", "rot-916937", "rot-916938", "rot-916939"];
 
 // ------------------------------------------------------------------ kernel
-function kernel(wasmPath) {
+export function kernel(wasmPath) {
   const module = new WebAssembly.Module(readFileSync(wasmPath));
   const imports = {};
   for (const im of WebAssembly.Module.imports(module)) {
@@ -66,7 +66,7 @@ function sideHash(e) {
 }
 
 /** Load, set the session and step the stored inputs. Returns the hashes. */
-function run(e, trackBytes, packed, run, inputs) {
+export function run(e, trackBytes, packed, run, inputs, { replay = false } = {}) {
   const put = bytes => {
     const ptr = e.sim_alloc(Math.max(4, bytes.length));
     if (!ptr) throw new Error("sim_alloc failed");
@@ -82,6 +82,12 @@ function run(e, trackBytes, packed, run, inputs) {
   if (run.setup && e.sim_set_setup(run.setup.wing, run.setup.bias, run.setup.gearing) !== 1) throw new Error("setup refused");
   const dv = new DataView(inputs.buffer, inputs.byteOffset, inputs.byteLength);
   const n = inputs.length / 8, hashes = [], sides = [];
+  if (replay) {
+    // The referee's way: one call. Returns the milliseconds it took.
+    const ptr = put(inputs), t0 = performance.now();
+    const status = e.sim_replay(ptr, n) >>> 0;
+    return { ms: performance.now() - t0, status, hash: hex((BigInt(e.sim_state_hash_hi() >>> 0) << 32n) | BigInt(e.sim_state_hash_lo() >>> 0)) };
+  }
   let seen = 0;
   const mark = () => {
     hashes.push(hex((BigInt(e.sim_state_hash_hi() >>> 0) << 32n) | BigInt(e.sim_state_hash_lo() >>> 0)));
@@ -108,7 +114,7 @@ function pack(inputs) {
   }
   return gzipSync(out, { level: 9 }).toString("base64");
 }
-function unpack(text) {
+export function unpack(text) {
   const raw = new Uint8Array(gunzipSync(Buffer.from(text, "base64"))), n = raw.length / 8;
   const out = new Uint8Array(8 * n), dv = new DataView(out.buffer);
   for (let c = 0; c < 4; c++) {
@@ -172,6 +178,12 @@ async function record(wasmPath) {
     runs.push({ name: `${name}-wet`, track: path, wet: true, inputs: await guide(track, colliders, { wet: true }) });
     const setup = { wing: [2, -3, 1, 3, -1, 0][k], bias: [-3, 4, 2, -4, 1, 3][k], gearing: [1, -2, 3, 0, -3, 2][k] };
     runs.push({ name: `${name}-rough`, track: path, wet: false, setup, inputs: rough(dry, k + 1) });
+    if (name === "rot-916939") {
+      // The guide is told of a wider road, so that its line ends 0.3 m inside
+      // the real edge and the outer wheels run over the kerbs.
+      const wide = { ...track, width: Array.from(track.width, w => 2 * ((w / 2 - 0.3) / 0.55 + 1.55)) };
+      runs.push({ name: `${name}-kerbs`, track: path, wet: false, inputs: await guide(wide, colliders, { forgiving: true }) });
+    }
     if (name === "gp") {
       runs.push({ name: "gp-quick", track: path, wet: false, inputs: await guide(track, colliders, { lateral: 9.6, braking: 11, forgiving: true }) });
       runs.push({ name: "gp-rough-wet-soft-wear", track: path, wet: true, compound: 0, wear: 2, setup: { wing: -3, bias: 0, gearing: -1 }, inputs: rough(dry, 7) });
@@ -228,8 +240,11 @@ async function check(wasmPath, only) {
   return bad === 0 && files.length > 0;
 }
 
-const wasm = resolve(ROOT, opt("wasm") ?? (mode === "record" ? "assets/practice/ar01.wasm" : "physics/out/sim.wasm"));
-if (!existsSync(wasm)) { console.error(`no kernel at ${wasm}`); process.exit(2); }
-if (mode === "record") await record(wasm);
-else if (mode === "check") process.exit((await check(wasm, opt("only"))) ? 0 : 1);
-else { console.error("usage: node tools/golden-laps.mjs check|record [--wasm file] [--only name]"); process.exit(2); }
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (mode === "record" && !opt("wasm")) { console.error("record needs --wasm: name the kernel that is the reference"); process.exit(2); }
+  const wasm = resolve(ROOT, opt("wasm") ?? (existsSync(join(ROOT, "physics/out/sim.wasm")) ? "physics/out/sim.wasm" : "assets/practice/ar01.wasm"));
+  if (!existsSync(wasm)) { console.error(`no kernel at ${wasm}`); process.exit(2); }
+  if (mode === "record") await record(wasm);
+  else if (mode === "check") process.exit((await check(wasm, opt("only"))) ? 0 : 1);
+  else { console.error("usage: node tools/golden-laps.mjs check|record [--wasm file] [--only name]"); process.exit(2); }
+}
