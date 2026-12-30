@@ -316,6 +316,8 @@ export class CloudLayer {
     this.key = "";
     this.front = 0;
     this.taken = [new THREE.Vector4(), new THREE.Vector4()]; // wind and camera when either picture was begun
+    this.high = [1400, 1400]; // height that stands for the layer in either picture
+    this.shotSun = this.sun.clone(); // each picture keeps the sky of the moment it was begun in, down to its last tile
     this.tile = 0;
     this.fade = 0;
     this.last = NaN;
@@ -333,8 +335,9 @@ export class CloudLayer {
     const noiseU = { value: noise }, A = { value: new THREE.Vector4() }, B = { value: new THREE.Vector4() }, sunU = { value: this.sun };
     const mat = (fragmentShader, uniforms) => new THREE.ShaderMaterial({ vertexShader: FULL_VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false, blending: THREE.NoBlending });
     this.layerU = [A, B];
+    this.shotU = [{ value: new THREE.Vector4() }, { value: new THREE.Vector4() }];
     this.from = { value: new THREE.Vector2() };
-    this.shotMat = mat(SHOT_FRAG, { uNoise: noiseU, uLayerA: A, uLayerB: B, uSun: sunU, uFrom: this.from });
+    this.shotMat = mat(SHOT_FRAG, { uNoise: noiseU, uLayerA: this.shotU[0], uLayerB: this.shotU[1], uSun: { value: this.shotSun }, uFrom: this.from });
     this.shadeMat = mat(SHADE_FRAG, { uNoise: noiseU, uLayerA: A, uLayerB: B, uSun: sunU });
     this.iceMat = mat(ICE_FRAG, { uNoise: noiseU });
     const geo = new THREE.BufferGeometry();
@@ -397,7 +400,14 @@ export class CloudLayer {
     if (r.info) r.info.autoReset = info;
   }
 
-  _begin(k, t, x, z) { this.taken[k].set(this.wind[0] * t, this.wind[1] * t, x, z); }
+  _begin(k, t, x, z) {
+    const L = this.layer;
+    this.taken[k].set(this.wind[0] * t, this.wind[1] * t, x, z);
+    this.high[k] = L[1] + L[2] * 0.3;
+    this.shotSun.copy(this.sun);
+    this.shotU?.[0].value.set(L[0], L[1], L[2], L[3]);
+    this.shotU?.[1].value.set(L[4], L[5], L[6] / 1000, 1 / CLOUD_TILE);
+  }
 
   /**
    * Draw the whole picture again at the next update, as the sky is now: for a moment that was not lived through.
@@ -426,12 +436,10 @@ export class CloudLayer {
     const turned = Math.abs(wx0 - this.wind[0]) + Math.abs(wz0 - this.wind[1]) > 0.05;
     const key = `${light.cover.toFixed(2)} ${light.sun.x.toFixed(2)} ${light.sun.y.toFixed(2)} ${light.sun.z.toFixed(2)} ${tower.toFixed(2)}`, U = this.uniforms;
     const L = this.layer, move = U.uShotMove.value;
-    // Weather that runs changes a little all the time: such a sky is taken over with the next picture and fades in.
-    // Only a sky that is suddenly another one is drawn at once
-    const far = light.fixed ? 3 : 1; // running weather may be some way ahead of the picture that is being drawn
-    const big = !this.key || turned || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 * far || Math.abs(tower - (this.tower ?? 0)) > 0.1 * far || (!light.fixed && this.sun.dot(light.sun) < 0.995);
-    const fresh = (key !== this.key || turned) && (big || this.redraw || this.tile === 0 || !this.shots);
-    if (fresh) {
+    if (key !== this.key || turned) {
+      // Weather that runs changes a little all the time: the shadows on the ground follow in small steps, and the sky
+      // is taken over with the next picture and fades in. Only a sky that is suddenly another one is drawn at once
+      const big = !this.key || turned || Math.abs(light.cover - (this.cover ?? 9)) > 0.05 || Math.abs(tower - (this.tower ?? 0)) > 0.1 || (!light.fixed && this.sun.dot(light.sun) < 0.995);
       this.wind[0] = wx0; this.wind[1] = wz0;
       this.layer.splice(0, 7, ...layerFor(light.cover));
       if (light.cover < 0.16) L[0] *= light.cover / 0.16; // a clear sky: the few clouds of the thinnest layer, fewer still
@@ -446,7 +454,6 @@ export class CloudLayer {
       this.redraw = this.redraw || big;
       this.shadeDue = true;
     }
-    U.uShotLook.value.x = L[1] + L[2] * 0.3;
     const deck = Math.max(0, Math.min(1, (light.cover - 0.72) / 0.14));
     U.uIceShare.value.set(light.ice * (1 - deck), light.ice > 0.6 && light.cover < 0.35 ? (light.ice - 0.6) * 0.9 : 0, 0.9 - 0.42 * deck, deck);
     U.uShotLook.value.w = -WIND[0] * 2.4 * t;
@@ -481,6 +488,7 @@ export class CloudLayer {
     const [a, b] = this.taken, s = this.fade * this.fade * (3 - 2 * this.fade);
     move.set(wx - a.x - (at.x - a.z), wz - a.y - (at.z - a.w), wx - b.x - (at.x - b.z), wz - b.y - (at.z - b.w));
     U.uShotLook.value.y = this.front ? 1 - s : s;
+    U.uShotLook.value.x = this.high[0] + (this.high[1] - this.high[0]) * U.uShotLook.value.y;
   }
 
   /** The race starts in the sun: of some places under the layer the one that leaves the circuit the most light. */
