@@ -34,6 +34,7 @@ export class Field {
     this.loops = new Map();
     this.hits = new Set();
     this.cheerAt = this.crushAt = this.shock = this.charge = this.locked = this.wallSide = 0;
+    this.held = this.cutFlow = 0;
   }
   warm(name) {
     const a = this.a, ctx = a.ctx;
@@ -67,6 +68,7 @@ export class Field {
     this.restoreCrash(t);
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
     this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = null;
+    this.held = this.cutFlow = 0;
   }
   start(name,t,rate,pan,dest,loop,offset) {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
@@ -159,7 +161,13 @@ export class Field {
     this.charge = load + coast;
     const pumping = awake * (1-load) * unit((rpm/rate-2500)/5200);
     const impact = a.prevGear === 0 && !(a._prevSpeed >= 1.2) ? 0 : this.unload(t);
-    const pressure = awake * balance * (1-.86*impact) * (a._cutting ? .23 :
+    // The spark cuts, but a driven gearbox does not stop shaking
+    // the case. Carry the previous frame's torque across engagement
+    // only if it immediately followed a cut.
+    const gear = a.prevGear;
+    const retained = this.cutFlow;
+    this.cutFlow = cabin && a._cutting ? unit((gear-1)/3)*load : 0;
+    const pressure = awake * balance * (1-.86*impact) * (a._cutting ? .23+.61*this.cutFlow :
       .18+.82*load+.55*coast+.16*pumping) * (a._misfireMul ?? 1);
     // Reuse one decoded voice if the engine drops to its light mode.
     // No loads, extra filters for the body, one-shots or crowd in that mode.
@@ -170,11 +178,12 @@ export class Field {
       this.loop("power","power",t,.72*pressure,rpm/6000,0,a.channels.exhaust);
       return;
     }
-    const gear = a.prevGear, level = unit((rpm/rate-3900)/7400);
+    const level = unit((rpm/rate-3900)/7400);
     if (this.prevGear>0 && gear>this.prevGear && load>.35) {
       const tall = unit((gear-2)/4);
       this.hit("shift",t,(.39-.22*tall)*balance,rate*(.91+.31*tall),0,a.channels.gears);
       this.rejoin = t;
+      this.held = retained;
     }
     // Crossing the pedal threshold can take several frames. The retained
     // pressure distinguishes a brisk lift from rolling off gently.
@@ -191,10 +200,11 @@ export class Field {
     // A shift interrupts exhaust flow before torque loads the new gear.
     // The airbox, exhaust and the mechanical catch settle at different rates.
     const since = this.rejoin == null ? 2 : Math.max(0,t-this.rejoin)*rate;
-    const shift = since < 1.2 ? Math.exp(-since/.165) : 0;
+    const held = cabin ? this.held : 0;
+    const shift = since < 1.2 ? Math.exp(-since/(.195-.116*held)) : 0;
     // Taller gears take up less shaft slack after the cut.
     const gap = unit(1-since/(.152-.072*unit((gear-1)/5)));
-    const flow = pressure * (1 - .84*gap*gap);
+    const flow = pressure * (1 - (.84-.57*held)*gap*gap);
     // At a closed pedal the residual note lives in the two orders.
     // A broad induction roar must not follow them down the entire hill.
     const loaded = unit(load + .48*coast);
@@ -210,20 +220,20 @@ export class Field {
     // the crank's sixth order at idle, fading into the running motor
     // before the measured rise would pitch the rattle out of range.
     const idle = cabin && awake<1 && !a._stall && !a.carDead
-      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.088+.149*unit(a._prevSpeed/12))*
+      ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.054+.149*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
     if (idle) {
       const still = unit((3100-rpm/rate)/1540);
-      this.loop("rest","rest",t,idle*still*(4.5-2.87*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
+      this.loop("rest","rest",t,idle*still*(7.42-5.65*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
     }
     this.loop("power","power",t,idle+flow*(tv ? 1.29+1.34*away : cabin ? 1.61-.7*loaded : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
     if (cabin && awake && !a._stall && !a.carDead) {
-      const caseLevel = awake*balance*(.1+.29*this.charge+.15*push+.08*pumping)*
+      const caseLevel = awake*balance*(.19+.36*this.charge+.15*push+.12*pumping)*
         (1-.46*impact)*(1-.25*gap)*(a._misfireMul ?? 1);
-      this.loop("case","case",t,caseLevel,rate*(.59+.42*level),-.08,a.channels.exhaust,.068);
+      this.loop("case","case",t,caseLevel,rate*(.52+.25*level+.22*unit(a._prevSpeed/60)),-.14,a.channels.exhaust,.114);
     }
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
@@ -233,7 +243,7 @@ export class Field {
     // Follow its short rebound independently of the exhaust and gears.
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
     const caseFlow = (pressure + awake*balance*(.22*impact*unit(this.wash) +
-      .37*response*(1-impact)*unit(1-load))) * (1-.69*gap*gap);
+      .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
     this.loop("block","block",t,caseFlow*(cabin ? 1.76-.22*this.charge-.49*slow+.21*shift+1.42*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
@@ -257,7 +267,7 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? 1.46+1.1*v+.31*unit(x.slip-.7) : 1;
+      const rolling = asphalt ? 1.46+1.98*v+.31*unit(x.slip-.7) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }

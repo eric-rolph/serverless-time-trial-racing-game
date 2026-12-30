@@ -482,6 +482,34 @@ it("retains case vibration through a shift without starting it when stalled",()=
   expect(f.loops.has("case")).toBe(false);
 });
 
+it("keeps more case vibration across a loaded tall-pair cut, without leaking it across a seek",()=>{
+  const ratio = (gear,seek=false) => {
+    const {a,f}=rig();
+    f.buffers.contact={};
+    a.channels.gears={};
+    a.prevGear=gear;
+    a.revTarget=6800;
+    f.motor(1,.97,1,true,false,1);
+    const full=f.loops.get("block").level.value;
+    a._cutting=true;
+    f.motor(1.02,.97,1,true,false,1);
+    const cut=f.loops.get("block").level.value;
+    if (seek) {
+      f.clear(1.04);
+      a._cutting=false;
+      f.motor(1.05,.97,1,true,false,1);
+    }
+    a._cutting=false;
+    a.prevGear++;
+    f.motor(1.08,.97,1,true,false,1);
+    return [cut/full, f.loops.get("block").level.value/full];
+  };
+  const low=ratio(1), high=ratio(4);
+  expect(high[0]).toBeGreaterThan(2*low[0]);
+  expect(high[1]).toBeGreaterThan(2*low[1]);
+  expect(ratio(4,true)[1]).toBeCloseTo(low[1]);
+});
+
 it("keeps the idle and firing orders in the cockpit at a rolling stop and respects a stall",()=>{
   const {a,f}=rig();
   f.buffers.contact={};
