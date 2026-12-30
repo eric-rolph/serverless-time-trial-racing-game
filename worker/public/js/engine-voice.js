@@ -78,6 +78,7 @@ export class EngineVoice {
     this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
+    this.residual = 0;
     this.cut = 1; this.cutFor = 0; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0; this.lastOpen = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.turboPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0, 0, 0]; this.gain = 0.2; this.dullness = 0; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.t2 = coef(0.0012, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -194,8 +195,14 @@ export class EngineVoice {
               const release = Math.max(smooth(.04, .32, this.recentLoad - open), smooth(.36, .8, back));
               const closed = running * (1 - smooth(.005, .11, open));
               const coast = closed * (.36 + .64 * release);
-              lit = .5 + .5 * this.noise() < 1 - coast * (.58 - .2 * back);
+              // The six cylinders draw from a shared plenum. During a
+              // hot lift, adjacent cycles can burn in clusters. Update
+              // residual charge once per two crank revolutions.
+              if (!k) this.residual = .68*this.residual + .32*luck;
+              const heat = release * smooth(4900,9300,rpm);
+              lit = .5 + .5 * this.noise() < 1 - coast * (.58 - .2 * back - .8*heat*this.residual);
               s += ((lit ? .40 + .24 * luck : .09 + .05 * luck) - s) * coast;
+              s *= 1 + .49*heat*closed*this.residual;
               const fuel = closed * release;
               if (lit && fuel > 0 && this.heat > .3 && rev > .25 && .5 + .5 * this.noise() < .02 * (.5 + back) * fuel) {
                 // A light trailing pedal gets a softer afterfire than hard
@@ -238,7 +245,11 @@ export class EngineVoice {
       // A closed throttle still pumps air. Let the crank wind down under
       // the short, irregular combustion noise after the accelerator lifts.
       const high = smooth(6500, 11000, rpm);
-      out += high * (.62 * hard * open + .63 * rush + .48 * (a - b) * (1 - open));
+      // Expose the two banks through the collector when the shafts
+      // pick up slack. The charge dies away while the crank keeps turning.
+      const release = 1 - open;
+      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush +
+        (a - b) * (.22*open + (.72 + .54*this.recentLoad)*release + .95*this.lash));
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short

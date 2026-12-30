@@ -65,8 +65,8 @@ export class Field {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
     const src = ctx.createBufferSource(), p = ctx.createStereoPanner(), g = ctx.createGain();
     src.buffer = this.buffers[bank];
-    src.playbackRate.value = rate;
-    p.pan.value = pan;
+    src.playbackRate.value = src.playbackRate._field = rate;
+    p.pan.value = p.pan._field = pan;
     g.gain.value = 0;
     let body;
     if (name === "rasp" && ctx.createBiquadFilter) {
@@ -131,9 +131,9 @@ export class Field {
   // of the load on the shafts, never the RPM supplied by the car.
   unload(t) {
     if (!this.shock || t >= this.crushAt) return 0;
-    const age = t + .46 - this.crushAt;
-    const fall = unit((.46-age)/.342);
-    return this.shock * unit(age/.027) * fall*fall * (.86 + .14*Math.cos(57*age));
+    const age = t + .54 - this.crushAt;
+    const fall = unit((.54-age)/.43);
+    return this.shock * unit(age/.027) * fall*(2-fall) * (.9 + .1*Math.cos(57*age));
   }
   motor(t,load,rate,cabin,tv,balance,dt = 1/60) {
     const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
@@ -153,7 +153,7 @@ export class Field {
     }
     const gear = a.prevGear, level = unit((rpm/rate-3900)/7400);
     if (this.prevGear>0 && gear>this.prevGear && load>.35) {
-      this.hit("shift",t,.36*balance,rate*1.1,0,a.channels.gears);
+      this.hit("shift",t,.69*balance,rate*1.1,0,a.channels.gears);
       this.rejoin = t;
     }
     if (this.prevLoad>.59 && load<.27 && level>.26 && !(this.liftAt>t)) {
@@ -211,18 +211,23 @@ export class Field {
     const cold = unit((72-x.temperature)/45), hot = unit((x.temperature-100)/36);
     const rough = .19*chip + .18*heat + .19*wear + .15*cold*unit(x.slip);
     const roll = (x.phase || 0)+c*2;
-    const flutter = 1 + (.08*drive+.37*chip)*Math.sin(roll) + .22*spin*Math.sin(roll*2);
-    const k = (front ? 1.01 : .59) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
-    const torn = .5+.5*Math.cos(roll);
-    const level = rough + .37*warning + drive*(.34+.080*locked+.136*spin);
-    const chatter = 1 + (3.1*wear+1.8*chip)*torn**6 + 2.35*heat*(1-torn)**4;
+    const flutter = 1 + (drive || chip ? (.08*drive+.37*chip)*Math.sin(roll) : 0) +
+      (spin ? .22*spin*Math.sin(roll*2) : 0);
+    const k = (front ? 1.01 : .59+.162*spin) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
+    const torn = wear || chip || heat ? .5+.5*Math.cos(roll) : 0;
+    // Grip repeatedly breaks and recovers near peak slip. Let the
+    // wavering recorded squeal through as the footprint tears away.
+    const shear = unit((x.slip-1)/1.3) * (1-locked) * (1-spin);
+    const level = rough + .37*warning + drive*(.35+.11*locked+.35*spin+.24*shear);
+    const chatter = 1 + (wear || chip ? (3.1*wear+1.8*chip)*torn**6 : 0) +
+      (heat ? 2.35*heat*(1-torn)**4 : 0);
     if (attack) {
       this.hit("lock",t,.061*scuff*locked,(front ? 1.16 : .89)*rate*(.94+.21*v+.026*c),side,a.tyreRadio);
     }
     // Slip changes the strength of this broadband layer far more than
     // its pitch. Keep neighbouring contact patches out of unison.
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.78+.34*v+.057*spin-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
+      k*rate*(.78+.34*v+.057*spin+.19*shear-.08*locked+.044*(c%2)),side,a.tyreRadio,.014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;
@@ -258,8 +263,8 @@ export class Field {
     if (!impulse || (t < this.crushAt && impulse <= this.shock)) return;
     const fresh = t >= this.crushAt;
     this.shock = impulse;
-    this.crushAt = t+.46;
+    this.crushAt = t+.54;
     if (fresh && (mat === 1 || mat === 2))
-      this.hit("crumple",t+.019,.31*sev*dry,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
+      this.hit("crumple",t+.033,.395*sev*dry,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
   }
 }

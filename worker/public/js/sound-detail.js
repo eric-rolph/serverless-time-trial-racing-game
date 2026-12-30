@@ -260,7 +260,15 @@ export class Detail {
       b.level *= 1+swell;
       b.grit *= 1+swell*.38;
     }
-    if (w.road) {
+    // Leave the smooth noise bed running between control changes.
+    // Block spacing and loose stones still advance on every frame.
+    if (w.road && !(b.level && m === w.last && !b.hz && w.body === b.body &&
+        w.high === b.high && w.grit === b.grit && w.gain === b.level*mix && w.pan === b.pan)) {
+      w.body = b.body;
+      w.high = b.high;
+      w.grit = b.grit;
+      w.gain = b.level*mix;
+      w.pan = b.pan;
       target(w.road.bands[0].q, b.hz >= 34 ? 6 : 1.4, t);
       w.road.play(b, t, mix * (b.hz >= 34 ? 1.65 : 1));
       // Clock close-set blocks at audio rate, including at high speed.
@@ -287,7 +295,16 @@ export class Detail {
         }
       }
     }
-    if (m !== w.last) w.joint = 0;
+    if (m !== w.last) {
+      w.joint = 0;
+      // The recorded stone shower has a distance counter for each
+      // microphone. Decorrelate the second stones, never the entry hit.
+      if (m === "gravel" && b.level) {
+        const mic = a.surfaces?.wheels?.[c];
+        if (mic?.last === m && mic.loaded && mic.travel >= 0 && mic.travel < 4)
+          mic.travel -= c * 5.3;
+      }
+    }
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
     if (b.level && rubble) {
       // The first loaded tyre strikes immediately. Offset simultaneous
@@ -398,7 +415,9 @@ export class Detail {
       x.preLock = a._cornerPreLocks[c];
       x.bite = a._cornerBite[c];
       x.rear = c >= 2;
-      const patch = tread(x, w.patch);
+      const silent = x.slip <= .34 && !x.bite && !x.preLock && !x.lock && !x.spin &&
+        !x.wear && !x.graining && !x.blistering;
+      const patch = silent ? null : tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
       let angular;
@@ -419,8 +438,12 @@ export class Detail {
       if (fallback && (x.lock || x.slip>1) || this.motion.voices.has(c+4))
         this.motion.layer(c+4,3,t,fallback*Math.max(x.lock,.57*unit(x.slip-1))*.46,
           (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
-      this.wheel(c, x, t, dt * rate, rate, mix * (1 - .56*unit(patch.level * 7)));
+      this.wheel(c, x, t, dt * rate, rate, patch ? mix * (1 - .56*unit(patch.level * 7)) : mix);
       if (light) continue;
+      if (!patch) {
+        if (w.tyre?.live) w.tyre.quiet(t);
+        continue;
+      }
       if (!w.tyre && patch.level) w.tyre = new Grain(a.ctx, a.tyreTrim, a.noiseBuf, .47 + c*1.13);
       if (w.tyre) {
         // Rubber sticks and releases at the footprint. Torn tread interrupts
@@ -433,8 +456,12 @@ export class Detail {
           const hz = damage && scuff ? angular*rate/(2*Math.PI) : 0;
           w.tyre.ridges(a.ctx,hz,damage*scuff*(.153+.15*hot),t);
         }
-        const lift = .5 + .5*Math.cos(w.phase + .81*c);
-        patch.level *= 1 + chip * (.23 + .46*Math.sin(2*w.phase)) + hot * (2.3*lift**6 - .3) + x.spin * (.39*Math.sin(.74*w.phase)+.21*lift);
+        if (chip) patch.level *= 1 + chip*(.23+.46*Math.sin(2*w.phase));
+        if (hot || x.spin) {
+          const lift = .5 + .5*Math.cos(w.phase + .81*c);
+          if (hot) patch.level *= 1 + hot*(2.3*lift**6 - .3);
+          if (x.spin) patch.level *= 1 + x.spin*(.39*Math.sin(.74*w.phase)+.21*lift);
+        }
         target(w.tyre.bands[1].q, .84 + chip*2.3 + patch.tear*5.8, t);
       }
       if (patch.tear) {

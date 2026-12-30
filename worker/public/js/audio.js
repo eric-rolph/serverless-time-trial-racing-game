@@ -1073,6 +1073,7 @@ export class EngineAudio {
     const vehicle = gain(ctx, 1);
     this.distanceGain = vehicle.gain;
     this.distanceFilter = filter(ctx, "lowpass", nyquistCap(ctx), 0.68);
+    this._eqCamera = null;
     this.cameraBodyEq = filter(ctx, "peaking", 170, 0.85);
     this.cameraBodyEq.gain.value = 0;
     this.cameraAirShelf = filter(ctx, "highshelf", 3400, 0.707);
@@ -1260,7 +1261,7 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, .235);
+    this.crashOwn = gain(ctx, .25);
     const crashCabin = filter(ctx, "highshelf", 1650, .7);
     crashCabin.gain.value = -4.5;
     this.crashOwn.connect(crashCabin).connect(this.impactBus);
@@ -5059,36 +5060,41 @@ export class EngineAudio {
     const broken = this._damageEngine >= 0.69 && speed < 1 && (idle || !(throttle > 0.08));
     this._stall = broken ? this._stall + dtSec : 0;
     target(this.ownSource.gain, this._classified || this._stall > 0.4 ? 0 : LEVEL.own, t, this._stall > 0.4 ? 0.2 : 0.04);
-    if (this.distanceFilter) {
-      const airAbsHz = tv ? clampHz(1.4 * airCutoff(distance), 1150, 17500, nyq) : nyq;
-      target(this.distanceFilter.frequency, airAbsHz, t, 0.04);
-    }
-    if (this.vehiclePan) {
-      target(this.vehiclePan.pan, tv ? tvPan : 0, t, 0.03);
-    }
-    if (this.cameraBodyEq) {
-      const camBodyHz = cockpit ? 105 : tcam ? 125 : bumper ? 145 : tv ? 135 : 118;
-      const camBodyDb = cockpit ? 4.3 : tcam ? 0.6 : bumper ? -2.2 : tv ? (0.5 * tvRecede - 1.2 * distNorm) : 2.0;
-      target(this.cameraBodyEq.frequency, clampHz(camBodyHz, 80, 400, nyq), t, 0.04);
-      target(this.cameraBodyEq.gain, clamp(camBodyDb, -12, 12), t, 0.04);
-    }
-    if (this.cameraAirShelf) {
-      const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 1900 : 4200;
-      const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
-      target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
-      target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
-    }
-    if (this.tvWhoosh) {
-      if (hasTvGeom && speed > 14) {
-        const nearPass = Math.pow(clamp(1 - (distance - 4) / 22, 0, 1), 1.75);
-        const wakeBoost = 0.85 + 0.20 * fade(-toward, -10, 18);
-        const whooshLvl = nearPass * fade(speed, 14, 62) * .47 * wakeBoost;
-        const whooshHz = clampHz((310 + speed * 9.5) * pitch, 220, 2400, nyq);
-        if (whooshLvl > 0.001) this.whooshBranch.wake(t, 0.5);
-        target(this.tvWhoosh.level, whooshLvl, t, 0.025);
-        target(this.tvWhoosh.freq, whooshHz, t, 0.025);
-      } else {
-        target(this.tvWhoosh.level, 0, t, 0.03);
+    // Only trackside cameras move relative to the car. Keep updating
+    // their distance, pan and air absorption throughout the pass.
+    if (tv || camera !== this._eqCamera) {
+      this._eqCamera = camera;
+      if (this.distanceFilter) {
+        const airAbsHz = tv ? clampHz(1.4 * airCutoff(distance), 1150, 17500, nyq) : nyq;
+        target(this.distanceFilter.frequency, airAbsHz, t, 0.04);
+      }
+      if (this.vehiclePan) {
+        target(this.vehiclePan.pan, tv ? tvPan : 0, t, 0.03);
+      }
+      if (this.cameraBodyEq) {
+        const camBodyHz = cockpit ? 105 : tcam ? 125 : bumper ? 145 : tv ? 135 : 118;
+        const camBodyDb = cockpit ? 4.3 : tcam ? 0.6 : bumper ? -2.2 : tv ? (0.5 * tvRecede - 1.2 * distNorm) : 2.0;
+        target(this.cameraBodyEq.frequency, clampHz(camBodyHz, 80, 400, nyq), t, 0.04);
+        target(this.cameraBodyEq.gain, clamp(camBodyDb, -12, 12), t, 0.04);
+      }
+      if (this.cameraAirShelf) {
+        const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 1900 : 4200;
+        const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
+        target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
+        target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
+      }
+      if (this.tvWhoosh) {
+        if (hasTvGeom && speed > 14) {
+          const nearPass = Math.pow(clamp(1 - (distance - 4) / 22, 0, 1), 1.75);
+          const wakeBoost = 0.85 + 0.20 * fade(-toward, -10, 18);
+          const whooshLvl = nearPass * fade(speed, 14, 62) * .47 * wakeBoost;
+          const whooshHz = clampHz((310 + speed * 9.5) * pitch, 220, 2400, nyq);
+          if (whooshLvl > 0.001) this.whooshBranch.wake(t, 0.5);
+          target(this.tvWhoosh.level, whooshLvl, t, 0.025);
+          target(this.tvWhoosh.freq, whooshHz, t, 0.025);
+        } else {
+          target(this.tvWhoosh.level, 0, t, 0.03);
+        }
       }
     }
     // Crisp quadratic auto-blip decay so overrun crackles unblock promptly on trailing throttle
@@ -5112,6 +5118,8 @@ export class EngineAudio {
     } else if (this.playbackRates) {
       for (const r of this.playbackRates) target(r, this.revTarget / 3600, t, 0.017, 0.001);
     }
+    // A hard impact unloads the mesh and intake until the shafts
+    // take up torque again. The crank and wheel speeds stay physical.
     const load = Math.pow(opening, 0.78);
     const overrun = (1 - load) * fade(rpm, 2100, 5000);
     const pitLim = !idle && extras?.pitLimiter ? clamp(Number(extras.pitLimiter), 0, 1) : 0;
@@ -5157,11 +5165,11 @@ export class EngineAudio {
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more
     const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : overrun, pipeIdle = loop ? idleBoost * 0.17 : idleBoost;
     const pull = loop ? 1 + 0.9 * load : 1;
-    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul, t);
+    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     if (this.intakeCutoff) target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
     if (this.airboxLowFreq) target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
-    target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul), t);
+    target(this.induction, camIndBase * load * (0.45 + rev) * pull * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
       const camAuxMul = cockpit ? .31 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
@@ -5609,7 +5617,7 @@ export class EngineAudio {
     // Pull only the sustained mesh whine back as the tire loads up. Its
     // upper partials can mask the front contact. The paddle still cuts through.
     const bite = Math.max(cornerBite[0], cornerBite[1], cornerBite[2], cornerBite[3]);
-    target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite), t, .038);
+    target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite) * (1-.89*shock), t, .038);
     const understeerBias = fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = fade(rearPeak - frontPeak, 0.08, 0.45);
     let maxComp = 0;

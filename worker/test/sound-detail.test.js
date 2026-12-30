@@ -66,6 +66,22 @@ describe("wheel materials", () => {
     d.clear();
     expect(w.carried).toBe(0);
   });
+  it("separates the recorded gravel showers without retriggering or moving the entry hit",()=>{
+    const {a,d}=tapRig();
+    const wheels=Array.from({length:4},()=>({last:"gravel",loaded:true,travel:1,edge:"gravel",next:.14}));
+    a.surfaces={wheels};
+    const drive=(c,t,load=input.load)=>d.wheel(c,{...input,material:"gravel",load},t,1/60,1,1);
+    for(let c=0;c<4;c++) drive(c,0);
+    const distances=wheels.map(x=>x.travel);
+    expect(new Set(distances).size).toBe(4);
+    expect(distances[0]).toBe(1);
+    for(let c=0;c<4;c++) {
+      drive(c,.02);
+      drive(c,.04,0);
+      drive(c,.06);
+      expect(wheels[c]).toMatchObject({travel:distances[c],edge:"gravel",next:.14});
+    }
+  });
   it("spreads gravel pickups, reuses both road channels and clears delayed rebounds",()=>{
     const {d,a,sources,filters}=tapRig();
     const step=(t,material)=>{

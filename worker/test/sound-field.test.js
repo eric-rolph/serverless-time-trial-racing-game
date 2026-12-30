@@ -226,7 +226,13 @@ it("changes the abrasion level under spin without a repeating wide pitch sweep",
   f.contact(2,{...x,spin:.45},1,1,1,1);
   const voice=f.loops.get(6),low=voice.src.playbackRate.value,gain=voice.level.value;
   f.contact(2,{...x,spin:1},1.25,1,1,1);
-  expect(voice.src.playbackRate.value/low).toBeLessThan(1.035);
+  // A saturated spin is brighter than partial traction. With a
+  // steady pedal the pitch must settle, independent of elapsed time.
+  const high=voice.src.playbackRate.value;
+  expect(high/low).toBeGreaterThan(1.04);
+  expect(high/low).toBeLessThan(1.17);
+  f.contact(2,{...x,spin:1,phase:4.3},1.42,1,1,1);
+  expect(voice.src.playbackRate.value).toBe(high);
   expect(voice.level.value).not.toEqual(gain);
   f.contact(3,{...x,spin:1,side:.8},1.25,1,1,1);
   expect(f.loops.get(7).src.playbackRate.value).not.toEqual(voice.src.playbackRate.value);

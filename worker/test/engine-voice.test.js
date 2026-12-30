@@ -253,3 +253,17 @@ it("keeps the six combustion events in step with a 12k display and moves the fue
   expect(engine.cutIn).toBeGreaterThan(0);
   expect(limit.every(x => x.every(Number.isFinite))).toBe(true);
 });
+
+it("groups combustion on a hot lift, preserves crank time and settles when the pedal reopens",()=>{
+  const drive=t=>({rpm:9840,redline:12000,gear:5,load:t<.5 || t>=1 ? .94 : 0,engineBrake:t>=.5 && t<1 ? .92 : 0});
+  const e=new EngineVoice(SR), other=new EngineVoice(SR);
+  e.even=other.even=true;
+  const a=run(1.5,drive,{engine:e,block:96})[0], b=run(1.5,drive,{engine:other,block:240})[0];
+  expect(e.cycles+e.crankDeg/720).toBeCloseTo(123,5);
+  expect(e.strokes-e.lit).toBeGreaterThan(20);
+  expect(e.strokes-e.lit).toBeLessThan(185);
+  expect(Math.abs(e.residual)).toBeGreaterThan(0);
+  expect(e.open).toBeGreaterThan(.9);
+  expect(power(a,SR*55/100,SR*9/10)).toBeLessThan(power(a,SR*11/10));
+  expect(power(b)).toBeCloseTo(power(a),8);
+});
