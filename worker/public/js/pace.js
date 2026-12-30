@@ -1,6 +1,6 @@
 // Personal and leaderboard references share the same 400 Hz input format.
 // Replay in a separate WASM instance, never in the player's live simulation.
-import { readSetup } from "./car-setup.js";
+import { readLogSetup, setupBytes } from "./car-setup.js";
 import { lapStore, packLog } from "./lap-store.js";
 import { GhostPath, ReplayTape } from "./replay.js";
 import { traceInWorker } from "./replay-job.js";
@@ -182,24 +182,24 @@ export class PaceBook {
   }
 }
 
-/** Parse LAPLOG v1/v2: one complete lap from a standing start on this circuit. */
+/** Parse LAPLOG v1 to v3: one complete lap from a standing start on this circuit. */
 function readLog(log, trackHash, unchecked = false) {
   const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.byteLength < 32 || view.getUint32(0, true) !== 0x474c5453 ||
-      ![1, 2].includes(view.getUint16(4, true)) || view.getUint16(6, true) !== TICK_RATE) {
+      setupBytes(view.getUint16(4, true)) < 0 || view.getUint16(6, true) !== TICK_RATE) {
     throw new Error("Unsupported replay format");
   }
   if (!unchecked && view.getBigUint64(8, true) !== trackHash) throw new Error("Replay is from a different circuit");
   const lapTicks = view.getUint32(16, true), size = lapTicks * RECORD_BYTES;
-  const v2 = view.getUint16(4, true) === 2, tail = 20 + size + (v2 ? 4 : 0);
+  const version = view.getUint16(4, true), tail = 20 + size + setupBytes(version);
   if (view.byteLength !== tail + 12 || view.getUint32(tail + 8, true) !== lapTicks) {
     throw new Error("Expected one complete standing-start lap");
   }
   return {
     lapTicks,
     ticks: new DataView(bytes.buffer, bytes.byteOffset + 20, size),
-    setup: v2 ? readSetup(view, tail - 4) : null,
+    setup: readLogSetup(view, version, tail),
     finalHash: unchecked ? undefined : view.getBigUint64(tail, true),
   };
 }

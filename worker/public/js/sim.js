@@ -2,6 +2,7 @@
 // (the deployed page names the exact kernel and its referee hash).
 
 import { get } from "./loader.js";
+import { FIELDS3, isSetup3 } from "./car-setup.js";
 
 export const STATUS = { RUNNING: 0x1, LAP_COMPLETE: 0x2, OFF_TRACK: 0x4, LAP_INVALID: 0x8, LIMITS: 0x10, ERROR: 0x80000000 };
 // Bits of the flags word of step(). DRS and BOOST are requests: the kernel
@@ -185,9 +186,25 @@ export class Sim {
   reset() { this.e.sim_reset(); }
 
   /** Setup is a grid operation. Refuse to silently replay a different car. */
-  setSetup({ wing, bias, gearing }) {
+  setSetup(setup) {
+    if (isSetup3(setup)) {
+      // LAPLOG 3: twelve signed bytes, in the order of the log (CONTRACTS section 3).
+      if (!this.e.sim_set_setup3) throw new Error("This setup needs the next physics kernel");
+      this._setupPtr ||= this.e.sim_alloc(12);
+      const bytes = new Int8Array(this.e.memory.buffer, this._setupPtr, 12);
+      FIELDS3.forEach((k, i) => { bytes[i] = setup[k]; });
+      bytes[11] = 0;
+      if (!this.e.sim_set_setup3(this._setupPtr)) throw new Error("Setup unavailable outside the grid, or not on this circuit");
+      return;
+    }
+    const { wing, bias, gearing } = setup;
     if (!this.e.sim_set_setup?.(wing, bias, gearing)) throw new Error("Setup unavailable outside the grid");
   }
+
+  /** Feature bits of the loaded circuit (bit 0: live controls). 0 on older kernels and old circuits. */
+  features() { return this.e.sim_features?.() ?? 0; }
+  /** Where a live control stands now (CONTROL in car-setup.js), in steps from stock. */
+  control(which) { return this.e.sim_control?.(which) ?? 0; }
 
   step(steer, throttle, brake, flags) {
     return this.e.sim_step(steer, throttle, brake, flags) >>> 0;
