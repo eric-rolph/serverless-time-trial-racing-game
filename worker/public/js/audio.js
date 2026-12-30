@@ -1282,7 +1282,7 @@ export class EngineAudio {
 
     // Everything placed in the scene that is not a racing car: sirens, crews, camps, wrecks. One low-pass and
     // level stand for the cockpit around the listener.
-    this.crashOwn = gain(ctx, .60);
+    this.crashOwn = gain(ctx, .51);
     const crashCabin = filter(ctx, "highshelf", 1650, .7);
     crashCabin.gain.value = -3.5;
     this.crashOwn.connect(crashCabin).connect(this.impactBus);
@@ -5570,7 +5570,7 @@ export class EngineAudio {
     const falling = clamp(finite(extras?.weather?.rain, finite(wetness)));
     // Water noise approaches the motor level at speed. Ease the sustained
     // bed down in the cabin, leaving the four contact warnings alone.
-    target(this.roadWeather.gain, 1 - (cockpit ? .54 : .28) * wet, t, .095);
+    target(this.roadWeather.gain, 1 - (cockpit ? .57 : .28) * wet, t, .095);
     if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
       const retry = this._roadRetry;
       this._roadRetry = null;
@@ -5772,7 +5772,7 @@ export class EngineAudio {
     const saturated = fade(Math.max(frontPeak,rearPeak), 1.05, 1.8);
     let warning = 0;
     for (let c=0;c<4;c++) warning = Math.max(warning, cornerBite[c], cornerPreLocks[c]);
-    target(this.tyreTrim.gain, 1.4 - .69*saturated*(1-fade(warning, .04, .24)), t, .046);
+    target(this.tyreTrim.gain, 1.4 - (this.quality < 2 && this.detail?.motion?.buffer ? .84 : .69)*saturated*(1-fade(warning, .04, .24)), t, .046);
     if (this._radioDuckActive && this._open > 0 && this.tyreRadio)
       target(this.tyreRadio.gain, this._tyreRadioGain(), t, .04);
 

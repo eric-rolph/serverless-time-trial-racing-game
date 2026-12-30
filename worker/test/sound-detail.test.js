@@ -119,3 +119,42 @@ it("strikes just the leading edge of a metal plate and accepts the weather vecto
   expect(hits[1]/hits[0]).toBeCloseTo(5/3);
   expect(weather({wind:{right:-9,forward:12},lightningDistance:343})).toMatchObject({wind:.5,pan:-.6,delay:1});
 });
+
+it("only runs motion loops during demand and releases them on seek",()=>{
+  const starts=[],stops=[];
+  const param=()=>({value:0,setTargetAtTime(v){this.value=v}});
+  const node=()=>({connect(n){return n},disconnect(){},gain:param(),pan:param(),frequency:param()});
+  const d=new Detail({ctx:{currentTime:0,createBufferSource:()=>({...node(),playbackRate:param(),
+    start(t,offset){starts.push(offset)},stop(t){stops.push(t)}}),createGain:node,
+    createBiquadFilter:node,createStereoPanner:node}});
+  const layer=(t,level)=>d.motion.layer("coast",0,t,level,1,0,node());
+  layer(0,1);
+  expect(starts).toHaveLength(0);
+  d.motion.buffer={};
+  layer(0,.4);layer(.12,.6);layer(.21,0);
+  expect(starts).toHaveLength(1);
+  expect(stops).toHaveLength(0);
+  layer(.4,0);
+  expect(stops).toHaveLength(1);
+  layer(.75,.4);d.clear();
+  expect(stops).toHaveLength(2);
+  expect(d.motion.voices.size).toBe(0);
+});
+
+it("keeps a wheel event and independent materials when the game sheds optional layers",()=>{
+  const hits=[];
+  const a={ctx:{currentTime:1,createStereoPanner(){}},quality:2,noiseBuf:{},
+    channels:{gears:{}},surfaces:{kerb:[],off:[0,0,0,0],grit:[],paving:[]},
+    _kerbHit:[],_lastCam:"cockpit",audible:true,_cornerLoads:[1,1,1,1],
+    _cornerSlips:[0,0,0,0],_cornerLocks:[],_cornerPreLocks:[],_cornerTemps:[],_cornerBite:[],
+    burst:hz=>hits.push(hz)};
+  const d=new Detail(a), extras={control:{id:2,kind:"button"},materials:["paint","asphalt","sand","grass"]};
+  for (let i=0;i<4;i++) {
+    d.map(i,i,{},extras,null,true,.3);
+    d.wheels[i].road={bands:[{q:{setTargetAtTime(){}}}],play(){},quiet(){}};
+  }
+  d.drive({tick:200},null,null,extras,28,0,1/60,1,true,false);
+  expect(hits).toContain(2130);
+  expect(d.wheels.map(w=>w.bed.material)).toEqual(["paint","oldAsphalt","sand","grass"]);
+  expect(d.motion.voices.size).toBe(0);
+});

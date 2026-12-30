@@ -97,7 +97,7 @@ extras.weather = {
 | cobbles | cobbles | 6 mm blocks every 12 cm, repetition at speed in m/s divided by .12 |
 | metal | metal | One 3–5 mm step on entry, then sheet resonance |
 
-Use `material: "kerb"` with `kerb` set to flat, ramped, rumble or sausage as an alternative. Bare kerb defaults to rumble. Audio names, road, and 0/1/2 stay valid. An unknown explicit name warns once per name per module load and uses asphalt. Omission preserves existing track detection. The procedural extensions fall back to existing audio on the lowest processing tier.
+Use `material: "kerb"` with `kerb` set to flat, ramped, rumble or sausage as an alternative. Bare kerb defaults to rumble. Audio names, road, and 0/1/2 stay valid. An unknown explicit name warns once per name per module load and uses asphalt. Omission preserves existing track detection. The light tier keeps independent material and weather events, cockpit controls and the existing grip voice. It drops the extra continuous tread, motion and secondary spray layers.
 
 ### Per-wheel object
 

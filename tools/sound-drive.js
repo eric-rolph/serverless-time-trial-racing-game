@@ -12,7 +12,7 @@ export async function init({mask = false} = {}) {
   if (!a.detail) throw Error("Detail module failed");
   a.setScene("drive");
   a.setStill(false);
-  await a.detail.controls.warm();
+  await Promise.all([a.detail.controls.warm(),a.detail.motion.warm()]);
   const radio = await a.ctx.decodeAudioData(await (await fetch("/radio/v_immediate_1.mp3")).arrayBuffer());
   const wheels = Array.from({length:4},()=>({compression:.05}));
   Object.assign(a._pose,{set:true,x:0,y:3,z:9});
@@ -28,7 +28,7 @@ export async function init({mask = false} = {}) {
   let last, duck = false, voice, cheer = false;
   return {a, step(o,t,dt) {
     const mode = o.mode || "road", cabin = o.camera || "cockpit";
-    const stand = mode === "stands", busy = mode === "stress", power = mode === "power";
+    const stand = mode === "stands", busy = mode === "stress", power = mode === "power" || mode === "night";
     const panel = mode === "controls", tv = cabin === "tv", radioOn = busy || mode === "radio" || mask;
     if (last !== mode) {
       last = mode;
@@ -43,12 +43,12 @@ export async function init({mask = false} = {}) {
       if (!a.playRadioVoiceBuffer(radio,{recording:"v_immediate_hold_now"})) throw Error("Silent radio");
       voice = true;
     } else if (!speak) voice = false;
-    const speed = panel ? 0 : mode==="night" ? 44-41*ramp(t/4) : (o.speed ?? 155)/3.6 * (power ? .57+.64*ramp(t/3.7)-.43*ramp((t-4)/1.6) : 1);
+    const speed = panel ? 0 : (o.speed ?? 155)/3.6 * (power ? .57+.64*ramp(t/3.7)-.43*ramp((t-4)/1.6) : 1);
     const rain = o.sky==="drying" ? 1-ramp(t/.95) : [0,.11,.42,.72,1,0][sky.indexOf(o.sky)] || 0;
     const waterDepth = o.sky === "drying" ? 1-ramp(t/5) : rain;
-    const rpm = mode==="night" ? 9400-8120*ramp(t/4) : power ? 5400+6450*ramp(t/2)-2590*ramp((t-2)/.08)+2770*ramp((t-2.1)/1.5)-5140*ramp((t-4)/1.6)
+    const rpm = power ? 5400+6450*ramp(t/2)-2590*ramp((t-2)/.08)+2770*ramp((t-2.1)/1.5)-5140*ramp((t-4)/1.6)
       : panel ? 900 : Math.min(11780,1700+speed*154);
-    const gas = mode==="night" ? Math.max(0,.58-t*.4) : power ? (t<4 ? .98 : 0) : panel ? 0 : stand ? .95 : .48;
+    const gas = power ? (t<4 ? .98 : 0) : panel ? 0 : stand ? .95 : .48;
     const gear = power && t<2 ? 3 : 4;
     const state = {tick:Math.floor(a.ctx.currentTime*400),speed,wheels,pos:[speed*(t-3),1,0],linVel:[speed,0,0]};
     const active = o.tyre, temp = active==="cold" ? 27 : active==="hot" ? 137 : 88;

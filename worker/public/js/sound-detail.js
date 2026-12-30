@@ -86,18 +86,33 @@ class Grain {
     });
     src.start(0, offset % (buffer.duration || 1));
     this.source = src;
+    this.sourceOffset = offset;
   }
   ridges(ctx, hz, depth, t) {
     if (!this.ridge && !hz) return;
     if (!this.ridge) {
-      const osc = ctx.createOscillator(), drive = ctx.createGain();
+      // One block per cycle. A small variation of height and spacing
+      // avoids turning the row into a pitched note. The tub rings at its
+      // own frequency even as the wheel speeds up over the joints.
+      const seq = ctx.createBufferSource(), drive = ctx.createGain();
+      const body = ctx.createBiquadFilter();
+      body.type = "lowpass";
+      body.frequency.value = 870;
+      body.Q.value = 1.15;
+      seq.buffer = ctx.createBuffer(1, 64*480, 48000);
+      const data = seq.buffer.getChannelData(0);
+      for(let i=0;i<64;i++) {
+        const start = i*480+Math.floor(38+35*Math.sin(i*13.9));
+        const force = .63+.24*Math.cos(i*8.13)+.11*Math.sin(i*5.29);
+        for(let j=0;j<224;j++) data[start+j]=force*Math.sin(Math.PI*j/112)*Math.exp(-j/94);
+      }
+      seq.loop=true;
       drive.gain.value = 0;
-      osc.type = "triangle";
-      osc.connect(drive).connect(this.bands[0].level);
-      osc.start(t);
-      this.ridge = {hz:osc.frequency,depth:drive.gain};
+      seq.connect(body).connect(drive).connect(this.pan);
+      seq.start(t,this.sourceOffset%.64);
+      this.ridge = {src:seq,hz:seq.playbackRate,depth:drive.gain};
     }
-    if (hz) target(this.ridge.hz, hz, t, .009);
+    if (hz) target(this.ridge.hz, hz/100, t, .009);
     target(this.ridge.depth, hz ? depth : 0, t, .009);
   }
   play(x, t, gain) {
@@ -110,6 +125,11 @@ class Grain {
     target(low.level, gain * x.level * (1 - .6 * x.high), t);
     target(high.level, gain * x.level * x.high, t);
   }
+  release(t) {
+    this.quiet(t);
+    this.source.stop(t+.06);
+    this.ridge?.src.stop(t+.06);
+  }
   quiet(t) {
     if (this.ridge) target(this.ridge.depth, 0, t, .009);
     if (this.live) for (const b of this.bands) target(b.level, 0, t, .009);
@@ -121,6 +141,7 @@ export class Detail {
   constructor(audio) {
     this.a = audio;
     this.controls = new Cockpit(audio);
+    this.motion = new Motion(audio);
     this.sky = new Sky(audio);
     this.sky.reset(audio.ctx?.currentTime ?? 0);
     this.wheels = Array.from({length:4}, (_, c) => ({
@@ -139,6 +160,7 @@ export class Detail {
     this.tick = null;
     this.sky.reset(t);
     this.controls.clear();
+    this.motion.clear(t);
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
@@ -173,14 +195,27 @@ export class Detail {
       target(w.road.bands[0].q, b.hz >= 34 ? 6 : 1.4, t);
       w.road.play(b, t, mix * (b.hz >= 34 ? 1.65 : 1));
       // Clock close-set blocks at audio rate, including at high speed.
-      if (m === "cobbles" || w.road.ridge)
-        w.road.ridges(a.ctx, m === "cobbles" && b.level ? b.hz * rate : 0, b.level * mix * b.stepMm / 6, t);
+      const blocks = m === "cobbles" || m === "grassGrid";
+      if (blocks || w.road.ridge)
+        w.road.ridges(a.ctx, blocks && b.level ? b.hz * rate : 0, b.level * mix * (m === "grassGrid" ? .69 : b.stepMm / 6), t);
     }
     if (b.level && m === "metal" && w.last !== m) {
       // One leading lip per contact. A plate is smooth between the edges.
       const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
       a.knock(244, impact * 1.48, .074, side);
-      a.burst(2330, impact * 1.72, .099, 7, 0, side);
+      a.burst(2330, impact * 2.4, .099, 7, 0, side);
+      if (a.ctx.createOscillator) {
+        for (const hz of [684, 1623]) {
+          const panel = a.ctx.createOscillator(), g = a.ctx.createGain();
+          panel.frequency.value = hz + 6*c;
+          g.gain.setValueAtTime(.0001,t);
+          g.gain.linearRampToValueAtTime(impact * (hz<900 ? .51 : .28), t+.002);
+          g.gain.exponentialRampToValueAtTime(.0001,t+.149);
+          panel.connect(g).connect(side);
+          panel.start(t);
+          panel.stop(t+.15);
+        }
+      }
     }
     if (m !== w.last) w.joint = 0;
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
@@ -194,7 +229,7 @@ export class Detail {
       a.burst(tall ? 102 : 169, b.level * mix * (tall ? 2.4 : 1.4), tall ? .115 : .063, 1.6, 0, a.roadStereo[c%2]);
     }
     // Kerb teeth in the base graph already follow actual travel direction.
-    if (b.level && b.hz && b.hz < 34 && m !== "cobbles" && m !== "rumbleKerb" && t >= w.joint) {
+    if (b.level && b.hz && b.hz < 34 && m !== "cobbles" && m !== "grassGrid" && m !== "rumbleKerb" && t >= w.joint) {
       a.burst(260, b.level * mix * 2.5, .054, 1.3, 0, a.roadStereo[c%2]);
       if (c<2) a.knock(124, b.level * mix * .63, .047, a.roadStereo[c%2]);
       w.joint = t + 1 / (b.hz * rate);
@@ -213,12 +248,30 @@ export class Detail {
   drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv) {
     const a = this.a, g = a.surfaces, t = a.ctx.currentTime;
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
-    if (a.quality >= 2) {
-      if (this.tick != null) this.clear();
-      return;
+    // Under sustained dropouts remove optional loops first. Preserve
+    // independent wheel contact, tyre warnings, switches and flash timing.
+    const light = a.quality >= 2;
+    if (light !== this.light) {
+      if (light) {
+        this.motion.clear(t);
+        for (const w of this.wheels) {
+          w.tyre?.release(t);
+          w.tyre = null;
+        }
+      }
+      this.light = light;
     }
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
+    if (!light) this.motion.warm();
+    const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
+    const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
+    const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
+    const rpmRate = (.61 + .75*motor) * rate;
+    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.72 : .97),
+      rpmRate,0,a.channels.exhaust);
+    this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance * (cockpit ? 1 : .42),
+      (.65+speed/116)*rate,0,a.channels.gears);
     if (cockpit) {
       this.controls.inside = true;
       this.controls.warm();
@@ -253,7 +306,12 @@ export class Detail {
       x.rear = c >= 2;
       const patch = tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
+      const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      this.motion.layer(c,2,t,scuff * x.spin * .88,(.59+.43*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
+      this.motion.layer(c+4,3,t,scuff * Math.max(x.lock,.57*unit(x.slip-1)) * .46,
+        (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
       this.wheel(c, x, t, dt * rate, rate, mix * (1 - .56*unit(patch.level * 7)));
+      if (light) continue;
       if (!w.tyre && patch.level) w.tyre = new Grain(a.ctx, a.tyreTrim, a.noiseBuf, .47 + c*1.13);
       if (w.tyre) {
         // Rubber sticks and releases at the footprint. Torn tread interrupts
@@ -340,6 +398,11 @@ class Sky {
   }
   layer(i, body, grit, level, pan, t) {
     const a = this.a;
+    if (a.quality >= 2 && i !== 0 && i !== 3) {
+      this.layers[i]?.release(t);
+      this.layers[i] = null;
+      return;
+    }
     if (!level) return this.layers[i]?.quiet(t);
     const layer = this.layers[i] ??= new Grain(a.ctx, a.channels.road, a.noiseBuf, .25 + i * .72);
     layer.play({body,grit,level,pan,high:.57}, t, 1);
@@ -381,6 +444,66 @@ class Sky {
         a.burst(freq, mix * event.gain * strength, 1.85, .8, delay / rate, a.channels.road);
       }
     }
+  }
+}
+
+// A single optional bank for sustained mechanical sounds. Two seconds
+// per loop, 50 ms of wraparound on each edge for the codec. Sources
+// only run while a load, a lock or rotating rear rubber needs them.
+class Motion {
+  constructor(a) {
+    this.a = a;
+    this.voices = new Map();
+  }
+  warm() {
+    const ctx = this.a.ctx;
+    if (this.loading || !ctx.decodeAudioData || globalThis.navigator?.connection?.saveData) return this.loading;
+    this.loading = fetch("/sound-controls/motion.mp3").then(async response=>{
+      if (!response.ok) return;
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (ctx.state !== "closed" && buffer.duration >= 8.36) this.buffer = buffer;
+    }).catch(()=>{});
+    return this.loading;
+  }
+  clear(t) {
+    for (const [key,v] of this.voices) this.stop(key,v,t);
+  }
+  stop(key,v,t) {
+    target(v.gain,0,t,.014);
+    v.src.stop(t+.09);
+    this.voices.delete(key);
+  }
+  layer(key,index,t,amount,speed,pan,dest) {
+    if (!this.buffer || this.a.quality >= 2) return;
+    let v = this.voices.get(key);
+    if (!(amount > .003)) {
+      if (v) {
+        target(v.gain,0,t,.018);
+        if (t-v.last>.17) this.stop(key,v,t);
+      }
+      return;
+    }
+    if (!v) {
+      const ctx=this.a.ctx, src=ctx.createBufferSource(), level=ctx.createGain();
+      const panner=ctx.createStereoPanner(), tone=ctx.createBiquadFilter();
+      tone.type="lowpass";
+      tone.frequency.value=[2680,1440,3950,2600][index];
+      src.buffer=this.buffer;
+      src.loop=true;
+      src.loopStart=.05+2.1*index;
+      src.loopEnd=src.loopStart+2;
+      level.gain.value=0;
+      src.playbackRate.value=speed;
+      panner.pan.value=pan;
+      src.connect(tone).connect(level).connect(panner).connect(dest);
+      src.onended=()=>{ src.disconnect(); tone.disconnect(); level.disconnect(); panner.disconnect(); };
+      src.start(t,src.loopStart+(t*.41+(Number(key)||0)*.37)%2);
+      this.voices.set(key,v={src,gain:level.gain,pan:panner.pan});
+    }
+    target(v.gain,amount,t,index < 2 ? .042 : .019);
+    target(v.src.playbackRate,speed,t,.032);
+    target(v.pan,pan,t);
+    v.last=t;
   }
 }
 
