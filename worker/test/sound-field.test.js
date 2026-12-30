@@ -621,7 +621,11 @@ it("lets suspension travel excite the loaded side without altering case pitch",(
   expect(v.src.playbackRate.value).toBe(rate);
   a._prevSpeed=0;
   f.motor(1.3,.9,1,true,false,1);
-  expect(v.level.value).toBeCloseTo(steady);
+  const stopped=v.level.value;
+  expect(stopped).toBeLessThan(steady);
+  a._cornerDComps.fill(0);
+  f.motor(1.4,.9,1,true,false,1);
+  expect(v.level.value).toBeCloseTo(stopped);
 });
 
 it("carries rotation through the first loaded cut and discards its history on a seek",()=>{
@@ -689,4 +693,23 @@ it("lets the air column lose pressure gradually after a hard lift, without a sec
   expect(rasp.level.value).toBeLessThan(.5*early);
   expect(rasp.src.playbackRate.value).toBeCloseTo(6300/6000);
   expect([...f.hits].map(v=>v.name)).toEqual(["vent"]);
+});
+
+it("keeps the same case source at the driver on a moving lift, then lets the shafts settle",()=>{
+  const {a,f}=rig();
+  a.channels.gears={};
+  a._prevSpeed=52;
+  a.prevGear=4;
+  a.revTarget=6150;
+  f.buffers.contact={};
+  f.motor(1,1,1,true,false,1);
+  const v=f.loops.get("case"),before=v.level.value;
+  f.motor(1.02,0,1,true,false,1,.02);
+  expect(f.loops.get("case")).toBe(v);
+  expect(v.level.value).toBeGreaterThan(before);
+  f.motor(1.62,0,1,true,false,1,.6);
+  expect(v.level.value).toBeGreaterThan(before);
+  a._prevSpeed=0;
+  f.motor(2,0,1,true,false,1,.38);
+  expect(v.level.value).toBeLessThan(before);
 });

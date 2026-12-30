@@ -72,6 +72,7 @@ if sys.argv[5:] == ["--cockpit"]:
         ("pull", "launch", 6.45, 4.10),
         ("lift", "launch", 9.45, 2.55),
         ("high", "power", .1, 5.8),
+        ("drive", "launch", 0, 12),
         ("R1", "launch", .65, 2.4, clio, 15),
         ("R2", "launch", .65, 2.4, 185152, 12.95),
         ("R3", "launch", 4, 5.5, 669622, 1.8),
