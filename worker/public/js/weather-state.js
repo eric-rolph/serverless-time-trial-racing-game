@@ -186,7 +186,7 @@ export const SITUATIONS = [
   { key: "cloudburst", name: "Cloudburst", wet: true, sun: "afternoon", sky: "storm", rain: "cloudburst", chance: 0.5 },
   { key: "thunderstorm", name: "Thunderstorm", wet: true, sun: "afternoon", sky: "storm", rain: "thunder", chance: 0.5 },
   { key: "passing-shower", name: "Passing shower", wet: true, sun: "afternoon", sky: "breaks", rain: "shower" },
-  { key: "wet-low-sun", name: "After the rain, low sun", wet: true, sun: "golden", sky: "broken", air: "clean" },
+  { key: "wet-low-sun", name: "After the rain, low sun", wet: true, sun: "golden", sky: "broken", air: "clean", chance: 0.3 },
   { key: "rain-at-dusk", name: "Rain at dusk", wet: true, sun: "dusk", sky: "grey", rain: "steady", chance: 0.5 },
   { key: "night-rain", name: "Night rain", wet: true, sun: "floodlit", sky: "grey", rain: "steady", chance: 0.6 },
   { key: "night-cloudburst", name: "Cloudburst at night", wet: true, sun: "floodlit", sky: "storm", rain: "cloudburst", chance: 0.3 },
