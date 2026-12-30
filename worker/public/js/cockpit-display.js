@@ -197,16 +197,19 @@ export function createCockpitDisplay(canvas) {
         field(FIELD, 342, 49, 164, 40, gapText(behind, "+", extra?.gapUnit), 38, behind !== null ? "#34f29a" : EMPTY);
       } else deltaField(342, 6, 164, 83, 66, delta);
       for (let i = 0; i < 4; i++) field(heat(temps[i]), TILES[i][0], TILES[i][1], TILE_W, TILE_H, String(temps[i]), 34);
-      box(FIELD, 6, 180, 246, 70);
-      if (soc !== null) box(soc < .16 ? HOT : mode === "OTS" ? "#a442ff" : mode === "HARV" ? "#12a35c" : mode === "DEP" ? "#18a4c8" : "#1f6d9c", 6, 180, Math.round(246 * soc), 70);
-      say(charge === null ? "—" : mode === "BAL" ? `${charge}%` : `${mode === "OTS" ? "BST" : mode} ${charge}%`, 129, 217, 46, WHITE, 232);
+      // The battery's field only while the car reports its charge: an empty field with a dash read as a broken display
+      if (soc !== null) {
+        box(FIELD, 6, 180, 246, 70);
+        box(soc < .16 ? HOT : mode === "OTS" ? "#a442ff" : mode === "HARV" ? "#12a35c" : mode === "DEP" ? "#18a4c8" : "#1f6d9c", 6, 180, Math.round(246 * soc), 70);
+        say(mode === "BAL" ? `${charge}%` : `${mode === "OTS" ? "BST" : mode} ${charge}%`, 129, 217, 46, WHITE, 232);
+      }
       const [text, ground, ink] = limiter ? ["PIT LIMIT", wave ? "#ffb624" : "#8a5c00", BLACK]
         : launch ? [launchOk ? "REVS OK" : "LAUNCH", launchOk ? "#1cf07c" : "#ffb624", BLACK]
         : extra?.yellow ? ["YELLOW", "#ffe100", BLACK] : extra?.fullLock ? ["LOCKED", HOT, WHITE] : extra?.absActive ? ["ABS", "#ffb624", BLACK]
         : lock ? ["EASE", HOT, WHITE] : preLock ? ["SLIP", "#ffb624", BLACK] : wing ? ["WINGS", "#1cf07c", BLACK]
         : extra?.otsActive ? ["BOOST", "#a442ff", WHITE] : extra?.tcActive ? ["SPIN", "#ffb624", BLACK] : tow ? ["TOW", "#18d4ff", BLACK]
         : hottest >= 900 ? ["BRAKES", HOT, WHITE] : isWet ? ["WET", "#1560c4", WHITE] : [`BB ${bias.toFixed(1)}`, FIELD, "#b9cad8"];
-      field(ground, 260, 180, 246, 70, text, 46, ink);
+      field(ground, soc === null ? 6 : 260, 180, soc === null ? 500 : 246, 70, text, 46, ink);
     } else if (page === 1) {
       // Three lines a tyre: surface and core in °C, what the heat leaves of the grip, wear or the flat spot
       gearField(MID, 2, MID_W, 106, 112);

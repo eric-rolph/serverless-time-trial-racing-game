@@ -9207,82 +9207,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       suitMat,
     );
     if (translucent && !isRival && !farSuit) {
-      // A ghost shows legs and boots only; the player's car gets them with the rest of its interior further down
-      driverLegsGroup.add(buildCockpitInterior({ team: activeTeam, level: "low", footwellDrop, ghost: suitMat }).legs);
+      // A ghost shows the seat, legs and boots only; the player's car gets them with the rest of its interior further down
+      const inside = buildCockpitInterior({ team: activeTeam, level: "low", footwellDrop, ghost: suitMat });
+      driverLegsGroup.add(inside.legs);
+      cockpitSeatGroup.add(inside.seat);
     }
     driverGroup.add(torso);
 
     // Sculpted Exposed 2×2 Autoclave Carbon Monocoque Bucket Seat Shell + Charcoal aramid Cushion Inserts (ALWAYS VISIBLE!)
     if (!isRival && !farSuit) {
-      const seatShellGeos = [];
-      // Backrest carbon shell arching seamlessly up behind shoulders & staying strictly inside narrowing rear survival cell!
-      const buildSeatBackShell = () => {
-        const zS = [-0.352, -0.312, -0.255, -0.185, -0.095, -0.005, 0.085, 0.155];
-        const yBot = [0.228, 0.208, 0.202, 0.201, 0.201, 0.202, 0.204, 0.208];
-        const yRim = [0.470, 0.456, 0.436, 0.402, 0.362, 0.312, 0.262, 0.226];
-        const xHalf = [0.168, 0.188, 0.216, 0.234, 0.238, 0.238, 0.232, 0.210];
-        const nu = 16;
-        const pos = [], uvs = [], idx = [];
-        const cols = nu + 1;
-        for (let iz = 0; iz < zS.length; iz++) {
-          const z = zS[iz];
-          const yb = yBot[iz], yr = yRim[iz], xh = xHalf[iz];
-          const tv = iz / (zS.length - 1);
-          for (let iu = 0; iu <= nu; iu++) {
-            const tu = iu / nu;
-            const sU = tu * 2 - 1; // -1..+1
-            const ax = Math.abs(sU);
-            // U-bucket cross section: flat bottom cradle curving smoothly up into lateral rib bolsters
-            const x = Math.sign(sU) * Math.pow(ax, 0.76) * xh;
-            const bucketRise = Math.pow(ax, 2.2);
-            const y = yb + (yr - yb) * bucketRise;
-            pos.push(x, y, z);
-            uvs.push(tu * 2.0, tv * 2.5);
-          }
-        }
-        for (let iz = 0; iz < zS.length - 1; iz++) {
-          for (let iu = 0; iu < nu; iu++) {
-            const a = iz * cols + iu;
-            const b = a + 1;
-            const c = (iz + 1) * cols + (iu + 1);
-            const d = (iz + 1) * cols + iu;
-            idx.push(a, c, b, a, d, c);
-          }
-        }
-        const g = new THREE.BufferGeometry();
-        g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-        g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-        g.setIndex(idx);
-        g.computeVertexNormals();
-        return g;
-      };
-      seatShellGeos.push(buildSeatBackShell());
-      // Molded 2×2 carbon seat upper perimeter rolled rim (strictly tucked inside rear survival-cell contour!)
-      seatShellGeos.push(
-        buildSmoothAeroTube(
-          [
-            [-0.218, 0.240, 0.140],
-            [-0.238, 0.312, 0.00],
-            [-0.226, 0.398, -0.18],
-            [-0.184, 0.454, -0.312],
-            [-0.132, 0.474, -0.348],
-            [0.000, 0.478, -0.354],
-            [0.132, 0.474, -0.348],
-            [0.184, 0.454, -0.312],
-            [0.226, 0.398, -0.18],
-            [0.238, 0.312, 0.00],
-            [0.218, 0.240, 0.140],
-          ],
-          [0.010, 0.013],
-          36,
-          10,
-          true,
-        ),
-      );
-      const seatShellMesh = new THREE.Mesh(buildMergedGeometry(seatShellGeos), cockpitCarbonTrimMat);
-      seatShellMesh.name = "AR-01 / carbon bucket seat";
-      cockpitSeatGroup.add(seatShellMesh);
-
+      // Its carbon shell, the lap belts through its sides and the belts' adjusters: cockpit-interior.js
       // Deep matte charcoal aramid/suede multi-panel ergonomic seat insert pads nested inside the exposed carbon shell
       const seatPadMat = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
         ? new THREE.MeshPhysicalMaterial({
@@ -9423,8 +9357,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const harnessCrimsonMat = stdMat(translucent ? 0xd81f1a : activeTeam.suitPipingHex, { metalness: 0.74, roughness: 0.24, envMapIntensity: 1.25 });
     harnessCrimsonMatRef = harnessCrimsonMat;
     harnessBeltMatRef = harnessBeltMat;
-    const harnessTiGeos = [];
-    const harnessRedGeos = [];
     const harnessGoldGeos = [];
     const harnessCamlockTiGeos = [];
     const harnessCamlockRedGeos = [];
@@ -9463,30 +9395,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         cockpitSeatGroup.add(new THREE.Mesh(harnessTagGeo, harnessTagMat));
       }
 
-      // Forged brushed-silver aluminum quick-adjuster buckle cheeks + roller bar + crimson pull-tab loop
-      harnessTiGeos.push(
-        new THREE.BoxGeometry(0.054, 0.0080, 0.022).rotateX(0.52).translate(s * 0.084, 0.302, -0.004),
-        new THREE.CylinderGeometry(0.0036, 0.0036, 0.056, 10).rotateZ(Math.PI / 2).translate(s * 0.084, 0.305, 0.000),
-      );
-      harnessRedGeos.push(
-        new THREE.BoxGeometry(0.022, 0.0042, 0.028).rotateX(0.54).translate(s * 0.078, 0.292, 0.014),
-      );
+      // Adjuster and loose end of each shoulder belt, and the lap belts: cockpit-interior.js
       // Anodized gold HANS-to-belt shoulder tether clip
       harnessGoldGeos.push(
         new THREE.BoxGeometry(0.024, 0.0075, 0.014).rotateX(0.32).translate(s * 0.116, 0.382, -0.165),
-      );
-      // True 48 mm × 8 mm flat lap-belt webbing anchoring cleanly all the way into titanium tub side brackets
-      const lapStrap = buildSmoothAeroTube([
-        [s * 0.024, 0.256, 0.085],
-        [s * 0.118, 0.254, 0.074],
-        [s * 0.194, 0.244, 0.054],
-        [s * 0.236, 0.220, 0.044],
-      ], [0.024, 0.0042], 14, 10, true);
-      const lapStrapMesh = new THREE.Mesh(lapStrap, harnessBeltMat);
-      lapStrapMesh.name = "AR-01 / " + (s > 0 ? "left" : "right") + " lap strap";
-      cockpitSeatGroup.add(lapStrapMesh);
-      harnessTiGeos.push(
-        new THREE.BoxGeometry(0.010, 0.022, 0.032).translate(s * 0.238, 0.222, 0.044),
       );
 
       // Twin anti-submarine crotch straps diving smoothly downward from camlock into recessed carbon floor slots
@@ -9515,13 +9427,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       cockpitSeatGroup.add(
         camlockMesh,
         new THREE.Mesh(buildMergedGeometry(harnessCamlockRedGeos), harnessCrimsonMat),
-        new THREE.Mesh(buildMergedGeometry(harnessTiGeos), harnessGunmetalMat),
-        new THREE.Mesh(buildMergedGeometry(harnessRedGeos), harnessCrimsonMat),
         new THREE.Mesh(buildMergedGeometry(harnessGoldGeos), harnessGoldMat),
       );
     } else {
-      for (const g of harnessTiGeos) g.dispose();
-      for (const g of harnessRedGeos) g.dispose();
       for (const g of harnessGoldGeos) g.dispose();
     }
     }
@@ -9821,7 +9729,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const consoleFaceMats = [];
   let consoleGlowAmberMatRef = null;
   let cockpitInterior = null;
-  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0 };
+  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0, steer: 0 };
   let leftConsoleFrame = null;
   let rightConsoleFrame = null;
   const CONSOLE_W = 0.160;
@@ -10228,6 +10136,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     cockpitInterior = buildCockpitInterior({ team: activeTeam, level: opts?.wheelDetail ?? "high", footwellDrop, carbonTex, clothTex: nomexTex, beltMaterial: harnessBeltMatRef });
     cockpitDetailGroup.add(cockpitInterior.tub);
     driverLegsGroup.add(cockpitInterior.legs);
+    cockpitSeatGroup.add(cockpitInterior.seat);
+    cockpitInterior.answerDark(cockpitSeatGroup);
     cockpitNightMats.push(...cockpitInterior.nightMaterials);
 
     // One thin pitot tube on the nose: a mast that grows out of the skin and the probe that looks ahead.
@@ -11995,6 +11905,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _interiorState.lonG = Number.isFinite(lonG) ? lonG : 0;
       _interiorState.speed = speed;
       _interiorState.timeSec = timeSec;
+      _interiorState.steer = steerWheel.rotation.z;
       // The lighting gives the car no lamp level by night, only how dark it is: the inside of the tub answers that itself
       _interiorState.glow = (darkness - 0.15) / 0.6;
       cockpitInterior.update(_interiorState);
