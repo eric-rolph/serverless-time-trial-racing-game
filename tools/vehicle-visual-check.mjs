@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Repeatable local livery views in the actual lighting rig, then an instrumented launch and brake.
+// --all every team, --stills the pictures alone, --clay every team in one plain grey with the height of its outline.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -32,6 +33,51 @@ const angles = {
   trackside: [[-6, .6, 2.5], [0, .2, .2], 22],
   cover: [[3.4, 1.0, -2.2], [0, .40, -.85], 22],
 };
+// The shapes alone, for telling the teams apart without paint: the views a critic pairs, close and through a long lens from 60 m,
+// and from where the driver behind sits. --clay takes these of every team, all in one grey, and measures the outline.
+const clayAngles = {
+  side: [[6, .55, .1], [0, .22, .1], 30],
+  front: [[0, .62, 9.5], [0, .22, 0], 17],
+  back: [[0, .62, -9.5], [0, .22, 0], 17],
+  three: [[4.4, 1.5, 6.2], [0, .12, .35], 25],
+  rearthree: [[4.2, 1.5, -6.4], [0, .16, -.35], 25],
+  top: [[.01, 6, .1], [0, 0, .1], 27, true],
+  chase: [[0, 1.25, -7.2], [0, .35, 0], 30],
+  // The pit wall stands 7 m to the side, so the long lens looks along the track, as most trackside cameras do.
+  far: [[-5.5, 1.8, 60], [0, .2, .1], 4.6],
+  farrear: [[-5.5, 1.8, -60], [0, .2, -.1], 4.6],
+};
+// Every mesh of the car in the same matte grey, glass and marks hidden, until the returned function is called. Then the
+// height of the outline every 10 cm along the car, above the road it stands on.
+async function clay() {
+  const T = await import("/vendor/three.module.js");
+  const { ROAD_Y } = await import("/js/car-size.js");
+  const { car } = window.__sttr, grey = new T.MeshStandardMaterial({ color: 0x8b8e92, roughness: .62, metalness: 0 });
+  const rubber = new T.MeshStandardMaterial({ color: 0x3a3c40, roughness: .85, metalness: 0 });
+  const kept = [], rows = new Map(), p = new T.Vector3();
+  car.updateWorldMatrix(true, true);
+  const inverse = car.matrixWorld.clone().invert();
+  car.traverse(mesh => {
+    if (!mesh.isMesh || !mesh.visible) return;
+    const m = [mesh.material].flat()[0], see = !m.transparent && m.opacity === 1 && !mesh.isSprite;
+    kept.push([mesh, mesh.material, mesh.visible]);
+    if (!see) { mesh.visible = false; return; }
+    mesh.material = /tyre|tire/i.test(mesh.name + " " + m.name) ? rubber : grey;
+    const at = mesh.geometry.attributes.position;
+    if (mesh.isInstancedMesh || mesh.isSkinnedMesh || !at) return;
+    for (let i = 0; i < at.count; i++) {
+      p.fromBufferAttribute(at, i).applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse);
+      const k = Math.round(p.z * 10), r = rows.get(k) ?? rows.set(k, { z: k / 10, low: 9, high: -9, half: 0, lowMid: 9 }).get(k);
+      const y = p.y - ROAD_Y;
+      r.low = Math.min(r.low, y); r.high = Math.max(r.high, y); r.half = Math.max(r.half, Math.abs(p.x));
+      if (Math.abs(p.x) < .25) r.lowMid = Math.min(r.lowMid, y);
+    }
+  });
+  window.unclay = () => { for (const [mesh, material, visible] of kept) { mesh.material = material; mesh.visible = visible; } };
+  const round = v => Math.round(v * 1000) / 1000;
+  return [...rows.values()].sort((a, b) => b.z - a.z).map(r => ({ z: r.z, low: round(r.low), lowMid: round(r.lowMid), high: round(r.high), half: round(r.half) }));
+}
+
 // Hold the camera relative to the hinge so the same 1 mm rows are sampled
 // throughout articulation. Swap only the title field, keeping the real mesh,
 // paint shader and finish. Isolate the moving pair from the fixed mainplane.
@@ -182,6 +228,24 @@ await checkWebGL(["gp"], async page => {
   assert.ok(!info.ranked && !info.fault);
   await freeze(page);
   console.log(info);
+  if (args.includes("--clay")) {
+    const outline = {};
+    for (const team of info.teams) {
+      const shape = await page.evaluate(id => {
+        const game = window.__sttr;
+        game.setLivery(id);
+        game.renderOnce(20);
+        return game.car.userData.shape;
+      }, team);
+      assert.equal(shape, team);
+      outline[team] = await page.evaluate(clay);
+      for (const [id, view] of Object.entries(clayAngles)) await save(team + "-clay-" + id, await page.evaluate(v => window.portrait(v), view));
+      await page.evaluate(() => window.unclay());
+      console.log(team, "clay");
+    }
+    await writeFile(join(out, "outline.json"), JSON.stringify(outline));
+    return;
+  }
   const banner = await page.evaluate(bannerCheck);
   await writeFile(join(out, "banner.json"), JSON.stringify(banner, null, 2));
   console.log(banner);
