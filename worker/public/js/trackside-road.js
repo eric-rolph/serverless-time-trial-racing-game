@@ -120,7 +120,7 @@ export function gravelMaterial(dry) {
   tile.generateMipmaps = true; tile.anisotropy = 12; tile.needsUpdate = true;
   // Warm river stones; those of the desert have bleached in the sun
   const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour.map((v, i) => v * (dry ? [1.12, 1.14, 1.16][i] : 1))), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
-  mat.customProgramCacheKey = () => "TracksideGravel_4";
+  mat.customProgramCacheKey = () => "TracksideGravel_5";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPebbles = { value: tile };
     shader.uniforms.uGravelWet = WORLD_ATMO.uWetness;
@@ -144,7 +144,7 @@ export function gravelMaterial(dry) {
         vec4 gBoul = texture2D( uPebbles, ( gAt * gTurn ).yx * 0.29 + 0.63 );
         float gCoarse = smoothstep( 0.60, 0.72, gBoul.a ) * smoothstep( 0.40, 0.62, gSoft.b * 0.55 + gBig.r * 0.45 + 0.05 );
         gStone.r = mix( gStone.r, gBoul.r * 1.06, gCoarse ); gTilt = mix( gTilt, ( gBoul.gb - 0.502 ) * 2.0, gCoarse );
-        float gCover = smoothstep( -0.20, 0.08, gIn ), gHigh = mix( gStone.a, 0.5, smoothstep( 0.004, 0.02, gPx ) );
+        float gCover = smoothstep( -0.42, 0.12, gIn ), gHigh = mix( gStone.a, 0.5, smoothstep( 0.004, 0.02, gPx ) );
         if ( gHigh < 1.0 - gCover || gCover < 0.02 ) discard;
         // Rake: shallow lines along the road, gone where wheels have ploughed through
         float gCross = vBed.y + 0.09 * ( gSoft.g - 0.4 ) + 0.16 * ( gBig.b - 0.4 ), gRun = vBed.x / 41.0 + vBed.w * 0.37, gLeg = floor( gRun );
@@ -165,7 +165,7 @@ export function gravelMaterial(dry) {
         diffuseColor.rgb *= mix( vec3( 0.86, 0.80, 0.70 ), vec3( 1.0 ), smoothstep( 0.62, 0.92, gTone ) ) * gTone * ( 1.0 - 0.36 * gRut + 0.14 * gLip - 0.30 * gPrint + 0.09 * gRake + 0.05 * gSwell + 0.17 * gFurrow );
         // It lies a little lower than what surrounds it: earth and shade under a rounded rim, then the first ridge of the rake
         float gShelf = smoothstep( -0.10, 0.10, gIn ) * ( 1.0 - smoothstep( 0.10, 0.46, gIn ) );
-        diffuseColor.rgb *= mix( vec3( 0.66, 0.60, 0.52 ), vec3( 1.0 ), smoothstep( -0.10, 0.16, gIn ) ) * ( 1.0 - 0.30 * gShelf );
+        diffuseColor.rgb *= mix( vec3( 0.84, 0.80, 0.74 ), vec3( 1.0 ), smoothstep( -0.10, 0.16, gIn ) ) * ( 1.0 - 0.20 * gShelf );
         float gWet = clamp( uGravelWet, 0.0, 1.0 );
         diffuseColor.rgb *= 1.0 - 0.46 * gWet;`)
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.44, gWet * 0.8 );")

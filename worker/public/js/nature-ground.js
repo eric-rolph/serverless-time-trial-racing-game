@@ -117,7 +117,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
   const paint = (mat, { apron = false } = {}) => {
     if (!mat || mat.userData.ground || !(dry ? textures?.sand : textures?.turf)) return; mat.userData.ground = true;
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey;
-    mat.customProgramCacheKey = function () { return `${key?.call(this) ?? ""}_ground5`; };
+    mat.customProgramCacheKey = function () { return `${key?.call(this) ?? ""}_ground6`; };
     mat.onBeforeCompile = function (shader, renderer) {
       compile?.call(this, shader, renderer); const { uSunDir, uSunDisc, ...own } = uniforms; Object.assign(shader.uniforms, own);
       if (apron) shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 aLane;\nvarying vec2 vLane;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvLane = aLane;");
@@ -153,7 +153,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
       ${apron ? "" : "#ifdef USE_COLOR\n      gGround *= vColor;\n      #endif"}
       ` : `
       float gHigh = dot(gBlade, vec3(0.33));
-      vec3 gGround = gTone * gBlade * (1.0 + mownStripe(gLane.x + 0.08 * gDetail.x, fwidth(gLane.x)) * vec3(0.27, 0.23, 0.25));
+      vec3 gGround = gTone * gBlade * (1.0 + mownStripe(gLane.x + 0.08 * gDetail.x, fwidth(gLane.x)) * vec3(0.12, 0.10, 0.11));
       float gBare = bareGround(gLane.x, gLane.y, gBroad, gMacro, gDetail, gFine);
       gBare = smoothstep(0.24, 0.72, gBare + 0.10 * gFine.y - (gHigh - 1.0) * 0.42);
       vec3 gSoil = mix(uEarth * (0.80 + 0.10 * gFine.y), uStone, clamp(smoothstep(1.10, 1.32, gStones) + (0.75 * gLane.y * (1.0 - smoothstep(0.2, 3.2, gLane.x)) + 0.35 * (1.0 - smoothstep(-0.2, 0.5, gLane.x))) * smoothstep(-1.3, 0.9, gFine.x + 0.6 * gDetail.y), 0.0, 1.0)) * mix(1.0, gStones, 0.9);
@@ -244,7 +244,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
   const cardMaterial = (range, tall = false) => {
     const bunch = tall && dry;
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true });
-    m.customProgramCacheKey = () => `ApexGrassCards_v5|${range}|${bunch ? 1 : 0}`;
+    m.customProgramCacheKey = () => `ApexGrassCards_v6|${range}|${bunch ? 1 : 0}`;
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms, { uStrip: { value: textures?.strip ?? null }, uGroundNoise: { value: noise }, uEye, uCarPos: car, uReach, uGrassWind: wind, uGrassWet: wet });
       shader.vertexShader = shader.vertexShader.replace("#include <common>", `#include <common>\n${INSTANCE}\nattribute vec4 aAt, aUp;\nattribute vec2 aPiece;\nvarying vec2 vGrassUv;\nvarying vec3 vGrassTone;\nvarying vec3 vGrassUp;\n${SHARED}`)
@@ -257,7 +257,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
           float gFar = distance(uEye, vec3(gXz.x, iA.y, gXz.y)) / (${range.toFixed(1)} * uReach), gStraw;
           ${tall ? "" : "vec2 gPiece = aPiece;"}
           vGrassTone = ${bunch ? "mix(vec3(0.330, 0.268, 0.160), vec3(0.205, 0.185, 0.112), smoothstep(-0.9, 1.3, gDetail.y))" : "grassTone(gBroad, gMacro, gDetail, gStraw)"} * iC.z;
-          ${tall ? "" : "vGrassTone *= 1.0 + 0.24 * mownStripe(iC.x + gFoot.y, 0.1);"}
+          ${tall ? "" : "vGrassTone *= 1.0 + 0.11 * mownStripe(iC.x + gFoot.y, 0.1);"}
           float gBare = bareGround((iC.x + dot(gFoot, vec2(0.0, 1.0))) * 0.7, iC.y, gBroad, gMacro, gDetail, gFine);
           // Each card sinks away at a distance of its own
           float gKeep = 1.0 - smoothstep(0.50 + 0.36 * gRank, 0.64 + 0.36 * gRank, gFar), gWide = aAt.w;
