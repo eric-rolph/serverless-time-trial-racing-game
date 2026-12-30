@@ -207,6 +207,9 @@ class Actor {
     this.log = [];
     this.radioT = { it: null, wait: 0 };
     this.idleT = { it: null, wait: 0 };
+    this.thumbT = { it: null, wait: 0 };
+    this.hands = "wheel"; // where his hands are, for the arms he drives with: see lend()
+    this.thumb0 = this.lent = false;
   }
 
   // ---- beginning and end
@@ -242,7 +245,8 @@ class Actor {
     this.fire = !!info.fire || (on && this.fire);
     if (this.fire) this.pace = Math.min(this.pace, 1); // nobody takes his time now
     else if (this.alone && cond === "ok") this.pace = Math.min(this.pace, 0.72); // nobody comes for him yet: out, and away from the cars
-    this.idleT.it = null;
+    this.idleT.it = this.thumbT.it = null;
+    this.thumb0 = false;
     if (!on) {
       this.talked = this.lastIdle = 0;
       this.warned = this.woken = this.hurry = false;
@@ -338,8 +342,8 @@ class Actor {
       this.fig.mesh.visible = false;
     }
     this.on = this.knocked = false;
-    this.it = this.ride = this.radioT.it = this.idleT.it = null;
-    this.wreck = false;
+    this.it = this.ride = this.radioT.it = this.idleT.it = this.thumbT.it = null;
+    this.wreck = this.thumb0 = false;
     this.st.phase = "none";
     this.o.lastSpace?.drop?.(BODY_ID + this.slot);
     this.o.lastSpace?.unkeep?.(STRIP_ID + this.slot);
@@ -347,10 +351,39 @@ class Actor {
     this.way = false;
   }
 
+  /**
+   * Through his own eyes one sees the arms and gloves he drives with, not those of the figure, as long as he only sits
+   * there after a blow: the car keeps them and is told where the hands are. Returns whether it is so.
+   */
+  lend(eyes) {
+    const U = this.model?.userData, on = !!(eyes && this.knocked && this.swapped && U?.driverRig?.arms);
+    if (on !== !!this.lent) {
+      this.lent = on;
+      U?.setEmptySeatShowcase?.(!on);
+      for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = on;
+      if (!on && U) U.seatHands = null;
+    }
+    if (!on) return false;
+    U.seatHands = this.hands;
+    U.seatThumb = this.thumb0;
+    this.fig.mesh.visible = false;
+    const W = this.ownWheel;
+    if (W) {
+      W.w.visible = true;
+      W.w.position.copy(W.p);
+      W.w.quaternion.copy(W.q);
+    }
+    return true;
+  }
   /** Empty the car's seat, or put the driver back into it. */
   _swap(out) {
     const M = this.model, U = M?.userData;
     if (!M || this.swapped === out) return;
+    if (this.lent) {
+      this.lent = false;
+      U.seatHands = null;
+      U.seatThumb = false;
+    }
     this.swapped = out;
     U?.setEmptySeatShowcase?.(out);
     for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = !out;
@@ -500,6 +533,7 @@ class Actor {
     this._car();
     if (this.ride && this._ride()) return;
     if (this.radioT.it) beside(this.radioT, dt);
+    if (this.thumbT.it) beside(this.thumbT, dt); // the thumb on a button, beside whatever else he does
     if (!this.fire && !this.st.out && this.o.burning(this)) this._alight();
     const m = this.m;
     this.wait -= dt;
@@ -583,15 +617,17 @@ class Actor {
   say(kind, who = "driver") { this.o.say(this, who, kind); }
 
   // ---- in the seat
-  grips(d) {
+  grips(d, only = 2) {
     const m = this.m, g = this.ownWheel ? 0.137 : 0.152;
-    for (let i = 0; i < 2; i++) {
+    this.hands = only === 0 ? "radio" : "wheel";
+    for (let i = 0; i < 2; i++) if (only === 2 || only === i) {
       const s = i ? -1 : 1;
       m.hand(i, AT.WHEEL, [s * g, -0.004, -0.008], [-s * 0.15, 0.25, 1], [-s, 0, 0.05], d, { grip: "bar", pole: [s * 0.15, -1, -0.15] });
     }
   }
   lap(d, i = 2) {
     const m = this.m;
+    if (i !== 1) this.hands = "lap";
     for (let k = 0; k < 2; k++) if (i === 2 || i === k) {
       const s = k ? -1 : 1;
       m.hand(k, AT.CAR, [s * 0.10, 0.330, 0.270], [-s * 0.25, -0.12, 1], [0, -1, 0], d, { grip: "soft", pole: [s * 0.10, -1, -0.1], arc: [0, 0.05, 0] });
@@ -801,7 +837,7 @@ class Actor {
     const m = this.m;
     if (this.talked < 3) {
       yield* this.until(() => this.talked >= 2, 8);
-      this._press();
+      this._press(0);
       yield* this.until(() => this.talked >= 3, 1);
       m.nod(1, 0.07, 0.7);
       yield this.s(0.8);
@@ -809,15 +845,27 @@ class Actor {
     yield* this.until(() => this.talked >= 4, 2.5);
     yield this.s(0.25);
     this.mark("switch off");
-    m.hand(1, AT.WHEEL, [-0.06, 0.030, -0.045], [0.5, 0.35, 0.8], [0.3, -0.7, 0.6], 0.32, { grip: "one", pole: [-0.15, -1, -0.1] });
     m.lookAt(AT.WHEEL, 0, 0, 0, 5);
+    this._press(1);
     yield this.s(0.55);
     this.st.off = true;
     if (this.r() < 0.5) this.lap(0.5, 0);
     yield this.s(0.25);
   }
-  /** The left thumb finds the radio button. */
-  _press() { this.m.hand(0, AT.WHEEL, [0.085, 0.035, -0.045], [-0.5, 0.35, 0.8], [-0.3, -0.7, 0.6], 0.3, { grip: "one", pole: [0.15, -1, -0.1] }); }
+  /** A button of the wheel: the hand takes its grip again and the thumb alone presses, as when he drives. Left (0): the radio. */
+  _press(i) {
+    this.thumbT.it = this._button(i);
+    this.thumbT.wait = 0;
+  }
+  *_button(i) {
+    this.grips(0.32, i);
+    yield 0.35;
+    this.m.grip(i, "press", 0.13);
+    this.thumb0 = i === 0;
+    yield 0.26;
+    this.thumb0 = false;
+    if (this.m.hands[i].f === AT.WHEEL) this.m.grip(i, "bar", 0.2);
+  }
   /** Most of them let it out once. */
   *mood() {
     const m = this.m, k = this.r();
@@ -2792,9 +2840,10 @@ class Actor {
     const m = this.m, S = this.o.seen(this);
     this.mark(this.info.brace ? "sees it coming" : "the blow");
     this.handsIn = true;
-    for (let i = 0; i < 2; i++) {
+    this.hands = "chest";
+    for (let i = 0; i < 2; i++) { // as filmed: one hand a tenth of a second after the other, both there in 0.2 to 0.3 s
       const s = i ? -1 : 1;
-      m.hand(i, AT.CHEST, [s * 0.050, 0.030 + 0.035 * i, 0.165], [-s * 0.75, 0.62, 0.05], [0, 0.05, -1], 0.13, { grip: "fist", pole: [s * 0.35, -1, 0.15] });
+      m.hand(i, AT.CHEST, [s * 0.050, 0.030 + 0.035 * i, 0.165], [-s * 0.75, 0.62, 0.05], [0, 0.05, -1], 0.20 + 0.09 * (1 - i), { grip: "fist", pole: [s * 0.35, -1, 0.15] });
     }
     m.lookAt(AT.CAR, 0, -0.1, 0.9, 7);
     m.eyes.to(0.1, 0.12);
@@ -2826,7 +2875,7 @@ class Actor {
       else if (down && this.talked === 2 && !pressed) {
         pressed = true;
         this.idleT.it = null;
-        this._press();
+        this._press(0);
         m.nod(1, 0.07, 0.7);
         rest = 1.3;
       }
@@ -3472,8 +3521,10 @@ export class DriverScene {
       }
       if (a.fig) {
         const eyes = this._inside(a);
-        a.draw(eyes);
-        if (!eyes && this._through(a)) a.fig.mesh.visible = false;
+        if (!a.lend(eyes)) {
+          a.draw(eyes);
+          if (!eyes && this._through(a)) a.fig.mesh.visible = false;
+        }
       }
     }
   }

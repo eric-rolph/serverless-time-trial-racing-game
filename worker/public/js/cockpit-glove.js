@@ -18,17 +18,18 @@ const FINGERS = [
   { name: "little", at: [-32, 82, -3], fan: -.11, len: [34, 19, 22], w: [8.3, 7.7, 7, 6.1], t: [7.1, 6.4, 5.7, 4.8] },
 ];
 // The thumb starts at its own base joint beside the wrist. Its first bone lies inside the hand, in the ball of the
-// thumb, which rests on the front of the grip `ball` m from its middle. Only its two outer bones stand free: the
-// first lies over the inner shoulder of the grip towards `over`, the end one hooks into the opening of the plate
-// beside the grip towards `into` (pivot frame, m). So the thumb points at the buttons and lies on none.
+// thumb, which rests on the front of the grip `ball` m from its middle and faces the driver. Its two outer bones lie
+// up along the front of the grip, first towards `over`, then bent a little towards `into` (pivot frame, m): seen from
+// the seat it points up and some 20 degrees inwards, its tip below the upper caps, as in every picture of a real car.
 const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 10.2, 9, 7.4], t: [10.4, 9.2, 7.6, 5.6],
-  ball: 0, over: [-.020, .036, -.0215], into: [-.027, .043, .004], most: [1.3, 1, 1] };
+  ball: 0, over: [-.010, .042, -.031], into: [-.022, .066, -.018], most: [1.3, 1, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
-// How the hand lies on the left grip: turned about the grip until its back looks out and towards the driver, whose
-// eye then sees the back of a fist and not its edge; its long axis rising with the forearm, which comes from below;
+const FIST = [1.15, 1.45, .75]; // and does in a loose fist with nothing in it
+// How the hand lies on the left grip: turned about the grip until its back looks outwards and the ball of the thumb
+// at the driver, as filmed from a driver's eyes; its long axis rising with the forearm, which comes from below;
 // rolled a little about that axis. The grip lies across the palm: `deep` mm towards the wrist from the middle
 // knuckle and `off` mm under the middle of the hand; `up`: m the hand sits higher.
-const HOLD = { turn: .7, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
+const HOLD = { turn: .4, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
 const ATLAS = { w: 455, h: 227.5 }; // mm of cloth on the texture sheet: 4.5 px to a mm at 2048 x 1024
 const STRIP = { finger: 58, long: 118, thumbAt: [2, 122, 68, 104], palmAt: [236, 2, 217, 116], strapAt: [76, 124, 190, 24] };
 const SEAM = 1.36; // rad from the middle of the back to the seam on each side of a finger
@@ -150,7 +151,8 @@ function close(d) {
   let least = Infinity;
   const tryOut = (a0, a1, a2) => {
     angles[0] = a0; angles[1] = a1; angles[2] = a2;
-    let cost = .8 * (a2 - .65 * a1) ** 2;
+    // A finger that holds something is hooked, not straight
+    let cost = .8 * (a2 - .65 * a1) ** 2 + 12 * Math.max(0, .8 - a1) ** 2;
     for (let k = 0; k < 3 && cost < least; k++) {
       const room = boneRoom(d, angles, k);
       cost += room < give ? Infinity : Math.max(room, 0) * 1000 * (k ? 1 : .7);
@@ -251,7 +253,7 @@ export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? closeThumb(d) : close(d));
 // outer ones the whole hand slides along the grip by `slide` (metres) and the thumb does the rest.
 export const THUMB_REACHES = WHEEL_GRIP.buttons.slice(0, 4).map(([x, y], row) => {
   const slide = [.014, 0, 0, -.016][row];
-  return { slide, ...reach(new THREE.Vector3(x - WHEEL_GRIP.x, y - WHEEL_GRIP.y - slide, -.0193 - WHEEL_GRIP.z), GRIP_ANGLES[4].slice(1), row === 1 ? .7 : .5) };
+  return { slide, ...reach(new THREE.Vector3(x - WHEEL_GRIP.x, y - WHEEL_GRIP.y - slide, -.0193 - WHEEL_GRIP.z), GRIP_ANGLES[4].slice(1), .35) };
 });
 export const THUMB_REACH = THUMB_REACHES[1];
 
@@ -410,7 +412,7 @@ const BODIES = DIGITS.flatMap((d, n) => {
   const at = y => bend(d, GRIP_ANGLES[n], new THREE.Vector3(0, y, 0), y, false).applyMatrix4(d.base), mean = (d.w[0] + d.t[0]) / 2;
   if (!d.thumb) return [{ a: at(-6), b: at(13), ra: mean + .7, rb: d.t[0] - 3.2, k: 8, bone: 0 }];
   const fore = FINGERS[0].at;
-  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 13 },
+  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 14 },
     { a: at(d.ys[1] - 4), b: new THREE.Vector3(fore[0] + 7, fore[1] - 7, fore[2] - 5), ra: 7, rb: 6, k: 11, bone: 0 }];
 });
 const smoothMin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
@@ -418,30 +420,32 @@ const _ab = new THREE.Vector3(), _ap = new THREE.Vector3();
 function bodyRoom(body, p) {
   _ab.subVectors(body.b, body.a); _ap.subVectors(p, body.a);
   const h = THREE.MathUtils.clamp(_ap.dot(_ab) / _ab.lengthSq(), 0, 1);
+  body.along = h;
   return _ap.addScaledVector(_ab, -h).length() - lerp(body.ra, body.rb, h);
 }
 const _n = new THREE.Vector3(), _du = new THREE.Vector3(), _dv = new THREE.Vector3(), _q0 = new THREE.Vector3(), _q1 = new THREE.Vector3();
-/** The palm's point moved out along its normal onto whatever lies under the cloth there; returns how much of it goes with the thumb. */
+/** The palm's point moved out along its normal onto whatever lies under the cloth there; returns how much of it goes with the thumb, and in `beyond` how much of that with the bone past its knuckle. */
+let beyond = 0;
 function grown(v, th, p) {
   _du.subVectors(palmPoint(v, th + .03, 0, _q0), palmPoint(v, th - .03, 0, _q1));
   _dv.subVectors(palmPoint(Math.min(1, v + .012), th, 0, _q0), palmPoint(Math.max(0, v - .012), th, 0, _q1));
   palmPoint(v, th, 0, p);
   _n.crossVectors(_du, _dv).normalize();
   if (_n.dot(_q0.set(p.x, Math.max(0, p.y - 85), p.z)) < 0) _n.negate();
-  let out = 0, thumb = 1;
+  let out = 0, thumb = 99;
   for (let pass = 0; pass < 14; pass++) {
     _q0.copy(p).addScaledVector(_n, out);
     let room = out;
-    thumb = 1;
+    thumb = 99; // mm to the nearest part of the thumb
     for (const body of BODIES) {
       const r = bodyRoom(body, _q0);
       room = smoothMin(room, r, body.k);
-      if (body.bone) thumb = Math.min(thumb, r);
+      if (body.bone && r < thumb) { thumb = r; beyond = body.bone === 14 ? smooth(body.along * 1.6) : 0; }
     }
     out = THREE.MathUtils.clamp(out - room, 0, 34);
   }
   p.addScaledVector(_n, out);
-  return 1 - smooth(thumb / 7);
+  return 1 - smooth(thumb / 10);
 }
 /** The wrist bends between the cuff and the palm: how much of a point at y (mm from the wrist) goes with the cuff. */
 function wristShare(y, o) {
@@ -456,7 +460,7 @@ function palmSkin(skin, f) {
     const thumb = grown(v, th, o.p);
     wristShare(o.p.y, o);
     // The ball of the thumb goes with the thumb's first bone
-    o.b[2] = 13; o.w[2] = thumb; o.w[0] *= 1 - thumb; o.w[1] *= 1 - thumb;
+    o.b[2] = 13; o.w[2] = thumb * (1 - beyond); o.b[3] = 14; o.w[3] = thumb * beyond; o.w[0] *= 1 - thumb; o.w[1] *= 1 - thumb;
     o.p.applyMatrix4(HAND);
     o.u = k / cols; o.v = 1 - v;
   }, { rect: STRIP.palmAt });
@@ -772,6 +776,7 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
   const thumb = rest.slice(12), g = GRIP_ANGLES[4];
   const turned = (j, x, z = 0) => thumb[j].q.clone().multiply(_q.setFromAxisAngle(Z, side * z)).multiply(new THREE.Quaternion().setFromAxisAngle(X, -x));
   const away = [turned(0, -.16, -.18), turned(1, -g[1] * .5), turned(2, -g[2] * .5)];
+  const shut = [turned(0, .30, .10), turned(1, .45), turned(2, .75 - g[2])];
   const onButtons = THUMB_REACHES.map(T => [turned(0, T.swingX, T.swingZ), turned(1, T.bend[0] - g[1]), turned(2, T.bend[1] - g[2])]);
   const flex = (k, by) => { const r = rest[k]; r.bone.quaternion.copy(r.q).multiply(_q.setFromAxisAngle(X, -by)); };
   return {
@@ -784,14 +789,15 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
      * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger hook the
      * shift paddle towards the driver. sway: the thumb's small life (rad towards the middle of the wheel). press 0-1: thumb on the button
      * of `row` (0 to 3 from above). clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
+     * fist 0-1: an empty hand shuts, the thumb over the fingers.
      */
-    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0, row = 1) {
+    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0, row = 1, fist = 0) {
       for (let k = 0; k < 4; k++) {
         const o = smooth(open * 1.3 - .1 * k), a = GRIP_ANGLES[k], tug = k < 2 ? pull : clutch;
         // An open hand in the air stays loosely curled; a pulling finger hooks its end joint behind the paddle
-        flex(k * 3, -o * (a[0] - .25) + (.02 * tight + .09 * tug) * (1 - o));
-        flex(k * 3 + 1, -o * (a[1] - .55) + (.015 * tight + .2 * tug) * (1 - o));
-        flex(k * 3 + 2, -o * (a[2] - .30) + (.07 * tight + .34 * tug) * (1 - o));
+        flex(k * 3, lerp(-o * (a[0] - .25) + (.02 * tight + .09 * tug) * (1 - o), FIST[0] - .05 * k - a[0], fist));
+        flex(k * 3 + 1, lerp(-o * (a[1] - .55) + (.015 * tight + .2 * tug) * (1 - o), FIST[1] - a[1], fist));
+        flex(k * 3 + 2, lerp(-o * (a[2] - .30) + (.07 * tight + .34 * tug) * (1 - o), FIST[2] - a[2], fist));
       }
       const off = smooth(open * 1.6), on = press * (1 - off), onButton = onButtons[row] ?? onButtons[1];
       for (let j = 0; j < 3; j++) {
@@ -799,6 +805,7 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
         // No two hands lie alike: the right thumb rests a little straighter and further in
         if (side < 0 && j) q.multiply(_q.setFromAxisAngle(X, j === 1 ? .04 : .2));
         if (off > 0) q.slerp(away[j], off);
+        if (fist > 0) q.slerp(shut[j], fist);
         if (on > 0) q.slerp(onButton[j], on);
         // A clenching hand, and one that pulls a paddle against the thumb, hooks the thumb's end deeper
         if (j === 2) q.multiply(_q.setFromAxisAngle(X, -(.14 * tight + .1 * pull) * (1 - on) * (1 - off)));
