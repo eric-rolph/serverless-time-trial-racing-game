@@ -422,6 +422,9 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 	r->samples = samples;
 	r->count = count;
 	r->grass_fallback = grass_fallback;
+	r->features = 0u; // sim.c sets these three for a version 3 track
+	r->surface = NULL;
+	r->state = NULL;
 
 	// Off-corridor grass height (docs/ROAD-SURFACE.md §6, shared formula):
 	// min over centerline samples of pos.y, minus ROAD_GROUND_DROP. Computed

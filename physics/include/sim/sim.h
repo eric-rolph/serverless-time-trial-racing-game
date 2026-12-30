@@ -46,6 +46,26 @@ extern "C" {
 #define SIM_FLAG_DRS 0x0008u   // ABI 1.9: open both wings (works inside a zone only)
 #define SIM_FLAG_BOOST 0x0010u // ABI 1.9: spend the energy store
 
+// ABI 1.11: live controls, on tracks with SIM_FEATURE_CONTROLS only. Bits 8-11
+// name a control (SIM_CTL_*, 0 = none), bit 12 is the direction (0 = one step
+// up, 1 = one step down). The kernel acts when these five bits differ from the
+// previous tick's: one step per change, holding does nothing further. A step
+// beyond a limit, an unknown control and every tick on a track without the
+// feature do nothing and leave the state hash as it is.
+#define SIM_FLAG_CTL_SHIFT 8
+#define SIM_FLAG_CTL_WHICH 0x0F00u
+#define SIM_FLAG_CTL_DOWN 0x1000u
+#define SIM_FLAG_CTL_FIELD 0x1F00u
+
+#define SIM_CTL_BRAKE_BALANCE 1u   // -4..4 points of front share from 58 %, as in the setup
+#define SIM_CTL_BRAKE_MIGRATION 2u // -3..3 (effect: package 2)
+#define SIM_CTL_DIFF_ENTRY 3u	   // -3..3 locking off the throttle
+#define SIM_CTL_DIFF_MID 4u		   // -3..3 preload
+#define SIM_CTL_DIFF_EXIT 5u	   // -3..3 locking under power
+#define SIM_CTL_RECOVERY 6u		   // -3..3 (effect: package 2)
+#define SIM_CTL_DEPLOY 7u		   // -2..2 (effect: package 2)
+#define SIM_CTL_COUNT 8u
+
 // ---------------------------------------------------------------------------
 // SimStateV1 (CONTRACTS §1.2) — packed little-endian, fixed offsets, 200 bytes
 // ---------------------------------------------------------------------------
@@ -117,6 +137,8 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len );
 #define SIM_ERR_BAD_COUNTS ( -4 )
 #define SIM_ERR_ALLOC ( -5 )
 #define SIM_ERR_BAD_GEOMETRY ( -6 )
+#define SIM_ERR_BAD_CHUNK ( -7 )	// TRK1 v3: a chunk is cut short, repeated or malformed
+#define SIM_ERR_BAD_FEATURES ( -8 ) // TRK1 v3: asks for a feature this kernel does not have
 
 // Car to spawn pose, tick = 0, lap state cleared.
 void sim_reset( void );
@@ -458,6 +480,39 @@ uint32_t sim_tire_surface( uint32_t wheel ); // what the wheel runs over
 #define SIM_LIMIT_NOW 2u	 // ticks outside right now
 #define SIM_LIMIT_TOTAL 3u	 // excursions since the last reset
 uint32_t sim_limits( uint32_t which );
+
+// ---------------------------------------------------------------------------
+// ABI 1.11 (additive): track version 3, feature bits, live controls.
+// ---------------------------------------------------------------------------
+
+// Feature bits of a version 3 track (SRF1 chunk, CONTRACTS §8). A version 1 or
+// 2 track has none. With every bit off a version 3 track drives exactly like
+// the same bytes marked version 2.
+#define SIM_FEATURE_CONTROLS ( 1u << 0 )  // live controls
+#define SIM_FEATURE_SURFACE ( 1u << 1 )	  // surface map, materials, track limit (package 1)
+#define SIM_FEATURE_CAR2 ( 1u << 2 )	  // energy rule, brake migration (package 2)
+#define SIM_FEATURE_TYRE2 ( 1u << 3 )	  // pressure, zones, layers (package 3)
+#define SIM_FEATURE_RELIEF ( 1u << 4 )	  // kerb kinds, relief by material (package 4)
+#define SIM_FEATURE_ROADSTATE ( 1u << 5 ) // rubber, loose, fine (package 6)
+#define SIM_FEATURE_TYRELIFE ( 1u << 6 )  // wear by zone, graining, blistering (package 7)
+#define SIM_FEATURE_WATER ( 1u << 7 )	  // water on the road, rain tyres (package 8)
+#define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
+// What this kernel has built. A track that asks for anything else is refused
+// with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
+#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS )
+
+uint32_t sim_features( void ); // of the loaded track, 0 without one
+
+// Setup of LAPLOG 3: 12 signed bytes at `ptr` — wing, brake balance, final
+// drive, front and rear pressure (must be 0 until package 3), brake migration,
+// differential entry, middle and exit, recovery, deployment mode, one zero.
+// Same moment as sim_set_setup: after reset or grid placement, before tick
+// one. A control off stock needs SIM_FEATURE_CONTROLS. Returns 1 when taken,
+// 0 with nothing changed.
+int32_t sim_set_setup3( sim_ptr_t ptr );
+
+// Where a control stands now (SIM_CTL_*). Output only.
+int32_t sim_control( uint32_t which );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );

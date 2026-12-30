@@ -28,6 +28,11 @@ add_library(sim STATIC
     src/vehicle.c
     src/crash.c
     src/wasm_api.c
+    src/car2.c
+    src/surface.c
+    src/tyre2.c
+    src/roadstate.c
+    src/grip_combine.c
 )
 target_include_directories(sim PUBLIC include)
 target_link_libraries(sim PUBLIC box3d)
@@ -141,6 +146,15 @@ target_include_directories(test_tire_dynamics PRIVATE src)
 set_target_properties(test_tire_dynamics PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tire_dynamics COMMAND test_tire_dynamics)
 
+# The gate of track version 3 (docs/DRIVING-NEXT.md §14, package 0): version 3
+# with every feature off drives as version 2, the chunk loader, live controls,
+# the grip rule.
+add_executable(test_gen3_gate tests/test_gen3_gate.c tests/make_test_track.c)
+target_link_libraries(test_gen3_gate PRIVATE sim)
+target_include_directories(test_gen3_gate PRIVATE src)
+set_target_properties(test_gen3_gate PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME gen3_gate COMMAND test_gen3_gate)
+
 # One tyre on a rig (docs/DRIVING-NEXT.md §4). It includes src/vehicle.c, so the
 # linker takes no second copy from the library. After an intended change of the
 # tyre, write the new table with: tyre_bench > tests/tyre-bench.csv
@@ -154,6 +168,7 @@ add_test(NAME tyre_bench COMMAND tyre_bench ${CMAKE_CURRENT_SOURCE_DIR}/tests/ty
 if (UNIX)
     target_link_libraries(test_tire_dynamics PRIVATE m)
     target_link_libraries(tyre_bench PRIVATE m)
+    target_link_libraries(test_gen3_gate PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)
     target_link_libraries(test_tire PRIVATE m)

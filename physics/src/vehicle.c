@@ -29,6 +29,7 @@
 // hardware/wasm sqrt instruction. No time(), no rand(), no I/O.
 
 #include "vehicle.h"
+#include "gen3.h"
 
 #include "box3d/math_functions.h"
 
@@ -562,6 +563,8 @@ static void sResetWingAndMotor( Vehicle* v )
 	v->energy = kTuning.ers_capacity;
 	v->recovered = 0.0f;
 	v->wing = v->bias = v->gearing = 0;
+	car2_reset( v );
+	tyre2_reset( v );
 #ifdef SIM_PRACTICE_BALANCE
 	v->practice_roll = v->practice_coast = 0;
 #endif
@@ -632,6 +635,7 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->wetness = 0.0f;
 	v->compound = SIM_COMPOUND_MEDIUM;
 	v->wear_rate = 0.0f;
+	v->features = 0u;
 	v->valid = 1;
 }
 
@@ -1814,8 +1818,14 @@ static float sLsdCapacity( const Vehicle* v, float t_axle )
 #else
 	(void)v;
 #endif
-	float lock_frac = t_axle >= 0.0f ? t->lsd_power_lock : coast;
-	return t->lsd_preload + lock_frac * b3AbsFloat( t_axle );
+	float preload = t->lsd_preload;
+	float power = t->lsd_power_lock;
+	if ( v && ( v->features & SIM_FEATURE_CONTROLS ) != 0u )
+	{
+		car2_diff( v, &preload, &power, &coast );
+	}
+	float lock_frac = t_axle >= 0.0f ? power : coast;
+	return preload + lock_frac * b3AbsFloat( t_axle );
 }
 
 static void sLsdSplit( const Vehicle* v, float t_axle, float omega_l, float omega_r,
@@ -2556,6 +2566,14 @@ typedef struct WheelTick
 	float fnorm_sum;  // road-supported strut reaction (along contact_normal / facing)
 	float fstrut_sum; // airborne / unloaded / rebound strut reaction (along chassis up)
 	float fz;		  // last sub-step's tire spring force (clamped to max_load)
+	// Track version 3 only (gen3.h): the road query of this tick, what the
+	// surface map says there, and the sliding and flexing power over the
+	// sub-steps for the slow tyre states.
+	int have_query;
+	RoadQuery query;
+	SurfaceContact surface;
+	float slide_sum;
+	float flex_sum;
 } WheelTick;
 
 // Active aero and electric motor, once per tick. Both wings open on request
@@ -2616,12 +2634,27 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	float front_brake = t->brake_torque_front + transfer;
 	float rear_brake = t->brake_torque_rear - transfer;
 	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
+	// Track version 3 (gen3.h). A step on a live control counts from the next
+	// tick: the balance above is the one the tick began with.
+	const uint32_t features = v->features;
+	if ( ( features & SIM_FEATURE_CONTROLS ) != 0u )
+	{
+		car2_command( v, flags );
+	}
+	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
+	{
+		car2_brake_split( v, v_fwd, brake, &front_brake, &rear_brake );
+	}
 
 	// Gearbox state machine (docs/DRIVETRAIN.md §1): edge-detected shift bits,
 	// shift timers, engagement. Once per 400 Hz tick, BEFORE the wheel
 	// pipeline so cut timing is exact in ticks. Forward speed gates reverse.
 	sShiftMachine( v, flags, v_fwd );
 	sWingAndMotor( v, throttle, brake, flags, v_fwd );
+	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
+	{
+		car2_motor( v, steer, throttle, brake, flags, v_fwd );
+	}
 
 	// Friction of each tyre against the reference one: axle, compound, wear.
 	float mu_tire[SIM_WHEEL_COUNT];
@@ -2745,6 +2778,15 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			{
 				c->surface_scale = road_wet_grip( &rq, chassis_speed, v->wetness );
 				c->water_depth = road_water_depth( &rq, v->wetness );
+			}
+			if ( ( features & SIM_GEN3_ROAD ) != 0u )
+			{
+				c->have_query = 1;
+				c->query = rq;
+				if ( ( features & SIM_FEATURE_SURFACE ) != 0u )
+				{
+					surface_contact( road, &rq, i, &c->surface );
+				}
 			}
 
 			if ( rq.on_road || rq.kind == ROAD_KIND_GRASS )
@@ -3046,6 +3088,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				radius_drop += 0.0016f * w->flat * c2 * c2 * c2;
 			}
 			float tire_k_scale = c->grass ? 0.82f : ( 1.0f - 0.18f * c->shoulder_grass );
+			if ( ( features & ( SIM_FEATURE_SURFACE | SIM_FEATURE_TYRE2 ) ) != 0u )
+			{
+				tire_k_scale = gen3_spring( v, i, &c->surface, tire_k_scale );
+			}
 
 			float fz_vert, f_susp;
 			sSuspensionStepEx( w, front, c->hit_dist, c->hit_dist_dot, g_along, f_ext, sub_dt, spring_scale,
@@ -3098,6 +3144,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				d_tire[i] = alpha_x * cx * eff_radius * eff_radius / c->denom;
 
 				float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f ) * mu_tire[i];
+				if ( ( features & SIM_GEN3_GRIP ) != 0u )
+				{
+					mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale );
+				}
 				if ( v->wheel_puncture[i] > 0.0f )
 				{
 					mu_scale *= ( 1.0f - 0.38f * v->wheel_puncture[i] );
@@ -3149,6 +3199,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				}
 
 				float p_fric = vehicle_slip_power( fx, fy, v_slip_x, c->v_lat );
+				c->slide_sum += p_fric;
+				c->flex_sum += p_hyst;
 				sTireThermalFull( w, p_fric, p_hyst, chassis_speed, 1, v->wetness, c->water_depth, sub_dt );
 				if ( v->wear_rate > 0.0f )
 				{
@@ -3204,6 +3256,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// hold at this speed, with something to spare for a corner. The front axle has
 		// no such limit, so it always locks first and the car stays straight.
 		float hold = ( t->brake_rear_hold + t->brake_rear_aero * v_fwd * v_fwd ) * ( 1.0f - t->brake_rear_wet * v->wetness );
+		if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
+		{
+			hold = car2_rear_hold( v, v_fwd, hold );
+		}
 		// The motor takes part of the rear brake work into the store. The torque at
 		// the wheels stays the same, so charging never upsets the balance.
 		float brk_rear[2];
@@ -3351,6 +3407,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			float mu_load = b3ClampFloat( 1.0f - t->k_load * ( ( c->fz - t->brush_fz0 ) / t->brush_fz0 ),
 										  t->load_clamp_lo, t->load_clamp_hi );
 			float mu_scale = c->surface_scale * ( c->grass ? SIM_GRASS_MU_SCALE : 1.0f ) * mu_tire[i];
+			if ( ( features & SIM_GEN3_GRIP ) != 0u )
+			{
+				mu_scale = gen3_grip( v, road, i, c->have_query ? &c->query : NULL, &c->surface, mu_scale );
+			}
 			if ( v->wheel_puncture[i] > 0.0f )
 			{
 				mu_scale *= ( 1.0f - 0.38f * v->wheel_puncture[i] );
@@ -3405,6 +3465,19 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			vehicle_apply_force( v, grass_drag, c->contact_point );
 		}
 
+		// Rolling and digging drag of the material under the tyre (surface.c).
+		if ( ( features & SIM_FEATURE_SURFACE ) != 0u && c->ground_speed > 1.0e-4f )
+		{
+			float f_s_mag = surface_drag( &c->surface, i, c->fz, c->ground_speed, w->slip_ratio );
+			if ( f_s_mag > 0.0f )
+			{
+				float inv_sp = 1.0f / c->ground_speed;
+				b3Vec3 surface_force = b3Add( b3MulSV( -f_s_mag * c->v_long * inv_sp, c->wheel_fwd ),
+											  b3MulSV( -f_s_mag * c->v_lat * inv_sp, c->wheel_side ) );
+				vehicle_apply_force( v, surface_force, c->contact_point );
+			}
+		}
+
 		// Punctured tire rolling resistance (inert when wheel_puncture == 0).
 		if ( v->wheel_puncture[i] > 0.0f )
 		{
@@ -3415,6 +3488,26 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		if ( front )
 		{
 			rack += c->rack_sum * inv_n;
+		}
+	}
+
+	// Slow states of track version 3, once per tick with the mean power of the
+	// sub-steps: tyre layers and wear (tyre2.c), the road cell under each tyre
+	// (roadstate.c).
+	if ( ( features & SIM_GEN3_SLOW ) != 0u )
+	{
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			const WheelTick* c = &wt[i];
+			int rolling = c->contact && v->wheels[i].in_contact;
+			if ( ( features & ( SIM_FEATURE_TYRE2 | SIM_FEATURE_TYRELIFE ) ) != 0u )
+			{
+				tyre2_tick( v, i, rolling, c->fz, c->slide_sum * inv_n, c->flex_sum * inv_n, chassis_speed );
+			}
+			if ( ( features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u && rolling && c->have_query )
+			{
+				roadstate_pass( road, &c->query, v, i, c->fz, c->slide_sum * inv_n );
+			}
 		}
 	}
 

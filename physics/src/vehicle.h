@@ -145,6 +145,11 @@ typedef struct Vehicle
 	int practice_roll, practice_coast; // local practice only
 #endif
 	int wing, bias, gearing; // signed setup detents from sim_set_setup
+	// Track version 3 (gen3.h). `features` comes from the track and survives
+	// reset; `ctl` holds the live controls by SIM_CTL_* and goes back to stock
+	// on reset. Brake balance lives in `bias`, so ctl[1] is unused.
+	uint32_t features;
+	int8_t ctl[SIM_CTL_COUNT];
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;

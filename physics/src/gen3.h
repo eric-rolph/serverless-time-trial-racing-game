@@ -1,0 +1,176 @@
+// gen3.h — the seams of track version 3 (docs/DRIVING-NEXT.md §14, package 0).
+//
+// Every new behaviour of the next kernel release sits behind one feature bit
+// of the track file (sim.h, SIM_FEATURE_*). vehicle.c, road.c and sim.c call
+// the functions below once each, always behind that bit, so a version 1 or 2
+// track never reaches them and a version 3 track with every bit off drives
+// like its version 2 twin. Each later package fills in its own file.
+//
+// Rules for every function here: fixed iteration counts, the kernel's own
+// trigonometry, no allocation outside the load functions, no clock, no IO.
+
+#ifndef SIM_GEN3_H
+#define SIM_GEN3_H
+
+#include "road.h"
+#include "vehicle.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Which features need what from vehicle.c.
+#define SIM_GEN3_ROAD ( SIM_FEATURE_SURFACE | SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) // keep the road query
+#define SIM_GEN3_GRIP                                                                                                  \
+	( SIM_FEATURE_SURFACE | SIM_FEATURE_TYRE2 | SIM_FEATURE_ROADSTATE | SIM_FEATURE_TYRELIFE | SIM_FEATURE_WATER )
+#define SIM_GEN3_SLOW ( SIM_FEATURE_TYRE2 | SIM_FEATURE_TYRELIFE | SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER )
+
+// The same FNV-1a-64 as the state hash (CONTRACTS §1.4), for the blocks a
+// feature adds to it.
+static inline uint64_t gen3_fnv( uint64_t h, const void* data, size_t len )
+{
+	const unsigned char* p = (const unsigned char*)data;
+	for ( size_t i = 0; i < len; ++i )
+	{
+		h ^= (uint64_t)p[i];
+		h *= 0x00000100000001b3ull;
+	}
+	return h;
+}
+
+// ---------------------------------------------------------------------------
+// car2.c — live controls (built), brake migration, energy rule (package 2)
+// ---------------------------------------------------------------------------
+
+// Read the control field of this tick's flags against the last tick's and
+// move one setting by one step. Called before the gearbox reads the flags.
+void car2_command( Vehicle* v, uint32_t flags );
+
+// Position of a control, 0 for an unknown one. SIM_CTL_BRAKE_BALANCE reads
+// the same value the setup wrote.
+int32_t car2_control( const Vehicle* v, uint32_t which );
+
+// Apply the 12 setup bytes of LAPLOG 3 (CONTRACTS §3). 1 = taken, 0 = refused
+// with nothing changed.
+int car2_setup( Vehicle* v, const int8_t setup[12] );
+
+// Controls back to stock. Called from the vehicle's reset.
+void car2_reset( Vehicle* v );
+
+// A rejoin keeps what the driver had set.
+void car2_rejoin( Vehicle* v, const Vehicle* before );
+
+// The controls as part of the state hash.
+uint64_t car2_hash( uint64_t h, const Vehicle* v );
+
+// Locking of the differential in its three phases: preload (middle), power
+// ramp (exit), coast ramp (entry). Changes the three values in place.
+void car2_diff( const Vehicle* v, float* preload, float* power_lock, float* coast_lock );
+
+// Package 2. Brake torque of each axle at full pressure (Nm per wheel) from
+// the migration map; the most the by-wire rear axle may give; deployment and
+// recovery of the motor, once per tick after the wing and the boost request.
+void car2_brake_split( const Vehicle* v, float v_fwd, float brake, float* front, float* rear );
+float car2_rear_hold( const Vehicle* v, float v_fwd, float hold );
+void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t flags, float v_fwd );
+
+// ---------------------------------------------------------------------------
+// surface.c — the surface map of the track file (package 1)
+// ---------------------------------------------------------------------------
+
+// What the map says about the ground under one tyre.
+typedef struct SurfaceContact
+{
+	uint32_t material; // index into the materials table, 0 = bedded-in asphalt
+	float grip;		   // dry grip against bedded-in asphalt
+	float wet_factor;  // times grip on a wet cell
+	float rolling;	   // rolling drag, share of the wheel load
+	float digging;	   // digging drag, share of the static weight on the wheel
+	float softness;	   // scale of the tyre spring, 1 on hard ground
+} SurfaceContact;
+
+// Bytes of the SRF1 chunk after its 8-byte header. 0 = ok, else a SIM_ERR_*.
+int32_t surface_load( Road* r, const unsigned char* body, uint32_t len );
+void surface_free( Road* r );
+void surface_contact( const Road* r, const RoadQuery* q, int wheel, SurfaceContact* out );
+// Drag of the material against the patch's motion (N): rolling by load,
+// digging by static weight and wheel slip.
+float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio );
+
+// ---------------------------------------------------------------------------
+// tyre2.c — pressure, zones and layers (package 3), wear by zone (package 7)
+// ---------------------------------------------------------------------------
+
+void tyre2_reset( Vehicle* v );
+void tyre2_rejoin( Vehicle* v, const Vehicle* before );
+uint64_t tyre2_hash( uint64_t h, const Vehicle* v );
+// Slow states, once per 400 Hz tick, with the mean sliding and flexing power
+// of the four sub-steps (W).
+void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_w, float flex_w, float speed );
+
+// ---------------------------------------------------------------------------
+// roadstate.c — rubber, loose, fine (package 6), water (package 8)
+// ---------------------------------------------------------------------------
+
+int32_t roadstate_load( Road* r );
+void roadstate_free( Road* r );
+void roadstate_reset( Road* r );
+// The slow sweep, once per tick.
+void roadstate_step( Road* r, uint32_t tick );
+// One tyre passing over its cell, once per tick.
+void roadstate_pass( const Road* r, const RoadQuery* q, Vehicle* v, int wheel, float load, float slide_w );
+uint64_t roadstate_hash( uint64_t h, const Road* r );
+
+// ---------------------------------------------------------------------------
+// grip_combine.c — one rule for combining grip losses (DRIVING-NEXT §2)
+// ---------------------------------------------------------------------------
+
+typedef struct GripTerms
+{
+	float material;		// the surface, dry: 1 = bedded-in asphalt
+	float wet_factor;	// the surface's own factor when the cell is wet
+	float rubber;		// rubber on the road: 1 = the session's reference level
+	float loose_road;	// shares of grip lost, 0..1: marbles and stones in the cell,
+	float fine_road;	// dust, sand or mud in the cell,
+	float loose_tyre;	// the same carried on the tyre
+	float fine_tyre;
+	float pressure;		// factors, 1 = nominal
+	float camber;
+	float load;
+	float thermal_now;	// share lost on the temperature curve right now
+	float thermal_held; // share held from graining or blistering
+	float tread;		// tread-left factor
+	float water;		// share lost to the water film and floating
+	int wet;			// the cell is wet
+} GripTerms;
+
+#define GRIP_CONTAMINATION_MAX 0.10f
+#define GRIP_THERMAL_MAX 0.28f
+#define GRIP_RUBBER_MIN 0.955f
+#define GRIP_RUBBER_MAX 1.045f
+// Rubber, contamination, pressure and temperature together never take more
+// than this from a tyre on its surface.
+#define GRIP_STATE_FLOOR 0.64f
+
+// The two places vehicle.c asks. `legacy` is what the version 2 code worked
+// out, and what comes back while the packages behind the bits are not built:
+// the tyre's friction multiplier on this surface (packages 1, 3, 6, 7 and 8
+// fill a GripTerms from their own modules and return grip_combine times the
+// axle and compound factor), and the scale of the tyre spring (soft ground,
+// pressure).
+float gen3_grip( const Vehicle* v, const Road* r, int wheel, const RoadQuery* q, const SurfaceContact* s,
+				 float legacy );
+float gen3_spring( const Vehicle* v, int wheel, const SurfaceContact* s, float legacy );
+
+// Every term at "nothing lost".
+GripTerms grip_terms_none( void );
+// The state part alone: rubber, contamination, pressure, temperature.
+float grip_state( const GripTerms* g );
+// The whole product, as a multiplier on the tyre's friction.
+float grip_combine( const GripTerms* g );
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // SIM_GEN3_H

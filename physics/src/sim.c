@@ -4,6 +4,7 @@
 #include "sim/sim.h"
 #include "crash.h"
 #include "drs.h"
+#include "gen3.h"
 #include "road.h"
 #include "vehicle.h"
 
@@ -39,6 +40,9 @@ typedef struct Track
 
 	uint32_t spawn_index;
 	float spawn_yaw;
+
+	// TRK1 v3: feature bits of the SRF1 chunk (sim.h). 0 on version 1 and 2.
+	uint32_t features;
 } Track;
 
 #define SIM_COL_HASH_SIZE 8192u
@@ -100,6 +104,12 @@ static Sim g_sim; // zero-initialized: world_valid = 0, track_valid = 0
 // TRK1 v2 static props (CONTRACTS §8): hard cap on prop_count and the packed
 // on-disk record stride (type u16, _pad u16, pos f32[3], yaw f32, half f32[3],
 // reserved u32 — 36 bytes).
+// TRK1 v3 chunks (CONTRACTS §8).
+#define SIM_MAX_CHUNKS 64u
+#define SIM_CHUNK_SRF1 0x31465253u // "SRF1"
+#define SIM_SRF1_FORMAT 1u
+#define SIM_MATERIALS_EDITION 0u // no materials table yet (package 1)
+
 #define SIM_MAX_PROPS 4096u
 #define SIM_PROP_RECORD_SIZE 36u
 
@@ -133,11 +143,30 @@ static uint64_t sFnv1a64( uint64_t h, const void* data, size_t len )
 
 // Hash exactly: tick, chassis pos/quat/vel/angvel, all wheel state, checkpoint
 // mask. In SimStateV1 the first group is contiguous: bytes [0, 184).
-static uint64_t sStateHash( const SimStateV1* s )
+// A feature of a version 3 track adds the state it owns behind that, so a
+// track without features hashes as it always did.
+static uint64_t sStateHash( const Sim* sim )
 {
+	const SimStateV1* s = &sim->state;
 	uint64_t h = FNV_OFFSET;
 	h = sFnv1a64( h, s, 184 );
 	h = sFnv1a64( h, &s->checkpoint_mask, 4 );
+	uint32_t features = sim->track_valid ? sim->track.features : 0u;
+	if ( features != 0u )
+	{
+		if ( ( features & SIM_FEATURE_CONTROLS ) != 0u )
+		{
+			h = car2_hash( h, &sim->vehicle );
+		}
+		if ( ( features & ( SIM_FEATURE_TYRE2 | SIM_FEATURE_TYRELIFE ) ) != 0u )
+		{
+			h = tyre2_hash( h, &sim->vehicle );
+		}
+		if ( ( features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u )
+		{
+			h = roadstate_hash( h, &sim->track.road );
+		}
+	}
 	return h;
 }
 
@@ -202,6 +231,8 @@ static float sReadF32( Reader* r )
 
 static void sFreeTrack( Track* t )
 {
+	roadstate_free( &t->road );
+	surface_free( &t->road );
 	road_free( &t->road );
 	drs_free( &t->drs );
 	free( t->samples );
@@ -290,6 +321,7 @@ static void sBuildWorld( void )
 	const CenterlineSample* spawn = &t->samples[t->spawn_index];
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_create( g_sim.world, &g_sim.vehicle, spawn_pos, t->spawn_yaw );
+	g_sim.vehicle.features = t->features;
 	crash_bind( &g_sim.crash, g_sim.world, &g_sim.vehicle, t->road.ground_y );
 }
 
@@ -335,7 +367,7 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		return SIM_ERR_BAD_MAGIC;
 	}
 	uint16_t version = sReadU16( &r );
-	if ( version != 1 && version != 2 )
+	if ( version != 1 && version != 2 && version != 3 )
 	{
 		return SIM_ERR_BAD_VERSION;
 	}
@@ -373,6 +405,57 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 	if ( (size_t)len < need )
 	{
 		return SIM_ERR_TRUNCATED;
+	}
+
+	// --- TRK1 v3: a list of chunks { magic u32, length u32, bytes } to the end
+	// of the file (CONTRACTS §8). Walked here, before anything is allocated.
+	// Unknown chunks are skipped; SRF1 carries the feature bits. Version 2
+	// never reaches this block: what follows its props stays unread. ---
+	uint32_t features = 0;
+	const unsigned char* surface_body = NULL;
+	uint32_t surface_len = 0;
+	if ( version >= 3 )
+	{
+		size_t off = need;
+		uint32_t chunks = 0;
+		int have_surface = 0;
+		while ( off < (size_t)len )
+		{
+			uint32_t chunk_magic, chunk_len;
+			if ( (size_t)len - off < 8 || ++chunks > SIM_MAX_CHUNKS )
+			{
+				return SIM_ERR_BAD_CHUNK;
+			}
+			memcpy( &chunk_magic, r.p + off, 4 );
+			memcpy( &chunk_len, r.p + off + 4, 4 );
+			if ( ( chunk_len & 3u ) != 0u || (size_t)chunk_len > (size_t)len - off - 8 )
+			{
+				return SIM_ERR_BAD_CHUNK;
+			}
+			if ( chunk_magic == SIM_CHUNK_SRF1 )
+			{
+				uint16_t format, edition;
+				if ( have_surface || chunk_len < 8u )
+				{
+					return SIM_ERR_BAD_CHUNK;
+				}
+				have_surface = 1;
+				memcpy( &format, r.p + off + 8, 2 );
+				memcpy( &edition, r.p + off + 10, 2 );
+				memcpy( &features, r.p + off + 12, 4 );
+				if ( format != SIM_SRF1_FORMAT )
+				{
+					return SIM_ERR_BAD_CHUNK;
+				}
+				if ( edition != SIM_MATERIALS_EDITION || ( features & ~SIM_FEATURE_READY ) != 0u )
+				{
+					return SIM_ERR_BAD_FEATURES;
+				}
+				surface_body = r.p + off + 16;
+				surface_len = chunk_len - 8u;
+			}
+			off += 8 + (size_t)chunk_len;
+		}
 	}
 
 	Track* t = &g_sim.track;
@@ -539,6 +622,24 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		free( props );
 		sFreeTrack( t );
 		return SIM_ERR_ALLOC;
+	}
+	if ( version >= 3 )
+	{
+		// The surface map and the road state grid: the only allocations the
+		// new modules make. Without an SRF1 chunk the track has no features.
+		t->features = features;
+		t->road.features = features;
+		int32_t rc = surface_body != NULL ? surface_load( &t->road, surface_body, surface_len ) : 0;
+		if ( rc == 0 )
+		{
+			rc = roadstate_load( &t->road );
+		}
+		if ( rc != 0 )
+		{
+			free( props );
+			sFreeTrack( t );
+			return rc;
+		}
 	}
 	g_sim.track_valid = 1;
 
@@ -839,6 +940,15 @@ static void sExportState( void )
 // Public API
 // ---------------------------------------------------------------------------
 
+// A reset rebuilds the road state from the file (rubber, dirt, water).
+static void sResetRoadState( Sim* sim )
+{
+	if ( ( sim->track.features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u )
+	{
+		roadstate_reset( &sim->track.road );
+	}
+}
+
 void sim_reset( void )
 {
 	Sim* sim = &g_sim;
@@ -853,6 +963,7 @@ void sim_reset( void )
 	const CenterlineSample* spawn = &t->samples[t->spawn_index];
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_reset( sim->world, &sim->vehicle, spawn_pos, t->spawn_yaw );
+	sResetRoadState( sim );
 
 	memset( &sim->state, 0, sizeof( sim->state ) );
 	sim->nearest_idx = t->spawn_index;
@@ -878,6 +989,27 @@ int32_t sim_set_setup( int32_t wing, int32_t bias, int32_t gearing )
 	g_sim.vehicle.bias = bias;
 	g_sim.vehicle.gearing = gearing;
 	return 1;
+}
+
+uint32_t sim_features( void )
+{
+	return g_sim.track_valid ? g_sim.track.features : 0u;
+}
+
+int32_t sim_set_setup3( sim_ptr_t ptr )
+{
+	if ( !g_sim.world_valid || !g_sim.track_valid || g_sim.state.tick != 0 || ptr == 0 )
+	{
+		return 0;
+	}
+	int8_t setup[12];
+	memcpy( setup, (const void*)ptr, sizeof( setup ) );
+	return car2_setup( &g_sim.vehicle, setup );
+}
+
+int32_t sim_control( uint32_t which )
+{
+	return g_sim.world_valid ? car2_control( &g_sim.vehicle, which ) : 0;
 }
 
 #ifdef SIM_PRACTICE_BALANCE
@@ -929,6 +1061,10 @@ uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t fl
 	// Landscape hits of this step, then boards, bollards and loose objects.
 	vehicle_accumulate_damage_ex( sim->world, &sim->vehicle, &sink );
 	crash_post_step( &sim->crash, &sink );
+	if ( ( sim->track.features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u )
+	{
+		roadstate_step( &sim->track.road, sim->state.tick );
+	}
 
 	sim->state.tick += 1;
 
@@ -952,12 +1088,12 @@ uint32_t sim_state_size( void )
 
 uint32_t sim_state_hash_lo( void )
 {
-	return (uint32_t)( sStateHash( &g_sim.state ) & 0xFFFFFFFFull );
+	return (uint32_t)( sStateHash( &g_sim ) & 0xFFFFFFFFull );
 }
 
 uint32_t sim_state_hash_hi( void )
 {
-	return (uint32_t)( sStateHash( &g_sim.state ) >> 32 );
+	return (uint32_t)( sStateHash( &g_sim ) >> 32 );
 }
 
 uint32_t sim_lap_time_ticks( void )
@@ -1379,6 +1515,7 @@ void sim_set_grid_pose( float x, float y, float z, float yaw )
 
 	b3Vec3 pos = { x, y, z };
 	vehicle_reset( sim->world, &sim->vehicle, pos, yaw );
+	sResetRoadState( sim );
 	memset( &sim->state, 0, sizeof( sim->state ) );
 
 	// Locate nearest centerline index across full track so lap progress starts accurate.
@@ -1483,6 +1620,10 @@ int32_t sim_rejoin( int32_t opposite )
 #endif
 	v->energy = before.energy;
 	v->recovered = before.recovered;
+	// Track version 3: what the driver had set from the wheel, and the new
+	// tyre states, come along as wear and temperatures do.
+	car2_rejoin( v, &before );
+	tyre2_rejoin( v, &before );
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 	{
 		WheelRuntime* w = &v->wheels[i];

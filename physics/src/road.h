@@ -71,6 +71,12 @@ typedef struct Road
 	// script provably dangles a wheel past the corridor edge; an ungated
 	// grass plane there changes its hash).
 	int grass_fallback;
+	// Track version 3 (gen3.h): feature bits of the file, the surface map
+	// (surface.c) and the road state grid (roadstate.c). Zero and null on
+	// version 1 and 2, where nothing reads them.
+	uint32_t features;
+	struct SurfaceMap* surface;
+	struct RoadState* state;
 } Road;
 
 typedef struct RoadQuery
