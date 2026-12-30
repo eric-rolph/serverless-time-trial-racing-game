@@ -42,11 +42,11 @@ export const TUNNEL = {
 
 /** Is this place (car frame) in the room that the inner skin encloses? `floorY(z)` is the floor of the open part. */
 function inTub(x, y, z, floorY) {
-  const m = 0.006;
-  if (z < Z_BACK + m || z > Z_PEDALS - m) return false;
+  if (z < Z_BACK + 0.006 || z > Z_PEDALS - 0.006) return false;
   // The nose draws in around the tunnel: a piece of shell that lies in its skin, or 2 mm outside, would stand in it as a shard
   if (z > Z_DASH) return Math.abs(x) < TUNNEL.half(z) + 0.002 && y > TUNNEL.floor(z) - 0.002 && y < TUNNEL.roof(z) + 0.002;
-  return Math.abs(x) < wallInnerX(z) - m && y > floorY(z) + m && y < rimY(z) - 0.03;
+  // On Low the skin has few flats around the fillet and lies up to 3 mm inside its true round: what is that close behind it goes too
+  return Math.abs(x) < wallInnerX(z) + 0.004 && y > floorY(z) - 0.004 && y < rimY(z) - 0.03;
 }
 /**
  * Take out of a body shell every triangle that reaches into the tub: the shell was drawn with a lid over the legs
@@ -362,6 +362,14 @@ function buildLiner({ floorY, q }) {
   const around = Math.round(20 * q) * 2, deep = Math.round(12 * q);
   geos.push(sheet(around, deep, (u, v, out) => ring(lerp(Z_DASH, Z_PEDALS, v), u, out), { closed: true }));
   geos.push(sheet(around, 2, (u, v, out) => { ring(Z_PEDALS, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], 0.19, v); out[6] *= 0.8; out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }, { closed: true }));
+  // The mouth of the tunnel: a face of the bulkhead all round it. With few flats on Low the ring lies some millimetres
+  // inside the walls' end, and the red shell showed through that slit.
+  geos.push(sheet(around, 1, (u, v, out) => {
+    ring(Z_DASH, u, out);
+    const mid = (TUNNEL.floor(Z_DASH) + TUNNEL.roof(Z_DASH)) / 2;
+    out[0] *= 1 + 0.12 * v; out[1] = mid + (out[1] - mid) * (1 + 0.12 * v);
+    out[3] = out[4] = out[5] = 0.92; out[6] *= 0.8; out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE;
+  }, { closed: true, flip: true }));
   // Dash bulkhead: from the tunnel's roof up to the cowl
   geos.push(sheet(around / 2, 3, (u, v, out) => {
     ring(Z_DASH, u * 0.5, out);
