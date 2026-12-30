@@ -36,6 +36,8 @@ const WHEEL_M = 0.33; // radius of a tyre
 const TV_NEAR_M = 12;
 const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
 const SURF = corners("surf"), KERB = corners("kerb");
+const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock");
+const PRE = corners("preLock"), BITE = corners("bite"), TEMP = corners("temp"), DCOMP = corners("dComp");
 const RIB = corners("ribHz"), RIB_START = corners("ribStart");
 const SEAT_DB = { cockpit: 0, tcam: 1.5, bumper: 5, tv: 6 };
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
@@ -5237,7 +5239,7 @@ export class EngineAudio {
         }
       }
     }
-    if (this.wallAir) {
+    if (this.wallAir && (proxL || proxR || proxTop || this.wallBranch.on)) {
       const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 0.28 : 0.36);
       const wHz = clampHz((340 + speed * 11.5) * (proxTop > 0.05 ? proxTopDop : 1), 260, 1850, nyq);
       if (wSp > 0.002 && proxL + proxR + proxTop > 0.02) this.wallBranch.wake(t);
@@ -5268,7 +5270,7 @@ export class EngineAudio {
       const ambLvl = (cockpit ? 0.004 : 0.008) * calm;
       if (ambLvl > 1e-4) this.airBranch.wake(t);
       target(this.circuitAir.level, ambLvl, t, 0.18);
-      target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
+      if (ambLvl) target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
     }
 
     const nyqCap = Math.min(nyq, (this.ctx.sampleRate || 44100) * 0.42);
@@ -5890,30 +5892,6 @@ export class EngineAudio {
       const camWind = cockpit ? 0.72 : bumper ? 1.65 : tcam ? 0.92 : tv ? 0.06 : 1.0;
       const yawVal = clamp(finite(state.wheels?.[order?.[0] ?? 0]?.slipAngle) * 2.5, -1, 1);
       setParam(tp, "speed", speed, t, 0.016);
-      setParam(tp, "slipFL", clamp(cornerSlips[0], 0, 4), t, 0.014);
-      setParam(tp, "slipFR", clamp(cornerSlips[1], 0, 4), t, 0.014);
-      setParam(tp, "slipRL", clamp(cornerSlips[2], 0, 4), t, 0.014);
-      setParam(tp, "slipRR", clamp(cornerSlips[3], 0, 4), t, 0.014);
-      setParam(tp, "loadFL", cornerLoads[0], t, 0.016);
-      setParam(tp, "loadFR", cornerLoads[1], t, 0.016);
-      setParam(tp, "loadRL", cornerLoads[2], t, 0.016);
-      setParam(tp, "loadRR", cornerLoads[3], t, 0.016);
-      setParam(tp, "lockFL", cornerLocks[0], t, 0.012);
-      setParam(tp, "lockFR", cornerLocks[1], t, 0.012);
-      setParam(tp, "lockRL", cornerLocks[2], t, 0.012);
-      setParam(tp, "lockRR", cornerLocks[3], t, 0.012);
-      setParam(tp, "preLockFL", cornerPreLocks[0], t, 0.006);
-      setParam(tp, "preLockFR", cornerPreLocks[1], t, 0.006);
-      setParam(tp, "preLockRL", cornerPreLocks[2], t, 0.006);
-      setParam(tp, "preLockRR", cornerPreLocks[3], t, 0.006);
-      setParam(tp, "biteFL", cornerBite[0], t, .006);
-      setParam(tp, "biteFR", cornerBite[1], t, .006);
-      setParam(tp, "biteRL", cornerBite[2], t, .006);
-      setParam(tp, "biteRR", cornerBite[3], t, .006);
-      setParam(tp, "tempFL", cornerTemps[0], t, 0.08);
-      setParam(tp, "tempFR", cornerTemps[1], t, 0.08);
-      setParam(tp, "tempRL", cornerTemps[2], t, 0.08);
-      setParam(tp, "tempRR", cornerTemps[3], t, 0.08);
       setParam(tp, "tempF", 0.5 * (cornerTemps[0] + cornerTemps[1]), t, 0.08);
       setParam(tp, "tempR", 0.5 * (cornerTemps[2] + cornerTemps[3]), t, 0.08);
       setParam(tp, "bumpL", bumpLVal, t, 0.016);
@@ -5928,6 +5906,13 @@ export class EngineAudio {
       setParam(tp, "kerbR", kerbRVal, t, .012);
       for (let c = 0; c < 4; c++) {
         const idx = order?.[c] ?? c;
+        setParam(tp, SLIP[c], cornerSlips[c], t, .014);
+        setParam(tp, LOAD[c], cornerLoads[c], t, .016);
+        setParam(tp, LOCK[c], cornerLocks[c], t, .012);
+        setParam(tp, PRE[c], cornerPreLocks[c], t, .006);
+        setParam(tp, BITE[c], cornerBite[c], t, .006);
+        setParam(tp, TEMP[c], cornerTemps[c], t, .08);
+        setParam(tp, DCOMP[c], this._cornerDComps[c], t, .008);
         // The rib tapers across the shoulder. Keep the .02 worklet gate
         // and physical entry intact, reducing only the repeated impulse.
         const strength = this._ribHz[c] > 0 && hit[c] > .03
@@ -5952,10 +5937,6 @@ export class EngineAudio {
       setParam(tp, "camWind", camWind, t, 0.04);
       setParam(tp, "yaw", yawVal, t, 0.04);
       setParam(tp, "doppler", doppler, t, 0.02);
-      setParam(tp, "dCompFL", this._cornerDComps[0], t, 0.008);
-      setParam(tp, "dCompFR", this._cornerDComps[1], t, 0.008);
-      setParam(tp, "dCompRL", this._cornerDComps[2], t, 0.008);
-      setParam(tp, "dCompRR", this._cornerDComps[3], t, 0.008);
       setParam(tp, "marble", this._marbleLevel, t, 0.04);
       setParam(tp, "marblePan", mapped ? ground.balance : 0, t, .022);
       setParam(tp, "draft", draft, t, 0.05);

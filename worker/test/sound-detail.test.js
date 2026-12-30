@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import {FieldVoice} from "../public/js/field-sound.js";
 import { surface, materials, Detail } from "../public/js/sound-detail.js";
 
 const input = {speed:33, load:2500, slip:.15, side:-1, wetness:0};
@@ -281,4 +282,35 @@ it("keeps settled road playheads alive but updates the first changed wheel immed
   d.clear();
   step(34);
   expect(d.field.loops.has(1)).toBe(true);
+});
+
+it("prepares unstarted road voices once, binds the real clip on contact and handles pool misses",()=>{
+  const {a,d,sources}=tapRig(), dest=a.channels.road;
+  d.prepareRoad("/surfaces/kerb.mp3");
+  expect(sources).toHaveLength(0);
+  d.prepareRoad("/surfaces/wet.mp3");
+  d.prepareRoad("/surfaces/wet.mp3");
+  d.prepareRoad("/surfaces/edge.mp3");
+  expect(sources).toHaveLength(8);
+  for (const src of sources) {
+    expect(src.buffer).toBeUndefined();
+    src.start=vi.fn();
+  }
+  const clip={id:"test",buffer:{},offset:1.25,duration:1.5};
+  a.ctx.currentTime=7;
+  const voices=Array.from({length:5},()=>new FieldVoice(a.ctx,dest,clip,
+    {highpass:45,loop:true,rate:.81,offset:.31}));
+  expect(new Set(voices.map(v=>v.source)).size).toBe(5);
+  expect(sources).toHaveLength(9);
+  for (const v of voices.slice(0,4)) {
+    expect(v.source.start.mock.calls).toEqual([[7,1.56]]);
+    expect(v.source).toMatchObject({loop:true,loopStart:1.25,loopEnd:2.75,buffer:clip.buffer});
+    expect(v.source.playbackRate.value).toBeCloseTo(.81);
+  }
+  const shot=new FieldVoice(a.ctx,dest,clip,{highpass:49,delay:.125});
+  expect(shot.source.start.mock.calls).toEqual([[7.125,1.25,1.5]]);
+  expect(dest._roadVoices[49]).toHaveLength(3);
+  a.ctx.state="closed";
+  d.prepareRoad("/surfaces/gravel.mp3");
+  expect(sources).toHaveLength(9);
 });

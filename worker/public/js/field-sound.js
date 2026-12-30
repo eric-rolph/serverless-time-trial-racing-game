@@ -7,6 +7,8 @@ export function side(ear, x, y, z, distance) {
 
 export class FieldVoice {
   constructor(ctx, dest, clip, { loop = false, delay = 0, offset = 0, rate = 1, highpass = 0, presence = null, stereo = false } = {}) {
+    const spare = clip && !stereo && !presence && dest?._roadVoices?.[highpass]?.pop();
+    if (spare) return spare.begin(ctx,clip,rate,loop,offset,delay);
     const src = this.source = ctx.createBufferSource();
     const input = this.level = ctx.createGain();
     // A stand can span much of the view. A single tyre, driver or spectator
@@ -14,14 +16,6 @@ export class FieldVoice {
     input.channelCount = stereo ? 2 : 1;
     input.channelCountMode = "explicit";
     input.gain.value = 0;
-    src.buffer = clip.buffer;
-    src.playbackRate.value = rate;
-    this.id = clip.id;
-    // Retain identifiable spectators when a close exhaust masks the
-    // diffuse stand. Preserve the PA, intercom and emergency levels.
-    this.people = /^s_(cheer|clap|ovation)_/.test(clip.id) ? 2.1 :
-      /^l_(hillside|fencecrowd)_/.test(clip.id) ? 1.54 : 1;
-    this.on = true;
     this.pan = ctx.createStereoPanner?.();
     this.cut = ctx.createBiquadFilter();
     this.cut.type = "lowpass";
@@ -55,6 +49,19 @@ export class FieldVoice {
       this.cut.disconnect();
       this.pan?.disconnect();
     };
+    if (clip) this.begin(ctx,clip,rate,loop,offset,delay);
+  }
+
+  begin(ctx,clip,rate,loop,offset,delay) {
+    const src = this.source;
+    src.buffer = clip.buffer;
+    src.playbackRate.value = this.lastRate = rate;
+    this.id = clip.id;
+    // Retain identifiable spectators when a close exhaust masks the
+    // diffuse stand. Preserve the PA, intercom and emergency levels.
+    this.people = /^s_(cheer|clap|ovation)_/.test(clip.id) ? 2.1 :
+      /^l_(hillside|fencecrowd)_/.test(clip.id) ? 1.54 : 1;
+    this.on = true;
     const start = ctx.currentTime + delay;
     if (loop) {
       src.loop = true;
@@ -64,6 +71,7 @@ export class FieldVoice {
     } else {
       src.start(start, clip.offset + offset, clip.duration - offset);
     }
+    return this;
   }
 
   place(t, level, pan, hz, rate, tau = .026) {

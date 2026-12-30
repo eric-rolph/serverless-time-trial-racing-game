@@ -1,4 +1,5 @@
 import {Field} from "./sound-field.js";
+import {FieldVoice} from "./field-sound.js";
 
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
@@ -203,8 +204,12 @@ export class Detail {
     // Start optional downloads between pictures. Grip synthesis stays
     // immediate while the browser makes room for background network work.
     if (audio.surfaces && !audio.surfaces.options && globalThis.scheduler?.postTask) {
-      audio.surfaces.options = {get:(url,init)=>scheduler.postTask(
-        ()=>fetch(url,init),{priority:"background",signal:init.signal})};
+      const ctx = audio.ctx;
+      audio.surfaces.options = {get:(url,init)=>scheduler.postTask(async()=>{
+        const res = await fetch(url,init);
+        if (res.ok && !init.signal?.aborted && audio.ctx === ctx) this.prepareRoad(url);
+        return res;
+      },{priority:"background",signal:init.signal})};
     }
     this.controls = new Cockpit(audio, this.field);
     this.motion = new Motion(audio);
@@ -213,6 +218,19 @@ export class Detail {
     this.wheels = Array.from({length:4}, (_, c) => ({
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
     }));
+  }
+  // Decode completion can make four loops playable on the same tick.
+  // Wire the optional gain, filters and pan before the decoder runs.
+  // Sources have no buffer and stay unstarted until a real contact.
+  prepareRoad(url) {
+    const {ctx,channels,quality} = this.a, road = channels?.road;
+    if (!road || quality >= 2 || ctx.state === "closed" || ctx.startRendering) return;
+    const highpass = url.endsWith("/edge.mp3") ? 49 :
+      /\/(wet|mud|grass|paving|gravel)\.mp3$/.test(url) ? 45 : 0;
+    if (!highpass) return;
+    const pools = road._roadVoices ??= {};
+    const spare = pools[highpass] ??= [];
+    while (spare.length < 4) spare.push(new FieldVoice(ctx,road,null,{highpass}));
   }
   clear() {
     const t = this.a.ctx.currentTime;
@@ -419,7 +437,6 @@ export class Detail {
       x.rear = c >= 2;
       const silent = x.slip <= .34 && !x.bite && !x.preLock && !x.lock && !x.spin &&
         !x.wear && !x.graining && !x.blistering;
-      const patch = silent ? null : tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
       let angular;
@@ -436,7 +453,11 @@ export class Detail {
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
           !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
           x.temperature >= 72 && this.field.buffers.contact && this.field.buffers.ground;
-        if (settled && w.held && w.speed === speed && w.load === x.load && w.slip === x.slip &&
+        // The quiet road has 21–26 ms smoothing. Coalesce very small
+        // speed increments for at most one 60 Hz frame. Preserve all
+        // wheel-load, slip, brake and camera changes without delay.
+        const steadySpeed = w.speed === speed || (speed > 16 && Math.abs(speed-w.speed) < .2 && t-w.at < .021);
+        if (settled && w.held && steadySpeed && w.load === x.load && w.slip === x.slip &&
             w.temp === x.temperature && w.wet === x.wetness && w.rate === rate && w.mix === mix &&
             w.bite === x.bite && w.preLock === x.preLock && w.side === x.side) {
           if (w.rolling) w.rolling.at = t;
@@ -450,6 +471,7 @@ export class Detail {
           w.rolling = bed?.at === t ? bed : null;
           w.scrubbing = rub?.at === t ? rub : null;
           if (this.motion.voices.has(c) || this.motion.voices.has(c+4)) w.held = false;
+          w.at = t;
           w.speed = speed;
           w.load = x.load;
           w.slip = x.slip;
@@ -464,6 +486,7 @@ export class Detail {
       } else this.field.lockEdge(c,x.lock,scuff);
       // Keep the old loops as fallback. Two recordings following the
       // same slip envelope otherwise repeat their pitch sweep together.
+      const patch = silent ? null : tread(x, w.patch);
       const fallback = this.field.buffers.contact ? 0 : scuff;
       if (fallback && x.spin || this.motion.voices.has(c))
         this.motion.layer(c,2,t,fallback*x.spin*.88,(.78+.09*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
