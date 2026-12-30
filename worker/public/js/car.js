@@ -11996,12 +11996,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _driverRigArg.rackKick = visualKick;
       _driverRigArg.shiftPullSide = shiftPullSide;
       _driverRigArg.shiftPullEnv = shiftPullEnv;
-      // Thumbs lie on boost and wings, the second caps, while those are on, and go to every other cap that is pressed;
+      // A thumb goes once to boost or wings, the second caps, when those come on, and to every other cap that is pressed;
       // ring and little fingers hold the clutch paddles at the start
       const leftRow = cockpitWheel?.thumbRow(1) ?? -1, rightRow = cockpitWheel?.thumbRow(-1) ?? -1;
       _driverRigArg.thumbLeft = leftRow >= 0 ? leftRow : otsActive ? 1 : -1;
       _driverRigArg.thumbRight = rightRow >= 0 ? rightRow : (typeof drs === "boolean" ? drs : throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08) && brake < 0.05 ? 1 : -1;
       _driverRigArg.clutch = launchMode ? 1 : 0;
+      const seated = group.userData.seatHands; // after a blow the crash scene says where they are
+      if (seated) { _driverRigArg.thumbLeft = group.userData.seatThumb ? 2 : -1; _driverRigArg.thumbRight = -1; } // RAD, the third cap
+      _driverRigArg.hands = seated ?? "wheel";
       _driverRigArg.dt = telDt;
       driverRig.update(_driverRigArg);
     }

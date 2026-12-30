@@ -18,17 +18,17 @@ const FINGERS = [
   { name: "little", at: [-32, 82, -3], fan: -.11, len: [34, 19, 22], w: [8.3, 7.7, 7, 6.1], t: [7.1, 6.4, 5.7, 4.8] },
 ];
 // The thumb starts at its own base joint beside the wrist. Its first bone lies inside the hand, in the ball of the
-// thumb, which rests on the front of the grip `ball` m from its middle. Only its two outer bones stand free: the
-// first lies over the inner shoulder of the grip towards `over`, the end one hooks into the opening of the plate
-// beside the grip towards `into` (pivot frame, m). So the thumb points at the buttons and lies on none.
+// thumb, which rests on the front of the grip `ball` m from its middle and faces the driver. Its two outer bones lie
+// up along the front of the grip, first towards `over`, then bent a little towards `into` (pivot frame, m): seen from
+// the seat it points up and some 20 degrees inwards, its tip below the upper caps, as in every picture of a real car.
 const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 10.2, 9, 7.4], t: [10.4, 9.2, 7.6, 5.6],
-  ball: 0, over: [-.020, .036, -.0215], into: [-.027, .043, .004], most: [1.3, 1, 1] };
+  ball: 0, over: [-.010, .042, -.031], into: [-.022, .066, -.018], most: [1.3, 1, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
-// How the hand lies on the left grip: turned about the grip until its back looks out and towards the driver, whose
-// eye then sees the back of a fist and not its edge; its long axis rising with the forearm, which comes from below;
+// How the hand lies on the left grip: turned about the grip until its back looks outwards and the ball of the thumb
+// at the driver, as filmed from a driver's eyes; its long axis rising with the forearm, which comes from below;
 // rolled a little about that axis. The grip lies across the palm: `deep` mm towards the wrist from the middle
 // knuckle and `off` mm under the middle of the hand; `up`: m the hand sits higher.
-const HOLD = { turn: .7, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
+const HOLD = { turn: .4, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
 const ATLAS = { w: 455, h: 227.5 }; // mm of cloth on the texture sheet: 4.5 px to a mm at 2048 x 1024
 const STRIP = { finger: 58, long: 118, thumbAt: [2, 122, 68, 104], palmAt: [236, 2, 217, 116], strapAt: [76, 124, 190, 24] };
 const SEAM = 1.36; // rad from the middle of the back to the seam on each side of a finger
@@ -150,7 +150,8 @@ function close(d) {
   let least = Infinity;
   const tryOut = (a0, a1, a2) => {
     angles[0] = a0; angles[1] = a1; angles[2] = a2;
-    let cost = .8 * (a2 - .65 * a1) ** 2;
+    // A finger that holds something is hooked, not straight
+    let cost = .8 * (a2 - .65 * a1) ** 2 + 12 * Math.max(0, .8 - a1) ** 2;
     for (let k = 0; k < 3 && cost < least; k++) {
       const room = boneRoom(d, angles, k);
       cost += room < give ? Infinity : Math.max(room, 0) * 1000 * (k ? 1 : .7);
@@ -251,7 +252,7 @@ export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? closeThumb(d) : close(d));
 // outer ones the whole hand slides along the grip by `slide` (metres) and the thumb does the rest.
 export const THUMB_REACHES = WHEEL_GRIP.buttons.slice(0, 4).map(([x, y], row) => {
   const slide = [.014, 0, 0, -.016][row];
-  return { slide, ...reach(new THREE.Vector3(x - WHEEL_GRIP.x, y - WHEEL_GRIP.y - slide, -.0193 - WHEEL_GRIP.z), GRIP_ANGLES[4].slice(1), row === 1 ? .7 : .5) };
+  return { slide, ...reach(new THREE.Vector3(x - WHEEL_GRIP.x, y - WHEEL_GRIP.y - slide, -.0193 - WHEEL_GRIP.z), GRIP_ANGLES[4].slice(1), .35) };
 });
 export const THUMB_REACH = THUMB_REACHES[1];
 
@@ -428,11 +429,11 @@ function grown(v, th, p) {
   palmPoint(v, th, 0, p);
   _n.crossVectors(_du, _dv).normalize();
   if (_n.dot(_q0.set(p.x, Math.max(0, p.y - 85), p.z)) < 0) _n.negate();
-  let out = 0, thumb = 1;
+  let out = 0, thumb = 99;
   for (let pass = 0; pass < 14; pass++) {
     _q0.copy(p).addScaledVector(_n, out);
     let room = out;
-    thumb = 1;
+    thumb = 99; // mm to the nearest part of the thumb
     for (const body of BODIES) {
       const r = bodyRoom(body, _q0);
       room = smoothMin(room, r, body.k);
@@ -441,7 +442,7 @@ function grown(v, th, p) {
     out = THREE.MathUtils.clamp(out - room, 0, 34);
   }
   p.addScaledVector(_n, out);
-  return 1 - smooth(thumb / 7);
+  return 1 - smooth(thumb / 10);
 }
 /** The wrist bends between the cuff and the palm: how much of a point at y (mm from the wrist) goes with the cuff. */
 function wristShare(y, o) {

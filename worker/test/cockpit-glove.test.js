@@ -84,31 +84,46 @@ describe("the driver's gloved hands", () => {
     for (const { miss, slide } of THUMB_REACHES) { expect(miss).toBeLessThan(.004); expect(Math.abs(slide)).toBeLessThan(.017); }
   });
 
-  it("rests the ball of the thumb on the grip and hooks the thumb over its shoulder into the opening, no two thumbs alike", () => {
+  it("lays the thumb up along the front of the grip, below the caps and the drum, no two thumbs alike", () => {
     const glove = build(), knuckle = joint(glove, "thumb2"), end = joint(glove, "thumb3");
-    // The knuckle lies in front of the grip, pressed on its rubber: the hand holds the grip from the driver's side too
+    // The ball of the thumb lies in front of the grip, pressed on its rubber, and faces the driver
     expect(Math.abs(knuckle.x)).toBeLessThan(.012);
     expect(knuckle.z).toBeLessThan(-WHEEL_GRIP.halfDepth);
     expect(gripRoom(knuckle.x, knuckle.y, knuckle.z)).toBeLessThan(.011);
-    // From there the thumb goes up and inwards over the shoulder of the grip, bent at its end joint, not straight up
-    expect(end.x).toBeLessThan(knuckle.x - .012);
-    expect(end.y).toBeGreaterThan(knuckle.y + .012);
-    expect(GRIP_ANGLES[4][2]).toBeGreaterThan(.5);
-    // Its end hooks into the opening beside the grip, behind the face of the plate and clear of every button's guard
+    // From there it points up and 10 to 35 degrees inwards, as filmed, and stays in front of the plate
     const tip = glove.bones.find((b) => b.name.endsWith("thumb3")).localToWorld(new Vector3(0, .019, 0));
-    const hole = WHEEL_GRIP.thumbHole, at = new Vector3(tip.x + WHEEL_GRIP.x, tip.y + WHEEL_GRIP.y, tip.z + WHEEL_GRIP.z);
-    expect(at.x).toBeGreaterThan(hole.x[0]);
-    expect(at.x).toBeLessThan(hole.x[1]);
-    expect(at.y).toBeGreaterThan(hole.y[0]);
-    expect(at.y).toBeLessThan(hole.y[1] + .004);
-    expect(tip.z).toBeGreaterThan(end.z + .008);
-    for (const [u, v] of [[.074, .053], [.066, .032]]) expect(Math.hypot(at.x - u, at.y - v)).toBeGreaterThan(.0092 + .007);
+    const lean = Math.atan2(knuckle.x - tip.x, tip.y - knuckle.y) * 180 / Math.PI;
+    expect(lean).toBeGreaterThan(10);
+    expect(lean).toBeLessThan(35);
+    expect(tip.z).toBeLessThan(WHEEL_GRIP.plateFront - WHEEL_GRIP.z);
+    // Bent a little at its end joint: neither a peg nor a hook
+    expect(GRIP_ANGLES[4][2]).toBeGreaterThan(.3);
+    expect(GRIP_ANGLES[4][2]).toBeLessThan(.9);
+    expect(end.y).toBeGreaterThan(knuckle.y + .02);
+    // Clear of the guards of the two caps beside it and of the drum above it
+    const x = tip.x + WHEEL_GRIP.x, y = tip.y + WHEEL_GRIP.y;
+    for (const [u, v] of WHEEL_GRIP.buttons.slice(1, 3)) expect(Math.hypot(x - u, y - v)).toBeGreaterThan(.0092 + .004);
+    expect(Math.hypot(x - WHEEL_GRIP.thumbDrum[0], y - WHEEL_GRIP.thumbDrum[1])).toBeGreaterThan(WHEEL_GRIP.thumbDrum[2] + .006);
     const right = build(-1);
     glove.pose(); right.pose();
     glove.group.updateMatrixWorld(true); right.group.updateMatrixWorld(true);
     const a = joint(glove, "thumb3"), b = joint(right, "thumb3");
     expect(Math.hypot(a.x + b.x, a.y - b.y, a.z - b.z)).toBeGreaterThan(.001);
     expect(Math.hypot(a.x + b.x, a.y - b.y, a.z - b.z)).toBeLessThan(.008);
+  });
+
+  it("presses with the thumb alone: back of the hand, knuckles and wrist stay where they are", () => {
+    const glove = build(), rest = skin(glove), lean = [];
+    for (let row = 0; row < 4; row++) {
+      glove.pose(0, 0, 0, 1, 0, 0, row);
+      const now = skin(glove);
+      let moved = 0, still = 0;
+      for (let k = 0; k < rest.length; k++) { const d = now[k].distanceTo(rest[k]); if (d > .004) moved++; if (d < .0005) still++; }
+      lean.push(moved / rest.length);
+      // Fingers, back of the hand and cuff are two thirds of the skin
+      expect(still / rest.length).toBeGreaterThan(.6);
+    }
+    for (const share of lean) expect(share).toBeGreaterThan(.03);
   });
 
   it("ends in a wrist narrow enough to stay inside the cuff of the sleeve", () => {
