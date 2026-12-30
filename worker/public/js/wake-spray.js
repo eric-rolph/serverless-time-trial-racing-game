@@ -39,7 +39,7 @@ varying vec4 vColor;
 varying vec3 vDepth; // distance, depth of the puff, height above the road
 varying float vAge;
 varying vec3 vFine; // where in the grain of the drops, how much of it shows
-varying vec2 vSpare; // own spray right before the lens: how much of it the car is spared, how far away the car is
+varying vec4 vSpare; // own spray before the lens: how much of it the car is spared, how far away the car is, the road here and there below the camera
 void main() {
   float age = uTime - aBorn.w, u = age / aMove.w;
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -57,7 +57,7 @@ void main() {
   float near = smoothstep(0.30, 1.15, far / size) * smoothstep(0.6, 2.6, far);
   float cover = aLook.z * smoothstep(0.0, 0.10 * aLook.x * aLook.x, age) * pow(1.0 - u, 1.25) * near;
   // The camera behind the player's car would only see its water: what rises between the two covers the road, hardly the car
-  vSpare = vec2(aKind.w * uOwnView.w, uOwnView.w > 0.0 ? -(viewMatrix * vec4(uOwnView.xyz, 1.0)).z : 0.0);
+  vSpare = vec4(aKind.w * uOwnView.w, -(viewMatrix * vec4(uOwnView.xyz, 1.0)).z, aKind.x - cameraPosition.y, cameraPosition.y - uOwnView.y + 0.31);
   if (cover < 0.003) return;
   // Young water still flies in streaks, a cloud has no direction
   vec2 along = (viewMatrix * vec4(aMove.xyz, 0.0)).xy;
@@ -109,7 +109,7 @@ varying vec4 vColor;
 varying vec3 vDepth;
 varying float vAge;
 varying vec3 vFine;
-varying vec2 vSpare;
+varying vec4 vSpare;
 void main() {
   vec4 noise = texture2D(uNoise, vNoise);
   vec4 fine = texture2D(uNoise, vFine.xy);
@@ -125,7 +125,9 @@ void main() {
     float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy * uLens.z), 0).x * 2.0 - 1.0;
     float behind = 1.0 / max(uLens.x * d + uLens.y, 1e-6);
     a *= clamp((behind - vDepth.x) / vDepth.y + 0.35, 0.0, 1.0);
-    a *= 1.0 - vSpare.x * smoothstep(2.9, 1.5, vSpare.y - behind) * smoothstep(vSpare.y + 9.0, vSpare.y + 1.0, vDepth.x);
+    // What this pixel shows behind the water: does it stand as far away as the car, and higher than the road?
+    float stands = vSpare.w + (vDepth.z + vSpare.z) * behind / vDepth.x;
+    a *= 1.0 - vSpare.x * smoothstep(0.02, 0.34, stands) * (1.0 - smoothstep(2.0, 3.0, abs(vSpare.y - behind)));
   }
   a = min(a, 0.92);
   if (a < 0.002) discard;
@@ -289,7 +291,7 @@ export class WakeSpray {
     const U = this.material.uniforms;
     U.uTime.value = this.time;
     U.uWind.value.copy(wind);
-    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.82);
+    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.95);
     else U.uOwnView.value.w = 0;
     this._send();
   }
