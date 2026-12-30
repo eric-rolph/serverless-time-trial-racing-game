@@ -8448,8 +8448,8 @@ const _ffbHints = {
   wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelContact,
 };
 const _tvTel = { speed: 0, brake: 0, lonG: 0, steer: 0 };
-/** Shutter of the television cameras: 1 = 1/100 s, by night. Daylight takes 1/250 s: the background streaks, the car stays sharp. */
-const tvShutter = () => cameraMode === "tv" ? 0.4 + 0.6 * lighting.darkness : 1;
+/** Shutter of the television cameras: 1 = 1/100 s. Daylight takes 1/250 s, a floodlit night 1/170 s: the background streaks, the car stays sharp. */
+const tvShutter = () => cameraMode === "tv" ? 0.4 + 0.2 * lighting.darkness : 1;
 const _heatPlume0 = new THREE.Vector4();
 const _heatPlume1 = new THREE.Vector4();
 const _heatWorld = new THREE.Vector3();

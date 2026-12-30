@@ -1077,7 +1077,8 @@ void main() {
     vec3 off = world.xyz - uCarAt[i];
     if (dot(off, off) > 13.0) continue;
     vec3 on = (uCarInv[i] * world).xyz;
-    if (abs(on.x) < 1.2 && abs(on.z) < 3.4 && on.y < 1.25 && on.y > 0.035 + dot(uCarRoad[i], vec3(1.0, on.xz))) was = uCarWas[i] * world;
+    // Before the wing and behind the tail the road may rise above the plane under the wheels: it must not pass for the car
+    if (abs(on.x) < 1.2 && on.z > -2.4 && on.z < 2.5 && on.y < 1.25 && on.y > 0.035 + 0.012 * max(abs(on.z) - 1.3, 0.0) + dot(uCarRoad[i], vec3(1.0, on.xz))) was = uCarWas[i] * world;
   }
   vec4 before = uPrevViewProj * was;
   vec2 way = before.w > 0.05 ? (uv - (before.xy / before.w * 0.5 + 0.5)) * vec2(size) * 0.5 * uShutter.x : vec2(0.0);

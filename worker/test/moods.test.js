@@ -69,7 +69,8 @@ describe("the light of a circuit", () => {
       expect(lighting.darkness > 0.5, key).toBe(key === "floodlit-night");
       expect(lighting.conditionKey, key).toBe(base);
       const dir = lighting.domeUniforms.sunDir.value;
-      expect(Math.asin(dir.y) * 180 / Math.PI, key).toBeCloseTo(mood.el, 3);
+      // A closed sky lights from above, wherever the sun stands behind it
+      expect(Math.asin(dir.y) * 180 / Math.PI, key).toBeCloseTo(base === "overcast" ? 80 : mood.el, 3);
       expect((Math.atan2(dir.z, dir.x) * 180 / Math.PI + 360) % 360, key).toBeCloseTo(mood.az, 3);
       expect(MOODS.every((m) => m.name.length < 20 && !/[^A-Za-z ]/.test(m.name))).toBe(true);
     }
