@@ -22,6 +22,8 @@ Kernel `f7067da4` at `50f27ff` (30 December 2026) adds the car of a version 3 fi
 
 Kernel `2cf54ccd` at `0e961fe` (30 December 2026) adds the tyre of a version 3 file: friction level, pressure, tread zones and layers, growth and compounds ([DRIVING-NEXT](DRIVING-NEXT.md) §8 and §14, package 3). All of it lies behind feature bit 3; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch, as above. C8's rendering question stays open.
 
+Kernel `039e6be7` at `2dac0cb` (30 December 2026) repairs that tyre after its review: a pit stop fits a new set in every layer, the friction level counts on dry, firm ground alone, the standing car holds on the same tyre, and the brake map for the tyre has new rows for a wet road ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 14 and §14). All of it lies behind feature bit 3. Version 5 keeps its number and names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December: C1, C2, C3, C5, C6 and C7 driven from scratch and verified; C4 and C8 with the street venue of the note above.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
