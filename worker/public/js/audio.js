@@ -838,6 +838,7 @@ export class EngineAudio {
 
   /** `keepIncident`: a car that merely stands still must not cut off the wreck settling around it. */
   resetMotion(keepRivals = false, keepIncident = false) {
+    this.detail?.clear();
     this.surfaces.clear();
     this.service.clear();
     this.events.clear();
@@ -979,6 +980,11 @@ export class EngineAudio {
     this._quietSince = -1;
     this._load.last = NaN;
     if (!this.ctx || this.ctx.state === "closed" || !this._awake) return;
+    // Optional timbre layer. A cold or missing module leaves the existing graph intact.
+    if (!this.detailReady && this.ctx.createStereoPanner) {
+      this.detailReady = import(new URL("./sound-detail.js", import.meta.url).href)
+        .then(({Detail}) => this.detail = new Detail(this)).catch(() => null);
+    }
     if (this._faded && this.toLimiter) {
       this._faded = false;
       cancel(this.toLimiter.gain, this.ctx.currentTime);
@@ -992,6 +998,7 @@ export class EngineAudio {
   sleep() {
     this.trackside.clear();
     this.contacts.clear();
+    this.detail?.clear();
     this.surfaces.clear();
     this.service.clear();
     this.events.clear();
@@ -5988,11 +5995,14 @@ export class EngineAudio {
       ground.grit[c] = world ? ground.map.stones[idx] : Math.max(0, value - 1);
       ground.paving[c] = world ? ground.map.town[idx] : 0;
       ground.pool[c] = mapped && contact ? ground.map.pool[idx] : 0;
-      loose += width;
+      this.detail?.map(c, idx, state.wheels[idx], extras, sim, contact, kerbGain);
+      loose += ground.off[c];
     }
     const kerbLVal = Math.max(hit[0], hit[2]), kerbRVal = Math.max(hit[1], hit[3]);
     const rolling = !idle && !pit && (mapped || under || loose || wet || kerbLVal || kerbRVal);
     ground.update(rolling ? state : null, order, rotors, speed, wet, pitchAll, t);
+    if (!idle && !pit) this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv);
+    else if (this.detail?.tick != null) this.detail.clear();
     if (roadVoices) {
       const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
       target(this.spray.level, spray * .5 * (ground.spray[0]+ground.spray[1]), t, .08);

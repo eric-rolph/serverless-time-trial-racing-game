@@ -1,0 +1,40 @@
+import { describe, it, expect } from "vitest";
+import { surface, materials, Detail } from "../public/js/sound-detail.js";
+
+const input = {speed:33, load:2500, slip:.15, side:-1, wetness:0};
+describe("wheel materials", () => {
+  it("maintains 16 distinct spectra and three legacy aliases", () => {
+    const timbres = materials.map(material => surface({...input,material}));
+    expect(new Set(timbres.map(x => [x.body,x.grit].join("/"))).size).toBe(16);
+    for (const [i,id] of ["freshAsphalt","rumbleKerb","grass"].entries()) {
+      expect(surface({...input,material:i}).material).toBe(id);
+    }
+    for (const x of timbres) {
+      expect(x.pan).toBe(-1);
+      expect(surface({...input,material:x.material,load:0}).level).toBe(0);
+      expect(surface({...input,material:x.material,speed:0}).level).toBe(0);
+      expect(surface({...input,material:x.material,wetness:1}).high).toBeLessThan(x.high);
+    }
+  });
+  it("overrides conflicting geometry on just the loaded wheel", () => {
+    const g = {off:[],grit:[],paving:[],kerb:[]}, a = {surfaces:g,_kerbHit:[]};
+    const d = new Detail(a);
+    for(const [c,i] of [[0,1],[1,0]]) d.map(c,i,{}, {materials:["kerb","gravel"]},null,true,.8);
+    expect(g.grit).toEqual([1,0]);
+    expect(a._kerbHit).toEqual([0,.8]);
+    d.map(1,0,{surfaceMaterial:"paint"},null,null,true,.9);
+    expect(a._kerbHit[1]).toBe(0);
+  });
+  it("sheds stones on return and clears them on a seek", () => {
+    const d = new Detail({ctx:{currentTime:0},roadStereo:[{},{}],burst(){}});
+    const w = d.wheels[0];
+    w.road = {play(){}, quiet(){}};
+    d.wheel(0,{...input,material:"gravel"},0,.1,1,1);
+    expect(w.carried).toBe(1);
+    d.wheel(0,{...input,material:"road"},.1,.1,1,1);
+    expect(w.carried).toBeGreaterThan(0);
+    expect(w.carried).toBeLessThan(1);
+    d.clear();
+    expect(w.carried).toBe(0);
+  });
+});
