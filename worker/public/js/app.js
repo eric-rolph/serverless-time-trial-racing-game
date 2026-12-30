@@ -5010,6 +5010,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   // either way (no ticks are stepped or logged until it hits zero). Restarts
   // get one quick 5-pod red beat (400 ms); standing starts illuminate pods 1->5.
   countdownMs = grid ? 0 : startCountdownMs;
+  if (countdownMs > 0) syncSoundScene();
   countdownTotalMs = countdownMs;
   countdownLitN = 0; // re-arm the per-pod start tones
   clearTimeout(countdownHideTimer);
@@ -12411,6 +12412,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _audioExtras.allowRevOnGrid = gridRevNow;
     _audioExtras.gridRpm = gridLaunchRpm;
     _audioExtras.drs = drsActive ? 1 : 0;
+    _audioExtras.rimAngle = _carTelParams.rimAngle;
+    _audioExtras.redlineRpm = RPM_BAR_MAX;
     _audioExtras.shiftCueRpm = shiftCueRpm;
     _audioExtras.manualShift = manualShiftNow;
     _audioExtras.camVel = _camVel;

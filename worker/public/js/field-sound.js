@@ -17,6 +17,10 @@ export class FieldVoice {
     src.buffer = clip.buffer;
     src.playbackRate.value = rate;
     this.id = clip.id;
+    // Retain identifiable spectators when a close exhaust masks the
+    // diffuse stand. Preserve the PA, intercom and emergency levels.
+    this.people = /^s_(cheer|clap|ovation)_/.test(clip.id) ? 2.1 :
+      /^l_(hillside|fencecrowd)_/.test(clip.id) ? 1.54 : 1;
     this.on = true;
     this.pan = ctx.createStereoPanner?.();
     this.cut = ctx.createBiquadFilter();
@@ -72,7 +76,7 @@ export class FieldVoice {
       this.pan?.pan.setTargetAtTime(pan, t, tau);
       this.cut.frequency.setTargetAtTime(hz, t, tau);
     }
-    this.level.gain.setTargetAtTime(level, t, tau);
+    this.level.gain.setTargetAtTime(level * this.people, t, tau);
     if (rate) this.source.playbackRate.setTargetAtTime(rate, t, tau);
   }
 

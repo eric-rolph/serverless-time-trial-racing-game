@@ -1,0 +1,63 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Apex · Listening room</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{background:#11161a;color:#edf1ec;font:16px system-ui;margin:7vh auto;padding:0 5%;max-width:900px}
+h1{font-size:clamp(40px,6vw,70px);letter-spacing:-.06em;margin:.1em 0 .35em}small,output,b{font:600 14px monospace;color:#ffa671;letter-spacing:.08em}
+div{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:1.1rem;margin:2em 0}
+label{display:block;color:#b1c4c8}select,input{width:100%;accent-color:#ff9955;margin-top:.45em}
+select,button{font:inherit;background:#202a30;color:white;padding:.8em;border:1px solid #45535a;border-radius:6px}
+button{cursor:pointer;margin:0 .4em .55em 0}button:hover{border-color:#ff9955}#play{background:#ffa671;font-weight:bold;color:#14181b}
+p{color:#aabfc3;line-height:1.5}section{border-top:1px solid #38434b;padding-top:1.5em;margin-top:2em}input[type=checkbox]{width:auto}output{float:right}
+</style>
+<small>APEX &nbsp; / &nbsp; SOUND CHECK</small><h1>Listening room</h1>
+<label>Road speed <output id="value">155 km/h</output><input id="speed" type="range" min="0" max="355" value="155"></label>
+<div id="choices"></div>
+<label><input id="isolate" type="checkbox"> Focus on road and tyres</label>
+<section><button id="play">Play mix</button><button id="stop">Stop</button><button id="previous">← Surface</button><button id="next">Surface →</button></section>
+<p id="read" aria-live="polite">Start at low volume. Controls play inside the car. For a passing car, try Stands with TV. Power sweeps to 12,000 rpm.</p>
+<section><b>STEERING WHEEL</b><p id="clicks"></p></section>
+<script type="module">
+import {init,materials,controls,states,sky,modes} from "/drive.js";
+const $=id=>document.getElementById(id);
+let frame,session,start,prev,phase,version=0;
+for(const [id,title,list] of [["mode","Scene",modes],["camera","Microphone",["cockpit","helmet","chase","tv"]],["material","Surface",materials],["tyre","Tyres",["neutral",...states]],["sky","Weather",sky],["corner","Slip at",["All","Front left","Front right","Rear left","Rear right"]]]){
+  const label=document.createElement("label"),select=document.createElement("select");
+  label.textContent=title;select.id=id;
+  list.forEach(s=>select.add(new Option(s.replace(/[A-Z]/g,m=>" "+m).replace(/^./,m=>m.toUpperCase()),s)));
+  label.append(select);$("choices").append(label);
+}
+$("speed").oninput=()=> $("value").value=$("speed").value+" km/h";
+$("previous").onclick=()=>cycle(-1);$("next").onclick=()=>cycle(1);
+function cycle(n){const m=$("material");m.selectedIndex=(m.selectedIndex+n+materials.length)%materials.length}
+function stop(){
+  version++;cancelAnimationFrame(frame);
+  if(session){const a=session.a;session=null;a.sleep().finally(()=>a.ctx.close())}
+  $("read").textContent="Stopped";$("play").disabled=false;
+}
+async function play(){
+  stop();const id=version;$("play").disabled=true;
+  try{
+    const s=await init();
+    if(id!==version){await s.a.sleep();s.a.ctx.close();return}
+    session=s;start=prev=s.a.ctx.currentTime;
+    function update(){
+      const now=s.a.ctx.currentTime,t=(now-start)%8;
+      const o={speed:+$("speed").value,flash:Math.floor((now-start)/8),isolate:$("isolate").checked};
+      for(const k of ["mode","camera","material","tyre","sky"])o[k]=$(k).value;
+      if($("corner").selectedIndex)o.corner=$("corner").selectedIndex-1;
+      if(o.tyre==="neutral")o.tyre=null;
+      if(t<phase)s.a.testClick=-1;phase=t;
+      const rpm=s.step(o,t,Math.min(.06,now-prev));prev=now;
+      const status=Math.round(rpm)+" rpm · "+o.camera+" · "+o.material+" · "+o.sky;
+      if($("read").textContent!==status)$("read").textContent=status;
+      frame=requestAnimationFrame(update);
+    }
+    update();
+  }catch(e){stop();$("read").textContent=e.stack}
+}
+$("play").onclick=play;$("stop").onclick=stop;
+$("isolate").onchange=$("mode").onchange=()=>{if(session)play()};
+for(const c of controls){const b=document.createElement("button");b.textContent=c;
+  b.onclick=()=>{if(!session?.a.playControl(c))$("read").textContent="Play a cockpit mix first."};$("clicks").append(b)}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stop()});
+</script></html>
