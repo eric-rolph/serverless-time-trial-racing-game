@@ -129,7 +129,8 @@ describe("a look", () => {
 
   it("makes the night more than a black wall, and the moonlit one brighter than the floodlit one", () => {
     const flood = lookFor("floodlit-night", "alpine", false), moon = lookFor("moonlit-night", "alpine", false);
-    expect(lum(flood.skyHorizon)).toBeGreaterThan(lum(PRESETS.night.skyHorizon));
+    expect(lum(flood.skyHorizon)).toBeGreaterThan(1.3 * lum(0x101319)); // what the night had before
+    expect(lum(flood.cloudTint)).toBeGreaterThan(1.8 * lum(0x0b0e14));
     expect(lum(moon.skyTop)).toBeGreaterThan(lum(flood.skyTop));
     expect(lum(moon.cloudTint)).toBeGreaterThan(2 * lum(flood.cloudTint));
     expect(moon.sunInt).toBeGreaterThan(flood.sunInt);

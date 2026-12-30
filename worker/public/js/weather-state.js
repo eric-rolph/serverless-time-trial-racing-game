@@ -75,15 +75,16 @@ export const PRESETS = {
     rain: 0.5,
   },
   night: {
-    // A floodlit Grand Prix: deep black sky and crisp shadows carved by stadium floodlight pools,
-    // volumetric mist haze around the masts, and crisp dual-filter bloom on emissives.
+    // A floodlit Grand Prix: crisp shadows carved by stadium floodlight pools, volumetric mist haze around the masts,
+    // and crisp dual-filter bloom on emissives. The sky above the lamps is dark, not a black wall: their light hangs
+    // in the air and under the clouds, and the land stands against the horizon.
     el: 47, az: 245, sunColor: 0x9eb8df, sunInt: 0.16,
     hemiSky: 0x1b2230, hemiGround: 0x07090d, hemiInt: 0.24,
-    skyTop: 0x040507, skyHorizon: 0x101319, skyBottom: 0x080a0e,
+    skyTop: 0x05070c, skyHorizon: 0x171b25, skyBottom: 0x080a0e,
     glowC: 0x4c6082, haze: 0.34, disc: 0.0,
-    cloudCover: 0.16, cirrusCover: 0.18, cloudTint: 0x0b0e14, cloudShadow: 0x04060a,
+    cloudCover: 0.16, cirrusCover: 0.18, cloudTint: 0x1a1f2a, cloudShadow: 0x06080d,
     stars: 1.0, wetness: 0.0, envInt: 0.44,
-    fog: 0x0e1218, fogNear: 46, fogFar: 460,
+    fog: 0x10151d, fogNear: 46, fogFar: 520,
     exposure: 0.64, bloomStrength: 0.78, bloomThreshold: 0.86,
     head: 0.0, dark: 1.0, glow: 3.25, pole: 1.0, atmoHaze: 0.56,
     gradeLift: [-0.011, -0.007, -0.002], gradeGain: [1.045, 1.005, 0.965], gradeSat: 1.12,
@@ -347,8 +348,7 @@ const toward = (c, to, u) => c.map((v, i) => lerp(v, to[i], u));
 const times = (c, k) => c.map((v) => v * k);
 
 const P = Object.fromEntries(Object.entries(PRESETS).map(([k, v]) => [k, open(v)]));
-// The lamps are on, the sky above them is not a black wall: their light hangs in the air and under the clouds
-const NIGHT = open({ ...PRESETS.night, skyTop: 0x05070c, skyHorizon: 0x171c27, cloudTint: 0x1a1f2a, cloudShadow: 0x06080d, fog: 0x10151d, fogFar: 520 });
+const NIGHT = P.night;
 // A full moon: the sky keeps a deep blue, clouds are lit from above, the hills stand against the horizon
 const MOON = open({ ...PRESETS.night, sunColor: 0xa9c0e6, sunInt: 0.5, hemiSky: 0x2c3b58, hemiInt: 0.36, skyTop: 0x0a1426, skyHorizon: 0x25324d, skyBottom: 0x0b0f17,
   glowC: 0x7088b0, cloudTint: 0x5b6984, cloudShadow: 0x111722, fog: 0x1a2334, fogFar: 760, exposure: 0.68, pole: 0.85, atmoHaze: 0.4 });
