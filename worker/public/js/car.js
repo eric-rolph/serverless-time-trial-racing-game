@@ -5,7 +5,7 @@ import * as THREE from "../vendor/three.module.js";
 import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
 import { HUB_F, HUB_R, TAILPIPE, TYRE_R, HUB_X } from "./car-size.js";
-import { bendPoint, teamBend } from "./car-shape.js";
+import { HOUSE_PARTS, SHAPES, bendPoint, teamBend } from "./car-shape.js";
 import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
@@ -4537,6 +4537,72 @@ function bakeReference(group, opacity, paint, accent, brake, rain) {
   group.userData.staticReference = true;
 }
 
+/** The same part on the other side of the car. */
+function mirroredPart(geo) {
+  const other = geo.clone().scale(-1, 1, 1), ix = other.index.array;
+  for (let i = 0; i < ix.length; i += 3) { const k = ix[i + 1]; ix[i + 1] = ix[i + 2]; ix[i + 2] = k; }
+  return other;
+}
+
+/** A thin wing through stations [x, y, z of its leading edge, chord, thickness], left side; closed at its tip, open at its root inside the body. */
+function houseVane(stations) {
+  const section = [[0, 0], [0.22, 1], [0.62, 0.8], [1, 0], [0.62, -0.8], [0.22, -1]], n = section.length, pos = [], idx = [];
+  for (const [x, y, z, chord, thick] of stations) for (const [f, h] of section) pos.push(x, y + h * thick / 2, z - f * chord);
+  for (let i = 0; i < stations.length - 1; i++) for (let k = 0; k < n; k++) {
+    const a = i * n + k, b = i * n + (k + 1) % n;
+    idx.push(a, a + n, b, b, a + n, b + n);
+  }
+  const tip = (stations.length - 1) * n;
+  for (let k = 1; k < n - 1; k++) idx.push(tip, tip + k + 1, tip + k);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  const flat = geo.toNonIndexed(); // sharp edges: each face its own corners
+  flat.computeVertexNormals();
+  flat.setIndex([...Array(flat.attributes.position.count).keys()]);
+  return flat;
+}
+
+/**
+ * The parts of HOUSE_PARTS in car space, on the shared body `skin` (its painted geometries); the bend of the team moves them with it.
+ * `want(kind)` picks the kinds; `fine` is the player's car.
+ */
+function buildHouseParts(skin, want, fine) {
+  const out = [], ray = new THREE.Raycaster(), both = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const shell = skin.map((g) => new THREE.Mesh(g, both)), across = new THREE.Vector3(), along = new THREE.Vector3(), up = new THREE.Vector3(), basis = new THREE.Matrix4();
+  /** Slats that stand open at the rear, each on the skin where its ray meets it. */
+  const gills = (rays, wide, long) => {
+    const slats = [];
+    for (const [from, aim] of rays) {
+      ray.set(new THREE.Vector3(...from), new THREE.Vector3(...aim).normalize());
+      const hit = ray.intersectObjects(shell, false)[0];
+      if (!hit) continue;
+      up.copy(hit.face.normal);
+      if (up.dot(ray.ray.direction) > 0) up.negate();
+      across.set(0, 0, -1).cross(up).normalize();
+      along.crossVectors(across, up);
+      basis.makeBasis(across, up, along).setPosition(hit.point.addScaledVector(up, 0.0035));
+      slats.push(new THREE.BoxGeometry(wide, 0.004, long).rotateX(0.26).applyMatrix4(basis));
+    }
+    return slats.length ? buildMergedGeometry(slats) : null;
+  };
+  if (want("horns")) {
+    // From inside the intake's flank outwards, rising a little and swept back.
+    const left = houseVane([[0.095, 0.690, -0.415, 0.090, 0.010], [0.180, 0.700, -0.428, 0.074, 0.008], [0.262, 0.716, -0.450, 0.050, 0.005]]);
+    out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
+  }
+  if (want("podGills")) {
+    const n = fine ? 7 : 5, left = gills(Array.from({ length: n }, (_, i) => [[0.575 - 0.006 * i, 0.60, 0.12 - 0.42 * i / (n - 1)], [0, -1, 0]]), 0.120, 0.030);
+    if (left) out.push({ kind: "podGills", geo: left, carbon: true, part: "sidepod_L" }, { kind: "podGills", geo: mirroredPart(left), carbon: true, part: "sidepod_R" });
+  }
+  if (want("coverGills")) {
+    const n = fine ? 6 : 4, left = gills(Array.from({ length: n }, (_, i) => [[0.60, 0.455 - 0.05 * i / (n - 1), -0.62 - 0.34 * i / (n - 1)], [-1, 0, 0]]), 0.085, 0.030);
+    if (left) out.push({ kind: "coverGills", geo: buildMergedGeometry([left, mirroredPart(left)]), carbon: true, part: "engine_cover" });
+  }
+  both.dispose();
+  return out;
+}
+
 const _shapeBase = new WeakMap(); // geometry -> its points and normals on the shared car, and the car that owns it
 const _identity = new THREE.Matrix4(), _toCar = new THREE.Matrix4(), _fromCar = new THREE.Matrix4(), _shapeN = new THREE.Matrix3(), _shapeP = new THREE.Vector3(), _shapeM = new THREE.Vector3(), _bent = new Float64Array(6);
 
@@ -7607,6 +7673,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     metalness: 0.1,
   });
 
+  const houseParts = []; // meshes of the parts only some houses have
   const add = (geo, material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) => {
     const m = new THREE.Mesh(geo, material);
     m.position.set(x, y, z);
@@ -7956,7 +8023,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const feet = mirrorGround(paintedShell);
     const mirrorLampMat = !skipInterior && stdMat(0xff9a1e, { emissive: new THREE.Color(0xff8a10), emissiveIntensity: 0.55, roughness: 0.24, metalness: 0.05 });
     for (const s of [-1, 1]) {
-      const side = s > 0 ? "left" : "right", m = buildMirror(feet, s, { fine: !skipInterior, style: activeTeam.mirrorStay });
+      const side = s > 0 ? "left" : "right", m = buildMirror(feet, s, { fine: !skipInterior, style: SHAPES[activeTeam.id]?.mirror });
       const pieces = [add(m.shell, paintSolid), add(buildMergedGeometry(m.mount), carbonGloss), add(m.glass, mirrorGlass)];
       if (m.lamp && mirrorLampMat) pieces.push(add(m.lamp, mirrorLampMat));
       pieces.forEach((piece, i) => {
@@ -7964,6 +8031,19 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         piece.userData.whole = s > 0 ? "mirror_L" : "mirror_R";
       });
       mirrorFaces.push(pieces[2]);
+    }
+
+    // Parts only some houses have. The player's car carries them all and shows those of its team, since it can change teams;
+    // a rival is built with its own alone, and they go into its one batch.
+    if (!translucent) {
+      const built = buildHouseParts(paintedShell, isRival ? (kind) => HOUSE_PARTS[kind].includes(activeTeam.id) : () => true, !isRival);
+      for (const { kind, geo, carbon, part } of built) {
+        const m = add(geo, carbon ? carbonSatin : paintSolid);
+        m.name = "AR-01 / house " + kind;
+        m.userData.whole = part;
+        m.visible = HOUSE_PARTS[kind].includes(activeTeam.id);
+        houseParts.push(m);
+      }
     }
 
     // Recessed dark matte-carbon survival-cell bulkhead + footwell shroud + column boot & titanium clamp
@@ -15036,7 +15116,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   group.userData.updateTelemetry();
   // Last of all the body takes the shape of its team; whoever keeps copies of its points must renew them after a change.
   // The simple car without the model file keeps the shared body, and so does `shape: null`.
-  group.userData.setShape = (id) => useHeroBody && opts?.shape !== null && shapeCar(group, resolveTeamLivery(id).id);
+  group.userData.setShape = (id) => {
+    if (!useHeroBody || opts?.shape === null) return false;
+    const team = resolveTeamLivery(id).id;
+    for (const m of houseParts) m.visible = HOUSE_PARTS[m.name.slice(14)].includes(team);
+    return shapeCar(group, team);
+  };
   if (!translucent) group.userData.setShape(activeTeam.id);
   if (withWheels && translucent) {
     bakeReference(group, opacity, paintSolid, accentMat, brakeLightMat, rainStrobeMat);

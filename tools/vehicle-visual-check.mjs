@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Repeatable local livery views in the actual lighting rig, then an instrumented launch and brake.
 // --all every team, --stills the pictures alone, --clay every team in one plain grey with the height of its outline.
+// With --clay, --teams=a,b and --views=side,far take a part of the set, for quick looks while shaping.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -229,8 +230,10 @@ await checkWebGL(["gp"], async page => {
   await freeze(page);
   console.log(info);
   if (args.includes("--clay")) {
-    const outline = {};
+    const outline = {}, pick = key => args.find(a => a.startsWith(key))?.slice(key.length).split(",");
+    const teams = pick("--teams="), views = pick("--views=");
     for (const team of info.teams) {
+      if (teams && !teams.includes(team)) continue;
       const shape = await page.evaluate(id => {
         const game = window.__sttr;
         game.setLivery(id);
@@ -239,7 +242,7 @@ await checkWebGL(["gp"], async page => {
       }, team);
       assert.equal(shape, team);
       outline[team] = await page.evaluate(clay);
-      for (const [id, view] of Object.entries(clayAngles)) await save(team + "-clay-" + id, await page.evaluate(v => window.portrait(v), view));
+      for (const [id, view] of Object.entries(clayAngles)) if (!views || views.includes(id)) await save(team + "-clay-" + id, await page.evaluate(v => window.portrait(v), view));
       await page.evaluate(() => window.unclay());
       console.log(team, "clay");
     }
