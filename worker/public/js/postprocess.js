@@ -6,6 +6,7 @@
 // Zero per-frame allocations inside render().
 import * as THREE from "../vendor/three.module.js";
 import { WORLD_ATMO } from "./lighting.js";
+import { SPRAY_LAYER } from "./wake-spray.js";
 
 const FULLSCREEN_VERT = /* glsl */ `
 varying vec2 vUv;
@@ -340,6 +341,34 @@ void main() {
 
   vec2 outRB = clamp(sum / max(wSum, 1e-5), vec2(0.0), vec2(1.0));
   gl_FragColor = vec4(outRB.x, centerZ, outRB.y, centerN);
+}`;
+
+// The water behind the cars, drawn at half size, over the scene. Where the picture has an edge, only those of the four
+// half-size pixels count that lie as far away as this one: no bright rim around a car in front of a cloud.
+const SPRAY_FRAG = /* glsl */ `
+uniform sampler2D uScene;
+uniform sampler2D uSpray;
+uniform highp sampler2D uDepth;
+uniform vec4 uLens;
+varying vec2 vUv;
+float distanceAt(ivec2 p) { return 1.0 / max(uLens.x * (texelFetch(uDepth, p, 0).x * 2.0 - 1.0) + uLens.y, 1e-6); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy), last = textureSize(uSpray, 0) - 1;
+  vec4 scene = texelFetch(uScene, p, 0);
+  vec2 at = vUv * vec2(last + 1) - 0.5, f = fract(at);
+  ivec2 base = ivec2(floor(at));
+  float z = distanceAt(p), sum = 0.0;
+  vec4 spray = vec4(0.0);
+  for (int i = 0; i < 4; ++i) {
+    ivec2 o = ivec2(i & 1, i >> 1), q = clamp(base + o, ivec2(0), last);
+    vec2 g = mix(1.0 - f, f, vec2(o));
+    float w = (g.x * g.y + 0.002) / (1.0 + 60.0 * abs(distanceAt(ivec2((vec2(q) + 0.5) * uLens.z)) - z) / z);
+    spray += texelFetch(uSpray, q, 0) * w;
+    sum += w;
+  }
+  spray /= sum;
+  spray *= min(1.0, 0.90 / max(spray.a, 1e-3)); // a rear lamp always comes through
+  gl_FragColor = vec4(scene.rgb * (1.0 - spray.a) + spray.rgb, scene.a);
 }`;
 
 // Half-Res Hybrid Screen-Space Reflections (SSR):
@@ -2339,6 +2368,7 @@ export class PostProcessPipeline {
     this._lensWarmed = false;
     this._qualityTier = null; // null = auto-derive from this.scale
     this._ssrEnabled = true;
+    this._clearWas = new THREE.Color();
 
     this._pw = 0;
     this._ph = 0;
@@ -2630,6 +2660,8 @@ export class PostProcessPipeline {
     this._reachMat = pass(REACH_FRAG, { uWay: { value: null }, uTiles: { value: new THREE.Vector2() }, uAround: { value: false } });
     this._smearMat = pass(SMEAR_FRAG, { uLight: { value: null }, uWay: { value: null }, uReach: { value: null }, uPairs: { value: 8 } });
 
+    this._sprayMat = pass(SPRAY_FRAG, { uScene: { value: null }, uSpray: { value: null }, uDepth: { value: null }, uLens: { value: new THREE.Vector4() } });
+
     this._fsMesh = new THREE.Mesh(this._fsGeo, this._compMat);
     this._fsMesh.frustumCulled = false;
     this._fsScene.add(this._fsMesh);
@@ -2677,6 +2709,8 @@ export class PostProcessPipeline {
     this._aoRT = this._makeRT(w1, h1);
     this._aoBlurRT = this._makeRT(w1, h1);
     this._ssrRT = this._makeRT(w1, h1);
+    this._sprayRT = this._makeRT(w1, h1);
+    this._sprayedRT = this._makeRT(pw, ph);
     this._shaftRT = this._makeRT(w2, h2, { count: 2 });
     this._airRT = this._makeRT(w2, h2, { count: 2 });
     this._discRT = this._makeRT(w1, h1, { count: 2 });
@@ -2706,6 +2740,8 @@ export class PostProcessPipeline {
     this._aoRT?.dispose();
     this._aoBlurRT?.dispose();
     this._ssrRT?.dispose();
+    this._sprayRT?.dispose();
+    this._sprayedRT?.dispose();
     this._shaftRT?.dispose();
     this._airRT?.dispose();
     this._discRT?.dispose();
@@ -2723,7 +2759,7 @@ export class PostProcessPipeline {
     this._up1?.dispose();
     this._expPrevRT?.dispose();
     this._expCurrRT?.dispose();
-    this._sceneRT = this._aoRT = this._aoBlurRT = this._ssrRT = this._shaftRT = this._airRT = this._discRT = this._lensRT = this._tileRT = this._reachRT = this._mip1 = this._mip2 = this._mip3 = this._mip4 = this._mip5 = this._up4 = this._up3 = this._up2 = this._up1 = this._expPrevRT = this._expCurrRT = null;
+    this._sceneRT = this._aoRT = this._aoBlurRT = this._ssrRT = this._sprayRT = this._sprayedRT = this._shaftRT = this._airRT = this._discRT = this._lensRT = this._tileRT = this._reachRT = this._mip1 = this._mip2 = this._mip3 = this._mip4 = this._mip5 = this._up4 = this._up3 = this._up2 = this._up1 = this._expPrevRT = this._expCurrRT = null;
     this._expInitialized = false;
     this._ssrWarmed = false;
   }
@@ -2772,6 +2808,8 @@ export class PostProcessPipeline {
     this._aoRT.setSize(w1, h1);
     this._aoBlurRT.setSize(w1, h1);
     this._ssrRT.setSize(w1, h1);
+    this._sprayRT.setSize(w1, h1);
+    this._sprayedRT.setSize(pw, ph);
     this._shaftRT.setSize(w2, h2);
     this._airRT.setSize(w2, h2);
     this._discRT.setSize(w1, h1);
@@ -2801,7 +2839,7 @@ export class PostProcessPipeline {
   queuePrograms() {
     const r = this.renderer, was = r.getRenderTarget(), worn = this._fsMesh.material;
     try {
-      for (const material of [this._brightMat, this._downMat, this._upMat, this._aoMat, this._aoBlurMat, this._ssrMat, this._shaftMat, this._airMat, this._lensInMat, this._lensDiscMat, this._lensFillMat, this._moveMat, this._reachMat, this._smearMat, this._expMat, this._compMat]) {
+      for (const material of [this._brightMat, this._downMat, this._upMat, this._aoMat, this._aoBlurMat, this._ssrMat, this._sprayMat, this._shaftMat, this._airMat, this._lensInMat, this._lensDiscMat, this._lensFillMat, this._moveMat, this._reachMat, this._smearMat, this._expMat, this._compMat]) {
         if (!material) continue;
         r.setRenderTarget(material === this._compMat ? null : this._sceneRT);
         this._fsMesh.material = material;
@@ -3014,6 +3052,29 @@ export class PostProcessPipeline {
     if (!this._enabled) {
       this.dispose();
     }
+  }
+
+  /** Lays the spray of the cars over the scene and returns the picture everything after it works with. */
+  _drawSpray(spray) {
+    const { renderer, camera, _sprayMat: { uniforms: S } } = this, U = spray.material.uniforms, P = camera.projectionMatrixInverse.elements;
+    const layers = camera.layers.mask, alpha = renderer.getClearAlpha();
+    S.uLens.value.set(P[11], P[15], this._pw / this._sprayRT.width, this._ph / this._sprayRT.height);
+    U.uLens.value.copy(S.uLens.value);
+    U.uDepth.value = S.uDepth.value = this._sceneRT.depthTexture;
+    camera.layers.set(SPRAY_LAYER);
+    renderer.setRenderTarget(this._sprayRT);
+    renderer.getClearColor(this._clearWas);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, false, false);
+    renderer.render(spray, camera);
+    renderer.setClearColor(this._clearWas, alpha);
+    camera.layers.mask = layers;
+    U.uLens.value.z = 0; // the mirrors draw it without a depth of their own
+    U.uDepth.value = null;
+    S.uScene.value = this._sceneRT.texture;
+    S.uSpray.value = this._sprayRT.texture;
+    this._runFullscreenPass(this._sprayMat, this._sprayedRT);
+    return this._sprayedRT.texture;
   }
 
   /** The picture as an open lens sees it: background and foreground out of focus, each with its own cover. */
@@ -3234,10 +3295,13 @@ export class PostProcessPipeline {
         this._validatedFirstFrame = true;
       }
 
-      renderer.render(this.scene, this.camera);
+      const spray = this.scene.userData?.wakeSpray;
+      spray?.layers.disable(0); // it has a pass of its own
+      try { renderer.render(this.scene, this.camera); } finally { spray?.layers.enable(0); }
 
       // Post-processing fullscreen passes do not need buffer clears
       renderer.autoClear = false;
+      const sprayed = Boolean(spray?.visible), picture = sprayed ? this._drawSpray(spray) : this._sceneRT.texture;
 
       // Update camera view-projection history for true 3D motion blur (zero allocations)
       const isStill = Boolean(capture) || composite !== this._compMat;
@@ -3338,7 +3402,8 @@ export class PostProcessPipeline {
             ? this._qualityTier
             : (this.scale <= 0.72 ? 2 : this.scale <= 0.85 ? 1 : 0));
       const allowSsr = (ssrEnabled !== undefined ? Boolean(ssrEnabled) : this._ssrEnabled) && this._enabled;
-      const activeSsrSteps = !allowSsr
+      // In the rain the road has its planar mirror: the pass over the spray takes the place of this one
+      const activeSsrSteps = !allowSsr || sprayed
         ? 0
         : (Number.isFinite(ssrSteps)
             ? Math.max(0, Math.min(12, Math.round(ssrSteps)))
@@ -3367,7 +3432,7 @@ export class PostProcessPipeline {
         const sU = this._shaftMat.uniforms;
         const cNoise = WORLD_ATMO?.uCloudNoise?.value ?? null;
         sU.uDepth.value = this._sceneRT.depthTexture;
-        sU.uScene.value = this._sceneRT.texture;
+        sU.uScene.value = picture;
         sU.uCloudNoise.value = cNoise;
         sU.uHasCloudNoise.value = cNoise ? 1.0 : 0.0;
         sU.uProjectionInverse.value = this.camera.projectionMatrixInverse;
@@ -3400,7 +3465,7 @@ export class PostProcessPipeline {
 
       // 1. Bright-pass extract + Karis anti-firefly downsample → mip1 (1/2 res)
       const bU = this._brightMat.uniforms;
-      bU.uTex.value = this._sceneRT.texture;
+      bU.uTex.value = picture;
       bU.uTexelSize.value.set(1 / this._pw, 1 / this._ph);
       bU.uThreshold.value = bloomThreshold;
       bU.uKnee.value = Math.max(0.25, bloomThreshold * 0.52);
@@ -3427,7 +3492,7 @@ export class PostProcessPipeline {
       // 2b. Half-Res Hybrid Screen-Space Reflections (reuses _sceneRT, depth & fresh _mip1/_mip2/_mip3)
       if (!this._ssrWarmed || activeSsrSteps > 0) {
         const rU = this._ssrMat.uniforms;
-        rU.uScene.value = this._sceneRT.texture;
+        rU.uScene.value = picture;
         rU.uDepth.value = this._sceneRT.depthTexture;
         rU.uMip1.value = this._mip1.texture;
         rU.uMip2.value = this._mip2.texture;
@@ -3480,7 +3545,7 @@ export class PostProcessPipeline {
       // uLocalShade response, [0.68..1.46] clamp, asymmetric 4.6/s bright constriction vs 0.90/s dark recovery)
       const expBypass = isStill || !this._expInitialized;
       const eU = this._expMat.uniforms;
-      eU.uScene.value = this._sceneRT.texture;
+      eU.uScene.value = picture;
       eU.uMip5.value = this._mip5.texture;
       eU.uPrevExp.value = this._expPrevRT.texture;
       const expDt = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
@@ -3500,7 +3565,7 @@ export class PostProcessPipeline {
 
       // 4. Final Composite Pass to Screen (GTAO + Multi-Bounce AO + Hybrid SSR + Anamorphic DoF + Motion Blur + Volumetric Mist/Shafts + Auto-Exposure + AgX + Post-AgX RCAS + 3D Helmet Aperture + 35mm Grain)
       const cU = this._compMat.uniforms;
-      cU.uScene.value = this._sceneRT.texture;
+      cU.uScene.value = picture;
       cU.uDepth.value = this._sceneRT.depthTexture;
       cU.uAO.value = this._aoRT.texture;
       cU.uProjectionInverse.value = this.camera.projectionMatrixInverse;
@@ -3658,6 +3723,7 @@ export class PostProcessPipeline {
     this._aoMat?.dispose();
     this._aoBlurMat?.dispose();
     this._ssrMat?.dispose();
+    this._sprayMat?.dispose();
     this._shaftMat?.dispose();
     this._airMat?.dispose();
     this._lensInMat?.dispose();
@@ -3674,7 +3740,7 @@ export class PostProcessPipeline {
     this._stillMat?.dispose();
     this._resolveMat?.dispose();
     this._lensDirtTex = null;
-    this._fsGeo = this._aoMat = this._aoBlurMat = this._ssrMat = this._shaftMat = this._airMat = this._lensInMat = this._lensDiscMat = this._lensFillMat = this._moveMat = this._reachMat = this._smearMat = this._expMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
+    this._fsGeo = this._aoMat = this._aoBlurMat = this._ssrMat = this._sprayMat = this._shaftMat = this._airMat = this._lensInMat = this._lensDiscMat = this._lensFillMat = this._moveMat = this._reachMat = this._smearMat = this._expMat = this._brightMat = this._downMat = this._upMat = this._compMat = this._stillMat = this._resolveMat = null;
     this._fsMesh = null;
   }
 }

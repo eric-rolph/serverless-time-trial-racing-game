@@ -1834,16 +1834,23 @@ if (apexEffWet > .01) {
   float waterFresnel = apexWaterFresnel;
   // Standing water: dark underfoot, a mirror further out. The film on the stones shines less and smears what it shows.
   float wetFilm = apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)) * (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
-  float reflWeight = clamp(wetFilm * mix(0.05 + (0.46 + 0.10 * apexGroove) * waterFresnel, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
+  // It lies in streaks along the road, and where the tyres run they press it out
+  float filmStreak = smoothstep(0.34, 0.66, fibers.b * 0.55 + apexMacro.g * 0.25 + apexMed.a * 0.20);
+  float film = mix(0.66, 1.14, filmStreak) * (1.0 - 0.42 * (1.0 - smoothstep(0.10, 0.55, apexTire)));
+  float reflWeight = clamp(wetFilm * mix((0.06 + 0.80 * waterFresnel) * film, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
   float planarCov = 0.0;
   vec3 planarCol = vec3(0.0);
   if (uMirrorStrength > 0.01) {
     vec4 clip = uMirrorVP * vec4(vWorldPos, 1.0);
     vec2 uvR = 0.5 + 0.5 * clip.xy / max(0.001, clip.w);
+    // How far away something looks depends on the lens: a television camera sees 300 m as others see 40
+    float zoom = 0.5 * length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1]));
     // The mirror shows what the camera shows: only what a turn has brought in since its last picture lies outside
+    // or, for a long lens, road that lies a little higher or lower than the mirror: there its edge has to do
     vec2 beyond = abs(uvR - 0.5) - 0.5;
-    float valid = (1.0 - smoothstep(0.0, 0.10, max(beyond.x, beyond.y))) * step(0.01, clip.w);
-    float farFade = 1.0 - smoothstep(68.0, 195.0, apexViewDist);
+    float valid = (1.0 - smoothstep(0.0, mix(0.10, 0.45, smoothstep(1.2, 3.0, zoom)), max(beyond.x, beyond.y))) * step(0.01, clip.w);
+    float lookDist = apexViewDist * min(1.0, 0.9 / zoom);
+    float farFade = 1.0 - smoothstep(68.0, 195.0, lookDist);
     // Feather planar reflection smoothly over crests & camber dips before perspective warp occurs
     float planeDist = abs(dot(vWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w);
     float planeHeightFade = 1.0 - smoothstep(0.40, 6.2, planeDist);
@@ -1856,21 +1863,21 @@ if (apexEffWet > .01) {
         + (apexMed.rg - 0.5) * vec2(0.005, 0.009) * (1.0 - apexPuddle * 0.78) + 0.030 * apexRippleSlope;
       vec2 tap = clamp(uvR + distort, vec2(0.002), vec2(0.998));
       // Smooth hardware-mipmapped trilinear lookup: eliminates damp-road Poisson fizzle & speeds wet shading ~60%
-      float reflLod = clamp((1.0 - apexPuddle) * 2.65 + apexWakeTurb * 1.45 + smoothstep(22.0, 120.0, apexViewDist) * 0.85, 0.15, 4.2);
+      float reflLod = clamp((1.0 - apexPuddle) * 1.3 + apexWakeTurb * 1.45 + smoothstep(22.0, 120.0, lookDist) * 0.85, 0.15, 4.2);
       planarCol = textureLod(uRoadMirror, tap, reflLod).rgb;
-      // Rough wet stone draws every light out into a long upright streak: the same few degrees up and down in every
-      // lens, folded back at the horizon, below which there is nothing to reflect
+      // Rough wet stone draws everything out into a long upright streak, folded back at the horizon, below which there is
+      // nothing to reflect. Seen flat along the road only the tops of the film show, and those lie nearly level.
       if (apexPuddle < 0.98) {
-        float zoom = 0.5 * length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1]));
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
-        float reach = zoom * (0.052 + 0.02 * (apexFine.b - 0.5));
-        float smearLod = clamp(log2(reach * 175.0), 1.0, 5.0);
+        float reach = zoom * min(0.040, 0.0010 + 0.070 * ndv);
+        float smearLod = clamp(log2(reach * 210.0), 0.8, 4.0);
+        float jog = (apexFine.b - 0.5) * 0.8;
         vec3 smear = planarCol * 0.20;
-        for (int i = 1; i <= 3; i++) {
-          float up = horizon - abs(horizon - reach * float(i)), down = -reach * float(i);
-          float w = i == 1 ? 0.19 : i == 2 ? 0.13 : 0.08;
+        for (int i = 1; i <= 4; i++) {
+          float way = reach * (float(i) + jog), up = horizon - abs(horizon - way);
+          float w = i == 1 ? 0.155 : i == 2 ? 0.115 : i == 3 ? 0.08 : 0.05;
           smear += (textureLod(uRoadMirror, clamp(tap + vec2(0.0, up), vec2(0.002), vec2(0.998)), smearLod).rgb
-            + textureLod(uRoadMirror, clamp(tap + vec2(0.0, down), vec2(0.002), vec2(0.998)), smearLod).rgb) * w;
+            + textureLod(uRoadMirror, clamp(tap - vec2(0.0, way), vec2(0.002), vec2(0.998)), smearLod).rgb) * w;
         }
         smear = mix(smear, uWetSky, 0.12); // the steepest stones look at the cloud overhead
         planarCol = mix(smear, planarCol, apexPuddle);
@@ -1894,9 +1901,9 @@ if (apexEffWet > .01) {
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
   vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
-  outgoingLight *= mix(1.0, 0.90, apexEffWet * (1.0 - apexPuddle));
+  outgoingLight *= mix(1.0, mix(0.62, 0.90, filmStreak), apexEffWet * (1.0 - apexPuddle));
   // Where the mirror knows what stands there, the open sky must not shine through it a second time
-  outgoingLight = mix(outgoingLight, baseDiff + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
+  outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
   outgoingLight = mix(outgoingLight, wetSoftOut, apexPuddle * apexEffWet * 0.65);
   outgoingLight = mix(outgoingLight, envChoice, reflWeight) + wetLampPreserve;
@@ -2039,11 +2046,36 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const camToSeed = Math.hypot(camera.position.x - seedC[0], camera.position.z - seedC[2]);
     const lookAhead = Math.min(28, Math.max(8, camToSeed * 0.65));
     lookPt.copy(camera.position).addScaledVector(camFwd, lookAhead);
-    const sample = findNearestTrackSample(lookPt.x, lookPt.z, seedI);
-    n.fromArray(track.up[sample.i]).lerp(next.fromArray(track.up[sample.j]), sample.frac).normalize();
-    center.fromArray(track.center[sample.i]).lerp(next.fromArray(track.center[sample.j]), sample.frac);
-    delta.copy(camera.position).sub(center);
-    if (delta.dot(n) < .06 || delta.lengthSq() > 260 * 260) return;
+    let near = seedI;
+    const zoom = Math.max(1, camera.projectionMatrix.elements[5] * 0.55);
+    if (zoom > 1.6) { // a long lens: the road under what stands in the middle of its picture, up to 450 m away
+      let least = 0.02;
+      for (let i = 0; i < S; i += 2) {
+        const c = track.center[i], x = c[0] - lookPt.x, y = c[1] - lookPt.y, z = c[2] - lookPt.z;
+        const along = x * camFwd.x + y * camFwd.y + z * camFwd.z;
+        if (along < 0 || along > 450) continue;
+        const off = (x * x + y * y + z * z - along * along) / ((along + lookAhead) * (along + lookAhead));
+        if (off < least) { least = off; near = i; }
+      }
+      if (least < 0.02) lookPt.fromArray(track.center[near]);
+    }
+    const sample = findNearestTrackSample(lookPt.x, lookPt.z, near);
+    const lay = ({ i, j, frac }) => {
+      n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]), frac).normalize();
+      center.fromArray(track.center[i]).lerp(next.fromArray(track.center[j]), frac);
+      return delta.copy(camera.position).sub(center).dot(n);
+    };
+    let height = lay(sample);
+    if (zoom > 1.6 && height < 0.3 + 0.004 * delta.length()) {
+      // The car is on a rise or behind a crest and shows its road from below: take the nearest road before it that shows its top
+      const own = findNearestTrackSample(camera.position.x, camera.position.z, near).i;
+      const way = ((own - near + S * 1.5) % S) - S / 2;
+      for (let k = 1; k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
+        const i = (((near + Math.round(way * k / 8)) % S) + S) % S;
+        height = lay({ i, j: (i + 1) % S, frac: 0 });
+      }
+    }
+    if (height < .06 || delta.lengthSq() > (260 * Math.min(2, zoom)) ** 2) return;
     strength.value = wetness;
 
     // Throttle expensive reflection render pass to <= 60 Hz (saves ~105 passes/sec at 165 FPS!)
@@ -2774,7 +2806,7 @@ export function* buildTrackSections(track) {
     envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
-  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v17";
+  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v18";
   asphaltMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -2897,7 +2929,8 @@ varying float vMarkFraction;`,
             vec2 mUvR = 0.5 + 0.5 * mClip.xy / max(0.001, mClip.w);
             vec2 mRim = min(mUvR, 1.0 - mUvR);
             float mValid = smoothstep(0.0, 0.06, min(mRim.x, mRim.y)) * step(0.01, mClip.w);
-            float mFar = 1.0 - smoothstep(68.0, 195.0, mViewDist);
+            float mLook = mViewDist * min(1.0, 1.8 / length(vec3(uMirrorVP[0][1], uMirrorVP[1][1], uMirrorVP[2][1])));
+            float mFar = 1.0 - smoothstep(68.0, 195.0, mLook);
             float mPDist = abs(dot(vAtmoWorldPos, uMirrorPlane.xyz) + uMirrorPlane.w);
             float mPFade = 1.0 - smoothstep(0.40, 6.2, mPDist);
             float mCov = clamp(uMirrorStrength * mValid * mFar * mPFade * mPFade, 0.0, 1.0);
@@ -2907,7 +2940,7 @@ varying float vMarkFraction;`,
                 cos(vAtmoWorldPos.z * 3.1 - vAtmoWorldPos.x * 1.4 + uTime * 2.2)
               ) * (0.004 * mPuddle);
               vec2 mTap = clamp(mUvR + mRip, vec2(0.002), vec2(0.998));
-              float mLod = clamp((1.0 - mPuddle) * 2.4 + smoothstep(22.0, 120.0, mViewDist) * 0.85, 0.15, 4.0);
+              float mLod = clamp((1.0 - mPuddle) * 2.4 + smoothstep(22.0, 120.0, mLook) * 0.85, 0.15, 4.0);
               vec3 mPlanar = textureLod(uRoadMirror, mTap, mLod).rgb;
               mPlanar = (mPlanar / (vec3(1.0) + mPlanar * 0.16)) * 0.88;
               mReflCol = mix(mReflCol, min(mPlanar, vec3(3.2)), mCov);

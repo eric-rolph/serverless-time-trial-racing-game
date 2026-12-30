@@ -2,7 +2,7 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack] [--track track.bin] [--size 1600x900]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack] [--track track.bin] [--size 1600x900] [--game other/checkout]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -19,7 +19,8 @@ const [width, height] = (option("--size") ?? "1600x900").split("x").map(Number);
 await mkdir(out, { recursive: true });
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-const server = spawn(process.execPath, [join(here, "practice.mjs"), "--port", "0", ...(track ? ["--track", resolve(track)] : [])],
+const game = option("--game"); // the same pictures of another checkout, for a comparison
+const server = spawn(process.execPath, [game ? join(resolve(game), "tools", "practice.mjs") : join(here, "practice.mjs"), "--port", "0", ...(track ? ["--track", resolve(track)] : [])],
   { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
 const url = await new Promise((done, fail) => {
   createInterface({ input: server.stdout }).on("line", line => {
@@ -108,6 +109,12 @@ async function pack(surface) {
     game.skipCountdown();
   });
   if (surface === "dry") await page.evaluate(() => __sttr.setLighting("overcast"));
+  // The game has already drawn what the wet road shows, for its own camera: once more for ours
+  await page.evaluate(() => {
+    window.mirror = ({ renderer, scene, camera }, { wetness, timeSec }) => {
+      for (const o of scene.children) o.userData.reflectSurface?.(renderer, scene, camera, 0, wetness ?? 0, timeSec ?? 0, true);
+    };
+  });
   for (const [far, lens] of [[70, 14], [130, 8], [45, 22]]) {
     const state = await page.evaluate(async ([far, lens]) => {
       const game = __sttr, { postFx, effects } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
@@ -124,6 +131,7 @@ async function pack(surface) {
         camera.position.copy(eye); camera.up.set(0, 1, 0);
         camera.lookAt(car.pos[0], car.pos[1] + .5, car.pos[2]);
         camera.fov = lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+        mirror(postFx, options);
         draw({ ...options, speed: 0 });
       };
       let away = Infinity, k = 0;
@@ -136,6 +144,51 @@ async function pack(surface) {
     }, [far, lens]);
     console.log(surface, JSON.stringify(state));
     await save(page, `${surface}-pack-${far}m`);
+  }
+  // On board a rival that follows another one closely, then the lens beside the road as they go by
+  for (const view of ["onboard", "side"]) {
+    const state = await page.evaluate(async view => {
+      const game = __sttr, { postFx, effects } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
+      delete postFx.render; delete effects.updateRivals;
+      const ahead = (a, b) => { const x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2]; return x * Math.sin(a.yaw) + z * Math.cos(a.yaw) > 0.97 * Math.hypot(x, z) ? Math.hypot(x, z) : Infinity; };
+      let car = null, gap = Infinity, k = 0;
+      for (; k < 900 && !car; k++) {
+        game.renderOnce(33.3);
+        if (k % 15 === 0) await new Promise(requestAnimationFrame);
+        if (k > 60 && k % 5 === 0) for (const a of game.aiRace.cars) for (const b of game.aiRace.cars) {
+          const d = a === b || Math.min(a.v, b.v) < 40 - k / 45 ? Infinity : ahead(a, b);
+          if (d > 12 && d < Math.min(gap, 30 + k / 15)) { car = a; gap = d; }
+        }
+      }
+      if (!car) return { car: "none" };
+      const eye = camera.position.clone(), aim = eye.clone(), rivals = effects.updateRivals.bind(effects), draw = postFx.render.bind(postFx);
+      let side = null;
+      if (view === "side") {
+        let best = 0, d = Infinity;
+        center.forEach((c, i) => { const e = Math.hypot(c[0] - car.pos[0], c[2] - car.pos[2]); if (e < d) { d = e; best = i; } });
+        const step = Math.hypot(center[1][0] - center[0][0], center[1][2] - center[0][2]);
+        side = (best + Math.round(120 / step)) % n;
+        eye.set(center[side][0] - tangent[side][2] * 13, center[side][1] + 3.2, center[side][2] + tangent[side][0] * 13);
+      }
+      effects.updateRivals = (dt, list, wet, time) => rivals(dt, list, wet, time, eye);
+      postFx.render = options => {
+        const s = Math.sin(car.yaw), c = Math.cos(car.yaw), at = car.shown;
+        if (view === "onboard") { eye.set(at[0] - s * 0.9, at[1] + 1.45, at[2] - c * 0.9); aim.set(at[0] + s * 40, at[1] + 0.4, at[2] + c * 40); }
+        else aim.set(at[0], at[1] + 0.6, at[2]);
+        camera.position.copy(eye); camera.up.set(0, 1, 0); camera.lookAt(aim);
+        camera.fov = view === "onboard" ? 52 : 30; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+        mirror(postFx, options);
+        draw({ ...options, speed: 0 });
+      };
+      for (k = 0; k < 300; k++) {
+        game.renderOnce(33.3);
+        if (k % 15 === 0) await new Promise(requestAnimationFrame);
+        if (view === "onboard" ? k >= 20 : (car.pos[0] - center[side][0]) * tangent[side][0] + (car.pos[2] - center[side][2]) * tangent[side][2] > 4) break;
+      }
+      return { gap, frames: k, speed: car.v };
+    }, view);
+    console.log(surface, JSON.stringify(state));
+    await save(page, `${surface}-pack-${view}`);
   }
   await page.close();
 }
