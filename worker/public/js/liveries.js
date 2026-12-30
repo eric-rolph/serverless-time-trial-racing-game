@@ -7,7 +7,7 @@
 // drawn from the stroke alphabet below, so it looks the same on every device.
 
 import * as THREE from "../vendor/three.module.js";
-import { HUB_F, HUB_R } from "./car-size.js";
+import { FW_DROP, HUB_F, HUB_R } from "./car-size.js";
 import { teamZones } from "./car-shape.js";
 import { DRAWINGS } from "./paint-designs.js";
 import { LOW_PICTURES } from "./loader.js";
@@ -210,7 +210,7 @@ export const LIVERY_ZONES = Object.freeze({
     // picture that the mark had on the old fin: there the widest sign clears the rim of its plate on both faces.
     fin: { z: -1.0045, y: 0.4662, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Ahead of the inboard flap tip and above the outboard dive plane.
-    frontPlate: { z: HUB_F + 0.765, y: 0.052 + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
+    frontPlate: { z: HUB_F + 0.765, y: 0.052 - FW_DROP + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
     // The fasteners at y 0.577 separate the partner from the number and safety mark.
     // Stay aft of the sloping carbon edge and below the cut at the top of the plate.
     rearNumber: { z: HUB_R - 0.390, y: 0.506, len: 0.204, cap: 0.115, tilt: 0 },

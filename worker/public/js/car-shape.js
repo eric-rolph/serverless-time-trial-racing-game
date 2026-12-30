@@ -2,7 +2,7 @@
 // sides, and not at all where the wheels, the driver, the halo and the moving rear flap are. Whatever is joined on the
 // shared car stays joined on every team's car, because both sides of a joint go through the same bend.
 // Car space, metres: +X the car's left, +Y up, +Z ahead. No Three.js here.
-import { HUB_F, HUB_R } from "./car-size.js";
+import { FW_DROP, HUB_F, HUB_R } from "./car-size.js";
 
 const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 const N = 256, Z0 = -2.3, ZL = 4.8;
@@ -93,7 +93,7 @@ export function makeBend(t) {
       // Nose, with the cameras on its sides; the wing below it stays level.
       const near = 1 - smooth(0.19, 0.36, a);
       if (near > 0) {
-        const up = smooth(-0.10, -0.03, y) * near;
+        const up = smooth(-0.10 - FW_DROP, -0.03 - FW_DROP, y) * near;
         dx += (noseW - 1) * Math.min(a, 0.17) * smooth(HUB_F + 0.20, HUB_F + 0.85, z) * near;
         dy += noseUp * smooth(HUB_F + 0.32, HUB_F + 1.10, z) * up;
         dz -= noseBack * smooth(HUB_F + 0.45, HUB_F + 1.15, z) * up;
@@ -103,7 +103,7 @@ export function makeBend(t) {
         const s = Math.min(a, 0.60), lead = HUB_F + 1.17 - 0.135 * (s / 0.56) ** 1.8, back = Math.min(1, Math.max(0, (lead - z) / 0.46));
         dy += (read(le, s, 0, 1) + read(te, s, 0, 1) * back ** 1.25) * smooth(0.12, 0.22, a) * (1 - smooth(0.60, 0.70, a)) * wing;
         const rear = smooth(HUB_F + 0.80, HUB_F + 0.60, z);
-        dy += (plateR * rear + plateF * (1 - rear)) * smooth(-0.06, 0.10, y) * smooth(0.585, 0.625, a) * wing;
+        dy += (plateR * rear + plateF * (1 - rear)) * smooth(-0.06 - FW_DROP, 0.10 - FW_DROP, y) * smooth(0.585, 0.625, a) * wing;
       }
     } else if (z > -1.40 && z < 0.86 && a > 0.10) {
       // Sidepods, their inside, and the dark body below them down to the floor.
@@ -189,8 +189,8 @@ export function teamZones(id, zones) {
   // Sample the two ends of the baseline on the curved wall (endplate_x
   // in ar01_hero.py). Only the change in height belongs in the side map.
   const plate = side.frontPlate;
-  f(0.650, 0.080, plate.z - 0.10, o); const rear = o[1] - 0.080;
-  f(0.620, 0.024, plate.z + 0.10, o); const front = o[1] - 0.024;
+  f(0.650, 0.080 - FW_DROP, plate.z - 0.10, o); const rear = o[1] - 0.080 + FW_DROP;
+  f(0.620, 0.024 - FW_DROP, plate.z + 0.10, o); const front = o[1] - 0.024 + FW_DROP;
   plate.y += (rear + front) / 2;
   plate.tilt += (front - rear) / 0.20;
   const D = top.deck;
