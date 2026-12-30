@@ -125,6 +125,19 @@ describe("spectator disputes", () => {
     expect(life.stats.fightsResolved).toBe(0);
   });
 
+  it.each(["traffic", "panic"])("releases an undispatched guard on %s", reason => {
+    const { life, start } = fixture();
+    const { v, guard, r } = start();
+    expect(r.guard).toBeTruthy();
+    if (reason === "panic") guard.panicStage = 3;
+    else Object.assign(life._cars[0], { on: true, x: guard.x, y: guard.y, z: guard.z });
+    life._stepVignettes(1 / 60);
+    expect(v.active).toBe(false);
+    expect(guard.vig).toBe(-1);
+    expect(life.stats.securityDispatches).toBe(0);
+    expect(life.stats.fightsResolved).toBe(0);
+  });
+
   it("keeps stair interventions verbal and uses one aisle in single file", () => {
     const { life, start } = fixture(8, 36, true);
     const { a, b, guard, r, run } = start("scuffle");

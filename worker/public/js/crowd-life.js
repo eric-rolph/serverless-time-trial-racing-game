@@ -5602,6 +5602,12 @@ export class CrowdLife {
         v.farT += dt;
         if (v.farT > 3) { this._retireFar(v); continue; }
       } else v.farT = 0;
+      // A guard reserved for a possible spill is part of the scene even
+      // before dispatch. Release the assignment as soon as it is unsafe.
+      if (v.response?.guard && !this._disputeClear(v)) {
+        this._endVignette(v, false);
+        continue;
+      }
       let done = false;
       switch (v.type) {
         case V_BALLOON: done = this._tBalloon(v, dt); break;
@@ -6097,13 +6103,18 @@ export class CrowdLife {
     return true;
   }
 
+  _disputeClear(v) {
+    if (this._securityQuiet() || this._celebrateT > 0) return false;
+    for (let i = 0; i < 3; ++i) {
+      const actor = this._A(v, i);
+      if (!actor || actor.dodge || actor.panicStage || actor.taken ||
+          !clearCast(this, v, actor.x, actor.z, 0.72, actor.y)) return false;
+    }
+    return true;
+  }
+
   _settleDispute(v, a, b) {
     const r = v.response, route = r.guard, s = this._A(v, 2);
-    if (!s || this._securityQuiet() || this._celebrateT > 0) return true;
-    for (let i = 0; i < 3; ++i) {
-      const actor = this._actors[v.a[i]];
-      if (actor.dodge || actor.panicStage || actor.taken || !clearCast(this, v, actor.x, actor.z, 0.72, actor.y)) return true;
-    }
     if (v.phase === 0 && v.t < v.f[0]) return false;
     if (v.stand >= 0) return this._aisleDispute(v, a, b, s);
     if (!r.called) {
