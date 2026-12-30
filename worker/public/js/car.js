@@ -9173,7 +9173,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let helmetUniformsRef = null;
   let procHelmetMat = null;
   let suitMatRef = null;
-  let harnessCrimsonMatRef = null;
+  let harnessCrimsonMatRef = null, harnessBeltMatRef = null;
   let harnessAccentUniform = null;
   let sleeveMatRef = null;
   let sleeveAccentUniform = null;
@@ -9422,6 +9422,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const harnessGoldMat = stdMat(0xd4a428, { metalness: 0.88, roughness: 0.22, envMapIntensity: 1.35 });
     const harnessCrimsonMat = stdMat(translucent ? 0xd81f1a : activeTeam.suitPipingHex, { metalness: 0.74, roughness: 0.24, envMapIntensity: 1.25 });
     harnessCrimsonMatRef = harnessCrimsonMat;
+    harnessBeltMatRef = harnessBeltMat;
     const harnessTiGeos = [];
     const harnessRedGeos = [];
     const harnessGoldGeos = [];
@@ -9820,7 +9821,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const consoleFaceMats = [];
   let consoleGlowAmberMatRef = null;
   let cockpitInterior = null;
-  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0 };
+  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0 };
   let leftConsoleFrame = null;
   let rightConsoleFrame = null;
   const CONSOLE_W = 0.160;
@@ -10224,7 +10225,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
 
     // The tub's inner skin with the leg tunnel, padding, loom, pedals and the driver's legs: cockpit-interior.js
-    cockpitInterior = buildCockpitInterior({ team: activeTeam, level: opts?.wheelDetail ?? "high", footwellDrop, carbonTex, clothTex: nomexTex });
+    cockpitInterior = buildCockpitInterior({ team: activeTeam, level: opts?.wheelDetail ?? "high", footwellDrop, carbonTex, clothTex: nomexTex, beltMaterial: harnessBeltMatRef });
     cockpitDetailGroup.add(cockpitInterior.tub);
     driverLegsGroup.add(cockpitInterior.legs);
     cockpitNightMats.push(...cockpitInterior.nightMaterials);
@@ -11994,6 +11995,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _interiorState.lonG = Number.isFinite(lonG) ? lonG : 0;
       _interiorState.speed = speed;
       _interiorState.timeSec = timeSec;
+      // The lighting gives the car no lamp level by night, only how dark it is: the inside of the tub answers that itself
+      _interiorState.glow = (darkness - 0.15) / 0.6;
       cockpitInterior.update(_interiorState);
     }
 

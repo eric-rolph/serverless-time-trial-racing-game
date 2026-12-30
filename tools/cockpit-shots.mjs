@@ -10,6 +10,7 @@
 // interior: the tub from inside (looking left, right and down, footwell, side walls, mirrors, seat and belts from above).
 // cams: the onboard cameras behind the head and beside the airbox. teams: the driver's eye in two other teams' cars.
 // --run <file.js>: evaluate that file's expression in the loaded game from the driver's seat and print what it returns (for measuring parts).
+// --look name:ex,ey,ez:tx,ty,tz:lens[:light[:hide[:seat[:empty]]]] (may be repeated): one more still from a place in the car's frame.
 // time: milliseconds per picture from the driver's seat. --game photographs another checkout with this tool.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -24,6 +25,7 @@ assert.ok(out && !out.startsWith("--"), "Pass an output folder");
 const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : null;
 const only = option("--only")?.split(","), track = option("--track"), at = Number(option("--at") ?? .33);
 const wants = part => !only || only.includes(part);
+const looks = args.flatMap((a, i) => a === "--look" ? [args[i + 1].split(":")] : []);
 const [width, height] = (option("--size") ?? "1600x900").split("x").map(Number);
 await mkdir(out, { recursive: true });
 
@@ -205,7 +207,7 @@ async function carStill(page, name, [from, to, lens, up, hide = null, seat = "co
 try {
   for (const surface of ["dry", "wet"]) {
     const parts = surface === "wet" ? ["rain"] : ["eye", "wheel", "hands", "gloves", "interior", "cams", "teams", "motion", "time", "cost"];
-    if (!parts.some(wants) && !(surface === "dry" && option("--run"))) continue;
+    if (!parts.some(wants) && !(surface === "dry" && (option("--run") || looks.length))) continue;
     const page = await open(surface);
     await seek(page, at);
     if (surface === "wet") await save(page, "eye-rain");
@@ -235,6 +237,11 @@ try {
         await carStill(page, "int-look-down-" + light, INTERIOR_VIEWS["int-look-down"]);
         await carStill(page, "int-wall-left-" + light, INTERIOR_VIEWS["int-wall-left"]);
       }
+      await page.evaluate(() => __sttr.setLighting("overcast"));
+    }
+    if (surface === "dry") for (const [name, from, to, lens, light = "overcast", hide = "", seat = "cockpit", empty = ""] of looks) {
+      await page.evaluate(mode => __sttr.setLighting(mode), light);
+      await carStill(page, name, [from.split(",").map(Number), to.split(",").map(Number), Number(lens), [0, 1, 0], hide || null, seat, !!empty]);
       await page.evaluate(() => __sttr.setLighting("overcast"));
     }
     if (surface === "dry" && wants("teams")) {
