@@ -5,8 +5,8 @@ import { lightThroughOpening } from "./cockpit-light.js";
 import * as THREE from "../vendor/three.module.js";
 import { brakeContact, brakingSlipLevel, roadContact, travelSlip } from "./wheel-contact.js";
 import { rearAero, rearFlap, rearHinge, rearRod } from "./ar01-mesh.js";
-import { HUB_F, HUB_R, TAILPIPE, TYRE_R, HUB_X } from "./car-size.js";
-import { HOUSE_PARTS, SHAPES, bendPoint, teamBend } from "./car-shape.js";
+import { FW_DROP, HUB_F, HUB_R, TAILPIPE, TYRE_R, HUB_X } from "./car-size.js";
+import { HOUSE_PARTS, SHAPES, bendPoint, gillSlots, teamBend } from "./car-shape.js";
 import {
   buildDrumGeometry, buildFrontDuctParts, buildLinkGeometry, buildWheelFace, frontFlap, serviceHardware, FRONT_JOINT, FRONT_ROOTS, STEER_ARM,
 } from "./car-corners.js";
@@ -3812,8 +3812,9 @@ function houseVane(stations) {
 function buildHouseParts(want) {
   const out = [];
   if (want("horns")) {
-    // From inside the intake's flank outwards, rising a little and swept back: thick at the root, where it grows out of the flank.
-    const left = houseVane([[0.085, 0.700, -0.455, 0.135, 0.030], [0.150, 0.712, -0.472, 0.112, 0.021], [0.215, 0.726, -0.494, 0.088, 0.015], [0.262, 0.737, -0.514, 0.064, 0.010]]);
+    // From inside the intake's flank outwards, rising a little and swept back. High and far forward, clear of the start number below
+    // them, and with a long thick root that runs out into the flank: thin and low they read as a chip of loose paint from the side.
+    const left = houseVane([[0.080, 0.730, -0.392, 0.170, 0.050], [0.125, 0.736, -0.404, 0.142, 0.032], [0.165, 0.744, -0.420, 0.118, 0.024], [0.215, 0.756, -0.442, 0.094, 0.018], [0.262, 0.767, -0.462, 0.070, 0.013]]);
     out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
   }
   return out;
@@ -3956,6 +3957,10 @@ function shapeInstances(m, bend) {
 // Dark glossy parts show little but the mirrored sky, and a picture of that is navy blue. The eye
 // allows for the colour of the light, so only a share of it stays in what a surface mirrors.
 const CARBON_SKY = "0.22", METAL_SKY = "0.40", PAINT_SKY = "0.30";
+// The lacquer of the paint: how much it mirrors at a flat angle, how soft and how strong it mirrors the surroundings. Tried side
+// by side: in full and softer than 0.10 the sky lies on the paint as a milky veil; at half strength and 0.22 the paint is saturated
+// but looks like plastic; sharper than 0.10 the stands show as wavy lines. These keep the colour and still show a lacquer.
+const PAINT_F90 = "0.65", PAINT_CALM = "0.14", PAINT_MIRROR = "0.80";
 function calmSkyColour(shader, share, diffuse = false) {
   const calm = (v) => `${v} = mix(vec3(dot(${v}, vec3(0.2126, 0.7152, 0.0722))), ${v}, ${share});`;
   shader.fragmentShader = shader.fragmentShader.replace(
@@ -3992,6 +3997,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     uFlopTint: { value: new THREE.Vector3(0.30, 0.028, 0.038) },
     uFlopStrength: { value: 0.66 },
     uNoseWide: { value: 0 },
+    uGill: { value: gillSlots(null).map((g) => new THREE.Vector3(...g)) },
   };
   const offsetUniform = { value: posOffset ? posOffset.clone() : new THREE.Vector3(0, 0, 0) };
   mat.userData.liveryUniforms = shared;
@@ -4010,6 +4016,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
     shader.uniforms.uFlopTint = shared.uFlopTint;
     shader.uniforms.uFlopStrength = shared.uFlopStrength;
     shader.uniforms.uNoseWide = shared.uNoseWide ?? _ZERO_UNIFORM;
+    shader.uniforms.uGill = shared.uGill;
     shader.uniforms.uLiveryPosOffset = offsetUniform;
     shader.uniforms.uBeadFlow = shared.uBeadFlow ?? _ZERO_UNIFORM;
     shader.uniforms.uRaceWear = shared.uRaceWear ?? _ZERO_VEC4_UNIFORM;
@@ -4049,6 +4056,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         uniform vec3 uFlopTint;
         uniform float uFlopStrength;
         uniform float uNoseWide;
+        uniform vec3 uGill[6];
         uniform vec3 uLiveryPosOffset;
         uniform float uBeadFlow;
         uniform vec4 uRaceWear;
@@ -4124,7 +4132,14 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           float apexSideW = smoothstep(0.34, 0.68, abs(apexObjN.x)) * (1.0 - apexRearWingMain);
           // The front flaps are painted from above alone. Where a flap curls or kinks its faces turn sideways, and the side picture
           // would lay the colours of the nose across the flap and its lettering. The nose ends at 170 mm, wider on some teams.
-          float apexFlapOnly = step(1.80, apexLivP.z) * step(abs(apexLivP.x), 0.585)
+          // The flaps end inside the wall at the end of the wing, which leans outwards to the rear and upwards (endplate_x in
+          // ar01_hero.py). Up to its inner face a flap keeps its own paint; a straight line at 585 mm left a block of the wall's colour on it.
+          float apexWallBack = clamp((${(HUB_F + 1.060).toFixed(3)} - apexLivP.z) / 0.530, 0.0, 1.0);
+          float apexWallX = 0.5975 + 0.060 * pow(apexWallBack, 1.6);
+          float apexWallUp = apexLivP.y + ${(0.04 + FW_DROP).toFixed(3)};
+          float apexOnFlap = max(step(abs(apexLivP.x), apexWallX - 0.003),
+            step(abs(apexLivP.x), apexWallX + 0.9 * apexWallUp * apexWallUp * step(0.0, apexWallUp) + 0.004) * step(abs(apexObjN.x), 0.7));
+          float apexFlapOnly = step(1.80, apexLivP.z) * apexOnFlap
             * step(0.173 * (1.0 + uNoseWide * smoothstep(1.50, 2.15, apexLivP.z)), abs(apexLivP.x));
           apexSideW *= 1.0 - apexFlapOnly;
           // Map the full moving span, with signed derivatives on both faces.
@@ -4139,7 +4154,7 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           float apexTopZ = mix(apexLivP.z, apexRwZ, apexRearWingMain);
           vec2 apexTopUv = vec2(clamp(0.5 - apexRwX * 0.5, 0.001, 0.999), clamp((apexTopZ + 2.25) / 4.70, 0.001, 0.999));
           // The front endplates have their own field in the map, above the low nose.
-          float apexFrontPlate = step(0.585, abs(apexLivP.x)) * step(1.55, apexLivP.z);
+          float apexFrontPlate = max(step(0.585, abs(apexLivP.x)) * step(apexLivP.z, 1.80), 1.0 - apexOnFlap) * step(1.55, apexLivP.z);
           float apexSideY = clamp((apexLivP.y + 0.18 + 0.45 * apexFrontPlate) / 1.14, 0.003, 0.997);
           // Choose a strip by outward surface normal so the lettering reads left to right.
           vec2 apexSideUv = apexObjN.x >= 0.0
@@ -4251,23 +4266,42 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
             apexRelief += inEng > 0.5 ? vec3(0.0, qd.x, qd.y) : vec3(qd.x * axSide, 0.0, qd.y);
           }
         }
-        diffuseColor.rgb *= (1.0 - apexPanelSeam * 0.84);
+        // Cooling louvres in the roof of the pods. Near, each is a low body in the skin (ar01_hero.py) and the paint darkens the fall
+        // behind its lip into an opening; far off the dark opening alone is left, with a clean edge, and then nothing.
+        float apexGillFade = (1.0 - smoothstep(0.004, 0.013, apexPx)) * smoothstep(0.25, 0.50, apexObjN.y) * step(0.02, apexLivP.y);
+        float apexSlot = 0.0;
+        if (apexGillFade > 0.01 && apexLivP.z < -0.30 && apexLivP.z > -0.80) {
+          float gSoft = max(0.0012, apexPx * 0.9);
+          for (int g = 0; g < 6; g++) {
+            vec3 gill = uGill[g];
+            float gAcross = abs(abs(apexLivP.x) - gill.x), gBack = gill.y - apexLivP.z;
+            if (gAcross > gill.z + 0.01 || gBack < -0.01 || gBack > 0.06) continue;
+            float gHole = length(vec2(max(gAcross - gill.z * 0.90 + 0.0045, 0.0), gBack - 0.0405)) - 0.0045;
+            apexSlot = max(apexSlot, 1.0 - smoothstep(-gSoft, gSoft, gHole));
+          }
+          apexSlot *= apexGillFade;
+          apexPanelSeam = max(apexPanelSeam, apexSlot);
+        }
+        diffuseColor.rgb *= (1.0 - apexPanelSeam * 0.84) * (1.0 - apexSlot * 0.80);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.27, 0.32), apexDzusRing * 0.80);
         diffuseColor.rgb *= (1.0 - apexDzusHole * 0.78);
-        // Stint bodywork race wear: marbles (x), brake dust (y), mud splatter (z), exhaust soot (w) — exact no-op when vec4(0)!
+        // Stint bodywork race wear: marbles (x), brake dust (y), mud splatter (z), exhaust soot (w). A car that has left its garage is
+        // never spotless: a breath of rubber, dust and soot lies on it from the first lap as an even film, and the stint adds its
+        // flecks to that. The film has no flecks of its own: on a white endplate they stood as blotches.
         float apexWearAmt = 0.0;
-        if (dot(uRaceWear, vec4(1.0)) > 0.001) {
+        vec4 apexWear = uRaceWear, apexFilmDust = max(vec4(0.10, 0.12, 0.05, 0.08) - uRaceWear, 0.0);
+        {
           vec2 rwDirt = apexRaceDirt(apexLivP, apexPx);
           float rwNoise = rwDirt.x, rwFleck = max(rwDirt.x * rwDirt.x * 0.75, rwDirt.y);
           float rwMarbZone = max(smoothstep(1.25, 1.95, apexLivP.z), smoothstep(0.32, 0.56, abs(apexLivP.x)) * (1.0 - smoothstep(0.18, 0.38, apexLivP.y)) * smoothstep(-0.35, 0.65, apexLivP.z));
-          float rwMarb = clamp(uRaceWear.x * rwMarbZone * (0.35 + 0.65 * rwFleck) * 0.72, 0.0, 0.78);
+          float rwMarb = clamp((apexWear.x * (0.35 + 0.65 * rwFleck) + apexFilmDust.x * (0.40 + 0.20 * rwNoise)) * rwMarbZone * 0.72, 0.0, 0.78);
           float rwBrkZone = smoothstep(0.34, 0.62, abs(apexLivP.x)) * (1.0 - smoothstep(0.16, 0.42, apexLivP.y))
             * max(smoothstep(0.45, 1.10, apexLivP.z) * (1.0 - smoothstep(1.25, 1.55, apexLivP.z)), smoothstep(-1.75, -1.15, apexLivP.z) * (1.0 - smoothstep(-0.95, -0.55, apexLivP.z)));
-          float rwBrk = clamp(uRaceWear.y * rwBrkZone * (0.55 + 0.45 * rwNoise) * 0.76, 0.0, 0.80);
+          float rwBrk = clamp((apexWear.y * (0.55 + 0.45 * rwNoise) + apexFilmDust.y * (0.65 + 0.20 * rwNoise)) * rwBrkZone * 0.76, 0.0, 0.80);
           float rwMudZone = (1.0 - smoothstep(-0.08, 0.28, apexLivP.y)) * (0.45 + 0.55 * smoothstep(0.28, 0.62, abs(apexLivP.x)));
-          float rwMud = clamp(uRaceWear.z * rwMudZone * (0.40 + 0.60 * rwFleck) * 0.82, 0.0, 0.84);
+          float rwMud = clamp((apexWear.z * (0.40 + 0.60 * rwFleck) + apexFilmDust.z * (0.45 + 0.20 * rwNoise)) * rwMudZone * 0.82, 0.0, 0.84);
           float rwSootZone = (1.0 - smoothstep(0.10, 0.34, abs(apexLivP.x))) * smoothstep(0.10, 0.24, apexLivP.y) * (1.0 - smoothstep(0.38, 0.58, apexLivP.y)) * (1.0 - smoothstep(-2.06, -1.72, apexLivP.z));
-          float rwSoot = clamp(uRaceWear.w * rwSootZone * (0.65 + 0.35 * rwNoise) * 0.85, 0.0, 0.88);
+          float rwSoot = clamp((apexWear.w + apexFilmDust.w) * rwSootZone * (0.65 + 0.35 * rwNoise) * 0.85, 0.0, 0.88);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.014, 0.015, 0.019), rwMarb);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.022, 0.017, 0.014), rwBrk);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.036, 0.025, 0.015), rwMud);
@@ -4380,7 +4414,21 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
           material.clearcoat *= (1.0 - apexPanelSeam * 0.90) * (1.0 - apexWearAmt * 0.72);
           material.clearcoatRoughness = min(1.0, sqrt(material.clearcoatRoughness * material.clearcoatRoughness + cAA * cAA));
           material.clearcoatRoughness = mix(material.clearcoatRoughness, 0.88, max(apexPanelSeam * 0.85, apexWearAmt * 0.70));
+          // Measured in the game with one part of the paint switched off at a time: the cloudy veil is the lacquer's mirror picture of
+          // sky, clouds and pit wall, as bright as the red below it, blurred to a haze and drawn into streaks by every unevenness of the
+          // skin. A lacquered panel is no sheet of glass: at a flat angle it mirrors half of what glass would.
+          float apexFilm = smoothstep(0.05, 0.65, clamp(uWetness, 0.0, 1.0)); // a film of rain is smooth water: it mirrors nearly in full
+          material.clearcoatF90 = mix(${PAINT_F90}, 0.85, apexFilm);
         #endif`,
+      )
+      .replace(
+        "#include <lights_fragment_maps>",
+        `#ifdef USE_CLEARCOAT
+          // The sun keeps its narrow glint. The surroundings are mirrored as a calm, even sheen: sharp, they show every triangle of
+          // the skin as a wavy line. Under a film of water the lacquer mirrors sharply again.
+          material.clearcoatRoughness = max(material.clearcoatRoughness, ${PAINT_CALM} * (1.0 - apexFilm));
+        #endif
+        #include <lights_fragment_maps>`,
       )
       .replace(
         "#include <lights_fragment_end>",
@@ -4424,10 +4472,20 @@ function applyAutomotivePaintShader(mat, liveryUniforms = null, posOffset = null
         #ifdef USE_CLEARCOAT
           clearcoatSpecularDirect = clearcoatSpecularDirect / (1.0 + clearcoatSpecularDirect * 0.20);
           clearcoatSpecularDirect *= (1.0 - apexPanelSeam * 0.88);
-          float ccIblPeak = max(clearcoatSpecularIndirect.r, max(clearcoatSpecularIndirect.g, clearcoatSpecularIndirect.b));
-          clearcoatSpecularIndirect *= mix(0.72, 1.24, smoothstep(0.04, 0.55, ccIblPeak)) * (1.0 - apexPanelSeam * 0.88);
+          clearcoatSpecularIndirect *= mix(${PAINT_MIRROR}, 0.90, apexFilm) * (1.0 - apexPanelSeam * 0.88);
+          // Satin and matte paint show a broad, calm highlight: it never grows much brighter than the panel's own colour, so no
+          // white patch burns out over a sponsor's name.
+          float apexSatin = 1.0 - smoothstep(0.30, 0.90, uHasLivery > 0.5 ? apexLivSpec.b : 1.0);
+          if (apexSatin > 0.01) {
+            const vec3 apexLumS = vec3(0.2126, 0.7152, 0.0722);
+            float apexRoom = dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, apexLumS) + 0.02;
+            float apexGlint = dot(reflectedLight.directSpecular + clearcoatSpecularDirect * material.clearcoat, apexLumS);
+            float apexHold = mix(1.0, 1.0 / (1.0 + apexGlint / apexRoom), apexSatin);
+            reflectedLight.directSpecular *= apexHold;
+            clearcoatSpecularDirect *= apexHold;
+          }
         #endif
-        reflectedLight.indirectDiffuse *= (0.72 * apexUndercutAO * (1.0 - apexPanelSeam * 0.65));
+        reflectedLight.indirectDiffuse *= (0.80 * apexUndercutAO * (1.0 - apexPanelSeam * 0.65));
         reflectedLight.indirectSpecular *= mix(0.68, 1.0, apexUndercutAO) * (1.0 - apexPanelSeam * 0.82);`,
       );
     // The same for the lacquer, which also never mirrors more blue than green: the grade takes a red
@@ -4899,10 +4957,10 @@ function applyRadiatorLouverShader(mat) {
         float radLouver = 1.0 - smoothstep(0.10, 0.22, min(radRowF, 1.0 - radRowF));
         float radRib = 1.0 - smoothstep(0.08, 0.20, min(radColF, 1.0 - radColF));
         float radFinMask = clamp(max(radLouver, radRib * 0.72), 0.0, 1.0) * radAA;
-        // Deep recessed sidepod/airbox cavity AO: dark matte #030406 cells + damped dark metallic fins
-        float radRecessAO = mix(0.28, 0.82, smoothstep(0.45, 0.56, vRadPos.z));
-        vec3 radCavityCol = vec3(0.0020, 0.0025, 0.0036);
-        vec3 radFinCol = vec3(0.014, 0.017, 0.022);
+        // The core stands a quarter of a metre inside the pod: dim, but its rows of fins can be made out behind the mouth.
+        float radRecessAO = mix(0.55, 0.85, smoothstep(0.30, 0.56, vRadPos.z));
+        vec3 radCavityCol = vec3(0.0040, 0.0048, 0.0062);
+        vec3 radFinCol = vec3(0.060, 0.066, 0.076);
         diffuseColor.rgb = mix(radCavityCol, radFinCol, radFinMask) * radRecessAO;`,
       )
       .replace(
@@ -6597,12 +6655,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     uFlopTint: { value: new THREE.Vector3(...activeTeam.flopTint) },
     uFlopStrength: { value: activeTeam.flopStrength },
     uNoseWide: { value: (SHAPES[activeTeam.id]?.nose[0] ?? 1) - 1 }, // car-shape.js: how much wider than the shared nose
+    uGill: { value: gillSlots(activeTeam.id).map((g) => new THREE.Vector3(...g)) },
     uBeadFlow: beadFlow,
     uRaceWear: raceWearUniform,
   };
 
   // Hero clearcoat metallic livery paint (object-space Top + Dual-Strip Side projection)
-  const PAINT_DRY = 0.10, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
+  const PAINT_DRY = 0.07, PAINT_WET = 0.035; // roughness of the lacquer for the sun's glint, dry and under a film of water
   const paintSolid = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyAutomotivePaintShader(new THREE.MeshPhysicalMaterial({
         color: colorHex === SCARLET ? 0xa4060b : colorHex,
@@ -6610,8 +6669,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        // A soft gloss. Sharper than this (0.06 was tried) the flat sides mirror the rows of stands and garages as wavy lines,
-        // because the skin is cut into triangles of some centimetres; duller, the mirrored sky lies on the paint like haze.
+        // Sharp for the lamps and the sun; the surroundings are mirrored more softly (PAINT_CALM).
         clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms)
@@ -6966,18 +7024,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       side: 1, front: true,
       ...frontRoots(1),
     },
-    {
-      side: -1, front: false,
-      uF: [-0.118, 0.150, HUB_R + 0.215], uR: [-0.098, 0.150, HUB_R - 0.185],
-      lF: [-0.118, -0.030, HUB_R + 0.215], lR: [-0.088, 0.022, HUB_R - 0.205],
-      pr: [-0.098, 0.230, HUB_R + 0.080],
-    },
-    {
-      side: 1, front: false,
-      uF: [0.118, 0.150, HUB_R + 0.215], uR: [0.098, 0.150, HUB_R - 0.185],
-      lF: [0.118, -0.030, HUB_R + 0.215], lR: [0.088, 0.022, HUB_R - 0.205],
-      pr: [0.098, 0.230, HUB_R + 0.080],
-    },
+    // The rear links end 2 to 3 cm inside the housing of the gearbox (TAIL in ar01_hero.py). On its skin or beside it their
+    // cut ends stood in the air as points.
+    ...[-1, 1].map((side) => ({
+      side, front: false,
+      uF: [side * 0.066, 0.150, HUB_R + 0.215], uR: [side * 0.070, 0.150, HUB_R - 0.185],
+      lF: [side * 0.040, -0.020, HUB_R + 0.215], lR: [side * 0.050, 0.022, HUB_R - 0.205],
+      pr: [side * 0.060, 0.230, HUB_R + 0.080],
+    })),
   ];
   const lining = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyCockpitLiningShader(new THREE.MeshPhysicalMaterial({
@@ -11689,7 +11743,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
           const gbX = r.side * 0.105, gbY = 0.068, gbZ = HUB_R;
           const hubX = wx - r.side * 0.148, hubY = wy, hubZ = wz;
           writeAeroRod(halfShafts, hi, gbX, gbY, gbZ, hubX, hubY, hubZ);
-          writeAeroRod(toeLinks, hi, r.side * 0.088, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
+          writeAeroRod(toeLinks, hi, r.side * 0.070, 0.085, HUB_R - 0.265, jointX, wy + 0.012, wz - 0.125);
           const dx = hubX - gbX, dy = hubY - gbY, dz = hubZ - gbZ;
           const len = Math.hypot(dx, dy, dz);
           if (cvBoots && len > 1e-4) { // the wide end of each boot lies at its joint
@@ -13140,6 +13194,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     liveryUniforms.uFlopTint.value.set(...next.flopTint);
     liveryUniforms.uFlopStrength.value = next.flopStrength;
     liveryUniforms.uNoseWide.value = (SHAPES[next.id]?.nose[0] ?? 1) - 1;
+    gillSlots(next.id).forEach((g, i) => liveryUniforms.uGill.value[i].set(...g));
     paintSolid.color.setHex(next.primaryHex);
     if (drsFlapPaintSolid !== paintSolid) drsFlapPaintSolid.color.setHex(next.primaryHex);
     tcamMat.color.setHex(next.tcamHex);

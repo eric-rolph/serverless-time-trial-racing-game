@@ -33,8 +33,8 @@ const Z_POD = [0.585, 0.30, 0, -0.30, -0.60, -0.85, -0.95, HUB_R + 0.25, HUB_R +
 const BASE = {
   out: row(Z_POD, [0.702, 0.736, 0.738, 0.702, 0.602, 0.446, 0.366, 0.298, 0.232]), top: row(Z_POD, [0.345, 0.350, 0.331, 0.290, 0.238, 0.198, 0.180, 0.164, 0.138]),
   low: row(Z_POD, [0.112, 0.086, 0.034, -0.040, -0.110, -0.142, -0.130, -0.108, -0.074]), mid: row(Z_POD, [0.236, 0.230, 0.200, 0.156, 0.102, 0.062, 0.053, 0.044, 0.040]),
-  duct: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.082, HUB_R + 0.05], [0.79, 0.68, 0.57, 0.46, 0.395, 0.365, 0.352]),
-  fin: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.112, HUB_R + 0.082, HUB_R + 0.05], [0.800, 0.752, 0.664, 0.566, 0.482, 0.452, 0.420, 0.372]),
+  duct: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.082, HUB_R + 0.05], [0.79, 0.68, 0.57, 0.46, 0.395, 0.350, 0.334]),
+  fin: row([-0.50, -0.64, -0.825, -1.0, HUB_R + 0.15, HUB_R + 0.112, HUB_R + 0.082, HUB_R + 0.05], [0.800, 0.752, 0.664, 0.566, 0.482, 0.452, 0.398, 0.338]),
 };
 const FLOOR_Y = -0.140; // the floor stays where it is
 const NONE = [0, 0, 0, 0, 0];
@@ -63,7 +63,7 @@ export const SHAPES = Object.freeze({
   thornhill: { house: "broad nose, slab sides to the floor that draw in to a tight waist, underbite", nose: [1.55, 0.000, 0.020], wingLe: NONE, wingTe: [0, 0.010, 0.010, 0.010, 0.010], plate: [0.044, 0.044],
     podOut: [0.040, 0.030, 0.015, -0.030, -0.030], podTop: [0.020, 0.020, 0.020, 0, 0], podLow: [-0.040, -0.050, -0.030, 0, 0], tilt: NONE, tuck: [-0.01, -0.02, 0, 0, 0], lip: [0, -0.050],
     cover: [1, 1, 1, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
-  kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.010, 0.020, -0.006, 0], wingTe: [0, 0.060, -0.026, 0.060, -0.010], plate: [0, 0.032],
+  kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.006, 0.012, 0.004, 0], wingTe: [0, 0.018, 0.046, 0.034, -0.006], plate: [0, 0.032],
     podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.020, 0.020, 0.030, 0, -0.020], podLow: [0.080, 0.100, 0.115, 0.115, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
     cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.055, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
   nocturne: { house: "cooling over the driver, pods that fall away at once", nose: [1.25, 0.012, 0], wingLe: NONE, wingTe: [0, 0.060, 0.032, -0.018, -0.025], plate: [-0.040, -0.035],
@@ -190,11 +190,24 @@ export function podPaintLine(id) {
   const f = teamBend(id);
   if (!f || Math.max(...SHAPES[id].podLow) < 0.08) return null;
   const line = [], o = [0, 0, 0];
-  for (let z = 0.56; z > HUB_R + 0.04; z -= 0.03) {
+  for (let z = 0.56; z > HUB_R + 0.04; z -= 0.01) {
     f(read(BASE.out, z) - 0.10, read(BASE.low, z) + TURN_UNDER, z, o);
     line.push([z, o[1]]);
   }
   return line;
+}
+/**
+ * The six cooling slots in the roof of each pod, on the left side: [x of the middle, z of the front edge, half width] for one house.
+ * The paint draws them (car.js, apexGill), so they lie in the skin of every house's pod and are cut as cleanly as the panel gaps.
+ */
+export function gillSlots(id) {
+  const f = teamBend(id), o = [0, 0, 0], out = [];
+  for (let g = 0; g < 6; g++) {
+    const z = -0.345 - 0.062 * g, x = read(BASE.out, z) - 0.215 + 0.010 * g;
+    if (f) f(x, read(BASE.top, z), z, o); else { o[0] = x; o[2] = z; }
+    out.push([o[0], o[2], 0.066 - 0.004 * g]);
+  }
+  return out;
 }
 const zonesMade = new Map();
 /** Where the printed marks of a team go: moved and sized with the body below them, never bent. */
