@@ -1510,7 +1510,7 @@ float apexGranuleMarbles = clamp( apexMarbles * ( apexMarbleClump * 0.62 + apexM
 float apexBraking = clamp( apexLineHere.y + apexEvoBrake * 0.55, 0.0, 1.0 ), apexPower = apexLineHere.z;
 float apexOff = apexLine - apexLineHere.w + ( ( apexMacro.r - 0.5 ) * 0.9 + ( apexMed.b - 0.5 ) * 0.36 ) * ( 1.0 - 0.7 * apexBraking );
 float apexQ = apexOff / max( apexLineHere.x, 0.5 );
-float apexFilm = exp( - apexQ * apexQ * 1.25 );
+float apexFilm = 1.0 - smoothstep( 0.30, 1.30, abs( apexQ ) + 0.5 * ( apexDrift.a - 0.5 ) );
 // A track thinner than a pixel is no track: fade by what a pixel covers across the road, so that a long lens keeps them
 float apexAcross = fwidth( apexRoadLat );
 float apexTracksShow = 1.0 - smoothstep( 0.12, 0.55, apexAcross );
@@ -1527,7 +1527,7 @@ float apexLockupTwin = 1.0 - smoothstep( 0.05, 0.16, abs( abs( apexOff + 0.9 * (
 float apexLockupStreak = apexLockupZone * apexLockupTwin * smoothstep( 0.42, 0.72, apexDrift.a * 0.5 + fibers.a * 0.5 ) * apexTracksShow;
 float brakeStreaks = clamp( apexBands * ( 0.35 + 0.65 * apexStreakTex ) + apexStreaks * 0.6, 0.0, 1.0 );
 float striation = ( thread - 0.5 ) * apexFilm * ( 1.0 - smoothstep( 0.02, 0.10, apexAcross ) );
-float apexWear = apexFilm * ( 0.29 + 0.11 * apexBraking + 0.10 * apexPower + 0.10 * apexEvoRubber )
+float apexWear = apexFilm * ( 0.36 + 0.08 * apexBraking + 0.10 * apexPower + 0.10 * apexEvoRubber )
   + apexFilm * apexStreaks * ( 0.21 + 0.15 * apexBraking + 0.24 * apexPower )
   + apexBands * sqrt( apexFilm ) * ( 0.09 + 0.20 * apexBraking + 0.06 * apexPower ) * ( 0.45 + 0.75 * apexStreakTex )
   + apexLockupStreak * 0.20 + striation * 0.16;
@@ -1625,10 +1625,10 @@ diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.30, 0.35, 0.42 ), apexWakeFoam
 const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
 // The binder between the stones is rougher than their worn tops
 float apexDryRough = clamp( 0.862 - ( sampledDiffuseColor.g - 0.098 ) * 0.9 - ( stoneTone - 1.0 ) * 0.05 + ( apexMed.g - 0.5 ) * 0.08 - apexMicroGrain * 0.20, 0.68, 0.96 );
-// Laid rubber fills the pores of the stone: a dark satin (0.56-0.68, never a glaze). Every piece of asphalt has its own sheen
+// Laid rubber fills the pores of the stone: a dark satin (0.62-0.76, never a glaze). Every piece of asphalt has its own sheen
 float apexGrooveFactor = clamp( apexFilm * ( 0.62 + 0.30 * apexBraking ) + brakeStreaks * apexBraking * 0.30 + apexLockupStreak * 0.2 + apexEvoRubber * apexFilm * 0.3 + apexEvoBrake * 0.24, 0.0, 1.0 );
 apexDryRough += ( 0.5 - apexLaid.a ) * 0.22;
-apexDryRough = mix( apexDryRough, mix( 0.68, 0.58, clamp( apexBraking * 0.72 + apexStreakTex * 0.28, 0.0, 1.0 ) ), apexGrooveFactor );
+apexDryRough = mix( apexDryRough, mix( 0.76, 0.62, clamp( apexBraking * 0.72 + apexStreakTex * 0.28, 0.0, 1.0 ) ), apexGrooveFactor );
 apexDryRough = max( 0.54, apexDryRough - seam * 0.05 - apexTarJoint * 0.08 );
 apexDryRough = mix( apexDryRough, 0.96, clamp( apexMarbles * 0.64 + apexMarbleDark * 0.42 + apexEvoMarble * 0.38 + apexSandDust * 0.55, 0.0, 1.0 ) );
 // Dry bare-stone mineral micro-facet roughness contrast (suppressed when wet or rubbered)
@@ -1807,12 +1807,13 @@ if ( apexEffWet < 0.45 && apexGrooveFactor > 0.08 && spSunVis > 0.01 ) {
   reflectedLight.directSpecular += directionalLights[ 0 ].color * vec3( 1.04, 0.98, 0.90 ) * ( grSheen * 0.24 * spSunVis );
 }
 #endif
-// Seen flat along the ground a dry road shines a little too: the stones worn flat by the cars most, new asphalt least.
+// Seen flat along the ground a dry road shines a little too: old stone most, new asphalt and laid rubber least.
 // From a long lens this is what shows the lanes of the paver
 if ( apexEffWet < 0.95 ) {
   float dryNdv = clamp( dot( nonPerturbedNormal, normalize( vViewPosition ) ), 0.0, 1.0 );
-  float drySheen = pow( 1.0 - dryNdv, 9.0 ) * ( apexLaid.a * ( 0.55 + 0.9 * apexRolled.b ) + 0.30 * apexGrooveFactor );
-  reflectedLight.indirectSpecular += uWetSky * ( 0.12 * drySheen * ( 1.0 - apexEffWet ) * ( 1.0 - apexMarbles * 0.6 ) );
+  float drySheen = pow( 1.0 - dryNdv, 9.0 ) * ( apexLaid.a * ( 0.55 + 0.9 * apexRolled.b ) + 0.06 * apexGrooveFactor ) * ( 1.0 - 0.6 * apexFilm );
+  reflectedLight.indirectSpecular *= 1.0 - 0.40 * apexFilm * ( 1.0 - apexEffWet ); // rubber swallows the light
+  reflectedLight.indirectSpecular += uWetSky * ( 0.09 * drySheen * ( 1.0 - apexEffWet ) * ( 1.0 - apexMarbles * 0.6 ) );
 }
 if ( apexEffWet > 0.01 ) {
   float wetIblScale = mix( 1.0, mix( 0.58, 0.82, apexPuddle ), apexEffWet );
@@ -3465,8 +3466,8 @@ varying float vMarkFraction;`,
         transparent: true,
         depthWrite: false,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -2,
+        polygonOffsetFactor: -2, // over the stones of a gravel bed that begins under its rim
+        polygonOffsetUnits: -4,
         side: THREE.DoubleSide,
         forceSinglePass: true,
       });

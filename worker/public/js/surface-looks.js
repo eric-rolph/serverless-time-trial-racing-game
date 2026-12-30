@@ -9,7 +9,7 @@
 const LOOKS = {
   "asphalt-old": { colour: [0.100, 0.098, 0.095], grain: 1.0, sheen: 0.50, wear: 0.90 },
   "asphalt-new": { colour: [0.069, 0.069, 0.070], grain: 0.70, sheen: 0.24, wear: 0.72 },
-  "asphalt-coarse": { colour: [0.117, 0.113, 0.107], grain: 1.45, sheen: 0.62, wear: 0.95 },
+  "asphalt-coarse": { colour: [0.108, 0.105, 0.100], grain: 1.45, sheen: 0.62, wear: 0.95 },
   concrete: { colour: [0.300, 0.290, 0.268], grain: 0.35, sheen: 0.34, wear: 1.0 },
   patch: { colour: [0.080, 0.080, 0.081], grain: 0.80, sheen: 0.32, wear: 0.80 },
   "run-off": { colour: [0.112, 0.112, 0.110], grain: 0.85, sheen: 0.42, wear: 0.60 },
