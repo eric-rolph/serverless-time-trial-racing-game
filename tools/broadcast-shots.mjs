@@ -2,7 +2,8 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack] [--track track.bin] [--size 1600x900]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|side] [--track track.bin] [--size 1600x900]
+// --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -18,7 +19,7 @@ const only = option("--only"), track = option("--track");
 const [width, height] = (option("--size") ?? "1600x900").split("x").map(Number);
 await mkdir(out, { recursive: true });
 
-const here = fileURLToPath(new URL(".", import.meta.url));
+const here = option("--game") ? join(resolve(option("--game")), "tools") : fileURLToPath(new URL(".", import.meta.url));
 const server = spawn(process.execPath, [join(here, "practice.mjs"), "--port", "0", ...(track ? ["--track", resolve(track)] : [])],
   { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
 const url = await new Promise((done, fail) => {
@@ -140,7 +141,59 @@ async function pack(surface) {
   await page.close();
 }
 
+// The edge of the circuit from a standing car: what a driver reads, a long lens along the fence, and close looks
+// at fence, tyre wall and the back of a board. Not part of a full run: the other shots keep their numbers.
+async function side() {
+  const page = await open("dry");
+  await page.evaluate(() => __sttr.setLighting("overcast"));
+  const views = await page.evaluate(() => {
+    const game = __sttr, { center, tangent } = game.track, n = center.length, views = [];
+    const at = (f, across, up) => { const i = Math.floor(f * n) % n, p = center[i], t = tangent[i]; return [p[0] - t[2] * across, p[1] + up, p[2] + t[0] * across]; };
+    const near = (x, z) => { let best = 0, d = Infinity; center.forEach((c, i) => { const e = Math.hypot(c[0] - x, c[2] - z); if (e < d) { d = e; best = i; } }); return best / n; };
+    for (const f of [.04, .14, .24, .34, .46, .58, .68, .78, .9]) views.push([`side-drive-${Math.round(f * 100)}`, at(f, 0, 1.0), at(f + 55 / (n * 2), 0, 1.0), 55]);
+    for (const f of [.1, .4, .62, .86]) views.push([`side-lens-${Math.round(f * 100)}`, at(f, 8.5, 2.4), at(f + 130 / (n * 2), 0, .5), 10]);
+    for (const [f, s] of [[.2, 1], [.5, -1], [.74, 1]]) views.push([`side-fence-${Math.round(f * 100)}`, at(f, 0, 1.5), at(f + 9 / (n * 2), s * 14, 1.8), 42]);
+    const scene = game.postFx.scene, named = name => { const list = []; scene.traverse(o => { if (o.name === name) list.push(o); }); return list; };
+    named("Tire wall far").slice(0, 3).forEach((m, k) => {
+      const c = m.boundingSphere?.center ?? m.geometry.boundingSphere.center, f = near(c.x, c.z), eye = at(f - 12 / (n * 2), 0, 1.3);
+      views.push([`side-tyres-${k + 1}`, eye, [c.x, eye[1] - .4, c.z], 40]);
+    });
+    const signs = named("Circuit signs")[0]?.geometry.attributes.position;
+    if (signs) for (const b of [0, Math.floor(signs.count / 36) * 18]) {
+      const c = [0, 1, 2].map(k => (signs.array[b * 3 + k] + signs.array[(b + 4) * 3 + k]) / 2), f = near(c[0], c[2]), road = at(f, 0, 0);
+      const out = [c[0] - road[0], 0, c[2] - road[2]], l = Math.hypot(out[0], out[2]) || 1;
+      views.push([`side-board-back-${b ? 2 : 1}`, [c[0] + out[0] / l * 5, c[1] + .4, c[2] + out[2] / l * 5 + 2.5], c, 45]);
+    }
+    // A row of advertising boards from behind, where the spectators stand
+    const boards = named("Fence cloth")[0]?.geometry.attributes.position;
+    if (boards) {
+      const b = Math.floor(boards.count / 4) * 2, c = [0, 1, 2].map(k => boards.array[b * 3 + k]), f = near(c[0], c[2]), road = at(f, 0, 0);
+      const out = [c[0] - road[0], 0, c[2] - road[2]], l = Math.hypot(out[0], out[2]) || 1, t = tangent[Math.floor(f * n) % n];
+      views.push(["side-run-back", [c[0] + out[0] / l * 5 + t[0] * 5, c[1] + 1.3, c[2] + out[2] / l * 5 + t[2] * 5], [c[0], c[1] + .3, c[2]], 45]);
+    }
+    return views;
+  });
+  const wanted = option("--shots"); // part of a name, to repeat a few of them
+  for (const [name, eye, look, lens] of views) {
+    if (wanted && !name.includes(wanted)) continue;
+    await page.evaluate(async ([eye, look, lens]) => {
+      const game = __sttr, { postFx } = game, { camera } = postFx;
+      delete postFx.render;
+      const draw = postFx.render.bind(postFx);
+      postFx.render = options => {
+        camera.position.set(...eye); camera.up.set(0, 1, 0); camera.lookAt(...look);
+        camera.fov = lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+        draw({ ...options, speed: 0, aperture: 0 }); // before the start the game blurs the picture
+      };
+      for (let k = 0; k < 24; k++) { game.renderOnce(33.3); if (k % 8 === 0) await new Promise(requestAnimationFrame); }
+    }, [eye, look, lens]);
+    await save(page, name);
+  }
+  await page.close();
+}
+
 try {
+  if (only === "side") await side();
   if (!only || only === "dry") await lap("dry");
   if (!only || only === "wet") await lap("wet");
   if (!only || only === "drypack") await pack("dry");
