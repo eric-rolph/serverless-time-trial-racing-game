@@ -12016,11 +12016,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               // By night the lamps stand behind the driver, who shades the wheel: no bare glint of them on its face
               "#include <lights_fragment_end>",
               `#include <lights_fragment_end>
-              reflectedLight.directSpecular *= 1.0 - 0.95 * uCockpitNightFill;
-              reflectedLight.indirectSpecular *= 1.0 - 0.9 * uCockpitNightFill;
+              // (the cars carry no headlights, so the lamps of the circuit say when it is night)
+              float whNight = clamp(max(uCockpitNightFill, uNightLampStrength), 0.0, 1.0);
+              reflectedLight.directSpecular *= 1.0 - 0.6 * whNight;
+              reflectedLight.indirectSpecular *= 1.0 - 0.6 * whNight;
               #ifdef USE_CLEARCOAT
-                clearcoatSpecularDirect *= 1.0 - 0.95 * uCockpitNightFill;
-                clearcoatSpecularIndirect *= 1.0 - 0.5 * uCockpitNightFill;
+                clearcoatSpecularDirect *= 1.0 - 0.95 * whNight;
+                clearcoatSpecularIndirect *= 1.0 - 0.92 * whNight;
               #endif`,
             );
           applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 });

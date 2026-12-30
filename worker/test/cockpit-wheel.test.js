@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Box3, Color, Group, Matrix4, MeshBasicMaterial, MeshStandardMaterial, Vector3 } from "../public/vendor/three.module.js";
+import { Box3, Color, Group, Matrix4, MeshBasicMaterial, MeshStandardMaterial, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { buildCockpitWheel, WHEEL_GRIP } from "../public/js/cockpit-wheel.js";
 
 const build = (level = "high") => {
@@ -61,6 +61,22 @@ describe("the measured steering wheel", () => {
     expect(named(rim, "wheel buttons").geometry.getAttribute("aGlow").count).toBe(12);
     wheel.setDetail("high");
     expect(wheel.triangles()).toBe(high);
+  });
+
+  it("shows every shift light to the driver at each level of detail", () => {
+    const { rim, wheel } = build("medium"), lights = named(rim, "shift lights"), housings = named(rim, "wheel housings");
+    const matrix = new Matrix4(), place = new Vector3(), ray = new Raycaster();
+    for (const level of ["medium", "low", "high", "medium"]) {
+      wheel.setDetail(level);
+      rim.updateMatrixWorld(true);
+      lights.computeBoundingSphere();
+      for (let k = 0; k < 15; k++) {
+        lights.getMatrixAt(k, matrix);
+        place.setFromMatrixPosition(matrix).add(new Vector3(.0004, .0003, -.2));
+        ray.set(rim.localToWorld(place), new Vector3(0, 0, 1).transformDirection(rim.matrixWorld));
+        expect(ray.intersectObjects([lights, housings], false)[0]?.object.name, level + " " + k).toBe(lights.name);
+      }
+    }
   });
 
   it("presses and lights the caps of functions in use and pulls the paddle that shifts", () => {
