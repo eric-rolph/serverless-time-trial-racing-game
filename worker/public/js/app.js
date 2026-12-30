@@ -12,6 +12,7 @@ import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, b
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, TICK_RATE, LapWatch } from "./sim.js";
 import { CAR } from "./car-data.js";
+import { shownRpm } from "./rev-display.js";
 import { FinishFilm } from "./finish-film.js";
 import { PORTRAIT_KEY, reception } from "./finish-route.js";
 import { DriverScene } from "./driver-scene.js";
@@ -10008,7 +10009,7 @@ function refreshPedals(rpmNow, lastBrake, lastThrottle, speed, wetTrack, source 
   const rpmInt = rpmNow == null ? -1 : Math.round(rpmNow);
   if (rpmInt !== _lastRpmInt) {
     _lastRpmInt = rpmInt;
-    setText(revsEl, rpmInt < 0 ? "" : rpmInt + " RPM");
+    setText(revsEl, rpmInt < 0 ? "" : shownRpm(rpmInt) + " RPM");
   }
   if (lastBrake !== _lastBrakeHud) {
     _lastBrakeHud = lastBrake;
@@ -13894,7 +13895,7 @@ async function rehearseDashboard() {
         shiftModeEl.textContent = "AUTO";
       }
       if (speedEl) speedEl.textContent = "128";
-      if (revsEl) revsEl.textContent = "4800 RPM";
+      if (revsEl) revsEl.textContent = shownRpm(4800) + " RPM";
       if (gasEl) gasEl.style.transform = "scaleX(1)";
       if (brakingEl) brakingEl.style.transform = "scaleX(1)";
       if (tireTempsEl) tireTempsEl.style.display = "block";
