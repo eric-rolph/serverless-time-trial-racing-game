@@ -35,6 +35,24 @@ export const heldRim = (steer) => {
 /** The same, or one to one with the real wheel on the desk. */
 export const rimDeg = (steer, device, wheelLockDeg) => (device === "wheel" ? steer * wheelLockDeg : heldRim(steer));
 
+const QUICK = 11, FASTEST = 12.5; // 1/s: settles in about 0.2 s; rad/s: 720 deg/s, as fast as hands turn a wheel
+/**
+ * The drawn wheel of a recorded lap. A lap driven from keys or by the house driver steers in steps, which hands on a
+ * wheel cannot do: the drawn wheel follows without overshoot and no faster than hands turn. state = [angle, speed, time];
+ * a jump in time (a seek) puts it on the recording at once. Returns the angle in the unit of `target`.
+ */
+export function steadyRim(state, target, time) {
+  let dt = time - state[2];
+  state[2] = time;
+  if (!(dt >= 0) || dt > 0.25) { state[0] = target; state[1] = 0; return target; }
+  for (; dt > 1e-6; dt -= 0.02) {
+    const step = Math.min(dt, 0.02);
+    state[1] = Math.max(-FASTEST, Math.min(FASTEST, state[1] + (QUICK * QUICK * (target - state[0]) - 2 * QUICK * state[1]) * step));
+    state[0] += state[1] * step;
+  }
+  return state[0];
+}
+
 const curve = (deg, most, soft) => Math.sign(deg) * most * (1 - Math.exp(-Math.abs(deg) / soft)) * (Math.PI / 180);
 /** Tilt of the head into the corner, rad, for a wheel turned by deg (sign kept: + = left). */
 export const headLean = (deg) => curve(deg, 7.4, 21);

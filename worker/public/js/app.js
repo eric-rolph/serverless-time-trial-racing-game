@@ -23,7 +23,7 @@ import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, whee
 import { DriverFeedback } from "./pedal-guard.js";
 import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { gearLabel, rimDeg, signedSpeed } from "./onboard-motion.js";
+import { gearLabel, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -10092,6 +10092,7 @@ function reviewGauges(m, name) {
   }
 }
 
+const _replayRim = [0, 0, -1];
 function drawRaceReplayFrame(now, dtMs) {
   const rv = raceReplayViewer;
   if (!rv) return;
@@ -10178,6 +10179,8 @@ function drawRaceReplayFrame(now, dtMs) {
     }
     t.wetness = lighting.wetness;
     t.darkness = lighting.darkness;
+    // The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
+    if (Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, rv.timeSec);
     car.userData.updateTelemetry?.(t);
   }
   if (playerGone) updateShadow.setVisible(false);
