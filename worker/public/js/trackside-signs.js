@@ -215,7 +215,8 @@ export function fenceCountdowns(track, layout, posts, lamps) {
 
 /** All faces in one mesh and one picture; eighteen numbers a board, which the breakage counts on. */
 export function circuitSigns(placements, countdowns = []) {
-  const labels = [...new Set(placements.map((p) => p.label))], cols = Math.ceil(Math.sqrt(labels.length / 2)), rows = Math.ceil(labels.length / cols);
+  // One tile more than there are labels: the primed back of the boards that stand on the fence
+  const labels = [...new Set(placements.map((p) => p.label))], tiles = labels.length + 1, cols = Math.ceil(Math.sqrt(tiles / 2)), rows = Math.ceil(tiles / cols);
   const canvas = document.createElement("canvas");
   canvas.width = cols * TILE_W;
   canvas.height = rows * TILE_H;
@@ -229,6 +230,13 @@ export function circuitSigns(placements, countdowns = []) {
     paint(g, placements.find((p) => p.label === label), i + 1);
     g.restore();
   });
+  {
+    const x = (labels.length % cols) * TILE_W, y = Math.floor(labels.length / cols) * TILE_H;
+    g.fillStyle = "#4f5456"; g.fillRect(x, y, TILE_W, TILE_H);
+    g.fillStyle = "#9da1a2"; // folded edge, the two rails it is clamped to, the maker's plate
+    for (const [a, b, w, h] of [[0, 0, TILE_W, 5], [0, TILE_H - 5, TILE_W, 5], [0, 0, 5, TILE_H], [TILE_W - 5, 0, 5, TILE_H], [5, 44, TILE_W - 10, 9], [5, 136, TILE_W - 10, 9]]) g.fillRect(x + a, y + b, w, h);
+    g.fillStyle = "#dedcd2"; g.fillRect(x + TILE_W - 70, y + TILE_H - 30, 46, 14);
+  }
   const pos = [], nor = [], uv = [], v = new THREE.Vector3();
   for (const { xf, label, normal } of placements) {
     const i = labels.indexOf(label);
@@ -245,20 +253,20 @@ export function circuitSigns(placements, countdowns = []) {
   for (const { turn, meters, foot, normal, mount } of countdowns) {
     const start = pos.length, bottom = mount.midLocalY + mount.height / 2 - 0.08;
     const face = (label, lo, hi, back = false) => {
-      const i = labels.indexOf(label), named = placements.find((p) => p.label === label)?.name;
+      const i = back ? labels.length : labels.indexOf(label), named = placements.find((p) => p.label === label)?.name;
       for (const [x, y] of [[0, 1], [0, 0], [1, 1], [0, 0], [1, 0], [1, 1]]) {
         const dx = (x - 0.5) * (back ? -3.2 : 3.2), dz = back ? 0 : 0.06, sign = back ? -1 : 1;
         pos.push(foot.x + normal.z * dx + normal.x * dz, foot.y + bottom + lo + (hi - lo) * y, foot.z - normal.x * dx + normal.z * dz);
         nor.push(sign * normal.x, 0, sign * normal.z);
-        // Crop the name strip from the short header. The back is unlettered.
-        const u = back ? 0.045 : named ? 0.17 + 0.66 * x : 0.014 + 0.972 * x;
-        const w = back ? 0.12 : named ? 0.027 + 0.61 * (1 - y) : 0.027 + 0.946 * (1 - y);
+        // Crop the name strip from the short header. The back has its own tile.
+        const u = named && !back ? 0.17 + 0.66 * x : 0.014 + 0.972 * x;
+        const w = named && !back ? 0.027 + 0.61 * (1 - y) : 0.027 + 0.946 * (1 - y);
         uv.push(((i % cols) + u) / cols, 1 - (Math.floor(i / cols) + w) / rows);
       }
     };
     face(String(meters), 0, 1.72);
     face("T" + turn, 1.72, 2.82);
-    face(String(meters), 0, 2.82, true);
+    face(null, 0, 2.82, true);
     const end = pos.length;
     // Fence impacts and reset move the plates about the very same ground pivot.
     mount.leanSign = (q, bx = 0, bz = 0) => {
