@@ -12140,8 +12140,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.rimAngle = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
     // A lap that is watched, not driven: its tape steers in steps (see steadyRim)
     if (viewer) {
-      const tape = viewer.recording.tape;
-      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, (tape.time + (tape.alpha || 0)) * DT_MS * 0.001);
+      // (its time already counts parts of a tick)
+      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
     }
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
