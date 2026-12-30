@@ -1,0 +1,590 @@
+/**
+ * cockpit-interior.js: the inside of the player's car: the tub's inner skin with the leg tunnel, the padding and
+ * the runs on its walls, the pedals, and the driver's legs and boots.
+ *
+ * Sizes were taken from photographs of real cockpits (looked at, never copied), with known sizes as the scale:
+ * the steering wheel (280 mm wide), a racing boot (about 100 mm across the ball) and belt webbing (75 mm at the
+ * shoulder, 50 mm at the lap). Numbers marked "est." could not be measured in a photograph.
+ * All of it lies in the car's own frame: x to the driver's left, y up, z forwards, metres.
+ */
+import * as THREE from "../vendor/three.module.js";
+import { thighSag } from "./driver-rig.js";
+
+const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
+const smooth = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };
+const lerp = (a, b, t) => a + (b - a) * t;
+const bell = (t, mid, width) => Math.exp(-(((t - mid) / width) ** 2));
+
+// --- The tub ---------------------------------------------------------------------------------------------------
+const Z_BACK = -0.38;       // bulkhead behind the seat
+const Z_DASH = 0.648;       // bulkhead under the cowl, where the legs go into the tunnel
+const Z_PEDALS = 1.040;     // closed end of the tunnel, 1.11 m in front of the eye (est.: a real one is 1.1 to 1.3 m)
+const FILLET = 0.040;       // wall into floor
+/** Half width of the tub inside: widest at the hips, drawn in towards the dash and behind the shoulders. */
+export function wallInnerX(z) {
+  if (z > 0.32) return 0.246 - (z - 0.32) * 0.155;
+  if (z < -0.18) return Math.max(0.194, 0.246 - (-0.18 - z) * 0.26);
+  return 0.246;
+}
+/** Top edge of the inner skin, under the rolled sill. */
+const rimY = (z) => (z < 0 ? 0.418 + (-z / 0.38) * 0.056 : 0.418 - Math.max(0, z - 0.42) * 0.17);
+/** Leg tunnel: half width, floor and roof. It draws in towards the pedals as the nose does. */
+export const TUNNEL = {
+  half: (z) => lerp(0.196, 0.166, clamp01((z - Z_DASH) / (Z_PEDALS - Z_DASH))),
+  floor: (z) => lerp(0.049, 0.056, clamp01((z - Z_DASH) / (Z_PEDALS - Z_DASH))),
+  roof: (z) => lerp(0.338, 0.318, clamp01((z - Z_DASH) / (Z_PEDALS - Z_DASH))),
+};
+
+/** Is this place (car frame) in the room that the inner skin encloses? `floorY(z)` is the floor of the open part. */
+function inTub(x, y, z, floorY) {
+  const m = 0.006;
+  if (z < Z_BACK + m || z > Z_PEDALS - m) return false;
+  if (z > Z_DASH) return Math.abs(x) < TUNNEL.half(z) - m && y > TUNNEL.floor(z) + m && y < TUNNEL.roof(z) - m;
+  return Math.abs(x) < wallInnerX(z) - m && y > floorY(z) + m && y < rimY(z) - 0.03;
+}
+/**
+ * Take out of a body shell every triangle that reaches into the tub: the shell was drawn with a lid over the legs
+ * and a wall behind the dash, and what is left of them after a cut by centre points hangs in the cockpit as flat spikes.
+ */
+export function clearTub(geo, footwellDrop) {
+  const p = geo.attributes.position, src = geo.index?.array, n = src ? src.length : p.count, kept = [];
+  const floorY = (z) => 0.204 - footwellDrop(z);
+  const q = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let t = 0; t < n; t += 3) {
+    const i = [src ? src[t] : t, src ? src[t + 1] : t + 1, src ? src[t + 2] : t + 2];
+    for (let k = 0; k < 3; k++) { q[k * 3] = p.getX(i[k]); q[k * 3 + 1] = p.getY(i[k]); q[k * 3 + 2] = p.getZ(i[k]); }
+    // Corners, middles of the sides and points on the way to the centre
+    let inside = false;
+    for (let a = 0; a <= 4 && !inside; a++) for (let b = 0; a + b <= 4 && !inside; b++) {
+      const wa = a / 4, wb = b / 4, wc = 1 - wa - wb;
+      inside = inTub(q[0] * wa + q[3] * wb + q[6] * wc, q[1] * wa + q[4] * wb + q[7] * wc, q[2] * wa + q[5] * wb + q[8] * wc, floorY);
+    }
+    if (!inside) kept.push(i[0], i[1], i[2]);
+  }
+  if (kept.length < n) geo.setIndex(kept);
+  return geo;
+}
+
+// --- The driver's legs -------------------------------------------------------------------------------------------
+// Sections across the leg (left leg; the right mirrors x): centre, half width, half heights above and below, and how
+// square the section is. Up to the knee the upper side is the one the arms are kept clear of in driver-rig.js.
+// Thigh 0.41 m from hip to knee, shin 0.38 m from knee to ankle: a driver of 1.76 m (est.).
+const LEG = [
+  { z: -0.010, cx: 0.082, cy: 0.214, rx: 0.074, rt: 0.022, rb: 0.012, n: 2.3 },
+  { z: 0.080, cx: 0.079, cy: 0.212, rx: 0.072, rt: 0.020, rb: 0.011, n: 2.3 },
+  { z: 0.210, cx: 0.077, cy: 0.204, rx: 0.069, rt: 0.028, rb: 0.024, n: 2.1 },
+  { z: 0.310, cx: 0.075, cy: 0.192, rx: 0.064, rt: 0.0405, rb: 0.044, n: 2.0 },
+  { z: 0.360, cx: 0.074, cy: 0.184, rx: 0.060, rt: 0.049, rb: 0.050, n: 2.0 },
+  { z: 0.410, cx: 0.073, cy: 0.178, rx: 0.056, rt: 0.056, rb: 0.052, n: 2.0 },   // knee
+  { z: 0.470, cx: 0.073, cy: 0.172, rx: 0.052, rt: 0.047, rb: 0.054, n: 2.0 },
+  { z: 0.550, cx: 0.073, cy: 0.164, rx: 0.049, rt: 0.042, rb: 0.058, n: 2.0 },   // calf
+  { z: 0.640, cx: 0.072, cy: 0.156, rx: 0.044, rt: 0.040, rb: 0.050, n: 2.0 },
+  { z: 0.710, cx: 0.071, cy: 0.154, rx: 0.041, rt: 0.040, rb: 0.042, n: 2.0 },
+  { z: 0.748, cx: 0.070, cy: 0.152, rx: 0.045, rt: 0.045, rb: 0.045, n: 2.0 },   // cuff over the boot
+];
+/** Ankle joints: the boots turn about them. */
+export const ANKLE = { x: 0.070, y: 0.152, z: 0.780 };
+// How far a foot leans forward from upright (rad): throttle foot off and on the pedal, brake foot resting and pressing.
+export const FOOT = { throttleRest: 0.72, throttleTravel: 0.21, brakeRest: 0.78, brakeTravel: 0.06 };
+// Boot as it stands on its heel with the sole to the front: 270 mm long, ankle 75 mm behind the sole and 55 mm above the heel.
+const BOOT = { heel: -0.055, toe: 0.215, sole: 0.075, ball: 0.140 };
+// A pedal turns about a pin 100 mm in front of the ankle, so that its plate stays flat on the sole (est.).
+const PIN = 0.100;
+// Pedal plates [width, height] and the foot rest by the left wall. Measured against a boot in a photograph of a footwell.
+const PLATE = { brake: [0.092, 0.106], throttle: [0.052, 0.122], rest: [0.060, 0.108] };
+
+// What differs from team to team: colour of the knee padding and the boots' band, and on which wall the two guarded buttons sit.
+const FOAMS = [0x6f6a5f, 0x2b2d31, 0x39424e, 0x54514c, 0x1d1e21, 0x4a4035];
+function teamLook(team) {
+  let h = 2166136261;
+  for (const c of String(team?.id ?? "")) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  return { foam: FOAMS[h % FOAMS.length], side: (h >> 5) & 1 ? 1 : -1, band: team?.accentHex ?? 0xd8d8d8, piping: team?.suitPipingHex ?? 0xd9d6cf };
+}
+
+// --- Small geometry kit: every part carries its colour and how much of the sky reaches it -------------------------
+const _c = new THREE.Color();
+/** Paint a whole piece: colour, and occlusion (1 open, 0 buried) either as a number or as a function of the place. */
+function paint(geo, hex, occlusion = 1) {
+  const p = geo.attributes.position, col = new Float32Array(p.count * 4);
+  _c.setHex(hex);
+  for (let i = 0; i < p.count; i++) {
+    col[i * 4] = _c.r; col[i * 4 + 1] = _c.g; col[i * 4 + 2] = _c.b;
+    col[i * 4 + 3] = typeof occlusion === "function" ? occlusion(p.getX(i), p.getY(i), p.getZ(i)) : occlusion;
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 4));
+  return geo;
+}
+function merge(geos) {
+  let count = 0, indices = 0;
+  for (const g of geos) { count += g.attributes.position.count; indices += g.index ? g.index.count : g.attributes.position.count; }
+  const pos = new Float32Array(count * 3), nor = new Float32Array(count * 3), uv = new Float32Array(count * 2), col = new Float32Array(count * 4);
+  const idx = count > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
+  let v = 0, k = 0;
+  for (const g of geos) {
+    const a = g.attributes, n = a.position.count;
+    if (!a.normal) g.computeVertexNormals();
+    pos.set(a.position.array, v * 3); nor.set(g.attributes.normal.array, v * 3);
+    if (a.uv) uv.set(a.uv.array, v * 2);
+    if (a.color) col.set(a.color.array, v * 4); else col.fill(1, v * 4, (v + n) * 4);
+    if (g.index) for (let i = 0; i < g.index.count; i++) idx[k++] = g.index.array[i] + v;
+    else for (let i = 0; i < n; i++) idx[k++] = v + i;
+    v += n;
+    g.dispose();
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  out.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  out.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  out.setAttribute("color", new THREE.BufferAttribute(col, 4));
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
+/** A sheet of nu x nv squares: at(u, v, out) writes [x, y, z, r, g, b, occlusion, uvU, uvV]. `closed` joins the last column to the first. */
+function sheet(nu, nv, at, { flip = false, closed = false } = {}) {
+  const cols = nu + 1, rows = nv + 1, pos = new Float32Array(cols * rows * 3), col = new Float32Array(cols * rows * 4), uv = new Float32Array(cols * rows * 2);
+  const out = [0, 0, 0, 1, 1, 1, 1, 0, 0], idx = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const k = j * cols + i;
+    at(i / nu, j / nv, out);
+    pos.set([out[0], out[1], out[2]], k * 3); col.set([out[3], out[4], out[5], out[6]], k * 4); uv.set([out[7], out[8]], k * 2);
+  }
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
+    const a = j * cols + i, b = a + 1, c = a + cols, d = c + 1;
+    if (flip) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 4));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  if (closed) {
+    // One smooth skin across the join
+    const n = geo.attributes.normal;
+    for (let j = 0; j < rows; j++) {
+      const a = j * cols, b = a + nu;
+      const x = n.getX(a) + n.getX(b), y = n.getY(a) + n.getY(b), z = n.getZ(a) + n.getZ(b), l = Math.hypot(x, y, z) || 1;
+      n.setXYZ(a, x / l, y / l, z / l); n.setXYZ(b, x / l, y / l, z / l);
+    }
+  }
+  return geo;
+}
+/** A round bar along points, painted. */
+function bar(points, radius, hex, occlusion = 1, sides = 8, steps = 0) {
+  const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)), false, "centripetal");
+  return paint(new THREE.TubeGeometry(curve, steps || points.length * 5, radius, sides, false), hex, occlusion);
+}
+const box = (w, h, d, hex, occlusion = 1) => paint(new THREE.BoxGeometry(w, h, d), hex, occlusion);
+const drum = (r, len, hex, occlusion = 1, sides = 14, r2 = r) => paint(new THREE.CylinderGeometry(r2, r, len, sides), hex, occlusion);
+/** Value of a table of sections at z, eased between its rows. */
+function across(table, z, key) {
+  let i = 0;
+  while (i < table.length - 2 && z > table[i + 1].z) i++;
+  const a = table[i], b = table[i + 1], t = clamp01((z - a.z) / (b.z - a.z));
+  const p = table[Math.max(0, i - 1)], q = table[Math.min(table.length - 1, i + 2)];
+  // Hermite with slopes from the neighbours, so that the leg has no kinks at the rows
+  const ma = (b[key] - p[key]) / (b.z - p.z) * (b.z - a.z), mb = (q[key] - a[key]) / (q.z - a.z) * (b.z - a.z);
+  const t2 = t * t, t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * a[key] + (t3 - 2 * t2 + t) * ma + (-2 * t3 + 3 * t2) * b[key] + (t3 - t2) * mb;
+}
+
+// --- Parts -------------------------------------------------------------------------------------------------------
+/** How much of the sky reaches a place inside the tub: less towards the floor, little in the tunnel. */
+function skyAt(y, z, floor) {
+  const depth = smooth((y - floor) / Math.max(0.05, rimY(Math.min(z, Z_DASH)) - floor));
+  const tunnel = 1 - 0.62 * smooth((z - 0.50) / 0.40);
+  return (0.42 + 0.58 * depth) * tunnel;
+}
+/** Plies of the lay-up: patches a few percent lighter or darker, with their edges on the squares of the sheet. */
+function ply(z, t) {
+  const a = Math.floor((z + 0.4) / 0.17 + Math.floor(t * 3) * 0.37), b = Math.floor(t * 3);
+  const h = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return 0.90 + 0.16 * (h - Math.floor(h));
+}
+function buildLiner({ floorY, q }) {
+  const geos = [], span = Math.round(44 * q) * 2, along = Math.round(36 * q);
+  const WEAVE = 2.2; // the car's carbon picture has 256 tows across: 1.8 mm a tow, as 3K cloth has
+  // Open part: from the left rim down the wall, through the fillet, over the floor and up the right wall
+  const section = (z, u, out) => {
+    const wx = wallInnerX(z), top = rimY(z), floor = floorY(z), s = u < 0.5 ? 1 : -1, t = s > 0 ? u * 2 : (1 - u) * 2; // t: 0 rim .. 1 centre of the floor
+    const wall = top - floor - FILLET, arc = FILLET * Math.PI / 2, flat = wx - FILLET, total = wall + arc + flat, d = t * total;
+    let x, y;
+    if (d < wall) { y = top - d; x = wx + 0.017 * (1 - smooth(d / 0.07)); }
+    else if (d < wall + arc) { const a = (d - wall) / FILLET; x = wx - FILLET * (1 - Math.cos(a)); y = floor + FILLET * (1 - Math.sin(a)); }
+    else { x = flat * (1 - (d - wall - arc) / flat); y = floor; }
+    out[0] = s * x; out[1] = y; out[2] = z;
+    const shade = ply(z, s > 0 ? t : 2 - t) * (1 - 0.10 * bell(d, wall + arc * 0.5, 0.03));
+    out[3] = out[4] = out[5] = shade;
+    // Scuffed pale by boots and belts where people climb in: the floor under the knees and the top of the wall
+    const scuff = 0.10 * smooth((d - wall - arc) / 0.05) * bell(z, 0.30, 0.16) + 0.05 * (1 - smooth(d / 0.03));
+    out[3] += scuff; out[4] += scuff; out[5] += scuff * 0.95;
+    out[6] = skyAt(y, z, floor) * (1 - 0.35 * bell(d, wall + arc * 0.5, 0.035));
+    out[7] = d * WEAVE * s; out[8] = z * WEAVE;
+  };
+  geos.push(sheet(span, along, (u, v, out) => section(lerp(Z_BACK, Z_DASH, v), u, out), { flip: true }));
+  // Tunnel: a closed ring with round corners, and its end
+  const ring = (z, u, out) => {
+    const w = TUNNEL.half(z), f = TUNNEL.floor(z), r = TUNNEL.roof(z), a = u * Math.PI * 2, n = 5;
+    const cx = Math.cos(a), sy = Math.sin(a), mid = (f + r) / 2, h = (r - f) / 2;
+    const x = w * Math.sign(cx) * Math.abs(cx) ** (2 / n), y = mid + h * Math.sign(sy) * Math.abs(sy) ** (2 / n);
+    out[0] = x; out[1] = y; out[2] = z;
+    out[3] = out[4] = out[5] = ply(z, u * 2);
+    out[6] = skyAt(y, z, f) * (0.75 + 0.25 * smooth((y - f) / 0.1));
+    out[7] = u * 0.95 * WEAVE; out[8] = z * WEAVE;
+  };
+  const around = Math.round(20 * q) * 2, deep = Math.round(12 * q);
+  geos.push(sheet(around, deep, (u, v, out) => ring(lerp(Z_DASH, Z_PEDALS, v), u, out), { closed: true }));
+  geos.push(sheet(around, 2, (u, v, out) => { ring(Z_PEDALS, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], 0.19, v); out[6] *= 0.8; }, { closed: true }));
+  // Dash bulkhead: from the tunnel's roof up to the cowl
+  geos.push(sheet(around / 2, 3, (u, v, out) => {
+    ring(Z_DASH, u * 0.5, out);
+    const wx = wallInnerX(Z_DASH) + 0.017, top = rimY(Z_DASH) + 0.012;
+    out[0] = lerp(out[0], wx * Math.cos(u * Math.PI), v); out[1] = lerp(out[1], top, v);
+    out[3] = out[4] = out[5] = 0.96; out[6] = 0.5 + 0.3 * v; out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE;
+  }, { flip: true }));
+  // Behind the seat
+  geos.push(sheet(span, 2, (u, v, out) => { section(Z_BACK, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], rimY(Z_BACK), v); out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }));
+  return merge(geos);
+}
+
+/** One leg from the hip into the boot, with the folds a thin suit makes on a leg that is nearly straight. */
+function buildLeg(s, q, floorY) {
+  const rings = Math.round(96 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z;
+  const TILE = 9; // cloth tiles per metre
+  return sheet(sides, rings, (u, v, out) => {
+    const z = lerp(z0, z1, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const n = across(LEG, z, "n"), rx = across(LEG, z, "rx"), ry = sa > 0 ? across(LEG, z, "rt") : across(LEG, z, "rb");
+    let x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+    // Folds, in metres along the surface normal (roughly radial)
+    const top = smooth(sa * 0.5 + 0.5), under = 1 - top, inner = smooth(-ca * 0.5 + 0.5);
+    let fold = 0;
+    // Hip: creases that run from the crotch outwards over the top of the thigh
+    fold += 0.0048 * bell(z, 0.07, 0.07) * top * Math.sin((z * 1.0 + ca * 0.06) * 150);
+    // Above and over the knee: cloth pulled into three or four cross folds, deeper underneath where it bunches
+    fold += (0.0040 * top + 0.0060 * under) * bell(z, 0.405, 0.060) * Math.sin(z * 235 + ca * 1.3);
+    // Shin: long folds that wind around, and the cloth gathered into rings above the boot
+    fold += 0.0032 * smooth((z - 0.45) / 0.06) * Math.sin(z * 62 + a * 2.0 + Math.sin(a * 3) * 0.6);
+    fold += 0.0042 * bell(z, 0.715, 0.028) * Math.sin(z * 380 + ca * 0.8);
+    // Everywhere: the cloth is never quite smooth
+    fold += 0.0018 * Math.sin(z * 95 + a * 5) * Math.sin(z * 41 - a * 3);
+    // The cuff is drawn together by its elastic
+    const cuff = smooth((z - 0.725) / 0.02);
+    fold -= 0.002 * cuff;
+    const r = Math.hypot(x, y) || 1;
+    x += (x / r) * fold; y += (y / r) * fold;
+    const cy = across(LEG, z, "cy") - thighSag(z);
+    out[0] = s * (across(LEG, z, "cx") + x); out[1] = cy + y; out[2] = z;
+    // Shade: deep folds, the seam along the outside, the inside of the thighs and the underside are darker
+    const seam = bell(a, 0.12, 0.035) + bell(a, Math.PI * 2 + 0.12, 0.035), inseam = bell(a, Math.PI - 0.1, 0.03);
+    const shade = (1 + 45 * Math.min(0, fold)) * (1 - 0.30 * seam - 0.22 * inseam);
+    out[3] = out[4] = out[5] = clamp01(shade);
+    const sky = skyAt(cy + y, z, floorY(Math.min(z, 0.62)) - 0.02);
+    out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * (1 + 90 * Math.min(0, fold)));
+    out[7] = u * 0.33 * TILE * s; out[8] = z * TILE;
+  }, { closed: true, flip: s > 0 });
+}
+/** Lap and hips between the legs, under the belts. */
+function buildLap(q) {
+  const HIP = [
+    { z: -0.020, cy: 0.236, rx: 0.206, rt: 0.060, rb: 0.044 },
+    { z: 0.040, cy: 0.226, rx: 0.198, rt: 0.042, rb: 0.034 },
+    { z: 0.095, cy: 0.219, rx: 0.186, rt: 0.026, rb: 0.027 },
+    { z: 0.150, cy: 0.212, rx: 0.160, rt: 0.012, rb: 0.020 },
+  ];
+  return sheet(Math.round(40 * q), Math.round(18 * q), (u, v, out) => {
+    const z = lerp(HIP[0].z, 0.150, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a), n = 2.6;
+    const rx = across(HIP, z, "rx"), ry = sa > 0 ? across(HIP, z, "rt") : across(HIP, z, "rb");
+    const x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n);
+    // Creases fan out from the buckle where the belts press the cloth down
+    const fold = 0.0030 * smooth(sa) * Math.sin(Math.atan2(z - 0.085, x) * 9 + Math.hypot(x, z - 0.085) * 40) * smooth(Math.hypot(x, z - 0.085) / 0.05);
+    const y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n) + fold;
+    out[0] = x; out[1] = across(HIP, z, "cy") + y; out[2] = z;
+    out[3] = out[4] = out[5] = clamp01(1 + 40 * Math.min(0, fold));
+    out[6] = clamp01((0.5 + 0.5 * smooth(sa * 0.5 + 0.5)) * (0.75 + 0.25 * smooth(Math.abs(x) / 0.06)) * (1 + 60 * Math.min(0, fold)));
+    out[7] = x * 9; out[8] = z * 9;
+  }, { closed: true, flip: true });
+}
+/** A racing boot on its heel, sole to the front, ankle at the origin: thin sole, low upper, a strap over the instep. */
+function buildBoot(s, q, look) {
+  // Along the foot from heel to toe: half width, and where the upper lies behind the sole
+  const LAST = [
+    { z: BOOT.heel, w: 0.020, back: 0.045 }, { z: -0.040, w: 0.031, back: 0.000 }, { z: -0.010, w: 0.035, back: -0.036 },
+    { z: 0.030, w: 0.038, back: -0.030 }, { z: 0.075, w: 0.043, back: -0.002 }, { z: 0.125, w: 0.047, back: 0.022 },
+    { z: 0.170, w: 0.047, back: 0.037 }, { z: 0.200, w: 0.039, back: 0.050 }, { z: BOOT.toe, w: 0.022, back: 0.062 },
+  ];
+  const upper = 0x1c1d20, sole = 0x0b0b0c;
+  const strap = _c.setHex(look.band).clone();
+  const foot = sheet(Math.round(24 * q), Math.round(30 * q), (u, v, out) => {
+    const y = lerp(BOOT.heel, BOOT.toe, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const w = across(LAST, y, "w"), back = across(LAST, y, "back"), mid = (back + BOOT.sole) / 2, half = (BOOT.sole - back) / 2;
+    // sa > 0 is the sole side, squarer than the upper
+    const n = sa > 0 ? 4.5 : 2.2;
+    out[0] = s * (w * Math.sign(ca) * Math.abs(ca) ** (2 / n) + (sa > 0 ? 0 : -0.004 * smooth(v * 2))); // the last curves inwards a little
+    out[1] = y; out[2] = mid + half * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+    const onSole = out[2] > BOOT.sole - 0.007, onStrap = sa < -0.2 && Math.abs(y - 0.045) < 0.011;
+    _c.setHex(onSole ? sole : upper);
+    if (onStrap && !onSole) _c.copy(strap).multiplyScalar(0.5);
+    // Dust from the paddock on toe and sole edge
+    const dust = 0.05 * smooth((y - 0.15) / 0.06);
+    out[3] = _c.r + dust; out[4] = _c.g + dust * 0.9; out[5] = _c.b + dust * 0.75;
+    out[6] = 0.55 + 0.45 * smooth(-sa * 0.5 + 0.5);
+    out[7] = u * 3; out[8] = y * 12;
+  }, { closed: true, flip: s < 0 });
+  // The collar runs up the shin, into the cuff of the suit
+  const collar = sheet(Math.round(20 * q), 4, (u, v, out) => {
+    const a = u * Math.PI * 2, z = lerp(0.010, -0.085, v), r = lerp(0.039, 0.036, v);
+    out[0] = Math.cos(a) * r * 0.92; out[1] = 0.004 + Math.sin(a) * r; out[2] = z;
+    _c.setHex(upper);
+    out[3] = _c.r; out[4] = _c.g; out[5] = _c.b; out[6] = 0.6; out[7] = u * 3; out[8] = v;
+  }, { closed: true });
+  return merge([foot, collar]);
+}
+/** A pedal as it stands on its pin (at the origin, along x), its plate towards the driver at z = -(PIN - sole). */
+function buildPedal(kind, q) {
+  const [w, h] = PLATE[kind], face = -(PIN - BOOT.sole), alu = 0xa9adb2, dark = 0x26282b, parts = [];
+  const lit = 0.55;
+  // Plate, 5 mm, with a rolled top edge; the throttle has a wall on its outer side that keeps the boot on it
+  parts.push(box(w, h, 0.005, alu, lit).translate(0, BOOT.ball, face + 0.0025));
+  parts.push(drum(0.004, w, alu, lit, 8).rotateZ(Math.PI / 2).translate(0, BOOT.ball + h / 2, face + 0.003));
+  if (kind === "throttle") parts.push(box(0.004, h * 0.9, 0.030, alu, lit).translate(-w / 2 - 0.002, BOOT.ball, face - 0.012));
+  if (kind === "brake") parts.push(box(0.004, h * 0.5, 0.016, alu, lit).translate(w / 2 + 0.002, BOOT.ball - h * 0.2, face - 0.005));
+  // Grip: rows of punched holes, dark
+  if (q > 0.5) {
+    const nx = Math.round(w / 0.0125), ny = Math.round(h / 0.0125);
+    for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      parts.push(paint(new THREE.CircleGeometry(0.0034, 6), 0x101113, 0.5).rotateY(Math.PI)
+        .translate((i - (nx - 1) / 2) * 0.0125, BOOT.ball + (j - (ny - 1) / 2) * 0.0125, face - 0.0003));
+    }
+  }
+  // Arm: a slim milled beam from the pin to the back of the plate, with a web
+  for (const side of [-1, 1]) parts.push(box(0.004, BOOT.ball + 0.02, 0.016, alu, 0.45).translate(side * 0.012, BOOT.ball / 2, face / 2 + 0.006));
+  parts.push(box(0.022, BOOT.ball * 0.8, 0.003, dark, 0.4).translate(0, BOOT.ball * 0.5, face / 2 + 0.006));
+  parts.push(box(0.028, 0.012, Math.abs(face) + 0.004, alu, 0.45).translate(0, BOOT.ball - 0.02, face / 2 + 0.004));
+  parts.push(drum(0.011, 0.040, alu, 0.45, 12).rotateZ(Math.PI / 2));
+  return merge(parts);
+}
+
+/** Everything fixed to the tub: padding, inserts, the loom and its clips, buttons, drink tube, heel rest, cylinders, lower column. */
+function buildFittings({ floorY, q, look }) {
+  const hard = [], metal = [], soft = [];
+  const fine = q > 0.5;
+  for (const s of [-1, 1]) {
+    const wall = (z, inset = 0) => s * (wallInnerX(z) - inset);
+    // Knee padding: 22 mm of foam in a cover, where the outside of the knee and shin lie (the rules ask for it; est. size)
+    soft.push(sheet(Math.round(18 * q), Math.round(16 * q), (u, v, out) => {
+      const z = lerp(0.325, 0.640, v), a = u * Math.PI * 2, n = 5, ca = Math.cos(a), sa = Math.sin(a), end = Math.min(1, Math.min(v, 1 - v) * 9) ** 0.5;
+      const y = lerp(0.212, 0.196, v) + 0.070 * end * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+      out[0] = wall(z, 0.011 + 0.011 * end * Math.sign(ca) * Math.abs(ca) ** (2 / n) + 0.0012 * Math.sin(z * 80)); out[1] = y; out[2] = z;
+      _c.setHex(look.foam);
+      // Worn darker where the knee rubs
+      const rub = 1 - 0.22 * bell(z, 0.42, 0.06) * bell(y, 0.215, 0.04);
+      out[3] = _c.r * rub; out[4] = _c.g * rub; out[5] = _c.b * rub; out[6] = skyAt(y, z, floorY(z)) * 1.1;
+      out[7] = z * 30; out[8] = u * 6;
+    }, { closed: true, flip: s < 0 }));
+    // Elbow pad: a thin sheet of dense foam bonded to the wall under the rim
+    soft.push(sheet(4, 8, (u, v, out) => {
+      const z = lerp(0.030, 0.235, v), edge = Math.min(1, Math.min(u, 1 - u, v, 1 - v) * 10);
+      out[0] = wall(z, 0.002 + 0.007 * edge); out[1] = lerp(0.318, 0.398, u); out[2] = z;
+      out[3] = 0.035; out[4] = 0.036; out[5] = 0.04; out[6] = 0.8; out[7] = z * 30; out[8] = u * 3;
+    }, { flip: s < 0 }));
+    // Bonded inserts: alloy discs with a thread, in a ring of grey adhesive
+    if (fine) for (const [z, y] of [[-0.22, 0.43], [-0.06, 0.405], [0.27, 0.39], [0.30, 0.30], [0.50, 0.375], [0.60, 0.31], [0.20, 0.265], [0.02, 0.27]]) {
+      const turn = s * Math.PI / 2;
+      hard.push(paint(new THREE.CircleGeometry(0.0105, 14), 0x3b3d40, 0.7).rotateY(-turn).translate(wall(z, 0.0006), y, z));
+      metal.push(paint(new THREE.CircleGeometry(0.0072, 14), 0x8d9197, 0.8).rotateY(-turn).translate(wall(z, 0.0012), y, z));
+      hard.push(paint(new THREE.CircleGeometry(0.0030, 8), 0x0c0c0d, 0.5).rotateY(-turn).translate(wall(z, 0.0018), y, z));
+    }
+    // The loom: one sleeved bundle under the rim, sagging a little between its clips, with a round connector half way
+    const loomY = (z) => 0.352 - 0.010 * smooth((z - 0.30) / 0.3) + 0.0025 * Math.cos(z * 41);
+    const run = [];
+    for (let z = -0.30; z <= 0.625; z += 0.035) run.push([wall(z, 0.008), loomY(z), z]);
+    hard.push(bar(run, 0.0052, 0x141518, 0.75, fine ? 8 : 5, run.length * (fine ? 3 : 1)));
+    if (fine) for (const z of [-0.26, -0.11, 0.045, 0.20, 0.36, 0.52]) {
+      hard.push(box(0.014, 0.019, 0.011, 0x0b0b0c, 0.7).translate(wall(z, 0.007), loomY(z), z));
+      metal.push(drum(0.0032, 0.004, 0x9a9ea4, 0.8, 6).rotateZ(Math.PI / 2).translate(wall(z, 0.004), loomY(z) + 0.0125, z));
+      hard.push(box(0.003, 0.009, 0.011, 0x0b0b0c, 0.7).translate(wall(z, 0.0015), loomY(z) + 0.012, z));
+    }
+    metal.push(drum(0.0098, 0.036, 0x4a4e55, 0.8, 14).rotateX(Math.PI / 2).translate(wall(0.125, 0.0105), loomY(0.125), 0.125));
+    metal.push(drum(0.0108, 0.008, 0x2c2e33, 0.8, 14).rotateX(Math.PI / 2).translate(wall(0.125, 0.0105), loomY(0.125), 0.131));
+    hard.push(drum(0.0101, 0.003, s > 0 ? 0xb3261c : 0x2456a8, 0.8, 14).rotateX(Math.PI / 2).translate(wall(0.125, 0.0105), loomY(0.125), 0.112));
+  }
+  {
+    // Two guarded buttons on one wall (which one differs by team): fire bottle and neutral, each inside a ring that keeps a knee off it
+    const s = look.side, z0 = 0.245, y = 0.318, x = s * (wallInnerX(z0) - 0.003);
+    hard.push(box(0.004, 0.046, 0.082, 0x101113, 0.8).translate(x, y, z0));
+    for (const [dz, hex] of [[-0.019, 0xc22318], [0.019, 0x2f9a48]]) {
+      metal.push(paint(new THREE.TorusGeometry(0.0125, 0.0026, 6, 16), 0x7d8187, 0.85).rotateY(Math.PI / 2).translate(x - s * 0.006, y, z0 + dz));
+      hard.push(drum(0.0085, 0.008, hex, 0.9, 12).rotateZ(Math.PI / 2).translate(x - s * 0.005, y, z0 + dz));
+    }
+    // Drink tube on the other wall: clear silicone from the bag under the knees up to a clip by the shoulder
+    const t = -s, tube = [[t * 0.226, 0.150, 0.27], [t * 0.236, 0.250, 0.16], [t * 0.236, 0.335, 0.05], [t * 0.230, 0.398, -0.07], [t * 0.214, 0.432, -0.17], [t * 0.196, 0.452, -0.25]];
+    hard.push(bar(tube, 0.0036, 0x9fb7c4, 0.8, 6, 30));
+    hard.push(box(0.012, 0.012, 0.016, 0xd9dcdf, 0.8).translate(t * 0.196, 0.452, -0.25));
+    // Radio lead: from a socket in the wall to the plug that hangs by the helmet
+    const lead = [[s * 0.236, 0.405, -0.13], [s * 0.220, 0.398, -0.15], [s * 0.200, 0.418, -0.19], [s * 0.176, 0.452, -0.24]];
+    hard.push(bar(lead, 0.0030, 0x0d0d0e, 0.8, 6, 20));
+    metal.push(drum(0.008, 0.016, 0x55585e, 0.8, 10).rotateZ(Math.PI / 2).translate(s * 0.238, 0.405, -0.13));
+  }
+  // Heel rest: a carbon step across the tunnel with grit tape on top
+  const heelZ = ANKLE.z + 0.045, heelY = TUNNEL.floor(heelZ);
+  hard.push(box(0.300, 0.010, 0.050, 0x151618, 0.35).translate(0, heelY + 0.005, heelZ));
+  soft.push(box(0.290, 0.0015, 0.044, 0x08080a, 0.4).translate(0, heelY + 0.0108, heelZ));
+  // Foot rest by the left wall, pedal brackets, the two brake cylinders with their bar, the throttle's sensor
+  const lean = FOOT.brakeRest;
+  metal.push(box(PLATE.rest[0], PLATE.rest[1], 0.004, 0x8f9398, 0.4).rotateX(lean).translate(0.136, 0.205, 0.950));
+  for (const [x, rest] of [[ANKLE.x, FOOT.brakeRest], [-ANKLE.x - 0.008, FOOT.throttleRest]]) {
+    const py = ANKLE.y - Math.sin(rest) * PIN, pz = ANKLE.z + Math.cos(rest) * PIN;
+    for (const side of [-1, 1]) metal.push(box(0.005, py - TUNNEL.floor(pz) + 0.012, 0.030, 0x6c7076, 0.4).translate(x + side * 0.024, (py + TUNNEL.floor(pz)) / 2 + 0.004, pz));
+  }
+  for (const x of [0.050, 0.092]) {
+    metal.push(drum(0.013, 0.085, 0x2a2c30, 0.35, 12).rotateX(Math.PI / 2).translate(x, 0.176, 0.993));
+    metal.push(drum(0.0045, 0.050, 0xb9bcc0, 0.4, 8).rotateX(Math.PI / 2).translate(x, 0.176, 0.933));
+    hard.push(drum(0.006, 0.012, 0x2a57a5, 0.4, 6).translate(x, 0.196, 1.007));
+    hard.push(bar([[x, 0.202, 1.007], [x + 0.004, 0.250, 1.017], [x + 0.016, 0.290, 1.030]], 0.0035, 0x60646b, 0.35, 5, 8));
+  }
+  metal.push(drum(0.005, 0.070, 0xb9bcc0, 0.4, 8).rotateZ(Math.PI / 2).translate(0.071, 0.176, 0.911));
+  hard.push(box(0.034, 0.030, 0.045, 0x18191b, 0.35).translate(-0.078, 0.165, 1.010));
+  hard.push(bar([[-0.078, 0.165, 0.94], [-0.078, 0.172, 0.950]], 0.004, 0x9a9ea4, 0.35, 6, 3));
+  // Lower column: from the joint under the dash, between the shins and the boots, to the rack in front of the pedals
+  metal.push(drum(0.012, 0.340, 0x5b5f66, 0.45, 10).rotateX(Math.PI / 2 - 0.04).translate(0, 0.214, 0.855));
+  metal.push(drum(0.019, 0.034, 0x33363b, 0.5, 12).rotateX(Math.PI / 2 + 0.3).translate(0, 0.207, 0.676));
+  hard.push(box(0.060, 0.040, 0.030, 0x1a1b1e, 0.4).translate(0, 0.218, 1.025));
+  // What holds the joint: a carbon strut down from the roof of the tunnel
+  hard.push(box(0.050, TUNNEL.roof(0.69) - 0.222, 0.006, 0x17181a, 0.5).translate(0, (TUNNEL.roof(0.69) + 0.222) / 2, 0.690));
+  return { hard: merge(hard), metal: merge(metal), soft: merge(soft) };
+}
+/** Rubber crumbs and grit that gather on the floor over a race. */
+function buildCrumbs(floorY, count) {
+  const geos = [];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  for (let i = 0; i < count; i++) {
+    // Most roll forward under braking and lie against the heel rest and in the corners
+    const z = rnd() < 0.5 ? lerp(0.20, 0.62, rnd()) : lerp(0.70, ANKLE.z + 0.02, rnd() ** 0.4);
+    const w = (z > Z_DASH ? TUNNEL.half(z) : wallInnerX(z)) - 0.05, x = (rnd() < 0.6 ? Math.sign(rnd() - 0.5) * w * (1 - rnd() ** 2 * 0.3) : (rnd() * 2 - 1) * w);
+    const r = 0.0012 + rnd() * 0.0024, y = (z > Z_DASH ? TUNNEL.floor(z) : floorY(z)) + r * 0.5;
+    geos.push(paint(new THREE.TetrahedronGeometry(r), rnd() < 0.8 ? 0x070707 : 0x6b6558, 0.4).rotateY(rnd() * 6).translate(x, y, z));
+  }
+  return merge(geos);
+}
+
+// --- Materials ---------------------------------------------------------------------------------------------------
+/** The fourth colour number of a part says how much sky reaches it: it dims the light from the surroundings, not the lamps. */
+function shaded(mat) {
+  mat.vertexColors = true;
+  mat.emissive = new THREE.Color(0x9fb4d8);
+  mat.emissiveIntensity = 0;
+  mat.customProgramCacheKey = () => "apex_interior_sky_1";
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>",
+      "#include <lights_fragment_end>\n#ifdef USE_COLOR_ALPHA\nreflectedLight.indirectDiffuse *= vColor.a; reflectedLight.indirectSpecular *= vColor.a * vColor.a;\n#endif")
+      // The glow of display and lamps at night is a light too: it shows a part in its own colour
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n#ifdef USE_COLOR_ALPHA\ntotalEmissiveRadiance *= diffuseColor.rgb * (0.35 + 0.65 * vColor.a);\n#endif");
+  };
+  return mat;
+}
+const QUALITY = { high: 1, medium: 0.62, low: 0.36 };
+
+/**
+ * Build the interior. `ghost` is the one material of a translucent car: then only the legs and boots are made.
+ * Returns the fixed parts (`tub`), the driver's parts (`legs`: hidden with the driver) and what moves them.
+ */
+export function buildCockpitInterior({ team, level = "high", footwellDrop, carbonTex = {}, clothTex = {}, ghost = null }) {
+  const floorY = (z) => 0.204 - footwellDrop(z);
+  const tub = new THREE.Group(), legs = new THREE.Group();
+  tub.name = "AR-01 / tub interior"; legs.name = "AR-01 / driver legs and boots";
+  let look = teamLook(team);
+  const mats = ghost ? null : {
+    carbon: shaded(new THREE.MeshStandardMaterial({ color: 0x9a9ca0, map: carbonTex.map ?? null, normalMap: carbonTex.normalMap ?? null,
+      normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.46, metalness: 0.10, envMapIntensity: 0.9 })),
+    suit: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.93, metalness: 0, envMapIntensity: 0.25 })),
+    cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 })),
+    hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 })),
+    metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 })),
+  };
+  for (const tex of [carbonTex.map, carbonTex.normalMap, clothTex.normalMap]) if (tex) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  const mesh = (name, material, parent) => {
+    const m = new THREE.Mesh(new THREE.BufferGeometry(), material);
+    m.name = "AR-01 / " + name; m.castShadow = false; m.receiveShadow = true; m.userData.skipShadowCast = true;
+    parent.add(m);
+    return m;
+  };
+  const part = {};
+  if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.cloth], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
+  part.legs = mesh("driver legs cloth", ghost ?? mats.suit, legs);
+  const feet = {};
+  for (const [side, s, kind] of [["left", 1, "brake"], ["right", -1, "throttle"]]) {
+    const boot = new THREE.Group();
+    boot.name = "AR-01 / driver boot " + side;
+    boot.position.set(s * ANKLE.x, ANKLE.y, ANKLE.z);
+    legs.add(boot);
+    const rest = kind === "brake" ? FOOT.brakeRest : FOOT.throttleRest, x = s * ANKLE.x - (kind === "throttle" ? 0.008 : 0);
+    feet[kind] = { boot, bootMesh: mesh(side + " boot", ghost ?? mats.cloth, boot), rest, travel: kind === "brake" ? FOOT.brakeTravel : FOOT.throttleTravel, s };
+    if (!ghost) {
+      const pedal = new THREE.Group();
+      pedal.name = "AR-01 / " + kind + " pedal";
+      pedal.position.set(x, ANKLE.y - Math.sin(rest) * PIN, ANKLE.z + Math.cos(rest) * PIN);
+      tub.add(pedal);
+      feet[kind].pedal = pedal;
+      feet[kind].pedalMesh = mesh(kind + " pedal plate", mats.metal, pedal);
+    }
+  }
+  const suitShade = [];
+  const dress = () => {
+    // The suit takes the team's colour; its shading is kept apart so that a change of team repaints it
+    const col = part.legs.geometry.attributes.color;
+    if (!col || ghost) return;
+    _c.setHex(team?.primaryHex ?? 0xb0160a).multiplyScalar(0.78);
+    for (let i = 0; i < suitShade.length; i++) col.setXYZ(i, _c.r * suitShade[i], _c.g * suitShade[i], _c.b * suitShade[i]);
+    col.needsUpdate = true;
+  };
+  let crumbs = 0, worn = 0;
+  const setDetail = (next) => {
+    const q = QUALITY[next] ?? 1;
+    level = next;
+    for (const m of [...Object.values(part), feet.brake.bootMesh, feet.throttle.bootMesh, feet.brake.pedalMesh, feet.throttle.pedalMesh]) m?.geometry.dispose();
+    part.legs.geometry = merge([buildLeg(1, q, floorY), buildLeg(-1, q, floorY), buildLap(q)]);
+    suitShade.length = 0;
+    const col = part.legs.geometry.attributes.color;
+    for (let i = 0; i < col.count; i++) suitShade.push(col.getX(i));
+    dress();
+    for (const f of Object.values(feet)) f.bootMesh.geometry = buildBoot(f.s, q, look);
+    if (ghost) return;
+    part["tub skin"].geometry = buildLiner({ floorY, q });
+    const fit = buildFittings({ floorY, q, look });
+    part["tub fittings"].geometry = fit.hard; part["tub metal"].geometry = fit.metal; part["tub padding"].geometry = fit.soft;
+    crumbs = q > 0.5 ? 140 : 0;
+    part["floor crumbs"].geometry = crumbs ? buildCrumbs(floorY, crumbs) : new THREE.BufferGeometry();
+    part["floor crumbs"].visible = crumbs > 0;
+    part["floor crumbs"].geometry.setDrawRange(0, Math.round(crumbs * worn) * 12);
+    feet.brake.pedalMesh.geometry = buildPedal("brake", q);
+    feet.throttle.pedalMesh.geometry = buildPedal("throttle", q);
+  };
+  setDetail(level);
+  const pose = (f, amount) => {
+    f.boot.rotation.x = f.rest + f.travel * amount;
+    if (f.pedal) f.pedal.rotation.x = f.rest + f.travel * amount;
+  };
+  pose(feet.brake, 0); pose(feet.throttle, 0);
+  return {
+    tub, legs, setDetail,
+    /** For the car's night fill: how strongly each material answers the glow of the display. */
+    nightMaterials: mats ? Object.values(mats).map((mat) => ({ mat, peak: 0.5 })) : [],
+    /** Feet and pedals follow the inputs; `wear` (0..1 over a race) lets crumbs gather on the floor. */
+    update({ throttle = 0, brake = 0, wear = 0 }) {
+      pose(feet.throttle, clamp01(throttle));
+      pose(feet.brake, clamp01(brake));
+      if (crumbs && Math.abs(wear - worn) > 0.01) { worn = clamp01(wear); part["floor crumbs"].geometry.setDrawRange(0, Math.round(crumbs * worn) * 12); }
+    },
+    setTeam(next) {
+      team = next; look = teamLook(next);
+      if (ghost) return;
+      setDetail(level);
+    },
+    triangles() {
+      let n = 0;
+      for (const root of [tub, legs]) root.traverse((o) => { if (o.isMesh && o.geometry.index) n += o.geometry.index.count / 3; });
+      return n;
+    },
+  };
+}

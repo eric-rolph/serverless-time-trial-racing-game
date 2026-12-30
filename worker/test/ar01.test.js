@@ -75,8 +75,8 @@ describe("AR-01 Blender assembly", () => {
     expect(seat).toBeTruthy();
     expect(legs).toBeTruthy();
     expect(part(car, "carbon bucket seat")).toBeTruthy();
-    expect(part(car, "cockpit kapton harness")).toBeTruthy();
-    expect(part(car, "cockpit heel grip tape")).toBeTruthy();
+    expect(part(car, "tub skin")).toBeTruthy();
+    expect(part(car, "tub padding")).toBeTruthy();
     expect(part(car, "aero screen bolts")).toBeTruthy();
     car.userData.updateTelemetry({ cameraMode: "cockpit" });
     expect(seat.visible).toBe(true);
@@ -149,7 +149,8 @@ describe("AR-01 Blender assembly", () => {
     expect(own.meshes).toBeLessThanOrEqual(176);
     // The steering wheel built from measured parts has 38,000 triangles on High, the two gloved hands
     // on their bones 44,000 (the old tube hands had 11,000)
-    expect(own.tris).toBeLessThanOrEqual(210000);
+    // and the inside of the tub with the leg tunnel, the legs and the boots 35,000 (the parts they replace had 12,000)
+    expect(own.tris).toBeLessThanOrEqual(236000);
     expect(rival.tris / withWheels.tris).toBeLessThanOrEqual(0.4);
   }, 60000);
 
