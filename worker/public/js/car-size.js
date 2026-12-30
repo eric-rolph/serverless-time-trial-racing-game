@@ -6,6 +6,8 @@ export const HUB_F = 1.30;
 export const HUB_R = -1.30;
 /** Middle of the wheels to the side (vehicle.c: track_half). */
 export const HUB_X = 0.84;
+/** The front wing hangs this far below the height its numbers were first written for (ar01_hero.py: FW_DROP). */
+export const FW_DROP = 0.045;
 /** Radius of the tyres (vehicle.c: wheel_radius). */
 export const TYRE_R = 0.33;
 /** Height of the road below the origin while the car stands still. */
