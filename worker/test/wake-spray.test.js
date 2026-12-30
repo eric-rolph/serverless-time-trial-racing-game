@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { MAX_SPRAY, SPRAY_LAYER, WakeSpray } from "../public/js/wake-spray.js";
+import { MAX_SPRAY, SPRAY_LAYER, WakeSpray, sprayShare } from "../public/js/wake-spray.js";
 import { PostProcessPipeline } from "../public/js/postprocess.js";
 
 const wind = new THREE.Vector3(-1.5, 0, 0.5), still = new THREE.Vector3();
@@ -219,4 +219,14 @@ describe("the mirror in the wet road", () => {
     expect(lit).toBeGreaterThan(36); // of 40
     vi.unstubAllGlobals();
   }, 60000);
+
+  it("is a thin mist in drizzle and grows with the rain", () => {
+    const cover = (rain) => drive({ water: Math.min(1, 0.75 * sprayShare(rain) / 0.55) }).puffs().length * sprayShare(rain) ** 1.5;
+    const [drizzle, light, steady, heavy, burst] = [0.14, 0.3, 0.5, 0.75, 1].map(cover);
+    expect(drizzle).toBeLessThan(0.35 * steady);
+    expect(light).toBeLessThan(steady);
+    expect(steady).toBeLessThan(heavy);
+    expect(heavy).toBeLessThan(burst);
+    expect(sprayShare(0)).toBeGreaterThan(0.1);
+  });
 });
