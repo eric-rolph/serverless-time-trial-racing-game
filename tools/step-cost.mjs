@@ -5,10 +5,13 @@
 // rides the kerbs, on the circuit the plan's budget was measured on.
 //
 //   node tools/step-cost.mjs [--wasm physics/out/sim.wasm] [--against assets/practice/ar01.wasm]
-//        [--runs rot-916939-dry,rot-916939-wet,rot-916939-kerbs] [--repeat 9] [--limit 1.02]
+//        [--runs rot-916939-dry,rot-916939-wet,rot-916939-kerbs] [--repeat 9] [--limit 1.02] [--as-v3 1]
 //
 // With --against the two kernels take turns and the ratio is printed; with
 // --limit the exit code is 1 when any run is slower than that ratio.
+// With --as-v3 the first kernel drives each circuit as version 3 with these
+// feature bits (1 = live controls): what the new code paths cost. Its end
+// state then carries the features' part of the hash and differs by design.
 // Each figure is the best of the repeats: the least disturbed run. Measure
 // with the PC to itself (q.py run --alone); a busy PC moves the figures by more
 // than the limits they are held against.
@@ -27,6 +30,19 @@ const wasmA = resolve(ROOT, opt("wasm", "physics/out/sim.wasm"));
 const wasmB = opt("against") ? resolve(ROOT, opt("against")) : null;
 const names = opt("runs", "rot-916939-dry,rot-916939-wet,rot-916939-kerbs").split(",");
 const repeat = Number(opt("repeat", 9)), limit = opt("limit") ? Number(opt("limit")) : null;
+const asV3 = opt("as-v3") === null ? null : Number(opt("as-v3"));
+
+/** The same circuit as TRK1 version 3 with an SRF1 chunk (docs/CONTRACTS.md section 8). */
+function version3(v2, features) {
+  const out = new Uint8Array(v2.length + 16), dv = new DataView(out.buffer);
+  out.set(v2);
+  dv.setUint16(4, 3, true);
+  dv.setUint32(v2.length, 0x31465253, true);
+  dv.setUint32(v2.length + 4, 8, true);
+  dv.setUint16(v2.length + 8, 1, true);
+  dv.setUint32(v2.length + 12, features, true);
+  return out;
+}
 for (const w of [wasmA, wasmB]) if (w && !existsSync(w)) { console.error(`no kernel at ${w}`); process.exit(2); }
 
 const { parseTrack } = await import("../worker/public/js/track.js");
@@ -58,9 +74,10 @@ for (const name of names) {
   // A new instance per kernel and run: each sim_alloc stays for the life of the module.
   const a = kernel(wasmA), b = wasmB ? kernel(wasmB) : null;
   const share = surfaces(kernel(wasmA), trackBytes, packed, r, inputs);
+  const bytesA = asV3 === null ? trackBytes : version3(trackBytes, asV3);
   let bestA = Infinity, bestB = Infinity, hashA = "", hashB = "";
   for (let i = 0; i < repeat; i++) {
-    const ra = run(a, trackBytes, packed, r, inputs, { replay: true });
+    const ra = run(a, bytesA, packed, r, inputs, { replay: true });
     bestA = Math.min(bestA, ra.ms); hashA = ra.hash;
     if (b) { const rb = run(b, trackBytes, packed, r, inputs, { replay: true }); bestB = Math.min(bestB, rb.ms); hashB = rb.hash; }
   }
@@ -70,7 +87,7 @@ for (const name of names) {
   const ratio = bestA / bestB;
   if (limit && ratio > limit) slow = true;
   console.log(`${name.padEnd(22)} ${us(bestA)} against ${us(bestB)}  ${ratio >= 1 ? "+" : ""}${(100 * (ratio - 1)).toFixed(1)} %` +
-    `  ${hashA === hashB ? "same end state" : "DIFFERENT end state"}   (${r.ticks} ticks, ${where})`);
+    `  ${hashA === hashB ? "same end state" : asV3 ? "end state with the features' hash" : "DIFFERENT end state"}   (${r.ticks} ticks, ${where})`);
 }
 if (limit) console.log(slow ? `slower than the limit of +${(100 * (limit - 1)).toFixed(0)} %` : `within +${(100 * (limit - 1)).toFixed(0)} %`);
 process.exit(slow ? 1 : 0);

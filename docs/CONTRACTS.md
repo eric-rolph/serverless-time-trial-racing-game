@@ -34,6 +34,12 @@ sim_alloc(len: u32) -> u32                // allocate buffer for host→wasm dat
 sim_load_track(ptr: u32, len: u32) -> i32 // parse TRK1 blob; 0 = ok, <0 = error
 sim_reset() -> void                       // car to spawn pose, tick = 0
 sim_set_setup(wing, bias, gearing) -> i32  // signed detents (§3), 1 on success at tick 0, else 0
+sim_set_setup3(ptr: u32) -> i32           // ABI 1.11: the 12 setup bytes of LAPLOG v3 (§3) at ptr;
+                                          // same moment and answer as sim_set_setup. A control off
+                                          // stock needs a track with live controls (§8)
+sim_features() -> u32                     // ABI 1.11: feature bits of the loaded track (§8), 0 for
+                                          // versions 1 and 2
+sim_control(which: u32) -> i32            // ABI 1.11: where live control 1..7 stands (§2), output-only
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)
@@ -166,6 +172,10 @@ FNV-1a 64-bit over the raw bytes of: tick, chassis pos/quat/vel/angvel, all whee
 state, checkpoint mask. Recomputed on demand. This is the determinism fingerprint:
 the client submits it, the validator recomputes it after replay; mismatch ⇒ reject.
 
+On a version 3 track each feature bit (§8) adds the state it owns behind those
+bytes. Live controls add eight signed bytes: a zero and the positions of
+controls 1 to 7 (§2). A track without features hashes as above.
+
 ### 1.5 World colliders, impact events and loose objects
 
 `sim_register_colliders` takes 48-byte records. Register before the first
@@ -227,28 +237,55 @@ of them, and a run after a reset is bit-identical to a run after a fresh load.
   down (docs/DRIVETRAIN.md §1: the kernel EDGE-DETECTS bits 1–2 — a rising
   edge vs the previous tick is one shift request, holding the bit does nothing
   further, so replays are bit-honest by construction); bit 3 = open both
-  wings; bit 4 = spend the battery; bits 5–15 reserved (must be 0). The kernel
+  wings; bit 4 = spend the battery; bits 8–12 = one live control command (below,
+  LAPLOG v3 only); bits 5–7 and 13–15 reserved (must be 0). The kernel
   decides whether bits 3 and 4 do anything: both wings open in a dry zone only,
   close on the brake or a closed throttle and stay shut until the bit is
   released. An empty battery ignores bit 4. A request that does nothing leaves
   the state hash as it is.
+
+**Live controls** (ABI 1.11). On a track whose feature bits include live controls
+(§8) the driver can change seven settings while driving, as on a real wheel.
+A change is an input like steering: it is in the tick's flags, in the lap log,
+and the referee replays it.
+
+| Bits 8–11 | Control | Range, steps from stock | Effect |
+|---|---|---|---|
+| 1 | Brake balance | −4…4 | one point of front share per step, the same value as the setup's |
+| 2 | Brake migration | −3…3 | none yet (stored, hashed, replayed) |
+| 3 | Differential, entry | −3…3 | coast-ramp locking 0.12…0.32, stock 0.22 |
+| 4 | Differential, middle | −3…3 | preload 14…62 Nm, stock 38 |
+| 5 | Differential, exit | −3…3 | power-ramp locking 0.25…0.55, stock 0.40 |
+| 6 | Recovery | −3…3 | none yet |
+| 7 | Deployment mode | −2…2 | none yet |
+
+Bit 12 is the direction: 0 one step up, 1 one step down. The kernel acts when
+bits 8–12 differ from the previous tick's: one step per change, holding does
+nothing further, so a client sends the command for one tick and zero in the
+next. The step counts from the tick after the command. A step beyond a limit,
+control 0 and controls 8–15 do nothing and leave the state hash as it is; the
+referee refuses controls 8–15 and a direction bit without a control. On a
+track without the feature (every version 1 and 2 track) the kernel ignores
+bits 8–12 altogether, and the referee refuses a log that uses them. `sim_reset`
+puts every control back to stock; `sim_rejoin` keeps them. On a track with
+live controls the state hash also covers the seven positions (§1.4).
 
 The client polls hardware at ~1 kHz; each 400 Hz tick consumes the **latest**
 sample, quantizes it, feeds the sim, and appends the quantized record to the log.
 The quantized values are the canonical truth — both executions consume exactly
 these integers, so no analog nuance is lost between client run and validator replay.
 
-## 3. Input log format: `LAPLOG` v1 and v2 (little-endian)
+## 3. Input log format: `LAPLOG` v1, v2 and v3 (little-endian)
 
 ```
 offset      size  field
 0           4     magic "STLG" (0x53544C47 as bytes S,T,L,G)
-4           2     version = 1 or 2
+4           2     version = 1, 2 or 3
 6           2     tick_rate = 400
 8           8     track_hash — FNV-1a-64 of the exact track.bin bytes
 16          4     tick_count N  (1 ≤ N ≤ 72000, i.e. ≤ 3 minutes)
 20          8·N   tick records: { i16 steer, u16 throttle, u16 brake, u16 flags }
-20+8N       S     setup, S = 0 for v1 or 4 for v2
+20+8N       S     setup, S = 0 for v1, 4 for v2, 12 for v3
 20+8N+S     8     final_state_hash (sim_state_hash after last tick)
 28+8N+S     4     claimed_lap_ticks (u32)
 ```
@@ -259,6 +296,18 @@ percentage points from 58%), i8 final drive (−3…3 steps of 2% from 100%)
 and one reserved u8 equal to zero. Reject invalid ranges, padding and lengths.
 The signature covers the setup along with all other bytes. Reset restores
 stock. Apply the recorded setup after reset or grid placement, before tick one.
+
+A v3 log occupies 44 + 8N bytes. Its setup is twelve bytes: the three of v2
+(i8 wing, i8 front brake offset, i8 final drive), i8 front and i8 rear tyre
+pressure (must be 0 until the kernel has pressures), then the starting
+positions of the live controls of §2 in their order from 2 to 7 (i8 brake
+migration, differential entry, middle and exit, recovery, deployment mode,
+each within its range), and one reserved u8 equal to zero. The brake balance
+of the wheel is the v2 byte. Only a v3 log may carry bits 8–12 in its flags.
+The referee hands the twelve bytes to `sim_set_setup3` as they were signed. A
+v3 log that sets no control off stock and sends no command is valid on any
+track and replays to the state of the v2 log with the same three bytes; one
+that does is valid only on a track with live controls.
 
 Max size ≈ 576 KiB — fits one WebSocket binary message (< 1 MiB Workers limit).
 
@@ -497,8 +546,60 @@ centreline's x and z. A reader that finds no chunk, or an unknown `v`, treats th
 file as an ordinary v2 track. Packing a track without this data gives the same
 bytes as before.
 
+### TRK1 v3 — chunks and feature bits (additive)
+
+Version 3 is version 2 with the version field set to **3** and, after the last
+prop record, a list of chunks to the end of the file:
+
+```
+magic  u32
+length u32   bytes that follow, a multiple of 4
+bytes  u8[length]
+```
+
+`TRX1` above already has this shape and stays as it is. The kernel walks the
+list before it allocates anything and skips every magic it does not know. At
+most 64 chunks. A chunk cut short, a length that is no multiple of 4 or that
+runs past the file, and a second `SRF1` give `SIM_ERR_BAD_CHUNK` (−7).
+
+`SRF1` (0x31465253) is the surface chunk:
+
+```
+format   u16   1
+edition  u16   materials table edition, 0 while there is no table
+features u32   feature bits
+…              the surface map (docs/DRIVING-NEXT.md §5). Format 1 has nothing here.
+```
+
+| Bit | Feature | Kernel has it |
+|---|---|---|
+| 0 | live controls (§2) | yes |
+| 1 | surface map, materials, track limit from the file | no |
+| 2 | energy rule, brake migration | no |
+| 3 | tyre pressure, tread zones and layers | no |
+| 4 | kerb kinds, relief by material | no |
+| 5 | road state: rubber, loose, fine | no |
+| 6 | wear by zone, graining, blistering | no |
+| 7 | water on the road, rain tyres | no |
+| 8 | weather timeline, wind | no |
+
+Kernel: a file that asks for a bit the kernel has not built, or names another
+materials edition, is refused with `SIM_ERR_BAD_FEATURES` (−8), so a bit never
+means two things; another `format`, or bytes behind the header of format 1,
+give `SIM_ERR_BAD_CHUNK`. Without an `SRF1` chunk the track has no features.
+**A version 3 track with every feature bit off drives tick for tick, hash for
+hash, like the same bytes marked version 2** (`physics/tests/test_gen3_gate.c`).
+Versions 1 and 2 parse and drive exactly as before: bytes behind the props of
+a version 2 file stay unread, chunk or not. `sim_features()` returns the bits.
+
+Not done yet: `pack_track.py` writes versions 1 and 2 only, and the JavaScript
+readers (`track.js`, `world-colliders.js`) refuse version 3. Until they read
+it, no version 3 circuit can be played or refereed with its world objects.
+
 ## 9. Versioning
 
 ABI 1 gains an additive setup export. LAPLOG v2 preserves the v1 input
-layout. The track format is unchanged. A change of kernel bytes changes the
+layout. ABI 1.11 adds TRK1 v3 with feature bits, LAPLOG v3 and the live
+controls, all additive: version 1 and 2 tracks and logs are read and driven
+as before (`tools/golden-laps.mjs`). A change of kernel bytes changes the
 event key (§7), keeping old and new standings separate even on the same road.

@@ -8,6 +8,9 @@
 //   node tools/golden-laps.mjs check  [--wasm file] [--only gp]     (the built kernel, else the committed one)
 //   node tools/golden-laps.mjs record --wasm <reference kernel>
 //
+//   node tools/golden-laps.mjs check --as-v3    each circuit marked TRK1 version 3 with every feature
+//                                               bit off: it must drive as its version 2 self
+//
 // check:  replays each run tick by tick and compares, every 400 ticks and at
 //         the end, the state hash and a second hash over values the state
 //         hash does not cover (battery, tyre and brake temperatures, loads,
@@ -211,7 +214,18 @@ async function record(wasmPath) {
 }
 
 // ---------------------------------------------------------------- checking
-async function check(wasmPath, only) {
+/** The same circuit as TRK1 version 3 with an SRF1 chunk and no feature (docs/CONTRACTS.md section 8). */
+function version3(v2) {
+  const out = new Uint8Array(v2.length + 16), dv = new DataView(out.buffer);
+  out.set(v2);
+  dv.setUint16(4, 3, true);
+  dv.setUint32(v2.length, 0x31465253, true);
+  dv.setUint32(v2.length + 4, 8, true);
+  dv.setUint16(v2.length + 8, 1, true);
+  return out;
+}
+
+async function check(wasmPath, only, asV3 = false) {
   const { parseTrack } = await import("../worker/public/js/track.js");
   const { buildWorldColliders, packWorldColliders } = await import("../worker/public/js/world-colliders.js");
   const e = kernel(wasmPath);
@@ -226,7 +240,7 @@ async function check(wasmPath, only) {
     if (createHash("sha256").update(packed).digest("hex") !== r.collidersSha) {
       console.log(`${r.name}: the world's colliders have changed (the client's layout, not the kernel)`); ++bad; continue;
     }
-    const got = run(e, trackBytes, packed, r, unpack(r.inputs));
+    const got = run(e, asV3 ? version3(trackBytes) : trackBytes, packed, r, unpack(r.inputs));
     ticks += r.ticks;
     const at = got.hashes.findIndex((h, i) => h !== r.hashes[i]), side = got.sides.findIndex((h, i) => h !== r.sides[i]);
     if (at < 0 && side < 0 && got.status === r.status && got.lapTicks === r.lapTicks && got.hashes.length === r.hashes.length) continue;
@@ -236,7 +250,7 @@ async function check(wasmPath, only) {
       (got.status !== r.status ? `, status 0x${got.status.toString(16)} was 0x${r.status.toString(16)}` : "") +
       (got.lapTicks !== r.lapTicks ? `, lap ${got.lapTicks} was ${r.lapTicks}` : ""));
   }
-  console.log(`${files.length - bad} of ${files.length} stored runs replay to the same state (${ticks} ticks, compared every ${EVERY})`);
+  console.log(`${files.length - bad} of ${files.length} stored runs replay to the same state${asV3 ? " as version 3 tracks without features" : ""} (${ticks} ticks, compared every ${EVERY})`);
   return bad === 0 && files.length > 0;
 }
 
@@ -245,6 +259,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const wasm = resolve(ROOT, opt("wasm") ?? (existsSync(join(ROOT, "physics/out/sim.wasm")) ? "physics/out/sim.wasm" : "assets/practice/ar01.wasm"));
   if (!existsSync(wasm)) { console.error(`no kernel at ${wasm}`); process.exit(2); }
   if (mode === "record") await record(wasm);
-  else if (mode === "check") process.exit((await check(wasm, opt("only"))) ? 0 : 1);
+  else if (mode === "check") process.exit((await check(wasm, opt("only"), args.includes("--as-v3"))) ? 0 : 1);
   else { console.error("usage: node tools/golden-laps.mjs check|record [--wasm file] [--only name]"); process.exit(2); }
 }
