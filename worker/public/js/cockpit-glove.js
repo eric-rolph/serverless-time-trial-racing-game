@@ -57,7 +57,7 @@ function digit(spec, base = new THREE.Matrix4().makeRotationZ(-spec.fan).setPosi
   // Each joint turns about a line a little towards the palm, so that the knuckle stands out and the inside folds
   const joint = [0, 1, 2].map(j => ({ y: ys[j], z: -.22 * spec.t[j], h: .95 * spec.t[j] }));
   // A finger's skin starts inside the hand; the thumb's a little before its knuckle, in the ball of the thumb
-  return { ...spec, thumb, ys, total: ys[3], base, joint, kink, most: spec.most ?? MOST, from: thumb ? a - 15 : -10 };
+  return { ...spec, thumb, ys, total: ys[3], base, joint, kink, most: spec.most ?? MOST, from: thumb ? a - 7 : -10 };
 }
 const DIGITS = FINGERS.map(f => digit(f));
 
@@ -406,7 +406,7 @@ const BODIES = DIGITS.flatMap((d, n) => {
   const at = y => bend(d, GRIP_ANGLES[n], new THREE.Vector3(0, y, 0), y, false).applyMatrix4(d.base), mean = (d.w[0] + d.t[0]) / 2;
   if (!d.thumb) return [{ a: at(-6), b: at(13), ra: mean + .7, rb: d.t[0] - 3.2, k: 8, bone: 0 }];
   const fore = FINGERS[0].at;
-  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 11.2, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 14), ra: 11.2, rb: 5.5, k: 9, bone: 13 },
+  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 13 },
     { a: at(d.ys[1] - 4), b: new THREE.Vector3(fore[0] + 7, fore[1] - 7, fore[2] - 5), ra: 7, rb: 6, k: 11, bone: 0 }];
 });
 const smoothMin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
@@ -549,6 +549,15 @@ function drawGlove(ctx, px, layer, team) {
       for (const sx of [x + .8, mid + seam + 2.2]) dots(sx, top, w / 2 - seam - 3, low - top, 3.1, 1.15, print, 205);
     }
     stitch(mid - seam, y, y + h); stitch(mid + seam, y, y + h); stitch(mid + seam * .38, y, y + h);
+    if (d.thumb) {
+      // The thumb is sewn in a little past its knuckle: up to that seam it is the palm's suede, so that the line
+      // where it comes out of the palm's cloth does not show
+      const sewn = at(d.ys[1] + 17);
+      ctx.fillStyle = ink(suede, 128, SUEDE); ctx.fillRect(x, sewn, w, y + h - sewn);
+      ctx.fillStyle = ink("#34363b", 190, SUEDE); ctx.fillRect(x, sewn - .55, w, 1.1);
+      ctx.fillStyle = ink("#c9cdd2", 150, SUEDE);
+      if (high || colour) for (const off of [-1.25, 1]) for (let xx = x + .4; xx < x + w - 1; xx += 1.9) ctx.fillRect(xx, sewn + off, 1.15, .32);
+    }
   };
   DIGITS.forEach((d, k) => d.thumb ? strip(...STRIP.thumbAt, d, k) : strip(2 + k * STRIP.finger, 2, STRIP.finger - 2, STRIP.long - 2, d, k));
   // Palm sheet: back of the hand in the middle, palm at both edges
