@@ -1,0 +1,23 @@
+{
+  "track_hash": "7abe5aa6c356958f",
+  "seed": 916939,
+  "bytes": 1533496,
+  "sample_count": 1588,
+  "length_m": 3975.190654,
+  "name": "Raven Bluff Circuit",
+  "character": "mountain",
+  "biome": "moab",
+  "variant": 5,
+  "quality": 97.893,
+  "remarkable": [
+    "blind corner",
+    "changing radius",
+    "chicane",
+    "compression",
+    "corner on a steep hill",
+    "fast esses",
+    "flat or not",
+    "hairpin",
+    "long corner"
+  ]
+}
