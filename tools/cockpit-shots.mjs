@@ -8,7 +8,7 @@
 // wheel: five close views (front, 45 degrees from each side, top, back). hands: 0, 90 and 180 degrees of lock,
 // a paddle pull, a button press and an open hand changing grips. gloves: six close views of the hands. motion: 3 s of a corner as single frames.
 // interior: the tub from inside (looking left, right and down, footwell, side walls, mirrors, seat and belts from above).
-// cams: the onboard cameras behind the head and beside the airbox. teams: the driver's eye in two other teams' cars.
+// cams: the onboard cameras behind the head and beside the airbox. teams: the driver's eye in two other teams' cars (--teams id,id: in these).
 // --run <file.js>: evaluate that file's expression in the loaded game from the driver's seat and print what it returns (for measuring parts).
 // --look name:ex,ey,ez:tx,ty,tz:lens[:light[:hide[:seat[:empty]]]] (may be repeated): one more still from a place in the car's frame.
 // time: milliseconds per picture from the driver's seat. --game photographs another checkout with this tool.
@@ -96,7 +96,7 @@ const CAMERA_VIEWS = {
   "cam-airbox-side": [[.21, .74, -.46], [-.02, .40, .42], 60, [0, 1, 0], null, "tcam"],
   "cam-airbox-side-right": [[-.21, .74, -.46], [.02, .40, .42], 60, [0, 1, 0], null, "tcam"],
 };
-const OTHER_TEAMS = ["kronos", "solara"];
+const OTHER_TEAMS = option("--teams")?.split(",") ?? ["kronos", "solara"];
 
 async function open(surface) {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: "block" });
