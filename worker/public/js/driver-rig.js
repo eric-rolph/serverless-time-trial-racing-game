@@ -114,8 +114,8 @@ const pressAt = (t) => (t < 0 ? 0 : t < PRESS_REACH ? minJerk(t / PRESS_REACH) :
 // `at`: middle of the fist in the car (m; x outwards), `fingers` and `back`: where they point (x inwards is negative),
 // `open`: how far the fist is open, `sec`: how long the way takes, `wait`: how long the second hand waits.
 const HAND_PLACES = {
-  chest: { at: [[0.052, 0.468, 0.205], [0.040, 0.425, 0.190]], fingers: [-0.74, 0.64, 0.20], back: [0.25, -0.05, 1], open: 0.5, sec: 0.20, wait: 0.09 },
-  lap: { at: [[0.098, 0.290, 0.285], [0.106, 0.288, 0.262]], fingers: [-0.32, -0.16, 1], back: [0.15, 1, 0.12], open: 0.8, sec: 0.55, wait: 0.12 },
+  chest: { at: [[0.060, 0.448, 0.172], [0.048, 0.402, 0.158]], fingers: [-0.88, 0.40, 0.16], back: [0.15, 0.62, 0.78], open: 0, fist: 0.9, sec: 0.20, wait: 0.09 },
+  lap: { at: [[0.098, 0.290, 0.285], [0.106, 0.288, 0.262]], fingers: [-0.32, -0.16, 1], back: [0.15, 1, 0.12], open: 0.75, fist: 0, sec: 0.55, wait: 0.12 },
   wheel: { sec: 0.48, wait: 0.10 },
 };
 /** Which hands hold the wheel in a phase of the crash scene (driver-scene.js): [right, left]. */
@@ -576,6 +576,9 @@ export function createAnatomicalDriverRig({
       fromPos: new THREE.Vector3(),
       fromQuat: new THREE.Quaternion(),
       fromOpen: 0,
+      nowOpen: 0,
+      fist: 0, // an empty hand that is shut
+      fromFist: 0,
       freeQuat: new THREE.Quaternion(),
       handRoll: 0,
       phase: "planted",
@@ -985,17 +988,18 @@ export function createAnatomicalDriverRig({
     if (place !== rig.place) {
       if (!rig.away) { rig.fromPos.copy(rig.handPosWheel); rig.fromQuat.copy(_handWheelQuat); rig.fromOpen = 0; }
       else { rig.fromPos.copy(rig.freePos ??= new THREE.Vector3()); rig.fromQuat.copy(rig.freeQuat); rig.fromOpen = rig.nowOpen; }
-      rig.place = place; rig.away = true;
+      rig.place = place; rig.away = true; rig.fromFist = rig.fist;
       rig.wayT = dt > 0 ? -P.wait * k : P.sec;
     } else rig.wayT += dt;
     const u = Math.min(1, Math.max(0, rig.wayT / P.sec)), e = minJerk(u), arc = Math.sin(Math.PI * u);
     if (place === "wheel") {
-      if (u >= 1) { rig.away = false; return rig.fingerOpen; }
+      if (u >= 1) { rig.away = false; rig.fist = 0; return rig.fingerOpen; }
       _to.copy(rig.handPosWheel); _toQuat.copy(_handWheelQuat);
       rig.handPosWheel.lerpVectors(rig.fromPos, _to, e);
       rig.handPosWheel.x += s * 0.030 * arc; rig.handPosWheel.y -= 0.018 * arc; rig.handPosWheel.z -= 0.030 * arc;
       // The thumb side turns up first, the fingers shut at the very end
       _handWheelQuat.slerpQuaternions(rig.fromQuat, _toQuat, minJerk(u * 1.25));
+      rig.fist = rig.fromFist * (1 - minJerk(u * 2.2));
       rig.nowOpen = u < 0.72 ? THREE.MathUtils.lerp(rig.fromOpen, 0.85, minJerk(u / 0.4)) : 0.85 * (1 - minJerk((u - 0.72) / 0.28));
     } else {
       const at = P.at[k];
@@ -1012,7 +1016,8 @@ export function createAnatomicalDriverRig({
       rig.handPosWheel.z -= 0.020 * arc;
       _handWheelQuat.slerpQuaternions(rig.fromQuat, _toQuat, e);
       // The hand springs open to get off the grip and shuts loosely on its way
-      rig.nowOpen = Math.max(THREE.MathUtils.lerp(rig.fromOpen, P.open, e), rig.fromOpen < 0.2 ? minJerk(u * 5) * (1 - e) : 0);
+      rig.nowOpen = Math.max(THREE.MathUtils.lerp(rig.fromOpen, P.open, e), rig.fromFist < 0.2 ? minJerk(u * 5) * (1 - e) : 0);
+      rig.fist = THREE.MathUtils.lerp(rig.fromFist, P.fist, e);
     }
     (rig.freePos ??= new THREE.Vector3()).copy(rig.handPosWheel); rig.freeQuat.copy(_handWheelQuat);
     return rig.nowOpen;
@@ -1118,7 +1123,7 @@ export function createAnatomicalDriverRig({
       // Muscles, not springs: the hand tightens in a tenth of a second and gives way more slowly
       rig.hold = tDt > 0 ? rig.hold + (grasp - rig.hold) * (1 - Math.exp(-(grasp > rig.hold ? 14 : 4) * tDt)) : grasp;
       const hold = rig.hold * planted;
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumbRest(livingT, s) * calm, rig.press, clutch * planted, hold, rig.pressRow);
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumbRest(livingT, s) * calm, rig.press, clutch * planted, hold, rig.pressRow, rig.fist);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);

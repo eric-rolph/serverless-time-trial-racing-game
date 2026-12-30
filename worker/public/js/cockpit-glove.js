@@ -24,6 +24,7 @@ const FINGERS = [
 const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 10.2, 9, 7.4], t: [10.4, 9.2, 7.6, 5.6],
   ball: 0, over: [-.010, .042, -.031], into: [-.022, .066, -.018], most: [1.3, 1, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
+const FIST = [1.15, 1.45, .75]; // and does in a loose fist with nothing in it
 // How the hand lies on the left grip: turned about the grip until its back looks outwards and the ball of the thumb
 // at the driver, as filmed from a driver's eyes; its long axis rising with the forearm, which comes from below;
 // rolled a little about that axis. The grip lies across the palm: `deep` mm towards the wrist from the middle
@@ -775,6 +776,7 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
   const thumb = rest.slice(12), g = GRIP_ANGLES[4];
   const turned = (j, x, z = 0) => thumb[j].q.clone().multiply(_q.setFromAxisAngle(Z, side * z)).multiply(new THREE.Quaternion().setFromAxisAngle(X, -x));
   const away = [turned(0, -.16, -.18), turned(1, -g[1] * .5), turned(2, -g[2] * .5)];
+  const shut = [turned(0, .30, .10), turned(1, .45), turned(2, .75 - g[2])];
   const onButtons = THUMB_REACHES.map(T => [turned(0, T.swingX, T.swingZ), turned(1, T.bend[0] - g[1]), turned(2, T.bend[1] - g[2])]);
   const flex = (k, by) => { const r = rest[k]; r.bone.quaternion.copy(r.q).multiply(_q.setFromAxisAngle(X, -by)); };
   return {
@@ -787,14 +789,15 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
      * open 0-1: the hand lets go, finger after finger from the index. pull 0-1: index and middle finger hook the
      * shift paddle towards the driver. sway: the thumb's small life (rad towards the middle of the wheel). press 0-1: thumb on the button
      * of `row` (0 to 3 from above). clutch 0-1: ring and little finger pull the clutch paddle. tight 0-1: the hand clenches, as before braking.
+     * fist 0-1: an empty hand shuts, the thumb over the fingers.
      */
-    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0, row = 1) {
+    pose(open = 0, pull = 0, sway = 0, press = 0, clutch = 0, tight = 0, row = 1, fist = 0) {
       for (let k = 0; k < 4; k++) {
         const o = smooth(open * 1.3 - .1 * k), a = GRIP_ANGLES[k], tug = k < 2 ? pull : clutch;
         // An open hand in the air stays loosely curled; a pulling finger hooks its end joint behind the paddle
-        flex(k * 3, -o * (a[0] - .25) + (.02 * tight + .09 * tug) * (1 - o));
-        flex(k * 3 + 1, -o * (a[1] - .55) + (.015 * tight + .2 * tug) * (1 - o));
-        flex(k * 3 + 2, -o * (a[2] - .30) + (.07 * tight + .34 * tug) * (1 - o));
+        flex(k * 3, lerp(-o * (a[0] - .25) + (.02 * tight + .09 * tug) * (1 - o), FIST[0] - .05 * k - a[0], fist));
+        flex(k * 3 + 1, lerp(-o * (a[1] - .55) + (.015 * tight + .2 * tug) * (1 - o), FIST[1] - a[1], fist));
+        flex(k * 3 + 2, lerp(-o * (a[2] - .30) + (.07 * tight + .34 * tug) * (1 - o), FIST[2] - a[2], fist));
       }
       const off = smooth(open * 1.6), on = press * (1 - off), onButton = onButtons[row] ?? onButtons[1];
       for (let j = 0; j < 3; j++) {
@@ -802,6 +805,7 @@ export function buildGlove({ side, level = "high", material, tabMaterial = null 
         // No two hands lie alike: the right thumb rests a little straighter and further in
         if (side < 0 && j) q.multiply(_q.setFromAxisAngle(X, j === 1 ? .04 : .2));
         if (off > 0) q.slerp(away[j], off);
+        if (fist > 0) q.slerp(shut[j], fist);
         if (on > 0) q.slerp(onButton[j], on);
         // A clenching hand, and one that pulls a paddle against the thumb, hooks the thumb's end deeper
         if (j === 2) q.multiply(_q.setFromAxisAngle(X, -(.14 * tight + .1 * pull) * (1 - on) * (1 - off)));

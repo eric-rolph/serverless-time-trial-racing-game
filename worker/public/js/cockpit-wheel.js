@@ -524,8 +524,8 @@ function labels() {
   print(ROTARIES[3][0], -60, Z_PLATE - .1, 16, 6.4, 0, 160, word(ROTARIES[3][3], "#fff", 900, .9, "#2a6fd6"));
   print(-94.5, 14.8, Z_POD - .1, 12, 4.6, 0, 160, word("BAL", INK, 900));
   print(94.5, 14.8, Z_POD - .1, 12, 4.6, 0, 160, word("MIR", INK, 900));
-  print(-119, 74, Z_PLATE - .1, 14, 4.2, .42, 128, word("MODE", INK, 900));
-  print(119, 74, Z_PLATE - .1, 14, 4.2, -.42, 128, word("SEAT", INK, 900));
+  print(-121.5, 47.4, Z_PLATE - .1, 14, 4.2, 0, 128, word("MODE", INK, 900));
+  print(121.5, 47.4, Z_PLATE - .1, 14, 4.2, 0, 128, word("SEAT", INK, 900));
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
 
   /** Corners of a quad, turned by `turn`: written to `put`. */
