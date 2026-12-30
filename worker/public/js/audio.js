@@ -5669,6 +5669,7 @@ export class EngineAudio {
       const front = c < 2;
       const lat = finite(w.slipAngle) / PEAK_ANGLE;
       const sr = travelSlip(state, w);
+      if (this.detail) this.detail.wheels[c].input.spin = clamp((sr-.085)/.48);
       let sl = Math.hypot(lat, sr / PEAK_RATIO);
       const utilVal = extTireUtil ? extTireUtil[idx] : sim?.tireUtilization?.(idx);
       if (Number.isFinite(utilVal) && utilVal > 0.42) {

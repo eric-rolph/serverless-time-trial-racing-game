@@ -86,13 +86,15 @@ export class Detail {
   constructor(audio) {
     this.a = audio;
     this.wheels = Array.from({length:4}, (_, c) => ({
-      seed: 17243 + c*173, input:{}, bed:{}, carried:0, next:0, joint:0,
+      seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
     }));
   }
   clear() {
     const t = this.a.ctx.currentTime;
     for (const w of this.wheels) {
       w.road?.quiet(t);
+      w.tyre?.quiet(t);
+      w.ripple = 0;
       w.carried = w.next = w.joint = 0;
       w.last = null;
     }
@@ -156,7 +158,48 @@ export class Detail {
       x.looseness = extras?.looseness?.[i];
       x.wetness = wet;
       x.side = (c%2 ? 1 : -1) * (tv ? .13 : .77);
-      this.wheel(c, x, t, dt * rate, rate, mix);
+      const w = this.wheels[c], condition = extras?.tyres?.[i];
+      x.temperature = condition?.temperature ?? a._cornerTemps[c];
+      x.wear = condition?.wear ?? sim?.tireWear?.(i);
+      x.graining = condition?.graining ?? sim?.tireGraining?.(i);
+      x.blistering = condition?.blistering ?? sim?.tireBlistering?.(i);
+      x.lock = a._cornerLocks[c];
+      x.preLock = a._cornerPreLocks[c];
+      x.bite = a._cornerBite[c];
+      x.rear = c >= 2;
+      const patch = tread(x, w.patch);
+      const ground = 1 - .8 * g.off[c];
+      this.wheel(c, x, t, dt * rate, rate, mix * (1 - .56*unit(patch.level * 7)));
+      if (!w.tyre && patch.level) w.tyre = new Grain(a.ctx, a.tyreTrim, a.noiseBuf, .47 + c*1.13);
+      if (patch.tear) {
+        // A locked contact chatters. Avoid a clean, fixed oscillator note.
+        w.ripple += dt * rate * (27 + .72*speed + 3*c);
+        const shiver = Math.sin(w.ripple) + .45*Math.sin(w.ripple*1.71);
+        patch.grit *= 1 + .13*shiver*patch.tear;
+        patch.level *= 1 + .24*shiver*patch.tear;
+      }
+      w.tyre?.play(patch, t, ground * (tv ? .24 : cockpit ? 1 : .75));
     }
   }
+}
+
+// tyreSlip is a magnitude relative to the peak. spin and lock are separate
+// signed-slip decisions made by the car. A high vertical load alone is quiet.
+export function tread(x, out = {}) {
+  const temp = Number.isFinite(x.temperature) ? x.temperature : 85;
+  const cold = unit((72-temp)/43), hot = unit((temp-104)/30);
+  const worn = unit(x.wear), grain = unit(x.graining), blister = unit(x.blistering);
+  const v = travel(x.speed), grip = unit((v-1.8)/6) * Math.sqrt(unit(x.load/2600));
+  const shear = unit((x.slip-.34)/.92), spin = unit(x.spin), lock = unit(x.lock);
+  const edge = Math.max(unit(x.bite), unit(x.preLock), shear*(1-shear)*2);
+  const ripping = Math.max(shear, spin, lock);
+  const front = !x.rear;
+  out.pan = x.side;
+  out.body = (front ? 705 : 348) * (1 + .36*grain - .42*blister + .24*shear);
+  out.grit = (front ? 2420 : 1360) * (1 + .23*cold - .21*hot + .25*spin - .22*lock + .16*worn);
+  out.high = unit(.48 + .28*cold - .18*hot + .32*grain + .13*worn - .14*blister);
+  out.level = grip * (1-.48*unit(x.wetness)) *
+    (.115*edge + .068*ripping + .042*blister + .022*grain + .016*worn + .07*lock + .046*spin);
+  out.tear = grip * (1-unit(x.wetness)*.65) * Math.max(lock, .72*spin, .53*blister);
+  return out;
 }

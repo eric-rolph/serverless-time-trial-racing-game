@@ -38,3 +38,20 @@ describe("wheel materials", () => {
     expect(w.carried).toBe(0);
   });
 });
+
+import {tread} from "../public/js/sound-detail.js";
+it("separates temperature, damage and slip without inventing a lock", () => {
+  const tyre = {...input, slip:.6, temperature:90};
+  const rolling = tread(tyre);
+  expect(rolling.level).toBeGreaterThan(0);
+  expect(rolling.tear).toBe(0);
+  expect(tread({...tyre,temperature:32}).grit).toBeGreaterThan(rolling.grit);
+  expect(tread({...tyre,temperature:135}).grit).toBeLessThan(rolling.grit);
+  expect(tread({...tyre,wear:.8}).level).toBeGreaterThan(rolling.level);
+  expect(tread({...tyre,graining:1}).body).toBeGreaterThan(rolling.body);
+  expect(tread({...tyre,blistering:1}).body).toBeLessThan(rolling.body);
+  expect(tread({...tyre,rear:true}).grit).toBeLessThan(rolling.grit);
+  expect(tread({...tyre,lock:1}).grit).toBeLessThan(tread({...tyre,spin:1}).grit);
+  expect(tread({...tyre,lock:1,load:0}).level).toBe(0);
+  expect(tread({...tyre,slip:.1}).level).toBe(0);
+});
