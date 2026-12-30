@@ -170,6 +170,14 @@ target_include_directories(test_car2 PRIVATE src)
 set_target_properties(test_car2 PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME car2 COMMAND test_car2)
 
+# The tyre of track version 3 (docs/DRIVING-NEXT.md section 8, package 3).
+# Includes src/vehicle.c, as the tyre bench does.
+add_executable(test_tyre2 tests/test_tyre2.c tests/make_test_track.c)
+target_link_libraries(test_tyre2 PRIVATE sim)
+target_include_directories(test_tyre2 PRIVATE src)
+set_target_properties(test_tyre2 PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tyre2 COMMAND test_tyre2)
+
 # Works out the brake migration map from the car's own loads. After a change of
 # the car's weight, wings, springs or tyres write the table again:
 #   brake_envelope > src/car2_brake.inc
@@ -211,6 +219,7 @@ if (UNIX)
     target_link_libraries(test_gen3_gate PRIVATE m)
     target_link_libraries(test_surface PRIVATE m)
     target_link_libraries(test_car2 PRIVATE m)
+    target_link_libraries(test_tyre2 PRIVATE m)
     target_link_libraries(brake_envelope PRIVATE m)
     target_link_libraries(test_determinism PRIVATE m)
     target_link_libraries(test_vehicle PRIVATE m)

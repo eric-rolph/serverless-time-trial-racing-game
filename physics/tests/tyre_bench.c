@@ -109,7 +109,7 @@ static Force force( const Rig* r )
 	float road = b3MaxFloat( 0.35f, 1.0f - r->wet * ( 0.15f + 0.12f * u * u + 0.22f * r->pool * u * u ) );
 	float mu = g_ground * road * vehicle_tire_condition( r->compound, r->wear, r->flat ), trail;
 	sBrushPatchEx( r->slip, sy, r->load, r->tread, r->carcass, mu, sqrtf( slide_x * slide_x + v_lat * v_lat ), gamma,
-				   r->wet, 1.0f, &f.fx, &f.fy, &trail );
+				   r->wet, 1.0f, NULL, &f.fx, &f.fy, &trail );
 	f.mz = -f.fy * trail * ( 1.0f - 0.45f * r->wet * r->pool * u * u );
 	f.power = vehicle_slip_power( f.fx, f.fy, slide_x, v_lat );
 	float roll = v_long + slide_x;
@@ -217,7 +217,8 @@ int main( int argc, char** argv )
 			{
 				float x, y, trail;
 				vehicle_slip_relax( &w, axis ? -.04f : 0, axis ? 0 : 0.0174551f, v, r.load, SUB );
-				sBrushPatchEx( w.sigma_x_rel, w.sigma_y_rel, r.load, r.tread, r.carcass, 1, 0, 0, 0, 1, &x, &y, &trail );
+				sBrushPatchEx( w.sigma_x_rel, w.sigma_y_rel, r.load, r.tread, r.carcass, 1, 0, 0, 0, 1, NULL, &x, &y,
+							   &trail );
 				if ( ( axis ? x / goal.fx : y / goal.fy ) >= 0.632f )
 					metres[axis] = n * SUB * v;
 			}
@@ -229,8 +230,8 @@ int main( int argc, char** argv )
 	{
 		r = kBase, r.kmh = 0;
 		float x, y, x2, y2, trail, s = *mm * 0.001f / t->slip_v_min;
-		sBrushPatchEx( 0, s, r.load, 90, 90, 1, 0, 0, 0, 1, &x, &y, &trail );
-		sBrushPatchEx( s, 0, r.load, 90, 90, 1, 0, 0, 0, 1, &x2, &y2, &trail );
+		sBrushPatchEx( 0, s, r.load, 90, 90, 1, 0, 0, 0, 1, NULL, &x, &y, &trail );
+		sBrushPatchEx( s, 0, r.load, 90, 90, 1, 0, 0, 0, 1, NULL, &x2, &y2, &trail );
 		r.slip = *mm;
 		row( "B10", &r, x2, y, trail, 0 );
 	}

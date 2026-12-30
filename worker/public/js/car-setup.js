@@ -24,12 +24,13 @@ export function readSetup(view, offset) {
 }
 
 // LAPLOG 3 (CONTRACTS section 3): twelve signed bytes before the hash. The first
-// three are the setup above. Then the two tyre pressures, which stay at stock
-// until the kernel has them, and the six settings the driver can also change
+// three are the setup above. Then the two tyre pressures, in steps of 0.05 bar
+// from nominal (the kernel refuses them off stock on a track without its tyre),
+// and the six settings the driver can also change
 // from the wheel while driving. One reserved zero.
 export const FIELDS3 = Object.freeze(["wing", "bias", "gearing", "pressureFront", "pressureRear",
   "migration", "diffEntry", "diffMid", "diffExit", "recovery", "deploy"]);
-export const LIMITS3 = Object.freeze({ wing: 3, bias: 4, gearing: 3, pressureFront: 0, pressureRear: 0,
+export const LIMITS3 = Object.freeze({ wing: 3, bias: 4, gearing: 3, pressureFront: 6, pressureRear: 6,
   migration: 3, diffEntry: 3, diffMid: 3, diffExit: 3, recovery: 3, deploy: 2 });
 export const STOCK3 = Object.freeze(Object.fromEntries(FIELDS3.map(k => [k, 0])));
 

@@ -75,6 +75,36 @@ typedef struct WheelRuntime
 
 // The damage one crash has already caused on one side of the car, so a scrape
 // along ten rail segments or a slide on the roof is charged once.
+// Tyre of track version 3 (tyre2.c, docs/DRIVING-NEXT.md §8). Per wheel:
+// three tread zones across the width (0 inner, 1 middle, 2 outer), the tread
+// bulk under them, the carcass, and the gas with the rim (deg C); the gauge
+// pressure that follows from the gas (bar); the share of the load each zone
+// carried in the last tick.
+typedef struct Tyre2State
+{
+	float zone[3];
+	float bulk;
+	float carcass;
+	float gas;
+	float pressure;
+	float share[3];
+} Tyre2State;
+
+// What the fast tyre code reads, worked out once per tick from the state.
+typedef struct Tyre2Patch
+{
+	float mu;		// friction against the version 2 tyre: level, compound, pressure
+	float p_term;	// the pressure part of it alone, for the floor of the grip rule
+	float thermal;	// grip left by the temperatures of the three zones, 1 inside the window
+	float cp;		// bristle stiffness against version 2: level, compound, pressure
+	float patch;	// patch length against version 2 at the same load
+	float spring;	// vertical stiffness against 200 kN/m: pressure and speed
+	float growth;	// free radius gained with speed (m)
+	float radius;	// rolling radius (m)
+	float rolling;	// rolling loss, share of the load
+	float flex;		// flexing heat against version 2: pressure and compound
+} Tyre2Patch;
+
 typedef struct DamageEpisode
 {
 	b3Vec3 local_normal;
@@ -162,6 +192,12 @@ typedef struct Vehicle
 	float car2_v_prev; // m/s forward in the last tick, for the next line
 	float car2_slowing; // m/s² the car is losing, smoothed over 25 ms, never below 0
 	float car2_front;	// Nm each front brake gives at full pressure in this tick (sim_brake_front)
+	// Package 3 (tyre2.c), on tracks with SIM_FEATURE_TYRE2 only. `t2` is
+	// state and part of the hash; `t2p` follows from it once per tick; the two
+	// pressure detents come from the setup and survive a rejoin.
+	Tyre2State t2[SIM_WHEEL_COUNT];
+	Tyre2Patch t2p[SIM_WHEEL_COUNT];
+	int8_t t2_set[2];
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;

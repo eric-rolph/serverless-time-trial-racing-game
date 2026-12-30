@@ -300,7 +300,7 @@ static void test_loader( void )
 	{
 		Blob b = make_v2();
 		b.p[4] = 3;
-		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_TYRE2, 0 );
+		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_RELIEF, 0 );
 		CHECK( load( b ) == SIM_ERR_BAD_FEATURES, "a feature whose package is not built is refused" );
 		free( b.p );
 	}
@@ -435,7 +435,9 @@ static void test_commands( void )
 		const char* what;
 	} kBad[] = {
 		{ 0, 4, "wing out of range" },		   { 1, -5, "brake balance out of range" }, { 2, 4, "final drive out of range" },
-		{ 3, 1, "a front pressure before package 3" }, { 4, -1, "a rear pressure before package 3" },
+		{ 3, 1, "a front pressure on a track without the tyre of version 3" },
+		{ 4, -1, "a rear pressure on a track without the tyre of version 3" },
+		{ 3, 7, "front pressure out of range" },
 		{ 5, 4, "migration out of range" },	   { 8, -4, "differential out of range" },	 { 10, 3, "deployment out of range" },
 		{ 11, 1, "the reserved byte" },
 	};

@@ -257,6 +257,7 @@ void surface_plain( SurfaceContact* out )
 	sAdd( out, SURFACE_MAT_ASPHALT, 1.0f );
 	out->rubber = 1.0f;
 	out->mu = 1.0f;
+	out->state = 1.0f;
 	out->limit = -1.0f;
 }
 
@@ -370,6 +371,7 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 	out->loose = g.loose_road;
 	out->water = g.water;
 	out->mu = grip_combine( &g );
+	out->state = grip_state( &g );
 }
 
 // 0 at crawling speed, 1 from SURFACE_SPEED_FULL on: how far the rules of a

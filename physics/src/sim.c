@@ -1003,6 +1003,22 @@ float sim_brake_front( void )
 	return g_sim.track_valid && ( g_sim.track.features & SIM_FEATURE_CAR2 ) != 0u ? g_sim.vehicle.car2_front : 0.0f;
 }
 
+float sim_tire_layer( uint32_t wheel, uint32_t layer )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT &&
+				   ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
+			   ? tyre2_layer( &g_sim.vehicle, (int)wheel, layer )
+			   : 0.0f;
+}
+
+float sim_tire_pressure( uint32_t wheel )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT &&
+				   ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
+			   ? g_sim.vehicle.t2[wheel].pressure
+			   : 0.0f;
+}
+
 int32_t sim_set_setup3( sim_ptr_t ptr )
 {
 	if ( !g_sim.world_valid || !g_sim.track_valid || g_sim.state.tick != 0 || ptr == 0 )
@@ -1164,6 +1180,10 @@ float sim_tire_utilization( uint32_t wheel )
 float sim_tire_grip( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
+	if ( w && ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u )
+	{
+		return g_sim.vehicle.t2p[wheel].thermal; // the three zones, as the tyre itself counts them
+	}
 	return w ? vehicle_tire_grip_eff( w->t_surf, w->t_core ) : 0.0f;
 }
 

@@ -27,6 +27,12 @@
 // tests/test_car2.c does that, and decides whether the margin is enough.
 //
 //   brake_envelope > physics/src/car2_brake.inc
+//
+// Built with -DTYRE2 it writes physics/src/car2_brake2.inc, the map for a
+// track that also has the tyre of version 3 (package 3): the car coasts on
+// that tyre, the friction is 1.33 times as high (tyre2.c, T2_LEVEL) and the
+// load law is the steeper one of vehicle.c (TYRE2_K_LOAD, TYRE2_LOAD_LO).
+// More grip moves more load forward, so the rear axle's share is smaller.
 
 #include "car2_pad.h"
 
@@ -44,28 +50,42 @@
 #define WHEELBASE 2.60f
 #define MU_FRONT 0.985f
 #define MU_REAR 1.065f
-#define K_LOAD 0.138f
 #define FZ0 3500.0f
+#ifdef TYRE2
+#define K_LOAD 0.183f
+#define LOAD_LO 0.60f
+#define MU_DRY ( 1.33f * 1.32f )
+#define MU_WET ( 1.33f * 0.95f )
+#define FEATURES ( SIM_FEATURE_CAR2 | SIM_FEATURE_CONTROLS | SIM_FEATURE_TYRE2 )
+#define NAME "car2_brake2.inc"
+#define WHAT " with the tyre of version 3"
+#else
+#define K_LOAD 0.138f
+#define LOAD_LO 0.70f
 #define MU_DRY 1.32f
 #define MU_WET 0.95f
+#define FEATURES ( SIM_FEATURE_CAR2 | SIM_FEATURE_CONTROLS )
+#define NAME "car2_brake.inc"
+#define WHAT ""
+#endif
 static float g_mu = MU_DRY;
 
 // What one axle holds with `fz` on its two tyres.
 static float grip( float fz, float mu )
 {
 	float law = 1.0f - K_LOAD * ( 0.5f * fz - FZ0 ) / FZ0;
-	law = law < 0.70f ? 0.70f : ( law > 1.15f ? 1.15f : law );
+	law = law < LOAD_LO ? LOAD_LO : ( law > 1.15f ? 1.15f : law );
 	return fz * g_mu * mu * law;
 }
 
 int main( void )
 {
-	if ( pad_load( SIM_FEATURE_CAR2 | SIM_FEATURE_CONTROLS, 3 ) != 0 )
+	if ( pad_load( FEATURES, 3 ) != 0 )
 	{
 		fprintf( stderr, "the pad does not load\n" );
 		return 1;
 	}
-	printf( "// car2_brake.inc — rear axle's share of the whole retarding force, by wing\n"
+	printf( "// " NAME " — rear axle's share of the whole retarding force" WHAT ", by wing\n"
 			"// setting (rows, -3 to +3) and speed (columns, 40 to 320 km/h in steps of 40):\n"
 			"// seven rows for a dry road, then seven for a soaked one.\n"
 			"// Written by physics/tests/brake_envelope.c from the loads on the axles of the\n"

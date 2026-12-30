@@ -70,18 +70,20 @@ float grip_combine( const GripTerms* g )
 float gen3_grip( const Vehicle* v, const Road* r, int wheel, const RoadQuery* q, const SurfaceContact* s,
 				 float legacy, float tyre )
 {
-	(void)wheel;
 	(void)q;
 	(void)r;
 	// Package 1: the material, the driven line and the water film were put
 	// through the rule once this tick (surface_contact). Paint, kerb, grass
 	// and the verge of the version 2 code are materials now, so nothing of
 	// `legacy` is counted beside them.
-	return ( v->features & SIM_FEATURE_SURFACE ) != 0u ? tyre * s->mu : legacy;
+	float grip = ( v->features & SIM_FEATURE_SURFACE ) != 0u ? tyre * s->mu : legacy;
+	// Package 3: the tyre's own level, compound and pressure term. Its
+	// temperatures go to the brush model as the thermal factor.
+	return ( v->features & SIM_FEATURE_TYRE2 ) != 0u ? grip * v->t2p[wheel].mu : grip;
 }
 
 float gen3_spring( const Vehicle* v, int wheel, const SurfaceContact* s, float legacy )
 {
-	(void)wheel;
-	return ( v->features & SIM_FEATURE_SURFACE ) != 0u ? s->softness : legacy;
+	float spring = ( v->features & SIM_FEATURE_SURFACE ) != 0u ? s->softness : legacy;
+	return ( v->features & SIM_FEATURE_TYRE2 ) != 0u ? spring * v->t2p[wheel].spring : spring;
 }

@@ -152,6 +152,7 @@ typedef struct SurfaceContact
 	float loose;
 	float water;
 	float mu;	 // the grip rule's answer: multiplier on the tyre's friction
+	float state; // its state part alone: rubber and contamination
 	float limit; // how far the hub is beyond the track limit of the file (m, < 0 inside)
 } SurfaceContact;
 
@@ -182,9 +183,28 @@ float surface_session( const Road* r, uint32_t which );
 void tyre2_reset( Vehicle* v );
 void tyre2_rejoin( Vehicle* v, const Vehicle* before );
 uint64_t tyre2_hash( uint64_t h, const Vehicle* v );
+// The two pressure bytes of the setup, in steps of 0.05 bar from nominal
+// (-6..6). 1 = taken, 0 = refused: out of range, or off stock on a track
+// without SIM_FEATURE_TYRE2.
+int tyre2_setup( Vehicle* v, int front, int rear );
+// The pressure a tyre was set to at 70 deg C (bar, gauge).
+float tyre2_set_pressure( const Vehicle* v, int wheel );
+// A temperature of one tyre (deg C): 0 inner, 1 middle, 2 outer zone of the
+// tread, 3 tread bulk, 4 carcass, 5 gas and rim.
+float tyre2_layer( const Vehicle* v, int wheel, uint32_t layer );
+// Once per tick and wheel, before the sub-steps: what the fast tyre code
+// reads (Vehicle.t2p) from the slow states. `speed` of the car (m/s), `load`
+// of the last tick (N).
+void tyre2_patch( Vehicle* v, int wheel, float speed, float load );
+// Holds the state part of the grip rule at its floor: `surface_state` is the
+// rubber term times what contamination leaves, from the surface map.
+void tyre2_floor( Vehicle* v, int wheel, float surface_state );
 // Slow states, once per 400 Hz tick, with the mean sliding and flexing power
-// of the four sub-steps (W).
-void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_w, float flex_w, float speed );
+// of the four sub-steps (W). `gamma`: lean against the road (rad, + = top to
+// the left); `water`: depth of a puddle under the tyre, 0..1; air and road
+// temperature of the session (deg C).
+void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_w, float flex_w, float speed,
+				 float gamma, float water, float air_c, float road_c );
 
 // ---------------------------------------------------------------------------
 // roadstate.c — rubber, loose, fine (package 6), water (package 8)

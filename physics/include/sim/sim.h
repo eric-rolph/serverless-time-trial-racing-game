@@ -501,7 +501,7 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
-#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 )
+#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 
@@ -527,6 +527,14 @@ uint32_t sim_tire_material( uint32_t wheel );
 // one. A control off stock needs SIM_FEATURE_CONTROLS. Returns 1 when taken,
 // 0 with nothing changed.
 int32_t sim_set_setup3( sim_ptr_t ptr );
+
+// ABI 1.13 (additive): the tyre of track version 3 (SIM_FEATURE_TYRE2).
+// Outputs only, 0 on a track without it; they leave the state hash alone.
+// A temperature of one tyre (deg C): layer 0 inner, 1 middle, 2 outer zone of
+// the tread, 3 tread bulk, 4 carcass, 5 gas and rim.
+float sim_tire_layer( uint32_t wheel, uint32_t layer );
+// Inflation pressure now (bar, gauge).
+float sim_tire_pressure( uint32_t wheel );
 
 // Where a control stands now (SIM_CTL_*). Output only.
 int32_t sim_control( uint32_t which );

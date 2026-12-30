@@ -72,8 +72,10 @@ int car2_setup( Vehicle* v, const int8_t s[12] )
 	{
 		return 0;
 	}
-	// Pressures: package 3. Until a track can ask for them they must be stock.
-	if ( s[3] != 0 || s[4] != 0 )
+	// Pressures (package 3): steps of 0.05 bar, stock on a track without the
+	// tyre of version 3. Nothing is changed when any byte is refused.
+	if ( s[3] < -6 || s[3] > 6 || s[4] < -6 || s[4] > 6 ||
+		 ( ( s[3] != 0 || s[4] != 0 ) && ( v->features & SIM_FEATURE_TYRE2 ) == 0u ) )
 	{
 		return 0;
 	}
@@ -88,6 +90,7 @@ int car2_setup( Vehicle* v, const int8_t s[12] )
 	v->wing = s[0];
 	v->bias = s[1];
 	v->gearing = s[2];
+	tyre2_setup( v, s[3], s[4] );
 	for ( uint32_t which = SIM_CTL_BRAKE_MIGRATION; which < SIM_CTL_COUNT; ++which )
 	{
 		v->ctl[which] = s[3u + which];
@@ -226,6 +229,11 @@ static float sMapKw( float kmh )
 static const float kBrakeShare[2][7][CAR2_BRAKE_SPEEDS] = {
 #include "car2_brake.inc"
 };
+// The same for a track that also has the tyre of version 3: it holds more,
+// so more load moves forward in a stop and the rear axle's share is smaller.
+static const float kBrakeShare2[2][7][CAR2_BRAKE_SPEEDS] = {
+#include "car2_brake2.inc"
+};
 
 static float sShareRow( const float* row, float kmh )
 {
@@ -240,6 +248,13 @@ static float sShareRow( const float* row, float kmh )
 	}
 	int i = (int)x;
 	return row[i] + ( x - (float)i ) * ( row[i + 1] - row[i] );
+}
+
+float car2_brake_share2( int wing, float kmh, float wetness )
+{
+	int row = wing < -3 ? 0 : ( wing > 3 ? 6 : wing + 3 );
+	float dry = sShareRow( kBrakeShare2[0][row], kmh );
+	return wetness > 0.0f ? dry + sClamp01( wetness ) * ( sShareRow( kBrakeShare2[1][row], kmh ) - dry ) : dry;
 }
 
 float car2_brake_share( int wing, float kmh, float wetness )
@@ -278,7 +293,8 @@ float car2_decel( Vehicle* v, float v_fwd )
 void car2_brake_split( Vehicle* v, float v_fwd, float held_front, float held_rear, int shifting, float* front, float* rear )
 {
 	float total = *front + *rear;
-	float share = car2_brake_share( v->wing, 3.6f * sAbs( v_fwd ), v->wetness );
+	float share = ( v->features & SIM_FEATURE_TYRE2 ) != 0u ? car2_brake_share2( v->wing, 3.6f * sAbs( v_fwd ), v->wetness )
+															: car2_brake_share( v->wing, 3.6f * sAbs( v_fwd ), v->wetness );
 	float pressure = v->brake_pressure;
 	// Balance: a point of front share per step, as the setup always meant it.
 	// Migration: toward the rear (+) or the front (-) as the pedal comes off.
