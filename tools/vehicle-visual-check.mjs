@@ -4,7 +4,7 @@
 // --teams=a,b and --views=side,far take a part of the set, painted or with --clay, for quick looks while shaping.
 // --light=midday|overcast|night|wet takes the pictures in that light; midday without it.
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkWebGL, freeze } from "./practice-webgl.mjs";
 
@@ -239,6 +239,22 @@ await checkWebGL(["gp"], async page => {
   assert.ok(!info.ranked && !info.fault);
   await freeze(page);
   console.log(info);
+  // The player's own car gets its finer side picture 2.5 s after it is first seen (car.js, fineSide), and the clock stands still
+  // here. Let it run for that car alone until the picture is on the card, then set it back, so that every light and cloud stays.
+  const fine = () => page.evaluate(async () => {
+    const game = window.__sttr, still = performance.now;
+    let side = null, late = 0;
+    game.car.traverse(o => { side ??= [o.material].flat().find(m => m?.userData?.liveryUniforms)?.userData.liveryUniforms.uLiverySide; });
+    const first = side?.value;
+    performance.now = () => still() + late;
+    for (let k = 0; side && side.value === first && k < 600; k++) {
+      late += k ? 30 : 2600;
+      game.renderOnce(0);
+      await new Promise(done => setTimeout(done, 2));
+    }
+    performance.now = still;
+    return !!side && side.value !== first;
+  });
   // The car mirrors its surroundings from the second frame on: the first picture would be darker than all the others.
   for (let k = 0; k < 3; k++) await page.evaluate(v => { window.portrait(v); }, angles.left);
   const pick = key => args.find(a => a.startsWith(key))?.slice(key.length).split(",");
@@ -259,7 +275,9 @@ await checkWebGL(["gp"], async page => {
       await page.evaluate(() => window.unclay());
       console.log(team, "clay");
     }
-    await writeFile(join(out, "outline.json"), JSON.stringify(outline));
+    // A set taken in parts keeps the teams of the parts before this one.
+    const before = JSON.parse(await readFile(join(out, "outline.json"), "utf8").catch(() => "{}"));
+    await writeFile(join(out, "outline.json"), JSON.stringify({ ...before, ...outline }));
     return;
   }
   const banner = await page.evaluate(bannerCheck);
@@ -287,7 +305,7 @@ await checkWebGL(["gp"], async page => {
       game.renderOnce(20);
       return game.car.userData.shape;
     }, team);
-    console.log(team, shape);
+    console.log(team, shape, await fine() ? "fine side picture" : "normal side picture");
     assert.equal(shape, team);
     for (const [id, view] of Object.entries(angles)) {
       if (views && !views.includes(id)) continue;
@@ -296,6 +314,7 @@ await checkWebGL(["gp"], async page => {
     }
   }
   await page.evaluate(() => { __sttr.setLivery(__sttr.teamLiveries[0].id); });
+  await fine();
   for (const [id, view] of Object.entries({
     flap: [[-1.46, .27, 2.56], [-.40, .01, 2.06], 18],
     actuator: [[.95, .98, -3.12], [0, .51, -1.83], 24],
