@@ -444,3 +444,49 @@ Means use the five driving excerpts. The candidate received the same mean across
 - Browser QA passed all 19 local scenes, five R16 comparisons, five release comparisons and six recording comparisons. Both sides played. Reveal, looping and the trace display worked on the applicable pages. The grip page started with consent unchecked and 40 trials. Playback copies retain source credits.
 - The last reviewer preferred the new idle, scripted high-rpm case and lift to the release. Launch and the loaded changes still lost. At idle, a believable low pulse needs quieter and less periodic mechanical details. Under load, engine sound still buries air and road noise. Gear engagements retain similar edges. The upper sweep still has a sustained vowel quality. Two successive independent reviewers gave identical scores to both versions in every direct previous-revision pair. Stop under the 004 plateau rule. **10/10 is unverified.** Scores for the real recordings also reflect microphone placement, vehicle differences and recording quality.
 - Next useful evidence is a clean cockpit recording of the target hybrid with synchronized crank, throttle, wheel and gear telemetry. Use it to compare the shift envelope, quiet body vibration, road level and wind independently at the same speed. Repeat with a human driver on headphones before release. Local implementation only. No merge, push, deployment or live sign-off for this pass.
+
+## 2026-12-30 · Shifts and cockpit ambience
+
+The listener heard the same bark after each gear change and lost the sense of being in the car. The user asked to continue beyond the previous plateau. Codex 004 owns the audio work on `codex/sound-004`. The radio initialization task stays separate.
+
+### What changed
+
+- R21 · `290f6b6e`. On a measured shift, the crank tells us the pitch. During the first cut its readings went from 6,673 to 5,522 rpm. The old estimate substituted about 5,338 to 5,320. The selected gear still controls the tooth mesh. Replays without usable shaft data retain the estimate. A played paddle or engagement suppresses its duplicate. The worklet varies its catch, residual fuel and recharge by load and gear. An optional synchronized left/right pair brings speed-dependent air over the visor through a cut. It reacts to draft, lateral wind, rain, replay speed and radio ducking. Leaving the car or dropping audio quality frees the pair.
+- R22 · `9340f398`. For consecutive loaded gears, use the crank drop during the outgoing cut to adjust the time to regain pressure. Keep the differential and road audible under the motor. The steady case sound and the lighter idle were easier to separate. On lift the wash became too loud.
+- R23 · `a4b95c34`. The model of paths around the head and tub now starts at 0.47 and 0.63 ms and vents sooner. The longer path is an estimate. A motor under engine braking retains inlet suction after the pedal closes. Suspension travel excites the case toward the loaded side, without changing its pitch. Reduce the final drive and air on lift. This uses existing driver inputs. The vehicle simulation and recorded traces are unchanged.
+
+### Listening references
+
+The [ledger](SOUND-SOURCES.md) lists source pages, contributors, licences, edits and hashes. The 4.36 s left/right loops came from Félix Blume’s CC0 open-window highway recording. The 280–5,700 Hz band excludes most of the donor motor. Each channel shares the same interval, seam, starting fraction and playback rate. The ground bank gained 124,320 bytes and remains optional. These are road-car air sounds. Window geometry and microphone position differ from a helmet. The V6 and Mini CC0 sources were already in the optional contact bank.
+
+The newer [rally onboard by efksound](https://freesound.org/people/efksound/sounds/193679/) has several loaded changes in one clean passage. The [luminadii gravel recording](https://freesound.org/people/luminadii/sounds/336796/) separates the dry rattles near the occupants from the lower engine note. Both recordings contain speech elsewhere. Only the speech-free excerpt of the first is in the audition, attributed under CC BY 3.0. No rally samples ship with the game. Clio, Regera, Mini and exterior Formula V6 comparisons retain their individual limitations, including different powertrains, contact microphones and overlap between the Mini comparison and the case source.
+
+OpenAI Sound generated isolated studies of a 7 s wind bed and 9 s light cockpit rattle, then an 8 s shift and lift. The first two informed how much the air could move and how intermittent the fine knocks should be. In the combined take the wind overwhelmed the motor, so it was excluded from level calibration. These were private listening studies. No generated sound, voices or music entered the game or comparison clips.
+
+### Checks during development
+
+The first audio run began before the rebuilt cut table had been written. Five tests hit missing entries. With the matching table and bank, all 132 passed. A same-gear-pair recovery test compares the level 50 ms after seating to the steady level at the same rpm. That normalization isolates the timing from the change in pitch. A separate test checks the direction of the load transfer without moving the pitch. The 12,000 rpm clip is scripted. The practice car has a 7,500 rpm limit and changes gear near 6,950 rpm.
+
+The R21 and R22 production entries were 6,187,743 and 6,187,750 bytes, or 2,401,812 and 2,401,815 gzip. The PR 230 control was 6,191,659 and 2,401,955. This is a build size check. It does not establish timing or playback performance.
+
+### Later revisions and repeat checks
+
+- R24 · `f8b08d14`. The onboard reference keeps the low mechanical sound moving through a short shift while the sharper component falls. Carry a share of the firing order with the turning crank, rebalance the low body resonance and clear history on a seek. This cut depth improved without winning the blind comparison.
+- R25 · `b4d34a32`. The Mini’s left contact microphone supplies quieter mount vibration off centre. The idle surge was attenuated, the open-air breeze at low speed raised and the low-frequency boost on lift reduced. The optional contact bank was 181,485 bytes. A stale 12-second test double no longer covered the bank. Use the actual final cut plus the encoder guard in the fixture. The production duration check stays intact.
+- R26 · `ebe80017`. Slow the fall of the rougher engine orders when the driver lifts, keep the lower order moving across a cut and expose the crankcase during recovery. A test checks release and return without a second vent. The production entry was 6,187,813 raw and 2,401,808 gzip. R25 used 2,401,806 gzip.
+- R27 · `f8949b29`. The R25 listener located a recurring double cough around 0.7 and 2.4 seconds. At 900 rpm the old 1.013 s source turned over every 0.8554 seconds. Its second repeat fell 1.711 seconds later. Rebuild the sustained idle and mount textures offline from short sections of the credited recordings. For each join, find the best normalized waveform match in a local search and blend over the aligned interval. This preserves short firing sequences. The two loops now last 5.087 and 4.397 s at unit playback rate. The sharper exhaust component falls earlier than the lower mechanical response in a cut. The game still controls pitch and engagement timing.
+
+For the 0.5–3.9 s practice idle, use the mono sum of the two ears after a third-order Butterworth bandpass and compare the waveform with a delayed copy. In the 42–250 Hz band, correlation at 1.711 s fell from 0.695 to 0.065 between R25 and R27. At the mount’s old 1.247 s period in the 1,400–3,500 Hz band it went from 0.736 to 0.006. These measurements check the previous repetitions. The new edits can still repeat during a long stationary wait.
+
+### Cut measurement
+
+Run `python tools/sound-cut-meter.py <193679 preview> <previous cockpit folder> <new cockpit folder>`. Each entry is the minimum of 20 ms RMS windows from 140 ms before to 80 ms after engagement, relative to the mean of the seven dB readings 300–160 ms before it. The lower and upper bands use 20 ms Hann-windowed mid-channel spectra. Their minima need not coincide. The full-band result uses both ears. Negative values mean a dip. The launch report separately compares whole 60 ms periods immediately before engagement with a 90 ms reference.
+
+| Cut | R20 full, dB | R27 full, dB | R20 55–510 Hz, dB | R27 55–510 Hz, dB |
+|---|---:|---:|---:|---:|
+| 1 → 2 | −8.69 | −4.20 | −13.21 | −6.74 |
+| 2 → 3 | −6.00 | −4.95 | −7.83 | −7.11 |
+| 3 → 4 | −3.48 | −3.54 | −4.84 | −5.80 |
+| 4 → 5 | −4.30 | −2.04 | −7.17 | −6.16 |
+
+The rally passage has five apparent changes by ear. Its full-band dips range from 1.80 to 4.35 dB, and 55–510 Hz dips range from 2.19 to 6.25 dB. Second gear still loses more than this example and the upper range is often less interrupted. Different ratios, recording chains and levels of insulation limit the comparison. Preserve the observed gear intervals and pitch. Do not randomize a physical shift to avoid perceived repetition.
