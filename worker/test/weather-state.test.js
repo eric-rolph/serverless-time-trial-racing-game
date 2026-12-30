@@ -247,12 +247,26 @@ describe("the weather of a session", () => {
         expect(Math.abs(look.glow - last.glow), `glow ${where}`).toBeLessThan(0.08);
         expect(Math.abs(Math.log(look.fogFar / last.fogFar)), `fogFar ${where}`).toBeLessThan(0.03);
         for (const c of colours) shade(look[c]).forEach((v, i) => expect(Math.abs(v - shade(last[c])[i]), `${c} ${where}`).toBeLessThan(5));
-        // Shadows never swing round in sight: where the light's direction steps (the moon takes over), the light is out
-        const turn = Math.hypot(look.el - last.el, (((look.az - last.az) % 360 + 540) % 360 - 180) * Math.cos(look.el * Math.PI / 180));
-        expect(turn * Math.min(look.sunInt, last.sunInt), `turn ${where}`).toBeLessThan(0.2);
+        // Shadows never swing round: also where the moon takes over, the lamp climbs over the top, a degree a second at most
+        const rad = Math.PI / 180, cos = Math.sin(look.el * rad) * Math.sin(last.el * rad) + Math.cos(look.el * rad) * Math.cos(last.el * rad) * Math.cos((look.az - last.az) * rad);
+        expect(Math.acos(Math.min(1, cos)) / rad, `turn ${where}`).toBeLessThan(1);
+        expect(look.el, `height of the lamp ${where}`).toBeGreaterThanOrEqual(5.99);
         last = look;
       }
     }
+  });
+
+  it("keeps the lamp burning through the dusk: the key of the floodlights is never dimmed while the moon takes over", () => {
+    const plan = runningWeather("golden-evening", "moab", "916939");
+    let least = Infinity, west = 0, east = 0;
+    for (let t = 0; t <= 2400; t += 5) {
+      const state = weatherAt(plan, t), look = lookOf(state);
+      least = Math.min(least, look.sunInt);
+      if (state.sun.el > -5) west = look.az;
+      if (state.sun.el < -13 && !east) east = look.az;
+    }
+    expect(least).toBeGreaterThan(0.12);
+    expect(Math.abs(((east - west) % 360 + 540) % 360 - 180)).toBeGreaterThan(90); // from the side of the sun to the side of the moon
   });
 
   it("brings a front in over its time and leaves it standing", () => {

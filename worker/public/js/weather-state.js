@@ -416,7 +416,9 @@ const NIGHT_RAIN = open({ ...PRESETS.night, skyTop: 0x0b0d13, skyHorizon: 0x1b1f
   hemiInt: 0.27, sunInt: 0.05, wetness: 1, glow: 3.4, atmoHaze: 0.7, rain: 0.5 });
 const SKY_COLOURS = ["skyTop", "skyHorizon", "cloudTint", "cloudShadow", "fog", "glowC", "hemiSky"];
 const AIR_FIELDS = ["fog", "fogNear", "fogFar", "haze", "disc", "atmoHaze", "glowC", "skyHorizon", "skyTop", "bloomStrength", "bloomThreshold", "gradeSat", "sunInt", "sunColor", "exposure"];
-const SUN_MIN = 6, MOON_MIN = 14, MOON_FROM = -9; // degrees: the lowest light that still draws shadows; below MOON_FROM the moon is the lamp
+const SUN_MIN = 6, MOON_MIN = 14, MOON_FROM = [-6, -12]; // degrees: the lowest light that still draws shadows; between the two heights of MOON_FROM the moon takes over from the sun
+/** A direction from its height and bearing, as a vector whose second number points up. */
+const aim = (el, az) => [Math.cos(az * DEG) * Math.cos(el * DEG), Math.sin(el * DEG), Math.sin(az * DEG) * Math.cos(el * DEG)];
 
 /**
  * The look of a state: a row like those of PRESETS, plus rain (0..1), rainSun, windX and windZ (m/s over the ground,
@@ -544,11 +546,18 @@ export function lookOf(state, { wet = false, north = 0 } = {}) {
   }
 
   // ---- Where the light comes from: the sun while it is up and a while after, then the moon
-  // The lamp changes sides while it is dark: no shadow turns round in sight
-  const byMoon = el < MOON_FROM, from = byMoon ? moon : sun;
-  L.sunInt *= byMoon ? smooth(0, 1.5, MOON_FROM - el) : smooth(0, 2.5, el - MOON_FROM);
-  L.el = Math.max(from.el, byMoon ? MOON_MIN : SUN_MIN);
-  L.az = (((north + from.az) % 360) + 360) % 360;
+  // After dark the same lamp is the key of the floodlights, so it can never go out: in the dusk it climbs from the
+  // side of the sun over the top to the side of the moon, and every shadow follows it slowly
+  const over = smooth(MOON_FROM[0], MOON_FROM[1], el), lamp = aim(Math.max(sun.el, SUN_MIN), sun.az);
+  if (over > 0) {
+    const to = aim(Math.max(moon.el, MOON_MIN), moon.az), angle = Math.acos(clamp(lamp[0] * to[0] + lamp[1] * to[1] + lamp[2] * to[2], -1, 1));
+    if (angle > 1e-4) {
+      const a = Math.sin((1 - over) * angle) / Math.sin(angle), b = Math.sin(over * angle) / Math.sin(angle);
+      for (let i = 0; i < 3; i++) lamp[i] = lamp[i] * a + to[i] * b;
+    }
+  }
+  L.el = Math.asin(clamp(lamp[1], -1, 1)) / DEG;
+  L.az = (((north + Math.atan2(lamp[2], lamp[0]) / DEG) % 360) + 360) % 360;
   L.wetness = wet ? 1 : 0;
   L.damp = 0;
   const out = { ...L, rain: rate, rainSun: rate > 0 ? shower : 0, lightning: rate > 0 ? state.lightning.rate : 0, tower: sky.tower, shimmer: air.shimmer * day };

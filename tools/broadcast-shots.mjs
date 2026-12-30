@@ -128,6 +128,7 @@ async function weather(surface) {
   const { place, keys } = await page.evaluate(() => __sttr.weather()), asked = option("--weather") ?? "all";
   for (const key of asked === "all" ? keys : asked.split(",").filter(k => keys.includes(k))) {
     assert.ok(await page.evaluate(key => __sttr.setWeather(key), key), key + " cannot be shown");
+    await page.evaluate(() => __sttr.weatherTime?.(0)); // the situation as it is named, before its weather moves on
     for (const camera of list("--cameras", ["tv", "cockpit"])) {
       await page.evaluate(mode => __sttr.setCamera(mode), camera);
       for (const at of list("--moments", [.33]).map(Number)) {
