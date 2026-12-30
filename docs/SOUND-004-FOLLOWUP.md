@@ -4,6 +4,8 @@
 
 The reference game audio is [PR 230](https://github.com/eric-rolph/serverless-time-trial-racing-game/pull/230), deployed as `492d17b` and retained in `f549583`. This review covers changes after that release. It adds no multiplayer, car, physics, weather or cockpit code. The first-play radio warning remains with 003.
 
+> **Updated listening evidence** · Use the continuous drives and corrected grip comparison at the end of this document. The earlier batch player dropped the radio in 32 trials. The older balance figures remain here only to explain the correction.
+
 ## What to listen for
 
 - **Strike and recovery**. At 2.45 s in the barrier scenes the throttle stays constant. The sound now uses the original contact strength for the drivetrain, even when a warm recording reduces the synthesized layer to 11.5%. Torque through the gears, intake and exhaust recovers over 540 ms. A bystander's crash, a panel rub and a foam board should leave the player's driveline alone.
@@ -151,8 +153,85 @@ All **546 tests in 21 suites** passed on the final code. The production build an
 
 - Use the shared queue for Chrome, builds and renders. For the isolated timing check use `q.py run --name "Apex audio timing" --cpu 3 --ram 3 --workers 6 --alone -- node tools/sound-timing.mjs <timing.json>`. Use the same browser, local machine and 48 kHz output. The script writes raw rows and summary statistics. Keep timeline cuts in the measurement.
 - Use `node tools/sound-scenes.mjs` for music. Run the audio suites with one Vitest worker. Check a real time trial and race finish on the integrated revision before release.
-- Run `node tools/sound-audition.mjs <output>` for 11 studio scenes, then give it `--onboard` for three additional scenes. The optional positional argument after `--onboard` points the same driver at the control public directory. Use `--grip` separately for the 40 stimuli. Run `python tools/sound-grip-meter.py <Grip.html> <report.json>` to reproduce the stereo checks with NumPy.
+- Run `node tools/sound-audition.mjs <output>` for 11 studio scenes, then give it `--onboard` for six additional scenes. The optional positional argument after `--onboard` points the same driver at the control public directory. Use `--grip` separately for the 40 stimuli. Run `python tools/sound-grip-meter.py <Grip.html> <report.json>` to reproduce the stereo checks with NumPy. Add `--check-radio` with ffmpeg installed to reject missing calls.
 - Prepare blind pairs with `python tools/sound-pairs.py <candidate> <control> <previews> <new directory> --onboard`. Keep the key outside the audition folder. Carry the source credits with any samples. Use a new listener when there is new evidence.
 - A meaningful next comparison needs synchronized interior and exterior V6 recordings with driver inputs, speed and engine RPM during a shift and coast. The release and candidate both have a large level step just after the shift. Get an impact with measured wheel deceleration, a controlled slide into partial recovery and a pass near a known reflecting wall. Keep road and exhaust audible during coast. Test a second vehicle independently of the radio. For the synthetic wet hit preserve a longer rough release. Keep the warning intelligible under the heaviest mix. Protect the measured left/right and front/rear distinction when revisiting the tyre pulses.
 
 Local only. No merge, deployment, real-device listener certification or change to the first-play radio path in task 003.
+
+## 30 December 2026 · Continuous drives and the audition clock
+
+Codex 004 · `c2c641bf` on `codex/sound-004` · local implementation and tests
+
+The old offline player scheduled the full run before Chrome processed its first sample. On a gain with no prior automation, the first linear ramp could start at time zero. That made the whole approach to an upshift quieter. A controlled 12,000 rpm render measured **+7.1 dB** across the change. Holding the gain at unity until engagement reduced it to **+1.1 dB**, the same as omitting the shift effect. This explains a problem with the evidence. It does not establish a two-second fade in the live game.
+
+The player now advances the offline context as it schedules gear changes and contacts. Both versions of the comparison used this clock and the same scripts. Runtime gain automation also starts explicitly at the event time and preserves a dip already in progress. Treat earlier listening comments about shift and impact levels with caution.
+
+The three new 7,500 rpm drives are scripted. In the bend, front slip peaks near 1.8 s and rear slip builds from 3.36 s. In the coast, the pedal closes from 1.62 s and reopens from 3.9 s without a gear change. In threshold braking the left front locks and speeds up again with ABS off. All three keep engine, road and tyre feedback together. The preset tyre gallery is still useful for isolated states.
+
+- Keep the lower case resonance turning through the cut. Let the air release decay faster, and reduce the electric and gear tones under braking. Retain the measured crank speed.
+- Give scrub and sliding different entry and exit thresholds. The tyre recording and tread filter follow the same adhesion pulse, including on a stopped wheel. No added loop per wheel.
+- Reduce the duplicated crunch on a synthetic wall hit and delay the second body response to 151 ms. A warm concrete strike retains its 94 ms response. Both continue to unload the shafts from the full impulse.
+- An original eight-second OpenAI Sound study informed the listening pass. It resembled an outside pass more than a fixed cockpit microphone. It was kept separate from the field recordings, blind pairs and game assets. No new sample, input or licensing changes.
+
+### Corrected render checks
+
+The reference is a new local render of `f549583` with the PR 230 audio. Pre-shift RMS uses 1.65–2.00 s, re-engaged RMS uses 2.17–2.40 s. The last column compares 1.7–6 kHz with 100–900 Hz during 4.65–5.45 s. A more negative number indicates a darker coast.
+
+| Revision | Range | Pre-shift dBFS | Re-engaged dBFS | Difference | Coast tilt |
+|---|---:|---:|---:|---:|---:|
+| PR 230 | 7,500 | −19.25 | −19.51 | −0.26 dB | −12.17 dB |
+| c2c641bf | 7,500 | −18.57 | −18.24 | +0.33 dB | −16.32 dB |
+| PR 230 | 12,000 | −17.70 | −17.35 | +0.35 dB | −11.70 dB |
+| c2c641bf | 12,000 | −16.78 | −16.42 | +0.36 dB | −15.53 dB |
+
+At 7,500 rpm, the first 210 ms after lift measured −16.86 dBFS against −18.30 immediately before lift. Check this brief rise by ear. Circumstances differ between the real and synthetic clips. For the V6 comparison, tilt measured −9.21 dB in the game and −17.88 dB in the exterior recording. For the tyre comparison, −9.41 and −2.76 dB. Neither pair has matched car, speed, microphone or surroundings.
+
+All 552 checks in 21 suites passed. The entry bundle measured 6,189,873 bytes and 2,401,817 gzip, respectively 1,786 and 138 bytes below the control. Production banks decoded. The scene test passed 17 states and 16 transitions per rate at 44.1 and 48 kHz. The browser played menu, time trial results, race win, return and wake, and fell silent during countdown, restarts and mute. It also played 17 audition scenes, both sides of nine revision and five recording comparisons, and loaded all 40 grip trials. The highest peak was 0.833. The first grip comparison is withdrawn because only the clear pass in each group retained the radio call. See the corrected comparison below. No further speed runs. The last measured budget overrun stays open.
+
+### Follow-up after the first continuous comparison
+
+A fresh blind listener gave `c2c641bf` **5.44 realism and 5.22 place** across nine game pairs. PR 230 earned 5.33 and 4.89 in that comparison. The dry barrier and coast improved, six pairs tied and the skid lost. The two field pairs gave 5.00 and 4.50 to the game against 8.50 and 7.00 for the recordings. The reviewer heard mechanical chatter under sliding and a sudden end to the brake noise. They heard the 4.1 s clack as separate from the engine. The largest paired loudness difference was 0.000017 LU.
+
+The next local revision, `ae8a66ac`, reduced pulse depth and the extra rasp under spin, kept a steadier road bed and eased the lower resonance in as the remaining charge decays. The previous vent trigger needed a large pedal change in one frame. Retained charge now distinguishes a 160 ms lift from a slow roll-off at 30, 60 and 120 frames per second. At 7,500 rpm the short lift window changed from a 1.44 dB rise to a 0.65 dB fall. Across the shift itself, the change measured +0.29 dB at 7,500 rpm and +0.44 dB at 12,000 rpm.
+
+For the final comparison, the three continuous drives supply same-tick wheel speeds and derive crank speed from the driven axle and the selected gear. Both roots warm the same drive and rotor event banks. The audition page fixes its random seed before initialization to reduce variation between comparisons. The game keeps its own random source. The old and new review panels have different listeners and inputs. Compare the two sides within each panel.
+
+### Corrected grip comparison
+
+The old player scheduled five trials into one offline graph. Starting the next radio call immediately disconnected the previous source before Chrome rendered the sound. The clear pass was last each time. Brake heat could also carry between wheels. The new player starts one graph per trial. Use the new Grip page for listening.
+
+The radio check measures normalized correlation against the first 560 ms of the supplied call, in the 900–3,600 Hz band and within 10 ms of its expected position. With a detection threshold of 0.20 the two earlier batches tested had **8 of 40** matches. The rebuilt batch has **40 of 40**, minimum 0.580. This checks presence. It cannot establish speech intelligibility.
+
+| Median change from matched clear pass, dB | Front left | Front right | Rear left | Rear right |
+|---|---:|---:|---:|---:|
+| Balance toward loaded wheel | 4.52 | 4.23 | 2.25 | 2.31 |
+| Spectral tilt | 3.60 | 3.92 | −0.92 | −0.60 |
+
+All 32 balance changes point toward the affected wheel. Front tilt exceeds rear tilt in 16 of 16 comparisons. The corrected shifts are substantially smaller than the old figures. Human wheel identification with radio and traffic is unverified.
+
+555 tests passed across 21 suites. The production entry measured 6,189,873 bytes and 2,401,816 gzip, 139 gzip bytes below the reference. Both playback rates and all menu and result checks above passed again. The final browser check exercised every scene and every A/B button, verified the nine repeat windows, checked the five field links and counted the 40 grip trials. No game session or new frame time measurement ran.
+
+### Final blind listening pass on ae8a66ac
+
+A second fresh reviewer heard 22 mono previews from randomized stereo pairs. No pair differed by more than 0.000006 LU. **Realism was 6.61/10 against 6.17 and sense of place was 6.33/10 against 5.89** on nine comparisons with PR 230. Averaging the two dimensions within each pair gave five wins, three ties and one loss. The last two rows use field recordings as the comparison and are excluded from those means.
+
+| Scene | Revised realism | Revised place | Comparison realism | Comparison place |
+|---|---:|---:|---:|---:|
+| 12,000 rpm | 7 | 6 | 6.5 | 6 |
+| Recorded concrete strike | 6.5 | 6 | 5.5 | 4.5 |
+| Corner exit | 7 | 7.5 | 7 | 7.5 |
+| Braking and recovery | 6 | 5.5 | 6 | 5.5 |
+| In-gear coast | 7 | 6.5 | 6 | 5.5 |
+| Synthetic strike in rain | 6 | 6 | 6 | 6.5 |
+| 7,500 rpm | 7 | 6.5 | 6 | 5.5 |
+| Slide, lock, spin | 7 | 7 | 6.5 | 6 |
+| Recorded strike in rain | 6 | 6 | 6 | 6 |
+| Exterior V6 reference | 6.5 | 6 | 9 | 8 |
+| Road-car tyre reference | 6.5 | 6 | 8 | 6.5 |
+
+The reviewer heard a lower, more gradual release at 1.8–2.6 s in the coast, and a clearer connection between contact noise and tyre squeal at 3.5–5.5 s in the skid. The secondary response in the recorded dry hit was preferred. The released synthetic hit in rain still had a more distinct rattling tail. The motor underneath barely changed to this listener.
+
+Both continuous reviews identified a strong exit howl around 4–5 s that obscures the driver's motor, and a sudden loss of brake texture near 3.3 s followed by a thin ring. Both braking comparisons tied the released build. The full-load sweep still sounded too regular against the V6 recording. More scores on the same scripts cannot resolve those gaps. The next useful evidence is synchronized crank, tyre and pedal traces with a matched onboard recording, and a driver identifying the threshold on headphones with the corrected radio mask. No 10/10 or human sign-off. No push, merge or deployment.
+
+For reproduction, run both sets of auditions with the same version of the tools. Set `APEX_SOUND_ROOT` to an absolute path to the control's `worker/public` only in the control process. Keep the variable unset when rendering the candidate. The two event banks and shaft inputs should be the same for each pair. The game does not read this test setting.
