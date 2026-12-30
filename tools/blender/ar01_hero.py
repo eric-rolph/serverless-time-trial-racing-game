@@ -1003,6 +1003,10 @@ def build_diffuser():
     faces += [(a + k, a + k + 1, a + n - 2 - k, a + n - 1 - k) for a in (0, last) for k in range(n // 2 - 1)]  # the edge of the sheet at both ends
     add_mesh("Rear_Diffuser", "carbon_matte", [p for r in rings for p in r], faces)
     for s in SIDES:
+        # A lip stands on the trailing edge of the roof, outside of the tail, which has its own box in car.js.
+        top = diffuser_roof(-0.418) + 0.004
+        plate(f"Diffuser_Lip_{s}", "carbon", outline([(0.212, top - 0.004, 0.002), (0.212, top + 0.016, 0.004), (0.352, top + 0.016, 0.008), (0.372, top - 0.004, 0.002)], 0.8),
+              lambda x, y: (s * x, y, HUB_R - 0.418 - 0.25 * (y - top)), 0.004, 0.0015, inner=())
         for i, x0 in enumerate((0.118, 0.238)):
             rings = []
             for d in np.linspace(0.16, -0.396, level.n(9, 5)):
