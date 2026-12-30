@@ -1032,7 +1032,7 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     // Dyed cloth is a little greyer than paint in the same colour. The cloth's sheet is a pale grey.
     _c.setHex(team?.primaryHex ?? 0xb0160a);
     const grey = (_c.r * 0.3 + _c.g * 0.5 + _c.b * 0.2) * 0.9 + 0.035;
-    _c.setRGB(lerp(_c.r, grey, 0.16), lerp(_c.g, grey, 0.16), lerp(_c.b, grey, 0.16)).multiplyScalar(mats.suit.map ? 0.95 : 0.78);
+    _c.setRGB(lerp(_c.r, grey, 0.16), lerp(_c.g, grey, 0.16), lerp(_c.b, grey, 0.16)).multiplyScalar(mats.suit.map ? 0.60 : 0.50);
     for (let i = 0; i < suitShade.length; i++) col.setXYZ(i, _c.r * suitShade[i], _c.g * suitShade[i], _c.b * suitShade[i]);
     col.needsUpdate = true;
   };
