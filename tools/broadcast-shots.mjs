@@ -121,10 +121,15 @@ async function pack(surface) {
       const eye = camera.position.clone().set(p[0] - t[2] * 8.5, p[1] + 2.4, p[2] + t[0] * 8.5);
       const rivals = effects.updateRivals.bind(effects), draw = postFx.render.bind(postFx);
       effects.updateRivals = (dt, list, wet, time) => rivals(dt, list, wet, time, eye);
+      // Trees, tyre walls and stands pick their detail for the camera that draws, as in play: the game has only
+      // told them where its own camera is
+      let world = null;
+      postFx.scene.traverse(o => { if (o.userData.focusVerge) world = o; });
       postFx.render = options => {
         camera.position.copy(eye); camera.up.set(0, 1, 0);
         camera.lookAt(car.pos[0], car.pos[1] + .5, car.pos[2]);
         camera.fov = lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+        world?.userData.focusVerge(camera);
         draw({ ...options, speed: 0 });
       };
       let away = Infinity, k = 0;
@@ -164,7 +169,8 @@ async function side() {
     if (signs) for (const b of [0, Math.floor((signs.count - trays) / 36) * 18]) {
       const c = [0, 1, 2].map(k => (signs.array[b * 3 + k] + signs.array[(b + 4) * 3 + k]) / 2), f = near(c[0], c[2]), road = at(f, 0, 0);
       const out = [c[0] - road[0], 0, c[2] - road[2]], l = Math.hypot(out[0], out[2]) || 1;
-      views.push([`side-board-back-${b ? 2 : 1}`, [c[0] + out[0] / l * 5, c[1] + .4, c[2] + out[2] / l * 5 + 2.5], c, 45]);
+      // from between the board and the fence behind it
+      views.push([`side-board-back-${b ? 2 : 1}`, [c[0] + out[0] / l * 2.8, c[1] + .3, c[2] + out[2] / l * 2.8 + 1.4], [c[0], c[1] - .5, c[2]], 62]);
     }
     // The back of a countdown board that stands on the fence: its last six corners, or the six before the edges of all the trays
     const fenceSigns = named("Circuit signs")[0];
@@ -190,9 +196,12 @@ async function side() {
       const game = __sttr, { postFx } = game, { camera } = postFx;
       delete postFx.render;
       const draw = postFx.render.bind(postFx);
+      let world = null; // see pack(): the scenery is told which camera draws
+      postFx.scene.traverse(o => { if (o.userData.focusVerge) world = o; });
       postFx.render = options => {
         camera.position.set(...eye); camera.up.set(0, 1, 0); camera.lookAt(...look);
         camera.fov = lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+        world?.userData.focusVerge(camera);
         draw({ ...options, speed: 0, aperture: 0 }); // before the start the game blurs the picture
       };
       for (let k = 0; k < 24; k++) { game.renderOnce(33.3); if (k % 8 === 0) await new Promise(requestAnimationFrame); }
