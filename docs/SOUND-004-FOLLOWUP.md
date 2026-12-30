@@ -4,11 +4,11 @@
 
 The reference game audio is [PR 230](https://github.com/eric-rolph/serverless-time-trial-racing-game/pull/230), deployed as `492d17b` and retained in `f549583`. This review covers changes after that release. It adds no multiplayer, car, physics, weather or cockpit code. The first-play radio warning remains with 003.
 
-> **Updated listening evidence** · Use the continuous drives and corrected grip comparison at the end of this document. The earlier batch player dropped the radio in 32 trials. The older balance figures remain here only to explain the correction.
+> **Latest result** · [Round 16](#round-16--the-return-to-idle) scored 6.3/10 for realism and 5.8/10 for sense of place. See [the paired tests](#wheelspin-brake-recovery-and-wet-contact) and [corrected grip checks](#corrected-grip-comparison). The earlier batch player dropped the radio in 32 trials. The older balance figures remain here only to explain the correction.
 
 ## What to listen for
 
-- **Strike and recovery**. At 2.45 s in the barrier scenes the throttle stays constant. The sound now uses the original contact strength for the drivetrain, even when a warm recording reduces the synthesized layer to 11.5%. Torque through the gears, intake and exhaust recovers over 540 ms. A bystander's crash, a panel rub and a foam board should leave the player's driveline alone.
+- **Strike and recovery**. The fixed-throttle tests hold speed through the collision at 2.45 s. In the separate wet oval test the car slows to a stop. The sound now uses the original contact strength for the drivetrain, even when a warm recording reduces the synthesized layer to 11.5%. Torque through the gears, intake and exhaust recovers over 540 ms. A bystander's crash, a panel rub and a foam board should leave the player's driveline alone.
 - **Slide, lock and spin**. In the six-second tyre comparison the front pair locks at 3 s and the rear pair spins at 4.5 s. Each corner re-arms after release. Rotating wear follows the same-tick wheel speed, including a measured zero. On unloading, the sample above the grip warning stops. An audio quality change preserves the lock state.
 - **Shift and lift**. The power runs shift at 2 s and lift at 4 s. Residual exhaust charge decays with a 310 ms time constant in playback time. At trailing throttle the burn varies in groups of crank cycles. High-load jet noise follows absolute rpm. The collector response on lift follows the engine's redline. The 7,500 rpm scene uses the game's display range. The 12,000 rpm scene is a separate test.
 - **Performance**. Gravel follow-up strikes are spaced across wheels and use reusable envelopes. Rain and stone impacts can borrow noise from their current bed. Optional road filters can be prepared during a background bank request before decoding. No buffer source starts until contact. Settled tarmac can hold a small speed increment for up to 21 ms. Wheel load, slip and warning changes bypass this hold.
@@ -235,3 +235,134 @@ The reviewer heard a lower, more gradual release at 1.8–2.6 s in the coast, an
 Both continuous reviews identified a strong exit howl around 4–5 s that obscures the driver's motor, and a sudden loss of brake texture near 3.3 s followed by a thin ring. Both braking comparisons tied the released build. The full-load sweep still sounded too regular against the V6 recording. More scores on the same scripts cannot resolve those gaps. The next useful evidence is synchronized crank, tyre and pedal traces with a matched onboard recording, and a driver identifying the threshold on headphones with the corrected radio mask. No 10/10 or human sign-off. No push, merge or deployment.
 
 For reproduction, run both sets of auditions with the same version of the tools. Set `APEX_SOUND_ROOT` to an absolute path to the control's `worker/public` only in the control process. Keep the variable unset when rendering the candidate. The two event banks and shaft inputs should be the same for each pair. The game does not read this test setting.
+
+## Wheelspin, brake recovery and wet contact
+
+30 December 2026 · Codex 004 · Local follow-up to `de902c7c`. The two blind reviews below used a new listener each. Each scored 12 randomly ordered A/B pairs. They heard mono previews of stereo files. Each cell gives realism / sense of place out of 10, revision first. The repeated scenes are checks against two controls, not additional independent listeners. Field references are outside the means.
+
+### Round 13 · aed22711
+
+The powered rear tyre left the warning zone earlier, the patch retained a brief rolling scrub after brake release and the wall displaced water on the struck side. The first change put the engine above the tyres under sustained power. The reviewer still heard the scrape change abruptly into a whistle, the exit growl disconnect from the engine and the synthetic hit swallow its tail. Maximum loudness mismatch below 0.000007 LU.
+
+| Scene | PR 230 · revised vs comparison | ae8a66ac · revised vs comparison | Field · revised vs comparison |
+|---|---:|---:|---:|
+| Corner exit | 6.5/6 vs 6.5/6 | 6.5/6 vs 6.5/6 | — |
+| Brake recovery | 6/6 vs 6/6 | 6/6 vs 6/6 | — |
+| Wet synthetic | 5.5/5.5 vs 6/5.5 | 5.5/5.5 vs 5.5/5.5 | — |
+| Wet recorded | 6/5.5 vs 5.5/5 | 6/5.5 vs 6/5.5 | — |
+| Slide, lock, spin | 6/6 vs 6.5/6 | 6/6 vs 6/6 | — |
+| Exterior V6 | — | — | 5.5/5 vs 8/7 |
+| Road car tyre | — | — | 7/6 vs 5/4.5 |
+
+Averaged across the five paired scenes, **6.00 / 5.80** against PR 230 at 6.10 / 5.70, one win, two ties and two losses. All five tied the previous local revision.
+
+### Round 14 · 4dad22f0
+
+Crossing the same slip band on the way back to grip had triggered the warning again. Retain a brief gain limit after full slip and give a new warning priority. Wet impacts now reduce the synthesized leading crack separately from the recorded strike. Listen for a delayed rattle and the wash. Maximum mismatch below 0.000006 LU.
+
+| Scene | PR 230 · revised vs comparison | ae8a66ac · revised vs comparison | Field · revised vs comparison |
+|---|---:|---:|---:|
+| Corner exit | 7/6.5 vs 6/5.5 | 7/6.5 vs 7/6.5 | — |
+| Brake recovery | 7/6.5 vs 5.5/5 | 7/6.5 vs 5.5/5 | — |
+| Wet synthetic | 6.5/6 vs 5.5/5.5 | 6.5/6 vs 5.5/5.5 | — |
+| Wet recorded | 6/5.5 vs 5.5/5.5 | 6/5.5 vs 6/5.5 | — |
+| Slide, lock, spin | 6.5/6 vs 5/5 | 6.5/6 vs 6.5/6 | — |
+| Exterior V6 | — | — | 5.5/5 vs 7/6 |
+| Road car tyre | — | — | 6.5/5.5 vs 5/4 |
+
+**6.60 / 6.10** against PR 230 at 5.50 / 5.30, five wins on the mean of both dimensions. Against the previous local revision at 6.10 / 5.70 the same listener preferred brake recovery and the synthetic wet strike, with three ties. They could follow the engine under the loaded tyre and distinguish the first impact from the clatter but still heard a thin whistle during braking and a steady motor after an impact.
+
+The measured change in the brake test occurs at **wheel recovery**, before the driver lets go of the pedal. The left front starts turning again at 2.82 s. The driver holds 36% brake from 3.27 to 3.80 s and releases it by 4.66 s. The stress tests hold throttle, crank speed and road speed fixed before and after the collision. This helps compare the initial hit, and it also explains the unchanging drone. These tests alone cannot demonstrate the sound of a car coming to rest.
+
+### Level checks
+
+Run `node tools/sound-audition.mjs <folder> --balance` under the shared queue. Sample stereo RMS in 50 ms blocks at 48 kHz. Average power across each window before converting back to dB. The listener mix includes the limiter and radio. Engine and tyre readings are before the final mix. Branches overlap, so do not sum readings. The same player with the old source files supplied the baseline.
+
+| Scene and window | ae8a66ac | 4dad22f0 |
+|---|---:|---:|
+| Engine minus tyres, exit 4.15–4.50 s | −2.5 dB | +2.9 dB |
+| Engine minus tyres, lift 4.50–4.90 s | −4.2 dB | −2.8 dB |
+| Mix change, 3.00–3.15 to 3.25–3.35 s, braking | −7.1 dB | −3.6 dB |
+| Synthetic impact bus, 2.45–2.55 s | −14.6 dBFS | −20.4 dBFS |
+| Recorded impact bus, 2.45–2.55 s | −15.4 dBFS | −15.4 dBFS |
+| Recorded impact bus, 2.75–3.00 s | −29.8 dBFS | −27.4 dBFS |
+
+The smaller brake drop came mainly from taming the repeated warning before release. The engine still sat below the rear tyres as the driver backed out of the throttle. At this stage 560 checks passed. The four banks remained optional. The production entry exceeded its reference by 49 gzip bytes, so this revision did not qualify for release. The 40 masked trials again had audible radio evidence in 40/40, 32/32 side shifts and 16/16 brighter fronts. These are signal checks.
+
+### Round 15 · lift and a simulated wet stop
+
+The monitor identified an exposed tone after the wheel started rolling. Its pitch followed twice the gear mesh frequency. In `f803e412` its strength follows applied load, preserving the original frequencies and shift cue. The 1,540–1,820 Hz band in the braking scene from 4.30 to 5.70 s fell from −40.09 to −48.80 dBFS in the stereo mix. The whole window changed by only −0.37 dB. These band levels include sound from all sources.
+
+A spinning rear tyre now retains its changing scrub through a lift. `5cf18a38` restores a genuine warning on the same wheel when a driver goes from wheelspin to braking. It keeps updating the surface loop through recovery, cancels pending spray on seek and scales the delayed contact layers with camera distance. A 140 m TV position should receive one tenth of the gain at 14 m for all three layers, with either a warm or a cold recording bank.
+
+| Scene and window | ae8a66ac | 5cf18a38 |
+|---|---:|---:|
+| Engine minus tyres, exit 4.15–4.50 s | −2.5 dB | +6.1 dB |
+| Engine minus tyres, lift 4.50–4.90 s | −4.2 dB | +0.3 dB |
+| Mix change at brake recovery | −7.1 dB | −3.6 dB |
+| Synthetic impact bus, 2.45–2.55 s | −14.6 dBFS | −20.4 dBFS |
+| Recorded impact bus, 2.45–2.55 s | −15.4 dBFS | −15.4 dBFS |
+| Recorded impact bus, 2.75–3.00 s | −29.8 dBFS | −25.5 dBFS |
+
+A positive difference here means more RMS energy on the engine branch. A small positive difference cannot rule out masking at particular frequencies. The brake figure refers to the left front regaining grip. The recorded strike gained a lower body response and longer wash while the initial transient stayed at the same level.
+
+Run `node tools/sound-audition.mjs <folder> --wet-strike` through the queue. This new test in `277fe6eb` and `5cf18a38` drives the local practice WASM at 400 Hz into an oblique concrete wall on a wet flat oval. Each 60 Hz update carries the actual crank, wheel, load, contact and rotor data. The driver lifts at contact and begins braking 150 ms later. The weather mix uses heavy rain and full road wetness. Impact strength comes from the car. The script checks that the concrete recording starts. The fixture and fixed-throttle tests answer different questions.
+
+| Time | Speed | Engine | Event |
+|---|---:|---:|---|
+| 2.43 s | 106.6 km/h | 5,757 rpm | In second gear |
+| 2.45 s | 94.7 km/h | 5,706 rpm | Right front strikes concrete at 17.74 m/s normal speed |
+| 2.60 s | 40.8 km/h | 4,183 rpm | Driver starts braking |
+| 3.00 s | 30.9 km/h | 1,076 rpm | First gear, brake held at 34% |
+| 3.75 s | 6.0 km/h | 900 rpm | Engine reaches idle |
+| 5.98 s | 0.0 km/h | 900 rpm | Stopped with rain still falling |
+
+The 360 input frames matched byte for byte on PR 230 and all three follow-up versions used for this comparison. SHA-256 `819b3be6c1aaadf75e6aff26fc4708c844ae07a53fd6129a219092f52a5bb698`. Render wet strikes in the same directories as the corresponding onboard clips for `tools/sound-pairs.py --onboard` to check the traces and include this pair. For reproduction, the four rendered roots were `f549583a`, `ae8a66ac`, `4dad22f0` and `5cf18a38`. Tests use a staged collision. There is no matched field recording of this manoeuvre.
+
+Two original OpenAI Sound effects served as listening studies. The second helped distinguish the initial punch, closely spaced clatter, displaced water and quiet idle. Neither study is in the code, the blind comparisons or the distributed audio. The [source ledger](SOUND-SOURCES.md) still applies. No additional car or weather inputs were introduced.
+
+The fresh listener heard all 24 extracts twice at 24 kHz in mono and two-channel playback. The third pair of columns compares texture with two real recordings. Maximum level mismatch below 0.000009 LU. This panel replaces the isolated skid with the wet oval stop.
+
+| Scene | PR 230 · revised vs comparison | 4dad22f0 · revised vs comparison | Field · revised vs comparison |
+|---|---:|---:|---:|
+| Corner exit | 6.5/6.5 vs 5.5/6 | 6.5/6.5 vs 6.5/6.5 | — |
+| Brake recovery | 6/5.5 vs 4.5/5 | 6/5.5 vs 5.5/6 | — |
+| Wet synthetic | 5.5/5.5 vs 4.5/5 | 5.5/5.5 vs 5.5/5.5 | — |
+| Wet recorded | 5/5.5 vs 5/5.5 | 5/5.5 vs 5/5.5 | — |
+| Wet oval stop | 6/5 vs 4/4.5 | 6/5 vs 6/5 | — |
+| Exterior V6 | — | — | 6/6.5 vs 7/5 |
+| Road car tyre | — | — | 6/5.5 vs 4.5/4 |
+
+**5.80 / 5.60** against PR 230 at 4.70 / 5.20, four wins, a tie on the constant-throttle recorded hit, and no losses. Compared with `4dad22f0` at 5.70 / 5.70 all five tied on the average of both scores. Brake release gained half a point for realism and lost half a point for place. The reviewer heard a more continuous scrub and a less conspicuous gear whine. They preferred the uneven crunch and final knock on the wet oval to the repeated bangs on PR 230. Both local versions lost engine presence quickly and had a thin putter at rest.
+
+In the first full run, three assertions on the dry gain parameter failed after camera distance moved to a separate argument. `fc485974` restored the existing call and scaled dry level, reusing the tone and noise envelopes for the fallback collision sounds. The six affected checks then passed unchanged. `6c0a2918` keeps the low firing order audible at rolling speed, respects a stall and delays water reaching the visor after a strike. Two further checks cover idle, stalls, distance, the struck side and replay reset.
+
+### Round 16 · the return to idle
+
+In `6c0a2918` the recorded power loop follows the firing rate below 1,650 rpm in the cockpit. Its level eases back as the car stops. A stall or a dead car still silences it. The lower case vibration settles after the torque dip. A wet wall strike redirects a brief swell of droplets toward the struck side of the visor. Camera gain applies to this swell and the earlier water noise.
+
+The wet oval stop used the same input hash as round 15. Motor RMS rose by 1.90 dB while rolling from 2.80 to 3.40 s and by 1.96 dB at idle from 4.00 to 5.95 s. The impact bus level remained unchanged across those revisions. The first 100 ms of the strike in the listener mix measured −23.01 dBFS left, −19.16 right. Two independent renders had a correlation of 0.9990, with a 0.003 dB difference in overall RMS. For the fixed cloudburst hit, impact onset measured −21.4 dBFS compared with −14.6 on `ae8a66ac`. The fixed recorded hit retained its −15.4 dBFS onset. The exit margin stayed at +6.1 dB and +0.3 dB on lift. The brake recovery drop remained 3.6 dB. The 1,540–1,820 Hz band during release measured −48.76 dBFS.
+
+The last randomized pairs differed by less than 0.000010 LU. The five scenarios compared to two builds are the same as in round 15. The two real recordings remain separate texture comparisons.
+
+| Scene | PR 230 · revised vs comparison | 5cf18a38 · revised vs comparison | Field · revised vs comparison |
+|---|---:|---:|---:|
+| Corner exit | 7/6.5 vs 6/6 | 7/6.5 vs 7/6.5 | — |
+| Brake recovery | 6.5/6 vs 5/5 | 6.5/6 vs 6.5/6 | — |
+| Wet synthetic | 6/5.5 vs 4.5/5 | 6/5.5 vs 6/5.5 | — |
+| Wet recorded | 6/5.5 vs 5.5/5.5 | 6/5.5 vs 6/5.5 | — |
+| Wet oval stop | 6/5.5 vs 4/4.5 | 6/5.5 vs 6/5.5 | — |
+| Exterior V6 | — | — | 5.5/5.5 vs 7.5/6.5 |
+| Road car tyre | — | — | 6.5/5.5 vs 4/4 |
+
+**6.30 / 5.80** against PR 230 at 5.00 / 5.20. The new reviewer preferred the revision on the combined score in all five scenes, with only a slight preference for the recorded contact in rain. They heard more motor under the slide, less abrupt brake recovery and a more varied wet impact. Both passes used 24 kHz excerpts, one mono and one two-channel. The reviewer could not verify stereo separation at their endpoint.
+
+**All five scenes tied round 15.** The two most recent panels found no net gain over their respective preceding local versions. Following the 004 review rule, stop repeating the same comparisons. No perfect score or human acceptance. The persistent issues are the impression that the vehicle recedes during a slide, a thin isolated idle after the stop and a very smooth high-load sweep compared with the exterior V6. The steady-pedal contact test still sounds static. The next useful evidence is a matching onboard pass with synchronized engine and wheel speeds, a known microphone position, and a blind headphone trial where a driver identifies the affected wheel while the radio is active. Trackside and road-car recordings are only approximate references.
+
+### Verification on 6c0a2918
+
+- 568/568 checks passed across 21 audio suites, including all three previously failing contact checks. The production entry bundle was 6,188,586 bytes, 2,401,874 gzip. The PR 230 reference was 6,191,659 bytes, 2,401,955 gzip. This checks entry bytes only. The four field banks stayed optional and unchanged during these rounds.
+- The production build loaded the contact banks, score and controls. Both 44.1 and 48 kHz covered 17 score states and 16 recorded transitions. Menu, countdown, time trial result, race win, silent restarts, menu return, mute and wake passed in the browser harness. A full played race and cold network startup remain unverified.
+- The listening room passed playback checks for all 18 stereo scenes. Six pairs compare with `ae8a66ac` and ten with PR 230. Five field comparisons have their individual source links. Both buttons, reveal states, repeat windows, the synchronized telemetry panel and all clip identities were checked. The player files retain 48 kHz stereo.
+- All 40 masked trials contained the call, minimum correlation 0.580. All 32 balance shifts favored the affected wheel. All 16 matched front signals had more high-frequency energy than the rear. These signal checks cannot score human direction finding.
+- Timing remains open. No new speed runs. Last measured at `0ba113c`, 0.110 ms median and 0.415 ms p99 in the shorter test, above 0.1/0.3. Results here are local. No push, merge, deployment or live verification.
