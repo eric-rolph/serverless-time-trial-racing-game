@@ -1,6 +1,6 @@
 # Driving next: tyres, surfaces, a road that changes, weather, truer circuits
 
-Plan of 29 December 2026, revised on 30 December after an independent review (§19). Nothing here is built yet. The kernel code wins over every document, this one included.
+Plan of 29 December 2026, revised on 30 December after an independent review (§19) and after the tyre lab (§20). Built so far: the tyre bench (package B) and the gate, the seams, the live controls and lap log version 3 (package 0, §11a, §13, §14). Nothing else is built yet. The kernel code wins over every document, this one included.
 
 Every number carries one of three labels: **[S]** from a source that was opened and read, **[E]** an estimate that a bench run, a recording or a paper should replace, **[C]** a choice we make for the game.
 
@@ -29,7 +29,7 @@ Every number carries one of three labels: **[S]** from a source that was opened 
 
 All kernel work therefore ships as **one kernel release**. Each feature has a bit in the track file. A version 3 file with every bit off must drive exactly like its version 2 twin. A feature that is not ready stays off in the tracks and can be switched on later by new track files alone. A later fix inside the kernel costs a second reset, and that is the user's decision. The tyre bench, the generator and the client need no reset.
 
-**Budget.** Measured in Node on rotation circuit 916939 (§13): today 6.90 µs per step, allowed 7.94 (+15 %), this plan as tried 4.37 (−37 %). The reviewer re-timed the trial on a busy PC and found the same direction and size (−48 % dry, −37 % wet). The trial drove the centre line at 79 km/h and never touched a kerb, so the cost on kerbs, features and water is not measured yet. Package 0 measures it before anything else is built on it.
+**Budget.** Measured in Node on rotation circuit 916939 (§13): today 6.90 µs per step, allowed 7.94 (+15 %), this plan as tried 4.37 (−37 %). The reviewer re-timed the trial on a busy PC and found the same direction and size (−48 % dry, −37 % wet). The trial drove the centre line at 79 km/h and never touched a kerb, so the cost on kerbs, features and water is not measured yet. Package 0 measured today's kernel on a wet lap and on a lap over the kerbs (§13): 7.3 to 7.5 µs per step on all three, so the kerbs cost about 2 % more than the plain road and the budget of +15 % is about 8.4 µs on that day's PC. The plan's own saving is still measured only on the centre line.
 
 **What a ranked lap shows.** A ranked run is at most 180 s from reset (72,000 ticks), on medium tyres, without wear, on a dry road, and the referee replays it from the lap log (CONTRACTS §2 and §3). That stays. So:
 
@@ -47,39 +47,44 @@ All kernel work therefore ships as **one kernel release**. Each feature has a bi
 **One rule for combining grip losses.** Each cause is counted once. The grip of a contact is
 
 ```
-grip = material x rubber gain x (1 - contamination) x load law x pressure term x camber term
-       x (1 - thermal loss) x tread-left factor x (1 - water loss)
+grip = material x state x load law x camber term x tread-left factor x (1 - water loss)
+state = rubber gain x (1 - contamination) x pressure term x (1 - thermal loss)     at least 0.64
+rubber gain   = 0.955 (green) to 1.045 (fully rubbered), 1 at the session's reference level;
+                on a wet cell a gain above 1 becomes a loss of the same size
 contamination = the largest of: loose in the road cell, fine in the road cell,
                 loose on the tyre, fine on the tyre              at most 0.10
 thermal loss  = the larger of: the temperature curve's loss now,
                 the damage held from graining or blistering      at most 0.28
 ```
 
+Built in package 0 as `physics/src/grip_combine.c` (`grip_combine`, `grip_state`), tested in `tests/test_gen3_gate.c` and as bench row B17. The kernel does not drive with it yet: it takes over the tyre's friction multiplier when the first of packages 1, 3 and 6 fills its terms.
+
 - Driving over marbles with a dirty tyre costs the larger of the two, not their product.
 - A cold tyre that slides is cut by the temperature curve. Its graining shows only once it is warm again and the curve no longer hides it. A hot tyre is treated the same way with blistering.
 - On a wet cell the contamination term is dropped and the material's wet factor carries the dirt (dust becomes mud there).
 - Stated floor, dry asphalt, tyre with tread left: 0.90 × 0.72 = 0.648. Test: the worst case as one number, at least 0.64. Today's floor is 0.965 × 0.72 = 0.69.
+- **Corrected in package 0.** The 0.648 left out the green track and the pressure term. With the rubber range the tyre lab gives (§20) the plain product of every state term at its worst is 0.955 × 0.90 × 0.99 × 0.72 = 0.613, below the limit. The rule therefore holds the state part at 0.64 or more [C]: a dusty, green, overheated tyre at the highest pressure loses 36 %, not 39 %. Material, tread and water stand outside this floor, because they are losses of another size (grass 0.55, a worn-out tyre, a flooded road).
 
 ## 3. Tyre coverage
 
-One row per effect. "Bench" names the row of the matrix in §4. "State" is what the kernel stores per wheel (w) or per road cell (c). Nothing from Studio 397's tyre bench has arrived yet (`rf2-tyres-1` holds three driving files and no `BENCH-DONE.md` on 30 December), so every tTool comparison is marked "waits".
+One row per effect. "Bench" names the row of the matrix in §4. "State" is what the kernel stores per wheel (w) or per road cell (c). The table was written before the tyre lab of 30 December (`RF2-BENCH.md`, 450 tests on a GT slick and 166 on its rain tyre). Where a cell says "waits" and the lab could test it, §20 has the answer, and the numbers that the lab contradicted are corrected here in place and marked **[lab]**. Not possible in the lab and still waiting: response to a step (B9), standing still (B10), long heating (B11), wear, graining, blistering, flat spots.
 
 | Effect | Apex now | Target and model | Evidence | Test and pass limit | State | Pkg |
 |---|---|---|---|---|---|---|
-| Vertical stiffness | 200 kN/m, fixed | `k = k0 (0.25 + 0.75 p/p0)`, gauge pressure [E] | tTool B1 waits | B1: k within 3 % of 200 kN/m at nominal, rises with pressure, monotone | none | 3 |
-| Growth with speed | none | stiffness +8 % and radius +3 mm at 340 km/h, with speed squared [E] | tTool B1 waits | B1: ride height at 300 km/h changes by under 2 mm against today | none | 3 |
+| Vertical stiffness | 200 kN/m, fixed | `k = k0 (0.78 + 0.22 p/p0)`, gauge pressure **[lab]**: +12 % from 145 to 230 kPa, so pressure carries 20 to 25 % of the stiffness, not 75 % | tTool B1 (GT slick) | B1: k within 3 % of 200 kN/m at nominal, +2.3 to +3.5 % per 0.2 bar, monotone | none | 3 |
+| Growth with speed | none | radius +1.3 mm at 300 km/h, with speed squared **[lab]** (was +3 mm); the stiffer tyre lifts the wheel 4 to 5 mm there; stiffness +8 % at 340 km/h [E] | tTool B1 (GT slick) | B1: ride height at 300 km/h changes by under 5 mm against today, and the aero tests still pass | none | 3 |
 | Loaded and rolling radius | one fixed radius | loaded radius from deflection; rolling radius = free radius minus a third of the deflection [S: standard radial tyre relation, Pacejka] | tTool B1 waits | B1: free-rolling wheel speed within 0.5 % of speed over rolling radius | none | 3 |
-| Patch length, width, pressure | half length 0.077 m at 3,500 N, grows with root of load | `a = a0 sqrt(Fz/Fz0) sqrt(k0/k)`; width fixed; contact pressure from load over area | tTool B1, B8 wait | B8: 0.2 bar down lengthens the patch by 5 % within 1 point | none | 3 |
+| Patch length, width, pressure | half length 0.077 m at 3,500 N, grows with root of load | `a = a0 sqrt(Fz/Fz0) sqrt(k0/k)`; width fixed; contact pressure from load over area | tTool B1, B8 | B8: 0.2 bar down lengthens the patch by 1.5 % within 0.5 point **[lab]** (follows from the stiffness row; was 5 %) | none | 3 |
 | Rolling loss | 0.0135 of load | times `sqrt(p0/p)` and +10 % per 100 km/h [E] | rFactor 2 coasting (usable), tTool B2 waits | B2: 0.0135 within 5 % at nominal and 100 km/h | none | 3 |
-| Side force | brush, peak 4,703 N at 7.9° and 3,500 N | unchanged at nominal | rFactor 2 ramp at 80 km/h had no peak; recording 3 of §16 | B3: peak within 1 %, angle within 0.3° | none | B |
-| Aligning moment | from the brush patch, trail 0.077 m scale | unchanged; peak at about half the slip angle of the force peak, near zero past it [S: brush theory] | tTool B3 waits | B3: trail within 1 mm at nominal; moment peak between 35 and 60 % of the force peak angle | none | B |
-| Camber | thrust 0.12, best lean 0.022 rad | unchanged; also shifts zone loads | tTool B4 waits | B4: force at 0 slip and peak change, sign and size frozen as regression | none | B, 3 |
-| Braking and drive | brush, peak near 12.7 % slip | unchanged | real laps and rFactor 2 stops (§11) | B5: peak slip and force frozen; envelope tests of today pass | none | B |
-| Locked wheel | 0.656 of peak in the dry | keep [E] | TRL PPR496 read (§18): per tyre 0.51 to 0.82, falling with speed. No slick source | B5: ratio 0.60 to 0.72 at 60, 150, 250 km/h | none | B |
+| Side force | brush, peak 4,703 N at 7.9° and 3,500 N | unchanged at nominal. **[lab]** the GT slick peaks at 4° with the same grip (1.32 against 1.26) and answers 40 % firmer below the peak; the Formula ISI on the road still rose at 7.8°. The angle is a matter of feel and of F1 literature: not moved without a check on keyboard and pad (open question 13) | tTool B3; rFactor 2 ramp at 80 km/h had no peak; recording 8 of §16 | B3: peak within 1 %, angle within 0.3° | none | B |
+| Aligning moment | from the brush patch, trail 0.077 m scale | unchanged; peak at about half the slip angle of the force peak, near zero past it [S: brush theory]. **[lab]** the reversal past the peak is normal for this kind of model (tTool turns at 3.5°, Apex at 6°) | tTool B3 | B3: trail within 1 mm at nominal; moment peak between 35 and 60 % of the force peak angle | none | B |
+| Camber | thrust 0.12, best lean 0.022 rad | unchanged; also shifts zone loads. **[lab]** thrust alone agrees (0.20 against 0.26 at 4°), but at 5° of slip 4° of camber gains on one side in Apex and loses on both in tTool: package 3 looks at camber at the limit | tTool B4 | B4: force at 0 slip and peak change, sign and size frozen as regression | none | B, 3 |
+| Braking and drive | brush, peak near 12.7 % slip | unchanged. **[lab]** the GT slick is best at 4 to 6 % slip: same question as the slip angle of the peak | real laps and rFactor 2 stops (§11); tTool B5 | B5: peak slip and force frozen; envelope tests of today pass | none | B |
+| Locked wheel | 0.656 of peak in the dry | keep [E] | TRL PPR496 read (§18): per tyre 0.51 to 0.82, falling with speed. **[lab]** tTool slick 0.78, 0.61, 0.64 at 60, 150, 250 km/h against Apex 0.68, 0.73, 0.73: the right range, and the flat curve seen on the road in rFactor 2 was not a rule | B5: ratio 0.60 to 0.72 at 60, 150, 250 km/h | none | B |
 | Combined slip | brush, one friction ellipse | unchanged | tTool B6 waits | B6: resultant never above the pure peak by more than 2 % | none | B |
-| Load sensitivity | 13.8 % per doubling, clamp 0.70 to 1.15 | **kept as it is**; pressure adds only the term below | existing balance tests | B3 at six loads frozen | none | B |
-| Pressure and grip | none | grip times `(k/k0)^-0.086`: 0.9 % for 0.2 bar [E] | recording 5 of §16, tTool B8 waits | B8: 0.6 to 1.2 % per 0.2 bar, monotone | none | 3 |
-| Response length | 0.26 m, grows with load | grows as the carcass softens: sideways stiffness times `(0.4 + 0.6 p/p0)` [E] | tTool B9 waits | B9: distance to 63 % within 10 % of today at nominal; longer at low pressure | as today | 3 |
+| Load sensitivity | 13.8 % per doubling, clamp 0.70 to 1.15 | **kept as it is**; pressure adds only the term below | existing balance tests; **[lab]** confirmed: peak falls 24 % from 2,000 to 9,000 N in tTool, 26 % in Apex | B3 at six loads frozen | none | B |
+| Pressure and grip | none | grip times `(k/k0)^-0.086`: 0.9 % for 0.2 bar [E] | recording 5 of §16; **[lab]** fits: peak −0 to −4 % from 145 to 230 kPa | B8: 0.6 to 1.2 % per 0.2 bar, monotone | none | 3 |
+| Response length | 0.26 m, grows with load | **[lab]** the first plan had it backwards: in tTool cornering stiffness *falls* 6 to 12 % from 145 to 230 kPa, so a softer tyre answers firmer, through its longer patch. Cornering stiffness times `(k/k0)^-0.8` (about −9 % over that range) [E]; the response length stays as it is until a step test exists | tTool B3 at three pressures; B9 was not possible | B9: distance to 63 % within 10 % of today at nominal. B8: cornering stiffness falls 1.5 to 3 % per 0.2 bar | as today | 3 |
 | Standing still | slip regularised below 0.8 m/s | unchanged; test added | tTool B10 waits | B10: holds a 5 % slope with the brake on, no creep over 10 s; force at rest builds with deflection | none | B |
 | Tread temperature by zone | one surface value | inner, middle, outer (§8) | West and Limebeer; TRT (4 across) [S] | B11: zone time constant 1.5 to 4 s; outer hotter in a long corner | 3 w | 3 |
 | Layers | surface and core | surface, tread bulk, carcass, gas and rim (§8) | West and Limebeer; Naples 2021 node list [S] | B11: bulk tens of seconds, carcass minutes | 3 w | 3 |
@@ -90,16 +95,16 @@ One row per effect. "Bench" names the row of the matrix in §4. "State" is what 
 | Graining | none | builds with the square of the temperature deficit while sliding [S form, C size] | West and Limebeer (as wear); no grip measurement | stint tool | 3 w | 7 |
 | Blistering | none | builds with the square of the excess [S form, C size] | same | stint tool | 3 w | 7 |
 | Flat spots | by sliding distance | by sliding energy at one spot | none | lock-up in the wet flattens less than in the dry | as today | 7 |
-| Rubber on the road | fixed groove +1.5 % | field on the grid (§9) | tTool B13 waits; recording 6 | B13: 0 to 1 gives −2 % to +2.5 % | 1 c | 6 |
-| Marbles | fixed band −3.5 % | field, typical −3.5 %, at most −8 % [C] | tTool B14 waits | B14, and the paired dirt check | 1 c, 1 w | 6 |
+| Rubber on the road | fixed groove +1.5 % | field on the grid (§9); **[lab]** dry 0 to 1 gives 0.955 to 1.045 at the peak (a span of 9 %, was 4.5 %), wet −1 to −4 % | tTool B13 (GT slick); recording 6 | B13: 0 to 1 gives −4.5 % to +4.5 % dry within 1 point; on a wet cell full rubber costs 1 to 4.5 % | 1 c | 6 |
+| Marbles | fixed band −3.5 % | field, at most −3.5 % **[lab]** (tTool −1.5 to −3.5 % at full marbles; the −8 % was too strong for marbles alone) | tTool B14 | B14: 0 to 1 gives 0 to −3.5 %, and the paired dirt check | 1 c, 1 w | 6 |
 | Dust, dirt, stones, debris | picture only | field and two pickup values | none | paired check: force differs only where the tyre is dirty | 1 c, 2 w | 6 |
 | Cleaning | none | by loaded rolling distance, quicker hot and sliding | recording 6 | full grip within 300 to 500 m | | 6 |
-| Water depth and floating | wet loss with two speed terms | depth on the grid; one aquaplaning law (§9) | NASA TN D-2056 read (§18) | B15: slope with pressure, see package 8 | 1 c | 8 |
-| Drying, rain tyres | none | §9 and §10 | tTool B15 waits; recording 8 | both changeovers, package 9 | | 8, 9 |
-| Road roughness | one asphalt | by material and age: relief, grip, wear, heating | tTool B16 waits | B16: each material frozen | none | 1, 4 |
-| Road temperature | fixed 30 °C | from the session or the weather | West and Limebeer: 0 to 50 °C road changes wear by 0.06 of 0.67 mm [S] | B16: tread settles 1 to 3 °C higher per 10 °C of road | none | 3, 9 |
+| Water depth and floating | wet loss with two speed terms | depth on the grid; one aquaplaning law (§9). **[lab]** today's rain costs too little: tTool slick at 120 km/h and 8° keeps 0.79, 0.70 and 0.52 of its dry grip at water 0.2, 0.4 and 1, Apex keeps 0.78 at its wettest. Package 8 aims the damp film at 0.75 to 0.80 and standing water at about 0.5 of dry for a slick [E] | NASA TN D-2056 read (§18); tTool B15 | B15: slope with pressure, see package 8 | 1 c | 8 |
+| Drying, rain tyres | none | §9 and §10; **[lab]** slick and rain tyre cross near water 0.2, and the rain tyre keeps 0.73 of its dry grip in full water | tTool B15 on both tyres; recording 9 | both changeovers, package 9 | | 8, 9 |
+| Road roughness | one asphalt | by material and age: relief, grip, wear, heating. **[lab]** micro roughness 0.05 to 0.45 moves grip from 0.97 to 1.60 in tTool, more than any other surface number: the grip column of §6 matters more than its relief column, and its values stay [E] until recording 4 | tTool B16 | B16: each material frozen | none | 1, 4 |
+| Road temperature | fixed 30 °C | from the session or the weather | West and Limebeer: 0 to 50 °C road changes wear by 0.06 of 0.67 mm [S]; **[lab]** under 1 % of grip within half a second: it acts over laps | B16: tread settles 1 to 3 °C higher per 10 °C of road | none | 3, 9 |
 | Grass, gravel, kerbs | grass only | §6 and §7 | recording 1; Codex's first grass pass (one observation) | coasting test in g, package 1 | none | 1, 4 |
-| Interactions | products | the combination rule of §2 | tTool B17 waits | B17: four pairs, none below the floor | | 0 |
+| Interactions | products | the combination rule of §2 | tTool B17 was not run | **built:** B17, five pairs, none below the floor | | 0 |
 
 **Left out, with the reason.** Belt and ring dynamics above 100 Hz: the step is 400 Hz and the driver's wheel cannot show them. Running the brush once per zone: 10 to 13 % of the step for no change in sensation. Tyre noise as a force. Punctures from kerbs or debris: a lottery in a three-minute lap. Change of tyre width with load: under 2 % of the patch.
 
@@ -125,13 +130,14 @@ One row per effect. "Bench" names the row of the matrix in §4. "State" is what 
 | B14 Marbles | 0 to 1 in six steps | from package 6 | tTool |
 | B15 Water | depth in 8 steps, 4 speeds | yes (today's law), then package 8 | NASA TN D-2056, tTool |
 | B16 Road | roughness, road temperature | from package 1 | tTool |
-| B17 Pairs | four pairs | from package 0 | the rule of §2 |
+| B17 Pairs | five pairs (built in package 0) | yes, the rule alone | the rule of §2 |
 
 - The first run freezes today's tyre as `tests/bench-golden.json`. From then on the bench is a regression test: any package that moves a row it did not mean to move fails.
 - **Built on 30 December** (`tests/tyre_bench.c`, table `tests/tyre-bench.csv`). It includes `vehicle.c` instead of using a `SIM_BENCH` entry, so no kernel source changed. The table is CSV, which a C program can compare without a parser. 901 rows take under 0.1 s.
 - **Corrected limit.** A locked wheel keeps 0.680, 0.725 and 0.729 of the peak at 60, 150 and 250 km/h. The 0.656 of §3 divides by the reference peak, which leaves out sliding speed. Both now count at the same road speed, and the limit is 0.60 to 0.75. The tyre itself is unchanged.
 - **What today's table shows.** Tread at 0 °C with a warm carcass still gives 91 % of the side force at 5°. Soft and hard differ by 3 % at the peak. The aligning moment changes sign near 6° and reaches 22 Nm the other way at 9°, against 38 Nm at 2°. Tread wear does not depend on temperature below 110 °C. Packages 3 and 7 address the first two and the last; the moment goes to the tTool comparison.
-- `tools/bench-diff.mjs` makes the tables of difference against each reference. tTool tyres are GT and prototype tyres: forces are compared after scaling by load and peak, and only shapes and trends count. rFactor 2 is another model, not the truth. No tyre file or parameter table of it enters the repository.
+- **Package 0** added B17: marbles with a dusty tyre, cold with grained, hot with blistered, a wet cell with dust and rubber, and everything at its worst. 906 rows; the 901 before them did not move.
+- `tools/bench-diff.mjs` (not written yet) makes the tables of difference against each reference. tTool tyres are GT and prototype tyres: forces are compared after scaling by load and peak, and only shapes and trends count. rFactor 2 is another model, not the truth. No tyre file or parameter table of it enters the repository.
 - Order of trust: measured real tyres, published physics, tTool, driving in rFactor 2, estimates.
 
 ## 5. One surface truth per circuit
@@ -232,13 +238,15 @@ p_gauge = (p_set + 1.013) (T_gas + 273) / (T_set + 273) - 1.013
 
 | Lower pressure gives | Size for 0.2 bar |
 |---|---|
-| softer vertical spring | 10 % |
-| longer patch, more trail, heavier wheel | 5 % |
+| softer vertical spring | 2.9 % (was 10 %) **[lab]** |
+| longer patch, more trail, heavier wheel | 1.5 % (was 5 %) **[lab]** |
 | a little more grip | 0.9 % |
-| softer sideways carcass, so a slower answer to the wheel | response length +9 % |
-| a lower car at speed, toward the floor's stall that the aero model already has | about 5 mm at 300 km/h (12 kN on a wheel there) |
-| more flexing heat, hotter shoulders | 10 % |
+| a firmer answer to the wheel below the peak | cornering stiffness +2.4 % (the first plan said a slower answer) **[lab]** |
+| a lower car at speed, toward the floor's stall that the aero model already has | about 1.7 mm at 300 km/h (12 kN on a wheel there; was 5 mm) **[lab]** |
+| more flexing heat, hotter shoulders | 10 % [E, not tested in the lab] |
 | aquaplaning sooner | 7 % of speed |
+
+After the lab every dry effect of lower pressure but the heat is small and in the driver's favour, so the trade now rests on flexing heat, on the ride height and on water. That makes the check below more likely to fail, and the cost of low pressure may have to come from heat alone.
 
 Package 3 must show that the quickest pressure in a three-minute run on `gp` lies inside the range and not at its lower end. If it does not, the cost of low pressure is raised before release.
 
@@ -270,7 +278,7 @@ Package 3 must show that the quickest pressure in a three-minute run on `gp` lie
 
 At nominal pressure and 85 °C the medium tyre must reproduce today's reference sweep (4,703 N at 7.9°, trail within 1 mm).
 
-**Setup and the lap log.** Today's log has a reserved byte that must be zero, and the referee rejects anything else. Pressures therefore need `LAPLOG` version 3 with an 8-byte setup: wing, brake balance, final drive, front pressure, rear pressure, three reserved bytes. The worker's validation (`worker/src/protocol.ts`) and CONTRACTS §3 change with it. Ranked laps stay on the medium tyre.
+**Setup and the lap log.** `LAPLOG` version 3 exists since package 0 (CONTRACTS §3): a 12-byte setup of wing, brake balance, final drive, front pressure, rear pressure, the six live controls of §11a and one reserved zero (the first plan had 8 bytes; the controls need the room). The kernel takes it through `sim_set_setup3`, the referee and the ghosts read it. Both pressure bytes must be zero until package 3 gives them a range and an effect: it changes `car2_setup`, `LIMITS3` in `car-setup.js` and the tests, nothing else. Ranked laps stay on the medium tyre.
 
 **State.** About 22 values per wheel, against 4 today. Rejoin after a crash copies wear, flat spot and temperatures today (`sim.c`); the new states are added there, and to the state hash.
 
@@ -280,8 +288,8 @@ Four fields on the state grid. They change through tyres passing and through a s
 
 | Field | Starts as | Changes by | Effect |
 |---|---|---|---|
-| Rubber | Session level times the generator's racing line | Laid in proportion to sliding work of a warm tyre | Dry up to +2.5 % [E], green track −2 % [E]. Wet: slippery, as the groove is today |
-| Loose (marbles, stones, debris) | Off line, in proportion to the session level | Made from wear and thrown two cells outward. Carried from gravel. Laid around the point of a heavy contact. A tyre pushes it aside and picks some up | Typical off line −3.5 % as today, at most −8 % [C], through the contamination term |
+| Rubber | Session level times the generator's racing line | Laid in proportion to sliding work of a warm tyre | Dry from −4.5 % on a green track to +4.5 % fully rubbered **[lab, GT slick]** (was −2 to +2.5 %). Wet: full rubber costs up to 4.5 % |
+| Loose (marbles, stones, debris) | Off line, in proportion to the session level | Made from wear and thrown two cells outward. Carried from gravel. Laid around the point of a heavy contact. A tyre pushes it aside and picks some up | At most −3.5 % **[lab]** (was −8 %), through the contamination term |
 | Fine (dust, sand, mud) | Session level, by landscape; more off line | Carried on from run-off over about 100 m. Each pass cleans its cell. Settles back over ten minutes | At most −10 % [E], through the contamination term |
 | Water | Dry, or from the weather | Rain fills each cell toward a depth set by its drainage, worked out at load from the real slopes: crossfall thins the film, hollows collect. Dries by time, wind and road temperature, faster where tyres pass | Below |
 
@@ -338,6 +346,25 @@ Estimated from the measured seconds per speed band, one lap from a full store: t
 
 **Brake migration: from the car's own loads.** Measured at full pedal from 300 km/h, the rear axle carries 56 % of the load at 260 to 280 km/h, 50 % at 180 to 200, 43 % at 100 to 140 and 40 to 42 % below 80. With the axle grip factors and the load law the rear holds about 56 % of the grip at 270 km/h and 44 % at 70. For the fronts to lock first by 6 % the **total** rear share of the retarding force must run from about 54.5 % at 280 km/h to about 42.5 % at 60 km/h [E]. The rear brakes give that share less the engine braking and the harvest on the rear axle, as brake-by-wire does. The map is derived per speed and per wing setting by `tools/brake-envelope.mjs`. The balance setting moves the whole map: 6 % of margin is about 1.5 points of share, so two steps rearward lets the rears go first. Assist levels may keep a visible rear guard for keyboard and pad.
 
+## 11a. Controls on the wheel
+
+The user, 30 December: "adjustable aspects of the simulation like in a real F1 wheel". Seven settings change while driving. A change is an input like steering: it rides in the tick's flags, is written to lap log version 3 and replayed by the referee, and a track of version 1 or 2 ignores it (CONTRACTS §2, §3, §8). The kernel side is built in package 0 (`physics/src/car2.c`); keys, buttons, the display and the assist levels belong to the interior lane (`INTERIOR-BRIEF.md` part B).
+
+| Control | Steps from stock | What it does in the kernel now | Comes with |
+|---|---|---|---|
+| Brake balance | −4 to +4 | one point of front share per step, the value the setup always had. Measured at 45 % pedal after 5.5 s of full throttle, a stop of 13.7 m/s²: the front axle does 52.1, 56.2 and 60.2 % of the braking at −4, 0 and +4 | built |
+| Differential, entry | −3 to +3 | coast-ramp locking 0.12 to 0.32 around 0.22 [C: the two ends the practice build already tried]. Lifting in a turn, the open end turns in 3 % more than the locked end | built |
+| Differential, middle | −3 to +3 | preload 14 to 62 Nm around 38 [C] | built |
+| Differential, exit | −3 to +3 | power-ramp locking 0.25 to 0.55 around 0.40 [C]. Under power in a tight circle the locked end yaws 3.5 % less than the open end | built |
+| Brake migration | −3 to +3 | stored, hashed, replayed, no effect | package 2: moves the map of §11 |
+| Recovery | −3 to +3 | the same | package 2: how hard the motor slows the car off the throttle |
+| Deployment mode | −2 to +2 | the same | package 2: how the map of §11 spends the store |
+
+- One step per change of the command; holding a button does nothing more. Reset puts all seven back to stock, a rejoin keeps them, and the starting positions are in the setup of the lap log.
+- The state hash covers the seven positions on a track with live controls, so a control without an effect cannot be forged either.
+- The limits are meant to be small enough that no combination breaks the car [C]. Tested: the car stays within a quarter of the stock yaw rate at every end of the three differential settings. **Not tested: how they feel by hand, on keyboard, pad or wheel.** Nobody has driven them.
+- Ranked laps: all seven are allowed, as on a real lap, once ranked circuits are version 3 with the feature bit. Until then they are off everywhere, because every live circuit is version 2.
+
 ## 12. Tracks
 
 **Exists:** six characters, three landscapes, per-corner bank, width 11 to 15 m, a level start straight, land with cuttings and banks, kerbs wherever a corner is tighter than 45 m, run-off as scenery.
@@ -387,6 +414,20 @@ Throwaway code in a copy of the kernel outside the repository, same compiler fla
 - **Not measured by anyone:** cost on kerbs and verges where the footprint runs in full, the feature list, the kerb profiles, the outer ground grid, the water law, wind. The trial drove the centre line at 79 km/h over a fifth of a lap. Package 0 adds `tools/step-cost.mjs` with a lap that rides the kerbs and a lap in the wet, and every package reports its cost with it.
 - The tyre bench costs nothing in the kernel.
 
+**Package 0, measured on 30 December** with `tools/step-cost.mjs`: the referee's `sim_replay` over whole stored laps of rot-916939, best of nine, the PC reserved through the queue. Three passes, new kernel (d7240349) against the one before (d26622ba), microseconds per step:
+
+| Lap | Old kernel | New kernel, three passes |
+|---|---|---|
+| Dry, guide line (39,059 ticks) | 7.21 to 7.37 | −0.1 %, −0.8 %, +0.7 % |
+| Wet, guide line (51,633 ticks) | 7.36 to 7.44 | +1.3 %, −0.5 %, +1.0 % |
+| Over the kerbs (38,578 ticks, a tyre on a kerb in 10 % of them, on grass in 4 %) | 7.35 to 7.49 | +1.2 %, +0.1 %, +0.4 % |
+| The same three as version 3 with live controls | | +0.4 %, +1.9 %, +0.7 % (one pass) |
+
+- The passes differ from each other by as much as the kernels do: the gate costs nothing that this method can see, and its limit of 2 % is as fine as the method gets. A run that had to settle less than 1 % would need many more repeats.
+- **Kerbs and water are cheap today**: 1 to 2 % above the dry lap. A lap spent on grass (gp-rough, 81 % of ticks) costs 5.9 µs, less than the road.
+- The dry figure is 7.2 to 7.4 µs here against 6.90 in the table above: another day, whole laps and the world's colliders registered.
+- Still not measured by anyone: the feature list, the kerb profiles, the outer ground grid, the water law, wind, and the plan's footprint saving away from the centre line.
+
 ## 14. Packages, in build order
 
 New code goes into new files. Package 0 puts every call into `vehicle.c`, `road.c` and `sim.c` once.
@@ -394,16 +435,38 @@ New code goes into new files. Package 0 puts every call into `vehicle.c`, `road.
 | # | Package | The driver notices | Files | Needs | Check, with pass limits | Risk |
 |---|---|---|---|---|---|---|
 | B | Tyre bench | Nothing. Everything after it can be trusted | `physics/tests/tyre_bench.c`, a `SIM_BENCH` entry in `vehicle.c`, `tests/bench-golden.json`, `tools/bench-diff.mjs`, `physics/CMakeLists.txt`, TIRE-MODEL | none | Rows B1 to B7, B9 to B12 and B15 run on today's tyre; rows that need later packages report "not yet". Repeat run identical. Shipped kernel file keeps sha256 d26622ba. B3 gives 4,703 N within 0.5 %. B5 gives locked over peak of 0.60 to 0.72 | low |
-| 0 | Gate and seams | Nothing | `sim.c` (version 3, chunk walk, rejoin copy, hash), `road.c`, `road.h`, `vehicle.c` (calls only), stubs `surface.c`, `tyre2.c`, `car2.c`, `roadstate.c`, `grip_combine.c` (the rule of §2), `tests/test_gen3_gate.c`, `tools/golden-laps.mjs`, `tools/step-cost.mjs`, CONTRACTS §8 | B | Smoke hashes of versions 1 and 2, dry and wet, equal today's. 20 stored laps on `gp`, `club` and four rotation circuits replay to the same state every 400 ticks. Version 3 with all bits off equals its version 2 twin tick for tick. Step cost on old tracks within 2 %. Worst case of the grip rule at least 0.64. Bench golden unchanged | low |
+| 0 | Gate and seams, live controls, lap log 3 — **built 30 December**, results below the table | Nothing on today's circuits. On a version 3 circuit with the controls bit: brake balance and differential from the wheel | `sim.c` (version 3, chunk walk, rejoin copy, hash), `road.c`, `road.h`, `vehicle.c` (calls only), `gen3.h`, `car2.c` (controls built, the rest a stub), stubs `surface.c`, `tyre2.c`, `roadstate.c`, `grip_combine.c` (the rule of §2, built), `tests/test_gen3_gate.c`, `tools/golden-laps.mjs`, `tools/step-cost.mjs`, `worker/public/js/car-setup.js`, `lap.js`, `sim.js`, `pace.js`, `worker/src/protocol.ts`, `replay.ts`, `tools/validate_pending.mjs`, CONTRACTS §1 to §3 and §8 | B | Smoke hashes of versions 1 and 2, dry and wet, equal today's. 20 stored laps on `gp`, `club` and four rotation circuits replay to the same state every 400 ticks. Version 3 with all bits off equals its version 2 twin tick for tick. Step cost on old tracks within 2 %. Worst case of the grip rule at least 0.64. Bench golden unchanged | low |
 | 1 | Surface map, materials, track limit | Gravel, sand, dirt, turf and paved run-off drive differently and sound right. Cutting across run-off does not pay | `trackgen/surface_map.py`, `pack_track.py`, one call in `circuit_build.py`, `surface.c`, `materials.inc`, `tests/test_surface.c`, `worker/public/js/surface-map.js`, `tools/surface-agree.mjs`, `tools/tyre-surface-check.mjs`, ROAD-SURFACE | 0 | First: agreement run with 30 m bands on four rotation circuits decides the band depth. Coasting with four wheels in gravel: 0.70 g within 0.07 at 150 km/h and 0.38 g within 0.05 at 10 km/h; every other material within 10 % of its own figure in g. Braking in gravel below 80 % of asphalt at every 20 km/h. Two wheels on it: full lock holds the car up to 150 km/h. Out of gravel from rest in under 6 s. Guide lap allowed onto abrasive and paved run-off is not quicker than the lap inside the limit. All four wheels beyond the limit line voids the lap. Picture agrees at 99 %. Hash equal between Node and one browser engine | medium |
-| 2 | Car: energy rule, brake migration, 12,000 rpm on the displays | Straights feel right without a button, and the battery lasts the lap. Rears can lock. Rev counter reads like the real cars | `car2.c`, `tools/energy-balance.mjs` (new), `tools/full-gears.mjs`, `tools/brake-envelope.mjs`, `worker/public/js/car-data.js`, `input.js`, `guide-lap.js`, `club-driver.js`, `tools/house_laps.mjs` (house laps driven again), DRIVETRAIN, FORMULA-26 | 0 | Guide car on `gp` and rot-916939, no button: store at the end of lap 3 equals the end of lap 2 within 2 % of capacity, and never falls below 5 %. One lap from a full store on `gp` receives at least 85 % of the map. Full throttle from a full store: within 0.08 g of the real medians in each band from 150 to 275 km/h. With the button: within 0.10 g of the 90th percentile at 200 to 225 km/h and not below it above (no target below 200 km/h: the samples are few and the axle torque limit of 4,350 Nm holds the car there). Top speed with button and open wing 335 to 345 km/h. Keyboard throttle held through a 60 m corner exit: no spin. Fronts lock first at stock balance at every 20 km/h from 280 to 40, at each wing setting; one step rearward still fronts first, two steps rears first somewhere. Releasing the pedal in a turn recovers the car within 0.5 s. Shift lights at 11,100 to 11,600 shown | medium |
-| 3 | Tyre A: pressure, patch, zones, layers, growth, compounds, lap log 3 | Pressures in the setup that are a real trade. Warm-up over the first laps. Tyres that go off when overdriven | `tyre2.c`, `compounds.inc`, `tests/test_tyre2.c`, `tools/tyre-stint.mjs`, `worker/public/js/car-setup.js`, `worker/src/protocol.ts`, `sim.c` (log version 3), CONTRACTS §3, TIRE-MODEL | 0, B | Bench at nominal and 85 °C: peak within 1 % of 4,703 N, angle within 0.3°, trail within 1 mm; B3 at six loads unchanged (the load law is untouched). Pressure rise 1.50 bar from 70 to 100 °C: +0.22 bar within 0.01. Grip 0.6 to 1.2 % per 0.2 bar. Zone time constant 1.5 to 4 s. **Three-minute run from the starting temperatures on `gp`:** no temperature runs away, pressure rise 0.10 to 0.30 bar, quickest pressure inside the range and not at its lower end. Practice, 12 laps: temperatures settle within 3 laps; soft beats medium by 0.4 to 0.8 % on lap 1. Referee accepts a version 3 log and still rejects a non-zero reserved byte. All balance and limits tests pass on a version 3 twin | high |
+| 2 | Car: energy rule, brake migration, effect of the migration, recovery and deployment controls (§11a), 12,000 rpm on the displays | Straights feel right without a button, and the battery lasts the lap. Rears can lock. Three more settings on the wheel do something. Rev counter reads like the real cars | `car2.c` (`car2_brake_split`, `car2_rear_hold`, `car2_motor` are called behind feature bit 2 and empty), `tools/energy-balance.mjs` (new), `tools/full-gears.mjs`, `tools/brake-envelope.mjs`, `worker/public/js/car-data.js`, `input.js`, `guide-lap.js`, `club-driver.js`, `tools/house_laps.mjs` (house laps driven again), DRIVETRAIN, FORMULA-26 | 0 | Guide car on `gp` and rot-916939, no button: store at the end of lap 3 equals the end of lap 2 within 2 % of capacity, and never falls below 5 %. One lap from a full store on `gp` receives at least 85 % of the map. Full throttle from a full store: within 0.08 g of the real medians in each band from 150 to 275 km/h. With the button: within 0.10 g of the 90th percentile at 200 to 225 km/h and not below it above (no target below 200 km/h: the samples are few and the axle torque limit of 4,350 Nm holds the car there). Top speed with button and open wing 335 to 345 km/h. Keyboard throttle held through a 60 m corner exit: no spin. Fronts lock first at stock balance at every 20 km/h from 280 to 40, at each wing setting; one step rearward still fronts first, two steps rears first somewhere. Releasing the pedal in a turn recovers the car within 0.5 s. Shift lights at 11,100 to 11,600 shown | medium |
+| 3 | Tyre A: pressure, patch, zones, layers, growth, compounds, the two pressure bytes of lap log 3 | Pressures in the setup that are a real trade. Warm-up over the first laps. Tyres that go off when overdriven | `tyre2.c`, `compounds.inc`, `tests/test_tyre2.c`, `tools/tyre-stint.mjs`, `worker/public/js/car-setup.js` (`LIMITS3`), `car2.c` (`car2_setup`), CONTRACTS §3, TIRE-MODEL | 0, B | Bench at nominal and 85 °C: peak within 1 % of 4,703 N, angle within 0.3°, trail within 1 mm; B3 at six loads unchanged (the load law is untouched). Pressure rise 1.50 bar from 70 to 100 °C: +0.22 bar within 0.01. Grip 0.6 to 1.2 % per 0.2 bar. Zone time constant 1.5 to 4 s. **Three-minute run from the starting temperatures on `gp`:** no temperature runs away, pressure rise 0.10 to 0.30 bar, quickest pressure inside the range and not at its lower end. Practice, 12 laps: temperatures settle within 3 laps; soft beats medium by 0.4 to 0.8 % on lap 1. Referee accepts a version 3 log and still rejects a non-zero reserved byte. All balance and limits tests pass on a version 3 twin | high |
 | 4 | Kerbs and relief | Four kinds of kerb, smooth new tarmac, rough old tarmac, concrete joints, street bumps | `surface_relief.c`, `trackgen/surface_relief.py`, `tests/test_relief.c`, generated `kerb-profiles.json` | 1 | Each kerb with two wheels at 60, 120 and 200 km/h: load never reaches the 20 kN clamp, no wheel in the air longer than 0.15 s except on the sausage, the car leaves the sausage straight at 100 km/h. Plain asphalt of any age at 200 km/h: load ripple under 6 %. Step cost on a lap that rides every kerb within the budget | medium |
 | 5 | Tracks | Circuits of three eras, kerbs and run-off that fit each corner, patches and resurfaced stretches, a proper grid | `circuit_designer.py`, `terrain.py`, `trackgen/corner_surfaces.py`, `circuit_quality.py`, `test_quality.py`, `test_designer.py`, TRACK-TEST | 1, and 4 for kerb kinds | 60 seeds: at least 80 % reach realism 70, mean fun score falls by no more than 2 points, every rule of §12 holds, the guided lap passes. Mean width of the three eras differs by at least 1.5 m. Time to generate within +25 % | medium |
 | 6 | Road state: rubber, loose, fine, debris, pickup | Off line is slippery and dirties the tyres, a green track is slower, your own dirt waits for you next lap | `roadstate.c`, `tests/test_roadstate.c`, `surface-map.js` (state texture), `tools/tyre-surface-check.mjs`, replay record of road passes | 1 | Paired check: a force difference where the tyre is dirty, none where it is clean. Marbles and a dirty tyre together cost no more than the larger of the two. Guide car, green against rubbered: 1 to 2.5 % of lap time. 200 m off line, then back: full grip within 300 to 500 m. Reset restores the grid. A local race replay with road passes reaches the same `sim_road_hash`. Hash equal between Node and one browser engine | medium |
 | 7 | Tyre B: wear by zone, graining, blistering, flat spots | Stints: tyres that grain when pushed cold, blister when cooked, wear on the loaded shoulder | `tyre2_life.c`, `tests/test_tyre2_life.c`, `tools/tyre-stint.mjs`, TYRE-HISTORY | 3, and 1 for abrasion | 15 laps: soft and hard cross over between lap 4 and lap 10. Wear per lap 2 to 8 % of the tread on the medium. Two pushed laps on cold tyres grain them, three normal laps clean them. Cold and grained together cost no more than the temperature curve alone. With wear off the state hash equals package 3 | medium |
 | 8 | Water and rain tyres | Puddles where the road is flat, a drying line, aquaplaning, two rain tyres | `roadstate_water.c`, two rows in `compounds.inc`, `tests/test_water.c`, ROAD-SURFACE | 6, 3 | Steady rain reaches steady depth in 60 to 120 s. Puddles sit in the 20 flattest cells the generator names. A dry line appears where the guide car drives. Aquaplaning speed at +0.2 and −0.2 bar differs by 13 % within 3 points. Same speed and depth on version 2 and 3 at 100 km/h in a 1 mm film: grip within 3 %, so nothing is counted twice. Slick, intermediate and rain tyre each quickest in its own range of depth | high |
 | 9 | Weather timeline, wind, changeovers, reactions | Showers that come and go, a road that cools under cloud, head and tail wind, rivals and engineer who react | `weather.c` (timeline, road temperature, wind in the aero), `worker/public/js/weather-timeline.js`, `club-driver.js`, engineer and race-control scripts, `tests/test_weather.c`, `tools/changeover.mjs` | 8, and the looks lane's sky state | Kernel and sky read the same bytes: a test fails if rain, cloud or wind differ at any of 100 times. Same seed twice: same hash. **Dry to wet:** 3 dry laps, then 20 mm/h; slick lap time rises each lap; intermediates become quicker within 2 to 4 laps; rivals change within one lap of that. **Wet to dry:** rain stops; a dry line within 3 to 6 laps; intermediates run above their window within 2 laps on the dry line; slicks quicker from then on. 5 m/s headwind at 300 km/h: downforce +12 % within 1 point. Ranked track files carry no weather, and the referee refuses a log that sets one | high |
+
+**Package 0 as built (30 December).**
+
+| Check of the plan | Result |
+|---|---|
+| Smoke hashes of versions 1 and 2, dry and wet | equal: `c5a3a57b65af8dd4` dry and `2e7e76374110a4cf` wet in both kernels (`physics/tests/wasm_smoke.mjs`, the old kernel through `SIM_WASM`) |
+| 20 stored laps replay to the same state every 400 ticks | 21 of 21, 790,630 ticks: `gp` (5 runs), `club` (3), rot-916936 to 916938 (3 each), rot-916939 (4). Twelve are complete guide laps dry and wet, one a quick lap, one rides the kerbs, seven wander off the road with a setup, the battery and the handbrake and end in the scenery. Compared: the state hash and a second hash over battery, temperatures, loads, wear, engine speed and gear. Recorded with the kernel of 29 December, `tools/golden-laps.mjs check` |
+| Version 3 with all bits off equals its version 2 twin tick for tick | 8,000 scripted ticks with launch, weave, boost, wing, braking, grass and handbrake, every tick's hash equal, with control commands in the flags (`tests/test_gen3_gate.c`). And the 21 stored runs again with each circuit marked version 3: the same states (`golden-laps.mjs check --as-v3`) |
+| Step cost on old tracks within 2 % | −0.8 to +1.3 % over three passes of three laps, inside the noise of the method (§13) |
+| Worst case of the grip rule at least 0.64 | 0.648 for the case the plan stated. With the green track and the pressure term the product would be 0.613, so the rule now has a floor of 0.64 (§2) |
+| Bench golden unchanged | 901 rows unmoved, 5 rows B17 added |
+| Old native tests | all pass unchanged, except that `test_track_v2` now expects version 4, not 3, to be refused |
+| Worker tests | 282 test files with 4,255 tests pass in six shards, and the two new files after them, with the new kernel committed as `assets/practice/ar01.wasm` (CI compares that file with the build). The stock lap corpus became version 5: same laps, ticks and final states, new kernel hash; its cases C4 and C8 were not run |
+
+What the gate test also holds: the loader refuses a cut chunk, a second surface chunk, an unknown format, an unknown feature bit and a bit whose package is not built; each control moves one step per command and stops at its limit; reset, rejoin, the twelve setup bytes; a balance set from the wheel before braking is bit for bit the car with that balance set in the garage; stepping and `sim_replay` agree with commands in the log. 62 checks.
+
+**What package 0 left open**, for the packages that follow:
+
+- The calls for packages 1, 3, 4, 6, 7 and 8 exist in `vehicle.c`, `sim.c` and `road.h` behind their bits, but **no track can switch them on**: the kernel refuses a bit until its package adds it to `SIM_FEATURE_READY`. So those calls are compiled and never run. Each package must expect to adjust its call when it fills it in; the track limit of §5 has no call yet (`WheelRuntime.outside` is still worked out in `vehicle.c`), and `road.c` has no call for relief by material.
+- No version 3 circuit exists. `pack_track.py` writes versions 1 and 2, and the JavaScript readers `track.js` and `world-colliders.js` refuse version 3, so the game cannot show one and the referee would replay it without its world objects. `track.js` belongs to the looks lane.
+- Nothing in the client sends a control command or writes a version 3 log by itself. `car-setup.js` has the codec (`STOCK3`, `controlFlag`), `Sim.setSetup` takes the new setup, `Sim.control` reads a position.
+- The heuristics of the referee (`worker/src/heuristics.ts`, `behavior.ts`) were not taught about control commands; they read steer and pedals.
 
 After package 0, packages 1, 2 and 3 touch different files and can be built side by side. Package 5 touches only the generator. The bench runs in every package's tests.
 
@@ -429,9 +492,9 @@ For Codex, in order of value. Bench rows come before driving: they need nobody a
 
 | # | Recording | Decision it settles |
 |---|---|---|
-| 1 | tTool rows B1, B8 and B2 on the slick | Share of stiffness from pressure (0.75), patch law, growth with speed, rolling loss with pressure |
+| 1 | tTool rows B1, B8 and B2 on the slick — **done in the lab of 30 December (§20)**, except rolling loss with pressure | Share of stiffness from pressure (0.22, was 0.75), patch law, growth with speed |
 | 2 | tTool rows B7 and B11 | Shape of the temperature window and the three time scales of §8 |
-| 3 | tTool rows B13 to B16 | Rubber +2.5 %, marbles, the depth at which a slick floats, road temperature |
+| 3 | tTool rows B13 to B16 — **done in the lab (§20)** | Rubber ±4.5 %, marbles −3.5 %, water and the crossover of the rain tyre, road temperature |
 | 4 | Driving: straight wheel, no pedals, 60 and 120 km/h, two then four wheels on grass, gravel, paint, kerb, paved run-off; once more with 10 % brake | Drag and grip of each material in §6, above all gravel (0.70 and 0.38 g have no source) |
 | 5 | Driving: out-lap and 10 hard laps, softest tyre, all temperatures and pressures | Heat capacities of §8 and the pressure rise per lap |
 | 6 | Driving: three laps each at 15 kPa below, at and above stock pressure | Whether low pressure is quicker over a lap, and by how much |
@@ -454,6 +517,11 @@ The telemetry stalled in three sessions of the first task; Codex's new reader pa
 9. **Heritage width.** 9.5 m is true to old circuits. Whether it leaves room to race needs a race test.
 10. **Track limit without a kerb.** The white line [C], as in the real rules, or today's 1.1 m of grace?
 11. **Sustained battery level.** On a twisty circuit a long run gets roughly 60 to 70 % of the deployment map. Acceptable, or should harvesting be raised until it gets all of it?
+
+12. **The kernel in the repository.** CI demands that `assets/practice/ar01.wasm` is the build of the sources, so package 0 committed the new kernel (d7240349) on this branch, with the practice build and the stock lap corpus as version 5. Nothing is live. When this branch is merged the standings restart, as question 1 says: it should be merged once, with the whole release.
+13. **Slip at the peak.** The GT slick of the tyre lab peaks at 4° and 4 to 6 % slip, Apex at 7.9° and 12.7 %. A firmer tyre is truer to the bench and harder to catch on a keyboard. Nothing is moved until both are tried by hand; say if that trial should be its own package.
+14. **Controls by hand.** The differential's three settings and the brake balance work in the kernel and are tested by program only (§11a). Somebody has to drive them before their ranges are final.
+15. **Version 3 in the client.** Who teaches `track.js` and `world-colliders.js` to read version 3, and when (§14, what package 0 left open)?
 
 ## 18. Evidence used
 
@@ -503,3 +571,24 @@ An independent reviewer read the first version and reported 2 blockers, 11 major
 1. **Gravel refit "0.18 plus 0.0045 per m/s".** It gives 0.26 g at walking pace, not 0.4 (0.18 + 0.05 rolling + 0.02), because without downforce almost nothing is left; 0.30 plus 0.001 per m/s meets both targets.
 2. **"The formula puts a smooth tyre at only 75 to 78 km/h."** That is what the source states for a smooth tyre in water deeper than 2.5 mm, so it stays, with the depth condition added.
 3. **"Use of the tTool bench data."** None exists yet: the delivery folder holds three driving recordings and no `BENCH-DONE.md`, so the plan names the rows that wait for it instead.
+
+## 20. Tyre lab of 30 December: what it changed
+
+`C:/Users/ericr/beamng-mcp/artifacts/apex/RF2-BENCH.md`: Studio 397's tTool, 450 tests on the sample GT slick and 166 on its rain tyre, against Apex's own bench. A GT tyre is not an F1 tyre and rFactor 2 is a model, not a measurement, so only shapes and ratios are taken, and every number below stays an estimate with a better base than before.
+
+| Plan said | Lab shows | Now in the plan | Where |
+|---|---|---|---|
+| Pressure carries 75 % of the vertical stiffness | 20 to 25 % (+12 % from 145 to 230 kPa) | `k = k0 (0.78 + 0.22 p/p0)` | §3, §8 |
+| 0.2 bar less: spring −10 %, patch +5 %, car 5 mm lower at 300 km/h | follows from the row above | −2.9 %, +1.5 %, 1.7 mm | §3, §8 |
+| Lower pressure answers the wheel more slowly | cornering stiffness falls 6 to 12 % with *higher* pressure | cornering stiffness times `(k/k0)^-0.8`; response length untouched until a step test exists | §3, §8 |
+| Radius grows 3 mm at 340 km/h | 1.3 mm at 300 km/h, the wheel rides 4 to 5 mm higher | 1.3 mm; ride height check widened to 5 mm | §3 |
+| Rubber gives −2 to +2.5 % | a span of 2 to 9 %, most at the peak; wet −1 to −4 % | 0.955 to 1.045 dry, a loss of the same size when wet | §2, §3, §9, `grip_combine.c` |
+| Marbles cost up to 8 % | 1.5 to 3.5 % | at most 3.5 % | §3, §9 |
+| Today's wet grip is about right | a slick keeps 0.79, 0.70, 0.52 of dry at water 0.2, 0.4, 1; Apex 0.78 at its wettest | target for package 8: damp 0.75 to 0.80, standing water about 0.5 | §3 |
+| No rain tyre data | crosses the slick near water 0.2, keeps 0.73 in full water | target for package 8 | §3 |
+| Relief is the main difference between asphalts | micro roughness moves grip from 0.97 to 1.60 | the grip column of §6 is the one to get right | §3 |
+| Locked wheel: rFactor 2 flat, Apex drops | tTool drops too: 0.78, 0.61, 0.64 | keep Apex's 0.68 to 0.73 | §3 |
+| Pressure and peak grip 0.9 % per 0.2 bar | −0 to −4 % over 0.85 bar | kept | §3 |
+| Load sensitivity 13.8 % per doubling | −24 % from 2,000 to 9,000 N against Apex's −26 % | kept | §3 |
+
+Not decided by the lab: the slip angle and the slip of the peak (open question 13), camber at the limit (package 3). Consequences that are not worked through yet: the green-against-rubbered lap time check of package 6 (1 to 2.5 %) was sized for the smaller rubber span and has to be set again when the field is built; with pressure's dry effects this small, the "quickest pressure inside the range" check of package 3 rests on flexing heat. The assumption that the rubber gain is even on both sides of the session's level (0.955 at none, 1.045 at full) is ours [E]; the lab gives the span, not where the middle lies.
