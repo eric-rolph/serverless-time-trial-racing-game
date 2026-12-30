@@ -9,6 +9,9 @@ const AXLE = 1.30; // half wheelbase in vehicle.c
 const YAW_R2 = 1.55; // yaw inertia / mass, as for the other race vehicles
 const SLIP = 0.075; // rad to peak lateral force
 const LOCK = SPEC.steeringLockDeg * Math.PI / 180;
+// Pressure makes brake force, whatever the speed: the whole pedal is what the tyres hold at 290 km/h, where the wings
+// press most. Slower, a driver has to ease off or he locks up, so the pedal comes up long before he turns in.
+const PEDAL = brakeAccel(80, false) - CAR.drag * 6400;
 export const CAR_HALF_L = 2.20, CAR_HALF_W = 0.95;
 
 export function driveRival(c, dt, wet, road, targetAx, laneAx, grip, launch, motor) {
@@ -57,7 +60,7 @@ export function driveRival(c, dt, wet, road, targetAx, laneAx, grip, launch, mot
   const ax = fx - resistance;
   const throttle = clamp(fx / Math.max(0.6, ice + assist), 0, 1);
   c.throttle += (throttle - c.throttle) * Math.min(1, 14 * dt);
-  c.brake += (clamp(-fx / Math.max(1, stop * 0.72), 0, 1) - c.brake) * Math.min(1, 30 * dt);
+  c.brake += (clamp(-fx / PEDAL, 0, 1) - c.brake) * Math.min(1, 12 * dt); // a quarter of a second to nine tenths, as measured
 
   // Count every deployment, including the share used on a normal lap.
   // Regen takes a share of brake work, never more than the motor can absorb.
