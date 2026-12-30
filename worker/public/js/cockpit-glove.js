@@ -238,7 +238,7 @@ DIGITS[4].base.multiply(_m.makeTranslation(0, 0, DIGITS[4].joint[0].z)).multiply
 /** Joint angles of the five digits (index to little finger, thumb) while the hand holds the grip. */
 export const GRIP_ANGLES = DIGITS.map(d => d.thumb ? [0, THUMB_REST[1], THUMB_REST[2]] : close(d));
 // The upper button the thumb works without letting go: BOOST on the left, WING on the right (the same place, mirrored)
-const BUTTON = new THREE.Vector3(.074 - WHEEL_GRIP.x, .053 - WHEEL_GRIP.y, -.0189 - WHEEL_GRIP.z);
+const BUTTON = new THREE.Vector3(.074 - WHEEL_GRIP.x, .053 - WHEEL_GRIP.y, -.0193 - WHEEL_GRIP.z);
 export const THUMB_REACH = reach(BUTTON, GRIP_ANGLES[4].slice(1));
 
 /** Where the wrist is and how the hand lies, for the arm that carries it: metres from the grip, left hand. */
@@ -358,8 +358,9 @@ function digitSkin(skin, d, index, f) {
     o.u = .5; o.v = 0; weigh(d.total, o);
   } });
 }
-// Under the strap the hand narrows to the wrist, which ends inside the cuff of the sleeve at every angle
-const PALM = { from: -14, a: [[-14, 13.5], [-4, 21], [4, 26.5], [20, 33], [45, 37.6], [70, 39], [99, 38.6]], back: [[-14, 12], [-4, 13.6], [4, 14.4], [25, 12], [55, 9.4], [80, 6.8], [99, 5]],
+// Under the strap the hand narrows to the wrist, which ends inside the cuff of the sleeve at every angle. Towards
+// the fingers the back rises to the knuckles, which stand out of it only a little.
+const PALM = { from: -14, a: [[-14, 13.5], [-4, 21], [4, 26.5], [20, 33], [45, 37.6], [70, 39], [99, 38.6]], back: [[-14, 12], [-4, 13.6], [4, 14.4], [25, 12], [55, 9.4], [78, 7.4], [92, 8.6], [99, 8.2]],
   palm: [[-14, 12], [-4, 13.6], [4, 15], [25, 14.6], [55, 13], [80, 12], [99, 9.5]] };
 /** Where the palm ends towards the fingers, across the hand (-1 little finger side .. 1 thumb side). */
 const knuckleLine = side => 99 - 5 * side * side - (side < 0 ? 5 * side * side - 4 * side : 0);
@@ -513,8 +514,9 @@ function drawGlove(ctx, px, layer, team) {
     }
     stitch(mid - seam, y, y + h); stitch(mid + seam, y, y + h);
     if (d.thumb) {
-      // The thumb is a piece of its own, sewn into the hand around the ball of the thumb: dark stretch cloth below that seam
-      const sewn = at(d.ys[1] - 21);
+      // The thumb is a piece of its own, sewn in at its knuckle: the ball of the thumb below that seam is dark stretch
+      // cloth like the web, so that it reads as part of the hand
+      const sewn = at(d.ys[1] - 5);
       ctx.fillStyle = ink(dark, 128, KNIT); ctx.fillRect(mid - seam + .6, sewn, 2 * seam - 1.2, y + h - sewn);
       ctx.fillStyle = ink("#3a3d42", 190, KNIT); ctx.fillRect(x, sewn - .55, w, 1.1);
       ctx.fillStyle = ink("#c9cdd2", 150, KNIT);

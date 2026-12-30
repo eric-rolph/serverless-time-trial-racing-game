@@ -10093,6 +10093,10 @@ function reviewGauges(m, name) {
 }
 
 const _replayRim = [0, 0, -1];
+// The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
+function steadyReplayRim(t, timeSec) {
+  if (t && Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, timeSec);
+}
 function drawRaceReplayFrame(now, dtMs) {
   const rv = raceReplayViewer;
   if (!rv) return;
@@ -10158,7 +10162,10 @@ function drawRaceReplayFrame(now, dtMs) {
     car.worldToLocal(_wheelLocals[i]);
   }
   car.userData.updateSuspension?.(_wheelLocals, null);
-  if (rv.review) car.userData.updateTelemetry?.(motion);
+  if (rv.review) {
+    steadyReplayRim(motion, rv.timeSec);
+    car.userData.updateTelemetry?.(motion);
+  }
   else if (rv.localTelemetry) {
     // Use the recorded inputs to pose the rim and instruments, and let the
     // full player rig switch the halo and helmet with the selected camera.
@@ -10179,8 +10186,7 @@ function drawRaceReplayFrame(now, dtMs) {
     }
     t.wetness = lighting.wetness;
     t.darkness = lighting.darkness;
-    // The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
-    if (Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, rv.timeSec);
+    steadyReplayRim(t, rv.timeSec);
     car.userData.updateTelemetry?.(t);
   }
   if (playerGone) updateShadow.setVisible(false);
@@ -12132,6 +12138,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     ) * 0.5;
     _carTelParams.virtualWheel = virtualWheelEl.checked;
     _carTelParams.rimAngle = rimDeg(lastSteer, input.rimActive ? "wheel" : null, wheelLockDeg(input.steerSettings)) * Math.PI / 180;
+    // A lap that is watched, not driven: its tape steers in steps (see steadyRim)
+    if (viewer) {
+      const tape = viewer.recording.tape;
+      _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, (tape.time + (tape.alpha || 0)) * DT_MS * 0.001);
+    }
     _carTelParams.rackKick = feel.rackKick;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;

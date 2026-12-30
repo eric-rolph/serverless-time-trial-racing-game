@@ -1027,14 +1027,14 @@ export function createAnatomicalDriverRig({
       // Fingers let go one after another while the hand is in the air; a paddle is pulled only by a planted hand.
       // The thumb is never quite still, as measured, and lies on its button while that function is on.
       const fOpen = rig.fingerOpen;
-      // Only on the straight, and a third of what was measured: with the hand shut it reads as slipping. The thumb
-      // goes to a button when that button is used, not in between.
+      // The thumb wanders only on the straight, by a third of what was measured (thumbAt without its reach): with
+      // the hand shut more reads as slipping. It goes to a button when that button is used, not in between.
       const calm = livingT > 0 ? (1 - Math.min(1, fOpen * 4)) * THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1) : 0;
       if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = 0;
       const planted = rig.lift < 0.15 ? 1 : 0;
       const wantPress = (s === 1 ? thumbLeft : thumbRight) ? planted : 0;
       rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumb[0] * calm * .35, rig.press, clutch * planted, brakeBrace);
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, brakeBrace);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);

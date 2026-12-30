@@ -388,7 +388,8 @@ function shapes(level) {
   grips.add(grip(1, seg(88, 18), seg(30, 10))).add(grip(-1, seg(88, 18), seg(30, 10)));
 
   // Turning and moving parts, each about its own origin
-  const cap = turned([[5.6, -2.4], [5.6, 1.7], [5.25, 2.1], [3.4, 2.3], [0, 2.35]], seg(28, 10));
+  // Moulded caps, domed so that a thumb finds their middle
+  const cap = turned([[5.6, -2.4], [5.6, 1.3], [5.3, 1.8], [4.3, 2.25], [2.6, 2.6], [0, 2.75]], seg(28, 10));
   const lens = turned([[LIGHTS.lens, -.6], [LIGHTS.lens, .35], [1.5, .85], [0, 1.05]], seg(12, 6));
   const knobParts = (r, h, bar) => {
     const k = new Part(true);
@@ -433,7 +434,7 @@ function labels() {
   // Caps
   BUTTONS.forEach((b, k) => {
     const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2;
-    print(side * u, v, Z_POD - 2.4 - .12, d, d * .5, 0, 128, word(b.text, b.ink, 800, .98));
+    print(side * u, v, Z_POD - 2.75 - .08, d * .86, d * .43, 0, 128, word(b.text, b.ink, 800, .98));
   });
   // Scales of the four rotaries, the same print under each
   const scale = cell(256, 256);

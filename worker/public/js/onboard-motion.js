@@ -39,7 +39,7 @@ const QUICK = 11, FASTEST = 12.5; // 1/s: settles in about 0.2 s; rad/s: 720 deg
 /**
  * The drawn wheel of a recorded lap. A lap driven from keys or by the house driver steers in steps, which hands on a
  * wheel cannot do: the drawn wheel follows without overshoot and no faster than hands turn. state = [angle, speed, time];
- * a jump in time (a seek) puts it on the recording at once. Returns the angle in the unit of `target`.
+ * a jump in time (a seek) puts it on the recording at once. Angles in rad, time in s.
  */
 export function steadyRim(state, target, time) {
   let dt = time - state[2];

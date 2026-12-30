@@ -22,6 +22,28 @@ describe("the measured steering wheel", () => {
     for (const [level, most] of [["high", 45000], ["medium", 24000], ["low", 11000]]) expect(build(level).wheel.triangles()).toBeLessThan(most);
   });
 
+  it("builds the paddles from short faces that follow their bend, and runs the grips out inside the plate", () => {
+    const { rim } = build(), a = new Vector3(), b = new Vector3();
+    for (const name of ["left paddle blade", "right paddle blade", "left clutch paddle blade", "right clutch paddle blade"]) {
+      const g = named(rim, name).geometry, p = g.attributes.position;
+      let longest = 0;
+      for (let k = 0; k < g.index.count; k += 3) for (let e = 0; e < 3; e++) {
+        a.fromBufferAttribute(p, g.index.getX(k + e)); b.fromBufferAttribute(p, g.index.getX(k + (e + 1) % 3));
+        longest = Math.max(longest, a.distanceTo(b));
+      }
+      // A face cut across the whole blade does not bend with it and shows as a sliver
+      expect(longest).toBeLessThan(.056);
+      g.computeBoundingBox();
+      expect(g.boundingBox.max.z - g.boundingBox.min.z).toBeGreaterThan(.008);
+    }
+    // First and last ring of each grip lie within the thickness of the carbon plate
+    const grips = named(rim, "wheel grips").geometry.attributes.position, ends = [0, grips.count / 2 - 1, grips.count / 2, grips.count - 1];
+    for (const k of ends) {
+      expect(grips.getZ(k)).toBeGreaterThan(WHEEL_GRIP.plateFront - .0005);
+      expect(grips.getZ(k)).toBeLessThan(WHEEL_GRIP.plateFront + .0045);
+    }
+  });
+
   it("changes its detail in place and keeps the fifteen shift lights", () => {
     const { rim, wheel } = build("high"), high = wheel.triangles(), lights = named(rim, "shift lights");
     wheel.setDetail("low");

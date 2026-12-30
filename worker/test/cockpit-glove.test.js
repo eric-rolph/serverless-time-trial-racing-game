@@ -81,6 +81,38 @@ describe("the driver's gloved hands", () => {
     expect(THUMB_REACH.miss).toBeLessThan(.004);
   });
 
+  it("lays the thumb along the grip, its ball on the grip and its pad on the wheel, and no two thumbs alike", () => {
+    const glove = build(), knuckle = joint(glove, "thumb2"), end = joint(glove, "thumb3");
+    // Seen from the seat the thumb lies over the grip, not across the plate
+    for (const p of [knuckle, end]) expect(Math.abs(p.x)).toBeLessThan(.022);
+    expect(end.y).toBeGreaterThan(knuckle.y + .02);
+    // It lies down: the end joint is nearer the wheel than the middle joint, and its bends stay those of a resting thumb
+    expect(end.z).toBeGreaterThan(knuckle.z);
+    expect(GRIP_ANGLES[4][1]).toBeLessThan(.5);
+    expect(GRIP_ANGLES[4][2]).toBeLessThan(.7);
+    expect(GRIP_ANGLES[4][2]).toBeGreaterThan(.3);
+    const right = build(-1);
+    glove.pose(); right.pose();
+    glove.group.updateMatrixWorld(true); right.group.updateMatrixWorld(true);
+    const a = joint(glove, "thumb3"), b = joint(right, "thumb3");
+    expect(Math.hypot(a.x + b.x, a.y - b.y, a.z - b.z)).toBeGreaterThan(.001);
+    expect(Math.hypot(a.x + b.x, a.y - b.y, a.z - b.z)).toBeLessThan(.008);
+  });
+
+  it("ends in a wrist narrow enough to stay inside the cuff of the sleeve", () => {
+    const glove = build(), wrist = new Vector3(...GLOVE_HOLD.wrist), rel = new Vector3();
+    const [wide, along, deep] = [GLOVE_HOLD.thumbSide, GLOVE_HOLD.fingers, GLOVE_HOLD.back].map((v) => new Vector3(...v));
+    let under = 0;
+    for (const p of skin(glove)) {
+      if (rel.subVectors(p, wrist).dot(along) > -.004) continue;
+      under++;
+      // The cuff of the sleeve is 52 mm wide and 37 mm deep at its narrowest
+      expect(Math.abs(rel.dot(wide))).toBeLessThan(.023);
+      expect(Math.abs(rel.dot(deep))).toBeLessThan(.0165);
+    }
+    expect(under).toBeGreaterThan(50);
+  });
+
   it("mirrors the right hand and tells the arm where the wrist is", () => {
     const left = skin(build(1)), right = skin(build(-1));
     expect(right).toHaveLength(left.length);
